@@ -5364,8 +5364,32 @@ no_owed_state
 [ -s "$TMP/private receipt state/run-1/run-record" ] &&
   ok "...the runner-owned receipt remains" || ko "the runner-owned receipt was lost: $out"
 TMPDIR="$TMP/owed tmp" expect "a directory at the pointer path skips publication and is cleaned up" 0 \
-  'skipped: receipt pointer is not a symlink to an absolute directory$' -- \
+  'skipped: receipt pointer is not a symlink$' -- \
   owed_leg -- bash -c 'mkdir "${FLEET_LEG_RECEIPT_LINK:?}"'
+no_owed_hook
+no_owed_state
+TMPDIR="$TMP/owed tmp" expect "a relative receipt pointer skips publication with a malformed-target diagnostic" 0 \
+  'skipped: receipt pointer target relative is malformed (must be an absolute path)$' -- \
+  owed_leg -- bash -c 'ln -s relative "${FLEET_LEG_RECEIPT_LINK:?}"'
+no_owed_hook
+no_owed_state
+TMPDIR="$TMP/owed tmp" expect "a dangling receipt pointer skips publication with a missing-target diagnostic" 0 \
+  'skipped: receipt pointer target .* is missing or inaccessible (dangling symlink)$' -- \
+  owed_leg -- bash -c 'ln -s "$1" "${FLEET_LEG_RECEIPT_LINK:?}"' x "$TMP/no-such-receipt-dir"
+no_owed_hook
+no_owed_state
+printf '%s\n' not-a-dir > "$TMP/owed-target-file"
+TMPDIR="$TMP/owed tmp" expect "a receipt pointer to a regular file skips publication with a non-directory diagnostic" 0 \
+  'skipped: receipt pointer target .* is not a directory$' -- \
+  owed_leg -- bash -c 'ln -s "$1" "${FLEET_LEG_RECEIPT_LINK:?}"' x "$TMP/owed-target-file"
+no_owed_hook
+no_owed_state
+mkdir -p "$TMP/bad-readlink"
+printf '#!/bin/sh\nprintf "%%s\\n" "readlink: simulated error" >&2\nexit 13\n' > "$TMP/bad-readlink/readlink"
+chmod +x "$TMP/bad-readlink/readlink"
+PATH="$TMP/bad-readlink:$PATH" TMPDIR="$TMP/owed tmp" expect "an unreadable receipt pointer skips publication with a readlink diagnostic" 0 \
+  'skipped: receipt pointer is unreadable (readlink exit 13)$' -- \
+  owed_leg -- bash -c 'ln -s "$1" "${FLEET_LEG_RECEIPT_LINK:?}"' x "$TMP/private receipt state/run-1"
 no_owed_hook
 no_owed_state
 expect "a missing owed-record executable warns and keeps the main verdict" 0 'WARNING: owed-record tools/absent\.sh failed (exit 127)$' -- \

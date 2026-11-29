@@ -1013,8 +1013,12 @@ fleet-worker.sh execution leg --request <id> [--box <box>] --rev <sha|branch> \
   outside the default state directory. A missing link leaves the variable unset. When
   nesting a leg from a caller that predates receipt pointers, unset both receipt variables
   before invoking it so it cannot inherit the outer leg's pointer or receipt directory.
-  A pointer other than a symlink to an existing absolute directory skips publication with a
-  warning. The hook still verifies that the receipt belongs to this leg's run record and observed
+  A pointer other than a symlink to an existing absolute directory (or a missing or unsearchable
+  pointer directory) skips publication with a distinct warning instead of calling the hook with
+  `FLEET_LEG_RECEIPT_DIR` unset, naming whether the pointer is not a symlink, unreadable
+  (`readlink` failed), has a malformed non-absolute target, points to a missing or inaccessible
+  target (dangling symlink), or points to a non-directory target (ludics#1411). The hook still
+  verifies that the receipt belongs to this leg's run record and observed
   SHA and meets the project's publication rules. The leg reads only the pointer. Its cleanup takes
   the record and pointer away even after failure or a handled stop. Unexpected contents that
   prevent removal of the temporary directory are left in place with a warning. The runner keeps

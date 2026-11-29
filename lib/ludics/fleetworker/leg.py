@@ -282,14 +282,19 @@ The hook runs with closed stdin, in a nested slot with the run's CPU/GPU flags a
 is a warning with the hook status. That status never replaces the runner's or control's verdict.
 The hook is responsible for leaving the worktree unchanged and deciding which runs to publish.
 
-THE RECEIPT POINTER (#1313). The main runner gets ``FLEET_LEG_RECEIPT_LINK``, a vacant path
+THE RECEIPT POINTER (#1313, #1411). The main runner gets ``FLEET_LEG_RECEIPT_LINK``, a vacant path
 beside the record in this invocation's private directory on the box. To select its receipt it
 creates a symlink at that path to the receipt directory's absolute path. After the publication
 checks above, the leg accepts only a symlink to an existing absolute directory and passes its
-exact target to the hook as ``FLEET_LEG_RECEIPT_DIR``. A missing pointer calls the hook with that
-variable unset. An invalid pointer warns and skips publication. The leg clears both inherited
-receipt variables. It reads only this pointer, with no search or receipt-content checks. The
-hook still checks the receipt's binding to the invocation and its eligibility. Leg cleanup
+exact target to the hook as ``FLEET_LEG_RECEIPT_DIR``. A missing pointer in a readable invocation
+directory calls the hook with that variable unset. When the invocation directory is missing or
+unsearchable, or a path exists at ``FLEET_LEG_RECEIPT_LINK`` and cannot be resolved, the leg skips
+publication rather than invoking the hook with ``FLEET_LEG_RECEIPT_DIR`` unset, warning distinctly
+whether the pointer directory is missing/unsearchable, the pointer is not a symlink, ``readlink``
+failed (with its exit status), the target is malformed (not an absolute path), the target is
+missing or inaccessible (dangling symlink), or the target is not a directory. The leg clears both
+inherited receipt variables. It reads only this pointer, with no search or receipt-content checks.
+The hook still checks the receipt's binding to the invocation and its eligibility. Leg cleanup
 unlinks the pointer and record, including after a failed or stopped run, and removes their
 directory. Cleanup can remove an empty directory at the pointer path. It warns if unexpected
 contents prevent removal and keeps the runner's receipt directory.
@@ -1070,17 +1075,45 @@ said() {
 }
 # THE OWED RECORD (see the header): judge the main runner's tree before another hook can change it.
 publish_owed() {
-  local now dirty orc receipt FLEET_LEG_RECEIPT_DIR
+  local now dirty orc receipt rrc parent FLEET_LEG_RECEIPT_DIR
   [ -n "$owed" ] && [ "$1" -eq 0 ] && grep -qx main-started "$results" || return 0
   now=$(git rev-parse --verify -q 'HEAD^{commit}') && [ "$now" = "$head" ] || return 0
   dirty=$(git status --porcelain --untracked-files=all --ignore-submodules=none) && [ -z "$dirty" ] || return 0
+  if [ -n "$receipt_link" ]; then
+    case "$receipt_link" in
+      */*)
+        parent=${receipt_link%/*}
+        parent=${parent:-/}
+        if [ ! -d "$parent" ] || [ ! -x "$parent" ]; then
+          printf 'EXECUTION LEG %s: WARNING: owed-record %q skipped: receipt pointer directory %q is missing or unsearchable\n' "$box" "$owed" "$parent" >&2
+          return 0
+        fi
+        ;;
+    esac
+  fi
   if [ -e "$receipt_link" ] || [ -L "$receipt_link" ]; then
-    # The sentinel protects trailing newlines from command substitution.
-    if [ -L "$receipt_link" ] && receipt=$(readlink -n "$receipt_link" && printf '.'); then
-      receipt=${receipt%.}
+    if [ ! -L "$receipt_link" ]; then
+      printf 'EXECUTION LEG %s: WARNING: owed-record %q skipped: receipt pointer is not a symlink\n' "$box" "$owed" >&2
+      return 0
     fi
-    if [[ ${receipt:-} != /* ]] || [ ! -d "$receipt" ]; then
-      printf 'EXECUTION LEG %s: WARNING: owed-record %q skipped: receipt pointer is not a symlink to an absolute directory\n' "$box" "$owed" >&2
+    # The sentinel protects trailing newlines from command substitution.
+    if receipt=$(readlink -n -- "$receipt_link" && printf '.'); then
+      receipt=${receipt%.}
+    else
+      rrc=$?
+      printf 'EXECUTION LEG %s: WARNING: owed-record %q skipped: receipt pointer is unreadable (readlink exit %s)\n' "$box" "$owed" "$rrc" >&2
+      return 0
+    fi
+    if [[ $receipt != /* ]]; then
+      printf 'EXECUTION LEG %s: WARNING: owed-record %q skipped: receipt pointer target %q is malformed (must be an absolute path)\n' "$box" "$owed" "$receipt" >&2
+      return 0
+    fi
+    if [ ! -d "$receipt" ]; then
+      if [ ! -e "$receipt" ]; then
+        printf 'EXECUTION LEG %s: WARNING: owed-record %q skipped: receipt pointer target %q is missing or inaccessible (dangling symlink)\n' "$box" "$owed" "$receipt" >&2
+      else
+        printf 'EXECUTION LEG %s: WARNING: owed-record %q skipped: receipt pointer target %q is not a directory\n' "$box" "$owed" "$receipt" >&2
+      fi
       return 0
     fi
     export FLEET_LEG_RECEIPT_DIR="$receipt"
