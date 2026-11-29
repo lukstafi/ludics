@@ -26,8 +26,9 @@ switch there breaks every wave launch.
   `lib/ludics/README.md` maps the package. CI's `python package, pyright (ubuntu)` job runs
   strict pyright, and its `python unit tests, shard I of N (ubuntu)` jobs run unit modules in
   ranges. Before every push that touches `lib/`, locally run both `npx --yes pyright@1.1.414`
-  (from the checkout root) and `scripts/py -m unittest discover -s lib -t lib -p 'test_*.py' -v`,
-  slot-wrapped. The shell suites drive the shims end to end: run the ones your
+  (from the checkout root) and `scripts/py scripts/run-python-tests.py --all`,
+  slot-wrapped (runs each CI shard from `scripts/python-test-cuts.txt` in its own process under
+  the 600 s per-process watchdog; `--shard I/N` runs one shard). The shell suites drive the shims end to end: run the ones your
   change reaches. New behaviour gets unit cases in `lib/ludics/tests/` and, where the issue names a
   suite case, a case in the matching shell or Python suite.
 - Which suites a `lib/ludics` change reaches: `lib/ludics/README.md`, *Which suites drive each

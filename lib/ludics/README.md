@@ -208,7 +208,7 @@ paginated GET. The Review unit cases and the `wave kit` shell section pin these 
 
 ## Which suites drive each module
 
-The unit tests (`lib/ludics/tests/test_*.py`) run whole, by discovery, before every push that
+The unit tests (`lib/ludics/tests/test_*.py`) run whole, via `scripts/py scripts/run-python-tests.py --all`, before every push that
 touches `lib/`. A suite that drives a module through its command line can also pin what the module
 prints, and that suite is the one that goes red only in CI when nobody knew it drove the verb.
 `issue-wave/scripts/test-fleet-execution.py` pinned `execution window`'s usage line, so adding
@@ -817,14 +817,18 @@ worker supplies the runner executable. The cross-box fixture fails on base `ef3b
 prints an assignment with `-- run --cpu build ...` and moves the request to `launching`.
 Evidence is in `wave-20261119-ludics/scratch/t1245/runs/negative.log`.
 
-Python unit sharding (#1164): `scripts/run-python-tests.py` partitions sorted `lib/`
-`test_*.py` module paths at `PYTHON_TEST_CUTS`. CI passes job-index/job-total, so losing
+Python unit sharding (#1164, #1401): `scripts/run-python-tests.py` partitions sorted `lib/`
+`test_*.py` module paths at the cuts in `scripts/python-test-cuts.txt` (overridable via
+`PYTHON_TEST_CUTS`). CI passes job-index/job-total, so losing
 one matrix row refuses against the cut count; new modules enter a range automatically.
+`--all` runs every shard sequentially in its own child process so each shard gets a fresh
+`LUDICS_TEST_WATCHDOG`.
 `scripts/test-python-shards.py` pins the workflow's shard rows, cut count, complete
-module coverage, and >= 30 s headroom at 1.4x slow-runner scale under `LUDICS_TEST_WATCHDOG`
+module coverage, absence of a workflow-only `PYTHON_TEST_CUTS` override, and >= 30 s headroom
+at 1.4x slow-runner scale under `LUDICS_TEST_WATCHDOG`
 (#1336). Its module-path boundary is stated in the checker header. Pyright runs
 in one independent job; the checker is registered among preflight's guards, with triggers
-for the checker, runner, workflow and package paths.
+for the checker, runner, cuts file, workflow and package paths.
 The tmux setup is shared by fleet jobs through `.github/actions/setup-tmux`, retaining
 both callers' one-minute ceilings and the fallback's 45s timeout plus 5s kill grace.
 
@@ -832,7 +836,7 @@ both callers' one-minute ceilings and the fallback's 45s timeout plus 5s kill gr
 ```sh
 npx --yes pyright@1.1.414 --pythonplatform Linux                  # from the repo root
 npx --yes pyright@1.1.414 --pythonplatform Darwin                 # (CI runs both)
-scripts/py -m unittest discover -s lib -t lib -p 'test_*.py'     # the package's unit tests
+scripts/py scripts/run-python-tests.py --all                      # the package's unit tests (sharded)
 scripts/test-py.sh                                                # the wrapper
 ship-pr/scripts/test-pr-review-<suite>.sh                         # the conformance suites
 scripts/py -m unittest ludics.tests.test_checkprompts_cli         # ...and the ported ones (part 1)

@@ -1,0 +1,10 @@
+# Contiguous shard cuts for scripts/run-python-tests.py and CI's python-unit job.
+# Blank lines and lines whose first non-space character is `#` are ignored.
+# Each remaining line names one fully qualified test module (dotted Python
+# identifiers only), marking the first module of the next shard.
+# Changes here must match python-unit's matrix part list in
+# .github/workflows/skill-scripts.yml (pinned by scripts/test-python-shards.py).
+ludics.tests.test_checkprompts_cli_checks
+ludics.tests.test_fleetworker_farsideclose
+ludics.tests.test_fleetworker_waveab
+ludics.tests.test_prreview_merge

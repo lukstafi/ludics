@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
-"""Pin module coverage, shard headroom, and refusals without executing the package tests.
+"""Pin module coverage, shared cuts file, shard headroom, and refusals without running package tests.
 
-Boundary: reads python-unit's literal part list, PYTHON_TEST_CUTS scalar, and
-LUDICS_TEST_WATCHDOG scalar in skill-scripts.yml, test_*.py paths under lib/, and
-MODULE_TIMINGS in scripts/run-python-tests.py. This checks that workflow shape and
-recorded-timing headroom, not general YAML, live CI logs, or application test source.
-Synthetic lists exercise additions, bad cuts, and headroom refusals (including the
-pre-#1336 4-shard plan); a fake clock exercises timing, load order and failure
-semantics. A temporary copy of this checker and runner probes bytecode-free importing.
+Boundary: reads python-unit's literal part list and LUDICS_TEST_WATCHDOG scalar,
+plus every non-comment line of skill-scripts.yml (refusing workflow-only
+PYTHON_TEST_CUTS), scripts/python-test-cuts.txt, test_*.py paths under lib/,
+and MODULE_TIMINGS in scripts/run-python-tests.py. This checks that workflow
+shape, cuts-file syntax, and recorded-timing headroom, not general YAML, live
+CI logs, or application test source. Synthetic lists and temp files exercise
+additions, cuts-file parsing and refusals, env override vs file default,
+--all orchestration, bad cuts, and headroom refusals (including the pre-#1336
+4-shard plan); a fake clock exercises timing, load order and failure semantics.
+A temporary copy of this checker and runner probes bytecode-free importing.
 """
 
 from collections import Counter
@@ -38,16 +41,25 @@ sys.modules["shards"] = shards
 spec.loader.exec_module(shards)
 
 
-def _workflow_python_unit() -> tuple[list[int], list[str], float]:
-    workflow = (ROOT / ".github/workflows/skill-scripts.yml").read_text(encoding="utf-8")
+def _workflow_python_unit(workflow_text: str | None = None) -> tuple[list[int], list[str], float]:
+    workflow = (
+        (ROOT / ".github/workflows/skill-scripts.yml").read_text(encoding="utf-8")
+        if workflow_text is None
+        else workflow_text
+    )
+    code_lines = "\n".join(line for line in workflow.splitlines() if not line.lstrip().startswith("#"))
+    if re.search(r"\bPYTHON_TEST_CUTS\b", code_lines):
+        raise AssertionError(
+            "skill-scripts.yml must read cuts from scripts/python-test-cuts.txt, not set PYTHON_TEST_CUTS"
+        )
     job = workflow.split("\n  python-unit:\n", 1)[1].split("\n  # ----", 1)[0]
     parts = re.search(r"^        part: \[([0-9, ]+)\]$", job, re.M)
-    cuts = re.search(r"^      PYTHON_TEST_CUTS: (\S+)$", job, re.M)
     watchdog = re.search(r"^          LUDICS_TEST_WATCHDOG:\s*'?([0-9]+(?:\.[0-9]+)?)'?$", job, re.M)
-    if parts is None or cuts is None or watchdog is None:
-        raise AssertionError("could not parse part, PYTHON_TEST_CUTS, and LUDICS_TEST_WATCHDOG from python-unit")
+    if parts is None or watchdog is None:
+        raise AssertionError("could not parse part and LUDICS_TEST_WATCHDOG from python-unit")
     rows = [int(x) for x in parts[1].split(",")]
-    return rows, cuts[1].split("|"), float(watchdog[1])
+    cuts = shards.load_cuts(shards.DEFAULT_CUTS_FILE)
+    return rows, cuts, float(watchdog[1])
 
 
 class Shards(unittest.TestCase):
@@ -304,6 +316,208 @@ class Shards(unittest.TestCase):
 
     def test_single_shard(self):
         self.assertEqual(shards.select(["a", "b"], [], "0/1"), ["a", "b"])
+
+    def test_cuts_file_parsing_and_refusals(self):
+        with tempfile.TemporaryDirectory(prefix="python-cuts-") as temporary:
+            cuts_path = Path(temporary) / "cuts.txt"
+            cuts_path.write_bytes(
+                b"# leading comment\r\n"
+                b"   # indented comment\r\n"
+                b"\r\n"
+                b"  ludics.tests.test_a  \r\n"
+                b"ludics.tests.test_b\n"
+            )
+            self.assertEqual(
+                shards.load_cuts(cuts_path),
+                ["ludics.tests.test_a", "ludics.tests.test_b"],
+            )
+
+            missing = Path(temporary) / "missing'cuts.txt"
+            with self.assertRaises(ValueError) as missing_err:
+                shards.load_cuts(missing)
+            self.assertIn(shlex.quote(str(missing)), str(missing_err.exception))
+
+            for bad_line in (
+                "ludics.tests.test_a # inline comment",
+                "ludics.tests.test_a|ludics.tests.test_b",
+                "ludics.tests.test_a ludics.tests.test_b",
+                "ludics..test_a",
+                "123.bad",
+            ):
+                with self.subTest(bad_line=bad_line):
+                    cuts_path.write_text(f"# header\n{bad_line}\n", encoding="utf-8")
+                    with self.assertRaises(ValueError) as bad_err:
+                        shards.load_cuts(cuts_path)
+                    message = str(bad_err.exception)
+                    self.assertIn(":2:", message)
+                    self.assertIn(shlex.quote(bad_line), message)
+
+            bad_bytes = Path(temporary) / "bad-utf8.txt"
+            bad_bytes.write_bytes(b"\xff\xfe\n")
+            with self.assertRaises(ValueError) as utf8_err:
+                shards.load_cuts(bad_bytes)
+            self.assertIn(shlex.quote(str(bad_bytes)), str(utf8_err.exception))
+
+    def test_resolve_cuts_defaults_to_file_and_honors_env_override(self):
+        with tempfile.TemporaryDirectory(prefix="python-resolve-") as temporary:
+            cuts_path = Path(temporary) / "cuts.txt"
+            cuts_path.write_text("mod.b\nmod.d\n", encoding="utf-8")
+            self.assertEqual(shards.resolve_cuts(cuts_path, env={}), ["mod.b", "mod.d"])
+            self.assertEqual(
+                shards.resolve_cuts(cuts_path, env={"PYTHON_TEST_CUTS": "mod.c"}),
+                ["mod.c"],
+            )
+            self.assertEqual(
+                shards.resolve_cuts(cuts_path, env={"PYTHON_TEST_CUTS": ""}),
+                [],
+            )
+
+    def test_cli_works_without_python_test_cuts_env(self):
+        rows, cuts, watchdog = _workflow_python_unit()
+        clean_env = {k: v for k, v in os.environ.items() if k != "PYTHON_TEST_CUTS"}
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with mock.patch.dict(os.environ, clean_env, clear=True), \
+                contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            rc = shards.main(["--shard", f"0/{len(rows)}", "--list"])
+        self.assertEqual(rc, 0, stderr.getvalue())
+        listed = stdout.getvalue().splitlines()
+        self.assertEqual(listed, shards.select(shards.modules(ROOT / "lib"), cuts, f"0/{len(rows)}"))
+
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with mock.patch.dict(os.environ, clean_env, clear=True), \
+                contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            rc = shards.main(["--check-headroom", "--watchdog", f"{watchdog:g}"])
+        self.assertEqual(rc, 0, stderr.getvalue())
+        self.assertIn(f"shard 0/{len(rows)}:", stdout.getvalue())
+
+    def test_workflow_forbids_env_python_test_cuts(self):
+        base = (ROOT / ".github/workflows/skill-scripts.yml").read_text(encoding="utf-8")
+        with_top_env = base.replace(
+            "\njobs:\n",
+            "\nenv:\n  PYTHON_TEST_CUTS: ludics.tests.test_a\n\njobs:\n",
+            1,
+        )
+        self.assertNotEqual(base, with_top_env)
+        with self.assertRaises(AssertionError) as top_err:
+            _workflow_python_unit(with_top_env)
+        self.assertIn("scripts/python-test-cuts.txt", str(top_err.exception))
+
+        with_env = base.replace(
+            "\n  python-unit:\n",
+            "\n  python-unit:\n    env:\n      PYTHON_TEST_CUTS: ludics.tests.test_a\n",
+            1,
+        )
+        self.assertNotEqual(base, with_env)
+        with self.assertRaises(AssertionError) as env_err:
+            _workflow_python_unit(with_env)
+        self.assertIn("scripts/python-test-cuts.txt", str(env_err.exception))
+
+        with_inline = base.replace(
+            '        run: scripts/py scripts/run-python-tests.py --shard "${{ strategy.job-index }}/${{ strategy.job-total }}"',
+            '        run: PYTHON_TEST_CUTS=a scripts/py scripts/run-python-tests.py --shard "${{ strategy.job-index }}/${{ strategy.job-total }}"',
+            1,
+        )
+        self.assertNotEqual(base, with_inline)
+        with self.assertRaises(AssertionError) as inline_err:
+            _workflow_python_unit(with_inline)
+        self.assertIn("scripts/python-test-cuts.txt", str(inline_err.exception))
+
+        with_github_env = base.replace(
+            '        run: scripts/py scripts/run-python-tests.py --shard "${{ strategy.job-index }}/${{ strategy.job-total }}"',
+            "        run: |\n"
+            "          echo 'PYTHON_TEST_CUTS=ludics.tests.test_a' >> \"$GITHUB_ENV\"\n"
+            '          scripts/py scripts/run-python-tests.py --shard "${{ strategy.job-index }}/${{ strategy.job-total }}"',
+            1,
+        )
+        self.assertNotEqual(base, with_github_env)
+        with self.assertRaises(AssertionError) as gh_env_err:
+            _workflow_python_unit(with_github_env)
+        self.assertIn("scripts/python-test-cuts.txt", str(gh_env_err.exception))
+
+    def test_run_all_shards_and_cli_all(self):
+        calls: list[list[str]] = []
+
+        def ok_runner(cmd: list[str], *, check: bool = False):
+            self.assertFalse(check)
+            calls.append(cmd)
+            return subprocess.CompletedProcess(cmd, 0)
+
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with mock.patch.object(shards.time, "monotonic", side_effect=[10.0, 14.5]), \
+                contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            rc = shards.run_all_shards(
+                ["a", "b", "c", "d"],
+                ["b", "d"],
+                script_path=Path("/repo/scripts/run-python-tests.py"),
+                runner=ok_runner,
+            )
+        self.assertEqual(rc, 0, stderr.getvalue())
+        self.assertEqual([cmd[cmd.index("--modules"):] for cmd in calls], [
+            ["--modules", "a"],
+            ["--modules", "b", "c"],
+            ["--modules", "d"],
+        ])
+        for cmd in calls:
+            self.assertEqual(cmd[0], sys.executable)
+            self.assertIn("-B", cmd)
+            self.assertIn("-X", cmd)
+            self.assertIn("utf8", cmd)
+        self.assertIn("Python shard 0/3: 1 modules", stdout.getvalue())
+        self.assertIn("Python shard 1/3: 2 modules", stdout.getvalue())
+        self.assertIn("Python shard 2/3: 1 modules", stdout.getvalue())
+        self.assertIn("All 3 Python shards passed (4 modules, 4.5s)", stdout.getvalue())
+
+        # Bad cuts refuse before spawning any child process.
+        calls.clear()
+        with self.assertRaises(ValueError):
+            shards.run_all_shards(["a", "b"], ["absent"], runner=ok_runner)
+        self.assertEqual(calls, [])
+
+        # Runs every shard even after an early failure and reports all failed shards.
+        for fail_rc, expected_rc in ((1, 1), (-9, 137)):
+            calls.clear()
+            codes = iter([0, fail_rc, 2])
+
+            def fail_runner(cmd: list[str], *, check: bool = False):
+                calls.append(cmd)
+                return subprocess.CompletedProcess(cmd, next(codes))
+
+            stdout, stderr = io.StringIO(), io.StringIO()
+            with mock.patch.object(shards.time, "monotonic", side_effect=[1.0, 3.0]), \
+                    contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                rc = shards.run_all_shards(["a", "b", "c"], ["b", "c"], runner=fail_runner)
+            self.assertEqual(rc, expected_rc)
+            self.assertEqual([cmd[cmd.index("--modules"):] for cmd in calls], [
+                ["--modules", "a"],
+                ["--modules", "b"],
+                ["--modules", "c"],
+            ])
+            self.assertIn("shard 1/3 failed", stderr.getvalue())
+            self.assertIn("shard 2/3 failed", stderr.getvalue())
+            self.assertIn(f"2 of 3 shards failed (2.0s): 1/3 (exit {expected_rc}), 2/3 (exit 2)", stderr.getvalue())
+
+        # --all and --modules reject incompatible flags and invalid module names.
+        for bad_argv in (
+            ["--all", "--list"],
+            ["--all", "--watchdog", "200"],
+            ["--modules", "bad-mod"],
+            ["--modules", "a", "--list"],
+        ):
+            with self.subTest(bad_argv=bad_argv), \
+                    contextlib.redirect_stderr(io.StringIO()), \
+                    self.assertRaises(SystemExit) as exited:
+                shards.main(bad_argv)
+            self.assertEqual(exited.exception.code, 2)
+
+        # Missing cuts file fails closed before spawning.
+        clean_env = {k: v for k, v in os.environ.items() if k != "PYTHON_TEST_CUTS"}
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with mock.patch.dict(os.environ, clean_env, clear=True), \
+                mock.patch.object(shards, "DEFAULT_CUTS_FILE", Path("/nonexistent/cuts.txt")), \
+                contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            rc = shards.main(["--all"])
+        self.assertEqual(rc, 1)
+        self.assertIn("cannot read cuts file", stderr.getvalue())
 
 
 if __name__ == "__main__":

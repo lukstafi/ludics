@@ -658,7 +658,10 @@ rounds apart. The boundary is the file and not the commands in it — the agent 
 commands in those indented blocks, one at a time, so a command malformed in itself is a real defect;
 what does not apply is the reproduction that needs bash to read the prose around it.
 
-The Python shard runner prints `--- <seconds>s: <module>` after each loaded module suite,
+The Python shard runner (`scripts/run-python-tests.py`) reads its cuts from
+`scripts/python-test-cuts.txt` by default (overridable via `PYTHON_TEST_CUTS`; `--all` runs
+every shard sequentially in its own child process so each gets a fresh `LUDICS_TEST_WATCHDOG`,
+#1401). It prints `--- <seconds>s: <module>` after each loaded module suite,
 using a monotonic clock. A module's final class/module teardown is counted in the next module's
 line, and the last module's in none. Imports and `load_tests` are excluded. All modules still
 load before any tests run, with one shared result and the same failure exit. The fake-clock
@@ -1630,7 +1633,8 @@ planner, written in Python from the start, ludics-lite#547) its whole command li
 script has no shell left its suite ports to a `unittest` module that still runs the entry point,
 `check-prompts.sh`'s first (`ludics.tests.test_checkprompts_cli`). The package's own checks are `npx --yes pyright@1.1.414` (strict, `pythonVersion`
 3.12, from `pyrightconfig.json`; run as Linux and again with `--pythonplatform Darwin`) and
-`scripts/py -m unittest discover -s lib -t lib -p 'test_*.py'`, both run by CI's `python` job.
+`scripts/py scripts/run-python-tests.py --all` (running CI's `python-unit` shards from
+`scripts/python-test-cuts.txt`), run by CI's `python` and `python-unit` jobs.
 Where a port's code goes, how forwarding and the suites' shell bridge work, and the rule for
 helpers shared across subcommands: `lib/ludics/README.md`.
 
