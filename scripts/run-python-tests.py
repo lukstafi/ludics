@@ -1,12 +1,21 @@
 #!/usr/bin/env python3
-"""Run contiguous shards of the package unit modules (0-based --shard I/N).
+"""Run contiguous shards of the package unit modules (--shard I/N, --all, or --check-headroom).
 
-Boundary: reads only test_*.py paths beneath lib/, PYTHON_TEST_CUTS (pipe-separated
-fully qualified module names, each the first module of the next shard), and the
-recorded Ubuntu baseline timings in MODULE_TIMINGS. It does not parse test source,
-balance individual cases, or read live CI logs. Package paths must be importable;
-invalid/missing/unordered cuts, empty parts and a matrix size unequal to cuts + 1
-refuse before loading tests. New modules automatically belong to one range.
+Boundary: reads only test_*.py paths beneath lib/, the checked-in cuts file
+scripts/python-test-cuts.txt (or the PYTHON_TEST_CUTS environment override when
+present in the environment, pipe-separated), and the recorded Ubuntu baseline
+timings in MODULE_TIMINGS. In scripts/python-test-cuts.txt, blank lines and
+lines whose first non-space character is '#' are ignored; every other line must
+be one dotted Python identifier (no whitespace, inline comments, or pipes).
+It does not parse test source, balance individual cases, or read live CI logs.
+Package paths must be importable; missing or malformed cuts files,
+invalid/missing/unordered cuts, empty parts, and a shard count unequal to
+cuts + 1 refuse before loading or spawning tests. New modules automatically
+belong to one range.
+
+--all validates all shards up front and runs each shard sequentially in its own
+child Python process (-B -X utf8 -P) so each shard receives a fresh
+LUDICS_TEST_WATCHDOG timer, stopping on the first failing shard.
 
 Headroom check (check_headroom / --check-headroom): sums each shard's recorded
 Ubuntu baseline seconds, scales by SLOW_RUNNER_SCALE (1.4, from the slow Ubuntu
@@ -24,17 +33,20 @@ Imports/load_tests are not timed.
 """
 
 import argparse
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 import math
 import os
 from pathlib import Path
 import re
 import shlex
+import subprocess
 import sys
 import time
+from typing import Any
 import unittest
 
+DEFAULT_CUTS_FILE = Path(__file__).resolve().parent / "python-test-cuts.txt"
 SLOW_RUNNER_SCALE = 1.4
 MIN_HEADROOM_SECONDS = 30.0
 UNRECORDED_MODULE_SECONDS = 5.0
@@ -249,9 +261,69 @@ def run_modules(selected: list[str]):
     return unittest.TextTestRunner(verbosity=2).run(suite)
 
 
-def _parse_cuts() -> list[str]:
-    raw = os.environ.get("PYTHON_TEST_CUTS", "")
-    return raw.split("|") if raw else []
+def load_cuts(path: Path) -> list[str]:
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as error:
+        raise ValueError(f"cannot read cuts file {shlex.quote(str(path))}: {error}") from error
+    cuts: list[str] = []
+    for lineno, raw_line in enumerate(text.splitlines(), start=1):
+        entry = raw_line.strip()
+        if not entry or entry.startswith("#"):
+            continue
+        if not all(part.isidentifier() for part in entry.split(".")):
+            raise ValueError(
+                f"invalid cut in {shlex.quote(str(path))}:{lineno}: {shlex.quote(entry)}"
+            )
+        cuts.append(entry)
+    return cuts
+
+
+def resolve_cuts(
+    cuts_file: Path | None = None,
+    env: Mapping[str, str] | None = None,
+) -> list[str]:
+    environ = os.environ if env is None else env
+    if "PYTHON_TEST_CUTS" in environ:
+        raw = environ["PYTHON_TEST_CUTS"]
+        return raw.split("|") if raw else []
+    return load_cuts(DEFAULT_CUTS_FILE if cuts_file is None else cuts_file)
+
+
+def run_all_shards(
+    all_modules: list[str],
+    cuts: list[str],
+    *,
+    script_path: Path | None = None,
+    runner: Callable[..., subprocess.CompletedProcess[Any]] = subprocess.run,
+) -> int:
+    total = len(cuts) + 1
+    # Validate every shard before spawning any child process.
+    for index in range(total):
+        select(all_modules, cuts, f"{index}/{total}")
+    script = Path(__file__).resolve() if script_path is None else script_path
+    base_cmd = [sys.executable, "-B", "-X", "utf8"]
+    if sys.version_info >= (3, 11):
+        base_cmd.append("-P")
+    base_cmd.append(str(script))
+    started = time.monotonic()
+    for index in range(total):
+        shard = f"{index}/{total}"
+        completed = runner([*base_cmd, "--shard", shard], check=False)
+        rc = completed.returncode
+        if rc != 0:
+            print(
+                f"run-python-tests.py: shard {shard} failed (exit {rc})",
+                file=sys.stderr,
+                flush=True,
+            )
+            return 128 - rc if rc < 0 else rc
+    elapsed = time.monotonic() - started
+    print(
+        f"All {total} Python shards passed ({len(all_modules)} modules, {elapsed:.1f}s)",
+        flush=True,
+    )
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -259,9 +331,14 @@ def main(argv: list[str] | None = None) -> int:
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--shard", help="0-based I/N shard to list or run")
     mode.add_argument(
+        "--all",
+        action="store_true",
+        help="run every shard sequentially in its own process (fresh watchdog per shard)",
+    )
+    mode.add_argument(
         "--check-headroom",
         action="store_true",
-        help="validate PYTHON_TEST_CUTS headroom against MODULE_TIMINGS and exit",
+        help="validate shard cuts headroom against MODULE_TIMINGS and exit",
     )
     parser.add_argument("--list", action="store_true", help="list modules without importing them")
     parser.add_argument(
@@ -276,7 +353,18 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--watchdog requires --check-headroom")
 
     root = Path(__file__).resolve().parent.parent / "lib"
-    cuts = _parse_cuts()
+    try:
+        cuts = resolve_cuts()
+    except ValueError as error:
+        print(f"run-python-tests.py: {error}", file=sys.stderr)
+        return 1
+    if args.all:
+        try:
+            all_modules = modules(root)
+            return run_all_shards(all_modules, cuts)
+        except ValueError as error:
+            print(f"run-python-tests.py: {error}", file=sys.stderr)
+            return 1
     if args.check_headroom:
         watchdog = args.watchdog
         if watchdog is None:
