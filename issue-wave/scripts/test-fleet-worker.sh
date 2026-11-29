@@ -86,6 +86,7 @@ SECTIONS=(
   "usage"
   "section call listing"
   "shard selection"
+  "section leftover check"
   "section watchdog"
 )
 
@@ -7863,6 +7864,41 @@ expect "--shard with section arguments is refused" 1 "takes no section arguments
   env -u TEST_FLEET_WORKER_WATCH FLEET_WORKER_TEST_CUTS="${SECTIONS[7]}" "$BASH" "$HERE/test-fleet-worker.sh" --list --shard 0/2 usage
 expect "--shard with nothing after it is refused" 1 "want I/N after it" -- \
   env -u TEST_FLEET_WORKER_WATCH "$BASH" "$HERE/test-fleet-worker.sh" --shard
+}
+
+section "section leftover check" && {
+# ludics#1384: section_left inspects every fixture host, not only testbox. Plant reservation
+# leaks on `other` and a custom-roster host (`thirdbox`) inside "load" in a copy of this suite
+# and run `load` followed by `section call listing`: the leaking section ("load") must fail
+# naming both leaked records and their hosts, the run must exit 1, and the clean section after
+# it must not be falsely blamed for the same leftovers.
+lc="$TMP/leftover"; mir="$TMP/leftover/copy"
+mkdir -p "$mir/issue-wave/scripts" "$mir/scripts" "$lc/tmp"
+cp "$HERE/fleet-worker.sh" "$HERE/bg-run.sh" "$mir/issue-wave/scripts/"
+[ ! -f "$HERE/fleet-execution.py" ] || cp "$HERE/fleet-execution.py" "$mir/issue-wave/scripts/"
+cp "$HERE/../../scripts/py" "$mir/scripts/py"
+cp -R "$HERE/../../lib" "$mir/lib"
+plant='need_lease; jq -n '\''{request_id:"leak-other", wave:"w", worker:"w", transport:"subagent", issue:"o/r#1384", purpose:"second-host leak control", agent_host:"testbox", execution_host:"other", repository:"o/r", requested_revision:"origin/main", kind:"correctness"}'\'' > "$TMP/leak-other.json"; setup_step "could not reserve second-host leak control (setup)" env FLEET_BOXES="testbox other" "$FW" execution reserve "$TMP/leak-other.json"; jq -n '\''{request_id:"leak-third", wave:"w", worker:"w", transport:"subagent", issue:"o/r#1384", purpose:"third-host leak control", agent_host:"testbox", execution_host:"thirdbox", repository:"o/r", requested_revision:"origin/main", kind:"correctness"}'\'' > "$TMP/leak-third.json"; setup_step "could not reserve third-host leak control (setup)" env FLEET_BOXES="testbox other thirdbox" "$FW" execution reserve "$TMP/leak-third.json"'
+PLANT="$plant" awk '{ print } $0 == "section \"load\" && {" { print ENVIRON["PLANT"] }' "$HERE/test-fleet-worker.sh" \
+  > "$mir/issue-wave/scripts/test-fleet-worker.sh"
+if grep -qxF -- "$plant" "$mir/issue-wave/scripts/test-fleet-worker.sh"; then
+  env -u TEST_FLEET_WORKER_WATCH PATH="$SUITE_PATH" TMPDIR="$lc/tmp" FLEET_WORKER_TEST_SECTION_TIMEOUT=off \
+    "$BASH" "$mir/issue-wave/scripts/test-fleet-worker.sh" load "section call listing" > "$lc/out" 2>&1 </dev/null; rc=$?
+  out=$(cat "$lc/out")
+  if [ "$rc" -eq 1 ] &&
+      grep -Fxq 'FAIL: section "load" left outstanding: leak-other on other (reserved), leak-third on thirdbox (reserved)' <<<"$out"; then
+    ok "a reservation leaked on another fixture host (other or a custom-roster box) fails the leaking section by name, exit 1"
+  else
+    ko "non-testbox leak was not reported by the leaking section (rc=$rc) -- $out"
+  fi
+  if grep -Fq 'FAIL: section "section call listing" left outstanding' <<<"$out"; then
+    ko "a later clean section was falsely blamed for an earlier section's leak -- $out"
+  else
+    ok "...and the clean section after it is not re-blamed for the same leftovers"
+  fi
+else
+  ko "could not plant the second-host leak in the copy of the suite (setup)"
+fi
 }
 
 section "section watchdog" && {
