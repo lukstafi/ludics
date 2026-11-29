@@ -2,6 +2,7 @@
 leg` section drives the whole verb against a fake remote)."""
 
 import contextlib
+import errno
 import fcntl
 import io
 import json
@@ -530,12 +531,17 @@ class FailingLines(unittest.TestCase):
 
 
 class OwedReceipt(unittest.TestCase):
-    def _setup_repo(self, root: Path) -> tuple[Path, Path, str]:
+    def _setup_repo(self, root: Path) -> tuple[Path, Path, Path, str]:
         wt = root / "wt"
         wt.mkdir()
-        fw = root / "fw"
+        fw = root / "issue-wave" / "scripts" / "fleet-worker.sh"
+        fw.parent.mkdir(parents=True)
         fw.write_text('#!/bin/sh\nwhile [ "$1" != -- ]; do shift; done; shift; exec "$@"\n')
         fw.chmod(0o755)
+        py = root / "scripts" / "py"
+        py.parent.mkdir(parents=True)
+        py.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} "$@"\n')
+        py.chmod(0o755)
         hook = wt / "hook"
         hook.write_text(
             '#!/bin/sh\n'
@@ -549,18 +555,40 @@ class OwedReceipt(unittest.TestCase):
         subprocess.run(["git", "-c", "commit.gpgsign=false", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
                         "commit", "-q", "-m", "hook"], cwd=wt, check=True)
         head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=wt, text=True).strip()
-        return wt, fw, head
+        return wt, fw, py, head
+
+    def _write_injected_py(self, py: Path, patch_attr: str, target_path: Path, err_no: int, err_msg: str) -> None:
+        wrapper = (
+            "import errno, os, sys\n"
+            f"target = {str(target_path)!r}\n"
+            f"orig = os.{patch_attr}\n"
+            "def wrapped(path, *args, **kwargs):\n"
+            "    if os.fspath(path) == target:\n"
+            f"        raise OSError({err_no}, {err_msg!r}, path)\n"
+            "    return orig(path, *args, **kwargs)\n"
+            f"os.{patch_attr} = wrapped\n"
+            "assert sys.argv[1] == '-c'\n"
+            "code = sys.argv[2]\n"
+            "sys.argv = ['-c', *sys.argv[3:]]\n"
+            "exec(compile(code, '<receipt-link>', 'exec'), {'__name__': '__main__'})\n"
+        )
+        py.write_text(f"#!{sys.executable}\n{wrapper}")
+        py.chmod(0o755)
 
     def test_callback_receives_only_a_valid_pointer_target(self) -> None:
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
-            wt, fw, head = self._setup_repo(root)
+            wt, fw, _py, head = self._setup_repo(root)
             target = root / "receipt with trailing newline\n"
             target.mkdir()
             not_a_dir = root / "receipt-file"
             not_a_dir.write_text("not a directory\n")
             dangling_mid = root / "dangling-mid"
             dangling_mid.symlink_to(root / "no-such-dir")
+            enotdir_alias = root / "enotdir-alias"
+            enotdir_alias.symlink_to(f"{not_a_dir}/child")
+            enotdir_slash_alias = root / "enotdir-slash-alias"
+            enotdir_slash_alias.symlink_to(f"{not_a_dir}/")
             record = root / "record"
             pointer = root / "pointer"
             results = root / "results"
@@ -574,14 +602,18 @@ class OwedReceipt(unittest.TestCase):
                 ("malformed relative", 'ln -s "${1##*/}" "$FLEET_LEG_RECEIPT_LINK"', None,
                  "is malformed (must be an absolute path)\n"),
                 ("dangling missing", 'ln -s "$1/missing" "$FLEET_LEG_RECEIPT_LINK"', None,
-                 "is missing or inaccessible (dangling symlink)\n"),
+                 "is missing or inaccessible (dangling symlink:"),
                 ("dangling chained", 'ln -s "$3" "$FLEET_LEG_RECEIPT_LINK"', None,
-                 "is missing or inaccessible (dangling symlink)\n"),
+                 "is missing or inaccessible (dangling symlink:"),
                 ("non-directory target", 'ln -s "$2" "$FLEET_LEG_RECEIPT_LINK"', None,
                  "is not a directory\n"),
                 ("non-directory target trailing slash", 'ln -s "$2/" "$FLEET_LEG_RECEIPT_LINK"', None,
                  "is not a directory\n"),
                 ("non-directory target child", 'ln -s "$2/child" "$FLEET_LEG_RECEIPT_LINK"', None,
+                 "is not a directory\n"),
+                ("non-directory target via symlink", 'ln -s "$4" "$FLEET_LEG_RECEIPT_LINK"', None,
+                 "is not a directory\n"),
+                ("non-directory target trailing slash via symlink", 'ln -s "$5" "$FLEET_LEG_RECEIPT_LINK"', None,
                  "is not a directory\n"),
             )
             for label, runner, expected, diagnostic in cases:
@@ -594,7 +626,8 @@ class OwedReceipt(unittest.TestCase):
                     done = subprocess.run(
                         [RUNS_BASH, "-c", RUNS_SCRIPT, "x", str(wt), "", str(results), "testbox", str(fw), head, "", "",
                          "hook", "req", str(record), str(pointer), "2", "--deadline", "30",
-                         RUNS_BASH, "-ec", runner, "x", str(target), str(not_a_dir), str(dangling_mid)],
+                         RUNS_BASH, "-ec", runner, "x", str(target), str(not_a_dir), str(dangling_mid),
+                         str(enotdir_alias), str(enotdir_slash_alias)],
                         capture_output=True, text=True, env={**os.environ, "EXPECTED": expected or ""},
                     )
                     self.assertEqual(done.returncode, 0, done.stderr)
@@ -605,36 +638,61 @@ class OwedReceipt(unittest.TestCase):
                     else:
                         self.assertEqual(done.stderr, "hook invoked\nhook received expected value\n")
 
-    def test_unreadable_pointer_skips_publication_with_readlink_diagnostic(self) -> None:
+    def test_lstat_eio_skips_publication_while_absent_pointer_runs_hook(self) -> None:
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
-            wt, fw, head = self._setup_repo(root)
-            target = root / "receipt-dir"
-            target.mkdir()
-            bad_bin = root / "bad-bin"
-            bad_bin.mkdir()
-            bad_readlink = bad_bin / "readlink"
-            bad_readlink.write_text('#!/bin/sh\necho "readlink: simulated failure" >&2\nexit 13\n')
-            bad_readlink.chmod(0o755)
+            wt, fw, py, head = self._setup_repo(root)
             record = root / "record"
             pointer = root / "pointer"
             results = root / "results"
+            # Control: genuinely absent pointer in the same searchable directory invokes the hook.
             results.write_text("")
-            env = {**os.environ, "PATH": f"{bad_bin}:{os.environ.get('PATH', '')}", "EXPECTED": "unset"}
+            control = subprocess.run(
+                [RUNS_BASH, "-c", RUNS_SCRIPT, "x", str(wt), "", str(results), "testbox", str(fw), head, "", "",
+                 "hook", "req", str(record), str(pointer), "2", "--deadline", "30",
+                 RUNS_BASH, "-ec", "true"],
+                capture_output=True, text=True, env={**os.environ, "EXPECTED": "unset"},
+            )
+            self.assertEqual(control.returncode, 0, control.stderr)
+            self.assertEqual(control.stderr, "hook invoked\nhook received expected value\n")
+            # Injected EIO on lstat(pointer) must skip publication rather than calling the hook with unset dir.
+            self._write_injected_py(py, "lstat", pointer, errno.EIO, "Input/output error")
+            results.write_text("")
+            done = subprocess.run(
+                [RUNS_BASH, "-c", RUNS_SCRIPT, "x", str(wt), "", str(results), "testbox", str(fw), head, "", "",
+                 "hook", "req", str(record), str(pointer), "2", "--deadline", "30",
+                 RUNS_BASH, "-ec", "true"],
+                capture_output=True, text=True, env={**os.environ, "EXPECTED": "unset"},
+            )
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertIn("WARNING: owed-record hook skipped: receipt pointer lookup failed (Input/output error)\n", done.stderr)
+            self.assertNotIn("hook invoked", done.stderr)
+
+    def test_unreadable_pointer_skips_publication_with_readlink_diagnostic(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            wt, fw, py, head = self._setup_repo(root)
+            target = root / "receipt-dir"
+            target.mkdir()
+            record = root / "record"
+            pointer = root / "pointer"
+            results = root / "results"
+            self._write_injected_py(py, "readlink", pointer, errno.EACCES, "Permission denied")
+            results.write_text("")
             done = subprocess.run(
                 [RUNS_BASH, "-c", RUNS_SCRIPT, "x", str(wt), "", str(results), "testbox", str(fw), head, "", "",
                  "hook", "req", str(record), str(pointer), "2", "--deadline", "30",
                  RUNS_BASH, "-ec", 'ln -s "$1" "$FLEET_LEG_RECEIPT_LINK"', "x", str(target)],
-                capture_output=True, text=True, env=env,
+                capture_output=True, text=True, env={**os.environ, "EXPECTED": "unset"},
             )
             self.assertEqual(done.returncode, 0, done.stderr)
-            self.assertIn("WARNING: owed-record hook skipped: receipt pointer is unreadable (readlink exit 13)", done.stderr)
+            self.assertIn("WARNING: owed-record hook skipped: receipt pointer is unreadable (readlink failed: Permission denied)\n", done.stderr)
             self.assertNotIn("hook invoked", done.stderr)
 
     def test_missing_or_unsearchable_pointer_directory_skips_publication(self) -> None:
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
-            wt, fw, head = self._setup_repo(root)
+            wt, fw, _py, head = self._setup_repo(root)
             ptr_dir = root / "ptr-dir"
             ptr_dir.mkdir()
             record = root / "record"
@@ -667,6 +725,26 @@ class OwedReceipt(unittest.TestCase):
                 self.assertIn("WARNING: owed-record hook skipped: receipt pointer directory", done.stderr)
                 self.assertIn("is missing or unsearchable", done.stderr)
                 self.assertNotIn("hook invoked", done.stderr)
+
+    def test_helper_failure_skips_publication(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            wt, fw, py, head = self._setup_repo(root)
+            py.write_text("#!/bin/sh\nexit 7\n")
+            py.chmod(0o755)
+            record = root / "record"
+            pointer = root / "pointer"
+            results = root / "results"
+            results.write_text("")
+            done = subprocess.run(
+                [RUNS_BASH, "-c", RUNS_SCRIPT, "x", str(wt), "", str(results), "testbox", str(fw), head, "", "",
+                 "hook", "req", str(record), str(pointer), "2", "--deadline", "30",
+                 RUNS_BASH, "-ec", "true"],
+                capture_output=True, text=True, env={**os.environ, "EXPECTED": "unset"},
+            )
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertIn("WARNING: owed-record hook skipped: receipt pointer inspection failed (exit 7)\n", done.stderr)
+            self.assertNotIn("hook invoked", done.stderr)
 
 
 class BackendPinTo(unittest.TestCase):
