@@ -201,9 +201,9 @@ _NON_WORD_RIGHT = r"(?![A-Za-z0-9]|_+[A-Za-z0-9])"
 # gpt-6.2-sol_ keep their closing '_'). When opened by leading emphasis underscores (?P<lead>_+),
 # internal '_+' continuations additionally require a following [A-Za-z0-9] so closing emphasis
 # before punctuation/prose (_codex/topic_-private, _claude-opus-5-5_-specific) stops before '_'.
-_PLAIN_BRANCH_TAIL = r"(?:_*[A-Za-z0-9-](?:[A-Za-z0-9._-]*[A-Za-z0-9-])?|_+(?![A-Za-z0-9]))"
+_PLAIN_BRANCH_TAIL = r"(?:[A-Za-z0-9_-](?:[A-Za-z0-9._-]*[A-Za-z0-9-])?(?<!_)|_+(?![A-Za-z0-9]))"
 _EMPH_BRANCH_TAIL = (
-    r"(?:(?:[A-Za-z0-9-]|_+(?=[A-Za-z0-9]))"
+    r"(?:(?:[A-Za-z0-9-]|_+(?=[A-Za-z0-9]|\.[A-Za-z0-9-]))"
     r"(?:[A-Za-z0-9-]|_+(?=[A-Za-z0-9])|\.(?=[A-Za-z0-9-]|_+[A-Za-z0-9]))*"
     r"|_+(?![A-Za-z0-9]))"
 )
@@ -1083,12 +1083,18 @@ def _scrub_branches_and_dynamic(text: str, dynamic_terms: tuple[str, ...]) -> tu
         elif (dyn_m.start(), -(dyn_m.end() - dyn_m.start()), 0) < (br_m.start(), -(br_m.end() - br_m.start()), 1):
             start, end, repl = dyn_m.start(), dyn_m.end(), f"{dyn_m.group('lead')}[agent]"
             dyn_m = None
-            # When an accepted dynamic match crosses into an arm branch that extends past it
-            # (e.g. --scrub openai/codex on openai/codex/private-v9), redact through the branch's
-            # end so advancing cursor cannot expose the trailing branch suffix.
-            if br_m.start() < end < br_m.end():
-                end = br_m.end()
-                br_m = None
+            # Advance past every arm branch starting inside the accepted dynamic span, extending
+            # end through any branch that crosses past it (e.g. --scrub openai/codex on
+            # openai/codex/private-v9, or --scrub "codex/topic gemini" on
+            # "codex/topic gemini/w1125-999").
+            while br_m is not None and br_m.start() < end:
+                if br_m.end() > end:
+                    end = br_m.end()
+                    br_m = None
+                    break
+                br_m = _ARM_BRANCH_RE.search(text, br_m.end())
+                if br_m is None:
+                    br_done = True
         else:
             start, end, repl = br_m.start(), br_m.end(), f"{br_m.group('lead') or ''}[branch]"
             br_m = None
