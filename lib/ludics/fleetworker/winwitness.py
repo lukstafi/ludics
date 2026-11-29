@@ -577,6 +577,17 @@ def execute(plan: Plan, f: IO[str]) -> int:
 # --- the verb -----------------------------------------------------------------------------------
 
 
+def _alias_ownership_error(site_key: str, row_idx: int, aliases: tuple[str, ...],
+                           rows: list[EndpointRow], owner: dict[str, int], site_path: str) -> str | None:
+    row = rows[row_idx]
+    for alias in aliases:
+        other_idx = owner.get(alias)
+        if other_idx is not None and other_idx != row_idx:
+            return (f"site alias {alias} of {site_key} belongs to {rows[other_idx].box}'s box,"
+                    f" not {row.box}'s ({shown(site_path)})")
+    return None
+
+
 def _entry_identity(raw: Any, default_wake: str) -> tuple[str, tuple[str, ...]]:
     """Read only box-identity fields (``wake`` and ``aliases``) for cross-entry matching; full
     validation of staging settings runs via ``site_entry`` on the selected box alone."""
@@ -628,25 +639,38 @@ def _resolve_box(site_raw: Any, site_path: str, req_linux: str, req_win: str, ro
         maps[wake] = parsed_map
         return parsed_map
 
-    entries: list[tuple[str, str, int | None, tuple[str, ...]]] = []
+    entries: list[tuple[str, str, int | None, tuple[str, ...], tuple[str, ...]]] = []
     map_errors: list[str] = []
     for key in site_dict:
         wake, declared_aliases = _entry_identity(site_dict[key], default_wake)
         loaded = load_map(wake)
         if isinstance(loaded, str):
             map_errors.append(loaded)
-            entries.append((key, wake, None, tuple(dict.fromkeys((key, *declared_aliases)))))
+            entries.append((key, wake, None, declared_aliases, tuple(dict.fromkeys((key, *declared_aliases)))))
             continue
         rows, owner = loaded
         row_idx = owner.get(key)
         row_aliases = rows[row_idx].aliases if row_idx is not None else (key,)
-        entries.append((key, wake, row_idx, tuple(dict.fromkeys((*row_aliases, *declared_aliases)))))
+        entries.append((key, wake, row_idx, declared_aliases, tuple(dict.fromkeys((*row_aliases, *declared_aliases)))))
 
-    matched = [entry for entry in entries if req_linux in entry[3]]
+    matched = [entry for entry in entries if req_linux in entry[4]]
     if not matched:
-        verified = tuple(dict.fromkeys(
-            alias for _, _, row_idx, entry_aliases in entries if row_idx is not None for alias in entry_aliases
-        ))
+        verified_list: list[str] = []
+        for key, wake, row_idx, declared_aliases, entry_aliases in entries:
+            if row_idx is None:
+                continue
+            loaded_entry = maps[wake]
+            assert not isinstance(loaded_entry, str)
+            e_rows, e_owner = loaded_entry
+            if _alias_ownership_error(key, row_idx, declared_aliases, e_rows, e_owner, site_path) is not None:
+                continue
+            if any(
+                o_key != key and ((o_wake == wake and o_row_idx == row_idx) or any(a in o_aliases for a in entry_aliases))
+                for o_key, o_wake, o_row_idx, _, o_aliases in entries
+            ):
+                continue
+            verified_list.extend(entry_aliases)
+        verified = tuple(dict.fromkeys(verified_list))
         if map_errors:
             accepted_clause = f" (accepted from readable maps: {', '.join(verified)})" if verified else ""
             die(f"execution windows-witness: the site names no entry for {req_linux}{accepted_clause};"
@@ -677,14 +701,12 @@ def _resolve_box(site_raw: Any, site_path: str, req_linux: str, req_win: str, ro
 
     row_idx = owner[site_key]
     row = rows[row_idx]
-    for alias in site.aliases:
-        other_idx = owner.get(alias)
-        if other_idx is not None and other_idx != row_idx:
-            die(f"execution windows-witness: site alias {alias} of {site_key} belongs to {rows[other_idx].box}'s box,"
-                f" not {row.box}'s ({shown(site_path)})")
+    alias_err = _alias_ownership_error(site_key, row_idx, site.aliases, rows, owner, site_path)
+    if alias_err is not None:
+        die(f"execution windows-witness: {alias_err}")
     box_aliases = tuple(dict.fromkeys((*row.aliases, *site.aliases)))
 
-    for other_key, other_wake, other_row_idx, other_aliases in entries:
+    for other_key, other_wake, other_row_idx, _, other_aliases in entries:
         if other_key == site_key:
             continue
         if other_wake == site.wake and other_row_idx == row_idx:

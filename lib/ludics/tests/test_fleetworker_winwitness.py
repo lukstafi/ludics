@@ -295,6 +295,21 @@ class Planning(unittest.TestCase):
         self.assertIn("accepted: rog, rog-nv-linux, rog-nv-win, rog-nv-wsl, rog-lan", typo_clean)
         self.assertNotIn("retired", typo_clean)
 
+        # An entry whose declared alias belongs to another box in the endpoint map is disqualified from
+        # advertised accepted names in partial-map refusals too.
+        with open(self.site, "w") as f:
+            json.dump({
+                "rog-nv-linux": {"windows_host": "rog-lan", "aliases": ["minix-amd-win"], "root": "C:/witness/"},
+                "retired": {"windows_host": "retired-win", "root": "C:/witness/"},
+                "minix-amd-linux": {"windows_host": "minix-amd-win", "root": "/not-a-windows-path",
+                                    "wake": "/nonexistent/wake"},
+            }, f)
+        typo_conflict = refusal(lambda: self.plan(message(block(linux_host="rogg", windows_host="rog-nv-win"))))
+        self.assertIn("no entry for rogg", typo_conflict)
+        self.assertNotIn("minix-amd-win", typo_conflict)
+        self.assertNotIn("accepted from readable maps", typo_conflict)
+        self.assertIn("/nonexistent/wake is not an executable file", typo_conflict)
+
     def test_unknown_and_ambiguous_aliases_refuse_with_accepted_names(self) -> None:
         with open(self.site, "w") as f:
             json.dump({"rog-nv-linux": {"windows_host": "rog-lan", "root": "C:/witness/"}}, f)
