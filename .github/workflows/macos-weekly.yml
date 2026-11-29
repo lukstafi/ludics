@@ -36,10 +36,11 @@ name: macos suites
 # suite has its `run:` line in this file, which check-prompts.sh's fixture register holds.
 #
 # THE SHAPE. skill-scripts.yml's THE CAPS hold here too: a 30-minute ceiling, a p90 target of 20,
-# and a job over the ceiling is split. The suites are spread over six runner assignments, which a
+# and a job over the ceiling is split. The suites are spread over eight runner assignments, which a
 # weekly run can afford (per push, ludics-lite#55 measured each extra macOS assignment as one more
 # draw from a heavy-tailed queue): ship-pr's suites in two jobs, the repo and fleet guards in one,
-# and the fleet launcher suite as a three-row `--shard` matrix (it was 1946s at p90 as one step).
+# and the fleet launcher suite as a five-row `--shard` matrix (three rows in ludics#974, expanded to
+# five in ludics#1414 after shard 2 crossed the 20-minute cap).
 # Each step runs after an earlier one fails (`if: !cancelled()`) and names its suite in an
 # `::error` annotation when it fails. The figures at each job are step p90s over the old jobs'
 # 8-11 green runs on macos-26-arm64 from 2026-11-04 (ludics#974's PR), summed per job, x1.5,
@@ -259,17 +260,21 @@ jobs:
     # The fleet launcher suite, one contiguous part of its sections per row (`--shard`, cut at
     # FLEET_WORKER_TEST_CUTS); the row passes job-index/job-total, so a matrix that loses a row no
     # longer matches the cut list and the suite refuses it, and a new section lands in some part.
-    # Cut at `unstick` and `execution tip-run`: the sections' macOS p90s sum to 648s, 618s and
-    # ~743s, ~36s of setup each, x1.5. The suite's default 600 s section watchdog stands (`unstick`,
-    # p90 446s here, is the slowest). fail-fast off, so one red row does not cancel the others into
+    # Five rows since ludics#1414, after the old shard 2 hit 1198s on 2026-11-22 (run 44986007912)
+    # and timed out at 20m on 2026-11-29 (run 46225776497). Cut at `failure verdicts`,
+    # `codex workers`, `execution revisions resolve` and `prs (the supervision read)`: the
+    # sections' maxes across weekly runs 42447706349..46225776497 sum to 687s, 564s, 538s, 626s and
+    # ~532s, plus ~36s of setup each; ceil(1.5 x 723 / 60) = 19, keeping the 20-minute cap with
+    # headroom for suite growth. The suite's default 600 s section watchdog stands (`unstick`, max
+    # 463s here, is the slowest). fail-fast off, so one red row does not cancel the others into
     # stopped, unjudged ones.
     strategy:
       fail-fast: false
       matrix:
-        part: [0, 1, 2]
+        part: [0, 1, 2, 3, 4]
     timeout-minutes: 20
     env:
-      FLEET_WORKER_TEST_CUTS: unstick|execution tip-run
+      FLEET_WORKER_TEST_CUTS: failure verdicts|codex workers|execution revisions resolve|prs (the supervision read)
     steps:
       - uses: actions/checkout@v4
         with:

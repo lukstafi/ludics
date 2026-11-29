@@ -2303,12 +2303,16 @@ sleep 1; tmux -L "$FLEET_TMUX_SOCKET" kill-session -t iw-wv
 expect "a killed session with no exit record is VANISHED, exit 3" 3 "VANISHED testbox/wv" -- "$FW" attach testbox wv --interval 1
 expect "relaunching a vanished name refuses without --replace" 1 "left no exit record" -- "$FW" launch testbox wv --target-repo example/project --kind claude --brief "$brief" --cwd "$proj"
 # An orphan: tmux gone, a process still carrying the worker's state dir. Supervision must see it.
-bash -c 'sleep 4; :' claude "$ISSUE_WAVE_STATE/workers/wv/" >/dev/null 2>&1 & disown; sleep 0.5
+bash -c 'trap "kill \$! 2>/dev/null; exit 0" TERM; sleep 30 & wait' claude "$ISSUE_WAVE_STATE/workers/wv/" >/dev/null 2>&1 & orphan=$!; sleep 0.5
 expect "status reports an orphaned CLI as ORPHANED" 0 "ORPHANED testbox/wv" -- "$FW" status testbox wv
 expect "ls reports it as ORPHANED too" 0 "testbox/wv ORPHANED" -- "$FW" ls testbox
+kill "$orphan" 2>/dev/null; wait "$orphan" 2>/dev/null
+# Fresh orphan for attach so slow status/ls runs on macOS CI cannot consume its lifetime before t0 (ludics#1414).
+bash -c 'trap "kill \$! 2>/dev/null; exit 0" TERM; sleep 5 & wait' claude "$ISSUE_WAVE_STATE/workers/wv/" >/dev/null 2>&1 & orphan=$!; sleep 0.5
 t0=$(date +%s)
 expect "attach waits for the orphan to exit and then reports VANISHED" 3 "VANISHED testbox/wv" -- "$FW" attach testbox wv --interval 1
-[ $(( $(date +%s) - t0 )) -ge 2 ] && ok "attach held while the orphan lived" || ko "attach returned before the orphan exited"
+[ $(( $(date +%s) - t0 )) -ge 2 ] && ! kill -0 "$orphan" 2>/dev/null && ok "attach held while the orphan lived" || ko "attach returned before the orphan exited"
+kill "$orphan" 2>/dev/null; wait "$orphan" 2>/dev/null
 # ludics-lite#361: a DONE turn that ended announcing a pending wait is marked, not failed.
 printf 'The watch is ARMED; it will wake me\n' > "$TMP/strand.md"
 "$FW" launch testbox wst --target-repo example/project --kind claude --brief "$TMP/strand.md" --cwd "$proj" >/dev/null
