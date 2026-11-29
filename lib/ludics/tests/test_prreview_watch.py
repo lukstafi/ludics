@@ -24,7 +24,7 @@ from pathlib import Path
 from ludics import proc
 from ludics.prreview.core import GhSession, Json, load_config
 from ludics.prreview.watch import _cut_f12, item_about_head, tmp_sweep_stale  # pyright: ignore[reportPrivateUsage]
-from ludics.prreview.clock import FileClock, age_of, fmt_age, freshest_age
+from ludics.prreview.clock import FileClock, FuncClock, age_of, fmt_age, freshest_age
 from ludics.prreview.jqsem import (
     JqError,
     cmp,
@@ -35,8 +35,9 @@ from ludics.prreview.jqsem import (
     onig,
     sort_by,
 )
-from ludics.prreview.feeds import Ctx
+from ludics.prreview.feeds import Ctx, Head
 from ludics.prreview.poll import (
+    CODEX_ABOUT_OPEN,
     fold_codex_about,
     fold_inline,
     item_line,
@@ -176,6 +177,85 @@ class Pieces(unittest.TestCase):
         self.assertTrue(item_about_head("1111111", ""), "an unread head holds nothing back")
         self.assertFalse(item_about_head("1111111", "2222222bbbb"))
 
+    def test_comment_about_other_head_boundary(self) -> None:
+        from ludics.prreview.state import comment_about_other_head
+
+        h1 = "1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        h2 = "2222222bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        now = float(fromdateiso8601("2026-09-21T14:13:20Z"))
+        head_at = "2026-09-21T14:12:20Z"
+        pr_created = "2026-09-21T14:00:00Z"
+        env_body = (
+            "To use Codex here, [create an environment for this repo]"
+            "(https://chatgpt.com/codex/cloud/settings/environments)."
+        )
+        git_other = (
+            "Codex Review: Something went wrong. Try again later by commenting \"@codex review\".\n"
+            f"Provided git ref {h1} does not exist"
+        )
+        git_current = (
+            "Codex Review: Something went wrong. Try again later by commenting \"@codex review\".\n"
+            f"Provided git ref {h2[:10]} does not exist"
+        )
+        git_noref = "Codex Review: Something went wrong. Try again later by commenting \"@codex review\"."
+        receipt_body = (
+            "<!-- codex-review-receipt:v1 -->\n\n"
+            "Codex Review: Didn't find any major issues. Swish!\n\n"
+            f"{CODEX_ABOUT_OPEN}\nboilerplate\n</details>\n"
+        )
+
+        def make_ctx(commit_date: str | None) -> tuple[Ctx, list[list[str]]]:
+            calls: list[list[str]] = []
+
+            def run(_tool: str, args: Sequence[str]) -> proc.Completed:
+                calls.append(list(args))
+                if commit_date is None:
+                    return proc.Completed(1, "", "gh: 500")
+                return proc.Completed(0, commit_date + "\n", "")
+
+            session = GhSession(load_config({"REPO": "o/r", "SHIP_PR_API_ATTEMPTS": "1"}), run=run, sleep=lambda _s: None)
+            return Ctx(session, "o/r", "r", FuncClock(time=lambda: now, sleep=lambda _s: None), 600), calls
+
+        def comment(body: str, at: Json, login: str = "r[bot]") -> dict[str, Json]:
+            return {"id": 700, "user": {"login": login}, "created_at": at, "body": body}
+
+        head = Head(h2, "clean", pr_created, "")
+        ctx, calls = make_ctx(head_at)
+        self.assertTrue(comment_about_other_head(ctx, comment(git_other, "2026-09-21T14:13:00Z"), head),
+                        "Provided git ref naming another head beats a newer timestamp")
+        self.assertEqual(calls, [], "ref mismatch needs no commit-date API call")
+        self.assertFalse(comment_about_other_head(ctx, comment(git_current, "2026-09-21T14:05:00Z"), head),
+                         "Provided git ref naming this head is never suppressed by an older timestamp")
+        self.assertTrue(comment_about_other_head(ctx, comment(env_body, "2026-09-21T14:10:00Z"), head),
+                        "env init failure predating head_at")
+        self.assertTrue(comment_about_other_head(ctx, comment(env_body, head_at), head),
+                        "env init failure at head_at is not attributed to this head by status_state")
+        self.assertFalse(comment_about_other_head(ctx, comment(env_body, "2026-09-21T14:12:20.500Z"), head),
+                         "fractional second after head_at is NOT before floor")
+        self.assertFalse(comment_about_other_head(ctx, comment(env_body, "2026-09-21T14:12:21Z"), head),
+                         "env init failure after head_at belongs to this head")
+        self.assertTrue(comment_about_other_head(ctx, comment(git_noref, "2026-09-21T14:10:00Z"), head),
+                        "ref-less git init failure predating head_at")
+        self.assertFalse(comment_about_other_head(ctx, comment(git_noref, "2026-09-21T14:12:21Z"), head),
+                         "ref-less git init failure after head_at stays actionable")
+        self.assertTrue(comment_about_other_head(ctx, comment(receipt_body, "2026-09-21T14:12:19Z"), head),
+                        "commit-less receipt strictly before head_at")
+        self.assertFalse(comment_about_other_head(ctx, comment(receipt_body, head_at), head),
+                         "commit-less receipt at head_at matches _receipt_binding and stays actionable")
+        self.assertFalse(comment_about_other_head(ctx, comment("Codex Review: no commit named here", "2026-09-01T00:01:00Z"), head),
+                         "arbitrary unstamped comment stays actionable (fail-closed)")
+        self.assertFalse(comment_about_other_head(ctx, comment("<!-- codex-pull-request-review-summary -->\n" + env_body, "2026-09-01T00:01:00Z"), head))
+        self.assertFalse(comment_about_other_head(ctx, comment(env_body, "2026-09-21T14:10:00Z", login="other"), head))
+        self.assertFalse(comment_about_other_head(ctx, comment(env_body, "not-a-timestamp"), head))
+        self.assertFalse(comment_about_other_head(ctx, comment(env_body, "2026-09-21T14:10:00Z"), Head("", "unread", pr_created, "err")))
+
+        ctx_future, _ = make_ctx("2099-01-01T00:00:00Z")
+        self.assertFalse(comment_about_other_head(ctx_future, comment(env_body, "2026-09-21T14:10:00Z"), head),
+                         "future commit date fails closed")
+        ctx_err, _ = make_ctx(None)
+        self.assertFalse(comment_about_other_head(ctx_err, comment(receipt_body, "2026-09-21T14:10:00Z"), head),
+                         "unreadable commit date fails closed")
+
     def test_cut_keeps_a_line_without_the_delimiter(self) -> None:
         self.assertEqual((_cut_f12("a|run|text|more"), _cut_f12("plain")), ("a|run", "plain"))
 
@@ -272,6 +352,94 @@ class EndToEnd(unittest.TestCase):
                 )
                 with open(self.clock) as f:
                     self.assertEqual(int(f.read()), 1790000000 + 60, "two 30s pauses, on the file clock")
+
+    def test_watermarkless_watch_waits_past_older_head_items(self) -> None:
+        h1 = "1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        h2 = "2222222bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        summary_table = (
+            "<!-- codex-pull-request-review-summary -->\n"
+            f"| Code Review | ✅ **Completed** <relative-time datetime=\"2026-09-21T14:11:00Z\">now</relative-time> | `{h1[:7]}` | Manual request |"
+        )
+        env_failure = (
+            "To use Codex here, [create an environment for this repo]"
+            "(https://chatgpt.com/codex/cloud/settings/environments)."
+        )
+        stamped_receipt = (
+            "<!-- codex-review-receipt:v1 -->\n\n"
+            "Codex Review: Didn't find any major issues. Swish!\n\n"
+            f"**Reviewed commit:** `{h1[:10]}`\n"
+        )
+        commitless_receipt = (
+            "<!-- codex-review-receipt:v1 -->\n\n"
+            "Codex Review: Didn't find any major issues. Swish!\n\n"
+            f"{CODEX_ABOUT_OPEN}\nboilerplate\n</details>\n"
+        )
+
+        def setup_pr(comments: list[dict[str, Json]], reviews: list[dict[str, Json]] | None = None) -> None:
+            routes: dict[str, dict[str, str | int]] = {
+                "repos/o/r/issues/7/reactions?per_page=100": {"stdout": "[]\n"},
+                "repos/o/r/issues/7/comments?per_page=100": {"stdout": json.dumps(comments) + "\n"},
+                "repos/o/r/pulls/7/reviews?per_page=100": {"stdout": json.dumps(reviews or []) + "\n"},
+                "repos/o/r/pulls/7/comments?per_page=100": {"stdout": "[]\n"},
+                "repos/o/r/pulls/7": {"stdout": f"{h2}\tclean\t2026-09-21T14:00:00Z\n"},
+                f"repos/o/r/commits/{h2}": {"stdout": "2026-09-21T14:12:20Z\n"},
+            }
+            for r in reviews or []:
+                routes[f"repos/o/r/pulls/7/reviews/{r['id']}/comments?per_page=100"] = {"stdout": "[]\n"}
+            self.answer(routes)
+
+        older_env_and_receipt: list[dict[str, Json]] = [
+            {"id": 700, "user": {"login": "chatgpt-codex-connector[bot]"},
+             "created_at": "2026-09-21T14:10:00Z", "updated_at": "2026-09-21T14:10:00Z", "body": env_failure},
+            {"id": 701, "user": {"login": "chatgpt-codex-connector[bot]"},
+             "created_at": "2026-09-21T14:11:00Z", "updated_at": "2026-09-21T14:11:00Z", "body": summary_table},
+            {"id": 702, "user": {"login": "chatgpt-codex-connector[bot]"},
+             "created_at": "2026-09-21T14:11:30Z", "updated_at": "2026-09-21T14:11:30Z", "body": stamped_receipt},
+        ]
+        older_commitless_receipt: list[dict[str, Json]] = [
+            {"id": 701, "user": {"login": "chatgpt-codex-connector[bot]"},
+             "created_at": "2026-09-21T14:11:00Z", "updated_at": "2026-09-21T14:11:00Z", "body": summary_table},
+            {"id": 703, "user": {"login": "chatgpt-codex-connector[bot]"},
+             "created_at": "2026-09-21T14:11:30Z", "updated_at": "2026-09-21T14:11:30Z", "body": commitless_receipt},
+        ]
+
+        for entry in self.entries():
+            for label, comments, expected_count, expected_mark in (
+                ("pr1400-env-and-receipt", older_env_and_receipt, "2 item(s)", "watermark: 0,702,0"),
+                ("older-commitless-receipt", older_commitless_receipt, "1 item(s)", "watermark: 0,703,0"),
+            ):
+                with self.subTest(entry=entry[0], case=label):
+                    setup_pr(comments)
+                    with open(self.clock, "w") as f:
+                        f.write("1790000000\n")
+                    done = self.run_cmd(entry, "watch", "o/r#7", "--no-nudge",
+                                        WATCH_INTERVAL="30", WATCH_TIMEOUT="60")
+                    self.assertEqual(done.returncode, 1, done.stderr)
+                    self.assertIn(f"{expected_count} NOT about head {h2[:7]}", done.stderr)
+                    self.assertNotIn("ending the wait on summary", done.stderr)
+                    lines = done.stdout.splitlines()
+                    self.assertEqual(lines[-1], expected_mark)
+                    self.assertTrue(lines[0].startswith(f"no reviewer activity about head {h2[:7]} in 60s"), lines[0])
+                    with open(self.clock) as f:
+                        self.assertEqual(int(f.read()), 1790000000 + 60, "waited out the window instead of exiting at once")
+
+            with self.subTest(entry=entry[0], case="current-head-round-ends-wait"):
+                setup_pr(
+                    older_env_and_receipt,
+                    reviews=[{
+                        "id": 501, "user": {"login": "chatgpt-codex-connector[bot]"},
+                        "state": "COMMENTED", "commit_id": h2,
+                        "submitted_at": "2026-09-21T14:13:00Z", "body": "finding on new head",
+                    }],
+                )
+                with open(self.clock, "w") as f:
+                    f.write("1790000000\n")
+                done = self.run_cmd(entry, "watch", "o/r#7", "--no-nudge",
+                                    WATCH_INTERVAL="30", WATCH_TIMEOUT="60")
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertIn(f"ending the wait on review id=501 state=COMMENTED commit={h2[:7]}", done.stderr)
+                self.assertIn(f"--- review id=501 state=COMMENTED commit={h2[:7]}", done.stdout)
+                self.assertEqual(done.stdout.splitlines()[-1], "watermark: 0,702,501")
 
     @unittest.skipUnless(os.name == "posix", "retention locking and SIGKILL need POSIX")
     def test_abandoned_merge_build_staging_is_reaped(self) -> None:

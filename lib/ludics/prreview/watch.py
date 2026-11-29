@@ -8,7 +8,19 @@ of them carry the incidents behind every rule kept here -- they are pr-review.sh
 parent commit (``git show 14f2ca7:ship-pr/scripts/pr-review.sh``); read them before changing one:
 
 - the wait ends only on reviewer activity ABOUT the head being watched (ludics-lite#72); items
-  about another commit are printed for the record on stderr and the watermark moves past them;
+  about another commit are printed for the record on stderr and the watermark moves past them.
+  Watermark / head-matching boundary (ludics#1403): a watermark-less ``watch`` still starts from
+  ``0,0,0`` with no synthetic default watermark (a higher-id late item about an older head must not
+  hide a lower-id item about the current head), and sparing a first watch from replaying history on
+  stderr (ludics#77's residual bullet) remains separate. Stamped items (``inline``'s
+  ``original_commit_id``, ``review``'s ``commit_id``, ``summary``'s ``Reviewed commit:`` footer)
+  match ``head.sha`` by prefix (``item_about_head``). Unstamped reviewer issue comments
+  (``commit=-``) are treated as ``NOT about head`` only through ``state.comment_about_other_head``'s
+  fail-closed allowlist (``INIT_FAILURE_GIT_RE`` naming another ``Provided git ref``,
+  ``INIT_FAILURE_ENV_RE`` or ref-less ``INIT_FAILURE_GIT_RE`` at/before the head's readable arrival
+  floor, and ``COMMITLESS_RECEIPT_RE`` strictly before that floor). Any other unstamped comment,
+  any unstamped ``inline``/``review`` item, an unread head, or an unreadable/future commit date
+  stays actionable and ends the wait as before;
 - every verdict that says "nothing is coming" polls once more first, re-reads the state, and is
   withheld (exit 3) when either did not answer -- a nudge over a round that just landed clears
   the 👍 it was about to get;
@@ -72,6 +84,7 @@ from ludics.prreview.core import (
     GhOk,
     GhSession,
     GhUnanswered,
+    Json,
     die,
     mark_of,
     pr_arg,
@@ -91,6 +104,7 @@ from ludics.prreview.state import (
     Rounds,
     State,
     approval_gate,
+    comment_about_other_head,
     gated_state,
     is_init_failure,
     nudge_read,
@@ -402,12 +416,16 @@ class Watch:
         elif not head.sha:
             self.last_head = ""
         try:
+            reviewer_comments = {
+                jstr(idx(c, "id")): c for c in self.ctx.snap.comments
+                if login_is(c, self.ctx.reviewer)
+            }
             failures = {
-                jstr(idx(c, "id")) for c in self.ctx.snap.comments
-                if login_is(c, self.ctx.reviewer) and is_init_failure(c)
+                cid for cid, c in reviewer_comments.items() if is_init_failure(c)
             }
         except JqError:
             # Unread, an item is what it always was: activity the wait ends on.
+            reviewer_comments = dict[str, Json]()
             failures = set[str]()
         for entry in result.items.split():
             kind = _upto(entry, ":")
@@ -422,7 +440,15 @@ class Watch:
             if state != "-":
                 desc += f" state={state}"
             desc += f" commit={commit} by {login}"
-            if item_about_head(commit, p.head):
+            about = item_about_head(commit, p.head)
+            if about and kind == "summary" and commit in ("", "-"):
+                comment = reviewer_comments.get(ident)
+                if comment is not None:
+                    try:
+                        about = not comment_about_other_head(self.ctx, comment, head)
+                    except JqError:
+                        about = True
+            if about:
                 p.on_n += 1
                 p.on = p.on or desc
                 if kind == "summary" and ident in failures:

@@ -1315,6 +1315,53 @@ def is_init_failure(comment: Json) -> bool:
     return not _is_summary(comment) and bool(_INIT_FAILURE.search(body_of(comment)))
 
 
+def comment_about_other_head(ctx: Ctx, comment: Json, head: Head) -> bool:
+    """Is an unstamped reviewer issue comment (``commit=-`` in ``poll``) provably about an earlier
+    head, so ``watch`` scrolls past it as ``NOT about head`` rather than ending the wait
+    (ludics#1403)?
+
+    Boundary, as a fail-closed allowlist: only non-summary reviewer comments matching a commit-less
+    shape whose head binding this module already defines, and only when ``head.sha`` is read:
+    - ``INIT_FAILURE_GIT_RE`` naming ``Provided git ref <sha>`` (``_INIT_FAILURE_REF``): True when
+      that ref and ``head.sha`` do not share a prefix either way (no commit-date read needed).
+    - ``INIT_FAILURE_ENV_RE`` or a ref-less ``INIT_FAILURE_GIT_RE``: True when ``created_at`` is a
+      valid GitHub ISO timestamp (``_ISO_STAMP``), ``head``'s commit date reads
+      (``age_of(head_at, now) is not None``), and ``instant(created_at) <= instant(floor)`` where
+      ``floor`` is ``_arrival_floor(ctx, head_at, head.created)`` (the complement of
+      ``status_state``'s env-failure attribution).
+    - ``COMMITLESS_RECEIPT_RE`` (ludics#815): True under the same timestamp and readable-``head_at``
+      conditions when ``instant(created_at) < instant(floor)`` (matching ``_receipt_binding``'s
+      earlier-head check).
+
+    Not read / returns False (fail-closed): any other reviewer comment (arbitrary findings prose or
+    unrecognized connector messages), an unread head (``not head.sha``), an unreadable or future
+    ``head_at``, an unreadable ``created_at``, a ``Provided git ref`` matching ``head.sha``, or a
+    time-attributed comment at/after ``floor`` (``> floor`` for init failures, ``>= floor`` for
+    commit-less receipts)."""
+    if not head.sha or not login_is(comment, ctx.reviewer) or _is_summary(comment):
+        return False
+    body = body_of(comment)
+    init = bool(_INIT_FAILURE.search(body))
+    receipt = False if init else bool(_COMMITLESS_RECEIPT.search(body))
+    if not init and not receipt:
+        return False
+    if init:
+        ref = capture_first(body, _INIT_FAILURE_REF)
+        ref_sha = jstr(alt(ref["s"] if ref is not None else None, ""))
+        if ref_sha:
+            return not (head.sha.startswith(ref_sha) or ref_sha.startswith(head.sha))
+    at = idx(comment, "created_at")
+    if not isinstance(at, str) or not _ISO_STAMP.fullmatch(at):
+        return False
+    head_at = _commit_read(ctx, head.sha)
+    if age_of(head_at, ctx.clock.time()) is None:
+        return False
+    floor = _arrival_floor(ctx, head_at, head.created)
+    if receipt:
+        return instant(at) < instant(floor)
+    return instant(at) <= instant(floor)
+
+
 def _init_failure(comments: list[Json], rev: str) -> tuple[str, str, str]:
     """The reviewer's newest non-placeholder comment, when it is the initialization failure:
     (created_at, the ref it names or "", "env" | "git")."""
