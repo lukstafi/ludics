@@ -99,6 +99,25 @@ class ParseVerdictTests(unittest.TestCase):
         self.assertEqual(len(parsed["claims"]), 1)
         self.assertEqual(parsed["claims"][0]["kind"], "design")
 
+        # Reordered fields (scalars before claims, followed by misguided_patterns array + trailing comma) recover cleanly.
+        reordered_zero = '{"value":4,"noise":1,"unique_design_catches":0,"claims":[],"misguided_patterns":[],}'
+        p_reord, m_reord, e_reord = wavecritiques.parse_verdict_text(reordered_zero)
+        self.assertEqual((m_reord, e_reord), ("regex_fallback", ""))
+        assert p_reord is not None
+        self.assertEqual((p_reord["value"], p_reord["noise"], p_reord["unique_design_catches"], p_reord["claims"]), (4, 1, 0, []))
+
+        reordered_claim = (
+            '{"value":4,"noise":1,"unique_design_catches":1,'
+            '"claims":[{"claim":"bracket [0]","real":"yes","misattributed":false,'
+            '"kind":"design","review_would_catch":false,"outcome":"improved","note":"a.py:1",}],'
+            '"misguided_patterns":[],}'
+        )
+        p_rc, m_rc, e_rc = wavecritiques.parse_verdict_text(reordered_claim)
+        self.assertEqual((m_rc, e_rc), ("regex_fallback", ""))
+        assert p_rc is not None
+        self.assertEqual(len(p_rc["claims"]), 1)
+        self.assertEqual(p_rc["claims"][0]["claim"], "bracket [0]")
+
     def test_genuine_zero_catches_counts_while_bad_types_and_missing_scalars_refuse(self) -> None:
         zero = _sample_verdict(value=1, noise=4, unique=0, real="no", outcome="rebutted-correctly")
         parsed, mode, err = wavecritiques.parse_verdict_text(json.dumps(zero))
@@ -125,6 +144,12 @@ class ParseVerdictTests(unittest.TestCase):
              '{"claims":["invalid"],"value":4,"noise":1,"unique_design_catches":0,}'),
             ("malformed unclosed claim in array",
              '{"claims":[{"real":"bogus","value":4,"noise":1,"unique_design_catches":0}'),
+            ("malformed per-object non-string claim",
+             '{"claims":[{"claim":42,"real":"yes","misattributed":false,"kind":"design","review_would_catch":false,"outcome":"improved","note":"a:1",}],'
+             '"value":4,"noise":1,"unique_design_catches":1}'),
+            ("malformed per-object non-string note",
+             '{"claims":[{"claim":"ok","real":"yes","misattributed":false,"kind":"design","review_would_catch":false,"outcome":"improved","note":123,}],'
+             '"value":4,"noise":1,"unique_design_catches":1}'),
             ("valid followed by schema-invalid",
              json.dumps(_sample_verdict(value=4, unique=1)) + "\n" + json.dumps({**_sample_verdict(value=4, unique=1), "value": 99})),
         ):
@@ -798,8 +823,11 @@ class EndToEndAuditCritiquesTests(unittest.TestCase):
 
         p51 = self._make_plan_dir("w1-51", 51, critic_model="gemini-4-neon-high")
         out_sym = os.path.join(self.tmp, "out-sym")
-        os.makedirs(out_sym)
+        os.makedirs(os.path.join(out_sym, "t51"))
         os.symlink(outside_target, os.path.join(out_sym, "t52"))
+        # Dangling symlink at <out>/t51/codex.answer pointing outside --out must not be written through.
+        dangling_dest = os.path.join(outside_target, "escaped-answer.txt")
+        os.symlink(dangling_dest, os.path.join(out_sym, "t51", "codex.answer"))
 
         board_reg = {
             "wave": "w1",

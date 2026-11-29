@@ -188,6 +188,7 @@ _RE_FIELD_KIND = _re_str_field("kind")
 _RE_FIELD_OUTCOME = _re_str_field("outcome")
 _RE_FIELD_CLAIM = _re_str_field("claim")
 _RE_FIELD_NOTE = _re_str_field("note")
+_RE_HAS_NOTE = re.compile(r'"note"\s*:')
 _RE_FIELD_MISATTR = _re_bool_field("misattributed")
 _RE_FIELD_REVIEW = _re_bool_field("review_would_catch")
 _RE_FIELD_ID = _re_str_field("id")
@@ -646,6 +647,31 @@ def _extract_single_int(pattern: re.Pattern[str], text: str, lo: int, hi: int | 
     return val, ""
 
 
+def _find_matching_bracket(tail: str) -> int:
+    """Find the closing ``]`` matching an already-consumed ``[``, respecting JSON string escapes."""
+    depth = 1
+    in_str = False
+    escaped = False
+    for idx, ch in enumerate(tail):
+        if in_str:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch == "[":
+            depth += 1
+        elif ch == "]":
+            depth -= 1
+            if depth == 0:
+                return idx
+    return -1
+
+
 def _recover_claims_fallback(text: str) -> tuple[list[dict[str, Any]] | None, str]:
     """Recover individual claim dicts inside ``"claims": [...]`` via ``raw_decode`` then closed regex.
 
@@ -656,18 +682,10 @@ def _recover_claims_fallback(text: str) -> tuple[list[dict[str, Any]] | None, st
     if m is None:
         return None, "missing claims array"
     tail = text[m.end():]
-
-    # Locate the closing ']' of the claims array before top-level scalar keys.
-    end_bound = len(tail)
-    for pat in (_RE_VALUE, _RE_NOISE, _RE_UNIQUE):
-        m_end = pat.search(tail)
-        if m_end is not None and m_end.start() < end_bound:
-            end_bound = m_end.start()
-    prefix = tail[:end_bound]
-    close_idx = prefix.rfind("]")
+    close_idx = _find_matching_bracket(tail)
     if close_idx == -1:
         return None, "unterminated claims array"
-    interior = prefix[:close_idx]
+    interior = tail[:close_idx]
     if not interior.strip():
         return [], ""
 
@@ -707,20 +725,22 @@ def _recover_claims_fallback(text: str) -> tuple[list[dict[str, Any]] | None, st
     spans = []
     for block_match in _RE_CLAIM_BLOCK.finditer(interior):
         block = block_match.group(0)
+        m_claim = _RE_FIELD_CLAIM.search(block)
         m_real = _RE_FIELD_REAL.search(block)
         m_kind = _RE_FIELD_KIND.search(block)
         m_out = _RE_FIELD_OUTCOME.search(block)
         m_mis = _RE_FIELD_MISATTR.search(block)
         m_rev = _RE_FIELD_REVIEW.search(block)
-        if not (m_real and m_kind and m_out and m_mis and m_rev):
-            return None, "incomplete claim object in malformed claims array"
+        if not (m_claim and m_real and m_kind and m_out and m_mis and m_rev):
+            return None, "incomplete or non-string claim object in malformed claims array"
         real, kind, outcome = m_real.group(1), m_kind.group(1), m_out.group(1)
         if real not in VALID_REAL or kind not in VALID_KIND or outcome not in VALID_OUTCOME:
             return None, f"invalid claim enum in malformed claims array (real={real!r}, kind={kind!r}, outcome={outcome!r})"
-        m_claim = _RE_FIELD_CLAIM.search(block)
         m_note = _RE_FIELD_NOTE.search(block)
+        if _RE_HAS_NOTE.search(block) and m_note is None:
+            return None, "non-string note field in malformed claims array"
         recovered.append({
-            "claim": _unescape_json_str(m_claim.group(1)) if m_claim else "",
+            "claim": _unescape_json_str(m_claim.group(1)),
             "real": real,
             "misattributed": m_mis.group(1) == "true",
             "kind": kind,
@@ -1569,11 +1589,12 @@ def run_judge(
             return None, why
 
     elif judge_family == "codex":
-        answer_path = os.path.join(task_dir, f"{judge_family}.answer")
-        if os.path.exists(answer_path):
-            os.remove(answer_path)
         try:
-            with _merged_source_tree(wave.checkout, task.merge_sha) as tree_dir:
+            with _merged_source_tree(wave.checkout, task.merge_sha) as tree_dir, tempfile.TemporaryDirectory(
+                prefix="wave-audit-codex-"
+            ) as codex_tmp:
+                # Allocate -o inside a fresh audit-owned directory so no dangling symlink under --out can redirect it.
+                answer_path = os.path.join(codex_tmp, "answer")
                 prompt_text = render_prompt(
                     prompt_part,
                     repo=task.repository,
@@ -1595,6 +1616,7 @@ def run_judge(
                     stdin=prompt_text.encode("utf-8", "surrogateescape"),
                     timeout=opts.timeout,
                 )
+                answer_text, codex_why = wavereview.final_message("codex", done.stdout, answer_path)
         except (RuntimeError, OSError, ValueError) as exc:
             return None, str(exc)
         write_atomically(raw_path, done.stdout)
@@ -1603,7 +1625,6 @@ def run_judge(
             return None, f"codex judge timed out after {opts.timeout}s"
         if done.rc != 0:
             return None, f"codex judge exited {done.rc}"
-        answer_text, codex_why = wavereview.final_message("codex", done.stdout, answer_path)
         if codex_why:
             return None, f"codex judge gave no response ({codex_why})"
         unwrapped, why = unwrap_provider_output("codex", answer_text)
