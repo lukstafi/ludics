@@ -48,9 +48,7 @@ def _workflow_python_unit(workflow_text: str | None = None) -> tuple[list[int], 
         else workflow_text
     )
     code_lines = "\n".join(line for line in workflow.splitlines() if not line.lstrip().startswith("#"))
-    if re.search(r"^\s*PYTHON_TEST_CUTS\s*:", code_lines, re.M) or re.search(
-        r"(?:^|\s)PYTHON_TEST_CUTS=", code_lines, re.M
-    ):
+    if re.search(r"\bPYTHON_TEST_CUTS\b", code_lines):
         raise AssertionError(
             "skill-scripts.yml must read cuts from scripts/python-test-cuts.txt, not set PYTHON_TEST_CUTS"
         )
@@ -405,11 +403,8 @@ class Shards(unittest.TestCase):
         self.assertIn("scripts/python-test-cuts.txt", str(top_err.exception))
 
         with_env = base.replace(
-            "    steps:\n      - uses: actions/checkout@v4\n      - uses: actions/setup-python@v5\n"
-            "        with:\n          python-version: '3.12'\n      - name: The package's unit tests",
-            "    env:\n      PYTHON_TEST_CUTS: ludics.tests.test_a\n"
-            "    steps:\n      - uses: actions/checkout@v4\n      - uses: actions/setup-python@v5\n"
-            "        with:\n          python-version: '3.12'\n      - name: The package's unit tests",
+            "\n  python-unit:\n",
+            "\n  python-unit:\n    env:\n      PYTHON_TEST_CUTS: ludics.tests.test_a\n",
             1,
         )
         self.assertNotEqual(base, with_env)
@@ -426,6 +421,18 @@ class Shards(unittest.TestCase):
         with self.assertRaises(AssertionError) as inline_err:
             _workflow_python_unit(with_inline)
         self.assertIn("scripts/python-test-cuts.txt", str(inline_err.exception))
+
+        with_github_env = base.replace(
+            '        run: scripts/py scripts/run-python-tests.py --shard "${{ strategy.job-index }}/${{ strategy.job-total }}"',
+            "        run: |\n"
+            "          echo 'PYTHON_TEST_CUTS=ludics.tests.test_a' >> \"$GITHUB_ENV\"\n"
+            '          scripts/py scripts/run-python-tests.py --shard "${{ strategy.job-index }}/${{ strategy.job-total }}"',
+            1,
+        )
+        self.assertNotEqual(base, with_github_env)
+        with self.assertRaises(AssertionError) as gh_env_err:
+            _workflow_python_unit(with_github_env)
+        self.assertIn("scripts/python-test-cuts.txt", str(gh_env_err.exception))
 
     def test_run_all_shards_and_cli_all(self):
         calls: list[list[str]] = []
