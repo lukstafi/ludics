@@ -263,6 +263,16 @@ class Planning(unittest.TestCase):
         self.assertEqual((plan.linux_host, plan.windows_host), ("rog-nv-linux", "rog-lan"))
         self.assertEqual(plan.reserve["execution_host"], "rog-nv-linux")
 
+        # Malformed staging settings on an unrelated box in a multi-box site do not block a valid witness.
+        with open(self.site, "w") as f:
+            json.dump({
+                "rog-nv-linux": {"windows_host": "rog-lan", "root": "C:/witness/"},
+                "minix-amd-linux": {"windows_host": "minix-amd-win", "root": "/not-a-windows-path",
+                                    "wake": "/nonexistent/wake"},
+            }, f)
+        plan = self.plan(message(block(linux_host="rog", windows_host="rog-nv-win")))
+        self.assertEqual((plan.linux_host, plan.windows_host), ("rog-nv-linux", "rog-lan"))
+
     def test_unknown_and_ambiguous_aliases_refuse_with_accepted_names(self) -> None:
         with open(self.site, "w") as f:
             json.dump({"rog-nv-linux": {"windows_host": "rog-lan", "root": "C:/witness/"}}, f)
@@ -286,7 +296,7 @@ class Planning(unittest.TestCase):
         with open(self.site, "w") as f:
             json.dump({"rog": {"windows_host": "rog-lan", "root": "C:/w"},
                        "rog-nv-linux": {"windows_host": "rog-lan", "root": "C:/w"}}, f)
-        self.assertIn("two entries for box rog", refusal(lambda: self.plan(message(block()))))
+        self.assertIn("matches multiple site entries", refusal(lambda: self.plan(message(block()))))
 
         with open(self.site, "w") as f:
             json.dump({"rog-nv-linux": {"windows_host": "rog-lan", "aliases": ["minix-amd-win"], "root": "C:/w"}}, f)
@@ -302,13 +312,21 @@ class Planning(unittest.TestCase):
         self.assertIn("not its linux_host", refusal(lambda: self.plan(message(block()))))
 
         with open(self.site, "w") as f:
-            json.dump(SITE, f)
-        dup_cfg = load_config(SCRIPT, {"HOME": "/nowhere", "FLEET_BOXES": "rog rog-nv-linux"})
-        msg = self.write("msg-dup.md", message(block()))
-        self.assertIn("multiple aliases of rog-nv-linux's box",
-                      refusal(lambda: plan_of(dup_cfg, [self.base, msg, "--site", self.site,
-                                                        "--transcript", self.transcript, "--script", self.script],
-                                              read_map=lambda wake: MAP)))
+            json.dump({"rog-nv-linux": {"windows_host": "rog-lan", "aliases": ["rog-custom-win"], "root": "C:/w"}}, f)
+        msg = self.write("msg-roster.md", message(block()))
+        for boxes, expected in (
+            ("rog rog-nv-linux", "multiple aliases of rog-nv-linux's box"),
+            ("mac-studio minix-amd-linux", "FLEET_BOXES lists no endpoint of rog-nv-linux's box"),
+            ("mac-studio rog", "FLEET_BOXES entry rog is not an endpoint on rog's row"),
+            ("mac-studio rog-custom-win", "FLEET_BOXES entry rog-custom-win is not an endpoint on rog's row"),
+        ):
+            with self.subTest(boxes=boxes):
+                roster_cfg = load_config(SCRIPT, {"HOME": "/nowhere", "FLEET_BOXES": boxes})
+                self.assertIn(expected,
+                              refusal(lambda cfg=roster_cfg: plan_of(
+                                  cfg, [self.base, msg, "--site", self.site,
+                                        "--transcript", self.transcript, "--script", self.script],
+                                  read_map=lambda wake: MAP)))
 
 
 def staged_text(plan: Plan) -> str:
