@@ -268,10 +268,12 @@ class Planning(unittest.TestCase):
                 self.assertEqual(plan.reserve["execution_host"], "rog-nv-linux")
 
         # Malformed staging settings on an unrelated box in a multi-box site do not block a valid witness,
-        # and a typo against that site still preserves the requested name and verified aliases alongside the map error.
+        # and a typo against that site preserves the requested name and verified aliases alongside the map
+        # error while excluding stale site keys that have no endpoint-map row.
         with open(self.site, "w") as f:
             json.dump({
                 "rog-nv-linux": {"windows_host": "rog-lan", "root": "C:/witness/"},
+                "retired": {"windows_host": "retired-win", "root": "C:/witness/"},
                 "minix-amd-linux": {"windows_host": "minix-amd-win", "root": "/not-a-windows-path",
                                     "wake": "/nonexistent/wake"},
             }, f)
@@ -280,7 +282,18 @@ class Planning(unittest.TestCase):
         typo = refusal(lambda: self.plan(message(block(linux_host="rogg", windows_host="rog-nv-win"))))
         self.assertIn("no entry for rogg", typo)
         self.assertIn("accepted from readable maps: rog, rog-nv-linux, rog-nv-win, rog-nv-wsl, rog-lan", typo)
+        self.assertNotIn("retired", typo)
         self.assertIn("/nonexistent/wake is not an executable file", typo)
+
+        # Even when every map is readable, a stale site key without an endpoint-map row is never advertised.
+        with open(self.site, "w") as f:
+            json.dump({
+                "rog-nv-linux": {"windows_host": "rog-lan", "root": "C:/witness/"},
+                "retired": {"windows_host": "retired-win", "root": "C:/witness/"},
+            }, f)
+        typo_clean = refusal(lambda: self.plan(message(block(linux_host="rogg", windows_host="rog-nv-win"))))
+        self.assertIn("accepted: rog, rog-nv-linux, rog-nv-win, rog-nv-wsl, rog-lan", typo_clean)
+        self.assertNotIn("retired", typo_clean)
 
     def test_unknown_and_ambiguous_aliases_refuse_with_accepted_names(self) -> None:
         with open(self.site, "w") as f:

@@ -628,32 +628,31 @@ def _resolve_box(site_raw: Any, site_path: str, req_linux: str, req_win: str, ro
         maps[wake] = parsed_map
         return parsed_map
 
-    entries: list[tuple[str, str, int | None, bool, tuple[str, ...]]] = []
+    entries: list[tuple[str, str, int | None, tuple[str, ...]]] = []
     map_errors: list[str] = []
     for key in site_dict:
         wake, declared_aliases = _entry_identity(site_dict[key], default_wake)
         loaded = load_map(wake)
         if isinstance(loaded, str):
             map_errors.append(loaded)
-            entries.append((key, wake, None, False, tuple(dict.fromkeys((key, *declared_aliases)))))
+            entries.append((key, wake, None, tuple(dict.fromkeys((key, *declared_aliases)))))
             continue
         rows, owner = loaded
         row_idx = owner.get(key)
         row_aliases = rows[row_idx].aliases if row_idx is not None else (key,)
-        entries.append((key, wake, row_idx, True, tuple(dict.fromkeys((*row_aliases, *declared_aliases)))))
+        entries.append((key, wake, row_idx, tuple(dict.fromkeys((*row_aliases, *declared_aliases)))))
 
-    matched = [entry for entry in entries if req_linux in entry[4]]
+    matched = [entry for entry in entries if req_linux in entry[3]]
     if not matched:
+        verified = tuple(dict.fromkeys(
+            alias for _, _, row_idx, entry_aliases in entries if row_idx is not None for alias in entry_aliases
+        ))
         if map_errors:
-            verified = tuple(dict.fromkeys(
-                alias for _, _, _, ok, entry_aliases in entries if ok for alias in entry_aliases
-            ))
             accepted_clause = f" (accepted from readable maps: {', '.join(verified)})" if verified else ""
             die(f"execution windows-witness: the site names no entry for {req_linux}{accepted_clause};"
                 f" could not read all endpoint maps: {'; '.join(dict.fromkeys(map_errors))}"
                 f" ({shown(site_path)})")
-        accepted = tuple(dict.fromkeys(alias for _, _, _, _, entry_aliases in entries for alias in entry_aliases))
-        accepted_text = ", ".join(accepted) if accepted else "none"
+        accepted_text = ", ".join(verified) if verified else "none"
         die(f"execution windows-witness: the site names no entry for {req_linux} (accepted: {accepted_text})"
             f" ({shown(site_path)})")
     if len(matched) > 1:
@@ -685,7 +684,7 @@ def _resolve_box(site_raw: Any, site_path: str, req_linux: str, req_win: str, ro
                 f" not {row.box}'s ({shown(site_path)})")
     box_aliases = tuple(dict.fromkeys((*row.aliases, *site.aliases)))
 
-    for other_key, other_wake, other_row_idx, _, other_aliases in entries:
+    for other_key, other_wake, other_row_idx, other_aliases in entries:
         if other_key == site_key:
             continue
         if other_wake == site.wake and other_row_idx == row_idx:
