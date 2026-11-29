@@ -28,6 +28,8 @@ set -uo pipefail
 # passes locally and goes red only in CI (PR #275). Dropped once here, for every control below: the
 # annotation form is asserted only where a control sets the variable itself, or passes --as-ci.
 unset GITHUB_ACTIONS
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES \
+  GIT_COMMON_DIR GIT_IMPLICIT_WORK_TREE GIT_GRAFT_FILE GIT_SHALLOW_FILE
 HERE=$(cd "$(dirname "$0")" && pwd -P)
 ROOT=$(cd "$HERE/.." && pwd -P)
 PF="$HERE/preflight.sh"
@@ -1374,6 +1376,38 @@ if patch_table guardclash "  'prompt-fixtures:-'"; then
 else
   ko "could not patch a guard-named step into a copy of preflight.sh"
 fi
+
+# --- bidi-controls step end to end ------------------------------------------------------------
+#
+# Runs the real scripts/check-bidi-controls.sh through preflight.sh against a scratch git tree:
+# literal U+202E in a tracked file fails preflight naming file/line/code-point, escaped \u202e
+# passes, and literal U+FFFD warns without failing (ludics#1404).
+
+tree bidi_step
+cp "$ROOT/scripts/check-bidi-controls.sh" "$T/scripts/check-bidi-controls.sh"
+cp "$ROOT/scripts/py" "$T/scripts/py"
+ln -s "$ROOT/lib" "$T/lib"
+printf 'clean = "\\u202e"\n' >"$T/note.py"
+if git -C "$T" init -q >/dev/null 2>&1 &&
+  git -C "$T" add scripts/ok.sh ship-pr/hooks/hook.sh askill/scripts/s.sh scripts/repair.ps1 note.py >/dev/null 2>&1; then
+  ok "the bidi-controls scratch repository could be built"
+  expect "a clean tracked tree with escaped bidi passes preflight bidi-controls" \
+    0 'bidi-controls: PASS' -- "$PF" --root "$T" bidi-controls
+  printf 'warn = "\357\277\275"\n' >>"$T/note.py"
+  expect "literal U+FFFD warns without failing preflight bidi-controls" \
+    0 'warning: literal U+FFFD (REPLACEMENT CHARACTER)' -- "$PF" --root "$T" bidi-controls
+  printf 'bad = "\342\200\256"\n' >>"$T/note.py"
+  expect "literal U+202E in a tracked file fails preflight bidi-controls naming location and code point" \
+    1 'note.py:3:8: refused literal U+202E (RIGHT-TO-LEFT OVERRIDE)' -- "$PF" --root "$T" bidi-controls
+  expect "...and reports bidi-controls: FAIL" \
+    1 'bidi-controls: FAIL' -- "$PF" --root "$T" bidi-controls
+else
+  ko "could not build the bidi-controls scratch repository: these cases would prove nothing"
+fi
+expect "bidi-controls and bidi-fixtures are registered in preflight steps" \
+  0 'bidi-controls	scripts/check-bidi-controls.sh' -- "$PF" steps
+expect "...including bidi-fixtures" \
+  0 'bidi-fixtures	scripts/test-check-bidi-controls.sh' -- "$PF" steps
 
 # --- the recursion guard on this very suite ---------------------------------------------------
 #
