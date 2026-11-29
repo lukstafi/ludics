@@ -10,7 +10,7 @@ import shlex
 from dataclasses import dataclass
 from typing import Any, cast
 
-SITE_FIELDS = frozenset(("windows_host", "root", "bash", "max_cap_seconds", "stage_seconds", "staging_line_endings", "wake"))
+SITE_FIELDS = frozenset(("windows_host", "aliases", "root", "bash", "max_cap_seconds", "stage_seconds", "staging_line_endings", "wake"))
 DEFAULT_BASH = "C:/Program Files/Git/usr/bin/bash.exe"
 WINDOWS_PATH = re.compile(r"[A-Za-z]:[/\\][A-Za-z0-9 ._/\\()-]*")
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
@@ -25,6 +25,7 @@ class Site:
     stage_cap: int
     wake: str
     staging_lf: bool = False
+    aliases: tuple[str, ...] = ()
 
 
 def whole(value: Any) -> bool:
@@ -55,6 +56,14 @@ def site_entry(site: Any, host: str, default_wake: str) -> Site | str:
                     " digits, blanks and ._/\\()-" + (" (the program, no trailing separator)" if key == "bash" else ""))
     if not (isinstance(fields.get("windows_host"), str) and NAME.fullmatch(fields["windows_host"])):
         return f"the site's {host}.windows_host must be the box's native Windows ssh alias, matching {NAME.pattern}"
+    aliases: tuple[str, ...] = ()
+    if "aliases" in fields:
+        raw_aliases = fields["aliases"]
+        if not isinstance(raw_aliases, list) or not all(
+            isinstance(a, str) and bool(NAME.fullmatch(a)) for a in cast(list[Any], raw_aliases)
+        ):
+            return f"the site's {host}.aliases must be a list of host aliases, each matching {NAME.pattern}"
+        aliases = tuple(dict.fromkeys(cast(list[str], raw_aliases)))
     for key in ("max_cap_seconds", "stage_seconds"):
         if key in fields and not whole(fields[key]):
             return f"the site's {host}.{key} must be a positive whole number"
@@ -65,7 +74,8 @@ def site_entry(site: Any, host: str, default_wake: str) -> Site | str:
     if not (isinstance(wake, str) and os.path.isabs(wake)):
         return f"the site's {host}.wake must be an absolute local path"
     return Site(fields["windows_host"], paths["root"], paths["bash"],
-                fields.get("max_cap_seconds", 3600), fields.get("stage_seconds", 900), wake, staging_lf=staging_lf)
+                fields.get("max_cap_seconds", 3600), fields.get("stage_seconds", 900), wake,
+                staging_lf=staging_lf, aliases=aliases)
 
 
 GIT_BASH_PATH = 'export PATH="/usr/bin:/mingw64/bin:$PATH"\n'

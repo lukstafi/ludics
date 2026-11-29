@@ -105,6 +105,13 @@ class Readers(unittest.TestCase):
         self.assertIn("names ssh", site_said({"h": {"windows_host": "w", "root": "C:/r", "ssh": "x"}}, "h"))
         self.assertIn("max_cap_seconds must be", site_said({"h": {"windows_host": "w", "root": "C:/r", "max_cap_seconds": 0}}, "h"))
         self.assertIn("wake must be", site_said({"h": {"windows_host": "w", "root": "C:/r", "wake": "wake-lab.sh"}}, "h"))
+        aliased = site_entry({"h": {"windows_host": "w", "root": "C:/r", "aliases": ["a1", "a2", "a1"]}}, "h", "/w")
+        assert isinstance(aliased, Site)
+        self.assertEqual(aliased.aliases, ("a1", "a2"))
+        for bad_aliases in (None, "a1", [""], ["-oProxyCommand=x"], [123]):
+            with self.subTest(bad_aliases=bad_aliases):
+                self.assertIn("aliases must be a list of host aliases",
+                              site_said({"h": {"windows_host": "w", "root": "C:/r", "aliases": bad_aliases}}, "h"))
 
     def test_the_endpoint_map(self) -> None:
         self.assertIsNone(endpoint_problem(MAP, "rog-nv-linux", "rog-nv-win"))
@@ -112,6 +119,8 @@ class Readers(unittest.TestCase):
         self.assertIn("not an alias of rog-nv-linux", endpoint_problem(MAP, "rog-nv-linux", "minix-amd-win") or "")
         self.assertIn("on no row", endpoint_problem(MAP, "tuf-amd-linux", "tuf-amd-win") or "")
         self.assertIn("on no row", endpoint_problem("", "rog-nv-linux", "rog-nv-win") or "")
+        dup_map = "rog rog-nv-linux rog-lan\nminix minix-amd-linux rog-lan\n"
+        self.assertIn("puts rog-lan on both rog and minix", endpoint_problem(dup_map, "rog-nv-linux", "rog-lan") or "")
 
     def test_the_site_line_endings_allowlist(self) -> None:
         host = "rog-nv-linux"
@@ -179,10 +188,10 @@ class Planning(unittest.TestCase):
             (message(block(), block(request_id="w-win-2")), "", "2 blocks"),
             ("no block here\n", "", "no WINDOWS_WITNESS_REQUEST ... END_WINDOWS_WITNESS_REQUEST block"),
             (message(block(cap_seconds=3601)), "", "past the site's max_cap_seconds 3600"),
-            # The WSL alias is on the box's row too: only the site's native alias passes.
-            (message(block(windows_host="rog-nv-wsl")), "", "windows_host rog-nv-wsl is not the site's native Windows alias"
-             " for rog-nv-linux, rog-nv-win"),
-            (message(block(linux_host="minix-amd-linux", windows_host="minix-amd-win")), "", "no entry for minix"),
+            (message(block(windows_host="rog-unknown")), "",
+             "windows_host rog-unknown is not an alias of rog-nv-linux's box (accepted: rog, rog-nv-win, rog-nv-wsl, rog-lan)"),
+            (message(block(linux_host="minix-amd-linux", windows_host="minix-amd-win")), "",
+             "no entry for minix-amd-linux (accepted: rog, rog-nv-linux, rog-nv-win, rog-nv-wsl, rog-lan)"),
             (message(block()), os.path.join(self.dir, "missing"), "cannot read the script"),
             (message(block()), self.write("empty.sh", "\n"), "is empty"),
         ]
@@ -219,6 +228,87 @@ class Planning(unittest.TestCase):
         worker = self.write("worker.sh", "rm -rf /\n")
         plan = self.plan(message(block(script=worker)))
         self.assertEqual(staged_text(plan), "uname -a\n")
+
+    def test_alias_resolution_maps_box_aliases_to_site_windows_host_and_fleet_linux_host(self) -> None:
+        # ludics#1413: plain site (no explicit aliases) names rog-lan while the worker names rog-nv-win or rog.
+        with open(self.site, "w") as f:
+            json.dump({"rog-nv-linux": {"windows_host": "rog-lan", "root": "C:/witness/"}}, f)
+        for req_linux, req_win, expect_note in (
+            ("rog-nv-linux", "rog-lan", False),
+            ("rog-nv-linux", "rog-nv-win", True),
+            ("rog", "rog-nv-win", True),
+            ("rog-nv-linux", "rog-nv-wsl", True),
+        ):
+            with self.subTest(site="plain", req_linux=req_linux, req_win=req_win):
+                plan = self.plan(message(block(linux_host=req_linux, windows_host=req_win)))
+                self.assertEqual((plan.linux_host, plan.windows_host), ("rog-nv-linux", "rog-lan"))
+                self.assertEqual(plan.reserve["execution_host"], "rog-nv-linux")
+                if expect_note:
+                    self.assertIn(f"(requested {req_linux}/{req_win})", plan.reserve["evidence"])
+                else:
+                    self.assertNotIn("(requested ", plan.reserve["evidence"])
+
+        # Explicit site aliases also resolve to the site's native Windows alias.
+        with open(self.site, "w") as f:
+            json.dump({"rog-nv-linux": {"windows_host": "rog-lan", "aliases": ["rog-custom-win"], "root": "C:/witness/"}}, f)
+        for req_linux, req_win in (("rog-nv-linux", "rog-custom-win"), ("rog-custom-win", "rog-nv-win")):
+            with self.subTest(site="aliases", req_linux=req_linux, req_win=req_win):
+                plan = self.plan(message(block(linux_host=req_linux, windows_host=req_win)))
+                self.assertEqual((plan.linux_host, plan.windows_host), ("rog-nv-linux", "rog-lan"))
+
+        # A site keyed by the short box name still resolves execution_host to the FLEET_BOXES entry.
+        with open(self.site, "w") as f:
+            json.dump({"rog": {"windows_host": "rog-lan", "root": "C:/witness/"}}, f)
+        plan = self.plan(message(block(linux_host="rog-nv-linux", windows_host="rog-nv-win")))
+        self.assertEqual((plan.linux_host, plan.windows_host), ("rog-nv-linux", "rog-lan"))
+        self.assertEqual(plan.reserve["execution_host"], "rog-nv-linux")
+
+    def test_unknown_and_ambiguous_aliases_refuse_with_accepted_names(self) -> None:
+        with open(self.site, "w") as f:
+            json.dump({"rog-nv-linux": {"windows_host": "rog-lan", "root": "C:/witness/"}}, f)
+        bad_win = refusal(lambda: self.plan(message(block(windows_host="minix-amd-win"))))
+        self.assertIn("windows_host minix-amd-win is not an alias of rog-nv-linux's box", bad_win)
+        self.assertIn("accepted: rog, rog-nv-win, rog-nv-wsl, rog-lan", bad_win)
+
+        bad_linux = refusal(lambda: self.plan(message(block(linux_host="unknown-box", windows_host="rog-nv-win"))))
+        self.assertIn("no entry for unknown-box", bad_linux)
+        self.assertIn("accepted: rog, rog-nv-linux, rog-nv-win, rog-nv-wsl, rog-lan", bad_linux)
+
+        with open(self.site, "w") as f:
+            json.dump({"rog-nv-linux": {"windows_host": "rog-lan", "aliases": ["rog-custom-win"], "root": "C:/witness/"}}, f)
+        bad_win_ext = refusal(lambda: self.plan(message(block(windows_host="minix-amd-win"))))
+        self.assertIn("accepted: rog, rog-nv-win, rog-nv-wsl, rog-lan, rog-custom-win", bad_win_ext)
+
+        with open(self.site, "w") as f:
+            json.dump({}, f)
+        self.assertIn("no entry for rog-nv-linux (accepted: none)", refusal(lambda: self.plan(message(block()))))
+
+        with open(self.site, "w") as f:
+            json.dump({"rog": {"windows_host": "rog-lan", "root": "C:/w"},
+                       "rog-nv-linux": {"windows_host": "rog-lan", "root": "C:/w"}}, f)
+        self.assertIn("two entries for box rog", refusal(lambda: self.plan(message(block()))))
+
+        with open(self.site, "w") as f:
+            json.dump({"rog-nv-linux": {"windows_host": "rog-lan", "aliases": ["minix-amd-win"], "root": "C:/w"}}, f)
+        self.assertIn("belongs to minix's box", refusal(lambda: self.plan(message(block()))))
+
+        with open(self.site, "w") as f:
+            json.dump({"rog-nv-linux": {"windows_host": "rog-lan", "aliases": ["shared"], "root": "C:/w"},
+                       "minix-amd-linux": {"windows_host": "minix-amd-win", "aliases": ["shared"], "root": "C:/w"}}, f)
+        self.assertIn("alias shared matches multiple site entries", refusal(lambda: self.plan(message(block()))))
+
+        with open(self.site, "w") as f:
+            json.dump({"rog-nv-linux": {"windows_host": "rog-nv-linux", "root": "C:/w"}}, f)
+        self.assertIn("not its linux_host", refusal(lambda: self.plan(message(block()))))
+
+        with open(self.site, "w") as f:
+            json.dump(SITE, f)
+        dup_cfg = load_config(SCRIPT, {"HOME": "/nowhere", "FLEET_BOXES": "rog rog-nv-linux"})
+        msg = self.write("msg-dup.md", message(block()))
+        self.assertIn("multiple aliases of rog-nv-linux's box",
+                      refusal(lambda: plan_of(dup_cfg, [self.base, msg, "--site", self.site,
+                                                        "--transcript", self.transcript, "--script", self.script],
+                                              read_map=lambda wake: MAP)))
 
 
 def staged_text(plan: Plan) -> str:
