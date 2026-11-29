@@ -160,6 +160,10 @@ class PeerPlan(unittest.TestCase):
         self.agy.__enter__()
         self.addCleanup(self.agy.__exit__, None, None, None)
         os.environ.pop("FAKE_AGY_MODE", None)
+        # Poll at 1 s instead of bg-run.sh's 5 s default so slower runners do not lose 5 s per wait.
+        poll = mock.patch.dict(os.environ, {"BG_RUN_POLL": "1"})
+        poll.start()
+        self.addCleanup(poll.stop)
         self.dir = os.path.join(self.tmp, "plans", "w-7")
 
     def answer_gh(self, login: str = "maint", issue: Answer = Answer(stdout=json.dumps(ISSUE))) -> None:
@@ -608,16 +612,11 @@ class PeerPlan(unittest.TestCase):
         mine = os.path.join(self.dir, "claude-plan.md")
         with open(mine, "w", encoding="utf-8") as f:
             f.write("my plan\n")
-        # A file where the runs directory was: bg-run.sh new cannot allocate in it, root or not.
-        runs = os.path.join(self.dir, "runs")
-        os.rename(runs, runs + ".kept")
-        with open(runs, "w", encoding="utf-8") as f:
-            f.write("")
-        try:
+        # Invalid FLEET_RUNNER_GRACE makes bg-run.sh spawn refuse immediately, root or not,
+        # while leaving <dir>/runs intact so settled() reads the finished planning run directly
+        # instead of spinning for BG_RUN_START_GRACE.
+        with mock.patch.dict(os.environ, {"FLEET_RUNNER_GRACE": "bad"}):
             done = self.entry("critique", self.dir, "--plan", mine)
-        finally:
-            os.remove(runs)
-            os.rename(runs + ".kept", runs)
         self.assertEqual(done.returncode, 1)
         self.assertIn("bg-run.sh spawn failed", done.stderr)
         done = self.entry("critique", self.dir, "--plan", mine)
