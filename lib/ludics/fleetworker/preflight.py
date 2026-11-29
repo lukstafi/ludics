@@ -212,17 +212,48 @@ def coordinator_preflight(cfg: Config, box: str, args: list[str]) -> int:
     if not is_local(cfg, box) or not is_local(cfg, wave.agent_host):
         die(f"preflight --planner: run on the wave's coordinator box {shlex.quote(wave.agent_host)}")
 
+    def _plan_tool(model_name: str) -> str:
+        return "claude" if plan.is_claude(model_name) else "agy" if plan.is_gemini(model_name) else "codex"
+
+    active_kinds = sorted({wave.kind} | {p.kind for p in wave.profiles.values()}
+                          | (set(wave.planning.by_kind) if wave.planning is not None else set()))
     roles: list[tuple[str, str, str, str]] = []
     if mode != "none":
-        model = options.get("--model", plan.DEFAULT_MODEL)
-        tool = "claude" if plan.is_claude(model) else "agy" if plan.is_gemini(model) else "codex"
-        roles.append(("planner", tool, model, options.get("--effort", plan.DEFAULT_EFFORT)))
+        if "--model" in options or wave.planning is None:
+            model = options.get("--model", plan.DEFAULT_MODEL)
+            effort = "" if plan.is_gemini(model) else options.get("--effort", plan.DEFAULT_EFFORT)
+            roles.append(("planner", _plan_tool(model), model, effort))
+        elif wave.planning.by_kind:
+            for worker_kind in active_kinds:
+                pm = wave.planning.planner_for(worker_kind)
+                model = pm.model if pm is not None else plan.DEFAULT_MODEL
+                effort = "" if plan.is_gemini(model) else options.get("--effort") or (pm.effort if pm is not None else "") or plan.DEFAULT_EFFORT
+                roles.append((f"planner ({worker_kind})", _plan_tool(model), model, effort))
+        else:
+            pm = wave.planning.planner
+            model = pm.model if pm is not None else plan.DEFAULT_MODEL
+            effort = "" if plan.is_gemini(model) else options.get("--effort") or (pm.effort if pm is not None else "") or plan.DEFAULT_EFFORT
+            roles.append(("planner", _plan_tool(model), model, effort))
     if mode == "paired+critique":
-        critic = options.get("--critic-model", plan.CRITIC_MODEL)
-        roles.append(("critic", "claude" if plan.is_claude(critic) else "agy" if plan.is_gemini(critic) else "codex",
-                      critic, options.get("--critic-effort", plan.DEFAULT_EFFORT)))
-    if wave.review is not None:
-        roles.append(("reviewer", "claude" if wave.review.kind == "claude" else "agy", wave.review.model, ""))
+        if "--critic-model" in options or wave.planning is None:
+            critic = options.get("--critic-model", plan.CRITIC_MODEL)
+            effort = "" if plan.is_gemini(critic) else options.get("--critic-effort", plan.DEFAULT_EFFORT)
+            roles.append(("critic", _plan_tool(critic), critic, effort))
+        elif wave.planning.by_kind:
+            for worker_kind in active_kinds:
+                cm = wave.planning.critic_for(worker_kind)
+                critic = cm.model if cm is not None else plan.CRITIC_MODEL
+                effort = "" if plan.is_gemini(critic) else options.get("--critic-effort") or (cm.effort if cm is not None else "") or plan.DEFAULT_EFFORT
+                roles.append((f"critic ({worker_kind})", _plan_tool(critic), critic, effort))
+        else:
+            cm = wave.planning.critic
+            critic = cm.model if cm is not None else plan.CRITIC_MODEL
+            effort = "" if plan.is_gemini(critic) else options.get("--critic-effort") or (cm.effort if cm is not None else "") or plan.DEFAULT_EFFORT
+            roles.append(("critic", _plan_tool(critic), critic, effort))
+    for role_name, rev in wave.all_reviews():
+        rev_tool = "claude" if rev.kind == "claude" else "agy" if rev.kind == "gemini" else "codex"
+        rev_effort = "" if rev.kind == "gemini" else rev.effort or (plan.DEFAULT_EFFORT if rev.kind == "codex" else "")
+        roles.append((role_name, rev_tool, rev.model, rev_effort))
     if not roles:
         return 0
 
@@ -266,6 +297,8 @@ def cmd_preflight(cfg: Config, args: list[str]) -> int:
                 codex = "native"
             case "--native-claude":
                 codex = "native-claude"
+            case "--native-gemini":
+                codex = "native-gemini"
             case "--no-probe":
                 probe = "0"
             case "--no-cross":

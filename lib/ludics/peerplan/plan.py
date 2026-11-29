@@ -1,9 +1,10 @@
 """The second planner of paired planning (issue-wave/references/paired-planning.md).
 
     peer-plan.sh start <dir> --issue <owner/repo>#<n> --checkout <path> --base <ref>
-                       [--model <m>] [--effort <e>] [--wave <wave> --task <task>] [--managed]
-    peer-plan.sh save-plan <dir> --from-transcript <file> [--reconciled]
-    peer-plan.sh critique <dir> --plan <file> [--model <m>] [--effort <e>] [--managed]
+                       [--wave-file <wave.json>] [--model <m>] [--effort <e>]
+                       [--wave <wave> --task <task>] [--managed]
+    peer-plan.sh save-plan <dir> (--from-transcript <file> | --from-file <file>) [--reconciled]
+    peer-plan.sh critique <dir> --plan <file> [--wave-file <wave.json>] [--model <m>] [--effort <e>] [--managed]
     peer-plan.sh clean <dir>
 
 ``start`` reads the issue with gh (the planner's sandbox has no network), adds a detached worktree
@@ -51,16 +52,19 @@ For agy, ``planner`` carries the full slug and ``planner_effort`` is empty. The 
 the dispatch configuration. The bg-run verdict establishes whether a plan was produced.
 A failed board write ends the run before dispatch, with the board diagnostic in its log.
 
-THE CRITIC is named by ``critique``'s ``--model``, by default Astra (``CRITIC_MODEL``) for every
+THE CRITIC is named by ``critique``'s ``--model``, or from the wave file's ``planning`` section
+(when ``--wave-file`` was given to ``start`` or ``critique``), by default Astra (``CRITIC_MODEL``) for every
 worker, whatever the planner's model: the retro of 2026-11-27 found a GPT critic's pre-code design
 catches worth their cost, and a critic that also wrote the peer plan blamed the worker for that
 plan's own proposals. It runs as the planner would (a claude model through ``claude -p`` with the
 read-only tools, a gemini model through agy, any other through ``codex exec -s read-only``), but
 never resumes the planner's session: it reads the reconciled plan cold, with the peer plan labelled
-as the peer's. A gemini critic needs the planner's directory to be a clone (a gemini planner's), and
-is refused in a worktree of the checkout. Whatever the critic, a gemini planner's clone is first
-restored to the base (the planning turn could write), and only a clone carrying this plan
-directory's mark at ``<dir>/worktree`` is restored, as ``clean`` removes only such a one. The
+as the peer's. When a gemini critic runs after a gemini planner, it reuses that clone (restored to
+the base); when a gemini critic runs after a non-gemini planner (whose ``<dir>/worktree`` is a git
+worktree of the checkout), ``critique`` makes a separate disposable clone at ``<dir>/critic-worktree``
+so nothing agy writes can reach the checkout, and ``clean`` removes it with the worktree. Whatever
+the critic, a gemini planner's clone is first restored to the base (the planning turn could write),
+and only a clone carrying this plan directory's mark is restored, as ``clean`` removes only such a one. The
 critique waits for the planning run, not for its plan, and is given the peer plan exactly when the
 worker was: when the run's verdict is ``rc=0`` with a plan. Otherwise (a failed or stopped run,
 whatever file it left) the brief says the second plan is unavailable, and the critic reads the
@@ -76,6 +80,7 @@ Exit 0 done, 1 refused or failed (the message says which), 2 a usage error. A ru
 the bg-run verdict's: the planner's exit status, or 1 when it exited 0 and wrote no plan.
 """
 
+import hashlib
 import json
 import os
 import shlex
@@ -85,14 +90,14 @@ import subprocess
 import sys
 import time
 from collections.abc import Sequence
-from dataclasses import astuple, dataclass
+from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
 
 from ludics import agy, bgrun, claude as claude_cli, cli, fs, proc
 from ludics.fleetworker.boardstore import NO_BOARD_EXIT, WAVE, planner_target_ok, string_map, task_ok
 from ludics.fleetworker.takeover import row_of
-from ludics.fleetworker.wave import REVIEW_NAME
+from ludics.fleetworker.wave import REVIEW_NAME, Wave, parse_wave
 from ludics.peerplan import transcript
 
 PROG = "peer-plan.sh"
@@ -133,20 +138,24 @@ def is_clone(worktree: str) -> bool:
     return os.path.isdir(os.path.join(worktree, ".git"))
 
 
-def planner_clone(d: str, worktree: str) -> bool:
-    """Whether ``worktree`` is this plan directory's own gemini clone: at ``<d>/worktree`` and
+def owned_clone(d: str, path: str, name: str = "worktree") -> bool:
+    """Whether ``path`` is this plan directory's own gemini clone: at ``<d>/<name>`` and
     carrying its mark (``ludics.agy.owned``). A ``.git`` directory alone is not proof: an ordinary
     checkout has one too, and a restore resets and cleans what it is given."""
-    return (is_clone(worktree) and os.path.realpath(worktree) == os.path.realpath(os.path.join(d, "worktree"))
-            and agy.owned(worktree, d))
+    return (is_clone(path) and os.path.realpath(path) == os.path.realpath(os.path.join(d, name))
+            and agy.owned(path, d))
 
 
-def remove_worktree(d: str, checkout: str, worktree: str) -> proc.Completed | None:
+def planner_clone(d: str, worktree: str) -> bool:
+    return owned_clone(d, worktree, "worktree")
+
+
+def remove_worktree(d: str, checkout: str, worktree: str, name: str = "worktree") -> proc.Completed | None:
     """The planner's directory removed: a clone deleted, a worktree removed through git; None when
-    a clone went, else git's answer. A clone is deleted only at ``<d>/worktree`` and only when it
+    a clone went, else git's answer. A clone is deleted only at ``<d>/<name>`` and only when it
     carries this plan directory's mark (``ludics.agy.owned``): a recorded path is not proof."""
     if is_clone(worktree):
-        if os.path.realpath(worktree) != os.path.realpath(os.path.join(d, "worktree")) or not agy.owned(worktree, d):
+        if os.path.realpath(worktree) != os.path.realpath(os.path.join(d, name)) or not agy.owned(worktree, d):
             raise OSError(f"{worktree} is a clone this plan directory did not make; it is kept")
         shutil.rmtree(worktree)
         return None
@@ -156,9 +165,9 @@ def remove_worktree(d: str, checkout: str, worktree: str) -> proc.Completed | No
 
 USAGE = f"""\
 usage: {PROG} start <dir> --issue <owner/repo>#<n> --checkout <path> --base <ref>
-          [--model <m>] [--effort <e>] [--wave <wave> --task <task>] [--managed]
-       {PROG} save-plan <dir> --from-transcript <file> [--reconciled]
-       {PROG} critique <dir> --plan <file> [--model <m>] [--effort <e>] [--managed]
+          [--wave-file <wave.json>] [--model <m>] [--effort <e>] [--wave <wave> --task <task>] [--managed]
+       {PROG} save-plan <dir> (--from-transcript <file> | --from-file <file>) [--reconciled]
+       {PROG} critique <dir> --plan <file> [--wave-file <wave.json>] [--model <m>] [--effort <e>] [--managed]
        {PROG} clean <dir>"""
 
 PLAN_BRIEF = """\
@@ -242,12 +251,15 @@ class Meta:
     wave: str = ""
     task: str = ""
     trusted: str = ""
+    critic_model: str = ""
+    critic_effort: str = ""
 
 
 @dataclass(frozen=True)
 class Critic:
     model: str
     effort: str
+    worktree: str = ""
 
 
 def load_critic(d: str) -> Critic:
@@ -258,9 +270,39 @@ def load_critic(d: str) -> Critic:
         raise cli.Exit(1, f"{d} has no critic record ({PROG} critique starts one): {err}") from None
     fields = cast(dict[str, object], raw) if isinstance(raw, dict) else {}
     model, effort = fields.get("model"), fields.get("effort")
-    if not isinstance(model, str) or not model or not isinstance(effort, str):
+    worktree = fields.get("worktree", "")
+    if not isinstance(model, str) or not model or not isinstance(effort, str) or not isinstance(worktree, str):
         raise cli.Exit(1, f"{path} lacks a model or an effort")
-    return Critic(model, effort)
+    return Critic(model, effort, worktree)
+
+
+def _load_wave_file(path: str) -> Wave:
+    abs_path = os.path.abspath(path)
+    try:
+        data: object = json.loads(read(abs_path))
+    except (OSError, ValueError) as err:
+        raise usage(f"--wave-file {path} is not a readable JSON wave file: {err}") from None
+    try:
+        return parse_wave(abs_path, data)
+    except ValueError as err:
+        raise usage(f"--wave-file {path}: {err}") from None
+
+
+def _task_kind(wave: Wave, task: str) -> str:
+    """Resolve the task's worker kind from its prep manifest when present, else the wave's kind."""
+    if task:
+        manifest_path = os.path.join(wave.directory, "prep", f"{task}.json")
+        try:
+            raw: object = json.loads(read(manifest_path))
+        except (OSError, ValueError):
+            raw = None
+        if isinstance(raw, dict):
+            launch_obj = cast(dict[str, object], raw).get("launch")
+            if isinstance(launch_obj, dict):
+                kind = cast(dict[str, object], launch_obj).get("kind")
+                if isinstance(kind, str) and kind:
+                    return kind
+    return wave.kind
 
 
 def usage(message: str) -> cli.Exit:
@@ -351,8 +393,8 @@ def load_meta(d: str) -> Meta:
     except (OSError, ValueError) as err:
         raise cli.Exit(1, f"{d} is not a plan directory {PROG} started: {err}") from None
     fields = cast(dict[str, object], raw) if isinstance(raw, dict) else {}
-    # Existing plan directories lack a board target and trusted logins and can still run their critique.
-    fields = {"wave": "", "task": "", "trusted": "", **fields}
+    # Existing plan directories lack a board target, trusted logins and critic defaults and can still run their critique.
+    fields = {"wave": "", "task": "", "trusted": "", "critic_model": "", "critic_effort": "", **fields}
     missing = [k for k in Meta.__dataclass_fields__ if not isinstance(fields.get(k), str)]
     if missing:
         raise cli.Exit(1, f"{path} lacks {', '.join(missing)}")
@@ -430,13 +472,32 @@ def validate_board_target(wave: str, task: str, d: str) -> None:
 
 
 def start(args: Sequence[str]) -> int:
-    d, values = parse(args, {"--issue", "--checkout", "--base", "--model", "--effort", "--wave", "--task"},
+    d, values = parse(args, {"--issue", "--checkout", "--base", "--model", "--effort", "--wave", "--task", "--wave-file"},
                       frozenset({"--managed"}))
     required(values, "--issue", "--checkout", "--base")
     try:
         validate_options(values)
     except ValueError as err:
         raise usage(str(err)) from None
+    critic_model = critic_effort = ""
+    if "--wave-file" in values:
+        wave = _load_wave_file(values["--wave-file"])
+        if "--wave" in values and values["--wave"] != wave.wave:
+            raise usage(f"--wave {values['--wave']!r} disagrees with --wave-file wave {wave.wave!r}")
+        if "--task" in values and "--wave" not in values:
+            values["--wave"] = wave.wave
+        worker_kind = _task_kind(wave, values.get("--task", ""))
+        if wave.planning is not None:
+            if "--model" not in values:
+                pm = wave.planning.planner_for(worker_kind)
+                if pm is not None:
+                    values["--model"] = pm.model
+                    if "--effort" not in values and pm.effort:
+                        values["--effort"] = pm.effort
+            cm = wave.planning.critic_for(worker_kind)
+            if cm is not None:
+                critic_model = cm.model
+                critic_effort = "" if is_gemini(cm.model) else cm.effort or DEFAULT_EFFORT
     if "--wave" in values or "--task" in values:
         required(values, "--wave", "--task")
         if not WAVE.fullmatch(values["--wave"]):
@@ -487,7 +548,8 @@ def start(args: Sequence[str]) -> int:
     os.makedirs(d)
     worktree = os.path.join(d, "worktree")
     try:
-        return launch(d, ref, checkout, sha, worktree, values, issue.stdout, trusted)
+        return launch(d, ref, checkout, sha, worktree, values, issue.stdout, trusted,
+                      critic_model=critic_model, critic_effort=critic_effort)
     except cli.Exit:
         # Nothing has started: undo the directory (and the worktree, once added), so a retry at
         # the same path is a fresh start rather than a refusal.
@@ -501,7 +563,8 @@ def start(args: Sequence[str]) -> int:
 
 
 def launch(
-    d: str, ref: str, checkout: str, sha: str, worktree: str, values: dict[str, str], issue: str, trusted: list[str]
+    d: str, ref: str, checkout: str, sha: str, worktree: str, values: dict[str, str], issue: str, trusted: list[str],
+    *, critic_model: str = "", critic_effort: str = "",
 ) -> int:
     """``start`` from the fresh ``<d>`` on: the worktree, the record, the brief and the run."""
     if is_gemini(values.get("--model") or DEFAULT_MODEL):
@@ -524,8 +587,11 @@ def launch(
         wave=values.get("--wave", ""),
         task=values.get("--task", ""),
         trusted=trusted_line(trusted),
+        critic_model=critic_model,
+        critic_effort=critic_effort,
     )
-    write(os.path.join(d, "meta.json"), json.dumps(meta.__dict__, indent=2) + "\n")
+    meta_doc = {k: v for k, v in meta.__dict__.items() if k not in ("critic_model", "critic_effort") or v}
+    write(os.path.join(d, "meta.json"), json.dumps(meta_doc, indent=2) + "\n")
     write(os.path.join(d, "issue.json"), issue)
     brief = PLAN_BRIEF.replace("<TRUSTED>", meta.trusted)
     write(os.path.join(d, "plan-brief.md"), f"{brief}\n## The issue: {ref}\n\n{fenced(issue.strip(), 'json')}")
@@ -534,25 +600,34 @@ def launch(
 
 
 def save_plan(args: Sequence[str]) -> int:
-    d, values = parse(args, {"--from-transcript"}, frozenset({"--reconciled"}))
-    required(values, "--from-transcript")
+    d, values = parse(args, {"--from-transcript", "--from-file"}, frozenset({"--reconciled"}))
+    has_transcript = "--from-transcript" in values
+    has_file = "--from-file" in values
+    if has_transcript == has_file:
+        raise usage("give exactly one of --from-transcript or --from-file")
     load_meta(d)
-    source = os.path.abspath(values["--from-transcript"])
     if os.path.lexists(os.path.join(d, "critique-brief.md")):
         raise cli.Exit(1, f"{d} already has a critique: the plans it read stay as they are")
     reconciled = "--reconciled" in values
     if reconciled and not nonempty(os.path.join(d, "claude-plan.md")):
         raise cli.Exit(1, f"{d} has no saved first plan: save the worker's first PLAN_READY block before its reconciled one")
+    source = os.path.abspath(values["--from-transcript"] if has_transcript else values["--from-file"])
     try:
         with open(source, encoding="utf-8", newline="") as f:
-            lines = f.read().split("\n")
+            raw_text = f.read()
     except (OSError, UnicodeDecodeError) as err:
-        raise cli.Exit(1, f"cannot read the transcript {source}: {err}") from None
+        what = "transcript" if has_transcript else "file"
+        raise cli.Exit(1, f"cannot read the {what} {source}: {err}") from None
+    position = -1
     try:
-        position, plan = transcript.last_plan_block(lines)
+        if has_transcript:
+            position, plan = transcript.last_plan_block(raw_text.split("\n"))
+        else:
+            plan = transcript.extract_plan(raw_text)
     except transcript.Refused as err:
         raise cli.Exit(1, f"{source}: {err}") from None
     origin = os.path.join(d, "claude-plan.from")
+    plan_digest = hashlib.sha256(plan.encode("utf-8")).hexdigest()
     if reconciled:
         try:
             first: object = json.loads(read(origin))
@@ -560,12 +635,17 @@ def save_plan(args: Sequence[str]) -> int:
             raise cli.Exit(1, f"{d} does not record where its first plan came from: save the reconciled plan"
                               " to reconciled-plan.md the way the first was saved") from None
         fields = cast(dict[str, object], first) if isinstance(first, dict) else {}
-        if fields.get("transcript") != os.path.realpath(source):
-            raise cli.Exit(1, f"{source} is not the transcript the first plan came from ({fields.get('transcript')})")
-        at = fields.get("block")
-        if not isinstance(at, int) or position <= at:
-            raise cli.Exit(1, f"{source}: no PLAN_READY block after the first plan's: the worker has not handed back"
-                              " its reconciled plan yet")
+        if has_transcript:
+            if fields.get("transcript") != os.path.realpath(source):
+                raise cli.Exit(1, f"{source} is not the transcript the first plan came from ({fields.get('transcript')})")
+            at = fields.get("block")
+            if not isinstance(at, int) or position <= at:
+                raise cli.Exit(1, f"{source}: no PLAN_READY block after the first plan's: the worker has not handed back"
+                                  " its reconciled plan yet")
+        else:
+            if fields.get("file") == os.path.realpath(source) or fields.get("sha256") == plan_digest:
+                raise cli.Exit(1, f"{source}: reconciled plan matches the first plan's file or content:"
+                                  " the worker has not handed back its reconciled plan yet")
     # A temporary file renamed over the record: a reader sees the old plan or the new one, whole.
     record = os.path.join(d, "reconciled-plan.md" if reconciled else "claude-plan.md")
     partial = record + ".partial"
@@ -573,7 +653,12 @@ def save_plan(args: Sequence[str]) -> int:
         write(partial, plan)
         os.replace(partial, record)
         if not reconciled:
-            write(origin, json.dumps({"transcript": os.path.realpath(source), "block": position}) + "\n")
+            provenance: dict[str, object] = (
+                {"transcript": os.path.realpath(source), "block": position}
+                if has_transcript
+                else {"file": os.path.realpath(source), "sha256": plan_digest}
+            )
+            write(origin, json.dumps(provenance) + "\n")
     except OSError as err:
         if os.path.lexists(partial):
             os.remove(partial)
@@ -583,15 +668,28 @@ def save_plan(args: Sequence[str]) -> int:
 
 
 def critique(args: Sequence[str]) -> int:
-    d, values = parse(args, {"--plan", "--model", "--effort"}, frozenset({"--managed"}))
+    d, values = parse(args, {"--plan", "--model", "--effort", "--wave-file"}, frozenset({"--managed"}))
     required(values, "--plan")
     try:
         validate_options(values)
     except ValueError as err:
         raise usage(str(err)) from None
     meta = load_meta(d)
-    model = values.get("--model") or CRITIC_MODEL
-    critic = Critic(model, "" if is_gemini(model) else values.get("--effort") or DEFAULT_EFFORT)
+    wave_critic_model, wave_critic_effort = meta.critic_model, meta.critic_effort
+    if "--wave-file" in values:
+        wave = _load_wave_file(values["--wave-file"])
+        worker_kind = _task_kind(wave, meta.task)
+        if wave.planning is not None:
+            cm = wave.planning.critic_for(worker_kind)
+            if cm is not None:
+                wave_critic_model = cm.model
+                wave_critic_effort = "" if is_gemini(cm.model) else cm.effort or DEFAULT_EFFORT
+    if "--model" in values:
+        model = values["--model"]
+        effort = "" if is_gemini(model) else values.get("--effort") or DEFAULT_EFFORT
+    else:
+        model = wave_critic_model or CRITIC_MODEL
+        effort = "" if is_gemini(model) else values.get("--effort") or wave_critic_effort or DEFAULT_EFFORT
     plan = os.path.abspath(values["--plan"])
     if not nonempty(plan):
         raise cli.Exit(1, f"--plan {plan} is missing or empty")
@@ -619,13 +717,24 @@ def critique(args: Sequence[str]) -> int:
         raise cli.Exit(1, f"the planner's worktree {meta.worktree} is gone ({PROG} clean ran?)")
     if is_clone(meta.worktree) and not planner_clone(d, meta.worktree):
         raise cli.Exit(1, f"{meta.worktree} is a clone this plan directory did not make: the critique would restore it")
-    if is_gemini(critic.model) and not is_clone(meta.worktree):
-        raise cli.Exit(1, f"a gemini critic runs only in a gemini planner's clone, and {meta.worktree} is a worktree"
-                          " of the checkout (THE CRITIC)")
+    critic_worktree = ""
+    made_critic_clone = False
+    if is_gemini(model) and not is_clone(meta.worktree):
+        critic_worktree = os.path.join(d, "critic-worktree")
+        if os.path.lexists(critic_worktree):
+            raise cli.Exit(1, f"{critic_worktree} already exists: clean or inspect before starting a gemini critic")
+        why = agy.clone(meta.checkout, meta.base, critic_worktree, d)
+        if why:
+            raise cli.Exit(1, f"the gemini critic's clone could not be made: {why}")
+        made_critic_clone = True
+    critic = Critic(model, effort, critic_worktree)
     record = os.path.join(d, "reconciled-plan.md")
     if not (os.path.exists(record) and os.path.samefile(plan, record)):
         shutil.copyfile(plan, record)
-    write(os.path.join(d, "critic.json"), json.dumps(critic.__dict__, indent=2) + "\n")
+    critic_doc: dict[str, str] = {"model": critic.model, "effort": critic.effort}
+    if critic.worktree:
+        critic_doc["worktree"] = critic.worktree
+    write(os.path.join(d, "critic.json"), json.dumps(critic_doc, indent=2) + "\n")
     brief = os.path.join(d, "critique-brief.md")
     second = (f"Unavailable: the second planner's run gave the implementer no plan ({unavailable}). Critique the"
               " reconciled plan alone.\n" if unavailable else fenced(read(peer), "markdown"))
@@ -642,6 +751,11 @@ def critique(args: Sequence[str]) -> int:
     except cli.Exit:
         # The brief is the one-critique marker, and no run started: take it back so a retry can.
         os.remove(brief)
+        if made_critic_clone:
+            try:
+                remove_worktree(d, meta.checkout, critic_worktree, name="critic-worktree")
+            except OSError:
+                pass
         raise
     cli.say(run)
     return 0
@@ -664,6 +778,12 @@ def clean(args: Sequence[str]) -> int:
                     raise cli.Exit(1, f"the run {shlex.quote(run)} is still live: bg-run.sh stop {shlex.quote(run)} first")
     except OSError as exc:
         raise cli.Exit(1, f"cannot read runs under {shlex.quote(runs)}: {exc}; worktree kept") from exc
+    critic_wt = os.path.join(d, "critic-worktree")
+    if os.path.lexists(critic_wt):
+        try:
+            remove_worktree(d, meta.checkout, critic_wt, name="critic-worktree")
+        except OSError as exc:
+            raise cli.Exit(1, f"cannot remove the critic clone {critic_wt}: {exc}") from exc
     try:
         done = remove_worktree(d, meta.checkout, meta.worktree)
     except OSError as exc:
@@ -694,17 +814,20 @@ def run_planner(d: str, kind: str) -> int:
     out = os.path.join(d, "peer-plan.md" if kind == "plan" else "critique.md")
     brief = read(os.path.join(d, "plan-brief.md" if kind == "plan" else "critique-brief.md"))
     # The planner plans; the critic (THE CRITIC) critiques, in a session of its own.
-    model, model_effort = (meta.model, meta.effort) if kind == "plan" else astuple(load_critic(d))
+    critic_cfg = load_critic(d) if kind == "critique" else None
+    model, model_effort = (meta.model, meta.effort) if critic_cfg is None else (critic_cfg.model, critic_cfg.effort)
+    worktree = critic_cfg.worktree if critic_cfg is not None and critic_cfg.worktree else meta.worktree
+    clone_name = "critic-worktree" if critic_cfg is not None and critic_cfg.worktree else "worktree"
     claude, gemini = is_claude(model), is_gemini(model)
     stdin = brief.encode("utf-8")
-    if kind == "critique" and is_clone(meta.worktree):
+    if kind == "critique" and is_clone(worktree):
         # A gemini planner's turn could write in its clone; the critique, whatever its CLI, reads
         # the base both planners were given. Only this plan directory's own clone is restored.
-        if not planner_clone(d, meta.worktree):
-            raise cli.Exit(1, f"{meta.worktree} is a clone this plan directory did not make; nothing run")
-        why = agy.restore(meta.worktree, meta.base)
+        if not owned_clone(d, worktree, clone_name):
+            raise cli.Exit(1, f"{worktree} is a clone this plan directory did not make; nothing run")
+        why = agy.restore(worktree, meta.base)
         if why:
-            raise cli.Exit(1, f"the clone {meta.worktree} could not be restored to {meta.base[:12]}: {why}; nothing run")
+            raise cli.Exit(1, f"the clone {worktree} could not be restored to {meta.base[:12]}: {why}; nothing run")
     if gemini:
         tool = "agy"
         if agy.size(brief) > agy.MESSAGE_BOUND:
@@ -721,7 +844,7 @@ def run_planner(d: str, kind: str) -> int:
     else:
         tool = "codex"
         effort = f"model_reasoning_effort={model_effort}"
-        argv = ["exec", "--json", "-m", model, "-c", effort, "-s", "read-only", "-C", meta.worktree, "-o", out, "-"]
+        argv = ["exec", "--json", "-m", model, "-c", effort, "-s", "read-only", "-C", worktree, "-o", out, "-"]
     if kind == "plan" and meta.wave:
         recorded_effort = "" if gemini else meta.effort
         recorded = proc.run_tool(
@@ -736,7 +859,7 @@ def run_planner(d: str, kind: str) -> int:
                            f" (board set exit {recorded.rc}): {detail}")
     # No timeout: run_tool would start the planner in a session of its own, out of reach of the
     # `bg-run.sh stop` that bounds an overdue planner. Unbounded, it stays in the run's group.
-    done = proc.run_tool(tool, argv, cwd=meta.worktree, stdin=stdin, env=agy.environment() if gemini else None)
+    done = proc.run_tool(tool, argv, cwd=worktree, stdin=stdin, env=agy.environment() if gemini else None)
     write(os.path.join(d, f"{kind}.jsonl"), done.stdout)
     sys.stderr.write(done.stderr)
     if claude or gemini:

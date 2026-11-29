@@ -82,6 +82,25 @@ mkdir -p "$HOME/.codex/skills"
 ln -sfn "$HOME/ludics/issue-wave" "$HOME/.codex/skills/issue-wave"
 ```
 
+On a machine that runs Antigravity (`agy` CLI or Antigravity app) Gemini workers, link the worker
+skills into `~/.gemini/config/skills`. `fleet-worker.sh preflight <box> --gemini` and
+`--native-gemini` refuse a box where these links are missing:
+
+```sh
+mkdir -p "$HOME/.gemini/config/skills"
+for s in ship-pr wait-and-proceed after-merge; do
+  ln -sfn "$HOME/ludics/$s" "$HOME/.gemini/config/skills/$s"
+done
+```
+
+A box that runs the `issue-wave` coordinator itself in the Antigravity app needs that skill
+discoverable too:
+
+```sh
+mkdir -p "$HOME/.gemini/config/skills"
+ln -sfn "$HOME/ludics/issue-wave" "$HOME/.gemini/config/skills/issue-wave"
+```
+
 An optional [stop nudge](ship-pr/hooks/README.md) works with Claude Code and Codex to
 remind a session to consider landing finished work. It requires a separate hook
 registration and deliberately stays quiet during common exploratory workflows.

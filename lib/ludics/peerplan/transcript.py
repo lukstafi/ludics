@@ -82,17 +82,15 @@ def last_plan(lines: list[str]) -> str:
     return last_plan_block(lines)[1]
 
 
-def last_plan_block(lines: list[str]) -> tuple[int, str]:
-    """The decisive text block's position among the transcript's allowlisted text blocks, and its
-    plan: a later handoff in the same transcript has a larger position."""
-    decisive: list[str] | None = None
-    position = -1
-    for index, text in enumerate(text_blocks(lines)):
-        split = text.split("\n")
-        if any(marker(line) for line in split):
-            decisive, position = split, index
-    if decisive is None:
-        raise Refused(f"no {OPEN} block in the worker's messages")
+def extract_plan(text: str) -> str:
+    """Extract the last ``PLAN_READY`` ... ``END_PLAN_READY`` block from a single text message."""
+    lines = text.split("\n")
+    if not any(marker(line) for line in lines):
+        raise Refused(f"no {OPEN} block in the worker's message")
+    return _extract_from_lines(lines)
+
+
+def _extract_from_lines(decisive: list[str]) -> str:
     plan: list[str] | None = None
     body: list[str] | None = None
     for line in decisive:
@@ -113,4 +111,18 @@ def last_plan_block(lines: list[str]) -> tuple[int, str]:
     text = "\n".join(plan).strip("\n")
     if not text.strip():
         raise Refused(f"the last {OPEN} block is empty")
-    return position, text + "\n"
+    return text + "\n"
+
+
+def last_plan_block(lines: list[str]) -> tuple[int, str]:
+    """The decisive text block's position among the transcript's allowlisted text blocks, and its
+    plan: a later handoff in the same transcript has a larger position."""
+    decisive: list[str] | None = None
+    position = -1
+    for index, text in enumerate(text_blocks(lines)):
+        split = text.split("\n")
+        if any(marker(line) for line in split):
+            decisive, position = split, index
+    if decisive is None:
+        raise Refused(f"no {OPEN} block in the worker's messages")
+    return position, _extract_from_lines(decisive)

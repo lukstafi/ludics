@@ -364,7 +364,7 @@ TMP=$(cd "$TMP" && pwd -P)   # canonical: macOS mktemp answers under /var, which
 [ -z "${TEST_FLEET_WORKER_WATCH:-}" ] || printf '%s\n' "$TMP" > "$TEST_FLEET_WORKER_WATCH/tmp"
 watch_now "the setup before the first section"
 export HOME="$TMP/home"
-mkdir -p "$HOME/.claude/skills" "$HOME/.codex/skills" "$TMP/bin"
+mkdir -p "$HOME/.claude/skills" "$HOME/.codex/skills" "$HOME/.gemini/config/skills" "$TMP/bin"
 # Hermetic: every ambient FLEET_* and ISSUE_WAVE_* knob is cleared before the suite sets its own. A
 # fleet box's ~/.config/fleet/env.sh exports the roster and, on the hub, a slot spec: an inherited
 # `mac-studio=6` beside a `testbox other` roster refused every execution case as naming a box
@@ -386,7 +386,7 @@ export FLEET_COORDINATOR="test-coordinator"
 # THE FREE-SPACE FLOOR (ludics#981) is off for every leg here, whatever disk runs the suite (a CI
 # runner has about 14 GB free); the cases that mean it set it.
 export FLEET_LEG_MIN_FREE_GIB=0
-unset CLAUDE_CODE_SESSION_ID CODEX_THREAD_ID
+unset CLAUDE_CODE_SESSION_ID CODEX_THREAD_ID ANTIGRAVITY_CONVERSATION_ID
 # An exported GitHub token changes the preflight's credential repair text (ludics-lite#360), so the
 # runner's own must not reach it.
 unset GH_TOKEN GITHUB_TOKEN
@@ -1020,8 +1020,9 @@ git -C "$real_top" push -q "$real_origin" HEAD:refs/heads/main || ko "could not 
 git clone --no-local -q -b main "$real_origin" "$real_home/ludics" || ko "could not clone the scratch origin (setup, not the launcher)"
 claude_loop=$(readme_block 'ludics/*/' | grep -v '^git clone ')
 codex_loop=$(readme_block 'for s in ship-pr wait-and-proceed after-merge' | grep -v '^git clone ')
-[ -n "$claude_loop" ] && [ -n "$codex_loop" ] && ok "README.md carries both install loops" || ko "could not find the README's install loops"
-( export HOME="$real_home"; eval "$claude_loop" && eval "$codex_loop" ) || ko "the README's install loops failed: $claude_loop $codex_loop"
+gemini_loop=$(readme_block '.gemini/config/skills' | grep -v '^git clone ')
+[ -n "$claude_loop" ] && [ -n "$codex_loop" ] && [ -n "$gemini_loop" ] && ok "README.md carries all three install loops" || ko "could not find the README's install loops"
+( export HOME="$real_home"; eval "$claude_loop" && eval "$codex_loop" && eval "$gemini_loop" ) || ko "the README's install loops failed: $claude_loop $codex_loop $gemini_loop"
 
 # Read the layout rather than naming today's skills. A new top-level directory has to declare
 # itself as infrastructure here, or carry SKILL.md and therefore become part of the install set.
@@ -1195,6 +1196,8 @@ expect "the real checkout, installed the README's way, passes the claude preflig
   env -u FLEET_SKILLS_REPO HOME="$real_home" "$FW" preflight testbox --no-probe
 expect "...and the codex preflight" 0 "PREFLIGHT OK" -- \
   env -u FLEET_SKILLS_REPO HOME="$real_home" "$FW" preflight testbox --codex --no-probe
+expect "...and the native-gemini preflight" 0 "PREFLIGHT OK" -- \
+  env -u FLEET_SKILLS_REPO HOME="$real_home" "$FW" preflight testbox --native-gemini --no-probe
 unverified_skills=""
 while IFS= read -r s; do
   [ -n "$s" ] || continue
@@ -1221,7 +1224,10 @@ for s in issue-wave ship-pr wait-and-proceed after-merge; do
   mkdir -p "$repo/$s"; echo "# $s" > "$repo/$s/SKILL.md"
   ln -sfn "$repo/$s" "$HOME/.claude/skills/$s"
 done
-for s in ship-pr wait-and-proceed after-merge; do ln -sfn "$repo/$s" "$HOME/.codex/skills/$s"; done
+for s in ship-pr wait-and-proceed after-merge; do
+  ln -sfn "$repo/$s" "$HOME/.codex/skills/$s"
+  ln -sfn "$repo/$s" "$HOME/.gemini/config/skills/$s"
+done
 git -C "$repo" add -A && git -C "$repo" commit -q -m init
 git -C "$repo" remote add origin "$origin" && git -C "$repo" push -q -u origin main
 export FLEET_SKILLS_REPO="$repo"
@@ -1382,6 +1388,8 @@ section "coordinator lease" && {
 expect "no identity at all is refused, not guessed" 2 "no coordinator identity" -- env -u FLEET_COORDINATOR "$FW" claim
 expect "a Codex thread id supplies the coordinator identity" 3 "nobody holds the lease" -- \
   env -u FLEET_COORDINATOR CODEX_THREAD_ID=test-thread "$FW" coordinator
+expect "an Antigravity conversation id supplies the coordinator identity" 3 "nobody holds the lease" -- \
+  env -u FLEET_COORDINATOR ANTIGRAVITY_CONVERSATION_ID=test-conv "$FW" coordinator
 mkdir "$ISSUE_WAVE_STATE/COORDINATOR.lock" 2>/dev/null || { mkdir -p "$ISSUE_WAVE_STATE"; mkdir "$ISSUE_WAVE_STATE/COORDINATOR.lock"; }
 expect "a first claim also waits on the lease lock and fails after the bound" 1 "CLAIM FAILED: lease lock" -- env FLEET_LOCK_WAIT=1 "$FW" claim
 rmdir "$ISSUE_WAVE_STATE/COORDINATOR.lock"
@@ -1787,6 +1795,7 @@ expect "a hanging live probe is bounded and refused" 1 "claude headless probe ti
 expect "the live probe runs the worker's own stream-json mode: a CLI without it is refused" 1 "claude cannot run headless: error: unknown option '--input-format'" -- env SHIM_CLAUDE_OLD=1 "$FW" preflight testbox
 expect "native preflight needs neither CLI login nor a model probe" 0 "PREFLIGHT OK" -- env SHIM_CODEX_LOGIN_DOWN=1 SHIM_CODEX_DOWN=1 SHIM_CLAUDE_DOWN=1 "$FW" preflight testbox --native-codex
 expect "native Claude needs no CLI model probe" 0 "PREFLIGHT OK" -- env SHIM_CLAUDE_DOWN=1 SHIM_CODEX_LOGIN_DOWN=1 "$FW" preflight testbox --native-claude
+expect "native Gemini needs no CLI model probe" 0 "PREFLIGHT OK" -- env SHIM_CLAUDE_DOWN=1 SHIM_CODEX_LOGIN_DOWN=1 "$FW" preflight testbox --native-gemini
 expect "legacy preflight still requires CLI login" 1 "codex not logged in" -- env SHIM_CODEX_LOGIN_DOWN=1 "$FW" preflight testbox --codex --no-probe
 expect "codex that cannot run headless refuses despite login status" 1 "codex cannot run headless in a tmux session: \"message\":\"401 Unauthorized\"" -- env SHIM_CODEX_DOWN=1 "$FW" preflight testbox --codex
 echo x >> "$repo/ship-pr/SKILL.md"
@@ -1848,6 +1857,10 @@ expect "native preflight still requires Codex skill links" 1 "codex/skills/after
 expect "...and claude preflight still passes" 0 "PREFLIGHT OK" -- "$FW" preflight testbox --no-probe
 expect "native Claude does not require Codex skill links" 0 "PREFLIGHT OK" -- "$FW" preflight testbox --native-claude
 ln -sfn "$repo/after-merge" "$HOME/.codex/skills/after-merge"
+rm "$HOME/.gemini/config/skills/after-merge"
+expect "missing gemini skill link refuses for --gemini" 1 "gemini/config/skills/after-merge -> missing" -- "$FW" preflight testbox --gemini --no-probe --no-cross
+expect "...and for --native-gemini" 1 "gemini/config/skills/after-merge -> missing" -- "$FW" preflight testbox --native-gemini --no-cross
+ln -sfn "$repo/after-merge" "$HOME/.gemini/config/skills/after-merge"
 mkdir -p "$TMP/elsewhere"; ln -sfn "$TMP/elsewhere" "$HOME/.claude/skills/ship-pr"
 expect "skill link pointing outside the checkout refuses" 1 "skills/ship-pr -> $TMP/elsewhere" -- "$FW" preflight testbox --no-probe
 expect "native Claude still requires deployed Claude skill links" 1 "skills/ship-pr -> $TMP/elsewhere" -- "$FW" preflight testbox --native-claude

@@ -355,6 +355,16 @@ class ShippedPayload(unittest.TestCase):
             execution.listing(self.cfg)
         self.assertEqual(sent.call_args.args[3][6], PAYLOAD_ON_FD)
 
+    def test_coordinator_identity_recognizes_antigravity_conversation_id(self) -> None:
+        from ludics.fleetworker import identity
+
+        cfg = load_config(SCRIPT, {"ANTIGRAVITY_CONVERSATION_ID": "conv-abc-123"}, host="mac")
+        self.assertEqual(identity.coordinator_id(cfg), "agy-conv-abc-123")
+        cfg_override = load_config(SCRIPT, {"FLEET_COORDINATOR": "custom", "ANTIGRAVITY_CONVERSATION_ID": "conv-abc-123"}, host="mac")
+        self.assertEqual(identity.coordinator_id(cfg_override), "custom")
+        cfg_codex = load_config(SCRIPT, {"CODEX_THREAD_ID": "th-1", "ANTIGRAVITY_CONVERSATION_ID": "conv-abc-123"}, host="mac")
+        self.assertEqual(identity.coordinator_id(cfg_codex), "codex-th-1")
+
 
 if __name__ == "__main__":
     unittest.main()

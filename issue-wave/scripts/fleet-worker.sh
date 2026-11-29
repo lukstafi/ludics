@@ -83,7 +83,7 @@
 # Usage:
 #   fleet-worker.sh claim [--take]         # take the fleet's coordinator lease (--take adopts)
 #   fleet-worker.sh coordinator | release  # who holds it (exit 0 me, 1 other, 3 nobody) / give it up
-#   fleet-worker.sh preflight <box> [--codex|--gemini|--native-codex|--native-claude] [--no-probe] [--no-cross] [-- <CLI args>]
+#   fleet-worker.sh preflight <box> [--codex|--gemini|--native-codex|--native-claude|--native-gemini] [--no-probe] [--no-cross] [-- <CLI args>]
 #   fleet-worker.sh preflight <box> --planner <wave.json> [--mode none|paired|paired+critique] [--model <m>] [--effort <e>]
 #                          [--critic-model <m>] [--critic-effort <e>]
 #                          # launch runs this itself, too; --codex (--gemini) probes a headless turn
@@ -383,8 +383,8 @@
 #       5 (board show) the wave has no board.
 #
 # Env:
-#   FLEET_COORDINATOR: lease identity; defaults to inherited CLAUDE_CODE_SESSION_ID or
-#     CODEX_THREAD_ID. Required when the harness supplies neither, because nothing is guessed from
+#   FLEET_COORDINATOR: lease identity; defaults to inherited CLAUDE_CODE_SESSION_ID,
+#     CODEX_THREAD_ID or ANTIGRAVITY_CONVERSATION_ID. Required when the harness supplies none, because nothing is guessed from
 #     the process tree.
 #   FLEET_LOCAL_BOX: this box's fleet name; otherwise detected from the hostname.
 #   FLEET_HOSTNAME_MAP: space-separated `<glob>=<box>` hostname mappings, first match wins; the

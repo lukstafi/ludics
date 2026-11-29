@@ -36,8 +36,9 @@ waits for the user's answer before it launches, as any issue does.
 
 ## Coordinator
 
-All of it runs on the coordinator's box, which needs the `claude` CLI signed in. The
-plan directory is `$ISSUE_WAVE_STATE/plans/<wave>-<issue>`:
+All of it runs on the coordinator's box, which needs whichever CLI the wave's planner and critic
+use signed in (`claude`, `codex`, and/or `agy`). The plan directory is
+`$ISSUE_WAVE_STATE/plans/<wave>-<issue>`:
 
 1. **At launch**: post any decision comments first, because the planner reads the issue only
    once, here. Both planners must read one tree, so resolve the base to one SHA after a fetch
@@ -49,21 +50,25 @@ plan directory is `$ISSUE_WAVE_STATE/plans/<wave>-<issue>`:
 
    ```bash
    ~/.claude/skills/issue-wave/scripts/peer-plan.sh start <plan-dir> --issue <owner/repo>#<n> \
-     --checkout <the project's main checkout> --base <that sha> --wave <wave> --task <task>
+     --checkout <the project's main checkout> --base <that sha> --wave-file <wave.json> --task <task>
    ```
 
-   Invalid planner options and targets return exit 2 before allocation. An unreadable board returns exit 1.
+   Passing `--wave-file <wave.json>` reads the wave name and, when `wave.json` defines a `planning`
+   section (including cross-family `by_kind` entries), picks the configured planner and records the
+   configured critic in `meta.json` automatically with no `--model` overrides (or omit `--wave-file`
+   and pass `--wave <wave>` to use the defaults, Fable + Astra). Invalid planner options and targets
+   return exit 2 before allocation. An unreadable board returns exit 1.
    Then it reads the issue with `gh` (the planner's sandbox has no network) and adds a detached
-   worktree of the base under `<plan-dir>`. Then it starts Fable (at high, through `claude -p` with
-   only read and search tools; `--model`/`--effort` to change them: a GPT model runs through
-   `codex exec`, and a `gemini-...` model such as `gemini-4-neon-high` through `agy` in a clone of
-   the base with no remote, in place of the worktree, since agy has no read-only mode: what it
-   writes stays in the clone) there in the background, read-only,
-   and prints a `bg-run.sh` run directory. A native Codex coordinator, whose local `spawn` runs die
-   ([native-codex.md](native-codex.md#local-managed-command-sessions)), passes `--managed` to
-   `start` and `critique` instead. That only allocates and records the run directory, and the
-   coordinator runs `bg-run.sh start <run> -- peer-plan.sh _run plan <plan-dir>` (`critique`
-   for the critique) in a managed foreground session it keeps. The planning run uses the
+   worktree of the base under `<plan-dir>`. Then it starts the configured planner (Fable at high by
+   default through `claude -p` with only read and search tools; `--model`/`--effort` or `wave.json`'s
+   `planning` to change them: a GPT model runs through `codex exec`, and a `gemini-...` model such
+   as `gemini-4-neon-high` through `agy` in a clone of the base with no remote, in place of the
+   worktree, since agy has no read-only mode: what it writes stays in the clone) there in the
+   background, read-only, and prints a `bg-run.sh` run directory. A native Codex coordinator, whose
+   local `spawn` runs die ([native-codex.md](native-codex.md#local-managed-command-sessions)),
+   passes `--managed` to `start` and `critique` instead. That only allocates and records the run
+   directory, and the coordinator runs `bg-run.sh start <run> -- peer-plan.sh _run plan <plan-dir>`
+   (`critique` for the critique) in a managed foreground session it keeps. The planning run uses the
    coordinator's board lease to write `planner` and `planner_effort` on the paired row before
    dispatch. For agy the full model slug carries the effort. A board write failure ends the run
    before dispatch and its log gives the diagnostic. Use the run verdict in step 2 to determine
@@ -77,9 +82,12 @@ plan directory is `$ISSUE_WAVE_STATE/plans/<wave>-<issue>`:
    ~/.claude/skills/issue-wave/scripts/peer-plan.sh save-plan <plan-dir> --from-transcript <output file>
    ```
 
-   For a CLI worker, save it from `fleet-worker.sh log <box> <name> --last-result`. Block on the planning run with `bg-run.sh wait <run>`, re-issued while it
-   prints `RUNNING` or a first `STARTING`. Any other verdict is final: `rc=0` is a plan, and every
-   other one (`rc=<n>`, `DIED`, `STOPPED`, a second `STARTING`) makes the plan unavailable.
+   For a native Antigravity worker or a CLI worker, save the worker's plan message (`--last-result`
+   or subagent reply) to a file and pass `--from-file <message file>` instead (it enforces the same
+   `PLAN_READY` ... `END_PLAN_READY` grammar). Block on the planning run with `bg-run.sh wait
+   <run>`, re-issued while it prints `RUNNING` or a first `STARTING`. Any other verdict is final:
+   `rc=0` is a plan, and every other one (`rc=<n>`, `DIED`, `STOPPED`, a second `STARTING`) makes
+   the plan unavailable.
 3. **Resume the worker with the second plan** (SendMessage for a native worker, `unstick <box>
    <name> --message <file>` for a CLI one): `PEER_PLAN`, followed by `<plan-dir>/peer-plan.md`
    verbatim. A native worker on the coordinator's own box gets the absolute path instead,
@@ -107,9 +115,11 @@ plan directory is `$ISSUE_WAVE_STATE/plans/<wave>-<issue>`:
    Wait on the run directory it prints the same way. A coordinator that started the plan with
    `--managed` passes it here too, and runs `bg-run.sh start <run> -- peer-plan.sh _run critique
    <plan-dir>` in a managed session, as for the plan. `--model` and `--effort` name another critic
-   (`plan.py`'s header, THE CRITIC); the default is Astra at high effort, the one `preflight
-   --planner --mode paired+critique` probes (`--critic-model` and `--critic-effort` there name
-   another). The critique waits for the planning run to end, not for its plan: after
+   (`plan.py`'s header, THE CRITIC); when `--wave-file` was passed to `start` (or to `critique`),
+   the wave file's configured critic is used automatically, otherwise the default is Astra at high
+   effort. A gemini critic reuses a gemini planner's clone (restored to the base) or makes its own
+   disposable clone at `<plan-dir>/critic-worktree` after a non-gemini planner, and `clean` removes
+   both. The critique waits for the planning run to end, not for its plan: after
    `PEER_PLAN_UNAVAILABLE` it runs on the reconciled plan alone, and it refuses while the planning
    run is still live. A gemini planner's clone is restored to the base before any critic reads it. Then resume the worker with `PEER_CRITIQUE`, followed
    by `<plan-dir>/critique.md` verbatim (or its absolute path, as in step 3). A critique run that

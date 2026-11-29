@@ -40,12 +40,12 @@ One term per concept, used in this file and in every reference it links:
 - **Coordinator**: the one session that owns the wave. **Worker**: one agent per issue, in its
   own worktree.
 - **Transport**: how a worker runs. A **native worker** is a subagent of the coordinator's own
-  runtime (Claude Code `Agent`, Codex `spawn_agent`); the runtimes say "subagent", this skill
-  says "native worker". A **CLI worker** is a headless `claude -p` process or `codex exec` turn
-  in a detached tmux session on a fleet box, launched through `fleet-worker.sh`. An **app worker**
-  is a separate app conversation, used only on the user's explicit choice: a Codex app thread
-  created with `create_thread`, or a Claude desktop app session started on a saved SSH
-  connection with `start_session`.
+  runtime (Claude Code `Agent`, Codex `spawn_agent`, Antigravity `invoke_subagent`); the runtimes
+  say "subagent", this skill says "native worker". A **CLI worker** is a headless `claude -p`,
+  `codex exec`, or `agy` turn in a detached tmux session on a fleet box, launched through
+  `fleet-worker.sh`. An **app worker** is a separate app conversation, used only on the user's
+  explicit choice: a Codex app thread created with `create_thread`, or a Claude desktop app session
+  started on a saved SSH connection with `start_session`.
 - **Agent host**: the box the worker's process runs on. **Execution host**: the box a test or
   measurement runs on. The plan places execution only (a home box and legs); the agent host
   follows from the transport chosen at launch; the board and every reservation carry both.
@@ -64,7 +64,8 @@ One term per concept, used in this file and in every reference it links:
   with the reserved command. The **standing reservation** is the one correctness reservation
   per worker, taken at launch, that covers the worker's own iteration batches.
 - **Returned turn**: the runtime's signal that a worker's turn ended - a Claude Code task
-  notification, a Codex `wait_agent` return, a CLI `attach` verdict line. **Handoff**: a
+  notification, a Codex `wait_agent` return, an Antigravity subagent reply/message, a CLI `attach`
+  verdict line. **Handoff**: a
   worker's request or result message, after which the work continues once the coordinator
   acts; it ends the worker's turn on Claude Code and CLI, while a Codex worker sends it
   mid-turn and waits. **Hand-back**: the worker's final report after its merge and after-merge
@@ -355,8 +356,9 @@ burying a decision they own:
    the worker - and list these in the wave summary so the user can veto in passing. Silence is
    consent for this tier.
 3. **Genuinely user-owned** (scope, taste with lasting API/workflow impact, anything
-   irreversible or milestone-shaping): ask, in ONE batched AskUserQuestion for the whole
-   wave, recommendation-first ("(Recommended)" option leading each question). Accept "do
+   irreversible or milestone-shaping): ask, in ONE batched `AskUserQuestion` (or Antigravity's
+   `ask_question`) for the whole wave, recommendation-first ("(Recommended)" option leading each
+   question). Accept "do
    what you recommend" as a global answer. Whatever is decided gets posted to the issue,
    headed as the maintainer's decision (above), before the affected worker launches
    (`wave decide ... --tier 3`).
@@ -371,14 +373,18 @@ maintainer has read it ([coordinator-kit.md](references/coordinator-kit.md#when-
 step 10).
 
 **Planning mode, per issue.** Every D3 gets `paired+critique` and an issue on the D2/D3 border gets
-`paired`. Either way Fable plans the issue read-only next to the worker, whatever the worker's
-model (`peer-plan.sh`'s default), and the worker reconciles the two plans before it codes
-([paired-planning.md](references/paired-planning.md)). In `paired+critique` the worker hands the
-reconciled plan back first, and Astra critiques it in a fresh read-only session (`peer-plan.sh
-critique`'s default), whatever the worker's model. D1 and plain D2 issues get neither. List the
-mode per issue in the wave summary, where it is veto-able like tier 2. Under a Claude coordinator a
-Codex worker's issue pairs like any other. Under any other coordinator, pairing one is a tier-3
-question, and the issue plans alone unless the user confirms.
+`paired`. Under a Claude coordinator, Fable plans the issue read-only next to the worker, whatever
+the worker's model (`peer-plan.sh`'s default), and the worker reconciles the two plans before it
+codes ([paired-planning.md](references/paired-planning.md)); in `paired+critique` the worker hands
+the reconciled plan back first, and Astra critiques it in a fresh read-only session
+(`peer-plan.sh critique`'s default). When the wave file defines a `planning` section (as in the
+Antigravity/Neon no-Claude mode below), `peer-plan.sh start --wave-file <wave.json> --task <task>`,
+`peer-plan.sh critique` and `preflight --planner <wave.json>` pick the configured planner and
+critic models automatically for each task's kind with no `--model` overrides. D1 and plain D2
+issues get neither. List the mode per issue in the wave summary, where it is veto-able like tier 2.
+Under a Claude or Antigravity (Neon) coordinator a Codex worker's issue pairs like any other. Under
+a Codex coordinator, pairing a Codex worker is a tier-3 question, and the issue plans alone unless
+the user confirms.
 
 Most waves should have an empty tier 3. If every question keeps landing in tier 3, the
 triage is wrong, not the backlog.
@@ -391,41 +397,66 @@ box and its standby, and says workers on the home box get one slot fewer (a four
 ## Launch
 
 Choose **provider and model**, **transport and agent host**, and **execution placement**
-separately. A Codex or Claude Code coordinator can use its own provider's native workers or
-launch either provider as CLI workers; cross-provider delegation is the CLI route, since native
+separately. A Claude Code, Codex, or Antigravity (Neon) coordinator can use its own provider's
+native workers or launch CLI workers; cross-provider delegation is the CLI route, since native
 tools expose the coordinator's own provider and not a provider switch. **Preserve the user's
 explicit provider, model and transport choices** - this is the one statement of that rule, and
-every reference defers to it. **Where the user left them open, a Claude Code coordinator runs a
-mixed wave that A/B tests GPT Sol against Gemini Neon** (the maintainer's default of 2026-11-21,
-replacing the 2026-11-17 test of GPT against Opus). Every issue, of every tier, goes to one arm by
-its issue number, as a CLI worker on the issue's home box (the sprint's *Native or CLI by home
-box* rule is for Claude workers). Odd issues go to the Sol arm, a Codex worker (*Codex model
-choice*). Even issues go to the Neon arm, a Gemini worker (Antigravity's
-`agy`, `gemini-4-neon-high`). A post-wave task takes its source issue's
-arm, and post-wave batching groups tasks by area within each arm. Never pick the arm for fit: that
-judgment is the selection bias the test exists to remove. A task its arm cannot serve (no box whose
-codex or agy serves the model, a capability the transport lacks) is reported, and it changes arm
-only on the user's word, marked in the wave summary as a reassignment. Set `"split": "issue-number"`
-in the wave file to get a NOTE from `wave prep` when a worker's profile is off its arm. For an
-approved reassignment, give the CLI queue entry a `reassignment_reason` or pass
-`wave prep --reassignment-reason <reason>` by hand. The reason marks the board row and suppresses
-the NOTE. Planning mode follows the
-tier, not the arm (*Planning mode, per issue*), so a Sol-arm D3 gets `paired+critique` like a Neon
-one. The wave file names a Claude Opus reviewer, so every PR of the wave gets the review
-checkpoint, a third family's reading for both arms, and the
-handoff driver answers the CLI workers' routine turns
-([coordinator-kit.md](references/coordinator-kit.md#a-mixed-wave)). Name each task's tier and arm
-(its profile) in the wave summary, and give `wave prep` the tier, since the comparison groups by
-both. Any other coordinator prefers native workers for a same-provider wave and recommends CLI when
-cross-provider work or host-resident iteration calls for it. **Never substitute a transport to get
-past a missing capability or a permission gate**: report the gate instead. Codex model tiers are in
-*Codex model choice* at the end of this section; a Claude Code coordinator launching only Claude
-workers can skip it.
+every reference defers to it.
+
+- **Claude Code coordinator (default when user left provider/transport open):** runs a mixed wave
+  that A/B tests GPT Sol against Gemini Neon (the maintainer's default of 2026-11-21, replacing the
+  2026-11-17 test of GPT against Opus). Every issue, of every tier, goes to one arm by its issue
+  number, as a CLI worker on the issue's home box (the sprint's *Native or CLI by home box* rule is
+  for Claude workers). Odd issues go to the Sol arm, a Codex worker (*Codex model choice*). Even
+  issues go to the Neon arm, a Gemini worker (Antigravity's `agy`, `gemini-4-neon-high`). A
+  post-wave task takes its source issue's arm, and post-wave batching groups tasks by area within
+  each arm. Never pick the arm for fit: that judgment is the selection bias the test exists to
+  remove. A task its arm cannot serve (no box whose codex or agy serves the model, a capability the
+  transport lacks) is reported, and it changes arm only on the user's word, marked in the wave
+  summary as a reassignment. Set `"split": "issue-number"` in the wave file to get a NOTE from
+  `wave prep` when a worker's profile is off its arm. For an approved reassignment, give the CLI
+  queue entry a `reassignment_reason` or pass `wave prep --reassignment-reason <reason>` by hand.
+  The reason marks the board row and suppresses the NOTE. Planning mode follows the tier, not the
+  arm (*Planning mode, per issue*), so a Sol-arm D3 gets `paired+critique` like a Neon one. The
+  wave file names a Claude Opus reviewer, so every PR of the wave gets the review checkpoint, a
+  third family's reading for both arms, and the handoff driver answers the CLI workers' routine
+  turns ([coordinator-kit.md](references/coordinator-kit.md#a-mixed-wave)). Name each task's tier
+  and arm (its profile) in the wave summary, and give `wave prep` the tier, since the comparison
+  groups by both.
+- **Antigravity (Neon) coordinator mode (no Claude agents):** runs Neon (`gemini-4-neon-high`) in
+  the Antigravity app as coordinator (`ANTIGRAVITY_CONVERSATION_ID` supplies the lease identity
+  automatically) and launches **no Claude agents** (no Claude workers, no Claude reviewers, no
+  Claude planners). Put the wave's reviewer and paired-planning models in `wave.json` (`review` and
+  `planning`) so `wave review`, `wave drive`, `peer-plan.sh --wave-file` and `preflight --planner`
+  pick every model automatically without `--model` overrides
+  ([coordinator-kit.md](references/coordinator-kit.md#antigravity-no-claude-wave-files)). Two
+  sub-modes:
+  - **Mixed Sol + Neon with cross-family reviews (default under an Antigravity coordinator when
+    workers are left open):** odd issues go to Sol (`codex`, `gpt-6.2-sol`, high effort, CLI); even
+    issues go to Neon (`gemini`, `gemini-4-neon-high`, native Antigravity subagent on the
+    coordinator's box and `agy` CLI worker on remote boxes, or all-CLI on the user's word).
+    Configure `review.by_kind` for cross-family review checkpoints — Neon (`gemini-4-neon-high`)
+    reviewing Sol (`codex`) PRs, and Codex (`gpt-6.2-astra`, high) reviewing Neon (`gemini`) PRs —
+    and `planning.by_kind` for cross-family paired planning (Neon planner + Astra critic for Sol
+    workers; Sol planner + Astra or Neon critic for Neon workers).
+  - **Neon-only sub-mode (explicit choice: Neon workers only, no Claude agents):** every issue runs
+    on Neon (`gemini-4-neon-high`) — native Antigravity subagents (`transport: "subagent"`,
+    `kind: "gemini"`) on the coordinator's box and `agy` CLI workers on remote boxes (or all-native
+    / all-CLI on the user's word). Configure cross-family Codex review (`"review": {"kind":
+    "codex", "model": "gpt-6.2-astra", "effort": "high", ...}`) and Codex paired planning
+    (`"planning": {"planner": {"model": "gpt-6.2-sol", "effort": "high"}, "critic": {"model":
+    "gpt-6.2-astra", "effort": "high"}}`, or Neon critic) in `wave.json`.
+- **Any other coordinator (e.g. Codex):** prefers native workers for a same-provider wave and
+  recommends CLI when cross-provider work or host-resident iteration calls for it.
+
+**Never substitute a transport to get past a missing capability or a permission gate**: report the
+gate instead. Codex model tiers are in *Codex model choice* at the end of this section; a
+coordinator launching no Codex workers can skip it.
 
 | Transport | Provider and agent host | Launch and supervision |
 | --- | --- | --- |
-| Native worker | Coordinator's provider; the agent host is wherever the runtime runs its subagents, never a box that is merely reachable ([native-workers.md](references/native-workers.md#placement-and-launch)) | Coordinator-created external worktree, the runtime's spawn/message/wait tools and the board: [native-workers.md](references/native-workers.md) plus your coordinator's file, [native-claude.md](references/native-claude.md) or [native-codex.md](references/native-codex.md). |
-| CLI worker | Claude, Codex or Gemini (Antigravity's `agy`), independent of the coordinator; any reachable fleet box | `wave launch`, or `queue.json` and `wave drive`; by hand `fleet-worker.sh launch --kind claude`, `--kind codex` or `--kind gemini`, then `attach/status/unstick`: [cli-claude.md](references/cli-claude.md), with [cli-codex.md](references/cli-codex.md) for a Codex coordinator. |
+| Native worker | Coordinator's provider; the agent host is wherever the runtime runs its subagents, never a box that is merely reachable ([native-workers.md](references/native-workers.md#placement-and-launch)) | Coordinator-created external worktree, the runtime's spawn/message/wait tools and the board: [native-workers.md](references/native-workers.md) plus your coordinator's file, [native-claude.md](references/native-claude.md), [native-codex.md](references/native-codex.md), or [native-antigravity.md](references/native-antigravity.md). |
+| CLI worker | Claude, Codex or Gemini (Antigravity's `agy`), independent of the coordinator; any reachable fleet box | `wave launch`, or `queue.json` and `wave drive`; by hand `fleet-worker.sh launch --kind claude`, `--kind codex` or `--kind gemini`, then `attach/status/unstick`: [cli-claude.md](references/cli-claude.md), with [cli-codex.md](references/cli-codex.md) for a Codex coordinator and [cli-antigravity.md](references/cli-antigravity.md) for an Antigravity coordinator. |
 | App worker (Codex) | Codex, on a box the app has as a project host; the user's explicit choice | [separate-codex.md](references/separate-codex.md). An ordinary supervised wave never implies it. |
 | App worker (Claude) | Claude, on a box that is one of the user's saved SSH connections in the Claude desktop app, with the coordinator in that app; the user's explicit choice | `start_session` with `target: "ssh"`: [app-claude.md](references/app-claude.md). An ordinary supervised wave never implies it. |
 
@@ -470,9 +501,10 @@ not queue is yours to watch for.
 Per launch, on the launching box (ludics-lite#3): `launch` runs it itself before every worker,
 and `fleet-worker.sh preflight <box>` runs it alone: `--codex` for a Codex CLI host and
 `--gemini` for a Gemini one (which also prints the SSH token file's remaining lifetime, or `lifetime
-unknown`), as the early check before its first launch, and `--native-codex` or `--native-claude` once per box for native
-workers, which take the same freshness, skill-link and cross-box checks without CLI login, a
-headless model probe, or tmux. Every mode brings that box's `~/ludics` to upstream main. The
+unknown`), as the early check before its first launch, and `--native-codex`, `--native-claude`, or
+`--native-gemini` once per box for native workers, which take the same freshness, skill-link and
+cross-box checks without CLI login, a headless model probe, or tmux. Every mode brings that box's
+`~/ludics` to upstream main. The
 freshness check removes a directory Git lists as ignored under the worktree root when it is
 named `__pycache__`, has no paths tracked in HEAD or the index, and contains only regular
 `*.pyc` files. Each removal prints `REMOVED <path> (ignored bytecode cache)` on stderr.
@@ -483,8 +515,9 @@ Preflight refuses on:
   stray `.claude/` left by running claude inside it is reported, not refused, unless it blocks
   the fast-forward), a branch other than main, or a HEAD that is not origin/main after the
   fast-forward (an unpushed local commit is divergence to surface, not text to deploy);
-- a deployed skill symlink that does not point into the checkout (and, for Codex, the three
-  `~/.codex/skills` links the README's Codex loop installs);
+- a deployed skill symlink that does not point into the checkout (for Codex, the three
+  `~/.codex/skills` links the README's Codex loop installs; for Gemini/Antigravity, the three
+  `~/.gemini/config/skills` links the README's Antigravity loop installs);
 - no Python >= 3.12 in `scripts/py`'s order (ludics-lite#403);
 - a GitHub token that `gh api user` rejects in the session kind a worker or leg uses, a
   non-interactive ssh (ludics-lite#360: the console's `gh auth status` was green while minix's
@@ -586,7 +619,8 @@ The worker's rules live in the template, `issue-wave/templates/`, and are not re
   the measurement forms, landing through ship-pr (the local review, stall recovery, the convergence
   policy, credit for its own model, verification ending at its own merge), the review checkpoint,
   and the after-merge hand-back;
-- each kind's own four parts, `native-claude/`, `cli-codex/` and `cli-gemini/`: who it is and its shell traps,
+- each kind's own four parts, `native-claude/`, `native-codex/`, `native-gemini/`, `cli-codex/` and
+  `cli-gemini/`: who it is and its shell traps,
   the slot-wrapped batch and the commit gate read off the batch's own status (*Never pipe a
   suite*), blocking on every run before yielding, and context discipline;
 - the paired-planning parts, `planning-paired.md` and `planning-paired+critique.md`;
@@ -829,6 +863,7 @@ native tasks it cues (*Launch*), and stopping it (*Close out*).
   included:
   [native Claude](references/native-claude.md#worker-channel),
   [native Codex](references/native-codex.md#worker-channel),
+  [native Antigravity](references/native-antigravity.md#worker-channel),
   [CLI](references/executions.md#cli-reservation-handoff).
 - **Intervene through the transport's own controls; escalation is two failed interventions.**
   The rule that survives every transport is one writer per branch: a resume beside a live

@@ -9,8 +9,8 @@ answers those turns, so the coordinator is asked only what a rule cannot answer.
     wave drive <wave.json> [--poll <seconds>] [--once]   every CLI worker of the wave, until stopped
     wave turn <wave.json> <task>                          one worker's returned turn, once
 
-WHO IT SERVES. The board's rows whose ``transport`` is ``cli`` and ``kind`` is ``codex`` or
-``claude``, with a ``worker`` and an ``agent_host``, in a live state past ``pending``. A native
+WHO IT SERVES. The board's rows whose ``transport`` is ``cli`` and ``kind`` is ``codex``,
+``claude`` or ``gemini``, with a ``worker`` and an ``agent_host``, in a live state past ``pending``. A native
 worker is outside it: its turn returns to its coordinator's own runtime, where no process can
 resume it, and the coordinator answers it with the same verbs (``wave review``, ``execution
 assign``). A driver that cannot tell two turns apart would answer one twice or never, so each
@@ -1477,7 +1477,7 @@ class Driver:
                 # A PAIRED LAUNCH (the header): the planner must read the tree the worker launched from.
                 base = record.base if record is not None else sha.strip()
                 self.tell(slot, LAUNCH, f"launched {queued.mode} at {base}: start its peer planner on that sha"
-                                       f" with --wave {shlex.quote(self.wave.wave)} --task {shlex.quote(queued.task)}"
+                                       f" with --wave-file {shlex.quote(self.wave.path)} --task {shlex.quote(queued.task)}"
                                        " (paired-planning.md, Coordinator, step 1)")
             return self.note(slot, LAUNCH, "launch", "answered", said, launch_id=launch_id)
         gate = PRESTART.search(said) or PRESTART.search(self.err)
