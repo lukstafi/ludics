@@ -539,6 +539,7 @@ class OwedReceipt(unittest.TestCase):
         hook = wt / "hook"
         hook.write_text(
             '#!/bin/sh\n'
+            'printf "%s\\n" "hook invoked"\n'
             '[ "${FLEET_LEG_RECEIPT_DIR-unset}" = "$EXPECTED" ] || exit 1\n'
             'printf "%s\\n" "hook received expected value"\n'
         )
@@ -578,6 +579,10 @@ class OwedReceipt(unittest.TestCase):
                  "is missing or inaccessible (dangling symlink)\n"),
                 ("non-directory target", 'ln -s "$2" "$FLEET_LEG_RECEIPT_LINK"', None,
                  "is not a directory\n"),
+                ("non-directory target trailing slash", 'ln -s "$2/" "$FLEET_LEG_RECEIPT_LINK"', None,
+                 "is not a directory\n"),
+                ("non-directory target child", 'ln -s "$2/child" "$FLEET_LEG_RECEIPT_LINK"', None,
+                 "is not a directory\n"),
             )
             for label, runner, expected, diagnostic in cases:
                 with self.subTest(case=label):
@@ -596,9 +601,9 @@ class OwedReceipt(unittest.TestCase):
                     if diagnostic is not None:
                         self.assertIn("WARNING: owed-record hook skipped: receipt pointer", done.stderr)
                         self.assertIn(diagnostic, done.stderr)
-                        self.assertNotIn("hook received", done.stderr)
+                        self.assertNotIn("hook invoked", done.stderr)
                     else:
-                        self.assertEqual(done.stderr, "hook received expected value\n")
+                        self.assertEqual(done.stderr, "hook invoked\nhook received expected value\n")
 
     def test_unreadable_pointer_skips_publication_with_readlink_diagnostic(self) -> None:
         with tempfile.TemporaryDirectory() as d:
@@ -624,7 +629,7 @@ class OwedReceipt(unittest.TestCase):
             )
             self.assertEqual(done.returncode, 0, done.stderr)
             self.assertIn("WARNING: owed-record hook skipped: receipt pointer is unreadable (readlink exit 13)", done.stderr)
-            self.assertNotIn("hook received", done.stderr)
+            self.assertNotIn("hook invoked", done.stderr)
 
     def test_missing_or_unsearchable_pointer_directory_skips_publication(self) -> None:
         with tempfile.TemporaryDirectory() as d:
@@ -645,7 +650,7 @@ class OwedReceipt(unittest.TestCase):
             self.assertEqual(done.returncode, 0, done.stderr)
             self.assertIn("WARNING: owed-record hook skipped: receipt pointer directory", done.stderr)
             self.assertIn("is missing or unsearchable", done.stderr)
-            self.assertNotIn("hook received", done.stderr)
+            self.assertNotIn("hook invoked", done.stderr)
             if os.geteuid() != 0:
                 ptr_dir.mkdir()
                 results.write_text("")
@@ -661,7 +666,7 @@ class OwedReceipt(unittest.TestCase):
                 self.assertEqual(done.returncode, 0, done.stderr)
                 self.assertIn("WARNING: owed-record hook skipped: receipt pointer directory", done.stderr)
                 self.assertIn("is missing or unsearchable", done.stderr)
-                self.assertNotIn("hook received", done.stderr)
+                self.assertNotIn("hook invoked", done.stderr)
 
 
 class BackendPinTo(unittest.TestCase):

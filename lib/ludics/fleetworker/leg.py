@@ -1075,7 +1075,7 @@ said() {
 }
 # THE OWED RECORD (see the header): judge the main runner's tree before another hook can change it.
 publish_owed() {
-  local now dirty orc receipt rrc parent FLEET_LEG_RECEIPT_DIR
+  local now dirty orc receipt rrc parent probe FLEET_LEG_RECEIPT_DIR
   [ -n "$owed" ] && [ "$1" -eq 0 ] && grep -qx main-started "$results" || return 0
   now=$(git rev-parse --verify -q 'HEAD^{commit}') && [ "$now" = "$head" ] || return 0
   dirty=$(git status --porcelain --untracked-files=all --ignore-submodules=none) && [ -z "$dirty" ] || return 0
@@ -1109,10 +1109,21 @@ publish_owed() {
       return 0
     fi
     if [ ! -d "$receipt" ]; then
-      if [ ! -e "$receipt" ]; then
-        printf 'EXECUTION LEG %s: WARNING: owed-record %q skipped: receipt pointer target %q is missing or inaccessible (dangling symlink)\n' "$box" "$owed" "$receipt" >&2
-      else
+      # Walk up to the deepest existing path component so ENOTDIR (e.g. /path/to/file/ or /path/to/file/child)
+      # is reported as not-a-directory rather than missing.
+      probe=$receipt
+      while :; do
+        while [ "$probe" != / ] && [ "${probe%/}" != "$probe" ]; do
+          probe=${probe%/}
+        done
+        [ "$probe" = / ] || [ -e "$probe" ] && break
+        probe=${probe%/*}
+        probe=${probe:-/}
+      done
+      if [ ! -d "$probe" ]; then
         printf 'EXECUTION LEG %s: WARNING: owed-record %q skipped: receipt pointer target %q is not a directory\n' "$box" "$owed" "$receipt" >&2
+      else
+        printf 'EXECUTION LEG %s: WARNING: owed-record %q skipped: receipt pointer target %q is missing or inaccessible (dangling symlink)\n' "$box" "$owed" "$receipt" >&2
       fi
       return 0
     fi
