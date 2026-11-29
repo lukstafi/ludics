@@ -293,8 +293,10 @@ class Pieces(unittest.TestCase):
             f"{CODEX_ABOUT_OPEN}\nboilerplate\n</details>\n"
         )
 
-        # Two-poll control: poll 1 observes H2 at 12:00 while H2's committer clock says 12:02;
-        # H2's commit-less receipt lands at 12:01; poll 2 runs at 12:03 and must end the wait on it.
+        # Three-poll control with an intervening unread head: poll 1 observes H2 at 12:00 while
+        # H2's committer clock says 12:02; poll 2 at 12:01:30 cannot read the head (resetting
+        # first_seen for pickup grace); H2's commit-less receipt dated 12:01 arrives by poll 3 at
+        # 12:03 and must still end the wait because earliest_seen remains 12:00.
         t_clock = [float(fromdateiso8601("2026-09-21T12:00:00Z"))]
         poll_n = [0]
 
@@ -303,7 +305,7 @@ class Pieces(unittest.TestCase):
                 poll_n[0] += 1
                 return proc.Completed(0, "[]\n", "")
             if "repos/o/r/issues/7/comments?per_page=100" in args:
-                if poll_n[0] >= 2:
+                if poll_n[0] >= 3:
                     items = [{"id": 710, "user": {"login": "r[bot]"},
                               "created_at": "2026-09-21T12:01:00Z", "updated_at": "2026-09-21T12:01:00Z",
                               "body": receipt_body}]
@@ -313,9 +315,11 @@ class Pieces(unittest.TestCase):
                 return proc.Completed(0, "[]\n", "")
             if "repos/o/r/pulls/7/reviews?per_page=100" in args:
                 return proc.Completed(0, "[]\n", "")
-            if "repos/o/r/pulls/7" in args:
+            if "repos/o/r/pulls/7" in args and ".head.sha" in args[-1]:
+                if poll_n[0] == 2:
+                    return proc.Completed(1, "", "gh: HTTP 500\n")
                 return proc.Completed(0, f"{h2}\tclean\t2026-09-21T11:50:00Z\n", "")
-            if f"repos/o/r/commits/{h2}" in args:
+            if f"repos/o/r/commits/{h2}" in args and ".commit.committer.date" in args[-1]:
                 return proc.Completed(0, "2026-09-21T12:02:00Z\n", "")
             return proc.Completed(1, "", "gh: no answer\n")
 
@@ -325,12 +329,17 @@ class Pieces(unittest.TestCase):
         session = GhSession(load_config({"REPO": "o/r", "SHIP_PR_API_ATTEMPTS": "1", "SHIP_PR_API_BACKOFF": "0"}),
                             run=run_skew, sleep=lambda _s: None)
         ctx = Ctx(session, "o/r", "r", FuncClock(time=lambda: t_clock[0], sleep=advance), 600)
-        cfg = WatchConfig(grace=1200, stall=1800, stale_base=None, interval=180, timeout=360)
+        cfg = WatchConfig(grace=1200, stall=1800, stale_base=None, interval=90, timeout=360)
+        watch = Watch(ctx, "7", "", cfg, round_gap=300, threshold="12", nudge=False)
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            rc = Watch(ctx, "7", "", cfg, round_gap=300, threshold="12", nudge=False).run()
+            rc = watch.run()
         self.assertEqual(rc, 0, err.getvalue())
-        self.assertEqual(poll_n[0], 2, "receipt landed on poll 2 at 12:03 after H2 was first seen at 12:00")
+        self.assertEqual(poll_n[0], 3, "receipt landed on poll 3 at 12:03 after poll 2's unread head")
+        self.assertEqual(watch.earliest_seen[h2], fromdateiso8601("2026-09-21T12:00:00Z"),
+                         "earliest_seen preserved across the unread head")
+        self.assertEqual(watch.first_seen[h2], fromdateiso8601("2026-09-21T12:03:00Z"),
+                         "first_seen still reset after the unread head for pickup grace")
         self.assertIn("--- summary id=710 commit=-", out.getvalue())
         self.assertNotIn("NOT about head", err.getvalue())
 

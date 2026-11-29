@@ -491,18 +491,21 @@ test_a_watermarkless_watch_waits_for_the_new_head_round() {
   assert_eq "$WATCH_RC" 0 "a commit-less receipt after H2's arrival still ends the wait"
   assert_contains "$WATCH_OUT" "--- summary id=704 commit=-" "rendered on stdout"
 
-  # Two-poll skewed-clock control: poll 1 observes H2 at T+0 while HEAD_AT is T+120; the receipt
-  # lands at T+60 and poll 2 runs at T+180 (once HEAD_AT is no longer in the future). Capping the
-  # time boundary at first_seen (T+0) keeps the receipt actionable instead of discarding it.
+  # Three-poll skewed-clock control with an intervening unread head: poll 1 observes H2 at T+0
+  # while HEAD_AT is T+120; poll 2 at T+90 fails to read the head (resetting pickup's first_seen);
+  # the receipt dated T+60 arrives by poll 3 at T+180 (once HEAD_AT is no longer in the future).
+  # Keeping the earliest observation (T+0) for receipt classification keeps the receipt actionable.
   reset_fixture
   PR_CREATED_AT=$(clock_at -300)
   HEAD_AT=$(clock_at 120)
   new_t=$(clock_at 60)
-  schedule comments 2 "[$(summary_comment 706 "$new_t" "$receipt_body")]"
+  FAIL_PULLS_FROM=2
+  FAIL_PULLS_UNTIL=2
+  schedule comments 3 "[$(summary_comment 706 "$new_t" "$receipt_body")]"
   WATCH_FLAG=--no-nudge
-  run_watch "" 180 360
-  assert_eq "$WATCH_RC" 0 "a receipt arriving after the watch saw H2 ends the wait even with a forward-skewed HEAD_AT"
-  [ "$(poll_rounds)" -eq 2 ] || bail "expected poll 2 to catch the receipt, got round $(poll_rounds)"
+  run_watch "" 90 360
+  assert_eq "$WATCH_RC" 0 "a receipt arriving after the watch saw H2 ends the wait even after an unread head and forward-skewed HEAD_AT"
+  [ "$(poll_rounds)" -eq 3 ] || bail "expected poll 3 to catch the receipt, got round $(poll_rounds)"
   assert_contains "$WATCH_OUT" "--- summary id=706 commit=-" "skewed-clock receipt rendered on stdout"
   assert_not_contains "$WATCH_ERR" "NOT about head" "skewed-clock receipt was not discarded"
 
