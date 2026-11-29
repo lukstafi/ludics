@@ -81,32 +81,44 @@ SCRUBBING BOUNDARY (closed allowlist of forms):
       forms, GitHub ``/issues/<N>`` / ``/pull/<pr>`` URLs, wave ID, and task ID) apply to BOTH
       ``A-task.md``/``B-task.md`` AND ``A.diff``/``B.diff`` so odd/even issue-number parity cannot
       leak through comments or docstrings in exported diffs.
+  - **Word boundaries (symmetric for Markdown underscore emphasis)**:
+    - Left boundary: ``(?<![A-Za-z0-9_])(?P<lead>_*)`` (preserving leading emphasis underscores via
+      ``\\g<lead>``), rejecting ``[A-Za-z0-9]`` and ``[A-Za-z0-9]_+``. Bare ``#<N>`` additionally
+      rejects a directly preceding ``/`` (``(?P<lead>(?<![A-Za-z0-9_])_+|(?<![A-Za-z0-9_/]))``).
+    - Right boundary: ``(?![A-Za-z0-9]|_+[A-Za-z0-9])``, rejecting ``[A-Za-z0-9]`` and
+      ``_+[A-Za-z0-9]``.
+    - Thus Markdown underscore emphasis (``_#10_``, ``__#10__``, ``_proj#10_``,
+      ``_upstream/proj#10_``, ``_Claude_``, ``__Codex__``, ``_tracked in #101_``) redacts cleanly,
+      while identifier/fragment continuations and path-prefixed forms (``foo_#10``, ``foo__#10``,
+      ``foo_codex``, ``codex_bar``, ``/#10``, ``#101abc``, ``#10_flag``, ``proj#10_sec``) stay
+      intact. Emphasis matching does not parse balanced Markdown spans, so a token directly
+      following a standalone leading ``_`` (such as ``_Codex`` in ``_Codex wrote this_``) redacts
+      the token while keeping the leading ``_``.
   - **Recognised forms (closed)**:
     1. ``Co-Authored-By:`` lines (``(?im)^Co-Authored-By:[^\\n]*$`` -> ``Co-Authored-By: [agent]``).
-    2. Arm-prefixed branch names (``(?i)(?<![A-Za-z0-9_])(?:codex|claude|gemini)/[A-Za-z0-9_-](?:[A-Za-z0-9._-]*[A-Za-z0-9_-])?``
+    2. Arm-prefixed branch names (``(?i)<left>(?:codex|claude|gemini)/[A-Za-z0-9_-](?:[A-Za-z0-9._-]*[A-Za-z0-9_-])?(?<!_)``
        -> ``[branch]``).
-    3. Dynamic terms (sorted longest-first, case-insensitive, bounded by ``(?<![A-Za-z0-9_])`` /
-       ``(?![A-Za-z0-9_])`` -> ``[agent]``): each exported arm's ``model`` and ``model.split("/")[0]``,
-       wave ``profiles`` keys of length >= 3 (when loaded from wave files), and any explicit
-       ``--scrub <word>`` arguments.
+    3. Dynamic terms (sorted longest-first, case-insensitive, symmetric left/right boundaries ->
+       ``[agent]``): each exported arm's ``model`` and ``model.split("/")[0]``, wave ``profiles``
+       keys of length >= 3 (when loaded from wave files), and any explicit ``--scrub <word>``
+       arguments.
     4. Versioned model IDs (``gpt-<ver>...``, ``claude-(?:opus|sonnet|haiku|<n>)...``,
-       ``gemini-<ver>...``, case-insensitive, boundary-guarded -> ``[agent]``).
-    5. Named model + version (``(?:opus|sonnet|haiku) <ver>``, case-insensitive -> ``[agent]``).
+       ``gemini-<ver>...``, case-insensitive, symmetric boundaries with ``(?<!_)`` so closing
+       emphasis stays outside ``[agent]`` -> ``[agent]``).
+    5. Named model + version (``(?:opus|sonnet|haiku) <ver>``, case-insensitive, symmetric
+       boundaries -> ``[agent]``).
     6. Named agents, families, profiles, and vendors (``Google DeepMind``, ``DeepMind``, ``OpenAI``,
        ``Anthropic``, ``Antigravity``, ``Claude``, ``Codex``, ``Gemini``, ``GPT``, ``Opus``,
        ``Sonnet``, ``Haiku``, ``Sol``, ``Astra``, ``Neon``, ``Fable``, ``agy``, case-insensitive,
-       boundary-guarded -> ``[agent]``).
+       symmetric boundaries -> ``[agent]``).
     7. Selected-task self-references (in both task prose and diffs): full GitHub URLs to the
        selected issue or PR (``https?://github.com/<issue_repo>/issues/<N>...`` -> ``[this-issue]``,
        ``https?://github.com/<repo>/pull/<pr>...`` -> ``[this-pr]``), ``<issue_repo>#<N>`` /
        ``<issue_repo_name>#<N>`` / bare ``#<N>`` -> ``[this-issue]``, ``<repo>#<pr>`` /
        ``<repo_name>#<pr>`` / bare ``#<pr>`` -> ``[this-pr]``, wave ID -> ``[wave]``, and task ID
-       -> ``[task]``. Numeric self-reference forms require a right boundary of
-       ``(?![A-Za-z0-9]|_+[A-Za-z0-9])``, so hex literals and identifier/fragment continuations
-       such as ``#101abc``, ``#10_flag``, or ``proj#10_sec`` stay intact while ``#101``,
-       ``(#101)``, ``#101.``, ``#101:``, and closing Markdown emphasis (``_tracked in #101_``)
-       redact (pure-digit literals equal to ``#<N>`` are not distinguished from issue references
-       without language parsing). Unrelated cross-references stay intact.
+       -> ``[task]``. All self-reference forms use the symmetric boundaries above (pure-digit
+       literals equal to ``#<N>`` are not distinguished from issue references without language
+       parsing). Unrelated cross-references stay intact.
     8. Adjacent ``[agent]`` tokens separated only by spaces, tabs, ``/``, ``:``, or ``-`` collapse
        to a single ``[agent]`` so multi-word and single-word names leave the same shape.
   - **What is deliberately NOT scrubbed**: model/profile/vendor names inside ``A.diff`` and
@@ -151,21 +163,28 @@ AB_PART_NAMES: dict[str, frozenset[str]] = {
     "judge.md": frozenset({"REPO", "CHECKOUT", "DIR", "PAIR"}),
 }
 
-_NON_WORD_LEFT = r"(?<![A-Za-z0-9_])"
-_NON_WORD_RIGHT = r"(?![A-Za-z0-9_])"
-# Right boundary for numeric issue/PR self-references: reject alphanumeric and identifier/fragment
-# continuations (#101abc, #10_flag, proj#10_sec), while still redacting before closing Markdown
-# emphasis delimiters (_tracked in #10_, __#10__).
-_SELF_REF_RIGHT = r"(?![A-Za-z0-9]|_+[A-Za-z0-9])"
+# Symmetric word boundaries for scrubbing: reject alphanumeric and identifier/fragment continuations
+# (foo_codex, foo__#10, #101abc, #10_flag, proj#10_sec, codex__bar), while still redacting inside
+# Markdown underscore emphasis delimiters (_#10_, __proj#10__, _Claude_, __Codex__). Python's re
+# engine requires fixed-width lookbehind, so the left boundaries capture any leading emphasis
+# underscores after a non-word position in group ``lead`` and replacements preserve them via
+# ``\g<lead>``.
+_NON_WORD_LEFT = r"(?<![A-Za-z0-9_])(?P<lead>_*)"
+# Bare #N additionally rejects a directly preceding '/' (path/URL fragments such as /#10), while
+# still redacting underscore-italicised forms like _#10_ or _#20_/_#10_.
+_BARE_REF_LEFT = r"(?P<lead>(?<![A-Za-z0-9_])_+|(?<![A-Za-z0-9_/]))"
+_NON_WORD_RIGHT = r"(?![A-Za-z0-9]|_+[A-Za-z0-9])"
 
 _CO_AUTHORED_RE = re.compile(r"(?im)^Co-Authored-By:[^\n]*$")
-_ARM_BRANCH_RE = re.compile(rf"(?i){_NON_WORD_LEFT}(?:codex|claude|gemini)/[A-Za-z0-9_-](?:[A-Za-z0-9._-]*[A-Za-z0-9_-])?")
+_ARM_BRANCH_RE = re.compile(
+    rf"(?i){_NON_WORD_LEFT}(?:codex|claude|gemini)/[A-Za-z0-9_-](?:[A-Za-z0-9._-]*[A-Za-z0-9_-])?(?<!_)"
+)
 _VERSIONED_MODEL_RE = re.compile(
     rf"(?i){_NON_WORD_LEFT}(?:"
     r"gpt-[0-9]+(?:\.[0-9]+)*(?:-[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)*(?:/[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)?"
     r"|claude-(?:opus|sonnet|haiku|[0-9]+)(?:[A-Za-z0-9._/-]*[A-Za-z0-9_-])?"
     r"|gemini-[0-9]+(?:\.[0-9]+)*(?:-[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)*"
-    rf"){_NON_WORD_RIGHT}"
+    rf")(?<!_){_NON_WORD_RIGHT}"
 )
 _NAMED_MODEL_VER_RE = re.compile(
     rf"(?i){_NON_WORD_LEFT}(?:opus|sonnet|haiku)[ \t]+[0-9]+(?:\.[0-9]+)*{_NON_WORD_RIGHT}"
@@ -984,23 +1003,23 @@ def scrub_text(text: str, dynamic_terms: tuple[str, ...] = ()) -> tuple[str, int
     text, n = _CO_AUTHORED_RE.subn("Co-Authored-By: [agent]", text)
     hits += n
 
-    text, n = _ARM_BRANCH_RE.subn("[branch]", text)
+    text, n = _ARM_BRANCH_RE.subn(r"\g<lead>[branch]", text)
     hits += n
 
     if dynamic_terms:
         dyn_pattern = re.compile(
             rf"(?i){_NON_WORD_LEFT}(?:" + "|".join(re.escape(t) for t in dynamic_terms) + rf"){_NON_WORD_RIGHT}"
         )
-        text, n = dyn_pattern.subn("[agent]", text)
+        text, n = dyn_pattern.subn(r"\g<lead>[agent]", text)
         hits += n
 
-    text, n = _VERSIONED_MODEL_RE.subn("[agent]", text)
+    text, n = _VERSIONED_MODEL_RE.subn(r"\g<lead>[agent]", text)
     hits += n
 
-    text, n = _NAMED_MODEL_VER_RE.subn("[agent]", text)
+    text, n = _NAMED_MODEL_VER_RE.subn(r"\g<lead>[agent]", text)
     hits += n
 
-    text, n = _NAMED_AGENTS_RE.subn("[agent]", text)
+    text, n = _NAMED_AGENTS_RE.subn(r"\g<lead>[agent]", text)
     hits += n
 
     text = _COLLAPSE_AGENT_RE.sub("[agent]", text)
@@ -1015,25 +1034,25 @@ def scrub_self_references(text: str, cand: Candidate) -> tuple[str, int]:
     url_tail = r"(?:/[A-Za-z0-9._/%-]*)?(?:#[A-Za-z0-9._-]+)?"
     replacements: list[tuple[re.Pattern[str], str]] = [
         # Canonical GitHub URLs first (before shorter owner/repo#N or #N patterns).
-        # _SELF_REF_RIGHT keeps hex literals and identifier/fragment continuations (#101abc,
+        # _NON_WORD_RIGHT keeps hex literals and identifier/fragment continuations (#101abc,
         # #10_flag, proj#10_sec, /issues/10abc) intact while still redacting punctuation, URL
         # tails, and closing Markdown emphasis (_tracked in #10_).
-        (re.compile(rf"(?i)https?://github\.com/{re.escape(cand.issue_repo)}/issues/{cand.issue_number}{_SELF_REF_RIGHT}{url_tail}"), "[this-issue]"),
-        (re.compile(rf"(?i)https?://github\.com/{re.escape(cand.repository)}/pull/{cand.pr}{_SELF_REF_RIGHT}{url_tail}"), "[this-pr]"),
+        (re.compile(rf"(?i)https?://github\.com/{re.escape(cand.issue_repo)}/issues/{cand.issue_number}{_NON_WORD_RIGHT}{url_tail}"), "[this-issue]"),
+        (re.compile(rf"(?i)https?://github\.com/{re.escape(cand.repository)}/pull/{cand.pr}{_NON_WORD_RIGHT}{url_tail}"), "[this-pr]"),
         # Full owner/repo#N references.
-        (re.compile(rf"(?i){_NON_WORD_LEFT}{re.escape(cand.issue_ref)}{_SELF_REF_RIGHT}"), "[this-issue]"),
-        (re.compile(rf"(?i){_NON_WORD_LEFT}{re.escape(f'{cand.repository}#{cand.pr}')}{_SELF_REF_RIGHT}"), "[this-pr]"),
+        (re.compile(rf"(?i){_NON_WORD_LEFT}{re.escape(cand.issue_ref)}{_NON_WORD_RIGHT}"), r"\g<lead>[this-issue]"),
+        (re.compile(rf"(?i){_NON_WORD_LEFT}{re.escape(f'{cand.repository}#{cand.pr}')}{_NON_WORD_RIGHT}"), r"\g<lead>[this-pr]"),
         # Short repo-name#N references (e.g. ludics#1274, proj#101).
-        (re.compile(rf"(?i){_NON_WORD_LEFT}{re.escape(issue_repo_name)}#{cand.issue_number}{_SELF_REF_RIGHT}"), "[this-issue]"),
-        (re.compile(rf"(?i){_NON_WORD_LEFT}{re.escape(pr_repo_name)}#{cand.pr}{_SELF_REF_RIGHT}"), "[this-pr]"),
+        (re.compile(rf"(?i){_NON_WORD_LEFT}{re.escape(issue_repo_name)}#{cand.issue_number}{_NON_WORD_RIGHT}"), r"\g<lead>[this-issue]"),
+        (re.compile(rf"(?i){_NON_WORD_LEFT}{re.escape(pr_repo_name)}#{cand.pr}{_NON_WORD_RIGHT}"), r"\g<lead>[this-pr]"),
         # Bare #N references.
-        (re.compile(rf"(?<![A-Za-z0-9_/])#{cand.issue_number}{_SELF_REF_RIGHT}"), "[this-issue]"),
-        (re.compile(rf"(?<![A-Za-z0-9_/])#{cand.pr}{_SELF_REF_RIGHT}"), "[this-pr]"),
+        (re.compile(rf"{_BARE_REF_LEFT}#{cand.issue_number}{_NON_WORD_RIGHT}"), r"\g<lead>[this-issue]"),
+        (re.compile(rf"{_BARE_REF_LEFT}#{cand.pr}{_NON_WORD_RIGHT}"), r"\g<lead>[this-pr]"),
     ]
     if cand.wave and cand.wave != "<unknown>":
-        replacements.append((re.compile(rf"{_NON_WORD_LEFT}{re.escape(cand.wave)}{_NON_WORD_RIGHT}"), "[wave]"))
+        replacements.append((re.compile(rf"{_NON_WORD_LEFT}{re.escape(cand.wave)}{_NON_WORD_RIGHT}"), r"\g<lead>[wave]"))
     if cand.task and cand.task != "<unnamed>" and len(cand.task) >= 2:
-        replacements.append((re.compile(rf"{_NON_WORD_LEFT}{re.escape(cand.task)}{_NON_WORD_RIGHT}"), "[task]"))
+        replacements.append((re.compile(rf"{_NON_WORD_LEFT}{re.escape(cand.task)}{_NON_WORD_RIGHT}"), r"\g<lead>[task]"))
     for pat, repl in replacements:
         text, n = pat.subn(repl, text)
         hits += n
