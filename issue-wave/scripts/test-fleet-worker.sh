@@ -4450,7 +4450,7 @@ cat > "$ww/wake" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$WW/calls"
 case "$1" in
-  endpoint-map) printf '%s\n' 'testbox testbox testbox-win' ;;
+  endpoint-map) printf '%s\n' 'testbox testbox testbox-win testbox-lan' ;;
   status) printf '%s\n' "testbox  os=${WW_OS:-linux}  linux=UP" ;;
   *) [ "${WW_FAIL:-}" != "$1" ] || { printf '%s\n' "$1 FAILED on testbox"; exit 1; } ;;
 esac
@@ -4519,8 +4519,18 @@ ww_run ww-5
 [ "$rc" -eq 2 ] && [ "$calls" = "endpoint-map|" ] && [ "$(record_of ww-5)" = "{}" ] && grep -q '"execution", "list"' "$ww/ww-5.log" &&
   ok "...and while it is kept, the next witness on the box is refused: nothing reserved, nothing booted" || ko "a busy box (rc=$rc): $calls -- $said"
 fixture_done ww-4
-expect "a Windows alias that is not the site's is refused before anything is asked" 2 \
-  "windows_host testbox-wsl is not the site's native Windows alias for testbox, testbox-win" -- \
+# ludics#1413: another alias of the same box resolves to the site's native Windows SSH target.
+: > "$ww/calls"
+said=$(env PATH="$ww/bin:$PATH" WW="$ww" WW_SHIM="$TMP/bin/ssh" WW_SHA="$wsha" FLEET_BOXES="testbox other" \
+  "$FW" execution windows-witness "$ww/base.json" "$(ww_msg ww-alias '{"windows_host":"testbox-lan"}')" \
+  --site "$ww/site.json" --transcript "$ww/ww-alias.log" --script "$ww/verify.sh" 2>&1); rc=$?
+calls=$(tr '\n' '|' < "$ww/calls")
+[ "$rc" -eq 0 ] && grep -qx 'WITNESS concluded: ww-alias pass' <<<"$said" &&
+  [ "$calls" = "endpoint-map|boot-windows --as=ww-alias testbox|ssh stage|ssh run|boot-linux --as=ww-alias testbox|status testbox|" ] &&
+  ok "an aliased windows_host on the box's row resolves to the site's native Windows SSH alias" ||
+  ko "aliased windows_host (rc=$rc): $calls -- $said"
+expect "an unknown Windows alias is refused before anything is asked, naming accepted aliases" 2 \
+  "windows_host testbox-wsl is not an alias of testbox's box (accepted: testbox, testbox-win, testbox-lan)" -- \
   env PATH="$ww/bin:$PATH" WW="$ww" FLEET_BOXES="testbox other" "$FW" execution windows-witness "$ww/base.json" \
     "$(ww_msg ww-6 '{"windows_host":"testbox-wsl"}')" --site "$ww/site.json" --transcript "$ww/ww-6.log" --script "$ww/verify.sh"
 [ "$(record_of ww-6)" = "{}" ] && [ ! -e "$ww/ww-6.log" ] && ok "...no record and no transcript" || ko "ww-6 left: $(record_of ww-6)"

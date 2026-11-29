@@ -1376,15 +1376,18 @@ Around it, the coordinator:
 - **The site file** is the coordinator's own, kept off this public repository with the other
   machine facts: one JSON object from a box's Linux fleet name to its native Windows ssh alias
   `windows_host` (its `win` or `lan` route, never `wsl`) and its Windows `root` (each witness gets a
-  fresh `<root>/<request_id>`, kept afterwards as evidence), and optionally `bash`,
+  fresh `<root>/<request_id>`, kept afterwards as evidence), and optionally `aliases` (extra exact
+  host aliases accepted for the box), `bash`,
   `max_cap_seconds`, `stage_seconds`, `staging_line_endings` and `wake`. Set `wake` to an absolute
   local path to an executable to override this checkout's `scripts/wake-lab.sh` for the endpoint
   map, boot and status calls. For a project whose CI expects LF,
   use that project's site file with `"staging_line_endings": "lf"` on the box entry. The only
   accepted value is `"lf"`. It sets `core.autocrlf=false` and `core.eol=lf` in the fresh witness
   repository before the first checkout. Git still applies the repository's file attributes.
-  Omit the field to inherit the box's Git settings. The request's `windows_host` must match the
-  site's, and its `script` is the local path to review. The verb stages your reviewed `--script`
+  Omit the field to inherit the box's Git settings. The request's `linux_host` and `windows_host`
+  may name any exact alias on that box's `wake-lab.sh endpoint-map` row or in its site `aliases`
+  (unmatched names are refused with the list of accepted names); SSH always connects to the site's
+  `windows_host`, and `script` is the local path to review. The verb stages your reviewed `--script`
   copy and uses the site's Windows paths.
 
   ```json
