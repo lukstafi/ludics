@@ -99,10 +99,10 @@ class ParseVerdictTests(unittest.TestCase):
         self.assertEqual(len(parsed["claims"]), 1)
         self.assertEqual(parsed["claims"][0]["kind"], "design")
 
-        # Reordered fields (scalars before claims, followed by misguided_patterns array + trailing comma) recover cleanly.
+        # Reordered fields (scalars before claims, followed by misguided_patterns array + trailing comma) recover via Stage 2a.
         reordered_zero = '{"value":4,"noise":1,"unique_design_catches":0,"claims":[],"misguided_patterns":[],}'
         p_reord, m_reord, e_reord = wavecritiques.parse_verdict_text(reordered_zero)
-        self.assertEqual((m_reord, e_reord), ("regex_fallback", ""))
+        self.assertEqual((m_reord, e_reord), ("json_repaired", ""))
         assert p_reord is not None
         self.assertEqual((p_reord["value"], p_reord["noise"], p_reord["unique_design_catches"], p_reord["claims"]), (4, 1, 0, []))
 
@@ -113,10 +113,39 @@ class ParseVerdictTests(unittest.TestCase):
             '"misguided_patterns":[],}'
         )
         p_rc, m_rc, e_rc = wavecritiques.parse_verdict_text(reordered_claim)
-        self.assertEqual((m_rc, e_rc), ("regex_fallback", ""))
+        self.assertEqual((m_rc, e_rc), ("json_repaired", ""))
         assert p_rc is not None
         self.assertEqual(len(p_rc["claims"]), 1)
         self.assertEqual(p_rc["claims"][0]["claim"], "bracket [0]")
+
+        # Valid first claim containing '{key}' literal + trailing-comma second claim: both claims recover cleanly
+        # in both Stage 2a (trailing comma only) and Stage 2b (broken outer quote in summary).
+        claim_pair = (
+            '[{"claim":"preserve {key} in template","real":"yes","misattributed":false,'
+            '"kind":"design","review_would_catch":false,"outcome":"improved","note":"a.py:1"},'
+            '{"claim":"second claim with trailing comma","real":"yes","misattributed":false,'
+            '"kind":"design","review_would_catch":false,"outcome":"improved","note":"b.py:2",}]'
+        )
+        brace_repaired = f'{{"claims":{claim_pair},"value":4,"noise":1,"unique_design_catches":2}}'
+        p_br, m_br, e_br = wavecritiques.parse_verdict_text(brace_repaired)
+        self.assertEqual((m_br, e_br), ("json_repaired", ""))
+        assert p_br is not None
+        self.assertEqual(
+            [c["claim"] for c in p_br["claims"]],
+            ["preserve {key} in template", "second claim with trailing comma"],
+        )
+
+        brace_fallback = (
+            f'{{"claims":{claim_pair},"value":4,"noise":1,"unique_design_catches":2,'
+            '"summary":"Good catch on "parser" boundary"}'
+        )
+        p_bf, m_bf, e_bf = wavecritiques.parse_verdict_text(brace_fallback)
+        self.assertEqual((m_bf, e_bf), ("regex_fallback", ""))
+        assert p_bf is not None
+        self.assertEqual(
+            [c["claim"] for c in p_bf["claims"]],
+            ["preserve {key} in template", "second claim with trailing comma"],
+        )
 
     def test_genuine_zero_catches_counts_while_bad_types_and_missing_scalars_refuse(self) -> None:
         zero = _sample_verdict(value=1, noise=4, unique=0, real="no", outcome="rebutted-correctly")
@@ -152,6 +181,28 @@ class ParseVerdictTests(unittest.TestCase):
              '"value":4,"noise":1,"unique_design_catches":1}'),
             ("malformed exponent-form value",
              '{"claims":[],"value":4e99,"noise":1,"unique_design_catches":0,}'),
+            ("duplicated trailing-comma verdicts 4e99 then 5",
+             '{"claims":[],"value":4e99,"noise":1,"unique_design_catches":0,}\n'
+             '{"claims":[],"value":5,"noise":1,"unique_design_catches":0,}'),
+            ("duplicated trailing-comma verdicts 5 then 4e99",
+             '{"claims":[],"value":5,"noise":1,"unique_design_catches":0,}\n'
+             '{"claims":[],"value":4e99,"noise":1,"unique_design_catches":0,}'),
+            ("duplicated Stage-2b broken-summary verdicts 4e99 then 5",
+             '{"claims":[],"value":4e99,"noise":1,"unique_design_catches":0,"summary":"a "b" c"}\n'
+             '{"claims":[],"value":5,"noise":1,"unique_design_catches":0,"summary":"a "b" c"}'),
+            ("duplicated Stage-2b broken-summary verdicts 5 then 4e99",
+             '{"claims":[],"value":5,"noise":1,"unique_design_catches":0,"summary":"a "b" c"}\n'
+             '{"claims":[],"value":4e99,"noise":1,"unique_design_catches":0,"summary":"a "b" c"}'),
+            ("valid strict JSON paired with trailing-comma 4e99",
+             '{"claims":[],"value":5,"noise":1,"unique_design_catches":0}\n'
+             '{"claims":[],"value":4e99,"noise":1,"unique_design_catches":0,}'),
+            ("valid strict JSON paired with conflicting trailing-comma verdict",
+             '{"claims":[],"value":5,"noise":1,"unique_design_catches":0}\n'
+             '{"claims":[],"value":2,"noise":1,"unique_design_catches":0,}'),
+            ("leading comma in claims array",
+             '{"claims":[,],"value":4,"noise":1,"unique_design_catches":0}'),
+            ("double trailing comma in claim object",
+             '{"claims":[{"claim":"x","real":"yes","misattributed":false,"kind":"design","review_would_catch":false,"outcome":"improved","note":"a:1",,}],"value":4,"noise":1,"unique_design_catches":1}'),
             ("valid followed by schema-invalid",
              json.dumps(_sample_verdict(value=4, unique=1)) + "\n" + json.dumps({**_sample_verdict(value=4, unique=1), "value": 99})),
         ):

@@ -65,12 +65,19 @@ JSON EXTRACTION / FALLBACK BOUNDARY (fail-closed):
     and ``not review_would_catch``); optional ``misguided_patterns`` (list of str), ``summary``
     (str), and ``id`` (str). Equivalent duplicate JSON objects collapse (``parse_mode="json_dedup"``);
     conflicting valid objects or schema-invalid verdict JSON refuse fail-closed.
-  - Stage 2 (closed regex fallback when Stage 1 yields no valid or schema-invalid verdict JSON):
-    extract top-level integer fields ``"value"``, ``"noise"``, and ``"unique_design_catches"``
-    (requiring all three within bounds and rejecting conflicting repeated values), plus claim
-    objects recoverable inside ``"claims": [...]`` via ``raw_decode`` or closed per-object field
-    regexes, enforcing ``unique_design_catches <= qualifying_claims``. Tagged
-    ``parse_mode="regex_fallback"``.
+  - Stage 2a (string-aware trailing-comma repair): whenever trailing commas appear before ``}``
+    or ``]`` outside double-quoted JSON strings (following a value token, never leading or double
+    commas), strips them and runs the same ``raw_decode`` + schema validation scan. Tagged
+    ``parse_mode="json_repaired"``. Because this scan also runs alongside Stage 1 when trailing
+    commas are present, a valid verdict paired with a trailing-comma invalid or conflicting
+    verdict still fails closed.
+  - Stage 2b (narrow fallback when outer JSON remains unparseable, e.g. unescaped quotes in
+    ``summary``, and neither Stage 1 nor Stage 2a saw any verdict JSON): validates every
+    occurrence of ``"value"``, ``"noise"``, and ``"unique_design_catches"`` as a strict decimal
+    integer within bounds (rejecting non-integer tokens such as ``4e99`` or conflicting values in
+    any order) and decodes every ``"claims": [...]`` array via string-aware bracket matching,
+    trailing-comma stripping, ``json.loads``, and per-claim schema validation, enforcing
+    ``unique_design_catches <= qualifying_claims``. Tagged ``parse_mode="regex_fallback"``.
   - Deliberately NOT read: free-form prose lacking JSON key/value syntax, out-of-range or boolean
     scores, unrecognised or non-string enum values, ``unique_design_catches`` unsupported by
     recoverable qualifying claims, or outputs missing any of ``value``, ``noise``, or
@@ -170,27 +177,12 @@ _RECONCILED_HEADING_RE = re.compile(r"^##\s+Reconciled\s+plan\b", re.IGNORECASE)
 _FROM_SECTION_RE = re.compile(r"^##+\s+From\s+the\s+(?:critique|second\s+plan)\b", re.IGNORECASE | re.MULTILINE)
 
 def _re_str_field(key: str) -> re.Pattern[str]:
-    return re.compile(rf'"{key}"\s*:\s*"((?:[^"\\]|\\.)*)"')
+    return re.compile(rf'(?<!\\)"{key}"\s*:\s*"((?:[^"\\]|\\.)*)"')
 
 
-def _re_bool_field(key: str) -> re.Pattern[str]:
-    return re.compile(rf'"{key}"\s*:\s*(true|false)\b')
-
-
-# Stage 2 closed regexes for malformed JSON recovery.
-_RE_VALUE = re.compile(r'"value"\s*:\s*(-?[0-9]+)(?=\s*[,}\]]|\s*$)')
-_RE_NOISE = re.compile(r'"noise"\s*:\s*(-?[0-9]+)(?=\s*[,}\]]|\s*$)')
-_RE_UNIQUE = re.compile(r'"unique_design_catches"\s*:\s*(-?[0-9]+)(?=\s*[,}\]]|\s*$)')
-_RE_CLAIMS_START = re.compile(r'"claims"\s*:\s*\[')
-_RE_CLAIM_BLOCK = re.compile(r"\{[^{}]*\}", re.DOTALL)
-_RE_FIELD_REAL = _re_str_field("real")
-_RE_FIELD_KIND = _re_str_field("kind")
-_RE_FIELD_OUTCOME = _re_str_field("outcome")
-_RE_FIELD_CLAIM = _re_str_field("claim")
-_RE_FIELD_NOTE = _re_str_field("note")
-_RE_HAS_NOTE = re.compile(r'"note"\s*:')
-_RE_FIELD_MISATTR = _re_bool_field("misattributed")
-_RE_FIELD_REVIEW = _re_bool_field("review_would_catch")
+# Stage 2b closed patterns for outer-malformed JSON recovery.
+_JSON_INT_RE = re.compile(r"-?(?:0|[1-9][0-9]*)")
+_RE_CLAIMS_START = re.compile(r'(?<!\\)"claims"\s*:\s*\[')
 _RE_FIELD_ID = _re_str_field("id")
 _RE_FIELD_SUMMARY = _re_str_field("summary")
 
@@ -634,17 +626,97 @@ def _unescape_json_str(raw: str) -> str:
         return raw
 
 
-def _extract_single_int(pattern: re.Pattern[str], text: str, lo: int, hi: int | None, name: str) -> tuple[int | None, str]:
-    matches = [int(m.group(1)) for m in pattern.finditer(text)]
+def _strip_trailing_commas(text: str) -> str:
+    """Remove trailing commas immediately before ``}`` or ``]`` outside double-quoted JSON strings.
+
+    Only strips a comma following a value token (not ``{``, ``[``, ``,``, or ``:``), so leading
+    commas (``[,]``), empty values (``{"a":,}``), and double commas (``,,}``) remain invalid.
+    """
+    out: list[str] = []
+    n = len(text)
+    in_str = False
+    escaped = False
+    last_sig = ""
+    i = 0
+    while i < n:
+        ch = text[i]
+        if in_str:
+            out.append(ch)
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_str = False
+                last_sig = '"'
+            i += 1
+            continue
+        if ch == '"':
+            in_str = True
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "," and last_sig not in ("", "{", "[", ",", ":"):
+            j = i + 1
+            while j < n and text[j] in " \t\r\n":
+                j += 1
+            if j < n and text[j] in "}]":
+                i += 1
+                continue
+        out.append(ch)
+        if ch not in " \t\r\n":
+            last_sig = ch
+        i += 1
+    return "".join(out)
+
+
+def _scan_json_verdicts(text: str) -> tuple[list[dict[str, Any]], bool]:
+    """Scan every ``{`` offset with ``raw_decode``, returning ``(valid_verdicts, saw_invalid)``."""
+    dec = json.JSONDecoder()
+    valid_objs: list[dict[str, Any]] = []
+    saw_invalid_verdict_json = False
+    pos = text.find("{")
+    while pos != -1:
+        try:
+            obj, end = dec.raw_decode(text, pos)
+        except ValueError:
+            pos = text.find("{", pos + 1)
+            continue
+        checked = _validate_verdict(obj)
+        if checked is not None:
+            valid_objs.append(checked)
+            pos = text.find("{", end)
+        else:
+            if isinstance(obj, dict) and (
+                set(cast(dict[str, Any], obj)) & {"claims", "value", "noise", "unique_design_catches"}
+            ):
+                saw_invalid_verdict_json = True
+            pos = text.find("{", pos + 1)
+    return valid_objs, saw_invalid_verdict_json
+
+
+def _extract_single_int(key: str, text: str, lo: int, hi: int | None) -> tuple[int | None, str]:
+    """Validate EVERY occurrence of ``"<key>": <token>`` as an in-range decimal int with no conflicts."""
+    pattern = re.compile(rf'(?<!\\)"{key}"\s*:\s*([^\s,\}}\]]*)')
+    matches = list(pattern.finditer(text))
     if not matches:
-        return None, f"missing {name}"
-    distinct = set(matches)
+        return None, f"missing {key}"
+    values: list[int] = []
+    for m in matches:
+        token = m.group(1)
+        if not _JSON_INT_RE.fullmatch(token):
+            return None, f"invalid {key} value ({token!r})"
+        tail = text[m.end():].lstrip(" \t\r\n")
+        if tail and tail[0] not in ",}]":
+            return None, f"invalid {key} delimiter after ({token!r})"
+        val = int(token)
+        if val < lo or (hi is not None and val > hi):
+            return None, f"{key} out of range ({val})"
+        values.append(val)
+    distinct = set(values)
     if len(distinct) > 1:
-        return None, f"conflicting {name} values ({sorted(distinct)})"
-    val = matches[0]
-    if val < lo or (hi is not None and val > hi):
-        return None, f"{name} out of range ({val})"
-    return val, ""
+        return None, f"conflicting {key} values ({sorted(distinct)})"
+    return values[0], ""
 
 
 def _find_matching_bracket(tail: str) -> int:
@@ -673,91 +745,40 @@ def _find_matching_bracket(tail: str) -> int:
 
 
 def _recover_claims_fallback(text: str) -> tuple[list[dict[str, Any]] | None, str]:
-    """Recover individual claim dicts inside ``"claims": [...]`` via ``raw_decode`` then closed regex.
+    """Recover ``"claims": [...]`` via string-aware bracket matching, trailing-comma repair, and ``json.loads``.
 
-    Fails closed (returns ``(None, reason)``) if ``"claims"`` is absent, unterminated, or contains
-    any non-object, unclosed, or schema-invalid member rather than silently dropping it.
+    Fails closed (returns ``(None, reason)``) if ``"claims"`` is absent, unterminated,
+    conflicting across repeated arrays, or contains any unparseable or schema-invalid member.
     """
-    m = _RE_CLAIMS_START.search(text)
-    if m is None:
+    starts = list(_RE_CLAIMS_START.finditer(text))
+    if not starts:
         return None, "missing claims array"
-    tail = text[m.end():]
-    close_idx = _find_matching_bracket(tail)
-    if close_idx == -1:
-        return None, "unterminated claims array"
-    interior = tail[:close_idx]
-    if not interior.strip():
-        return [], ""
-
-    # First try raw_decode across every claim object inside the array interior.
-    dec = json.JSONDecoder()
-    claims: list[dict[str, Any]] = []
-    spans: list[tuple[int, int]] = []
-    pos = interior.find("{")
-    saw_syntax_error = False
-    while pos != -1:
+    recovered_lists: list[list[dict[str, Any]]] = []
+    for m in starts:
+        tail = text[m.end():]
+        close_idx = _find_matching_bracket(tail)
+        if close_idx == -1:
+            return None, "unterminated claims array"
+        interior = tail[:close_idx]
+        repaired_array = _strip_trailing_commas(f"[{interior}]")
         try:
-            obj, end = dec.raw_decode(interior, pos)
+            raw_list: Any = json.loads(repaired_array)
         except ValueError:
-            saw_syntax_error = True
-            break
-        checked = _validate_claim(obj)
-        if checked is None:
-            return None, "invalid claim object inside claims array"
-        claims.append(checked)
-        spans.append((pos, end))
-        pos = interior.find("{", end)
+            return None, "unparseable claims array"
+        if not isinstance(raw_list, list):
+            return None, "claims value is not a list"
+        claims: list[dict[str, Any]] = []
+        for item in cast(list[Any], raw_list):
+            checked = _validate_claim(item)
+            if checked is None:
+                return None, "invalid claim object inside claims array"
+            claims.append(checked)
+        recovered_lists.append(claims)
 
-    if not saw_syntax_error:
-        # Verify nothing besides commas and whitespace sits outside the decoded claim objects.
-        cursor = 0
-        leftover: list[str] = []
-        for s, e in spans:
-            leftover.append(interior[cursor:s])
-            cursor = e
-        leftover.append(interior[cursor:])
-        if not "".join(leftover).strip(" \t\r\n,"):
-            return claims, ""
-        return None, "unrecoverable non-object member inside claims array"
-
-    # Narrow per-object regex fallback when claim braces hold minor syntax errors (e.g. trailing comma).
-    recovered: list[dict[str, Any]] = []
-    spans = []
-    for block_match in _RE_CLAIM_BLOCK.finditer(interior):
-        block = block_match.group(0)
-        m_claim = _RE_FIELD_CLAIM.search(block)
-        m_real = _RE_FIELD_REAL.search(block)
-        m_kind = _RE_FIELD_KIND.search(block)
-        m_out = _RE_FIELD_OUTCOME.search(block)
-        m_mis = _RE_FIELD_MISATTR.search(block)
-        m_rev = _RE_FIELD_REVIEW.search(block)
-        if not (m_claim and m_real and m_kind and m_out and m_mis and m_rev):
-            return None, "incomplete or non-string claim object in malformed claims array"
-        real, kind, outcome = m_real.group(1), m_kind.group(1), m_out.group(1)
-        if real not in VALID_REAL or kind not in VALID_KIND or outcome not in VALID_OUTCOME:
-            return None, f"invalid claim enum in malformed claims array (real={real!r}, kind={kind!r}, outcome={outcome!r})"
-        m_note = _RE_FIELD_NOTE.search(block)
-        if _RE_HAS_NOTE.search(block) and m_note is None:
-            return None, "non-string note field in malformed claims array"
-        recovered.append({
-            "claim": _unescape_json_str(m_claim.group(1)),
-            "real": real,
-            "misattributed": m_mis.group(1) == "true",
-            "kind": kind,
-            "review_would_catch": m_rev.group(1) == "true",
-            "outcome": outcome,
-            "note": _unescape_json_str(m_note.group(1)) if m_note else "",
-        })
-        spans.append((block_match.start(), block_match.end()))
-    cursor = 0
-    leftover = []
-    for s, e in spans:
-        leftover.append(interior[cursor:s])
-        cursor = e
-    leftover.append(interior[cursor:])
-    if "".join(leftover).strip(" \t\r\n,"):
-        return None, "unrecoverable or unclosed member inside claims array"
-    return recovered, ""
+    sigs = {json.dumps(cl, sort_keys=True, separators=(",", ":")) for cl in recovered_lists}
+    if len(sigs) > 1:
+        return None, f"conflicting claims arrays ({len(sigs)} distinct arrays)"
+    return recovered_lists[0], ""
 
 
 def parse_verdict_text(text: str) -> tuple[dict[str, Any] | None, str, str]:
@@ -768,40 +789,28 @@ def parse_verdict_text(text: str) -> tuple[dict[str, Any] | None, str, str]:
     if not text or not text.strip():
         return None, "", "empty judge response"
 
-    # Stage 1: raw_decode scan across '{' offsets.
-    dec = json.JSONDecoder()
-    valid_objs: list[dict[str, Any]] = []
-    saw_invalid_verdict_json = False
-    pos = text.find("{")
-    while pos != -1:
-        try:
-            obj, end = dec.raw_decode(text, pos)
-        except ValueError:
-            pos = text.find("{", pos + 1)
-            continue
-        checked = _validate_verdict(obj)
-        if checked is not None:
-            valid_objs.append(checked)
-            pos = text.find("{", end)
-        else:
-            if isinstance(obj, dict) and (set(cast(dict[str, Any], obj)) & {"claims", "value", "noise", "unique_design_catches"}):
-                saw_invalid_verdict_json = True
-            pos = text.find("{", pos + 1)
+    # Stage 1 (strict JSON) + Stage 2a (string-aware trailing-comma repair).
+    raw_valid, raw_invalid = _scan_json_verdicts(text)
+    repaired = _strip_trailing_commas(text)
+    if repaired != text:
+        rep_valid, rep_invalid = _scan_json_verdicts(repaired)
+    else:
+        rep_valid, rep_invalid = raw_valid, raw_invalid
 
-    if saw_invalid_verdict_json:
+    if raw_invalid or rep_invalid:
         return None, "", "verdict JSON failed schema validation"
-    if len(valid_objs) == 1:
-        return valid_objs[0], "json", ""
-    if len(valid_objs) > 1:
-        sigs = {_verdict_signature(v) for v in valid_objs}
-        if len(sigs) == 1:
-            return valid_objs[0], "json_dedup", ""
-        return None, "", f"conflicting JSON verdict objects ({len(sigs)} distinct verdicts)"
+    if rep_valid:
+        sigs = {_verdict_signature(v) for v in rep_valid}
+        if len(sigs) > 1:
+            return None, "", f"conflicting JSON verdict objects ({len(sigs)} distinct verdicts)"
+        if len(raw_valid) == len(rep_valid) and {_verdict_signature(v) for v in raw_valid} == sigs:
+            return raw_valid[0], ("json" if len(raw_valid) == 1 else "json_dedup"), ""
+        return rep_valid[0], "json_repaired", ""
 
-    # Stage 2: narrow regex fallback for malformed outer JSON.
-    value, err_v = _extract_single_int(_RE_VALUE, text, 1, 5, "value")
-    noise, err_n = _extract_single_int(_RE_NOISE, text, 1, 5, "noise")
-    unique, err_u = _extract_single_int(_RE_UNIQUE, text, 0, None, "unique_design_catches")
+    # Stage 2b: narrow fallback when outer JSON remains unparseable (e.g. unescaped quotes in summary).
+    value, err_v = _extract_single_int("value", text, 1, 5)
+    noise, err_n = _extract_single_int("noise", text, 1, 5)
+    unique, err_u = _extract_single_int("unique_design_catches", text, 0, None)
     problems = [e for e in (err_v, err_n, err_u) if e]
     if problems or value is None or noise is None or unique is None:
         return None, "", f"no valid verdict JSON found ({'; '.join(problems)})"
