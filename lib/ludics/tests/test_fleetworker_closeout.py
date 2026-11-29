@@ -86,6 +86,15 @@ class NoPR(Refusing):
         self.code = "0"
         self.stop = ""
         self.run_over: dict[str, str] = {}
+        self.valid_runs: set[str] = {"/run"}
+        self.seen_runs: list[str] = []
+        self.last_out = ""
+
+    def read_run(self, _cfg: Any, _host: str, directory: str, _head: str) -> dict[str, str] | ex.Refusal:
+        self.seen_runs.append(directory)
+        if directory in self.valid_runs:
+            return run_record(**{"wt": "/wt", "whead": OID, "launched": OID, "exit": self.code, **self.run_over})
+        return ex.Refusal(f"no run directory {directory}", 1)
 
     def write(self, _cfg: Any, args: list[str]) -> tuple[int, str]:
         self.calls.append(args)
@@ -111,19 +120,24 @@ class NoPR(Refusing):
         return json.dumps({"request_id": request, "verdict": "not-launched"}) if request == "unused" else None
 
     def close(self, *runs: str) -> int:
+        out = io.StringIO()
         with (mock.patch.object(closeout, "board_document", return_value=self.doc),
               mock.patch.object(closeout, "listing", side_effect=self.listed),
               mock.patch.object(closeout, "stepped", side_effect=self.write),
               mock.patch.object(ex, "observed_sha_of", return_value=OID),
-              mock.patch.object(ex, "read_run", return_value=run_record(**{"wt": "/wt", "whead": OID, "launched": OID, "exit": self.code, **self.run_over})),
+              mock.patch.object(ex, "read_run", side_effect=self.read_run),
               mock.patch.object(ex, "read_bg_run", return_value=ex.Refusal("absent", 1)),
               mock.patch.object(ex, "unused_leg", side_effect=self.unused),
-              contextlib.redirect_stdout(io.StringIO())):
-            return closeout.cmd_close(CFG, ["w", "t", "--no-pr", *[a for r in runs for a in ("--run", r)]])
+              contextlib.redirect_stdout(out)):
+            try:
+                return closeout.cmd_close(CFG, ["w", "t", "--no-pr", *[a for r in runs for a in ("--run", r)]])
+            finally:
+                self.last_out = out.getvalue()
 
     def assert_run_closes(self, code: str, verdict: str) -> None:
         self.code = code
         self.assertEqual(self.close("/run"), 0)
+        self.assertEqual(self.seen_runs, ["/run"])
         self.assertEqual(self.records[0]["verdict"], verdict)
         self.assertEqual(self.doc["tasks"][0]["fields"]["state"], "done, no PR")
         self.assertNotIn("pr", self.doc["tasks"][0]["fields"])
@@ -133,26 +147,20 @@ class NoPR(Refusing):
         self.assert_run_closes("0", "pass")
 
     def test_run_with_trailing_whitespace_closes_against_record(self) -> None:
-        seen: list[str] = []
-
-        def exact_read(_cfg: Any, _host: str, directory: str, _head: str) -> dict[str, str] | ex.Refusal:
-            seen.append(directory)
-            if directory == "/run":
-                return run_record(wt="/wt", whead=OID, launched=OID, exit="0")
-            return ex.Refusal(f"no run directory {directory}", 1)
-
-        with (mock.patch.object(closeout, "board_document", return_value=self.doc),
-              mock.patch.object(closeout, "listing", side_effect=self.listed),
-              mock.patch.object(closeout, "stepped", side_effect=self.write),
-              mock.patch.object(ex, "observed_sha_of", return_value=OID),
-              mock.patch.object(ex, "read_run", side_effect=exact_read),
-              mock.patch.object(ex, "read_bg_run", return_value=ex.Refusal("absent", 1)),
-              mock.patch.object(ex, "unused_leg", side_effect=self.unused),
-              contextlib.redirect_stdout(io.StringIO())):
-            self.assertEqual(closeout.cmd_close(CFG, ["w", "t", "--no-pr", "--run", "/run  "]), 0)
-        self.assertEqual(seen, ["/run"])
+        self.assertEqual(self.close("/run  "), 0)
+        self.assertEqual(self.seen_runs, ["/run"])
         self.assertEqual(self.records[0]["verdict"], "pass")
         self.assertEqual(self.doc["tasks"][0]["fields"]["state"], "done, no PR")
+
+    def test_unknown_run_path_refuses_in_close_harness(self) -> None:
+        """Negative control (#1388): NoPR.close() must check the directory passed to ex.read_run
+        rather than returning run_record(...) unconditionally."""
+        with self.assertRaises(cli.Exit) as caught:
+            self.close("/nonexistent")
+        self.assertEqual(caught.exception.rc, 1)
+        self.assertIn("no run directory /nonexistent", self.last_out)
+        self.assertEqual(self.seen_runs, ["/nonexistent"])
+        self.assertEqual(self.calls, [])
 
     def test_a_failed_run_closes_with_fail(self) -> None:
         self.assert_run_closes("1", "fail")

@@ -64,6 +64,22 @@ expect() {
   fi
 }
 
+# expect_line LABEL WANT_RC WANT_LINE -- COMMAND...
+# Whole-line fixed-string match for stub markers (`ran-<name>`), so a prefix guard name cannot
+# match a longer guard's marker and mask a missing trigger (#1388).
+expect_line() {
+  local label="$1" want_rc="$2" want="$3" out rc
+  shift 3
+  [ "$1" = -- ] && shift
+  out=$("$@" 2>&1)
+  rc=$?
+  if [ "$rc" -eq "$want_rc" ] && grep -Fqx -- "$want" <<<"$out"; then
+    ok "$label"
+  else
+    ko "$label (rc=$rc want $want_rc; want line /$want/) -- $out"
+  fi
+}
+
 # tree NAME: sets T to a fresh scratch checkout that passes every assertion, for a case to break
 # one thing in. It carries a file under each of the three globs and one PowerShell script. A function rather than a `$(...)` so the heredocs below are
 # not read inside a command substitution, where a `$(` in a body loses bash's parser.
@@ -1124,23 +1140,23 @@ WORKFLOW="$ROOT/.github/workflows/skill-scripts.yml"
 # cleanup probes need. That suite is a unittest module under lib/, which the guard runs through
 # scripts/py, so the stub is one too, in a package the copied scripts/py finds. The SKILL.md is this checkout's own, so the edit below is the prose edit that went
 # red in CI after a clean preflight.
-gtree() { # gtree <name>: T is a fresh git repository on `main` with every guard stubbed
-  local entry name cmd
+gtree() { # gtree <name> [preflight-script]: T is a fresh git repository on `main` with every guard stubbed
+  local entry name cmd pf="${2:-$PF}"
   tree "$1"
   mkdir -p "$T/routines"
   while IFS=$'\t' read -r name cmd _; do
     mkdir -p "$T/$(dirname "$cmd")"
     case "$cmd" in
     lib/*.py)
-      printf 'import unittest\n\n\nclass T(unittest.TestCase):\n    def test_ran(self) -> None:\n        print("ran-%s")\n' \
+      printf 'import unittest\n\n\nclass T(unittest.TestCase):\n    def test_ran(self) -> None:\n        print("ran-%s", flush=True)\n' \
         "$name" >"$T/$cmd"
       ;;
-    *.py) printf 'print("ran-%s")\n' "$name" >"$T/$cmd" ;;
-    *) printf '#!/usr/bin/env bash\necho "ran-%s"\n' "$name" >"$T/$cmd" ;;
+    *.py) printf 'print("ran-%s", flush=True)\n' "$name" >"$T/$cmd" ;;
+    *) printf '#!/usr/bin/env bash\nprintf '\''ran-%s\\n'\''\n' "$name" >"$T/$cmd" ;;
     esac
     chmod +x "$T/$cmd"
   done <<EOF
-$("$PF" guards)
+$("$pf" guards)
 EOF
   cp "$ROOT/scripts/py" "$T/scripts/py"
   : >"$T/lib/ludics/__init__.py"
@@ -1152,7 +1168,7 @@ import unittest
 
 class T(unittest.TestCase):
     def test_ran(self) -> None:
-        print("ran-prompt-fixtures")
+        print("ran-prompt-fixtures", flush=True)
         with open("ship-pr/SKILL.md", encoding="utf-8") as f:
             lines = f.read().split("\n")
         self.assertTrue(
@@ -1200,19 +1216,19 @@ if gtree guards_clean && grep -q -- '^  --base [^ ]* --regenerable ' "$T/ship-pr
   # The suites read more than Markdown (review of ludics-lite#553): the checker they run, and live
   # files such as sync-routines.sh's LOCAL_ROUTINES. An edit there can break them as surely.
   printf '# edited\n' >>"$T/lib/ludics/checkprompts/tree.py"
-  expect "a change to the checker's code runs the prompt guard, though no Markdown changed" \
+  expect_line "a change to the checker's code runs the prompt guard, though no Markdown changed" \
     0 'ran-prompt-fixtures' -- "$PF" --root "$T" --guards changed --base main syntax
-  expect "...and its split companion prompt guard" \
+  expect_line "...and its split companion prompt guard" \
     0 'ran-prompt-checks-fixtures' -- "$PF" --root "$T" --guards changed --base main syntax
-  expect "...and the routines guard, whose suite runs the same checker" \
+  expect_line "...and the routines guard, whose suite runs the same checker" \
     0 'ran-routines-fixtures' -- "$PF" --root "$T" --guards changed --base main syntax
   git -C "$T" checkout -q -- lib/ludics/checkprompts/tree.py
   printf '# edited\n' >>"$T/scripts/sync-routines.sh"
-  expect "a change to sync-routines.sh runs the routines guard" \
+  expect_line "a change to sync-routines.sh runs the routines guard" \
     0 'ran-routines-fixtures' -- "$PF" --root "$T" --guards changed --base main syntax
-  expect "...and the prompt guard, whose suite reads its LOCAL_ROUTINES" \
+  expect_line "...and the prompt guard, whose suite reads its LOCAL_ROUTINES" \
     0 'ran-prompt-fixtures' -- "$PF" --root "$T" --guards changed --base main syntax
-  expect "...and its split companion prompt guard" \
+  expect_line "...and its split companion prompt guard" \
     0 'ran-prompt-checks-fixtures' -- "$PF" --root "$T" --guards changed --base main syntax
   git -C "$T" checkout -q -- scripts/sync-routines.sh
   expect "...and with both reverted, neither runs" \
@@ -1268,11 +1284,11 @@ fi
 # ludics.cli, which the checker's file list once left out.
 if gtree guards_imports; then
   printf '# edited\n' >>"$T/lib/ludics/tests/__init__.py"
-  expect "a change to the test package's initializer runs the prompt guard, whose suite imports it" \
+  expect_line "a change to the test package's initializer runs the prompt guard, whose suite imports it" \
     0 'ran-prompt-fixtures' -- "$PF" --root "$T" --guards changed --base main syntax
   git -C "$T" checkout -q -- lib/ludics/tests/__init__.py
   printf '# edited\n' >>"$T/lib/ludics/cli.py"
-  expect "...and a change to ludics.cli runs the routines guard, whose suite runs the checker that imports it" \
+  expect_line "...and a change to ludics.cli runs the routines guard, whose suite runs the checker that imports it" \
     0 'ran-routines-fixtures' -- "$PF" --root "$T" --guards changed --base main syntax
 else
   ko "could not build the import-trigger controls' repository: these cases would prove nothing"
@@ -1283,31 +1299,68 @@ if gtree guards_scope; then
   expect "an untracked Markdown file is not a change the push carries, so it triggers nothing" \
     0 'prompt-fixtures: not run' -- "$PF" --root "$T" --guards changed --base main syntax
   git -C "$T" add ship-pr/notes.md
-  expect "...and the same file staged is" \
+  expect_line "...and the same file staged is" \
     0 'ran-prompt-fixtures' -- "$PF" --root "$T" --guards changed --base main syntax
   printf 'edited\n' >>"$T/routines/README.md"
-  expect "a routines/ Markdown edit runs the routines guard" \
+  expect_line "a routines/ Markdown edit runs the routines guard" \
     0 'ran-routines-fixtures' -- "$PF" --root "$T" --guards changed --base main syntax
-  expect "...and the prompt guard beside it, since its trigger is every *.md" \
+  expect_line "...and the prompt guard beside it, since its trigger is every *.md" \
     0 'ran-prompt-fixtures' -- "$PF" --root "$T" --guards changed --base main syntax
   expect "a base that cannot be resolved runs the triggered guards rather than guessing" \
     0 'prompt-fixtures: due (cannot tell what changed: no such commit: nosuch' \
     -- "$PF" --root "$T" --guards changed --base nosuch syntax
   if command -v python3 >/dev/null 2>&1; then
-    expect "--guards all runs every guard, the Python ones under python3" \
+    expect_line "--guards all runs every guard, the Python ones under python3" \
       0 'ran-reporters' -- "$PF" --root "$T" --guards all syntax
-    expect "...the last of them included" 0 'ran-python-shards' -- "$PF" --root "$T" --guards all syntax
+    expect_line "...the last of them included" 0 'ran-python-shards' -- "$PF" --root "$T" --guards all syntax
     expect "...and each one is a step of the summary" 0 '9 passed, 0 failed' -- "$PF" --root "$T" --guards all syntax
   else
     ok "SKIP: no python3, so the --guards all controls do not run here (CI runs them)"
   fi
-  expect "a guard named on the command line runs whatever the mode" \
+  expect_line "a guard named on the command line runs whatever the mode" \
     0 'ran-base-helper-fixtures' -- "$PF" --root "$T" base-helper-fixtures
   rm "$T/scripts/test-py.sh"
   expect "...and one whose suite is missing fails rather than passing over it" \
     1 'py-wrapper: FAIL (scripts/test-py.sh is not there' -- "$PF" --root "$T" py-wrapper
 else
   ko "could not build the guard scope repository: the cases below would prove nothing"
+fi
+
+# Negative control (#1388): a guard whose name prefixes another (`prompt-fixtures` against
+# `prompt-fixtures-checks`) must not match when its trigger is removed and only the longer guard
+# runs. Bare substring matching (`grep -qF`) passes this vacuously.
+mkdir -p "$TMP/prefix_guard/scripts"
+awk '
+  /^  "prompt-fixtures:/ {
+    print "  \"prompt-fixtures:lib/ludics/tests/test_checkprompts_cli.py:\""
+    print "  \"prompt-fixtures-checks:lib/ludics/tests/test_checkprompts_cli_checks.py:*.md\""
+    next
+  }
+  /^  "prompt-checks-fixtures:/ { next }
+  { print }
+' "$PF" >"$TMP/prefix_guard/scripts/preflight.sh"
+chmod +x "$TMP/prefix_guard/scripts/preflight.sh"
+PREFIX_PF="$TMP/prefix_guard/scripts/preflight.sh"
+prefix_guards=$("$PREFIX_PF" guards)
+if grep -Fqx -- $'prompt-fixtures\tlib/ludics/tests/test_checkprompts_cli.py\t' <<<"$prefix_guards" &&
+  grep -Fqx -- $'prompt-fixtures-checks\tlib/ludics/tests/test_checkprompts_cli_checks.py\t*.md' <<<"$prefix_guards" &&
+  gtree guards_prefix "$PREFIX_PF"; then
+  printf '\n# edited\n' >>"$T/ship-pr/SKILL.md"
+  expect_line "a longer guard whose name extends another runs when its trigger matches" \
+    0 'ran-prompt-fixtures-checks' -- "$PREFIX_PF" --root "$T" --guards changed --base main syntax
+  expect "...while the prefix-named guard whose trigger was removed is reported not run" \
+    0 'not run here: prompt-fixtures' -- "$PREFIX_PF" --root "$T" --guards changed --base main syntax
+  probe_verdict=$(expect_line "probe" 0 'ran-prompt-fixtures' -- "$PREFIX_PF" --root "$T" --guards changed --base main syntax)
+  case "$probe_verdict" in
+  "FAIL: probe (rc=0 want 0; want line /ran-prompt-fixtures/)"*)
+    ok "...and expect_line does not let ran-prompt-fixtures-checks satisfy ran-prompt-fixtures"
+    ;;
+  *)
+    ko "expect_line let a longer guard's marker satisfy a prefix-named guard whose trigger was removed -- $probe_verdict"
+    ;;
+  esac
+else
+  ko "could not build the prefix-guard control: the negative control would prove nothing"
 fi
 tree guards_nogit
 expect "a root that is not a git work tree runs the triggered guards rather than guessing" \
