@@ -1349,7 +1349,7 @@ class RosterListsTest(Case):
 
 SHIP = "ship-pr/SKILL.md"
 READ_WHEN_AGREE = f"the reading list and its pointer name are headings of {SHIP}"
-WAVE_SKILL_LINK = re.compile(r"\[([^\]\n]*)\]\((?:\./)?\.\./SKILL\.md(?:#[^)\s]*)?\)")
+WAVE_SKILL_TARGET = re.compile(r"\]\((?:\./)?\.\./SKILL\.md(?:#[^)\s]*)?\)")
 
 
 def reading_tree(root: str) -> None:
@@ -1357,17 +1357,63 @@ def reading_tree(root: str) -> None:
     copy_prompts(root, "README.md", "routines/README.md", FLEET, *link_targets())
 
 
+def _is_escaped(line: str, index: int) -> bool:
+    backslashes = 0
+    k = index - 1
+    while k >= 0 and line[k] == "\\":
+        backslashes += 1
+        k -= 1
+    return backslashes % 2 == 1
+
+
+def _strip_wave_skill_links_in_line(line: str) -> tuple[str, int]:
+    stripped = 0
+    pos = 0
+    while (m := WAVE_SKILL_TARGET.search(line, pos)) is not None:
+        close_idx = m.start()
+        if _is_escaped(line, close_idx):
+            pos = close_idx + 2
+            continue
+        depth = 0
+        open_idx = -1
+        for k in range(close_idx - 1, -1, -1):
+            c = line[k]
+            if c not in "[]" or _is_escaped(line, k):
+                continue
+            if c == "]":
+                depth += 1
+            elif depth == 0:
+                open_idx = k
+                break
+            else:
+                depth -= 1
+        if open_idx < 0:
+            pos = m.end()
+            continue
+        label = line[open_idx + 1 : close_idx]
+        line = line[:open_idx] + label + line[m.end() :]
+        pos = open_idx + len(label)
+        stripped += 1
+    return line, stripped
+
+
 def strip_wave_skill_links(root: str) -> int:
-    """Replaces ``[label](../SKILL.md)`` and ``[label](../SKILL.md#anchor)`` links with their
-    label across every copied ``issue-wave/references/*.md`` file in ``root``."""
+    """Replaces ``[label](../SKILL.md)`` and ``[label](../SKILL.md#anchor)`` links (including
+    labels with balanced or escaped brackets) with their label across every copied
+    ``issue-wave/references/*.md`` file in ``root``."""
     stripped = 0
     for rel in wave_references(root):
         path = os.path.join(root, rel)
         before = read(path)
-        after, count = WAVE_SKILL_LINK.subn(r"\1", before)
-        if count:
-            write(path, after)
-            stripped += count
+        out: list[str] = []
+        file_hits = 0
+        for line in before.split("\n"):
+            new_line, hits = _strip_wave_skill_links_in_line(line)
+            out.append(new_line)
+            file_hits += hits
+        if file_hits:
+            write(path, "\n".join(out))
+            stripped += file_hits
     return stripped
 
 

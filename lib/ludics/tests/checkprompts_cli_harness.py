@@ -391,12 +391,12 @@ STATIC_LINK_TARGETS = (
 
 
 def wave_references(src: str | None = None) -> tuple[str, ...]:
-    """Every regular ``issue-wave/references/*.md`` file under ``src`` (this checkout by default),
-    sorted, POSIX-relative."""
+    """Every regular ``issue-wave/references/*.md`` (including dot-prefixed) file under ``src``
+    (this checkout by default), sorted, POSIX-relative."""
     base = SRC if src is None else src
     found = [
         pathlib.PurePath(rel).as_posix()
-        for rel in glob.glob("issue-wave/references/*.md", root_dir=base)
+        for rel in glob.glob("issue-wave/references/*.md", root_dir=base, include_hidden=True)
         if os.path.isfile(os.path.join(base, rel))
     ]
     if not found:
