@@ -7,12 +7,17 @@ headroom under LUDICS_TEST_WATCHDOG. Run with
 """
 
 import functools
+import glob
 import os
+import pathlib
 import re
 import shutil
 import unittest
+import unittest.mock
 from collections.abc import Callable
 
+from ludics.tests import checkprompts_cli_harness as harness
+from ludics.tests import test_checkprompts_cli as cli
 from ludics.tests.checkprompts_cli_harness import (
     BASH,
     CP,
@@ -1658,6 +1663,124 @@ class BriefTemplateTest(Case):
         append(os.path.join(self.root, self.T, "who.md"),
                "`/usr/bin/lockf`, `../x/y.md`, `@@WT@@/z.md`, `fleetworker/`, `nowhere/a.md`, `README.md`\n")
         self.expect("words outside the reference grammar pass unread", 0, BRIEF_OK)
+
+
+# --- reference discovery in real-file fixtures (#1389) -------------------------------------------
+
+
+class ReferenceDiscoveryTest(Case):
+    """Adding a new linked reference doc under ``issue-wave/references/`` (including links back to
+    ``../SKILL.md``) must pass the real-file fixture suites with no harness edit (#1389)."""
+
+    def make_fake_src(self) -> str:
+        cli.slots()
+        cli.roster()
+        cli.drift()
+        cli.cleanup()
+        real_src = harness.SRC
+        fake_src = os.path.join(self.base, "checkout")
+        refs = sorted(
+            pathlib.PurePath(rel).as_posix()
+            for rel in glob.glob("issue-wave/references/*.md", root_dir=real_src)
+            if os.path.isfile(os.path.join(real_src, rel))
+        )
+        files = (
+            "README.md",
+            "routines/README.md",
+            "issue-wave/SKILL.md",
+            *refs,
+            "ship-pr/SKILL.md",
+            "ship-pr/hooks/README.md",
+            "scripts/install-linux.md",
+            WORKER,
+            cli.ROSTER_SOURCE,
+            cli.PLANNER,
+            "scripts/sync-routines.sh",
+            *(f"routines/{r}/SKILL.md" for r in cli.drift().routines),
+        )
+        for rel in dict.fromkeys(files):
+            dst = os.path.join(fake_src, rel)
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            shutil.copy(os.path.join(real_src, rel), dst)
+        return fake_src
+
+    def run_case(self, case: unittest.TestCase) -> unittest.TestResult:
+        result = unittest.TestResult()
+        case.run(result)
+        return result
+
+    def test_new_linked_reference_passes_real_file_cases(self) -> None:
+        fake_src = self.make_fake_src()
+        write(
+            os.path.join(fake_src, "issue-wave/references/new-topic.md"),
+            "# New topic\n\nSee [the wave prompt](../SKILL.md) and [Synthetic heading](../SKILL.md#synthetic-heading).\n",
+        )
+        append(
+            os.path.join(fake_src, "issue-wave/SKILL.md"),
+            "\n## Synthetic heading\n\nSee [New topic](references/new-topic.md#new-topic).\n",
+        )
+        append(
+            os.path.join(fake_src, "issue-wave/references/coordinator-kit.md"),
+            "\nSee [New topic](new-topic.md#new-topic).\n",
+        )
+        cases: tuple[unittest.TestCase, ...] = (
+            cli.SlotCountTest("test_the_prompts_and_the_worker_agree"),
+            cli.RosterListsTest("test_the_lists_and_the_roster_agree"),
+            cli.ReadingListTest("test_the_list_and_the_headings_agree"),
+            cli.ReadingListTest("test_obligations"),
+            cli.DriftGuardTest("test_every_installed_routine_runs_the_drift_check"),
+            cli.CleanupOptionsTest("test_the_prompt_and_the_helper_agree"),
+        )
+        with unittest.mock.patch.object(harness, "SRC", fake_src):
+            for case in cases:
+                with self.subTest(case=case.id()):
+                    result = self.run_case(case)
+                    self.assertEqual(
+                        (result.failures, result.errors),
+                        ([], []),
+                        "\n".join(tb for _, tb in (*result.failures, *result.errors)),
+                    )
+
+    def test_obligations_strips_skill_links_uniformly_and_keeps_other_links(self) -> None:
+        fake_src = self.make_fake_src()
+        append(os.path.join(fake_src, "issue-wave/SKILL.md"), "\n## Synthetic heading\n")
+        append(
+            os.path.join(fake_src, "issue-wave/references/wsl-boxes.md"),
+            "\nSee [the wave prompt](../SKILL.md) and [Synthetic heading](../SKILL.md#synthetic-heading).\n",
+        )
+        with unittest.mock.patch.object(harness, "SRC", fake_src):
+            result = self.run_case(cli.ReadingListTest("test_obligations"))
+            self.assertEqual(
+                (result.failures, result.errors),
+                ([], []),
+                "\n".join(tb for _, tb in (*result.failures, *result.errors)),
+            )
+            append(
+                os.path.join(fake_src, "issue-wave/references/wsl-boxes.md"),
+                "\nSee [missing sibling](missing-other.md).\n",
+            )
+            broken = self.run_case(cli.ReadingListTest("test_obligations"))
+            self.assertEqual(len(broken.errors), 0, "\n".join(tb for _, tb in broken.errors))
+            self.assertEqual(len(broken.failures), 1, "broken non-SKILL link must still fail test_obligations")
+            self.assertIn("missing-other.md", broken.failures[0][1])
+
+    def test_hand_listed_link_targets_is_gone(self) -> None:
+        self.assertFalse(hasattr(harness, "LINK_TARGETS"), "hand-listed LINK_TARGETS must be removed")
+        fake_src = self.make_fake_src()
+        refs_dir = os.path.join(fake_src, "issue-wave", "references")
+        write(os.path.join(refs_dir, "new-topic.md"), "# New topic\n")
+        write(os.path.join(refs_dir, "notes.txt"), "not markdown\n")
+        write(os.path.join(refs_dir, ".hidden.md"), "# Hidden\n")
+        os.makedirs(os.path.join(refs_dir, "dir.md"))
+        got = harness.wave_references(fake_src)
+        self.assertIn("issue-wave/references/new-topic.md", got)
+        self.assertNotIn("issue-wave/references/notes.txt", got)
+        self.assertNotIn("issue-wave/references/.hidden.md", got)
+        self.assertNotIn("issue-wave/references/dir.md", got)
+        empty = os.path.join(self.base, "empty-checkout")
+        os.makedirs(empty)
+        with self.assertRaises(AssertionError):
+            harness.wave_references(empty)
 
 
 # --- this checkout -------------------------------------------------------------------------------

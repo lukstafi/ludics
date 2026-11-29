@@ -6,6 +6,7 @@ separate Ubuntu CI runners with headroom under LUDICS_TEST_WATCHDOG (#1336).
 """
 
 import functools
+import glob
 import os
 import pathlib
 import re
@@ -373,43 +374,47 @@ def fixture_tree(root: str) -> None:
 
 
 WORKER = "issue-wave/scripts/fleet-worker.sh"
-# The Markdown that README.md, issue-wave/SKILL.md and each other reach by relative link -- the
-# wave's reference files, shipping prompt, hook README and the Linux bootstrap's notes. The
-# real-file trees carry them because the link check reads every such link in the prompts they copy,
-# and a tree holding a linking file without its target would fail on a defect its probes are not
-# about. Listed rather than discovered: discovering them means running the extraction under test,
-# and copying every Markdown file instead multiplies the runtime, since each rebuild is then
-# re-scanned in full. A link added to a copied prompt whose target is not named here fails LOUDLY --
-# on every probe of that tree at once, with the path it could not resolve in the message.
-LINK_TARGETS = (
+# Non-reference Markdown files that README.md, issue-wave/SKILL.md and each other reach by relative
+# link -- the wave and shipping prompts, the hook README and the Linux bootstrap notes. The wave's
+# reference files under issue-wave/references/ are discovered by filesystem glob in
+# wave_references() (independently of the link extractor under test), so adding a reference doc
+# needs no harness edit (#1389). Copying every Markdown file instead would still multiply the
+# runtime, since each rebuild is then re-scanned in full. A link added to a copied prompt whose
+# non-reference target is not named here fails LOUDLY -- on every probe of that tree at once, with
+# the path it could not resolve in the message.
+STATIC_LINK_TARGETS = (
     "issue-wave/SKILL.md",
-    "issue-wave/references/cli-antigravity.md",
-    "issue-wave/references/cli-claude.md",
-    "issue-wave/references/cli-codex.md",
-    "issue-wave/references/executions.md",
-    "issue-wave/references/native-antigravity.md",
-    "issue-wave/references/native-claude.md",
-    "issue-wave/references/native-codex.md",
-    "issue-wave/references/native-workers.md",
-    "issue-wave/references/separate-codex.md",
-    "issue-wave/references/app-claude.md",
-    "issue-wave/references/post-wave.md",
-    "issue-wave/references/paired-planning.md",
-    "issue-wave/references/coordinator-kit.md",
-    "issue-wave/references/ab-judging.md",
-    "issue-wave/references/linux-boxes.md",
-    "issue-wave/references/wsl-boxes.md",
     "ship-pr/SKILL.md",
     "ship-pr/hooks/README.md",
     "scripts/install-linux.md",
 )
 
 
-def copy_prompts(root: str, *files: str) -> None:
-    """Each named file of this checkout, at the path it lives in."""
-    for f in files:
+def wave_references(src: str | None = None) -> tuple[str, ...]:
+    """Every regular ``issue-wave/references/*.md`` file under ``src`` (this checkout by default),
+    sorted, POSIX-relative."""
+    base = SRC if src is None else src
+    found = [
+        pathlib.PurePath(rel).as_posix()
+        for rel in glob.glob("issue-wave/references/*.md", root_dir=base)
+        if os.path.isfile(os.path.join(base, rel))
+    ]
+    if not found:
+        raise AssertionError(f"the real-file probes need issue-wave/references/*.md under {base}")
+    return tuple(sorted(found))
+
+
+def link_targets(src: str | None = None) -> tuple[str, ...]:
+    """Static link targets plus every ``issue-wave/references/*.md`` discovered under ``src``."""
+    return (STATIC_LINK_TARGETS[0], *wave_references(src), *STATIC_LINK_TARGETS[1:])
+
+
+def copy_prompts(root: str, *files: str, src: str | None = None) -> None:
+    """Each named file of ``src`` (this checkout by default), at the path it lives in."""
+    base = SRC if src is None else src
+    for f in dict.fromkeys(files):
         os.makedirs(os.path.join(root, os.path.dirname(f)), exist_ok=True)
-        shutil.copy(os.path.join(SRC, f), os.path.join(root, f))
+        shutil.copy(os.path.join(base, f), os.path.join(root, f))
 
 
 def src_lines(rel: str) -> list[str]:
@@ -452,7 +457,7 @@ def slots() -> Slots:
 
 def slots_tree(root: str) -> None:
     shutil.rmtree(root, ignore_errors=True)
-    copy_prompts(root, "README.md", "routines/README.md", *LINK_TARGETS, WORKER)
+    copy_prompts(root, "README.md", "routines/README.md", *link_targets(), WORKER)
 
 
 
@@ -487,6 +492,6 @@ def drift() -> Drift:
 
 def drift_tree(root: str) -> None:
     shutil.rmtree(root, ignore_errors=True)
-    copy_prompts(root, "README.md", "routines/README.md", *LINK_TARGETS, "scripts/sync-routines.sh")
+    copy_prompts(root, "README.md", "routines/README.md", *link_targets(), "scripts/sync-routines.sh")
     copy_prompts(root, *(f"routines/{r}/SKILL.md" for r in drift().routines))
 
