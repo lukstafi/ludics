@@ -503,6 +503,15 @@ class TestScrubAndSides(unittest.TestCase):
         self.assertEqual(multi_crossed, "[agent]")
         self.assertEqual(multi_hits, 1)
 
+        # A shorter dynamic term equal to a versioned model's base must not pre-empt the full
+        # plain versioned-model span (e.g. gpt-6.2-sol_-private with dynamic term gpt-6.2-sol).
+        model_full, model_full_hits = waveabpairs.scrub_text(
+            "gpt-6.2-sol_-private and _gpt-6.2-sol_-private and prefix/gpt-6.2-sol_-private",
+            ("gpt-6.2-sol", "prefix/gpt-6.2-sol"),
+        )
+        self.assertEqual(model_full, "[agent] and _[agent]_-private and [agent]")
+        self.assertEqual(model_full_hits, 3)
+
         # Caching the next match and exhaustion keeps repeated matches linear rather than
         # rescanning the unmatched suffix on every iteration.
         real_branch_re = cast(re.Pattern[str], getattr(waveabpairs, "_ARM_BRANCH_RE"))

@@ -111,12 +111,13 @@ SCRUBBING BOUNDARY (closed allowlist of forms):
     3. Dynamic terms (sorted longest-first, case-insensitive, symmetric left/right boundaries ->
        ``[agent]``): each exported arm's ``model`` and ``model.split("/")[0]``, wave ``profiles``
        keys of length >= 3 (when loaded from wave files), and any explicit ``--scrub <word>``
-       arguments. Arm-branch and dynamic-term matches run in one left-to-right pass picking the
-       earliest start, then longest span (explicit dynamic terms break exact-span ties), extending
-       an accepted dynamic match through any overlapping arm branch that extends past it (so
-       ``--scrub openai/codex`` on ``openai/codex/private-v9`` yields ``[agent]``), and resuming
-       from the end of each accepted match (so ``codex/team/private-v9`` with ``team/private-v9``
-       and ``private-v9`` yields ``[branch]/[agent]``).
+       arguments. Forms 2–6 run in one cached left-to-right pass picking the earliest start, then
+       longest span (earlier form breaks exact-span ties), extending an accepted match through any
+       overlapping built-in form (2, 4, 5, 6) that crosses past it, and resuming from the end of
+       each accepted match — so ``--scrub openai/codex`` on ``openai/codex/private-v9`` yields
+       ``[agent]``, ``--scrub gpt-6.2-sol`` on ``gpt-6.2-sol_-private`` yields ``[agent]``, and
+       ``codex/team/private-v9`` with ``team/private-v9`` and ``private-v9`` yields
+       ``[branch]/[agent]``.
     4. Versioned model IDs (``gpt-<ver>...``, ``claude-(?:opus|sonnet|haiku|<n>)...``,
        ``gemini-<ver>...``, case-insensitive, symmetric boundaries; plain forms preserve the full
        model tail while stopping before a trailing closing ``_`` such as ``_tested gpt-6.2-sol_``,
@@ -1042,66 +1043,84 @@ def collect_dynamic_scrub_terms(
     return tuple(unique)
 
 
-def _scrub_branches_and_dynamic(text: str, dynamic_terms: tuple[str, ...]) -> tuple[str, int]:
-    """Apply arm-branch and dynamic-term patterns in one left-to-right pass, preferring longer matches."""
+def _scrub_tokens(text: str, dynamic_terms: tuple[str, ...]) -> tuple[str, int]:
+    """Apply dynamic-term, branch, versioned-model, and named-agent patterns in one linear pass."""
+    patterns: list[tuple[re.Pattern[str], str, bool]] = []
     ordered_terms = sorted((t for t in dynamic_terms if t), key=lambda s: (-len(s), s.lower()))
-    if not ordered_terms:
-        return _ARM_BRANCH_RE.subn(lambda m: f"{m.group('lead') or ''}[branch]", text)
-    dyn_re = re.compile(
-        rf"(?i){_NON_WORD_LEFT}(?:" + "|".join(re.escape(t) for t in ordered_terms) + rf"){_NON_WORD_RIGHT}"
-    )
-    # Advance left-to-right from cursor after each accepted match so discarding a longer overlapping
-    # dynamic match (e.g. team/private-v9 after accepting codex/team) still allows a shorter term
-    # starting at or after the accepted match's end (private-v9 -> [branch]/[agent]) to match.
-    # Cache each pattern's next match (and exhaustion) until cursor advances past it so repeated
-    # matches of one pattern never rescan the remaining suffix quadratically.
+    if ordered_terms:
+        dyn_re = re.compile(
+            rf"(?i){_NON_WORD_LEFT}(?:" + "|".join(re.escape(t) for t in ordered_terms) + rf"){_NON_WORD_RIGHT}"
+        )
+        patterns.append((dyn_re, "[agent]", False))
+    patterns.extend((
+        (_ARM_BRANCH_RE, "[branch]", True),
+        (_VERSIONED_MODEL_RE, "[agent]", True),
+        (_NAMED_MODEL_VER_RE, "[agent]", True),
+        (_NAMED_AGENTS_RE, "[agent]", True),
+    ))
+
+    # Cache each pattern's next match and exhaustion state until cursor passes it so repeated
+    # matches never rescan unmatched suffixes quadratically. On overlap at the same start, the
+    # longer span wins (so gpt-6.2-sol_-private beats dynamic gpt-6.2-sol, codex/w1125-999 beats
+    # dynamic codex, and _codex/team/private-v9 beats _codex/team). Whenever an accepted match
+    # crosses into any built-in match extending past it, extend end through that match so
+    # advancing cursor never exposes a trailing branch or model suffix.
+    n_pats = len(patterns)
+    matches: list[re.Match[str] | None] = [None] * n_pats
+    done = [False] * n_pats
     parts: list[str] = []
     cursor = 0
     hits = 0
-    dyn_m: re.Match[str] | None = None
-    br_m: re.Match[str] | None = None
-    dyn_done = False
-    br_done = False
+
     while cursor < len(text):
-        if not dyn_done and (dyn_m is None or dyn_m.start() < cursor):
-            dyn_m = dyn_re.search(text, cursor)
-            if dyn_m is None:
-                dyn_done = True
-        if not br_done and (br_m is None or br_m.start() < cursor):
-            br_m = _ARM_BRANCH_RE.search(text, cursor)
-            if br_m is None:
-                br_done = True
-        if dyn_m is None and br_m is None:
+        best_idx = -1
+        best_key: tuple[int, int, int] | None = None
+        for idx, (pat, _, _) in enumerate(patterns):
+            m = matches[idx]
+            if not done[idx] and (m is None or m.start() < cursor):
+                m = pat.search(text, cursor)
+                matches[idx] = m
+                if m is None:
+                    done[idx] = True
+            if m is None:
+                continue
+            key = (m.start(), -(m.end() - m.start()), idx)
+            if best_key is None or key < best_key:
+                best_key = key
+                best_idx = idx
+        if best_idx < 0:
             break
-        if dyn_m is None:
-            assert br_m is not None
-            start, end, repl = br_m.start(), br_m.end(), f"{br_m.group('lead') or ''}[branch]"
-            br_m = None
-        elif br_m is None:
-            start, end, repl = dyn_m.start(), dyn_m.end(), f"{dyn_m.group('lead')}[agent]"
-            dyn_m = None
-        elif (dyn_m.start(), -(dyn_m.end() - dyn_m.start()), 0) < (br_m.start(), -(br_m.end() - br_m.start()), 1):
-            start, end, repl = dyn_m.start(), dyn_m.end(), f"{dyn_m.group('lead')}[agent]"
-            dyn_m = None
-            # Advance past every arm branch starting inside the accepted dynamic span, extending
-            # end through any branch that crosses past it (e.g. --scrub openai/codex on
-            # openai/codex/private-v9, or --scrub "codex/topic gemini" on
-            # "codex/topic gemini/w1125-999").
-            while br_m is not None and br_m.start() < end:
-                if br_m.end() > end:
-                    end = br_m.end()
-                    br_m = None
+        pick = matches[best_idx]
+        assert pick is not None
+        matches[best_idx] = None
+        start, end = pick.start(), pick.end()
+        repl = f"{pick.group('lead') or ''}{patterns[best_idx][1]}"
+
+        extended = True
+        while extended:
+            extended = False
+            for idx, (pat, _, is_builtin) in enumerate(patterns):
+                if not is_builtin or done[idx]:
+                    continue
+                m = matches[idx]
+                while m is not None and m.start() < end:
+                    if m.end() > end:
+                        end = m.end()
+                        matches[idx] = None
+                        extended = True
+                        break
+                    m = pat.search(text, m.end())
+                    matches[idx] = m
+                    if m is None:
+                        done[idx] = True
+                if extended:
                     break
-                br_m = _ARM_BRANCH_RE.search(text, br_m.end())
-                if br_m is None:
-                    br_done = True
-        else:
-            start, end, repl = br_m.start(), br_m.end(), f"{br_m.group('lead') or ''}[branch]"
-            br_m = None
+
         parts.append(text[cursor:start])
         parts.append(repl)
         cursor = end
         hits += 1
+
     if hits == 0:
         return text, 0
     parts.append(text[cursor:])
@@ -1115,16 +1134,7 @@ def scrub_text(text: str, dynamic_terms: tuple[str, ...] = ()) -> tuple[str, int
     text, n = _CO_AUTHORED_RE.subn("Co-Authored-By: [agent]", text)
     hits += n
 
-    text, n = _scrub_branches_and_dynamic(text, dynamic_terms)
-    hits += n
-
-    text, n = _VERSIONED_MODEL_RE.subn(lambda m: f"{m.group('lead') or ''}[agent]", text)
-    hits += n
-
-    text, n = _NAMED_MODEL_VER_RE.subn(r"\g<lead>[agent]", text)
-    hits += n
-
-    text, n = _NAMED_AGENTS_RE.subn(r"\g<lead>[agent]", text)
+    text, n = _scrub_tokens(text, dynamic_terms)
     hits += n
 
     text = _COLLAPSE_AGENT_RE.sub("[agent]", text)
