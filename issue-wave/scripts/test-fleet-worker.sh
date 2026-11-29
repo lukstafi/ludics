@@ -7891,10 +7891,12 @@ if grep -qxF -- "$plant" "$mir/issue-wave/scripts/test-fleet-worker.sh"; then
   else
     ko "non-testbox leak was not reported by the leaking section (rc=$rc) -- $out"
   fi
-  if grep -Fq 'FAIL: section "section call listing" left outstanding' <<<"$out"; then
-    ko "a later clean section was falsely blamed for an earlier section's leak -- $out"
+  if grep -qx -- '--- [0-9][0-9]*s: section call listing' <<<"$out" &&
+      grep -qx -- '[0-9][0-9]* passed, 1 failed (2 of [0-9][0-9]* sections) in [0-9][0-9]*s' <<<"$out" &&
+      ! grep -Fq 'FAIL: section "section call listing"' <<<"$out"; then
+    ok "...and the clean section after it completes with no extra failures or re-blame"
   else
-    ok "...and the clean section after it is not re-blamed for the same leftovers"
+    ko "the clean follow-up section did not complete cleanly with 1 total failure -- $out"
   fi
 else
   ko "could not plant the second-host leak in the copy of the suite (setup)"
