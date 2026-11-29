@@ -109,13 +109,16 @@ jobs:
     # scripts/preflight.sh runs the others as its GUARDS (`preflight.sh guards`; the Markdown-
     # triggered ones by default, all under `--guards all`, ludics-lite#553), and
     # scripts/test-preflight.sh holds its guard table and this job's steps to one set: a suite
-    # added here and not there fails it. 12 minutes since 2026-11-29 (was 8 since ludics#1135):
-    # re-measured on ubuntu-latest across recent main runs: 45997124157 438s, 46029524475 363s,
-    # 46152071747 433s (45998856268 and 46162071950 cancelled at the 8-minute cap), plus the
-    # Antigravity reference docs and templates added to LINK_TARGETS/templates (~465s);
-    # ceil(1.5 x 465 / 60) = 12 minutes by THE CAPS.
+    # added here and not there fails it. Restored to 8 minutes (ludics#1402; was 8 since
+    # ludics#1135, temporarily 12 in PR #1415): PR #1428 deferred brieftemplate's transitive
+    # imports, cutting check-prompts.sh startup across test-sync-routines.sh (170-239s -> 45-65s),
+    # test_checkprompts_cli (112-155s -> 31-49s), and test_checkprompts_cli_checks (97-141s ->
+    # 40-57s). Post-#1428 totals on ubuntu-latest: 46313293046 175s, 46317143440 195s,
+    # 46319825102 226s, 46319601059 237s (each under 50% of 8 min, so no job split is needed).
+    # THE CAPS floor is ceil(1.5 x 237 / 60) = 6 minutes; retain the pre-#1415 8-minute cap for
+    # small-sample runner variance and guard growth.
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
       - name: Check every SKILL.md's frontmatter and the README index tables
