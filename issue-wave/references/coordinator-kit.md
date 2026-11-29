@@ -43,8 +43,9 @@ A wave copies no brief text forward. The repository ships the reference template
   ship-pr, the review checkpoint (only for a wave file that names a `review`), the steps after
   the merge, and the paired-planning additions, `planning-paired.md` and
   `planning-paired+critique.md` ([paired-planning.md](paired-planning.md));
-- `native-claude/`, `native-codex/`, `cli-codex/` and `cli-gemini/`: what differs by the worker's kind. That is
-  who it is, how it runs tests, how it holds a long run, and how it keeps its context lean.
+- `native-claude/`, `native-codex/`, `native-gemini/`, `cli-codex/` and `cli-gemini/`: what differs
+  by the worker's kind. That is who it is, how it runs tests, how it holds a long run, and how it
+  keeps its context lean.
 
 `wave prep` puts the common sections in a fixed order and takes each from the wave directory's
 `common/<part>` when it has one, else from the worker's own kind, else from `shared/`
@@ -157,6 +158,79 @@ file's remaining lifetime (or `lifetime unknown`). Keep SSH-launched Gemini work
 launches on `mac-studio` under a desktop tmux server not started from an SSH session use Keychain
 directly, ludics#1358).
 
+## Antigravity (no-Claude) wave files
+
+Under an Antigravity (Neon) coordinator running without Claude agents, put the reviewer and
+paired-planning models in `wave.json` (`review` and `planning`) so `wave review`, `wave drive`,
+`peer-plan.sh --wave-file` and `preflight --planner` select every model automatically with no
+`--model` overrides:
+
+**Mixed Sol + Neon with cross-family reviews and native Neon on the coordinator's box:**
+
+```json
+{
+  "wave": "wave-20261129-ocannl",
+  "repository": "lukstafi/ocannl-staging",
+  "issue_repository": "ahrefs/ocannl",
+  "checkout": "/Users/lukstafi/ocannl-staging",
+  "worker_prefix": "w1129",
+  "agent_host": "mac-studio",
+  "transport": "subagent",
+  "kind": "gemini",
+  "standing_purpose": "standing iteration: targeted aliases for @@T@@, slot-wrapped",
+  "project_part": ".github/wave-brief.md",
+  "vars": {"COORDINATOR": "<ANTIGRAVITY_CONVERSATION_ID>", "MAIN": "master"},
+  "split": "issue-number",
+  "profiles": {
+    "sol": {"transport": "cli", "kind": "codex", "model": "gpt-6.2-sol", "effort": "high"},
+    "neon-native": {"transport": "subagent", "kind": "gemini", "model": "gemini-4-neon-high"},
+    "neon": {"transport": "cli", "kind": "gemini", "model": "gemini-4-neon-high"}
+  },
+  "review": {
+    "project_part": ".github/review-checkpoint.md",
+    "by_kind": {
+      "codex": {"kind": "gemini", "model": "gemini-4-neon-high", "label": "Gemini 4 Neon"},
+      "gemini": {"kind": "codex", "model": "gpt-6.2-astra", "effort": "high", "label": "GPT-6.2 Astra"}
+    }
+  },
+  "planning": {
+    "by_kind": {
+      "codex": {"planner": {"model": "gemini-4-neon-high"}, "critic": {"model": "gpt-6.2-astra", "effort": "high"}},
+      "gemini": {"planner": {"model": "gpt-6.2-sol", "effort": "high"}, "critic": {"model": "gpt-6.2-astra", "effort": "high"}}
+    }
+  }
+}
+```
+
+**Neon-only sub-mode (native Neon on the coordinator's box + `agy` CLI on remote boxes, Codex cross-family review and paired planning):**
+
+```json
+{
+  "wave": "wave-20261129-neon",
+  "repository": "lukstafi/ocannl-staging",
+  "issue_repository": "ahrefs/ocannl",
+  "checkout": "/Users/lukstafi/ocannl-staging",
+  "worker_prefix": "w1129n",
+  "agent_host": "mac-studio",
+  "transport": "subagent",
+  "kind": "gemini",
+  "standing_purpose": "standing iteration: targeted aliases for @@T@@, slot-wrapped",
+  "project_part": ".github/wave-brief.md",
+  "vars": {"COORDINATOR": "<ANTIGRAVITY_CONVERSATION_ID>", "MAIN": "master"},
+  "profiles": {
+    "neon": {"transport": "cli", "kind": "gemini", "model": "gemini-4-neon-high"}
+  },
+  "review": {
+    "kind": "codex", "model": "gpt-6.2-astra", "effort": "high",
+    "label": "GPT-6.2 Astra", "project_part": ".github/review-checkpoint.md"
+  },
+  "planning": {
+    "planner": {"model": "gpt-6.2-sol", "effort": "high"},
+    "critic": {"model": "gpt-6.2-astra", "effort": "high"}
+  }
+}
+```
+
 ## Templates
 
 A placeholder is `@@NAME@@`, where NAME is `[A-Z][A-Z0-9_]*`. Any other `@@` is text.
@@ -181,20 +255,21 @@ are otherwise yours: for a native task, for a CLI task you launch yourself, and 
 driver hands you as an attention line.
 
 1. **Once per box per wave,** before the first prep, run the provider preflight: `fleet-worker.sh
-   preflight <box> --native-claude|--native-codex` for a native worker's box, and `preflight <box>
-   --codex` as the early check of a Codex CLI host. `launch` runs the box's preflight itself on
-   every CLI launch, so the early check only finds a refusal before a launch meets it.
+   preflight <box> --native-claude|--native-codex|--native-gemini` for a native worker's box, and
+   `preflight <box> --codex` or `--gemini` as the early check of a CLI host. `launch` runs the
+   box's preflight itself on every CLI launch, so the early check only finds a refusal before a
+   launch meets it.
 
    From the coordinator's session on the wave's agent host, also run
    `fleet-worker.sh preflight <box> --planner <wave.json>` before starting a wave with a review
-   checkpoint or paired planning. It probes the configured reviewer. Add `--mode paired` or
-   `--mode paired+critique` to probe the peer planner as well, with the same `--model` and
-   `--effort` overrides as `peer-plan.sh start` if used (`paired+critique` also probes the
-   critic: Astra through codex by default, or the one `--critic-model` and `--critic-effort`
-   name, as `peer-plan.sh critique --model --effort` would). Each turn is bounded by
-   `FLEET_PROBE_TIMEOUT` (120 seconds by default). An absent CLI is reported as skipped and gives
-   no readiness evidence. On a refusal, apply the reported repair and repeat the command in the
-   same session before proceeding. The check records no readiness for later launches.
+   checkpoint or paired planning. It probes every configured reviewer (including `review.by_kind`
+   and `codex` reviewers). Add `--mode paired` or `--mode paired+critique` to probe the peer
+   planners and critics as well: when `wave.json` carries a `planning` section, those configured
+   models are probed automatically without `--model` or `--critic-model` flags (explicit flags still
+   override). Each turn is bounded by `FLEET_PROBE_TIMEOUT` (120 seconds by default). An absent CLI
+   is reported as skipped and gives no readiness evidence. On a refusal, apply the reported repair
+   and repeat the command in the same session before proceeding. The check records no readiness for
+   later launches.
 
 2. **Per task:**
 
@@ -287,11 +362,15 @@ driver hands you as an attention line.
    prerequisite row reaching a done state — run plain `fleet-worker.sh wave heartbeat <wave.json>
    --sleep 600` (single ticks, without `--until-attention`) instead.
 
-7. **For a paired worker's plan,** use `peer-plan.sh save-plan <plan dir> --from-transcript
-   <file>`, and add `--reconciled` for a `paired+critique` worker's second `PLAN_READY`, the plan
-   the critique reads ([paired-planning.md](paired-planning.md)).
-8. **The review checkpoint.** A wave whose file names a reviewer has a second model read each
-   worker's PR:
+7. **For a paired worker's plan,** start the peer planner with `peer-plan.sh start <plan dir>
+   --wave-file <wave.json> --task <task> --issue <owner/repo>#<n> --checkout <co> --base <sha>` (it
+   picks the wave's configured planner and critic models automatically when `wave.json` defines
+   `planning`). Save the worker's plan with `peer-plan.sh save-plan <plan dir> --from-transcript
+   <file>` (native Claude) or `--from-file <file>` (native Antigravity / CLI), and add
+   `--reconciled` for a `paired+critique` worker's second `PLAN_READY`, the plan the critique reads
+   ([paired-planning.md](paired-planning.md)).
+8. **The review checkpoint.** A wave whose file names a reviewer (either one default reviewer or
+   cross-family `by_kind` entries mapped by worker kind) has a second model read each worker's PR:
 
    ```json
    "review": {"kind": "claude", "model": "opus", "label": "Claude Opus 5.5",
@@ -301,6 +380,11 @@ driver hands you as an attention line.
    `project_part` is optional: it names a project's own review part in its checkout (OCANNL has
    `.github/review-checkpoint.md`; this repository has none), and a wave file without the key
    reviews with the shipped parts alone.
+
+   `"kind": "codex"` runs `codex exec -s read-only` (with optional `"effort"`, default `"high"`):
+   because Codex's `read-only` sandbox disables network access, `wave review` pre-fetches PR
+   metadata, issue JSON, and (for confirms) inline PR comments into local snapshot files beside the
+   prompt and passes `codex.md` with the PR's fork SHA so the reviewer reads the exact diff locally.
 
    `"kind": "gemini"` runs Antigravity's `agy` instead, the model an agy slug that carries its
    effort (`agy models` lists them): `{"kind": "gemini", "model": "gemini-4-neon-high", "label":

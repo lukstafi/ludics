@@ -397,13 +397,51 @@ class PeerPlan(unittest.TestCase):
         with open(os.path.join(self.dir, "critic.json"), encoding="utf-8") as f:
             self.assertEqual(json.load(f), {"model": "opus", "effort": "medium"})
 
-    def test_a_gemini_critic_is_refused_in_a_worktree_of_the_checkout(self) -> None:
+    def test_a_gemini_critic_after_a_non_gemini_planner_uses_its_own_disposable_clone(self) -> None:
         self.assertEqual(self.wait(self.start()), "rc=0")
-        done = self.entry("critique", self.dir, "--plan", self.reconciled(), "--model", "gemini-4-neon-high")
-        self.assertEqual(done.returncode, 1, done.stdout)
-        self.assertIn("a gemini critic runs only in a gemini planner's clone", done.stderr)
-        self.assertFalse(os.path.lexists(os.path.join(self.dir, "critique-brief.md")), "a refusal leaves no critique marker")
-        self.assertFalse(os.path.exists(os.path.join(self.agy.dir, "calls.jsonl")))
+        self.critique_ok("--model", "gemini-4-neon-high")
+        critic_wt = os.path.join(self.dir, "critic-worktree")
+        self.assertTrue(os.path.isdir(os.path.join(critic_wt, ".git")))
+        critic, = self.codex_calls(self.agy)
+        self.assertEqual(os.path.realpath(critic.cwd), os.path.realpath(critic_wt))
+        with open(os.path.join(self.dir, "critic.json"), encoding="utf-8") as f:
+            self.assertEqual(json.load(f), {"model": "gemini-4-neon-high", "effort": "", "worktree": critic_wt})
+        cleaned = self.entry("clean", self.dir)
+        self.assertEqual(cleaned.returncode, 0, cleaned.stderr)
+        self.assertFalse(os.path.exists(critic_wt))
+        self.assertFalse(os.path.exists(os.path.join(self.dir, "worktree")))
+
+    def test_wave_file_selects_cross_family_planner_and_critic_without_model_flags(self) -> None:
+        wavedir = os.path.join(self.tmp, "wave-neon")
+        os.makedirs(os.path.join(wavedir, "prep"), exist_ok=True)
+        wave_path = os.path.join(wavedir, "wave.json")
+        with open(wave_path, "w", encoding="utf-8") as f:
+            json.dump({
+                "wave": "w", "repository": "owner/repo", "checkout": self.repo,
+                "worker_prefix": "w7", "agent_host": "mac", "transport": "subagent", "kind": "gemini",
+                "standing_purpose": "standing",
+                "planning": {
+                    "by_kind": {
+                        "codex": {"planner": {"model": "gemini-4-neon-high"}, "critic": {"model": "gpt-6.2-astra", "effort": "high"}},
+                        "gemini": {"planner": {"model": "gpt-6.2-sol", "effort": "high"}, "critic": {"model": "gemini-4-neon-high"}},
+                    },
+                },
+            }, f)
+        with open(os.path.join(wavedir, "prep", "t7.json"), "w", encoding="utf-8") as f:
+            json.dump({"task": "t7", "wave": "w", "launch": {"kind": "gemini"}}, f)
+        self.paired_board("paired+critique")
+        done = self.entry("start", self.dir, "--issue", "owner/repo#7", "--checkout", self.repo,
+                          "--base", "main", "--wave-file", wave_path, "--task", "t7")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.wait(done.stdout.strip()), "rc=0")
+        planner_call, = self.codex_calls(self.codex)
+        self.assertIn("gpt-6.2-sol", planner_call.argv)
+        self.assertFalse(os.path.exists(os.path.join(self.claude.dir, "calls.jsonl")))
+        # Critique picks the wave's configured gemini critic automatically without --model.
+        self.critique_ok()
+        critic_call, = self.codex_calls(self.agy)
+        self.assertIn("gemini-4-neon-high", critic_call.argv)
+        self.assertFalse(os.path.exists(os.path.join(self.claude.dir, "calls.jsonl")))
 
     def test_a_bad_critic_model_or_effort_is_a_usage_error(self) -> None:
         self.assertEqual(self.wait(self.start()), "rc=0")
@@ -908,6 +946,24 @@ class SavePlan(unittest.TestCase):
         self.assertEqual(self.saved(), "first\n", "the first plan's record stays as it was")
         open(os.path.join(self.dir, "critique-brief.md"), "w", encoding="utf-8").close()
         self.assertIn("already has a critique", reconciled().stderr)
+
+    def test_save_plan_from_plain_message_file_and_reconciled(self) -> None:
+        msg1 = os.path.join(self.tmp, "msg1.md")
+        with open(msg1, "w", encoding="utf-8") as f:
+            f.write("Intro prose\nPLAN_READY\n# First plan\nEND_PLAN_READY\n")
+        done = subprocess.run([ENTRY, "save-plan", self.dir, "--from-file", msg1], capture_output=True, text=True, check=False)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.saved(), "# First plan\n")
+        msg2 = os.path.join(self.tmp, "msg2.md")
+        with open(msg2, "w", encoding="utf-8") as f:
+            f.write("PLAN_READY\n# Reconciled plan\nEND_PLAN_READY\n")
+        done2 = subprocess.run([ENTRY, "save-plan", self.dir, "--from-file", msg2, "--reconciled"], capture_output=True, text=True, check=False)
+        self.assertEqual(done2.returncode, 0, done2.stderr)
+        with open(os.path.join(self.dir, "reconciled-plan.md"), encoding="utf-8") as f:
+            self.assertEqual(f.read(), "# Reconciled plan\n")
+        both = subprocess.run([ENTRY, "save-plan", self.dir, "--from-file", msg1, "--from-transcript", self.transcript],
+                              capture_output=True, text=True, check=False)
+        self.assertEqual(both.returncode, 2)
 
     def test_usage(self) -> None:
         self.assertEqual(subprocess.run([ENTRY, "save-plan", self.dir], capture_output=True, check=False).returncode, 2)

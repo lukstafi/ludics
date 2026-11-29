@@ -99,7 +99,7 @@ class WaveFile(unittest.TestCase):
         self.assertEqual(wave.parse_wave("/tmp/x/wave.json", {**good, "project_part": ".github/wave-brief.md"}).project_part,
                          ".github/wave-brief.md")
         cases: list[tuple[dict[str, Any], str]] = [({**good, "extra": 1}, "unknown key"), ({k: v for k, v in good.items() if k != "kind"}, "lacks kind"),
-                             ({**good, "kind": "gpt"}, "one of claude, codex, gemini"), ({**good, "kind": "gemini"}, "a gemini wave's own workers are CLI workers"), ({**good, "vars": {"WT": "x"}}, "gives itself"),
+                             ({**good, "kind": "gpt"}, "one of claude, codex, gemini"), ({**good, "vars": {"WT": "x"}}, "gives itself"),
                              ({**good, "checkout": "rel"}, "absolute"), ({**good, "legs": {"b": {"checkout": "/c"}}}, "lacks"),
                              ({**good, "loops": {"cc": {**good["loops"]["cc"], "command": []}}}, "argv words"),
                              ({**good, "legs": {**good["legs"], "other-box": {**good["legs"]["gpu-box"], "checkout": "/o"}}},
@@ -201,6 +201,37 @@ class CoordinatorPreflight(WaveDirCase):
             self.assertEqual(self.probe("--mode", "paired")[1].splitlines(),
                              ["PREFLIGHT OK mac planner (claude fable)", "PREFLIGHT OK mac reviewer (claude opus)"])
             self.assertEqual(len(codex.calls()), 1)
+
+    def test_wave_planning_and_cross_family_review_probe_without_model_overrides(self) -> None:
+        self.write("wave.json", json.dumps(wave_data(
+            self.dir, transport="subagent", kind="gemini", vars={"MAIN": "main"},
+            review={"by_kind": {
+                "codex": {"kind": "gemini", "model": "gemini-4-neon-high", "label": "Gemini 4 Neon"},
+                "gemini": {"kind": "codex", "model": "gpt-6.2-astra", "effort": "high", "label": "GPT-6.2 Astra"},
+            }},
+            planning={"by_kind": {
+                "codex": {"planner": {"model": "gemini-4-neon-high"}, "critic": {"model": "gpt-6.2-astra", "effort": "high"}},
+                "gemini": {"planner": {"model": "gpt-6.2-sol", "effort": "high"}, "critic": {"model": "gemini-4-neon-high"}},
+            }},
+        )))
+        agy_ok = Answer(stdout=json.dumps({"event": "result", "result": {"status": "SUCCESS", "response": "ok"}}) + "\n")
+        with FakeTool("claude") as claude, FakeTool("codex") as codex, FakeTool("agy") as agy:
+            agy.route((When(has=("gemini-4-neon-high",)), agy_ok))
+            codex.route(
+                (When(has=("gpt-6.2-sol", "read-only", "model_reasoning_effort=high")), Answer(file_flag="-o", file_text="ok\n")),
+                (When(has=("gpt-6.2-astra", "read-only", "model_reasoning_effort=high")), Answer(file_flag="-o", file_text="ok\n")),
+            )
+            rc, out, err = self.probe("--mode", "paired+critique")
+            self.assertEqual((rc, err), (0, ""))
+            self.assertEqual(claude.calls(), [], "no Claude probe runs in a no-Claude wave")
+            self.assertEqual(out.splitlines(), [
+                "PREFLIGHT OK mac planner (codex) (agy gemini-4-neon-high)",
+                "PREFLIGHT OK mac planner (gemini) (codex gpt-6.2-sol)",
+                "PREFLIGHT OK mac critic (codex) (codex gpt-6.2-astra)",
+                "PREFLIGHT OK mac critic (gemini) (agy gemini-4-neon-high)",
+                "PREFLIGHT OK mac reviewer (codex) (agy gemini-4-neon-high)",
+                "PREFLIGHT OK mac reviewer (gemini) (codex gpt-6.2-astra)",
+            ])
 
     def test_a_named_critic_is_the_one_probed(self) -> None:
         with FakeTool("claude") as claude, FakeTool("codex") as codex:
@@ -811,10 +842,13 @@ class MixedWave(WaveDirCase):
         parsed = wave.parse_wave("/tmp/x/wave.json", good)
         self.assertEqual(parsed.profiles["sol"], wave.Profile("cli", "codex", "gpt-6.1-sol", "medium"))
         self.assertEqual((parsed.profiles["opus"].model, parsed.hosts["far"].scratch), ("", "/home/u/wave-scratch"))
+        native_gem = wave.parse_wave("/tmp/x/wave.json", {**good, "transport": "subagent", "kind": "gemini",
+                                                          "profiles": {"neon-nat": {"transport": "subagent", "kind": "gemini"}}})
+        self.assertEqual((native_gem.transport, native_gem.kind), ("subagent", "gemini"))
+        self.assertEqual(native_gem.profiles["neon-nat"], wave.Profile("subagent", "gemini", "", ""))
         for more, word in (({"profiles": {"x": {"transport": "app", "kind": "codex"}}}, "a transport of subagent or cli"),
                            ({"profiles": {"x": {"transport": "cli", "kind": "gpt"}}}, "a kind of claude or codex"),
                            ({"profiles": {"x": {"transport": "cli"}}}, "profiles.x lacks kind"),
-                           ({"profiles": {"x": {"transport": "subagent", "kind": "gemini"}}}, "a gemini worker has no native transport"),
                            ({"profiles": {"x": {"transport": "cli", "kind": "codex", "args": ["-m"]}}}, "unknown key"),
                            ({"profiles": {"x": {"transport": "cli", "kind": "codex", "model": "a;b"}}}, "does not match"),
                            ({"hosts": {"far": {"checkout": "/c"}}}, "hosts.far lacks scratch"),
@@ -822,6 +856,40 @@ class MixedWave(WaveDirCase):
                            ({"hosts": {"far": {"checkout": "/c", "scratch": "/s", "home": "/h"}}}, "unknown key")):
             with self.assertRaises(ValueError) as caught:
                 wave.parse_wave("/tmp/x/wave.json", {**good, **more})
+            self.assertIn(word, str(caught.exception))
+
+    def test_wave_review_by_kind_and_planning_config_parse_fail_closed(self) -> None:
+        good = wave_data("/tmp/x", transport="subagent", kind="gemini",
+                         review={"project_part": ".github/review-checkpoint.md", "timeout": 900,
+                                 "by_kind": {"codex": {"kind": "gemini", "model": "gemini-4-neon-high", "label": "Gemini 4 Neon"},
+                                             "gemini": {"kind": "codex", "model": "gpt-6.2-astra", "effort": "high", "label": "GPT-6.2 Astra"}}},
+                         planning={"by_kind": {"codex": {"planner": {"model": "gemini-4-neon-high"},
+                                                         "critic": {"model": "gpt-6.2-astra", "effort": "high"}},
+                                               "gemini": {"planner": {"model": "gpt-6.2-sol", "effort": "high"},
+                                                          "critic": {"model": "gemini-4-neon-high"}}}})
+        parsed = wave.parse_wave("/tmp/x/wave.json", good)
+        self.assertIsNone(parsed.review)
+        self.assertTrue(parsed.has_review())
+        self.assertEqual(parsed.review_for("codex"),
+                         wave.Review("gemini", "gemini-4-neon-high", "Gemini 4 Neon", ".github/review-checkpoint.md", 900, ""))
+        self.assertEqual(parsed.review_for("gemini"),
+                         wave.Review("codex", "gpt-6.2-astra", "GPT-6.2 Astra", ".github/review-checkpoint.md", 900, "high"))
+        self.assertIsNone(parsed.review_for("claude"))
+        assert parsed.planning is not None
+        self.assertEqual(parsed.planning.planner_for("codex"), wave.PlanningModel("gemini-4-neon-high", ""))
+        self.assertEqual(parsed.planning.planner_for("gemini"), wave.PlanningModel("gpt-6.2-sol", "high"))
+        self.assertEqual(parsed.planning.critic_for("gemini"), wave.PlanningModel("gemini-4-neon-high", ""))
+        bad_cases: tuple[tuple[dict[str, Any], str], ...] = (
+            ({"review": {"kind": "gemini", "model": "gemini-4-neon-high", "effort": "high"}}, "not used with gemini"),
+            ({"review": {"by_kind": {"bogus": {"kind": "codex", "model": "gpt-6.2-astra"}}}}, "must be one of"),
+            ({"review": {"by_kind": {}}}, "non-empty object"),
+            ({"planning": {}}, "must name planner, critic, and/or by_kind"),
+            ({"planning": {"planner": {"model": "gemini-4-neon-high", "effort": "high"}}}, "not used with a gemini model"),
+            ({"planning": {"by_kind": {"codex": {}}}}, "must name planner and/or critic"),
+        )
+        for bad, word in bad_cases:
+            with self.subTest(bad=bad), self.assertRaises(ValueError) as caught:
+                wave.parse_wave("/tmp/x/wave.json", {**wave_data("/tmp/x"), **bad})
             self.assertIn(word, str(caught.exception))
 
     def issue_number_split(self) -> None:
@@ -2223,7 +2291,7 @@ class Review(WaveDirCase):
         parsed = wave.parse_wave("/tmp/x/wave.json", good).review
         assert parsed is not None
         self.assertEqual((parsed.label, parsed.timeout, parsed.project_part), ("opus", 1800, ""))
-        for review, word in (({"kind": "codex", "model": "x"}, "review.kind must be one of claude"), ({"kind": "claude"}, "review lacks model"),
+        for review, word in (({"kind": "gpt", "model": "x"}, "review.kind must be one of claude"), ({"kind": "claude"}, "review lacks model"),
                              ({"kind": "claude", "model": "opus", "extra": 1}, "unknown key"),
                              ({"kind": "claude", "model": "opus (best)"}, "does not match"),
                              ({"kind": "claude", "model": "opus", "timeout": 0}, "positive whole number"),
@@ -2605,6 +2673,59 @@ class GeminiReview(WaveDirCase):
         self.assertEqual(rc, 4, out)
         self.assertIn("past agy's one-message bound (500)", out)
 
+    def test_codex_reviewer_and_cross_family_by_kind_dispatch(self) -> None:
+        self.write("wave.json", json.dumps(wave_data(
+            self.dir, transport="subagent", kind="gemini", vars={"MAIN": "main"},
+            review={"by_kind": {
+                "codex": {"kind": "gemini", "model": "gemini-4-neon-high", "label": "Gemini 4 Neon"},
+                "gemini": {"kind": "codex", "model": "gpt-6.2-astra", "effort": "high", "label": "GPT-6.2 Astra"},
+            }},
+        )))
+        os.makedirs(os.path.join(self.wavedir, "prep"), exist_ok=True)
+        for task, num, wkind in (("t42", "42", "gemini"), ("t43", "43", "codex")):
+            with open(os.path.join(self.wavedir, "prep", f"{task}.json"), "w", encoding="utf-8") as f:
+                json.dump({"task": task, "wave": "wv", "task_section": f"Task {task}",
+                           "launch": {"wave": "wv", "repository": "o/staging", "main": "main", "transport": "cli",
+                                      "kind": wkind, "model": "", "effort": "", "host": "mac", "remote": False,
+                                      "host_checkout": self.dir + "/repo", "scratch": "/tmp/s", "worker": f"w1-{num}",
+                                      "branch": f"{wkind}/w1-{num}", "base": self.base, "worktree": "/tmp/wt",
+                                      "number": num, "issue_ref": f"o/up#{num}", "allow_rival": [],
+                                      "standing": "s1", "legs": []}}, f)
+        self.shim_calls = []
+        with (FakeTool("gh") as gh, FakeTool("codex") as codex, FakeTool("agy") as agy,
+              mock.patch.object(wavereview, "anchor_gate", return_value=0),
+              mock.patch.object(wavereview, "run", side_effect=self.helper_run)):
+            gh.route(
+                (When(prefix=("pr", "view", "7"), has=("state,headRefOid",)),
+                 Answer(stdout=json.dumps({"state": "OPEN", "headRefOid": self.head}))),
+                (When(prefix=("pr", "view", "7"), has=("title,body,headRefOid,baseRefOid",)),
+                 Answer(stdout=json.dumps({"title": "PR 7", "body": "body", "headRefOid": self.head, "baseRefOid": self.base}))),
+                (When(prefix=("issue", "view", "42")),
+                 Answer(stdout=json.dumps({"number": 42, "title": "Issue 42", "body": "desc", "comments": []}))),
+                (When(prefix=("pr", "view", "8"), has=("state,headRefOid",)),
+                 Answer(stdout=json.dumps({"state": "OPEN", "headRefOid": self.head}))),
+                (When(prefix=("pr", "view", "8"), has=("baseRefOid",)),
+                 Answer(stdout=json.dumps({"baseRefOid": self.base}))),
+            )
+            codex.route((When(has=("gpt-6.2-astra", "read-only", "model_reasoning_effort=high")),
+                         Answer(file_flag="-o", file_text=self.said("VERDICT: clean"))))
+            agy.route((When(has=("gemini-4-neon-high",)), agy_answer(self.said("VERDICT: clean"))))
+            # Gemini worker t42 gets reviewed by Codex (Astra) without network in sandbox.
+            rc1, out1, err1 = captured(wavereview.cmd_review, self.cfg, [self.path, "t42", "7", self.head, "--kind", "at-open"])
+            self.assertEqual(rc1, 0, out1 + err1)
+            self.assertEqual(len(codex.calls()), 1)
+            self.assertEqual(len(agy.calls()), 0)
+            with open(os.path.join(self.wavedir, "reviews", f"7-at-open-{self.head[:12]}.prompt.md"), encoding="utf-8") as f:
+                prompt1 = f.read()
+            self.assertIn("read-only sandbox (no network)", prompt1)
+            self.assertIn(f"git -C {self.dir}/repo diff {self.base} {self.head}", prompt1)
+            self.assertTrue(os.path.isfile(os.path.join(self.wavedir, "reviews", f"7-at-open-{self.head[:12]}.pr.json")))
+            self.assertTrue(os.path.isfile(os.path.join(self.wavedir, "reviews", f"7-at-open-{self.head[:12]}.issue.json")))
+            # Codex worker t43 gets reviewed by Gemini (Neon).
+            rc2, out2, err2 = captured(wavereview.cmd_review, self.cfg, [self.path, "t43", "8", self.head, "--kind", "at-open"])
+            self.assertEqual(rc2, 0, out2 + err2)
+            self.assertEqual(len(agy.calls()), 1)
+
     def test_a_gemini_confirm_reviews_in_a_clone_of_the_new_head(self) -> None:
         with self.gworld(agy_answer(self.said("VERDICT: blocking (1 blocking, 0 suggestions)"))):
             self.assertEqual(self.review(sha=self.head)[0], 0)
@@ -2699,7 +2820,7 @@ class ShippedTemplate(unittest.TestCase):
                                 self.assertNotIn("Codex", brief.split("## Landing: ship-pr")[0])
 
     def test_the_parts_are_split_as_the_code_says_and_no_kind_restates_a_shared_one(self) -> None:
-        listed = {name: sorted(os.listdir(os.path.join(waveprep.TEMPLATES, name))) for name in ("shared", "native-claude", "native-codex", "cli-codex", "cli-gemini")}
+        listed = {name: sorted(os.listdir(os.path.join(waveprep.TEMPLATES, name))) for name in ("shared", "native-claude", "native-codex", "native-gemini", "cli-codex", "cli-gemini")}
         self.assertEqual(listed.pop("shared"), sorted(waveprep.SHARED + waveprep.PLANNING))
         for kind, parts in listed.items():
             self.assertEqual(parts, sorted(waveprep.OWN), kind)
@@ -2710,6 +2831,30 @@ class ShippedTemplate(unittest.TestCase):
                 text = f.read()
             for word in ("bg-run.sh spawn", "bg-run.sh wait", "subagent", "codex exec"):
                 self.assertNotIn(word, text, name)
+
+    def test_native_gemini_wave_renders_brief_with_cross_family_review_and_paired_planning(self) -> None:
+        root = os.path.dirname(os.path.dirname(waveprep.TEMPLATES))
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "tasks"))
+            with open(os.path.join(root, ".github", "wave-brief.md")) as f, open(os.path.join(d, "project.md"), "w") as g:
+                g.write(f.read())
+            with open(os.path.join(d, "tasks", "t7.md"), "w") as f:
+                f.write("# Task @@T@@\n")
+            w = wave.parse_wave(os.path.join(d, "wave.json"), {
+                "wave": "wave-x-neon", "repository": "lukstafi/ludics", "checkout": "/home/u/ludics",
+                "worker_prefix": "wx", "agent_host": "mac-studio", "transport": "subagent", "kind": "gemini",
+                "standing_purpose": "standing iteration for @@T@@", "project_part": ".github/wave-brief.md",
+                "vars": {"COORDINATOR": "conv-123", "MAIN": "main"},
+                "review": {"by_kind": {"gemini": {"kind": "codex", "model": "gpt-6.2-astra", "effort": "high"}}},
+            })
+            prep = waveprep.Prep(w, "t7", "7", "lukstafi/ludics#7", "", "a" * 40, "paired+critique", [], set(), "/state")
+            brief = waveprep.brief_text(prep)
+            self.assertNotIn("@@", brief)
+            self.assertIn("You are a native Gemini worker (an Antigravity subagent)", brief)
+            self.assertIn("coordinator conversation `conv-123`", brief)
+            self.assertIn("## The review checkpoint", brief)
+            self.assertIn("## Paired planning (mode: paired+critique)", brief)
+            self.assertIn("Antigravity's reactive wakeup", brief)
 
     def test_a_minimal_ludics_wave_renders_every_shipped_part(self) -> None:
         root = os.path.dirname(os.path.dirname(waveprep.TEMPLATES))

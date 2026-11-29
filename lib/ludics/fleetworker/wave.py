@@ -44,7 +44,7 @@ missing, or a value of the wrong shape is a usage refusal (exit 2) before anythi
                     for a --source task), its branch ``<kind>/<worker>``
   agent_host        the box the workers' agents run on                required
   transport         the workers' transport (``subagent``, ...)         required
-  kind              ``claude``, ``codex`` or ``gemini`` (CLI only)      required
+  kind              ``claude``, ``codex`` or ``gemini``               required
   standing_purpose  the agent host's standing reservation purpose,    required
                     rendered with the task's placeholders (waveprep.py)
   issue_repository  <owner>/<name> the issues live in                 default: repository
@@ -70,21 +70,30 @@ missing, or a value of the wrong shape is a usage refusal (exit 2) before anythi
                     (waveprep.py, THE ISSUE-NUMBER SPLIT)
   profiles          {<name>: {transport, kind[, model][, effort]}}: a  default: {}
                     kind of worker ``wave prep --profile`` gives a task in place of the wave's
-                    own transport and kind (a mixed wave: native Claude workers beside Codex CLI
-                    ones); ``transport`` is ``subagent`` or ``cli``, and ``model`` and ``effort``
-                    are a CLI worker's (``wave launch`` passes them to its CLI); ``gemini``
-                    (Antigravity's agy) has no native transport, so it is ``cli`` only
+                    own transport and kind (a mixed wave: native workers beside CLI ones);
+                    ``transport`` is ``subagent`` or ``cli``, and ``model`` and ``effort``
+                    are a CLI worker's (``wave launch`` passes them to its CLI)
   hosts             {<box>: {checkout, scratch}}: where a CLI worker     default: {}
                     lives on a box that is not the agent host: the box's clone of the repository
                     (its worktree goes under ``<checkout>-worktrees/``) and the directory its
                     scratch goes under (``<scratch>/<wave>/<task>``), both absolute there
-  review            {kind, model[, label][, project_part][, timeout]}: default: none
+  review            {kind, model[, effort][, label][, project_part][, timeout][, by_kind]}: default: none
                     the review checkpoint's reviewer (wavereview.py): ``kind`` the CLI that runs
-                    it (``claude``, or ``gemini`` for Antigravity's ``agy``), ``model`` its model
-                    (an agy model's slug carries its effort: ``gemini-4-neon-high``), ``label`` the
-                    name its posts carry (default: the model), ``project_part`` the project's
-                    own review part, a path as ``project_part`` above, ``timeout`` whole seconds
-                    (default 1800)
+                    it (``claude``, ``codex``, or ``gemini`` for Antigravity's ``agy``), ``model``
+                    its model (an agy model's slug carries its effort: ``gemini-4-neon-high``),
+                    ``effort`` reasoning effort for ``codex``/``claude``, ``label`` the name its
+                    posts carry (default: the model), ``project_part`` the project's own review
+                    part, a path as ``project_part`` above, ``timeout`` whole seconds (default
+                    1800). Optional ``by_kind`` maps worker kind (``claude``/``codex``/``gemini``)
+                    to a reviewer object (inheriting top-level ``project_part`` and ``timeout``);
+                    ``by_kind`` may be used alone for cross-family reviews without a top-level
+                    default reviewer.
+  planning          {[planner][, critic][, by_kind]}:                  default: none
+                    default paired-planning models read by ``peer-plan.sh --wave-file`` and
+                    ``preflight --planner`` so the coordinator needs no ``--model`` overrides.
+                    ``planner`` and ``critic`` are ``{model[, effort]}`` objects; optional
+                    ``by_kind`` maps worker kind (``claude``/``codex``/``gemini``) to
+                    ``{[planner][, critic]}`` overrides.
 
 ``wave heartbeat`` is one tick, re-armed by the coordinator (issue-wave SKILL.md, the heartbeat):
 it sleeps, then prints, in order and nothing piped, ``prs <repository> --wave <wave>`` whole and
@@ -237,15 +246,17 @@ BUILTIN = frozenset({"WAVE", "T", "N", "ISSUE", "SOURCE", "REPO", "ISSUE_REPO", 
                      "BASE", "BASE_ORIGIN", "SCR", "SCR_PARENT", "WORKER", "HOST", "MODE", "PROJECT",
                      "LEGLINES", "LEG", "LEG_ID", "LEG_WT", "LEG_CHECKOUT"})
 TOP_REQUIRED = ("wave", "repository", "checkout", "worker_prefix", "agent_host", "transport", "kind", "standing_purpose")
-TOP_OPTIONAL = ("issue_repository", "vars", "legs", "loops", "project_part", "review", "profiles", "hosts", "split")
+TOP_OPTIONAL = ("issue_repository", "vars", "legs", "loops", "project_part", "review", "planning", "profiles", "hosts", "split")
 ISSUE_NUMBER_SPLIT = "issue-number"
 PROFILE_REQUIRED, PROFILE_OPTIONAL = ("transport", "kind"), ("model", "effort")
 PROFILE_TRANSPORTS = ("subagent", "cli")
 KINDS = ("claude", "codex", "gemini")
-NO_NATIVE = "gemini"  # a kind no coordinator's runtime spawns: CLI workers only
 HOST_REQUIRED = ("checkout", "scratch")
-REVIEW_REQUIRED, REVIEW_OPTIONAL = ("kind", "model"), ("label", "project_part", "timeout")
-REVIEW_KINDS = ("claude", "gemini")
+REVIEW_REQUIRED, REVIEW_OPTIONAL = ("kind", "model"), ("effort", "label", "project_part", "timeout")
+REVIEW_TOP_KEYS = (*REVIEW_REQUIRED, *REVIEW_OPTIONAL, "by_kind")
+REVIEW_KINDS = ("claude", "gemini", "codex")
+PLANNING_KEYS = ("planner", "critic", "by_kind")
+PLANNING_MODEL_REQUIRED, PLANNING_MODEL_OPTIONAL = ("model",), ("effort",)
 # A reviewer's model and label: what a CLI flag and pr-review.sh comment's footer both take.
 REVIEW_NAME = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9 ._+/-]*[A-Za-z0-9._+/-])?")
 LEG_REQUIRED, LEG_OPTIONAL = ("checkout", "suffix", "purpose"), ("vars",)
@@ -307,6 +318,46 @@ class Review:
     label: str
     project_part: str  # relative to checkout; "" when the wave file names none
     timeout: int
+    effort: str = ""
+
+
+@dataclass(frozen=True)
+class PlanningModel:
+    model: str
+    effort: str = ""
+
+
+@dataclass(frozen=True)
+class Planning:
+    planner: PlanningModel | None = None
+    critic: PlanningModel | None = None
+    by_kind: dict[str, tuple[PlanningModel | None, PlanningModel | None]] = field(default_factory=lambda: {})
+
+    def planner_for(self, worker_kind: str) -> PlanningModel | None:
+        pair = self.by_kind.get(worker_kind)
+        return pair[0] if pair is not None and pair[0] is not None else self.planner
+
+    def critic_for(self, worker_kind: str) -> PlanningModel | None:
+        pair = self.by_kind.get(worker_kind)
+        return pair[1] if pair is not None and pair[1] is not None else self.critic
+
+    def all_planners(self) -> list[tuple[str, PlanningModel]]:
+        out: list[tuple[str, PlanningModel]] = []
+        if self.planner is not None:
+            out.append(("planner", self.planner))
+        for worker_kind, (planner, _) in self.by_kind.items():
+            if planner is not None:
+                out.append((f"planner ({worker_kind})", planner))
+        return out
+
+    def all_critics(self) -> list[tuple[str, PlanningModel]]:
+        out: list[tuple[str, PlanningModel]] = []
+        if self.critic is not None:
+            out.append(("critic", self.critic))
+        for worker_kind, (_, critic) in self.by_kind.items():
+            if critic is not None:
+                out.append((f"critic ({worker_kind})", critic))
+        return out
 
 
 @dataclass(frozen=True)
@@ -327,9 +378,25 @@ class Wave:
     legs: dict[str, Leg] = field(default_factory=lambda: {})
     loops: dict[str, Loop] = field(default_factory=lambda: {})
     review: Review | None = None
+    reviews_by_kind: dict[str, Review] = field(default_factory=lambda: {})
+    planning: Planning | None = None
     profiles: dict[str, Profile] = field(default_factory=lambda: {})
     hosts: dict[str, Host] = field(default_factory=lambda: {})
     split: str = ""
+
+    def has_review(self) -> bool:
+        return self.review is not None or bool(self.reviews_by_kind)
+
+    def review_for(self, worker_kind: str) -> Review | None:
+        return self.reviews_by_kind.get(worker_kind, self.review)
+
+    def all_reviews(self) -> list[tuple[str, Review]]:
+        out: list[tuple[str, Review]] = []
+        if self.review is not None:
+            out.append(("reviewer", self.review))
+        for worker_kind, rev in self.reviews_by_kind.items():
+            out.append((f"reviewer ({worker_kind})", rev))
+        return out
 
 
 def keys_problem(obj: dict[str, Any], what: str, required: tuple[str, ...], optional: tuple[str, ...]) -> str | None:
@@ -394,11 +461,7 @@ def objects(value: Any, what: str) -> dict[str, dict[str, Any]]:
     return out
 
 
-def parse_review(value: Any) -> Review:
-    what = "review"
-    if not isinstance(value, dict):
-        raise ValueError(f"{what} must be an object")
-    entry = cast(dict[str, Any], value)
+def _parse_review_item(entry: dict[str, Any], what: str, *, default_part: str = "", default_timeout: int = 1800) -> Review:
     problem = keys_problem(entry, what, REVIEW_REQUIRED, REVIEW_OPTIONAL)
     if problem:
         raise ValueError(problem)
@@ -406,11 +469,95 @@ def parse_review(value: Any) -> Review:
     if kind not in REVIEW_KINDS:
         raise ValueError(f"{what}.kind must be one of {', '.join(REVIEW_KINDS)}, not {json.dumps(kind)}")
     model = text(entry, "model", what, REVIEW_NAME)
-    timeout: Any = entry.get("timeout", 1800)
+    effort = text(entry, "effort", what, REVIEW_NAME) if "effort" in entry else ""
+    if kind == "gemini" and effort:
+        raise ValueError(f"{what}.effort is not used with gemini (an agy model's slug carries its effort)")
+    timeout: Any = entry.get("timeout", default_timeout)
     if not (isinstance(timeout, int) and not isinstance(timeout, bool) and timeout > 0):
         raise ValueError(f"{what}.timeout must be a positive whole number of seconds")
-    return Review(kind, model, text(entry, "label", what, REVIEW_NAME) if "label" in entry else model,
-                  relative(entry, "project_part", what) if "project_part" in entry else "", timeout)
+    part = relative(entry, "project_part", what) if "project_part" in entry else default_part
+    return Review(kind, model, text(entry, "label", what, REVIEW_NAME) if "label" in entry else model, part, timeout, effort)
+
+
+def parse_review(value: Any) -> tuple[Review | None, dict[str, Review]]:
+    what = "review"
+    if not isinstance(value, dict):
+        raise ValueError(f"{what} must be an object")
+    entry = cast(dict[str, Any], value)
+    unknown = sorted(set(entry) - set(REVIEW_TOP_KEYS))
+    if unknown:
+        raise ValueError(f"{what} has unknown key(s) {', '.join(unknown)} (it takes {', '.join(REVIEW_TOP_KEYS)})")
+    default_part = relative(entry, "project_part", what) if "project_part" in entry else ""
+    default_timeout: Any = entry.get("timeout", 1800)
+    if not (isinstance(default_timeout, int) and not isinstance(default_timeout, bool) and default_timeout > 0):
+        raise ValueError(f"{what}.timeout must be a positive whole number of seconds")
+    by_kind: dict[str, Review] = {}
+    if "by_kind" in entry:
+        raw_map = entry["by_kind"]
+        if not isinstance(raw_map, dict) or not raw_map:
+            raise ValueError(f"{what}.by_kind must be a non-empty object mapping worker kind to a reviewer")
+        for worker_kind, sub in cast(dict[str, Any], raw_map).items():
+            if worker_kind not in KINDS:
+                raise ValueError(f"{what}.by_kind key {json.dumps(worker_kind)} must be one of {', '.join(KINDS)}")
+            if not isinstance(sub, dict):
+                raise ValueError(f"{what}.by_kind.{worker_kind} must be an object")
+            by_kind[worker_kind] = _parse_review_item(
+                cast(dict[str, Any], sub), f"{what}.by_kind.{worker_kind}",
+                default_part=default_part, default_timeout=default_timeout,
+            )
+    top_item = {k: v for k, v in entry.items() if k != "by_kind"}
+    has_direct = any(k in top_item for k in ("kind", "model", "effort", "label"))
+    if has_direct or not by_kind:
+        return _parse_review_item(top_item, what), by_kind
+    return None, by_kind
+
+
+def _parse_planning_model(value: Any, what: str) -> PlanningModel:
+    if not isinstance(value, dict):
+        raise ValueError(f"{what} must be an object")
+    entry = cast(dict[str, Any], value)
+    problem = keys_problem(entry, what, PLANNING_MODEL_REQUIRED, PLANNING_MODEL_OPTIONAL)
+    if problem:
+        raise ValueError(problem)
+    model = text(entry, "model", what, REVIEW_NAME)
+    effort = text(entry, "effort", what, REVIEW_NAME) if "effort" in entry else ""
+    if model.startswith("gemini-") and effort:
+        raise ValueError(f"{what}.effort is not used with a gemini model (its agy slug carries its effort)")
+    return PlanningModel(model, effort)
+
+
+def parse_planning(value: Any) -> Planning:
+    what = "planning"
+    if not isinstance(value, dict):
+        raise ValueError(f"{what} must be an object")
+    entry = cast(dict[str, Any], value)
+    unknown = sorted(set(entry) - set(PLANNING_KEYS))
+    if unknown:
+        raise ValueError(f"{what} has unknown key(s) {', '.join(unknown)} (it takes {', '.join(PLANNING_KEYS)})")
+    planner = _parse_planning_model(entry["planner"], f"{what}.planner") if "planner" in entry else None
+    critic = _parse_planning_model(entry["critic"], f"{what}.critic") if "critic" in entry else None
+    by_kind: dict[str, tuple[PlanningModel | None, PlanningModel | None]] = {}
+    if "by_kind" in entry:
+        raw_map = entry["by_kind"]
+        if not isinstance(raw_map, dict) or not raw_map:
+            raise ValueError(f"{what}.by_kind must be a non-empty object mapping worker kind to planner/critic")
+        for worker_kind, sub in cast(dict[str, Any], raw_map).items():
+            if worker_kind not in KINDS:
+                raise ValueError(f"{what}.by_kind key {json.dumps(worker_kind)} must be one of {', '.join(KINDS)}")
+            if not isinstance(sub, dict):
+                raise ValueError(f"{what}.by_kind.{worker_kind} must be an object")
+            sub_dict = cast(dict[str, Any], sub)
+            sub_unknown = sorted(set(sub_dict) - {"planner", "critic"})
+            if sub_unknown:
+                raise ValueError(f"{what}.by_kind.{worker_kind} has unknown key(s) {', '.join(sub_unknown)} (it takes planner, critic)")
+            if not sub_dict:
+                raise ValueError(f"{what}.by_kind.{worker_kind} must name planner and/or critic")
+            sub_planner = _parse_planning_model(sub_dict["planner"], f"{what}.by_kind.{worker_kind}.planner") if "planner" in sub_dict else None
+            sub_critic = _parse_planning_model(sub_dict["critic"], f"{what}.by_kind.{worker_kind}.critic") if "critic" in sub_dict else None
+            by_kind[worker_kind] = (sub_planner, sub_critic)
+    if planner is None and critic is None and not by_kind:
+        raise ValueError(f"{what} must name planner, critic, and/or by_kind")
+    return Planning(planner, critic, by_kind)
 
 
 def parse_wave(path: str, data: Any) -> Wave:
@@ -425,8 +572,6 @@ def parse_wave(path: str, data: Any) -> Wave:
     kind = text(top, "kind", w)
     if kind not in KINDS:
         raise ValueError(f"{w}.kind must be one of {', '.join(KINDS)}, not {json.dumps(kind)}")
-    if kind == NO_NATIVE and top.get("transport") != "cli":
-        raise ValueError(f"{w}: a {NO_NATIVE} wave's own workers are CLI workers (no runtime spawns agy); its transport is cli")
     split = text(top, "split", w) if "split" in top else ""
     if split and split != ISSUE_NUMBER_SPLIT:
         raise ValueError(f"{w}.split must be {json.dumps(ISSUE_NUMBER_SPLIT)}, not {json.dumps(split)}")
@@ -440,8 +585,6 @@ def parse_wave(path: str, data: Any) -> Wave:
         if transport not in PROFILE_TRANSPORTS or its_kind not in KINDS:
             raise ValueError(f"{what} must have a transport of {' or '.join(PROFILE_TRANSPORTS)} and a kind of"
                              f" {' or '.join(KINDS)}, not {json.dumps(transport)} and {json.dumps(its_kind)}")
-        if (transport, its_kind) == ("subagent", NO_NATIVE):
-            raise ValueError(f"{what}: a {NO_NATIVE} worker has no native transport (no runtime spawns agy); its transport is cli")
         profiles[name] = Profile(transport, its_kind, *(text(entry, key, what, REVIEW_NAME) if key in entry else ""
                                                         for key in PROFILE_OPTIONAL))
     hosts: dict[str, Host] = {}
@@ -505,6 +648,8 @@ def parse_wave(path: str, data: Any) -> Wave:
         loops[name] = Loop(name, box, text(entry, "purpose", what), absolute(entry, "checkout", what),
                            text(entry, "tip", what), list(cast(list[str], command)), bool(entry.get("cpu", False)),
                            bool(entry.get("integration", False)), poll, reserve, standby, failover)
+    review, reviews_by_kind = parse_review(top["review"]) if "review" in top else (None, {})
+    planning = parse_planning(top["planning"]) if "planning" in top else None
     repository = text(top, "repository", w, REPOSITORY)
     return Wave(
         path=path,
@@ -522,7 +667,9 @@ def parse_wave(path: str, data: Any) -> Wave:
         vars=var_map(top.get("vars", {}), "vars"),
         legs=legs,
         loops=loops,
-        review=parse_review(top["review"]) if "review" in top else None,
+        review=review,
+        reviews_by_kind=reviews_by_kind,
+        planning=planning,
         profiles=profiles,
         hosts=hosts,
         split=split,

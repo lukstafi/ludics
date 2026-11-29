@@ -917,12 +917,18 @@ if [ "$codex" = 1 ] || [ "$codex" = native ]; then
     # A status read is not a proof either way; only a live headless turn is, and that turn runs
     # below, in tmux, once the tmux checks have passed.
   fi
-elif [ "$codex" = gemini ]; then
-  # agy keeps an SSH session's token in a file of its own, apart from the desktop keyring's, so a
-  # desktop sign-in does not reach a worker started over ssh (minix, 2026-11-21: "not logged in and
-  # no controlling terminal"): only the live turn below, in a tmux session, proves it can run.
-  # The tmux session resolves agy for the probe below; this shell's PATH is the check only without one.
-  [ "$probe" = 1 ] || command -v agy >/dev/null 2>&1 || note "no agy on PATH"
+elif [ "$codex" = gemini ] || [ "$codex" = native-gemini ]; then
+  for s in ship-pr wait-and-proceed after-merge; do
+    t=$(resolved "$HOME/.gemini/config/skills/$s")
+    [ "$t" = "$canon/$s" ] || note "~/.gemini/config/skills/$s -> ${t:-missing/not a link} (README's Antigravity loop not run)"
+  done
+  if [ "$codex" = gemini ]; then
+    # agy keeps an SSH session's token in a file of its own, apart from the desktop keyring's, so a
+    # desktop sign-in does not reach a worker started over ssh (minix, 2026-11-21: "not logged in and
+    # no controlling terminal"): only the live turn below, in a tmux session, proves it can run.
+    # The tmux session resolves agy for the probe below; this shell's PATH is the check only without one.
+    [ "$probe" = 1 ] || command -v agy >/dev/null 2>&1 || note "no agy on PATH"
+  fi
 elif [ "$codex" = 0 ]; then
   command -v claude >/dev/null 2>&1 || note "no claude on PATH"
   # `claude auth status` reports loggedIn:true over an expired, unrefreshable OAuth session
@@ -946,7 +952,7 @@ fi
 # right (the GitHub probe below then runs as a session of that server too).
 tmux_ok=""
 case "$codex" in
-  native|native-claude) ;;
+  native|native-claude|native-gemini) ;;
   *) if ! command -v tmux >/dev/null 2>&1; then note "no tmux"
      elif ! msg=$(tmux_env_check); then note "$msg"
      else tmux_ok=1; fi ;;

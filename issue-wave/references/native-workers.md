@@ -1,11 +1,12 @@
 # Native workers
 
-The provider-agnostic body of a native wave: a Codex or Claude Code coordinator runs
-same-provider native workers (its runtime's subagents), one issue per coordinator-created
-external worktree, and everything below holds for either. What differs by coordinator is the
-worker channel and the tool names, and those live in the per-coordinator files -
+The provider-agnostic body of a native wave: a Claude Code, Codex, or Antigravity (Neon)
+coordinator runs same-provider native workers (its runtime's subagents), one issue per
+coordinator-created external worktree, and everything below holds for all three. What differs by
+coordinator is the worker channel and the tool names, and those live in the per-coordinator files -
 [native-claude.md](native-claude.md) for a Claude Code coordinator, [native-codex.md](native-codex.md)
-for a Codex one; read yours alongside this. Vocabulary, the transport choice and the rule that
+for a Codex one, and [native-antigravity.md](native-antigravity.md) for an Antigravity one; read
+yours alongside this. Vocabulary, the transport choice and the rule that
 the user's provider, model and transport choices are preserved are SKILL.md's (*Vocabulary*,
 *Launch*); the app-worker alternatives are [separate-codex.md](separate-codex.md) (Codex) and
 [app-claude.md](app-claude.md) (Claude).
@@ -40,9 +41,9 @@ Residence does not preclude checks on other boxes; each execution is reserved se
    slots are occupied and launch as capacity frees. If capacity is unknown, establish it from
    tool evidence; do not invent a fixed limit. Dependency readiness, agent capacity and
    execution capacity on each box are three separate gates.
-3. Run `fleet-worker.sh preflight <agent-box> --native-codex` for Codex or `--native-claude`
-   for Claude (SKILL.md: *Skill-freshness preflight*), then confirm the runtime's actual tools
-   and mutation permissions.
+3. Run `fleet-worker.sh preflight <agent-box> --native-codex` for Codex, `--native-claude` for
+   Claude, or `--native-gemini` for Antigravity (SKILL.md: *Skill-freshness preflight*), then
+   confirm the runtime's actual tools and mutation permissions.
 4. Create one external worktree and branch per issue before spawning, then persist the complete
    brief and a pending entry on the board. `fleet-worker.sh wave prep <wave.json> <task> --base
    <verified-base-sha>` does all of it in one call, with the standing reservations, after

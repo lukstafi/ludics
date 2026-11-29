@@ -383,9 +383,11 @@ WORKER = "issue-wave/scripts/fleet-worker.sh"
 # on every probe of that tree at once, with the path it could not resolve in the message.
 LINK_TARGETS = (
     "issue-wave/SKILL.md",
+    "issue-wave/references/cli-antigravity.md",
     "issue-wave/references/cli-claude.md",
     "issue-wave/references/cli-codex.md",
     "issue-wave/references/executions.md",
+    "issue-wave/references/native-antigravity.md",
     "issue-wave/references/native-claude.md",
     "issue-wave/references/native-codex.md",
     "issue-wave/references/native-workers.md",

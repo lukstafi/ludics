@@ -48,6 +48,12 @@ WHAT IT DOES, in this order:
      (``FILTERS``). Other API paths and arguments are outside the allowlist, and editing tools are
      refused by name. What that does not stop: an allowed verb's own writing option
      (``git show --output=<file>``), and anything ``gh`` reads with the fleet's token.
+   - ``codex``: ``codex exec --json -m <model> -c model_reasoning_effort=<effort> -s read-only -C
+     <checkout> --ephemeral -o <answer> -``. Codex's ``read-only`` sandbox enforces no writes and no
+     network, so this verb pre-fetches the PR metadata, issue JSON (for issue tasks), and inline PR
+     comments (for confirms) into local snapshot files beside the prompt, and names the PR's fork
+     point ``@@FORK@@`` via the shipped ``codex.md`` part so the reviewer reads the exact diff with
+     ``git -C <checkout> diff <fork> <sha>`` and never calls ``gh``.
    - ``gemini`` (Antigravity's ``agy``): A CLONE (``ludics.agy``'s header says why agy's own
      permission rules cannot be the bound). The reviewer runs with every tool approved in a
      disposable local clone of the checkout at ``<sha>``, with no remote and ``origin/<MAIN>`` as
@@ -132,12 +138,13 @@ from ludics.fleetworker.waveprep import SHA40, TASK, TEMPLATES, subject
 from ludics.prreview.checkpoint import LABEL_SUFFIX, UNREADABLE, Verdict, headed, heading, parse_verdict
 
 KINDS = ("at-open", "confirm")
-SHIPPED = ("checkpoint.md", "clone.md", "issue.md", "source.md", "confirm.md", "verdict.md")
+SHIPPED = ("checkpoint.md", "clone.md", "codex.md", "issue.md", "source.md", "confirm.md", "verdict.md")
 # The NAMEs each shipped part may use (checkprompts/brieftemplate.py renders each with exactly these).
 COMMON_NAMES = frozenset({"WAVE", "KIND", "REPO", "PR", "SHA", "SHA8", "CHECKOUT", "MAIN"})
 PART_NAMES: dict[str, frozenset[str]] = {
     "checkpoint.md": COMMON_NAMES | {"BRIEF"},
     "clone.md": COMMON_NAMES | {"FORK"},
+    "codex.md": COMMON_NAMES | {"FORK", "PR_FILE", "CONTEXT_FILES"},
     "issue.md": COMMON_NAMES | {"ISSUE", "ISSUE_N", "ISSUE_REPO"},
     "source.md": COMMON_NAMES | {"SOURCE", "BRIEF"},
     "confirm.md": COMMON_NAMES | {"REVIEWED_SHA", "REVIEW_FILE", "INLINE_COMMENTS"},
@@ -164,18 +171,58 @@ def reviewer_call(call: "Call", prompt: str) -> tuple[str, list[str], bytes]:
         return "claude", claude.readonly_argv(
             review.model,
             claude.ToolRules(allowed, ("Edit", "Write", "NotebookEdit")),
+            effort=review.effort,
             persist=False,
         ), prompt.encode("utf-8", "surrogateescape")
     if review.kind == "gemini":
         return "agy", agy.argv(review.model), agy.message(prompt)
+    if review.kind == "codex":
+        effort = review.effort or "high"
+        return "codex", [
+            "exec", "--json", "-m", review.model, "-c", f"model_reasoning_effort={effort}",
+            "-s", "read-only", "-C", checkout, "--ephemeral", "-o", call.answer, "-",
+        ], prompt.encode("utf-8", "surrogateescape")
     raise AssertionError(f"no reviewer for kind {review.kind}")
 
 
-def final_message(kind: str, stdout: str) -> tuple[str, str]:
+def _codex_jsonl_message(stdout: str) -> str:
+    """Last completed ``agent_message`` text from ``codex exec --json`` stdout, or ""."""
+    last = ""
+    for raw in stdout.split("\n"):
+        try:
+            event: Any = json.loads(raw)
+        except ValueError:
+            continue
+        if not isinstance(event, dict):
+            continue
+        fields = cast(dict[str, Any], event)
+        item = fields.get("item")
+        if fields.get("type") == "item.completed" and isinstance(item, dict):
+            item_d = cast(dict[str, Any], item)
+            text = item_d.get("text")
+            if item_d.get("type") == "agent_message" and isinstance(text, str) and text.strip():
+                last = text
+    return last
+
+
+def final_message(kind: str, stdout: str, answer_file: str = "") -> tuple[str, str]:
     """The reviewer's final message, or "" and why there is none."""
     if kind == "gemini":
         text, _, why = agy.result(stdout, review=True)
         return text, why
+    if kind == "codex":
+        if answer_file and os.path.isfile(answer_file):
+            try:
+                with open(answer_file, encoding="utf-8", errors="surrogateescape") as f:
+                    written = f.read()
+                if written.strip():
+                    return written, ""
+            except OSError:
+                pass
+        fallback = _codex_jsonl_message(stdout)
+        if fallback:
+            return fallback, ""
+        return "", "it ended with no final message"
     try:
         answer: Any = json.loads(stdout)
     except ValueError:
@@ -221,7 +268,10 @@ class Call:
     again: bool = False  # --again: a new round on a head already reviewed and posted
     task_section: str = ""
     clone: str = ""  # a gemini reviewer's clone, its working directory (step 7)
-    fork: str = ""  # the merge base of the PR's baseRefOid and <sha>, named to a gemini reviewer
+    fork: str = ""  # the merge base of the PR's baseRefOid and <sha>, named to a gemini or codex reviewer
+    pr_file: str = ""  # a codex reviewer's snapshotted PR metadata JSON
+    issue_file: str = ""  # a codex reviewer's snapshotted issue JSON (when issue_ref)
+    comments_file: str = ""  # a codex reviewer's snapshotted PR inline comments JSON (for confirm)
 
     def path(self, *parts: str) -> str:
         return os.path.join(self.wave.directory, *parts)
@@ -229,6 +279,10 @@ class Call:
     @property
     def stem(self) -> str:
         return self.path("reviews", f"{self.pr}-{self.kind}-{self.sha[:12]}")
+
+    @property
+    def answer(self) -> str:
+        return self.stem + ".answer.md"
 
     @property
     def where(self) -> str:
@@ -286,8 +340,8 @@ def parse(args: list[str]) -> Call:
         opts[word] = rest[i + 1]
         i += 2
     wave = load_wave(path, "review")
-    if wave.review is None:
-        die(f"wave review: {path} names no reviewer (a review object: kind, model; wave.py's header)")
+    if not wave.has_review():
+        die(f"wave review: {path} names no reviewer (a review object: kind, model or by_kind; wave.py's header)")
     if "MAIN" not in wave.vars:
         die(f"wave review: {path} names no vars.MAIN, the base branch the reviewer reads the PR against")
     if not TASK.fullmatch(task):
@@ -303,12 +357,16 @@ def parse(args: list[str]) -> Call:
     if again and (dry_run or opts["--posted"]):
         die("wave review: --again starts a new round, to be reviewed and posted; it takes no --dry-run and no --posted")
     launch, task_section = task_manifest(wave, task)
+    worker_kind = launch.kind if launch is not None else wave.kind
+    selected = wave.review_for(worker_kind)
+    if selected is None:
+        die(f"wave review: {path} names no reviewer for worker kind {worker_kind!r}")
     if launch is not None and not (opts["--issue"] or opts["--source"]):
         opts["--issue" if launch.issue_ref else "--source"] = launch.number
     number, issue_ref, source_ref = subject(wave, task, opts["--issue"], opts["--source"], "review")
     if launch is not None and (number != launch.number or issue_ref != launch.issue_ref):
         die(f"wave review: the subject {issue_ref or source_ref!r} differs from prep for {task!r}; review the prepared subject")
-    return Call(wave, wave.review, task, pr.lstrip("#"), sha, opts["--kind"], issue_ref, source_ref, number, dry_run,
+    return Call(wave, selected, task, pr.lstrip("#"), sha, opts["--kind"], issue_ref, source_ref, number, dry_run,
                 opts["--posted"], again, task_section)
 
 
@@ -444,13 +502,12 @@ def project_part(call: Call) -> Part | None:
     return Part(f"{os.path.join(call.wave.checkout, where)} at {rev}", shown.stdout)
 
 
-@contextlib.contextmanager
-def review_clone(cfg: Config, call: Call) -> Generator[None]:
-    """A gemini reviewer's working directory and the PR's fork point (the header, step 7); the
-    clone is removed afterwards whatever happened, a SIGTERM included."""
+def _pr_fork(cfg: Config, call: Call, *, with_meta: bool = False) -> tuple[str, str]:
+    """Resolve the PR's merge-base fork point against ``call.sha`` (and optionally return raw PR JSON)."""
     from ludics.fleetworker.execution import gh_timeout
 
-    view = proc.run_tool("gh", ["pr", "view", call.pr, "--repo", call.wave.repository, "--json", "baseRefOid"],
+    fields = "title,body,headRefOid,baseRefOid" if with_meta else "baseRefOid"
+    view = proc.run_tool("gh", ["pr", "view", call.pr, "--repo", call.wave.repository, "--json", fields],
                          timeout=gh_timeout(cfg))
     try:
         data: Any = json.loads(view.stdout) if view.rc == 0 else None
@@ -463,9 +520,19 @@ def review_clone(cfg: Config, call: Call) -> Generator[None]:
             git(call, "fetch", "-q", "origin", base, timeout=FETCH_TIMEOUT).rc != 0:
         raise call.refused(f"the PR's base {base[:12]} could not be fetched into {call.wave.checkout}; nothing reviewed", 4)
     fork = git(call, "merge-base", base, call.sha)
+    if fork.rc != 0:
+        raise call.refused(f"the PR's fork point could not be read in {call.wave.checkout}; nothing reviewed", 4)
+    return fork.stdout.strip(), view.stdout
+
+
+@contextlib.contextmanager
+def review_clone(cfg: Config, call: Call) -> Generator[None]:
+    """A gemini reviewer's working directory and the PR's fork point (the header, step 7); the
+    clone is removed afterwards whatever happened, a SIGTERM included."""
+    fork_sha, _ = _pr_fork(cfg, call)
     main = git(call, "rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{call.wave.vars['MAIN']}")
-    if fork.rc != 0 or main.rc != 0:
-        raise call.refused(f"the PR's fork point or origin/{call.wave.vars['MAIN']} could not be read in"
+    if main.rc != 0:
+        raise call.refused(f"origin/{call.wave.vars['MAIN']} could not be read in"
                            f" {call.wave.checkout}; nothing reviewed", 4)
 
     def stopped(signum: int, _frame: object) -> None:
@@ -479,12 +546,50 @@ def review_clone(cfg: Config, call: Call) -> Generator[None]:
                         {f"refs/remotes/origin/{call.wave.vars['MAIN']}": main.stdout.strip()})
         if why:
             raise call.refused(f"the reviewer's clone could not be made: {why}; nothing reviewed", 4)
-        call.clone, call.fork = clone, fork.stdout.strip()
+        call.clone, call.fork = clone, fork_sha
         yield
     finally:
         shutil.rmtree(parent, ignore_errors=True)
         call.clone = call.fork = ""
         signal.signal(signal.SIGTERM, previous)
+
+
+@contextlib.contextmanager
+def codex_context(cfg: Config, call: Call) -> Generator[None]:
+    """Snapshot GitHub data to local files for a read-only codex reviewer (no network in sandbox)."""
+    from ludics.fleetworker.execution import gh_timeout
+
+    timeout = gh_timeout(cfg)
+    fork_sha, pr_json = _pr_fork(cfg, call, with_meta=True)
+    pr_file = call.stem + ".pr.json"
+    write_atomically(pr_file, pr_json)
+    issue_file = ""
+    if call.issue_ref:
+        issue = proc.run_tool(
+            "gh", ["issue", "view", call.number, "--repo", call.wave.issue_repository,
+                   "--json", "number,title,body,comments"], timeout=timeout,
+        )
+        if issue.rc != 0 or not issue.stdout.strip():
+            raise call.refused(f"the issue {call.issue_ref} could not be read (gh exit {issue.rc}); nothing reviewed", 4)
+        issue_file = call.stem + ".issue.json"
+        write_atomically(issue_file, issue.stdout)
+    comments_file = ""
+    if call.kind == "confirm":
+        comments = proc.run_tool(
+            "gh", ["api", "--method", "GET", "--paginate", f"repos/{call.wave.repository}/pulls/{call.pr}/comments"],
+            timeout=timeout,
+        )
+        if comments.rc != 0:
+            raise call.refused(f"PR inline comments could not be read (gh exit {comments.rc}); nothing reviewed", 4)
+        comments_file = call.stem + ".comments.json"
+        write_atomically(comments_file, comments.stdout)
+    if os.path.lexists(call.answer):
+        os.remove(call.answer)
+    call.fork, call.pr_file, call.issue_file, call.comments_file = fork_sha, pr_file, issue_file, comments_file
+    try:
+        yield
+    finally:
+        call.fork = call.pr_file = call.issue_file = call.comments_file = ""
 
 
 def prompt_of(call: Call, earlier: dict[str, Any] | None) -> str:
@@ -493,9 +598,19 @@ def prompt_of(call: Call, earlier: dict[str, Any] | None) -> str:
     values = {"WAVE": call.wave.wave, "KIND": call.kind, "REPO": call.wave.repository, "PR": call.pr, "SHA": call.sha,
               "SHA8": call.sha[:8], "CHECKOUT": call.wave.checkout, "MAIN": call.wave.vars["MAIN"], "BRIEF": brief}
     gemini = call.review.kind == "gemini"
+    codex = call.review.kind == "codex"
     if gemini:
         values |= {"CHECKOUT": call.clone, "FORK": call.fork}
-    parts = [read_part(call, "checkpoint.md"), *([read_part(call, "clone.md")] if gemini else [])]
+    if codex:
+        ctx_lines: list[str] = []
+        if call.issue_file:
+            ctx_lines.append(f"- Issue {call.issue_ref} body and comments: `{call.issue_file}`")
+        if call.comments_file:
+            ctx_lines.append(f"- PR inline review comments (including resolved threads): `{call.comments_file}`")
+        values |= {"FORK": call.fork, "PR_FILE": call.pr_file, "CONTEXT_FILES": "\n".join(ctx_lines)}
+    parts = [read_part(call, "checkpoint.md"),
+             *([read_part(call, "clone.md")] if gemini else []),
+             *([read_part(call, "codex.md")] if codex else [])]
     if call.issue_ref:
         values |= {"ISSUE": call.issue_ref, "ISSUE_N": call.number, "ISSUE_REPO": call.wave.issue_repository}
         parts.append(read_part(call, "issue.md"))
@@ -536,7 +651,7 @@ def run_reviewer(call: Call, prompt: str) -> str:
     if done.rc != 0:
         raise call.refused(f"the reviewer ({tool}) exited {done.rc} ({done.stderr.strip()[-300:]}); its output is"
                            f" {call.stem}.run.json", 4)
-    result, why = final_message(call.review.kind, done.stdout)
+    result, why = final_message(call.review.kind, done.stdout, call.answer)
     if not result:
         raise call.refused(f"the reviewer ({tool}) gave no review: {why}; its output is {call.stem}.run.json", 4)
     return result.strip() + "\n"
@@ -632,7 +747,10 @@ def reviewed_locked(cfg: Config, call: Call) -> int:
             review = (f"{heading('confirm', call.sha)}\n\nThe at-open review, at"
                       f" {str(earlier['sha'])[:8]}, was not blocking, so there is nothing to confirm.\n\nVERDICT: clean\n")
         else:
-            with review_clone(cfg, call) if call.review.kind == "gemini" else contextlib.nullcontext():
+            ctx = (review_clone(cfg, call) if call.review.kind == "gemini"
+                   else codex_context(cfg, call) if call.review.kind == "codex"
+                   else contextlib.nullcontext())
+            with ctx:
                 prompt = prompt_of(call, earlier)
                 write_atomically(call.stem + ".prompt.md", prompt)
                 review = run_reviewer(call, prompt)

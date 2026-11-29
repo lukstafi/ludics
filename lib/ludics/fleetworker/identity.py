@@ -2,7 +2,8 @@
 ``token_file``, ``my_token``, ``gen_uuid``).
 
 The identity is per SESSION, not per box: FLEET_COORDINATOR if set, else the harness identity
-inherited as CLAUDE_CODE_SESSION_ID or CODEX_THREAD_ID. Nothing is guessed from the process tree --
+inherited as CLAUDE_CODE_SESSION_ID, CODEX_THREAD_ID or ANTIGRAVITY_CONVERSATION_ID. Nothing is
+guessed from the process tree --
 a parent pid is shared by sibling tabs and changes under command substitution. Its token lives
 under that identity, so a second coordinator session on the same box has no token and cannot pass
 the gate, and a restarted coordinator (new session id) must adopt explicitly with ``claim --take``.
@@ -31,6 +32,8 @@ def coordinator_id(cfg: Config) -> str:
         return "session-" + env["CLAUDE_CODE_SESSION_ID"]
     if env.get("CODEX_THREAD_ID"):
         return "codex-" + env["CODEX_THREAD_ID"]
+    if env.get("ANTIGRAVITY_CONVERSATION_ID"):
+        return "agy-" + env["ANTIGRAVITY_CONVERSATION_ID"]
     return ""
 
 
@@ -40,8 +43,8 @@ def check_identity(cfg: Config) -> str:
     ident = coordinator_id(cfg)
     if not ident:
         die(
-            "no coordinator identity: harness supplied neither CLAUDE_CODE_SESSION_ID",
-            "nor CODEX_THREAD_ID -- set FLEET_COORDINATOR=<name> for this coordinator session",
+            "no coordinator identity: harness supplied none of CLAUDE_CODE_SESSION_ID,",
+            "CODEX_THREAD_ID or ANTIGRAVITY_CONVERSATION_ID -- set FLEET_COORDINATOR=<name> for this coordinator session",
         )
     if ident in (".", "..") or not re.fullmatch(r"[A-Za-z0-9._-]+", ident):
         die(f"coordinator identity '{ident}' must be [A-Za-z0-9._-]+ (set FLEET_COORDINATOR)")

@@ -844,7 +844,7 @@ main() {
   trap 'printf "Setup stopped at line %s. Fix the reported error and rerun.\n" "$LINENO" >&2' ERR
   trap 'rm -rf -- "$scratch"; bench_cleanup' EXIT
   install_jq
-  mkdir -p "$HOME/.local/bin" "$HOME/.config/fleet" "$HOME/.claude/skills" "$HOME/.codex/skills"
+  mkdir -p "$HOME/.local/bin" "$HOME/.config/fleet" "$HOME/.claude/skills" "$HOME/.codex/skills" "$HOME/.gemini/config/skills"
   export PATH="$HOME/.local/bin:$HOME/.bun/bin:$PATH"
   installer codex https://chatgpt.com/codex/install.sh sh
   installer claude https://claude.ai/install.sh bash
@@ -855,6 +855,7 @@ main() {
     [[ -f $HOME/ludics/$skill/SKILL.md ]] || fail "Missing skill: $skill"
     link_skill "$HOME/ludics/$skill" "$HOME/.claude/skills/$skill"
     link_skill "$HOME/ludics/$skill" "$HOME/.codex/skills/$skill"
+    link_skill "$HOME/ludics/$skill" "$HOME/.gemini/config/skills/$skill"
   done
   local envfile=$HOME/.config/fleet/env.sh
   if [[ -e $envfile || -L $envfile ]]; then
