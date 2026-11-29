@@ -118,6 +118,11 @@ class ParseVerdictTests(unittest.TestCase):
             ("unhashable dict enum", json.dumps({**_sample_verdict(), "claims": [{**_sample_verdict()["claims"][0], "kind": {}}]})),
             ("unsupported unique catches in json", json.dumps({**_sample_verdict(unique=1), "unique_design_catches": 3})),
             ("unsupported unique catches in fallback", '{"claims":[],"value":4,"noise":1,"unique_design_catches":2, broken'),
+            ("malformed zero-catch with bad enum",
+             '{"claims":[{"claim":"x","real":"bogus","misattributed":false,"kind":"design","review_would_catch":false,"outcome":"improved","note":"a:1"},],'
+             '"value":1,"noise":3,"unique_design_catches":0, broken'),
+            ("valid followed by schema-invalid",
+             json.dumps(_sample_verdict(value=4, unique=1)) + "\n" + json.dumps({**_sample_verdict(value=4, unique=1), "value": 99})),
         ):
             with self.subTest(case=label):
                 p, _, why = wavecritiques.parse_verdict_text(bad)
@@ -282,6 +287,22 @@ class LedgerAndSpotCheckTests(unittest.TestCase):
         summary = wavecritiques.summarize_ledger(ledger, seed=1)
         self.assertFalse(summary["ready"])
         self.assertEqual(summary["counts"], {"gpt-6.2-sol": 12})
+
+    def test_unidentified_worker_models_stay_visible_but_excluded_from_readiness(self) -> None:
+        ledger = wavecritiques.empty_ledger()
+        for i in range(1, 7):
+            ledger["entries"].append(_make_ledger_entry("w1", f"t1{i}", "gpt-6.2-sol/high", 4, 1, 2))
+            unident = _make_ledger_entry("w1", f"t2{i}", "", 2, 3, 0)
+            unident["worker_kind"] = "codex"
+            unident["worker_model"] = ""
+            ledger["entries"].append(unident)
+        summary = wavecritiques.summarize_ledger(ledger, seed=1)
+        self.assertFalse(summary["ready"])
+        self.assertIsNone(ledger["spot_check"])
+        self.assertEqual(summary["counts"], {"gpt-6.2-sol": 6})
+        self.assertEqual(summary["unidentified_counts"], {"(unidentified codex)": 6})
+        labels = {row["worker_model"]: row["identified"] for row in summary["models"]}
+        self.assertEqual(labels, {"(unidentified codex)": False, "gpt-6.2-sol": True})
 
 
 class EndToEndAuditCritiquesTests(unittest.TestCase):
@@ -592,8 +613,26 @@ class EndToEndAuditCritiquesTests(unittest.TestCase):
         self.assertIn("nothing switches", out_dec)
         reloaded = wavecritiques.load_ledger(table)
         assert reloaded["spot_check"] is not None
+        first_recorded_at = reloaded["spot_check"]["decision"]["recorded_at"]
         self.assertEqual(reloaded["spot_check"]["decision"]["verdict"], "disagree")
         self.assertEqual(reloaded["spot_check"]["decision"]["reason"], "Astra catches were real")
+
+        # Identical retry is idempotent and preserves recorded_at.
+        rc_same, _, err_same = self._run_cmd(
+            [self.wave_path, "--table", table, "--record-decision", "disagree", "--reason", "Astra catches were real"],
+            board,
+        )
+        self.assertEqual((rc_same, err_same), (0, ""))
+        self.assertEqual(wavecritiques.load_ledger(table)["spot_check"]["decision"]["recorded_at"], first_recorded_at)
+
+        # Conflicting second decision is refused so disagreement stays closed.
+        rc_conf, _, err_conf = self._run_cmd(
+            [self.wave_path, "--table", table, "--record-decision", "agree", "--reason", "overwrite attempt"],
+            board,
+        )
+        self.assertEqual(rc_conf, 1)
+        self.assertIn("already closed", err_conf)
+        self.assertEqual(wavecritiques.load_ledger(table)["spot_check"]["decision"]["verdict"], "disagree")
 
     def test_review_hardening_guards(self) -> None:
         # 1. Path traversal task id rejected; 2. failed critique-run omitted; 3. corrupt critic.json errors;
@@ -695,6 +734,152 @@ class EndToEndAuditCritiquesTests(unittest.TestCase):
             with open(os.path.join(out_dir, "t42", "claude.prompt.md"), encoding="utf-8") as f:
                 prompt_md = f.read()
             self.assertNotIn(f"checked out at {self.repo},", prompt_md)
+
+    def test_checkpoint_regressions_default_ledger_symlinks_moved_mtime_frozen_evidence_and_codex_fallback(self) -> None:
+        # 1. Default ledger expands $HOME across different working directories when ISSUE_WAVE_STATE is unset.
+        fake_home = os.path.join(self.tmp, "fake-home")
+        cwd_a = os.path.join(self.tmp, "cwd-a")
+        cwd_b = os.path.join(self.tmp, "cwd-b")
+        os.makedirs(fake_home)
+        os.makedirs(cwd_a)
+        os.makedirs(cwd_b)
+        env_no_state = {k: v for k, v in os.environ.items() if k != "ISSUE_WAVE_STATE"}
+        env_no_state.update({
+            "HOME": fake_home, "FLEET_LOCAL_BOX": "mac", "FLEET_ANCHOR": "mac",
+            "FLEET_BOXES": "mac", "FLEET_ANCHOR_STATE": os.path.join(self.tmp, "anchor"),
+        })
+        cfg_default = fw_config.load_config(
+            os.path.join(os.path.dirname(wave.__file__), "..", "..", "..", "issue-wave", "scripts", "fleet-worker.sh"),
+            env_no_state,
+        )
+        expected_ledger = os.path.join(fake_home, ".local", "state", "issue-wave", "critique-audit.json")
+        old_cwd = os.getcwd()
+        try:
+            os.chdir(cwd_a)
+            with mock.patch.object(takeover, "board_document", return_value={"wave": "w1", "tasks": []}):
+                out_a = io.StringIO()
+                with contextlib.redirect_stdout(out_a):
+                    rc_a = wavecritiques.cmd_audit_critiques(cfg_default, [self.wave_path])
+            self.assertEqual(rc_a, 0)
+            self.assertIn(expected_ledger, out_a.getvalue())
+            self.assertTrue(os.path.isfile(expected_ledger))
+            self.assertFalse(os.path.exists(os.path.join(cwd_a, "$HOME")))
+
+            os.chdir(cwd_b)
+            with mock.patch.object(takeover, "board_document", return_value={"wave": "w1", "tasks": []}):
+                out_b = io.StringIO()
+                with contextlib.redirect_stdout(out_b):
+                    rc_b = wavecritiques.cmd_audit_critiques(cfg_default, [self.wave_path])
+            self.assertEqual(rc_b, 0)
+            self.assertIn(expected_ledger, out_b.getvalue())
+            self.assertFalse(os.path.exists(os.path.join(cwd_b, "$HOME")))
+        finally:
+            os.chdir(old_cwd)
+
+        # 2. Moved plan directory (empty issue.json comments + future plan-brief.md mtime) still recovers
+        #    PR-linked answer, and symlinked staging dir under --out is refused; tracked .audit symlink
+        #    inside checkout cannot hijack Gemini staging.
+        outside_target = os.path.join(self.tmp, "outside-target")
+        os.makedirs(outside_target)
+        os.symlink(outside_target, os.path.join(self.repo, ".audit"))
+        _git(self.repo, "add", ".audit")
+        _git(self.repo, "commit", "-q", "-m", "track .audit symlink")
+        symlink_sha = _git(self.repo, "rev-parse", "HEAD")
+
+        p50 = self._make_plan_dir("w1-50", 50)
+        with open(os.path.join(p50, "issue.json"), "w", encoding="utf-8") as f:
+            json.dump({"number": 50, "title": "Moved dir", "body": "B", "comments": []}, f)
+        future_ts = 2_000_000_000  # year 2033: simulates plan dir copied later
+        os.utime(os.path.join(p50, "plan-brief.md"), (future_ts, future_ts))
+
+        p51 = self._make_plan_dir("w1-51", 51, critic_model="gemini-4-neon-high")
+        out_sym = os.path.join(self.tmp, "out-sym")
+        os.makedirs(out_sym)
+        os.symlink(outside_target, os.path.join(out_sym, "t52"))
+
+        board_reg = {
+            "wave": "w1",
+            "tasks": [
+                {"task": "t50", "fields": {
+                    "state": "merged", "planning": "paired+critique", "plan_dir": p50,
+                    "kind": "codex", "model": "gpt-6.2-sol/high", "pr": "50", "merge": symlink_sha,
+                    "repository": "owner/repo", "launched_at": "2026-11-29T08:00:00Z",
+                }},
+                {"task": "t51", "fields": {
+                    "state": "merged", "planning": "paired+critique", "plan_dir": p51,
+                    "kind": "claude", "model": "opus", "pr": "51", "merge": self.merge_sha,
+                    "repository": "owner/repo",
+                }},
+                {"task": "t52", "fields": {
+                    "state": "merged", "planning": "paired+critique", "plan_dir": p50,
+                    "kind": "codex", "model": "gpt-6.2-sol/high", "pr": "50", "merge": symlink_sha,
+                }},
+            ],
+        }
+        v50 = _sample_verdict("w1:t50", value=4, noise=1, unique=1)
+        v51 = _sample_verdict("w1:t51", value=5, noise=1, unique=1)
+        agy_out = json.dumps({"event": "result", "result": {"status": "SUCCESS", "response": json.dumps(v50)}}) + "\n"
+        codex_jsonl = json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": json.dumps(v51)}}) + "\n"
+        pr50 = {"state": "MERGED", "mergeCommit": {"oid": symlink_sha}, "body": "Plan: https://github.com/owner/repo/issues/50#issuecomment-555"}
+        pr51 = {"state": "MERGED", "mergeCommit": {"oid": self.merge_sha}, "body": ""}
+        iss50: dict[str, Any] = {
+            "title": "Moved",
+            "body": "B",
+            "comments": [{
+                "createdAt": "2026-11-29T09:00:00Z",
+                "url": "https://github.com/owner/repo/issues/50#issuecomment-555",
+                "body": "## Reconciled plan (w1, t50)\nSurvived mtime shift!",
+            }],
+        }
+        iss51: dict[str, Any] = {"title": "Codex whitespace", "body": "B", "comments": []}
+        table_reg = os.path.join(self.tmp, "ledger-reg.json")
+
+        with FakeTool("gh") as gh, FakeTool("agy") as agy_tool, FakeTool("codex") as codex_tool:
+            gh.route(
+                (When(prefix=("pr", "view", "50")), Answer(stdout=json.dumps(pr50))),
+                (When(prefix=("pr", "diff", "50")), Answer(stdout="diff --git a/x b/x\n+1\n")),
+                (When(prefix=("issue", "view", "50")), Answer(stdout=json.dumps(iss50))),
+                (When(prefix=("pr", "view", "51")), Answer(stdout=json.dumps(pr51))),
+                (When(prefix=("issue", "view", "51")), Answer(stdout=json.dumps(iss51))),
+            )
+            agy_tool.route((When(has=("--dangerously-skip-permissions",)), Answer(stdout=agy_out)))
+            # Whitespace-only -o file triggers wavereview.final_message fallback to JSONL stdout.
+            codex_tool.route((When(has=("exec", "-s", "read-only")), Answer(stdout=codex_jsonl, file_flag="-o", file_text="   \n")))
+
+            rc_r, out_r, _ = self._run_cmd([self.wave_path, "--out", out_sym, "--table", table_reg], board_reg)
+            self.assertEqual(rc_r, 3)  # t50 & t51 audited; t52 refused on symlink
+            self.assertIn("audited=2", out_r)
+            self.assertEqual(os.listdir(outside_target), [], "tracked .audit symlink and --out/t52 symlink must never be written")
+            with open(os.path.join(out_sym, "t50", "in", "reconciled-plan.md"), encoding="utf-8") as f:
+                self.assertIn("Survived mtime shift!", f.read())
+
+        # 3. Frozen spot-check exposes frozen per-claim verdicts, critique, and answers even after live
+        #    entry replacement and scratch directory removal.
+        ledger_f = wavecritiques.empty_ledger()
+        for i in range(1, 7):
+            e_sol = _make_ledger_entry("w1", f"t10{i}", "gpt-6.2-sol/high", 2 if i < 6 else 5, 1, 1)
+            e_sol["claims"] = _sample_verdict(unique=1)["claims"]
+            e_sol["critique_text"] = f"FROZEN CRITIQUE t10{i}"
+            e_sol["reconciled_answer_text"] = f"FROZEN ANSWER t10{i}"
+            ledger_f["entries"].append(e_sol)
+            e_neo = _make_ledger_entry("w1", f"t20{i}", "gemini-4-neon-high", 4, 1, 2)
+            e_neo["claims"] = _sample_verdict(unique=2)["claims"]
+            ledger_f["entries"].append(e_neo)
+        wavecritiques.summarize_ledger(ledger_f, seed=11)
+        # Mutate the live entry and point plan_dir/audit_dir at nonexistent paths, then re-read report.
+        for e in ledger_f["entries"]:
+            if e["task"] == "t106":
+                e["value"] = 1
+                e["claims"] = []
+                e["critique_text"] = "MUTATED"
+        table_f = os.path.join(self.tmp, "ledger-frozen.json")
+        wavecritiques.save_ledger(table_f, ledger_f)
+        rc_f, out_f, err_f = self._run_cmd([self.wave_path, "--table", table_f], {"wave": "w1", "tasks": []})
+        self.assertEqual((rc_f, err_f), (0, ""))
+        self.assertIn("FROZEN CRITIQUE t106", out_f)
+        self.assertIn("FROZEN ANSWER t106", out_f)
+        self.assertIn("claim 1: [yes/design/review_catches=False/improved]", out_f)
+        self.assertNotIn("MUTATED", out_f)
 
 
 if __name__ == "__main__":

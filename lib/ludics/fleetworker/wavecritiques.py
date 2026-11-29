@@ -88,16 +88,19 @@ CROSS-WAVE LEDGER, THRESHOLD, AND SPOT-CHECK:
     and written via ``wavebrief.write_atomically``). Entries key on ``(repository, wave, task,
     merge_sha)``, reusing already-scored rows on rerun unless ``--force``. Retains each entry's
     critique and worker answers so the ledger travels cleanly across coordinator boxes.
-  - Grouping is by underlying worker model identity (splitting ``model/effort`` into
-    ``worker_model`` and ``worker_effort``, falling back to ``worker_kind`` when blank), reporting
-    exact per-model means and per-judge-family slices without hard-coding a numeric tolerance for
-    "about two". Readiness requires ``>= 6`` valid critiques (including genuine zero-catch
-    verdicts) per participating worker model across at least two models.
+  - Grouping is by underlying identified worker model (splitting ``model/effort`` into
+    ``worker_model`` and ``worker_effort``); rows lacking an explicit worker model stay visible
+    as ``(unidentified <kind>)`` but are excluded from cross-model comparisons, readiness, and
+    spot-check selection. Reports exact per-model means and per-judge-family slices without
+    hard-coding a numeric tolerance for "about two". Readiness requires ``>= 6`` valid critiques
+    (including genuine zero-catch verdicts) per identified worker model across at least two models.
   - On first crossing, one spot-check packet (``highest``, ``lowest``, and one ``random`` remaining
-    critique across models) is frozen in the ledger with full snapshots of each selected verdict,
-    critique, and worker answer so retries and ``--force`` re-audits never mutate the reviewed
-    packet. ``--record-decision agree|disagree --reason <text>`` records the maintainer's verdict
-    against that packet; a recorded disagreement closes the packet with no critic switch.
+    critique across identified models) is frozen in the ledger with full snapshots of each selected
+    verdict (including per-claim judgments), critique, and worker answer; the report displays that
+    frozen evidence directly so retries, ``--force`` re-audits, and missing scratch directories
+    never mutate or break the reviewed packet. ``--record-decision agree|disagree --reason <text>``
+    records the maintainer's verdict against that packet (identical retries are idempotent; a
+    conflicting second decision is refused so a recorded disagreement stays closed with no switch).
 
 Exit: 0 clean (including 0 eligible tasks in the wave, printing the running ledger); 1 missing or
 refused board, corrupt ledger, no frozen packet for ``--record-decision``, or all eligible tasks
@@ -125,7 +128,7 @@ from datetime import datetime, timezone
 from typing import Any, assert_never, cast
 
 from ludics import agy, bgrun, claude as claude_cli, cli, proc
-from ludics.fleetworker import takeover, waveab, waveabpairs, wavedrive
+from ludics.fleetworker import takeover, waveab, waveabpairs, wavedrive, wavereview
 from ludics.fleetworker.config import Config
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.transport import err
@@ -235,10 +238,6 @@ class GatheredTask:
     @property
     def entry_key(self) -> str:
         return f"{self.repository}:{self.wave}:{self.task}:{self.merge_sha}"
-
-    @property
-    def model_group(self) -> str:
-        return self.worker_model or self.worker_kind
 
 
 @dataclass(frozen=True)
@@ -495,26 +494,6 @@ def select_neutral_judge(
 
 # --- JSON extraction and fallback -----------------------------------------------------------------
 
-def _codex_jsonl_message(stdout: str) -> str:
-    """Last completed ``agent_message`` text from ``codex exec --json`` stdout, or ''."""
-    last = ""
-    for raw in stdout.split("\n"):
-        try:
-            event: Any = json.loads(raw)
-        except ValueError:
-            continue
-        if not isinstance(event, dict):
-            continue
-        fields = cast(dict[str, Any], event)
-        item = fields.get("item")
-        if fields.get("type") == "item.completed" and isinstance(item, dict):
-            item_dict = cast(dict[str, Any], item)
-            text = item_dict.get("text")
-            if item_dict.get("type") == "agent_message" and isinstance(text, str) and text.strip():
-                last = text
-    return last
-
-
 def unwrap_provider_output(family: str, raw: str) -> tuple[str, str]:
     """Extract the model's final text from a provider CLI's output envelope."""
     if family == "gemini":
@@ -667,35 +646,50 @@ def _extract_single_int(pattern: re.Pattern[str], text: str, lo: int, hi: int | 
     return val, ""
 
 
-def _recover_claims_fallback(text: str) -> list[dict[str, Any]]:
-    """Recover individual claim dicts inside ``"claims": [...]`` via ``raw_decode`` then closed regex."""
+def _recover_claims_fallback(text: str) -> tuple[list[dict[str, Any]] | None, str]:
+    """Recover individual claim dicts inside ``"claims": [...]`` via ``raw_decode`` then closed regex.
+
+    Fails closed (returns ``(None, reason)``) if any claim object inside ``"claims"`` has invalid
+    schema or enum values rather than silently dropping bad claims.
+    """
     m = _RE_CLAIMS_START.search(text)
     if m is None:
-        return []
+        return [], ""
     tail = text[m.end():]
     dec = json.JSONDecoder()
     claims: list[dict[str, Any]] = []
     prev_end = 0
     pos = tail.find("{")
+    saw_malformed_block = False
     while pos != -1:
         if "]" in tail[prev_end:pos]:
             break
         try:
             obj, end = dec.raw_decode(tail, pos)
-            checked = _validate_claim(obj)
-            if checked is not None:
-                claims.append(checked)
-                prev_end = end
-                pos = tail.find("{", end)
-                continue
         except ValueError:
-            pass
-        pos = tail.find("{", pos + 1)
-    if claims:
-        return claims
+            saw_malformed_block = True
+            pos = tail.find("{", pos + 1)
+            continue
+        checked = _validate_claim(obj)
+        if checked is None:
+            return None, "invalid claim object inside claims array"
+        claims.append(checked)
+        prev_end = end
+        pos = tail.find("{", end)
+
+    if claims and not saw_malformed_block:
+        return claims, ""
 
     # Narrow per-object regex fallback when braces hold minor syntax errors (e.g. trailing comma).
-    for block_match in _RE_CLAIM_BLOCK.finditer(tail):
+    # Bound scan to the claims section before top-level scalar keys so trailing objects are ignored.
+    end_bound = len(tail)
+    for pat in (_RE_VALUE, _RE_NOISE, _RE_UNIQUE):
+        m_end = pat.search(tail)
+        if m_end is not None and m_end.start() < end_bound:
+            end_bound = m_end.start()
+    claims_slice = tail[:end_bound]
+    recovered: list[dict[str, Any]] = []
+    for block_match in _RE_CLAIM_BLOCK.finditer(claims_slice):
         block = block_match.group(0)
         m_real = _RE_FIELD_REAL.search(block)
         m_kind = _RE_FIELD_KIND.search(block)
@@ -703,13 +697,13 @@ def _recover_claims_fallback(text: str) -> list[dict[str, Any]]:
         m_mis = _RE_FIELD_MISATTR.search(block)
         m_rev = _RE_FIELD_REVIEW.search(block)
         if not (m_real and m_kind and m_out and m_mis and m_rev):
-            continue
+            return None, "incomplete claim object in malformed claims array"
         real, kind, outcome = m_real.group(1), m_kind.group(1), m_out.group(1)
         if real not in VALID_REAL or kind not in VALID_KIND or outcome not in VALID_OUTCOME:
-            continue
+            return None, f"invalid claim enum in malformed claims array (real={real!r}, kind={kind!r}, outcome={outcome!r})"
         m_claim = _RE_FIELD_CLAIM.search(block)
         m_note = _RE_FIELD_NOTE.search(block)
-        claims.append({
+        recovered.append({
             "claim": _unescape_json_str(m_claim.group(1)) if m_claim else "",
             "real": real,
             "misattributed": m_mis.group(1) == "true",
@@ -718,7 +712,7 @@ def _recover_claims_fallback(text: str) -> list[dict[str, Any]]:
             "outcome": outcome,
             "note": _unescape_json_str(m_note.group(1)) if m_note else "",
         })
-    return claims
+    return recovered, ""
 
 
 def parse_verdict_text(text: str) -> tuple[dict[str, Any] | None, str, str]:
@@ -749,6 +743,8 @@ def parse_verdict_text(text: str) -> tuple[dict[str, Any] | None, str, str]:
                 saw_invalid_verdict_json = True
             pos = text.find("{", pos + 1)
 
+    if saw_invalid_verdict_json:
+        return None, "", "verdict JSON failed schema validation"
     if len(valid_objs) == 1:
         return valid_objs[0], "json", ""
     if len(valid_objs) > 1:
@@ -756,8 +752,6 @@ def parse_verdict_text(text: str) -> tuple[dict[str, Any] | None, str, str]:
         if len(sigs) == 1:
             return valid_objs[0], "json_dedup", ""
         return None, "", f"conflicting JSON verdict objects ({len(sigs)} distinct verdicts)"
-    if saw_invalid_verdict_json:
-        return None, "", "verdict JSON failed schema validation"
 
     # Stage 2: narrow regex fallback for malformed outer JSON.
     value, err_v = _extract_single_int(_RE_VALUE, text, 1, 5, "value")
@@ -767,7 +761,9 @@ def parse_verdict_text(text: str) -> tuple[dict[str, Any] | None, str, str]:
     if problems or value is None or noise is None or unique is None:
         return None, "", f"no valid verdict JSON found ({'; '.join(problems)})"
 
-    claims = _recover_claims_fallback(text)
+    claims, claims_err = _recover_claims_fallback(text)
+    if claims is None:
+        return None, "", f"regex fallback rejected: {claims_err}"
     qualifying = _qualifying_design_claims(claims)
     if unique > qualifying:
         return None, "", (
@@ -889,8 +885,31 @@ def _first_nonblank_line(text: str) -> str:
     return ""
 
 
+def _snapshot_comment_ids(issue_snapshot: dict[str, Any] | None) -> set[str]:
+    if issue_snapshot is None:
+        return set()
+    raw = issue_snapshot.get("comments")
+    if not isinstance(raw, list):
+        return set()
+    ids: set[str] = set()
+    for c in cast(list[Any], raw):
+        if isinstance(c, dict):
+            url = str(cast(dict[str, Any], c).get("url") or "")
+            m = _ISSUECOMMENT_URL_RE.search(url)
+            if m:
+                ids.add(m.group(1))
+            cid = cast(dict[str, Any], c).get("id")
+            if isinstance(cid, str) and cid:
+                ids.add(cid)
+    return ids
+
+
 def _planning_cutoff_iso(plan_dir: str, issue_snapshot: dict[str, Any] | None, launched_at: str | None) -> str:
-    """UTC ISO cutoff before which issue comments are pre-planning (never worker answers)."""
+    """UTC ISO cutoff before which unlinked issue comments are pre-planning (never worker answers).
+
+    Prefers stable timestamps (pre-planning ``issue.json`` comments, then board ``launched_at``)
+    over ``plan-brief.md`` filesystem mtime, which can shift when a plan directory is copied.
+    """
     if issue_snapshot is not None:
         raw_comments = issue_snapshot.get("comments")
         if isinstance(raw_comments, list) and raw_comments:
@@ -901,11 +920,13 @@ def _planning_cutoff_iso(plan_dir: str, issue_snapshot: dict[str, Any] | None, l
             ]
             if stamps:
                 return max(stamps)
+    if launched_at and launched_at.strip():
+        return launched_at.strip()
     brief_path = os.path.join(plan_dir, "plan-brief.md")
     if os.path.isfile(brief_path):
         mtime = os.path.getmtime(brief_path)
         return datetime.fromtimestamp(mtime, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    return launched_at or ""
+    return ""
 
 
 def select_reconciled_comment(
@@ -915,32 +936,45 @@ def select_reconciled_comment(
     *,
     pr_body: str = "",
     cutoff_iso: str = "",
+    pre_planning_ids: set[str] | None = None,
 ) -> tuple[str, bool]:
     """Select the worker's posted final reconciled-plan comment answering the critique.
 
-    Prefers the exact ``## Reconciled plan (<wave>, <task>)`` heading from
-    ``issue-wave/templates/shared/planning-paired+critique.md``, then PR-body corroborated
-    ``#issuecomment-<id>`` with a reconciled heading, then post-planning ``## Reconciled plan`` /
-    ``## From the critique`` / ``## From the second plan`` comments.
+    Resolves an explicit PR-body ``#issuecomment-<id>`` link FIRST (before applying timestamp
+    heuristics that can break when a plan directory is copied), excluding only comments already
+    present in the pre-planning ``issue.json`` snapshot. Then applies ``cutoff_iso`` to unlinked
+    candidates, preferring ``## Reconciled plan (<wave>, <task>)``, ``## Reconciled plan``, and
+    ``## From the critique`` / ``## From the second plan``.
     """
+    excluded_ids = pre_planning_ids or set()
+    nonblank: list[dict[str, Any]] = [
+        c for c in comments if isinstance(c.get("body"), str) and str(c["body"]).strip()
+    ]
+
+    # 1. Explicit PR-body #issuecomment-<id> link with a reconciled-plan heading (independent of mtime cutoff).
+    linked_ids = set(_ISSUECOMMENT_URL_RE.findall(pr_body))
+    if linked_ids:
+        for c in reversed(nonblank):
+            url = str(c.get("url") or "")
+            cid = str(c.get("id") or "")
+            m_url = _ISSUECOMMENT_URL_RE.search(url)
+            url_id = m_url.group(1) if m_url else ""
+            if url_id and url_id in linked_ids and url_id not in excluded_ids and cid not in excluded_ids:
+                body_text = str(c["body"])
+                if _RECONCILED_HEADING_RE.search(_first_nonblank_line(body_text)) or _FROM_SECTION_RE.search(body_text):
+                    return body_text, True
+
     post: list[dict[str, Any]] = []
-    for c in comments:
-        body = c.get("body")
-        if not isinstance(body, str) or not body.strip():
+    for c in nonblank:
+        url = str(c.get("url") or "")
+        cid = str(c.get("id") or "")
+        m_url = _ISSUECOMMENT_URL_RE.search(url)
+        if (m_url and m_url.group(1) in excluded_ids) or (cid and cid in excluded_ids):
             continue
         created = c.get("createdAt")
         if cutoff_iso and isinstance(created, str) and created <= cutoff_iso:
             continue
         post.append(c)
-
-    # 1. PR body linked #issuecomment-<id> with a reconciled-plan heading (the exact plan the PR cites)
-    linked_ids = set(_ISSUECOMMENT_URL_RE.findall(pr_body))
-    if linked_ids:
-        for c in reversed(post):
-            url = str(c.get("url") or "")
-            m_url = _ISSUECOMMENT_URL_RE.search(url)
-            if m_url and m_url.group(1) in linked_ids and _RECONCILED_HEADING_RE.search(_first_nonblank_line(str(c["body"]))):
-                return str(c["body"]), True
 
     # 2. Exact heading: ## Reconciled plan (<wave>, <task>)
     exact_pat = re.compile(
@@ -1038,17 +1072,36 @@ def split_model_effort(raw_model: str) -> tuple[str, str]:
 
 
 def _safe_task_dir(out_dir: str, task: str) -> str | None:
-    """Return ``<out_dir>/<task>`` only if ``task`` is one safe component inside ``out_dir``."""
+    """Return ``<out_dir>/<task>`` only if ``task`` is one safe, non-symlinked directory inside ``out_dir``."""
     if not WORD.fullmatch(task):
         return None
     base_real = os.path.realpath(out_dir)
-    target = os.path.abspath(os.path.join(base_real, task))
+    target = os.path.join(base_real, task)
+    if os.path.islink(target):
+        return None
+    resolved = os.path.realpath(target)
     try:
-        if os.path.commonpath([base_real, target]) != base_real or target == base_real:
+        if os.path.commonpath([base_real, resolved]) != base_real or resolved == base_real:
             return None
     except ValueError:
         return None
-    return target
+    return resolved
+
+
+def _safe_child_dir(parent_dir: str, name: str) -> str | None:
+    """Create/validate a non-symlinked child directory resolved strictly inside ``parent_dir``."""
+    parent_real = os.path.realpath(parent_dir)
+    child = os.path.join(parent_real, name)
+    if os.path.islink(child) or (os.path.lexists(child) and not os.path.isdir(child)):
+        return None
+    os.makedirs(child, exist_ok=True)
+    child_real = os.path.realpath(child)
+    try:
+        if os.path.commonpath([parent_real, child_real]) != parent_real or child_real == parent_real:
+            return None
+    except ValueError:
+        return None
+    return child_real
 
 
 def gather_wave_critiques(
@@ -1186,7 +1239,12 @@ def gather_wave_critiques(
 
         pr_body = str(pr_dict.get("body") or "")
         reconciled_raw, has_reconciled = select_reconciled_comment(
-            live_comments, wave.wave, task, pr_body=pr_body, cutoff_iso=cutoff_iso,
+            live_comments,
+            wave.wave,
+            task,
+            pr_body=pr_body,
+            cutoff_iso=cutoff_iso,
+            pre_planning_ids=_snapshot_comment_ids(issue_snapshot),
         )
 
         planner_delivered, second_plan_raw = _peer_plan_delivered(plan_dir)
@@ -1205,8 +1263,19 @@ def gather_wave_critiques(
 
         # Scrub model/family/profile names in prose; leave final.diff intact.
         terms = _scrub_terms(wave, worker_model_raw, critic_model, planner_model)
-        in_dir = os.path.join(task_out, "in")
-        os.makedirs(in_dir, exist_ok=True)
+        in_dir = _safe_child_dir(task_out, "in")
+        if in_dir is None:
+            errors.append(f"{task}: staging directory under {out_dir} is symlinked or invalid")
+            continue
+        staged_bad = False
+        for fname in ("task.md", "worker-plan.md", "second-plan.md", "critique.md", "reconciled-plan.md", "final.diff"):
+            fpath = os.path.join(in_dir, fname)
+            if os.path.islink(fpath):
+                errors.append(f"{task}: refusing to overwrite symlinked staging file {fpath}")
+                staged_bad = True
+                break
+        if staged_bad:
+            continue
         for fname, raw_text in (
             ("task.md", task_md_raw),
             ("worker-plan.md", worker_plan_raw),
@@ -1386,9 +1455,10 @@ def run_judge(
         owner = f"wave-audit:{task.wave}:{task.task}"
         try:
             with _disposable_agy_clone(wave.checkout, task.merge_sha, owner) as clone_dir:
-                audit_root = os.path.join(clone_dir, ".audit")
+                # Allocate a fresh audit-owned staging dir inside the clone so no tracked symlink can intercept writes.
+                audit_root = tempfile.mkdtemp(prefix=".ludics-audit-", dir=clone_dir)
                 clone_in = os.path.join(audit_root, "in")
-                os.makedirs(clone_in, exist_ok=True)
+                os.mkdir(clone_in)
                 for name in ("task.md", "worker-plan.md", "second-plan.md", "critique.md", "reconciled-plan.md", "final.diff"):
                     shutil.copyfile(os.path.join(task.in_dir, name), os.path.join(clone_in, name))
                 clone_dir_file = os.path.join(audit_root, "direction.md")
@@ -1508,7 +1578,9 @@ def run_judge(
             return None, f"codex judge timed out after {opts.timeout}s"
         if done.rc != 0:
             return None, f"codex judge exited {done.rc}"
-        answer_text = _read_text(answer_path) if _nonempty(answer_path) else _codex_jsonl_message(done.stdout)
+        answer_text, codex_why = wavereview.final_message("codex", done.stdout, answer_path)
+        if codex_why:
+            return None, f"codex judge gave no response ({codex_why})"
         unwrapped, why = unwrap_provider_output("codex", answer_text)
         if why:
             return None, why
@@ -1593,7 +1665,7 @@ def build_entry(task: GatheredTask, outcome: JudgeOutcome) -> dict[str, Any]:
         "pr": task.pr,
         "merge_sha": task.merge_sha,
         "worker_kind": task.worker_kind,
-        "worker_model": task.model_group,
+        "worker_model": task.worker_model,
         "worker_effort": task.worker_effort,
         "worker_profile": task.worker_profile,
         "planner_model": task.planner_model,
@@ -1651,9 +1723,24 @@ def _score_key(entry: dict[str, Any]) -> tuple[int, int, int, str, str, str]:
     )
 
 
+def _entry_model_info(entry: dict[str, Any]) -> tuple[str, bool]:
+    """Return ``(group_label, identified)`` for a ledger entry.
+
+    Rows without an explicit worker model (or with only a bare kind name) stay visible in the
+    table but are excluded from cross-model comparisons and readiness counts.
+    """
+    raw = str(entry.get("worker_model") or "").strip()
+    base, _ = split_model_effort(raw)
+    if base and base not in KINDS:
+        return base, True
+    kind = str(entry.get("worker_kind") or "unknown").strip() or "unknown"
+    return f"(unidentified {kind})", False
+
+
 def _spot_snapshot(role: str, entry: dict[str, Any]) -> dict[str, Any]:
     """Self-contained frozen snapshot of a spot-check selection so later --force re-audits never mutate it."""
-    base_model, effort = split_model_effort(str(entry.get("worker_model") or entry.get("worker_kind") or "unknown"))
+    model_label, _ = _entry_model_info(entry)
+    _, effort = split_model_effort(str(entry.get("worker_model") or ""))
     return {
         "role": role,
         "key": str(entry["key"]),
@@ -1661,7 +1748,7 @@ def _spot_snapshot(role: str, entry: dict[str, Any]) -> dict[str, Any]:
         "task": str(entry["task"]),
         "issue": str(entry["issue"]),
         "pr": str(entry["pr"]),
-        "worker_model": base_model,
+        "worker_model": model_label,
         "worker_effort": str(entry.get("worker_effort") or effort),
         "critic_model": str(entry["critic_model"]),
         "judge_family": str(entry["judge_family"]),
@@ -1670,6 +1757,8 @@ def _spot_snapshot(role: str, entry: dict[str, Any]) -> dict[str, Any]:
         "unique_design_catches": int(entry["unique_design_catches"]),
         "real_design_not_review": int(entry["real_design_not_review"]),
         "summary": str(entry.get("summary", "")),
+        "claims": list(cast(list[dict[str, Any]], entry.get("claims", []))),
+        "misguided_patterns": list(cast(list[str], entry.get("misguided_patterns", []))),
         "plan_dir": str(entry.get("plan_dir", "")),
         "audit_dir": str(entry.get("audit_dir", "")),
         "critique_text": str(entry.get("critique_text", "")),
@@ -1677,18 +1766,13 @@ def _spot_snapshot(role: str, entry: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _entry_model_group(entry: dict[str, Any]) -> str:
-    raw = str(entry.get("worker_model") or entry.get("worker_kind") or "unknown")
-    base, _ = split_model_effort(raw)
-    return base or str(entry.get("worker_kind") or "unknown")
-
-
 def select_spot_checks(entries: list[dict[str, Any]], seed: int | None = None) -> dict[str, Any]:
-    """Select highest-scored, lowest-scored, and one random remaining critique across models."""
+    """Select highest-scored, lowest-scored, and one random remaining critique across identified models."""
+    identified = [e for e in entries if _entry_model_info(e)[1]]
     chosen_seed = seed if seed is not None else secrets.randbelow(2**31)
-    by_model = collections.Counter(_entry_model_group(e) for e in entries)
-    highest = max(entries, key=_score_key)
-    remaining_after_high = [e for e in entries if e["key"] != highest["key"]]
+    by_model = collections.Counter(_entry_model_info(e)[0] for e in identified)
+    highest = max(identified, key=_score_key)
+    remaining_after_high = [e for e in identified if e["key"] != highest["key"]]
     selections: list[dict[str, Any]] = [_spot_snapshot("highest", highest)]
     if remaining_after_high:
         lowest = min(remaining_after_high, key=_score_key)
@@ -1717,13 +1801,16 @@ def _mean(vals: list[int | float]) -> float | None:
 def summarize_ledger(ledger: dict[str, Any], *, seed: int | None = None, freeze_spot_check: bool = True) -> dict[str, Any]:
     """Compute per-worker-model aggregates, per-judge slices, readiness, and frozen spot-check."""
     entries = cast(list[dict[str, Any]], ledger["entries"])
-    by_model: dict[str, list[dict[str, Any]]] = collections.defaultdict(list)
+    by_model: dict[str, tuple[bool, list[dict[str, Any]]]] = {}
     for e in entries:
-        by_model[_entry_model_group(e)].append(e)
+        label, ident = _entry_model_info(e)
+        if label not in by_model:
+            by_model[label] = (ident, [])
+        by_model[label][1].append(e)
 
     model_rows: list[dict[str, Any]] = []
     for model_name in sorted(by_model):
-        group = by_model[model_name]
+        ident, group = by_model[model_name]
         critics = dict(sorted(collections.Counter(str(e.get("critic_model", "")) for e in group).items()))
         judges = dict(sorted(collections.Counter(str(e.get("judge_family", "")) for e in group).items()))
         by_judge: dict[str, list[dict[str, Any]]] = collections.defaultdict(list)
@@ -1742,6 +1829,7 @@ def summarize_ledger(ledger: dict[str, Any], *, seed: int | None = None, freeze_
         ]
         model_rows.append({
             "worker_model": model_name,
+            "identified": ident,
             "n": len(group),
             "claims_per_crit": _mean([int(e["claims_total"]) for e in group]),
             "real_yes": sum(int(e["real_yes"]) for e in group),
@@ -1758,8 +1846,10 @@ def summarize_ledger(ledger: dict[str, Any], *, seed: int | None = None, freeze_
             "judge_slices": judge_slices,
         })
 
-    counts = {row["worker_model"]: int(row["n"]) for row in model_rows}
-    ready = len(model_rows) >= 2 and all(int(row["n"]) >= MIN_CRITIQUES_PER_MODEL for row in model_rows)
+    identified_rows = [row for row in model_rows if row["identified"]]
+    counts = {row["worker_model"]: int(row["n"]) for row in identified_rows}
+    unidentified_counts = {row["worker_model"]: int(row["n"]) for row in model_rows if not row["identified"]}
+    ready = len(identified_rows) >= 2 and all(int(row["n"]) >= MIN_CRITIQUES_PER_MODEL for row in identified_rows)
 
     spot_check = cast(dict[str, Any] | None, ledger.get("spot_check"))
     newly_frozen = False
@@ -1774,13 +1864,12 @@ def summarize_ledger(ledger: dict[str, Any], *, seed: int | None = None, freeze_
         for item in cast(list[dict[str, Any]], spot_check.get("selections", [])):
             # Prefer the frozen snapshot embedded in the packet; fall back to key lookup only for legacy packets.
             if "value" in item and "worker_model" in item:
-                spot_details.append({k: v for k, v in item.items() if k not in ("critique_text", "reconciled_answer_text")})
+                spot_details.append(dict(item))
                 continue
             e = entry_by_key.get(str(item.get("key", "")))
             if e is None:
                 continue
-            snap = _spot_snapshot(str(item["role"]), e)
-            spot_details.append({k: v for k, v in snap.items() if k not in ("critique_text", "reconciled_answer_text")})
+            spot_details.append(_spot_snapshot(str(item["role"]), e))
 
     return {
         "version": VERSION,
@@ -1788,6 +1877,7 @@ def summarize_ledger(ledger: dict[str, Any], *, seed: int | None = None, freeze_
         "threshold_per_model": MIN_CRITIQUES_PER_MODEL,
         "ready": ready,
         "counts": counts,
+        "unidentified_counts": unidentified_counts,
         "models": model_rows,
         "spot_check": spot_check,
         "spot_check_details": spot_details,
@@ -1859,15 +1949,29 @@ def format_report(
         spot = cast(dict[str, Any] | None, summary["spot_check"])
         if spot is not None:
             decision = cast(dict[str, Any] | None, spot.get("decision"))
-            lines.append(f"SPOT-CHECK PACKET {spot['id']} (seed={spot['seed']}):")
+            lines.append(f"SPOT-CHECK PACKET {spot['id']} (seed={spot['seed']}, frozen in {table_path}):")
             for item in cast(list[dict[str, Any]], summary["spot_check_details"]):
                 lines.append(
                     f"  - [{item['role']}] {item['wave']} {item['task']} ({item['issue']} PR #{item['pr']}) "
                     f"worker={item['worker_model']} critic={item['critic_model']} judge={item['judge_family']} "
-                    f"value={item['value']} noise={item['noise']} unique_design={item['unique_design_catches']} "
-                    f"critique={os.path.join(item['plan_dir'], 'critique.md')} "
-                    f"answers={os.path.join(item['audit_dir'], 'in', 'reconciled-plan.md')}"
+                    f"value={item['value']} noise={item['noise']} unique_design={item['unique_design_catches']}"
                 )
+                if item.get("summary"):
+                    lines.append(f"    summary: {item['summary']}")
+                for idx, cl in enumerate(cast(list[dict[str, Any]], item.get("claims", [])), 1):
+                    lines.append(
+                        f"    claim {idx}: [{cl.get('real')}/{cl.get('kind')}/"
+                        f"review_catches={cl.get('review_would_catch')}/{cl.get('outcome')}] "
+                        f"{cl.get('claim', '')} ({cl.get('note', '')})"
+                    )
+                crit_text = str(item.get("critique_text") or "").strip()
+                ans_text = str(item.get("reconciled_answer_text") or "").strip()
+                if crit_text:
+                    lines.append("    --- frozen critique ---")
+                    lines.extend(f"    {ln}" for ln in crit_text.splitlines())
+                if ans_text:
+                    lines.append("    --- frozen worker answers ---")
+                    lines.extend(f"    {ln}" for ln in ans_text.splitlines())
             if decision is None:
                 lines.append(
                     "DECISION: pending maintainer spot-check — inspect the critiques with worker answers above, "
@@ -1892,7 +1996,7 @@ def format_report(
 def cmd_audit_critiques(cfg: Config, args: list[str]) -> int:
     opts = parse_args(args)
     wave = load_wave(opts.wave_path, "audit-critiques")
-    table_path = opts.table_path or os.path.join(cfg.state, "critique-audit.json")
+    table_path = opts.table_path or os.path.join(cfg.path(cfg.state), "critique-audit.json")
     out_dir = opts.out_dir or os.path.join(wave.directory, "critique-audit")
 
     # Fast path: record maintainer decision against an already-frozen spot-check packet.
@@ -1907,13 +2011,24 @@ def cmd_audit_critiques(cfg: Config, args: list[str]) -> int:
             if spot is None:
                 err(f"WAVE AUDIT-CRITIQUES REFUSED: {table_path} has no frozen spot-check packet yet")
                 return 1
-            spot["decision"] = {
-                "verdict": opts.record_decision,
-                "reason": opts.reason,
-                "recorded_at": utc_now(),
-            }
-            save_ledger(table_path, ledger)
-            summary = summarize_ledger(ledger, freeze_spot_check=False)
+            existing = cast(dict[str, Any] | None, spot.get("decision"))
+            if existing is not None:
+                if existing.get("verdict") == opts.record_decision and existing.get("reason") == opts.reason:
+                    summary = summarize_ledger(ledger, freeze_spot_check=False)
+                else:
+                    err(
+                        f"WAVE AUDIT-CRITIQUES REFUSED: spot-check packet {spot.get('id')} already closed with "
+                        f"decision {existing.get('verdict')!r} (reason: {existing.get('reason')!r})"
+                    )
+                    return 1
+            else:
+                spot["decision"] = {
+                    "verdict": opts.record_decision,
+                    "reason": opts.reason,
+                    "recorded_at": utc_now(),
+                }
+                save_ledger(table_path, ledger)
+                summary = summarize_ledger(ledger, freeze_spot_check=False)
         if opts.as_json:
             cli.say(json.dumps({"table": table_path, "summary": summary}, indent=2))
         else:
@@ -1962,7 +2077,8 @@ def cmd_audit_critiques(cfg: Config, args: list[str]) -> int:
         if opts.dry_run:
             jmodel, jeffort = _judge_model_and_effort(fam, opts)
             dry_run_plan.append(
-                f"{task.task}: worker={task.model_group} ({task.worker_kind}) critic={task.critic_model} ({task.critic_family}) "
+                f"{task.task}: worker={task.worker_model or f'(unidentified {task.worker_kind})'} ({task.worker_kind}) "
+                f"critic={task.critic_model} ({task.critic_family}) "
                 f"-> judge={fam} ({jmodel}{('/' + jeffort) if jeffort else ''})"
             )
 
