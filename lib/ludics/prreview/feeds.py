@@ -69,6 +69,10 @@ class Snapshot:
     # gate and the exit's thread count share it.
     threads_pr: str = ""
     threads: OpenThreads | None = None
+    # Head SHAs whose commit-date read failed during this poll round: kept only while the snapshot
+    # is armed so item classification in watch.round() and the state read right after it share one
+    # failed lookup and agree, while the next poll retries (ludics#1403).
+    failed_commits: set[str] = field(default_factory=lambda: set[str]())
 
     def clear(self) -> None:
         self.feeds_pr = ""
@@ -79,6 +83,7 @@ class Snapshot:
         self.review_cache = {}
         self.threads_pr = ""
         self.threads = None
+        self.failed_commits = set()
 
     def arm(self) -> None:
         """``snapshot_arm``: a new round, nothing observed before it readable as part of it."""

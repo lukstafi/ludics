@@ -12,6 +12,7 @@ shell's string, with the leading ``|`` fields the ``failed``, ``nudged`` and ``u
 carry.
 """
 
+from datetime import datetime, timezone
 import json
 import os
 import re
@@ -181,9 +182,13 @@ def instant(at: Json) -> str:
 
 def _commit_read(ctx: Ctx, sha: str) -> str:
     """The head commit's committer date, or "" when the read failed. A read that answered is
-    kept on the context by SHA (a commit's date never changes); a failed one is read again."""
+    kept on the context by SHA (a commit's date never changes); a failed one is remembered only
+    for the armed poll snapshot so one poll's item classification and state read share the failure
+    and neither repeat retry delays nor disagree, while the next poll retries."""
     if sha in ctx.commit_dates:
         return ctx.commit_dates[sha]
+    if ctx.snap.armed and sha in ctx.snap.failed_commits:
+        return ""
     result = ctx.session.retry(
         "read", ["api", f"repos/{ctx.repo}/commits/{sha}", "--jq", ".commit.committer.date"]
     )
@@ -192,6 +197,8 @@ def _commit_read(ctx: Ctx, sha: str) -> str:
             ctx.commit_dates[sha] = out
             return out
         case GhFailed() | GhUnanswered():
+            if ctx.snap.armed:
+                ctx.snap.failed_commits.add(sha)
             return ""
         case _:
             assert_never(result)
@@ -1320,7 +1327,7 @@ def comment_about_other_head(
     comment: Json,
     head: Head,
     *,
-    round_commit_dates: dict[str, str] | None = None,
+    first_seen: int | None = None,
 ) -> bool:
     """Is an unstamped reviewer issue comment (``commit=-`` in ``poll``) provably about an earlier
     head, so ``watch`` scrolls past it as ``NOT about head`` rather than ending the wait
@@ -1334,13 +1341,15 @@ def comment_about_other_head(
       (ludics#815): True when ``created_at`` is a valid GitHub ISO timestamp (``_ISO_STAMP``),
       ``head``'s commit date reads (``age_of(head_at, now) is not None``), and
       ``instant(created_at) < instant(floor)`` where ``floor`` is
-      ``_arrival_floor(ctx, head_at, head.created)``. Strict ``<`` leaves same-second ties
-      actionable rather than advancing the watermark past a failure posted in the same second the
-      PR opened or the head was committed.
+      ``_arrival_floor(ctx, head_at, head.created)`` capped at ``first_seen`` (the epoch second
+      this watch first observed ``head.sha``, formatted in UTC). Strict ``<`` leaves same-second
+      ties actionable, and capping at ``first_seen`` ensures a commit whose committer clock runs
+      ahead of GitHub's cannot discard a receipt or failure that arrived after this watch already
+      saw that head.
 
-    When ``round_commit_dates`` is supplied by one poll round, a commit-date read (including an
-    empty failed answer) is reused across that poll so an outage does not multiply retry delays;
-    successful reads remain cached on ``ctx.commit_dates`` across polls.
+    Failed commit-date lookups are shared for the lifetime of the armed poll snapshot via
+    ``_commit_read`` (``ctx.snap.failed_commits``), so ``watch.round()`` and ``gated_state()``
+    never repeat retry delays or disagree within one poll, while the next poll retries.
 
     Not read / returns False (fail-closed): any other reviewer comment (arbitrary findings prose or
     unrecognized connector messages), an unread head (``not head.sha``), an unreadable or future
@@ -1361,15 +1370,14 @@ def comment_about_other_head(
     at = idx(comment, "created_at")
     if not isinstance(at, str) or not _ISO_STAMP.fullmatch(at):
         return False
-    if round_commit_dates is not None and head.sha in round_commit_dates:
-        head_at = round_commit_dates[head.sha]
-    else:
-        head_at = _commit_read(ctx, head.sha)
-        if round_commit_dates is not None:
-            round_commit_dates[head.sha] = head_at
+    head_at = _commit_read(ctx, head.sha)
     if age_of(head_at, ctx.clock.time()) is None:
         return False
     floor = _arrival_floor(ctx, head_at, head.created)
+    if first_seen is not None:
+        seen_at = datetime.fromtimestamp(first_seen, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        if instant(seen_at) < instant(floor):
+            floor = seen_at
     return instant(at) < instant(floor)
 
 

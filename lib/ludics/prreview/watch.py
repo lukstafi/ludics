@@ -18,9 +18,9 @@ parent commit (``git show 14f2ca7:ship-pr/scripts/pr-review.sh``); read them bef
   (``commit=-``) are treated as ``NOT about head`` only through ``state.comment_about_other_head``'s
   fail-closed allowlist (``INIT_FAILURE_GIT_RE`` naming another ``Provided git ref``, or
   ``INIT_FAILURE_ENV_RE``, ref-less ``INIT_FAILURE_GIT_RE``, or ``COMMITLESS_RECEIPT_RE`` strictly
-  before the head's readable arrival floor). Any other unstamped comment, same-second ties,
-  any unstamped ``inline``/``review`` item, an unread head, or an unreadable/future commit date
-  stays actionable and ends the wait as before;
+  before the head's readable arrival floor capped at this watch's first sight of that head). Any
+  other unstamped comment, same-second ties, any unstamped ``inline``/``review`` item, an unread
+  head, or an unreadable/future commit date stays actionable and ends the wait as before;
 - every verdict that says "nothing is coming" polls once more first, re-reads the state, and is
   withheld (exit 3) when either did not answer -- a nudge over a round that just landed clears
   the 👍 it was about to get;
@@ -427,7 +427,7 @@ class Watch:
             # Unread, an item is what it always was: activity the wait ends on.
             reviewer_comments = dict[str, Json]()
             failures = set[str]()
-        round_commit_dates: dict[str, str] = {}
+        seen = self.first_seen.get(p.head) if p.head else None
         for entry in result.items.split():
             kind = _upto(entry, ":")
             rest = _after(entry, ":")
@@ -447,7 +447,7 @@ class Watch:
                 if comment is not None:
                     try:
                         about = not comment_about_other_head(
-                            self.ctx, comment, head, round_commit_dates=round_commit_dates
+                            self.ctx, comment, head, first_seen=seen
                         )
                     except JqError:
                         about = True

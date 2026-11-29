@@ -338,20 +338,7 @@ run_watch() { # [watermark] [interval] [timeout]
   local rc
   set +e
   WATCH_INTERVAL="${2:-1}" WATCH_TIMEOUT="${3:-1}" \
-    cmd_watch 7 "${1:-0,0,0}" ${WATCH_FLAG:+"$WATCH_FLAG"} >"$TEST_ROOT/watch.out" 2>"$TEST_ROOT/watch.err"
-  rc=$?
-  set -e
-  WATCH_RC="$rc"
-  WATCH_OUT=$(cat "$TEST_ROOT/watch.out")
-  WATCH_ERR=$(cat "$TEST_ROOT/watch.err")
-}
-
-# Same as run_watch, with NO watermark argument passed to cmd_watch (the default re-arm form).
-run_watch_no_watermark() { # [interval] [timeout]
-  local rc
-  set +e
-  WATCH_INTERVAL="${1:-1}" WATCH_TIMEOUT="${2:-1}" \
-    cmd_watch 7 ${WATCH_FLAG:+"$WATCH_FLAG"} >"$TEST_ROOT/watch.out" 2>"$TEST_ROOT/watch.err"
+    cmd_watch 7 ${1:+"$1"} ${WATCH_FLAG:+"$WATCH_FLAG"} >"$TEST_ROOT/watch.out" 2>"$TEST_ROOT/watch.err"
   rc=$?
   set -e
   WATCH_RC="$rc"
@@ -466,7 +453,7 @@ test_a_watermarkless_watch_waits_for_the_new_head_round() {
   schedule comments 0 "[$(summary_comment 700 "$old_t1" "$ENV_FAILURE_BODY"),$(summary_comment 701 "$old_t2" "$summary_table"),$(stamped_summary 702 "$old_t3" "$H1" "Codex Review: Didn't find any major issues. Swish!")]"
   schedule reviews 2 "[$(review 501 "$H2" "$new_t" 'round for the new head')]"
   WATCH_FLAG=--no-nudge
-  run_watch_no_watermark 30 60
+  run_watch "" 30 60
   assert_eq "$WATCH_RC" 0 "the new head's round ends the wait"
   [ "$(poll_rounds)" -ge 2 ] || bail "watch exited on round $(poll_rounds) instead of waiting for round 2"
   assert_contains "$WATCH_ERR" "2 item(s) NOT about head ${H2:0:7}" "older env failure and receipt both scroll past"
@@ -487,21 +474,37 @@ test_a_watermarkless_watch_waits_for_the_new_head_round() {
   git_other=$(printf 'Codex Review: Something went wrong. Try again later by commenting "@codex review".\nProvided git ref %s does not exist' "$H1")
   schedule comments 0 "[$(summary_comment 702 "$old_t2" "$receipt_body"),$(summary_comment 703 "$new_t" "$git_other")]"
   WATCH_FLAG=--no-nudge
-  run_watch_no_watermark 30 60
+  run_watch "" 30 60
   assert_eq "$WATCH_RC" 1 "older commit-less receipt and other-ref git failure leave the window quiet"
   assert_contains "$WATCH_ERR" "2 item(s) NOT about head ${H2:0:7}" "both commit-less items scroll past"
   assert_contains "$WATCH_OUT" "watermark: 0,703,0" "the watermark advances past both"
 
-  # Controls: a commit-less receipt after H2's arrival and a git init failure naming H2 still end the wait.
+  # Controls: a commit-less receipt after H2's arrival, a receipt arriving after poll 1 saw H2
+  # under a forward-skewed committer clock, and a git init failure naming H2 all end the wait.
   reset_fixture
   PR_CREATED_AT=$(clock_at -300)
   HEAD_AT=$(clock_at -60)
   new_t=$(clock_at -30)
   schedule comments 0 "[$(summary_comment 704 "$new_t" "$receipt_body")]"
   WATCH_FLAG=--no-nudge
-  run_watch_no_watermark 30 60
+  run_watch "" 30 60
   assert_eq "$WATCH_RC" 0 "a commit-less receipt after H2's arrival still ends the wait"
   assert_contains "$WATCH_OUT" "--- summary id=704 commit=-" "rendered on stdout"
+
+  # Two-poll skewed-clock control: poll 1 observes H2 at T+0 while HEAD_AT is T+120; the receipt
+  # lands at T+60 and poll 2 runs at T+180 (once HEAD_AT is no longer in the future). Capping the
+  # time boundary at first_seen (T+0) keeps the receipt actionable instead of discarding it.
+  reset_fixture
+  PR_CREATED_AT=$(clock_at -300)
+  HEAD_AT=$(clock_at 120)
+  new_t=$(clock_at 60)
+  schedule comments 2 "[$(summary_comment 706 "$new_t" "$receipt_body")]"
+  WATCH_FLAG=--no-nudge
+  run_watch "" 180 360
+  assert_eq "$WATCH_RC" 0 "a receipt arriving after the watch saw H2 ends the wait even with a forward-skewed HEAD_AT"
+  [ "$(poll_rounds)" -eq 2 ] || bail "expected poll 2 to catch the receipt, got round $(poll_rounds)"
+  assert_contains "$WATCH_OUT" "--- summary id=706 commit=-" "skewed-clock receipt rendered on stdout"
+  assert_not_contains "$WATCH_ERR" "NOT about head" "skewed-clock receipt was not discarded"
 
   reset_fixture
   PR_CREATED_AT=$(clock_at -300)
@@ -510,7 +513,7 @@ test_a_watermarkless_watch_waits_for_the_new_head_round() {
   git_current=$(printf 'Codex Review: Something went wrong. Try again later by commenting "@codex review".\nProvided git ref %s does not exist' "$H2")
   schedule comments 0 "[$(summary_comment 705 "$old_t1" "$git_current")]"
   WATCH_FLAG=--no-nudge
-  run_watch_no_watermark 30 60
+  run_watch "" 30 60
   assert_eq "$WATCH_RC" 0 "a git failure naming H2 still ends the wait even with an earlier timestamp"
   assert_contains "$WATCH_ERR" "1 item(s) about head ${H2:0:7} are the reviewer's initialization failure" \
     "handled as this head's initialization failure, not another head's"
