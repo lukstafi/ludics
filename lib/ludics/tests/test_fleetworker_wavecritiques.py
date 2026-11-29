@@ -34,19 +34,22 @@ def _sample_verdict(
     review_would_catch: bool = False,
     outcome: str = "improved",
 ) -> dict[str, Any]:
+    count = max(1, unique)
+    claims = [
+        {
+            "claim": f"invariant belongs in parser #{idx}",
+            "real": real,
+            "misattributed": False,
+            "kind": kind,
+            "review_would_catch": review_would_catch,
+            "outcome": outcome,
+            "note": f"pkg/a.py:{10 + idx}",
+        }
+        for idx in range(1, count + 1)
+    ]
     return {
         "id": audit_id,
-        "claims": [
-            {
-                "claim": "invariant belongs in parser",
-                "real": real,
-                "misattributed": False,
-                "kind": kind,
-                "review_would_catch": review_would_catch,
-                "outcome": outcome,
-                "note": "pkg/a.py:12",
-            }
-        ],
+        "claims": claims,
         "value": value,
         "noise": noise,
         "unique_design_catches": unique,
@@ -111,6 +114,10 @@ class ParseVerdictTests(unittest.TestCase):
             ("bool for int", '{"claims":[],"value":true,"noise":1,"unique_design_catches":0}'),
             ("conflicting fallback scalars", '{"value":4,"value":2,"noise":1,"unique_design_catches":0, broken'),
             ("bad enum", json.dumps({**_sample_verdict(), "claims": [{**_sample_verdict()["claims"][0], "real": "maybe"}]})),
+            ("unhashable list enum", json.dumps({**_sample_verdict(), "claims": [{**_sample_verdict()["claims"][0], "real": ["yes"]}]})),
+            ("unhashable dict enum", json.dumps({**_sample_verdict(), "claims": [{**_sample_verdict()["claims"][0], "kind": {}}]})),
+            ("unsupported unique catches in json", json.dumps({**_sample_verdict(unique=1), "unique_design_catches": 3})),
+            ("unsupported unique catches in fallback", '{"claims":[],"value":4,"noise":1,"unique_design_catches":2, broken'),
         ):
             with self.subTest(case=label):
                 p, _, why = wavecritiques.parse_verdict_text(bad)
@@ -240,16 +247,17 @@ class LedgerAndSpotCheckTests(unittest.TestCase):
         )
         s_before = wavecritiques.summarize_ledger(ledger, seed=42)
         self.assertFalse(s_before["ready"])
-        self.assertEqual(s_before["counts"]["gpt-6.2-sol/high"], 5)
+        self.assertEqual(s_before["counts"]["gpt-6.2-sol"], 5)
         self.assertIsNone(ledger["spot_check"])
 
         # Add 6th sol critique -> crosses threshold and freezes highest/lowest/random packet.
         ledger["entries"] = wavecritiques.upsert_entry(
-            ledger["entries"], _make_ledger_entry("w2", "t106", "gpt-6.2-sol/high", value=5, noise=1, unique=3),
+            ledger["entries"], _make_ledger_entry("w2", "t106", "gpt-6.2-sol/medium", value=5, noise=1, unique=3),
         )
         s_ready = wavecritiques.summarize_ledger(ledger, seed=42)
         self.assertTrue(s_ready["ready"])
         self.assertTrue(s_ready["newly_frozen"])
+        self.assertEqual(s_ready["counts"], {"gemini-4-neon-high": 6, "gpt-6.2-sol": 6})
         spot1 = ledger["spot_check"]
         assert spot1 is not None
         roles = {item["role"]: item["key"] for item in spot1["selections"]}
@@ -258,10 +266,22 @@ class LedgerAndSpotCheckTests(unittest.TestCase):
         self.assertEqual(roles["lowest"], "owner/repo:w1:t105:sha-t105")
         self.assertNotIn(roles["random"], {roles["highest"], roles["lowest"]})
 
-        # Subsequent summarize with a different seed keeps the frozen packet unchanged.
+        # Subsequent summarize with a different seed keeps the frozen packet unchanged, even if entries mutate.
+        ledger["entries"] = [e for e in ledger["entries"] if e["key"] != roles["highest"]]
         s_again = wavecritiques.summarize_ledger(ledger, seed=999)
         self.assertFalse(s_again["newly_frozen"])
         self.assertEqual(ledger["spot_check"], spot1)
+        self.assertEqual(len(s_again["spot_check_details"]), 3)
+        self.assertEqual(s_again["spot_check_details"][0]["value"], 5)
+
+    def test_effort_variants_of_one_model_do_not_satisfy_two_model_threshold(self) -> None:
+        ledger = wavecritiques.empty_ledger()
+        for i in range(1, 7):
+            ledger["entries"].append(_make_ledger_entry("w1", f"t1{i}", "gpt-6.2-sol/high", 4, 1, 2))
+            ledger["entries"].append(_make_ledger_entry("w2", f"t2{i}", "gpt-6.2-sol/medium", 4, 1, 2))
+        summary = wavecritiques.summarize_ledger(ledger, seed=1)
+        self.assertFalse(summary["ready"])
+        self.assertEqual(summary["counts"], {"gpt-6.2-sol": 12})
 
 
 class EndToEndAuditCritiquesTests(unittest.TestCase):
@@ -574,6 +594,107 @@ class EndToEndAuditCritiquesTests(unittest.TestCase):
         assert reloaded["spot_check"] is not None
         self.assertEqual(reloaded["spot_check"]["decision"]["verdict"], "disagree")
         self.assertEqual(reloaded["spot_check"]["decision"]["reason"], "Astra catches were real")
+
+    def test_review_hardening_guards(self) -> None:
+        # 1. Path traversal task id rejected; 2. failed critique-run omitted; 3. corrupt critic.json errors;
+        # 4. PR-body linked comment beats later heading; 5. single-parent rebase commit uses gh pr diff.
+        p40 = self._make_plan_dir("w1-40", 40)
+        # Write a failed critique-run marker on p40
+        cr_dir = os.path.join(p40, "runs", "run-2")
+        os.makedirs(cr_dir, exist_ok=True)
+        with open(os.path.join(cr_dir, "rc"), "w", encoding="utf-8") as f:
+            f.write("1\n")
+        with open(os.path.join(p40, "critique-run"), "w", encoding="utf-8") as f:
+            f.write(cr_dir + "\n")
+
+        p41 = self._make_plan_dir("w1-41", 41)
+        with open(os.path.join(p41, "critic.json"), "w", encoding="utf-8") as f:
+            f.write("{corrupt json\n")
+
+        # Single-parent commit on main (simulating rebase merge) + later main commit so checkout HEAD != merge_sha.
+        with open(os.path.join(self.repo, "rebase.py"), "w", encoding="utf-8") as f:
+            f.write("r = 1\n")
+        _git(self.repo, "add", "rebase.py")
+        _git(self.repo, "commit", "-q", "-m", "rebased commit")
+        rebase_sha = _git(self.repo, "rev-parse", "HEAD")
+        with open(os.path.join(self.repo, "later.py"), "w", encoding="utf-8") as f:
+            f.write("later = True\n")
+        _git(self.repo, "add", "later.py")
+        _git(self.repo, "commit", "-q", "-m", "later commit on main")
+
+        p42 = self._make_plan_dir("w1-42", 42)
+        board = {
+            "wave": "w1",
+            "tasks": [
+                {"task": "../escape", "fields": {
+                    "state": "merged", "planning": "paired+critique", "plan_dir": p42,
+                    "kind": "codex", "model": "gpt-6.2-sol/high", "pr": "42",
+                }},
+                {"task": "t40", "fields": {
+                    "state": "merged", "planning": "paired+critique", "plan_dir": p40,
+                    "kind": "codex", "model": "gpt-6.2-sol/high", "pr": "40",
+                }},
+                {"task": "t41", "fields": {
+                    "state": "merged", "planning": "paired+critique", "plan_dir": p41,
+                    "kind": "gemini", "model": "gemini-4-neon-high", "pr": "41",
+                }},
+                {"task": "t42", "fields": {
+                    "state": "merged", "planning": "paired+critique", "plan_dir": p42,
+                    "kind": "gemini", "model": "gemini-4-neon-high", "pr": "42", "merge": rebase_sha,
+                    "repository": "owner/repo",
+                }},
+            ],
+        }
+        pr_payload = {
+            "state": "MERGED",
+            "mergeCommit": {"oid": rebase_sha},
+            "body": "Plan: https://github.com/owner/repo/issues/42#issuecomment-111",
+        }
+        iss_payload: dict[str, Any] = {
+            "title": "Rebase PR",
+            "body": "Body",
+            "comments": [
+                {
+                    "createdAt": "2026-11-29T10:00:00Z",
+                    "url": "https://github.com/owner/repo/issues/42#issuecomment-111",
+                    "body": "## Reconciled plan (w1, t42)\nLinked PR answer.",
+                },
+                {
+                    "createdAt": "2026-11-29T11:00:00Z",
+                    "url": "https://github.com/owner/repo/issues/42#issuecomment-222",
+                    "body": "## Reconciled plan (w1, t42)\nLater unrelated retry.",
+                },
+            ],
+        }
+        v42 = _sample_verdict("w1:t42", value=4, noise=1, unique=1)
+        out_dir = os.path.join(self.tmp, "out-hard")
+        table = os.path.join(self.tmp, "ledger-hard.json")
+
+        with FakeTool("gh") as gh, FakeTool("claude") as claude_tool:
+            gh.route(
+                (When(prefix=("pr", "view", "42")), Answer(stdout=json.dumps(pr_payload))),
+                (When(prefix=("pr", "diff", "42")), Answer(stdout="diff --git a/full.py b/full.py\n+full_pr = 1\n")),
+                (When(prefix=("issue", "view", "42")), Answer(stdout=json.dumps(iss_payload))),
+            )
+            claude_tool.route((
+                When(has=("--strict-mcp-config", "--tools", "Read,Grep,Glob")),
+                Answer(stdout=json.dumps({"is_error": False, "result": json.dumps(v42), "session_id": "s"})),
+            ))
+            rc, stdout, _ = self._run_cmd([self.wave_path, "--out", out_dir, "--table", table], board)
+            # Partial success (exit 3): t42 audited, t40 omitted (failed critique-run), ../escape + t41 errored.
+            self.assertEqual(rc, 3)
+            self.assertIn("audited=1", stdout)
+            self.assertIn("not delivered", stdout)
+            self.assertIn("unreadable critic.json", stdout)
+            self.assertFalse(os.path.exists(os.path.join(self.tmp, "escape")))
+            with open(os.path.join(out_dir, "t42", "in", "reconciled-plan.md"), encoding="utf-8") as f:
+                self.assertIn("Linked PR answer.", f.read())
+            with open(os.path.join(out_dir, "t42", "in", "final.diff"), encoding="utf-8") as f:
+                self.assertIn("full_pr = 1", f.read())
+            # Claude judge must have been given a detached tree at rebase_sha (not live checkout at later.py).
+            with open(os.path.join(out_dir, "t42", "claude.prompt.md"), encoding="utf-8") as f:
+                prompt_md = f.read()
+            self.assertNotIn(f"checked out at {self.repo},", prompt_md)
 
 
 if __name__ == "__main__":

@@ -56,35 +56,48 @@ JSON EXTRACTION / FALLBACK BOUNDARY (fail-closed):
                   from ``codex exec --json`` stdout
   - Stage 1 (``raw_decode`` scan): scan every ``{`` offset with ``json.JSONDecoder().raw_decode``,
     validating against the closed verdict schema: ``claims`` list of dicts with ``claim`` (str),
-    ``note`` (str), ``real`` in ``{"yes", "partly", "no"}``, ``kind`` in ``{"design", "test",
-    "evidence", "process", "other"}``, ``outcome`` in ``{"improved", "no-effect",
-    "rebutted-correctly", "wrongly-adopted", "wrongly-rejected"}``, and boolean ``misattributed`` /
-    ``review_would_catch``; non-boolean integer ``value`` in ``1..5``, ``noise`` in ``1..5``, and
-    ``unique_design_catches >= 0``; optional ``misguided_patterns`` (list of str), ``summary``
+    ``note`` (str), ``real`` in ``{"yes", "partly", "no"}`` (str), ``kind`` in ``{"design", "test",
+    "evidence", "process", "other"}`` (str), ``outcome`` in ``{"improved", "no-effect",
+    "rebutted-correctly", "wrongly-adopted", "wrongly-rejected"}`` (str), and boolean
+    ``misattributed`` / ``review_would_catch``; non-boolean integer ``value`` in ``1..5``,
+    ``noise`` in ``1..5``, and ``0 <= unique_design_catches <= qualifying_claims`` (where
+    ``qualifying_claims`` counts claims with ``real in {"yes", "partly"}``, ``kind == "design"``,
+    and ``not review_would_catch``); optional ``misguided_patterns`` (list of str), ``summary``
     (str), and ``id`` (str). Equivalent duplicate JSON objects collapse (``parse_mode="json_dedup"``);
-    conflicting valid objects refuse fail-closed.
-  - Stage 2 (closed regex fallback when Stage 1 yields no valid object): extract top-level integer
-    fields ``"value"``, ``"noise"``, and ``"unique_design_catches"`` (requiring all three within
-    bounds and rejecting conflicting repeated values), plus any claim objects recoverable inside
-    ``"claims": [...]`` via ``raw_decode`` or closed per-object field regexes. Tagged
+    conflicting valid objects or schema-invalid verdict JSON refuse fail-closed.
+  - Stage 2 (closed regex fallback when Stage 1 yields no valid or schema-invalid verdict JSON):
+    extract top-level integer fields ``"value"``, ``"noise"``, and ``"unique_design_catches"``
+    (requiring all three within bounds and rejecting conflicting repeated values), plus claim
+    objects recoverable inside ``"claims": [...]`` via ``raw_decode`` or closed per-object field
+    regexes, enforcing ``unique_design_catches <= qualifying_claims``. Tagged
     ``parse_mode="regex_fallback"``.
   - Deliberately NOT read: free-form prose lacking JSON key/value syntax, out-of-range or boolean
-    scores, unrecognised enum labels (never coerced), or outputs missing any of ``value``,
-    ``noise``, or ``unique_design_catches`` (fail closed, never zero-filled).
+    scores, unrecognised or non-string enum values, ``unique_design_catches`` unsupported by
+    recoverable qualifying claims, or outputs missing any of ``value``, ``noise``, or
+    ``unique_design_catches`` (fail closed, never zero-filled).
+
+GEMINI CLONE RESIDUAL:
+  - As documented in ``lib/ludics/agy.py``, ``agy`` has no headless read-only permission mode, so
+    Gemini judges run with ``--dangerously-skip-permissions`` in a disposable remote-less local
+    clone at the verified merge SHA (removed on exit/SIGTERM). That clone isolates the served
+    checkout; it does not sandbox host filesystem or network calls beyond the prompt's read-only
+    and untrusted-data directives.
 
 CROSS-WAVE LEDGER, THRESHOLD, AND SPOT-CHECK:
   - Versioned JSON ledger (default ``<cfg.state>/critique-audit.json``, locked with ``fcntl.flock``
     and written via ``wavebrief.write_atomically``). Entries key on ``(repository, wave, task,
     merge_sha)``, reusing already-scored rows on rerun unless ``--force``. Retains each entry's
     critique and worker answers so the ledger travels cleanly across coordinator boxes.
-  - Grouping is by recorded worker model (falling back to ``worker_kind`` when blank), reporting
+  - Grouping is by underlying worker model identity (splitting ``model/effort`` into
+    ``worker_model`` and ``worker_effort``, falling back to ``worker_kind`` when blank), reporting
     exact per-model means and per-judge-family slices without hard-coding a numeric tolerance for
     "about two". Readiness requires ``>= 6`` valid critiques (including genuine zero-catch
     verdicts) per participating worker model across at least two models.
   - On first crossing, one spot-check packet (``highest``, ``lowest``, and one ``random`` remaining
-    critique across models) is frozen in the ledger so retries show the same evidence.
-    ``--record-decision agree|disagree --reason <text>`` records the maintainer's verdict against
-    that packet; a recorded disagreement closes the packet with no critic switch.
+    critique across models) is frozen in the ledger with full snapshots of each selected verdict,
+    critique, and worker answer so retries and ``--force`` re-audits never mutate the reviewed
+    packet. ``--record-decision agree|disagree --reason <text>`` records the maintainer's verdict
+    against that packet; a recorded disagreement closes the packet with no critic switch.
 
 Exit: 0 clean (including 0 eligible tasks in the wave, printing the running ledger); 1 missing or
 refused board, corrupt ledger, no frozen packet for ``--record-decision``, or all eligible tasks
@@ -116,7 +129,7 @@ from ludics.fleetworker import takeover, waveab, waveabpairs, wavedrive
 from ludics.fleetworker.config import Config
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.transport import err
-from ludics.fleetworker.wave import KINDS, REVIEW_NAME, USAGE as WAVE_USAGE, Wave, load_wave, utc_now
+from ludics.fleetworker.wave import KINDS, REVIEW_NAME, USAGE as WAVE_USAGE, WORD, Wave, load_wave, utc_now
 from ludics.fleetworker.wavebrief import Part, render, write_atomically
 from ludics.fleetworker.waveprep import TEMPLATES
 from ludics.peerplan import plan
@@ -206,6 +219,7 @@ class GatheredTask:
     merge_sha: str
     worker_kind: str
     worker_model: str
+    worker_effort: str
     worker_profile: str
     planner_model: str
     planner_family: str | None
@@ -548,6 +562,8 @@ def _validate_claim(raw: Any) -> dict[str, Any] | None:
     note = obj.get("note", "")
     if not isinstance(claim_text, str):
         return None
+    if not (isinstance(real, str) and isinstance(kind, str) and isinstance(outcome, str)):
+        return None
     if real not in VALID_REAL or kind not in VALID_KIND or outcome not in VALID_OUTCOME:
         return None
     if type(misattributed) is not bool or type(review_would_catch) is not bool:
@@ -563,6 +579,13 @@ def _validate_claim(raw: Any) -> dict[str, Any] | None:
         "outcome": outcome,
         "note": note,
     }
+
+
+def _qualifying_design_claims(claims: list[dict[str, Any]]) -> int:
+    return sum(
+        1 for c in claims
+        if c["real"] in ("yes", "partly") and c["kind"] == "design" and not c["review_would_catch"]
+    )
 
 
 def _validate_verdict(raw: Any) -> dict[str, Any] | None:
@@ -588,6 +611,8 @@ def _validate_verdict(raw: Any) -> dict[str, Any] | None:
         if checked is None:
             return None
         claims.append(checked)
+    if cast(int, unique) > _qualifying_design_claims(claims):
+        return None
 
     patterns_raw = obj.get("misguided_patterns", [])
     if not isinstance(patterns_raw, list) or not all(isinstance(p, str) for p in cast(list[Any], patterns_raw)):
@@ -743,6 +768,11 @@ def parse_verdict_text(text: str) -> tuple[dict[str, Any] | None, str, str]:
         return None, "", f"no valid verdict JSON found ({'; '.join(problems)})"
 
     claims = _recover_claims_fallback(text)
+    qualifying = _qualifying_design_claims(claims)
+    if unique > qualifying:
+        return None, "", (
+            f"regex fallback unique_design_catches ({unique}) exceeds recoverable qualifying design claims ({qualifying})"
+        )
     m_id = _RE_FIELD_ID.search(text)
     m_sum = _RE_FIELD_SUMMARY.search(text)
     recovered: dict[str, Any] = {
@@ -806,14 +836,38 @@ def _peer_plan_delivered(plan_dir: str) -> tuple[bool, str]:
     return False, "(the second planner produced no plan)\n"
 
 
-def _load_critic_model(plan_dir: str, meta: plan.Meta) -> str:
-    critic_path = os.path.join(plan_dir, "critic.json")
-    if os.path.isfile(critic_path):
+def _critique_delivered(plan_dir: str) -> tuple[bool, str, str]:
+    """Honor the paired-planning delivery rule: a critique is delivered only when ``critique.md``
+    is non-empty and any recorded ``critique-run`` settled with ``rc=0``."""
+    critique_path = os.path.join(plan_dir, "critique.md")
+    if not _nonempty(critique_path):
+        return False, "", "critique.md missing or empty"
+    marker = os.path.join(plan_dir, "critique-run")
+    if _nonempty(marker):
+        run_dir = _read_text(marker).strip()
         try:
-            return plan.load_critic(plan_dir).model
+            verdict = plan.settled(run_dir)
         except cli.Exit:
-            pass
-    return meta.critic_model or plan.CRITIC_MODEL
+            rc_path = os.path.join(run_dir, "rc")
+            if _nonempty(rc_path) and _read_text(rc_path).strip() == "0":
+                return True, _read_text(critique_path), ""
+            return False, "", "critique-run verdict unreadable (not delivered)"
+        if verdict is None:
+            return False, "", "critique-run is still live (not delivered)"
+        if not (verdict.word is bgrun.Word.RC and verdict.status == 0):
+            return False, "", f"critique-run ended {verdict.line.strip()} (not delivered)"
+    return True, _read_text(critique_path), ""
+
+
+def _load_critic_model(plan_dir: str, meta: plan.Meta) -> tuple[str | None, str]:
+    """Read ``critic.json`` fail-closed when present; use legacy fallback only when absent."""
+    critic_path = os.path.join(plan_dir, "critic.json")
+    if os.path.lexists(critic_path):
+        try:
+            return plan.load_critic(plan_dir).model, ""
+        except cli.Exit as exc:
+            return None, f"unreadable critic.json ({exc.message})"
+    return meta.critic_model or plan.CRITIC_MODEL, ""
 
 
 def _format_issue_md(issue_doc: dict[str, Any], comments: list[dict[str, Any]]) -> str:
@@ -879,16 +933,7 @@ def select_reconciled_comment(
             continue
         post.append(c)
 
-    # 1. Exact heading: ## Reconciled plan (<wave>, <task>)
-    exact_pat = re.compile(
-        rf"^##\s+Reconciled\s+plan\s*\(\s*{re.escape(wave_name)}\s*,\s*{re.escape(task)}\s*\)\s*$",
-        re.IGNORECASE,
-    )
-    exact_hits = [c for c in post if exact_pat.fullmatch(_first_nonblank_line(str(c["body"])))]
-    if exact_hits:
-        return str(exact_hits[-1]["body"]), True
-
-    # 2. PR body linked #issuecomment-<id> with a reconciled-plan heading
+    # 1. PR body linked #issuecomment-<id> with a reconciled-plan heading (the exact plan the PR cites)
     linked_ids = set(_ISSUECOMMENT_URL_RE.findall(pr_body))
     if linked_ids:
         for c in reversed(post):
@@ -896,6 +941,15 @@ def select_reconciled_comment(
             m_url = _ISSUECOMMENT_URL_RE.search(url)
             if m_url and m_url.group(1) in linked_ids and _RECONCILED_HEADING_RE.search(_first_nonblank_line(str(c["body"]))):
                 return str(c["body"]), True
+
+    # 2. Exact heading: ## Reconciled plan (<wave>, <task>)
+    exact_pat = re.compile(
+        rf"^##\s+Reconciled\s+plan\s*\(\s*{re.escape(wave_name)}\s*,\s*{re.escape(task)}\s*\)\s*$",
+        re.IGNORECASE,
+    )
+    exact_hits = [c for c in post if exact_pat.fullmatch(_first_nonblank_line(str(c["body"])))]
+    if exact_hits:
+        return str(exact_hits[-1]["body"]), True
 
     # 3. Any post-planning comment with ## Reconciled plan heading
     headed = [c for c in post if _RECONCILED_HEADING_RE.search(_first_nonblank_line(str(c["body"])))]
@@ -927,13 +981,16 @@ def _gh_json(session: prcore.GhSession, args: list[str]) -> tuple[Any | None, st
 
 
 def _merged_diff(session: prcore.GhSession, checkout: str, repo: str, pr: str, merge_sha: str) -> tuple[str, str]:
-    """Read the merged PR's landed diff: local ``git diff <mc>^1 <mc>`` when present, else ``gh pr diff``."""
+    """Read the merged PR's landed diff: local ``git diff <mc>^1 <mc>`` ONLY for a genuine merge
+    commit (two or more parents, so rebase-merges don't drop earlier commits), else ``gh pr diff``."""
     env = agy.environment()
     has_mc = proc.run_tool("git", ["-C", checkout, "rev-parse", "--verify", "--quiet", f"{merge_sha}^{{commit}}"],
                            stdin=subprocess.DEVNULL, env=env)
     has_p1 = proc.run_tool("git", ["-C", checkout, "rev-parse", "--verify", "--quiet", f"{merge_sha}^1^{{commit}}"],
                            stdin=subprocess.DEVNULL, env=env)
-    if has_mc.rc == 0 and has_p1.rc == 0:
+    has_p2 = proc.run_tool("git", ["-C", checkout, "rev-parse", "--verify", "--quiet", f"{merge_sha}^2^{{commit}}"],
+                           stdin=subprocess.DEVNULL, env=env)
+    if has_mc.rc == 0 and has_p1.rc == 0 and has_p2.rc == 0:
         diff_done = proc.run_tool("git", ["-C", checkout, "diff", f"{merge_sha}^1", merge_sha],
                                   stdin=subprocess.DEVNULL, env=env)
         if diff_done.rc == 0 and diff_done.stdout.strip():
@@ -971,6 +1028,29 @@ def _scrub_terms(wave: Wave, worker_model: str, critic_model: str, planner_model
     return tuple(out)
 
 
+def split_model_effort(raw_model: str) -> tuple[str, str]:
+    """Split board ``model/effort`` into ``(base_model, effort)`` so effort variants group together."""
+    cleaned = raw_model.strip()
+    if "/" in cleaned:
+        base, _, effort = cleaned.partition("/")
+        return base.strip(), effort.strip()
+    return cleaned, ""
+
+
+def _safe_task_dir(out_dir: str, task: str) -> str | None:
+    """Return ``<out_dir>/<task>`` only if ``task`` is one safe component inside ``out_dir``."""
+    if not WORD.fullmatch(task):
+        return None
+    base_real = os.path.realpath(out_dir)
+    target = os.path.abspath(os.path.join(base_real, task))
+    try:
+        if os.path.commonpath([base_real, target]) != base_real or target == base_real:
+            return None
+    except ValueError:
+        return None
+    return target
+
+
 def gather_wave_critiques(
     cfg: Config,
     wave: Wave,
@@ -993,6 +1073,10 @@ def gather_wave_critiques(
     for task, fields in rows:
         if fields.get("planning") != "paired+critique":
             continue
+        task_out = _safe_task_dir(out_dir, task)
+        if task_out is None:
+            errors.append(f"{task!r}: invalid task id for staging under {out_dir}")
+            continue
         phase = takeover.phase_of(fields)
         if phase != "merged":
             omissions.append(f"{task}: omitted (phase is {phase}, not merged)")
@@ -1001,14 +1085,18 @@ def gather_wave_critiques(
         if not plan_dir or not os.path.isdir(plan_dir):
             omissions.append(f"{task}: omitted (plan_dir {plan_dir!r} missing or not a directory)")
             continue
-        critique_path = os.path.join(plan_dir, "critique.md")
-        if not _nonempty(critique_path):
-            omissions.append(f"{task}: omitted (critique.md missing or empty)")
+        crit_ok, critique_raw, crit_why = _critique_delivered(plan_dir)
+        if not crit_ok:
+            omissions.append(f"{task}: omitted ({crit_why})")
             continue
         try:
             meta = plan.load_meta(plan_dir)
         except cli.Exit as exc:
             errors.append(f"{task}: cannot read meta.json ({exc.message})")
+            continue
+        critic_model, critic_err = _load_critic_model(plan_dir, meta)
+        if critic_model is None:
+            errors.append(f"{task}: {critic_err}")
             continue
 
         # Pre-critique plan handed to critic (reconciled-plan.md when present, else claude-plan.md).
@@ -1102,23 +1190,22 @@ def gather_wave_critiques(
         )
 
         planner_delivered, second_plan_raw = _peer_plan_delivered(plan_dir)
-        critique_raw = _read_text(critique_path)
-        critic_model = _load_critic_model(plan_dir, meta)
         critic_family = model_family(critic_model)
         planner_model = meta.model
         planner_family = model_family(planner_model) if planner_delivered and planner_model else None
 
         worker_kind_raw = fields.get("kind", "").strip()
-        worker_model = fields.get("model", "").strip()
-        worker_family = worker_family_of(worker_kind_raw, worker_model)
+        worker_model_raw = fields.get("model", "").strip()
+        worker_model, worker_effort = split_model_effort(worker_model_raw)
+        worker_family = worker_family_of(worker_kind_raw, worker_model_raw)
         if worker_family is None:
-            omissions.append(f"{task}: omitted (cannot determine worker family from kind={worker_kind_raw!r}, model={worker_model!r})")
+            omissions.append(f"{task}: omitted (cannot determine worker family from kind={worker_kind_raw!r}, model={worker_model_raw!r})")
             continue
         worker_profile = _prep_profile(wave, task)
 
         # Scrub model/family/profile names in prose; leave final.diff intact.
-        terms = _scrub_terms(wave, worker_model, critic_model, planner_model)
-        in_dir = os.path.join(out_dir, task, "in")
+        terms = _scrub_terms(wave, worker_model_raw, critic_model, planner_model)
+        in_dir = os.path.join(task_out, "in")
         os.makedirs(in_dir, exist_ok=True)
         for fname, raw_text in (
             ("task.md", task_md_raw),
@@ -1141,6 +1228,7 @@ def gather_wave_critiques(
             merge_sha=merge_sha,
             worker_kind=worker_family,
             worker_model=worker_model,
+            worker_effort=worker_effort,
             worker_profile=worker_profile,
             planner_model=planner_model,
             planner_family=planner_family,
@@ -1193,20 +1281,14 @@ def render_prompt(prompt_part: Part, *, repo: str, checkout: str, in_dir: str, d
 
 
 @contextlib.contextmanager
-def _disposable_agy_clone(checkout: str, rev: str, owner: str) -> Generator[str]:
-    """Create a disposable ``agy`` clone at ``rev`` (fallback ``HEAD``) and remove it on exit/SIGTERM."""
+def _disposable_agy_clone(checkout: str, merge_sha: str, owner: str) -> Generator[str]:
+    """Create a disposable ``agy`` clone at exact ``merge_sha`` and remove it on exit/SIGTERM."""
     env = agy.environment()
-    target_sha = ""
-    for candidate in (rev, "HEAD"):
-        if not candidate:
-            continue
-        res = proc.run_tool("git", ["-C", checkout, "rev-parse", "--verify", "--quiet", f"{candidate}^{{commit}}"],
-                            stdin=subprocess.DEVNULL, env=env)
-        if res.rc == 0 and res.stdout.strip():
-            target_sha = res.stdout.strip()
-            break
-    if not target_sha:
-        raise RuntimeError(f"cannot resolve {rev or 'HEAD'} in {checkout}")
+    res = proc.run_tool("git", ["-C", checkout, "rev-parse", "--verify", "--quiet", f"{merge_sha}^{{commit}}"],
+                        stdin=subprocess.DEVNULL, env=env)
+    if res.rc != 0 or not res.stdout.strip():
+        raise RuntimeError(f"merge commit {merge_sha} is not present in {checkout} (fetch origin first)")
+    target_sha = res.stdout.strip()
 
     parent = tempfile.mkdtemp(prefix="wave-audit-agy-")
     clone_dir = os.path.join(parent, "clone")
@@ -1228,6 +1310,48 @@ def _disposable_agy_clone(checkout: str, rev: str, owner: str) -> Generator[str]
         if why:
             raise RuntimeError(f"cannot create disposable agy clone: {why}")
         yield clone_dir
+    finally:
+        signal.signal(signal.SIGTERM, prev_term)
+        _cleanup()
+
+
+@contextlib.contextmanager
+def _merged_source_tree(checkout: str, merge_sha: str) -> Generator[str]:
+    """Provide a read-only source tree checked out at exact ``merge_sha`` for Claude/Codex judges."""
+    env = agy.environment()
+    res = proc.run_tool("git", ["-C", checkout, "rev-parse", "--verify", "--quiet", f"{merge_sha}^{{commit}}"],
+                        stdin=subprocess.DEVNULL, env=env)
+    if res.rc != 0 or not res.stdout.strip():
+        raise RuntimeError(f"merge commit {merge_sha} is not present in {checkout} (fetch origin first)")
+    target_sha = res.stdout.strip()
+    head_res = proc.run_tool("git", ["-C", checkout, "rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
+                             stdin=subprocess.DEVNULL, env=env)
+    dirty_res = proc.run_tool("git", ["--no-optional-locks", "-C", checkout, "status", "--porcelain"],
+                              stdin=subprocess.DEVNULL, env=env)
+    if head_res.rc == 0 and head_res.stdout.strip() == target_sha and dirty_res.rc == 0 and not dirty_res.stdout.strip():
+        yield checkout
+        return
+
+    parent = tempfile.mkdtemp(prefix="wave-audit-wt-")
+    wt_dir = os.path.join(parent, "tree")
+
+    def _cleanup() -> None:
+        proc.run_tool("git", ["-C", checkout, "worktree", "remove", "--force", wt_dir], stdin=subprocess.DEVNULL, env=env)
+        shutil.rmtree(parent, ignore_errors=True)
+
+    prev_term = signal.getsignal(signal.SIGTERM)
+
+    def _on_term(signum: int, _frame: Any) -> None:
+        _cleanup()
+        raise SystemExit(128 + signum)
+
+    signal.signal(signal.SIGTERM, _on_term)
+    try:
+        added = proc.run_tool("git", ["-C", checkout, *agy.NO_HOOKS, "worktree", "add", "--detach", wt_dir, target_sha],
+                              stdin=subprocess.DEVNULL, env=env)
+        if added.rc != 0:
+            raise RuntimeError(f"cannot create detached worktree at {target_sha[:12]}: {added.stderr.strip()[-200:]}")
+        yield wt_dir
     finally:
         signal.signal(signal.SIGTERM, prev_term)
         _cleanup()
@@ -1304,45 +1428,40 @@ def run_judge(
 
     elif judge_family == "claude":
         try:
-            prompt_text = render_prompt(
-                prompt_part,
-                repo=task.repository,
-                checkout=wave.checkout,
-                in_dir=task.in_dir,
-                direction=direction_path,
-                audit_id=audit_id,
-            )
-        except ValueError as exc:
-            return None, str(exc)
-        write_atomically(prompt_path, prompt_text)
-        direction_dir = os.path.dirname(os.path.abspath(direction_path))
-        try:
-            argv = claude_cli.readonly_argv(
-                model,
-                claude_cli.BuiltinTools("Read,Grep,Glob"),
-                effort=effort,
-                persist=False,
-            )
-        except ValueError as exc:
-            return None, str(exc)
-        add_dirs = [wave.checkout, task.in_dir]
-        if direction_dir not in add_dirs:
-            add_dirs.append(direction_dir)
-        for d in add_dirs:
-            argv += ["--add-dir", d]
-
-        # Run from a fresh directory outside the project checkout so project hooks are not inherited.
-        with tempfile.TemporaryDirectory(prefix="wave-audit-claude-") as cwd_dir:
-            try:
-                done = proc.run_tool(
-                    "claude",
-                    argv,
-                    cwd=cwd_dir,
-                    stdin=prompt_text.encode("utf-8", "surrogateescape"),
-                    timeout=opts.timeout,
+            with _merged_source_tree(wave.checkout, task.merge_sha) as tree_dir:
+                prompt_text = render_prompt(
+                    prompt_part,
+                    repo=task.repository,
+                    checkout=tree_dir,
+                    in_dir=task.in_dir,
+                    direction=direction_path,
+                    audit_id=audit_id,
                 )
-            except OSError as exc:
-                return None, f"claude could not start ({exc.strerror})"
+                write_atomically(prompt_path, prompt_text)
+                direction_dir = os.path.dirname(os.path.abspath(direction_path))
+                argv = claude_cli.readonly_argv(
+                    model,
+                    claude_cli.BuiltinTools("Read,Grep,Glob"),
+                    effort=effort,
+                    persist=False,
+                )
+                add_dirs = [tree_dir, task.in_dir]
+                if direction_dir not in add_dirs:
+                    add_dirs.append(direction_dir)
+                for d in add_dirs:
+                    argv += ["--add-dir", d]
+
+                # Run from a fresh directory outside the project checkout so project hooks are not inherited.
+                with tempfile.TemporaryDirectory(prefix="wave-audit-claude-") as cwd_dir:
+                    done = proc.run_tool(
+                        "claude",
+                        argv,
+                        cwd=cwd_dir,
+                        stdin=prompt_text.encode("utf-8", "surrogateescape"),
+                        timeout=opts.timeout,
+                    )
+        except (RuntimeError, OSError, ValueError) as exc:
+            return None, str(exc)
 
         write_atomically(raw_path, done.stdout)
         write_atomically(log_path, done.stderr)
@@ -1355,36 +1474,34 @@ def run_judge(
             return None, why
 
     elif judge_family == "codex":
-        try:
-            prompt_text = render_prompt(
-                prompt_part,
-                repo=task.repository,
-                checkout=wave.checkout,
-                in_dir=task.in_dir,
-                direction=direction_path,
-                audit_id=audit_id,
-            )
-        except ValueError as exc:
-            return None, str(exc)
-        write_atomically(prompt_path, prompt_text)
         answer_path = os.path.join(task_dir, f"{judge_family}.answer")
         if os.path.exists(answer_path):
             os.remove(answer_path)
-        argv = [
-            "exec", "--json", "-m", model, "-c", f"model_reasoning_effort={effort}",
-            "-s", "read-only", "-C", wave.checkout, "--ephemeral", "--skip-git-repo-check",
-            "-o", answer_path, "-",
-        ]
         try:
-            done = proc.run_tool(
-                "codex",
-                argv,
-                cwd=wave.checkout,
-                stdin=prompt_text.encode("utf-8", "surrogateescape"),
-                timeout=opts.timeout,
-            )
-        except OSError as exc:
-            return None, f"codex could not start ({exc.strerror})"
+            with _merged_source_tree(wave.checkout, task.merge_sha) as tree_dir:
+                prompt_text = render_prompt(
+                    prompt_part,
+                    repo=task.repository,
+                    checkout=tree_dir,
+                    in_dir=task.in_dir,
+                    direction=direction_path,
+                    audit_id=audit_id,
+                )
+                write_atomically(prompt_path, prompt_text)
+                argv = [
+                    "exec", "--json", "-m", model, "-c", f"model_reasoning_effort={effort}",
+                    "-s", "read-only", "-C", tree_dir, "--ephemeral", "--skip-git-repo-check",
+                    "-o", answer_path, "-",
+                ]
+                done = proc.run_tool(
+                    "codex",
+                    argv,
+                    cwd=tree_dir,
+                    stdin=prompt_text.encode("utf-8", "surrogateescape"),
+                    timeout=opts.timeout,
+                )
+        except (RuntimeError, OSError, ValueError) as exc:
+            return None, str(exc)
         write_atomically(raw_path, done.stdout)
         write_atomically(log_path, done.stderr)
         if done.rc == 124:
@@ -1477,6 +1594,7 @@ def build_entry(task: GatheredTask, outcome: JudgeOutcome) -> dict[str, Any]:
         "merge_sha": task.merge_sha,
         "worker_kind": task.worker_kind,
         "worker_model": task.model_group,
+        "worker_effort": task.worker_effort,
         "worker_profile": task.worker_profile,
         "planner_model": task.planner_model,
         "planner_family": task.planner_family,
@@ -1533,23 +1651,55 @@ def _score_key(entry: dict[str, Any]) -> tuple[int, int, int, str, str, str]:
     )
 
 
+def _spot_snapshot(role: str, entry: dict[str, Any]) -> dict[str, Any]:
+    """Self-contained frozen snapshot of a spot-check selection so later --force re-audits never mutate it."""
+    base_model, effort = split_model_effort(str(entry.get("worker_model") or entry.get("worker_kind") or "unknown"))
+    return {
+        "role": role,
+        "key": str(entry["key"]),
+        "wave": str(entry["wave"]),
+        "task": str(entry["task"]),
+        "issue": str(entry["issue"]),
+        "pr": str(entry["pr"]),
+        "worker_model": base_model,
+        "worker_effort": str(entry.get("worker_effort") or effort),
+        "critic_model": str(entry["critic_model"]),
+        "judge_family": str(entry["judge_family"]),
+        "value": int(entry["value"]),
+        "noise": int(entry["noise"]),
+        "unique_design_catches": int(entry["unique_design_catches"]),
+        "real_design_not_review": int(entry["real_design_not_review"]),
+        "summary": str(entry.get("summary", "")),
+        "plan_dir": str(entry.get("plan_dir", "")),
+        "audit_dir": str(entry.get("audit_dir", "")),
+        "critique_text": str(entry.get("critique_text", "")),
+        "reconciled_answer_text": str(entry.get("reconciled_answer_text", "")),
+    }
+
+
+def _entry_model_group(entry: dict[str, Any]) -> str:
+    raw = str(entry.get("worker_model") or entry.get("worker_kind") or "unknown")
+    base, _ = split_model_effort(raw)
+    return base or str(entry.get("worker_kind") or "unknown")
+
+
 def select_spot_checks(entries: list[dict[str, Any]], seed: int | None = None) -> dict[str, Any]:
     """Select highest-scored, lowest-scored, and one random remaining critique across models."""
     chosen_seed = seed if seed is not None else secrets.randbelow(2**31)
-    by_model = collections.Counter(str(e["worker_model"]) for e in entries)
+    by_model = collections.Counter(_entry_model_group(e) for e in entries)
     highest = max(entries, key=_score_key)
     remaining_after_high = [e for e in entries if e["key"] != highest["key"]]
-    selections: list[dict[str, str]] = [{"role": "highest", "key": str(highest["key"])}]
+    selections: list[dict[str, Any]] = [_spot_snapshot("highest", highest)]
     if remaining_after_high:
         lowest = min(remaining_after_high, key=_score_key)
-        selections.append({"role": "lowest", "key": str(lowest["key"])})
+        selections.append(_spot_snapshot("lowest", lowest))
         pool = sorted(
             (e for e in remaining_after_high if e["key"] != lowest["key"]),
             key=lambda e: (str(e["wave"]), str(e["task"]), str(e["key"])),
         )
         if pool:
             rand_entry = random.Random(chosen_seed).choice(pool)
-            selections.append({"role": "random", "key": str(rand_entry["key"])})
+            selections.append(_spot_snapshot("random", rand_entry))
     return {
         "id": f"spot-{utc_now().replace(':', '').replace('-', '')}-{chosen_seed}",
         "created_at": utc_now(),
@@ -1569,7 +1719,7 @@ def summarize_ledger(ledger: dict[str, Any], *, seed: int | None = None, freeze_
     entries = cast(list[dict[str, Any]], ledger["entries"])
     by_model: dict[str, list[dict[str, Any]]] = collections.defaultdict(list)
     for e in entries:
-        by_model[str(e.get("worker_model") or e.get("worker_kind") or "unknown")].append(e)
+        by_model[_entry_model_group(e)].append(e)
 
     model_rows: list[dict[str, Any]] = []
     for model_name in sorted(by_model):
@@ -1622,27 +1772,15 @@ def summarize_ledger(ledger: dict[str, Any], *, seed: int | None = None, freeze_
     spot_details: list[dict[str, Any]] = []
     if spot_check is not None:
         for item in cast(list[dict[str, Any]], spot_check.get("selections", [])):
+            # Prefer the frozen snapshot embedded in the packet; fall back to key lookup only for legacy packets.
+            if "value" in item and "worker_model" in item:
+                spot_details.append({k: v for k, v in item.items() if k not in ("critique_text", "reconciled_answer_text")})
+                continue
             e = entry_by_key.get(str(item.get("key", "")))
             if e is None:
                 continue
-            spot_details.append({
-                "role": item["role"],
-                "key": e["key"],
-                "wave": e["wave"],
-                "task": e["task"],
-                "issue": e["issue"],
-                "pr": e["pr"],
-                "worker_model": e["worker_model"],
-                "critic_model": e["critic_model"],
-                "judge_family": e["judge_family"],
-                "value": e["value"],
-                "noise": e["noise"],
-                "unique_design_catches": e["unique_design_catches"],
-                "real_design_not_review": e["real_design_not_review"],
-                "summary": e.get("summary", ""),
-                "plan_dir": e.get("plan_dir", ""),
-                "audit_dir": e.get("audit_dir", ""),
-            })
+            snap = _spot_snapshot(str(item["role"]), e)
+            spot_details.append({k: v for k, v in snap.items() if k not in ("critique_text", "reconciled_answer_text")})
 
     return {
         "version": VERSION,
