@@ -7,9 +7,7 @@ headroom under LUDICS_TEST_WATCHDOG. Run with
 """
 
 import functools
-import glob
 import os
-import pathlib
 import re
 import shutil
 import unittest
@@ -1677,40 +1675,18 @@ class ReferenceDiscoveryTest(Case):
         cli.roster()
         cli.drift()
         cli.cleanup()
-        real_src = harness.SRC
         fake_src = os.path.join(self.base, "checkout")
-        refs = sorted(
-            pathlib.PurePath(rel).as_posix()
-            for rel in glob.glob("issue-wave/references/*.md", root_dir=real_src, include_hidden=True)
-            if os.path.isfile(os.path.join(real_src, rel))
-        )
-        files = (
-            "README.md",
-            "routines/README.md",
-            "issue-wave/SKILL.md",
-            *refs,
-            "ship-pr/SKILL.md",
-            "ship-pr/hooks/README.md",
-            "scripts/install-linux.md",
-            WORKER,
-            cli.ROSTER_SOURCE,
-            cli.PLANNER,
-            "scripts/sync-routines.sh",
-            *(f"routines/{r}/SKILL.md" for r in cli.drift().routines),
-        )
-        for rel in dict.fromkeys(files):
-            dst = os.path.join(fake_src, rel)
-            os.makedirs(os.path.dirname(dst), exist_ok=True)
-            shutil.copy(os.path.join(real_src, rel), dst)
+        drift_tree(fake_src)
+        copy_prompts(fake_src, WORKER, cli.ROSTER_SOURCE, cli.PLANNER)
         return fake_src
 
-    def unused_ref_name(self, fake_src: str, stem: str) -> str:
+    def unused_ref_name(self, fake_src: str, stem: str, suffix: str = ".md") -> str:
         refs_dir = os.path.join(fake_src, "issue-wave", "references")
-        candidate = f"{stem}.md"
+        candidate = f"{stem}{suffix}"
         n = 0
         while os.path.exists(os.path.join(refs_dir, candidate)):
             n += 1
-            candidate = f"{stem}-{n}.md"
+            candidate = f"{stem}-{n}{suffix}"
         return candidate
 
     def run_case(self, case: unittest.TestCase) -> unittest.TestResult:
@@ -1774,14 +1750,15 @@ class ReferenceDiscoveryTest(Case):
                 ([], []),
                 "\n".join(tb for _, tb in (*result.failures, *result.errors)),
             )
+            missing_name = self.unused_ref_name(fake_src, "missing-other")
             append(
                 os.path.join(fake_src, "issue-wave/references/wsl-boxes.md"),
-                "\nSee [missing sibling](missing-other.md).\n",
+                f"\nSee [missing sibling]({missing_name}).\n",
             )
             broken = self.run_case(cli.ReadingListTest("test_obligations"))
             self.assertEqual(len(broken.errors), 0, "\n".join(tb for _, tb in broken.errors))
             self.assertEqual(len(broken.failures), 1, "broken non-SKILL link must still fail test_obligations")
-            self.assertIn("missing-other.md", broken.failures[0][1])
+            self.assertIn(missing_name, broken.failures[0][1])
 
     def test_hand_listed_link_targets_is_gone(self) -> None:
         self.assertFalse(hasattr(harness, "LINK_TARGETS"), "hand-listed LINK_TARGETS must be removed")
@@ -1789,15 +1766,17 @@ class ReferenceDiscoveryTest(Case):
         refs_dir = os.path.join(fake_src, "issue-wave", "references")
         ref_name = self.unused_ref_name(fake_src, "synthetic-ref-1389")
         dot_name = self.unused_ref_name(fake_src, ".synthetic-dot-1389")
+        txt_name = self.unused_ref_name(fake_src, "synthetic-notes-1389", suffix=".txt")
+        dir_name = self.unused_ref_name(fake_src, "synthetic-dir-1389")
         write(os.path.join(refs_dir, ref_name), "# New topic\n")
         write(os.path.join(refs_dir, dot_name), "# Dotted topic\n")
-        write(os.path.join(refs_dir, "notes.txt"), "not markdown\n")
-        os.makedirs(os.path.join(refs_dir, "dir.md"))
+        write(os.path.join(refs_dir, txt_name), "not markdown\n")
+        os.makedirs(os.path.join(refs_dir, dir_name))
         got = harness.wave_references(fake_src)
         self.assertIn(f"issue-wave/references/{ref_name}", got)
         self.assertIn(f"issue-wave/references/{dot_name}", got)
-        self.assertNotIn("issue-wave/references/notes.txt", got)
-        self.assertNotIn("issue-wave/references/dir.md", got)
+        self.assertNotIn(f"issue-wave/references/{txt_name}", got)
+        self.assertNotIn(f"issue-wave/references/{dir_name}", got)
         empty = os.path.join(self.base, "empty-checkout")
         os.makedirs(empty)
         with self.assertRaises(AssertionError):
