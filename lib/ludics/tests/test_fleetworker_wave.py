@@ -191,9 +191,11 @@ class CoordinatorPreflight(WaveDirCase):
                 calls,
                 [
                     ["-p", "--model", "fable", "--effort", "high", "--output-format", "json",
-                     "--no-session-persistence", "--strict-mcp-config", "--tools", ""],
+                     "--no-session-persistence", "--strict-mcp-config",
+                     "--settings", '{"disableAllHooks":true}', "--tools", ""],
                     ["-p", "--model", "opus", "--output-format", "json",
-                     "--no-session-persistence", "--strict-mcp-config", "--tools", ""],
+                     "--no-session-persistence", "--strict-mcp-config",
+                     "--settings", '{"disableAllHooks":true}', "--tools", ""],
                 ],
             )
             self.assertEqual(len(codex.calls()), 1, "the critic gets its own probe")
@@ -1929,8 +1931,8 @@ class Review(WaveDirCase):
         self.assertEqual(asked, [["pr", "view", "7", "--repo", "o/staging", "--json", "state,headRefOid"]] * 2,
                          "the PR is read before the reviewer runs and again before its review is posted")
         self.assertEqual(len(ran), 1)
-        self.assertEqual(ran[0][:7], ["-p", "--model", "opus", "--output-format", "json", "--no-session-persistence",
-                                      "--strict-mcp-config"])
+        self.assertEqual(ran[0][:9], ["-p", "--model", "opus", "--output-format", "json", "--no-session-persistence",
+                                      "--strict-mcp-config", "--settings", '{"disableAllHooks":true}'])
         self.assertNotIn("--mcp-config", ran[0])
         allowed = ran[0][ran[0].index("--allowedTools") + 1:ran[0].index("--disallowedTools")]
         self.assertEqual(ran[0][ran[0].index("--disallowedTools") + 1:], ["Edit", "Write", "NotebookEdit"])
@@ -2263,6 +2265,9 @@ class Review(WaveDirCase):
         self.assertEqual(len(ran), 2, out + err)
         for call_argv in ran:
             self.assertIn("--strict-mcp-config", call_argv)
+            settings_idx = call_argv.index("--settings")
+            self.assertEqual(call_argv[settings_idx + 1], '{"disableAllHooks":true}')
+            self.assertLess(settings_idx, call_argv.index("--allowedTools"))
             self.assertNotIn("--mcp-config", call_argv)
         command = "gh api --method GET --paginate repos/o/staging/pulls/7/comments"
         self.assertFalse(any("gh api" in arg for arg in ran[0]))

@@ -315,7 +315,8 @@ class PeerPlan(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(self.codex.dir, "calls.jsonl")), "no codex run")
         first = self.codex_calls(self.claude)[0]
         self.assertEqual(first.argv, ["-p", "--model", "fable", "--effort", "high", "--output-format", "json",
-                                      "--strict-mcp-config", "--tools", "Read,Grep,Glob"])
+                                      "--strict-mcp-config", "--settings", '{"disableAllHooks":true}',
+                                      "--tools", "Read,Grep,Glob"])
         self.assertNotIn("--mcp-config", first.argv)
         self.assertEqual(os.path.realpath(first.cwd), os.path.realpath(wt))
         self.assertIn("one of two planners", first.stdin)
@@ -391,7 +392,8 @@ class PeerPlan(unittest.TestCase):
         self.critique_ok("--model", "opus", "--effort", "medium")
         critic, = self.codex_calls(self.claude)
         self.assertEqual(critic.argv, ["-p", "--model", "opus", "--effort", "medium", "--output-format", "json",
-                                       "--strict-mcp-config", "--tools", "Read,Grep,Glob"])
+                                       "--strict-mcp-config", "--settings", '{"disableAllHooks":true}',
+                                       "--tools", "Read,Grep,Glob"])
         self.assertEqual(os.path.realpath(critic.cwd), os.path.realpath(os.path.join(self.dir, "worktree")))
         self.assert_critique_brief(critic.stdin)
         with open(os.path.join(self.dir, "critic.json"), encoding="utf-8") as f:
