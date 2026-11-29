@@ -14,8 +14,11 @@ set -uo pipefail
 # foot, with the body's own indentation untouched (ludics-lite#10, #247); scripts/check-parse-guards.sh
 # checks the shape.
 {
-# Unset ambient GITHUB_ACTIONS so plain vs Actions output is controlled explicitly per case.
+# Unset ambient GITHUB_ACTIONS and repo-local git variables so plain vs Actions output and
+# scratch-repo git writes are isolated from the caller's environment and index.
 unset GITHUB_ACTIONS
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES \
+  GIT_COMMON_DIR GIT_IMPLICIT_WORK_TREE GIT_GRAFT_FILE GIT_SHALLOW_FILE
 HERE=$(cd "$(dirname "$0")" && pwd -P)
 ROOT=$(cd "$HERE/.." && pwd -P)
 CB="$HERE/check-bidi-controls.sh"

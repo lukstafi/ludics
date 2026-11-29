@@ -30,6 +30,7 @@ def _git(cwd: str, *args: str) -> None:
     subprocess.run(
         ["git", "-C", cwd, *args],
         check=True,
+        env=entry.git_env(),
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
@@ -157,52 +158,79 @@ class CliAndRepoSweep(unittest.TestCase):
 
     def test_explicit_files_refuse_warn_pass_and_annotations(self) -> None:
         with tempfile.TemporaryDirectory(prefix="checkbidi-") as tmp:
-            clean = os.path.join(tmp, "clean.py")
-            bad = os.path.join(tmp, "bad $(x)'q.py")
-            warn = os.path.join(tmp, "warn.md")
-            binary = os.path.join(tmp, "blob.bin")
-            with open(clean, "wb") as f:
-                f.write(b"plain = '\\u202e'\n")
-            with open(bad, "wb") as f:
-                f.write(("ok\n" + chr(0x2066) + "\n").encode("utf-8"))
-            with open(warn, "wb") as f:
-                f.write(("w " + chr(0xFFFD) + "\n").encode("utf-8"))
-            with open(binary, "wb") as f:
-                f.write(b"\x00\x01" + chr(0x202E).encode("utf-8"))
+            clean = "clean.py"
+            bad = "bad $(x)'q.py"
+            special = "a%b,c:d.py"
+            warn = "warn.md"
+            binary = "blob.bin"
+            for name, content in (
+                (clean, b"plain = '\\u202e'\n"),
+                (bad, ("ok\n" + chr(0x2066) + "\n").encode("utf-8")),
+                (special, (chr(0x202E) + "\n").encode("utf-8")),
+                (warn, ("w " + chr(0xFFFD) + "\n").encode("utf-8")),
+                (binary, b"\x00\x01" + chr(0x202E).encode("utf-8")),
+            ):
+                with open(os.path.join(tmp, name), "wb") as f:
+                    f.write(content)
+            # Also verify repo-relative display when an explicit path is inside this_checkout().
+            sub_root = os.path.realpath(os.path.join(tmp, "checkout"))
+            os.makedirs(os.path.join(sub_root, "pkg"))
+            in_repo = os.path.join(sub_root, "pkg", "mod.py")
+            with open(in_repo, "wb") as f:
+                f.write((chr(0x202A) + "\n").encode("utf-8"))
 
-            rc, out, err = self._run_cli([clean, binary])
-            self.assertEqual(rc, 0)
-            self.assertIn("1 text file(s) scanned, 1 binary skipped, 0 warning(s)", out)
-            self.assertEqual(err, "")
+            cwd = os.getcwd()
+            try:
+                os.chdir(tmp)
+                with mock.patch.object(entry, "this_checkout", return_value=sub_root):
+                    rc, out, err = self._run_cli([clean, binary])
+                    self.assertEqual(rc, 0)
+                    self.assertIn("1 text file(s) scanned, 1 binary skipped, 0 warning(s)", out)
+                    self.assertEqual(err, "")
 
-            rc, out, err = self._run_cli([warn])
-            self.assertEqual(rc, 0)
-            self.assertIn("warning: literal U+FFFD (REPLACEMENT CHARACTER)", out)
-            self.assertIn("1 warning(s)", out)
-            self.assertEqual(err, "")
+                    rc, out, err = self._run_cli([warn])
+                    self.assertEqual(rc, 0)
+                    self.assertIn(
+                        "check-bidi-controls.sh: warn.md:1:3: warning: literal U+FFFD (REPLACEMENT CHARACTER)",
+                        out,
+                    )
+                    self.assertIn("1 warning(s)", out)
+                    self.assertEqual(err, "")
 
-            rc, out, err = self._run_cli([warn], actions=True)
-            self.assertEqual(rc, 0)
-            self.assertIn(f"::warning file={warn},line=1,col=3::", out)
+                    rc, out, err = self._run_cli([warn], actions=True)
+                    self.assertEqual(rc, 0)
+                    self.assertIn("::warning file=warn.md,line=1,col=3::warn.md:1:3:", out)
 
-            rc, out, err = self._run_cli([bad])
-            self.assertEqual(rc, 1)
-            self.assertIn(shlex.quote(bad), out)
-            self.assertIn(":2:1: refused literal U+2066 (LEFT-TO-RIGHT ISOLATE)", out)
-            self.assertIn("refused (1 refused", err)
+                    rc, out, err = self._run_cli([bad])
+                    self.assertEqual(rc, 1)
+                    self.assertIn(
+                        f"check-bidi-controls.sh: {shlex.quote(bad)}:2:1: refused literal U+2066 (LEFT-TO-RIGHT ISOLATE)",
+                        out,
+                    )
+                    self.assertIn("refused (1 refused", err)
 
-            rc, out, err = self._run_cli([bad], actions=True)
-            self.assertEqual(rc, 1)
-            self.assertIn(f"::error file={bad},line=2,col=1::", out)
+                    rc, out, err = self._run_cli([bad], actions=True)
+                    self.assertEqual(rc, 1)
+                    self.assertIn(f"::error file={bad},line=2,col=1::", out)
 
-            # Missing path and directory refuse with exit 2.
-            rc, _out, err = self._run_cli([os.path.join(tmp, "missing.txt")])
-            self.assertEqual(rc, 2)
-            self.assertIn("no such file", err)
+                    rc, out, err = self._run_cli([special], actions=True)
+                    self.assertEqual(rc, 1)
+                    self.assertIn("::error file=a%25b%2Cc%3Ad.py,line=1,col=1::", out)
 
-            rc, _out, err = self._run_cli([tmp])
-            self.assertEqual(rc, 2)
-            self.assertIn("not a regular file", err)
+                    rc, out, err = self._run_cli([in_repo], actions=True)
+                    self.assertEqual(rc, 1)
+                    self.assertIn("::error file=pkg/mod.py,line=1,col=1::pkg/mod.py:1:1:", out)
+
+                    # Missing path and directory refuse with exit 2.
+                    rc, _out, err = self._run_cli(["missing.txt"])
+                    self.assertEqual(rc, 2)
+                    self.assertIn("no such file", err)
+
+                    rc, _out, err = self._run_cli(["checkout"])
+                    self.assertEqual(rc, 2)
+                    self.assertIn("not a regular file", err)
+            finally:
+                os.chdir(cwd)
 
     def test_repo_sweep_tracked_scope_symlinks_and_non_git_refusal(self) -> None:
         with tempfile.TemporaryDirectory(prefix="checkbidi-repo-") as tmp:
@@ -277,6 +305,25 @@ class CliAndRepoSweep(unittest.TestCase):
             rc, out, err = self._run_cli(["--root", root])
             self.assertEqual(rc, 0, out + err)
             self.assertIn("1 text file(s) scanned", out)
+
+    def test_git_fixture_and_sweep_ignore_caller_index_file(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="checkbidi-idx-") as outer:
+            caller_idx = os.path.join(outer, "caller.index")
+            sentinel = b"DIRC-caller-index-sentinel\n"
+            with open(caller_idx, "wb") as f:
+                f.write(sentinel)
+            root = os.path.realpath(os.path.join(outer, "repo"))
+            os.makedirs(root)
+            with open(os.path.join(root, "ok.txt"), "wb") as f:
+                f.write(b"clean\n")
+            with mock.patch.dict(os.environ, {"GIT_INDEX_FILE": caller_idx}, clear=False):
+                _git(root, "init", "-q")
+                _git(root, "add", "ok.txt")
+                rc, out, err = self._run_cli(["--root", root])
+            self.assertEqual(rc, 0, out + err)
+            self.assertIn("1 text file(s) scanned", out)
+            with open(caller_idx, "rb") as f:
+                self.assertEqual(f.read(), sentinel)
 
     def test_dash_prefixed_file_via_double_dash(self) -> None:
         with tempfile.TemporaryDirectory(prefix="checkbidi-dash-") as tmp:

@@ -82,19 +82,22 @@ def this_checkout() -> str:
     return os.path.realpath(os.path.dirname(os.path.dirname(os.path.dirname(here))))
 
 
-_GIT_STRIP_ENV = (
+GIT_STRIP_ENV: tuple[str, ...] = (
     "GIT_DIR",
     "GIT_WORK_TREE",
     "GIT_INDEX_FILE",
     "GIT_OBJECT_DIRECTORY",
     "GIT_ALTERNATE_OBJECT_DIRECTORIES",
     "GIT_COMMON_DIR",
+    "GIT_IMPLICIT_WORK_TREE",
+    "GIT_GRAFT_FILE",
+    "GIT_SHALLOW_FILE",
 )
 
 
-def _git_env() -> dict[str, str]:
-    """Strip repo-overriding git env vars so ``git -C <root>`` always judges ``<root>``."""
-    return {k: v for k, v in os.environ.items() if k not in _GIT_STRIP_ENV}
+def git_env() -> dict[str, str]:
+    """Strip repo-local git env vars so ``git -C <root>`` always judges ``<root>``."""
+    return {k: v for k, v in os.environ.items() if k not in GIT_STRIP_ENV}
 
 
 def resolve_git_root(given: str) -> str:
@@ -102,7 +105,7 @@ def resolve_git_root(given: str) -> str:
         raise cli.Exit(2, f"no such directory: {shlex.quote(given)}")
     real = os.path.realpath(given)
     done = proc.run_tool(
-        "git", ["-C", real, "rev-parse", "--show-toplevel"], env=_git_env(), stdin=subprocess.DEVNULL
+        "git", ["-C", real, "rev-parse", "--show-toplevel"], env=git_env(), stdin=subprocess.DEVNULL
     )
     if done.rc != 0:
         detail = done.stderr.strip() or f"git exited {done.rc}"
@@ -114,7 +117,7 @@ def resolve_git_root(given: str) -> str:
 
 
 def tracked_paths(root: str) -> list[str]:
-    done = proc.run_tool("git", ["-C", root, "ls-files", "-z"], env=_git_env(), stdin=subprocess.DEVNULL)
+    done = proc.run_tool("git", ["-C", root, "ls-files", "-z"], env=git_env(), stdin=subprocess.DEVNULL)
     if done.rc != 0:
         detail = done.stderr.strip() or f"git exited {done.rc}"
         raise cli.Exit(2, f"git ls-files failed under {shlex.quote(root)}: {detail}")
@@ -169,67 +172,13 @@ def _regular_tracked_path(root: str, rel: str, dir_cache: dict[str, bool]) -> st
     return full
 
 
-def sweep_repo(root: str) -> SweepResult:
-    rel_paths = tracked_paths(root)
-    if not rel_paths:
-        raise cli.Exit(2, f"no tracked files under {shlex.quote(root)}")
-    scanned = 0
-    skipped_binary = 0
-    skipped_nonregular = 0
-    refused: list[Hit] = []
-    warnings: list[Hit] = []
-    dir_cache: dict[str, bool] = {}
-    for rel in rel_paths:
-        full = _regular_tracked_path(root, rel, dir_cache)
-        if full is None:
-            skipped_nonregular += 1
-            continue
-        data = read_file_bytes(full, rel)
-        res = scan_bytes(rel, data)
-        if res.binary:
-            skipped_binary += 1
-            continue
-        scanned += 1
-        for hit in res.hits:
-            if hit.severity == "refused":
-                refused.append(hit)
-            else:
-                warnings.append(hit)
-    if scanned == 0 and skipped_binary == 0:
-        raise cli.Exit(2, f"no readable regular tracked files under {shlex.quote(root)}")
-    return SweepResult(
-        scanned=scanned,
-        skipped_binary=skipped_binary,
-        skipped_nonregular=skipped_nonregular,
-        refused=tuple(refused),
-        warnings=tuple(warnings),
-    )
-
-
-def display_for_explicit(path: str, checkout_root: str) -> str:
-    real = os.path.realpath(path)
-    prefix = checkout_root + os.sep
-    if real.startswith(prefix):
-        return os.path.relpath(real, checkout_root).replace(os.sep, "/")
-    return path
-
-
-def sweep_files(paths: tuple[str, ...], checkout_root: str) -> SweepResult:
+def _scan_targets(targets: list[tuple[str, str]], *, skipped_nonregular: int = 0) -> SweepResult:
     scanned = 0
     skipped_binary = 0
     refused: list[Hit] = []
     warnings: list[Hit] = []
-    for path in paths:
-        try:
-            st = os.stat(path)
-        except FileNotFoundError:
-            raise cli.Exit(2, f"no such file: {format_path(path)}") from None
-        except OSError as exc:
-            raise cli.Exit(2, f"cannot stat {format_path(path)}: {exc.strerror or exc}") from None
-        if not stat.S_ISREG(st.st_mode):
-            raise cli.Exit(2, f"not a regular file: {format_path(path)}")
-        display = display_for_explicit(path, checkout_root)
-        data = read_file_bytes(path, display)
+    for disk_path, display in targets:
+        data = read_file_bytes(disk_path, display)
         res = scan_bytes(display, data)
         if res.binary:
             skipped_binary += 1
@@ -243,10 +192,51 @@ def sweep_files(paths: tuple[str, ...], checkout_root: str) -> SweepResult:
     return SweepResult(
         scanned=scanned,
         skipped_binary=skipped_binary,
-        skipped_nonregular=0,
+        skipped_nonregular=skipped_nonregular,
         refused=tuple(refused),
         warnings=tuple(warnings),
     )
+
+
+def sweep_repo(root: str) -> SweepResult:
+    rel_paths = tracked_paths(root)
+    if not rel_paths:
+        raise cli.Exit(2, f"no tracked files under {shlex.quote(root)}")
+    skipped_nonregular = 0
+    targets: list[tuple[str, str]] = []
+    dir_cache: dict[str, bool] = {}
+    for rel in rel_paths:
+        full = _regular_tracked_path(root, rel, dir_cache)
+        if full is None:
+            skipped_nonregular += 1
+            continue
+        targets.append((full, rel))
+    if not targets:
+        raise cli.Exit(2, f"no readable regular tracked files under {shlex.quote(root)}")
+    return _scan_targets(targets, skipped_nonregular=skipped_nonregular)
+
+
+def display_for_explicit(path: str, checkout_root: str) -> str:
+    real = os.path.realpath(path)
+    prefix = checkout_root + os.sep
+    if real.startswith(prefix):
+        return os.path.relpath(real, checkout_root).replace(os.sep, "/")
+    return path
+
+
+def sweep_files(paths: tuple[str, ...], checkout_root: str) -> SweepResult:
+    targets: list[tuple[str, str]] = []
+    for path in paths:
+        try:
+            st = os.stat(path)
+        except FileNotFoundError:
+            raise cli.Exit(2, f"no such file: {format_path(path)}") from None
+        except OSError as exc:
+            raise cli.Exit(2, f"cannot stat {format_path(path)}: {exc.strerror or exc}") from None
+        if not stat.S_ISREG(st.st_mode):
+            raise cli.Exit(2, f"not a regular file: {format_path(path)}")
+        targets.append((path, display_for_explicit(path, checkout_root)))
+    return _scan_targets(targets)
 
 
 def format_path(path: str) -> str:
