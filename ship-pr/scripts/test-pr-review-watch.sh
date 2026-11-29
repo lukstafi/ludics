@@ -338,7 +338,7 @@ run_watch() { # [watermark] [interval] [timeout]
   local rc
   set +e
   WATCH_INTERVAL="${2:-1}" WATCH_TIMEOUT="${3:-1}" \
-    cmd_watch 7 "${1:-0,0,0}" ${WATCH_FLAG:+"$WATCH_FLAG"} >"$TEST_ROOT/watch.out" 2>"$TEST_ROOT/watch.err"
+    cmd_watch 7 ${1:+"$1"} ${WATCH_FLAG:+"$WATCH_FLAG"} >"$TEST_ROOT/watch.out" 2>"$TEST_ROOT/watch.err"
   rc=$?
   set -e
   WATCH_RC="$rc"
@@ -431,6 +431,98 @@ test_a_summary_is_bound_by_the_commit_it_names() {
   run_watch 0,0,0
   assert_eq "$WATCH_RC" 0 "a summary that names no commit is acted on, never swallowed"
   assert_contains "$WATCH_OUT" "--- summary id=700 commit=-" "and its stamp says it names none"
+}
+
+# ludics#1403: a watermark-less watch re-armed after a push over an older head's summary, receipt,
+# and commit-less initialization failure or commit-less receipt scrolls past those older items as
+# NOT about head and waits for the new head's round, while current-head items still end the wait.
+test_a_watermarkless_watch_waits_for_the_new_head_round() {
+  local old_t1 old_t2 old_t3 head_t new_t summary_table receipt_body git_other git_current
+  reset_fixture
+  PR_CREATED_AT=$(clock_at -300)
+  old_t1=$(clock_at -180)
+  old_t2=$(clock_at -150)
+  old_t3=$(clock_at -120)
+  head_t=$(clock_at -60)
+  new_t=$(clock_at -30)
+  HEAD_AT="$head_t"
+  summary_table=$(printf '%s\n| Code Review | ✅ **Completed** <relative-time datetime="%s">now</relative-time> | `%s` | Manual request |' \
+    '<!-- codex-pull-request-review-summary -->' "$old_t2" "${H1:0:7}")
+  # PR #1400 shape: older-head env failure (commit=-), summary table, and stamped receipt for H1;
+  # H2's review lands on poll round 2.
+  schedule comments 0 "[$(summary_comment 700 "$old_t1" "$ENV_FAILURE_BODY"),$(summary_comment 701 "$old_t2" "$summary_table"),$(stamped_summary 702 "$old_t3" "$H1" "Codex Review: Didn't find any major issues. Swish!")]"
+  schedule reviews 2 "[$(review 501 "$H2" "$new_t" 'round for the new head')]"
+  WATCH_FLAG=--no-nudge
+  run_watch "" 30 60
+  assert_eq "$WATCH_RC" 0 "the new head's round ends the wait"
+  [ "$(poll_rounds)" -ge 2 ] || bail "watch exited on round $(poll_rounds) instead of waiting for round 2"
+  assert_contains "$WATCH_ERR" "2 item(s) NOT about head ${H2:0:7}" "older env failure and receipt both scroll past"
+  assert_not_contains "$WATCH_ERR" "ending the wait on summary id=700" "older env failure does not end the wait"
+  assert_not_contains "$WATCH_OUT" "--- summary id=700" "older env failure stays off stdout"
+  assert_contains "$WATCH_OUT" "--- review id=501 state=COMMENTED commit=${H2:0:7}" "new head's review goes to stdout"
+
+  # Older commit-less receipt (predating H2) and git init failure naming Provided git ref H1
+  # (even dated after H2) both scroll past and leave a quiet window waiting.
+  reset_fixture
+  PR_CREATED_AT=$(clock_at -300)
+  old_t1=$(clock_at -180)
+  old_t2=$(clock_at -120)
+  head_t=$(clock_at -60)
+  new_t=$(clock_at -10)
+  HEAD_AT="$head_t"
+  receipt_body=$(printf '<!-- codex-review-receipt:v1 -->\n\nCodex Review: Didn'\''t find any major issues. Swish!\n\n<details> <summary>ℹ️ About Codex in GitHub</summary>\nboilerplate\n</details>\n')
+  git_other=$(printf 'Codex Review: Something went wrong. Try again later by commenting "@codex review".\nProvided git ref %s does not exist' "$H1")
+  schedule comments 0 "[$(summary_comment 702 "$old_t2" "$receipt_body"),$(summary_comment 703 "$new_t" "$git_other")]"
+  WATCH_FLAG=--no-nudge
+  run_watch "" 30 60
+  assert_eq "$WATCH_RC" 1 "older commit-less receipt and other-ref git failure leave the window quiet"
+  assert_contains "$WATCH_ERR" "2 item(s) NOT about head ${H2:0:7}" "both commit-less items scroll past"
+  assert_contains "$WATCH_OUT" "watermark: 0,703,0" "the watermark advances past both"
+
+  # Controls: a commit-less receipt after H2's arrival, a receipt arriving after poll 1 saw H2
+  # under a forward-skewed committer clock, and a git init failure naming H2 all end the wait.
+  reset_fixture
+  PR_CREATED_AT=$(clock_at -300)
+  HEAD_AT=$(clock_at -60)
+  new_t=$(clock_at -30)
+  schedule comments 0 "[$(summary_comment 704 "$new_t" "$receipt_body")]"
+  WATCH_FLAG=--no-nudge
+  run_watch "" 30 60
+  assert_eq "$WATCH_RC" 0 "a commit-less receipt after H2's arrival still ends the wait"
+  assert_contains "$WATCH_OUT" "--- summary id=704 commit=-" "rendered on stdout"
+
+  # Three-poll skewed-clock control with an intervening unread head: poll 1 observes H2 at T+0
+  # while HEAD_AT is T+120; poll 2 at T+90 fails to read the head (resetting pickup's first_seen);
+  # the receipt dated T+60 arrives by poll 3 at T+180 (once HEAD_AT is no longer in the future).
+  # Keeping the earliest observation (T+0) for receipt classification keeps the receipt actionable.
+  reset_fixture
+  PR_CREATED_AT=$(clock_at -300)
+  HEAD_AT=$(clock_at 120)
+  new_t=$(clock_at 60)
+  FAIL_PULLS_FROM=2
+  FAIL_PULLS_UNTIL=2
+  schedule comments 3 "[$(summary_comment 706 "$new_t" "$receipt_body")]"
+  WATCH_FLAG=--no-nudge
+  run_watch "" 90 360
+  assert_eq "$WATCH_RC" 0 "a receipt arriving after the watch saw H2 ends the wait even after an unread head and forward-skewed HEAD_AT"
+  [ "$(poll_rounds)" -eq 3 ] || bail "expected poll 3 to catch the receipt, got round $(poll_rounds)"
+  assert_contains "$WATCH_OUT" "--- summary id=706 commit=-" "skewed-clock receipt rendered on stdout"
+  assert_not_contains "$WATCH_ERR" "NOT about head" "skewed-clock receipt was not discarded"
+
+  reset_fixture
+  PR_CREATED_AT=$(clock_at -300)
+  HEAD_AT=$(clock_at -60)
+  old_t1=$(clock_at -180)
+  git_current=$(printf 'Codex Review: Something went wrong. Try again later by commenting "@codex review".\nProvided git ref %s does not exist' "$H2")
+  schedule comments 0 "[$(summary_comment 705 "$old_t1" "$git_current")]"
+  WATCH_FLAG=--no-nudge
+  run_watch "" 30 60
+  assert_eq "$WATCH_RC" 0 "a git failure naming H2 still ends the wait even with an earlier timestamp"
+  assert_contains "$WATCH_ERR" "1 item(s) about head ${H2:0:7} are the reviewer's initialization failure" \
+    "handled as this head's initialization failure, not another head's"
+  assert_not_contains "$WATCH_ERR" "NOT about head" "never scrolled past as another head's item"
+  assert_contains "$WATCH_OUT" "--no-nudge: the watch did not re-request the initialization failure on head ${H2:0:7}" \
+    "reported as a failure verdict on stdout"
 }
 
 # The head could not be read. Nothing can be held back for being about another commit, so
@@ -2899,6 +2991,7 @@ tests=(
   test_rows_with_no_line_are_folded_only_when_their_positions_agree
   test_a_row_with_no_location_at_all_says_so
   test_a_summary_is_bound_by_the_commit_it_names
+  test_a_watermarkless_watch_waits_for_the_new_head_round
   test_an_unread_head_holds_nothing_back
   test_the_acting_exit_names_the_item
   test_the_quiet_exit_names_the_head_and_what_scrolled_past

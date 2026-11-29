@@ -8,6 +8,8 @@ rules a port gets wrong silently -- jq's ordering and ``max_by`` ties, the regex
 fold of duplicated threads -- and the binary path, where no shell function exists.
 """
 
+import contextlib
+import io
 import json
 import os
 import select
@@ -23,8 +25,14 @@ from pathlib import Path
 
 from ludics import proc
 from ludics.prreview.core import GhSession, Json, load_config
-from ludics.prreview.watch import _cut_f12, item_about_head, tmp_sweep_stale  # pyright: ignore[reportPrivateUsage]
-from ludics.prreview.clock import FileClock, age_of, fmt_age, freshest_age
+from ludics.prreview.watch import (
+    Watch,
+    WatchConfig,
+    _cut_f12,  # pyright: ignore[reportPrivateUsage]
+    item_about_head,
+    tmp_sweep_stale,
+)
+from ludics.prreview.clock import FileClock, FuncClock, age_of, fmt_age, freshest_age
 from ludics.prreview.jqsem import (
     JqError,
     cmp,
@@ -35,8 +43,9 @@ from ludics.prreview.jqsem import (
     onig,
     sort_by,
 )
-from ludics.prreview.feeds import Ctx
+from ludics.prreview.feeds import Ctx, Head
 from ludics.prreview.poll import (
+    CODEX_ABOUT_OPEN,
     fold_codex_about,
     fold_inline,
     item_line,
@@ -176,6 +185,295 @@ class Pieces(unittest.TestCase):
         self.assertTrue(item_about_head("1111111", ""), "an unread head holds nothing back")
         self.assertFalse(item_about_head("1111111", "2222222bbbb"))
 
+    def test_comment_about_other_head_boundary(self) -> None:
+        from ludics.prreview.state import comment_about_other_head
+
+        h1 = "1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        h2 = "2222222bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        now = float(fromdateiso8601("2026-09-21T14:13:20Z"))
+        head_at = "2026-09-21T14:12:20Z"
+        pr_created = "2026-09-21T14:00:00Z"
+        env_body = (
+            "To use Codex here, [create an environment for this repo]"
+            "(https://chatgpt.com/codex/cloud/settings/environments)."
+        )
+        git_other = (
+            "Codex Review: Something went wrong. Try again later by commenting \"@codex review\".\n"
+            f"Provided git ref {h1} does not exist"
+        )
+        git_current = (
+            "Codex Review: Something went wrong. Try again later by commenting \"@codex review\".\n"
+            f"Provided git ref {h2[:10]} does not exist"
+        )
+        git_noref = "Codex Review: Something went wrong. Try again later by commenting \"@codex review\"."
+        receipt_body = (
+            "<!-- codex-review-receipt:v1 -->\n\n"
+            "Codex Review: Didn't find any major issues. Swish!\n\n"
+            f"{CODEX_ABOUT_OPEN}\nboilerplate\n</details>\n"
+        )
+
+        def make_ctx(commit_date: str | None) -> tuple[Ctx, list[list[str]]]:
+            calls: list[list[str]] = []
+
+            def run(_tool: str, args: Sequence[str]) -> proc.Completed:
+                calls.append(list(args))
+                if commit_date is None:
+                    return proc.Completed(1, "", "gh: 500")
+                return proc.Completed(0, commit_date + "\n", "")
+
+            session = GhSession(load_config({"REPO": "o/r", "SHIP_PR_API_ATTEMPTS": "1"}), run=run, sleep=lambda _s: None)
+            return Ctx(session, "o/r", "r", FuncClock(time=lambda: now, sleep=lambda _s: None), 600), calls
+
+        def comment(body: str, at: Json, login: str = "r[bot]") -> dict[str, Json]:
+            return {"id": 700, "user": {"login": login}, "created_at": at, "body": body}
+
+        head = Head(h2, "clean", pr_created, "")
+        ctx, calls = make_ctx(head_at)
+        self.assertTrue(comment_about_other_head(ctx, comment(git_other, "2026-09-21T14:13:00Z"), head),
+                        "Provided git ref naming another head beats a newer timestamp")
+        self.assertEqual(calls, [], "ref mismatch needs no commit-date API call")
+        self.assertFalse(comment_about_other_head(ctx, comment(git_current, "2026-09-21T14:05:00Z"), head),
+                         "Provided git ref naming this head is never suppressed by an older timestamp")
+        self.assertTrue(comment_about_other_head(ctx, comment(env_body, "2026-09-21T14:10:00Z"), head),
+                        "env init failure predating head_at")
+        self.assertFalse(comment_about_other_head(ctx, comment(env_body, head_at), head),
+                         "same-second env init failure stays actionable (fail-closed tie)")
+        self.assertFalse(comment_about_other_head(ctx, comment(env_body, "2026-09-21T14:12:20.500Z"), head),
+                         "fractional second after head_at is NOT before floor")
+        self.assertFalse(comment_about_other_head(ctx, comment(env_body, "2026-09-21T14:12:21Z"), head),
+                         "env init failure after head_at belongs to this head")
+        self.assertTrue(comment_about_other_head(ctx, comment(git_noref, "2026-09-21T14:10:00Z"), head),
+                        "ref-less git init failure predating head_at")
+        self.assertFalse(comment_about_other_head(ctx, comment(git_noref, head_at), head),
+                         "same-second ref-less git init failure stays actionable (fail-closed tie)")
+        self.assertFalse(comment_about_other_head(ctx, comment(git_noref, "2026-09-21T14:12:21Z"), head),
+                         "ref-less git init failure after head_at stays actionable")
+        self.assertTrue(comment_about_other_head(ctx, comment(receipt_body, "2026-09-21T14:12:19Z"), head),
+                        "commit-less receipt strictly before head_at")
+        self.assertFalse(comment_about_other_head(ctx, comment(receipt_body, head_at), head),
+                         "commit-less receipt at head_at matches _receipt_binding and stays actionable")
+        first_seen = fromdateiso8601("2026-09-21T14:10:00Z")
+        self.assertFalse(comment_about_other_head(ctx, comment(receipt_body, "2026-09-21T14:11:00Z"), head,
+                                                  first_seen=first_seen),
+                         "first_seen caps a forward-skewed head_at so a post-observation receipt stays actionable")
+        self.assertTrue(comment_about_other_head(ctx, comment(receipt_body, "2026-09-21T14:09:59Z"), head,
+                                                 first_seen=first_seen),
+                        "a receipt strictly before first_seen still scrolls past")
+        self.assertFalse(comment_about_other_head(ctx, comment("Codex Review: no commit named here", "2026-09-01T00:01:00Z"), head),
+                         "arbitrary unstamped comment stays actionable (fail-closed)")
+        self.assertFalse(comment_about_other_head(ctx, comment("<!-- codex-pull-request-review-summary -->\n" + env_body, "2026-09-01T00:01:00Z"), head))
+        self.assertFalse(comment_about_other_head(ctx, comment(env_body, "2026-09-21T14:10:00Z", login="other"), head))
+        self.assertFalse(comment_about_other_head(ctx, comment(env_body, "not-a-timestamp"), head))
+        self.assertFalse(comment_about_other_head(ctx, comment(env_body, "2026-09-21T14:10:00Z"), Head("", "unread", pr_created, "err")))
+
+        ctx_future, _ = make_ctx("2099-01-01T00:00:00Z")
+        self.assertFalse(comment_about_other_head(ctx_future, comment(env_body, "2026-09-21T14:10:00Z"), head),
+                         "future commit date fails closed")
+        ctx_err, err_calls = make_ctx(None)
+        ctx_err.snap.arm()
+        self.assertFalse(comment_about_other_head(ctx_err, comment(receipt_body, "2026-09-21T14:10:00Z"), head),
+                         "unreadable commit date fails closed")
+        self.assertFalse(comment_about_other_head(ctx_err, comment(env_body, "2026-09-21T14:10:00Z"), head),
+                         "second comment in the same armed snapshot reuses the failed lookup")
+        self.assertEqual(len(err_calls), 1, "one failed commit lookup per armed snapshot")
+        ctx_err.snap.arm()
+        self.assertFalse(comment_about_other_head(ctx_err, comment(env_body, "2026-09-21T14:10:00Z"), head),
+                         "re-arming the snapshot for the next poll retries the failed lookup")
+        self.assertEqual(len(err_calls), 2, "next poll attempts the lookup again")
+
+    def test_watch_loop_caps_arrival_at_first_seen_and_shares_failed_commit_lookup(self) -> None:
+        h2 = "2222222bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        env_body = (
+            "To use Codex here, [create an environment for this repo]"
+            "(https://chatgpt.com/codex/cloud/settings/environments)."
+        )
+        receipt_body = (
+            "<!-- codex-review-receipt:v1 -->\n\n"
+            "Codex Review: Didn't find any major issues. Swish!\n\n"
+            f"{CODEX_ABOUT_OPEN}\nboilerplate\n</details>\n"
+        )
+
+        # Three-poll control with an intervening unread head: poll 1 observes H2 at 12:00 while
+        # H2's committer clock says 12:02; poll 2 at 12:01:30 cannot read the head (resetting
+        # first_seen for pickup grace); H2's commit-less receipt dated 12:01 arrives by poll 3 at
+        # 12:03 and must still end the wait because earliest_seen remains 12:00.
+        t_clock = [float(fromdateiso8601("2026-09-21T12:00:00Z"))]
+        poll_n = [0]
+
+        def run_skew(_tool: str, args: Sequence[str]) -> proc.Completed:
+            if "repos/o/r/pulls/7/comments?per_page=100" in args:
+                poll_n[0] += 1
+                return proc.Completed(0, "[]\n", "")
+            if "repos/o/r/issues/7/comments?per_page=100" in args:
+                if poll_n[0] >= 3:
+                    items = [{"id": 710, "user": {"login": "r[bot]"},
+                              "created_at": "2026-09-21T12:01:00Z", "updated_at": "2026-09-21T12:01:00Z",
+                              "body": receipt_body}]
+                    return proc.Completed(0, json.dumps(items) + "\n", "")
+                return proc.Completed(0, "[]\n", "")
+            if "repos/o/r/issues/7/reactions?per_page=100" in args:
+                return proc.Completed(0, "[]\n", "")
+            if "repos/o/r/pulls/7/reviews?per_page=100" in args:
+                return proc.Completed(0, "[]\n", "")
+            if "repos/o/r/pulls/7" in args and ".head.sha" in args[-1]:
+                if poll_n[0] == 2:
+                    return proc.Completed(1, "", "gh: HTTP 500\n")
+                return proc.Completed(0, f"{h2}\tclean\t2026-09-21T11:50:00Z\n", "")
+            if f"repos/o/r/commits/{h2}" in args and ".commit.committer.date" in args[-1]:
+                return proc.Completed(0, "2026-09-21T12:02:00Z\n", "")
+            return proc.Completed(1, "", "gh: no answer\n")
+
+        def advance(secs: float) -> None:
+            t_clock[0] += secs
+
+        session = GhSession(load_config({"REPO": "o/r", "SHIP_PR_API_ATTEMPTS": "1", "SHIP_PR_API_BACKOFF": "0"}),
+                            run=run_skew, sleep=lambda _s: None)
+        ctx = Ctx(session, "o/r", "r", FuncClock(time=lambda: t_clock[0], sleep=advance), 600)
+        cfg = WatchConfig(grace=1200, stall=1800, stale_base=None, interval=90, timeout=360)
+        watch = Watch(ctx, "7", "", cfg, round_gap=300, threshold="12", nudge=False)
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = watch.run()
+        self.assertEqual(rc, 0, err.getvalue())
+        self.assertEqual(poll_n[0], 3, "receipt landed on poll 3 at 12:03 after poll 2's unread head")
+        self.assertEqual(ctx.earliest_seen[h2], fromdateiso8601("2026-09-21T12:00:00Z"),
+                         "earliest_seen preserved across the unread head")
+        self.assertEqual(watch.first_seen[h2], fromdateiso8601("2026-09-21T12:03:00Z"),
+                         "first_seen still reset after the unread head for pickup grace")
+        self.assertIn("--- summary id=710 commit=-", out.getvalue())
+        self.assertNotIn("NOT about head", err.getvalue())
+
+        # Opening-read control: the opening status_state() read observes H2 at 12:00:00 while
+        # H2's committer clock says 12:00:02; the receipt dated 12:00:01 lands before poll 1 reads
+        # H2 at 12:00:03. Poll 1 must end the wait on id=711 because pr_head_read recorded 12:00:00.
+        t_open = [float(fromdateiso8601("2026-09-21T12:00:00Z"))]
+        open_poll = [0]
+
+        def run_opening_skew(_tool: str, args: Sequence[str]) -> proc.Completed:
+            if "repos/o/r/pulls/7/comments?per_page=100" in args:
+                open_poll[0] += 1
+                t_open[0] = float(fromdateiso8601("2026-09-21T12:00:03Z"))
+                return proc.Completed(0, "[]\n", "")
+            if "repos/o/r/issues/7/comments?per_page=100" in args:
+                if open_poll[0] >= 1:
+                    items = [{"id": 711, "user": {"login": "r[bot]"},
+                              "created_at": "2026-09-21T12:00:01Z", "updated_at": "2026-09-21T12:00:01Z",
+                              "body": receipt_body}]
+                    return proc.Completed(0, json.dumps(items) + "\n", "")
+                return proc.Completed(0, "[]\n", "")
+            if "repos/o/r/issues/7/reactions?per_page=100" in args:
+                return proc.Completed(0, "[]\n", "")
+            if "repos/o/r/pulls/7/reviews?per_page=100" in args:
+                return proc.Completed(0, "[]\n", "")
+            if "repos/o/r/pulls/7" in args and ".head.sha" in args[-1]:
+                return proc.Completed(0, f"{h2}\tclean\t2026-09-21T11:50:00Z\n", "")
+            if f"repos/o/r/commits/{h2}" in args and ".commit.committer.date" in args[-1]:
+                return proc.Completed(0, "2026-09-21T12:00:02Z\n", "")
+            return proc.Completed(1, "", "gh: no answer\n")
+
+        session_open = GhSession(load_config({"REPO": "o/r", "SHIP_PR_API_ATTEMPTS": "1", "SHIP_PR_API_BACKOFF": "0"}),
+                                 run=run_opening_skew, sleep=lambda _s: None)
+        ctx_open = Ctx(session_open, "o/r", "r",
+                       FuncClock(time=lambda: t_open[0], sleep=lambda s: t_open.__setitem__(0, t_open[0] + s)), 600)
+        watch_open = Watch(ctx_open, "7", "", cfg, round_gap=300, threshold="12", nudge=False)
+        out_o, err_o = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out_o), contextlib.redirect_stderr(err_o):
+            rc_o = watch_open.run()
+        self.assertEqual(rc_o, 0, err_o.getvalue())
+        self.assertEqual(open_poll[0], 1, "poll 1 ends on the receipt that landed after the opening read")
+        self.assertEqual(ctx_open.earliest_seen[h2], fromdateiso8601("2026-09-21T12:00:00Z"),
+                         "earliest_seen recorded by the opening status_state head read")
+        self.assertEqual(watch_open.first_seen[h2], fromdateiso8601("2026-09-21T12:00:03Z"),
+                         "first_seen reflects poll 1's arrival for pickup grace")
+        self.assertIn("--- summary id=711 commit=-", out_o.getvalue())
+        self.assertNotIn("NOT about head", err_o.getvalue())
+
+        # Watch-loop lookup count: when commits/{h2} fails during poll 1 with two unstamped
+        # comments, round() and gated_state() share the single failed lookup (1 call in poll 1,
+        # not 3) and agree that the items stay actionable.
+        t_clock2 = [float(fromdateiso8601("2026-09-21T14:13:20Z"))]
+        poll_n2 = [0]
+        commit_calls_by_poll: list[int] = []
+
+        def run_fail_once(_tool: str, args: Sequence[str]) -> proc.Completed:
+            if "repos/o/r/pulls/7/comments?per_page=100" in args:
+                poll_n2[0] += 1
+                return proc.Completed(0, "[]\n", "")
+            if "repos/o/r/issues/7/comments?per_page=100" in args:
+                if poll_n2[0] >= 1:
+                    items = [
+                        {"id": 700, "user": {"login": "r[bot]"},
+                         "created_at": "2026-09-21T14:10:00Z", "updated_at": "2026-09-21T14:10:00Z",
+                         "body": env_body},
+                        {"id": 701, "user": {"login": "r[bot]"},
+                         "created_at": "2026-09-21T14:11:00Z", "updated_at": "2026-09-21T14:11:00Z",
+                         "body": receipt_body},
+                    ]
+                    return proc.Completed(0, json.dumps(items) + "\n", "")
+                return proc.Completed(0, "[]\n", "")
+            if "repos/o/r/issues/7/reactions?per_page=100" in args:
+                return proc.Completed(0, "[]\n", "")
+            if "repos/o/r/pulls/7/reviews?per_page=100" in args:
+                return proc.Completed(0, "[]\n", "")
+            if "repos/o/r/pulls/7" in args and ".head.sha" in args[-1]:
+                return proc.Completed(0, f"{h2}\tclean\t2026-09-21T14:00:00Z\n", "")
+            if f"repos/o/r/commits/{h2}" in args and ".commit.committer.date" in args[-1]:
+                commit_calls_by_poll.append(poll_n2[0])
+                return proc.Completed(1, "", "gh: HTTP 503\n")
+            return proc.Completed(1, "", "gh: no answer\n")
+
+        session2 = GhSession(load_config({"REPO": "o/r", "SHIP_PR_API_ATTEMPTS": "1", "SHIP_PR_API_BACKOFF": "0"}),
+                             run=run_fail_once, sleep=lambda _s: None)
+        ctx2 = Ctx(session2, "o/r", "r", FuncClock(time=lambda: t_clock2[0], sleep=lambda s: t_clock2.__setitem__(0, t_clock2[0] + s)), 600)
+        cfg2 = WatchConfig(grace=1200, stall=1800, stale_base=None, interval=30, timeout=60)
+        out2, err2 = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out2), contextlib.redirect_stderr(err2):
+            rc2 = Watch(ctx2, "7", "", cfg2, round_gap=300, threshold="12", nudge=False).run()
+        self.assertEqual(rc2, 0, err2.getvalue())
+        self.assertEqual(commit_calls_by_poll.count(1), 1,
+                         f"round() + gated_state() must make exactly 1 commit lookup on poll 1, got {commit_calls_by_poll}")
+        self.assertIn("ending the wait on summary id=700 commit=-", err2.getvalue())
+
+        # And a commit-date failure on poll 1 is retried on poll 2 once the snapshot re-arms.
+        t_clock3 = [float(fromdateiso8601("2026-09-21T14:13:20Z"))]
+        poll_n3 = [0]
+        commit_calls3: list[int] = []
+
+        def run_retry_next(_tool: str, args: Sequence[str]) -> proc.Completed:
+            if "repos/o/r/pulls/7/comments?per_page=100" in args:
+                poll_n3[0] += 1
+                return proc.Completed(0, "[]\n", "")
+            if "repos/o/r/issues/7/comments?per_page=100" in args:
+                if poll_n3[0] >= 2:
+                    items = [{"id": 702, "user": {"login": "r[bot]"},
+                              "created_at": "2026-09-21T14:10:00Z", "updated_at": "2026-09-21T14:10:00Z",
+                              "body": receipt_body}]
+                    return proc.Completed(0, json.dumps(items) + "\n", "")
+                return proc.Completed(0, "[]\n", "")
+            if "repos/o/r/issues/7/reactions?per_page=100" in args:
+                return proc.Completed(0, "[]\n", "")
+            if "repos/o/r/pulls/7/reviews?per_page=100" in args:
+                return proc.Completed(0, "[]\n", "")
+            if "repos/o/r/pulls/7" in args and ".head.sha" in args[-1]:
+                return proc.Completed(0, f"{h2}\tclean\t2026-09-21T14:00:00Z\n", "")
+            if f"repos/o/r/commits/{h2}" in args and ".commit.committer.date" in args[-1]:
+                commit_calls3.append(poll_n3[0])
+                if poll_n3[0] <= 1:
+                    return proc.Completed(1, "", "gh: HTTP 503\n")
+                return proc.Completed(0, "2026-09-21T14:12:20Z\n", "")
+            return proc.Completed(1, "", "gh: no answer\n")
+
+        session3 = GhSession(load_config({"REPO": "o/r", "SHIP_PR_API_ATTEMPTS": "1", "SHIP_PR_API_BACKOFF": "0"}),
+                             run=run_retry_next, sleep=lambda _s: None)
+        ctx3 = Ctx(session3, "o/r", "r", FuncClock(time=lambda: t_clock3[0], sleep=lambda s: t_clock3.__setitem__(0, t_clock3[0] + s)), 600)
+        out3, err3 = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out3), contextlib.redirect_stderr(err3):
+            rc3 = Watch(ctx3, "7", "", cfg2, round_gap=300, threshold="12", nudge=False).run()
+        self.assertEqual(rc3, 1, err3.getvalue())
+        self.assertEqual(commit_calls3.count(1), 1, "poll 1 failed once")
+        self.assertEqual(commit_calls3.count(2), 1, "poll 2 retried once and cached the answer")
+        self.assertIn("1 item(s) NOT about head 2222222", err3.getvalue())
+
     def test_cut_keeps_a_line_without_the_delimiter(self) -> None:
         self.assertEqual((_cut_f12("a|run|text|more"), _cut_f12("plain")), ("a|run", "plain"))
 
@@ -272,6 +570,94 @@ class EndToEnd(unittest.TestCase):
                 )
                 with open(self.clock) as f:
                     self.assertEqual(int(f.read()), 1790000000 + 60, "two 30s pauses, on the file clock")
+
+    def test_watermarkless_watch_waits_past_older_head_items(self) -> None:
+        h1 = "1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        h2 = "2222222bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        summary_table = (
+            "<!-- codex-pull-request-review-summary -->\n"
+            f"| Code Review | ✅ **Completed** <relative-time datetime=\"2026-09-21T14:11:00Z\">now</relative-time> | `{h1[:7]}` | Manual request |"
+        )
+        env_failure = (
+            "To use Codex here, [create an environment for this repo]"
+            "(https://chatgpt.com/codex/cloud/settings/environments)."
+        )
+        stamped_receipt = (
+            "<!-- codex-review-receipt:v1 -->\n\n"
+            "Codex Review: Didn't find any major issues. Swish!\n\n"
+            f"**Reviewed commit:** `{h1[:10]}`\n"
+        )
+        commitless_receipt = (
+            "<!-- codex-review-receipt:v1 -->\n\n"
+            "Codex Review: Didn't find any major issues. Swish!\n\n"
+            f"{CODEX_ABOUT_OPEN}\nboilerplate\n</details>\n"
+        )
+
+        def setup_pr(comments: list[dict[str, Json]], reviews: list[dict[str, Json]] | None = None) -> None:
+            routes: dict[str, dict[str, str | int]] = {
+                "repos/o/r/issues/7/reactions?per_page=100": {"stdout": "[]\n"},
+                "repos/o/r/issues/7/comments?per_page=100": {"stdout": json.dumps(comments) + "\n"},
+                "repos/o/r/pulls/7/reviews?per_page=100": {"stdout": json.dumps(reviews or []) + "\n"},
+                "repos/o/r/pulls/7/comments?per_page=100": {"stdout": "[]\n"},
+                "repos/o/r/pulls/7": {"stdout": f"{h2}\tclean\t2026-09-21T14:00:00Z\n"},
+                f"repos/o/r/commits/{h2}": {"stdout": "2026-09-21T14:12:20Z\n"},
+            }
+            for r in reviews or []:
+                routes[f"repos/o/r/pulls/7/reviews/{r['id']}/comments?per_page=100"] = {"stdout": "[]\n"}
+            self.answer(routes)
+
+        older_env_and_receipt: list[dict[str, Json]] = [
+            {"id": 700, "user": {"login": "chatgpt-codex-connector[bot]"},
+             "created_at": "2026-09-21T14:10:00Z", "updated_at": "2026-09-21T14:10:00Z", "body": env_failure},
+            {"id": 701, "user": {"login": "chatgpt-codex-connector[bot]"},
+             "created_at": "2026-09-21T14:11:00Z", "updated_at": "2026-09-21T14:11:00Z", "body": summary_table},
+            {"id": 702, "user": {"login": "chatgpt-codex-connector[bot]"},
+             "created_at": "2026-09-21T14:11:30Z", "updated_at": "2026-09-21T14:11:30Z", "body": stamped_receipt},
+        ]
+        older_commitless_receipt: list[dict[str, Json]] = [
+            {"id": 701, "user": {"login": "chatgpt-codex-connector[bot]"},
+             "created_at": "2026-09-21T14:11:00Z", "updated_at": "2026-09-21T14:11:00Z", "body": summary_table},
+            {"id": 703, "user": {"login": "chatgpt-codex-connector[bot]"},
+             "created_at": "2026-09-21T14:11:30Z", "updated_at": "2026-09-21T14:11:30Z", "body": commitless_receipt},
+        ]
+
+        for entry in self.entries():
+            for label, comments, expected_count, expected_mark in (
+                ("pr1400-env-and-receipt", older_env_and_receipt, "2 item(s)", "watermark: 0,702,0"),
+                ("older-commitless-receipt", older_commitless_receipt, "1 item(s)", "watermark: 0,703,0"),
+            ):
+                with self.subTest(entry=entry[0], case=label):
+                    setup_pr(comments)
+                    with open(self.clock, "w") as f:
+                        f.write("1790000000\n")
+                    done = self.run_cmd(entry, "watch", "o/r#7", "--no-nudge",
+                                        WATCH_INTERVAL="30", WATCH_TIMEOUT="60")
+                    self.assertEqual(done.returncode, 1, done.stderr)
+                    self.assertIn(f"{expected_count} NOT about head {h2[:7]}", done.stderr)
+                    self.assertNotIn("ending the wait on summary", done.stderr)
+                    lines = done.stdout.splitlines()
+                    self.assertEqual(lines[-1], expected_mark)
+                    self.assertTrue(lines[0].startswith(f"no reviewer activity about head {h2[:7]} in 60s"), lines[0])
+                    with open(self.clock) as f:
+                        self.assertEqual(int(f.read()), 1790000000 + 60, "waited out the window instead of exiting at once")
+
+            with self.subTest(entry=entry[0], case="current-head-round-ends-wait"):
+                setup_pr(
+                    older_env_and_receipt,
+                    reviews=[{
+                        "id": 501, "user": {"login": "chatgpt-codex-connector[bot]"},
+                        "state": "COMMENTED", "commit_id": h2,
+                        "submitted_at": "2026-09-21T14:13:00Z", "body": "finding on new head",
+                    }],
+                )
+                with open(self.clock, "w") as f:
+                    f.write("1790000000\n")
+                done = self.run_cmd(entry, "watch", "o/r#7", "--no-nudge",
+                                    WATCH_INTERVAL="30", WATCH_TIMEOUT="60")
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertIn(f"ending the wait on review id=501 state=COMMENTED commit={h2[:7]}", done.stderr)
+                self.assertIn(f"--- review id=501 state=COMMENTED commit={h2[:7]}", done.stdout)
+                self.assertEqual(done.stdout.splitlines()[-1], "watermark: 0,702,501")
 
     @unittest.skipUnless(os.name == "posix", "retention locking and SIGKILL need POSIX")
     def test_abandoned_merge_build_staging_is_reaped(self) -> None:
