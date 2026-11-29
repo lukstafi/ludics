@@ -58,7 +58,6 @@ from ludics.fleetworker.waveprep import OWN, PLANNING, SHARED, SHIPPED_VARS
 from ludics.fleetworker.wavebrief import Part, render
 from ludics.fleetworker.wavereview import COMMON_NAMES as REVIEW_NAMES, PART_NAMES as REVIEW_PART_NAMES
 
-PREP = "lib/ludics/fleetworker/waveprep.py"
 TEMPLATES = "issue-wave/templates"
 KINDS = ("claude", "codex", "gemini")
 PROJECT_PART = ".github/wave-brief.md"
@@ -104,10 +103,8 @@ HEADING_AFTER = re.compile(r"\A, \*([^*]+)\*")
 HEADING_LINE = re.compile(r"#+[ \t]+(.*?)[ \t]*#*[ \t]*")
 
 
-def check_brief_template(report: Report, tree: Tree) -> None:
-    if not tree.is_file(PREP):
-        return
-    parts = template_files(report, tree)
+def check_brief_template(report: Report, tree: Tree, *, prep: str) -> None:
+    parts = template_files(report, tree, prep)
     if parts is None:
         return
     if tree.is_file(PROJECT_PART):
@@ -129,10 +126,10 @@ def check_brief_template(report: Report, tree: Tree) -> None:
         report.ok(f"the brief template ({len(parts)} parts) renders, its references exist, and it holds no retired step")
 
 
-def template_files(report: Report, tree: Tree) -> list[tuple[str, frozenset[str]]] | None:
+def template_files(report: Report, tree: Tree, prep: str) -> list[tuple[str, frozenset[str]]] | None:
     listed = tree.names(TEMPLATES)
     if listed is None:
-        report.ko(PREP, f"{TEMPLATES}/ is missing: wave prep's shipped brief template lives there (waveprep.py, THE PARTS)")
+        report.ko(prep, f"{TEMPLATES}/ is missing: wave prep's shipped brief template lives there (waveprep.py, THE PARTS)")
         return None
     out: list[tuple[str, frozenset[str]]] = []
     bad = False

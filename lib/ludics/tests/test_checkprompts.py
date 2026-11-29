@@ -8,6 +8,8 @@ import contextlib
 import io
 import os
 import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -351,6 +353,35 @@ class EntryTest(unittest.TestCase):
         self.write("task/SKILL.md", "---\nname: other\ndescription: Installed.\n---\n")
         rc, out = self.run_checker("--one", os.path.join(self.root, "task") + "/")
         self.assertEqual((rc, out.splitlines()[-1]), (0, "check-prompts: 1 passed, 0 failed"))
+
+    def test_brieftemplate_imports_lazily_only_when_waveprep_exists(self) -> None:
+        self.write("alpha/SKILL.md", "---\nname: alpha\ndescription: A skill.\n---\n")
+        self.write("README.md", "| `alpha` | x |\n")
+        self.write("routines/README.md", "")
+        lib_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+        probe = (
+            "import json, sys; "
+            "from ludics.checkprompts import __main__ as m; "
+            "rc = m.run([sys.argv[1]]); "
+            "loaded = sorted(k for k in sys.modules if k == 'ludics.checkprompts.brieftemplate' or k.startswith('ludics.fleetworker')); "
+            "print('LOADED=' + json.dumps({'rc': rc, 'loaded': loaded}))"
+        )
+        env = {**os.environ, "PYTHONPATH": lib_dir}
+        without_prep = subprocess.run(
+            [sys.executable, "-B", "-X", "utf8", "-P", "-c", probe, self.root],
+            capture_output=True, text=True, env=env, check=True,
+        )
+        self.assertIn('LOADED={"rc": 0, "loaded": []}', without_prep.stdout)
+
+        # Adding waveprep.py activates brieftemplate and reports missing templates/.
+        self.write("lib/ludics/fleetworker/waveprep.py", "")
+        with_prep = subprocess.run(
+            [sys.executable, "-B", "-X", "utf8", "-P", "-c", probe, self.root],
+            capture_output=True, text=True, env=env, check=True,
+        )
+        self.assertIn("issue-wave/templates/ is missing", with_prep.stdout)
+        self.assertIn('"rc": 1', with_prep.stdout)
+        self.assertIn('"ludics.checkprompts.brieftemplate"', with_prep.stdout)
 
 
 if __name__ == "__main__":

@@ -146,6 +146,44 @@ class Shards(unittest.TestCase):
             )
         self.assertIn("shard 0/2", str(single_error.exception))
 
+    def test_stale_five_shard_plan_fails_headroom(self):
+        # Frozen 2026-11-29 snapshot from seven green main runs (45988470105..46306531154)
+        # pinning that the pre-rebalance 5-shard plan broke headroom on shards 0, 1, and 3 (#1336).
+        # The three dominant entries (test_checkprompts_cli, test_checkprompts_cli_checks,
+        # test_peerplan) are single-module medians; every other key stands for the summed median
+        # of its whole or partial shard range (not a single-module timing):
+        # - test_bash_fragments (2.1s): shard 0 remainder (bash_fragments + bgrun + checkprompts)
+        # - test_fleetworker_execution (6.3s): shard 1 remainder (claude..fleetworker_execution)
+        # - test_fleetworker_farsideclose (106.4s): whole shard 2 (farsideclose..wave)
+        # - test_fleetworker_waveab (9.7s): shard 3 range before test_peerplan (waveab..workers)
+        # - test_prreview_body (18.4s): shard 3 range after test_peerplan (postmergecleanup..localreview)
+        # - test_prreview_merge (115.7s): whole shard 4 (merge..writers)
+        snapshot_timings = {
+            "ludics.tests.test_bash_fragments": 2.1,
+            "ludics.tests.test_checkprompts_cli": 162.9,
+            "ludics.tests.test_checkprompts_cli_checks": 143.4,
+            "ludics.tests.test_fleetworker_execution": 6.3,
+            "ludics.tests.test_fleetworker_farsideclose": 106.4,
+            "ludics.tests.test_fleetworker_waveab": 9.7,
+            "ludics.tests.test_peerplan": 158.8,
+            "ludics.tests.test_prreview_body": 18.4,
+            "ludics.tests.test_prreview_merge": 115.7,
+        }
+        snapshot_modules = sorted(snapshot_timings)
+        stale_cuts = [
+            "ludics.tests.test_checkprompts_cli_checks",
+            "ludics.tests.test_fleetworker_farsideclose",
+            "ludics.tests.test_fleetworker_waveab",
+            "ludics.tests.test_prreview_merge",
+        ]
+        with self.assertRaises(ValueError) as error:
+            shards.check_headroom(snapshot_modules, stale_cuts, 200.0, snapshot_timings)
+        message = str(error.exception)
+        self.assertIn("shard 0/5", message)
+        self.assertIn("shard 1/5", message)
+        self.assertIn("shard 3/5", message)
+        self.assertIn("ludics.tests.test_peerplan", message)
+
     def test_headroom_charges_unrecorded_module_default(self):
         plans = shards.check_headroom(
             ["a", "new_mod"],
