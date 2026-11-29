@@ -451,9 +451,10 @@ class TestScrubAndSides(unittest.TestCase):
         agent_prose = (
             "Arms _Claude_, _Codex_, __Claude__, __Codex__, _Claude_/_Codex_.\n"
             "Combos _Claude Opus 5.5_, _Opus 5.5_, _Codex wrote this_, _written by Claude_.\n"
-            "Models _gpt-6.2-sol_, __claude-opus-5-5__, _gemini-4-neon-high_, _gpt-6.2_.\n"
+            "Models _gpt-6.2-sol_, __claude-opus-5-5__, _gemini-4-neon-high_, _gpt-6.2_, _gpt-6.2-alpha--canary_.\n"
+            "Multiword _work on codex/topic_, _tested gpt-6.2-sol_, _tested claude-opus-5-5_.\n"
             "Suffix _codex/topic_-specific, __codex/topic__-specific, _codex/topic_-private, codex/topic_-private.\n"
-            "ModelSuffix _claude-opus-5-5_-specific, _claude-opus-5-5_-private, claude-opus-5-5_-private, _gpt-6.2-sol_-specific, _gemini-4-neon-high_-specific.\n"
+            "ModelSuffix _claude-opus-5-5_-specific, _claude-opus-5-5_-private, claude-opus-5-5_-private, _gpt-6.2-sol_-specific, _gpt-6.2-alpha--canary_-specific, _gemini-4-neon-high_-specific.\n"
             "Branches _codex/w1125-999_, __gemini/w1125-1274__, codex/_, codex/w1125-999.\n"
             "Dynamic _canaryprof_, __custom-arm-v9__, _foo_bar_, _custom/private-v9, _custom_, _codex/team/private-v9.\n"
             "Keep foo_codex, foo__codex, foo___codex, codex_bar, codex__bar, foo_claude_bar.\n"
@@ -463,9 +464,10 @@ class TestScrubAndSides(unittest.TestCase):
         expected_agents = (
             "Arms _[agent]_, _[agent]_, __[agent]__, __[agent]__, _[agent]_/_[agent]_.\n"
             "Combos _[agent]_, _[agent]_, _[agent] wrote this_, _written by [agent]_.\n"
-            "Models _[agent]_, __[agent]__, _[agent]_, _[agent]_.\n"
+            "Models _[agent]_, __[agent]__, _[agent]_, _[agent]_, _[agent]_.\n"
+            "Multiword _work on [branch]_, _tested [agent]_, _tested [agent]_.\n"
             "Suffix _[branch]_-specific, __[branch]__-specific, _[branch]_-private, [branch].\n"
-            "ModelSuffix _[agent]_-specific, _[agent]_-private, [agent], _[agent]_-specific, _[agent]_-specific.\n"
+            "ModelSuffix _[agent]_-specific, _[agent]_-private, [agent], _[agent]_-specific, _[agent]_-specific, _[agent]_-specific.\n"
             "Branches _[branch]_, __[branch]__, [branch], [branch].\n"
             "Dynamic _[agent]_, __[agent]__, _[agent]_, [agent], _[agent]_, [agent].\n"
             "Keep foo_codex, foo__codex, foo___codex, codex_bar, codex__bar, foo_claude_bar.\n"
@@ -477,7 +479,7 @@ class TestScrubAndSides(unittest.TestCase):
             ("canaryprof", "custom-arm-v9", "foo_bar", "_custom/private-v9", "custom", "_codex/team/private-v9", "codex"),
         )
         self.assertEqual(scrubbed_agents, expected_agents)
-        self.assertEqual(agent_hits, 34)
+        self.assertEqual(agent_hits, 39)
 
         # Discarding a longer overlapping dynamic match (team/private-v9) after an earlier
         # branch match (codex/team) still resumes from the end of the accepted branch so a
@@ -487,6 +489,14 @@ class TestScrubAndSides(unittest.TestCase):
         )
         self.assertEqual(resumed, "[branch]/[agent]")
         self.assertEqual(resumed_hits, 2)
+
+        # An earlier dynamic term crossing into a longer arm branch extends through the branch's
+        # end so the trailing branch suffix is never exposed.
+        crossed, crossed_hits = waveabpairs.scrub_text(
+            "openai/codex/private-v9 and _openai/codex/private-v9_", ("openai/codex",)
+        )
+        self.assertEqual(crossed, "[agent] and _[agent]_")
+        self.assertEqual(crossed_hits, 2)
 
         # Caching the next match and exhaustion keeps repeated matches linear rather than
         # rescanning the unmatched suffix on every iteration.

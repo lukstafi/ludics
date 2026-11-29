@@ -104,21 +104,25 @@ SCRUBBING BOUNDARY (closed allowlist of forms):
     1. ``Co-Authored-By:`` lines (``(?im)^Co-Authored-By:[^\\n]*$`` -> ``Co-Authored-By: [agent]``).
     2. Arm-prefixed branch names (``(?i)<left>(?:codex|claude|gemini)/<tail>`` -> ``[branch]``):
        plain branch names use the full branch tail (so ``codex/topic_-private`` and ``codex/_``
-       redact whole to ``[branch]``), while underscore-opened emphasis forms require internal
-       ``_+`` to be followed by ``[A-Za-z0-9]`` so ``_codex/topic_-specific`` and
-       ``_codex/topic_-private`` end before the closing ``_``.
+       redact whole to ``[branch]``) while stopping before a trailing closing ``_`` (so multiword
+       emphasis like ``_work on codex/topic_`` yields ``_work on [branch]_``). Underscore-opened
+       emphasis forms additionally require internal ``_+`` to be followed by ``[A-Za-z0-9]`` so
+       ``_codex/topic_-specific`` and ``_codex/topic_-private`` end before the closing ``_``.
     3. Dynamic terms (sorted longest-first, case-insensitive, symmetric left/right boundaries ->
        ``[agent]``): each exported arm's ``model`` and ``model.split("/")[0]``, wave ``profiles``
        keys of length >= 3 (when loaded from wave files), and any explicit ``--scrub <word>``
        arguments. Arm-branch and dynamic-term matches run in one left-to-right pass picking the
-       earliest start, then longest span (explicit dynamic terms break exact-span ties), and
-       resuming from the end of each accepted match — so ``--scrub _codex/team/private-v9``
-       redacts whole, ``codex/w1125-999`` beats a short ``codex`` term, and ``codex/team/private-v9``
-       with ``team/private-v9`` and ``private-v9`` yields ``[branch]/[agent]``.
+       earliest start, then longest span (explicit dynamic terms break exact-span ties), extending
+       an accepted dynamic match through any overlapping arm branch that extends past it (so
+       ``--scrub openai/codex`` on ``openai/codex/private-v9`` yields ``[agent]``), and resuming
+       from the end of each accepted match (so ``codex/team/private-v9`` with ``team/private-v9``
+       and ``private-v9`` yields ``[branch]/[agent]``).
     4. Versioned model IDs (``gpt-<ver>...``, ``claude-(?:opus|sonnet|haiku|<n>)...``,
        ``gemini-<ver>...``, case-insensitive, symmetric boundaries; plain forms preserve the full
-       model tail while underscore-opened emphasis forms stop before closing ``_`` such as
-       ``_claude-opus-5-5_-specific`` -> ``[agent]``).
+       model tail while stopping before a trailing closing ``_`` such as ``_tested gpt-6.2-sol_``,
+       and underscore-opened emphasis forms keep the hyphen grammar such as
+       ``_gpt-6.2-alpha--canary_`` while stopping before ``_`` not followed by ``[A-Za-z0-9]`` ->
+       ``[agent]``).
     5. Named model + version (``(?:opus|sonnet|haiku) <ver>``, case-insensitive, symmetric
        boundaries -> ``[agent]``).
     6. Named agents, families, profiles, and vendors (``Google DeepMind``, ``DeepMind``, ``OpenAI``,
@@ -192,17 +196,21 @@ _NO_SLASH_LEFT = r"(?<![A-Za-z0-9_/])(?P<lead>_*?)"
 _NON_WORD_RIGHT = r"(?![A-Za-z0-9]|_+[A-Za-z0-9])"
 
 # Plain branch and versioned-model tokens keep the full identifier/branch grammar (so plain
-# codex/topic_-private, codex/_, and claude-opus-5-5_-private redact whole). When opened by
-# leading emphasis underscores (?P<lead>_+), internal '_+' continuations require a following
-# [A-Za-z0-9] so closing emphasis before punctuation/prose (_codex/topic_-private,
-# _codex/topic_-specific, _claude-opus-5-5_-specific) stops before the closing '_'.
-_PLAIN_BRANCH_TAIL = r"[A-Za-z0-9_-](?:[A-Za-z0-9._-]*[A-Za-z0-9_-])?"
+# codex/topic_-private, codex/_, and claude-opus-5-5_-private redact whole) while refusing to end
+# on a trailing closing emphasis '_' (so multiword emphasis _work on codex/topic_ and _tested
+# gpt-6.2-sol_ keep their closing '_'). When opened by leading emphasis underscores (?P<lead>_+),
+# internal '_+' continuations additionally require a following [A-Za-z0-9] so closing emphasis
+# before punctuation/prose (_codex/topic_-private, _claude-opus-5-5_-specific) stops before '_'.
+_PLAIN_BRANCH_TAIL = r"(?:_*[A-Za-z0-9-](?:[A-Za-z0-9._-]*[A-Za-z0-9-])?|_+(?![A-Za-z0-9]))"
 _EMPH_BRANCH_TAIL = (
     r"(?:(?:[A-Za-z0-9-]|_+(?=[A-Za-z0-9]))"
     r"(?:[A-Za-z0-9-]|_+(?=[A-Za-z0-9])|\.(?=[A-Za-z0-9-]|_+[A-Za-z0-9]))*"
     r"|_+(?![A-Za-z0-9]))"
 )
-_MODEL_SEG = r"(?:[A-Za-z0-9]|_+(?=[A-Za-z0-9]))+"
+_EMPH_MODEL_PART = (
+    r"(?:[A-Za-z0-9-]|_+(?=[A-Za-z0-9]))"
+    r"(?:[A-Za-z0-9-]|_+(?=[A-Za-z0-9])|\.(?=[A-Za-z0-9-]|_+[A-Za-z0-9]))*"
+)
 _CLAUDE_TAIL = r"(?:[A-Za-z0-9-]|_+(?=[A-Za-z0-9])|[./](?=[A-Za-z0-9-]|_+[A-Za-z0-9]))*"
 _PLAIN_VERSIONED_MODEL = (
     r"gpt-[0-9]+(?:\.[0-9]+)*(?:-[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)*(?:/[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)?"
@@ -210,9 +218,9 @@ _PLAIN_VERSIONED_MODEL = (
     r"|gemini-[0-9]+(?:\.[0-9]+)*(?:-[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)*"
 )
 _EMPH_VERSIONED_MODEL = (
-    rf"gpt-[0-9]+(?:\.[0-9]+)*(?:-{_MODEL_SEG}(?:\.{_MODEL_SEG})*)*(?:/{_MODEL_SEG}(?:[.-]{_MODEL_SEG})*)?"
+    rf"gpt-[0-9]+(?:\.[0-9]+)*(?:-{_EMPH_MODEL_PART})?(?:/{_EMPH_MODEL_PART})?"
     rf"|claude-(?:opus|sonnet|haiku|[0-9]+){_CLAUDE_TAIL}"
-    rf"|gemini-[0-9]+(?:\.[0-9]+)*(?:-{_MODEL_SEG}(?:\.{_MODEL_SEG})*)*"
+    rf"|gemini-[0-9]+(?:\.[0-9]+)*(?:-{_EMPH_MODEL_PART})?"
 )
 
 _CO_AUTHORED_RE = re.compile(r"(?im)^Co-Authored-By:[^\n]*$")
@@ -222,7 +230,7 @@ _ARM_BRANCH_RE = re.compile(
 )
 _VERSIONED_MODEL_RE = re.compile(
     rf"(?i)(?<![A-Za-z0-9_])(?:(?P<lead>_+)(?:{_EMPH_VERSIONED_MODEL})"
-    rf"|(?:{_PLAIN_VERSIONED_MODEL})){_NON_WORD_RIGHT}"
+    rf"|(?:{_PLAIN_VERSIONED_MODEL})(?<!_)){_NON_WORD_RIGHT}"
 )
 _NAMED_MODEL_VER_RE = re.compile(
     rf"(?i){_NON_WORD_LEFT}(?:opus|sonnet|haiku)[ \t]+[0-9]+(?:\.[0-9]+)*{_NON_WORD_RIGHT}"
@@ -1067,20 +1075,26 @@ def _scrub_branches_and_dynamic(text: str, dynamic_terms: tuple[str, ...]) -> tu
             break
         if dyn_m is None:
             assert br_m is not None
-            pick, repl = br_m, f"{br_m.group('lead') or ''}[branch]"
+            start, end, repl = br_m.start(), br_m.end(), f"{br_m.group('lead') or ''}[branch]"
             br_m = None
         elif br_m is None:
-            pick, repl = dyn_m, f"{dyn_m.group('lead')}[agent]"
+            start, end, repl = dyn_m.start(), dyn_m.end(), f"{dyn_m.group('lead')}[agent]"
             dyn_m = None
         elif (dyn_m.start(), -(dyn_m.end() - dyn_m.start()), 0) < (br_m.start(), -(br_m.end() - br_m.start()), 1):
-            pick, repl = dyn_m, f"{dyn_m.group('lead')}[agent]"
+            start, end, repl = dyn_m.start(), dyn_m.end(), f"{dyn_m.group('lead')}[agent]"
             dyn_m = None
+            # When an accepted dynamic match crosses into an arm branch that extends past it
+            # (e.g. --scrub openai/codex on openai/codex/private-v9), redact through the branch's
+            # end so advancing cursor cannot expose the trailing branch suffix.
+            if br_m.start() < end < br_m.end():
+                end = br_m.end()
+                br_m = None
         else:
-            pick, repl = br_m, f"{br_m.group('lead') or ''}[branch]"
+            start, end, repl = br_m.start(), br_m.end(), f"{br_m.group('lead') or ''}[branch]"
             br_m = None
-        parts.append(text[cursor : pick.start()])
+        parts.append(text[cursor:start])
         parts.append(repl)
-        cursor = pick.end()
+        cursor = end
         hits += 1
     if hits == 0:
         return text, 0
