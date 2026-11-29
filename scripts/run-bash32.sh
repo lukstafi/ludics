@@ -85,7 +85,7 @@ fi
 case "$bin_dir" in
 /*) ;;
 *)
-  if ! bin_dir=$(CDPATH= cd "$bin_dir" && pwd -P); then
+  if ! bin_dir=$(CDPATH= cd -P -- "$bin_dir" && pwd -P); then
     printf 'run-bash32.sh: could not resolve bin directory %q; nothing was run\n' "$bin_dir" >&2
     exit 2
   fi

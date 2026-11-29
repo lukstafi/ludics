@@ -15,6 +15,8 @@ set -uo pipefail
 {
 HERE=$(cd "$(dirname "$0")" && pwd -P)
 HELPER="$HERE/run-bash32.sh"
+# Isolate default-path cases from any inherited RUN_BASH32_BIN_DIR in the caller's environment.
+unset RUN_BASH32_BIN_DIR
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/test-run-bash32.XXXXXX") || exit 1
 # Resolved physically, like every root here, so PATH comparisons match physical paths (ludics-lite#208).
 TMP=$(CDPATH= cd "$TMP" && pwd -P) || exit 1
@@ -393,6 +395,18 @@ rc=$?
 [ "$rc" -eq 0 ] && [ "$out" = "$TMP/rel-bin/bash" ] \
   && ok "relative RUN_BASH32_BIN_DIR resolves physically so children survive cd" \
   || ko "relative RUN_BASH32_BIN_DIR: rc=$rc out='$out' want='$TMP/rel-bin/bash'"
+
+# A relative override containing a symlink followed by `..` resolves physically (matching `-d`),
+# not logically into the caller's cwd.
+mkdir -p "$TMP/phys-root/sub" "$TMP/phys-root/real-bin" "$TMP/caller-cwd/real-bin"
+ln -s "$active_bin_dir/bash" "$TMP/phys-root/real-bin/bash"
+make_fake_bash "$TMP/caller-cwd/real-bin" "GNU bash, version 5.2.37(1)-release (wrong-logical)" 0
+ln -s "$TMP/phys-root/sub" "$TMP/caller-cwd/link"
+out=$(cd "$TMP/caller-cwd" && RUN_BASH32_BIN_DIR="link/../real-bin" "$HELPER" /bin/sh -c 'command -v bash' 2>&1)
+rc=$?
+[ "$rc" -eq 0 ] && [ "$out" = "$TMP/phys-root/real-bin/bash" ] \
+  && ok "relative RUN_BASH32_BIN_DIR with symlink/.. resolves physically (not logically)" \
+  || ko "symlink/.. RUN_BASH32_BIN_DIR: rc=$rc out='$out' want='$TMP/phys-root/real-bin/bash'"
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]
