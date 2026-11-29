@@ -336,12 +336,57 @@ class Pieces(unittest.TestCase):
             rc = watch.run()
         self.assertEqual(rc, 0, err.getvalue())
         self.assertEqual(poll_n[0], 3, "receipt landed on poll 3 at 12:03 after poll 2's unread head")
-        self.assertEqual(watch.earliest_seen[h2], fromdateiso8601("2026-09-21T12:00:00Z"),
+        self.assertEqual(ctx.earliest_seen[h2], fromdateiso8601("2026-09-21T12:00:00Z"),
                          "earliest_seen preserved across the unread head")
         self.assertEqual(watch.first_seen[h2], fromdateiso8601("2026-09-21T12:03:00Z"),
                          "first_seen still reset after the unread head for pickup grace")
         self.assertIn("--- summary id=710 commit=-", out.getvalue())
         self.assertNotIn("NOT about head", err.getvalue())
+
+        # Opening-read control: the opening status_state() read observes H2 at 12:00:00 while
+        # H2's committer clock says 12:00:02; the receipt dated 12:00:01 lands before poll 1 reads
+        # H2 at 12:00:03. Poll 1 must end the wait on id=711 because pr_head_read recorded 12:00:00.
+        t_open = [float(fromdateiso8601("2026-09-21T12:00:00Z"))]
+        open_poll = [0]
+
+        def run_opening_skew(_tool: str, args: Sequence[str]) -> proc.Completed:
+            if "repos/o/r/pulls/7/comments?per_page=100" in args:
+                open_poll[0] += 1
+                t_open[0] = float(fromdateiso8601("2026-09-21T12:00:03Z"))
+                return proc.Completed(0, "[]\n", "")
+            if "repos/o/r/issues/7/comments?per_page=100" in args:
+                if open_poll[0] >= 1:
+                    items = [{"id": 711, "user": {"login": "r[bot]"},
+                              "created_at": "2026-09-21T12:00:01Z", "updated_at": "2026-09-21T12:00:01Z",
+                              "body": receipt_body}]
+                    return proc.Completed(0, json.dumps(items) + "\n", "")
+                return proc.Completed(0, "[]\n", "")
+            if "repos/o/r/issues/7/reactions?per_page=100" in args:
+                return proc.Completed(0, "[]\n", "")
+            if "repos/o/r/pulls/7/reviews?per_page=100" in args:
+                return proc.Completed(0, "[]\n", "")
+            if "repos/o/r/pulls/7" in args and ".head.sha" in args[-1]:
+                return proc.Completed(0, f"{h2}\tclean\t2026-09-21T11:50:00Z\n", "")
+            if f"repos/o/r/commits/{h2}" in args and ".commit.committer.date" in args[-1]:
+                return proc.Completed(0, "2026-09-21T12:00:02Z\n", "")
+            return proc.Completed(1, "", "gh: no answer\n")
+
+        session_open = GhSession(load_config({"REPO": "o/r", "SHIP_PR_API_ATTEMPTS": "1", "SHIP_PR_API_BACKOFF": "0"}),
+                                 run=run_opening_skew, sleep=lambda _s: None)
+        ctx_open = Ctx(session_open, "o/r", "r",
+                       FuncClock(time=lambda: t_open[0], sleep=lambda s: t_open.__setitem__(0, t_open[0] + s)), 600)
+        watch_open = Watch(ctx_open, "7", "", cfg, round_gap=300, threshold="12", nudge=False)
+        out_o, err_o = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out_o), contextlib.redirect_stderr(err_o):
+            rc_o = watch_open.run()
+        self.assertEqual(rc_o, 0, err_o.getvalue())
+        self.assertEqual(open_poll[0], 1, "poll 1 ends on the receipt that landed after the opening read")
+        self.assertEqual(ctx_open.earliest_seen[h2], fromdateiso8601("2026-09-21T12:00:00Z"),
+                         "earliest_seen recorded by the opening status_state head read")
+        self.assertEqual(watch_open.first_seen[h2], fromdateiso8601("2026-09-21T12:00:03Z"),
+                         "first_seen reflects poll 1's arrival for pickup grace")
+        self.assertIn("--- summary id=711 commit=-", out_o.getvalue())
+        self.assertNotIn("NOT about head", err_o.getvalue())
 
         # Watch-loop lookup count: when commits/{h2} fails during poll 1 with two unstamped
         # comments, round() and gated_state() share the single failed lookup (1 call in poll 1,

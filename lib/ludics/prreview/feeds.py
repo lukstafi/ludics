@@ -139,6 +139,10 @@ class Ctx:
     # Head commits' committer dates as they answered, by SHA: a commit's date never changes, so a
     # watch reads each head's once (state._commit_read).
     commit_dates: dict[str, str] = field(default_factory=lambda: dict[str, str]())
+    # Earliest clock observation of each head SHA across every head read of this watch (the opening
+    # status_state read, every poll round, and write_gate), never overwritten on re-arrival or
+    # after an unread head (caps comment_about_other_head's arrival floor, ludics#1403).
+    earliest_seen: dict[str, int] = field(default_factory=lambda: dict[str, int]())
     # The head the state was last read against (state_head_read), for ``status``'s thread count.
     head_seen: Head | None = None
 
@@ -189,12 +193,15 @@ def pr_head_read(ctx: Ctx, pr: str) -> Head:
     match result:
         case GhOk(stdout=line):
             sha, mstate, created = tab_fields(line, 3)
-            return Head(
+            head = Head(
                 sha="" if sha == "-" else sha,
                 mstate=mstate or "-",
                 created="" if (created or "-") == "-" else created,
                 err="",
             )
+            if head.sha:
+                ctx.earliest_seen.setdefault(head.sha, ctx.clock.now())
+            return head
         case GhFailed() | GhUnanswered():
             return Head(sha="", mstate="unread", created="", err=ctx.session.err_line())
         case _:

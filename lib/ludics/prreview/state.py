@@ -1374,8 +1374,9 @@ def comment_about_other_head(
     if age_of(head_at, ctx.clock.time()) is None:
         return False
     floor = _arrival_floor(ctx, head_at, head.created)
-    if first_seen is not None:
-        seen_at = datetime.fromtimestamp(first_seen, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    seen = first_seen if first_seen is not None else ctx.earliest_seen.get(head.sha)
+    if seen is not None:
+        seen_at = datetime.fromtimestamp(seen, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         if instant(seen_at) < instant(floor):
             floor = seen_at
     return instant(at) < instant(floor)

@@ -355,9 +355,6 @@ class Watch:
         self.own_nudges: dict[str, int] = {}
         # When this process first read each head (round()), reset per arrival for pickup grace.
         self.first_seen: dict[str, int] = {}
-        # Earliest observation of each head by this watch, never overwritten after an unread head
-        # or re-arrival (caps comment_about_other_head's arrival floor, ludics#1403).
-        self.earliest_seen: dict[str, int] = {}
         self.last_head = ""
         self.held_until = 0
         # The heads whose automatic nudge over a stalled round was attempted and did not go
@@ -411,8 +408,6 @@ class Watch:
         head = pr_head_read(self.ctx, self.pr)
         snap.put_head(self.pr, head)
         p.head = head.sha
-        if head.sha:
-            self.earliest_seen.setdefault(head.sha, self.clock.now())
         if head.sha and head.sha != self.last_head:
             # From each arrival: a head that comes back (A, B, A) is a new push of it, and so is
             # any head read after one that did not read (it may have moved and come back unseen).
@@ -432,7 +427,6 @@ class Watch:
             # Unread, an item is what it always was: activity the wait ends on.
             reviewer_comments = dict[str, Json]()
             failures = set[str]()
-        seen = self.earliest_seen.get(p.head) if p.head else None
         for entry in result.items.split():
             kind = _upto(entry, ":")
             rest = _after(entry, ":")
@@ -451,9 +445,7 @@ class Watch:
                 comment = reviewer_comments.get(ident)
                 if comment is not None:
                     try:
-                        about = not comment_about_other_head(
-                            self.ctx, comment, head, first_seen=seen
-                        )
+                        about = not comment_about_other_head(self.ctx, comment, head)
                     except JqError:
                         about = True
             if about:
@@ -979,6 +971,8 @@ class Watch:
                 fields = (out.strip().split("\t") + ["", "", "", ""])[:4]
                 state, head, draft, merge = fields
                 head = "" if head in ("", "-") else head
+                if head:
+                    self.ctx.earliest_seen.setdefault(head, self.clock.now())
                 if state == "-" or not state:
                     return "", head
                 if state == "open" and draft == "true":
