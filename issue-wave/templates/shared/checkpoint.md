@@ -1,7 +1,8 @@
 ## The review checkpoint
 
 A second reviewer, another model than yours, reads your PR for the coordinator. It is one
-checkpoint, and a second only when the first is blocking.
+checkpoint, and a second when the first is blocking — or, on a measurement-accepted task
+(`acceptance: measurement`), whenever a newer commit is pushed past the last clearing checkpoint.
 
 1. **Right after you open the PR** (rebased, pushed, the PR body written), and before you start
    the review watch, end your turn. The LAST line of your final message is
@@ -11,8 +12,9 @@ checkpoint, and a second only when the first is blocking.
 2. Answer the review's findings with the automated reviewer's round in your ship-pr loop: fix or
    rebut each one, and reply on the PR. A finding about elegance whose fix would grow the PR's
    scope goes to a follow-up proposal in your hand-back instead.
-3. **Only when that message said the verdict is blocking:** before merging (the build green on
-   the head, the ship-pr loop ended, every thread answered), end your turn with
+3. **When that message said the verdict is blocking — or, on a measurement-accepted task, when you
+   push any commit after the last clearing checkpoint:** before merging (the build green on the
+   head, the ship-pr loop ended, every thread answered), end your turn with
    `CONFIRM_REQUEST <PR number> <head sha>` as the last line of your final message. You are
    resumed with one of:
    - `MERGE CLEARED <PR number> <head sha>`: merge that head. A push after it is a new head, so
@@ -22,5 +24,15 @@ checkpoint, and a second only when the first is blocking.
 
    `pr-review.sh merge` reads the checkpoint's posts on the PR and refuses a head no confirm has
    cleared, naming this step.
+4. **Measurement-accepted tasks (`acceptance: measurement`):** the peer review checkpoint owns
+   measurement acceptance (there is no separate synchronous coordinator `MEASUREMENT_ACCEPTED`
+   reply). Put the full measurement evidence on the PR (exact reviewed head SHA, target hardware
+   and memory model, execution receipts/run directories, baselines/controls, and measured results)
+   so a read-only reviewer can verify it directly. A non-blocking `at-open` clears only the exact
+   head it reviewed; any later push requires re-running the required measurement on the new head
+   and clearing it with `CONFIRM_REQUEST <PR number> <head sha>` before merging. Escalate to the
+   coordinator only for direction changes, reverts, or an intentional `--over-checkpoint` override.
 
-After a verdict that is not blocking you merge when the ship-pr loop ends, without asking.
+On a standard task, after a verdict that is not blocking you merge when the ship-pr loop ends,
+without asking. On a measurement-accepted task, you merge without asking only if the PR head still
+matches the exact SHA cleared by `at-open`.

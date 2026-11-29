@@ -684,6 +684,16 @@ fixture answers `issues/7/comments?per_page=100` (an empty list is "no checkpoin
 that does not is a bail or exit 3, never a pass. A heading names only a sha8, so a fixture whose
 head is not hex can never clear a hold.
 
+Agent notes (wave-20261129-ludics, t1412; refs #1412): measurement-accepted tasks (`--acceptance
+measurement` in `wave prep` / `queue.json`, persisted on the prep manifest and board row and
+refused without a configured reviewer) co-opt the `#1242` checkpoint with `### Review checkpoint
+(<kind>, measurement): head <sha40>` and the `measurement review checkpoint` footer suffix. Both
+`merge` and `wavedrive` share `checkpoint.hold_of(posts, head, require_measurement=...)`: a
+non-blocking measurement `at-open` clears only its exact 40-hex head, any head advance or blocking
+verdict requires a measurement `confirm` clearing the exact merged head (with `wave review --kind
+confirm` invoking the peer reviewer and binding replay/repost to `(task, pr, kind, sha, acceptance)`),
+and `wavedrive` flags zero-checkpoint or stale merges at hand-back.
+
 Agent notes (wave-20261117-ludics, t1188; refs #1188): merge-build artifacts live beside the JSONL
 receipts in ship-pr state, independent of wave state. One directory per PR/head retains build and
 base log/status files on pass and refusal; retries overwrite, old heads need manual removal.

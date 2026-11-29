@@ -9,7 +9,7 @@ matched inside ``blocking (1 blocking, 2 suggestions)``, and five blocking verdi
 merge. This verb is those steps, the verdict parsed:
 
     wave review <wave.json> <task> <pr> <sha> --kind at-open|confirm [--issue <N> | --source <N>]
-                [--dry-run | --posted <url> | --again]
+                [--acceptance measurement] [--dry-run | --posted <url> | --again]
 
 WHAT IT DOES, in this order:
 
@@ -27,10 +27,15 @@ WHAT IT DOES, in this order:
 4. GitHub: the PR is open and its head is ``<sha>``, else refused: a review of a head the PR left
    answers nobody. The head is fetched into the wave's checkout (``refs/pull/<pr>/head``; nothing is
    checked out) and must be a commit there.
-5. ``confirm`` reads the newest ``at-open`` record of the PR. None refuses. One whose verdict was
-   not blocking is answered ``cleared`` with no reviewer run: there is nothing to confirm.
+5. ``confirm`` reads the newest ``at-open`` record of the PR. None refuses. For an ordinary task,
+   one whose verdict was not blocking is answered ``cleared`` with no reviewer run: there is
+   nothing to confirm. For a measurement-accepted task (``acceptance: measurement``, ludics#1412),
+   ``confirm`` invokes the reviewer whenever the at-open review blocked, the head moved past the
+   at-open SHA, the at-open review lacked measurement acceptance, ``--again`` was requested, or a
+   later confirm already ran after at-open.
 6. The prompt, rendered through ``wavebrief.render`` from the shipped parts
-   (``issue-wave/templates/review/``; a wave directory's ``review/<part>`` overrides one), then the
+   (``issue-wave/templates/review/``; a wave directory's ``review/<part>`` overrides one; adding
+   ``measurement.md`` for measurement-accepted tasks), then the
    project's part when there is one: ``<wave dir>/review/project.md``, else ``review.project_part``
    read from the checkout at ``origin/<MAIN>`` (the base's copy, so a PR does not write its own
    reviewer's instructions). The prep manifest's rendered task section is included whole beside
@@ -135,10 +140,12 @@ from ludics.fleetworker.wave import USAGE, Review, Wave, load_wave, utc_now
 from ludics.fleetworker.wavebrief import Part, render, write_atomically
 from ludics.fleetworker.wavelaunch import Record, record_of
 from ludics.fleetworker.waveprep import SHA40, TASK, TEMPLATES, subject
-from ludics.prreview.checkpoint import LABEL_SUFFIX, UNREADABLE, Verdict, headed, heading, parse_verdict
+from ludics.prreview.checkpoint import (
+    ACCEPTANCES, UNREADABLE, Verdict, headed, heading, label_suffix, parse_verdict,
+)
 
 KINDS = ("at-open", "confirm")
-SHIPPED = ("checkpoint.md", "clone.md", "codex.md", "issue.md", "source.md", "confirm.md", "verdict.md")
+SHIPPED = ("checkpoint.md", "clone.md", "codex.md", "issue.md", "source.md", "confirm.md", "measurement.md", "verdict.md")
 # The NAMEs each shipped part may use (checkprompts/brieftemplate.py renders each with exactly these).
 COMMON_NAMES = frozenset({"WAVE", "KIND", "REPO", "PR", "SHA", "SHA8", "CHECKOUT", "MAIN"})
 PART_NAMES: dict[str, frozenset[str]] = {
@@ -147,8 +154,9 @@ PART_NAMES: dict[str, frozenset[str]] = {
     "codex.md": COMMON_NAMES | {"FORK", "PR_FILE", "CONTEXT_FILES"},
     "issue.md": COMMON_NAMES | {"ISSUE", "ISSUE_N", "ISSUE_REPO"},
     "source.md": COMMON_NAMES | {"SOURCE", "BRIEF"},
-    "confirm.md": COMMON_NAMES | {"REVIEWED_SHA", "REVIEW_FILE", "INLINE_COMMENTS"},
-    "verdict.md": COMMON_NAMES,
+    "confirm.md": COMMON_NAMES | {"REVIEWED_SHA", "REVIEW_FILE", "INLINE_COMMENTS", "CONFIRM_SUMMARY"},
+    "measurement.md": COMMON_NAMES,
+    "verdict.md": COMMON_NAMES | {"HEADING"},
 }
 FETCH_TIMEOUT = 300.0
 PR_NUMBER = re.compile(r"[1-9][0-9]*")
@@ -267,6 +275,7 @@ class Call:
     posted: str  # --posted <url>: the comment an ambiguous post left, found on the PR
     again: bool = False  # --again: a new round on a head already reviewed and posted
     task_section: str = ""
+    acceptance: str = ""  # "" or "measurement" (ludics#1412)
     clone: str = ""  # a gemini reviewer's clone, its working directory (step 7)
     fork: str = ""  # the merge base of the PR's baseRefOid and <sha>, named to a gemini or codex reviewer
     pr_file: str = ""  # a codex reviewer's snapshotted PR metadata JSON
@@ -297,28 +306,31 @@ class Call:
         return Stop(rc, f"WAVE REVIEW {word} {self.task}: {self.where}: {why}")
 
 
-def task_manifest(wave: Wave, task: str) -> tuple[Record | None, str]:
-    """The prep record and rendered task section, if recorded by the version that prepared it."""
+def task_manifest(wave: Wave, task: str) -> tuple[Record | None, str, str]:
+    """The prep record, rendered task section, and acceptance mode, if recorded by prep."""
     path = os.path.join(wave.directory, "prep", f"{task}.json")
     try:
         with open(path, encoding="utf-8") as f:
             data: Any = json.load(f)
     except FileNotFoundError:
-        return None, ""
+        return None, "", ""
     except (OSError, ValueError) as exc:
         die(f"wave review: cannot read prep manifest {path!r} ({exc})")
     manifest = cast(dict[str, Any], data) if isinstance(data, dict) else {}
     if manifest.get("task") != task or manifest.get("wave") != wave.wave:
         die(f"wave review: prep manifest {path!r} belongs to a different task or wave")
+    raw_acc: Any = manifest.get("acceptance", "")
+    if not isinstance(raw_acc, str) or (raw_acc and raw_acc not in ACCEPTANCES):
+        die(f"wave review: prep manifest {path!r} has invalid acceptance {raw_acc!r}")
     if "launch" not in manifest:
-        return None, ""
+        return None, "", raw_acc
     launch = record_of(manifest["launch"])
     if launch is None or launch.wave != wave.wave or launch.repository != wave.repository or not launch.number.isdigit():
         die(f"wave review: prep manifest {path!r} needs a launch record for this wave and repository")
     recorded: Any = manifest.get("task_section", "")
     if not isinstance(recorded, str):
         die(f"wave review: prep manifest {path!r} has a non-text task section")
-    return launch, recorded
+    return launch, recorded, raw_acc
 
 
 def parse(args: list[str]) -> Call:
@@ -326,6 +338,7 @@ def parse(args: list[str]) -> Call:
         die(f"wave review: name the wave file, the task, the PR and its head; usage: {USAGE}")
     path, task, pr, sha = args[:4]
     opts = {"--kind": "", "--issue": "", "--source": "", "--posted": ""}
+    acceptance_opt: str | None = None
     dry_run = again = False
     rest = args[4:]
     i = 0
@@ -334,6 +347,12 @@ def parse(args: list[str]) -> Call:
         if word in ("--dry-run", "--again"):
             dry_run, again = dry_run or word == "--dry-run", again or word == "--again"
             i += 1
+            continue
+        if word == "--acceptance":
+            if i + 1 >= len(rest):
+                die(f"wave review: --acceptance needs a value; usage: {USAGE}")
+            acceptance_opt = rest[i + 1]
+            i += 2
             continue
         if word not in opts or i + 1 >= len(rest):
             die(f"wave review: {'unknown option ' + word if word not in opts else word + ' needs a value'}; usage: {USAGE}")
@@ -352,11 +371,13 @@ def parse(args: list[str]) -> Call:
         die(f"wave review: the head is a full commit SHA, not {sha!r}")
     if opts["--kind"] not in KINDS:
         die(f"wave review: --kind is one of {', '.join(KINDS)}, not {opts['--kind']!r}")
+    if acceptance_opt is not None and acceptance_opt not in ACCEPTANCES:
+        die(f"wave review: --acceptance is one of {', '.join(ACCEPTANCES)}, not {acceptance_opt!r}")
     if opts["--posted"] and dry_run:
         die("wave review: --posted records a comment a real call left; it takes no --dry-run")
     if again and (dry_run or opts["--posted"]):
         die("wave review: --again starts a new round, to be reviewed and posted; it takes no --dry-run and no --posted")
-    launch, task_section = task_manifest(wave, task)
+    launch, task_section, manifest_acceptance = task_manifest(wave, task)
     worker_kind = launch.kind if launch is not None else wave.kind
     selected = wave.review_for(worker_kind)
     if selected is None:
@@ -366,8 +387,9 @@ def parse(args: list[str]) -> Call:
     number, issue_ref, source_ref = subject(wave, task, opts["--issue"], opts["--source"], "review")
     if launch is not None and (number != launch.number or issue_ref != launch.issue_ref):
         die(f"wave review: the subject {issue_ref or source_ref!r} differs from prep for {task!r}; review the prepared subject")
+    acceptance = manifest_acceptance or (acceptance_opt or "")
     return Call(wave, selected, task, pr.lstrip("#"), sha, opts["--kind"], issue_ref, source_ref, number, dry_run,
-                opts["--posted"], again, task_section)
+                opts["--posted"], again, task_section, acceptance)
 
 
 # --- the record -----------------------------------------------------------------------------------
@@ -400,12 +422,36 @@ def verdict_of(record: dict[str, Any]) -> Verdict:
     return Verdict(word, count("blocking"), count("suggestions"), str(raw.get("line", "")))
 
 
+def record_acceptance(record: dict[str, Any], path: str) -> str:
+    raw: Any = record.get("acceptance", "")
+    if not isinstance(raw, str) or (raw and raw not in ACCEPTANCES):
+        raise ValueError(f"{path} has invalid acceptance {raw!r}")
+    return raw
+
+
 def write_record(call: Call, verdict: Verdict, comment: str, dry_run: bool) -> None:
+    acceptance = {"acceptance": call.acceptance} if call.acceptance else {}
     write_atomically(call.stem + ".json", json.dumps({
         "task": call.task, "pr": call.pr, "kind": call.kind, "sha": call.sha, "at": utc_now(),
         "verdict": {"word": verdict.word, "blocking": verdict.blocking, "suggestions": verdict.suggestions, "line": verdict.line},
         "decision": decision_of(call.kind, verdict), "review": call.stem + ".md", "message": call.stem + ".message.md",
-        "comment": comment, "dry_run": dry_run}, indent=1) + "\n")
+        "comment": comment, "dry_run": dry_run, **acceptance}, indent=1) + "\n")
+
+
+def later_confirms(call: Call, after_at: str) -> list[dict[str, Any]]:
+    """Posted confirm records of this PR created after ``after_at``, including archived ``--again`` rounds."""
+    found: list[dict[str, Any]] = []
+    name = re.compile(re.escape(call.pr) + r"-confirm-[0-9a-f]{12}(\.r[0-9]+)?\.json")
+    for path in glob.glob(glob.escape(call.path("reviews")) + f"/{call.pr}-confirm-*.json"):
+        if not name.fullmatch(os.path.basename(path)):
+            continue
+        try:
+            record = read_record(path)
+        except ValueError as exc:
+            raise call.refused(str(exc)) from None
+        if record is not None and record.get("comment") and isinstance(record.get("at"), str) and str(record["at"]) > after_at:
+            found.append(record)
+    return found
 
 
 def at_open_record(call: Call) -> dict[str, Any] | None:
@@ -596,7 +642,8 @@ def prompt_of(call: Call, earlier: dict[str, Any] | None) -> str:
     """Step 6: the rendered prompt."""
     brief = call.path("briefs", f"brief-{call.task}.md")
     values = {"WAVE": call.wave.wave, "KIND": call.kind, "REPO": call.wave.repository, "PR": call.pr, "SHA": call.sha,
-              "SHA8": call.sha[:8], "CHECKOUT": call.wave.checkout, "MAIN": call.wave.vars["MAIN"], "BRIEF": brief}
+              "SHA8": call.sha[:8], "CHECKOUT": call.wave.checkout, "MAIN": call.wave.vars["MAIN"], "BRIEF": brief,
+              "HEADING": heading(call.kind, call.sha, call.acceptance)}
     gemini = call.review.kind == "gemini"
     codex = call.review.kind == "codex"
     if gemini:
@@ -624,12 +671,21 @@ def prompt_of(call: Call, earlier: dict[str, Any] | None) -> str:
     project = project_part(call)
     if project is not None:
         parts.append(project)
+    if call.acceptance == "measurement":
+        parts.append(read_part(call, "measurement.md"))
     if earlier is not None:
         if not os.path.isfile(str(earlier.get("review", ""))):
             raise call.refused(f"the at-open review this confirm checks, {earlier.get('review')!r}, is missing or unreadable;"
                                " nothing reviewed")
-        values |= {"REVIEWED_SHA": str(earlier["sha"]), "REVIEW_FILE": str(earlier.get("review", "")),
-                   "INLINE_COMMENTS": call.inline_comments}
+        reviewed_sha = str(earlier["sha"])
+        confirm_summary = (
+            f"An earlier review of this PR, at head `{reviewed_sha}`, found blocking defects."
+            if verdict_of(earlier).blocks else
+            f"An earlier review of this PR, at head `{reviewed_sha}`, was not blocking, but this task has"
+            f" measurement acceptance and requires head-bound confirmation for `{call.sha}`."
+        )
+        values |= {"REVIEWED_SHA": reviewed_sha, "REVIEW_FILE": str(earlier.get("review", "")),
+                   "INLINE_COMMENTS": call.inline_comments, "CONFIRM_SUMMARY": confirm_summary}
         parts.append(read_part(call, "confirm.md"))
     parts.append(read_part(call, "verdict.md"))
     result = render(parts, values)
@@ -668,6 +724,12 @@ def message_of(call: Call, verdict: Verdict, comment: str) -> str:
         if verdict.blocks:
             body = ("The verdict is blocking. Fix or rebut each blocking finding in your ship-pr loop and reply on the PR."
                     f" Before merging, {ask}.")
+        elif call.acceptance == "measurement":
+            body = (f"The verdict is not blocking, and this task has measurement acceptance: head {call.sha} is cleared."
+                    " Answer its findings with the reviewer's round in your ship-pr loop (fix or rebut each, and reply"
+                    " on the PR), and merge when the loop ends with no CONFIRM_REQUEST if the head does not move."
+                    f" If you push any commit after {call.sha}, re-run the required measurement on the new head and"
+                    f" before merging {ask}.")
         else:
             body = ("The verdict is not blocking. Answer its findings with the reviewer's round in your ship-pr loop (fix or"
                     " rebut each, and reply on the PR), and merge when the loop ends, with no CONFIRM_REQUEST.")
@@ -683,7 +745,7 @@ def post(cfg: Config, call: Call) -> str:
     """Step 9's comment: its URL."""
     helper = os.path.join(cfg.checkout, "ship-pr", "scripts", "pr-review.sh")
     done = run([helper, "comment", f"{call.wave.repository}#{call.pr}", "--body-file", call.stem + ".md",
-                "--coordinator", f"{call.review.label}{LABEL_SUFFIX}"], capture=True)
+                "--coordinator", f"{call.review.label}{label_suffix(call.acceptance)}"], capture=True)
     lines = substitution(done.out).splitlines()
     url = lines[-1].strip() if lines else ""
     if done.rc == 0 and url.startswith("https://"):
@@ -716,6 +778,19 @@ def reviewed_locked(cfg: Config, call: Call) -> int:
         record = read_record(call.stem + ".json")
     except ValueError as exc:
         raise call.refused(str(exc)) from None
+    if record is not None:
+        try:
+            rec_acc = record_acceptance(record, call.stem + ".json")
+        except ValueError as exc:
+            raise call.refused(str(exc)) from None
+        for key, expected in (("task", call.task), ("pr", call.pr), ("kind", call.kind), ("sha", call.sha)):
+            if key in record and str(record[key]) != expected:
+                raise call.refused(f"existing review record {call.stem}.json belongs to {key}={record[key]!r}, not {expected!r}")
+        if call.acceptance == "measurement" and rec_acc != "measurement" and not call.again:
+            raise call.refused(f"existing review record {call.stem}.json was recorded without measurement acceptance;"
+                               " pass --again (if posted) or remove the unposted record to run a measurement review")
+        if rec_acc == "measurement" and not call.acceptance:
+            call.acceptance = "measurement"
     comment = str(record.get("comment") or "") if record is not None else ""
     if call.posted and record is None:
         raise call.refused(f"--posted names a comment, and no review of this head is recorded ({call.stem}.json)")
@@ -743,8 +818,30 @@ def reviewed_locked(cfg: Config, call: Call) -> int:
         earlier = at_open_record(call) if call.kind == "confirm" else None
         if call.kind == "confirm" and earlier is None:
             raise call.refused(f"no at-open review of #{call.pr} is recorded under {call.path('reviews')}; nothing to confirm")
-        if earlier is not None and not verdict_of(earlier).blocks:
-            review = (f"{heading('confirm', call.sha)}\n\nThe at-open review, at"
+        earlier_acc = ""
+        if earlier is not None:
+            try:
+                earlier_acc = record_acceptance(earlier, str(earlier.get("review", "at-open")))
+            except ValueError as exc:
+                raise call.refused(str(exc)) from None
+            if earlier_acc == "measurement" and not call.acceptance:
+                call.acceptance = "measurement"
+        can_short_circuit = (
+            earlier is not None
+            and not verdict_of(earlier).blocks
+            and (
+                call.acceptance != "measurement"
+                or (
+                    str(earlier["sha"]) == call.sha
+                    and earlier_acc == "measurement"
+                    and not call.again
+                    and not later_confirms(call, str(earlier["at"]))
+                )
+            )
+        )
+        if can_short_circuit:
+            assert earlier is not None
+            review = (f"{heading('confirm', call.sha, call.acceptance)}\n\nThe at-open review, at"
                       f" {str(earlier['sha'])[:8]}, was not blocking, so there is nothing to confirm.\n\nVERDICT: clean\n")
         else:
             ctx = (review_clone(cfg, call) if call.review.kind == "gemini"
@@ -754,7 +851,7 @@ def reviewed_locked(cfg: Config, call: Call) -> int:
                 prompt = prompt_of(call, earlier)
                 write_atomically(call.stem + ".prompt.md", prompt)
                 review = run_reviewer(call, prompt)
-        review = headed(call.kind, call.sha, review)
+        review = headed(call.kind, call.sha, review, call.acceptance)
         verdict = parse_verdict(review)
         write_atomically(call.stem + ".md", review)
         write_record(call, verdict, "", call.dry_run)

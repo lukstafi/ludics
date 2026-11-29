@@ -7399,6 +7399,34 @@ jq -n --arg h "$(printf 'c%.0s' $(seq 40))" '{state:"OPEN", headRefOid:$h}' > "$
 expect "a real review needs the PR's head to be the one asked at" 1 "^WAVE REVIEW REFUSED t78: example/project#13 at-open at ${pbase:0:8}: the PR's head is $(printf 'c%.0s' $(seq 40)), not $pbase" -- \
   env REVIEW_SAYS=x "${FWR[@]}" wave review "$K/wave.json" t78 13 "$pbase" --kind at-open
 expect "review takes a kind" 2 "wave review: --kind is one of at-open, confirm" -- "${FWR[@]}" wave review "$K/wave.json" t77 12 "$pbase"
+# ludics#1412: measurement-accepted task declared at prep time, measurement rubric on at-open,
+# and confirm invoking the reviewer (not short-circuiting) when the head moves past a clean at-open.
+printf '# Task @@T@@\nMeasure throughput.\n' > "$K/tasks/t77m.md"
+echo '[]' > "$K/prs.json"
+expect "prep records --acceptance measurement on manifest and board" 0 "^WAVE PREP t77m: ready:" -- \
+  env SHIM_GH_PR_LIST="$K/prs.json" "${FWK[@]}" wave prep "$K/wave.json" t77m --issue 770 --base master --acceptance measurement
+[ "$(jq -r '.acceptance' "$K/prep/t77m.json")" = "measurement" ] &&
+  [ "$("${FWK[@]}" board show wkv --json | jq -r '.tasks[] | select(.task == "t77m") | .fields.acceptance')" = "measurement" ] &&
+  ok "...manifest and board carry acceptance=measurement" || ko "t77m acceptance missing"
+jq -n --arg h "$pbase" '{state:"OPEN", headRefOid:$h}' > "$K/pr-view.json"
+expect "measurement at-open passes the rubric and writes 40-hex measurement heading" 0 \
+  "verdict=clean blocking=0 suggestions=0 decision=merge" -- \
+  env REVIEW_SAYS=$'Looks good on this head.\n\nVERDICT: clean' "${FWR[@]}" wave review "$K/wave.json" t77m 120 "$pbase" --kind at-open --dry-run
+grep -Fq '## Measurement acceptance (blocking gate)' "$K/review-stdin" &&
+  head -n 1 "$K/reviews/120-at-open-${pbase:0:12}.md" | grep -Fxq "### Review checkpoint (at-open, measurement): head $pbase" &&
+  grep -Fq "If you push any commit after $pbase" "$K/reviews/120-at-open-${pbase:0:12}.message.md" &&
+  ok "...measurement rubric, 40-hex heading, and re-confirm notice rendered" || ko "measurement at-open artifacts mismatch"
+rm -f "$K/review-stdin"
+pbase2=$(git -C "$proj" commit-tree "$(git -C "$proj" rev-parse 'HEAD^{tree}')" -p "$pbase" -m "second head")
+jq -n --arg h "$pbase2" '{state:"OPEN", headRefOid:$h}' > "$K/pr-view.json"
+expect "measurement confirm on moved head after clean at-open invokes the reviewer" 0 \
+  "verdict=blocking blocking=1 suggestions=0 decision=findings" -- \
+  env REVIEW_SAYS=$'Stale measurement SHA.\n\nVERDICT: blocking (1 blocking, 0 suggestions)' "${FWR[@]}" wave review "$K/wave.json" t77m 120 "$pbase2" --kind confirm --dry-run
+[ -f "$K/review-stdin" ] && grep -Fq 'was not blocking, but this task has measurement acceptance' "$K/review-stdin" &&
+  head -n 1 "$K/reviews/120-confirm-${pbase2:0:12}.md" | grep -Fxq "### Review checkpoint (confirm, measurement): head $pbase2" &&
+  ok "...confirm invoked reviewer with measurement context and 40-hex heading" || ko "measurement confirm skipped reviewer"
+"${FWK[@]}" board set wkv t77m state=dropped >/dev/null
+fixture_done wkv-t77m-testbox-iterate
 # A mixed wave: a CLI task takes a profile, is prepared with nothing made, and wave launch starts it
 # through launch --standing, which makes the worktree and takes the reservation.
 # The shared project path contains a space. Automatic board placement uses whitespace words;

@@ -797,6 +797,37 @@ class Prep(WaveDirCase):
         self.assertNotIn("nor the shipped", out, "the repository ships no legs part")
         self.assert_made_nothing(out)
 
+    def test_acceptance_measurement_persists_in_manifest_and_board_and_requires_reviewer(self) -> None:
+        for bad in ("standard", ""):
+            rc, _, err = self.prep("t42", "--base", "main", "--acceptance", bad)
+            self.assertEqual(rc, 2)
+            self.assertIn("--acceptance is one of measurement", err)
+        # Wave has no review configured yet: --acceptance measurement must refuse.
+        rc, _, err = self.prep("t42", "--base", "main", "--acceptance", "measurement")
+        self.assertEqual(rc, 2)
+        self.assertIn("--acceptance measurement needs a configured reviewer", err)
+        # With review configured: manifest and board carry acceptance=measurement.
+        self.rewave(review={"kind": "claude", "model": "opus", "label": "Claude Opus 5.5"})
+        with self.world():
+            rc, out, err = self.prep("t42", "--base", "main", "--acceptance", "measurement")
+        self.assertEqual(rc, 0, out + err)
+        with open(os.path.join(self.wavedir, "prep", "t42.json"), encoding="utf-8") as f:
+            manifest = json.load(f)
+        self.assertEqual(manifest.get("acceptance"), "measurement")
+        self.assertNotIn("acceptance", manifest["launch"])
+        board = [c for c in self.shim_calls if c[:2] == ["board", "set"]]
+        self.assertIn("acceptance=measurement", board[-1])
+        # Control: a task without --acceptance gets neither.
+        self.write("tasks/t43.md", "## Task @@T@@\n")
+        self.shim_calls.clear()
+        with self.world():
+            rc, out, err = self.prep("t43", "--base", "main")
+        self.assertEqual(rc, 0, out + err)
+        with open(os.path.join(self.wavedir, "prep", "t43.json"), encoding="utf-8") as f:
+            self.assertNotIn("acceptance", json.load(f))
+        board = [c for c in self.shim_calls if c[:2] == ["board", "set"]]
+        self.assertFalse(any(word.startswith("acceptance=") for word in board[-1]))
+
 
 MIXED = {"profiles": {"sol": {"transport": "cli", "kind": "codex", "model": "gpt-6.1-sol", "effort": "medium"},
                       "opus": {"transport": "subagent", "kind": "claude"}},
@@ -2174,6 +2205,83 @@ class Review(WaveDirCase):
             self.assertIn("decision=cleared", out)
             self.assertIn("was not blocking, so there is nothing to confirm", self.read(self.stem("confirm") + ".md"))
 
+    def test_measurement_review_prompt_heading_footer_message_and_confirm_on_moved_head(self) -> None:
+        path, task, opts = waveprep.parse([self.path, "t42", "--base", self.base, "--acceptance", "measurement"])
+        prep = waveprep.build(self.cfg, path, task, opts)
+        self.write("tasks/t42.md", "## Task @@T@@\nMeasure throughput on M4 Max.\n")
+        self.write("common.md", "Common\n")
+        waveprep.brief_text(prep)
+        waveprep.record(prep, waveprep.READY)
+        with self.world(verdict="VERDICT: clean"):
+            rc, out, err = self.review()
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("decision=merge", out)
+        prompt = self.read(self.stem() + ".prompt.md")
+        self.assertIn("## Measurement acceptance (blocking gate)", prompt)
+        self.assertIn(f"### Review checkpoint (at-open, measurement): head {self.base}", prompt)
+        self.assertNotIn("@@", prompt)
+        posted = self.read(self.stem() + ".md")
+        self.assertTrue(posted.startswith(f"### Review checkpoint (at-open, measurement): head {self.base}\n"), posted)
+        self.assertEqual(self.shim_calls[0], [
+            "pr-review.sh", "comment", "o/staging#7", "--body-file", self.stem() + ".md",
+            "--coordinator", "Claude Opus 5.5 measurement review checkpoint",
+        ])
+        rec = json.loads(self.read(self.stem() + ".json"))
+        self.assertEqual(rec.get("acceptance"), "measurement")
+        msg = self.read(self.stem() + ".message.md")
+        self.assertIn("this task has measurement acceptance", msg)
+        self.assertIn(f"If you push any commit after {self.base}", msg)
+        self.assertIn("CONFIRM_REQUEST 7 <head sha>", msg)
+        # Moving head after a CLEAN measurement at-open MUST invoke the peer reviewer on confirm!
+        git("-C", os.path.join(self.dir, "repo"), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "fix")
+        moved = git("-C", os.path.join(self.dir, "repo"), "rev-parse", "HEAD")
+        with self.world(head=moved, verdict="VERDICT: blocking (1 blocking, 0 suggestions)"):
+            self.shim_calls.clear()
+            rc, out, err = self.review(kind="confirm", sha=moved)
+            called = len(self.claude.calls())
+        self.assertEqual((rc, called), (0, 1), out + err)
+        self.assertIn("decision=findings", out)
+        confirm_prompt = self.read(self.path_of(f"reviews/7-confirm-{moved[:12]}.prompt.md"))
+        self.assertIn("## Measurement acceptance (blocking gate)", confirm_prompt)
+        self.assertIn("was not blocking, but this task has measurement acceptance", confirm_prompt)
+        self.assertIn(f"### Review checkpoint (confirm, measurement): head {moved}", confirm_prompt)
+        confirm_md = self.read(self.path_of(f"reviews/7-confirm-{moved[:12]}.md"))
+        self.assertTrue(confirm_md.startswith(f"### Review checkpoint (confirm, measurement): head {moved}\n"), confirm_md)
+        self.assertEqual(self.shim_calls[0][-1], "Claude Opus 5.5 measurement review checkpoint")
+        self.assertIn("MERGE NOT CLEARED 7 " + moved, self.read(self.path_of(f"reviews/7-confirm-{moved[:12]}.message.md")))
+        # A subsequent --again confirm at moved with clean verdict clears it.
+        with self.world(head=moved, verdict="VERDICT: clean"):
+            rc, out, err = self.review("--again", kind="confirm", sha=moved)
+            called = len(self.claude.calls())
+        self.assertEqual((rc, called), (0, 1), out + err)
+        self.assertIn("decision=cleared", out)
+        self.assertIn("MERGE CLEARED 7 " + moved, self.read(self.path_of(f"reviews/7-confirm-{moved[:12]}.message.md")))
+
+    def path_of(self, rel: str) -> str:
+        return os.path.join(self.wavedir, rel)
+
+    def test_measurement_replay_binding_refuses_ordinary_record_and_preserves_on_recovery(self) -> None:
+        # An ordinary (non-measurement) confirm record cannot be replayed as a measurement confirm.
+        with self.world(verdict="VERDICT: clean"):
+            self.assertEqual(self.review()[0], 0)
+            self.assertEqual(self.review(kind="confirm")[0], 0)
+            rc, out, _ = self.review("--acceptance", "measurement", kind="confirm")
+            self.assertEqual(rc, 1, out)
+            self.assertIn("was recorded without measurement acceptance", out)
+        # Crash recovery of an unposted measurement review preserves acceptance even if --acceptance is omitted.
+        shutil.rmtree(os.path.join(self.wavedir, "reviews"))
+        with self.world(verdict="VERDICT: clean"):
+            self.comment_rc = 1
+            rc, out, _ = self.review("--acceptance", "measurement")
+            self.assertEqual(rc, 1, out)
+            self.comment_rc = 0
+        with self.world(verdict="VERDICT: clean"):
+            self.shim_calls.clear()
+            rc, out, err = self.review()
+            self.assertEqual((rc, len(self.claude.calls())), (0, 0), out + err)
+            self.assertEqual(self.shim_calls[0][-1], "Claude Opus 5.5 measurement review checkpoint")
+            self.assertEqual(json.loads(self.read(self.stem() + ".json")).get("acceptance"), "measurement")
+
     def test_a_source_task_is_judged_against_its_brief(self) -> None:
         with self.world():
             rc, out, _ = self.review("--source", "1910", task="p8")
@@ -2331,6 +2439,8 @@ class Review(WaveDirCase):
 
     def test_usage(self) -> None:
         for args, why in ((["--kind", "final"], "--kind is one of at-open, confirm"), ([], "--kind is one of"), (["--kind"], "--kind needs a value"),
+                          (["--kind", "at-open", "--acceptance", "standard"], "--acceptance is one of measurement"),
+                          (["--kind", "at-open", "--acceptance"], "--acceptance needs a value"),
                           (["--kind", "at-open", "--force"], "unknown option --force"),
                           (["--kind", "at-open", "--dry-run", "--posted", "https://x"], "--posted records a comment a real call left"),
                           (["--kind", "at-open", "--issue", "1", "--source", "2"], "--issue and --source exclude each other")):
@@ -2385,8 +2495,11 @@ class AgyResult(unittest.TestCase):
 
     def test_last_done_step_preserves_a_checkpoint_heading_in_the_prefix(self) -> None:
         verdict = "VERDICT: blocking (1 blocking, 0 suggestions)"
+        sha40 = "1234abcd" * 5
         for heading in ("### Review checkpoint (at-open): head 1234abcd",
-                        " \t### Review checkpoint (confirm): head 1234abcd\r"):
+                        " \t### Review checkpoint (confirm): head 1234abcd\r",
+                        f"### Review checkpoint (at-open, measurement): head {sha40}",
+                        f" \t### Review checkpoint (confirm, measurement): head {sha40}\r"):
             with self.subTest(heading=heading):
                 earlier = f"Waiting for CI.\n{heading}\nA blocking finding.\n"
                 steps = (agy_step(1, "DONE", earlier), agy_step(2, "DONE", verdict))
@@ -2414,8 +2527,11 @@ class AgyResult(unittest.TestCase):
                 response = earlier + final
                 self.assertEqual(agy.result(agy_stream(response, steps=steps), review=True), (response, "c1", ""))
                 self.assertEqual(agy.result(agy_stream(response, steps=steps)), (final, "c1", ""))
+        sha40 = "1234abcd" * 5
+        m_heading = f"### Review checkpoint (at-open, measurement): head {sha40}"
         for name, review in (("headed", f"{heading}\n\nA finding.\n\n{verdict}"),
-                             ("heading indented, CR-ended, after a line", f"Summary.\n \t{heading}\r\nA finding.\n{verdict}")):
+                             ("heading indented, CR-ended, after a line", f"Summary.\n \t{heading}\r\nA finding.\n{verdict}"),
+                             ("measurement headed", f"{m_heading}\n\nA finding.\n\n{verdict}")):
             with self.subTest(control=name):
                 chatter = "Waiting for CI.\nStill waiting.\n"
                 steps = (agy_step(1, "DONE", "Waiting for CI.\n"), agy_step(2, "DONE", "Still waiting.\n"), agy_step(3, "DONE", review))
@@ -4490,6 +4606,82 @@ class Drive(DriveCase):
             self.resumes, self.message = 13, "HANDBACK t42\nNo PR: a measurement task.\n"
             self.assertIn("the hand-back names no PR", self.once()[1])
 
+    def test_measurement_hand_back_enforces_head_bound_clearance_and_forwards_review_flag(self) -> None:
+        self.rows = [row("t42", acceptance="measurement")]
+        self.message = f"REVIEW_REQUEST 7 {A}\n"
+        with self.world():
+            self.once()
+            spawn = [c for c in self.calls if len(c) >= 2 and c[:2] == ["bg-run.sh", "spawn"]]
+            self.assertEqual(len(spawn), 1)
+            self.assertIn("--acceptance", spawn[0])
+            self.assertEqual(spawn[0][spawn[0].index("--acceptance") + 1], "measurement")
+        # Hand-back audit for measurement-accepted task:
+        self.message = "HANDBACK t42\nMerged https://github.com/o/staging/pull/7.\n"
+        self.out["board close"] = "BOARD CLOSE wv: closed\n"
+        os.makedirs(os.path.join(self.wavedir, "reviews"), exist_ok=True)
+        flag = "the hand-back reports #7 merged (acceptance: measurement)"
+
+        def write_rec(kind: str, sha: str, decision: str, at: str, acceptance: str = "measurement",
+                      comment: str = "https://x/c", suffix: str = "") -> None:
+            payload: dict[str, Any] = {"decision": decision, "at": at, "sha": sha, "comment": comment}
+            if acceptance:
+                payload["acceptance"] = acceptance
+            with open(os.path.join(self.wavedir, "reviews", f"7-{kind}-{sha[:12]}{suffix}.json"), "w") as f:
+                json.dump(payload, f)
+
+        def clear_reviews() -> None:
+            for p in glob.glob(os.path.join(self.wavedir, "reviews", "7-*.json")):
+                os.remove(p)
+
+        with self.world():
+            def closed(turn: int) -> str:
+                self.resumes = turn
+                return self.once()[1]
+
+            # 1. Zero posted checkpoints -> flagged before board close.
+            self.out["pr"] = A + "\n"
+            out = closed(1)
+            self.assertIn(flag, out)
+            self.assertIn("no measurement review checkpoint", out)
+            self.assertEqual([c[:2] for c in self.calls if c[0] in ("board", "pr")][-1], ["board", "close"])
+            # 2. Ordinary (non-measurement) clean at-open -> flagged.
+            write_rec("at-open", A, "merge", "2026-11-29T10:00:00Z", acceptance="")
+            self.assertIn(flag, closed(2))
+            # 3. Clean measurement at-open at A, PR merged at B (head moved) -> flagged.
+            clear_reviews()
+            write_rec("at-open", A, "merge", "2026-11-29T10:00:00Z")
+            self.out["pr"] = B + "\n"
+            out = closed(3)
+            self.assertIn(flag, out)
+            self.assertIn("moved past the clearing at-open review", out)
+            # 4. Clean measurement at-open at A, GitHub unread -> flagged.
+            self.rc["pr"] = 1
+            out = closed(4)
+            self.assertIn(flag, out)
+            self.assertIn("could not be read from GitHub", out)
+            self.rc = {}
+            # 5. Clean measurement at-open at A, PR merged at exact A -> closes cleanly.
+            self.out["pr"] = A + "\n"
+            self.assertIn("handback answered", closed(5))
+            # 6. Clean measurement confirm at B, PR merged at C -> flagged.
+            write_rec("confirm", B, "cleared", "2026-11-29T11:00:00Z")
+            self.out["pr"] = C + "\n"
+            self.assertIn(flag, closed(6))
+            # 7. Clean measurement confirm at B, PR merged at B -> closes cleanly.
+            self.out["pr"] = B + "\n"
+            self.assertIn("handback answered", closed(7))
+            # 8. Later blocking confirm at B withdraws clearance -> flagged.
+            write_rec("confirm", B, "cleared", "2026-11-29T11:00:00Z", suffix=".r1")
+            write_rec("confirm", B, "findings", "2026-11-29T12:00:00Z")
+            self.assertIn(flag, closed(8))
+            # 9. Manifest alone (board row lacks acceptance) still enforces measurement gate.
+            clear_reviews()
+            self.rows = [row("t42")]
+            os.makedirs(os.path.join(self.wavedir, "prep"), exist_ok=True)
+            with open(os.path.join(self.wavedir, "prep", "t42.json"), "w") as f:
+                json.dump({"task": "t42", "wave": "wv", "acceptance": "measurement"}, f)
+            self.assertIn(flag, closed(9))
+
     def test_what_no_marker_answers_is_attention_and_what_is_not_a_state_is_read_again(self) -> None:
         with self.world():
             self.message = "NEEDS_DESIGN the solver needs a replay search; options A, B, C\n"
@@ -5619,7 +5811,7 @@ class Queue(DriveCase):
                                          ([{"task": "t50", "profile": "sol"}], None, "takes task, profile, host"),
                                          ([good, good], None, "is queued twice"), ([{**good, "task": "5x"}], None, "is no task id"),
                                          ([{**good, "profile": "opus"}], None, "is a native entry, which takes task and optionally"
-                                                                               " profile, after, tier: the driver prepares nothing for it"),
+                                                                               " profile, after, tier, acceptance: the driver prepares nothing for it"),
                                          ([{**good, "tier": "D4"}], None, "tier is one of D1, D1/D2, D2, D2/D3, D3, not 'D4'"),
                                          ([{**good, "tier": ""}], None, "tier is one of"),
                                          ([{**good, "tier": 2}], None, "its values are text"),
@@ -5667,6 +5859,49 @@ class Queue(DriveCase):
                 json.dump(wave_data(self.dir, vars={"COORD": "s", "MAIN": "main"}, transport="cli", kind="codex", **MIXED), f)
             self.queue({"task": "t53"})
             self.assertIn("takes task, profile, host and optionally", self.once()[1], "with no profile, a CLI wave's entry is a CLI one")
+
+    def test_queue_acceptance_measurement_forwarding_cues_refusals_and_manifest_mismatch(self) -> None:
+        good = {"task": "t50", "profile": "sol", "host": "far"}
+        with self.world():
+            # Invalid acceptance value refused.
+            self.queue({**good, "acceptance": "fast"})
+            self.assertIn("acceptance is one of measurement", self.once()[1])
+            # Measurement acceptance without reviewer in wave.json refused.
+            self.queue({**good, "acceptance": "measurement"})
+            self.assertIn("acceptance 'measurement' needs a configured reviewer", self.once()[1])
+            # Configure reviewer and verify CLI forwarding + native cue.
+            with open(self.path, "w") as f:
+                json.dump(wave_data(self.dir, vars={"COORD": "s", "MAIN": "main"},
+                                    review={"kind": "claude", "model": "opus"}, **MIXED), f)
+            self.queue({"task": "t51", "profile": "opus", "tier": "D2", "acceptance": "measurement"},
+                       {**good, "acceptance": "measurement"})
+            out = self.once()[1]
+            self.assertIn("wave prep --tier D2 --acceptance measurement", out)
+            preps = [c for c in self.launched() if c[:2] == ["wave", "prep"]]
+            self.assertEqual(len(preps), 1)
+            self.assertIn("--acceptance", preps[0])
+            self.assertEqual(preps[0][preps[0].index("--acceptance") + 1], "measurement")
+            # Pending row whose manifest acceptance disagrees with queue.json raises attention and launches nothing.
+            self.rows = [row("t52", state="pending")]
+            os.makedirs(os.path.join(self.wavedir, "prep"), exist_ok=True)
+            manifest_path = os.path.join(self.wavedir, "prep", "t52.json")
+            with open(manifest_path, "w", encoding="utf-8") as f:
+                json.dump({
+                    "task": "t52", "wave": "wv", "acceptance": "measurement", "done": ["manifest", "ready"],
+                    "launch": {
+                        "wave": "wv", "repository": "o/staging", "main": "main", "transport": "cli", "kind": "codex",
+                        "model": "gpt-6.1-sol", "effort": "medium", "host": "far", "remote": True,
+                        "host_checkout": "/home/u/repo", "scratch": "/home/u/wave-scratch/wv/t52",
+                        "worker": "w1-52", "branch": "codex/w1-52", "base": A,
+                        "worktree": "/home/u/repo-worktrees/w1-52", "number": "52", "issue_ref": "o/up#52",
+                        "allow_rival": [], "standing": "wv-t52-far-iterate", "legs": [],
+                    },
+                }, f)
+            self.queue({"task": "t52", "profile": "sol", "host": "far"})
+            self.calls.clear()
+            out = self.once()[1]
+            self.assertIn("prepared with acceptance='measurement', and the queue names acceptance='standard'", out)
+            self.assertEqual(self.launched(), [])
 
 
 class Heartbeat(unittest.TestCase):

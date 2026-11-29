@@ -8,7 +8,7 @@ loop orphaning its run. The kit is those four, project-neutral, so a wave direct
   wave render [--set NAME=VALUE]... [--set-file NAME=<path>]... [--out <file>] <part>...   wavebrief.py
   wave prep <wave.json> <task> --base <base-or-stacked-rev>                                waveprep.py
             [--issue <N> | --source <N>] [--mode none|paired|paired+critique] [--legs <box,...>] [--allow-rival <pr>]...
-            [--profile <name>] [--host <box>] [--tier D1|D1/D2|D2|D2/D3|D3]
+            [--profile <name>] [--host <box>] [--tier D1|D1/D2|D2|D2/D3|D3] [--acceptance measurement]
   wave launch <wave.json> <task> [--status <file>] [--launch-id <id>]                      wavelaunch.py
   wave unprep <wave.json> <task>                                                           waveunprep.py
   wave loop <wave.json> <name> [--resume-after <request id> |                              waveloop.py
@@ -20,7 +20,7 @@ loop orphaning its run. The kit is those four, project-neutral, so a wave direct
               --by <model> [--task <task>] [--posted <url>]
   wave decisions <wave.json>                                                               wavedecide.py
   wave review <wave.json> <task> <pr> <sha> --kind at-open|confirm                         wavereview.py
-              [--issue <N> | --source <N>] [--dry-run | --posted <url> | --again]
+              [--issue <N> | --source <N>] [--acceptance measurement] [--dry-run | --posted <url> | --again]
   wave ab <wave.json>... [--json] [--no-github]                                            waveab.py
   wave ab-pairs (<wave.json>... | --from-json <ab.json>) --out <dir> --key <file>          waveabpairs.py
                 [--arms <armA> <armB>] [--group D1+D1/D2|D2|D2/D3+D3]
@@ -225,7 +225,7 @@ USAGE = (
     "wave render [--set NAME=VALUE]... [--set-file NAME=<path>]... [--out <file>] <part>... | "
     "wave prep <wave.json> <task> --base <base-or-stacked-rev> [--issue <N> | --source <N>] [--mode none|paired|paired+critique]"
     " [--legs <box,...>] [--allow-rival <pr>]... [--profile <name>] [--host <box>] [--tier D1|D1/D2|D2|D2/D3|D3]"
-    " [--reassignment-reason <reason>] | wave launch <wave.json> <task> [--status <file>] [--launch-id <id>] | "
+    " [--acceptance measurement] [--reassignment-reason <reason>] | wave launch <wave.json> <task> [--status <file>] [--launch-id <id>] | "
     "wave unprep <wave.json> <task> | "
     "wave loop <wave.json> <name> [--resume-after <request id> | --rerun <red id> -- <command> | --release] | "
     "wave heartbeat <wave.json> [--sleep <seconds>] [--until-attention] [--max-quiet <seconds>] | "
@@ -233,7 +233,7 @@ USAGE = (
     "wave decide <wave.json> <issue> --tier 2|mid-wave|3 --call <line> --body-file <file> --by <model> [--task <task>]"
     " [--posted <url>] | wave decisions <wave.json> | "
     "wave review <wave.json> <task> <pr> <sha> --kind at-open|confirm [--issue <N> | --source <N>]"
-    " [--dry-run | --posted <url> | --again] | "
+    " [--acceptance measurement] [--dry-run | --posted <url> | --again] | "
     "wave ab <wave.json>... [--json] [--no-github] | "
     "wave ab-pairs (<wave.json>... | --from-json <ab.json>) --out <dir> --key <file>"
     " [--arms <armA> <armB>] [--group D1+D1/D2|D2|D2/D3+D3] [--max-pairs <N>] [--seed <int>] [--scrub <word>]..."
