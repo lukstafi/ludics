@@ -55,15 +55,19 @@ UNRECORDED_MODULE_SECONDS = 5.0
 
 # Recorded Ubuntu baseline seconds per module: medians over seven green main-branch
 # runs (45988470105, 45992714024, 45994330448, 45997124157, 46029524475,
-# 46299011224, 46306531154). test_checkprompts, test_checkprompts_cli,
-# test_checkprompts_cli_checks, and test_peerplan carry post-speedup baselines
-# (updated from this PR's Ubuntu python-unit elapsed rows, #1336).
+# 46299011224, 46306531154); test_checkbidi (0.0s, 0.047s in job 141503133395 on
+# centralus) is from PR #1426 run 46312780897. Post-speedup baselines are measured
+# from PR #1428 run 46313293046's python-unit elapsed rows (#1336):
+# test_checkprompts (0.5s) and test_checkprompts_cli (45.2s, job 141505347765 on
+# westus2), test_checkprompts_cli_checks (50.1s, job 141505347777 on centralus),
+# and test_peerplan (111.3s, job 141505347803 on eastus2).
 MODULE_TIMINGS: dict[str, float] = {
     "ludics.tests.test_bash_fragments": 0.9,
     "ludics.tests.test_bgrun": 1.2,
-    "ludics.tests.test_checkprompts": 0.3,
-    "ludics.tests.test_checkprompts_cli": 70.0,
-    "ludics.tests.test_checkprompts_cli_checks": 70.0,
+    "ludics.tests.test_checkbidi": 0.0,
+    "ludics.tests.test_checkprompts": 0.5,
+    "ludics.tests.test_checkprompts_cli": 45.2,
+    "ludics.tests.test_checkprompts_cli_checks": 50.1,
     "ludics.tests.test_claude": 0.1,
     "ludics.tests.test_fake": 0.4,
     "ludics.tests.test_fleetworker_assign": 0.8,
@@ -94,7 +98,7 @@ MODULE_TIMINGS: dict[str, float] = {
     "ludics.tests.test_fleetworker_winwitness": 0.1,
     "ludics.tests.test_fleetworker_winwitness_staging": 0.4,
     "ludics.tests.test_fleetworker_workers": 4.1,
-    "ludics.tests.test_peerplan": 75.0,
+    "ludics.tests.test_peerplan": 111.3,
     "ludics.tests.test_postmergecleanup": 5.3,
     "ludics.tests.test_proc": 0.1,
     "ludics.tests.test_prreview_base": 3.9,

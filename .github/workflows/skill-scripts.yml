@@ -565,21 +565,22 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.scripts == 'true') }}
     runs-on: ubuntu-latest
-    # Six contiguous module ranges, with the matrix size checked against the cut count in
+    # Five contiguous module ranges, with the matrix size checked against the cut count in
     # scripts/python-test-cuts.txt: deleting a row refuses, and new test modules land in a range
     # without editing this job.
     # Rebalanced in #1336: PR #1371 split test_checkprompts_cli into two modules and moved to five
-    # shards; a follow-up rebalance after shard 3 (test_peerplan) hit the 200s watchdog deferred
-    # brieftemplate's fleetworker imports, removed test_peerplan's accidental 65s grace burn and 5s
-    # poll stalls, refreshed MODULE_TIMINGS from seven green main runs, and partitioned into six
-    # shards so every shard keeps clear headroom at 1.4x under the 200s watchdog.
+    # shards; PR #1428 deferred brieftemplate's fleetworker imports, removed test_peerplan's
+    # accidental 65s grace burn and 5s poll stalls, refreshed MODULE_TIMINGS from seven green main
+    # runs plus PR #1428 run 46313293046's post-speedup rows, and rebalanced the five shards
+    # (planned baselines 115.0/105.3/111.3/76.6/57.5s, x1.4 = 161.0/147.4/155.8/107.2/80.5s,
+    # isolating test_peerplan in shard 2 and leaving >= 39s headroom under the 200s watchdog).
     # scripts/test-python-shards.py pins coverage, absence of a workflow-only PYTHON_TEST_CUTS
     # override, and >= 30s headroom at 1.4x under LUDICS_TEST_WATCHDOG.
     timeout-minutes: 5
     strategy:
       fail-fast: false
       matrix:
-        part: [0, 1, 2, 3, 4, 5]
+        part: [0, 1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

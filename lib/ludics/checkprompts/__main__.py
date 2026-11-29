@@ -21,8 +21,8 @@ from ludics.checkprompts.verdicts import check_verdict_reads
 
 PROG = "check-prompts"
 USAGE = "usage: check-prompts.sh [root] | --one <dir>"
-# Matches brieftemplate.PREP: importing brieftemplate pulls in fleetworker/prreview (~50 modules),
-# so load it only when the checked tree actually carries waveprep.py.
+# Single activation condition for check_brief_template: importing brieftemplate pulls in
+# fleetworker/prreview (~50 modules), so load it only when the checked tree carries waveprep.py.
 BRIEF_TEMPLATE_PREP = "lib/ludics/fleetworker/waveprep.py"
 
 
@@ -137,7 +137,7 @@ def run(argv: list[str]) -> int:
     check_reading_list(report, tree)
     if tree.is_file(BRIEF_TEMPLATE_PREP):
         from ludics.checkprompts.brieftemplate import check_brief_template
-        check_brief_template(report, tree)
+        check_brief_template(report, tree, prep=BRIEF_TEMPLATE_PREP)
     cli.say("")
     cli.say(f"{PROG}: {report.passed} passed, {report.failed} failed")
     return 0 if report.failed == 0 else 1
