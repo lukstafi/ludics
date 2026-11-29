@@ -69,11 +69,13 @@ WHAT IT DOES, in this order:
      the reviewed head's whatever GitHub's head is meanwhile. Posting, pushing and running builds
      or suites are forbidden by the shipped ``clone.md`` part, not by a tool list.
 8. THE VERDICT, below, and what it decides.
-9. The PR is read again (step 4's check: a recorded review, a dry run's included, is never posted
-   on a PR that closed or whose head moved since). Then the review is posted on the PR
-   (``pr-review.sh comment --coordinator``, whose footer marks it as the wave's own post), the
-   message for the worker is written, the record is written, and the row gets
-   ``review=<word>@<sha8>`` (``confirm=...`` for a confirm).
+9. Under a per-PR publication lock (``reviews/<pr>.publish.lock``), the PR is read again (step 4's
+   check: a recorded review, a dry run's included, is never posted on a PR that closed or whose
+   head moved since), and for a ``confirm`` the active posted ``at-open`` checkpoint is revalidated
+   so a concurrent ``at-open --again`` blocker can never be cleared by an in-flight confirm. Then
+   the review is posted on the PR (``pr-review.sh comment --coordinator``, whose footer marks it as
+   the wave's own post), the message for the worker is written, the record is written, and the row
+   gets ``review=<word>@<sha8>`` (``confirm=...`` for a confirm).
 
 THE VERDICT (and the posted form a merge reads: prreview/checkpoint.py, which owns the grammar and
 the heading), a fail-closed grammar. The review's last non-blank line, trailing blanks dropped, is
@@ -141,7 +143,7 @@ from ludics.fleetworker.wavebrief import Part, render, write_atomically
 from ludics.fleetworker.wavelaunch import Record, record_of
 from ludics.fleetworker.waveprep import SHA40, TASK, TEMPLATES, subject
 from ludics.prreview.checkpoint import (
-    ACCEPTANCES, LABEL_SUFFIX, UNREADABLE, Verdict, headed, heading, parse_verdict,
+    ACCEPTANCES, LABEL_SUFFIX, UNREADABLE, Verdict, comment_id, headed, heading, parse_verdict,
 )
 
 KINDS = ("at-open", "confirm")
@@ -430,14 +432,15 @@ def record_acceptance(record: dict[str, Any], path: str) -> str:
 
 
 def at_open_ref(earlier: dict[str, Any] | None) -> dict[str, str] | None:
-    """Identity of the ``at-open`` checkpoint a confirm reviewed, for cached-confirm revalidation."""
+    """Immutable identity of the ``at-open`` checkpoint a confirm reviewed, for revalidation."""
     if earlier is None:
         return None
     return {
         "sha": str(earlier.get("sha") or ""),
         "at": str(earlier.get("at") or ""),
         "comment": str(earlier.get("comment") or ""),
-        "review": str(earlier.get("review") or ""),
+        "decision": str(earlier.get("decision") or ""),
+        "acceptance": str(earlier.get("acceptance") or ""),
     }
 
 
@@ -498,14 +501,16 @@ def confirm_short_circuits(call: Call, earlier: dict[str, Any] | None) -> bool:
             raise call.refused(str(exc)) from None
     if (earlier_acc == "measurement" or confirm_has_measurement) and not call.acceptance:
         call.acceptance = "measurement"
-    earlier_id = COMMENT_ID.search(str(earlier.get("comment") or ""))
+    earlier_id = comment_id(str(earlier.get("comment") or ""))
     since_at_open: list[dict[str, Any]] = []
     for prior in all_confirms:
-        prior_id = COMMENT_ID.search(str(prior.get("comment") or ""))
+        prior_id = comment_id(str(prior.get("comment") or ""))
         if earlier_id is not None and prior_id is not None:
-            if int(prior_id.group(1)) > int(earlier_id.group(1)):
+            if prior_id > earlier_id:
                 since_at_open.append(prior)
-        elif str(prior["at"]) >= str(earlier["at"]):
+        else:
+            # Without numeric GitHub comment IDs on both records, never assume the prior confirm
+            # predates at-open (fail closed and invoke the peer reviewer).
             since_at_open.append(prior)
     return (
         not verdict_of(earlier).blocks
@@ -521,16 +526,13 @@ def confirm_short_circuits(call: Call, earlier: dict[str, Any] | None) -> bool:
     )
 
 
-COMMENT_ID = re.compile(r"#issuecomment-([1-9][0-9]*)\Z")
-
-
 def at_open_record(call: Call, *, posted_only: bool = False) -> dict[str, Any] | None:
     """The newest at-open record of this PR in the wave directory (step 5).
 
     When ``posted_only`` is True (live confirms), only posted records are eligible — including
     archived ``--again`` rounds (``.r<n>.json``) — so an unpublished dry-run can never mask or
-    replace a posted checkpoint. When all candidates carry GitHub ``#issuecomment-<id>`` URLs,
-    newest is by comment ID; otherwise by ``at``.
+    replace a posted checkpoint. When all candidates carry distinct GitHub comment IDs, newest
+    is by comment ID; otherwise by ``at`` (breaking ties in favor of blocking).
     """
     found: list[dict[str, Any]] = []
     pattern = r"-at-open-[0-9a-f]{12}(\.r[0-9]+)?\.json" if posted_only else r"-at-open-[0-9a-f]{12}\.json"
@@ -552,11 +554,11 @@ def at_open_record(call: Call, *, posted_only: bool = False) -> dict[str, Any] |
         found.append(record)
     if not found:
         return None
-    ids = [COMMENT_ID.search(str(r.get("comment") or "")) for r in found]
-    parsed_ids = [int(m.group(1)) for m in ids if m is not None]
+    ids = [comment_id(str(r.get("comment") or "")) for r in found]
+    parsed_ids = [cid for cid in ids if cid is not None]
     if len(parsed_ids) == len(found) and len(set(parsed_ids)) == len(found):
         return max(zip(found, parsed_ids, strict=True), key=lambda pair: pair[1])[0]
-    return max(found, key=lambda r: str(r["at"]))
+    return max(found, key=lambda r: (str(r["at"]), 1 if verdict_of(r).blocks else 0))
 
 
 def set_aside(call: Call) -> None:
@@ -852,6 +854,17 @@ def line_of(call: Call, verdict: Verdict, comment: str) -> str:
             f" message={call.stem}.message.md")
 
 
+@contextlib.contextmanager
+def publish_lock(call: Call) -> Generator[None]:
+    """Serialize checkpoint publication per PR (always taken inside ``<stem>.lock`` to prevent deadlock)."""
+    with open(call.path("reviews", f"{call.pr}.publish.lock"), "a", encoding="utf-8") as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+
+
 def reviewed(cfg: Config, call: Call) -> int:
     os.makedirs(call.path("reviews"), exist_ok=True)
     with open(call.stem + ".lock", "a", encoding="utf-8") as lock:
@@ -888,7 +901,8 @@ def reviewed_locked(cfg: Config, call: Call) -> int:
             raise call.refused("--again starts a new round after a posted review, and this head has none posted"
                                f" ({call.stem}.json); run the call without it")
         try:
-            set_aside(call)
+            with publish_lock(call):
+                set_aside(call)
         except OSError as exc:
             raise call.refused(f"cannot set the earlier round's files aside ({exc.strerror}); nothing reviewed") from None
         record, comment = None, ""
@@ -941,10 +955,23 @@ def reviewed_locked(cfg: Config, call: Call) -> int:
         write_atomically(call.stem + ".md", review)
         write_record(call, verdict, "", call.dry_run, synthetic=synthetic, reviewed_at_open=reviewed_ref)
     if not call.dry_run:
-        check_head(cfg, call)
-        comment = call.posted or post(cfg, call)
-    write_atomically(call.stem + ".message.md", message_of(call, verdict, comment))
-    write_record(call, verdict, comment, call.dry_run, synthetic=synthetic, reviewed_at_open=reviewed_ref)
+        with publish_lock(call):
+            check_head(cfg, call)
+            if call.kind == "confirm" and not call.posted:
+                latest_earlier = at_open_record(call, posted_only=True)
+                latest_ref = at_open_ref(latest_earlier)
+                if (latest_earlier is None or reviewed_ref != latest_ref
+                        or (synthetic and not confirm_short_circuits(call, latest_earlier))):
+                    raise call.refused(
+                        f"the active posted at-open checkpoint of #{call.pr} changed before this confirm posted;"
+                        " nothing posted — re-run to confirm the latest at-open"
+                    )
+            comment = call.posted or post(cfg, call)
+            write_atomically(call.stem + ".message.md", message_of(call, verdict, comment))
+            write_record(call, verdict, comment, call.dry_run, synthetic=synthetic, reviewed_at_open=reviewed_ref)
+    else:
+        write_atomically(call.stem + ".message.md", message_of(call, verdict, comment))
+        write_record(call, verdict, comment, call.dry_run, synthetic=synthetic, reviewed_at_open=reviewed_ref)
     if not call.dry_run:
         key = "review" if call.kind == "at-open" else "confirm"
         rc = run(cfg.shim_command("board", "set", call.wave.wave, call.task, f"{key}={verdict.word}@{call.sha[:8]}"),

@@ -378,7 +378,7 @@ from ludics.fleetworker.waveprep import (
     reassignment_of, reassignment_row, resolve_subject, unreadable_wave, valid_reassignment_reason,
 )
 from ludics.fleetworker.waveunprep import FENCE, legacy_reassignment
-from ludics.prreview.checkpoint import ACCEPTANCES, Post, UNREADABLE, Verdict, hold_of
+from ludics.prreview.checkpoint import ACCEPTANCES, Post, UNREADABLE, Verdict, comment_id, hold_of
 
 sleep: Callable[[float], None] = time.sleep  # the tests' seam, as waveloop's
 now: Callable[[], float] = time.time
@@ -1165,37 +1165,42 @@ class Driver:
             sha = str(rec.get("sha") or "")
             return Post(str(rec["comment"]), kind, sha, verdict, acc if acc in ACCEPTANCES else "")
 
-        comment_id_re = re.compile(r"#issuecomment-([1-9][0-9]*)\Z")
-
-        def comment_id_of(rec: dict[str, Any]) -> int | None:
-            match = comment_id_re.search(str(rec.get("comment") or ""))
-            return int(match.group(1)) if match else None
-
         raw_found = [*records("at-open"), *records("confirm")]
-        ids = [comment_id_of(rec) for _, rec in raw_found]
+        ids = [comment_id(str(rec.get("comment") or "")) for _, rec in raw_found]
         unique_ids = [cid for cid in ids if cid is not None]
-        if raw_found and len(unique_ids) == len(raw_found) and len(set(unique_ids)) == len(raw_found):
-            # Exact GitHub comment creation order (immune to 1-second timestamp ties and --posted recovery).
-            found = [item for _, item in sorted(zip(unique_ids, raw_found, strict=True), key=lambda pair: pair[0])]
-        else:
-            # Fail-closed tie-breaking when synthetic URLs lack #issuecomment-<id>: confirm before at-open,
-            # clean before blocking so a same-second blocking review always lands last.
-            found = sorted(
-                raw_found,
-                key=lambda item: (
-                    str(item[1]["at"]),
-                    comment_id_of(item[1]) or 0,
-                    0 if item[0] == "confirm" else 1,
-                    0 if str(item[1].get("decision", "")) in ("merge", "cleared") else 1,
-                ),
-            )
-        posts = [post_of_record(kind, rec) for kind, rec in found]
+        ats = [str(rec["at"]) for _, rec in raw_found]
+        all_distinct_ids = len(unique_ids) == len(raw_found) and len(set(unique_ids)) == len(raw_found)
         manifest = self.prep_manifest(worker.task)
+        raw_posts = [post_of_record(kind, rec) for kind, rec in raw_found]
         is_measurement = (
             worker.fields.get("acceptance") == "measurement"
             or manifest.get("acceptance") == "measurement"
-            or any(post.measurement for post in posts)
+            or any(post.measurement for post in raw_posts)
         )
+        order_verified = True
+        if len(raw_found) <= 1:
+            found = raw_found
+        elif all_distinct_ids:
+            # Exact GitHub comment creation order (HTML #issuecomment-<id> or REST /issues/comments/<id>;
+            # immune to 1-second timestamp ties and --posted recovery).
+            found = [item for _, item in sorted(zip(unique_ids, raw_found, strict=True), key=lambda pair: pair[0])]
+        elif not is_measurement and not unique_ids and len(set(ats)) == len(raw_found):
+            # Legacy ordinary records without GitHub comment IDs whose local timestamps are strictly distinct.
+            found = sorted(raw_found, key=lambda item: str(item[1]["at"]))
+        else:
+            # Mixed ID/non-ID URLs, duplicate IDs, tied timestamps, or multi-post measurement records
+            # lacking GitHub comment IDs: local records cannot prove GitHub comment order, so fail closed.
+            order_verified = False
+            found = raw_found
+        posts = [post_of_record(kind, rec) for kind, rec in found]
+        if not order_verified:
+            if is_measurement:
+                return (f"the hand-back reports #{pr} merged (acceptance: measurement), and checkpoint comment order"
+                        " could not be verified from local records; clearance is unverified; the task is being closed")
+            if any(post.blocks for post in posts):
+                return (f"the hand-back reports #{pr} merged, with a blocking review and checkpoint comment order"
+                        " could not be verified from local records; clearance is unverified; the task is being closed")
+            return ""
         if not is_measurement:
             opened = [i for i, post in enumerate(posts) if post.at_open]
             if not opened or not posts[opened[-1]].blocks:

@@ -83,11 +83,18 @@ from ludics.prreview.core import GhOk, GhSession, fail, json_stream
 LABEL_SUFFIX = " review checkpoint"
 KINDS = ("at-open", "confirm")
 ACCEPTANCES = ("measurement",)
+COMMENT_ID = re.compile(r"(?:#issuecomment-|/issues/comments/)([1-9][0-9]*)\Z")
 HEADING = re.compile(
     r"### Review checkpoint \((at-open|confirm)\): head ([0-9a-f]{8})"
     r"|### Review checkpoint \((at-open|confirm), (measurement)\): head ([0-9a-f]{40})"
 )
 VERDICT = re.compile(r"VERDICT: (clean|suggestions|blocking)(?: \((0|[1-9][0-9]{0,8}) blocking, (0|[1-9][0-9]{0,8}) suggestions\))?")
+
+
+def comment_id(url: str) -> int | None:
+    """Numeric GitHub issue-comment ID from an HTML (``#issuecomment-<id>``) or REST (``/issues/comments/<id>``) URL."""
+    match = COMMENT_ID.search(url)
+    return int(match.group(1)) if match else None
 
 
 def heading(kind: str, sha: str, acceptance: str = "") -> str:

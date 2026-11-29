@@ -13,6 +13,7 @@ import shlex
 import signal
 import subprocess
 import tempfile
+import threading
 import time
 import unittest
 from collections.abc import Callable, Generator
@@ -2350,6 +2351,105 @@ class Review(WaveDirCase):
         self.assertEqual((rc, called), (0, 1), out + err)
         self.assertEqual(self.shim_calls[0][-1], "Claude Opus 5.5 review checkpoint")
         self.assertEqual(json.loads(self.read(self.path_of(f"reviews/7-confirm-{h2[:12]}.json"))).get("acceptance"), "measurement")
+
+    def test_confirm_publish_revalidates_at_open_under_per_pr_lock(self) -> None:
+        # Astra confirm #1 (interleaving A): cached clean confirm passes line 903's first identity check,
+        # then an in-flight `at-open --again` posts a blocking at-open before the confirm enters publish_lock.
+        with self.world(verdict="VERDICT: clean"):
+            with mock.patch.object(wavereview, "post", return_value="https://github.com/o/staging/pull/7#issuecomment-100"):
+                self.assertEqual(self.review("--acceptance", "measurement")[0], 0)
+            rc, out, err = self.review("--acceptance", "measurement", "--dry-run", kind="confirm")
+            self.assertEqual(rc, 0, out + err)
+
+        interleaved: list[int] = []
+        posted_by_confirm: list[str] = []
+
+        def land_blocker_after_initial_check(*_args: Any, **_kwargs: Any) -> int:
+            if not interleaved:
+                interleaved.append(1)
+                with (mock.patch.object(wavereview, "anchor_gate", return_value=0),
+                      mock.patch.object(wavereview, "post", return_value="https://github.com/o/staging/pull/7#issuecomment-101")):
+                    rc_bg, out_bg, err_bg = self.review("--acceptance", "measurement", "--again")
+                    self.assertEqual(rc_bg, 0, out_bg + err_bg)
+            return 0
+
+        def forbid_confirm_post(_cfg: Any, call: Any) -> str:
+            posted_by_confirm.append(call.kind)
+            return "https://github.com/o/staging/pull/7#issuecomment-102"
+
+        with self.world(verdict="VERDICT: blocking (1 blocking, 0 suggestions)"):
+            with (mock.patch.object(wavereview, "anchor_gate", side_effect=land_blocker_after_initial_check),
+                  mock.patch.object(wavereview, "post", side_effect=forbid_confirm_post)):
+                rc, out, err = self.review("--acceptance", "measurement", kind="confirm")
+        self.assertEqual(interleaved, [1])
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("changed before this confirm posted", out)
+        self.assertEqual(posted_by_confirm, [], "stale cached confirm must not post clearance after a newer blocker")
+        self.assertEqual(json.loads(self.read(self.stem("confirm") + ".json"))["comment"], "")
+        # Next retry invalidates the stale cache at the initial check and runs the reviewer against the blocker.
+        with self.world(verdict="VERDICT: blocking (1 blocking, 0 suggestions)"):
+            with mock.patch.object(wavereview, "post", return_value="https://github.com/o/staging/pull/7#issuecomment-103"):
+                rc, out, err = self.review("--acceptance", "measurement", kind="confirm")
+                called = len(self.claude.calls())
+        self.assertEqual((rc, called), (0, 1), out + err)
+        self.assertIn("decision=findings", out)
+
+        # Interleaving B: real per-PR publish_lock blocks confirm publication until an in-flight at-open
+        # finishes writing its posted blocking record, then confirm revalidates under the lock and refuses.
+        shutil.rmtree(os.path.join(self.wavedir, "reviews"))
+        with self.world(verdict="VERDICT: clean"):
+            with mock.patch.object(wavereview, "post", return_value="https://github.com/o/staging/pull/7#issuecomment-200"):
+                self.assertEqual(self.review("--acceptance", "measurement")[0], 0)
+            self.assertEqual(self.review("--acceptance", "measurement", "--dry-run", kind="confirm")[0], 0)
+
+        lock_path = self.path_of("reviews/7.publish.lock")
+        at_gate = threading.Event()
+        holder_ready = threading.Event()
+        thread_errors: list[BaseException] = []
+
+        def hold_and_publish_blocker() -> None:
+            try:
+                with open(lock_path, "a", encoding="utf-8") as lk:
+                    fcntl.flock(lk.fileno(), fcntl.LOCK_EX)
+                    try:
+                        holder_ready.set()
+                        at_gate.wait(timeout=5.0)
+                        time.sleep(0.05)
+                        # Publish a blocking at-open round while holding 7.publish.lock.
+                        wavereview.write_atomically(self.stem("at-open") + ".r1.json", self.read(self.stem("at-open") + ".json"))
+                        wavereview.write_atomically(self.stem("at-open") + ".json", json.dumps({
+                            "task": "t42", "pr": "7", "kind": "at-open", "sha": self.base, "at": "2026-11-29T23:59:59Z",
+                            "verdict": {"word": "blocking", "blocking": 1, "suggestions": 0, "line": "VERDICT: blocking (1 blocking, 0 suggestions)"},
+                            "decision": "confirm", "review": self.stem("at-open") + ".md", "message": self.stem("at-open") + ".message.md",
+                            "comment": "https://github.com/o/staging/pull/7#issuecomment-201", "dry_run": False, "acceptance": "measurement",
+                        }) + "\n")
+                    finally:
+                        fcntl.flock(lk.fileno(), fcntl.LOCK_UN)
+            except BaseException as exc:
+                thread_errors.append(exc)
+
+        worker = threading.Thread(target=hold_and_publish_blocker, daemon=True)
+        worker.start()
+        self.assertTrue(holder_ready.wait(timeout=5.0))
+        posted_b: list[str] = []
+
+        def signal_gate(*_args: Any, **_kwargs: Any) -> int:
+            at_gate.set()
+            return 0
+
+        def forbid_post_b(_cfg: Any, call: Any) -> str:
+            posted_b.append(str(call.kind))
+            return "https://x/9"
+
+        with self.world(verdict="VERDICT: clean"):
+            with (mock.patch.object(wavereview, "anchor_gate", side_effect=signal_gate),
+                  mock.patch.object(wavereview, "post", side_effect=forbid_post_b)):
+                rc, out, err = self.review("--acceptance", "measurement", kind="confirm")
+        worker.join(timeout=5.0)
+        self.assertEqual(thread_errors, [])
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("changed before this confirm posted", out)
+        self.assertEqual(posted_b, [])
 
     def test_a_source_task_is_judged_against_its_brief(self) -> None:
         with self.world():
@@ -4690,8 +4790,13 @@ class Drive(DriveCase):
         os.makedirs(os.path.join(self.wavedir, "reviews"), exist_ok=True)
         flag = "the hand-back reports #7 merged (acceptance: measurement)"
 
+        next_id = [10]
+
         def write_rec(kind: str, sha: str, decision: str, at: str, acceptance: str = "measurement",
-                      comment: str = "https://x/c", suffix: str = "") -> None:
+                      comment: str = "", suffix: str = "") -> None:
+            if not comment:
+                next_id[0] += 1
+                comment = f"https://github.com/o/staging/pull/7#issuecomment-{next_id[0]}"
             payload: dict[str, Any] = {"decision": decision, "at": at, "sha": sha, "comment": comment}
             if acceptance:
                 payload["acceptance"] = acceptance
@@ -4767,6 +4872,38 @@ class Drive(DriveCase):
             write_rec("at-open", B, "confirm", "2026-11-29T10:00:00Z", comment="https://github.com/o/staging/pull/7#issuecomment-100")
             write_rec("confirm", B, "cleared", "2026-11-29T10:00:00Z", comment="https://github.com/o/staging/pull/7#issuecomment-101")
             self.assertIn("handback answered", closed(12))
+            # 11. Astra confirm #3: mixed canonical HTML URL + GitHub REST comment URL at the same timestamp
+            # (clean at-open followed by blocking confirm recorded with REST URL) must stay blocked.
+            clear_reviews()
+            write_rec("at-open", B, "merge", "2026-11-29T10:00:00Z", comment="https://github.com/o/staging/pull/7#issuecomment-100")
+            write_rec("confirm", B, "findings", "2026-11-29T10:00:00Z", comment="https://api.github.com/repos/o/staging/issues/comments/101")
+            self.assertIn(flag, closed(13))
+            # Control: blocking HTML at-open followed by clean REST confirm at the same timestamp clears cleanly.
+            clear_reviews()
+            write_rec("at-open", B, "confirm", "2026-11-29T10:00:00Z", comment="https://github.com/o/staging/pull/7#issuecomment-100")
+            write_rec("confirm", B, "cleared", "2026-11-29T10:00:00Z", comment="https://api.github.com/repos/o/staging/issues/comments/101")
+            self.assertIn("handback answered", closed(14))
+            # 12. Mixed canonical URL + non-ID URL cannot verify order -> flagged as unverified (fail closed).
+            clear_reviews()
+            write_rec("at-open", B, "merge", "2026-11-29T10:00:00Z", comment="https://github.com/o/staging/pull/7#issuecomment-100")
+            write_rec("confirm", B, "findings", "2026-11-29T10:00:00Z", comment="https://github.com/o/staging/pull/7")
+            out = closed(15)
+            self.assertIn(flag, out)
+            self.assertIn("checkpoint comment order could not be verified", out)
+            # 13. Non-ID URLs on a multi-post measurement PR (same or distinct timestamps) -> unverified.
+            clear_reviews()
+            write_rec("at-open", B, "merge", "2026-11-29T10:00:00Z", comment="https://x/c1")
+            write_rec("confirm", B, "findings", "2026-11-29T10:00:00Z", comment="https://x/c2")
+            self.assertIn("checkpoint comment order could not be verified", closed(16))
+            clear_reviews()
+            write_rec("at-open", B, "confirm", "2026-11-29T10:00:00Z", comment="https://x/c1")
+            write_rec("confirm", B, "cleared", "2026-11-29T11:00:00Z", comment="https://x/c2")
+            self.assertIn("checkpoint comment order could not be verified", closed(17))
+            # 14. Duplicate comment IDs -> unverified.
+            clear_reviews()
+            write_rec("at-open", B, "merge", "2026-11-29T10:00:00Z", comment="https://github.com/o/staging/pull/7#issuecomment-100")
+            write_rec("confirm", B, "findings", "2026-11-29T10:00:00Z", comment="https://api.github.com/repos/o/staging/issues/comments/100")
+            self.assertIn("checkpoint comment order could not be verified", closed(18))
 
     def test_what_no_marker_answers_is_attention_and_what_is_not_a_state_is_read_again(self) -> None:
         with self.world():

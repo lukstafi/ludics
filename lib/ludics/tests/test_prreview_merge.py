@@ -27,7 +27,7 @@ from unittest import mock
 from ludics import cli, proc
 from ludics.prreview import merge as merge_mod, mergelease
 from ludics.prreview.budget import Budget
-from ludics.prreview.checkpoint import Post, headed, heading, hold_of, parse_verdict, post_of
+from ludics.prreview.checkpoint import Post, comment_id, headed, heading, hold_of, parse_verdict, post_of
 from ludics.prreview.clock import FuncClock
 from ludics.prreview.core import Config, GhFailed, GhOk, GhSession, GhUnanswered
 from ludics.prreview.drift import Drift
@@ -1014,6 +1014,11 @@ class Checkpoint(unittest.TestCase):
         for name, comments, req_m, holds in cases:
             with self.subTest(name):
                 self.assertEqual(hold_of(self.posts(*comments), H, require_measurement=req_m) is not None, holds)
+        self.assertEqual(comment_id("https://github.com/o/r/pull/7#issuecomment-100"), 100)
+        self.assertEqual(comment_id("https://api.github.com/repos/o/r/issues/comments/101"), 101)
+        self.assertIsNone(comment_id("https://github.com/o/r/pull/7"))
+        self.assertIsNone(comment_id("https://api.github.com/repos/o/r/issues/comments/0"))
+        self.assertIsNone(comment_id(""))
 
 
 if __name__ == "__main__":
