@@ -16,7 +16,7 @@ import sys
 import tempfile
 import unittest
 from fractions import Fraction
-from typing import Any
+from typing import Any, cast
 from unittest import mock
 
 from ludics import cli
@@ -487,6 +487,32 @@ class TestScrubAndSides(unittest.TestCase):
         )
         self.assertEqual(resumed, "[branch]/[agent]")
         self.assertEqual(resumed_hits, 2)
+
+        # Caching the next match and exhaustion keeps repeated matches linear rather than
+        # rescanning the unmatched suffix on every iteration.
+        real_branch_re = cast(re.Pattern[str], getattr(waveabpairs, "_ARM_BRANCH_RE"))
+
+        class _CountingPattern:
+            def __init__(self) -> None:
+                self.calls = 0
+
+            def search(self, text: str, pos: int = 0) -> re.Match[str] | None:
+                self.calls += 1
+                return real_branch_re.search(text, pos)
+
+        counter = _CountingPattern()
+        with mock.patch.object(waveabpairs, "_ARM_BRANCH_RE", counter):
+            repeated, rep_hits = waveabpairs.scrub_text("gpt-6.2-sol " * 200 + "codex/w1-1", ("gpt-6.2-sol",))
+        self.assertEqual(repeated, "[agent] [branch]")
+        self.assertEqual(rep_hits, 201)
+        self.assertEqual(counter.calls, 1)
+
+        counter2 = _CountingPattern()
+        with mock.patch.object(waveabpairs, "_ARM_BRANCH_RE", counter2):
+            no_branch, nb_hits = waveabpairs.scrub_text("gpt-6.2-sol " * 200, ("gpt-6.2-sol",))
+        self.assertEqual(no_branch, "[agent] ")
+        self.assertEqual(nb_hits, 200)
+        self.assertEqual(counter2.calls, 1)
 
     def test_balanced_sides_and_seed_determinism(self) -> None:
         o1, f1 = waveabpairs.assign_sides(15, 20261125)

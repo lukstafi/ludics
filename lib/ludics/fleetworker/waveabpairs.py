@@ -1045,23 +1045,39 @@ def _scrub_branches_and_dynamic(text: str, dynamic_terms: tuple[str, ...]) -> tu
     # Advance left-to-right from cursor after each accepted match so discarding a longer overlapping
     # dynamic match (e.g. team/private-v9 after accepting codex/team) still allows a shorter term
     # starting at or after the accepted match's end (private-v9 -> [branch]/[agent]) to match.
+    # Cache each pattern's next match (and exhaustion) until cursor advances past it so repeated
+    # matches of one pattern never rescan the remaining suffix quadratically.
     parts: list[str] = []
     cursor = 0
     hits = 0
+    dyn_m: re.Match[str] | None = None
+    br_m: re.Match[str] | None = None
+    dyn_done = False
+    br_done = False
     while cursor < len(text):
-        dyn_m = dyn_re.search(text, cursor)
-        br_m = _ARM_BRANCH_RE.search(text, cursor)
+        if not dyn_done and (dyn_m is None or dyn_m.start() < cursor):
+            dyn_m = dyn_re.search(text, cursor)
+            if dyn_m is None:
+                dyn_done = True
+        if not br_done and (br_m is None or br_m.start() < cursor):
+            br_m = _ARM_BRANCH_RE.search(text, cursor)
+            if br_m is None:
+                br_done = True
         if dyn_m is None and br_m is None:
             break
         if dyn_m is None:
             assert br_m is not None
             pick, repl = br_m, f"{br_m.group('lead') or ''}[branch]"
+            br_m = None
         elif br_m is None:
             pick, repl = dyn_m, f"{dyn_m.group('lead')}[agent]"
+            dyn_m = None
         elif (dyn_m.start(), -(dyn_m.end() - dyn_m.start()), 0) < (br_m.start(), -(br_m.end() - br_m.start()), 1):
             pick, repl = dyn_m, f"{dyn_m.group('lead')}[agent]"
+            dyn_m = None
         else:
             pick, repl = br_m, f"{br_m.group('lead') or ''}[branch]"
+            br_m = None
         parts.append(text[cursor : pick.start()])
         parts.append(repl)
         cursor = pick.end()
