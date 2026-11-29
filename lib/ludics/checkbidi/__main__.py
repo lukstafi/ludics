@@ -136,6 +136,39 @@ def read_file_bytes(disk_path: str, display: str) -> bytes:
         raise cli.Exit(2, f"cannot read {format_path(display)}: {exc.strerror or exc}") from None
 
 
+def _regular_tracked_path(root: str, rel: str, dir_cache: dict[str, bool]) -> str | None:
+    """Return disk path if every parent of ``rel`` under ``root`` is a real directory and the
+    leaf is a regular file (never following symlinks); return None when absent or non-regular."""
+    parts = rel.split("/")
+    cur = root
+    prefix = ""
+    for part in parts[:-1]:
+        prefix = f"{prefix}/{part}" if prefix else part
+        cur = os.path.join(cur, part)
+        ok = dir_cache.get(prefix)
+        if ok is None:
+            try:
+                st = os.lstat(cur)
+                ok = stat.S_ISDIR(st.st_mode)
+            except (FileNotFoundError, NotADirectoryError):
+                ok = False
+            except OSError as exc:
+                raise cli.Exit(2, f"cannot stat {format_path(rel)}: {exc.strerror or exc}") from None
+            dir_cache[prefix] = ok
+        if not ok:
+            return None
+    full = os.path.join(cur, parts[-1])
+    try:
+        st = os.lstat(full)
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    except OSError as exc:
+        raise cli.Exit(2, f"cannot stat {format_path(rel)}: {exc.strerror or exc}") from None
+    if not stat.S_ISREG(st.st_mode):
+        return None
+    return full
+
+
 def sweep_repo(root: str) -> SweepResult:
     rel_paths = tracked_paths(root)
     if not rel_paths:
@@ -145,16 +178,10 @@ def sweep_repo(root: str) -> SweepResult:
     skipped_nonregular = 0
     refused: list[Hit] = []
     warnings: list[Hit] = []
+    dir_cache: dict[str, bool] = {}
     for rel in rel_paths:
-        full = os.path.join(root, rel)
-        try:
-            st = os.lstat(full)
-        except FileNotFoundError:
-            skipped_nonregular += 1
-            continue
-        except OSError as exc:
-            raise cli.Exit(2, f"cannot stat {format_path(rel)}: {exc.strerror or exc}") from None
-        if not stat.S_ISREG(st.st_mode):
+        full = _regular_tracked_path(root, rel, dir_cache)
+        if full is None:
             skipped_nonregular += 1
             continue
         data = read_file_bytes(full, rel)

@@ -244,6 +244,40 @@ class CliAndRepoSweep(unittest.TestCase):
             self.assertEqual(rc, 1)
             self.assertIn("untracked.txt:1:1: refused literal U+202E (RIGHT-TO-LEFT OVERRIDE)", out)
 
+    def test_repo_sweep_skips_tracked_children_of_replaced_parent_dir(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="checkbidi-parent-") as outer:
+            root = os.path.realpath(os.path.join(outer, "repo"))
+            outside = os.path.realpath(os.path.join(outer, "outside"))
+            os.makedirs(os.path.join(root, "dir_link"))
+            os.makedirs(os.path.join(root, "dir_file"))
+            os.makedirs(outside)
+            with open(os.path.join(root, "keep.txt"), "wb") as f:
+                f.write(b"ok\n")
+            with open(os.path.join(root, "dir_link", "a.txt"), "wb") as f:
+                f.write(b"clean\n")
+            with open(os.path.join(root, "dir_file", "b.txt"), "wb") as f:
+                f.write(b"clean\n")
+            with open(os.path.join(outside, "a.txt"), "wb") as f:
+                f.write(chr(0x202E).encode("utf-8"))
+
+            _git(root, "init", "-q")
+            _git(root, "add", "keep.txt", "dir_link/a.txt", "dir_file/b.txt")
+
+            # Replace tracked dir_link with a symlink to outside/ (holding a bidi file)
+            # and tracked dir_file with a regular file (NotADirectoryError on lstat of child).
+            os.unlink(os.path.join(root, "dir_link", "a.txt"))
+            os.rmdir(os.path.join(root, "dir_link"))
+            os.symlink(outside, os.path.join(root, "dir_link"))
+
+            os.unlink(os.path.join(root, "dir_file", "b.txt"))
+            os.rmdir(os.path.join(root, "dir_file"))
+            with open(os.path.join(root, "dir_file"), "wb") as f:
+                f.write(b"not a dir\n")
+
+            rc, out, err = self._run_cli(["--root", root])
+            self.assertEqual(rc, 0, out + err)
+            self.assertIn("1 text file(s) scanned", out)
+
     def test_dash_prefixed_file_via_double_dash(self) -> None:
         with tempfile.TemporaryDirectory(prefix="checkbidi-dash-") as tmp:
             cwd = os.getcwd()

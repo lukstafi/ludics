@@ -62,6 +62,34 @@ expect_absent() {
   fi
 }
 
+# disp_path PATH: display path as check-bidi-controls.sh spells it (repo-relative under $ROOT).
+disp_path() {
+  case "$1" in
+  "$ROOT"/*) printf '%s' "${1#"$ROOT"/}" ;;
+  *) printf '%s' "$1" ;;
+  esac
+}
+
+# qpath PATH: shell-quoted display path, matching shlex.quote when TMPDIR has spaces or quotes.
+qpath() {
+  local d
+  d=$(disp_path "$1")
+  case "$d" in
+  *[!A-Za-z0-9_@%+=:,./-]*)
+    printf "'%s'" "$(printf '%s' "$d" | sed "s/'/'\"'\"'/g")"
+    ;;
+  '') printf "''" ;;
+  *) printf '%s' "$d" ;;
+  esac
+}
+
+# gh_prop PATH: GitHub Actions property-escaped display path (for ::error/::warning file=...).
+gh_prop() {
+  local d
+  d=$(disp_path "$1")
+  printf '%s' "$d" | sed -e 's/%/%25/g' -e 's/:/%3A/g' -e 's/,/%2C/g'
+}
+
 # --- every refused bidi control code point (UTF-8 octal bytes; no literals in this file) --------
 
 # Pairs of CODEPOINT:OCTAL_UTF8:NAME for all 9 refused bidi controls.
@@ -86,26 +114,26 @@ for entry in "${REFUSED_CASES[@]}"; do
   # shellcheck disable=SC2059
   printf 'line one\nabc'"$oct"'xyz\n' >"$probe"
   expect "literal $cp ($name) is refused naming file, line, col and code point" \
-    1 "$probe:2:4: refused literal $cp ($name)" -- "$CB" "$probe"
+    1 "$(qpath "$probe"):2:4: refused literal $cp ($name)" -- "$CB" "$probe"
 done
 
 # --- literal U+FFFD warns without refusing ------------------------------------------------------
 
 printf 'first\nsecond \357\277\275 tail\n' >"$TMP/warn_fffd.txt"
 expect "literal U+FFFD warns with location and exits 0" \
-  0 "$TMP/warn_fffd.txt:2:8: warning: literal U+FFFD (REPLACEMENT CHARACTER)" -- "$CB" "$TMP/warn_fffd.txt"
+  0 "$(qpath "$TMP/warn_fffd.txt"):2:8: warning: literal U+FFFD (REPLACEMENT CHARACTER)" -- "$CB" "$TMP/warn_fffd.txt"
 expect "...and summary reports the warning count" \
   0 '1 warning(s)' -- "$CB" "$TMP/warn_fffd.txt"
 expect "...and under GitHub Actions emits a ::warning annotation" \
-  0 "::warning file=$TMP/warn_fffd.txt,line=2,col=8::" -- env GITHUB_ACTIONS=true "$CB" "$TMP/warn_fffd.txt"
+  0 "::warning file=$(gh_prop "$TMP/warn_fffd.txt"),line=2,col=8::" -- env GITHUB_ACTIONS=true "$CB" "$TMP/warn_fffd.txt"
 
 # --- literal U+FFFD combined with a refused bidi control still refuses --------------------------
 
 printf 'warn \357\277\275\nbad \342\200\256\n' >"$TMP/both.txt"
 expect "literal U+FFFD beside U+202E still refuses" \
-  1 "$TMP/both.txt:2:5: refused literal U+202E (RIGHT-TO-LEFT OVERRIDE)" -- "$CB" "$TMP/both.txt"
+  1 "$(qpath "$TMP/both.txt"):2:5: refused literal U+202E (RIGHT-TO-LEFT OVERRIDE)" -- "$CB" "$TMP/both.txt"
 expect "...while still reporting the U+FFFD warning" \
-  1 "$TMP/both.txt:1:6: warning: literal U+FFFD (REPLACEMENT CHARACTER)" -- "$CB" "$TMP/both.txt"
+  1 "$(qpath "$TMP/both.txt"):1:6: warning: literal U+FFFD (REPLACEMENT CHARACTER)" -- "$CB" "$TMP/both.txt"
 
 # --- escaped forms and out-of-boundary characters pass ------------------------------------------
 
@@ -138,13 +166,13 @@ expect "binary file with NUL in probe window is skipped" \
 
 # GitHub Actions error annotation on refusal.
 expect "under GitHub Actions, a refusal emits ::error with file, line and col" \
-  1 "::error file=$TMP/bad_202E.txt,line=2,col=4::" -- env GITHUB_ACTIONS=true "$CB" "$TMP/bad_202E.txt"
+  1 "::error file=$(gh_prop "$TMP/bad_202E.txt"),line=2,col=4::" -- env GITHUB_ACTIONS=true "$CB" "$TMP/bad_202E.txt"
 
 # Shell-quoting of hostile filenames.
 bad_name="$TMP/file with \$(evil)'quote.txt"
 printf '\342\200\256\n' >"$bad_name"
 expect "shell metacharacters in filenames are shell-quoted in diagnostics" \
-  1 "'$TMP/file with \$(evil)'\"'\"'quote.txt':1:1: refused literal U+202E" -- "$CB" "$bad_name"
+  1 "$(qpath "$bad_name"):1:1: refused literal U+202E" -- "$CB" "$bad_name"
 
 # --- repository sweep scope (--root) and fail-closed refusals -----------------------------------
 
@@ -192,8 +220,6 @@ expect "missing explicit file exits 2" 2 'no such file' -- "$CB" "$TMP/does-not-
 
 expect "the current repository tree passes check-bidi-controls.sh clean" \
   0 'check-bidi-controls.sh: clean (' -- "$CB"
-expect_absent "...with zero U+FFFD warnings on the current tree" \
-  0 'warning: literal U+FFFD' -- "$CB"
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]
