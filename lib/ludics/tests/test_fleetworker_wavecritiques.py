@@ -150,6 +150,8 @@ class ParseVerdictTests(unittest.TestCase):
             ("malformed per-object non-string note",
              '{"claims":[{"claim":"ok","real":"yes","misattributed":false,"kind":"design","review_would_catch":false,"outcome":"improved","note":123,}],'
              '"value":4,"noise":1,"unique_design_catches":1}'),
+            ("malformed exponent-form value",
+             '{"claims":[],"value":4e99,"noise":1,"unique_design_catches":0,}'),
             ("valid followed by schema-invalid",
              json.dumps(_sample_verdict(value=4, unique=1)) + "\n" + json.dumps({**_sample_verdict(value=4, unique=1), "value": 99})),
         ):

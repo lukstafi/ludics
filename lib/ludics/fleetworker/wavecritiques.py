@@ -178,9 +178,9 @@ def _re_bool_field(key: str) -> re.Pattern[str]:
 
 
 # Stage 2 closed regexes for malformed JSON recovery.
-_RE_VALUE = re.compile(r'"value"\s*:\s*(-?[0-9]+)(?![0-9.])')
-_RE_NOISE = re.compile(r'"noise"\s*:\s*(-?[0-9]+)(?![0-9.])')
-_RE_UNIQUE = re.compile(r'"unique_design_catches"\s*:\s*(-?[0-9]+)(?![0-9.])')
+_RE_VALUE = re.compile(r'"value"\s*:\s*(-?[0-9]+)(?=\s*[,}\]]|\s*$)')
+_RE_NOISE = re.compile(r'"noise"\s*:\s*(-?[0-9]+)(?=\s*[,}\]]|\s*$)')
+_RE_UNIQUE = re.compile(r'"unique_design_catches"\s*:\s*(-?[0-9]+)(?=\s*[,}\]]|\s*$)')
 _RE_CLAIMS_START = re.compile(r'"claims"\s*:\s*\[')
 _RE_CLAIM_BLOCK = re.compile(r"\{[^{}]*\}", re.DOTALL)
 _RE_FIELD_REAL = _re_str_field("real")
