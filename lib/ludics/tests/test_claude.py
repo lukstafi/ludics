@@ -6,12 +6,12 @@ from ludics import claude
 
 
 class ReadonlyArgv(unittest.TestCase):
-    def test_builtin_tools_shape_carries_strict_mcp_config_and_no_mcp_config(self) -> None:
+    def test_builtin_tools_shape_carries_strict_mcp_config_disable_hooks_and_no_mcp_config(self) -> None:
         argv = claude.readonly_argv("fable", claude.BuiltinTools("Read,Grep,Glob"), effort="high")
         self.assertEqual(
             argv,
             ["-p", "--model", "fable", "--effort", "high", "--output-format", "json", "--strict-mcp-config",
-             "--tools", "Read,Grep,Glob"],
+             "--settings", '{"disableAllHooks":true}', "--tools", "Read,Grep,Glob"],
         )
         self.assertNotIn("--mcp-config", argv)
         self.assertNotIn("--no-session-persistence", argv)
@@ -21,7 +21,7 @@ class ReadonlyArgv(unittest.TestCase):
         self.assertEqual(
             argv,
             ["-p", "--model", "opus", "--output-format", "json", "--no-session-persistence", "--strict-mcp-config",
-             "--tools", ""],
+             "--settings", '{"disableAllHooks":true}', "--tools", ""],
         )
         self.assertNotIn("--mcp-config", argv)
 
@@ -30,7 +30,7 @@ class ReadonlyArgv(unittest.TestCase):
         resumed = claude.readonly_argv("fable", claude.BuiltinTools("Read,Grep,Glob"), effort="high", resume="sid-1")
         self.assertEqual(resumed, [*base, "--resume", "sid-1"])
 
-    def test_tool_rules_places_strict_mcp_config_before_variadic_tool_flags(self) -> None:
+    def test_tool_rules_places_strict_mcp_config_and_settings_before_variadic_tool_flags(self) -> None:
         argv = claude.readonly_argv(
             "opus",
             claude.ToolRules(["Bash(git -C /r show:*)", "Read"], ["Edit", "Write", "NotebookEdit"]),
@@ -39,9 +39,11 @@ class ReadonlyArgv(unittest.TestCase):
         self.assertEqual(
             argv,
             ["-p", "--model", "opus", "--output-format", "json", "--no-session-persistence", "--strict-mcp-config",
-             "--allowedTools", "Bash(git -C /r show:*)", "Read", "--disallowedTools", "Edit", "Write", "NotebookEdit"],
+             "--settings", '{"disableAllHooks":true}', "--allowedTools", "Bash(git -C /r show:*)", "Read",
+             "--disallowedTools", "Edit", "Write", "NotebookEdit"],
         )
         self.assertLess(argv.index("--strict-mcp-config"), argv.index("--allowedTools"))
+        self.assertLess(argv.index("--settings"), argv.index("--allowedTools"))
         self.assertNotIn("--mcp-config", argv)
 
     def test_invalid_inputs_are_refused(self) -> None:
