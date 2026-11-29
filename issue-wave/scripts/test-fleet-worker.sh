@@ -217,6 +217,7 @@ esac
 
 CURRENT_SECTION=""   # the selected section running now, for section_left
 SECTION_STARTED=0    # ...and $SECONDS when it started
+SECTION_LEAKED=""    # newline-delimited request_ids already blamed on an earlier section
 # section <name>: print the header, and say whether this run includes the section. Every section
 # below is `section "..." && { ... }`, so an unselected one is skipped whole.
 section() {
@@ -588,14 +589,31 @@ setup_step() {
   ko "$msg: rc=$step_rc -- $(tail -n 5 "$TMP/setup-step.out")"
 }
 # section_left: after each section (section() runs it for the one before, and the foot for the
-# last), fail THAT section by name for any record it left outstanding on testbox. A leftover
-# otherwise fails some later section's reservation, as a misleading "(setup)" (#417).
+# last), fail THAT section by name for any active record it left outstanding on any fixture host.
+# A leftover otherwise fails some later section's reservation, as a misleading "(setup)" or
+# unrelated roster refusal (#417, #1384). Records already blamed on an earlier section are not
+# re-blamed on later clean sections.
 section_left() {
-  local left
+  local active left nl=$'\n'
   [ -n "$CURRENT_SECTION" ] || return 0
-  if left=$(env FLEET_BOXES="testbox other" "$FW" execution list --active 2>/dev/null |
-      jq -r '[.[] | select(.request.execution_host == "testbox") | "\(.request_id) (\(.state))"] | join(", ")' 2>/dev/null); then
-    [ -z "$left" ] || ko "section \"$CURRENT_SECTION\" left outstanding on testbox: $left"
+  if active=$(env FLEET_BOXES="testbox other" "$FW" execution list --active 2>/dev/null) &&
+      [ -n "$active" ] &&
+      left=$(jq -r --arg seen "$SECTION_LEAKED" '
+        if type != "array" then error("expected array") else . end
+        | ($seen | split("\n") | map(select(. != ""))) as $already
+        | [.[] | select(.request_id as $id | ($already | index($id)) == null)]
+        | sort_by(.request.execution_host // "", .request_id // "")
+        | if length == 0 then empty
+          else (map("\(.request_id) on \(.request.execution_host // "unknown") (\(.state))") | join(", ")),
+               (.[].request_id // empty)
+          end
+      ' <<<"$active" 2>/dev/null); then
+    if [ -n "$left" ]; then
+      ko "section \"$CURRENT_SECTION\" left outstanding: ${left%%"$nl"*}"
+      case "$left" in
+        *"$nl"*) SECTION_LEAKED=$(printf '%s\n%s' "$SECTION_LEAKED" "${left#*"$nl"}") ;;
+      esac
+    fi
   else
     ko "section \"$CURRENT_SECTION\": the registry could not be read after it"
   fi
