@@ -347,6 +347,27 @@ class CoordinatorPreflight(WaveDirCase):
             argv, = agy.calls()
             self.assertNotIn("--dangerously-skip-permissions", argv)
 
+    def test_profile_critic_overrides_are_probed_under_paired_critique(self) -> None:
+        self.write("wave.json", json.dumps(wave_data(
+            self.dir,
+            profiles={
+                "sol": {"transport": "cli", "kind": "codex", "model": "gpt-6.2-sol", "effort": "high",
+                        "critic": {"model": "opus", "effort": "high"}},
+                "sol-default": {"transport": "cli", "kind": "codex", "model": "gpt-6.2-sol", "effort": "medium"},
+            },
+        )))
+        with FakeTool("claude") as claude, FakeTool("codex") as codex:
+            claude.route((When(prefix=("-p", "--model", "fable")), self.ok),
+                         (When(prefix=("-p", "--model", "opus"), has=("high",)), self.ok))
+            codex.route((When(has=("gpt-6.2-astra", "read-only")), Answer(file_flag="-o", file_text="ok\n")))
+            rc, out, err = self.probe("--mode", "paired+critique")
+            self.assertEqual((rc, err), (0, ""))
+            self.assertEqual(out.splitlines(), [
+                "PREFLIGHT OK mac planner (claude fable)",
+                "PREFLIGHT OK mac critic (codex gpt-6.2-astra)",
+                "PREFLIGHT OK mac critic (profile sol) (claude opus)",
+            ])
+
 
 class Prep(WaveDirCase):
     @contextlib.contextmanager
@@ -910,6 +931,41 @@ class MixedWave(WaveDirCase):
             with self.subTest(bad=bad), self.assertRaises(ValueError) as caught:
                 wave.parse_wave("/tmp/x/wave.json", {**wave_data("/tmp/x"), **bad})
             self.assertIn(word, str(caught.exception))
+
+    def test_profile_critic_parses_and_precedes_planning_by_kind_and_records_profile(self) -> None:
+        data = wave_data(
+            self.dir,
+            profiles={
+                "sol-opus": {"transport": "cli", "kind": "codex", "model": "gpt-6.2-sol", "effort": "high",
+                             "critic": {"model": "opus", "effort": "high"}},
+                "sol-plain": {"transport": "cli", "kind": "codex", "model": "gpt-6.2-sol", "effort": "medium"},
+            },
+            planning={"by_kind": {"codex": {"critic": {"model": "gpt-6.2-astra", "effort": "high"}}}},
+        )
+        parsed = wave.parse_wave(os.path.join(self.dir, "wave.json"), data)
+        self.assertEqual(parsed.profiles["sol-opus"].critic, wave.PlanningModel("opus", "high"))
+        self.assertIsNone(parsed.profiles["sol-plain"].critic)
+        self.assertEqual(parsed.critic_for("codex", "sol-opus"), wave.PlanningModel("opus", "high"))
+        self.assertEqual(parsed.critic_for("codex", "sol-plain"), wave.PlanningModel("gpt-6.2-astra", "high"))
+        self.assertEqual(parsed.critic_for("codex"), wave.PlanningModel("gpt-6.2-astra", "high"))
+        self.assertEqual(parsed.all_profile_critics(), [("sol-opus", wave.PlanningModel("opus", "high"))])
+
+        with self.assertRaises(ValueError) as bad_gem:
+            wave.parse_wave("/tmp/x/wave.json", {
+                **wave_data("/tmp/x"),
+                "profiles": {"sol": {"transport": "cli", "kind": "codex",
+                                     "critic": {"model": "gemini-4-neon-high", "effort": "high"}}},
+            })
+        self.assertIn("not used with a gemini model", str(bad_gem.exception))
+
+        # wave prep records top-level profile without changing wavelaunch's launch record keys.
+        self.write("wave.json", json.dumps(data))
+        with self.world():
+            rc, _, err = self.prep("t42", "--base", "main", "--profile", "sol-opus")
+        self.assertEqual((rc, err), (0, ""))
+        m = self.manifest("t42")
+        self.assertEqual(m.get("profile"), "sol-opus")
+        self.assertIsNotNone(wavelaunch.record_of(m["launch"]))
 
     def issue_number_split(self) -> None:
         data = wave_data(self.dir, split="issue-number", **MIXED)

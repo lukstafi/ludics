@@ -25,6 +25,11 @@ loop orphaning its run. The kit is those four, project-neutral, so a wave direct
   wave ab-pairs (<wave.json>... | --from-json <ab.json>) --out <dir> --key <file>          waveabpairs.py
                 [--arms <armA> <armB>] [--group D1+D1/D2|D2|D2/D3+D3]
                 [--max-pairs <N>] [--seed <int>] [--scrub <word>]...
+  wave audit-critiques <wave.json> [--out <dir>] [--table <path>]                          wavecritiques.py
+                       [--judge <claude|codex|gemini>] [--judge-model <family=model|model>]...
+                       [--judge-effort <effort>] [--direction <file>] [--timeout <seconds>]
+                       [--seed <int>] [--record-decision agree|disagree --reason <text>]
+                       [--force] [--dry-run] [--json]
 
 It wraps the mechanisms that exist and re-implements none: ``execution run`` takes the
 reservations, ``board set`` writes the row, ``execution tip-run`` runs and concludes each loop run,
@@ -68,11 +73,13 @@ missing, or a value of the wrong shape is a usage refusal (exit 2) before anythi
                     1800 -- needs ``standby``)
   split             "issue-number" enables wave prep's A/B NOTE      default: none
                     (waveprep.py, THE ISSUE-NUMBER SPLIT)
-  profiles          {<name>: {transport, kind[, model][, effort]}}: a  default: {}
+  profiles          {<name>: {transport, kind[, model][, effort][, critic]}}: a  default: {}
                     kind of worker ``wave prep --profile`` gives a task in place of the wave's
                     own transport and kind (a mixed wave: native workers beside CLI ones);
-                    ``transport`` is ``subagent`` or ``cli``, and ``model`` and ``effort``
-                    are a CLI worker's (``wave launch`` passes them to its CLI)
+                    ``transport`` is ``subagent`` or ``cli``, ``model`` and ``effort``
+                    are a CLI worker's (``wave launch`` passes them to its CLI), and optional
+                    ``critic`` is a ``{model[, effort]}`` override for ``paired+critique``
+                    preceding ``planning.by_kind`` and ``planning.critic``
   hosts             {<box>: {checkout, scratch}}: where a CLI worker     default: {}
                     lives on a box that is not the agent host: the box's clone of the repository
                     (its worktree goes under ``<checkout>-worktrees/``) and the directory its
@@ -236,7 +243,10 @@ USAGE = (
     " [--dry-run | --posted <url> | --again] | "
     "wave ab <wave.json>... [--json] [--no-github] | "
     "wave ab-pairs (<wave.json>... | --from-json <ab.json>) --out <dir> --key <file>"
-    " [--arms <armA> <armB>] [--group D1+D1/D2|D2|D2/D3+D3] [--max-pairs <N>] [--seed <int>] [--scrub <word>]..."
+    " [--arms <armA> <armB>] [--group D1+D1/D2|D2|D2/D3+D3] [--max-pairs <N>] [--seed <int>] [--scrub <word>]... | "
+    "wave audit-critiques <wave.json> [--out <dir>] [--table <path>] [--judge <claude|codex|gemini>]"
+    " [--judge-model <family=model|model>]... [--judge-effort <effort>] [--direction <file>] [--timeout <seconds>]"
+    " [--seed <int>] [--record-decision agree|disagree --reason <text>] [--force] [--dry-run] [--json]"
 )
 WORD = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 REPOSITORY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9._-]+")
@@ -248,7 +258,7 @@ BUILTIN = frozenset({"WAVE", "T", "N", "ISSUE", "SOURCE", "REPO", "ISSUE_REPO", 
 TOP_REQUIRED = ("wave", "repository", "checkout", "worker_prefix", "agent_host", "transport", "kind", "standing_purpose")
 TOP_OPTIONAL = ("issue_repository", "vars", "legs", "loops", "project_part", "review", "planning", "profiles", "hosts", "split")
 ISSUE_NUMBER_SPLIT = "issue-number"
-PROFILE_REQUIRED, PROFILE_OPTIONAL = ("transport", "kind"), ("model", "effort")
+PROFILE_REQUIRED, PROFILE_OPTIONAL = ("transport", "kind"), ("model", "effort", "critic")
 PROFILE_TRANSPORTS = ("subagent", "cli")
 KINDS = ("claude", "codex", "gemini")
 HOST_REQUIRED = ("checkout", "scratch")
@@ -302,6 +312,7 @@ class Profile:
     kind: str
     model: str = ""  # "" when the profile names none: the CLI's own default
     effort: str = ""
+    critic: "PlanningModel | None" = None
 
 
 @dataclass(frozen=True)
@@ -397,6 +408,16 @@ class Wave:
         for worker_kind, rev in self.reviews_by_kind.items():
             out.append((f"reviewer ({worker_kind})", rev))
         return out
+
+    def critic_for(self, worker_kind: str, profile: str = "") -> PlanningModel | None:
+        if profile:
+            chosen = self.profiles.get(profile)
+            if chosen is not None and chosen.critic is not None:
+                return chosen.critic
+        return self.planning.critic_for(worker_kind) if self.planning is not None else None
+
+    def all_profile_critics(self) -> list[tuple[str, PlanningModel]]:
+        return [(name, prof.critic) for name, prof in self.profiles.items() if prof.critic is not None]
 
 
 def keys_problem(obj: dict[str, Any], what: str, required: tuple[str, ...], optional: tuple[str, ...]) -> str | None:
@@ -585,8 +606,10 @@ def parse_wave(path: str, data: Any) -> Wave:
         if transport not in PROFILE_TRANSPORTS or its_kind not in KINDS:
             raise ValueError(f"{what} must have a transport of {' or '.join(PROFILE_TRANSPORTS)} and a kind of"
                              f" {' or '.join(KINDS)}, not {json.dumps(transport)} and {json.dumps(its_kind)}")
-        profiles[name] = Profile(transport, its_kind, *(text(entry, key, what, REVIEW_NAME) if key in entry else ""
-                                                        for key in PROFILE_OPTIONAL))
+        prof_model = text(entry, "model", what, REVIEW_NAME) if "model" in entry else ""
+        prof_effort = text(entry, "effort", what, REVIEW_NAME) if "effort" in entry else ""
+        prof_critic = _parse_planning_model(entry["critic"], f"{what}.critic") if "critic" in entry else None
+        profiles[name] = Profile(transport, its_kind, prof_model, prof_effort, prof_critic)
     hosts: dict[str, Host] = {}
     for box, entry in objects(top.get("hosts", {}), "hosts").items():
         what = f"hosts.{box}"
@@ -1407,13 +1430,17 @@ def cmd_heartbeat(cfg: Config, args: list[str]) -> int:
 
 
 def cmd_wave(cfg: Config, args: list[str]) -> int:
-    from ludics.fleetworker import waveab, waveabpairs, wavedecide, wavedrive, wavelaunch, waveloop, waveprep, wavereview, waveunprep
+    from ludics.fleetworker import (
+        waveab, waveabpairs, wavecritiques, wavedecide, wavedrive, wavelaunch, waveloop, waveprep, wavereview, waveunprep,
+    )
 
     match args[:1]:
         case ["ab"]:
             return waveab.cmd_ab(cfg, args[1:])
         case ["ab-pairs"]:
             return waveabpairs.cmd_ab_pairs(cfg, args[1:])
+        case ["audit-critiques"]:
+            return wavecritiques.cmd_audit_critiques(cfg, args[1:])
         case ["render"]:
             return cmd_render(args[1:])
         case ["prep"]:

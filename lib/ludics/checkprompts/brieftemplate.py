@@ -13,18 +13,21 @@ without it has no template to keep, as the suites' trees of copied prompts do no
 - THE FILES. ``issue-wave/templates/`` holds ``shared`` (waveprep's ``SHARED`` and ``PLANNING``
   parts, exactly: the sections every transport's brief states once), directories ``native-<kind>``
   and ``cli-<kind>`` for a kind wave.json takes (claude, codex, gemini), optionally ``review`` (the
-  review checkpoint's prompt, wavereview.py) and ``ab`` (the blind A/B judge prompt,
-  waveabpairs.py), and nothing else. A kind's directory holds exactly
+  review checkpoint's prompt, wavereview.py), ``ab`` (the blind A/B judge prompt, waveabpairs.py),
+  and ``critique-audit`` (the critique-audit prompt and direction brief, wavecritiques.py), and
+  nothing else. A kind's directory holds exactly
   waveprep's ``OWN`` parts: half a brief is not shipped, and no kind restates a planning part.
-  ``native-claude`` and ``shared`` are required. ``review`` holds exactly wavereview's parts and
-  ``ab`` holds exactly waveabpairs's parts. All
+  ``native-claude`` and ``shared`` are required. ``review`` holds exactly wavereview's parts,
+  ``ab`` holds exactly waveabpairs's parts, and ``critique-audit`` holds exactly wavecritiques's
+  parts. All
   are regular files; anything missing or extra fails.
 - THE NAMES. Each shipped part, and the project part, renders through wavebrief's own ``render``
   with one value for each NAME it may use: a common part the built-ins every task is given (no
   ISSUE, no SOURCE, no leg NAME; BASE_ORIGIN describes the resolved base), waveprep's
   ``SHIPPED_VARS`` and PROJECT; a planning part those and ISSUE; the project part those of a common
   part but PROJECT; a ``review`` part the NAMEs wavereview's ``PART_NAMES`` gives it, an ``ab``
-  part the NAMEs waveabpairs's ``AB_PART_NAMES`` gives it, and this
+  part the NAMEs waveabpairs's ``AB_PART_NAMES`` gives it, a ``critique-audit`` part the NAMEs
+  wavecritiques's ``CRITIQUE_AUDIT_PART_NAMES`` gives it, and this
   repository's own review part, ``.github/review-checkpoint.md`` when it has one, wavereview's
   ``COMMON_NAMES``. A placeholder outside its set fails, named by its part and line, as prep
   (or ``wave review`` / ``wave render``) would refuse it.
@@ -54,6 +57,7 @@ import re
 from ludics.checkprompts.tree import Report, Tree
 from ludics.fleetworker.wave import BUILTIN
 from ludics.fleetworker.waveabpairs import AB_PART_NAMES
+from ludics.fleetworker.wavecritiques import CRITIQUE_AUDIT_PART_NAMES
 from ludics.fleetworker.waveprep import OWN, PLANNING, SHARED, SHIPPED_VARS
 from ludics.fleetworker.wavebrief import Part, render
 from ludics.fleetworker.wavereview import COMMON_NAMES as REVIEW_NAMES, PART_NAMES as REVIEW_PART_NAMES
@@ -64,9 +68,11 @@ KINDS = ("claude", "codex", "gemini")
 PROJECT_PART = ".github/wave-brief.md"
 REVIEW = "review"
 AB_DIR = "ab"
+CRITIQUE_AUDIT_DIR = "critique-audit"
 EXTRA_DIRS: dict[str, tuple[str, dict[str, frozenset[str]]]] = {
     REVIEW: ("wave review", REVIEW_PART_NAMES),
     AB_DIR: ("wave ab-pairs", AB_PART_NAMES),
+    CRITIQUE_AUDIT_DIR: ("wave audit-critiques", CRITIQUE_AUDIT_PART_NAMES),
 }
 SHARED_DIR = "shared"
 REQUIRED_KIND = "native-claude"
@@ -139,8 +145,10 @@ def template_files(report: Report, tree: Tree) -> list[tuple[str, frozenset[str]
     kinds = {f"{transport}-{kind}" for transport in ("native", "cli") for kind in KINDS}
     for name in sorted(listed):
         if name not in kinds | {SHARED_DIR, *EXTRA_DIRS} or tree.is_link(f"{TEMPLATES}/{name}"):
+            specials = (SHARED_DIR, *EXTRA_DIRS)
+            special_text = f"{', '.join(specials[:-1])} or {specials[-1]}"
             report.ko(f"{TEMPLATES}/{name}", f"is no template directory: native-<kind> or cli-<kind> (kinds: {', '.join(KINDS)}),"
-                                             f" {SHARED_DIR}, {REVIEW} or {AB_DIR}")
+                                             f" {special_text}")
             bad = True
             continue
         inside = tree.names(f"{TEMPLATES}/{name}")

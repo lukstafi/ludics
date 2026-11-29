@@ -1,0 +1,580 @@
+"""ludics.fleetworker.wavecritiques (``wave audit-critiques``, ludics#1408)."""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+from typing import Any
+from unittest import mock
+
+from ludics import cli
+from ludics.fleetworker import config as fw_config, takeover, wave, wavecritiques
+from ludics.tests.fake import Answer, FakeTool, When
+
+
+def _git(cwd: str, *args: str) -> str:
+    res = subprocess.run(["git", "-C", cwd, *args], check=True, capture_output=True, text=True)
+    return res.stdout.strip()
+
+
+def _sample_verdict(
+    audit_id: str = "w1:t10",
+    *,
+    value: int = 4,
+    noise: int = 1,
+    unique: int = 2,
+    real: str = "yes",
+    kind: str = "design",
+    review_would_catch: bool = False,
+    outcome: str = "improved",
+) -> dict[str, Any]:
+    return {
+        "id": audit_id,
+        "claims": [
+            {
+                "claim": "invariant belongs in parser",
+                "real": real,
+                "misattributed": False,
+                "kind": kind,
+                "review_would_catch": review_would_catch,
+                "outcome": outcome,
+                "note": "pkg/a.py:12",
+            }
+        ],
+        "value": value,
+        "noise": noise,
+        "unique_design_catches": unique,
+        "misguided_patterns": [],
+        "summary": "Critique caught a real design issue before code.",
+    }
+
+
+class ParseVerdictTests(unittest.TestCase):
+    def test_clean_and_prose_wrapped_json_parse(self) -> None:
+        v = _sample_verdict()
+        parsed, mode, err = wavecritiques.parse_verdict_text(json.dumps(v))
+        self.assertEqual((mode, err), ("json", ""))
+        self.assertEqual(parsed, v)
+
+        wrapped = f"Here is the audit result:\n```json\n{json.dumps(v)}\n```\nDone.\n"
+        parsed2, mode2, err2 = wavecritiques.parse_verdict_text(wrapped)
+        self.assertEqual((mode2, err2), ("json", ""))
+        self.assertEqual(parsed2, v)
+
+    def test_equivalent_duplicate_json_collapses_and_conflicting_refuses(self) -> None:
+        v1 = _sample_verdict(value=4, noise=2, unique=2)
+        dup = f"{json.dumps(v1)}\n\n{json.dumps(v1)}\n"
+        parsed, mode, err = wavecritiques.parse_verdict_text(dup)
+        self.assertEqual((mode, err), ("json_dedup", ""))
+        self.assertEqual(parsed, v1)
+
+        v2 = _sample_verdict(value=2, noise=4, unique=0)
+        conflict = f"{json.dumps(v1)}\n\n{json.dumps(v2)}\n"
+        parsed_c, mode_c, err_c = wavecritiques.parse_verdict_text(conflict)
+        self.assertIsNone(parsed_c)
+        self.assertEqual(mode_c, "")
+        self.assertIn("conflicting JSON verdict objects", err_c)
+
+    def test_malformed_json_recovers_via_regex_fallback(self) -> None:
+        # Broken unescaped quote inside summary + trailing comma in claims array breaks json.loads.
+        malformed = (
+            '{"id":"w1:t10","claims":[{"claim":"wrong layer","real":"yes","misattributed":false,'
+            '"kind":"design","review_would_catch":false,"outcome":"improved","note":"a.py:1"},],'
+            '"value":4,"noise":2,"unique_design_catches":1,'
+            '"summary":"Good catch on "parser" boundary"}'
+        )
+        parsed, mode, err = wavecritiques.parse_verdict_text(malformed)
+        self.assertEqual((mode, err), ("regex_fallback", ""))
+        assert parsed is not None
+        self.assertEqual((parsed["value"], parsed["noise"], parsed["unique_design_catches"]), (4, 2, 1))
+        self.assertEqual(len(parsed["claims"]), 1)
+        self.assertEqual(parsed["claims"][0]["kind"], "design")
+
+    def test_genuine_zero_catches_counts_while_bad_types_and_missing_scalars_refuse(self) -> None:
+        zero = _sample_verdict(value=1, noise=4, unique=0, real="no", outcome="rebutted-correctly")
+        parsed, mode, err = wavecritiques.parse_verdict_text(json.dumps(zero))
+        self.assertEqual((mode, err), ("json", ""))
+        assert parsed is not None
+        self.assertEqual(parsed["unique_design_catches"], 0)
+
+        for label, bad in (
+            ("empty", ""),
+            ("prose only", "The critique was helpful with value 4 and noise 1."),
+            ("missing unique", '{"claims":[],"value":4,"noise":1}'),
+            ("out of range value", '{"claims":[],"value":6,"noise":1,"unique_design_catches":0}'),
+            ("bool for int", '{"claims":[],"value":true,"noise":1,"unique_design_catches":0}'),
+            ("conflicting fallback scalars", '{"value":4,"value":2,"noise":1,"unique_design_catches":0, broken'),
+            ("bad enum", json.dumps({**_sample_verdict(), "claims": [{**_sample_verdict()["claims"][0], "real": "maybe"}]})),
+        ):
+            with self.subTest(case=label):
+                p, _, why = wavecritiques.parse_verdict_text(bad)
+                self.assertIsNone(p, f"should refuse {label}: {p}")
+                self.assertTrue(why)
+
+    def test_unwrap_provider_output(self) -> None:
+        v_text = json.dumps(_sample_verdict())
+        agy_stream = json.dumps({"event": "result", "result": {"status": "SUCCESS", "response": v_text}}) + "\n"
+        self.assertEqual(wavecritiques.unwrap_provider_output("gemini", agy_stream), (v_text, ""))
+        agy_single = json.dumps({"response": v_text})
+        self.assertEqual(wavecritiques.unwrap_provider_output("gemini", agy_single), (v_text, ""))
+        self.assertNotEqual(wavecritiques.unwrap_provider_output("gemini", '{"response":""}')[1], "")
+
+        claude_ok = json.dumps({"is_error": False, "result": v_text, "session_id": "s1"})
+        self.assertEqual(wavecritiques.unwrap_provider_output("claude", claude_ok), (v_text, ""))
+        claude_err = json.dumps({"is_error": True, "result": "rate limit"})
+        self.assertNotEqual(wavecritiques.unwrap_provider_output("claude", claude_err)[1], "")
+
+        self.assertEqual(wavecritiques.unwrap_provider_output("codex", v_text), (v_text, ""))
+        self.assertNotEqual(wavecritiques.unwrap_provider_output("codex", "  ")[1], "")
+
+
+class NeutralJudgeSelectionTests(unittest.TestCase):
+    def test_neutral_selection_respects_contestants_and_planner_tiebreak(self) -> None:
+        def all_ok(_tool: str) -> bool:
+            return True
+        # Sol (codex) + Astra (codex) + Fable (claude) -> gemini uniquely preferred over planner family
+        self.assertEqual(
+            wavecritiques.select_neutral_judge("codex", "codex", "claude", cli_available=all_ok),
+            ("gemini", ""),
+        )
+        # Neon (gemini) + Astra (codex) + Fable (claude) -> claude is sole neutral outside contestants
+        self.assertEqual(
+            wavecritiques.select_neutral_judge("gemini", "codex", "claude", cli_available=all_ok),
+            ("claude", ""),
+        )
+        # Opus (claude) + Astra (codex) + Fable (claude) -> gemini is sole neutral
+        self.assertEqual(
+            wavecritiques.select_neutral_judge("claude", "codex", "claude", cli_available=all_ok),
+            ("gemini", ""),
+        )
+        # Sol (codex) + Opus (claude) + Fable (claude) -> gemini is sole neutral
+        self.assertEqual(
+            wavecritiques.select_neutral_judge("codex", "claude", "claude", cli_available=all_ok),
+            ("gemini", ""),
+        )
+        # Sol + Astra + Fable when agy is absent -> falls back to second neutral (claude), never codex
+        self.assertEqual(
+            wavecritiques.select_neutral_judge("codex", "codex", "claude", cli_available=lambda t: t == "claude"),
+            ("claude", ""),
+        )
+
+    def test_non_neutral_forced_judge_and_missing_neutral_cli_fail_closed(self) -> None:
+        fam, why = wavecritiques.select_neutral_judge(
+            "codex", "codex", "claude", forced_judge="codex", cli_available=lambda _t: True,
+        )
+        self.assertIsNone(fam)
+        self.assertIn("not neutral", why)
+
+        fam2, why2 = wavecritiques.select_neutral_judge(
+            "gemini", "codex", "claude", cli_available=lambda t: t != "claude",
+        )
+        self.assertIsNone(fam2)
+        self.assertIn("no neutral judge CLI", why2)
+
+
+def _make_ledger_entry(wave_name: str, task: str, model: str, value: int, noise: int, unique: int) -> dict[str, Any]:
+    return {
+        "key": f"owner/repo:{wave_name}:{task}:sha-{task}",
+        "repository": "owner/repo",
+        "wave": wave_name,
+        "task": task,
+        "issue": f"owner/repo#{task[1:]}",
+        "pr": task[1:],
+        "merge_sha": f"sha-{task}",
+        "worker_kind": "codex" if "sol" in model else "gemini",
+        "worker_model": model,
+        "worker_profile": "sol" if "sol" in model else "neon",
+        "planner_model": "fable",
+        "planner_family": "claude",
+        "planner_delivered": True,
+        "critic_model": "gpt-6.2-astra",
+        "critic_family": "codex",
+        "judge_family": "gemini" if "sol" in model else "claude",
+        "judge_model": "gemini-4-neon-high" if "sol" in model else "opus",
+        "judge_effort": "" if "sol" in model else "high",
+        "rubric_version": 1,
+        "parse_mode": "json",
+        "audited_at": "2026-11-29T00:00:00Z",
+        "plan_dir": f"/plans/{wave_name}-{task}",
+        "audit_dir": f"/audits/{wave_name}/{task}",
+        "has_reconciled_comment": True,
+        "claims_total": 3,
+        "real_yes": 2,
+        "real_partly": 0,
+        "real_no": 1,
+        "misattributed": 0,
+        "real_design_not_review": unique,
+        "unique_design_catches": unique,
+        "value": value,
+        "noise": noise,
+        "outcomes": {"improved": 2, "rebutted-correctly": 1},
+        "misguided_patterns": [],
+        "summary": f"summary {task}",
+        "claims": [],
+        "critique_text": f"critique {task}",
+        "reconciled_answer_text": f"answers {task}",
+    }
+
+
+class LedgerAndSpotCheckTests(unittest.TestCase):
+    def test_threshold_six_per_model_freezes_spot_check_and_dedups_reruns(self) -> None:
+        ledger = wavecritiques.empty_ledger()
+        # 5 sol + 6 neon -> still below threshold
+        for i in range(1, 6):
+            ledger["entries"] = wavecritiques.upsert_entry(
+                ledger["entries"], _make_ledger_entry("w1", f"t10{i}", "gpt-6.2-sol/high", value=2, noise=3, unique=0),
+            )
+        for i in range(1, 7):
+            ledger["entries"] = wavecritiques.upsert_entry(
+                ledger["entries"], _make_ledger_entry("w1", f"t20{i}", "gemini-4-neon-high", value=4, noise=1, unique=2),
+            )
+        # Re-upserting t105 does NOT inflate count from 5 to 6 (negative control).
+        ledger["entries"] = wavecritiques.upsert_entry(
+            ledger["entries"], _make_ledger_entry("w1", "t105", "gpt-6.2-sol/high", value=1, noise=5, unique=0),
+        )
+        s_before = wavecritiques.summarize_ledger(ledger, seed=42)
+        self.assertFalse(s_before["ready"])
+        self.assertEqual(s_before["counts"]["gpt-6.2-sol/high"], 5)
+        self.assertIsNone(ledger["spot_check"])
+
+        # Add 6th sol critique -> crosses threshold and freezes highest/lowest/random packet.
+        ledger["entries"] = wavecritiques.upsert_entry(
+            ledger["entries"], _make_ledger_entry("w2", "t106", "gpt-6.2-sol/high", value=5, noise=1, unique=3),
+        )
+        s_ready = wavecritiques.summarize_ledger(ledger, seed=42)
+        self.assertTrue(s_ready["ready"])
+        self.assertTrue(s_ready["newly_frozen"])
+        spot1 = ledger["spot_check"]
+        assert spot1 is not None
+        roles = {item["role"]: item["key"] for item in spot1["selections"]}
+        self.assertEqual(set(roles), {"highest", "lowest", "random"})
+        self.assertEqual(roles["highest"], "owner/repo:w2:t106:sha-t106")
+        self.assertEqual(roles["lowest"], "owner/repo:w1:t105:sha-t105")
+        self.assertNotIn(roles["random"], {roles["highest"], roles["lowest"]})
+
+        # Subsequent summarize with a different seed keeps the frozen packet unchanged.
+        s_again = wavecritiques.summarize_ledger(ledger, seed=999)
+        self.assertFalse(s_again["newly_frozen"])
+        self.assertEqual(ledger["spot_check"], spot1)
+
+
+class EndToEndAuditCritiquesTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.mkdtemp(prefix="test-wavecritiques-")
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.repo = os.path.join(self.tmp, "repo")
+        os.makedirs(self.repo)
+        _git(self.repo, "init", "-q", "-b", "main")
+        _git(self.repo, "config", "user.email", "test@example.com")
+        _git(self.repo, "config", "user.name", "Test")
+        with open(os.path.join(self.repo, "a.py"), "w", encoding="utf-8") as f:
+            f.write("x = 1\n")
+        _git(self.repo, "add", "a.py")
+        _git(self.repo, "commit", "-q", "-m", "base")
+        self.base_sha = _git(self.repo, "rev-parse", "HEAD")
+
+        # Feature branch + unrelated commit on main + merge commit so mc^1..mc contains ONLY the feature delta.
+        _git(self.repo, "checkout", "-q", "-b", "feat/t10")
+        with open(os.path.join(self.repo, "a.py"), "w", encoding="utf-8") as f:
+            f.write("x = 2\nsol_var = 1\n")
+        _git(self.repo, "commit", "-q", "-am", "feature change")
+        _git(self.repo, "checkout", "-q", "main")
+        with open(os.path.join(self.repo, "unrelated.py"), "w", encoding="utf-8") as f:
+            f.write("other = 99\n")
+        _git(self.repo, "add", "unrelated.py")
+        _git(self.repo, "commit", "-q", "-m", "unrelated main commit")
+        _git(self.repo, "merge", "-q", "--no-ff", "feat/t10", "-m", "Merge PR #10")
+        self.merge_sha = _git(self.repo, "rev-parse", "HEAD")
+
+        self.state = os.path.join(self.tmp, "state")
+        self.wavedir = os.path.join(self.state, "w1")
+        os.makedirs(os.path.join(self.wavedir, "prep"), exist_ok=True)
+        self.wave_path = os.path.join(self.wavedir, "wave.json")
+        with open(self.wave_path, "w", encoding="utf-8") as f:
+            json.dump({
+                "wave": "w1",
+                "repository": "owner/repo",
+                "checkout": self.repo,
+                "worker_prefix": "w1",
+                "agent_host": "mac",
+                "transport": "cli",
+                "kind": "codex",
+                "standing_purpose": "standing",
+                "profiles": {
+                    "sol": {"transport": "cli", "kind": "codex", "model": "gpt-6.2-sol", "effort": "high"},
+                    "neon": {"transport": "cli", "kind": "gemini", "model": "gemini-4-neon-high"},
+                },
+            }, f)
+
+        self.cfg = fw_config.load_config(
+            os.path.join(os.path.dirname(wave.__file__), "..", "..", "..", "issue-wave", "scripts", "fleet-worker.sh"),
+            {
+                **os.environ,
+                "FLEET_LOCAL_BOX": "mac",
+                "FLEET_ANCHOR": "mac",
+                "FLEET_BOXES": "mac",
+                "ISSUE_WAVE_STATE": self.state,
+                "FLEET_ANCHOR_STATE": os.path.join(self.tmp, "anchor"),
+            },
+        )
+
+    def _make_plan_dir(
+        self,
+        name: str,
+        issue_num: int,
+        *,
+        critic_model: str = "gpt-6.2-astra",
+        planner_model: str = "fable",
+        with_critique: bool = True,
+        plan_run_rc: int | None = None,
+    ) -> str:
+        pdir = os.path.join(self.state, "plans", name)
+        os.makedirs(pdir, exist_ok=True)
+        with open(os.path.join(pdir, "meta.json"), "w", encoding="utf-8") as f:
+            json.dump({
+                "issue": f"owner/repo#{issue_num}",
+                "checkout": self.repo,
+                "base": self.base_sha,
+                "worktree": os.path.join(pdir, "worktree"),
+                "model": planner_model,
+                "effort": "high",
+                "wave": "w1",
+                "task": f"t{issue_num}",
+            }, f)
+        with open(os.path.join(pdir, "critic.json"), "w", encoding="utf-8") as f:
+            json.dump({"model": critic_model, "effort": "" if critic_model.startswith("gemini-") else "high"}, f)
+        with open(os.path.join(pdir, "issue.json"), "w", encoding="utf-8") as f:
+            json.dump({
+                "number": issue_num,
+                "title": f"Fix Sol bug #{issue_num}",
+                "body": "Body mentioning gpt-6.2-sol and Astra.",
+                "comments": [{"createdAt": "2026-11-28T09:00:00Z", "body": "Pre-planning decision."}],
+            }, f)
+        with open(os.path.join(pdir, "plan-brief.md"), "w", encoding="utf-8") as f:
+            f.write("brief\n")
+        with open(os.path.join(pdir, "claude-plan.md"), "w", encoding="utf-8") as f:
+            f.write("# First plan by Sol\n")
+        with open(os.path.join(pdir, "reconciled-plan.md"), "w", encoding="utf-8") as f:
+            f.write("# Pre-critique reconciled plan by Sol\n")
+        with open(os.path.join(pdir, "peer-plan.md"), "w", encoding="utf-8") as f:
+            f.write("# Peer plan by Fable\n")
+        if with_critique:
+            with open(os.path.join(pdir, "critique.md"), "w", encoding="utf-8") as f:
+                f.write("## Design errors\n1. Fix parser boundary (Astra).\n")
+        if plan_run_rc is not None:
+            rdir = os.path.join(pdir, "runs", "run-1")
+            os.makedirs(rdir, exist_ok=True)
+            with open(os.path.join(rdir, "rc"), "w", encoding="utf-8") as f:
+                f.write(f"{plan_run_rc}\n")
+            with open(os.path.join(pdir, "plan-run"), "w", encoding="utf-8") as f:
+                f.write(rdir + "\n")
+        return pdir
+
+    def _run_cmd(self, args: list[str], board_doc: dict[str, Any]) -> tuple[int, str, str]:
+        out, err_buf = io.StringIO(), io.StringIO()
+        with (
+            mock.patch.object(takeover, "board_document", return_value=board_doc),
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(err_buf),
+        ):
+            try:
+                rc = wavecritiques.cmd_audit_critiques(self.cfg, args)
+            except cli.Exit as exc:
+                rc = exc.rc
+                if exc.message:
+                    err_buf.write(exc.message + "\n")
+        return rc, out.getvalue(), err_buf.getvalue()
+
+    def test_end_to_end_filtering_gathering_agy_clone_scrubbing_and_replay(self) -> None:
+        p10 = self._make_plan_dir("w1-10", 10, plan_run_rc=0)
+        p11 = self._make_plan_dir("w1-11", 11)
+        p12 = self._make_plan_dir("w1-12", 12, with_critique=False)
+        with open(os.path.join(self.wavedir, "prep", "t10.json"), "w", encoding="utf-8") as f:
+            json.dump({"task": "t10", "wave": "w1", "profile": "sol", "launch": {"kind": "codex"}}, f)
+
+        board = {
+            "wave": "w1",
+            "tasks": [
+                {"task": "t10", "fields": {
+                    "state": "merged", "planning": "paired+critique", "plan_dir": p10,
+                    "kind": "codex", "model": "gpt-6.2-sol/high", "pr": "10", "merge": self.merge_sha,
+                    "repository": "owner/repo", "issue": "owner/repo#10",
+                }},
+                {"task": "t11", "fields": {
+                    "state": "merged", "planning": "paired", "plan_dir": p11,
+                    "kind": "codex", "model": "gpt-6.2-sol/high", "pr": "11",
+                }},
+                {"task": "t12", "fields": {
+                    "state": "merged", "planning": "paired+critique", "plan_dir": p12,
+                    "kind": "codex", "model": "gpt-6.2-sol/high", "pr": "12",
+                }},
+                {"task": "t13", "fields": {
+                    "state": "dropped", "planning": "paired+critique", "plan_dir": p10,
+                    "kind": "codex", "model": "gpt-6.2-sol/high",
+                }},
+            ],
+        }
+
+        verdict = _sample_verdict("w1:t10", value=4, noise=1, unique=2)
+        agy_out = json.dumps({"event": "result", "result": {"status": "SUCCESS", "response": json.dumps(verdict)}}) + "\n"
+        issue_payload = {
+            "title": "Fix Sol bug #10",
+            "body": "Body mentioning gpt-6.2-sol.",
+            "comments": [
+                {"createdAt": "2026-11-28T09:00:00Z", "body": "## Reconciled plan (w1, t10)\nMisleading pre-plan comment!"},
+                {"createdAt": "2026-11-29T10:00:00Z", "body": "## Reconciled plan (w1, t10)\n\n## From the critique\nAdopted parser fix."},
+            ],
+        }
+        pr_payload = {"state": "MERGED", "mergeCommit": {"oid": self.merge_sha}, "body": "PR body"}
+        table = os.path.join(self.tmp, "ledger.json")
+        out_dir = os.path.join(self.tmp, "audit-out")
+
+        with FakeTool("gh") as gh, FakeTool("agy") as agy_tool:
+            gh.route(
+                (When(prefix=("pr", "view", "10")), Answer(stdout=json.dumps(pr_payload))),
+                (When(prefix=("issue", "view", "10")), Answer(stdout=json.dumps(issue_payload))),
+            )
+            agy_tool.route((When(has=("--dangerously-skip-permissions", "gemini-4-neon-high")), Answer(stdout=agy_out)))
+
+            rc, stdout, stderr = self._run_cmd([self.wave_path, "--out", out_dir, "--table", table], board)
+            self.assertEqual((rc, stderr), (0, ""))
+            self.assertIn("audited=1 reused=0 omitted=2 errors=0", stdout)
+            self.assertIn("READY: no", stdout)
+            self.assertEqual(len(agy_tool.calls()), 1)
+            self.assertIn("--dangerously-skip-permissions", agy_tool.calls()[0])
+
+            # Check staged files: prose scrubbed, final.diff untouched and excludes unrelated main commit,
+            # reconciled-plan.md has the exact post-planning worker answer (not the misleading pre-plan comment).
+            in_dir = os.path.join(out_dir, "t10", "in")
+            with open(os.path.join(in_dir, "task.md"), encoding="utf-8") as f:
+                task_md = f.read()
+            self.assertNotIn("gpt-6.2-sol", task_md)
+            self.assertIn("[agent]", task_md)
+            with open(os.path.join(in_dir, "reconciled-plan.md"), encoding="utf-8") as f:
+                rec_md = f.read()
+            self.assertIn("Adopted parser fix", rec_md)
+            self.assertNotIn("Misleading pre-plan comment", rec_md)
+            with open(os.path.join(in_dir, "final.diff"), encoding="utf-8") as f:
+                diff_txt = f.read()
+            self.assertIn("sol_var = 1", diff_txt)
+            self.assertNotIn("unrelated.py", diff_txt)
+
+            # Re-run reuses scored row from ledger without invoking agy again.
+            rc2, stdout2, stderr2 = self._run_cmd([self.wave_path, "--out", out_dir, "--table", table], board)
+            self.assertEqual((rc2, stderr2), (0, ""))
+            self.assertIn("audited=0 reused=1", stdout2)
+            self.assertEqual(len(agy_tool.calls()), 1, "re-run must reuse scored ledger row")
+
+    def test_claude_and_codex_judge_wrappers_and_failed_plan_run_unavailable(self) -> None:
+        # Neon worker + Astra critic -> neutral judge is claude; failed plan-run means peer plan unavailable.
+        p20 = self._make_plan_dir("w1-20", 20, critic_model="gpt-6.2-astra", plan_run_rc=1)
+        # Opus worker + Neon critic -> neutral judge is codex.
+        p21 = self._make_plan_dir("w1-21", 21, critic_model="gemini-4-neon-high", planner_model="fable")
+        board = {
+            "wave": "w1",
+            "tasks": [
+                {"task": "t20", "fields": {
+                    "state": "merged", "planning": "paired+critique", "plan_dir": p20,
+                    "kind": "gemini", "model": "gemini-4-neon-high", "pr": "20", "merge": self.merge_sha,
+                    "repository": "owner/repo",
+                }},
+                {"task": "t21", "fields": {
+                    "state": "merged", "planning": "paired+critique", "plan_dir": p21,
+                    "kind": "claude", "model": "opus", "pr": "21", "merge": self.merge_sha,
+                    "repository": "owner/repo",
+                }},
+            ],
+        }
+        v20 = _sample_verdict("w1:t20", value=5, noise=1, unique=2)
+        v21 = _sample_verdict("w1:t21", value=3, noise=2, unique=1)
+        pr_payload = {"state": "MERGED", "mergeCommit": {"oid": self.merge_sha}, "body": ""}
+        iss_payload: dict[str, Any] = {"title": "T", "body": "B", "comments": []}
+        table = os.path.join(self.tmp, "ledger2.json")
+        out_dir = os.path.join(self.tmp, "out2")
+
+        with FakeTool("gh") as gh, FakeTool("claude") as claude_tool, FakeTool("codex") as codex_tool:
+            gh.route(
+                (When(prefix=("pr", "view")), Answer(stdout=json.dumps(pr_payload))),
+                (When(prefix=("issue", "view")), Answer(stdout=json.dumps(iss_payload))),
+            )
+            claude_tool.route((
+                When(has=("--strict-mcp-config", "--tools", "Read,Grep,Glob", "--no-session-persistence")),
+                Answer(stdout=json.dumps({"is_error": False, "result": json.dumps(v20), "session_id": "s"})),
+            ))
+            codex_tool.route((
+                When(has=("exec", "-s", "read-only", "--ephemeral")),
+                Answer(file_flag="-o", file_text=json.dumps(v21)),
+            ))
+
+            rc, stdout, stderr = self._run_cmd([self.wave_path, "--out", out_dir, "--table", table], board)
+            self.assertEqual((rc, stderr), (0, ""))
+            self.assertIn("audited=2", stdout)
+            self.assertEqual(len(claude_tool.calls()), 1)
+            self.assertIn("--add-dir", claude_tool.calls()[0])
+            self.assertEqual(len(codex_tool.calls()), 1)
+            # Failed plan-run (rc=1) must not feed peer-plan.md to the judge.
+            with open(os.path.join(out_dir, "t20", "in", "second-plan.md"), encoding="utf-8") as f:
+                self.assertIn("produced no plan", f.read())
+
+    def test_non_neutral_forced_judge_is_refused_and_record_decision_persists(self) -> None:
+        p30 = self._make_plan_dir("w1-30", 30, critic_model="gpt-6.2-astra")
+        board = {
+            "wave": "w1",
+            "tasks": [{
+                "task": "t30",
+                "fields": {
+                    "state": "merged", "planning": "paired+critique", "plan_dir": p30,
+                    "kind": "codex", "model": "gpt-6.2-sol/high", "pr": "30", "merge": self.merge_sha,
+                    "repository": "owner/repo",
+                },
+            }],
+        }
+        pr_payload = {"state": "MERGED", "mergeCommit": {"oid": self.merge_sha}, "body": ""}
+        iss_payload: dict[str, Any] = {"title": "T", "body": "B", "comments": []}
+        table = os.path.join(self.tmp, "ledger3.json")
+        with FakeTool("gh") as gh:
+            gh.route(
+                (When(prefix=("pr", "view")), Answer(stdout=json.dumps(pr_payload))),
+                (When(prefix=("issue", "view")), Answer(stdout=json.dumps(iss_payload))),
+            )
+            rc, _, stderr = self._run_cmd([self.wave_path, "--table", table, "--judge", "codex"], board)
+            self.assertEqual(rc, 2)
+            self.assertIn("not neutral", stderr)
+
+        # --record-decision refuses before a frozen spot-check packet exists.
+        rc_no, _, err_no = self._run_cmd(
+            [self.wave_path, "--table", table, "--record-decision", "disagree", "--reason", "too early"],
+            board,
+        )
+        self.assertEqual(rc_no, 1)
+        self.assertIn("no frozen spot-check packet", err_no)
+
+        # Populate a ready ledger with frozen spot-check, then record disagreement.
+        ledger = wavecritiques.empty_ledger()
+        for i in range(1, 7):
+            ledger["entries"].append(_make_ledger_entry("w1", f"t10{i}", "gpt-6.2-sol/high", 2, 3, 0))
+            ledger["entries"].append(_make_ledger_entry("w1", f"t20{i}", "gemini-4-neon-high", 4, 1, 2))
+        wavecritiques.summarize_ledger(ledger, seed=7)
+        wavecritiques.save_ledger(table, ledger)
+
+        rc_dec, out_dec, err_dec = self._run_cmd(
+            [self.wave_path, "--table", table, "--record-decision", "disagree", "--reason", "Astra catches were real"],
+            board,
+        )
+        self.assertEqual((rc_dec, err_dec), (0, ""))
+        self.assertIn("DECISION: DISAGREE", out_dec)
+        self.assertIn("nothing switches", out_dec)
+        reloaded = wavecritiques.load_ledger(table)
+        assert reloaded["spot_check"] is not None
+        self.assertEqual(reloaded["spot_check"]["decision"]["verdict"], "disagree")
+        self.assertEqual(reloaded["spot_check"]["decision"]["reason"], "Astra catches were real")
+
+
+if __name__ == "__main__":
+    unittest.main()

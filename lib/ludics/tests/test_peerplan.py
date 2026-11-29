@@ -465,6 +465,55 @@ class PeerPlan(unittest.TestCase):
         with open(os.path.join(self.dir, "critic.json"), encoding="utf-8") as f:
             self.assertEqual(json.load(f), {"model": "opus", "effort": "high"})
 
+    def test_profile_critic_override_distinguishes_same_kind_profiles(self) -> None:
+        wavedir = os.path.join(self.tmp, "wave-prof-critic")
+        os.makedirs(os.path.join(wavedir, "prep"), exist_ok=True)
+        wave_path = os.path.join(wavedir, "wave.json")
+        with open(wave_path, "w", encoding="utf-8") as f:
+            json.dump({
+                "wave": "w", "repository": "owner/repo", "checkout": self.repo,
+                "worker_prefix": "w7", "agent_host": "mac", "transport": "cli", "kind": "codex",
+                "standing_purpose": "standing",
+                "profiles": {
+                    "sol-opus": {"transport": "cli", "kind": "codex", "model": "gpt-6.2-sol", "effort": "high",
+                                 "critic": {"model": "opus", "effort": "medium"}},
+                    "sol-astra": {"transport": "cli", "kind": "codex", "model": "gpt-6.2-sol", "effort": "high"},
+                },
+                "planning": {"by_kind": {"codex": {"critic": {"model": "gpt-6.2-astra", "effort": "high"}}}},
+            }, f)
+        with open(os.path.join(wavedir, "prep", "t7.json"), "w", encoding="utf-8") as f:
+            json.dump({"task": "t7", "wave": "w", "profile": "sol-opus", "launch": {"kind": "codex"}}, f)
+        self.paired_board("paired+critique")
+        done = self.entry("start", self.dir, "--issue", "owner/repo#7", "--checkout", self.repo,
+                          "--base", "main", "--wave-file", wave_path, "--task", "t7")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.wait(done.stdout.strip()), "rc=0")
+        self.critique_ok()
+        with open(os.path.join(self.dir, "critic.json"), encoding="utf-8") as f:
+            self.assertEqual(json.load(f), {"model": "opus", "effort": "medium"})
+
+        # A second profile of the same kind without critic falls back to planning.by_kind (Astra).
+        d2 = os.path.join(self.tmp, "plans-other", "w-8")
+        with open(os.path.join(wavedir, "prep", "t8.json"), "w", encoding="utf-8") as f:
+            json.dump({"task": "t8", "wave": "w", "profile": "sol-astra", "launch": {"kind": "codex"}}, f)
+        self.dir = d2
+        done2 = self.entry("start", self.dir, "--issue", "owner/repo#8", "--checkout", self.repo,
+                           "--base", "main", "--wave-file", wave_path, "--task", "t8", "--wave", "w")
+        # Not on board: test start without --task on board via critique --wave-file using a manifest-less fallback.
+        self.assertEqual(done2.returncode, 2)
+        with open(os.path.join(wavedir, "prep", "t7.json"), "w", encoding="utf-8") as f:
+            json.dump({"task": "t7", "wave": "w", "profile": "sol-astra", "launch": {"kind": "codex"}}, f)
+        d3 = os.path.join(self.tmp, "plans-astra", "w-7")
+        self.dir = d3
+        self.paired_board("paired+critique")
+        done3 = self.entry("start", self.dir, "--issue", "owner/repo#7", "--checkout", self.repo,
+                           "--base", "main", "--wave-file", wave_path, "--task", "t7")
+        self.assertEqual(done3.returncode, 0, done3.stderr)
+        self.assertEqual(self.wait(done3.stdout.strip()), "rc=0")
+        self.critique_ok()
+        with open(os.path.join(self.dir, "critic.json"), encoding="utf-8") as f:
+            self.assertEqual(json.load(f), {"model": "gpt-6.2-astra", "effort": "high"})
+
     def test_a_bad_critic_model_or_effort_is_a_usage_error(self) -> None:
         self.assertEqual(self.wait(self.start()), "rc=0")
         for option, value in (("--model", "-x"), ("--effort", "-high")):
