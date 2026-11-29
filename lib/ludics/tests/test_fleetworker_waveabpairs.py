@@ -445,14 +445,16 @@ class TestScrubAndSides(unittest.TestCase):
 
     def test_underscore_emphasis_scrub_text_boundaries(self) -> None:
         # Model, agent, profile, and branch names in underscore emphasis redact while
-        # identifier-joined forms stay intact, and exact underscore-prefixed scrub terms
-        # take precedence over treating their leading '_' as emphasis.
+        # identifier-joined forms stay intact, closing emphasis before punctuation/prose
+        # is preserved, plain codex/_ stays a branch, and exact underscore-prefixed scrub
+        # terms take precedence over shorter branch or emphasis matches.
         agent_prose = (
             "Arms _Claude_, _Codex_, __Claude__, __Codex__, _Claude_/_Codex_.\n"
             "Combos _Claude Opus 5.5_, _Opus 5.5_, _Codex wrote this_, _written by Claude_.\n"
             "Models _gpt-6.2-sol_, __claude-opus-5-5__, _gemini-4-neon-high_, _gpt-6.2_.\n"
-            "Branches _codex/w1125-999_, __gemini/w1125-1274__.\n"
-            "Dynamic _canaryprof_, __custom-arm-v9__, _foo_bar_, _custom/private-v9, _custom_.\n"
+            "Suffix _codex/topic_-specific, __codex/topic__-specific, _claude-opus-5-5_-specific, _gpt-6.2-sol_-specific, _gemini-4-neon-high_-specific.\n"
+            "Branches _codex/w1125-999_, __gemini/w1125-1274__, codex/_, codex/w1125-999.\n"
+            "Dynamic _canaryprof_, __custom-arm-v9__, _foo_bar_, _custom/private-v9, _custom_, _codex/team/private-v9.\n"
             "Keep foo_codex, foo__codex, foo___codex, codex_bar, codex__bar, foo_claude_bar.\n"
             "Keep _foo_codex_, _codex_bar_, foo_canaryprof, canaryprof_bar, x_foo_bar, foo_bar_x.\n"
             "Keep foo_codex/w1125-999, foo_gpt-6.2, foo_custom/private-v9.\n"
@@ -461,17 +463,19 @@ class TestScrubAndSides(unittest.TestCase):
             "Arms _[agent]_, _[agent]_, __[agent]__, __[agent]__, _[agent]_/_[agent]_.\n"
             "Combos _[agent]_, _[agent]_, _[agent] wrote this_, _written by [agent]_.\n"
             "Models _[agent]_, __[agent]__, _[agent]_, _[agent]_.\n"
-            "Branches _[branch]_, __[branch]__.\n"
-            "Dynamic _[agent]_, __[agent]__, _[agent]_, [agent], _[agent]_.\n"
+            "Suffix _[branch]_-specific, __[branch]__-specific, _[agent]_-specific, _[agent]_-specific, _[agent]_-specific.\n"
+            "Branches _[branch]_, __[branch]__, [branch], [branch].\n"
+            "Dynamic _[agent]_, __[agent]__, _[agent]_, [agent], _[agent]_, [agent].\n"
             "Keep foo_codex, foo__codex, foo___codex, codex_bar, codex__bar, foo_claude_bar.\n"
             "Keep _foo_codex_, _codex_bar_, foo_canaryprof, canaryprof_bar, x_foo_bar, foo_bar_x.\n"
             "Keep foo_codex/w1125-999, foo_gpt-6.2, foo_custom/private-v9.\n"
         )
         scrubbed_agents, agent_hits = waveabpairs.scrub_text(
-            agent_prose, ("canaryprof", "custom-arm-v9", "foo_bar", "_custom/private-v9", "custom")
+            agent_prose,
+            ("canaryprof", "custom-arm-v9", "foo_bar", "_custom/private-v9", "custom", "_codex/team/private-v9", "codex"),
         )
         self.assertEqual(scrubbed_agents, expected_agents)
-        self.assertEqual(agent_hits, 22)
+        self.assertEqual(agent_hits, 30)
 
     def test_balanced_sides_and_seed_determinism(self) -> None:
         o1, f1 = waveabpairs.assign_sides(15, 20261125)

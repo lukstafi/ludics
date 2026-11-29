@@ -102,15 +102,21 @@ SCRUBBING BOUNDARY (closed allowlist of forms):
       ``/`` with no space (such as ``_#20_/_#10_``) is left intact by the slash guard.
   - **Recognised forms (closed)**:
     1. ``Co-Authored-By:`` lines (``(?im)^Co-Authored-By:[^\\n]*$`` -> ``Co-Authored-By: [agent]``).
-    2. Arm-prefixed branch names (``(?i)<left>(?:codex|claude|gemini)/[A-Za-z0-9_-](?:[A-Za-z0-9._-]*[A-Za-z0-9_-])?(?<!_)``
-       -> ``[branch]``).
+    2. Arm-prefixed branch names (``(?i)<left>(?:codex|claude|gemini)/<tail>`` -> ``[branch]``,
+       where internal ``_+`` only continues before ``[A-Za-z0-9]`` so closing emphasis such as
+       ``_codex/topic_-specific`` leaves ``_-specific`` outside ``[branch]``, while plain
+       underscore-only tails such as ``codex/_`` still match).
     3. Dynamic terms (sorted longest-first, case-insensitive, symmetric left/right boundaries ->
        ``[agent]``): each exported arm's ``model`` and ``model.split("/")[0]``, wave ``profiles``
        keys of length >= 3 (when loaded from wave files), and any explicit ``--scrub <word>``
-       arguments.
+       arguments. Overlaps with arm-branch matches (form 2) resolve by earliest start, then
+       longest match (explicit dynamic terms break exact-span ties), so ``--scrub
+       _codex/team/private-v9`` redacts whole while a short dynamic term like ``codex`` does not
+       fragment ``codex/w1125-999``.
     4. Versioned model IDs (``gpt-<ver>...``, ``claude-(?:opus|sonnet|haiku|<n>)...``,
-       ``gemini-<ver>...``, case-insensitive, symmetric boundaries with ``(?<!_)`` so closing
-       emphasis stays outside ``[agent]`` -> ``[agent]``).
+       ``gemini-<ver>...``, case-insensitive, symmetric boundaries with internal ``_+`` requiring
+       a following ``[A-Za-z0-9]`` so closing emphasis such as ``_claude-opus-5-5_-specific`` stays
+       outside ``[agent]`` -> ``[agent]``).
     5. Named model + version (``(?:opus|sonnet|haiku) <ver>``, case-insensitive, symmetric
        boundaries -> ``[agent]``).
     6. Named agents, families, profiles, and vendors (``Google DeepMind``, ``DeepMind``, ``OpenAI``,
@@ -183,16 +189,26 @@ _NON_WORD_LEFT = r"(?<![A-Za-z0-9_])(?P<lead>_*?)"
 _NO_SLASH_LEFT = r"(?<![A-Za-z0-9_/])(?P<lead>_*?)"
 _NON_WORD_RIGHT = r"(?![A-Za-z0-9]|_+[A-Za-z0-9])"
 
-_CO_AUTHORED_RE = re.compile(r"(?im)^Co-Authored-By:[^\n]*$")
-_ARM_BRANCH_RE = re.compile(
-    rf"(?i){_NON_WORD_LEFT}(?:codex|claude|gemini)/[A-Za-z0-9_-](?:[A-Za-z0-9._-]*[A-Za-z0-9_-])?(?<!_)"
+# Internal underscore continuations require a following [A-Za-z0-9] so closing emphasis
+# delimiters followed by punctuation or prose (_codex/topic_-specific,
+# _claude-opus-5-5_-specific) end the match before the closing '_'. Plain underscore-only branch
+# tails such as codex/_ stay recognised via the second alternative of _BRANCH_TAIL.
+_BRANCH_TAIL = (
+    r"(?:(?:[A-Za-z0-9-]|_+(?=[A-Za-z0-9]))"
+    r"(?:[A-Za-z0-9-]|_+(?=[A-Za-z0-9])|\.(?=[A-Za-z0-9-]|_+[A-Za-z0-9]))*"
+    r"|_+(?![A-Za-z0-9]))"
 )
+_MODEL_SEG = r"(?:[A-Za-z0-9]|_+(?=[A-Za-z0-9]))+"
+_CLAUDE_TAIL = r"(?:[A-Za-z0-9-]|_+(?=[A-Za-z0-9])|[./](?=[A-Za-z0-9-]|_+[A-Za-z0-9]))*"
+
+_CO_AUTHORED_RE = re.compile(r"(?im)^Co-Authored-By:[^\n]*$")
+_ARM_BRANCH_RE = re.compile(rf"(?i){_NON_WORD_LEFT}(?:codex|claude|gemini)/{_BRANCH_TAIL}")
 _VERSIONED_MODEL_RE = re.compile(
     rf"(?i){_NON_WORD_LEFT}(?:"
-    r"gpt-[0-9]+(?:\.[0-9]+)*(?:-[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)*(?:/[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)?"
-    r"|claude-(?:opus|sonnet|haiku|[0-9]+)(?:[A-Za-z0-9._/-]*[A-Za-z0-9_-])?"
-    r"|gemini-[0-9]+(?:\.[0-9]+)*(?:-[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)*"
-    rf")(?<!_){_NON_WORD_RIGHT}"
+    rf"gpt-[0-9]+(?:\.[0-9]+)*(?:-{_MODEL_SEG}(?:\.{_MODEL_SEG})*)*(?:/{_MODEL_SEG}(?:[.-]{_MODEL_SEG})*)?"
+    rf"|claude-(?:opus|sonnet|haiku|[0-9]+){_CLAUDE_TAIL}"
+    rf"|gemini-[0-9]+(?:\.[0-9]+)*(?:-{_MODEL_SEG}(?:\.{_MODEL_SEG})*)*"
+    rf"){_NON_WORD_RIGHT}"
 )
 _NAMED_MODEL_VER_RE = re.compile(
     rf"(?i){_NON_WORD_LEFT}(?:opus|sonnet|haiku)[ \t]+[0-9]+(?:\.[0-9]+)*{_NON_WORD_RIGHT}"
@@ -1004,6 +1020,39 @@ def collect_dynamic_scrub_terms(
     return tuple(unique)
 
 
+def _scrub_branches_and_dynamic(text: str, dynamic_terms: tuple[str, ...]) -> tuple[str, int]:
+    """Apply arm-branch and dynamic-term patterns together, preferring the longer match on overlap."""
+    if not dynamic_terms:
+        return _ARM_BRANCH_RE.subn(r"\g<lead>[branch]", text)
+    ordered_terms = sorted(dynamic_terms, key=lambda s: (-len(s), s.lower()))
+    dyn_re = re.compile(
+        rf"(?i){_NON_WORD_LEFT}(?:" + "|".join(re.escape(t) for t in ordered_terms) + rf"){_NON_WORD_RIGHT}"
+    )
+    # Resolve overlaps by earliest start, then longest span (so --scrub _codex/team/private-v9
+    # beats _codex/team while codex/w1125-999 beats a short dynamic term codex), with explicit
+    # dynamic terms breaking exact-span ties.
+    candidates: list[tuple[int, int, int, str]] = []
+    for m in dyn_re.finditer(text):
+        candidates.append((m.start(), m.end(), 0, f"{m.group('lead')}[agent]"))
+    for m in _ARM_BRANCH_RE.finditer(text):
+        candidates.append((m.start(), m.end(), 1, f"{m.group('lead')}[branch]"))
+    if not candidates:
+        return text, 0
+    candidates.sort(key=lambda item: (item[0], -(item[1] - item[0]), item[2]))
+    parts: list[str] = []
+    cursor = 0
+    hits = 0
+    for start, end, _, repl in candidates:
+        if start < cursor:
+            continue
+        parts.append(text[cursor:start])
+        parts.append(repl)
+        cursor = end
+        hits += 1
+    parts.append(text[cursor:])
+    return "".join(parts), hits
+
+
 def scrub_text(text: str, dynamic_terms: tuple[str, ...] = ()) -> tuple[str, int]:
     """Scrub model/profile/vendor/branch/Co-Authored-By forms per the closed allowlist in the header."""
     hits = 0
@@ -1011,16 +1060,8 @@ def scrub_text(text: str, dynamic_terms: tuple[str, ...] = ()) -> tuple[str, int
     text, n = _CO_AUTHORED_RE.subn("Co-Authored-By: [agent]", text)
     hits += n
 
-    text, n = _ARM_BRANCH_RE.subn(r"\g<lead>[branch]", text)
+    text, n = _scrub_branches_and_dynamic(text, dynamic_terms)
     hits += n
-
-    if dynamic_terms:
-        ordered_terms = sorted(dynamic_terms, key=lambda s: (-len(s), s.lower()))
-        dyn_pattern = re.compile(
-            rf"(?i){_NON_WORD_LEFT}(?:" + "|".join(re.escape(t) for t in ordered_terms) + rf"){_NON_WORD_RIGHT}"
-        )
-        text, n = dyn_pattern.subn(r"\g<lead>[agent]", text)
-        hits += n
 
     text, n = _VERSIONED_MODEL_RE.subn(r"\g<lead>[agent]", text)
     hits += n
