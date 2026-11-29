@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Pin module coverage, shared cuts file, shard headroom, and refusals without running package tests.
 
-Boundary: reads python-unit's literal part list, LUDICS_TEST_WATCHDOG scalar,
-and non-comment lines (refusing workflow-only PYTHON_TEST_CUTS) in
-skill-scripts.yml, scripts/python-test-cuts.txt, test_*.py paths under lib/,
+Boundary: reads python-unit's literal part list and LUDICS_TEST_WATCHDOG scalar,
+plus every non-comment line of skill-scripts.yml (refusing workflow-only
+PYTHON_TEST_CUTS), scripts/python-test-cuts.txt, test_*.py paths under lib/,
 and MODULE_TIMINGS in scripts/run-python-tests.py. This checks that workflow
 shape, cuts-file syntax, and recorded-timing headroom, not general YAML, live
 CI logs, or application test source. Synthetic lists and temp files exercise
@@ -47,14 +47,14 @@ def _workflow_python_unit(workflow_text: str | None = None) -> tuple[list[int], 
         if workflow_text is None
         else workflow_text
     )
-    job = workflow.split("\n  python-unit:\n", 1)[1].split("\n  # ----", 1)[0]
-    code_lines = "\n".join(line for line in job.splitlines() if not line.lstrip().startswith("#"))
+    code_lines = "\n".join(line for line in workflow.splitlines() if not line.lstrip().startswith("#"))
     if re.search(r"^\s*PYTHON_TEST_CUTS\s*:", code_lines, re.M) or re.search(
         r"(?:^|\s)PYTHON_TEST_CUTS=", code_lines, re.M
     ):
         raise AssertionError(
-            "python-unit must read cuts from scripts/python-test-cuts.txt, not set PYTHON_TEST_CUTS"
+            "skill-scripts.yml must read cuts from scripts/python-test-cuts.txt, not set PYTHON_TEST_CUTS"
         )
+    job = workflow.split("\n  python-unit:\n", 1)[1].split("\n  # ----", 1)[0]
     parts = re.search(r"^        part: \[([0-9, ]+)\]$", job, re.M)
     watchdog = re.search(r"^          LUDICS_TEST_WATCHDOG:\s*'?([0-9]+(?:\.[0-9]+)?)'?$", job, re.M)
     if parts is None or watchdog is None:
@@ -394,6 +394,16 @@ class Shards(unittest.TestCase):
 
     def test_workflow_forbids_env_python_test_cuts(self):
         base = (ROOT / ".github/workflows/skill-scripts.yml").read_text(encoding="utf-8")
+        with_top_env = base.replace(
+            "\njobs:\n",
+            "\nenv:\n  PYTHON_TEST_CUTS: ludics.tests.test_a\n\njobs:\n",
+            1,
+        )
+        self.assertNotEqual(base, with_top_env)
+        with self.assertRaises(AssertionError) as top_err:
+            _workflow_python_unit(with_top_env)
+        self.assertIn("scripts/python-test-cuts.txt", str(top_err.exception))
+
         with_env = base.replace(
             "    steps:\n      - uses: actions/checkout@v4\n      - uses: actions/setup-python@v5\n"
             "        with:\n          python-version: '3.12'\n      - name: The package's unit tests",
@@ -435,16 +445,19 @@ class Shards(unittest.TestCase):
                 runner=ok_runner,
             )
         self.assertEqual(rc, 0, stderr.getvalue())
-        self.assertEqual([cmd[-2:] for cmd in calls], [
-            ["--shard", "0/3"],
-            ["--shard", "1/3"],
-            ["--shard", "2/3"],
+        self.assertEqual([cmd[cmd.index("--modules"):] for cmd in calls], [
+            ["--modules", "a"],
+            ["--modules", "b", "c"],
+            ["--modules", "d"],
         ])
         for cmd in calls:
             self.assertEqual(cmd[0], sys.executable)
             self.assertIn("-B", cmd)
             self.assertIn("-X", cmd)
             self.assertIn("utf8", cmd)
+        self.assertIn("Python shard 0/3: 1 modules", stdout.getvalue())
+        self.assertIn("Python shard 1/3: 2 modules", stdout.getvalue())
+        self.assertIn("Python shard 2/3: 1 modules", stdout.getvalue())
         self.assertIn("All 3 Python shards passed (4 modules, 4.5s)", stdout.getvalue())
 
         # Bad cuts refuse before spawning any child process.
@@ -453,24 +466,36 @@ class Shards(unittest.TestCase):
             shards.run_all_shards(["a", "b"], ["absent"], runner=ok_runner)
         self.assertEqual(calls, [])
 
-        # Stops on first failing shard and propagates exit status (and signal -> 128 + sig).
+        # Runs every shard even after an early failure and reports all failed shards.
         for fail_rc, expected_rc in ((1, 1), (-9, 137)):
             calls.clear()
-            codes = iter([0, fail_rc, 0])
+            codes = iter([0, fail_rc, 2])
 
             def fail_runner(cmd: list[str], *, check: bool = False):
                 calls.append(cmd)
                 return subprocess.CompletedProcess(cmd, next(codes))
 
             stdout, stderr = io.StringIO(), io.StringIO()
-            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            with mock.patch.object(shards.time, "monotonic", side_effect=[1.0, 3.0]), \
+                    contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
                 rc = shards.run_all_shards(["a", "b", "c"], ["b", "c"], runner=fail_runner)
             self.assertEqual(rc, expected_rc)
-            self.assertEqual([cmd[-1] for cmd in calls], ["0/3", "1/3"])
+            self.assertEqual([cmd[cmd.index("--modules"):] for cmd in calls], [
+                ["--modules", "a"],
+                ["--modules", "b"],
+                ["--modules", "c"],
+            ])
             self.assertIn("shard 1/3 failed", stderr.getvalue())
+            self.assertIn("shard 2/3 failed", stderr.getvalue())
+            self.assertIn(f"2 of 3 shards failed (2.0s): 1/3 (exit {expected_rc}), 2/3 (exit 2)", stderr.getvalue())
 
-        # --all rejects incompatible flags.
-        for bad_argv in (["--all", "--list"], ["--all", "--watchdog", "200"]):
+        # --all and --modules reject incompatible flags and invalid module names.
+        for bad_argv in (
+            ["--all", "--list"],
+            ["--all", "--watchdog", "200"],
+            ["--modules", "bad-mod"],
+            ["--modules", "a", "--list"],
+        ):
             with self.subTest(bad_argv=bad_argv), \
                     contextlib.redirect_stderr(io.StringIO()), \
                     self.assertRaises(SystemExit) as exited:

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run contiguous shards of the package unit modules (--shard I/N, --all, or --check-headroom).
+"""Run contiguous shards of the package unit modules (--shard I/N, --all, --modules, or --check-headroom).
 
 Boundary: reads only test_*.py paths beneath lib/, the checked-in cuts file
 scripts/python-test-cuts.txt (or the PYTHON_TEST_CUTS environment override when
@@ -13,9 +13,11 @@ invalid/missing/unordered cuts, empty parts, and a shard count unequal to
 cuts + 1 refuse before loading or spawning tests. New modules automatically
 belong to one range.
 
---all validates all shards up front and runs each shard sequentially in its own
-child Python process (-B -X utf8 -P) so each shard receives a fresh
-LUDICS_TEST_WATCHDOG timer, stopping on the first failing shard.
+--all validates every shard slice up front and runs each shard sequentially in
+its own child Python process (-B -X utf8 -P) via --modules with that validated
+module list, so each shard receives a fresh LUDICS_TEST_WATCHDOG timer and a
+mid-run edit to cuts or lib/ cannot drop a module. All shards run to completion
+even when an early shard fails, returning nonzero if any shard failed.
 
 Headroom check (check_headroom / --check-headroom): sums each shard's recorded
 Ubuntu baseline seconds, scales by SLOW_RUNNER_SCALE (1.4, from the slow Ubuntu
@@ -290,6 +292,15 @@ def resolve_cuts(
     return load_cuts(DEFAULT_CUTS_FILE if cuts_file is None else cuts_file)
 
 
+def _validate_module_names(names: list[str]) -> list[str]:
+    if not names:
+        raise ValueError("--modules requires at least one module name")
+    for name in names:
+        if not name or not all(part.isidentifier() for part in name.split(".")):
+            raise ValueError(f"invalid module name: {shlex.quote(name)}")
+    return names
+
+
 def run_all_shards(
     all_modules: list[str],
     cuts: list[str],
@@ -298,27 +309,37 @@ def run_all_shards(
     runner: Callable[..., subprocess.CompletedProcess[Any]] = subprocess.run,
 ) -> int:
     total = len(cuts) + 1
-    # Validate every shard before spawning any child process.
-    for index in range(total):
-        select(all_modules, cuts, f"{index}/{total}")
+    # Validate and freeze every shard slice before spawning any child process.
+    slices = [select(all_modules, cuts, f"{index}/{total}") for index in range(total)]
     script = Path(__file__).resolve() if script_path is None else script_path
     base_cmd = [sys.executable, "-B", "-X", "utf8"]
     if sys.version_info >= (3, 11):
         base_cmd.append("-P")
     base_cmd.append(str(script))
     started = time.monotonic()
-    for index in range(total):
+    failures: list[tuple[str, int]] = []
+    for index, selected in enumerate(slices):
         shard = f"{index}/{total}"
-        completed = runner([*base_cmd, "--shard", shard], check=False)
+        print(f"Python shard {shard}: {len(selected)} modules", flush=True)
+        completed = runner([*base_cmd, "--modules", *selected], check=False)
         rc = completed.returncode
         if rc != 0:
+            mapped = 128 - rc if rc < 0 else rc
+            failures.append((shard, mapped))
             print(
                 f"run-python-tests.py: shard {shard} failed (exit {rc})",
                 file=sys.stderr,
                 flush=True,
             )
-            return 128 - rc if rc < 0 else rc
     elapsed = time.monotonic() - started
+    if failures:
+        summary = ", ".join(f"{shard} (exit {rc})" for shard, rc in failures)
+        print(
+            f"run-python-tests.py: {len(failures)} of {total} shards failed ({elapsed:.1f}s): {summary}",
+            file=sys.stderr,
+            flush=True,
+        )
+        return failures[0][1]
     print(
         f"All {total} Python shards passed ({len(all_modules)} modules, {elapsed:.1f}s)",
         flush=True,
@@ -334,6 +355,12 @@ def main(argv: list[str] | None = None) -> int:
         "--all",
         action="store_true",
         help="run every shard sequentially in its own process (fresh watchdog per shard)",
+    )
+    mode.add_argument(
+        "--modules",
+        nargs="+",
+        metavar="MODULE",
+        help="run an explicit list of fully qualified test modules in this process",
     )
     mode.add_argument(
         "--check-headroom",
@@ -353,6 +380,14 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--watchdog requires --check-headroom")
 
     root = Path(__file__).resolve().parent.parent / "lib"
+    if args.modules is not None:
+        try:
+            selected = _validate_module_names(args.modules)
+        except ValueError as error:
+            parser.error(str(error))
+        sys.path.insert(0, str(root))
+        return 0 if run_modules(selected).wasSuccessful() else 1
+
     try:
         cuts = resolve_cuts()
     except ValueError as error:
