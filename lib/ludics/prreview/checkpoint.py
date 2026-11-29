@@ -42,9 +42,9 @@ without the suffix) included. Of a checkpoint post:
 THE HOLD (``hold_of(posts, head, *, require_measurement=False)``):
   - Standard PR (``require_measurement`` is False and no post on the PR carries measurement):
     identical to #1242 — none when the PR has no at-open post, or when the newest at-open post does
-    not block; otherwise cleared iff the newest confirm post AFTER that at-open post is non-blocking
-    and names ``head`` (``head.startswith(post.head)``). A later blocking confirm withdraws
-    clearance; a confirm posted before the newest at-open never counts.
+    not block; otherwise cleared iff the newest confirm post AFTER that at-open post whose heading
+    names ``head`` (``head.startswith(post.head)``) does not block. A confirm for another head, or
+    one posted before the newest at-open, never counts.
   - Measurement-gated PR (``require_measurement`` is True or any post on the PR carries
     measurement): head-bound on the exact 40-hex ``head``:
     - When confirms exist after the newest at-open post (or with no at-open post), the newest
@@ -250,19 +250,15 @@ def hold_of(posts: list[Post], head: str, *, require_measurement: bool = False) 
         if not opened or not posts[opened[-1]].blocks:
             return None
         at_open = posts[opened[-1]]
-        after = [post for post in posts[opened[-1] + 1:] if post.kind == "confirm"]
-        if after and not after[-1].blocks and after[-1].matches_head(head):
+        confirms = [post for post in posts[opened[-1] + 1:] if post.kind == "confirm" and post.matches_head(head)]
+        if confirms and not confirms[-1].blocks:
             return None
-        if after and after[-1].matches_head(head):
-            after_msg = f"the confirm for this head is not cleared: {after[-1].said()}"
-        elif after:
-            same = [post for post in after if post.matches_head(head)]
-            if same and not same[-1].blocks:
-                after_msg = f"a later confirm withheld clearance: {after[-1].said()}"
-            else:
-                after_msg = f"no confirm after it names this head (the newest names another head, {after[-1].head[:8]})"
+        if confirms:
+            after_msg = f"the confirm for this head is not cleared: {confirms[-1].said()}"
         else:
-            after_msg = "no confirm has been posted after it"
+            others = [post for post in posts[opened[-1] + 1:] if post.kind == "confirm"]
+            after_msg = (f"no confirm after it names this head (the newest names another head, {others[-1].head[:8]})"
+                         if others else "no confirm has been posted after it")
         return f"the newest at-open review is blocking, {at_open.said()}, and {after_msg}"
     if not opened:
         confirms = [post for post in posts if post.kind == "confirm"]

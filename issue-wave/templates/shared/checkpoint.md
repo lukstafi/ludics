@@ -1,10 +1,14 @@
 ## The review checkpoint
 
-A second reviewer, another model than yours, reads your PR for the coordinator. It is one
-checkpoint, and a second when the first is blocking — or, on a measurement-accepted task
-(`acceptance: measurement`), whenever a newer commit is pushed past the last clearing checkpoint.
+Task acceptance mode: `@@ACCEPTANCE@@`.
 
-1. **Right after you open the PR** (rebased, pushed, the PR body written), and before you start
+A second reviewer, another model than yours, reads your PR for the coordinator. It is one
+checkpoint, and a second when the first is blocking — or, when task acceptance mode is
+`measurement`, whenever a newer commit is pushed past the last clearing checkpoint.
+
+1. **Right after you open the PR** (rebased, pushed, the PR body written — and when task acceptance
+   mode is `measurement`, with the exact-head measurement evidence already published in the PR body
+   or comments), and before you start
    the review watch, end your turn. The LAST line of your final message is
    `REVIEW_REQUEST <PR number> <head sha>`, with the full 40-character SHA and nothing after it.
    You are resumed with a message whose first line is `REVIEW_POSTED <PR number> <head sha>`. It

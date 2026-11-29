@@ -806,8 +806,10 @@ class Prep(WaveDirCase):
         rc, _, err = self.prep("t42", "--base", "main", "--acceptance", "measurement")
         self.assertEqual(rc, 2)
         self.assertIn("--acceptance measurement needs a configured reviewer", err)
-        # With review configured: manifest and board carry acceptance=measurement.
-        self.rewave(review={"kind": "claude", "model": "opus", "label": "Claude Opus 5.5"})
+        # With review configured: manifest, board, and rendered brief carry acceptance=measurement.
+        os.unlink(os.path.join(self.wavedir, "common.md"))
+        self.write("project.md", "## Project\n")
+        self.rewave(review={"kind": "claude", "model": "opus", "label": "Claude Opus 5.5"}, vars={"COORDINATOR": "s", "MAIN": "main"})
         with self.world():
             rc, out, err = self.prep("t42", "--base", "main", "--acceptance", "measurement")
         self.assertEqual(rc, 0, out + err)
@@ -817,6 +819,7 @@ class Prep(WaveDirCase):
         self.assertNotIn("acceptance", manifest["launch"])
         board = [c for c in self.shim_calls if c[:2] == ["board", "set"]]
         self.assertIn("acceptance=measurement", board[-1])
+        self.assertIn("Task acceptance mode: `measurement`.", self.brief())
         # Control: a task without --acceptance gets neither.
         self.write("tasks/t43.md", "## Task @@T@@\n")
         self.shim_calls.clear()
@@ -827,6 +830,8 @@ class Prep(WaveDirCase):
             self.assertNotIn("acceptance", json.load(f))
         board = [c for c in self.shim_calls if c[:2] == ["board", "set"]]
         self.assertFalse(any(word.startswith("acceptance=") for word in board[-1]))
+        with open(os.path.join(self.wavedir, "briefs", "brief-t43.md"), encoding="utf-8") as f:
+            self.assertIn("Task acceptance mode: `standard`.", f.read())
 
 
 MIXED = {"profiles": {"sol": {"transport": "cli", "kind": "codex", "model": "gpt-6.1-sol", "effort": "medium"},
@@ -2281,6 +2286,39 @@ class Review(WaveDirCase):
             self.assertEqual((rc, len(self.claude.calls())), (0, 0), out + err)
             self.assertEqual(self.shim_calls[0][-1], "Claude Opus 5.5 measurement review checkpoint")
             self.assertEqual(json.loads(self.read(self.stem() + ".json")).get("acceptance"), "measurement")
+
+    def test_cached_synthetic_confirm_is_invalidated_by_newer_blocking_at_open_and_confirm_carries_measurement(self) -> None:
+        # Local review P1: a cached synthetic confirm (--dry-run) must NOT be reposted after a newer blocking at-open.
+        with self.world(verdict="VERDICT: clean"):
+            self.assertEqual(self.review("--acceptance", "measurement")[0], 0)
+            rc, out, _ = self.review("--acceptance", "measurement", "--dry-run", kind="confirm")
+            self.assertEqual((rc, len(self.claude.calls())), (0, 1), out)
+            self.assertTrue(json.loads(self.read(self.stem("confirm") + ".json")).get("synthetic"))
+        with self.world(verdict="VERDICT: blocking (1 blocking, 0 suggestions)"):
+            self.assertEqual(self.review("--acceptance", "measurement", "--again")[0], 0)
+        with self.world(verdict="VERDICT: blocking (1 blocking, 0 suggestions)"):
+            rc, out, err = self.review("--acceptance", "measurement", kind="confirm")
+            called = len(self.claude.calls())
+        self.assertEqual((rc, called), (0, 1), out + err)
+        self.assertIn("decision=findings", out)
+        # Local review P2: a PR upgraded to measurement via a posted confirm stays measurement-gated on a later confirm.
+        shutil.rmtree(os.path.join(self.wavedir, "reviews"))
+        with self.world(verdict="VERDICT: clean"):
+            self.assertEqual(self.review()[0], 0)
+        git("-C", os.path.join(self.dir, "repo"), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "m1")
+        h1 = git("-C", os.path.join(self.dir, "repo"), "rev-parse", "HEAD")
+        with self.world(head=h1, verdict="VERDICT: clean"):
+            rc, out, err = self.review("--acceptance", "measurement", kind="confirm", sha=h1)
+            self.assertEqual((rc, len(self.claude.calls())), (0, 1), out + err)
+        git("-C", os.path.join(self.dir, "repo"), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "m2")
+        h2 = git("-C", os.path.join(self.dir, "repo"), "rev-parse", "HEAD")
+        with self.world(head=h2, verdict="VERDICT: clean"):
+            self.shim_calls.clear()
+            rc, out, err = self.review(kind="confirm", sha=h2)
+            called = len(self.claude.calls())
+        self.assertEqual((rc, called), (0, 1), out + err)
+        self.assertEqual(self.shim_calls[0][-1], "Claude Opus 5.5 measurement review checkpoint")
+        self.assertEqual(json.loads(self.read(self.path_of(f"reviews/7-confirm-{h2[:12]}.json"))).get("acceptance"), "measurement")
 
     def test_a_source_task_is_judged_against_its_brief(self) -> None:
         with self.world():
@@ -5898,6 +5936,15 @@ class Queue(DriveCase):
                     },
                 }, f)
             self.queue({"task": "t52", "profile": "sol", "host": "far"})
+            self.calls.clear()
+            out = self.once()[1]
+            self.assertIn("prepared with acceptance='measurement', and the queue names acceptance='standard'", out)
+            self.assertEqual(self.launched(), [])
+            # Rowless fenced unprep manifest whose acceptance disagrees with queue.json also raises attention.
+            self.rows = []
+            with open(manifest_path, "w", encoding="utf-8") as f:
+                json.dump({"task": "t52", "wave": "wv", "acceptance": "measurement", "done": ["manifest", "unprepare"]}, f)
+            os.remove(os.path.join(self.wavedir, "logs", "drive.jsonl"))
             self.calls.clear()
             out = self.once()[1]
             self.assertIn("prepared with acceptance='measurement', and the queue names acceptance='standard'", out)

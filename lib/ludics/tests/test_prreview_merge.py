@@ -944,6 +944,8 @@ class Checkpoint(unittest.TestCase):
                                                          posted("confirm", H, BLOCKING)], True),
             ("a blocking confirm, then a clearing one", [at_open, posted("confirm", H, BLOCKING),
                                                          posted("confirm", H, "VERDICT: clean")], False),
+            ("an ordinary clearing confirm survives a later confirm for another head",
+             [at_open, posted("confirm", H, "VERDICT: clean"), posted("confirm", older, BLOCKING)], False),
             ("a confirm before the newest at-open", [posted("confirm", H, "VERDICT: clean"), at_open], True),
             ("a newer non-blocking at-open", [at_open, posted("at-open", H, "VERDICT: clean")], False),
         ]

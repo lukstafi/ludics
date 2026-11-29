@@ -78,7 +78,8 @@ issue tasks only) or SOURCE (--source tasks only), REPO, ISSUE_REPO (the wave fi
 issue_repository, every task), CHECKOUT (the repository's clone on the worker's host), WAVE_DIR,
 WT, BR, BASE (the full SHA), BASE_ORIGIN (the verified origin at prep time, or the explicit base
 revision), SCR, SCR_PARENT (the host-local, wave-shared parent of SCR), WORKER, HOST (the agent
-host), MODE, PROJECT (THE PROJECT PART, only where a part names it), and the wave file's ``vars``;
+host), MODE, ACCEPTANCE (``measurement`` when ``--acceptance measurement`` was passed, else
+``standard``), PROJECT (THE PROJECT PART, only where a part names it), and the wave file's ``vars``;
 ``leg.md`` is given LEG (the box), LEG_ID (its reservation id), LEG_WT (the far-side worktree),
 LEG_CHECKOUT and the leg's ``vars`` besides. The reservations' purposes are rendered with the same
 NAMEs, PROJECT aside.
@@ -732,7 +733,8 @@ def values_of(prep: Prep) -> dict[str, str]:
                    "WAVE_DIR": prep.wave.directory, "WT": prep.worktree, "BR": prep.branch, "BASE": prep.base,
                    # Pure rendering callers can supply a Prep without resolving repository refs.
                    "BASE_ORIGIN": prep.base_origin or f"explicit commit {prep.base}", "SCR": prep.scratch, "WORKER": prep.worker,
-                   "SCR_PARENT": os.path.dirname(prep.scratch), "HOST": prep.host, "MODE": prep.mode})
+                   "SCR_PARENT": os.path.dirname(prep.scratch), "HOST": prep.host, "MODE": prep.mode,
+                   "ACCEPTANCE": prep.acceptance or "standard"})
     if prep.issue_ref:
         values["ISSUE"] = prep.issue_ref
     else:

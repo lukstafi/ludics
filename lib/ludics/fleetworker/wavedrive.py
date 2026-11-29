@@ -1183,7 +1183,8 @@ class Driver:
             if not after or after[-1].blocks:
                 return plain_msg
             rc, out, _ = execute(["gh", "pr", "view", pr, "--repo", self.wave.repository, "--json", "headRefOid", "--jq", ".headRefOid"])
-            if rc != 0 or hold_of(posts, out.strip()) is not None:
+            merged_head = out.strip()
+            if rc != 0 or not after[-1].matches_head(merged_head) or hold_of(posts, merged_head) is not None:
                 return plain_msg
             return ""
         # Measurement-accepted task: shared head-bound checkpoint policy (checkpoint.hold_of).
@@ -1312,17 +1313,17 @@ class Driver:
                 self.attention(slot, LAUNCH, "launch", f"the task is prepared on {record.host}, and the queue names {queued.host} for it:"
                                                        " a prepared task launches where it was prepared; launch it by hand")
                 continue
-            if row is not None:
-                manifest = self.prep_manifest(queued.task)
-                if manifest:
-                    prep_acc = manifest.get("acceptance", "")
-                    if not isinstance(prep_acc, str) or prep_acc != queued.acceptance:
-                        self.attention(
-                            slot, LAUNCH, "launch",
-                            f"the task is prepared with acceptance={prep_acc or 'standard'!r}, and the queue names"
-                            f" acceptance={queued.acceptance or 'standard'!r}: reconcile the queue or unprep by hand",
-                        )
-                        continue
+            # Check saved prep manifest even when the board row is already absent (a rowless fenced unprep).
+            manifest = self.prep_manifest(queued.task)
+            if manifest:
+                prep_acc = manifest.get("acceptance", "")
+                if not isinstance(prep_acc, str) or prep_acc != queued.acceptance:
+                    self.attention(
+                        slot, LAUNCH, "launch",
+                        f"the task is prepared with acceptance={prep_acc or 'standard'!r}, and the queue names"
+                        f" acceptance={queued.acceptance or 'standard'!r}: reconcile the queue or unprep by hand",
+                    )
+                    continue
             if live.get(queued.host, 0) >= capacity[queued.host]:
                 continue
             if last is not None and last.get("status") == "retry" and now() < float(last.get("next", 0)):

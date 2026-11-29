@@ -429,17 +429,18 @@ def record_acceptance(record: dict[str, Any], path: str) -> str:
     return raw
 
 
-def write_record(call: Call, verdict: Verdict, comment: str, dry_run: bool) -> None:
+def write_record(call: Call, verdict: Verdict, comment: str, dry_run: bool, *, synthetic: bool = False) -> None:
     acceptance = {"acceptance": call.acceptance} if call.acceptance else {}
+    synth = {"synthetic": True} if synthetic else {}
     write_atomically(call.stem + ".json", json.dumps({
         "task": call.task, "pr": call.pr, "kind": call.kind, "sha": call.sha, "at": utc_now(),
         "verdict": {"word": verdict.word, "blocking": verdict.blocking, "suggestions": verdict.suggestions, "line": verdict.line},
         "decision": decision_of(call.kind, verdict), "review": call.stem + ".md", "message": call.stem + ".message.md",
-        "comment": comment, "dry_run": dry_run, **acceptance}, indent=1) + "\n")
+        "comment": comment, "dry_run": dry_run, **acceptance, **synth}, indent=1) + "\n")
 
 
-def later_confirms(call: Call, after_at: str) -> list[dict[str, Any]]:
-    """Posted confirm records of this PR created after ``after_at``, including archived ``--again`` rounds."""
+def posted_confirms(call: Call) -> list[dict[str, Any]]:
+    """All posted confirm records of this PR, including archived ``--again`` rounds."""
     found: list[dict[str, Any]] = []
     name = re.compile(re.escape(call.pr) + r"-confirm-[0-9a-f]{12}(\.r[0-9]+)?\.json")
     for path in glob.glob(glob.escape(call.path("reviews")) + f"/{call.pr}-confirm-*.json"):
@@ -449,9 +450,46 @@ def later_confirms(call: Call, after_at: str) -> list[dict[str, Any]]:
             record = read_record(path)
         except ValueError as exc:
             raise call.refused(str(exc)) from None
-        if record is not None and record.get("comment") and isinstance(record.get("at"), str) and str(record["at"]) > after_at:
+        if record is not None and record.get("comment") and isinstance(record.get("at"), str):
             found.append(record)
     return found
+
+
+def confirm_short_circuits(call: Call, earlier: dict[str, Any] | None) -> bool:
+    """Whether a confirm may clear synthetically without invoking the peer reviewer.
+
+    Also carries measurement acceptance forward from ``earlier`` and from any posted measurement
+    confirm on the PR so a PR upgraded via ``confirm --acceptance measurement`` stays measurement-gated.
+    """
+    if earlier is None:
+        return False
+    try:
+        earlier_acc = record_acceptance(earlier, str(earlier.get("review", "at-open")))
+    except ValueError as exc:
+        raise call.refused(str(exc)) from None
+    all_confirms = posted_confirms(call)
+    confirm_has_measurement = False
+    for prior in all_confirms:
+        try:
+            if record_acceptance(prior, str(prior.get("review", "confirm"))) == "measurement":
+                confirm_has_measurement = True
+        except ValueError as exc:
+            raise call.refused(str(exc)) from None
+    if (earlier_acc == "measurement" or confirm_has_measurement) and not call.acceptance:
+        call.acceptance = "measurement"
+    since_at_open = [prior for prior in all_confirms if str(prior["at"]) >= str(earlier["at"])]
+    return (
+        not verdict_of(earlier).blocks
+        and (
+            call.acceptance != "measurement"
+            or (
+                str(earlier["sha"]) == call.sha
+                and earlier_acc == "measurement"
+                and not call.again
+                and not since_at_open
+            )
+        )
+    )
 
 
 def at_open_record(call: Call) -> dict[str, Any] | None:
@@ -803,6 +841,12 @@ def reviewed_locked(cfg: Config, call: Call) -> int:
         except OSError as exc:
             raise call.refused(f"cannot set the earlier round's files aside ({exc.strerror}); nothing reviewed") from None
         record, comment = None, ""
+    synthetic = bool(record.get("synthetic")) if record is not None else False
+    if record is not None and not comment and synthetic and not call.posted:
+        # Never repost a cached synthetic confirm if a newer blocking review or confirm invalidated it.
+        current_earlier = at_open_record(call) if call.kind == "confirm" else None
+        if current_earlier is None or not confirm_short_circuits(call, current_earlier):
+            record, synthetic = None, False
     if record is not None and (comment or call.dry_run):
         cli.say(line_of(call, verdict_of(record), comment) + " (already reviewed; --again starts a new round on this head)")
         return 0
@@ -818,32 +862,13 @@ def reviewed_locked(cfg: Config, call: Call) -> int:
         earlier = at_open_record(call) if call.kind == "confirm" else None
         if call.kind == "confirm" and earlier is None:
             raise call.refused(f"no at-open review of #{call.pr} is recorded under {call.path('reviews')}; nothing to confirm")
-        earlier_acc = ""
-        if earlier is not None:
-            try:
-                earlier_acc = record_acceptance(earlier, str(earlier.get("review", "at-open")))
-            except ValueError as exc:
-                raise call.refused(str(exc)) from None
-            if earlier_acc == "measurement" and not call.acceptance:
-                call.acceptance = "measurement"
-        can_short_circuit = (
-            earlier is not None
-            and not verdict_of(earlier).blocks
-            and (
-                call.acceptance != "measurement"
-                or (
-                    str(earlier["sha"]) == call.sha
-                    and earlier_acc == "measurement"
-                    and not call.again
-                    and not later_confirms(call, str(earlier["at"]))
-                )
-            )
-        )
-        if can_short_circuit:
+        if confirm_short_circuits(call, earlier):
             assert earlier is not None
+            synthetic = True
             review = (f"{heading('confirm', call.sha, call.acceptance)}\n\nThe at-open review, at"
                       f" {str(earlier['sha'])[:8]}, was not blocking, so there is nothing to confirm.\n\nVERDICT: clean\n")
         else:
+            synthetic = False
             ctx = (review_clone(cfg, call) if call.review.kind == "gemini"
                    else codex_context(cfg, call) if call.review.kind == "codex"
                    else contextlib.nullcontext())
@@ -854,12 +879,12 @@ def reviewed_locked(cfg: Config, call: Call) -> int:
         review = headed(call.kind, call.sha, review, call.acceptance)
         verdict = parse_verdict(review)
         write_atomically(call.stem + ".md", review)
-        write_record(call, verdict, "", call.dry_run)
+        write_record(call, verdict, "", call.dry_run, synthetic=synthetic)
     if not call.dry_run:
         check_head(cfg, call)
         comment = call.posted or post(cfg, call)
     write_atomically(call.stem + ".message.md", message_of(call, verdict, comment))
-    write_record(call, verdict, comment, call.dry_run)
+    write_record(call, verdict, comment, call.dry_run, synthetic=synthetic)
     if not call.dry_run:
         key = "review" if call.kind == "at-open" else "confirm"
         rc = run(cfg.shim_command("board", "set", call.wave.wave, call.task, f"{key}={verdict.word}@{call.sha[:8]}"),
