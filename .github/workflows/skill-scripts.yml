@@ -109,13 +109,13 @@ jobs:
     # scripts/preflight.sh runs the others as its GUARDS (`preflight.sh guards`; the Markdown-
     # triggered ones by default, all under `--guards all`, ludics-lite#553), and
     # scripts/test-preflight.sh holds its guard table and this job's steps to one set: a suite
-    # added here and not there fails it. 8 minutes since ludics#1135: re-measured on ubuntu-26.04
-    # on 2026-11-13 over the seven green jobs in the issue's ten-run sample (main and pull requests), 202-289s:
-    # 43478923418 245s, 43481235641 202s, 43483172611 289s, 43486063437 266s,
-    # 43489019661 277s, 43493724416 285s, 43496390236 246s. Nearest-rank p90 289s,
-    # ceil(1.5 x 289 / 60) = 8 minutes by THE CAPS; three jobs hit the old 5-minute cap.
+    # added here and not there fails it. 12 minutes since 2026-11-29 (was 8 since ludics#1135):
+    # re-measured on ubuntu-latest across recent main runs: 45997124157 438s, 46029524475 363s,
+    # 46152071747 433s (45998856268 and 46162071950 cancelled at the 8-minute cap), plus the
+    # Antigravity reference docs and templates added to LINK_TARGETS/templates (~465s);
+    # ceil(1.5 x 465 / 60) = 12 minutes by THE CAPS.
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
       - name: Check every SKILL.md's frontmatter and the README index tables
