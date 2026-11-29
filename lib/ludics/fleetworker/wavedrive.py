@@ -1477,7 +1477,7 @@ class Driver:
                 # A PAIRED LAUNCH (the header): the planner must read the tree the worker launched from.
                 base = record.base if record is not None else sha.strip()
                 self.tell(slot, LAUNCH, f"launched {queued.mode} at {base}: start its peer planner on that sha"
-                                       f" with --wave {shlex.quote(self.wave.wave)} --task {shlex.quote(queued.task)}"
+                                       f" with --wave-file {shlex.quote(self.wave.path)} --task {shlex.quote(queued.task)}"
                                        " (paired-planning.md, Coordinator, step 1)")
             return self.note(slot, LAUNCH, "launch", "answered", said, launch_id=launch_id)
         gate = PRESTART.search(said) or PRESTART.search(self.err)

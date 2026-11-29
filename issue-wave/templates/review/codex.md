@@ -8,7 +8,7 @@ the PR's diff locally from `@@CHECKOUT@@` as
 Read the snapshotted GitHub metadata (fetched at head `@@SHA@@`) from these local files instead of
 calling `gh`:
 
-- PR title, body and refs: `@@PR_FILE@@`
+- PR title, body, refs, top-level comments and review summaries: `@@PR_FILE@@`
 @@CONTEXT_FILES@@
 
 Do not run builds or test suites (a run here takes none of the box's run-time slots, and proves

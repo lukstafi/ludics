@@ -443,6 +443,26 @@ class PeerPlan(unittest.TestCase):
         self.assertIn("gemini-4-neon-high", critic_call.argv)
         self.assertFalse(os.path.exists(os.path.join(self.claude.dir, "calls.jsonl")))
 
+    def test_critique_model_override_uses_default_effort_not_replaced_wave_effort(self) -> None:
+        wavedir = os.path.join(self.tmp, "wave-low")
+        os.makedirs(wavedir, exist_ok=True)
+        wave_path = os.path.join(wavedir, "wave.json")
+        with open(wave_path, "w", encoding="utf-8") as f:
+            json.dump({
+                "wave": "w", "repository": "owner/repo", "checkout": self.repo,
+                "worker_prefix": "w7", "agent_host": "mac", "transport": "cli", "kind": "codex",
+                "standing_purpose": "standing",
+                "planning": {"planner": {"model": "gpt-6.2-sol", "effort": "high"},
+                             "critic": {"model": "gpt-6.2-astra", "effort": "low"}},
+            }, f)
+        done = self.entry("start", self.dir, "--issue", "owner/repo#7", "--checkout", self.repo,
+                          "--base", "main", "--wave-file", wave_path)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.wait(done.stdout.strip()), "rc=0")
+        self.critique_ok("--model", "opus")
+        with open(os.path.join(self.dir, "critic.json"), encoding="utf-8") as f:
+            self.assertEqual(json.load(f), {"model": "opus", "effort": "high"})
+
     def test_a_bad_critic_model_or_effort_is_a_usage_error(self) -> None:
         self.assertEqual(self.wait(self.start()), "rc=0")
         for option, value in (("--model", "-x"), ("--effort", "-high")):
@@ -954,6 +974,17 @@ class SavePlan(unittest.TestCase):
         done = subprocess.run([ENTRY, "save-plan", self.dir, "--from-file", msg1], capture_output=True, text=True, check=False)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(self.saved(), "# First plan\n")
+        # Replaying the first file or identical content as --reconciled is refused.
+        replay_file = subprocess.run([ENTRY, "save-plan", self.dir, "--from-file", msg1, "--reconciled"],
+                                     capture_output=True, text=True, check=False)
+        self.assertEqual(replay_file.returncode, 1)
+        self.assertIn("has not handed back its reconciled plan yet", replay_file.stderr)
+        dup = os.path.join(self.tmp, "dup.md")
+        shutil.copyfile(msg1, dup)
+        replay_content = subprocess.run([ENTRY, "save-plan", self.dir, "--from-file", dup, "--reconciled"],
+                                        capture_output=True, text=True, check=False)
+        self.assertEqual(replay_content.returncode, 1)
+        self.assertIn("has not handed back its reconciled plan yet", replay_content.stderr)
         msg2 = os.path.join(self.tmp, "msg2.md")
         with open(msg2, "w", encoding="utf-8") as f:
             f.write("PLAN_READY\n# Reconciled plan\nEND_PLAN_READY\n")

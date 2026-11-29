@@ -506,7 +506,7 @@ def _pr_fork(cfg: Config, call: Call, *, with_meta: bool = False) -> tuple[str, 
     """Resolve the PR's merge-base fork point against ``call.sha`` (and optionally return raw PR JSON)."""
     from ludics.fleetworker.execution import gh_timeout
 
-    fields = "title,body,headRefOid,baseRefOid" if with_meta else "baseRefOid"
+    fields = "title,body,headRefOid,baseRefOid,comments,reviews" if with_meta else "baseRefOid"
     view = proc.run_tool("gh", ["pr", "view", call.pr, "--repo", call.wave.repository, "--json", fields],
                          timeout=gh_timeout(cfg))
     try:

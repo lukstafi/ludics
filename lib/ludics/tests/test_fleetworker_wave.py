@@ -233,6 +233,23 @@ class CoordinatorPreflight(WaveDirCase):
                 "PREFLIGHT OK mac reviewer (gemini) (codex gpt-6.2-astra)",
             ])
 
+    def test_partial_planning_by_kind_still_probes_fallback_for_uncovered_worker_kind(self) -> None:
+        self.write("wave.json", json.dumps(wave_data(
+            self.dir, transport="subagent", kind="gemini",
+            profiles={"sol": {"transport": "cli", "kind": "codex"}},
+            planning={"by_kind": {"gemini": {"planner": {"model": "gpt-6.2-sol", "effort": "high"}}}},
+        )))
+        with FakeTool("claude") as claude, FakeTool("codex") as codex:
+            claude.route((When(prefix=("-p", "--model", "fable"), has=("high",)), self.ok))
+            codex.route((When(has=("gpt-6.2-sol", "read-only", "model_reasoning_effort=high")),
+                         Answer(file_flag="-o", file_text="ok\n")))
+            rc, out, err = self.probe("--mode", "paired")
+            self.assertEqual((rc, err), (0, ""))
+            self.assertEqual(out.splitlines(), [
+                "PREFLIGHT OK mac planner (codex) (claude fable)",
+                "PREFLIGHT OK mac planner (gemini) (codex gpt-6.2-sol)",
+            ])
+
     def test_a_named_critic_is_the_one_probed(self) -> None:
         with FakeTool("claude") as claude, FakeTool("codex") as codex:
             claude.route((When(prefix=("-p", "--model", "fable")), self.ok),
@@ -2698,8 +2715,9 @@ class GeminiReview(WaveDirCase):
             gh.route(
                 (When(prefix=("pr", "view", "7"), has=("state,headRefOid",)),
                  Answer(stdout=json.dumps({"state": "OPEN", "headRefOid": self.head}))),
-                (When(prefix=("pr", "view", "7"), has=("title,body,headRefOid,baseRefOid",)),
-                 Answer(stdout=json.dumps({"title": "PR 7", "body": "body", "headRefOid": self.head, "baseRefOid": self.base}))),
+                (When(prefix=("pr", "view", "7"), has=("title,body,headRefOid,baseRefOid,comments,reviews",)),
+                 Answer(stdout=json.dumps({"title": "PR 7", "body": "body", "headRefOid": self.head,
+                                           "baseRefOid": self.base, "comments": [], "reviews": []}))),
                 (When(prefix=("issue", "view", "42")),
                  Answer(stdout=json.dumps({"number": 42, "title": "Issue 42", "body": "desc", "comments": []}))),
                 (When(prefix=("pr", "view", "8"), has=("state,headRefOid",)),
@@ -4721,7 +4739,7 @@ class Queue(DriveCase):
             self.assertEqual(self.calls[0], ["halted"])
             self.assertIn("DRIVE t50 launch: launch answered: WAVE LAUNCH t50: launched far/w1-50", out)
             self.assertIn(f"DRIVE ATTENTION t50 launch: launched paired at {B}: start its peer planner on that sha"
-                          " with --wave wv --task t50 (paired-planning.md, Coordinator, step 1)", out)
+                          f" with --wave-file {shlex.quote(self.path)} --task t50 (paired-planning.md, Coordinator, step 1)", out)
             self.rows = [row("t50")]  # launched: its row is live
             out = self.once()[1]
             self.assertNotIn("peer planner", out, "an unpaired launch names no planner")

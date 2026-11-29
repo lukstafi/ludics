@@ -80,6 +80,7 @@ Exit 0 done, 1 refused or failed (the message says which), 2 a usage error. A ru
 the bg-run verdict's: the planner's exit status, or 1 when it exited 0 and wrote no plan.
 """
 
+import hashlib
 import json
 import os
 import shlex
@@ -626,27 +627,38 @@ def save_plan(args: Sequence[str]) -> int:
     except transcript.Refused as err:
         raise cli.Exit(1, f"{source}: {err}") from None
     origin = os.path.join(d, "claude-plan.from")
-    if reconciled and has_transcript:
+    plan_digest = hashlib.sha256(plan.encode("utf-8")).hexdigest()
+    if reconciled:
         try:
             first: object = json.loads(read(origin))
         except (OSError, ValueError):
             raise cli.Exit(1, f"{d} does not record where its first plan came from: save the reconciled plan"
                               " to reconciled-plan.md the way the first was saved") from None
         fields = cast(dict[str, object], first) if isinstance(first, dict) else {}
-        if fields.get("transcript") != os.path.realpath(source):
-            raise cli.Exit(1, f"{source} is not the transcript the first plan came from ({fields.get('transcript')})")
-        at = fields.get("block")
-        if not isinstance(at, int) or position <= at:
-            raise cli.Exit(1, f"{source}: no PLAN_READY block after the first plan's: the worker has not handed back"
-                              " its reconciled plan yet")
+        if has_transcript:
+            if fields.get("transcript") != os.path.realpath(source):
+                raise cli.Exit(1, f"{source} is not the transcript the first plan came from ({fields.get('transcript')})")
+            at = fields.get("block")
+            if not isinstance(at, int) or position <= at:
+                raise cli.Exit(1, f"{source}: no PLAN_READY block after the first plan's: the worker has not handed back"
+                                  " its reconciled plan yet")
+        else:
+            if fields.get("file") == os.path.realpath(source) or fields.get("sha256") == plan_digest:
+                raise cli.Exit(1, f"{source}: reconciled plan matches the first plan's file or content:"
+                                  " the worker has not handed back its reconciled plan yet")
     # A temporary file renamed over the record: a reader sees the old plan or the new one, whole.
     record = os.path.join(d, "reconciled-plan.md" if reconciled else "claude-plan.md")
     partial = record + ".partial"
     try:
         write(partial, plan)
         os.replace(partial, record)
-        if not reconciled and has_transcript:
-            write(origin, json.dumps({"transcript": os.path.realpath(source), "block": position}) + "\n")
+        if not reconciled:
+            provenance: dict[str, object] = (
+                {"transcript": os.path.realpath(source), "block": position}
+                if has_transcript
+                else {"file": os.path.realpath(source), "sha256": plan_digest}
+            )
+            write(origin, json.dumps(provenance) + "\n")
     except OSError as err:
         if os.path.lexists(partial):
             os.remove(partial)
@@ -672,8 +684,12 @@ def critique(args: Sequence[str]) -> int:
             if cm is not None:
                 wave_critic_model = cm.model
                 wave_critic_effort = "" if is_gemini(cm.model) else cm.effort or DEFAULT_EFFORT
-    model = values.get("--model") or wave_critic_model or CRITIC_MODEL
-    effort = "" if is_gemini(model) else values.get("--effort") or wave_critic_effort or DEFAULT_EFFORT
+    if "--model" in values:
+        model = values["--model"]
+        effort = "" if is_gemini(model) else values.get("--effort") or DEFAULT_EFFORT
+    else:
+        model = wave_critic_model or CRITIC_MODEL
+        effort = "" if is_gemini(model) else values.get("--effort") or wave_critic_effort or DEFAULT_EFFORT
     plan = os.path.abspath(values["--plan"])
     if not nonempty(plan):
         raise cli.Exit(1, f"--plan {plan} is missing or empty")
