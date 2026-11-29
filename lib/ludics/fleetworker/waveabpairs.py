@@ -102,21 +102,23 @@ SCRUBBING BOUNDARY (closed allowlist of forms):
       ``/`` with no space (such as ``_#20_/_#10_``) is left intact by the slash guard.
   - **Recognised forms (closed)**:
     1. ``Co-Authored-By:`` lines (``(?im)^Co-Authored-By:[^\\n]*$`` -> ``Co-Authored-By: [agent]``).
-    2. Arm-prefixed branch names (``(?i)<left>(?:codex|claude|gemini)/<tail>`` -> ``[branch]``,
-       where internal ``_+`` only continues before ``[A-Za-z0-9]`` so closing emphasis such as
-       ``_codex/topic_-specific`` leaves ``_-specific`` outside ``[branch]``, while plain
-       underscore-only tails such as ``codex/_`` still match).
+    2. Arm-prefixed branch names (``(?i)<left>(?:codex|claude|gemini)/<tail>`` -> ``[branch]``):
+       plain branch names use the full branch tail (so ``codex/topic_-private`` and ``codex/_``
+       redact whole to ``[branch]``), while underscore-opened emphasis forms require internal
+       ``_+`` to be followed by ``[A-Za-z0-9]`` so ``_codex/topic_-specific`` and
+       ``_codex/topic_-private`` end before the closing ``_``.
     3. Dynamic terms (sorted longest-first, case-insensitive, symmetric left/right boundaries ->
        ``[agent]``): each exported arm's ``model`` and ``model.split("/")[0]``, wave ``profiles``
        keys of length >= 3 (when loaded from wave files), and any explicit ``--scrub <word>``
-       arguments. Overlaps with arm-branch matches (form 2) resolve by earliest start, then
-       longest match (explicit dynamic terms break exact-span ties), so ``--scrub
-       _codex/team/private-v9`` redacts whole while a short dynamic term like ``codex`` does not
-       fragment ``codex/w1125-999``.
+       arguments. Arm-branch and dynamic-term matches run in one left-to-right pass picking the
+       earliest start, then longest span (explicit dynamic terms break exact-span ties), and
+       resuming from the end of each accepted match — so ``--scrub _codex/team/private-v9``
+       redacts whole, ``codex/w1125-999`` beats a short ``codex`` term, and ``codex/team/private-v9``
+       with ``team/private-v9`` and ``private-v9`` yields ``[branch]/[agent]``.
     4. Versioned model IDs (``gpt-<ver>...``, ``claude-(?:opus|sonnet|haiku|<n>)...``,
-       ``gemini-<ver>...``, case-insensitive, symmetric boundaries with internal ``_+`` requiring
-       a following ``[A-Za-z0-9]`` so closing emphasis such as ``_claude-opus-5-5_-specific`` stays
-       outside ``[agent]`` -> ``[agent]``).
+       ``gemini-<ver>...``, case-insensitive, symmetric boundaries; plain forms preserve the full
+       model tail while underscore-opened emphasis forms stop before closing ``_`` such as
+       ``_claude-opus-5-5_-specific`` -> ``[agent]``).
     5. Named model + version (``(?:opus|sonnet|haiku) <ver>``, case-insensitive, symmetric
        boundaries -> ``[agent]``).
     6. Named agents, families, profiles, and vendors (``Google DeepMind``, ``DeepMind``, ``OpenAI``,
@@ -189,26 +191,38 @@ _NON_WORD_LEFT = r"(?<![A-Za-z0-9_])(?P<lead>_*?)"
 _NO_SLASH_LEFT = r"(?<![A-Za-z0-9_/])(?P<lead>_*?)"
 _NON_WORD_RIGHT = r"(?![A-Za-z0-9]|_+[A-Za-z0-9])"
 
-# Internal underscore continuations require a following [A-Za-z0-9] so closing emphasis
-# delimiters followed by punctuation or prose (_codex/topic_-specific,
-# _claude-opus-5-5_-specific) end the match before the closing '_'. Plain underscore-only branch
-# tails such as codex/_ stay recognised via the second alternative of _BRANCH_TAIL.
-_BRANCH_TAIL = (
+# Plain branch and versioned-model tokens keep the full identifier/branch grammar (so plain
+# codex/topic_-private, codex/_, and claude-opus-5-5_-private redact whole). When opened by
+# leading emphasis underscores (?P<lead>_+), internal '_+' continuations require a following
+# [A-Za-z0-9] so closing emphasis before punctuation/prose (_codex/topic_-private,
+# _codex/topic_-specific, _claude-opus-5-5_-specific) stops before the closing '_'.
+_PLAIN_BRANCH_TAIL = r"[A-Za-z0-9_-](?:[A-Za-z0-9._-]*[A-Za-z0-9_-])?"
+_EMPH_BRANCH_TAIL = (
     r"(?:(?:[A-Za-z0-9-]|_+(?=[A-Za-z0-9]))"
     r"(?:[A-Za-z0-9-]|_+(?=[A-Za-z0-9])|\.(?=[A-Za-z0-9-]|_+[A-Za-z0-9]))*"
     r"|_+(?![A-Za-z0-9]))"
 )
 _MODEL_SEG = r"(?:[A-Za-z0-9]|_+(?=[A-Za-z0-9]))+"
 _CLAUDE_TAIL = r"(?:[A-Za-z0-9-]|_+(?=[A-Za-z0-9])|[./](?=[A-Za-z0-9-]|_+[A-Za-z0-9]))*"
-
-_CO_AUTHORED_RE = re.compile(r"(?im)^Co-Authored-By:[^\n]*$")
-_ARM_BRANCH_RE = re.compile(rf"(?i){_NON_WORD_LEFT}(?:codex|claude|gemini)/{_BRANCH_TAIL}")
-_VERSIONED_MODEL_RE = re.compile(
-    rf"(?i){_NON_WORD_LEFT}(?:"
+_PLAIN_VERSIONED_MODEL = (
+    r"gpt-[0-9]+(?:\.[0-9]+)*(?:-[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)*(?:/[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)?"
+    r"|claude-(?:opus|sonnet|haiku|[0-9]+)(?:[A-Za-z0-9._/-]*[A-Za-z0-9_-])?"
+    r"|gemini-[0-9]+(?:\.[0-9]+)*(?:-[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)*"
+)
+_EMPH_VERSIONED_MODEL = (
     rf"gpt-[0-9]+(?:\.[0-9]+)*(?:-{_MODEL_SEG}(?:\.{_MODEL_SEG})*)*(?:/{_MODEL_SEG}(?:[.-]{_MODEL_SEG})*)?"
     rf"|claude-(?:opus|sonnet|haiku|[0-9]+){_CLAUDE_TAIL}"
     rf"|gemini-[0-9]+(?:\.[0-9]+)*(?:-{_MODEL_SEG}(?:\.{_MODEL_SEG})*)*"
-    rf"){_NON_WORD_RIGHT}"
+)
+
+_CO_AUTHORED_RE = re.compile(r"(?im)^Co-Authored-By:[^\n]*$")
+_ARM_BRANCH_RE = re.compile(
+    rf"(?i)(?<![A-Za-z0-9_])(?:(?P<lead>_+)(?:codex|claude|gemini)/{_EMPH_BRANCH_TAIL}"
+    rf"|(?:codex|claude|gemini)/{_PLAIN_BRANCH_TAIL})"
+)
+_VERSIONED_MODEL_RE = re.compile(
+    rf"(?i)(?<![A-Za-z0-9_])(?:(?P<lead>_+)(?:{_EMPH_VERSIONED_MODEL})"
+    rf"|(?:{_PLAIN_VERSIONED_MODEL})){_NON_WORD_RIGHT}"
 )
 _NAMED_MODEL_VER_RE = re.compile(
     rf"(?i){_NON_WORD_LEFT}(?:opus|sonnet|haiku)[ \t]+[0-9]+(?:\.[0-9]+)*{_NON_WORD_RIGHT}"
@@ -1021,34 +1035,39 @@ def collect_dynamic_scrub_terms(
 
 
 def _scrub_branches_and_dynamic(text: str, dynamic_terms: tuple[str, ...]) -> tuple[str, int]:
-    """Apply arm-branch and dynamic-term patterns together, preferring the longer match on overlap."""
-    if not dynamic_terms:
-        return _ARM_BRANCH_RE.subn(r"\g<lead>[branch]", text)
-    ordered_terms = sorted(dynamic_terms, key=lambda s: (-len(s), s.lower()))
+    """Apply arm-branch and dynamic-term patterns in one left-to-right pass, preferring longer matches."""
+    ordered_terms = sorted((t for t in dynamic_terms if t), key=lambda s: (-len(s), s.lower()))
+    if not ordered_terms:
+        return _ARM_BRANCH_RE.subn(lambda m: f"{m.group('lead') or ''}[branch]", text)
     dyn_re = re.compile(
         rf"(?i){_NON_WORD_LEFT}(?:" + "|".join(re.escape(t) for t in ordered_terms) + rf"){_NON_WORD_RIGHT}"
     )
-    # Resolve overlaps by earliest start, then longest span (so --scrub _codex/team/private-v9
-    # beats _codex/team while codex/w1125-999 beats a short dynamic term codex), with explicit
-    # dynamic terms breaking exact-span ties.
-    candidates: list[tuple[int, int, int, str]] = []
-    for m in dyn_re.finditer(text):
-        candidates.append((m.start(), m.end(), 0, f"{m.group('lead')}[agent]"))
-    for m in _ARM_BRANCH_RE.finditer(text):
-        candidates.append((m.start(), m.end(), 1, f"{m.group('lead')}[branch]"))
-    if not candidates:
-        return text, 0
-    candidates.sort(key=lambda item: (item[0], -(item[1] - item[0]), item[2]))
+    # Advance left-to-right from cursor after each accepted match so discarding a longer overlapping
+    # dynamic match (e.g. team/private-v9 after accepting codex/team) still allows a shorter term
+    # starting at or after the accepted match's end (private-v9 -> [branch]/[agent]) to match.
     parts: list[str] = []
     cursor = 0
     hits = 0
-    for start, end, _, repl in candidates:
-        if start < cursor:
-            continue
-        parts.append(text[cursor:start])
+    while cursor < len(text):
+        dyn_m = dyn_re.search(text, cursor)
+        br_m = _ARM_BRANCH_RE.search(text, cursor)
+        if dyn_m is None and br_m is None:
+            break
+        if dyn_m is None:
+            assert br_m is not None
+            pick, repl = br_m, f"{br_m.group('lead') or ''}[branch]"
+        elif br_m is None:
+            pick, repl = dyn_m, f"{dyn_m.group('lead')}[agent]"
+        elif (dyn_m.start(), -(dyn_m.end() - dyn_m.start()), 0) < (br_m.start(), -(br_m.end() - br_m.start()), 1):
+            pick, repl = dyn_m, f"{dyn_m.group('lead')}[agent]"
+        else:
+            pick, repl = br_m, f"{br_m.group('lead') or ''}[branch]"
+        parts.append(text[cursor : pick.start()])
         parts.append(repl)
-        cursor = end
+        cursor = pick.end()
         hits += 1
+    if hits == 0:
+        return text, 0
     parts.append(text[cursor:])
     return "".join(parts), hits
 
@@ -1063,7 +1082,7 @@ def scrub_text(text: str, dynamic_terms: tuple[str, ...] = ()) -> tuple[str, int
     text, n = _scrub_branches_and_dynamic(text, dynamic_terms)
     hits += n
 
-    text, n = _VERSIONED_MODEL_RE.subn(r"\g<lead>[agent]", text)
+    text, n = _VERSIONED_MODEL_RE.subn(lambda m: f"{m.group('lead') or ''}[agent]", text)
     hits += n
 
     text, n = _NAMED_MODEL_VER_RE.subn(r"\g<lead>[agent]", text)
