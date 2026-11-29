@@ -241,6 +241,13 @@ jobs:
         run: scripts/check-scratch-dirs.sh
       - name: scratch directory guard fixtures
         run: scripts/test-check-scratch-dirs.sh
+      - name: bidi control guard
+        # Refuses literal Trojan Source bidi controls (U+202A-U+202E, U+2066-U+2069) in tracked
+        # UTF-8 text files and warns on literal U+FFFD (ludics#1404). In the lint job so it judges
+        # every head, prompt-only ones included.
+        run: scripts/check-bidi-controls.sh
+      - name: bidi control guard fixtures
+        run: scripts/test-check-bidi-controls.sh
       - name: preflight fixtures
         # The controls for the five steps above, and the pin that keeps this job and the script
         # the same set of checks: a step added here and not to the script's table fails it.

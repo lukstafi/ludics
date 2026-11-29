@@ -26,6 +26,9 @@
 #   - jq-fixtures      scripts/test-check-jq-shapes.sh
 #   - scratch-dirs     scripts/check-scratch-dirs.sh
 #   - scratch-fixtures scripts/test-check-scratch-dirs.sh
+#   - bidi-controls    scripts/check-bidi-controls.sh (refuses literal Trojan Source bidi controls
+#                      in tracked text files; warns on literal U+FFFD, ludics#1404)
+#   - bidi-fixtures    scripts/test-check-bidi-controls.sh
 #   - preflight-fixtures scripts/test-preflight.sh (this script's own controls; the lint job runs
 #                      them too, so leaving them out here made the local command a subset of CI)
 #   - jq-version       the jq on PATH is the fleet's minor, 1.8 (ludics-lite#508), and says which
@@ -144,6 +147,8 @@ STEPS=(
   'jq-fixtures:scripts/test-check-jq-shapes.sh'
   'scratch-dirs:scripts/check-scratch-dirs.sh'
   'scratch-fixtures:scripts/test-check-scratch-dirs.sh'
+  'bidi-controls:scripts/check-bidi-controls.sh'
+  'bidi-fixtures:scripts/test-check-bidi-controls.sh'
   'preflight-fixtures:scripts/test-preflight.sh'
   'jq-version:-'
 )

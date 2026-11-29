@@ -257,7 +257,9 @@ cli.py proc.py
     ship-pr/scripts/test-post-merge-cleanup.sh
     lib/ludics/tests/test_checkprompts_cli.py
     lib/ludics/tests/test_checkprompts_cli_checks.py
+    lib/ludics/tests/test_checkbidi.py
     lib/ludics/tests/test_peerplan.py
+    scripts/test-check-bidi-controls.sh
     scripts/test-py.sh
 
 fs.py
@@ -279,6 +281,11 @@ bgrun.py
     issue-wave/scripts/test-fleet-worker.sh "conclude --from-bg-run" tip-run board
     lib/ludics/tests/test_bgrun.py
     lib/ludics/tests/test_peerplan.py
+
+checkbidi/__main__.py checkbidi/scanner.py
+    scripts/test-check-bidi-controls.sh
+    scripts/test-preflight.sh
+    lib/ludics/tests/test_checkbidi.py
 
 checkprompts/__main__.py checkprompts/brieftemplate.py checkprompts/bytes_view.py checkprompts/cleanup.py
 checkprompts/drift.py checkprompts/frontmatter.py checkprompts/links.py checkprompts/readwhen.py checkprompts/registers.py

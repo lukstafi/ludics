@@ -540,6 +540,7 @@ scripts/py -m unittest ludics.tests.test_checkprompts_cli_checks
 scripts/test-check-jq-shapes.sh
 scripts/test-check-scratch-dirs.sh
 scripts/test-check-parse-guards.sh
+scripts/test-check-bidi-controls.sh
 scripts/test-preflight.sh
 scripts/test-sync-routines.sh
 scripts/test-run-against-base.sh
@@ -693,9 +694,10 @@ integration loop's, on `main`. Alongside the suites runs the `lint` job, which i
 `scripts/preflight.sh` step by step: `bash -n`, shellcheck at error severity, the mode bits, the
 PowerShell parse, the parse guard (`scripts/check-parse-guards.sh`, with
 `scripts/test-check-parse-guards.sh` beside it), and the jq
-shape guard (`scripts/check-jq-shapes.sh`, with `scripts/test-check-jq-shapes.sh` beside it) and the
+shape guard (`scripts/check-jq-shapes.sh`, with `scripts/test-check-jq-shapes.sh` beside it), the
 scratch directory guard (`scripts/check-scratch-dirs.sh`, with `scripts/test-check-scratch-dirs.sh`
-beside it). The first four were inline `run:` shell in that job until ludics-lite#123 (the parse guard became
+beside it), and the bidi control guard (`scripts/check-bidi-controls.sh`, with
+`scripts/test-check-bidi-controls.sh` beside it). The first four were inline `run:` shell in that job until ludics-lite#123 (the parse guard became
 a script of its own in ludics-lite#247, and preflight runs it as one more step): nothing
 but a push ran them, nothing probed them, and the file list they sweep was spelled three times in
 the YAML and a fourth time by hand in whatever buffer the next worker pre-flighted a push in. The suites
@@ -857,6 +859,14 @@ explained, the second runs at exit. `test-check-scratch-dirs.sh` runs it against
 shape with the passing shape beside each, against scratch checkouts that pin the default sweep's
 scope, and finally against the three suites that rediscovered the fix, each with its resolution
 line removed, where the guard must find what their authors found by accident.
+
+`check-bidi-controls.sh` (a forward to `lib/ludics/checkbidi/`) is the Trojan Source bidirectional
+control guard, run in the lint job on every head over tracked UTF-8 text files (`git ls-files -z`,
+skipping binary files with a NUL byte in the first 8000 bytes and non-regular entries). It refuses
+literal `U+202A`–`U+202E` and `U+2066`–`U+2069` naming file, line, column and code point, warns
+without refusing on literal `U+FFFD`, and passes source-level escapes such as `\u202e` (ludics#1404).
+`test-check-bidi-controls.sh` exercises every refused code point, `U+FFFD` warnings, escaped forms,
+binary/symlink/tracked-scope rules, and this checkout.
 
 `test-fleet-worker.sh 'coordinator lease'` pauses a stale contender's process-start check until
 a successor enters its lease mutation. It checks the refusal and both files in the successor's lock.
