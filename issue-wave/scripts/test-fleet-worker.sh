@@ -86,6 +86,7 @@ SECTIONS=(
   "usage"
   "section call listing"
   "shard selection"
+  "section leftover check"
   "section watchdog"
 )
 
@@ -217,6 +218,7 @@ esac
 
 CURRENT_SECTION=""   # the selected section running now, for section_left
 SECTION_STARTED=0    # ...and $SECONDS when it started
+SECTION_LEAKED=""    # newline-delimited request_ids already blamed on an earlier section
 # section <name>: print the header, and say whether this run includes the section. Every section
 # below is `section "..." && { ... }`, so an unselected one is skipped whole.
 section() {
@@ -588,14 +590,31 @@ setup_step() {
   ko "$msg: rc=$step_rc -- $(tail -n 5 "$TMP/setup-step.out")"
 }
 # section_left: after each section (section() runs it for the one before, and the foot for the
-# last), fail THAT section by name for any record it left outstanding on testbox. A leftover
-# otherwise fails some later section's reservation, as a misleading "(setup)" (#417).
+# last), fail THAT section by name for any active record it left outstanding on any fixture host.
+# A leftover otherwise fails some later section's reservation, as a misleading "(setup)" or
+# unrelated roster refusal (#417, #1384). Records already blamed on an earlier section are not
+# re-blamed on later clean sections.
 section_left() {
-  local left
+  local active left nl=$'\n'
   [ -n "$CURRENT_SECTION" ] || return 0
-  if left=$(env FLEET_BOXES="testbox other" "$FW" execution list --active 2>/dev/null |
-      jq -r '[.[] | select(.request.execution_host == "testbox") | "\(.request_id) (\(.state))"] | join(", ")' 2>/dev/null); then
-    [ -z "$left" ] || ko "section \"$CURRENT_SECTION\" left outstanding on testbox: $left"
+  if active=$(env FLEET_BOXES="testbox other" "$FW" execution list --active 2>/dev/null) &&
+      [ -n "$active" ] &&
+      left=$(jq -r --arg seen "$SECTION_LEAKED" '
+        if type != "array" then error("expected array") else . end
+        | ($seen | split("\n") | map(select(. != ""))) as $already
+        | [.[] | select(.request_id as $id | ($already | index($id)) == null)]
+        | sort_by(.request.execution_host // "", .request_id // "")
+        | if length == 0 then empty
+          else (map("\(.request_id) on \(.request.execution_host // "unknown") (\(.state))") | join(", ")),
+               (.[].request_id // empty)
+          end
+      ' <<<"$active" 2>/dev/null); then
+    if [ -n "$left" ]; then
+      ko "section \"$CURRENT_SECTION\" left outstanding: ${left%%"$nl"*}"
+      case "$left" in
+        *"$nl"*) SECTION_LEAKED=$(printf '%s\n%s' "$SECTION_LEAKED" "${left#*"$nl"}") ;;
+      esac
+    fi
   else
     ko "section \"$CURRENT_SECTION\": the registry could not be read after it"
   fi
@@ -7845,6 +7864,43 @@ expect "--shard with section arguments is refused" 1 "takes no section arguments
   env -u TEST_FLEET_WORKER_WATCH FLEET_WORKER_TEST_CUTS="${SECTIONS[7]}" "$BASH" "$HERE/test-fleet-worker.sh" --list --shard 0/2 usage
 expect "--shard with nothing after it is refused" 1 "want I/N after it" -- \
   env -u TEST_FLEET_WORKER_WATCH "$BASH" "$HERE/test-fleet-worker.sh" --shard
+}
+
+section "section leftover check" && {
+# ludics#1384: section_left inspects every fixture host, not only testbox. Plant reservation
+# leaks on `other` and a custom-roster host (`thirdbox`) inside "load" in a copy of this suite
+# and run `load` followed by `section call listing`: the leaking section ("load") must fail
+# naming both leaked records and their hosts, the run must exit 1, and the clean section after
+# it must not be falsely blamed for the same leftovers.
+lc="$TMP/leftover"; mir="$TMP/leftover/copy"
+mkdir -p "$mir/issue-wave/scripts" "$mir/scripts" "$lc/tmp"
+cp "$HERE/fleet-worker.sh" "$HERE/bg-run.sh" "$mir/issue-wave/scripts/"
+[ ! -f "$HERE/fleet-execution.py" ] || cp "$HERE/fleet-execution.py" "$mir/issue-wave/scripts/"
+cp "$HERE/../../scripts/py" "$mir/scripts/py"
+cp -R "$HERE/../../lib" "$mir/lib"
+plant='need_lease; jq -n '\''{request_id:"leak-other", wave:"w", worker:"w", transport:"subagent", issue:"o/r#1384", purpose:"second-host leak control", agent_host:"testbox", execution_host:"other", repository:"o/r", requested_revision:"origin/main", kind:"correctness"}'\'' > "$TMP/leak-other.json"; setup_step "could not reserve second-host leak control (setup)" env FLEET_BOXES="testbox other" "$FW" execution reserve "$TMP/leak-other.json"; jq -n '\''{request_id:"leak-third", wave:"w", worker:"w", transport:"subagent", issue:"o/r#1384", purpose:"third-host leak control", agent_host:"testbox", execution_host:"thirdbox", repository:"o/r", requested_revision:"origin/main", kind:"correctness"}'\'' > "$TMP/leak-third.json"; setup_step "could not reserve third-host leak control (setup)" env FLEET_BOXES="testbox other thirdbox" "$FW" execution reserve "$TMP/leak-third.json"'
+PLANT="$plant" awk '{ print } $0 == "section \"load\" && {" { print ENVIRON["PLANT"] }' "$HERE/test-fleet-worker.sh" \
+  > "$mir/issue-wave/scripts/test-fleet-worker.sh"
+if grep -qxF -- "$plant" "$mir/issue-wave/scripts/test-fleet-worker.sh"; then
+  env -u TEST_FLEET_WORKER_WATCH PATH="$SUITE_PATH" TMPDIR="$lc/tmp" FLEET_WORKER_TEST_SECTION_TIMEOUT=off \
+    "$BASH" "$mir/issue-wave/scripts/test-fleet-worker.sh" load "section call listing" > "$lc/out" 2>&1 </dev/null; rc=$?
+  out=$(cat "$lc/out")
+  if [ "$rc" -eq 1 ] &&
+      grep -Fxq 'FAIL: section "load" left outstanding: leak-other on other (reserved), leak-third on thirdbox (reserved)' <<<"$out"; then
+    ok "a reservation leaked on another fixture host (other or a custom-roster box) fails the leaking section by name, exit 1"
+  else
+    ko "non-testbox leak was not reported by the leaking section (rc=$rc) -- $out"
+  fi
+  if grep -qx -- '--- [0-9][0-9]*s: section call listing' <<<"$out" &&
+      grep -qx -- '[0-9][0-9]* passed, 1 failed (2 of [0-9][0-9]* sections) in [0-9][0-9]*s' <<<"$out" &&
+      ! grep -Fq 'FAIL: section "section call listing"' <<<"$out"; then
+    ok "...and the clean section after it completes with no extra failures or re-blame"
+  else
+    ko "the clean follow-up section did not complete cleanly with 1 total failure -- $out"
+  fi
+else
+  ko "could not plant the second-host leak in the copy of the suite (setup)"
+fi
 }
 
 section "section watchdog" && {
