@@ -90,11 +90,11 @@ class NoPR(Refusing):
         self.seen_runs: list[str] = []
         self.last_out = ""
 
-    def read_run(self, _cfg: Any, _host: str, directory: str, _head: str) -> dict[str, str] | ex.Refusal:
+    def read_run(self, _cfg: Any, _host: str, directory: str, _head: str) -> dict[str, str]:
         self.seen_runs.append(directory)
         if directory in self.valid_runs:
             return run_record(**{"wt": "/wt", "whead": OID, "launched": OID, "exit": self.code, **self.run_over})
-        return ex.Refusal(f"no run directory {directory}", 1)
+        return {"dir": "0"}
 
     def write(self, _cfg: Any, args: list[str]) -> tuple[int, str]:
         self.calls.append(args)
@@ -126,7 +126,7 @@ class NoPR(Refusing):
               mock.patch.object(closeout, "stepped", side_effect=self.write),
               mock.patch.object(ex, "observed_sha_of", return_value=OID),
               mock.patch.object(ex, "read_run", side_effect=self.read_run),
-              mock.patch.object(ex, "read_bg_run", return_value=ex.Refusal("absent", 1)),
+              mock.patch.object(ex, "read_bg_run", return_value={"dir": "0"}),
               mock.patch.object(ex, "unused_leg", side_effect=self.unused),
               contextlib.redirect_stdout(out)):
             try:
@@ -158,7 +158,8 @@ class NoPR(Refusing):
         with self.assertRaises(cli.Exit) as caught:
             self.close("/nonexistent")
         self.assertEqual(caught.exception.rc, 1)
-        self.assertIn("no run directory /nonexistent", self.last_out)
+        self.assertIn("run /nonexistent matches 0 standing records", self.last_out)
+        self.assertIn("no run directory /nonexistent on box", self.last_out)
         self.assertEqual(self.seen_runs, ["/nonexistent"])
         self.assertEqual(self.calls, [])
 
