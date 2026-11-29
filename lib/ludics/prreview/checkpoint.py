@@ -10,33 +10,32 @@ the same ``hold_of`` policy over local posted review records at hand-back. ``--o
 goes over it silently, and nothing goes over a read that did not answer (exit 3, retried).
 
 THE POSTED FORM, which wavereview.py writes and this module owns (``headed``, ``heading``,
-``label_suffix``, ``parse_verdict``):
+``LABEL_SUFFIX``, ``parse_verdict``): a PR comment whose last non-blank line is the existing #1242
+footer ``(Posted by the wave coordinator, <label> review checkpoint)`` written by
+``pr-review.sh comment --coordinator '<label> review checkpoint'``, whose last non-blank line above
+the footer is the verdict line (THE VERDICT below), and whose first non-blank line is:
   - Standard (ordinary) checkpoint:
-      first non-blank line: ``### Review checkpoint (<kind>): head <sha8>``
-      last non-blank line:  ``(Posted by the wave coordinator, <label> review checkpoint)``
+      ``### Review checkpoint (<kind>): head <sha8>``
   - Measurement-accepted checkpoint (ludics#1412):
-      first non-blank line: ``### Review checkpoint (<kind>, measurement): head <sha40>``
-      last non-blank line:  ``(Posted by the wave coordinator, <label> review checkpoint/measurement)``
-  In both forms ``<kind>`` is ``at-open`` or ``confirm``, and the last non-blank line above the
-  footer is the verdict line (THE VERDICT below). Placing ``/measurement`` after ``review
-  checkpoint`` cannot collide with any valid ordinary reviewer label (an ordinary post always ends
-  in `` review checkpoint)``), while keeping the suffix valid under ``comment.py``'s ``_MODEL``
-  allowlist and preserving the measurement opt-in even when a tagged post's heading is malformed.
+      ``### Review checkpoint (<kind>, measurement): head <sha40>``
+  In both forms ``<kind>`` is ``at-open`` or ``confirm``. Keeping the existing #1242 footer suffix
+  unchanged ensures (a) no ordinary reviewer label (such as ``GPU measurement``) can collide with a
+  measurement checkpoint, and (b) un-upgraded ``pr-review.sh merge`` readers still recognise the
+  comment as a checkpoint post and fail closed on the measurement heading rather than failing open.
 
 THE BOUNDARY, a fail-closed allowlist. Read: the PR's issue comments (REST
 ``issues/<pr>/comments``, every page; a page that is not a list of comments, or a read that does
 not answer, is UNREAD, exit 3, never "no checkpoint"), in the order GitHub lists them (creation).
 A CHECKPOINT POST is a comment whose last non-blank line, stripped, starts with ``(Posted by the
-wave coordinator, `` and ends with either `` review checkpoint)`` (standard) or `` review
-checkpoint/measurement)`` (measurement); every other comment is not read further, the
-coordinator's other posts (footer without either suffix) included. Of a checkpoint post:
+wave coordinator, `` and ends with `` review checkpoint)``; every other comment is not read further,
+the coordinator's other posts (footer without the suffix) included. Of a checkpoint post:
   - recognised headings (first non-blank line, trailing whitespace stripped) are ONLY the two exact
     forms above (``<sha8>`` = 8 lowercase hex digits for standard; ``<sha40>`` = 40 lowercase hex
-    digits for measurement), and heading and footer must agree on measurement vs standard;
-  - any other heading (unknown kind or modifier, wrong SHA length, uppercase hex, extra text, or a
-    heading/footer mismatch on measurement) makes the post an at-open BLOCKING one (carrying
-    measurement if either heading or footer carried it): what it was is unknown, and the doubt
-    holds the merge (``--over-checkpoint`` or a later matching confirm releases it);
+    digits for measurement);
+  - any other heading (unknown kind or modifier, wrong SHA length, uppercase hex, extra text) makes
+    the post an at-open BLOCKING one (preserving ``measurement=True`` when the malformed heading
+    line carries ``, measurement``): what it was is unknown, and the doubt holds the merge
+    (``--over-checkpoint`` or a later matching confirm releases it);
   - a verdict that does not read is blocking (THE VERDICT's own rule).
 
 THE HOLD (``hold_of(posts, head, *, require_measurement=False)``):
@@ -82,7 +81,6 @@ from ludics.prreview.comment import FOOTER_OPENING
 from ludics.prreview.core import GhOk, GhSession, fail, json_stream
 
 LABEL_SUFFIX = " review checkpoint"
-MEASUREMENT_LABEL_SUFFIX = " review checkpoint/measurement"
 KINDS = ("at-open", "confirm")
 ACCEPTANCES = ("measurement",)
 HEADING = re.compile(
@@ -90,15 +88,6 @@ HEADING = re.compile(
     r"|### Review checkpoint \((at-open|confirm), (measurement)\): head ([0-9a-f]{40})"
 )
 VERDICT = re.compile(r"VERDICT: (clean|suggestions|blocking)(?: \((0|[1-9][0-9]{0,8}) blocking, (0|[1-9][0-9]{0,8}) suggestions\))?")
-
-
-def label_suffix(acceptance: str = "") -> str:
-    """The coordinator-footer suffix for ``acceptance`` ("" or "measurement")."""
-    if acceptance == "":
-        return LABEL_SUFFIX
-    if acceptance == "measurement":
-        return MEASUREMENT_LABEL_SUFFIX
-    raise ValueError(f"unknown acceptance {acceptance!r}")
 
 
 def heading(kind: str, sha: str, acceptance: str = "") -> str:
@@ -190,14 +179,7 @@ class Post:
 
 def is_footer(line: str) -> bool:
     line = line.strip()
-    return line.startswith(f"{FOOTER_OPENING}, ") and (
-        line.endswith(f"{LABEL_SUFFIX})") or line.endswith(f"{MEASUREMENT_LABEL_SUFFIX})")
-    )
-
-
-def is_measurement_footer(line: str) -> bool:
-    line = line.strip()
-    return line.startswith(f"{FOOTER_OPENING}, ") and line.endswith(f"{MEASUREMENT_LABEL_SUFFIX})")
+    return line.startswith(f"{FOOTER_OPENING}, ") and line.endswith(f"{LABEL_SUFFIX})")
 
 
 def post_of(url: str, body: str) -> Post | None:
@@ -205,17 +187,13 @@ def post_of(url: str, body: str) -> Post | None:
     lines = [line for line in body.split("\n") if line.strip()]
     if not lines or not is_footer(lines[-1]):
         return None
-    footer_measurement = is_measurement_footer(lines[-1])
-    found = HEADING.fullmatch(lines[0].rstrip())
+    first = lines[0].rstrip()
+    found = HEADING.fullmatch(first)
     if found is None:
-        kind, head, acceptance = "", "", ("measurement" if footer_measurement else "")
+        kind, head = "", ""
+        acceptance = "measurement" if ", measurement" in first else ""
     elif found.group(4) is not None:
-        if footer_measurement:
-            kind, head, acceptance = found.group(3), found.group(5), found.group(4)
-        else:
-            kind, head, acceptance = "", "", "measurement"
-    elif footer_measurement:
-        kind, head, acceptance = "", "", "measurement"
+        kind, head, acceptance = found.group(3), found.group(5), found.group(4)
     else:
         kind, head, acceptance = found.group(1), found.group(2), ""
     return Post(url, kind, head, parse_verdict("\n".join(lines[:-1])), acceptance)

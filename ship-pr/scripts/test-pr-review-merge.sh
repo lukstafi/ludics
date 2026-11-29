@@ -2882,7 +2882,7 @@ test_over_checkpoint_posts_its_reason_before_the_merge_call() {
 
 # ludics#1412: head-bound measurement checkpoints use full 40-hex SHAs and the measurement footer.
 measurement_checkpoint_post() { # <kind> <sha40> <verdict line> [<footer label>]
-  jq -cn --arg kind "$1" --arg head "$2" --arg verdict "$3" --arg label "${4:-Claude Opus 5.5 review checkpoint/measurement}" '
+  jq -cn --arg kind "$1" --arg head "$2" --arg verdict "$3" --arg label "${4:-Claude Opus 5.5 review checkpoint}" '
     {html_url: ("https://github.com/x/pull/7#\($kind)-m-\($head[0:8])"),
      body: ("### Review checkpoint (\($kind), measurement): head \($head)\n\nEvidence checked.\n\n\($verdict)\n\n(Posted by the wave coordinator, \($label))")}'
 }

@@ -141,7 +141,7 @@ from ludics.fleetworker.wavebrief import Part, render, write_atomically
 from ludics.fleetworker.wavelaunch import Record, record_of
 from ludics.fleetworker.waveprep import SHA40, TASK, TEMPLATES, subject
 from ludics.prreview.checkpoint import (
-    ACCEPTANCES, UNREADABLE, Verdict, headed, heading, label_suffix, parse_verdict,
+    ACCEPTANCES, LABEL_SUFFIX, UNREADABLE, Verdict, headed, heading, parse_verdict,
 )
 
 KINDS = ("at-open", "confirm")
@@ -834,7 +834,7 @@ def post(cfg: Config, call: Call) -> str:
     """Step 9's comment: its URL."""
     helper = os.path.join(cfg.checkout, "ship-pr", "scripts", "pr-review.sh")
     done = run([helper, "comment", f"{call.wave.repository}#{call.pr}", "--body-file", call.stem + ".md",
-                "--coordinator", f"{call.review.label}{label_suffix(call.acceptance)}"], capture=True)
+                "--coordinator", f"{call.review.label}{LABEL_SUFFIX}"], capture=True)
     lines = substitution(done.out).splitlines()
     url = lines[-1].strip() if lines else ""
     if done.rc == 0 and url.startswith("https://"):

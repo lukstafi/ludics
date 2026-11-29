@@ -2229,7 +2229,7 @@ class Review(WaveDirCase):
         self.assertTrue(posted.startswith(f"### Review checkpoint (at-open, measurement): head {self.base}\n"), posted)
         self.assertEqual(self.shim_calls[0], [
             "pr-review.sh", "comment", "o/staging#7", "--body-file", self.stem() + ".md",
-            "--coordinator", "Claude Opus 5.5 review checkpoint/measurement",
+            "--coordinator", "Claude Opus 5.5 review checkpoint",
         ])
         rec = json.loads(self.read(self.stem() + ".json"))
         self.assertEqual(rec.get("acceptance"), "measurement")
@@ -2252,7 +2252,7 @@ class Review(WaveDirCase):
         self.assertIn(f"### Review checkpoint (confirm, measurement): head {moved}", confirm_prompt)
         confirm_md = self.read(self.path_of(f"reviews/7-confirm-{moved[:12]}.md"))
         self.assertTrue(confirm_md.startswith(f"### Review checkpoint (confirm, measurement): head {moved}\n"), confirm_md)
-        self.assertEqual(self.shim_calls[0][-1], "Claude Opus 5.5 review checkpoint/measurement")
+        self.assertEqual(self.shim_calls[0][-1], "Claude Opus 5.5 review checkpoint")
         self.assertIn("MERGE NOT CLEARED 7 " + moved, self.read(self.path_of(f"reviews/7-confirm-{moved[:12]}.message.md")))
         # A subsequent --again confirm at moved with clean verdict clears it.
         with self.world(head=moved, verdict="VERDICT: clean"):
@@ -2284,7 +2284,7 @@ class Review(WaveDirCase):
             self.shim_calls.clear()
             rc, out, err = self.review()
             self.assertEqual((rc, len(self.claude.calls())), (0, 0), out + err)
-            self.assertEqual(self.shim_calls[0][-1], "Claude Opus 5.5 review checkpoint/measurement")
+            self.assertEqual(self.shim_calls[0][-1], "Claude Opus 5.5 review checkpoint")
             self.assertEqual(json.loads(self.read(self.stem() + ".json")).get("acceptance"), "measurement")
 
     def test_cached_synthetic_confirm_is_invalidated_by_newer_blocking_at_open_and_confirm_carries_measurement(self) -> None:
@@ -2348,7 +2348,7 @@ class Review(WaveDirCase):
             rc, out, err = self.review(kind="confirm", sha=h2)
             called = len(self.claude.calls())
         self.assertEqual((rc, called), (0, 1), out + err)
-        self.assertEqual(self.shim_calls[0][-1], "Claude Opus 5.5 review checkpoint/measurement")
+        self.assertEqual(self.shim_calls[0][-1], "Claude Opus 5.5 review checkpoint")
         self.assertEqual(json.loads(self.read(self.path_of(f"reviews/7-confirm-{h2[:12]}.json"))).get("acceptance"), "measurement")
 
     def test_a_source_task_is_judged_against_its_brief(self) -> None:

@@ -27,7 +27,7 @@ from unittest import mock
 from ludics import cli, proc
 from ludics.prreview import merge as merge_mod, mergelease
 from ludics.prreview.budget import Budget
-from ludics.prreview.checkpoint import MEASUREMENT_LABEL_SUFFIX, Post, headed, heading, hold_of, parse_verdict, post_of
+from ludics.prreview.checkpoint import Post, headed, heading, hold_of, parse_verdict, post_of
 from ludics.prreview.clock import FuncClock
 from ludics.prreview.core import Config, GhFailed, GhOk, GhSession, GhUnanswered
 from ludics.prreview.drift import Drift
@@ -888,10 +888,8 @@ class Production(unittest.TestCase):
 H = "1f230a8f" + "5" * 32  # a hex head: a checkpoint heading names its sha8
 
 
-def posted(kind: str, head: str, verdict: str, label: str = "", acceptance: str = "") -> dict[str, str]:
+def posted(kind: str, head: str, verdict: str, label: str = "Claude Opus 5.5 review checkpoint", acceptance: str = "") -> dict[str, str]:
     """A checkpoint post as ``wave review`` writes it (checkpoint.py's THE POSTED FORM)."""
-    if not label:
-        label = ("Claude Opus 5.5" + MEASUREMENT_LABEL_SUFFIX) if acceptance == "measurement" else "Claude Opus 5.5 review checkpoint"
     return {"html_url": f"https://github.com/o/r/pull/7#{kind}-{head[:8]}",
             "body": f"{heading(kind, head, acceptance)}\n\nA finding.\n\n{verdict}\n\n(Posted by the wave coordinator, {label})"}
 
@@ -964,24 +962,19 @@ class Checkpoint(unittest.TestCase):
         self.assertEqual((gpu_label.kind, gpu_label.head, gpu_label.acceptance, gpu_label.measurement, gpu_label.blocks),
                          ("at-open", H[:8], "", False, False))
         self.assertIsNone(hold_of([gpu_label], "deadbeef" + "0" * 32), "ordinary label ending in measurement stays ordinary")
-        # Measurement requires full 40-hex SHA; an 8-hex head fails closed as unreadable measurement at-open.
-        short = post_of("u", f"### Review checkpoint (at-open, measurement): head {H[:8]}\n\nVERDICT: clean\n\n"
-                             f"(Posted by the wave coordinator, Claude Opus 5.5{MEASUREMENT_LABEL_SUFFIX})")
-        assert short is not None
-        self.assertEqual((short.kind, short.at_open, short.blocks, short.measurement), ("", True, True, True))
-        # Heading/footer disagreement fails closed while preserving measurement=True.
-        mismatch_a = post_of("u", f"{heading('confirm', H, 'measurement')}\n\nVERDICT: clean\n\n"
-                                  "(Posted by the wave coordinator, Claude Opus 5.5 review checkpoint)")
-        mismatch_b = post_of("u", f"{heading('confirm', H)}\n\nVERDICT: clean\n\n"
-                                  f"(Posted by the wave coordinator, Claude Opus 5.5{MEASUREMENT_LABEL_SUFFIX})")
-        bad_head = post_of("u", f"### Review checkpoint (bad): head {H}\n\nVERDICT: clean\n\n"
-                                f"(Posted by the wave coordinator, Claude Opus 5.5{MEASUREMENT_LABEL_SUFFIX})")
-        for post in (mismatch_a, mismatch_b, bad_head):
+        # Measurement requires full 40-hex SHA; an 8-hex head or malformed measurement heading fails closed
+        # as unreadable blocking measurement at-open.
+        footer = "(Posted by the wave coordinator, Claude Opus 5.5 review checkpoint)"
+        short = post_of("u", f"### Review checkpoint (at-open, measurement): head {H[:8]}\n\nVERDICT: clean\n\n{footer}")
+        bad_kind = post_of("u", f"### Review checkpoint (bad, measurement): head {H}\n\nVERDICT: clean\n\n{footer}")
+        for post in (short, bad_kind):
             assert post is not None
             self.assertEqual((post.kind, post.at_open, post.blocks, post.measurement), ("", True, True, True))
+        # Measurement posts keep the existing #1242 footer so un-upgraded merge readers fail closed on them.
+        self.assertTrue(posted("at-open", H, "VERDICT: clean", acceptance="measurement")["body"].endswith(" review checkpoint)"))
         # headed() enforces the canonical 40-hex measurement heading.
         fixed = headed("confirm", H, f"### Review checkpoint (at-open): head {H[:8]}\n\nVERDICT: clean\n", "measurement")
-        parsed = post_of("u", fixed + f"\n(Posted by the wave coordinator, Claude Opus 5.5{MEASUREMENT_LABEL_SUFFIX})")
+        parsed = post_of("u", fixed + f"\n{footer}")
         assert parsed is not None
         self.assertEqual((parsed.kind, parsed.head, parsed.measurement), ("confirm", H, True))
 
