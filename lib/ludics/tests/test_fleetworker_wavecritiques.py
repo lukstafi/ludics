@@ -121,6 +121,10 @@ class ParseVerdictTests(unittest.TestCase):
             ("malformed zero-catch with bad enum",
              '{"claims":[{"claim":"x","real":"bogus","misattributed":false,"kind":"design","review_would_catch":false,"outcome":"improved","note":"a:1"},],'
              '"value":1,"noise":3,"unique_design_catches":0, broken'),
+            ("malformed non-object claim in array",
+             '{"claims":["invalid"],"value":4,"noise":1,"unique_design_catches":0,}'),
+            ("malformed unclosed claim in array",
+             '{"claims":[{"real":"bogus","value":4,"noise":1,"unique_design_catches":0}'),
             ("valid followed by schema-invalid",
              json.dumps(_sample_verdict(value=4, unique=1)) + "\n" + json.dumps({**_sample_verdict(value=4, unique=1), "value": 99})),
         ):
@@ -880,6 +884,17 @@ class EndToEndAuditCritiquesTests(unittest.TestCase):
         self.assertIn("FROZEN ANSWER t106", out_f)
         self.assertIn("claim 1: [yes/design/review_catches=False/improved]", out_f)
         self.assertNotIn("MUTATED", out_f)
+
+        # Adding a 3rd model with <6 entries sets ready=False, yet the already-frozen spot-check stays visible.
+        e_third = _make_ledger_entry("w2", "t301", "opus", 4, 1, 1)
+        e_third["worker_kind"] = "claude"
+        ledger_f["entries"].append(e_third)
+        wavecritiques.save_ledger(table_f, ledger_f)
+        rc_3, out_3, err_3 = self._run_cmd([self.wave_path, "--table", table_f], {"wave": "w1", "tasks": []})
+        self.assertEqual((rc_3, err_3), (0, ""))
+        self.assertIn("READY: no", out_3)
+        self.assertIn("SPOT-CHECK PACKET", out_3)
+        self.assertIn("FROZEN CRITIQUE t106", out_3)
 
 
 if __name__ == "__main__":

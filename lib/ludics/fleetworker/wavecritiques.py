@@ -649,47 +649,63 @@ def _extract_single_int(pattern: re.Pattern[str], text: str, lo: int, hi: int | 
 def _recover_claims_fallback(text: str) -> tuple[list[dict[str, Any]] | None, str]:
     """Recover individual claim dicts inside ``"claims": [...]`` via ``raw_decode`` then closed regex.
 
-    Fails closed (returns ``(None, reason)``) if any claim object inside ``"claims"`` has invalid
-    schema or enum values rather than silently dropping bad claims.
+    Fails closed (returns ``(None, reason)``) if ``"claims"`` is absent, unterminated, or contains
+    any non-object, unclosed, or schema-invalid member rather than silently dropping it.
     """
     m = _RE_CLAIMS_START.search(text)
     if m is None:
-        return [], ""
+        return None, "missing claims array"
     tail = text[m.end():]
-    dec = json.JSONDecoder()
-    claims: list[dict[str, Any]] = []
-    prev_end = 0
-    pos = tail.find("{")
-    saw_malformed_block = False
-    while pos != -1:
-        if "]" in tail[prev_end:pos]:
-            break
-        try:
-            obj, end = dec.raw_decode(tail, pos)
-        except ValueError:
-            saw_malformed_block = True
-            pos = tail.find("{", pos + 1)
-            continue
-        checked = _validate_claim(obj)
-        if checked is None:
-            return None, "invalid claim object inside claims array"
-        claims.append(checked)
-        prev_end = end
-        pos = tail.find("{", end)
 
-    if claims and not saw_malformed_block:
-        return claims, ""
-
-    # Narrow per-object regex fallback when braces hold minor syntax errors (e.g. trailing comma).
-    # Bound scan to the claims section before top-level scalar keys so trailing objects are ignored.
+    # Locate the closing ']' of the claims array before top-level scalar keys.
     end_bound = len(tail)
     for pat in (_RE_VALUE, _RE_NOISE, _RE_UNIQUE):
         m_end = pat.search(tail)
         if m_end is not None and m_end.start() < end_bound:
             end_bound = m_end.start()
-    claims_slice = tail[:end_bound]
+    prefix = tail[:end_bound]
+    close_idx = prefix.rfind("]")
+    if close_idx == -1:
+        return None, "unterminated claims array"
+    interior = prefix[:close_idx]
+    if not interior.strip():
+        return [], ""
+
+    # First try raw_decode across every claim object inside the array interior.
+    dec = json.JSONDecoder()
+    claims: list[dict[str, Any]] = []
+    spans: list[tuple[int, int]] = []
+    pos = interior.find("{")
+    saw_syntax_error = False
+    while pos != -1:
+        try:
+            obj, end = dec.raw_decode(interior, pos)
+        except ValueError:
+            saw_syntax_error = True
+            break
+        checked = _validate_claim(obj)
+        if checked is None:
+            return None, "invalid claim object inside claims array"
+        claims.append(checked)
+        spans.append((pos, end))
+        pos = interior.find("{", end)
+
+    if not saw_syntax_error:
+        # Verify nothing besides commas and whitespace sits outside the decoded claim objects.
+        cursor = 0
+        leftover: list[str] = []
+        for s, e in spans:
+            leftover.append(interior[cursor:s])
+            cursor = e
+        leftover.append(interior[cursor:])
+        if not "".join(leftover).strip(" \t\r\n,"):
+            return claims, ""
+        return None, "unrecoverable non-object member inside claims array"
+
+    # Narrow per-object regex fallback when claim braces hold minor syntax errors (e.g. trailing comma).
     recovered: list[dict[str, Any]] = []
-    for block_match in _RE_CLAIM_BLOCK.finditer(claims_slice):
+    spans = []
+    for block_match in _RE_CLAIM_BLOCK.finditer(interior):
         block = block_match.group(0)
         m_real = _RE_FIELD_REAL.search(block)
         m_kind = _RE_FIELD_KIND.search(block)
@@ -712,6 +728,15 @@ def _recover_claims_fallback(text: str) -> tuple[list[dict[str, Any]] | None, st
             "outcome": outcome,
             "note": _unescape_json_str(m_note.group(1)) if m_note else "",
         })
+        spans.append((block_match.start(), block_match.end()))
+    cursor = 0
+    leftover = []
+    for s, e in spans:
+        leftover.append(interior[cursor:s])
+        cursor = e
+    leftover.append(interior[cursor:])
+    if "".join(leftover).strip(" \t\r\n,"):
+        return None, "unrecoverable or unclosed member inside claims array"
     return recovered, ""
 
 
@@ -1946,48 +1971,48 @@ def format_report(
         lines.append(
             f"READY: yes ({counts_s}; compare exact means against the rule: < 1 vs ~2 real design catches per critique)"
         )
-        spot = cast(dict[str, Any] | None, summary["spot_check"])
-        if spot is not None:
-            decision = cast(dict[str, Any] | None, spot.get("decision"))
-            lines.append(f"SPOT-CHECK PACKET {spot['id']} (seed={spot['seed']}, frozen in {table_path}):")
-            for item in cast(list[dict[str, Any]], summary["spot_check_details"]):
+    spot = cast(dict[str, Any] | None, summary["spot_check"])
+    if spot is not None:
+        decision = cast(dict[str, Any] | None, spot.get("decision"))
+        lines.append(f"SPOT-CHECK PACKET {spot['id']} (seed={spot['seed']}, frozen in {table_path}):")
+        for item in cast(list[dict[str, Any]], summary["spot_check_details"]):
+            lines.append(
+                f"  - [{item['role']}] {item['wave']} {item['task']} ({item['issue']} PR #{item['pr']}) "
+                f"worker={item['worker_model']} critic={item['critic_model']} judge={item['judge_family']} "
+                f"value={item['value']} noise={item['noise']} unique_design={item['unique_design_catches']}"
+            )
+            if item.get("summary"):
+                lines.append(f"    summary: {item['summary']}")
+            for idx, cl in enumerate(cast(list[dict[str, Any]], item.get("claims", [])), 1):
                 lines.append(
-                    f"  - [{item['role']}] {item['wave']} {item['task']} ({item['issue']} PR #{item['pr']}) "
-                    f"worker={item['worker_model']} critic={item['critic_model']} judge={item['judge_family']} "
-                    f"value={item['value']} noise={item['noise']} unique_design={item['unique_design_catches']}"
+                    f"    claim {idx}: [{cl.get('real')}/{cl.get('kind')}/"
+                    f"review_catches={cl.get('review_would_catch')}/{cl.get('outcome')}] "
+                    f"{cl.get('claim', '')} ({cl.get('note', '')})"
                 )
-                if item.get("summary"):
-                    lines.append(f"    summary: {item['summary']}")
-                for idx, cl in enumerate(cast(list[dict[str, Any]], item.get("claims", [])), 1):
-                    lines.append(
-                        f"    claim {idx}: [{cl.get('real')}/{cl.get('kind')}/"
-                        f"review_catches={cl.get('review_would_catch')}/{cl.get('outcome')}] "
-                        f"{cl.get('claim', '')} ({cl.get('note', '')})"
-                    )
-                crit_text = str(item.get("critique_text") or "").strip()
-                ans_text = str(item.get("reconciled_answer_text") or "").strip()
-                if crit_text:
-                    lines.append("    --- frozen critique ---")
-                    lines.extend(f"    {ln}" for ln in crit_text.splitlines())
-                if ans_text:
-                    lines.append("    --- frozen worker answers ---")
-                    lines.extend(f"    {ln}" for ln in ans_text.splitlines())
-            if decision is None:
-                lines.append(
-                    "DECISION: pending maintainer spot-check — inspect the critiques with worker answers above, "
-                    "then record agree/disagree via --record-decision agree|disagree --reason <text> "
-                    "(on agree, set profiles.<name>.critic in wave.json for later waves; on disagree, nothing switches)."
-                )
-            elif decision.get("verdict") == "disagree":
-                lines.append(
-                    f"DECISION: DISAGREE recorded at {decision.get('recorded_at')} — nothing switches "
-                    f"(reason: {decision.get('reason')})"
-                )
-            else:
-                lines.append(
-                    f"DECISION: AGREE recorded at {decision.get('recorded_at')} — ready to set "
-                    f"profiles.<name>.critic in later wave files (reason: {decision.get('reason')})"
-                )
+            crit_text = str(item.get("critique_text") or "").strip()
+            ans_text = str(item.get("reconciled_answer_text") or "").strip()
+            if crit_text:
+                lines.append("    --- frozen critique ---")
+                lines.extend(f"    {ln}" for ln in crit_text.splitlines())
+            if ans_text:
+                lines.append("    --- frozen worker answers ---")
+                lines.extend(f"    {ln}" for ln in ans_text.splitlines())
+        if decision is None:
+            lines.append(
+                "DECISION: pending maintainer spot-check — inspect the critiques with worker answers above, "
+                "then record agree/disagree via --record-decision agree|disagree --reason <text> "
+                "(on agree, set profiles.<name>.critic in wave.json for later waves; on disagree, nothing switches)."
+            )
+        elif decision.get("verdict") == "disagree":
+            lines.append(
+                f"DECISION: DISAGREE recorded at {decision.get('recorded_at')} — nothing switches "
+                f"(reason: {decision.get('reason')})"
+            )
+        else:
+            lines.append(
+                f"DECISION: AGREE recorded at {decision.get('recorded_at')} — ready to set "
+                f"profiles.<name>.critic in later wave files (reason: {decision.get('reason')})"
+            )
     return "\n".join(lines)
 
 
