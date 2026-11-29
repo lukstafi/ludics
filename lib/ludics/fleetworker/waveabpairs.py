@@ -82,18 +82,24 @@ SCRUBBING BOUNDARY (closed allowlist of forms):
       ``A-task.md``/``B-task.md`` AND ``A.diff``/``B.diff`` so odd/even issue-number parity cannot
       leak through comments or docstrings in exported diffs.
   - **Word boundaries (symmetric for Markdown underscore emphasis)**:
-    - Left boundary: ``(?<![A-Za-z0-9_])(?P<lead>_*)`` (preserving leading emphasis underscores via
-      ``\\g<lead>``), rejecting ``[A-Za-z0-9]`` and ``[A-Za-z0-9]_+``. Bare ``#<N>`` additionally
-      rejects a directly preceding ``/`` (``(?P<lead>(?<![A-Za-z0-9_])_+|(?<![A-Za-z0-9_/]))``).
+    - Left boundary: ``(?<![A-Za-z0-9_])(?P<lead>_*?)`` (lazy so an explicit scrub term starting
+      with ``_`` matches whole before leading underscores are treated as emphasis; leading emphasis
+      underscores are preserved via ``\\g<lead>``), rejecting ``[A-Za-z0-9]`` and
+      ``[A-Za-z0-9]_+``. Short ``<repo>#<N>`` and bare ``#<N>`` self-references additionally reject
+      a preceding ``/`` (``(?<![A-Za-z0-9_/])(?P<lead>_*?)``) so qualified references to other
+      repositories (``other/proj#10``, ``other/_proj#10``) and URL/path fragments (``/#10``,
+      ``https://example.com/docs/_#10``) stay intact.
     - Right boundary: ``(?![A-Za-z0-9]|_+[A-Za-z0-9])``, rejecting ``[A-Za-z0-9]`` and
       ``_+[A-Za-z0-9]``.
     - Thus Markdown underscore emphasis (``_#10_``, ``__#10__``, ``_proj#10_``,
       ``_upstream/proj#10_``, ``_Claude_``, ``__Codex__``, ``_tracked in #101_``) redacts cleanly,
-      while identifier/fragment continuations and path-prefixed forms (``foo_#10``, ``foo__#10``,
-      ``foo_codex``, ``codex_bar``, ``/#10``, ``#101abc``, ``#10_flag``, ``proj#10_sec``) stay
-      intact. Emphasis matching does not parse balanced Markdown spans, so a token directly
-      following a standalone leading ``_`` (such as ``_Codex`` in ``_Codex wrote this_``) redacts
-      the token while keeping the leading ``_``.
+      while identifier/fragment continuations and slash-prefixed forms (``foo_#10``, ``foo__#10``,
+      ``foo_codex``, ``codex_bar``, ``/#10``, ``https://example.com/docs/_#10``,
+      ``other/_proj#10``, ``#101abc``, ``#10_flag``, ``proj#10_sec``) stay intact. Emphasis
+      matching does not parse balanced Markdown spans, so a token directly following a standalone
+      leading ``_`` (such as ``_Codex`` in ``_Codex wrote this_``) redacts the token while keeping
+      the leading ``_``; conversely, a bare ``#<N>`` or short ``<repo>#<N>`` immediately after
+      ``/`` with no space (such as ``_#20_/_#10_``) is left intact by the slash guard.
   - **Recognised forms (closed)**:
     1. ``Co-Authored-By:`` lines (``(?im)^Co-Authored-By:[^\\n]*$`` -> ``Co-Authored-By: [agent]``).
     2. Arm-prefixed branch names (``(?i)<left>(?:codex|claude|gemini)/[A-Za-z0-9_-](?:[A-Za-z0-9._-]*[A-Za-z0-9_-])?(?<!_)``
@@ -167,12 +173,14 @@ AB_PART_NAMES: dict[str, frozenset[str]] = {
 # (foo_codex, foo__#10, #101abc, #10_flag, proj#10_sec, codex__bar), while still redacting inside
 # Markdown underscore emphasis delimiters (_#10_, __proj#10__, _Claude_, __Codex__). Python's re
 # engine requires fixed-width lookbehind, so the left boundaries capture any leading emphasis
-# underscores after a non-word position in group ``lead`` and replacements preserve them via
-# ``\g<lead>``.
-_NON_WORD_LEFT = r"(?<![A-Za-z0-9_])(?P<lead>_*)"
-# Bare #N additionally rejects a directly preceding '/' (path/URL fragments such as /#10), while
-# still redacting underscore-italicised forms like _#10_ or _#20_/_#10_.
-_BARE_REF_LEFT = r"(?P<lead>(?<![A-Za-z0-9_])_+|(?<![A-Za-z0-9_/]))"
+# underscores after a non-word position in group ``lead`` (lazy so explicit terms starting with
+# ``_`` match whole before leading underscores are treated as emphasis) and replacements preserve
+# them via ``\g<lead>``.
+_NON_WORD_LEFT = r"(?<![A-Za-z0-9_])(?P<lead>_*?)"
+# Short <repo>#N and bare #N additionally reject a preceding '/' so unrelated qualified refs
+# (other/proj#10, other/_proj#10) and URL/path fragments (/#10, https://example.com/docs/_#10)
+# stay intact.
+_NO_SLASH_LEFT = r"(?<![A-Za-z0-9_/])(?P<lead>_*?)"
 _NON_WORD_RIGHT = r"(?![A-Za-z0-9]|_+[A-Za-z0-9])"
 
 _CO_AUTHORED_RE = re.compile(r"(?im)^Co-Authored-By:[^\n]*$")
@@ -1007,8 +1015,9 @@ def scrub_text(text: str, dynamic_terms: tuple[str, ...] = ()) -> tuple[str, int
     hits += n
 
     if dynamic_terms:
+        ordered_terms = sorted(dynamic_terms, key=lambda s: (-len(s), s.lower()))
         dyn_pattern = re.compile(
-            rf"(?i){_NON_WORD_LEFT}(?:" + "|".join(re.escape(t) for t in dynamic_terms) + rf"){_NON_WORD_RIGHT}"
+            rf"(?i){_NON_WORD_LEFT}(?:" + "|".join(re.escape(t) for t in ordered_terms) + rf"){_NON_WORD_RIGHT}"
         )
         text, n = dyn_pattern.subn(r"\g<lead>[agent]", text)
         hits += n
@@ -1042,12 +1051,13 @@ def scrub_self_references(text: str, cand: Candidate) -> tuple[str, int]:
         # Full owner/repo#N references.
         (re.compile(rf"(?i){_NON_WORD_LEFT}{re.escape(cand.issue_ref)}{_NON_WORD_RIGHT}"), r"\g<lead>[this-issue]"),
         (re.compile(rf"(?i){_NON_WORD_LEFT}{re.escape(f'{cand.repository}#{cand.pr}')}{_NON_WORD_RIGHT}"), r"\g<lead>[this-pr]"),
-        # Short repo-name#N references (e.g. ludics#1274, proj#101).
-        (re.compile(rf"(?i){_NON_WORD_LEFT}{re.escape(issue_repo_name)}#{cand.issue_number}{_NON_WORD_RIGHT}"), r"\g<lead>[this-issue]"),
-        (re.compile(rf"(?i){_NON_WORD_LEFT}{re.escape(pr_repo_name)}#{cand.pr}{_NON_WORD_RIGHT}"), r"\g<lead>[this-pr]"),
-        # Bare #N references.
-        (re.compile(rf"{_BARE_REF_LEFT}#{cand.issue_number}{_NON_WORD_RIGHT}"), r"\g<lead>[this-issue]"),
-        (re.compile(rf"{_BARE_REF_LEFT}#{cand.pr}{_NON_WORD_RIGHT}"), r"\g<lead>[this-pr]"),
+        # Short repo-name#N references (e.g. ludics#1274, proj#101); _NO_SLASH_LEFT keeps
+        # unrelated qualified references (other/proj#10, other/_proj#10) intact.
+        (re.compile(rf"(?i){_NO_SLASH_LEFT}{re.escape(issue_repo_name)}#{cand.issue_number}{_NON_WORD_RIGHT}"), r"\g<lead>[this-issue]"),
+        (re.compile(rf"(?i){_NO_SLASH_LEFT}{re.escape(pr_repo_name)}#{cand.pr}{_NON_WORD_RIGHT}"), r"\g<lead>[this-pr]"),
+        # Bare #N references; _NO_SLASH_LEFT preserves path/URL fragments (/#10, /docs/_#10).
+        (re.compile(rf"{_NO_SLASH_LEFT}#{cand.issue_number}{_NON_WORD_RIGHT}"), r"\g<lead>[this-issue]"),
+        (re.compile(rf"{_NO_SLASH_LEFT}#{cand.pr}{_NON_WORD_RIGHT}"), r"\g<lead>[this-pr]"),
     ]
     if cand.wave and cand.wave != "<unknown>":
         replacements.append((re.compile(rf"{_NON_WORD_LEFT}{re.escape(cand.wave)}{_NON_WORD_RIGHT}"), r"\g<lead>[wave]"))

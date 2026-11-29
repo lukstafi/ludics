@@ -422,21 +422,21 @@ class TestScrubAndSides(unittest.TestCase):
             task_dict={},
         )
         # Self-references in single/double underscore emphasis redact cleanly while
-        # identifier-joined and path-prefixed forms stay intact.
+        # identifier-joined, unrelated qualified, and path/URL-prefixed forms stay intact.
         self_ref_prose = (
-            "See _#10_, __#10__, (_#20_), _#20_/_#10_, _#10 tracks this_.\n"
+            "See _#10_, __#10__, (_#20_), _#20_ / _#10_, _#10 tracks this_.\n"
             "Refs _proj#10_, __proj#10__, _proj#20_, _upstream/proj#10_, __upstream/proj#10__, _fork/proj#20_.\n"
             "Wave _w-1_, __w-1__, task _t10_, __t10__.\n"
-            "Keep foo_#10, foo__#10, foo___#10, 1_#10, /#10, path/#10, https://example.com/a/#10.\n"
-            "Keep foo_proj#10, foo__proj#10, foo_t10, t10_bar, foo_w-1, w-1_bar.\n"
+            "Keep foo_#10, foo__#10, foo___#10, 1_#10, /#10, path/#10, https://example.com/a/#10, https://example.com/docs/_#10.\n"
+            "Keep other/proj#10, other/_proj#10, foo_proj#10, foo__proj#10, foo_t10, t10_bar, foo_w-1, w-1_bar.\n"
             "Keep _foo_#10_, _#10_flag_, _foo_proj#10_, _proj#10_sec_.\n"
         )
         expected_self_ref = (
-            "See _[this-issue]_, __[this-issue]__, (_[this-pr]_), _[this-pr]_/_[this-issue]_, _[this-issue] tracks this_.\n"
+            "See _[this-issue]_, __[this-issue]__, (_[this-pr]_), _[this-pr]_ / _[this-issue]_, _[this-issue] tracks this_.\n"
             "Refs _[this-issue]_, __[this-issue]__, _[this-pr]_, _[this-issue]_, __[this-issue]__, _[this-pr]_.\n"
             "Wave _[wave]_, __[wave]__, task _[task]_, __[task]__.\n"
-            "Keep foo_#10, foo__#10, foo___#10, 1_#10, /#10, path/#10, https://example.com/a/#10.\n"
-            "Keep foo_proj#10, foo__proj#10, foo_t10, t10_bar, foo_w-1, w-1_bar.\n"
+            "Keep foo_#10, foo__#10, foo___#10, 1_#10, /#10, path/#10, https://example.com/a/#10, https://example.com/docs/_#10.\n"
+            "Keep other/proj#10, other/_proj#10, foo_proj#10, foo__proj#10, foo_t10, t10_bar, foo_w-1, w-1_bar.\n"
             "Keep _foo_#10_, _#10_flag_, _foo_proj#10_, _proj#10_sec_.\n"
         )
         scrubbed_refs, ref_hits = waveabpairs.scrub_self_references(self_ref_prose, cand)
@@ -445,32 +445,33 @@ class TestScrubAndSides(unittest.TestCase):
 
     def test_underscore_emphasis_scrub_text_boundaries(self) -> None:
         # Model, agent, profile, and branch names in underscore emphasis redact while
-        # identifier-joined forms stay intact.
+        # identifier-joined forms stay intact, and exact underscore-prefixed scrub terms
+        # take precedence over treating their leading '_' as emphasis.
         agent_prose = (
             "Arms _Claude_, _Codex_, __Claude__, __Codex__, _Claude_/_Codex_.\n"
             "Combos _Claude Opus 5.5_, _Opus 5.5_, _Codex wrote this_, _written by Claude_.\n"
             "Models _gpt-6.2-sol_, __claude-opus-5-5__, _gemini-4-neon-high_, _gpt-6.2_.\n"
             "Branches _codex/w1125-999_, __gemini/w1125-1274__.\n"
-            "Dynamic _canaryprof_, __custom-arm-v9__, _foo_bar_.\n"
+            "Dynamic _canaryprof_, __custom-arm-v9__, _foo_bar_, _custom/private-v9, _custom_.\n"
             "Keep foo_codex, foo__codex, foo___codex, codex_bar, codex__bar, foo_claude_bar.\n"
             "Keep _foo_codex_, _codex_bar_, foo_canaryprof, canaryprof_bar, x_foo_bar, foo_bar_x.\n"
-            "Keep foo_codex/w1125-999, foo_gpt-6.2.\n"
+            "Keep foo_codex/w1125-999, foo_gpt-6.2, foo_custom/private-v9.\n"
         )
         expected_agents = (
             "Arms _[agent]_, _[agent]_, __[agent]__, __[agent]__, _[agent]_/_[agent]_.\n"
             "Combos _[agent]_, _[agent]_, _[agent] wrote this_, _written by [agent]_.\n"
             "Models _[agent]_, __[agent]__, _[agent]_, _[agent]_.\n"
             "Branches _[branch]_, __[branch]__.\n"
-            "Dynamic _[agent]_, __[agent]__, _[agent]_.\n"
+            "Dynamic _[agent]_, __[agent]__, _[agent]_, [agent], _[agent]_.\n"
             "Keep foo_codex, foo__codex, foo___codex, codex_bar, codex__bar, foo_claude_bar.\n"
             "Keep _foo_codex_, _codex_bar_, foo_canaryprof, canaryprof_bar, x_foo_bar, foo_bar_x.\n"
-            "Keep foo_codex/w1125-999, foo_gpt-6.2.\n"
+            "Keep foo_codex/w1125-999, foo_gpt-6.2, foo_custom/private-v9.\n"
         )
         scrubbed_agents, agent_hits = waveabpairs.scrub_text(
-            agent_prose, ("canaryprof", "custom-arm-v9", "foo_bar")
+            agent_prose, ("canaryprof", "custom-arm-v9", "foo_bar", "_custom/private-v9", "custom")
         )
         self.assertEqual(scrubbed_agents, expected_agents)
-        self.assertEqual(agent_hits, 20)
+        self.assertEqual(agent_hits, 22)
 
     def test_balanced_sides_and_seed_determinism(self) -> None:
         o1, f1 = waveabpairs.assign_sides(15, 20261125)
