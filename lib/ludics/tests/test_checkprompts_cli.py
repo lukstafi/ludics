@@ -45,7 +45,6 @@ from ludics.tests.checkprompts_cli_harness import (
     ENV,
     FIXTURE_SUITES,
     GIT_BASH,
-    LINK_TARGETS,
     MACOS_WEEKLY,
     NO_NAMES,
     SKILL_SCRIPTS,
@@ -65,6 +64,7 @@ from ludics.tests.checkprompts_cli_harness import (
     edit_line,
     fixture_tree,
     fresh,
+    link_targets,
     map_lines,
     nul_edit,
     read,
@@ -78,6 +78,7 @@ from ludics.tests.checkprompts_cli_harness import (
     slots_tree,
     src_lines,
     tearDownModule,
+    wave_references,
     write,
 )
 
@@ -763,7 +764,7 @@ class SlotCountTest(Case):
     """The mac-studio correctness-slot count the prompts quote, held to the one line of
     fleet-worker.sh it lives in (ludics-lite#160). The tree is the real files, copied, and it is a
     valid root on its own: the real README indexes more skills than it holds, which the index
-    lookup allows; its links all have their targets (LINK_TARGETS); and it carries no fixture, so
+    lookup allows; its links all have their targets (`link_targets()`); and it carries no fixture, so
     no membership obligation comes with it. `native-claude.md` is in it as a file the slot scan
     DISCOVERS rather than requires: it states the count and is held for it."""
 
@@ -1228,7 +1229,7 @@ class SlotCountTest(Case):
 # --- the fleet roster's prose lists (#853) ------------------------------------------------------
 # The planner's home-box sentence and issue-wave's fleet bullet, held to DEFAULT_BOXES in the
 # worker's config.py. The tree is the real files, copied, as the slot tree is: both READMEs for the
-# index lookup, LINK_TARGETS for the link check, and no fleet-worker.sh or fixture, so neither of
+# index lookup, link_targets() for the link check, and no fleet-worker.sh or fixture, so neither of
 # those agreements applies.
 
 ROSTER_SOURCE = "lib/ludics/fleetworker/config.py"
@@ -1250,7 +1251,7 @@ def roster() -> tuple[str, ...]:
 
 def roster_tree(root: str) -> None:
     shutil.rmtree(root, ignore_errors=True)
-    copy_prompts(root, "README.md", "routines/README.md", FLEET, PLANNER, *LINK_TARGETS, ROSTER_SOURCE)
+    copy_prompts(root, "README.md", "routines/README.md", FLEET, PLANNER, *link_targets(), ROSTER_SOURCE)
 
 
 def roster_value(root: str, *, to: str) -> None:
@@ -1344,15 +1345,76 @@ class RosterListsTest(Case):
 # --- ship-pr's staged reading list ---------------------------------------------------------------
 # ship-pr's "What to read when" paragraph and issue-wave's Landing bullet that points to it, held to
 # ship-pr/SKILL.md's headings (post-wave chip of ludics#949). The tree is the real files, copied:
-# both READMEs for the index lookup, LINK_TARGETS (ship-pr/SKILL.md among them) for the link check.
+# both READMEs for the index lookup, link_targets() (ship-pr/SKILL.md among them) for the link check.
 
 SHIP = "ship-pr/SKILL.md"
 READ_WHEN_AGREE = f"the reading list and its pointer name are headings of {SHIP}"
+WAVE_SKILL_TARGET = re.compile(r"\]\((?:\./)?\.\./SKILL\.md(?:#[^)\s]*)?\)")
 
 
 def reading_tree(root: str) -> None:
     shutil.rmtree(root, ignore_errors=True)
-    copy_prompts(root, "README.md", "routines/README.md", FLEET, *LINK_TARGETS)
+    copy_prompts(root, "README.md", "routines/README.md", FLEET, *link_targets())
+
+
+def _is_escaped(line: str, index: int) -> bool:
+    backslashes = 0
+    k = index - 1
+    while k >= 0 and line[k] == "\\":
+        backslashes += 1
+        k -= 1
+    return backslashes % 2 == 1
+
+
+def _strip_wave_skill_links_in_line(line: str) -> tuple[str, int]:
+    stripped = 0
+    pos = 0
+    while (m := WAVE_SKILL_TARGET.search(line, pos)) is not None:
+        close_idx = m.start()
+        if _is_escaped(line, close_idx):
+            pos = close_idx + 2
+            continue
+        depth = 0
+        open_idx = -1
+        for k in range(close_idx - 1, -1, -1):
+            c = line[k]
+            if c not in "[]" or _is_escaped(line, k):
+                continue
+            if c == "]":
+                depth += 1
+            elif depth == 0:
+                open_idx = k
+                break
+            else:
+                depth -= 1
+        if open_idx < 0:
+            pos = m.end()
+            continue
+        label = line[open_idx + 1 : close_idx]
+        line = line[:open_idx] + label + line[m.end() :]
+        pos = open_idx + len(label)
+        stripped += 1
+    return line, stripped
+
+
+def strip_wave_skill_links(root: str) -> int:
+    """Replaces ``[label](../SKILL.md)`` and ``[label](../SKILL.md#anchor)`` links (including
+    labels with balanced or escaped brackets) with their label across every copied
+    ``issue-wave/references/*.md`` file in ``root``."""
+    stripped = 0
+    for rel in wave_references(root):
+        path = os.path.join(root, rel)
+        before = read(path)
+        out: list[str] = []
+        file_hits = 0
+        for line in before.split("\n"):
+            new_line, hits = _strip_wave_skill_links_in_line(line)
+            out.append(new_line)
+            file_hits += hits
+        if file_hits:
+            write(path, "\n".join(out))
+            stripped += file_hits
+    return stripped
 
 
 def read_when(root: str, *, append_text: str) -> None:
@@ -1425,12 +1487,10 @@ class ReadingListTest(Case):
     def test_obligations(self) -> None:
         R = self.root
         os.remove(f"{R}/{FLEET}")
-        # This case deliberately removes the wave prompt, so the one reference link to it
-        # (coordinator-kit.md's pairing paragraph, #1162) is cut from the fixture too: the
-        # obligation under test is the shipping reading list alone. Another link to it added later
-        # fails this case loudly.
-        rewrite(R, "issue-wave/references/coordinator-kit.md", pattern=r"\[Decision gate\]\(\.\./SKILL\.md#[^)]*\)", repl="Decision gate")
-        rewrite(R, "issue-wave/references/ab-judging.md", pattern=r"\[Codex model choice\]\(\.\./SKILL\.md#[^)]*\)", repl="Codex model choice")
+        # This case deliberately removes the wave prompt, so every reference link back to it
+        # (`../SKILL.md`, anchored or bare) is stripped uniformly across the copied references:
+        # the obligation under test is the shipping reading list alone (#1389).
+        strip_wave_skill_links(R)
         self.expect("without issue-wave, the paragraph alone is held", 0, READ_WHEN_AGREE)
         fresh(R)
         self.lacks(f"a root without {SHIP} carries no reading-list obligation", "What to read when", run(CP, R))
@@ -1439,7 +1499,7 @@ class ReadingListTest(Case):
 # --- the installed-routine drift guard -----------------------------------------------------------
 # ludics-lite#199: each routine sync-routines.sh installs opens by running it and reading its own
 # drift, and nothing but this check stops that step being edited away. Both READMEs come along
-# because the index lookup wants them and LINK_TARGETS because the link check does; no fixture and
+# because the index lookup wants them and link_targets() because the link check does; no fixture and
 # no fleet-worker.sh, so neither of those two agreements applies.
 
 
@@ -1558,7 +1618,7 @@ class DriftGuardTest(Case):
 # --- the post-merge-cleanup option register ------------------------------------------------------
 # ludics-lite#276 added `--regenerable` to post-merge-cleanup.sh's usage() and to ship-pr/SKILL.md
 # by hand, in the PR that found the prompt's prose about the base-owner gate had been false for two
-# PRs already. Both READMEs come along for the index lookup and LINK_TARGETS for the link check;
+# PRs already. Both READMEs come along for the index lookup and link_targets() for the link check;
 # no fixture, no worker, no sync script.
 
 CLEANUP_HELPER = "ship-pr/scripts/post-merge-cleanup.sh"
@@ -1608,7 +1668,7 @@ def cleanup() -> Cleanup:
 
 def cleanup_tree(root: str) -> None:
     shutil.rmtree(root, ignore_errors=True)
-    copy_prompts(root, "README.md", "routines/README.md", CLEANUP_PROMPT, *LINK_TARGETS)
+    copy_prompts(root, "README.md", "routines/README.md", CLEANUP_PROMPT, *link_targets())
     c = cleanup()
     helper = os.path.join(root, CLEANUP_HELPER)
     write(helper, f"#!/usr/bin/env bash\ncat >&2 <<'CLEANUP_USAGE_TEXT'\n{c.usage}\nCLEANUP_USAGE_TEXT\nexit {c.rc}\n")
