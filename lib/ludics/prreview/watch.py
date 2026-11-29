@@ -16,9 +16,9 @@ parent commit (``git show 14f2ca7:ship-pr/scripts/pr-review.sh``); read them bef
   ``original_commit_id``, ``review``'s ``commit_id``, ``summary``'s ``Reviewed commit:`` footer)
   match ``head.sha`` by prefix (``item_about_head``). Unstamped reviewer issue comments
   (``commit=-``) are treated as ``NOT about head`` only through ``state.comment_about_other_head``'s
-  fail-closed allowlist (``INIT_FAILURE_GIT_RE`` naming another ``Provided git ref``,
-  ``INIT_FAILURE_ENV_RE`` or ref-less ``INIT_FAILURE_GIT_RE`` at/before the head's readable arrival
-  floor, and ``COMMITLESS_RECEIPT_RE`` strictly before that floor). Any other unstamped comment,
+  fail-closed allowlist (``INIT_FAILURE_GIT_RE`` naming another ``Provided git ref``, or
+  ``INIT_FAILURE_ENV_RE``, ref-less ``INIT_FAILURE_GIT_RE``, or ``COMMITLESS_RECEIPT_RE`` strictly
+  before the head's readable arrival floor). Any other unstamped comment, same-second ties,
   any unstamped ``inline``/``review`` item, an unread head, or an unreadable/future commit date
   stays actionable and ends the wait as before;
 - every verdict that says "nothing is coming" polls once more first, re-reads the state, and is
@@ -427,6 +427,7 @@ class Watch:
             # Unread, an item is what it always was: activity the wait ends on.
             reviewer_comments = dict[str, Json]()
             failures = set[str]()
+        round_commit_dates: dict[str, str] = {}
         for entry in result.items.split():
             kind = _upto(entry, ":")
             rest = _after(entry, ":")
@@ -445,7 +446,9 @@ class Watch:
                 comment = reviewer_comments.get(ident)
                 if comment is not None:
                     try:
-                        about = not comment_about_other_head(self.ctx, comment, head)
+                        about = not comment_about_other_head(
+                            self.ctx, comment, head, round_commit_dates=round_commit_dates
+                        )
                     except JqError:
                         about = True
             if about:

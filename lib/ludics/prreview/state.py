@@ -1315,7 +1315,13 @@ def is_init_failure(comment: Json) -> bool:
     return not _is_summary(comment) and bool(_INIT_FAILURE.search(body_of(comment)))
 
 
-def comment_about_other_head(ctx: Ctx, comment: Json, head: Head) -> bool:
+def comment_about_other_head(
+    ctx: Ctx,
+    comment: Json,
+    head: Head,
+    *,
+    round_commit_dates: dict[str, str] | None = None,
+) -> bool:
     """Is an unstamped reviewer issue comment (``commit=-`` in ``poll``) provably about an earlier
     head, so ``watch`` scrolls past it as ``NOT about head`` rather than ending the wait
     (ludics#1403)?
@@ -1324,20 +1330,22 @@ def comment_about_other_head(ctx: Ctx, comment: Json, head: Head) -> bool:
     shape whose head binding this module already defines, and only when ``head.sha`` is read:
     - ``INIT_FAILURE_GIT_RE`` naming ``Provided git ref <sha>`` (``_INIT_FAILURE_REF``): True when
       that ref and ``head.sha`` do not share a prefix either way (no commit-date read needed).
-    - ``INIT_FAILURE_ENV_RE`` or a ref-less ``INIT_FAILURE_GIT_RE``: True when ``created_at`` is a
-      valid GitHub ISO timestamp (``_ISO_STAMP``), ``head``'s commit date reads
-      (``age_of(head_at, now) is not None``), and ``instant(created_at) <= instant(floor)`` where
-      ``floor`` is ``_arrival_floor(ctx, head_at, head.created)`` (the complement of
-      ``status_state``'s env-failure attribution).
-    - ``COMMITLESS_RECEIPT_RE`` (ludics#815): True under the same timestamp and readable-``head_at``
-      conditions when ``instant(created_at) < instant(floor)`` (matching ``_receipt_binding``'s
-      earlier-head check).
+    - ``INIT_FAILURE_ENV_RE``, a ref-less ``INIT_FAILURE_GIT_RE``, or ``COMMITLESS_RECEIPT_RE``
+      (ludics#815): True when ``created_at`` is a valid GitHub ISO timestamp (``_ISO_STAMP``),
+      ``head``'s commit date reads (``age_of(head_at, now) is not None``), and
+      ``instant(created_at) < instant(floor)`` where ``floor`` is
+      ``_arrival_floor(ctx, head_at, head.created)``. Strict ``<`` leaves same-second ties
+      actionable rather than advancing the watermark past a failure posted in the same second the
+      PR opened or the head was committed.
+
+    When ``round_commit_dates`` is supplied by one poll round, a commit-date read (including an
+    empty failed answer) is reused across that poll so an outage does not multiply retry delays;
+    successful reads remain cached on ``ctx.commit_dates`` across polls.
 
     Not read / returns False (fail-closed): any other reviewer comment (arbitrary findings prose or
     unrecognized connector messages), an unread head (``not head.sha``), an unreadable or future
     ``head_at``, an unreadable ``created_at``, a ``Provided git ref`` matching ``head.sha``, or a
-    time-attributed comment at/after ``floor`` (``> floor`` for init failures, ``>= floor`` for
-    commit-less receipts)."""
+    time-attributed comment at or after ``floor``."""
     if not head.sha or not login_is(comment, ctx.reviewer) or _is_summary(comment):
         return False
     body = body_of(comment)
@@ -1353,13 +1361,16 @@ def comment_about_other_head(ctx: Ctx, comment: Json, head: Head) -> bool:
     at = idx(comment, "created_at")
     if not isinstance(at, str) or not _ISO_STAMP.fullmatch(at):
         return False
-    head_at = _commit_read(ctx, head.sha)
+    if round_commit_dates is not None and head.sha in round_commit_dates:
+        head_at = round_commit_dates[head.sha]
+    else:
+        head_at = _commit_read(ctx, head.sha)
+        if round_commit_dates is not None:
+            round_commit_dates[head.sha] = head_at
     if age_of(head_at, ctx.clock.time()) is None:
         return False
     floor = _arrival_floor(ctx, head_at, head.created)
-    if receipt:
-        return instant(at) < instant(floor)
-    return instant(at) <= instant(floor)
+    return instant(at) < instant(floor)
 
 
 def _init_failure(comments: list[Json], rev: str) -> tuple[str, str, str]:

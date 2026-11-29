@@ -228,14 +228,16 @@ class Pieces(unittest.TestCase):
                          "Provided git ref naming this head is never suppressed by an older timestamp")
         self.assertTrue(comment_about_other_head(ctx, comment(env_body, "2026-09-21T14:10:00Z"), head),
                         "env init failure predating head_at")
-        self.assertTrue(comment_about_other_head(ctx, comment(env_body, head_at), head),
-                        "env init failure at head_at is not attributed to this head by status_state")
+        self.assertFalse(comment_about_other_head(ctx, comment(env_body, head_at), head),
+                         "same-second env init failure stays actionable (fail-closed tie)")
         self.assertFalse(comment_about_other_head(ctx, comment(env_body, "2026-09-21T14:12:20.500Z"), head),
                          "fractional second after head_at is NOT before floor")
         self.assertFalse(comment_about_other_head(ctx, comment(env_body, "2026-09-21T14:12:21Z"), head),
                          "env init failure after head_at belongs to this head")
         self.assertTrue(comment_about_other_head(ctx, comment(git_noref, "2026-09-21T14:10:00Z"), head),
                         "ref-less git init failure predating head_at")
+        self.assertFalse(comment_about_other_head(ctx, comment(git_noref, head_at), head),
+                         "same-second ref-less git init failure stays actionable (fail-closed tie)")
         self.assertFalse(comment_about_other_head(ctx, comment(git_noref, "2026-09-21T14:12:21Z"), head),
                          "ref-less git init failure after head_at stays actionable")
         self.assertTrue(comment_about_other_head(ctx, comment(receipt_body, "2026-09-21T14:12:19Z"), head),
@@ -252,9 +254,19 @@ class Pieces(unittest.TestCase):
         ctx_future, _ = make_ctx("2099-01-01T00:00:00Z")
         self.assertFalse(comment_about_other_head(ctx_future, comment(env_body, "2026-09-21T14:10:00Z"), head),
                          "future commit date fails closed")
-        ctx_err, _ = make_ctx(None)
-        self.assertFalse(comment_about_other_head(ctx_err, comment(receipt_body, "2026-09-21T14:10:00Z"), head),
+        ctx_err, err_calls = make_ctx(None)
+        round_cache: dict[str, str] = {}
+        self.assertFalse(comment_about_other_head(ctx_err, comment(receipt_body, "2026-09-21T14:10:00Z"), head,
+                                                  round_commit_dates=round_cache),
                          "unreadable commit date fails closed")
+        self.assertFalse(comment_about_other_head(ctx_err, comment(env_body, "2026-09-21T14:10:00Z"), head,
+                                                  round_commit_dates=round_cache),
+                         "second comment in the same poll reuses the failed lookup")
+        self.assertEqual(len(err_calls), 1, "one failed commit lookup per poll")
+        self.assertFalse(comment_about_other_head(ctx_err, comment(env_body, "2026-09-21T14:10:00Z"), head,
+                                                  round_commit_dates={}),
+                         "a later poll retries the failed lookup")
+        self.assertEqual(len(err_calls), 2, "next poll attempts the lookup again")
 
     def test_cut_keeps_a_line_without_the_delimiter(self) -> None:
         self.assertEqual((_cut_f12("a|run|text|more"), _cut_f12("plain")), ("a|run", "plain"))
