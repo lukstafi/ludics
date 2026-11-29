@@ -282,17 +282,23 @@ The hook runs with closed stdin, in a nested slot with the run's CPU/GPU flags a
 is a warning with the hook status. That status never replaces the runner's or control's verdict.
 The hook is responsible for leaving the worktree unchanged and deciding which runs to publish.
 
-THE RECEIPT POINTER (#1313). The main runner gets ``FLEET_LEG_RECEIPT_LINK``, a vacant path
+THE RECEIPT POINTER (#1313, #1411). The main runner gets ``FLEET_LEG_RECEIPT_LINK``, a vacant path
 beside the record in this invocation's private directory on the box. To select its receipt it
 creates a symlink at that path to the receipt directory's absolute path. After the publication
-checks above, the leg accepts only a symlink to an existing absolute directory and passes its
-exact target to the hook as ``FLEET_LEG_RECEIPT_DIR``. A missing pointer calls the hook with that
-variable unset. An invalid pointer warns and skips publication. The leg clears both inherited
-receipt variables. It reads only this pointer, with no search or receipt-content checks. The
-hook still checks the receipt's binding to the invocation and its eligibility. Leg cleanup
-unlinks the pointer and record, including after a failed or stopped run, and removes their
-directory. Cleanup can remove an empty directory at the pointer path. It warns if unexpected
-contents prevent removal and keeps the runner's receipt directory.
+checks above, the leg inspects the pointer with ``scripts/py`` (``lstat``, ``readlink``, ``stat``),
+accepting only a symlink to an existing absolute directory and passing its exact target to the hook
+as ``FLEET_LEG_RECEIPT_DIR``. Only a genuinely absent pointer (``ENOENT`` from ``lstat`` inside a
+searchable invocation directory) calls the hook with that variable unset. Any other failure —
+missing or unsearchable pointer directory, ``lstat`` lookup error (such as ``EIO``), non-symlink
+entry, unreadable symlink (``readlink`` failure), malformed non-absolute target, missing or
+inaccessible target (dangling symlink), non-directory target (including ``ENOTDIR`` through
+symlinks), or helper failure — warns distinctly and skips publication rather than invoking the hook
+with ``FLEET_LEG_RECEIPT_DIR`` unset. The leg clears both inherited receipt variables. It reads
+only this pointer, with no search or receipt-content checks. The hook still checks the receipt's
+binding to the invocation and its eligibility. Leg cleanup unlinks the pointer and record,
+including after a failed or stopped run, and removes their directory. Cleanup can remove an empty
+directory at the pointer path. It warns if unexpected contents prevent removal and keeps the
+runner's receipt directory.
 
 THE FAILING LINES (ludics#1040). A failed leg's log carried the runner's verdict and the names of
 the goldens that differ, but not the claims that failed, so each failed GPU leg cost its worker an
@@ -800,6 +806,53 @@ sys.exit(3 if least < floor * 2**30 else 0)
 """
 FLOOR = f"FLOOR_PY={shlex.quote(FLOOR_PY)}\n"
 
+# THE RECEIPT POINTER (#1313, #1411): self-contained stdlib inspector run via scripts/py inside
+# FLEET_LEG_RUNS (no single quotes or $ so it embeds verbatim in -c '...' and stays outside
+# test_bash_fragments). Exit 0: stdout is raw target bytes + "." (protects trailing newlines);
+# exit 3: genuinely absent pointer (ENOENT inside a searchable parent directory); exit 2: stdout is
+# the single-line diagnostic for an invalid, unreadable, or unresolvable pointer.
+RECEIPT_LINK_PY = r"""import errno, os, shlex, stat, sys
+pointer = sys.argv[1] if len(sys.argv) > 1 else ""
+def show(path):
+    return repr(path) if any(ord(c) < 32 or ord(c) == 127 for c in path) else shlex.quote(path)
+def bad(reason):
+    sys.stdout.write(reason + "\n")
+    sys.exit(2)
+if not pointer:
+    sys.exit(3)
+if "/" in pointer:
+    parent = os.path.dirname(pointer) or "/"
+    try:
+        pst = os.stat(parent)
+    except OSError as exc:
+        bad(f"receipt pointer directory {show(parent)} is missing or unsearchable ({exc.strerror or exc})")
+    if not stat.S_ISDIR(pst.st_mode) or not os.access(parent, os.X_OK):
+        bad(f"receipt pointer directory {show(parent)} is missing or unsearchable")
+try:
+    lst = os.lstat(pointer)
+except OSError as exc:
+    if exc.errno == errno.ENOENT:
+        sys.exit(3)
+    bad(f"receipt pointer lookup failed ({exc.strerror or exc})")
+if not stat.S_ISLNK(lst.st_mode):
+    bad("receipt pointer is not a symlink")
+try:
+    target = os.readlink(pointer)
+except OSError as exc:
+    bad(f"receipt pointer is unreadable (readlink failed: {exc.strerror or exc})")
+if not target.startswith("/"):
+    bad(f"receipt pointer target {show(target)} is malformed (must be an absolute path)")
+try:
+    st = os.stat(target)
+except OSError as exc:
+    if exc.errno == errno.ENOTDIR:
+        bad(f"receipt pointer target {show(target)} is not a directory")
+    bad(f"receipt pointer target {show(target)} is missing or inaccessible (dangling symlink: {exc.strerror or exc})")
+if not stat.S_ISDIR(st.st_mode):
+    bad(f"receipt pointer target {show(target)} is not a directory")
+sys.stdout.buffer.write(os.fsencode(target) + b".")
+"""
+
 # THE BASE (see the header). refresh_base <checkout> <remote> <branch or empty> <bound in seconds>
 # [<how>]: fetch the base branch into its remote-tracking ref, `refs/remotes/<remote>/<branch>`, the
 # branch `--base` names or, with none, the one `refs/remotes/<remote>/HEAD` names in the checkout.
@@ -1070,20 +1123,24 @@ said() {
 }
 # THE OWED RECORD (see the header): judge the main runner's tree before another hook can change it.
 publish_owed() {
-  local now dirty orc receipt FLEET_LEG_RECEIPT_DIR
+  local now dirty orc receipt rrc py FLEET_LEG_RECEIPT_DIR
   [ -n "$owed" ] && [ "$1" -eq 0 ] && grep -qx main-started "$results" || return 0
   now=$(git rev-parse --verify -q 'HEAD^{commit}') && [ "$now" = "$head" ] || return 0
   dirty=$(git status --porcelain --untracked-files=all --ignore-submodules=none) && [ -z "$dirty" ] || return 0
-  if [ -e "$receipt_link" ] || [ -L "$receipt_link" ]; then
-    # The sentinel protects trailing newlines from command substitution.
-    if [ -L "$receipt_link" ] && receipt=$(readlink -n "$receipt_link" && printf '.'); then
-      receipt=${receipt%.}
-    fi
-    if [[ ${receipt:-} != /* ]] || [ ! -d "$receipt" ]; then
-      printf 'EXECUTION LEG %s: WARNING: owed-record %q skipped: receipt pointer is not a symlink to an absolute directory\n' "$box" "$owed" >&2
+  py="$(dirname "$fw")/../../scripts/py"
+  # The helper appends a trailing dot on exit 0 to protect trailing newlines from command substitution.
+  if receipt=$("$py" -c '""" + RECEIPT_LINK_PY + r"""' "$receipt_link" </dev/null); then
+    receipt=${receipt%.}
+    export FLEET_LEG_RECEIPT_DIR="$receipt"
+  else
+    rrc=$?
+    if [ "$rrc" -eq 2 ]; then
+      printf 'EXECUTION LEG %s: WARNING: owed-record %q skipped: %s\n' "$box" "$owed" "${receipt:-receipt pointer could not be resolved (exit 2)}" >&2
+      return 0
+    elif [ "$rrc" -ne 3 ]; then
+      printf 'EXECUTION LEG %s: WARNING: owed-record %q skipped: receipt pointer inspection failed (exit %s)\n' "$box" "$owed" "$rrc" >&2
       return 0
     fi
-    export FLEET_LEG_RECEIPT_DIR="$receipt"
   fi
   if [ -f "$owed" ] && [ -x "$owed" ]; then
     "$fw" execution slot --deadline 300 "${nest[@]:2}" -- "./$owed" "$run_record" "$request" "$head" </dev/null >&2

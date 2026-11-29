@@ -5383,10 +5383,77 @@ no_owed_state
 [ -s "$TMP/private receipt state/run-1/run-record" ] &&
   ok "...the runner-owned receipt remains" || ko "the runner-owned receipt was lost: $out"
 TMPDIR="$TMP/owed tmp" expect "a directory at the pointer path skips publication and is cleaned up" 0 \
-  'skipped: receipt pointer is not a symlink to an absolute directory$' -- \
+  'skipped: receipt pointer is not a symlink$' -- \
   owed_leg -- bash -c 'mkdir "${FLEET_LEG_RECEIPT_LINK:?}"'
 no_owed_hook
 no_owed_state
+TMPDIR="$TMP/owed tmp" expect "a relative receipt pointer skips publication with a malformed-target diagnostic" 0 \
+  'skipped: receipt pointer target relative is malformed (must be an absolute path)$' -- \
+  owed_leg -- bash -c 'ln -s relative "${FLEET_LEG_RECEIPT_LINK:?}"'
+no_owed_hook
+no_owed_state
+TMPDIR="$TMP/owed tmp" expect "a dangling receipt pointer skips publication with a missing-target diagnostic" 0 \
+  'skipped: receipt pointer target .* is missing or inaccessible (dangling symlink: .*)$' -- \
+  owed_leg -- bash -c 'ln -s "$1" "${FLEET_LEG_RECEIPT_LINK:?}"' x "$TMP/no-such-receipt-dir"
+no_owed_hook
+no_owed_state
+printf '%s\n' not-a-dir > "$TMP/owed-target-file"
+TMPDIR="$TMP/owed tmp" expect "a receipt pointer to a regular file skips publication with a non-directory diagnostic" 0 \
+  'skipped: receipt pointer target .* is not a directory$' -- \
+  owed_leg -- bash -c 'ln -s "$1" "${FLEET_LEG_RECEIPT_LINK:?}"' x "$TMP/owed-target-file"
+no_owed_hook
+no_owed_state
+ln -sfn "$TMP/owed-target-file/child" "$TMP/owed-enotdir-alias"
+TMPDIR="$TMP/owed tmp" expect "a receipt pointer to a symlink with a non-directory component skips publication as not a directory" 0 \
+  'skipped: receipt pointer target .* is not a directory$' -- \
+  owed_leg -- bash -c 'ln -s "$1" "${FLEET_LEG_RECEIPT_LINK:?}"' x "$TMP/owed-enotdir-alias"
+no_owed_hook
+no_owed_state
+mv "$TMP/dispatcher/scripts/py" "$TMP/dispatcher/scripts/py.real"
+cat > "$TMP/dispatcher/scripts/py" <<'PYWRAP'
+#!/bin/sh
+if [ "$1" = -c ]; then
+  case "$2" in
+    *"receipt pointer lookup failed"*)
+      case "${LEG_INJECT_RECEIPT_ERR:-}" in
+        readlink)
+          exec "$(dirname "$0")/py.real" -c 'import errno, os, sys
+orig = os.readlink
+def fail(p, *a, **kw):
+    raise OSError(errno.EACCES, "Permission denied", p)
+os.readlink = fail
+code = sys.argv[1]
+sys.argv = ["-c", *sys.argv[2:]]
+exec(compile(code, "<receipt-link>", "exec"), {"__name__": "__main__"})' "$2" "$3"
+          ;;
+        eio)
+          exec "$(dirname "$0")/py.real" -c 'import errno, os, sys
+orig = os.lstat
+def fail(p, *a, **kw):
+    raise OSError(errno.EIO, "Input/output error", p)
+os.lstat = fail
+code = sys.argv[1]
+sys.argv = ["-c", *sys.argv[2:]]
+exec(compile(code, "<receipt-link>", "exec"), {"__name__": "__main__"})' "$2" "$3"
+          ;;
+      esac
+      ;;
+  esac
+fi
+exec "$(dirname "$0")/py.real" "$@"
+PYWRAP
+chmod +x "$TMP/dispatcher/scripts/py"
+LEG_INJECT_RECEIPT_ERR=readlink TMPDIR="$TMP/owed tmp" expect "an unreadable receipt pointer skips publication with a readlink diagnostic" 0 \
+  'skipped: receipt pointer is unreadable (readlink failed: Permission denied)$' -- \
+  owed_leg -- bash -c 'ln -s "$1" "${FLEET_LEG_RECEIPT_LINK:?}"' x "$TMP/private receipt state/run-1"
+no_owed_hook
+no_owed_state
+LEG_INJECT_RECEIPT_ERR=eio TMPDIR="$TMP/owed tmp" expect "an lstat EIO on the receipt pointer skips publication instead of calling the hook" 0 \
+  'skipped: receipt pointer lookup failed (Input/output error)$' -- \
+  owed_leg -- true
+no_owed_hook
+no_owed_state
+mv "$TMP/dispatcher/scripts/py.real" "$TMP/dispatcher/scripts/py"
 expect "a missing owed-record executable warns and keeps the main verdict" 0 'WARNING: owed-record tools/absent\.sh failed (exit 127)$' -- \
   leg --request leg-a --rev owed-missing --checkout "$lco" --worktree "$lwt" --cpu -- tools/check.sh
 [ "$(last_line)" = "execution-leg: exit: 0" ] && ok "...with the main verdict's sentinel" || ko "unexpected status: $out"
