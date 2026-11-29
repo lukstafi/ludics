@@ -16,20 +16,20 @@ THE POSTED FORM, which wavereview.py writes and this module owns (``headed``, ``
       last non-blank line:  ``(Posted by the wave coordinator, <label> review checkpoint)``
   - Measurement-accepted checkpoint (ludics#1412):
       first non-blank line: ``### Review checkpoint (<kind>, measurement): head <sha40>``
-      last non-blank line:  ``(Posted by the wave coordinator, <label> measurement review checkpoint)``
+      last non-blank line:  ``(Posted by the wave coordinator, <label> review checkpoint/measurement)``
   In both forms ``<kind>`` is ``at-open`` or ``confirm``, and the last non-blank line above the
-  footer is the verdict line (THE VERDICT below). Placing ``, measurement`` and ``<sha40>`` in the
-  heading ensures un-upgraded ``pr-review.sh`` readers fail closed as an unreadable heading until
-  refreshed; carrying ``measurement review checkpoint)`` in the footer preserves the measurement
-  opt-in even when a tagged post's heading is malformed.
+  footer is the verdict line (THE VERDICT below). Placing ``/measurement`` after ``review
+  checkpoint`` cannot collide with any valid ordinary reviewer label (an ordinary post always ends
+  in `` review checkpoint)``), while keeping the suffix valid under ``comment.py``'s ``_MODEL``
+  allowlist and preserving the measurement opt-in even when a tagged post's heading is malformed.
 
 THE BOUNDARY, a fail-closed allowlist. Read: the PR's issue comments (REST
 ``issues/<pr>/comments``, every page; a page that is not a list of comments, or a read that does
 not answer, is UNREAD, exit 3, never "no checkpoint"), in the order GitHub lists them (creation).
 A CHECKPOINT POST is a comment whose last non-blank line, stripped, starts with ``(Posted by the
-wave coordinator, `` and ends with `` review checkpoint)`` (which includes `` measurement review
-checkpoint)``); every other comment is not read further, the coordinator's other posts (footer
-without the suffix) included. Of a checkpoint post:
+wave coordinator, `` and ends with either `` review checkpoint)`` (standard) or `` review
+checkpoint/measurement)`` (measurement); every other comment is not read further, the
+coordinator's other posts (footer without either suffix) included. Of a checkpoint post:
   - recognised headings (first non-blank line, trailing whitespace stripped) are ONLY the two exact
     forms above (``<sha8>`` = 8 lowercase hex digits for standard; ``<sha40>`` = 40 lowercase hex
     digits for measurement), and heading and footer must agree on measurement vs standard;
@@ -82,7 +82,7 @@ from ludics.prreview.comment import FOOTER_OPENING
 from ludics.prreview.core import GhOk, GhSession, fail, json_stream
 
 LABEL_SUFFIX = " review checkpoint"
-MEASUREMENT_LABEL_SUFFIX = " measurement review checkpoint"
+MEASUREMENT_LABEL_SUFFIX = " review checkpoint/measurement"
 KINDS = ("at-open", "confirm")
 ACCEPTANCES = ("measurement",)
 HEADING = re.compile(
@@ -190,7 +190,9 @@ class Post:
 
 def is_footer(line: str) -> bool:
     line = line.strip()
-    return line.startswith(f"{FOOTER_OPENING}, ") and line.endswith(f"{LABEL_SUFFIX})")
+    return line.startswith(f"{FOOTER_OPENING}, ") and (
+        line.endswith(f"{LABEL_SUFFIX})") or line.endswith(f"{MEASUREMENT_LABEL_SUFFIX})")
+    )
 
 
 def is_measurement_footer(line: str) -> bool:

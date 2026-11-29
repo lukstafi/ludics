@@ -958,6 +958,12 @@ class Checkpoint(unittest.TestCase):
         assert mpost is not None
         self.assertEqual((mpost.kind, mpost.head, mpost.acceptance, mpost.measurement, mpost.blocks),
                          ("at-open", H, "measurement", True, False))
+        # Ordinary label ending in "measurement" (e.g. "GPU measurement") must NOT collide with measurement checkpoints.
+        gpu_label = post_of("u", posted("at-open", H, "VERDICT: clean", label="GPU measurement review checkpoint")["body"])
+        assert gpu_label is not None
+        self.assertEqual((gpu_label.kind, gpu_label.head, gpu_label.acceptance, gpu_label.measurement, gpu_label.blocks),
+                         ("at-open", H[:8], "", False, False))
+        self.assertIsNone(hold_of([gpu_label], "deadbeef" + "0" * 32), "ordinary label ending in measurement stays ordinary")
         # Measurement requires full 40-hex SHA; an 8-hex head fails closed as unreadable measurement at-open.
         short = post_of("u", f"### Review checkpoint (at-open, measurement): head {H[:8]}\n\nVERDICT: clean\n\n"
                              f"(Posted by the wave coordinator, Claude Opus 5.5{MEASUREMENT_LABEL_SUFFIX})")

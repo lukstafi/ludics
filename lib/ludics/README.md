@@ -687,7 +687,7 @@ head is not hex can never clear a hold.
 Agent notes (wave-20261129-ludics, t1412; refs #1412): measurement-accepted tasks (`--acceptance
 measurement` in `wave prep` / `queue.json`, persisted on the prep manifest and board row and
 refused without a configured reviewer) co-opt the `#1242` checkpoint with `### Review checkpoint
-(<kind>, measurement): head <sha40>` and the `measurement review checkpoint` footer suffix. Both
+(<kind>, measurement): head <sha40>` and the `review checkpoint/measurement` footer suffix. Both
 `merge` and `wavedrive` share `checkpoint.hold_of(posts, head, require_measurement=...)`: a
 non-blocking measurement `at-open` clears only its exact 40-hex head, any head advance or blocking
 verdict requires a measurement `confirm` clearing the exact merged head (with `wave review --kind

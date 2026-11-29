@@ -2882,7 +2882,7 @@ test_over_checkpoint_posts_its_reason_before_the_merge_call() {
 
 # ludics#1412: head-bound measurement checkpoints use full 40-hex SHAs and the measurement footer.
 measurement_checkpoint_post() { # <kind> <sha40> <verdict line> [<footer label>]
-  jq -cn --arg kind "$1" --arg head "$2" --arg verdict "$3" --arg label "${4:-Claude Opus 5.5 measurement review checkpoint}" '
+  jq -cn --arg kind "$1" --arg head "$2" --arg verdict "$3" --arg label "${4:-Claude Opus 5.5 review checkpoint/measurement}" '
     {html_url: ("https://github.com/x/pull/7#\($kind)-m-\($head[0:8])"),
      body: ("### Review checkpoint (\($kind), measurement): head \($head)\n\nEvidence checked.\n\n\($verdict)\n\n(Posted by the wave coordinator, \($label))")}'
 }
@@ -2956,6 +2956,10 @@ test_a_measurement_checkpoint_clears_exact_head_and_override_lands() {
   assert_eq "$MERGE_RC" 0 "override merges over moved-head measurement hold ($MERGE_OUTPUT)"
   assert_eq "$(grep -c -x 'CALL over-checkpoint' "$CALLS_FILE")" 1 "posting override reason"
   assert_contains "$(cat "$TEST_ROOT/over-checkpoint")" "measurement acceptance is head-bound" "and recording the hold"
+  # Compatibility: an ordinary label ending in "measurement" (e.g. "GPU measurement") merges cleanly.
+  CHECKPOINT_COMMENTS="[$(checkpoint_post at-open aaaaaaaa11 'VERDICT: clean' 'GPU measurement review checkpoint')]"
+  run_merge
+  assert_eq "$MERGE_RC" 0 "ordinary reviewer label ending in measurement merges as ordinary ($MERGE_OUTPUT)"
 }
 
 # ludics-lite#296. This repository merges with --merge, so every commit message lands on the

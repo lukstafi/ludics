@@ -2229,7 +2229,7 @@ class Review(WaveDirCase):
         self.assertTrue(posted.startswith(f"### Review checkpoint (at-open, measurement): head {self.base}\n"), posted)
         self.assertEqual(self.shim_calls[0], [
             "pr-review.sh", "comment", "o/staging#7", "--body-file", self.stem() + ".md",
-            "--coordinator", "Claude Opus 5.5 measurement review checkpoint",
+            "--coordinator", "Claude Opus 5.5 review checkpoint/measurement",
         ])
         rec = json.loads(self.read(self.stem() + ".json"))
         self.assertEqual(rec.get("acceptance"), "measurement")
@@ -2252,7 +2252,7 @@ class Review(WaveDirCase):
         self.assertIn(f"### Review checkpoint (confirm, measurement): head {moved}", confirm_prompt)
         confirm_md = self.read(self.path_of(f"reviews/7-confirm-{moved[:12]}.md"))
         self.assertTrue(confirm_md.startswith(f"### Review checkpoint (confirm, measurement): head {moved}\n"), confirm_md)
-        self.assertEqual(self.shim_calls[0][-1], "Claude Opus 5.5 measurement review checkpoint")
+        self.assertEqual(self.shim_calls[0][-1], "Claude Opus 5.5 review checkpoint/measurement")
         self.assertIn("MERGE NOT CLEARED 7 " + moved, self.read(self.path_of(f"reviews/7-confirm-{moved[:12]}.message.md")))
         # A subsequent --again confirm at moved with clean verdict clears it.
         with self.world(head=moved, verdict="VERDICT: clean"):
@@ -2284,7 +2284,7 @@ class Review(WaveDirCase):
             self.shim_calls.clear()
             rc, out, err = self.review()
             self.assertEqual((rc, len(self.claude.calls())), (0, 0), out + err)
-            self.assertEqual(self.shim_calls[0][-1], "Claude Opus 5.5 measurement review checkpoint")
+            self.assertEqual(self.shim_calls[0][-1], "Claude Opus 5.5 review checkpoint/measurement")
             self.assertEqual(json.loads(self.read(self.stem() + ".json")).get("acceptance"), "measurement")
 
     def test_cached_synthetic_confirm_is_invalidated_by_newer_blocking_at_open_and_confirm_carries_measurement(self) -> None:
@@ -2295,9 +2295,40 @@ class Review(WaveDirCase):
             self.assertEqual((rc, len(self.claude.calls())), (0, 1), out)
             self.assertTrue(json.loads(self.read(self.stem("confirm") + ".json")).get("synthetic"))
         with self.world(verdict="VERDICT: blocking (1 blocking, 0 suggestions)"):
-            self.assertEqual(self.review("--acceptance", "measurement", "--again")[0], 0)
+            with mock.patch.object(wavereview, "post", return_value="https://github.com/o/staging/pull/7#issuecomment-2"):
+                self.assertEqual(self.review("--acceptance", "measurement", "--again")[0], 0)
         with self.world(verdict="VERDICT: blocking (1 blocking, 0 suggestions)"):
             rc, out, err = self.review("--acceptance", "measurement", kind="confirm")
+            called = len(self.claude.calls())
+        self.assertEqual((rc, called), (0, 1), out + err)
+        self.assertIn("decision=findings", out)
+        # Astra #1: a cached NON-synthetic confirm (--dry-run on B after clean at-open on A) must NOT be
+        # reposted after a newer blocking at-open is posted on B.
+        shutil.rmtree(os.path.join(self.wavedir, "reviews"))
+        with self.world(verdict="VERDICT: clean"):
+            self.assertEqual(self.review("--acceptance", "measurement")[0], 0)
+        git("-C", os.path.join(self.dir, "repo"), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "b1")
+        hb = git("-C", os.path.join(self.dir, "repo"), "rev-parse", "HEAD")
+        with self.world(head=hb, verdict="VERDICT: clean"):
+            rc, out, err = self.review("--acceptance", "measurement", "--dry-run", kind="confirm", sha=hb)
+            self.assertEqual((rc, len(self.claude.calls())), (0, 1), out + err)
+            self.assertFalse(json.loads(self.read(self.path_of(f"reviews/7-confirm-{hb[:12]}.json"))).get("synthetic", False))
+        with self.world(head=hb, verdict="VERDICT: blocking (1 blocking, 0 suggestions)"):
+            with mock.patch.object(wavereview, "post", return_value="https://github.com/o/staging/pull/7#issuecomment-2"):
+                self.assertEqual(self.review("--acceptance", "measurement", sha=hb)[0], 0)
+        with self.world(head=hb, verdict="VERDICT: blocking (1 blocking, 0 suggestions)"):
+            rc, out, err = self.review("--acceptance", "measurement", kind="confirm", sha=hb)
+            called = len(self.claude.calls())
+        self.assertEqual((rc, called), (0, 1), out + err)
+        self.assertIn("decision=findings", out)
+        # Astra #2: an unpublished at-open --dry-run on B must NOT suppress the reviewer on a live confirm on B.
+        shutil.rmtree(os.path.join(self.wavedir, "reviews"))
+        with self.world(verdict="VERDICT: clean"):
+            self.assertEqual(self.review("--acceptance", "measurement")[0], 0)
+        with self.world(head=hb, verdict="VERDICT: clean"):
+            self.assertEqual(self.review("--acceptance", "measurement", "--dry-run", sha=hb)[0], 0)
+        with self.world(head=hb, verdict="VERDICT: blocking (1 blocking, 0 suggestions)"):
+            rc, out, err = self.review("--acceptance", "measurement", kind="confirm", sha=hb)
             called = len(self.claude.calls())
         self.assertEqual((rc, called), (0, 1), out + err)
         self.assertIn("decision=findings", out)
@@ -2317,7 +2348,7 @@ class Review(WaveDirCase):
             rc, out, err = self.review(kind="confirm", sha=h2)
             called = len(self.claude.calls())
         self.assertEqual((rc, called), (0, 1), out + err)
-        self.assertEqual(self.shim_calls[0][-1], "Claude Opus 5.5 measurement review checkpoint")
+        self.assertEqual(self.shim_calls[0][-1], "Claude Opus 5.5 review checkpoint/measurement")
         self.assertEqual(json.loads(self.read(self.path_of(f"reviews/7-confirm-{h2[:12]}.json"))).get("acceptance"), "measurement")
 
     def test_a_source_task_is_judged_against_its_brief(self) -> None:
@@ -4719,6 +4750,23 @@ class Drive(DriveCase):
             with open(os.path.join(self.wavedir, "prep", "t42.json"), "w") as f:
                 json.dump({"task": "t42", "wave": "wv", "acceptance": "measurement"}, f)
             self.assertIn(flag, closed(9))
+            # 10. Astra #3: same-second (or --posted recovery) clean confirm posted BEFORE blocking at-open
+            # must preserve GitHub comment order (#issuecomment-ID) and flag the merge.
+            clear_reviews()
+            self.out["pr"] = B + "\n"
+            write_rec("confirm", B, "cleared", "2026-11-29T10:00:00Z", comment="https://github.com/o/staging/pull/7#issuecomment-100")
+            write_rec("at-open", B, "confirm", "2026-11-29T10:00:00Z", comment="https://github.com/o/staging/pull/7#issuecomment-101")
+            self.assertIn(flag, closed(10))
+            # Even when --posted recovery gave the earlier confirm a later local `at` timestamp:
+            clear_reviews()
+            write_rec("confirm", B, "cleared", "2026-11-29T10:05:00Z", comment="https://github.com/o/staging/pull/7#issuecomment-100")
+            write_rec("at-open", B, "confirm", "2026-11-29T10:01:00Z", comment="https://github.com/o/staging/pull/7#issuecomment-101")
+            self.assertIn(flag, closed(11))
+            # Control: when the clearing confirm has the higher GitHub comment ID, it clears even in the same second.
+            clear_reviews()
+            write_rec("at-open", B, "confirm", "2026-11-29T10:00:00Z", comment="https://github.com/o/staging/pull/7#issuecomment-100")
+            write_rec("confirm", B, "cleared", "2026-11-29T10:00:00Z", comment="https://github.com/o/staging/pull/7#issuecomment-101")
+            self.assertIn("handback answered", closed(12))
 
     def test_what_no_marker_answers_is_attention_and_what_is_not_a_state_is_read_again(self) -> None:
         with self.world():
