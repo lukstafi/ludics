@@ -241,6 +241,9 @@ jobs:
       - name: Python interpreter wrapper
         if: ${{ !cancelled() }}
         run: scripts/test-py.sh || { echo '::error title=macOS suite failed::test-py.sh'; exit 1; }
+      - name: Bash 3.2 coverage helper
+        if: ${{ !cancelled() }}
+        run: scripts/test-run-bash32.sh || { printf '%s\n' '::error title=macOS suite failed::test-run-bash32.sh'; exit 1; }
       - name: Python unit shard coverage and refusals
         if: ${{ !cancelled() }}
         run: python3 scripts/test-python-shards.py || { printf '%s\n' '::error title=macOS suite failed::test-python-shards.py'; exit 1; }

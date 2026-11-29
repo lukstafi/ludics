@@ -1315,7 +1315,7 @@ if gtree guards_scope; then
     expect_line "--guards all runs every guard, the Python ones under python3" \
       0 'ran-reporters' -- "$PF" --root "$T" --guards all syntax
     expect_line "...the last of them included" 0 'ran-python-shards' -- "$PF" --root "$T" --guards all syntax
-    expect "...and each one is a step of the summary" 0 '9 passed, 0 failed' -- "$PF" --root "$T" --guards all syntax
+    expect "...and each one is a step of the summary" 0 '10 passed, 0 failed' -- "$PF" --root "$T" --guards all syntax
   else
     ok "SKIP: no python3, so the --guards all controls do not run here (CI runs them)"
   fi

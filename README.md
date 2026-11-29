@@ -467,11 +467,14 @@ the root of the run's tree with only the `--also` files carried. A bare `<progra
 PATH. One with a `/` is a file of the checkout, and runs as the run tree's copy (the base's runner
 runs the base); an absolute executable outside the checkout (such as `/bin/bash`) is refused with
 125 and prints the corrected invocation (`-- env <path> ...`, or `sh -c` when the path holds `=`)
-(#1296). To run a suite under macOS Bash 3.2 in command mode, pass it through `env` or select
-`/bin` first on `PATH` (#1237, #1296):
-`scripts/run-against-base.sh --command --also scripts/test-py.sh -- env /bin/bash scripts/test-py.sh`
+(#1296). To run a suite under macOS Bash 3.2 in command mode, wrap the run in `scripts/run-bash32.sh`
+(which puts `/bin` first on `PATH` and verifies `env bash --version` is 3.2 so `#!/usr/bin/env bash`
+child scripts run under 3.2 too, #1385), or select `/bin` first on `PATH` (#1237, #1296):
+`scripts/run-bash32.sh scripts/run-against-base.sh --command --also scripts/test-py.sh -- scripts/test-py.sh`
 or
-`env PATH=/bin:"$PATH" scripts/run-against-base.sh --command --also scripts/test-py.sh -- bash scripts/test-py.sh`.
+`env PATH=/bin:"$PATH" scripts/run-against-base.sh --command --also scripts/test-py.sh -- bash scripts/test-py.sh`
+(bare `-- env /bin/bash scripts/test-py.sh` runs only the outer suite under 3.2 when Bash 5
+precedes `/bin` on `PATH`).
 The project names its own runner, so none is built in here. OCANNL, from a worker's
 OCANNL worktree:
 `~/ludics/scripts/run-against-base.sh --command --revert <fix-commit> <src-path> --timeout 3600 -- tools/test-run.sh run @test/<dir>/runtest-<name>`.
@@ -545,6 +548,7 @@ scripts/test-preflight.sh
 scripts/test-sync-routines.sh
 scripts/test-run-against-base.sh
 scripts/test-py.sh
+scripts/test-run-bash32.sh
 python3 scripts/test-python-shards.py
 ```
 
@@ -679,8 +683,12 @@ as matrices of `--shard I/N` rows, each one contiguous part of the section or su
 names the job sets (`FLEET_WORKER_TEST_CUTS`, `PR_REVIEW_HOSTILE_CUTS`), and the plain pr-review
 pass is two jobs. The macOS suites (the fleet's bash is 3.2) run weekly and on dispatch, in
 `.github/workflows/macos-weekly.yml`, not per push: remote CI does not repeat what local runs
-cover, and per merge the macOS coverage is the merging worker's own `/bin/bash` run of every suite
-its change reaches (issue-wave's SKILL.md, *The brief*). Nothing runs the full macOS set per merge
+cover, and per merge the macOS coverage is the merging worker's own `scripts/run-bash32.sh` run of
+every suite its change reaches (`.github/wave-brief.md`; issue-wave's SKILL.md, *The brief*).
+`scripts/run-bash32.sh` prepends `/bin` to `PATH`, asserts `env bash --version` reports Bash 3.2
+(refusing with exit 2 otherwise), and execs the suite so both the outer file and every
+`#!/usr/bin/env bash` child script run under 3.2 instead of picking up Homebrew Bash 5 ahead of
+`/bin` on `PATH` (#1385); `scripts/test-run-bash32.sh` pins it and its negative control. Nothing runs the full macOS set per merge
 or at the merged tip until local per-tip runs become a base-gate source (ludics#964); the weekly
 run is what catches image drift and a suite a change reached unnoticed, and a red there opens an
 issue, since `base` reads push runs only. When a PR dispatches that workflow, and that `merge` does

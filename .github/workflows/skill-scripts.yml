@@ -164,6 +164,9 @@ jobs:
       - name: Check Python unit shard coverage and refusals
         if: ${{ !cancelled() }}
         run: python3 scripts/test-python-shards.py || { printf '%s\n' '::error title=suite failed::test-python-shards.py'; exit 1; }
+      - name: Exercise the Bash 3.2 coverage helper
+        if: ${{ !cancelled() }}
+        run: scripts/test-run-bash32.sh || { printf '%s\n' '::error title=suite failed::test-run-bash32.sh'; exit 1; }
 
   lint:
     name: syntax, shellcheck, mode bits, parse guard
