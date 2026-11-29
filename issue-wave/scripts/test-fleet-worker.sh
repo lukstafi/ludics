@@ -4492,7 +4492,7 @@ calls=$(tr '\n' '|' < "$ww/calls")
   ok "an aliased windows_host on the box's row resolves to the site's native Windows SSH alias" ||
   ko "aliased windows_host (rc=$rc): $calls -- $said"
 expect "an unknown Windows alias is refused before anything is asked, naming accepted aliases" 2 \
-  "windows_host testbox-wsl is not an alias of testbox's box (accepted: testbox-win, testbox-lan)" -- \
+  "windows_host testbox-wsl is not an alias of testbox's box (accepted: testbox, testbox-win, testbox-lan)" -- \
   env PATH="$ww/bin:$PATH" WW="$ww" FLEET_BOXES="testbox other" "$FW" execution windows-witness "$ww/base.json" \
     "$(ww_msg ww-6 '{"windows_host":"testbox-wsl"}')" --site "$ww/site.json" --transcript "$ww/ww-6.log" --script "$ww/verify.sh"
 [ "$(record_of ww-6)" = "{}" ] && [ ! -e "$ww/ww-6.log" ] && ok "...no record and no transcript" || ko "ww-6 left: $(record_of ww-6)"

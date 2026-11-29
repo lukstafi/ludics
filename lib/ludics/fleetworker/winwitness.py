@@ -25,10 +25,11 @@ registry is asked or any box is touched:
   ``END_WINDOWS_WITNESS_REQUEST``. Exactly one block, one JSON object of BLOCK_FIELDS only.
   Required: ``request_id`` (``[A-Za-z0-9][A-Za-z0-9._-]*``), ``linux_host`` (any exact alias of the
   configured box from the site file or ``wake-lab.sh endpoint-map``, resolved to the canonical fleet
-  host for the reservation and wake-lab calls), ``windows_host`` (any exact alias of that same box
-  distinct from ``linux_host``; SSH always connects to the site's ``windows_host``, never to the
-  worker's raw string, so an alias on the box's row can never divert SSH to WSL or another host;
-  an unmatched name is refused with the list of accepted names), ``requested_revision`` (a full
+  host for the reservation and wake-lab calls), ``windows_host`` (any exact alias of that same box;
+  SSH always connects to the site's ``windows_host``, never to the worker's raw string, so an alias
+  on the box's row can never divert SSH to WSL or another host; an unmatched name is refused with
+  the list of accepted names, and host distinctness is enforced on the resolved fleet host vs.
+  ``site.windows_host``), ``requested_revision`` (a full
   40-hex SHA: the staging checks the commit out, and the registry checks it resolves), ``script`` (a
   string) and ``cap_seconds`` (a whole number, 1 to the site's ``max_cap_seconds``). Optional:
   ``purpose``. The coordinator uses the block's local
@@ -259,8 +260,6 @@ def block_problem(block: Any) -> str | None:
     for key in ("request_id", "linux_host", "windows_host"):
         if not NAME.fullmatch(fields[key]):
             return f"{key} must match {NAME.pattern}"
-    if fields["linux_host"] == fields["windows_host"]:
-        return "windows_host must be the box's Windows alias, not its linux_host"
     if not OBJECT_ID.fullmatch(fields["requested_revision"]):
         return "requested_revision must be a full 40-hex SHA: the staging checks that one commit out"
     if not whole(fields.get("cap_seconds")):
@@ -299,19 +298,25 @@ def parse_endpoint_map(map_text: str) -> tuple[list[EndpointRow], dict[str, int]
     return rows, owner
 
 
+def _row_endpoint_problem(rows: list[EndpointRow], owner: dict[str, int],
+                          linux_host: str, windows_host: str) -> str | None:
+    row_idx = owner.get(linux_host)
+    if row_idx is None:
+        return f"linux_host {linux_host} is on no row of the endpoint map"
+    row = rows[row_idx]
+    if windows_host in row.endpoints:
+        return None
+    return f"windows_host {windows_host} is not an alias of {linux_host}'s box ({' '.join(row.aliases)})"
+
+
 def endpoint_problem(map_text: str, linux_host: str, windows_host: str) -> str | None:
     """``windows_host`` on ``linux_host``'s row of ``wake-lab.sh endpoint-map`` (a box, then its
     aliases), or why not: a witness boots one box and must reach that same box's Windows."""
     parsed = parse_endpoint_map(map_text)
     if isinstance(parsed, str):
         return parsed
-    for line in map_text.split("\n"):
-        words = line.split()
-        if words and linux_host in words:
-            if windows_host in words[1:]:
-                return None
-            return f"windows_host {windows_host} is not an alias of {linux_host}'s box ({' '.join(words)})"
-    return f"linux_host {linux_host} is on no row of the endpoint map"
+    rows, owner = parsed
+    return _row_endpoint_problem(rows, owner, linux_host, windows_host)
 
 
 def script_bytes(path: str) -> bytes:
@@ -601,9 +606,9 @@ def _resolve_box(site_raw: Any, site_path: str, req_linux: str, req_win: str, ro
     if not site_dict:
         die(f"execution windows-witness: the site names no entry for {req_linux} (accepted: none) ({shown(site_path)})")
 
-    maps: dict[str, tuple[list[EndpointRow], dict[str, int], str] | str] = {}
+    maps: dict[str, tuple[list[EndpointRow], dict[str, int]] | str] = {}
 
-    def load_map(wake: str) -> tuple[list[EndpointRow], dict[str, int], str] | str:
+    def load_map(wake: str) -> tuple[list[EndpointRow], dict[str, int]] | str:
         cached = maps.get(wake)
         if cached is not None:
             return cached
@@ -620,30 +625,34 @@ def _resolve_box(site_raw: Any, site_path: str, req_linux: str, req_win: str, ro
         if isinstance(parsed_map, str):
             maps[wake] = parsed_map
             return parsed_map
-        rows, owner = parsed_map
-        loaded = (rows, owner, map_text)
-        maps[wake] = loaded
-        return loaded
+        maps[wake] = parsed_map
+        return parsed_map
 
-    entries: list[tuple[str, str, int | None, tuple[str, ...]]] = []
+    entries: list[tuple[str, str, int | None, bool, tuple[str, ...]]] = []
     map_errors: list[str] = []
     for key in site_dict:
         wake, declared_aliases = _entry_identity(site_dict[key], default_wake)
         loaded = load_map(wake)
         if isinstance(loaded, str):
             map_errors.append(loaded)
-            entries.append((key, wake, None, tuple(dict.fromkeys((key, *declared_aliases)))))
+            entries.append((key, wake, None, False, tuple(dict.fromkeys((key, *declared_aliases)))))
             continue
-        rows, owner, _ = loaded
+        rows, owner = loaded
         row_idx = owner.get(key)
         row_aliases = rows[row_idx].aliases if row_idx is not None else (key,)
-        entries.append((key, wake, row_idx, tuple(dict.fromkeys((*row_aliases, *declared_aliases)))))
+        entries.append((key, wake, row_idx, True, tuple(dict.fromkeys((*row_aliases, *declared_aliases)))))
 
-    matched = [entry for entry in entries if req_linux in entry[3]]
+    matched = [entry for entry in entries if req_linux in entry[4]]
     if not matched:
         if map_errors:
-            die(f"execution windows-witness: {map_errors[0]}")
-        accepted = tuple(dict.fromkeys(alias for _, _, _, entry_aliases in entries for alias in entry_aliases))
+            verified = tuple(dict.fromkeys(
+                alias for _, _, _, ok, entry_aliases in entries if ok for alias in entry_aliases
+            ))
+            accepted_clause = f" (accepted from readable maps: {', '.join(verified)})" if verified else ""
+            die(f"execution windows-witness: the site names no entry for {req_linux}{accepted_clause};"
+                f" could not read all endpoint maps: {'; '.join(dict.fromkeys(map_errors))}"
+                f" ({shown(site_path)})")
+        accepted = tuple(dict.fromkeys(alias for _, _, _, _, entry_aliases in entries for alias in entry_aliases))
         accepted_text = ", ".join(accepted) if accepted else "none"
         die(f"execution windows-witness: the site names no entry for {req_linux} (accepted: {accepted_text})"
             f" ({shown(site_path)})")
@@ -661,14 +670,11 @@ def _resolve_box(site_raw: Any, site_path: str, req_linux: str, req_win: str, ro
     loaded_sel = load_map(site.wake)
     if isinstance(loaded_sel, str):
         die(f"execution windows-witness: {loaded_sel}")
-    rows, owner, map_text = loaded_sel
+    rows, owner = loaded_sel
 
-    problem = endpoint_problem(map_text, site_key, site.windows_host)
+    problem = _row_endpoint_problem(rows, owner, site_key, site.windows_host)
     if problem:
         die(f"execution windows-witness: {problem}")
-    if site.windows_host == site_key:
-        die(f"execution windows-witness: the site's {site_key}.windows_host must be the box's Windows alias,"
-            f" not its linux_host ({shown(site_path)})")
 
     row_idx = owner[site_key]
     row = rows[row_idx]
@@ -679,7 +685,7 @@ def _resolve_box(site_raw: Any, site_path: str, req_linux: str, req_win: str, ro
                 f" not {row.box}'s ({shown(site_path)})")
     box_aliases = tuple(dict.fromkeys((*row.aliases, *site.aliases)))
 
-    for other_key, other_wake, other_row_idx, other_aliases in entries:
+    for other_key, other_wake, other_row_idx, _, other_aliases in entries:
         if other_key == site_key:
             continue
         if other_wake == site.wake and other_row_idx == row_idx:
@@ -691,8 +697,7 @@ def _resolve_box(site_raw: Any, site_path: str, req_linux: str, req_win: str, ro
                 f" ({shown(site_path)})")
 
     if req_win not in box_aliases:
-        accepted_win = [alias for alias in box_aliases if alias != req_linux]
-        accepted_text = ", ".join(accepted_win) if accepted_win else "none"
+        accepted_text = ", ".join(box_aliases) if box_aliases else "none"
         die(f"execution windows-witness: windows_host {req_win} is not an alias of {site_key}'s box"
             f" (accepted: {accepted_text})")
 
