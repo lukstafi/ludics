@@ -5,6 +5,7 @@
 # Changes here must match python-unit's matrix part list in
 # .github/workflows/skill-scripts.yml (pinned by scripts/test-python-shards.py).
 ludics.tests.test_checkprompts_cli_checks
-ludics.tests.test_fleetworker_holders
+ludics.tests.test_fleetworker_leg
 ludics.tests.test_peerplan
-ludics.tests.test_prreview_merge
+ludics.tests.test_postmergecleanup
+ludics.tests.test_prreview_mergebuild
