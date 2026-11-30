@@ -7278,6 +7278,14 @@ class Heartbeat(unittest.TestCase):
                 dlock.close()
                 llock.close()
 
+    def test_a_reissued_halt_keeps_its_signature_in_either_scope(self) -> None:
+        wave_s, fleet = "HALTED {} id=1 red at aaa", "HALTED fleet-wide {} id=1 red at aaa"
+        for form in (wave_s, fleet):
+            self.assertEqual(wave.halt_signature((form.format("2026-11-23T12:00:00Z"),)),
+                             wave.halt_signature((form.format("2026-11-23T12:05:00Z"),)), form)
+        self.assertNotEqual(wave.halt_signature((wave_s.format("2026-11-23T12:00:00Z"),)),
+                            wave.halt_signature((fleet.format("2026-11-23T12:00:00Z"),)), "the scope is part of the halt")
+
     def test_until_attention_exits_on_halt_appeared_and_changed(self) -> None:
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "wave.json")

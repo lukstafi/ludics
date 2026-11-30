@@ -284,7 +284,13 @@ with tempfile.TemporaryDirectory(prefix='fleet-two-leases-') as temporary:
     change('reserve', wave('b-measure', 'owner/b', kind='measurement'), owner='second', expected=1)
     change('reserve', wave('a-measure', 'owner/a', 'minix', 'measurement'), owner='first')
     change('reserve', wave('b-beside', 'owner/b', 'minix'), owner='second', expected=1)
-    change('dispatch', dict(request_id='a-1', evidence='another lease\'s record'), owner='second', expected=1)
+    # ANOTHER WAVE'S RECORD: no action of the other lease reaches it, and no new reservation its repository.
+    for action, data in (('dispatch', dict(request_id='a-1', evidence='another lease\'s record')),
+                         ('reconcile', dict(request_id='a-1', state='reserved', evidence='another lease\'s record')),
+                         ('conclude', dict(request_id='a-1', verdict='not-launched', evidence='another lease\'s record', log='/logs/none')),
+                         ('reserve', wave('b-in-a', 'Owner/A', 'other'))):
+        change(action, data, owner='second', expected=1)
+    assert records()['a-1']['state'] == 'reserved' and 'b-in-a' not in records()
     verdict = dict(wave('a-integration', 'owner/a', 'other'), transport='coordinator', integration=True)
     change('reserve', verdict, owner='second', expected=1)   # a repository's verdict is its lease holder's
     change('reserve', verdict, owner='first')

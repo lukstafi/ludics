@@ -1569,6 +1569,25 @@ chmod 755 "$(lease_dir example/project)"
 expect "...and the lease it would have adopted is intact" 0 "COORDINATOR: you" -- "${B[@]}" coordinator
 "${B[@]}" release >/dev/null
 
+# THE OLD LEASE FILE: a checkout from before ludics#1429 keeps one fleet-wide lease in COORDINATOR and
+# reads no other, so while another coordinator's stands no repository is shown free; the caller's own
+# is the lease it held before it was refreshed, and its re-claim replaces it.
+printf 'host=oldbox/old-session\ntoken=someone-elses\nsince=2026-11-29T00:00:00Z\n' > "$ISSUE_WAVE_STATE/COORDINATOR"
+expect "a claim is refused while another coordinator's old fleet-wide lease stands" 1 \
+  "CLAIM REFUSED: a fleet-wide lease from before project-set leases stands at .*/COORDINATOR (oldbox/old-session since 2026-11-29T00:00:00Z)" -- "$FW" claim --repos example/project
+[ -f "$ISSUE_WAVE_STATE/COORDINATOR" ] && [ -z "$(ls "$ISSUE_WAVE_STATE/leases")" ] && ok "...the file kept, nothing claimed" || ko "the old lease file was not left as it was"
+printf 'host=testbox/test-coordinator\ntoken=%s\nsince=2026-11-29T00:00:00Z\n' "$(cat "$ISSUE_WAVE_STATE/tokens/test-coordinator")" > "$ISSUE_WAVE_STATE/COORDINATOR"
+expect "its own holder re-claims with its repositories" 0 "CLAIMED coordinator lease on testbox for .*: \[example/project\]" -- "$FW" claim --repos example/project
+[ ! -e "$ISSUE_WAVE_STATE/COORDINATOR" ] && ok "...and the old file is gone" || ko "the re-claim left the old lease file"
+# A repository is shown free only by reading every lease.
+held=$(lease_dir example/project)
+if [ "$(id -u)" != 0 ]; then
+  chmod 000 "$held/lease"
+  expect "a lease that cannot be read refuses every claim" 1 "CLAIM FAILED: cannot read the lease under .* so no repository can be shown free" -- "${B[@]}" claim --repos example/other
+  chmod 644 "$held/lease"
+fi
+"$FW" release >/dev/null
+
 # Project-set leases (ludics#1429): coordinators with disjoint sets hold leases side by side.
 C=(env FLEET_COORDINATOR=third "$FW")
 "$FW" claim --repos example/project,example/extra >/dev/null

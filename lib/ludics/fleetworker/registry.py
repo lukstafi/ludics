@@ -56,6 +56,17 @@ fleet-worker passes one only when its checkout has no wake-lab.sh, and says so o
 (`rog`) selects its roster entry's (`rog-nv-linux`), and a name that is no roster entry's box is
 refused.
 
+ANOTHER WAVE'S RECORD (ludics#1429). Several coordinators hold leases at once, each on its own
+repositories (lease.py), and all book through this one ledger. A record is its repository's wave's:
+a reservation, and every later action on a record, is refused when the request's `repository` is
+in the set of a live lease other than the caller's, naming that lease, so one wave cannot
+reconcile, conclude or dispatch another's record by naming its id. The leases are read here, under
+the lock every claim takes: each `<state root>/leases/<id>/lease` but the caller's own (FLEET_LEASE,
+the directory LEASE_MUTATION exports), by its `repo=` lines; one that cannot be read refuses. The
+boundary: it fences the record the action names. A window still suspends every standing record on
+its box, whichever wave took it, as exclusivity needs; and a direct call of this module, with no
+FLEET_LEASE, is not checked.
+
 THE LEASE TOKEN (ludics#1204). A record's `lease_token` is the token of the coordinator that took
 it (or last reconciled it to reserved): `run`, `dispatch` and `rebind` compare the caller's token
 with it, reading the record's own file here, after fleet-worker's LEASE_MUTATION has found that
@@ -705,6 +716,25 @@ def reservation_on(records: dict[str, Record], host: str) -> Record | None:
     """The outstanding slot reservation on ``host``, if any (THE SLOT RESERVATION)."""
     return next((r for r in records.values() if r["state"] != "concluded" and r.get("slot_reservation") is True
                  and r["request"]["execution_host"] == host), None)
+
+
+def other_wave(root: str, repository: str) -> str | None:
+    """ANOTHER WAVE'S RECORD (the header): the live lease, other than the caller's, that holds the
+    repository, as `<host> since <since>`, or None."""
+    own = os.environ.get("FLEET_LEASE")
+    if not own:
+        return None
+    leases = Path(root) / "leases"
+    for name in sorted(os.listdir(leases)):
+        path = leases / name / "lease"
+        # A claim's staging file is no lease, and a lease directory may be empty.
+        if name.startswith(".") or name == os.path.basename(own) or absent(path):
+            continue
+        lines = path.read_text().splitlines()
+        if f"repo={repository.lower()}" in lines:
+            said = {key: next((line.partition("=")[2] for line in lines if line.startswith(key + "=")), "?") for key in ("host", "since")}
+            return f"{said['host']} since {said['since']}"
+    return None
 
 
 def halt_reason(marker: str) -> str:
@@ -1482,6 +1512,9 @@ def main(argv: list[str]) -> None:
     if halt_identity is not None and not halt_identity.strip():
         refuse("invalid empty halt record")
     record: Record | None = records.get(identity)
+    named = (record["request"] if record is not None else data).get("repository")
+    if isinstance(named, str) and (holder := other_wave(root, named)) is not None:
+        refuse(f"request {identity} is {named}'s, which is in the lease of {holder}: that wave's coordinator owns it")
     events: list[tuple[str, Record]] = []   # (action, data) pairs appended to the history, in order
     before: list[Record] = []   # other records to publish BEFORE this one (a window's restorations)
     after: list[Record] = []    # other records to publish AFTER this one (a window's suspensions)

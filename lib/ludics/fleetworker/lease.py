@@ -143,7 +143,7 @@ def lease_mutation(lost: int = 1) -> str:
 LEASE_MUTATION = lease_mutation()
 
 # Args: host token take lockwait id, then the repositories. Every claim runs under the one lock, so
-# two claims cannot both find a repository free. A record is staged in a temp file and renamed into
+# two claims cannot both find a repository free (the lock an older checkout's claim takes too). A record is staged in a temp file and renamed into
 # place, so a failed write never truncates a lease and a reader sees a whole one.
 #   plain   refuses a repository another lease holds; else founds the caller's lease on the set, in
 #           the order named (the first is the core), or appends to the lease it already holds the
@@ -161,6 +161,22 @@ publish() {
     && [ "$(lease_field "$dir" token)" = "$token" ] && return 0
   echo "CLAIM FAILED: could not write the lease at $dir/lease on $BOX (a directory in its place, or unwritable); nothing changed"; exit 1
 }
+# THE OLD LEASE FILE. A checkout from before ludics#1429 keeps one fleet-wide lease in
+# $ANCHOR_STATE/COORDINATOR and reads no other, so while that file stands its holder may be
+# launching anywhere and no repository can be shown free. The caller's own (its token) is the lease
+# it held before it was refreshed: removed here, and this claim is its lease now. Anyone else's
+# refuses every claim until its wave has released or re-claimed.
+old="$ANCHOR_STATE/COORDINATOR"
+if [ -e "$old" ] || [ -L "$old" ]; then
+  if [ -n "$token" ] && [ "$(sed -n 's/^token=//p' "$old" 2>/dev/null)" = "$token" ]; then rm -f "$old"; fi
+  [ ! -e "$old" ] && [ ! -L "$old" ] || { echo "CLAIM REFUSED: a fleet-wide lease from before project-set leases stands at $old ($(sed -n 's/^host=//p' "$old" 2>/dev/null) since $(sed -n 's/^since=//p' "$old" 2>/dev/null)) -- its coordinator re-claims with --repos once its checkout is refreshed; remove the file only if that coordinator is gone"; exit 1; }
+fi
+# A repository is shown free only by reading every lease: one that cannot be read refuses the claim.
+[ -r "$leases" ] && [ -x "$leases" ] || { echo "CLAIM FAILED: cannot read $leases on $BOX, so no repository can be shown free"; exit 1; }
+for d in "$leases"/*/; do
+  [ -d "$d" ] || continue
+  if [ ! -x "$d" ] || { [ -e "$d/lease" ] && [ ! -r "$d/lease" ]; }; then echo "CLAIM FAILED: cannot read the lease under $d on $BOX, so no repository can be shown free"; exit 1; fi
+done
 mine=$(lease_of "$token"); now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 if [ "$take" = 1 ]; then
   if [ -n "$mine" ]; then

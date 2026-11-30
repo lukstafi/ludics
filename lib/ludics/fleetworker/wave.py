@@ -974,7 +974,7 @@ def loop_alert(name: str, line: str | None) -> str | None:
     return match.group(1) if match else None
 
 
-_HALT_STAMP = re.compile(r"^(HALTED|update) \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z ")
+_HALT_STAMP = re.compile(r"^(HALTED(?: fleet-wide)?|update) \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z ")
 
 
 def halt_signature(lines: tuple[str, ...]) -> tuple[str, ...]:

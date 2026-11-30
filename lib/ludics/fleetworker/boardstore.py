@@ -154,8 +154,8 @@ as ``registry.py``'s header states it for the registry; any other word is the pa
 THE OWNER (ludics#1429). Several coordinators write boards at once, each under its own lease
 (``lease.py``), so a board keeps the id of the lease that last wrote it, as ``lease``. A writer from
 another lease is refused while the owner's lease is live (its ``<state root>/leases/<id>/lease``
-is a file), naming it; a board with no owner, or one whose lease was released, is the next
-writer's. The writer's lease is FLEET_LEASE, the directory LEASE_MUTATION exports; with none (a
+is a file), naming it; a board with no owner, or one whose lease was released (nothing at that
+path: one that is there and cannot be read refuses), is the next writer's. The writer's lease is FLEET_LEASE, the directory LEASE_MUTATION exports; with none (a
 direct call of this module) nothing is checked or recorded. A tally by worker skips the boards
 another live lease owns.
 
@@ -628,8 +628,8 @@ def foreign_owner(root: str, doc: Doc) -> str | None:
         return None
     try:
         lines = (Path(root) / "leases" / owner / "lease").read_text().splitlines()
-    except OSError:
-        return None
+    except FileNotFoundError:
+        return None  # released; a lease that is there and cannot be read is a refusal, never "released"
     said = {key: [line.partition("=")[2] for line in lines if line.startswith(key + "=")] for key in ("host", "since", "repo")}
     return f"{' '.join(said['host'])} since {' '.join(said['since'])} [{' '.join(said['repo'])}]"
 
