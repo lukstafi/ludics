@@ -65,6 +65,7 @@
 #   - nudge-fixtures       ship-pr/hooks/test-ship-pr-nudge.py  } edit cannot break them, so they
 #   - base-helper-fixtures scripts/test-run-against-base.sh     } run under --guards all or by
 #   - py-wrapper           scripts/test-py.sh                   } name, and CI runs them always
+#   - bash32-wrapper       scripts/test-run-bash32.sh, on scripts/run-bash32.sh and its suite
 #   - python-shards        scripts/test-python-shards.py, on its runner, cuts file, workflow and lib/ paths
 # scripts/test-preflight.sh pins the table to the job: every guard is a step of it, and every
 # step of it is a guard or one of the steps above.
@@ -168,6 +169,7 @@ GUARDS=(
   'nudge-fixtures:ship-pr/hooks/test-ship-pr-nudge.py:'
   'base-helper-fixtures:scripts/test-run-against-base.sh:'
   'py-wrapper:scripts/test-py.sh:'
+  'bash32-wrapper:scripts/test-run-bash32.sh:scripts/run-bash32.sh scripts/test-run-bash32.sh'
   'python-shards:scripts/test-python-shards.py:scripts/test-python-shards.py scripts/run-python-tests.py scripts/python-test-cuts.txt .github/workflows/skill-scripts.yml lib/*'
 )
 

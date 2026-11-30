@@ -1417,7 +1417,12 @@ Read `issue-wave/references/notes.md`, *Blocking on a run*, and run
 `~/.claude/skills/issue-wave/scripts/bg-run.sh wait <dir>` and `~/ludics/scripts/run-*.sh`.
 """
 BRIEF_PLANNING = "## Paired planning (mode: @@MODE@@)\n\nComment on @@ISSUE@@.\n"
-BRIEF_PROJECT = "## This project\n\nRead `lib/ludics/README.md`, *Which suites drive\n  each module*.\n"
+BRIEF_PROJECT = (
+    "## This project\n\n"
+    "Read `lib/ludics/README.md`, *Which suites drive\n  each module*.\n"
+    "So before merging, run via `scripts/run-bash32.sh` (which prepends `/bin` to `PATH` and\n"
+    "verifies `env bash --version` is 3.2), slot-wrapped, every suite your change reaches:\n"
+)
 
 
 BRIEF_AFTER_MERGE = (
@@ -1446,6 +1451,7 @@ def brief_tree(root: str) -> None:
     write(os.path.join(root, "issue-wave", "references", "notes.md"), "# Notes\n\n## Blocking on a run\n")
     write(os.path.join(root, "issue-wave", "scripts", "bg-run.sh"), "")
     write(os.path.join(root, "scripts", "run-against-base.sh"), "")
+    write(os.path.join(root, "scripts", "run-bash32.sh"), "")
     write(os.path.join(root, "lib", "ludics", "README.md"), "# lib\n\n## Which suites drive each module\n")
     write(os.path.join(root, "lib", "ludics", "fleetworker", "waveprep.py"), "")
     template = os.path.join(root, "issue-wave", "templates", "native-claude")
@@ -1539,7 +1545,7 @@ class BriefTemplateTest(Case):
             ("a name no wave file supplies", lambda: append(os.path.join(R, S, "planning-paired.md"), "@@COORD@@\n"),
              f"FAIL: {S}planning-paired.md: {S}planning-paired.md:4: @@COORD@@ is not rendered"),
             ("PROJECT in the project part", lambda: append(os.path.join(R, ".github", "wave-brief.md"), "@@PROJECT@@\n"),
-             "FAIL: .github/wave-brief.md: .github/wave-brief.md:5: @@PROJECT@@ is not rendered"),
+             "FAIL: .github/wave-brief.md: .github/wave-brief.md:7: @@PROJECT@@ is not rendered"),
             ("a reference to no file", lambda: append(os.path.join(R, T, "who.md"), "See `issue-wave/references/gone.md`.\n"),
              f"FAIL: {T}who.md: `issue-wave/references/gone.md` names no file of this tree"),
             ("a skills path to no file", lambda: append(os.path.join(R, S, "task.md"), "Run `~/.claude/skills/ship-pr/x.sh`.\n"),
@@ -1553,7 +1559,7 @@ class BriefTemplateTest(Case):
             ("a retired step", lambda: append(os.path.join(R, S, "planning-paired+critique.md"), "Call `set_monitor` with auto_fix off.\n"),
              f"FAIL: {S}planning-paired+critique.md: line 4 holds 'set_monitor', a retired brief step (#1078"),
             ("a retired step in the project part", lambda: append(os.path.join(R, ".github", "wave-brief.md"), "**Auto-fix off on your PR**\n"),
-             "FAIL: .github/wave-brief.md: line 5 holds 'Auto-fix off', a retired brief step"),
+             "FAIL: .github/wave-brief.md: line 7 holds 'Auto-fix off', a retired brief step"),
         )
         for label, damage, want in cases:
             with self.subTest(case=label):
@@ -1654,6 +1660,16 @@ class BriefTemplateTest(Case):
                             f"FAIL: issue-wave/templates/cli-gemini/{part}: missing pinned sentence"
                             ' "When `run_command` returns a managed task, stop calling tools and wait'
                             " for agy's reactive wakeup without polling.\" (#1351")
+
+    def test_t1385_project_brief_pins_bash32_helper(self) -> None:
+        brief_tree(self.root)
+        self.expect("wrapped Bash 3.2 helper sentence in .github/wave-brief.md passes", 0, BRIEF_OK)
+        write(os.path.join(self.root, ".github", "wave-brief.md"),
+              "## This project\n\nSo before merging, run under `/bin/bash` (3.2), slot-wrapped.\n")
+        self.expect("bare /bin/bash in .github/wave-brief.md is refused", 1,
+                    "FAIL: .github/wave-brief.md: missing pinned sentence"
+                    " 'So before merging, run via `scripts/run-bash32.sh` (which prepends `/bin` to `PATH`"
+                    " and verifies `env bash --version` is 3.2), slot-wrapped, every suite your change reaches:' (#1385")
 
     def test_words_of_other_shapes_are_not_read(self) -> None:
         # The boundary: only ~/.claude/skills/, ~/ludics/ and top-level-entry words are references.

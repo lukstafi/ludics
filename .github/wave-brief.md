@@ -50,12 +50,14 @@ switch there breaks every wave launch.
   naps. Run it ONLY under the wave's host-local lock, which serializes it across workers on this
   box, and under `bg-run.sh spawn`, since it can outlast the cap:
 
-      cd "@@WT@@" && ~/.claude/skills/issue-wave/scripts/bg-run.sh spawn "@@SCR@@/runs" -- /usr/bin/lockf -k "@@SCR_PARENT@@/test-wake-lab.lock" ~/.claude/skills/issue-wave/scripts/fleet-worker.sh execution slot --cpu --wait 3600 -- bash scripts/test-wake-lab.sh
+      cd "@@WT@@" && ~/.claude/skills/issue-wave/scripts/bg-run.sh spawn "@@SCR@@/runs" -- /usr/bin/lockf -k "@@SCR_PARENT@@/test-wake-lab.lock" ~/.claude/skills/issue-wave/scripts/fleet-worker.sh execution slot --cpu --wait 3600 -- scripts/run-bash32.sh scripts/test-wake-lab.sh
 
-- **Your `/bin/bash` runs are the macOS coverage per merge.** The macOS suites run weekly and on
-  dispatch in `.github/workflows/macos-weekly.yml`, not on PR heads or pushes (#974). So before
-  merging, run under `/bin/bash` (3.2, the macOS runner's shell), slot-wrapped, every suite your
-  change reaches: the suites whose files you change, the suites `lib/ludics/README.md` maps to each
-  module you change, and the `test-fleet-worker.sh` sections the change reaches. Report those runs.
-  A change only macOS exercises dispatches `gh workflow run macos-weekly.yml --ref @@BR@@` and
-  cites the run.
+- **Your `scripts/run-bash32.sh` runs are the macOS coverage per merge.** The macOS suites run weekly and on
+  dispatch in `.github/workflows/macos-weekly.yml`, not on PR heads or pushes (#974). Bare
+  `/bin/bash <suite>` runs only the outer suite under 3.2 while `#!/usr/bin/env bash` child scripts
+  still pick up Homebrew Bash 5 when it precedes `/bin` on `PATH` (#1385). So before merging, run
+  via `scripts/run-bash32.sh` (which prepends `/bin` to `PATH` and verifies `env bash --version` is
+  3.2), slot-wrapped, every suite your change reaches: the suites whose files you change, the suites
+  `lib/ludics/README.md` maps to each module you change, and the `test-fleet-worker.sh` sections the
+  change reaches. Report those runs. A change only macOS exercises dispatches
+  `gh workflow run macos-weekly.yml --ref @@BR@@` and cites the run.

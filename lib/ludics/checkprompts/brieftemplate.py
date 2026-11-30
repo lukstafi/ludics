@@ -37,10 +37,11 @@ without it has no template to keep, as the suites' trees of copied prompts do no
 - RETIRED. No part holds a line containing one of ``RETIRED``'s strings: the worker steps a PR
   retired from the brief, each with that PR. The PR that retires a brief step adds its
   string here.
-- REQUIRED. Each shipped part named in ``REQUIRED`` that is present in the tree contains its
-  exact pinned text after whitespace normalization. The allowlist covers handoff-marker rules
-  and Gemini's managed-task wakeup instruction. It reads presence only, regardless of Markdown
-  context, and leaves other wording and runtime behavior to review.
+- REQUIRED. Each shipped part or project part named in ``REQUIRED`` that is present in the tree
+  contains its exact pinned text after whitespace normalization. The allowlist covers handoff-marker
+  rules, Gemini's managed-task wakeup instruction, and the project brief's macOS Bash 3.2 helper
+  prescription. It reads presence only, regardless of Markdown context, and leaves other wording
+  and runtime behavior to review.
 
 What it deliberately does NOT read: the prose's meaning outside ``REQUIRED``; whether the template
 states each other rule a worker needs (the template is where those rules live, and SKILL.md's *The
@@ -96,6 +97,9 @@ REQUIRED: tuple[tuple[str, str, str], ...] = (
     (f"{TEMPLATES}/{SHARED_DIR}/after-merge.md",
      "Start your final reply with the plain line `HANDBACK @@T@@`, before any heading or prose.",
      "#1308 pins the shared hand-back first-line rule"),
+    (PROJECT_PART,
+     "So before merging, run via `scripts/run-bash32.sh` (which prepends `/bin` to `PATH` and verifies `env bash --version` is 3.2), slot-wrapped, every suite your change reaches:",
+     "#1385 pins the macOS Bash 3.2 helper prescription in the project brief"),
 )
 SPAN = re.compile(r"`([^`\n]+)`")
 WORD = re.compile(r"[A-Za-z0-9_.+*/-]+")
