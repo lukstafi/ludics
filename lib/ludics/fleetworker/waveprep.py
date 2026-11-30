@@ -2,7 +2,7 @@
 
 ``wave prep <wave.json> <task> --base <rev> [--issue <N> | --source <N>] [--mode none|paired|paired+critique]
 [--legs <box,...>] [--allow-rival <pr>]... [--profile <name>] [--host <box>] [--tier <tier>]
-[--reassignment-reason <reason>]`` makes what a worker needs before it is spawned: its
+[--acceptance measurement] [--reassignment-reason <reason>]`` makes what a worker needs before it is spawned: its
 worktree and branch, its scratch directory, its standing reservations (the agent host's, and one per
 GPU home box ``--legs`` names), its rendered brief, its ``execution assign`` base, and its board row.
 Each wave's ``next.sh`` did this by hand, and each copy lost an exit status in a pipe, rendered the
@@ -63,6 +63,13 @@ there so a comparison of worker models (issue-wave SKILL.md's *Codex model choic
 row's tier, ``model=`` and ``launched_at`` beside its PR's outcome, not the task part's prose. A
 task prepared with no ``--tier`` gets no ``tier=``.
 
+THE ACCEPTANCE (ludics#1412). ``--acceptance measurement`` marks a measurement-accepted task, one
+of ``ACCEPTANCES`` (``measurement``), written to the prep manifest (top-level ``"acceptance"``) and
+to the board row as ``acceptance=measurement``. Measurement acceptance is enforced through the peer
+review checkpoint (``wave review`` and ``prreview/checkpoint.py``), so prep refuses
+``--acceptance measurement`` when the wave file names no reviewer (``Wave.review_for``) for the
+task's effective worker kind. A task prepared with no ``--acceptance`` gets no ``acceptance=``.
+
 THE BRIEF is wavebrief.py's render of these parts, in this order: THE COMMON PARTS; ``tasks/<task>.md``;
 with --legs, ``legs.md``, whose ``@@LEGLINES@@`` is ``leg.md`` rendered once per leg; with a --mode
 other than none, ``planning-<mode>.md``; and ``tail.md`` when it exists. Every part but tail.md is
@@ -71,7 +78,8 @@ issue tasks only) or SOURCE (--source tasks only), REPO, ISSUE_REPO (the wave fi
 issue_repository, every task), CHECKOUT (the repository's clone on the worker's host), WAVE_DIR,
 WT, BR, BASE (the full SHA), BASE_ORIGIN (the verified origin at prep time, or the explicit base
 revision), SCR, SCR_PARENT (the host-local, wave-shared parent of SCR), WORKER, HOST (the agent
-host), MODE, PROJECT (THE PROJECT PART, only where a part names it), and the wave file's ``vars``;
+host), MODE, ACCEPTANCE (``measurement`` when ``--acceptance measurement`` was passed, else
+``standard``), PROJECT (THE PROJECT PART, only where a part names it), and the wave file's ``vars``;
 ``leg.md`` is given LEG (the box), LEG_ID (its reservation id), LEG_WT (the far-side worktree),
 LEG_CHECKOUT and the leg's ``vars`` besides. The reservations' purposes are rendered with the same
 NAMEs, PROJECT aside.
@@ -201,6 +209,7 @@ from ludics.fleetworker.takeover import board_status, row_of
 from ludics.fleetworker.transport import run
 from ludics.fleetworker.wave import ISSUE_NUMBER_SPLIT, USAGE, Leg, Profile, Wave, load_wave, parse_wave
 from ludics.fleetworker.wavebrief import PLACEHOLDER, Part, render, write_atomically
+from ludics.prreview.checkpoint import ACCEPTANCES
 from ludics.prreview.closekw import closing_refs
 from ludics.prreview.core import shell_quote
 from ludics.prreview.jqsem import path as json_path
@@ -242,6 +251,7 @@ class Prep:
     profile: str = ""  # --profile: one of the wave file's profiles; "" for the wave's own transport and kind
     host: str = ""  # --host: the worker's agent host; "" for the wave's
     tier: str = ""  # --tier (THE TIER); "" when prep was given none
+    acceptance: str = ""  # --acceptance (THE ACCEPTANCE); "" when prep was given none
     worker: str = ""
     branch: str = ""
     worktree: str = ""
@@ -360,16 +370,16 @@ def parse(args: list[str]) -> tuple[str, str, dict[str, Any]]:
     if len(args) < 2 or args[0].startswith("--") or args[1].startswith("--"):
         die(f"wave prep: name the wave file and the task; usage: {USAGE}")
     opts: dict[str, Any] = {"base": "", "issue": "", "source": "", "mode": "none", "legs": "", "allow_rival": set(),
-                            "profile": "", "host": "", "tier": None, "reassignment_reason": None, "reassignment_approval": None,
-                            "driver_config": None}
+                            "profile": "", "host": "", "tier": None, "acceptance": None, "reassignment_reason": None,
+                            "reassignment_approval": None, "driver_config": None}
     rest = args[2:]
     i = 0
     while i < len(rest):
         word = rest[i]
         key = {"--base": "base", "--issue": "issue", "--source": "source", "--mode": "mode", "--legs": "legs",
                "--allow-rival": "allow_rival", "--profile": "profile", "--host": "host",
-               "--tier": "tier", "--reassignment-reason": "reassignment_reason", "--reassignment-approval": "reassignment_approval",
-               "--driver-config": "driver_config"}.get(word)
+               "--tier": "tier", "--acceptance": "acceptance", "--reassignment-reason": "reassignment_reason",
+               "--reassignment-approval": "reassignment_approval", "--driver-config": "driver_config"}.get(word)
         if key is None or i + 1 >= len(rest):
             die(f"wave prep: {'unknown option ' + word if key is None else word + ' needs a value'}; usage: {USAGE}")
         if key == "allow_rival":
@@ -493,6 +503,8 @@ def build(cfg: Config, path: str, task: str, opts: dict[str, Any]) -> Prep:
         die(f"wave prep: --mode is one of {', '.join(MODES)}, not {opts['mode']!r}")
     if opts["tier"] is not None and opts["tier"] not in TIERS:
         die(f"wave prep: --tier is one of {', '.join(TIERS)}, not {opts['tier']!r}")
+    if opts["acceptance"] is not None and opts["acceptance"] not in ACCEPTANCES:
+        die(f"wave prep: --acceptance is one of {', '.join(ACCEPTANCES)}, not {opts['acceptance']!r}")
     reason = opts["reassignment_reason"]
     if reason is not None and not valid_reassignment_reason(reason):
         die(f"wave prep: --reassignment-reason {REASSIGNMENT_REASON_PROBLEM}")
@@ -522,7 +534,9 @@ def build(cfg: Config, path: str, task: str, opts: dict[str, Any]) -> Prep:
             die(f"wave prep: --legs names {box} twice, or the worker's own host")
         legs.append(wave.legs[box])
     prep = Prep(wave, task, number, issue_ref, source_ref, opts["base"], opts["mode"], legs, opts["allow_rival"],
-                cfg.path(cfg.state), profile, host, opts["tier"] or "", reassignment_reason=reason or "")
+                cfg.path(cfg.state), profile, host, opts["tier"] or "", opts["acceptance"] or "", reassignment_reason=reason or "")
+    if prep.acceptance == "measurement" and prep.wave.review_for(prep.kind) is None:
+        die(f"wave prep: --acceptance measurement needs a configured reviewer for worker kind {prep.kind!r} in {path}")
     if approval is not None and approval != prep.reassignment:
         raise Stop(1, f"WAVE PREP REFUSED {shlex.quote(task)}: the resolved inputs differ from the stored reassignment approval")
     return prep
@@ -719,7 +733,8 @@ def values_of(prep: Prep) -> dict[str, str]:
                    "WAVE_DIR": prep.wave.directory, "WT": prep.worktree, "BR": prep.branch, "BASE": prep.base,
                    # Pure rendering callers can supply a Prep without resolving repository refs.
                    "BASE_ORIGIN": prep.base_origin or f"explicit commit {prep.base}", "SCR": prep.scratch, "WORKER": prep.worker,
-                   "SCR_PARENT": os.path.dirname(prep.scratch), "HOST": prep.host, "MODE": prep.mode})
+                   "SCR_PARENT": os.path.dirname(prep.scratch), "HOST": prep.host, "MODE": prep.mode,
+                   "ACCEPTANCE": prep.acceptance or "standard"})
     if prep.issue_ref:
         values["ISSUE"] = prep.issue_ref
     else:
@@ -888,6 +903,7 @@ def record(prep: Prep, step: str) -> None:
     prep.done.append(step)
     os.makedirs(os.path.dirname(prep.manifest), exist_ok=True)
     reassignment = {"reassignment": prep.reassignment} if prep.reassignment_reason else {}
+    acceptance = {"acceptance": prep.acceptance} if prep.acceptance else {}
     write_atomically(prep.manifest, json.dumps({
         "task": prep.task, "wave": prep.wave.wave, "worker": prep.worker, "branch": prep.branch, "base": prep.base,
         "worktree": prep.worktree, "standing": [prep.standing_id(b) for b in prep.boxes], "task_section": prep.task_section,
@@ -903,7 +919,7 @@ def record(prep: Prep, step: str) -> None:
             "standing": prep.standing_id(prep.host),
             "legs": [{"box": leg.box, "suffix": leg.suffix, "worktree": prep.leg_worktree(leg), "standing": prep.standing_id(leg.box)}
                      for leg in prep.legs]},
-        **reassignment, "done": prep.done}, indent=1) + "\n")
+        **acceptance, **reassignment, "done": prep.done}, indent=1) + "\n")
 
 
 def board_fields(prep: Prep, brief: str) -> list[str]:
@@ -919,6 +935,8 @@ def board_fields(prep: Prep, brief: str) -> list[str]:
         fields.append(f"model={board_model(prep.model, prep.effort)}")
     if prep.tier:
         fields.append(f"tier={prep.tier}")
+    if prep.acceptance:
+        fields.append(f"acceptance={prep.acceptance}")
     if prep.reassignment_reason:
         fields.append(f"reassignment_reason={prep.reassignment_reason}")
     if prep.mode != "none":

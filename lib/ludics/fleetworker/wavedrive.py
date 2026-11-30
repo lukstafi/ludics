@@ -178,12 +178,16 @@ THE ANSWERS:
 
 THE CONFIRM, read off ``wave review``'s records of the PR that were posted (a record with no
 comment, a dry run's, is no review), the rounds ``--again`` set aside included (``<stem>.r<n>.json``:
-their comments stay on the PR): when the newest at-open review blocks (``confirm`` or
-``unreadable``), a merge is covered only when the newest confirm made after that review is
-``cleared``, at the head the PR merged at (``gh pr view --json headRefOid``). A clearance of an
-earlier head, one older than the blocking review, one a later confirm round took back (``findings``
-after ``cleared``, at the same head or another), and a head GitHub does not answer for are all
-not covered.
+their comments stay on the PR), and evaluated through ``prreview/checkpoint.py``'s ``hold_of``
+policy against the merged head (``gh pr view --json headRefOid``):
+  - for an ordinary task: when the newest at-open review blocks (``confirm`` or ``unreadable``), a
+    merge is covered only when the newest confirm made after that review is ``cleared``, at the
+    merged head;
+  - for a measurement-accepted task (``acceptance=measurement`` on the board row, in the prep
+    manifest, or in any posted review record; ludics#1412): ``hold_of(..., require_measurement=True)``
+    requires exact 40-hex measurement clearance on the merged head, flagging zero posted
+    checkpoints, a blocking or non-measurement checkpoint, a head that moved past the last clearing
+    ``at-open`` or ``confirm``, or an unreadable head from GitHub.
 
 ATTENTION is a line appended to ``<wave dir>/logs/attention.jsonl`` and printed as ``DRIVE ATTENTION
 <task> turn <n>: <why> (<file>)``, written before the turn is made final in the ledger: a driver
@@ -197,11 +201,13 @@ THE QUEUE, ``<wave dir>/queue.json``, is the launches the coordinator decided an
 
     {"capacity": {"<box>": <n>, ...},
      "tasks": [{"task", "profile", "host"[, "legs": [<box>, ...]][, "mode"][, "after": [<task>, ...]]
-                [, "issue" | "source"][, "tier"][, "reassignment_reason"]}, ...]}
+                [, "issue" | "source"][, "tier"][, "acceptance"][, "reassignment_reason"]}, ...]}
 
 A fail-closed allowlist, read each tick (the coordinator may add tasks while the driver runs): any
 other key, a task named twice, a profile that is no profile of the wave file, a CLI entry's host with
 no ``capacity``, a ``tier`` that is no tier of ``wave prep --tier`` (waveprep.py's THE TIER),
+an ``acceptance`` that is no value of ``wave prep --acceptance`` (or ``measurement`` when the wave
+file names no reviewer for the task's worker kind),
 a ``reassignment_reason`` that is no nonblank single line of printable text, an
 ``after`` that is no task id, or one that names the task itself or a task
 queued LATER (the file's order is the launch order, so no two queued tasks can wait on each other)
@@ -372,6 +378,7 @@ from ludics.fleetworker.waveprep import (
     reassignment_of, reassignment_row, resolve_subject, unreadable_wave, valid_reassignment_reason,
 )
 from ludics.fleetworker.waveunprep import FENCE, legacy_reassignment
+from ludics.prreview.checkpoint import ACCEPTANCES, Post, UNREADABLE, Verdict, comment_id, hold_of
 
 sleep: Callable[[float], None] = time.sleep  # the tests' seam, as waveloop's
 now: Callable[[], float] = time.time
@@ -446,8 +453,8 @@ LANDED = ("merged", "done")  # the row states of an ``after`` task that let its 
 # verb's refusal as stdout's last line, or the base gate's, which it writes to stderr.
 PRESTART = re.compile(r"^(?:LAUNCH REFUSED |BASE REFUSED: ).*$", re.M)
 QUEUE_KEYS, QUEUED_REQUIRED = ("capacity", "tasks"), ("task", "profile", "host")
-QUEUED_OPTIONAL = ("legs", "mode", "after", "issue", "source", "tier", "reassignment_reason")
-NATIVE_KEYS = ("profile", "after", "tier")  # a native entry's keys beside ``task`` (A NATIVE ENTRY, the header)
+QUEUED_OPTIONAL = ("legs", "mode", "after", "issue", "source", "tier", "acceptance", "reassignment_reason")
+NATIVE_KEYS = ("profile", "after", "tier", "acceptance")  # a native entry's keys beside ``task`` (A NATIVE ENTRY, the header)
 CUED = "cued"  # a native entry's ledger status once its cue was told: never told again, and no launch decision
 
 
@@ -464,6 +471,7 @@ class Queued:
     native: bool = False  # A NATIVE ENTRY (the header): cued, never prepared or launched
     tier: str = ""  # wave prep's --tier (waveprep.py's THE TIER); "" when the entry names none
     reassignment_reason: str = ""
+    acceptance: str = ""  # wave prep's --acceptance (waveprep.py's THE ACCEPTANCE); "" when absent
 
 
 def launch_attempt_id(wave_name: str, task: str, attempt: int) -> str:
@@ -519,7 +527,7 @@ def read_queue(wave: Wave) -> tuple[dict[str, int], list[Queued]] | str | None:
         elif set(item) - set(QUEUED_REQUIRED) - set(QUEUED_OPTIONAL) or any(key not in item for key in QUEUED_REQUIRED):
             return f"{what} takes {', '.join(QUEUED_REQUIRED)} and optionally {', '.join(QUEUED_OPTIONAL)}"
         lists = {key: item.get(key, []) for key in ("legs", "after")}
-        texts = {key: item.get(key, "") for key in ("task", "profile", "host", "mode", "issue", "source", "tier", "reassignment_reason")}
+        texts = {key: item.get(key, "") for key in ("task", "profile", "host", "mode", "issue", "source", "tier", "acceptance", "reassignment_reason")}
         if not all(isinstance(v, str) for v in texts.values()) or not all(
                 isinstance(v, list) and all(isinstance(x, str) and x for x in cast(list[Any], v)) for v in lists.values()):
             return f"{what}: its values are text, and legs and after lists of text"
@@ -537,6 +545,12 @@ def read_queue(wave: Wave) -> tuple[dict[str, int], list[Queued]] | str | None:
             return f"{what} names both an issue and a source"
         if "tier" in item and texts["tier"] not in TIERS:
             return f"{what}: tier is one of {', '.join(TIERS)}, not {texts['tier']!r}"
+        if "acceptance" in item and texts["acceptance"] not in ACCEPTANCES:
+            return f"{what}: acceptance is one of {', '.join(ACCEPTANCES)}, not {texts['acceptance']!r}"
+        if texts["acceptance"] == "measurement":
+            worker_kind = chosen.kind if chosen is not None else wave.kind
+            if wave.review_for(worker_kind) is None:
+                return f"{what}: acceptance 'measurement' needs a configured reviewer for worker kind {worker_kind!r}"
         if "reassignment_reason" in item and not valid_reassignment_reason(texts["reassignment_reason"]):
             return f"{what}: reassignment_reason {REASSIGNMENT_REASON_PROBLEM}"
         if any(not TASK.fullmatch(dep) for dep in cast(list[str], lists["after"])):
@@ -547,7 +561,7 @@ def read_queue(wave: Wave) -> tuple[dict[str, int], list[Queued]] | str | None:
                     " order, so a task's queued prerequisites are above it")
         tasks.append(Queued(texts["task"], texts["profile"], texts["host"], tuple(cast(list[str], lists["legs"])), texts["mode"],
                             tuple(cast(list[str], lists["after"])), texts["issue"], texts["source"], native, texts["tier"],
-                            texts["reassignment_reason"]))
+                            texts["reassignment_reason"], texts["acceptance"]))
     return capacity, tasks
 
 
@@ -1077,12 +1091,13 @@ class Driver:
             ref = REF.fullmatch(worker.fields.get(key, ""))
             if ref and not subject:
                 subject = [flag, ref.group(1)]
+        acceptance = ["--acceptance", "measurement"] if worker.fields.get("acceptance") == "measurement" else []
         kind = "at-open" if what.kind == "review" else "confirm"
         runs = self.path("logs", "drive-runs")
         os.makedirs(runs, exist_ok=True)
         helper = os.path.join(self.cfg.here, "bg-run.sh")
         rc, out, _ = execute([helper, "spawn", runs, "--", *self.gated_shim, "wave", "review", self.wave.path, worker.task, what.pr,
-                              what.sha, "--kind", kind, *subject, *(["--again"] if again else [])])
+                              what.sha, "--kind", kind, *subject, *acceptance, *(["--again"] if again else [])])
         where = substitution(out).splitlines()[-1] if out.strip() else ""
         if rc != 0 or not where.startswith("/"):
             return self.attention(worker, turn, what.kind, f"the review could not be started (bg-run.sh spawn exit {rc})")
@@ -1122,34 +1137,123 @@ class Driver:
         # pr and sha on the answered line are what a later turn's --again reads.
         self.resume(worker, turn, kind, message, f"decision={decision}, resumed with {message}", pr=last.get("pr"), sha=last.get("sha"))
 
-    def unconfirmed(self, pr: str) -> bool:
-        """THE CONFIRM (the header): whether the PR's merge is one no posted clearance covers."""
-        def records(kind: str) -> list[dict[str, Any]]:
-            out: list[dict[str, Any]] = []
-            for path in glob.glob(glob.escape(self.path("reviews")) + f"/{pr}-{kind}-*.json"):
-                if not re.fullmatch(re.escape(pr) + "-" + kind + r"-[0-9a-f]{12}(\.r[0-9]+)?\.json", os.path.basename(path)):
+    def unconfirmed(self, worker: Worker, pr: str) -> str:
+        """THE CONFIRM (the header): why the PR's merge is uncovered by posted clearance, or ""."""
+        def records(kind: str) -> tuple[list[tuple[str, dict[str, Any]]], list[tuple[str, tuple[str, dict[str, Any]]]]]:
+            posted_out: list[tuple[str, dict[str, Any]]] = []
+            unresolved_out: list[tuple[str, tuple[str, dict[str, Any]]]] = []
+            for path in sorted(glob.glob(glob.escape(self.path("reviews")) + f"/{pr}-{kind}-*.json")):
+                base = os.path.basename(path)
+                if not re.fullmatch(re.escape(pr) + "-" + kind + r"-[0-9a-f]{12}(\.r[0-9]+)?\.json", base):
                     continue
                 try:
                     with open(path, encoding="utf-8") as f:
                         data: Any = json.load(f)
                 except (OSError, ValueError):
                     continue
-                if isinstance(data, dict) and cast(dict[str, Any], data).get("comment") and isinstance(cast(dict[str, Any], data).get("at"), str):
-                    out.append(cast(dict[str, Any], data))
-            return out
+                if not isinstance(data, dict):
+                    continue
+                rec = cast(dict[str, Any], data)
+                if rec.get("comment") and isinstance(rec.get("at"), str):
+                    posted_out.append((kind, rec))
+                elif not rec.get("comment") and rec.get("post_attempted"):
+                    unresolved_out.append((base, (kind, rec)))
+            return posted_out, unresolved_out
 
-        opened = records("at-open")
-        if not opened:
-            return False
-        newest = max(opened, key=lambda r: str(r["at"]))
-        if newest.get("decision") not in ("confirm", "unreadable"):
-            return False
-        since = [r for r in records("confirm") if str(r["at"]) > str(newest["at"])]
-        latest = max(since, key=lambda r: str(r["at"])) if since else None
-        if latest is None or latest.get("decision") != "cleared":
-            return True  # no confirm since, or the last word of the confirms withholds the clearance
+        def post_of_record(kind: str, rec: dict[str, Any]) -> Post:
+            decision = str(rec.get("decision", ""))
+            if decision in ("merge", "cleared"):
+                verdict = Verdict("clean", 0, 0, "VERDICT: clean")
+            elif decision == "unreadable":
+                verdict = UNREADABLE
+            else:
+                verdict = Verdict("blocking", 1, 0, "VERDICT: blocking (1 blocking, 0 suggestions)")
+            acc = str(rec.get("acceptance") or "")
+            sha = str(rec.get("sha") or "")
+            return Post(str(rec.get("comment") or ""), kind, sha, verdict, acc if acc in ACCEPTANCES else "")
+
+        open_posted, open_unresolved = records("at-open")
+        conf_posted, conf_unresolved = records("confirm")
+        raw_found = [*open_posted, *conf_posted]
+        unresolved = [*open_unresolved, *conf_unresolved]
+        ids = [comment_id(str(rec.get("comment") or "")) for _, rec in raw_found]
+        unique_ids = [cid for cid in ids if cid is not None]
+        ats = [str(rec["at"]) for _, rec in raw_found]
+        all_distinct_ids = len(unique_ids) == len(raw_found) and len(set(unique_ids)) == len(raw_found)
+        manifest = self.prep_manifest(worker.task)
+        raw_posts = [post_of_record(kind, rec) for kind, rec in raw_found]
+        unresolved_posts = [post_of_record(kind, rec) for _, (kind, rec) in unresolved]
+        is_measurement = (
+            worker.fields.get("acceptance") == "measurement"
+            or manifest.get("acceptance") == "measurement"
+            or any(post.measurement for post in raw_posts)
+            or any(post.measurement for post in unresolved_posts)
+        )
+        if unresolved:
+            names = ", ".join(sorted(name for name, _ in unresolved))
+            if is_measurement:
+                return (f"the hand-back reports #{pr} merged (acceptance: measurement), and an unposted review"
+                        f" publication is unresolved ({names}); clearance is unverified; the task is being closed")
+            if any(post.blocks for post in unresolved_posts):
+                return (f"the hand-back reports #{pr} merged, with an unresolved blocking review publication"
+                        f" ({names}); clearance is unverified; the task is being closed")
+        order_verified = True
+        if len(raw_found) <= 1:
+            found = raw_found
+        elif all_distinct_ids:
+            # Exact GitHub comment creation order (HTML #issuecomment-<id> or REST /issues/comments/<id>;
+            # immune to 1-second timestamp ties and --posted recovery).
+            found = [item for _, item in sorted(zip(unique_ids, raw_found, strict=True), key=lambda pair: pair[0])]
+        elif not is_measurement and not unique_ids and len(set(ats)) == len(raw_found):
+            # Legacy ordinary records without GitHub comment IDs whose local timestamps are strictly distinct.
+            found = sorted(raw_found, key=lambda item: str(item[1]["at"]))
+        else:
+            # Mixed ID/non-ID URLs, duplicate IDs, tied timestamps, or multi-post measurement records
+            # lacking GitHub comment IDs: local records cannot prove GitHub comment order, so fail closed.
+            order_verified = False
+            found = raw_found
+        posts = [post_of_record(kind, rec) for kind, rec in found]
+        if not order_verified:
+            if is_measurement:
+                return (f"the hand-back reports #{pr} merged (acceptance: measurement), and checkpoint comment order"
+                        " could not be verified from local records; clearance is unverified; the task is being closed")
+            if any(post.blocks for post in posts):
+                return (f"the hand-back reports #{pr} merged, with a blocking review and checkpoint comment order"
+                        " could not be verified from local records; clearance is unverified; the task is being closed")
+            return ""
+        if not is_measurement:
+            opened = [i for i, post in enumerate(posts) if post.at_open]
+            if not opened or not posts[opened[-1]].blocks:
+                return ""
+            after = [post for post in posts[opened[-1] + 1:] if post.kind == "confirm"]
+            plain_msg = (f"the hand-back reports #{pr} merged, with a blocking review and no cleared confirm of the"
+                         " merged head on record; the task is being closed")
+            if not after or after[-1].blocks:
+                return plain_msg
+            rc, out, _ = execute(["gh", "pr", "view", pr, "--repo", self.wave.repository, "--json", "headRefOid", "--jq", ".headRefOid"])
+            merged_head = out.strip()
+            if rc != 0 or not after[-1].matches_head(merged_head) or hold_of(posts, merged_head) is not None:
+                return plain_msg
+            return ""
+        # Measurement-accepted task: shared head-bound checkpoint policy (checkpoint.hold_of).
+        opened = [i for i, post in enumerate(posts) if post.at_open]
+        after = [post for post in posts[opened[-1] + 1:] if post.kind == "confirm"] if opened else [
+            post for post in posts if post.kind == "confirm"
+        ]
+        candidate = (after[-1] if after else posts[opened[-1]]) if (after or opened) else None
+        if candidate is None or candidate.blocks or not candidate.measurement:
+            why = hold_of(posts, "", require_measurement=True) or "no clearing measurement checkpoint on record"
+            return (f"the hand-back reports #{pr} merged (acceptance: measurement), with no clearing measurement"
+                    f" checkpoint of the merged head on record ({why}); the task is being closed")
         rc, out, _ = execute(["gh", "pr", "view", pr, "--repo", self.wave.repository, "--json", "headRefOid", "--jq", ".headRefOid"])
-        return rc != 0 or out.strip() != str(latest.get("sha"))
+        if rc != 0:
+            return (f"the hand-back reports #{pr} merged (acceptance: measurement), and its merged head could not be"
+                    f" read from GitHub (gh exit {rc}), so clearance is unverified; the task is being closed")
+        why = hold_of(posts, out.strip(), require_measurement=True)
+        if why is None:
+            return ""
+        return (f"the hand-back reports #{pr} merged (acceptance: measurement), with no clearing measurement"
+                f" checkpoint of the merged head on record ({why}); the task is being closed")
 
     def handback(self, worker: Worker, turn: int, message: str, what: Turn) -> None:
         pr = worker.fields.get("pr", "") or what.pr
@@ -1168,8 +1272,7 @@ class Driver:
                                                             " /pull/<n>); close the task by hand", kept)
         # THE CONFIRM is read, and the coordinator told, before the close: a closed row is served no
         # more, so a driver killed after the close could never come back to say it.
-        uncovered = (f"the hand-back reports #{pr} merged, with a blocking review and no cleared confirm of the merged head on"
-                     " record; the task is being closed") if pr and self.unconfirmed(pr) else ""
+        uncovered = self.unconfirmed(worker, pr) if pr else ""
         if uncovered:
             self.tell(worker, turn, uncovered, kept)
         form = ["--pr", pr] if pr else ["--no-pr", *[arg for directory in runs for arg in ("--run", directory)]]
@@ -1247,8 +1350,10 @@ class Driver:
                     self.tell_missing(slot, queued, missing)
                     continue
                 merged = f"its after tasks {', '.join(queued.after)} merged" if queued.after else "it waits on no task"
+                prep_flags = "".join([f" --tier {queued.tier}" if queued.tier else "",
+                                      f" --acceptance {queued.acceptance}" if queued.acceptance else ""])
                 self.tell(slot, LAUNCH, f"{queued.task} is due: launch it ({merged}, launches not halted, the launch gate open):"
-                                       f" wave prep{' --tier ' + queued.tier if queued.tier else ''}, then gate --wait right before the spawn")
+                                       f" wave prep{prep_flags}, then gate --wait right before the spawn")
                 self.note(slot, LAUNCH, "launch", CUED, f"{queued.task} is due ({merged}); the coordinator launches it")
                 continue  # a cue starts nothing, so it takes no tick's launch
             record = self.prepared(queued.task) if row is not None else None
@@ -1256,6 +1361,17 @@ class Driver:
                 self.attention(slot, LAUNCH, "launch", f"the task is prepared on {record.host}, and the queue names {queued.host} for it:"
                                                        " a prepared task launches where it was prepared; launch it by hand")
                 continue
+            # Check saved prep manifest even when the board row is already absent (a rowless fenced unprep).
+            manifest = self.prep_manifest(queued.task)
+            if manifest:
+                prep_acc = manifest.get("acceptance", "")
+                if not isinstance(prep_acc, str) or prep_acc != queued.acceptance:
+                    self.attention(
+                        slot, LAUNCH, "launch",
+                        f"the task is prepared with acceptance={prep_acc or 'standard'!r}, and the queue names"
+                        f" acceptance={queued.acceptance or 'standard'!r}: reconcile the queue or unprep by hand",
+                    )
+                    continue
             if live.get(queued.host, 0) >= capacity[queued.host]:
                 continue
             if last is not None and last.get("status") == "retry" and now() < float(last.get("next", 0)):
@@ -1440,6 +1556,7 @@ class Driver:
                              *(["--issue", queued.issue] if queued.issue else []),
                              *(["--source", queued.source] if queued.source else []),
                              *(["--tier", queued.tier] if queued.tier else []),
+                             *(["--acceptance", queued.acceptance] if queued.acceptance else []),
                              "--driver-config", json.dumps(launch_config(self.wave, queued.profile)),
                              *(bound or manual), gated=True)
             if done.rc == 4:

@@ -19,7 +19,7 @@ review round:
   repository's merge lease when configured; then before
   EVERY attempt and gateway resend: the body again, the commit series, the open review threads,
   the merge queue, an ABSENT verdict's base (ludics-lite#523), the review checkpoint's hold on the
-  gated head with ``--over-checkpoint``'s one post (checkpoint.py, #1242), then the lease's ownership
+  gated head — including head-bound measurement checkpoints (#1412) — with ``--over-checkpoint``'s one post (checkpoint.py, #1242), then the lease's ownership
   and the head branch tip (read with the current base when a local build ran, #1241);
   then what the merge goes over (an override's
   waived red, a merge-build failure the base alone shares, an unread signal), announced once, after every refusal before the first call has

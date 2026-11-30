@@ -467,13 +467,13 @@ branch). The verbs do the rest, on one of three routes
 ([coordinator-kit.md](references/coordinator-kit.md#when-to-call-each-verb)):
 
 - **A queued CLI task**: its part in `tasks/<task>.md` and an entry in the wave directory's
-  `queue.json` (file order, `after`, `tier`, a `capacity` per host), served by `fleet-worker.sh wave drive
+  `queue.json` (file order, `after`, `tier`, optional `acceptance`, a `capacity` per host), served by `fleet-worker.sh wave drive
   <wave.json>`. Each tick the driver reads the launch gate, prepares the first due task at the main
   branch's tip as fetched then (so a dependent starts from the base its prerequisite merged into),
   and launches it. A prep that refuses, or a launch that ended in doubt, is an attention line, and
   that task is then yours.
 - **A CLI task you launch yourself**: `fleet-worker.sh wave prep <wave.json> <task> --base <sha>
-  --profile <name> --tier <tier> [--host <box>]`, then `wave launch <wave.json> <task>`, which runs `launch` (the
+  --profile <name> --tier <tier> [--acceptance measurement] [--host <box>]`, then `wave launch <wave.json> <task>`, which runs `launch` (the
   box's preflight, the base gate, the worktree and the standing reservation in one fenced step)
   from what prep recorded. A task prepared and not launched before the main branch moved is
   taken back with `fleet-worker.sh wave unprep <wave.json> <task>` and prepared again under its
@@ -489,8 +489,8 @@ one base read, with no polling pause or base observer held; no verdict leaves th
 later tick, while returned turns are answered each tick. Your own waiting `gate` for a native
 spawn can keep the branch's one base observer. The driver launches CLI
 tasks only. Queue a native task too, with its `after` tasks: an entry under a native profile, or
-with no profile in a wave whose own workers are native, which takes only `task`, `profile` and
-`after`. The driver never prepares, launches or counts it. Once it is due (its `after` tasks
+with no profile in a wave whose own workers are native, which takes only `task`, `profile`, `after`,
+`tier` and `acceptance`. The driver never prepares, launches or counts it. Once it is due (its `after` tasks
 merged, launches not halted, the gate open), the driver writes one attention line, `<task> is due:
 launch it`, which ends the heartbeat's sleep, and its ledger keeps a restarted driver from
 repeating it. That line is your cue to run the *A native task* steps above. A native task you do
@@ -646,12 +646,19 @@ What no template can know is the coordinator's, written in the task's part (`tas
 - **Acceptance and coverage**: what done looks like; the negative control a checker owes; the
   backends a claim's tests run on, since a claim's backend set is where its tests run, not where
   its diff is (the project part says which tests those are). **An issue whose acceptance is a
-  measurement is accepted before the merge**: the measurement runs on the PR head, and the
-  coordinator reads its result before the merge, never after it, since code review, Codex review
-  and CI judge correctness and none of them reads a timing (a 2x CUDA regression passed all of
-  them and two Opus checkpoints, and the PR was reverted: ahrefs/ocannl#934, ludics#539).
-  A row or other measured consequence the PR itself predicts will move is part of that acceptance,
-  however long its measurement window; calling the PR "Part of" does not defer it past the merge.
+  measurement is marked at prep/queue time (`wave prep --acceptance measurement` or `"acceptance":
+  "measurement"` in `queue.json`) and gated by the head-bound peer review checkpoint**: do not rely
+  on brief prose, ad-hoc PR comments, or a synchronous coordinator `MEASUREMENT_ACCEPTED` reply
+  (ludics#1412). `wave review` passes the measurement-acceptance rubric
+  (`issue-wave/templates/review/measurement.md`) and posts a measurement checkpoint bound to the
+  full 40-hex head SHA; `pr-review.sh merge` allows merging when a non-blocking measurement
+  `at-open` or `confirm` clears that exact head and holds the merge whenever `at-open` blocks or
+  any commit is pushed past the last clearing checkpoint (a 2x CUDA regression passed code review,
+  Codex review and CI before it was caught: ahrefs/ocannl#934, ludics#539). A row or other measured
+  consequence the PR itself predicts will move is part of that acceptance, however long its
+  measurement window; calling the PR "Part of" does not defer it past the merge. Reserve
+  coordinator escalation for direction changes, reverts, or an intentional `--over-checkpoint`
+  override.
 - **A scan boundary, for an issue whose natural implementation reads free text** (a rule over a
   PR body, a commit message, a workflow file or Markdown): say which reading the requirement
   needs. Where a best-effort reading satisfies it (a warning, a lint), the task part prescribes a

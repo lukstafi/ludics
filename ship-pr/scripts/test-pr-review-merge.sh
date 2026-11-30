@@ -2880,6 +2880,88 @@ test_over_checkpoint_posts_its_reason_before_the_merge_call() {
   assert_eq "$MERGE_RC" 2 "a one-word reason is a usage error ($MERGE_OUTPUT)"
 }
 
+# ludics#1412: head-bound measurement checkpoints use full 40-hex SHAs and the measurement footer.
+measurement_checkpoint_post() { # <kind> <sha40> <verdict line> [<footer label>]
+  jq -cn --arg kind "$1" --arg head "$2" --arg verdict "$3" --arg label "${4:-Claude Opus 5.5 review checkpoint}" '
+    {html_url: ("https://github.com/x/pull/7#\($kind)-m-\($head[0:8])"),
+     body: ("### Review checkpoint (\($kind), measurement): head \($head)\n\nEvidence checked.\n\n\($verdict)\n\n(Posted by the wave coordinator, \($label))")}'
+}
+
+test_a_blocking_measurement_checkpoint_refuses() {
+  checkpoint_reset
+  CHECKPOINT_COMMENTS="[$(measurement_checkpoint_post at-open "$CHECKPOINT_HEAD" 'VERDICT: blocking (1 blocking, 0 suggestions)')]"
+  run_merge
+  assert_eq "$MERGE_RC" 1 "a blocking measurement at-open refuses ($MERGE_OUTPUT)"
+  assert_contains "$MERGE_OUTPUT" "at-open, measurement at $CHECKPOINT_HEAD" "naming the measurement at-open"
+  assert_contains "$MERGE_OUTPUT" "CONFIRM_REQUEST 7 $CHECKPOINT_HEAD" "naming confirm"
+  assert_no_merge_call
+}
+
+test_a_head_moved_past_clean_measurement_at_open_refuses() {
+  checkpoint_reset
+  local older="0123abcd00000000000000000000000000000000"
+  CHECKPOINT_COMMENTS="[$(measurement_checkpoint_post at-open "$older" 'VERDICT: clean')]"
+  run_merge
+  assert_eq "$MERGE_RC" 1 "head moved past a clean measurement at-open refuses ($MERGE_OUTPUT)"
+  assert_contains "$MERGE_OUTPUT" "measurement acceptance is head-bound" "naming head-bound hold"
+  assert_contains "$MERGE_OUTPUT" "CONFIRM_REQUEST 7 $CHECKPOINT_HEAD" "naming confirm for new head"
+  assert_no_merge_call
+}
+
+test_a_head_moved_past_clean_measurement_confirm_refuses() {
+  checkpoint_reset
+  local older="0123abcd00000000000000000000000000000000"
+  local mid="deadbeef11111111111111111111111111111111"
+  CHECKPOINT_COMMENTS="[$(measurement_checkpoint_post at-open "$older" 'VERDICT: clean'),$(measurement_checkpoint_post confirm "$mid" 'VERDICT: clean')]"
+  run_merge
+  assert_eq "$MERGE_RC" 1 "head moved past a clean measurement confirm refuses ($MERGE_OUTPUT)"
+  assert_contains "$MERGE_OUTPUT" "head moved past the last clearing checkpoint" "naming moved head"
+  assert_no_merge_call
+}
+
+test_a_measurement_confirm_with_same_sha8_prefix_refuses() {
+  checkpoint_reset
+  local same_prefix="${CHECKPOINT_HEAD:0:8}99999999999999999999999999999999"
+  CHECKPOINT_COMMENTS="[$(measurement_checkpoint_post at-open "$same_prefix" 'VERDICT: clean')]"
+  run_merge
+  assert_eq "$MERGE_RC" 1 "same sha8 prefix with different sha40 refuses ($MERGE_OUTPUT)"
+  assert_contains "$MERGE_OUTPUT" "$same_prefix" "naming the full reviewed SHA"
+  assert_no_merge_call
+}
+
+test_an_ordinary_confirm_does_not_clear_measurement_checkpoint() {
+  checkpoint_reset
+  local older="0123abcd00000000000000000000000000000000"
+  CHECKPOINT_COMMENTS="[$(measurement_checkpoint_post at-open "$older" 'VERDICT: clean'),$(checkpoint_post confirm "$CHECKPOINT_HEAD" 'VERDICT: clean')]"
+  run_merge
+  assert_eq "$MERGE_RC" 1 "an ordinary confirm cannot clear a measurement PR ($MERGE_OUTPUT)"
+  assert_contains "$MERGE_OUTPUT" "does not carry measurement acceptance" "saying why"
+  assert_no_merge_call
+}
+
+test_a_measurement_checkpoint_clears_exact_head_and_override_lands() {
+  checkpoint_reset
+  local older="0123abcd00000000000000000000000000000000"
+  # Clean measurement at-open on exact head merges with no extra confirm.
+  CHECKPOINT_COMMENTS="[$(measurement_checkpoint_post at-open "$CHECKPOINT_HEAD" 'VERDICT: clean')]"
+  run_merge
+  assert_eq "$MERGE_RC" 0 "clean measurement at-open on exact head merges ($MERGE_OUTPUT)"
+  # Clean measurement confirm on exact final head merges.
+  CHECKPOINT_COMMENTS="[$(measurement_checkpoint_post at-open "$older" 'VERDICT: blocking (1 blocking, 0 suggestions)'),$(measurement_checkpoint_post confirm "$CHECKPOINT_HEAD" 'VERDICT: clean')]"
+  run_merge
+  assert_eq "$MERGE_RC" 0 "clean measurement confirm on final head merges ($MERGE_OUTPUT)"
+  # --over-checkpoint overrides a moved-head measurement hold and posts the reason before merge.
+  CHECKPOINT_COMMENTS="[$(measurement_checkpoint_post at-open "$older" 'VERDICT: clean')]"
+  run_merge --over-checkpoint 'coordinator accepted prior measurement head'
+  assert_eq "$MERGE_RC" 0 "override merges over moved-head measurement hold ($MERGE_OUTPUT)"
+  assert_eq "$(grep -c -x 'CALL over-checkpoint' "$CALLS_FILE")" 1 "posting override reason"
+  assert_contains "$(cat "$TEST_ROOT/over-checkpoint")" "measurement acceptance is head-bound" "and recording the hold"
+  # Compatibility: an ordinary label ending in "measurement" (e.g. "GPU measurement") merges cleanly.
+  CHECKPOINT_COMMENTS="[$(checkpoint_post at-open aaaaaaaa11 'VERDICT: clean' 'GPU measurement review checkpoint')]"
+  run_merge
+  assert_eq "$MERGE_RC" 0 "ordinary reviewer label ending in measurement merges as ordinary ($MERGE_OUTPUT)"
+}
+
 # ludics-lite#296. This repository merges with --merge, so every commit message lands on the
 # default branch, where GitHub applies its closing keywords as it does a body's. PR #274's first
 # commit quoted the #210 incident sentence as an illustration, in its BODY; the scan reads each
@@ -5385,6 +5467,12 @@ tests=(
   test_a_hold_posted_during_a_gateway_backoff_refuses_the_resend
   test_a_checkpoint_page_that_is_no_comment_list_is_unknown
   test_over_checkpoint_posts_its_reason_before_the_merge_call
+  test_a_blocking_measurement_checkpoint_refuses
+  test_a_head_moved_past_clean_measurement_at_open_refuses
+  test_a_head_moved_past_clean_measurement_confirm_refuses
+  test_a_measurement_confirm_with_same_sha8_prefix_refuses
+  test_an_ordinary_confirm_does_not_clear_measurement_checkpoint
+  test_a_measurement_checkpoint_clears_exact_head_and_override_lands
   test_a_quoted_closing_sentence_in_a_commit_body_warns
   test_a_commit_closing_the_pr_own_issue_is_silent
   test_a_commit_message_is_read_as_written

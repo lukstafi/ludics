@@ -27,7 +27,7 @@ from unittest import mock
 from ludics import cli, proc
 from ludics.prreview import merge as merge_mod, mergelease
 from ludics.prreview.budget import Budget
-from ludics.prreview.checkpoint import Post, headed, heading, hold_of, parse_verdict, post_of
+from ludics.prreview.checkpoint import Post, comment_id, headed, heading, hold_of, parse_verdict, post_of
 from ludics.prreview.clock import FuncClock
 from ludics.prreview.core import Config, GhFailed, GhOk, GhSession, GhUnanswered
 from ludics.prreview.drift import Drift
@@ -503,6 +503,41 @@ class Production(unittest.TestCase):
                 done = self.run_cmd(entry, "merge", "o/r#7")
                 self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
+    def test_measurement_checkpoint_holds_moved_head_and_override_clears(self) -> None:
+        hexed: list[Route] = [(w if isinstance(w, When) else [n.replace("headsha", H) for n in w], rc, out.replace("headsha", H), err)
+                              for w, rc, out, err in GREEN]
+        older = "aaaaaaaa" + "0" * 32
+        same_prefix = H[:8] + "9" * 32
+        post = (When(prefix=("api", "-X", "POST")), 0, "https://github.com/o/r/pull/7#issuecomment-10\n", "")
+        for entry in self.entries():
+            with self.subTest(entry=entry[0], case="moved-after-clean-at-open"):
+                stale = json.dumps([posted("at-open", older, "VERDICT: clean", acceptance="measurement")])
+                self.route([(["issues/7/comments?per_page=100"], 0, stale + "\n", ""), *hexed])
+                done = self.run_cmd(entry, "merge", "o/r#7")
+                self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+                self.assertIn("measurement acceptance is head-bound", done.stderr)
+                self.assertIn(f"CONFIRM_REQUEST 7 {H}", done.stderr)
+                self.assertEqual([c for c in self.calls() if c[:2] == ["pr", "merge"]], [])
+            with self.subTest(entry=entry[0], case="same-sha8-prefix-holds"):
+                collision = json.dumps([posted("at-open", same_prefix, "VERDICT: clean", acceptance="measurement")])
+                self.route([(["issues/7/comments?per_page=100"], 0, collision + "\n", ""), *hexed])
+                done = self.run_cmd(entry, "merge", "o/r#7")
+                self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+                self.assertEqual([c for c in self.calls() if c[:2] == ["pr", "merge"]], [])
+            with self.subTest(entry=entry[0], case="over-checkpoint-on-moved-head"):
+                stale = json.dumps([posted("at-open", older, "VERDICT: clean", acceptance="measurement")])
+                self.route([post, (["issues/7/comments?per_page=100"], 0, stale + "\n", ""), *hexed])
+                done = self.run_cmd(entry, "merge", "o/r#7", "--over-checkpoint", "coordinator accepted prior head")
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                writes = [i for i, c in enumerate(self.calls()) if c[:3] == ["api", "-X", "POST"] or c[:2] == ["pr", "merge"]]
+                self.assertEqual([self.calls()[i][:2] for i in writes], [["api", "-X"], ["pr", "merge"]])
+            with self.subTest(entry=entry[0], case="cleared-confirm-exact-head"):
+                cleared = json.dumps([posted("at-open", older, "VERDICT: clean", acceptance="measurement"),
+                                      posted("confirm", H, "VERDICT: clean", acceptance="measurement")])
+                self.route([(["issues/7/comments?per_page=100"], 0, cleared + "\n", ""), *hexed])
+                done = self.run_cmd(entry, "merge", "o/r#7")
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
     def _tip_answers(self, rc: int, out: str, err: str = "") -> list[Route]:
         """GREEN with the refs read answering otherwise."""
         return [(["repos/o/r/git/ref/heads/topic"], rc, out, err), *GREEN]
@@ -853,10 +888,10 @@ class Production(unittest.TestCase):
 H = "1f230a8f" + "5" * 32  # a hex head: a checkpoint heading names its sha8
 
 
-def posted(kind: str, head: str, verdict: str, label: str = "Claude Opus 5.5 review checkpoint") -> dict[str, str]:
+def posted(kind: str, head: str, verdict: str, label: str = "Claude Opus 5.5 review checkpoint", acceptance: str = "") -> dict[str, str]:
     """A checkpoint post as ``wave review`` writes it (checkpoint.py's THE POSTED FORM)."""
     return {"html_url": f"https://github.com/o/r/pull/7#{kind}-{head[:8]}",
-            "body": f"{heading(kind, head)}\n\nA finding.\n\n{verdict}\n\n(Posted by the wave coordinator, {label})"}
+            "body": f"{heading(kind, head, acceptance)}\n\nA finding.\n\n{verdict}\n\n(Posted by the wave coordinator, {label})"}
 
 
 BLOCKING = "VERDICT: blocking (1 blocking, 0 suggestions)"
@@ -907,12 +942,83 @@ class Checkpoint(unittest.TestCase):
                                                          posted("confirm", H, BLOCKING)], True),
             ("a blocking confirm, then a clearing one", [at_open, posted("confirm", H, BLOCKING),
                                                          posted("confirm", H, "VERDICT: clean")], False),
+            ("an ordinary clearing confirm survives a later confirm for another head",
+             [at_open, posted("confirm", H, "VERDICT: clean"), posted("confirm", older, BLOCKING)], False),
             ("a confirm before the newest at-open", [posted("confirm", H, "VERDICT: clean"), at_open], True),
             ("a newer non-blocking at-open", [at_open, posted("at-open", H, "VERDICT: clean")], False),
         ]
         for name, comments, holds in cases:
             with self.subTest(name):
                 self.assertEqual(hold_of(self.posts(*comments), H) is not None, holds)
+
+    def test_measurement_posted_form_grammar_and_mismatches(self) -> None:
+        mpost = post_of("u", posted("at-open", H, "VERDICT: clean", acceptance="measurement")["body"])
+        assert mpost is not None
+        self.assertEqual((mpost.kind, mpost.head, mpost.acceptance, mpost.measurement, mpost.blocks),
+                         ("at-open", H, "measurement", True, False))
+        # Ordinary label ending in "measurement" (e.g. "GPU measurement") must NOT collide with measurement checkpoints.
+        gpu_label = post_of("u", posted("at-open", H, "VERDICT: clean", label="GPU measurement review checkpoint")["body"])
+        assert gpu_label is not None
+        self.assertEqual((gpu_label.kind, gpu_label.head, gpu_label.acceptance, gpu_label.measurement, gpu_label.blocks),
+                         ("at-open", H[:8], "", False, False))
+        self.assertIsNone(hold_of([gpu_label], "deadbeef" + "0" * 32), "ordinary label ending in measurement stays ordinary")
+        # Measurement requires full 40-hex SHA; an 8-hex head or malformed measurement heading fails closed
+        # as unreadable blocking measurement at-open.
+        footer = "(Posted by the wave coordinator, Claude Opus 5.5 review checkpoint)"
+        short = post_of("u", f"### Review checkpoint (at-open, measurement): head {H[:8]}\n\nVERDICT: clean\n\n{footer}")
+        bad_kind = post_of("u", f"### Review checkpoint (bad, measurement): head {H}\n\nVERDICT: clean\n\n{footer}")
+        for post in (short, bad_kind):
+            assert post is not None
+            self.assertEqual((post.kind, post.at_open, post.blocks, post.measurement), ("", True, True, True))
+        # Measurement posts keep the existing #1242 footer so un-upgraded merge readers fail closed on them.
+        self.assertTrue(posted("at-open", H, "VERDICT: clean", acceptance="measurement")["body"].endswith(" review checkpoint)"))
+        # headed() enforces the canonical 40-hex measurement heading.
+        fixed = headed("confirm", H, f"### Review checkpoint (at-open): head {H[:8]}\n\nVERDICT: clean\n", "measurement")
+        parsed = post_of("u", fixed + f"\n{footer}")
+        assert parsed is not None
+        self.assertEqual((parsed.kind, parsed.head, parsed.measurement), ("confirm", H, True))
+
+    def test_measurement_head_bound_hold(self) -> None:
+        older = "0123abcd" + "0" * 32
+        same_prefix = H[:8] + "9" * 32
+        other = "deadbeef" + "1" * 32
+        m_clean_h = posted("at-open", H, "VERDICT: clean", acceptance="measurement")
+        m_clean_old = posted("at-open", older, "VERDICT: suggestions (0 blocking, 1 suggestions)", acceptance="measurement")
+        m_clean_prefix = posted("at-open", same_prefix, "VERDICT: clean", acceptance="measurement")
+        m_block_h = posted("at-open", H, BLOCKING, acceptance="measurement")
+        m_conf_h = posted("confirm", H, "VERDICT: clean", acceptance="measurement")
+        m_conf_old = posted("confirm", older, "VERDICT: clean", acceptance="measurement")
+        m_conf_prefix = posted("confirm", same_prefix, "VERDICT: clean", acceptance="measurement")
+        m_conf_block = posted("confirm", H, BLOCKING, acceptance="measurement")
+        plain_conf_h = posted("confirm", H, "VERDICT: clean")
+        plain_open_h = posted("at-open", H, "VERDICT: clean")
+        cases: list[tuple[str, list[dict[str, str]], bool, bool]] = [
+            ("clean measurement at-open on exact head clears", [m_clean_h], False, False),
+            ("clean measurement at-open on older head holds", [m_clean_old], False, True),
+            ("clean measurement at-open sharing sha8 prefix holds", [m_clean_prefix], False, True),
+            ("blocking measurement at-open holds", [m_block_h], False, True),
+            ("measurement confirm clears after clean at-open on older head", [m_clean_old, m_conf_h], False, False),
+            ("head moved past clearing measurement confirm holds", [m_clean_old, m_conf_old], False, True),
+            ("measurement confirm sharing sha8 prefix holds", [m_block_h, m_conf_prefix], False, True),
+            ("ordinary confirm cannot clear measurement PR", [m_clean_old, plain_conf_h], False, True),
+            ("later blocking confirm withdraws clean at-open clearance", [m_clean_h, m_conf_block], False, True),
+            ("later blocking confirm withdraws confirm clearance", [m_block_h, m_conf_h, m_conf_block], False, True),
+            ("subsequent clean measurement confirm re-clears", [m_block_h, m_conf_block, m_conf_h], False, False),
+            ("confirm before newest measurement at-open does not count", [m_conf_h, m_clean_old], False, True),
+            ("head moved past earlier confirm to another head", [m_block_h, posted("confirm", other, "VERDICT: clean", acceptance="measurement")], False, True),
+            ("require_measurement holds with zero posts", [], True, True),
+            ("require_measurement holds with ordinary clean at-open", [plain_open_h], True, True),
+            ("require_measurement clears with exact measurement at-open", [m_clean_h], True, False),
+            ("require_measurement holds with stale measurement at-open", [m_clean_old], True, True),
+        ]
+        for name, comments, req_m, holds in cases:
+            with self.subTest(name):
+                self.assertEqual(hold_of(self.posts(*comments), H, require_measurement=req_m) is not None, holds)
+        self.assertEqual(comment_id("https://github.com/o/r/pull/7#issuecomment-100"), 100)
+        self.assertEqual(comment_id("https://api.github.com/repos/o/r/issues/comments/101"), 101)
+        self.assertIsNone(comment_id("https://github.com/o/r/pull/7"))
+        self.assertIsNone(comment_id("https://api.github.com/repos/o/r/issues/comments/0"))
+        self.assertIsNone(comment_id(""))
 
 
 if __name__ == "__main__":

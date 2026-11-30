@@ -13,6 +13,7 @@ import shlex
 import signal
 import subprocess
 import tempfile
+import threading
 import time
 import unittest
 from collections.abc import Callable, Generator
@@ -796,6 +797,42 @@ class Prep(WaveDirCase):
         self.assertIn(f"the template part {self.wavedir}/legs.md does not exist", out)
         self.assertNotIn("nor the shipped", out, "the repository ships no legs part")
         self.assert_made_nothing(out)
+
+    def test_acceptance_measurement_persists_in_manifest_and_board_and_requires_reviewer(self) -> None:
+        for bad in ("standard", ""):
+            rc, _, err = self.prep("t42", "--base", "main", "--acceptance", bad)
+            self.assertEqual(rc, 2)
+            self.assertIn("--acceptance is one of measurement", err)
+        # Wave has no review configured yet: --acceptance measurement must refuse.
+        rc, _, err = self.prep("t42", "--base", "main", "--acceptance", "measurement")
+        self.assertEqual(rc, 2)
+        self.assertIn("--acceptance measurement needs a configured reviewer", err)
+        # With review configured: manifest, board, and rendered brief carry acceptance=measurement.
+        os.unlink(os.path.join(self.wavedir, "common.md"))
+        self.write("project.md", "## Project\n")
+        self.rewave(review={"kind": "claude", "model": "opus", "label": "Claude Opus 5.5"}, vars={"COORDINATOR": "s", "MAIN": "main"})
+        with self.world():
+            rc, out, err = self.prep("t42", "--base", "main", "--acceptance", "measurement")
+        self.assertEqual(rc, 0, out + err)
+        with open(os.path.join(self.wavedir, "prep", "t42.json"), encoding="utf-8") as f:
+            manifest = json.load(f)
+        self.assertEqual(manifest.get("acceptance"), "measurement")
+        self.assertNotIn("acceptance", manifest["launch"])
+        board = [c for c in self.shim_calls if c[:2] == ["board", "set"]]
+        self.assertIn("acceptance=measurement", board[-1])
+        self.assertIn("Task acceptance mode: `measurement`.", self.brief())
+        # Control: a task without --acceptance gets neither.
+        self.write("tasks/t43.md", "## Task @@T@@\n")
+        self.shim_calls.clear()
+        with self.world():
+            rc, out, err = self.prep("t43", "--base", "main")
+        self.assertEqual(rc, 0, out + err)
+        with open(os.path.join(self.wavedir, "prep", "t43.json"), encoding="utf-8") as f:
+            self.assertNotIn("acceptance", json.load(f))
+        board = [c for c in self.shim_calls if c[:2] == ["board", "set"]]
+        self.assertFalse(any(word.startswith("acceptance=") for word in board[-1]))
+        with open(os.path.join(self.wavedir, "briefs", "brief-t43.md"), encoding="utf-8") as f:
+            self.assertIn("Task acceptance mode: `standard`.", f.read())
 
 
 MIXED = {"profiles": {"sol": {"transport": "cli", "kind": "codex", "model": "gpt-6.1-sol", "effort": "medium"},
@@ -2174,6 +2211,473 @@ class Review(WaveDirCase):
             self.assertIn("decision=cleared", out)
             self.assertIn("was not blocking, so there is nothing to confirm", self.read(self.stem("confirm") + ".md"))
 
+    def test_measurement_review_prompt_heading_footer_message_and_confirm_on_moved_head(self) -> None:
+        path, task, opts = waveprep.parse([self.path, "t42", "--base", self.base, "--acceptance", "measurement"])
+        prep = waveprep.build(self.cfg, path, task, opts)
+        self.write("tasks/t42.md", "## Task @@T@@\nMeasure throughput on M4 Max.\n")
+        self.write("common.md", "Common\n")
+        waveprep.brief_text(prep)
+        waveprep.record(prep, waveprep.READY)
+        with self.world(verdict="VERDICT: clean"):
+            rc, out, err = self.review()
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("decision=merge", out)
+        prompt = self.read(self.stem() + ".prompt.md")
+        self.assertIn("## Measurement acceptance (blocking gate)", prompt)
+        self.assertIn(f"### Review checkpoint (at-open, measurement): head {self.base}", prompt)
+        self.assertNotIn("@@", prompt)
+        posted = self.read(self.stem() + ".md")
+        self.assertTrue(posted.startswith(f"### Review checkpoint (at-open, measurement): head {self.base}\n"), posted)
+        self.assertEqual(self.shim_calls[0], [
+            "pr-review.sh", "comment", "o/staging#7", "--body-file", self.stem() + ".md",
+            "--coordinator", "Claude Opus 5.5 review checkpoint",
+        ])
+        rec = json.loads(self.read(self.stem() + ".json"))
+        self.assertEqual(rec.get("acceptance"), "measurement")
+        msg = self.read(self.stem() + ".message.md")
+        self.assertIn("this task has measurement acceptance", msg)
+        self.assertIn(f"If you push any commit after {self.base}", msg)
+        self.assertIn("CONFIRM_REQUEST 7 <head sha>", msg)
+        # Moving head after a CLEAN measurement at-open MUST invoke the peer reviewer on confirm!
+        git("-C", os.path.join(self.dir, "repo"), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "fix")
+        moved = git("-C", os.path.join(self.dir, "repo"), "rev-parse", "HEAD")
+        with self.world(head=moved, verdict="VERDICT: blocking (1 blocking, 0 suggestions)"):
+            self.shim_calls.clear()
+            rc, out, err = self.review(kind="confirm", sha=moved)
+            called = len(self.claude.calls())
+        self.assertEqual((rc, called), (0, 1), out + err)
+        self.assertIn("decision=findings", out)
+        confirm_prompt = self.read(self.path_of(f"reviews/7-confirm-{moved[:12]}.prompt.md"))
+        self.assertIn("## Measurement acceptance (blocking gate)", confirm_prompt)
+        self.assertIn("was not blocking, but this task has measurement acceptance", confirm_prompt)
+        self.assertIn(f"### Review checkpoint (confirm, measurement): head {moved}", confirm_prompt)
+        confirm_md = self.read(self.path_of(f"reviews/7-confirm-{moved[:12]}.md"))
+        self.assertTrue(confirm_md.startswith(f"### Review checkpoint (confirm, measurement): head {moved}\n"), confirm_md)
+        self.assertEqual(self.shim_calls[0][-1], "Claude Opus 5.5 review checkpoint")
+        self.assertIn("MERGE NOT CLEARED 7 " + moved, self.read(self.path_of(f"reviews/7-confirm-{moved[:12]}.message.md")))
+        # A subsequent --again confirm at moved with clean verdict clears it.
+        with self.world(head=moved, verdict="VERDICT: clean"):
+            rc, out, err = self.review("--again", kind="confirm", sha=moved)
+            called = len(self.claude.calls())
+        self.assertEqual((rc, called), (0, 1), out + err)
+        self.assertIn("decision=cleared", out)
+        self.assertIn("MERGE CLEARED 7 " + moved, self.read(self.path_of(f"reviews/7-confirm-{moved[:12]}.message.md")))
+
+    def path_of(self, rel: str) -> str:
+        return os.path.join(self.wavedir, rel)
+
+    def test_measurement_replay_binding_refuses_ordinary_record_and_preserves_on_recovery(self) -> None:
+        # An ordinary (non-measurement) confirm record cannot be replayed as a measurement confirm.
+        with self.world(verdict="VERDICT: clean"):
+            self.assertEqual(self.review()[0], 0)
+            self.assertEqual(self.review(kind="confirm")[0], 0)
+            rc, out, _ = self.review("--acceptance", "measurement", kind="confirm")
+            self.assertEqual(rc, 1, out)
+            self.assertIn("was recorded without measurement acceptance", out)
+        # Crash recovery of an unposted measurement review preserves acceptance even if --acceptance is omitted.
+        shutil.rmtree(os.path.join(self.wavedir, "reviews"))
+        with self.world(verdict="VERDICT: clean"):
+            self.comment_rc = 1
+            rc, out, _ = self.review("--acceptance", "measurement")
+            self.assertEqual(rc, 1, out)
+            self.comment_rc = 0
+        with self.world(verdict="VERDICT: clean"):
+            self.shim_calls.clear()
+            rc, out, err = self.review()
+            self.assertEqual((rc, len(self.claude.calls())), (0, 0), out + err)
+            self.assertEqual(self.shim_calls[0][-1], "Claude Opus 5.5 review checkpoint")
+            self.assertEqual(json.loads(self.read(self.stem() + ".json")).get("acceptance"), "measurement")
+
+    def test_cached_synthetic_confirm_is_invalidated_by_newer_blocking_at_open_and_confirm_carries_measurement(self) -> None:
+        # Local review P1: a cached synthetic confirm (--dry-run) must NOT be reposted after a newer blocking at-open.
+        with self.world(verdict="VERDICT: clean"):
+            self.assertEqual(self.review("--acceptance", "measurement")[0], 0)
+            rc, out, _ = self.review("--acceptance", "measurement", "--dry-run", kind="confirm")
+            self.assertEqual((rc, len(self.claude.calls())), (0, 1), out)
+            self.assertTrue(json.loads(self.read(self.stem("confirm") + ".json")).get("synthetic"))
+        with self.world(verdict="VERDICT: blocking (1 blocking, 0 suggestions)"):
+            with mock.patch.object(wavereview, "post", return_value="https://github.com/o/staging/pull/7#issuecomment-2"):
+                self.assertEqual(self.review("--acceptance", "measurement", "--again")[0], 0)
+        with self.world(verdict="VERDICT: blocking (1 blocking, 0 suggestions)"):
+            rc, out, err = self.review("--acceptance", "measurement", kind="confirm")
+            called = len(self.claude.calls())
+        self.assertEqual((rc, called), (0, 1), out + err)
+        self.assertIn("decision=findings", out)
+        # Astra #1: a cached NON-synthetic confirm (--dry-run on B after clean at-open on A) must NOT be
+        # reposted after a newer blocking at-open is posted on B.
+        shutil.rmtree(os.path.join(self.wavedir, "reviews"))
+        with self.world(verdict="VERDICT: clean"):
+            self.assertEqual(self.review("--acceptance", "measurement")[0], 0)
+        git("-C", os.path.join(self.dir, "repo"), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "b1")
+        hb = git("-C", os.path.join(self.dir, "repo"), "rev-parse", "HEAD")
+        with self.world(head=hb, verdict="VERDICT: clean"):
+            rc, out, err = self.review("--acceptance", "measurement", "--dry-run", kind="confirm", sha=hb)
+            self.assertEqual((rc, len(self.claude.calls())), (0, 1), out + err)
+            self.assertFalse(json.loads(self.read(self.path_of(f"reviews/7-confirm-{hb[:12]}.json"))).get("synthetic", False))
+        with self.world(head=hb, verdict="VERDICT: blocking (1 blocking, 0 suggestions)"):
+            with mock.patch.object(wavereview, "post", return_value="https://github.com/o/staging/pull/7#issuecomment-2"):
+                self.assertEqual(self.review("--acceptance", "measurement", sha=hb)[0], 0)
+        with self.world(head=hb, verdict="VERDICT: blocking (1 blocking, 0 suggestions)"):
+            rc, out, err = self.review("--acceptance", "measurement", kind="confirm", sha=hb)
+            called = len(self.claude.calls())
+        self.assertEqual((rc, called), (0, 1), out + err)
+        self.assertIn("decision=findings", out)
+        # Astra #2: an unpublished at-open --dry-run on B must NOT suppress the reviewer on a live confirm on B.
+        shutil.rmtree(os.path.join(self.wavedir, "reviews"))
+        with self.world(verdict="VERDICT: clean"):
+            self.assertEqual(self.review("--acceptance", "measurement")[0], 0)
+        with self.world(head=hb, verdict="VERDICT: clean"):
+            self.assertEqual(self.review("--acceptance", "measurement", "--dry-run", sha=hb)[0], 0)
+        with self.world(head=hb, verdict="VERDICT: blocking (1 blocking, 0 suggestions)"):
+            rc, out, err = self.review("--acceptance", "measurement", kind="confirm", sha=hb)
+            called = len(self.claude.calls())
+        self.assertEqual((rc, called), (0, 1), out + err)
+        self.assertIn("decision=findings", out)
+        # Local review P2: a PR upgraded to measurement via a posted confirm stays measurement-gated on a later confirm.
+        shutil.rmtree(os.path.join(self.wavedir, "reviews"))
+        with self.world(verdict="VERDICT: clean"):
+            self.assertEqual(self.review()[0], 0)
+        git("-C", os.path.join(self.dir, "repo"), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "m1")
+        h1 = git("-C", os.path.join(self.dir, "repo"), "rev-parse", "HEAD")
+        with self.world(head=h1, verdict="VERDICT: clean"):
+            rc, out, err = self.review("--acceptance", "measurement", kind="confirm", sha=h1)
+            self.assertEqual((rc, len(self.claude.calls())), (0, 1), out + err)
+        git("-C", os.path.join(self.dir, "repo"), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "m2")
+        h2 = git("-C", os.path.join(self.dir, "repo"), "rev-parse", "HEAD")
+        with self.world(head=h2, verdict="VERDICT: clean"):
+            self.shim_calls.clear()
+            rc, out, err = self.review(kind="confirm", sha=h2)
+            called = len(self.claude.calls())
+        self.assertEqual((rc, called), (0, 1), out + err)
+        self.assertEqual(self.shim_calls[0][-1], "Claude Opus 5.5 review checkpoint")
+        self.assertEqual(json.loads(self.read(self.path_of(f"reviews/7-confirm-{h2[:12]}.json"))).get("acceptance"), "measurement")
+
+        # Astra confirm round 5 #1: a Codex retry after a newer blocking at-open must use a fresh
+        # per-invocation answer file so a JSONL-only blocking retry can never read a stale clean
+        # `.answer.md` from an earlier run.
+        shutil.rmtree(os.path.join(self.wavedir, "reviews"))
+        with open(self.path, "w", encoding="utf-8") as f:
+            json.dump(wave_data(self.dir, vars={"COORD": "session-1", "MAIN": "main"},
+                                review={"kind": "codex", "model": "gpt-6.2-astra", "effort": "high", "label": "GPT-6.2 Astra"}), f)
+        clean_md = f"### Review checkpoint (confirm, measurement): head {hb}\n\nAll good.\n\nVERDICT: clean\n"
+        blocking_md = f"### Review checkpoint (confirm, measurement): head {hb}\n\n1. Missing hardware.\n\nVERDICT: blocking (1 blocking, 0 suggestions)\n"
+        blocking_jsonl = json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": blocking_md}}) + "\n"
+
+        def run_codex_review(head: str, kind: str, codex_answer: Answer, *extra: str, post_url: str = "") -> tuple[int, str, str, list[list[str]]]:
+            with (FakeTool("gh") as gh, FakeTool("codex") as codex,
+                  mock.patch.object(wavereview, "anchor_gate", return_value=0),
+                  mock.patch.object(wavereview, "post", return_value=post_url or "https://github.com/o/staging/pull/7#issuecomment-600"),
+                  mock.patch.object(wavereview, "run", side_effect=self.helper_run)):
+                gh.route(
+                    (When(prefix=("pr", "view", "7"), has=("state,headRefOid",)),
+                     Answer(stdout=json.dumps({"state": "OPEN", "headRefOid": head}))),
+                    (When(prefix=("pr", "view", "7"), has=("title,body,headRefOid,baseRefOid,comments,reviews",)),
+                     Answer(stdout=json.dumps({"title": "PR 7", "body": "body", "headRefOid": head,
+                                               "baseRefOid": self.base, "comments": [], "reviews": []}))),
+                    (When(prefix=("issue", "view", "42")),
+                     Answer(stdout=json.dumps({"number": 42, "title": "Issue 42", "body": "desc", "comments": []}))),
+                    (When(prefix=("api", "--method", "GET")), Answer(stdout="[]\n")),
+                )
+                codex.route((When(has=("gpt-6.2-astra", "read-only")), codex_answer))
+                rc_r, out_r, err_r = self.review("--acceptance", "measurement", *extra, kind=kind, sha=head)
+                return rc_r, out_r, err_r, codex.calls()
+
+        # 1. Posted clean measurement at-open on base (#600), then dry-run clean confirm on hb via `-o`.
+        rc_a, out_a, err_a, _ = run_codex_review(
+            self.base, "at-open", Answer(file_flag="-o", file_text=f"### Review checkpoint (at-open, measurement): head {self.base}\n\nVERDICT: clean\n"),
+            post_url="https://github.com/o/staging/pull/7#issuecomment-600",
+        )
+        self.assertEqual(rc_a, 0, out_a + err_a)
+        rc_d, out_d, err_d, calls_d = run_codex_review(
+            hb, "confirm", Answer(file_flag="-o", file_text=clean_md), "--dry-run",
+        )
+        self.assertEqual((rc_d, len(calls_d)), (0, 1), out_d + err_d)
+        # Plant a stale legacy `<stem>.answer.md` too (e.g. from an older process or crash).
+        stale_answer = self.path_of(f"reviews/7-confirm-{hb[:12]}.answer.md")
+        wavereview.write_atomically(stale_answer, clean_md)
+        # 2. Newer blocking measurement at-open lands on hb (#601).
+        rc_b, out_b, err_b, _ = run_codex_review(
+            hb, "at-open", Answer(file_flag="-o", file_text=f"### Review checkpoint (at-open, measurement): head {hb}\n\nVERDICT: blocking (1 blocking, 0 suggestions)\n"),
+            post_url="https://github.com/o/staging/pull/7#issuecomment-601",
+        )
+        self.assertEqual(rc_b, 0, out_b + err_b)
+        # 3. Live confirm retry on hb returns a blocking verdict via JSONL ONLY (does not write `-o`).
+        rc_c, out_c, err_c, calls_c = run_codex_review(
+            hb, "confirm", Answer(stdout=blocking_jsonl),
+            post_url="https://github.com/o/staging/pull/7#issuecomment-602",
+        )
+        self.assertEqual((rc_c, len(calls_c)), (0, 1), out_c + err_c)
+        self.assertIn("verdict=blocking blocking=1", out_c)
+        self.assertIn("decision=findings", out_c)
+        self.assertIn("VERDICT: blocking (1 blocking, 0 suggestions)", self.read(self.path_of(f"reviews/7-confirm-{hb[:12]}.md")))
+        o_first = calls_d[0][calls_d[0].index("-o") + 1]
+        o_second = calls_c[0][calls_c[0].index("-o") + 1]
+        self.assertNotEqual(o_first, o_second)
+        self.assertFalse(os.path.exists(o_second))
+
+    def test_confirm_publish_revalidates_at_open_under_per_pr_lock(self) -> None:
+        # Astra confirm #1 (interleaving A): cached clean confirm passes line 903's first identity check,
+        # then an in-flight `at-open --again` posts a blocking at-open before the confirm enters publish_lock.
+        with self.world(verdict="VERDICT: clean"):
+            with mock.patch.object(wavereview, "post", return_value="https://github.com/o/staging/pull/7#issuecomment-100"):
+                self.assertEqual(self.review("--acceptance", "measurement")[0], 0)
+            rc, out, err = self.review("--acceptance", "measurement", "--dry-run", kind="confirm")
+            self.assertEqual(rc, 0, out + err)
+
+        interleaved: list[int] = []
+        posted_by_confirm: list[str] = []
+
+        def land_blocker_after_initial_check(*_args: Any, **_kwargs: Any) -> int:
+            if not interleaved:
+                interleaved.append(1)
+                with (mock.patch.object(wavereview, "anchor_gate", return_value=0),
+                      mock.patch.object(wavereview, "post", return_value="https://github.com/o/staging/pull/7#issuecomment-101")):
+                    rc_bg, out_bg, err_bg = self.review("--acceptance", "measurement", "--again")
+                    self.assertEqual(rc_bg, 0, out_bg + err_bg)
+            return 0
+
+        def forbid_confirm_post(_cfg: Any, call: Any) -> str:
+            posted_by_confirm.append(call.kind)
+            return "https://github.com/o/staging/pull/7#issuecomment-102"
+
+        with self.world(verdict="VERDICT: blocking (1 blocking, 0 suggestions)"):
+            with (mock.patch.object(wavereview, "anchor_gate", side_effect=land_blocker_after_initial_check),
+                  mock.patch.object(wavereview, "post", side_effect=forbid_confirm_post)):
+                rc, out, err = self.review("--acceptance", "measurement", kind="confirm")
+        self.assertEqual(interleaved, [1])
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("changed before this confirm posted", out)
+        self.assertEqual(posted_by_confirm, [], "stale cached confirm must not post clearance after a newer blocker")
+        self.assertEqual(json.loads(self.read(self.stem("confirm") + ".json"))["comment"], "")
+        # Next retry invalidates the stale cache at the initial check and runs the reviewer against the blocker.
+        with self.world(verdict="VERDICT: blocking (1 blocking, 0 suggestions)"):
+            with mock.patch.object(wavereview, "post", return_value="https://github.com/o/staging/pull/7#issuecomment-103"):
+                rc, out, err = self.review("--acceptance", "measurement", kind="confirm")
+                called = len(self.claude.calls())
+        self.assertEqual((rc, called), (0, 1), out + err)
+        self.assertIn("decision=findings", out)
+
+        # Interleaving B: real per-PR publish_lock blocks confirm publication until an in-flight at-open
+        # finishes writing its posted blocking record, then confirm revalidates under the lock and refuses.
+        shutil.rmtree(os.path.join(self.wavedir, "reviews"))
+        with self.world(verdict="VERDICT: clean"):
+            with mock.patch.object(wavereview, "post", return_value="https://github.com/o/staging/pull/7#issuecomment-200"):
+                self.assertEqual(self.review("--acceptance", "measurement")[0], 0)
+            self.assertEqual(self.review("--acceptance", "measurement", "--dry-run", kind="confirm")[0], 0)
+
+        lock_path = self.path_of("reviews/7.publish.lock")
+        at_gate = threading.Event()
+        holder_ready = threading.Event()
+        thread_errors: list[BaseException] = []
+
+        def hold_and_publish_blocker() -> None:
+            try:
+                with open(lock_path, "a", encoding="utf-8") as lk:
+                    fcntl.flock(lk.fileno(), fcntl.LOCK_EX)
+                    try:
+                        holder_ready.set()
+                        at_gate.wait(timeout=5.0)
+                        time.sleep(0.05)
+                        # Publish a blocking at-open round while holding 7.publish.lock.
+                        wavereview.write_atomically(self.stem("at-open") + ".r1.json", self.read(self.stem("at-open") + ".json"))
+                        wavereview.write_atomically(self.stem("at-open") + ".json", json.dumps({
+                            "task": "t42", "pr": "7", "kind": "at-open", "sha": self.base, "at": "2026-11-29T23:59:59Z",
+                            "verdict": {"word": "blocking", "blocking": 1, "suggestions": 0, "line": "VERDICT: blocking (1 blocking, 0 suggestions)"},
+                            "decision": "confirm", "review": self.stem("at-open") + ".md", "message": self.stem("at-open") + ".message.md",
+                            "comment": "https://github.com/o/staging/pull/7#issuecomment-201", "dry_run": False, "acceptance": "measurement",
+                        }) + "\n")
+                    finally:
+                        fcntl.flock(lk.fileno(), fcntl.LOCK_UN)
+            except BaseException as exc:
+                thread_errors.append(exc)
+
+        worker = threading.Thread(target=hold_and_publish_blocker, daemon=True)
+        worker.start()
+        self.assertTrue(holder_ready.wait(timeout=5.0))
+        posted_b: list[str] = []
+
+        def signal_gate(*_args: Any, **_kwargs: Any) -> int:
+            at_gate.set()
+            return 0
+
+        def forbid_post_b(_cfg: Any, call: Any) -> str:
+            posted_b.append(str(call.kind))
+            return "https://x/9"
+
+        with self.world(verdict="VERDICT: clean"):
+            with (mock.patch.object(wavereview, "anchor_gate", side_effect=signal_gate),
+                  mock.patch.object(wavereview, "post", side_effect=forbid_post_b)):
+                rc, out, err = self.review("--acceptance", "measurement", kind="confirm")
+        worker.join(timeout=5.0)
+        self.assertEqual(thread_errors, [])
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("changed before this confirm posted", out)
+        self.assertEqual(posted_b, [])
+
+        # Interleaving C (Astra confirm round 2/3 #1): after confirm's initial identity check, an
+        # `at-open --again` posts a blocker but `pr-review.sh comment` loses GitHub's response
+        # (exit 3, signal kill -9 / 137, or exit 0 without a usable URL), leaving post_attempted=True
+        # and comment="". The waiting confirm must refuse instead of falling back to `.r1.json`.
+        for case_name, helper_rc, helper_out in (
+            ("exit-3", 3, ""),
+            ("sigkill", -9, ""),
+            ("shell-sigkill", 137, ""),
+            ("exit-0-no-url", 0, "ok\n"),
+        ):
+            with self.subTest(ambiguous_post=case_name):
+                shutil.rmtree(os.path.join(self.wavedir, "reviews"))
+                with self.world(verdict="VERDICT: clean"):
+                    with mock.patch.object(wavereview, "post", return_value="https://github.com/o/staging/pull/7#issuecomment-300"):
+                        self.assertEqual(self.review("--acceptance", "measurement")[0], 0)
+                    self.assertEqual(self.review("--acceptance", "measurement", "--dry-run", kind="confirm")[0], 0)
+
+                interleaved_c: list[int] = []
+                posted_c: list[str] = []
+                real_post = wavereview.post
+                real_run = wavereview.run
+
+                def run_ambiguous_comment(argv: list[str], **kwargs: Any) -> Done:
+                    if len(argv) >= 2 and argv[1] == "comment":
+                        return Done(helper_rc, helper_out)
+                    return real_run(argv, **kwargs)
+
+                def land_ambiguous_blocker_after_initial_check(*_args: Any, **_kwargs: Any) -> int:
+                    if not interleaved_c:
+                        interleaved_c.append(1)
+                        with (mock.patch.object(wavereview, "anchor_gate", return_value=0),
+                              mock.patch.object(wavereview, "run", side_effect=run_ambiguous_comment)):
+                            rc_bg, out_bg, err_bg = self.review("--acceptance", "measurement", "--again")
+                            self.assertEqual(rc_bg, 4, out_bg + err_bg)
+                            self.assertIn("may or may not be posted", out_bg)
+                    return 0
+
+                def post_for_c(cfg: Any, call: Any) -> str:
+                    if call.kind == "at-open":
+                        return real_post(cfg, call)
+                    posted_c.append(str(call.kind))
+                    return "https://github.com/o/staging/pull/7#issuecomment-302"
+
+                with self.world(verdict="VERDICT: blocking (1 blocking, 0 suggestions)"):
+                    with (mock.patch.object(wavereview, "anchor_gate", side_effect=land_ambiguous_blocker_after_initial_check),
+                          mock.patch.object(wavereview, "post", side_effect=post_for_c)):
+                        rc, out, err = self.review("--acceptance", "measurement", kind="confirm")
+                self.assertEqual(interleaved_c, [1])
+                self.assertEqual(rc, 1, out + err)
+                self.assertIn("an unposted live at-open review of #7", out)
+                self.assertEqual(posted_c, [], f"confirm must not post while {case_name} live at-open is unresolved")
+                self.assertTrue(json.loads(self.read(self.stem("at-open") + ".json")).get("post_attempted"))
+                self.assertEqual(json.loads(self.read(self.stem("confirm") + ".json"))["comment"], "")
+                # Once --posted recovery resolves the ambiguous at-open, confirm invalidates its stale cache and runs the reviewer.
+                with self.world(verdict="VERDICT: blocking (1 blocking, 0 suggestions)"):
+                    rc_rec, out_rec, err_rec = self.review("--acceptance", "measurement", "--posted",
+                                                           "https://github.com/o/staging/pull/7#issuecomment-301")
+                    self.assertEqual(rc_rec, 0, out_rec + err_rec)
+                with self.world(verdict="VERDICT: blocking (1 blocking, 0 suggestions)"):
+                    with mock.patch.object(wavereview, "post", return_value="https://github.com/o/staging/pull/7#issuecomment-303"):
+                        rc, out, err = self.review("--acceptance", "measurement", kind="confirm")
+                        called = len(self.claude.calls())
+                self.assertEqual((rc, called), (0, 1), out + err)
+                self.assertIn("decision=findings", out)
+
+        # Codex Round 2 P2: a live at-open aborted before post() (e.g. PR head moved while the
+        # reviewer ran, so publication-time check_head refused) or failing post() with definite
+        # exit 1 must NOT carry post_attempted and must NOT deadlock live confirms on later heads.
+        shutil.rmtree(os.path.join(self.wavedir, "reviews"))
+        git("-C", os.path.join(self.dir, "repo"), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "moved-during-review")
+        hb = git("-C", os.path.join(self.dir, "repo"), "rev-parse", "HEAD")
+        head_reads = [0]
+        real_check_head = wavereview.check_head
+
+        def move_head_on_second_check(cfg: Any, call: Any) -> None:
+            head_reads[0] += 1
+            if head_reads[0] == 2:
+                raise call.refused(f"the PR's head is {hb}, not {call.sha}; nothing reviewed")
+            real_check_head(cfg, call)
+
+        with self.world(verdict="VERDICT: blocking (1 blocking, 0 suggestions)"):
+            with mock.patch.object(wavereview, "check_head", side_effect=move_head_on_second_check):
+                rc, out, err = self.review("--acceptance", "measurement")
+        self.assertEqual(rc, 1, out + err)
+        aborted = json.loads(self.read(self.stem("at-open") + ".json"))
+        self.assertEqual((aborted["comment"], aborted["dry_run"], aborted.get("post_attempted")), ("", False, None))
+        with self.world(head=hb, verdict="VERDICT: clean"):
+            with mock.patch.object(wavereview, "post", return_value="https://github.com/o/staging/pull/7#issuecomment-400"):
+                self.assertEqual(self.review("--acceptance", "measurement", sha=hb)[0], 0)
+            with mock.patch.object(wavereview, "post", return_value="https://github.com/o/staging/pull/7#issuecomment-401"):
+                rc, out, err = self.review("--acceptance", "measurement", kind="confirm", sha=hb)
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("decision=cleared", out)
+
+        # Codex Round 3 P2: an exit-3 at-open on head A can still be recovered with --posted after
+        # the PR head advances to B, unblocking live confirms on B.
+        shutil.rmtree(os.path.join(self.wavedir, "reviews"))
+        with self.world(verdict="VERDICT: clean"):
+            self.comment_rc = 3
+            try:
+                self.assertEqual(self.review("--acceptance", "measurement")[0], 4)
+            finally:
+                self.comment_rc = 0
+        with self.world(head=hb, verdict="VERDICT: clean"):
+            with mock.patch.object(wavereview, "post", return_value="https://github.com/o/staging/pull/7#issuecomment-501"):
+                self.assertEqual(self.review("--acceptance", "measurement", sha=hb)[0], 0)
+            # While A's exit-3 record is unresolved, live confirm on B is held.
+            rc_held, out_held, _ = self.review("--acceptance", "measurement", kind="confirm", sha=hb)
+            self.assertEqual(rc_held, 1, out_held)
+            self.assertIn("has an ambiguous publication", out_held)
+            # Recover A with --posted even though PR head is now hb (not self.base).
+            rc_rec, out_rec, err_rec = self.review("--acceptance", "measurement", "--posted",
+                                                   "https://github.com/o/staging/pull/7#issuecomment-500")
+            self.assertEqual(rc_rec, 0, out_rec + err_rec)
+            # Live confirm on B now succeeds against B's newer at-open (#501 > #500).
+            with mock.patch.object(wavereview, "post", return_value="https://github.com/o/staging/pull/7#issuecomment-502"):
+                rc_ok, out_ok, err_ok = self.review("--acceptance", "measurement", kind="confirm", sha=hb)
+            self.assertEqual(rc_ok, 0, out_ok + err_ok)
+            self.assertIn("decision=cleared", out_ok)
+
+    def test_live_confirm_refuses_when_recovered_at_open_urls_cannot_establish_order(self) -> None:
+        # Astra confirm round 2 #5: clean measurement at-open on A hits exit 3, blocking measurement
+        # at-open posts on B (#101), then A is recovered via --posted with a REST URL carrying a query
+        # string (unparseable comment ID, giving A the newest local `at`). Restoring head to A and
+        # running live confirm must refuse rather than falling back to local `at` and clearing synthetically.
+        with self.world(verdict="VERDICT: clean"):
+            self.comment_rc = 3
+            try:
+                rc, out, err = self.review("--acceptance", "measurement")
+                self.assertEqual(rc, 4, out + err)
+            finally:
+                self.comment_rc = 0
+        git("-C", os.path.join(self.dir, "repo"), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "b-order")
+        hb = git("-C", os.path.join(self.dir, "repo"), "rev-parse", "HEAD")
+        with self.world(head=hb, verdict="VERDICT: blocking (1 blocking, 0 suggestions)"):
+            with mock.patch.object(wavereview, "post", return_value="https://github.com/o/staging/pull/7#issuecomment-101"):
+                rc, out, err = self.review("--acceptance", "measurement", sha=hb)
+                self.assertEqual(rc, 0, out + err)
+        # Recover A with an unparseable query-string REST URL (newest local timestamp).
+        with self.world(head=self.base, verdict="VERDICT: clean"):
+            rc, out, err = self.review("--acceptance", "measurement", "--posted",
+                                       "https://api.github.com/repos/o/staging/issues/comments/100?foo=1")
+            self.assertEqual(rc, 0, out + err)
+        # Live confirm on A must refuse (no synthetic clearance posted, no reviewer bypassed).
+        with self.world(head=self.base, verdict="VERDICT: clean"):
+            self.shim_calls.clear()
+            rc, out, err = self.review("--acceptance", "measurement", kind="confirm")
+            called = len(self.claude.calls())
+        self.assertEqual((rc, called, self.shim_calls), (1, 0, []), out + err)
+        self.assertIn("cannot determine the latest posted at-open checkpoint of #7", out)
+        self.assertFalse(os.path.exists(self.stem("confirm") + ".json"))
+        # Control: when A carries its canonical REST URL (parseable ID 100 < B's 101) despite the newer
+        # local `at`, live confirm selects blocking B (#101) and invokes the reviewer instead of short-circuiting.
+        rec_a = json.loads(self.read(self.stem("at-open") + ".json"))
+        rec_a["comment"] = "https://api.github.com/repos/o/staging/issues/comments/100"
+        wavereview.write_atomically(self.stem("at-open") + ".json", json.dumps(rec_a) + "\n")
+        with self.world(head=self.base, verdict="VERDICT: blocking (1 blocking, 0 suggestions)"):
+            with mock.patch.object(wavereview, "post", return_value="https://github.com/o/staging/pull/7#issuecomment-102"):
+                rc, out, err = self.review("--acceptance", "measurement", kind="confirm")
+                called = len(self.claude.calls())
+        self.assertEqual((rc, called), (0, 1), out + err)
+        self.assertIn("decision=findings", out)
+        self.assertIn(f"at head `{hb}`", self.read(self.stem("confirm") + ".prompt.md"))
+
     def test_a_source_task_is_judged_against_its_brief(self) -> None:
         with self.world():
             rc, out, _ = self.review("--source", "1910", task="p8")
@@ -2331,6 +2835,8 @@ class Review(WaveDirCase):
 
     def test_usage(self) -> None:
         for args, why in ((["--kind", "final"], "--kind is one of at-open, confirm"), ([], "--kind is one of"), (["--kind"], "--kind needs a value"),
+                          (["--kind", "at-open", "--acceptance", "standard"], "--acceptance is one of measurement"),
+                          (["--kind", "at-open", "--acceptance"], "--acceptance needs a value"),
                           (["--kind", "at-open", "--force"], "unknown option --force"),
                           (["--kind", "at-open", "--dry-run", "--posted", "https://x"], "--posted records a comment a real call left"),
                           (["--kind", "at-open", "--issue", "1", "--source", "2"], "--issue and --source exclude each other")):
@@ -2385,8 +2891,11 @@ class AgyResult(unittest.TestCase):
 
     def test_last_done_step_preserves_a_checkpoint_heading_in_the_prefix(self) -> None:
         verdict = "VERDICT: blocking (1 blocking, 0 suggestions)"
+        sha40 = "1234abcd" * 5
         for heading in ("### Review checkpoint (at-open): head 1234abcd",
-                        " \t### Review checkpoint (confirm): head 1234abcd\r"):
+                        " \t### Review checkpoint (confirm): head 1234abcd\r",
+                        f"### Review checkpoint (at-open, measurement): head {sha40}",
+                        f" \t### Review checkpoint (confirm, measurement): head {sha40}\r"):
             with self.subTest(heading=heading):
                 earlier = f"Waiting for CI.\n{heading}\nA blocking finding.\n"
                 steps = (agy_step(1, "DONE", earlier), agy_step(2, "DONE", verdict))
@@ -2414,8 +2923,11 @@ class AgyResult(unittest.TestCase):
                 response = earlier + final
                 self.assertEqual(agy.result(agy_stream(response, steps=steps), review=True), (response, "c1", ""))
                 self.assertEqual(agy.result(agy_stream(response, steps=steps)), (final, "c1", ""))
+        sha40 = "1234abcd" * 5
+        m_heading = f"### Review checkpoint (at-open, measurement): head {sha40}"
         for name, review in (("headed", f"{heading}\n\nA finding.\n\n{verdict}"),
-                             ("heading indented, CR-ended, after a line", f"Summary.\n \t{heading}\r\nA finding.\n{verdict}")):
+                             ("heading indented, CR-ended, after a line", f"Summary.\n \t{heading}\r\nA finding.\n{verdict}"),
+                             ("measurement headed", f"{m_heading}\n\nA finding.\n\n{verdict}")):
             with self.subTest(control=name):
                 chatter = "Waiting for CI.\nStill waiting.\n"
                 steps = (agy_step(1, "DONE", "Waiting for CI.\n"), agy_step(2, "DONE", "Still waiting.\n"), agy_step(3, "DONE", review))
@@ -4490,6 +5002,225 @@ class Drive(DriveCase):
             self.resumes, self.message = 13, "HANDBACK t42\nNo PR: a measurement task.\n"
             self.assertIn("the hand-back names no PR", self.once()[1])
 
+    def test_measurement_hand_back_enforces_head_bound_clearance_and_forwards_review_flag(self) -> None:
+        self.rows = [row("t42", acceptance="measurement")]
+        self.message = f"REVIEW_REQUEST 7 {A}\n"
+        with self.world():
+            self.once()
+            spawn = [c for c in self.calls if len(c) >= 2 and c[:2] == ["bg-run.sh", "spawn"]]
+            self.assertEqual(len(spawn), 1)
+            self.assertIn("--acceptance", spawn[0])
+            self.assertEqual(spawn[0][spawn[0].index("--acceptance") + 1], "measurement")
+        # Hand-back audit for measurement-accepted task:
+        self.message = "HANDBACK t42\nMerged https://github.com/o/staging/pull/7.\n"
+        self.out["board close"] = "BOARD CLOSE wv: closed\n"
+        os.makedirs(os.path.join(self.wavedir, "reviews"), exist_ok=True)
+        flag = "the hand-back reports #7 merged (acceptance: measurement)"
+
+        next_id = [10]
+
+        def write_rec(kind: str, sha: str, decision: str, at: str, acceptance: str = "measurement",
+                      comment: str = "", suffix: str = "") -> None:
+            if not comment:
+                next_id[0] += 1
+                comment = f"https://github.com/o/staging/pull/7#issuecomment-{next_id[0]}"
+            payload: dict[str, Any] = {"decision": decision, "at": at, "sha": sha, "comment": comment}
+            if acceptance:
+                payload["acceptance"] = acceptance
+            with open(os.path.join(self.wavedir, "reviews", f"7-{kind}-{sha[:12]}{suffix}.json"), "w") as f:
+                json.dump(payload, f)
+
+        def clear_reviews() -> None:
+            for p in glob.glob(os.path.join(self.wavedir, "reviews", "7-*.json")):
+                os.remove(p)
+
+        with self.world():
+            def closed(turn: int) -> str:
+                self.resumes = turn
+                return self.once()[1]
+
+            # 1. Zero posted checkpoints -> flagged before board close.
+            self.out["pr"] = A + "\n"
+            out = closed(1)
+            self.assertIn(flag, out)
+            self.assertIn("no measurement review checkpoint", out)
+            self.assertEqual([c[:2] for c in self.calls if c[0] in ("board", "pr")][-1], ["board", "close"])
+            # 2. Ordinary (non-measurement) clean at-open -> flagged.
+            write_rec("at-open", A, "merge", "2026-11-29T10:00:00Z", acceptance="")
+            self.assertIn(flag, closed(2))
+            # 3. Clean measurement at-open at A, PR merged at B (head moved) -> flagged.
+            clear_reviews()
+            write_rec("at-open", A, "merge", "2026-11-29T10:00:00Z")
+            self.out["pr"] = B + "\n"
+            out = closed(3)
+            self.assertIn(flag, out)
+            self.assertIn("moved past the clearing at-open review", out)
+            # 4. Clean measurement at-open at A, GitHub unread -> flagged.
+            self.rc["pr"] = 1
+            out = closed(4)
+            self.assertIn(flag, out)
+            self.assertIn("could not be read from GitHub", out)
+            self.rc = {}
+            # 5. Clean measurement at-open at A, PR merged at exact A -> closes cleanly.
+            self.out["pr"] = A + "\n"
+            self.assertIn("handback answered", closed(5))
+            # 6. Clean measurement confirm at B, PR merged at C -> flagged.
+            write_rec("confirm", B, "cleared", "2026-11-29T11:00:00Z")
+            self.out["pr"] = C + "\n"
+            self.assertIn(flag, closed(6))
+            # 7. Clean measurement confirm at B, PR merged at B -> closes cleanly.
+            self.out["pr"] = B + "\n"
+            self.assertIn("handback answered", closed(7))
+            # 8. Later blocking confirm at B withdraws clearance -> flagged.
+            write_rec("confirm", B, "cleared", "2026-11-29T11:00:00Z", suffix=".r1")
+            write_rec("confirm", B, "findings", "2026-11-29T12:00:00Z")
+            self.assertIn(flag, closed(8))
+            # 9. Manifest alone (board row lacks acceptance) still enforces measurement gate.
+            clear_reviews()
+            self.rows = [row("t42")]
+            os.makedirs(os.path.join(self.wavedir, "prep"), exist_ok=True)
+            with open(os.path.join(self.wavedir, "prep", "t42.json"), "w") as f:
+                json.dump({"task": "t42", "wave": "wv", "acceptance": "measurement"}, f)
+            self.assertIn(flag, closed(9))
+            # 10. Astra #3: same-second (or --posted recovery) clean confirm posted BEFORE blocking at-open
+            # must preserve GitHub comment order (#issuecomment-ID) and flag the merge.
+            clear_reviews()
+            self.out["pr"] = B + "\n"
+            write_rec("confirm", B, "cleared", "2026-11-29T10:00:00Z", comment="https://github.com/o/staging/pull/7#issuecomment-100")
+            write_rec("at-open", B, "confirm", "2026-11-29T10:00:00Z", comment="https://github.com/o/staging/pull/7#issuecomment-101")
+            self.assertIn(flag, closed(10))
+            # Even when --posted recovery gave the earlier confirm a later local `at` timestamp:
+            clear_reviews()
+            write_rec("confirm", B, "cleared", "2026-11-29T10:05:00Z", comment="https://github.com/o/staging/pull/7#issuecomment-100")
+            write_rec("at-open", B, "confirm", "2026-11-29T10:01:00Z", comment="https://github.com/o/staging/pull/7#issuecomment-101")
+            self.assertIn(flag, closed(11))
+            # Control: when the clearing confirm has the higher GitHub comment ID, it clears even in the same second.
+            clear_reviews()
+            write_rec("at-open", B, "confirm", "2026-11-29T10:00:00Z", comment="https://github.com/o/staging/pull/7#issuecomment-100")
+            write_rec("confirm", B, "cleared", "2026-11-29T10:00:00Z", comment="https://github.com/o/staging/pull/7#issuecomment-101")
+            self.assertIn("handback answered", closed(12))
+            # 11. Astra confirm #3: mixed canonical HTML URL + GitHub REST comment URL at the same timestamp
+            # (clean at-open followed by blocking confirm recorded with REST URL) must stay blocked.
+            clear_reviews()
+            write_rec("at-open", B, "merge", "2026-11-29T10:00:00Z", comment="https://github.com/o/staging/pull/7#issuecomment-100")
+            write_rec("confirm", B, "findings", "2026-11-29T10:00:00Z", comment="https://api.github.com/repos/o/staging/issues/comments/101")
+            self.assertIn(flag, closed(13))
+            # Control: blocking HTML at-open followed by clean REST confirm at the same timestamp clears cleanly.
+            clear_reviews()
+            write_rec("at-open", B, "confirm", "2026-11-29T10:00:00Z", comment="https://github.com/o/staging/pull/7#issuecomment-100")
+            write_rec("confirm", B, "cleared", "2026-11-29T10:00:00Z", comment="https://api.github.com/repos/o/staging/issues/comments/101")
+            self.assertIn("handback answered", closed(14))
+            # 12. Mixed canonical URL + non-ID URL cannot verify order -> flagged as unverified (fail closed).
+            clear_reviews()
+            write_rec("at-open", B, "merge", "2026-11-29T10:00:00Z", comment="https://github.com/o/staging/pull/7#issuecomment-100")
+            write_rec("confirm", B, "findings", "2026-11-29T10:00:00Z", comment="https://github.com/o/staging/pull/7")
+            out = closed(15)
+            self.assertIn(flag, out)
+            self.assertIn("checkpoint comment order could not be verified", out)
+            # 13. Non-ID URLs on a multi-post measurement PR (same or distinct timestamps) -> unverified.
+            clear_reviews()
+            write_rec("at-open", B, "merge", "2026-11-29T10:00:00Z", comment="https://x/c1")
+            write_rec("confirm", B, "findings", "2026-11-29T10:00:00Z", comment="https://x/c2")
+            self.assertIn("checkpoint comment order could not be verified", closed(16))
+            clear_reviews()
+            write_rec("at-open", B, "confirm", "2026-11-29T10:00:00Z", comment="https://x/c1")
+            write_rec("confirm", B, "cleared", "2026-11-29T11:00:00Z", comment="https://x/c2")
+            self.assertIn("checkpoint comment order could not be verified", closed(17))
+            # 14. Duplicate comment IDs -> unverified.
+            clear_reviews()
+            write_rec("at-open", B, "merge", "2026-11-29T10:00:00Z", comment="https://github.com/o/staging/pull/7#issuecomment-100")
+            write_rec("confirm", B, "findings", "2026-11-29T10:00:00Z", comment="https://api.github.com/repos/o/staging/issues/comments/100")
+            self.assertIn("checkpoint comment order could not be verified", closed(18))
+            # 15. Astra confirm round 3 #6: clean measurement at-open on B followed by an unresolved
+            # blocking confirm publication (post_attempted=True, comment="") must flag clearance as unverified.
+            clear_reviews()
+            write_rec("at-open", B, "merge", "2026-11-29T10:00:00Z", comment="https://github.com/o/staging/pull/7#issuecomment-100")
+            with open(os.path.join(self.wavedir, "reviews", f"7-confirm-{B[:12]}.json"), "w") as f:
+                json.dump({"decision": "findings", "at": "2026-11-29T10:01:00Z", "sha": B,
+                           "comment": "", "acceptance": "measurement", "post_attempted": True}, f)
+            out = closed(19)
+            self.assertIn(flag, out)
+            self.assertIn("an unposted review publication is unresolved", out)
+            # Control: a pure dry-run / unattempted confirm (post_attempted absent) does not flag clearance.
+            with open(os.path.join(self.wavedir, "reviews", f"7-confirm-{B[:12]}.json"), "w") as f:
+                json.dump({"decision": "findings", "at": "2026-11-29T10:01:00Z", "sha": B,
+                           "comment": "", "acceptance": "measurement", "dry_run": True}, f)
+            self.assertIn("handback answered", closed(20))
+
+    def test_dry_run_cannot_erase_unresolved_confirm_and_hand_back_stays_unverified(self) -> None:
+        # Astra confirm round 4 #6: measurement at-open on A -> posted clean confirm on B ->
+        # `confirm --again` on B posts a blocker and loses the response (exit 3) -> `at-open --dry-run`
+        # on B -> `confirm --dry-run` on B must NOT overwrite the unresolved confirm or its review text,
+        # and wavedrive hand-back on B must still flag clearance as unverified.
+        repo = os.path.join(self.dir, "repo")
+        git("init", "-q", "-b", "main", repo)
+        commit = ("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m")
+        with open(os.path.join(repo, "f.txt"), "w") as f:
+            f.write("a\n")
+        git("-C", repo, "add", "f.txt")
+        git("-C", repo, *commit, "base")
+        ha = git("-C", repo, "rev-parse", "HEAD")
+        git("-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "head-b")
+        hb = git("-C", repo, "rev-parse", "HEAD")
+        with open(self.path, "w") as f:
+            json.dump(wave_data(self.dir, vars={"COORD": "session-1", "MAIN": "main"},
+                                review={"kind": "claude", "model": "opus", "label": "Claude Opus 5.5"}), f)
+        self.rows = [row("t42", acceptance="measurement")]
+
+        def run_rev(verdict: str, head: str, kind: str, *extra: str, post_url: str = "", comment_rc: int = 0) -> tuple[int, str, str]:
+            said = REVIEW_TEXT.format(sha8=head[:8], verdict=verdict)
+            with (FakeTool("gh") as gh, FakeTool("claude") as cl,
+                  mock.patch.object(wavereview, "anchor_gate", return_value=0)):
+                gh.route((When(prefix=("pr", "view")), Answer(stdout=json.dumps({"state": "OPEN", "headRefOid": head}))))
+                cl.script(Answer(stdout=json.dumps({"type": "result", "is_error": False, "result": said})))
+
+                def helper_run(argv: list[str], **_: Any) -> Done:
+                    if len(argv) >= 2 and argv[1] == "comment":
+                        return Done(comment_rc, post_url + "\n" if comment_rc == 0 else "")
+                    return Done(0, "")
+
+                with mock.patch.object(wavereview, "run", side_effect=helper_run):
+                    return captured(wavereview.cmd_review, self.cfg,
+                                    [self.path, "t42", "7", head, "--kind", kind, "--acceptance", "measurement", *extra])
+
+        # 1. Measurement at-open on A (#100) and posted clean confirm on B (#101).
+        rc, out, err = run_rev("VERDICT: clean", ha, "at-open", post_url="https://github.com/o/staging/pull/7#issuecomment-100")
+        self.assertEqual(rc, 0, out + err)
+        rc, out, err = run_rev("VERDICT: clean", hb, "confirm", post_url="https://github.com/o/staging/pull/7#issuecomment-101")
+        self.assertEqual(rc, 0, out + err)
+        # 2. `confirm --again` on B hits exit 3 with a blocking verdict (archived clean confirm is `.r1.json`).
+        rc, out, err = run_rev("VERDICT: blocking (1 blocking, 0 suggestions)", hb, "confirm", "--again", comment_rc=3)
+        self.assertEqual(rc, 4, out + err)
+        confirm_json = os.path.join(self.wavedir, "reviews", f"7-confirm-{hb[:12]}.json")
+        confirm_md = os.path.join(self.wavedir, "reviews", f"7-confirm-{hb[:12]}.md")
+        with open(confirm_md, encoding="utf-8") as f:
+            before_md = f.read()
+        with open(confirm_json, encoding="utf-8") as f:
+            before_rec = json.load(f)
+        self.assertTrue(before_rec.get("post_attempted"))
+        self.assertEqual(before_rec.get("comment"), "")
+        self.assertIn("VERDICT: blocking (1 blocking, 0 suggestions)", before_md)
+        # 3. `at-open --dry-run` on B, then `confirm --dry-run` on B -> must refuse without overwriting.
+        rc, out, err = run_rev("VERDICT: clean", hb, "at-open", "--dry-run")
+        self.assertEqual(rc, 0, out + err)
+        rc, out, err = run_rev("VERDICT: clean", hb, "confirm", "--dry-run")
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("has an ambiguous publication", out)
+        with open(confirm_md, encoding="utf-8") as f:
+            self.assertEqual(f.read(), before_md, "unresolved blocking confirm review text must be preserved")
+        with open(confirm_json, encoding="utf-8") as f:
+            after_rec = json.load(f)
+        self.assertTrue(after_rec.get("post_attempted"))
+        self.assertEqual(after_rec.get("comment"), "")
+        # 4. Hand-back on B must still flag clearance as unverified (not cleared by archived `.r1.json`).
+        self.message = "HANDBACK t42\nMerged https://github.com/o/staging/pull/7.\n"
+        self.out["board close"] = "BOARD CLOSE wv: closed\n"
+        self.out["pr"] = hb + "\n"
+        with self.world():
+            hb_out = self.once()[1]
+        self.assertIn("the hand-back reports #7 merged (acceptance: measurement)", hb_out)
+        self.assertIn("an unposted review publication is unresolved", hb_out)
+
     def test_what_no_marker_answers_is_attention_and_what_is_not_a_state_is_read_again(self) -> None:
         with self.world():
             self.message = "NEEDS_DESIGN the solver needs a replay search; options A, B, C\n"
@@ -5619,7 +6350,7 @@ class Queue(DriveCase):
                                          ([{"task": "t50", "profile": "sol"}], None, "takes task, profile, host"),
                                          ([good, good], None, "is queued twice"), ([{**good, "task": "5x"}], None, "is no task id"),
                                          ([{**good, "profile": "opus"}], None, "is a native entry, which takes task and optionally"
-                                                                               " profile, after, tier: the driver prepares nothing for it"),
+                                                                               " profile, after, tier, acceptance: the driver prepares nothing for it"),
                                          ([{**good, "tier": "D4"}], None, "tier is one of D1, D1/D2, D2, D2/D3, D3, not 'D4'"),
                                          ([{**good, "tier": ""}], None, "tier is one of"),
                                          ([{**good, "tier": 2}], None, "its values are text"),
@@ -5667,6 +6398,58 @@ class Queue(DriveCase):
                 json.dump(wave_data(self.dir, vars={"COORD": "s", "MAIN": "main"}, transport="cli", kind="codex", **MIXED), f)
             self.queue({"task": "t53"})
             self.assertIn("takes task, profile, host and optionally", self.once()[1], "with no profile, a CLI wave's entry is a CLI one")
+
+    def test_queue_acceptance_measurement_forwarding_cues_refusals_and_manifest_mismatch(self) -> None:
+        good = {"task": "t50", "profile": "sol", "host": "far"}
+        with self.world():
+            # Invalid acceptance value refused.
+            self.queue({**good, "acceptance": "fast"})
+            self.assertIn("acceptance is one of measurement", self.once()[1])
+            # Measurement acceptance without reviewer in wave.json refused.
+            self.queue({**good, "acceptance": "measurement"})
+            self.assertIn("acceptance 'measurement' needs a configured reviewer", self.once()[1])
+            # Configure reviewer and verify CLI forwarding + native cue.
+            with open(self.path, "w") as f:
+                json.dump(wave_data(self.dir, vars={"COORD": "s", "MAIN": "main"},
+                                    review={"kind": "claude", "model": "opus"}, **MIXED), f)
+            self.queue({"task": "t51", "profile": "opus", "tier": "D2", "acceptance": "measurement"},
+                       {**good, "acceptance": "measurement"})
+            out = self.once()[1]
+            self.assertIn("wave prep --tier D2 --acceptance measurement", out)
+            preps = [c for c in self.launched() if c[:2] == ["wave", "prep"]]
+            self.assertEqual(len(preps), 1)
+            self.assertIn("--acceptance", preps[0])
+            self.assertEqual(preps[0][preps[0].index("--acceptance") + 1], "measurement")
+            # Pending row whose manifest acceptance disagrees with queue.json raises attention and launches nothing.
+            self.rows = [row("t52", state="pending")]
+            os.makedirs(os.path.join(self.wavedir, "prep"), exist_ok=True)
+            manifest_path = os.path.join(self.wavedir, "prep", "t52.json")
+            with open(manifest_path, "w", encoding="utf-8") as f:
+                json.dump({
+                    "task": "t52", "wave": "wv", "acceptance": "measurement", "done": ["manifest", "ready"],
+                    "launch": {
+                        "wave": "wv", "repository": "o/staging", "main": "main", "transport": "cli", "kind": "codex",
+                        "model": "gpt-6.1-sol", "effort": "medium", "host": "far", "remote": True,
+                        "host_checkout": "/home/u/repo", "scratch": "/home/u/wave-scratch/wv/t52",
+                        "worker": "w1-52", "branch": "codex/w1-52", "base": A,
+                        "worktree": "/home/u/repo-worktrees/w1-52", "number": "52", "issue_ref": "o/up#52",
+                        "allow_rival": [], "standing": "wv-t52-far-iterate", "legs": [],
+                    },
+                }, f)
+            self.queue({"task": "t52", "profile": "sol", "host": "far"})
+            self.calls.clear()
+            out = self.once()[1]
+            self.assertIn("prepared with acceptance='measurement', and the queue names acceptance='standard'", out)
+            self.assertEqual(self.launched(), [])
+            # Rowless fenced unprep manifest whose acceptance disagrees with queue.json also raises attention.
+            self.rows = []
+            with open(manifest_path, "w", encoding="utf-8") as f:
+                json.dump({"task": "t52", "wave": "wv", "acceptance": "measurement", "done": ["manifest", "unprepare"]}, f)
+            os.remove(os.path.join(self.wavedir, "logs", "drive.jsonl"))
+            self.calls.clear()
+            out = self.once()[1]
+            self.assertIn("prepared with acceptance='measurement', and the queue names acceptance='standard'", out)
+            self.assertEqual(self.launched(), [])
 
 
 class Heartbeat(unittest.TestCase):

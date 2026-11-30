@@ -400,13 +400,19 @@ driver hands you as an attention line.
    call, run in the background since a review takes minutes:
 
    ```
-   fleet-worker.sh wave review <wave.json> <task> <pr> <head sha> --kind at-open|confirm
+   fleet-worker.sh wave review <wave.json> <task> <pr> <head sha> --kind at-open|confirm [--acceptance measurement]
    ```
 
    It runs the reviewer headless and read-only, posts the review on the PR, and prints one line
    with the verdict, the decision and the path of the message that resumes the worker. Send the
    worker that file as it is. `decision=unreadable` means the review ended on no verdict line: it
-   is treated as blocking, and the review is yours to read. The verdict's grammar, the decisions
+   is treated as blocking, and the review is yours to read. For a task prepared with `--acceptance
+   measurement` (or invoked with `--acceptance measurement`), `wave review` appends
+   `issue-wave/templates/review/measurement.md`, posts a head-bound measurement checkpoint carrying
+   the full 40-hex head SHA, and invokes the peer reviewer on `confirm` whenever the head advanced
+   past a non-blocking `at-open` (instead of short-circuiting); `pr-review.sh merge` holds the
+   merge until the exact head is cleared or `--over-checkpoint <reason>` is passed (ludics#1412).
+   The verdict's grammar, the decisions
    and what a re-run recovers are `wavereview.py`'s header. Under the driver (step 9) this call
    is the driver's for a CLI worker, and yours for a native one. The same call run twice replays its
    record and buys no second review, so when a worker asks for a confirm again at the same head
@@ -481,7 +487,11 @@ driver hands you as an attention line.
    that ended in doubt (a NOTE, an unknown outcome, a driver stopped inside it) is an attention
    line too, and keeps its host's slot until you set its row `launched` or close it. An entry's
    `tier` is passed to prep as `--tier` (a native entry's cue names it for your own prep); give
-   every entry one. You may add tasks to the file while the driver runs. The driver keeps the
+   every entry one. An optional `"acceptance": "measurement"` marks a measurement-accepted task
+   (passed as `--acceptance measurement`, persisted in the prep manifest and board row, requiring a
+   configured reviewer for the worker kind; any disagreement between `queue.json` and a pending
+   prep manifest raises attention before launch or re-prep, and hand-back flags any merge lacking
+   head-bound measurement clearance). You may add tasks to the file while the driver runs. The driver keeps the
    `wave.json` it started with. When the file's `wave`, `repository`, `issue_repository`, `checkout`,
    `agent_host` or `vars.MAIN`, or the profile a queued task names, no longer matches that copy, it prepares nothing
    for the task and writes one attention line naming each key with both values (one per edit, not one a task). Revert the edit, or
@@ -491,7 +501,7 @@ driver hands you as an attention line.
 
    A native task is queued for its cue, not its launch: an entry under a native profile, or with
    no profile in a wave whose own workers are native (`t2140` above), taking only `task`,
-   `profile`, `after` and `tier`. The driver never prepares, launches or counts it. When it is due (its
+   `profile`, `after`, `tier` and `acceptance`. The driver never prepares, launches or counts it. When it is due (its
    `after` tasks merged, launches not halted, the gate open), the driver writes one attention
    line, `<task> is due: launch it`, once: its ledger line `cued` keeps a restarted driver from
    repeating it. A cue takes no tick's launch. Launch the task yourself (steps 2 and 3); a CLI task
