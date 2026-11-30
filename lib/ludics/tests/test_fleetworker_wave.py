@@ -2535,6 +2535,32 @@ class Review(WaveDirCase):
         self.assertEqual(rc, 0, out + err)
         self.assertIn("decision=cleared", out)
 
+        # Codex Round 3 P2: an exit-3 at-open on head A can still be recovered with --posted after
+        # the PR head advances to B, unblocking live confirms on B.
+        shutil.rmtree(os.path.join(self.wavedir, "reviews"))
+        with self.world(verdict="VERDICT: clean"):
+            self.comment_rc = 3
+            try:
+                self.assertEqual(self.review("--acceptance", "measurement")[0], 4)
+            finally:
+                self.comment_rc = 0
+        with self.world(head=hb, verdict="VERDICT: clean"):
+            with mock.patch.object(wavereview, "post", return_value="https://github.com/o/staging/pull/7#issuecomment-501"):
+                self.assertEqual(self.review("--acceptance", "measurement", sha=hb)[0], 0)
+            # While A's exit-3 record is unresolved, live confirm on B is held.
+            rc_held, out_held, _ = self.review("--acceptance", "measurement", kind="confirm", sha=hb)
+            self.assertEqual(rc_held, 1, out_held)
+            self.assertIn("has an ambiguous publication", out_held)
+            # Recover A with --posted even though PR head is now hb (not self.base).
+            rc_rec, out_rec, err_rec = self.review("--acceptance", "measurement", "--posted",
+                                                   "https://github.com/o/staging/pull/7#issuecomment-500")
+            self.assertEqual(rc_rec, 0, out_rec + err_rec)
+            # Live confirm on B now succeeds against B's newer at-open (#501 > #500).
+            with mock.patch.object(wavereview, "post", return_value="https://github.com/o/staging/pull/7#issuecomment-502"):
+                rc_ok, out_ok, err_ok = self.review("--acceptance", "measurement", kind="confirm", sha=hb)
+            self.assertEqual(rc_ok, 0, out_ok + err_ok)
+            self.assertIn("decision=cleared", out_ok)
+
     def test_live_confirm_refuses_when_recovered_at_open_urls_cannot_establish_order(self) -> None:
         # Astra confirm round 2 #5: clean measurement at-open on A hits exit 3, blocking measurement
         # at-open posts on B (#101), then A is recovered via --posted with a REST URL carrying a query

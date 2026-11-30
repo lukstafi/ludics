@@ -575,7 +575,8 @@ def at_open_record(call: Call, *, posted_only: bool = False) -> dict[str, Any] |
             if record.get("post_attempted"):
                 raise call.refused(
                     f"an unposted live at-open review of #{call.pr} ({os.path.basename(path)}) has an ambiguous"
-                    " publication; finish posting it (or run with --posted <URL>) before confirming"
+                    " publication; finish posting it, record it with --posted <URL>, or remove the record if"
+                    " nothing was posted on GitHub before confirming"
                 )
             continue
         sibling_md = path[:-5] + ".md"
@@ -994,19 +995,19 @@ def reviewed_locked(cfg: Config, call: Call) -> int:
         write_record(call, verdict, "", call.dry_run, synthetic=synthetic, reviewed_at_open=reviewed_ref)
     if not call.dry_run:
         with publish_lock(call):
-            check_head(cfg, call)
-            if call.kind == "confirm" and not call.posted:
-                latest_earlier = at_open_record(call, posted_only=True)
-                latest_ref = at_open_ref(latest_earlier)
-                if (latest_earlier is None or reviewed_ref != latest_ref
-                        or (synthetic and not confirm_short_circuits(call, latest_earlier))):
-                    raise call.refused(
-                        f"the active posted at-open checkpoint of #{call.pr} changed before this confirm posted;"
-                        " nothing posted — re-run to confirm the latest at-open"
-                    )
             if call.posted:
                 comment = call.posted
             else:
+                check_head(cfg, call)
+                if call.kind == "confirm":
+                    latest_earlier = at_open_record(call, posted_only=True)
+                    latest_ref = at_open_ref(latest_earlier)
+                    if (latest_earlier is None or reviewed_ref != latest_ref
+                            or (synthetic and not confirm_short_circuits(call, latest_earlier))):
+                        raise call.refused(
+                            f"the active posted at-open checkpoint of #{call.pr} changed before this confirm posted;"
+                            " nothing posted — re-run to confirm the latest at-open"
+                        )
                 # Mark post_attempted=True right before post() so exit 3 (ambiguous post) or a
                 # crash mid-post holds waiting confirms; clear it on a definite non-post refusal
                 # (rc != 4) so pre-post/definite failures never deadlock later heads.
