@@ -264,8 +264,7 @@ def validate_record(data: Any, expected_wave: str, expected_id: str) -> tuple[di
     return rec, ""
 
 
-def _read_ledger(wave: Wave) -> list[dict[str, Any]]:
-    path = os.path.join(wave.directory, "logs", "drive.jsonl")
+def _read_jsonl(path: str) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     try:
         with open(path, encoding="utf-8") as f:
@@ -279,6 +278,14 @@ def _read_ledger(wave: Wave) -> list[dict[str, Any]]:
     except FileNotFoundError:
         pass
     return out
+
+
+def _read_ledger(wave: Wave) -> list[dict[str, Any]]:
+    return _read_jsonl(os.path.join(wave.directory, "logs", "drive.jsonl"))
+
+
+def _read_attention(wave: Wave) -> list[dict[str, Any]]:
+    return _read_jsonl(os.path.join(wave.directory, "logs", "attention.jsonl"))
 
 
 def _task_ledger(ledger: list[dict[str, Any]], task: str) -> list[dict[str, Any]]:
@@ -300,20 +307,6 @@ def _has_newer_worker_turn(ledger: list[dict[str, Any]], worker: wavedrive.Worke
             if type(eturn) is int and eturn > turn:
                 return True
     return False
-
-
-def _open_review_in_ledger(ledger: list[dict[str, Any]], worker: wavedrive.Worker, turn: int) -> dict[str, Any] | None:
-    """Mirror ``Driver.open_review`` against a read-only ledger snapshot."""
-    if worker.count != "results":
-        return None
-    lasts: dict[int, dict[str, Any]] = {}
-    for e in ledger:
-        if (e.get("task") == worker.task and e.get("worker") == worker.name
-                and e.get("session") == worker.session and e.get("count") == worker.count
-                and type(e.get("turn")) is int and 0 <= e["turn"] < turn):
-            lasts[e["turn"]] = e
-    pending = [e for _, e in sorted(lasts.items()) if e.get("status") in wavedrive.OPEN_REVIEW]
-    return pending[0] if pending else None
 
 
 def _parse_status(out: str, count: str) -> tuple[str, str, int | None, int | None, re.Match[str] | None]:
@@ -696,17 +689,35 @@ def cmd_deliver(cfg: Config, args: list[str]) -> int:
 
     worker_sess = wavedrive.Worker(worker.task, worker.name, worker.box, worker.fields, session=session, count=worker.count)
     ledger = _read_ledger(wave)
+    attentions = _read_attention(wave)
     if not want_session:
+        # Check BOTH drive.jsonl and published attention.jsonl: a crash after tell() and before note()
+        # leaves the old session's attention only in attention.jsonl, which must still disambiguate --turn.
         sessions_at_turn = sorted({
-            str(e["session"]) for e in ledger
+            str(e["session"]) for e in (*ledger, *attentions)
             if e.get("task") == task and e.get("turn") == want_turn and isinstance(e.get("session"), str) and e["session"]
         })
-        if len(sessions_at_turn) > 1 or (sessions_at_turn and sessions_at_turn != [session]):
+        untagged_att = [
+            e for e in attentions
+            if e.get("task") == task and e.get("turn") == want_turn and not (isinstance(e.get("session"), str) and e["session"])
+        ]
+        if len(sessions_at_turn) > 1 or (sessions_at_turn and sessions_at_turn != [session]) or len(untagged_att) > 1:
+            shown = ", ".join(sessions_at_turn) if sessions_at_turn else "untagged attention records"
             return _refuse(
                 task,
-                f"turn {want_turn} of {task} appears in multiple sessions ({', '.join(sessions_at_turn)});"
+                f"turn {want_turn} of {task} appears in multiple sessions ({shown});"
                 f" pass --session {session} to confirm the exact session you are answering",
             )
+        if untagged_att:
+            # A legacy untagged attention record lacks a session field: unless its message filename proves
+            # it belongs to the live session, require explicit --session to disambiguate.
+            att_file = str(untagged_att[0].get("file") or "")
+            if not (att_file and f".{session}." in os.path.basename(att_file)):
+                return _refuse(
+                    task,
+                    f"turn {want_turn} of {task} has a published attention record without a matching session"
+                    f"; pass --session {session} to confirm the exact session you are answering",
+                )
     last_turn = _turn_last(ledger, worker_sess, want_turn)
     if last_turn is None or last_turn.get("status") != "attention":
         actual = last_turn.get("status") if last_turn is not None else "unread"
@@ -716,7 +727,7 @@ def cmd_deliver(cfg: Config, args: list[str]) -> int:
         )
     if _has_newer_worker_turn(ledger, worker_sess, want_turn):
         return _refuse(task, f"a newer turn past turn {want_turn} is already recorded in logs/drive.jsonl")
-    open_rev = _open_review_in_ledger(ledger, worker_sess, want_turn)
+    open_rev = wavedrive.open_review_in(ledger, worker_sess, want_turn)
     if open_rev is not None:
         return _refuse(
             task,

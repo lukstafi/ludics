@@ -736,6 +736,21 @@ def slots_held(doc: dict[str, Any]) -> dict[str, int]:
     return held
 
 
+def open_review_in(ledger: Sequence[dict[str, Any]], worker: Worker, turn: int) -> dict[str, Any] | None:
+    """A Claude worker's earlier turn whose review still runs: its count moved past it (a turn the
+    worker began on its own), which no reading of the current count would find. Shared by
+    ``Driver.open_review`` and ``wavedeliver.cmd_deliver``."""
+    if worker.count != "results":
+        return None
+    lasts: dict[int, dict[str, Any]] = {}
+    for e in ledger:
+        if (e.get("task") == worker.task and e.get("worker") == worker.name and e.get("session") == worker.session
+                and e.get("count") == worker.count and type(e.get("turn")) is int and 0 <= e["turn"] < turn):
+            lasts[e["turn"]] = e
+    pending = [e for _, e in sorted(lasts.items()) if e.get("status") in OPEN_REVIEW]
+    return pending[0] if pending else None
+
+
 class Driver:
     def __init__(self, cfg: Config, wave: Wave) -> None:
         self.cfg, self.wave = cfg, wave
@@ -803,7 +818,9 @@ class Driver:
     def tell(self, worker: Worker, turn: int, why: str, file: str = "") -> None:
         """The attention line itself, with no ledger entry: what must reach the coordinator before a
         step that would stop this turn from being read again (a resume, a close)."""
-        append_line(self.path("logs", "attention.jsonl"), {"at": utc_now(), "task": worker.task, "turn": turn, "why": why, "file": file})
+        extra = {"session": worker.session} if worker.session else {}
+        append_line(self.path("logs", "attention.jsonl"),
+                    {"at": utc_now(), "task": worker.task, "turn": turn, **extra, "why": why, "file": file})
         self.say(f"DRIVE ATTENTION {worker.task} {label(turn)}: {why}" + (f" ({file})" if file else ""))
 
     def tell_queue(self, why: str) -> None:
@@ -934,17 +951,7 @@ class Driver:
                     self.attention(worker, turn, "turn", what.why, message)
 
     def open_review(self, worker: Worker, turn: int) -> dict[str, Any] | None:
-        """A Claude worker's earlier turn whose review still runs: its count moved past it (a turn the
-        worker began on its own), which no reading of the current count would find."""
-        if worker.count != "results":
-            return None
-        lasts: dict[int, dict[str, Any]] = {}
-        for e in self.ledger:
-            if (e.get("task") == worker.task and e.get("worker") == worker.name and e.get("session") == worker.session
-                    and e.get("count") == worker.count and isinstance(e.get("turn"), int) and 0 <= e["turn"] < turn):
-                lasts[e["turn"]] = e
-        pending = [e for _, e in sorted(lasts.items()) if e.get("status") in OPEN_REVIEW]
-        return pending[0] if pending else None
+        return open_review_in(self.ledger, worker, turn)
 
     def delivered_at(self, worker: Worker, turn: int) -> bool:
         """True when a deferred delivery answered this Claude turn and no later state-attention reported it."""

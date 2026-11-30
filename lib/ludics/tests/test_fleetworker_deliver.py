@@ -712,6 +712,43 @@ class WaveDeliver(DeliverCase):
             self.assertEqual(rc, 0, out + err)
             self.assertEqual(self.load_delivery("t42-1")["basis"]["session"], "sess-B")
 
+    def test_crash_between_tell_and_note_still_blocks_ambiguous_turn_after_replacement(self) -> None:
+        """If the driver crashes after tell() and before note() on session A turn 0, replacing A with B
+        leaves only B in drive.jsonl, but attention.jsonl holds A so bare --turn 0 must refuse."""
+        with self.world():
+            # Session A publishes attention via tell(), then crashes before note() writes drive.jsonl.
+            self.session = "sess-A"
+            self.message = "NEEDS_DESIGN from A\n"
+            real_append = wavedrive.append_line
+
+            def crash_on_ledger(path: str, record: dict[str, Any]) -> None:
+                if path.endswith("drive.jsonl"):
+                    raise KeyboardInterrupt("simulated crash between tell() and note()")
+                real_append(path, record)
+
+            with mock.patch.object(wavedrive, "append_line", side_effect=crash_on_ledger):
+                with self.assertRaises(KeyboardInterrupt):
+                    self.once()
+            # Confirm drive.jsonl has no entry for sess-A while attention.jsonl published sess-A.
+            self.assertFalse(os.path.exists(os.path.join(self.wavedir, "logs", "drive.jsonl")))
+
+            # Replacement session B reaches attention on turn 0 cleanly.
+            self.session = "sess-B"
+            self.park_at_attention("NEEDS_DESIGN from B\n")
+
+            # Bare --turn 0 must refuse because attention.jsonl carries sess-A beside sess-B!
+            rc, out, _ = self.deliver("t42", "--turn", "0", "--message", self.msg_path, "--when-ready")
+            self.assertEqual(rc, 1)
+            self.assertIn("appears in multiple sessions (sess-A, sess-B)", out)
+
+            # A's reply with --session sess-A refuses against live sess-B; --session sess-B succeeds.
+            rc, out, _ = self.deliver("t42", "--turn", "0", "--session", "sess-A", "--message", self.msg_path, "--when-ready")
+            self.assertEqual(rc, 1)
+            self.assertIn("worker is in session sess-B, not --session sess-A", out)
+            rc, out, err = self.deliver("t42", "--turn", "0", "--session", "sess-B", "--message", self.msg_path, "--when-ready")
+            self.assertEqual(rc, 0, out + err)
+            self.assertEqual(self.load_delivery("t42-1")["basis"]["session"], "sess-B")
+
     def test_64_hex_bound_commit_queues_lists_and_delivers(self) -> None:
         self.registry.append(exec_record("req-sha256", state="launching", worker="w1-42", box="rog-nv-linux", requested_revision=SHA64_A))
         with self.world():
