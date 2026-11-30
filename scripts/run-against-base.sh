@@ -62,8 +62,8 @@
 #   scripts/run-against-base.sh lib/ludics/tests/test_bgrun.py --base origin/main -v -k test_every_form
 #   # Targeted Python unittest (command form, by fully-qualified test name):
 #   scripts/run-against-base.sh --command --also lib/ludics/tests/test_bgrun.py -- scripts/py -m unittest ludics.tests.test_bgrun.Parse.test_every_form
-#   # Command form under macOS Bash 3.2 (external absolute interpreter via `env`, or via PATH):
-#   scripts/run-against-base.sh --command --also scripts/test-py.sh -- env /bin/bash scripts/test-py.sh
+#   # Command form under macOS Bash 3.2 (via scripts/run-bash32.sh so #!/usr/bin/env bash children run under 3.2 too):
+#   scripts/run-bash32.sh scripts/run-against-base.sh --command --also scripts/test-py.sh -- scripts/test-py.sh
 #   env PATH=/bin:"$PATH" scripts/run-against-base.sh --command --also scripts/test-py.sh -- bash scripts/test-py.sh
 #
 #   --base <ref>     the base to run against (default origin/main; with --mutate or --revert, the

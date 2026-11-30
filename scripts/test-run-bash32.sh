@@ -153,9 +153,12 @@ rc=$?
 # --- 3. Fixture child script with Bash 4+ construct (core acceptance + negative control) ----------
 
 # Child script using `#!/usr/bin/env bash` and a Bash 4+ associative array (`declare -A`).
+# Prints its BASH_VERSION immediately before the Bash 4+ construct so callers can verify both
+# which shell ran the child and why it failed or passed.
 cat >"$TMP/child-bash4.sh" <<'EOF'
 #!/usr/bin/env bash
 set -e
+printf 'CHILD_VER=%s\n' "${BASH_VERSION:-unset}"
 declare -A map
 map[k]=from-bash4plus
 printf 'CHILD_OK=%s\n' "${map[k]}"
@@ -185,20 +188,18 @@ printf 'OUTER_VER=%s\n' "\${BASH_VERSION:-unset}"
 EOF
 chmod +x "$TMP/suite-clean-child.sh"
 
-# Detect whether this host's /bin/bash is real Bash 3.2 (macOS) or not (Ubuntu CI).
+host_os=$(uname -s 2>/dev/null || true)
 real_bin_bash_ver=$(/bin/bash --version </dev/null 2>/dev/null | head -n 1 || true)
 has_real_bash32=0
 case "$real_bin_bash_ver" in
 "GNU bash, version 3.2."* | "GNU bash, version 3.2("*) has_real_bash32=1 ;;
 esac
 
-# Build a Bash-5-first directory for PATH: use a real Bash 4+ binary if available on this box,
-# otherwise a stub backed by /bin/zsh (which supports `declare -A`) so the negative control runs
-# even on a macOS host without Homebrew Bash 5 installed.
-mkdir -p "$TMP/bash5-bin"
+# Look for a real Bash >= 4 binary on this host (standard paths plus PATH's `bash`).
 real_bash4plus=""
-for cand in /opt/homebrew/bin/bash /usr/local/bin/bash /bin/bash; do
-  if [ -x "$cand" ]; then
+path_bash=$(command -v bash 2>/dev/null || true)
+for cand in /opt/homebrew/bin/bash /usr/local/bin/bash /bin/bash "$path_bash"; do
+  if [ -n "$cand" ] && [ -x "$cand" ]; then
     cand_ver=$("$cand" --version </dev/null 2>/dev/null | head -n 1 || true)
     case "$cand_ver" in
     "GNU bash, version "[4-9].* | "GNU bash, version "[1-9][0-9].*)
@@ -209,90 +210,126 @@ for cand in /opt/homebrew/bin/bash /usr/local/bin/bash /bin/bash; do
   fi
 done
 
+mkdir -p "$TMP/shadow-bash-bin"
+has_real_bash4plus=0
 if [ -n "$real_bash4plus" ]; then
-  ln -s "$real_bash4plus" "$TMP/bash5-bin/bash"
+  ln -s "$real_bash4plus" "$TMP/shadow-bash-bin/bash"
+  has_real_bash4plus=1
 else
-  cat >"$TMP/bash5-bin/bash" <<'EOF'
+  cat >"$TMP/shadow-bash-bin/bash" <<'EOF'
 #!/bin/sh
 if [ "${1:-}" = "--version" ]; then
-  printf '%s\n' 'GNU bash, version 5.2.37(1)-release (stub)'
+  printf '%s\n' 'GNU bash, version 5.2.37(1)-release (shadow-stub)'
   exit 0
 fi
+printf 'CHILD_SHIM=shadow-bash\n'
 exec /bin/zsh "$@"
 EOF
-  chmod +x "$TMP/bash5-bin/bash"
+  chmod +x "$TMP/shadow-bash-bin/bash"
 fi
 
-if [ "$has_real_bash32" -eq 1 ]; then
-  # macOS host with real /bin/bash 3.2: exercise the default /bin path directly (no override).
+is_bash4plus_ver_output() {
+  case "$1" in
+  *"CHILD_VER="[4-9].* | *"CHILD_VER="[1-9][0-9].*) return 0 ;;
+  *) return 1 ;;
+  esac
+}
 
-  # Negative control (the old form): bare `/bin/bash <suite>` on a Bash-5-first PATH runs the outer
-  # suite under 3.2, yet the `#!/usr/bin/env bash` child still picks up Bash 5 and passes `declare -A`.
-  out=$(PATH="$TMP/bash5-bin:$PATH" /bin/bash "$TMP/suite-bash4-child.sh" 2>&1)
-  rc=$?
-  if [ "$rc" -eq 0 ]; then
-    case "$out" in
-    *"OUTER_VER=3.2."*"CHILD_OK=from-bash4plus"*)
-      ok "negative control: bare /bin/bash <suite> on Bash-5-first PATH runs outer under 3.2 but passes Bash 4+ child"
-      ;;
-    *) ko "negative control output mismatch -- $out" ;;
-    esac
+if [ "$host_os" = "Darwin" ]; then
+  # macOS control is gated on Darwin and REQUIRES real Bash 3.2 at /bin/bash: never silently fall
+  # back to the simulated-3.2 branch if a macOS runner image ever replaces /bin/bash with Bash 5.
+  if [ "$has_real_bash32" -ne 1 ]; then
+    ko "Darwin host must provide real Bash 3.2 at /bin/bash (got: ${real_bin_bash_ver:-<empty>})"
+    # Still point active_bin_dir at a stub so Section 4 runs and reports independently.
+    make_fake_bash "$TMP/fallback-32-bin" "GNU bash, version 3.2.57(1)-release (fallback)" 0
+    active_bin_dir="$TMP/fallback-32-bin"
   else
-    ko "negative control: bare /bin/bash <suite> exited $rc (want 0) -- $out"
-  fi
+    ok "Darwin /bin/bash reports real Bash 3.2 ($real_bin_bash_ver)"
 
-  # Prescribed helper: `scripts/run-bash32.sh` prepends /bin, verifies real /bin/bash 3.2, and
-  # runs BOTH outer suite and `#!/usr/bin/env bash` child under real Bash 3.2, so `declare -A` fails.
-  out=$(PATH="$TMP/bash5-bin:$PATH" "$HELPER" "$TMP/suite-bash4-child.sh" 2>&1)
-  rc=$?
-  if [ "$rc" -ne 0 ]; then
-    case "$out" in
-    *"CHILD_OK=from-bash4plus"*)
-      ko "run-bash32.sh let Bash 4+ child succeed despite nonzero exit ($rc) -- $out"
-      ;;
-    *"OUTER_VER=3.2."*)
-      ok "scripts/run-bash32.sh fails Bash 4+ construct in #!/usr/bin/env bash child under real Bash 3.2 (rc=$rc)"
-      ;;
-    *) ko "run-bash32.sh unexpected output (rc=$rc) -- $out" ;;
-    esac
-  else
-    ko "scripts/run-bash32.sh passed Bash 4+ child (want nonzero) -- $out"
-  fi
+    # Negative control (the old form): bare `/bin/bash <suite>` runs the outer suite under real 3.2,
+    # yet the `#!/usr/bin/env bash` child still picks up whatever `bash` precedes `/bin` on PATH.
+    out=$(PATH="$TMP/shadow-bash-bin:$PATH" /bin/bash "$TMP/suite-bash4-child.sh" 2>&1)
+    rc=$?
+    if [ "$has_real_bash4plus" -eq 1 ]; then
+      if [ "$rc" -eq 0 ] && is_bash4plus_ver_output "$out"; then
+        case "$out" in
+        *"OUTER_VER=3.2."*"CHILD_OK=from-bash4plus"*)
+          ok "negative control (real $real_bash4plus): bare /bin/bash <suite> runs outer under 3.2 while #!/usr/bin/env bash child runs under real Bash 4+ and passes"
+          ;;
+        *) ko "negative control (real Bash 4+) output mismatch -- $out" ;;
+        esac
+      else
+        ko "negative control (real Bash 4+): rc=$rc (want 0 with CHILD_VER>=4) -- $out"
+      fi
+    else
+      printf 'SKIP: %s\n' "real Bash 4+ binary absent on this Darwin host (checked /opt/homebrew/bin/bash, /usr/local/bin/bash, /bin/bash); verifying shadowed-PATH stub negative control instead"
+      if [ "$rc" -eq 0 ]; then
+        case "$out" in
+        *"OUTER_VER=3.2."*"CHILD_SHIM=shadow-bash"*"CHILD_OK=from-bash4plus"*)
+          ok "negative control (shadowed-PATH stub; no real Bash 4+ installed): bare /bin/bash <suite> runs outer under 3.2 while #!/usr/bin/env bash child resolves to PATH stub and passes"
+          ;;
+        *) ko "negative control (shadowed-PATH stub) output mismatch -- $out" ;;
+        esac
+      else
+        ko "negative control (shadowed-PATH stub): rc=$rc (want 0) -- $out"
+      fi
+    fi
 
-  # Clean suite + child: both outer and child report real 3.2.x.
-  out=$(PATH="$TMP/bash5-bin:$PATH" "$HELPER" "$TMP/suite-clean-child.sh" 2>&1)
-  rc=$?
-  if [ "$rc" -eq 0 ]; then
-    case "$out" in
-    *"OUTER_VER=3.2."*"CHILD_VER=3.2."*)
-      ok "scripts/run-bash32.sh runs both outer suite and #!/usr/bin/env bash child under Bash 3.2"
-      ;;
-    *) ko "clean suite output mismatch -- $out" ;;
-    esac
-  else
-    ko "clean suite exited $rc (want 0) -- $out"
-  fi
+    # Prescribed helper: `scripts/run-bash32.sh` prepends /bin, verifies real /bin/bash 3.2, and
+    # runs BOTH outer suite and `#!/usr/bin/env bash` child under real Bash 3.2, failing specifically
+    # at `declare -A` after printing `CHILD_VER=3.2.*`.
+    out=$(PATH="$TMP/shadow-bash-bin:$PATH" "$HELPER" "$TMP/suite-bash4-child.sh" 2>&1)
+    rc=$?
+    if [ "$rc" -ne 0 ]; then
+      case "$out" in
+      *"CHILD_OK=from-bash4plus"*)
+        ko "run-bash32.sh let Bash 4+ child succeed despite nonzero exit ($rc) -- $out"
+        ;;
+      *"OUTER_VER=3.2."*"CHILD_VER=3.2."*"declare: -A: invalid option"*)
+        ok "scripts/run-bash32.sh runs #!/usr/bin/env bash child under real Bash 3.2 and fails at declare -A (rc=$rc)"
+        ;;
+      *) ko "run-bash32.sh failed without OUTER_VER=3.2, CHILD_VER=3.2, and declare -A diagnostic (rc=$rc) -- $out" ;;
+      esac
+    else
+      ko "scripts/run-bash32.sh passed Bash 4+ child (want nonzero) -- $out"
+    fi
 
-  # Non-shell outer runner (`sh`) invoking a `#!/usr/bin/env bash` child also gets Bash 3.2.
-  out=$(PATH="$TMP/bash5-bin:$PATH" "$HELPER" /bin/sh -c '"$1"' sh "$TMP/child-version.sh" 2>&1)
-  rc=$?
-  if [ "$rc" -eq 0 ]; then
-    case "$out" in
-    *"CHILD_VER=3.2."*) ok "non-shell outer command's #!/usr/bin/env bash child resolves to Bash 3.2" ;;
-    *) ko "non-shell outer command output mismatch -- $out" ;;
-    esac
-  else
-    ko "non-shell outer command exited $rc -- $out"
-  fi
+    # Clean suite + child: both outer and child report real 3.2.x.
+    out=$(PATH="$TMP/shadow-bash-bin:$PATH" "$HELPER" "$TMP/suite-clean-child.sh" 2>&1)
+    rc=$?
+    if [ "$rc" -eq 0 ]; then
+      case "$out" in
+      *"OUTER_VER=3.2."*"CHILD_VER=3.2."*)
+        ok "scripts/run-bash32.sh runs both outer suite and #!/usr/bin/env bash child under Bash 3.2"
+        ;;
+      *) ko "clean suite output mismatch -- $out" ;;
+      esac
+    else
+      ko "clean suite exited $rc (want 0) -- $out"
+    fi
 
-  active_bin_dir="/bin"
+    # Non-shell outer runner (`sh`) invoking a `#!/usr/bin/env bash` child also gets Bash 3.2.
+    out=$(PATH="$TMP/shadow-bash-bin:$PATH" "$HELPER" /bin/sh -c '"$1"' sh "$TMP/child-version.sh" 2>&1)
+    rc=$?
+    if [ "$rc" -eq 0 ]; then
+      case "$out" in
+      *"CHILD_VER=3.2."*) ok "non-shell outer command's #!/usr/bin/env bash child resolves to Bash 3.2" ;;
+      *) ko "non-shell outer command output mismatch -- $out" ;;
+      esac
+    else
+      ko "non-shell outer command exited $rc -- $out"
+    fi
+
+    active_bin_dir="/bin"
+  fi
 else
-  # Non-3.2 host (e.g., Ubuntu CI where /bin/bash is Bash 5): default invocation MUST fail closed.
-  expect_refuse "default /bin on non-3.2 host fails closed with exit 2" "expected Bash 3.2" \
+  # Non-Darwin host (e.g., Ubuntu CI where /bin/bash is Bash 5): default invocation MUST fail closed.
+  expect_refuse "default /bin on non-Darwin host fails closed with exit 2" "expected Bash 3.2" \
     "$HELPER" "$TMP/touch-marker.sh"
 
-  # Build a fake Bash 3.2 bin dir that reports 3.2 on --version and rejects `declare -A` in scripts,
-  # to exercise PATH prepending and child resolution end-to-end on Linux CI too.
+  # Build a simulated Bash 3.2 bin dir that reports 3.2 on --version and rejects `declare -A` in
+  # scripts after printing its simulated 3.2 version, to exercise PATH prepending and child
+  # resolution end-to-end on Linux CI too.
   mkdir -p "$TMP/fake32-bin"
   cat >"$TMP/fake32-bin/bash" <<'EOF'
 #!/bin/sh
@@ -301,6 +338,7 @@ if [ "${1:-}" = "--version" ]; then
   exit 0
 fi
 if [ -f "${1:-}" ] && grep -q -- 'declare -A' "$1"; then
+  printf 'CHILD_VER=3.2.57(1)-release (simulated)\n'
   printf 'fake-bash-3.2: %s: declare: -A: invalid option\n' "$1" >&2
   exit 1
 fi
@@ -308,27 +346,30 @@ exec /bin/bash "$@"
 EOF
   chmod +x "$TMP/fake32-bin/bash"
 
-  # Negative control: bare `/bin/bash` on Bash-5-first PATH passes `declare -A` in child.
-  out=$(PATH="$TMP/bash5-bin:$PATH" /bin/bash "$TMP/suite-bash4-child.sh" 2>&1)
+  # Negative control: bare `/bin/bash` on Bash-5-first PATH runs child under real Bash 4+ and passes.
+  out=$(PATH="$TMP/shadow-bash-bin:$PATH" /bin/bash "$TMP/suite-bash4-child.sh" 2>&1)
   rc=$?
-  if [ "$rc" -eq 0 ]; then
+  if [ "$rc" -eq 0 ] && is_bash4plus_ver_output "$out"; then
     case "$out" in
     *"CHILD_OK=from-bash4plus"*)
-      ok "negative control: bare /bin/bash on Bash-5-first PATH passes Bash 4+ child"
+      ok "negative control: bare /bin/bash on Bash-4+-first PATH runs child under real Bash 4+ and passes"
       ;;
     *) ko "negative control output mismatch -- $out" ;;
     esac
   else
-    ko "negative control exited $rc (want 0) -- $out"
+    ko "negative control exited $rc (want 0 with CHILD_VER>=4) -- $out"
   fi
 
-  # Helper with RUN_BASH32_BIN_DIR prepends fake32-bin ahead of bash5-bin so child fails `declare -A`.
-  out=$(PATH="$TMP/bash5-bin:$PATH" RUN_BASH32_BIN_DIR="$TMP/fake32-bin" "$HELPER" "$TMP/suite-bash4-child.sh" 2>&1)
+  # Helper with RUN_BASH32_BIN_DIR prepends fake32-bin ahead of shadow-bash-bin so child fails `declare -A`.
+  out=$(PATH="$TMP/shadow-bash-bin:$PATH" RUN_BASH32_BIN_DIR="$TMP/fake32-bin" "$HELPER" "$TMP/suite-bash4-child.sh" 2>&1)
   rc=$?
   if [ "$rc" -ne 0 ]; then
     case "$out" in
-    *"declare: -A: invalid option"*)
-      ok "scripts/run-bash32.sh prepends RUN_BASH32_BIN_DIR so #!/usr/bin/env bash child hits Bash 3.2 check"
+    *"CHILD_OK=from-bash4plus"*)
+      ko "helper with RUN_BASH32_BIN_DIR let Bash 4+ child succeed despite nonzero exit ($rc) -- $out"
+      ;;
+    *"CHILD_VER=3.2."*"declare: -A: invalid option"*)
+      ok "scripts/run-bash32.sh prepends RUN_BASH32_BIN_DIR so #!/usr/bin/env bash child hits Bash 3.2 declare -A check"
       ;;
     *) ko "helper child-check output mismatch (rc=$rc) -- $out" ;;
     esac
