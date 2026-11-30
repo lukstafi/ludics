@@ -199,6 +199,28 @@ class ParseVerdictTests(unittest.TestCase):
             ("valid strict JSON paired with conflicting trailing-comma verdict",
              '{"claims":[],"value":5,"noise":1,"unique_design_catches":0}\n'
              '{"claims":[],"value":2,"noise":1,"unique_design_catches":0,}'),
+            ("repaired verdict paired with conflicting Stage-2b verdict (5 then 2)",
+             '{"claims":[],"value":5,"noise":1,"unique_design_catches":0,}\n'
+             '{"claims":[],"value":2,"noise":1,"unique_design_catches":0,"summary":"a "b" c"}'),
+            ("repaired verdict paired with conflicting Stage-2b verdict (2 then 5)",
+             '{"claims":[],"value":2,"noise":1,"unique_design_catches":0,"summary":"a "b" c"}\n'
+             '{"claims":[],"value":5,"noise":1,"unique_design_catches":0,}'),
+            ("strict JSON paired with conflicting Stage-2b verdict (5 then 2)",
+             '{"claims":[],"value":5,"noise":1,"unique_design_catches":0}\n'
+             '{"claims":[],"value":2,"noise":1,"unique_design_catches":0,"summary":"a "b" c"}'),
+            ("strict JSON paired with malformed Stage-2b 4e99 verdict",
+             '{"claims":[],"value":5,"noise":1,"unique_design_catches":0}\n'
+             '{"claims":[],"value":4e99,"noise":1,"unique_design_catches":0,"summary":"a "b" c"}'),
+            ("duplicate value key in trailing-comma verdict (2 then 5)",
+             '{"claims":[],"value":2,"value":5,"noise":1,"unique_design_catches":0,}'),
+            ("duplicate value key in trailing-comma verdict (5 then 2)",
+             '{"claims":[],"value":5,"value":2,"noise":1,"unique_design_catches":0,}'),
+            ("duplicate value key in strict JSON verdict (2 then 5)",
+             '{"claims":[],"value":2,"value":5,"noise":1,"unique_design_catches":0}'),
+            ("duplicate value key in strict JSON verdict (5 then 2)",
+             '{"claims":[],"value":5,"value":2,"noise":1,"unique_design_catches":0}'),
+            ("duplicate claim key inside claim object",
+             '{"claims":[{"claim":"a","claim":"b","real":"yes","misattributed":false,"kind":"design","review_would_catch":false,"outcome":"improved","note":"a:1"}],"value":4,"noise":1,"unique_design_catches":1}'),
             ("leading comma in claims array",
              '{"claims":[,],"value":4,"noise":1,"unique_design_catches":0}'),
             ("double trailing comma in claim object",
