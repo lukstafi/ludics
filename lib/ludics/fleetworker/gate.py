@@ -1,5 +1,5 @@
-"""``gate``: the point-in-time check before a native worker's dispatch -- lease and halt on the
-anchor, the target's base CI, and the lease and halt again (fleet-worker.sh's ``cmd_gate``,
+"""``gate``: the point-in-time check before a native worker's dispatch -- lease (the target
+repository in the caller's) and halt on the anchor, the target's base CI, and the lease and halt again (fleet-worker.sh's ``cmd_gate``,
 ``base_gate``, ``base_checker``, ``integration_records``).
 
 Not a reservation: it reads, and a refusal blocks the dispatch. The base verdict is ship-pr's
@@ -464,7 +464,7 @@ def cmd_gate(cfg: Config, args: list[str]) -> int:
     if not re.fullmatch(r"[0-9]{1,6}", interval):
         die(f"gate: {REREAD} must be a whole number of seconds")
     pause = int(interval)
-    rc = anchor_gate(cfg, "GATE", "native-worker", force)
+    rc = anchor_gate(cfg, "GATE", "native-worker", force, repo=target)
     if rc != 0:
         return rc
     where = f"{target} {branch or 'default branch'}"
@@ -477,7 +477,7 @@ def cmd_gate(cfg: Config, args: list[str]) -> int:
         if not (wait and read.pending):
             return 4 if no_wait and read.pending else 1
         # The halt and the lease before every pause (THE WAIT): a halt never waits out a deadline.
-        rc = anchor_gate(cfg, "GATE", "native-worker", force)
+        rc = anchor_gate(cfg, "GATE", "native-worker", force, repo=target)
         if rc != 0:
             return rc
         # No re-read starts at or past the deadline: not one the pause would put there, and not one
@@ -495,4 +495,4 @@ def cmd_gate(cfg: Config, args: list[str]) -> int:
                 f" the last refused: {read.why}"
             )
             return 1
-    return anchor_gate(cfg, "GATE", "native-worker", force)
+    return anchor_gate(cfg, "GATE", "native-worker", force, repo=target)

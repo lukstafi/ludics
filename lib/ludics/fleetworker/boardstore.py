@@ -151,6 +151,14 @@ as ``registry.py``'s header states it for the registry; any other word is the pa
         ``boards`` that is no directory refuses. It prints one line, ``{"boards": [<document>...],
         "refused": [...]}``, the boards in name order. The payload names no wave.
 
+THE OWNER (ludics#1429). Several coordinators write boards at once, each under its own lease
+(``lease.py``), so a board keeps the id of the lease that last wrote it, as ``lease``. A writer from
+another lease is refused while the owner's lease is live (its ``<state root>/leases/<id>/lease``
+is a file), naming it; a board with no owner, or one whose lease was released, is the next
+writer's. The writer's lease is FLEET_LEASE, the directory LEASE_MUTATION exports; with none (a
+direct call of this module) nothing is checked or recorded. A tally by worker skips the boards
+another live lease owns.
+
 What it accepts, fail-closed (anything else refuses, ``BOARD REFUSED: <why>`` on stderr, exit 1):
 a wave is ``[A-Za-z0-9][A-Za-z0-9._-]*`` (it names a file); a key is ``[A-Za-z][A-Za-z0-9_-]*``; a
 task is nonempty text with no control character (Unicode category Cc) and no line or paragraph
@@ -611,6 +619,30 @@ def set_relaunched(before: dict[str, str], after: dict[str, str], pairs: list[tu
     return not (cli_row(before) and cli_row(after) and same)
 
 
+def foreign_owner(root: str, doc: Doc) -> str | None:
+    """THE OWNER (the header): the live lease of another coordinator that owns this board, as one
+    readable phrase, or None when the caller may write it."""
+    mine = os.path.basename(os.environ.get("FLEET_LEASE", ""))
+    owner = doc.get("lease")
+    if not mine or not isinstance(owner, str) or owner == mine or not WAVE.fullmatch(owner):
+        return None
+    try:
+        lines = (Path(root) / "leases" / owner / "lease").read_text().splitlines()
+    except OSError:
+        return None
+    said = {key: [line.partition("=")[2] for line in lines if line.startswith(key + "=")] for key in ("host", "since", "repo")}
+    return f"{' '.join(said['host'])} since {' '.join(said['since'])} [{' '.join(said['repo'])}]"
+
+
+def own(root: str, doc: Doc) -> None:
+    """Refuse another live lease's board; else mark it the caller's (THE OWNER)."""
+    holder = foreign_owner(root, doc)
+    if holder is not None:
+        refuse(f"the board of {doc['wave']} belongs to the lease of {holder}; nothing written")
+    if mine := os.path.basename(os.environ.get("FLEET_LEASE", "")):
+        doc["lease"] = mine
+
+
 def tally_by_worker(root: str, coordinator: str, payload: Doc) -> None:
     """``tally`` by ``worker`` and ``host`` (the header): the one row not done across every board."""
     if "turn_id" in payload or "message_sha256" in payload:
@@ -633,7 +665,7 @@ def tally_by_worker(root: str, coordinator: str, payload: Doc) -> None:
             doc = load_regular(path, wave)
         except (ValueError, OSError):
             continue  # a board that does not load holds no row this tally can count
-        if doc is None:
+        if doc is None or foreign_owner(root, doc) is not None:
             continue
         for row in cast(list[Doc], doc["tasks"]):
             fields = cast(dict[str, str], row["fields"])
@@ -651,6 +683,7 @@ def tally_by_worker(root: str, coordinator: str, payload: Doc) -> None:
         print(f"BOARD TALLY NOTE: {who} names {len(found)} rows that are not done ({rows}); nothing counted")
         return
     path, doc, row = found[0]
+    own(root, doc)
     print(count(path, doc, row, coordinator, payload))
 
 
@@ -741,6 +774,8 @@ def main(argv: list[str]) -> None:
             raise NoBoard(f"no board for wave {wave} on the anchor")
         sys.stdout.write(json.dumps(doc, indent=2, ensure_ascii=False) + "\n" if payload.get("json") else render(doc))
         return
+    if doc is not None:
+        own(root, doc)
     if action == "placement":
         worker = text_ok(payload.get("worker"), "worker")
         host = text_ok(payload.get("host"), "host")
@@ -807,6 +842,7 @@ def main(argv: list[str]) -> None:
             refuse(f"no board for wave {wave} on the anchor (start it with set or note --create)")
         doc = cast(Doc, {"board": 1, "wave": wave, "created_at": now, "created_by": coordinator,
                          "updated_at": now, "notes": {}, "tasks": [], "log": []})
+        own(root, doc)
     match action:
         case "set" | "spawned":
             task = task_ok(payload.get("task"))

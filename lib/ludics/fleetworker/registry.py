@@ -58,8 +58,8 @@ refused.
 
 THE LEASE TOKEN (ludics#1204). A record's `lease_token` is the token of the coordinator that took
 it (or last reconciled it to reserved): `run`, `dispatch` and `rebind` compare the caller's token
-with it, reading the record's own file here, after fleet-worker's LEASE_MUTATION has compared that
-token with the anchor's lease. No reader takes it from anything this module prints: a caller's
+with it, reading the record's own file here, after fleet-worker's LEASE_MUTATION has found that
+token's lease on the anchor. No reader takes it from anything this module prints: a caller's
 token is its own (`identity.my_token`). So nothing this module prints carries it (`lease_free`):
 every listing form (`list`, with or without `active`, `compact` and `host`, and `wait`, which
 answers with that listing) drops it, `compact` drops `history` besides, and every action's answer
@@ -70,7 +70,10 @@ A coordinator's correctness request may carry `"integration": true` (ludics-lite
 the repository's full integration suite at a merged tip, and once concluded pass or fail at an
 exact `observed_sha` it is the verdict source `fleet-worker.sh gate` offers `pr-review.sh base`
 for a default branch without push CI. The field is what tells it from a targeted batch, which is
-a correctness run too; the gate reads no record without it.
+a correctness run too; the gate reads no record without it. It is the repository's verdict, so a
+new one is admitted only for a repository in the caller's lease (ludics#1429: the `repo=` lines of
+the lease LEASE_MUTATION exported as FLEET_LEASE; a direct call of this module, with none, is not
+checked).
 
 A measurement refuses a box a sweep lane holds (ludics-lite#445). OCANNL's daily sweep owns no
 record here; what says a lane is running on a lab box is that box's LANE lock, the flock
@@ -287,7 +290,8 @@ names no issue (`owner/name#post-1`, `<repo> integration`) is refused when a req
 run, window). The ledger keeps the free-text spellings recorded before, and a retry of such a request
 still answers with its record: what a record holds is validated only as a nonempty string.
 
-THE HALT'S TRIAGE (ludics-lite#796). While a HALT marker stands under the state root, a new
+THE HALT'S TRIAGE (ludics-lite#796). While a halt stops the caller (the fleet-wide HALT marker under
+the state root, else the HALT of the caller's own lease: lease.py), a new
 reservation (reserve, run, window) is admitted only when its request carries `triage_reason`, and
 the record keeps the halt's generation as `halt_identity`; a dispatch of a triage record from
 another or an ended halt is refused. The halt's TRIAGE is every record not concluded whose
@@ -722,11 +726,11 @@ def check_halt_dispatch(record: Record, halt_identity: str | None, halt_text: st
     if halt_identity is None or triage:
         return ""
     if record.get("slot_reservation"):
-        return (f"; admitted under fleet halt {halt_identity} as the integration loop's slot reservation"
+        return (f"; admitted under halt {halt_identity} as the integration loop's slot reservation"
                 f" (THE SLOT RESERVATION); the halt's reason: {halt_reason(halt_text or '')}")
     if not record.get("tip_run"):
-        refuse("fleet halted; ordinary dispatch refused")
-    return (f"; admitted under fleet halt {halt_identity} as an execution tip-run loop run (the verdict the halt "
+        refuse("launches halted; ordinary dispatch refused")
+    return (f"; admitted under halt {halt_identity} as an execution tip-run loop run (the verdict the halt "
             f"waits for); the halt's reason: {halt_reason(halt_text or '')}")
 
 
@@ -1469,8 +1473,11 @@ def main(argv: list[str]) -> None:
         raise AssignmentInput("request_id collides with an existing identity by case")
     clock = datetime.now(timezone.utc)
     now = clock.isoformat()
-    halt_path = Path(root) / "HALT"
-    halt_text = None if absent(halt_path) else halt_path.read_text()
+    # The halt that stops this caller, as lease.py's ``standing_halt`` reads it: the fleet-wide one,
+    # else its own wave's, in the lease directory LEASE_MUTATION exported (FLEET_LEASE).
+    own_lease = os.environ.get("FLEET_LEASE")
+    halts = [Path(root) / "HALT", *([Path(own_lease) / "HALT"] if own_lease else [])]
+    halt_text = next((path.read_text() for path in halts if not absent(path)), None)
     halt_identity = halt_generation(halt_text)
     if halt_identity is not None and not halt_identity.strip():
         refuse("invalid empty halt record")
@@ -1594,6 +1601,12 @@ def main(argv: list[str]) -> None:
                 check_issue(request)
             except ValueError as exc:
                 raise AssignmentInput(str(exc)) from exc
+            if request.get("integration") and (own_lease := os.environ.get("FLEET_LEASE")):
+                held = [line.removeprefix("repo=") for line in (Path(own_lease) / "lease").read_text().splitlines()
+                        if line.startswith("repo=")]
+                if request["repository"].lower() not in held:
+                    refuse(f"an integration run is its repository's verdict, and {request['repository']} is not in your "
+                           f"lease [{' '.join(held)}]")
             if request.get("standing") and checkout is None:
                 refuse("a standing reservation must name its checkout: \"checkout\": the worker's worktree, absolute on "
                        "the execution host, which its hand-back's --observed-from must be (ludics-lite#731)")
@@ -1616,7 +1629,7 @@ def main(argv: list[str]) -> None:
                     check_triage(request, triage_boxes, records, halt_identity)
                 elif not tip_run and not slot_reservation:
                     # The loop's own run is the verdict the halt waits for (THE LOOP RUN UNDER A HALT).
-                    refuse("fleet halted; ordinary reservations refused (only the named triage_reason reservation"
+                    refuse("launches halted; ordinary reservations refused (only the named triage_reason reservation"
                            " and an execution tip-run loop run are admitted)")
             if blockers:
                 mark_pending(Path(root) / "pending-windows", request, identity, blockers, clock)

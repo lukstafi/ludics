@@ -882,7 +882,7 @@ class WindowGap(RegistryCase):
             f.write("2026-10-18T00:00:00Z id=h1 unit\n")
         rc, _, err = self.window("w2")
         self.assertEqual(rc, 1)
-        self.assertIn("fleet halted", err)
+        self.assertIn("launches halted", err)
 
     def test_a_conclusion_is_stamped_after_the_records_it_restores(self) -> None:
         self.assertEqual(self.call("run", request("s", standing=True))[0], 0)
@@ -1088,7 +1088,7 @@ class PendingWindow(RegistryCase):
             f.write("2026-11-11T00:00:00Z id=h1 red\n")
         rc, _, err = self.window("m-3")
         self.assertEqual(rc, 1)
-        self.assertIn("fleet halted", err)
+        self.assertIn("launches halted", err)
         self.assertEqual(self.marks(), [])
         # The local review's finding: a triage window the halt's triage refuses (another owner) is
         # refused as before, the box's records notwithstanding, and holds no loop back.
@@ -1588,7 +1588,7 @@ class HaltTriage(RegistryCase):
         self.assertEqual(self.triage("t-rog", "rog")[0], 0)
         cases = {
             "an ordinary request": (self.call("run", request("o", execution_host="tuf"), boxes=self.BOXES),
-                                    "fleet halted; ordinary reservations refused"),
+                                    "launches halted; ordinary reservations refused"),
             "another worker": (self.triage("x-tuf", "tuf", worker="t2"),
                                "the halt's triage has one owner, so worker t2 is refused"),
             "a third box, outside the list": (self.triage("t-mac", "mac"),
@@ -1702,7 +1702,7 @@ class LoopRunUnderHalt(RegistryCase):
                 self.assertTrue(out["history"][0]["data"]["tip_run"])
                 evidence = out["history"][-1]["data"]["evidence"]
                 self.assertTrue(evidence.startswith("reserved and dispatched in one step (execution run); admitted under"
-                                                    " fleet halt h1 as an execution tip-run loop run"), evidence)
+                                                    " halt h1 as an execution tip-run loop run"), evidence)
                 self.assertTrue(evidence.endswith(f"the halt's reason: {self.REASON}"), evidence)
 
     def test_without_a_halt_the_mark_changes_nothing_but_the_record(self) -> None:
@@ -1718,9 +1718,9 @@ class LoopRunUnderHalt(RegistryCase):
         worker = request("w-rog", execution_host="rog", tip_run=True)
         cases = {
             "an ordinary coordinator run, unmarked": (self.loop("o-rog", mark=None),
-                                                      "fleet halted; ordinary reservations refused"),
+                                                      "launches halted; ordinary reservations refused"),
             "a worker's ordinary run": (self.call("run", request("w-tuf", execution_host="tuf"), boxes=self.BOXES),
-                                        "fleet halted; ordinary reservations refused"),
+                                        "launches halted; ordinary reservations refused"),
             "a worker's run, marked": (self.call("run", worker, boxes=self.BOXES),
                                        "only a coordinator's non-standing correctness reservation"),
             "a standing coordinator reservation, marked": (self.loop("s-rog", standing=True, checkout="/wt/s"),
@@ -1758,12 +1758,12 @@ class LoopRunUnderHalt(RegistryCase):
                                    boxes=self.BOXES)[0], 0)
         self.halt()
         rc, _, err = self.call("dispatch", dict(request_id="o-tuf", evidence="unit"), boxes=self.BOXES)
-        self.assertEqual((rc, "fleet halted; ordinary dispatch refused" in err), (1, True))
+        self.assertEqual((rc, "launches halted; ordinary dispatch refused" in err), (1, True))
         rc, out, err = self.call("dispatch", dict(request_id="gpu-1", evidence="unit: redispatched"), boxes=self.BOXES)
         self.assertEqual(rc, 0, err)
         self.assertEqual(out["state"], "launching")
         self.assertTrue(out["history"][-1]["data"]["evidence"].startswith(
-            "unit: redispatched; admitted under fleet halt h1 as an execution tip-run loop run"))
+            "unit: redispatched; admitted under halt h1 as an execution tip-run loop run"))
 
     def test_the_halts_reason_is_its_current_one(self) -> None:
         self.assertEqual(registry.halt_reason("2026-11-11T00:00:00Z id=h1 cuda red at abc\n"), "cuda red at abc")

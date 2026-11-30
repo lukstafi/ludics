@@ -1,6 +1,6 @@
 ---
 name: issue-wave
-description: Run a delegation wave over the issue backlog with ONE coordinator for the whole fleet - read the daily sequencing plan, propose a scope of D1-D3 issues (a D3 with paired planning) with a box per issue from the plan's placement table, launch one worker per issue in its own worktree using native workers (the runtime's own subagents) or CLI workers, each shipping via ship-pr, and supervise the wave to full merge. Use when asked to burn down issues, run a wave, or work the backlog. Preserve user choices of provider/model and transport.
+description: Run a delegation wave over the issue backlog with one coordinator per set of repositories, on a fleet several waves share - read the daily sequencing plan, propose a scope of D1-D3 issues (a D3 with paired planning) with a box per issue from the plan's placement table, launch one worker per issue in its own worktree using native workers (the runtime's own subagents) or CLI workers, each shipping via ship-pr, and supervise the wave to full merge. Use when asked to burn down issues, run a wave, or work the backlog. Preserve user choices of provider/model and transport.
 ---
 
 # Issue wave
@@ -23,15 +23,15 @@ Record the selected mode on the board and preserve it through close-out and reco
 choice changes follow-up handling only; regular wave selection and execution stay as before.
 For the default mode, read [Post-wave coordination](references/post-wave.md) at close-out.
 
-**One coordinator per fleet, not per box** (ludics-lite#4, since 2026-09-02). The coordinator
-owns scoping, the decision gate, placement, the integration loops, stop-the-world, and close-out
-for every machine, and launches workers onto whichever box the plan places them on - the same
-brief, the same ship-pr lifecycle, transport-specific supervision whether the box is its own or
-remote. Its natural home is mac-studio (always on, and the flotilla dashboard lives there), but
-any box with ssh reach to the fleet can host it; the box it happens to run on does not set the
-scope. Waves racing each other to an issue, per-box preflights, and stop-the-world as a courtesy
-protocol were all symptoms of several coordinators owning overlapping scope; a single owner is
-the fix, with native or CLI workers for either provider.
+**One coordinator per wave, and a wave owns a set of repositories** (ludics-lite#4, ludics#1429),
+its core project first: the core names the wave (`wave-<date>-<core>`: its id, directory and
+board), as it names the plan. The coordinator owns scoping, the decision gate, placement, the
+integration loops, its wave's halt and close-out, and launches workers onto whichever box the plan
+places them on, its own or remote, with the same brief and ship-pr lifecycle. Several waves run at
+once when their repository sets are disjoint: they share the boxes, the run-time slots, the
+execution registry, the merge leases and the lab locks, and cannot race to an issue, since only
+the wave that holds a repository launches into it. The box a coordinator runs on does not set its
+scope; mac-studio is the natural home (always on, with the flotilla dashboard).
 
 ## Vocabulary
 
@@ -49,7 +49,7 @@ One term per concept, used in this file and in every reference it links:
 - **Agent host**: the box the worker's process runs on. **Execution host**: the box a test or
   measurement runs on. The plan places execution only (a home box and legs); the agent host
   follows from the transport chosen at launch; the board and every reservation carry both.
-- **Anchor**: the box (mac-studio) holding the coordinator lease, the halt, the board and the
+- **Anchor**: the box (mac-studio) holding the coordinator leases, the halts, the boards and the
   execution registry under `FLEET_ANCHOR_STATE`.
 - **Board**: the coordinator-maintained record on the anchor of every worker of the wave:
   native and app workers in full, and for a CLI worker its issue, box, PR, gates and hand-back,
@@ -88,7 +88,7 @@ author's fleet (the header of `scripts/fleet-worker.sh` is the authoritative lis
 | The ref a worker's worktree starts from (`origin/master` here; `origin/main` elsewhere) | `FLEET_BASE_REF`, or `--base` per launch |
 | The flotilla status and wake service, if any | `FLEET_FLOTILLA` |
 | Local state directory for each coordinator | `ISSUE_WAVE_STATE` |
-| State directory on the anchor for the lease and fleet-wide halt | `FLEET_ANCHOR_STATE`; every coordinator must resolve it to the same directory on the anchor |
+| State directory on the anchor for the leases and halts | `FLEET_ANCHOR_STATE`; every coordinator must resolve it to the same directory on the anchor |
 | Where a box keeps its run-time correctness slot locks (`execution slot`) | `FLEET_SLOT_STATE`; box-wide, deliberately not under the per-coordinator `ISSUE_WAVE_STATE`, and every agent on the box must resolve it to the same directory |
 | How many correctness executions may share a box AT RUN TIME (measurement is always exclusive) | `FLEET_BOX_CORRECTNESS_SLOTS` (`<box>=<n>` pairs; `mac-studio=6 rog-nv-linux=4 minix-amd-linux=4 tuf-amd-linux=3 macbook-pro=4` with the default roster, one slot otherwise) |
 | How many of those may hold the box's GPU at once | `FLEET_BOX_GPU_TOKENS` (`<box>=<n>` pairs; `rog-nv-linux=2` with the default roster, one per slot otherwise; a batch declared `execution slot --cpu` takes none) |
@@ -158,19 +158,28 @@ script; they are what the coordinator tells its workers.
 - **Project conventions**: the repo's CLAUDE.md and agent-notes govern how workers work
   (worktree location, test discipline, commit style). The plan governs what and in which order.
 
-**One coordinator is a lease, not an assumption.** Before scoping, `fleet-worker.sh claim`
-takes the fleet's coordinator lease - one file on the anchor, created atomically, naming the
-holder. A refusal means a wave is in flight: read its board, `fleet-worker.sh ls`, and the PRs
-its workers opened, and either wait, or - only when that coordinator is demonstrably gone (its
-session dead, its workers all finished or stranded) - `claim --take` to adopt the wave with its
-halt state and its worker records intact. Every script `launch`, `halt` and `resume-launches`
-proves the lease, so two coordinators cannot both drive; a point-in-time `ls` alone could not
-promise that, since two coordinators starting on an idle fleet would both see it empty. The
-lease is per coordinator SESSION (the session identity inherited from the harness), so a
-restarted coordinator adopts with `--take` rather than inheriting silently, and `unstick` is
-fenced by it too - only the holder intervenes in a wave's workers. Native and app dispatch
-prove the lease through `fleet-worker.sh gate` (Launch: *Base gate*). `release` at final
-close-out, after any post-wave coordination loop finishes.
+**The set is a lease, not an assumption.** Before scoping, name the wave's repositories, the core
+project's first, then its `wave.json` `repository` where that is another (a staging fork) and any
+other it will launch or merge in, and take them: `fleet-worker.sh claim --repos
+<owner/repo>[,...]` (an OCANNL wave: `ahrefs/ocannl,lukstafi/ocannl-staging`). A refusal names a repository another live lease
+holds and its holder: read that wave's board, `fleet-worker.sh ls` and its PRs, then wait, leave
+the repository out, or - only when that coordinator is demonstrably gone (its session dead, its
+workers all finished or stranded) - adopt its lease from a session that holds none: `claim --take
+--repos <one of its repositories>` takes that one lease whole, with its halt and its worker
+records. Launching, merging and the integration verdict need the repository: `launch`, `gate`
+(native and app dispatch, Launch: *Base gate*) and `wave prep` refuse a target outside the caller's
+set, and `unstick`, the halt verbs and the board's writers need a lease. Filing issues, commenting
+and reading need none. A wave that needs another repository mid-wave (a post-wave task in one it
+does not hold) runs `claim --repos` again, which adds it when no lease holds it; otherwise the task
+waits for the holder's release or goes to its coordinator. A session holds one lease, so a
+restarted coordinator adopts with `--take` rather than inheriting silently. `fleet-worker.sh
+coordinator` lists every lease; `release` at final close-out, after any post-wave coordination
+loop.
+
+**Another live wave shares more than boxes.** When its set holds this skills repository, its merges
+change your scripts and skill text at each box's next preflight fast-forward, as they already do
+to workers. And `wake-lab.sh`'s restarts, suspends and Windows boots refuse over its measurements
+and lab locks as over yours: never `--force` past a record that is not your wave's.
 
 ## Wave mode: regular or sprint
 
@@ -195,7 +204,8 @@ so the bill grows with context size times requests, roughly with the square of a
 **Regular mode** keeps the wave at the size the coordinator answers promptly, and each worker's
 context lean:
 
-- **An adaptive worker count, not a fixed cap.** Start with up to about 12 workers. Launch the next
+- **An adaptive worker count, not a fixed cap.** Start with up to about 12 workers, about 6 while
+  another wave is live. Launch the next
   queued one only while every returned turn has been answered within a few minutes; while any
   returned turn has waited more than 10 minutes for its answer, launch nothing. The count is of
   the workers whose turns you answer yourself: a CLI worker under the handoff driver waits on no
@@ -1193,13 +1203,14 @@ native tasks it cues (*Launch*), and stopping it (*Close out*).
   (`<its newest pass>..<tip>`), for the next daily sweep.
 - **On a regression, stop the world - as a mechanism.** `fleet-worker.sh halt "<what
   regressed, who owns the fix>"` (already set by the integration loop's red at the tip; repeating
-  it updates the reason and keeps the halt) makes every subsequent `launch` refuse until
-  `resume-launches`; that is the "launch nothing new" half, enforced rather than remembered,
-  and it lives on the anchor with the lease, so a coordinator that adopts the wave from another
-  box inherits the halt rather than launching into a known red. The halt covers every merge in
-  the red span until attribution (the integration loop's order, above) names an owner. Then tell
-  the running workers
-  through the channel they already read - a `pr-review.sh comment` on every open wave PR
+  it updates the reason and keeps the halt) makes every subsequent `launch` of this wave refuse
+  until `resume-launches`; that is the "launch nothing new" half, enforced rather than remembered.
+  The halt is the wave's own, kept on the anchor with its lease: an adopter inherits it rather
+  than launching into a known red, and other waves, whose repositories are not red, launch on.
+  What should stop every wave (the anchor, GitHub, a shared box failing) takes `halt --fleet
+  "<reason>"`, which any lease holder sets and lifts (`resume-launches --fleet`). The halt covers
+  every merge in the red span until attribution (the integration loop's order, above) names an
+  owner. Then tell the running workers through the channel they already read - a `pr-review.sh comment` on every open wave PR
   and a message to each native or app worker, stating that master's red is established and
   owned and naming the red check and test, the tip SHA it is red at and the owner's triage
   issue, so nobody bisects it independently and a head showing that red can cite them to merge
@@ -1222,7 +1233,7 @@ native tasks it cues (*Launch*), and stopping it (*Close out*).
   reads: a check in a PR's merge build, or a source of the base gate's verdict. A red in a check
   neither reads, such as a GPU backend's test (GitHub CI never builds it and the GPU loop's
   records are informative), holds no merge and no launch. A halt for it would still refuse every
-  reservation fleet-wide. The coordinator may then skip the halt and keep the rest: the notice to
+  reservation of the wave. The coordinator may then skip the halt and keep the rest: the notice to
   every open wave PR, so a worker that meets the red cites it instead of bisecting, and one
   triage owner launched as an ordinary worker. The base gate reads green, so it takes no
   `--allow-red-base`, and its runs take ordinary reservations, since `triage_reason` needs a

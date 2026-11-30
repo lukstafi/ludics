@@ -1994,7 +1994,7 @@ class Review(WaveDirCase):
                "ISSUE_WAVE_STATE": self.wavedir, "FLEET_ANCHOR_STATE": self.wavedir}
         self.write("conclusion.json", json.dumps({"request_id": "x", "verdict": "not-launched", "log": "none", "evidence": "no start"}))
         with mock.patch.dict(os.environ, env, clear=True):
-            for setup in (["claim"], ["board", "set", "--create", "--new-row", "wv", "t42", "repository=o/staging",
+            for setup in (["claim", "--repos", "o/staging"], ["board", "set", "--create", "--new-row", "wv", "t42", "repository=o/staging",
                                       "standing=none", "state=pending"], ["release"]):
                 self.assertEqual(driver.call(*setup).rc, 0, setup)
             for args in (["unstick", "local", "w", "--message", self.path],

@@ -27,12 +27,13 @@ class HaltUnread(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="ludics-halt.") as tmp:
             marker = os.path.join(tmp, "HALT")
             os.symlink("missing", marker)
-            with open(os.path.join(tmp, "COORDINATOR"), "w", encoding="utf-8") as f:
-                f.write("token=mine\nhost=test\nsince=now\n")
+            os.makedirs(os.path.join(tmp, "leases", "l1"))
+            with open(os.path.join(tmp, "leases", "l1", "lease"), "w", encoding="utf-8") as f:
+                f.write("host=test\ntoken=mine\nsince=now\nrepo=o/r\n")
             for script, args in (
-                (lease.HALTED, []),
-                (lease.ANCHOR_GATE, ["LAUNCH", "test", "0", "mine"]),
-                (lease.HALT, ["reason", "id"]),
+                (lease.HALTED, ["mine"]),
+                (lease.ANCHOR_GATE, ["LAUNCH", "test", "0", "mine", "1", "o/r"]),
+                (lease.HALT, ["fleet", "reason", "id"]),
             ):
                 with self.subTest(script=script):
                     done = subprocess.run(["/bin/bash", "-c", script, "bash", *args],

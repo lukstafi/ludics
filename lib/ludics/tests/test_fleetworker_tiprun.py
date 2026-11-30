@@ -1188,7 +1188,7 @@ class HaltNote(unittest.TestCase):
                                     self.assertEqual((proc.returncode, out, err), (0, want, ""))
                                 else:
                                     want = ("launches open\n" if shape == "absent" else
-                                            "HALTED " + marker if shape == "valid" else
+                                            "HALTED fleet-wide " + marker if shape == "valid" else
                                             "HALTED: cannot read HALT on test; launches refused\n")
                                     self.assertEqual((proc.returncode, out, err), (0 if shape == "absent" else 1, want, ""))
                 finally:

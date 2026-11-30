@@ -1274,7 +1274,7 @@ Start a new tracked `attach` waiter and record the unstick/runner evidence on th
 Dispatch preceding the unstick is a point-in-time gate just as it precedes an ssh runner call.
 If the unstick fails or its outcome is unclear (`ASSIGN UNSTICK FAILED`, exit 4), retain ownership
 and reconcile whether anything started; never blindly dispatch or unstick twice. Exit 6
-(`ASSIGN LEASE LOST`) means the lease is another coordinator's: stop; its holder reconciles. The kept
+(`ASSIGN LEASE LOST`) means this coordinator holds no lease (another adopted it): stop; its holder reconciles. The kept
 `--message` file is what a resend sends, and a second `assign` dispatches nothing it already
 dispatched. When the result turn ends, verify actual runner
 termination and conclude with its evidence before resuming ordinary implementation/review. An
@@ -1296,7 +1296,9 @@ record, and its conclusion restores the suspended reservations, during a halt to
 reservation itself is not reconciled - the window owns its state until then - though it may be
 concluded.
 
-A halt refuses ordinary reservations and dispatch. The named regression-triage owner's
+A halt refuses ordinary reservations and dispatch. A wave's own halt (`halt`) refuses that wave's;
+the fleet-wide one (`halt --fleet`) refuses every wave's, and while it stands it is the halt every
+request is read against. The named regression-triage owner's
 reservations may include a nonempty `triage_reason` only while a halt is active; their dispatch
 is allowed during the halt. Premarking ordinary reservations as future triage is refused. Each new halt
 receives a unique ID. Repeating `halt` to update its reason preserves that ID, including after

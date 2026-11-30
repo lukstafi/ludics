@@ -246,7 +246,7 @@ def check_files(task: str, files: list[tuple[str, str, str]]) -> None:
 
 
 def unprepared(cfg: Config, wave: Wave, task: str, approval: dict[str, str] | None = None) -> int:
-    gated = anchor_gate(cfg, "WAVE UNPREP", task, False)
+    gated = anchor_gate(cfg, "WAVE UNPREP", task, False, repo=wave.repository)
     if gated != 0:
         return gated
     path = os.path.join(wave.directory, "prep", f"{task}.json")

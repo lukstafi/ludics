@@ -19,7 +19,7 @@ integration included; an agent host does not reserve execution capacity.
    [native-workers.md](native-workers.md#placement-and-launch)). If the required project/host
    is unavailable, record that placement gate and defer the issue or obtain a revised
    placement; substituting a local or CLI launch is refused by SKILL.md's *Launch*.
-2. Claim the existing fleet coordinator lease. Before each launch run
+2. Claim the wave's coordinator lease. Before each launch run
    `fleet-worker.sh preflight <box> --native-codex`: the deployed checkout, symlink and
    cross-box checks without either CLI's login, a headless probe or tmux. Confirm the project
    setup can supply the task's tools and permissions; a passing filesystem preflight alone does
@@ -75,7 +75,7 @@ base SHA, sent directly to the coordinator thread rather than left only in the w
 transcript. Check them against the plan before treating the launch as successful. Require the
 same direct message for the final structured hand-back. App-managed worktree paths replace the
 CLI launcher's `<checkout>-worktrees/<name>` convention for these workers. The worker owns only
-its issue; it must not claim the fleet lease or start another wave.
+its issue; it must not claim a coordinator lease or start another wave.
 
 ## Board and recovery
 

@@ -5,8 +5,9 @@ The identity is per SESSION, not per box: FLEET_COORDINATOR if set, else the har
 inherited as CLAUDE_CODE_SESSION_ID, CODEX_THREAD_ID or ANTIGRAVITY_CONVERSATION_ID. Nothing is
 guessed from the process tree --
 a parent pid is shared by sibling tabs and changes under command substitution. Its token lives
-under that identity, so a second coordinator session on the same box has no token and cannot pass
-the gate, and a restarted coordinator (new session id) must adopt explicitly with ``claim --take``.
+under that identity, so a second coordinator session on the same box holds a token of its own,
+never the first's lease, and a restarted coordinator (new session id) must adopt explicitly with
+``claim --take``.
 """
 
 import re
