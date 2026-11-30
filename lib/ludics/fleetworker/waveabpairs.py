@@ -207,9 +207,8 @@ _NON_WORD_RIGHT = r"(?![A-Za-z0-9]|_+[A-Za-z0-9])"
 # before punctuation/prose (_codex/topic_-private, _claude-opus-5-5_-specific) stops before '_'.
 _PLAIN_BRANCH_TAIL = r"(?:[A-Za-z0-9_-](?:[A-Za-z0-9._-]*[A-Za-z0-9-])?(?<!_)|_+(?![A-Za-z0-9]))"
 _EMPH_BRANCH_TAIL = (
-    r"(?:(?:[A-Za-z0-9-]|_+(?=[A-Za-z0-9]|\.[A-Za-z0-9-]))"
+    r"(?:[A-Za-z0-9-]|_+(?=[A-Za-z0-9]|\.[A-Za-z0-9-]))"
     r"(?:(?:[A-Za-z0-9.-]|_+(?=[A-Za-z0-9]))*[A-Za-z0-9-])?"
-    r"|_+(?![A-Za-z0-9]))"
 )
 _EMPH_MODEL_PART = (
     r"(?:[A-Za-z0-9-]|_+(?=[A-Za-z0-9]|\.[A-Za-z0-9-]))"
@@ -226,10 +225,12 @@ _EMPH_CLAUDE_MODEL = rf"claude-(?:opus|sonnet|haiku|[0-9]+){_CLAUDE_TAIL}"
 _EMPH_GEMINI_MODEL = rf"gemini-[0-9]+(?:\.[0-9]+)*(?:-{_EMPH_MODEL_PART})?"
 
 
-def _compile_versioned_model_re(emph_body: str, plain_body: str) -> re.Pattern[str]:
-    return re.compile(
+def _compile_versioned_model_re(emph_body: str, plain_body: str) -> tuple[re.Pattern[str], re.Pattern[str]]:
+    full = re.compile(
         rf"(?i)(?<![A-Za-z0-9_])(?:(?P<lead>_+)(?:{emph_body})|(?:{plain_body})(?<!_)){_NON_WORD_RIGHT}"
     )
+    emph = re.compile(rf"(?i)(?:_+)?(?:{emph_body}){_NON_WORD_RIGHT}")
+    return full, emph
 
 
 _CO_AUTHORED_RE = re.compile(r"(?im)^Co-Authored-By:[^\n]*$")
@@ -237,11 +238,12 @@ _ARM_BRANCH_RE = re.compile(
     rf"(?i)(?<![A-Za-z0-9_])(?:(?P<lead>_+)(?:codex|claude|gemini)/{_EMPH_BRANCH_TAIL}"
     rf"|(?:codex|claude|gemini)/{_PLAIN_BRANCH_TAIL})"
 )
+_ARM_BRANCH_EMPH_RE = re.compile(rf"(?i)(?:_+)?(?:codex|claude|gemini)/{_EMPH_BRANCH_TAIL}")
 # Split by model family so a two-segment gpt-X/Y match never masks an overlapping claude-*/...
 # or nested gpt-*/... match while keeping unbounded claude-*/... chains strictly O(n).
-_GPT_MODEL_RE = _compile_versioned_model_re(_EMPH_GPT_MODEL, _PLAIN_GPT_MODEL)
-_CLAUDE_MODEL_RE = _compile_versioned_model_re(_EMPH_CLAUDE_MODEL, _PLAIN_CLAUDE_MODEL)
-_GEMINI_MODEL_RE = _compile_versioned_model_re(_EMPH_GEMINI_MODEL, _PLAIN_GEMINI_MODEL)
+_GPT_MODEL_RE, _GPT_MODEL_EMPH_RE = _compile_versioned_model_re(_EMPH_GPT_MODEL, _PLAIN_GPT_MODEL)
+_CLAUDE_MODEL_RE, _CLAUDE_MODEL_EMPH_RE = _compile_versioned_model_re(_EMPH_CLAUDE_MODEL, _PLAIN_CLAUDE_MODEL)
+_GEMINI_MODEL_RE, _GEMINI_MODEL_EMPH_RE = _compile_versioned_model_re(_EMPH_GEMINI_MODEL, _PLAIN_GEMINI_MODEL)
 _NAMED_MODEL_VER_RE = re.compile(
     rf"(?i){_NON_WORD_LEFT}(?:opus|sonnet|haiku)[ \t]+[0-9]+(?:\.[0-9]+)*{_NON_WORD_RIGHT}"
 )
@@ -1052,53 +1054,42 @@ def collect_dynamic_scrub_terms(
     return tuple(unique)
 
 
-def _first_closing_emph(text: str, start: int, end: int) -> int | None:
-    """Return the index of the first closing underscore delimiter (_+(?![A-Za-z0-9])) in text[start:end]."""
-    pos = text.find("_", start, end)
-    while pos != -1:
-        run_end = pos + 1
-        while run_end < len(text) and text[run_end] == "_":
-            run_end += 1
-        if run_end >= len(text) or not (text[run_end].isascii() and text[run_end].isalnum()):
-            return pos
-        pos = text.find("_", run_end, end)
-    return None
-
-
 def _scrub_tokens(text: str, dynamic_terms: tuple[str, ...]) -> tuple[str, int]:
     """Apply branch, dynamic-term, versioned-model, and named-agent patterns in one linear pass."""
     # Ordered by the closed allowlist in the header (forms 2–6): arm branches win exact equal-span
     # ties (e.g. --scrub codex/topic -> [branch]), while a strictly longer or earlier-starting
     # dynamic term (e.g. _codex/team/private-v9) still wins by (start, -length).
-    # Each entry is (pattern, replacement_token, step_mode):
+    # Each entry is (pattern, emph_companion, replacement_token, step_mode):
+    # - emph_companion reuses the exact emphasized tail grammar when extending an underscore-opened
+    #   match so direct and overlapping matches share one delimiter rule.
     # - "slash": advance after the single '/' (catches nested two-segment matches like
     #   codex/claude/private-v9 and gpt-6/gpt-6/private-v9 while examining each slash-separated
     #   segment at most twice -> O(n)).
     # - "dynamic": advance by m.start() + 1 (catches chained overlapping explicit terms).
     # - "end": advance to m.end() (greedy unbounded/single-segment matches stay strictly O(n)).
-    patterns: list[tuple[re.Pattern[str], str, Literal["slash", "dynamic", "end"]]] = [
-        (_ARM_BRANCH_RE, "[branch]", "slash"),
+    patterns: list[tuple[re.Pattern[str], re.Pattern[str] | None, str, Literal["slash", "dynamic", "end"]]] = [
+        (_ARM_BRANCH_RE, _ARM_BRANCH_EMPH_RE, "[branch]", "slash"),
     ]
     ordered_terms = sorted((t for t in dynamic_terms if t), key=lambda s: (-len(s), s.lower()))
     if ordered_terms:
         dyn_re = re.compile(
             rf"(?i){_NON_WORD_LEFT}(?:" + "|".join(re.escape(t) for t in ordered_terms) + rf"){_NON_WORD_RIGHT}"
         )
-        patterns.append((dyn_re, "[agent]", "dynamic"))
+        patterns.append((dyn_re, None, "[agent]", "dynamic"))
     patterns.extend((
-        (_GPT_MODEL_RE, "[agent]", "slash"),
-        (_CLAUDE_MODEL_RE, "[agent]", "end"),
-        (_GEMINI_MODEL_RE, "[agent]", "end"),
-        (_NAMED_MODEL_VER_RE, "[agent]", "end"),
-        (_NAMED_AGENTS_RE, "[agent]", "end"),
+        (_GPT_MODEL_RE, _GPT_MODEL_EMPH_RE, "[agent]", "slash"),
+        (_CLAUDE_MODEL_RE, _CLAUDE_MODEL_EMPH_RE, "[agent]", "end"),
+        (_GEMINI_MODEL_RE, _GEMINI_MODEL_EMPH_RE, "[agent]", "end"),
+        (_NAMED_MODEL_VER_RE, None, "[agent]", "end"),
+        (_NAMED_AGENTS_RE, None, "[agent]", "end"),
     ))
 
     # Cache each pattern's next match and exhaustion state until cursor passes it so repeated
     # matches never rescan unmatched suffixes quadratically. Whenever an accepted match crosses
     # into any overlapping match extending past it (including dynamic terms, e.g. Google
     # DeepMind/private-v9 with --scrub DeepMind/private-v9), extend end through that match —
-    # clamping before any closing '_' delimiter of an underscore-opened match (so
-    # _codex/claude-opus_-specific and _openai/codex/topic_-specific preserve _-specific).
+    # using emph_companion for built-in tails on underscore-opened matches (so
+    # _openai/codex/_.env-fix_ -> _[agent]_ and _openai/codex/topic_-specific -> _[agent]_-specific).
     n_pats = len(patterns)
     matches: list[re.Match[str] | None] = [None] * n_pats
     done = [False] * n_pats
@@ -1109,7 +1100,7 @@ def _scrub_tokens(text: str, dynamic_terms: tuple[str, ...]) -> tuple[str, int]:
     while cursor < len(text):
         best_idx = -1
         best_key: tuple[int, int, int] | None = None
-        for idx, (pat, _, _) in enumerate(patterns):
+        for idx, (pat, _, _, _) in enumerate(patterns):
             m = matches[idx]
             if not done[idx] and (m is None or m.start() < cursor):
                 m = pat.search(text, cursor)
@@ -1128,22 +1119,21 @@ def _scrub_tokens(text: str, dynamic_terms: tuple[str, ...]) -> tuple[str, int]:
         assert pick is not None
         start, end = pick.start(), pick.end()
         lead = pick.group("lead") or ""
-        repl = f"{lead}{patterns[best_idx][1]}"
+        repl = f"{lead}{patterns[best_idx][2]}"
 
         extended = True
         while extended and end < len(text):
             extended = False
             at_emph_close = bool(lead and text[end] == "_")
-            for idx, (pat, _, step_mode) in enumerate(patterns):
+            for idx, (pat, emph_pat, _, step_mode) in enumerate(patterns):
                 if done[idx] or (at_emph_close and step_mode != "dynamic"):
                     continue
                 m = matches[idx]
                 while m is not None and m.start() < end:
                     cand_end = m.end()
-                    if lead and step_mode != "dynamic" and cand_end > end:
-                        close_pos = _first_closing_emph(text, end, cand_end)
-                        if close_pos is not None:
-                            cand_end = close_pos
+                    if lead and emph_pat is not None and cand_end > end:
+                        em = emph_pat.match(text, m.start())
+                        cand_end = em.end() if em is not None else end
                     if cand_end > end:
                         end = cand_end
                         extended = True

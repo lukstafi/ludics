@@ -522,14 +522,18 @@ class TestScrubAndSides(unittest.TestCase):
         self.assertEqual(vendor_under_hits, 3)
 
         # An earlier dynamic term crossing into a longer arm branch (including after spanning
-        # an earlier complete branch) extends through the crossing branch's end, clamping before
-        # a closing emphasis '_' when the accepted match was opened by leading underscores.
+        # an earlier complete branch) extends through the crossing branch's end, reusing the
+        # emphasized branch grammar when the accepted match was opened by leading underscores.
         crossed, crossed_hits = waveabpairs.scrub_text(
-            "openai/codex/private-v9 and _openai/codex/private-v9_ and _openai/codex/topic_-specific",
+            "openai/codex/private-v9 and _openai/codex/private-v9_ and _openai/codex/_.env-fix_ "
+            "and _openai/codex/topic_-specific and _openai/codex/_",
             ("openai/codex",),
         )
-        self.assertEqual(crossed, "[agent] and _[agent]_ and _[agent]_-specific")
-        self.assertEqual(crossed_hits, 3)
+        self.assertEqual(
+            crossed,
+            "[agent] and _[agent]_ and _[agent]_ and _[agent]_-specific and _[agent]/_",
+        )
+        self.assertEqual(crossed_hits, 5)
         multi_crossed, multi_hits = waveabpairs.scrub_text(
             "codex/topic gemini/w1125-999", ("codex/topic gemini",)
         )
@@ -545,29 +549,33 @@ class TestScrubAndSides(unittest.TestCase):
         self.assertEqual(model_full, "[agent] and _[agent]_-private and [agent]")
         self.assertEqual(model_full_hits, 3)
 
-        # Nested arm branches extend across crossing branch matches (preserving closing
-        # emphasis boundaries when underscore-opened).
+        # Nested arm branches extend across crossing branch matches (reusing the emphasized
+        # branch grammar when underscore-opened).
         nested_branch, nested_hits = waveabpairs.scrub_text(
-            "codex/claude/private-v9 and _codex/claude/private-v9_ and _codex/claude/topic_-specific"
+            "codex/claude/private-v9 and _codex/claude/private-v9_ "
+            "and _codex/claude/_.env-fix_ and _codex/claude/topic_-specific"
         )
-        self.assertEqual(nested_branch, "[branch] and _[branch]_ and _[branch]_-specific")
-        self.assertEqual(nested_hits, 3)
+        self.assertEqual(
+            nested_branch,
+            "[branch] and _[branch]_ and _[branch]_ and _[branch]_-specific",
+        )
+        self.assertEqual(nested_hits, 4)
 
         # Overlapping versioned models (cross-family such as gpt-6/claude-opus/private-v9 with or
         # without --scrub gpt-6, and nested two-segment gpt chains) extend across the full span
-        # while preserving closing emphasis when underscore-opened.
+        # while reusing the emphasized model grammar when underscore-opened.
         for dyn_terms in ((), ("gpt-6",)):
             cross_model, cross_hits = waveabpairs.scrub_text(
                 "gpt-6/claude-opus/private-v9 and _gpt-6/claude-opus/private-v9_ "
-                "and _gpt-6/claude-opus/topic_-specific and gpt-6/gpt-6/private-v9 "
-                "and gemini-4-claude-opus/private-v9",
+                "and _gpt-6/claude-opus/_.env-fix_ and _gpt-6/claude-opus/topic_-specific "
+                "and gpt-6/gpt-6/private-v9 and gemini-4-claude-opus/private-v9",
                 dyn_terms,
             )
             self.assertEqual(
                 cross_model,
-                "[agent] and _[agent]_ and _[agent]_-specific and [agent] and [agent]",
+                "[agent] and _[agent]_ and _[agent]_ and _[agent]_-specific and [agent] and [agent]",
             )
-            self.assertEqual(cross_hits, 5)
+            self.assertEqual(cross_hits, 6)
 
         # Caching the next match and exhaustion keeps repeated matches linear rather than
         # rescanning the unmatched suffix on every iteration.
