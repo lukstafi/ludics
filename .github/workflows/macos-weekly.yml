@@ -241,9 +241,6 @@ jobs:
       - name: Python interpreter wrapper
         if: ${{ !cancelled() }}
         run: scripts/test-py.sh || { echo '::error title=macOS suite failed::test-py.sh'; exit 1; }
-      - name: Bash 3.2 coverage helper
-        if: ${{ !cancelled() }}
-        run: scripts/test-run-bash32.sh || { printf '%s\n' '::error title=macOS suite failed::test-run-bash32.sh'; exit 1; }
       - name: Python unit shard coverage and refusals
         if: ${{ !cancelled() }}
         run: python3 scripts/test-python-shards.py || { printf '%s\n' '::error title=macOS suite failed::test-python-shards.py'; exit 1; }
@@ -259,6 +256,20 @@ jobs:
       - name: branch waiter
         if: ${{ !cancelled() }}
         run: wait-and-proceed/scripts/test-wait-for.sh || { echo '::error title=macOS suite failed::test-wait-for.sh'; exit 1; }
+      - name: Provision Bash 5 for the Bash 3.2 coverage helper's negative control
+        # Placed last in the job (after every other Bash 3.2 suite) so Homebrew Bash 5 on PATH
+        # cannot turn earlier `#!/usr/bin/env bash` suites from Bash 3.2 into Bash 5.
+        if: ${{ !cancelled() }}
+        run: |
+          set -e
+          brew list bash >/dev/null 2>&1 || brew install bash
+          bash5="$(brew --prefix bash)/bin/bash"
+          "$bash5" --version | head -n 1
+      - name: Bash 3.2 coverage helper
+        if: ${{ !cancelled() }}
+        env:
+          RUN_BASH32_TEST_REQUIRE_BASH5: '1'
+        run: scripts/test-run-bash32.sh || { printf '%s\n' '::error title=macOS suite failed::test-run-bash32.sh'; exit 1; }
 
   fleet-worker:
     name: bash 3.2 suites, fleet launcher shard ${{ strategy.job-index }} of ${{ strategy.job-total }} (macos)
