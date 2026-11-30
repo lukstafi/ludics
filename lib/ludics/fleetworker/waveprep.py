@@ -1016,7 +1016,7 @@ def cmd_prep(cfg: Config, args: list[str]) -> int:
 def prepared(cfg: Config, prep: Prep) -> int:
     task = prep.task
     try:
-        gated = anchor_gate(cfg, "WAVE PREP", task, False)
+        gated = anchor_gate(cfg, "WAVE PREP", task, False, repo=prep.wave.repository)
         if gated != 0:
             return gated
         resolve_base(prep)

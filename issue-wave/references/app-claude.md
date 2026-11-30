@@ -28,7 +28,7 @@ reconnected within about 2 s, and the end-of-turn note arrived. The Mac sleeping
    Pass one verbatim as `host`, never a raw hostname. A connection name is not a fleet box name
    (TUF-Linux is tuf-amd-linux), so record both. A box with no connection is a placement gate.
    Substituting another transport is refused by SKILL.md's *Launch*.
-2. Claim the fleet coordinator lease, then run `fleet-worker.sh preflight <box> --native-claude`
+2. Claim the wave's coordinator lease, then run `fleet-worker.sh preflight <box> --native-claude`
    before each launch. The session loads the box's deployed skills and uses the app's login, so
    the CLI login and headless probe do not apply.
 3. Write the self-contained brief and a pending entry to the board. Recheck rival PRs and

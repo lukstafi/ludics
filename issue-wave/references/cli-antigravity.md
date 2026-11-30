@@ -12,7 +12,7 @@ Antigravity coordinator delta.
   call, and `fleet-worker.sh` derives the per-session lease identity `agy-<conversation-id>` from
   it automatically (`lib/ludics/fleetworker/identity.py`), so `claim`, `gate`, `board`, `launch`
   and `release` work without setting `FLEET_COORDINATOR` by hand. A new Antigravity conversation
-  gets a new identity and adopts an interrupted wave explicitly with `claim --take`.
+  gets a new identity and adopts an interrupted wave explicitly with `claim --take --repos <repository>`.
 - **Preflight.** Run `fleet-worker.sh preflight <box> --native-gemini` once on the coordinator's
   box (verifying `~/ludics` freshness, `~/.claude/skills/*` canonical paths,
   `~/.gemini/config/skills/{ship-pr,wait-and-proceed,after-merge}` symlinks, Python >= 3.12, `gh`,

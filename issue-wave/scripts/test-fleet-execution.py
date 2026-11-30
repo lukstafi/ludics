@@ -77,7 +77,7 @@ with tempfile.TemporaryDirectory(prefix='fleet-execution-') as temporary:
     def records():
         return {r['request_id']: r for r in json.loads(run('execution', 'list'))}
 
-    run('claim')
+    run('claim', '--repos', 'owner/repo')
     # t2332's argument-only shorthand consumed a reservation for a leg the worker could not run.
     assign_base = root / 'assign-base.json'
     assign_base.write_text(json.dumps(dict(wave='wave', worker='assigner', transport='subagent',
@@ -201,7 +201,7 @@ with tempfile.TemporaryDirectory(prefix='fleet-execution-') as temporary:
     change('dispatch', dict(request_id=identity, evidence='blind retry'), expected=1)
     change('record', dict(request_id=identity, state='uncertain', evidence='SSH disconnected'))
     change('reserve', request('conflict'), expected=1)
-    run('claim', '--take', owner='second')
+    run('claim', '--take', '--repos', 'owner/repo', owner='second')
     change('record', dict(request_id=identity, state='running', evidence='stale writer'), expected=1)
     assert records()[identity]['state'] == 'uncertain'
     change('dispatch', dict(request_id='minix', evidence='new coordinator'), owner='second', expected=1)
@@ -218,16 +218,16 @@ with tempfile.TemporaryDirectory(prefix='fleet-execution-') as temporary:
     change('reserve', {**request('second-triage', 'another'), 'triage_reason': 'another'}, owner='second', expected=1)
     old_halt = records()['triage']['halt_identity']
     run('halt', 'updated regression reason', owner='second')
-    assert old_halt in (root / 'HALT').read_text()
+    assert old_halt in next(root.glob('leases/*/HALT')).read_text()
     change('reserve', {**request('reason-update-triage', 'another'), 'triage_reason': 'second slot'}, owner='second', expected=1)
-    run('claim', '--take', owner='third')
+    run('claim', '--take', '--repos', 'owner/repo', owner='third')
     run('halt', 'adopted regression reason', owner='third')
-    assert old_halt in (root / 'HALT').read_text()
+    assert old_halt in next(root.glob('leases/*/HALT')).read_text()
     change('reconcile', dict(request_id='triage', state='reserved', evidence='adopter verified no launch'), owner='third')
     change('dispatch', dict(request_id='triage', evidence='same generation after adoption'), owner='third')
     # No runner was invoked by this fixture: reset through explicit evidence reconciliation.
     change('reconcile', dict(request_id='triage', state='reserved', evidence='fixture never invoked runner'), owner='third')
-    run('claim', '--take', owner='second')
+    run('claim', '--take', '--repos', 'owner/repo', owner='second')
     change('reconcile', dict(request_id='triage', state='reserved', evidence='ownership returned; no runner'), owner='second')
     run('resume-launches', owner='second')
     change('dispatch', dict(request_id='triage', evidence='ended halt'), owner='second', expected=1)
@@ -261,6 +261,71 @@ with tempfile.TemporaryDirectory(prefix='fleet-execution-') as temporary:
     assert records()['current-triage']['state'] == 'launching'
     print('PASS: conflicts, independent boxes, idempotency, adoption, halt, uncertainty and terminal evidence')
 
+# Two leases on one fleet (ludics#1429): coordinators with disjoint repository sets book the same
+# boxes through the one registry. Its caps and its measurement exclusivity count every lease's
+# records, a record stays its own lease's, and a wave's halt refuses that wave's reservations alone
+# while the fleet-wide one refuses both.
+with tempfile.TemporaryDirectory(prefix='fleet-two-leases-') as temporary:
+    root = Path(temporary)
+    env = {**os.environ, 'FLEET_ANCHOR': 'local', 'FLEET_LOCAL_BOX': 'fixture',
+           'ISSUE_WAVE_STATE': str(root), 'FLEET_ANCHOR_STATE': str(root), 'FLEET_LOCK_WAIT': '10',
+           'FLEET_BOXES': 'rog minix other', 'FLEET_BOX_CORRECTNESS_SLOTS': 'rog=2'}
+
+    def wave(identity, repo, host='rog', kind='correctness'):
+        return dict(request(identity, host), repository=repo, issue=f'{repo}#1429', kind=kind)
+
+    run('claim', '--repos', 'owner/a', owner='first')
+    run('claim', '--repos', 'owner/b', owner='second')
+    change('reserve', wave('a-1', 'owner/a'), owner='first')
+    change('reserve', wave('b-1', 'owner/b'), owner='second')
+    for owner, repo in (('first', 'owner/a'), ('second', 'owner/b')):
+        change('reserve', wave(f'{repo[-1]}-2', repo), owner=owner, expected=1)
+    assert sorted(records()) == ['a-1', 'b-1'], 'two leases share one box\'s two slots, and a third run waits whoever asks'
+    change('reserve', wave('b-measure', 'owner/b', kind='measurement'), owner='second', expected=1)
+    change('reserve', wave('a-measure', 'owner/a', 'minix', 'measurement'), owner='first')
+    change('reserve', wave('b-beside', 'owner/b', 'minix'), owner='second', expected=1)
+    # ANOTHER WAVE'S RECORD: no action of the other lease reaches it, and no new reservation its repository.
+    for action, data in (('dispatch', dict(request_id='a-1', evidence='another lease\'s record')),
+                         ('reconcile', dict(request_id='a-1', state='reserved', evidence='another lease\'s record')),
+                         ('conclude', dict(request_id='a-1', verdict='not-launched', evidence='another lease\'s record', log='/logs/none')),
+                         ('reserve', wave('b-in-a', 'Owner/A', 'other'))):
+        change(action, data, owner='second', expected=1)
+    assert records()['a-1']['state'] == 'reserved' and 'b-in-a' not in records()
+    # ...and a lease that is there and cannot be read (a dangling link) is never "no other wave".
+    odd = root / 'leases' / 'odd'
+    odd.mkdir()
+    (odd / 'lease').symlink_to('nowhere')
+    change('dispatch', dict(request_id='a-1', evidence='beside an unreadable lease'), owner='first', expected=1)
+    (odd / 'lease').unlink()
+    odd.rmdir()
+    verdict = dict(wave('a-integration', 'owner/a', 'other'), transport='coordinator', integration=True)
+    change('reserve', verdict, owner='second', expected=1)   # a repository's verdict is its lease holder's
+    change('reserve', verdict, owner='first')
+    change('conclude', dict(request_id='a-integration', verdict='not-launched', evidence='fixture: never ran', log='/logs/none'), owner='first')
+    change('dispatch', dict(request_id='a-1', evidence='its own lease'), owner='first')
+    def halted(identity, repo, owner):
+        """A reservation on the empty box `other`, which only a halt can refuse: its refusal."""
+        with tempfile.NamedTemporaryFile(mode='w', dir=root, suffix='.input') as stream:
+            json.dump(wave(identity, repo, 'other'), stream)
+            stream.flush()
+            result = subprocess.run(['bash', str(SCRIPT), 'execution', 'reserve', stream.name],
+                                    env={**env, 'FLEET_COORDINATOR': owner}, text=True, capture_output=True, timeout=20)
+        assert result.returncode == 1 and 'launches halted' in result.stderr, (identity, result.returncode, result.stderr)
+
+    def free(identity, repo, owner):
+        change('reserve', wave(identity, repo, 'other'), owner=owner)
+        change('conclude', dict(request_id=identity, verdict='not-launched', evidence='fixture: never ran', log='/logs/none'), owner=owner)
+
+    run('halt', 'owner/a red at abc1234', owner='first')
+    halted('a-halted', 'owner/a', 'first')
+    free('b-open', 'owner/b', 'second')
+    run('halt', '--fleet', 'anchor disk full', owner='second')
+    halted('b-halted', 'owner/b', 'second')
+    run('resume-launches', '--fleet', owner='first')
+    free('b-again', 'owner/b', 'second')
+    halted('a-still', 'owner/a', 'first')
+    print('PASS: two leases share a box\'s slots and its measurement exclusivity; a wave\'s halt is its own, the fleet-wide one everyone\'s')
+
 # `execution run` (reserve + dispatch under one lock) and per-box correctness slots
 # (ludics-lite#157): measurement stays exclusive, correctness shares up to the box's slots.
 with tempfile.TemporaryDirectory(prefix='fleet-slots-') as temporary:
@@ -290,7 +355,7 @@ with tempfile.TemporaryDirectory(prefix='fleet-slots-') as temporary:
     def records():
         return {r['request_id']: r for r in json.loads(run('execution', 'list'))}
 
-    run('claim')
+    run('claim', '--repos', 'owner/repo')
     # run: one call leaves the record dispatched, with both steps in its history.
     change('run', {**request('run-1'), 'evidence': 'invoking the runner now'})
     first = records()['run-1']
@@ -389,7 +454,7 @@ with tempfile.TemporaryDirectory(prefix='fleet-slots-') as temporary:
                             evidence='fixture never dispatched'))
     run('halt', 'regression triage')
     out = change('run', request('halted-run', 'minix'), expected=1)
-    assert 'fleet halted' in out and 'halted-run' not in records(), out
+    assert 'launches halted' in out and 'halted-run' not in records(), out
     change('run', {**request('triage-run', 'minix'), 'triage_reason': 'named regression verification'})
     triage = records()['triage-run']
     assert triage['state'] == 'launching' and triage['halt_identity'], triage
@@ -446,7 +511,7 @@ def one_entry_per_box():
         def records():
             return {r['request_id']: r for r in json.loads(run('execution', 'list')[0])}
 
-        run('claim')
+        run('claim', '--repos', 'owner/repo')
         # The default roster, unset and exported alike, keeps passing, with no warning.
         out, err = change('reserve', request('measure-rog', 'rog-nv-linux'))
         assert 'WARNING' not in err, err
@@ -578,7 +643,7 @@ def lane_lock_interlock():
             lane.flush()
             return lane
 
-        subprocess.run(['bash', str(SCRIPT), 'claim'], env=env, capture_output=True, timeout=20, check=True)
+        subprocess.run(['bash', str(SCRIPT), 'claim', '--repos', 'owner/repo'], env=env, capture_output=True, timeout=20, check=True)
         lane = hold_lane()
         for action in ['reserve', 'run']:
             err = change(action, request('lane-' + action, 'rog-nv-linux'), expected=1)
@@ -654,7 +719,7 @@ def lab_host_identity():
         moved = ('rog-nv-linux is lab box rog, whose lane lock is a flock on the lab host mac-studio '
                  "(FLEET_LAB_HOST), but this registry, on the anchor fixture (FLEET_ANCHOR), reads fixture's "
                  'lock directory')
-        subprocess.run(['bash', str(SCRIPT), 'claim'], env=env, capture_output=True, timeout=20, check=True)
+        subprocess.run(['bash', str(SCRIPT), 'claim', '--repos', 'owner/repo'], env=env, capture_output=True, timeout=20, check=True)
         for action in ['reserve', 'run']:
             err = change(action, request('moved-' + action, 'rog-nv-linux'), expected=1, FLEET_LAB_HOST='mac-studio')
             assert moved in err, err
@@ -741,7 +806,7 @@ def measurement_window():
                 result.update(observed_sha='c' * 40, remote_checkout='/work/' + identity, handle='runner-' + identity)
             return change('conclude', result, owner=owner)
 
-        run('claim')
+        run('claim', '--repos', 'owner/repo')
         change('run', request('iterate-a', standing=True))           # launching
         change('reserve', request('iterate-b', standing=True))       # reserved
         change('run', request('iterate-rog', 'rog', standing=True))  # another box: never suspended
@@ -826,7 +891,7 @@ def measurement_window():
         assert 'suspended_by' not in records()['iterate-c']
         # Adoption: the window and its suspensions survive `claim --take`, and the new coordinator's
         # conclusion of the measurement restores them.
-        run('claim', '--take', owner='second')
+        run('claim', '--take', '--repos', 'owner/repo', owner='second')
         survived = records()
         assert survived['window-1']['state'] == 'launching'
         assert all(survived[n]['state'] == 'suspended' for n in ['iterate-a', 'iterate-b'])
@@ -843,7 +908,7 @@ def measurement_window():
         assert set(after) - set(before) == {'window-1', 'iterate-c'}, set(after)
         change('reconcile', dict(request_id='iterate-b', state='reserved', evidence='adopted; nothing ran'), owner='second')
         change('dispatch', dict(request_id='iterate-b', evidence='fixture dispatch'), owner='second')
-        run('claim', '--take')
+        run('claim', '--take', '--repos', 'owner/repo')
         change('reconcile', dict(request_id='iterate-b', state='running', evidence='adopted back'))
         # Suspend and restore across every other conclusion.
         for verdict in ['fail', 'timeout', 'cancelled', 'not-launched']:

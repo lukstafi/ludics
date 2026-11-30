@@ -188,7 +188,7 @@ class PeerPlan(unittest.TestCase):
         env.start()
         self.addCleanup(env.stop)
         os.environ.pop("FLEET_REGISTRY_PIN", None)
-        self.fleet("claim")
+        self.fleet("claim", "--repos", "o/r")
         self.fleet("board", "set", "--create", "--new-row", "w", "t7",
                    f"planning={mode}", f"plan_dir={self.dir}", "model=worker/high")
         self.fleet("board", "set", "--new-row", "w", "t8", "state=pending")
@@ -387,7 +387,7 @@ class PeerPlan(unittest.TestCase):
         run = self.start_on_board("t7")
         self.assertEqual(self.wait(run), "rc=1")
         with open(os.path.join(run, "log"), encoding="utf-8") as f:
-            self.assertIn("coordinator lease held by nobody", f.read())
+            self.assertIn("you hold no coordinator lease", f.read())
         self.assertFalse(os.path.exists(os.path.join(self.claude.dir, "calls.jsonl")))
 
     def test_a_claude_critic_runs_fresh_with_read_only_tools_and_needs_no_session_id(self) -> None:

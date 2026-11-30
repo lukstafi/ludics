@@ -170,15 +170,16 @@ class Document(Anchor):
                  worker="w1", agent="a1", agent_host="mac-studio", exec_hosts="mac-studio, rog none", worktree="/w",
                  kind="claude", model="opus", transport="native", standing="x", brief="/b")
         self.row("wave-new", "t2", state="done-merged", merge="0123abc")
-        self.write("COORDINATOR", f"host=box/session-1\ntoken={TOKEN}\nsince=2026-11-17T09:48:55Z\n")
+        self.write("leases/l1/lease", f"host=box/session-1\ntoken={TOKEN}\nsince=2026-11-17T09:48:55Z\nrepo=o/r\nrepo=o/s\n")
 
     def test_the_documents_shape(self) -> None:
         self.fixture()
         doc = self.document()
-        self.assertEqual(list(doc), ["version", "anchor", "generated_at", "since_hours", "coordinator", "halt",
+        self.assertEqual(list(doc), ["version", "anchor", "generated_at", "since_hours", "leases", "halt",
                                      "waves", "executions", "errors"])
-        self.assertEqual((doc["version"], doc["anchor"], doc["since_hours"]), (1, "local", None))
-        self.assertEqual(doc["coordinator"], {"host": "box/session-1", "since": "2026-11-17T09:48:55Z"})
+        self.assertEqual((doc["version"], doc["anchor"], doc["since_hours"]), (2, "local", None))
+        self.assertEqual(doc["leases"], [{"host": "box/session-1", "since": "2026-11-17T09:48:55Z",
+                                          "repositories": ["o/r", "o/s"], "halt": None}])
         self.assertEqual((doc["halt"], doc["executions"], doc["errors"]), (None, [], []))
         self.assertEqual([w["wave"] for w in doc["waves"]], ["wave-new", "wave-old"])
         new = doc["waves"][0]
@@ -208,7 +209,7 @@ class Document(Anchor):
         self.row("w", "t1", plan_dir="/plans/w-1", **fields)
         self.row("w", "t2", state="pending")
         doc = self.document()
-        self.assertEqual(doc["version"], 1)
+        self.assertEqual(doc["version"], 2)
         counted, fresh = doc["waves"][0]["tasks"]
         self.assertEqual({key: counted[key] for key in fields if key in counted}, fields)
         self.assertEqual({key: fresh[key] for key in ("interventions", "routine_answers", "relaunches")},
@@ -232,7 +233,7 @@ class Document(Anchor):
 
     def test_halt_absent_empty_text_and_unread(self) -> None:
         self.assertIsNone(self.document()["halt"])
-        self.assertIsNone(self.document()["coordinator"])  # no lease file
+        self.assertEqual(self.document()["leases"], [])  # no lease
         self.write("HALT", "")
         self.assertEqual(self.document()["halt"], "")
         legacy = "2026-11-01T00:00:00Z regressed: x | y $(z)\nupdate 2026-11-02T00:00:00Z more\n"
@@ -244,13 +245,28 @@ class Document(Anchor):
         self.assertIsNone(doc["halt"])
         self.assertEqual([e["source"] for e in doc["errors"]], ["halt"])
 
+    def test_each_lease_carries_its_own_halt_beside_the_fleet_wide_one(self) -> None:
+        self.fixture()
+        self.write("leases/l2/lease", f"host=box/session-2\ntoken={TOKEN}2\nsince=2026-11-18T00:00:00Z\nrepo=o/t\n")
+        wave = "2026-11-18T01:00:00Z id=g1 o/t red\nupdate 2026-11-18T02:00:00Z still red"
+        self.write("leases/l2/HALT", wave + "\n")
+        self.write("HALT", "2026-11-18T03:00:00Z id=g2 anchor disk full\n")
+        doc = self.document()
+        self.assertEqual(doc["halt"], "2026-11-18T03:00:00Z id=g2 anchor disk full")
+        self.assertEqual([(held["repositories"], held["halt"]) for held in doc["leases"]], [(["o/r", "o/s"], None), (["o/t"], wave)])
+        os.unlink(os.path.join(self.root, "leases", "l2", "HALT"))
+        os.makedirs(os.path.join(self.root, "leases", "l2", "HALT"))
+        doc = self.document(rc=3)
+        self.assertEqual([(e["source"], "o/t" in e["why"]) for e in doc["errors"]], [("halt", True)])
+        self.assertNotIn(TOKEN, json.dumps(doc))
+
     def test_an_unreadable_lease_and_a_corrupt_board_are_errors_and_exit_3(self) -> None:
         self.fixture()
         os.makedirs(os.path.join(self.root, "boards", "dir.json"))
-        os.unlink(os.path.join(self.root, "COORDINATOR"))
-        os.makedirs(os.path.join(self.root, "COORDINATOR"))
+        shutil.rmtree(os.path.join(self.root, "leases"))
+        self.write("leases", "")
         doc = self.document(rc=3)
-        self.assertIsNone(doc["coordinator"])
+        self.assertIsNone(doc["leases"])
         self.assertEqual([(e["source"], e.get("wave")) for e in doc["errors"]], [("lease", None), ("board", "dir")])
         self.assertEqual(len(doc["waves"]), 2, "the scan went on past the refused board")
 
@@ -308,7 +324,7 @@ class Document(Anchor):
                                "status", "--json"], env=self.env, capture_output=True, text=True, check=False)
         self.assertEqual(done.returncode, 0, done.stderr)
         doc = json.loads(done.stdout)
-        self.assertEqual(doc["coordinator"]["host"], "box/session-1")
+        self.assertEqual(doc["leases"][0]["host"], "box/session-1")
         self.assertEqual([r["request_id"] for r in doc["executions"]], ["open"])
         self.assertNotIn(TOKEN, done.stdout + done.stderr)
         self.assertNotIn("token", done.stdout)
@@ -319,15 +335,18 @@ class AnchorFacts(unittest.TestCase):
 
     def test_the_protocol(self) -> None:
         parse = lease.parse_anchor_facts
-        self.assertEqual(parse("lease=absent\nhalt=absent\n"), lease.AnchorFacts("absent", halt="absent"))
-        got = parse("lease=present\nhost=h/s\nsince=\nhalt=present\nline 1\nhalt=absent\n")
-        self.assertEqual((got.lease, got.host, got.since, got.halt, got.halt_text),
-                         ("present", "h/s", None, "present", "line 1\nhalt=absent\n"))
-        self.assertEqual(parse("lease=unread\nhalt=unread\n").lease, "unread")
-        for off in ("", "lease=present\nhalt=absent\n", "lease=absent\n", "lease=absent\nhalt=absent\nmore",
-                    "token=x\nhalt=absent\n", "lease=absent\nhalt=maybe\n"):
+        self.assertEqual(parse("halt=absent\nleases=absent\n"), lease.AnchorFacts(lease.Halt("absent"), []))
+        got = parse("halt=present 2\nline 1\nleases=absent\nleases=present\n"
+                    "lease\nhost=h/s\nsince=\nrepos=o/a o/b\nhalt=present 1\n\nlease\nhost=\nsince=now\nrepos=o/c\nhalt=unread\n")
+        self.assertEqual(got.halt, lease.Halt("present", "line 1\nleases=absent"))  # a halt's text is its counted lines
+        self.assertEqual(got.leases, [lease.LeaseFacts("h/s", None, ["o/a", "o/b"], lease.Halt("present", "")),
+                                      lease.LeaseFacts(None, "now", ["o/c"], lease.Halt("unread"))])
+        self.assertIsNone(parse("halt=unread\nleases=unread\n").leases)
+        for off in ("", "leases=absent\n", "halt=absent\n", "halt=absent\nleases=absent\nmore", "halt=maybe\nleases=absent\n",
+                    "halt=present 2\none\n", "halt=absent\nleases=present\nlease\nhost=h\nsince=s\ntoken=x\nhalt=absent\n",
+                    "halt=absent\nleases=present\nlease\nhost=h\nsince=s\nrepos=o/a\n", "halt=absent\nleases=absent\nlease\n"):
             got = parse(off)
-            self.assertEqual((got.lease, got.halt), ("unread", "unread"), off)
+            self.assertEqual((got.leases, got.halt.state), (None, "unread"), off)
             self.assertIn("not the lease/halt protocol", got.why)
 
 

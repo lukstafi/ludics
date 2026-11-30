@@ -1994,7 +1994,7 @@ class Review(WaveDirCase):
                "ISSUE_WAVE_STATE": self.wavedir, "FLEET_ANCHOR_STATE": self.wavedir}
         self.write("conclusion.json", json.dumps({"request_id": "x", "verdict": "not-launched", "log": "none", "evidence": "no start"}))
         with mock.patch.dict(os.environ, env, clear=True):
-            for setup in (["claim"], ["board", "set", "--create", "--new-row", "wv", "t42", "repository=o/staging",
+            for setup in (["claim", "--repos", "o/staging"], ["board", "set", "--create", "--new-row", "wv", "t42", "repository=o/staging",
                                       "standing=none", "state=pending"], ["release"]):
                 self.assertEqual(driver.call(*setup).rc, 0, setup)
             for args in (["unstick", "local", "w", "--message", self.path],
@@ -7277,6 +7277,14 @@ class Heartbeat(unittest.TestCase):
             finally:
                 dlock.close()
                 llock.close()
+
+    def test_a_reissued_halt_keeps_its_signature_in_either_scope(self) -> None:
+        wave_s, fleet = "HALTED {} id=1 red at aaa", "HALTED fleet-wide {} id=1 red at aaa"
+        for form in (wave_s, fleet):
+            self.assertEqual(wave.halt_signature((form.format("2026-11-23T12:00:00Z"),)),
+                             wave.halt_signature((form.format("2026-11-23T12:05:00Z"),)), form)
+        self.assertNotEqual(wave.halt_signature((wave_s.format("2026-11-23T12:00:00Z"),)),
+                            wave.halt_signature((fleet.format("2026-11-23T12:00:00Z"),)), "the scope is part of the halt")
 
     def test_until_attention_exits_on_halt_appeared_and_changed(self) -> None:
         with tempfile.TemporaryDirectory() as d:

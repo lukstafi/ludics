@@ -16,7 +16,7 @@ the original project's `ludics#N` or `gh-ludics-N` from before that date is `lud
 | `ship-pr` | Land finished work: decide between a direct push and a PR, then carry the PR through automated review to merge, with a watcher that survives reviewer delays. |
 | `wait-and-proceed` | Block a task behind another branch or PR until it lands, then continue. |
 | `after-merge` | Right after a merge, brainstorm what the experience suggests about the codebase and route each idea to an issue, a task chip, or the bin. |
-| `issue-wave` | Run one coordinator over the whole fleet: pick issues from a sequencing plan, launch one worker per issue in its own worktree on a chosen box, and supervise the wave to full merge. |
+| `issue-wave` | Run a wave with one coordinator per set of repositories, several waves sharing the fleet: pick issues from a sequencing plan, launch one worker per issue in its own worktree on a chosen box, and supervise the wave to full merge. |
 
 The `routines/` directory holds the prompts of the scheduled runs that feed these skills: the
 daily sequencing plans `issue-wave` reads, the OCANNL test sweep, and the CI-red
@@ -115,14 +115,14 @@ list. The ones you will need to set for your own fleet:
 | Variable | Meaning |
 | --- | --- |
 | `FLEET_BOXES` | Space-separated fleet box names. |
-| `FLEET_ANCHOR` | The box where the lease and halt files live. |
+| `FLEET_ANCHOR` | The box where the coordinator leases and halts live. |
 | `FLEET_LOCAL_BOX` | This box's fleet name, if hostname detection does not recognise it. |
 | `FLEET_HOSTNAME_MAP` | How hostname detection reads: space-separated `<glob>=<box>` pairs, first match wins. |
 | `FLEET_BASE_REF` | The ref a worker's worktree starts from when a launch names no `--base` (`origin/master` by default). |
 | `FLEET_SKILLS_REPO` | Path of this checkout on each box, `~/ludics` by default (the preflight fast-forwards it). |
 | `FLEET_FLOTILLA` | URL of the flotilla status service, if you run one. |
 | `ISSUE_WAVE_STATE` | Local state directory for each coordinator. |
-| `FLEET_ANCHOR_STATE` | State directory on the anchor for the lease and fleet-wide halt; every coordinator must resolve it to the same directory there. |
+| `FLEET_ANCHOR_STATE` | State directory on the anchor for the leases and halts; every coordinator must resolve it to the same directory there. |
 
 The defaults encode the author's fleet and will not work anywhere else. The prose of
 `issue-wave/SKILL.md` names that fleet too, along with daily sequencing plan files and the

@@ -1,23 +1,26 @@
 """``status --json [--since <hours>]`` (ludics#1165): one read-only document for observers.
 
 An observer of the anchor (Flotilla's issue-wave panel, lukstafi/flotilla#8) read four layouts of its
-own -- the board files, the ``COORDINATOR`` file (dropping its token), the ``HALT`` file and ``execution
+own -- the board files, the lease file (dropping its token), the ``HALT`` file and ``execution
 list`` -- and guessed from a row's free-text state when a task was finished. This verb is that read,
 owned here: a closed document, and a row's phase as Ludics derives it (``takeover``'s THE PHASE).
 
 ``status`` with any other first argument is a CLI worker's stall read, ``status <box> <name>``
 (``workers.cmd_status``), unchanged: a box name never starts with ``-``, so ``--json`` names this form.
 
-THE DOCUMENT, version 1 (this header is the one statement of it). One JSON object on stdout:
+THE DOCUMENT, version 2 (this header is the one statement of it; version 1 had one ``coordinator``,
+before a lease was a set of repositories, ludics#1429). One JSON object on stdout:
 
-  version       1
+  version       2
   anchor        the anchor box read (FLEET_ANCHOR)
   generated_at  this box's clock, boardstore's STAMP (``%Y-%m-%dT%H:%M:%SZ``)
   since_hours   the window given, a number, or null for every board
-  coordinator   {"host", "since"} from the lease (each a string or null), or null with no lease; never
-                the token
-  halt          the HALT marker's text (``""`` for an empty one), or null with no halt -- and null when
-                HALT could not be read, which ``errors`` then names
+  leases        one per coordinator lease: {"host", "since", "repositories", "halt"}, host and since
+                each a string or null, repositories in the lease's order (the wave's core project
+                first), halt that wave's halt as ``halt`` below; never the token.
+                Null when the leases could not be read, which ``errors`` then names
+  halt          the fleet-wide HALT marker's text (``""`` for an empty one), or null with no halt --
+                and null when HALT could not be read, which ``errors`` then names
   waves         one per board, in name order (only those the window keeps):
                 {"wave", "created_at", "created_by", "updated_at", "notes": {key: text}, "tasks": [...]},
                 each task, in board order:
@@ -41,7 +44,7 @@ THE DOCUMENT, version 1 (this header is the one statement of it). One JSON objec
   errors        [{"source": "board"|"boards"|"lease"|"halt"|"executions", "wave"?, "why"}]: each read
                 that failed; ``board`` names one board the scan refused, the rest went on
 
-Adding a key keeps version 1; removing or renaming one, or changing what one means, bumps it.
+Adding a key keeps the version; removing or renaming one, or changing what one means, bumps it.
 
 Exit: 0 printed, every source read; 3 printed, with ``errors`` (a reader takes the document as partial
 then: no source in ``errors`` reads as empty or absent); 4 the anchor did not answer, nothing on
@@ -49,7 +52,7 @@ stdout and ``STATUS UNREACHABLE <anchor>`` on stderr; 2 usage.
 
 What it reads, and nothing else (the boundary, an allowlist): on the anchor only, ``boards/<wave>.json``
 (the board store's ``scan``: no lock, as ``board show``; each write is one ``os.replace``, so each board
-is whole), the lease's ``host=`` and ``since=`` lines and ``HALT`` (lease.py's ``ANCHOR_FACTS``: no lock,
+is whole), each lease's ``host=``, ``since=`` and ``repo=`` lines and the halts (lease.py's ``ANCHOR_FACTS``: no lock,
 no lease, no identity), and the registry's ``list`` with ``active`` and ``compact`` (``execution list``'s
 own read, under the registry's ``executions.lock`` as every ``execution list`` takes it). Three anchor
 calls, whatever the number of boards. Not read: board logs (left out of the document), worker
@@ -80,7 +83,7 @@ from ludics.fleetworker.takeover import phase_of, row_state, state_word
 from ludics.fleetworker.transport import PAYLOAD_ON_FD, err, prelude, run_on
 
 USAGE = "status --json [--since <hours>] | status <box> <name>"
-VERSION = 1
+VERSION = 2
 HOURS = re.compile(r"[0-9]+(\.[0-9]+)?")
 # The task keys printed as the row holds them (THE DOCUMENT), in their printed order around the
 # derived ones.
@@ -175,19 +178,26 @@ def read_boards(cfg: Config, since: float | None, errors: list[dict[str, str]]) 
     return [wave_of(cast(dict[str, Any], b)) for b in cast(list[Any], boards) if isinstance(b, dict)] if isinstance(boards, list) else []
 
 
-def read_facts(cfg: Config, errors: list[dict[str, str]]) -> tuple[dict[str, str | None] | None, str | None]:
-    """The coordinator (host and since, never the token) and the halt's text, from ``ANCHOR_FACTS``."""
+def read_facts(cfg: Config, errors: list[dict[str, str]]) -> tuple[list[dict[str, Any]] | None, str | None]:
+    """The leases (never a token) and the fleet-wide halt's text, from ``ANCHOR_FACTS``."""
     facts = lease.anchor_facts(cfg)
     if facts is None:
         raise Unreachable
-    coordinator: dict[str, str | None] | None = None
-    if facts.lease == "present":
-        coordinator = {"host": facts.host, "since": facts.since}
-    elif facts.lease == "unread":
-        errors.append({"source": "lease", "why": facts.why or "the lease on the anchor could not be read"})
-    if facts.halt == "unread":
-        errors.append({"source": "halt", "why": facts.why or "HALT on the anchor could not be read"})
-    return coordinator, facts.halt_text if facts.halt == "present" else None
+
+    def text(halt: lease.Halt, of: str) -> str | None:
+        if halt.state == "unread":
+            errors.append({"source": "halt", "why": facts.why or f"{of} on the anchor could not be read"})
+        return halt.text if halt.state == "present" else None
+
+    if facts.leases is None:
+        errors.append({"source": "lease", "why": facts.why or "the leases on the anchor could not be read"})
+    fleet = text(facts.halt, "HALT")
+    leases = None if facts.leases is None else [
+        {"host": held.host, "since": held.since, "repositories": held.repos,
+         "halt": text(held.halt, f"the HALT of the lease on {' '.join(held.repos)}")}
+        for held in facts.leases
+    ]
+    return leases, fleet
 
 
 def read_executions(cfg: Config, errors: list[dict[str, str]]) -> list[dict[str, Any]] | None:
@@ -207,7 +217,7 @@ def cmd_status_json(cfg: Config, args: list[str]) -> int:
     since = since_of(args)
     errors: list[dict[str, str]] = []
     try:
-        coordinator, halt = read_facts(cfg, errors)
+        leases, halt = read_facts(cfg, errors)
         waves = read_boards(cfg, since, errors)
         executions = read_executions(cfg, errors)
     except Unreachable:
@@ -218,7 +228,7 @@ def cmd_status_json(cfg: Config, args: list[str]) -> int:
         "anchor": cfg.anchor,
         "generated_at": datetime.now(timezone.utc).strftime(STAMP),
         "since_hours": since,
-        "coordinator": coordinator,
+        "leases": leases,
         "halt": halt,
         "waves": waves,
         "executions": executions,

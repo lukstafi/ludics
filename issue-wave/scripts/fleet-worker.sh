@@ -74,15 +74,19 @@
 #     by append instead, which is the same process and so no second writer; kill-and-resume
 #     (`--kill`, or a process already gone) is the fallback for a wedged or exited one, and the
 #     output line says which path ran (APPENDED or RESUMED);
-#   - fleet-wide state -- the coordinator LEASE and the stop-the-world HALT -- lives on one anchor
-#     box (mac-studio, the always-on controller), never on whichever box the coordinator happens
-#     to run on: `claim` takes the lease atomically, every `launch` proves it holds it, and `halt`
-#     is a file on the anchor the launcher checks, so "one coordinator" and "launch nothing new
-#     after an integration regression" are enforced rather than remembered.
+#   - shared state -- the coordinator LEASES and the stop-the-world HALTS -- lives on one anchor
+#     box (mac-studio, the always-on controller), never on whichever box a coordinator happens
+#     to run on. A lease is a set of repositories, and live sets are disjoint (ludics#1429):
+#     `claim` takes one atomically, every `launch` proves its target is in the caller's, and a
+#     halt is a file on the anchor the launcher checks, so "one coordinator per repository" and
+#     "launch nothing new after an integration regression" are enforced rather than remembered.
 #
 # Usage:
-#   fleet-worker.sh claim [--take]         # take the fleet's coordinator lease (--take adopts)
-#   fleet-worker.sh coordinator | release  # who holds it (exit 0 me, 1 other, 3 nobody) / give it up
+#   fleet-worker.sh claim --repos <owner/repo>[,...] [--take]   # take a coordinator lease on those
+#                          # repositories, the wave's core project first, or grow the one you hold
+#                          # by them; refused when another lease holds one. --take adopts the one
+#                          # lease holding them, whole
+#   fleet-worker.sh coordinator | release  # every lease (exit 0 you hold one, 1 only others, 3 nobody) / give yours up
 #   fleet-worker.sh preflight <box> [--codex|--gemini|--native-codex|--native-claude|--native-gemini] [--no-probe] [--no-cross] [-- <CLI args>]
 #   fleet-worker.sh preflight <box> --planner <wave.json> [--mode none|paired|paired+critique] [--model <m>] [--effort <e>]
 #                          [--critic-model <m>] [--critic-effort <e>]
@@ -92,7 +96,7 @@
 #   fleet-worker.sh refresh <box> [<box> ...]   # fast-forward each box's skills checkout alone, or
 #                          # report why not (never resets); `execution run`/`dispatch` run it
 #                          # on the execution host
-#   fleet-worker.sh gate --target-repo <owner/repo> [--base-branch <branch>] [--force --allow-red-base <reason>] # lease + halt read before native dispatch (not a reservation)
+#   fleet-worker.sh gate --target-repo <owner/repo> [--base-branch <branch>] [--force --allow-red-base <reason>] # lease (the target in it) + halt read before native dispatch (not a reservation)
 #                          [--wait <seconds>]  # read again after a NO VERDICT (exit 4) until a read passes, a refusal
 #                          # no re-read lifts arrives (red, unknown, halt ...: at once), or no read may start
 #                          # before the deadline; pause FLEET_GATE_REREAD_INTERVAL (60) s; #872, gate.py THE WAIT
@@ -111,8 +115,8 @@
 #                          # worker's board row, on stderr (ludics#1236, tally.py)
 #   fleet-worker.sh attach <box> <name> [--interval <sec>]
 #   fleet-worker.sh status <box> <name>
-#   fleet-worker.sh status --json [--since <hours>]   # observers' read, no lease: lease host/since
-#                          # (never the token), halt, every board's tasks with a derived phase,
+#   fleet-worker.sh status --json [--since <hours>]   # observers' read, no lease: each lease's host, since,
+#                          # repositories and halt (never a token), the fleet-wide halt, every board's tasks with a derived phase,
 #                          # active executions; one versioned JSON document (lib/ludics/fleetworker/status.py)
 #   fleet-worker.sh log <box> <name> [-n <lines>]   # the tail of every turn's assistant text
 #   fleet-worker.sh log <box> <name> --last-result  # the latest ended turn's final message, whole
@@ -269,7 +273,8 @@
 #                          # UNCHECKED <repo>#<N> per head; a failed fetch stops, the rest NOT
 #                          # CHECKED; exit 0 no hits, 1 hits, 4 a head unchecked or the list
 #                          # incomplete (lib/ludics/fleetworker/siblingscan.py)
-#   fleet-worker.sh halt <reason> | resume-launches | halted
+#   fleet-worker.sh halt [--fleet] <reason> | resume-launches [--fleet] | halted   # your wave's halt, or
+#                          # with --fleet the one that stops every wave; halted reads both
 #   fleet-worker.sh board set [--create] [--new-row] <wave> <task> <key>=<value>...   # the wave board,
 #                          # one JSON document per wave under FLEET_ANCHOR_STATE/boards (ludics-lite#619): a
 #                          # task's row, each key set; any text in a value, split at the first `=`;
@@ -391,9 +396,9 @@
 #                          # word, re-runnable; exit 3 when one stayed, 4 when a box did not answer;
 #                          # needs the lease unless --dry-run (lib/ludics/fleetworker/farsideclose.py)
 #
-# `launch`, `unstick`, `close`, `farside-close`, `halt`, `resume-launches` and the board's writers require the lease;
-# `launch` also refuses while halted (`--force` admits the one triage worker) and runs the preflight
-# on the box first. Lease, halt and boards live on FLEET_ANCHOR.
+# `launch`, `unstick`, `close`, `farside-close`, `halt`, `resume-launches` and the board's writers require a lease;
+# `launch` also refuses a target outside it and while halted (`--force` admits the one triage worker), and runs
+# the preflight on the box first. Leases, halts and boards live on FLEET_ANCHOR.
 #
 # <box> is an ssh destination (rog-nv-linux, minix-amd-linux, tuf-amd-linux, macbook-pro), or `local` / this machine's own fleet
 # name (detected from the hostname through FLEET_HOSTNAME_MAP; FLEET_LOCAL_BOX overrides) for the
@@ -411,7 +416,7 @@
 #   FLEET_HOSTNAME_MAP: space-separated `<glob>=<box>` hostname mappings, first match wins; the
 #     default is the author's fleet.
 #   FLEET_BASE_REF: ref from which `launch` starts a worktree when --base is absent; origin/master.
-#   FLEET_ANCHOR: box where lease and halt live; mac-studio.
+#   FLEET_ANCHOR: box where leases and halts live; mac-studio.
 #   FLEET_ANCHOR_STATE: anchor state dir; defaults to ISSUE_WAVE_STATE.
 #   FLEET_LAB_HOST: box that runs wake-lab.sh and the lab's sweep, whose lock directory holds the
 #     lab's lane locks; mac-studio. A measurement on a lab box is refused, naming both, unless it is

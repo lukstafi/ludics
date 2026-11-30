@@ -31,8 +31,9 @@ anchor, the preflight and base gate in front of a launch, the staging of every p
 (issue prose is full of backticks and $() a shell would expand before the model saw them), and the
 retry of an ``attach`` whose box dropped off the network -- the worker runs on regardless.
 
-Every verb that changes a worker -- ``launch``, ``unstick``, ``close`` -- requires the lease;
-``launch`` also refuses while halted (``--force`` admits the one triage worker). A box that does
+Every verb that changes a worker -- ``launch``, ``unstick``, ``close`` -- requires a lease;
+``launch`` also refuses a ``--target-repo`` outside it, and while halted (``--force`` admits the
+one triage worker). A box that does
 not answer is ``<VERB> UNREACHABLE ...``, exit 4, never a verdict about the worker.
 """
 
@@ -276,7 +277,7 @@ def cmd_launch(cfg: Config, args: list[str]) -> int:
                     f"launch: --repo takes the path of a checkout on {box}, not a GitHub owner/name like {repo};"
                     " the GitHub repository goes in --target-repo"
                 )
-    rc = anchor_gate(cfg, "LAUNCH", label, force)
+    rc = anchor_gate(cfg, "LAUNCH", label, force, repo=target)
     if rc != 0:
         return finish(rc, "pre-start")
     # Worktree creation names its base already. An explicit CI branch is needed for non-origin refs
@@ -324,7 +325,7 @@ def cmd_launch(cfg: Config, args: list[str]) -> int:
         base = pinned
     # The preflight and fetch may take minutes; a halt or adoption during that window must
     # still fence this launch, so the gate is read again right before anything is written.
-    rc = anchor_gate(cfg, "LAUNCH", label, force)
+    rc = anchor_gate(cfg, "LAUNCH", label, force, repo=target)
     if rc != 0:
         return finish(rc, "pre-start")
     # A claude worker's session id, and the uuid the brief's input line carries (its replay
@@ -390,7 +391,7 @@ def cmd_launch(cfg: Config, args: list[str]) -> int:
             return finish(rc, "pre-start" if rc == LEASE_LOST_STATUS else "uncertain")
         # A halt/adoption while reserving still fences startup. No start was attempted here,
         # so conclude not-launched; a failed conclusion must be reported as unknown.
-        rc = anchor_gate(cfg, "LAUNCH", label, force)
+        rc = anchor_gate(cfg, "LAUNCH", label, force, repo=target)
         if rc != 0:
             run_on(cfg, box, prelude(cfg, box) + farside.LAUNCH_DROP_BRIEF, [f"{name}-{when}.md"])
             if rc == LEASE_LOST_STATUS:

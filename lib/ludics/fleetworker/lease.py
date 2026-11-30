@@ -1,15 +1,23 @@
-"""The coordinator lease and the stop-the-world halt: ``claim``, ``release``, ``coordinator``, ``halt``,
-``resume-launches``, ``halted``, and the anchor gate the native ``gate`` reads (fleet-worker.sh's
-``cmd_claim``, ``cmd_release``, ``cmd_coordinator``, ``cmd_halt``, ``cmd_resume_launches``,
-``cmd_halted``, ``anchor_gate``).
+"""The coordinator leases and the halts: ``claim``, ``release``, ``coordinator``, ``halt``,
+``resume-launches``, ``halted``, and the anchor gate that launch, unstick, close and the native
+``gate`` read first.
 
-Fleet-wide state lives on one anchor box (FLEET_ANCHOR), never on whichever box the coordinator
-runs on: the lease is one file there, ``$ANCHOR_STATE/COORDINATOR`` (host, token, since), and the
-halt is ``$ANCHOR_STATE/HALT``. Every lease mutation runs under the lease lock
-``COORDINATOR.lock`` on the anchor, taken by the prelude's ``take_lock`` (the one mkdir lock every
-far side uses), so the far-side scripts below are the shell's, verbatim; this module is their near
-side, and ``anchor_gate`` is what launch, unstick and close read first. An anchor that does not
-answer is ``<VERB> UNREACHABLE <anchor>``, exit 4, never a verdict about the lease.
+A lease is a SET OF REPOSITORIES (ludics#1429): several coordinators run at once, each holding a
+set, and the live sets are disjoint, so a repository belongs to at most one wave. A coordinator
+session holds at most one lease. All of it lives on the anchor box (FLEET_ANCHOR), never on the box
+a coordinator runs on:
+
+  $ANCHOR_STATE/leases/<id>/lease   host=, token=, since=, then one repo= line per repository
+  $ANCHOR_STATE/leases/<id>/HALT    that wave's halt, while it stands
+  $ANCHOR_STATE/HALT                the fleet-wide halt: any lease holder sets and lifts it
+  $ANCHOR_STATE/COORDINATOR.lock    the one lock every lease mutation takes (the prelude's ``take_lock``)
+  $ANCHOR_STATE/COORDINATOR         THE CUTOVER's file (``CLAIM``), while checkouts from before this exist
+
+``<id>`` is fixed at the first claim and survives adoption, so a wave's halt and its boards stay
+with its lease. The repositories keep the order they were named in: the first is the wave's CORE
+project, whose name the wave's id and paths are built from (``wave-<date>-<core>``), and it stays
+first through growth and adoption. Repositories are compared lower-cased, as GitHub compares them. An anchor that does
+not answer is ``<VERB> UNREACHABLE <anchor>``, exit 4, never a verdict about a lease.
 """
 
 import os
@@ -19,41 +27,92 @@ from ludics import cli
 from ludics.fleetworker import identity
 from ludics.fleetworker.config import Config, short_hostname
 from ludics.fleetworker.identity import check_identity, die, my_token
+from ludics.fleetworker.revision import REPOSITORY
 from ludics.fleetworker.transport import prelude, run_on
 
-# Shared by the lease gates and tiprun.HALT_READ: only no entry in a searchable state directory is open. A present
-# marker must be a readable regular file (links to such files work). Unread state returns at once.
+# Far-side reads every script below starts with. ``lease_of <token>`` and ``holder_of <repository>``
+# print a lease's directory, or nothing; ``leases_read`` says whether "nothing" can be trusted.
+LEASES = r"""leases="$ANCHOR_STATE/leases"
+lease_field() { sed -n "s/^$2=//p" "$1/lease" 2>/dev/null; }
+lease_of() {
+  local l
+  [ -n "$1" ] || return 0
+  for l in "$leases"/*/lease; do
+    if [ -f "$l" ] && [ "$(sed -n 's/^token=//p' "$l")" = "$1" ]; then printf '%s\n' "${l%/lease}"; return 0; fi
+  done
+}
+holder_of() {
+  local l
+  for l in "$leases"/*/lease; do
+    if [ -f "$l" ] && grep -qFx "repo=$1" "$l"; then printf '%s\n' "${l%/lease}"; return 0; fi
+  done
+}
+# Whether every lease can be read: the directory searched, and each entry's `lease` either not there
+# at all (no file, no link) or a readable regular file (links to such files work). Anything else --
+# a directory or dangling link in its place, an unreadable file -- leaves its repositories' ownership
+# unknown, which the readers that must know it (claim, the observers' read) take as a refusal.
+leases_read() {
+  local d
+  if [ ! -e "$leases" ] && [ ! -L "$leases" ]; then return 0; fi
+  [ -d "$leases" ] && [ -r "$leases" ] && [ -x "$leases" ] || return 1
+  for d in "$leases"/*; do
+    [ -d "$d" ] || continue
+    [ -x "$d" ] || return 1
+    if [ -e "$d/lease" ] || [ -L "$d/lease" ]; then [ -f "$d/lease" ] && [ -r "$d/lease" ] || return 1; fi
+  done
+}
+lease_repos() { lease_field "$1" repo | paste -sd' ' -; }
+lease_line() { printf '%s since %s [%s]' "$(lease_field "$1" host)" "$(lease_field "$1" since)" "$(lease_repos "$1")"; }
+"""
+
+# ``read_halt <dir>`` reads ``<dir>/HALT``: only no entry in a searchable directory is no halt, and a
+# marker that is there must be a readable regular file (links to such files work); anything else is
+# unread, returned at once. ``standing_halt <lease dir, or empty>`` reads the halt that stops that
+# caller: the fleet-wide one, else its own wave's (``halt_scope`` says which).
 HALT_STATE = r"""read_halt() {
   halt_present=0 halt_text=
-  f="$ANCHOR_STATE/HALT"
-  [ -d "$ANCHOR_STATE" ] && [ -x "$ANCHOR_STATE" ] || return 1
+  f="$1/HALT"
+  [ -d "$1" ] && [ -x "$1" ] || return 1
   if [ ! -e "$f" ] && [ ! -L "$f" ]; then return 0; fi
   [ -f "$f" ] || return 1
   halt_text=$(cat "$f" 2>/dev/null) || return 1
   halt_present=1
 }
+standing_halt() {
+  halt_scope=" fleet-wide"
+  read_halt "$ANCHOR_STATE" || return 1
+  if [ "$halt_present" = 0 ] && [ -n "$1" ]; then halt_scope=; read_halt "$1" || return 1; fi
+}
 """
 
-# Far side for the anchor: lease + halt checks. Args: verb label force token [lost]. Prints nothing
-# when the coordinator may proceed; otherwise one refusal line, exit 1, or ``lost`` (default 1) when
-# the lease is not this coordinator's (nobody's, or another's): THE LOST LEASE STATUS.
-ANCHOR_GATE = HALT_STATE + r"""verb="$1" label="$2" force="$3" token="$4" lost="${5:-1}"
-lease="$ANCHOR_STATE/COORDINATOR"
-if [ ! -f "$lease" ]; then echo "$verb REFUSED $label: no coordinator lease on the anchor -- run \`fleet-worker.sh claim\` first"; exit "$lost"; fi
-held=$(sed -n 's/^token=//p' "$lease"); host=$(sed -n 's/^host=//p' "$lease"); since=$(sed -n 's/^since=//p' "$lease")
-if [ -z "$token" ] || [ "$held" != "$token" ]; then
-  echo "$verb REFUSED $label: coordinator lease held by $host since $since -- adopt it with \`fleet-worker.sh claim --take\` only if that coordinator is gone"; exit "$lost"
+# Far side for the anchor: lease + halt checks. Args: verb label force token [lost [repository]].
+# Prints nothing when the coordinator may proceed; otherwise one refusal line, exit 1, or ``lost``
+# (default 1) when the caller holds no lease: THE LOST LEASE STATUS. A repository outside the
+# caller's set is an ordinary refusal: its lease stands.
+ANCHOR_GATE = LEASES + HALT_STATE + r"""verb="$1" label="$2" force="$3" token="$4" lost="${5:-1}" repo="${6:-}"
+mine=$(lease_of "$token")
+if [ -z "$mine" ]; then
+  echo "$verb REFUSED $label: you hold no coordinator lease on the anchor (\`fleet-worker.sh coordinator\` lists who does) -- \`fleet-worker.sh claim --repos <owner/repo>[,...]\` first"; exit "$lost"
+fi
+if [ -n "$repo" ] && ! grep -qFx "repo=$repo" "$mine/lease"; then
+  other=$(holder_of "$repo")
+  if [ -n "$other" ]; then
+    echo "$verb REFUSED $label: $repo is in the lease of $(lease_line "$other") -- adopt that lease with \`fleet-worker.sh claim --take --repos $repo\` only if its coordinator is gone"
+  else
+    echo "$verb REFUSED $label: $repo is not in your lease [$(lease_repos "$mine")] -- add it with \`fleet-worker.sh claim --repos $repo\`"
+  fi
+  exit 1
 fi
 if [ "$force" != 1 ]; then
-  read_halt || { printf '%s\n' "$verb REFUSED $label: cannot read HALT on $BOX; launches refused"; exit 1; }
+  standing_halt "$mine" || { printf '%s\n' "$verb REFUSED $label: cannot read HALT on $BOX; launches refused"; exit 1; }
   if [ "$halt_present" = 1 ]; then
-    printf '%s\n' "$verb REFUSED $label: launches halted -- $halt_text"; exit 1
+    printf '%s\n' "$verb REFUSED $label: launches halted$halt_scope -- $halt_text"; exit 1
   fi
 fi
 """
 
-# THE LOST LEASE STATUS (ludics#1234): the exit a lease-gated call gives a lease that is not this
-# coordinator's when its caller asks for one apart from its other refusals (exit 1). ``execution
+# THE LOST LEASE STATUS (ludics#1234): the exit a lease-gated call gives a caller that holds no
+# lease when its caller asks for one apart from its other refusals (exit 1). ``execution
 # assign`` asks it of its steps (``ASSIGN_STEP_ENV``: the run or window, the unstick) and of its board
 # placement write, and exits with it itself, as do the driver's other gated verbs
 # (``--lease-status``, independent of assign's input classification). The driver reads that status and
@@ -76,15 +135,18 @@ def mutation_failure_status(rc: int) -> int:
     return rc if rc in (4, LEASE_LOST_STATUS) else 1
 
 
-# Far side: take the lease lock (shared with claim --take and release), verify the caller still
-# holds the lease, then run the mutation. Args: verb token lockwait, then the action's. The lease
-# refusal exits @LOST@: ``lease_mutation`` names it (THE LOST LEASE STATUS); LEASE_MUTATION is 1.
-_LEASE_MUTATION = r"""verb="$1" token="$2" lockwait="$3"; shift 3
-mkdir -p "$ANCHOR_STATE" 2>/dev/null; lease="$ANCHOR_STATE/COORDINATOR"; lock="$lease.lock"
+# Far side: take the lease lock (shared with claim and release), verify the caller still holds a
+# lease, then run the mutation with ``mine`` its directory, exported as FLEET_LEASE for the shipped
+# stores (the registry reads that wave's halt there, the board store its owner). Args: verb token
+# lockwait, then the action's. The lease refusal exits @LOST@: ``lease_mutation`` names it (THE LOST
+# LEASE STATUS); LEASE_MUTATION is 1.
+_LEASE_MUTATION = LEASES + r"""verb="$1" token="$2" lockwait="$3"; shift 3
+mkdir -p "$ANCHOR_STATE" 2>/dev/null; lock="$ANCHOR_STATE/COORDINATOR.lock"
 msg=$(take_lock "$lock" "$lockwait" "$verb FAILED: lease lock on $BOX") || { echo "$msg"; exit 1; }
 trap 'release_lock "$lock"' EXIT
-held=$(sed -n 's/^token=//p' "$lease" 2>/dev/null); hhost=$(sed -n 's/^host=//p' "$lease" 2>/dev/null)
-[ -n "$token" ] && [ "$held" = "$token" ] || { echo "$verb REFUSED fleet: coordinator lease held by ${hhost:-nobody} -- not you (adopted since your gate?)"; exit @LOST@; }
+mine=$(lease_of "$token")
+[ -n "$mine" ] || { echo "$verb REFUSED fleet: you hold no coordinator lease (adopted since your gate?)"; exit @LOST@; }
+export FLEET_LEASE="$mine"
 """
 
 
@@ -95,171 +157,263 @@ def lease_mutation(lost: int = 1) -> str:
 
 LEASE_MUTATION = lease_mutation()
 
-# The lease is one file on the anchor, created with an atomic link so two coordinators starting at
-# once cannot both win, naming the holder's host and token. Args: host token take lockwait.
-CLAIM = r"""host="$1" token="$2" take="$3" lockwait="$4"
-mkdir -p "$ANCHOR_STATE"; lease="$ANCHOR_STATE/COORDINATOR"
-record() { printf 'host=%s\ntoken=%s\nsince=%s\n' "$host" "$token" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"; }
-# Every lease mutation - first claim, idempotent re-claim, takeover - runs under one lock, so
-# a claim cannot slip between a release and a queued takeover and leave two believers.
-lock="$lease.lock"
+# Args: host token take lockwait id, then the repositories. Every claim runs under the one lock, so
+# two claims cannot both find a repository free (the lock an older checkout's claim takes too). A record is staged in a temp file and renamed into
+# place, so a failed write never truncates a lease and a reader sees a whole one.
+#   plain   refuses a repository another lease holds; else founds the caller's lease on the set, in
+#           the order named (the first is the core), or appends to the lease it already holds the
+#           repositories that are new to it
+#   --take  adopts the ONE lease that holds every named repository, with its whole set and nothing
+#           else; refused for a caller that already holds another lease
+CLAIM = LEASES + r"""host="$1" token="$2" take="$3" lockwait="$4" id="$5"; shift 5
+mkdir -p "$leases" 2>/dev/null; lock="$ANCHOR_STATE/COORDINATOR.lock"
 msg=$(take_lock "$lock" "$lockwait" "CLAIM FAILED: lease lock on $BOX") || { echo "$msg"; exit 1; }
-trap 'release_lock "$lock"' EXIT
-verified() { [ "$(sed -n 's/^token=//p' "$lease" 2>/dev/null)" = "$token" ]; }
-# The record is written and verified in a temp file first, then published atomically (link for
-# a first claim, rename for a takeover), so a failed write never truncates a valid lease.
-tmp="$lease.tmp.$$"; trap 'rm -f "$tmp"; release_lock "$lock"' EXIT
-# ln/mv onto a DIRECTORY would publish the record inside it; refuse that shape outright.
-[ ! -d "$lease" ] || { echo "CLAIM FAILED: could not write the lease at $lease on $BOX (a directory in its place)"; exit 1; }
-staged() { record > "$tmp" 2>/dev/null && [ "$(sed -n 's/^token=//p' "$tmp" 2>/dev/null)" = "$token" ]; }
-if [ ! -f "$lease" ]; then
-  if staged && ln "$tmp" "$lease" 2>/dev/null && verified; then echo "CLAIMED coordinator lease on $BOX for $host"; exit 0; fi
-  echo "CLAIM FAILED: could not write the lease at $lease on $BOX (a directory in its place, or unwritable)"; exit 1
+tmp="$leases/.claim.$$"; trap 'rm -f "$tmp"; release_lock "$lock"' EXIT
+publish() {
+  local dir="$1" since="$2"; shift 2
+  { printf 'host=%s\ntoken=%s\nsince=%s\n' "$host" "$token" "$since" && printf 'repo=%s\n' "$@"; } > "$tmp" 2>/dev/null \
+    && mkdir -p "$dir" 2>/dev/null && mv -f "$tmp" "$dir/lease" 2>/dev/null \
+    && [ "$(lease_field "$dir" token)" = "$token" ] && return 0
+  echo "CLAIM FAILED: could not write the lease at $dir/lease on $BOX; nothing changed"; exit 1
+}
+# THE CUTOVER (transitional: remove with its tests once no checkout from before ludics#1429 can
+# reach the anchor). Such a checkout keeps one fleet-wide lease in $ANCHOR_STATE/COORDINATOR and
+# reads nothing else, so the two formats are fenced from each other through that one file, under
+# the lock both take:
+#   - another coordinator's old lease there refuses every claim: its holder may be launching
+#     anywhere, so no repository can be shown free until its wave has released or re-claimed;
+#   - the caller's own (its token) is the lease it held before it was refreshed, and this claim
+#     replaces it: removed by ``claimed``, once the claim has succeeded, so one that fails keeps it;
+#   - while any project-set lease stands the file is THE MARKER, a record with an empty token,
+#     which no coordinator's token equals: an old checkout's claim and gate read it as a lease held
+#     by another and refuse. ``claimed`` writes it, and the release of the last lease removes it.
+# What it cannot fence: an old checkout's ``claim --take``, which adopts whatever is there.
+old="$ANCHOR_STATE/COORDINATOR" old_mine=
+if [ -e "$old" ] || [ -L "$old" ]; then
+  held=$(sed -n 's/^token=//p' "$old" 2>/dev/null)
+  if [ -n "$token" ] && [ "$held" = "$token" ]; then old_mine=1
+  elif [ -n "$held" ] || [ ! -f "$old" ]; then echo "CLAIM REFUSED: a fleet-wide lease from before project-set leases stands at $old ($(sed -n 's/^host=//p' "$old" 2>/dev/null) since $(sed -n 's/^since=//p' "$old" 2>/dev/null)) -- its coordinator re-claims with --repos once its checkout is refreshed; remove the file only if that coordinator is gone"; exit 1; fi
 fi
-held=$(sed -n 's/^token=//p' "$lease"); hhost=$(sed -n 's/^host=//p' "$lease"); since=$(sed -n 's/^since=//p' "$lease")
-if [ "$held" = "$token" ]; then echo "CLAIMED already held by $host since $since"; exit 0; fi
+claimed() {
+  [ -z "$old_mine" ] || rm -f "$old"
+  [ -e "$old" ] || printf 'host=project-set leases (fleet-worker.sh coordinator lists them)\ntoken=\nsince=%s\n' "$now" > "$old" 2>/dev/null
+  echo "$1"; exit 0
+}
+# A repository is shown free only by reading every lease.
+leases_read || { echo "CLAIM FAILED: cannot read every lease under $leases on $BOX, so no repository can be shown free"; exit 1; }
+mine=$(lease_of "$token"); now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 if [ "$take" = 1 ]; then
-  if staged && mv -f "$tmp" "$lease" 2>/dev/null && verified; then
-    echo "CLAIMED (adopted) coordinator lease on $BOX for $host -- was ${hhost:-nobody} since ${since:-never}"; exit 0
+  if [ -n "$mine" ]; then
+    for r; do
+      grep -qFx "repo=$r" "$mine/lease" || { echo "CLAIM REFUSED: you already hold a lease, [$(lease_repos "$mine")], and a coordinator holds one -- adopt from a session that holds none"; exit 1; }
+    done
+    claimed "CLAIMED already held by $(lease_line "$mine")"
   fi
-  echo "CLAIM FAILED: could not write the lease at $lease on $BOX (a directory in its place, or unwritable) -- not adopted; the previous lease is intact"; exit 1
+  target=
+  for r; do
+    h=$(holder_of "$r")
+    [ -n "$h" ] || { echo "CLAIM REFUSED: no lease holds $r, so there is nothing to adopt -- claim it without --take"; exit 1; }
+    [ -z "$target" ] || [ "$h" = "$target" ] || { echo "CLAIM REFUSED: $1 and $r are in two leases -- --take adopts one lease"; exit 1; }
+    target="$h"
+  done
+  was=$(lease_line "$target")
+  publish "$target" "$now" $(lease_field "$target" repo)
+  claimed "CLAIMED (adopted) coordinator lease on $BOX for $host: [$(lease_repos "$target")] -- was $was"
 fi
-echo "CLAIM REFUSED: coordinator lease held by $hhost since $since -- a wave is in flight; adopt with --take only if that coordinator is gone"
-exit 1
+for r; do
+  h=$(holder_of "$r")
+  if [ -n "$h" ] && [ "$h" != "$mine" ]; then
+    echo "CLAIM REFUSED: $r is in the lease of $(lease_line "$h") -- a wave is in flight there; adopt with --take only if that coordinator is gone"; exit 1
+  fi
+done
+if [ -z "$mine" ]; then
+  publish "$leases/$id" "$now" "$@"
+  claimed "CLAIMED coordinator lease on $BOX for $host: [$*]"
+fi
+added=
+for r; do grep -qFx "repo=$r" "$mine/lease" || added="$added $r"; done
+[ -n "$added" ] || claimed "CLAIMED already held by $(lease_line "$mine")"
+publish "$mine" "$(lease_field "$mine" since)" $(lease_field "$mine" repo) $added
+claimed "CLAIMED coordinator lease on $BOX for $host: added$added -- now [$(lease_repos "$mine")]"
 """
 
-# The token check and the removal happen under the same lock takeovers use, so a release racing an
-# adoption cannot delete the successor's freshly written lease. Args: token lockwait.
-RELEASE = r"""token="$1" lockwait="$2"; lease="$ANCHOR_STATE/COORDINATOR"
-lock="$lease.lock"
+# Under the claims' lock, so a release racing an adoption cannot remove the successor's lease. A
+# wave's standing halt refuses the release: removed with the lease, it would let the next wave on
+# those repositories launch into the red. Args: token lockwait.
+RELEASE = LEASES + r"""token="$1" lockwait="$2"; lock="$ANCHOR_STATE/COORDINATOR.lock"
 msg=$(take_lock "$lock" "$lockwait" "RELEASE FAILED: lease lock on $BOX") || { echo "$msg -- the lease is still held"; exit 1; }
 trap 'release_lock "$lock"' EXIT
-[ -f "$lease" ] || { echo "RELEASE: no lease held"; exit 0; }
-held=$(sed -n 's/^token=//p' "$lease"); hhost=$(sed -n 's/^host=//p' "$lease")
-[ "$held" = "$token" ] || { echo "RELEASE REFUSED: lease held by $hhost, not you"; exit 1; }
-if rm -f "$lease" 2>/dev/null && [ ! -e "$lease" ]; then echo "RELEASED coordinator lease on $BOX"; else echo "RELEASE FAILED: could not remove $lease on $BOX -- the lease is still held"; exit 1; fi
+mine=$(lease_of "$token")
+[ -n "$mine" ] || { echo "RELEASE: you hold no lease"; exit 0; }
+if [ -e "$mine/HALT" ] || [ -L "$mine/HALT" ]; then
+  echo "RELEASE REFUSED: this wave's halt stands -- \`fleet-worker.sh resume-launches\` once the red is fixed, then release"; exit 1
+fi
+repos=$(lease_repos "$mine")
+rm -f "$mine/lease" 2>/dev/null
+[ ! -e "$mine/lease" ] || { echo "RELEASE FAILED: could not remove $mine/lease on $BOX -- the lease is still held"; exit 1; }
+rmdir "$mine" 2>/dev/null
+# THE MARKER (CLAIM's THE CUTOVER) goes with the last lease.
+any=; leases_read || any=1; for l in "$leases"/*/lease; do [ ! -f "$l" ] || any=1; done
+[ -n "$any" ] || [ -n "$(sed -n 's/^token=//p' "$ANCHOR_STATE/COORDINATOR" 2>/dev/null)" ] || rm -f "$ANCHOR_STATE/COORDINATOR"
+echo "RELEASED coordinator lease on $BOX: [$repos]"
 """
 
-# Who holds the lease: exit 0 me, 1 another, 3 nobody. Args: token.
-COORDINATOR = r"""token="$1"; lease="$ANCHOR_STATE/COORDINATOR"
-[ -f "$lease" ] || { echo "COORDINATOR: nobody holds the lease on $BOX"; exit 3; }
-held=$(sed -n 's/^token=//p' "$lease"); hhost=$(sed -n 's/^host=//p' "$lease"); since=$(sed -n 's/^since=//p' "$lease")
-if [ -n "$token" ] && [ "$held" = "$token" ]; then echo "COORDINATOR: you ($hhost) since $since"; exit 0; fi
-echo "COORDINATOR: $hhost since $since (not you)"; exit 1
+# Every lease, the caller's marked: exit 0 the caller holds one, 1 only others do or a lease cannot
+# be read, 3 nobody. Args: token.
+COORDINATOR = LEASES + r"""leases_read || { echo "COORDINATOR: cannot read every lease under $leases on $BOX"; exit 1; }
+mine=$(lease_of "$1"); any=0
+for l in "$leases"/*/lease; do
+  [ -f "$l" ] || continue
+  any=1
+  if [ "${l%/lease}" = "$mine" ]; then echo "COORDINATOR: you, $(lease_line "$mine")"; else echo "COORDINATOR: $(lease_line "${l%/lease}") (not you)"; fi
+done
+[ "$any" = 1 ] || { echo "COORDINATOR: nobody holds a lease on $BOX"; exit 3; }
+[ -n "$mine" ] || exit 1
 """
 
-# After LEASE_MUTATION. Args: reason halt-id. A halt keeps the identity of the halt it updates (the
-# generation the registry binds a triage reservation to); a legacy marker with no id keeps its
-# first line as the generation and has the update appended.
-HALT = HALT_STATE + r"""halt="$ANCHOR_STATE/HALT"; halt_id="$2"
-read_halt || { printf '%s\n' "HALT FAILED: cannot read HALT on $BOX; marker kept"; exit 1; }
+# After LEASE_MUTATION. Args: fleet|wave reason halt-id. A halt keeps the identity of the halt it
+# updates (the generation the registry binds a triage reservation to); a legacy marker with no id
+# keeps its first line as the generation and has the update appended.
+HALT = HALT_STATE + r"""dir="$mine" said="HALTED"; [ "$1" != fleet ] || { dir="$ANCHOR_STATE"; said="HALTED fleet-wide"; }
+halt="$dir/HALT"; halt_id="$3"
+read_halt "$dir" || { printf '%s\n' "HALT FAILED: cannot read $halt on $BOX; marker kept"; exit 1; }
 if [ "$halt_present" = 1 ]; then
   existing_id=$(sed -n '1s/^[^ ]* id=\([^ ]*\) .*/\1/p' "$halt")
   if [ -z "$existing_id" ]; then
     # Legacy markers have no ID: retain their first line as the generation, append the update.
-    if printf 'update %s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$1" >> "$halt"; then
-      echo "HALTED: launches refused until resume-launches -- $1"; exit 0
+    if printf 'update %s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$2" >> "$halt"; then
+      echo "$said: launches refused until resume-launches -- $2"; exit 0
     fi
     echo "HALT FAILED: cannot update $halt on $BOX"; exit 1
   fi
   halt_id="$existing_id"
 fi
-if ! printf '%s id=%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$halt_id" "$1" > "$ANCHOR_STATE/HALT" 2>/dev/null || ! read_halt || [ "$halt_present" != 1 ]; then
-  echo "HALT FAILED: cannot write $ANCHOR_STATE/HALT on $BOX -- the fleet is NOT halted"; exit 1
+if ! printf '%s id=%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$halt_id" "$2" > "$halt" 2>/dev/null || ! read_halt "$dir" || [ "$halt_present" != 1 ]; then
+  echo "HALT FAILED: cannot write $halt on $BOX -- NOT halted"; exit 1
 fi
-echo "HALTED: launches refused until resume-launches -- $1"
+echo "$said: launches refused until resume-launches -- $2"
 """
 
-# After LEASE_MUTATION.
-RESUME = r"""f="$ANCHOR_STATE/HALT"
+# After LEASE_MUTATION. Args: fleet|wave. Lifting one halt says so when the other still stands.
+RESUME = HALT_STATE + r"""dir="$mine" other="$ANCHOR_STATE" still="the fleet-wide halt"
+[ "$1" != fleet ] || { dir="$ANCHOR_STATE"; other="$mine"; still="this wave's halt"; }
+f="$dir/HALT"
 if [ -f "$f" ]; then
   was=$(cat "$f"); rm -f "$f" 2>/dev/null
   [ ! -e "$f" ] || { echo "RESUME-LAUNCHES FAILED: cannot remove $f on $BOX -- still halted"; exit 1; }
   echo "RESUMED launches (was: $was)"
 else echo "launches were not halted"; fi
+if ! read_halt "$other" || [ "$halt_present" = 1 ]; then printf '%s\n' "$still still stands: ${halt_text:-unread}"; fi
 """
 
-HALTED = HALT_STATE + r"""read_halt || { printf '%s\n' "HALTED: cannot read HALT on $BOX; launches refused"; exit 1; }
-if [ "$halt_present" = 1 ]; then printf '%s\n' "HALTED $halt_text"; exit 1; fi
+# The halt that stops the caller (``standing_halt``); a caller with no lease reads the fleet-wide
+# one alone. Args: token.
+HALTED = LEASES + HALT_STATE + r"""standing_halt "$(lease_of "$1")" || { printf '%s\n' "HALTED: cannot read HALT on $BOX; launches refused"; exit 1; }
+if [ "$halt_present" = 1 ]; then printf '%s\n' "HALTED$halt_scope $halt_text"; exit 1; fi
 printf '%s\n' "launches open"
 """
 
-# Far side for ``status --json`` (ludics#1165): what an observer may see of the lease and the halt,
-# with no lock, no lease and no identity (claim publishes the lease by link or rename, halt by its own
-# writes; ``halted`` reads HALT so too). A fixed protocol, read fail-closed by ``anchor_facts``: a
-# ``lease=absent|present|unread`` line, for present the lease's first ``host=`` and ``since=`` lines
-# (sed reads those two keys and nothing else, so the token never leaves the file), then a
-# ``halt=absent|present|unread`` line, for present followed by the HALT text, verbatim, to the end.
-ANCHOR_FACTS = HALT_STATE + r"""lease="$ANCHOR_STATE/COORDINATOR"
-if [ ! -e "$lease" ] && [ ! -L "$lease" ]; then
-  echo "lease=absent"
-elif [ -f "$lease" ] && [ -r "$lease" ]; then
-  host=$(sed -n 's/^host=//p' "$lease" | head -n 1); since=$(sed -n 's/^since=//p' "$lease" | head -n 1)
-  printf 'lease=present\nhost=%s\nsince=%s\n' "$host" "$since"
+# Far side for ``status --json`` (ludics#1165): what an observer may see of the leases and the halts,
+# with no lock, no lease and no identity (a lease is published by rename, a halt by its own
+# writes). A fixed protocol, read fail-closed by ``parse_anchor_facts``: the fleet-wide halt, then a
+# ``leases=absent|present|unread`` line (unread when ``leases_read`` fails), then for each lease a ``lease`` line, its ``host=``,
+# ``since=`` and ``repos=`` lines (sed reads those keys and nothing else, so the token never leaves
+# the file) and its halt. A halt is ``halt=absent``, ``halt=unread``, or ``halt=present <n>``
+# followed by the marker's text, its <n> lines.
+ANCHOR_FACTS = LEASES + HALT_STATE + r"""say_halt() {
+  if ! read_halt "$1"; then echo "halt=unread"
+  elif [ "$halt_present" = 1 ]; then printf 'halt=present %s\n%s\n' "$(printf '%s\n' "$halt_text" | wc -l | tr -d ' ')" "$halt_text"
+  else echo "halt=absent"; fi
+}
+say_halt "$ANCHOR_STATE"
+if ! leases_read; then echo "leases=unread"
+elif [ ! -d "$leases" ]; then echo "leases=absent"
 else
-  echo "lease=unread"
-fi
-if ! read_halt; then
-  echo "halt=unread"
-elif [ "$halt_present" = 1 ]; then
-  printf 'halt=present\n%s' "$halt_text"
-else
-  echo "halt=absent"
+  echo "leases=present"
+  for l in "$leases"/*/lease; do
+    [ -f "$l" ] || continue
+    d="${l%/lease}"
+    printf 'lease\nhost=%s\nsince=%s\nrepos=%s\n' "$(lease_field "$d" host | head -n 1)" "$(lease_field "$d" since | head -n 1)" "$(lease_repos "$d")"
+    say_halt "$d"
+  done
 fi
 """
 
 
 @dataclass(frozen=True)
-class AnchorFacts:
-    """``ANCHOR_FACTS``' answer: each state absent, present or unread (``why`` says why)."""
+class Halt:
+    """One halt as ``ANCHOR_FACTS`` reads it: ``state`` absent, present (with ``text``) or unread."""
 
-    lease: str
-    host: str | None = None
-    since: str | None = None
-    halt: str = "unread"
-    halt_text: str | None = None
+    state: str = "unread"
+    text: str | None = None
+
+
+@dataclass(frozen=True)
+class LeaseFacts:
+    host: str | None
+    since: str | None
+    repos: list[str]
+    halt: Halt
+
+
+@dataclass(frozen=True)
+class AnchorFacts:
+    """``ANCHOR_FACTS``' answer: the fleet-wide halt, and the leases (None when unread; ``why`` says why)."""
+
+    halt: Halt = Halt()
+    leases: list[LeaseFacts] | None = None
     why: str = ""
 
 
 def parse_anchor_facts(out: str) -> AnchorFacts:
-    """``ANCHOR_FACTS``' protocol, fail-closed: anything off it reads both states unread."""
-    rest = out
-    def line() -> str | None:
-        nonlocal rest
-        head, sep, tail = rest.partition("\n")
-        if not sep and not head:
-            return None
-        rest = tail
-        return head
+    """``ANCHOR_FACTS``' protocol, fail-closed: anything off it reads every state unread."""
+    lines = out.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    at = 0
 
-    off = AnchorFacts("unread", why="the anchor's answer is not the lease/halt protocol")
-    lease = line()
-    host = since = None
-    if lease == "lease=present":
-        h, n = line(), line()
-        if h is None or n is None or not h.startswith("host=") or not n.startswith("since="):
+    def line() -> str | None:
+        nonlocal at
+        at += 1
+        return lines[at - 1] if at <= len(lines) else None
+
+    def halt() -> Halt | None:
+        said = line()
+        if said in ("halt=absent", "halt=unread"):
+            return Halt(said.removeprefix("halt="))
+        count = (said or "").removeprefix("halt=present ")
+        if said is None or count == said or not (count.isascii() and count.isdigit()) or at + int(count) > len(lines):
+            return None
+        text = [line() or "" for _ in range(int(count))]
+        return Halt("present", "\n".join(text))
+
+    off = AnchorFacts(why="the anchor's answer is not the lease/halt protocol")
+    fleet = halt()
+    state = line()
+    if fleet is None or state not in ("leases=absent", "leases=present", "leases=unread"):
+        return off
+    leases: list[LeaseFacts] = []
+    while state == "leases=present" and at < len(lines):
+        head, host, since, repos = line(), line(), line(), line()
+        found = halt()
+        if head != "lease" or host is None or since is None or repos is None or found is None \
+                or not (host.startswith("host=") and since.startswith("since=") and repos.startswith("repos=")):
             return off
-        host, since = h.removeprefix("host=") or None, n.removeprefix("since=") or None
-    elif lease not in ("lease=absent", "lease=unread"):
+        leases.append(LeaseFacts(host.removeprefix("host=") or None, since.removeprefix("since=") or None,
+                                 repos.removeprefix("repos=").split(), found))
+    if at != len(lines):
         return off
-    assert lease is not None
-    state = lease.removeprefix("lease=")
-    halt = line()
-    if halt == "halt=present":
-        return AnchorFacts(state, host, since, "present", rest)
-    if halt not in ("halt=absent", "halt=unread") or rest:
-        return off
-    return AnchorFacts(state, host, since, halt.removeprefix("halt="))
+    return AnchorFacts(fleet, None if state == "leases=unread" else leases)
 
 
 def anchor_facts(cfg: Config) -> AnchorFacts | None:
-    """The lease's host and since and the halt, read on the anchor with no lease; None when the
-    anchor did not answer."""
+    """The leases (host, since, repositories, halt) and the fleet-wide halt, read on the anchor with
+    no lease; None when the anchor did not answer."""
     done = run_on(cfg, cfg.anchor, prelude(cfg, cfg.anchor) + ANCHOR_FACTS, [], capture=True)
     if done.unreachable:
         return None
     if done.rc != 0:
-        return AnchorFacts("unread", why=f"the anchor's read exited {done.rc}")
+        return AnchorFacts(why=f"the anchor's read exited {done.rc}")
     return parse_anchor_facts(done.out)
 
 
@@ -271,14 +425,16 @@ def _anchor(cfg: Config, script: str, args: list[str], unreachable_line: str) ->
     return done.rc
 
 
-def anchor_gate(cfg: Config, verb: str, label: str, force: bool, lost: int | None = None) -> int:
-    """0 proceed, 1 refused (its line printed), the requested loss status (THE LOST LEASE STATUS) for an absent or
-    foreign lease, 4 the anchor did not answer."""
+def anchor_gate(cfg: Config, verb: str, label: str, force: bool, lost: int | None = None, repo: str = "") -> int:
+    """0 proceed, 1 refused (its line printed: a halt, or ``repo`` outside the caller's lease), the
+    requested loss status (THE LOST LEASE STATUS) for a caller that holds no lease, 4 the anchor did
+    not answer."""
     check_identity(cfg)
     return _anchor(
         cfg,
         ANCHOR_GATE,
-        [verb, label, "1" if force else "0", my_token(cfg), str(cfg.lease_loss_status if lost is None else lost)],
+        [verb, label, "1" if force else "0", my_token(cfg), str(cfg.lease_loss_status if lost is None else lost),
+         repo.lower() if REPOSITORY.fullmatch(repo) else ""],
         f"{verb} REFUSED {label}: anchor {cfg.anchor} unreachable (lease and halt live there)",
     )
 
@@ -307,13 +463,24 @@ def _nonempty_file(path: str) -> bool:
         return False
 
 
+CLAIM_USAGE = "claim: expected --repos <owner/repo>[,<owner/repo>...] [--take]"
+
+
 def cmd_claim(cfg: Config, args: list[str]) -> int:
     ident = check_identity(cfg)
-    take = False
-    for arg in args:
-        if arg != "--take":
-            die(f"claim: unknown option {arg}")
-        take = True
+    take, repos = False, ""
+    rest = list(args)
+    while rest:
+        arg = rest.pop(0)
+        if arg == "--take":
+            take = True
+        elif arg == "--repos" and rest:
+            repos = rest.pop(0)
+        else:
+            die(f"claim: unknown option {arg} ({CLAIM_USAGE})")
+    named = list(dict.fromkeys(repo.lower() for repo in repos.split(",")))
+    if not all(REPOSITORY.fullmatch(repo) for repo in named):
+        die(CLAIM_USAGE)
     tf = identity.token_file(cfg)
     if not _nonempty_file(tf):
         _persist_token(tf)
@@ -323,7 +490,7 @@ def cmd_claim(cfg: Config, args: list[str]) -> int:
     return _anchor(
         cfg,
         CLAIM,
-        [f"{short_hostname()}/{ident}", my_token(cfg), "1" if take else "0", cfg.lock_wait],
+        [f"{short_hostname()}/{ident}", my_token(cfg), "1" if take else "0", cfg.lock_wait, identity.gen_uuid(), *named],
         f"CLAIM UNREACHABLE {cfg.anchor}",
     )
 
@@ -340,8 +507,18 @@ def cmd_coordinator(cfg: Config, args: list[str]) -> int:
     return _anchor(cfg, COORDINATOR, [my_token(cfg)], f"COORDINATOR UNREACHABLE {cfg.anchor}")
 
 
+def _scope(verb: str, args: list[str]) -> tuple[str, list[str]]:
+    """``--fleet`` as the first word names the fleet-wide halt; without it, the caller's wave's."""
+    if args[:1] == ["--fleet"]:
+        return "fleet", args[1:]
+    if args[:1] and args[0].startswith("--"):
+        die(f"{verb}: unknown option {args[0]}")
+    return "wave", args
+
+
 def cmd_halt(cfg: Config, args: list[str]) -> int:
-    reason = " ".join(args)
+    scope, words = _scope("halt", args)
+    reason = " ".join(words)
     if not reason:
         die("halt: give the reason (what regressed, who owns the fix)")
     halt_id = identity.gen_uuid()
@@ -349,23 +526,24 @@ def cmd_halt(cfg: Config, args: list[str]) -> int:
     return _anchor(
         cfg,
         LEASE_MUTATION + HALT,
-        ["HALT", my_token(cfg), cfg.lock_wait, reason, halt_id],
+        ["HALT", my_token(cfg), cfg.lock_wait, scope, reason, halt_id],
         f"HALT UNREACHABLE {cfg.anchor}",
     )
 
 
 def cmd_resume_launches(cfg: Config, args: list[str]) -> int:
-    del args
+    scope, words = _scope("resume-launches", args)
+    if words:
+        die("resume-launches: expected [--fleet]")
     check_identity(cfg)
     return _anchor(
         cfg,
         LEASE_MUTATION + RESUME,
-        ["RESUME-LAUNCHES", my_token(cfg), cfg.lock_wait],
+        ["RESUME-LAUNCHES", my_token(cfg), cfg.lock_wait, scope],
         f"RESUME-LAUNCHES UNREACHABLE {cfg.anchor}",
     )
 
 
 def cmd_halted(cfg: Config, args: list[str]) -> int:
     del args
-    return _anchor(cfg, HALTED, [], f"HALTED? UNREACHABLE {cfg.anchor}")
-
+    return _anchor(cfg, HALTED, [my_token(cfg)], f"HALTED? UNREACHABLE {cfg.anchor}")

@@ -1265,7 +1265,9 @@ B=(env ISSUE_WAVE_STATE="$TMP/state-b" FLEET_ANCHOR_STATE="$ISSUE_WAVE_STATE" "$
 # need_lease: the coordinator lease, held by us -- what every section from the launches on assumes.
 # The lease section leaves it unheld and the launch section claims it, and a claim by the holder is
 # idempotent, so this is a no-op in a full run.
-need_lease() { "$FW" claim >/dev/null || ko "could not claim the coordinator lease (setup, not the launcher)"; }
+# lease_dir <owner/repo>: the anchor directory of the lease holding it (its `lease`, its HALT).
+lease_dir() { dirname "$(grep -lx "repo=$1" "$ISSUE_WAVE_STATE"/leases/*/lease)"; }
+need_lease() { "$FW" claim --repos example/project >/dev/null || ko "could not claim the coordinator lease (setup, not the launcher)"; }
 # settle <name>: wait for the worker's turn to end, then end the worker. A claude worker's process
 # outlives its turns (ludics-lite#259) and an IDLE one still owns its worktree, so a case that
 # needs it finished closes it; for a worker that already ended, close prints its verdict.
@@ -1404,16 +1406,16 @@ expect "gate refuses a malformed re-read interval" 2 "FLEET_GATE_REREAD_INTERVAL
 }
 
 section "coordinator lease" && {
-expect "no identity at all is refused, not guessed" 2 "no coordinator identity" -- env -u FLEET_COORDINATOR "$FW" claim
-expect "a Codex thread id supplies the coordinator identity" 3 "nobody holds the lease" -- \
+expect "no identity at all is refused, not guessed" 2 "no coordinator identity" -- env -u FLEET_COORDINATOR "$FW" claim --repos example/project
+expect "a Codex thread id supplies the coordinator identity" 3 "nobody holds a lease" -- \
   env -u FLEET_COORDINATOR CODEX_THREAD_ID=test-thread "$FW" coordinator
-expect "an Antigravity conversation id supplies the coordinator identity" 3 "nobody holds the lease" -- \
+expect "an Antigravity conversation id supplies the coordinator identity" 3 "nobody holds a lease" -- \
   env -u FLEET_COORDINATOR ANTIGRAVITY_CONVERSATION_ID=test-conv "$FW" coordinator
 mkdir "$ISSUE_WAVE_STATE/COORDINATOR.lock" 2>/dev/null || { mkdir -p "$ISSUE_WAVE_STATE"; mkdir "$ISSUE_WAVE_STATE/COORDINATOR.lock"; }
-expect "a first claim also waits on the lease lock and fails after the bound" 1 "CLAIM FAILED: lease lock" -- env FLEET_LOCK_WAIT=1 "$FW" claim
+expect "a first claim also waits on the lease lock and fails after the bound" 1 "CLAIM FAILED: lease lock" -- env FLEET_LOCK_WAIT=1 "$FW" claim --repos example/project
 rmdir "$ISSUE_WAVE_STATE/COORDINATOR.lock"
-expect "coordinator: nobody yet, exit 3" 3 "nobody holds the lease" -- "$FW" coordinator
-expect "claim takes the lease" 0 "CLAIMED coordinator lease on testbox" -- "$FW" claim
+expect "coordinator: nobody yet, exit 3" 3 "nobody holds a lease" -- "$FW" coordinator
+expect "claim takes the lease" 0 "CLAIMED coordinator lease on testbox" -- "$FW" claim --repos example/project
 # Reproduce the holder's release after the real mkdir loses, before take_lock can see the lock.
 mkdir "$TMP/bin-release-lock" "$ISSUE_WAVE_STATE/COORDINATOR.lock"
 cat > "$TMP/bin-release-lock/mkdir" <<EOF
@@ -1427,23 +1429,30 @@ exec "$REAL_MKDIR" "\$@"
 EOF
 chmod +x "$TMP/bin-release-lock/mkdir"
 expect "claim takes the lock when it is released just after mkdir fails" 0 "CLAIMED already held" -- \
-  env PATH="$TMP/bin-release-lock:$PATH" FLEET_LOCK_WAIT=0 "$FW" claim
-expect "claim again is idempotent for the holder" 0 "CLAIMED already held" -- "$FW" claim
+  env PATH="$TMP/bin-release-lock:$PATH" FLEET_LOCK_WAIT=0 "$FW" claim --repos example/project
+expect "claim again is idempotent for the holder" 0 "CLAIMED already held" -- "$FW" claim --repos example/project
 expect "coordinator: me" 0 "COORDINATOR: you" -- "$FW" coordinator
-expect "a second coordinator's claim is refused while held" 1 "CLAIM REFUSED: coordinator lease held by" -- "${B[@]}" claim
-expect "a second coordinator cannot halt" 1 "HALT REFUSED fleet: coordinator lease held by" -- "${B[@]}" halt "not mine"
+expect "a second coordinator's claim on a held repository is refused, naming it and its holder" 1 \
+  "CLAIM REFUSED: example/project is in the lease of .*/test-coordinator since .* \[example/project\]" -- "${B[@]}" claim --repos example/project
+expect "...however the repository is cased, as GitHub compares names" 1 "CLAIM REFUSED: example/project is in the lease of" -- "${B[@]}" claim --repos Example/Project
+expect "...and a set that overlaps it is refused whole" 1 "CLAIM REFUSED: example/project is in the lease of" -- "${B[@]}" claim --repos example/free,example/project
+expect "......nothing of it claimed" 1 "(not you)" -- "${B[@]}" coordinator
+expect "a coordinator with no lease cannot halt" 1 "HALT REFUSED fleet: you hold no coordinator lease" -- "${B[@]}" halt "not mine"
+expect "claim names its repositories" 2 "claim: expected --repos <owner/repo>" -- "$FW" claim
+expect "...each one owner/repo" 2 "claim: expected --repos <owner/repo>" -- "$FW" claim --repos example
 mkdir "$ISSUE_WAVE_STATE/COORDINATOR.lock"
 expect "resume-launches waits for the lease lock and fails after the bound" 1 "RESUME-LAUNCHES FAILED: lease lock" -- env FLEET_LOCK_WAIT=1 "$FW" resume-launches
 rmdir "$ISSUE_WAVE_STATE/COORDINATOR.lock"
-expect "release by a non-holder is refused" 1 "RELEASE REFUSED" -- "${B[@]}" release
-expect "--take adopts the lease" 0 "CLAIMED (adopted) coordinator lease" -- "${B[@]}" claim --take
+expect "release by a coordinator with no lease removes nothing" 0 "^RELEASE: you hold no lease$" -- "${B[@]}" release
+expect "...the holder still holds" 0 "COORDINATOR: you" -- "$FW" coordinator
+expect "--take adopts the lease" 0 "CLAIMED (adopted) coordinator lease" -- "${B[@]}" claim --take --repos example/project
 expect "the previous holder now sees the lease as not theirs" 1 "(not you)" -- "$FW" coordinator
-expect "...and takes it back with --take" 0 "CLAIMED (adopted)" -- "$FW" claim --take
-expect "another session on the same box (same state dir) is not the holder" 1 "CLAIM REFUSED" -- env FLEET_COORDINATOR=other-session "$FW" claim
-expect "...and cannot launch through the holder's token" 1 "coordinator lease held by" -- env FLEET_COORDINATOR=other-session "$FW" launch testbox nope --target-repo example/project --kind claude --brief /dev/null --cwd "$TMP"
+expect "...and takes it back with --take" 0 "CLAIMED (adopted)" -- "$FW" claim --take --repos example/project
+expect "another session on the same box (same state dir) is not the holder" 1 "CLAIM REFUSED" -- env FLEET_COORDINATOR=other-session "$FW" claim --repos example/project
+expect "...and cannot launch through the holder's token" 1 "you hold no coordinator lease" -- env FLEET_COORDINATOR=other-session "$FW" launch testbox nope --target-repo example/project --kind claude --brief /dev/null --cwd "$TMP"
 # Two adopters at once: the takeover lock serializes them, exactly one holds afterwards.
-env FLEET_COORDINATOR=race-a "$FW" claim --take >"$TMP/race-a.out" 2>&1 & ra=$!
-env FLEET_COORDINATOR=race-b "$FW" claim --take >"$TMP/race-b.out" 2>&1 & rb=$!
+env FLEET_COORDINATOR=race-a "$FW" claim --take --repos example/project >"$TMP/race-a.out" 2>&1 & ra=$!
+env FLEET_COORDINATOR=race-b "$FW" claim --take --repos example/project >"$TMP/race-b.out" 2>&1 & rb=$!
 wait "$ra" "$rb"
 holders=0
 ra=$(env FLEET_COORDINATOR=race-a "$FW" coordinator 2>&1); grep -q "COORDINATOR: you" <<<"$ra" && holders=$((holders + 1))
@@ -1451,20 +1460,20 @@ rb=$(env FLEET_COORDINATOR=race-b "$FW" coordinator 2>&1); grep -q "COORDINATOR:
 [ "$holders" -eq 1 ] && ok "concurrent takeovers leave exactly one holder" || ko "concurrent takeovers: $holders holders -- $(cat "$TMP/race-a.out" "$TMP/race-b.out")"
 [ -d "$ISSUE_WAVE_STATE/COORDINATOR.lock" ] && ko "takeover lock left behind" || ok "takeover lock released"
 mkdir "$ISSUE_WAVE_STATE/COORDINATOR.lock"
-expect "a held lease lock makes --take fail after the bounded wait" 1 "CLAIM FAILED: lease lock" -- env FLEET_LOCK_WAIT=1 "$FW" claim --take
+expect "a held lease lock makes --take fail after the bounded wait" 1 "CLAIM FAILED: lease lock" -- env FLEET_LOCK_WAIT=1 "$FW" claim --take --repos example/project
 expect "release under a held lease lock fails after the bounded wait, not silently" 1 "RELEASE FAILED: lease lock" -- env FLEET_LOCK_WAIT=1 "$FW" release
 rmdir "$ISSUE_WAVE_STATE/COORDINATOR.lock"
-"$FW" claim --take >/dev/null
+"$FW" claim --take --repos example/project >/dev/null
 mkdir -p "$TMP/state-c"; : > "$TMP/state-c/tokens"
-expect "a token that cannot be persisted refuses the claim" 1 "CLAIM REFUSED: cannot persist" -- env ISSUE_WAVE_STATE="$TMP/state-c" FLEET_ANCHOR_STATE="$ISSUE_WAVE_STATE" FLEET_COORDINATOR=c "$FW" claim --take
-grep -q '^token=$' "$ISSUE_WAVE_STATE/COORDINATOR" && ko "an empty token reached the lease" || ok "no empty-token lease was written"
+expect "a token that cannot be persisted refuses the claim" 1 "CLAIM REFUSED: cannot persist" -- env ISSUE_WAVE_STATE="$TMP/state-c" FLEET_ANCHOR_STATE="$ISSUE_WAVE_STATE" FLEET_COORDINATOR=c "$FW" claim --take --repos example/project
+grep -qs '^token=$' "$ISSUE_WAVE_STATE"/leases/*/lease && ko "an empty token reached the lease" || ok "no empty-token lease was written"
 "$FW" release >/dev/null 2>&1
-env FLEET_COORDINATOR=fresh "$FW" claim >"$TMP/fresh-a.out" 2>&1 & fa=$!
-env FLEET_COORDINATOR=fresh "$FW" claim >"$TMP/fresh-b.out" 2>&1 & fb=$!
+env FLEET_COORDINATOR=fresh "$FW" claim --repos example/project >"$TMP/fresh-a.out" 2>&1 & fa=$!
+env FLEET_COORDINATOR=fresh "$FW" claim --repos example/project >"$TMP/fresh-b.out" 2>&1 & fb=$!
 wait "$fa" "$fb"
 expect "two first claims of one new identity leave that identity holding" 0 "COORDINATOR: you" -- env FLEET_COORDINATOR=fresh "$FW" coordinator
-env FLEET_COORDINATOR=fresh "$FW" release >/dev/null; "$FW" claim >/dev/null
-expect "an identity outside the safe set is refused, not folded" 2 "coordinator identity 'team/a' must be" -- env FLEET_COORDINATOR=team/a "$FW" claim
+env FLEET_COORDINATOR=fresh "$FW" release >/dev/null; "$FW" claim --repos example/project >/dev/null
+expect "an identity outside the safe set is refused, not folded" 2 "coordinator identity 'team/a' must be" -- env FLEET_COORDINATOR=team/a "$FW" claim --repos example/project
 chmod 555 "$ISSUE_WAVE_STATE"
 expect "release on an unwritable anchor reports the cannot-create-lock diagnostic" 1 "RELEASE FAILED: lease lock on testbox: cannot create lock" -- "$FW" release
 chmod 755 "$ISSUE_WAVE_STATE"
@@ -1473,7 +1482,7 @@ expect "coordinator after release: nobody" 3 "nobody holds" -- "$FW" coordinator
 # The lease lock is take_lock's: a lock whose recorded holder is dead (a coordinator killed mid
 # mutation, a rebooted anchor) is reclaimed, not a wedge for every later claim.
 mkdir "$ISSUE_WAVE_STATE/COORDINATOR.lock" && echo 999999 > "$ISSUE_WAVE_STATE/COORDINATOR.lock/pid"
-expect "a lease lock left by a dead holder is reclaimed by the next claim" 0 "CLAIMED coordinator lease on testbox" -- env FLEET_LOCK_WAIT=1 "$FW" claim
+expect "a lease lock left by a dead holder is reclaimed by the next claim" 0 "CLAIMED coordinator lease on testbox" -- env FLEET_LOCK_WAIT=1 "$FW" claim --repos example/project
 [ -d "$ISSUE_WAVE_STATE/COORDINATOR.lock" ] && ko "the reclaimed lease lock was left behind" || ok "...and released afterwards"
 "$FW" release >/dev/null
 # A contender's ps has already read the process start that differs from the stale record.
@@ -1484,7 +1493,7 @@ lock="$ISSUE_WAVE_STATE/COORDINATOR.lock"
 mkdir "$race" "$lock"
 printf '%s\n' "$$" > "$lock/pid"
 printf '%s\n' 'stale start' > "$lock/start"
-real_ln=$(command -v ln)
+real_mv=$(command -v mv)
 cat > "$race/ps" <<'SH'
 #!/usr/bin/env bash
 if [ "$*" = "-o lstart= -p $RACE_STALE_PID" ] && [ ! -e "$RACE_DIR/stale-ready" ]; then
@@ -1498,27 +1507,27 @@ if [ "$*" = "-o lstart= -p $RACE_STALE_PID" ] && [ ! -e "$RACE_DIR/stale-ready" 
 fi
 exec "$RACE_PS" "$@"
 SH
-cat > "$race/ln" <<'SH'
+cat > "$race/mv" <<'SH'
 #!/usr/bin/env bash
-if [ -z "$RACE_STALE_PID" ] && [ "$#" -eq 2 ] && [ "$2" = "$ISSUE_WAVE_STATE/COORDINATOR" ]; then
+if [ -z "$RACE_STALE_PID" ] && [ "$#" -eq 3 ] && [[ "$3" == "$ISSUE_WAVE_STATE"/leases/*/lease ]]; then
   : > "$RACE_DIR/successor-ready"
   for _ in $(seq 200); do
-    if [ -e "$RACE_DIR/resume-successor" ]; then exec "$RACE_LN" "$@"; fi
+    if [ -e "$RACE_DIR/resume-successor" ]; then exec "$RACE_MV" "$@"; fi
     sleep 0.1
   done
   exit 1
 fi
-exec "$RACE_LN" "$@"
+exec "$RACE_MV" "$@"
 SH
-chmod +x "$race/ps" "$race/ln"
-env PATH="$race:$PATH" RACE_DIR="$race" RACE_PS="$REAL_PS" RACE_LN="$real_ln" \
-  RACE_STALE_PID="$$" FLEET_LOCK_WAIT=0 "$FW" claim > "$race/stale.out" 2>&1 &
+chmod +x "$race/ps" "$race/mv"
+env PATH="$race:$PATH" RACE_DIR="$race" RACE_PS="$REAL_PS" RACE_MV="$real_mv" \
+  RACE_STALE_PID="$$" FLEET_LOCK_WAIT=0 "$FW" claim --repos example/project > "$race/stale.out" 2>&1 &
 later=$!
 for _ in $(seq 200); do [ -e "$race/stale-ready" ] && break; sleep 0.1; done
 [ -e "$race/stale-ready" ] || ko "the later contender never read the stale holder's process start"
-# The successor needs the ln shim but must read the stale holder's process start without pausing.
-env PATH="$race:$PATH" RACE_DIR="$race" RACE_PS="$REAL_PS" RACE_LN="$real_ln" \
-  RACE_STALE_PID= FLEET_LOCK_WAIT=0 "$FW" claim > "$race/successor.out" 2>&1 &
+# The successor needs the mv shim but must read the stale holder's process start without pausing.
+env PATH="$race:$PATH" RACE_DIR="$race" RACE_PS="$REAL_PS" RACE_MV="$real_mv" \
+  RACE_STALE_PID= FLEET_LOCK_WAIT=0 "$FW" claim --repos example/project > "$race/successor.out" 2>&1 &
 successor=$!
 for _ in $(seq 200); do [ -e "$race/successor-ready" ] && break; sleep 0.1; done
 [ -e "$race/successor-ready" ] || ko "the successor never entered the lease mutation"
@@ -1545,14 +1554,85 @@ wait "$successor" && ok "the successor completes its lease mutation" ||
 expect "claim refuses an unknown option" 2 "claim: unknown option --tak" -- "$FW" claim --tak
 # Lease and halt live on the anchor: one that does not answer is unreachable (exit 4), never a
 # refusal or a verdict about the lease.
-for verb in claim release coordinator; do
-  label=$(printf '%s' "$verb" | tr 'a-z' 'A-Z')
-  expect "$verb against an anchor that does not answer is unreachable" 4 "^$label UNREACHABLE far-anchor$" -- env FLEET_ANCHOR=far-anchor "$FW" "$verb"
+for verb in "claim --repos example/project" release coordinator; do
+  label=$(printf '%s' "${verb%% *}" | tr 'a-z' 'A-Z')
+  # shellcheck disable=SC2086  # the verb and its option are two words
+  expect "${verb%% *} against an anchor that does not answer is unreachable" 4 "^$label UNREACHABLE far-anchor$" -- env FLEET_ANCHOR=far-anchor "$FW" $verb
 done
-mkdir -p "$ISSUE_WAVE_STATE/COORDINATOR"
-expect "claim --take that cannot write the lease fails, not CLAIMED" 1 "CLAIM FAILED: could not write" -- "$FW" claim --take
-expect "a plain claim over an unwritable lease path fails too" 1 "CLAIM FAILED: could not write" -- "$FW" claim
-rmdir "$ISSUE_WAVE_STATE/COORDINATOR"
+chmod 555 "$ISSUE_WAVE_STATE/leases"
+expect "a claim that cannot write the lease fails, not CLAIMED" 1 "CLAIM FAILED: could not write" -- "$FW" claim --repos example/project
+chmod 755 "$ISSUE_WAVE_STATE/leases"
+"${B[@]}" claim --repos example/project >/dev/null
+chmod 555 "$(lease_dir example/project)"
+expect "claim --take that cannot write the lease fails too" 1 "CLAIM FAILED: could not write" -- "$FW" claim --take --repos example/project
+chmod 755 "$(lease_dir example/project)"
+expect "...and the lease it would have adopted is intact" 0 "COORDINATOR: you" -- "${B[@]}" coordinator
+"${B[@]}" release >/dev/null
+
+# THE OLD LEASE FILE: a checkout from before ludics#1429 keeps one fleet-wide lease in COORDINATOR and
+# reads no other, so while another coordinator's stands no repository is shown free; the caller's own
+# is the lease it held before it was refreshed, and its re-claim replaces it.
+printf 'host=oldbox/old-session\ntoken=someone-elses\nsince=2026-11-29T00:00:00Z\n' > "$ISSUE_WAVE_STATE/COORDINATOR"
+expect "a claim is refused while another coordinator's old fleet-wide lease stands" 1 \
+  "CLAIM REFUSED: a fleet-wide lease from before project-set leases stands at .*/COORDINATOR (oldbox/old-session since 2026-11-29T00:00:00Z)" -- "$FW" claim --repos example/project
+[ -f "$ISSUE_WAVE_STATE/COORDINATOR" ] && [ -z "$(ls "$ISSUE_WAVE_STATE/leases")" ] && ok "...the file kept, nothing claimed" || ko "the old lease file was not left as it was"
+printf 'host=testbox/test-coordinator\ntoken=%s\nsince=2026-11-29T00:00:00Z\n' "$(cat "$ISSUE_WAVE_STATE/tokens/test-coordinator")" > "$ISSUE_WAVE_STATE/COORDINATOR"
+if [ "$(id -u)" != 0 ]; then
+  chmod 555 "$ISSUE_WAVE_STATE/leases"
+  expect "its own holder's re-claim that fails keeps the old lease" 1 "CLAIM FAILED: could not write" -- "$FW" claim --repos example/project
+  [ -f "$ISSUE_WAVE_STATE/COORDINATOR" ] && ok "...the old file still standing" || ko "a failed re-claim removed the old lease file"
+  chmod 755 "$ISSUE_WAVE_STATE/leases"
+fi
+expect "its own holder re-claims with its repositories" 0 "CLAIMED coordinator lease on testbox for .*: \[example/project\]" -- "$FW" claim --repos example/project
+# THE MARKER: while a project-set lease stands, the old file is a record with an empty token, which a
+# pre-change claim and gate read as a lease held by another (their test: `[ "$held" = "$token" ]`).
+old_file="$ISSUE_WAVE_STATE/COORDINATOR"
+[ -f "$old_file" ] && grep -qx 'token=' "$old_file" && grep -q '^host=project-set leases ' "$old_file" && grep -q '^since=2' "$old_file" &&
+  ok "...and the old file is the marker now, no coordinator's token in it" || ko "the old lease file after the re-claim: $(cat "$old_file" 2>&1)"
+expect "a claim beside the marker is no old lease to wait for" 0 "CLAIMED coordinator lease on testbox for .*: \[example/other\]" -- "${B[@]}" claim --repos example/other
+"${B[@]}" release >/dev/null
+[ -f "$old_file" ] && ok "...which stays while any lease stands" || ko "the marker went with a lease that was not the last"
+# A repository is shown free only by reading every lease: an entry that is there and is no readable
+# regular file refuses the claim and reads as unread to the observers, never as holding nothing.
+held=$(lease_dir example/project); odd="$ISSUE_WAVE_STATE/leases/odd"
+for shape in unreadable directory dangling; do
+  case "$shape" in
+    unreadable) [ "$(id -u)" != 0 ] || continue; chmod 000 "$held/lease" ;;
+    directory) mkdir -p "$odd/lease" ;;
+    dangling) mkdir -p "$odd" && ln -s nowhere "$odd/lease" ;;
+  esac
+  expect "a lease entry that is $shape refuses every claim" 1 "CLAIM FAILED: cannot read every lease under .* so no repository can be shown free" -- "${B[@]}" claim --repos example/other
+  expect "...and status --json reads the leases as unread, exit 3" 3 '"leases": null' -- env -u FLEET_COORDINATOR "$FW" status --json
+  expect "...and coordinator says so, never nobody" 1 "COORDINATOR: cannot read every lease under" -- "${B[@]}" coordinator
+  chmod 644 "$held/lease"; rm -rf "${odd:?}"
+done
+"$FW" release >/dev/null
+
+# Project-set leases (ludics#1429): coordinators with disjoint sets hold leases side by side.
+C=(env FLEET_COORDINATOR=third "$FW")
+"$FW" claim --repos example/project,example/extra >/dev/null
+expect "a second coordinator claims a disjoint set beside the first" 0 "CLAIMED coordinator lease on testbox for .*: \[example/other\]" -- "${B[@]}" claim --repos example/other
+expect "coordinator lists every lease, the caller's marked" 0 "^COORDINATOR: you, .* \[example/project example/extra\]$" -- "$FW" coordinator
+grep -q "^COORDINATOR: .* \[example/other\] (not you)$" <<<"$out" && ok "...the other's with its set" || ko "the leases listed: $out"
+expect "a claim by the holder grows its set by a free repository" 0 "added example/more -- now \[example/project example/extra example/more\]" -- "$FW" claim --repos example/more
+expect "...and is refused a repository another lease holds, its own set kept" 1 "CLAIM REFUSED: example/other is in the lease of" -- "$FW" claim --repos example/new,example/other
+expect "......with nothing added, and the core project still first however a later claim orders them" 0 \
+  "CLAIMED already held .* \[example/project example/extra example/more\]$" -- "$FW" claim --repos example/more,example/project
+expect "a holder cannot adopt a second lease" 1 "CLAIM REFUSED: you already hold a lease, \[example/other\]" -- "${B[@]}" claim --take --repos example/project
+expect "--take of a free repository adopts nothing" 1 "CLAIM REFUSED: no lease holds example/free" -- "${C[@]}" claim --take --repos example/free
+expect "--take across two leases is refused" 1 "CLAIM REFUSED: example/project and example/other are in two leases" -- "${C[@]}" claim --take --repos example/project,example/other
+expect "--take adopts the one lease holding the repository, with its whole set" 0 \
+  "CLAIMED (adopted) coordinator lease on testbox for .*/third: \[example/project example/extra example/more\] -- was .*/test-coordinator" -- "${C[@]}" claim --take --repos example/extra
+expect "...and nothing else: the other lease still holds its own" 0 "^COORDINATOR: you, .* \[example/other\]$" -- "${B[@]}" coordinator
+expect "...the previous holder holds none" 1 "(not you)" -- "$FW" coordinator
+"${C[@]}" halt "red at abc1234" >/dev/null
+expect "a wave's standing halt refuses its release" 1 "RELEASE REFUSED: this wave's halt stands" -- "${C[@]}" release
+"${C[@]}" resume-launches >/dev/null
+expect "...which goes through once the halt is lifted" 0 "RELEASED coordinator lease on testbox: \[example/project example/extra example/more\]" -- "${C[@]}" release
+expect "...leaving the other wave's lease" 1 "\[example/other\] (not you)" -- "$FW" coordinator
+"${B[@]}" release >/dev/null
+[ -z "$(ls "$ISSUE_WAVE_STATE/leases")" ] && [ ! -e "$ISSUE_WAVE_STATE/COORDINATOR" ] && ok "released leases leave nothing behind, the marker included" ||
+  ko "left: $(ls -R "$ISSUE_WAVE_STATE/leases") $(cat "$ISSUE_WAVE_STATE/COORDINATOR" 2>/dev/null)"
 }
 
 section "preflight" && {
@@ -2108,9 +2188,9 @@ else ko "load over a cut payload (rc=$rc) -- got: $out -- want: $want"; fi
 }
 
 section "launch / attach / status / log with a project repo and --repo/--branch" && {
-expect "launch without a lease refuses" 1 "LAUNCH REFUSED testbox/w1: no coordinator lease" -- \
+expect "launch without a lease refuses" 1 "LAUNCH REFUSED testbox/w1: you hold no coordinator lease" -- \
   "$FW" launch testbox w1 --target-repo example/project --kind claude --brief "$brief" --repo "$proj" --branch claude/w1
-"$FW" claim >/dev/null
+"$FW" claim --repos example/project >/dev/null
 # --standing reserves only after worktree preparation, before any worker record/session exists.
 jq -n '{request_id:"launch-standing", wave:"w", worker:"w-standing", transport:"cli",
   purpose:"fixture", agent_host:"testbox", execution_host:"testbox", repository:"example/project",
@@ -2537,7 +2617,7 @@ expect "a CLI that answers the interrupt with an error: FAILED, and the message 
 [ "$(grep -c '' "$wid/input.jsonl")" -eq $((n_in + 1)) ] && ok "...only the request went in" || ko "input after a failed interrupt: $(cat "$wid/input.jsonl")"
 expect "--interrupt and --kill are refused together" 2 "unstick: --interrupt stops the turn and keeps the process" -- "$FW" unstick testbox wi --interrupt --kill
 expect "--interrupt takes no CLI arguments" 2 "unstick: --interrupt reaches a live process, which takes no CLI arguments" -- "$FW" unstick testbox wi --interrupt -- --model opus
-expect "a non-holder cannot interrupt" 1 "UNSTICK REFUSED testbox/wi: coordinator lease held by" -- env FLEET_COORDINATOR=other-session "$FW" unstick testbox wi --interrupt
+expect "a non-holder cannot interrupt" 1 "UNSTICK REFUSED testbox/wi: you hold no coordinator lease" -- env FLEET_COORDINATOR=other-session "$FW" unstick testbox wi --interrupt
 "$FW" unstick testbox wi --message "$TMP/msg.md" --kill >/dev/null; settle wi
 expect "an ended worker refuses --interrupt: it never falls back to a resume" 1 "UNSTICK REFUSED testbox/wi: --interrupt reaches only a live claude worker .* EXITED(0) .* nothing was sent" -- "$FW" unstick testbox wi --interrupt --message "$TMP/msg.md"
 grep -q '^resumes=1$' "$wid/meta" && [ -f "$wid/exit" ] && ok "...and did not resume it" || ko "a refused interrupt resumed: $(cat "$wid/meta")"
@@ -2613,8 +2693,8 @@ expect "unstick refuses when the recorded worktree is gone, before touching the 
 [ -f "$ISSUE_WAVE_STATE/workers/wo/exit" ] && [ "$(cat "$ISSUE_WAVE_STATE/workers/wo/exit")" = 0 ] && cmp -s "$ISSUE_WAVE_STATE/workers/wo/meta" "$TMP/wo.meta" && ok "the exit record survived and stale .prev files were not restored over it" || ko "exit/meta changed by the refused unstick: $(cat "$ISSUE_WAVE_STATE/workers/wo/exit")"
 rm -f "$ISSUE_WAVE_STATE/workers/wo/exit.prev" "$ISSUE_WAVE_STATE/workers/wo/meta.prev"
 mv "$proj.moved" "$proj"
-expect "a non-holder cannot unstick" 1 "UNSTICK REFUSED testbox/wo: coordinator lease held by" -- env FLEET_COORDINATOR=other-session "$FW" unstick testbox wo --message "$TMP/msg.md"
-expect "...and as a step of execution assign it exits the lost lease status (ludics#1234)" 6 "UNSTICK REFUSED testbox/wo: coordinator lease held by" -- \
+expect "a non-holder cannot unstick" 1 "UNSTICK REFUSED testbox/wo: you hold no coordinator lease" -- env FLEET_COORDINATOR=other-session "$FW" unstick testbox wo --message "$TMP/msg.md"
+expect "...and as a step of execution assign it exits the lost lease status (ludics#1234)" 6 "UNSTICK REFUSED testbox/wo: you hold no coordinator lease" -- \
   env LUDICS_EXECUTION_ASSIGN_STEP=1 FLEET_COORDINATOR=other-session "$FW" unstick testbox wo --message "$TMP/msg.md"
 
 printf 'SLEEP 5\n' > "$TMP/slow5.md"
@@ -3026,18 +3106,19 @@ expect_exact "...and one under a four-space indent (indented code, not a fence)"
 
 section "halt" && {
 need_lease
-mkdir -p "$ISSUE_WAVE_STATE/HALT"
+wave_halt="$(lease_dir example/project)/HALT"
+mkdir -p "$wave_halt"
 expect "halt refuses an unread existing marker before writing" 1 "HALT FAILED: cannot read" -- "$FW" halt "unwritable"
-rmdir "$ISSUE_WAVE_STATE/HALT"
+rmdir "$wave_halt"
 expect "native gate accepts the lease holder" 0 "" -- "$FW" gate --target-repo example/project
-expect "native gate refuses another coordinator" 1 "coordinator lease held" -- "${B[@]}" gate --target-repo example/project
+expect "native gate refuses a coordinator with no lease" 1 "you hold no coordinator lease" -- "${B[@]}" gate --target-repo example/project
 expect "native gate rejects unknown flags" 2 "gate: expected" -- "$FW" gate --target-repo example/project --oops
 expect "halted reports open" 0 "launches open" -- "$FW" halted
 expect "halt records the reason" 0 "HALTED: launches refused" -- "$FW" halt "master red at abc123, owner: coordinator"
 expect "halted reports the reason, exit 1" 1 "HALTED .*master red at abc123" -- "$FW" halted
 expect "native gate refuses while halted" 1 "launches halted" -- "$FW" gate --target-repo example/project
 expect "native triage gate allows the holder during halt" 0 "" -- "$FW" gate --target-repo example/project --force
-expect "native triage gate still refuses a non-holder" 1 "coordinator lease held" -- "${B[@]}" gate --target-repo example/project --force
+expect "native triage gate still refuses a non-holder" 1 "you hold no coordinator lease" -- "${B[@]}" gate --target-repo example/project --force
 expect "launch refuses while halted" 1 "LAUNCH REFUSED testbox/h1: launches halted -- .*master red" -- "$FW" launch testbox h1 --target-repo example/project --kind claude --brief "$brief" --cwd "$proj"
 expect "--force launches anyway (the triage worker)" 0 "LAUNCHED testbox/h1" -- "$FW" launch testbox h1 --target-repo example/project --kind claude --brief "$brief" --cwd "$proj" --force
 settle h1
@@ -3045,26 +3126,56 @@ expect "resume-launches clears it" 0 "RESUMED launches" -- "$FW" resume-launches
 expect "launch works again" 0 "LAUNCHED testbox/h2" -- "$FW" launch testbox h2 --target-repo example/project --kind claude --brief "$brief" --cwd "$proj"
 settle h2
 "$FW" halt "adopted mid-halt" >/dev/null
-"${B[@]}" claim --take >/dev/null
+"${B[@]}" claim --take --repos example/project >/dev/null
 expect "a coordinator adopting the lease inherits the halt" 1 "LAUNCH REFUSED testbox/h3: launches halted -- .*adopted mid-halt" -- \
   "${B[@]}" launch testbox h3 --target-repo example/project --kind claude --brief "$brief" --cwd "$proj"
 expect "...and reads it with halted" 1 "HALTED .*adopted mid-halt" -- "${B[@]}" halted
-"$FW" claim --take >/dev/null; "$FW" resume-launches >/dev/null
+"$FW" claim --take --repos example/project >/dev/null; "$FW" resume-launches >/dev/null
 expect "halt needs a reason" 2 "halt: give the reason" -- "$FW" halt
 expect "resume-launches with no halt says so, exit 0" 0 "^launches were not halted$" -- "$FW" resume-launches
 # A marker written before halts carried an identity (1b80779): its first line stays the halt's
 # generation -- the registry binds a triage reservation to it -- and a later halt appends an update.
 printf '2026-09-01T00:00:00Z legacy reason with no identity\n' > "$ISSUE_WAVE_STATE/HALT"
-expect "a halt over a legacy marker keeps it, appending the update" 0 "^HALTED: launches refused until resume-launches -- newer reason$" -- "$FW" halt "newer reason"
+expect "a halt over a legacy marker keeps it, appending the update" 0 "^HALTED fleet-wide: launches refused until resume-launches -- newer reason$" -- "$FW" halt --fleet "newer reason"
 [ "$(head -n 1 "$ISSUE_WAVE_STATE/HALT")" = "2026-09-01T00:00:00Z legacy reason with no identity" ] &&
   grep -Eq '^update [0-9T:-]+Z newer reason$' "$ISSUE_WAVE_STATE/HALT" && ok "...first line kept, update appended" || ko "legacy marker rewritten: $(cat "$ISSUE_WAVE_STATE/HALT")"
-"$FW" resume-launches >/dev/null
+"$FW" resume-launches --fleet >/dev/null
 # A halt's identity outlives a re-halt (the generation the registry binds triage to).
 "$FW" halt "first reason" >/dev/null
-first_id=$(sed -n '1s/^[^ ]* id=\([^ ]*\) .*/\1/p' "$ISSUE_WAVE_STATE/HALT")
+first_id=$(sed -n '1s/^[^ ]* id=\([^ ]*\) .*/\1/p' "$wave_halt")
 "$FW" halt "second reason" >/dev/null
-[ -n "$first_id" ] && grep -q "^[^ ]* id=$first_id second reason$" "$ISSUE_WAVE_STATE/HALT" && ok "a re-halt keeps the halt's identity, with the new reason" || ko "re-halt identity: $(cat "$ISSUE_WAVE_STATE/HALT")"
+[ -n "$first_id" ] && grep -q "^[^ ]* id=$first_id second reason$" "$wave_halt" && ok "a re-halt keeps the halt's identity, with the new reason" || ko "re-halt identity: $(cat "$wave_halt")"
 "$FW" resume-launches >/dev/null
+# Two waves (ludics#1429): each launches only into its own repositories; a wave's halt stops that
+# wave alone, and the fleet-wide halt stops both. The base shim knows example/project alone, so the
+# second coordinator holds it here and this one holds example/other.
+"$FW" release >/dev/null; "$FW" claim --repos example/other >/dev/null; "${B[@]}" claim --repos example/project >/dev/null
+expect "the gate refuses a target another lease holds, naming the holder" 1 \
+  "GATE REFUSED native-worker: example/project is in the lease of .* \[example/project\] -- adopt that lease" -- "$FW" gate --target-repo Example/Project
+expect "...and a target no lease holds, naming the claim that adds it" 1 \
+  "GATE REFUSED native-worker: example/free is not in your lease \[example/other\] -- add it with .fleet-worker.sh claim --repos example/free." -- "$FW" gate --target-repo example/free
+expect "...and so does launch" 1 "LAUNCH REFUSED testbox/h4: example/project is in the lease of" -- \
+  "$FW" launch testbox h4 --target-repo example/project --kind claude --brief "$brief" --cwd "$proj"
+expect "......the lease standing: a refused target is no lost lease" 1 "example/project is in the lease of" -- "$FW" --lease-status gate --target-repo example/project
+expect "the other wave's gate passes on its own repository" 0 "" -- "${B[@]}" gate --target-repo example/project
+expect "...and it launches onto the box the two waves share" 0 "LAUNCHED testbox/h5" -- \
+  "${B[@]}" launch testbox h5 --target-repo example/project --kind claude --brief "$brief" --cwd "$proj"
+"${B[@]}" attach testbox h5 --interval 1 >/dev/null 2>&1; "${B[@]}" close testbox h5 >/dev/null 2>&1
+"$FW" halt "other red at abc1234" >/dev/null
+expect "a wave's halt refuses its own gate" 1 "GATE REFUSED native-worker: launches halted -- .*other red" -- "$FW" gate --target-repo example/other
+expect "...and leaves the other wave launching" 0 "" -- "${B[@]}" gate --target-repo example/project
+expect "......which reads launches open" 0 "^launches open$" -- "${B[@]}" halted
+expect "......and lifts no halt that is not its own" 0 "^launches were not halted$" -- "${B[@]}" resume-launches
+expect "the fleet-wide halt, set by any holder, stops the other wave" 0 "^HALTED fleet-wide: launches refused" -- "$FW" halt --fleet "anchor disk full"
+expect "...at its gate" 1 "GATE REFUSED native-worker: launches halted fleet-wide -- .*anchor disk full" -- "${B[@]}" gate --target-repo example/project
+expect "...and is the halt the halted wave reads too" 1 "^HALTED fleet-wide .*anchor disk full" -- "$FW" halted
+expect "lifting a wave's halt says the fleet-wide one still stands" 0 "^the fleet-wide halt still stands: .*anchor disk full" -- "$FW" resume-launches
+expect "status --json shows the fleet-wide halt and each lease" 0 '^{"version": 2, ' -- env -u FLEET_COORDINATOR "$FW" status --json
+[ "$(jq -r '.halt | test("anchor disk full")' <<<"$out")" = true ] && [ "$(jq -c '.leases | map(.repositories) | sort' <<<"$out")" = '[["example/other"],["example/project"]]' ] &&
+  ok "...the two leases with their sets" || ko "status --json: $(jq -c '{halt, leases}' <<<"$out")"
+expect "any holder lifts the fleet-wide halt" 0 "^RESUMED launches (was: .*anchor disk full)$" -- "${B[@]}" resume-launches --fleet
+expect "...and the other wave launches again" 0 "" -- "${B[@]}" gate --target-repo example/project
+"${B[@]}" release >/dev/null; "$FW" release >/dev/null; need_lease
 # The gate reads the lease and halt again AFTER the base read, which can take minutes: a halt
 # recorded meanwhile refuses the dispatch it would otherwise have green-lit.
 expect "a halt recorded during the gate's base read refuses the gate" 1 "GATE REFUSED native-worker: launches halted -- .*halted mid-read" -- \
@@ -3107,7 +3218,7 @@ expect "show renders the markdown view, the pipe escaped" 0 '^| ll#1 | a\\|b (c)
 grep -q '^| task | state | pr | interventions | routine_answers | relaunches |$' <<<"$out" && grep -q '^## Log$' <<<"$out" && ok "...with the table header and the log" || ko "view: $out"
 expect "another coordinator reads the board without the lease" 0 "^# Board: bw$" -- "${B[@]}" board show bw
 expect "...and without any identity" 0 "^# Board: bw$" -- env -u FLEET_COORDINATOR "$FW" board show bw
-expect "...but cannot write it" 1 "BOARD REFUSED fleet: coordinator lease held by" -- "${B[@]}" board log bw "not mine"
+expect "...but cannot write it" 1 "BOARD REFUSED fleet: you hold no coordinator lease" -- "${B[@]}" board log bw "not mine"
 expect "a writer needs an identity" 2 "no coordinator identity" -- env -u FLEET_COORDINATOR "$FW" board log bw x
 mkdir "$ISSUE_WAVE_STATE/COORDINATOR.lock"
 expect "a writer waits for the lease lock and fails after the bound" 1 "BOARD FAILED: lease lock" -- env FLEET_LOCK_WAIT=1 "$FW" board log bw x
@@ -3130,7 +3241,7 @@ expect "...anything else in interventions, with a log line" 0 '^BOARD TALLY bw: 
   ok "...the log line names the message" || ko "log: $(jq -c '.log[-1]' "$ISSUE_WAVE_STATE/boards/bw.json")"
 expect "...a task with no row refuses, naming the nearest" 1 'no task "ll#2" on the board of bw; the nearest is "ll#1"; nothing counted' -- \
   "$FW" board tally bw "ll#2" --message "$TMP/followup.md"
-expect "...another coordinator cannot tally" 1 "BOARD REFUSED fleet: coordinator lease held by" -- "${B[@]}" board tally bw "ll#1" --message "$TMP/followup.md"
+expect "...another coordinator cannot tally" 1 "BOARD REFUSED fleet: you hold no coordinator lease" -- "${B[@]}" board tally bw "ll#1" --message "$TMP/followup.md"
 expect "...and a message that is no readable file is a usage error" 2 "board tally: --message <readable file>" -- "$FW" board tally bw "ll#1" --message "$TMP/no-such.md"
 "$FW" board tally bw "ll#1" --message "$TMP/followup.md" >/dev/null & t1=$!
 "$FW" board tally bw "ll#1" --message "$TMP/followup.md" >/dev/null & t2=$!
@@ -3206,7 +3317,7 @@ expect "a native respawn counts one relaunch" 0 '^BOARD TALLY sp: "native" relau
 setup_step "could not prepare the CLI finisher row (setup)" "$FW" board set --new-row sp cli transport=cli worker=cli state=launched
 expect "a CLI-to-native finisher counts one relaunch" 0 '^BOARD TALLY sp: "cli" relaunches=1$' -- \
   "$FW" board spawned sp cli --agent f1 --transport subagent
-expect "another coordinator cannot record a spawn" 1 "BOARD REFUSED fleet: coordinator lease held by" -- \
+expect "another coordinator cannot record a spawn" 1 "BOARD REFUSED fleet: you hold no coordinator lease" -- \
   "${B[@]}" board spawned sp cli --agent f2 --transport subagent
 [ "$(jq -r '.tasks[1].fields | "\(.agent) \(.transport) \(.state) \(.relaunches)"' "$ISSUE_WAVE_STATE/boards/sp.json")" = "f1 subagent launched 1" ] &&
   ok "...the finisher is recorded and the refused spawn changes nothing" || ko "sp board: $(cat "$ISSUE_WAVE_STATE/boards/sp.json")"
@@ -3240,14 +3351,15 @@ expect "board set refuses to write launch_id directly" 1 '^BOARD REFUSED: launch
 [ "$spbefore" = "$(git hash-object "$ISSUE_WAVE_STATE/boards/sp.json")" ] &&
   ok "...refused board set launch_id writes nothing" || ko "sp set launch_id board=$(cat "$ISSUE_WAVE_STATE/boards/sp.json")"
 # status --json (ludics#1165): the observers' read through the shim, with no lease and no identity --
-# every board, each row's phase derived as check reads it, the lease's host and never its token.
-expect "status --json reads every board without the lease or any identity" 0 '^{"version": 1, ' -- \
+# every board, each row's phase derived as check reads it, each lease's host and never its token.
+expect "status --json reads every board without the lease or any identity" 0 '^{"version": 2, ' -- \
   env -u FLEET_COORDINATOR "${B[@]}" status --json
 [ "$(jq -r '.waves[] | select(.wave == "ck") | .tasks[0] | "\(.phase) \(.state_word)"' <<<"$out")" = "merged merged" ] &&
   ok "...each row with the phase check reads" || ko "status --json: $out"
-tok=$(sed -n 's/^token=//p' "$ISSUE_WAVE_STATE/COORDINATOR")
-[ -n "$tok" ] && ! grep -qF -- "$tok" <<<"$out" && [ "$(jq -r '.coordinator | keys | join(" ")' <<<"$out")" = "host since" ] &&
-  ok "...with the lease's host and since, and its token nowhere" || ko "status --json lease: $(jq -c .coordinator <<<"$out")"
+tok=$(sed -n 's/^token=//p' "$(lease_dir example/project)/lease")
+[ -n "$tok" ] && ! grep -qF -- "$tok" <<<"$out" &&
+  [ "$(jq -c '.leases | map([keys, .repositories, .halt])' <<<"$out")" = '[[["halt","host","repositories","since"],["example/project"],null]]' ] &&
+  ok "...with the lease's host, since and repositories, and its token nowhere" || ko "status --json leases: $(jq -c .leases <<<"$out")"
 expect "...and --since takes positive hours" 2 "status --json: --since takes a positive number of hours" -- "$FW" status --json --since 0
 expect "status <box> <name> is the CLI worker's read, as before" 2 "status: <box> <name> required" -- "$FW" status testbox
 # #1123: use the real conclude CLI and registry, so a JSON string mistaken for a payload-file
@@ -3389,6 +3501,25 @@ tkstamp=$("$FW" board show bw --json | jq -r '.tasks[] | select(.task == "tk-1")
   ok "...with its log line" || ko "log: $(jq -c '.log[-1]' "$ISSUE_WAVE_STATE/boards/bw.json")"
 expect "show against an anchor that does not answer is unreachable" 4 "^BOARD UNREACHABLE far-anchor$" -- env FLEET_ANCHOR=far-anchor "$FW" board show bw
 expect "...and so is a write" 4 "^BOARD UNREACHABLE far-anchor$" -- env FLEET_ANCHOR=far-anchor "$FW" board log bw x
+# THE OWNER (ludics#1429): beside another wave, a board is its own wave's to write while that wave's
+# lease lives.
+"${B[@]}" claim --repos example/other >/dev/null
+expect "a coordinator of another wave cannot write this wave's board" 1 \
+  "^BOARD REFUSED: the board of bw belongs to the lease of .*/test-coordinator since .* \[example/project\]; nothing written$" -- "${B[@]}" board log bw "not mine"
+expect "...nor start a row on it" 1 "the board of bw belongs to the lease of" -- "${B[@]}" board set --new-row bw other-row state=pending
+[ "$("$FW" board show bw --json | jq '[.tasks[] | select(.task == "other-row")] | length')" = 0 ] && ok "......none written" || ko "the refused writer added a row"
+expect "...and keeps a board of its own" 0 "^BOARD SET bw-other: " -- "${B[@]}" board set --create --new-row bw-other t1 state=pending
+expect "......which this wave cannot write" 1 "the board of bw-other belongs to the lease of .* \[example/other\]" -- "$FW" board log bw-other "not mine either"
+# Only nothing at all at the owner's lease path is a released lease: one that is there and cannot
+# be read (here a dangling link) is still an owner.
+other_lease="$(lease_dir example/other)/lease"
+mv "$other_lease" "$other_lease.kept" && ln -s nowhere "$other_lease"
+expect "a board whose owner's lease cannot be read is not taken as released" 1 \
+  "^BOARD REFUSED: the lease that owns the board of bw-other is there and cannot be read (.*); nothing written$" -- "$FW" board log bw-other "not mine either"
+rm -f "$other_lease" && mv "$other_lease.kept" "$other_lease"
+"${B[@]}" release >/dev/null
+expect "a board whose lease was released is the next writer's" 0 "^BOARD LOG bw-other: " -- "$FW" board log bw-other "taken over"
+rm -f "$ISSUE_WAVE_STATE/boards/bw-other.json"
 }
 
 section "execution run and conclude --from-run" && {
@@ -3559,6 +3690,12 @@ intdone() { # <id> <verdict>: conclude it at $ran
 # The coordinator's own correctness run WITHOUT `"integration": true` is a targeted batch as far
 # as the gate is concerned (review round 2 of #401): only the explicit field makes a source. And
 # int-a spells the repository in other letters, which is still the same GitHub repository (round 4).
+# An integration run is its repository's verdict, so only a lease holding the repository makes one
+# (ludics#1429): int-c's is refused until this lease holds o/r too.
+expect "an integration run for a repository outside the lease is refused" 1 \
+  "an integration run is its repository's verdict, and o/r is not in your lease \[example/project\]" -- \
+  "${FWX[@]}" execution run "$(intreq int-c coordinator o/r true)"
+"$FW" claim --repos o/r >/dev/null
 for spec in "int-a coordinator Example/Project pass true" "int-b coordinator example/project pass -" \
   "int-c coordinator o/r fail true" "int-d coordinator example/project timeout true"; do
   read -r int_id int_t int_repo int_v int_i <<<"$spec"
@@ -3978,11 +4115,11 @@ expect "a halted fleet starts the loop's own run" 0 "^TIP-RUN STARTED tip-g test
   "${FWT[@]}" execution tip-run "$(tipreq tip-g)" --checkout "$tco" --cpu -- sh -c 'echo "exit: 0"'
 tdir=$(sed -n "s/^TIP-RUN STARTED tip-g testbox $tip //p" <<<"$out")
 "$FW" execution list | jq -e --arg tip "$tip" '.[] | select(.request_id == "tip-g") | .tip_run == true and
-  (.history[] | select(.action == "dispatch") | .data.evidence | contains("admitted under fleet halt") and
+  (.history[] | select(.action == "dispatch") | .data.evidence | contains("admitted under halt") and
    endswith("the halt'"'"'s reason: cuda red at \($tip), rerun pending"))' >/dev/null &&
   ok "...its record marked as tip-run's, its dispatch evidence naming the halt and quoting its reason" ||
   ko "tip-g's record: $("$FW" execution list | jq -c '.[] | select(.request_id == "tip-g")')"
-expect "...while the same request reserved without tip-run's mark is refused" 1 "fleet halted; ordinary reservations refused" -- \
+expect "...while the same request reserved without tip-run's mark is refused" 1 "launches halted; ordinary reservations refused" -- \
   "${FWT[@]}" execution run "$(tipreq tip-h)"
 bash "$BG" wait "$tdir" --within 30 >/dev/null
 expect "...and the loop run concludes under the halt" 0 '"verdict": "pass"' -- "${FWT[@]}" execution conclude --from-bg-run "$tdir" --request tip-g --sha "$tip"
@@ -5839,7 +5976,7 @@ expect "...and on its other box" 0 "execution-leg: exit: 0" -- \
 [ "$(marks)" = $((n + 2)) ] && ok "...each runner run once" || ko "the triage legs ran $(marks) times (from $n)"
 expect "another worker's triage record is refused under the halt" 1 "the halt's triage has one owner, so worker rival is refused" -- \
   "${FWL[@]}" execution run "$(trq leg-rival other rival '["other"]' "a second owner")"
-expect "an ordinary run is refused under the halt" 1 "fleet halted; ordinary reservations refused" -- \
+expect "an ordinary run is refused under the halt" 1 "launches halted; ordinary reservations refused" -- \
   "${FWL[@]}" execution run "$(trq leg-ord testbox ord null)"
 expect "...so it has no record to run a leg under" 1 "unknown request_id leg-ord" -- \
   leg --request leg-ord --rev main --checkout "$lco" --worktree "$lwt" -- tools/check.sh
@@ -5915,7 +6052,7 @@ fixture_done leg-fl
 expect "a dry run needs no lease, and removes nothing" 0 "^FARSIDE WOULD-REMOVE testbox:.*/fcwts/a (t1): clean, and HEAD $la is on a branch of origin$" -- \
   env ISSUE_WAVE_STATE="$TMP/state-b" FLEET_ANCHOR_STATE="$ISSUE_WAVE_STATE" "${FWC[@]}" fcw --dry-run
 [ -d "$TMP/fcwts/a" ] && ok "...the worktree still there" || ko "a dry run removed it"
-expect "a coordinator without the lease is refused" 1 "^FARSIDE CLOSE REFUSED fcw: coordinator lease held by" -- \
+expect "a coordinator without the lease is refused" 1 "^FARSIDE CLOSE REFUSED fcw: you hold no coordinator lease" -- \
   env ISSUE_WAVE_STATE="$TMP/state-b" FLEET_ANCHOR_STATE="$ISSUE_WAVE_STATE" FLEET_COORDINATOR=rival "${FWC[@]}" fcw
 expect "past every gate the worktree goes" 0 "^FARSIDE REMOVED testbox:.*/fcwts/a (t1): HEAD $la is on a branch of origin$" -- "${FWC[@]}" fcw
 [ ! -e "$TMP/fcwts/a" ] && ok "...from the box" || ko "still there: $(ls "$TMP/fcwts")"
@@ -7828,13 +7965,13 @@ cat > "$K/bin-lease/gh" <<LEASE_GH
 #!/usr/bin/env bash
 if [ -n "\${STEAL_ON_PR_LIST:-}" ] && [ -e "\$STEAL_ON_PR_LIST" ] && [ "\$1 \$2" = "pr list" ]; then
   rm -f "\$STEAL_ON_PR_LIST"
-  FLEET_COORDINATOR=other-session "$FW" claim --take >/dev/null 2>&1 || true
+  FLEET_COORDINATOR=other-session "$FW" claim --take --repos example/project >/dev/null 2>&1 || true
 fi
 if [ -n "\${STEAL_AFTER_START_WORKER:-}" ] && [ -e "\$STEAL_AFTER_START_WORKER" ] &&
    [ "\$1" = api ] && [ "\$4" = "repos/example/project/commits/$pbase" ] &&
    [ -f "$ISSUE_WAVE_STATE/workers/\${STEAL_WORKER_NAME}/meta" ]; then
   rm -f "\$STEAL_AFTER_START_WORKER"
-  FLEET_COORDINATOR=other-session "$FW" claim --take >/dev/null 2>&1 || true
+  FLEET_COORDINATOR=other-session "$FW" claim --take --repos example/project >/dev/null 2>&1 || true
 fi
 exec "$real_gh" "\$@"
 LEASE_GH
@@ -7845,7 +7982,7 @@ if [ -n "\${STEAL_ON_REVALIDATION:-}" ] && [ -e "\$STEAL_ON_REVALIDATION" ]; the
     *" rev-parse --abbrev-ref HEAD "*)
       if FLEET_BOXES="testbox other" "$FW" execution list 2>/dev/null | jq -e --arg id "\$STEAL_REQ_ID" '.[] | select(.request_id == \$id and .state == "launching")' >/dev/null 2>&1; then
         rm -f "\$STEAL_ON_REVALIDATION"
-        FLEET_COORDINATOR=other-session "$FW" claim --take >/dev/null 2>&1 || true
+        FLEET_COORDINATOR=other-session "$FW" claim --take --repos example/project >/dev/null 2>&1 || true
         exit 1
       fi
       ;;
@@ -7868,7 +8005,7 @@ expect "lease lost at launch's initial gate stops the driver and releases its ho
   ok "...the lease was lost before any worktree, reservation or spawn" || ko "pre-start witness did not fire cleanly: $out"
 [ "$(jq -rs '[.[] | select(.task == "t90" and .turn == -1)] | last | "\(.status) \(.holds // "none") \(.launch_id // "none")"' "$K/logs/drive.jsonl")" = "lease-lost none wkv-t90-1" ] &&
   ok "...and the ledger released the slot hold with launch_id wkv-t90-1" || ko "t90 ledger: $(grep '"t90"' "$K/logs/drive.jsonl")"
-setup_step "could not reclaim coordinator lease after pre-start loss (setup)" "$FW" claim --take
+setup_step "could not reclaim coordinator lease after pre-start loss (setup)" "$FW" claim --take --repos example/project
 jq -n '{capacity:{testbox:1}, tasks:[{task:"t91", profile:"sol", host:"testbox"}]}' > "$K/queue.json"
 expect "...so the next tick launches on testbox even while t90 stays pending" 0 \
   "^DRIVE t91 launch: launch answered: WAVE LAUNCH t91: launched testbox/wk-91 " -- \
@@ -7892,7 +8029,7 @@ expect "lease lost after a worker started stops the driver without releasing its
   jq -e '.done[-1] == "launched testbox/wk-92"' "$K/prep/t92.json" >/dev/null 2>&1 &&
   [ "$(jq -rs '[.[] | select(.task == "t92" and .turn == -1)] | last | "\(.status) \(.holds // "none")"' "$K/logs/drive.jsonl")" = "launching testbox" ] &&
   ok "...the worker started and the ledger keeps holding testbox" || ko "post-start state: $(grep '"t92"' "$K/logs/drive.jsonl")"
-setup_step "could not reclaim coordinator lease after post-start loss (setup)" "$FW" claim --take
+setup_step "could not reclaim coordinator lease after post-start loss (setup)" "$FW" claim --take --repos example/project
 expect "...so the next tick raises attention and refuses to launch t93 on testbox" 0 \
   "^DRIVE ATTENTION t92 launch: a launch of the task was begun and its end was not recorded" -- \
   "${FWD[@]}" wave drive "$K/wave.json" --once
@@ -7912,7 +8049,7 @@ expect "lease lost after standing reservation without proven pre-start keeps the
 [ ! -e "$K/steal-reserved" ] &&
   [ "$(jq -rs '[.[] | select(.task == "t94" and .turn == -1)] | last | "\(.status) \(.holds // "none")"' "$K/logs/drive.jsonl")" = "launching testbox" ] &&
   ok "...the standing reservation was taken and the ledger keeps holding testbox" || ko "post-reservation state: $(grep '"t94"' "$K/logs/drive.jsonl")"
-setup_step "could not reclaim coordinator lease after post-reservation loss (setup)" "$FW" claim --take
+setup_step "could not reclaim coordinator lease after post-reservation loss (setup)" "$FW" claim --take --repos example/project
 expect "...so the next tick keeps the hold and refuses to launch t95 on testbox" 0 \
   "^DRIVE ATTENTION t94 launch: a launch of the task was begun and its end was not recorded" -- \
   "${FWD[@]}" wave drive "$K/wave.json" --once
@@ -8017,7 +8154,7 @@ expect "close validates the name" 2 "close: name must be" -- "$FW" close testbox
 expect "close takes no options" 2 "close: unknown option" -- "$FW" close testbox w1 --kill
 expect "launch refuses a feeder wait that is not a positive number" 2 "launch: FLEET_FEEDER_WAIT must be a positive number" -- env FLEET_FEEDER_WAIT=0 "$FW" launch testbox fw0 --target-repo example/project --kind claude --brief "$brief" --cwd "$proj"
 expect "...and so does unstick" 2 "unstick: FLEET_FEEDER_WAIT must be a positive number" -- env FLEET_FEEDER_WAIT=1s "$FW" unstick testbox w1 --message "$TMP/msg.md"
-expect "close is fenced by the lease" 1 "CLOSE REFUSED testbox/w1: coordinator lease held by" -- env FLEET_COORDINATOR=other-session "$FW" close testbox w1
+expect "close is fenced by the lease" 1 "CLOSE REFUSED testbox/w1: you hold no coordinator lease" -- env FLEET_COORDINATOR=other-session "$FW" close testbox w1
 expect "without FLEET_LOCAL_BOX an unrecognized host is local only to 'local'" 0 "EXITED(0) local/w1" -- env -u FLEET_LOCAL_BOX "$FW" status local w1
 out=$(env -u FLEET_LOCAL_BOX "$FW" status testbox w1 2>&1); rc=$?
 [ "$rc" -eq 4 ] && grep -q "UNREACHABLE testbox" <<<"$out" && ok "...and a named box that is not this host goes over ssh (unreachable here)" || ko "named box without local mapping: rc=$rc $out"

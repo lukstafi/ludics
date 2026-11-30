@@ -217,7 +217,8 @@ that a halt already owned, as three. So a concluded answer whose verdict is red 
 reason, before any ``TIP-RUN TIP`` line: ``TIP-RUN HALT <id> matches the standing halt: <fact>[;
 <fact>...]; the halt's reason: <reason>``. It is a note and nothing else: it changes no verdict, no
 exit status, no record and no halt. What it reads, a fail-closed allowlist:
-  - the halt: the anchor's ``$ANCHOR_STATE/HALT`` (HALT_READ), absent only as the registry's
+  - the halt that stops the caller (lease.py's ``standing_halt``: the fleet-wide one, else its
+    wave's; HALT_READ), absent only as the registry's
     ``absent`` is, when nothing at all is there (no file, no link) in a state directory that can be
     searched; a marker that is there but cannot be read (unreadable, a dangling or looping link) is
     unread, never no halt. Its text is read as the registry reads the marker (``halt_generation``,
@@ -255,7 +256,7 @@ from ludics import bgrun, cli, proc
 from ludics.fleetworker.config import Config, fetch_timeout_s
 from ludics.fleetworker import lease, revision
 from ludics.fleetworker.execution import field, gh_timeout, listing, pending_windows, record_of, records_of, same_checkout
-from ludics.fleetworker.identity import die
+from ludics.fleetworker.identity import die, my_token
 from ludics.fleetworker.leg import BASE, FLOOR, PIN, min_free_gib
 from ludics.fleetworker.preflight import refresh_box
 from ludics.fleetworker.registry import halt_generation, halt_reason, ref_name_ok
@@ -876,7 +877,7 @@ done
 # marker's path, in a state directory that can be searched: the registry's ``absent``), `halt=1`
 # then the marker's text, or `halt=unread` (a state directory that cannot be searched, or a marker
 # there that cannot be read: a non-regular file, an unreadable file, a dangling or looping link).
-HALT_READ = lease.HALT_STATE + r"""read_halt || { printf 'halt=unread\n'; exit 0; }
+HALT_READ = lease.LEASES + lease.HALT_STATE + r"""standing_halt "$(lease_of "$1")" || { printf 'halt=unread\n'; exit 0; }
 if [ "$halt_present" = 0 ]; then printf 'halt=0\n'; exit 0; fi
 printf 'halt=1\n%s\n' "$halt_text"
 """
@@ -885,7 +886,7 @@ printf 'halt=1\n%s\n' "$halt_text"
 def read_halt(cfg: Config) -> str | None | tuple[str]:
     """THE HALT NOTE's halt: the reason the standing halt's marker states, None with no halt, or
     (why,) when it could not be read (a marker the registry would refuse, as empty, included)."""
-    done = run_on(cfg, cfg.anchor, prelude(cfg, cfg.anchor) + HALT_READ, [], capture=True)
+    done = run_on(cfg, cfg.anchor, prelude(cfg, cfg.anchor) + HALT_READ, [my_token(cfg)], capture=True)
     if done.unreachable:
         return (f"the anchor {cfg.anchor} did not answer",)
     said, _, marker = done.out.partition("\n")
