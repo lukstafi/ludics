@@ -2451,6 +2451,105 @@ class Review(WaveDirCase):
         self.assertIn("changed before this confirm posted", out)
         self.assertEqual(posted_b, [])
 
+        # Interleaving C (Astra confirm round 2 #1): after confirm's initial identity check, an
+        # `at-open --again` posts a blocker but `pr-review.sh comment` loses GitHub's response
+        # (exit 3), leaving a live unposted at-open record (dry_run=False, comment=""). The
+        # waiting confirm must refuse instead of falling back to the archived clean `.r1.json`.
+        shutil.rmtree(os.path.join(self.wavedir, "reviews"))
+        with self.world(verdict="VERDICT: clean"):
+            with mock.patch.object(wavereview, "post", return_value="https://github.com/o/staging/pull/7#issuecomment-300"):
+                self.assertEqual(self.review("--acceptance", "measurement")[0], 0)
+            self.assertEqual(self.review("--acceptance", "measurement", "--dry-run", kind="confirm")[0], 0)
+
+        interleaved_c: list[int] = []
+        posted_c: list[str] = []
+
+        def land_exit3_blocker_after_initial_check(*_args: Any, **_kwargs: Any) -> int:
+            if not interleaved_c:
+                interleaved_c.append(1)
+                self.comment_rc = 3
+                try:
+                    with mock.patch.object(wavereview, "anchor_gate", return_value=0):
+                        rc_bg, out_bg, err_bg = self.review("--acceptance", "measurement", "--again")
+                        self.assertEqual(rc_bg, 4, out_bg + err_bg)
+                        self.assertIn("pr-review.sh comment exit 3", out_bg)
+                finally:
+                    self.comment_rc = 0
+            return 0
+
+        real_post = wavereview.post
+
+        def post_for_c(cfg: Any, call: Any) -> str:
+            if call.kind == "at-open":
+                return real_post(cfg, call)
+            posted_c.append(str(call.kind))
+            return "https://github.com/o/staging/pull/7#issuecomment-302"
+
+        with self.world(verdict="VERDICT: blocking (1 blocking, 0 suggestions)"):
+            with (mock.patch.object(wavereview, "anchor_gate", side_effect=land_exit3_blocker_after_initial_check),
+                  mock.patch.object(wavereview, "post", side_effect=post_for_c)):
+                rc, out, err = self.review("--acceptance", "measurement", kind="confirm")
+        self.assertEqual(interleaved_c, [1])
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("an unposted live at-open review of #7", out)
+        self.assertEqual(posted_c, [], "confirm must not post while an exit-3 live at-open is unresolved")
+        self.assertEqual(json.loads(self.read(self.stem("confirm") + ".json"))["comment"], "")
+        # Once --posted recovery resolves the exit-3 at-open, confirm invalidates its stale cache and runs the reviewer.
+        with self.world(verdict="VERDICT: blocking (1 blocking, 0 suggestions)"):
+            rc_rec, out_rec, err_rec = self.review("--acceptance", "measurement", "--posted",
+                                                   "https://github.com/o/staging/pull/7#issuecomment-301")
+            self.assertEqual(rc_rec, 0, out_rec + err_rec)
+        with self.world(verdict="VERDICT: blocking (1 blocking, 0 suggestions)"):
+            with mock.patch.object(wavereview, "post", return_value="https://github.com/o/staging/pull/7#issuecomment-303"):
+                rc, out, err = self.review("--acceptance", "measurement", kind="confirm")
+                called = len(self.claude.calls())
+        self.assertEqual((rc, called), (0, 1), out + err)
+        self.assertIn("decision=findings", out)
+
+    def test_live_confirm_refuses_when_recovered_at_open_urls_cannot_establish_order(self) -> None:
+        # Astra confirm round 2 #5: clean measurement at-open on A hits exit 3, blocking measurement
+        # at-open posts on B (#101), then A is recovered via --posted with a REST URL carrying a query
+        # string (unparseable comment ID, giving A the newest local `at`). Restoring head to A and
+        # running live confirm must refuse rather than falling back to local `at` and clearing synthetically.
+        with self.world(verdict="VERDICT: clean"):
+            self.comment_rc = 3
+            try:
+                rc, out, err = self.review("--acceptance", "measurement")
+                self.assertEqual(rc, 4, out + err)
+            finally:
+                self.comment_rc = 0
+        git("-C", os.path.join(self.dir, "repo"), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "b-order")
+        hb = git("-C", os.path.join(self.dir, "repo"), "rev-parse", "HEAD")
+        with self.world(head=hb, verdict="VERDICT: blocking (1 blocking, 0 suggestions)"):
+            with mock.patch.object(wavereview, "post", return_value="https://github.com/o/staging/pull/7#issuecomment-101"):
+                rc, out, err = self.review("--acceptance", "measurement", sha=hb)
+                self.assertEqual(rc, 0, out + err)
+        # Recover A with an unparseable query-string REST URL (newest local timestamp).
+        with self.world(head=self.base, verdict="VERDICT: clean"):
+            rc, out, err = self.review("--acceptance", "measurement", "--posted",
+                                       "https://api.github.com/repos/o/staging/issues/comments/100?foo=1")
+            self.assertEqual(rc, 0, out + err)
+        # Live confirm on A must refuse (no synthetic clearance posted, no reviewer bypassed).
+        with self.world(head=self.base, verdict="VERDICT: clean"):
+            self.shim_calls.clear()
+            rc, out, err = self.review("--acceptance", "measurement", kind="confirm")
+            called = len(self.claude.calls())
+        self.assertEqual((rc, called, self.shim_calls), (1, 0, []), out + err)
+        self.assertIn("cannot determine the latest posted at-open checkpoint of #7", out)
+        self.assertFalse(os.path.exists(self.stem("confirm") + ".json"))
+        # Control: when A carries its canonical REST URL (parseable ID 100 < B's 101) despite the newer
+        # local `at`, live confirm selects blocking B (#101) and invokes the reviewer instead of short-circuiting.
+        rec_a = json.loads(self.read(self.stem("at-open") + ".json"))
+        rec_a["comment"] = "https://api.github.com/repos/o/staging/issues/comments/100"
+        wavereview.write_atomically(self.stem("at-open") + ".json", json.dumps(rec_a) + "\n")
+        with self.world(head=self.base, verdict="VERDICT: blocking (1 blocking, 0 suggestions)"):
+            with mock.patch.object(wavereview, "post", return_value="https://github.com/o/staging/pull/7#issuecomment-102"):
+                rc, out, err = self.review("--acceptance", "measurement", kind="confirm")
+                called = len(self.claude.calls())
+        self.assertEqual((rc, called), (0, 1), out + err)
+        self.assertIn("decision=findings", out)
+        self.assertIn(f"at head `{hb}`", self.read(self.stem("confirm") + ".prompt.md"))
+
     def test_a_source_task_is_judged_against_its_brief(self) -> None:
         with self.world():
             rc, out, _ = self.review("--source", "1910", task="p8")

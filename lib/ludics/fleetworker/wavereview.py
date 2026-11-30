@@ -512,6 +512,21 @@ def confirm_short_circuits(call: Call, earlier: dict[str, Any] | None) -> bool:
             # Without numeric GitHub comment IDs on both records, never assume the prior confirm
             # predates at-open (fail closed and invoke the peer reviewer).
             since_at_open.append(prior)
+    # Any unresolved live confirm on this PR (dry_run=False, comment="") may already be posted on
+    # GitHub (e.g. exit 3); never short-circuit synthetically past it.
+    other_live_confirm = False
+    own_record = os.path.abspath(call.stem + ".json")
+    conf_name = re.compile(re.escape(call.pr) + r"-confirm-[0-9a-f]{12}(\.r[0-9]+)?\.json")
+    for path in glob.glob(glob.escape(call.path("reviews")) + f"/{call.pr}-confirm-*.json"):
+        if not conf_name.fullmatch(os.path.basename(path)) or os.path.abspath(path) == own_record:
+            continue
+        try:
+            rec = read_record(path)
+        except ValueError as exc:
+            raise call.refused(str(exc)) from None
+        if rec is not None and not rec.get("comment") and not rec.get("dry_run"):
+            other_live_confirm = True
+            break
     return (
         not verdict_of(earlier).blocks
         and (
@@ -521,6 +536,7 @@ def confirm_short_circuits(call: Call, earlier: dict[str, Any] | None) -> bool:
                 and earlier_acc == "measurement"
                 and not call.again
                 and not since_at_open
+                and not other_live_confirm
             )
         )
     )
@@ -529,15 +545,21 @@ def confirm_short_circuits(call: Call, earlier: dict[str, Any] | None) -> bool:
 def at_open_record(call: Call, *, posted_only: bool = False) -> dict[str, Any] | None:
     """The newest at-open record of this PR in the wave directory (step 5).
 
-    When ``posted_only`` is True (live confirms), only posted records are eligible — including
-    archived ``--again`` rounds (``.r<n>.json``) — so an unpublished dry-run can never mask or
-    replace a posted checkpoint. When all candidates carry distinct GitHub comment IDs, newest
-    is by comment ID; otherwise by ``at`` (breaking ties in favor of blocking).
+    When ``posted_only`` is True (live confirms):
+    - Pure ``--dry-run`` records (``dry_run=True``, empty ``comment``) are skipped so an
+      unpublished dry-run never masks or replaces a posted checkpoint.
+    - Unposted live records (``dry_run=False``, empty ``comment`` — e.g. from ``pr-review.sh
+      comment`` exit 3 or an interrupted post) refuse the confirm until posting or ``--posted``
+      recovery finishes, so a confirm never falls back to an older archived clean ``at-open``.
+    - When multiple posted ``at-open`` records exist (including archived ``.r<n>.json`` rounds),
+      selection requires distinct numeric GitHub comment IDs (``#issuecomment-<id>`` or
+      ``/issues/comments/<id>``); if local URLs cannot establish order, live confirmation refuses
+      rather than falling back to local ``at``.
     """
     found: list[dict[str, Any]] = []
     pattern = r"-at-open-[0-9a-f]{12}(\.r[0-9]+)?\.json" if posted_only else r"-at-open-[0-9a-f]{12}\.json"
     name = re.compile(re.escape(call.pr) + pattern)  # a record, not its <stem>.run.json
-    for path in glob.glob(glob.escape(call.path("reviews")) + f"/{call.pr}-at-open-*.json"):
+    for path in sorted(glob.glob(glob.escape(call.path("reviews")) + f"/{call.pr}-at-open-*.json")):
         if not name.fullmatch(os.path.basename(path)):
             continue
         try:
@@ -547,17 +569,30 @@ def at_open_record(call: Call, *, posted_only: bool = False) -> dict[str, Any] |
         if record is None or not (isinstance(record.get("sha"), str) and isinstance(record.get("at"), str)):
             continue
         if posted_only and not record.get("comment"):
-            continue
+            if record.get("dry_run"):
+                continue
+            raise call.refused(
+                f"an unposted live at-open review of #{call.pr} ({os.path.basename(path)}) is unresolved;"
+                " finish posting it (or run with --posted <URL>) before confirming"
+            )
         sibling_md = path[:-5] + ".md"
         if os.path.isfile(sibling_md):
             record = {**record, "review": sibling_md}
         found.append(record)
     if not found:
         return None
+    if len(found) == 1:
+        return found[0]
     ids = [comment_id(str(r.get("comment") or "")) for r in found]
     parsed_ids = [cid for cid in ids if cid is not None]
     if len(parsed_ids) == len(found) and len(set(parsed_ids)) == len(found):
         return max(zip(found, parsed_ids, strict=True), key=lambda pair: pair[1])[0]
+    if posted_only:
+        raise call.refused(
+            f"cannot determine the latest posted at-open checkpoint of #{call.pr} from local comment URLs"
+            " (expected distinct GitHub comment URLs ending in #issuecomment-<id> or /issues/comments/<id>);"
+            " nothing posted"
+        )
     return max(found, key=lambda r: (str(r["at"]), 1 if verdict_of(r).blocks else 0))
 
 
@@ -966,6 +1001,11 @@ def reviewed_locked(cfg: Config, call: Call) -> int:
                         f"the active posted at-open checkpoint of #{call.pr} changed before this confirm posted;"
                         " nothing posted — re-run to confirm the latest at-open"
                     )
+            if not call.posted:
+                # Mark live publication in progress right before post() so an exit 3 (ambiguous
+                # post) or crash mid-post leaves a live (dry_run=False, comment="") record even
+                # when publishing an earlier --dry-run record, holding any waiting confirm.
+                write_record(call, verdict, "", False, synthetic=synthetic, reviewed_at_open=reviewed_ref)
             comment = call.posted or post(cfg, call)
             write_atomically(call.stem + ".message.md", message_of(call, verdict, comment))
             write_record(call, verdict, comment, call.dry_run, synthetic=synthetic, reviewed_at_open=reviewed_ref)
