@@ -44,7 +44,7 @@ wakeup** when a backgrounded command finishes, plus `manage_task` (`list`, `stat
 
 Antigravity runs `run_command` inside a sandbox by default (no network and no filesystem access
 outside the active workspace, `/tmp`, and `<appDataDir>/brain/`). Fleet coordination reaches
-outside the workspace (`~/self-improve/ClaudeDesktop/sequencing_plan.md`, `~/ludics`,
+outside the workspace (`~/self-improve/plans/`, `~/ludics`,
 `~/.local/state/issue-wave/`, project checkouts and external worktrees) and over the network (`gh`,
 `ssh`, flotilla). Keep `fleet-worker.sh`, `pr-review.sh`, `peer-plan.sh`, `wake-lab.sh`, `gh`, and
 `ssh` invocations clean and prefix-matchable (literal paths, no `$(...)` or `$VAR` wrappers around
