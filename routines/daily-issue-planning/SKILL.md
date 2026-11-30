@@ -33,7 +33,7 @@ There is one plan per project group, at `~/self-improve/plans/<core>.md`, named 
 | `ludics` | `plans/ludics.md` | lukstafi/ludics, lukstafi/flotilla, lukstafi/self-improve |
 | `invargent` | `plans/invargent.md` | lukstafi/invargent |
 | `lukstafi.github.io` | `plans/lukstafi.github.io.md` | lukstafi/lukstafi.github.io, lukstafi/curious-ocaml |
-| `ppx_minidebug` | `plans/ppx_minidebug.md` | lukstafi/ppx_minidebug, and the user's open PRs to ocaml-community/notty-community (from the fork lukstafi/notty-community, whose issues are disabled) |
+| `ppx_minidebug` | `plans/ppx_minidebug.md` | lukstafi/ppx_minidebug, and the user's open PRs to ocaml-community/notty-community (from the fork lukstafi/notty-community, whose issues are disabled): list each as a PR a worker would adopt, never as an issue, since a wave reads a wavefront number as an issue |
 
 Before delegating, read the fleet once, since every plan places its items on it: the current site's `kind_of` and fleet roster, and `wake-lab.sh status`. Then spawn one subagent per group, all in one message so they run in parallel. Each brief names the group's row of the table, carries the fleet reading, and tells the subagent to:
 
@@ -41,9 +41,9 @@ Before delegating, read the fleet once, since every plan places its items on it:
 - write that one file and nothing else in `~/self-improve`, and neither commit nor push;
 - return the one-line "what changed" of its header, the narrative of the group's activity since the last run (what merged, what was filed, what closed), any milestone it corrected, and anything it could not do.
 
-An issue that waits on another group's issue names it as `owner/repo#N` and leaves its account to that group's plan. Wait for every subagent. A group whose subagent failed or returned without writing keeps yesterday's file: say so in the report, and do not write that plan yourself.
+An issue that waits on another group's issue names it as `owner/repo#N` and leaves its account to that group's plan. Wait for every subagent. A group whose subagent failed, or returned without writing, keeps yesterday's file: restore it (`git -C ~/self-improve checkout -- plans/<core>.md`) in case a partial write landed, say so in the report, and do not write that plan yourself.
 
-Then do one sync commit of all changes on ~/self-improve, its message carrying each group's narrative under the group's core name, and push. If the push does not succeed — rejected, or failing for any other reason (auth, network, remote down) — run `git -C ~/self-improve pull --rebase` once and push again. If that still fails, do not leave it silent: end your report with an explicit final line saying the plans were updated locally but not pushed, and why (the error, and any rebase conflict you left behind) — other boxes read these files live and would otherwise keep working off stale plans.
+Then do one sync commit of the plans that succeeded, its message carrying each group's narrative under the group's core name, and push. If the push does not succeed — rejected, or failing for any other reason (auth, network, remote down) — run `git -C ~/self-improve pull --rebase` once and push again. If that still fails, do not leave it silent: end your report with an explicit final line saying the plans were updated locally but not pushed, and why (the error, and any rebase conflict you left behind) — other boxes read these files live and would otherwise keep working off stale plans.
 
 This routine is started inside the ocannl-staging repository, as this one has the richest related memory and context.
 

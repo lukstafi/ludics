@@ -105,9 +105,10 @@ script; they are what the coordinator tells its workers.
 - **The plan**: `~/self-improve/plans/<core>.md`, one per project group, named after the
   group's core project (`ocannl`, `ludics`, `invargent`, `lukstafi.github.io`, `ppx_minidebug`;
   the repositories in each are listed in the `daily-issue-planning` routine), maintained daily by
-  the Daily Issue Planning task. Read the plan of each group the wave covers live at every
-  invocation - never rely on a remembered copy; it turns over fast. A wave with no group named
-  reads them all and proposes from their wavefronts together. It supplies difficulty classes (D1/D2/D3), a dependency graph,
+  the Daily Issue Planning task. A wave is bound to one repository by its `wave.json`, so read the
+  plan of the group holding that repository live at every invocation - never rely on a
+  remembered copy; it turns over fast. Asked for a wave with no project named, read them all
+  to choose the repository, then scope from that one. It supplies difficulty classes (D1/D2/D3), a dependency graph,
   a parallelism analysis, machine placement, and a ready-now wavefront. If it has a design
   questions section (see Decision gate), that too.
 - **The fleet**: `mac-studio` (Metal + cc, the reference dev box; keep SSH-launched Gemini workers
