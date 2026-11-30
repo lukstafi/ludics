@@ -112,12 +112,15 @@ SCRUBBING BOUNDARY (closed allowlist of forms):
        ``[agent]``): each exported arm's ``model`` and ``model.split("/")[0]``, wave ``profiles``
        keys of length >= 3 (when loaded from wave files), and any explicit ``--scrub <word>``
        arguments. Forms 2–6 run in one cached left-to-right pass picking the earliest start, then
-       longest span (earlier form breaks exact-span ties), extending an accepted match through any
-       overlapping built-in form (2, 4, 5, 6) that crosses past it, and resuming from the end of
-       each accepted match — so ``--scrub openai/codex`` on ``openai/codex/private-v9`` yields
-       ``[agent]``, ``--scrub gpt-6.2-sol`` on ``gpt-6.2-sol_-private`` yields ``[agent]``, and
-       ``codex/team/private-v9`` with ``team/private-v9`` and ``private-v9`` yields
-       ``[branch]/[agent]``.
+       longest span (earlier numbered form breaks exact-span ties, so ``--scrub codex/topic`` on
+       ``codex/topic`` yields ``[branch]`` while a strictly longer explicit term such as
+       ``_codex/team/private-v9`` yields ``[agent]``), and extending an accepted match through
+       any overlapping match of forms 2–6 that crosses past it without crossing a closing
+       emphasis ``_`` of an underscore-opened match — so ``--scrub openai/codex`` on
+       ``openai/codex/private-v9`` yields ``[agent]``, ``--scrub DeepMind/private-v9`` on
+       ``Google DeepMind/private-v9`` yields ``[agent]``, ``--scrub gpt-6.2-sol`` on
+       ``gpt-6.2-sol_-private`` yields ``[agent]``, and ``_codex/claude-opus_-specific`` yields
+       ``_[branch]_-specific``.
     4. Versioned model IDs (``gpt-<ver>...``, ``claude-(?:opus|sonnet|haiku|<n>)...``,
        ``gemini-<ver>...``, case-insensitive, symmetric boundaries; plain forms preserve the full
        model tail while stopping before a trailing closing ``_`` such as ``_tested gpt-6.2-sol_``,
@@ -1044,27 +1047,31 @@ def collect_dynamic_scrub_terms(
 
 
 def _scrub_tokens(text: str, dynamic_terms: tuple[str, ...]) -> tuple[str, int]:
-    """Apply dynamic-term, branch, versioned-model, and named-agent patterns in one linear pass."""
-    patterns: list[tuple[re.Pattern[str], str, bool]] = []
+    """Apply branch, dynamic-term, versioned-model, and named-agent patterns in one linear pass."""
+    # Ordered by the closed allowlist in the header (forms 2–6): arm branches win exact equal-span
+    # ties (e.g. --scrub codex/topic -> [branch]), while a strictly longer or earlier-starting
+    # dynamic term (e.g. _codex/team/private-v9) still wins by (start, -length).
+    patterns: list[tuple[re.Pattern[str], str]] = [
+        (_ARM_BRANCH_RE, "[branch]"),
+    ]
     ordered_terms = sorted((t for t in dynamic_terms if t), key=lambda s: (-len(s), s.lower()))
     if ordered_terms:
         dyn_re = re.compile(
             rf"(?i){_NON_WORD_LEFT}(?:" + "|".join(re.escape(t) for t in ordered_terms) + rf"){_NON_WORD_RIGHT}"
         )
-        patterns.append((dyn_re, "[agent]", False))
+        patterns.append((dyn_re, "[agent]"))
     patterns.extend((
-        (_ARM_BRANCH_RE, "[branch]", True),
-        (_VERSIONED_MODEL_RE, "[agent]", True),
-        (_NAMED_MODEL_VER_RE, "[agent]", True),
-        (_NAMED_AGENTS_RE, "[agent]", True),
+        (_VERSIONED_MODEL_RE, "[agent]"),
+        (_NAMED_MODEL_VER_RE, "[agent]"),
+        (_NAMED_AGENTS_RE, "[agent]"),
     ))
 
     # Cache each pattern's next match and exhaustion state until cursor passes it so repeated
-    # matches never rescan unmatched suffixes quadratically. On overlap at the same start, the
-    # longer span wins (so gpt-6.2-sol_-private beats dynamic gpt-6.2-sol, codex/w1125-999 beats
-    # dynamic codex, and _codex/team/private-v9 beats _codex/team). Whenever an accepted match
-    # crosses into any built-in match extending past it, extend end through that match so
-    # advancing cursor never exposes a trailing branch or model suffix.
+    # matches never rescan unmatched suffixes quadratically. Whenever an accepted match crosses
+    # into any overlapping match extending past it (including dynamic terms, e.g. Google
+    # DeepMind/private-v9 with --scrub DeepMind/private-v9), extend end through that match —
+    # stopping before any closing '_' delimiter of an underscore-opened match (so
+    # _codex/claude-opus_-specific preserves _-specific).
     n_pats = len(patterns)
     matches: list[re.Match[str] | None] = [None] * n_pats
     done = [False] * n_pats
@@ -1075,7 +1082,7 @@ def _scrub_tokens(text: str, dynamic_terms: tuple[str, ...]) -> tuple[str, int]:
     while cursor < len(text):
         best_idx = -1
         best_key: tuple[int, int, int] | None = None
-        for idx, (pat, _, _) in enumerate(patterns):
+        for idx, (pat, _) in enumerate(patterns):
             m = matches[idx]
             if not done[idx] and (m is None or m.start() < cursor):
                 m = pat.search(text, cursor)
@@ -1092,21 +1099,20 @@ def _scrub_tokens(text: str, dynamic_terms: tuple[str, ...]) -> tuple[str, int]:
             break
         pick = matches[best_idx]
         assert pick is not None
-        matches[best_idx] = None
         start, end = pick.start(), pick.end()
-        repl = f"{pick.group('lead') or ''}{patterns[best_idx][1]}"
+        lead = pick.group("lead") or ""
+        repl = f"{lead}{patterns[best_idx][1]}"
 
         extended = True
-        while extended:
+        while extended and end < len(text) and not (lead and text[end] == "_"):
             extended = False
-            for idx, (pat, _, is_builtin) in enumerate(patterns):
-                if not is_builtin or done[idx]:
+            for idx, (pat, _) in enumerate(patterns):
+                if done[idx]:
                     continue
                 m = matches[idx]
                 while m is not None and m.start() < end:
                     if m.end() > end:
                         end = m.end()
-                        matches[idx] = None
                         extended = True
                         break
                     m = pat.search(text, m.end())

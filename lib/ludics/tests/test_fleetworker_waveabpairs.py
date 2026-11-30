@@ -453,7 +453,7 @@ class TestScrubAndSides(unittest.TestCase):
             "Combos _Claude Opus 5.5_, _Opus 5.5_, _Codex wrote this_, _written by Claude_.\n"
             "Models _gpt-6.2-sol_, __claude-opus-5-5__, _gemini-4-neon-high_, _gpt-6.2_, _gpt-6.2-alpha--canary_.\n"
             "Multiword _work on codex/topic_, _tested gpt-6.2-sol_, _tested claude-opus-5-5_.\n"
-            "Suffix _codex/topic_-specific, __codex/topic__-specific, _codex/topic_-private, codex/topic_-private.\n"
+            "Suffix _codex/topic_-specific, __codex/topic__-specific, _codex/topic_-private, codex/topic_-private, _codex/claude-opus_-specific.\n"
             "ModelSuffix _claude-opus-5-5_-specific, _claude-opus-5-5_-private, claude-opus-5-5_-private, _gpt-6.2-sol_-specific, _gpt-6.2-alpha--canary_-specific, _gemini-4-neon-high_-specific.\n"
             "Branches _codex/w1125-999_, __gemini/w1125-1274__, codex/_, codex/w1125-999, codex/_.env-fix, gemini/__.github-actions, _codex/_.env-fix_.\n"
             "Dynamic _canaryprof_, __custom-arm-v9__, _foo_bar_, _custom/private-v9, _custom_, _codex/team/private-v9.\n"
@@ -466,7 +466,7 @@ class TestScrubAndSides(unittest.TestCase):
             "Combos _[agent]_, _[agent]_, _[agent] wrote this_, _written by [agent]_.\n"
             "Models _[agent]_, __[agent]__, _[agent]_, _[agent]_, _[agent]_.\n"
             "Multiword _work on [branch]_, _tested [agent]_, _tested [agent]_.\n"
-            "Suffix _[branch]_-specific, __[branch]__-specific, _[branch]_-private, [branch].\n"
+            "Suffix _[branch]_-specific, __[branch]__-specific, _[branch]_-private, [branch], _[branch]_-specific.\n"
             "ModelSuffix _[agent]_-specific, _[agent]_-private, [agent], _[agent]_-specific, _[agent]_-specific, _[agent]_-specific.\n"
             "Branches _[branch]_, __[branch]__, [branch], [branch], [branch], [branch], _[branch]_.\n"
             "Dynamic _[agent]_, __[agent]__, _[agent]_, [agent], _[agent]_, [agent].\n"
@@ -479,16 +479,34 @@ class TestScrubAndSides(unittest.TestCase):
             ("canaryprof", "custom-arm-v9", "foo_bar", "_custom/private-v9", "custom", "_codex/team/private-v9", "codex"),
         )
         self.assertEqual(scrubbed_agents, expected_agents)
-        self.assertEqual(agent_hits, 42)
+        self.assertEqual(agent_hits, 43)
 
-        # Discarding a longer overlapping dynamic match (team/private-v9) after an earlier
-        # branch match (codex/team) still resumes from the end of the accepted branch so a
-        # subsequent term (private-v9) redacts cleanly.
-        resumed, resumed_hits = waveabpairs.scrub_text(
+        # Exact equal-span ties follow the header's numbered precedence: arm branches (form 2)
+        # win over dynamic terms (form 3) for equal spans such as codex/topic.
+        tie_out, tie_hits = waveabpairs.scrub_text("codex/topic", ("codex/topic",))
+        self.assertEqual(tie_out, "[branch]")
+        self.assertEqual(tie_hits, 1)
+
+        # Overlapping dynamic terms extend across the accepted match (zero suffix leakage even
+        # without a shorter fallback term), while non-overlapping trailing terms still match.
+        ext_branch, ext_branch_hits = waveabpairs.scrub_text(
             "codex/team/private-v9", ("team/private-v9", "private-v9")
         )
-        self.assertEqual(resumed, "[branch]/[agent]")
-        self.assertEqual(resumed_hits, 2)
+        self.assertEqual(ext_branch, "[branch]")
+        self.assertEqual(ext_branch_hits, 1)
+        seq_branch, seq_branch_hits = waveabpairs.scrub_text(
+            "codex/team/private-v9", ("private-v9",)
+        )
+        self.assertEqual(seq_branch, "[branch]/[agent]")
+        self.assertEqual(seq_branch_hits, 2)
+
+        # An earlier vendor match crossing into an explicit scrub term extends through the
+        # explicit term so its suffix is never exposed.
+        vendor_cross, vendor_hits = waveabpairs.scrub_text(
+            "Google DeepMind/private-v9 and _Google DeepMind/private-v9_", ("DeepMind/private-v9",)
+        )
+        self.assertEqual(vendor_cross, "[agent] and _[agent]_")
+        self.assertEqual(vendor_hits, 2)
 
         # An earlier dynamic term crossing into a longer arm branch (including after spanning
         # an earlier complete branch) extends through the crossing branch's end.
