@@ -593,36 +593,6 @@ class TestScrubAndSides(unittest.TestCase):
 
         # Caching the next match and exhaustion keeps repeated matches linear rather than
         # rescanning the unmatched suffix on every iteration.
-        real_branch_re = cast(re.Pattern[str], getattr(waveabpairs, "_ARM_BRANCH_RE"))
-
-        class _CountingPattern:
-            def __init__(self) -> None:
-                self.calls = 0
-
-            def search(self, text: str, pos: int = 0) -> re.Match[str] | None:
-                self.calls += 1
-                return real_branch_re.search(text, pos)
-
-        counter = _CountingPattern()
-        with mock.patch.object(waveabpairs, "_ARM_BRANCH_RE", counter):
-            repeated, rep_hits = waveabpairs.scrub_text("gpt-6.2-sol " * 200 + "codex/w1-1", ("gpt-6.2-sol",))
-        self.assertEqual(repeated, "[agent] [branch]")
-        self.assertEqual(rep_hits, 201)
-        self.assertEqual(counter.calls, 1)
-
-        counter2 = _CountingPattern()
-        with mock.patch.object(waveabpairs, "_ARM_BRANCH_RE", counter2):
-            no_branch, nb_hits = waveabpairs.scrub_text("gpt-6.2-sol " * 200, ("gpt-6.2-sol",))
-        self.assertEqual(no_branch, "[agent] ")
-        self.assertEqual(nb_hits, 200)
-        self.assertEqual(counter2.calls, 1)
-
-        # Overlap extension must keep built-in versioned-model and nested branch matching
-        # strictly linear as n grows.
-        real_gpt_re = cast(re.Pattern[str], getattr(waveabpairs, "_GPT_MODEL_RE"))
-        real_claude_re = cast(re.Pattern[str], getattr(waveabpairs, "_CLAUDE_MODEL_RE"))
-        real_gemini_re = cast(re.Pattern[str], getattr(waveabpairs, "_GEMINI_MODEL_RE"))
-
         class _MeasuringPattern:
             def __init__(self, wrapped: re.Pattern[str]) -> None:
                 self._wrapped = wrapped
@@ -636,48 +606,116 @@ class TestScrubAndSides(unittest.TestCase):
                     self.total_match_len += m.end() - m.start()
                 return m
 
+            def match(self, text: str, pos: int = 0) -> re.Match[str] | None:
+                self.calls += 1
+                m = self._wrapped.match(text, pos)
+                if m is not None:
+                    self.total_match_len += m.end() - m.start()
+                return m
+
+        def _measure_scrub(
+            sample: str, dyn_terms: tuple[str, ...], names: tuple[str, ...]
+        ) -> tuple[str, int, dict[str, _MeasuringPattern]]:
+            measurers = {
+                name: _MeasuringPattern(cast(re.Pattern[str], getattr(waveabpairs, name)))
+                for name in names
+            }
+            with contextlib.ExitStack() as stack:
+                for name, measurer in measurers.items():
+                    stack.enter_context(mock.patch.object(waveabpairs, name, measurer))
+                out, hits = waveabpairs.scrub_text(sample, dyn_terms)
+            return out, hits, measurers
+
+        branch_names = ("_ARM_BRANCH_HEAD_RE", "_ARM_BRANCH_RE", "_ARM_BRANCH_EMPH_RE")
+        repeated, rep_hits, rep_m = _measure_scrub(
+            "gpt-6.2-sol " * 200 + "codex/w1-1", ("gpt-6.2-sol",), branch_names
+        )
+        self.assertEqual(repeated, "[agent] [branch]")
+        self.assertEqual(rep_hits, 201)
+        self.assertEqual(rep_m["_ARM_BRANCH_HEAD_RE"].calls, 1)
+        self.assertEqual(rep_m["_ARM_BRANCH_RE"].calls, 1)
+
+        no_branch, nb_hits, nb_m = _measure_scrub(
+            "gpt-6.2-sol " * 200, ("gpt-6.2-sol",), branch_names
+        )
+        self.assertEqual(no_branch, "[agent] ")
+        self.assertEqual(nb_hits, 200)
+        self.assertEqual(nb_m["_ARM_BRANCH_HEAD_RE"].calls, 1)
+        self.assertEqual(nb_m["_ARM_BRANCH_RE"].calls, 0)
+
+        # Overlap extension and lazy head expansion must keep built-in versioned-model and
+        # branch matching strictly linear as n grows, including repeated emphasized sequences.
+        model_names = (
+            "_GPT_HEAD_RE",
+            "_GPT_MODEL_RE",
+            "_GPT_MODEL_EMPH_RE",
+            "_CLAUDE_HEAD_RE",
+            "_CLAUDE_MODEL_RE",
+            "_CLAUDE_MODEL_EMPH_RE",
+            "_GEMINI_HEAD_RE",
+            "_GEMINI_MODEL_RE",
+            "_GEMINI_MODEL_EMPH_RE",
+        )
+        all_tail_names = branch_names + model_names
+
         model_lengths: list[int] = []
         for n in (20, 80):
             sample = "claude-opus/" * n + "claude-opus\n"
-            gpt_m = _MeasuringPattern(real_gpt_re)
-            claude_m = _MeasuringPattern(real_claude_re)
-            gemini_m = _MeasuringPattern(real_gemini_re)
-            with (
-                mock.patch.object(waveabpairs, "_GPT_MODEL_RE", gpt_m),
-                mock.patch.object(waveabpairs, "_CLAUDE_MODEL_RE", claude_m),
-                mock.patch.object(waveabpairs, "_GEMINI_MODEL_RE", gemini_m),
-            ):
-                scrubbed_chain, chain_hits = waveabpairs.scrub_text(sample, ("claude-opus",))
-            total_len = gpt_m.total_match_len + claude_m.total_match_len + gemini_m.total_match_len
+            scrubbed_chain, chain_hits, m_map = _measure_scrub(sample, ("claude-opus",), model_names)
+            total_len = sum(m.total_match_len for m in m_map.values())
             self.assertEqual(scrubbed_chain, "[agent]\n")
             self.assertEqual(chain_hits, 1)
-            self.assertLessEqual(total_len, len(sample))
+            self.assertLessEqual(total_len, 2 * len(sample))
             model_lengths.append(total_len)
         # 4x input growth must scale linearly (<= 5x), never quadratically (~16x).
         self.assertLess(model_lengths[1], model_lengths[0] * 5)
 
+        emph_branch_lengths: list[int] = []
+        for n in (20, 80):
+            sample = "_codex/claude-opus_/" * n + "end"
+            scrubbed_emph, emph_hits, m_map = _measure_scrub(sample, (), all_tail_names)
+            total_len = sum(m.total_match_len for m in m_map.values())
+            self.assertEqual(scrubbed_emph, "_[branch]_/" * n + "end")
+            self.assertEqual(emph_hits, n)
+            self.assertEqual(m_map["_CLAUDE_MODEL_RE"].calls, 0)
+            self.assertLessEqual(total_len, 3 * len(sample))
+            emph_branch_lengths.append(total_len)
+        self.assertLess(emph_branch_lengths[1], emph_branch_lengths[0] * 5)
+
+        emph_gemini_lengths: list[int] = []
+        for n in (20, 80):
+            sample = "_foo-gemini-4_-" * n + "end"
+            scrubbed_gem, gem_hits, m_map = _measure_scrub(sample, ("foo-gemini-4",), model_names)
+            total_len = sum(m.total_match_len for m in m_map.values())
+            self.assertEqual(scrubbed_gem, "_[agent]_-" * n + "end")
+            self.assertEqual(gem_hits, n)
+            self.assertEqual(m_map["_GEMINI_MODEL_RE"].calls, 0)
+            self.assertLessEqual(total_len, 3 * len(sample))
+            emph_gemini_lengths.append(total_len)
+        self.assertLess(emph_gemini_lengths[1], emph_gemini_lengths[0] * 5)
+
         gpt_lengths: list[int] = []
         for n in (20, 80):
             sample = "gpt-6/" * n + "private-v9"
-            gpt_measurer = _MeasuringPattern(real_gpt_re)
-            with mock.patch.object(waveabpairs, "_GPT_MODEL_RE", gpt_measurer):
-                scrubbed_gpt_chain, gpt_chain_hits = waveabpairs.scrub_text(sample, ("gpt-6",))
+            scrubbed_gpt_chain, gpt_chain_hits, m_map = _measure_scrub(
+                sample, ("gpt-6",), ("_GPT_HEAD_RE", "_GPT_MODEL_RE", "_GPT_MODEL_EMPH_RE")
+            )
+            total_len = sum(m.total_match_len for m in m_map.values())
             self.assertEqual(scrubbed_gpt_chain, "[agent]")
             self.assertEqual(gpt_chain_hits, 1)
-            self.assertLessEqual(gpt_measurer.total_match_len, 2 * len(sample))
-            gpt_lengths.append(gpt_measurer.total_match_len)
+            self.assertLessEqual(total_len, 3 * len(sample))
+            gpt_lengths.append(total_len)
         self.assertLess(gpt_lengths[1], gpt_lengths[0] * 5)
 
         branch_lengths: list[int] = []
         for n in (20, 80):
             sample = "codex/" * n + "private-v9"
-            branch_measurer = _MeasuringPattern(real_branch_re)
-            with mock.patch.object(waveabpairs, "_ARM_BRANCH_RE", branch_measurer):
-                scrubbed_branch_chain, branch_chain_hits = waveabpairs.scrub_text(sample)
+            scrubbed_branch_chain, branch_chain_hits, m_map = _measure_scrub(sample, (), branch_names)
+            total_len = sum(m.total_match_len for m in m_map.values())
             self.assertEqual(scrubbed_branch_chain, "[branch]")
             self.assertEqual(branch_chain_hits, 1)
-            self.assertLessEqual(branch_measurer.total_match_len, 2 * len(sample))
-            branch_lengths.append(branch_measurer.total_match_len)
+            self.assertLessEqual(total_len, 3 * len(sample))
+            branch_lengths.append(total_len)
         self.assertLess(branch_lengths[1], branch_lengths[0] * 5)
 
     def test_balanced_sides_and_seed_determinism(self) -> None:

@@ -234,6 +234,10 @@ def _compile_versioned_model_re(emph_body: str, plain_body: str) -> tuple[re.Pat
 
 
 _CO_AUTHORED_RE = re.compile(r"(?im)^Co-Authored-By:[^\n]*$")
+# Lazy head finders locate candidate starts in O(1) per match without scanning unbounded plain
+# tails ahead of cursor; full or emphasized tails expand on demand at the winning start or during
+# overlap extension so repeated emphasized chains (e.g. "_codex/claude-opus_/" * n) stay O(n).
+_ARM_BRANCH_HEAD_RE = re.compile(rf"(?i){_NON_WORD_LEFT}(?:codex|claude|gemini)/(?=[A-Za-z0-9_-])")
 _ARM_BRANCH_RE = re.compile(
     rf"(?i)(?<![A-Za-z0-9_])(?:(?P<lead>_+)(?:codex|claude|gemini)/{_EMPH_BRANCH_TAIL}"
     rf"|(?:codex|claude|gemini)/{_PLAIN_BRANCH_TAIL})"
@@ -241,6 +245,9 @@ _ARM_BRANCH_RE = re.compile(
 _ARM_BRANCH_EMPH_RE = re.compile(rf"(?i)(?:_+)?(?:codex|claude|gemini)/{_EMPH_BRANCH_TAIL}")
 # Split by model family so a two-segment gpt-X/Y match never masks an overlapping claude-*/...
 # or nested gpt-*/... match while keeping unbounded claude-*/... chains strictly O(n).
+_GPT_HEAD_RE = re.compile(rf"(?i){_NON_WORD_LEFT}gpt-[0-9]+")
+_CLAUDE_HEAD_RE = re.compile(rf"(?i){_NON_WORD_LEFT}claude-(?:opus|sonnet|haiku|[0-9]+)")
+_GEMINI_HEAD_RE = re.compile(rf"(?i){_NON_WORD_LEFT}gemini-[0-9]+")
 _GPT_MODEL_RE, _GPT_MODEL_EMPH_RE = _compile_versioned_model_re(_EMPH_GPT_MODEL, _PLAIN_GPT_MODEL)
 _CLAUDE_MODEL_RE, _CLAUDE_MODEL_EMPH_RE = _compile_versioned_model_re(_EMPH_CLAUDE_MODEL, _PLAIN_CLAUDE_MODEL)
 _GEMINI_MODEL_RE, _GEMINI_MODEL_EMPH_RE = _compile_versioned_model_re(_EMPH_GEMINI_MODEL, _PLAIN_GEMINI_MODEL)
@@ -1059,80 +1066,124 @@ def _scrub_tokens(text: str, dynamic_terms: tuple[str, ...]) -> tuple[str, int]:
     # Ordered by the closed allowlist in the header (forms 2–6): arm branches win exact equal-span
     # ties (e.g. --scrub codex/topic -> [branch]), while a strictly longer or earlier-starting
     # dynamic term (e.g. _codex/team/private-v9) still wins by (start, -length).
-    # Each entry is (pattern, emph_companion, replacement_token, step_mode):
-    # - emph_companion reuses the exact emphasized tail grammar when extending an underscore-opened
-    #   match so direct and overlapping matches share one delimiter rule.
+    # Each entry is (search_pat, full_pat, emph_pat, replacement_token, step_mode):
+    # - When full_pat is set, search_pat is a short head finder and the tail is expanded lazily via
+    #   full_pat.match at the earliest start (or emph_pat.match when extending an underscore-opened
+    #   match), so repeated emphasized chains never scan plain suffixes ahead of cursor.
     # - "slash": advance after the single '/' (catches nested two-segment matches like
     #   codex/claude/private-v9 and gpt-6/gpt-6/private-v9 while examining each slash-separated
     #   segment at most twice -> O(n)).
     # - "dynamic": advance by m.start() + 1 (catches chained overlapping explicit terms).
-    # - "end": advance to m.end() (greedy unbounded/single-segment matches stay strictly O(n)).
-    patterns: list[tuple[re.Pattern[str], re.Pattern[str] | None, str, Literal["slash", "dynamic", "end"]]] = [
-        (_ARM_BRANCH_RE, _ARM_BRANCH_EMPH_RE, "[branch]", "slash"),
+    # - "end": advance to min(m.end(), end) (greedy unbounded/single-segment matches stay O(n)).
+    patterns: list[
+        tuple[re.Pattern[str], re.Pattern[str] | None, re.Pattern[str] | None, str, Literal["slash", "dynamic", "end"]]
+    ] = [
+        (_ARM_BRANCH_HEAD_RE, _ARM_BRANCH_RE, _ARM_BRANCH_EMPH_RE, "[branch]", "slash"),
     ]
     ordered_terms = sorted((t for t in dynamic_terms if t), key=lambda s: (-len(s), s.lower()))
     if ordered_terms:
         dyn_re = re.compile(
             rf"(?i){_NON_WORD_LEFT}(?:" + "|".join(re.escape(t) for t in ordered_terms) + rf"){_NON_WORD_RIGHT}"
         )
-        patterns.append((dyn_re, None, "[agent]", "dynamic"))
+        patterns.append((dyn_re, None, None, "[agent]", "dynamic"))
     patterns.extend((
-        (_GPT_MODEL_RE, _GPT_MODEL_EMPH_RE, "[agent]", "slash"),
-        (_CLAUDE_MODEL_RE, _CLAUDE_MODEL_EMPH_RE, "[agent]", "end"),
-        (_GEMINI_MODEL_RE, _GEMINI_MODEL_EMPH_RE, "[agent]", "end"),
-        (_NAMED_MODEL_VER_RE, None, "[agent]", "end"),
-        (_NAMED_AGENTS_RE, None, "[agent]", "end"),
+        (_GPT_HEAD_RE, _GPT_MODEL_RE, _GPT_MODEL_EMPH_RE, "[agent]", "slash"),
+        (_CLAUDE_HEAD_RE, _CLAUDE_MODEL_RE, _CLAUDE_MODEL_EMPH_RE, "[agent]", "end"),
+        (_GEMINI_HEAD_RE, _GEMINI_MODEL_RE, _GEMINI_MODEL_EMPH_RE, "[agent]", "end"),
+        (_NAMED_MODEL_VER_RE, None, None, "[agent]", "end"),
+        (_NAMED_AGENTS_RE, None, None, "[agent]", "end"),
     ))
 
-    # Cache each pattern's next match and exhaustion state until cursor passes it so repeated
-    # matches never rescan unmatched suffixes quadratically. Whenever an accepted match crosses
-    # into any overlapping match extending past it (including dynamic terms, e.g. Google
+    # Cache each pattern's next match, expansion state, and exhaustion state until cursor passes it
+    # so repeated matches never rescan unmatched suffixes quadratically. Whenever an accepted match
+    # crosses into any overlapping match extending past it (including dynamic terms, e.g. Google
     # DeepMind/private-v9 with --scrub DeepMind/private-v9), extend end through that match —
-    # using emph_companion for built-in tails on underscore-opened matches (so
+    # expanding built-in tails with emph_pat on underscore-opened matches (so
     # _openai/codex/_.env-fix_ -> _[agent]_ and _openai/codex/topic_-specific -> _[agent]_-specific).
     n_pats = len(patterns)
     matches: list[re.Match[str] | None] = [None] * n_pats
+    expanded = [full_pat is None for _, full_pat, _, _, _ in patterns]
     done = [False] * n_pats
     parts: list[str] = []
     cursor = 0
     hits = 0
 
     while cursor < len(text):
-        best_idx = -1
-        best_key: tuple[int, int, int] | None = None
-        for idx, (pat, _, _, _) in enumerate(patterns):
+        for idx, (search_pat, full_pat, _, _, _) in enumerate(patterns):
             m = matches[idx]
             if not done[idx] and (m is None or m.start() < cursor):
-                m = pat.search(text, cursor)
+                m = search_pat.search(text, cursor)
                 matches[idx] = m
+                expanded[idx] = full_pat is None
                 if m is None:
                     done[idx] = True
-            if m is None:
-                continue
-            key = (m.start(), -(m.end() - m.start()), idx)
-            if best_key is None or key < best_key:
-                best_key = key
-                best_idx = idx
+
+        best_idx = -1
+        while True:
+            min_start: int | None = None
+            for idx in range(n_pats):
+                m = matches[idx]
+                if m is not None and (min_start is None or m.start() < min_start):
+                    min_start = m.start()
+            if min_start is None:
+                break
+            best_idx = -1
+            best_key: tuple[int, int, int] | None = None
+            invalidated = False
+            for idx, (search_pat, full_pat, _, _, _) in enumerate(patterns):
+                m = matches[idx]
+                if m is None or m.start() != min_start:
+                    continue
+                if full_pat is not None and not expanded[idx]:
+                    head_end = m.end()
+                    m = full_pat.match(text, min_start)
+                    if m is None:
+                        m = search_pat.search(text, head_end)
+                        matches[idx] = m
+                        expanded[idx] = False
+                        if m is None:
+                            done[idx] = True
+                        invalidated = True
+                        continue
+                    matches[idx] = m
+                    expanded[idx] = True
+                key = (m.start(), -(m.end() - m.start()), idx)
+                if best_key is None or key < best_key:
+                    best_key = key
+                    best_idx = idx
+            if best_idx >= 0 or not invalidated:
+                break
         if best_idx < 0:
             break
         pick = matches[best_idx]
         assert pick is not None
         start, end = pick.start(), pick.end()
         lead = pick.group("lead") or ""
-        repl = f"{lead}{patterns[best_idx][2]}"
+        repl = f"{lead}{patterns[best_idx][3]}"
 
         extended = True
         while extended and end < len(text):
             extended = False
-            for idx, (pat, emph_pat, _, step_mode) in enumerate(patterns):
+            for idx, (search_pat, full_pat, emph_pat, _, step_mode) in enumerate(patterns):
                 if done[idx]:
                     continue
                 m = matches[idx]
                 while m is not None and m.start() < end:
+                    if full_pat is not None and not expanded[idx]:
+                        exp_pat = emph_pat if (lead and emph_pat is not None) else full_pat
+                        em = exp_pat.match(text, m.start())
+                        if em is None:
+                            next_pos = min(m.end(), end)
+                            m = search_pat.search(text, next_pos)
+                            matches[idx] = m
+                            expanded[idx] = False
+                            if m is None:
+                                done[idx] = True
+                            continue
+                        m = em
+                        matches[idx] = m
+                        expanded[idx] = True
                     cand_end = m.end()
-                    if lead and emph_pat is not None and cand_end > end:
-                        em = emph_pat.match(text, m.start())
-                        cand_end = em.end() if em is not None else end
                     if cand_end > end:
                         end = cand_end
                         extended = True
@@ -1144,8 +1195,9 @@ def _scrub_tokens(text: str, dynamic_terms: tuple[str, ...]) -> tuple[str, int]:
                         next_pos = slash + 1 if slash >= 0 else min(m.end(), end)
                     else:
                         next_pos = min(m.end(), end)
-                    m = pat.search(text, next_pos)
+                    m = search_pat.search(text, next_pos)
                     matches[idx] = m
+                    expanded[idx] = full_pat is None
                     if m is None:
                         done[idx] = True
                 if extended:
