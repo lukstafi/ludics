@@ -749,6 +749,33 @@ class WaveDeliver(DeliverCase):
             self.assertEqual(rc, 0, out + err)
             self.assertEqual(self.load_delivery("t42-1")["basis"]["session"], "sess-B")
 
+    def test_legacy_untagged_attention_filename_substring_requires_explicit_session(self) -> None:
+        """An untagged legacy attention record whose filename contains '.<live session>.' as a substring
+        (e.g. session 'sess-B.old' -> 't42.w1-42.sess-B.old.0.md') must never match replacement 'sess-B'."""
+        with self.world():
+            os.makedirs(os.path.join(self.wavedir, "logs"), exist_ok=True)
+            wavedrive.append_line(
+                os.path.join(self.wavedir, "logs", "attention.jsonl"),
+                {
+                    "task": "t42",
+                    "turn": 0,
+                    "why": "legacy driver crashed after tell() before note()",
+                    "file": os.path.join(self.wavedir, "turns", "t42.w1-42.sess-B.old.0.md"),
+                },
+            )
+            self.session = "sess-B"
+            self.park_at_attention("NEEDS_DESIGN from B\n")
+
+            # Bare --turn 0 must refuse — never match ".sess-B." inside "t42.w1-42.sess-B.old.0.md".
+            rc, out, _ = self.deliver("t42", "--turn", "0", "--message", self.msg_path, "--when-ready")
+            self.assertEqual(rc, 1)
+            self.assertIn("untagged attention record without a session field", out)
+
+            # Explicit --session sess-B succeeds.
+            rc, out, err = self.deliver("t42", "--turn", "0", "--session", "sess-B", "--message", self.msg_path, "--when-ready")
+            self.assertEqual(rc, 0, out + err)
+            self.assertEqual(self.load_delivery("t42-1")["basis"]["session"], "sess-B")
+
     def test_64_hex_bound_commit_queues_lists_and_delivers(self) -> None:
         self.registry.append(exec_record("req-sha256", state="launching", worker="w1-42", box="rog-nv-linux", requested_revision=SHA64_A))
         with self.world():

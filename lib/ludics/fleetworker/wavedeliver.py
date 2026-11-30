@@ -701,23 +701,21 @@ def cmd_deliver(cfg: Config, args: list[str]) -> int:
             e for e in attentions
             if e.get("task") == task and e.get("turn") == want_turn and not (isinstance(e.get("session"), str) and e["session"])
         ]
-        if len(sessions_at_turn) > 1 or (sessions_at_turn and sessions_at_turn != [session]) or len(untagged_att) > 1:
-            shown = ", ".join(sessions_at_turn) if sessions_at_turn else "untagged attention records"
+        if len(sessions_at_turn) > 1 or (sessions_at_turn and sessions_at_turn != [session]):
+            shown = ", ".join(sessions_at_turn)
             return _refuse(
                 task,
                 f"turn {want_turn} of {task} appears in multiple sessions ({shown});"
                 f" pass --session {session} to confirm the exact session you are answering",
             )
         if untagged_att:
-            # A legacy untagged attention record lacks a session field: unless its message filename proves
-            # it belongs to the live session, require explicit --session to disambiguate.
-            att_file = str(untagged_att[0].get("file") or "")
-            if not (att_file and f".{session}." in os.path.basename(att_file)):
-                return _refuse(
-                    task,
-                    f"turn {want_turn} of {task} has a published attention record without a matching session"
-                    f"; pass --session {session} to confirm the exact session you are answering",
-                )
+            # A legacy untagged attention record lacks a session field: never infer its session from
+            # the filename (e.g. a substring match against another session name); require --session.
+            return _refuse(
+                task,
+                f"turn {want_turn} of {task} has an untagged attention record without a session field;"
+                f" pass --session {session} to confirm the exact session you are answering",
+            )
     last_turn = _turn_last(ledger, worker_sess, want_turn)
     if last_turn is None or last_turn.get("status") != "attention":
         actual = last_turn.get("status") if last_turn is not None else "unread"
