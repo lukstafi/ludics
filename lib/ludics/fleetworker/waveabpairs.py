@@ -216,26 +216,32 @@ _EMPH_MODEL_PART = (
     r"(?:[A-Za-z0-9-]|_+(?=[A-Za-z0-9])|\.(?=[A-Za-z0-9-]|_+[A-Za-z0-9]))*"
 )
 _CLAUDE_TAIL = r"(?:[A-Za-z0-9-]|_+(?=[A-Za-z0-9])|[./](?=[A-Za-z0-9-]|_+[A-Za-z0-9]))*"
-_PLAIN_VERSIONED_MODEL = (
+_PLAIN_GPT_MODEL = (
     r"gpt-[0-9]+(?:\.[0-9]+)*(?:-[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)*(?:/[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)?"
-    r"|claude-(?:opus|sonnet|haiku|[0-9]+)(?:[A-Za-z0-9._/-]*[A-Za-z0-9_-])?"
-    r"|gemini-[0-9]+(?:\.[0-9]+)*(?:-[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)*"
 )
-_EMPH_VERSIONED_MODEL = (
-    rf"gpt-[0-9]+(?:\.[0-9]+)*(?:-{_EMPH_MODEL_PART})?(?:/{_EMPH_MODEL_PART})?"
-    rf"|claude-(?:opus|sonnet|haiku|[0-9]+){_CLAUDE_TAIL}"
-    rf"|gemini-[0-9]+(?:\.[0-9]+)*(?:-{_EMPH_MODEL_PART})?"
-)
+_PLAIN_CLAUDE_MODEL = r"claude-(?:opus|sonnet|haiku|[0-9]+)(?:[A-Za-z0-9._/-]*[A-Za-z0-9_-])?"
+_PLAIN_GEMINI_MODEL = r"gemini-[0-9]+(?:\.[0-9]+)*(?:-[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)*"
+_EMPH_GPT_MODEL = rf"gpt-[0-9]+(?:\.[0-9]+)*(?:-{_EMPH_MODEL_PART})?(?:/{_EMPH_MODEL_PART})?"
+_EMPH_CLAUDE_MODEL = rf"claude-(?:opus|sonnet|haiku|[0-9]+){_CLAUDE_TAIL}"
+_EMPH_GEMINI_MODEL = rf"gemini-[0-9]+(?:\.[0-9]+)*(?:-{_EMPH_MODEL_PART})?"
+
+
+def _compile_versioned_model_re(emph_body: str, plain_body: str) -> re.Pattern[str]:
+    return re.compile(
+        rf"(?i)(?<![A-Za-z0-9_])(?:(?P<lead>_+)(?:{emph_body})|(?:{plain_body})(?<!_)){_NON_WORD_RIGHT}"
+    )
+
 
 _CO_AUTHORED_RE = re.compile(r"(?im)^Co-Authored-By:[^\n]*$")
 _ARM_BRANCH_RE = re.compile(
     rf"(?i)(?<![A-Za-z0-9_])(?:(?P<lead>_+)(?:codex|claude|gemini)/{_EMPH_BRANCH_TAIL}"
     rf"|(?:codex|claude|gemini)/{_PLAIN_BRANCH_TAIL})"
 )
-_VERSIONED_MODEL_RE = re.compile(
-    rf"(?i)(?<![A-Za-z0-9_])(?:(?P<lead>_+)(?:{_EMPH_VERSIONED_MODEL})"
-    rf"|(?:{_PLAIN_VERSIONED_MODEL})(?<!_)){_NON_WORD_RIGHT}"
-)
+# Split by model family so a two-segment gpt-X/Y match never masks an overlapping claude-*/...
+# or nested gpt-*/... match while keeping unbounded claude-*/... chains strictly O(n).
+_GPT_MODEL_RE = _compile_versioned_model_re(_EMPH_GPT_MODEL, _PLAIN_GPT_MODEL)
+_CLAUDE_MODEL_RE = _compile_versioned_model_re(_EMPH_CLAUDE_MODEL, _PLAIN_CLAUDE_MODEL)
+_GEMINI_MODEL_RE = _compile_versioned_model_re(_EMPH_GEMINI_MODEL, _PLAIN_GEMINI_MODEL)
 _NAMED_MODEL_VER_RE = re.compile(
     rf"(?i){_NON_WORD_LEFT}(?:opus|sonnet|haiku)[ \t]+[0-9]+(?:\.[0-9]+)*{_NON_WORD_RIGHT}"
 )
@@ -1065,12 +1071,13 @@ def _scrub_tokens(text: str, dynamic_terms: tuple[str, ...]) -> tuple[str, int]:
     # ties (e.g. --scrub codex/topic -> [branch]), while a strictly longer or earlier-starting
     # dynamic term (e.g. _codex/team/private-v9) still wins by (start, -length).
     # Each entry is (pattern, replacement_token, step_mode):
-    # - "branch": advance after the single '/' (catches nested arm branches like
-    #   codex/claude/private-v9 while examining each slash-separated segment at most twice -> O(n)).
+    # - "slash": advance after the single '/' (catches nested two-segment matches like
+    #   codex/claude/private-v9 and gpt-6/gpt-6/private-v9 while examining each slash-separated
+    #   segment at most twice -> O(n)).
     # - "dynamic": advance by m.start() + 1 (catches chained overlapping explicit terms).
-    # - "end": advance to m.end() (greedy built-in matches stay strictly O(n)).
-    patterns: list[tuple[re.Pattern[str], str, Literal["branch", "dynamic", "end"]]] = [
-        (_ARM_BRANCH_RE, "[branch]", "branch"),
+    # - "end": advance to m.end() (greedy unbounded/single-segment matches stay strictly O(n)).
+    patterns: list[tuple[re.Pattern[str], str, Literal["slash", "dynamic", "end"]]] = [
+        (_ARM_BRANCH_RE, "[branch]", "slash"),
     ]
     ordered_terms = sorted((t for t in dynamic_terms if t), key=lambda s: (-len(s), s.lower()))
     if ordered_terms:
@@ -1079,7 +1086,9 @@ def _scrub_tokens(text: str, dynamic_terms: tuple[str, ...]) -> tuple[str, int]:
         )
         patterns.append((dyn_re, "[agent]", "dynamic"))
     patterns.extend((
-        (_VERSIONED_MODEL_RE, "[agent]", "end"),
+        (_GPT_MODEL_RE, "[agent]", "slash"),
+        (_CLAUDE_MODEL_RE, "[agent]", "end"),
+        (_GEMINI_MODEL_RE, "[agent]", "end"),
         (_NAMED_MODEL_VER_RE, "[agent]", "end"),
         (_NAMED_AGENTS_RE, "[agent]", "end"),
     ))
@@ -1140,7 +1149,7 @@ def _scrub_tokens(text: str, dynamic_terms: tuple[str, ...]) -> tuple[str, int]:
                         break
                     if step_mode == "dynamic":
                         next_pos = m.start() + 1
-                    elif step_mode == "branch":
+                    elif step_mode == "slash":
                         slash = text.find("/", m.start(), m.end())
                         next_pos = slash + 1 if slash >= 0 else m.end()
                     else:

@@ -546,6 +546,22 @@ class TestScrubAndSides(unittest.TestCase):
         self.assertEqual(nested_branch, "[branch] and _[branch]_ and _[branch]_-specific")
         self.assertEqual(nested_hits, 3)
 
+        # Overlapping versioned models (cross-family such as gpt-6/claude-opus/private-v9 with or
+        # without --scrub gpt-6, and nested two-segment gpt chains) extend across the full span
+        # while preserving closing emphasis when underscore-opened.
+        for dyn_terms in ((), ("gpt-6",)):
+            cross_model, cross_hits = waveabpairs.scrub_text(
+                "gpt-6/claude-opus/private-v9 and _gpt-6/claude-opus/private-v9_ "
+                "and _gpt-6/claude-opus/topic_-specific and gpt-6/gpt-6/private-v9 "
+                "and gemini-4-claude-opus/private-v9",
+                dyn_terms,
+            )
+            self.assertEqual(
+                cross_model,
+                "[agent] and _[agent]_ and _[agent]_-specific and [agent] and [agent]",
+            )
+            self.assertEqual(cross_hits, 5)
+
         # Caching the next match and exhaustion keeps repeated matches linear rather than
         # rescanning the unmatched suffix on every iteration.
         real_branch_re = cast(re.Pattern[str], getattr(waveabpairs, "_ARM_BRANCH_RE"))
@@ -574,7 +590,9 @@ class TestScrubAndSides(unittest.TestCase):
 
         # Overlap extension must keep built-in versioned-model and nested branch matching
         # strictly linear as n grows.
-        real_model_re = cast(re.Pattern[str], getattr(waveabpairs, "_VERSIONED_MODEL_RE"))
+        real_gpt_re = cast(re.Pattern[str], getattr(waveabpairs, "_GPT_MODEL_RE"))
+        real_claude_re = cast(re.Pattern[str], getattr(waveabpairs, "_CLAUDE_MODEL_RE"))
+        real_gemini_re = cast(re.Pattern[str], getattr(waveabpairs, "_GEMINI_MODEL_RE"))
 
         class _MeasuringPattern:
             def __init__(self, wrapped: re.Pattern[str]) -> None:
@@ -592,15 +610,34 @@ class TestScrubAndSides(unittest.TestCase):
         model_lengths: list[int] = []
         for n in (20, 80):
             sample = "claude-opus/" * n + "claude-opus\n"
-            measurer = _MeasuringPattern(real_model_re)
-            with mock.patch.object(waveabpairs, "_VERSIONED_MODEL_RE", measurer):
+            gpt_m = _MeasuringPattern(real_gpt_re)
+            claude_m = _MeasuringPattern(real_claude_re)
+            gemini_m = _MeasuringPattern(real_gemini_re)
+            with (
+                mock.patch.object(waveabpairs, "_GPT_MODEL_RE", gpt_m),
+                mock.patch.object(waveabpairs, "_CLAUDE_MODEL_RE", claude_m),
+                mock.patch.object(waveabpairs, "_GEMINI_MODEL_RE", gemini_m),
+            ):
                 scrubbed_chain, chain_hits = waveabpairs.scrub_text(sample, ("claude-opus",))
+            total_len = gpt_m.total_match_len + claude_m.total_match_len + gemini_m.total_match_len
             self.assertEqual(scrubbed_chain, "[agent]\n")
             self.assertEqual(chain_hits, 1)
-            self.assertLessEqual(measurer.total_match_len, len(sample))
-            model_lengths.append(measurer.total_match_len)
+            self.assertLessEqual(total_len, len(sample))
+            model_lengths.append(total_len)
         # 4x input growth must scale linearly (<= 5x), never quadratically (~16x).
         self.assertLess(model_lengths[1], model_lengths[0] * 5)
+
+        gpt_lengths: list[int] = []
+        for n in (20, 80):
+            sample = "gpt-6/" * n + "private-v9"
+            gpt_measurer = _MeasuringPattern(real_gpt_re)
+            with mock.patch.object(waveabpairs, "_GPT_MODEL_RE", gpt_measurer):
+                scrubbed_gpt_chain, gpt_chain_hits = waveabpairs.scrub_text(sample, ("gpt-6",))
+            self.assertEqual(scrubbed_gpt_chain, "[agent]")
+            self.assertEqual(gpt_chain_hits, 1)
+            self.assertLessEqual(gpt_measurer.total_match_len, 2 * len(sample))
+            gpt_lengths.append(gpt_measurer.total_match_len)
+        self.assertLess(gpt_lengths[1], gpt_lengths[0] * 5)
 
         branch_lengths: list[int] = []
         for n in (20, 80):
