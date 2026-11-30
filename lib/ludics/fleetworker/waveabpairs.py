@@ -1046,32 +1046,46 @@ def collect_dynamic_scrub_terms(
     return tuple(unique)
 
 
+def _first_closing_emph(text: str, start: int, end: int) -> int | None:
+    """Return the index of the first closing underscore delimiter (_+(?![A-Za-z0-9])) in text[start:end]."""
+    pos = text.find("_", start, end)
+    while pos != -1:
+        run_end = pos + 1
+        while run_end < len(text) and text[run_end] == "_":
+            run_end += 1
+        if run_end >= len(text) or not (text[run_end].isascii() and text[run_end].isalnum()):
+            return pos
+        pos = text.find("_", run_end, end)
+    return None
+
+
 def _scrub_tokens(text: str, dynamic_terms: tuple[str, ...]) -> tuple[str, int]:
     """Apply branch, dynamic-term, versioned-model, and named-agent patterns in one linear pass."""
     # Ordered by the closed allowlist in the header (forms 2–6): arm branches win exact equal-span
     # ties (e.g. --scrub codex/topic -> [branch]), while a strictly longer or earlier-starting
     # dynamic term (e.g. _codex/team/private-v9) still wins by (start, -length).
-    patterns: list[tuple[re.Pattern[str], str]] = [
-        (_ARM_BRANCH_RE, "[branch]"),
+    # Each entry is (pattern, replacement_token, is_dynamic).
+    patterns: list[tuple[re.Pattern[str], str, bool]] = [
+        (_ARM_BRANCH_RE, "[branch]", False),
     ]
     ordered_terms = sorted((t for t in dynamic_terms if t), key=lambda s: (-len(s), s.lower()))
     if ordered_terms:
         dyn_re = re.compile(
             rf"(?i){_NON_WORD_LEFT}(?:" + "|".join(re.escape(t) for t in ordered_terms) + rf"){_NON_WORD_RIGHT}"
         )
-        patterns.append((dyn_re, "[agent]"))
+        patterns.append((dyn_re, "[agent]", True))
     patterns.extend((
-        (_VERSIONED_MODEL_RE, "[agent]"),
-        (_NAMED_MODEL_VER_RE, "[agent]"),
-        (_NAMED_AGENTS_RE, "[agent]"),
+        (_VERSIONED_MODEL_RE, "[agent]", False),
+        (_NAMED_MODEL_VER_RE, "[agent]", False),
+        (_NAMED_AGENTS_RE, "[agent]", False),
     ))
 
     # Cache each pattern's next match and exhaustion state until cursor passes it so repeated
     # matches never rescan unmatched suffixes quadratically. Whenever an accepted match crosses
     # into any overlapping match extending past it (including dynamic terms, e.g. Google
     # DeepMind/private-v9 with --scrub DeepMind/private-v9), extend end through that match —
-    # stopping before any closing '_' delimiter of an underscore-opened match (so
-    # _codex/claude-opus_-specific preserves _-specific).
+    # clamping before any closing '_' delimiter of an underscore-opened match (so
+    # _codex/claude-opus_-specific and _openai/codex/topic_-specific preserve _-specific).
     n_pats = len(patterns)
     matches: list[re.Match[str] | None] = [None] * n_pats
     done = [False] * n_pats
@@ -1082,7 +1096,7 @@ def _scrub_tokens(text: str, dynamic_terms: tuple[str, ...]) -> tuple[str, int]:
     while cursor < len(text):
         best_idx = -1
         best_key: tuple[int, int, int] | None = None
-        for idx, (pat, _) in enumerate(patterns):
+        for idx, (pat, _, _) in enumerate(patterns):
             m = matches[idx]
             if not done[idx] and (m is None or m.start() < cursor):
                 m = pat.search(text, cursor)
@@ -1106,16 +1120,25 @@ def _scrub_tokens(text: str, dynamic_terms: tuple[str, ...]) -> tuple[str, int]:
         extended = True
         while extended and end < len(text) and not (lead and text[end] == "_"):
             extended = False
-            for idx, (pat, _) in enumerate(patterns):
+            for idx, (pat, _, is_dynamic) in enumerate(patterns):
                 if done[idx]:
                     continue
                 m = matches[idx]
                 while m is not None and m.start() < end:
-                    if m.end() > end:
-                        end = m.end()
+                    cand_end = m.end()
+                    if lead and cand_end > end:
+                        close_pos = _first_closing_emph(text, end, cand_end)
+                        if close_pos is not None:
+                            cand_end = close_pos
+                    if cand_end > end:
+                        end = cand_end
                         extended = True
                         break
-                    m = pat.search(text, m.start() + 1)
+                    # Step by m.start() + 1 only for the combined dynamic alternation so chained
+                    # overlapping explicit terms (e.g. team/private + private-canary) are found;
+                    # built-in patterns are greedy and step by m.end() so total examined match
+                    # length stays strictly O(len(text)).
+                    m = pat.search(text, m.start() + 1 if is_dynamic else m.end())
                     matches[idx] = m
                     if m is None:
                         done[idx] = True

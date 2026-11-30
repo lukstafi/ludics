@@ -515,12 +515,14 @@ class TestScrubAndSides(unittest.TestCase):
         self.assertEqual(vendor_hits, 2)
 
         # An earlier dynamic term crossing into a longer arm branch (including after spanning
-        # an earlier complete branch) extends through the crossing branch's end.
+        # an earlier complete branch) extends through the crossing branch's end, clamping before
+        # a closing emphasis '_' when the accepted match was opened by leading underscores.
         crossed, crossed_hits = waveabpairs.scrub_text(
-            "openai/codex/private-v9 and _openai/codex/private-v9_", ("openai/codex",)
+            "openai/codex/private-v9 and _openai/codex/private-v9_ and _openai/codex/topic_-specific",
+            ("openai/codex",),
         )
-        self.assertEqual(crossed, "[agent] and _[agent]_")
-        self.assertEqual(crossed_hits, 2)
+        self.assertEqual(crossed, "[agent] and _[agent]_ and _[agent]_-specific")
+        self.assertEqual(crossed_hits, 3)
         multi_crossed, multi_hits = waveabpairs.scrub_text(
             "codex/topic gemini/w1125-999", ("codex/topic gemini",)
         )
@@ -561,6 +563,34 @@ class TestScrubAndSides(unittest.TestCase):
         self.assertEqual(no_branch, "[agent] ")
         self.assertEqual(nb_hits, 200)
         self.assertEqual(counter2.calls, 1)
+
+        # Overlap extension must keep built-in versioned-model matching strictly linear as n grows.
+        real_model_re = cast(re.Pattern[str], getattr(waveabpairs, "_VERSIONED_MODEL_RE"))
+
+        class _MeasuringModelPattern:
+            def __init__(self) -> None:
+                self.calls = 0
+                self.total_match_len = 0
+
+            def search(self, text: str, pos: int = 0) -> re.Match[str] | None:
+                self.calls += 1
+                m = real_model_re.search(text, pos)
+                if m is not None:
+                    self.total_match_len += m.end() - m.start()
+                return m
+
+        model_lengths: list[int] = []
+        for n in (20, 80):
+            sample = "claude-opus/" * n + "claude-opus\n"
+            measurer = _MeasuringModelPattern()
+            with mock.patch.object(waveabpairs, "_VERSIONED_MODEL_RE", measurer):
+                scrubbed_chain, chain_hits = waveabpairs.scrub_text(sample, ("claude-opus",))
+            self.assertEqual(scrubbed_chain, "[agent]\n")
+            self.assertEqual(chain_hits, 1)
+            self.assertLessEqual(measurer.total_match_len, len(sample))
+            model_lengths.append(measurer.total_match_len)
+        # 4x input growth must scale linearly (<= 5x), never quadratically (~16x).
+        self.assertLess(model_lengths[1], model_lengths[0] * 5)
 
     def test_balanced_sides_and_seed_determinism(self) -> None:
         o1, f1 = waveabpairs.assign_sides(15, 20261125)
