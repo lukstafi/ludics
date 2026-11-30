@@ -319,6 +319,10 @@ fleetworker/farside.py:CLOSE
     issue-wave/scripts/test-fleet-worker.sh preflight "the real checkout" "base gate" "coordinator lease" halt "launch /" "failure verdicts" unstick "codex workers" "gemini workers" usage
     lib/ludics/tests/test_bash_fragments.py
 
+fleetworker/farside.py:_CLAUDE_STREAM_READERS
+    issue-wave/scripts/test-fleet-worker.sh "launch /" "failure verdicts" unstick "codex workers" "gemini workers" usage
+    lib/ludics/tests/test_bash_fragments.py
+
 fleetworker/farside.py:STATUS
     issue-wave/scripts/test-fleet-worker.sh "launch /" "failure verdicts" unstick "codex workers" "gemini workers" usage
     lib/ludics/tests/test_bash_fragments.py
@@ -472,9 +476,10 @@ fleetworker/winwitness_staging.py
     lib/ludics/tests/test_fleetworker_winwitness.py
     lib/ludics/tests/test_fleetworker_winwitness_staging.py
 
-fleetworker/wave.py fleetworker/wavebrief.py fleetworker/waveprep.py fleetworker/waveloop.py fleetworker/wavereview.py fleetworker/wavelaunch.py fleetworker/waveunprep.py fleetworker/wavedrive.py fleetworker/wavedecide.py
+fleetworker/wave.py fleetworker/wavebrief.py fleetworker/waveprep.py fleetworker/waveloop.py fleetworker/wavereview.py fleetworker/wavelaunch.py fleetworker/waveunprep.py fleetworker/wavedrive.py fleetworker/wavedeliver.py fleetworker/wavedecide.py
     issue-wave/scripts/test-fleet-worker.sh "wave kit"
     lib/ludics/tests/test_fleetworker_wave.py
+    lib/ludics/tests/test_fleetworker_deliver.py
     lib/ludics/tests/test_fleetworker_wavecritiques.py
     lib/ludics/tests/test_checkprompts_cli.py
     lib/ludics/tests/test_checkprompts_cli_checks.py

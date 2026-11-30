@@ -792,7 +792,10 @@ worker, and every turn while no driver runs (`wave turn <wave.json> <task>` answ
 `WINDOWS_WITNESS_REQUEST` goes straight to coordinator attention: review it and its script, then run
 `fleet-worker.sh execution windows-witness` ([executions.md, *Coordinator recipe for a worker's
 Windows witness*](references/executions.md#coordinator-recipe-for-a-workers-windows-witness)). An
-attention turn is final for the driver: answer it by hand, and the worker's next turn is the
+attention turn is final for the driver: answer it by hand (or, when the reply must wait for an
+execution, task merge, measurement window or signal, queue it with `fleet-worker.sh wave deliver`
+rather than a coordinator-side resume helper, so the driver supersedes stale replies if an
+`EXECUTION_REBIND` or state change lands meanwhile), and the worker's next turn is the
 driver's again. Where a bullet below names `attach`, `status`, `log` or `unstick`, it is speaking of
 CLI workers; native and app workers are observed and controlled through the tools in your
 coordinator's file, never through those commands.

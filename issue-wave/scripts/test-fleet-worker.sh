@@ -2743,6 +2743,29 @@ expect "...so the name launches normally afterwards" 0 "LAUNCHED testbox/tf" -- 
 settle tf
 expect "a --replace whose tmux fails restores the previous record" 1 "tmux failed (previous record restored)" -- env SHIM_TMUX_FAIL_NEW=1 "$FW" launch testbox tf --target-repo example/project --kind claude --brief "$brief" --cwd "$proj" --replace
 expect "...and the previous worker still reads as done" 0 "EXITED(0) testbox/tf" -- "$FW" status testbox tf
+# #1410: expected-basis guard inside UNSTICK's per-worker lock before message placement or tally.
+tf_st=$("$FW" status testbox tf)
+tf_sid=$(sed -n 's/.*session=\([^ ]*\).*/\1/p' <<<"$tf_st")
+tf_res=$(sed -n 's/.*results=\([0-9]*\).*/\1/p' <<<"$tf_st")
+tf_msgs_before=$(ls "$ISSUE_WAVE_STATE/workers/tf/messages" 2>/dev/null | wc -l | tr -d ' ')
+expect "unstick --expect-session refuses on mismatch before placing a message" 1 \
+  "UNSTICK REFUSED testbox/tf: worker state moved past expected basis (session=${tf_sid}, expected wrong-sid); nothing was sent" -- \
+  "$FW" unstick testbox tf --message "$TMP/msg.md" --expect-session wrong-sid --expect-resumes 0 --expect-results "$tf_res"
+expect "unstick --expect-resumes refuses on mismatch before placing a message" 1 \
+  "UNSTICK REFUSED testbox/tf: worker state moved past expected basis (resumes=0, expected 9); nothing was sent" -- \
+  "$FW" unstick testbox tf --message "$TMP/msg.md" --expect-session "$tf_sid" --expect-resumes 9 --expect-results "$tf_res"
+expect "unstick --expect-results refuses on mismatch before placing a message" 1 \
+  "UNSTICK REFUSED testbox/tf: worker state moved past expected basis (results=${tf_res}, expected 99); nothing was sent" -- \
+  "$FW" unstick testbox tf --message "$TMP/msg.md" --expect-session "$tf_sid" --expect-resumes 0 --expect-results 99
+[ "$(ls "$ISSUE_WAVE_STATE/workers/tf/messages" 2>/dev/null | wc -l | tr -d ' ')" = "$tf_msgs_before" ] &&
+  ! ls "$ISSUE_WAVE_STATE/incoming"/tf-*.md >/dev/null 2>&1 &&
+  ok "...refused guarded unsticks placed no message and left no staged file" || ko "guarded refusal touched worker messages or incoming"
+expect "unstick --expect-* succeeds when basis matches" 0 "RESUMED testbox/tf " -- \
+  "$FW" unstick testbox tf --message "$TMP/msg.md" --expect-session "$tf_sid" --expect-resumes 0 --expect-results "$tf_res"
+settle tf
+expect "...and repeating with the old resumes=0 now refuses" 1 \
+  "UNSTICK REFUSED testbox/tf: worker state moved past expected basis (resumes=1, expected 0); nothing was sent" -- \
+  "$FW" unstick testbox tf --message "$TMP/msg.md" --expect-session "$tf_sid" --expect-resumes 0 --expect-results "$tf_res"
 expect "a stalling project fetch is bounded and refused before any record is touched" 1 "git fetch in .* timed out after 2s" -- \
   env SHIM_GIT_HANG_FETCH=1 FLEET_FETCH_TIMEOUT=2 "$FW" launch testbox fh --target-repo example/project --kind claude --brief "$brief" --repo "$proj" --branch claude/fh
 [ -d "$ISSUE_WAVE_STATE/workers/fh" ] && ko "a refused fetch left a record" || ok "no record left by the refused fetch"
@@ -7897,6 +7920,86 @@ expect "...so the next tick keeps the hold and refuses to launch t95 on testbox"
   ok "...t95 did not launch while t94 holds testbox" || ko "t95 launched despite post-reservation hold: $out"
 setup_step "could not drop t94 (setup)" "${FWK[@]}" board set wkv t94 state=dropped
 fixture_done wkv-t94-testbox-iterate
+# #1410: wave deliver (driver-owned deferred delivery) end to end:
+# 1) Normal deferred delivery (--after-execution holds until concluded, then delivers via guarded unstick).
+# 2) Registry rebind on --for-request supersedes stale delivery without touching the worker.
+# 3) Worker EXECUTION_REBIND turn landing between queueing and delivery supersedes stale delivery and
+#    surfaces in wave heartbeat as `HEARTBEAT attention <task> deliver: ...`.
+printf '# Task @@T@@\n' > "$K/tasks/t96.md"
+printf 'NEEDS_DESIGN waiting on blocker\n' > "$K/say"
+jq -n '{capacity:{testbox:1}, tasks:[{task:"t96", profile:"sol", host:"testbox"}]}' > "$K/queue.json"
+expect "wave drive launches t96 for deferred delivery tests" 0 "^DRIVE t96 launch: launch answered: WAVE LAUNCH t96: launched testbox/wk-96 " -- \
+  "${FWD[@]}" wave drive "$K/wave.json" --once
+"$FW" attach testbox wk-96 --interval 1 >/dev/null 2>&1
+expect "t96 turn 0 goes to attention so the coordinator owns its parked basis" 0 \
+  "^DRIVE ATTENTION t96 turn 0: no marker this driver answers; the last line starts 'NEEDS_DESIGN'" -- \
+  "${FWD[@]}" wave drive "$K/wave.json" --once
+jq -n --arg sha "$pbase" '{request_id:"wkv-blocker-1", wave:"wkv", worker:"coordinator", transport:"coordinator", purpose:"blocking leg",
+  agent_host:"testbox", execution_host:"other", repository:"example/project", kind:"correctness", requested_revision:$sha}' > "$K/blocker-1.json"
+setup_step "could not reserve blocker-1 (setup)" env FLEET_BOX_CORRECTNESS_SLOTS="testbox=2 other=2" "${FWK[@]}" execution run "$K/blocker-1.json"
+jq -n --arg sha "$pbase" '{request_id:"wkv-t96-other-1", wave:"wkv", worker:"wk-96", transport:"cli", purpose:"t96 leg",
+  agent_host:"testbox", execution_host:"other", repository:"example/project", kind:"correctness", requested_revision:$sha}' > "$K/t96-leg.json"
+setup_step "could not reserve t96-other-1 (setup)" env FLEET_BOX_CORRECTNESS_SLOTS="testbox=2 other=2" "${FWK[@]}" execution run "$K/t96-leg.json"
+printf 'EXECUTION_ASSIGNED wkv-t96-other-1\nrevision: %s\n' "$pbase" > "$K/deliver-msg.md"
+expect "wave deliver queues a deferred reply pinned to turn 0 and request revision" 0 \
+  "^WAVE DELIVER t96: queued t96-1 (after-execution=wkv-blocker-1; basis worker=testbox/wk-96 " -- \
+  "${FWD[@]}" wave deliver "$K/wave.json" t96 --turn 0 --message "$K/deliver-msg.md" --after-execution wkv-blocker-1 --for-request "wkv-t96-other-1=$pbase"
+expect "wave deliver --list shows the pending delivery" 0 \
+  "^WAVE DELIVER t96-1 task=t96 status=pending worker=testbox/wk-96 " -- \
+  "${FWD[@]}" wave deliver "$K/wave.json" --list --task t96
+expect "while blocker-1 is active, wave drive does not deliver" 0 "^$" -- "${FWD[@]}" wave drive "$K/wave.json" --once
+# Rebind wkv-t96-other-1 in the registry before blocker-1 concludes -> stale delivery t96-1 is superseded!
+jq -n --arg sha "$moved" '{request_id:"wkv-t96-other-1", evidence:"rebased onto moved", rebound_revision:$sha}' > "$K/t96-rebind.json"
+setup_step "could not rebind wkv-t96-other-1 (setup)" "${FWK[@]}" execution rebind "$K/t96-rebind.json"
+fixture_done wkv-blocker-1
+msgs_before_rb=$(ls "$ISSUE_WAVE_STATE/workers/wk-96/messages" 2>/dev/null | wc -l | tr -d ' ')
+expect "registry rebind between queueing and delivery supersedes the stale message" 0 \
+  "^DRIVE ATTENTION t96 deliver: deferred delivery t96-1 superseded: request wkv-t96-other-1 bound commit changed" -- \
+  "${FWD[@]}" wave drive "$K/wave.json" --once
+[ "$(ls "$ISSUE_WAVE_STATE/workers/wk-96/messages" 2>/dev/null | wc -l | tr -d ' ')" = "$msgs_before_rb" ] &&
+  ok "...stale message never reached wk-96" || ko "superseded delivery reached wk-96"
+expect "wave heartbeat renders deferred delivery attention with turn label 'deliver'" 0 \
+  "^HEARTBEAT attention t96 deliver: deferred delivery t96-1 superseded:" -- \
+  "${FWK[@]}" wave heartbeat "$K/wave.json" --sleep 0
+# Now queue a fresh delivery t96-2 on the rebound SHA with --when-ready, mark ready, and verify normal delivery!
+printf 'EXECUTION_ASSIGNED wkv-t96-other-1\nrevision: %s\n' "$moved" > "$K/deliver-msg-b.md"
+printf 'EXECUTION_REBIND wkv-t96-other-1 %s\n' "$moved" > "$K/say"
+expect "wave deliver queues fresh delivery t96-2 pinned to the rebound SHA" 0 \
+  "^WAVE DELIVER t96: queued t96-2 (when-ready; basis worker=testbox/wk-96 " -- \
+  "${FWD[@]}" wave deliver "$K/wave.json" t96 --turn 0 --message "$K/deliver-msg-b.md" --when-ready --for-request "wkv-t96-other-1=$moved"
+expect "without --ready, t96-2 stays pending" 0 "^$" -- "${FWD[@]}" wave drive "$K/wave.json" --once
+expect "wave deliver --ready marks t96-2 ready" 0 "^WAVE DELIVER t96: marked ready t96-2 " -- \
+  "${FWD[@]}" wave deliver "$K/wave.json" --ready t96-2
+expect "once ready, wave drive delivers t96-2 via guarded unstick" 0 \
+  "^DRIVE t96 deliver: deliver answered: delivered t96-2 " -- \
+  "${FWD[@]}" wave drive "$K/wave.json" --once
+"$FW" attach testbox wk-96 --interval 1 >/dev/null 2>&1
+# Turn 1 emitted EXECUTION_REBIND; let wave drive read it to attention, then queue t96-3, advance wk-96
+# to turn 2 with another EXECUTION_REBIND, and prove t96-3 is superseded on turn advancement!
+expect "wk-96 turn 1 EXECUTION_REBIND reaches attention" 0 \
+  "^DRIVE ATTENTION t96 turn 1: no marker this driver answers; the last line starts 'EXECUTION_REBIND'" -- \
+  "${FWD[@]}" wave drive "$K/wave.json" --once
+expect "wave deliver queues t96-3 on turn 1" 0 "^WAVE DELIVER t96: queued t96-3 " -- \
+  "${FWD[@]}" wave deliver "$K/wave.json" t96 --turn 1 --message "$K/deliver-msg-b.md" --when-ready
+printf 'continue\n' > "$K/manual-resume.md"
+setup_step "could not resume wk-96 for turn 2 (setup)" "$FW" unstick testbox wk-96 --message "$K/manual-resume.md"
+"$FW" attach testbox wk-96 --interval 1 >/dev/null 2>&1
+setup_step "could not mark t96-3 ready (setup)" "${FWD[@]}" wave deliver "$K/wave.json" --ready t96-3
+msgs_before_t2=$(ls "$ISSUE_WAVE_STATE/workers/wk-96/messages" 2>/dev/null | wc -l | tr -d ' ')
+expect "a newer EXECUTION_REBIND turn supersedes queued delivery t96-3 before sending" 0 \
+  "^DRIVE ATTENTION t96 deliver: deferred delivery t96-3 superseded: newer driver record landed since queueing (turn 2 turn attention:" -- \
+  "${FWD[@]}" wave drive "$K/wave.json" --once
+[ "$(ls "$ISSUE_WAVE_STATE/workers/wk-96/messages" 2>/dev/null | wc -l | tr -d ' ')" = "$msgs_before_t2" ] &&
+  ok "...t96-3 was not delivered past turn 2's EXECUTION_REBIND" || ko "t96-3 reached wk-96 past turn 2"
+# Cancel test on turn 2.
+expect "wave deliver queues t96-4 on turn 2" 0 "^WAVE DELIVER t96: queued t96-4 " -- \
+  "${FWD[@]}" wave deliver "$K/wave.json" t96 --turn 2 --message "$K/deliver-msg-b.md" --when-ready
+expect "wave deliver --cancel cancels pending t96-4" 0 "^WAVE DELIVER t96: cancelled t96-4$" -- \
+  "${FWD[@]}" wave deliver "$K/wave.json" --cancel t96-4
+setup_step "could not drop t96 (setup)" "${FWK[@]}" board set wkv t96 state=dropped
+"$FW" close testbox wk-96 >/dev/null 2>&1
+fixture_done wkv-t96-other-1
+fixture_done wkv-t96-testbox-iterate
 rm -f "$K/queue.json"
 unset SHIM_CODEX_SAY SHIM_GH_PR_LIST
 }

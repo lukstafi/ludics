@@ -513,6 +513,7 @@ def cmd_unstick(cfg: Config, args: list[str]) -> int:
     if not valid_name(name):
         die("unstick: name must be [A-Za-z0-9._-]+")
     msg = ""
+    exp_session = exp_resumes = exp_results = ""
     kill = interrupt = given = False
     extra: list[str] = []
     rest = args[2:]
@@ -521,6 +522,21 @@ def cmd_unstick(cfg: Config, args: list[str]) -> int:
         match rest[i]:
             case "--message":
                 msg = _value(rest, i)
+                i += 1
+            case "--expect-session":
+                exp_session = _value(rest, i)
+                if not exp_session or any(c.isspace() for c in exp_session):
+                    die("unstick: --expect-session <non-whitespace session id>")
+                i += 1
+            case "--expect-resumes":
+                exp_resumes = _value(rest, i)
+                if not _DIGITS.fullmatch(exp_resumes):
+                    die("unstick: --expect-resumes <whole number>")
+                i += 1
+            case "--expect-results":
+                exp_results = _value(rest, i)
+                if not _DIGITS.fullmatch(exp_results):
+                    die("unstick: --expect-results <whole number>")
                 i += 1
             case "--kill":
                 kill = True
@@ -533,6 +549,8 @@ def cmd_unstick(cfg: Config, args: list[str]) -> int:
             case _:
                 die(f"unstick: unknown option {rest[i]}")
         i += 1
+    if (exp_session or exp_resumes or exp_results) and (kill or interrupt):
+        die("unstick: --expect-* guards a returned-turn delivery and does not combine with --kill or --interrupt")
     if interrupt:
         if kill:
             die("unstick: --interrupt stops the turn and keeps the process, --kill replaces the process; pass one")
@@ -573,7 +591,8 @@ def cmd_unstick(cfg: Config, args: list[str]) -> int:
     script = prelude(cfg, box) + farside.ghprobe(knob(cfg, "FLEET_GH_TIMEOUT", "30")) + farside.UNSTICK
     # given: the unstick named its CLI args (`--`, even with none after it), which replace the
     # recorded ones; without it a resume reuses the launch's (ludics#539).
-    done = run_on(cfg, box, script, [name, "1" if kill else "0", when, mid, dwait, rid, "1" if given else "0", *extra])
+    done = run_on(cfg, box, script, [name, "1" if kill else "0", when, mid, dwait, rid, "1" if given else "0",
+                                     exp_session, exp_resumes, exp_results, *extra])
     if done.unreachable:
         return _unreachable(f"UNSTICK UNREACHABLE {box}/{name}")
     if done.rc == 0:

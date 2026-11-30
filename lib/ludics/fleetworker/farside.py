@@ -1606,8 +1606,28 @@ verdict "$name"
 """
 
 
+# Shared Claude stream-state readers for `STATUS` and `UNSTICK`'s expected-basis guard (ludics#1410).
+_CLAUDE_STREAM_READERS = r"""claude_results() {
+  local d="$1" n
+  n=$(jq -Rrn '[inputs | fromjson? | select(type == "object" and .type == "result")]
+    | ([.[] | select(.uuid != null) | .uuid] | unique | length) + ([.[] | select(.uuid == null)] | length)' "$d/stream.jsonl" 2>/dev/null) || n=""
+  case "$n" in ''|*[!0-9]*) n='?' ;; esac
+  printf '%s' "$n"
+}
+stream_unread() {
+  local name="$1" d="$WORKERS/$1" seen unread=0 u
+  seen=$(tail -n +"$(( $(meta_num "$d" proc_offset) + 1 ))" "$d/stream.jsonl" 2>/dev/null | jq -Rr 'fromjson? | select(.type=="user" and .isReplay==true) | .uuid // empty' 2>/dev/null)
+  while IFS= read -r u; do
+    [ -n "$u" ] || continue
+    grep -qxF -- "$u" <<< "$seen" || unread=$((unread + 1))
+  done <<< "$(tail -n +"$(meta_num "$d" input_from 1)" "$d/input.jsonl" 2>/dev/null | jq -r '.uuid // empty' 2>/dev/null)"
+  printf '%s' "$unread"
+}
+"""
+
+
 # `status`. Arg: name.
-STATUS = r"""name="$1"; d="$WORKERS/$name"
+STATUS = _CLAUDE_STREAM_READERS + r"""name="$1"; d="$WORKERS/$name"
 [ -f "$d/meta" ] || { echo "UNKNOWN $BOX/$name: never launched here"; exit 3; }
 kind=$(meta_get "$d" kind); cwd=$(meta_get "$d" cwd)
 state=$(state_of "$name")
@@ -1628,12 +1648,7 @@ fi
 chan=""
 if is_stream "$name"; then
   read -r t bg _ <<< "$(turn_state "$name")"
-  seen=$(tail -n +"$(( $(meta_num "$d" proc_offset) + 1 ))" "$d/stream.jsonl" 2>/dev/null | jq -Rr 'fromjson? | select(.type=="user" and .isReplay==true) | .uuid // empty' 2>/dev/null)
-  unread=0
-  while IFS= read -r u; do
-    [ -n "$u" ] || continue
-    grep -qxF -- "$u" <<< "$seen" || unread=$((unread + 1))
-  done <<< "$(tail -n +"$(meta_num "$d" input_from 1)" "$d/input.jsonl" 2>/dev/null | jq -r '.uuid // empty' 2>/dev/null)"
+  unread=$(stream_unread "$name")
   chan=" | turn=$t background_tasks=$bg unread=$unread"
 fi
 # A claude worker's turn counter (wave drive's turn identity, wavedrive.py's A TURN): its ended
@@ -1643,9 +1658,7 @@ fi
 # not read: an unreadable count is never 0.
 results=""
 if [ "$kind" = claude ]; then
-  n=$(jq -Rrn '[inputs | fromjson? | select(type == "object" and .type == "result")]
-    | ([.[] | select(.uuid != null) | .uuid] | unique | length) + ([.[] | select(.uuid == null)] | length)' "$d/stream.jsonl" 2>/dev/null) || n=""
-  case "$n" in ''|*[!0-9]*) n='?' ;; esac
+  n=$(claude_results "$d")
   results=" results=$n"
 fi
 echo "$state $BOX/$name kind=$kind session=$(session_of "$d") stream: ${events} events, ${quiet}s quiet, last=${last:-none}$chan | $wt | resumes=$(meta_get "$d" resumes)$results stderr=$(wc -c < "$d/stderr.log" 2>/dev/null | tr -d ' ')B"
@@ -1766,9 +1779,12 @@ printf '%s' "$got" | jq -r '.text'
 """
 
 
-# `unstick`'s far side, after ghprobe. Args: name kill stamp mid dwait rid, then the extra CLI
-# args. An empty stamp is a bare --interrupt, with no message staged.
-UNSTICK = r"""name="$1" kill="$2" stamp="$3" mid="$4" dwait="$5" rid="$6" given="$7"; shift 7
+# `unstick`'s far side, after ghprobe. Args: name kill stamp mid dwait rid given exp_sid exp_res
+# exp_cnt, then the extra CLI args. An empty stamp is a bare --interrupt, with no message staged.
+# When any of exp_sid/exp_res/exp_cnt is non-empty, verify inside the per-worker lock before
+# placing the message into $d/messages AND again at the append/resume boundary that the worker is
+# still parked at that exact basis.
+UNSTICK = _CLAUDE_STREAM_READERS + r"""name="$1" kill="$2" stamp="$3" mid="$4" dwait="$5" rid="$6" given="$7" exp_sid="$8" exp_res="${9}" exp_cnt="${10}"; shift 10
 # "$@": the CLI args the unstick named; given=1 when it named any (`--`, even with none after it).
 # An empty stamp: a bare --interrupt, with no message staged or to place.
 d="$WORKERS/$name"; staged=""; [ -z "$stamp" ] || staged="$STATE/incoming/$name-$stamp.md"
@@ -1801,6 +1817,58 @@ on_exit() {
   release_lock "$wlock"; [ -n "$blaunch" ] && release_lock "$blaunch"
 }
 trap on_exit EXIT; trap 'exit 143' TERM HUP INT
+# Optional expected-basis guard (ludics#1410): checked under the per-worker lock before placing the
+# message into $d/messages AND rechecked right at the append/resume boundary (Claude can wake up
+# without taking $wlock). Arg 1: state_of reading; Arg 2: 1 once $d/messages/$stamp.md was placed.
+basis_refuse() {
+  local placed="$1" why="$2"
+  if [ "$placed" = 1 ]; then [ -z "$stamp" ] || rm -f "$d/messages/$stamp.md"; else unstage; fi
+  echo "UNSTICK REFUSED $BOX/$name: worker state moved past expected basis ($why); nothing was sent"
+  exit 1
+}
+check_basis() {
+  [ -n "$exp_sid$exp_res$exp_cnt" ] || return 0
+  local gstate="$1" placed="$2" gkind gsid gres gn gt gbg gunread
+  [ -f "$d/meta" ] || basis_refuse "$placed" "record gone"
+  gkind=$(meta_get "$d" kind); gsid=$(session_of "$d"); gres=$(meta_get "$d" resumes); gres=${gres:-0}
+  if [ -n "$exp_sid" ] && [ "$gsid" != "$exp_sid" ]; then
+    basis_refuse "$placed" "session=${gsid:-none}, expected $exp_sid"
+  fi
+  if [ -n "$exp_res" ] && [ "$gres" != "$exp_res" ]; then
+    basis_refuse "$placed" "resumes=$gres, expected $exp_res"
+  fi
+  if [ -n "$exp_cnt" ]; then
+    [ "$gkind" = claude ] || basis_refuse "$placed" "kind=${gkind:-unknown} has no results counter"
+    gn=$(claude_results "$d")
+    [ "$gn" = "$exp_cnt" ] || basis_refuse "$placed" "results=$gn, expected $exp_cnt"
+    if alive "$name"; then
+      is_stream "$name" || basis_refuse "$placed" "state=$gstate, non-stream"
+      read -r gt gbg _ <<< "$(turn_state "$name")"
+      gunread=$(stream_unread "$name")
+      if [ "$gstate" != IDLE ] || [ "$gt" != ended ] || [ "$gbg" != 0 ] || [ "$gunread" != 0 ]; then
+        basis_refuse "$placed" "state=$gstate turn=$gt background_tasks=$gbg unread=$gunread"
+      fi
+    else
+      case "$gstate" in
+        EXITED\(*\)) ;;
+        *) basis_refuse "$placed" "state=$gstate" ;;
+      esac
+      if is_stream "$name"; then
+        read -r gt gbg _ <<< "$(turn_state "$name")"
+        gunread=$(stream_unread "$name")
+        if [ "$gt" != ended ] || [ "$gbg" != 0 ] || [ "$gunread" != 0 ]; then
+          basis_refuse "$placed" "state=$gstate turn=$gt background_tasks=$gbg unread=$gunread"
+        fi
+      fi
+    fi
+  else
+    case "$gstate" in
+      EXITED\(*\)) ;;
+      *) basis_refuse "$placed" "state=$gstate" ;;
+    esac
+  fi
+}
+[ -z "$exp_sid$exp_res$exp_cnt" ] || check_basis "$(state_of "$name")" 0
 # The message moves into the record only now, under the lock: a --replace that archived the
 # record before we held it cannot have taken it along.
 [ -z "$stamp" ] || { mkdir -p "$d/messages" && mv -f "$staged" "$d/messages/$stamp.md" 2>/dev/null && [ -f "$d/messages/$stamp.md" ]; } ||
@@ -1822,6 +1890,8 @@ if [ "$kind" = claude ] && [ "$kill" != 1 ] && alive "$name" && is_stream "$name
   [ ! -s "$d/input.jsonl" ] || [ -z "$(tail -c 1 "$d/input.jsonl")" ] ||
     { echo "UNSTICK REFUSED $BOX/$name: $d/input.jsonl ends in a partial line (an append that failed) -- \`unstick --kill\` resumes the session and drops it"; exit 1; }
   was=$(state_of "$name")
+  # Recheck the guarded basis at the append boundary: Claude can wake up into RUNNING without holding $wlock.
+  [ -z "$exp_sid$exp_res$exp_cnt" ] || check_basis "$was" 1
   # --interrupt (see the header): the control request first, and the message only once the CLI's
   # receipt says the interrupt was honoured -- a message ahead of it could join the aborted turn.
   # No receipt, no message: the request stays on the input and acts whenever the CLI reads it.
@@ -1890,6 +1960,9 @@ if [ "$kind" = claude ] && [ "$kill" != 1 ] && alive "$name" && is_stream "$name
   fi
   echo "APPENDED $BOX/$name kind=claude session=$sid to=$was message=$d/messages/$stamp.md uuid=$mid $how"; exit 0
 fi
+# Recheck the guarded basis before entering the resume path (in case a live Claude worker changed state
+# and exited between the opening check and the live-append check above).
+[ -z "$exp_sid$exp_res$exp_cnt" ] || check_basis "$(state_of "$name")" 1
 # An interrupt has no other path: it never falls back to a kill or a resume.
 [ -z "$rid" ] || { echo "UNSTICK REFUSED $BOX/$name: --interrupt reaches only a live claude worker on the stream-json channel, and this is kind=$kind, $(state_of "$name")$(is_stream "$name" || echo ', one process per turn') -- nothing was sent; \`unstick --message\` resumes an ended worker, \`--kill\` stops a live one"; exit 1; }
 # The args this resume runs with (ludics#539): the unstick's own, which replace the record's once

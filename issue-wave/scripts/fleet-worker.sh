@@ -118,10 +118,13 @@
 #   fleet-worker.sh log <box> <name> --last-result  # the latest ended turn's final message, whole
 #                          # and alone (no -n): claude's last `result`, codex's last agent_message
 #                          # of its last ended turn; none yet is `NO RESULT <box>/<name>: <why>`, exit 1
-#   fleet-worker.sh unstick <box> <name> --message <file> [--kill] [-- <extra CLI args>]
+#   fleet-worker.sh unstick <box> <name> --message <file> [--kill]
+#                          [--expect-session <sid>] [--expect-resumes <n>] [--expect-results <n>]
+#                          [-- <extra CLI args>]
 #                          # a live claude worker: append (APPENDED); else kill-and-resume (RESUMED),
 #                          # with the launch's recorded args unless `--` names others, which then
-#                          # replace them for later resumes too (the RESUMED line's args=)
+#                          # replace them for later resumes too (the RESUMED line's args=); --expect-*
+#                          # checks the worker's basis under its lock before placing the message
 #   fleet-worker.sh unstick <box> <name> --interrupt [--message <file>]
 #                          # a live claude worker: stop its turn and tool call (INTERRUPTED), then
 #                          # append the message, if any, as its next turn; no restart
@@ -336,6 +339,16 @@
 #                          # answers an attention line for the coordinator; it also starts the
 #                          # tasks of <wave dir>/queue.json as each comes due (wavedrive.py)
 #   fleet-worker.sh wave turn <wave.json> <task>   # the same, one worker's returned turn, once
+#   fleet-worker.sh wave deliver <wave.json> <task> --turn <n> [--session <sid>] --message <file>
+#                          (--after-execution <id> | --after-task <task> | --when-no-measurement <box> | --when-ready)...
+#                          [--for-request <id>[=<sha>]]...
+#                          # queue a deferred reply for a parked attention turn of a CLI worker:
+#                          # delivered by wave drive/turn only when every condition holds and the
+#                          # worker's turn, driver ledger and --for-request bindings are unchanged;
+#                          # fails closed (superseded + DRIVE ATTENTION) on any state change such as
+#                          # EXECUTION_REBIND (wavedeliver.py)
+#   fleet-worker.sh wave deliver <wave.json> (--list [--task <task>] [--all] | --ready <id> | --cancel <id>)
+#                          # inspect, signal readiness for, or cancel deferred deliveries
 #   fleet-worker.sh wave decide <wave.json> <issue> --tier 2|mid-wave|3 --call <line> --body-file <file>
 #                          --by <model> [--task <task>] [--posted <url>]   # a design decision
 #                          # surfaced: posted on the issue under the heading its tier needs (a
