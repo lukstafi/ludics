@@ -4,16 +4,19 @@ import contextlib
 import dataclasses
 import json
 import os
+import subprocess
 import unittest
 from collections.abc import Generator
 from typing import Any
 from unittest import mock
 
-from ludics.fleetworker import wave, wavedeliver, wavedrive
+from ludics.fleetworker import farside, wave, wavedeliver, wavedrive
 from ludics.tests.test_fleetworker_wave import DriveCase, captured, row
 
 SHA_A = "1" * 40
 SHA_B = "2" * 40
+SHA64_A = "a" * 64
+SHA64_B = "b" * 64
 
 
 def exec_record(
@@ -573,36 +576,256 @@ class WaveDeliver(DeliverCase):
 
     def test_registry_is_refreshed_between_two_deliveries_in_one_tick(self) -> None:
         self.rows = [row("t41", worker="w1-41"), row("t42", worker="w1-42")]
+        self.registry.append(exec_record("req-t42", state="launching", worker="w1-42", box="rog-nv-linux", requested_revision=SHA_A))
         with self.world():
-            # Park both workers at attention turn 0.
             self.message = "NEEDS_DESIGN waiting\n"
-            def multi_status(argv: list[str], timeout: float | None = None) -> tuple[int, str, str]:
+            reg_reads = 0
+
+            def multi_exec(argv: list[str], timeout: float | None = None) -> tuple[int, str, str]:
+                nonlocal reg_reads
                 tool, args = os.path.basename(argv[0]), list(argv[1:])
                 if args[:1] == ["--lease-status"]:
                     args = args[1:]
                 if tool != "bg-run.sh" and args[:1] == ["status"]:
                     wname = args[2]
                     return 0, f"EXITED(0) far/{wname} kind=codex session={self.session} stream: 9 events, 3s quiet, last=x | head=abc | resumes=0 stderr=0B\n", ""
-                if tool != "bg-run.sh" and args[:1] == ["unstick"] and args[2] == "w1-41":
-                    # Simulate a measurement opening on rog-nv-linux while t41's unstick runs!
-                    self.registry.append(exec_record("meas-late", state="running", kind="measurement", box="rog-nv-linux", worker="w1-99"))
+                if tool != "bg-run.sh" and args[:2] == ["execution", "list"]:
+                    reg_reads += 1
+                    # On the 2nd read in the tick (for t42, after t41 stayed pending without calling unstick),
+                    # req-t42 has been rebound to SHA_B!
+                    if reg_reads == 4:
+                        self.registry[-1]["rebound_revision"] = SHA_B
                 return self.execute(argv, timeout)
 
-            with mock.patch.object(wavedrive, "execute", side_effect=multi_status):
+            with mock.patch.object(wavedrive, "execute", side_effect=multi_exec):
                 rc, out = self.once()
                 self.assertEqual(rc, 0, out)
-                rc, out, err = self.deliver("t41", "--turn", "0", "--message", self.msg_path, "--when-ready")
+                # Read 1: enqueue t41 with registry-backed condition (blocker-1 stays running -> t41 stays pending).
+                rc, out, err = self.deliver("t41", "--turn", "0", "--message", self.msg_path, "--after-execution", "blocker-1")
                 self.assertEqual(rc, 0, out + err)
-                rc, out, err = self.deliver("t42", "--turn", "0", "--message", self.msg_path, "--when-no-measurement", "rog-nv-linux")
+                # Read 2: enqueue t42 with --when-ready + --for-request req-t42=SHA_A.
+                rc, out, err = self.deliver("t42", "--turn", "0", "--message", self.msg_path, "--when-ready", "--for-request", f"req-t42={SHA_A}")
                 self.assertEqual(rc, 0, out + err)
-                rc, _, _ = self.deliver("--ready", "t41-1")
+                rc, _, _ = self.deliver("--ready", "t42-1")
                 self.assertEqual(rc, 0)
 
+                # Tick: Read 3 is for t41 (stays pending, no unstick); Read 4 is fresh for t42 (sees rebind -> superseded!).
                 rc, out = self.once()
                 self.assertEqual(rc, 0, out)
-                self.assertIn("delivered t41-1", out)
-                self.assertEqual(self.load_delivery("t41-1")["status"], "delivered")
-                self.assertEqual(self.load_delivery("t42-1")["status"], "pending", "t42-1 must see measurement opened during t41-1 unstick")
+                self.assertEqual(reg_reads, 4, "each candidate must read the registry afresh")
+                self.assertEqual(self.load_delivery("t41-1")["status"], "pending")
+                self.assertEqual(self.load_delivery("t42-1")["status"], "superseded")
+                self.assertIn("bound commit changed", out)
+                self.assertFalse(any(c[0] == "unstick" for c in self.calls))
+
+    def test_open_claude_review_holds_ready_delivery_until_review_supersedes(self) -> None:
+        self.rows = [row("t42", kind="claude")]
+        self.state = "IDLE"
+        self.results = 0
+        self.resumes = 0
+        self.out["attach"] = "IDLE far/w1-42 success is_error=false turns=1 x | awaiting input\n"
+        self.rc["bg-run.sh wait"], self.out["bg-run.sh wait"] = 3, "RUNNING after 1 s of --within 1\n"
+        with self.world():
+            # Turn 0 requests a review -> reviewing (OPEN_REVIEW).
+            self.message = f"PR ready.\n\nREVIEW_REQUEST 7 {SHA_A}\n"
+            rc, out = self.once()
+            self.assertEqual(rc, 0, out)
+            self.assertIn("review reviewing", out)
+
+            # Claude self-wakes and finishes turn 1 while review on turn 0 still runs (REVIEW OUTRUN -> turn 1 attention).
+            self.results = 1
+            self.message = "Self-woke while review runs.\n"
+            rc, out = self.once()
+            self.assertEqual(rc, 0, out)
+            self.assertIn("ended while the review turn 0 asked for still runs", out)
+
+            # Enqueue refuses while turn 0 review is still open.
+            rc, out, _ = self.deliver("t42", "--turn", "1", "--message", self.msg_path, "--when-ready")
+            self.assertEqual(rc, 1)
+            self.assertIn("earlier review on turn 0", out)
+
+            # Even if a ready delivery record for turn 1 exists on disk, the driver MUST hold it while review runs.
+            ddir = os.path.join(self.wavedir, "deliveries")
+            os.makedirs(ddir, exist_ok=True)
+            snap = os.path.join(ddir, "t42-1.message.md")
+            with open(self.msg_path, "rb") as src, open(snap, "wb") as dst:
+                raw = src.read()
+                dst.write(raw)
+            import hashlib
+            ledger_len = len(self.ledger())
+            rec: dict[str, Any] = {
+                "version": 1, "id": "t42-1", "wave": "wv", "task": "t42", "status": "pending",
+                "created_at": "2026-11-30T04:00:00Z", "message": snap,
+                "message_sha256": hashlib.sha256(raw).hexdigest(),
+                "basis": {"worker": "w1-42", "box": "far", "kind": "claude", "count": "results",
+                          "session": self.session, "turn": 1, "resumes": 0, "ledger_count": ledger_len, "requests": {}},
+                "conditions": {"after_execution": [], "after_task": [], "when_no_measurement": [], "when_ready": True},
+            }
+            with open(os.path.join(ddir, "t42-1.json"), "w", encoding="utf-8") as f:
+                json.dump(rec, f)
+            open(os.path.join(ddir, "t42-1.ready"), "w").close()
+
+            rc, out = self.once()
+            self.assertEqual((rc, out), (0, ""))
+            self.assertEqual(self.load_delivery("t42-1")["status"], "pending")
+            self.assertFalse(any(c[0] == "unstick" for c in self.calls))
+
+            # Once the review finishes, Driver.tick collects and resumes Claude -> delivery t42-1 is superseded!
+            os.makedirs(self.runs, exist_ok=True)
+            rev_msg = os.path.join(self.wavedir, "reviews", "7-at-open-111111111111.message.md")
+            os.makedirs(os.path.dirname(rev_msg), exist_ok=True)
+            with open(rev_msg, "w", encoding="utf-8") as f:
+                f.write("REVIEW_POSTED 7 " + SHA_A + "\n")
+            with open(os.path.join(self.runs, "log"), "w", encoding="utf-8") as f:
+                f.write(f"WAVE REVIEW t42: ok decision=merge comment=https://x/1 message={rev_msg}\n")
+            self.rc["bg-run.sh wait"], self.out["bg-run.sh wait"] = 0, "rc=0\n"
+            rc, out = self.once()
+            self.assertEqual(rc, 0, out)
+            self.assertIn("review answered", out)
+            self.assertIn("deferred delivery t42-1 superseded:", out)
+            self.assertEqual(self.load_delivery("t42-1")["status"], "superseded")
+            unsticks = [c for c in self.calls if c[0] == "unstick"]
+            self.assertEqual(len(unsticks), 1, "only the review's own resume may run")
+            self.assertEqual(unsticks[0][unsticks[0].index("--message") + 1], rev_msg)
+
+    def test_pre_enqueue_same_name_replacement_requires_explicit_session(self) -> None:
+        with self.world():
+            # Session A reaches attention on turn 0.
+            self.session = "sess-A"
+            self.park_at_attention("NEEDS_DESIGN from A\n")
+            # Same-name replacement launches as Session B and reaches attention on turn 0 BEFORE enqueue!
+            self.session = "sess-B"
+            self.park_at_attention("NEEDS_DESIGN from B\n")
+
+            # Bare --turn 0 is now ambiguous across sess-A and sess-B -> refused!
+            rc, out, _ = self.deliver("t42", "--turn", "0", "--message", self.msg_path, "--when-ready")
+            self.assertEqual(rc, 1)
+            self.assertIn("appears in multiple sessions (sess-A, sess-B)", out)
+
+            # Naming the old session A refuses against live sess-B!
+            rc, out, _ = self.deliver("t42", "--turn", "0", "--session", "sess-A", "--message", self.msg_path, "--when-ready")
+            self.assertEqual(rc, 1)
+            self.assertIn("worker is in session sess-B, not --session sess-A", out)
+
+            # Naming live session B explicitly succeeds and pins sess-B!
+            rc, out, err = self.deliver("t42", "--turn", "0", "--session", "sess-B", "--message", self.msg_path, "--when-ready")
+            self.assertEqual(rc, 0, out + err)
+            self.assertEqual(self.load_delivery("t42-1")["basis"]["session"], "sess-B")
+
+    def test_64_hex_bound_commit_queues_lists_and_delivers(self) -> None:
+        self.registry.append(exec_record("req-sha256", state="launching", worker="w1-42", box="rog-nv-linux", requested_revision=SHA64_A))
+        with self.world():
+            self.park_at_attention()
+            rc, out, err = self.deliver(
+                "t42", "--turn", "0", "--message", self.msg_path,
+                "--when-ready", "--for-request", f"req-sha256={SHA64_A}",
+            )
+            self.assertEqual(rc, 0, out + err)
+            rc, out, err = self.deliver("--list")
+            self.assertEqual(rc, 0, out + err)
+            self.assertIn("WAVE DELIVER t42-1 task=t42 status=pending", out)
+            rc, _, _ = self.deliver("--ready", "t42-1")
+            self.assertEqual(rc, 0)
+            rc, out = self.once()
+            self.assertEqual(rc, 0, out)
+            self.assertIn("DRIVE t42 deliver: deliver answered: delivered t42-1", out)
+            self.assertEqual(self.load_delivery("t42-1")["status"], "delivered")
+
+            # Also verify a 64-hex rebind to SHA64_B supersedes without corrupting the record.
+            self.resumes = 1
+            self.park_at_attention()
+            rc, out, err = self.deliver("t42", "--turn", "1", "--message", self.msg_path, "--when-ready", "--for-request", "req-sha256")
+            self.assertEqual(rc, 0, out + err)
+            self.registry[-1]["rebound_revision"] = SHA64_B
+            rc, out = self.once()
+            self.assertEqual(rc, 0, out)
+            self.assertIn("bound commit changed", out)
+            self.assertEqual(self.load_delivery("t42-2")["status"], "superseded")
+
+    def test_uncertain_recovery_survives_second_crash_without_becoming_failed(self) -> None:
+        with self.world():
+            self.park_at_attention()
+            rc, out, _ = self.deliver("t42", "--turn", "0", "--message", self.msg_path, "--when-ready")
+            self.assertEqual(rc, 0, out)
+            p1 = os.path.join(self.wavedir, "deliveries", "t42-1.json")
+            rec1 = self.load_delivery("t42-1")
+            rec1["status"] = "delivering"
+            with open(p1, "w", encoding="utf-8") as f:
+                json.dump(rec1, f)
+            # Simulate a driver crash AFTER writing the recovery attention line with delivery_status="uncertain"
+            # and BEFORE flipping t42-1.json from "delivering" to "uncertain".
+            wavedrive.append_line(
+                os.path.join(self.wavedir, "logs", "drive.jsonl"),
+                {"at": "2026-11-30T04:00:00Z", "task": "t42", "worker": "w1-42", "session": self.session,
+                 "turn": wavedrive.DELIVER, "kind": "deliver", "status": "attention",
+                 "note": "deferred delivery t42-1 may have been sent before the driver stopped",
+                 "delivery_id": "t42-1", "delivery_status": "uncertain", "basis_turn": 0, "file": rec1["message"]},
+            )
+            rc, out = self.once()
+            self.assertEqual((rc, out), (0, ""), "recovery must not emit a duplicate attention line")
+            self.assertEqual(self.load_delivery("t42-1")["status"], "uncertain")
+            self.assertFalse(any(c[0] == "unstick" for c in self.calls))
+
+    def test_farside_unstick_rechecks_claude_wakeup_at_append_boundary(self) -> None:
+        """Directly exercise real Bash 3.2 farside.UNSTICK when Claude wakes IDLE -> RUNNING before append."""
+        state_dir = os.path.join(self.dir, "far-state")
+        wdir = os.path.join(state_dir, "workers", "wk-cl")
+        os.makedirs(os.path.join(state_dir, "incoming"), exist_ok=True)
+        os.makedirs(wdir, exist_ok=True)
+        cwd = os.path.join(self.dir, "wt")
+        os.makedirs(cwd, exist_ok=True)
+        with open(os.path.join(wdir, "meta"), "w", encoding="utf-8") as f:
+            f.write(f"kind=claude\ncwd={cwd}\nsession=sid-cl\nresumes=0\nchannel=stream-json\nproc_offset=0\ninput_from=1\n")
+        with open(os.path.join(wdir, "stream.jsonl"), "w", encoding="utf-8") as f:
+            f.write('{"type":"result","uuid":"r1"}\n')
+        with open(os.path.join(wdir, "input.jsonl"), "w", encoding="utf-8") as f:
+            f.write("")
+        staged = os.path.join(state_dir, "incoming", "wk-cl-1234.md")
+        with open(staged, "w", encoding="utf-8") as f:
+            f.write("deferred reply\n")
+        counter_file = os.path.join(self.dir, "state-calls")
+        with open(counter_file, "w", encoding="utf-8") as f:
+            f.write("0\n")
+
+        stub_prelude = f"""set -uo pipefail
+BOX=far
+STATE={state_dir!r}
+WORKERS={os.path.join(state_dir, 'workers')!r}
+meta_get() {{ sed -n "s/^$2=//p" "$1/meta" | head -n1; }}
+meta_num() {{ local v; v=$(meta_get "$1" "$2"); case "$v" in ''|*[!0-9]*) printf '%s' "${{3:-0}}" ;; *) printf '%s' "$v" ;; esac; }}
+session_of() {{ meta_get "$1" session; }}
+take_lock() {{ return 0; }}
+release_lock() {{ return 0; }}
+alive() {{ return 0; }}
+is_stream() {{ return 0; }}
+feeder_of() {{ echo 99999; return 0; }}
+user_line() {{ printf '{{"type":"user","uuid":"%s"}}' "$2"; }}
+state_of() {{
+  local n
+  n=$(cat {counter_file!r})
+  n=$((n + 1))
+  echo "$n" > {counter_file!r}
+  if [ "$n" -eq 1 ]; then echo IDLE; else echo RUNNING; fi
+}}
+turn_state() {{
+  local n
+  n=$(cat {counter_file!r})
+  if [ "$n" -le 1 ]; then echo "ended 0 1"; else echo "working 0 0"; fi
+}}
+"""
+        done = subprocess.run(
+            ["/bin/bash", "-s", "--", "wk-cl", "0", "1234", "mid-1", "5", "", "0", "sid-cl", "0", "1"],
+            input=stub_prelude + farside.UNSTICK,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn("UNSTICK REFUSED far/wk-cl: worker state moved past expected basis (state=RUNNING turn=working", done.stdout)
+        self.assertIn("nothing was sent", done.stdout)
+        with open(os.path.join(wdir, "input.jsonl"), encoding="utf-8") as f:
+            self.assertEqual(f.read(), "", "nothing may be appended to input.jsonl after append-boundary refusal")
+        self.assertFalse(os.path.exists(os.path.join(wdir, "messages", "1234.md")), "placed message must be removed on append-boundary refusal")
 
 
 if __name__ == "__main__":

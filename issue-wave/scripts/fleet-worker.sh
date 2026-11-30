@@ -339,9 +339,9 @@
 #                          # answers an attention line for the coordinator; it also starts the
 #                          # tasks of <wave dir>/queue.json as each comes due (wavedrive.py)
 #   fleet-worker.sh wave turn <wave.json> <task>   # the same, one worker's returned turn, once
-#   fleet-worker.sh wave deliver <wave.json> <task> --turn <n> --message <file>
+#   fleet-worker.sh wave deliver <wave.json> <task> --turn <n> [--session <sid>] --message <file>
 #                          (--after-execution <id> | --after-task <task> | --when-no-measurement <box> | --when-ready)...
-#                          [--for-request <id>[=<40-hex-sha>]]...
+#                          [--for-request <id>[=<sha>]]...
 #                          # queue a deferred reply for a parked attention turn of a CLI worker:
 #                          # delivered by wave drive/turn only when every condition holds and the
 #                          # worker's turn, driver ledger and --for-request bindings are unchanged;

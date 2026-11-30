@@ -319,6 +319,10 @@ fleetworker/farside.py:CLOSE
     issue-wave/scripts/test-fleet-worker.sh preflight "the real checkout" "base gate" "coordinator lease" halt "launch /" "failure verdicts" unstick "codex workers" "gemini workers" usage
     lib/ludics/tests/test_bash_fragments.py
 
+fleetworker/farside.py:_CLAUDE_STREAM_READERS
+    issue-wave/scripts/test-fleet-worker.sh "launch /" "failure verdicts" unstick "codex workers" "gemini workers" usage
+    lib/ludics/tests/test_bash_fragments.py
+
 fleetworker/farside.py:STATUS
     issue-wave/scripts/test-fleet-worker.sh "launch /" "failure verdicts" unstick "codex workers" "gemini workers" usage
     lib/ludics/tests/test_bash_fragments.py

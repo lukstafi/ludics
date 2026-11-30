@@ -456,8 +456,8 @@ driver hands you as an attention line.
    ad-hoc background resume helper (`deliver-when.sh`):
 
    ```
-   fleet-worker.sh wave deliver <wave.json> <task> --turn <n> --message <file> \
-       --after-execution <request_id> [--for-request <request_id>[=<40-hex-sha>]]
+   fleet-worker.sh wave deliver <wave.json> <task> --turn <n> [--session <sid>] --message <file> \
+       --after-execution <request_id> [--for-request <request_id>[=<sha>]]
    ```
 
    (`--after-task <task>`, `--when-no-measurement <box>`, and `--when-ready` are the other supported

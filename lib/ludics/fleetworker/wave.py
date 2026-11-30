@@ -231,7 +231,7 @@ USAGE = (
     "wave loop <wave.json> <name> [--resume-after <request id> | --rerun <red id> -- <command> | --release] | "
     "wave heartbeat <wave.json> [--sleep <seconds>] [--until-attention] [--max-quiet <seconds>] | "
     "wave drive <wave.json> [--poll <seconds>] [--once] | wave turn <wave.json> <task> | "
-    "wave deliver <wave.json> (<task> --turn <n> --message <file> (--after-execution <id> | --after-task <task>"
+    "wave deliver <wave.json> (<task> --turn <n> [--session <sid>] --message <file> (--after-execution <id> | --after-task <task>"
     " | --when-no-measurement <box> | --when-ready)... [--for-request <id>[=<sha>]]... | --list [--task <task>] [--all]"
     " | --ready <id> | --cancel <id>) | "
     "wave decide <wave.json> <issue> --tier 2|mid-wave|3 --call <line> --body-file <file> --by <model> [--task <task>]"

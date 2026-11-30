@@ -5,9 +5,9 @@ past an unseen ``EXECUTION_REBIND`` the driver had recorded, causing a leg to ru
 revision. Because ``wave drive`` owns CLI worker resumes and sees every turn and ledger record,
 deferred delivery belongs in the driver:
 
-    wave deliver <wave.json> <task> --turn <n> --message <file>
+    wave deliver <wave.json> <task> --turn <n> [--session <sid>] --message <file>
         (--after-execution <id> | --after-task <task> | --when-no-measurement <box> | --when-ready)...
-        [--for-request <id>[=<40-hex-sha>]]...
+        [--for-request <id>[=<sha>]]...
     wave deliver <wave.json> --list [--task <task>] [--all]
     wave deliver <wave.json> --ready <id>
     wave deliver <wave.json> --cancel <id>
@@ -34,11 +34,14 @@ STATE-CHANGE AND SUPERSESSION RULES (closed allowlist; fail closed):
     with ``turn=ended background_tasks=0 unread=0`` for stream Claude workers whether idle or
     exited), with non-empty ``session``, numeric ``resumes``, and ``turn == --turn``;
   - ``logs/drive.jsonl`` holds ``status == "attention"`` as the last entry for
-    ``(task, worker, session, turn, count)`` and no newer worker turn ``> --turn``;
+    ``(task, worker, session, turn, count)``, no newer worker turn ``> --turn``, and no earlier
+    open Claude review (``OPEN_REVIEW``); if multiple sessions of ``<task>`` appear at ``--turn`` in
+    ``logs/drive.jsonl`` (e.g. a same-name replacement before enqueue), ``--session <sid>`` is
+    required to disambiguate;
   - no other ``pending`` or ``delivering`` delivery exists for ``<task>``;
-  - each ``--for-request <id>[=<40-hex-sha>]`` exists in the registry, belongs to this ``wave`` and
-    ``worker``, is not ``concluded``, binds a commit (``registry.bound_commit`` non-None, matching
-    ``<40-hex-sha>`` when given), and is disjoint from ``--after-execution``.
+  - each ``--for-request <id>[=<sha>]`` exists in the registry, belongs to this ``wave`` and
+    ``worker``, is not ``concluded``, binds a commit (``registry.bound_commit`` non-None, 40- or
+    64-hex Git object ID matching ``<sha>`` when given), and is disjoint from ``--after-execution``.
 
   On every tick of ``wave drive`` / ``wave turn``, strictly AFTER ``Driver.tick(worker)`` has
   processed any newly returned turns (including ``EXECUTION_REBIND``), each ``pending`` delivery is
@@ -124,6 +127,7 @@ SHA64 = re.compile(r"[0-9a-f]{64}")
 BASIS_REFUSED = "worker state moved past expected basis"
 
 ACTIVE_STATUSES = ("pending", "delivering")
+TERMINAL_STATUSES = ("delivered", "superseded", "failed", "uncertain")
 ALL_STATUSES = ("pending", "delivering", "delivered", "superseded", "cancelled", "failed", "uncertain")
 RECORD_REQUIRED = frozenset({"version", "id", "wave", "task", "status", "created_at", "message", "message_sha256", "basis", "conditions"})
 RECORD_OPTIONAL = frozenset({"delivering_at", "delivered_at", "cancelled_at", "superseded_at", "failed_at", "uncertain_at", "reason"})
@@ -243,7 +247,7 @@ def validate_record(data: Any, expected_wave: str, expected_id: str) -> tuple[di
         sdict = cast(dict[str, Any], snap)
         if (frozenset(sdict) != REQUEST_SNAP_KEYS
                 or not isinstance(sdict["state"], str) or not sdict["state"]
-                or not isinstance(sdict["bound_commit"], str) or not wavedrive.SHA40.fullmatch(sdict["bound_commit"])
+                or not isinstance(sdict["bound_commit"], str) or not registry.OBJECT_ID.fullmatch(sdict["bound_commit"])
                 or not isinstance(sdict["observed_sha"], str)):
             return None, f"invalid basis.requests snapshot for {req_id!r}"
     raw_conds: Any = rec["conditions"]
@@ -296,6 +300,20 @@ def _has_newer_worker_turn(ledger: list[dict[str, Any]], worker: wavedrive.Worke
             if type(eturn) is int and eturn > turn:
                 return True
     return False
+
+
+def _open_review_in_ledger(ledger: list[dict[str, Any]], worker: wavedrive.Worker, turn: int) -> dict[str, Any] | None:
+    """Mirror ``Driver.open_review`` against a read-only ledger snapshot."""
+    if worker.count != "results":
+        return None
+    lasts: dict[int, dict[str, Any]] = {}
+    for e in ledger:
+        if (e.get("task") == worker.task and e.get("worker") == worker.name
+                and e.get("session") == worker.session and e.get("count") == worker.count
+                and type(e.get("turn")) is int and 0 <= e["turn"] < turn):
+            lasts[e["turn"]] = e
+    pending = [e for _, e in sorted(lasts.items()) if e.get("status") in wavedrive.OPEN_REVIEW]
+    return pending[0] if pending else None
 
 
 def _parse_status(out: str, count: str) -> tuple[str, str, int | None, int | None, re.Match[str] | None]:
@@ -530,11 +548,12 @@ def cmd_deliver(cfg: Config, args: list[str]) -> int:
             _usage_die("--ready takes one delivery id")
         return _cmd_ready(cfg, wave, rest[1])
 
-    # Queue mode: <task> --turn <n> --message <file> <condition>... [--for-request <id>[=<sha>]]...
+    # Queue mode: <task> --turn <n> [--session <sid>] --message <file> <condition>... [--for-request <id>[=<sha>]]...
     task = rest[0]
     if not TASK.fullmatch(task):
         _usage_die(f"invalid task id {task!r}")
     turn_str = ""
+    want_session = ""
     msg_file = ""
     after_exec: list[str] = []
     after_task: list[str] = []
@@ -550,6 +569,11 @@ def cmd_deliver(cfg: Config, args: list[str]) -> int:
                 if i + 1 >= len(rest) or not DIGITS.fullmatch(rest[i + 1]):
                     _usage_die("--turn requires a non-negative whole number")
                 turn_str = rest[i + 1]
+                i += 2
+            case "--session":
+                if i + 1 >= len(rest) or not rest[i + 1] or any(c.isspace() for c in rest[i + 1]):
+                    _usage_die("--session requires a non-whitespace session id")
+                want_session = rest[i + 1]
                 i += 2
             case "--message":
                 if i + 1 >= len(rest) or not rest[i + 1]:
@@ -578,12 +602,12 @@ def cmd_deliver(cfg: Config, args: list[str]) -> int:
                 i += 1
             case "--for-request":
                 if i + 1 >= len(rest) or not rest[i + 1]:
-                    _usage_die("--for-request requires <request_id> or <request_id>=<40-hex-sha>")
+                    _usage_die("--for-request requires <request_id> or <request_id>=<40-or-64-hex-sha>")
                 spec = rest[i + 1]
                 if "=" in spec:
                     req_id, sha = spec.split("=", 1)
-                    if not req_id or any(c.isspace() for c in req_id) or not wavedrive.SHA40.fullmatch(sha):
-                        _usage_die(f"--for-request {spec!r} must be <request_id> or <request_id>=<40-hex-sha>")
+                    if not req_id or any(c.isspace() for c in req_id) or not registry.OBJECT_ID.fullmatch(sha):
+                        _usage_die(f"--for-request {spec!r} must be <request_id> or <request_id>=<40-or-64-hex-sha>")
                 else:
                     req_id, sha = spec, ""
                     if any(c.isspace() for c in req_id):
@@ -667,9 +691,22 @@ def cmd_deliver(cfg: Config, args: list[str]) -> int:
             return _refuse(task, f"Claude worker {worker.box}/{worker.name} is not settled with turn=ended background_tasks=0 unread=0")
     if cur_turn != want_turn:
         return _refuse(task, f"worker is at turn {cur_turn}, not --turn {want_turn}")
+    if want_session and session != want_session:
+        return _refuse(task, f"worker is in session {session}, not --session {want_session}")
 
     worker_sess = wavedrive.Worker(worker.task, worker.name, worker.box, worker.fields, session=session, count=worker.count)
     ledger = _read_ledger(wave)
+    if not want_session:
+        sessions_at_turn = sorted({
+            str(e["session"]) for e in ledger
+            if e.get("task") == task and e.get("turn") == want_turn and isinstance(e.get("session"), str) and e["session"]
+        })
+        if len(sessions_at_turn) > 1 or (sessions_at_turn and sessions_at_turn != [session]):
+            return _refuse(
+                task,
+                f"turn {want_turn} of {task} appears in multiple sessions ({', '.join(sessions_at_turn)});"
+                f" pass --session {session} to confirm the exact session you are answering",
+            )
     last_turn = _turn_last(ledger, worker_sess, want_turn)
     if last_turn is None or last_turn.get("status") != "attention":
         actual = last_turn.get("status") if last_turn is not None else "unread"
@@ -679,6 +716,13 @@ def cmd_deliver(cfg: Config, args: list[str]) -> int:
         )
     if _has_newer_worker_turn(ledger, worker_sess, want_turn):
         return _refuse(task, f"a newer turn past turn {want_turn} is already recorded in logs/drive.jsonl")
+    open_rev = _open_review_in_ledger(ledger, worker_sess, want_turn)
+    if open_rev is not None:
+        return _refuse(
+            task,
+            f"an earlier review on turn {open_rev.get('turn')} of {worker.box}/{worker.name} is still running"
+            " and owns the next reply; wait for that review to finish",
+        )
     ledger_count = len(_task_ledger(ledger, task))
 
     basis_requests: dict[str, dict[str, str]] = {}
@@ -819,16 +863,6 @@ def process_deliveries(driver: wavedrive.Driver, doc: dict[str, Any], only: str 
 
     rows = dict(wavedrive.rows_of(doc))
     workers_map = {w.task: w for w in wavedrive.workers_of(doc)}
-    reg_loaded = False
-    reg_rc = 0
-    reg_records: list[dict[str, Any]] | None = None
-
-    def get_registry(*, force: bool = False) -> tuple[int, list[dict[str, Any]] | None]:
-        nonlocal reg_loaded, reg_rc, reg_records
-        if force or not reg_loaded:
-            reg_rc, reg_records = _read_registry_via_driver(driver.call)
-            reg_loaded = True
-        return reg_rc, reg_records
 
     def ledger_terminal_for(did: str) -> dict[str, Any] | None:
         """Latest terminal ledger outcome already recorded for ``did`` (crash recovery)."""
@@ -866,6 +900,7 @@ def process_deliveries(driver: wavedrive.Driver, doc: dict[str, Any], only: str 
                 why,
                 file=msg_path,
                 delivery_id=did,
+                delivery_status=new_status,
                 basis_turn=basis_turn,
             )
             checked["status"] = new_status
@@ -890,7 +925,7 @@ def process_deliveries(driver: wavedrive.Driver, doc: dict[str, Any], only: str 
         b_requests = cast(dict[str, dict[str, str]], basis["requests"])
         slot = wavedrive.Worker(task, b_worker, b_box, {}, session=b_session, count=b_count)
 
-        # Case A: recovered mid-delivery crash / lease loss — reconcile from ledger, never auto-retry.
+        # Case A: recovered mid-delivery crash / lease loss — reconcile from structured ledger field, never auto-retry.
         if rec["status"] == "delivering":
             recorded = ledger_terminal_for(did)
             with deliver_lock(driver.wave):
@@ -902,17 +937,18 @@ def process_deliveries(driver: wavedrive.Driver, doc: dict[str, Any], only: str 
                 checked_d, _ = validate_record(fresh_d, driver.wave.wave, did)
                 if checked_d is None or checked_d["status"] != "delivering":
                     continue
-                if recorded is not None and recorded.get("status") == "answered":
-                    # unstick exited 0 and drive.jsonl recorded answered before the driver stopped.
-                    checked_d["status"] = "delivered"
-                    checked_d["delivered_at"] = str(recorded.get("at") or utc_now())
-                    write_json_atomically(path, checked_d)
-                elif recorded is not None and recorded.get("status") == "attention":
-                    note_text = str(recorded.get("note") or "")
-                    rec_st = "superseded" if "superseded at worker:" in note_text else "failed"
+                if recorded is not None:
+                    raw_ds = recorded.get("delivery_status")
+                    if isinstance(raw_ds, str) and raw_ds in TERMINAL_STATUSES:
+                        rec_st = raw_ds
+                    elif recorded.get("status") == "answered":
+                        rec_st = "delivered"
+                    else:
+                        rec_st = "uncertain"  # fail closed on legacy attention records lacking delivery_status
                     checked_d["status"] = rec_st
                     checked_d[f"{rec_st}_at"] = str(recorded.get("at") or utc_now())
-                    checked_d["reason"] = note_text
+                    if rec_st != "delivered" and recorded.get("note"):
+                        checked_d["reason"] = str(recorded["note"])
                     write_json_atomically(path, checked_d)
                 else:
                     why = (
@@ -928,6 +964,7 @@ def process_deliveries(driver: wavedrive.Driver, doc: dict[str, Any], only: str 
                         why,
                         file=msg_path,
                         delivery_id=did,
+                        delivery_status="uncertain",
                         basis_turn=b_turn,
                     )
                     checked_d["status"] = "uncertain"
@@ -978,6 +1015,10 @@ def process_deliveries(driver: wavedrive.Driver, doc: dict[str, Any], only: str 
                 path, did, slot, b_turn, msg_path, "superseded",
                 f"deferred delivery {did} superseded: basis turn {b_turn} is no longer an attention turn; message NOT sent",
             )
+            continue
+        if driver.open_review(slot, b_turn) is not None:
+            # An earlier Claude review still runs and owns the next reply; hold until its terminal
+            # ledger entry lands and supersedes this delivery.
             continue
 
         # 4. Live worker status check.
@@ -1036,11 +1077,11 @@ def process_deliveries(driver: wavedrive.Driver, doc: dict[str, Any], only: str 
             )
             continue
 
-        # 6. Registry checks (basis.requests + registry-backed conditions).
+        # 6. Registry checks (fresh read per candidate so earlier candidates never leave stale snapshots).
         need_reg = bool(b_requests or conds["after_execution"] or conds["when_no_measurement"])
         records: list[dict[str, Any]] | None = None
         if need_reg:
-            _, records = get_registry()
+            _, records = _read_registry_via_driver(driver.call)
             if records is None:
                 continue  # unreachable or unreadable registry: transient, retry next tick
 
@@ -1192,8 +1233,6 @@ def process_deliveries(driver: wavedrive.Driver, doc: dict[str, Any], only: str 
             basis_turn=b_turn,
             file=msg_path,
         )
-        # Invalidate cached registry for any subsequent delivery in this tick: unstick can wait up to FLEET_DELIVERY_WAIT.
-        reg_loaded = False
         with tempfile.TemporaryDirectory(prefix="ludics-deliver-send-") as send_dir:
             staged_msg = os.path.join(send_dir, f"{did}.message.md")
             write_bytes_atomically(staged_msg, send_bytes)
@@ -1220,6 +1259,7 @@ def process_deliveries(driver: wavedrive.Driver, doc: dict[str, Any], only: str 
                 "answered",
                 f"delivered {did} ({msg_path})" + said(driver.err),
                 delivery_id=did,
+                delivery_status="delivered",
                 basis_turn=b_turn,
                 file=msg_path,
             )
@@ -1256,6 +1296,7 @@ def process_deliveries(driver: wavedrive.Driver, doc: dict[str, Any], only: str 
             why,
             file=msg_path,
             delivery_id=did,
+            delivery_status=new_st,
             basis_turn=b_turn,
         )
         with deliver_lock(driver.wave):
