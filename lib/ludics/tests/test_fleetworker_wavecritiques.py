@@ -1032,6 +1032,23 @@ class EndToEndAuditCritiquesTests(unittest.TestCase):
         self.assertIn("SPOT-CHECK PACKET", out_3)
         self.assertIn("FROZEN CRITIQUE t106", out_3)
 
+        # 4. Relative --direction override resolves to an absolute path so judges launched from
+        #    a temporary directory or merged checkout still read the validated preferences file.
+        rel_dir = os.path.join(self.tmp, "prefs")
+        os.makedirs(rel_dir, exist_ok=True)
+        rel_file = os.path.join(rel_dir, "custom-direction.md")
+        with open(rel_file, "w", encoding="utf-8") as f:
+            f.write("custom preferences\n")
+        loaded_wave = wave.load_wave(self.wave_path, "wave audit-critiques")
+        prev_cwd = os.getcwd()
+        try:
+            os.chdir(self.tmp)
+            _, resolved_dir_path = wavecritiques.resolve_templates(loaded_wave, os.path.join("prefs", "custom-direction.md"))
+        finally:
+            os.chdir(prev_cwd)
+        self.assertTrue(os.path.isabs(resolved_dir_path))
+        self.assertEqual(os.path.realpath(resolved_dir_path), os.path.realpath(rel_file))
+
 
 if __name__ == "__main__":
     unittest.main()

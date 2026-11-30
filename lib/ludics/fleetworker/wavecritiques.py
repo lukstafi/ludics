@@ -1603,13 +1603,14 @@ def resolve_templates(wave: Wave, direction_override: str | None) -> tuple[Part,
     prompt_part = Part(chosen_prompt, _read_text(chosen_prompt))
 
     if direction_override is not None:
-        if not os.path.isfile(direction_override):
+        resolved_override = os.path.abspath(direction_override)
+        if not os.path.isfile(resolved_override):
             die(f"wave audit-critiques: --direction {shlex.quote(direction_override)} is not a regular file")
-        direction_path = direction_override
+        direction_path = resolved_override
     else:
         wave_dir_file = os.path.join(wave.directory, "critique-audit", "direction.md")
         shipped_dir_file = os.path.join(shipped_dir, "direction.md")
-        direction_path = wave_dir_file if os.path.isfile(wave_dir_file) else shipped_dir_file
+        direction_path = os.path.abspath(wave_dir_file if os.path.isfile(wave_dir_file) else shipped_dir_file)
         if not os.path.isfile(direction_path):
             die(f"wave audit-critiques: direction template {shlex.quote(direction_path)} is missing")
     return prompt_part, direction_path
