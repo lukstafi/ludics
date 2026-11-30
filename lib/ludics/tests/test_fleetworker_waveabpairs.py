@@ -538,6 +538,14 @@ class TestScrubAndSides(unittest.TestCase):
         self.assertEqual(model_full, "[agent] and _[agent]_-private and [agent]")
         self.assertEqual(model_full_hits, 3)
 
+        # Nested arm branches extend across crossing branch matches (preserving closing
+        # emphasis boundaries when underscore-opened).
+        nested_branch, nested_hits = waveabpairs.scrub_text(
+            "codex/claude/private-v9 and _codex/claude/private-v9_ and _codex/claude/topic_-specific"
+        )
+        self.assertEqual(nested_branch, "[branch] and _[branch]_ and _[branch]_-specific")
+        self.assertEqual(nested_hits, 3)
+
         # Caching the next match and exhaustion keeps repeated matches linear rather than
         # rescanning the unmatched suffix on every iteration.
         real_branch_re = cast(re.Pattern[str], getattr(waveabpairs, "_ARM_BRANCH_RE"))
@@ -564,17 +572,19 @@ class TestScrubAndSides(unittest.TestCase):
         self.assertEqual(nb_hits, 200)
         self.assertEqual(counter2.calls, 1)
 
-        # Overlap extension must keep built-in versioned-model matching strictly linear as n grows.
+        # Overlap extension must keep built-in versioned-model and nested branch matching
+        # strictly linear as n grows.
         real_model_re = cast(re.Pattern[str], getattr(waveabpairs, "_VERSIONED_MODEL_RE"))
 
-        class _MeasuringModelPattern:
-            def __init__(self) -> None:
+        class _MeasuringPattern:
+            def __init__(self, wrapped: re.Pattern[str]) -> None:
+                self._wrapped = wrapped
                 self.calls = 0
                 self.total_match_len = 0
 
             def search(self, text: str, pos: int = 0) -> re.Match[str] | None:
                 self.calls += 1
-                m = real_model_re.search(text, pos)
+                m = self._wrapped.search(text, pos)
                 if m is not None:
                     self.total_match_len += m.end() - m.start()
                 return m
@@ -582,7 +592,7 @@ class TestScrubAndSides(unittest.TestCase):
         model_lengths: list[int] = []
         for n in (20, 80):
             sample = "claude-opus/" * n + "claude-opus\n"
-            measurer = _MeasuringModelPattern()
+            measurer = _MeasuringPattern(real_model_re)
             with mock.patch.object(waveabpairs, "_VERSIONED_MODEL_RE", measurer):
                 scrubbed_chain, chain_hits = waveabpairs.scrub_text(sample, ("claude-opus",))
             self.assertEqual(scrubbed_chain, "[agent]\n")
@@ -591,6 +601,18 @@ class TestScrubAndSides(unittest.TestCase):
             model_lengths.append(measurer.total_match_len)
         # 4x input growth must scale linearly (<= 5x), never quadratically (~16x).
         self.assertLess(model_lengths[1], model_lengths[0] * 5)
+
+        branch_lengths: list[int] = []
+        for n in (20, 80):
+            sample = "codex/" * n + "private-v9"
+            branch_measurer = _MeasuringPattern(real_branch_re)
+            with mock.patch.object(waveabpairs, "_ARM_BRANCH_RE", branch_measurer):
+                scrubbed_branch_chain, branch_chain_hits = waveabpairs.scrub_text(sample)
+            self.assertEqual(scrubbed_branch_chain, "[branch]")
+            self.assertEqual(branch_chain_hits, 1)
+            self.assertLessEqual(branch_measurer.total_match_len, 2 * len(sample))
+            branch_lengths.append(branch_measurer.total_match_len)
+        self.assertLess(branch_lengths[1], branch_lengths[0] * 5)
 
     def test_balanced_sides_and_seed_determinism(self) -> None:
         o1, f1 = waveabpairs.assign_sides(15, 20261125)

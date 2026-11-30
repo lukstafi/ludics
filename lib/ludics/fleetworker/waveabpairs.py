@@ -166,7 +166,7 @@ import shutil
 import tempfile
 from dataclasses import dataclass
 from fractions import Fraction
-from typing import Any, assert_never, cast
+from typing import Any, Literal, assert_never, cast
 
 from ludics import cli
 from ludics.fleetworker import waveab
@@ -1064,20 +1064,24 @@ def _scrub_tokens(text: str, dynamic_terms: tuple[str, ...]) -> tuple[str, int]:
     # Ordered by the closed allowlist in the header (forms 2–6): arm branches win exact equal-span
     # ties (e.g. --scrub codex/topic -> [branch]), while a strictly longer or earlier-starting
     # dynamic term (e.g. _codex/team/private-v9) still wins by (start, -length).
-    # Each entry is (pattern, replacement_token, is_dynamic).
-    patterns: list[tuple[re.Pattern[str], str, bool]] = [
-        (_ARM_BRANCH_RE, "[branch]", False),
+    # Each entry is (pattern, replacement_token, step_mode):
+    # - "branch": advance after the single '/' (catches nested arm branches like
+    #   codex/claude/private-v9 while examining each slash-separated segment at most twice -> O(n)).
+    # - "dynamic": advance by m.start() + 1 (catches chained overlapping explicit terms).
+    # - "end": advance to m.end() (greedy built-in matches stay strictly O(n)).
+    patterns: list[tuple[re.Pattern[str], str, Literal["branch", "dynamic", "end"]]] = [
+        (_ARM_BRANCH_RE, "[branch]", "branch"),
     ]
     ordered_terms = sorted((t for t in dynamic_terms if t), key=lambda s: (-len(s), s.lower()))
     if ordered_terms:
         dyn_re = re.compile(
             rf"(?i){_NON_WORD_LEFT}(?:" + "|".join(re.escape(t) for t in ordered_terms) + rf"){_NON_WORD_RIGHT}"
         )
-        patterns.append((dyn_re, "[agent]", True))
+        patterns.append((dyn_re, "[agent]", "dynamic"))
     patterns.extend((
-        (_VERSIONED_MODEL_RE, "[agent]", False),
-        (_NAMED_MODEL_VER_RE, "[agent]", False),
-        (_NAMED_AGENTS_RE, "[agent]", False),
+        (_VERSIONED_MODEL_RE, "[agent]", "end"),
+        (_NAMED_MODEL_VER_RE, "[agent]", "end"),
+        (_NAMED_AGENTS_RE, "[agent]", "end"),
     ))
 
     # Cache each pattern's next match and exhaustion state until cursor passes it so repeated
@@ -1120,7 +1124,7 @@ def _scrub_tokens(text: str, dynamic_terms: tuple[str, ...]) -> tuple[str, int]:
         extended = True
         while extended and end < len(text) and not (lead and text[end] == "_"):
             extended = False
-            for idx, (pat, _, is_dynamic) in enumerate(patterns):
+            for idx, (pat, _, step_mode) in enumerate(patterns):
                 if done[idx]:
                     continue
                 m = matches[idx]
@@ -1134,11 +1138,14 @@ def _scrub_tokens(text: str, dynamic_terms: tuple[str, ...]) -> tuple[str, int]:
                         end = cand_end
                         extended = True
                         break
-                    # Step by m.start() + 1 only for the combined dynamic alternation so chained
-                    # overlapping explicit terms (e.g. team/private + private-canary) are found;
-                    # built-in patterns are greedy and step by m.end() so total examined match
-                    # length stays strictly O(len(text)).
-                    m = pat.search(text, m.start() + 1 if is_dynamic else m.end())
+                    if step_mode == "dynamic":
+                        next_pos = m.start() + 1
+                    elif step_mode == "branch":
+                        slash = text.find("/", m.start(), m.end())
+                        next_pos = slash + 1 if slash >= 0 else m.end()
+                    else:
+                        next_pos = m.end()
+                    m = pat.search(text, next_pos)
                     matches[idx] = m
                     if m is None:
                         done[idx] = True
