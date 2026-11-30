@@ -953,10 +953,17 @@ def reviewed_locked(cfg: Config, call: Call) -> int:
             raise call.refused(f"cannot set the earlier round's files aside ({exc.strerror}); nothing reviewed") from None
         record, comment = None, ""
     synthetic = bool(record.get("synthetic")) if record is not None else False
+    unresolved_post = bool(record is not None and not comment and record.get("post_attempted"))
     raw_ref: Any = record.get("reviewed_at_open") if record is not None else None
     reviewed_ref: dict[str, str] | None = (
         cast(dict[str, str], raw_ref) if isinstance(raw_ref, dict) else None
     )
+    if unresolved_post and call.dry_run:
+        raise call.refused(
+            f"existing review record {call.stem}.json has an ambiguous publication (post_attempted=true);"
+            " resolve it with --posted <URL>, finish posting it, or remove the record if nothing was posted"
+            " on GitHub before running --dry-run"
+        )
     if record is not None and not comment and not call.posted and call.kind == "confirm":
         # Never repost or reuse an unposted confirm (synthetic or peer-reviewed) if the active
         # at-open checkpoint changed since it was made, or if a synthetic shortcut no longer holds.
@@ -964,6 +971,12 @@ def reviewed_locked(cfg: Config, call: Call) -> int:
         current_ref = at_open_ref(current_earlier)
         if (current_earlier is None or reviewed_ref != current_ref
                 or (synthetic and not confirm_short_circuits(call, current_earlier))):
+            if unresolved_post:
+                raise call.refused(
+                    f"existing confirm record {call.stem}.json has an ambiguous publication (post_attempted=true)"
+                    " and the active at-open checkpoint changed; resolve it with --posted <URL> or remove the"
+                    " record if nothing was posted on GitHub before re-confirming"
+                )
             record, synthetic, reviewed_ref = None, False, None
     if record is not None and (comment or call.dry_run):
         cli.say(line_of(call, verdict_of(record), comment) + " (already reviewed; --again starts a new round on this head)")
@@ -1022,7 +1035,7 @@ def reviewed_locked(cfg: Config, call: Call) -> int:
                 try:
                     comment = post(cfg, call)
                 except Stop as exc:
-                    if exc.rc != 4:
+                    if exc.rc != 4 and not unresolved_post:
                         write_record(call, verdict, "", False, synthetic=synthetic, reviewed_at_open=reviewed_ref)
                     raise
             write_atomically(call.stem + ".message.md", message_of(call, verdict, comment))

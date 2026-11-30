@@ -5084,6 +5084,80 @@ class Drive(DriveCase):
                            "comment": "", "acceptance": "measurement", "dry_run": True}, f)
             self.assertIn("handback answered", closed(20))
 
+    def test_dry_run_cannot_erase_unresolved_confirm_and_hand_back_stays_unverified(self) -> None:
+        # Astra confirm round 4 #6: measurement at-open on A -> posted clean confirm on B ->
+        # `confirm --again` on B posts a blocker and loses the response (exit 3) -> `at-open --dry-run`
+        # on B -> `confirm --dry-run` on B must NOT overwrite the unresolved confirm or its review text,
+        # and wavedrive hand-back on B must still flag clearance as unverified.
+        repo = os.path.join(self.dir, "repo")
+        git("init", "-q", "-b", "main", repo)
+        commit = ("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m")
+        with open(os.path.join(repo, "f.txt"), "w") as f:
+            f.write("a\n")
+        git("-C", repo, "add", "f.txt")
+        git("-C", repo, *commit, "base")
+        ha = git("-C", repo, "rev-parse", "HEAD")
+        git("-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "head-b")
+        hb = git("-C", repo, "rev-parse", "HEAD")
+        with open(self.path, "w") as f:
+            json.dump(wave_data(self.dir, vars={"COORD": "session-1", "MAIN": "main"},
+                                review={"kind": "claude", "model": "opus", "label": "Claude Opus 5.5"}), f)
+        self.rows = [row("t42", acceptance="measurement")]
+
+        def run_rev(verdict: str, head: str, kind: str, *extra: str, post_url: str = "", comment_rc: int = 0) -> tuple[int, str, str]:
+            said = REVIEW_TEXT.format(sha8=head[:8], verdict=verdict)
+            with (FakeTool("gh") as gh, FakeTool("claude") as cl,
+                  mock.patch.object(wavereview, "anchor_gate", return_value=0)):
+                gh.route((When(prefix=("pr", "view")), Answer(stdout=json.dumps({"state": "OPEN", "headRefOid": head}))))
+                cl.script(Answer(stdout=json.dumps({"type": "result", "is_error": False, "result": said})))
+
+                def helper_run(argv: list[str], **_: Any) -> Done:
+                    if len(argv) >= 2 and argv[1] == "comment":
+                        return Done(comment_rc, post_url + "\n" if comment_rc == 0 else "")
+                    return Done(0, "")
+
+                with mock.patch.object(wavereview, "run", side_effect=helper_run):
+                    return captured(wavereview.cmd_review, self.cfg,
+                                    [self.path, "t42", "7", head, "--kind", kind, "--acceptance", "measurement", *extra])
+
+        # 1. Measurement at-open on A (#100) and posted clean confirm on B (#101).
+        rc, out, err = run_rev("VERDICT: clean", ha, "at-open", post_url="https://github.com/o/staging/pull/7#issuecomment-100")
+        self.assertEqual(rc, 0, out + err)
+        rc, out, err = run_rev("VERDICT: clean", hb, "confirm", post_url="https://github.com/o/staging/pull/7#issuecomment-101")
+        self.assertEqual(rc, 0, out + err)
+        # 2. `confirm --again` on B hits exit 3 with a blocking verdict (archived clean confirm is `.r1.json`).
+        rc, out, err = run_rev("VERDICT: blocking (1 blocking, 0 suggestions)", hb, "confirm", "--again", comment_rc=3)
+        self.assertEqual(rc, 4, out + err)
+        confirm_json = os.path.join(self.wavedir, "reviews", f"7-confirm-{hb[:12]}.json")
+        confirm_md = os.path.join(self.wavedir, "reviews", f"7-confirm-{hb[:12]}.md")
+        with open(confirm_md, encoding="utf-8") as f:
+            before_md = f.read()
+        with open(confirm_json, encoding="utf-8") as f:
+            before_rec = json.load(f)
+        self.assertTrue(before_rec.get("post_attempted"))
+        self.assertEqual(before_rec.get("comment"), "")
+        self.assertIn("VERDICT: blocking (1 blocking, 0 suggestions)", before_md)
+        # 3. `at-open --dry-run` on B, then `confirm --dry-run` on B -> must refuse without overwriting.
+        rc, out, err = run_rev("VERDICT: clean", hb, "at-open", "--dry-run")
+        self.assertEqual(rc, 0, out + err)
+        rc, out, err = run_rev("VERDICT: clean", hb, "confirm", "--dry-run")
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("has an ambiguous publication", out)
+        with open(confirm_md, encoding="utf-8") as f:
+            self.assertEqual(f.read(), before_md, "unresolved blocking confirm review text must be preserved")
+        with open(confirm_json, encoding="utf-8") as f:
+            after_rec = json.load(f)
+        self.assertTrue(after_rec.get("post_attempted"))
+        self.assertEqual(after_rec.get("comment"), "")
+        # 4. Hand-back on B must still flag clearance as unverified (not cleared by archived `.r1.json`).
+        self.message = "HANDBACK t42\nMerged https://github.com/o/staging/pull/7.\n"
+        self.out["board close"] = "BOARD CLOSE wv: closed\n"
+        self.out["pr"] = hb + "\n"
+        with self.world():
+            hb_out = self.once()[1]
+        self.assertIn("the hand-back reports #7 merged (acceptance: measurement)", hb_out)
+        self.assertIn("an unposted review publication is unresolved", hb_out)
+
     def test_what_no_marker_answers_is_attention_and_what_is_not_a_state_is_read_again(self) -> None:
         with self.world():
             self.message = "NEEDS_DESIGN the solver needs a replay search; options A, B, C\n"
