@@ -1,6 +1,6 @@
 # Routines
 
-The prompts behind the scheduled runs that feed the skills: the daily plan `issue-wave` reads,
+The prompts behind the scheduled runs that feed the skills: the daily plans `issue-wave` reads,
 the sweep that keeps OCANNL's non-CI backends honest, and the CI-red triage that owns
 OCANNL master's trailing failures (ship-pr's post-merge owner there). Each directory holds one `SKILL.md` in the shape
 Claude Code's scheduled tasks use: a `name` and `description` in the frontmatter, then the prompt.
@@ -13,7 +13,7 @@ Two kinds live here, and they are kept in sync differently.
 | Routine | Kind | Fires | Runs in | Model | Feeds |
 | --- | --- | --- | --- | --- | --- |
 | `ocannl-cross-machine-sweep` | local scheduled task | daily 07:05 local (`5 7 * * *`), up to 699 s jitter, so 07:05–07:17 | `~/ocannl-staging` | Opus | `tools/sweep.sh` in OCANNL, `scripts/wake-lab.sh` |
-| `daily-issue-planning` | local scheduled task | daily 06:45 local (`45 6 * * *`), up to 333 s jitter | `~/ocannl-staging` | Fable | the sequencing plan `issue-wave` reads |
+| `daily-issue-planning` | local scheduled task | daily 06:45 local (`45 6 * * *`), up to 333 s jitter | `~/ocannl-staging` | Fable | the per-group sequencing plans `issue-wave` reads |
 | `ocannl-ci-red-triage` | cloud routine | on a master red: a `ci-env.yml` push run, or a `ci.yml` run other than a PR or a dispatch naming its commit (its daily schedule), each fired by its workflow; backstop daily 05:17 UTC (`17 5 * * *`) | Anthropic cloud, sources `lukstafi/ocannl-staging` and `ahrefs/ocannl` | Sonnet | the claiming issues OCANNL's mergers defer to, and its cache-health issues |
 
 The local scheduler adds a per-task jitter of a few minutes to the times above. The sweep's
@@ -236,7 +236,7 @@ Its non-prompt configuration, for re-creating it:
 ## Site configuration
 
 Like the skills, these prompts name the author's setup in prose and are edited in place:
-`~/self-improve/ClaudeDesktop/sequencing_plan.md` and the repository list in
+`~/self-improve/plans/` and the project groups' repository table in
 `daily-issue-planning`; `~/ludics`, the checkout both prompts run their step-0 drift check in
 (the clone path the top-level README installs); `~/ocannl-staging`, `~/.ocannl-sweep`, `~/bin/wake-lab.sh` and the box
 names `rog`/`minix` (native Linux or WSL aliases, selected by `kind_of`) in the cross-machine sweep; the two OCANNL

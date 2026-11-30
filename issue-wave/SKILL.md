@@ -9,7 +9,7 @@ Runs: plan -> scope -> decision gate -> launch -> supervise -> close out. Each w
 lifecycle is implement -> ship-pr -> issue close; the wave coordinator never implements, only
 sequences, briefs, places, unsticks, and reports.
 
-Regular waves still use `sequencing_plan.md` by default, or the user's explicit task list.
+Regular waves still use the daily sequencing plans by default, or the user's explicit task list.
 At close-out, **task chips** have two modes, independent of worker transport:
 
 - **Post-wave coordination loop (default)**: the same coordinator recursively runs this
@@ -102,9 +102,13 @@ script; they are what the coordinator tells its workers.
 
 ## Inputs
 
-- **The plan**: `~/self-improve/ClaudeDesktop/sequencing_plan.md`, maintained daily by the
-  Daily Issue Planning task. Read it live at every invocation - never rely on a remembered
-  copy; it turns over fast. It supplies difficulty classes (D1/D2/D3), a dependency graph,
+- **The plan**: `~/self-improve/plans/<core>.md`, one per project group, named after the
+  group's core project (`ocannl`, `ludics`, `invargent`, `lukstafi.github.io`, `ppx_minidebug`;
+  the repositories in each are listed in the `daily-issue-planning` routine), maintained daily by
+  the Daily Issue Planning task. A wave is bound to one repository by its `wave.json`, so read the
+  plan of the group holding that repository live at every invocation - never rely on a
+  remembered copy; it turns over fast. Asked for a wave with no project named, read them all
+  to choose the repository, then scope from that one. It supplies difficulty classes (D1/D2/D3), a dependency graph,
   a parallelism analysis, machine placement, and a ready-now wavefront. If it has a design
   questions section (see Decision gate), that too.
 - **The fleet**: `mac-studio` (Metal + cc, the reference dev box; keep SSH-launched Gemini workers

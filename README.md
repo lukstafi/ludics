@@ -19,7 +19,7 @@ the original project's `ludics#N` or `gh-ludics-N` from before that date is `lud
 | `issue-wave` | Run one coordinator over the whole fleet: pick issues from a sequencing plan, launch one worker per issue in its own worktree on a chosen box, and supervise the wave to full merge. |
 
 The `routines/` directory holds the prompts of the scheduled runs that feed these skills: the
-daily sequencing plan `issue-wave` reads, the OCANNL test sweep, and the CI-red
+daily sequencing plans `issue-wave` reads, the OCANNL test sweep, and the CI-red
 triage cloud routine. See [routines/README.md](routines/README.md).
 
 Design decisions a wave takes without the maintainer in the loop are listed, one row each, in
@@ -125,7 +125,7 @@ list. The ones you will need to set for your own fleet:
 | `FLEET_ANCHOR_STATE` | State directory on the anchor for the lease and fleet-wide halt; every coordinator must resolve it to the same directory there. |
 
 The defaults encode the author's fleet and will not work anywhere else. The prose of
-`issue-wave/SKILL.md` names that fleet too, along with a daily sequencing plan file and the
+`issue-wave/SKILL.md` names that fleet too, along with daily sequencing plan files and the
 project the waves run over; its opening "Site configuration" section lists what to edit.
 
 `ship-pr` assumes the [Codex](https://github.com/openai/codex) GitHub app reviews every PR: its
