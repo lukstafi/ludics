@@ -70,6 +70,27 @@ class ParseVerdictTests(unittest.TestCase):
         self.assertEqual((mode2, err2), ("json", ""))
         self.assertEqual(parsed2, v)
 
+        # Unmatched quote in prose preamble must never corrupt a strictly valid claim containing "a,]"
+        # (nor a trailing-comma candidate whose repair starts with fresh string state at '{').
+        v_literal = _sample_verdict(unique=1)
+        v_literal["claims"][0]["claim"] = "preserve a,] literally"
+        preamble_strict = 'The delimiter is `"`.\n' + json.dumps(v_literal)
+        p_ps, m_ps, e_ps = wavecritiques.parse_verdict_text(preamble_strict)
+        self.assertEqual((m_ps, e_ps), ("json", ""))
+        assert p_ps is not None
+        self.assertEqual(p_ps["claims"][0]["claim"], "preserve a,] literally")
+
+        preamble_repaired = (
+            'The delimiter is `"`.\n'
+            '{"claims":[{"claim":"preserve a,] literally","real":"yes","misattributed":false,'
+            '"kind":"design","review_would_catch":false,"outcome":"improved","note":"a.py:1",}],'
+            '"value":4,"noise":1,"unique_design_catches":1,}'
+        )
+        p_pr, m_pr, e_pr = wavecritiques.parse_verdict_text(preamble_repaired)
+        self.assertEqual((m_pr, e_pr), ("json_repaired", ""))
+        assert p_pr is not None
+        self.assertEqual(p_pr["claims"][0]["claim"], "preserve a,] literally")
+
     def test_equivalent_duplicate_json_collapses_and_conflicting_refuses(self) -> None:
         v1 = _sample_verdict(value=4, noise=2, unique=2)
         dup = f"{json.dumps(v1)}\n\n{json.dumps(v1)}\n"
@@ -221,6 +242,18 @@ class ParseVerdictTests(unittest.TestCase):
              '{"claims":[],"value":5,"value":2,"noise":1,"unique_design_catches":0}'),
             ("duplicate claim key inside claim object",
              '{"claims":[{"claim":"a","claim":"b","real":"yes","misattributed":false,"kind":"design","review_would_catch":false,"outcome":"improved","note":"a:1"}],"value":4,"noise":1,"unique_design_catches":1}'),
+            ("split incomplete Stage-2b objects (claims+value then noise+unique)",
+             '{"claims":[],"value":5,"summary":"a "b" c"}\n'
+             '{"noise":1,"unique_design_catches":0,"summary":"a "b" c"}'),
+            ("split incomplete Stage-2b objects (noise+unique then claims+value)",
+             '{"noise":1,"unique_design_catches":0,"summary":"a "b" c"}\n'
+             '{"claims":[],"value":5,"summary":"a "b" c"}'),
+            ("split incomplete Stage-2b objects with odd unescaped quotes (claims+value first)",
+             '{"claims":[],"value":5,"summary":"a "b c"}\n'
+             '{"noise":1,"unique_design_catches":0,"summary":"d "e f"}'),
+            ("split incomplete Stage-2b objects with odd unescaped quotes (noise+unique first)",
+             '{"noise":1,"unique_design_catches":0,"summary":"d "e f"}\n'
+             '{"claims":[],"value":5,"summary":"a "b c"}'),
             ("leading comma in claims array",
              '{"claims":[,],"value":4,"noise":1,"unique_design_catches":0}'),
             ("double trailing comma in claim object",

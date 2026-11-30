@@ -66,20 +66,23 @@ JSON EXTRACTION / FALLBACK BOUNDARY (fail-closed):
     (str), and ``id`` (str). Objects repeating any JSON key are rejected via ``object_pairs_hook``.
     Equivalent duplicate JSON objects collapse (``parse_mode="json_dedup"``); conflicting valid
     objects, duplicate keys, or schema-invalid verdict JSON refuse fail-closed.
-  - Stage 2a (string-aware trailing-comma repair): whenever trailing commas appear before ``}``
-    or ``]`` outside double-quoted JSON strings (following a value token, never leading or double
-    commas), strips them and runs the same ``raw_decode`` (with duplicate-key rejection) + schema
-    validation scan. Tagged ``parse_mode="json_repaired"``. Because this scan also runs alongside
-    Stage 1 when trailing commas are present—and any residual text outside decoded verdict spans
-    containing verdict keys is checked through Stage 2b—a valid or repaired verdict paired with a
-    conflicting or invalid verdict anywhere else in the response still fails closed.
-  - Stage 2b (narrow fallback when outer JSON remains unparseable, e.g. unescaped quotes in
-    ``summary``, and neither Stage 1 nor Stage 2a saw any verdict JSON): validates every
-    occurrence of ``"value"``, ``"noise"``, and ``"unique_design_catches"`` as a strict decimal
-    integer within bounds (rejecting non-integer tokens such as ``4e99`` or conflicting values in
-    any order) and decodes every ``"claims": [...]`` array via string-aware bracket matching,
-    trailing-comma stripping, ``json.loads``, and per-claim schema validation, enforcing
-    ``unique_design_catches <= qualifying_claims``. Tagged ``parse_mode="regex_fallback"``.
+  - Stage 2a (per-candidate string-aware trailing-comma repair): runs ONLY on text outside Stage 1's
+    strictly decoded spans, starting with fresh string state at each ``{`` offset (so an unmatched
+    quote in surrounding prose can neither alter a strictly decoded verdict nor corrupt string state
+    for a trailing-comma candidate). Strips trailing commas immediately before ``}`` or ``]`` outside
+    double-quoted JSON strings (following a value token, never leading or double commas) and runs
+    ``raw_decode`` (with duplicate-key rejection) + schema validation. Tagged
+    ``parse_mode="json_repaired"``.
+  - Stage 2b (per-candidate narrow fallback on residual text outside Stage 1 + Stage 2a spans when
+    verdict keys remain, e.g. unescaped quotes in ``summary``): isolates each top-level ``{...}``
+    candidate independently (refusing verdict keys outside balanced ``{...}`` objects or unclosed
+    objects, so fields from two incomplete objects can never combine into one verdict), validates
+    every occurrence of ``"value"``, ``"noise"``, and ``"unique_design_catches"`` within that
+    candidate as a strict decimal integer within bounds, and decodes its ``"claims": [...]`` array
+    via string-aware bracket matching, trailing-comma stripping, ``json.loads`` (rejecting duplicate
+    keys), and per-claim schema validation, enforcing ``unique_design_catches <= qualifying_claims``.
+    All recovered verdicts across Stages 1, 2a, and 2b must agree on one canonical signature. Tagged
+    ``parse_mode="regex_fallback"`` when Stage 2b alone recovers the verdict.
   - Deliberately NOT read: free-form prose lacking JSON key/value syntax, out-of-range or boolean
     scores, unrecognised or non-string enum values, ``unique_design_catches`` unsupported by
     recoverable qualifying claims, or outputs missing any of ``value``, ``noise``, or
@@ -630,13 +633,16 @@ def _unescape_json_str(raw: str) -> str:
         return raw
 
 
-def _strip_trailing_commas(text: str) -> str:
+def _strip_trailing_commas_with_map(text: str) -> tuple[str, list[int]]:
     """Remove trailing commas immediately before ``}`` or ``]`` outside double-quoted JSON strings.
 
     Only strips a comma following a value token (not ``{``, ``[``, ``,``, or ``:``), so leading
     commas (``[,]``), empty values (``{"a":,}``), and double commas (``,,}``) remain invalid.
+    Returns ``(repaired_text, orig_index_map)`` where ``orig_index_map[k]`` is the index in
+    ``text`` of ``repaired_text[k]``.
     """
     out: list[str] = []
+    idx_map: list[int] = []
     n = len(text)
     in_str = False
     escaped = False
@@ -646,6 +652,7 @@ def _strip_trailing_commas(text: str) -> str:
         ch = text[i]
         if in_str:
             out.append(ch)
+            idx_map.append(i)
             if escaped:
                 escaped = False
             elif ch == "\\":
@@ -658,6 +665,7 @@ def _strip_trailing_commas(text: str) -> str:
         if ch == '"':
             in_str = True
             out.append(ch)
+            idx_map.append(i)
             i += 1
             continue
         if ch == "," and last_sig not in ("", "{", "[", ",", ":"):
@@ -668,10 +676,16 @@ def _strip_trailing_commas(text: str) -> str:
                 i += 1
                 continue
         out.append(ch)
+        idx_map.append(i)
         if ch not in " \t\r\n":
             last_sig = ch
         i += 1
-    return "".join(out)
+    return "".join(out), idx_map
+
+
+def _strip_trailing_commas(text: str) -> str:
+    """Remove trailing commas immediately before ``}`` or ``]`` outside double-quoted JSON strings."""
+    return _strip_trailing_commas_with_map(text)[0]
 
 
 class _DuplicateKeyError(ValueError):
@@ -719,6 +733,46 @@ def _scan_json_verdicts(text: str) -> tuple[list[dict[str, Any]], list[tuple[int
             valid_objs.append(checked)
             valid_spans.append((pos, end))
             pos = text.find("{", end)
+        else:
+            if isinstance(obj, dict) and (set(cast(dict[str, Any], obj)) & _VERDICT_KEYS):
+                saw_invalid_verdict_json = True
+            pos = text.find("{", pos + 1)
+    return valid_objs, valid_spans, saw_invalid_verdict_json
+
+
+def _scan_repaired_verdicts(text: str) -> tuple[list[dict[str, Any]], list[tuple[int, int]], bool]:
+    """Scan undecoded ``{`` offsets with fresh per-candidate trailing-comma repair + ``raw_decode``."""
+    dec = json.JSONDecoder(object_pairs_hook=_no_duplicate_keys_hook)
+    plain_dec = json.JSONDecoder()
+    valid_objs: list[dict[str, Any]] = []
+    valid_spans: list[tuple[int, int]] = []
+    saw_invalid_verdict_json = False
+    pos = text.find("{")
+    while pos != -1:
+        repaired_slice, idx_map = _strip_trailing_commas_with_map(text[pos:])
+        try:
+            obj, rep_end = dec.raw_decode(repaired_slice, 0)
+        except _DuplicateKeyError:
+            try:
+                plain_obj, rep_end = plain_dec.raw_decode(repaired_slice, 0)
+            except ValueError:
+                saw_invalid_verdict_json = True
+                pos = text.find("{", pos + 1)
+                continue
+            orig_end = pos + idx_map[rep_end - 1] + 1
+            if isinstance(plain_obj, dict) and (set(cast(dict[str, Any], plain_obj)) & _VERDICT_KEYS):
+                saw_invalid_verdict_json = True
+            pos = text.find("{", orig_end)
+            continue
+        except ValueError:
+            pos = text.find("{", pos + 1)
+            continue
+        orig_end = pos + idx_map[rep_end - 1] + 1
+        checked = _validate_verdict(obj)
+        if checked is not None:
+            valid_objs.append(checked)
+            valid_spans.append((pos, orig_end))
+            pos = text.find("{", orig_end)
         else:
             if isinstance(obj, dict) and (set(cast(dict[str, Any], obj)) & _VERDICT_KEYS):
                 saw_invalid_verdict_json = True
@@ -825,8 +879,107 @@ def _recover_claims_fallback(text: str) -> tuple[list[dict[str, Any]] | None, st
     return recovered_lists[0], ""
 
 
+def _find_candidate_object_end(text: str, start: int) -> int:
+    """Find the exclusive end index of a top-level ``{...}`` Stage 2b candidate starting at ``start``.
+
+    Skips balanced ``"claims": [...]`` arrays via string-aware bracket matching so braces inside
+    claim strings never perturb depth. Pass 1 tracks double-quoted strings and aborts if an
+    unescaped quote leaves string state open across a literal newline (illegal in JSON strings) or
+    reaches EOF; Pass 2 then closes on raw brace depth while still skipping ``"claims": [...]``.
+    Returns ``-1`` if no closing ``}`` matches.
+    """
+    n = len(text)
+    # Pass 1: string-aware brace scan (abort on illegal unescaped newline inside string).
+    depth = 1
+    in_str = False
+    escaped = False
+    i = start + 1
+    while i < n:
+        if not in_str and depth == 1:
+            m_cl = _RE_CLAIMS_START.match(text, i)
+            if m_cl is not None:
+                close_idx = _find_matching_bracket(text[m_cl.end():])
+                if close_idx == -1:
+                    return -1
+                i = m_cl.end() + close_idx + 1
+                continue
+        ch = text[i]
+        if in_str:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_str = False
+            elif ch in "\r\n":
+                break
+            i += 1
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return i + 1
+        i += 1
+
+    # Pass 2: raw brace depth outside balanced "claims": [...] arrays (handles odd unescaped quotes).
+    depth = 1
+    i = start + 1
+    while i < n:
+        if depth == 1:
+            m_cl = _RE_CLAIMS_START.match(text, i)
+            if m_cl is not None:
+                close_idx = _find_matching_bracket(text[m_cl.end():])
+                if close_idx == -1:
+                    return -1
+                i = m_cl.end() + close_idx + 1
+                continue
+        ch = text[i]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return i + 1
+        i += 1
+    return -1
+
+
+def _split_stage2b_candidates(text: str) -> tuple[list[str] | None, str]:
+    """Isolate top-level ``{...}`` verdict candidates in residual text.
+
+    Fails closed if any verdict key appears outside a balanced ``{...}`` object or if a candidate
+    object is unclosed, so fields from two incomplete objects can never combine into one verdict.
+    """
+    candidates: list[str] = []
+    cursor = 0
+    while True:
+        pos = text.find("{", cursor)
+        if pos == -1:
+            if _RE_VERDICT_KEY.search(text[cursor:]):
+                return None, "verdict keys outside balanced JSON object"
+            break
+        if _RE_VERDICT_KEY.search(text[cursor:pos]):
+            return None, "verdict keys outside balanced JSON object"
+        end = _find_candidate_object_end(text, pos)
+        if end == -1:
+            if _RE_VERDICT_KEY.search(text[pos:]):
+                return None, "unclosed verdict object"
+            break
+        chunk = text[pos:end]
+        if _RE_VERDICT_KEY.search(chunk):
+            candidates.append(chunk)
+        cursor = end
+    if not candidates:
+        return None, "no verdict candidate object found"
+    return candidates, ""
+
+
 def _parse_stage2b(text: str) -> tuple[dict[str, Any] | None, str]:
-    """Narrow Stage 2b fallback when outer JSON remains unparseable (e.g. unescaped summary quotes)."""
+    """Narrow Stage 2b fallback on one isolated ``{...}`` candidate object."""
     value, err_v = _extract_single_int("value", text, 1, 5)
     noise, err_n = _extract_single_int("noise", text, 1, 5)
     unique, err_u = _extract_single_int("unique_design_catches", text, 0, None)
@@ -863,39 +1016,47 @@ def parse_verdict_text(text: str) -> tuple[dict[str, Any] | None, str, str]:
     if not text or not text.strip():
         return None, "", "empty judge response"
 
-    # Stage 1 (strict JSON) + Stage 2a (string-aware trailing-comma repair).
+    # Stage 1: strict JSON scan. Decoded spans are preserved untouched by later stages.
     raw_valid, raw_spans, raw_invalid = _scan_json_verdicts(text)
-    repaired = _strip_trailing_commas(text)
-    if repaired != text:
-        rep_valid, rep_spans, rep_invalid = _scan_json_verdicts(repaired)
-    else:
-        rep_valid, rep_spans, rep_invalid = raw_valid, raw_spans, raw_invalid
-
-    if raw_invalid or rep_invalid:
+    if raw_invalid:
         return None, "", "verdict JSON failed schema validation"
-    if rep_valid:
-        sigs = {_verdict_signature(v) for v in rep_valid}
-        if len(sigs) > 1:
-            return None, "", f"conflicting JSON verdict objects ({len(sigs)} distinct verdicts)"
-        verdict = rep_valid[0]
-        # Verify no unparsed/malformed verdict candidate remains outside the decoded spans.
-        residual = _outside_spans(repaired, rep_spans)
-        if _RE_VERDICT_KEY.search(residual):
-            extra, extra_err = _parse_stage2b(residual)
-            if extra is None:
-                return None, "", f"unparseable additional verdict outside decoded JSON ({extra_err})"
-            if _verdict_signature(extra) != _verdict_signature(verdict):
-                return None, "", "conflicting verdict objects across decoded JSON and fallback recovery"
-            return verdict, ("json_dedup" if len(raw_valid) == len(rep_valid) else "json_repaired"), ""
-        if len(raw_valid) == len(rep_valid) and {_verdict_signature(v) for v in raw_valid} == sigs:
-            return raw_valid[0], ("json" if len(raw_valid) == 1 else "json_dedup"), ""
-        return verdict, "json_repaired", ""
+    after_stage1 = _outside_spans(text, raw_spans)
 
-    # Stage 2b: narrow fallback when outer JSON remains unparseable (e.g. unescaped quotes in summary).
-    recovered, err_2b = _parse_stage2b(text)
-    if recovered is None:
-        return None, "", err_2b
-    return recovered, "regex_fallback", ""
+    # Stage 2a: per-candidate string-aware trailing-comma repair on undecoded text only.
+    rep_valid, rep_spans, rep_invalid = _scan_repaired_verdicts(after_stage1)
+    if rep_invalid:
+        return None, "", "verdict JSON failed schema validation"
+    after_stage2a = _outside_spans(after_stage1, rep_spans)
+
+    # Stage 2b: isolate and validate every remaining verdict-keyed candidate independently.
+    stage2b_valid: list[dict[str, Any]] = []
+    if _RE_VERDICT_KEY.search(after_stage2a):
+        candidates, split_err = _split_stage2b_candidates(after_stage2a)
+        if candidates is None:
+            return None, "", f"unparseable verdict candidate ({split_err})"
+        for cand in candidates:
+            recovered, err_2b = _parse_stage2b(cand)
+            if recovered is None:
+                return None, "", err_2b
+            stage2b_valid.append(recovered)
+
+    all_verdicts = [*raw_valid, *rep_valid, *stage2b_valid]
+    if not all_verdicts:
+        return None, "", "no valid verdict JSON found"
+
+    sigs = {_verdict_signature(v) for v in all_verdicts}
+    if len(sigs) > 1:
+        return None, "", f"conflicting JSON verdict objects ({len(sigs)} distinct verdicts)"
+
+    if not rep_valid and not stage2b_valid:
+        mode = "json" if len(raw_valid) == 1 else "json_dedup"
+    elif not stage2b_valid:
+        mode = "json_repaired"
+    elif not raw_valid and not rep_valid:
+        mode = "regex_fallback"
+    else:
+        mode = "json_repaired" if rep_valid else "json_dedup"
+    return all_verdicts[0], mode, ""
 
 
 # --- evidence gathering ---------------------------------------------------------------------------
