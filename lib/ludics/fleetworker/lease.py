@@ -30,7 +30,7 @@ from ludics.fleetworker.revision import REPOSITORY
 from ludics.fleetworker.transport import prelude, run_on
 
 # Far-side reads every script below starts with. ``lease_of <token>`` and ``holder_of <repository>``
-# print a lease's directory, or nothing.
+# print a lease's directory, or nothing; ``leases_read`` says whether "nothing" can be trusted.
 LEASES = r"""leases="$ANCHOR_STATE/leases"
 lease_field() { sed -n "s/^$2=//p" "$1/lease" 2>/dev/null; }
 lease_of() {
@@ -44,6 +44,20 @@ holder_of() {
   local l
   for l in "$leases"/*/lease; do
     if [ -f "$l" ] && grep -qFx "repo=$1" "$l"; then printf '%s\n' "${l%/lease}"; return 0; fi
+  done
+}
+# Whether every lease can be read: the directory searched, and each entry's `lease` either not there
+# at all (no file, no link) or a readable regular file (links to such files work). Anything else --
+# a directory or dangling link in its place, an unreadable file -- leaves its repositories' ownership
+# unknown, which the readers that must know it (claim, the observers' read) take as a refusal.
+leases_read() {
+  local d
+  if [ ! -e "$leases" ] && [ ! -L "$leases" ]; then return 0; fi
+  [ -d "$leases" ] && [ -r "$leases" ] && [ -x "$leases" ] || return 1
+  for d in "$leases"/*; do
+    [ -d "$d" ] || continue
+    [ -x "$d" ] || return 1
+    if [ -e "$d/lease" ] || [ -L "$d/lease" ]; then [ -f "$d/lease" ] && [ -r "$d/lease" ] || return 1; fi
   done
 }
 lease_repos() { lease_field "$1" repo | paste -sd' ' -; }
@@ -157,33 +171,31 @@ tmp="$leases/.claim.$$"; trap 'rm -f "$tmp"; release_lock "$lock"' EXIT
 publish() {
   local dir="$1" since="$2"; shift 2
   { printf 'host=%s\ntoken=%s\nsince=%s\n' "$host" "$token" "$since" && printf 'repo=%s\n' "$@"; } > "$tmp" 2>/dev/null \
-    && mkdir -p "$dir" 2>/dev/null && [ ! -d "$dir/lease" ] && mv -f "$tmp" "$dir/lease" 2>/dev/null \
+    && mkdir -p "$dir" 2>/dev/null && mv -f "$tmp" "$dir/lease" 2>/dev/null \
     && [ "$(lease_field "$dir" token)" = "$token" ] && return 0
-  echo "CLAIM FAILED: could not write the lease at $dir/lease on $BOX (a directory in its place, or unwritable); nothing changed"; exit 1
+  echo "CLAIM FAILED: could not write the lease at $dir/lease on $BOX; nothing changed"; exit 1
 }
 # THE OLD LEASE FILE. A checkout from before ludics#1429 keeps one fleet-wide lease in
 # $ANCHOR_STATE/COORDINATOR and reads no other, so while that file stands its holder may be
-# launching anywhere and no repository can be shown free. The caller's own (its token) is the lease
-# it held before it was refreshed: removed here, and this claim is its lease now. Anyone else's
-# refuses every claim until its wave has released or re-claimed.
-old="$ANCHOR_STATE/COORDINATOR"
+# launching anywhere and no repository can be shown free: anyone else's refuses every claim until
+# its wave has released or re-claimed. The caller's own (its token) is the lease it held before it
+# was refreshed, and this claim replaces it: removed by ``claimed``, once the claim has succeeded,
+# so a claim that fails leaves it standing.
+old="$ANCHOR_STATE/COORDINATOR" old_mine=
 if [ -e "$old" ] || [ -L "$old" ]; then
-  if [ -n "$token" ] && [ "$(sed -n 's/^token=//p' "$old" 2>/dev/null)" = "$token" ]; then rm -f "$old"; fi
-  [ ! -e "$old" ] && [ ! -L "$old" ] || { echo "CLAIM REFUSED: a fleet-wide lease from before project-set leases stands at $old ($(sed -n 's/^host=//p' "$old" 2>/dev/null) since $(sed -n 's/^since=//p' "$old" 2>/dev/null)) -- its coordinator re-claims with --repos once its checkout is refreshed; remove the file only if that coordinator is gone"; exit 1; }
+  if [ -n "$token" ] && [ "$(sed -n 's/^token=//p' "$old" 2>/dev/null)" = "$token" ]; then old_mine=1
+  else echo "CLAIM REFUSED: a fleet-wide lease from before project-set leases stands at $old ($(sed -n 's/^host=//p' "$old" 2>/dev/null) since $(sed -n 's/^since=//p' "$old" 2>/dev/null)) -- its coordinator re-claims with --repos once its checkout is refreshed; remove the file only if that coordinator is gone"; exit 1; fi
 fi
-# A repository is shown free only by reading every lease: one that cannot be read refuses the claim.
-[ -r "$leases" ] && [ -x "$leases" ] || { echo "CLAIM FAILED: cannot read $leases on $BOX, so no repository can be shown free"; exit 1; }
-for d in "$leases"/*/; do
-  [ -d "$d" ] || continue
-  if [ ! -x "$d" ] || { [ -e "$d/lease" ] && [ ! -r "$d/lease" ]; }; then echo "CLAIM FAILED: cannot read the lease under $d on $BOX, so no repository can be shown free"; exit 1; fi
-done
+claimed() { [ -z "$old_mine" ] || rm -f "$old"; echo "$1"; exit 0; }
+# A repository is shown free only by reading every lease.
+leases_read || { echo "CLAIM FAILED: cannot read every lease under $leases on $BOX, so no repository can be shown free"; exit 1; }
 mine=$(lease_of "$token"); now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 if [ "$take" = 1 ]; then
   if [ -n "$mine" ]; then
     for r; do
       grep -qFx "repo=$r" "$mine/lease" || { echo "CLAIM REFUSED: you already hold a lease, [$(lease_repos "$mine")], and a coordinator holds one -- adopt from a session that holds none"; exit 1; }
     done
-    echo "CLAIMED already held by $(lease_line "$mine")"; exit 0
+    claimed "CLAIMED already held by $(lease_line "$mine")"
   fi
   target=
   for r; do
@@ -194,7 +206,7 @@ if [ "$take" = 1 ]; then
   done
   was=$(lease_line "$target")
   publish "$target" "$now" $(lease_field "$target" repo)
-  echo "CLAIMED (adopted) coordinator lease on $BOX for $host: [$(lease_repos "$target")] -- was $was"; exit 0
+  claimed "CLAIMED (adopted) coordinator lease on $BOX for $host: [$(lease_repos "$target")] -- was $was"
 fi
 for r; do
   h=$(holder_of "$r")
@@ -204,13 +216,13 @@ for r; do
 done
 if [ -z "$mine" ]; then
   publish "$leases/$id" "$now" "$@"
-  echo "CLAIMED coordinator lease on $BOX for $host: [$*]"; exit 0
+  claimed "CLAIMED coordinator lease on $BOX for $host: [$*]"
 fi
 added=
 for r; do grep -qFx "repo=$r" "$mine/lease" || added="$added $r"; done
-[ -n "$added" ] || { echo "CLAIMED already held by $(lease_line "$mine")"; exit 0; }
+[ -n "$added" ] || claimed "CLAIMED already held by $(lease_line "$mine")"
 publish "$mine" "$(lease_field "$mine" since)" $(lease_field "$mine" repo) $added
-echo "CLAIMED coordinator lease on $BOX for $host: added$added -- now [$(lease_repos "$mine")]"
+claimed "CLAIMED coordinator lease on $BOX for $host: added$added -- now [$(lease_repos "$mine")]"
 """
 
 # Under the claims' lock, so a release racing an adoption cannot remove the successor's lease. A
@@ -287,7 +299,7 @@ printf '%s\n' "launches open"
 # Far side for ``status --json`` (ludics#1165): what an observer may see of the leases and the halts,
 # with no lock, no lease and no identity (a lease is published by rename, a halt by its own
 # writes). A fixed protocol, read fail-closed by ``parse_anchor_facts``: the fleet-wide halt, then a
-# ``leases=absent|present|unread`` line, then for each lease a ``lease`` line, its ``host=``,
+# ``leases=absent|present|unread`` line (unread when ``leases_read`` fails), then for each lease a ``lease`` line, its ``host=``,
 # ``since=`` and ``repos=`` lines (sed reads those keys and nothing else, so the token never leaves
 # the file) and its halt. A halt is ``halt=absent``, ``halt=unread``, or ``halt=present <n>``
 # followed by the marker's text, its <n> lines.
@@ -297,8 +309,9 @@ ANCHOR_FACTS = LEASES + HALT_STATE + r"""say_halt() {
   else echo "halt=absent"; fi
 }
 say_halt "$ANCHOR_STATE"
-if [ ! -e "$leases" ] && [ ! -L "$leases" ]; then echo "leases=absent"
-elif [ -d "$leases" ] && [ -r "$leases" ] && [ -x "$leases" ]; then
+if ! leases_read; then echo "leases=unread"
+elif [ ! -d "$leases" ]; then echo "leases=absent"
+else
   echo "leases=present"
   for l in "$leases"/*/lease; do
     [ -f "$l" ] || continue
@@ -306,7 +319,7 @@ elif [ -d "$leases" ] && [ -r "$leases" ] && [ -x "$leases" ]; then
     printf 'lease\nhost=%s\nsince=%s\nrepos=%s\n' "$(lease_field "$d" host | head -n 1)" "$(lease_field "$d" since | head -n 1)" "$(lease_repos "$d")"
     say_halt "$d"
   done
-else echo "leases=unread"; fi
+fi
 """
 
 

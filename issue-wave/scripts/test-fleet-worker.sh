@@ -1577,15 +1577,27 @@ expect "a claim is refused while another coordinator's old fleet-wide lease stan
   "CLAIM REFUSED: a fleet-wide lease from before project-set leases stands at .*/COORDINATOR (oldbox/old-session since 2026-11-29T00:00:00Z)" -- "$FW" claim --repos example/project
 [ -f "$ISSUE_WAVE_STATE/COORDINATOR" ] && [ -z "$(ls "$ISSUE_WAVE_STATE/leases")" ] && ok "...the file kept, nothing claimed" || ko "the old lease file was not left as it was"
 printf 'host=testbox/test-coordinator\ntoken=%s\nsince=2026-11-29T00:00:00Z\n' "$(cat "$ISSUE_WAVE_STATE/tokens/test-coordinator")" > "$ISSUE_WAVE_STATE/COORDINATOR"
+if [ "$(id -u)" != 0 ]; then
+  chmod 555 "$ISSUE_WAVE_STATE/leases"
+  expect "its own holder's re-claim that fails keeps the old lease" 1 "CLAIM FAILED: could not write" -- "$FW" claim --repos example/project
+  [ -f "$ISSUE_WAVE_STATE/COORDINATOR" ] && ok "...the old file still standing" || ko "a failed re-claim removed the old lease file"
+  chmod 755 "$ISSUE_WAVE_STATE/leases"
+fi
 expect "its own holder re-claims with its repositories" 0 "CLAIMED coordinator lease on testbox for .*: \[example/project\]" -- "$FW" claim --repos example/project
 [ ! -e "$ISSUE_WAVE_STATE/COORDINATOR" ] && ok "...and the old file is gone" || ko "the re-claim left the old lease file"
-# A repository is shown free only by reading every lease.
-held=$(lease_dir example/project)
-if [ "$(id -u)" != 0 ]; then
-  chmod 000 "$held/lease"
-  expect "a lease that cannot be read refuses every claim" 1 "CLAIM FAILED: cannot read the lease under .* so no repository can be shown free" -- "${B[@]}" claim --repos example/other
-  chmod 644 "$held/lease"
-fi
+# A repository is shown free only by reading every lease: an entry that is there and is no readable
+# regular file refuses the claim and reads as unread to the observers, never as holding nothing.
+held=$(lease_dir example/project); odd="$ISSUE_WAVE_STATE/leases/odd"
+for shape in unreadable directory dangling; do
+  case "$shape" in
+    unreadable) [ "$(id -u)" != 0 ] || continue; chmod 000 "$held/lease" ;;
+    directory) mkdir -p "$odd/lease" ;;
+    dangling) mkdir -p "$odd" && ln -s nowhere "$odd/lease" ;;
+  esac
+  expect "a lease entry that is $shape refuses every claim" 1 "CLAIM FAILED: cannot read every lease under .* so no repository can be shown free" -- "${B[@]}" claim --repos example/other
+  expect "...and status --json reads the leases as unread, exit 3" 3 '"leases": null' -- env -u FLEET_COORDINATOR "$FW" status --json
+  chmod 644 "$held/lease"; rm -rf "${odd:?}"
+done
 "$FW" release >/dev/null
 
 # Project-set leases (ludics#1429): coordinators with disjoint sets hold leases side by side.
