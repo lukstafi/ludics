@@ -119,6 +119,26 @@ class ParseVerdictTests(unittest.TestCase):
         self.assertEqual((parsed["value"], parsed["noise"], parsed["unique_design_catches"]), (4, 2, 1))
         self.assertEqual(len(parsed["claims"]), 1)
         self.assertEqual(parsed["claims"][0]["kind"], "design")
+        self.assertEqual(parsed["id"], "w1:t10")
+        self.assertEqual(parsed["summary"], 'Good catch on "parser" boundary')
+
+        # Same recoverable summary with valid JSON escapes (\n and \\) and in both field orders
+        # (id before summary, and id immediately after summary) must decode identically.
+        escaped_id_first = (
+            r'{"id":"x","claims":[],"value":4,"noise":1,"unique_design_catches":0,'
+            r'"summary":"Line 1\nGood catch on "parser" C:\\dir"}'
+        )
+        escaped_id_after = (
+            r'{"claims":[],"value":4,"noise":1,"unique_design_catches":0,'
+            r'"summary":"Line 1\nGood catch on "parser" C:\\dir","id":"x"}'
+        )
+        for label, raw_case in (("id before summary", escaped_id_first), ("id after summary", escaped_id_after)):
+            with self.subTest(order=label):
+                p_ord, m_ord, e_ord = wavecritiques.parse_verdict_text(raw_case)
+                self.assertEqual((m_ord, e_ord), ("regex_fallback", ""))
+                assert p_ord is not None
+                self.assertEqual(p_ord["id"], "x")
+                self.assertEqual(p_ord["summary"], 'Line 1\nGood catch on "parser" C:\\dir')
 
         # Reordered fields (scalars before claims, followed by misguided_patterns array + trailing comma) recover via Stage 2a.
         reordered_zero = '{"value":4,"noise":1,"unique_design_catches":0,"claims":[],"misguided_patterns":[],}'
@@ -272,8 +292,10 @@ class ParseVerdictTests(unittest.TestCase):
              '{"claims":null,"claims":[],"value":4,"noise":1,"unique_design_catches":0,"summary":"a "b" c"}'),
             ("duplicate claims array then null with malformed summary",
              '{"claims":[],"claims":null,"value":4,"noise":1,"unique_design_catches":0,"summary":"a "b" c"}'),
-            ("ambiguous unescaped quote boundary inside summary",
-             '{"claims":[],"noise":1,"unique_design_catches":0,"summary":"a "b", "value": 4, "id": "x"}'),
+            ("invalid string escape without interior quotes",
+             r'{"claims":[],"value":4,"noise":1,"unique_design_catches":0,"summary":"bad\q"}'),
+            ("invalid string escape alongside unescaped interior quotes",
+             r'{"claims":[],"value":4,"noise":1,"unique_design_catches":0,"summary":"bad\q "parser""}'),
             ("strict summary before duplicate value and broken id (5 then 2)",
              '{"claims":[],"value":5,"noise":1,"unique_design_catches":0,"summary":"ok","value":2,"id":"a "b" c"}'),
             ("strict summary before duplicate value and broken id (2 then 5)",

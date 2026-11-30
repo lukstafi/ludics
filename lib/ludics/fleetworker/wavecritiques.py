@@ -82,13 +82,16 @@ JSON EXTRACTION / FALLBACK BOUNDARY (fail-closed):
     inside array/object values and one optional trailing comma before ``}``). Only for ``"summary"``
     or ``"id"`` string values that fail strict decoding on unescaped interior quotes, checks
     candidate closing ``"`` boundaries followed by ``}`` or ``,`` without crossing any ``{``,
-    ``}``, or unescaped ``"<key>":`` JSON member token (and commits immediately if strict decoding
-    lands directly before ``,``, ``}``, or another ``"<key>":`` token, so a malformed string or
-    missing comma can never merge two objects or hide a duplicate member) and requires **exactly
-    one** complete member-sequence parse through ``}`` with zero trailing bytes before validating
-    the assembled dict through the exact same ``_validate_verdict`` used by Stage 1. All recovered
-    verdicts across Stages 1, 2a, and 2b must agree on one canonical signature. Tagged
-    ``parse_mode="regex_fallback"`` when Stage 2b alone recovers the verdict.
+    ``}``, or unescaped ``"<key>":`` JSON member token (requiring at least one unescaped interior
+    quote to repair, escaping only those quotes, and decoding via ``json.loads`` so invalid
+    escapes like ``\\q`` fail closed while valid escapes like ``\\n`` decode accurately; and
+    committing immediately if strict decoding lands directly before ``,``, ``}``, or another
+    ``"<key>":`` token, so a malformed string or missing comma can never merge two objects or
+    hide a duplicate member) and requires **exactly one** complete admissible member-sequence
+    parse through ``}`` with zero trailing bytes before validating the assembled dict through the
+    exact same ``_validate_verdict`` used by Stage 1. All recovered verdicts across Stages 1, 2a,
+    and 2b must agree on one canonical signature. Tagged ``parse_mode="regex_fallback"`` when
+    Stage 2b alone recovers the verdict.
   - Deliberately NOT read: free-form prose lacking JSON key/value syntax, out-of-range or boolean
     scores, unrecognised or non-string enum values, ``unique_design_catches`` unsupported by
     recoverable qualifying claims, or outputs missing any of ``value``, ``noise``, or
@@ -854,6 +857,30 @@ def _contains_key_colon(raw_val: str) -> bool:
     return any(_is_unescaped_quote(raw_val, m.start()) for m in _RE_KEY_COLON.finditer(raw_val))
 
 
+def _decode_unescaped_quote_string(raw_val: str) -> str | None:
+    """Escape only unescaped interior ``"`` characters in ``raw_val`` and decode via ``json.loads``.
+
+    Requires at least one unescaped interior ``"`` (refusing strings that failed strict decoding
+    for another reason, such as an invalid escape like ``\\q``), and validates all remaining JSON
+    escapes via ``json.loads``.
+    """
+    out: list[str] = []
+    repaired = 0
+    for idx, ch in enumerate(raw_val):
+        if ch == '"' and _is_unescaped_quote(raw_val, idx):
+            out.append('\\"')
+            repaired += 1
+        else:
+            out.append(ch)
+    if repaired == 0:
+        return None
+    try:
+        decoded: Any = json.loads(f'"{"".join(out)}"')
+    except ValueError:
+        return None
+    return decoded if isinstance(decoded, str) else None
+
+
 def _find_candidate_object_end(text: str, start: int) -> int:
     """Find the exclusive end index of a top-level ``{...}`` Stage 2b candidate starting at ``start``.
 
@@ -986,11 +1013,9 @@ def _parse_stage2b(text: str) -> tuple[dict[str, Any] | None, str]:
 
     dec = json.JSONDecoder(object_pairs_hook=_no_duplicate_keys_hook)
     results: list[dict[str, Any]] = []
-    ambiguous = False
 
     def _walk(pos: int, obj: dict[str, Any]) -> None:
-        nonlocal ambiguous
-        if ambiguous or len(results) >= 2:
+        if len(results) >= 2:
             return
         pos = _skip_ws(s, pos)
         if pos >= n:
@@ -1073,26 +1098,26 @@ def _parse_stage2b(text: str) -> tuple[dict[str, Any] | None, str]:
 
         # Path B: only when strict decoding of a summary/id string did not land on ',', '}', or
         # another '"<key>":' token, try unescaped-quote closing boundaries strictly beyond end_a
-        # without crossing any '{', '}', or unescaped '"<key>":' member token.
+        # without crossing any '{', '}', or unescaped '"<key>":' member token. Stop scanning once
+        # a boundary violation is reached so inadmissible later quotes cannot poison an earlier
+        # admissible parse.
         if key in _SOFT_QUOTE_KEYS and s[val_start] == '"':
             q_start = end_a if parsed_a else (val_start + 1)
             q = s.find('"', q_start)
-            while q != -1 and not ambiguous and len(results) < 2:
+            while q != -1 and len(results) < 2:
                 if _is_unescaped_quote(s, q):
                     raw_val = s[val_start + 1:q]
-                    if "{" in raw_val or "}" in raw_val:
+                    if "{" in raw_val or "}" in raw_val or _contains_key_colon(raw_val):
                         break
                     after_q = _skip_ws(s, q + 1)
                     if after_q < n and s[after_q] in ",}":
-                        if not _contains_key_colon(raw_val):
-                            _continue_after(raw_val, q + 1)
-                        elif results:
-                            ambiguous = True
-                            return
+                        decoded_val = _decode_unescaped_quote_string(raw_val)
+                        if decoded_val is not None:
+                            _continue_after(decoded_val, q + 1)
                 q = s.find('"', q + 1)
 
     _walk(1, {})
-    if ambiguous or len(results) > 1:
+    if len(results) > 1:
         return None, "ambiguous unescaped quote boundary in verdict object"
     if not results:
         return None, "fallback member parser rejected malformed verdict object"
