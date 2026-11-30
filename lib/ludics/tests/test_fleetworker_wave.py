@@ -2506,6 +2506,35 @@ class Review(WaveDirCase):
         self.assertEqual((rc, called), (0, 1), out + err)
         self.assertIn("decision=findings", out)
 
+        # Codex Round 2 P2: a live at-open aborted before post() (e.g. PR head moved while the
+        # reviewer ran, so publication-time check_head refused) or failing post() with definite
+        # exit 1 must NOT carry post_attempted and must NOT deadlock live confirms on later heads.
+        shutil.rmtree(os.path.join(self.wavedir, "reviews"))
+        git("-C", os.path.join(self.dir, "repo"), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "moved-during-review")
+        hb = git("-C", os.path.join(self.dir, "repo"), "rev-parse", "HEAD")
+        head_reads = [0]
+        real_check_head = wavereview.check_head
+
+        def move_head_on_second_check(cfg: Any, call: Any) -> None:
+            head_reads[0] += 1
+            if head_reads[0] == 2:
+                raise call.refused(f"the PR's head is {hb}, not {call.sha}; nothing reviewed")
+            real_check_head(cfg, call)
+
+        with self.world(verdict="VERDICT: blocking (1 blocking, 0 suggestions)"):
+            with mock.patch.object(wavereview, "check_head", side_effect=move_head_on_second_check):
+                rc, out, err = self.review("--acceptance", "measurement")
+        self.assertEqual(rc, 1, out + err)
+        aborted = json.loads(self.read(self.stem("at-open") + ".json"))
+        self.assertEqual((aborted["comment"], aborted["dry_run"], aborted.get("post_attempted")), ("", False, None))
+        with self.world(head=hb, verdict="VERDICT: clean"):
+            with mock.patch.object(wavereview, "post", return_value="https://github.com/o/staging/pull/7#issuecomment-400"):
+                self.assertEqual(self.review("--acceptance", "measurement", sha=hb)[0], 0)
+            with mock.patch.object(wavereview, "post", return_value="https://github.com/o/staging/pull/7#issuecomment-401"):
+                rc, out, err = self.review("--acceptance", "measurement", kind="confirm", sha=hb)
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("decision=cleared", out)
+
     def test_live_confirm_refuses_when_recovered_at_open_urls_cannot_establish_order(self) -> None:
         # Astra confirm round 2 #5: clean measurement at-open on A hits exit 3, blocking measurement
         # at-open posts on B (#101), then A is recovered via --posted with a REST URL carrying a query

@@ -452,15 +452,17 @@ def write_record(
     *,
     synthetic: bool = False,
     reviewed_at_open: dict[str, str] | None = None,
+    post_attempted: bool = False,
 ) -> None:
     acceptance = {"acceptance": call.acceptance} if call.acceptance else {}
     synth = {"synthetic": True} if synthetic else {}
     reviewed = {"reviewed_at_open": reviewed_at_open} if reviewed_at_open is not None else {}
+    attempted = {"post_attempted": True} if (post_attempted and not comment) else {}
     write_atomically(call.stem + ".json", json.dumps({
         "task": call.task, "pr": call.pr, "kind": call.kind, "sha": call.sha, "at": utc_now(),
         "verdict": {"word": verdict.word, "blocking": verdict.blocking, "suggestions": verdict.suggestions, "line": verdict.line},
         "decision": decision_of(call.kind, verdict), "review": call.stem + ".md", "message": call.stem + ".message.md",
-        "comment": comment, "dry_run": dry_run, **acceptance, **synth, **reviewed}, indent=1) + "\n")
+        "comment": comment, "dry_run": dry_run, **acceptance, **synth, **reviewed, **attempted}, indent=1) + "\n")
 
 
 def posted_confirms(call: Call) -> list[dict[str, Any]]:
@@ -512,8 +514,8 @@ def confirm_short_circuits(call: Call, earlier: dict[str, Any] | None) -> bool:
             # Without numeric GitHub comment IDs on both records, never assume the prior confirm
             # predates at-open (fail closed and invoke the peer reviewer).
             since_at_open.append(prior)
-    # Any unresolved live confirm on this PR (dry_run=False, comment="") may already be posted on
-    # GitHub (e.g. exit 3); never short-circuit synthetically past it.
+    # Any confirm whose live post() was attempted and left unresolved (post_attempted=True,
+    # comment="" — e.g. exit 3 or mid-post crash) may already be on GitHub; never short-circuit past it.
     other_live_confirm = False
     own_record = os.path.abspath(call.stem + ".json")
     conf_name = re.compile(re.escape(call.pr) + r"-confirm-[0-9a-f]{12}(\.r[0-9]+)?\.json")
@@ -524,7 +526,7 @@ def confirm_short_circuits(call: Call, earlier: dict[str, Any] | None) -> bool:
             rec = read_record(path)
         except ValueError as exc:
             raise call.refused(str(exc)) from None
-        if rec is not None and not rec.get("comment") and not rec.get("dry_run"):
+        if rec is not None and not rec.get("comment") and rec.get("post_attempted"):
             other_live_confirm = True
             break
     return (
@@ -546,11 +548,12 @@ def at_open_record(call: Call, *, posted_only: bool = False) -> dict[str, Any] |
     """The newest at-open record of this PR in the wave directory (step 5).
 
     When ``posted_only`` is True (live confirms):
-    - Pure ``--dry-run`` records (``dry_run=True``, empty ``comment``) are skipped so an
-      unpublished dry-run never masks or replaces a posted checkpoint.
-    - Unposted live records (``dry_run=False``, empty ``comment`` — e.g. from ``pr-review.sh
-      comment`` exit 3 or an interrupted post) refuse the confirm until posting or ``--posted``
-      recovery finishes, so a confirm never falls back to an older archived clean ``at-open``.
+    - Unpublished records whose ``post()`` was never attempted (``--dry-run`` records or reviews
+      aborted at ``check_head`` / definite non-post before posting) are skipped so an unpublished
+      record never masks a posted checkpoint or deadlocks later heads.
+    - Unposted records with ``post_attempted=True`` (from ``pr-review.sh comment`` exit 3 or a
+      crash mid-``post()``) refuse the confirm until posting or ``--posted`` recovery finishes, so
+      a confirm never falls back to an older archived clean ``at-open``.
     - When multiple posted ``at-open`` records exist (including archived ``.r<n>.json`` rounds),
       selection requires distinct numeric GitHub comment IDs (``#issuecomment-<id>`` or
       ``/issues/comments/<id>``); if local URLs cannot establish order, live confirmation refuses
@@ -569,12 +572,12 @@ def at_open_record(call: Call, *, posted_only: bool = False) -> dict[str, Any] |
         if record is None or not (isinstance(record.get("sha"), str) and isinstance(record.get("at"), str)):
             continue
         if posted_only and not record.get("comment"):
-            if record.get("dry_run"):
-                continue
-            raise call.refused(
-                f"an unposted live at-open review of #{call.pr} ({os.path.basename(path)}) is unresolved;"
-                " finish posting it (or run with --posted <URL>) before confirming"
-            )
+            if record.get("post_attempted"):
+                raise call.refused(
+                    f"an unposted live at-open review of #{call.pr} ({os.path.basename(path)}) has an ambiguous"
+                    " publication; finish posting it (or run with --posted <URL>) before confirming"
+                )
+            continue
         sibling_md = path[:-5] + ".md"
         if os.path.isfile(sibling_md):
             record = {**record, "review": sibling_md}
@@ -1001,12 +1004,19 @@ def reviewed_locked(cfg: Config, call: Call) -> int:
                         f"the active posted at-open checkpoint of #{call.pr} changed before this confirm posted;"
                         " nothing posted — re-run to confirm the latest at-open"
                     )
-            if not call.posted:
-                # Mark live publication in progress right before post() so an exit 3 (ambiguous
-                # post) or crash mid-post leaves a live (dry_run=False, comment="") record even
-                # when publishing an earlier --dry-run record, holding any waiting confirm.
-                write_record(call, verdict, "", False, synthetic=synthetic, reviewed_at_open=reviewed_ref)
-            comment = call.posted or post(cfg, call)
+            if call.posted:
+                comment = call.posted
+            else:
+                # Mark post_attempted=True right before post() so exit 3 (ambiguous post) or a
+                # crash mid-post holds waiting confirms; clear it on a definite non-post refusal
+                # (rc != 4) so pre-post/definite failures never deadlock later heads.
+                write_record(call, verdict, "", False, synthetic=synthetic, reviewed_at_open=reviewed_ref, post_attempted=True)
+                try:
+                    comment = post(cfg, call)
+                except Stop as exc:
+                    if exc.rc != 4:
+                        write_record(call, verdict, "", False, synthetic=synthetic, reviewed_at_open=reviewed_ref)
+                    raise
             write_atomically(call.stem + ".message.md", message_of(call, verdict, comment))
             write_record(call, verdict, comment, call.dry_run, synthetic=synthetic, reviewed_at_open=reviewed_ref)
     else:
