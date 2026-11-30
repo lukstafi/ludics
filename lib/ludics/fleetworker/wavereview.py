@@ -283,6 +283,7 @@ class Call:
     pr_file: str = ""  # a codex reviewer's snapshotted PR metadata JSON
     issue_file: str = ""  # a codex reviewer's snapshotted issue JSON (when issue_ref)
     comments_file: str = ""  # a codex reviewer's snapshotted PR inline comments JSON (for confirm)
+    answer_file: str = ""  # fresh per-invocation codex -o path (set by run_reviewer)
 
     def path(self, *parts: str) -> str:
         return os.path.join(self.wave.directory, *parts)
@@ -293,7 +294,7 @@ class Call:
 
     @property
     def answer(self) -> str:
-        return self.stem + ".answer.md"
+        return self.answer_file or (self.stem + ".answer.md")
 
     @property
     def where(self) -> str:
@@ -829,18 +830,32 @@ def prompt_of(call: Call, earlier: dict[str, Any] | None) -> str:
 
 def run_reviewer(call: Call, prompt: str) -> str:
     """Step 7: the reviewer's final message."""
-    tool, argv, stdin = reviewer_call(call, prompt)
-    done = proc.run_tool(tool, argv, cwd=call.clone or call.wave.directory, stdin=stdin, timeout=float(call.review.timeout),
-                         env=agy.environment() if call.clone else None)
-    with open(call.stem + ".run.json", "w", encoding="utf-8", errors="surrogateescape") as f:
-        f.write(done.stdout)
-    if done.rc != 0:
-        raise call.refused(f"the reviewer ({tool}) exited {done.rc} ({done.stderr.strip()[-300:]}); its output is"
-                           f" {call.stem}.run.json", 4)
-    result, why = final_message(call.review.kind, done.stdout, call.answer)
-    if not result:
-        raise call.refused(f"the reviewer ({tool}) gave no review: {why}; its output is {call.stem}.run.json", 4)
-    return result.strip() + "\n"
+    tmp_answer = ""
+    if call.review.kind == "codex":
+        fd, tmp_answer = tempfile.mkstemp(
+            prefix=f"{os.path.basename(call.stem)}.", suffix=".answer.md", dir=call.path("reviews"),
+        )
+        os.close(fd)
+        os.remove(tmp_answer)
+        call.answer_file = tmp_answer
+    try:
+        tool, argv, stdin = reviewer_call(call, prompt)
+        done = proc.run_tool(tool, argv, cwd=call.clone or call.wave.directory, stdin=stdin, timeout=float(call.review.timeout),
+                             env=agy.environment() if call.clone else None)
+        with open(call.stem + ".run.json", "w", encoding="utf-8", errors="surrogateescape") as f:
+            f.write(done.stdout)
+        if done.rc != 0:
+            raise call.refused(f"the reviewer ({tool}) exited {done.rc} ({done.stderr.strip()[-300:]}); its output is"
+                               f" {call.stem}.run.json", 4)
+        result, why = final_message(call.review.kind, done.stdout, call.answer)
+        if not result:
+            raise call.refused(f"the reviewer ({tool}) gave no review: {why}; its output is {call.stem}.run.json", 4)
+        return result.strip() + "\n"
+    finally:
+        if tmp_answer:
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(tmp_answer)
+            call.answer_file = ""
 
 
 # --- the writes -----------------------------------------------------------------------------------

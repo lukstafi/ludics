@@ -2352,6 +2352,69 @@ class Review(WaveDirCase):
         self.assertEqual(self.shim_calls[0][-1], "Claude Opus 5.5 review checkpoint")
         self.assertEqual(json.loads(self.read(self.path_of(f"reviews/7-confirm-{h2[:12]}.json"))).get("acceptance"), "measurement")
 
+        # Astra confirm round 5 #1: a Codex retry after a newer blocking at-open must use a fresh
+        # per-invocation answer file so a JSONL-only blocking retry can never read a stale clean
+        # `.answer.md` from an earlier run.
+        shutil.rmtree(os.path.join(self.wavedir, "reviews"))
+        with open(self.path, "w", encoding="utf-8") as f:
+            json.dump(wave_data(self.dir, vars={"COORD": "session-1", "MAIN": "main"},
+                                review={"kind": "codex", "model": "gpt-6.2-astra", "effort": "high", "label": "GPT-6.2 Astra"}), f)
+        clean_md = f"### Review checkpoint (confirm, measurement): head {hb}\n\nAll good.\n\nVERDICT: clean\n"
+        blocking_md = f"### Review checkpoint (confirm, measurement): head {hb}\n\n1. Missing hardware.\n\nVERDICT: blocking (1 blocking, 0 suggestions)\n"
+        blocking_jsonl = json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": blocking_md}}) + "\n"
+
+        def run_codex_review(head: str, kind: str, codex_answer: Answer, *extra: str, post_url: str = "") -> tuple[int, str, str, list[list[str]]]:
+            with (FakeTool("gh") as gh, FakeTool("codex") as codex,
+                  mock.patch.object(wavereview, "anchor_gate", return_value=0),
+                  mock.patch.object(wavereview, "post", return_value=post_url or "https://github.com/o/staging/pull/7#issuecomment-600"),
+                  mock.patch.object(wavereview, "run", side_effect=self.helper_run)):
+                gh.route(
+                    (When(prefix=("pr", "view", "7"), has=("state,headRefOid",)),
+                     Answer(stdout=json.dumps({"state": "OPEN", "headRefOid": head}))),
+                    (When(prefix=("pr", "view", "7"), has=("title,body,headRefOid,baseRefOid,comments,reviews",)),
+                     Answer(stdout=json.dumps({"title": "PR 7", "body": "body", "headRefOid": head,
+                                               "baseRefOid": self.base, "comments": [], "reviews": []}))),
+                    (When(prefix=("issue", "view", "42")),
+                     Answer(stdout=json.dumps({"number": 42, "title": "Issue 42", "body": "desc", "comments": []}))),
+                    (When(prefix=("api", "--method", "GET")), Answer(stdout="[]\n")),
+                )
+                codex.route((When(has=("gpt-6.2-astra", "read-only")), codex_answer))
+                rc_r, out_r, err_r = self.review("--acceptance", "measurement", *extra, kind=kind, sha=head)
+                return rc_r, out_r, err_r, codex.calls()
+
+        # 1. Posted clean measurement at-open on base (#600), then dry-run clean confirm on hb via `-o`.
+        rc_a, out_a, err_a, _ = run_codex_review(
+            self.base, "at-open", Answer(file_flag="-o", file_text=f"### Review checkpoint (at-open, measurement): head {self.base}\n\nVERDICT: clean\n"),
+            post_url="https://github.com/o/staging/pull/7#issuecomment-600",
+        )
+        self.assertEqual(rc_a, 0, out_a + err_a)
+        rc_d, out_d, err_d, calls_d = run_codex_review(
+            hb, "confirm", Answer(file_flag="-o", file_text=clean_md), "--dry-run",
+        )
+        self.assertEqual((rc_d, len(calls_d)), (0, 1), out_d + err_d)
+        # Plant a stale legacy `<stem>.answer.md` too (e.g. from an older process or crash).
+        stale_answer = self.path_of(f"reviews/7-confirm-{hb[:12]}.answer.md")
+        wavereview.write_atomically(stale_answer, clean_md)
+        # 2. Newer blocking measurement at-open lands on hb (#601).
+        rc_b, out_b, err_b, _ = run_codex_review(
+            hb, "at-open", Answer(file_flag="-o", file_text=f"### Review checkpoint (at-open, measurement): head {hb}\n\nVERDICT: blocking (1 blocking, 0 suggestions)\n"),
+            post_url="https://github.com/o/staging/pull/7#issuecomment-601",
+        )
+        self.assertEqual(rc_b, 0, out_b + err_b)
+        # 3. Live confirm retry on hb returns a blocking verdict via JSONL ONLY (does not write `-o`).
+        rc_c, out_c, err_c, calls_c = run_codex_review(
+            hb, "confirm", Answer(stdout=blocking_jsonl),
+            post_url="https://github.com/o/staging/pull/7#issuecomment-602",
+        )
+        self.assertEqual((rc_c, len(calls_c)), (0, 1), out_c + err_c)
+        self.assertIn("verdict=blocking blocking=1", out_c)
+        self.assertIn("decision=findings", out_c)
+        self.assertIn("VERDICT: blocking (1 blocking, 0 suggestions)", self.read(self.path_of(f"reviews/7-confirm-{hb[:12]}.md")))
+        o_first = calls_d[0][calls_d[0].index("-o") + 1]
+        o_second = calls_c[0][calls_c[0].index("-o") + 1]
+        self.assertNotEqual(o_first, o_second)
+        self.assertFalse(os.path.exists(o_second))
+
     def test_confirm_publish_revalidates_at_open_under_per_pr_lock(self) -> None:
         # Astra confirm #1 (interleaving A): cached clean confirm passes line 903's first identity check,
         # then an in-flight `at-open --again` posts a blocking at-open before the confirm enters publish_lock.
