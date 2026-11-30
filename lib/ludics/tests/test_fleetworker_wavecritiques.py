@@ -254,6 +254,18 @@ class ParseVerdictTests(unittest.TestCase):
             ("split incomplete Stage-2b objects with odd unescaped quotes (noise+unique first)",
              '{"noise":1,"unique_design_catches":0,"summary":"d "e f"}\n'
              '{"claims":[],"value":5,"summary":"a "b c"}'),
+            ("wrapped incomplete Stage-2b pair inside parent attempts array",
+             '{"attempts":[\n'
+             '  {"claims":[],"value":5,"summary":"a "b" c"},\n'
+             '  {"noise":1,"unique_design_catches":0,"summary":"a "b" c"}\n'
+             ']}'),
+            ("wrapped incomplete Stage-2b pair reversed inside parent attempts array",
+             '{"attempts":[\n'
+             '  {"noise":1,"unique_design_catches":0,"summary":"a "b" c"},\n'
+             '  {"claims":[],"value":5,"summary":"a "b" c"}\n'
+             ']}'),
+            ("nested claims inside child object with top-level scores",
+             '{"nested":{"claims":[]},"value":4,"noise":1,"unique_design_catches":0,"summary":"a "b" c"}'),
             ("leading comma in claims array",
              '{"claims":[,],"value":4,"noise":1,"unique_design_catches":0}'),
             ("double trailing comma in claim object",

@@ -76,13 +76,15 @@ JSON EXTRACTION / FALLBACK BOUNDARY (fail-closed):
   - Stage 2b (per-candidate narrow fallback on residual text outside Stage 1 + Stage 2a spans when
     verdict keys remain, e.g. unescaped quotes in ``summary``): isolates each top-level ``{...}``
     candidate independently (refusing verdict keys outside balanced ``{...}`` objects or unclosed
-    objects, so fields from two incomplete objects can never combine into one verdict), validates
-    every occurrence of ``"value"``, ``"noise"``, and ``"unique_design_catches"`` within that
-    candidate as a strict decimal integer within bounds, and decodes its ``"claims": [...]`` array
-    via string-aware bracket matching, trailing-comma stripping, ``json.loads`` (rejecting duplicate
-    keys), and per-claim schema validation, enforcing ``unique_design_catches <= qualifying_claims``.
-    All recovered verdicts across Stages 1, 2a, and 2b must agree on one canonical signature. Tagged
-    ``parse_mode="regex_fallback"`` when Stage 2b alone recovers the verdict.
+    objects) and masks nested ``{...}``/``[...]`` values so ``"claims"``, ``"value"``, ``"noise"``,
+    and ``"unique_design_catches"`` MUST all be direct top-level members of the same object (refusing
+    wrapped or nested verdict keys and duplicate keys, so fields from two incomplete objects—whether
+    adjacent or wrapped in a parent container—can never combine into one verdict). Decodes the direct
+    top-level ``"claims": [...]`` array via string-aware bracket matching, trailing-comma stripping,
+    ``json.loads`` (rejecting duplicate keys), and per-claim schema validation, enforcing
+    ``unique_design_catches <= qualifying_claims``. All recovered verdicts across Stages 1, 2a, and 2b
+    must agree on one canonical signature. Tagged ``parse_mode="regex_fallback"`` when Stage 2b alone
+    recovers the verdict.
   - Deliberately NOT read: free-form prose lacking JSON key/value syntax, out-of-range or boolean
     scores, unrecognised or non-string enum values, ``unique_design_catches`` unsupported by
     recoverable qualifying claims, or outputs missing any of ``value``, ``noise``, or
@@ -794,27 +796,24 @@ def _outside_spans(text: str, spans: list[tuple[int, int]]) -> str:
 
 
 def _extract_single_int(key: str, text: str, lo: int, hi: int | None) -> tuple[int | None, str]:
-    """Validate EVERY occurrence of ``"<key>": <token>`` as an in-range decimal int with no conflicts."""
+    """Validate that ``"<key>": <token>`` occurs exactly once in ``text`` as an in-range decimal int."""
     pattern = re.compile(rf'(?<!\\)"{key}"\s*:\s*([^\s,\}}\]]*)')
     matches = list(pattern.finditer(text))
     if not matches:
         return None, f"missing {key}"
-    values: list[int] = []
-    for m in matches:
-        token = m.group(1)
-        if not _JSON_INT_RE.fullmatch(token):
-            return None, f"invalid {key} value ({token!r})"
-        tail = text[m.end():].lstrip(" \t\r\n")
-        if tail and tail[0] not in ",}]":
-            return None, f"invalid {key} delimiter after ({token!r})"
-        val = int(token)
-        if val < lo or (hi is not None and val > hi):
-            return None, f"{key} out of range ({val})"
-        values.append(val)
-    distinct = set(values)
-    if len(distinct) > 1:
-        return None, f"conflicting {key} values ({sorted(distinct)})"
-    return values[0], ""
+    if len(matches) > 1:
+        return None, f"duplicate {key} key in verdict candidate"
+    m = matches[0]
+    token = m.group(1)
+    if not _JSON_INT_RE.fullmatch(token):
+        return None, f"invalid {key} value ({token!r})"
+    tail = text[m.end():].lstrip(" \t\r\n")
+    if tail and tail[0] not in ",}]":
+        return None, f"invalid {key} delimiter after ({token!r})"
+    val = int(token)
+    if val < lo or (hi is not None and val > hi):
+        return None, f"{key} out of range ({val})"
+    return val, ""
 
 
 def _find_matching_bracket(tail: str) -> int:
@@ -842,41 +841,142 @@ def _find_matching_bracket(tail: str) -> int:
     return -1
 
 
-def _recover_claims_fallback(text: str) -> tuple[list[dict[str, Any]] | None, str]:
-    """Recover ``"claims": [...]`` via string-aware bracket matching, trailing-comma repair, and ``json.loads``.
+def _extract_top_level_view(candidate: str) -> tuple[str | None, list[str], str]:
+    """Return ``(top_level_text, top_level_claims_interiors, "")`` for one ``{...}`` candidate.
 
-    Fails closed (returns ``(None, reason)``) if ``"claims"`` is absent, unterminated,
-    conflicting across repeated arrays, or contains any unparseable or schema-invalid member.
+    Only direct top-level members of ``candidate`` (brace/bracket depth 0 inside ``candidate[1:-1]``)
+    remain in ``top_level_text`` and ``top_level_claims_interiors``. All nested ``{...}`` / ``[...]``
+    values (other than direct top-level ``"claims": [...]``) are masked out; if any masked nested
+    value contains a verdict key or delimiters are unbalanced, fails closed.
     """
-    starts = list(_RE_CLAIMS_START.finditer(text))
-    if not starts:
-        return None, "missing claims array"
-    recovered_lists: list[list[dict[str, Any]]] = []
-    for m in starts:
-        tail = text[m.end():]
-        close_idx = _find_matching_bracket(tail)
-        if close_idx == -1:
-            return None, "unterminated claims array"
-        interior = tail[:close_idx]
-        repaired_array = _strip_trailing_commas(f"[{interior}]")
-        try:
-            raw_list: Any = json.loads(repaired_array, object_pairs_hook=_no_duplicate_keys_hook)
-        except ValueError:
-            return None, "unparseable claims array"
-        if not isinstance(raw_list, list):
-            return None, "claims value is not a list"
-        claims: list[dict[str, Any]] = []
-        for item in cast(list[Any], raw_list):
-            checked = _validate_claim(item)
-            if checked is None:
-                return None, "invalid claim object inside claims array"
-            claims.append(checked)
-        recovered_lists.append(claims)
+    if len(candidate) < 2 or candidate[0] != "{" or candidate[-1] != "}":
+        return None, [], "candidate is not a braced JSON object"
+    body = candidate[1:-1]
 
-    sigs = {json.dumps(cl, sort_keys=True, separators=(",", ":")) for cl in recovered_lists}
-    if len(sigs) > 1:
-        return None, f"conflicting claims arrays ({len(sigs)} distinct arrays)"
-    return recovered_lists[0], ""
+    def _scan(track_strings: bool) -> tuple[str | None, list[str], str]:
+        out: list[str] = []
+        claims_interiors: list[str] = []
+        n = len(body)
+        i = 0
+        brace = 0
+        bracket = 0
+        in_str = False
+        escaped = False
+        nested_buf: list[str] = []
+        while i < n:
+            if not in_str and brace == 0 and bracket == 0:
+                m_cl = _RE_CLAIMS_START.match(body, i)
+                if m_cl is not None:
+                    close_idx = _find_matching_bracket(body[m_cl.end():])
+                    if close_idx == -1:
+                        return None, [], "unterminated claims array"
+                    claims_interiors.append(body[m_cl.end():m_cl.end() + close_idx])
+                    out.append('"claims":[]')
+                    i = m_cl.end() + close_idx + 1
+                    continue
+            ch = body[i]
+            if track_strings and in_str:
+                if brace == 0 and bracket == 0:
+                    out.append(ch)
+                else:
+                    nested_buf.append(ch)
+                if escaped:
+                    escaped = False
+                elif ch == "\\":
+                    escaped = True
+                elif ch == '"':
+                    in_str = False
+                elif ch in "\r\n":
+                    return None, [], "__broken_str__"
+                i += 1
+                continue
+            if track_strings and ch == '"':
+                in_str = True
+                if brace == 0 and bracket == 0:
+                    out.append(ch)
+                else:
+                    nested_buf.append(ch)
+                i += 1
+                continue
+            if ch == "{":
+                if brace == 0 and bracket == 0:
+                    nested_buf = ["{"]
+                else:
+                    nested_buf.append("{")
+                brace += 1
+                i += 1
+                continue
+            if ch == "}":
+                if brace == 0:
+                    return None, [], "unbalanced closing brace inside verdict candidate"
+                brace -= 1
+                nested_buf.append("}")
+                if brace == 0 and bracket == 0:
+                    nested_chunk = "".join(nested_buf)
+                    if _RE_VERDICT_KEY.search(nested_chunk):
+                        return None, [], "nested verdict keys inside non-claims member"
+                    out.append(" ")
+                    nested_buf = []
+                i += 1
+                continue
+            if ch == "[":
+                if brace == 0 and bracket == 0:
+                    nested_buf = ["["]
+                else:
+                    nested_buf.append("[")
+                bracket += 1
+                i += 1
+                continue
+            if ch == "]":
+                if bracket == 0:
+                    return None, [], "unbalanced closing bracket inside verdict candidate"
+                bracket -= 1
+                nested_buf.append("]")
+                if brace == 0 and bracket == 0:
+                    nested_chunk = "".join(nested_buf)
+                    if _RE_VERDICT_KEY.search(nested_chunk):
+                        return None, [], "nested verdict keys inside non-claims member"
+                    out.append(" ")
+                    nested_buf = []
+                i += 1
+                continue
+            if brace == 0 and bracket == 0:
+                out.append(ch)
+            else:
+                nested_buf.append(ch)
+            i += 1
+        if track_strings and in_str:
+            return None, [], "__broken_str__"
+        if brace != 0 or bracket != 0:
+            return None, [], "unbalanced nested delimiters inside verdict candidate"
+        return "{" + "".join(out) + "}", claims_interiors, ""
+
+    top, claims_list, err_msg = _scan(track_strings=True)
+    if err_msg == "__broken_str__":
+        top, claims_list, err_msg = _scan(track_strings=False)
+    return top, claims_list, err_msg
+
+
+def _decode_claims_interiors(claims_interiors: list[str]) -> tuple[list[dict[str, Any]] | None, str]:
+    """Decode one direct top-level ``"claims": [...]`` array via trailing-comma repair + ``json.loads``."""
+    if not claims_interiors:
+        return None, "missing top-level claims array"
+    if len(claims_interiors) > 1:
+        return None, "duplicate claims key in verdict candidate"
+    repaired_array = _strip_trailing_commas(f"[{claims_interiors[0]}]")
+    try:
+        raw_list: Any = json.loads(repaired_array, object_pairs_hook=_no_duplicate_keys_hook)
+    except ValueError:
+        return None, "unparseable claims array"
+    if not isinstance(raw_list, list):
+        return None, "claims value is not a list"
+    claims: list[dict[str, Any]] = []
+    for item in cast(list[Any], raw_list):
+        checked = _validate_claim(item)
+        if checked is None:
+            return None, "invalid claim object inside claims array"
+        claims.append(checked)
+    return claims, ""
 
 
 def _find_candidate_object_end(text: str, start: int) -> int:
@@ -979,15 +1079,23 @@ def _split_stage2b_candidates(text: str) -> tuple[list[str] | None, str]:
 
 
 def _parse_stage2b(text: str) -> tuple[dict[str, Any] | None, str]:
-    """Narrow Stage 2b fallback on one isolated ``{...}`` candidate object."""
-    value, err_v = _extract_single_int("value", text, 1, 5)
-    noise, err_n = _extract_single_int("noise", text, 1, 5)
-    unique, err_u = _extract_single_int("unique_design_catches", text, 0, None)
+    """Narrow Stage 2b fallback on one isolated ``{...}`` candidate object.
+
+    Requires ``claims``, ``value``, ``noise``, and ``unique_design_catches`` to all be direct
+    top-level members of the same object (never assembled from nested wrappers or sibling objects).
+    """
+    top_text, claims_interiors, view_err = _extract_top_level_view(text)
+    if top_text is None:
+        return None, f"regex fallback rejected: {view_err}"
+
+    value, err_v = _extract_single_int("value", top_text, 1, 5)
+    noise, err_n = _extract_single_int("noise", top_text, 1, 5)
+    unique, err_u = _extract_single_int("unique_design_catches", top_text, 0, None)
     problems = [e for e in (err_v, err_n, err_u) if e]
     if problems or value is None or noise is None or unique is None:
         return None, f"no valid verdict JSON found ({'; '.join(problems)})"
 
-    claims, claims_err = _recover_claims_fallback(text)
+    claims, claims_err = _decode_claims_interiors(claims_interiors)
     if claims is None:
         return None, f"regex fallback rejected: {claims_err}"
     qualifying = _qualifying_design_claims(claims)
@@ -995,8 +1103,8 @@ def _parse_stage2b(text: str) -> tuple[dict[str, Any] | None, str]:
         return None, (
             f"regex fallback unique_design_catches ({unique}) exceeds recoverable qualifying design claims ({qualifying})"
         )
-    m_id = _RE_FIELD_ID.search(text)
-    m_sum = _RE_FIELD_SUMMARY.search(text)
+    m_id = _RE_FIELD_ID.search(top_text)
+    m_sum = _RE_FIELD_SUMMARY.search(top_text)
     return {
         "id": _unescape_json_str(m_id.group(1)) if m_id else "",
         "claims": claims,
