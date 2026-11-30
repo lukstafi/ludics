@@ -1139,19 +1139,26 @@ class Driver:
 
     def unconfirmed(self, worker: Worker, pr: str) -> str:
         """THE CONFIRM (the header): why the PR's merge is uncovered by posted clearance, or ""."""
-        def records(kind: str) -> list[tuple[str, dict[str, Any]]]:
-            out: list[tuple[str, dict[str, Any]]] = []
-            for path in glob.glob(glob.escape(self.path("reviews")) + f"/{pr}-{kind}-*.json"):
-                if not re.fullmatch(re.escape(pr) + "-" + kind + r"-[0-9a-f]{12}(\.r[0-9]+)?\.json", os.path.basename(path)):
+        def records(kind: str) -> tuple[list[tuple[str, dict[str, Any]]], list[tuple[str, tuple[str, dict[str, Any]]]]]:
+            posted_out: list[tuple[str, dict[str, Any]]] = []
+            unresolved_out: list[tuple[str, tuple[str, dict[str, Any]]]] = []
+            for path in sorted(glob.glob(glob.escape(self.path("reviews")) + f"/{pr}-{kind}-*.json")):
+                base = os.path.basename(path)
+                if not re.fullmatch(re.escape(pr) + "-" + kind + r"-[0-9a-f]{12}(\.r[0-9]+)?\.json", base):
                     continue
                 try:
                     with open(path, encoding="utf-8") as f:
                         data: Any = json.load(f)
                 except (OSError, ValueError):
                     continue
-                if isinstance(data, dict) and cast(dict[str, Any], data).get("comment") and isinstance(cast(dict[str, Any], data).get("at"), str):
-                    out.append((kind, cast(dict[str, Any], data)))
-            return out
+                if not isinstance(data, dict):
+                    continue
+                rec = cast(dict[str, Any], data)
+                if rec.get("comment") and isinstance(rec.get("at"), str):
+                    posted_out.append((kind, rec))
+                elif not rec.get("comment") and rec.get("post_attempted"):
+                    unresolved_out.append((base, (kind, rec)))
+            return posted_out, unresolved_out
 
         def post_of_record(kind: str, rec: dict[str, Any]) -> Post:
             decision = str(rec.get("decision", ""))
@@ -1163,20 +1170,33 @@ class Driver:
                 verdict = Verdict("blocking", 1, 0, "VERDICT: blocking (1 blocking, 0 suggestions)")
             acc = str(rec.get("acceptance") or "")
             sha = str(rec.get("sha") or "")
-            return Post(str(rec["comment"]), kind, sha, verdict, acc if acc in ACCEPTANCES else "")
+            return Post(str(rec.get("comment") or ""), kind, sha, verdict, acc if acc in ACCEPTANCES else "")
 
-        raw_found = [*records("at-open"), *records("confirm")]
+        open_posted, open_unresolved = records("at-open")
+        conf_posted, conf_unresolved = records("confirm")
+        raw_found = [*open_posted, *conf_posted]
+        unresolved = [*open_unresolved, *conf_unresolved]
         ids = [comment_id(str(rec.get("comment") or "")) for _, rec in raw_found]
         unique_ids = [cid for cid in ids if cid is not None]
         ats = [str(rec["at"]) for _, rec in raw_found]
         all_distinct_ids = len(unique_ids) == len(raw_found) and len(set(unique_ids)) == len(raw_found)
         manifest = self.prep_manifest(worker.task)
         raw_posts = [post_of_record(kind, rec) for kind, rec in raw_found]
+        unresolved_posts = [post_of_record(kind, rec) for _, (kind, rec) in unresolved]
         is_measurement = (
             worker.fields.get("acceptance") == "measurement"
             or manifest.get("acceptance") == "measurement"
             or any(post.measurement for post in raw_posts)
+            or any(post.measurement for post in unresolved_posts)
         )
+        if unresolved:
+            names = ", ".join(sorted(name for name, _ in unresolved))
+            if is_measurement:
+                return (f"the hand-back reports #{pr} merged (acceptance: measurement), and an unposted review"
+                        f" publication is unresolved ({names}); clearance is unverified; the task is being closed")
+            if any(post.blocks for post in unresolved_posts):
+                return (f"the hand-back reports #{pr} merged, with an unresolved blocking review publication"
+                        f" ({names}); clearance is unverified; the task is being closed")
         order_verified = True
         if len(raw_found) <= 1:
             found = raw_found

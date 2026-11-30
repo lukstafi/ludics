@@ -872,7 +872,12 @@ def message_of(call: Call, verdict: Verdict, comment: str) -> str:
 
 
 def post(cfg: Config, call: Call) -> str:
-    """Step 9's comment: its URL."""
+    """Step 9's comment: its URL.
+
+    Only exits 1 and 2 establish that nothing was posted (API 4xx rejection or argument refusal);
+    exit 3, signal/terminated exits, and exit 0 without a usable URL are ambiguous (rc 4) so
+    ``post_attempted`` remains set until recovery.
+    """
     helper = os.path.join(cfg.checkout, "ship-pr", "scripts", "pr-review.sh")
     done = run([helper, "comment", f"{call.wave.repository}#{call.pr}", "--body-file", call.stem + ".md",
                 "--coordinator", f"{call.review.label}{LABEL_SUFFIX}"], capture=True)
@@ -880,11 +885,13 @@ def post(cfg: Config, call: Call) -> str:
     url = lines[-1].strip() if lines else ""
     if done.rc == 0 and url.startswith("https://"):
         return url
-    if done.rc == 3:
-        raise call.refused(f"pr-review.sh comment exit 3: the review may or may not be posted. Read the PR; when it is"
-                           f" there, re-run with --posted <its URL>, else re-run as is. The review is {call.stem}.md", 4)
-    raise call.refused(f"pr-review.sh comment exit {done.rc}: the review is not posted; it is {call.stem}.md,"
-                       " and a re-run posts it without another review")
+    if done.rc in (1, 2):
+        raise call.refused(f"pr-review.sh comment exit {done.rc}: the review is not posted; it is {call.stem}.md,"
+                           " and a re-run posts it without another review")
+    why = (f"pr-review.sh comment exit 0 returned no comment URL" if done.rc == 0
+           else f"pr-review.sh comment exit {done.rc}")
+    raise call.refused(f"{why}: the review may or may not be posted. Read the PR; when it is"
+                       f" there, re-run with --posted <its URL>, else re-run as is. The review is {call.stem}.md", 4)
 
 
 def line_of(call: Call, verdict: Verdict, comment: str) -> str:

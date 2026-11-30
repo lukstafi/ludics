@@ -2451,60 +2451,70 @@ class Review(WaveDirCase):
         self.assertIn("changed before this confirm posted", out)
         self.assertEqual(posted_b, [])
 
-        # Interleaving C (Astra confirm round 2 #1): after confirm's initial identity check, an
+        # Interleaving C (Astra confirm round 2/3 #1): after confirm's initial identity check, an
         # `at-open --again` posts a blocker but `pr-review.sh comment` loses GitHub's response
-        # (exit 3), leaving a live unposted at-open record (dry_run=False, comment=""). The
-        # waiting confirm must refuse instead of falling back to the archived clean `.r1.json`.
-        shutil.rmtree(os.path.join(self.wavedir, "reviews"))
-        with self.world(verdict="VERDICT: clean"):
-            with mock.patch.object(wavereview, "post", return_value="https://github.com/o/staging/pull/7#issuecomment-300"):
-                self.assertEqual(self.review("--acceptance", "measurement")[0], 0)
-            self.assertEqual(self.review("--acceptance", "measurement", "--dry-run", kind="confirm")[0], 0)
+        # (exit 3, signal kill -9 / 137, or exit 0 without a usable URL), leaving post_attempted=True
+        # and comment="". The waiting confirm must refuse instead of falling back to `.r1.json`.
+        for case_name, helper_rc, helper_out in (
+            ("exit-3", 3, ""),
+            ("sigkill", -9, ""),
+            ("shell-sigkill", 137, ""),
+            ("exit-0-no-url", 0, "ok\n"),
+        ):
+            with self.subTest(ambiguous_post=case_name):
+                shutil.rmtree(os.path.join(self.wavedir, "reviews"))
+                with self.world(verdict="VERDICT: clean"):
+                    with mock.patch.object(wavereview, "post", return_value="https://github.com/o/staging/pull/7#issuecomment-300"):
+                        self.assertEqual(self.review("--acceptance", "measurement")[0], 0)
+                    self.assertEqual(self.review("--acceptance", "measurement", "--dry-run", kind="confirm")[0], 0)
 
-        interleaved_c: list[int] = []
-        posted_c: list[str] = []
+                interleaved_c: list[int] = []
+                posted_c: list[str] = []
+                real_post = wavereview.post
+                real_run = wavereview.run
 
-        def land_exit3_blocker_after_initial_check(*_args: Any, **_kwargs: Any) -> int:
-            if not interleaved_c:
-                interleaved_c.append(1)
-                self.comment_rc = 3
-                try:
-                    with mock.patch.object(wavereview, "anchor_gate", return_value=0):
-                        rc_bg, out_bg, err_bg = self.review("--acceptance", "measurement", "--again")
-                        self.assertEqual(rc_bg, 4, out_bg + err_bg)
-                        self.assertIn("pr-review.sh comment exit 3", out_bg)
-                finally:
-                    self.comment_rc = 0
-            return 0
+                def run_ambiguous_comment(argv: list[str], **kwargs: Any) -> Done:
+                    if len(argv) >= 2 and argv[1] == "comment":
+                        return Done(helper_rc, helper_out)
+                    return real_run(argv, **kwargs)
 
-        real_post = wavereview.post
+                def land_ambiguous_blocker_after_initial_check(*_args: Any, **_kwargs: Any) -> int:
+                    if not interleaved_c:
+                        interleaved_c.append(1)
+                        with (mock.patch.object(wavereview, "anchor_gate", return_value=0),
+                              mock.patch.object(wavereview, "run", side_effect=run_ambiguous_comment)):
+                            rc_bg, out_bg, err_bg = self.review("--acceptance", "measurement", "--again")
+                            self.assertEqual(rc_bg, 4, out_bg + err_bg)
+                            self.assertIn("may or may not be posted", out_bg)
+                    return 0
 
-        def post_for_c(cfg: Any, call: Any) -> str:
-            if call.kind == "at-open":
-                return real_post(cfg, call)
-            posted_c.append(str(call.kind))
-            return "https://github.com/o/staging/pull/7#issuecomment-302"
+                def post_for_c(cfg: Any, call: Any) -> str:
+                    if call.kind == "at-open":
+                        return real_post(cfg, call)
+                    posted_c.append(str(call.kind))
+                    return "https://github.com/o/staging/pull/7#issuecomment-302"
 
-        with self.world(verdict="VERDICT: blocking (1 blocking, 0 suggestions)"):
-            with (mock.patch.object(wavereview, "anchor_gate", side_effect=land_exit3_blocker_after_initial_check),
-                  mock.patch.object(wavereview, "post", side_effect=post_for_c)):
-                rc, out, err = self.review("--acceptance", "measurement", kind="confirm")
-        self.assertEqual(interleaved_c, [1])
-        self.assertEqual(rc, 1, out + err)
-        self.assertIn("an unposted live at-open review of #7", out)
-        self.assertEqual(posted_c, [], "confirm must not post while an exit-3 live at-open is unresolved")
-        self.assertEqual(json.loads(self.read(self.stem("confirm") + ".json"))["comment"], "")
-        # Once --posted recovery resolves the exit-3 at-open, confirm invalidates its stale cache and runs the reviewer.
-        with self.world(verdict="VERDICT: blocking (1 blocking, 0 suggestions)"):
-            rc_rec, out_rec, err_rec = self.review("--acceptance", "measurement", "--posted",
-                                                   "https://github.com/o/staging/pull/7#issuecomment-301")
-            self.assertEqual(rc_rec, 0, out_rec + err_rec)
-        with self.world(verdict="VERDICT: blocking (1 blocking, 0 suggestions)"):
-            with mock.patch.object(wavereview, "post", return_value="https://github.com/o/staging/pull/7#issuecomment-303"):
-                rc, out, err = self.review("--acceptance", "measurement", kind="confirm")
-                called = len(self.claude.calls())
-        self.assertEqual((rc, called), (0, 1), out + err)
-        self.assertIn("decision=findings", out)
+                with self.world(verdict="VERDICT: blocking (1 blocking, 0 suggestions)"):
+                    with (mock.patch.object(wavereview, "anchor_gate", side_effect=land_ambiguous_blocker_after_initial_check),
+                          mock.patch.object(wavereview, "post", side_effect=post_for_c)):
+                        rc, out, err = self.review("--acceptance", "measurement", kind="confirm")
+                self.assertEqual(interleaved_c, [1])
+                self.assertEqual(rc, 1, out + err)
+                self.assertIn("an unposted live at-open review of #7", out)
+                self.assertEqual(posted_c, [], f"confirm must not post while {case_name} live at-open is unresolved")
+                self.assertTrue(json.loads(self.read(self.stem("at-open") + ".json")).get("post_attempted"))
+                self.assertEqual(json.loads(self.read(self.stem("confirm") + ".json"))["comment"], "")
+                # Once --posted recovery resolves the ambiguous at-open, confirm invalidates its stale cache and runs the reviewer.
+                with self.world(verdict="VERDICT: blocking (1 blocking, 0 suggestions)"):
+                    rc_rec, out_rec, err_rec = self.review("--acceptance", "measurement", "--posted",
+                                                           "https://github.com/o/staging/pull/7#issuecomment-301")
+                    self.assertEqual(rc_rec, 0, out_rec + err_rec)
+                with self.world(verdict="VERDICT: blocking (1 blocking, 0 suggestions)"):
+                    with mock.patch.object(wavereview, "post", return_value="https://github.com/o/staging/pull/7#issuecomment-303"):
+                        rc, out, err = self.review("--acceptance", "measurement", kind="confirm")
+                        called = len(self.claude.calls())
+                self.assertEqual((rc, called), (0, 1), out + err)
+                self.assertIn("decision=findings", out)
 
         # Codex Round 2 P2: a live at-open aborted before post() (e.g. PR head moved while the
         # reviewer ran, so publication-time check_head refused) or failing post() with definite
@@ -5058,6 +5068,21 @@ class Drive(DriveCase):
             write_rec("at-open", B, "merge", "2026-11-29T10:00:00Z", comment="https://github.com/o/staging/pull/7#issuecomment-100")
             write_rec("confirm", B, "findings", "2026-11-29T10:00:00Z", comment="https://api.github.com/repos/o/staging/issues/comments/100")
             self.assertIn("checkpoint comment order could not be verified", closed(18))
+            # 15. Astra confirm round 3 #6: clean measurement at-open on B followed by an unresolved
+            # blocking confirm publication (post_attempted=True, comment="") must flag clearance as unverified.
+            clear_reviews()
+            write_rec("at-open", B, "merge", "2026-11-29T10:00:00Z", comment="https://github.com/o/staging/pull/7#issuecomment-100")
+            with open(os.path.join(self.wavedir, "reviews", f"7-confirm-{B[:12]}.json"), "w") as f:
+                json.dump({"decision": "findings", "at": "2026-11-29T10:01:00Z", "sha": B,
+                           "comment": "", "acceptance": "measurement", "post_attempted": True}, f)
+            out = closed(19)
+            self.assertIn(flag, out)
+            self.assertIn("an unposted review publication is unresolved", out)
+            # Control: a pure dry-run / unattempted confirm (post_attempted absent) does not flag clearance.
+            with open(os.path.join(self.wavedir, "reviews", f"7-confirm-{B[:12]}.json"), "w") as f:
+                json.dump({"decision": "findings", "at": "2026-11-29T10:01:00Z", "sha": B,
+                           "comment": "", "acceptance": "measurement", "dry_run": True}, f)
+            self.assertIn("handback answered", closed(20))
 
     def test_what_no_marker_answers_is_attention_and_what_is_not_a_state_is_read_again(self) -> None:
         with self.world():
