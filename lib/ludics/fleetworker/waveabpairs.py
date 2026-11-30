@@ -208,14 +208,14 @@ _NON_WORD_RIGHT = r"(?![A-Za-z0-9]|_+[A-Za-z0-9])"
 _PLAIN_BRANCH_TAIL = r"(?:[A-Za-z0-9_-](?:[A-Za-z0-9._-]*[A-Za-z0-9-])?(?<!_)|_+(?![A-Za-z0-9]))"
 _EMPH_BRANCH_TAIL = (
     r"(?:(?:[A-Za-z0-9-]|_+(?=[A-Za-z0-9]|\.[A-Za-z0-9-]))"
-    r"(?:[A-Za-z0-9-]|_+(?=[A-Za-z0-9])|\.(?=[A-Za-z0-9-]|_+[A-Za-z0-9]))*"
+    r"(?:(?:[A-Za-z0-9.-]|_+(?=[A-Za-z0-9]))*[A-Za-z0-9-])?"
     r"|_+(?![A-Za-z0-9]))"
 )
 _EMPH_MODEL_PART = (
-    r"(?:[A-Za-z0-9-]|_+(?=[A-Za-z0-9]))"
+    r"(?:[A-Za-z0-9-]|_+(?=[A-Za-z0-9]|\.[A-Za-z0-9-]))"
     r"(?:[A-Za-z0-9-]|_+(?=[A-Za-z0-9])|\.(?=[A-Za-z0-9-]|_+[A-Za-z0-9]))*"
 )
-_CLAUDE_TAIL = r"(?:[A-Za-z0-9-]|_+(?=[A-Za-z0-9])|[./](?=[A-Za-z0-9-]|_+[A-Za-z0-9]))*"
+_CLAUDE_TAIL = r"(?:(?:[A-Za-z0-9.-]|/(?:_+(?=\.[A-Za-z0-9-]))?|_+(?=[A-Za-z0-9]))*[A-Za-z0-9-])?"
 _PLAIN_GPT_MODEL = (
     r"gpt-[0-9]+(?:\.[0-9]+)*(?:-[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)*(?:/[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)?"
 )
@@ -1131,15 +1131,16 @@ def _scrub_tokens(text: str, dynamic_terms: tuple[str, ...]) -> tuple[str, int]:
         repl = f"{lead}{patterns[best_idx][1]}"
 
         extended = True
-        while extended and end < len(text) and not (lead and text[end] == "_"):
+        while extended and end < len(text):
             extended = False
+            at_emph_close = bool(lead and text[end] == "_")
             for idx, (pat, _, step_mode) in enumerate(patterns):
-                if done[idx]:
+                if done[idx] or (at_emph_close and step_mode != "dynamic"):
                     continue
                 m = matches[idx]
                 while m is not None and m.start() < end:
                     cand_end = m.end()
-                    if lead and cand_end > end:
+                    if lead and step_mode != "dynamic" and cand_end > end:
                         close_pos = _first_closing_emph(text, end, cand_end)
                         if close_pos is not None:
                             cand_end = close_pos
