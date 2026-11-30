@@ -450,7 +450,26 @@ driver hands you as an attention line.
    assignment. A busy box or other retryable refusal goes to attention after six tries. Read
    the assignment diagnostics and relay the cure before asking the worker to try again.
    The heartbeat prints each new attention line and returns early when one arrives. Answer the
-   turn by hand; the worker's next turn is the driver's again. `wave turn <wave.json> <task>`
+   turn by hand; the worker's next turn is the driver's again. When a reply to a parked attention
+   turn must wait on an execution concluding, a prerequisite task landing, a measurement window
+   clearing, or an explicit readiness signal, queue it through the driver instead of writing an
+   ad-hoc background resume helper (`deliver-when.sh`):
+
+   ```
+   fleet-worker.sh wave deliver <wave.json> <task> --turn <n> --message <file> \
+       --after-execution <request_id> [--for-request <request_id>[=<40-hex-sha>]]
+   ```
+
+   (`--after-task <task>`, `--when-no-measurement <box>`, and `--when-ready` are the other supported
+   conditions; `--list`, `--ready <id>`, and `--cancel <id>` inspect, signal, and cancel queued
+   deliveries.) The driver re-checks the worker's turn, session, `resumes`/`results`, `drive.jsonl`,
+   and `--for-request` bindings before sending through a guarded `unstick`, and supersedes the
+   queued delivery with `DRIVE ATTENTION` if a later driver message such as `EXECUTION_REBIND` or a
+   registry rebind changed the worker's state (`wavedeliver.py`'s header states the closed
+   conditions, supersession rules, and recovery boundary). Before running a coordinator-initiated
+   `execution rebind` for a request that may have a queued delivery, cancel that delivery first
+   (`wave deliver <wave.json> --cancel <id>`), rebind, then queue the updated message.
+   `wave turn <wave.json> <task>`
    answers one worker's turn, once, when no driver runs. The driver does not end when its queue is
    empty and every row is done: once the last hand-back is in and every attention line answered,
    `touch <wave dir>/drive.stop` ends it at its next tick.

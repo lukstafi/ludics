@@ -8,6 +8,7 @@ answers those turns, so the coordinator is asked only what a rule cannot answer.
 
     wave drive <wave.json> [--poll <seconds>] [--once]   every CLI worker of the wave, until stopped
     wave turn <wave.json> <task>                          one worker's returned turn, once
+    wave deliver <wave.json> <task> ...                   queue, list, ready or cancel deferred delivery (wavedeliver.py)
 
 WHO IT SERVES. The board's rows whose ``transport`` is ``cli`` and ``kind`` is ``codex``,
 ``claude`` or ``gemini``, with a ``worker`` and an ``agent_host``, in a live state past ``pending``. A native
@@ -448,6 +449,7 @@ def append_line(path: str, record: dict[str, Any]) -> None:
 
 
 LAUNCH = -1  # the ledger's turn for a queued task's launch, which is no worker's turn
+DELIVER = -2  # the ledger's turn for a deferred delivery (wavedeliver.py), never colliding with worker turns >= 0
 LANDED = ("merged", "done")  # the row states of an ``after`` task that let its dependents start
 # A launch its own gates refused before anything started, which may clear (THE QUEUE): the launch
 # verb's refusal as stdout's last line, or the base gate's, which it writes to stderr.
@@ -483,7 +485,11 @@ def launch_attempt_id(wave_name: str, task: str, attempt: int) -> str:
 
 
 def label(turn: int) -> str:
-    return "launch" if turn == LAUNCH else f"turn {turn}"
+    if turn == LAUNCH:
+        return "launch"
+    if turn == DELIVER:
+        return "deliver"
+    return f"turn {turn}"
 
 
 def read_queue(wave: Wave) -> tuple[dict[str, int], list[Queued]] | str | None:
@@ -746,6 +752,7 @@ class Driver:
         self.gate_pending_tip: str | None = None
         self.gate_pending_since = 0.0
         self.gate_pending_told = False
+        self.deliver_refusals: dict[str, tuple[int, int, str]] = {}  # corrupt deliveries/*.json told once per signature
 
     def path(self, *parts: str) -> str:
         return os.path.join(self.wave.directory, *parts)
@@ -864,7 +871,8 @@ class Driver:
                                                                                  else f"{label(turn)} has no final message ("
                                                                                  f"{substitution(read_log.out)[-200:]})"), kept)
             return self.collect(worker, int(earlier["turn"]), earlier)
-        if (worker.count == "results" and last is not None and last.get("status") == "answered"
+        if (worker.count == "results" and last is not None
+                and (last.get("status") == "answered" or self.delivered_at(worker, turn))
                 and (state in GONE or state.startswith("EXITED("))):
             # A TURN THAT DIED (the header): answered, and the process gone with no result since.
             what = (" its CLI outlived its tmux session and may still run the turn the answer started; `unstick --kill`"
@@ -937,6 +945,24 @@ class Driver:
                 lasts[e["turn"]] = e
         pending = [e for _, e in sorted(lasts.items()) if e.get("status") in OPEN_REVIEW]
         return pending[0] if pending else None
+
+    def delivered_at(self, worker: Worker, turn: int) -> bool:
+        """True when a deferred delivery answered this Claude turn and no later state-attention reported it."""
+        answered = False
+        for e in self.ledger:
+            if (e.get("task") == worker.task and e.get("worker") == worker.name
+                    and e.get("session") == worker.session and e.get("count", "resumes") == worker.count):
+                if e.get("turn") == DELIVER and e.get("status") == "answered" and e.get("basis_turn") == turn:
+                    answered = True
+                elif answered and e.get("turn") == turn and e.get("kind") == "state" and e.get("status") == "attention":
+                    answered = False
+        return answered
+
+    def deliveries(self, doc: dict[str, Any], only: str = "") -> None:
+        """Evaluate active deferred deliveries (wavedeliver.py), strictly after ``tick``."""
+        from ludics.fleetworker import wavedeliver
+
+        wavedeliver.process_deliveries(self, doc, only=only)
 
     @staticmethod
     def replied(read: re.Match[str] | None) -> bool:
@@ -1627,6 +1653,7 @@ class Driver:
         for worker in workers:
             if not only or worker.task == only:
                 self.tick(worker)
+        self.deliveries(doc, only=only)
         if not only:
             self.launches(doc)
         return 0

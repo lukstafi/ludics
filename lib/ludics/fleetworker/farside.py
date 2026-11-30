@@ -1766,9 +1766,11 @@ printf '%s' "$got" | jq -r '.text'
 """
 
 
-# `unstick`'s far side, after ghprobe. Args: name kill stamp mid dwait rid, then the extra CLI
-# args. An empty stamp is a bare --interrupt, with no message staged.
-UNSTICK = r"""name="$1" kill="$2" stamp="$3" mid="$4" dwait="$5" rid="$6" given="$7"; shift 7
+# `unstick`'s far side, after ghprobe. Args: name kill stamp mid dwait rid given exp_sid exp_res
+# exp_cnt, then the extra CLI args. An empty stamp is a bare --interrupt, with no message staged.
+# When any of exp_sid/exp_res/exp_cnt is non-empty, verify inside the per-worker lock before
+# placing the message into $d/messages that the worker is still parked at that exact basis.
+UNSTICK = r"""name="$1" kill="$2" stamp="$3" mid="$4" dwait="$5" rid="$6" given="$7" exp_sid="$8" exp_res="${9}" exp_cnt="${10}"; shift 10
 # "$@": the CLI args the unstick named; given=1 when it named any (`--`, even with none after it).
 # An empty stamp: a bare --interrupt, with no message staged or to place.
 d="$WORKERS/$name"; staged=""; [ -z "$stamp" ] || staged="$STATE/incoming/$name-$stamp.md"
@@ -1801,6 +1803,52 @@ on_exit() {
   release_lock "$wlock"; [ -n "$blaunch" ] && release_lock "$blaunch"
 }
 trap on_exit EXIT; trap 'exit 143' TERM HUP INT
+# Optional expected-basis guard (ludics#1410): checked under the per-worker lock before placing the
+# message into $d/messages, closing the race between a driver status read and a competing unstick,
+# same-name replacement or Claude wake-up.
+if [ -n "$exp_sid$exp_res$exp_cnt" ]; then
+  [ -f "$d/meta" ] || { unstage; echo "UNSTICK REFUSED $BOX/$name: worker state moved past expected basis (record gone); nothing was sent"; exit 1; }
+  gkind=$(meta_get "$d" kind); gsid=$(session_of "$d"); gres=$(meta_get "$d" resumes); gres=${gres:-0}; gstate=$(state_of "$name")
+  if [ -n "$exp_sid" ] && [ "$gsid" != "$exp_sid" ]; then
+    unstage; echo "UNSTICK REFUSED $BOX/$name: worker state moved past expected basis (session=${gsid:-none}, expected $exp_sid); nothing was sent"; exit 1
+  fi
+  if [ -n "$exp_res" ] && [ "$gres" != "$exp_res" ]; then
+    unstage; echo "UNSTICK REFUSED $BOX/$name: worker state moved past expected basis (resumes=$gres, expected $exp_res); nothing was sent"; exit 1
+  fi
+  if [ -n "$exp_cnt" ]; then
+    if [ "$gkind" != claude ]; then
+      unstage; echo "UNSTICK REFUSED $BOX/$name: worker state moved past expected basis (kind=${gkind:-unknown} has no results counter); nothing was sent"; exit 1
+    fi
+    gn=$(jq -Rrn '[inputs | fromjson? | select(type == "object" and .type == "result")]
+      | ([.[] | select(.uuid != null) | .uuid] | unique | length) + ([.[] | select(.uuid == null)] | length)' "$d/stream.jsonl" 2>/dev/null) || gn=""
+    case "$gn" in ''|*[!0-9]*) gn='?' ;; esac
+    if [ "$gn" != "$exp_cnt" ]; then
+      unstage; echo "UNSTICK REFUSED $BOX/$name: worker state moved past expected basis (results=$gn, expected $exp_cnt); nothing was sent"; exit 1
+    fi
+    if alive "$name" && is_stream "$name"; then
+      read -r gt gbg _ <<< "$(turn_state "$name")"
+      gseen=$(tail -n +"$(( $(meta_num "$d" proc_offset) + 1 ))" "$d/stream.jsonl" 2>/dev/null | jq -Rr 'fromjson? | select(.type=="user" and .isReplay==true) | .uuid // empty' 2>/dev/null)
+      gunread=0
+      while IFS= read -r gu; do
+        [ -n "$gu" ] || continue
+        grep -qxF -- "$gu" <<< "$gseen" || gunread=$((gunread + 1))
+      done <<< "$(tail -n +"$(meta_num "$d" input_from 1)" "$d/input.jsonl" 2>/dev/null | jq -r '.uuid // empty' 2>/dev/null)"
+      if [ "$gstate" != IDLE ] || [ "$gt" != ended ] || [ "$gbg" != 0 ] || [ "$gunread" != 0 ]; then
+        unstage; echo "UNSTICK REFUSED $BOX/$name: worker state moved past expected basis (state=$gstate turn=$gt background_tasks=$gbg unread=$gunread); nothing was sent"; exit 1
+      fi
+    else
+      case "$gstate" in
+        EXITED\(*\)) ;;
+        *) unstage; echo "UNSTICK REFUSED $BOX/$name: worker state moved past expected basis (state=$gstate); nothing was sent"; exit 1 ;;
+      esac
+    fi
+  else
+    case "$gstate" in
+      EXITED\(*\)) ;;
+      *) unstage; echo "UNSTICK REFUSED $BOX/$name: worker state moved past expected basis (state=$gstate); nothing was sent"; exit 1 ;;
+    esac
+  fi
+fi
 # The message moves into the record only now, under the lock: a --replace that archived the
 # record before we held it cannot have taken it along.
 [ -z "$stamp" ] || { mkdir -p "$d/messages" && mv -f "$staged" "$d/messages/$stamp.md" 2>/dev/null && [ -f "$d/messages/$stamp.md" ]; } ||

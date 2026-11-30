@@ -16,6 +16,7 @@ loop orphaning its run. The kit is those four, project-neutral, so a wave direct
   wave heartbeat <wave.json> [--sleep <seconds>] [--until-attention] [--max-quiet <seconds>] here
   wave drive <wave.json> [--poll <seconds>] [--once]                                       wavedrive.py
   wave turn <wave.json> <task>                                                             wavedrive.py
+  wave deliver <wave.json> (<task> --turn <n> --message <file> <cond>... | --list | --ready <id> | --cancel <id>)  wavedeliver.py
   wave decide <wave.json> <issue> --tier 2|mid-wave|3 --call <line> --body-file <file>     wavedecide.py
               --by <model> [--task <task>] [--posted <url>]
   wave decisions <wave.json>                                                               wavedecide.py
@@ -230,6 +231,9 @@ USAGE = (
     "wave loop <wave.json> <name> [--resume-after <request id> | --rerun <red id> -- <command> | --release] | "
     "wave heartbeat <wave.json> [--sleep <seconds>] [--until-attention] [--max-quiet <seconds>] | "
     "wave drive <wave.json> [--poll <seconds>] [--once] | wave turn <wave.json> <task> | "
+    "wave deliver <wave.json> (<task> --turn <n> --message <file> (--after-execution <id> | --after-task <task>"
+    " | --when-no-measurement <box> | --when-ready)... [--for-request <id>[=<sha>]]... | --list [--task <task>] [--all]"
+    " | --ready <id> | --cancel <id>) | "
     "wave decide <wave.json> <issue> --tier 2|mid-wave|3 --call <line> --body-file <file> --by <model> [--task <task>]"
     " [--posted <url>] | wave decisions <wave.json> | "
     "wave review <wave.json> <task> <pr> <sha> --kind at-open|confirm [--issue <N> | --source <N>]"
@@ -810,7 +814,8 @@ def driver_lines(wave: Wave, *, consume: bool = True) -> tuple[list[str], list[s
                 if isinstance(record, dict):
                     entry = cast(dict[str, Any], record)
                     where = f" ({entry.get('file')})" if entry.get("file") else ""
-                    turn = "launch" if entry.get("turn") == -1 else f"turn {entry.get('turn')}"  # wavedrive.LAUNCH
+                    t = entry.get("turn")
+                    turn = "launch" if t == -1 else "deliver" if t == -2 else f"turn {t}"  # wavedrive.LAUNCH / DELIVER
                     lines.append(f"HEARTBEAT attention {entry.get('task')} {turn}: {entry.get('why')}{where}")
             with open(seen, "w", encoding="ascii") as f:
                 f.write(f"{size}\n")
@@ -1407,7 +1412,7 @@ def cmd_heartbeat(cfg: Config, args: list[str]) -> int:
 
 
 def cmd_wave(cfg: Config, args: list[str]) -> int:
-    from ludics.fleetworker import waveab, waveabpairs, wavedecide, wavedrive, wavelaunch, waveloop, waveprep, wavereview, waveunprep
+    from ludics.fleetworker import waveab, waveabpairs, wavedecide, wavedeliver, wavedrive, wavelaunch, waveloop, waveprep, wavereview, waveunprep
 
     match args[:1]:
         case ["ab"]:
@@ -1436,5 +1441,7 @@ def cmd_wave(cfg: Config, args: list[str]) -> int:
             return wavedrive.cmd_drive(cfg, args[1:])
         case ["turn"]:
             return wavedrive.cmd_turn(cfg, args[1:])
+        case ["deliver"]:
+            return wavedeliver.cmd_deliver(cfg, args[1:])
         case _:
             die(f"usage: {USAGE}")
