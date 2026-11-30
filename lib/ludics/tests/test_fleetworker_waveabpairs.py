@@ -522,8 +522,8 @@ class TestScrubAndSides(unittest.TestCase):
         self.assertEqual(vendor_under_hits, 3)
 
         # An earlier dynamic term crossing into a longer arm branch (including after spanning
-        # an earlier complete branch) extends through the crossing branch's end, reusing the
-        # emphasized branch grammar when the accepted match was opened by leading underscores.
+        # an earlier complete branch, with or without a trailing '/') extends through the crossing
+        # branch's end, reusing the emphasized branch grammar when underscore-opened.
         crossed, crossed_hits = waveabpairs.scrub_text(
             "openai/codex/private-v9 and _openai/codex/private-v9_ and _openai/codex/_.env-fix_ "
             "and _openai/codex/topic_-specific and _openai/codex/_",
@@ -534,6 +534,20 @@ class TestScrubAndSides(unittest.TestCase):
             "[agent] and _[agent]_ and _[agent]_ and _[agent]_-specific and _[agent]/_",
         )
         self.assertEqual(crossed_hits, 5)
+        slash_crossed, slash_crossed_hits = waveabpairs.scrub_text(
+            "_openai/codex/_.env-fix_",
+            ("openai/codex/",),
+        )
+        self.assertEqual(slash_crossed, "_[agent]_")
+        self.assertEqual(slash_crossed_hits, 1)
+        # When an overlapping plain match is clamped at a closing emphasis '_', subsequent
+        # tokens after the closing '_' must not be skipped.
+        after_close, after_close_hits = waveabpairs.scrub_text(
+            "_codex/claude-opus_-claude-opus-5-5 and _prefix/gpt-6_-gpt-6/private-v9",
+            ("prefix/gpt-6",),
+        )
+        self.assertEqual(after_close, "_[branch]_-[agent] and _[agent]_-[agent]")
+        self.assertEqual(after_close_hits, 4)
         multi_crossed, multi_hits = waveabpairs.scrub_text(
             "codex/topic gemini/w1125-999", ("codex/topic gemini",)
         )

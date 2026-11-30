@@ -1124,9 +1124,8 @@ def _scrub_tokens(text: str, dynamic_terms: tuple[str, ...]) -> tuple[str, int]:
         extended = True
         while extended and end < len(text):
             extended = False
-            at_emph_close = bool(lead and text[end] == "_")
             for idx, (pat, emph_pat, _, step_mode) in enumerate(patterns):
-                if done[idx] or (at_emph_close and step_mode != "dynamic"):
+                if done[idx]:
                     continue
                 m = matches[idx]
                 while m is not None and m.start() < end:
@@ -1141,10 +1140,10 @@ def _scrub_tokens(text: str, dynamic_terms: tuple[str, ...]) -> tuple[str, int]:
                     if step_mode == "dynamic":
                         next_pos = m.start() + 1
                     elif step_mode == "slash":
-                        slash = text.find("/", m.start(), m.end())
-                        next_pos = slash + 1 if slash >= 0 else m.end()
+                        slash = text.find("/", m.start(), cand_end)
+                        next_pos = slash + 1 if slash >= 0 else min(m.end(), end)
                     else:
-                        next_pos = m.end()
+                        next_pos = min(m.end(), end)
                     m = pat.search(text, next_pos)
                     matches[idx] = m
                     if m is None:
