@@ -184,12 +184,13 @@ _ISSUECOMMENT_URL_RE = re.compile(r"#issuecomment-([0-9]+)")
 _RECONCILED_HEADING_RE = re.compile(r"^##\s+Reconciled\s+plan\b", re.IGNORECASE)
 _FROM_SECTION_RE = re.compile(r"^##+\s+From\s+the\s+(?:critique|second\s+plan)\b", re.IGNORECASE | re.MULTILINE)
 
-# Stage 2b candidate-boundary patterns (member parsing itself uses strict JSONDecoder).
+# Stage 2b candidate-boundary patterns (member parsing itself uses strict JSONDecoder;
+# backslash parity on quotes is checked via _is_unescaped_quote rather than negative lookbehind).
 _VERDICT_KEYS = frozenset({"claims", "value", "noise", "unique_design_catches"})
 _SOFT_QUOTE_KEYS = frozenset({"summary", "id"})
-_RE_VERDICT_KEY = re.compile(r'(?<!\\)"(?:claims|value|noise|unique_design_catches)"\s*:')
-_RE_CLAIMS_START = re.compile(r'(?<!\\)"claims"\s*:\s*\[')
-_RE_MEMBER_SEP = re.compile(r'(?<!\\)"\s*,\s*"(?:[^"\\]|\\.)+"\s*:')
+_RE_VERDICT_KEY = re.compile(r'"(?:claims|value|noise|unique_design_catches)"\s*:')
+_RE_CLAIMS_START = re.compile(r'"claims"\s*:\s*\[')
+_RE_MEMBER_SEP = re.compile(r'"\s*,\s*"(?:[^"\\]|\\.)+"\s*:')
 
 
 @dataclass(frozen=True)
@@ -839,6 +840,16 @@ def _is_unescaped_quote(text: str, pos: int) -> bool:
     return (slashes % 2) == 0
 
 
+def _has_verdict_key(text: str) -> bool:
+    """Return True if ``text`` contains any unescaped verdict key token."""
+    return any(_is_unescaped_quote(text, m.start()) for m in _RE_VERDICT_KEY.finditer(text))
+
+
+def _contains_member_sep(raw_val: str) -> bool:
+    """Return True if ``raw_val`` contains an unescaped ``", "<key>":`` member boundary."""
+    return any(_is_unescaped_quote(raw_val, m.start()) for m in _RE_MEMBER_SEP.finditer(raw_val))
+
+
 def _find_candidate_object_end(text: str, start: int) -> int:
     """Find the exclusive end index of a top-level ``{...}`` Stage 2b candidate starting at ``start``.
 
@@ -855,7 +866,7 @@ def _find_candidate_object_end(text: str, start: int) -> int:
     escaped = False
     i = start + 1
     while i < n:
-        if not in_str and depth == 1:
+        if not in_str and depth == 1 and _is_unescaped_quote(text, i):
             m_cl = _RE_CLAIMS_START.match(text, i)
             if m_cl is not None:
                 close_idx = _find_matching_bracket(text[m_cl.end():])
@@ -889,7 +900,7 @@ def _find_candidate_object_end(text: str, start: int) -> int:
     depth = 1
     i = start + 1
     while i < n:
-        if depth == 1:
+        if depth == 1 and _is_unescaped_quote(text, i):
             m_cl = _RE_CLAIMS_START.match(text, i)
             if m_cl is not None:
                 close_idx = _find_matching_bracket(text[m_cl.end():])
@@ -925,26 +936,26 @@ def _split_stage2b_candidates(
     while True:
         pos = text.find("{", cursor)
         if pos == -1:
-            if _RE_VERDICT_KEY.search(text[cursor:]):
+            if _has_verdict_key(text[cursor:]):
                 return None, "verdict keys outside balanced JSON object"
             break
         hit = _span_containing(pos, skips)
         if hit is not None:
-            if _RE_VERDICT_KEY.search(text[cursor:hit[0]]):
+            if _has_verdict_key(text[cursor:hit[0]]):
                 return None, "verdict keys outside balanced JSON object"
             cursor = hit[1]
             continue
-        if _RE_VERDICT_KEY.search(text[cursor:pos]):
+        if _has_verdict_key(text[cursor:pos]):
             return None, "verdict keys outside balanced JSON object"
         end = _find_candidate_object_end(text, pos)
         if end == -1:
-            if _RE_VERDICT_KEY.search(text[pos:]):
+            if _has_verdict_key(text[pos:]):
                 return None, "unclosed verdict object"
             break
         chunk = text[pos:end]
         inner_skips = [(s - pos, e - pos) for s, e in skips if pos <= s and e <= end]
         undecoded_chunk = _outside_spans(chunk, inner_skips) if inner_skips else chunk
-        if _RE_VERDICT_KEY.search(undecoded_chunk):
+        if _has_verdict_key(undecoded_chunk):
             candidates.append(chunk)
         cursor = end
     if not candidates:
@@ -1062,7 +1073,7 @@ def _parse_stage2b(text: str) -> tuple[dict[str, Any] | None, str]:
                     after_q = _skip_ws(s, q + 1)
                     if after_q < n and s[after_q] in ",}":
                         raw_val = s[val_start + 1:q]
-                        if _RE_MEMBER_SEP.search(raw_val) is None:
+                        if not _contains_member_sep(raw_val):
                             _continue_after(raw_val, q + 1)
                         elif results:
                             ambiguous = True
@@ -1103,7 +1114,7 @@ def parse_verdict_text(text: str) -> tuple[dict[str, Any] | None, str, str]:
     # remaining verdict-keyed candidate against its original unmodified contents.
     decoded_spans = sorted([*raw_spans, *rep_spans])
     stage2b_valid: list[dict[str, Any]] = []
-    if _RE_VERDICT_KEY.search(_outside_spans(text, decoded_spans)):
+    if _has_verdict_key(_outside_spans(text, decoded_spans)):
         candidates, split_err = _split_stage2b_candidates(text, skip_spans=decoded_spans)
         if candidates is None:
             return None, "", f"unparseable verdict candidate ({split_err})"
