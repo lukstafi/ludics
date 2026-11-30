@@ -53,17 +53,19 @@ SLOW_RUNNER_SCALE = 1.4
 MIN_HEADROOM_SECONDS = 30.0
 UNRECORDED_MODULE_SECONDS = 5.0
 
-# Recorded Ubuntu baseline seconds per module: medians over seven settled green
-# post-#1428 main-branch runs (46324156872, 46333732807, 46345646907, 46363578708,
-# 46364713508, 46371536654, 46372921252):
-# - n=7 medians (all 7 runs) for all 58 pre-existing modules (note: test_peerplan
-#   grew by +5.5s on us-west-2 / +10.9s on slow Azure in #1425 and is isolated in
-#   its own shard; its n=4 post-#1425 sample had 3/4 slow Azure regions at 122-127s)
+# Recorded Ubuntu baseline seconds per module: medians over seven green main-branch
+# runs (45988470105, 45992714024, 45994330448, 45997124157, 46029524475,
+# 46299011224, 46306531154), except the post-#1428 and newer-module entries refreshed
+# from seven settled green post-#1428 main runs (46324156872, 46333732807,
+# 46345646907, 46363578708, 46364713508, 46371536654, 46372921252):
+# - n=7 medians (all 7 runs): test_checkbidi (0.1s), test_checkprompts (0.6s),
+#   test_checkprompts_cli (53.7s), test_checkprompts_cli_checks (62.7s),
+#   test_peerplan (81.5s)
 # - n=4 median (46363578708, 46364713508, 46371536654, 46372921252):
 #   test_fleetworker_wavecritiques (1.2s)
 # - n=2 median (46371536654, 46372921252): test_fleetworker_deliver (1.0s)
 MODULE_TIMINGS: dict[str, float] = {
-    "ludics.tests.test_bash_fragments": 1.0,
+    "ludics.tests.test_bash_fragments": 0.9,
     "ludics.tests.test_bgrun": 1.2,
     "ludics.tests.test_checkbidi": 0.1,
     "ludics.tests.test_checkprompts": 0.6,
@@ -77,51 +79,51 @@ MODULE_TIMINGS: dict[str, float] = {
     "ludics.tests.test_fleetworker_config": 0.0,
     "ludics.tests.test_fleetworker_cotenants": 0.2,
     "ludics.tests.test_fleetworker_deliver": 1.0,
-    "ludics.tests.test_fleetworker_execution": 3.6,
-    "ludics.tests.test_fleetworker_farsideclose": 12.2,
+    "ludics.tests.test_fleetworker_execution": 3.8,
+    "ludics.tests.test_fleetworker_farsideclose": 10.8,
     "ludics.tests.test_fleetworker_gate": 0.0,
     "ludics.tests.test_fleetworker_graces": 0.7,
-    "ludics.tests.test_fleetworker_group": 14.1,
+    "ludics.tests.test_fleetworker_group": 14.0,
     "ludics.tests.test_fleetworker_holders": 0.8,
-    "ludics.tests.test_fleetworker_leg": 14.6,
+    "ludics.tests.test_fleetworker_leg": 13.7,
     "ludics.tests.test_fleetworker_registry": 6.4,
     "ludics.tests.test_fleetworker_siblingscan": 0.4,
     "ludics.tests.test_fleetworker_slot": 17.6,
-    "ludics.tests.test_fleetworker_status": 4.0,
+    "ludics.tests.test_fleetworker_status": 2.9,
     "ludics.tests.test_fleetworker_suitecalls": 0.0,
-    "ludics.tests.test_fleetworker_supervision": 1.6,
-    "ludics.tests.test_fleetworker_takeover": 4.2,
-    "ludics.tests.test_fleetworker_tiprun": 3.3,
+    "ludics.tests.test_fleetworker_supervision": 1.3,
+    "ludics.tests.test_fleetworker_takeover": 3.1,
+    "ludics.tests.test_fleetworker_tiprun": 3.2,
     "ludics.tests.test_fleetworker_tokenfile": 0.1,
-    "ludics.tests.test_fleetworker_transport": 1.2,
-    "ludics.tests.test_fleetworker_wave": 42.8,
+    "ludics.tests.test_fleetworker_transport": 1.0,
+    "ludics.tests.test_fleetworker_wave": 30.4,
     "ludics.tests.test_fleetworker_waveab": 1.7,
-    "ludics.tests.test_fleetworker_waveabpairs": 3.1,
+    "ludics.tests.test_fleetworker_waveabpairs": 3.4,
     "ludics.tests.test_fleetworker_wavecritiques": 1.2,
     "ludics.tests.test_fleetworker_winwitness": 0.1,
     "ludics.tests.test_fleetworker_winwitness_staging": 0.4,
     "ludics.tests.test_fleetworker_workers": 4.1,
     "ludics.tests.test_peerplan": 81.5,
-    "ludics.tests.test_postmergecleanup": 5.4,
+    "ludics.tests.test_postmergecleanup": 5.3,
     "ludics.tests.test_proc": 0.1,
-    "ludics.tests.test_prreview_base": 3.7,
-    "ludics.tests.test_prreview_body": 5.0,
+    "ludics.tests.test_prreview_base": 3.9,
+    "ludics.tests.test_prreview_body": 5.4,
     "ludics.tests.test_prreview_budget": 0.0,
     "ludics.tests.test_prreview_buildhistory": 0.0,
     "ludics.tests.test_prreview_commentonly": 0.0,
-    "ludics.tests.test_prreview_core": 1.7,
-    "ludics.tests.test_prreview_gate": 0.5,
+    "ludics.tests.test_prreview_core": 1.9,
+    "ludics.tests.test_prreview_gate": 0.6,
     "ludics.tests.test_prreview_images": 0.0,
     "ludics.tests.test_prreview_jobsteps": 0.0,
-    "ludics.tests.test_prreview_localreview": 1.1,
-    "ludics.tests.test_prreview_merge": 58.0,
-    "ludics.tests.test_prreview_mergebuild": 49.0,
-    "ludics.tests.test_prreview_mergelease": 1.3,
-    "ludics.tests.test_prreview_pathargs": 1.2,
+    "ludics.tests.test_prreview_localreview": 1.2,
+    "ludics.tests.test_prreview_merge": 58.2,
+    "ludics.tests.test_prreview_mergebuild": 45.9,
+    "ludics.tests.test_prreview_mergelease": 1.4,
+    "ludics.tests.test_prreview_pathargs": 1.4,
     "ludics.tests.test_prreview_readers": 0.1,
-    "ludics.tests.test_prreview_rerun": 0.0,
+    "ludics.tests.test_prreview_rerun": 0.1,
     "ludics.tests.test_prreview_runners": 0.3,
-    "ludics.tests.test_prreview_watch": 11.2,
+    "ludics.tests.test_prreview_watch": 7.1,
     "ludics.tests.test_prreview_writers": 1.2,
 }
 

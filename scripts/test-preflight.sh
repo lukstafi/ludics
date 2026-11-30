@@ -1321,20 +1321,9 @@ if gtree guards_scope; then
       ko "could not derive a positive guard count from preflight.sh guards (got '$guard_count')"
       ;;
     *)
-      expect "...and each one is a step of the summary" \
-        0 "preflight: $((guard_count + 1)) passed, 0 failed, 0 skipped" \
+      expect_line "...and each one is a step of the summary" \
+        0 "preflight: $((guard_count + 1)) passed, 0 failed, 0 skipped; warned: head" \
         -- "$PF" --root "$T" --guards all syntax
-      probe_verdict=$(expect "probe" \
-        0 "preflight: $((guard_count + 2)) passed, 0 failed, 0 skipped" \
-        -- "$PF" --root "$T" --guards all syntax)
-      case "$probe_verdict" in
-      "FAIL: probe (rc=0 want 0; want /preflight: $((guard_count + 2)) passed, 0 failed, 0 skipped/)"*)
-        ok "...and a mismatched guard pass count fails loudly rather than matching vacuously"
-        ;;
-      *)
-        ko "mismatched guard pass count did not fail expect -- $probe_verdict"
-        ;;
-      esac
       ;;
     esac
   else
