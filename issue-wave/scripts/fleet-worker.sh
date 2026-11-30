@@ -373,6 +373,14 @@
 #                          # from wave ab's join (task text scrubbed by a closed list of forms, A/B
 #                          # sides balanced and randomised by a recorded seed, key written outside
 #                          # --out; waveabpairs.py)
+#   fleet-worker.sh wave audit-critiques <wave.json> [--out <dir>] [--table <path>]
+#                          [--judge <claude|codex|gemini>] [--judge-model <family=model|model>]...
+#                          [--judge-effort <effort>] [--direction <file>] [--timeout <seconds>]
+#                          [--seed <int>] [--record-decision agree|disagree --reason <text>]
+#                          [--force] [--dry-run] [--json]           # close-out audit of merged
+#                          # paired+critique plan directories via neutral-family judges into one
+#                          # cross-wave ledger with >=6 per-model readiness and frozen spot-check
+#                          # packet (wavecritiques.py)
 #   fleet-worker.sh farside-close <wave> [--task <task>]... [--regenerable <dir>]... [--remote <name>] [--dry-run]
 #                          # remove a closed wave's far-side worktrees, the board's `farside` words,
 #                          # each only past its row's done state, no outstanding reservation, no leg

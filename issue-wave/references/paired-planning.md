@@ -164,14 +164,28 @@ difference the user owns ends the turn with `PLAN_ESCALATION` instead.
 
 The board's `planning` field lets the close-out compare paired issues with unpaired ones on review
 rounds, coordinator interventions and time to merge, which is how *Codex model choice* weighs model
-assignments. Report that comparison in the wave summary. For `paired+critique`, also audit the critiques by
-worker model with the retro's scripts (`retro-20261127-3way/scripts/crit.sh`, whose neutral judge
-is Neon). If the critiques of Sol workers' plans make clearly fewer real design catches than those
-of other workers' plans (fewer than one per critique against about two), name Opus as Sol workers'
-critic (`critique --model opus`) and say so in the wave summary. The judges are models, and model
-judges are reported to favour Astra's output over what a person would choose. So put two or three
-of the wave's critiques, with the worker's answers, in front of the user before the audit decides
-anything. Two parts of ludics-lite#547 are
+assignments. Report that comparison in the wave summary. For `paired+critique`, run the versioned
+critique audit across the wave:
+
+```bash
+~/.claude/skills/issue-wave/scripts/fleet-worker.sh wave audit-critiques <wave.json>
+```
+
+It gathers each merged `paired+critique` task's plan directory, posted reconciled-plan comment, and
+merged diff, runs a neutral-family judge (disjoint from both worker and critic families) using the
+shipped `issue-wave/templates/critique-audit/` prompt and direction brief, and appends each wave's
+scored critiques to one running cross-wave ledger (`$ISSUE_WAVE_STATE/critique-audit.json` by
+default, or `--table <path>` when carrying the ledger across coordinator boxes). Because a single
+wave has too few D3s, the rule decides only once every participating worker model has at least 6
+valid critiques across at least two models. On first crossing, the ledger freezes a 2–3 critique
+maintainer spot-check packet (highest-scored, lowest-scored, and one at random across worker
+models) alongside the workers' answers. Record the maintainer's verdict against that packet with
+`--record-decision agree|disagree --reason '<why>'`: if the maintainer disagrees with the judges'
+reading, nothing switches and the disagreement is recorded; if the maintainer agrees that Sol
+workers' critiques show clearly fewer real design catches than other workers' (fewer than one per
+critique against about two), switch that profile's critic visibly in later wave files via
+`profiles.<name>.critic` (e.g. `"critic": {"model": "opus", "effort": "high"}`) and note the switch
+in the wave summary. The audit gates nothing inside a wave. Two parts of ludics-lite#547 are
 deliberately not built yet: rounds to consensus with an editor that rotates, and implementing
 both plans when they stay apart. Their trigger is reconciled plans that review shows to have
 decided wrongly.

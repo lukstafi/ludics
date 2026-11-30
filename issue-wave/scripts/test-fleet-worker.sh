@@ -7811,6 +7811,10 @@ if [ -f "$K/abp-out/manifest.json" ] && [ -f "$K/abp-key.json" ] &&
 else
   ko "wave ab-pairs export check failed"
 fi
+expect "wave audit-critiques runs on a zero-D3 wave and prints READY: no" 0 "READY: no" -- \
+  "${FWK[@]}" wave audit-critiques "$K/wave.json" --table "$K/critique-ledger.json"
+expect "wave audit-critiques refuses unknown --judge family" 2 "--judge must be one of" -- \
+  "${FWK[@]}" wave audit-critiques "$K/wave.json" --judge bogus
 setup_step "could not restore the project's master (setup)" git -C "$K/pusher" push -q -f origin "$pbase:refs/heads/master"
 setup_step "could not restore the project's origin/master (setup)" git -C "$proj" update-ref refs/remotes/origin/master "$pbase"
 # #1290: a launch that loses the coordinator lease at launch's initial gate proves pre-start and

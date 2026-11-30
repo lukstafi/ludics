@@ -480,6 +480,7 @@ fleetworker/wave.py fleetworker/wavebrief.py fleetworker/waveprep.py fleetworker
     issue-wave/scripts/test-fleet-worker.sh "wave kit"
     lib/ludics/tests/test_fleetworker_wave.py
     lib/ludics/tests/test_fleetworker_deliver.py
+    lib/ludics/tests/test_fleetworker_wavecritiques.py
     lib/ludics/tests/test_checkprompts_cli.py
     lib/ludics/tests/test_checkprompts_cli_checks.py
 
@@ -490,6 +491,12 @@ fleetworker/waveab.py
 fleetworker/waveabpairs.py
     issue-wave/scripts/test-fleet-worker.sh "wave kit"
     lib/ludics/tests/test_fleetworker_waveabpairs.py
+    lib/ludics/tests/test_checkprompts_cli.py
+    lib/ludics/tests/test_checkprompts_cli_checks.py
+
+fleetworker/wavecritiques.py
+    issue-wave/scripts/test-fleet-worker.sh "wave kit"
+    lib/ludics/tests/test_fleetworker_wavecritiques.py
     lib/ludics/tests/test_checkprompts_cli.py
     lib/ludics/tests/test_checkprompts_cli_checks.py
 

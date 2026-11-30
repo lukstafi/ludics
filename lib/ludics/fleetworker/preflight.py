@@ -235,21 +235,37 @@ def coordinator_preflight(cfg: Config, box: str, args: list[str]) -> int:
             effort = "" if plan.is_gemini(model) else options.get("--effort") or (pm.effort if pm is not None else "") or plan.DEFAULT_EFFORT
             roles.append(("planner", _plan_tool(model), model, effort))
     if mode == "paired+critique":
-        if "--critic-model" in options or wave.planning is None:
-            critic = options.get("--critic-model", plan.CRITIC_MODEL)
+        if "--critic-model" in options:
+            critic = options["--critic-model"]
             effort = "" if plan.is_gemini(critic) else options.get("--critic-effort", plan.DEFAULT_EFFORT)
             roles.append(("critic", _plan_tool(critic), critic, effort))
-        elif wave.planning.by_kind:
-            for worker_kind in active_kinds:
-                cm = wave.planning.critic_for(worker_kind)
+        else:
+            seen_critics: set[tuple[str, str, str]] = set()
+            if wave.planning is None:
+                critic = plan.CRITIC_MODEL
+                effort = "" if plan.is_gemini(critic) else options.get("--critic-effort", plan.DEFAULT_EFFORT)
+                roles.append(("critic", _plan_tool(critic), critic, effort))
+                seen_critics.add((_plan_tool(critic), critic, effort))
+            elif wave.planning.by_kind:
+                for worker_kind in active_kinds:
+                    cm = wave.planning.critic_for(worker_kind)
+                    critic = cm.model if cm is not None else plan.CRITIC_MODEL
+                    effort = "" if plan.is_gemini(critic) else options.get("--critic-effort") or (cm.effort if cm is not None else "") or plan.DEFAULT_EFFORT
+                    roles.append((f"critic ({worker_kind})", _plan_tool(critic), critic, effort))
+                    seen_critics.add((_plan_tool(critic), critic, effort))
+            else:
+                cm = wave.planning.critic
                 critic = cm.model if cm is not None else plan.CRITIC_MODEL
                 effort = "" if plan.is_gemini(critic) else options.get("--critic-effort") or (cm.effort if cm is not None else "") or plan.DEFAULT_EFFORT
-                roles.append((f"critic ({worker_kind})", _plan_tool(critic), critic, effort))
-        else:
-            cm = wave.planning.critic
-            critic = cm.model if cm is not None else plan.CRITIC_MODEL
-            effort = "" if plan.is_gemini(critic) else options.get("--critic-effort") or (cm.effort if cm is not None else "") or plan.DEFAULT_EFFORT
-            roles.append(("critic", _plan_tool(critic), critic, effort))
+                roles.append(("critic", _plan_tool(critic), critic, effort))
+                seen_critics.add((_plan_tool(critic), critic, effort))
+            for profile_name, pm_critic in wave.all_profile_critics():
+                critic = pm_critic.model
+                effort = "" if plan.is_gemini(critic) else options.get("--critic-effort") or pm_critic.effort or plan.DEFAULT_EFFORT
+                sig = (_plan_tool(critic), critic, effort)
+                if sig not in seen_critics:
+                    roles.append((f"critic (profile {profile_name})", *sig))
+                    seen_critics.add(sig)
     for role_name, rev in wave.all_reviews():
         rev_tool = "claude" if rev.kind == "claude" else "agy" if rev.kind == "gemini" else "codex"
         rev_effort = "" if rev.kind == "gemini" else rev.effort or (plan.DEFAULT_EFFORT if rev.kind == "codex" else "")
