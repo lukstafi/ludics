@@ -1315,7 +1315,28 @@ if gtree guards_scope; then
     expect_line "--guards all runs every guard, the Python ones under python3" \
       0 'ran-reporters' -- "$PF" --root "$T" --guards all syntax
     expect_line "...the last of them included" 0 'ran-python-shards' -- "$PF" --root "$T" --guards all syntax
-    expect "...and each one is a step of the summary" 0 '10 passed, 0 failed' -- "$PF" --root "$T" --guards all syntax
+    guard_count=$(awk 'NF { n++ } END { print n + 0 }' <<<"$guard_commands")
+    case "$guard_count" in
+    ''|*[!0-9]*|0)
+      ko "could not derive a positive guard count from preflight.sh guards (got '$guard_count')"
+      ;;
+    *)
+      expect "...and each one is a step of the summary" \
+        0 "preflight: $((guard_count + 1)) passed, 0 failed, 0 skipped" \
+        -- "$PF" --root "$T" --guards all syntax
+      probe_verdict=$(expect "probe" \
+        0 "preflight: $((guard_count + 2)) passed, 0 failed, 0 skipped" \
+        -- "$PF" --root "$T" --guards all syntax)
+      case "$probe_verdict" in
+      "FAIL: probe (rc=0 want 0; want /preflight: $((guard_count + 2)) passed, 0 failed, 0 skipped/)"*)
+        ok "...and a mismatched guard pass count fails loudly rather than matching vacuously"
+        ;;
+      *)
+        ko "mismatched guard pass count did not fail expect -- $probe_verdict"
+        ;;
+      esac
+      ;;
+    esac
   else
     ok "SKIP: no python3, so the --guards all controls do not run here (CI runs them)"
   fi
