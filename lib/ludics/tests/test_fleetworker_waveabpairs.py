@@ -494,6 +494,12 @@ class TestScrubAndSides(unittest.TestCase):
         )
         self.assertEqual(ext_branch, "[branch]")
         self.assertEqual(ext_branch_hits, 1)
+        chained_dyn, chained_dyn_hits = waveabpairs.scrub_text(
+            "codex/team/private-canary and _codex/team/private-canary_",
+            ("team/private", "private-canary"),
+        )
+        self.assertEqual(chained_dyn, "[branch] and _[branch]_")
+        self.assertEqual(chained_dyn_hits, 2)
         seq_branch, seq_branch_hits = waveabpairs.scrub_text(
             "codex/team/private-v9", ("private-v9",)
         )

@@ -1115,7 +1115,7 @@ def _scrub_tokens(text: str, dynamic_terms: tuple[str, ...]) -> tuple[str, int]:
                         end = m.end()
                         extended = True
                         break
-                    m = pat.search(text, m.end())
+                    m = pat.search(text, m.start() + 1)
                     matches[idx] = m
                     if m is None:
                         done[idx] = True
