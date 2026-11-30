@@ -81,11 +81,13 @@ JSON EXTRACTION / FALLBACK BOUNDARY (fail-closed):
     ``"claims":null,"claims":[]``), and strict JSON value decoding (allowing trailing-comma repair
     inside array/object values and one optional trailing comma before ``}``). Only for ``"summary"``
     or ``"id"`` string values that fail strict decoding on unescaped interior quotes, checks
-    candidate closing ``"`` boundaries followed by ``}`` or ``,`` and requires **exactly one**
-    complete member-sequence parse through ``}`` with zero trailing bytes before validating the
-    assembled dict through the exact same ``_validate_verdict`` used by Stage 1. All recovered
-    verdicts across Stages 1, 2a, and 2b must agree on one canonical signature. Tagged
-    ``parse_mode="regex_fallback"`` when Stage 2b alone recovers the verdict.
+    candidate closing ``"`` boundaries followed by ``}`` or ``,`` without crossing any ``{``,
+    ``}``, or unescaped ``", "<key>":`` member boundary (so a malformed string can never merge two
+    objects or swallow a duplicate member) and requires **exactly one** complete member-sequence
+    parse through ``}`` with zero trailing bytes before validating the assembled dict through the
+    exact same ``_validate_verdict`` used by Stage 1. All recovered verdicts across Stages 1, 2a,
+    and 2b must agree on one canonical signature. Tagged ``parse_mode="regex_fallback"`` when
+    Stage 2b alone recovers the verdict.
   - Deliberately NOT read: free-form prose lacking JSON key/value syntax, out-of-range or boolean
     scores, unrecognised or non-string enum values, ``unique_design_catches`` unsupported by
     recoverable qualifying claims, or outputs missing any of ``value``, ``noise``, or
@@ -191,6 +193,7 @@ _SOFT_QUOTE_KEYS = frozenset({"summary", "id"})
 _RE_VERDICT_KEY = re.compile(r'"(?:claims|value|noise|unique_design_catches)"\s*:')
 _RE_CLAIMS_START = re.compile(r'"claims"\s*:\s*\[')
 _RE_MEMBER_SEP = re.compile(r'"\s*,\s*"(?:[^"\\]|\\.)+"\s*:')
+_RE_NEXT_OBJ = re.compile(r"\s*\{")
 
 
 @dataclass(frozen=True)
@@ -884,6 +887,8 @@ def _find_candidate_object_end(text: str, start: int) -> int:
                 in_str = False
             elif ch in "\r\n":
                 break
+            elif ch == "}" and depth == 1 and _RE_NEXT_OBJ.match(text, i + 1) is not None:
+                break
             i += 1
             continue
         if ch == '"':
@@ -1063,16 +1068,18 @@ def _parse_stage2b(text: str) -> tuple[dict[str, Any] | None, str]:
                 return
 
         # Path B: only when strict decoding of a summary/id string did not land on ',' or '}',
-        # try unescaped-quote closing boundaries strictly beyond end_a without swallowing any
-        # subsequent '", "<key>":' member boundary.
+        # try unescaped-quote closing boundaries strictly beyond end_a without crossing any '{'
+        # or '}' object boundary or swallowing any subsequent '", "<key>":' member boundary.
         if key in _SOFT_QUOTE_KEYS and s[val_start] == '"':
             q_start = end_a if parsed_a else (val_start + 1)
             q = s.find('"', q_start)
             while q != -1 and not ambiguous and len(results) < 2:
                 if _is_unescaped_quote(s, q):
+                    raw_val = s[val_start + 1:q]
+                    if "{" in raw_val or "}" in raw_val:
+                        break
                     after_q = _skip_ws(s, q + 1)
                     if after_q < n and s[after_q] in ",}":
-                        raw_val = s[val_start + 1:q]
                         if not _contains_member_sep(raw_val):
                             _continue_after(raw_val, q + 1)
                         elif results:

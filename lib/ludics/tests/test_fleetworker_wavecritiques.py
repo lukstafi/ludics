@@ -286,6 +286,18 @@ class ParseVerdictTests(unittest.TestCase):
              r'{"claims":[],"value":5,"noise":1,"unique_design_catches":0,"summary":"a "b" C:\\","value":2,"id":"x"}'),
             ("broken summary ending in escaped backslash before duplicate value (2 then 5)",
              r'{"claims":[],"value":2,"noise":1,"unique_design_catches":0,"summary":"a "b" C:\\","value":5,"id":"x"}'),
+            ("single-line conflicting odd-quote summaries (5 then 2)",
+             '{"claims":[],"value":5,"noise":1,"unique_design_catches":0,"summary":"a "b"} '
+             '{"claims":[],"value":2,"noise":1,"unique_design_catches":0,"summary":"a "b"}'),
+            ("single-line conflicting odd-quote summaries (2 then 5)",
+             '{"claims":[],"value":2,"noise":1,"unique_design_catches":0,"summary":"a "b"} '
+             '{"claims":[],"value":5,"noise":1,"unique_design_catches":0,"summary":"a "b"}'),
+            ("single-line conflicting odd-quote summaries with prose bridge (5 then 2)",
+             '{"claims":[],"value":5,"noise":1,"unique_design_catches":0,"summary":"a "b"} and '
+             '{"claims":[],"value":2,"noise":1,"unique_design_catches":0,"summary":"a "b"}'),
+            ("single-line conflicting odd-quote summaries with prose bridge (2 then 5)",
+             '{"claims":[],"value":2,"noise":1,"unique_design_catches":0,"summary":"a "b"} and '
+             '{"claims":[],"value":5,"noise":1,"unique_design_catches":0,"summary":"a "b"}'),
             ("nested verdict inside trailing-comma outer claims array",
              '{"claims":[{"claims":[],"value":4,"noise":1,"unique_design_catches":0}],"value":4,"noise":1,"unique_design_catches":0,}'),
             ("nested verdict inside broken-summary outer claims array",
