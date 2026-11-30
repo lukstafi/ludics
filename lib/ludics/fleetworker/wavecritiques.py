@@ -82,12 +82,13 @@ JSON EXTRACTION / FALLBACK BOUNDARY (fail-closed):
     inside array/object values and one optional trailing comma before ``}``). Only for ``"summary"``
     or ``"id"`` string values that fail strict decoding on unescaped interior quotes, checks
     candidate closing ``"`` boundaries followed by ``}`` or ``,`` without crossing any ``{``,
-    ``}``, or unescaped ``", "<key>":`` member boundary (so a malformed string can never merge two
-    objects or swallow a duplicate member) and requires **exactly one** complete member-sequence
-    parse through ``}`` with zero trailing bytes before validating the assembled dict through the
-    exact same ``_validate_verdict`` used by Stage 1. All recovered verdicts across Stages 1, 2a,
-    and 2b must agree on one canonical signature. Tagged ``parse_mode="regex_fallback"`` when
-    Stage 2b alone recovers the verdict.
+    ``}``, or unescaped ``"<key>":`` JSON member token (and commits immediately if strict decoding
+    lands directly before ``,``, ``}``, or another ``"<key>":`` token, so a malformed string or
+    missing comma can never merge two objects or hide a duplicate member) and requires **exactly
+    one** complete member-sequence parse through ``}`` with zero trailing bytes before validating
+    the assembled dict through the exact same ``_validate_verdict`` used by Stage 1. All recovered
+    verdicts across Stages 1, 2a, and 2b must agree on one canonical signature. Tagged
+    ``parse_mode="regex_fallback"`` when Stage 2b alone recovers the verdict.
   - Deliberately NOT read: free-form prose lacking JSON key/value syntax, out-of-range or boolean
     scores, unrecognised or non-string enum values, ``unique_design_catches`` unsupported by
     recoverable qualifying claims, or outputs missing any of ``value``, ``noise``, or
@@ -192,7 +193,7 @@ _VERDICT_KEYS = frozenset({"claims", "value", "noise", "unique_design_catches"})
 _SOFT_QUOTE_KEYS = frozenset({"summary", "id"})
 _RE_VERDICT_KEY = re.compile(r'"(?:claims|value|noise|unique_design_catches)"\s*:')
 _RE_CLAIMS_START = re.compile(r'"claims"\s*:\s*\[')
-_RE_MEMBER_SEP = re.compile(r'"\s*,\s*"(?:[^"\\]|\\.)+"\s*:')
+_RE_KEY_COLON = re.compile(r'"(?:[^"\\]|\\.)+"\s*:')
 _RE_NEXT_OBJ = re.compile(r"\s*\{")
 
 
@@ -848,9 +849,9 @@ def _has_verdict_key(text: str) -> bool:
     return any(_is_unescaped_quote(text, m.start()) for m in _RE_VERDICT_KEY.finditer(text))
 
 
-def _contains_member_sep(raw_val: str) -> bool:
-    """Return True if ``raw_val`` contains an unescaped ``", "<key>":`` member boundary."""
-    return any(_is_unescaped_quote(raw_val, m.start()) for m in _RE_MEMBER_SEP.finditer(raw_val))
+def _contains_key_colon(raw_val: str) -> bool:
+    """Return True if ``raw_val`` contains any unescaped ``"<key>":`` JSON member token."""
+    return any(_is_unescaped_quote(raw_val, m.start()) for m in _RE_KEY_COLON.finditer(raw_val))
 
 
 def _find_candidate_object_end(text: str, start: int) -> int:
@@ -1066,10 +1067,13 @@ def _parse_stage2b(text: str) -> tuple[dict[str, Any] | None, str]:
                 # being absorbed by later quotes.
                 _continue_after(val_a, end_a)
                 return
+            if after_a < n and _RE_KEY_COLON.match(s, after_a) is not None:
+                # Reject a missing comma between a strictly decoded string and the next JSON key.
+                return
 
-        # Path B: only when strict decoding of a summary/id string did not land on ',' or '}',
-        # try unescaped-quote closing boundaries strictly beyond end_a without crossing any '{'
-        # or '}' object boundary or swallowing any subsequent '", "<key>":' member boundary.
+        # Path B: only when strict decoding of a summary/id string did not land on ',', '}', or
+        # another '"<key>":' token, try unescaped-quote closing boundaries strictly beyond end_a
+        # without crossing any '{', '}', or unescaped '"<key>":' member token.
         if key in _SOFT_QUOTE_KEYS and s[val_start] == '"':
             q_start = end_a if parsed_a else (val_start + 1)
             q = s.find('"', q_start)
@@ -1080,7 +1084,7 @@ def _parse_stage2b(text: str) -> tuple[dict[str, Any] | None, str]:
                         break
                     after_q = _skip_ws(s, q + 1)
                     if after_q < n and s[after_q] in ",}":
-                        if not _contains_member_sep(raw_val):
+                        if not _contains_key_colon(raw_val):
                             _continue_after(raw_val, q + 1)
                         elif results:
                             ambiguous = True
