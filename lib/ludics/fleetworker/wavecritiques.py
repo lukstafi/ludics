@@ -725,8 +725,21 @@ def _scan_json_verdicts(text: str) -> tuple[list[dict[str, Any]], list[tuple[int
     return valid_objs, valid_spans, saw_invalid_verdict_json
 
 
-def _scan_repaired_verdicts(text: str) -> tuple[list[dict[str, Any]], list[tuple[int, int]], bool]:
-    """Scan undecoded ``{`` offsets with fresh per-candidate trailing-comma repair + ``raw_decode``."""
+def _span_containing(pos: int, spans: list[tuple[int, int]]) -> tuple[int, int] | None:
+    """Return the first ``(start, end)`` span in ``spans`` covering ``pos``, or ``None``."""
+    for s, e in spans:
+        if s <= pos < e:
+            return (s, e)
+    return None
+
+
+def _scan_repaired_verdicts(
+    text: str,
+    *,
+    skip_spans: list[tuple[int, int]] | None = None,
+) -> tuple[list[dict[str, Any]], list[tuple[int, int]], bool]:
+    """Scan undecoded ``{`` offsets on unmodified ``text`` with fresh per-candidate trailing-comma repair."""
+    skips = skip_spans or []
     dec = json.JSONDecoder(object_pairs_hook=_no_duplicate_keys_hook)
     plain_dec = json.JSONDecoder()
     valid_objs: list[dict[str, Any]] = []
@@ -734,6 +747,10 @@ def _scan_repaired_verdicts(text: str) -> tuple[list[dict[str, Any]], list[tuple
     saw_invalid_verdict_json = False
     pos = text.find("{")
     while pos != -1:
+        hit = _span_containing(pos, skips)
+        if hit is not None:
+            pos = text.find("{", hit[1])
+            continue
         repaired_slice, idx_map = _strip_trailing_commas_with_map(text[pos:])
         try:
             obj, rep_end = dec.raw_decode(repaired_slice, 0)
@@ -891,12 +908,18 @@ def _find_candidate_object_end(text: str, start: int) -> int:
     return -1
 
 
-def _split_stage2b_candidates(text: str) -> tuple[list[str] | None, str]:
-    """Isolate top-level ``{...}`` verdict candidates in residual text.
+def _split_stage2b_candidates(
+    text: str,
+    *,
+    skip_spans: list[tuple[int, int]] | None = None,
+) -> tuple[list[str] | None, str]:
+    """Isolate top-level ``{...}`` verdict candidates on unmodified ``text``, skipping ``skip_spans``.
 
-    Fails closed if any verdict key appears outside a balanced ``{...}`` object or if a candidate
-    object is unclosed, so fields from two incomplete objects can never combine into one verdict.
+    Every candidate keeps its original unmodified contents (so any decoded child remains present
+    when validating its parent). Fails closed if any verdict key appears outside a balanced
+    ``{...}`` object or if a candidate object is unclosed.
     """
+    skips = skip_spans or []
     candidates: list[str] = []
     cursor = 0
     while True:
@@ -905,6 +928,12 @@ def _split_stage2b_candidates(text: str) -> tuple[list[str] | None, str]:
             if _RE_VERDICT_KEY.search(text[cursor:]):
                 return None, "verdict keys outside balanced JSON object"
             break
+        hit = _span_containing(pos, skips)
+        if hit is not None:
+            if _RE_VERDICT_KEY.search(text[cursor:hit[0]]):
+                return None, "verdict keys outside balanced JSON object"
+            cursor = hit[1]
+            continue
         if _RE_VERDICT_KEY.search(text[cursor:pos]):
             return None, "verdict keys outside balanced JSON object"
         end = _find_candidate_object_end(text, pos)
@@ -913,7 +942,9 @@ def _split_stage2b_candidates(text: str) -> tuple[list[str] | None, str]:
                 return None, "unclosed verdict object"
             break
         chunk = text[pos:end]
-        if _RE_VERDICT_KEY.search(chunk):
+        inner_skips = [(s - pos, e - pos) for s, e in skips if pos <= s and e <= end]
+        undecoded_chunk = _outside_spans(chunk, inner_skips) if inner_skips else chunk
+        if _RE_VERDICT_KEY.search(undecoded_chunk):
             candidates.append(chunk)
         cursor = end
     if not candidates:
@@ -1057,22 +1088,23 @@ def parse_verdict_text(text: str) -> tuple[dict[str, Any] | None, str, str]:
     if not text or not text.strip():
         return None, "", "empty judge response"
 
-    # Stage 1: strict JSON scan. Decoded spans are preserved untouched by later stages.
+    # Stage 1: strict JSON scan. Decoded spans are skipped (never excised) by later stages so any
+    # enclosing parent candidate is still validated against its original unmodified contents.
     raw_valid, raw_spans, raw_invalid = _scan_json_verdicts(text)
     if raw_invalid:
         return None, "", "verdict JSON failed schema validation"
-    after_stage1 = _outside_spans(text, raw_spans)
 
-    # Stage 2a: per-candidate string-aware trailing-comma repair on undecoded text only.
-    rep_valid, rep_spans, rep_invalid = _scan_repaired_verdicts(after_stage1)
+    # Stage 2a: per-candidate trailing-comma repair on unmodified text, skipping Stage 1 spans.
+    rep_valid, rep_spans, rep_invalid = _scan_repaired_verdicts(text, skip_spans=raw_spans)
     if rep_invalid:
         return None, "", "verdict JSON failed schema validation"
-    after_stage2a = _outside_spans(after_stage1, rep_spans)
 
-    # Stage 2b: isolate and validate every remaining verdict-keyed candidate independently.
+    # Stage 2b: if verdict keys remain outside Stage 1 + Stage 2a spans, isolate and validate every
+    # remaining verdict-keyed candidate against its original unmodified contents.
+    decoded_spans = sorted([*raw_spans, *rep_spans])
     stage2b_valid: list[dict[str, Any]] = []
-    if _RE_VERDICT_KEY.search(after_stage2a):
-        candidates, split_err = _split_stage2b_candidates(after_stage2a)
+    if _RE_VERDICT_KEY.search(_outside_spans(text, decoded_spans)):
+        candidates, split_err = _split_stage2b_candidates(text, skip_spans=decoded_spans)
         if candidates is None:
             return None, "", f"unparseable verdict candidate ({split_err})"
         for cand in candidates:
