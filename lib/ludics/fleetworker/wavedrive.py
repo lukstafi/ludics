@@ -1648,6 +1648,11 @@ class Driver:
         self.load()
         workers = workers_of(doc)
         if only and not any(w.task == only for w in workers):
+            from ludics.fleetworker import wavedeliver
+
+            if wavedeliver.has_active_delivery(self.wave, only):
+                self.deliveries(doc, only=only)
+                return 0
             cli.say(f"DRIVE REFUSED {self.wave.wave}: {only} is no live CLI worker's task on the board")
             return 1
         for worker in workers:

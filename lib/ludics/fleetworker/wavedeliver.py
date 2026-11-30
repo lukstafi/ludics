@@ -30,9 +30,9 @@ STATE-CHANGE AND SUPERSESSION RULES (closed allowlist; fail closed):
   Enqueue requires the coordinator lease and:
   - ``<task>`` is a live CLI worker of this wave (``transport=cli``, ``kind`` in ``SERVED``, state
     past ``pending`` and not in ``DONE_STATES``);
-  - live ``status`` shows the worker parked in a returned state (``EXITED(...)`` or Claude ``IDLE``
-    with ``turn=ended background_tasks=0 unread=0``), with non-empty ``session``, numeric
-    ``resumes``, and ``turn == --turn``;
+  - live ``status`` shows the worker parked in a returned state (``EXITED(...)`` or Claude ``IDLE``,
+    with ``turn=ended background_tasks=0 unread=0`` for stream Claude workers whether idle or
+    exited), with non-empty ``session``, numeric ``resumes``, and ``turn == --turn``;
   - ``logs/drive.jsonl`` holds ``status == "attention"`` as the last entry for
     ``(task, worker, session, turn, count)`` and no newer worker turn ``> --turn``;
   - no other ``pending`` or ``delivering`` delivery exists for ``<task>``;
@@ -48,8 +48,8 @@ STATE-CHANGE AND SUPERSESSION RULES (closed allowlist; fail closed):
   2. ``logs/drive.jsonl`` gained any entry for ``task`` (``turn != LAUNCH``) past
      ``basis.ledger_count``, or ``last(worker, basis.turn)`` is no longer ``"attention"``.
   3. Live ``status`` is ``RUNNING``, ``GONE`` (``ORPHANED``/``VANISHED``/``UNKNOWN``), moved to a
-     different ``session``, ``turn`` or ``resumes``, or (Claude ``IDLE``) no longer satisfies
-     ``turn=ended background_tasks=0 unread=0``.
+     different ``session``, ``turn`` or ``resumes``, or (stream Claude, idle or exited) no longer
+     satisfies ``turn=ended background_tasks=0 unread=0``.
   4. Any ``--for-request`` record is missing from a readable registry, became ``concluded``, changed
      ownership, changed ``bound_commit`` (e.g. ``execution rebind``), or recorded an
      ``observed_sha`` absent at queue time.
@@ -70,11 +70,17 @@ RECOVERY BOUNDARY:
     ``wave deliver`` (enqueue / ``--ready`` / ``--cancel``) and ``wave drive``; it is NEVER held
     across SSH, GitHub, ``unstick`` or ``sleep``. ``wave drive`` stays the sole writer of
     ``logs/drive.jsonl`` and ``logs/attention.jsonl``.
-  - At-most-once delivery: before invoking gated ``unstick``, the driver re-verifies ``pending``
-    under ``deliver.lock``, persists ``status="delivering"``, and appends a ``delivering`` record at
-    ``turn=DELIVER`` (``-2``) in ``logs/drive.jsonl``. Any crash or ``LeaseLost`` while
-    ``delivering`` never auto-retries: on restart the driver marks it ``uncertain`` and raises
-    ``DRIVE ATTENTION``. Any other non-zero ``unstick`` exit marks it ``failed`` + ``DRIVE ATTENTION``.
+  - At-most-once delivery: right before claiming ``delivering``, the driver refreshes the wave
+    board (re-checking the target row and ``--after-task`` deps), invalidates any cached registry
+    read across sends, re-verifies the snapshot SHA-256 and stages those exact bytes into a private
+    temporary file for ``unstick``, re-verifies ``pending`` under ``deliver.lock``, persists
+    ``status="delivering"``, and appends a ``delivering`` record at ``turn=DELIVER`` (``-2``) in
+    ``logs/drive.jsonl``. On ``unstick`` exit 0, ``answered`` is appended to ``logs/drive.jsonl``
+    before flipping ``<id>.json`` to ``delivered``, so a crash between the two recovers cleanly to
+    ``delivered`` on restart without re-sending or losing ``Driver.delivered_at()`` visibility. Any
+    earlier crash or ``LeaseLost`` while ``delivering`` (with no terminal ledger entry) marks
+    ``uncertain`` + ``DRIVE ATTENTION``. Any other non-zero ``unstick`` exit marks ``failed`` +
+    ``DRIVE ATTENTION``. Delivery IDs are allocated case-insensitively across ``deliveries/``.
   - Corrupt or unreadable ``deliveries/*.json`` files never deliver and emit one ``DRIVE ATTENTION``
     per ``(path, mtime_ns, size, reason)`` signature.
   - Coordinator-initiated rebind sequence: cancel the pending delivery (``wave deliver --cancel``),
@@ -319,28 +325,46 @@ def _format_conditions(conds: dict[str, Any]) -> str:
     return ", ".join(parts)
 
 
-def _snapshot_ok(path: str, expected_sha256: str) -> tuple[bool, str]:
+def _read_verified_snapshot(path: str, expected_sha256: str) -> tuple[bytes | None, str]:
     try:
         with open(path, "rb") as f:
             raw = f.read()
     except OSError as exc:
-        return False, f"snapshot {path} cannot be read ({exc.strerror or exc})"
+        return None, f"snapshot {path} cannot be read ({exc.strerror or exc})"
     actual = hashlib.sha256(raw).hexdigest()
     if actual != expected_sha256:
-        return False, f"snapshot {path} SHA-256 mismatch (expected {expected_sha256[:12]}, got {actual[:12]})"
-    return True, ""
+        return None, f"snapshot {path} SHA-256 mismatch (expected {expected_sha256[:12]}, got {actual[:12]})"
+    return raw, ""
 
 
 def _next_id(ddir: str, task: str) -> str:
-    prefix = f"{task}-"
+    """Allocate a 1-based ``<task>-<n>`` ID unique even on case-insensitive filesystems."""
+    prefix_cf = f"{task.lower()}-"
+    existing_cf: set[str] = set()
     highest = 0
     if os.path.isdir(ddir):
         for name in os.listdir(ddir):
-            if name.startswith(prefix) and name.endswith(".json"):
-                tail = name[len(prefix):-len(".json")]
-                if DIGITS.fullmatch(tail):
-                    highest = max(highest, int(tail))
-    return f"{task}-{highest + 1}"
+            low = name.lower()
+            existing_cf.add(low)
+            for suffix in (".json", ".message.md", ".ready"):
+                if low.startswith(prefix_cf) and low.endswith(suffix):
+                    tail = low[len(prefix_cf):-len(suffix)]
+                    if DIGITS.fullmatch(tail):
+                        highest = max(highest, int(tail))
+    seq = highest + 1
+    while any(f"{prefix_cf}{seq}{ext}" in existing_cf for ext in (".json", ".message.md", ".ready")):
+        seq += 1
+    return f"{task}-{seq}"
+
+
+def has_active_delivery(wave: Wave, task: str) -> bool:
+    """True when ``task`` has any ``pending`` or ``delivering`` record (used by ``wave turn`` for dropped rows)."""
+    ddir = deliveries_dir(wave)
+    if not os.path.isdir(ddir):
+        return False
+    with deliver_lock(wave):
+        valid, _ = _list_records(wave)
+    return any(rec["task"] == task and rec["status"] in ACTIVE_STATUSES for _, rec in valid)
 
 
 def _read_registry_via_driver(call: Any) -> tuple[int, list[dict[str, Any]] | None]:
@@ -638,8 +662,9 @@ def cmd_deliver(cfg: Config, args: list[str]) -> int:
         return _refuse(task, f"{worker.box}/{worker.name} is {state}, not a parked returned turn")
     if read is None or cur_turn is None or resumes is None or not session or not wavedrive.RETURNED.fullmatch(state):
         return _refuse(task, f"cannot read parked status of {worker.box}/{worker.name} ({substitution(out_st).strip()[:200]})")
-    if worker.count == "results" and state == "IDLE" and not wavedrive.Driver.replied(read):
-        return _refuse(task, f"Claude worker {worker.box}/{worker.name} is not idle with turn=ended background_tasks=0 unread=0")
+    if worker.count == "results" and (state == "IDLE" or wavedrive.CHANNEL.search(read.string) is not None):
+        if not wavedrive.Driver.replied(read):
+            return _refuse(task, f"Claude worker {worker.box}/{worker.name} is not settled with turn=ended background_tasks=0 unread=0")
     if cur_turn != want_turn:
         return _refuse(task, f"worker is at turn {cur_turn}, not --turn {want_turn}")
 
@@ -798,12 +823,20 @@ def process_deliveries(driver: wavedrive.Driver, doc: dict[str, Any], only: str 
     reg_rc = 0
     reg_records: list[dict[str, Any]] | None = None
 
-    def get_registry() -> tuple[int, list[dict[str, Any]] | None]:
+    def get_registry(*, force: bool = False) -> tuple[int, list[dict[str, Any]] | None]:
         nonlocal reg_loaded, reg_rc, reg_records
-        if not reg_loaded:
+        if force or not reg_loaded:
             reg_rc, reg_records = _read_registry_via_driver(driver.call)
             reg_loaded = True
         return reg_rc, reg_records
+
+    def ledger_terminal_for(did: str) -> dict[str, Any] | None:
+        """Latest terminal ledger outcome already recorded for ``did`` (crash recovery)."""
+        found: dict[str, Any] | None = None
+        for e in driver.ledger:
+            if e.get("turn") == wavedrive.DELIVER and e.get("delivery_id") == did and e.get("status") in ("answered", "attention"):
+                found = e
+        return found
 
     def finalize_pending(
         path: str,
@@ -857,12 +890,9 @@ def process_deliveries(driver: wavedrive.Driver, doc: dict[str, Any], only: str 
         b_requests = cast(dict[str, dict[str, str]], basis["requests"])
         slot = wavedrive.Worker(task, b_worker, b_box, {}, session=b_session, count=b_count)
 
-        # Case A: recovered mid-delivery crash / lease loss — never auto-retry.
+        # Case A: recovered mid-delivery crash / lease loss — reconcile from ledger, never auto-retry.
         if rec["status"] == "delivering":
-            why = (
-                f"deferred delivery {did} may have been sent before the driver stopped;"
-                f" check {b_box}/{b_worker} before resuming it with {msg_path}"
-            )
+            recorded = ledger_terminal_for(did)
             with deliver_lock(driver.wave):
                 try:
                     with open(path, encoding="utf-8") as f:
@@ -872,27 +902,44 @@ def process_deliveries(driver: wavedrive.Driver, doc: dict[str, Any], only: str 
                 checked_d, _ = validate_record(fresh_d, driver.wave.wave, did)
                 if checked_d is None or checked_d["status"] != "delivering":
                     continue
-                driver.tell(slot, wavedrive.DELIVER, why, msg_path)
-                driver.note(
-                    slot,
-                    wavedrive.DELIVER,
-                    "deliver",
-                    "attention",
-                    why,
-                    file=msg_path,
-                    delivery_id=did,
-                    basis_turn=b_turn,
-                )
-                checked_d["status"] = "uncertain"
-                checked_d["uncertain_at"] = utc_now()
-                checked_d["reason"] = why
-                write_json_atomically(path, checked_d)
+                if recorded is not None and recorded.get("status") == "answered":
+                    # unstick exited 0 and drive.jsonl recorded answered before the driver stopped.
+                    checked_d["status"] = "delivered"
+                    checked_d["delivered_at"] = str(recorded.get("at") or utc_now())
+                    write_json_atomically(path, checked_d)
+                elif recorded is not None and recorded.get("status") == "attention":
+                    note_text = str(recorded.get("note") or "")
+                    rec_st = "superseded" if "superseded at worker:" in note_text else "failed"
+                    checked_d["status"] = rec_st
+                    checked_d[f"{rec_st}_at"] = str(recorded.get("at") or utc_now())
+                    checked_d["reason"] = note_text
+                    write_json_atomically(path, checked_d)
+                else:
+                    why = (
+                        f"deferred delivery {did} may have been sent before the driver stopped;"
+                        f" check {b_box}/{b_worker} before resuming it with {msg_path}"
+                    )
+                    driver.tell(slot, wavedrive.DELIVER, why, msg_path)
+                    driver.note(
+                        slot,
+                        wavedrive.DELIVER,
+                        "deliver",
+                        "attention",
+                        why,
+                        file=msg_path,
+                        delivery_id=did,
+                        basis_turn=b_turn,
+                    )
+                    checked_d["status"] = "uncertain"
+                    checked_d["uncertain_at"] = utc_now()
+                    checked_d["reason"] = why
+                    write_json_atomically(path, checked_d)
             continue
 
         # Case B: pending delivery.
-        # 1. Snapshot integrity check.
-        ok_snap, snap_err = _snapshot_ok(msg_path, str(rec["message_sha256"]))
-        if not ok_snap:
+        # 1. Snapshot integrity check (bytes re-read and verified again into a private temp file at send time).
+        snap_bytes, snap_err = _read_verified_snapshot(msg_path, str(rec["message_sha256"]))
+        if snap_bytes is None:
             finalize_pending(
                 path, did, slot, b_turn, msg_path, "failed",
                 f"deferred delivery {did} failed snapshot check ({snap_err}); message NOT sent",
@@ -963,13 +1010,14 @@ def process_deliveries(driver: wavedrive.Driver, doc: dict[str, Any], only: str 
                 f" to session={session or 'none'} turn={cur_turn} resumes={cur_resumes}; message NOT sent",
             )
             continue
-        if b_count == "results" and state == "IDLE":
-            if wavedrive.CHANNEL.search(read.string) is None:
+        if b_count == "results":
+            has_chan = wavedrive.CHANNEL.search(read.string) is not None
+            if state == "IDLE" and not has_chan:
                 continue  # unreadable transient channel fields: retry next tick
-            if not driver.replied(read):
+            if (state == "IDLE" or has_chan) and not driver.replied(read):
                 finalize_pending(
                     path, did, slot, b_turn, msg_path, "superseded",
-                    f"deferred delivery {did} superseded: Claude worker {b_box}/{b_worker} is no longer idle"
+                    f"deferred delivery {did} superseded: Claude worker {b_box}/{b_worker} is no longer settled"
                     " with turn=ended background_tasks=0 unread=0; message NOT sent",
                 )
                 continue
@@ -1071,7 +1119,52 @@ def process_deliveries(driver: wavedrive.Driver, doc: dict[str, Any], only: str 
         if conds["when_ready"] and not os.path.isfile(ready_path(driver.wave, did)):
             continue
 
-        # 8. All checks passed & all conditions met: two-phase claim, then guarded unstick.
+        # 8. Refresh board right before claim so drops/reassignments during Driver.tick cannot slip through.
+        fresh_doc = wavedrive.board_document(driver.cfg, driver.wave.wave)
+        if isinstance(fresh_doc, int):
+            continue  # unreachable or unreadable board on pre-send recheck: leave pending for next tick
+        fresh_workers = {w.task: w for w in wavedrive.workers_of(fresh_doc)}
+        fresh_rows = dict(wavedrive.rows_of(fresh_doc))
+        fresh_worker = fresh_workers.get(task)
+        if fresh_worker is None:
+            finalize_pending(
+                path, did, slot, b_turn, msg_path, "superseded",
+                f"deferred delivery {did} superseded: {task} is no longer a live CLI worker on the board; message NOT sent",
+            )
+            continue
+        if (fresh_worker.name != b_worker or fresh_worker.box != b_box
+                or fresh_worker.fields.get("kind", "") != b_kind or fresh_worker.count != b_count):
+            finalize_pending(
+                path, did, slot, b_turn, msg_path, "superseded",
+                f"deferred delivery {did} superseded: board worker changed from {b_box}/{b_worker} ({b_kind})"
+                f" to {fresh_worker.box}/{fresh_worker.name} ({fresh_worker.fields.get('kind', '')}); message NOT sent",
+            )
+            continue
+        dead_dep_fresh = ""
+        for dep in cast(list[str], conds["after_task"]):
+            word = state_word(fresh_rows.get(dep, {}).get("state", ""))
+            if word in DONE_STATES and word not in wavedrive.LANDED:
+                dead_dep_fresh = f"{dep} ({word})"
+                break
+        if dead_dep_fresh:
+            finalize_pending(
+                path, did, slot, b_turn, msg_path, "superseded",
+                f"deferred delivery {did} superseded: prerequisite task {dead_dep_fresh} ended without a merge; message NOT sent",
+            )
+            continue
+        if any(state_word(fresh_rows.get(dep, {}).get("state", "")) not in wavedrive.LANDED for dep in cast(list[str], conds["after_task"])):
+            continue
+
+        # Re-read and verify exact message bytes right before claim; stage into a private temp file for unstick.
+        send_bytes, snap_err2 = _read_verified_snapshot(msg_path, str(rec["message_sha256"]))
+        if send_bytes is None:
+            finalize_pending(
+                path, did, slot, b_turn, msg_path, "failed",
+                f"deferred delivery {did} failed snapshot check ({snap_err2}); message NOT sent",
+            )
+            continue
+
+        # 9. Two-phase claim, then guarded unstick with the verified bytes.
         claimed = False
         with deliver_lock(driver.wave):
             try:
@@ -1099,20 +1192,37 @@ def process_deliveries(driver: wavedrive.Driver, doc: dict[str, Any], only: str 
             basis_turn=b_turn,
             file=msg_path,
         )
-        unstick_args = [
-            "unstick",
-            b_box,
-            b_worker,
-            "--message",
-            msg_path,
-            "--expect-session",
-            b_session,
-            "--expect-resumes",
-            str(b_resumes),
-            *(["--expect-results", str(b_turn)] if b_count == "results" else []),
-        ]
-        done = driver.call(*unstick_args, gated=True)
+        # Invalidate cached registry for any subsequent delivery in this tick: unstick can wait up to FLEET_DELIVERY_WAIT.
+        reg_loaded = False
+        with tempfile.TemporaryDirectory(prefix="ludics-deliver-send-") as send_dir:
+            staged_msg = os.path.join(send_dir, f"{did}.message.md")
+            write_bytes_atomically(staged_msg, send_bytes)
+            unstick_args = [
+                "unstick",
+                b_box,
+                b_worker,
+                "--message",
+                staged_msg,
+                "--expect-session",
+                b_session,
+                "--expect-resumes",
+                str(b_resumes),
+                *(["--expect-results", str(b_turn)] if b_count == "results" else []),
+            ]
+            done = driver.call(*unstick_args, gated=True)
         if done.rc == 0:
+            # Record answered in drive.jsonl BEFORE flipping <did>.json to delivered so a crash in between
+            # recovers cleanly to delivered on restart without losing Driver.delivered_at() visibility.
+            driver.note(
+                slot,
+                wavedrive.DELIVER,
+                "deliver",
+                "answered",
+                f"delivered {did} ({msg_path})" + said(driver.err),
+                delivery_id=did,
+                basis_turn=b_turn,
+                file=msg_path,
+            )
             with deliver_lock(driver.wave):
                 try:
                     with open(path, encoding="utf-8") as f:
@@ -1124,16 +1234,6 @@ def process_deliveries(driver: wavedrive.Driver, doc: dict[str, Any], only: str 
                     checked_done["status"] = "delivered"
                     checked_done["delivered_at"] = utc_now()
                     write_json_atomically(path, checked_done)
-            driver.note(
-                slot,
-                wavedrive.DELIVER,
-                "deliver",
-                "answered",
-                f"delivered {did} ({msg_path})" + said(driver.err),
-                delivery_id=did,
-                basis_turn=b_turn,
-                file=msg_path,
-            )
             continue
 
         out_text = substitution(done.out)

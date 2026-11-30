@@ -63,6 +63,7 @@ class DeliverCase(DriveCase):
         self.msg_path = os.path.join(self.dir, "reply.md")
         with open(self.msg_path, "w", encoding="utf-8") as f:
             f.write(f"EXECUTION_ASSIGNED req-rog-1\nrevision: {SHA_A}\n")
+        self.sent_payloads: list[bytes] = []
 
     def execute(self, argv: list[str], timeout: float | None = None) -> tuple[int, str, str]:
         tool, args = os.path.basename(argv[0]), list(argv[1:])
@@ -72,6 +73,11 @@ class DeliverCase(DriveCase):
             self.calls.append(args)
             rc = self.rc.get("execution list", 0)
             return rc, self.out.get("execution list", json.dumps(self.registry) + "\n"), ""
+        if tool != "bg-run.sh" and args[:1] == ["unstick"] and "--message" in args:
+            mpath = args[args.index("--message") + 1]
+            if os.path.isfile(mpath):
+                with open(mpath, "rb") as f:
+                    self.sent_payloads.append(f.read())
         return super().execute(argv, timeout)
 
     @contextlib.contextmanager
@@ -128,9 +134,8 @@ class WaveDeliver(DeliverCase):
             self.assertIn("--expect-resumes", unsticks[0])
             self.assertIn("0", unsticks[0])
             self.assertNotIn("--expect-results", unsticks[0])
-            snap_sent = unsticks[0][unsticks[0].index("--message") + 1]
-            with open(snap_sent, encoding="utf-8") as f:
-                self.assertIn(SHA_A, f.read())
+            self.assertEqual(len(self.sent_payloads), 1)
+            self.assertIn(SHA_A.encode("utf-8"), self.sent_payloads[0])
 
             # A subsequent tick / fresh driver does not re-deliver.
             rc, out = self.once()
@@ -458,7 +463,7 @@ class WaveDeliver(DeliverCase):
             self.unread = 1
             rc, out = self.once()
             self.assertEqual(rc, 0, out)
-            self.assertIn("is no longer idle with turn=ended background_tasks=0 unread=0", out)
+            self.assertIn("is no longer settled with turn=ended background_tasks=0 unread=0", out)
             self.assertEqual(self.load_delivery("t42-1")["status"], "superseded")
             self.assertFalse(any(c[0] == "unstick" for c in self.calls))
 
@@ -482,6 +487,122 @@ class WaveDeliver(DeliverCase):
             self.assertIn("may have been sent before the driver stopped", out)
             self.assertEqual(self.load_delivery("t42-1")["status"], "uncertain")
             self.assertFalse(any(c[0] == "unstick" for c in self.calls))
+
+    def test_exited_claude_stream_with_unread_input_supersedes_delivery(self) -> None:
+        self.rows = [row("t42", kind="claude")]
+        self.state = "IDLE"
+        self.results = 1
+        self.resumes = 0
+        self.out["attach"] = "IDLE far/w1-42 success is_error=false turns=1 x | awaiting input\n"
+        with self.world():
+            self.park_at_attention()
+            rc, out, err = self.deliver("t42", "--turn", "1", "--message", self.msg_path, "--when-ready")
+            self.assertEqual(rc, 0, out + err)
+            # Coordinator appended a manual message and Claude exited before producing a result:
+            # session, resumes, and results are unchanged, but unread=1!
+            self.state = "EXITED(1)"
+            self.unread = 1
+            rc, out = self.once()
+            self.assertEqual(rc, 0, out)
+            self.assertIn("is no longer settled with turn=ended background_tasks=0 unread=0", out)
+            self.assertEqual(self.load_delivery("t42-1")["status"], "superseded")
+            self.assertFalse(any(c[0] == "unstick" for c in self.calls))
+
+    def test_board_refresh_and_registry_recheck_before_send_and_case_folding_ids(self) -> None:
+        # 1. Case-insensitive ID allocation: t42-1 exists -> T42 gets T42-2 (no overwrite on APFS/HFS+).
+        ddir = os.path.join(self.wavedir, "deliveries")
+        os.makedirs(ddir, exist_ok=True)
+        open(os.path.join(ddir, "t42-1.json"), "w").close()
+        self.assertEqual(wavedeliver._next_id(ddir, "T42"), "T42-2")  # pyright: ignore[reportPrivateUsage]
+        os.remove(os.path.join(ddir, "t42-1.json"))
+
+        # 2. Board dropped between Driver.round()'s initial read and pre-send refresh -> superseded, not sent.
+        with self.world():
+            self.park_at_attention()
+            rc, out, _ = self.deliver("t42", "--turn", "0", "--message", self.msg_path, "--when-ready")
+            self.assertEqual(rc, 0, out)
+            rc, _, _ = self.deliver("--ready", "t42-1")
+            self.assertEqual(rc, 0)
+            board_reads = 0
+
+            def changing_board(_cfg: Any, _wave: str) -> dict[str, Any]:
+                nonlocal board_reads
+                board_reads += 1
+                if board_reads == 1:
+                    return {"tasks": self.rows}
+                return {"tasks": [row("t42", state="dropped")]}
+
+            with mock.patch.object(wavedrive, "board_document", side_effect=changing_board):
+                rc, out = self.once()
+            self.assertEqual(rc, 0, out)
+            self.assertIn("is no longer a live CLI worker on the board", out)
+            self.assertEqual(self.load_delivery("t42-1")["status"], "superseded")
+            self.assertFalse(any(c[0] == "unstick" for c in self.calls))
+
+    def test_wave_turn_reconciles_delivery_for_dropped_task_and_recovers_answered_journal(self) -> None:
+        with self.world():
+            self.park_at_attention()
+            rc, out, _ = self.deliver("t42", "--turn", "0", "--message", self.msg_path, "--when-ready")
+            self.assertEqual(rc, 0, out)
+            # Drop t42 on the board; `wave turn` must supersede its pending delivery rather than refusing early.
+            self.rows = [row("t42", state="dropped")]
+            rc, out, _ = captured(wavedrive.cmd_turn, self.cfg, [self.path, "t42"])
+            self.assertEqual(rc, 0, out)
+            self.assertIn("DRIVE ATTENTION t42 deliver: deferred delivery t42-1 superseded:", out)
+            self.assertEqual(self.load_delivery("t42-1")["status"], "superseded")
+
+            # Interrupted success journal: drive.jsonl has answered for t42-2 while JSON is still `delivering`.
+            self.rows = [row("t42")]
+            rc, out, _ = self.deliver("t42", "--turn", "0", "--message", self.msg_path, "--when-ready")
+            self.assertEqual(rc, 0, out)
+            p2 = os.path.join(self.wavedir, "deliveries", "t42-2.json")
+            rec2 = self.load_delivery("t42-2")
+            rec2["status"] = "delivering"
+            with open(p2, "w", encoding="utf-8") as f:
+                json.dump(rec2, f)
+            wavedrive.append_line(
+                os.path.join(self.wavedir, "logs", "drive.jsonl"),
+                {"at": "2026-11-30T04:00:00Z", "task": "t42", "worker": "w1-42", "session": self.session,
+                 "turn": wavedrive.DELIVER, "kind": "deliver", "status": "answered", "note": "delivered t42-2",
+                 "delivery_id": "t42-2", "basis_turn": 0, "file": rec2["message"]},
+            )
+            rc, out = self.once()
+            self.assertEqual((rc, out), (0, ""))
+            self.assertEqual(self.load_delivery("t42-2")["status"], "delivered")
+            self.assertFalse(any(c[0] == "unstick" for c in self.calls))
+
+    def test_registry_is_refreshed_between_two_deliveries_in_one_tick(self) -> None:
+        self.rows = [row("t41", worker="w1-41"), row("t42", worker="w1-42")]
+        with self.world():
+            # Park both workers at attention turn 0.
+            self.message = "NEEDS_DESIGN waiting\n"
+            def multi_status(argv: list[str], timeout: float | None = None) -> tuple[int, str, str]:
+                tool, args = os.path.basename(argv[0]), list(argv[1:])
+                if args[:1] == ["--lease-status"]:
+                    args = args[1:]
+                if tool != "bg-run.sh" and args[:1] == ["status"]:
+                    wname = args[2]
+                    return 0, f"EXITED(0) far/{wname} kind=codex session={self.session} stream: 9 events, 3s quiet, last=x | head=abc | resumes=0 stderr=0B\n", ""
+                if tool != "bg-run.sh" and args[:1] == ["unstick"] and args[2] == "w1-41":
+                    # Simulate a measurement opening on rog-nv-linux while t41's unstick runs!
+                    self.registry.append(exec_record("meas-late", state="running", kind="measurement", box="rog-nv-linux", worker="w1-99"))
+                return self.execute(argv, timeout)
+
+            with mock.patch.object(wavedrive, "execute", side_effect=multi_status):
+                rc, out = self.once()
+                self.assertEqual(rc, 0, out)
+                rc, out, err = self.deliver("t41", "--turn", "0", "--message", self.msg_path, "--when-ready")
+                self.assertEqual(rc, 0, out + err)
+                rc, out, err = self.deliver("t42", "--turn", "0", "--message", self.msg_path, "--when-no-measurement", "rog-nv-linux")
+                self.assertEqual(rc, 0, out + err)
+                rc, _, _ = self.deliver("--ready", "t41-1")
+                self.assertEqual(rc, 0)
+
+                rc, out = self.once()
+                self.assertEqual(rc, 0, out)
+                self.assertIn("delivered t41-1", out)
+                self.assertEqual(self.load_delivery("t41-1")["status"], "delivered")
+                self.assertEqual(self.load_delivery("t42-1")["status"], "pending", "t42-1 must see measurement opened during t41-1 unstick")
 
 
 if __name__ == "__main__":

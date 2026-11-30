@@ -1825,7 +1825,10 @@ if [ -n "$exp_sid$exp_res$exp_cnt" ]; then
     if [ "$gn" != "$exp_cnt" ]; then
       unstage; echo "UNSTICK REFUSED $BOX/$name: worker state moved past expected basis (results=$gn, expected $exp_cnt); nothing was sent"; exit 1
     fi
-    if alive "$name" && is_stream "$name"; then
+    if alive "$name"; then
+      if ! is_stream "$name"; then
+        unstage; echo "UNSTICK REFUSED $BOX/$name: worker state moved past expected basis (state=$gstate, non-stream); nothing was sent"; exit 1
+      fi
       read -r gt gbg _ <<< "$(turn_state "$name")"
       gseen=$(tail -n +"$(( $(meta_num "$d" proc_offset) + 1 ))" "$d/stream.jsonl" 2>/dev/null | jq -Rr 'fromjson? | select(.type=="user" and .isReplay==true) | .uuid // empty' 2>/dev/null)
       gunread=0
@@ -1841,6 +1844,18 @@ if [ -n "$exp_sid$exp_res$exp_cnt" ]; then
         EXITED\(*\)) ;;
         *) unstage; echo "UNSTICK REFUSED $BOX/$name: worker state moved past expected basis (state=$gstate); nothing was sent"; exit 1 ;;
       esac
+      if is_stream "$name"; then
+        read -r gt gbg _ <<< "$(turn_state "$name")"
+        gseen=$(tail -n +"$(( $(meta_num "$d" proc_offset) + 1 ))" "$d/stream.jsonl" 2>/dev/null | jq -Rr 'fromjson? | select(.type=="user" and .isReplay==true) | .uuid // empty' 2>/dev/null)
+        gunread=0
+        while IFS= read -r gu; do
+          [ -n "$gu" ] || continue
+          grep -qxF -- "$gu" <<< "$gseen" || gunread=$((gunread + 1))
+        done <<< "$(tail -n +"$(meta_num "$d" input_from 1)" "$d/input.jsonl" 2>/dev/null | jq -r '.uuid // empty' 2>/dev/null)"
+        if [ "$gt" != ended ] || [ "$gbg" != 0 ] || [ "$gunread" != 0 ]; then
+          unstage; echo "UNSTICK REFUSED $BOX/$name: worker state moved past expected basis (state=$gstate turn=$gt background_tasks=$gbg unread=$gunread); nothing was sent"; exit 1
+        fi
+      fi
     fi
   else
     case "$gstate" in
