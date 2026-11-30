@@ -288,8 +288,8 @@ def _load_wave_file(path: str) -> Wave:
         raise usage(f"--wave-file {path}: {err}") from None
 
 
-def _task_kind(wave: Wave, task: str) -> str:
-    """Resolve the task's worker kind from its prep manifest when present, else the wave's kind."""
+def _task_worker(wave: Wave, task: str) -> tuple[str, str]:
+    """Resolve the task's ``(worker_kind, profile)`` from its prep manifest when present, else ``(wave.kind, "")``."""
     if task:
         manifest_path = os.path.join(wave.directory, "prep", f"{task}.json")
         try:
@@ -297,12 +297,16 @@ def _task_kind(wave: Wave, task: str) -> str:
         except (OSError, ValueError):
             raw = None
         if isinstance(raw, dict):
-            launch_obj = cast(dict[str, object], raw).get("launch")
+            top = cast(dict[str, object], raw)
+            profile_obj = top.get("profile")
+            profile = profile_obj if isinstance(profile_obj, str) else ""
+            launch_obj = top.get("launch")
             if isinstance(launch_obj, dict):
                 kind = cast(dict[str, object], launch_obj).get("kind")
                 if isinstance(kind, str) and kind:
-                    return kind
-    return wave.kind
+                    return kind, profile
+            return wave.kind, profile
+    return wave.kind, ""
 
 
 def usage(message: str) -> cli.Exit:
@@ -486,18 +490,17 @@ def start(args: Sequence[str]) -> int:
             raise usage(f"--wave {values['--wave']!r} disagrees with --wave-file wave {wave.wave!r}")
         if "--task" in values and "--wave" not in values:
             values["--wave"] = wave.wave
-        worker_kind = _task_kind(wave, values.get("--task", ""))
-        if wave.planning is not None:
-            if "--model" not in values:
-                pm = wave.planning.planner_for(worker_kind)
-                if pm is not None:
-                    values["--model"] = pm.model
-                    if "--effort" not in values and pm.effort:
-                        values["--effort"] = pm.effort
-            cm = wave.planning.critic_for(worker_kind)
-            if cm is not None:
-                critic_model = cm.model
-                critic_effort = "" if is_gemini(cm.model) else cm.effort or DEFAULT_EFFORT
+        worker_kind, worker_profile = _task_worker(wave, values.get("--task", ""))
+        if wave.planning is not None and "--model" not in values:
+            pm = wave.planning.planner_for(worker_kind)
+            if pm is not None:
+                values["--model"] = pm.model
+                if "--effort" not in values and pm.effort:
+                    values["--effort"] = pm.effort
+        cm = wave.critic_for(worker_kind, worker_profile)
+        if cm is not None:
+            critic_model = cm.model
+            critic_effort = "" if is_gemini(cm.model) else cm.effort or DEFAULT_EFFORT
     if "--wave" in values or "--task" in values:
         required(values, "--wave", "--task")
         if not WAVE.fullmatch(values["--wave"]):
@@ -678,12 +681,11 @@ def critique(args: Sequence[str]) -> int:
     wave_critic_model, wave_critic_effort = meta.critic_model, meta.critic_effort
     if "--wave-file" in values:
         wave = _load_wave_file(values["--wave-file"])
-        worker_kind = _task_kind(wave, meta.task)
-        if wave.planning is not None:
-            cm = wave.planning.critic_for(worker_kind)
-            if cm is not None:
-                wave_critic_model = cm.model
-                wave_critic_effort = "" if is_gemini(cm.model) else cm.effort or DEFAULT_EFFORT
+        worker_kind, worker_profile = _task_worker(wave, meta.task)
+        cm = wave.critic_for(worker_kind, worker_profile)
+        if cm is not None:
+            wave_critic_model = cm.model
+            wave_critic_effort = "" if is_gemini(cm.model) else cm.effort or DEFAULT_EFFORT
     if "--model" in values:
         model = values["--model"]
         effort = "" if is_gemini(model) else values.get("--effort") or DEFAULT_EFFORT

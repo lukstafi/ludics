@@ -907,6 +907,7 @@ def record(prep: Prep, step: str) -> None:
     write_atomically(prep.manifest, json.dumps({
         "task": prep.task, "wave": prep.wave.wave, "worker": prep.worker, "branch": prep.branch, "base": prep.base,
         "worktree": prep.worktree, "standing": [prep.standing_id(b) for b in prep.boxes], "task_section": prep.task_section,
+        **({"profile": prep.profile} if prep.profile else {}),
         # THE LAUNCH RECORD: everything ``wave launch`` does for a CLI task, as prepared here. It reads
         # this and re-derives nothing from the wave file, so no later edit of that file can make it
         # launch one thing and reserve or record another (wavelaunch.py).

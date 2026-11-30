@@ -11,12 +11,14 @@
 - the review checkpoint;
 - the handoff driver;
 - the decision record;
-- the read-only A/B comparison reading.
+- the read-only A/B comparison reading;
+- the `paired+critique` close-out critique audit.
 
 With the kit, the wave directory holds data only: no script is copied forward from the last
 wave. The contracts are the module headers in `lib/ludics/fleetworker/`: `wave.py` for the wave
 file and the heartbeat, `wavebrief.py`, `waveprep.py`, `wavelaunch.py`, `waveloop.py`,
-`wavereview.py`, `wavedrive.py`, `wavedecide.py` and `waveab.py`. This page covers what a coordinator puts in the wave directory and when it calls each verb.
+`wavereview.py`, `wavedrive.py`, `wavedecide.py`, `waveab.py`, `waveabpairs.py` and
+`wavecritiques.py`. This page covers what a coordinator puts in the wave directory and when it calls each verb.
 
 ## The wave directory
 
@@ -132,6 +134,13 @@ as a host:
              "neon": {"transport": "cli", "kind": "gemini", "model": "gemini-4-neon-high"}},
 "hosts": {"rog-nv-linux": {"checkout": "/home/lukstafi/ocannl-staging", "scratch": "/home/lukstafi/wave-scratch"}}
 ```
+
+A profile may also carry an optional `"critic": {"model": "...", "effort": "..."}` override for
+`paired+critique` tasks prepared under that profile (preceding `planning.by_kind` and
+`planning.critic`, while explicit `peer-plan.sh critique --model` flags still win). `wave prep`
+records the chosen profile name in `prep/<task>.json`, `peer-plan.sh --wave-file` resolves it
+automatically, and `preflight --planner --mode paired+critique` probes each distinct configured
+profile critic.
 
 The optional `split` key enables a prep NOTE when a worker's profile kind differs from the arm's
 kind. Odd issue numbers use Sol (`codex`), even numbers use Neon (`gemini`), and a post-wave task
@@ -544,3 +553,17 @@ driver hands you as an attention line.
     or partial data without guessing (`waveab.py`). For the blind code reading, export area-matched
     pairs with `fleet-worker.sh wave ab-pairs` (`waveabpairs.py`) and run the dual-family judging
     procedure in [ab-judging.md](ab-judging.md) using `issue-wave/templates/ab/judge.md`.
+13. **A close-out critique audit** across `paired+critique` tasks runs with one verb (no lease;
+    writes only its audit scratch directory and the running cross-wave ledger):
+
+    ```
+    fleet-worker.sh wave audit-critiques <wave.json> [--table <path>] [--dry-run] [--json]
+    ```
+
+    It gathers each merged `paired+critique` plan directory, posted reconciled-plan comment, and
+    merged diff, selects a neutral-family judge per task, runs the shipped
+    `issue-wave/templates/critique-audit/` prompt, appends scored critiques to the running
+    cross-wave ledger, and freezes a 3-critique maintainer spot-check packet once every worker
+    model reaches `>= 6` critiques (`wavecritiques.py`, [paired-planning.md](paired-planning.md#close-out)).
+    Record the maintainer's agreement or disagreement with `--record-decision agree|disagree
+    --reason '<why>'`.

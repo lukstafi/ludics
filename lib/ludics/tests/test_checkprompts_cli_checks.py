@@ -1523,7 +1523,7 @@ class BriefTemplateTest(Case):
              f"FAIL: {T}common.md: is no part wave prep reads there (it reads who.md, tests.md, blocking.md, context.md)"),
             ("a directory for no kind", lambda: write(os.path.join(R, "issue-wave", "templates", "native-gpt", "who.md"), ""),
              "FAIL: issue-wave/templates/native-gpt: is no template directory: native-<kind> or cli-<kind> (kinds: claude, codex, gemini),"
-             " shared, review or ab"),
+             " shared, review, ab or critique-audit"),
             ("no native-claude", lambda: os.rename(os.path.join(R, T), os.path.join(R, "issue-wave", "templates", "native-codex")),
              "FAIL: issue-wave/templates: has no native-claude/"),
             ("no shared parts", lambda: shutil.rmtree(os.path.join(R, S)),
@@ -1624,6 +1624,36 @@ class BriefTemplateTest(Case):
         for label, damage, want in cases:
             with self.subTest(case=label):
                 ab_tree()
+                damage()
+                self.expect(f"{label} is refused", 1, want)
+
+    def test_the_critique_audit_parts_are_held_to_their_own_files_and_names(self) -> None:
+        R, C = self.root, "issue-wave/templates/critique-audit/"
+
+        def ca_tree() -> None:
+            brief_tree(R)
+            write(os.path.join(R, C, "prompt.md"), "Audit @@ID@@ in @@REPO@@ at @@CHECKOUT@@ dir @@DIR@@ prefs @@DIRECTION@@.\n")
+            write(os.path.join(R, C, "direction.md"), "# Standing preferences\n")
+
+        ca_tree()
+        self.expect("the critique-audit parts pass", 0, BRIEF_OK.replace("14 parts", "16 parts"))
+        cases: tuple[tuple[str, Callable[[], None], str], ...] = (
+            ("missing prompt.md", lambda: os.remove(os.path.join(R, C, "prompt.md")),
+             f"FAIL: {C}prompt.md: is missing, or no regular file: wave audit-critiques looks this shipped part up"),
+            ("missing direction.md", lambda: os.remove(os.path.join(R, C, "direction.md")),
+             f"FAIL: {C}direction.md: is missing, or no regular file: wave audit-critiques looks this shipped part up"),
+            ("an extra file in templates/critique-audit", lambda: write(os.path.join(R, C, "extra.md"), "x\n"),
+             f"FAIL: {C}extra.md: is no part wave audit-critiques reads there (it reads prompt.md, direction.md)"),
+            ("a brief placeholder in prompt.md", lambda: append(os.path.join(R, C, "prompt.md"), "@@WT@@\n"),
+             f"FAIL: {C}prompt.md: {C}prompt.md:2: @@WT@@ is not rendered"),
+            ("a placeholder in direction.md", lambda: append(os.path.join(R, C, "direction.md"), "@@REPO@@\n"),
+             f"FAIL: {C}direction.md: {C}direction.md:2: @@REPO@@ is not rendered"),
+            ("a broken reference in prompt.md", lambda: append(os.path.join(R, C, "prompt.md"), "See `issue-wave/references/gone.md`.\n"),
+             f"FAIL: {C}prompt.md: `issue-wave/references/gone.md` names no file of this tree"),
+        )
+        for label, damage, want in cases:
+            with self.subTest(case=label):
+                ca_tree()
                 damage()
                 self.expect(f"{label} is refused", 1, want)
 
