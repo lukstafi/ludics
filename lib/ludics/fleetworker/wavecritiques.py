@@ -189,6 +189,7 @@ _VERDICT_KEYS = frozenset({"claims", "value", "noise", "unique_design_catches"})
 _SOFT_QUOTE_KEYS = frozenset({"summary", "id"})
 _RE_VERDICT_KEY = re.compile(r'(?<!\\)"(?:claims|value|noise|unique_design_catches)"\s*:')
 _RE_CLAIMS_START = re.compile(r'(?<!\\)"claims"\s*:\s*\[')
+_RE_MEMBER_SEP = re.compile(r'(?<!\\)"\s*,\s*"(?:[^"\\]|\\.)+"\s*:')
 
 
 @dataclass(frozen=True)
@@ -937,9 +938,11 @@ def _parse_stage2b(text: str) -> tuple[dict[str, Any] | None, str]:
 
     dec = json.JSONDecoder(object_pairs_hook=_no_duplicate_keys_hook)
     results: list[dict[str, Any]] = []
+    ambiguous = False
 
     def _walk(pos: int, obj: dict[str, Any]) -> None:
-        if len(results) >= 2:
+        nonlocal ambiguous
+        if ambiguous or len(results) >= 2:
             return
         pos = _skip_ws(s, pos)
         if pos >= n:
@@ -1005,34 +1008,41 @@ def _parse_stage2b(text: str) -> tuple[dict[str, Any] | None, str]:
             elif not (key in _SOFT_QUOTE_KEYS and s[val_start] == '"'):
                 return
 
-        before_a = len(results)
         if parsed_a:
             if key not in _SOFT_QUOTE_KEYS or s[val_start] != '"':
                 _continue_after(val_a, end_a)
                 return
             after_a = _skip_ws(s, end_a)
             if after_a < n and s[after_a] in ",}":
+                # Commit unconditionally to a strictly decoded string followed by a member
+                # delimiter so downstream errors (e.g. a duplicate score) propagate rather than
+                # being absorbed by later quotes.
                 _continue_after(val_a, end_a)
-                if len(results) > before_a:
-                    return
+                return
 
-        # Path B: only when Path A did not complete a parse on a summary/id string, try unescaped
-        # quote closing boundaries strictly beyond end_a.
+        # Path B: only when strict decoding of a summary/id string did not land on ',' or '}',
+        # try unescaped-quote closing boundaries strictly beyond end_a without swallowing any
+        # subsequent '", "<key>":' member boundary.
         if key in _SOFT_QUOTE_KEYS and s[val_start] == '"':
             q_start = end_a if parsed_a else (val_start + 1)
             q = s.find('"', q_start)
-            while q != -1 and len(results) < 2:
+            while q != -1 and not ambiguous and len(results) < 2:
                 if _is_unescaped_quote(s, q):
                     after_q = _skip_ws(s, q + 1)
                     if after_q < n and s[after_q] in ",}":
-                        _continue_after(s[val_start + 1:q], q + 1)
+                        raw_val = s[val_start + 1:q]
+                        if _RE_MEMBER_SEP.search(raw_val) is None:
+                            _continue_after(raw_val, q + 1)
+                        elif results:
+                            ambiguous = True
+                            return
                 q = s.find('"', q + 1)
 
     _walk(1, {})
+    if ambiguous or len(results) > 1:
+        return None, "ambiguous unescaped quote boundary in verdict object"
     if not results:
         return None, "fallback member parser rejected malformed verdict object"
-    if len(results) > 1:
-        return None, "ambiguous unescaped quote boundary in verdict object"
     checked = _validate_verdict(results[0])
     if checked is None:
         return None, "recovered verdict object failed schema validation"
