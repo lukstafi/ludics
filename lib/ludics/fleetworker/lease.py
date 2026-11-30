@@ -11,6 +11,7 @@ a coordinator runs on:
   $ANCHOR_STATE/leases/<id>/HALT    that wave's halt, while it stands
   $ANCHOR_STATE/HALT                the fleet-wide halt: any lease holder sets and lifts it
   $ANCHOR_STATE/COORDINATOR.lock    the one lock every lease mutation takes (the prelude's ``take_lock``)
+  $ANCHOR_STATE/COORDINATOR         THE CUTOVER's file (``CLAIM``), while checkouts from before this exist
 
 ``<id>`` is fixed at the first claim and survives adoption, so a wave's halt and its boards stay
 with its lease. The repositories keep the order they were named in: the first is the wave's CORE
@@ -175,18 +176,29 @@ publish() {
     && [ "$(lease_field "$dir" token)" = "$token" ] && return 0
   echo "CLAIM FAILED: could not write the lease at $dir/lease on $BOX; nothing changed"; exit 1
 }
-# THE OLD LEASE FILE. A checkout from before ludics#1429 keeps one fleet-wide lease in
-# $ANCHOR_STATE/COORDINATOR and reads no other, so while that file stands its holder may be
-# launching anywhere and no repository can be shown free: anyone else's refuses every claim until
-# its wave has released or re-claimed. The caller's own (its token) is the lease it held before it
-# was refreshed, and this claim replaces it: removed by ``claimed``, once the claim has succeeded,
-# so a claim that fails leaves it standing.
+# THE CUTOVER (transitional: remove with its tests once no checkout from before ludics#1429 can
+# reach the anchor). Such a checkout keeps one fleet-wide lease in $ANCHOR_STATE/COORDINATOR and
+# reads nothing else, so the two formats are fenced from each other through that one file, under
+# the lock both take:
+#   - another coordinator's old lease there refuses every claim: its holder may be launching
+#     anywhere, so no repository can be shown free until its wave has released or re-claimed;
+#   - the caller's own (its token) is the lease it held before it was refreshed, and this claim
+#     replaces it: removed by ``claimed``, once the claim has succeeded, so one that fails keeps it;
+#   - while any project-set lease stands the file is THE MARKER, a record with an empty token,
+#     which no coordinator's token equals: an old checkout's claim and gate read it as a lease held
+#     by another and refuse. ``claimed`` writes it, and the release of the last lease removes it.
+# What it cannot fence: an old checkout's ``claim --take``, which adopts whatever is there.
 old="$ANCHOR_STATE/COORDINATOR" old_mine=
 if [ -e "$old" ] || [ -L "$old" ]; then
-  if [ -n "$token" ] && [ "$(sed -n 's/^token=//p' "$old" 2>/dev/null)" = "$token" ]; then old_mine=1
-  else echo "CLAIM REFUSED: a fleet-wide lease from before project-set leases stands at $old ($(sed -n 's/^host=//p' "$old" 2>/dev/null) since $(sed -n 's/^since=//p' "$old" 2>/dev/null)) -- its coordinator re-claims with --repos once its checkout is refreshed; remove the file only if that coordinator is gone"; exit 1; fi
+  held=$(sed -n 's/^token=//p' "$old" 2>/dev/null)
+  if [ -n "$token" ] && [ "$held" = "$token" ]; then old_mine=1
+  elif [ -n "$held" ] || [ ! -f "$old" ]; then echo "CLAIM REFUSED: a fleet-wide lease from before project-set leases stands at $old ($(sed -n 's/^host=//p' "$old" 2>/dev/null) since $(sed -n 's/^since=//p' "$old" 2>/dev/null)) -- its coordinator re-claims with --repos once its checkout is refreshed; remove the file only if that coordinator is gone"; exit 1; fi
 fi
-claimed() { [ -z "$old_mine" ] || rm -f "$old"; echo "$1"; exit 0; }
+claimed() {
+  [ -z "$old_mine" ] || rm -f "$old"
+  [ -e "$old" ] || printf 'host=project-set leases (fleet-worker.sh coordinator lists them)\ntoken=\nsince=%s\n' "$now" > "$old" 2>/dev/null
+  echo "$1"; exit 0
+}
 # A repository is shown free only by reading every lease.
 leases_read || { echo "CLAIM FAILED: cannot read every lease under $leases on $BOX, so no repository can be shown free"; exit 1; }
 mine=$(lease_of "$token"); now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
@@ -240,6 +252,9 @@ repos=$(lease_repos "$mine")
 rm -f "$mine/lease" 2>/dev/null
 [ ! -e "$mine/lease" ] || { echo "RELEASE FAILED: could not remove $mine/lease on $BOX -- the lease is still held"; exit 1; }
 rmdir "$mine" 2>/dev/null
+# THE MARKER (CLAIM's THE CUTOVER) goes with the last lease.
+any=; for l in "$leases"/*/lease; do [ ! -f "$l" ] || any=1; done
+[ -n "$any" ] || [ -n "$(sed -n 's/^token=//p' "$ANCHOR_STATE/COORDINATOR" 2>/dev/null)" ] || rm -f "$ANCHOR_STATE/COORDINATOR"
 echo "RELEASED coordinator lease on $BOX: [$repos]"
 """
 
