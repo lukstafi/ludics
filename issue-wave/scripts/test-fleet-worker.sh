@@ -1603,6 +1603,7 @@ for shape in unreadable directory dangling; do
   esac
   expect "a lease entry that is $shape refuses every claim" 1 "CLAIM FAILED: cannot read every lease under .* so no repository can be shown free" -- "${B[@]}" claim --repos example/other
   expect "...and status --json reads the leases as unread, exit 3" 3 '"leases": null' -- env -u FLEET_COORDINATOR "$FW" status --json
+  expect "...and coordinator says so, never nobody" 1 "COORDINATOR: cannot read every lease under" -- "${B[@]}" coordinator
   chmod 644 "$held/lease"; rm -rf "${odd:?}"
 done
 "$FW" release >/dev/null
@@ -3509,6 +3510,13 @@ expect "...nor start a row on it" 1 "the board of bw belongs to the lease of" --
 [ "$("$FW" board show bw --json | jq '[.tasks[] | select(.task == "other-row")] | length')" = 0 ] && ok "......none written" || ko "the refused writer added a row"
 expect "...and keeps a board of its own" 0 "^BOARD SET bw-other: " -- "${B[@]}" board set --create --new-row bw-other t1 state=pending
 expect "......which this wave cannot write" 1 "the board of bw-other belongs to the lease of .* \[example/other\]" -- "$FW" board log bw-other "not mine either"
+# Only nothing at all at the owner's lease path is a released lease: one that is there and cannot
+# be read (here a dangling link) is still an owner.
+other_lease="$(lease_dir example/other)/lease"
+mv "$other_lease" "$other_lease.kept" && ln -s nowhere "$other_lease"
+expect "a board whose owner's lease cannot be read is not taken as released" 1 \
+  "^BOARD REFUSED: the lease that owns the board of bw-other is there and cannot be read (.*); nothing written$" -- "$FW" board log bw-other "not mine either"
+rm -f "$other_lease" && mv "$other_lease.kept" "$other_lease"
 "${B[@]}" release >/dev/null
 expect "a board whose lease was released is the next writer's" 0 "^BOARD LOG bw-other: " -- "$FW" board log bw-other "taken over"
 rm -f "$ISSUE_WAVE_STATE/boards/bw-other.json"

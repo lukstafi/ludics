@@ -253,13 +253,15 @@ rm -f "$mine/lease" 2>/dev/null
 [ ! -e "$mine/lease" ] || { echo "RELEASE FAILED: could not remove $mine/lease on $BOX -- the lease is still held"; exit 1; }
 rmdir "$mine" 2>/dev/null
 # THE MARKER (CLAIM's THE CUTOVER) goes with the last lease.
-any=; for l in "$leases"/*/lease; do [ ! -f "$l" ] || any=1; done
+any=; leases_read || any=1; for l in "$leases"/*/lease; do [ ! -f "$l" ] || any=1; done
 [ -n "$any" ] || [ -n "$(sed -n 's/^token=//p' "$ANCHOR_STATE/COORDINATOR" 2>/dev/null)" ] || rm -f "$ANCHOR_STATE/COORDINATOR"
 echo "RELEASED coordinator lease on $BOX: [$repos]"
 """
 
-# Every lease, the caller's marked: exit 0 the caller holds one, 1 only others do, 3 nobody. Args: token.
-COORDINATOR = LEASES + r"""mine=$(lease_of "$1"); any=0
+# Every lease, the caller's marked: exit 0 the caller holds one, 1 only others do or a lease cannot
+# be read, 3 nobody. Args: token.
+COORDINATOR = LEASES + r"""leases_read || { echo "COORDINATOR: cannot read every lease under $leases on $BOX"; exit 1; }
+mine=$(lease_of "$1"); any=0
 for l in "$leases"/*/lease; do
   [ -f "$l" ] || continue
   any=1

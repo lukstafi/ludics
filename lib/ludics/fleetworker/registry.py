@@ -62,7 +62,8 @@ a reservation, and every later action on a record, is refused when the request's
 in the set of a live lease other than the caller's, naming that lease, so one wave cannot
 reconcile, conclude or dispatch another's record by naming its id. The leases are read here, under
 the lock every claim takes: each `<state root>/leases/<id>/lease` but the caller's own (FLEET_LEASE,
-the directory LEASE_MUTATION exports), by its `repo=` lines; one that cannot be read refuses. The
+the directory LEASE_MUTATION exports), by its `repo=` lines; one that is there (a file, a link, a
+directory) and cannot be read refuses, and only nothing at all at its path is no lease. The
 boundary: it fences the record the action names. A window still suspends every standing record on
 its box, whichever wave took it, as exclusivity needs; and a direct call of this module, with no
 FLEET_LEASE, is not checked.
@@ -730,7 +731,11 @@ def other_wave(root: str, repository: str) -> str | None:
         # A claim's staging file is no lease, and a lease directory may be empty.
         if name.startswith(".") or name == os.path.basename(own) or absent(path):
             continue
-        lines = path.read_text().splitlines()
+        try:
+            lines = path.read_text().splitlines()
+        except OSError as exc:
+            refuse(f"the lease at {path} is there and cannot be read ({exc.strerror}), so {repository} cannot be shown "
+                   "not to be another wave's")
         if f"repo={repository.lower()}" in lines:
             said = {key: next((line.partition("=")[2] for line in lines if line.startswith(key + "=")), "?") for key in ("host", "since")}
             return f"{said['host']} since {said['since']}"

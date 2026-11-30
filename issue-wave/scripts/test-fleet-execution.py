@@ -291,6 +291,13 @@ with tempfile.TemporaryDirectory(prefix='fleet-two-leases-') as temporary:
                          ('reserve', wave('b-in-a', 'Owner/A', 'other'))):
         change(action, data, owner='second', expected=1)
     assert records()['a-1']['state'] == 'reserved' and 'b-in-a' not in records()
+    # ...and a lease that is there and cannot be read (a dangling link) is never "no other wave".
+    odd = root / 'leases' / 'odd'
+    odd.mkdir()
+    (odd / 'lease').symlink_to('nowhere')
+    change('dispatch', dict(request_id='a-1', evidence='beside an unreadable lease'), owner='first', expected=1)
+    (odd / 'lease').unlink()
+    odd.rmdir()
     verdict = dict(wave('a-integration', 'owner/a', 'other'), transport='coordinator', integration=True)
     change('reserve', verdict, owner='second', expected=1)   # a repository's verdict is its lease holder's
     change('reserve', verdict, owner='first')
