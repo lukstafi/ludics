@@ -50,7 +50,7 @@ does not tell us the target Unix username.
   --version` prints `jq-1.8.2`, and `jq -nc '[true and ("x") as $b | ($b == "x")]'` prints
   `[false]`. The macs take Homebrew's: `brew install jq`, which shadows Apple's 1.7.1 wherever
   `/opt/homebrew/bin` comes first; `scripts/preflight.sh jq-version` says which jq a shell finds.
-- User-local Codex, Claude Code and Bun using their official installers.
+- User-local Codex, Claude Code, Antigravity (`agy`) and Bun using their official installers.
   Existing commands are kept. Installers fetch current releases; this is a
   bootstrap, not a version-locked environment reproduction.
 - `~/ludics` and all four fleet skills linked into both agent skill directories.
@@ -90,8 +90,11 @@ does not tell us the target Unix username.
   --with-token --insecure-storage`, fed on stdin with `GH_TOKEN`/`GITHUB_TOKEN` unset) and runs
   `gh auth setup-git`. Rotating the PAT repeats both: copy the file, then rerun the login step or
   the store command the preflight prints.
-- Optional interactive Codex/Claude login, git routed through the PAT, and SSH key provisioning.
-  If Codex login cannot open a callback over SSH, use `codex login --device-auth`.
+- Optional interactive Codex/Claude/Antigravity login, git routed through the PAT, and SSH key
+  provisioning. If Codex login cannot open a callback over SSH, use `codex login --device-auth`.
+  Antigravity has no login subcommand: the step runs `agy`, whose first interactive run signs in,
+  and it has to be a run over SSH (`ssh -t <box> agy`), since that keeps the token file headless
+  workers read.
 - Optional `~/ocannl-staging`, upstream `ahrefs/ocannl`, a named OCaml **5.5.1**
   switch, test/dev dependencies from the project opam files, and a build.
   The switch becomes the opam default; existing switches are retained.
@@ -302,7 +305,7 @@ key on each native worker from that console:
 
 ```sh
 ssh-copy-id -i ~/.ssh/id_ed25519.pub USER@NATIVE-ENDPOINT
-ssh -o BatchMode=yes USER@NATIVE-ENDPOINT 'command -v codex claude bun opam; echo "$FLEET_LOCAL_BOX"'
+ssh -o BatchMode=yes USER@NATIVE-ENDPOINT 'command -v codex claude agy bun opam; echo "$FLEET_LOCAL_BOX"'
 ```
 
 From the Air, repeat for `rog-nv-linux`, `minix-amd-linux` and `tuf-amd-linux`,
