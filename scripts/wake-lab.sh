@@ -7,7 +7,8 @@
 #   2. A magic packet sent directly from this Mac (broadcast, UDP ports 7 and 9).
 #
 # Usage:
-#   wake-lab.sh rog|minix|tuf|macbook|all wake the named boxes (all: every box in the endpoint map)
+#   wake-lab.sh rog|minix|tuf|macbook|elite|all
+#                                         wake the named boxes (all: every box in the endpoint map)
 #   wake-lab.sh --wait [--wsl] rog        wake, then poll until configured OS answers, and on a
 #                                         linux box until its own ssh to the anchor works too
 #                                         (WAKE_LAB_ANCHOR, default mac-studio; "the anchor leg")
@@ -110,6 +111,22 @@ HOSTS_SVC=urn:dslforum-org:service:Hosts:1
 #   DarkWake too, and goes back to sleep within a minute, so `--wait` declares user activity once
 #   it answers (mac_full_wake: the power log then reads "DarkWake to FullWake ... due to HID
 #   Activity"); `hibernate` and `down` stay refused, since nothing wakes it back.
+# * elite (an HP Elite Mini 800 G9, added 2026-12-01) boots Windows and nothing else: its row has
+#   win, wsl and lan with no linux endpoint, its kind is wsl for good, and the boot-* verbs refuse
+#   it as no dual-boot box. Its guest is registered as `Ubuntu`, the name the adapter starts; a
+#   plain `wsl --install Ubuntu-26.04` registers as `Ubuntu-26.04`, which nothing here would find
+#   (`--name Ubuntu` at install). `kick-wsl --hold` and `unhold` were verified on it that day.
+#   It wakes from a full shutdown and from nothing else (all 2026-12-01). After `down`, a wake
+#   sent a minute later has ssh answering in 40 s, with Intel AMT off in its BIOS, which is how
+#   it is set now. With AMT on, the factory setting, that same wake took five minutes: past
+#   `--wait`'s default, which said "did NOT wake" over a box that then came up (one sent 13 min
+#   after the shutdown took 40 s even then). So a slow wake there means AMT is back on, as a
+#   firmware reset would leave it. With no packet it stayed down (13 min watched). `hibernate`
+#   strands it until someone presses its power button: four tries, AMT on and off, one of them a
+#   wake sent 7 min in and waited on for 10. It is a Modern Standby machine (S0 Low Power Idle, no
+#   S3), Windows lists its I219-LM under no programmable wake device, its BIOS has no sleep-state
+#   setting, and Wake On LAN there covers power-off alone. `sleep` is untested: treat it as
+#   hibernate until it is.
 # * Both boxes wake from a full shutdown (S5), not just from sleep — verified 2026-08-15 on both,
 #   after enabling the `Wake Up` item on minix's BIOS SECOND setup screen (not under Advanced).
 #   "Powered off" is a normal starting state for a wake, not a reason to expect failure.
@@ -209,6 +226,7 @@ ENDPOINT_MAP=(
   "minix linux=minix-amd-linux win=minix-amd-win wsl=minix-amd-wsl lan=minix-lan"
   "tuf   linux=tuf-amd-linux   win=tuf-amd-win   wsl=tuf-amd-wsl"    # cabled, no WoL: manual wake
   "macbook mac=macbook-pro"                                            # Wi-Fi: wakes from sleep on AC
+  "elite win=elite-nv-win wsl=elite-nv-wsl lan=elite-lan"             # Windows + WSL only, no dual boot
 )
 
 endpoints_of() { # endpoints_of <box> -- that box's row, less its name; 1 when the map has none
@@ -883,8 +901,8 @@ reservations_fields() { # reservations_fields <box>
 # returns. `exec` reports success, `flock` then fails on a descriptor that is no longer there, and
 # the box reads as reserved by somebody else. It cost a run of the suite to find; the cases pin it.
 # The cost is a ceiling on how many locks one process can hold at once, and `power_phase` is the
-# only caller that holds more than one box's worth — hence the refusal there rather than a silent
-# reservation this shell cannot actually make.
+# only caller that holds more than one box's worth — hence its batches, and the refusal under them
+# rather than a silent reservation this shell cannot actually make.
 LOCK_FD_BASE=4         # the lowest descriptor a multi-box reservation may use
 LOCK_FD_LIMIT=9        # ...and the highest, one below bash 3.2's save slot
 
@@ -963,7 +981,23 @@ MEASURED_HINT="an exclusive measurement holds the box, or the registry could not
 # arrangement where "reserved" and "still acting" cannot come apart. It is also the simpler one —
 # a flat loop rather than a recursion — and it keeps the confirmation concurrent, against one
 # deadline, where confirming box by box would multiply the worst-case wait by the number of boxes.
-power_phase() { # power_phase <verb> <box...> — nonzero if any box was refused or never went down
+# power_phase <verb> <box...> — nonzero if any box was refused or never went down. The boxes go in
+# BATCHES of as many as this shell can hold reservations for (three: two descriptors a box, below
+# bash 3.2's save slot). Each batch is reserved, acted on and confirmed down before its locks are
+# released and the next is reserved, so a reservation still spans its box's effect, and `hibernate
+# all` reaches every box of a lab that has outgrown one batch: elite made it four PCs, and was
+# refused for want of a descriptor until this. --force reserves nothing, so it takes no batches.
+power_phase() {
+  local verb=$1 rc=0 per=$(( (LOCK_FD_LIMIT - LOCK_FD_BASE + 1) / 2 )); shift
+  if [ "$FORCE" = 1 ]; then power_batch "$verb" "$@"; return; fi
+  while [ $# -gt 0 ]; do
+    power_batch "$verb" "${@:1:$per}" || rc=1
+    if [ $# -gt "$per" ]; then shift "$per"; else shift $#; fi
+  done
+  return $rc
+}
+
+power_batch() { # power_batch <verb> <box...> — one batch of power_phase, its locks released at the end
   local verb=$1; shift
   local box fd=$LOCK_FD_BASE rc=0 i acted=() fds=() kept=() confirming=() refused=() measured=()
   for box in "$@"; do
@@ -982,7 +1016,7 @@ power_phase() { # power_phase <verb> <box...> — nonzero if any box was refused
     if [ "$FORCE" = 1 ]; then acted+=("$box"); continue; fi
     # Out of descriptors below bash 3.2's save slot: refuse rather than act on a box this shell
     # cannot hold. A reservation it cannot make is exactly the state the interlock exists to rule
-    # out, and the ceiling is well clear of the three boxes the host table names.
+    # out. power_phase hands a batch no more boxes than fit, so this is a guard and not a path.
     if [ $((fd + 1)) -gt "$LOCK_FD_LIMIT" ]; then
       echo "  $verb REFUSED on $box: no descriptor left to reserve it with (at most $(( (LOCK_FD_LIMIT - LOCK_FD_BASE + 1) / 2 )) boxes per command)"
       refused+=("$box"); continue
@@ -1030,6 +1064,10 @@ power_phase() { # power_phase <verb> <box...> — nonzero if any box was refused
     echo "$verb REFUSED on: ${measured[*]} ($MEASURED_HINT)"
     rc=1
   fi
+  # The batch's effect is confirmed, or has failed and been said: its reservations end here, where
+  # a single batch's used to end with the process a moment later, and the next batch gets the
+  # descriptors. Closing one a measured box already gave back is a no-op.
+  for i in ${fds[@]+"${fds[@]}"}; do eval "exec $i>&- $((i + 1))>&-"; done
   return $rc
 }
 
