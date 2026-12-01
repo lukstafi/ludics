@@ -216,17 +216,22 @@ check 'Linux-configured dual boot reports WSL when its guest answered' '[ "$rc" 
 # woken by hand, often the one box awake -- beside rog and minix. Nothing else has a default: a bare
 # `wake-lab.sh`, typed to see the usage, woke rog and minix on 2026-09-24.
 cat >"$tmp/lab-hosts.sh" <<'HOSTS'
-mac_of() { case "$1" in rog) echo aa:bb:cc:00:00:02 ;; minix) echo aa:bb:cc:00:00:03 ;; tuf) echo aa:bb:cc:00:00:06 ;; macbook) echo aa:bb:cc:00:00:07 ;; *) return 1 ;; esac; }
-eth_mac_of() { case "$1" in rog|minix) mac_of "$1" ;; *) return 1 ;; esac; }
-ip_of() { case "$1" in rog) echo 192.0.2.30 ;; minix) echo 192.0.2.31 ;; tuf) echo 192.0.2.32 ;; macbook) echo 192.0.2.36 ;; *) return 1 ;; esac; }
-kind_of() { case "$1" in rog|minix|tuf) echo linux ;; macbook) echo macos ;; *) return 1 ;; esac; }
+mac_of() { case "$1" in rog) echo aa:bb:cc:00:00:02 ;; minix) echo aa:bb:cc:00:00:03 ;; tuf) echo aa:bb:cc:00:00:06 ;; macbook) echo aa:bb:cc:00:00:07 ;; elite) echo aa:bb:cc:00:00:09 ;; *) return 1 ;; esac; }
+eth_mac_of() { case "$1" in rog|minix|elite) mac_of "$1" ;; *) return 1 ;; esac; }
+ip_of() { case "$1" in rog) echo 192.0.2.30 ;; minix) echo 192.0.2.31 ;; tuf) echo 192.0.2.32 ;; macbook) echo 192.0.2.36 ;; elite) echo 192.0.2.38 ;; *) return 1 ;; esac; }
+kind_of() { case "$1" in rog|minix|tuf) echo linux ;; macbook) echo macos ;; elite) echo wsl ;; *) return 1 ;; esac; }
 HOSTS
-out=$(WAKE_LAB_HOSTS="$tmp/lab-hosts.sh" SSH_UP=1 "$tmp/wake-lab.sh" status 2>&1); rc=$?
-check 'bare status reads every box, tuf and macbook included' '[ "$rc" = 0 ] && [[ "$out" == *"
+# elite boots Windows and nothing else, so the whole lab includes a WSL box and a bare status loads
+# the adapter: this one read runs from a directory that has it, and the rest of the native path
+# goes on running from the one that does not.
+mkdir "$tmp/lab"; cp "$here/wake-lab.sh" "$here/wake-lab-wsl.sh" "$tmp/lab/"
+out=$(WAKE_LAB_HOSTS="$tmp/lab-hosts.sh" SSH_UP=1 "$tmp/lab/wake-lab.sh" status 2>&1); rc=$?
+check 'bare status reads every box, tuf, macbook and the Windows-only elite included' '[ "$rc" = 0 ] && [[ "$out" == *"
 rog "*"os=--"* ]] && [[ "$out" == *"
 minix "*"os=--"* ]] && [[ "$out" == *"
 tuf "*"os=linux  linux=UP"* ]] && [[ "$out" == *"
-macbook"*"os=--  mac=--"* ]]'
+macbook"*"os=--  mac=--"* ]] && [[ "$out" == *"
+elite "*"lan=--  win=--  wsl=--  os=--"* ]]'
 # Every verb but status, given no box, prints the usage and exits 2 with nothing sent: no router
 # query, no packet, no ssh, no lock. '' is the bare invocation; `--wait --wsl` is a wake with flags
 # and still no box. The box-free unhold and lock-path are refused too, before they read anything.
@@ -480,7 +485,8 @@ check 'endpoint-map prints each row as the box and its aliases, with no site tab
   '[ "$rc" = 0 ] && [ "$out" = "rog rog-nv-linux rog-nv-win rog-nv-wsl rog-lan
 minix minix-amd-linux minix-amd-win minix-amd-wsl minix-lan
 tuf tuf-amd-linux tuf-amd-win tuf-amd-wsl
-macbook macbook-pro" ] && [ ! -s "$SSH_LOG" ]'
+macbook macbook-pro
+elite elite-nv-win elite-nv-wsl elite-lan" ] && [ ! -s "$SSH_LOG" ]'
 out=$(WAKE_LAB_HOSTS="$tmp/absent.sh" "$tmp/wake-lab.sh" endpoint-map rog 2>&1); rc=$?
 check '...takes no box' '[ "$rc" = 2 ] && [[ "$out" == *"endpoint-map takes no arguments"* ]]'
 out=$(WAKE_LAB_HOSTS="$tmp/absent.sh" "$tmp/nova-bad-11/wake-lab.sh" endpoint-map 2>/dev/null); rc=$?

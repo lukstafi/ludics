@@ -2474,6 +2474,7 @@ mac_of() { case "$1" in
   minix) echo aa:bb:cc:00:00:03 ;;
   tuf)  echo aa:bb:cc:00:00:05 ;;
   macbook) echo aa:bb:cc:00:00:07 ;;
+  elite) echo aa:bb:cc:00:00:09 ;;
   *) return 1 ;; esac; }
 eth_mac_of() { [ "$1" != macbook ] && mac_of "$1"; }
 ip_of() { case "$1" in
@@ -2481,15 +2482,17 @@ ip_of() { case "$1" in
   minix) echo 10.0.0.2 ;;
   tuf)  echo 10.0.0.3 ;;
   macbook) echo 10.0.0.4 ;;
+  elite) echo 10.0.0.5 ;;
   *) return 1 ;; esac; }
 kind_of() { case "$1" in
-  rog|minix|tuf) echo wsl ;;
+  rog|minix|tuf|elite) echo wsl ;;
   macbook) echo macos ;;
   *) return 1 ;; esac; }
 HOSTS3
 out=$(env WAKE_LAB_HOSTS="$TMP/hosts3.sh" "$WL" status all 2>&1); rc=$?
 [ "$rc" -eq 0 ] && grep -Eq '^tuf[[:space:]]' <<<"$out" && ! grep -Eq '^asus[[:space:]]' <<<"$out" \
-  && ok "all expands to the renamed TUF box, with no separate ASUS target" \
+  && grep -Eq '^elite[[:space:]].* lan=.* win=.* wsl=' <<<"$out" && ! grep -Eq '^elite[[:space:]].*linux=' <<<"$out" \
+  && ok "all expands to the renamed TUF box, with no separate ASUS target, and to the Windows-only elite with no linux probe" \
   || ko "all still uses a stale laptop name (rc=$rc) -- $out"
 env WAKE_LAB_HOSTS="$TMP/hosts3.sh" WAKE_LAB_LOCK_DIR="$LOCKS" WAKE_LAB_DOWN_WAIT_SECONDS=60 \
     SSH_UP="rog-lan rog-nv-win minix-lan minix-amd-win tuf-amd-win" \

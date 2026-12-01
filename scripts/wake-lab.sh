@@ -7,7 +7,8 @@
 #   2. A magic packet sent directly from this Mac (broadcast, UDP ports 7 and 9).
 #
 # Usage:
-#   wake-lab.sh rog|minix|tuf|macbook|all wake the named boxes (all: every box in the endpoint map)
+#   wake-lab.sh rog|minix|tuf|macbook|elite|all
+#                                         wake the named boxes (all: every box in the endpoint map)
 #   wake-lab.sh --wait [--wsl] rog        wake, then poll until configured OS answers, and on a
 #                                         linux box until its own ssh to the anchor works too
 #                                         (WAKE_LAB_ANCHOR, default mac-studio; "the anchor leg")
@@ -110,6 +111,13 @@ HOSTS_SVC=urn:dslforum-org:service:Hosts:1
 #   DarkWake too, and goes back to sleep within a minute, so `--wait` declares user activity once
 #   it answers (mac_full_wake: the power log then reads "DarkWake to FullWake ... due to HID
 #   Activity"); `hibernate` and `down` stay refused, since nothing wakes it back.
+# * elite (an HP Elite Mini 800 G9, added 2026-12-01) boots Windows and nothing else: its row has
+#   win, wsl and lan with no linux endpoint, its kind is wsl for good, and the boot-* verbs refuse
+#   it as no dual-boot box. Its guest is registered as `Ubuntu`, the name the adapter starts; a
+#   plain `wsl --install Ubuntu-26.04` registers as `Ubuntu-26.04`, which nothing here would find
+#   (`--name Ubuntu` at install). `kick-wsl --hold` and `unhold` were verified on it that day. It
+#   is a Modern Standby machine (S0 Low Power Idle, no S3), cabled; waking it from hibernate or
+#   from a shutdown has NOT been tested yet.
 # * Both boxes wake from a full shutdown (S5), not just from sleep — verified 2026-08-15 on both,
 #   after enabling the `Wake Up` item on minix's BIOS SECOND setup screen (not under Advanced).
 #   "Powered off" is a normal starting state for a wake, not a reason to expect failure.
@@ -209,6 +217,7 @@ ENDPOINT_MAP=(
   "minix linux=minix-amd-linux win=minix-amd-win wsl=minix-amd-wsl lan=minix-lan"
   "tuf   linux=tuf-amd-linux   win=tuf-amd-win   wsl=tuf-amd-wsl"    # cabled, no WoL: manual wake
   "macbook mac=macbook-pro"                                            # Wi-Fi: wakes from sleep on AC
+  "elite win=elite-nv-win wsl=elite-nv-wsl lan=elite-lan"             # Windows + WSL only, no dual boot
 )
 
 endpoints_of() { # endpoints_of <box> -- that box's row, less its name; 1 when the map has none
@@ -982,7 +991,8 @@ power_phase() { # power_phase <verb> <box...> — nonzero if any box was refused
     if [ "$FORCE" = 1 ]; then acted+=("$box"); continue; fi
     # Out of descriptors below bash 3.2's save slot: refuse rather than act on a box this shell
     # cannot hold. A reservation it cannot make is exactly the state the interlock exists to rule
-    # out, and the ceiling is well clear of the three boxes the host table names.
+    # out. The ceiling is three boxes a command, and the lab has outgrown it: `sleep all` holds
+    # the first three it can reserve and refuses the rest by name, so those take a second command.
     if [ $((fd + 1)) -gt "$LOCK_FD_LIMIT" ]; then
       echo "  $verb REFUSED on $box: no descriptor left to reserve it with (at most $(( (LOCK_FD_LIMIT - LOCK_FD_BASE + 1) / 2 )) boxes per command)"
       refused+=("$box"); continue
