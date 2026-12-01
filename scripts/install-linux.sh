@@ -848,6 +848,7 @@ main() {
   export PATH="$HOME/.local/bin:$HOME/.bun/bin:$PATH"
   installer codex https://chatgpt.com/codex/install.sh sh
   installer claude https://claude.ai/install.sh bash
+  installer agy https://antigravity.google/cli/install.sh bash
   installer bun https://bun.com/install bash
   clone_if_missing lukstafi/ludics "$HOME/ludics" lukstafi/ludics-lite
   local skill
@@ -930,7 +931,7 @@ main() {
       fi
     done
   fi
-  if ask 'Log into GitHub, Codex and Claude now?'; then
+  if ask 'Log into GitHub, Codex, Claude and Antigravity now?'; then
     # The fleet's one GitHub PAT (per-box OAuth logins revoked each other). The token file is
     # copied from the anchor by hand; this installer never writes it.
     if [[ -r $HOME/.config/fleet/gh-token.sh ]]; then
@@ -946,6 +947,16 @@ main() {
     fi
     codex login
     claude auth login
+    # Antigravity has no login subcommand: its first interactive run signs in. Over SSH it keeps a
+    # token file of its own, the one a headless worker reads; a run at the console signs in to the
+    # desktop keyring instead, which no worker sees. So the sign-in is offered only over SSH.
+    if [[ -n ${SSH_CONNECTION:-} ]]; then
+      printf 'Antigravity: sign in at its prompt, then quit it.\n'
+      agy || printf 'agy exited %s; run it again to check the sign-in.\n' "$?"
+    else
+      printf 'Antigravity sign-in skipped: this is not an SSH session, and a console sign-in is not the one workers read.\n'
+      printf 'From a console, once SSH works: ssh -t %q agy\n' "$box"
+    fi
   fi
   if ! git config --global user.name >/dev/null; then
     prompt 'Git author name' 'Lukasz Stafiniak'; git config --global user.name "$REPLY"
@@ -996,8 +1007,9 @@ main() {
   fi
   printf '\nSetup stages finished. Open a new login shell before using the tools.\n'
   printf 'Next: register this endpoint in the hub Flotilla config and coordinator roster.\n'
-  printf 'Verify from the hub: ssh %q '\''command -v codex claude bun opam; printf "%%s\\n" "$FLEET_LOCAL_BOX"'\''\n' "$box"
-  printf 'Then run fleet-worker.sh preflight %q --codex (and without --codex for Claude).\n' "$box"
+  printf 'Verify from the hub: ssh %q '\''command -v codex claude agy bun opam; printf "%%s\\n" "$FLEET_LOCAL_BOX"'\''\n' "$box"
+  printf 'Then run fleet-worker.sh preflight %q --codex (without --codex for Claude, and with --gemini for Antigravity,\n' "$box"
+  printf 'which is the check that its headless sign-in works).\n'
 }
 
 # Sourceable for isolated helper tests; importing this file never installs anything.
