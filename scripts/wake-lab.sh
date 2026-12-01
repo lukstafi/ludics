@@ -117,14 +117,16 @@ HOSTS_SVC=urn:dslforum-org:service:Hosts:1
 #   plain `wsl --install Ubuntu-26.04` registers as `Ubuntu-26.04`, which nothing here would find
 #   (`--name Ubuntu` at install). `kick-wsl --hold` and `unhold` were verified on it that day.
 #   It wakes from a full shutdown and from nothing else (all 2026-12-01). After `down`, a wake
-#   sent 13 min later had ssh answering in 40 s, but one sent a minute after the shutdown took
-#   five minutes to: past `--wait`'s default, which said "did NOT wake" over a box that then came
-#   up, so give a wake that soon after a `down` WAKE_LAB_WAIT_SECONDS=600. With no packet it
-#   stayed down (13 min watched). `hibernate` strands it until someone presses its power button:
-#   three tries, the last a wake sent 7 min in and waited on for 10. It is a Modern Standby
-#   machine (S0 Low Power Idle, no S3), Windows lists its I219-LM under no programmable wake
-#   device, and the BIOS setting (Wake On LAN) covers power-off alone. `sleep` there is untested:
-#   treat it as hibernate until it is.
+#   sent a minute later has ssh answering in 40 s, with Intel AMT off in its BIOS, which is how
+#   it is set now. With AMT on, the factory setting, that same wake took five minutes: past
+#   `--wait`'s default, which said "did NOT wake" over a box that then came up (one sent 13 min
+#   after the shutdown took 40 s even then). So a slow wake there means AMT is back on, as a
+#   firmware reset would leave it. With no packet it stayed down (13 min watched). `hibernate`
+#   strands it until someone presses its power button: four tries, AMT on and off, one of them a
+#   wake sent 7 min in and waited on for 10. It is a Modern Standby machine (S0 Low Power Idle, no
+#   S3), Windows lists its I219-LM under no programmable wake device, its BIOS has no sleep-state
+#   setting, and Wake On LAN there covers power-off alone. `sleep` is untested: treat it as
+#   hibernate until it is.
 # * Both boxes wake from a full shutdown (S5), not just from sleep — verified 2026-08-15 on both,
 #   after enabling the `Wake Up` item on minix's BIOS SECOND setup screen (not under Advanced).
 #   "Powered off" is a normal starting state for a wake, not a reason to expect failure.
