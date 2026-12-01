@@ -93,8 +93,9 @@ does not tell us the target Unix username.
 - Optional interactive Codex/Claude/Antigravity login, git routed through the PAT, and SSH key
   provisioning. If Codex login cannot open a callback over SSH, use `codex login --device-auth`.
   Antigravity has no login subcommand: the step runs `agy`, whose first interactive run signs in,
-  and it has to be a run over SSH (`ssh -t <box> agy`), since that keeps the token file headless
-  workers read.
+  and only when the installer itself runs over SSH, since that run keeps the token file headless
+  workers read. From the local console it prints `ssh -t <box> agy` to run later instead.
+  `fleet-worker.sh preflight <box> --gemini` is the check that the sign-in took.
 - Optional `~/ocannl-staging`, upstream `ahrefs/ocannl`, a named OCaml **5.5.1**
   switch, test/dev dependencies from the project opam files, and a build.
   The switch becomes the opam default; existing switches are retained.
