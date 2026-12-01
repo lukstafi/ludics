@@ -14,7 +14,7 @@
 # likewise fictitious, from RFC 5737's documentation range (192.0.2.0/24) rather than from any
 # real LAN: a template carrying the author's leases would be site data by another name.
 #
-# The box names must be the ones the script knows: rog, minix, tuf, macbook -- each needs a row in the
+# The box names must be the ones the script knows: rog, minix, tuf, macbook, elite -- each needs a row in the
 # endpoint map (ENDPOINT_MAP in wake-lab.sh), which holds the box's ssh aliases, so this file
 # never names one. Each function echoes the value(s) for a known box and returns 1 for anything
 # else; all four are required.
@@ -29,6 +29,7 @@ mac_of() { case "$1" in
   minix) echo 00:00:00:00:00:03 00:00:00:00:00:04 ;;  # Wi-Fi, Ethernet
   tuf)   echo 00:00:00:00:00:05 00:00:00:00:00:06 ;;  # Wi-Fi, Ethernet (no WoL): manual wake
   macbook) echo 00:00:00:00:00:07 ;;                  # Wi-Fi (its hardware MAC, Private Wi-Fi Address off)
+  elite) echo 00:00:00:00:00:08 00:00:00:00:00:09 ;;  # Wi-Fi, Ethernet
   *) return 1 ;; esac; }
 
 # The MAC of the NIC that wakes the box — the Ethernet one on a PC, the Wi-Fi one on a Mac, which
@@ -40,6 +41,7 @@ eth_mac_of() { case "$1" in
   rog)   echo 00:00:00:00:00:02 ;;
   minix) echo 00:00:00:00:00:04 ;;
   macbook) echo 00:00:00:00:00:07 ;;  # Wi-Fi: from sleep only, never from a shutdown
+  elite) echo 00:00:00:00:00:09 ;;
   *) return 1 ;; esac; }
 
 # The LAN IP of each box's cabled NIC. Nothing in wake-lab.sh calls this today — the -lan ssh
@@ -50,6 +52,7 @@ ip_of() { case "$1" in
   minix) echo 192.0.2.31 ;;  # Ethernet
   tuf)   echo 192.0.2.35 ;;  # Ethernet, no WoL; its Wi-Fi lease is a different address
   macbook) echo 192.0.2.36 ;;  # Wi-Fi
+  elite) echo 192.0.2.38 ;;  # Ethernet
   *) return 1 ;; esac; }
 
 # The OS reached after a magic packet depends on the box's boot selection. Set this to the
@@ -59,4 +62,5 @@ kind_of() { case "$1" in
   rog|minix) echo linux ;;  # set to wsl if the box boots Windows/WSL instead
   tuf)       echo linux ;;
   macbook)   echo macos ;;  # a Mac boots nothing else
+  elite)     echo wsl ;;    # Windows + WSL only: its row has no linux endpoint
   *) return 1 ;; esac; }

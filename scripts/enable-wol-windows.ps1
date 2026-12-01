@@ -1,4 +1,4 @@
-# Enable Wake-on-LAN on a Windows box. Run ELEVATED (admin PowerShell) on rog / minix.
+# Enable Wake-on-LAN on a Windows box. Run ELEVATED (admin PowerShell) on the box itself.
 #   powershell -ExecutionPolicy Bypass -File enable-wol-windows.ps1
 # BIOS/UEFI still has the final say: enable "Wake on LAN" / "Power On by PCI-E" there too.
 
@@ -28,18 +28,21 @@ foreach ($nic in Get-NetAdapter -Physical | Where-Object { $_.MediaType -eq '802
 
   # 3. Vendor advanced properties — names vary by driver; set whichever exist. Only a magic
   # packet may wake the machine; pattern and link triggers are disabled with the power savers.
+  # A value is a list where drivers spell it differently, and the first one this driver lists is
+  # the one set: Intel's I219 takes Energy Efficient Ethernet as Off/On, and refused 'Disabled'.
   $advancedSettings = [ordered]@{
-    'Wake on Magic Packet'      = 'Enabled'
-    'Wake on pattern match'     = 'Disabled'
-    'WakeOnLink'                = 'Disabled'
-    'Energy Efficient Ethernet' = 'Disabled'
-    'Green Ethernet'            = 'Disabled'
-    'Ultra Low Power Mode'      = 'Disabled'
+    'Wake on Magic Packet'      = @('Enabled')
+    'Wake on pattern match'     = @('Disabled')
+    'WakeOnLink'                = @('Disabled')
+    'Energy Efficient Ethernet' = @('Disabled', 'Off')
+    'Green Ethernet'            = @('Disabled')
+    'Ultra Low Power Mode'      = @('Disabled')
   }
   foreach ($kw in $advancedSettings.Keys) {
     $p = Get-NetAdapterAdvancedProperty -Name $nic.Name -DisplayName $kw -ErrorAction SilentlyContinue
     if ($p) {
-      $val = $advancedSettings[$kw]
+      $val = $advancedSettings[$kw] | Where-Object { $p.ValidDisplayValues -contains $_ } | Select-Object -First 1
+      if (-not $val) { $val = $advancedSettings[$kw][0] }   # none listed: let the driver say so below
       try {
         Set-NetAdapterAdvancedProperty -Name $nic.Name -DisplayName $kw -DisplayValue $val
         Write-Host "  $kw -> $val"
@@ -63,4 +66,4 @@ Write-Host "`n== Devices currently armed to wake the system =="
 powercfg /devicequery wake_armed
 
 Write-Host "`nDone. Shut down fully (shutdown /s /t 0), then test from the Mac:"
-Write-Host "  ~/bin/wake-lab.sh --wait <rog-or-minix>"
+Write-Host "  ~/bin/wake-lab.sh --wait <box>"
