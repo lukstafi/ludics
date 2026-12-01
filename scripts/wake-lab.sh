@@ -892,8 +892,8 @@ reservations_fields() { # reservations_fields <box>
 # returns. `exec` reports success, `flock` then fails on a descriptor that is no longer there, and
 # the box reads as reserved by somebody else. It cost a run of the suite to find; the cases pin it.
 # The cost is a ceiling on how many locks one process can hold at once, and `power_phase` is the
-# only caller that holds more than one box's worth — hence the refusal there rather than a silent
-# reservation this shell cannot actually make.
+# only caller that holds more than one box's worth — hence its batches, and the refusal under them
+# rather than a silent reservation this shell cannot actually make.
 LOCK_FD_BASE=4         # the lowest descriptor a multi-box reservation may use
 LOCK_FD_LIMIT=9        # ...and the highest, one below bash 3.2's save slot
 
@@ -972,7 +972,23 @@ MEASURED_HINT="an exclusive measurement holds the box, or the registry could not
 # arrangement where "reserved" and "still acting" cannot come apart. It is also the simpler one —
 # a flat loop rather than a recursion — and it keeps the confirmation concurrent, against one
 # deadline, where confirming box by box would multiply the worst-case wait by the number of boxes.
-power_phase() { # power_phase <verb> <box...> — nonzero if any box was refused or never went down
+# power_phase <verb> <box...> — nonzero if any box was refused or never went down. The boxes go in
+# BATCHES of as many as this shell can hold reservations for (three: two descriptors a box, below
+# bash 3.2's save slot). Each batch is reserved, acted on and confirmed down before its locks are
+# released and the next is reserved, so a reservation still spans its box's effect, and `hibernate
+# all` reaches every box of a lab that has outgrown one batch: elite made it four PCs, and was
+# refused for want of a descriptor until this. --force reserves nothing, so it takes no batches.
+power_phase() {
+  local verb=$1 rc=0 per=$(( (LOCK_FD_LIMIT - LOCK_FD_BASE + 1) / 2 )); shift
+  if [ "$FORCE" = 1 ]; then power_batch "$verb" "$@"; return; fi
+  while [ $# -gt 0 ]; do
+    power_batch "$verb" "${@:1:$per}" || rc=1
+    if [ $# -gt "$per" ]; then shift "$per"; else shift $#; fi
+  done
+  return $rc
+}
+
+power_batch() { # power_batch <verb> <box...> — one batch of power_phase, its locks released at the end
   local verb=$1; shift
   local box fd=$LOCK_FD_BASE rc=0 i acted=() fds=() kept=() confirming=() refused=() measured=()
   for box in "$@"; do
@@ -991,8 +1007,7 @@ power_phase() { # power_phase <verb> <box...> — nonzero if any box was refused
     if [ "$FORCE" = 1 ]; then acted+=("$box"); continue; fi
     # Out of descriptors below bash 3.2's save slot: refuse rather than act on a box this shell
     # cannot hold. A reservation it cannot make is exactly the state the interlock exists to rule
-    # out. The ceiling is three boxes a command, and the lab has outgrown it: `sleep all` holds
-    # the first three it can reserve and refuses the rest by name, so those take a second command.
+    # out. power_phase hands a batch no more boxes than fit, so this is a guard and not a path.
     if [ $((fd + 1)) -gt "$LOCK_FD_LIMIT" ]; then
       echo "  $verb REFUSED on $box: no descriptor left to reserve it with (at most $(( (LOCK_FD_LIMIT - LOCK_FD_BASE + 1) / 2 )) boxes per command)"
       refused+=("$box"); continue
@@ -1040,6 +1055,10 @@ power_phase() { # power_phase <verb> <box...> — nonzero if any box was refused
     echo "$verb REFUSED on: ${measured[*]} ($MEASURED_HINT)"
     rc=1
   fi
+  # The batch's effect is confirmed, or has failed and been said: its reservations end here, where
+  # a single batch's used to end with the process a moment later, and the next batch gets the
+  # descriptors. Closing one a measured box already gave back is a no-op.
+  for i in ${fds[@]+"${fds[@]}"}; do eval "exec $i>&- $((i + 1))>&-"; done
   return $rc
 }
 

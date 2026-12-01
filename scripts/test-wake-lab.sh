@@ -2519,6 +2519,24 @@ while ! lock_free rog || ! lock_free minix || ! lock_free tuf; do
   sleep 1
 done
 
+# FOUR boxes are one more than a shell can reserve at once, so they go in two batches: the first
+# three reserved, acted on and confirmed before their locks are released and the fourth is
+# reserved. Before the batches the fourth was refused for want of a descriptor, which is what
+# `hibernate all` did to elite the day it joined. Every box stays up here, so each batch's
+# confirmation runs out its (zero) wait and the command exits 1 with nothing left held.
+: > "$SSH_LOG"
+out=$(env WAKE_LAB_HOSTS="$TMP/hosts3.sh" WAKE_LAB_LOCK_DIR="$LOCKS" WAKE_LAB_DOWN_WAIT_SECONDS=0 \
+    SSH_UP="rog-lan rog-nv-win minix-lan minix-amd-win tuf-amd-win elite-lan elite-nv-win" \
+    "$WL" hibernate rog minix tuf elite 2>&1 8>&-); rc=$?
+[ "$(grep -c 'shutdown /h' "$SSH_LOG")" = 4 ] && grep -q 'elite.*shutdown /h' "$SSH_LOG" && ! grep -q 'REFUSED' <<<"$out" \
+  && ok "a fourth box is acted on in a second batch, none refused for want of a descriptor (rc=$rc)" \
+  || ko "four boxes in one command did not all get their hibernate (rc=$rc) -- $out -- $(grep -c 'shutdown /h' "$SSH_LOG") sent"
+[ "$(grep -c '^confirming' <<<"$out")" = 2 ] \
+  && ok "...each batch confirmed on its own, the first before the second was reserved" \
+  || ko "the four boxes were not confirmed as two batches -- $out"
+lock_free rog && lock_free minix && lock_free tuf && lock_free elite \
+  && ok "...and nothing is left held when the command ends" \
+  || ko "a batch's lock outlived the command"
 # The path is the whole contract with the sweep, so it must not need the site table: the harness
 # asking where to put its flock runs from a checkout with no business holding this lab's MACs.
 out=$(env WAKE_LAB_HOSTS="$TMP/absent.sh" WAKE_LAB_LOCK_DIR="$LOCKS" "$WL" lock-path minix 2>&1); rc=$?
