@@ -626,7 +626,7 @@ class WindowsOnlySteps(unittest.TestCase):
                 if name == "script" and failure == "interrupt":
                     raise KeyboardInterrupt()
                 if name == "script" and failure == "local-cap":
-                    raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+                    raise subprocess.TimeoutExpired(argv, kwargs["timeout"], output=b"runner_pid=7 cap_seconds=17\n")
                 rc = 1 if failure == {"--wait": "wake", "stage": "stage", "script": "script"}.get(name) else 0
                 out = f"observed_sha: {A}\n" if name == "stage" else ""
                 if name == "script":  # the driver's own lines, as windows-driver.ps1 prints them
@@ -647,6 +647,8 @@ class WindowsOnlySteps(unittest.TestCase):
             if os.path.exists(plan.transcript + ".conclude.json"):
                 with open(plan.transcript + ".conclude.json") as c:
                     conclusion = json.load(c)
+            with open(plan.transcript) as t:
+                self.transcript = t.read()
             return rc, calls, conclusion, said.getvalue()
 
     def test_the_paths(self) -> None:
@@ -668,6 +670,8 @@ class WindowsOnlySteps(unittest.TestCase):
                 self.assertEqual((got_rc, got_calls), (rc, calls))
                 self.assertNotIn("boot-", " ".join(got_calls))
                 self.assertNotIn("NEEDS A PERSON", said)
+                if failure in ("local-cap", "ssh-drop"):
+                    self.assertIn("runner_pid=7", self.transcript, "the pid reconciliation looks for is kept")
                 if verdict is None:
                     self.assertIsNone(conclusion)
                     self.assertIn("no boot to undo" if failure == "interrupt" else "not confirmed ended", said)

@@ -424,9 +424,13 @@ class Log:
                 if out:
                     self.note(out.removesuffix("\n"))
                 rc = done.returncode
-        except subprocess.TimeoutExpired:
+        except subprocess.TimeoutExpired as exc:
             self.timed_out = True
             rc = 124
+            if capture and exc.stdout:  # run() hands back what the child printed before the kill
+                partial = exc.stdout if isinstance(exc.stdout, bytes) else exc.stdout.encode("utf-8", "surrogateescape")
+                out = partial.decode("utf-8", "surrogateescape")
+                self.note(out.removesuffix("\n"))
         except OSError as exc:
             self.note(str(exc))
             rc = 127
