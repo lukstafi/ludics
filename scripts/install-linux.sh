@@ -821,7 +821,7 @@ main() {
   [[ $box =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ && $box != *wsl* ]] || fail 'Use a native hostname, not a user@host or WSL alias.'
   # Native fleet names verified with tailscale status on mac-studio.
   # fleet-worker.sh's DEFAULT_BOXES, restated: env.sh exports a roster only where it differs.
-  local site_boxes='mac-studio rog-nv-linux minix-amd-linux tuf-amd-linux macbook-pro'
+  local site_boxes='mac-studio rog-nv-linux minix-amd-linux tuf-amd-linux macbook-pro elite-nv-wsl'
   local default_boxes=$site_boxes
   if [[ " $default_boxes " != *" $box "* ]]; then default_boxes+=" $box"; fi
   prompt 'Fleet endpoints, space separated (same roster on every coordinator)' "$default_boxes"

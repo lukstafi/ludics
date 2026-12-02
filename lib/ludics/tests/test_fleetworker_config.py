@@ -19,7 +19,7 @@ class Knobs(unittest.TestCase):
     def test_the_site_slot_default_follows_the_roster_as_a_word_set(self) -> None:
         # ludics-lite#329: an exported roster equal to the default, in any order or spacing or
         # over several lines, is the default roster; a custom one has one slot everywhere.
-        for boxes in (None, "tuf-amd-linux  mac-studio macbook-pro\nminix-amd-linux rog-nv-linux mac-studio"):
+        for boxes in (None, "tuf-amd-linux  mac-studio macbook-pro\nminix-amd-linux rog-nv-linux mac-studio elite-nv-wsl"):
             env = {} if boxes is None else {"FLEET_BOXES": boxes}
             cfg = load_config(SCRIPT, env, host="h")
             self.assertTrue(cfg.default_roster, boxes)

@@ -32,8 +32,9 @@
 #   wake-lab.sh boot-linux --as=ID box    ...and back: reboot it (or wake it) into Ubuntu; both are
 #                                         reboots, so a desktop session's open apps close with them
 #   wake-lab.sh --list                    dump the router's host table
-#   wake-lab.sh endpoint-map              print each box's row of the endpoint map as data, the box
-#                                         and then its ssh aliases; needs no site table, takes no box
+#   wake-lab.sh endpoint-map [--roles]    print each box's row of the endpoint map as data, the box
+#                                         and then its ssh aliases (--roles: each as role=alias);
+#                                         needs no site table, takes no box
 # Every verb but `status` and `endpoint-map` needs a box (or `all`): with none, wake-lab.sh prints
 # this and exits 2, sending nothing. A bare invocation is what you type to see the usage, so it must never wake,
 # sleep or restart anything.
@@ -1779,10 +1780,14 @@ esac
 # loop and load_hosts, like lock-path: it takes no box and no option, and it answers from a checkout
 # that holds no site table. It answers only for a map every rule passes -- check_map whole, then
 # check_endpoints on each row with no kind to require -- so a reader never gets a row this script
-# itself would refuse to act on.
+# itself would refuse to act on. `--roles` keeps each alias's role (`win=rog-nv-win`), for
+# `execution windows-witness`, which must tell a box's native Windows route from its WSL guest and
+# a dual-boot box from one that boots Windows alone (ludics#1442, #1465).
 if [ "$VERB" = endpoint-map ]; then
-  if [ "$#" -ne 0 ]; then
-    printf '%s\n' "wake-lab.sh: endpoint-map takes no arguments; nothing was sent." >&2
+  roles=0
+  if [ "$#" = 1 ] && [ "$1" = --roles ]; then roles=1
+  elif [ "$#" -ne 0 ]; then
+    printf '%s\n' "wake-lab.sh: endpoint-map takes no arguments but --roles; nothing was sent." >&2
     exit 2
   fi
   check_map || exit 1
@@ -1791,7 +1796,7 @@ if [ "$VERB" = endpoint-map ]; then
     read -r t rest <<<"$r"
     read -r -a ws <<<"$rest"
     line=$t
-    for w in "${ws[@]}"; do line="$line ${w#*=}"; done
+    for w in "${ws[@]}"; do if [ "$roles" = 1 ]; then line="$line $w"; else line="$line ${w#*=}"; fi; done
     printf '%s\n' "$line"
   done
   exit 0

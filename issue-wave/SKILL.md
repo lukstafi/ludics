@@ -90,7 +90,7 @@ author's fleet (the header of `scripts/fleet-worker.sh` is the authoritative lis
 | Local state directory for each coordinator | `ISSUE_WAVE_STATE` |
 | State directory on the anchor for the leases and halts | `FLEET_ANCHOR_STATE`; every coordinator must resolve it to the same directory on the anchor |
 | Where a box keeps its run-time correctness slot locks (`execution slot`) | `FLEET_SLOT_STATE`; box-wide, deliberately not under the per-coordinator `ISSUE_WAVE_STATE`, and every agent on the box must resolve it to the same directory |
-| How many correctness executions may share a box AT RUN TIME (measurement is always exclusive) | `FLEET_BOX_CORRECTNESS_SLOTS` (`<box>=<n>` pairs; `mac-studio=6 rog-nv-linux=4 minix-amd-linux=4 tuf-amd-linux=3 macbook-pro=4` with the default roster, one slot otherwise) |
+| How many correctness executions may share a box AT RUN TIME (measurement is always exclusive) | `FLEET_BOX_CORRECTNESS_SLOTS` (`<box>=<n>` pairs; `mac-studio=6 rog-nv-linux=4 minix-amd-linux=4 tuf-amd-linux=3 macbook-pro=4` with the default roster, whose unnamed `elite-nv-wsl` has one; one slot everywhere otherwise) |
 | How many of those may hold the box's GPU at once | `FLEET_BOX_GPU_TOKENS` (`<box>=<n>` pairs; `rog-nv-linux=2` with the default roster, one per slot otherwise; a batch declared `execution slot --cpu` takes none) |
 
 The rest is prose in this file and is edited in place: the **sequencing plan** path and the
@@ -116,8 +116,11 @@ script; they are what the coordinator tells its workers.
   local launches on a desktop tmux server not started from an SSH session use Keychain directly,
   ludics#1358), `macbook-pro` (Metal, M4 Pro;
   wakes over Wi-Fi), `rog-nv-linux` (CUDA, 24
-  cores), `minix-amd-linux` (HIP, 32 cores; Radeon 8060S `gfx1151`, unified memory), and
-  `tuf-amd-linux` (HIP, 16 threads; discrete RX 7700S `gfx1102`; cabled but no Wake-on-LAN, manual wake).
+  cores), `minix-amd-linux` (HIP, 32 cores; Radeon 8060S `gfx1151`, unified memory),
+  `tuf-amd-linux` (HIP, 16 threads; discrete RX 7700S `gfx1102`; cabled but no Wake-on-LAN, manual wake),
+  and `elite-nv-wsl` (CUDA through WSL on an RTX 3050 Ti Laptop GPU with 4 GB, 24 threads, 15 GB in
+  the guest; the WSL guest of `elite`, a box that boots Windows and nothing else, so one slot and
+  the [WSL setup](references/wsl-boxes.md); not a measurement box).
   The site's `FLEET_BOXES` and `FLEET_HOSTNAME_MAP` must use the OS endpoint that `kind_of` and
   `wake-lab.sh status` report. The daily plan may still spell the same physical ROG or Minix
   box with its former `-wsl` suffix, and so may a worker's `EXECUTION_REQUEST`: translate only

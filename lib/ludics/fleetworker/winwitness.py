@@ -13,6 +13,19 @@ and ``wake-lab.sh status`` must then read ``os=linux``, and only then is the rec
 (``execution conclude``). Every child's command line and output go to the transcript, which is the
 evidence; one ``WITNESS`` line per step goes to stderr.
 
+THE WINDOWS-ONLY BOX (ludics#1465). A box whose endpoint-map row has no ``linux`` endpoint boots
+Windows and nothing else (``elite``). Its roster entry is its WSL guest (``elite-nv-wsl``), which
+holds the exclusive measurement in the Linux side's place, so nothing else runs in the guest while
+Windows runs the witness. ``wake-lab.sh --wait <host>`` (a Wake-on-LAN that waits for the box's
+Windows ssh, wake-lab's own bounded wait) stands where ``boot-windows`` stood, with the same
+deferral and failure path; THE STAGING and THE RUN are unchanged; and there is no ``boot-linux``,
+no ``os=linux`` proof and no exit 3, since no boot is left to undo. With no reboot to end the
+run, the record is concluded only when the driver's output says its run ended (``run_settled``:
+the runner's exit, or its timeout kill confirmed, or a refusal before any launch); a local cap, a
+dropped ssh or the driver's "cleanup unconfirmed" keeps the record, exit 4, to reconcile once the
+runner is stopped. Detached work the script itself started outlives the witness there, where a
+dual-boot box's reboot ended it.
+
 WHAT IS READ, a fail-closed allowlist; anything outside it refuses the call (exit 2) before the
 registry is asked or any box is touched:
 
@@ -24,8 +37,8 @@ registry is asked or any box is touched:
   blocks are read, by ``assign.read_blocks``'s rule with the markers ``WINDOWS_WITNESS_REQUEST`` and
   ``END_WINDOWS_WITNESS_REQUEST``. Exactly one block, one JSON object of BLOCK_FIELDS only.
   Required: ``request_id`` (``[A-Za-z0-9][A-Za-z0-9._-]*``), ``linux_host`` (any exact alias of the
-  configured box from the site file or ``wake-lab.sh endpoint-map``, resolved to the canonical fleet
-  host for the reservation and wake-lab calls), ``windows_host`` (any exact alias of that same box;
+  configured box from the site file or ``wake-lab.sh endpoint-map --roles``, resolved to the canonical
+  fleet host for the reservation and wake-lab calls), ``windows_host`` (any exact alias of that same box;
   SSH always connects to the site's ``windows_host``, never to the worker's raw string, so an alias
   on the box's row can never divert SSH to WSL or another host; an unmatched name is refused with
   the list of accepted names, and host distinctness is enforced on the resolved fleet host vs.
@@ -43,9 +56,10 @@ registry is asked or any box is touched:
   the box; resolved to the unique ``FLEET_BOXES`` entry that is an SSH endpoint on its row, since
   ``wake-lab.sh`` verifies reservations by endpoint) to its Windows facts, the selected entry of
   SITE_FIELDS only (the site's, never the project's or the worker's):
-  ``windows_host`` (required: the box's native Windows ssh alias, its ``win`` or ``lan`` route,
-  never its ``wsl`` one; the endpoint map lists every alias of a row without its role, so the site
-  names the SSH target, and it must be an alias on the box's row of ``wake-lab.sh endpoint-map``),
+  ``windows_host`` (required: the box's native Windows ssh alias, its ``win`` or ``lan`` route on
+  the box's row of ``wake-lab.sh endpoint-map --roles``, never its ``wsl`` or ``linux`` one, which
+  is refused (ludics#1442); the map's rows are read as ``<box> <role>=<alias>...``, a role one of
+  ROLES, and any other word refuses the map),
   ``aliases`` (optional: list of additional exact host aliases matching NAME accepted for this box,
   none belonging to another box in the endpoint map or another site entry),
   ``root`` (required: the directory each witness gets a fresh ``<root>/<request_id>`` in),
@@ -186,6 +200,7 @@ class Plan:
     reserve: dict[str, Any]
     stage_script: str
     transcript: str
+    boots: bool = True  # a dual-boot box; False: one that boots Windows alone (THE WINDOWS-ONLY BOX)
 
     @property
     def directory(self) -> str:
@@ -270,16 +285,28 @@ def block_problem(block: Any) -> str | None:
     return None
 
 
+ROLES = ("linux", "win", "wsl", "lan", "mac")
+WINDOWS_ROLES = ("win", "lan")  # a box's native Windows routes; never its wsl guest or linux boot
+
+
 @dataclass(frozen=True)
 class EndpointRow:
     box: str
     aliases: tuple[str, ...]
     endpoints: tuple[str, ...]
+    roles: tuple[tuple[str, str], ...] = ()  # (role, alias) as the row lists them
+
+    def role_of(self, alias: str) -> str | None:
+        return next((role for role, a in self.roles if a == alias), None)
+
+    def has_role(self, role: str) -> bool:
+        return any(r == role for r, _ in self.roles)
 
 
 def parse_endpoint_map(map_text: str) -> tuple[list[EndpointRow], dict[str, int]] | str:
-    """Parse ``wake-lab.sh endpoint-map`` into ``(rows, token -> row index)``, or a refusal.
-    Each non-empty row is ``<box> <alias>...``. A token appearing on two rows is refused."""
+    """Parse ``wake-lab.sh endpoint-map --roles`` into ``(rows, token -> row index)``, or a
+    refusal. Each non-empty row is ``<box> <role>=<alias>...``, a role one of ROLES and an alias a
+    NAME; anything else refuses the map, as does a token on two rows."""
     rows: list[EndpointRow] = []
     owner: dict[str, int] = {}
     for line in map_text.split("\n"):
@@ -287,14 +314,20 @@ def parse_endpoint_map(map_text: str) -> tuple[list[EndpointRow], dict[str, int]
         if not words:
             continue
         row_idx = len(rows)
-        aliases = tuple(dict.fromkeys(words))
-        endpoints = tuple(dict.fromkeys(words[1:]))
+        roles: list[tuple[str, str]] = []
+        for word in words[1:]:
+            role, sep, alias = word.partition("=")
+            if not sep or role not in ROLES or not NAME.fullmatch(alias):
+                return f"the endpoint map's row {words[0]} has {word}, not <role>=<alias> ({', '.join(ROLES)})"
+            roles.append((role, alias))
+        aliases = tuple(dict.fromkeys((words[0], *(a for _, a in roles))))
+        endpoints = tuple(dict.fromkeys(a for _, a in roles))
         for word in aliases:
             prev = owner.get(word)
             if prev is not None:
                 return f"the endpoint map puts {word} on both {rows[prev].box} and {words[0]}"
             owner[word] = row_idx
-        rows.append(EndpointRow(words[0], aliases, endpoints))
+        rows.append(EndpointRow(words[0], aliases, endpoints, tuple(roles)))
     return rows, owner
 
 
@@ -310,8 +343,8 @@ def _row_endpoint_problem(rows: list[EndpointRow], owner: dict[str, int],
 
 
 def endpoint_problem(map_text: str, linux_host: str, windows_host: str) -> str | None:
-    """``windows_host`` on ``linux_host``'s row of ``wake-lab.sh endpoint-map`` (a box, then its
-    aliases), or why not: a witness boots one box and must reach that same box's Windows."""
+    """``windows_host`` on ``linux_host``'s row of ``wake-lab.sh endpoint-map --roles`` (a box,
+    then its aliases), or why not: a witness boots one box and must reach that same box's Windows."""
     parsed = parse_endpoint_map(map_text)
     if isinstance(parsed, str):
         return parsed
@@ -361,6 +394,7 @@ class Log:
     def __init__(self, f: IO[str]) -> None:
         self.f = f
         self.lost = ""  # the first write the transcript refused; nothing after it is skipped for it
+        self.timed_out = False  # the last call's local cap ended it (its 124 is ours, not the child's)
 
     def note(self, text: str) -> None:
         """A line, or nothing when the transcript cannot take it (a full disk): a write never stops
@@ -379,6 +413,7 @@ class Log:
         which is copied to the transcript too). 124 is the cap, 127 a program that cannot start."""
         self.note(json.dumps({"argv": argv, "cap": cap}))
         out = ""
+        self.timed_out = False
         try:
             if not capture:
                 rc = subprocess.run(argv, stdout=self.f, stderr=self.f, timeout=cap, start_new_session=isolated).returncode
@@ -389,8 +424,12 @@ class Log:
                 if out:
                     self.note(out.removesuffix("\n"))
                 rc = done.returncode
-        except subprocess.TimeoutExpired:
+        except subprocess.TimeoutExpired as exc:
+            self.timed_out = True
             rc = 124
+            if capture and exc.stdout:  # run() hands back what the child printed before the kill
+                out = exc.stdout.decode("utf-8", "surrogateescape")
+                self.note(out.removesuffix("\n"))
         except OSError as exc:
             self.note(str(exc))
             rc = 127
@@ -460,15 +499,31 @@ class Attempt:
     launched: bool = False
     verdict_rc: int = 2
     failure: str = ""
+    settled: bool = True  # the driver confirmed its run ended (THE WINDOWS-ONLY BOX reads it)
+
+
+def run_settled(out: str, timed_out: bool) -> bool:
+    """Whether the driver's output says the run it owns has ended on Windows: it printed the
+    runner's exit or its confirmed timeout kill, or refused before it launched one, and never that
+    its cleanup was unconfirmed. A local cap or a dropped ssh is not that: Windows' sshd does not
+    reap a command tree whose client went away."""
+    if timed_out or "cleanup unconfirmed" in out:
+        return False
+    lines = out.splitlines()
+    if any(line.startswith("runner_exit=") for line in lines) or "TIMEOUT: owned process tree terminated" in lines:
+        return True
+    return not any(line.startswith("runner_pid=") for line in lines) and any(line.startswith("REFUSED:") for line in lines)
 
 
 def windows_part(log: Log, plan: Plan, pending: list[int], at: Attempt) -> None:
-    """boot-windows, then THE STAGING and THE RUN when Windows answered."""
+    """boot-windows (on a box that boots Windows alone, a wake that waits for Windows), then THE
+    STAGING and THE RUN when Windows answered."""
+    first = ["boot-windows", "--as=" + plan.request_id] if plan.boots else ["--wait"]
     with deferred(pending):
-        at.boot, _ = log.call([plan.site.wake, "boot-windows", "--as=" + plan.request_id, plan.linux_host], None, isolated=True)
-    step("boot-windows", f"exit {at.boot}")
+        at.boot, _ = log.call([plan.site.wake, *first, plan.linux_host], None, isolated=True)
+    step(first[0].removeprefix("--"), f"exit {at.boot}")
     if pending:
-        raise KeyboardInterrupt("cancelled during boot-windows")
+        raise KeyboardInterrupt("cancelled during " + first[0].removeprefix("--"))
     if at.boot != 0:
         return
     staged, out = log.call(["ssh", *SSH_OPTS, plan.windows_host, stage_command(plan.site)], plan.site.stage_cap,
@@ -478,7 +533,9 @@ def windows_part(log: Log, plan: Plan, pending: list[int], at: Attempt) -> None:
         return
     step("stage", f"{plan.checkout} at {plan.revision}")
     at.launched = True
-    at.verdict_rc, _ = log.call(["ssh", *SSH_OPTS, plan.windows_host, run_command(plan)], plan.cap + SSH_SLACK)
+    at.verdict_rc, out = log.call(["ssh", *SSH_OPTS, plan.windows_host, run_command(plan)], plan.cap + SSH_SLACK,
+                                  capture=True)
+    at.settled = run_settled(out, log.timed_out)
     step("run", f"driver exit {at.verdict_rc}")
 
 
@@ -488,7 +545,8 @@ def execute(plan: Plan, f: IO[str]) -> int:
     log = Log(f)
     log.note("windows-witness " + plan.request_id + ": " + json.dumps({
         "linux_host": plan.linux_host, "windows_host": plan.windows_host, "revision": plan.revision,
-        "cap_seconds": plan.cap, "site": asdict(plan.site)}))
+        "cap_seconds": plan.cap, "boots": plan.boots, "site": asdict(plan.site)}))
+    back = "Linux confirmed" if plan.boots else "no boot to undo"
     step("transcript", plan.transcript)
     try:
         rc, _ = log.call([plan.fleet, "execution", "run", plan.transcript + ".reserve.json"], REGISTRY_CAP)
@@ -516,7 +574,7 @@ def execute(plan: Plan, f: IO[str]) -> int:
             at.failure = f"{type(exc).__name__}: {exc}"
             with deferred(pending):  # a further INT/TERM while this is said is recorded, not raised
                 log.note("INTERRUPTED: " + at.failure)
-                step("interrupted", at.failure + "; returning the box to Linux")
+                step("interrupted", at.failure + ("; returning the box to Linux" if plan.boots else ""))
     except KeyboardInterrupt:  # one that landed before the handler's deferral took hold
         at.failure = at.failure or "KeyboardInterrupt: cancelled while a failure was handled"
     # THE RECOVERY, outside any finally, so nothing is in flight when the exit is chosen. A
@@ -525,7 +583,7 @@ def execute(plan: Plan, f: IO[str]) -> int:
     while recovered is None:
         try:
             with deferred(pending):
-                recovered = linux_confirmed(log, plan, at.boot)
+                recovered = linux_confirmed(log, plan, at.boot) if plan.boots else True
         except KeyboardInterrupt:
             pending.append(signal.SIGINT)
     if not recovered:
@@ -533,23 +591,31 @@ def execute(plan: Plan, f: IO[str]) -> int:
         step("NEEDS A PERSON", f"{plan.linux_host} is not confirmed back on Linux; {plan.request_id} kept;"
              f" wake-lab.sh boot-linux --as={plan.request_id} {plan.linux_host} once control returns, then reconcile")
         return 3
+    if not plan.boots and at.launched and not at.settled and not (at.failure or pending):
+        log.note("RUN UNSETTLED: the driver did not confirm the run ended on Windows; the reservation is kept")
+        step("reconcile", f"the run on {plan.windows_host} is not confirmed ended (no reboot ends it there);"
+             f" {plan.request_id} kept, not concluded; look for its runner_pid in {plan.transcript} on the box,"
+             " stop it, then conclude by hand")
+        return 4
     if at.failure or pending:
-        log.note("CANCELLED: Linux confirmed; the reservation is kept for reconciliation")
-        step("reconcile", f"Linux confirmed; {plan.request_id} kept, not concluded; reconcile from {plan.transcript}")
+        log.note(f"CANCELLED: {back}; the reservation is kept for reconciliation")
+        step("reconcile", f"{back}; {plan.request_id} kept, not concluded; reconcile from {plan.transcript}")
         return 4
     verdict = ("pass" if at.verdict_rc == 0 else "timeout" if at.verdict_rc == 124 else "fail") if at.launched else "not-launched"
     conclusion: dict[str, Any] = {"request_id": plan.request_id, "verdict": verdict, "log": plan.transcript}
+    returned = ("boot-linux and wake-lab status confirmed Linux" if plan.boots
+                else "no boot either way: the box boots Windows alone")
     if at.launched:
         conclusion.update({"observed_sha": plan.revision, "remote_checkout": plan.checkout,
                            "handle": "windows-driver:" + plan.request_id})
         conclusion["evidence"] = (
             f"execution windows-witness: native driver exit {at.verdict_rc} on {plan.windows_host}; staged"
             f" {plan.checkout} read back at {plan.revision}; native logs {plan.directory}/run.log and run.err;"
-            f" boot-linux and wake-lab status confirmed Linux; transcript {plan.transcript}")
+            f" {returned}; transcript {plan.transcript}")
     else:
         conclusion["evidence"] = (
-            f"execution windows-witness: not launched (boot-windows exit {at.boot}"
-            + (", staging failed" if at.boot == 0 else "") + f"); boot-linux and wake-lab status confirmed Linux;"
+            f"execution windows-witness: not launched ({'boot-windows' if plan.boots else 'wake --wait'} exit {at.boot}"
+            + (", staging failed" if at.boot == 0 else "") + f"); {returned};"
             f" transcript {plan.transcript}")
     if log.lost:
         conclusion["evidence"] += f"; the transcript is incomplete (a write failed: {log.lost})"
@@ -559,7 +625,7 @@ def execute(plan: Plan, f: IO[str]) -> int:
             json.dump(conclusion, out_file)
     except OSError as exc:
         log.note(f"CONCLUSION NOT WRITTEN: {exc}")
-        step("conclude", f"cannot write {shown(path)} ({exc.strerror}); Linux confirmed; {plan.request_id} kept,"
+        step("conclude", f"cannot write {shown(path)} ({exc.strerror}); {back}; {plan.request_id} kept,"
              f" verdict {verdict}: reconcile it by hand, never rerun")
         return 4
     try:
@@ -568,7 +634,7 @@ def execute(plan: Plan, f: IO[str]) -> int:
         concluded = 130
     if concluded != 0:
         log.note("CONCLUSION NOT LANDED: reconcile from the transcript; never rerun the witness")
-        step("conclude", f"exited {concluded}; Linux confirmed; reconcile {plan.request_id} from {shown(path)}, never rerun")
+        step("conclude", f"exited {concluded}; {back}; reconcile {plan.request_id} from {shown(path)}, never rerun")
         return 4
     step("concluded", f"{plan.request_id} {verdict}")
     return 0 if verdict == "pass" else 1
@@ -607,10 +673,11 @@ def _entry_identity(raw: Any, default_wake: str) -> tuple[str, tuple[str, ...]]:
 
 
 def _resolve_box(site_raw: Any, site_path: str, req_linux: str, req_win: str, roster: list[str],
-                 default_wake: str, read_map: Callable[[str], str | None]) -> tuple[str, Site]:
+                 default_wake: str, read_map: Callable[[str], str | None]) -> tuple[str, Site, bool]:
     """Resolve the request's ``linux_host`` and ``windows_host`` against the site file, the
-    endpoint map and the fleet roster. Returns ``(canonical_linux_host, site)``; SSH always uses
-    ``site.windows_host``. Refuses (exit 2) on any unknown, ambiguous, or unverifiable name."""
+    endpoint map and the fleet roster. Returns ``(canonical_linux_host, site, boots)``, ``boots``
+    whether the box's row has a linux endpoint; SSH always uses ``site.windows_host``. Refuses
+    (exit 2) on any unknown, ambiguous, or unverifiable name."""
     if not isinstance(site_raw, dict):
         die(f"execution windows-witness: the site is not one JSON object ({shown(site_path)})")
     site_dict = cast(dict[str, Any], site_raw)
@@ -735,7 +802,11 @@ def _resolve_box(site_raw: Any, site_path: str, req_linux: str, req_win: str, ro
     if site.windows_host == linux_host:
         die(f"execution windows-witness: the site's {site_key}.windows_host must be the box's Windows alias,"
             f" not its fleet host {linux_host} ({shown(site_path)})")
-    return linux_host, site
+    role = row.role_of(site.windows_host)
+    if role not in WINDOWS_ROLES:
+        die(f"execution windows-witness: the site's {site_key}.windows_host {site.windows_host} is {row.box}'s"
+            f" {role} endpoint; it must be its {' or '.join(WINDOWS_ROLES)} route (ludics#1442) ({shown(site_path)})")
+    return linux_host, site, row.has_role("linux")
 
 
 def plan_of(cfg: Config, args: list[str], *, read_map: Callable[[str], str | None] | None = None) -> Plan:
@@ -766,7 +837,7 @@ def plan_of(cfg: Config, args: list[str], *, read_map: Callable[[str], str | Non
             driver = f.read()
     except OSError as exc:
         die(f"execution windows-witness: cannot read {shown(driver_path)}: {exc.strerror}")
-    linux_host, site = _resolve_box(
+    linux_host, site, boots = _resolve_box(
         read_json(parsed.site, "the site"),
         parsed.site,
         block["linux_host"],
@@ -790,12 +861,12 @@ def plan_of(cfg: Config, args: list[str], *, read_map: Callable[[str], str | Non
                 block["cap_seconds"], site, os.path.join(cfg.here, os.path.basename(cfg.script)), reserve,
                 staging_script(site, block["request_id"], block["requested_revision"],
                                f"https://github.com/{base['repository']}.git", script, driver),
-                os.path.abspath(parsed.transcript))
+                os.path.abspath(parsed.transcript), boots)
 
 
 def endpoint_map(wake: str) -> str | None:
     try:
-        done = subprocess.run([wake, "endpoint-map"], stdout=subprocess.PIPE, timeout=STATUS_CAP)  # as the boots run it
+        done = subprocess.run([wake, "endpoint-map", "--roles"], stdout=subprocess.PIPE, timeout=STATUS_CAP)  # as the boots run it
     except (OSError, subprocess.TimeoutExpired):
         return None
     return done.stdout.decode("utf-8", "surrogateescape") if done.returncode == 0 else None
