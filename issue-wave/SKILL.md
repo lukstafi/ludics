@@ -118,9 +118,10 @@ script; they are what the coordinator tells its workers.
   wakes over Wi-Fi), `rog-nv-linux` (CUDA, 24
   cores), `minix-amd-linux` (HIP, 32 cores; Radeon 8060S `gfx1151`, unified memory),
   `tuf-amd-linux` (HIP, 16 threads; discrete RX 7700S `gfx1102`; cabled but no Wake-on-LAN, manual wake),
-  and `elite-nv-wsl` (CUDA through WSL on an RTX 3050 Ti Laptop GPU with 4 GB, 24 threads, 15 GB in
-  the guest; the WSL guest of `elite`, a box that boots Windows and nothing else, so one slot and
-  the [WSL setup](references/wsl-boxes.md); not a measurement box).
+  and `elite-nv-wsl` (CUDA through WSL on an RTX 3050 Ti Laptop GPU, Ampere sm_86, 4 GB; 24 threads,
+  15 GB in the guest; the WSL guest of `elite`, a box that boots Windows and nothing else, so one
+  slot, the bridge's `-j 2` cap and the [WSL setup](references/wsl-boxes.md); not a measurement
+  box; four CUDA stanzas red there at every width, ahrefs/ocannl#2609).
   The site's `FLEET_BOXES` and `FLEET_HOSTNAME_MAP` must use the OS endpoint that `kind_of` and
   `wake-lab.sh status` report. The daily plan may still spell the same physical ROG or Minix
   box with its former `-wsl` suffix, and so may a worker's `EXECUTION_REQUEST`: translate only
