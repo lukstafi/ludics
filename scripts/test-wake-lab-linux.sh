@@ -488,7 +488,13 @@ tuf tuf-amd-linux tuf-amd-win tuf-amd-wsl
 macbook macbook-pro
 elite elite-nv-win elite-nv-wsl elite-lan" ] && [ ! -s "$SSH_LOG" ]'
 out=$(WAKE_LAB_HOSTS="$tmp/absent.sh" "$tmp/wake-lab.sh" endpoint-map rog 2>&1); rc=$?
-check '...takes no box' '[ "$rc" = 2 ] && [[ "$out" == *"endpoint-map takes no arguments"* ]]'
+check '...takes no box' '[ "$rc" = 2 ] && [[ "$out" == *"endpoint-map takes no arguments but --roles"* ]]'
+out=$(WAKE_LAB_HOSTS="$tmp/absent.sh" "$tmp/wake-lab.sh" endpoint-map --roles 2>&1); rc=$?
+check '...and with --roles keeps each alias'"'"'s role (ludics#1442)' \
+  '[ "$rc" = 0 ] && [ "$(sed -n 1p <<<"$out")" = "rog linux=rog-nv-linux win=rog-nv-win wsl=rog-nv-wsl lan=rog-lan" ] &&
+   [ "$(sed -n 5p <<<"$out")" = "elite win=elite-nv-win wsl=elite-nv-wsl lan=elite-lan" ] && [ ! -s "$SSH_LOG" ]'
+out=$(WAKE_LAB_HOSTS="$tmp/absent.sh" "$tmp/wake-lab.sh" endpoint-map --roles rog 2>&1); rc=$?
+check '...and takes nothing beside it' '[ "$rc" = 2 ] && [ -n "$out" ]'
 out=$(WAKE_LAB_HOSTS="$tmp/absent.sh" "$tmp/nova-bad-11/wake-lab.sh" endpoint-map 2>/dev/null); rc=$?
 err=$(WAKE_LAB_HOSTS="$tmp/absent.sh" "$tmp/nova-bad-11/wake-lab.sh" endpoint-map 2>&1 >/dev/null)
 check '...and answers nothing for a map with one alias on two boxes' '[ "$rc" = 1 ] && [ -z "$out" ] && [[ "$err" == *"$map_bad"*"tuf-amd-linux is on both tuf and nova"* ]]'

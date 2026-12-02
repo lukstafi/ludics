@@ -4,6 +4,7 @@ The generated scripts run in ``test_fleetworker_winwitness_staging.py``.
 """
 
 import contextlib
+import dataclasses
 import io
 import json
 import os
@@ -25,7 +26,8 @@ A = "a" * 40
 SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "issue-wave", "scripts", "fleet-worker.sh")
 BASE = {"wave": "w", "worker": "/root/w", "transport": "subagent", "agent_host": "mac", "repository": "o/r",
         "issue": "o/r#1206", "purpose": "base purpose"}
-MAP = "rog rog-nv-linux rog-nv-win rog-nv-wsl rog-lan\nminix minix-amd-linux minix-amd-win\n"
+MAP = ("rog linux=rog-nv-linux win=rog-nv-win wsl=rog-nv-wsl lan=rog-lan\nminix linux=minix-amd-linux win=minix-amd-win\n"
+       "elite win=elite-nv-win wsl=elite-nv-wsl lan=elite-lan\n")
 SITE = {"rog-nv-linux": {"windows_host": "rog-nv-win", "root": "C:/witness/"}}
 
 
@@ -119,8 +121,12 @@ class Readers(unittest.TestCase):
         self.assertIn("not an alias of rog-nv-linux", endpoint_problem(MAP, "rog-nv-linux", "minix-amd-win") or "")
         self.assertIn("on no row", endpoint_problem(MAP, "tuf-amd-linux", "tuf-amd-win") or "")
         self.assertIn("on no row", endpoint_problem("", "rog-nv-linux", "rog-nv-win") or "")
-        dup_map = "rog rog-nv-linux rog-lan\nminix minix-amd-linux rog-lan\n"
+        dup_map = "rog linux=rog-nv-linux lan=rog-lan\nminix linux=minix-amd-linux lan=rog-lan\n"
         self.assertIn("puts rog-lan on both rog and minix", endpoint_problem(dup_map, "rog-nv-linux", "rog-lan") or "")
+        # The map is read with its roles (wake-lab.sh endpoint-map --roles): a roleless or unknown
+        # role word refuses the whole map rather than being read as an alias of no role.
+        self.assertIn("has rog-nv-win, not <role>=<alias>", endpoint_problem("rog linux=rog-nv-linux rog-nv-win\n", "rog-nv-linux", "rog-nv-win") or "")
+        self.assertIn("has boot=rog-x, not <role>=<alias>", endpoint_problem("rog boot=rog-x\n", "rog-x", "rog-x") or "")
 
     def test_the_site_line_endings_allowlist(self) -> None:
         host = "rog-nv-linux"
@@ -365,6 +371,38 @@ class Planning(unittest.TestCase):
                                         "--transcript", self.transcript, "--script", self.script],
                                   read_map=lambda wake: MAP)))
 
+    def test_the_site_windows_host_is_a_native_windows_route(self) -> None:
+        # ludics#1442: the site names the SSH target, so its wsl or linux endpoint is refused there,
+        # while a worker's request may still name any alias of the box.
+        for windows_host, role in (("rog-nv-wsl", "wsl"),):
+            with self.subTest(windows_host=windows_host), open(self.site, "w") as f:
+                json.dump({"rog-nv-linux": {"windows_host": windows_host, "root": "C:/w"}}, f)
+            self.assertIn(f"windows_host {windows_host} is rog's {role} endpoint; it must be its win or lan route",
+                          refusal(lambda: self.plan(message(block()))))
+        for windows_host in ("rog-nv-win", "rog-lan"):
+            with self.subTest(windows_host=windows_host), open(self.site, "w") as f:
+                json.dump({"rog-nv-linux": {"windows_host": windows_host, "root": "C:/w"}}, f)
+            plan = self.plan(message(block(windows_host="rog-nv-wsl")))
+            self.assertEqual((plan.windows_host, plan.boots), (windows_host, True))
+
+    def test_a_box_that_boots_windows_alone(self) -> None:
+        # ludics#1465: elite's row has no linux endpoint; its roster entry is its WSL guest, which
+        # holds the measurement, and nothing boots.
+        with open(self.site, "w") as f:
+            json.dump({"elite-nv-wsl": {"windows_host": "elite-lan", "root": "C:/witness"}}, f)
+        for req_linux, req_win in (("elite-nv-wsl", "elite-nv-win"), ("elite", "elite-lan")):
+            with self.subTest(req_linux=req_linux):
+                plan = self.plan(message(block(linux_host=req_linux, windows_host=req_win)))
+                self.assertEqual((plan.linux_host, plan.windows_host, plan.boots), ("elite-nv-wsl", "elite-lan", False))
+                self.assertEqual((plan.reserve["kind"], plan.reserve["execution_host"]), ("measurement", "elite-nv-wsl"))
+        # A roster without the guest has no endpoint of the box to reserve.
+        roster_cfg = load_config(SCRIPT, {"HOME": "/nowhere", "FLEET_BOXES": "mac-studio rog-nv-linux"})
+        msg = self.write("msg-elite.md", message(block(linux_host="elite-nv-wsl", windows_host="elite-nv-win")))
+        self.assertIn("FLEET_BOXES lists no endpoint of elite-nv-wsl's box",
+                      refusal(lambda: plan_of(roster_cfg, [self.base, msg, "--site", self.site, "--transcript",
+                                                           self.transcript, "--script", self.script],
+                                              read_map=lambda wake: MAP)))
+
 
 def staged_text(plan: Plan) -> str:
     """The worker's script as the staging script carries it, decoded."""
@@ -566,6 +604,63 @@ class Steps(unittest.TestCase):
                 self.assertIn("boot-linux", transcript)
                 self.assertEqual("fake-verifier" in transcript, not cancel)
                 self.assertEqual(os.path.exists(plan.transcript + ".conclude.json"), not cancel)
+
+
+class WindowsOnlySteps(unittest.TestCase):
+    """A box that boots Windows alone (ludics#1465): a wake that waits for Windows stands where
+    boot-windows stood, nothing boots back, and the conclusion says so."""
+
+    def check(self, failure: str) -> tuple[int, list[str], dict[str, Any] | None, str]:
+        with tempfile.TemporaryDirectory() as directory:
+            plan = dataclasses.replace(fake_plan(directory), boots=False)
+            calls: list[str] = []
+
+            def run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[Any]:
+                name = argv[2] if argv[0] == "/fake/fleet" else argv[1] if argv[0] == "/fake/wake" else \
+                    "stage" if argv[-1].endswith('-s"') else "script"
+                calls.append(name)
+                if name == "--wait":
+                    self.assertEqual(argv[1:], ["--wait", "dual-linux"])
+                    self.assertIsNone(kwargs["timeout"], "wake-lab bounds its own wait")
+                    self.assertTrue(kwargs["start_new_session"])
+                if name == "script" and failure == "interrupt":
+                    raise KeyboardInterrupt()
+                rc = 1 if failure == {"--wait": "wake", "stage": "stage", "script": "script"}.get(name) else 0
+                out = f"observed_sha: {A}\n" if name == "stage" else ""
+                if kwargs["stdout"] is subprocess.PIPE:
+                    return subprocess.CompletedProcess(argv, rc, out.encode())
+                return subprocess.CompletedProcess(argv, rc)
+
+            with (mock.patch("subprocess.run", side_effect=run), contextlib.redirect_stderr(io.StringIO()) as said,
+                  transcript_of(plan) as f):
+                rc = execute(plan, f)
+            conclusion = None
+            if os.path.exists(plan.transcript + ".conclude.json"):
+                with open(plan.transcript + ".conclude.json") as c:
+                    conclusion = json.load(c)
+            return rc, calls, conclusion, said.getvalue()
+
+    def test_the_paths(self) -> None:
+        for failure, rc, calls, verdict in (
+            ("none", 0, ["run", "--wait", "stage", "script", "conclude"], "pass"),
+            ("script", 1, ["run", "--wait", "stage", "script", "conclude"], "fail"),
+            ("stage", 1, ["run", "--wait", "stage", "conclude"], "not-launched"),
+            ("wake", 1, ["run", "--wait", "conclude"], "not-launched"),
+            ("interrupt", 4, ["run", "--wait", "stage", "script"], None),
+        ):
+            with self.subTest(failure=failure):
+                got_rc, got_calls, conclusion, said = self.check(failure)
+                self.assertEqual((got_rc, got_calls), (rc, calls))
+                self.assertNotIn("boot-", " ".join(got_calls))
+                self.assertNotIn("NEEDS A PERSON", said)
+                if verdict is None:
+                    self.assertIsNone(conclusion)
+                    self.assertIn("no boot to undo", said)
+                else:
+                    assert conclusion is not None
+                    self.assertEqual(conclusion["verdict"], verdict)
+                    self.assertIn("no boot either way: the box boots Windows alone", conclusion["evidence"])
+                    self.assertNotIn("confirmed Linux", conclusion["evidence"])
 
 
 class FullTranscript(io.StringIO):

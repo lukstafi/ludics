@@ -16,15 +16,17 @@ below, back to back, nothing after the last (do not start the run):
 Use the full commit SHA for a head whose branch has not been pushed. The commit itself must
 already be visible to GitHub. Use `head-of:@@BR@@` only once that branch exists on GitHub.
 
-For a native Windows witness on a dual-boot box, use this separate block instead of an
-`EXECUTION_REQUEST` for a `-win` host. End the turn; the driver hands it to coordinator
-attention immediately, without assignment retries. The coordinator owns the Linux-side
-measurement reservation, boot and recovery (see *Bounded native Windows verification* in
-`issue-wave/references/executions.md`). Supply the pushed revision, the absolute local script
-path for the coordinator to review, and the cap. The site supplies the Windows paths.
+For a native Windows witness, use this separate block instead of an `EXECUTION_REQUEST` for a
+`-win` host. Name `elite-nv-wsl` and `elite-nv-win`: `elite` boots Windows alone, so nothing
+reboots; a dual-boot box's Linux fleet name works too, at the cost of rebooting it out of Linux.
+End the turn; the driver hands it to coordinator attention immediately, without assignment
+retries. The coordinator owns the measurement reservation, any boot and recovery (see *Bounded
+native Windows verification* in `issue-wave/references/executions.md`). Supply the pushed
+revision, the absolute local script path for the coordinator to review, and the cap. The site
+supplies the Windows paths.
 
     WINDOWS_WITNESS_REQUEST
-    {"request_id":"@@WAVE@@-@@T@@-windows-<k>","linux_host":"<dual-boot Linux fleet name>",
+    {"request_id":"@@WAVE@@-@@T@@-windows-<k>","linux_host":"<the box's fleet name: elite-nv-wsl>",
      "windows_host":"<native Windows ssh alias>","requested_revision":"<full pushed 40-hex SHA>",
      "script":"<absolute local script path>","cap_seconds":120,"purpose":"<Windows witness needed>"}
     END_WINDOWS_WITNESS_REQUEST

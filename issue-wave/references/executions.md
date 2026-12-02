@@ -1370,14 +1370,18 @@ status` reading `os=linux` on every exit path, and the conclusion. What it reads
 closed list of failure paths and its exits are `lib/ludics/fleetworker/winwitness.py`'s header.
 Around it, the coordinator:
 
-- **Before.** The box is an already provisioned dual-boot box: the README's sudoers grant for
-  wake-lab, Git for Windows, Windows' OpenSSH server, and a git credential there when the
-  repository is private. The verb provisions none of it. Stop and conclude any GPU loop on the box
+- **Before.** The box is an already provisioned dual-boot box (the README's sudoers grant for
+  wake-lab), or one that boots Windows alone, `elite`: its endpoint-map row has no `linux`
+  endpoint, so the measurement is on its WSL guest's roster entry (`elite-nv-wsl`), `wake-lab.sh
+  --wait` stands for both boots, and the exits are 0, 1, 2 and 4 only (the header's *THE
+  WINDOWS-ONLY BOX*; ludics#1465). Either way: Git for Windows, Windows' OpenSSH server, and a git
+  credential there when the repository is private. The verb provisions none of it. Stop and conclude any GPU loop on the box
   by its owner's procedure first: `execution run` refuses a box holding any other record, and
   nothing suspends a record to force a reboot.
 - **The site file** is the coordinator's own, kept off this public repository with the other
   machine facts: one JSON object from a box's Linux fleet name to its native Windows ssh alias
-  `windows_host` (its `win` or `lan` route, never `wsl`) and its Windows `root` (each witness gets a
+  `windows_host` (its `win` or `lan` route on `wake-lab.sh endpoint-map --roles`; `wsl` and `linux`
+  are refused, ludics#1442) and its Windows `root` (each witness gets a
   fresh `<root>/<request_id>`, kept afterwards as evidence), and optionally `aliases` (extra exact
   host aliases accepted for the box), `bash`,
   `max_cap_seconds`, `stage_seconds`, `staging_line_endings` and `wake`. Set `wake` to an absolute
@@ -1393,11 +1397,12 @@ Around it, the coordinator:
   copy and uses the site's Windows paths.
 
   ```json
-  {"rog-nv-linux": {"windows_host": "rog-lan", "root": "C:/Users/you/witness", "staging_line_endings": "lf"}}
+  {"rog-nv-linux": {"windows_host": "rog-lan", "root": "C:/Users/you/witness", "staging_line_endings": "lf"},
+   "elite-nv-wsl": {"windows_host": "elite-lan", "root": "C:/Users/you/witness"}}
   ```
 
 - **After, by exit.** 0 and 1 are concluded (`pass`; `fail`, `timeout` or `not-launched`) with
-  Linux confirmed: send the worker the verdict and the transcript, which is the evidence. 2
+  Linux confirmed (on a Windows-only box, with nothing booted): send the worker the verdict and the transcript, which is the evidence. 2
   reserved nothing and touched nothing: fix the input, or wait until the box is free. 3 is
   **NEEDS A PERSON**: Linux is not confirmed and the measurement is kept; tell the user at once,
   follow wake-lab's recovery guidance, never rerun. 4 is reconcile: an uncertain reservation, a

@@ -4610,7 +4610,7 @@ cat > "$ww/wake" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$WW/calls"
 case "$1" in
-  endpoint-map) printf '%s\n' 'testbox testbox testbox-win testbox-lan' ;;
+  endpoint-map) printf '%s\n' 'testbox linux=testbox win=testbox-win lan=testbox-lan' 'winbox win=winbox-win wsl=winbox-wsl' ;;
   status) printf '%s\n' "testbox  os=${WW_OS:-linux}  linux=UP" ;;
   *) [ "${WW_FAIL:-}" != "$1" ] || { printf '%s\n' "$1 FAILED on testbox"; exit 1; } ;;
 esac
@@ -4622,7 +4622,7 @@ for word in "$@"; do
   if [ "$prev" = -o ]; then prev=""; continue; fi
   case "$word" in -o) prev=-o ;; -*) ;; *) host="$word"; break ;; esac
 done
-[ "$host" = testbox-win ] || exec "$WW_SHIM" "$@"
+[ "$host" = testbox-win ] || [ "$host" = winbox-win ] || exec "$WW_SHIM" "$@"
 case "${*: -1}" in
   *' --noprofile --norc -s"') cat > "$WW/staged.sh"; printf '%s\n' "ssh stage" >> "$WW/calls"; printf 'observed_sha: %s\n' "$WW_SHA" ;;
   *windows-driver.ps1*) printf '%s\n' "ssh run" >> "$WW/calls"; printf 'runner_exit=%s\nexit: %s\n' "${WW_EXIT:-0}" "${WW_EXIT:-0}"; exit "${WW_EXIT:-0}" ;;
@@ -4633,7 +4633,8 @@ chmod +x "$ww/wake" "$ww/bin/ssh"
 printf '%s\n' 'uname -a' 'bash --version' > "$ww/verify.sh"
 jq -n '{wave:"w", worker:"/root/w1206", transport:"subagent", agent_host:"testbox", repository:"o/r",
   issue:"o/r#1206", purpose:"windows-witness fixture"}' > "$ww/base.json"
-jq -n --arg wake "$ww/wake" '{testbox: {windows_host:"testbox-win", root:"C:/witness", wake:$wake}}' > "$ww/site.json"
+jq -n --arg wake "$ww/wake" '{testbox: {windows_host:"testbox-win", root:"C:/witness", wake:$wake},
+  "winbox-wsl": {windows_host:"winbox-win", root:"C:/witness", wake:$wake}}' > "$ww/site.json"
 ww_msg() { # <id> [jq object merged in] -> the worker's message, as a file
   jq -c -n --arg id "$1" --arg rev "$wsha" --arg script "$ww/verify.sh" --argjson more "${2:-"{}"}" \
     '{request_id:$id, linux_host:"testbox", windows_host:"testbox-win", requested_revision:$rev, script:$script,
@@ -4643,7 +4644,7 @@ ww_msg() { # <id> [jq object merged in] -> the worker's message, as a file
 }
 ww_run() { # <id> [VAR=value...] -> the verb's stderr in $said, its status in $rc, the calls it made in $calls
   local id="$1"; shift; : > "$ww/calls"
-  said=$(env PATH="$ww/bin:$PATH" WW="$ww" WW_SHIM="$TMP/bin/ssh" WW_SHA="$wsha" FLEET_BOXES="testbox other" "$@" \
+  said=$(env PATH="$ww/bin:$PATH" WW="$ww" WW_SHIM="$TMP/bin/ssh" WW_SHA="$wsha" FLEET_BOXES="testbox winbox-wsl other" "$@" \
     "$FW" execution windows-witness "$ww/base.json" "$(ww_msg "$id")" --site "$ww/site.json" --transcript "$ww/$id.log" \
     --script "$ww/verify.sh" 2>&1); rc=$?
   calls=$(tr '\n' '|' < "$ww/calls")
@@ -4652,7 +4653,7 @@ record_of() { "$FW" execution list | jq -c --arg id "$1" '[.[] | select(.request
 ww_run ww-1
 [ "$rc" -eq 0 ] && grep -qx 'WITNESS concluded: ww-1 pass' <<<"$said" && ok "a passing witness is reserved, run and concluded pass, exit 0" ||
   ko "a passing witness (rc=$rc): $said"
-[ "$calls" = "endpoint-map|boot-windows --as=ww-1 testbox|ssh stage|ssh run|boot-linux --as=ww-1 testbox|status testbox|" ] &&
+[ "$calls" = "endpoint-map --roles|boot-windows --as=ww-1 testbox|ssh stage|ssh run|boot-linux --as=ww-1 testbox|status testbox|" ] &&
   ok "...endpoint map, boot-windows, staging, the driver, boot-linux, status, in that order" || ko "calls: $calls"
 got=$(record_of ww-1 | jq -r '[.state, .verdict, .request.kind, .request.transport, .request.execution_host, .observed_sha, .remote_checkout] | join(" ")')
 [ "$got" = "concluded pass measurement coordinator testbox $wsha C:/witness/ww-1/checkout" ] &&
@@ -4669,14 +4670,14 @@ ww_run ww-2 WW_EXIT=3
 [ "$rc" -eq 1 ] && [ "$(record_of ww-2 | jq -r '.verdict')" = fail ] && ok "a failing script concludes fail, exit 1" || ko "a failing script (rc=$rc): $said"
 ww_run ww-3 WW_FAIL=boot-windows
 [ "$rc" -eq 1 ] && [ "$(record_of ww-3 | jq -r '.verdict')" = not-launched ] &&
-  [ "$calls" = "endpoint-map|boot-windows --as=ww-3 testbox|boot-linux --as=ww-3 testbox|status testbox|" ] &&
+  [ "$calls" = "endpoint-map --roles|boot-windows --as=ww-3 testbox|boot-linux --as=ww-3 testbox|status testbox|" ] &&
   ok "Windows that never answers: no staging, Linux recovered, concluded not-launched" || ko "boot-windows failing (rc=$rc): $calls -- $said"
 ww_run ww-4 WW_OS=windows
 [ "$rc" -eq 3 ] && grep -q '^WITNESS NEEDS A PERSON: testbox is not confirmed back on Linux; ww-4 kept' <<<"$said" &&
   [ "$(record_of ww-4 | jq -r '.state')" = launching ] && ok "a box whose status does not read os=linux is NEEDS A PERSON, its record kept" ||
   ko "unconfirmed Linux (rc=$rc): $(record_of ww-4) -- $said"
 ww_run ww-5
-[ "$rc" -eq 2 ] && [ "$calls" = "endpoint-map|" ] && [ "$(record_of ww-5)" = "{}" ] && grep -q '"execution", "list"' "$ww/ww-5.log" &&
+[ "$rc" -eq 2 ] && [ "$calls" = "endpoint-map --roles|" ] && [ "$(record_of ww-5)" = "{}" ] && grep -q '"execution", "list"' "$ww/ww-5.log" &&
   ok "...and while it is kept, the next witness on the box is refused: nothing reserved, nothing booted" || ko "a busy box (rc=$rc): $calls -- $said"
 fixture_done ww-4
 # ludics#1413: another alias of the same box resolves to the site's native Windows SSH target.
@@ -4686,7 +4687,7 @@ said=$(env PATH="$ww/bin:$PATH" WW="$ww" WW_SHIM="$TMP/bin/ssh" WW_SHA="$wsha" F
   --site "$ww/site.json" --transcript "$ww/ww-alias.log" --script "$ww/verify.sh" 2>&1); rc=$?
 calls=$(tr '\n' '|' < "$ww/calls")
 [ "$rc" -eq 0 ] && grep -qx 'WITNESS concluded: ww-alias pass' <<<"$said" &&
-  [ "$calls" = "endpoint-map|boot-windows --as=ww-alias testbox|ssh stage|ssh run|boot-linux --as=ww-alias testbox|status testbox|" ] &&
+  [ "$calls" = "endpoint-map --roles|boot-windows --as=ww-alias testbox|ssh stage|ssh run|boot-linux --as=ww-alias testbox|status testbox|" ] &&
   ok "an aliased windows_host on the box's row resolves to the site's native Windows SSH alias" ||
   ko "aliased windows_host (rc=$rc): $calls -- $said"
 expect "an unknown Windows alias is refused before anything is asked, naming accepted aliases" 2 \
@@ -4697,6 +4698,23 @@ expect "an unknown Windows alias is refused before anything is asked, naming acc
 expect "an existing transcript is refused, so an earlier attempt's evidence stays its own" 2 "ww-1.log exists; name a fresh transcript" -- \
   env WW="$ww" FLEET_BOXES="testbox other" "$FW" execution windows-witness "$ww/base.json" "$ww/ww-1.md" --site "$ww/site.json" \
     --transcript "$ww/ww-1.log" --script "$ww/verify.sh"
+# ludics#1465: a box that boots Windows alone (no linux endpoint on its row, as elite): its roster
+# entry, the WSL guest, holds the measurement, a wake that waits for Windows stands for the boots,
+# and nothing boots back.
+for ww_case in pass:0 fail:2; do
+  wid=ww-win-${ww_case%%:*} wexit=${ww_case#*:}
+  : > "$ww/calls"
+  said=$(env PATH="$ww/bin:$PATH" WW="$ww" WW_SHIM="$TMP/bin/ssh" WW_SHA="$wsha" WW_EXIT="$wexit" FLEET_BOXES="testbox winbox-wsl other" \
+    "$FW" execution windows-witness "$ww/base.json" "$(ww_msg "$wid" '{"linux_host":"winbox-wsl","windows_host":"winbox-win"}')" \
+    --site "$ww/site.json" --transcript "$ww/$wid.log" --script "$ww/verify.sh" 2>&1); rc=$?
+  calls=$(tr '\n' '|' < "$ww/calls")
+  got=$(record_of "$wid" | jq -r '[.state, .verdict, .request.kind, .request.execution_host] | join(" ")')
+  want=$([ "$wexit" = 0 ] && echo pass || echo fail)
+  [ "$rc" -eq "$([ "$wexit" = 0 ] && echo 0 || echo 1)" ] && [ "$calls" = "endpoint-map --roles|--wait winbox-wsl|ssh stage|ssh run|" ] &&
+    [ "$got" = "concluded $want measurement winbox-wsl" ] && grep -Fq 'no boot either way: the box boots Windows alone' "$ww/$wid.log.conclude.json" &&
+    ok "a Windows-only box: measured on its WSL guest, woken, staged, run and concluded $want with no boot (exit $rc)" ||
+    ko "a Windows-only box $wid (rc=$rc): $calls -- $got -- $said"
+done
 }
 
 section "execution conclude --standing-handback" && {
