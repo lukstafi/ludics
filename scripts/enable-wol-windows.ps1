@@ -65,5 +65,18 @@ foreach ($nic in Get-NetAdapter -Physical | Where-Object { $_.MediaType -eq '802
 Write-Host "`n== Devices currently armed to wake the system =="
 powercfg /devicequery wake_armed
 
+# The settings above can all take and the adapter still never wake the box from sleep or hibernate:
+# Windows arms only what it lists as programmable, and a Modern Standby box's Ethernet adapter can be
+# missing from that list (elite's I219-LM was, ludics#1466), leaving the firmware's own Wake On LAN,
+# which covers power-off alone. Say so rather than end on a bare "Done".
+$programmable = @(powercfg /devicequery wake_programmable | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+foreach ($nic in Get-NetAdapter -Physical | Where-Object { $_.MediaType -eq '802.3' }) {
+  if ($programmable -notcontains $nic.InterfaceDescription) {
+    Write-Warning ("$($nic.Name) ($($nic.InterfaceDescription)) is not a programmable wake device: " +
+      "it can wake this box from a full shutdown at most (BIOS Wake On LAN), not from sleep or hibernate. " +
+      "Give the box a wakes_from row of 'down' in the wake-lab site file.")
+  }
+}
+
 Write-Host "`nDone. Shut down fully (shutdown /s /t 0), then test from the Mac:"
 Write-Host "  ~/bin/wake-lab.sh --wait <box>"
