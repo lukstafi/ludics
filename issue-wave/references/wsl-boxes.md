@@ -1,7 +1,9 @@
 # WSL boxes
 
 Use this note only when a placement's `kind_of` is `wsl`. Native Ubuntu starts sshd at boot,
-needs no Windows-side holder, and has no dxg bridge cap.
+needs no Windows-side holder, and has no dxg bridge cap. `elite-nv-wsl` is the roster's one
+WSL box for good: `elite` boots Windows and nothing else. It wakes on LAN from `down` only,
+never from `hibernate`, so leave it shut down or running, never hibernated.
 
 After WoL, the Windows host may answer while the WSL guest is absent. Start WSL just before
 launching the worker: `wake-lab.sh --wait --wsl --hold <box>` (or use

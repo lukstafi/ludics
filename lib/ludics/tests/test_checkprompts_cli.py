@@ -1342,6 +1342,78 @@ class RosterListsTest(Case):
         self.lacks(f"a root without {ROSTER_SOURCE} carries no roster obligation", "DEFAULT_BOXES", run(CP, self.root))
 
 
+# --- the roster's code copies (#937) -------------------------------------------------------------
+# fleet-worker.sh's DEFAULT_BOXES and its SLOTS and GPU_TOKENS defaults, install-linux.sh's
+# site_boxes and fleet-peers.py's DEFAULT_PEERS, held to config.py. The roster tree plus the three
+# files, copied: fleet-worker.sh brings the slot agreement along, which the real prompts meet.
+
+INSTALLER = "scripts/install-linux.sh"
+PEERS = "scripts/fleet-peers.py"
+
+
+def copies_tree(root: str) -> None:
+    roster_tree(root)
+    copy_prompts(root, WORKER, INSTALLER, PEERS)
+
+
+class RosterCodeCopiesTest(Case):
+    AGREE = f"the roster's code copies agree with {ROSTER_SOURCE}"
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.boxes = roster()
+        copies_tree(self.root)
+
+    def test_the_copies_agree(self) -> None:
+        result = self.expect("every code copy restates config.py", 0, self.AGREE)
+        for label in ("DEFAULT_BOXES", "SLOTS default", "GPU_TOKENS default", "site_boxes", "DEFAULT_PEERS"):
+            self.check(f"...naming {label}", 0, result, label)
+
+    # The negative control the issue names: a box joins config.py and no code copy follows.
+    def test_a_box_joining_config_alone(self) -> None:
+        roster_value(self.root, to=" ".join((*self.boxes, SPARE)))
+        result = run(CP, self.root)
+        self.check(
+            "a box added to DEFAULT_BOXES alone leaves every box-list copy refused",
+            1,
+            result,
+            f"FAIL: {WORKER}: fleet-worker.sh's DEFAULT_BOXES leaves out `{SPARE}`",
+            f"FAIL: {INSTALLER}: install-linux.sh's site_boxes leaves out `{SPARE}`",
+            f"FAIL: {PEERS}: fleet-peers.py's DEFAULT_PEERS leaves out `{SPARE}`",
+        )
+        self.lacks("...and no agreement is claimed", self.AGREE, result)
+
+    def test_each_copy_moving_alone(self) -> None:
+        R, last = self.root, self.boxes[-1]
+        rewrite(R, PEERS, pattern=rf"'{re.escape(last)}'\]", repl=f"'{last}', '{SPARE}']")
+        self.expect("an extra peer is refused", 1, f"{PEERS}: fleet-peers.py's DEFAULT_PEERS has `{SPARE}`, which")
+        copies_tree(R)
+        rewrite(R, INSTALLER, pattern=rf" {re.escape(last)}'", repl="'")
+        self.expect("a box dropped from site_boxes is refused", 1, f"{INSTALLER}: install-linux.sh's site_boxes leaves out `{last}`")
+        copies_tree(R)
+        rewrite(R, WORKER, pattern=r"\|\| echo mac-studio=6 ", repl="|| echo mac-studio=6 spare-box=1 ")
+        self.expect("a slot pair config.py lacks is refused", 1, f"{WORKER}: fleet-worker.sh's SLOTS default has `spare-box=1`")
+        copies_tree(R)
+        rewrite(R, ROSTER_SOURCE, pattern=r'^GPU_TOKENS_DEFAULT = "rog-nv-linux=2"', repl='GPU_TOKENS_DEFAULT = "rog-nv-linux=3"')
+        self.expect("a token count moving in config.py alone is refused", 1, f"{WORKER}: fleet-worker.sh's GPU_TOKENS default leaves out `rog-nv-linux=3`")
+
+    def test_shapes_not_read(self) -> None:
+        R = self.root
+        rewrite(R, PEERS, pattern=r"^DEFAULT_PEERS = \[", repl="DEFAULT_PEERS = list([")
+        self.expect("a peers list in another shape is refused", 1, f"{PEERS}: has no one line of fleet-peers.py's DEFAULT_PEERS")
+        copies_tree(R)
+        append(f"{R}/{INSTALLER}", "  local site_boxes='x'\n")
+        self.expect("two site_boxes lines are refused", 1, f"{INSTALLER}: has no one line of install-linux.sh's site_boxes")
+        copies_tree(R)
+        rewrite(R, ROSTER_SOURCE, pattern=r"^DEFAULT_SLOTS = ", repl="DEFAULT_SLOTS: str = ")
+        self.expect("a config.py source this check cannot read is refused", 1, f'{ROSTER_SOURCE}: has no one line DEFAULT_SLOTS = "<words>"')
+
+    def test_a_copy_that_is_gone(self) -> None:
+        os.remove(f"{self.root}/{PEERS}")
+        result = self.expect("a removed copy carries no obligation", 0, self.AGREE)
+        self.lacks("...and is not named", "DEFAULT_PEERS", result)
+
+
 # --- ship-pr's staged reading list ---------------------------------------------------------------
 # ship-pr's "What to read when" paragraph and issue-wave's Landing bullet that points to it, held to
 # ship-pr/SKILL.md's headings (post-wave chip of ludics#949). The tree is the real files, copied:

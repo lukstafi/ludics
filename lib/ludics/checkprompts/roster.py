@@ -1,4 +1,5 @@
-"""The fleet roster the prompts state in prose, held to ``DEFAULT_BOXES`` (#853).
+"""The fleet roster the prompts state in prose, and its restatements in code, held to ``DEFAULT_BOXES``
+(#853, #937).
 
 73f57dcb added ``macbook-pro`` to the worker's default roster, and the two prompts that list the
 roster by name stayed as they were: the daily planner had no box name to place an issue on the
@@ -19,12 +20,19 @@ The boundary is a fail-closed allowlist. What this reads, and nothing else:
 - in that sentence, the single-backtick code spans at parenthesis depth zero: each one's whole text
   is a box name. A span inside parentheses (issue-wave's `gfx1151`) is a description, not a box.
 
-What it deliberately does not read: any other mention of a box, in these files or elsewhere; the
-roster's other restatements (``fleet-worker.sh``'s ``DEFAULT_BOXES``, ``install-linux.sh``'s
-``site_boxes``); a site's ``FLEET_BOXES``; ``-wsl`` aliases; Markdown block structure (a fence or
-a comment inside the sentence is read as text). A sentence this reader cannot walk -- an unclosed
-code span or parenthesis, a stray ``)`` -- is refused rather than read loosely. Names compare as
-sets: order and repetition are the prose's own.
+- the code restatements in ``CODE_COPIES`` (#937: elite's join had to edit five copies by hand, and
+  ``fleet-peers.py``'s went stale): each is ONE line of its file, matched whole by its pattern (a
+  trailing blank run allowed), and held to one ``<NAME> = "<words>"`` line of ``ROSTER_SOURCE`` read
+  as the roster is (``DEFAULT_BOXES``, ``DEFAULT_SLOTS``, ``GPU_TOKENS_DEFAULT``). A file that is
+  absent carries no obligation: a copy that is gone cannot disagree. A file that is there with no
+  such line, or two, is a refusal, as is a value this grammar does not read.
+
+What it deliberately does not read: any other mention of a box, in these files or elsewhere;
+the hostname maps; ``preflight.py``'s ``WIDENED`` (its own fixture holds it to ``DEFAULT_SLOTS``);
+a site's ``FLEET_BOXES``; ``-wsl`` aliases; Markdown block structure (a fence or a comment inside the
+sentence is read as text). A sentence this reader cannot walk -- an unclosed code span or
+parenthesis, a stray ``)`` -- is refused rather than read loosely. Names compare as sets: order and
+repetition are each copy's own.
 """
 
 import re
@@ -62,14 +70,85 @@ ROSTER_LISTS = (
 )
 
 
+def one_line(text: str, pattern: re.Pattern[str]) -> str | None:
+    """The group of the one line ``pattern`` matches whole, or None when not exactly one does."""
+    found = [m.group(1) for line in records(text) if (m := pattern.fullmatch(line)) is not None]
+    return found[0] if len(found) == 1 else None
+
+
+def words_of(value: str | None) -> list[str] | None:
+    """A value's blank-separated words, or None when there is no value or it has no word."""
+    if value is None:
+        return None
+    words = [w for w in ws_split(value) if w]
+    return words or None
+
+
+def config_value(text: str, name: str) -> list[str] | None:
+    """The words of the one ``<name> = "..."`` line at column zero (a plain double-quoted literal),
+    or None when there is not exactly one such line or its value is empty."""
+    return words_of(one_line(text, re.compile(re.escape(name) + r' = "([^"\\]*)"' + WS_CLASS + "*")))
+
+
 def roster_of(text: str) -> list[str] | None:
     """The boxes of the one ``DEFAULT_BOXES = "..."`` line, or None when there is not exactly one
     such line or its value names no box."""
-    found = [m.group(1) for line in records(text) if (m := ROSTER_LINE.fullmatch(line)) is not None]
-    if len(found) != 1:
-        return None
-    boxes = [w for w in ws_split(found[0]) if w]
-    return boxes or None
+    return words_of(one_line(text, ROSTER_LINE))
+
+
+@dataclass(frozen=True)
+class CodeCopy:
+    file: str
+    label: str
+    source: str  # the ROSTER_SOURCE constant it restates
+    line: re.Pattern[str]  # one group: the value
+    peers: bool = False  # the value is a Python list of single-quoted names, not blank-separated words
+
+
+_SPEC = r"([A-Za-z0-9.=-]+(?: [A-Za-z0-9.=-]+)*)"
+_DEFAULTED = r'="\$\{{{var}-\$\(\[ "\$DEFAULT_ROSTER" = 0 \] \|\| echo ' + _SPEC + r'\)\}}"'
+_TAIL = WS_CLASS + "*"
+
+CODE_COPIES = (
+    CodeCopy(
+        "issue-wave/scripts/fleet-worker.sh",
+        "fleet-worker.sh's DEFAULT_BOXES",
+        "DEFAULT_BOXES",
+        re.compile(r'DEFAULT_BOXES="([^"\\$`]*)"' + _TAIL),
+    ),
+    CodeCopy(
+        "issue-wave/scripts/fleet-worker.sh",
+        "fleet-worker.sh's SLOTS default",
+        "DEFAULT_SLOTS",
+        re.compile("SLOTS" + _DEFAULTED.format(var="FLEET_BOX_CORRECTNESS_SLOTS") + _TAIL),
+    ),
+    CodeCopy(
+        "issue-wave/scripts/fleet-worker.sh",
+        "fleet-worker.sh's GPU_TOKENS default",
+        "GPU_TOKENS_DEFAULT",
+        re.compile("GPU_TOKENS" + _DEFAULTED.format(var="FLEET_BOX_GPU_TOKENS") + _TAIL),
+    ),
+    CodeCopy(
+        "scripts/install-linux.sh",
+        "install-linux.sh's site_boxes",
+        "DEFAULT_BOXES",
+        re.compile(r"[ \t]*local site_boxes='([^'\\]*)'" + _TAIL),
+    ),
+    CodeCopy(
+        "scripts/fleet-peers.py",
+        "fleet-peers.py's DEFAULT_PEERS",
+        "DEFAULT_BOXES",
+        re.compile(r"DEFAULT_PEERS = \[('[A-Za-z0-9.-]+'(?:, '[A-Za-z0-9.-]+')*)\]" + _TAIL),
+        peers=True,
+    ),
+)
+
+
+def copy_value(text: str, copy: CodeCopy) -> list[str] | None:
+    value = one_line(text, copy.line)
+    if value is not None and copy.peers:
+        value = " ".join(name.strip("'") for name in value.split(", "))
+    return words_of(value)
 
 
 def _blank_line_at(text: str, i: int) -> bool:
@@ -156,3 +235,33 @@ def check_roster(report: Report, tree: Tree) -> None:
             bad = True
     if not bad:
         report.ok(f"the planner's home-box list and issue-wave's fleet list name DEFAULT_BOXES: {shown}")
+    check_code_copies(report, tree)
+
+
+def check_code_copies(report: Report, tree: Tree) -> None:
+    source = tree.read(ROSTER_SOURCE) or ""
+    held: list[str] = []
+    bad = False
+    for copy in CODE_COPIES:
+        text = tree.read(copy.file) if tree.is_file(copy.file) else None
+        if text is None:
+            continue
+        want = config_value(source, copy.source)
+        if want is None:
+            report.ko(ROSTER_SOURCE, f'has no one line {copy.source} = "<words>" for {copy.label} to restate (#937)')
+            bad = True
+            continue
+        got = copy_value(text, copy)
+        if got is None:
+            report.ko(copy.file, f"has no one line of {copy.label} in the shape this check reads (#937)")
+            bad = True
+            continue
+        for word in sorted(set(got) - set(want)):
+            report.ko(copy.file, f"{copy.label} has `{word}`, which {ROSTER_SOURCE}'s {copy.source} does not")
+            bad = True
+        for word in sorted(set(want) - set(got)):
+            report.ko(copy.file, f"{copy.label} leaves out `{word}`, which {ROSTER_SOURCE}'s {copy.source} has")
+            bad = True
+        held.append(copy.label)
+    if held and not bad:
+        report.ok(f"the roster's code copies agree with {ROSTER_SOURCE}: " + ", ".join(held))

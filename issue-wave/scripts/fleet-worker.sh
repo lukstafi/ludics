@@ -400,7 +400,7 @@
 # `launch` also refuses a target outside it and while halted (`--force` admits the one triage worker), and runs
 # the preflight on the box first. Leases, halts and boards live on FLEET_ANCHOR.
 #
-# <box> is an ssh destination (rog-nv-linux, minix-amd-linux, tuf-amd-linux, macbook-pro), or `local` / this machine's own fleet
+# <box> is an ssh destination (rog-nv-linux, minix-amd-linux, tuf-amd-linux, macbook-pro, elite-nv-wsl), or `local` / this machine's own fleet
 # name (detected from the hostname through FLEET_HOSTNAME_MAP; FLEET_LOCAL_BOX overrides) for the
 # coordinator's own machine.
 #
@@ -422,7 +422,7 @@
 #     lab's lane locks; mac-studio. A measurement on a lab box is refused, naming both, unless it is
 #     FLEET_ANCHOR (`local` in either reads as FLEET_LOCAL_BOX), since the registry reads the lane
 #     lock in the anchor's own lock directory (ludics-lite#454; the header of lib/ludics/fleetworker/registry.py).
-#   FLEET_BOXES: whole fleet; "mac-studio rog-nv-linux minix-amd-linux tuf-amd-linux macbook-pro". `ls` sweeps it minus local.
+#   FLEET_BOXES: whole fleet; "mac-studio rog-nv-linux minix-amd-linux tuf-amd-linux macbook-pro elite-nv-wsl". `ls` sweeps it minus local.
 #     One entry per physical box: the registry refuses a reservation under a roster naming two
 #     aliases of one box, read from wake-lab.sh's endpoint map (ludics-lite#395; endpoint_map in lib/ludics/fleetworker/execution.py).
 #   FLEET_BOX_CORRECTNESS_SLOTS: `<box>=<n>` pairs, how many correctness executions may share a
@@ -449,6 +449,8 @@
 #     GPU memory and not the box (ludics-lite#391). macbook-pro four, provisionally: the M4 Pro
 #     MacBook (ludics#538) has fewer cores than mac-studio's M4 Max, and its count is to be
 #     measured there, with a concurrent fresh-binary XProtect probe, before it is relied on.
+#     elite-nv-wsl is left unnamed, so one: a WSL guest behind the dxg bridge
+#     (references/wsl-boxes.md).
 #   FLEET_BOX_GPU_TOKENS: `<box>=<n>` pairs, how many of a box's correctness slots may run a
 #     batch that holds its GPU at once (ludics-lite#391); an unnamed box has as many as it has
 #     slots, so the pool binds nowhere else. "rog-nv-linux=2" whenever the roster is the default
@@ -608,7 +610,7 @@ fw_local_box() {
   local host pair
   local -a hostname_pairs=()
   host=$(hostname -s 2>/dev/null | tr 'A-Z' 'a-z')
-  read -r -d "" -a hostname_pairs <<< "${FLEET_HOSTNAME_MAP:-*mac-studio*=mac-studio lukaszsacstudio*=mac-studio rog-nv*=rog-nv-linux rog=rog-nv-linux minix*=minix-amd-linux tuf*=tuf-amd-linux *macbook-pro*=macbook-pro}" || :
+  read -r -d "" -a hostname_pairs <<< "${FLEET_HOSTNAME_MAP:-*mac-studio*=mac-studio lukaszsacstudio*=mac-studio rog-nv*=rog-nv-linux rog=rog-nv-linux minix*=minix-amd-linux tuf*=tuf-amd-linux *macbook-pro*=macbook-pro elite-nv-wsl*=elite-nv-wsl}" || :
   for pair in "${hostname_pairs[@]}"; do
     case "$pair" in *=*) ;; *) continue ;; esac
     # shellcheck disable=SC2254  # the glob is the point
@@ -659,7 +661,7 @@ cmd_execution_slot_probe() {
 # whenever the roster IS the default one, compared as a word set (ludics-lite#329); set, even to
 # empty, a spec overrides that. The slot default is read from this line by check-prompts, which
 # holds every prompt that states mac-studio's count to it (ludics-lite#160).
-DEFAULT_BOXES="mac-studio rog-nv-linux minix-amd-linux tuf-amd-linux macbook-pro"
+DEFAULT_BOXES="mac-studio rog-nv-linux minix-amd-linux tuf-amd-linux macbook-pro elite-nv-wsl"
 BOXES="${FLEET_BOXES:-$DEFAULT_BOXES}"
 if [ "$(fw_words "$BOXES")" = "$(fw_words "$DEFAULT_BOXES")" ]; then DEFAULT_ROSTER=1; else DEFAULT_ROSTER=0; fi
 SLOTS="${FLEET_BOX_CORRECTNESS_SLOTS-$([ "$DEFAULT_ROSTER" = 0 ] || echo mac-studio=6 rog-nv-linux=4 minix-amd-linux=4 tuf-amd-linux=3 macbook-pro=4)}"

@@ -25,12 +25,14 @@ OpenSSH or Tailscale SSH is enabled. Existing Tailscale SSH policy is left alone
 The script asks for the native endpoint and full roster. Use names from
 `tailscale status`, not the WSL names. Use the same complete roster on each
 machine and on the coordinator. The default roster, verified with Tailscale status,
-is `mac-studio rog-nv-linux minix-amd-linux tuf-amd-linux macbook-pro`. An unlisted current
+is `mac-studio rog-nv-linux minix-amd-linux tuf-amd-linux macbook-pro elite-nv-wsl`. An unlisted current
 endpoint is appended automatically. You can edit the roster at the prompt. The
 generated `env.sh` exports `FLEET_BOXES` only for a roster other than that default,
 so a box joining the fleet later changes the roster with the code alone.
 These are the native Linux endpoints, distinct from the existing `*-wsl` and
-`*-win` names. SSH usernames are prompted separately: Tailscale account ownership
+`*-win` names, except `elite-nv-wsl`: `elite` boots Windows and nothing else, so its WSL
+guest is its fleet endpoint. The script refuses WSL, so that guest was set up by following
+it step by step (lukstafi/self-improve#35). SSH usernames are prompted separately: Tailscale account ownership
 does not tell us the target Unix username.
 
 ## What gets installed
@@ -240,7 +242,7 @@ When traveling, SSH from MacBook Air to Mac Studio and run those same commands
 there. The Air is your communication window. It is not contacted, configured,
 or granted incoming fleet access by this mode. It is explicitly refused as a mesh
 member. The mesh is `mac-studio`, `rog-nv-linux`, `minix-amd-linux`, `tuf-amd-linux`,
-`macbook-pro`; Mac Studio participates in both directions, so workers can call back to it.
+`macbook-pro`, `elite-nv-wsl` (start its VM first: `wake-lab.sh --wait --wsl --hold elite`); Mac Studio participates in both directions, so workers can call back to it.
 
 The coordinator must already authenticate to each member with trusted host keys.
 If necessary, make one ordinary `ssh USER@HOST` connection from Mac Studio first.
