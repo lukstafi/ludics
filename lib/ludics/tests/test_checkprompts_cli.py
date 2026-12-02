@@ -1405,6 +1405,14 @@ class RosterCodeCopiesTest(Case):
         append(f"{R}/{INSTALLER}", "  local site_boxes='x'\n")
         self.expect("two site_boxes lines are refused", 1, f"{INSTALLER}: has no one line of install-linux.sh's site_boxes")
         copies_tree(R)
+        # A later reassignment in a shape the check does not read is still a declaration: the first,
+        # agreeing one does not stand for the value Python ends up with.
+        append(f"{R}/{PEERS}", "DEFAULT_PEERS = DEFAULT_PEERS[:1]  # trimmed\n")
+        self.expect("a second declaration is refused", 1, f"{PEERS}: has no one line of fleet-peers.py's DEFAULT_PEERS in the shape this check reads: declares it 2 times")
+        copies_tree(R)
+        rewrite(R, PEERS, pattern=r"^DEFAULT_PEERS = \['mac-studio', ", repl="DEFAULT_PEERS = ['mac-studio', 'mac-studio', ")
+        self.expect("a peer named twice is refused, as fleet-peers.py refuses it", 1, "names mac-studio twice")
+        copies_tree(R)
         rewrite(R, ROSTER_SOURCE, pattern=r"^DEFAULT_SLOTS = ", repl="DEFAULT_SLOTS: str = ")
         self.expect("a config.py source this check cannot read is refused", 1, f'{ROSTER_SOURCE}: has no one line DEFAULT_SLOTS = "<words>"')
 

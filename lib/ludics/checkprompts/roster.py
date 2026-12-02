@@ -24,8 +24,11 @@ The boundary is a fail-closed allowlist. What this reads, and nothing else:
   ``fleet-peers.py``'s went stale): each is ONE line of its file, matched whole by its pattern (a
   trailing blank run allowed), and held to one ``<NAME> = "<words>"`` line of ``ROSTER_SOURCE`` read
   as the roster is (``DEFAULT_BOXES``, ``DEFAULT_SLOTS``, ``GPU_TOKENS_DEFAULT``). A file that is
-  absent carries no obligation: a copy that is gone cannot disagree. A file that is there with no
-  such line, or two, is a refusal, as is a value this grammar does not read.
+  absent carries no obligation: a copy that is gone cannot disagree. Every line that DECLARES the
+  name -- the copy's ``decl`` pattern, a looser one: any assignment to it, whatever follows -- is
+  counted first, and anything but exactly one declaration, matched whole by the shape, is a
+  refusal, so a later reassignment the shape does not read never stands behind an agreeing first
+  one. ``DEFAULT_PEERS`` names each peer once, as ``fleet-peers.py`` requires; a repeat is refused.
 
 What it deliberately does not read: any other mention of a box, in these files or elsewhere;
 the hostname maps; ``preflight.py``'s ``WIDENED`` (its own fixture holds it to ``DEFAULT_SLOTS``);
@@ -102,6 +105,7 @@ class CodeCopy:
     label: str
     source: str  # the ROSTER_SOURCE constant it restates
     line: re.Pattern[str]  # one group: the value
+    decl: re.Pattern[str]  # any line that assigns the name, matched at its start
     peers: bool = False  # the value is a Python list of single-quoted names, not blank-separated words
 
 
@@ -109,46 +113,65 @@ _SPEC = r"([A-Za-z0-9.=-]+(?: [A-Za-z0-9.=-]+)*)"
 _DEFAULTED = r'="\$\{{{var}-\$\(\[ "\$DEFAULT_ROSTER" = 0 \] \|\| echo ' + _SPEC + r'\)\}}"'
 _TAIL = WS_CLASS + "*"
 
+
+def _shell_decl(name: str) -> re.Pattern[str]:
+    return re.compile(r"[ \t]*(?:(?:local|export|readonly|declare(?:[ \t]+-[A-Za-z]+)*)[ \t]+)?" + name + r"(?:\+)?=")
+
 CODE_COPIES = (
     CodeCopy(
         "issue-wave/scripts/fleet-worker.sh",
         "fleet-worker.sh's DEFAULT_BOXES",
         "DEFAULT_BOXES",
         re.compile(r'DEFAULT_BOXES="([^"\\$`]*)"' + _TAIL),
+        _shell_decl("DEFAULT_BOXES"),
     ),
     CodeCopy(
         "issue-wave/scripts/fleet-worker.sh",
         "fleet-worker.sh's SLOTS default",
         "DEFAULT_SLOTS",
         re.compile("SLOTS" + _DEFAULTED.format(var="FLEET_BOX_CORRECTNESS_SLOTS") + _TAIL),
+        _shell_decl("SLOTS"),
     ),
     CodeCopy(
         "issue-wave/scripts/fleet-worker.sh",
         "fleet-worker.sh's GPU_TOKENS default",
         "GPU_TOKENS_DEFAULT",
         re.compile("GPU_TOKENS" + _DEFAULTED.format(var="FLEET_BOX_GPU_TOKENS") + _TAIL),
+        _shell_decl("GPU_TOKENS"),
     ),
     CodeCopy(
         "scripts/install-linux.sh",
         "install-linux.sh's site_boxes",
         "DEFAULT_BOXES",
         re.compile(r"[ \t]*local site_boxes='([^'\\]*)'" + _TAIL),
+        _shell_decl("site_boxes"),
     ),
     CodeCopy(
         "scripts/fleet-peers.py",
         "fleet-peers.py's DEFAULT_PEERS",
         "DEFAULT_BOXES",
         re.compile(r"DEFAULT_PEERS = \[('[A-Za-z0-9.-]+'(?:, '[A-Za-z0-9.-]+')*)\]" + _TAIL),
+        re.compile(r"[ \t]*(?:global[ \t]+)?DEFAULT_PEERS\b(?:[ \t]*:[^=\n]*)?[ \t]*(?:[-+*|&]|\|\|)?=(?!=)"),
         peers=True,
     ),
 )
 
 
-def copy_value(text: str, copy: CodeCopy) -> list[str] | None:
+def copy_value(text: str, copy: CodeCopy) -> list[str] | str:
+    """The copy's words, or why it cannot be read: not exactly one declaration, a declaration this
+    shape does not read, or (DEFAULT_PEERS) a peer named twice."""
+    declared = sum(1 for line in records(text) if copy.decl.match(line))
+    if declared != 1:
+        return f"declares it {declared} times; this check reads exactly one declaration"
     value = one_line(text, copy.line)
     if value is not None and copy.peers:
-        value = " ".join(name.strip("'") for name in value.split(", "))
-    return words_of(value)
+        names = [name.strip("'") for name in value.split(", ")]
+        repeated = sorted({n for n in names if names.count(n) > 1})
+        if repeated:
+            return f"names {', '.join(repeated)} twice, which fleet-peers.py refuses"
+        value = " ".join(names)
+    words = words_of(value)
+    return "its one declaration is not in the shape this check reads" if words is None else words
 
 
 def _blank_line_at(text: str, i: int) -> bool:
@@ -252,8 +275,8 @@ def check_code_copies(report: Report, tree: Tree) -> None:
             bad = True
             continue
         got = copy_value(text, copy)
-        if got is None:
-            report.ko(copy.file, f"has no one line of {copy.label} in the shape this check reads (#937)")
+        if isinstance(got, str):
+            report.ko(copy.file, f"has no one line of {copy.label} in the shape this check reads: {got} (#937)")
             bad = True
             continue
         for word in sorted(set(got) - set(want)):

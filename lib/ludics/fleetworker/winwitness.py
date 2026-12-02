@@ -19,8 +19,12 @@ holds the exclusive measurement in the Linux side's place, so nothing else runs 
 Windows runs the witness. ``wake-lab.sh --wait <host>`` (a Wake-on-LAN that waits for the box's
 Windows ssh, wake-lab's own bounded wait) stands where ``boot-windows`` stood, with the same
 deferral and failure path; THE STAGING and THE RUN are unchanged; and there is no ``boot-linux``,
-no ``os=linux`` proof and no exit 3, since no boot is left to undo. Whatever the script left
-running on Windows outlives the witness there, where a dual-boot box's reboot ended it.
+no ``os=linux`` proof and no exit 3, since no boot is left to undo. With no reboot to end the
+run, the record is concluded only when the driver's output says its run ended (``run_settled``:
+the runner's exit, or its timeout kill confirmed, or a refusal before any launch); a local cap, a
+dropped ssh or the driver's "cleanup unconfirmed" keeps the record, exit 4, to reconcile once the
+runner is stopped. Detached work the script itself started outlives the witness there, where a
+dual-boot box's reboot ended it.
 
 WHAT IS READ, a fail-closed allowlist; anything outside it refuses the call (exit 2) before the
 registry is asked or any box is touched:
@@ -390,6 +394,7 @@ class Log:
     def __init__(self, f: IO[str]) -> None:
         self.f = f
         self.lost = ""  # the first write the transcript refused; nothing after it is skipped for it
+        self.timed_out = False  # the last call's local cap ended it (its 124 is ours, not the child's)
 
     def note(self, text: str) -> None:
         """A line, or nothing when the transcript cannot take it (a full disk): a write never stops
@@ -408,6 +413,7 @@ class Log:
         which is copied to the transcript too). 124 is the cap, 127 a program that cannot start."""
         self.note(json.dumps({"argv": argv, "cap": cap}))
         out = ""
+        self.timed_out = False
         try:
             if not capture:
                 rc = subprocess.run(argv, stdout=self.f, stderr=self.f, timeout=cap, start_new_session=isolated).returncode
@@ -419,6 +425,7 @@ class Log:
                     self.note(out.removesuffix("\n"))
                 rc = done.returncode
         except subprocess.TimeoutExpired:
+            self.timed_out = True
             rc = 124
         except OSError as exc:
             self.note(str(exc))
@@ -489,6 +496,20 @@ class Attempt:
     launched: bool = False
     verdict_rc: int = 2
     failure: str = ""
+    settled: bool = True  # the driver confirmed its run ended (THE WINDOWS-ONLY BOX reads it)
+
+
+def run_settled(out: str, timed_out: bool) -> bool:
+    """Whether the driver's output says the run it owns has ended on Windows: it printed the
+    runner's exit or its confirmed timeout kill, or refused before it launched one, and never that
+    its cleanup was unconfirmed. A local cap or a dropped ssh is not that: Windows' sshd does not
+    reap a command tree whose client went away."""
+    if timed_out or "cleanup unconfirmed" in out:
+        return False
+    lines = out.splitlines()
+    if any(line.startswith("runner_exit=") for line in lines) or "TIMEOUT: owned process tree terminated" in lines:
+        return True
+    return not any(line.startswith("runner_pid=") for line in lines) and any(line.startswith("REFUSED:") for line in lines)
 
 
 def windows_part(log: Log, plan: Plan, pending: list[int], at: Attempt) -> None:
@@ -509,7 +530,9 @@ def windows_part(log: Log, plan: Plan, pending: list[int], at: Attempt) -> None:
         return
     step("stage", f"{plan.checkout} at {plan.revision}")
     at.launched = True
-    at.verdict_rc, _ = log.call(["ssh", *SSH_OPTS, plan.windows_host, run_command(plan)], plan.cap + SSH_SLACK)
+    at.verdict_rc, out = log.call(["ssh", *SSH_OPTS, plan.windows_host, run_command(plan)], plan.cap + SSH_SLACK,
+                                  capture=True)
+    at.settled = run_settled(out, log.timed_out)
     step("run", f"driver exit {at.verdict_rc}")
 
 
@@ -565,6 +588,12 @@ def execute(plan: Plan, f: IO[str]) -> int:
         step("NEEDS A PERSON", f"{plan.linux_host} is not confirmed back on Linux; {plan.request_id} kept;"
              f" wake-lab.sh boot-linux --as={plan.request_id} {plan.linux_host} once control returns, then reconcile")
         return 3
+    if not plan.boots and at.launched and not at.settled and not (at.failure or pending):
+        log.note("RUN UNSETTLED: the driver did not confirm the run ended on Windows; the reservation is kept")
+        step("reconcile", f"the run on {plan.windows_host} is not confirmed ended (no reboot ends it there);"
+             f" {plan.request_id} kept, not concluded; look for its runner_pid in {plan.transcript} on the box,"
+             " stop it, then conclude by hand")
+        return 4
     if at.failure or pending:
         log.note(f"CANCELLED: {back}; the reservation is kept for reconciliation")
         step("reconcile", f"{back}; {plan.request_id} kept, not concluded; reconcile from {plan.transcript}")

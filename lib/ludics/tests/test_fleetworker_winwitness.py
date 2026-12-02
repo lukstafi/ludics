@@ -625,8 +625,17 @@ class WindowsOnlySteps(unittest.TestCase):
                     self.assertTrue(kwargs["start_new_session"])
                 if name == "script" and failure == "interrupt":
                     raise KeyboardInterrupt()
+                if name == "script" and failure == "local-cap":
+                    raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
                 rc = 1 if failure == {"--wait": "wake", "stage": "stage", "script": "script"}.get(name) else 0
                 out = f"observed_sha: {A}\n" if name == "stage" else ""
+                if name == "script":  # the driver's own lines, as windows-driver.ps1 prints them
+                    out, rc = {
+                        "driver-timeout": ("runner_pid=7 cap_seconds=17\nTIMEOUT: owned process tree terminated\n", 124),
+                        "cleanup": ("runner_pid=7 cap_seconds=17\nREFUSED: x\nREFUSED: cleanup unconfirmed; retain execution reservation\n", 2),
+                        "ssh-drop": ("runner_pid=7 cap_seconds=17\n", 255),
+                        "refused": ("REFUSED: script path contains unsupported argument characters\n", 2),
+                    }.get(failure, (f"runner_pid=7 cap_seconds=17\nrunner_exit={rc} has_exited=True\nexit: {rc}\n", rc))
                 if kwargs["stdout"] is subprocess.PIPE:
                     return subprocess.CompletedProcess(argv, rc, out.encode())
                 return subprocess.CompletedProcess(argv, rc)
@@ -646,7 +655,13 @@ class WindowsOnlySteps(unittest.TestCase):
             ("script", 1, ["run", "--wait", "stage", "script", "conclude"], "fail"),
             ("stage", 1, ["run", "--wait", "stage", "conclude"], "not-launched"),
             ("wake", 1, ["run", "--wait", "conclude"], "not-launched"),
+            ("driver-timeout", 1, ["run", "--wait", "stage", "script", "conclude"], "timeout"),
+            ("refused", 1, ["run", "--wait", "stage", "script", "conclude"], "fail"),
             ("interrupt", 4, ["run", "--wait", "stage", "script"], None),
+            # No reboot ends a run there, so a run the driver did not confirm ended keeps the record.
+            ("local-cap", 4, ["run", "--wait", "stage", "script"], None),
+            ("cleanup", 4, ["run", "--wait", "stage", "script"], None),
+            ("ssh-drop", 4, ["run", "--wait", "stage", "script"], None),
         ):
             with self.subTest(failure=failure):
                 got_rc, got_calls, conclusion, said = self.check(failure)
@@ -655,7 +670,7 @@ class WindowsOnlySteps(unittest.TestCase):
                 self.assertNotIn("NEEDS A PERSON", said)
                 if verdict is None:
                     self.assertIsNone(conclusion)
-                    self.assertIn("no boot to undo", said)
+                    self.assertIn("no boot to undo" if failure == "interrupt" else "not confirmed ended", said)
                 else:
                     assert conclusion is not None
                     self.assertEqual(conclusion["verdict"], verdict)
