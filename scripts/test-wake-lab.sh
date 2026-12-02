@@ -2543,6 +2543,7 @@ lock_free rog && lock_free minix && lock_free tuf && lock_free elite \
 # from a shutdown and from nothing else. A box with no row (rog here, and every box of hosts3.sh,
 # whose four-box hibernate above went through) still takes every verb.
 { cat "$TMP/hosts3.sh"; echo 'wakes_from() { case "$1" in elite) echo down ;; *) return 1 ;; esac; }'; } >"$TMP/hosts-wf.sh"
+locks_before=$(lock_dir_state "$LOCKS")
 for verb in hibernate sleep; do
   for force in "" --force; do
     : > "$SSH_LOG"
@@ -2554,7 +2555,18 @@ for verb in hibernate sleep; do
       || ko "$verb ${force:+$force }on elite with wakes_from=down was not refused cleanly (rc=$rc) -- $out -- $(cat "$SSH_LOG")"
   done
 done
-lock_free elite && ok "...and the refusal takes no lab lock" || ko "a wakes_from refusal left elite's lock held"
+[ "$(lock_dir_state "$LOCKS")" = "$locks_before" ] && ok "...and the refusal takes no lab lock, not even for a moment" \
+  || ko "a wakes_from refusal touched the lab locks: $(diff <(printf '%s\n' "$locks_before") <(lock_dir_state "$LOCKS"))"
+# A Windows sleep may hibernate (SetSuspendState through rundll32), so a row naming sleep without
+# hibernate still refuses it there, and one naming both lets it through.
+{ cat "$TMP/hosts3.sh"; echo 'wakes_from() { case "$1" in elite) echo sleep down ;; rog) echo sleep hibernate ;; *) return 1 ;; esac; }'; } >"$TMP/hosts-wf2.sh"
+: > "$SSH_LOG"
+out=$(env WAKE_LAB_HOSTS="$TMP/hosts-wf2.sh" WAKE_LAB_LOCK_DIR="$LOCKS" WAKE_LAB_DOWN_WAIT_SECONDS=0 \
+    SSH_UP="rog-lan rog-nv-win elite-lan elite-nv-win" "$WL" sleep rog elite 2>&1 8>&-); rc=$?
+[ "$rc" = 1 ] && [[ "$out" == *"sleep REFUSED on elite: "*"a Windows sleep (SetSuspendState through rundll32) may hibernate it"* ]] \
+  && ! grep -q elite "$SSH_LOG" && grep -q 'rog.*SetSuspendState' "$SSH_LOG" && [[ "$out" != *"REFUSED on rog"* ]] \
+  && ok "a Windows sleep needs a wakes_from row naming hibernate too, and passes with one" \
+  || ko "sleep on wakes_from rows 'sleep down' / 'sleep hibernate' was misjudged (rc=$rc) -- $out -- $(cat "$SSH_LOG")"
 : > "$SSH_LOG"
 out=$(env WAKE_LAB_HOSTS="$TMP/hosts-wf.sh" WAKE_LAB_LOCK_DIR="$LOCKS" WAKE_LAB_DOWN_WAIT_SECONDS=0 \
     SSH_UP="rog-lan rog-nv-win elite-lan elite-nv-win" "$WL" hibernate rog elite 2>&1 8>&-); rc=$?

@@ -71,7 +71,8 @@ kind_of() { case "$1" in
 # for a person. A box with no row here, or a file without this function, wakes from all three.
 # elite is a Modern Standby box whose firmware Wake On LAN covers power-off alone, and its `sleep`
 # is untested (SetSuspendState may hibernate it), so it gets `down` alone (ludics#1466). A macOS
-# box needs no row: the script refuses it everything but `sleep` on its own.
+# box needs no row: the script refuses it everything but `sleep` on its own. A Windows box's
+# `sleep` needs `hibernate` in its row too, since its SetSuspendState may hibernate.
 wakes_from() { case "$1" in
   elite) echo down ;;
   *) return 1 ;; esac; }

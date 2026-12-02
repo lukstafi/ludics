@@ -1038,6 +1038,13 @@ power_batch() { # power_batch <verb> <box...> — one batch of power_phase, its 
       echo "  $verb REFUSED on $box: the site file's wakes_from says it wakes over the LAN only from: $WAKES_FROM, so nothing here could wake it back from $verb"
       rc=1; continue
     fi
+    # A Windows box's sleep is `rundll32 powrprof.dll,SetSuspendState`, whose arguments rundll32
+    # does not pass as the API's, so it hibernates where hibernation is on: such a sleep needs a
+    # row that lets the box wake from hibernate too.
+    if [ "$verb" = sleep ] && [ "$(box_kind "$box")" = wsl ] && ! box_wakes_from "$box" hibernate; then
+      echo "  $verb REFUSED on $box: the site file's wakes_from says it wakes over the LAN only from: $WAKES_FROM, and a Windows sleep (SetSuspendState through rundll32) may hibernate it"
+      rc=1; continue
+    fi
     if [ "$FORCE" = 1 ]; then acted+=("$box"); continue; fi
     # Out of descriptors below bash 3.2's save slot: refuse rather than act on a box this shell
     # cannot hold. A reservation it cannot make is exactly the state the interlock exists to rule

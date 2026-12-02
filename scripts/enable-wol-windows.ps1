@@ -65,16 +65,18 @@ foreach ($nic in Get-NetAdapter -Physical | Where-Object { $_.MediaType -eq '802
 Write-Host "`n== Devices currently armed to wake the system =="
 powercfg /devicequery wake_armed
 
-# The settings above can all take and the adapter still never wake the box from sleep or hibernate:
-# Windows arms only what it lists as programmable, and a Modern Standby box's Ethernet adapter can be
-# missing from that list (elite's I219-LM was, ludics#1466), leaving the firmware's own Wake On LAN,
-# which covers power-off alone. Say so rather than end on a bare "Done".
+# The settings above can all take and an adapter still not be one Windows can arm to wake the
+# system: a Modern Standby box's Ethernet adapter can be missing from the programmable list
+# (elite's I219-LM was, ludics#1466), and that box then woke only through the firmware's own Wake
+# On LAN, from a full shutdown. The list says what Windows can configure, not which states the
+# NIC wakes from, so this is a warning per adapter rather than a verdict: say it rather than end on
+# a bare "Done", and let the observed wakes decide the box's wakes_from row.
 $programmable = @(powercfg /devicequery wake_programmable | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 foreach ($nic in Get-NetAdapter -Physical | Where-Object { $_.MediaType -eq '802.3' }) {
   if ($programmable -notcontains $nic.InterfaceDescription) {
-    Write-Warning ("$($nic.Name) ($($nic.InterfaceDescription)) is not a programmable wake device: " +
-      "it can wake this box from a full shutdown at most (BIOS Wake On LAN), not from sleep or hibernate. " +
-      "Give the box a wakes_from row of 'down' in the wake-lab site file.")
+    Write-Warning ("$($nic.Name) ($($nic.InterfaceDescription)) is not a programmable wake device, so Windows cannot arm it. " +
+      "If wake-lab wakes this box through it, test a wake from sleep and from hibernate before relying on either, " +
+      "and give the box a wakes_from row in the wake-lab site file listing only the states that woke it (on elite: down).")
   }
 }
 
