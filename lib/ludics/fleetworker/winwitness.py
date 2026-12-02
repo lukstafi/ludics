@@ -428,8 +428,7 @@ class Log:
             self.timed_out = True
             rc = 124
             if capture and exc.stdout:  # run() hands back what the child printed before the kill
-                partial = exc.stdout if isinstance(exc.stdout, bytes) else exc.stdout.encode("utf-8", "surrogateescape")
-                out = partial.decode("utf-8", "surrogateescape")
+                out = exc.stdout.decode("utf-8", "surrogateescape")
                 self.note(out.removesuffix("\n"))
         except OSError as exc:
             self.note(str(exc))
