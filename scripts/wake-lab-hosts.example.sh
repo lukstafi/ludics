@@ -17,7 +17,7 @@
 # The box names must be the ones the script knows: rog, minix, tuf, macbook, elite -- each needs a row in the
 # endpoint map (ENDPOINT_MAP in wake-lab.sh), which holds the box's ssh aliases, so this file
 # never names one. Each function echoes the value(s) for a known box and returns 1 for anything
-# else; all four are required.
+# else; the first four are required, and wakes_from, at the foot, is optional.
 # Sourced by a `set -u` script under bash 3.2: no associative arrays.
 
 # Every MAC of a box, Wi-Fi and Ethernet. wake() sends a magic packet to each — the Wi-Fi ones
@@ -63,4 +63,16 @@ kind_of() { case "$1" in
   tuf)       echo linux ;;
   macbook)   echo macos ;;  # a Mac boots nothing else
   elite)     echo wsl ;;    # Windows + WSL only: its row has no linux endpoint
+  *) return 1 ;; esac; }
+
+# Optional: the power states a box wakes from over the LAN, named by the verbs that leave it there
+# (sleep, hibernate, down). `sleep`, `hibernate` and `down` refuse a box whose row leaves their
+# state out, --force included, and send it nothing: a box parked where no packet reaches it waits
+# for a person. A box with no row here, or a file without this function, wakes from all three.
+# elite is a Modern Standby box whose firmware Wake On LAN covers power-off alone, and its `sleep`
+# is untested (SetSuspendState may hibernate it), so it gets `down` alone (ludics#1466). A macOS
+# box needs no row: the script refuses it everything but `sleep` on its own. A Windows box's
+# `sleep` needs `hibernate` in its row too, since its SetSuspendState may hibernate.
+wakes_from() { case "$1" in
+  elite) echo down ;;
   *) return 1 ;; esac; }

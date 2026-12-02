@@ -2537,6 +2537,49 @@ out=$(env WAKE_LAB_HOSTS="$TMP/hosts3.sh" WAKE_LAB_LOCK_DIR="$LOCKS" WAKE_LAB_DO
 lock_free rog && lock_free minix && lock_free tuf && lock_free elite \
   && ok "...and nothing is left held when the command ends" \
   || ko "a batch's lock outlived the command"
+
+# ludics#1466: a site file may say which power states a box wakes from (wakes_from), and a verb
+# leaving the box in any other state is refused with nothing sent, --force included -- elite wakes
+# from a shutdown and from nothing else. A box with no row (rog here, and every box of hosts3.sh,
+# whose four-box hibernate above went through) still takes every verb.
+{ cat "$TMP/hosts3.sh"; echo 'wakes_from() { case "$1" in elite) echo down ;; *) return 1 ;; esac; }'; } >"$TMP/hosts-wf.sh"
+locks_before=$(lock_dir_state "$LOCKS")
+for verb in hibernate sleep; do
+  for force in "" --force; do
+    : > "$SSH_LOG"
+    out=$(env WAKE_LAB_HOSTS="$TMP/hosts-wf.sh" WAKE_LAB_LOCK_DIR="$LOCKS" WAKE_LAB_DOWN_WAIT_SECONDS=0 \
+        SSH_UP="elite-lan elite-nv-win" "$WL" $verb $force elite 2>&1 8>&-); rc=$?
+    [ "$rc" = 1 ] && [[ "$out" == *"$verb REFUSED on elite: the site file's wakes_from says it wakes over the LAN only from: down"* ]] \
+      && [ ! -s "$SSH_LOG" ] && [[ "$out" != *"confirming..."* ]] \
+      && ok "$verb ${force:+$force }on a box whose wakes_from leaves it out is refused with nothing sent" \
+      || ko "$verb ${force:+$force }on elite with wakes_from=down was not refused cleanly (rc=$rc) -- $out -- $(cat "$SSH_LOG")"
+  done
+done
+[ "$(lock_dir_state "$LOCKS")" = "$locks_before" ] && ok "...and the refusal takes no lab lock, not even for a moment" \
+  || ko "a wakes_from refusal touched the lab locks: $(diff <(printf '%s\n' "$locks_before") <(lock_dir_state "$LOCKS"))"
+# A Windows sleep may hibernate (SetSuspendState through rundll32), so a row naming sleep without
+# hibernate still refuses it there, and one naming both lets it through.
+{ cat "$TMP/hosts3.sh"; echo 'wakes_from() { case "$1" in elite) echo sleep down ;; rog) echo sleep hibernate ;; *) return 1 ;; esac; }'; } >"$TMP/hosts-wf2.sh"
+: > "$SSH_LOG"
+out=$(env WAKE_LAB_HOSTS="$TMP/hosts-wf2.sh" WAKE_LAB_LOCK_DIR="$LOCKS" WAKE_LAB_DOWN_WAIT_SECONDS=0 \
+    SSH_UP="rog-lan rog-nv-win elite-lan elite-nv-win" "$WL" sleep rog elite 2>&1 8>&-); rc=$?
+[ "$rc" = 1 ] && [[ "$out" == *"sleep REFUSED on elite: "*"a Windows sleep (SetSuspendState through rundll32) may hibernate it"* ]] \
+  && ! grep -q elite "$SSH_LOG" && grep -q 'rog.*SetSuspendState' "$SSH_LOG" && [[ "$out" != *"REFUSED on rog"* ]] \
+  && ok "a Windows sleep needs a wakes_from row naming hibernate too, and passes with one" \
+  || ko "sleep on wakes_from rows 'sleep down' / 'sleep hibernate' was misjudged (rc=$rc) -- $out -- $(cat "$SSH_LOG")"
+: > "$SSH_LOG"
+out=$(env WAKE_LAB_HOSTS="$TMP/hosts-wf.sh" WAKE_LAB_LOCK_DIR="$LOCKS" WAKE_LAB_DOWN_WAIT_SECONDS=0 \
+    SSH_UP="rog-lan rog-nv-win elite-lan elite-nv-win" "$WL" hibernate rog elite 2>&1 8>&-); rc=$?
+[ "$rc" = 1 ] && grep -q 'rog.*shutdown /h' "$SSH_LOG" && ! grep -q 'elite' "$SSH_LOG" \
+  && [[ "$out" == *"hibernate REFUSED on elite: the site file's wakes_from"* ]] && [[ "$out" != *"REFUSED on rog"* ]] \
+  && ok "...while a box with no wakes_from row in the same command is still hibernated" \
+  || ko "hibernate rog elite did not act on rog alone (rc=$rc) -- $out -- $(cat "$SSH_LOG")"
+: > "$SSH_LOG"
+out=$(env WAKE_LAB_HOSTS="$TMP/hosts-wf.sh" WAKE_LAB_LOCK_DIR="$LOCKS" WAKE_LAB_DOWN_WAIT_SECONDS=0 \
+    SSH_UP="elite-lan elite-nv-win" "$WL" down elite 2>&1 8>&-); rc=$?
+grep -q 'elite.*shutdown /s' "$SSH_LOG" && [[ "$out" != *"REFUSED"* ]] \
+  && ok "...and the state it does list, down, is sent (rc=$rc)" \
+  || ko "down on elite with wakes_from=down was not sent (rc=$rc) -- $out"
 # The path is the whole contract with the sweep, so it must not need the site table: the harness
 # asking where to put its flock runs from a checkout with no business holding this lab's MACs.
 out=$(env WAKE_LAB_HOSTS="$TMP/absent.sh" WAKE_LAB_LOCK_DIR="$LOCKS" "$WL" lock-path minix 2>&1); rc=$?

@@ -65,5 +65,20 @@ foreach ($nic in Get-NetAdapter -Physical | Where-Object { $_.MediaType -eq '802
 Write-Host "`n== Devices currently armed to wake the system =="
 powercfg /devicequery wake_armed
 
+# The settings above can all take and an adapter still not be one Windows can arm to wake the
+# system: a Modern Standby box's Ethernet adapter can be missing from the programmable list
+# (elite's I219-LM was, ludics#1466), and that box then woke only through the firmware's own Wake
+# On LAN, from a full shutdown. The list says what Windows can configure, not which states the
+# NIC wakes from, so this is a warning per adapter rather than a verdict: say it rather than end on
+# a bare "Done", and let the observed wakes decide the box's wakes_from row.
+$programmable = @(powercfg /devicequery wake_programmable | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+foreach ($nic in Get-NetAdapter -Physical | Where-Object { $_.MediaType -eq '802.3' }) {
+  if ($programmable -notcontains $nic.InterfaceDescription) {
+    Write-Warning ("$($nic.Name) ($($nic.InterfaceDescription)) is not a programmable wake device, so Windows cannot arm it. " +
+      "If wake-lab wakes this box through it, test a wake from sleep and from hibernate before relying on either, " +
+      "and give the box a wakes_from row in the wake-lab site file listing only the states that woke it (on elite: down).")
+  }
+}
+
 Write-Host "`nDone. Shut down fully (shutdown /s /t 0), then test from the Mac:"
 Write-Host "  ~/bin/wake-lab.sh --wait <box>"

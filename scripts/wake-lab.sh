@@ -17,7 +17,8 @@
 #                                         is really held, and the box's execution reservations
 #                                         (default: every box)
 #   wake-lab.sh sleep|hibernate|down box  suspend / hibernate / full shutdown (a macOS box: sleep
-#                                         alone, as `pmset sleepnow`)
+#                                         alone, as `pmset sleepnow`; a box the site file's
+#                                         wakes_from names: only the states listed there)
 #                                         (a destroyer's --as=ID spares only the caller's own
 #                                         measurement reservation; see the next paragraph)
 #   wake-lab.sh kick-wsl box              start the WSL VM (it never autostarts at boot)
@@ -59,7 +60,8 @@
 # ~/bin/wake-lab.sh symlink, so an edit made mid-run lands as a normal `git status`. One part is
 # deliberately NOT tracked: the fleet's MAC and LAN IP addresses, which live in a site file this
 # script sources at startup — ~/.config/wake-lab/hosts.sh, or wherever WAKE_LAB_HOSTS points. It
-# defines mac_of, eth_mac_of, ip_of and kind_of, and the script refuses to run without it;
+# defines mac_of, eth_mac_of, ip_of and kind_of, and the script refuses to run without it; it may
+# also define wakes_from, the power states a box wakes from over the LAN (absent: all of them);
 # scripts/wake-lab-hosts.example.sh in the checkout is the template. Everything else — the lab
 # lore below, the router endpoints, the ssh aliases, all of the logic — is tracked and reviewable.
 #
@@ -127,7 +129,8 @@ HOSTS_SVC=urn:dslforum-org:service:Hosts:1
 #   wake sent 7 min in and waited on for 10. It is a Modern Standby machine (S0 Low Power Idle, no
 #   S3), Windows lists its I219-LM under no programmable wake device, its BIOS has no sleep-state
 #   setting, and Wake On LAN there covers power-off alone. `sleep` is untested: treat it as
-#   hibernate until it is.
+#   hibernate until it is. So its site-file row is `wakes_from` = down (ludics#1466), and
+#   `sleep` and `hibernate` there are refused with nothing sent, --force included.
 # * Both boxes wake from a full shutdown (S5), not just from sleep — verified 2026-08-15 on both,
 #   after enabling the `Wake Up` item on minix's BIOS SECOND setup screen (not under Advanced).
 #   "Powered off" is a normal starting state for a wake, not a reason to expect failure.
@@ -998,6 +1001,20 @@ power_phase() {
   return $rc
 }
 
+# box_wakes_from <box> <verb> -- does the site file let this box be woken from the state <verb>
+# leaves it in? wakes_from is the one optional site function: it echoes the power verbs (sleep,
+# hibernate, down) whose state the box wakes from over the LAN, and a box it echoes nothing for --
+# or a site file without it -- wakes from all of them. A word that is not a verb matches nothing, so
+# a misspelled row refuses rather than allows; the refusal prints the row ($WAKES_FROM) to show it.
+box_wakes_from() {
+  WAKES_FROM=""
+  declare -F wakes_from >/dev/null 2>&1 || return 0
+  WAKES_FROM=$(wakes_from "$1" 2>/dev/null | tr -s '\t\n ' '   ' | sed 's/^ //; s/ $//')
+  [ -n "$WAKES_FROM" ] || return 0
+  case " $WAKES_FROM " in *" $2 "*) return 0 ;; esac
+  return 1
+}
+
 power_batch() { # power_batch <verb> <box...> — one batch of power_phase, its locks released at the end
   local verb=$1; shift
   local box fd=$LOCK_FD_BASE rc=0 i acted=() fds=() kept=() confirming=() refused=() measured=()
@@ -1012,6 +1029,20 @@ power_batch() { # power_batch <verb> <box...> — one batch of power_phase, its 
     # sleep sent to it would strand it until a person opens the lid.
     if [ "$(box_kind "$box")" = macos ] && ! eth_mac_of "$box" >/dev/null 2>&1; then
       echo "  $verb REFUSED on $box: no waking NIC (eth_mac_of) in the site file, so nothing here could wake it back"
+      rc=1; continue
+    fi
+    # A box the site file says wakes only from some power states (wakes_from, ludics#1466) is
+    # refused the others, for the same reason and --force included: elite wakes from a shutdown and
+    # not from hibernate, and a hibernate there waits for a person at its power button.
+    if ! box_wakes_from "$box" "$verb"; then
+      echo "  $verb REFUSED on $box: the site file's wakes_from says it wakes over the LAN only from: $WAKES_FROM, so nothing here could wake it back from $verb"
+      rc=1; continue
+    fi
+    # A Windows box's sleep is `rundll32 powrprof.dll,SetSuspendState`, whose arguments rundll32
+    # does not pass as the API's, so it hibernates where hibernation is on: such a sleep needs a
+    # row that lets the box wake from hibernate too.
+    if [ "$verb" = sleep ] && [ "$(box_kind "$box")" = wsl ] && ! box_wakes_from "$box" hibernate; then
+      echo "  $verb REFUSED on $box: the site file's wakes_from says it wakes over the LAN only from: $WAKES_FROM, and a Windows sleep (SetSuspendState through rundll32) may hibernate it"
       rc=1; continue
     fi
     if [ "$FORCE" = 1 ]; then acted+=("$box"); continue; fi
