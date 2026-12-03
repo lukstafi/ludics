@@ -147,7 +147,7 @@ def scan(path):
     tool = None         # the latest tool_use: (name, Bash command)
     resumed = False     # a user message since the latest assistant entry
     ended = False       # the latest assistant entry ended the turn: only a message starts the next
-    for line in path.read_text(errors='replace').splitlines():
+    for line in path.read_text(errors='replace').split('\n'):  # LF only: U+2028 can sit in a JSON string
         try:
             entry = json.loads(line)
         except ValueError:
@@ -243,7 +243,7 @@ def scan_agy(text):
     compacted = False    # that step was a `checkpoint`
     tool = None          # the latest tool step since it: (name, CommandLine)
     block = 0.0          # the longest tool step since it
-    for line in text.splitlines():
+    for line in text.split('\n'):  # LF only, as for Claude
         try:
             event = json.loads(line)
         except ValueError:
@@ -323,7 +323,7 @@ def worker_streams(rows, state, local_state):
         box = None
         if host != 'local':
             meta, _ = read_local(record / 'meta')
-            box = next((l[4:] for l in (meta or '').splitlines() if l.startswith('box=')), None)
+            box = next((l[4:] for l in (meta or '').split('\n') if l.startswith('box=')), None)
         if host != 'local' and box != host:
             remote.setdefault(host, []).append((task, worker))
             continue

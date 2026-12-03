@@ -223,6 +223,15 @@ class CacheMisses(unittest.TestCase):
         self.assertIn('  resume: 1 turns, 250600 tokens, gaps 3897-3897 s', out)
         self.assertIn('compactions: 0 (0 precomputed)', out)
 
+    def test_a_line_separator_inside_a_json_string_is_no_record_boundary(self):
+        # json.dumps escapes U+2028 by default; a CLI writing UTF-8 does not, so write it raw.
+        entries = [message(0, 'brief'), reply(1, 'm1', 0, 40000, 'Bash', 'echo \u2028\x85'), result(400),
+                   reply(401, 'm2', 0, 40000)]
+        path = self.transcript('agent-l', [])
+        path.write_text(''.join(json.dumps(e, ensure_ascii=False) + '\n' for e in entries))
+        rc, out = self.run_report()
+        self.assertIn('cache-misses: 1 miss turns of 2 in 1 subagent transcripts', out)
+
     def test_a_bad_date_is_a_usage_error(self):
         done = subprocess.run([sys.executable, '-I', str(SCRIPT), '--since', 'yesterday'],
                               capture_output=True, text=True)
@@ -463,6 +472,16 @@ class AgyCache(unittest.TestCase):
         self.assertEqual(rc, 1, out)
         self.assertIn('is not the board of wave-x', out)
         self.assertNotIn('agy-cache:', out)
+
+    def test_a_line_separator_inside_a_json_string_is_no_record_boundary(self):
+        record = self.worker('t1', 'w-1', 'here', [])
+        step = agy_step(2, 0, 30000)
+        step['step_update']['text_delta'] = 'a\u2028b\x85c'
+        entries = [agy_init(), agy_step(1, 0, 25000), step]
+        (record / 'stream.jsonl').write_text(''.join(json.dumps(e, ensure_ascii=False) + '\n' for e in entries))
+        rc, out = self.run_report()
+        self.assertEqual(rc, 0, out)
+        self.assertIn('agy-cache: 1 miss steps of 2 in 1 agy streams', out)
 
     def test_agy_needs_a_wave(self):
         done = subprocess.run([sys.executable, '-I', str(SCRIPT), '--agy'], capture_output=True, text=True,
