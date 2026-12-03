@@ -50,13 +50,16 @@ stream-json shape (fleet-worker.sh's header): lines with no `type` key, the usag
 `step_update` whose `state` is `DONE` -- `input_tokens` the uncached part, `cache_read_tokens` the
 cached part, the step's context their sum, `output_tokens` holding `thinking_tokens`. agy reports
 NO cache-write field, so nothing here is a write. The streams:
-  worker       each board row (`fleet-worker.sh board show WAVE --json`, or --board FILE) of kind
-               `gemini` with transport `cli`: `workers/<worker>/stream.jsonl` under the state root
-               of its `agent_host`, where every `unstick` appends its new process (one `init` event
-               each, so the stream is the worker's whole life), plus each `replaced/<worker>-*/`
-               record a `launch --replace` archived (a fresh conversation, read as its own stream).
-               Read here when this box's record says `box=<agent_host>` in its meta, else over
-               `ssh <agent_host>`, one connection a host;
+  worker       each board row (`fleet-worker.sh board show WAVE --json`, or --board FILE, which
+               must be WAVE's) of kind `gemini` with transport `cli`: `workers/<worker>/stream.jsonl`
+               under the state directory of its `agent_host`, where every `unstick` appends its new
+               process (one `init` event each, so the stream is the worker's whole life), plus each
+               `replaced/<worker>-<stamp>-<pid>/` record a `launch --replace` archived (a fresh
+               conversation, read as its own stream). Read here when the host is `local` or this
+               box's record says `box=<agent_host>` in its meta, else over `ssh <agent_host>`, one
+               connection a host. The state directory is --state, else ISSUE_WAVE_STATE, else
+               `$HOME/.local/state/issue-wave`, a leading literal `$HOME/` expanded on the box read,
+               as fleet-worker.sh's prelude sends it;
   plan         a row's `plan_dir`'s `*.jsonl` (peer-plan.sh's planner and critique runs), on this
                box only, the coordinator's;
   review       `<state>/<wave>/reviews/*.run.json` (`wave review`'s reviewer runs).
@@ -79,14 +82,17 @@ of input; agy reports no cache-write field`, `compactions: <c> checkpoints, <b> 
 `  <label>: <s> steps, <p> processes, read <x>%, uncached <u>, output <o>, peak context <k>,
 <m> misses, <c> compactions`. --list adds `<label> step=<i> prev=<tokens> read=<tokens>
 uncached=<tokens> <cause>` per miss. A stream that could not be read is an `unread: <label>:
-<why>` line. Exit 0 when every stream the board names was read, 1 when one was not (or the board),
-2 on a usage error.
+<why>` line: a box that did not answer, a file that could not be read whole, a Gemini row naming no
+worker or host. Exit 0 when every stream the board names was read, 1 when one was not (or the board
+was not WAVE's, or not read), 2 on a usage error.
 """
 import argparse
 from datetime import date, datetime
 import json
+import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
 
@@ -204,13 +210,17 @@ def cost_line(cost):
 MIN_CONTEXT = 20000
 NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]*')
 SSH = ['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15']
-# The far side of a remote read: each record's streams, each behind a line `\x1e<worker> <path>` (a
-# raw control byte never occurs in a JSON line).
-EMIT = ('cd "$HOME/.local/state/issue-wave" 2>/dev/null || exit 3\n'
+DEFAULT_STATE = '$HOME/.local/state/issue-wave'
+# The far side of a remote read, `sh -s -- <state> <worker>...`: the state directory as the
+# coordinator configured it (a leading literal `$HOME/` expanded there, as fleet-worker.sh's prelude
+# does), then each worker's record and every `replaced/<worker>-*` candidate, each file behind a line
+# `\x1e<worker> <path>` and after it `\n\x1d<cat's exit status>` (a raw control byte never occurs in a
+# JSON line). Which candidates are the worker's own archives is decided here, not there.
+EMIT = ('s=$1; shift; case $s in \'$HOME/\'*) s="$HOME/${s#\\$HOME/}";; esac\n'
+        'cd "$s" 2>/dev/null || { echo "no state directory $s" >&2; exit 3; }\n'
         'for n; do for f in "workers/$n/stream.jsonl" "replaced/$n"-*/stream.jsonl; do\n'
-        '  [ -f "$f" ] || continue; printf \'\\036%s %s\\n\' "$n" "$f"; cat "$f"; printf \'\\n\'\n'
+        '  [ -f "$f" ] || continue; printf \'\\036%s %s\\n\' "$n" "$f"; cat "$f"; rc=$?; printf \'\\n\\035%s\\n\' "$rc"\n'
         'done; done\n')
-
 
 def agy_cause(tool):
     if tool is None:
@@ -278,39 +288,61 @@ def scan_agy(text):
 
 
 def split_records(text):
-    """The `\\x1e<worker> <path>` sections of a remote read, as (worker, path, text)."""
+    """The `\\x1e<worker> <path>` sections of a remote read, as (worker, path, text, cat's status):
+    a section with no status trailer (the connection cut it short) has status None."""
     out = []
     for part in text.split('\x1e')[1:]:
         head, _, body = part.partition('\n')
         worker, _, path = head.partition(' ')
-        out.append((worker, path, body))
+        body, mark, status = body.rpartition('\n\x1d')
+        out.append((worker, path, body, status.strip() if mark else None))
     return out
 
 
-def worker_streams(rows, state):
+def archive_of(worker, directory):
+    """Whether a `replaced/` directory is this worker's archive: `<worker>-<UTC stamp>-<pid>`, the
+    name `launch --replace` gives it, so `w-1` does not take `w-1-followup`'s."""
+    return re.fullmatch(re.escape(worker) + r'-\d{8}T\d{6}Z-\d+', directory) is not None
+
+
+def read_local(path):
+    try:
+        return path.read_text(errors='replace'), None
+    except OSError as e:
+        return None, f'cannot read {path}: {e.strerror or e}'
+
+
+def worker_streams(rows, state, local_state):
     """(label, kind, text) for each Gemini worker's streams, and (label, why) for each unread one."""
     found, unread, remote = [], [], {}
     for task, worker, host in rows:
-        record = state / 'workers' / worker
-        meta = record / 'meta'
+        label = f'{task} {worker}'
+        record = local_state / 'workers' / worker
         box = None
-        if meta.is_file():
-            box = next((l[4:] for l in meta.read_text(errors='replace').splitlines() if l.startswith('box=')), None)
-        if box == host:
-            paths = [record / 'stream.jsonl'] + sorted(state.glob(f'replaced/{worker}-*/stream.jsonl'))
-            paths = [p for p in paths if p.is_file()]
-            if not paths:
-                unread.append((f'{task} {worker}', f'no stream under {record}'))
-            for p in paths:
-                found.append((f'{task} {worker}' + ('' if p.parent == record else f' ({p.parent.name})'),
-                              'worker', p.read_text(errors='replace')))
-        else:
+        if host != 'local':
+            meta, _ = read_local(record / 'meta')
+            box = next((l[4:] for l in (meta or '').splitlines() if l.startswith('box=')), None)
+        if host != 'local' and box != host:
             remote.setdefault(host, []).append((task, worker))
+            continue
+        paths = [record / 'stream.jsonl'] + sorted(p for p in local_state.glob(f'replaced/{worker}-*/stream.jsonl')
+                                                   if archive_of(worker, p.parent.name))
+        paths = [p for p in paths if p.is_file()]
+        if not paths:
+            unread.append((label, f'no stream under {record}'))
+        for p in paths:
+            text, why = read_local(p)
+            sub = label + ('' if p.parent == record else f' ({p.parent.name})')
+            if why:
+                unread.append((sub, why))
+            else:
+                found.append((sub, 'worker', text))
     for host, names in sorted(remote.items()):
         labels = {w: f'{t} {w}' for t, w in names}
+        command = ' '.join(shlex.quote(w) for w in ['sh', '-s', '--', state] + [w for _, w in names])
         try:
-            done = subprocess.run(SSH + [host, 'sh', '-s', '--'] + [w for _, w in names], input=EMIT,
-                                  capture_output=True, text=True, errors='replace', timeout=300)
+            done = subprocess.run(SSH + [host, command], input=EMIT, capture_output=True, text=True,
+                                  errors='replace', timeout=300)
         except (OSError, subprocess.TimeoutExpired) as e:
             unread += [(labels[w], f'ssh {host}: {e}') for _, w in names]
             continue
@@ -319,12 +351,17 @@ def worker_streams(rows, state):
             unread += [(labels[w], f'ssh {host}: {why}') for _, w in names]
             continue
         got = set()
-        for worker, path, body in split_records(done.stdout):
-            if worker not in labels:
+        for worker, path, body, status in split_records(done.stdout):
+            parent = path.split('/')[-2] if path.count('/') >= 2 else ''
+            archived = path.startswith('replaced/')
+            if worker not in labels or archived and not archive_of(worker, parent):
                 continue
             got.add(worker)
-            parent = path.split('/')[-2] if '/' in path else path
-            found.append((labels[worker] + ('' if path.startswith('workers/') else f' ({parent})'), 'worker', body))
+            sub = labels[worker] + (f' ({parent})' if archived else '')
+            if status != '0':
+                unread.append((sub, f'cat {path} on {host} ' + ('was cut short' if status is None else f'exit {status}')))
+            else:
+                found.append((sub, 'worker', body))
         unread += [(labels[w], f'no stream on {host}') for _, w in names if w not in got]
     return found, unread
 
@@ -350,24 +387,35 @@ def agy_main(args):
             print(f'cache-misses: no board for {args.wave} (board show exit {done.returncode}): '
                   f'{(done.stderr.strip() or done.stdout.strip())[-300:]}', file=sys.stderr)
             return 1
-    rows, plans = [], []
-    for row in board.get('tasks') or []:
-        fields = row.get('fields') or {}
+    if not isinstance(board, dict) or board.get('wave') != args.wave or not isinstance(board.get('tasks'), list):
+        print(f'cache-misses: {args.board} is not the board of {args.wave}', file=sys.stderr)
+        return 1
+    state = args.state or os.environ.get('ISSUE_WAVE_STATE') or DEFAULT_STATE
+    local_state = Path(os.path.expanduser('~') + state[len('$HOME'):] if state.startswith('$HOME/') else state)
+    rows, plans, unread = [], [], []
+    for row in board['tasks']:
+        if not isinstance(row, dict) or not isinstance(row.get('fields'), dict):
+            continue
+        fields = row['fields']
         task = str(row.get('task'))
         worker, host = str(fields.get('worker') or ''), str(fields.get('agent_host') or '')
         if fields.get('kind') == 'gemini' and fields.get('transport', 'cli') == 'cli':
             if NAME.fullmatch(worker) and NAME.fullmatch(host):
                 rows.append((task, worker, host))
             else:
-                print(f'unread: {task}: no worker or agent_host on its row', file=sys.stderr)
+                unread.append((task, 'no worker or agent_host on its row'))
         if fields.get('plan_dir'):
             plans.append((task, Path(fields['plan_dir'])))
-    streams, unread = worker_streams(rows, args.state)
-    for task, d in plans:
-        for p in sorted(d.glob('*.jsonl')):
-            streams.append((f'{task} plan {p.name}', 'plan', p.read_text(errors='replace')))
-    for p in sorted((args.state / args.wave / 'reviews').glob('*.run.json')):
-        streams.append((f'review {p.name}', 'review', p.read_text(errors='replace')))
+    streams, missed = worker_streams(rows, state, local_state)
+    unread += missed
+    others = [(f'{task} plan {p.name}', 'plan', p) for task, d in plans for p in sorted(d.glob('*.jsonl'))]
+    others += [(f'review {p.name}', 'review', p) for p in sorted((local_state / args.wave / 'reviews').glob('*.run.json'))]
+    for label, kind, p in others:
+        text, why = read_local(p)
+        if why:
+            unread.append((label, why))
+        else:
+            streams.append((label, kind, text))
     scanned = [(label, kind, got) for label, kind, text in streams if (got := scan_agy(text))
                or kind == 'worker']
     total = dict.fromkeys(('steps', 'reads', 'uncached', 'output', 'thinking'), 0)
@@ -419,7 +467,7 @@ def main(argv):
     parser.add_argument('--agy', action='store_true')
     parser.add_argument('--wave')
     parser.add_argument('--board', type=Path)
-    parser.add_argument('--state', type=Path, default=Path.home() / '.local' / 'state' / 'issue-wave')
+    parser.add_argument('--state')
     args = parser.parse_args(argv)
     if args.agy:
         return agy_main(args)
