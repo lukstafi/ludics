@@ -1393,7 +1393,15 @@ coordinator host without the 1-hour subagent cache does after any wait past 5 mi
 run](references/native-claude.md#blocking-on-a-run)), and its `--list` lines name the transcript
 and the command. Its `resume` line counts the misses after a worker sat idle, its `compactions:`
 line the workers the harness compacted instead ([Idle workers](references/native-claude.md#idle-workers)), and its
-`cost:` line splits the workers' bill into reads, writes and output (*Wave mode*). Notify any sessions the user asked to be told. If the wave surfaced a new
+`cost:` line splits the workers' bill into reads, writes and output (*Wave mode*). For a wave with
+CLI Gemini workers, or `gemini` planners, critics or reviewers, also put the summary of
+`cache-misses.py --agy --wave <wave>` in the report: the same reading of every agy stream the board
+names (each worker's whole life across `unstick` resumes, read over ssh from its `agent_host`),
+with a `resume` line for misses after one, a `compactions:` line for agy's `checkpoint` steps, and a
+`cost:` line with no writes, since agy reports none. agy misses do not set its exit code (they
+follow no long block; the script's header has the measurement): its exit 1 is a stream it could not
+read, an `unread:` line naming the box to wake (`wake-lab.sh --wait <box>`) before reading again.
+Notify any sessions the user asked to be told. If the wave surfaced a new
 coordination trap, add it to the project's agent-notes or this skill -
 whichever the trap belongs to.
 

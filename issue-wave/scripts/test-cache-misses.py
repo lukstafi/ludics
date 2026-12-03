@@ -229,5 +229,166 @@ class CacheMisses(unittest.TestCase):
         self.assertEqual(done.returncode, 2, done.stderr)
 
 
+def agy_init(conversation='c1'):
+    return {'event': 'init', 'conversation_id': conversation, 'init': {'model': 'gemini-4-neon-high'}}
+
+
+def agy_step(index, read, uncached, output=0, thinking=0, kind='agent_response', conversation='c1'):
+    usage = {'input_tokens': uncached, 'output_tokens': output, 'thinking_tokens': thinking,
+             'cache_read_tokens': read, 'total_tokens': uncached + output}
+    return {'event': 'step_update', 'step_update': {'conversation_id': conversation, 'step_index': index,
+                                                   'state': 'DONE', 'step_type': kind, 'duration_seconds': 1.0,
+                                                   'usage': usage}}
+
+
+def agy_tool(index, name='run_command', command='ls', seconds=1.0, conversation='c1'):
+    return {'event': 'step_update', 'step_update': {
+        'conversation_id': conversation, 'step_index': index, 'state': 'DONE', 'step_type': 'tool',
+        'tool_name': name, 'duration_seconds': seconds,
+        'tool_info': {'name': name, 'parameters': {'CommandLine': command}, 'output': 'ok'}}}
+
+
+def agy_active(index, conversation='c1'):
+    return {'event': 'step_update', 'step_update': {'conversation_id': conversation, 'step_index': index,
+                                                   'state': 'ACTIVE', 'step_type': 'agent_response'}}
+
+
+FAKE_SSH = """#!/bin/sh
+# ssh -o K=V... HOST CMD...: the command runs here, under the fixture home that stands for HOST's.
+while [ "$1" = -o ]; do shift 2; done
+host=$1; shift
+[ -d "$FAKE_HOMES/$host" ] || { echo "ssh: connect to host $host port 22: Operation timed out" >&2; exit 255; }
+HOME="$FAKE_HOMES/$host" exec "$@"
+"""
+
+
+class AgyCache(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.state = self.root / 'state'
+        self.rows = []
+        bin_dir = self.root / 'bin'
+        bin_dir.mkdir()
+        (bin_dir / 'ssh').write_text(FAKE_SSH)
+        (bin_dir / 'ssh').chmod(0o755)
+        self.env = dict(os.environ, PATH=f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+                        FAKE_HOMES=str(self.root / 'homes'))
+
+    def write(self, path, entries):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(''.join(json.dumps(e) + '\n' for e in entries))
+        return path
+
+    def worker(self, task, name, host, entries, state=None, kind='gemini', transport='cli', box=None):
+        record = (state or self.state) / 'workers' / name
+        self.write(record / 'stream.jsonl', entries)
+        (record / 'meta').write_text(f'kind={kind}\ncwd=/x\nbox={box or host}\n')
+        self.rows.append({'task': task, 'fields': {'kind': kind, 'transport': transport, 'worker': name,
+                                                   'agent_host': host}})
+        return record
+
+    def run_report(self, *extra, wave='wave-x'):
+        board = self.root / 'board.json'
+        board.write_text(json.dumps({'board': 1, 'wave': wave, 'tasks': self.rows}))
+        done = subprocess.run([sys.executable, '-I', str(SCRIPT), '--agy', '--wave', wave, '--board', str(board),
+                               '--state', str(self.state), *extra], capture_output=True, text=True, env=self.env)
+        return done.returncode, done.stdout + done.stderr
+
+    def test_a_resume_that_reads_the_context_is_no_miss_and_a_block_that_does_not_is(self):
+        self.worker('t1', 'w-1', 'here', [
+            agy_init(), agy_active(1), agy_step(1, 0, 30000, output=500, thinking=200),
+            agy_tool(2, command='~/.claude/skills/issue-wave/scripts/bg-run.sh wait /x/run-1', seconds=40),
+            agy_step(3, 1000, 30500, output=100),       # read under half of 30500: a miss after a block
+            agy_tool(4, name='read_file', seconds=2),
+            agy_step(5, 31000, 1000),
+            agy_init(), agy_step(7, 32000, 3000),      # the resumed process reads the whole context
+        ])
+        rc, out = self.run_report('--list')
+        self.assertEqual(rc, 0, out)
+        lines = out.splitlines()
+        self.assertEqual(lines[0], 'agy-cache: 1 miss steps of 4 in 1 agy streams (1 worker, 0 plan, 0 review); '
+                                   '0 after a resume')
+        self.assertEqual(lines[1], 'cost: reads 64000, uncached 64500, output 600 (thinking 200) tokens; '
+                                   'reads 50% of input; agy reports no cache-write field')
+        self.assertIn('  bg-run wait: 1 steps, 30500 uncached tokens, blocks 40-40 s', out)
+        self.assertIn('  t1 w-1: 4 steps, 2 processes, read 50%, uncached 64500, output 600, peak context 35000, '
+                      '1 misses, 0 compactions', out)
+        self.assertIn('t1 w-1 step=3 prev=30000 read=1000 uncached=30500 bg-run wait', out)
+
+    def test_a_resume_that_misses_is_put_down_to_the_resume(self):
+        self.worker('t1', 'w-1', 'here', [agy_init(), agy_step(1, 0, 40000), agy_tool(2, seconds=5000),
+                                          agy_step(3, 40000, 500), agy_init(), agy_step(5, 0, 41000)])
+        rc, out = self.run_report()
+        self.assertEqual(rc, 0, out)
+        self.assertIn('1 after a resume', out.splitlines()[0])
+        self.assertIn('  resume: 1 steps, 41000 uncached tokens\n', out)
+
+    def test_the_step_after_a_checkpoint_is_no_miss(self):
+        self.worker('t1', 'w-1', 'here', [
+            agy_init(), agy_step(1, 0, 20000), agy_step(2, 20000, 490000),
+            agy_step(3, 510000, 12000, output=6600, kind='checkpoint'), agy_step(4, 6600, 18000),
+        ])
+        rc, out = self.run_report()
+        self.assertEqual(out.splitlines()[0][:22], 'agy-cache: 0 miss step')
+        self.assertIn('compactions: 1 checkpoints, 522000 tokens before, 24600 after', out)
+
+    def test_replaced_records_plans_and_reviews_are_read_and_other_clis_are_not(self):
+        self.worker('t1', 'w-1', 'here', [agy_init(), agy_step(1, 0, 25000)])
+        self.write(self.state / 'replaced' / 'w-1-20261203T120000Z' / 'stream.jsonl',
+                   [agy_init('c0'), agy_step(1, 0, 22000, conversation='c0')])
+        self.write(self.state / 'replaced' / 'w-10-20261203T120000Z' / 'stream.jsonl',
+                   [agy_init('c9'), agy_step(1, 0, 22000, conversation='c9')])   # another worker's
+        plan = self.root / 'plans' / 'wave-x-2'
+        self.write(plan / 'plan.jsonl', [agy_init('p'), agy_step(1, 0, 9000, conversation='p')])
+        self.write(plan / 'critique.jsonl', [{'type': 'thread.started', 'thread_id': 't'}])   # codex's
+        self.rows.append({'task': 't2', 'fields': {'kind': 'codex', 'transport': 'cli', 'worker': 'w-2',
+                                                   'agent_host': 'here', 'plan_dir': str(plan)}})
+        self.write(self.state / 'wave-x' / 'reviews' / '7-r1-abc.run.json',
+                   [agy_init('r'), agy_step(1, 0, 8000, conversation='r')])
+        rc, out = self.run_report()
+        self.assertEqual(rc, 0, out)
+        self.assertIn('in 4 agy streams (2 worker, 1 plan, 1 review)', out)
+        self.assertIn('  t1 w-1 (w-1-20261203T120000Z): 1 steps', out)
+        self.assertIn('  t2 plan plan.jsonl: 1 steps', out)
+        self.assertIn('  review 7-r1-abc.run.json: 1 steps', out)
+        self.assertNotIn('w-10', out)
+
+    def test_a_worker_on_another_box_is_read_over_ssh_and_an_unreachable_one_is_unread(self):
+        far = self.root / 'homes' / 'far' / '.local' / 'state' / 'issue-wave'
+        self.worker('t1', 'w-1', 'far', [agy_init(), agy_step(1, 0, 25000), agy_init(), agy_step(3, 25000, 100)],
+                    state=far)
+        self.write(far / 'replaced' / 'w-1-20261203T120000Z' / 'stream.jsonl',
+                   [agy_init('c0'), agy_step(1, 0, 22000, conversation='c0')])
+        self.rows.append({'task': 't3', 'fields': {'kind': 'gemini', 'transport': 'cli', 'worker': 'w-3',
+                                                   'agent_host': 'gone'}})
+        self.rows.append({'task': 't4', 'fields': {'kind': 'gemini', 'transport': 'cli', 'worker': 'w-4',
+                                                   'agent_host': 'far'}})
+        self.rows.append({'task': 't5', 'fields': {'kind': 'gemini', 'transport': 'subagent'}})  # native: no stream
+        rc, out = self.run_report()
+        self.assertEqual(rc, 1, out)
+        self.assertIn('in 2 agy streams (2 worker, 0 plan, 0 review)', out)
+        self.assertIn('  t1 w-1: 2 steps, 2 processes, read 50%', out)
+        self.assertIn('  t1 w-1 (w-1-20261203T120000Z): 1 steps', out)
+        self.assertIn('unread: t3 w-3: ssh gone: ssh: connect to host gone port 22: Operation timed out', out)
+        self.assertIn('unread: t4 w-4: no stream on far', out)
+        self.assertNotIn('t5', out)
+
+    def test_a_record_of_this_name_from_another_box_is_not_read_here(self):
+        # The board says far; this box's record of the same name says otherwise: ssh far, which has none.
+        self.worker('t1', 'w-1', 'far', [agy_init(), agy_step(1, 0, 25000)], box='here')
+        (self.root / 'homes' / 'far').mkdir(parents=True)
+        rc, out = self.run_report()
+        self.assertEqual(rc, 1, out)
+        self.assertIn('unread: t1 w-1: ssh far: exit 3', out)
+
+    def test_agy_needs_a_wave(self):
+        done = subprocess.run([sys.executable, '-I', str(SCRIPT), '--agy'], capture_output=True, text=True)
+        self.assertEqual(done.returncode, 2, done.stderr)
+        rc, out = self.run_report(wave='../x')
+        self.assertEqual(rc, 2, out)
+
+
 if __name__ == '__main__':
     unittest.main()
