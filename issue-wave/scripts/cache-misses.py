@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Report the turns of native workers (Claude Code subagents) that missed the prompt cache.
+"""Report the turns of a wave's workers that missed the prompt cache: Claude Code subagents, or agy's.
 
     cache-misses.py [--since YYYY-MM-DD] [--projects DIR] [--session ID] [--list]
+    cache-misses.py --agy --wave WAVE [--wave-dir DIR] [--board FILE] [--state DIR] [--list]
 
 A subagent's requests cache for 5 minutes from its last request, where a main session's cache for
 an hour, unless the host sets `subagentPromptCacheTtl` to `1h`; without it a worker whose blocking
@@ -43,12 +44,58 @@ before=<tokens> after=<tokens>`.
 
 Exit 0 when no miss followed a block, 1 when one did (a wave's close-out reports it), 2 on a usage
 error.
+
+AGY (--agy): the Gemini arm of a wave, every stream Antigravity's `agy` wrote for it, in its
+stream-json shape (fleet-worker.sh's header): lines with no `type` key, the usage on each
+`step_update` whose `state` is `DONE` -- `input_tokens` the uncached part, `cache_read_tokens` the
+cached part, the step's context their sum, `output_tokens` holding `thinking_tokens`. agy reports
+NO cache-write field, so nothing here is a write. The streams:
+  worker       each board row (`fleet-worker.sh board show WAVE --json`, or --board FILE, which
+               must be WAVE's) of kind `gemini` with transport `cli`: `workers/<worker>/stream.jsonl`
+               under the state directory of its `agent_host`, where every `unstick` appends its new
+               process (one `init` event each, so the stream is the worker's whole life), plus each
+               `replaced/<worker>-<stamp>-<pid>/` record a `launch --replace` archived (a fresh
+               conversation, read as its own stream). Read here when the host is `local` or this
+               box's record says `box=<agent_host>` in its meta, else over `ssh <agent_host>`, one
+               connection a host. The state directory is --state, else ISSUE_WAVE_STATE, else
+               `$HOME/.local/state/issue-wave`, a leading literal `$HOME/` expanded on the box read,
+               as fleet-worker.sh's prelude sends it;
+  plan         a row's `plan_dir`'s `*.jsonl` (peer-plan.sh's planner and critique runs), on this
+               box only, the coordinator's;
+  review       `reviews/*.run.json` (`wave review`'s reviewer runs) in the wave directory, the one
+               holding WAVE's wave.json: --wave-dir DIR (whose wave.json must name WAVE), else
+               `<state>/<wave>`.
+A plan or review file is taken only when it is agy's shape (a `step_update` usage); Codex and Claude
+runs there are not read. Native Gemini workers (Antigravity subagents) record no stream and are not
+covered. A step is a MISS when the step before it held over 20000 tokens of context and this step
+read under half of it from the cache. A `checkpoint` step is agy's compaction (seen at ~510k
+tokens): it reads the old context and the step after it starts a short summarised one, so that step
+is never a miss. A miss is put down to `resume`, the first step of a new process (an `unstick`: the
+conversation resumed with `--conversation`), or to the tool steps before it, as for Claude, with
+their longest duration as its block. In 50 macbook-pro Gemini workers (2026-11-22..12-03) 185 of
+190 resumes read >= 90% of the context before them from the cache, after idles to 2 h; 47 of 7288
+in-turn steps missed, after blocks of 0-51 s, while blocks past an hour hit: a miss is the
+backend's, not the coordinator's timing, so it does not set the exit code.
+
+Output: `agy-cache: <m> miss steps of <t> in <n> agy streams (<w> worker, <p> plan, <r> review);
+<x> after a resume`, `cost: reads <r>, uncached <u>, output <o> (thinking <h>) tokens; reads <x>%
+of input; agy reports no cache-write field`, `compactions: <c> checkpoints, <b> tokens before,
+<a> after`, one line per cause as above (`blocks <min>-<max> s`), then one line per stream:
+`  <label>: <s> steps, <p> processes, read <x>%, uncached <u>, output <o>, peak context <k>,
+<m> misses, <c> compactions`. --list adds `<label> step=<i> prev=<tokens> read=<tokens>
+uncached=<tokens> <cause>` per miss. A stream that could not be read is an `unread: <label>:
+<why>` line: a box that did not answer, a file that could not be read whole, a worker whose
+current stream is missing (whatever archives it has), a Gemini row naming no worker or host. Exit 0 when every stream the board names was read, 1 when one was not (or the board
+or --wave-dir was not WAVE's, or not read), 2 on a usage error.
 """
 import argparse
 from datetime import date, datetime
 import json
+import os
 from pathlib import Path
 import re
+import shlex
+import subprocess
 import sys
 
 MIN_WRITE = 2000
@@ -100,7 +147,7 @@ def scan(path):
     tool = None         # the latest tool_use: (name, Bash command)
     resumed = False     # a user message since the latest assistant entry
     ended = False       # the latest assistant entry ended the turn: only a message starts the next
-    for line in path.read_text(errors='replace').splitlines():
+    for line in path.read_text(errors='replace').split('\n'):  # LF only: U+2028 can sit in a JSON string
         try:
             entry = json.loads(line)
         except ValueError:
@@ -162,6 +209,265 @@ def cost_line(cost):
     return (f"cost: reads {cost['reads']}, writes {cost['writes_1h'] + cost['writes_5m']}, "
             f"uncached {cost['uncached']}, output {cost['output']} tokens; {shares}")
 
+MIN_CONTEXT = 20000
+NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]*')
+SSH = ['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15']
+DEFAULT_STATE = '$HOME/.local/state/issue-wave'
+# The far side of a remote read, `sh -s -- <state> <worker>...`: the state directory as the
+# coordinator configured it (a leading literal `$HOME/` expanded there, as fleet-worker.sh's prelude
+# does), then each worker's record and every `replaced/<worker>-*` candidate, each file behind a line
+# `\x1e<worker> <path>` and after it `\n\x1d<cat's exit status>` (a raw control byte never occurs in a
+# JSON line). Which candidates are the worker's own archives is decided here, not there.
+EMIT = ('s=$1; shift; case $s in \'$HOME/\'*) s="$HOME/${s#\\$HOME/}";; esac\n'
+        'cd "$s" 2>/dev/null || { echo "no state directory $s" >&2; exit 3; }\n'
+        'for n; do for f in "workers/$n/stream.jsonl" "replaced/$n"-*/stream.jsonl; do\n'
+        '  [ -f "$f" ] || continue; printf \'\\036%s %s\\n\' "$n" "$f"; cat "$f"; rc=$?; printf \'\\n\\035%s\\n\' "$rc"\n'
+        'done; done\n')
+
+def agy_cause(tool):
+    if tool is None:
+        return 'no tool'
+    name, command = tool
+    return cause_of(('Bash', command)) if name == 'run_command' else f'tool:{name}'
+
+
+def scan_agy(text):
+    """One agy stream's (stats, misses, compactions) or None when it is not agy's shape: stats by
+    key, misses as (step, prev context, read, uncached, cause, block), compactions as (before, after)."""
+    stats = dict.fromkeys(('steps', 'processes', 'reads', 'uncached', 'output', 'thinking', 'peak'), 0)
+    misses = []
+    compactions = []
+    seen = set()
+    prev = None          # the latest counted step's context
+    resumed = False      # an `init` past the first since that step
+    compacted = False    # that step was a `checkpoint`
+    tool = None          # the latest tool step since it: (name, CommandLine)
+    block = 0.0          # the longest tool step since it
+    for line in text.split('\n'):  # LF only, as for Claude
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(event, dict):
+            continue
+        if event.get('event') == 'init':
+            stats['processes'] += 1
+            resumed = stats['processes'] > 1
+            continue
+        step = event.get('step_update')
+        if not isinstance(step, dict) or step.get('state') != 'DONE':
+            continue
+        if step.get('step_type') == 'tool':
+            info = step.get('tool_info') or {}
+            tool = (step.get('tool_name') or info.get('name') or '?',
+                    str((info.get('parameters') or {}).get('CommandLine') or ''))
+            block = max(block, step.get('duration_seconds') or 0)
+            continue
+        usage = step.get('usage')
+        key = (step.get('conversation_id'), step.get('step_index'), step.get('step_type'))
+        if not isinstance(usage, dict) or key in seen:
+            continue
+        seen.add(key)
+        read = usage.get('cache_read_tokens') or 0
+        uncached = usage.get('input_tokens') or 0
+        context = read + uncached
+        stats['steps'] += 1
+        stats['reads'] += read
+        stats['uncached'] += uncached
+        stats['output'] += usage.get('output_tokens') or 0
+        stats['thinking'] += usage.get('thinking_tokens') or 0
+        stats['peak'] = max(stats['peak'], context)
+        if compacted:
+            compactions[-1] = (compactions[-1][0], context)
+        elif prev is not None and prev > MIN_CONTEXT and 2 * read < prev:
+            misses.append((step.get('step_index'), prev, read, uncached,
+                           'resume' if resumed else agy_cause(tool), None if resumed else block))
+        compacted = step.get('step_type') == 'checkpoint'
+        if compacted:
+            compactions.append((context, None))
+        prev, resumed, tool, block = context, False, None, 0.0
+    return (stats, misses, compactions) if stats['steps'] else None
+
+
+def split_records(text):
+    """The `\\x1e<worker> <path>` sections of a remote read, as (worker, path, text, cat's status):
+    a section with no status trailer (the connection cut it short) has status None."""
+    out = []
+    for part in text.split('\x1e')[1:]:
+        head, _, body = part.partition('\n')
+        worker, _, path = head.partition(' ')
+        body, mark, status = body.rpartition('\n\x1d')
+        out.append((worker, path, body, status.strip() if mark else None))
+    return out
+
+
+def archive_of(worker, directory):
+    """Whether a `replaced/` directory is this worker's archive: `<worker>-<UTC stamp>-<pid>`, the
+    name `launch --replace` gives it, so `w-1` does not take `w-1-followup`'s."""
+    return re.fullmatch(re.escape(worker) + r'-\d{8}T\d{6}Z-\d+', directory) is not None
+
+
+def read_local(path):
+    try:
+        return path.read_text(errors='replace'), None
+    except OSError as e:
+        return None, f'cannot read {path}: {e.strerror or e}'
+
+
+def worker_streams(rows, state, local_state):
+    """(label, kind, text) for each Gemini worker's streams, and (label, why) for each unread one."""
+    found, unread, remote = [], [], {}
+    for task, worker, host in rows:
+        label = f'{task} {worker}'
+        record = local_state / 'workers' / worker
+        box = None
+        if host != 'local':
+            meta, _ = read_local(record / 'meta')
+            box = next((l[4:] for l in (meta or '').split('\n') if l.startswith('box=')), None)
+        if host != 'local' and box != host:
+            remote.setdefault(host, []).append((task, worker))
+            continue
+        archives = sorted(p for p in local_state.glob(f'replaced/{worker}-*/stream.jsonl')
+                          if archive_of(worker, p.parent.name) and p.is_file())
+        current = record / 'stream.jsonl'
+        if not current.is_file():
+            unread.append((label, f'no stream under {record}'))
+        for p in ([current] if current.is_file() else []) + archives:
+            text, why = read_local(p)
+            sub = label + ('' if p.parent == record else f' ({p.parent.name})')
+            if why:
+                unread.append((sub, why))
+            else:
+                found.append((sub, 'worker', text))
+    for host, names in sorted(remote.items()):
+        labels = {w: f'{t} {w}' for t, w in names}
+        command = ' '.join(shlex.quote(w) for w in ['sh', '-s', '--', state] + [w for _, w in names])
+        try:
+            done = subprocess.run(SSH + [host, command], input=EMIT, capture_output=True, text=True,
+                                  errors='replace', timeout=300)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            unread += [(labels[w], f'ssh {host}: {e}') for _, w in names]
+            continue
+        if done.returncode != 0:
+            why = (done.stderr.strip().splitlines() or [f'exit {done.returncode}'])[-1]
+            unread += [(labels[w], f'ssh {host}: {why}') for _, w in names]
+            continue
+        got = set()
+        for worker, path, body, status in split_records(done.stdout):
+            parent = path.split('/')[-2] if path.count('/') >= 2 else ''
+            archived = path.startswith('replaced/')
+            if worker not in labels or archived and not archive_of(worker, parent):
+                continue
+            if not archived:
+                got.add(worker)
+            sub = labels[worker] + (f' ({parent})' if archived else '')
+            if status != '0':
+                unread.append((sub, f'cat {path} on {host} ' + ('was cut short' if status is None else f'exit {status}')))
+            else:
+                found.append((sub, 'worker', body))
+        unread += [(labels[w], f'no stream on {host}') for _, w in names if w not in got]
+    return found, unread
+
+
+def agy_main(args):
+    if not args.wave or not NAME.fullmatch(args.wave):
+        print('cache-misses: --agy needs --wave <wave name>', file=sys.stderr)
+        return 2
+    if args.board:
+        try:
+            board = json.loads(args.board.read_text())
+        except (OSError, ValueError) as e:
+            print(f'cache-misses: cannot read the board {args.board}: {e}', file=sys.stderr)
+            return 1
+    else:
+        done = subprocess.run([str(Path(__file__).with_name('fleet-worker.sh')), 'board', 'show', args.wave, '--json'],
+                              capture_output=True, text=True)
+        try:
+            board = json.loads(done.stdout) if done.returncode == 0 else None
+        except ValueError:
+            board = None
+        if board is None:
+            print(f'cache-misses: no board for {args.wave} (board show exit {done.returncode}): '
+                  f'{(done.stderr.strip() or done.stdout.strip())[-300:]}', file=sys.stderr)
+            return 1
+    if not isinstance(board, dict) or board.get('wave') != args.wave or not isinstance(board.get('tasks'), list):
+        print(f'cache-misses: {args.board} is not the board of {args.wave}', file=sys.stderr)
+        return 1
+    state = args.state or os.environ.get('ISSUE_WAVE_STATE') or DEFAULT_STATE
+    local_state = Path(os.path.expanduser('~') + state[len('$HOME'):] if state.startswith('$HOME/') else state)
+    wave_dir = args.wave_dir or local_state / args.wave
+    if args.wave_dir:
+        try:
+            named = json.loads((wave_dir / 'wave.json').read_text()).get('wave')
+        except (OSError, ValueError, AttributeError) as e:
+            named = e
+        if named != args.wave:
+            print(f'cache-misses: {wave_dir}/wave.json is not the wave file of {args.wave} ({named})', file=sys.stderr)
+            return 1
+    rows, plans, unread = [], [], []
+    for row in board['tasks']:
+        if not isinstance(row, dict) or not isinstance(row.get('fields'), dict):
+            continue
+        fields = row['fields']
+        task = str(row.get('task'))
+        worker, host = str(fields.get('worker') or ''), str(fields.get('agent_host') or '')
+        if fields.get('kind') == 'gemini' and fields.get('transport', 'cli') == 'cli':
+            if NAME.fullmatch(worker) and NAME.fullmatch(host):
+                rows.append((task, worker, host))
+            else:
+                unread.append((task, 'no worker or agent_host on its row'))
+        if fields.get('plan_dir'):
+            plans.append((task, Path(fields['plan_dir'])))
+    streams, missed = worker_streams(rows, state, local_state)
+    unread += missed
+    others = [(f'{task} plan {p.name}', 'plan', p) for task, d in plans for p in sorted(d.glob('*.jsonl'))]
+    others += [(f'review {p.name}', 'review', p) for p in sorted((wave_dir / 'reviews').glob('*.run.json'))]
+    for label, kind, p in others:
+        text, why = read_local(p)
+        if why:
+            unread.append((label, why))
+        else:
+            streams.append((label, kind, text))
+    scanned = [(label, kind, got) for label, kind, text in streams if (got := scan_agy(text))
+               or kind == 'worker']
+    total = dict.fromkeys(('steps', 'reads', 'uncached', 'output', 'thinking'), 0)
+    misses, compactions = [], []
+    for label, _, got in scanned:
+        if got:
+            for k in total:
+                total[k] += got[0][k]
+            misses += [(label, *m) for m in got[1]]
+            compactions += got[2]
+    by = {k: sum(1 for s in scanned if s[1] == k) for k in ('worker', 'plan', 'review')}
+    resumes = [m for m in misses if m[5] == 'resume']
+    print(f"agy-cache: {len(misses)} miss steps of {total['steps']} in {len(scanned)} agy streams "
+          f"({by['worker']} worker, {by['plan']} plan, {by['review']} review); {len(resumes)} after a resume")
+    share = round(100 * total['reads'] / ((total['reads'] + total['uncached']) or 1))
+    print(f"cost: reads {total['reads']}, uncached {total['uncached']}, output {total['output']} "
+          f"(thinking {total['thinking']}) tokens; reads {share}% of input; agy reports no cache-write field")
+    print(f'compactions: {len(compactions)} checkpoints, {sum(c[0] for c in compactions)} tokens before, '
+          f'{sum(c[1] or 0 for c in compactions)} after')
+    for cause in sorted({m[5] for m in misses}, key=lambda c: -sum(m[4] for m in misses if m[5] == c)):
+        mine = [m for m in misses if m[5] == cause]
+        blocks = [round(m[6]) for m in mine if m[6] is not None]
+        span = f', blocks {min(blocks)}-{max(blocks)} s' if blocks else ''
+        print(f'  {cause}: {len(mine)} steps, {sum(m[4] for m in mine)} uncached tokens{span}')
+    for label, _, got in scanned:
+        if not got:
+            print(f'  {label}: no usage yet')
+            continue
+        st, ms, cs = got
+        read = round(100 * st['reads'] / ((st['reads'] + st['uncached']) or 1))
+        print(f"  {label}: {st['steps']} steps, {st['processes']} processes, read {read}%, uncached "
+              f"{st['uncached']}, output {st['output']}, peak context {st['peak']}, {len(ms)} misses, "
+              f'{len(cs)} compactions')
+    if args.list:
+        for label, step, prev, read, uncached, cause, _ in misses:
+            print(f'{label} step={step} prev={prev} read={read} uncached={uncached} {cause}')
+    for label, why in unread:
+        print(f'unread: {label}: {why}')
+    return 1 if unread else 0
+
 
 def main(argv):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -170,7 +476,14 @@ def main(argv):
     parser.add_argument('--session', type=lambda v: v if re.fullmatch(r'[A-Za-z0-9_-]+', v)
                         else parser.error(f'--session: not a session id: {v!r}'))
     parser.add_argument('--list', action='store_true')
+    parser.add_argument('--agy', action='store_true')
+    parser.add_argument('--wave')
+    parser.add_argument('--board', type=Path)
+    parser.add_argument('--state')
+    parser.add_argument('--wave-dir', type=Path)
     args = parser.parse_args(argv)
+    if args.agy:
+        return agy_main(args)
     floor = datetime.combine(args.since, datetime.min.time()).timestamp()
     paths = sorted(p for p in args.projects.glob(f'*/{args.session or "*"}/subagents/*.jsonl') if p.stat().st_mtime >= floor)
     total_turns = 0
