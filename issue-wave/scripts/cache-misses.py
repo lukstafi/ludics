@@ -2,7 +2,7 @@
 """Report the turns of a wave's workers that missed the prompt cache: Claude Code subagents, or agy's.
 
     cache-misses.py [--since YYYY-MM-DD] [--projects DIR] [--session ID] [--list]
-    cache-misses.py --agy --wave WAVE [--board FILE] [--state DIR] [--list]
+    cache-misses.py --agy --wave WAVE [--wave-dir DIR] [--board FILE] [--state DIR] [--list]
 
 A subagent's requests cache for 5 minutes from its last request, where a main session's cache for
 an hour, unless the host sets `subagentPromptCacheTtl` to `1h`; without it a worker whose blocking
@@ -62,7 +62,9 @@ NO cache-write field, so nothing here is a write. The streams:
                as fleet-worker.sh's prelude sends it;
   plan         a row's `plan_dir`'s `*.jsonl` (peer-plan.sh's planner and critique runs), on this
                box only, the coordinator's;
-  review       `<state>/<wave>/reviews/*.run.json` (`wave review`'s reviewer runs).
+  review       `reviews/*.run.json` (`wave review`'s reviewer runs) in the wave directory, the one
+               holding WAVE's wave.json: --wave-dir DIR (whose wave.json must name WAVE), else
+               `<state>/<wave>`.
 A plan or review file is taken only when it is agy's shape (a `step_update` usage); Codex and Claude
 runs there are not read. Native Gemini workers (Antigravity subagents) record no stream and are not
 covered. A step is a MISS when the step before it held over 20000 tokens of context and this step
@@ -82,9 +84,9 @@ of input; agy reports no cache-write field`, `compactions: <c> checkpoints, <b> 
 `  <label>: <s> steps, <p> processes, read <x>%, uncached <u>, output <o>, peak context <k>,
 <m> misses, <c> compactions`. --list adds `<label> step=<i> prev=<tokens> read=<tokens>
 uncached=<tokens> <cause>` per miss. A stream that could not be read is an `unread: <label>:
-<why>` line: a box that did not answer, a file that could not be read whole, a Gemini row naming no
-worker or host. Exit 0 when every stream the board names was read, 1 when one was not (or the board
-was not WAVE's, or not read), 2 on a usage error.
+<why>` line: a box that did not answer, a file that could not be read whole, a worker whose
+current stream is missing (whatever archives it has), a Gemini row naming no worker or host. Exit 0 when every stream the board names was read, 1 when one was not (or the board
+or --wave-dir was not WAVE's, or not read), 2 on a usage error.
 """
 import argparse
 from datetime import date, datetime
@@ -325,12 +327,12 @@ def worker_streams(rows, state, local_state):
         if host != 'local' and box != host:
             remote.setdefault(host, []).append((task, worker))
             continue
-        paths = [record / 'stream.jsonl'] + sorted(p for p in local_state.glob(f'replaced/{worker}-*/stream.jsonl')
-                                                   if archive_of(worker, p.parent.name))
-        paths = [p for p in paths if p.is_file()]
-        if not paths:
+        archives = sorted(p for p in local_state.glob(f'replaced/{worker}-*/stream.jsonl')
+                          if archive_of(worker, p.parent.name) and p.is_file())
+        current = record / 'stream.jsonl'
+        if not current.is_file():
             unread.append((label, f'no stream under {record}'))
-        for p in paths:
+        for p in ([current] if current.is_file() else []) + archives:
             text, why = read_local(p)
             sub = label + ('' if p.parent == record else f' ({p.parent.name})')
             if why:
@@ -356,7 +358,8 @@ def worker_streams(rows, state, local_state):
             archived = path.startswith('replaced/')
             if worker not in labels or archived and not archive_of(worker, parent):
                 continue
-            got.add(worker)
+            if not archived:
+                got.add(worker)
             sub = labels[worker] + (f' ({parent})' if archived else '')
             if status != '0':
                 unread.append((sub, f'cat {path} on {host} ' + ('was cut short' if status is None else f'exit {status}')))
@@ -392,6 +395,15 @@ def agy_main(args):
         return 1
     state = args.state or os.environ.get('ISSUE_WAVE_STATE') or DEFAULT_STATE
     local_state = Path(os.path.expanduser('~') + state[len('$HOME'):] if state.startswith('$HOME/') else state)
+    wave_dir = args.wave_dir or local_state / args.wave
+    if args.wave_dir:
+        try:
+            named = json.loads((wave_dir / 'wave.json').read_text()).get('wave')
+        except (OSError, ValueError, AttributeError) as e:
+            named = e
+        if named != args.wave:
+            print(f'cache-misses: {wave_dir}/wave.json is not the wave file of {args.wave} ({named})', file=sys.stderr)
+            return 1
     rows, plans, unread = [], [], []
     for row in board['tasks']:
         if not isinstance(row, dict) or not isinstance(row.get('fields'), dict):
@@ -409,7 +421,7 @@ def agy_main(args):
     streams, missed = worker_streams(rows, state, local_state)
     unread += missed
     others = [(f'{task} plan {p.name}', 'plan', p) for task, d in plans for p in sorted(d.glob('*.jsonl'))]
-    others += [(f'review {p.name}', 'review', p) for p in sorted((local_state / args.wave / 'reviews').glob('*.run.json'))]
+    others += [(f'review {p.name}', 'review', p) for p in sorted((wave_dir / 'reviews').glob('*.run.json'))]
     for label, kind, p in others:
         text, why = read_local(p)
         if why:
@@ -468,6 +480,7 @@ def main(argv):
     parser.add_argument('--wave')
     parser.add_argument('--board', type=Path)
     parser.add_argument('--state')
+    parser.add_argument('--wave-dir', type=Path)
     args = parser.parse_args(argv)
     if args.agy:
         return agy_main(args)

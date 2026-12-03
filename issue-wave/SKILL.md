@@ -1395,7 +1395,7 @@ and the command. Its `resume` line counts the misses after a worker sat idle, it
 line the workers the harness compacted instead ([Idle workers](references/native-claude.md#idle-workers)), and its
 `cost:` line splits the workers' bill into reads, writes and output (*Wave mode*). For a wave with
 CLI Gemini workers, or `gemini` planners, critics or reviewers, also put the summary of
-`cache-misses.py --agy --wave <wave>` in the report: the same reading of every agy stream the board
+`cache-misses.py --agy --wave <wave> --wave-dir <the directory of its wave.json>` in the report: the same reading of every agy stream the board
 names (each worker's whole life across `unstick` resumes, read over ssh from its `agent_host`),
 with a `resume` line for misses after one, a `compactions:` line for agy's `checkpoint` steps, and a
 `cost:` line with no writes, since agy reports none. agy misses do not set its exit code (they

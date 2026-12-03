@@ -423,6 +423,33 @@ class AgyCache(unittest.TestCase):
         self.assertIn('unread: t1 w-1: cat workers/w-1/stream.jsonl on far exit 1', out)
         self.assertRegex(out, r'unread: t2 plan plan\.jsonl: cannot read \S+plan\.jsonl: Permission denied')
 
+    def test_a_missing_current_stream_is_unread_whatever_archives_it_has(self):
+        for state, host in ((self.state, 'here'), (self.far, 'far')):
+            name = f'w-{host}'
+            record = self.worker(f't-{host}', name, host, [], state=state)
+            (record / 'stream.jsonl').unlink()
+            self.write(state / 'replaced' / f'{name}-20261203T120000Z-7' / 'stream.jsonl',
+                       [agy_init('x'), agy_step(1, 0, 22000, conversation='x')])
+        rc, out = self.run_report()
+        self.assertEqual(rc, 1, out)
+        self.assertIn('  t-here w-here (w-here-20261203T120000Z-7): 1 steps', out)
+        self.assertIn('  t-far w-far (w-far-20261203T120000Z-7): 1 steps', out)
+        self.assertIn(f"unread: t-here w-here: no stream under {self.state / 'workers' / 'w-here'}", out)
+        self.assertIn('unread: t-far w-far: no stream on far', out)
+
+    def test_reviews_are_read_beside_the_wave_file_named(self):
+        self.worker('t1', 'w-1', 'here', [agy_init(), agy_step(1, 0, 25000)])
+        elsewhere = self.root / 'waves' / 'mine'
+        self.write(elsewhere / 'reviews' / '7-r1-abc.run.json', [agy_init('r'), agy_step(1, 0, 8000, conversation='r')])
+        (elsewhere / 'wave.json').write_text(json.dumps({'wave': 'wave-x'}))
+        rc, out = self.run_report('--wave-dir', str(elsewhere))
+        self.assertEqual(rc, 0, out)
+        self.assertIn('  review 7-r1-abc.run.json: 1 steps', out)
+        (elsewhere / 'wave.json').write_text(json.dumps({'wave': 'wave-y'}))
+        rc, out = self.run_report('--wave-dir', str(elsewhere))
+        self.assertEqual(rc, 1, out)
+        self.assertIn('is not the wave file of wave-x', out)
+
     def test_a_gemini_row_with_no_worker_or_host_is_unread(self):
         self.worker('t1', 'w-1', 'here', [agy_init(), agy_step(1, 0, 25000)])
         self.rows.append({'task': 't2', 'fields': {'kind': 'gemini', 'transport': 'cli', 'agent_host': 'here'}})
