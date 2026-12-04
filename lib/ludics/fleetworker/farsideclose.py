@@ -444,7 +444,7 @@ def close_on_box(cfg: Config, word: Word, remote: str, fetch_timeout: str, dry: 
     args = [word.path, remote, fetch_timeout, "1" if dry else "0", secrets.token_hex(8), " ".join(word.observed), *regenerable]
     done = run_on(cfg, word.box, prelude(cfg, word.box) + CLOSE, args, capture=True)
     if done.unreachable:
-        return "UNREACHABLE", f"{word.box} did not answer"
+        return "UNREACHABLE", f"{word.box} did not answer; wake it and run this again"
     lines = done.out.strip("\n").split("\n")
     verdict, sep, why = lines[-1].partition("\t")
     if done.rc != 0 or not sep or verdict not in FAR_VERDICTS:
