@@ -5,10 +5,9 @@ and every coordinator integration run, with either provider and any transport: a
 running tests on its own agent host exactly as much as a native worker driving that host over
 ssh. Agent residence never grants execution ownership. Python 3.12 or newer is required on the
 anchor, where the registry runs, and on every box that runs batches, where `execution slot` runs
-through `scripts/py` (ludics-lite#403); the per-box preflight asks for one in `scripts/py`'s own
-order (`LUDICS_PY_CANDIDATES` honoured) and refuses a box with none, or with one that cannot
-import fcntl. State lives in `FLEET_ANCHOR_STATE/executions`, under the existing coordinator lease
-lock. Use the same fleet environment as `claim`.
+through `scripts/py`; the per-box preflight refuses a box without one. State lives in
+`FLEET_ANCHOR_STATE/executions`, under the existing coordinator lease lock. Use the same fleet
+environment as `claim`.
 
 The vocabulary is SKILL.md's: a worker *requests*, the coordinator *reserves* (one record in
 this registry), and the *assignment* is the message that resumes the worker with the reserved
@@ -183,123 +182,86 @@ and `execution.py`.
 
 ## The OS-level sleep guard
 
-On native Linux the lab locks are advisory: they bind sessions that go through `wake-lab.sh`,
-and nothing at the OS level stopped another session's `wake-lab.sh sleep`, or an idle suspend,
-from taking a box out from under a running worker (under WSL the Windows-side holder did that).
-So every run on a box carries a logind **block** inhibitor on `sleep:idle` for exactly as long
-as it runs (ludics-lite#317): `execution slot` runs its command inside
-`fleet-worker.sh execution hold [--why <text>] -- <command>`, and an exclusive measurement,
-which takes no slot of its own, is invoked as `fleet-worker.sh execution hold --request
-<request_id> -- <runner command>` (a slot its runner takes inside runs under that one guard:
-[the measurement's own run](#exclusivity-and-the-run-time-slots)).
-A bare `hold` takes no slot, registry read or lease. With `--request <id>` it reads the registry
-only to refuse a correctness record, naming `execution slot`; an unreadable registry warns and
-proceeds so an anchor outage does not refuse a measurement. The hold then drains the box's slots
-as described in [the measurement's own run](#exclusivity-and-the-run-time-slots).
-`hold --request <id> --worktree <dir> --rev <sha>` is an [`execution leg`](#a-leg-on-another-box)
-on the box itself, the worktree made or moved to the commit (ludics-lite#816).
-Where there is no `systemd-inhibit` it takes `caffeinate -i -s` instead (macOS, ludics#538: `wake-lab.sh sleep`
-reads those assertions and refuses while one is held, and they keep a box that a network wake left
-in DarkWake awake under the run), and with neither (a Linux host without systemd) it runs the
-command bare and silently.
-The inhibitor is held by a helper BESIDE the command, not by systemd-inhibit wrapped around it:
-the command inherits the slot flock and the helper's lifetime pipe with its exit status
-unchanged, and the inhibitor lives exactly as long as the flock does - until the last process
-of the command's tree exits, however it ends.
-`FLEET_SYSTEMD_INHIBIT` and `FLEET_CAFFEINATE` name the binaries; the suites point them at stubs.
+The lab locks are advisory: they bind sessions that go through `wake-lab.sh`, and nothing at the
+OS level stops another session's `wake-lab.sh sleep`, or an idle suspend, from taking a box out
+from under a running worker. So every run holds a sleep guard on its box for exactly as long as
+it runs: a logind `block` inhibitor on `sleep:idle`, or on macOS `caffeinate -i -s`, whose
+assertions `wake-lab.sh sleep` reads and refuses on. A host with neither tool (a Linux without
+systemd) runs the command bare, and silently. `execution slot` takes the guard inside the slot,
+so a correctness batch needs nothing more. An exclusive measurement, which takes no slot of its
+own, runs as `fleet-worker.sh execution hold --request <request_id> -- <runner command>` ([the
+measurement's own run](#exclusivity-and-the-run-time-slots)): a registry it cannot read is a
+warning, and the hold proceeds. A bare `hold [--why <text>] -- <command>` takes the guard alone,
+with no slot, registry read or lease.
 
-**The command's process group, and `--deadline`** (ludics-lite#566). `hold` and `slot` run the
-command as the leader of a process group (a session) of its own and stay its parent, so the
-whole tree can be ended, not just its top: in the 2026-10-05 wave a hand-rolled `perl -e 'alarm
-N; exec ...'` killed a driver script and left its benchmark child on the GPU for half an hour past
-the window. `--deadline <seconds>` bounds the tree: when it passes, the group gets SIGTERM, then
-SIGKILL once the leader and the rest are gone or the wrapper's grace has passed (THE GRACES,
-`lib/ludics/fleetworker/graces.py`, ludics#827: `FLEET_RUNNER_GRACE`, the seconds the runner
-itself needs to end on a TERM, default 10, plus 10 s, or plus 5 s for a slot nested in another
-with `--deadline`; every layer outside it, up to `bg-run.sh stop`, waits longer than the one
-inside it), and the wrapper exits **124**
-with `EXECUTION HOLD|SLOT <box>: --deadline <n>s reached`; a command that ends first takes
-anything it left running in its group with it. Without `--deadline` a command's leftovers run on,
-holding the slot and the guard, as before. A SIGTERM, SIGINT, SIGHUP or SIGALRM to the wrapper
-ends the group the same way and the wrapper then dies of that signal, so a harness's stop or a
-Ctrl-C reaches the whole tree; a wrapper killed outright (`kill -9`) is answered by a guardian in a
-session of its own, which kills the group at once. A nested `slot` (inside a held slot or a
-measurement's own hold) takes no group of its own unless it has its own `--deadline`, so the
-enclosing wrapper's group kill reaches everything it started. What leaves the group (a process
-that calls `setsid` itself, a `bg-run.sh spawn` run) is not the wrapper's to end, and the command
-has no controlling terminal, so a program that opens `/dev/tty` (a password prompt) finds none.
-
-The mode is `block`, not `block-weak`: systemd 259's `systemctl --check-inhibitors=yes suspend`,
-which is what `wake-lab.sh sleep` runs, refuses on any `block` inhibitor covering sleep, the
-caller's own user included, while `block-weak` exempts the same user and so would not stop the
-fleet's own `wake-lab.sh sleep` at all. logind itself also refuses a suspend request from anyone
-without `suspend-ignore-inhibit` (auth_admin_keep on stock Ubuntu), which covers the GDM
-greeter's power plugin on a box woken by WoL with nobody logged in.
-`wake-lab.sh status` lists a native box's live sleep blocks (`sleep-blocks=<n>`, then one
+`wake-lab.sh status` lists a native Linux box's live guards (`sleep-blocks=<n>`, then one
 `block:` line per holder), and a `sleep` refused by one names the holder and says `REFUSED`.
 
-**Setup per native box.** An ssh session is a REMOTE subject to polkit, so
-`org.freedesktop.login1.inhibit-block-sleep` falls under the action's `allow_any`, which stock
-Ubuntu sets to `auth_admin_keep` (`allow_active` = yes covers only a local console session):
-without a grant the request is denied ("Failed to inhibit: Access denied"), as it was on all
-three boxes on 2026-09-23. The grant is `/etc/polkit-1/rules.d/50-fleet-inhibit.rules`, installed
-by the Linux bootstrap, [`scripts/install-linux.md`](../../scripts/install-linux.md). Check it from an ssh session:
-`pkcheck --action-id org.freedesktop.login1.inhibit-block-sleep --process $$; echo $?` prints 0.
-On a box without it `hold` does not refuse the run - that would stop every batch there over a
-setup step - but prints `EXECUTION HOLD <box>: WARNING: running WITHOUT a sleep inhibitor` with
-the denial, and the run is unguarded.
+**The command's process group, and `--deadline`.** `hold` and `slot` run the command as the
+leader of a process group of its own, so the whole tree can be ended, not just its top. Bound a
+run with `--deadline <seconds>`, never with a hand-rolled alarm, which kills one process and
+leaves its children running. When the deadline passes, the group gets SIGTERM, then SIGKILL
+after a grace, and the wrapper exits **124** with `EXECUTION HOLD|SLOT <box>: --deadline <n>s
+reached`. With a deadline, a command that ends first takes anything it left running in its group
+with it; without one those leftovers run on, holding the slot and the guard. A SIGTERM, SIGINT,
+SIGHUP or SIGALRM to the wrapper ends the group the same way, and the wrapper then dies of that
+signal, so a harness's stop or a Ctrl-C reaches the whole tree; a wrapper killed outright
+(`kill -9`) has its group killed at once. A nested `slot` (inside a held slot or a measurement's
+own hold) is the exception: it takes no group of its own unless it has its own `--deadline`, so
+stopping it alone can leave its children running. Stop the enclosing wrapper, whose group kill
+reaches everything the nested one started. What leaves the group (a process that calls `setsid`
+itself, a `bg-run.sh spawn` run) is not the wrapper's to end, and the command has no controlling
+terminal, so a program that opens `/dev/tty` (a password prompt) finds none. Where a project's runner
+needs more than 10 s to end on a TERM, set `FLEET_RUNNER_GRACE` to those seconds where the runs
+are started: every layer's grace is built on it.
 
-Verified live on rog-nv-linux on 2026-09-23 (PR #323): with a `hold` running, `wake-lab.sh
-status rog` showed `sleep-blocks=1` naming it, `wake-lab.sh sleep rog` printed `Operation
-inhibited by "fleet-worker" ...` and `sleep REFUSED on rog by a block inhibitor` with exit 1,
-the box stayed up, and `sleep-blocks` returned to 0 when the hold ended.
+**Setup per native box.** From an ssh session the inhibitor needs a polkit grant that stock
+Ubuntu does not give: `/etc/polkit-1/rules.d/50-fleet-inhibit.rules`, installed by the Linux
+bootstrap, [`scripts/install-linux.md`](../../scripts/install-linux.md). Check it from an ssh
+session: `pkcheck --action-id org.freedesktop.login1.inhibit-block-sleep --process $$; echo $?`
+prints 0. On a box without it `hold` does not refuse the run: it prints `EXECUTION HOLD <box>:
+WARNING: running WITHOUT a sleep inhibitor` with the denial, and the run is unguarded.
 
-Idle suspend is off on the fleet's Ubuntu desktops without any site setting: Ubuntu's
-`10_ubuntu-settings.gschema.override` sets `sleep-inactive-ac-timeout = 0` in a section with no
-desktop qualifier, so it governs the GDM greeter as well as the logged-in session (upstream's
-default is 900 seconds); `/etc/gdm3/greeter.dconf-defaults` leaves the power keys commented,
-the greeter's dconf database carries none, and logind's `IdleAction` is `ignore`. Checked on
-rog-nv-linux and minix-amd-linux on 2026-09-23 (both mini PCs without a battery; tuf, the one
-laptop, adds battery and lid residue, in [linux-boxes.md](linux-boxes.md)). Recheck after a
-release upgrade with `DCONF_PROFILE=/dev/null gsettings get
-org.gnome.settings-daemon.plugins.power sleep-inactive-ac-timeout` (0 is never); the inhibitor
-is the guard either way, since logind refuses the greeter's suspend while it is held.
+Idle suspend is off on the fleet's Ubuntu desktops without any site setting: Ubuntu's own
+gschema override sets `sleep-inactive-ac-timeout = 0` for the GDM greeter as well as the
+logged-in session. Recheck after a release upgrade: `DCONF_PROFILE=/dev/null gsettings get
+org.gnome.settings-daemon.plugins.power sleep-inactive-ac-timeout` prints 0, which is never. The
+inhibitor is the guard either way. tuf, the one laptop, adds battery and lid residue
+([linux-boxes.md](linux-boxes.md)).
 
-Use one canonical box name from the site's roster consistently (for example `rog-nv-linux`, not
-an alternating ssh alias and app host ID). New reservations and dispatch require exact
-`FLEET_BOXES` entries; aliases and case variants are refused. Configure one canonical entry per
-physical box: ownership is keyed by the entry, so two aliases of one box would let a measurement
-on one sit beside a run on the other. Reserve, run and dispatch refuse such a roster, naming both
-entries and the box they share (ludics-lite#395). Which aliases are one box comes from
-`wake-lab.sh endpoint-map`, the lab's `ENDPOINT_MAP` read as data, plus entries differing only by
-case; ssh config aliases outside that map are not discovered. A checkout with no `wake-lab.sh`
-prints an `EXECUTION WARNING` and checks exact entries only; one whose map is inconsistent refuses.
-Outstanding records outside a changed roster block dispatch until reconciled; reads and
-evidence/conclusion remain available under either refusal. Choose
-placement using required hardware, current load, outstanding reservations and available warm
-checkouts. Record the checkout actually used; this does not introduce persistent verifier
-worktrees, sync, scheduling or remote agent launch.
+Name a box by its exact `FLEET_BOXES` entry (`rog-nv-linux`, not an ssh alias or an app host
+ID): a new reservation or dispatch refuses anything else. Configure one entry per physical box,
+since ownership is keyed by the entry: reserve, run and dispatch refuse a roster with two. One
+box is one row of `wake-lab.sh endpoint-map`, so ssh config aliases outside that map are not
+discovered, and a checkout with no `wake-lab.sh` prints an `EXECUTION WARNING` and checks exact
+entries only. Outstanding records outside a changed
+roster block dispatch until reconciled; reads, evidence and conclusion stay available. Choose
+placement by required hardware, current load, outstanding reservations and available warm
+checkouts, and record the checkout actually used.
 
-`load` observes activity; reservations provide cooperative ownership. They do not stop
-unrelated users or applications. The one scheduled sweep that reads them is OCANNL's daily
-`tools/sweep.sh`, which skips a unit whose box an outstanding `measurement` names (on any of the
-box's endpoints in `wake-lab.sh endpoint-map`) and defers to nothing else; it holds no reservation
-and takes no slot itself (ahrefs/ocannl#1097). The other direction is the registry's (#445): a
-`measurement` reserve, run or dispatch refuses a lab box whose lane lock a sweep lane holds, naming
-the holder (`ocannl sweep <stamp> ...`), and holds that lock shared while it writes, so a lane that
-starts after it reads the new record before its first unit. The lock is read in the anchor's own
-lock directory, which is the lab's only on the machine that runs `wake-lab.sh` and the sweep, so
-before reading it the check verifies that the anchor is that machine (#454): `FLEET_LAB_HOST`
-(default `mac-studio`) must name the anchor, and the anchor must hold a readable wake-lab site
-file. Otherwise the measurement is refused, naming both machines or the missing file, since a
-lane elsewhere could not be seen. Move the anchor and the sweep together, and declare the new
-machine. The destroyers (`wake-lab.sh restart-wsl`,
-`--restart-wsl`, `sleep`, `hibernate`, `down`) likewise refuse a box an outstanding `measurement`
-names, unless `--as=<request_id>` names it as the caller's own; an unreadable registry refuses them,
-and `--force` skips the check. Correctness reservations take part in neither. Before timing
-experiments inspect external activity and wait when it compromises the measurement. Existing
-project runners continue to own process locks, time limits, cancellation and logs. This interface
-never starts or stops a process.
+`load` observes activity and reservations are cooperative ownership: neither stops unrelated
+users or applications, so before a timing experiment inspect external activity and wait when it
+would compromise the measurement. Three interlocks read a `measurement` reservation, and none a
+correctness one:
+
+- OCANNL's daily `tools/sweep.sh` skips a unit whose box an outstanding `measurement` names, on
+  any of the box's endpoints, and defers to nothing else. It holds no reservation and takes no
+  slot.
+- A `measurement` reserve, run or dispatch refuses a lab box whose lane lock a sweep lane holds,
+  naming the holder. That lock is the lab's only on the machine that runs `wake-lab.sh` and the
+  sweep, so the anchor must be that machine, with its wake-lab site file, and `FLEET_LAB_HOST`
+  (default `mac-studio`) must name it: any other anchor refuses every measurement on a lab box.
+  Move the anchor and the sweep together, and declare the new machine.
+- `wake-lab.sh`'s destroyers (`restart-wsl`, `--restart-wsl`, `sleep`, `hibernate`, `down`)
+  refuse a box an outstanding `measurement` names, unless `--as=<request_id>` names it as the
+  caller's own. An unreadable registry refuses them, and `--force` skips the check.
+
+The project's runners still own process locks, time limits, cancellation and logs: the registry
+never starts or stops a process. The rest is in the module headers under
+`lib/ludics/fleetworker/`: why the guard is a helper beside the command and its mode is `block`
+(`slot.py`, THE GUARD), how a group is ended and what answers a wrapper killed outright
+(`group.py`), each layer's grace (`graces.py`), and the roster and lane-lock rules
+(`registry.py`).
 
 ## Reserve, launch, observe, conclude
 
@@ -684,84 +646,73 @@ absolute on the execution host) and names it in the brief; the worker then runs 
 the project runner without asking, blocks on each inside its turn, and reports every run
 directory. Measurement, one-off cross-box legs and full suites still go through a request.
 
+`"standing": true` is what exempts the record from the box's slot count: the field, not the
+`-iterate` id, so a mistyped id cannot silently escape the cap. Only a correctness reservation
+may carry it, and a new one must name its `checkout`. In exchange the worker wraps each batch in
+the run-time lock, in its transport's [form](#exclusivity-and-the-run-time-slots); the
+foreground one, which a native Claude worker takes with `--bg <parent>`:
+
+```
+fleet-worker.sh execution slot --wait-window -- tools/test-run.sh run <alias> -j 4
+```
+
+The `-j 4` is mac-studio's width. On a native GPU box, omit it for a GPU batch: an explicit `-j`
+wins over the per-slot width `tools/test-run.sh` injects there. A batch that holds no GPU adds
+`--cpu` before the `--`, so it does not wait for a GPU token. The bare suites of a repository
+whose runner is a plain script go through the slot the same way, one batch per call.
+A [measurement window](#exclusivity-and-the-run-time-slots) on the box suspends the reservation
+until its measurement concludes, and `--wait-window` is what carries a batch on the box, or a
+[leg](#a-leg-on-another-box), through it: without the flag either is refused, naming the window.
+
 The reservation is concluded once, at hand-back: for a task whose PR merged, by `fleet-worker.sh board
 close` ([native-workers.md](native-workers.md#close-out-and-bounded-smoke)), and otherwise in the
-standing form:
+standing form, which only a `"standing": true` request takes:
 
 ```
 fleet-worker.sh execution conclude --standing-handback --request <id> --observed-from <the worker's worktree> \
   --evidence <the hand-back's words> [--from-run <the last batch's run dir>] [--verdict pass|fail|timeout|cancelled]
 ```
 
-`--observed-from` must be the checkout the reservation names (#731: on 2026-10-18 a standing
-record was concluded off another worker's worktree). A new standing reservation without a
-`checkout` is refused; any other request may name one too, and every `--observed-from` form (plain
-`conclude`, `--from-bg-run`, `--standing-handback`) refuses a path that is not it, lexically, before
-reading anything, naming the recorded one. A record that names none (reserved before #731) is
-concluded with `--observed-from unchecked` in its evidence. The mechanism and its boundary are
-`lib/ludics/fleetworker/registry.py`'s and `execution.py`'s THE CHECKOUT.
-`observed_sha` is that checkout's HEAD, read on the execution host and checked on GitHub like any
-conclusion's (so conclude after the push), never a SHA copied from the report, and it is not bound
-to `requested_revision` (standing records are exempt, #634), nor to the `resolved_revision` of a
-standing `head-of:` request, which records only the base its launch resolved (#703). With `--from-run` the verdict is the
-record's exit, and what plain `conclude --from-run` refuses the record for goes into the evidence
-instead: a nonempty `dirty`, a launch `head` that is not `observed_sha` (an ancestor of it, or
-outside its history: rewritten or never pushed), a recorded worktree that is gone. An unfinished
-run or a malformed record is still refused. Without a run the verdict is `--verdict`, the
-hand-back's own, with no default; beside `--from-run` it must agree. A standing record is the
-worker's ownership record, not a verdict source, so only a `"standing": true` request takes this
-form, and any other is refused, naming the plain ones (#605).
+- `--observed-from` must be the checkout the reservation names. Any request may name a
+  `checkout`, and every `--observed-from` form then refuses a path that is not it, lexically,
+  naming the recorded one. A record that names none is concluded with `--observed-from
+  unchecked` in its evidence.
+- `observed_sha` is that checkout's HEAD, read on the execution host and checked on GitHub like
+  any conclusion's, so conclude after the push. It is never a SHA copied from the report, and it
+  is bound neither to `requested_revision` nor to the `resolved_revision` of a standing
+  `head-of:` request, which records only the base its launch resolved.
+- With `--from-run` the verdict is the record's exit, and what plain `conclude --from-run`
+  refuses the record for goes into the evidence instead: a nonempty `dirty`, a launch `head`
+  that is not `observed_sha`, a recorded worktree that is gone. An unfinished run or a malformed
+  record is still refused.
+- Without a run the verdict is `--verdict`, the hand-back's own, with no default; beside
+  `--from-run` it must agree.
 
-`"standing": true` is what exempts the record from the box's slot count, and it is explicit
-rather than read off the `-iterate` id convention: a mistyped id must not silently escape the
-cap, and `execution list` shows the exemption as a field. Only a correctness reservation may
-carry it, and only as `true`. In exchange the worker wraps each batch in the run-time lock, in
-its transport's [form](#exclusivity-and-the-run-time-slots); the foreground one, which a native
-Claude worker takes with `--bg <parent>`:
-
-```
-fleet-worker.sh execution slot --wait-window -- tools/test-run.sh run <alias> -j 4
-```
-
-which waits out a measurement window on the box (`--wait-window`, below), blocks until one of
-the box's slots is free (`--wait`, default 600 seconds, then a refusal), runs the batch under it, and returns the batch's own status. The `-j 4` is mac-studio's
-width. On a native GPU box, omit it for a GPU batch: an explicit `-j` wins over the per-slot
-width `tools/test-run.sh` injects there (ahrefs/ocannl#1033), so `-j 4` would halve rog's `-j 8`.
-A batch that holds no GPU adds `--cpu` before the `--`, which on rog-nv-linux lets it run beside
-the two GPU batches instead of waiting for their tokens. The bare suites of a
-repository whose runner is a plain script go through it the same way, one batch per call
-(2026-09-15: the coordinator ended up granting this by message after sixteen
-request/assign/report round-trips parked three workers idle between review rounds).
-
-A measurement on a box where the worker holds one suspends that reservation for as long as it runs: the
-coordinator opens it as a [measurement window](#exclusivity-and-the-run-time-slots), the record's
-state is `suspended` meanwhile, and a batch on the box waits for the window under the brief's
-`execution slot --wait-window`, a [leg](#a-leg-on-another-box) under its own `--wait-window` (or
-either is refused naming it without that flag). A standing
-reservation taken while a window is open is admitted suspended, and restored with the others.
+The checkout rule and its boundary are `lib/ludics/fleetworker/registry.py`'s and
+`execution.py`'s THE CHECKOUT.
 
 ### The GPU home box
 
 By default the coordinator takes a second standing reservation at launch, beside the agent-host
-one, its `checkout` the far-side worktree, on the task's GPU box whenever the plan homes the task there or names a GPU iteration leg
-for it: one per such box, request id `<wave>-<issue>-<box>-iterate`, the agent host still the
-worker's (ludics-lite#621). A change to code that every GPU backend emits or runs (codegen, which
-reaches every staged or hand-built kernel, not only the tests that pin emitted text:
-lukstafi/ocannl-staging#1491 ran only the text pins and a staged kernel failed on CUDA, #1497; OCANNL's
-`.github/wave-brief.md` and its *Codegen text inventory* notes name those tests) takes one on every GPU box the
-roster has up, whatever the plan's legs say, so the coordinator reads the issue for that as well
-as the plan: ahrefs/ocannl#1661, a rog-homed CLI worker with no standing record on a HIP box, spent
-five request round trips on HIP legs (wave-20261102). A GPU box that IS the agent host (a CLI worker resident there) takes
-no second one: its agent-host reservation already has that id and covers the batches, run
-locally. A request per GPU run cost ahrefs/ocannl#1240 three HIP round trips in wave-20261014
-before the coordinator granted a standing one mid-task, while #1313 on tuf-amd-linux, holding one
-from launch, iterated without the coordinator and still yielded to measurement windows. Read the
-`REFRESH` line its `execution run` prints before the brief goes out, as for any assignment.
+one, its `checkout` the far-side worktree, on the task's GPU box whenever the plan homes the task
+there or names a GPU iteration leg for it: one per such box, request id
+`<wave>-<issue>-<box>-iterate`, the agent host still the worker's. Read the `REFRESH` line its
+`execution run` prints before the brief goes out, as for any assignment. What the plan does not
+settle:
+
+- A change to code that every GPU backend emits or runs takes one on every GPU box the roster
+  has up, whatever the plan's legs say, so read the issue for that as well as the plan. Codegen
+  is such code: it reaches every staged or hand-built kernel, not only the tests that pin
+  emitted text (OCANNL's `.github/wave-brief.md` and its *Codegen text inventory* notes name
+  those tests).
+- A GPU box that IS the agent host (a CLI worker resident there) takes no second one: its
+  agent-host reservation already has that id and covers the batches, run locally.
+- A measurement there, and a one-off leg on a box the plan names no iteration for, still go
+  through a request.
 
 The brief names the reservation id, the box's clone, a far-side worktree that is the worker's
 (a linked worktree of that clone, with the worker its one writer), and the batch's form, an
-[`execution leg`](#a-leg-on-another-box) run from the agent host, which makes or moves that
-worktree to the pushed SHA under test and takes the slot on that box, not the agent's:
+[`execution leg`](#a-leg-on-another-box) run from the agent host at the pushed SHA under test:
 
 ```
 fleet-worker.sh execution leg --request <wave>-<issue>-<box>-iterate --rev <sha> \
@@ -771,47 +722,35 @@ fleet-worker.sh execution leg --request <wave>-<issue>-<box>-iterate --rev <sha>
 A standing record carries no per-batch revision, so the `<sha>` in the command is what binds a
 batch to the code it judged; the leg prints it as `observed_sha`, and the worker reports it with
 the run. A GPU batch passes no `-j` (above), so the box's GPU tokens (rog-nv-linux: 2) still
-bound it however many standing records the box holds. A native Claude worker runs every leg
-under `bg-run.sh spawn` on the agent host and blocks there with `bg-run.sh wait <dir>`; another
-caller does so for a leg that can outlast the tool's 600 s
-([which form](#exclusivity-and-the-run-time-slots)).
+bound it however many standing records the box holds. Whether the leg is detached under
+`bg-run.sh spawn` on the agent host is the caller's
+[form](#exclusivity-and-the-run-time-slots): a native Claude worker's every leg is.
 
 Each standing reservation is concluded at hand-back from its own box's last batch, with
 `--observed-from <the far-side checkout>`: its runner record in the [standing
-form](#standing-iteration-reservation) (`--from-run`, read on the reservation's execution host, or
-no run and the hand-back's `--verdict`), or the leg's `bg-run.sh` directory with `--from-bg-run`
+form](#standing-iteration-reservation), or the leg's `bg-run.sh` directory with `--from-bg-run`
 (looked for on the agent host too; `--box <box>` when that or the execution host does not answer).
 A leg no batch ran under has no far-side worktree to read, and its hand-back concludes it
-`not-launched` by itself (`execution.py`'s THE UNUSED LEG). `wave launch` records the CLI worker's
-own checkout and reserved legs on the board. `execution assign` adds each requested explicit
-checkout as a `farside` word and its box to `exec_hosts`, including an ALREADY retry after dispatch;
-it preserves earlier words. These writes serve the coordinator: once the conclusions have landed,
-`farside-close` is the one removal call for those checkouts. For work launched outside these verbs,
-the coordinator still records its checkouts on the row before close-out. A conclusion that
-reads a checkout which is not clean (a golden promoted there on hardware) says so in an
-`OBSERVED-FROM WARNING` line and still concludes: resume the worker to commit or revert it before
-the removal discards it. A measurement
-there, and a one-off leg on a box the plan names no iteration for, still go through a request.
+`not-launched` by itself (`execution.py`'s THE UNUSED LEG). A conclusion that reads a checkout
+which is not clean (a golden promoted there on hardware) says so in an `OBSERVED-FROM WARNING`
+line and still concludes: resume the worker to commit or revert it before the removal discards
+it.
 
 The removal is `fleet-worker.sh farside-close <wave> [--task <task>]... [--regenerable <dir>]...
-[--remote <name>] [--dry-run]`, with the lease (a dry run needs none). For a task whose PR `board
-close` verifies merged, `board close` runs `farside-close <wave> --task <task>` right after closing
-the row (any refusal becomes a `NOTE`, never failing the close); close-out's `farside-close <wave>`
-sweeps whatever stayed. It reads the board's `farside`
-words and nothing else, and removes a worktree only when its row's state is a done word, no
-outstanding reservation refers to it, no leg holds its lock, the tree is clean, no ignored path
-is left but what the project's `.github/fleet-regenerable` (read from `refs/remotes/<remote>/HEAD`,
-never from the worktree) or `--regenerable` names, and HEAD is proved by a concluded observation or
-on a branch of the remote, asked afresh. A regenerable value is a
-directory path inside the worktree (`_build`, `test/config/log_files`) or `**/<path>`, that path at
-any depth (`**/log_files`, quoted against the shell), and it matches only a directory git reports
-as wholly ignored. A worktree that fails only that
-last gate loses its regenerable directories and stays, `TRIMMED`; any other failure is `KEPT`, its
-reason on its line, for you to act on. It prints one line per word, re-runs safely (what went reads
-`GONE`), writes neither board nor registry, and exits 0 when nothing stayed, 3 when something did, 4
-when a box did not answer: wake that box and run it again. The gates, their boundary and the
-recovery are the header of `lib/ludics/fleetworker/farsideclose.py`. A past wave's debris goes the
-same way, once its words are on a board.
+[--remote <name>] [--dry-run]`, with the lease (a dry run needs none), once the conclusions have
+landed. It reads the board's `farside` words and nothing else: `wave launch` and `execution
+assign` write them, and for work launched outside these verbs the coordinator records its
+checkouts on the row before close-out. For a task whose PR `board close` verifies merged, `board
+close` runs `farside-close <wave> --task <task>` right after closing the row (any refusal
+becomes a `NOTE`, never failing the close); close-out's `farside-close <wave>` sweeps whatever
+stayed, and a past wave's debris goes the same way, once its words are on a board.
+
+It prints one verdict line per word and re-runs safely. A `KEPT` line carries its reason, for
+you to act on; `TRIMMED` is a worktree whose HEAD no concluded observation and no branch of the
+remote proves, which loses its regenerable directories and stays. Ignored directories go only
+when the project's `.github/fleet-regenerable` or `--regenerable` names them (`_build`, or
+`**/log_files` at any depth, quoted against the shell). The gates, that grammar, the exits and
+the recovery are the header of `lib/ludics/fleetworker/farsideclose.py`.
 
 ## Native handoffs
 
@@ -828,8 +767,7 @@ A detached CLI worker has no message channel to the coordinator, so its handoff 
 like a Claude native worker's, in the same lines: before fleet tests or experiments it ends its
 turn with the `EXECUTION_REQUEST` ... `END_EXECUTION_REQUEST` block of the [Claude worker
 channel](native-claude.md#worker-channel), without starting that execution, and it ends the
-result turn with one `EXECUTION_RESULT {json}` line. One format serves every transport, and
-there are no request or result files to place, name in the brief, or read over ssh.
+result turn with one `EXECUTION_RESULT {json}` line. There are no request or result files.
 
 The coordinator observes the tracked `attach` exit, reads the turn's final message with
 `fleet-worker.sh log <agent-box> <worker> --last-result`, which prints it whole, and confirms
@@ -838,13 +776,9 @@ Queue the request until the execution host is available. Then save the turn's fi
 a file and run `fleet-worker.sh execution assign <base.json> <message file> --message <file>
 --unstick <agent-box> <worker>`, its base naming `transport: "cli"` and the actual `agent_host`
 ([native-claude.md](native-claude.md#worker-channel), step 3, says what it reads). It reserves
-and dispatches each block, and only when some step exited 0 does it write the continuation to the
-`--message` file and send it with `fleet-worker.sh unstick <agent-box> <worker> --message <file>`
-(an append to the idle Claude process, a resume of the Codex thread). The continuation is the
-channel's `EXECUTION_ASSIGNED <request_id>` with the assigned command/batch, revision, checkout and
-log for each assigned block. It instructs the worker to run only those assignments and end its
-turn with one `EXECUTION_RESULT` line for each (its run, exit and observed SHA) before additional
-fleet work.
+and dispatches each block, and only when some step exited 0 does it write the continuation, the
+channel's `EXECUTION_ASSIGNED <request_id>` for each assigned block, to the `--message` file and
+send it to the worker with `unstick`.
 Start a new tracked `attach` waiter and record the unstick/runner evidence on the board.
 
 Dispatch preceding the unstick is a point-in-time gate just as it precedes an ssh runner call.
@@ -872,41 +806,42 @@ record, and its conclusion restores the suspended reservations, during a halt to
 reservation itself is not reconciled - the window owns its state until then - though it may be
 concluded.
 
-A halt refuses ordinary reservations and dispatch. A wave's own halt (`halt`) refuses that wave's;
-the fleet-wide one (`halt --fleet`) refuses every wave's, and while it stands it is the halt every
-request is read against. The named regression-triage owner's
-reservations may include a nonempty `triage_reason` only while a halt is active; their dispatch
-is allowed during the halt. Premarking ordinary reservations as future triage is refused. Each new halt
-receives a unique ID. Repeating `halt` to update its reason preserves that ID, including after
-coordinator adoption; only resume followed by a new halt changes it. A triage reservation is
-bound to that halt and cannot dispatch after it ends or during a later halt; its box stays
-reserved until reconciled. The halt's triage is its outstanding triage records, held by one owner
-on several boxes (ludics-lite#796): a payload carries `"triage_boxes": ["<box>", ...]` beside the
-request, as it carries `checkout` - the canonical boxes the red reproduces on, the record's own
-execution host among them, its owner's agent host too when it iterates there. The first record
-fixes the owner (`worker`) and the box list; another is admitted only with the same worker, the
-same set of boxes and a box the triage holds no outstanding record on, and every other request is
-refused. A request without the list is a triage of its own box alone. Reserve one record per box
-(the owner's legs run under them, `execution leg --request <that box's id>`); when one box is
-refused after another was admitted, keep the first and retry the second, never roll it back. To
-change the list, conclude the triage's records: once none is outstanding, the next triage request
-founds a new one. The halt refuses new work only: records dispatched before it keep their slot
-batches and legs. This exception must correspond to the board's named triage worker, not a
-general bypass for ordinary work. The halt admits one record more, the coordinator's own loop run
-(ludics#1044): a reservation `execution tip-run` makes, its payload marked `"tip_run": true`
-beside the request (taken only by `execution run`, beside a non-standing `correctness` request of
-transport `coordinator`), whose dispatch evidence names the halt and quotes its reason, and which
-is no member of the triage. So the integration loop's next run verifies a fix-forward under the
-halt, before `resume-launches`, and a loop's flake rerun at the red SHA (SKILL.md's red path, step
-1: for the cc loop a targeted `tip-run` whose request carries no `"integration": true`) runs under
-it as such a record, so the coordinator holds no triage and the halt's triage keeps its one owner;
-a worker's reservation and an unmarked coordinator one stay refused.
+A halt refuses ordinary reservations and dispatch, and new work only: records dispatched before
+it keep their slot batches and legs. A wave's own halt (`halt`) refuses that wave's; the
+fleet-wide one (`halt --fleet`) refuses every wave's, and while it stands it is the halt every
+request is read against. Repeating `halt` to update its reason keeps it the same halt, including
+after coordinator adoption; only a resume followed by a new halt makes another. A halt admits
+two kinds of record:
 
-Fixtures: `python3 issue-wave/scripts/test-fleet-execution.py` exercises actual temporary anchor
-state and concurrent processes without ssh, accounts or hardware. For live validation reserve
-one box, run one existing bounded verification command at a recorded SHA, retain the actual
-handle/log/verdict and conclude. Lack of hardware access remains a validation gate, not evidence
-of success. The bounded two-worker transport smoke is in [native-workers.md](native-workers.md#close-out-and-bounded-smoke).
+- **The triage owner's.** The named regression-triage owner's reservations may carry a nonempty
+  `triage_reason` only while a halt is active, and their dispatch is allowed during it;
+  premarking ordinary reservations as future triage is refused. A triage reservation is bound to that halt and cannot dispatch after it ends or
+  during a later halt; its box stays reserved until reconciled. One owner holds the halt's
+  triage, on several boxes: a payload carries `"triage_boxes": ["<box>", ...]` beside the
+  request, as it carries `checkout` - the canonical boxes the red reproduces on, the record's
+  own execution host among them, its owner's agent host too when it iterates there. A request
+  without the list is a triage of its own box alone. The first record fixes the owner (`worker`)
+  and the box list, and a request that names another worker, another set of boxes or a box the
+  triage already holds a record on is refused. Reserve one record per box (the owner's legs run
+  under them, `execution leg --request <that box's id>`); when one box is refused after another
+  was admitted, keep the first and retry the second, never roll it back. To change the list,
+  conclude the triage's records: once none is outstanding, the next triage request founds a new
+  one. The registry does not check that the owner is the board's named triage worker: hold it
+  to that, so the exception is never a general bypass for ordinary work.
+- **The coordinator's own loop run.** A reservation `execution tip-run` makes is admitted, its
+  dispatch evidence naming the halt and quoting its reason, and it is no member of the triage.
+  So a loop's run at the tip, or its flake rerun at the red SHA (for the cc loop a targeted
+  `tip-run` whose request carries no `"integration": true`), runs under the halt while the
+  coordinator holds no triage and the halt's triage keeps its one owner (SKILL.md's red path,
+  steps 1 and 4). A worker's reservation and an unmarked coordinator one stay refused.
+
+How a halt keeps its identity is `lease.py`'s; the triage and the loop run's mark are
+`registry.py`'s THE HALT'S TRIAGE and THE LOOP RUN UNDER A HALT.
+
+For live validation reserve one box, run one existing bounded verification command at a recorded
+SHA, retain the actual handle/log/verdict and conclude. Lack of hardware access remains a
+validation gate, not evidence of success. The bounded two-worker transport smoke is in
+[native-workers.md](native-workers.md#close-out-and-bounded-smoke).
 
 ## Bounded native Windows verification
 
@@ -915,15 +850,16 @@ is WSL's. Invoke Git Bash by path, as the driver below does, and have the script
 `uname -s` (`MINGW*`/`MSYS*`) and `git --version` (`.windows.`); for OCANNL keep
 `tools/test-run.sh`'s record.
 
-A dual-boot box in Ubuntu can be put into Windows first: `wake-lab.sh boot-windows
---as=<request_id> <box>` (from the anchor, under an exclusive `measurement` reservation on the box,
-since the reboot ends everything running there; `--as` names that reservation, and any other
-active one on the box refuses the reboot; `<box>` is the short name, `rog`, or the reservation's
-fleet name, `rog-nv-linux`, which `wake-lab.sh endpoint-map` maps to it) reboots it into Windows for one boot and exits 0 only once its native Git
-Bash answers; `wake-lab.sh boot-linux --as=<request_id> <box>` returns it, and `wake-lab.sh status <box>` then shows
-`os=linux`. Once Linux is confirmed, follow [*Reserve, launch, observe, conclude*](#reserve-launch-observe-conclude)
-to conclude the reservation. Exit 3 is `NEEDS A PERSON`: tell the user at once rather than retrying. The README's lab
-section has the one-time sudoers grant each box needs. tuf is refused (no Wake-on-LAN).
+A dual-boot box in Ubuntu can be put into Windows first, from the anchor, under an exclusive
+`measurement` reservation on the box, since the reboot ends everything running there:
+`wake-lab.sh boot-windows --as=<request_id> <box>` reboots it into Windows for one boot and
+exits 0 only once its native Git Bash answers; `wake-lab.sh boot-linux --as=<request_id> <box>`
+returns it, and `wake-lab.sh status <box>` then shows `os=linux`. `--as` names that reservation,
+and any other active one on the box refuses the reboot; `<box>` is the short name, `rog`, or the
+reservation's fleet name, `rog-nv-linux`. Once Linux is confirmed, follow [*Reserve, launch,
+observe, conclude*](#reserve-launch-observe-conclude) to conclude the reservation. Exit 3 is
+`NEEDS A PERSON`: tell the user at once rather than retrying. The README's lab section has the
+one-time sudoers grant each box needs.
 
 ### Coordinator recipe for a worker's Windows witness
 
@@ -937,40 +873,27 @@ fleet-worker.sh execution windows-witness <wave>/reserve/<task>-base.json <the s
   --site <site.json> --transcript <fresh local path> --script <your copy of the script you reviewed>
 ```
 
-The verb owns the rest of the recipe: the exclusive measurement on the box's Linux side (`execution
-run`, the base's fields with transport `coordinator`), `wake-lab.sh boot-windows --as=<id>`, the
-one commit fetched from GitHub into a fresh repository on Windows and checked out detached, its
-`HEAD` read back, the script and the pinned `windows-driver.ps1` staged beside it, the native
-run under the request's `cap_seconds` with its transcript kept, `boot-linux` and `wake-lab.sh
-status` reading `os=linux` on every exit path, and the conclusion. What it reads, its steps, its
-closed list of failure paths and its exits are `lib/ludics/fleetworker/winwitness.py`'s header.
-Around it, the coordinator:
+The verb owns the rest of the recipe, from the exclusive measurement on the box's Linux side to
+the conclusion. On every exit path of a dual-boot box it attempts the return to Linux and
+verifies it, and a return it could not verify is exit 3, the measurement kept. What it reads,
+its steps, its closed list of failure paths and its exits are
+`lib/ludics/fleetworker/winwitness.py`'s header. Around it, the coordinator:
 
 - **Before.** The box is an already provisioned dual-boot box (the README's sudoers grant for
-  wake-lab), or one that boots Windows alone, `elite`: its endpoint-map row has no `linux`
-  endpoint, so the measurement is on its WSL guest's roster entry (`elite-nv-wsl`), `wake-lab.sh
-  --wait` stands for both boots, and the exits are 0, 1, 2 and 4 only (the header's *THE
-  WINDOWS-ONLY BOX*; ludics#1465). Either way: Git for Windows, Windows' OpenSSH server, and a git
-  credential there when the repository is private. The verb provisions none of it. Stop and conclude any GPU loop on the box
-  by its owner's procedure first: `execution run` refuses a box holding any other record, and
-  nothing suspends a record to force a reboot.
+  wake-lab), or one that boots Windows alone, `elite`: its measurement is on its WSL guest's
+  roster entry (`elite-nv-wsl`), `wake-lab.sh --wait` stands for both boots, so there is no
+  return to Linux, and the exits are 0, 1, 2 and 4 only (the header's *THE WINDOWS-ONLY BOX*). Either way it has Git for Windows, Windows' OpenSSH server,
+  and a git credential when the repository is private: the verb provisions none of it. Stop and
+  conclude any GPU loop on the box by its owner's procedure first: `execution run` refuses a box
+  holding any other record, and nothing suspends a record to force a reboot.
 - **The site file** is the coordinator's own, kept off this public repository with the other
   machine facts: one JSON object from a box's Linux fleet name to its native Windows ssh alias
-  `windows_host` (its `win` or `lan` route on `wake-lab.sh endpoint-map --roles`; `wsl` and `linux`
-  are refused, ludics#1442) and its Windows `root` (each witness gets a
-  fresh `<root>/<request_id>`, kept afterwards as evidence), and optionally `aliases` (extra exact
-  host aliases accepted for the box), `bash`,
-  `max_cap_seconds`, `stage_seconds`, `staging_line_endings` and `wake`. Set `wake` to an absolute
-  local path to an executable to override this checkout's `scripts/wake-lab.sh` for the endpoint
-  map, boot and status calls. For a project whose CI expects LF,
-  use that project's site file with `"staging_line_endings": "lf"` on the box entry. The only
-  accepted value is `"lf"`. It sets `core.autocrlf=false` and `core.eol=lf` in the fresh witness
-  repository before the first checkout. Git still applies the repository's file attributes.
-  Omit the field to inherit the box's Git settings. The request's `linux_host` and `windows_host`
-  may name any exact alias on that box's `wake-lab.sh endpoint-map` row or in its site `aliases`
-  (unmatched names are refused with the list of accepted names); SSH always connects to the site's
-  `windows_host`, and `script` is the local path to review. The verb stages your reviewed `--script`
-  copy and uses the site's Windows paths.
+  `windows_host` (its `win` or `lan` route on `wake-lab.sh endpoint-map --roles`; `wsl` and
+  `linux` are refused) and its Windows `root` (each witness gets a fresh `<root>/<request_id>`,
+  kept afterwards as evidence). For a project whose CI expects LF, use that project's site file
+  with `"staging_line_endings": "lf"` on the box entry; omit the field to inherit the box's Git
+  settings. The optional fields (`aliases`, `bash`, `max_cap_seconds`, `stage_seconds`, `wake`)
+  and the host names a request may use are the header's *WHAT IS READ*.
 
   ```json
   {"rog-nv-linux": {"windows_host": "rog-lan", "root": "C:/Users/you/witness", "staging_line_endings": "lf"},
@@ -985,18 +908,17 @@ Around it, the coordinator:
   cancellation or local error, or a conclusion that did not land; read the transcript and
   `execution list`, conclude by hand, and never rerun the witness for it.
 
-The boot operations use wake-lab's own `WAKE_LAB_BOOT_WAIT_SECONDS` budget (900 seconds by
-default), not an outer timeout. Keep its bounded ssh/boot defaults; do not override them to an
-unbounded wait. No userspace process can recover after a SIGKILL, coordinator power loss or an
-unreachable boot controller: retain the measurement, run `boot-linux --as=<id>` when control
-returns, prove Linux reachable, then reconcile. "Always return" means always attempt and verify
-recovery on catchable exits, never silently release a box whose return could not be proved.
+The boots run under wake-lab's own `WAKE_LAB_BOOT_WAIT_SECONDS` budget (900 seconds by
+default), not an outer timeout: keep its bounded ssh/boot defaults, and do not override them to
+an unbounded wait. No userspace process can recover after a SIGKILL, coordinator power loss or
+an unreachable boot controller: retain the measurement, run `boot-linux --as=<id>` when control
+returns, prove Linux reachable, then reconcile. Never release a box whose return could not be
+proved.
 
-`issue-wave/scripts/windows-driver.ps1` runs a foreground Git Bash verifier on native Windows;
-it extracts the corrected driver from the #671 verification evidence. `execution windows-witness`
-stages this checkout's copy beside each witness, so no installed copy is needed (#562), and its
-`witness.sh` is the verifier described below: a worker's script needs only to exit with its status.
-By hand, for example:
+**The driver by hand.** `issue-wave/scripts/windows-driver.ps1` runs a foreground Git Bash
+verifier on native Windows. `execution windows-witness` stages this checkout's copy with a
+verifier of its own around the worker's script, which needs only to exit with its status. By
+hand, with a fresh pair of log paths in an existing directory for every invocation:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File C:/tools/ludics/issue-wave/scripts/windows-driver.ps1 `
@@ -1004,28 +926,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File C:/tools/ludics/issue-wave/s
   -ErrorPath C:/evidence/run-123.err -CapSeconds 120
 ```
 
-`BashPath` defaults to `C:/Program Files/Git/usr/bin/bash.exe`. Use a fresh pair of log paths
-in an existing directory for every invocation. The driver prints its PID and cap, caches the
-process handle before waiting, and on timeout calls `taskkill /PID <owned-pid> /T /F`.
 The verifier must keep its child work in the foreground (wait for all children) and emit its
-verdict as stdout's **last line**, after all output, then exit with that same status:
-
-```bash
-bash --noprofile --norc /c/work/check.sh
-rc=$?
-printf 'exit: %s\n' "$rc"
-exit "$rc"
-```
-
-Do not let `set -e` skip verdict publication: capture the command's failure explicitly if
-using it. The driver accepts only `exit: N` with N in 0..255, requires that record even when
-Windows supplies a native exit code, and cross-checks the native code whenever non-null.
-A null native code never implies success. It returns the recorded code, 124 for a confirmed
-timeout cleanup, or 2 for incomplete/inconsistent evidence or runner errors. Logs remain for
-inspection. An unconfirmed cleanup leaves the reservation uncertain; do not conclude it merely
-from wrapper termination. This foreground runner does not supervise detached work or replace
-the reservation protocol above.
-
-Run `powershell -NoProfile -File issue-wave/scripts/test-windows-driver.ps1` (or `pwsh`) on
-Windows. CI runs both engines, including a real inner Bash failure with the native exit accessor
-forced to null, absent/trailing/stale verdicts, mismatched codes, and owned-tree timeout.
+verdict as stdout's **last line**, `exit: <its status>`, after all output, then exit with that
+same status; under `set -e`, capture the command's failure so the verdict is still published.
+The driver returns the recorded code, 124 for a confirmed timeout cleanup, or 2 with a
+`REFUSED:` line for incomplete or inconsistent evidence and for runner errors: a native exit
+code never stands in for the `exit: N` record, and a null one never implies success. An
+unconfirmed cleanup leaves the reservation uncertain; do not conclude it merely from wrapper
+termination. The driver does not supervise detached work or replace the reservation protocol
+above.
