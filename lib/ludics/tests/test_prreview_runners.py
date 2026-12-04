@@ -122,7 +122,7 @@ class Classes(Quiet):
         self.assertEqual(clock.sleeps, [], "the first round that finds it ends the wait")
         out = self.out.getvalue()
         self.assertIn("NO RUNNER      build — run 100, attempt 1", out)
-        self.assertIn("recover: gh run rerun 100 --failed --repo o/r", out)
+        self.assertIn("recover: pr-review.sh rerun 'o/r#7' 100\n", out)
         self.assertFalse(any(c[:2] in (["run", "rerun"], ["run", "cancel"]) for c in gh.calls), "checks never writes")
 
     def test_without_the_scan_the_wait_holds_as_before(self) -> None:
@@ -185,7 +185,7 @@ class Classes(Quiet):
         self.assertEqual((orphan.kind, orphan.rid, orphan.evidence, orphan.age), ("never-started", "100", "130", 1800))
         out = self.out.getvalue()
         self.assertIn("NEVER STARTED  build — run 100, attempt 1: queued 30m for macos-14 while run 130", out)
-        self.assertIn("gh run cancel 100 --repo o/r, then once it completes gh run rerun 100 --failed --repo o/r", out)
+        self.assertIn("gh run cancel 100 --repo o/r, then once it completes pr-review.sh rerun 'o/r#7' 100\n", out)
 
     def test_never_started_negative_controls(self) -> None:
         newer = "130\tin_progress\t2025-12-31T23:40:00Z"
@@ -383,7 +383,7 @@ class MergeRecovery(Quiet):
         self.assertEqual(len(self.writes(gh)), 1, "a refused write is not sent again")
         self.assertIn("failed (HTTP 403", recovery.why)
         self.assertNotIn("may have landed", recovery.why)
-        self.assertEqual(recovery.commands, ["gh run rerun 100 --failed --repo o/r"])
+        self.assertEqual(recovery.commands, ["pr-review.sh rerun 'o/r#7' 100"])
 
     def test_a_timed_out_rerun_is_not_re_sent_and_may_have_landed(self) -> None:
         # A 504 is the gateway giving up on a backend that may have run the rerun (#708).
@@ -396,6 +396,7 @@ class MergeRecovery(Quiet):
         rc, recovery, _clock = self.run_gate(gh, 7200)
         self.assertEqual((rc, len(self.writes(gh))), (4, 1))
         self.assertIn("failed (gh: HTTP 504: Gateway Timeout); it may have landed", recovery.why)
+        self.assertIn("read the head's runs (`pr-review.sh rerun 'o/r#7'`) before repeating it", recovery.why)
 
 
 # A job its own ``timeout-minutes`` cap stopped (#928; ludics run 41831895619): steps ran on a named
@@ -435,7 +436,7 @@ class CancelledRecovery(MergeRecovery):
         self.assertEqual((rc, recovery.code), (4, 7))
         self.assertEqual(self.writes(gh), ["run rerun 100 --failed --repo o/r"], "exactly one rerun")
         self.assertIn("run 100 was cancelled again on its rerun (attempt 2)", recovery.why)
-        self.assertEqual(recovery.commands, ["gh run rerun 100 --failed --repo o/r", "gh run rerun 100 --repo o/r"])
+        self.assertEqual(recovery.commands, ["pr-review.sh rerun 'o/r#7' 100", "gh run rerun 100 --repo o/r"])
         self.assertLess(sum(clock.sleeps), 600, "ended at the second cancellation, not at the deadline")
 
     def test_a_rerun_that_does_not_take_ends_after_the_window(self) -> None:
@@ -458,7 +459,7 @@ class CancelledRecovery(MergeRecovery):
         run_read(gh, "100", out="completed\tcancelled\t1")
         rc, recovery, clock = self.run_gate(gh, 7200)
         self.assertEqual((rc, recovery.code, clock.sleeps), (4, 7, []))
-        self.assertEqual(recovery.commands, ["gh run rerun 100 --failed --repo o/r"])
+        self.assertEqual(recovery.commands, ["pr-review.sh rerun 'o/r#7' 100"])
 
     def test_what_is_not_rerun(self) -> None:
         """An unread run, an attempt that does not read, a run in flight on re-read, a newer run of
@@ -557,7 +558,7 @@ class CancelledRecovery(MergeRecovery):
         self.assertEqual((rc, recovery.code, recovery.dispatched), (4, 7, "100"))
         self.assertEqual(self.writes(gh), [], "nothing is rerun")
         self.assertIn("started by workflow_dispatch", recovery.why)
-        self.assertEqual(recovery.commands, ["gh run rerun 100 --failed --repo o/r"], "the rerun by hand")
+        self.assertEqual(recovery.commands, ["pr-review.sh rerun 'o/r#7' 100"], "the rerun by hand, through the budgeted verb")
         self.assertEqual(clock.sleeps, [], "the wait ends on the first round, not at its deadline")
 
     def test_a_cancelled_pull_request_run_is_still_rerun_once(self) -> None:

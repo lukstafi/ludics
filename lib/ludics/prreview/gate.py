@@ -1609,7 +1609,7 @@ class Gate:
                 if not red_settled:
                     self.orphans = self.find_orphans(sha)
                 for orphan in self.orphans:
-                    self.check_lines += report_line(orphan, repo, shlex.quote)
+                    self.check_lines += report_line(orphan, repo, pr, shlex.quote)
                 if self.recover is not None:
                     step = self.recover(self.orphans, self._round_runs or [])
                     match step:

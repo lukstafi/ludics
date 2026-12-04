@@ -977,7 +977,7 @@ over an unresolved review thread, a head that is not its branch's tip, or a head
 | 3 | a read that decides it did not answer, or a merge call that may have landed | retry: unread is never green. Where it asks, confirm the PR's state over REST first |
 | 4 | no verdict: checks still running at the ceiling, or stopped unjudged | wait again, or the rerun it names |
 | 5 | the head moved under the wait | merge again, to judge the new head |
-| 6, 7 | a job never got a runner, or a run was cancelled, and the wait's one rerun did not settle it | read the run it names, re-run it through `rerun` (below), then merge again |
+| 6, 7 | a job never got a runner, or a run was cancelled, and the wait's one rerun did not settle it | read the run it names, run the commands it prints, then merge again |
 
 **The hatches are for facts you have established, never for a slow day.** `--allow-no-verdict`
 merges unread. It is acceptable only when the verdict could tell you nothing you have not

@@ -3225,7 +3225,7 @@ test_a_never_started_job_ends_the_wait_early_with_its_commands() {
   assert_eq "$MERGE_RC" 6 "a never-started job is its own refusal ($MERGE_OUTPUT)"
   assert_contains "$MERGE_OUTPUT" "NEVER STARTED  build — run 100, attempt 1: queued" "the job is named"
   assert_contains "$MERGE_OUTPUT" "while run 130 of the same workflow got a runner for them" "with the run that got one"
-  assert_contains "$MERGE_OUTPUT" "gh run cancel 100 --repo $REPO, then once it completes gh run rerun 100 --failed --repo $REPO" \
+  assert_contains "$MERGE_OUTPUT" "gh run cancel 100 --repo $REPO, then once it completes pr-review.sh rerun '$REPO#7' 100" \
     "and the commands that recover it"
   assert_contains "$MERGE_OUTPUT" "merge reruns a run only under --wait" "saying why nothing was rerun"
   assert_not_contains "$MERGE_CALLS" "CALL run " "a merge that does not wait writes nothing"
@@ -3286,7 +3286,7 @@ test_a_cancelled_head_run_is_rerun_once() {
   assert_eq "$MERGE_RC" 7 "a second cancellation is its own exit ($MERGE_OUTPUT)"
   assert_eq "$(grep -c '^CALL run rerun 100 --failed --repo example/repo$' <<<"$MERGE_CALLS")" 1 "one rerun, never two"
   assert_contains "$MERGE_OUTPUT" "run 100 was cancelled again on its rerun (attempt 2)" "the second cancellation ends it"
-  assert_contains "$MERGE_OUTPUT" "By hand: gh run rerun 100 --failed --repo $REPO; gh run rerun 100 --repo $REPO" \
+  assert_contains "$MERGE_OUTPUT" "By hand: pr-review.sh rerun '$REPO#7' 100; gh run rerun 100 --repo $REPO" \
     "naming the rerun commands"
   [ $((SECONDS - start)) -lt 120 ] || bail "the wait should end early, not at its 600 s ceiling ($((SECONDS - start)) s)"
   assert_no_merge_call

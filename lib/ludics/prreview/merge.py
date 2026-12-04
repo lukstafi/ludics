@@ -137,6 +137,7 @@ from ludics.prreview.runners import (
     cancel_command,
     read_jobs,
     recovery_text,
+    rerun_advice,
     rerun_command,
 )
 from ludics.prreview.shtext import tab_fields
@@ -389,6 +390,15 @@ class Recovery:
         self.reds: dict[str, _Red] = {}
         self.red_skip = ""
 
+    def advice(self, rid: str) -> str:
+        """The re-run of ``rid``'s failed jobs by hand, for ``commands``: the budgeted verb, never
+        the raw call ``write`` sends (runners.py's ``rerun_advice``)."""
+        return rerun_advice(rid, self.repo, self.num)
+
+    def listing(self) -> str:
+        """The budgeted read of the head's runs (``rerun <pr>`` with no run id), for advice."""
+        return f"pr-review.sh rerun {shlex.quote(f'{self.repo}#{self.num}')}"
+
     def stop(self, why: str, *commands: str, code: int = 6) -> Stop:
         self.why = why
         self.commands = list(commands)
@@ -423,9 +433,9 @@ class Recovery:
         unclear = isinstance(result, GhUnanswered) or self.session.unclear_attempts() > 0
         self.why = (
             f"`{command}` failed ({self.session.err_line()})"
-            + ("; it may have landed — read `gh run view " + rid + f" --repo {self.repo}` before repeating it" if unclear else "")
+            + (f"; it may have landed — read the head's runs (`{self.listing()}`) before repeating it" if unclear else "")
         )
-        self.commands = [command] if action == "rerun" else [command, rerun_command(rid, self.repo)]
+        self.commands = [self.advice(rid)] if action == "rerun" else [command, self.advice(rid)]
         return False
 
     def cancelled_runs(self, runs: list[HeadRun]) -> list[HeadRun]:
@@ -480,7 +490,7 @@ class Recovery:
         return self.stop(
             f"run {run.rid} ({shlex.quote(run.name)}) was started by workflow_dispatch, evidence someone asked"
             " for and not the PR's own build, so merge --wait does not rerun it",
-            rerun_command(run.rid, self.repo),
+            self.advice(run.rid),
             code=7,
         )
 
@@ -504,7 +514,7 @@ class Recovery:
             return self.stop(
                 f"run {rid} was cancelled again on its rerun (attempt {attempt}): the one rerun this wait"
                 " makes per run is spent",
-                rerun_command(rid, self.repo),
+                self.advice(rid),
                 rerun_command(rid, self.repo, failed=False),
                 code=7,
             )
@@ -512,7 +522,7 @@ class Recovery:
             return self.stop(
                 f"run {rid} still reads cancelled at attempt {attempt} {(now - done.at) // 60} min after"
                 " its rerun, which did not take",
-                rerun_command(rid, self.repo),
+                self.advice(rid),
                 code=7,
             )
         return Wait()
@@ -628,7 +638,7 @@ class Recovery:
                     return self.stop(
                         f"run {rid} was started by workflow_dispatch, evidence someone asked for and not the"
                         " PR's own build, so merge --wait does not recover its job that never started",
-                        recovery_text(orphan, self.repo),
+                        recovery_text(orphan, self.repo, self.num),
                     )
         for rid, orphan in by_run.items():
             done = self.done.get(rid)
@@ -656,7 +666,7 @@ class Recovery:
                 return self.stop(
                     f"run {rid} got no runner again on its rerun (attempt {attempt}): the one recovery this wait"
                     " makes per run is spent",
-                    rerun_command(rid, self.repo),
+                    self.advice(rid),
                     rerun_command(rid, self.repo, failed=False),
                 )
             elif now - done.at >= self.TRANSITION:
@@ -664,7 +674,7 @@ class Recovery:
                     f"run {rid} still shows the job that never got a runner {(now - done.at) // 60} min after"
                     f" its {done.action}, which did not take",
                     *([cancel_command(rid, self.repo)] if done.action == "cancel" else []),
-                    rerun_command(rid, self.repo),
+                    self.advice(rid),
                 )
             else:
                 acted = True
@@ -683,7 +693,7 @@ class Recovery:
                 return self.stop(
                     f"run {run.rid} is still in flight {(now - done.at) // 60} min after its cancel",
                     cancel_command(run.rid, self.repo),
-                    rerun_command(run.rid, self.repo),
+                    self.advice(run.rid),
                 )
         # A head run cancelled with no red (#928): nothing the gate holds on moves until it is
         # rerun. A run with an orphan, or one this recovery cancelled, is the loops' above.
@@ -1122,7 +1132,7 @@ class Merge:
         repo, pr, recovery = self.repo, self.num, self.recovery
         # The recovery's own commands where it ended on one run; else each orphan's, once a run.
         commands = list(recovery.commands) or list(
-            dict.fromkeys(recovery_text(orphan, repo) for orphan in self.gate.orphans)
+            dict.fromkeys(recovery_text(orphan, repo, pr) for orphan in self.gate.orphans)
         )
         if recovery.why:
             why = recovery.why
