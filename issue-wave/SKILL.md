@@ -799,51 +799,40 @@ worker's `meta` keeps them (ludics#539).
 
 The coordinator's job between launch and last merge. **Who answers a returned turn** is set by the
 worker's kind. The handoff driver, `fleet-worker.sh wave drive <wave.json>`, answers every turn of a
-CLI worker, Claude, Codex or Gemini, that a marker names: it assigns an `EXECUTION_REQUEST` and resumes the
-worker, concludes an `EXECUTION_RESULT`, runs `wave review` for a `REVIEW_REQUEST` or
-`CONFIRM_REQUEST`, and saves a `HANDBACK` under `handbacks/` and closes its row with `board close`
-([coordinator-kit.md](references/coordinator-kit.md#when-to-call-each-verb), step 9;
-`lib/ludics/fleetworker/wavedrive.py`'s header). Everything else is yours, with the same verbs: each
-attention line the driver writes (a design question, a plan, a refused or partial assignment, a
-review with no verdict, a merge no clearance covers, a worker that vanished), every turn of a native
-worker, and every turn while no driver runs (`wave turn <wave.json> <task>` answers one, once). A
-`WINDOWS_WITNESS_REQUEST` goes straight to coordinator attention: review it and its script, then run
-`fleet-worker.sh execution windows-witness` ([executions.md, *Coordinator recipe for a worker's
-Windows witness*](references/executions.md#coordinator-recipe-for-a-workers-windows-witness)). An
-attention turn is final for the driver: answer it by hand (or, when the reply must wait for an
-execution, task merge, measurement window or signal, queue it with `fleet-worker.sh wave deliver`
-rather than a coordinator-side resume helper, so the driver supersedes stale replies if an
-`EXECUTION_REBIND` or state change lands meanwhile), and the worker's next turn is the
-driver's again. Where a bullet below names `attach`, `status`, `log` or `unstick`, it is speaking of
-CLI workers; native and app workers are observed and controlled through the tools in your
-coordinator's file, never through those commands.
+CLI worker, Claude, Codex or Gemini, that a marker names
+([coordinator-kit.md](references/coordinator-kit.md#when-to-call-each-verb), step 9, lists the
+markers and the answers; `lib/ludics/fleetworker/wavedrive.py`'s header). Everything else is yours,
+with the same verbs: each attention line the driver writes, a `WINDOWS_WITNESS_REQUEST` among them
+([executions.md, *Coordinator recipe for a worker's Windows
+witness*](references/executions.md#coordinator-recipe-for-a-workers-windows-witness)), every turn
+of a native worker, and every turn while no driver runs (`wave turn <wave.json> <task>` answers
+one, once). An attention turn is final for the driver: answer it by hand, or, when the reply must
+wait for an execution, task merge, measurement window or signal, queue it with `fleet-worker.sh
+wave deliver` rather than a coordinator-side resume helper, so the driver supersedes a reply that
+an `EXECUTION_REBIND` or state change made stale. The worker's next turn is the driver's again.
+Where a bullet below names `attach`, `status`, `log` or `unstick`, it is speaking of CLI workers;
+native and app workers are observed and controlled through the tools in your coordinator's file,
+never through those commands.
 
 What the driver leaves to you while it runs: starting it and the heartbeat as background commands
 (one driver per wave: a second refuses on its lock), re-arming the heartbeat each tick, reading
 each merge off GitHub (a closed row is the driver's report, not your verification), launching the
 native tasks it cues (*Launch*), and stopping it (*Close out*).
-
 - **Stay alive, but design for dying.** A Claude Desktop coordinator is paused by the app about
   fifteen minutes after its last main-conversation activity, and a background waiter held
   inside a native worker does NOT hold the pause. While workers are working and the user may be
   away, keep a coordinator-side heartbeat whose wake is a command the harness tracks, not a timer:
-  a background shell command whose exit re-invokes the coordinator, past the pause too (on
-  2026-11-15 a lone 25-minute background command woke an idle coordinator 12 s after it exited).
-  That is Claude Code's `run_in_background` on `fleet-worker.sh wave heartbeat <wave.json>
-  --until-attention`: it ticks silently (twenty minutes' sleep by default, updating
-  `logs/heartbeat.last` without waking you on quiet or routine ticks) and exits only when a tick
-  has something for you to act on - a new attention line (which still ends the sleep early), a
-  loop reaching `RED` or `UNKNOWN` or its driver stopping, a halt appearing or changing, a board
-  row reaching a done state, or the handoff driver stopping - or after `--max-quiet` (default 4 h)
-  of unchanged ticks, printing the wake cause first and then the full read (`prs --wave` whole,
-  `halted`, each loop's last line and the driver's lines, so the review-rounds read of *Converge
-  long reviews* arrives with the wake). Re-arm it after handling a wake; plain `wave heartbeat
-  <wave.json>` stays one tick.
-  A /loop or ScheduleWakeup tick is a fallback at most: in desktop waves they fire hours late or
-  never (2026-09-19: of three ScheduleWakeups, two never surfaced and one five hours late). After
-  ANY interruption - pause, restart, dropped remote-control connection, a box that slept
-  through the night - reconcile from the board, the agent listing and the PRs, never from
-  memory: an idle native worker is still there to resume, and a CLI worker kept running
+  a background shell command whose exit re-invokes the coordinator, past the pause too. That is
+  Claude Code's `run_in_background` on `fleet-worker.sh wave heartbeat <wave.json>
+  --until-attention`, which exits only when a tick has something for you to act on, or after
+  `--max-quiet` of unchanged ticks. It prints the wake cause first and then the full read, so the
+  review-rounds read of *Converge long reviews* arrives with the wake
+  ([coordinator-kit.md](references/coordinator-kit.md#when-to-call-each-verb), step 6, and
+  `lib/ludics/fleetworker/wave.py`'s header list what ends it and what it prints). Re-arm it after
+  handling a wake. A /loop or ScheduleWakeup tick is a fallback at most: in desktop waves they fire
+  hours late or never. After ANY interruption - pause, restart, dropped remote-control connection,
+  a box that slept through the night - reconcile from the board, the agent listing and the PRs,
+  never from memory: an idle native worker is still there to resume, and a CLI worker kept running
   detached ([cli-claude.md](references/cli-claude.md#supervising) has the CLI recovery). A
   worker that itself died is replaced with `fleet-worker.sh board takeover <wave> <task>` as its
   brief ([native-workers.md](references/native-workers.md#supervision-recovery-and-evidence)); a
@@ -858,34 +847,29 @@ native tasks it cues (*Launch*), and stopping it (*Close out*).
   has the next review round is the known strand - point it at the feed. Before trusting any
   resumed agent's claim about its own background children, find the process by its own
   arguments - `pgrep -fl '[p]r-review.sh watch <owner>/<repo>#<pr>( |$)'` - not by cwd; after
-  a harness restart those claims are unreliable in both directions (2026-08-23: observed three
-  times; commits proved durable every time).
+  a harness restart those claims are unreliable in both directions, while its commits are durable.
 - **The main checkout is read, never moved.** A project's main checkout (`~/ocannl-staging`,
   this repository's `~/ludics`) is shared: the user and peer sessions work in it, and
   `~/ludics` serves every box its skills. Read the tree through `git -C <main> show
   origin/<base>:<path>`, `git -C <main> grep <pattern> origin/<base>`, or a scratch worktree
   added `--detach` at `origin/<base>` and removed after, and never run what moves its HEAD,
   index or working tree there (`checkout`, `switch`, `reset`, `merge`, `rebase`, `stash`); the
-  fast-forwards the preflight and ship-pr prescribe are its only moves
-  (2026-10-14: a coordinator checking post-wave chip premises ran `git checkout --detach
-  origin/master` in OCANNL's; ludics-lite#622). This is the one statement of the rule; every
-  brief names the main checkout's path and carries it for the worker. For `~/ludics` the
-  *Skill-freshness preflight* already refuses a detached HEAD, another branch or a staged
-  change at every launch on the agent box (a native wave's is the coordinator's own); a
-  project's main checkout has no such guard.
+  fast-forwards the preflight and ship-pr prescribe are its only moves. This is the one statement
+  of the rule; every brief names the main checkout's path and carries it for the worker. Only
+  `~/ludics` has a guard, the *Skill-freshness preflight* at every launch on the agent box (a
+  native wave's is the coordinator's own); a project's main checkout has none.
 - **A returned turn means the turn ended, and nothing more.** This is the one statement of the
   rule; the coordinator files say only what the signal is on each runtime. A returned turn is
-  not a verdict on a run and not a merge (2026-09-15: twice a "finished" notification arrived
-  with the worker's dune still running, which is why every brief requires blocking on each run
-  before yielding). Read it by the worker's final message: an `EXECUTION_REQUEST` or
-  `EXECUTION_RESULT` is a handoff, a ship-pr hand-back report is completion, and anything else
-  is read against the PR feed and the agent listing before it is called a stall. A turn you
-  answer yourself takes the driver's verbs: on a request, `fleet-worker.sh execution assign
-  <base.json> <message file>` reserves and dispatches every block (`run`, a measurement `window`)
-  and prints the `EXECUTION_ASSIGNED` text only for a step that exited 0, and the SAME worker is
-  resumed with that text, never a second writer; on a result, `execution conclude --from-run
-  <run-dir> --request <id> --sha <sha>` (`--from-bg-run <dir>` for a run blocked under
-  `bg-run.sh`) reads the verdict off the record and refuses an unfinished run
+  not a verdict on a run and not a merge: a "finished" notification can arrive with the worker's
+  run still going, which is why every brief requires blocking on each run before yielding. Read it
+  by the worker's final message: an `EXECUTION_REQUEST` or `EXECUTION_RESULT` is a handoff, a
+  ship-pr hand-back report is completion, and anything else is read against the PR feed and the
+  agent listing before it is called a stall. A turn you answer yourself takes the driver's verbs:
+  on a request, `fleet-worker.sh execution assign <base.json> <message file>` reserves and
+  dispatches every block and prints the `EXECUTION_ASSIGNED` text only for a step that exited 0,
+  and the SAME worker is resumed with that text, never a second writer; on a result, `execution
+  conclude --from-run <run-dir> --request <id> --sha <sha>` (`--from-bg-run <dir>` for a run
+  blocked under `bg-run.sh`) reads the verdict off the record and refuses an unfinished run
   ([executions.md](references/executions.md#reserve-launch-observe-conclude)); then resume
   implementation or review. Formats and the per-transport sides, the CLI resume by `--unstick`
   included:
@@ -907,39 +891,34 @@ native tasks it cues (*Launch*), and stopping it (*Close out*).
   shepherding a PR itself - a takeover after failed unsticks, a finisher's branch, a stranded
   PR inherited from a dead session - drive the review loop with the ship-pr skill's
   `~/.claude/skills/ship-pr/scripts/pr-review.sh` (`poll`, `watch`, `status`, `checks`,
-  `merge`, `reply`, `resolve`, `comment`, `retry`). It encodes the traps ship-pr documents -
-  retry on GitHub's coin-flip 5xxs, the pagination long review rounds walk into, exit codes
-  that distinguish "the fact does not hold" (1) from "the API never answered" (3) - that
-  hand-rolled `gh` calls rediscover the hard way. The same applies to one-off supervision
-  reads: `pr-review.sh retry --read <gh args...>` beats an ad-hoc retry loop.
+  `merge`, `reply`, `resolve`, `comment`, `retry`). It encodes the traps ship-pr documents:
+  the retry on GitHub's 5xxs, the pagination long review rounds walk into, exit codes that tell
+  "the fact does not hold" (1) from "the API never answered" (3). The same applies to one-off
+  supervision reads: `pr-review.sh retry --read <gh args...>` beats an ad-hoc retry loop.
 - **Before a coordinator fix-forward, check for a rival fix in flight.** Before fixing a red
   directly, scan the open PRs (and recent pushes to open branches, and the CI-red triage
   routine's `ci-fix/*` branches and claiming issues on ahrefs/ocannl) for one already
   addressing it; if found, either let it land or coordinate in its thread - two uncoordinated
-  fixes for one red are a third red (2026-08-30: a coordinator doc reword and PR #562's
-  exemption for the same red conflicted at the next integration run).
+  fixes for one red are a third red.
 - **Converge long reviews.** An automated reviewer keeps finding members of any open-ended
-  artifact (a scanner, a property table) indefinitely (2026-08-22: two workers went 9 and 13
-  rounds; 2026-08-27: three went 11-18), and a PR that writes tracker-mutating or multi-step
-  procedures (`gh` sequences, wait loops, recovery paths) is such an artifact too, so the brief
-  has it state its recovery or readiness boundary on its first push, and a finding past it is
-  rebutted on it or deferred (ludics-lite#625: five rounds of resume corners until the boundary
-  was written down). The policy is the brief's, which the worker applies itself (the shipped
+  artifact (a scanner, a property table) indefinitely, and a PR that writes tracker-mutating or
+  multi-step procedures (`gh` sequences, wait loops, recovery paths) is such an artifact too, so
+  the brief has it state its recovery or readiness boundary on its first push, and a finding past
+  it is rebutted on it or deferred. The policy is the brief's, which the worker applies itself,
+  since a note the coordinator sends lands only when a heartbeat is read (the shipped
   `templates/shared/landing.md`: from round 3 when round 1 had five or more findings, else from
   round 5; **silent vs loud**, a silent defect must-fix through round twelve and a loud one
   deferred to ONE follow-up issue; the review's own machinery the worker's to fix; from the
-  thirteenth round with findings ship-pr's *When the loop ends*): sent by the coordinator, it
-  landed only when a heartbeat was read (wave-20261018o: lukstafi/ocannl-staging#1200 and #1216
-  reached rounds 12-13 between heartbeats). What stays yours:
+  thirteenth round with findings ship-pr's *When the loop ends*). What stays yours:
   - **Read the rounds on every heartbeat**, with `fleet-worker.sh prs <owner/repo> --wave <id>`
     for EACH wave repository - the PR repository (`lukstafi/ocannl-staging` for an ahrefs/ocannl
-    wave), not the tracker. It lists each open PR's round count, CI and head age, flags the PRs
-    due, and shows a merge build running in this box's slots (`merge-build=<elapsed>s/<bound>s`)
-    or queued for them (`merge-build=waiting(window|slot)`); its last line names every PR it
-    printed, so a PR named there with no line above was cut by the reader's `tail` (ludics#1050).
-    No wake event (a desktop CI-monitor event, a worker's notification) stands in for that read
-    (ludics-lite#650: a PR ran 12 rounds with no note, while every note that removed machinery or
-    stated a boundary ended its loop within one or two rounds).
+    wave), not the tracker. It lists each open PR's round count, CI and head age, a `CONVERGE`
+    note on the PRs due, and a merge build running in this box's slots or queued for them
+    (`lib/ludics/fleetworker/supervision.py`, `cmd_prs`). Its last line names every PR it printed,
+    so a PR named there with no line above was cut by the reader's `tail`. No wake event (a
+    desktop CI-monitor event, a worker's notification) stands in for that read: a note that
+    removes machinery or states a boundary ends a loop within a round or two, and a PR nobody
+    read gets none.
   - **Pre-authorize merge-on-substance** when a reviewer approves only by finding nothing and the
     last rounds are confined to review-requested machinery: CI green on the final head, every
     thread answered with its classification, and a review-record paragraph in the PR body. Your
@@ -947,153 +926,121 @@ native tasks it cues (*Launch*), and stopping it (*Close out*).
     delete the lock or rollback a round introduced rather than harden it a fourth time - because a
     worker fixing "bugs against itself" does not take it on its own. Expect good workers to push
     back on your framing with verified evidence; endorse that, don't override it.
-  - **One push per CI cycle** in late rounds: every push supersedes the ubuntu leg (~28 min when
-    the runners are free; 1h20m with six PRs queued), so a fix only x86 can confirm stays
-    unconfirmed while pushes keep coming. CI builds the MERGE commit, so a worker rebases before
-    opening; before merging, a green head is not rebased (ship-pr's *How stale the base has
-    grown*). Where the ci workflow has NO concurrency group, pushes queue serially behind runs for
-    commits nobody will merge (2026-08-28: 13 queued runs starved one PR's head for an hour). The
-    play: freeze pushes, cancel exactly the runs for superseded intermediate commits, let the
-    head's run through, then one batched push carrying the held fixes. A worker told to freeze
-    holds locally-verified commits unpushed with their threads deliberately unresolved (resolving
-    would claim work not visible on the PR).
-- **Roll-forward merges and the integration loop (ahrefs/ocannl#861, decided 2026-08-30).**
-  The merge gate is ship-pr's (*How stale the base has grown*): one build verdict for the PR's
-  own head, never the base's tip. `pr-review.sh merge` warns loudly on a stale base but no longer
-  refuses. The complement is the coordinator's **integration loop**, whose value is a verdict
-  that keeps pace with the merges. **It runs at the merged tip, never once per merge**
-  (ludics-lite#597, the maintainer's decision of 2026-10-12): when an integration run finishes,
-  the next one runs at the current tip, and its verdict covers every merge since the last one as a
-  span. That holds for a CI-verdict repository, whose push workflow keeps one running run and
-  only the newest pending one (this repository's `skill-scripts.yml`, whose `concurrency:`
-  comment says why that is not #511's failure), and for a local integration run like OCANNL's
-  alike. An idle local loop does not wait for more merges either (ludics-lite#618): when no run
-  is going and the tip has moved past the last one, the next starts at once. That is launch
-  latency too, since its record at the tip is a base-gate source (*Base gate*). A CI-verdict
-  loop writes no record, so arming its `base --wait` sooner moves no verdict. A local run goes on
-  a quiet, strong box with the whole board in view (`fleet-worker.sh load` - CPU/GPU five-minute
-  averages, dune count, agent sessions per box; a
-  box already running this wave's GPU measurement is NOT quiet whatever its CPU says; the
-  maintainer's default is macbook-pro): take an execution reservation there,
-  and run the MERGED
-  repository's own full integration suite to completion in a checkout that owes the same proof
-  as the launch preflight - clean porcelain, expected branch, HEAD equal to the remote master
-  just merged - because a suite run atop local edits or the wrong branch verifies nothing. For
-  OCANNL that is the `@runtest @train` aliases, run over ssh through its `tools/test-run.sh` as
-  its AGENTS.md says, and on a GPU box it also runs that box's backend, which
-  GitHub CI never covers (a bonus, not the reason for the pick); for a repo whose CI already is
-  its fullest suite (ludics-classic, flotilla, this one), the merged tip's CI run is the verdict,
-  awaited with `pr-review.sh base owner/repo --wait` rather than re-run locally. Either way the
-  loop's verdict is the tip's own run, or an integration record at it: a `base --wait` that
-  settled on absence (a tip with no run of its own, past the grace, ludics-lite#156) reports an
-  older commit's verdict, which judges no merge the tip added. Where the
-  default branch's workflow no longer runs on push (its file at the tip names no `push`) there is
-  no tip run to await: the integration run's own record, concluded at the merged SHA, is that
-  tip's verdict, and it is what the base gate reads before the next launch. A workflow that still
-  runs on push beside it (OCANNL's `ci-env`) is read as any push verdict, so its red at the tip is
-  the tip's red as well. Reserve it as transport
-  `coordinator`, kind `correctness`, with `"integration": true`, and conclude it with its
-  `observed_sha` - a record without the field is a targeted batch to the gate, not a verdict
-  source. GitHub orders a group's waiting runs by when each started waiting and does not
-  guarantee it, so two pushes racing into the group can leave the tip with only a `cancelled`
-  run; `base --wait` reads that as no verdict, never green, and `gh run rerun <its id> --repo
-  <owner/repo>` puts the tip back in line.
+  - **One push per CI cycle** in late rounds: every push supersedes the ubuntu leg, so a fix only
+    x86 can confirm stays unconfirmed while pushes keep coming. CI builds the MERGE commit, so a
+    worker rebases before opening; before merging, a green head is not rebased (ship-pr's *How
+    stale the base has grown*). Where the ci workflow has NO concurrency group, pushes queue
+    serially behind runs for commits nobody will merge. The play: freeze pushes, cancel exactly
+    the runs for superseded intermediate commits, let the head's run through, then one batched
+    push carrying the held fixes. A worker told to freeze holds locally-verified commits unpushed
+    with their threads deliberately unresolved (resolving would claim work not visible on the PR).
+- **Roll-forward merges and the integration loop.** The merge gate is ship-pr's (*How stale the
+  base has grown*): a merge waits on a build verdict for the PR's own head, never on the base's
+  tip. The complement is the coordinator's **integration loop**, whose value is a verdict that
+  keeps pace with the merges. **It runs at the merged tip, never once per merge**: when an
+  integration run finishes, the next one runs at the current tip, and its verdict covers every
+  merge since the last one as a span. That holds for a CI-verdict repository (a push workflow
+  that keeps one running run and only the newest pending one, as this repository's
+  `skill-scripts.yml` does) and for a local integration run like OCANNL's alike. A local loop
+  starts its next run as soon as the tip has moved past the last one judged, which is launch
+  latency too, since its record at the tip is a base-gate source (*Base gate*); a CI-verdict loop
+  writes no record, so arming its `base --wait` sooner moves no verdict.
 
-  **The cc loop owns a slot of a pinned home box and yields only to measurement** (ludics#1187,
-  the maintainer's decision of 2026-11-16; before it the loop yielded to every non-standing record
-  on its box and gave no verdict for 3 h 27 min of wave-20261115-ocannl). Give the cc loop's entry
-  in the wave file `"reserve_slot": true` (with `"cpu": true`), its `box` the wave's home for it
-  (the default box above; a box of at least two slots, so the reserved one costs little), and a
-  `"standby": {"box", "checkout"}` on another box, a clone of the project kept there for it
-  (mac-studio, six slots, unless it is the home). `wave loop` then holds, for the whole wave, one
-  standing slot reservation on the home box (`RESERVED <id> on <box>: workers' batches there take
-  <n-1> of <n> slots`), and every start takes that slot (`tip-run --reserved`), beside workers'
-  batches and legs, whatever they hold. **The cost is one slot of the home box: workers there get
-  one fewer, and the registry queues one fewer assignment there; say so in the wave summary.**
-  The loop yields only to measurement: a window held on its box, and a window asked for while it
-  ran. A window a non-standing record keeps from opening is answered *pending* (`execution window`
-  exit 3, and `execution assign` reports it refused as before); the loop's next start yields to its
-  mark, so a window asked again once the loop's run concludes opens after at most the loop's
-  current run, which is never stopped (worker legs on the box still hold it as they always did).
-  Reserve your own window with `execution window --wait-pending <seconds>` (as a long run): it asks
-  again every 60 s until the window opens or the bound runs out (exit 3 again, the mark renewed).
-  `wave drive` keeps its 300 s retry for a worker's window, since one driver answers every worker
-  in turn and a wait inside one call would hold them all. A mark nobody asks again lapses in 30
-  minutes. The home is pinned: only after it has refused every start for `failover_after`
-  seconds (default 1800, about one cc tip run and its poll; a window, the box down) does the
-  loop reserve a slot on the standby and run there (`FAILOVER to <box>`), and the first start
-  home succeeds returns it (`RETURNED to <box>`), releasing the standby's slot; an unknown
-  outcome never fails it over. Neither a stop, a red nor a restart releases the home slot: at
-  close-out run `wave loop <wave.json> <name> --release` after the loop's driver has stopped; to
-  move the home, stop the loop, edit its entry and restart it (the restart releases the old box's).
-  The GPU loops keep the yield (below).
+  A local run goes on a quiet, strong box with the whole board in view (`fleet-worker.sh load`; a
+  box already running this wave's GPU measurement is NOT quiet whatever its CPU says; the
+  maintainer's default is macbook-pro). It runs the MERGED repository's own full integration suite
+  to completion, in a clean checkout standing at the remote master just merged, under an execution
+  reservation carrying `"integration": true` (a record without the field is a targeted batch to
+  the gate, not a verdict source). `wave loop` does all of that from the loop's entry in the wave
+  file (*One call per run*, below), and it marks the reservation only when that entry says
+  `"integration": true` itself: the default is false. For OCANNL the suite is the `@runtest @train` aliases through
+  its `tools/test-run.sh`, as its AGENTS.md says. For a repo whose CI already is its fullest suite
+  (ludics-classic, flotilla, this one), the merged tip's CI run is the verdict, awaited with
+  `pr-review.sh base owner/repo --wait`, never `--interim`, rather than re-run locally. Either way
+  the loop's verdict is the tip's own run, or an integration record at it: a `base --wait` that
+  settled on absence (a tip with no run of its own, past the grace) reports an older commit's
+  verdict, which judges no merge the tip added. Which source judges a tip whose workflow no
+  longer runs on push is *Base gate*'s. Two pushes racing into a workflow's concurrency group can
+  leave the tip with only a `cancelled` run; `base --wait` reads that as no verdict, never green,
+  and `gh run rerun <its id> --repo <owner/repo>` puts the tip back in line.
+
+  **The cc loop owns a slot of a pinned home box and yields only to measurement.** Give the cc
+  loop's entry in the wave file `"reserve_slot": true` (with `"cpu": true`), its `box` the wave's
+  home for it (the default box above; a box of at least two slots, so the reserved one costs
+  little), and a `"standby": {"box", "checkout"}` on another box, a clone of the project kept
+  there for it (mac-studio, unless it is the home). `wave loop` then holds one standing slot
+  reservation on the home box for the whole wave and runs in it beside workers' batches and legs,
+  whatever they hold; it fails over to the standby only after the home has refused every start
+  for `failover_after` seconds, and returns at the first start home succeeds
+  (`lib/ludics/fleetworker/waveloop.py`'s header, *THE RESERVED SLOT*). **The cost is one slot of
+  the home box: workers there get one fewer, and the registry queues one fewer assignment there;
+  say so in the wave summary.** The loop yields only to measurement, and its run is never
+  stopped: reserve your own window with `execution window --wait-pending <seconds>`, as a long
+  run, and it opens after at most the loop's current run, where a worker's leg on the box still
+  holds it back as before
+  ([executions.md](references/executions.md#exclusivity-and-the-run-time-slots), *The measurement
+  window*). Neither a stop, a red nor a restart releases the home slot: at close-out run `wave
+  loop <wave.json> <name> --release` after the loop's driver has stopped; to move the home, stop
+  the loop, edit its entry and restart it. The GPU loops keep the yield (below).
 
   **On a red at the tip, halt launches at once** (`fleet-worker.sh halt "<red at <sha>, rerun
   pending>"`): the rerun below puts the tip's run back in flight, where the base gate's interim
   would admit a launch onto the red. Merges are not frozen (roll-forward: a merge never waits on
   the base's tip); what lands meanwhile joins the span the next verdict covers. Nor does a PR whose
   own head shows that red, once the red has an owner (below): its worker merges over it as
-  ship-pr's *The override* says (ludics-lite#623). The reason names the red SHA, and each failing
-  test as `test=<name>` once known (`halt` again updates it): a loop's later red at or past that
-  commit, or whose log names that test, ends its `tip-run --wait` with `TIP-RUN HALT <id> matches
-  the standing halt: ...` (`wave loop`'s `LOOP RED` line carries it after ` -- `). That is the
-  owned red, not another to halt and rerun, unless the line adds that its log does not name a
-  halt's test: then it may be a second red (ludics#1064). One red skips all of it, checked before
-  the halt: **a red that a later merge fixed**. When `git log --first-parent <red sha>..<tip>`
-  holds a merge whose PR names that failing test (or its issue) as the failure it fixes, the red is
-  attributed to that fix and verified at the tip instead: no halt and no rerun at the red SHA. The
-  loop's next run, on that backend for a GPU red, judges the tip, and starts at once since the tip
-  has moved. Only a red there takes the path below. A run that predates the merged fix of a known
-  flake is not a regression to re-prove (wave-20261102: a GPU-loop red at a SHA below
-  ahrefs/ocannl#1773's merge). Without such a merge, in order:
-  1. **Rerun the failed jobs once** (`gh run rerun <run id> --failed --repo <owner/repo>`,
-     without `--failed` when the report names no failed job, a startup failure) to rule out a
-     flake: #479-class tee timeouts happen on the macOS runner. **A local cc-loop run reruns only
-     what failed** (the GPU loop's rerun is its own, below): each failing alias or test, three
-     times at the red SHA on the same box, as one plain `tip-run`, a loop run the halt admits
+  ship-pr's *The override* says. The reason names the red SHA, and each failing test as
+  `test=<name>` once known (`halt` again updates it): a loop's later red at or past that commit,
+  or whose log names that test, ends its `tip-run --wait` with `TIP-RUN HALT <id> matches the
+  standing halt: ...` (`wave loop`'s `LOOP RED` line carries it after ` -- `;
+  `lib/ludics/fleetworker/tiprun.py`'s header, *THE HALT NOTE*, says what it compares). That is
+  the owned red, not another to halt and rerun, unless the line adds that its log does not name a
+  halt's test: then it may be a second red. One red skips all of it, checked before the halt: **a
+  red that a later merge fixed**. When `git log --first-parent <red sha>..<tip>` holds a merge
+  whose PR names that failing test (or its issue) as the failure it fixes, the red is attributed
+  to that fix and verified at the tip instead: no halt and no rerun at the red SHA. The loop's next
+  run, on that backend for a GPU red, judges the tip, and starts at once since the tip has moved.
+  Only a red there takes the path below: a run that predates the merged fix of a known flake is
+  not a regression to re-prove. Without such a merge, in order:
+  1. **Rerun the failed jobs once**, to rule out a flake. For a CI red: `gh run rerun <run id>
+     --failed --repo <owner/repo>` (without `--failed` when the report names no failed job, a
+     startup failure). The rerun is a new attempt, so judge that attempt and not the red already
+     read: once `gh run view <run id> --repo <owner/repo> --json attempt` shows the attempt gone
+     up, await it with `pr-review.sh retry run watch <owner/repo>#<run id>`. Green, it was a
+     flake: `resume-launches` on the integration loop's next green verdict, which is about the
+     CURRENT tip by the rule above (the tip's own run, or an integration record at it), so every
+     merge landed meanwhile is in it. **A local cc-loop run reruns only what failed** (the GPU
+     loop's rerun is its own, below): `wave loop <wave.json> <name> --rerun <red id> -- <narrowed
+     command>`, concluded by `execution tip-run --wait <id>` (`waveloop.py`'s header, *THE
+     TARGETED RERUN*, says where and under which ids it runs). It is a loop run the halt admits
      (references/executions.md *Adoption and halt*), so the coordinator holds no triage record and
-     the halt's triage stays free for its one owner, even mid-rerun. Use `wave loop <wave.json>
-     <name> --rerun <red id> -- <narrowed command>`: it derives the red SHA from that loop's
-     concluded red record, runs on that record's box (the home or the standby) in the loop's
-     checkout there, with the loop's `--cpu` and that box's reserved slot, and allocates under
-     `<wave>-<name>-rerun`. Its separate payload never carries `"integration": true`: the targeted
-     batch is no verdict at the red SHA. As its command use the loop's, narrowed to the failing
-     aliases and run three times, exiting on the first failure, with no pipe, through a runner that
-     forces each run to execute: a build system reads a second `build` of a target that passed as
-     up to date and runs nothing (ludics#1106: three `dune build @alias` in one `sh -c` loop ran
-     the test once), so use the project's own repeat command, which its agent notes name. `tip-run
-     --wait <id>` concludes it; `NOT STARTED` is a busy box (a loop run queues for no slot, the
+     the halt's triage stays free for its one owner, even mid-rerun; and it is a targeted batch,
+     never a verdict at the red SHA. The command is yours: the loop's, narrowed to the failing
+     aliases or tests and run three times, exiting on the first failure, with no pipe, through a
+     runner that forces each run to execute. A build system reads a second `build` of a target
+     that passed as up to date and runs nothing, so use the project's own repeat command, which
+     its agent notes name. `NOT STARTED` is a busy box (a loop run queues for no slot, the
      reserved one included): re-issue it. Three passes mean a flake, typically load on a box
-     shared with workers' batches
-     (wave-20261102: a `device_init_deadline` timing claim on macbook-pro beside five workers'
-     batches, settled in three minutes). Then `resume-launches` and restart `wave loop` with
-     `--resume-after <red id>` to run at the current tip at once, even when that is still the red
-     SHA: the targeted batch is no verdict, so the base gate keeps reading the loop's fail record
-     there and nothing launches onto that tip until the new run passes. One failure is a
-     regression, as a red CI rerun is below. The CI rerun is a new attempt, so judge that attempt
-     and not the red already read: once `gh run view <run id> --repo <owner/repo> --json attempt`
-     shows the attempt gone up, await it with `pr-review.sh retry run watch <owner/repo>#<run id>`.
-     Green, it was a flake: `resume-launches` on the integration loop's next green verdict, which
-     is about the CURRENT tip by the rule above (the tip's own run, or an integration record at
-     it), so every merge landed meanwhile is in it. Red, it is a regression: the rest of
+     shared with workers' batches: `resume-launches`, and restart `wave loop` with `--resume-after
+     <red id>` to run at the current tip at once, even when that is still the red SHA. The base
+     gate keeps reading the loop's fail record there, so nothing launches onto that tip until the
+     new run passes. A red CI attempt, or one failure of the three, is a regression: the rest of
      stop-the-world (below) follows, and the next two steps are its owner's.
   2. **Attribute** by the failing job (`pr-review.sh base` names it, and `red since` where its
      streak starts) against `git log --first-parent <last green>..<red tip>`. The last green is the
      nearest commit below the red tip on its first-parent chain that a green judged, never just the
      newest green: a merge that lands during the rerun and goes green descends from the red tip, so
-     the range comes out empty and `git bisect` refuses the endpoints (ludics-lite#602).
-     `pr-review.sh base <owner/repo> <base> --last-green <red tip>` prints it for each workflow red
-     there, from the successful push runs created before the red run. For a local integration run,
-     its candidates are the `pass` records of those the base gate reads (ludics-lite#811), saved
-     first, since a pipe would hand a failed registry read on as an empty list:
+     the range comes out empty and `git bisect` refuses the endpoints. `pr-review.sh base
+     <owner/repo> <base> --last-green <red tip>` prints it for each workflow red there. For a
+     local integration run, its candidates are the `pass` records of those the base gate reads,
+     saved first, since a pipe would hand a failed registry read on as an empty list:
 
          fleet-worker.sh execution integration-records <owner/repo> --verdict pass --shas > <greens>
          pr-review.sh base <owner/repo> --last-green <red tip> --greens <greens>
 
      It never guesses: exit 3 (a read failed) prints nothing, and exit 4 (nothing red at that SHA,
-     no candidate given, or a red workflow with no green on the chain within 300 first parents)
-     prints a SHA only for a workflow it found one for. A nonzero `integration-records` (exit 3:
-     the registry was not read) is unknown too: read it again, never take it for no candidates. A
+     no candidate given, or a red workflow with no green on the chain) prints a SHA only for a
+     workflow it found one for. A nonzero
+     `integration-records` is unknown too: read it again, never take it for no candidates. A
      merge in that range whose diff reaches the failing suite, alone, owns it.
   3. **Bisect only when that is still ambiguous**: run the failing suite at the range's
      intermediate merges (`git bisect start --first-parent <red tip> <last green>`) in a detached
@@ -1104,16 +1051,13 @@ native tasks it cues (*Launch*), and stopping it (*Close out*).
   4. **Verify the fix-forward under the halt**: once the owner's fix merges, the loop's next run
      at the tip is the verdict the halt waits for, and the halt admits it (`execution tip-run`'s
      runs, never a worker's reservation: references/executions.md *Adoption and halt*), so
-     `resume-launches` follows its green, never precedes it (ludics#1044).
-- **The GPU integration loop (ludics-lite#615, decided 2026-10-15).** A local integration run
-  covers one backend, its box's, so a repository with GPU backends that GitHub CI never builds
-  (OCANNL: CUDA on rog-nv-linux, HIP on minix-amd-linux and tuf-amd-linux) gets a second,
-  opportunistic loop beside the cc one. In wave-20261014 the cc loop passed 31 times while three
-  GPU-only reds from the wave's own PRs accumulated; the next morning's sweep caught them, and
-  one HIP `@runtest` at the tip, about 25 minutes, found exactly those three. It keeps the cc
-  loop's shape - no queue; when it can next start it runs at the tip of that moment, and its
-  verdict covers every merge since its previous run *on that backend* as a span - and differs
-  in four ways.
+     `resume-launches` follows its green, never precedes it.
+- **The GPU integration loop.** A local integration run covers one backend, its box's, so a
+  repository with GPU backends that GitHub CI never builds (OCANNL: CUDA on rog-nv-linux, HIP on
+  minix-amd-linux and tuf-amd-linux) gets a second, opportunistic loop beside the cc one, whose
+  passes say nothing about a GPU-only red. It keeps the cc loop's shape - no queue; when it can
+  next start it runs at the tip of that moment, and its verdict covers every merge since its
+  previous run *on that backend* as a span - and differs in four ways.
   - **Where, and at what priority: a worker's or lower.** Among the GPU boxes free when it can
     start, the one whose backend was least recently covered at a tip, so CUDA and HIP
     alternate when both are free, and the HIP pick between tuf (discrete) and minix (unified
@@ -1121,23 +1065,16 @@ native tasks it cues (*Launch*), and stopping it (*Close out*).
     that ran: read as below with `pass` or `fail` for the verdict, since a `not-launched` or
     `cancelled` record covered nothing). A box is free when it is up - tuf only while it
     already is: the loop never wakes a box - and no sweep lane holds it (`wake-lab.sh status
-    <box>`); `execution tip-run` (below) checks the rest, and starts nothing where it would
-    take from a worker or a measurement: anything outstanding on the box but a standing
-    reservation (a worker's assigned leg, a measurement or its window, another loop run) or a live
-    pending measurement window mark on the box (ludics#1356) and it yields, reserving nothing; and
-    it takes the box's GPU token only if one is free at that
-    moment (`execution slot --wait 0`, no `--wait-window`), never waiting behind or among the
-    workers' batches. A standing reservation, a worker's on its GPU home box included, does not
-    turn it away: a record is not load (ludics-lite#160), and like another worker's batch the
-    run takes only an idle token and holds it for one run, so a worker homed there finds one
-    token fewer for at most that run. A run it does not start is not retried: the loop tries
-    again when it can next start. The yield reads what is outstanding when the run starts: a
-    worker's leg reserved on the box after that meets the run as a batch meets another's,
-    waiting at most that run for a token, unless the coordinator, which reserved it, ends the
-    run for it. A measurement asked for while a loop run holds its box always ends that run -
-    `ssh <box> '~/ludics/issue-wave/scripts/bg-run.sh stop <dir>'`, which ends
-    its whole tree; the run then reads `STOPPED`, which `--from-bg-run` concludes `cancelled`
-    (ludics-lite#638) - then open the window.
+    <box>`). `execution tip-run` checks the rest, and starts nothing where it would take from a
+    worker or a measurement
+    ([executions.md](references/executions.md#reserve-launch-observe-conclude), *The yield* and
+    *The start*). A run it does not start is not retried: the loop tries again when it can next start. A standing
+    reservation, a worker's on its GPU home box included, does not turn it away, so a worker homed
+    there finds one token fewer for at most that run. A worker's leg reserved on the box after
+    the run started waits at most that run for a token, unless the coordinator, which reserved
+    it, ends the run for it. A measurement asked for while a loop run holds its box always ends
+    that run - `ssh <box> '~/ludics/issue-wave/scripts/bg-run.sh stop <dir>'`; the run then reads
+    `STOPPED`, which `--from-bg-run` concludes `cancelled` - then open the window.
   - **Informative, never a gate.** Its records never carry `"integration": true`, so the base
     gate never reads them (*Base gate*): launch verdicts stay the tip's own push run and the cc
     loop's records. A GPU red reaches the wave through the loop itself, below. Its request ids
@@ -1145,91 +1082,77 @@ native tasks it cues (*Launch*), and stopping it (*Close out*).
     (`cuda`, `hip`), the prefix the reads below select on.
   - **One call per run**, in a checkout on the box that is the coordinator's own (never a
     worker's): `fleet-worker.sh wave loop <wave.json> <name>` drives one of the wave file's loops
-    and is restartable - it waits on its own running run before it starts another - through the
-    two calls a run is by hand, `execution tip-run <reserve.json> --tip <base> --id-prefix
-    <wave>-gpu-<box> --checkout <dir> --full-loop -- <command...>` and `execution tip-run --wait <id> --tip
-    <base>` ([executions.md](references/executions.md#reserve-launch-observe-conclude) states
-    both: the yield, the next `<n>` under the prefix, the detached checkout, the GPU token only if
-    one is free, `TIP-RUN STARTED`/`NOT STARTED`/`CONCLUDED`, and `TIP-RUN TIP <base> <sha> moved`,
-    the cue to start the next run at once). The command pins its backend: `tip-run` refuses a run
-    whose purpose names a backend unless its command pins exactly that one, by the project's
-    `.github/fleet-leg` at the commit. For OCANNL it is `env OCANNL_BACKEND=<backend>
-    tools/test-run.sh run --test-cap 0 build @runtest @train`, with `<backend>` the loop's own
-    (`cuda` on rog, `hip` on tuf and minix), since the runner otherwise takes OCANNL's test config,
-    which pins cc (two waves' GPU-loop records were cc runs, ludics-lite#793). The cc loop's local
-    run takes the same calls, its request carrying `"integration": true`, but in its reserved slot
-    (`--reserved`, above), yielding only to measurement. `wave loop` ends on a red with `LOOP
-    RED`, the cue for *On a red at the tip*; it never halts launches itself, since the later-merge
-    check comes before the halt
-    ([coordinator-kit.md](references/coordinator-kit.md#when-to-call-each-verb), step 5).
+    and is restartable - it waits on its own running run before it starts another. A run by hand
+    is the two calls it makes, `execution tip-run` and `execution tip-run --wait <id>`
+    ([executions.md](references/executions.md#reserve-launch-observe-conclude) states both, and
+    their `TIP-RUN` lines). The command pins its backend, or `tip-run` refuses the run: for OCANNL
+    it is `env OCANNL_BACKEND=<backend> tools/test-run.sh run --test-cap 0 build @runtest @train`,
+    with `<backend>` the loop's own (`cuda` on rog, `hip` on tuf and minix), since the runner
+    otherwise takes OCANNL's test config, which pins cc. The cc loop's local run takes the same
+    calls, in its reserved slot (above). `wave loop` ends on a red with `LOOP RED`, the cue for
+    *On a red at the tip*; it never halts launches itself, since the later-merge check comes
+    before the halt ([coordinator-kit.md](references/coordinator-kit.md#when-to-call-each-verb),
+    step 5).
   - **A red takes the cc loop's path, with the backend named:** `halt "<backend> red at <sha>,
     rerun pending"` (a red that gates nothing may skip it: *On a regression*, below); one rerun
     at the same SHA on a box of that backend (the same `tip-run` and pinned command, which the
-    halt admits with no `triage_reason`, leaving the halt's triage to its one owner);
-    green, a flake, `resume-launches` and restart the loop with `--resume-after <red id>`
-    to judge the current tip at once, even at the red SHA; red, attribution by `git log --first-parent <last green on that
-    backend>..<red tip>` with one triage owner, as in the order above, and that backend's next
-    loop run verifies the fix-forward under the halt before `resume-launches`. The last green on a
-    backend is the nearest commit below the red tip on its first-parent chain that a pass of
-    that backend's loop judged, never just the newest pass (ludics-lite#602, above). Its
-    candidates are the full-loop passes `tip-run` marked `pinned_backend` (it marks only a run it
-    started past the backend pin, `full_loop: true` only under `--full-loop`; a `wave loop --rerun`
-    pass records `false` and is no candidate): the GPU-loop records before #793 carry the same purpose and were cc
-    runs, so an unmarked pass is no green on any backend (`--pinned-backend` reads only marked ones):
+    halt admits with no `triage_reason`, leaving the halt's triage to its one owner); green, a
+    flake, `resume-launches` and restart the loop with `--resume-after <red id>`; red,
+    attribution with one triage owner, as in the order above, and that backend's next loop run
+    verifies the fix-forward under the halt before `resume-launches`. The last green is per
+    backend: the nearest commit below the red tip on its first-parent chain that a full-loop pass
+    of that backend's loop judged, never just the newest pass. `--pinned-backend` reads only the
+    passes `tip-run` marked, so an unmarked pass and a `wave loop --rerun` pass are no green on
+    any backend (`tiprun.py`'s header, *THE BACKEND PIN*):
 
         fleet-worker.sh execution integration-records <owner/repo> --pinned-backend hip --verdict pass --shas > <greens>
         pr-review.sh base <owner/repo> --last-green <red tip> --greens <greens>
 
-    Exit 4 (no marked pass, or none on the chain within 300 first parents) falls back to the
-    daily sweep's last green on that backend, checked the same way (its SHA the one candidate).
-    A nonzero `integration-records`, or exit 3 (a read failed), is unknown, not absent: read again
-    rather than fall back.
+    Exit 4 falls back to the daily sweep's last green on that backend, checked the same way (its
+    SHA the one candidate). A nonzero `integration-records`, or exit 3, is unknown, not absent:
+    read again rather than fall back.
 
   The daily cross-machine sweep stays the thorough check: every backend on every box, where the
-  loop covers one backend per run and only shortens the time to detection. The two are both
-  GPU-token takers on rog-nv-linux (the sweep's GPU unit since ahrefs/ocannl#1177), and neither
-  may starve the workers, so the loop does not start on a box a sweep lane holds (the sweep is
-  checking it more thoroughly anyway), and a lane that starts while a loop run is on its box
-  finds one token fewer for at most that run.
+  loop covers one backend per run and only shortens the time to detection. Neither may starve the
+  workers: the loop does not start on a box a sweep lane holds, and a lane that starts while a
+  loop run is on its box finds one token fewer for at most that run.
 
   **A backend the loop has not covered.** Alternation needs both backends' boxes free at some
   start. When one backend's boxes stay down or busy (outstanding workers' runs, which the loop
-  yields to), the loop runs only the other, and that backend's reds reach master unseen
-  (wave-20261102: CUDA only, all wave; the HIP red ahrefs/ocannl#1817, which a HIP run at
-  ahrefs/ocannl#1769's or #1788's merge would have caught, was found by a worker's sweep). So
+  yields to), the loop runs only the other, and that backend's reds reach master unseen. So
   once the loop has run twice on one backend since the other's newest run that ran (or since the
   wave's first merge), that other backend is overdue, and the coordinator makes room for its run.
   Down: it wakes that backend's box (`wake-lab.sh --wait <box>`: rog for CUDA, minix for HIP)
-  and asks the user to wake tuf when only tuf would do. The loop itself still wakes nothing. Busy: when the overdue backend's box next has no
-  outstanding record but a standing reservation (which the loop never yields to), the
-  coordinator starts the loop run there before assigning that box's next queued worker leg. That is the loop taking a worker's place in line, not pre-empting
-  one. A backend still uncovered at close-out goes in the wave summary with its uncovered span
-  (`<its newest pass>..<tip>`), for the next daily sweep.
+  and asks the user to wake tuf when only tuf would do. The loop itself still wakes nothing.
+  Busy: when the overdue backend's box next has no outstanding record but a standing reservation
+  (which the loop never yields to), the coordinator starts the loop run there before assigning
+  that box's next queued worker leg. That is the loop taking a worker's place in line, not
+  pre-empting one. A backend still uncovered at close-out goes in the wave summary with its
+  uncovered span (`<its newest pass>..<tip>`), for the next daily sweep.
 - **On a regression, stop the world - as a mechanism.** `fleet-worker.sh halt "<what
   regressed, who owns the fix>"` (already set by the integration loop's red at the tip; repeating
   it updates the reason and keeps the halt) makes every subsequent `launch` of this wave refuse
   until `resume-launches`; that is the "launch nothing new" half, enforced rather than remembered.
-  The halt is the wave's own, kept on the anchor with its lease: an adopter inherits it rather
-  than launching into a known red, and other waves, whose repositories are not red, launch on.
+  The halt is the wave's own: an adopter inherits it, and other waves, whose repositories are not
+  red, launch on.
   What should stop every wave (the anchor, GitHub, a shared box failing) takes `halt --fleet
   "<reason>"`, which any lease holder sets and lifts (`resume-launches --fleet`). The halt covers
   every merge in the red span until attribution (the integration loop's order, above) names an
-  owner. Then tell the running workers through the channel they already read - a `pr-review.sh comment` on every open wave PR
-  and a message to each native or app worker, stating that master's red is established and
-  owned and naming the red check and test, the tip SHA it is red at and the owner's triage
-  issue, so nobody bisects it independently and a head showing that red can cite them to merge
-  over it - and dispatch one triage worker with `launch --force
+  owner. Then tell the running workers through the channel they already read - a `pr-review.sh
+  comment` on every open wave PR and a message to each native or app worker, stating that
+  master's red is established and owned and naming the red check and test, the tip SHA it is red
+  at and the owner's triage issue, so nobody bisects it independently and a head showing that red
+  can cite them to merge over it - and dispatch one triage worker with `launch --force
   --allow-red-base "<triage reason>"` (or native `gate --target-repo <owner/repo> --force
   --allow-red-base "<triage reason>"` followed by the runtime's spawn tool, recorded on the
   board; the only launch the halt admits): fix directly when the fix is straightforward, file
   an issue when it involves a trade-off with no clearly better option. The attribution and any
   bisect are that owner's, done once; one owner for the fix-forward. The owner's reservations
-  (`triage_reason`) may cover every box the red reproduces on, its own agent host included when
-  it iterates there: one record per box, each naming that worker and the same `triage_boxes`, the
-  full list named at the first (references/executions.md *Adoption and halt*); everyone else's
-  are refused. `resume-launches` when
-  master is verified again - by the loop's next run at a tip holding the fix-forward, which the
-  halt admits as the verdict it waits for, green before anything launches - and the wave
+  carry `triage_reason`, one record per box the red reproduces on, its own agent host included
+  when it iterates there, each with the same `triage_boxes`, the full list named at the first
+  (references/executions.md *Adoption and halt*); everyone else's are refused. `resume-launches`
+  when master is verified again - by the loop's next run at a tip holding the fix-forward, which
+  the halt admits as the verdict it waits for, green before anything launches - and the wave
   resumes with its remaining tasks. `fleet-worker.sh halted` is the check for a coordinator
   resuming after an interruption.
 
@@ -1241,9 +1164,7 @@ native tasks it cues (*Launch*), and stopping it (*Close out*).
   every open wave PR, so a worker that meets the red cites it instead of bisecting, and one
   triage owner launched as an ordinary worker. The base gate reads green, so it takes no
   `--allow-red-base`, and its runs take ordinary reservations, since `triage_reason` needs a
-  halt. It halts once that stops holding: a worker reports a merge blocked on the red
-  (wave-20261102: ahrefs/ocannl#1817, a HIP golden that a worker's sweep found mid-sprint, was
-  owned without a halt).
+  halt. It halts once that stops holding: a worker reports a merge blocked on the red.
 - **A pause is not a halt.** When the user pauses the wave (a token budget about to run out),
   a halt would refuse the workers' own reservations. Message each worker instead, through its
   transport's channel: commit, push what has passed its tests, start no run, stop its own review
@@ -1255,21 +1176,20 @@ native tasks it cues (*Launch*), and stopping it (*Close out*).
   PR's state from GitHub before handing a worker its next step, as after any interruption: a
   merge call already under way when its wait was stopped can still land.
 - **Merge gates under a saturated runner queue.** GitHub's macOS runners serialize; a 20-PR
-  day queues master runs ~2 h deep (2026-08-23: a stale test claim reached master unread, #452,
-  red for two hours). `merge --wait` refuses without a verdict (see ship-pr): brief workers to
-  background it and let it hold, raising `SHIP_PR_CHECKS_WAIT` past the observed backlog rather
-  than reaching for `--allow-no-verdict`, and whoever does merge unread owns re-checking the
-  master run it produces. The worker's `watch` and `merge --wait` are a PR's only observers. The
-  coordinator reads their reports, plus one plain `checks` at most, and never arms its own. A
-  second observer is refused; one observer per issue was part of the recovery after the
-  2026-10-04 wave exhausted the quota (ship-pr's *polling budget*, which also holds every session
-  on a quota refusal).
+  day queues master runs about two hours deep. `merge --wait` refuses without a verdict (see
+  ship-pr): brief workers to background it and let it hold, raising `SHIP_PR_CHECKS_WAIT` past the
+  observed backlog rather than reaching for `--allow-no-verdict`, and whoever does merge unread
+  owns re-checking the master run it produces. The worker's `watch` and `merge --wait` are a PR's
+  only observers. The coordinator reads their reports, plus one plain `checks` at most, and never
+  arms its own: a second observer is refused, and one observer per issue is what keeps the wave
+  inside the API quota (ship-pr's *polling budget*, which also holds every session on a quota
+  refusal).
 - **Re-check for a rival PR before each queued launch.** Per-box waves no longer race each
   other, but user-driven sessions, the CI-red triage routine (`ci-fix/*`), and a previous
   wave's stragglers still open PRs, and the pre-wave `gh pr list` goes stale within hours.
-  Before each launch, search open PRs for the issue's topic: `wave prep`, the driver's included,
-  refuses on an open PR on the task branch or with a closing keyword or link for the issue, so the topic search stays yours - before
-  you queue a task, and again right before a launch prepped earlier; on a hit,
+  `wave prep`, the driver's included, refuses on an open PR on the task branch or with a closing
+  keyword or link for the issue, so the search of open PRs for the issue's topic stays yours -
+  before you queue a task, and again right before a launch prepped earlier. On a hit,
   rebrief the worker to *adopt* the existing PR (take over the branch, answer its review,
   coordinate in PR comments if the original session resumes - merge ownership goes to
   whichever session is actively driving, settled explicitly in the PR thread, never raced)
@@ -1279,7 +1199,7 @@ native tasks it cues (*Launch*), and stopping it (*Close out*).
 - **Stacked launches.** When a gated item depends on a sibling PR that is approved but waiting
   on CI, launch it off the sibling's branch (`--base origin/claude/<sibling>`), have it
   implement there, and open its PR only after the sibling merges and it has rebased - the
-  implementation overlaps the CI wait instead of idling behind it (#708 on #457).
+  implementation overlaps the CI wait instead of idling behind it.
 - **GPU execution runs where the GPU is.** The agent host and the execution host are recorded
   separately; a native worker on mac-studio can drive a reserved leg on a GPU box over ssh with
   the project's verifier at a pushed revision. Every fleet correctness or measurement run,
@@ -1288,30 +1208,26 @@ native tasks it cues (*Launch*), and stopping it (*Close out*).
   when it compromises the measurement. When repeated hardware iteration argues for an agent on
   that box, the placement options are in [native-workers.md](references/native-workers.md).
 - **Experiment-only items** (the user says "measurement only, don't recommend") get a brief
-  variant (2026-09-25: ahrefs/ocannl#719's was hand-edited into it): no fix direction,
-  implemented or recommended; no standing reservation, which would refuse the item's own
-  exclusive measurement on its box, so every run, correctness batches included, goes through a
-  request; no ship-pr landing - the deliverable is an issue comment a later session can act on,
-  the issue stays open, and a hand-back linking that comment is completion (the row closes with
-  `board close --no-pr`, which the driver also runs for a hand-back naming its runs and no PR:
-  `lib/ludics/fleetworker/closeout.py`'s header). A harness PR, if the
-  item needs one, lands through ship-pr, and its review finds real instrument defects (#444: a
-  device readback inside the timed region, worth up to 1.7x) - worth its rounds; cap it with the
-  convergence policy after, not before.
+  variant: no fix direction, implemented or recommended; no standing reservation, which would
+  refuse the item's own exclusive measurement on its box, so every run, correctness batches
+  included, goes through a request; no ship-pr landing - the deliverable is an issue comment a
+  later session can act on, the issue stays open, and a hand-back linking that comment is
+  completion (the row closes with `board close --no-pr`, which the driver also runs for a
+  hand-back naming its runs and no PR: `lib/ludics/fleetworker/closeout.py`'s header). A harness
+  PR, if the item needs one, lands through ship-pr, and its review finds real instrument defects
+  (a device readback inside the timed region) - worth its rounds; cap it with the convergence
+  policy after, not before.
 - **Gate later waves** on the merges and out-of-scope closures they wait for, and rebrief
   each next-wave worker with what its predecessors landed (new helpers, reshaped goldens,
   fresh conventions) so it builds on them instead of colliding. Running workers get the same
   news: when a merge changes a type, signature or format that open sibling PRs use (`gh pr
   diff` names it), comment on each of them (`pr-review.sh comment`) with the change and the
-  merge SHA, before their CI finds it (lukstafi/ocannl-staging#1274 changed
-  `Scan_attempt.Unparsed` under siblings that matched it). A merge that adds a scan (a
-  scanner, a lint, a text guard) is the same news, and a comment after it comes too late: each
-  open sibling is green on its own base, and the scan refuses it only on master
-  (lukstafi/ocannl-staging#1611 added a `Tn.label` compare, #1614 the scan refusing it; master
-  was red at 388e864a until #1626). So the brief of a task that adds a scan says: before
-  merging, run it on every open wave PR's head merged with the scan's branch, and name each hit
-  to that sibling, so the two land in an order that leaves master green. The check is
-  `fleet-worker.sh sibling-scan <owner/repo> --wave <id> -- <scan command>`, run from the scan
+  merge SHA, before their CI finds it. A merge that adds a scan (a scanner, a lint, a text
+  guard) is the same news, and a comment after it comes too late: each open sibling is green on
+  its own base, and the scan refuses it only on master. So the brief of a task that adds a scan
+  says: before merging, run it on every open wave PR's head merged with the scan's branch, and
+  name each hit to that sibling, so the two land in an order that leaves master green. The check
+  is `fleet-worker.sh sibling-scan <owner/repo> --wave <id> -- <scan command>`, run from the scan
   branch's worktree under `execution slot` like any batch; `lib/ludics/fleetworker/siblingscan.py`'s
   header states what it does and refuses. Exit 0 is every head clean, 1 names each `SIBLING-SCAN
   HIT` to tell its sibling, and 4 is a check that did not reach every head: never merge on it as
