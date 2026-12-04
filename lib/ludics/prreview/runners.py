@@ -33,6 +33,7 @@ It writes nothing: the one recovery is ``merge --wait``'s (merge.py, ``Recovery`
 """
 
 import re
+import shlex
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal
@@ -274,31 +275,41 @@ type Recover = Callable[[list[Orphan], list[HeadRun]], Step]
 
 
 def rerun_command(rid: str, repo: str, failed: bool = True) -> str:
+    """The rerun as gh takes it: what this package SENDS and says it sent, and, with ``failed``
+    off, the whole-run rerun, which has no verb here. Advice to re-run failed jobs by hand is
+    ``rerun_advice``."""
     return f"gh run rerun {rid}{' --failed' if failed else ''} --repo {repo}"
+
+
+def rerun_advice(rid: str, repo: str, pr: str) -> str:
+    """The re-run of a run's failed jobs BY HAND, as a refusal or report advises it: the ``rerun``
+    verb (rerun.py, ludics#1111), which sends ``rerun_command``'s call inside the polling budget and
+    refuses under a quota hold. A cancel and a whole-run rerun have no such verb and stay gh's."""
+    return f"pr-review.sh rerun {shlex.quote(f'{repo}#{pr}')} {rid}"
 
 
 def cancel_command(rid: str, repo: str) -> str:
     return f"gh run cancel {rid} --repo {repo}"
 
 
-def recovery_text(orphan: Orphan, repo: str) -> str:
+def recovery_text(orphan: Orphan, repo: str, pr: str) -> str:
     """The commands that recover the orphan's run by hand."""
     if orphan.kind == "no-runner":
-        return rerun_command(orphan.rid, repo)
-    return f"{cancel_command(orphan.rid, repo)}, then once it completes {rerun_command(orphan.rid, repo)}"
+        return rerun_advice(orphan.rid, repo, pr)
+    return f"{cancel_command(orphan.rid, repo)}, then once it completes {rerun_advice(orphan.rid, repo, pr)}"
 
 
-def report_line(orphan: Orphan, repo: str, quote: Callable[[str], str]) -> str:
+def report_line(orphan: Orphan, repo: str, pr: str, quote: Callable[[str], str]) -> str:
     """The gate's report line for one orphan (``quote``: the job name is the repository's)."""
     job = orphan.job
     attempt = f", attempt {job.attempt}" if job.attempt is not None else ""
     if orphan.kind == "no-runner":
         return (
             f"  NO RUNNER      {quote(job.name)} — run {orphan.rid}{attempt}: cancelled before any runner"
-            f" took it, no step ran; recover: {recovery_text(orphan, repo)}\n"
+            f" took it, no step ran; recover: {recovery_text(orphan, repo, pr)}\n"
         )
     return (
         f"  NEVER STARTED  {quote(job.name)} — run {orphan.rid}{attempt}: queued {fmt_age(orphan.age)} for"
         f" {quote(','.join(job.labels))} while run {orphan.evidence} of the same workflow got a runner"
-        f" for them; recover: {recovery_text(orphan, repo)}\n"
+        f" for them; recover: {recovery_text(orphan, repo, pr)}\n"
     )
