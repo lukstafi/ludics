@@ -19,74 +19,45 @@ command.
 A `measurement` reservation is for timing-grade claims, and for a run that needs the box to
 itself (a [dual-boot reboot](#bounded-native-windows-verification) ends everything there). A
 behaviour check that happens to print timings is `correctness`, and its timings are reported as
-shared-box (2026-09-25: a warm-cache A/B whose claim was which arms replay asked for an exclusive
-mac-studio measurement, impossible while a wave shares the box, and was reclassified). A
-measurement is exclusive: it is refused while anything is outstanding on its host, and
-everything is refused while it is outstanding (standing reservations are suspended for it by a
-[measurement window](#exclusivity-and-the-run-time-slots), not refused). A `correctness` reservation shares its
-host with other correctness reservations up to the box's slots - `FLEET_BOX_CORRECTNESS_SLOTS`,
-`<box>=<n>` pairs, `mac-studio=6 rog-nv-linux=4 minix-amd-linux=4 tuf-amd-linux=3 macbook-pro=4` with the
-default roster and one slot for any box it does not name (`elite-nv-wsl`, a WSL guest). The default roster is the default set of boxes, whether
-`FLEET_BOXES` is unset or exports those same boxes (ludics-lite#329), and `fleet-worker.sh
-preflight` prints the count for every roster box (ludics-lite#157: the exclusivity was written for
-measurement noise and for XProtect serializing fresh test binaries, and three workers' targeted
-`-j 4` batches ran side by side on the Mac without a stall once the Developer Tools exemption was
-in place). Keep one slot for WSL boxes because of the measured dxg bridge limit. The native GPU
-boxes' counts were measured with 1-4 concurrent compile-inclusive targeted batches, each box under
-an exclusive reservation (ludics-lite#316, #344), at the width each batch runs at: four `-j 4`
-batches on minix-amd-linux (16 hip-width at once was green three ways; only dune's default 32 has
-drained its device-wide SDMA queue pool), three `-j 8` on tuf-amd-linux, and two `-j 8` cuda
-batches on rog-nv-linux, where three or more hit `CUDA_ERROR_OUT_OF_MEMORY` in 2 of 6 rungs while
-two ran clean beside two cc batches. OCANNL's `tools/test-run.sh` injects those widths into a
-native batch that names none (ahrefs/ocannl#1033; `tools/box-jobs.sh` restates the counts, so the
-two change together), so a worker passes no `-j` for them. The kind does not silently change the
-configured slot count.
+shared-box. A measurement is exclusive: it is refused while anything is outstanding on its host,
+and everything is refused while it is outstanding. Standing reservations are the one exception: a
+[measurement window](#exclusivity-and-the-run-time-slots) suspends them instead.
 
-Where the bound is the GPU and not the box, some of the slots are GPU tokens (ludics-lite#391):
-`FLEET_BOX_GPU_TOKENS`, the same `<box>=<n>` grammar, `rog-nv-linux=2` with the default roster,
-and one per slot on any box it does not name. So rog-nv-linux runs four slots, and at most two
-batches hold its 12 GiB GPU. It is fail-closed: every batch is a GPU batch unless it declares
-`execution slot --cpu` (a CPU backend such as OCANNL's cc, or a repository with no GPU work;
-`--gpu` states the default), so a GPU batch whose caller forgot to say so is still counted, and
-a CPU batch that forgot only waits longer. The tokens are the first N slot files, not a second
-pool: a batch the script before #391 started holds one of rog's first two slots, so it counts as
-a token while a box's checkout moves between the versions. `preflight` shows the tokens beside
-the slots wherever they are fewer, as `rog-nv-linux=4(gpu=2)`.
+A `correctness` reservation shares its host with other correctness reservations up to the box's
+slots, and where the bound is the GPU and not the box, some of those slots are GPU tokens.
+`fleet-worker.sh preflight` prints both for every roster box: `mac-studio=6 rog-nv-linux=4(gpu=2)
+minix-amd-linux=4 tuf-amd-linux=3 macbook-pro=4` with the default roster, and one slot for a box
+it does not name. On the native GPU boxes a batch passes no `-j`: OCANNL's `tools/test-run.sh`
+injects the width each box's count was measured at into a batch that names none.
 
-The slot count is a RUN-TIME count, and `execution slot` is the single run-time mechanism
-(ludics-lite#160): every correctness run on a box, assigned or standing, is wrapped in
-`fleet-worker.sh execution slot [--wait <seconds>] [--wait-window[=<seconds>]] [--cpu|--gpu] [--deadline <seconds>] -- <command>` on that box, so the box never
-carries more than its slots however the runs were authorized. A reservation carrying
-`"standing": true` - a correctness record held for a worker's whole life, review waits and idle
-included - consumes no slot; it stays outstanding for everything else, so a measurement still
-needs the box to itself. The registry's cap stays a bound on how many non-standing reservations
-may be outstanding on a box and is deliberately NOT subtracted from the run-time slots: a run
-refused because of a record that is not running, its own included, is the defect ludics-lite#160
-removed (2026-09-16: a fourth worker was refused a reservation while the three holding
-mac-studio's slots were reading their briefs; six slots, not three, for the same reason - the
-cap bounds concurrent load, never how many agents may be in flight).
+The slot count is a RUN-TIME count, and `execution slot` is the single run-time mechanism: every
+correctness run on a box, assigned or standing, is wrapped on that box in
 
-`execution slot` runs on the worker's own box around one suite or batch: it refuses while a
-measurement is outstanding on that box (except the measurement's own run, below), holds one of the box's N slots (a GPU token one, unless
-`--cpu`) as a real flock for exactly as long as the command runs (the kernel drops it even when the batch is killed), and
-returns the command's own status. It needs no coordinator lease, takes no `--box` (the slot is
-the local box's), and refuses with a line beginning `EXECUTION SLOT REFUSED` - exit 1 for no
-free slot or token, a measurement, a malformed spec or a local box name outside `FLEET_BOXES` (an alias
-would lock and read measurements under a spelling of its own), 4 when the anchor's registry
-cannot be read. Its lock files live under `FLEET_SLOT_STATE`
-(`~/.local/state/fleet-execution-slots/<box>`), which is box-wide on purpose: `ISSUE_WAVE_STATE`
-is each coordinator's own directory, and slots kept there would let two workers under different
-coordinators each take slot 1 on one machine. The command after `--` is exec'd, not
-interpreted, so a shell builtin or an `&&` chain goes as `sh -c '...'`, and a pipeline does not:
-its status is its last stage's, so a failed suite piped through `tail` reads `rc=0`: **Never pipe a
-suite** (ludics#989; plain `set -e` does not cover a pipe either). Steps that belong together go
-joined with `&&`, as a script under `set -eo pipefail` that pipes nothing, or as one batch each, and
-the log is read with `tail` or `grep` in a later call. `--bg <parent>`
-(ludics-lite#181) is the same slot-held batch, detached under `bg-run.sh spawn`, whose one
-foreground call prints the run directory at once; `bg-run.sh wait` blocks on it and `execution
-conclude --from-bg-run` reads it.
+```
+fleet-worker.sh execution slot [--wait <seconds>] [--wait-window[=<seconds>]] [--cpu|--gpu] [--deadline <seconds>] -- <command>
+```
 
-**Which form a caller uses** (ludics#980) is the transport's, and the brief names it:
+It holds one of the box's slots for exactly as long as the command runs, and returns the
+command's own status. A refusal is a line beginning `EXECUTION SLOT REFUSED` that says why: exit
+1, or 4 when the anchor's registry cannot be read. What the caller decides:
+
+- **`--cpu` or not.** Every batch is a GPU batch unless it declares `--cpu` (a CPU backend such as
+  OCANNL's cc, or a repository with no GPU work). A batch that forgot it only waits longer.
+- **One command, never a pipe.** The command after `--` is exec'd, not interpreted, so a shell
+  builtin or an `&&` chain goes as `sh -c '...'`. **Never pipe a suite**: a pipeline's status is
+  its last stage's, so a failed suite piped through `tail` reads `rc=0`. Steps that belong together
+  go joined with `&&`, as a script under `set -eo pipefail` that pipes nothing, or as one batch
+  each, and the log is read with `tail` or `grep` in a later call.
+- **Foreground or `--bg <parent>`.** `--bg` is the same slot-held batch, detached under `bg-run.sh
+  spawn`: its one foreground call prints the run directory at once, `bg-run.sh wait` blocks on it
+  and `execution conclude --from-bg-run` reads it.
+
+A reservation carrying `"standing": true`, a correctness record held for a worker's whole life,
+consumes no slot. It stays outstanding for everything else, so a measurement still needs the box
+to itself. The registry's cap on non-standing reservations is not subtracted from the slots: it
+bounds how many may be outstanding on a box, never how many runs the box carries.
+
+**Which form a caller uses** is the transport's, and the brief names it:
 
 - **A native Claude worker: `--bg`, for every batch.** Its foreground call is moved to the
   background at the subagent cap, ~180 s, and a moved call holds nothing, so the worker yields on
@@ -113,200 +84,67 @@ conclude --from-bg-run` reads it.
   sessions runs `bg-run.sh start` in that session when it needs a record, not `spawn` ([local
   managed command sessions](native-codex.md#local-managed-command-sessions)).
 
-**Nested slots.** A held slot exports `FLEET_SLOT_HELD` (`<box> <slot> <slots> <gpu|cpu>`) to
-its command, and an `execution slot` that finds it runs its command under the enclosing slot
-instead of taking a second one (ahrefs/ocannl#1004). That lets a project runner take the slot
-itself: OCANNL's `tools/test-run.sh` does, declaring `--cpu` when the backend it resolves is a
-CPU one. It first asks `execution slot --probe`, which prints `EXECUTION SLOT PROBE <box> <slots>
-<gpu tokens>` and takes no lock and reads no registry. It needs no Python 3.12, so a box
-without one still answers, and the slot that follows refuses loudly. Any answer other than that line (a host
-with no fleet name, or a fleet-worker.sh too old to have the probe) makes the runner run
-without a slot, as it did before. A worker's wrapper around such a runner is harmless, because the runner runs inside
-it. Without this, two slots per batch would fill a box at half its count, and a full box would
-deadlock until the deadline. The marker is checked, not trusted: it has to name this box and a
-slot that is held now, or it is reported and ignored. The GPU check reads the current token
-spec rather than the marker, so a GPU batch inside a slot that an enclosing batch took as
-`--cpu` is refused. A wrapper around a runner that may hold the GPU must therefore not declare
-`--cpu`, and the runner's own declaration is the better one to rely on.
-The probe's sibling read, `execution slot --holders` (ludics-lite#639), says who holds the box's
-slots now: one JSON line per held slot (`box`, `event`, `at`, `slot`, `slots`, `kind` gpu|cpu,
-`pid`, `user`, `command`, `cwd`, `source`, `unknown`), taking nothing, the holder read from
-`/proc/locks`; where there is none (macOS) the slot is still listed, each field it cannot know
-`null` and named in `unknown`. Each line's `record` (ludics-lite#712) is the holder record in the
-slot file and whether the box confirms it is the holder's: `verdict` `confirmed` (the lock table
-names the recorded pid, or, with no holder there, the recorded pid has the slot file open:
-`/proc/<pid>/fd` on Linux, `lsof` elsewhere), `unconfirmed` (it does not; `pids` lists the
-processes that do, without saying which one holds the lock) or `unknown` (`lsof` missing, timed
-out or failed, or the pid is another user's process; never read as confirmed), with `by` naming the
-reader and `why` the reason. Only a confirmed record shows its `command`, `taken`, `deadline` and
-the cap `left` (seconds); a slot with no record has `record` `null`. After them come the batches waiting here (ludics-lite#719), one
-`"event":"waiting"` line each, with `phase` (`window` while it waits out a measurement, `slot`
-while it waits for a free slot), `kind`, `pid`, `command` and `since`, read from the
-`waiting.<pid>` record each keeps flocked in the slot directory while it waits, so a waiter that
-died is not listed. A leg waiting on its agent host for this box has no record here.
+**Nested slots.** A project runner may take the slot itself: OCANNL's `tools/test-run.sh` does,
+declaring `--cpu` when the backend it resolves is a CPU one. An `execution slot` inside a held
+slot runs its command under the enclosing one and takes no second, so a worker's wrapper around
+such a runner is harmless. A GPU batch inside a slot taken as `--cpu` is refused, so a wrapper
+around a runner that may hold the GPU must not declare `--cpu`. Two reads take nothing:
+`execution slot --probe`, the box's slots and tokens, which a runner asks first; and `execution
+slot --holders`, who holds the box's slots now and which batches wait for them, one JSON line
+each (the fields are in `holders.py`'s header).
 
-**The measurement's own run** (ludics-lite#480). A runner that takes the slot itself also does so
-inside a measurement, where every slot is refused - so OCANNL's `tools/test-run.sh` was refused by
-its own measurement (exit 75, `SLOT REFUSED`) five times in the 2026-09-30 wave, until briefs
-carried `OCANNL_TOOL_FLEET_WORKER=none`. So a measurement runs under `fleet-worker.sh execution
-hold --request <request_id> -- <runner command>`, which exports `FLEET_MEASUREMENT_HELD` (`<box>
-<request_id>`) and holds a shared lock for as long as the runner's process tree runs; an
-`execution slot` inside it runs its command under the hold, taking no slot and no second sleep
-guard, and logs `inside measurement <id>`. `execution slot --probe` there appends `measurement
-<id>` to its line. The marker is checked, not trusted: the registry's outstanding measurements
-on this box must be exactly that request, and some `hold --request` on the box must hold its lock
-now. A marker naming another box, an unknown or concluded request, or no live hold is reported
-and ignored, so the batch is refused as any other is while a measurement is outstanding - and so
-is every batch with no marker, an independent correctness batch on the measured box included.
+**The measurement's own run.** A measurement runs under `fleet-worker.sh execution hold --request
+<request_id> -- <runner command>`. A runner's own `execution slot` inside it runs under the hold
+and takes no slot. Every other batch on the box is refused while the measurement is outstanding.
 
-**The measurement window** (ludics-lite#481). Every native worker holds a standing reservation on
-its agent host for its whole life, so a measurement there was never admitted: the 2026-09-30 wave's
-first Metal measurement on mac-studio waited about five hours, and the coordinator then opened each
-"Metal window" by hand - concluding every standing reservation `cancelled` (a conclusion describing
-no run), messaging the workers, measuring, and taking fresh reservations under invented ids. Now a
-measurement on a box where standing reservations are outstanding is reserved with
+**The measurement window.** Every native worker holds a standing reservation on its agent host
+for its whole life, so a plain measurement there is never admitted. Reserve it with
 `fleet-worker.sh execution window --deadline <seconds> <box> <reserve.json>` in place of
-`execution run` (the deadline below). Under one
-registry lock it refuses unless everything outstanding on the box is standing (an assigned
-correctness run or another measurement still refuses it, naming the owners; an open window by
-name), reserves and dispatches the measurement as `run` does (its record carries `"window": true`),
-and moves each standing reservation there to state `suspended`, naming the measurement in
-`suspended_by` and the state it left in `suspended_from`. It prints the measurement's record, and
-on stderr `EXECUTION WINDOW <box>: <id> open; suspended <ids>`. Concluding the measurement, whatever
-the verdict, restores every reservation it suspended to its former state, with the same request ids
-(`EXECUTION WINDOW <box>: <id> concluded; restored <id> (<state>), ...` on stderr). An opening and a
-conclusion each write several records, and a listing never sees one half done: every registry
-action takes the anchor's `executions.lock`, a listing shared and a write exclusive (ludics-lite#711;
-the snapshot contract and its boundary, a caller whose checkout predates it, are in `registry.py`'s
-header). `execution window --deadline <seconds>` (at most a week) starts its budget when
-`hold --request` opens after draining running batches, including the hold's setup and the
-coordinator's conclusion latency (ludics#1193). Until that opening is published on the anchor,
-waiters allow one hour for launch/drain plus the budget; once opened, they use its recorded end,
-so a crashed holder remains bounded. Only the first opening counts; retries and nested holds
-cannot renew it. At the provisional cutoff a bare waiter makes a final opening check bounded to
-15 seconds plus at most 5 seconds of output drainage; a response saying only that the box is free
-cannot admit a batch after its old cutoff. The stored legacy deadline remains assignment-based
-so older fleet callers can still read and conclude records; their waits retain the older bound.
-Current listings project the separate hold deadline. A failure to publish a known window's opening refuses the hold before its
-command starts; an unreadable initial registry retains the hold's existing warning and fail-open
-behaviour, so its waiters retain the pending bound. It bounds the waiters and nothing else.
-A window that non-standing correctness records on the box (a worker's leg, a loop run) keep from
-opening is answered *pending*, exit 3, leaving a mark a loop run's next start yields to (the loop run,
-[below](#reserve-launch-observe-conclude); ludics#1187, #1356). `execution window --wait-pending <seconds>`
-(after `--deadline`) asks again by itself every `FLEET_WINDOW_PENDING_POLL` seconds (60) until the
-window opens or the bound, counted from the first pending answer, runs out; then it answers pending
-as the plain form does, its last ask having renewed the mark (ludics#1208). The bound spends none
-of `--deadline`'s budget, which starts at the hold's opening, and a gap answer met on the way is
-waited out on its own budget as before. While the window is open:
+`execution run`. It refuses unless everything outstanding on the box is standing, naming what is
+not; reserves and dispatches the measurement as `run` does; and suspends each standing
+reservation there. Concluding the measurement, whatever the verdict, restores them under the
+same request ids. `--deadline` (at most a week) is the measurement's budget, counted from the
+moment its `hold --request` opens. It bounds how long batches wait for the window, and nothing
+else. While the window is being opened and while it is open:
 
-- `execution slot` on the box refuses a batch with `EXECUTION SLOT REFUSED <box>: measurement window
-  <id> is open on <box> ...`, so a caller knows to retry after it closes rather than to debug or to
-  request; the measurement's own run is admitted inside its `hold --request`, as
-  [above](#exclusivity-and-the-run-time-slots). `execution slot --wait-window[=<seconds>]`
-  (ludics-lite#557) waits for the measurement instead, a window
-  or not: it names the measurement, its box and its coordinator once (`EXECUTION SLOT <box>:
-  measurement window <id> holds <box> (coordinator ...)`), says it is still waiting every 60
-  seconds, re-reads the registry every `FLEET_SLOT_WINDOW_POLL` seconds (15), and refuses at
-  its bound with `... still holds <box> after <n>s (--wait-window)`. A bare `--wait-window` waits
-  to the deadline of the window it finds (`(--wait-window, to measurement <id>'s deadline <time>)`),
-  short of an hour or past it, and an hour behind a measurement that records none; the latest of
-  those it finds when it starts (ludics-lite#737); a pending window's first hold opening
-  updates that initial bound once, and later windows cannot extend it. `--wait-window=<seconds>` waits
-  exactly that. Once nothing is outstanding
-  it waits for a slot as `--wait` says, each wait with its own bound. A measurement on another
-  box never makes it wait, and it does not wait inside a measurement's hold (it would wait for
-  its own measurement). It is a flag of its own rather than a wider `--wait`, so a runner's
-  nested slot that relies on the immediate refusal is never parked for a whole window.
-- a standing reservation taken on the box is queued into the window - admitted straight into
-  `suspended` and restored with the others - so a worker's launch never waits for a window;
-- a suspended reservation takes no dispatch, record or reconcile (the window owns its state), but
-  may be concluded: a worker handing back mid-window ends its reservation as usual;
-- a second `execution window` on the box is refused naming the open one. One measurement per window
-  keeps the registry at one outstanding measurement per box, which the in-hold admission above
-  relies on, and gives each request its own record, assignment and conclusion.
+- **Pending.** A window that non-standing correctness records on the box (a worker's leg, a loop
+  run) keep from opening is answered *pending*, exit 3, leaving a mark a loop run's next start
+  yields to ([below](#reserve-launch-observe-conclude)). `--wait-pending <seconds>`, after
+  `--deadline`, asks again by itself until the window opens or that bound runs out. A gap it
+  meets on the way (below) is waited out on its own budget, past that bound.
+- **A batch on the box** is refused with `EXECUTION SLOT REFUSED <box>: measurement window <id>
+  is open on <box> ...`: nothing is wrong and nothing is to be requested, so retry after it
+  closes. `execution slot --wait-window[=<seconds>]` waits for the measurement instead, a window
+  or not, and then for a slot as `--wait` says. Bare, it waits to the window's deadline, or an
+  hour where the record holds none.
+- **A standing reservation taken on the box** is queued into the window and restored with the
+  others, so a worker's launch never waits for a window. Its
+  [refresh](#reserve-launch-observe-conclude) of the box is deferred: `REFRESH DEFERRED <box>`
+  names the one to run once the window concludes.
+- **A suspended reservation** takes no dispatch, record or reconcile, but may be concluded: a
+  worker handing back mid-window ends its reservation as usual.
+- **A second window** on the box is refused, naming the open one: one measurement per window. A
+  retried `window` with the same payload never dispatches twice.
 
-`execution list --active --compact` shows a suspended reservation by its state and its
-`suspended_by`, and `--host <box>` narrows any listing to one box's records - an alias, such as
-`rog` for `rog-nv-linux`, selecting its roster entry's by the endpoint map, and a name that is no
-roster box refused - which is the read for "is a window open on this box". A retried `window` with the same payload never dispatches twice: it suspends any
-standing reservation still outstanding there and prints the record. A standing reservation queued
-into a window is not followed by the usual [refresh](#reserve-launch-observe-conclude) of the box,
-which is measuring: `REFRESH DEFERRED <box>` names the refresh to run once the window concludes.
+`execution list --active --compact --host <box>` is the read for "is a window open on this box":
+it shows a suspended reservation by its state and its `suspended_by`.
 
-The refusal above is a registry read at the batch's start, so it cannot stop a batch that was
-already running, or already waiting for a slot, when the window opened. **The drain** closes that:
-`execution hold --request <id>` takes every slot of the box (`slot.1` up to the box's count, and
-any other slot file there) before its runner starts, waiting for a running batch to end with
-`EXECUTION HOLD <box>: measurement <id> waits for the batch in slot <n> to end`, and holds them
-for as long as the runner's tree runs. Each take of a slot records its holder (pid, command,
-`--deadline`) in the slot's lock file, and the drain reports that record on the next line, as
-recorded: `EXECUTION HOLD <box>: measurement <id> waits on slot <n>: recorded holder pid <p>,
-slot taken <t> ago, <cap>; for: <command>`, and again every five minutes
-(`FLEET_HOLD_DRAIN_REPEAT`) as `still waits for slot <n> after <t>`. The line judges nothing about
-the pid and advises nothing: look at it before stopping the batch, or stop the hold to give the box
-back (ludics-lite#668). The line after it says whether the box confirms the record, as
-`--holders`' `record` does: `EXECUTION HOLD <box>: measurement <id> slot <n>: recorded holder,
-confirmed|unconfirmed|unknown (<why>)` (ludics-lite#712). Unconfirmed means the recorded pid does
-not hold the slot (a stale record; or, read from open descriptors, a batch that outlived its
-wrapper, which the lock table still names as its taker): the reason names the processes that have
-the slot file open. So no batch runs beside the measurement however it was
-admitted: a batch waiting for a slot either ends before the measurement starts or starts after it
-ends. While such a hold is live a `FLEET_SLOT_HELD` marker is not trusted, since the slot it names
-is held by the hold, not by an enclosing batch; the measurement's own runs carry its marker
-instead. A hold nested in a live hold of the same measurement takes no slots (they are its
-enclosing hold's), and a second, concurrent hold of it waits for the first to end. A batch under a
-hold whose measurement is no longer outstanding runs under that hold, which holds the box's
-slots, rather than waiting for one of them. The drain applies to every measurement, though only a
-window's ever had batches to wait for. A slot file the hold cannot lock is a loud `WARNING`, never
-a refused measurement, as with the marker.
+**The drain.** `execution hold --request <id>` takes every slot of the box before its runner
+starts, so no batch runs beside the measurement however it was admitted: a batch already running
+ends first, and one waiting for a slot either ends before the measurement starts or starts after
+it ends. While the hold waits it names the slot's
+recorded holder (`EXECUTION HOLD <box>: measurement <id> waits on slot <n>: recorded holder pid
+<p> ...`) and whether the box confirms that record. The lines advise nothing: look at the holder
+before stopping its batch, or stop the hold to give the box back. A slot file the hold cannot
+lock is a loud `WARNING` and the measurement runs anyway: a batch may have run beside it, so do
+not take that run as an isolated timing sample.
 
-**The GPU co-tenants** (ludics-lite#566). The drain keeps the fleet's batches off the box, but not
-what the fleet does not run: in the 2026-10-05 wave a minix A/B was refused for its timing
-windows, and the likeliest cause, a VS Code server sharing the integrated GPU, appeared nowhere in
-the window's record. So `execution hold --request <id>` records the box's GPU-using processes
-outside its own tree (the hold, its descendants and its command's process group) twice: just before
-the runner starts, after the drain (written once it has started, so a runner that cannot be started
-records nothing; `--deadline` counts from the runner's start, as ever), and once the runner has
-ended, however it ended. It says each on
-stderr (`EXECUTION HOLD <box>: measurement <id>: GPU co-tenants at open: ...`, then `at close:
-...`) and appends each as a JSON line to
-`<slot dir>/<box>/measurement.<id>.gpu.jsonl` on the box. The fields: `request_id` and `box` (the
-registry's names), `hold_pid`, `event` (`opened` or `closed`), `at` (UTC), `probes` (one `{probe,
-status, detail}` per source, `status` `ran`, `absent` or `failed`), `gpu_processes` (one `{pid,
-user, command, probe}` per process and probe, plus `gpu_memory_mib` from nvidia-smi, or
-`gpu_time_ns`, the client's cumulative GPU busy time as read, and from DRM `driver`), and
-`own_tree_gpu_processes` (how many were left out as the hold's own). The sources, each read
-exactly as `lib/ludics/fleetworker/cotenants.py`'s header states:
-
-- **nvidia-smi** (CUDA boxes): `--query-compute-apps`, every user's CUDA contexts with their
-  memory; a graphics-only client (Xorg, the compositor) is not a compute app and is not listed.
-- **DRM fdinfo** (Linux, the AMD boxes' path): a process holding a `/dev/dri/*` descriptor, its
-  driver and its `drm-engine-*` busy time from `/proc/<pid>/fdinfo`; only this user's processes
-  are readable, so another user's (gdm's compositor, root's) are counted as unreadable in the
-  probe's `detail`, not listed.
-- **ioreg** (macOS): the `IOGPUDeviceUserClient`s (Apple Silicon's AGX clients) with their
-  creator's pid and accumulated GPU time. Every app that ever drew holds one, so a snapshot
-  lists dozens of mostly idle clients there.
-
-It records PRESENCE, not usage: who was on the GPU at the two instants, with each probe's fields
-as read. It does no before/after arithmetic; a reader comparing the two snapshots' cumulative
-times does that themselves. The boundary in full is the module header's.
-
-A conclusion of a measurement (`conclude <json>`, `--from-run` and `--from-bg-run` alike) reads that
-file on the execution host and appends one clause to its evidence: `GPU co-tenants on <box>
-(<box>:<path>): hold <pid> opened <at>: <n> [pid <pid> <user> <command> (<probe>, <measure>); ...];
-closed <at>: ...`, one clause per hold, or `no GPU co-tenant
-record on <box>` when no hold recorded one, or `GPU co-tenant record unread: <box> did not answer`.
-A `not-launched` conclusion reads nothing. A hold still live when the conclusion reads the record
-shows `its close is not recorded`, and the conclusion is final and does not wait, so conclude a
-measurement once no process of it remains, as every conclusion requires. So "who held a fleet token" (`execution list --active`,
-by `request_id` and `box`) and "who was on the GPU" (this record, by `box` and `at`) line up in a
-conclusion's own evidence. Nothing is stopped: the record is evidence, a probe that fails says so in
-`probes`, and a record that cannot be written is a `WARNING` with the snapshot still said on
-stderr, never a refused measurement. A hold nested in a hold of the same measurement records its
-own pair too, and is recorded only while it lives within its enclosing command. A conclusion reads the record's
-newest MiB, and says so when the record is longer. `FLEET_NVIDIA_SMI`, `FLEET_DRM_PROC` and `FLEET_IOREG` name the
-sources; the suites point them at stubs.
+**The GPU co-tenants.** The hold also records the box's GPU-using processes outside its own tree,
+when its runner starts and when it ends, and the measurement's conclusion cites that record in
+its evidence (`GPU co-tenants on <box> ...`). It is presence at two instants, not usage, and it
+stops nothing. The conclusion is final and does not wait for a live hold, so conclude a
+measurement once no process of it remains. The fields and the sources are in `cotenants.py`'s
+header.
 
 **Batching measurements into windows.** When a measurement request arrives for a box where workers
 hold standing reservations, gather every pending measurement request for that box first (the
@@ -314,60 +152,34 @@ requests already queued, and any a worker has said is about to follow) and run t
 in arrival order: open a window with the first, and when its result line comes in, conclude it and
 open the next one's window in the same turn. The conclusion restores the standing reservations and
 the next window suspends them again, two registry calls with no message to the workers, whose
-batches and legs under `--wait-window` wait through both (without it, each is refused naming
-whichever window is open). A request arriving while a window is open
-joins the queue. The last conclusion leaves the standing reservations restored, and the workers'
-batches are admitted again. In a regular wave a requester whose window will not open within the
-hour is offered another box that runs the same backend, which only the worker can accept with a
-request rebuilt for that box, or keeps its place in the queue (SKILL.md, *Wave mode*).
+batches and legs under `--wait-window` wait through both. A request arriving while a window is
+open joins the queue. In a regular wave a requester whose window will not open within the hour is
+offered another box that runs the same backend, which only the worker can accept with a request
+rebuilt for that box, or keeps its place in the queue (SKILL.md, *Wave mode*).
 
-**The gap between windows, and a window's bound** (ludics-lite#667). Back to back is not gapless.
-In wave-20261016-ocannl the windows on rog ran with no moment between them and starved the box's
-correctness work: a worker's merge build (`pr-review.sh merge --wait` builds the merged head under
-`execution slot --wait-window=1800`) was refused four times, 30 minutes each; three batches waited
-an hour each and were refused; a window blocked its own worker's merge build until it was
-concluded. A batch waiting out a window re-reads the registry every `FLEET_SLOT_WINDOW_POLL`
-seconds (15), so a conclusion followed seconds later by the next window is a moment it never reads.
-So:
+**The gap between windows, and a window's bound.** Back to back is not gapless: windows with no
+moment between them starve the box's correctness work, a worker's merge build included.
 
 - `execution window` leaves the gap itself. When a measurement on the box concluded less than
-  `FLEET_WINDOW_GAP` seconds ago (60, read where the window is opened) and a batch is waiting for
-  the box, it says so (`EXECUTION WINDOW <box>: measurement <id> concluded on <box> <n>s ago, and
-  batches are waiting for <box> (<waiter ids>) ...; <m>s to go`, then
-  `EXECUTION WINDOW <box>: waiting <m>s, then opening the window ...`), waits with no lock held,
-  and opens the window. Every batch waiting out the last window, a merge build included, reads the
-  box free in that gap and takes its slot; the next measurement starts once they end (its hold's
-  drain waits for them, naming each), so the measurement pays for the gap, never the batches.
-  `--no-gap`, right after `window`, opens at once whoever waits.
-- Who counts as waiting (ludics-lite#719): a batch waiting out a measurement reads the registry
-  with a heartbeat (`wait`, not `list`), which the anchor keeps for three of its polls (at least
-  30 s) under `waiters/`, so the read that finds the box free stays counted while the batch takes
-  its slot. That covers `execution slot --wait-window` on the box and `execution leg
-  --wait-window` on its agent host, a coordinator's own batch included, standing record or not.
-  The read that may find a window is itself the first heartbeat, and a batch releases its
-  heartbeat once it holds its slot, is refused, or finds nothing to wait for (a leg that waited
-  lets it expire, covering its setup before the slot on the box). With nobody waiting the window
-  opens at once, so the gap is paid only when someone waits. A waiter file that does not parse
-  counts as waiting on every box. The boundary: a batch queued for
-  a free slot reads no registry and is not counted (a window's drain takes the slots as they
-  free); a box whose fleet-worker predates #719 waits unseen, so refresh a box's checkout before
-  a wave of windows on it. A leg's setup (the copy, the ssh, the fetch) comes before its slot, so
-  it may meet the next window in the slot's own wait on the box.
-- The handover stays two registry calls with no message to the workers, conclude and then
-  `execution window`, the second taking up to the gap. A leg re-reading the registry every 5 s
-  read the second window and never the gap (#666's fixture, which now opens its windows
-  `--no-gap` to model exactly that); with the gap it reads the box free and goes for its slot.
-- A window's bound is 30 minutes from open to conclusion: 1800 s is the shortest wait a batch gives
-  a window (a merge build's without `--wait`; under `--wait` it waits for what is left of that
-  ceiling, never less, ludics-lite#764), and a waiter's bound runs on across back-to-back windows,
-  so the gap is where it gets out. Plan each window's measurement to fit (its runner under
-  `--deadline`), and give a longer one a window of its own, opened with `--deadline`, which a
-  brief's bare `--wait-window` waits to; one opened without waits only the hour. A measurement
-  sequence that cannot fit (tuned before/after cells at about 10 min a cell ran 50+ min per window
-  in wave-20261021) belongs in an off-hours window, not split across daytime ones. When a window
-  passes the bound with no result line, look at its run: a live one runs on (concluding its window
-  frees nothing while its hold holds the slots), a hung one is stopped and concluded `timeout`,
-  and its request queues again behind a gap.
+  `FLEET_WINDOW_GAP` seconds ago (60) and a batch is waiting for the box, it says so, waits, and
+  then opens the window. The waiting batches take their slots in the gap and the next measurement
+  starts once they end, so the measurement pays for the gap, never the batches. With nobody
+  waiting the window opens at once, and `--no-gap`, right after `window`, opens it at once whoever
+  waits.
+- A window's bound is 30 minutes from open to conclusion: 1800 s is the shortest wait a batch
+  gives a window (a merge build's), and a waiter's bound runs on across back-to-back windows, so
+  the gap is where it gets out. Plan each window's measurement to fit, its runner under
+  `--deadline`, and give a longer one a window of its own, opened with `--deadline`, which a
+  brief's bare `--wait-window` waits to. A measurement sequence that cannot fit belongs in an
+  off-hours window, not split across daytime ones.
+- When a window passes the bound with no result line, look at its run. A live one runs on:
+  concluding its window frees nothing while its hold holds the slots. A hung one is stopped and
+  concluded `timeout`, and its request queues again behind a gap.
+
+How the slots, the tokens, the markers, the window's registry transitions and the waiters work,
+and the `FLEET_*` knobs, are in `fleet-worker.sh`'s header and the module headers under
+`lib/ludics/fleetworker/`: `slot.py`, `holders.py`, `slotrecord.py`, `cotenants.py`, `registry.py`
+and `execution.py`.
 
 ## The OS-level sleep guard
 
