@@ -144,7 +144,7 @@ from ludics.prreview.threads import merge_threads_gate
 
 USAGE = (
     "usage: merge <pr> [-C <clone>] [--override <reason>] [--wait[=seconds]] [--rerun-failed-once]"
-    " [--allow-no-verdict] [--over-checkpoint <reason>] [-- <gh pr merge args...>]"
+    " [--allow-no-verdict] [--require-green] [--over-checkpoint <reason>] [-- <gh pr merge args...>]"
 )
 
 _SPACE = " \t\n\r\f\v"
