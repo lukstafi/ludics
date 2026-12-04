@@ -952,7 +952,8 @@ native tasks it cues (*Launch*), and stopping it (*Close out*).
   to completion, in a clean checkout standing at the remote master just merged, under an execution
   reservation carrying `"integration": true` (a record without the field is a targeted batch to
   the gate, not a verdict source). `wave loop` does all of that from the loop's entry in the wave
-  file (*One call per run*, below). For OCANNL the suite is the `@runtest @train` aliases through
+  file (*One call per run*, below), and it marks the reservation only when that entry says
+  `"integration": true` itself: the default is false. For OCANNL the suite is the `@runtest @train` aliases through
   its `tools/test-run.sh`, as its AGENTS.md says. For a repo whose CI already is its fullest suite
   (ludics-classic, flotilla, this one), the merged tip's CI run is the verdict, awaited with
   `pr-review.sh base owner/repo --wait`, never `--interim`, rather than re-run locally. Either way
@@ -1036,8 +1037,9 @@ native tasks it cues (*Launch*), and stopping it (*Close out*).
          fleet-worker.sh execution integration-records <owner/repo> --verdict pass --shas > <greens>
          pr-review.sh base <owner/repo> --last-green <red tip> --greens <greens>
 
-     It never guesses: exit 3 is a read that failed, and exit 4 is a red workflow with no last
-     green found (it prints a SHA only for a workflow it found one for). A nonzero
+     It never guesses: exit 3 (a read failed) prints nothing, and exit 4 (nothing red at that SHA,
+     no candidate given, or a red workflow with no green on the chain) prints a SHA only for a
+     workflow it found one for. A nonzero
      `integration-records` is unknown too: read it again, never take it for no candidates. A
      merge in that range whose diff reaches the failing suite, alone, owns it.
   3. **Bisect only when that is still ambiguous**: run the failing suite at the range's
@@ -1065,8 +1067,8 @@ native tasks it cues (*Launch*), and stopping it (*Close out*).
     already is: the loop never wakes a box - and no sweep lane holds it (`wake-lab.sh status
     <box>`). `execution tip-run` checks the rest, and starts nothing where it would take from a
     worker or a measurement
-    ([executions.md](references/executions.md#reserve-launch-observe-conclude), *The yield*). A
-    run it does not start is not retried: the loop tries again when it can next start. A standing
+    ([executions.md](references/executions.md#reserve-launch-observe-conclude), *The yield* and
+    *The start*). A run it does not start is not retried: the loop tries again when it can next start. A standing
     reservation, a worker's on its GPU home box included, does not turn it away, so a worker homed
     there finds one token fewer for at most that run. A worker's leg reserved on the box after
     the run started waits at most that run for a token, unless the coordinator, which reserved
