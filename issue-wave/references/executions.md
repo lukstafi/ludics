@@ -323,114 +323,83 @@ must exist before launch. For example `reserve.json`:
 }
 ```
 
-`issue` is optional: the one issue the work is for, spelled exactly `owner/repo#N`, or no field at
-all for work without an issue of its own (a post-wave task, an integration run), whose label goes in
-`purpose`. A new request whose `issue` names no issue (`owner/repo#post-1`, `<repo> integration`) is
-refused, since `fleet-worker.sh prs --wave` reads the field as one; it finds a wave's PRs by the
-issues its records name and by its workers' branches (a head branch that is the `worker` of a record
-naming that `repository`, or ends in `/` and it).
+A refused payload names what is wrong with it. A refusal for any other reason (a write error) may
+follow a record that is already there: read the request in `execution list` before trying again.
+What the fields take:
 
-`requested_revision` is free text: a pushed ref (`origin/main`), an exact SHA, or a SHA with a note
-(`<sha> plus working diff`). Each whitespace-separated word of it made only of hex digits, seven or
-more, is read as a commit and must be the full 40-hex SHA of a commit GitHub has in `repository`
-(ludics-lite#561): an abbreviation is refused before GitHub is asked, and a SHA GitHub answers `No
-commit found` for is refused naming it and the repository. A ref or prose is not read. Every commit
-a payload names is checked this way, near side, before the anchor is asked, with this box's `gh`
-(`gh api repos/<repository>/commits/<sha>`, bounded by `FLEET_GH_TIMEOUT`); a GitHub that does not
-answer (network, 5xx, rate limit, credentials, a 404 that may be a private repository the token
-cannot see) is `EXECUTION UNVERIFIED github.com: ...`, exit 4, and nothing is recorded. A retry
-whose first call landed with its answer lost (a reservation under an existing request id, a
-conclusion of a concluded record) is not checked again: the registry's own retry rule answers it.
-The boundary is `lib/ludics/fleetworker/revision.py`'s header.
+- `issue` is optional: the one issue the work is for, spelled exactly `owner/repo#N`, or no field
+  at all for work without an issue of its own (a post-wave task, an integration run), whose label
+  goes in `purpose`. `fleet-worker.sh prs --wave` finds a wave's PRs by this field and by its
+  workers' branches.
+- `requested_revision` is a pushed ref (`origin/main`), a full 40-hex SHA, or a SHA with a note
+  (`<sha> plus working diff`). Each word of seven or more hex digits is read as a commit and
+  must be the full SHA of one GitHub has in `repository`. Anything else (a ref, prose, a shorter
+  abbreviation) is free text and pins nothing. A GitHub that does not answer is `EXECUTION
+  UNVERIFIED github.com: ...`, exit 4: nothing was recorded, so ask again.
+- `transport` is `subagent`, `app`, `cli` or `coordinator`. It and `agent_host` are provenance;
+  exclusivity depends on `execution_host`. Provider is not an ownership key, and the same issue
+  may hold separate reservations on different boxes.
 
-**A request that follows a branch** (ludics-lite#558). `"requested_revision": "head-of:<branch>"`
-names no commit when the worker asks, so a request queued behind a halt or a busy box cannot go
-stale (three SHA-keyed requests of the 2026-10-05 wave did, one twice, each re-pinned by hand). It
-is resolved at ASSIGNMENT: `run`, `window` and `dispatch` ask GitHub for the branch's head in the
-request's `repository` (`gh api repos/<repository>/git/ref/heads/<branch>`), hand the registry that
-commit as `resolved_revision`, and print `EXECUTION RESOLVED <id>: head-of:<branch> is <sha> in
-<repository>, read at assignment` on stderr. The record keeps `resolved_revision` beside the
-request, which stays as it was asked, and in the dispatch's history entry, through to the
-conclusion; a reconcile to `reserved` and a new dispatch resolve again, and a reconcile never makes
-an undispatched head-of record `running` or `uncertain`. `reserve` records no commit.
-The grammar is one branch name (`[A-Za-z0-9._/-]`, git's ref rules within that, and what `git
-check-ref-format --branch` accepts on the reserving box), refused at reserve otherwise; a branch GitHub has no head for is refused (exit 1), a GitHub that does not answer is
-`EXECUTION UNVERIFIED` (exit 4), and nothing is recorded either way. The assignment names the
-resolved SHA, never the branch, and an [`execution leg`](#a-leg-on-another-box) of the request
-refuses any other commit.
+**A request that follows a branch.** `"requested_revision": "head-of:<branch>"` names no commit
+when the worker asks, so a request queued behind a halt or a busy box cannot go stale. It is
+resolved at ASSIGNMENT: `run`, `window` and `dispatch` read the branch's head on GitHub, record it
+as `resolved_revision`, and print `EXECUTION RESOLVED <id>: head-of:<branch> is <sha> ...`. The
+assignment names the resolved SHA, never the branch, and an [`execution
+leg`](#a-leg-on-another-box) of the request refuses any other commit. A reconcile to `reserved`
+and a new dispatch resolve again.
 
-Run `fleet-worker.sh execution reserve <absolute-reserve.json>`, or - the usual shape -
-`fleet-worker.sh execution run <absolute-reserve.json>`, which reserves and dispatches under one
-lock and leaves the record `launching` (the payload may add `evidence` for the dispatch step).
-`run` is not idempotent by design: a second `run` of a dispatched request is refused, because
-the connection that dropped after the first may have started the runner; reconcile instead. A
-conflicting request reports its current owner and changes nothing. Retrying identical request
-identity and fields returns the existing reservation, including terminal state; a changed
-request with that ID is refused. IDs that differ only by case collide and are refused,
-including on case-sensitive hosts. Use a new ID for a genuinely new execution. `execution list`
-prints all records, including history; it requires no coordinator identity. For routine
-supervision use `execution list --active --compact`: `--active` excludes concluded records,
-and `--compact` omits history and the lease token while retaining current ownership, request
-and execution evidence fields. Both options are read-only and validate the entire ledger before
-filtering; use the default full listing for history and reconciliation. The creating
-coordinator and wave remain recorded after adoption. Transport is `subagent`, `app`, `cli` or
-`coordinator`. Transport and `agent_host` are provenance; exclusivity depends on
-`execution_host`, whether the agent is local or remote. Provider is not an ownership key. The
-same issue may hold separate reservations on different boxes. Planned placement is a default
-for iteration; agent capacity and issue dependency readiness remain coordinator decisions
-outside this API.
+**Reserve and dispatch.** Run `fleet-worker.sh execution reserve <absolute-reserve.json>`, or -
+the usual shape - `fleet-worker.sh execution run <absolute-reserve.json>`, which reserves and
+dispatches under one lock and leaves the record `launching`.
 
-For a reservation created with `reserve`, immediately before invoking the existing bounded
-project runner use `execution dispatch` with
-`{"request_id":"wave-issue123-cuda-1","evidence":"about to invoke project verifier"}`.
-This rechecks the lease and halt under lock and changes `reserved` to `launching`. Nonzero means
-no dispatch. This is a point-in-time gate, not atomic with the subsequent ssh or tool call.
-Record the pending launch before making the call, and never repeat a launch because the
-connection dropped. If adoption or halt occurs in that gap, reconciliation must account for the
-possible execution.
+- `run` is not idempotent by design: a second `run` of a dispatched request is refused, because
+  the connection that dropped after the first may have started the runner. Reconcile instead.
+- A conflicting request reports its current owner and changes nothing. A retry with the same id
+  and fields returns the existing reservation, a terminal one included; a changed request under
+  that id is refused, as is an id that differs only by case. Use a new id for a genuinely new
+  execution.
+- For a reservation made with `reserve`, run `execution dispatch` immediately before invoking the
+  runner, with `{"request_id":"wave-issue123-cuda-1","evidence":"about to invoke project
+  verifier"}`. It rechecks the lease and halt and moves `reserved` to `launching`; nonzero means
+  no dispatch. It is a point-in-time gate, not atomic with the ssh or tool call that follows:
+  record the pending launch before making the call, and never repeat a launch because the
+  connection dropped. If adoption or a halt lands in that gap, reconciliation must account for
+  the possible execution. `execution run` already dispatches; do not dispatch that reservation
+  again.
 
-`execution run` already performs dispatch; do not dispatch that reservation again. The assignment
-must name its workload kind and command: **correctness** wraps the bounded project runner in
-`execution slot`; an exclusively reserved **measurement** invokes the runner without that
-wrapper (ludics-lite#309), under `fleet-worker.sh execution hold --request <request_id> --
-<runner command>` alone, the OS-level sleep guard `slot` also runs inside (ludics-lite#317,
-[below](#the-os-level-sleep-guard)). The slot refuses every batch beside an outstanding
-measurement, which protects the measurement from concurrent correctness batches; the one it
-admits is a batch inside that measurement's own `hold --request` (ludics-lite#480), so a runner
-that takes the slot itself needs no opt-out there. The assignment names the request id in that
-command. Direct invocation still uses the project's time limits, logs and
-process ownership; it does not skip the reservation, dispatch or external-activity check.
+`execution list --active --compact` is the read for routine supervision: no concluded records, no
+history. Use the full `execution list` for history and reconciliation. Neither needs a coordinator
+identity. Planned placement is a default for iteration; agent capacity and issue dependency
+readiness remain coordinator decisions outside this API.
 
-**The execution host's skills checkout** (ludics-lite#362). Only `launch` and `preflight` ever
-fast-forwarded a box's `~/ludics`, so a box the fleet only executes on kept a stale one:
-tuf-amd-linux sat at `0f7de3d`, without `execution hold`, where a lane wrapped in it would have
-exited 2. So every successful `run` or `dispatch` ends with `fleet-worker.sh refresh <execution
-host>`, the preflight's own freshness check alone. Refresh prints a verdict on stderr:
-`REFRESH OK <box> skills=<sha> (already current)` or `(fast-forwarded from <sha>)`,
-`REFRESH FAILED` with the reason, or `REFRESH UNREACHABLE` for a box that did not answer
-(wake it, then run `fleet-worker.sh refresh <box>`). The check prints
-`REMOVED <path> (ignored bytecode cache)` for each ignored `__pycache__` it removes. Eligible
-directories contain only regular `*.pyc` files and have no paths tracked in HEAD or the index.
-Refresh reports divergence and never resets the checkout. The fetch and the wait for the
-checkout's lock each use `FLEET_REFRESH_TIMEOUT` (30 s).
+**The assignment** names its workload kind and command. **Correctness** wraps the bounded project
+runner in `execution slot`. An exclusively reserved **measurement** invokes the runner without
+that wrapper, under `fleet-worker.sh execution hold --request <request_id> -- <runner command>`,
+which is also the OS-level sleep guard ([below](#the-os-level-sleep-guard)) and what admits the
+runner's own slot ([the measurement's own run](#exclusivity-and-the-run-time-slots)). Direct
+invocation still uses the project's time limits, logs and process ownership; it does not skip the
+reservation, dispatch or external-activity check.
 
-Refresh runs after the dispatch, outside the registry lock, so a hanging fetch holds no lock and
-a refused reservation never touches a box that is measuring for someone else. The record on stdout
-and the exit status are the dispatch's, whatever the refresh reports; read its line before sending
-the assignment, since a FAILED or UNREACHABLE host runs whatever skill text it already has.
+**The execution host's skills checkout.** Every successful `run` or `dispatch` ends with
+`fleet-worker.sh refresh <execution host>`, which fast-forwards the box's `~/ludics` and prints
+`REFRESH OK <box> skills=<sha> ...`, `REFRESH FAILED` with the reason, or `REFRESH UNREACHABLE`.
+The record on stdout and the exit status are the dispatch's, whatever the refresh reports, so
+read its line before sending the assignment: a FAILED or UNREACHABLE host runs whatever skill
+text it already has. For an unreachable box, wake it, then run `fleet-worker.sh refresh <box>`.
+Refresh reports divergence and never resets the checkout.
 
-Use `execution record` with the request ID, `state` (`running` or `uncertain`), and nonempty
-`evidence`. This requires a dispatched reservation (`launching`, `running` or `uncertain`); use
-explicit reconciliation for recovered prelaunch observations. Add `observed_sha` (exact Git
-SHA), `remote_checkout`, `handle`, and `log` as known. ssh failure means uncertain execution,
-not a terminal failure. Elapsed time, a returned turn and a worker hand-back do not free a box.
-Record the requested revision separately from the observed SHA; the project's verifier
-determines whether the source/configuration is acceptable.
+**Observe.** Use `execution record` with the request id, `state` (`running` or `uncertain`) and
+nonempty `evidence`, on a dispatched reservation; add `observed_sha` (exact Git SHA),
+`remote_checkout`, `handle` and `log` as known. An ssh failure means uncertain execution, not a
+terminal failure. Elapsed time, a returned turn and a worker hand-back do not free a box. Record
+the requested revision separately from the observed SHA; the project's verifier determines
+whether the source and configuration are acceptable. A recovered prelaunch observation goes
+through explicit reconciliation, not `record`.
 
-Once runner evidence establishes completion and no process remains, `execution conclude` accepts
-the fields `request_id`, `evidence`, `verdict`, `log`, `observed_sha`, `remote_checkout` and `handle`.
-For a known, unconcluded request it names all missing or empty required fields in one refusal.
-The last three may be inherited from the record; `not-launched` does not require them (see below):
+**Conclude.** Once runner evidence establishes completion and no process remains, `execution
+conclude` takes `request_id`, `evidence`, `verdict`, `log`, `observed_sha`, `remote_checkout` and
+`handle`; the last three may be inherited from the record, and a refusal names every missing
+field at once:
 
 ```json
 {
@@ -444,184 +413,106 @@ The last three may be inherited from the record; `not-launched` does not require
 }
 ```
 
-An `observed_sha` in a `dispatch`, `record`, `reconcile` or `conclude` payload must be a commit GitHub has in
-the request's `repository` (ludics-lite#561: two standing conclusions in one wave recorded the right
-prefix with a wrong tail, and a concluded record is immutable). A SHA GitHub does not have, or a
-SHA-256 ID (GitHub hosts no SHA-256 repository), is refused before the anchor is asked. Rather than copy a SHA by hand, `execution
-conclude <payload.json> --observed-from <checkout>` reads `git rev-parse HEAD` of that absolute
-checkout on the reservation's execution host and records it as `observed_sha` (and as
-`remote_checkout` when the payload names none), appending where it was read to the evidence; a
-payload `observed_sha` that is not that HEAD is refused naming both. The SHA it reads is checked on
-GitHub like any other, since the checkout named may be another repository's. Use it only while the
-checkout's HEAD is still the revision that ran. A conclusion that names no `observed_sha` inherits
-the record's, which is checked too (a record written before this check may hold a mistyped one). A retry of a conclusion that landed
-with its answer lost reuses the SHA the record holds rather than the checkout's HEAD now, so it is
-still the registry's harmless identical retry after the worktree has moved on or gone.
+- The verdict is `pass`, `fail`, `timeout` or `cancelled`. A timeout or cancellation needs runner
+  evidence that its processes stopped. A run with no runner record (a foreground ssh that left
+  only a log) still names a handle for what ran it, such as `ssh:<box>:<log>`.
+- A run that died before it fetched any source ran no revision, so it is no verdict about one:
+  conclude it `not-launched`, which needs no `observed_sha`, `remote_checkout` or `handle`, with
+  evidence naming the failure and its log. To retry under the same request instead, `reconcile` it to `reserved` (the evidence
+  establishing that nothing ran and nothing runs) and dispatch again.
+- An `observed_sha` must be a commit GitHub has in the request's `repository`. Rather than copy
+  one by hand, `execution conclude <payload.json> --observed-from <checkout>` reads the HEAD of
+  that absolute checkout on the execution host. Use it only while the checkout's HEAD is still
+  the revision that ran.
+- A non-standing request whose `requested_revision` is exactly one commit, or a `head-of:` one
+  once resolved, is concluded only at that commit; a standing record is concluded at its worker's
+  final head. A deliberate re-pin is a new request id: conclude the old one at its reserved commit
+  (`cancelled`, evidence naming the new id), or `not-launched` when nothing ran.
+- Terminal records are immutable; an identical conclusion retry is harmless. There is no expiry
+  or automatic release. Never remove a checkout while an outstanding record refers to it, or
+  while a pending reservation could still be using it.
 
-A non-standing request whose `requested_revision` is exactly one commit is concluded only at that
-commit (ludics-lite#634), as a non-standing `head-of:` request is at its `resolved_revision`: an `observed_sha`
-naming another commit, in any `dispatch`, `record`, `reconcile` or `conclude` (named, read off
-`--observed-from`, `--sha`, or inherited from the record), is refused naming the reserved one. A
-revision with prose or a ref beside it (`<sha> plus working diff`) is free text and binds nothing,
-and a standing record is exempt, its `resolved_revision` too (ludics#703): it is concluded at its
-worker's final head. A deliberate re-pin is
-a new request id; conclude the old one at its reserved commit (`cancelled`, evidence naming the new
-id), or `not-launched` when nothing ran. The rule is `bound_commit` in
-`lib/ludics/fleetworker/registry.py`.
+**A worker that rebased** after its request was bound holds a head that binding refuses. Before
+it runs there, the coordinator confirms the new head and rebinds the record: `fleet-worker.sh
+execution rebind <payload.json>`, payload `{"request_id": "<id>", "evidence": "<why: the worker's
+rebase onto main>", "rebound_revision": "<full pushed SHA>"}`. The record keeps its state and
+dispatch, the leg then runs `--rev <it>` and the conclusion names it. Nothing checks that the new
+commit is the old one rebased: the coordinator's confirmation is the check, so read the worker's
+branch head on GitHub (`gh api repos/<repo>/commits/<branch> --jq .sha`), not a SHA copied from
+prose. A record that already holds an `observed_sha` at another commit is refused: conclude it,
+and reserve the new head under a new id.
 
-A worker that rebased after its request was bound holds a head that binding refuses (wave-20261102:
-reserved b36a8d66, run at fbfcc24f, and `conclude` refused either SHA). Before it runs there, the
-coordinator confirms the new head and rebinds the record (ludics#829): `fleet-worker.sh execution
-rebind <payload.json>`, payload `{"request_id": "<id>", "evidence": "<why: the worker's rebase onto
-main>", "rebound_revision": "<full pushed SHA>"}`. The record keeps its state and dispatch; its
-binding becomes that commit, so the leg runs `--rev <it>` and the conclusion names it (a `head-of:`
-record's `resolved_revision` is rewritten, any other gets `rebound_revision`). The SHA is checked on
-GitHub as every payload's is. Refused: a record that binds nothing (standing, free text, a `head-of:`
-never dispatched), a concluded or suspended one, another coordinator's lease, and one already holding
-an `observed_sha` at another commit (a run is recorded there: conclude it, and reserve the new head
-under a new id). The same commit again writes nothing. Nothing checks that the new commit is the old
-one rebased: the coordinator's confirmation is the check, so read the worker's branch head on GitHub
-(`gh api repos/<repo>/commits/<branch> --jq .sha`), not a SHA copied from prose. A `head-of:` request
-resolves at assignment, never at the leg's start: a binding resolved when the worker runs would bind
-whatever it pushed last, which is a standing record's freedom, not a request's.
+**Concluding from a run directory.** Two forms compose the payload themselves, and refuse an
+unfinished run:
 
-When the run went through OCANNL's `tools/test-run.sh` (or any runner leaving `exit`, `log`,
-`wt` and `cmd` under a run directory), `fleet-worker.sh execution conclude --from-run <run-dir>
---request <id> --sha <sha> [--box <execution host>] [--evidence <text>]` composes that payload
-itself: the verdict from `exit` (0 pass, 142 timeout, a signal code cancelled, anything else
-fail), `log` and the checkout from the record, the handle `test-run:<run>`, and `--sha` as the
-observed SHA, which the checkout must contain. A record from `test-run.sh` since
-ocannl-staging#808 names its own source at launch, `head` and `dirty` (`git status --porcelain`,
-empty when clean), both or neither: a `head` other than `--sha` is refused with both SHAs named,
-and a nonempty `dirty` is refused with its path count, since a run over uncommitted edits is
-evidence for no commit (conclude one deliberately with a JSON payload whose evidence says so).
-A record with neither (an older run, or no checkout) concludes on `--sha` from the worker's
-result line and says so in the evidence; one file without the other is malformed and refused.
-A checkout whose head has moved on since is noted in the evidence. `--sha` is also checked on
-GitHub in the request's repository, as every revision is (a box holds several repositories' runs,
-and the checkout containing a SHA says nothing about which repository it is). It
-refuses a record without a verdict and a run the checkout's own `tools/test-run.sh status` does
-not call finished. The run directory is read on the reservation's execution host, resolved from
-the registry when `--box` is omitted; the conclusion names the box it read, and the registry
-refuses evidence read on any box but the reserved one.
+- `fleet-worker.sh execution conclude --from-run <run-dir> --request <id> --sha <sha> [--box
+  <execution host>] [--evidence <text>]`, for a run through OCANNL's `tools/test-run.sh` (or any
+  runner leaving `exit`, `log`, `wt` and `cmd` under a run directory). The directory is read on
+  the reservation's execution host. A run whose record names another head than `--sha`, or
+  uncommitted edits at launch, is refused: a run over uncommitted edits is evidence for no
+  commit, so conclude one deliberately with a JSON payload whose evidence says so. A record that
+  names neither (an older runner) concludes on `--sha` as given and says so in the evidence: it
+  is no proof the commit ran clean.
+- `fleet-worker.sh execution conclude --from-bg-run <run-dir> --request <id> --sha <sha> [--box
+  <box>] [--checkout <text>] [--evidence <text>]`, for a run blocked under `bg-run.sh` (a leg, a
+  `tools/machine-verify.sh` trip, a measurement script); `--observed-from <checkout>` may stand
+  in place of `--sha`. A pass needs the wrapper's `rc` to be 0 and no nonzero `exit:` sentinel
+  from the runner. Without `--box` the directory is looked for on the execution host and on the
+  request's `agent_host`, where a native worker's legs leave theirs. A path on both concludes
+  from the one whose `request` file names this request, and is refused when that does not
+  decide it; a box that does not answer concludes nothing. Give `--box` to read one box. `RUNNING`, `STARTING` and `DIED` are
+  refused: for a `DIED` run, check that no process of it remains and conclude it by JSON
+  (`cancelled`). `STOPPED` is `cancelled`. An immediate slot refusal (`rc` 1 and the log's first line
+  `EXECUTION SLOT REFUSED ...`) concludes `not-launched`; a refusal that comes later, or under
+  another status, needs a `not-launched` conclusion by hand.
 
-When the run blocked under `bg-run.sh` instead (a `tools/machine-verify.sh` leg, a measurement
-script: eleven hand-written conclusions in the 2026-09-25 wave, ludics-lite#405),
-`fleet-worker.sh execution conclude --from-bg-run <run-dir> --request <id> --sha <sha> [--box
-<box>] [--checkout <text>] [--evidence <text>]` composes the payload from the directory. Its `--sha`
-must be a commit GitHub has in the request's repository; `--observed-from <checkout>` in its place
-reads the checkout's HEAD on the execution host instead (and names that checkout unless `--checkout`
-does). The
-verdict comes from bg-run.sh's own `wait <dir> --within 0`, so the directory has one reader,
-plus the runner's `exit:` sentinel when the log has one (a whole line `exit:
-N` or `<name>: exit: N`, the last one winning; OCANNL's `test-run.sh` and `machine-verify.sh`
-print one): the code is the sentinel when that is nonzero, else `rc`, so a pass needs both. Then
-0 is pass, 124 or 142 timeout, a signal code (129, 130, 137, 143) cancelled, anything else fail.
-An immediate slot refusal is the exception: rc 1 with the first log line beginning exactly
-`EXECUTION SLOT REFUSED ` concludes `not-launched`, with that line in the evidence and no
-observed revision. The reader does not scan past admission, progress or warning lines: a test
-printing a refusal after slot admission still fails. Delayed refusals require a manual
-`not-launched` conclusion; arbitrary unwrapped commands impersonating slot diagnostics are outside
-this log protocol. `bg-run.sh wait` keeps its generic `rc=` line unchanged: it reports the wrapper's
-status, which alone does not establish that a test ran.
-`STOPPED` (a run `bg-run.sh stop` ended, no process of its tree left) is `cancelled`, the log's
-sentinel unread (ludics-lite#638). `RUNNING`, `STARTING` and `DIED` are refused. A `DIED` task was killed before its
-command returned, and bg-run.sh's header names a window in which the command can outlive it
-unpublished, so check that no process of the run remains and conclude it by JSON (`cancelled`). The directory is read on `--box` alone when it is given.
-Without it, it is looked for on the reservation's execution host and on the request's
-`agent_host`, when that is another box of the roster (#1043): a leg run under `bg-run.sh spawn`,
-which is every leg of a native worker, and a machine-verify trip started on the agent host leave
-their directory on the agent host. Both boxes are read and the one holding the directory
-concludes; a path on both is refused, as is one on neither, and a box that does not answer
-concludes nothing (exit 4) even when the other holds the directory: give `--box` to read one box.
-A leg that is its bg-run directory's own command writes its request id there, as `request`
-(#1063), and the conclusion reads it: a match is said in the evidence, another request's id or a
-malformed file is refused, and a path on both boxes of which exactly one is bound to `--request`
-concludes from that one. A directory with no `request` file (every one made before #1063, and any
-command that is no leg) reads as above. Because the box
-read is legitimately not always the reserved one, this form carries no execution-host binding;
-the conclusion's `log` and `handle` name the box read (`<box>:<path>`), and its evidence says
-which box drove the run and, without `--box`, which boxes were looked on. bg-run keeps no
-checkout: `--checkout` names one and replaces any the record carries; without it, one already on
-the record is kept, and otherwise the field says it was not recorded.
-
-A run that died before it fetched any source (a self-ssh refusal, a trip whose far side never
-started) ran no revision. It is not a verdict about one, so there is no `fail` without
-`observed_sha`: conclude it `not-launched` with evidence naming the failure and its log. To retry
-under the same request instead, `reconcile` it to `reserved` (the evidence establishing that
-nothing ran and nothing runs) and dispatch again.
-
-The actual verdict must be `pass`, `fail`, `timeout` or `cancelled`. A timeout/cancellation needs
-runner evidence that its processes stopped. Evidence and log are required in the conclusion, and
-any verdict but `not-launched` also needs `observed_sha`, `remote_checkout` and `handle`, each
-nonempty, from the record or the conclusion. A run with no runner record (a foreground ssh that
-left only a log) still names a handle for what ran it, such as `ssh:<box>:<log>`: without one the
-conclusion is refused (`handle must be a nonempty string`, wave-20261028's rog check). If reconciliation proves nothing launched, use
-`not-launched` with evidence and a reconciliation log. Terminal records are immutable; an identical
-conclusion retry is harmless. There is no expiry or automatic release. Never remove a checkout
-while an outstanding record refers to it, or while a pending reservation could still be using it.
-
-A coordinator's integration run (SKILL.md's integration loop) adds `"integration": true` to an
-ordinary non-standing `correctness` request of transport `coordinator`; the registry refuses the
-field on any other shape. Concluded `pass` or `fail` at an exact `observed_sha`, it is the verdict
-`fleet-worker.sh gate` hands `pr-review.sh base` for a default-branch workflow that no longer runs
-on push (ludics-lite#401), beside any that still do; a correctness run without the field is a
+**An integration run** (SKILL.md's integration loop) adds `"integration": true` to an ordinary
+non-standing `correctness` request of transport `coordinator`. Concluded `pass` or `fail` at an
+exact `observed_sha`, it is the verdict `fleet-worker.sh gate` hands `pr-review.sh base` for a
+default-branch workflow that no longer runs on push; a correctness run without the field is a
 targeted batch and is never offered. Its `repository` is the one the PRs merge in, which the gate
 must name as `--target-repo` to be handed it (SKILL.md's *Base gate*).
 
-A loop run - the GPU integration loop's, or the cc loop's local run - is one call (ludics-lite#615):
-`fleet-worker.sh execution tip-run <reserve.json> [--tip <branch>] [--base <branch>] --checkout <dir>
-[--id-prefix <prefix>] [--runs <dir>] [--cpu] [--full-loop] [--reserved <id>] -- <command...>`.
-Its request is the coordinator's non-standing `correctness` request whose `requested_revision` is
-exactly one full SHA, or names none under `--tip`, which writes the branch's head on GitHub into
-it; under `--id-prefix` it names no `request_id` either, and the run takes `<prefix>-<n>`, one past
-the highest `<n>` the registry holds under the prefix (ludics-lite#714). A request whose `purpose`
-begins `GPU integration loop, <backend>:` runs only a command pinning exactly that backend, by the
-project's `.github/fleet-leg` at the commit (the leg's backend pin, below; ludics-lite#793): an
-unpinned command, one pinning another backend, and a commit without the file are refused. Such a
-run's record carries two marks (ludics#1158): `pinned_backend`, that the pin was checked, and
-`full_loop`, `true` only under `--full-loop`, its caller's statement that the command is the loop's
-full one (`wave loop` passes it for the loop's own command, never for `--rerun`'s narrowed one; the
-flag on a purpose naming no backend is refused). `integration-records --pinned-backend` reads only
-full-loop passes (and a pinned record from before the field, which was a full run), so a targeted
-rerun never advances the backend's last green. A checkout whose filesystem has under
-`FLEET_LEG_MIN_FREE_GIB` free is refused before the fetch, the checkout and the slot (the leg's
-free-space floor, below; ludics#991), naming the box, the free space and the floor, and a read that
-fails is a `TIP-RUN NOTE <box>:` on stderr and the run goes on. Without `--reserved` (a GPU loop's
-run) it yields, reserving nothing, to anything outstanding on the box but standing reservations
-(read again once its own is published) and to a live **pending window** on the box (read before
-reserving, as for `--reserved` below; ludics#1356). With `--reserved <id>` (the cc loop's, ludics#1187) it is a
-correctness batch like a worker's, in the slot its loop owns: `<id>` is the loop's standing slot
-reservation on the box (`"slot_reservation": true` beside its `run` payload, one per box, which
-`wave loop` takes for a loop whose entry says `reserve_slot`), and while it stands workers' batches
-there take one slot fewer (3 of a four-slot box's 4) and the registry queues one fewer non-standing
-assignment there, admitting the loop's own run past that count (its payload names the reservation,
-`reserved_by`; a GPU loop's run counts and is counted as before). Such a run yields only to
-measurement: a measurement outstanding on the box (an open window suspends the reservation), a
-**pending window** there, and another loop run in its checkout or still starting; a worker's leg or
-an assigned suite does not turn it away. A window a non-standing correctness record keeps from
-opening is answered pending (`execution window` exit 3, `{"pending": ...}`) and leaves a mark on
-the anchor for 1800 s, renewed by each retry (`--wait-pending` retries by itself, above) and
-removed when the window opens; a loop run reads the marks before it reserves, so the window
-opens at the first retry after the loop's current run, which is never stopped. Then it runs
-`execution run`, starts nothing on a remote box whose skills checkout the refresh did not bring
-current, checks the SHA out detached in the clean checkout on the box (fetching only when it lacks
-it; before that it fetches the base, as the leg does below, into `origin/<branch>`: the branch
-`--base` names, else `--tip`'s, else `origin/HEAD`'s, and a failed fetch refuses the run,
-ludics#1067; both fetches are bounded by `FLEET_FETCH_TIMEOUT`, 300 s by default, read where the
-verb runs as the leg reads it), and starts the command
-there under `execution slot --bg <runs> --wait 0` (with `--reserved <id>`, which takes only the
-reserved slot, the box's highest; default `<runs>`: `tip-runs` in the state
-directory, `~/.local/state/issue-wave` on the box unless `ISSUE_WAVE_STATE` names another), so it
-takes a GPU token, unless `--cpu`, only if one is free at once.
-It prints `TIP-RUN STARTED <id> <box> <sha> <dir>` with the record moved to `running`, or `TIP-RUN
-NOT STARTED <id>: <why>` (exit 1) with anything it reserved concluded `not-launched`; exit 4 is an
-outcome to reconcile. `execution tip-run --wait <id> [--within <s>] [--tip <branch>]` concludes a started run: it
-reads the box, directory and SHA off the record, waits there up to `--within` (480 s), and runs
-`conclude --from-bg-run` with them, printing `TIP-RUN CONCLUDED <id> <verdict> <box> <sha> <dir>`,
-or `TIP-RUN RUNNING ...` (exit 3, re-issue it); with `--tip` a conclusion adds `TIP-RUN TIP <branch>
-<sha> moved|current`, whether the branch's head has moved past the run. The rules it enforces are
-`lib/ludics/fleetworker/tiprun.py`'s header.
+**A loop run** - the GPU integration loop's, or the cc loop's local run - is one call, which `wave
+loop` makes for a wave's loops:
+
+```
+fleet-worker.sh execution tip-run <reserve.json> [--tip <branch>] [--base <branch>] --checkout <dir> \
+  [--id-prefix <prefix>] [--runs <dir>] [--cpu] [--full-loop] [--reserved <id>] -- <command...>
+fleet-worker.sh execution tip-run --wait <id> [--within <s>] [--tip <branch>]
+```
+
+- **The request** is the coordinator's non-standing `correctness` request at exactly one full
+  SHA, or at none under `--tip`, which writes the branch's head on GitHub into it. Under
+  `--id-prefix` it names no `request_id` either, and the run takes `<prefix>-<n>`, one past the
+  highest `<n>` the registry holds under the prefix.
+- **The backend.** A request whose `purpose` begins `GPU integration loop, <backend>:` runs only
+  a command pinning exactly that backend (the leg's backend pin, below). `--full-loop` is the
+  caller's statement that the command is the loop's full one: only a full-loop pass advances the
+  backend's last green, so a narrowed rerun never passes it.
+- **The yield.** A GPU loop's run reserves nothing while anything but standing reservations is
+  outstanding on the box, or a **pending window** is marked there. The cc loop's, with
+  `--reserved <id>`, runs in the slot its loop's standing slot reservation owns (workers' batches
+  there take one slot fewer while it stands), and yields only to measurement: a measurement
+  outstanding on the box, a pending window, and another loop run in its checkout or still
+  starting. A window that
+  finds a loop run in its way is answered pending and opens at the first retry after that run,
+  which is never stopped.
+- **The start.** It starts nothing on a remote box whose skills checkout the refresh did not
+  bring current, or whose filesystem is under the leg's free-space floor (below). It fetches the
+  base, checks the SHA out detached in the clean checkout on the box, and starts the command
+  detached under a slot it takes only if one is free at once: a GPU token, unless `--cpu`. It
+  prints `TIP-RUN STARTED <id> <box> <sha> <dir>` with the record `running`, or `TIP-RUN NOT
+  STARTED <id>: <why>` (exit 1) with anything it reserved concluded `not-launched`. Exit 4 is an
+  outcome to reconcile.
+- **The wait.** `tip-run --wait <id>` reads the box, directory and SHA off the record, waits up
+  to `--within` (480 s) and concludes the run, printing `TIP-RUN CONCLUDED <id> <verdict> <box>
+  <sha> <dir>`, or `TIP-RUN RUNNING ...` (exit 3: re-issue it). With `--tip`, a conclusion adds
+  `TIP-RUN TIP <branch> <sha> moved|current`: whether the branch's head has moved past the run.
+
+How the registry checks a payload, binds and rebinds a commit, composes a conclusion and admits a
+loop run is in the headers of `lib/ludics/fleetworker/`: `registry.py`, `execution.py`,
+`revision.py`, `tiprun.py` and `preflight.py`.
 
 ## A leg on another box
 
