@@ -972,12 +972,12 @@ over an unresolved review thread, a head that is not its branch's tip, or a head
 | exit | what it means | what to do |
 | --- | --- | --- |
 | 0 | merged, at the head the gate read | *After it lands* |
-| 1 | refused: a red build, an open thread, a conflict, a head that moved or lags its branch | fix what it names, then merge again |
+| 1 | refused (a red build, an open thread, a conflict, a head that moved or lags its branch), or landed otherwise than gated | fix what it names, then merge again; a landing or a deferral it reports is never merged again (*What `merge` absorbs*) |
 | 2 | usage, or a second observer on this PR | wait on the observer it names |
-| 3 | a read that decides it did not answer | retry: unread is never green |
+| 3 | a read that decides it did not answer, or a merge call that may have landed | retry: unread is never green. Where it asks, confirm the PR's state over REST first |
 | 4 | no verdict: checks still running at the ceiling, or stopped unjudged | wait again, or the rerun it names |
 | 5 | the head moved under the wait | merge again, to judge the new head |
-| 6, 7 | a job never got a runner, or a run was cancelled, and the wait's one rerun did not settle it | the rerun commands it prints |
+| 6, 7 | a job never got a runner, or a run was cancelled, and the wait's one rerun did not settle it | read the run it names, re-run it through `rerun` (below), then merge again |
 
 **The hatches are for facts you have established, never for a slow day.** `--allow-no-verdict`
 merges unread. It is acceptable only when the verdict could tell you nothing you have not
@@ -1011,9 +1011,11 @@ pr-review.sh rerun <pr> wait <run-id> [seconds]    # until the run finishes, the
 starting it. The log of any other job is `gh api repos/<owner>/<repo>/actions/jobs/<job-id>/logs
 --allow-escape-sequences > <file>`; without the flag gh leaves an empty file for a coloured log.
 
-**Awaiting CI is `checks --wait`'s job, never `gh run watch`'s.** `checks <pr>` gives `merge`'s
-verdicts and exit codes without merging. Its `--wait` settles on the checks `merge` requires, so an
-advisory job still running does not hold it and no other observer is needed beside it. Add
+**Awaiting CI is `checks --wait`'s job, never `gh run watch`'s.** `checks <pr>` reads the same
+gate without merging, and its last line is `checks: verdict=<v>`. A conflict is exit 4 there
+(`verdict=conflict`), and no wait resolves it: merge the base in and push. Its `--wait` settles on
+the checks `merge` requires, so an advisory job still running does not hold it and no other
+observer is needed beside it. Add
 `--settle` to see every red of a push before fixing them in one push, or `--check '<ERE>'` to wait
 on one job's verdict while a slower one runs. For a single run that is not a PR's, `retry run watch
 <owner>/<repo>#<run-id>` prints one verdict line.
@@ -1027,7 +1029,9 @@ re-arm sooner because of it: the next call waits out the same hold.
 A platform the PR matrix skips is its scheduled run's to cover. Dispatch that run on the head, and
 cite it, only when the change needs that platform's evidence: it fixes a failure the platform
 reported, or changes behavior only that platform exercises. `checks` and `merge` then wait on the
-dispatched run, unless the advisory list names its jobs.
+dispatched run, unless the advisory list names its jobs, and it sits on the head until a re-push:
+cancelled, it holds the merge (exit 7) and `--wait` does not rerun it. A brief that asks for a
+dispatch says so.
 
 How each verdict is reached, and the knobs (`SHIP_PR_*`), are in `pr-review.sh`'s header and the
 module headers under `lib/ludics/prreview/`: `gate.py`, `merge.py`, `runners.py`, `checks.py`,
