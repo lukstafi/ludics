@@ -265,7 +265,7 @@ class MergeRecovery(Quiet):
         self.assertEqual(rc, 4)
         self.assertEqual(self.writes(gh), ["run rerun 100 --failed --repo o/r"], "exactly one recovery")
         self.assertIn("got no runner again on its rerun (attempt 2)", recovery.why)
-        self.assertIn("gh run rerun 100 --repo o/r", recovery.commands, "the full rerun is named for the next try")
+        self.assertIn("or, where that rerun gets no further, the whole run: gh run rerun 100 --repo o/r", recovery.commands, "the full rerun is named as the fallback")
         self.assertLess(sum(clock.sleeps), 600, "ended at the second occurrence, not at the deadline")
 
     def test_a_rerun_that_recovers_reaches_the_verdict(self) -> None:
@@ -396,7 +396,7 @@ class MergeRecovery(Quiet):
         rc, recovery, _clock = self.run_gate(gh, 7200)
         self.assertEqual((rc, len(self.writes(gh))), (4, 1))
         self.assertIn("failed (gh: HTTP 504: Gateway Timeout); it may have landed", recovery.why)
-        self.assertIn("read the head's runs (`pr-review.sh rerun 'o/r#7'`) before repeating it", recovery.why)
+        self.assertIn("read the head's runs (`pr-review.sh rerun 'o/r#7'`) before repeating it, and where they no longer hold the run", recovery.why)
 
 
 # A job its own ``timeout-minutes`` cap stopped (#928; ludics run 41831895619): steps ran on a named
@@ -436,7 +436,7 @@ class CancelledRecovery(MergeRecovery):
         self.assertEqual((rc, recovery.code), (4, 7))
         self.assertEqual(self.writes(gh), ["run rerun 100 --failed --repo o/r"], "exactly one rerun")
         self.assertIn("run 100 was cancelled again on its rerun (attempt 2)", recovery.why)
-        self.assertEqual(recovery.commands, ["pr-review.sh rerun 'o/r#7' 100", "gh run rerun 100 --repo o/r"])
+        self.assertEqual(recovery.commands, ["pr-review.sh rerun 'o/r#7' 100", "or, where that rerun gets no further, the whole run: gh run rerun 100 --repo o/r"])
         self.assertLess(sum(clock.sleeps), 600, "ended at the second cancellation, not at the deadline")
 
     def test_a_rerun_that_does_not_take_ends_after_the_window(self) -> None:

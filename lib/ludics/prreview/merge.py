@@ -395,6 +395,12 @@ class Recovery:
         the raw call ``write`` sends (runners.py's ``rerun_advice``)."""
         return rerun_advice(rid, self.repo, self.num)
 
+    def whole_run(self, rid: str) -> str:
+        """The whole-run rerun, named after ``advice`` as its fallback and not as a second step:
+        sent after a failed-jobs rerun that took, it meets a run in flight. It is gh's own call
+        (no verb here sends it), so it is outside the polling budget."""
+        return f"or, where that rerun gets no further, the whole run: {rerun_command(rid, self.repo, failed=False)}"
+
     def listing(self) -> str:
         """The budgeted read of the head's runs (``rerun <pr>`` with no run id), for advice."""
         return f"pr-review.sh rerun {shlex.quote(f'{self.repo}#{self.num}')}"
@@ -433,7 +439,11 @@ class Recovery:
         unclear = isinstance(result, GhUnanswered) or self.session.unclear_attempts() > 0
         self.why = (
             f"`{command}` failed ({self.session.err_line()})"
-            + (f"; it may have landed — read the head's runs (`{self.listing()}`) before repeating it" if unclear else "")
+            + (
+                f"; it may have landed — read the head's runs (`{self.listing()}`) before repeating it, and"
+                " where they no longer hold the run, the PR has left that head: merge again instead"
+                if unclear else ""
+            )
         )
         self.commands = [self.advice(rid)] if action == "rerun" else [command, self.advice(rid)]
         return False
@@ -515,7 +525,7 @@ class Recovery:
                 f"run {rid} was cancelled again on its rerun (attempt {attempt}): the one rerun this wait"
                 " makes per run is spent",
                 self.advice(rid),
-                rerun_command(rid, self.repo, failed=False),
+                self.whole_run(rid),
                 code=7,
             )
         if now - done.at >= self.TRANSITION:
@@ -667,7 +677,7 @@ class Recovery:
                     f"run {rid} got no runner again on its rerun (attempt {attempt}): the one recovery this wait"
                     " makes per run is spent",
                     self.advice(rid),
-                    rerun_command(rid, self.repo, failed=False),
+                    self.whole_run(rid),
                 )
             elif now - done.at >= self.TRANSITION:
                 return self.stop(
