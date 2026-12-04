@@ -27,8 +27,8 @@ A `correctness` reservation shares its host with other correctness reservations 
 slots, and where the bound is the GPU and not the box, some of those slots are GPU tokens.
 `fleet-worker.sh preflight` prints both for every roster box: `mac-studio=6 rog-nv-linux=4(gpu=2)
 minix-amd-linux=4 tuf-amd-linux=3 macbook-pro=4` with the default roster, and one slot for a box
-it does not name. A GPU batch passes no `-j`: OCANNL's `tools/test-run.sh` injects the width each
-box's count was measured at.
+it does not name. On the native GPU boxes a batch passes no `-j`: OCANNL's `tools/test-run.sh`
+injects the width each box's count was measured at into a batch that names none.
 
 The slot count is a RUN-TIME count, and `execution slot` is the single run-time mechanism: every
 correctness run on a box, assigned or standing, is wrapped on that box in
@@ -110,7 +110,8 @@ else. While the window is being opened and while it is open:
 - **Pending.** A window that non-standing correctness records on the box (a worker's leg, a loop
   run) keep from opening is answered *pending*, exit 3, leaving a mark a loop run's next start
   yields to ([below](#reserve-launch-observe-conclude)). `--wait-pending <seconds>`, after
-  `--deadline`, asks again by itself until the window opens or that bound runs out.
+  `--deadline`, asks again by itself until the window opens or that bound runs out. A gap it
+  meets on the way (below) is waited out on its own budget, past that bound.
 - **A batch on the box** is refused with `EXECUTION SLOT REFUSED <box>: measurement window <id>
   is open on <box> ...`: nothing is wrong and nothing is to be requested, so retry after it
   closes. `execution slot --wait-window[=<seconds>]` waits for the measurement instead, a window
@@ -130,10 +131,13 @@ it shows a suspended reservation by its state and its `suspended_by`.
 
 **The drain.** `execution hold --request <id>` takes every slot of the box before its runner
 starts, so no batch runs beside the measurement however it was admitted: a batch already running
-ends first, and one waiting for a slot starts after. While the hold waits it names the slot's
+ends first, and one waiting for a slot either ends before the measurement starts or starts after
+it ends. While the hold waits it names the slot's
 recorded holder (`EXECUTION HOLD <box>: measurement <id> waits on slot <n>: recorded holder pid
 <p> ...`) and whether the box confirms that record. The lines advise nothing: look at the holder
-before stopping its batch, or stop the hold to give the box back.
+before stopping its batch, or stop the hold to give the box back. A slot file the hold cannot
+lock is a loud `WARNING` and the measurement runs anyway: a batch may have run beside it, so do
+not take that run as an isolated timing sample.
 
 **The GPU co-tenants.** The hold also records the box's GPU-using processes outside its own tree,
 when its runner starts and when it ends, and the measurement's conclusion cites that record in
@@ -163,7 +167,8 @@ moment between them starve the box's correctness work, a worker's merge build in
   waiting the window opens at once, and `--no-gap`, right after `window`, opens it at once whoever
   waits.
 - A window's bound is 30 minutes from open to conclusion: 1800 s is the shortest wait a batch
-  gives a window (a merge build's). Plan each window's measurement to fit, its runner under
+  gives a window (a merge build's), and a waiter's bound runs on across back-to-back windows, so
+  the gap is where it gets out. Plan each window's measurement to fit, its runner under
   `--deadline`, and give a longer one a window of its own, opened with `--deadline`, which a
   brief's bare `--wait-window` waits to. A measurement sequence that cannot fit belongs in an
   off-hours window, not split across daytime ones.
