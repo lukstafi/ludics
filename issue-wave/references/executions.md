@@ -636,8 +636,9 @@ fleet-worker.sh execution leg --request <id> [--box <box>] --rev <sha|branch> \
   [--wait-window[=<s>]] [--deadline <s>] -- <runner command...>
 ```
 
-A refusal is `EXECUTION LEG REFUSED <box>: ...`, saying why, with nothing run. What the caller
-decides and reads:
+A refusal is `EXECUTION LEG REFUSED <box>: ...`, saying why. Most come before anything runs, but
+not all (a control patch that no longer applies after the main run), so read the reason before
+running the leg again or calling it never started. What the caller decides and reads:
 
 - **The reservation.** `--request` names a dispatched record (a standing one counts) whose
   execution host is the box. A leg's request names its far-side worktree as `checkout`, not the
@@ -664,7 +665,9 @@ decides and reads:
   worktree of it, each path absolute or a quoted `~/` (the caller's shell expands an unquoted one
   to the caller's home). The leg creates the worktree or moves it to the commit, and refuses one
   that is another repository's, the main checkout itself, or dirty: a leg never overwrites. It
-  fetches the base first (`--base <branch>`, or the checkout's `<remote>/HEAD`), and prints
+  fetches the base first (`--base <branch>`, or the checkout's `<remote>/HEAD`; with neither it
+  is `WARNING: no base fetched` and the leg runs, so pass `--base` where the runner diffs against
+  a base), and prints
   `EXECUTION LEG <box>: created|refreshed <worktree> at <sha> ...; observed_sha=<sha>` before
   the runner starts. One leg at a time holds a worktree: a second there is refused, not queued.
   After the run it warns when the runner moved HEAD or left changed or untracked paths
@@ -675,6 +678,7 @@ decides and reads:
   as the project's notes say, never a path inside the checkout.
 - **The runner.** The command after `--` runs in the worktree, its words passed through
   untouched and stdin closed, and whatever it leaves running in the background is ended with it.
+  `--deadline` bounds each run on its own, the main one and a control's.
   Its status is the leg's, unchanged, and the last line on stdout is `execution-leg: exit:
   <status>`. Without that line nothing ran to an end. `EXECUTION LEG UNREACHABLE <box>` (4) is a
   box that never answered or a connection that dropped, the runner perhaps started: look on the
@@ -733,27 +737,32 @@ decides and reads:
     exited 0, the project's hook may publish that run's receipt.
   - `min-free-gib <GiB>` (*The free-space floor* below).
 
-  None of them changes the leg's status.
-- **The free-space floor.** A leg is refused before it writes anything when the filesystem of
+  The exit status of a report, a failing-lines command or an owed-record hook never changes the
+  leg's. A slot plan that moves HEAD or leaves the worktree not clean refuses the leg. A runner
+  that invokes a leg of a skills checkout from before receipt pointers unsets
+  `FLEET_LEG_RECEIPT_LINK` and `FLEET_LEG_RECEIPT_DIR` first.
+- **The free-space floor.** A leg is refused before checkout and slot writes when the filesystem of
   `--checkout` or `--worktree` has less free than the floor: `FLEET_LEG_MIN_FREE_GIB` where the
   verb runs, else the project's `min-free-gib`, else 20 GiB; 0 disables the check. The refusal
   names the path, the free space and the floor. Free the box's space
   ([`farside-close`](#the-gpu-home-box)), or lower the knob for a run that fits. The same floor
   covers `execution tip-run`.
 - **Stopping a leg.** A SIGTERM, SIGINT or SIGHUP the leg gets while it runs (`bg-run.sh stop` on
-  its run, a Ctrl-C) ends the far side as well, reverts a control patch and frees the worktree;
-  its last line is `the leg (pid <n>) has ended`. What that does not reach: a leg killed with
+  its run, a Ctrl-C) ends the far side as well, reverts a control patch and frees the worktree.
+  The stop can outlast the leg that asked for it, so read its last line, `the leg (pid <n>) has
+  ended`, in the same log before reusing the worktree. What it does not reach: a leg killed with
   SIGKILL and a dropped connection, which both leave the runner running (look on the box); a box
   ssh cannot reach at stop time (`EXECUTION LEG STOP UNREACHABLE <box>`, which prints the command
   that ends it there); and a process the runner moved out of its group.
-- **What a leg that never started leaves.** Nothing to clean by hand: the next leg on that box
-  sweeps what earlier legs left there.
+- **What a leg that never started leaves.** Nothing to clean by hand: a later leg on that box
+  sweeps a staged file once it is over an hour old and no running leg holds it.
 - **The control.** `--control <patch>` (a file on the caller's box) must apply before anything
   runs. After a main run that passed it is applied, the runner runs again in the same slot and
   must fail, and the patch is reverted. The leg exits 0 when the control failed, 1 with `CONTROL
   PASSED` when it did not, and the control's own status when it was cut (124, 128+). A control
-  that was not exercised is `NO CONTROL`, exit 1, never a pass, and a patch that cannot be
-  reverted is `CONTROL NOT REVERTED`, exit 1. A failed main run is the leg's status, and the
+  that was not exercised is `NO CONTROL`, exit 1, never a pass: the runner never started, the
+  main run left the worktree at another commit or not clean, or the control left it not clean
+  after the revert. A patch that cannot be reverted is `CONTROL NOT REVERTED`, exit 1. A failed main run is the leg's status, and the
   control does not run.
 
 The verb names no project's runner or layout. OCANNL's is `tools/test-run.sh`, which builds as it
