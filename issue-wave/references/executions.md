@@ -625,10 +625,9 @@ or `TIP-RUN RUNNING ...` (exit 3, re-issue it); with `--tip` a conclusion adds `
 
 ## A leg on another box
 
-A correctness or measurement run on a box other than the worker's own was a script each worker
-wrote again: refresh a worktree there at the exact commit, run the project's runner, maybe apply a
-patch that must make it fail. `fleet-worker.sh execution leg` is that script, inside the
-reservation (ludics-lite#558):
+`fleet-worker.sh execution leg` is a correctness or measurement run on a box other than the
+worker's own, inside the reservation: it refreshes a worktree there at the exact commit, runs the
+project's runner, and can apply a patch that must make it fail.
 
 ```
 fleet-worker.sh execution leg --request <id> [--box <box>] --rev <sha|branch> \
@@ -637,269 +636,140 @@ fleet-worker.sh execution leg --request <id> [--box <box>] --rev <sha|branch> \
   [--wait-window[=<s>]] [--deadline <s>] -- <runner command...>
 ```
 
-- **The reservation.** `--request` must name a dispatched record (`launching`, `running` or
-  `uncertain`; a standing one counts), read from the registry with no coordinator identity; its
-  execution host is the box (`--box`, if given, must be it). A record that names a `checkout`
-  refuses a `--worktree` that is not it before anything reaches the box (ludics-lite#749: a leg
-  under a standing id must not move another worker's worktree), by the rule `conclude
-  --observed-from` applies to a POSIX path: lexical, trailing `/` dropped (a trailing `\` is part of the name), no symlink resolved and no `~` expanded,
-  so spell the worktree as the record does. So a leg's request names its far-side worktree as
-  `checkout`, not the box's clone. A correctness record's runs go under
-  `execution slot` on that box, with the slot flags given here; a measurement's under `execution
-  hold --request <id>`, which takes `--deadline` alone. A non-standing record holding a `resolved_revision`
-  (a [`head-of:` request](#reserve-launch-observe-conclude)), or a non-standing one whose
-  `requested_revision` is exactly one commit, refuses any `--rev` that comes to
-  another commit, and the registry refuses any `observed_sha` but that commit for it; after a
-  rebase, the coordinator's [`execution rebind`](#reserve-launch-observe-conclude) moves that
-  commit to the new head first (ludics#829). A standing
-  record a [measurement window](#exclusivity-and-the-run-time-slots) has `suspended` is refused at
-  once naming the window, unless the leg has `--wait-window[=<s>]` (ludics-lite#666): then it waits
-  on the caller's box, in the slot's own wait (`EXECUTION LEG <box>: measurement window <id> holds
-  <box> ...`), until nothing is measuring on the record's box, for at most that bound, and is
-  refused past it as the slot is (`EXECUTION LEG REFUSED <box>: measurement <id> still holds <box>
-  after <n>s (--wait-window); nothing ran`). The slot on the box then takes the leg's
-  `--wait-window` as any batch's, so a window opened in between is waited for there: two waits,
-  each under the bound.
+A refusal is `EXECUTION LEG REFUSED <box>: ...`, saying why. Most come before anything runs, but
+not all (a control patch that no longer applies after the main run), so read the reason before
+running the leg again or calling it never started. What the caller decides and reads:
+
+- **The reservation.** `--request` names a dispatched record (a standing one counts) whose
+  execution host is the box. A leg's request names its far-side worktree as `checkout`, not the
+  box's clone, and `--worktree` is spelled as the record spells it: a leg under one id never moves
+  another worker's worktree. A non-standing record bound to one commit refuses a `--rev` that
+  comes to another; after a rebase, the coordinator's [`execution
+  rebind`](#reserve-launch-observe-conclude) moves that commit to the new head first. A
+  correctness record's runs go under `execution slot` on that box, with the slot flags given
+  here; a measurement's under `execution hold --request <id>`, which takes `--deadline` alone. A
+  standing record a [measurement window](#exclusivity-and-the-run-time-slots) has suspended is
+  refused at once, naming the window, unless the leg has `--wait-window[=<s>]`: then it waits on
+  the caller's box for at most that bound, and the slot on the far box waits again for a window
+  opened in between.
 - **The runner request form.** Give `runner` (an argv array or one line of shell words), `clone`
-  (the box's Git checkout) and `checkout` (the far-side worktree) with a full pushed SHA or
-  `head-of:<branch>`. Assignment puts the optional `leg_options` array before the leg's `--` and
-  defaults to `--wait-window` for correctness. The array takes `--remote <name>`, `--base <branch>`,
-  `--control <patch>`, `--file <local file>`, `--deadline <positive seconds>` and
-  `--reads-no-config`. Correctness also takes `--cpu` or `--gpu`, `--wait <seconds>` and
-  `--wait-window[=<seconds>]`. Give each option and its value as separate entries, except for the
-  optional `=seconds` on `--wait-window`. Assignment reserves the literal words `--cpu`, `--gpu`
-  and `--reads-no-config` for `leg_options`. A runner that owns one of these words uses a full
-  `command`, with its argument after the leg's `--`. A runner's own `--file` stays in `runner`.
+  (the box's Git checkout) and `checkout` (the far-side worktree), with a full pushed SHA or
+  `head-of:<branch>`. Leg options go in the `leg_options` array, each option and its value as
+  separate entries; assignment puts them before the leg's `--` and defaults to `--wait-window`
+  for correctness. A runner that itself takes `--cpu`, `--gpu` or `--reads-no-config` uses a full
+  `command`, with that argument after the leg's `--`.
 - **The configuration.** The slot or hold on the box runs under the caller's fleet configuration,
-  not the box's `~/.config/fleet/env.sh`: its roster, anchor and anchor state, lab host, slot and
-  token specs and skills checkout travel with it (ludics-lite#632; `execution tip-run` does the
-  same). The box keeps its own name and slot locks. A `fleet-worker.sh` anywhere under it that
-  resolves another registry (an anchor or anchor state re-set in between) refuses to run. A
-  hand-written `ssh <box> ... fleet-worker.sh execution slot` gets none of this: use the leg.
+  not the box's own. A hand-written `ssh <box> ... fleet-worker.sh execution slot` gets none of
+  it: use the leg.
 - **The worktree.** `--checkout` is the project's checkout on the box and `--worktree` a linked
-  worktree of it (paths absolute, or a quoted `~/`, expanded on the box; the caller's shell
-  expands an unquoted one to the caller's home): made with `git worktree add --detach` when the path does
-  not exist, checked out `--detach` at the commit when it does, and refused when it is another
-  repository's, the main checkout itself, or dirty, which a leg never overwrites; and refused when
-  it is not clean once at the commit, submodules included (a submodule is never updated). A full SHA the
-  checkout has is used as it is; a branch is fetched from `--remote` (`origin`) as
-  `refs/heads/<branch>`, never a tag of that name, into a private
-  ref of the checkout and resolved there, never through `FETCH_HEAD`, which a linked worktree
-  cannot see (the trap ahrefs/ocannl#1153 hit) and which two legs in one checkout would overwrite.
-  `EXECUTION LEG <box>: created|refreshed <worktree> at <sha> ...; observed_sha=<sha>` on stderr is
-  the worktree's `git rev-parse HEAD` before the runner starts. Before the worktree moves, the leg
-  fetches the base into its remote-tracking ref of the checkout, which the worktree shares
-  (ludics#1042: a reused checkout's stale `origin/master` made a project's `affected` count 65 changed
-  paths where the diff had 4): the branch `--base <branch>` names, or the one the checkout's
-  `<remote>/HEAD` names. `EXECUTION LEG <box>: base <remote>/<branch> at <sha> (<how>), fetched from
-  <remote> before the run; was <old>` says which. A base fetch that fails or times out refuses the
-  leg, nothing run; a checkout with no `<remote>/HEAD` and no `--base` is a `WARNING: no base
-  fetched`, and the leg runs. It writes that one remote-tracking ref, never a checkout, reset or
-  branch of the checkout, so a served clone stays on its branch; which ref a project's reach diffs
-  against is the project's (`leg.py`, THE BASE). After the run the leg warns when the
-  runner moved HEAD, and when it left changed or untracked paths (`WARNING: <worktree> has N
-  uncommitted path(s) after the run`, ludics-lite#749), which the next leg there refuses: clean
-  them, and ask whether the runner wrote what it should only have read (an auto-promoted golden). The fetch is bounded by
-  `FLEET_FETCH_TIMEOUT` (300 s). One leg at a time holds a worktree, from its status check through
-  the control's revert: a second leg there is refused, not queued, since a worktree moved under a
-  running leg would make it test another commit than the one it reports. A worktree the leg
-  creates has none of the checkout's ignored setup (a virtualenv, a build directory, a local
-  config), so its command reaches the box's shared copy as the project's notes say, never a path
-  inside the checkout (OCANNL: `python3 benchmarks/<driver>.py`, not `benchmarks/.venv/bin/python`;
-  ludics-lite#794).
-- **The runner.** The command after `--` runs in the worktree with its words passed through
-  untouched, stdin closed, each run a nested `execution slot --deadline` (the leg's, or a day, per run: the enclosing
-  slot or hold takes none), so
-  whatever it leaves running in the background is ended with it rather than overlapping the next
-  run ([the command's process group](#the-os-level-sleep-guard)). Its status is the leg's, unchanged (a 125, a 128 or more included), and
-  the last line on stdout is `execution-leg: exit: <status>`, the sentinel `conclude --from-bg-run`
-  reads. Without that line nothing ran to an end: `EXECUTION LEG REFUSED ...` says why (exit 1, 2
-  for usage, or the slot's own refusal status when it never started the runner), and `EXECUTION
-  LEG UNREACHABLE <box>` (4) is a box that never answered or a connection that dropped, the runner
-  perhaps started: look on the box before running it again.
+  worktree of it, each path absolute or a quoted `~/` (the caller's shell expands an unquoted one
+  to the caller's home). The leg creates the worktree or moves it to the commit, and refuses one
+  that is another repository's, the main checkout itself, or dirty: a leg never overwrites. It
+  fetches the base first (`--base <branch>`, or the checkout's `<remote>/HEAD`; with neither it
+  is `WARNING: no base fetched` and the leg runs, so pass `--base` where the runner diffs against
+  a base), and prints
+  `EXECUTION LEG <box>: created|refreshed <worktree> at <sha> ...; observed_sha=<sha>` before
+  the runner starts. One leg at a time holds a worktree: a second there is refused, not queued.
+  After the run it warns when the runner moved HEAD or left changed or untracked paths
+  (`WARNING: <worktree> has N uncommitted path(s) after the run`), which the next leg there
+  refuses: clean them, and ask whether the runner wrote what it should only have read (an
+  auto-promoted golden). A worktree the leg creates has none of the checkout's ignored setup (a
+  virtualenv, a build directory, a local config), so its command reaches the box's shared copy
+  as the project's notes say, never a path inside the checkout.
+- **The runner.** The command after `--` runs in the worktree, its words passed through
+  untouched and stdin closed, and whatever it leaves running in the background is ended with it.
+  `--deadline` bounds each run on its own, the main one and a control's.
+  Its status is the leg's, unchanged, and the last line on stdout is `execution-leg: exit:
+  <status>`. Without that line nothing ran to an end. `EXECUTION LEG UNREACHABLE <box>` (4) is a
+  box that never answered or a connection that dropped, the runner perhaps started: look on the
+  box before running it again.
 - **The backend pin.** A repository whose runner selects a GPU backend states how a command pins
-  one, in `.github/fleet-leg` (ludics-lite#766: four CUDA and HIP legs ran on the CPU backend, which
-  nothing selected, and reported green). The leg reads that file on the box at the commit under
-  test, before the worktree moves. Its lines are `# comments`, blanks, `pin-flag <option>` (the
-  runner's words hold `<option> <backend>` or `<option>=<backend>` before any `--` of its own) and
-  `pin-env <NAME>` (the runner is `env NAME=<backend> ... <command>`, a command after the assignments), and at most
-  one each of `slot-plan <path>` (*The slot plan* below), `run-report <path>` (*The run report*),
-  `owed-record <path>` (*The owed record*), `fail-lines <shell command>` (*The failing lines*) and
-  `min-free-gib <GiB>` (*The free-space floor*); any other line refuses the leg. A leg that may hold
-  the GPU -- one that does not declare `--cpu`, a measurement's included --
-  whose command satisfies none of the pins is refused before anything runs, saying which it asks
-  for. OCANNL's are `pin-flag --expect-backend` and `pin-env OCANNL_BACKEND`, so `-- env
-  OCANNL_BACKEND=cuda tools/test-run.sh run --expect-backend cuda <alias>` runs. Only argv words
-  count: a pin inside a `sh -c` string does not, nor does the caller's environment, which does not
-  travel. **The accepted runner forms** (ludics#864), every other one refused naming them:
+  one, in `.github/fleet-leg`: OCANNL's are `pin-flag --expect-backend` and `pin-env
+  OCANNL_BACKEND`. A leg that may hold the GPU (one that does not declare `--cpu`, a
+  measurement's included) whose command satisfies none of the pins is refused before anything
+  runs, saying which it asks for. Only argv words count: a pin inside a `sh -c` string does not,
+  nor does the caller's environment, which does not travel. **The accepted runner forms**, every
+  other one refused naming them:
   - the runner itself, its pin flag among its own words: `-- <runner> ... --expect-backend cuda`;
   - a leading `env` pin before any command, a shell composite included: `-- env
     OCANNL_BACKEND=cuda bash -c '...'` passes, where `-- bash -c 'OCANNL_BACKEND=cuda ...'` is
     refused;
   - a long alias list as a file the runner reads, never a `$(cat ...)` inside `sh -c`: `--file
     <local file>` and the runner word `{file}` (*The file* below);
-  - a runner that reads none of the project's configuration (a standalone driver probe):
-    `--reads-no-config`, which skips the pin (below). In a runner request give
-    `"leg_options":["--reads-no-config"]`;
-  - a leg that holds no GPU: `--cpu`, which skips it too.
+  - a runner that reads none of the project's configuration: `--reads-no-config` (below);
+  - a leg that holds no GPU: `--cpu`.
 
-  The backend-pin refusal occurs after dispatch, before the runner starts. Send the refusal log
-  to the coordinator before resubmitting an assignment. To reuse the same correctness request
-  ID, the coordinator verifies that nothing ran and no process remains, then reconciles the
-  request to `reserved` before assigning again.
+  The refusal comes after dispatch, so send its log to the coordinator before asking again. To
+  reuse the request id, the coordinator verifies that nothing ran and no process remains, then
+  reconciles the request to `reserved` and assigns again.
 
   The pin shows that a backend was named, never that the run held it: that evidence is the
-  runner's own check (`--expect-backend`), and a leg the pin admitted is no GPU evidence. A `--cpu`
-  or `--reads-no-config` leg, and a repository without the file, are not checked (the file is still parsed,
-  so a line this version cannot read refuses them too), but a brief pins the backend on every
-  leg, a CPU one included: a project default that names the CPU backend hides the missing pin on a
-  CPU leg and silently takes over a GPU one, and a measurement, which cannot declare `--cpu`, is
-  refused unpinned (OCANNL's test config pins cc, so a cc measurement on rog runs `env
-  OCANNL_BACKEND=cc ...`; ludics-lite#794).
-- **A runner that reads no project configuration.** `--reads-no-config` declares that the runner
-  reads none of the project's configuration, so no backend can be selected for it and none is
-  asked (ludics#864: a standalone C transfer probe's measurements were refused, then re-run under
-  a meaningless `env OCANNL_BACKEND=hip`). It is the caller's declaration, as `--cpu` is, which the
-  leg cannot check, and it says so on its output (`EXECUTION LEG <box>: --reads-no-config: ... no
-  backend pin was asked of it ...; its result is no backend's evidence`). A runner that reads the
-  project's configuration (OCANNL's `tools/test-run.sh`, a benchmark driver over the library)
-  never declares it. On the worker's own box, `execution hold --request <id> --worktree <dir>
-  --rev <sha> --reads-no-config -- <command>` is the same. (Not `--probe`: `execution slot
-  --probe` asks whether a slot is free.)
-- **The file.** `--file <local file>` copies a file of the caller's box to the box's state
-  directory, beside a control patch, and each runner word that is exactly `{file}` becomes the
-  copy's absolute path there (`EXECUTION LEG <box>: --file shipped as <path>, the runner's
-  {file}`); it is removed when the leg ends, and never lands in the worktree, which stays clean. It
-  is how a pre-push alias list reaches a GPU box without a `sh -c` hiding the pin (OCANNL: `--file
-  <list> -- env OCANNL_BACKEND=cuda tools/test-run.sh run --expect-backend cuda --targets-file
-  '{file}' build`; a list made by `tools/test-run.sh affected ... > <list>` on the caller's box). A
-  `--file` with no `{file}` word, and a `{file}` word with no `--file`, are usage errors; a word
-  that only contains `{file}` (`--targets-file={file}`) is passed as given, so spell the value as
-  its own word. A diagnostic script shipped this way uses the box's standard tools (`grep`, not
-  `rg`), or checks first that each tool it calls is there: a Metal leg lost its diagnostic output
-  at an `rg` call after its test had completed.
-- **The slot plan.** A correctness leg that declares neither `--cpu` nor `--gpu` takes a slot that
-  may hold the GPU, though its runs may hold none. A project that can tell names `slot-plan <path>`
-  (relative, in the worktree) in its `.github/fleet-leg`: once the worktree is clean at the commit,
-  the leg runs `<path> <the runner's argv...>` there under an `execution slot --cpu` of its own
-  (the leg's slot flags, each run's bound), and an exit 0 whose last nonblank stdout line is `cpu`
-  makes both runs `--cpu` (`EXECUTION LEG <box>: slot plan <path> (...): cpu, so the runs take
-  their slot --cpu`). `gpu`, any other line, a nonzero exit or no executable plan leaves the slot as
-  given (a `WARNING` for all but `gpu`), and a plan that moves HEAD or leaves the worktree not clean
-  refuses the leg. The pin is judged before the plan, on the leg's own flags. A wrong `cpu` cannot
-  put a GPU batch past the tokens where the runner takes its own slot (the [nested
-  slot](#exclusivity-and-the-run-time-slots) refuses a GPU batch in a `--cpu` slot that is no GPU
-  token). An explicit `--cpu` or `--gpu`, and a measurement, run no plan. What the plan reads is
-  the project's (OCANNL's runner names the slot its `run` would take with `plan`).
-- **The run report.** The runner's own stderr comes back as it is written, but a runner that keeps
-  its detail in a log on the box (OCANNL's `tools/test-run.sh` prints a digest, and a test's
-  "(not part of the golden)" tables stay in the run's log there) left workers reading that log over
-  ssh (ludics#829). A project names `run-report <path>` (relative, in the worktree) in its
-  `.github/fleet-leg`: after each run that started, the main run and the control (before its
-  revert), the leg runs `<path> <the runner's argv...>` in the worktree under a nested `execution
-  slot --deadline 300` with the run's `--cpu`/`--gpu`, and prints its stdout and stderr, the last
-  200 lines, on stderr between `EXECUTION LEG <box>: run report <path> after the <main|control> run
-  (exit <n>), report exit <m>, <count>:` and `EXECUTION LEG <box>: end of the run report (<run>
-  run)`, before the status line. What it prints is the project's; its status never changes the
-  leg's. What it leaves in the worktree counts as the run's (the main run's `NO CONTROL`, the
-  after-run warning). A leg run by a checkout from before this reads a `run-report` line as one it
-  cannot read and refuses, so a project adds it once its callers' skills checkout has it.
-- **The owed record** (ludics#1219). A project names `owed-record <path>` using the run report's
-  path grammar. Before the run report or control patch, the leg runs
-  `<path> <leg run record> <request ID> <observed SHA>` in the execution box's worktree. It
-  does so once if the main runner started, its nested slot exited 0, HEAD still matches the
-  observed commit, and Git reports a clean worktree including submodules. The file is the
-  leg's temporary record on that box, separate from the verdict markers, with internal contents.
-  The leg clears any inherited `FLEET_LEG_RUN_RECORD` and sets it to the record's path for its
-  main runner when the hook is configured, so the runner can tie its receipt to that invocation.
-  The hook runs under a nested `execution slot --deadline 300` with the run's CPU/GPU flags and
-  closed stdin. Its output goes to stderr and any failure is warned about with its exit status.
-  The main and control verdicts retain their usual rules. The hook decides which runs to publish
-  and is responsible for leaving the worktree unchanged.
-  Add the `owed-record` directive once the caller's skills checkout supports it. An older
-  caller refuses the directive before running the leg, just as it does for `run-report`.
+  runner's own check (`--expect-backend`). A brief pins the backend on every leg, a CPU one
+  included: a project default that names the CPU backend hides a missing pin on a CPU leg and
+  silently takes over a GPU one, and a measurement, which cannot declare `--cpu`, is refused
+  unpinned (a cc measurement on rog runs `env OCANNL_BACKEND=cc ...`).
+- **A runner that reads no project configuration.** `--reads-no-config` declares exactly that
+  (a standalone driver probe), so no backend is asked of it and its result is no backend's
+  evidence, which the leg says on its output. It is the caller's declaration, as `--cpu` is. A
+  runner that reads the project's configuration (OCANNL's `tools/test-run.sh`, a benchmark
+  driver over the library) never declares it. On the worker's own box, `execution hold --request
+  <id> --worktree <dir> --rev <sha> --reads-no-config -- <command>` is the same. (Not `--probe`:
+  `execution slot --probe` asks about the box's slots.)
+- **The file.** `--file <local file>` copies a file of the caller's box to the far box, outside
+  the worktree, and each runner word that is exactly `{file}` becomes the copy's path there. It
+  is how an alias list reaches a GPU box without a `sh -c` hiding the pin (OCANNL: `--file <list>
+  -- env OCANNL_BACKEND=cuda tools/test-run.sh run --expect-backend cuda --targets-file '{file}'
+  build`). Spell `{file}` as its own word: `--targets-file={file}` is passed as given. A
+  diagnostic script shipped this way uses the box's standard tools (`grep`, not `rg`).
+- **What a project adds in `.github/fleet-leg`.** Beside the pins, at most one each of the lines
+  below; any other line refuses the leg, and a caller whose skills checkout predates a directive
+  refuses it too, so a project adds one once its callers have it. Each hook's contract is in
+  `leg.py`'s header, under the name given here.
+  - `slot-plan <path>` (THE SLOT PLAN): lets a correctness leg that declares neither `--cpu` nor
+    `--gpu` take its slot `--cpu` when the project can tell its runs hold no GPU.
+  - `run-report <path>` (THE RUN REPORT): after each run that started, the leg prints the
+    project's own report of it, the last 200 lines, between `EXECUTION LEG <box>: run report ...`
+    and `end of the run report`, so nobody reads the runner's log over ssh.
+  - `fail-lines <shell command>` (THE FAILING LINES): after a run that exited nonzero, the leg
+    copies the lines the project counts as failing, between `EXECUTION LEG <box>: failing lines
+    ...` and `end of the failing lines`, and says when the copy was cut.
+  - `owed-record <path>` (THE OWED RECORD, THE RECEIPT POINTER): after a clean main run that
+    exited 0, the project's hook may publish that run's receipt.
+  - `min-free-gib <GiB>` (*The free-space floor* below).
 
-  To hand the hook an exact receipt directory (ludics#1313), the main runner can create
-  `ln -s "$absolute_run_dir" "$FLEET_LEG_RECEIPT_LINK"` when the leg supplies that vacant path.
-  The hook then gets the symlink's target as `FLEET_LEG_RECEIPT_DIR`, including for receipts
-  outside the default state directory. A missing link leaves the variable unset. When
-  nesting a leg from a caller that predates receipt pointers, unset both receipt variables
-  before invoking it so it cannot inherit the outer leg's pointer or receipt directory.
-  A pointer other than a symlink to an existing absolute directory — or any lookup failure such as
-  a missing or unsearchable pointer directory or an `lstat` I/O error — skips publication with a
-  distinct warning instead of calling the hook with `FLEET_LEG_RECEIPT_DIR` unset, naming whether
-  the pointer directory is missing/unsearchable, lookup failed, the pointer is not a symlink,
-  unreadable (`readlink` failed), has a malformed non-absolute target, points to a missing or
-  inaccessible target (dangling symlink), or points to a non-directory target (including `ENOTDIR`
-  through symlinks) (ludics#1411). The hook still verifies that the receipt belongs to this leg's
-  run record and observed
-  SHA and meets the project's publication rules. The leg reads only the pointer. Its cleanup takes
-  the record and pointer away even after failure or a handled stop. Unexpected contents that
-  prevent removal of the temporary directory are left in place with a warning. The runner keeps
-  its receipt directory.
-- **The failing lines.** A failed leg's log said the verdict and the goldens that differ, not the
-  claims that failed, so each failed leg cost an ssh session to the far side (ludics#1040). Which
-  lines count as failing, and where the runner keeps them, are the project's: it names
-  `fail-lines <shell command>` (the rest of the line) in its `.github/fleet-leg`. After each run that
-  started and exited nonzero (the main run, or the control before its revert), and after its run
-  report, the leg runs that command with `bash -c` in the worktree, the runner's argv as `$1...`,
-  under a nested `execution slot --deadline 300`, and copies its stdout and stderr onto the leg's
-  stderr, bounded to the first 16384 bytes and of those the first 100 lines, between `EXECUTION LEG
-  <box>: failing lines (fail-lines in .github/fleet-leg) after the <main|control> run (exit <n>),
-  their command exit <m>, <count>:` and `EXECUTION LEG <box>: end of the failing lines (<run>
-  run)`. A cut copy says so in both lines (`TRUNCATED to the first <k> of its <N> line(s), <s> of
-  its <B> bytes`; `TRUNCATED: <n> byte(s) not copied`). Its status never changes the leg's. A
-  project that declares none, a passing run and a run that never started copy nothing. A
-  leg run by a checkout from before this refuses a `fail-lines` line, as it does a `run-report` one.
-- **The free-space floor.** A leg is refused before checkout and slot writes when the filesystem
-  of `--checkout` or `--worktree` has under the selected floor free. A nonempty site knob
-  `FLEET_LEG_MIN_FREE_GIB` overrides `min-free-gib <GiB>` in `.github/fleet-leg` at the tested commit,
-  which overrides the default 20 GiB; 0 disables the check. Values are decimal whole numbers; a
-  malformed or duplicate project directive refuses even with a site override. The knob is read
-  where the verb runs. An explicit site floor is checked before the worktree lock and fetch;
-  without it the project/default check follows revision resolution and config parsing, since the
-  tested commit may need fetching first. The refusal is `EXECUTION LEG REFUSED <box>: only <n> GiB
-  free on the filesystem of <path>, under the floor of <m> GiB`, status 1. Free the box's space
-  ([`farside-close`](#the-gpu-home-box)), or lower the knob for a run that fits. A read that fails is
-  a `NOTE`, and the leg runs. The same precedence and checks cover `execution tip-run`, on its
-  `--checkout` filesystem. Projects should state their cold-tree requirement in their own file;
-  the default is no guarantee that an arbitrary project's build fits.
-- **Stopping a leg.** A leg's far side runs in an ssh session of its own, which nothing on the
-  caller's box reaches, so a SIGTERM, SIGINT or SIGHUP the leg gets while it runs (`bg-run.sh stop`
-  on its run, a Ctrl-C) ends the far side as well (ludics-lite#767): `EXECUTION LEG STOPPING <box>:
-  SIGTERM; ending the far side (pid <n>)`, then the box's own `EXECUTION LEG STOP <box>: ...` lines,
-  `the leg (pid <n>) has ended` last. The far stop ends the leg's wrapper there, which ends the
-  runner's process group; the far shell then reverts a control patch and removes its files, so the
-  worktree and its lock are free. The leg waits up to `FLEET_RUNNER_GRACE` plus 20 s (30 s by
-  default; the far stop's own bound on the far shell is 5 s less, the far wrappers' less again,
-  and the leg's own value is forwarded to them: THE GRACES) for that report and then dies of the
-  signal; the stop goes on, and its last line follows in the same log. What it does not reach: a
-  leg killed with SIGKILL, a dropped connection (both leave the runner running: look on the box), a
-  box ssh cannot reach at stop time (`EXECUTION LEG STOP UNREACHABLE <box>`, which prints the
-  command that ends it there), and a process the runner moved out of its group.
-- **What a leg that never started leaves.** A control patch or `--file` copied to the box before
-  its ssh or bash could start, or a far side stopped in its setup, stays in the box's state
-  directory (and the setup's `refs/fleet-leg/<pid>` in the checkout). The next leg on that box
-  sweeps them (ludics#715, `swept what earlier legs left`): a staged file over an hour old that no
-  running leg holds, and a ref of that checkout whose far shell is gone. Nothing needs cleaning by
-  hand; a running leg's files are never swept, however long it runs.
-- **The control.** `--control <patch>` (a file on the caller's box) must apply before anything runs.
-  After a main run that passed it is applied, the runner runs again in the same slot and must fail,
-  and the patch is reverted: the leg exits 0 when the control failed (1-127, but 124), 1 with
-  `CONTROL PASSED` when it did not, and the control's own status when it was cut (124, 128+),
-  the patch reverted either way; a patch that cannot be reverted is `CONTROL NOT REVERTED`, exit 1,
-  whatever the control did. A control that was not exercised is `NO CONTROL`, exit 1, never a
-  pass: the runner never started, was no executable command with the patch applied, or the
-  main run left the worktree at another commit than the one the leg reports, or not clean, or the
-  control left it not clean after the revert. A runner
-  that is no executable command in the worktree is refused before it runs. A failed main run is the leg's status, and the control does not
-  run.
+  The exit status of a report, a failing-lines command or an owed-record hook never changes the
+  leg's. A slot plan that moves HEAD or leaves the worktree not clean refuses the leg. A runner
+  that invokes a leg of a skills checkout from before receipt pointers unsets
+  `FLEET_LEG_RECEIPT_LINK` and `FLEET_LEG_RECEIPT_DIR` first.
+- **The free-space floor.** A leg is refused before checkout and slot writes when the filesystem of
+  `--checkout` or `--worktree` has less free than the floor: `FLEET_LEG_MIN_FREE_GIB` where the
+  verb runs, else the project's `min-free-gib`, else 20 GiB; 0 disables the check. The refusal
+  names the path, the free space and the floor. Free the box's space
+  ([`farside-close`](#the-gpu-home-box)), or lower the knob for a run that fits. The same floor
+  covers `execution tip-run`.
+- **Stopping a leg.** A SIGTERM, SIGINT or SIGHUP the leg gets while it runs (`bg-run.sh stop` on
+  its run, a Ctrl-C) ends the far side as well, reverts a control patch and frees the worktree.
+  The stop can outlast the leg that asked for it, so read its last line, `the leg (pid <n>) has
+  ended`, in the same log before reusing the worktree. What it does not reach: a leg killed with
+  SIGKILL and a dropped connection, which both leave the runner running (look on the box); a box
+  ssh cannot reach at stop time (`EXECUTION LEG STOP UNREACHABLE <box>`, which prints the command
+  that ends it there); and a process the runner moved out of its group.
+- **What a leg that never started leaves.** Nothing to clean by hand: a later leg on that box
+  sweeps a staged file once it is over an hour old and no running leg holds it.
+- **The control.** `--control <patch>` (a file on the caller's box) must apply before anything
+  runs. After a main run that passed it is applied, the runner runs again in the same slot and
+  must fail, and the patch is reverted. The leg exits 0 when the control failed, 1 with `CONTROL
+  PASSED` when it did not, and the control's own status when it was cut (124, 128+). A control
+  that was not exercised is `NO CONTROL`, exit 1, never a pass: the runner never started, the
+  main run left the worktree at another commit or not clean, or the control left it not clean
+  after the revert. A patch that cannot be reverted is `CONTROL NOT REVERTED`, exit 1. A failed main run is the leg's status, and the
+  control does not run.
 
 The verb names no project's runner or layout. OCANNL's is `tools/test-run.sh`, which builds as it
 runs and takes the slot itself inside the leg's (the [nested slot](#exclusivity-and-the-run-time-slots)):
-`-- tools/test-run.sh run <alias>`, or `-- tools/test-run.sh bisect <good> <bad> <targets...>`
-(ahrefs/ocannl#1225), which bisects where it is invoked, so the leg is how it reaches a GPU box,
-and its 125 and its abort statuses come back as they left. Any other repository passes its own
+`-- tools/test-run.sh run <alias>`, or `-- tools/test-run.sh bisect <good> <bad> <targets...>`,
+which bisects where it is invoked, so the leg is how it reaches a GPU box, and its 125 and its
+abort statuses come back as they left. Any other repository passes its own
 command, building first if its runner does not (`-- sh -c 'make && make check'`, `--
 scripts/test.sh unit`), with `--checkout` its clone on the box. A leg longer than a tool call, which
 for a native Claude worker is every leg ([which form](#exclusivity-and-the-run-time-slots)), runs
@@ -908,6 +778,9 @@ under `bg-run.sh spawn` on the caller's box and concludes with `conclude --from-
 directory is looked for without `--box`; name `--box <that box>` when it is not): not `--observed-from <worktree>`, whose HEAD a
 runner may have moved (a bisect) or a later leg may since have. Do not wrap the leg itself in an `execution slot` on the
 caller's box: the slot it needs is the execution host's, which it takes there.
+
+How the leg resolves and fetches the commit, judges the pin, runs each hook, stops and sweeps is
+in `lib/ludics/fleetworker/leg.py`'s header, a named block for each part above.
 
 ## Standing iteration reservation
 
