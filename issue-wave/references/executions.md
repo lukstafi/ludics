@@ -204,10 +204,14 @@ leaves its children running. When the deadline passes, the group gets SIGTERM, t
 after a grace, and the wrapper exits **124** with `EXECUTION HOLD|SLOT <box>: --deadline <n>s
 reached`. With a deadline, a command that ends first takes anything it left running in its group
 with it; without one those leftovers run on, holding the slot and the guard. A SIGTERM, SIGINT,
-SIGHUP or SIGALRM to the wrapper ends the group the same way, so a harness's stop or a Ctrl-C
-reaches the whole tree. What leaves the group (a process that calls `setsid` itself, a
-`bg-run.sh spawn` run) is not the wrapper's to end, and the command has no controlling terminal,
-so a program that opens `/dev/tty` (a password prompt) finds none. Where a project's runner
+SIGHUP or SIGALRM to the wrapper ends the group the same way, and the wrapper then dies of that
+signal, so a harness's stop or a Ctrl-C reaches the whole tree; a wrapper killed outright
+(`kill -9`) has its group killed at once. A nested `slot` (inside a held slot or a measurement's
+own hold) is the exception: it takes no group of its own unless it has its own `--deadline`, so
+stopping it alone can leave its children running. Stop the enclosing wrapper, whose group kill
+reaches everything the nested one started. What leaves the group (a process that calls `setsid`
+itself, a `bg-run.sh spawn` run) is not the wrapper's to end, and the command has no controlling
+terminal, so a program that opens `/dev/tty` (a password prompt) finds none. Where a project's runner
 needs more than 10 s to end on a TERM, set `FLEET_RUNNER_GRACE` to those seconds where the runs
 are started: every layer's grace is built on it.
 
@@ -810,8 +814,8 @@ after coordinator adoption; only a resume followed by a new halt makes another. 
 two kinds of record:
 
 - **The triage owner's.** The named regression-triage owner's reservations may carry a nonempty
-  `triage_reason` only while a halt is active; premarking ordinary reservations as future triage
-  is refused. A triage reservation is bound to that halt and cannot dispatch after it ends or
+  `triage_reason` only while a halt is active, and their dispatch is allowed during it;
+  premarking ordinary reservations as future triage is refused. A triage reservation is bound to that halt and cannot dispatch after it ends or
   during a later halt; its box stays reserved until reconciled. One owner holds the halt's
   triage, on several boxes: a payload carries `"triage_boxes": ["<box>", ...]` beside the
   request, as it carries `checkout` - the canonical boxes the red reproduces on, the record's
@@ -870,14 +874,15 @@ fleet-worker.sh execution windows-witness <wave>/reserve/<task>-base.json <the s
 ```
 
 The verb owns the rest of the recipe, from the exclusive measurement on the box's Linux side to
-the conclusion, with the box returned to Linux and that confirmed on every exit path. What it
-reads, its steps, its closed list of failure paths and its exits are
+the conclusion. On every exit path of a dual-boot box it attempts the return to Linux and
+verifies it, and a return it could not verify is exit 3, the measurement kept. What it reads,
+its steps, its closed list of failure paths and its exits are
 `lib/ludics/fleetworker/winwitness.py`'s header. Around it, the coordinator:
 
 - **Before.** The box is an already provisioned dual-boot box (the README's sudoers grant for
   wake-lab), or one that boots Windows alone, `elite`: its measurement is on its WSL guest's
-  roster entry (`elite-nv-wsl`), nothing is booted, and the exits are 0, 1, 2 and 4 only (the
-  header's *THE WINDOWS-ONLY BOX*). Either way it has Git for Windows, Windows' OpenSSH server,
+  roster entry (`elite-nv-wsl`), `wake-lab.sh --wait` stands for both boots, so there is no
+  return to Linux, and the exits are 0, 1, 2 and 4 only (the header's *THE WINDOWS-ONLY BOX*). Either way it has Git for Windows, Windows' OpenSSH server,
   and a git credential when the repository is private: the verb provisions none of it. Stop and
   conclude any GPU loop on the box by its owner's procedure first: `execution run` refuses a box
   holding any other record, and nothing suspends a record to force a reboot.
