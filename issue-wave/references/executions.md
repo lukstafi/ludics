@@ -323,16 +323,19 @@ must exist before launch. For example `reserve.json`:
 }
 ```
 
-A refused payload names what is wrong with it, and nothing is recorded. What the fields take:
+A refused payload names what is wrong with it. A refusal for any other reason (a write error) may
+follow a record that is already there: read the request in `execution list` before trying again.
+What the fields take:
 
 - `issue` is optional: the one issue the work is for, spelled exactly `owner/repo#N`, or no field
   at all for work without an issue of its own (a post-wave task, an integration run), whose label
   goes in `purpose`. `fleet-worker.sh prs --wave` finds a wave's PRs by this field and by its
   workers' branches.
 - `requested_revision` is a pushed ref (`origin/main`), a full 40-hex SHA, or a SHA with a note
-  (`<sha> plus working diff`). An abbreviated SHA is refused, and so is one GitHub does not have
-  in `repository`. A GitHub that does not answer is `EXECUTION UNVERIFIED github.com: ...`, exit
-  4: nothing was recorded, so ask again.
+  (`<sha> plus working diff`). Each word of seven or more hex digits is read as a commit and
+  must be the full SHA of one GitHub has in `repository`. Anything else (a ref, prose, a shorter
+  abbreviation) is free text and pins nothing. A GitHub that does not answer is `EXECUTION
+  UNVERIFIED github.com: ...`, exit 4: nothing was recorded, so ask again.
 - `transport` is `subagent`, `app`, `cli` or `coordinator`. It and `agent_host` are provenance;
   exclusivity depends on `execution_host`. Provider is not an ownership key, and the same issue
   may hold separate reservations on different boxes.
@@ -414,8 +417,8 @@ field at once:
   evidence that its processes stopped. A run with no runner record (a foreground ssh that left
   only a log) still names a handle for what ran it, such as `ssh:<box>:<log>`.
 - A run that died before it fetched any source ran no revision, so it is no verdict about one:
-  conclude it `not-launched`, which needs no `observed_sha`, with evidence naming the failure and
-  its log. To retry under the same request instead, `reconcile` it to `reserved` (the evidence
+  conclude it `not-launched`, which needs no `observed_sha`, `remote_checkout` or `handle`, with
+  evidence naming the failure and its log. To retry under the same request instead, `reconcile` it to `reserved` (the evidence
   establishing that nothing ran and nothing runs) and dispatch again.
 - An `observed_sha` must be a commit GitHub has in the request's `repository`. Rather than copy
   one by hand, `execution conclude <payload.json> --observed-from <checkout>` reads the HEAD of
@@ -445,20 +448,23 @@ unfinished run:
 - `fleet-worker.sh execution conclude --from-run <run-dir> --request <id> --sha <sha> [--box
   <execution host>] [--evidence <text>]`, for a run through OCANNL's `tools/test-run.sh` (or any
   runner leaving `exit`, `log`, `wt` and `cmd` under a run directory). The directory is read on
-  the reservation's execution host. A run whose recorded head is not `--sha`, or that ran over
-  uncommitted edits, is refused: a run over uncommitted edits is evidence for no commit, so
-  conclude one deliberately with a JSON payload whose evidence says so.
+  the reservation's execution host. A run whose record names another head than `--sha`, or
+  uncommitted edits at launch, is refused: a run over uncommitted edits is evidence for no
+  commit, so conclude one deliberately with a JSON payload whose evidence says so. A record that
+  names neither (an older runner) concludes on `--sha` as given and says so in the evidence: it
+  is no proof the commit ran clean.
 - `fleet-worker.sh execution conclude --from-bg-run <run-dir> --request <id> --sha <sha> [--box
   <box>] [--checkout <text>] [--evidence <text>]`, for a run blocked under `bg-run.sh` (a leg, a
   `tools/machine-verify.sh` trip, a measurement script); `--observed-from <checkout>` may stand
-  in place of `--sha`. A pass needs both the wrapper's `rc` and the runner's `exit:` sentinel to
-  be 0. Without `--box` the directory is looked for on the execution host and on the request's
-  `agent_host`, where a native worker's legs leave theirs; a path on both, or a box that does not
-  answer, concludes nothing, so give `--box` to read one. `RUNNING`, `STARTING` and `DIED` are
+  in place of `--sha`. A pass needs the wrapper's `rc` to be 0 and no nonzero `exit:` sentinel
+  from the runner. Without `--box` the directory is looked for on the execution host and on the
+  request's `agent_host`, where a native worker's legs leave theirs. A path on both concludes
+  from the one whose `request` file names this request, and is refused when that does not
+  decide it; a box that does not answer concludes nothing. Give `--box` to read one box. `RUNNING`, `STARTING` and `DIED` are
   refused: for a `DIED` run, check that no process of it remains and conclude it by JSON
-  (`cancelled`). `STOPPED` is `cancelled`. An immediate slot refusal (the log's first line
-  `EXECUTION SLOT REFUSED ...`) concludes `not-launched`; a refusal that comes later needs a
-  `not-launched` conclusion by hand.
+  (`cancelled`). `STOPPED` is `cancelled`. An immediate slot refusal (`rc` 1 and the log's first line
+  `EXECUTION SLOT REFUSED ...`) concludes `not-launched`; a refusal that comes later, or under
+  another status, needs a `not-launched` conclusion by hand.
 
 **An integration run** (SKILL.md's integration loop) adds `"integration": true` to an ordinary
 non-standing `correctness` request of transport `coordinator`. Concluded `pass` or `fail` at an
@@ -488,7 +494,8 @@ fleet-worker.sh execution tip-run --wait <id> [--within <s>] [--tip <branch>]
   outstanding on the box, or a **pending window** is marked there. The cc loop's, with
   `--reserved <id>`, runs in the slot its loop's standing slot reservation owns (workers' batches
   there take one slot fewer while it stands), and yields only to measurement: a measurement
-  outstanding on the box, a pending window, and another loop run in its checkout. A window that
+  outstanding on the box, a pending window, and another loop run in its checkout or still
+  starting. A window that
   finds a loop run in its way is answered pending and opens at the first retry after that run,
   which is never stopped.
 - **The start.** It starts nothing on a remote box whose skills checkout the refresh did not
