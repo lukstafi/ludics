@@ -954,332 +954,88 @@ pre-authorization (issue-wave's convergence policy) can only move close-out earl
 
 ### The approval is one gate; the build is the other
 
-Approval says a human-or-bot read the diff. It says nothing about whether the tree compiles, and
-those two gates fail independently. On ocannl-staging they failed independently for ten hours: seven
-consecutive merges landed on a `master` that did not build on the only compiler CI builds, and every
-one of those PRs was carrying its own red `ci` run at the moment it merged — the same error, both
-platforms, named file and line. Six of them were reviewed and approved on top of it
-(ahrefs/ocannl#694). Nothing was undetected; nothing read the result.
-
-So merge through the script, which reads the head commit's checks and then merges:
-
-```bash
-~/.claude/skills/ship-pr/scripts/pr-review.sh merge <owner>/<repo>#<pr>
-```
-
-It merges with `--merge`, preserving the commit series (the repo convention for topical commits);
-other `gh pr merge` flags go after a `--` — `--auto` included, and the gate still runs ahead of it.
-That matters on a base with no required checks, where `--auto` is not a queue at all: it merges on
-the spot, which is exactly how six red builds got past a merge step that read nothing.
-
-**It refuses when a build check on the head commit concluded `failure`**, printing which ones with
-their run URLs, and exits 1 without calling the merge API at all. That refusal is the whole point:
-open the run, fix the build, push, merge.
-
-It refuses on an unreadable signal too (exit 3). An unread check list is not a green one — that
-distinction is why these reads are REST while `gh pr checks` is GraphQL, which 503s independently
-and answers an outage with an empty list indistinguishable from a PR whose CI never ran.
-
-**It refuses while any review thread is unresolved** (exit 1, naming each by the id `resolve`
-takes; exit 3 when the threads could not be read), whatever head the thread cites and whatever
-the build says — the `unresolved` state above, read before every merge attempt (after any
-`--wait`), since a thread opened meanwhile moves no head for `--match-head-commit` to catch. No flag bypasses it:
-answer and resolve the threads, then re-run `merge`.
-
-**It refuses a head that is not the branch's** (exit 1, naming both SHAs; #960). On GitHub's
-2026-11-04 incident a push reached the branch and the PR's head stayed on the old commit for 17
-minutes, so everything that reads the PR read a commit the branch had left, and nothing said so.
-`merge` compares the PR's head with the branch's tip (on the head repository, so a fork's tip is
-read there) before the gate and last before every merge call, and no flag goes over it. A branch
-that is gone is exit 1 too. A tip it cannot read warns at the first read and is exit 3 at the last:
-unknown is not agreement. `status` and `watch` warn and go on, in any state, and put
-`HEAD IS NOT THE BRANCH'S`, `BRANCH GONE` or `BRANCH TIP UNREAD` in front of an `approved` line, so
-that line is not an approval of what you pushed. Wait a minute and read again; a lag that stands
-has been cleared by a new push (`git commit --amend --no-edit && git push --force-with-lease`).
-The guarantee stops at the read: a push landing after it is `--match-head-commit`'s, which cannot
-refuse a push the PR has not picked up either.
-
-The other verdicts are not refusals, and none of them is a green light either:
-
-| exit | verdict | what it is |
-| --- | --- | --- |
-| 0 | green | every build check on the head passed |
-| 0 | absent | no build check ran on this commit, and the run list confirms none is coming — path filters (a workflow that ignores `docs/**`), or CI never started |
-| 1 | RED | a build check concluded `failure`, or a workflow run for the head concluded red without producing one — refused |
-| 3 | unknown | the checks or the head's runs could not be read — refused |
-| 5 | superseded | the PR head moved from the observed SHA — refused; re-run to judge the successor |
-| 4 | no verdict | still running, every finished job was `cancelled`, or a run for the head is queued, stopped without a verdict, or has yet to create its checks — refused without `--allow-no-verdict` |
-| 4 (`merge`: 1) | conflict | the PR conflicts with its base, so GitHub builds no `pull_request` run for the head and no verdict is coming — merge the base in, resolve, push; `--allow-no-verdict` does not go over it |
-| 6 | no verdict (`merge` only) | a build job never got a runner, and the one rerun below is spent or failed (or `merge` ran without `--wait`) — refused without `--allow-no-verdict`, naming the commands |
-| 7 | no verdict (`merge --wait` only) | a head run was cancelled with no red, and the one rerun below was cancelled again, did not take, or failed — refused without `--allow-no-verdict`, naming the rerun commands |
-
-**A job that never got a runner** is named on its own line by `checks` and `merge`, with the
-command that recovers it: `NO RUNNER` (cancelled with no step run and no runner, GitHub's "not
-acquired by Runner") and `NEVER STARTED` (queued past `SHIP_PR_NEVER_STARTED`, 20 min, while a
-newer run of its workflow has a job on the same runner labels that started). `checks --wait` ends
-at once on one (exit 4: nothing moves until the run is re-run). `merge --wait` recovers once per
-head run: `gh run rerun <id> --failed` (after `gh run cancel <id>` for a never-started job), and
-its wait gets a fresh `--wait` budget from the rerun. A second one on that run ends it with 6. A
-run you cancelled yourself while its jobs were queued has the NO RUNNER shape too, and is rerun.
-
-**A head run cancelled with no red** (a job's own `timeout-minutes` cap, a concurrency cancel, a
-person's) is no verdict, and nothing it holds moves until it is rerun. `merge --wait` reruns it once
-by itself, `gh run rerun <id> --failed`, with the same fresh budget, and a second cancellation ends
-the wait with 7 (#928). A job its cap cancelled twice is likely a hang to read, not a queue to wait
-out. `stale` and `action_required` are not rerun (an approval answers them), and without `--wait`
-the run stays a 4. A run cancelled only in advisory jobs, every other job of it passed, is neither:
-it holds nothing and is not rerun (#958). A run started by `workflow_dispatch` is not rerun either
-(#1036): it is evidence someone asked for, not the PR's own build, so the wait ends at once with 7,
-naming the ways past it: re-push the head, or merge again with `--override` (*The override*). A
-brief that asks for a dispatch on a PR branch should say it sits on the head until a re-push.
-
-**A red you judge a flake** gets one honest retry with `merge --wait --rerun-failed-once`
-(#1065): the wait settles the red (every judged check concluded, as `checks --settle` reads it,
-since GitHub reruns only a finished run), reruns the failed jobs of its runs once, `gh run rerun
-<id> --failed`, said on a `RERUN` line, with the same fresh budget, and merges a green rerun. A red
-again is the ordinary 1, naming both attempts. A run already rerun (attempt above 1, this wait's
-recoveries included) and a red only advisory jobs explain are never rerun, nor is anything when
-a red check is another app's (no rerun can clear it). It takes neither `--override` nor `--allow-no-verdict`: one merges over the red, the other
-would merge an unfinished rerun unread.
-
-**A re-run by hand goes through `rerun`**, and so does the look at a head's runs before it (#1111:
-on 2026-11-11 workers' own `gh run view` and `gh run rerun` loops, which pass no polling budget,
-drained the fleet token's quota while the hold was stopping every observer):
-
-```bash
-~/.claude/skills/ship-pr/scripts/pr-review.sh rerun <owner>/<repo>#<pr>              # the head's runs
-~/.claude/skills/ship-pr/scripts/pr-review.sh rerun <owner>/<repo>#<pr> <run-id>...  # re-run their failed jobs
-```
-
-It re-runs only a finished red or cancelled run of the PR's current head, sends nothing when any
-id it was given is not one, and exits 3 without a call while a quota hold stands.
-`checks --wait` reads the re-run's verdict. For recovery, use these budgeted reads:
-
-```bash
-pr-review.sh rerun <pr> jobs <run-id>              # latest attempt's job status and conclusion
-pr-review.sh rerun <pr> failed-jobs <run-id>       # red jobs only
-pr-review.sh rerun <pr> job-log <run-id> <job-id> [tail-lines]  # default 80 lines, sanitized
-pr-review.sh rerun <pr> wait <run-id> [seconds]    # default 900, then rerun <pr> <run-id>
-```
-
-The read-only `wait` reads the current PR head and its runs until the named run completes
-(any conclusion), leaves the head, a read fails, or its ceiling expires. Exit 0 means
-finished, 4 means unfinished. It is a build observer: stop the existing `checks --wait`
-or `merge --wait` before starting it; a second observer is refused before reading.
-The job log is restricted to a completed red job of that head run's latest attempt.
-A raw `gh run` call is neither intercepted nor counted. A `retry` caller's call is outside
-the budget by design, for a one-off read; never loop either.
-
-**Exit 4 refuses too, by default.** Nothing has failed, but nothing has passed, and a merge that
-waits for neither read nothing — it was a warning until 2026-08-23, when a day-long runner queue
-outran the 30-minute wait and a PR merged unread with a stale test claim (ahrefs/ocannl#745),
-leaving `master` red for two hours. So:
+Approval says the diff was read. It says nothing about whether the tree builds, and the two gates
+fail independently. So merge through the script, which reads the head commit's build signal and
+then merges the head it read:
 
 ```bash
 ~/.claude/skills/ship-pr/scripts/pr-review.sh merge <owner>/<repo>#<pr> --wait
 ```
 
-`--wait` holds for the verdict up to 120 min (`SHIP_PR_CHECKS_WAIT` seconds, or `--wait=<seconds>`)
-with a one-line heartbeat every 10 min (`SHIP_PR_CHECKS_HEARTBEAT`), so background it and let it
-hold. Each observation re-reads the PR head, including before returning a terminal verdict.
-If it moved, `checks` and `merge` return **5 (SUPERSEDED)** with both SHAs; neither follows
-the successor automatically, and neither merge override bypasses this refusal. An unreadable
-head returns 3, never superseded or green — but under `--wait` a head, check-run or workflow-run
-read, or a red run's job list, that did not answer is one failed poll, read again within the wait
-(ludics-lite#795, #808, #929): 3
-comes once the wait is spent, or at once when GitHub refused the read (a 4xx), naming the failed
-reads. Detection occurs on the next poll (after any active
-API calls), not through a push notification. If the ceiling runs out it exits 4 naming `--allow-no-verdict`; for anything a compiler sees,
-wait again instead.
+Background it and let it hold: `--wait` waits for the verdict for up to 120 min, with a heartbeat
+line every 10 min. It merges with `--merge`, preserving the commit series; other `gh pr merge`
+flags go after a `--`.
 
-**A conflict is refused before the wait, not after it** (ludics-lite#729: on ocannl-staging#1259 it
-surfaced at the merge call, 120 min in). `--wait` first reads the PR's `mergeable` and
-`mergeable_state`: `false` or `dirty` exits 1 at once with the rebase hint, so merge or rebase the
-base in, push, and run `merge --wait` again. GitHub computes the answer lazily, so `null` or
-`unknown` is read again (up to eight reads 5 s apart, inside the wait's ceiling) and never taken as
-clean or as conflicting; still uncomputed, or unread, it is said on stderr and the wait goes on.
-The gate asks again where a conflict is what holds the head (#1110: ocannl-staging#1955 waited over
-two hours for runs GitHub never creates): `checks` and `merge` read `mergeable_state` on every
-round that would answer `absent`, and on each round of a wait that has had nothing to wait for (no
-check running, the run list holding the head) for `SHIP_PR_BASE_ABSENT_GRACE`. `dirty` is the
-`conflict` verdict; `unknown` is read again on the next such round and never taken as a conflict.
-Beside running checks a conflict is still the merge call's to refuse (*What `merge` absorbs*, below).
+**A refusal says why and names the next command: do that, then run `merge` again.** No flag goes
+over an unresolved review thread, a head that is not its branch's tip, or a head that moved.
 
-**The polling budget** (ludics-lite#543) is shared by every observer: `watch`, `checks --wait`,
-`merge --wait`, `rerun <pr> wait` and `base --wait`. Each one reads at once, then pauses for its interval (`WATCH_INTERVAL`,
-`SHIP_PR_CHECKS_INTERVAL`). While nothing moves, the pause doubles up to 300 s for a review and
-600 s for a build (`SHIP_PR_REVIEW_POLL_CAP`, `SHIP_PR_BUILD_POLL_CAP`), except that `checks --wait`
-and `merge --wait` stop at twice the interval while every check they wait for has its runner
-(`in_progress`), so a finished check is read within two intervals (ludics-lite#740). A PR has ONE observer of each
-kind (and `base --wait` one per branch): a second `watch`, or a second `--wait` on a PR, exits 2
-naming the first's pid, so wait on that one rather than arming another. A call GitHub refuses on quota is exit 3, never a verdict, and
-it sets a hold for every `pr-review.sh` on the host. The hold ends where the failing endpoint's own
-headers say (never `/rate_limit`), and it lifts only when that endpoint answers a probe. An
-observer waits the hold out within its ceiling before a read (never before a write, which would act
-on stale reads). Any other command exits 3 at once without calling.
-So a quota exit 3 is not a reason to re-arm sooner: the next call waits for the same hold. The
-budget covers github.com alone, so a `GH_HOST` (or a run's `-R`) naming another host is refused
-with exit 2 before anything is sent. The mechanism and its boundary are in
-`lib/ludics/prreview/budget.py`.
+| exit | what it means | what to do |
+| --- | --- | --- |
+| 0 | merged, at the head the gate read | *After it lands* |
+| 1 | refused (a red build, an open thread, a conflict, a head that moved or lags its branch), or landed otherwise than gated | fix what it names, then merge again; a landing or a deferral it reports is never merged again (*What `merge` absorbs*) |
+| 2 | usage, or a second observer on this PR | wait on the observer it names |
+| 3 | a read that decides it did not answer, or a merge call that may have landed | retry: unread is never green. Where it asks, confirm the PR's state over REST first |
+| 4 | no verdict: checks still running at the ceiling, or stopped unjudged | wait again, or the rerun it names |
+| 5 | the head moved under the wait | merge again, to judge the new head |
+| 6, 7 | a job never got a runner, or a run was cancelled, and the wait's one rerun did not settle it | read the run it names, re-run it through `rerun` (below), then merge again |
 
-**`ABSENT` seconds after a push used to be the trap here** — a push (a rebase before merging, or
-any other) creates a head whose checks do not EXIST yet, and a wait armed in that window saw
-nothing to wait for and passed the gate having read nothing (ocannl staging#491 merged that way).
-The gate now reads that window itself (ludics-lite#24). The check list is only half the signal —
-a run row exists from the moment a run is queued, before any of its check runs — so whenever the
-checks leave nothing to wait for (green as well as absent), the gate reads
-`actions/runs?head_sha=` and lets it overrule them:
+**The hatches are for facts you have established, never for a slow day.** `--allow-no-verdict`
+merges unread. It is acceptable only when the verdict could tell you nothing you have not
+established yourself: a doc-only diff, or a shell-only one whose script you ran locally on the
+**exact rebased tree** you are merging (a rebase is a new tree). It is not for a slow queue, a
+cancelled run, or a waiter that died. `--override` is for a red that is not this PR's (*The
+override*). `--require-green` is the opposite hatch, for the close-out merges of *When the loop
+ends*: it also refuses a head on which no build ran green, which the ordinary gate merges when no
+build is coming (path filters).
 
-- a run that concluded red without producing a check (a broken workflow file's `startup_failure`,
-  say) is exit 1 — nothing in the check list can carry that failure, and it outranks a green,
-  pending or stopped check on the same head;
-- a queued or running non-advisory run is exit 4, **including under a green check** — one
-  workflow's green says nothing about a sibling that has not judged the head. A run whose every
-  unfinished job is advisory does not hold (ludics-lite#500), queued or running, beside a red
-  `--override` waived too (#862); `SHIP_PR_ADVISORY_CHECKS` in
-  `pr-review.sh`'s usage text says when, and the `needs:` boundary that comes with it. A
-  `pull_request` run still `queued` with no job is not waited for once a later `pull_request` run
-  of its workflow on the head has completed (#1107): the later run is the one judged, and the
-  report names the other `superseded`. A run with any job started, and holds;
-- a run that completed `cancelled`/`stale`/`action_required` with nothing behind it is exit 4,
-  stopped-not-judged like everywhere else, as is one reported `completed` with no conclusion
-  recorded yet. `checks --wait` ends on stopped runs, nothing in flight, once that has stood for
-  `SHIP_PR_BASE_ABSENT_GRACE` (#1097): re-run the run, then wait again;
-- a head with no Actions run to back its checks holds too: the gate reads every provider's
-  check runs, so an early Codecov green is not evidence that Actions has created its rows;
-- a **checkless** head holds while it is inside `SHIP_PR_BASE_ABSENT_GRACE` (300s, measured from
-  the fresher of the head's commit date and the PR's own `updated_at` — each validated on its own,
-  so a long-local commit pushed just now counts as fresh and a future commit date does not blind
-  the gate), and only past that is `ABSENT` the verdict — with the evidence on the line. A head
-  with **no run at all** skips that wait when no workflow of the repository can create one for it
-  (ludics-lite#176). Every `pull_request` trigger's `paths-ignore` must cover every commit from the
-  PR's merge base up to the head; a declared `push` trigger REFUSES, whatever it says, because nothing
-  about a push event is establishable from these feeds — its files are computed between its own
-  before and after, which a force-push puts off the walked path, and a tag or another branch
-  carries the same SHA; and every other trigger must be one whose run can NEVER carry this commit as
-  its head — `merge_group`, created at the queue's own ref, and `workflow_call`, which produces no
-  run of its own. Everything else refuses, `pull_request_target`, the review events, `schedule` and
-  `workflow_dispatch` among them: each of those CAN put a run on this head, and an empty run list
-  is the not-created-yet window rather than evidence that none is coming. The workflow file is read
-  at the head *and* at the base tip and the two must be identical, since a `pull_request` run uses
-  the merge context's copy; any path under `.github/workflows/` anywhere in the range refuses; and
-  every workflow file at *either* end of the merge must be one the repository's list carries,
-  because that list is built from the default branch plus whatever has run and so is not an
-  inventory of the files a `pull_request` run will see (a directory response at the Contents API's
-  cap is not one either, and refuses). Every listed workflow is explained, the advisory ones
-  included: the list's names have no ref, so they describe the default branch's copies rather than
-  the ones that run here. The recognition is admitted at all only where the
-  newest merged PR's head shows non-advisory check runs from Actions alone: it reads workflows, so
-  it cannot speak for a third-party provider. That last one is a filter and not an inventory — no
-  endpoint enumerates a repository's providers — so the residual is a provider absent from that
-  sample, and `--require-green`, which refuses `ABSENT` outright, is the hatch for a merge that
-  must have READ a green. The head SHA, the base SHA and the head ref are all re-read before the
-  verdict is accepted: a retarget, or a base that advances, moves the evidence all of this rests on
-  without moving the head, and `--match-head-commit` binds only the head — so `merge` re-reads the
-  base last before each merge call and, if it moved since the `absent` read, gates the head again
-  without waiting and refuses unless that read passes (ludics-lite#523). Anything less than certain — an unparseable workflow, a pattern the
-  translation does not carry, a trigger with no filter, a list longer than its page on any read, a
-  range past the cap, a base-side edit to the workflow, a second provider — refuses and costs the
-  grace, exactly as `base --wait` does. **The `push` refusal is most of that**: a repository whose
-  CI workflow declares `on: push` at all, which is most of them, gets no fast path here, and its
-  docs-only PR heads wait the grace out as they did before. What the recognition reaches is the
-  workflow triggered on `pull_request` alone. The same grace is what
-  `base --wait`'s ceiling is sized against, and a `--wait` in the band between the grace and one
-  poll interval past it draws a loud line: it reaches the settle only on the single round the
-  ceiling cap schedules, and a tip that moves restamps the grace out from under it
-  (ludics-lite#175).
+**The harness can kill a backgrounded `merge --wait` well before its ceiling** (seen at about
+40 min; `bg-run.sh wait` reads that kill as `DIED`). Re-read the merge state over REST (`gh pr view
+--json state,mergedAt,headRefOid`) and re-arm the wait. Never conclude that the merge failed.
 
-Only the newest **completed** run of each workflow and event is judged, the same `filter=latest`
-semantics the check lookup asks for: a re-triggered invocation supersedes its own cancelled
-predecessor, while one file triggered on both `push` and `pull_request` produces two independent
-runs that are both judged — and a queued run is never folded away at all, since supersession is
-something that happens to a run that stopped. The advisory list is a deny-list of check, job and workflow names in all directions — a run
-whose red is explained entirely by advisory jobs is not a red build signal, since the gate
-already dropped those checks on purpose. A run list that cannot be read is exit 3 even under a
-pending check: an unread run list cannot rule out a red that no check run will ever carry.
+**A red you judge a flake** gets one retry: `merge --wait --rerun-failed-once` reruns the failed
+jobs once and merges a green rerun. A red again is the ordinary refusal.
 
-No hand re-check, and no `--wait` needed for any of it: without one the same window is exit 4, not
-0. The knob is there for a repo whose runs take longer than five minutes to appear.
+**A look at the head's runs, a re-run by hand and a job's log go through `rerun`**, never through
+a `gh run` loop of your own, which passes no polling budget:
 
-The trap that remains is at the other end of the hold: **the harness can kill a backgrounded
-`merge --wait` well before its ceiling** (observed twice at ~40 min). The correct response is to
-re-read merge state over REST (`gh pr view --json state,mergedAt,headRefOid`) and re-arm the wait
-(`bg-run.sh wait` reads that kill as `DIED`) — never to conclude the merge failed, and never to
-reach for `--allow-no-verdict` because the waiter died.
+```bash
+~/.claude/skills/ship-pr/scripts/pr-review.sh rerun <owner>/<repo>#<pr>              # the head's runs
+~/.claude/skills/ship-pr/scripts/pr-review.sh rerun <owner>/<repo>#<pr> <run-id>...  # re-run their failed jobs
+pr-review.sh rerun <pr> jobs <run-id>              # latest attempt's job status and conclusion
+pr-review.sh rerun <pr> failed-jobs <run-id>       # red jobs only
+pr-review.sh rerun <pr> job-log <run-id> <job-id> [tail-lines]  # a completed red job's log tail
+pr-review.sh rerun <pr> wait <run-id> [seconds]    # until the run finishes, then rerun <pr> <run-id>
+```
 
-`--allow-no-verdict` merges unread, loudly on stdout and stderr. It is acceptable only when the
-verdict could tell you nothing you have not established yourself: a doc-only diff, or a shell-only
-one whose script you ran locally on the **exact rebased tree** you are merging — a rebase is a new
-tree, and "I tested it earlier" is the stale test claim of #745. It is not for "CI is slow today";
-that is the day it exists to refuse.
+`rerun <pr> wait` is a build observer: stop the PR's `checks --wait` or `merge --wait` before
+starting it. The log of any other job is `gh api repos/<owner>/<repo>/actions/jobs/<job-id>/logs
+--allow-escape-sequences > <file>`; without the flag gh leaves an empty file for a coloured log.
 
-`cancelled` is deliberately neither red nor green — a cancel is a job that was stopped, not one
-that found something. A matrix left at GitHub's default `fail-fast: true` cancels its siblings when
-one leg fails; that leg's failure is the red the gate reports (exit 1), and the cancelled siblings
-are the information `fail-fast: false` keeps. Any other cancel comes from a superseding push or a
-manual stop, and re-running is what turns it into an answer; it is exit 4 like a running job, and
-`--allow-no-verdict` is no more acceptable for it.
+**Awaiting CI is `checks --wait`'s job, never `gh run watch`'s.** `checks <pr>` reads the same
+gate without merging, and its last line is `checks: verdict=<v>`. A conflict is exit 4 there
+(`verdict=conflict`), and no wait resolves it: merge the base in and push. Its `--wait` settles on
+the checks `merge` requires, so an advisory job still running does not hold it and no other
+observer is needed beside it. Add
+`--settle` to see every red of a push before fixing them in one push, or `--check '<ERE>'` to wait
+on one job's verdict while a slower one runs. For a single run that is not a PR's, `retry run watch
+<owner>/<repo>#<run-id>` prints one verdict line.
 
-`--require-green` is the opposite hatch: it makes `absent` a refusal too (exit 4), and so is a
-green made only of `skipped` and `neutral` checks — nothing failed, but no build ran — for the
-close-out merges of *When the loop ends*, which rest on the record rather than on a 👍 and so must
-have READ a passing build rather than found nothing red. It also refuses `--auto` and a base
-with a merge queue (where `gh pr merge` is an enqueue, landing later on whatever head the PR has
-then; read before the wait and again right before the merge call), and when required checks turn
-the call into a deferred auto-merge anyway it disables that again and exits 1: a close-out merge
-lands the gated head now or not at all. With `--wait` it holds, like the ordinary gate, through
-the run-creation grace and then for the verdict. Its refusals have no "drop the flag" way out: a
-head that genuinely runs no build (path filters) gets one dispatched onto it (`gh workflow run
-<workflow> --ref <branch>`), or the merge goes to the maintainer with the record on the PR — the
-path-filter allowance the ordinary gate gives is exactly what a merge without a 👍 does not get.
+**The polling budget** is shared by every observer. A PR has one review observer (`watch`) and one
+build observer (`checks --wait`, `merge --wait` or `rerun <pr> wait`), and `base --wait` has one
+per branch: a second exits 2 naming the first's pid, so wait on that one. A call GitHub refuses on
+quota is exit 3, never a verdict, and sets a hold for every `pr-review.sh` on the host. Do not
+re-arm sooner because of it: the next call waits out the same hold.
 
-Whatever the verdict, the merge is bound to the head it was read for: `merge` passes
-`--match-head-commit` with that SHA, so a push after the last head re-read makes the
-merge refuse (exit 1, naming the SHA it read) instead of landing a head nothing has read. Re-run
-`merge`; it reads the gate again.
+A platform the PR matrix skips is its scheduled run's to cover. Dispatch that run on the head, and
+cite it, only when the change needs that platform's evidence: it fixes a failure the platform
+reported, or changes behavior only that platform exercises. `checks` and `merge` then wait on the
+dispatched run, unless the advisory list names its jobs, and it sits on the head until a re-push:
+cancelled, it holds the merge (exit 7) and `--wait` does not rerun it. A brief that asks for a
+dispatch says so.
 
-Run `checks` on its own — same verdicts, same exit codes, no merge — whenever you want the build
-signal without acting on it, such as before asking the reviewer for another round.
-
-**Reading a job's log.** For a completed red job of the head, `rerun <pr> job-log` (above): inside
-the budget, it prints a tail with terminal escapes stripped and names on stderr the file holding
-the log as read, escapes kept. Any other job: `gh api repos/<owner>/<repo>/actions/jobs/<job-id>/logs
---allow-escape-sequences > <file>`, while the rest of the run still goes (`gh run view --log-failed`
-waits for all of it). Without the flag gh refuses a log carrying ANSI colours, dune's among them,
-and leaves an empty file with the refusal on stderr: a `wc -l` of 0 means the flag, not an empty log.
-
-**Awaiting CI is `checks --wait`'s job, never `gh run watch`'s.** Raw `gh run watch` streamed
-~168k tokens of progress redraws into one session, and its nonzero exit on a run that concluded
-FAILURE carries no HTTP status, so a retry loop reads a workflow verdict as transport — the
-2026-08-29 wave re-watched a completed FAILED run four times and then reported "the API never
-answered". Use `checks <pr> --wait` for a PR's build signal, with a heartbeat that names the
-checks still running instead of redraws. It settles on the checks `merge` requires, every check
-the advisory list does not name (#1026): green once they are, with an advisory job still queued
-or running; red at the first required red; a required `needs:` job not started yet still waited
-for. Expired, it says the wait is spent and exits 4. So no workflow observer is needed beside it,
-and none is killed by hand when the required checks pass. To see every red of a push at once and
-fix them in one push, add `--settle`: a red then waits until no required check is still running,
-exit 1 as before, and a bound that expires first names the checks still running (#1039). Its
-boundary is in `prreview/checks.py`'s header. To wait on one job's
-verdict while a slower one runs, add `--check '<ERE>'`: only the check runs whose name the ERE
-matches are judged, advisory ones included, with the same budget and exit statuses. A selection
-that matches nothing is held while a run is in flight and refused with exit 2 after, never green;
-`merge` takes no `--check`, since its gate is never a subset. For a single run, `retry run watch
-<owner>/<repo>#<run-id>` is safe: the script does not forward it to gh but executes a quiet await
-— one verdict line; run FAILED is exit 1, transport exit 3, no verdict exit 4. Name the repo in
-the argument here for the same reason as everywhere else; this await was simply the first place
-the cwd stopped being a source (ludics-lite#74 — a background shell that had started in another
-project's worktree awaited a run id from this one, and the 404 came back as a verdict about the
-run). A bare id is accepted only with `-R owner/name` or `REPO=`, and refused with exit 2
-otherwise; a run/repo pair the API rejects is exit 2 too, never the exit 1 that reads as red.
-
-A platform the PR matrix skips is its scheduled run's to cover: a PR neither waits on that run
-nor dispatches it by default. Dispatch it on the head, and cite the run, only when the change
-needs that platform's evidence — it fixes a failure the platform reported, or changes behavior
-only that platform exercises. A dispatched run puts its check runs on the head, so `checks` and
-`merge` then wait on it: close to an hour for a Windows leg (ludics-lite#337). Where the advisory
-list names its jobs they do not, past a minute's settle: whoever needs the result waits with
-`checks --wait --check '<ERE>'`.
+How each verdict is reached, and the knobs (`SHIP_PR_*`), are in `pr-review.sh`'s header and the
+module headers under `lib/ludics/prreview/`: `gate.py`, `merge.py`, `runners.py`, `checks.py`,
+`rerun.py`, `budget.py`.
 
 ### How stale the base has grown
 
