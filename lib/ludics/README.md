@@ -426,6 +426,11 @@ fleetworker/workers.py:cmd_unstick
 fleetworker/workers.py:cmd_ls
     issue-wave/scripts/test-fleet-worker.sh "launch /" "failure verdicts"
 
+fleetworker/workers.py:STAMP_ERE fleetworker/stream.py
+    issue-wave/scripts/test-fleet-worker.sh usage
+    lib/ludics/tests/test_fleetworker_stream.py
+    issue-wave/scripts/test-cache-misses.py
+
 fleetworker/suitecalls.py
     issue-wave/scripts/test-fleet-worker.sh "section call listing"
     lib/ludics/tests/test_fleetworker_suitecalls.py

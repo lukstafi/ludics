@@ -3,9 +3,11 @@
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 SCRIPT = Path(__file__).with_name('cache-misses.py')
@@ -264,9 +266,17 @@ def agy_active(index, conversation='c1'):
 
 FAKE_SSH = """#!/bin/sh
 # ssh -o K=V... HOST CMD: the command line runs here, as ssh's remote shell would run it, under the
-# fixture home that stands for HOST's.
+# fixture home that stands for HOST's: the far box of fleet-worker.sh's `stream`, reached through its
+# own run_on. Each HOST asked is logged.
 while [ "$1" = -o ]; do shift 2; done
 host=$1; shift
+echo "$host" >> "$FAKE_HOMES/../ssh.log"
+# slow: never answers, and a descendant in a session of its own keeps the pipes open after the kill.
+if [ "$host" = slow ]; then
+  perl -MPOSIX -e 'POSIX::setsid(); sleep 60' & echo $! > "$FAKE_HOMES/../escaped.pid"
+  echo $$ > "$FAKE_HOMES/../slow.pid"
+  exec sleep 60
+fi
 [ -d "$FAKE_HOMES/$host" ] || { echo "ssh: connect to host $host port 22: Operation timed out" >&2; exit 255; }
 HOME="$FAKE_HOMES/$host" exec sh -c "$*"
 """
@@ -287,7 +297,7 @@ class AgyCache(unittest.TestCase):
         (bin_dir / 'ssh').chmod(0o755)
         self.env = dict(os.environ, PATH=f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
                         FAKE_HOMES=str(self.root / 'homes'), HOME=str(self.root / 'homes' / 'here'),
-                        ISSUE_WAVE_STATE='$HOME/.local/state/issue-wave')
+                        ISSUE_WAVE_STATE='$HOME/.local/state/issue-wave', FLEET_LOCAL_BOX='here')
 
     def write(self, path, entries):
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -384,9 +394,64 @@ class AgyCache(unittest.TestCase):
         self.assertIn('in 2 agy streams (2 worker, 0 plan, 0 review)', out)
         self.assertIn('  t1 w-1: 2 steps, 2 processes, read 50%', out)
         self.assertIn('  t1 w-1 (w-1-20261203T120000Z-4242): 1 steps', out)
-        self.assertIn('unread: t3 w-3: ssh gone: ssh: connect to host gone port 22: Operation timed out', out)
+        self.assertIn('unread: t3 w-3: stream gone: STREAM UNREACHABLE gone', out)
         self.assertIn('unread: t4 w-4: no stream on far', out)
         self.assertNotIn('t5', out)
+
+    def test_a_host_that_does_not_answer_in_time_is_unread_and_the_rest_reported(self):
+        self.worker('t1', 'w-1', 'here', [agy_init(), agy_step(1, 0, 25000)])
+        self.rows.append({'task': 't2', 'fields': {'kind': 'gemini', 'transport': 'cli', 'worker': 'w-2',
+                                                   'agent_host': 'slow'}})
+        self.env['CACHE_MISSES_STREAM_TIMEOUT'] = '3'
+        self.addCleanup(self.kill_escaped)
+        began = time.monotonic()
+        rc, out = self.run_report()
+        # The escaped holder of the pipes was abandoned, not waited out ...
+        self.assertLess(time.monotonic() - began, 30, out)
+        self.assertTrue((self.root / 'escaped.pid').exists(), out)
+        # ... and the stalled ssh itself, in the read's process group, was killed.
+        slow = int((self.root / 'slow.pid').read_text())
+        for _ in range(50):
+            # Gone, or a zombie: an init that reaps no orphans (some containers) leaves the killed one so.
+            state = subprocess.run(['ps', '-o', 'stat=', '-p', str(slow)], capture_output=True,
+                                   text=True).stdout.strip()
+            if not state or state.startswith('Z'):
+                break
+            time.sleep(0.1)
+        else:
+            self.fail(f'the stalled ssh (pid {slow}) outlived the read')
+        self.assertEqual(rc, 1, out)
+        self.assertIn('  t1 w-1: 1 steps', out)
+        self.assertIn('unread: t2 w-2: stream slow: no answer in 3 s', out)
+
+    def kill_escaped(self):
+        for name in ('escaped.pid', 'slow.pid'):
+            try:
+                os.kill(int((self.root / name).read_text()), signal.SIGKILL)
+            except (OSError, ValueError):
+                pass
+
+    def test_a_timeout_that_is_not_whole_seconds_refuses_agy_alone(self):
+        self.worker('t1', 'w-1', 'here', [agy_init(), agy_step(1, 0, 25000)])
+        self.env['CACHE_MISSES_STREAM_TIMEOUT'] = '30s'
+        rc, out = self.run_report()
+        self.assertEqual(rc, 2, out)
+        self.assertIn("CACHE_MISSES_STREAM_TIMEOUT must be a positive whole number of seconds, not '30s'", out)
+        done = subprocess.run([sys.executable, '-I', str(SCRIPT), '--projects', str(self.root / 'none')],
+                              capture_output=True, text=True, env=self.env)
+        self.assertNotIn('Traceback', done.stderr)
+        self.assertNotIn('CACHE_MISSES_STREAM_TIMEOUT', done.stdout + done.stderr)
+
+    def test_a_worker_two_rows_name_is_read_once_under_both_tasks_and_unread(self):
+        self.worker('t1', 'w-1', 'here', [agy_init(), agy_step(1, 0, 25000)])
+        self.rows.append({'task': 't2', 'fields': {'kind': 'gemini', 'transport': 'cli', 'worker': 'w-1',
+                                                   'agent_host': 'here'}})
+        rc, out = self.run_report()
+        self.assertEqual(rc, 1, out)
+        self.assertIn('in 1 agy streams (1 worker, 0 plan, 0 review)', out)
+        self.assertIn('  t1,t2 w-1: 1 steps', out)
+        self.assertIn('unread: t1,t2 w-1: 2 board rows name this worker on here; its usage is not split between them',
+                      out)
 
     def test_a_record_of_this_name_from_another_box_is_not_read_here(self):
         # The board says far; this box's record of the same name says otherwise: ssh far, which has none.
@@ -394,7 +459,27 @@ class AgyCache(unittest.TestCase):
         (self.root / 'homes' / 'far').mkdir(parents=True)
         rc, out = self.run_report()
         self.assertEqual(rc, 1, out)
-        self.assertIn(f"unread: t1 w-1: ssh far: no state directory {self.far}", out)
+        self.assertIn(f"unread: t1 w-1: stream far: STREAM UNKNOWN far: no state directory {self.far}", out)
+
+    def test_the_box_fleet_local_box_names_is_read_here_never_over_ssh(self):
+        # Locality is fleet-worker.sh's (FLEET_LOCAL_BOX), not the record's meta.
+        self.worker('t1', 'w-1', 'here', [agy_init(), agy_step(1, 0, 25000)], box='elsewhere')
+        self.worker('t2', 'w-2', 'far', [agy_init(), agy_step(1, 0, 8000)], state=self.far)
+        rc, out = self.run_report()
+        self.assertEqual(rc, 0, out)
+        self.assertIn('  t1 w-1: 1 steps', out)
+        self.assertIn('  t2 w-2: 1 steps', out)
+        self.assertEqual((self.root / 'ssh.log').read_text(), 'far\n')
+
+    def test_state_names_the_state_directory_the_streams_are_read_from(self):
+        other = self.root / 'other-state'
+        self.worker('t1', 'w-1', 'here', [agy_init(), agy_step(1, 0, 25000)], state=other)
+        rc, out = self.run_report()
+        self.assertEqual(rc, 1, out)
+        self.assertIn(f'unread: t1 w-1: stream here: STREAM UNKNOWN here: no state directory {self.state}', out)
+        rc, out = self.run_report('--state', str(other))
+        self.assertEqual(rc, 0, out)
+        self.assertIn('  t1 w-1: 1 steps', out)
 
     def test_a_local_host_is_this_box_whatever_its_record_calls_it(self):
         # prep keeps `local` on the row; launch writes the box's fleet name into the meta.
@@ -429,7 +514,7 @@ class AgyCache(unittest.TestCase):
         self.assertEqual(rc, 1, out)
         self.assertIn('  t1 w-1 (w-1-20261203T120000Z-4242): 1 steps', out)
         self.assertIn('  t3 w-3: 1 steps', out)
-        self.assertIn('unread: t1 w-1: cat workers/w-1/stream.jsonl on far exit 1', out)
+        self.assertIn('unread: t1 w-1: workers/w-1/stream.jsonl on far: read exit 1', out)
         self.assertRegex(out, r'unread: t2 plan plan\.jsonl: cannot read \S+plan\.jsonl: Permission denied')
 
     def test_a_missing_current_stream_is_unread_whatever_archives_it_has(self):
@@ -443,7 +528,7 @@ class AgyCache(unittest.TestCase):
         self.assertEqual(rc, 1, out)
         self.assertIn('  t-here w-here (w-here-20261203T120000Z-7): 1 steps', out)
         self.assertIn('  t-far w-far (w-far-20261203T120000Z-7): 1 steps', out)
-        self.assertIn(f"unread: t-here w-here: no stream under {self.state / 'workers' / 'w-here'}", out)
+        self.assertIn('unread: t-here w-here: no stream on here', out)
         self.assertIn('unread: t-far w-far: no stream on far', out)
 
     def test_reviews_are_read_beside_the_wave_file_named(self):

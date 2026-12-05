@@ -35,6 +35,7 @@ VERBS = (
     "attach",
     "status",
     "log",
+    "stream",
     "unstick",
     "close",
     "ls",
@@ -121,6 +122,11 @@ def run_verb(cfg: Config, verb: str, rest: list[str]) -> int:
             return workers.cmd_status(cfg, rest)
         case "log":
             return workers.cmd_log(cfg, rest)
+        case "stream":
+            # Imported in its arm, as `wave` imports its modules: the import line stays untouched.
+            from ludics.fleetworker import stream
+
+            return stream.cmd_stream(cfg, rest)
         case "unstick":
             return workers.cmd_unstick(cfg, rest)
         case "close":

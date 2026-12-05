@@ -55,11 +55,12 @@ NO cache-write field, so nothing here is a write. The streams:
                under the state directory of its `agent_host`, where every `unstick` appends its new
                process (one `init` event each, so the stream is the worker's whole life), plus each
                `replaced/<worker>-<stamp>-<pid>/` record a `launch --replace` archived (a fresh
-               conversation, read as its own stream). Read here when the host is `local` or this
-               box's record says `box=<agent_host>` in its meta, else over `ssh <agent_host>`, one
-               connection a host. The state directory is --state, else ISSUE_WAVE_STATE, else
-               `$HOME/.local/state/issue-wave`, a leading literal `$HOME/` expanded on the box read,
-               as fleet-worker.sh's prelude sends it;
+               conversation, read as its own stream). Read through `fleet-worker.sh stream
+               <agent_host> <worker>... --archives`, one call a host: which box is this one, where a
+               box keeps its state (ISSUE_WAVE_STATE, which --state sets for the call) and which
+               archives are a worker's own are that verb's rules, not restated here (ludics#1474).
+               A host that has not answered in 300 s (CACHE_MISSES_STREAM_TIMEOUT, whole seconds) is
+               unread;
   plan         a row's `plan_dir`'s `*.jsonl` (peer-plan.sh's planner and critique runs), on this
                box only, the coordinator's;
   review       `reviews/*.run.json` (`wave review`'s reviewer runs) in the wave directory, the one
@@ -84,8 +85,10 @@ of input; agy reports no cache-write field`, `compactions: <c> checkpoints, <b> 
 `  <label>: <s> steps, <p> processes, read <x>%, uncached <u>, output <o>, peak context <k>,
 <m> misses, <c> compactions`. --list adds `<label> step=<i> prev=<tokens> read=<tokens>
 uncached=<tokens> <cause>` per miss. A stream that could not be read is an `unread: <label>:
-<why>` line: a box that did not answer, a file that could not be read whole, a worker whose
-current stream is missing (whatever archives it has), a Gemini row naming no worker or host. Exit 0 when every stream the board names was read, 1 when one was not (or the board
+<why>` line: a box whose `stream` read failed (its last stderr line), a file that could not be read
+whole, a worker whose current stream is missing (whatever archives it has), a Gemini row naming no
+worker or host, a worker two rows name on one host (read once, under both tasks: `<t1>,<t2>
+<worker>`). Exit 0 when every stream the board names was read, 1 when one was not (or the board
 or --wave-dir was not WAVE's, or not read), 2 on a usage error.
 """
 import argparse
@@ -94,7 +97,8 @@ import json
 import os
 from pathlib import Path
 import re
-import shlex
+import shutil
+import signal
 import subprocess
 import sys
 
@@ -211,18 +215,14 @@ def cost_line(cost):
 
 MIN_CONTEXT = 20000
 NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]*')
-SSH = ['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15']
-DEFAULT_STATE = '$HOME/.local/state/issue-wave'
-# The far side of a remote read, `sh -s -- <state> <worker>...`: the state directory as the
-# coordinator configured it (a leading literal `$HOME/` expanded there, as fleet-worker.sh's prelude
-# does), then each worker's record and every `replaced/<worker>-*` candidate, each file behind a line
-# `\x1e<worker> <path>` and after it `\n\x1d<cat's exit status>` (a raw control byte never occurs in a
-# JSON line). Which candidates are the worker's own archives is decided here, not there.
-EMIT = ('s=$1; shift; case $s in \'$HOME/\'*) s="$HOME/${s#\\$HOME/}";; esac\n'
-        'cd "$s" 2>/dev/null || { echo "no state directory $s" >&2; exit 3; }\n'
-        'for n; do for f in "workers/$n/stream.jsonl" "replaced/$n"-*/stream.jsonl; do\n'
-        '  [ -f "$f" ] || continue; printf \'\\036%s %s\\n\' "$n" "$f"; cat "$f"; rc=$?; printf \'\\n\\035%s\\n\' "$rc"\n'
-        'done; done\n')
+FLEET_WORKER = Path(__file__).with_name('fleet-worker.sh')
+
+
+def fleet_worker(*args):
+    """fleet-worker.sh's argv: started directly, or under native Windows Python (Git Bash) through
+    the bash on PATH, since Windows cannot start a `#!` script (as ludics.proc.command_argv does)."""
+    shell = shutil.which('bash') if os.name == 'nt' else None
+    return ([shell] if shell else []) + [str(FLEET_WORKER), *args]
 
 def agy_cause(tool):
     if tool is None:
@@ -289,24 +289,6 @@ def scan_agy(text):
     return (stats, misses, compactions) if stats['steps'] else None
 
 
-def split_records(text):
-    """The `\\x1e<worker> <path>` sections of a remote read, as (worker, path, text, cat's status):
-    a section with no status trailer (the connection cut it short) has status None."""
-    out = []
-    for part in text.split('\x1e')[1:]:
-        head, _, body = part.partition('\n')
-        worker, _, path = head.partition(' ')
-        body, mark, status = body.rpartition('\n\x1d')
-        out.append((worker, path, body, status.strip() if mark else None))
-    return out
-
-
-def archive_of(worker, directory):
-    """Whether a `replaced/` directory is this worker's archive: `<worker>-<UTC stamp>-<pid>`, the
-    name `launch --replace` gives it, so `w-1` does not take `w-1-followup`'s."""
-    return re.fullmatch(re.escape(worker) + r'-\d{8}T\d{6}Z-\d+', directory) is not None
-
-
 def read_local(path):
     try:
         return path.read_text(errors='replace'), None
@@ -314,64 +296,85 @@ def read_local(path):
         return None, f'cannot read {path}: {e.strerror or e}'
 
 
-def worker_streams(rows, state, local_state):
-    """(label, kind, text) for each Gemini worker's streams, and (label, why) for each unread one."""
-    found, unread, remote = [], [], {}
-    for task, worker, host in rows:
-        label = f'{task} {worker}'
-        record = local_state / 'workers' / worker
-        box = None
-        if host != 'local':
-            meta, _ = read_local(record / 'meta')
-            box = next((l[4:] for l in (meta or '').split('\n') if l.startswith('box=')), None)
-        if host != 'local' and box != host:
-            remote.setdefault(host, []).append((task, worker))
-            continue
-        archives = sorted(p for p in local_state.glob(f'replaced/{worker}-*/stream.jsonl')
-                          if archive_of(worker, p.parent.name) and p.is_file())
-        current = record / 'stream.jsonl'
-        if not current.is_file():
-            unread.append((label, f'no stream under {record}'))
-        for p in ([current] if current.is_file() else []) + archives:
-            text, why = read_local(p)
-            sub = label + ('' if p.parent == record else f' ({p.parent.name})')
-            if why:
-                unread.append((sub, why))
-            else:
-                found.append((sub, 'worker', text))
-    for host, names in sorted(remote.items()):
-        labels = {w: f'{t} {w}' for t, w in names}
-        command = ' '.join(shlex.quote(w) for w in ['sh', '-s', '--', state] + [w for _, w in names])
+def read_host(host, names, env, timeout):
+    """One `stream` call, bounded: past `timeout` seconds its whole process group (the ssh under it
+    included) is killed and the host reads as unanswered, so one stalled box never holds the report.
+    The drain after the kill is bounded too (5 s, as ludics.proc.run_tool's): a descendant that left
+    the group with a pipe open is abandoned with its pipes closed."""
+    try:
+        proc = subprocess.Popen(fleet_worker('stream', host, '--archives', '--', *names), stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True, errors='replace', env=env, start_new_session=True)
+    except OSError as e:
+        return subprocess.CompletedProcess([], 127, '', str(e))
+    try:
+        out, errs = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        if os.name == 'nt':
+            # No process groups: the tree under the bash launcher goes by taskkill, as ludics.proc's.
+            subprocess.run(['taskkill', '/T', '/F', '/PID', str(proc.pid)], stdin=subprocess.DEVNULL,
+                           capture_output=True, check=False)
+            proc.kill()
+        else:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                proc.kill()
         try:
-            done = subprocess.run(SSH + [host, command], input=EMIT, capture_output=True, text=True,
-                                  errors='replace', timeout=300)
-        except (OSError, subprocess.TimeoutExpired) as e:
-            unread += [(labels[w], f'ssh {host}: {e}') for _, w in names]
-            continue
-        if done.returncode != 0:
-            why = (done.stderr.strip().splitlines() or [f'exit {done.returncode}'])[-1]
-            unread += [(labels[w], f'ssh {host}: {why}') for _, w in names]
-            continue
+            proc.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            for pipe in (proc.stdout, proc.stderr):
+                pipe.close()
+            proc.wait()
+        return subprocess.CompletedProcess([], 124, '', f'no answer in {timeout} s')
+    return subprocess.CompletedProcess([], proc.returncode, out, errs)
+
+
+def worker_streams(rows, state, timeout):
+    """(label, kind, text) for each Gemini worker's streams, and (label, why) for each unread one:
+    one `fleet-worker.sh stream` call a host, its records (one JSON object a line) read as given.
+    A worker two rows name on one host is read once, labelled with both tasks, and is unread too:
+    its usage cannot be split between them."""
+    found, unread, hosts = [], [], {}
+    for task, worker, host in rows:
+        hosts.setdefault(host, {}).setdefault(worker, []).append(task)
+    for host, workers in sorted(hosts.items()):
+        unread += [(f"{','.join(tasks)} {w}", f'{len(tasks)} board rows name this worker on {host}; its usage is '
+                    'not split between them') for w, tasks in workers.items() if len(tasks) > 1]
+    env = dict(os.environ, ISSUE_WAVE_STATE=state) if state else None
+    for host, workers in sorted(hosts.items()):
+        labels = {w: f"{','.join(tasks)} {w}" for w, tasks in workers.items()}
+        done = read_host(host, list(labels), env, timeout)
         got = set()
-        for worker, path, body, status in split_records(done.stdout):
-            parent = path.split('/')[-2] if path.count('/') >= 2 else ''
-            archived = path.startswith('replaced/')
-            if worker not in labels or archived and not archive_of(worker, parent):
+        for line in done.stdout.split('\n') if done.returncode in (0, 1) else []:
+            try:
+                rec = json.loads(line) if line else None
+            except ValueError:
+                rec = None
+            if not isinstance(rec, dict) or rec.get('worker') not in labels:
                 continue
-            if not archived:
+            worker, archive = rec['worker'], rec.get('archive')
+            if archive is None:
                 got.add(worker)
-            sub = labels[worker] + (f' ({parent})' if archived else '')
-            if status != '0':
-                unread.append((sub, f'cat {path} on {host} ' + ('was cut short' if status is None else f'exit {status}')))
+            sub = labels[worker] + (f' ({archive})' if archive else '')
+            if rec.get('read') is True and isinstance(rec.get('text'), str):
+                found.append((sub, 'worker', rec['text']))
+            elif rec.get('why') == 'absent':
+                unread.append((sub, f'no stream on {host}'))
             else:
-                found.append((sub, 'worker', body))
-        unread += [(labels[w], f'no stream on {host}') for _, w in names if w not in got]
+                unread.append((sub, f"{rec.get('path')} on {host}: {rec.get('why')}"))
+        why = (done.stderr.strip().splitlines() or [f'fleet-worker.sh stream exit {done.returncode}'])[-1]
+        unread += [(label, f'stream {host}: {why}') for w, label in labels.items() if w not in got]
     return found, unread
 
 
 def agy_main(args):
     if not args.wave or not NAME.fullmatch(args.wave):
         print('cache-misses: --agy needs --wave <wave name>', file=sys.stderr)
+        return 2
+    timeout = os.environ.get('CACHE_MISSES_STREAM_TIMEOUT') or '300'
+    if not re.fullmatch(r'[1-9][0-9]*', timeout):
+        print(f'cache-misses: CACHE_MISSES_STREAM_TIMEOUT must be a positive whole number of seconds, not {timeout!r}',
+              file=sys.stderr)
         return 2
     if args.board:
         try:
@@ -380,7 +383,7 @@ def agy_main(args):
             print(f'cache-misses: cannot read the board {args.board}: {e}', file=sys.stderr)
             return 1
     else:
-        done = subprocess.run([str(Path(__file__).with_name('fleet-worker.sh')), 'board', 'show', args.wave, '--json'],
+        done = subprocess.run(fleet_worker('board', 'show', args.wave, '--json'),
                               capture_output=True, text=True)
         try:
             board = json.loads(done.stdout) if done.returncode == 0 else None
@@ -393,7 +396,8 @@ def agy_main(args):
     if not isinstance(board, dict) or board.get('wave') != args.wave or not isinstance(board.get('tasks'), list):
         print(f'cache-misses: {args.board} is not the board of {args.wave}', file=sys.stderr)
         return 1
-    state = args.state or os.environ.get('ISSUE_WAVE_STATE') or DEFAULT_STATE
+    # The wave directory is this box's own: --state, else ISSUE_WAVE_STATE, else the default, as a path here.
+    state = args.state or os.environ.get('ISSUE_WAVE_STATE') or '$HOME/.local/state/issue-wave'
     local_state = Path(os.path.expanduser('~') + state[len('$HOME'):] if state.startswith('$HOME/') else state)
     wave_dir = args.wave_dir or local_state / args.wave
     if args.wave_dir:
@@ -418,7 +422,7 @@ def agy_main(args):
                 unread.append((task, 'no worker or agent_host on its row'))
         if fields.get('plan_dir'):
             plans.append((task, Path(fields['plan_dir'])))
-    streams, missed = worker_streams(rows, state, local_state)
+    streams, missed = worker_streams(rows, args.state, int(timeout))
     unread += missed
     others = [(f'{task} plan {p.name}', 'plan', p) for task, d in plans for p in sorted(d.glob('*.jsonl'))]
     others += [(f'review {p.name}', 'review', p) for p in sorted((wave_dir / 'reviews').glob('*.run.json'))]
