@@ -266,7 +266,10 @@ while [ $# -gt 0 ]; do
     ;;
   --)
     if [ -z "$CMD_MODE" ] && [ -z "$have_suite" ]; then
-      die "a \`--\` ends the options only in the command form, after --command: $(shell_join "$SELF" --command ${OPTS[@]+"${OPTS[@]}"} "$@")"
+      # Two retries, since which was meant is not ours to guess: the suite form (the working
+      # tree's suite) drops the `--`; the command form runs the run tree's copy of a checkout file.
+      shift
+      die "a \`--\` ends the options only in the command form, after --command; for the working tree's suite, drop the \`--\`: $(shell_join "$SELF" ${OPTS[@]+"${OPTS[@]}"} "$@") (or for the command form, which runs the run tree's copy of a checkout file unless --also carries it: $(shell_join "$SELF" --command ${OPTS[@]+"${OPTS[@]}"} -- "$@"))"
     fi
     [ -n "$CMD_MODE" ] || break
     shift

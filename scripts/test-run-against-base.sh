@@ -50,8 +50,8 @@
 #     whose first suite argument is a bare `--` exits 125 with the corrected command without `--`
 #     and the `--command` verbatim form (#1296, #1338);
 #   - the options may come before the suite path or --command as well as after (#1449): leading
-#     options with neither, or with a `--` but no --command, exit 125 with the usage or the
-#     corrected --command form;
+#     options with neither exit 125 with the usage, and with a `--` but no --command, with both
+#     retries (the suite form without the `--`, and --command);
 #   - --command runs a project's runner (a PATH program, or the run tree's copy of a checkout
 #     file, the working tree's only when --also carries it) from the root of the run's tree, its
 #     argv after the required `--` verbatim; the malformed forms, a program not found or not
@@ -343,9 +343,11 @@ else
 fi
 run_rab --base fixed -- ./test-toy.sh one
 if [ "$rc" -eq 125 ] \
-  && grep -qF -- 'ends the options only in the command form, after --command:' <<<"$out" \
+  && grep -qF -- 'ends the options only in the command form, after --command;' <<<"$out" \
+  && grep -qF -- 'drop the `--`: ' <<<"$out" \
+  && grep -qF -- 'run-against-base.sh --base fixed ./test-toy.sh one (or' <<<"$out" \
   && grep -qF -- '--command --base fixed -- ./test-toy.sh one' <<<"$out"; then
-  ok "...and a \`--\` after them with no --command exits 125 with the corrected --command form"
+  ok "...and a \`--\` after them with no --command exits 125 with both retries: the suite form without it, and --command"
 else
   ko "options then -- with no --command: rc=$rc -- $out"
 fi
