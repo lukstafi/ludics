@@ -78,11 +78,10 @@ run, on that backend for a GPU red, judges the tip, and starts at once since the
 Only a red there takes the path below: a run that predates the merged fix of a known flake is
 not a regression to re-prove. Without such a merge, in order:
 1. **Rerun the failed jobs once**, to rule out a flake. For a CI red: `pr-review.sh rerun tip
-   <owner/repo> <branch> <run id>` (with `--all` when the report names no failed job, a startup
-   failure); it refuses a run that is no longer the tip's, whose new tip's own run, awaited with
-   `base --wait`, is then the rerun. The rerun is a new attempt, so judge that attempt and not the
-   red already read: once `pr-review.sh rerun tip <owner/repo> <branch>` lists the attempt gone
-   up (or a moved tip, whose own run `base --wait` then judges), await it with `pr-review.sh retry run watch <owner/repo>#<run id>`. Green, it was a
+   <owner/repo> <branch> <run id>` (`--all` when the report names no failed job, a startup
+   failure). The rerun is a new attempt, so judge that attempt and not the red already read: once
+   the listing its output names shows the attempt gone up, await it with `pr-review.sh retry run
+   watch <owner/repo>#<run id>`. Green, it was a
    flake: `resume-launches` on the integration loop's next green verdict, which is about the
    CURRENT tip by the rule above (the tip's own run, or an integration record at it), so every
    merge landed meanwhile is in it. **A local cc-loop run reruns only what failed** (the GPU
