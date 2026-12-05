@@ -17,8 +17,11 @@ set -uo pipefail
 # Unset ambient GITHUB_ACTIONS and repo-local git variables so plain vs Actions output and
 # scratch-repo git writes are isolated from the caller's environment and index.
 unset GITHUB_ACTIONS
-unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES \
-  GIT_COMMON_DIR GIT_IMPLICIT_WORK_TREE GIT_GRAFT_FILE GIT_SHALLOW_FILE
+# Git's repository-local variables as `git rev-parse --local-env-vars` lists them, GIT_CONFIG_COUNT
+# and GIT_CONFIG_PARAMETERS among them (#1437); the five that redirect a write are named outright
+# too, so a failed probe cannot leave them set.
+# shellcheck disable=SC2046 # one variable name per word
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY $(git rev-parse --local-env-vars)
 HERE=$(cd "$(dirname "$0")" && pwd -P)
 ROOT=$(cd "$HERE/.." && pwd -P)
 CB="$HERE/check-bidi-controls.sh"

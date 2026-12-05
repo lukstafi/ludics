@@ -170,6 +170,12 @@ unset lib_predefined
 export SHIP_PR_TEST_SOURCE_ONLY=1
 export SHIP_PR_API_ATTEMPTS=1
 export SHIP_PR_API_BACKOFF=0
+# A git hook or `git rebase --exec` exports git's repository-local variables (GIT_DIR, GIT_INDEX_FILE
+# ...), and a suite's scratch-repository git would then write into the caller's repository and index
+# (#1437). Cleared as `git rev-parse --local-env-vars` lists them; the
+# five that redirect a write are named outright too, so a failed probe cannot leave them set.
+# shellcheck disable=SC2046 # one variable name per word
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY $(git rev-parse --local-env-vars)
 # The set `retune` accepts: the names sourcing pr-review.sh ASSIGNS, asked of a probe that does
 # exactly that in a pristine environment, where the names in scope before and after the source
 # differ by precisely what the source set. Two cheaper answers were both wrong, in opposite ways.

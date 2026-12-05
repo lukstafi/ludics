@@ -20,6 +20,8 @@ from pathlib import Path
 from unittest.mock import patch
 from typing import Any, cast
 
+# Run by path, the module still clears the caller's GIT_* through the package first (#1437).
+import ludics.tests  # pyright: ignore[reportUnusedImport]
 from ludics import cli
 from ludics.fleetworker import farside, farsideclose, preflight, workers
 from ludics.fleetworker.__main__ import usage_text

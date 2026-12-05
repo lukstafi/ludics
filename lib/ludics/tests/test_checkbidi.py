@@ -9,6 +9,8 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from unittest import mock
 
+# Run by path, the module still clears the caller's GIT_* through the package first (#1437).
+import ludics.tests  # pyright: ignore[reportUnusedImport]
 from ludics import cli
 from ludics.checkbidi import __main__ as entry
 from ludics.checkbidi.scanner import BINARY_PROBE_BYTES, REFUSED, WARNED, Hit, scan_bytes

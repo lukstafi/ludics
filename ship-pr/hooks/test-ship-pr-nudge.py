@@ -10,6 +10,13 @@ import unittest
 
 HOOK = Path(__file__).with_name("ship-pr-nudge.sh").resolve()
 
+# A git hook or `git rebase --exec` exports git's repository-local variables (GIT_DIR,
+# GIT_INDEX_FILE ...), and the fixtures' scratch-repository git would then write into the caller's
+# repository and index (#1437). Cleared as `git rev-parse --local-env-vars` lists them.
+for _name in subprocess.run(["git", "rev-parse", "--local-env-vars"], check=True,
+                            capture_output=True, text=True).stdout.split():
+    os.environ.pop(_name, None)
+
 
 class NudgeTests(unittest.TestCase):
     def setUp(self):
