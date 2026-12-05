@@ -206,9 +206,9 @@ fi
 # PATH makes both halves observable without timing: the two *-meet.sh files each wait (up to 10 s)
 # until both have started, so they print `stub met` only when they really ran at the same time,
 # and a-meet.sh then waits (up to 10 s) for the marker b-meet.sh leaves after printing, so it
-# finishes after b-meet.sh. The transcript must still list
-# every file in the order `files` prints them -- a completion-order transcript has b before a, and
-# a serial run has `stub alone`.
+# finishes after b-meet.sh, printing `stub before-b-finished` if that wait ran out. The transcript
+# must still list every file in the order `files` prints them -- a completion-order transcript has
+# b before a, and a serial run has `stub alone`.
 mkdir -p "$TMP/scstub"
 cat >"$TMP/scstub/shellcheck" <<'STUB'
 #!/bin/sh
@@ -233,6 +233,8 @@ case $f in
       sleep 0.1
       n=$((n + 1))
     done
+    # A wait that ran out is its own line, so the transcript cannot read as in order by accident.
+    if [ "$met" = met ] && [ ! -e "$STUB_MEET.b-done" ]; then met=before-b-finished; fi
     ;;
   esac
   printf 'stub %s %s\n' "$met" "$f"
