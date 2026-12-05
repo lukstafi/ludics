@@ -5001,7 +5001,7 @@ class Drive(DriveCase):
 
     def test_assigns_asleep_field_is_optional_and_read_strictly(self) -> None:
         path = os.path.join(self.wavedir, "status.json")
-        base = {"exit": 1, "unstick": "nothing-assigned", "tally": [], "lease_lost": ""}
+        base: dict[str, Any] = {"exit": 1, "unstick": "nothing-assigned", "tally": [], "lease_lost": ""}
         for asleep, expected in ((None, []), (["rog"], ["rog"]), (["rog", "rog"], None), ([""], None), ("rog", None),
                                  (["a\nb"], None), ([3], None)):
             with self.subTest(asleep=asleep):
