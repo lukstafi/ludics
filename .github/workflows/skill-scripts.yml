@@ -378,15 +378,19 @@ jobs:
     # every pr-review suite. Each row runs one contiguous part of the runner's suite list, cut at
     # PR_REVIEW_HOSTILE_CUTS; the row passes job-index/job-total, so a matrix that loses a row no
     # longer matches the cut list and the runner refuses it, and a new suite lands in some part.
-    # Cut at the lib suite: the suites' hostile-pass p90s sum to 554s before it and 580s from it,
-    # x1.5. fail-fast off, so one red row does not cancel the other into a stopped, unjudged one.
+    # Four parts since ludics#1450: the lib-suite half reached p90 879s, max 900s (56 green runs of
+    # 2026-12-05; 47533710517 and 47543241626 900s) and was cancelled at the cap. The suites'
+    # per-run hostile-pass sums over the 58 green runs of that day give part p90s of 353s (to
+    # budget), 338s (checks-absent, lib), 416s (merge alone; max 427s) and 392s (reply to watch),
+    # x1.5 inside the cap. fail-fast off, so one red row does not cancel another into a stopped,
+    # unjudged one.
     strategy:
       fail-fast: false
       matrix:
-        part: [0, 1]
+        part: [0, 1, 2, 3]
     timeout-minutes: 15
     env:
-      PR_REVIEW_HOSTILE_CUTS: test-pr-review-lib.sh
+      PR_REVIEW_HOSTILE_CUTS: test-pr-review-checks-absent.sh|test-pr-review-merge.sh|test-pr-review-reply.sh
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup-jq
