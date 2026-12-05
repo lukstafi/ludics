@@ -55,6 +55,7 @@ JSON EXTRACTION BOUNDARY (fail-closed; strict JSON only, never repaired, ludics#
       ``codex``   ``-o`` output file text, falling back to the last completed ``agent_message``
                   from ``codex exec --json`` stdout
   - Reads: every ``{`` offset of the unwrapped answer, decoded with ``json.JSONDecoder().raw_decode``
+    (``NaN``, ``Infinity`` and ``-Infinity`` refused through ``parse_constant``: they are not JSON)
     and validated against the closed verdict schema: ``claims`` list of dicts with ``claim`` (str),
     ``note`` (str), ``real`` in ``{"yes", "partly", "no"}`` (str), ``kind`` in ``{"design", "test",
     "evidence", "process", "other"}`` (str), ``outcome`` in ``{"improved", "no-effect",
@@ -72,8 +73,9 @@ JSON EXTRACTION BOUNDARY (fail-closed; strict JSON only, never repaired, ludics#
     quote, a missing comma), even beside a clean verdict. An unreadable answer is recorded as not
     judged with its parse error (a task error in the report and ``audit.json``; the parsed answer
     text is kept in ``<family>.answer.txt``); the ledger never takes a guessed score and the judge
-    is not re-asked. Verdict keys are matched as spelled literally: a ``\\u`` escape inside a key
-    of a malformed fragment is not read as a verdict key.
+    is not re-asked. With no verdict at all, the reason quotes the decoder error that got furthest
+    into the answer (a truncated verdict's own). Verdict keys are matched as spelled literally: a
+    ``\\u`` escape inside a key of a malformed fragment is not read as a verdict key.
   - Deliberately NOT read: free-form prose, malformed JSON of any kind, out-of-range or boolean
     scores, unrecognised or non-string enum values, ``unique_design_catches`` unsupported by
     qualifying claims, or outputs missing any of ``value``, ``noise``, or
@@ -622,15 +624,31 @@ def _no_duplicate_keys_hook(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return out
 
 
-def _scan_json_verdicts(text: str) -> tuple[list[dict[str, Any]], list[tuple[int, int]], bool]:
-    """Scan every ``{`` offset with ``raw_decode`` (rejecting duplicate keys), returning
-    ``(valid_verdicts, valid_spans, saw_invalid)``.
+def _reject_constant(name: str) -> Any:
+    """``parse_constant`` hook: ``NaN``, ``Infinity`` and ``-Infinity`` are not JSON."""
+    raise ValueError(f"non-JSON constant {name}")
+
+
+def _strict_decoder(*, reject_duplicate_keys: bool = True) -> json.JSONDecoder:
+    return json.JSONDecoder(
+        object_pairs_hook=_no_duplicate_keys_hook if reject_duplicate_keys else None,
+        parse_constant=_reject_constant,
+    )
+
+
+def _scan_json_verdicts(text: str) -> tuple[list[dict[str, Any]], list[tuple[int, int]], bool, str]:
+    """Scan every ``{`` offset with a strict ``raw_decode`` (rejecting duplicate keys and the
+    non-JSON constants), returning ``(valid_verdicts, valid_spans, saw_invalid, furthest_error)``.
+
+    ``furthest_error`` is the decoder error that got furthest into ``text`` (for a truncated or
+    malformed verdict, its outer object's), or ``""`` when every offset decoded.
     """
-    dec = json.JSONDecoder(object_pairs_hook=_no_duplicate_keys_hook)
-    plain_dec = json.JSONDecoder()
+    dec = _strict_decoder()
+    plain_dec = _strict_decoder(reject_duplicate_keys=False)
     valid_objs: list[dict[str, Any]] = []
     valid_spans: list[tuple[int, int]] = []
     saw_invalid_verdict_json = False
+    furthest = (-2, "")
     pos = text.find("{")
     while pos != -1:
         try:
@@ -646,7 +664,10 @@ def _scan_json_verdicts(text: str) -> tuple[list[dict[str, Any]], list[tuple[int
                 saw_invalid_verdict_json = True
             pos = text.find("{", end)
             continue
-        except ValueError:
+        except ValueError as exc:
+            reached = exc.pos if isinstance(exc, json.JSONDecodeError) else -1
+            if reached > furthest[0]:
+                furthest = (reached, f"decoding the object at char {pos}: {exc}")
             pos = text.find("{", pos + 1)
             continue
         checked = _validate_verdict(obj)
@@ -658,7 +679,7 @@ def _scan_json_verdicts(text: str) -> tuple[list[dict[str, Any]], list[tuple[int
             if isinstance(obj, dict) and (set(cast(dict[str, Any], obj)) & _VERDICT_KEYS):
                 saw_invalid_verdict_json = True
             pos = text.find("{", pos + 1)
-    return valid_objs, valid_spans, saw_invalid_verdict_json
+    return valid_objs, valid_spans, saw_invalid_verdict_json, furthest[1]
 
 
 def _unreadable_verdict_error(text: str, spans: list[tuple[int, int]]) -> str | None:
@@ -676,7 +697,7 @@ def _unreadable_verdict_error(text: str, spans: list[tuple[int, int]]) -> str | 
         opening = text.rfind("{", 0, m.start())
         if opening != -1:
             try:
-                json.JSONDecoder().raw_decode(text, opening)
+                _strict_decoder(reject_duplicate_keys=False).raw_decode(text, opening)
             except ValueError as exc:
                 return f"{where} (decoding the object at char {opening}: {exc})"
         return where
@@ -692,14 +713,14 @@ def parse_verdict_text(text: str) -> tuple[dict[str, Any] | None, str, str]:
     if not text or not text.strip():
         return None, "", "empty judge response"
 
-    valid, spans, saw_invalid = _scan_json_verdicts(text)
+    valid, spans, saw_invalid, furthest_error = _scan_json_verdicts(text)
     if saw_invalid:
         return None, "", "verdict JSON failed schema validation"
     unreadable = _unreadable_verdict_error(text, spans)
     if unreadable is not None:
         return None, "", unreadable
     if not valid:
-        return None, "", "no valid verdict JSON found"
+        return None, "", "no valid verdict JSON found" + (f" ({furthest_error})" if furthest_error else "")
 
     sigs = {_verdict_signature(v) for v in valid}
     if len(sigs) > 1:

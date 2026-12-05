@@ -110,13 +110,29 @@ class ParseVerdictTests(unittest.TestCase):
             ("trailing-comma verdict beside an equal clean one",
              '{"claims":[],"value":5,"noise":1,"unique_design_catches":0,}\n' + clean,
              ": line 1 column "),
+            ("NaN in an extra field",
+             '{"claims":[],"value":4,"noise":1,"unique_design_catches":0,"confidence":NaN}',
+             ": non-JSON constant NaN"),
+            ("Infinity in an extra field beside an equal clean verdict",
+             clean + '\n{"claims":[],"value":5,"noise":1,"unique_design_catches":0,"confidence":-Infinity}',
+             ": non-JSON constant -Infinity"),
         ):
             with self.subTest(case=label):
                 parsed, mode, err = wavecritiques.parse_verdict_text(bad)
                 self.assertEqual((parsed, mode), (None, ""))
                 self.assertRegex(err, r'^verdict key "claims" at char [0-9]+ outside strict JSON \(decoding the object at char ')
                 self.assertIn(why, err)
-                self.assertRegex(err, r": line [0-9]+ column [0-9]+ \(char [0-9]+\)\)$")
+                if "non-JSON constant" not in why:
+                    self.assertRegex(err, r": line [0-9]+ column [0-9]+ \(char [0-9]+\)\)$")
+
+        # A truncated verdict has no `"key":` left to point at; its own decoder error is quoted.
+        parsed, mode, err = wavecritiques.parse_verdict_text('Verdict follows. {"claims"')
+        self.assertEqual((parsed, mode), (None, ""))
+        self.assertRegex(
+            err, r"^no valid verdict JSON found \(decoding the object at char 17: .*: line 1 column 27 \(char 26\)\)$"
+        )
+        # An answer with no braces at all has no decoder error to quote.
+        self.assertEqual(wavecritiques.parse_verdict_text("value 4, noise 1")[2], "no valid verdict JSON found")
 
     def test_genuine_zero_catches_counts_while_bad_types_and_missing_scalars_refuse(self) -> None:
         zero = _sample_verdict(value=1, noise=4, unique=0, real="no", outcome="rebutted-correctly")
