@@ -130,9 +130,18 @@ class Verb(unittest.TestCase):
         self.assertEqual((rc, recs), (4, []))
         self.assertEqual(errs.splitlines()[-1], "STREAM UNREACHABLE gone")
 
+    def test_after_dashes_every_word_is_a_name(self) -> None:
+        self.put(self.here, "workers/-w/stream.jsonl", b"{}\n")
+        rc, recs, errs = self.run_verb("here", "--archives", "--", "-w", "--archives")
+        self.assertEqual(rc, 1, errs)
+        self.assertEqual([(r["worker"], r["read"]) for r in recs], [("-w", True), ("--archives", False)])
+
     def test_usage(self) -> None:
         for args, why in ((["here"], "<box> <name> required"), (["here", "a b"], "name must be"),
-                          (["here", ".x"], "name must be"), (["here", "w-1", "--all"], "unknown option --all")):
+                          (["here", ".x"], "name must be"), (["here", "w-1", "--all"], "unknown option --all"),
+                          (["here", "-w"], "unknown option -w"),
+                          (["-oProxyCommand=x", "w-1"], "unknown option -oProxyCommand=x"),
+                          (["--", "-oProxyCommand=x", "w-1"], "is no box")):
             rc, recs, errs = self.run_verb(*args)
             self.assertEqual((rc, recs), (2, []), args)
             self.assertIn(why, errs, args)

@@ -122,7 +122,7 @@
 #   fleet-worker.sh log <box> <name> --last-result  # the latest ended turn's final message, whole
 #                          # and alone (no -n): claude's last `result`, codex's last agent_message
 #                          # of its last ended turn; none yet is `NO RESULT <box>/<name>: <why>`, exit 1
-#   fleet-worker.sh stream <box> <name> [<name> ...] [--archives]   # each worker's stream.jsonl whole,
+#   fleet-worker.sh stream <box> [--archives] [--] <name> [<name> ...]   # each worker's stream.jsonl whole,
 #                          # read-only, one JSON record per stream (--archives: and each record
 #                          # `launch --replace` archived); lib/ludics/fleetworker/stream.py
 #   fleet-worker.sh unstick <box> <name> --message <file> [--kill]

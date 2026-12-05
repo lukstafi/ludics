@@ -6,6 +6,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 SCRIPT = Path(__file__).with_name('cache-misses.py')
@@ -269,6 +270,7 @@ FAKE_SSH = """#!/bin/sh
 while [ "$1" = -o ]; do shift 2; done
 host=$1; shift
 echo "$host" >> "$FAKE_HOMES/../ssh.log"
+[ "$host" != slow ] || exec sleep 60
 [ -d "$FAKE_HOMES/$host" ] || { echo "ssh: connect to host $host port 22: Operation timed out" >&2; exit 255; }
 HOME="$FAKE_HOMES/$host" exec sh -c "$*"
 """
@@ -389,6 +391,18 @@ class AgyCache(unittest.TestCase):
         self.assertIn('unread: t3 w-3: stream gone: STREAM UNREACHABLE gone', out)
         self.assertIn('unread: t4 w-4: no stream on far', out)
         self.assertNotIn('t5', out)
+
+    def test_a_host_that_does_not_answer_in_time_is_unread_and_the_rest_reported(self):
+        self.worker('t1', 'w-1', 'here', [agy_init(), agy_step(1, 0, 25000)])
+        self.rows.append({'task': 't2', 'fields': {'kind': 'gemini', 'transport': 'cli', 'worker': 'w-2',
+                                                   'agent_host': 'slow'}})
+        self.env['CACHE_MISSES_STREAM_TIMEOUT'] = '3'
+        began = time.monotonic()
+        rc, out = self.run_report()
+        self.assertLess(time.monotonic() - began, 30, out)   # the stalled ssh was killed, not waited out
+        self.assertEqual(rc, 1, out)
+        self.assertIn('  t1 w-1: 1 steps', out)
+        self.assertIn('unread: t2 w-2: stream slow: no answer in 3 s', out)
 
     def test_a_record_of_this_name_from_another_box_is_not_read_here(self):
         # The board says far; this box's record of the same name says otherwise: ssh far, which has none.

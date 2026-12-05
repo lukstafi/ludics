@@ -58,7 +58,8 @@ NO cache-write field, so nothing here is a write. The streams:
                conversation, read as its own stream). Read through `fleet-worker.sh stream
                <agent_host> <worker>... --archives`, one call a host: which box is this one, where a
                box keeps its state (ISSUE_WAVE_STATE, which --state sets for the call) and which
-               archives are a worker's own are that verb's rules, not restated here (ludics#1474);
+               archives are a worker's own are that verb's rules, not restated here (ludics#1474).
+               A host that has not answered in 300 s (CACHE_MISSES_STREAM_TIMEOUT) is unread;
   plan         a row's `plan_dir`'s `*.jsonl` (peer-plan.sh's planner and critique runs), on this
                box only, the coordinator's;
   review       `reviews/*.run.json` (`wave review`'s reviewer runs) in the wave directory, the one
@@ -94,6 +95,7 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import subprocess
 import sys
 
@@ -211,6 +213,7 @@ def cost_line(cost):
 MIN_CONTEXT = 20000
 NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]*')
 FLEET_WORKER = Path(__file__).with_name('fleet-worker.sh')
+STREAM_TIMEOUT = int(os.environ.get('CACHE_MISSES_STREAM_TIMEOUT') or 300)
 
 def agy_cause(tool):
     if tool is None:
@@ -284,6 +287,26 @@ def read_local(path):
         return None, f'cannot read {path}: {e.strerror or e}'
 
 
+def read_host(host, names, env):
+    """One `stream` call, bounded: past STREAM_TIMEOUT its whole process group (the ssh under it
+    included) is killed and the host reads as unanswered, so one stalled box never holds the report."""
+    try:
+        proc = subprocess.Popen([str(FLEET_WORKER), 'stream', host, '--archives', '--', *names], stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True, errors='replace', env=env, start_new_session=True)
+    except OSError as e:
+        return subprocess.CompletedProcess([], 127, '', str(e))
+    try:
+        out, errs = proc.communicate(timeout=STREAM_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except (AttributeError, OSError):
+            proc.kill()
+        proc.communicate()
+        return subprocess.CompletedProcess([], 124, '', f'no answer in {STREAM_TIMEOUT} s')
+    return subprocess.CompletedProcess([], proc.returncode, out, errs)
+
+
 def worker_streams(rows, state):
     """(label, kind, text) for each Gemini worker's streams, and (label, why) for each unread one:
     one `fleet-worker.sh stream` call a host, its records (one JSON object a line) read as given."""
@@ -292,11 +315,7 @@ def worker_streams(rows, state):
         hosts.setdefault(host, {})[worker] = f'{task} {worker}'
     env = dict(os.environ, ISSUE_WAVE_STATE=state) if state else None
     for host, labels in sorted(hosts.items()):
-        try:
-            done = subprocess.run([str(FLEET_WORKER), 'stream', host, *labels, '--archives'], capture_output=True,
-                                  text=True, errors='replace', env=env)
-        except OSError as e:
-            done = subprocess.CompletedProcess([], 127, '', str(e))
+        done = read_host(host, list(labels), env)
         got = set()
         for line in done.stdout.split('\n') if done.returncode in (0, 1) else []:
             try:

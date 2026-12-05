@@ -1,5 +1,6 @@
-"""``stream <box> <name> [<name> ...] [--archives]`` (ludics#1474): a CLI worker's ``stream.jsonl``,
-whole, for a reader on this box.
+"""``stream <box> [--archives] [--] <name> [<name> ...]`` (ludics#1474): a CLI worker's
+``stream.jsonl``, whole, for a reader on this box. ``--`` ends the options (a name may start with
+``-``); a box may not.
 
 A reader of a worker's stream (``cache-misses.py --agy``) needs four of fleet-worker's rules: where
 the box keeps its state (the prelude's ``STATE``: ISSUE_WAVE_STATE, a leading literal ``$HOME/``
@@ -50,7 +51,7 @@ from ludics.fleetworker.identity import die
 from ludics.fleetworker.transport import err, prelude, run_on
 from ludics.fleetworker.workers import STAMP_ERE, valid_name
 
-USAGE = "stream <box> <name> [<name> ...] [--archives]"
+USAGE = "stream <box> [--archives] [--] <name> [<name> ...]"
 
 # The far side. Args: STAMP_ERE, archives (1 or 0), then the names. The state directory is the
 # prelude's STATE; a missing one is UNKNOWN (exit 3), not an empty answer.
@@ -113,14 +114,23 @@ def records(out: str) -> list[dict[str, Any]]:
 
 
 def cmd_stream(cfg: Config, args: list[str]) -> int:
-    archives = "--archives" in args
-    words = [a for a in args if a != "--archives"]
+    archives, words, ended = False, list[str](), False
+    for word in args:
+        if ended or not word.startswith("-"):
+            words.append(word)
+        elif word == "--":
+            ended = True
+        elif word == "--archives":
+            archives = True
+        else:
+            die(f"stream: unknown option {word} ({USAGE})")
     if len(words) < 2:
         die(f"stream: <box> <name> required ({USAGE})")
     box, names = words[0], list(dict.fromkeys(words[1:]))
+    # A box word reaches ssh's own argv (run_on): one starting with `-` would be an ssh option.
+    if box.startswith("-"):
+        die(f"stream: {box} is no box ({USAGE})")
     for name in names:
-        if name.startswith("-"):
-            die(f"stream: unknown option {name} ({USAGE})")
         if not valid_name(name):
             die("stream: name must be [A-Za-z0-9._-]+, not starting with a dot")
     done = run_on(cfg, box, prelude(cfg, box) + STREAM, [STAMP_ERE, "1" if archives else "0", *names], capture=True)
