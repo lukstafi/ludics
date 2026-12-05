@@ -380,10 +380,10 @@ jobs:
     # longer matches the cut list and the runner refuses it, and a new suite lands in some part.
     # Four parts since ludics#1450: the lib-suite half reached p90 879s, max 900s (56 green runs of
     # 2026-12-05; 47533710517 and 47543241626 900s) and was cancelled at the cap. The suites'
-    # per-run hostile-pass sums over the 58 green runs of that day give part p90s of 353s (to
-    # budget), 338s (checks-absent, lib), 416s (merge alone; max 427s) and 392s (reply to watch),
-    # x1.5 inside the cap. fail-fast off, so one red row does not cancel another into a stopped,
-    # unjudged one.
+    # per-run hostile-pass sums of that day give part p90s of 353s (to budget; 58 green runs),
+    # 338s (checks-absent, lib; the 56 runs with both old rows green), 416s (merge alone; max
+    # 427s; 56) and 392s (reply to watch; 56), x1.5 inside the cap. fail-fast off, so one red
+    # row does not cancel another into a stopped, unjudged one.
     strategy:
       fail-fast: false
       matrix:
