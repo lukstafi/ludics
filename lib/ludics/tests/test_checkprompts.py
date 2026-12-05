@@ -348,6 +348,12 @@ class SectionRefsTest(unittest.TestCase):
             "[SKILL.md](../SKILL.md#supervise), *Launch*": [("Launch", "SKILL.md")],
             "(Supervise: *Verify externally*)": [("Supervise", "SKILL.md"), ("Verify externally", "SKILL.md")],
             "SKILL.md's (Supervise: *Stay alive*)": [("Supervise", "SKILL.md"), ("Stay alive", "SKILL.md")],
+            # Overlapping shapes: the file written right before a span, else the one right after it.
+            "SKILL.md's *Base gate* and *On a red* (references/integration-loop.md)":
+                [("Base gate", "SKILL.md"), ("On a red", "integration-loop.md")],
+            "SKILL.md's *Base gate* (integration-loop.md)": [("Base gate", "SKILL.md")],
+            "integration-loop.md (Supervise: *Base gate*)":
+                [("Supervise", "integration-loop.md"), ("Base gate", "integration-loop.md")],
         }
         for text, want in cases.items():
             with self.subTest(text=text):
@@ -375,6 +381,8 @@ class SectionRefsTest(unittest.TestCase):
             "[integration-loop.md](other.md), *Elsewhere*",
             "(OCANNL: *Windows verification placement*)",
             "Supervise: *No opening parenthesis*",
+            "(Launch: *Base gate*)",
+            "[SKILL.md](../../ship-pr/SKILL.md)'s (Supervise: *After it lands*)",
         ):
             with self.subTest(text=text):
                 self.assertEqual(self.names(text), [])
@@ -384,6 +392,7 @@ class SectionRefsTest(unittest.TestCase):
             ("SKILL.md's *Base gate and more", "never closes"),
             ("SKILL.md's *Base\n\ngate*", "never closes"),
             ("SKILL.md's *Base gate**", "closed by a ** run"),
+            ("SKILL.md's (Supervise: *Gone", "never closes"),
         ):
             with self.subTest(text=text):
                 _refs, bad = sectionrefs.references(text, sectionrefs.MARKDOWN)
@@ -394,11 +403,12 @@ class SectionRefsTest(unittest.TestCase):
         text = (
             "# Top\n\n## Wave mode: regular or sprint\n\n- **Converge long reviews.** Text **mid**.\n"
             "  **Wrapped line bold** is no lead.\n\n**Paragraph\nlead.** x\n\n1. **Numbered** y\n"
+            "\n- **Unclosed lead\n\n- **Closed lead** z\n"
             "```\n- **Fenced** z\n## Fenced heading\n```\n"
         )
         self.assertEqual(
             sectionrefs.sections(text),
-            {"Top", "Wave mode: regular or sprint", "Converge long reviews", "Paragraph lead", "Numbered"},
+            {"Top", "Wave mode: regular or sprint", "Converge long reviews", "Paragraph lead", "Numbered", "Closed lead"},
         )
 
     def test_names_a_section(self) -> None:
@@ -442,9 +452,23 @@ class SectionRefsTest(unittest.TestCase):
         self.assertEqual(check(), (0, "ok: the 3 named-section references to issue-wave/SKILL.md and"
                                       " issue-wave/references/integration-loop.md name their headings or bold leads\n"))
         write("issue-wave/references/integration-loop.md", "### On a regression\n")
+        write("issue-wave/references/.dotted.md", "x\n(integration-loop.md, *On a red*)\n")
         failed, out = check()
-        self.assertEqual(failed, 1, out)
+        self.assertEqual(failed, 2, out)
         self.assertIn("FAIL: issue-wave/references/a.md: line 3: names *On a red* of issue-wave/references/integration-loop.md", out)
+        self.assertIn("FAIL: issue-wave/references/.dotted.md: line 2: names *On a red*", out)
+        # A file that exists but cannot be read is refused, never read as empty.
+        for rel in ("issue-wave/references/a.md", "issue-wave/references/integration-loop.md"):
+            path = os.path.join(root, rel)
+            os.chmod(path, 0)
+            try:
+                if os.access(path, os.R_OK):
+                    self.skipTest("this user reads a mode-0 file")
+                failed, out = check()
+                self.assertIn(f"FAIL: {rel}: cannot be read", out)
+                self.assertNotIn("ok:", out)
+            finally:
+                os.chmod(path, 0o644)
 
 
 class EntryTest(unittest.TestCase):
