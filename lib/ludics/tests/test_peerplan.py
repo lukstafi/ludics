@@ -188,8 +188,10 @@ class PeerPlan(unittest.TestCase):
 
         Boundary: it reads only the run parents the fixture itself names, ``<plan dir>/runs`` for
         each plan directory ``self.dir`` has held and ``<tmp>/runs``, and in them only entries
-        named ``run-<digits>``. Nothing else under the fixture (the repository, a worktree, a
-        clone) is read.
+        named ``run-<digits>``, skipping a parent or an entry that is a symlink: inside the
+        fixture only bg-run.sh makes run directories, always real ones, so a symlink there is not a
+        run. Nothing else under the fixture (the repository, a worktree, a clone) is read, and a
+        symlink in a plan directory's own path is not checked.
 
         A run no start has claimed yet (``spawn`` returns after 10 s without one) is claimed
         here, by creating its ``pid`` exclusively, as bg-run.sh's own claim does: the start then
@@ -202,10 +204,10 @@ class PeerPlan(unittest.TestCase):
         failed: list[str] = []
         parents = dict.fromkeys([os.path.join(self.tmp, "runs"), *(os.path.join(d, "runs") for d in self.plan_dirs)])
         for parent in parents:
-            names = os.listdir(parent) if os.path.isdir(parent) else []
+            names = os.listdir(parent) if os.path.isdir(parent) and not os.path.islink(parent) else []
             for name in sorted(n for n in names if n.startswith("run-") and n[4:].isdigit()):
                 run = os.path.join(parent, name)
-                if os.path.lexists(os.path.join(run, "rc")):
+                if os.path.islink(run) or os.path.lexists(os.path.join(run, "rc")):
                     continue
                 try:
                     os.close(os.open(os.path.join(run, "pid"), os.O_CREAT | os.O_EXCL | os.O_WRONLY))
@@ -756,18 +758,26 @@ class PeerPlan(unittest.TestCase):
 
     def test_teardown_ends_a_run_a_failing_test_left_live(self) -> None:
         """The reap (#1441): a run no start has claimed yet never runs, a run-like directory
-        outside the fixture's run parents is not touched, and what a test that fails before its
+        outside the fixture's run parents or behind a symlink is not touched, and what a test that fails before its
         own stop leaves running, the fixture's registered cleanups end before they remove the
         run's directory, whatever stop grace the environment carries."""
         pending = subprocess.run([BG_RUN, "new", os.path.join(self.tmp, "runs")],
                                  capture_output=True, text=True, check=True).stdout.strip()
         outside = os.path.join(self.repo, "examples", "runs", "run-1")
         os.makedirs(outside)
+        linked = os.path.join(self.tmp, "elsewhere", "run-1")  # reached through a run and a parent link
+        os.makedirs(linked)
+        os.symlink(linked, os.path.join(self.tmp, "runs", "run-90"))
+        plans = self.dir
+        self.dir = os.path.join(self.tmp, "linked", "w-7")
+        os.makedirs(self.dir)
+        os.symlink(os.path.dirname(linked), os.path.join(self.dir, "runs"))
+        self.dir = plans
         self.stop_unfinished_runs()
         late = subprocess.run([BG_RUN, "start", pending, "--", "true"], capture_output=True, text=True, check=False)
         self.assertEqual(late.returncode, 2, late.stderr)
         self.assertFalse(os.path.lexists(os.path.join(pending, "log")))
-        self.assertEqual(os.listdir(outside), [])
+        self.assertEqual((os.listdir(outside), os.listdir(linked)), ([], []))
         os.environ["FAKE_CODEX_MODE"] = "hang"
         self.start()
         pid = self.hung_codex()
