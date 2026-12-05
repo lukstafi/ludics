@@ -8,12 +8,12 @@
 # the PR when that is not enough. The ceilings started at each file's size on #1479's base.
 974 after-merge/SKILL.md
 14270 issue-wave/SKILL.md
-20596 ship-pr/SKILL.md
+20627 ship-pr/SKILL.md
 730 wait-and-proceed/SKILL.md
 2662 routines/daily-issue-planning/SKILL.md
 2321 routines/ocannl-ci-red-triage/SKILL.md
 9053 routines/ocannl-cross-machine-sweep/SKILL.md
-1111 issue-wave/references/ab-judging.md
+1134 issue-wave/references/ab-judging.md
 1627 issue-wave/references/app-claude.md
 552 issue-wave/references/cli-antigravity.md
 2821 issue-wave/references/cli-claude.md
