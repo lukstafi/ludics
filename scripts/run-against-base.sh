@@ -20,23 +20,25 @@
 #
 # The base ref is used as it stands locally: fetch first if origin/main may be stale.
 #
-# Usage: run-against-base.sh <suite-path> [options] [suite args...]
-#        run-against-base.sh --command [options] -- <program> [args...]
+# Usage: run-against-base.sh [options] <suite-path> [options] [suite args...]
+#        run-against-base.sh [options] --command [options] -- <program> [args...]
 #   <suite-path>     a file in the current checkout's working tree (relative to the cwd, or
 #                    absolute)
-# The options come right after the suite path, in any order; the first word that is not one of
-# them, and every word after it, goes to the suite, so a suite whose own first argument is one of
-# these names cannot take it through the helper (use `--command`). There is no `--` separator in
+# The options come right after the suite path, in any order (they may come before it too, #1449);
+# the first word after the suite path that is not one of them, and every word after it, goes to
+# the suite, so a suite whose own first argument is one of these names cannot take it through the
+# helper (use `--command`). There is no `--` separator in
 # suite mode (`--` belongs in `--command [options] -- <program> [args...]`): for any suite (shell
 # or `*.py`), a bare `--` as the first suite argument is refused (125) with the corrected command
 # without `--` (and the `--command` form to pass a literal `--` or a helper option name verbatim),
 # so a stray `--` never reaches unittest or a shell suite and exits nonzero while testing nothing
 # (#1296, #1338). A repeated --base or --timeout: the later one wins.
 #
-# COMMAND MODE (ludics-lite#765): `--command`, as the FIRST argument, runs a project's own runner
-# instead of one suite file -- OCANNL's `tools/test-run.sh run @dir/runtest-x`, say -- from the
-# root of the run's tree, with nothing of the working tree carried in but the files named with
-# --also. The options follow `--command`, and a `--` is required to end them: every word after it
+# COMMAND MODE (ludics-lite#765): `--command`, first or among the leading options (#1449), runs a
+# project's own runner instead of one suite file -- OCANNL's `tools/test-run.sh run
+# @dir/runtest-x`, say -- from the root of the run's tree, with nothing of the working tree
+# carried in but the files named with --also. The options follow `--command` (or precede it, or
+# both: `--base <ref> --command ...`), and a `--` is required to end them: every word after it
 # is the command's argv, verbatim (an option name or another `--` included); any other word
 # before it is refused. The program is one of two forms, and nothing else is accepted:
 #   - a word with no `/`: a program on PATH (`sh`, `dune`), which must be found here as a file
@@ -202,8 +204,8 @@ shell_join() {
 SELF=${RUN_AGAINST_BASE_SELF:-$0}
 unset RUN_AGAINST_BASE_SELF
 
-[ $# -ge 1 ] || die "usage: run-against-base.sh <suite-path> [--base <ref>] [--also <path>]... [--mutate <file> <sed-expr>]... [--revert <commit> <path>]... [--timeout <s>] [--tally <ERE>] [--mutants <file> [--red <ERE>]] [suite args...]
-       run-against-base.sh --command [the same options] -- <program> [args...]"
+[ $# -ge 1 ] || die "usage: run-against-base.sh [options] <suite-path> [--base <ref>] [--also <path>]... [--mutate <file> <sed-expr>]... [--revert <commit> <path>]... [--timeout <s>] [--tally <ERE>] [--mutants <file> [--red <ERE>]] [suite args...]
+       run-against-base.sh [options] --command [the same options] -- <program> [args...]"
 case "$1" in -h | --help)
   sed -n '2,/^$/s/^# \{0,1\}//p' "$0"
   exit 0
@@ -218,11 +220,23 @@ esac
 unset $(git rev-parse --local-env-vars)
 CMD_MODE=
 suite_arg=
+have_suite=
+# One of the helper's options first (#1449) leaves CMD_MODE and have_suite unset for the loop
+# below: a `--command` among the leading options selects the command form (`--base <ref>
+# --command ...`), and without one the first other word after them is the suite path, the options
+# after it read as ever.
 case "$1" in
---command) CMD_MODE=1 ;;
-*) suite_arg=$1 ;;
+--command)
+  CMD_MODE=1
+  shift
+  ;;
+--base | --also | --mutate | --revert | --timeout | --tally | --mutants | --red) ;;
+*)
+  suite_arg=$1
+  have_suite=1
+  shift
+  ;;
 esac
-shift
 base=
 TIMEOUT=${RUN_AGAINST_BASE_TIMEOUT:-0}
 ALSO_ARGS=()
@@ -242,7 +256,22 @@ ended=
 # else may end the options.
 while [ $# -gt 0 ]; do
   case "$1" in
+  --command)
+    # Leading options, then --command: the command form. After a suite path it is the suite's
+    # first argument (it ends the options, as any other word does); a second one is refused.
+    [ -z "$CMD_MODE" ] || die "--command takes its options, then -- and the command; got $(printf '%q' "$1") before any --"
+    [ -z "$have_suite" ] || break
+    CMD_MODE=1
+    shift
+    ;;
   --)
+    if [ -z "$CMD_MODE" ] && [ -z "$have_suite" ]; then
+      # Two retries, since which was meant is not ours to guess: the suite form (the working
+      # tree's suite) drops the `--`; the command form runs the run tree's copy of a checkout file.
+      shift
+      [ $# -ge 1 ] || die "$(shell_join ${OPTS[@]+"${OPTS[@]}"} --) names no suite path and no program after the --; usage: run-against-base.sh [options] <suite-path> [options] [suite args...], or run-against-base.sh [options] --command [options] -- <program> [args...]"
+      die "a \`--\` ends the options only in the command form, after --command; for the working tree's suite, drop the \`--\`: $(shell_join "$SELF" ${OPTS[@]+"${OPTS[@]}"} "$@") (or for the command form, which runs the run tree's copy of a checkout file unless --also carries it: $(shell_join "$SELF" --command ${OPTS[@]+"${OPTS[@]}"} -- "$@"))"
+    fi
     [ -n "$CMD_MODE" ] || break
     shift
     ended=1
@@ -303,10 +332,16 @@ while [ $# -gt 0 ]; do
     ;;
   *)
     [ -z "$CMD_MODE" ] || die "--command takes its options, then -- and the command; got $(printf '%q' "$1") before any --"
-    break
+    [ -z "$have_suite" ] || break
+    # Leading options without --command: this word is the suite path; options may follow it.
+    suite_arg=$1
+    have_suite=1
+    shift
     ;;
   esac
 done
+[ -n "$CMD_MODE" ] || [ -n "$have_suite" ] \
+  || die "$(shell_join ${OPTS[@]+"${OPTS[@]}"}) names no suite path and no --command; usage: run-against-base.sh [options] <suite-path> [options] [suite args...], or run-against-base.sh [options] --command [options] -- <program> [args...]"
 if [ -n "$CMD_MODE" ]; then
   [ -n "$ended" ] || die "--command needs -- <program> [args...] after its options"
   [ $# -ge 1 ] || die "--command needs a program after the --"

@@ -422,11 +422,11 @@ with it (its process group: TERM, then KILL after a grace). It is a suite run, s
 `~/.claude/skills/issue-wave/scripts/fleet-worker.sh execution slot` like any other, in your
 transport's form (`executions.md`, *Which form a caller uses*).
 `scripts/test-run-against-base.sh` pins it against a scratch repo. Its options come right after
-the suite path, in any order (ludics-lite#501); the first other word, and everything after it, is
-the suite's. There is no `--` separator in suite mode (`--` belongs in `--command [options] --
-<program> [args...]`): passing a bare `--` as any suite's first suite argument is refused with 125
-and prints the corrected command without `--`, plus the `--command` form to pass a literal `--` or
-a helper option name verbatim (#1296, #1338):
+the suite path, in any order (ludics-lite#501), or before it (#1449); the first other word after
+the suite path, and everything after it, is the suite's. There is no `--` separator in suite mode
+(`--` belongs in `--command [options] -- <program> [args...]`): passing a bare `--` as any
+suite's first suite argument is refused with 125 and prints the corrected command without `--`,
+plus the `--command` form to pass a literal `--` or a helper option name verbatim (#1296, #1338):
 - `--also <path>` (repeatable) carries a working-tree file the suite changed with — a fixture
   library — into the base too; everything not named stays the base's.
 - `--mutate <file> <sed-expr>` (repeatable) is the control for a change the base cannot
@@ -466,12 +466,13 @@ it is then the branch's own run, not a control, and takes `--mutate` or `--rever
 
 A project whose tests are not one executable file takes the **command form**,
 `scripts/run-against-base.sh --command [options] -- <program> [args...]` (ludics-lite#765). The
-same options come before a required `--`, and everything after it is the command's argv, run from
-the root of the run's tree with only the `--also` files carried. A bare `<program>` is looked up on
-PATH. One with a `/` is a file of the checkout, and runs as the run tree's copy (the base's runner
-runs the base); an absolute executable outside the checkout (such as `/bin/bash`) is refused with
-125 and prints the corrected invocation (`-- env <path> ...`, or `sh -c` when the path holds `=`)
-(#1296). To run a suite under macOS Bash 3.2 in command mode, wrap the run in `scripts/run-bash32.sh`
+same options come before a required `--` (before `--command` too, #1449), and everything after it
+is the command's argv, run from the root of the run's tree with only the `--also` files carried.
+A bare `<program>` is looked up on PATH. One with a `/` is a file of the checkout, and runs as the
+run tree's copy (the base's runner runs the base); an absolute executable outside the checkout
+(such as `/bin/bash`) is refused with 125 and prints the corrected invocation (`-- env <path>
+...`, or `sh -c` when the path holds `=`) (#1296).
+To run a suite under macOS Bash 3.2 in command mode, wrap the run in `scripts/run-bash32.sh`
 (which puts `/bin` first on `PATH` and verifies `env bash --version` is 3.2 so `#!/usr/bin/env bash`
 child scripts run under 3.2 too, #1385), or select `/bin` first on `PATH` (#1237, #1296):
 `scripts/run-bash32.sh scripts/run-against-base.sh --command --also scripts/test-py.sh -- scripts/test-py.sh`

@@ -49,6 +49,9 @@
 #     never a suite exit (#1338); a *.py outside lib/ runs under python3; any suite (shell or *.py)
 #     whose first suite argument is a bare `--` exits 125 with the corrected command without `--`
 #     and the `--command` verbatim form (#1296, #1338);
+#   - the options may come before the suite path or --command as well as after (#1449): leading
+#     options with neither exit 125 with the usage, and with a `--` but no --command, with both
+#     retries (the suite form without the `--`, and --command);
 #   - --command runs a project's runner (a PATH program, or the run tree's copy of a checkout
 #     file, the working tree's only when --also carries it) from the root of the run's tree, its
 #     argv after the required `--` verbatim; the malformed forms, a program not found or not
@@ -322,6 +325,31 @@ if [ "$rc" -eq 0 ] && grep -qF 'ARGS=[one --base x --timeout 5]' <<<"$out" \
   ok "leading options are the helper's, the later --base winning; the first other word ends them"
 else
   ko "option boundary: rc=$rc -- $out"
+fi
+# Options may come before the suite path too (#1449): the first other word after them is the suite
+# path, and the options after it are read as ever. The leading --base alone names the base here.
+run_rab --base fixed --timeout 5 test-toy.sh --also lib.sh one --base x
+if [ "$rc" -eq 0 ] && grep -qF 'ARGS=[one --base x]' <<<"$out" \
+  && grep -qF 'against fixed' <<<"$out" && grep -qF 'also: scripts/lib.sh' <<<"$out"; then
+  ok "options before the suite path are the helper's too, and the ones after it still lead (#1449)"
+else
+  ko "options before the suite path: rc=$rc -- $out"
+fi
+run_rab --base fixed
+if [ "$rc" -eq 125 ] && grep -qF -- '--base fixed names no suite path and no --command; usage:' <<<"$out"; then
+  ok "...and options with no suite path and no --command exit 125 with the usage"
+else
+  ko "options with no suite: rc=$rc -- $out"
+fi
+run_rab --base fixed -- ./test-toy.sh one
+if [ "$rc" -eq 125 ] \
+  && grep -qF -- 'ends the options only in the command form, after --command;' <<<"$out" \
+  && grep -qF -- 'drop the `--`: ' <<<"$out" \
+  && grep -qF -- 'run-against-base.sh --base fixed ./test-toy.sh one (or' <<<"$out" \
+  && grep -qF -- '--command --base fixed -- ./test-toy.sh one' <<<"$out"; then
+  ok "...and a \`--\` after them with no --command exits 125 with both retries: the suite form without it, and --command"
+else
+  ko "options then -- with no --command: rc=$rc -- $out"
 fi
 # A shell (or other non-*.py) suite with a leading bare `--` exits 125 with the corrected command
 # without `--` and the verbatim `--command` escape, never running the suite (#1338).
@@ -1455,6 +1483,24 @@ if [ "$rc" -eq 1 ] && grep -qF 'exit 1 on origin/main: 1 passed, 1 failed' <<<"$
 else
   ko "--command path carried: rc=$rc -- $out"
 fi
+# The options may come before --command too (#1449; it was a suite path named --base, exit 125),
+# or on both sides of it.
+# Each case names a non-default base, or carries a file, on the side under test, so a parser that
+# consumed a leading option and dropped it would fail here.
+run_rab --base fixed --also test-toy.sh --command -- bash scripts/test-toy.sh one
+if [ "$rc" -eq 0 ] && grep -qF 'ARGS=[one]' <<<"$out" \
+  && grep -qF 'run-against-base: command: bash scripts/test-toy.sh one (from PATH) against fixed' <<<"$out" \
+  && grep -qF 'exit 0 on fixed: 2 passed, 0 failed' <<<"$out"; then
+  ok "--command after the options runs the command form (#1449)"
+else
+  ko "options before --command: rc=$rc -- $out"
+fi
+run_rab --also test-toy.sh --command --base fixed -- bash scripts/test-toy.sh one
+if [ "$rc" -eq 0 ] && grep -qF 'exit 0 on fixed: 2 passed, 0 failed' <<<"$out"; then
+  ok "...and options on both sides of --command are all taken"
+else
+  ko "options around --command: rc=$rc -- $out"
+fi
 run_rab --command -- sh -c 'exit 125'
 if [ "$rc" -eq 1 ]; then ok "a command's own 125 exits 1, as a suite's does"; else ko "command 125: rc=$rc -- $out"; fi
 # Refusals, each 125 and before any worktree.
@@ -1471,6 +1517,8 @@ cmd_refusal() { # LABEL WANT_TEXT ARGS...
 cmd_refusal "a word before the --" 'takes its options, then -- and the command' --command test-toy.sh
 cmd_refusal "options with no --" 'needs -- <program> [args...]' --command --also test-toy.sh
 cmd_refusal "a -- with no program" 'needs a program after the --' --command --
+cmd_refusal "a second --command after leading options" 'got --command before any --' --base fixed --command --command -- true
+cmd_refusal "leading options and a bare trailing -- (no suite, no program)" 'names no suite path and no program after the --; usage:' --base fixed --
 cmd_refusal "a program not on PATH" 'is not a program on PATH here' --command -- run-against-base-no-such-program
 cmd_refusal "a path outside the checkout" 'is not inside this checkout' --command -- "$TMP/outside.sh"
 # An absolute external executable (e.g. /bin/bash on macOS) exits 125 with the corrected `env`
