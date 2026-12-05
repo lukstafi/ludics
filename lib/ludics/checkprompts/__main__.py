@@ -15,6 +15,7 @@ from ludics.checkprompts.links import check_links
 from ludics.checkprompts.readwhen import check_reading_list
 from ludics.checkprompts.registers import check_fixtures, check_index
 from ludics.checkprompts.roster import check_roster
+from ludics.checkprompts.sectionrefs import check_section_refs
 from ludics.checkprompts.slots import check_slots
 from ludics.checkprompts.suitemap import check_suite_map
 from ludics.checkprompts.tree import Report, Tree
@@ -136,6 +137,7 @@ def run(argv: list[str]) -> int:
     check_verdict_reads(report, tree)
     check_suite_map(report, tree)
     check_reading_list(report, tree)
+    check_section_refs(report, tree)
     check_ceilings(report, tree)
     if tree.is_file(BRIEF_TEMPLATE_PREP):
         from ludics.checkprompts.brieftemplate import check_brief_template
