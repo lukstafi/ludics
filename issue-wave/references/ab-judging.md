@@ -144,8 +144,11 @@ rm -rf "$CLONE"
 
 ### Claude judge (when an arm is Claude, or as a third-family check)
 
-Use `--tools Read,Grep,Glob` (removing all write/shell built-ins rather than only preapproving a
-subset) with `--strict-mcp-config`:
+Build the argv with `ludics.claude.readonly_argv` (`lib/ludics/claude.py`), never by hand: it
+emits `--strict-mcp-config` and `--settings '{"disableAllHooks":true}'`, whose absence let a Stop
+hook in `$CO` replace 15 verdicts' `result` in the 2026-11-27 retro (#1409, #1434). `--tools
+Read,Grep,Glob` removes every write/shell built-in rather than preapproving a subset; the prompt
+goes on stdin:
 
 ```sh
 PAIR_DIR="$RETRO/pairs/$PAIR"
@@ -155,12 +158,15 @@ mkdir -p "$OUT_CLAUDE"
 ~/.claude/skills/issue-wave/scripts/fleet-worker.sh wave render \
   --set REPO="$REPO" --set CHECKOUT="$CO" --set DIR="$PAIR_DIR" --set PAIR="$PAIR" \
   --out "$OUT_CLAUDE/prompt.md" \
-  ~/ludics/issue-wave/templates/ab/judge.md
-
-(cd "$CO" && claude -p "$(cat "$OUT_CLAUDE/prompt.md")" --model opus \
-  --strict-mcp-config --tools Read,Grep,Glob \
-  --add-dir "$PAIR_DIR" --output-format json < /dev/null) \
-  > "$OUT_CLAUDE/run.json" 2> "$OUT_CLAUDE/claude.err"
+  ~/ludics/issue-wave/templates/ab/judge.md &&
+~/ludics/scripts/py -c '
+import subprocess, sys
+from ludics import claude
+prompt, co, pair_dir, out, err = sys.argv[1:6]
+argv = claude.readonly_argv("opus", claude.BuiltinTools("Read,Grep,Glob")) + ["--add-dir", pair_dir]
+with open(prompt, "rb") as p, open(out, "wb") as o, open(err, "wb") as e:
+    sys.exit(subprocess.run(["claude", *argv], cwd=co, stdin=p, stdout=o, stderr=e).returncode)
+' "$OUT_CLAUDE/prompt.md" "$CO" "$PAIR_DIR" "$OUT_CLAUDE/run.json" "$OUT_CLAUDE/claude.err"
 ```
 
 ## 4. Unblind and read the result
