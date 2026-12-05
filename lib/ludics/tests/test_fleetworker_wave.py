@@ -4933,8 +4933,7 @@ class Drive(DriveCase):
             wakes = self.spawned_wakes(self.calls)
             self.assertEqual(len(wakes), 1)
             self.assertEqual(wakes[0][2:4], [f"{self.wavedir}/logs/drive-runs", "--"])
-            self.assertEqual(wakes[0][-3:], ["--wait", "--wsl", "rog-nv-linux"])
-            self.assertIn("wake-lab.sh", " ".join(wakes[0][4:]))
+            self.assertEqual(wakes[0][4:], wavedrive.wake_argv(self.cfg, "rog-nv-linux"))
             # The boot wait runs on in its own bg-run: a tick collects it, reading nothing else.
             self.rc["bg-run.sh wait"], self.out["bg-run.sh wait"] = 3, "RUNNING after 1 s of --within 1\n"
             self.assertEqual((self.once()[1], self.calls), ("", [["bg-run.sh", "wait", self.runs, "--within", "1"]]))
@@ -4949,6 +4948,17 @@ class Drive(DriveCase):
         self.assertEqual(self.ledger(), [(0, "request", "waking"), (0, "request", "waking"), (0, "request", "retry"),
                                          (0, "request", "answered")])
         self.assertEqual(self.attention(), [])
+
+    def test_the_wake_runs_on_the_lab_host(self) -> None:
+        here = load_config(SCRIPT, {"HOME": "/nowhere", "FLEET_LOCAL_BOX": "mac-studio", "FLEET_LAB_HOST": "mac-studio"})
+        self.assertEqual(wavedrive.wake_argv(here, "elite-nv-wsl"),
+                         [os.path.join(here.checkout, "scripts", "wake-lab.sh"), "--wait", "--wsl", "elite-nv-wsl"])
+        away = load_config(SCRIPT, {"HOME": "/nowhere", "FLEET_LOCAL_BOX": "macbook-pro", "FLEET_LAB_HOST": "mac-studio"})
+        argv = wavedrive.wake_argv(away, "tuf-amd-linux")
+        self.assertEqual((argv[0], argv[-2]), ("ssh", "mac-studio"))
+        self.assertIn("BatchMode=yes", argv)
+        self.assertEqual(argv[-1], "cd -P ~/.claude/skills/issue-wave/scripts/../.. && exec scripts/wake-lab.sh --wait --wsl tuf-amd-linux")
+        self.assertTrue(wavedrive.wake_argv(away, "a b; c")[-1].endswith("--wsl 'a b; c'"), "the box is one quoted word")
 
     def test_a_box_still_asleep_after_its_wake_is_attention_and_never_woken_twice(self) -> None:
         self.message = "EXECUTION_REQUEST\n{}\nEND_EXECUTION_REQUEST\n"
