@@ -667,6 +667,7 @@ class GeminiTokenReport(unittest.TestCase):
             (["macbook-pro --codex", "--no-cross"], "preflight: 'macbook-pro --codex' is no box of this fleet (FLEET_BOXES: mac-studio macbook-pro); a box and its options go as separate words"),
             (["mac-studio --codex", "--no-cross"], "preflight: 'mac-studio --codex' is no box of this fleet (FLEET_BOXES: mac-studio macbook-pro); a box and its options go as separate words"),
             (["--codex", "mac-studio"], "preflight: --codex is no box of this fleet (FLEET_BOXES: mac-studio macbook-pro)"),
+            (["macbok-pro", "--codex", "--no-cross"], "preflight: macbok-pro is no box of this fleet (FLEET_BOXES: mac-studio macbook-pro)"),
         ):
             with self.subTest(args=args):
                 with (
