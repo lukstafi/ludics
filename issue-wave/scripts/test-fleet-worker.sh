@@ -7974,8 +7974,8 @@ ABP_JSON
 expect "wave ab-pairs exports blinded pairs through the shim (--from-json)" 0 "^WAVE AB-PAIRS: exported 1 pair(s)" -- \
   env PATH="$K/bin-abp:$PATH" SHIP_PR_API_ATTEMPTS=1 SHIP_PR_API_BACKOFF=0 "${FWK[@]}" wave ab-pairs --from-json "$K/ab-input.json" --out "$K/abp-out" --key "$K/abp-key.json" --seed 42
 if [ -f "$K/abp-out/manifest.json" ] && [ -f "$K/abp-key.json" ] &&
-   ! grep -qiE 'gpt-6\.2-sol|gemini-4-neon-high|(^|[^A-Za-z0-9_])(sol|neon)([^A-Za-z0-9_]|$)' "$K/abp-out/P01/A-task.md" &&
-   grep -q 'keep solution' "$K/abp-out/P01/A-task.md" &&
+   ! grep -qiE 'gpt|gemini|sol|neon' "$K/abp-out/P01/A-task.md" &&
+   grep -qF 'keep [agent].' "$K/abp-out/P01/A-task.md" &&
    grep -q '+sol = 1' "$K/abp-out/P01/A.diff"; then
   ok "...with scrubbed task text, intact diff, manifest and separated key"
 else
