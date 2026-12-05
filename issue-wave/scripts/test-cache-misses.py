@@ -412,9 +412,10 @@ class AgyCache(unittest.TestCase):
         # ... and the stalled ssh itself, in the read's process group, was killed.
         slow = int((self.root / 'slow.pid').read_text())
         for _ in range(50):
-            try:
-                os.kill(slow, 0)
-            except ProcessLookupError:
+            # Gone, or a zombie: an init that reaps no orphans (some containers) leaves the killed one so.
+            state = subprocess.run(['ps', '-o', 'stat=', '-p', str(slow)], capture_output=True,
+                                   text=True).stdout.strip()
+            if not state or state.startswith('Z'):
                 break
             time.sleep(0.1)
         else:

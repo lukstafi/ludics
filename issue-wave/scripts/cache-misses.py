@@ -87,7 +87,8 @@ of input; agy reports no cache-write field`, `compactions: <c> checkpoints, <b> 
 uncached=<tokens> <cause>` per miss. A stream that could not be read is an `unread: <label>:
 <why>` line: a box whose `stream` read failed (its last stderr line), a file that could not be read
 whole, a worker whose current stream is missing (whatever archives it has), a Gemini row naming no
-worker or host, a worker two rows name on one host (read once, under both tasks: `<t1>,<t2> <worker>`). Exit 0 when every stream the board names was read, 1 when one was not (or the board
+worker or host, a worker two rows name on one host (read once, under both tasks: `<t1>,<t2>
+<worker>`). Exit 0 when every stream the board names was read, 1 when one was not (or the board
 or --wave-dir was not WAVE's, or not read), 2 on a usage error.
 """
 import argparse
@@ -96,6 +97,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -215,6 +217,13 @@ MIN_CONTEXT = 20000
 NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]*')
 FLEET_WORKER = Path(__file__).with_name('fleet-worker.sh')
 
+
+def fleet_worker(*args):
+    """fleet-worker.sh's argv: started directly, or under native Windows Python (Git Bash) through
+    the bash on PATH, since Windows cannot start a `#!` script (as ludics.proc.command_argv does)."""
+    shell = shutil.which('bash') if os.name == 'nt' else None
+    return ([shell] if shell else []) + [str(FLEET_WORKER), *args]
+
 def agy_cause(tool):
     if tool is None:
         return 'no tool'
@@ -293,7 +302,7 @@ def read_host(host, names, env, timeout):
     The drain after the kill is bounded too (5 s, as ludics.proc.run_tool's): a descendant that left
     the group with a pipe open is abandoned with its pipes closed."""
     try:
-        proc = subprocess.Popen([str(FLEET_WORKER), 'stream', host, '--archives', '--', *names], stdout=subprocess.PIPE,
+        proc = subprocess.Popen(fleet_worker('stream', host, '--archives', '--', *names), stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, text=True, errors='replace', env=env, start_new_session=True)
     except OSError as e:
         return subprocess.CompletedProcess([], 127, '', str(e))
@@ -368,7 +377,7 @@ def agy_main(args):
             print(f'cache-misses: cannot read the board {args.board}: {e}', file=sys.stderr)
             return 1
     else:
-        done = subprocess.run([str(Path(__file__).with_name('fleet-worker.sh')), 'board', 'show', args.wave, '--json'],
+        done = subprocess.run(fleet_worker('board', 'show', args.wave, '--json'),
                               capture_output=True, text=True)
         try:
             board = json.loads(done.stdout) if done.returncode == 0 else None
