@@ -360,6 +360,49 @@ class Log(unittest.TestCase):
             with self.subTest(capacity=capacity, command=command):
                 self.assertNotEqual(base, scan([shape.format(2, capacity, command)]))
 
+    def test_timings_are_masked_and_nothing_else(self) -> None:
+        """#1436: the three timing forms compare without their wall-clock figure, and only it."""
+        key = mergebuild._literal  # pyright: ignore[reportPrivateUsage]
+        for first, second in (
+            ("--- 0.412s: ludics.tests.test_x", "--- 12.905s: ludics.tests.test_x"),
+            ("Ran 3 tests in 0.412s", "Ran 3 tests in 61.000s"),
+            ("Ran 1 test in 0.000s", "Ran 1 test in 9.999s"),
+            ("run-python-tests.py: 1 of 8 shards failed (31.7s): 2/8 (exit 1)",
+             "run-python-tests.py: 1 of 8 shards failed (148.2s): 2/8 (exit 1)"),
+        ):
+            with self.subTest(first=first):
+                self.assertEqual(key(first), key(second))
+                self.assertEqual(key(first)[0], "timing")
+        for first, second in (
+            ("--- 0.412s: ludics.tests.test_x", "--- 0.412s: ludics.tests.test_y"),
+            ("Ran 3 tests in 0.412s", "Ran 4 tests in 0.412s"),
+            ("run-python-tests.py: 1 of 8 shards failed (31.7s): 2/8 (exit 1)",
+             "run-python-tests.py: 1 of 8 shards failed (31.7s): 3/8 (exit 1)"),
+            ("run-python-tests.py: 1 of 8 shards failed (31.7s): 2/8 (exit 1)",
+             "run-python-tests.py: 2 of 8 shards failed (31.7s): 2/8 (exit 1)"),
+        ):
+            with self.subTest(kept=second):
+                self.assertNotEqual(key(first), key(second))
+        for near_miss in (
+            "--- 0.41s: ludics.tests.test_x",
+            "--- 0.412s: ludics.tests.test_x extra",
+            "--- 0.412s: ",
+            " --- 0.412s: ludics.tests.test_x",
+            "Ran 3 tests in 0.412s.",
+            "Ran 3 tests in 0.4s",
+            "run-python-tests.py: 1 of 8 shards failed (31.75s): 2/8 (exit 1)",
+            "All 8 Python shards passed (120 modules, 31.7s)",
+            "took 0.412s",
+        ):
+            with self.subTest(near_miss=near_miss):
+                self.assertEqual(key(near_miss), ("", near_miss))
+        scan = mergebuild._failure_evidence  # pyright: ignore[reportPrivateUsage]
+        failed = "FAIL  shared check"
+        self.assertEqual(scan([failed, "--- 0.412s: ludics.tests.test_x"]),
+                         scan([failed, "--- 7.000s: ludics.tests.test_x"]))
+        self.assertEqual(key("--- <secs>s: ludics.tests.test_x"), ("", "--- <secs>s: ludics.tests.test_x"),
+                         "a literal mask spelling is no timing: it never matches a masked one")
+
     def test_overrun_keeps_middle_diagnostics(self) -> None:
         with tempfile.NamedTemporaryFile() as handle:
             handle.write(b"ordinary\n" * 300 + b"HARNESS overrun exit: 1\n" + b"ordinary\n" * 300)
@@ -1327,6 +1370,39 @@ class BaseAlone(Repo):
                 self.assertIsNone(shared)
                 self.assertIn(f"  + FAIL  beta [{first_header}]\n", out)
                 self.assertIn(f"  + FAIL  alpha [{second_header}]\n", out)
+
+    @staticmethod
+    def unittest_log(merge_fails: str) -> str:
+        """run-python-tests.py --all's failing log, in its timing forms (#1436). The base alone
+        (`git diff --quiet HEAD^1 HEAD` holds only there) takes other wall-clock figures and fails
+        test_shared; the merge fails ``merge_fails``."""
+        return (
+            "if git diff --quiet HEAD^1 HEAD; then t=0.412 e=31.7 name=test_shared;"
+            f" else t=12.905 e=148.2 name={merge_fails}; fi;"
+            " printf '%s\n' 'Python shard 0/2: 1 modules' \"$name (ludics.tests.test_x.T.$name) ... FAIL\""
+            " \"--- ${t}s: ludics.tests.test_x\" '' \"FAIL: $name (ludics.tests.test_x.T.$name)\""
+            " 'AssertionError: 1 != 2' \"Ran 3 tests in ${t}s\" 'FAILED (failures=1)'"
+            " 'run-python-tests.py: shard 0/2 failed (exit 1)'"
+            " \"run-python-tests.py: 1 of 2 shards failed (${e}s): 0/2 (exit 1)\"; exit 1"
+        )
+
+    def test_a_shared_unittest_failure_with_other_timings_is_gone_over(self) -> None:
+        head, tip = self.sides("keep", RED)
+        command = self.unittest_log("test_shared")
+        rc, out, shared = self.build_over(head, command, WHY)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(shared, f"a merge-build failure main at {tip[:8]} alone shares ({command}: exit 1)")
+        self.assertIn("main alone FAILED the same way (exit 1, every line of the merge's output in its own)", out)
+
+    def test_another_unittest_failure_is_refused_whatever_its_timings(self) -> None:
+        head, _ = self.sides("keep", RED)
+        rc, out, shared = self.build_over(head, self.unittest_log("test_other"), WHY)
+        self.assertEqual(rc, 1, out)
+        self.assertIsNone(shared)
+        self.assertIn("not the same way: 2 line(s) of the merge's output are not in main's", out)
+        self.assertIn("  + test_other (ludics.tests.test_x.T.test_other) ... FAIL\n", out)
+        self.assertIn("  + FAIL: test_other (ludics.tests.test_x.T.test_other)\n", out)
+        self.assertNotIn("<secs>", out, "no timing line is named as the difference")
 
     def test_another_status_is_refused_under_override(self) -> None:
         """No line differs (the PR's `false` prints nothing), only the status: not the same way."""
