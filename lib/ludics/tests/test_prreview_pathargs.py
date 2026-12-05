@@ -62,6 +62,7 @@ NOT_PATHS: frozenset[tuple[str, str]] = frozenset({
     ("mergedry.py", "--base"), ("mergedry.py", "--base="), ("mergedry.py", "--head"), ("mergedry.py", "--head="),
     ("mergedry.py", "--plan-only"),
     ("reply.py", "--allow-mention"), ("reply.py", "--anchor"), ("reply.py", "--anchor="),
+    ("rerun.py", "--all"),
     ("retry.py", "--read"), ("retry.py", "--write"),
     ("runwatch.py", "--compact"), ("runwatch.py", "--exit-status"), ("runwatch.py", "--interval"),
     ("runwatch.py", "--interval="), ("runwatch.py", "--repo"), ("runwatch.py", "--repo="),
