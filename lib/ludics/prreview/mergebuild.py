@@ -347,9 +347,27 @@ recognised forms are:
 
 The harness delimiters are the OCANNL ``tools/test-harnesses.sh`` format. Every other line,
 including malformed markers, slot refusals, additional indented lines and unfamiliar failure
-wording, compares literally with multiplicity. A change only to a timing, SKIP line or test
-tally can still cause a refusal. With no recognised FAIL in the merge log, compare both logs
-literally as before.
+wording, compares literally with multiplicity. With no recognised FAIL in the merge log, compare
+both logs literally as before, line for line with multiplicity.
+
+Timings (closed, #1436). In either comparison, the wall-clock figure is masked in exactly three
+whole-line forms, and every other part of the line still compares:
+
+* ``--- <secs>s: <module>``, scripts/run-python-tests.py's per-module time: ``<secs>`` is
+  ``<digits>.<three digits>``, ``<module>`` dotted Python identifiers (``str.isidentifier``, as
+  the runner checks them).
+* ``Ran <N> test(s) in <secs>s``, unittest's runner summary, with the same ``<secs>``. The tally
+  ``<N>`` is kept.
+* ``run-python-tests.py: <k> of <n> shards failed (<secs>s): <shards>``, its ``--all`` summary:
+  ``<secs>`` is ``<digits>.<one digit>``, ``<shards>`` one or more ``<i>/<n> (exit <status>)``
+  joined by ``, ``; the counts and the failed-shard list are kept.
+
+When the merge's log holds one of these lines, a "same way" verdict says the timings were masked.
+
+The boundary: no other number is read as a timing, and a near miss (another precision, a
+trailing word, a missing module) compares literally. A change to a test tally, a SKIP line, a
+passing test's report line (a test the PR adds) or a traceback's line number can still cause a
+refusal.
 
 Evidence on each side (#1382). An override names what it goes over, so a comparison needs
 something to compare on BOTH sides: each log must hold at least one nonblank line. When the merge
@@ -2021,6 +2039,25 @@ _SLOT_REUSE = re.compile(
     r"( of [1-9][0-9]*, held by an enclosing batch, for: \S.*)"
 )
 _FLEET_RECORDS = re.compile(r"  real fleet run: /[^;]+; background record: /[^;]+")
+_SHARD_FAILED = r"[0-9]+/[0-9]+ \(exit [0-9]+\)"  # run-python-tests.py's run_all_shards
+_TIMINGS = (  # Timings (module docstring): (prefix)<secs>(suffix), whole lines only
+    re.compile(r"(--- )[0-9]+\.[0-9]{3}(s: (\S+))"),  # the module: checked in _literal
+    re.compile(r"(Ran [0-9]+ tests? in )[0-9]+\.[0-9]{3}(s)"),
+    re.compile(
+        r"(run-python-tests\.py: [1-9][0-9]* of [1-9][0-9]* shards failed \()[0-9]+\.[0-9]"
+        rf"(s\): {_SHARD_FAILED}(?:, {_SHARD_FAILED})*)"
+    ),
+)
+
+
+def _literal(line: str) -> tuple[str, str]:
+    """A line compared literally, as its comparison key: one of the Timings forms (module
+    docstring) with its wall-clock figure masked, in a scope no plain line shares, else the line."""
+    for form in _TIMINGS:
+        timed = form.fullmatch(line)
+        if timed and (form.groups < 3 or all(part.isidentifier() for part in timed[3].split("."))):
+            return "timing", f"{timed[1]}<secs>{timed[2]}"
+    return "", line
 
 
 def _silent_sides(mine: list[str], theirs: list[str], base_ref: str) -> str:
@@ -2054,7 +2091,7 @@ def _failure_evidence(lines: list[str]) -> Counter[tuple[str, str]]:
                 header = line
             elif (end := _MEMBER_END.fullmatch(line)) and end[1] == member:
                 member = header = ""
-            evidence["", line] += 1
+            evidence[_literal(line)] += 1
     return evidence
 
 
@@ -2132,9 +2169,9 @@ def _against_base(
         differs = f"{extra_count} line(s) of the merge's failure evidence are not in {base_ref}'s" if extra_count else ""
         evidence = "every failing check and remaining comparison line of the merge's output in its own"
     else:
-        missing_lines = Counter(mine) - Counter(theirs)
+        missing_lines = Counter(map(_literal, mine)) - Counter(map(_literal, theirs))
         extra_count = missing_lines.total()
-        extra = (("", line) for line in missing_lines.elements())
+        extra = missing_lines.elements()
         differs = f"{extra_count} line(s) of the merge's output are not in {base_ref}'s" if extra_count else ""
     if differs:
         cli.say(f"merge build {label}: {base_ref} alone FAILED (exit {base.status}) after {base.took}s, not the same way: {differs}")
@@ -2148,6 +2185,8 @@ def _against_base(
             f"and its failure is not only {base_ref}'s ({differs}). Merge {base_ref} in, fix what is the merge's,",
             "push, and merge again" + ("; --override goes over only a failure the base alone shares." if override else "."),
         )
+    if mine and any(_literal(line)[0] == "timing" for line in mine):
+        evidence += ", wall-clock timings masked (Timings)"
     cli.say(
         f"merge build {label}: {base_ref} alone FAILED the same way (exit {rc}, {evidence}) after {base.took}s:"
         " the failure is the base's"

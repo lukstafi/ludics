@@ -779,6 +779,12 @@ sides: each log holds a nonblank line, else the comparison refuses naming the si
 recognised FAIL is not required, because the literal path is how a non-harness command's red is
 gone over (#860). On launch base `0a9025ac`, the silent-build unit and shell cases merge.
 
+Agent notes (wave-20261205-ludics, t1436; refs #1436). Both comparisons mask the wall-clock
+figure of three whole-line forms: run-python-tests.py's `--- <secs>s: <module>`, unittest's
+`Ran <N> tests in <secs>s` and the `--all` summary's `(<secs>s)`. Counts and labels stay literal,
+so a test the PR adds (its own report line, a larger tally) still refuses an override. On launch
+base `3aee092d`, the shared unittest-failure case is refused, naming the three timing lines.
+
 ## Checking
 
 Placement recovery (#1133, #1160): `wave launch` reads a caller-named JSON result file,
