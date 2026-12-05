@@ -1862,19 +1862,22 @@ class ReferenceDiscoveryTest(Case):
 
 CEILINGS = "scripts/prompt-word-ceilings.txt"
 NOTES_REF = "alpha/references/notes.md"
+DOTTED_REF = "beta/references/.dotted.md"
 CEILING_COUNTS = (
     ("alpha/SKILL.md", 10),
     ("beta/SKILL.md", 12),
     ("routines/nightly/SKILL.md", 10),
     ("routines/weekly/SKILL.md", 10),
     (NOTES_REF, 3),
+    (DOTTED_REF, 2),
 )
-CEILINGS_OK = f"ok: every one of the 5 prompt files is within its word ceiling in {CEILINGS}"
+CEILINGS_OK = f"ok: every one of the 6 prompt files is within its word ceiling in {CEILINGS}"
 
 
 def ceilings_tree(root: str, notes: str | bytes = "One two, three.\n", ceiling: dict[str, int] | None = None) -> None:
     fresh(root)
     write(os.path.join(root, NOTES_REF), notes)
+    write(os.path.join(root, DOTTED_REF), "Dotted, read.\n")
     lines = "".join(f"{(ceiling or {}).get(rel, n):7d} {rel}\n" for rel, n in CEILING_COUNTS)
     write(os.path.join(root, CEILINGS), f"# ceilings\n\n   # indented comment\n{lines}")
 
@@ -1893,7 +1896,7 @@ class CeilingsTest(Case):
 
     # The negative control the task names: one word over, both numbers in the refusal.
     def test_one_word_over_is_refused(self) -> None:
-        for rel, n in (("alpha/SKILL.md", 10), (NOTES_REF, 3)):
+        for rel, n in (("alpha/SKILL.md", 10), (NOTES_REF, 3), (DOTTED_REF, 2)):
             with self.subTest(rel=rel):
                 ceilings_tree(self.root)
                 append(os.path.join(self.root, rel), "over\n")
@@ -1936,9 +1939,23 @@ class CeilingsTest(Case):
         for rel in ("beta/references/new.md", "routines/nightly/references/new.md", "gamma/SKILL.md"):
             self.check(f"a new {rel} starts with a ceiling", 1, result, f"FAIL: {rel}: has no word ceiling")
 
+    # A path with a blank in it: the line the refusal suggests is one the register reads.
+    def test_the_suggested_line_is_readable(self) -> None:
+        rel = "alpha/references/field notes.md"
+        write(os.path.join(self.root, rel), "one two three\n")
+        result = run(CP, self.root)
+        m = re.search(r"has no word ceiling in [^:]*: add the line '([^\n]*)'$", result.out, re.M)
+        if m is None:
+            self.fail(f"no suggested line for {rel!r} -- {result.out}")
+        self.assertEqual(m.group(1), f"3 {rel}")
+        append(os.path.join(self.root, CEILINGS), f"{m.group(1)}\n")
+        self.expect("the suggested line, added, passes", 0, "ok: every one of the 7 prompt files")
+        append(os.path.join(self.root, rel), "four\n")
+        self.expect("...and one word over it is refused", 1, f"FAIL: {rel}: 4 words, over its ceiling of 3")
+
     def test_what_is_not_a_prompt_file(self) -> None:
         for rel in ("alpha/README.md", "alpha/notes.md", "alpha/references/deeper/x.md", "alpha/references/x.txt",
-                    "alpha/references/.hidden.md", "issue-wave/templates/brief.md"):
+                    "alpha/.hidden/SKILL.md", ".hidden/SKILL.md", "issue-wave/templates/brief.md"):
             write(os.path.join(self.root, rel), "many words here, uncounted\n")
         result = self.expect("files outside the patterns carry no ceiling", 0, CEILINGS_OK)
         self.lacks("...and none is named", "has no word ceiling", result)
@@ -1947,16 +1964,16 @@ class CeilingsTest(Case):
         malformed = "not '<ceiling> <path>'"
         for line, want in (
             ("ten alpha/SKILL.md", malformed),
-            ("10 alpha/SKILL.md extra", malformed),
-            ("10 alpha/SKILL.md ", malformed),
+            ("10 alpha/SKILL.md extra", "'alpha/SKILL.md extra' is no prompt file this check reads"),
+            ("10 alpha/SKILL.md ", "'alpha/SKILL.md ' is no prompt file this check reads"),
             ("-10 alpha/SKILL.md", malformed),
             ("alpha/SKILL.md 10", malformed),
             ("10", malformed),
             ("99\talpha/SKILL.md", "a second ceiling for alpha/SKILL.md"),
-            ("5 gone/SKILL.md", "gone/SKILL.md is no prompt file this check reads"),
-            ("10 ./alpha/SKILL.md", "./alpha/SKILL.md is no prompt file this check reads"),
-            ("100 total", "total is no prompt file this check reads"),
-            ("5 README.md", "README.md is no prompt file this check reads"),
+            ("5 gone/SKILL.md", "'gone/SKILL.md' is no prompt file this check reads"),
+            ("10 ./alpha/SKILL.md", "'./alpha/SKILL.md' is no prompt file this check reads"),
+            ("100 total", "'total' is no prompt file this check reads"),
+            ("5 README.md", "'README.md' is no prompt file this check reads"),
         ):
             with self.subTest(line=line):
                 ceilings_tree(self.root)
@@ -1989,23 +2006,30 @@ class CeilingsTest(Case):
         R = self.root
         shutil.rmtree(R, ignore_errors=True)
         real = sorted({pathlib.PurePath(rel).as_posix()
-                       for p in ("*/SKILL.md", "routines/*/SKILL.md", "*/references/*.md", "routines/*/references/*.md")
+                       for p in ("*/SKILL.md", "routines/*/SKILL.md", "*/references/*.md", "*/references/.*.md",
+                                 "routines/*/references/*.md", "routines/*/references/.*.md")
                        for rel in glob.glob(p, root_dir=SRC) if os.path.isfile(os.path.join(SRC, rel))})
         copy_prompts(R, "README.md", "routines/README.md", CEILINGS, *real)
         result = run(CP, R)
         # The copy carries no link targets or fixtures, so other checks may refuse it: read this one's line.
         self.check("the real files are within the real register", result.rc, result,
                    f"ok: every one of the {len(real)} prompt files is within its word ceiling")
+        # The negative control at constant size: the copied ship-pr line is set to the file's
+        # measured count, and one word goes on.
         ship = "ship-pr/SKILL.md"
-        m = re.search(r"^[ \t\v\f\r]*([0-9]+)[ \t\v\f\r]+ship-pr/SKILL\.md$", read(os.path.join(R, CEILINGS)), re.M)
-        if m is None:
-            raise FixtureMissed(f"no {ship} line in {CEILINGS}")
-        ceiling = int(m.group(1))
         with open(os.path.join(R, ship), "rb") as f:
             have = len(f.read().split())  # bytes.split(): the six C-locale blanks, as `wc -w` reads them
-        append(os.path.join(R, ship), "\n" + "x " * (ceiling - have + 1) + "\n")
-        self.check("one word past the real ceiling is refused", 1, run(CP, R),
-                   f"FAIL: {ship}: {ceiling + 1} words, over its ceiling of {ceiling} in {CEILINGS}")
+        # Not rewrite(): the line may already read the measured size, which is no fixture miss.
+        register, hits = re.subn(r"^[ \t\v\f\r]*[0-9]+([ \t\v\f\r]+ship-pr/SKILL\.md)$",
+                                 lambda m: f"{have}{m.group(1)}", read(os.path.join(R, CEILINGS)), flags=re.M)
+        if hits != 1:
+            raise FixtureMissed(f"{hits} {ship} lines in {CEILINGS}, not one")
+        write(os.path.join(R, CEILINGS), register)
+        self.check("the copied register's ship-pr line at the measured size passes", result.rc, run(CP, R),
+                   f"ok: every one of the {len(real)} prompt files is within its word ceiling")
+        append(os.path.join(R, ship), "\nover\n")
+        self.check("one word past it is refused", 1, run(CP, R),
+                   f"FAIL: {ship}: {have + 1} words, over its ceiling of {have} in {CEILINGS}")
 
 
 # --- this checkout -------------------------------------------------------------------------------

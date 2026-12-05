@@ -1,8 +1,8 @@
 # Word ceilings for the skill files, read by scripts/check-prompts.sh
 # (lib/ludics/checkprompts/ceilings.py, #1479; its header is the grammar). One line a file: the
 # ceiling, blanks, the root-relative path -- the shape of a `LC_ALL=C wc -w` line. Every
-# */SKILL.md, routines/*/SKILL.md, */references/*.md and routines/*/references/*.md needs one,
-# and a file over its ceiling fails check-prompts.
+# */SKILL.md, routines/*/SKILL.md, */references/*.md and routines/*/references/*.md (dotted
+# reference files too) needs one, and a file over its ceiling fails check-prompts.
 #
 # A PR may lower a line. Raising one shows in the diff: cut or move words first, and say why in
 # the PR when that is not enough. The ceilings started at each file's size on #1479's base.

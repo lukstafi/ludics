@@ -9,18 +9,19 @@ trims, and a per-section register would break with each rename.
 The boundary is a fail-closed allowlist. What this reads, and nothing else:
 
 - the prompt files: every regular file (links followed) that one of ``PATTERNS`` matches under the
-  root, as the shell globs them (a name with a leading dot is not matched). Each must have a line
+  root -- the link check's ``PROMPT_FILE_GLOBS``, so every SKILL.md and every ``references/*.md``
+  of a skill or a routine, dotted reference files included. Each must have a line
   in the register; a file without one is refused, so a new skill or reference file starts with a
   ceiling.
 - what a word is: a maximal run of bytes none of which is one of the six C-locale blanks (space,
   tab, LF, VT, FF, CR), which is what ``LC_ALL=C wc -w`` counts. Every other byte is part of a
   word: Markdown punctuation, a code fence, a table rule and a UTF-8 sequence all count.
 - the register, ``CEILINGS``: each line is blank or a comment (its first non-blank character is
-  ``#``), or opens with optional blanks, a decimal ceiling, one or more blanks and a root-relative
-  path spelled as one run of non-blank bytes, with nothing after it -- the shape of a ``wc -w``
-  line. Any other line is refused by its number. So is a second line for one path, and a line
-  whose path is not a prompt file the first item reads (a file that moved, a ``wc`` total, a
-  ``./`` spelling, a file outside the patterns).
+  ``#``), or opens with optional blanks, a decimal ceiling and one or more blanks, and the rest of
+  the line, verbatim, is the root-relative path -- the shape of a ``wc -w`` line, so a path with a
+  blank in it is written as it is. Any other line is refused by its number. So is a second line
+  for one path, and a line whose path is not a prompt file the first item reads (a file that
+  moved, a ``wc`` total, a ``./`` spelling, a trailing blank, a file outside the patterns).
 
 What it deliberately does not read: any other Markdown (the READMEs, ``issue-wave/templates/``,
 notes and docs); a section's size inside a file; whether a ceiling sits far above its file, which a
@@ -34,14 +35,15 @@ import os
 import re
 
 from ludics.checkprompts.bytes_view import WS_CLASS, records
+from ludics.checkprompts.links import PROMPT_FILE_GLOBS
 from ludics.checkprompts.tree import Report, Tree
 
 CEILINGS = "scripts/prompt-word-ceilings.txt"
-PATTERNS = ("*/SKILL.md", "routines/*/SKILL.md", "*/references/*.md", "routines/*/references/*.md")
+PATTERNS = PROMPT_FILE_GLOBS
 
 WORD = re.compile("[^ \\t\\n\\v\\f\\r]+")
 SKIPPED = re.compile(WS_CLASS + "*(#.*)?")
-ENTRY = re.compile(WS_CLASS + "*([0-9]+)" + WS_CLASS + r"+([^ \t\n\v\f\r]+)")
+ENTRY = re.compile(WS_CLASS + "*([0-9]+)" + WS_CLASS + "+([^ \t\n\v\f\r].*)")
 
 
 def words(text: str) -> int:
@@ -66,7 +68,7 @@ def check_ceilings(report: Report, tree: Tree) -> None:
             continue
         m = ENTRY.fullmatch(line)
         if m is None:
-            report.ko(CEILINGS, f"line {n}: not '<ceiling> <path>' (a decimal word count, blanks, one path)")
+            report.ko(CEILINGS, f"line {n}: not '<ceiling> <path>' (a decimal word count, blanks, the path)")
             bad = True
             continue
         rel = m.group(2)
@@ -74,7 +76,7 @@ def check_ceilings(report: Report, tree: Tree) -> None:
             report.ko(CEILINGS, f"line {n}: a second ceiling for {rel}")
             bad = True
         elif rel not in known:
-            report.ko(CEILINGS, f"line {n}: {rel} is no prompt file this check reads ({' '.join(PATTERNS)})")
+            report.ko(CEILINGS, f"line {n}: '{rel}' is no prompt file this check reads ({' '.join(PATTERNS)})")
             bad = True
         else:
             ceiling[rel] = int(m.group(1))

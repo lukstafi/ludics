@@ -31,9 +31,8 @@ from dataclasses import dataclass, field
 from ludics.checkprompts.bytes_view import WS_CLASS, ascii_lower, awk_records, is_alnum
 from ludics.checkprompts.tree import Report, Tree
 
-LINK_FILE_GLOBS = (
-    "README.md",
-    "routines/README.md",
+# The prompts and the reference files they delegate to; the word ceilings read the same set.
+PROMPT_FILE_GLOBS = (
     "*/SKILL.md",
     "routines/*/SKILL.md",
     "*/references/*.md",
@@ -41,6 +40,7 @@ LINK_FILE_GLOBS = (
     "routines/*/references/*.md",
     "routines/*/references/.*.md",
 )
+LINK_FILE_GLOBS = ("README.md", "routines/README.md", *PROMPT_FILE_GLOBS)
 
 
 def link_files(tree: Tree) -> list[str]:
