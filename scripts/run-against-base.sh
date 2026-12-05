@@ -34,11 +34,11 @@
 # so a stray `--` never reaches unittest or a shell suite and exits nonzero while testing nothing
 # (#1296, #1338). A repeated --base or --timeout: the later one wins.
 #
-# COMMAND MODE (ludics-lite#765): `--command`, as the FIRST argument, runs a project's own runner
-# instead of one suite file -- OCANNL's `tools/test-run.sh run @dir/runtest-x`, say -- from the
-# root of the run's tree, with nothing of the working tree carried in but the files named with
-# --also. The options follow `--command` (or precede it, or both: `--base <ref> --command ...`,
-# #1449), and a `--` is required to end them: every word after it
+# COMMAND MODE (ludics-lite#765): `--command`, first or among the leading options (#1449), runs a
+# project's own runner instead of one suite file -- OCANNL's `tools/test-run.sh run
+# @dir/runtest-x`, say -- from the root of the run's tree, with nothing of the working tree
+# carried in but the files named with --also. The options follow `--command` (or precede it, or
+# both: `--base <ref> --command ...`), and a `--` is required to end them: every word after it
 # is the command's argv, verbatim (an option name or another `--` included); any other word
 # before it is refused. The program is one of two forms, and nothing else is accepted:
 #   - a word with no `/`: a program on PATH (`sh`, `dune`), which must be found here as a file
@@ -269,6 +269,7 @@ while [ $# -gt 0 ]; do
       # Two retries, since which was meant is not ours to guess: the suite form (the working
       # tree's suite) drops the `--`; the command form runs the run tree's copy of a checkout file.
       shift
+      [ $# -ge 1 ] || die "$(shell_join ${OPTS[@]+"${OPTS[@]}"} --) names no suite path and no program after the --; usage: run-against-base.sh [options] <suite-path> [options] [suite args...], or run-against-base.sh [options] --command [options] -- <program> [args...]"
       die "a \`--\` ends the options only in the command form, after --command; for the working tree's suite, drop the \`--\`: $(shell_join "$SELF" ${OPTS[@]+"${OPTS[@]}"} "$@") (or for the command form, which runs the run tree's copy of a checkout file unless --also carries it: $(shell_join "$SELF" --command ${OPTS[@]+"${OPTS[@]}"} -- "$@"))"
     fi
     [ -n "$CMD_MODE" ] || break

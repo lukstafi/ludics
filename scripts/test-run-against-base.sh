@@ -327,10 +327,10 @@ else
   ko "option boundary: rc=$rc -- $out"
 fi
 # Options may come before the suite path too (#1449): the first other word after them is the suite
-# path, and the options after it are read as ever, the later --base winning across both.
-run_rab --base nosuch --timeout 5 test-toy.sh --base fixed one --base x
+# path, and the options after it are read as ever. The leading --base alone names the base here.
+run_rab --base fixed --timeout 5 test-toy.sh --also lib.sh one --base x
 if [ "$rc" -eq 0 ] && grep -qF 'ARGS=[one --base x]' <<<"$out" \
-  && grep -qF 'against fixed' <<<"$out"; then
+  && grep -qF 'against fixed' <<<"$out" && grep -qF 'also: scripts/lib.sh' <<<"$out"; then
   ok "options before the suite path are the helper's too, and the ones after it still lead (#1449)"
 else
   ko "options before the suite path: rc=$rc -- $out"
@@ -1485,9 +1485,12 @@ else
 fi
 # The options may come before --command too (#1449; it was a suite path named --base, exit 125),
 # or on both sides of it.
-run_rab --base origin/main --also test-toy.sh --command -- bash scripts/test-toy.sh one
-if [ "$rc" -eq 1 ] && grep -qF 'FAIL: add 2 3' <<<"$out" && grep -qF 'ARGS=[one]' <<<"$out" \
-  && grep -qF 'run-against-base: command: bash scripts/test-toy.sh one (from PATH) against origin/main' <<<"$out"; then
+# Each case names a non-default base, or carries a file, on the side under test, so a parser that
+# consumed a leading option and dropped it would fail here.
+run_rab --base fixed --also test-toy.sh --command -- bash scripts/test-toy.sh one
+if [ "$rc" -eq 0 ] && grep -qF 'ARGS=[one]' <<<"$out" \
+  && grep -qF 'run-against-base: command: bash scripts/test-toy.sh one (from PATH) against fixed' <<<"$out" \
+  && grep -qF 'exit 0 on fixed: 2 passed, 0 failed' <<<"$out"; then
   ok "--command after the options runs the command form (#1449)"
 else
   ko "options before --command: rc=$rc -- $out"
@@ -1515,6 +1518,7 @@ cmd_refusal "a word before the --" 'takes its options, then -- and the command' 
 cmd_refusal "options with no --" 'needs -- <program> [args...]' --command --also test-toy.sh
 cmd_refusal "a -- with no program" 'needs a program after the --' --command --
 cmd_refusal "a second --command after leading options" 'got --command before any --' --base fixed --command --command -- true
+cmd_refusal "leading options and a bare trailing -- (no suite, no program)" 'names no suite path and no program after the --; usage:' --base fixed --
 cmd_refusal "a program not on PATH" 'is not a program on PATH here' --command -- run-against-base-no-such-program
 cmd_refusal "a path outside the checkout" 'is not inside this checkout' --command -- "$TMP/outside.sh"
 # An absolute external executable (e.g. /bin/bash on macOS) exits 125 with the corrected `env`
