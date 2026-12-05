@@ -631,7 +631,7 @@ class WorkerRepoFence(unittest.TestCase):
 
         with (tempfile.NamedTemporaryFile() as brief,
               patch.object(workers, "anchor_gate", return_value=0),
-              patch.object(workers, "base_gate", return_value=0),
+              patch.object(workers, "base_check", return_value=gate.Read(0)),
               patch.object(workers, "run_preflight", return_value=Done(0, "OK")),
               patch.object(workers, "run_on", side_effect=far),
               patch.object(workers, "put_file", return_value=Done(0, "")),
