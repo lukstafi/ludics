@@ -269,8 +269,8 @@ jobs:
     runs-on: macos-latest
     # The fleet's own tools but the launcher: wake-lab and its Linux half, the bootstrap and ssh
     # mesh helpers, the execution registry, the background-run and branch waiters: 796s of step
-    # times (wake-lab 413s of it), ~36s of setup, x1.5 (THE SHAPE). Split off the repo guards in
-    # ludics#1440, with the same setup.
+    # times (wake-lab 413s of it), ~12s of setup, x1.5 (THE SHAPE). Split off the repo guards in
+    # ludics#1440, without their tmux install: none of these suites starts a tmux session.
     timeout-minutes: 21
     steps:
       # The whole history, as the job these steps came from had it (ludics#974 moved them off the
@@ -282,11 +282,6 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Install tmux
-        run: |
-          set -e
-          brew list tmux >/dev/null 2>&1 || brew install tmux
-          command -v tmux && command -v jq
       # Every suite step below runs whether or not an earlier one failed, and a failure names
       # its suite in the run's annotations; the job's conclusion is red if any step's is.
       - name: wake-lab
