@@ -118,6 +118,12 @@ def stamp() -> str:
     return time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + f"-{os.getpid()}"
 
 
+# ``stamp()``'s shape as an ERE (Python's ``re`` and bash's ``[[ =~ ]]`` alike): ``launch --replace``
+# archives a record as ``replaced/<name>-<stamp>``, so a reader that takes ``<name>-`` and this
+# shape, whole, takes the name's own archives and never a longer name's (``stream``).
+STAMP_ERE = "[0-9]{8}T[0-9]{6}Z-[0-9]+"
+
+
 def _box_and_name(args: list[str], verb: str) -> tuple[str, str]:
     box = args[0] if args else ""
     name = args[1] if len(args) > 1 else ""
