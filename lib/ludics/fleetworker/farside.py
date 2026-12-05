@@ -2107,7 +2107,8 @@ echo "RESUMED $BOX/$name kind=$kind session=$sid resume=$n model=$(meta_get "$d"
 # --target-repo), or nothing for no record or one from before the field (any lease admits those);
 # exit 1 for a meta that is there and cannot be read, so the fence never opens on an unread record.
 RECORD_TARGET = r"""d="$WORKERS/$1"
-if [ -e "$d/meta" ] && ! { [ -f "$d/meta" ] && [ -r "$d/meta" ]; }; then echo "cannot read $d/meta"; exit 1; fi
+[ -e "$d/meta" ] || exit 0
+[ -f "$d/meta" ] && [ -r "$d/meta" ] || { echo "cannot read $d/meta"; exit 1; }
 meta_get "$d" target_repo
 """
 

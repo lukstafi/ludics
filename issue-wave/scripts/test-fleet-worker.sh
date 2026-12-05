@@ -2715,6 +2715,11 @@ expect "a coordinator holding another lease is refused unstick of a worker in a 
 expect "...and close of it" 1 "CLOSE REFUSED testbox/wo: example/project is in the lease of .*/test-coordinator" -- "${W2[@]}" close testbox wo
 cmp -s "$wom" "$TMP/wo-fence.meta" && [ "$(ls -A "$ISSUE_WAVE_STATE/incoming" 2>/dev/null)" = "$(cat "$TMP/wo-fence.incoming")" ] && [ -f "$ISSUE_WAVE_STATE/workers/wo/exit" ] &&
   ok "...with nothing staged or sent: the record and the staging dir as they were" || ko "a refused intervention touched the worker: $(cat "$wom")"
+if [ "$(id -u)" != 0 ]; then
+  chmod 000 "$wom"
+  expect "a record that cannot be read refuses, never reads as naming no repository" 1 "CLOSE REFUSED testbox/wo: cannot read the worker's record" -- "${W2[@]}" close testbox wo
+  chmod 644 "$wom"
+fi
 sed -i.bak '/^target_repo=/d' "$wom" && rm -f "$wom.bak"
 expect "a record from before the field is closed by any lease" 0 "DONE testbox/wo exit=0" -- "${W2[@]}" close testbox wo
 expect "...and unstuck by it" 0 "RESUMED testbox/wo" -- "${W2[@]}" unstick testbox wo --message "$TMP/msg.md"

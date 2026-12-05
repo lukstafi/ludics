@@ -463,18 +463,28 @@ class WorkerRepoFence(unittest.TestCase):
             self.assertEqual(later, [], verb)
             stage.assert_not_called()
 
-    def test_an_unread_or_malformed_record_refuses_before_the_gate(self) -> None:
+    def test_an_unread_or_malformed_record_refuses_after_only_the_any_lease_gate(self) -> None:
         for verb in ("unstick", "close"):
-            for record, rc_want, said in ((Done(1, "cannot read /s/workers/w/meta\n"), 1, "cannot read the worker's record"),
-                                          (Done(0, "not a repo\n"), 1, "names the repository 'not a repo', not an owner/repo"),
-                                          (Done(255, ""), 4, "UNREACHABLE box/w")):
+            for record, rc_want, said, gated in ((Done(1, "cannot read /s/workers/w/meta\n"), 1, "cannot read the worker's record", 1),
+                                                 (Done(0, "not a repo\n"), 1, "names the repository 'not a repo', not an owner/repo", 1),
+                                                 (Done(255, ""), 4, "UNREACHABLE box/w", 0)):
                 rc, out, later, gate, stage = self.verb(verb, record)
                 self.assertEqual(rc, rc_want, (verb, record))
                 self.assertIn(said, out)
                 self.assertIn(verb.upper(), out)
-                gate.assert_not_called()
+                self.assertEqual(gate.call_count, gated, (verb, record))
+                self.assertTrue(all(c.kwargs.get("repo", "") == "" for c in gate.call_args_list), gate.call_args_list)
                 stage.assert_not_called()
                 self.assertEqual(later, [])
+
+    def test_a_caller_with_no_lease_gets_the_gates_status_before_a_record_refusal(self) -> None:
+        for verb in ("unstick", "close"):
+            rc, out, later, gate, stage = self.verb(verb, Done(0, "not a repo\n"), gate_rc=6)
+            self.assertEqual(rc, 6, verb)
+            self.assertNotIn("names the repository", out)
+            gate.assert_called_once()
+            stage.assert_not_called()
+            self.assertEqual(later, [])
 
     def test_launch_records_its_target_repository_lowercased(self) -> None:
         cfg = load_config(SCRIPT, {"FLEET_LOCAL_BOX": "box"}, host="box")

@@ -512,23 +512,28 @@ def cmd_log(cfg: Config, args: list[str]) -> int:
 # --- unstick, close ------------------------------------------------------------------------------
 
 
-def worker_repo(cfg: Config, verb: str, box: str, name: str) -> tuple[int, str]:
-    """(0, the GitHub repository the worker's record names, or "" for none) for the lease gate, or
-    (status, "") with its line printed: 4 the box did not answer, 1 a record that could not be read
-    or names no owner/repo -- never "" for those, which any lease would admit (ludics#1459)."""
+def worker_repo(cfg: Config, verb: str, box: str, name: str, lost: int | None = None) -> tuple[int, str]:
+    """(0, the GitHub repository the worker's record names, or "" for no record or one from before
+    the field) for the lease gate, or (status, "") with its line printed: 4 the box did not answer,
+    1 a record that could not be read or names no owner/repo -- never "" for those, which any lease
+    would admit (ludics#1459). A caller with no lease at all still gets the gate's own refusal and
+    status (THE LOST LEASE STATUS) first, as it would for a record that reads."""
     label = f"{box}/{name}"
     done = run_on(cfg, box, prelude(cfg, box) + farside.RECORD_TARGET, [name], capture=True)
     if done.unreachable:
         return _unreachable(f"{verb} UNREACHABLE {label}"), ""
     said = substitution(done.out)
+    if done.rc == 0 and (not said or REPOSITORY.fullmatch(said)):
+        return 0, said
+    rc = anchor_gate(cfg, verb, label, True, lost)
+    if rc != 0:
+        return rc, ""
     if done.rc != 0:
         cli.say(f"{verb} REFUSED {label}: cannot read the worker's record for its repository (exit {done.rc}): {said}")
-        return 1, ""
-    if said and not REPOSITORY.fullmatch(said):
+    else:
         cli.say(f"{verb} REFUSED {label}: the worker's record names the repository {shlex.quote(said)}, not an owner/repo"
                 " -- the lease holding it cannot be told")
-        return 1, ""
-    return 0, said
+    return 1, ""
 
 
 def cmd_unstick(cfg: Config, args: list[str]) -> int:
@@ -593,7 +598,7 @@ def cmd_unstick(cfg: Config, args: list[str]) -> int:
     mid = gen_uuid()
     rid = gen_uuid() if interrupt else ""
     label = f"{box}/{name}"
-    rc, target = worker_repo(cfg, "UNSTICK", box, name)
+    rc, target = worker_repo(cfg, "UNSTICK", box, name, lost_status(cfg.lease_loss_status))
     if rc != 0:
         return rc
     rc = anchor_gate(cfg, "UNSTICK", label, True, lost_status(cfg.lease_loss_status), repo=target)
