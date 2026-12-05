@@ -760,7 +760,7 @@ check 'tuf, with no wired NIC, is refused with the reason and nothing sent' '[ "
 { cat "$tmp/rog-hosts.sh"; echo 'boots_into() { case "$1" in rog) echo linux ;; *) return 1 ;; esac; }'; } >"$tmp/rog-noboot.sh"
 # Every way the boot path wakes or reboots a box: the router's and the direct magic packet, the
 # EFI selection, and both reboot commands.
-noboot_sent() { grep -Eq 'WakeOnLAN|^python3 |efibootmgr|systemctl reboot|shutdown /r' "$SSH_LOG"; }
+noboot_sent() { grep -Eq 'WakeOnLAN|^python3 |efibootmgr|systemctl reboot|shutdown /r' "${1:-$SSH_LOG}"; }
 for force in "" --force; do
   BOOT_HOSTS="$tmp/rog-noboot.sh" boot_run linux boot-windows ${force:+"$force"} rog
   check "boot-windows ${force:+$force }on a box in Ubuntu whose boots_into row leaves windows out is refused, naming the row, before any selection or reboot" '[ "$rc" = 1 ] && [[ "$out" == *"boot-windows REFUSED on rog: the site file'"'"'s boots_into says it boots unattended only into: linux"* ]] && ! noboot_sent && [ "$(cat "$tmp/boot.state")" = linux ] && lock_free "$bl/rog.lock" && lock_free "$bl/rog.hold.lock"'
@@ -779,9 +779,23 @@ BOOT_HOSTS="$tmp/rog-misspelt.sh" boot_run linux boot-windows rog
 check '...and a misspelled one refuses rather than allows' 'grep -q "echo linux Windows" "$tmp/rog-misspelt.sh" && [ "$rc" = 1 ] && [[ "$out" == *"only into: linux Windows"* ]] && ! noboot_sent'
 sed 's/rog) echo linux ;;/minix) echo linux ;;/' "$tmp/rog-noboot.sh" >"$tmp/rog-other.sh"
 BOOT_HOSTS="$tmp/rog-other.sh" boot_run linux boot-windows rog
-check 'a box with no boots_into row of its own boots into Windows as before' 'grep -q "minix) echo linux" "$tmp/rog-other.sh" && [ "$rc" = 0 ] && [ "$(nsel)" = 1 ] && noboot_sent'
-BOOT_HOSTS="$tmp/rog-other.sh" boot_run dark boot-windows rog
-check 'control: noboot_sent sees both wake paths of a dark box it lets through' '[ "$rc" = 0 ] && grep -q WakeOnLAN "$SSH_LOG" && grep -q "^python3 " "$SSH_LOG"'
+check 'a box with no boots_into row of its own boots into Windows as before' 'grep -q "minix) echo linux" "$tmp/rog-other.sh" && [ "$rc" = 0 ] && [ "$(nsel)" = 1 ]'
+# The control for noboot_sent: a dark box let through is woken, selected and rebooted, and boot-linux
+# restarts it back, so the logs of those two runs hold each kind of line. Each kind is fed to
+# noboot_sent ALONE, one line that matches no other kind, so dropping any one of its patterns
+# fails this control.
+BOOT_HOSTS="$tmp/rog-other.sh" boot_run dark boot-windows rog; nb_rc=$rc; cp "$SSH_LOG" "$tmp/nb.log"
+BOOT_HOSTS="$tmp/rog-other.sh" boot_run windows boot-linux rog; nb_rc="$nb_rc $rc"; cat "$SSH_LOG" >>"$tmp/nb.log"
+nb_missed=""
+for nb_kind in 'WakeOnLAN' '^python3 ' 'efibootmgr' 'systemctl reboot' 'shutdown /r'; do
+  grep -E -- "$nb_kind" "$tmp/nb.log" >"$tmp/nb-kind"
+  for nb_other in 'WakeOnLAN' '^python3 ' 'efibootmgr' 'systemctl reboot' 'shutdown /r'; do
+    [ "$nb_other" = "$nb_kind" ] || { grep -Ev -- "$nb_other" "$tmp/nb-kind" >"$tmp/nb-left"; mv "$tmp/nb-left" "$tmp/nb-kind"; }
+  done
+  head -1 "$tmp/nb-kind" >"$tmp/nb-one"
+  { [ -s "$tmp/nb-one" ] && noboot_sent "$tmp/nb-one"; } || nb_missed="$nb_missed [$nb_kind]"
+done
+check 'control: noboot_sent catches each wake and reboot line on its own' '[ "$nb_rc" = "0 0" ] && [ -z "$nb_missed" ] || { echo "  missed or absent:$nb_missed (rc $nb_rc)"; false; }'
 # The shipped example table carries minix's real row.
 FW_LISTING='[{"request_id":"w-own","request":{"execution_host":"minix-amd-linux","kind":"measurement"},"state":"running"}]' \
   BOOT_HOSTS="$here/wake-lab-hosts.example.sh" boot_run dark boot-windows minix
