@@ -44,9 +44,10 @@ if mode == "write-then-hang":  # codex writes its -o file before its turn ends
     with open(argv[argv.index("-o") + 1], "w", encoding="utf-8") as f:
         f.write("plan")
     mode = "hang"
-if mode == "hang":
-    with open(os.path.join(here, "pid"), "w", encoding="utf-8") as f:
+if mode == "hang":  # the pid file appears whole, by rename
+    with open(os.path.join(here, "pid.tmp"), "w", encoding="utf-8") as f:
         f.write(str(os.getpid()))
+    os.replace(os.path.join(here, "pid.tmp"), os.path.join(here, "pid"))
     import time
     time.sleep(600)
 if mode == "fail":
@@ -135,6 +136,8 @@ class PeerPlan(unittest.TestCase):
             self.skipTest("bg-run.sh spawn needs perl and POSIX sessions")
         self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="ludics-peerplan."))
         self.addCleanup(shutil.rmtree, self.tmp, True)
+        # Registered after the removal, so it runs before it.
+        self.addCleanup(self.stop_unfinished_runs)
         self.repo = os.path.join(self.tmp, "repo")
         git("init", "-q", "-b", "main", self.repo)
         git("-C", self.repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "base")
@@ -165,6 +168,32 @@ class PeerPlan(unittest.TestCase):
         poll.start()
         self.addCleanup(poll.stop)
         self.dir = os.path.join(self.tmp, "plans", "w-7")
+
+    def stop_unfinished_runs(self) -> None:
+        """Teardown's reap (#1441): ``bg-run.sh stop`` on every run under the fixture that has
+        written no exit status, so a test that fails between starting a run and ending it (the
+        hung fake codex sleeps 600 s) leaves no process tree behind. ``stop`` leaves a run that is
+        not RUNNING alone. The package watchdog's exit (``ludics/tests/__init__.py``) runs no
+        teardown at all: what it orphans is the job's to end."""
+        for top, dirs, _files in os.walk(self.tmp):
+            for name in [d for d in dirs if d.startswith("run-") and d[4:].isdigit()]:
+                dirs.remove(name)
+                run = os.path.join(top, name)
+                if not os.path.lexists(os.path.join(run, "rc")):
+                    subprocess.run([BG_RUN, "stop", run], capture_output=True, check=False)
+
+    def hung_codex(self) -> int:
+        """The pid of the fake codex in a hang mode, once it has published it. A loaded runner can
+        take seconds to get from ``start`` to there, so this waits up to 60 s and fails loudly past
+        that, rather than going on with a planner that has not reached its hang."""
+        pidfile = os.path.join(self.codex.dir, "pid")
+        deadline = time.monotonic() + 60
+        while not os.path.exists(pidfile):
+            if time.monotonic() > deadline:
+                self.fail("the fake codex never reached its hang")
+            time.sleep(0.1)
+        with open(pidfile, encoding="utf-8") as f:
+            return int(f.read())
 
     def answer_gh(self, login: str = "maint", issue: Answer = Answer(stdout=json.dumps(ISSUE))) -> None:
         """The issue read and ``api user``, each answered by its own arguments: ``start`` makes both."""
@@ -675,13 +704,7 @@ class PeerPlan(unittest.TestCase):
     def test_bg_run_stop_ends_codex_too(self) -> None:
         os.environ["FAKE_CODEX_MODE"] = "hang"
         run = self.start()
-        pidfile = os.path.join(self.codex.dir, "pid")
-        for _ in range(100):
-            if os.path.exists(pidfile) and os.path.getsize(pidfile) > 0:
-                break
-            time.sleep(0.1)
-        with open(pidfile, encoding="utf-8") as f:
-            pid = int(f.read())
+        pid = self.hung_codex()
         stop = subprocess.run([BG_RUN, "stop", run], capture_output=True, text=True, check=False)
         self.assertEqual(stop.returncode, 0, stop.stderr)
         self.assertTrue(self.wait(run).startswith("STOPPED"))
@@ -694,6 +717,21 @@ class PeerPlan(unittest.TestCase):
             self.fail("codex outlived bg-run.sh stop")
         done = self.entry("clean", self.dir)
         self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_teardown_ends_a_run_a_failing_test_left_live(self) -> None:
+        """The reap (#1441): what a test that fails before its own stop leaves running, teardown ends."""
+        os.environ["FAKE_CODEX_MODE"] = "hang"
+        run = self.start()
+        pid = self.hung_codex()
+        self.stop_unfinished_runs()
+        for _ in range(100):
+            if not running(pid):
+                break
+            time.sleep(0.1)
+        else:
+            os.kill(pid, signal.SIGKILL)
+            self.fail("the hung codex outlived teardown's reap")
+        self.assertTrue(self.wait(run).startswith("STOPPED"))
 
     def test_a_failed_start_leaves_nothing_behind(self) -> None:
         real = shutil.which("git")
@@ -792,11 +830,7 @@ class PeerPlan(unittest.TestCase):
         os.environ["FAKE_CODEX_MODE"] = "write-then-hang"
         self.addCleanup(os.environ.pop, "FAKE_CODEX_MODE", None)
         run = self.start()
-        pidfile = os.path.join(self.codex.dir, "pid")
-        for _ in range(100):
-            if os.path.exists(pidfile):
-                break
-            time.sleep(0.1)
+        self.hung_codex()
         subprocess.run([BG_RUN, "stop", run], capture_output=True, check=False)
         self.assertEqual(self.wait(run), "STOPPED")
         self.assertTrue(os.path.exists(os.path.join(self.dir, "peer-plan.md")), "the stopped planner left a file")
@@ -817,10 +851,7 @@ class PeerPlan(unittest.TestCase):
                 if os.path.exists(pidfile):
                     os.remove(pidfile)
                 run = self.start()
-                for _ in range(100):
-                    if os.path.exists(pidfile):
-                        break
-                    time.sleep(0.1)
+                self.hung_codex()
                 self.assertEqual(os.path.exists(os.path.join(self.dir, "peer-plan.md")), mode == "write-then-hang")
                 done = self.entry("critique", self.dir, "--plan", self.reconciled(), "--managed")
                 subprocess.run([BG_RUN, "stop", run], capture_output=True, check=False)
