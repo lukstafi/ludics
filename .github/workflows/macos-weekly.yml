@@ -283,9 +283,10 @@ jobs:
     # `codex workers`, `execution revisions resolve`, `prs (the supervision read)` and `wave kit`:
     # run 46312947758's section totals sum to 649s, 644s, 619s, 652s, 513s and 380s, plus ~35s of
     # setup each; ceil(1.5 x 687 / 60) = 18, keeping the 20-minute cap with headroom for suite
-    # growth (especially `wave kit`). The suite's default 600 s section watchdog stands (`unstick`,
-    # 540s in run 46312947758, is the slowest). fail-fast off, so one red row does not cancel the
-    # others into stopped, unjudged ones.
+    # growth (especially `wave kit`). The suite's default 600 s section watchdog stands: `unstick`,
+    # 540s in run 46312947758, was split in two (ludics#1439), 267s and 317s in run 47524859318,
+    # whose slowest section was `preflight` at 495s. fail-fast off, so one red row does not cancel
+    # the others into stopped, unjudged ones.
     strategy:
       fail-fast: false
       matrix:
