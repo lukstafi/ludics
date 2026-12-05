@@ -83,9 +83,10 @@ the verdict line when it is, whole, one of
     VERDICT: clean                                      (or with counts, 0 blocking)
     VERDICT: suggestions                                (or with counts, 0 blocking)
     VERDICT: blocking (<n> blocking, <m> suggestions)   (the counts required)
-with decimal counts of at most nine digits. Only the blocking count decides: more than zero blocks. Anything else is
-``unreadable``: no such line, another word, a count that contradicts its word (``clean (1 blocking,
-...)``), a line wrapped in backticks, text after it. Unreadable is treated as blocking, never as a
+with decimal counts of at most nine digits, and ``suggestion`` read as ``suggestions`` at any count (#1448).
+Only the blocking count decides: more than zero blocks. Anything else is ``unreadable``: no such
+line, another word, a count that contradicts its word (``clean (1 blocking, ...)``), a line wrapped
+in backticks, text after it. Unreadable is treated as blocking, never as a
 merge, and the line this verb prints says ``decision=unreadable`` for the coordinator to read the
 review. What is not read: the review's prose, and whether the counts match the findings written.
 
