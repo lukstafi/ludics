@@ -31,6 +31,7 @@ SHA = "b" * 40
 SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "issue-wave", "scripts", "fleet-worker.sh")
 BASE = {"wave": "w", "worker": "/root/w", "transport": "subagent", "agent_host": "mac", "repository": "o/r",
         "issue": "o/r#869", "purpose": "fixture"}
+TRIAGE: dict[str, Any] = {"triage_reason": "owner of red abc", "triage_boxes": ["mac", "rog"], "triage_halt": "h1"}  # THE TRIAGE BASE
 
 
 def block(request_id: str, host: str = "rog", kind: str = "correctness", **fields: Any) -> dict[str, Any]:
@@ -269,6 +270,26 @@ class Readers(unittest.TestCase):
         self.assertIn("must give transport", base_problem({k: v for k, v in BASE.items() if k != "transport"}) or "")
         self.assertIn("not one JSON object", base_problem([BASE]) or "")
 
+    def test_the_triage_base(self) -> None:
+        """THE TRIAGE BASE (ludics#1476): the triple prep writes, all-or-nothing and shape-checked."""
+        self.assertIsNone(base_problem({**BASE, **TRIAGE}))
+        cases: dict[str, tuple[dict[str, Any], str]] = {
+            "a reason alone": ({"triage_reason": "red"}, "together or none of them"),
+            "a halt alone": ({"triage_halt": "h1"}, "together or none of them"),
+            "boxes alone": ({"triage_boxes": ["rog"]}, "together or none of them"),
+            "no boxes list": ({k: v for k, v in TRIAGE.items() if k != "triage_boxes"}, "not only triage_reason, triage_halt"),
+            "no halt": ({k: v for k, v in TRIAGE.items() if k != "triage_halt"}, "together or none of them"),
+            "no reason": ({k: v for k, v in TRIAGE.items() if k != "triage_reason"}, "together or none of them"),
+            "a blank reason": ({**TRIAGE, "triage_reason": " "}, "triage_reason must be a nonempty string"),
+            "a non-string halt": ({**TRIAGE, "triage_halt": 1}, "triage_halt must be a nonempty string"),
+            "a string of boxes": ({**TRIAGE, "triage_boxes": "rog"}, "nonempty list of distinct box names"),
+            "a box twice": ({**TRIAGE, "triage_boxes": ["rog", "rog"]}, "nonempty list of distinct box names"),
+            "no boxes": ({**TRIAGE, "triage_boxes": []}, "nonempty list of distinct box names"),
+        }
+        for name, (fields, why) in cases.items():
+            with self.subTest(name):
+                self.assertIn(why, base_problem({**BASE, **fields}) or "")
+
     def test_parse(self) -> None:
         got = parse(["--request", "a", "/b.json", "-", "--request", "a", "--no-gap", "--deadline", "60", "--status", "/s"])
         self.assertEqual((got.base, got.requests, got.only, got.no_gap, got.deadline, got.status),
@@ -332,6 +353,18 @@ class Composition(unittest.TestCase):
         self.assertNotIn("log", got)
         self.assertNotIn("command", got)
         self.assertIn("the worker asked: x", got["evidence"])
+
+    def test_a_triage_base_puts_its_reason_in_the_request_and_the_rest_beside(self) -> None:
+        got = payload_of({**BASE, **TRIAGE}, block("a", command="x"))
+        self.assertEqual(got["triage_reason"], "owner of red abc")
+        self.assertEqual((got["triage_boxes"], got["triage_halt"]), (["mac", "rog"], "h1"))
+        self.assertNotIn("triage_reason", payload_of(BASE, block("a", command="x")))
+
+    def test_a_block_sets_no_triage_field(self) -> None:
+        for key, value in TRIAGE.items():
+            with self.subTest(key):
+                fields: dict[str, Any] = {key: value}
+                self.assertIsNotNone(block_problem(block("a", **fields)))
 
     def test_a_head_of_revision_is_read_off_the_record(self) -> None:
         moved = "c" * 40

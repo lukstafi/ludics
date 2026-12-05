@@ -848,7 +848,7 @@ def plan_of(cfg: Config, args: list[str], *, read_map: Callable[[str], str | Non
     )
     if block["cap_seconds"] > site.max_cap:
         die(f"execution windows-witness: cap_seconds {block['cap_seconds']} is past the site's max_cap_seconds {site.max_cap}")
-    request = {key: base[key] for key in assign.BASE_FIELDS if key in base and key != "purpose"}
+    request = assign.base_request(base)
     request.update({"transport": "coordinator", "request_id": block["request_id"], "execution_host": linux_host,
                     "kind": "measurement", "requested_revision": block["requested_revision"],
                     "purpose": block.get("purpose") or base.get("purpose") or f"Windows witness on {site.windows_host}"})
@@ -856,7 +856,8 @@ def plan_of(cfg: Config, args: list[str], *, read_map: Callable[[str], str | Non
     if block["linux_host"] != linux_host or block["windows_host"] != site.windows_host:
         alias_note = f" (requested {block['linux_host']}/{block['windows_host']})"
     reserve = {**request, "evidence": (f"reserved by execution windows-witness for {site.windows_host}{alias_note};"
-                                       f" script sha256 {hashlib.sha256(script).hexdigest()}; transcript {parsed.transcript}")}
+                                       f" script sha256 {hashlib.sha256(script).hexdigest()}; transcript {parsed.transcript}"),
+               **assign.base_beside(base)}  # assign.py's THE TRIAGE BASE
     return Plan(block["request_id"], linux_host, site.windows_host, block["requested_revision"],
                 block["cap_seconds"], site, os.path.join(cfg.here, os.path.basename(cfg.script)), reserve,
                 staging_script(site, block["request_id"], block["requested_revision"],

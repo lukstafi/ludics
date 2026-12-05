@@ -327,6 +327,23 @@ halt). Once every record of the triage is concluded, the next triage request fou
 later halt's triage ignores this one's records (another generation), which stay outstanding until
 concluded like any record.
 
+THE APPOINTED TRIAGE (ludics#1476). A triage owner is appointed once, by `wave prep --triage`
+(waveprep.py), under the halt standing then, and its reservations come from prep's files: every
+standing payload, the assign base (assign.py, winwitness.py) and `wave launch`'s. Each carries
+`triage_reason` in the request and, BESIDE it (as THE CHECKOUT is, and for its reason),
+`triage_boxes` and `"triage_halt": "<generation>"`, the halt the owner was appointed under. The
+mark's shape, checked on every new reservation: a nonempty string, only beside a request carrying
+`triage_reason`. It is resolved here, at the reservation, against the halt that stops the caller
+now: a halt of that generation keeps the request a triage request, held to THE HALT'S TRIAGE
+unchanged; no halt drops `triage_reason` and `triage_boxes`, so the request is an ordinary one (the
+owner's work goes on after `resume-launches`, which a bare `triage_reason` refuses); any other halt,
+a fleet-wide one over the wave's included, refuses it, naming both generations. A retry follows its
+record: the request keeps its triage only when the record's does, and a record of another
+generation refuses it. Nothing of the mark is stored: the record holds THE HALT'S TRIAGE's shapes or
+an ordinary record's. The boundary: the mark binds an appointment to its halt; it does not verify
+that the reason names the red or that the worker is the board's (the board row is the record, not
+this check's input), and a `triage_reason` without the mark keeps THE HALT'S TRIAGE's own rules.
+
 THE LOOP RUN UNDER A HALT (ludics#1044). A coordinator's integration-loop run is the verdict a halt
 waits for (issue-wave's references/integration-loop.md: the halt is lifted once the loop's run at
 a tip holding the fix-forward is green), so a halt that refused it could never be lifted on
@@ -630,6 +647,16 @@ def triage_boxes_ok(value: Any, request: Record) -> list[str]:
     if request["execution_host"] not in boxes:
         refuse(f"execution_host {request['execution_host']} is not one of its triage_boxes {', '.join(boxes)}")
     return boxes
+
+
+def triage_halt_ok(value: Any, request: Record) -> str:
+    """THE APPOINTED TRIAGE's mark (see the header), by its shape: a nonempty string, only beside a
+    `triage_reason` request."""
+    if "triage_reason" not in request:
+        refuse("triage_halt is only for a triage_reason reservation (THE APPOINTED TRIAGE)")
+    if not isinstance(value, str) or not value.strip():
+        refuse(f"triage_halt {json.dumps(value)} must be a halt generation (its id)")
+    return value
 
 
 def triage_boxes_of(record: Record) -> list[str]:
@@ -1557,7 +1584,25 @@ def main(argv: list[str]) -> None:
         slot_reservation: bool | None = data.get("slot_reservation")
         reserved_by: str | None = data.get("reserved_by")
         request = {k: v for k, v in data.items()
-                   if k not in {"checkout", "triage_boxes", "tip_run", "slot_reservation", "reserved_by"}}
+                   if k not in {"checkout", "triage_boxes", "triage_halt", "tip_run", "slot_reservation", "reserved_by"}}
+        # THE APPOINTED TRIAGE (see the header): resolved before any check reads the request.
+        appointed_away = False
+        if "triage_halt" in data:
+            appointed = triage_halt_ok(data["triage_halt"], request)
+            if record is not None:
+                kept = "triage_reason" in record["request"]
+                if kept and halt_generation(record.get("halt_identity")) != appointed:
+                    raise AssignmentInput(f"request_id already names a triage of halt {record.get('halt_identity')},"
+                                          f" not of halt {appointed}")
+            else:
+                kept = halt_identity is not None
+                if kept and halt_identity != appointed:
+                    refuse(f"the triage was appointed under halt {appointed}, but the standing halt is {halt_identity}:"
+                           " launches halted; ordinary reservations refused (appoint the owner again under this halt)")
+            if not kept:
+                request.pop("triage_reason")
+                triage_boxes = None
+                appointed_away = True
         dispatch_evidence = ("measurement window opened: reserved and dispatched in one step (execution window)"
                              if action == "window" else "reserved and dispatched in one step (execution run)")
         if action in {"run", "window"}:
@@ -1583,7 +1628,7 @@ def main(argv: list[str]) -> None:
         if "reserved_by" in data:
             reserved_by = reserved_by_ok(reserved_by, tip_run)
             check_reserved_by(reserved_by, records, request["execution_host"])
-        if "triage_boxes" in data:
+        if "triage_boxes" in data and not appointed_away:
             triage_boxes = triage_boxes_ok(triage_boxes, request)
             for box in triage_boxes:
                 if box not in canonical_hosts:

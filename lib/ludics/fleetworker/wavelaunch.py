@@ -37,7 +37,10 @@ WHAT IT DOES, in this order:
 4. ``fleet-worker.sh launch <host> <worker> --target-repo <repository> --kind <kind> --brief <brief>
    --repo <the host's clone> --branch <branch> --base <prep's base SHA> --base-branch <MAIN>
    --standing <reserve/<task>.json> -- <the model and effort>``. Its own gates are the launch's:
-   the lease and the halt, the box's preflight, the base gate. Its output is printed whole; a
+   the lease and the halt, the box's preflight, the base gate. A triage owner's record (waveprep.py's
+   THE TRIAGE OWNER) adds ``--force --allow-red-base <its reason> --triage-halt <its halt>``: a halt
+   is admitted only when it is the one the owner was appointed under, and a red base only while
+   that halt stands. Its output is printed whole; a
    status other than 0 is this verb's, and nothing below runs.
 5. Each leg's standing reservation (``execution run`` of the payload prep wrote), on the far-side
    worktree a leg will make.
@@ -112,6 +115,7 @@ MKDIR = 'mkdir -p -- "$1"\n'
 TEXTS = ("wave", "repository", "main", "transport", "kind", "model", "effort", "host", "host_checkout", "scratch", "worker",
          "branch", "base", "worktree", "number", "issue_ref", "standing")
 LEG_TEXTS = ("box", "suffix", "worktree", "standing")
+TRIAGE = ("triage", "triage_halt")  # a triage owner's pair (waveprep.py's THE TRIAGE OWNER), both or neither
 
 
 @dataclass(frozen=True)
@@ -145,17 +149,23 @@ class Record:
     remote: bool
     allow_rival: frozenset[str]
     legs: tuple[Leg, ...]
+    triage: str = ""  # waveprep.py's THE TRIAGE OWNER: the reason, "" for every other task
+    triage_halt: str = ""  # and the halt's generation it was appointed under
 
 
 def record_of(raw: Any) -> Record | None:
     """The record, or None when it is not the shape prep writes: every text a string, ``remote`` a
-    boolean, ``allow_rival`` a list of strings, each leg its four texts, and no other key."""
+    boolean, ``allow_rival`` a list of strings, each leg its four texts, a triage owner's ``triage``
+    and ``triage_halt`` (both nonempty strings, or neither), and no other key."""
     if not isinstance(raw, dict):
         return None
     data = cast(dict[str, Any], raw)
     legs: Any = data.get("legs")
     rivals: Any = data.get("allow_rival")
-    if set(data) != {*TEXTS, "remote", "allow_rival", "legs"} or not all(isinstance(data[key], str) for key in TEXTS):
+    triage = {key: data[key] for key in TRIAGE if key in data}
+    if triage and (set(triage) != set(TRIAGE) or not all(isinstance(v, str) and v.strip() for v in triage.values())):
+        return None
+    if set(data) - set(TRIAGE) != {*TEXTS, "remote", "allow_rival", "legs"} or not all(isinstance(data[key], str) for key in TEXTS):
         return None
     if not isinstance(data["remote"], bool) or not isinstance(legs, list) or not isinstance(rivals, list):
         return None
@@ -170,7 +180,17 @@ def record_of(raw: Any) -> Record | None:
             return None
         made.append(Leg(*(leg[key] for key in LEG_TEXTS)))
     texts = {key: cast(str, data[key]) for key in TEXTS}
-    return Record(**texts, remote=data["remote"], allow_rival=frozenset(cast(list[str], rivals)), legs=tuple(made))
+    return Record(**texts, remote=data["remote"], allow_rival=frozenset(cast(list[str], rivals)), legs=tuple(made),
+                  **cast(dict[str, str], triage))
+
+
+def triage_args(record: Record) -> list[str]:
+    """waveprep.py's THE TRIAGE OWNER at the launch: the halt gates pinned to the generation the owner
+    was appointed under, and the red base admitted for prep's reason while that halt stands
+    (workers.py's --triage-halt)."""
+    if not record.triage:
+        return []
+    return ["--force", "--allow-red-base", record.triage, "--triage-halt", record.triage_halt]
 
 
 def cli_args(record: Record) -> list[str]:
@@ -290,7 +310,7 @@ def launched_locked(
         started = run([*command, "launch", record.host, record.worker, "--target-repo", record.repository, "--kind", record.kind,
                        "--brief", brief, "--repo", record.host_checkout, "--branch", record.branch, "--base", record.base,
                        "--base-branch", record.main, "--standing", payload, "--result-file", result_path,
-                       "--status", launch_status_path, "--", *cli_args(record)], capture=True)
+                       "--status", launch_status_path, *triage_args(record), "--", *cli_args(record)], capture=True)
         cli.emit(substitution(started.out))
         if started.rc != 0:
             if started.rc == 2:

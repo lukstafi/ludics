@@ -223,15 +223,16 @@ integration loop's order, above) names an owner. Then tell the running workers t
 they already read - a `pr-review.sh comment` on every open wave PR and a message to each native or
 app worker, stating that master's red is established and owned and naming the red check and test,
 the tip SHA it is red at and the owner's triage issue, so nobody bisects it independently and a head
-showing that red can cite them to merge over it - and dispatch one triage worker with `launch
---force --allow-red-base "<triage reason>"` (or native `gate --target-repo <owner/repo> --force
---allow-red-base "<triage reason>"` followed by the runtime's spawn tool, recorded on the board; the
-only launch the halt admits): fix directly when the fix is straightforward, file an issue when it
+showing that red can cite them to merge over it - and dispatch one triage worker, prepared with
+`wave prep <wave.json> <task> --triage "<triage reason>" [--triage-boxes <box,...>]` and started
+with `wave launch` (native: `gate --target-repo <owner/repo> --force --allow-red-base "<triage
+reason>" --triage-halt <the row's triage_halt>`, then the runtime's spawn tool; the only launch the
+halt admits): fix directly when the fix is straightforward, file an issue when it
 involves a trade-off with no clearly better option. The attribution and any bisect are that owner's,
 done once; one owner for the fix-forward. The owner's reservations carry `triage_reason`, one record
 per box the red reproduces on, its own agent host included when it iterates there, each with the
-same `triage_boxes`, the full list named at the first (executions.md, *Adoption and halt*); everyone
-else's are refused. `resume-launches` when master is verified again - by the loop's next run at a
+same `triage_boxes`, the full list named at the first; `wave prep --triage` writes them into its
+payloads and assign base (executions.md, *Adoption and halt*); everyone else's are refused. `resume-launches` when master is verified again - by the loop's next run at a
 tip holding the fix-forward, which the halt admits as the verdict it waits for, green before
 anything launches - and the wave resumes with its remaining tasks. `fleet-worker.sh halted` is the
 check for a coordinator resuming after an interruption.

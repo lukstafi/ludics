@@ -7,7 +7,7 @@
 # A PR may lower a line. Raising one shows in the diff: cut or move words first, and say why in
 # the PR when that is not enough. The ceilings started at each file's size on #1479's base.
 974 after-merge/SKILL.md
-14271 issue-wave/SKILL.md
+14282 issue-wave/SKILL.md
 20627 ship-pr/SKILL.md
 730 wait-and-proceed/SKILL.md
 2662 routines/daily-issue-planning/SKILL.md
@@ -18,9 +18,9 @@
 552 issue-wave/references/cli-antigravity.md
 2821 issue-wave/references/cli-claude.md
 419 issue-wave/references/cli-codex.md
-5249 issue-wave/references/coordinator-kit.md
-10516 issue-wave/references/executions.md
-3401 issue-wave/references/integration-loop.md
+5266 issue-wave/references/coordinator-kit.md
+10570 issue-wave/references/executions.md
+3419 issue-wave/references/integration-loop.md
 466 issue-wave/references/linux-boxes.md
 767 issue-wave/references/native-antigravity.md
 4078 issue-wave/references/native-claude.md
