@@ -220,18 +220,20 @@ esac
 unset $(git rev-parse --local-env-vars)
 CMD_MODE=
 suite_arg=
-# LEAD: the helper's options come first (#1449). A `--command` among them selects the command form
-# (either order: `--base <ref> --command ...`); without one, the first other word after them is the
-# suite path, and the options after it are read as ever.
-LEAD=
+have_suite=
+# One of the helper's options first (#1449) leaves CMD_MODE and have_suite unset for the loop
+# below: a `--command` among the leading options selects the command form (`--base <ref>
+# --command ...`), and without one the first other word after them is the suite path, the options
+# after it read as ever.
 case "$1" in
 --command)
   CMD_MODE=1
   shift
   ;;
---base | --also | --mutate | --revert | --timeout | --tally | --mutants | --red) LEAD=1 ;;
+--base | --also | --mutate | --revert | --timeout | --tally | --mutants | --red) ;;
 *)
   suite_arg=$1
+  have_suite=1
   shift
   ;;
 esac
@@ -258,12 +260,12 @@ while [ $# -gt 0 ]; do
     # Leading options, then --command: the command form. After a suite path it is the suite's
     # first argument (it ends the options, as any other word does); a second one is refused.
     [ -z "$CMD_MODE" ] || die "--command takes its options, then -- and the command; got $(printf '%q' "$1") before any --"
-    [ -z "$suite_arg" ] || break
+    [ -z "$have_suite" ] || break
     CMD_MODE=1
     shift
     ;;
   --)
-    if [ -z "$CMD_MODE" ] && [ -z "$suite_arg" ]; then
+    if [ -z "$CMD_MODE" ] && [ -z "$have_suite" ]; then
       die "a \`--\` ends the options only in the command form, after --command: $(shell_join "$SELF" --command ${OPTS[@]+"${OPTS[@]}"} "$@")"
     fi
     [ -n "$CMD_MODE" ] || break
@@ -326,14 +328,15 @@ while [ $# -gt 0 ]; do
     ;;
   *)
     [ -z "$CMD_MODE" ] || die "--command takes its options, then -- and the command; got $(printf '%q' "$1") before any --"
-    [ -z "$suite_arg" ] || break
+    [ -z "$have_suite" ] || break
     # Leading options without --command: this word is the suite path; options may follow it.
     suite_arg=$1
+    have_suite=1
     shift
     ;;
   esac
 done
-[ -n "$CMD_MODE" ] || [ -n "$suite_arg" ] \
+[ -n "$CMD_MODE" ] || [ -n "$have_suite" ] \
   || die "$(shell_join ${OPTS[@]+"${OPTS[@]}"}) names no suite path and no --command; usage: run-against-base.sh [options] <suite-path> [options] [suite args...], or run-against-base.sh [options] --command [options] -- <program> [args...]"
 if [ -n "$CMD_MODE" ]; then
   [ -n "$ended" ] || die "--command needs -- <program> [args...] after its options"
