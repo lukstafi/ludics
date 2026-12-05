@@ -354,11 +354,13 @@ Timings (closed, #1436). In either comparison, the wall-clock figure is masked i
 whole-line forms, and every other part of the line still compares:
 
 * ``--- <secs>s: <module>``, scripts/run-python-tests.py's per-module time: ``<secs>`` is
-  ``<digits>.<three digits>``, ``<module>`` dotted ASCII identifiers.
+  ``<digits>.<three digits>``, ``<module>`` dotted Python identifiers (``str.isidentifier``, as
+  the runner checks them).
 * ``Ran <N> test(s) in <secs>s``, unittest's runner summary, with the same ``<secs>``. The tally
   ``<N>`` is kept.
 * ``run-python-tests.py: <k> of <n> shards failed (<secs>s): <shards>``, its ``--all`` summary:
-  ``<secs>`` is ``<digits>.<one digit>``; the counts and the failed-shard list are kept.
+  ``<secs>`` is ``<digits>.<one digit>``, ``<shards>`` one or more ``<i>/<n> (exit <status>)``
+  joined by ``, ``; the counts and the failed-shard list are kept.
 
 The boundary: no other number is read as a timing, and a near miss (another precision, a
 trailing word, a missing module) compares literally. A change to a test tally, a SKIP line, a
@@ -2035,10 +2037,14 @@ _SLOT_REUSE = re.compile(
     r"( of [1-9][0-9]*, held by an enclosing batch, for: \S.*)"
 )
 _FLEET_RECORDS = re.compile(r"  real fleet run: /[^;]+; background record: /[^;]+")
+_SHARD_FAILED = r"[0-9]+/[0-9]+ \(exit [0-9]+\)"  # run-python-tests.py's run_all_shards
 _TIMINGS = (  # Timings (module docstring): (prefix)<secs>(suffix), whole lines only
-    re.compile(r"(--- )[0-9]+\.[0-9]{3}(s: [A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)"),
+    re.compile(r"(--- )[0-9]+\.[0-9]{3}(s: (\S+))"),  # the module: checked in _literal
     re.compile(r"(Ran [0-9]+ tests? in )[0-9]+\.[0-9]{3}(s)"),
-    re.compile(r"(run-python-tests\.py: [1-9][0-9]* of [1-9][0-9]* shards failed \()[0-9]+\.[0-9](s\): \S.*)"),
+    re.compile(
+        r"(run-python-tests\.py: [1-9][0-9]* of [1-9][0-9]* shards failed \()[0-9]+\.[0-9]"
+        rf"(s\): {_SHARD_FAILED}(?:, {_SHARD_FAILED})*)"
+    ),
 )
 
 
@@ -2046,7 +2052,8 @@ def _literal(line: str) -> tuple[str, str]:
     """A line compared literally, as its comparison key: one of the Timings forms (module
     docstring) with its wall-clock figure masked, in a scope no plain line shares, else the line."""
     for form in _TIMINGS:
-        if timed := form.fullmatch(line):
+        timed = form.fullmatch(line)
+        if timed and (form.groups < 3 or all(part.isidentifier() for part in timed[3].split("."))):
             return "timing", f"{timed[1]}<secs>{timed[2]}"
     return "", line
 

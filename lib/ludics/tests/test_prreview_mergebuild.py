@@ -369,6 +369,9 @@ class Log(unittest.TestCase):
             ("Ran 1 test in 0.000s", "Ran 1 test in 9.999s"),
             ("run-python-tests.py: 1 of 8 shards failed (31.7s): 2/8 (exit 1)",
              "run-python-tests.py: 1 of 8 shards failed (148.2s): 2/8 (exit 1)"),
+            ("run-python-tests.py: 2 of 8 shards failed (31.7s): 2/8 (exit 1), 5/8 (exit 137)",
+             "run-python-tests.py: 2 of 8 shards failed (9.0s): 2/8 (exit 1), 5/8 (exit 137)"),
+            ("--- 0.412s: ludics.tests.test_caf\u00e9", "--- 3.000s: ludics.tests.test_caf\u00e9"),
         ):
             with self.subTest(first=first):
                 self.assertEqual(key(first), key(second))
@@ -390,7 +393,12 @@ class Log(unittest.TestCase):
             " --- 0.412s: ludics.tests.test_x",
             "Ran 3 tests in 0.412s.",
             "Ran 3 tests in 0.4s",
+            "--- 0.412s: ludics.tests.test-x",
+            "--- 0.412s: ludics..test_x",
             "run-python-tests.py: 1 of 8 shards failed (31.75s): 2/8 (exit 1)",
+            "run-python-tests.py: 1 of 8 shards failed (31.7s): 2/8 (exit 1) and more",
+            "run-python-tests.py: 1 of 8 shards failed (31.7s): 2/8 (exit 1),",
+            "run-python-tests.py: 1 of 8 shards failed (31.7s): see above",
             "All 8 Python shards passed (120 modules, 31.7s)",
             "took 0.412s",
         ):
