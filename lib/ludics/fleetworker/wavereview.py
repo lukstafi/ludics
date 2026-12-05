@@ -41,8 +41,8 @@ WHAT IT DOES, in this order:
    reviewer's instructions). The prep manifest's rendered task section is included whole beside
    the issue or source. This reads that named field as prose and never searches Markdown for
    headings or scope keywords. For older or manual tasks, the reviewer can read the worker brief.
-   A confirm's part names its round on the PR, 1 + the PR's posted confirms (``--again`` rounds
-   included): the reviewer judges which earlier confirms share an area (ludics#1447).
+   A confirm's part names its round on the PR (``confirm_round``: 1 + the PR's earlier confirms,
+   ``--again`` rounds and ambiguous posts included): the reviewer judges which share an area (ludics#1447).
 7. The reviewer, headless, the prompt on its stdin (``reviewer_call``). Its final message is the
    review. READ-ONLY is enforced by the CLI, not only the prompt's word, in one of two forms:
 
@@ -289,7 +289,7 @@ class Call:
     issue_file: str = ""  # a codex reviewer's snapshotted issue JSON (when issue_ref)
     comments_file: str = ""  # a codex reviewer's snapshotted PR inline comments JSON (for confirm)
     answer_file: str = ""  # fresh per-invocation codex -o path (set by run_reviewer)
-    confirm_round: int = 0  # a confirm's round on this PR: 1 + its posted confirms (set by reviewed, ludics#1447)
+    confirm_round: int = 0  # a confirm's round on this PR (``confirm_round``, set by reviewed, ludics#1447)
 
     def path(self, *parts: str) -> str:
         return os.path.join(self.wave.directory, *parts)
@@ -486,6 +486,25 @@ def posted_confirms(call: Call) -> list[dict[str, Any]]:
         if record is not None and record.get("comment") and isinstance(record.get("at"), str):
             found.append(record)
     return found
+
+
+def confirm_round(call: Call) -> int:
+    """A confirm's round on this PR (ludics#1447): 1 + the PR's other confirm records that were posted, or
+    whose post was attempted and left ambiguous (it may be on GitHub: counted, so a lost answer never
+    delays the round-3 steer). ``--again`` rounds set aside count; this call's own record never does."""
+    own_record = os.path.abspath(call.stem + ".json")
+    name = re.compile(re.escape(call.pr) + r"-confirm-[0-9a-f]{12}(\.r[0-9]+)?\.json")
+    earlier = 0
+    for path in glob.glob(glob.escape(call.path("reviews")) + f"/{call.pr}-confirm-*.json"):
+        if not name.fullmatch(os.path.basename(path)) or os.path.abspath(path) == own_record:
+            continue
+        try:
+            record = read_record(path)
+        except ValueError as exc:
+            raise call.refused(str(exc)) from None
+        if record is not None and (record.get("comment") or record.get("post_attempted")):
+            earlier += 1
+    return 1 + earlier
 
 
 def confirm_short_circuits(call: Call, earlier: dict[str, Any] | None) -> bool:
@@ -1012,7 +1031,7 @@ def reviewed_locked(cfg: Config, call: Call) -> int:
         if gated != 0:
             return gated
     if call.kind == "confirm":
-        call.confirm_round = 1 + len(posted_confirms(call))
+        call.confirm_round = confirm_round(call)
     if record is not None:
         verdict = verdict_of(record)
     else:

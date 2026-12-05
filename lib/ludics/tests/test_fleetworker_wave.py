@@ -2268,8 +2268,9 @@ class Review(WaveDirCase):
             self.assertIn("--again starts a new round, to be reviewed and posted", err)
 
     def test_a_confirm_names_its_round_and_steers_a_stuck_parser_from_round_three(self) -> None:
-        """ludics#1447: the round is 1 + the PR's posted confirms, --again rounds included; a blocking confirm's
-        message from round 3 steers the worker to accept less rather than repair more, and earlier ones do not."""
+        """ludics#1447: the round is 1 + the PR's earlier confirms, --again rounds and ambiguous posts included;
+        a blocking confirm's message from round 3 steers the worker to accept less rather than repair more, and
+        earlier ones do not."""
         steer = "narrow what it accepts to what its producers emit and refuse the rest"
         with self.world():
             self.assertEqual(self.review()[0], 0)
@@ -2285,10 +2286,14 @@ class Review(WaveDirCase):
                 else:
                     self.assertIn(f"This was confirm round {n} on this PR", message)
                     self.assertIn(steer, message)
+        # A confirm whose post was attempted and left ambiguous may be on GitHub: it counts as a round.
+        ambiguous = os.path.join(self.wavedir, "reviews", f"7-confirm-{'e' * 12}.json")
+        with open(ambiguous, "w", encoding="utf-8") as f:
+            json.dump({"verdict": {"word": "blocking"}, "comment": "", "post_attempted": True}, f)
         with self.world(verdict="VERDICT: clean"):
             rc, out, _ = self.review("--again", kind="confirm")
             self.assertIn("decision=cleared", out)
-            self.assertIn("This is confirm round 5 of this PR", self.read(self.stem("confirm") + ".prompt.md"))
+            self.assertIn("This is confirm round 6 of this PR", self.read(self.stem("confirm") + ".prompt.md"))
             self.assertNotIn(steer, self.read(self.stem("confirm") + ".message.md"))
 
     def test_a_confirm_after_a_review_that_did_not_block_clears_without_a_reviewer(self) -> None:

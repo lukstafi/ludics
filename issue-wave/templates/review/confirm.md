@@ -19,10 +19,11 @@ the measurement rubric). For each earlier blocking finding (if any) say RESOLVED
 rebuttal holds) or UNRESOLVED, with the evidence.
 
 This is confirm round @@CONFIRM_ROUND@@ of this PR; the earlier confirms are in the PR feed,
-headed `### Review checkpoint (confirm)`. An area is the input contract or invariant behind a
-finding: a new spelling that breaks the same invariant belongs to its rounds, an independent defect
-in the same file starts its own. An area's rounds are the confirms that held a finding in it, this
-one included. For each counterexample you hold against the code:
+headed `### Review checkpoint (confirm)` or `### Review checkpoint (confirm, measurement)`. An
+area is the input contract or invariant behind a finding: a new spelling that breaks the same
+invariant belongs to its rounds, an independent defect in the same file starts its own. An area's
+rounds are the confirms that held a finding in it, this one included. For each counterexample you
+hold against the code:
 
 - Name the producer that could emit it (the writer, provider envelope or upstream tool) and the
   path by which its output reaches the branch that mishandles it. One that no named producer
