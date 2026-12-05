@@ -10,9 +10,11 @@ each by its file and line.
 
 The boundary is a fail-closed allowlist. What this reads, and nothing else:
 
-- the files: ``READ_GLOBS`` -- ``issue-wave/references/*.md``, ``issue-wave/scripts/*.py``,
-  ``lib/ludics/fleetworker/*.py`` and ``lib/ludics/peerplan/*.py`` -- each read whole, as text
-  (in a Python file its docstrings, comments and string literals alike).
+- the files: ``READ_GLOBS`` -- ``issue-wave/references/*.md`` (dotted ones included),
+  ``issue-wave/scripts/*.py``, ``lib/ludics/fleetworker/*.py`` and ``lib/ludics/peerplan/*.py`` --
+  each read whole, as text (in a Python file its docstrings, comments and string literals alike,
+  quotes included: a reference split across two literals is not read as one, and its
+  ``" "`` lands in the name).
 - the file names, each naming one target in ``TARGETS``: ``SKILL.md`` (or ``issue-wave/SKILL.md``)
   names ``issue-wave/SKILL.md``, and ``integration-loop.md`` (or ``references/integration-loop.md``,
   ``issue-wave/references/integration-loop.md``) names ``issue-wave/references/integration-loop.md``.
@@ -30,7 +32,12 @@ The boundary is a fail-closed allowlist. What this reads, and nothing else:
 - the standalone colon shape: an opening ``(``, a section of ``COLON_SECTIONS`` (``Supervise``,
   the one issue-wave/SKILL.md section cited without the file name) and a colon, then the forward
   shape's spans; the target is issue-wave/SKILL.md (``(Supervise: *Verify externally*)``). The list
-  is closed: ``(OCANNL: *...*)`` is no reference.
+  is closed: ``(OCANNL: *...*)``, ``(Launch: *...*)`` and an unparenthesized ``Supervise: *...*``
+  are no reference. Inside a file name's forward shape (one a link destination excluded too) the
+  colon belongs to that shape, never this one.
+- which file a span names, where two shapes reach it: the file name written right before it (the
+  forward shape's first span) wins; otherwise a reverse shape's file right after it wins over the
+  file a joined span inherits.
 - the reverse shape: an italic span, then an opening ``(``, an optional ``issue-wave's``, and a
   file name closed by ``)`` or ``,`` (``*On a red at the tip* (references/integration-loop.md)``).
 - between the parts of a shape, blank runs within one paragraph: a line break, but no blank line;
@@ -38,7 +45,8 @@ The boundary is a fail-closed allowlist. What this reads, and nothing else:
 - an italic span: a single ``*`` not part of a run of two or more, its text, and the next ``*``,
   within one paragraph (no blank line inside). In a span the forward shape reaches, a closing ``*``
   that is part of a ``**`` run, or none before the paragraph ends, is refused: that span cannot be
-  read, and is not read loosely.
+  read, and is not read loosely. A file in the read set or a target that exists but cannot be read
+  is refused by name, never read as empty.
 
 What a name is held to: every blank run in it (a Python comment's line-break-and-``#`` included)
 reads as one space, and one trailing ``.`` is dropped. The name must then be, or be a prefix
@@ -69,6 +77,7 @@ from ludics.checkprompts.tree import Report, Tree
 
 READ_GLOBS = (
     "issue-wave/references/*.md",
+    "issue-wave/references/.*.md",
     "issue-wave/scripts/*.py",
     "lib/ludics/fleetworker/*.py",
     "lib/ludics/peerplan/*.py",
@@ -136,7 +145,8 @@ def normal(text: str) -> str:
 
 def bold_leads(text: str) -> set[str]:
     """The text of each bold lead: a ``**`` opening a bullet, or a paragraph (after a blank line, a
-    heading or the start), up to the next ``**``, outside a backtick fence."""
+    heading or the start), up to the next ``**`` in the same paragraph, outside a backtick fence.
+    A ``**`` with no close before the paragraph ends opens no lead."""
     lines = text.split("\n")
     starts: list[int] = []
     offset = 0
@@ -155,7 +165,8 @@ def bold_leads(text: str) -> set[str]:
     found: set[str] = set()
     for start in starts:
         end = text.find("**", start)
-        if end >= 0:
+        para = PARAGRAPH_END.search(text, start)
+        if end >= 0 and (para is None or end < para.start()):
             found.add(normal(text[start:end]))
     return found
 
@@ -190,16 +201,22 @@ def references(text: str, gram: Grammar, rel: str = "") -> tuple[list[Ref], list
     """Every reference of the shapes in ``text`` (read from ``rel``), and every forward span it
     cannot read, its ``name`` the reason."""
     refs: dict[int, Ref] = {}
-    bad: list[Ref] = []
+    bad: dict[int, Ref] = {}
+    direct: set[int] = set()  # spans with their file name written right before them
     starts: list[tuple[re.Match[str], str]] = []
+    covered: list[tuple[int, int]] = []
     for m in gram.trigger.finditer(text):
+        covered.append((m.start(), m.end()))
         target = SKILL if m.group("skill") else LOOP
         if m.group("dest") is not None:
             target = linked(rel, m.group("dest"))
             if target not in TARGETS.values():
                 continue
         starts.append((m, target))
-    starts.extend((m, SKILL) for m in gram.colon.finditer(text))
+        direct.add(m.end())
+    starts.extend(
+        (m, SKILL) for m in gram.colon.finditer(text) if not any(a <= m.start() < b for a, b in covered)
+    )
     for m, target in sorted(starts, key=lambda st: st[0].start()):
         if m.group("section"):
             refs[m.start("section")] = Ref(m.start("section"), normal(m.group("section")), target)
@@ -207,7 +224,7 @@ def references(text: str, gram: Grammar, rel: str = "") -> tuple[list[Ref], list
         while True:
             got = span_at(text, at, gram)
             if isinstance(got, str):
-                bad.append(Ref(at, got, target))
+                bad[at] = Ref(at, got, target)
                 break
             name, past = got
             refs[at] = Ref(at, name, target)
@@ -217,8 +234,9 @@ def references(text: str, gram: Grammar, rel: str = "") -> tuple[list[Ref], list
             at = j.end()
     for m in gram.reverse.finditer(text):
         target = SKILL if m.group("skill") else LOOP
-        refs.setdefault(m.start(), Ref(m.start(), normal(gram.continuation.sub(" ", m.group("name"))), target))
-    return sorted(refs.values(), key=lambda r: r.at), bad
+        if m.start() not in direct:
+            refs[m.start()] = Ref(m.start(), normal(gram.continuation.sub(" ", m.group("name"))), target)
+    return sorted(refs.values(), key=lambda r: r.at), sorted(bad.values(), key=lambda r: r.at)
 
 
 def line_of(text: str, at: int) -> int:
@@ -227,16 +245,25 @@ def line_of(text: str, at: int) -> int:
 
 def check_section_refs(report: Report, tree: Tree) -> None:
     known: dict[str, set[str]] = {}
+    bad = False
     for target in TARGETS.values():
         if tree.is_file(target):
-            known[target] = sections(tree.read(target) or "")
-    if not known:
+            text = tree.read(target)
+            if text is None:
+                report.ko(target, "cannot be read, so the sections named in it cannot be held to it")
+                bad = True
+                continue
+            known[target] = sections(text)
+    if not known and not bad:
         return
     held = 0
-    bad = False
     # Repository spelling: a native Windows Python globs with backslashes.
     for rel in sorted({f.replace(os.sep, "/") for f in tree.files(*READ_GLOBS)}):
-        text = tree.read(rel) or ""
+        text = tree.read(rel)
+        if text is None:
+            report.ko(rel, "cannot be read, so its named-section references cannot be checked")
+            bad = True
+            continue
         gram = PYTHON if rel.endswith(".py") else MARKDOWN
         refs, unread = references(text, gram, rel)
         for ref in unread:
