@@ -136,8 +136,6 @@ class PeerPlan(unittest.TestCase):
             self.skipTest("bg-run.sh spawn needs perl and POSIX sessions")
         self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="ludics-peerplan."))
         self.addCleanup(shutil.rmtree, self.tmp, True)
-        # Registered after the removal, so it runs before it.
-        self.addCleanup(self.stop_unfinished_runs)
         self.repo = os.path.join(self.tmp, "repo")
         git("init", "-q", "-b", "main", self.repo)
         git("-C", self.repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "base")
@@ -167,19 +165,29 @@ class PeerPlan(unittest.TestCase):
         poll = mock.patch.dict(os.environ, {"BG_RUN_POLL": "1"})
         poll.start()
         self.addCleanup(poll.stop)
+        # Registered last, so it runs first: before the fake tools go (a run that outlived them
+        # could reach a real codex on PATH) and before the fixture's removal.
+        self.addCleanup(self.stop_unfinished_runs)
         self.dir = os.path.join(self.tmp, "plans", "w-7")
 
     def stop_unfinished_runs(self) -> None:
-        """Teardown's reap (#1441): ``bg-run.sh stop`` on every run under the fixture that has
-        written no exit status, so a test that fails between starting a run and ending it (the
-        hung fake codex sleeps 600 s) leaves no process tree behind. ``stop`` leaves a run that is
-        not RUNNING alone. The package watchdog's exit (``ludics/tests/__init__.py``) runs no
-        teardown at all: what it orphans is the job's to end."""
+        """Teardown's reap (#1441): end every run under the fixture that has written no exit
+        status, so a test that fails between starting a run and ending it (the hung fake codex
+        sleeps 600 s) leaves no process tree behind. A run no start has claimed yet (``spawn``
+        returns after 10 s without one) is claimed here, by creating its ``pid`` exclusively, as
+        bg-run.sh's own claim does: the start then loses the claim and runs nothing. A claimed one
+        gets ``bg-run.sh stop``, which leaves a run that is not RUNNING alone. The package
+        watchdog's exit (``ludics/tests/__init__.py``) runs no teardown at all: what it orphans is
+        the job's to end."""
         for top, dirs, _files in os.walk(self.tmp):
             for name in [d for d in dirs if d.startswith("run-") and d[4:].isdigit()]:
                 dirs.remove(name)
                 run = os.path.join(top, name)
-                if not os.path.lexists(os.path.join(run, "rc")):
+                if os.path.lexists(os.path.join(run, "rc")):
+                    continue
+                try:
+                    os.close(os.open(os.path.join(run, "pid"), os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+                except FileExistsError:
                     subprocess.run([BG_RUN, "stop", run], capture_output=True, check=False)
 
     def hung_codex(self) -> int:
@@ -719,11 +727,19 @@ class PeerPlan(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr)
 
     def test_teardown_ends_a_run_a_failing_test_left_live(self) -> None:
-        """The reap (#1441): what a test that fails before its own stop leaves running, teardown ends."""
-        os.environ["FAKE_CODEX_MODE"] = "hang"
-        run = self.start()
-        pid = self.hung_codex()
+        """The reap (#1441): a run no start has claimed yet never runs, and what a test that fails
+        before its own stop leaves running, the fixture's registered cleanups end before they
+        remove the run's directory."""
+        pending = subprocess.run([BG_RUN, "new", os.path.join(self.tmp, "runs")],
+                                 capture_output=True, text=True, check=True).stdout.strip()
         self.stop_unfinished_runs()
+        late = subprocess.run([BG_RUN, "start", pending, "--", "true"], capture_output=True, text=True, check=False)
+        self.assertEqual(late.returncode, 2, late.stderr)
+        self.assertFalse(os.path.lexists(os.path.join(pending, "log")))
+        os.environ["FAKE_CODEX_MODE"] = "hang"
+        self.start()
+        pid = self.hung_codex()
+        self.doCleanups()
         for _ in range(100):
             if not running(pid):
                 break
@@ -731,7 +747,6 @@ class PeerPlan(unittest.TestCase):
         else:
             os.kill(pid, signal.SIGKILL)
             self.fail("the hung codex outlived teardown's reap")
-        self.assertTrue(self.wait(run).startswith("STOPPED"))
 
     def test_a_failed_start_leaves_nothing_behind(self) -> None:
         real = shutil.which("git")
