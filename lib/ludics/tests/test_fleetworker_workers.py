@@ -659,6 +659,32 @@ class GeminiTokenReport(unittest.TestCase):
                     self.assertRegex(out.getvalue(), expect_pattern)
                     token_call.assert_called_once()
 
+    def test_cmd_preflight_refuses_a_box_word_outside_the_fleet_naming_it(self) -> None:
+        """ludics#1490: zsh does not split an unquoted ``$a``, so ``a="mac-studio --codex"; preflight $a``
+        gave ssh that one word as a host name; ssh refused it with exit 255, read as UNREACHABLE."""
+        cfg = load_config(SCRIPT, {"FLEET_BOXES": "mac-studio macbook-pro", "FLEET_LOCAL_BOX": "mac-studio"}, host="h")
+        for args, said in (
+            (["macbook-pro --codex", "--no-cross"], "preflight: 'macbook-pro --codex' is no box of this fleet (FLEET_BOXES: mac-studio macbook-pro); a box and its options go as separate words"),
+            (["mac-studio --codex", "--no-cross"], "preflight: 'mac-studio --codex' is no box of this fleet (FLEET_BOXES: mac-studio macbook-pro); a box and its options go as separate words"),
+            (["--codex", "mac-studio"], "preflight: --codex is no box of this fleet (FLEET_BOXES: mac-studio macbook-pro)"),
+            (["macbok-pro", "--codex", "--no-cross"], "preflight: macbok-pro is no box of this fleet (FLEET_BOXES: mac-studio macbook-pro)"),
+        ):
+            with self.subTest(args=args):
+                with (
+                    patch.object(preflight, "run_preflight", return_value=Done(255, "")) as far,
+                    contextlib.redirect_stdout(io.StringIO()),
+                    self.assertRaises(cli.Exit) as caught,
+                ):
+                    preflight.cmd_preflight(cfg, args)
+                self.assertEqual(caught.exception.rc, 2)
+                self.assertEqual(caught.exception.message, said)
+                far.assert_not_called()
+        for box in ("macbook-pro", "mac-studio", "local"):
+            with self.subTest(box=box), patch.object(preflight, "run_preflight", return_value=Done(0, "")) as far:
+                with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                    self.assertEqual(preflight.cmd_preflight(cfg, [box, "--codex", "--no-cross"]), 0)
+                far.assert_called_once()
+
 
 class Prs(unittest.TestCase):
     def test_rows_are_in_number_order_with_placeholders_and_tsv_escapes(self) -> None:
