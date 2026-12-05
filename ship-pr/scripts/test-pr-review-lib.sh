@@ -2028,6 +2028,8 @@ test_a_malformed_or_empty_shard_is_refused() {
     "the refusal names both selections"
   SHIP_PR_TEST_SHARD=0/2 SHIP_PR_TEST_CASES=test_a control_run "$CONTROL_FILE"
   assert_refused "a shard with a case list"
+  assert_contains "$CONTROL_ERR" "SHIP_PR_TEST_CASES names cases (test_a) and SHIP_PR_TEST_SHARD names a part (0/2)" \
+    "the refusal names both selections, not the CI subset refusal"
 }
 
 # --- cases named on the command line --------------------------------------------------------

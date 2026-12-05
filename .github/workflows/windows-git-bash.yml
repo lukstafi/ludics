@@ -101,8 +101,10 @@ jobs:
           echo "jq:            $(jq --version), and jq -r ends a line with: $(printf '"x"' | jq -r . | od -An -c | tr -s ' ')"
           # A matrix that lost a row would skip that row's steps and read green, and a row no step
           # names would run nothing: the rows the step conditions of this file name must be
-          # 0..ROWS-1 exactly. Boundary: it reads those conditions as text, nothing else.
-          named=$(grep -o 'strategy[.]job-index == [0-9][0-9]*' .github/workflows/windows-git-bash.yml | awk '{ print $3 }' | sort -n -u | tr '\n' ' ')
+          # 0..ROWS-1 exactly. Boundary: it reads, as text, only the conditions that gate a suite
+          # on the proof (`steps.platform.outcome == 'success' && strategy.job-index == N`), so the
+          # logs step's row cannot stand in for a row with no suite (review checkpoint).
+          named=$(grep -o "steps[.]platform[.]outcome == 'success' && strategy[.]job-index == [0-9][0-9]*" .github/workflows/windows-git-bash.yml | awk '{ print $NF }' | sort -n -u | tr '\n' ' ')
           want=$(awk -v n="$ROWS" 'BEGIN { for (i = 0; i < n; i++) printf "%d ", i }')
           [ "$named" = "$want" ] ||
             { printf '::error title=Git Bash rows do not match the matrix::the steps name rows %s; the matrix has %s rows\n' "$named" "$ROWS"; exit 1; }
