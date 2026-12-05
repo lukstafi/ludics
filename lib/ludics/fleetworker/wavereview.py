@@ -41,6 +41,8 @@ WHAT IT DOES, in this order:
    reviewer's instructions). The prep manifest's rendered task section is included whole beside
    the issue or source. This reads that named field as prose and never searches Markdown for
    headings or scope keywords. For older or manual tasks, the reviewer can read the worker brief.
+   A confirm's part names its round on the PR, 1 + the PR's posted confirms (``--again`` rounds
+   included): the reviewer judges which earlier confirms share an area (ludics#1447).
 7. The reviewer, headless, the prompt on its stdin (``reviewer_call``). Its final message is the
    review. READ-ONLY is enforced by the CLI, not only the prompt's word, in one of two forms:
 
@@ -93,7 +95,8 @@ THE DECISION, and the message the worker is resumed with (``<wave dir>/reviews/<
   at-open  merge       not blocking: answer the findings in the ship-pr loop, merge when it ends
            confirm     blocking: before merging, end the turn with ``CONFIRM_REQUEST <pr> <head>``
   confirm  cleared     ``MERGE CLEARED <pr> <sha>``
-           findings    ``MERGE NOT CLEARED <pr> <sha>``: fix or rebut, then ``CONFIRM_REQUEST`` again
+           findings    ``MERGE NOT CLEARED <pr> <sha>``: fix or rebut, then ``CONFIRM_REQUEST`` again; from
+                       confirm round ``STEER_ROUND`` on, a steer to narrow a stuck parser rather than repair it
   either   unreadable  as ``confirm`` / ``findings``, saying no verdict line was read
 
 THE RECOVERY BOUNDARY. A re-run of the same call is the recovery. The record
@@ -156,10 +159,12 @@ PART_NAMES: dict[str, frozenset[str]] = {
     "codex.md": COMMON_NAMES | {"FORK", "PR_FILE", "CONTEXT_FILES"},
     "issue.md": COMMON_NAMES | {"ISSUE", "ISSUE_N", "ISSUE_REPO"},
     "source.md": COMMON_NAMES | {"SOURCE", "BRIEF"},
-    "confirm.md": COMMON_NAMES | {"REVIEWED_SHA", "REVIEW_FILE", "INLINE_COMMENTS", "CONFIRM_SUMMARY"},
+    "confirm.md": COMMON_NAMES | {"REVIEWED_SHA", "REVIEW_FILE", "INLINE_COMMENTS", "CONFIRM_SUMMARY", "CONFIRM_ROUND"},
     "measurement.md": COMMON_NAMES,
     "verdict.md": COMMON_NAMES | {"HEADING"},
 }
+# The confirm round from which a blocking confirm's message steers a stuck parser to accept less (ludics#1447).
+STEER_ROUND = 3
 FETCH_TIMEOUT = 300.0
 PR_NUMBER = re.compile(r"[1-9][0-9]*")
 
@@ -284,6 +289,7 @@ class Call:
     issue_file: str = ""  # a codex reviewer's snapshotted issue JSON (when issue_ref)
     comments_file: str = ""  # a codex reviewer's snapshotted PR inline comments JSON (for confirm)
     answer_file: str = ""  # fresh per-invocation codex -o path (set by run_reviewer)
+    confirm_round: int = 0  # a confirm's round on this PR: 1 + its posted confirms (set by reviewed, ludics#1447)
 
     def path(self, *parts: str) -> str:
         return os.path.join(self.wave.directory, *parts)
@@ -816,7 +822,8 @@ def prompt_of(call: Call, earlier: dict[str, Any] | None) -> str:
             f" measurement acceptance and requires head-bound confirmation for `{call.sha}`."
         )
         values |= {"REVIEWED_SHA": reviewed_sha, "REVIEW_FILE": str(earlier.get("review", "")),
-                   "INLINE_COMMENTS": call.inline_comments, "CONFIRM_SUMMARY": confirm_summary}
+                   "INLINE_COMMENTS": call.inline_comments, "CONFIRM_SUMMARY": confirm_summary,
+                   "CONFIRM_ROUND": str(call.confirm_round)}
         parts.append(read_part(call, "confirm.md"))
     parts.append(read_part(call, "verdict.md"))
     result = render(parts, values)
@@ -880,8 +887,12 @@ def message_of(call: Call, verdict: Verdict, comment: str) -> str:
                     " rebut each, and reply on the PR), and merge when the loop ends, with no CONFIRM_REQUEST.")
         return f"REVIEW_POSTED {call.pr} {call.sha}\n{said}\n\n{where}\n\n{body}\n"
     if verdict.blocks:
+        steer = "" if call.confirm_round < STEER_ROUND else (
+            f" This was confirm round {call.confirm_round} on this PR: where a finding still blocking is one more input a"
+            " parser or scrubber mishandles, in an area earlier confirms also held, narrow what it accepts to what its"
+            " producers emit and refuse the rest, or rebut on the module's stated boundary; do not add another repair case.")
         return (f"MERGE NOT CLEARED {call.pr} {call.sha}\n{said}\n\n{where}\n\nBlocking findings remain. Fix or rebut each and"
-                f" reply on the PR, then {ask}.\n")
+                f" reply on the PR, then {ask}.{steer}\n")
     return (f"MERGE CLEARED {call.pr} {call.sha}\n{said}\n\n{where}\n\nMerge this head as ship-pr says. A push after this"
             " message is a new head: ask again before merging it.\n")
 
@@ -1000,6 +1011,8 @@ def reviewed_locked(cfg: Config, call: Call) -> int:
         gated = anchor_gate(cfg, "WAVE REVIEW", call.task, True)
         if gated != 0:
             return gated
+    if call.kind == "confirm":
+        call.confirm_round = 1 + len(posted_confirms(call))
     if record is not None:
         verdict = verdict_of(record)
     else:

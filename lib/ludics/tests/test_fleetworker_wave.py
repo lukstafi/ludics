@@ -2210,7 +2210,15 @@ class Review(WaveDirCase):
                          f"gh pr view 7 --repo o/staging --json comments,reviews --jq {shlex.quote(PR_FEED_FILTER)}",
                          "task's backend scope for dedicated probes",
                          "any such unmeasured consequence is **blocking**",
-                         'even if the PR says "Part of"'):
+                         'even if the PR says "Part of"',
+                         # ludics#1447: every class in one pass, a producer per counterexample, the boundary
+                         # rebuttal, and the round budget with its round-3 remedy.
+                         "every distinct failure class you can\nsubstantiate in this pass",
+                         "This is confirm round 1 of this PR",
+                         "Name the producer that could emit it",
+                         "A rebuttal on that stated boundary holds (REBUTTED) unless you name a real producer",
+                         "the fix to propose is the smallest input contract",
+                         "Past its third, only a counterexample with a named\n  producer and a reachable path blocks."):
                 self.assertIn(want, prompt)
             self.assertTrue(self.read(stem + ".message.md").startswith(f"MERGE CLEARED 7 {fixed}\nVERDICT: clean\n"))
             # The reviewer headed it at-open: the posted review leads with the kind and head reviewed,
@@ -2258,6 +2266,30 @@ class Review(WaveDirCase):
             rc, _, err = self.review(*args)
             self.assertEqual(rc, 2)
             self.assertIn("--again starts a new round, to be reviewed and posted", err)
+
+    def test_a_confirm_names_its_round_and_steers_a_stuck_parser_from_round_three(self) -> None:
+        """ludics#1447: the round is 1 + the PR's posted confirms, --again rounds included; a blocking confirm's
+        message from round 3 steers the worker to accept less rather than repair more, and earlier ones do not."""
+        steer = "narrow what it accepts to what its producers emit and refuse the rest"
+        with self.world():
+            self.assertEqual(self.review()[0], 0)
+        with self.world(verdict="VERDICT: blocking (1 blocking, 0 suggestions)"):
+            for n in (1, 2, 3, 4):
+                rc, out, _ = self.review(*(["--again"] if n > 1 else []), kind="confirm")
+                self.assertEqual((rc, len(self.claude.calls())), (0, n), out)
+                self.assertIn(f"This is confirm round {n} of this PR", self.read(self.stem("confirm") + ".prompt.md"))
+                message = self.read(self.stem("confirm") + ".message.md")
+                self.assertTrue(message.startswith(f"MERGE NOT CLEARED 7 {self.base}\n"), message)
+                if n < 3:
+                    self.assertNotIn(steer, message)
+                else:
+                    self.assertIn(f"This was confirm round {n} on this PR", message)
+                    self.assertIn(steer, message)
+        with self.world(verdict="VERDICT: clean"):
+            rc, out, _ = self.review("--again", kind="confirm")
+            self.assertIn("decision=cleared", out)
+            self.assertIn("This is confirm round 5 of this PR", self.read(self.stem("confirm") + ".prompt.md"))
+            self.assertNotIn(steer, self.read(self.stem("confirm") + ".message.md"))
 
     def test_a_confirm_after_a_review_that_did_not_block_clears_without_a_reviewer(self) -> None:
         with self.world(verdict="VERDICT: suggestions (0 blocking, 1 suggestions)"):
