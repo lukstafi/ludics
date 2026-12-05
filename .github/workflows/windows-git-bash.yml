@@ -33,14 +33,27 @@ permissions:
 
 jobs:
   git-bash:
-    name: Git Bash suites, ship-pr (windows)
+    name: Git Bash suites, ship-pr, row ${{ strategy.job-index }} of ${{ strategy.job-total }} (windows)
     runs-on: windows-latest
-    # The cleanup step is capped at 30 below. Since ludics-lite#335 the jq-reading suites run their
-    # whole case lists here instead of stopping at a CRLF read (base-settle 10s -> 115s,
-    # checks-absent 39s -> 350s) and the lib's CRLF controls add about 3 minutes; 60 minutes cut
-    # run 36031359850 off inside the watch suite, at 60 of an estimated ~68. Since ludics-lite#338
-    # the cleanup suite runs every case whole, about 5 minutes more (~73).
-    timeout-minutes: 90
+    # Rows since ludics#515. As one job the suites outgrew any cap: 90 minutes cancelled every
+    # scheduled run from 2026-11-03 to 12-05 but two, and THE CAPS (skill-scripts.yml's header)
+    # allow 30 at most. Each row runs the steps whose condition names its strategy.job-index, and
+    # the rows are balanced on the steps' minutes in dispatch 47525221214, the first run in rows:
+    # cleanup 15.8; lib 15.0 (its copy control runs every case twice), base-lib 0.5; base-drift
+    # 2.4, base-red 1.0, base-settle 1.4, base-verdict 1.5, base-pushless 4.7, rounds 0.7 (11.7);
+    # checks-absent 13.0; the merge suite in two SHIP_PR_TEST_SHARD parts, 13.7 and 13.3 (19-27
+    # whole on the nights of 12-01..12-05); status 12.9; watch 13.1; reply 2.5, retry 2.8,
+    # budget 3.3 and the Python fixtures, 4.0 (12.6); api-contract 12.9. The rows' jobs took
+    # 13.2-19.2 minutes, the 19.2 the lib suite's row while base-drift and base-red shared it.
+    # ceil(1.5 x 16.1) = 25 for the slowest row, cleanup's. A new suite joins the row it fits
+    # in, or a new row: add its index to the matrix, whose size the proof step checks against
+    # the rows the conditions name.
+    timeout-minutes: 25
+    strategy:
+      # One red row must not cancel the others into stopped, unjudged ones.
+      fail-fast: false
+      matrix:
+        row: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
     defaults:
       run:
         # On a Windows runner `bash` is Git for Windows' bash (C:\Program Files\Git\bin\bash.exe),
@@ -62,6 +75,7 @@ jobs:
         id: platform
         env:
           SUITE: ${{ inputs.suite }}
+          ROWS: ${{ strategy.job-total }}
         run: |
           os=$(uname -s)
           gv=$(git --version)
@@ -85,6 +99,15 @@ jobs:
           # keeps the \r; the suites read every jq through pr-review.sh's `jq_lf`, which probes for that once
           # (ludics-lite#335). Recorded here, so the day it changes is on the record.
           echo "jq:            $(jq --version), and jq -r ends a line with: $(printf '"x"' | jq -r . | od -An -c | tr -s ' ')"
+          # A matrix that lost a row would skip that row's steps and read green, and a row no step
+          # names would run nothing: the rows the step conditions of this file name must be
+          # 0..ROWS-1 exactly. Boundary: it reads, as text, only the conditions that gate a suite
+          # on the proof (`steps.platform.outcome == 'success' && strategy.job-index == N`), so the
+          # logs step's row cannot stand in for a row with no suite (review checkpoint).
+          named=$(grep -o "steps[.]platform[.]outcome == 'success' && strategy[.]job-index == [0-9][0-9]*" .github/workflows/windows-git-bash.yml | awk '{ print $NF }' | sort -n -u | tr '\n' ' ')
+          want=$(awk -v n="$ROWS" 'BEGIN { for (i = 0; i < n; i++) printf "%d ", i }')
+          [ "$named" = "$want" ] ||
+            { printf '::error title=Git Bash rows do not match the matrix::the steps name rows %s; the matrix has %s rows\n' "$named" "$ROWS"; exit 1; }
           # A suite name that matches no step would skip them all and read green.
           case "$SUITE" in
           '' | test_fleetworker_winwitness_staging.py | test_checkprompts_cli.py | test_checkprompts_cli_checks.py) ;;
@@ -92,8 +115,8 @@ jobs:
           *) printf '::error title=No such suite::suite accepts a ship-pr/scripts/test-*.sh filename, test_fleetworker_winwitness_staging.py, test_checkprompts_cli.py, or test_checkprompts_cli_checks.py. Got %q\n' "$SUITE"; exit 1 ;;
           esac
       # Every suite step below runs whether or not an earlier suite failed, but only once the
-      # proof passed, and only the named suite when one was dispatched; a failure names its suite
-      # in the run's annotations.
+      # proof passed, only in its row, and only the named suite when one was dispatched; a failure
+      # names its suite in the run's annotations. Grouped by row.
       - name: post-merge cleanup
         # Green here since ludics-lite#338. What this platform cannot express is a stated boundary,
         # never an excluded case: a case prints `SKIP <case>: <the MSYS mechanism>` and the summary
@@ -105,62 +128,68 @@ jobs:
         # The suite ends on its own here since ludics-lite#337 (its per-case deadline fires under
         # MSYS, and it prints its summary). 846s at -j 4 while 21 cases failed early; 1146s once
         # #338 let them run whole. The cap is the backstop for a runner that stops making
-        # progress, not the suite's end.
-        timeout-minutes: 30
-        if: ${{ !cancelled() && steps.platform.outcome == 'success' && (!inputs.suite || inputs.suite == 'test-post-merge-cleanup.sh') }}
+        # progress, not the suite's end, and sits under the job's so the logs step still runs.
+        timeout-minutes: 22
+        if: ${{ !cancelled() && steps.platform.outcome == 'success' && strategy.job-index == 0 && (!inputs.suite || inputs.suite == 'test-post-merge-cleanup.sh') }}
         env:
           SHIP_PR_TEST_LOG_DIR: ${{ runner.temp }}/cleanup-logs
         run: ship-pr/scripts/test-post-merge-cleanup.sh || { echo '::error title=Git Bash suite failed::test-post-merge-cleanup.sh'; exit 1; }
       - name: pr-review fixtures, shared preamble and shadow guard
-        if: ${{ !cancelled() && steps.platform.outcome == 'success' && (!inputs.suite || inputs.suite == 'test-pr-review-lib.sh') }}
+        if: ${{ !cancelled() && steps.platform.outcome == 'success' && strategy.job-index == 1 && (!inputs.suite || inputs.suite == 'test-pr-review-lib.sh') }}
         run: ship-pr/scripts/test-pr-review-lib.sh || { echo '::error title=Git Bash suite failed::test-pr-review-lib.sh'; exit 1; }
       - name: pr-review fixtures, the base suites' shared fixture transport
-        if: ${{ !cancelled() && steps.platform.outcome == 'success' && (!inputs.suite || inputs.suite == 'test-pr-review-base-lib.sh') }}
+        if: ${{ !cancelled() && steps.platform.outcome == 'success' && strategy.job-index == 1 && (!inputs.suite || inputs.suite == 'test-pr-review-base-lib.sh') }}
         run: ship-pr/scripts/test-pr-review-base-lib.sh || { echo '::error title=Git Bash suite failed::test-pr-review-base-lib.sh'; exit 1; }
       - name: pr-review fixtures, base drift
-        if: ${{ !cancelled() && steps.platform.outcome == 'success' && (!inputs.suite || inputs.suite == 'test-pr-review-base-drift.sh') }}
+        if: ${{ !cancelled() && steps.platform.outcome == 'success' && strategy.job-index == 2 && (!inputs.suite || inputs.suite == 'test-pr-review-base-drift.sh') }}
         run: ship-pr/scripts/test-pr-review-base-drift.sh || { echo '::error title=Git Bash suite failed::test-pr-review-base-drift.sh'; exit 1; }
       - name: pr-review fixtures, the base command's red report
-        if: ${{ !cancelled() && steps.platform.outcome == 'success' && (!inputs.suite || inputs.suite == 'test-pr-review-base-red.sh') }}
+        if: ${{ !cancelled() && steps.platform.outcome == 'success' && strategy.job-index == 2 && (!inputs.suite || inputs.suite == 'test-pr-review-base-red.sh') }}
         run: ship-pr/scripts/test-pr-review-base-red.sh || { echo '::error title=Git Bash suite failed::test-pr-review-base-red.sh'; exit 1; }
       - name: pr-review fixtures, the paths-ignore settle
-        if: ${{ !cancelled() && steps.platform.outcome == 'success' && (!inputs.suite || inputs.suite == 'test-pr-review-base-settle.sh') }}
+        if: ${{ !cancelled() && steps.platform.outcome == 'success' && strategy.job-index == 2 && (!inputs.suite || inputs.suite == 'test-pr-review-base-settle.sh') }}
         run: ship-pr/scripts/test-pr-review-base-settle.sh || { echo '::error title=Git Bash suite failed::test-pr-review-base-settle.sh'; exit 1; }
       - name: pr-review fixtures, what the base wait loop decides
-        if: ${{ !cancelled() && steps.platform.outcome == 'success' && (!inputs.suite || inputs.suite == 'test-pr-review-base-verdict.sh') }}
+        if: ${{ !cancelled() && steps.platform.outcome == 'success' && strategy.job-index == 2 && (!inputs.suite || inputs.suite == 'test-pr-review-base-verdict.sh') }}
         run: ship-pr/scripts/test-pr-review-base-verdict.sh || { echo '::error title=Git Bash suite failed::test-pr-review-base-verdict.sh'; exit 1; }
       - name: pr-review fixtures, the named sources of a tip no push run judges
-        if: ${{ !cancelled() && steps.platform.outcome == 'success' && (!inputs.suite || inputs.suite == 'test-pr-review-base-pushless.sh') }}
+        if: ${{ !cancelled() && steps.platform.outcome == 'success' && strategy.job-index == 2 && (!inputs.suite || inputs.suite == 'test-pr-review-base-pushless.sh') }}
         run: ship-pr/scripts/test-pr-review-base-pushless.sh || { echo '::error title=Git Bash suite failed::test-pr-review-base-pushless.sh'; exit 1; }
-      - name: pr-review fixtures, absent vs not yet
-        if: ${{ !cancelled() && steps.platform.outcome == 'success' && (!inputs.suite || inputs.suite == 'test-pr-review-checks-absent.sh') }}
-        run: ship-pr/scripts/test-pr-review-checks-absent.sh || { echo '::error title=Git Bash suite failed::test-pr-review-checks-absent.sh'; exit 1; }
       - name: pr-review fixtures, review rounds
-        if: ${{ !cancelled() && steps.platform.outcome == 'success' && (!inputs.suite || inputs.suite == 'test-pr-review-rounds.sh') }}
+        if: ${{ !cancelled() && steps.platform.outcome == 'success' && strategy.job-index == 2 && (!inputs.suite || inputs.suite == 'test-pr-review-rounds.sh') }}
         run: ship-pr/scripts/test-pr-review-rounds.sh || { echo '::error title=Git Bash suite failed::test-pr-review-rounds.sh'; exit 1; }
-      - name: pr-review fixtures, merge
-        if: ${{ !cancelled() && steps.platform.outcome == 'success' && (!inputs.suite || inputs.suite == 'test-pr-review-merge.sh') }}
+      - name: pr-review fixtures, absent vs not yet
+        if: ${{ !cancelled() && steps.platform.outcome == 'success' && strategy.job-index == 3 && (!inputs.suite || inputs.suite == 'test-pr-review-checks-absent.sh') }}
+        run: ship-pr/scripts/test-pr-review-checks-absent.sh || { echo '::error title=Git Bash suite failed::test-pr-review-checks-absent.sh'; exit 1; }
+      - name: pr-review fixtures, merge, part 1 of 2
+        # Half of its cases each (SHIP_PR_TEST_SHARD, test-pr-review-lib.sh): the whole suite took
+        # 19-27 minutes here, past what one row may hold. The two parts are every case once.
+        env:
+          SHIP_PR_TEST_SHARD: 0/2
+        if: ${{ !cancelled() && steps.platform.outcome == 'success' && strategy.job-index == 4 && (!inputs.suite || inputs.suite == 'test-pr-review-merge.sh') }}
+        run: ship-pr/scripts/test-pr-review-merge.sh || { echo '::error title=Git Bash suite failed::test-pr-review-merge.sh'; exit 1; }
+      - name: pr-review fixtures, merge, part 2 of 2
+        env:
+          SHIP_PR_TEST_SHARD: 1/2
+        if: ${{ !cancelled() && steps.platform.outcome == 'success' && strategy.job-index == 5 && (!inputs.suite || inputs.suite == 'test-pr-review-merge.sh') }}
         run: ship-pr/scripts/test-pr-review-merge.sh || { echo '::error title=Git Bash suite failed::test-pr-review-merge.sh'; exit 1; }
       - name: pr-review fixtures, status and watch
-        if: ${{ !cancelled() && steps.platform.outcome == 'success' && (!inputs.suite || inputs.suite == 'test-pr-review-status.sh') }}
+        if: ${{ !cancelled() && steps.platform.outcome == 'success' && strategy.job-index == 6 && (!inputs.suite || inputs.suite == 'test-pr-review-status.sh') }}
         run: ship-pr/scripts/test-pr-review-status.sh || { echo '::error title=Git Bash suite failed::test-pr-review-status.sh'; exit 1; }
       - name: pr-review fixtures, what ends a watch
-        if: ${{ !cancelled() && steps.platform.outcome == 'success' && (!inputs.suite || inputs.suite == 'test-pr-review-watch.sh') }}
+        if: ${{ !cancelled() && steps.platform.outcome == 'success' && strategy.job-index == 7 && (!inputs.suite || inputs.suite == 'test-pr-review-watch.sh') }}
         run: ship-pr/scripts/test-pr-review-watch.sh || { echo '::error title=Git Bash suite failed::test-pr-review-watch.sh'; exit 1; }
       - name: pr-review fixtures, the folded reply and resolve
-        if: ${{ !cancelled() && steps.platform.outcome == 'success' && (!inputs.suite || inputs.suite == 'test-pr-review-reply.sh') }}
+        if: ${{ !cancelled() && steps.platform.outcome == 'success' && strategy.job-index == 8 && (!inputs.suite || inputs.suite == 'test-pr-review-reply.sh') }}
         run: ship-pr/scripts/test-pr-review-reply.sh || { echo '::error title=Git Bash suite failed::test-pr-review-reply.sh'; exit 1; }
       - name: pr-review fixtures, the plain retry and the run await
-        if: ${{ !cancelled() && steps.platform.outcome == 'success' && (!inputs.suite || inputs.suite == 'test-pr-review-retry.sh') }}
+        if: ${{ !cancelled() && steps.platform.outcome == 'success' && strategy.job-index == 8 && (!inputs.suite || inputs.suite == 'test-pr-review-retry.sh') }}
         run: ship-pr/scripts/test-pr-review-retry.sh || { echo '::error title=Git Bash suite failed::test-pr-review-retry.sh'; exit 1; }
       - name: pr-review fixtures, the polling budget
-        if: ${{ !cancelled() && steps.platform.outcome == 'success' && (!inputs.suite || inputs.suite == 'test-pr-review-budget.sh') }}
+        if: ${{ !cancelled() && steps.platform.outcome == 'success' && strategy.job-index == 8 && (!inputs.suite || inputs.suite == 'test-pr-review-budget.sh') }}
         run: ship-pr/scripts/test-pr-review-budget.sh || { echo '::error title=Git Bash suite failed::test-pr-review-budget.sh'; exit 1; }
-      - name: pr-review fixtures, the live-API contract's own logic
-        if: ${{ !cancelled() && steps.platform.outcome == 'success' && (!inputs.suite || inputs.suite == 'test-pr-review-api-contract.sh') }}
-        run: ship-pr/scripts/test-pr-review-api-contract.sh || { echo '::error title=Git Bash suite failed::test-pr-review-api-contract.sh'; exit 1; }
       - name: Windows witness first checkout
-        if: ${{ !cancelled() && steps.platform.outcome == 'success' && (!inputs.suite || inputs.suite == 'test_fleetworker_winwitness_staging.py') }}
+        if: ${{ !cancelled() && steps.platform.outcome == 'success' && strategy.job-index == 8 && (!inputs.suite || inputs.suite == 'test_fleetworker_winwitness_staging.py') }}
         run: |
           scripts/py -m unittest -v ludics.tests.test_fleetworker_winwitness_staging.StagedScripts.test_staging_line_endings_on_the_first_checkout ||
             { printf '%s\n' '::error title=Git Bash suite failed::Windows witness first checkout'; exit 1; }
@@ -172,14 +201,17 @@ jobs:
         # backslashes native Windows Python gives them, and refuses well-formed trees (run
         # 39594526247: the suite ran whole, and every failure was the checker's own FAIL).
         continue-on-error: true
-        if: ${{ !cancelled() && steps.platform.outcome == 'success' && (!inputs.suite || inputs.suite == 'test_checkprompts_cli.py') }}
+        if: ${{ !cancelled() && steps.platform.outcome == 'success' && strategy.job-index == 8 && (!inputs.suite || inputs.suite == 'test_checkprompts_cli.py') }}
         run: scripts/py -m unittest ludics.tests.test_checkprompts_cli || { echo '::error title=Git Bash suite failed::test_checkprompts_cli.py'; exit 1; }
       - name: prompt checker fixtures (links, readings, templates)
         continue-on-error: true
-        if: ${{ !cancelled() && steps.platform.outcome == 'success' && (!inputs.suite || inputs.suite == 'test_checkprompts_cli_checks.py') }}
+        if: ${{ !cancelled() && steps.platform.outcome == 'success' && strategy.job-index == 8 && (!inputs.suite || inputs.suite == 'test_checkprompts_cli_checks.py') }}
         run: scripts/py -m unittest ludics.tests.test_checkprompts_cli_checks || { echo '::error title=Git Bash suite failed::test_checkprompts_cli_checks.py'; exit 1; }
+      - name: pr-review fixtures, the live-API contract's own logic
+        if: ${{ !cancelled() && steps.platform.outcome == 'success' && strategy.job-index == 9 && (!inputs.suite || inputs.suite == 'test-pr-review-api-contract.sh') }}
+        run: ship-pr/scripts/test-pr-review-api-contract.sh || { echo '::error title=Git Bash suite failed::test-pr-review-api-contract.sh'; exit 1; }
       - name: Keep the cleanup suite's per-case logs
-        if: failure() || cancelled() || steps.cleanup.outcome == 'failure'
+        if: strategy.job-index == 0 && (failure() || cancelled() || steps.cleanup.outcome == 'failure')
         uses: actions/upload-artifact@v4
         with:
           name: cleanup-logs-git-bash

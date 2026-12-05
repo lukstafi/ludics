@@ -399,7 +399,9 @@ a line a full run never prints — then, when green, `PASSED: 2 of 2 cases, a SU
 green run's last line is `PASSED: <m> of <m> cases` (#989), so a read of the log's last line
 gets a count. A name the suite does not run is refused, and so is any subset
 under `GITHUB_ACTIONS=true`, so CI always runs the whole suite; the full run before a push still
-stands. A suite hands its arguments to `run_tests "${tests[@]}" -- "$@"`, and a call without the
+stands. `SHIP_PR_TEST_SHARD=I/N` is the one partial run CI takes (ludics#515): part I (0-based) of N
+contiguous parts of the case list, closing with `SHARD: part I of N, <n> of <m> cases`, for a
+workflow that runs every I of the N. A suite hands its arguments to `run_tests "${tests[@]}" -- "$@"`, and a call without the
 `--` is refused, so a new suite cannot silently run whole when given case names. Every case `run_tests` is
 given must already be a defined function, or the run is refused before any case: PR #415 defined a
 case inside another case's body, which a full run reached but a subset could never select. A failed
@@ -729,8 +731,9 @@ The reporter and hostile-runner Python controls run on Ubuntu; the driver fixtur
 ship-pr's shell suites run a third time under Git Bash, in the `git-bash` job on `windows-latest`
 (ludics-lite#318): Windows is a supported platform for those scripts, and since the fleet's GPU
 boxes boot native Ubuntu a fleet leg there costs a reboot. That job is its own workflow,
-`windows-git-bash.yml`, run nightly and on dispatch rather than per push, since it takes close to
-an hour (ludics-lite#339). A PR does not dispatch it by default; one whose change needs Windows
+`windows-git-bash.yml`, run nightly and on dispatch rather than per push, since its suites take
+close to two hours of runner time (ludics-lite#339); since ludics#515 the job is a matrix of rows,
+each under 25 minutes, and the merge suite runs in two `SHIP_PR_TEST_SHARD` parts. A PR does not dispatch it by default; one whose change needs Windows
 evidence (it fixes a Windows failure, or changes behavior only Windows exercises) dispatches it,
 `gh workflow run windows-git-bash.yml --ref <branch> [-f suite=<fixture filename>]`, and cites the run.
 Select `test_fleetworker_winwitness_staging.py` to run the first-checkout case against Git for Windows.

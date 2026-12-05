@@ -3580,7 +3580,8 @@ head_run() { # <id> <status> <conclusion|null> <created_at> [check suite]
       conclusion: (if $c == "null" then null else $c end), created_at: $at, check_suite_id: $suite}'
 }
 head_runs() { printf '%s\n' "$@" | jq -cs '{workflow_runs: .}'; }
-slept() { paste -sd+ "$TEST_ROOT/sleeps" | bc; }
+# awk, not `paste -sd+ | bc`: Git for Windows ships no bc, and the sum read empty there (ludics#515).
+slept() { awk '{ s += $1 } END { print s + 0 }' "$TEST_ROOT/sleeps"; }
 
 # ludics#1110: GitHub creates no pull_request run for a head that conflicts with its base, so
 # lukstafi/ocannl-staging#1955 waited over two hours on runs with no jobs. Once a wait has had
