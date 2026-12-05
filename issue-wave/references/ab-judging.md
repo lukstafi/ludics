@@ -148,7 +148,7 @@ Build the argv with `ludics.claude.readonly_argv` (`lib/ludics/claude.py`), neve
 emits `--strict-mcp-config` and `--settings '{"disableAllHooks":true}'`, whose absence let a Stop
 hook in `$CO` replace 15 verdicts' `result` in the 2026-11-27 retro (#1409, #1434). `--tools
 Read,Grep,Glob` removes every write/shell built-in rather than preapproving a subset; the prompt
-goes on stdin:
+goes on stdin, and `ludics.proc.run_tool` finds `claude` as the shell would (a Git Bash shim too):
 
 ```sh
 PAIR_DIR="$RETRO/pairs/$PAIR"
@@ -160,12 +160,16 @@ mkdir -p "$OUT_CLAUDE"
   --out "$OUT_CLAUDE/prompt.md" \
   ~/ludics/issue-wave/templates/ab/judge.md &&
 ~/ludics/scripts/py -c '
-import subprocess, sys
-from ludics import claude
+import sys
+from ludics import claude, proc
 prompt, co, pair_dir, out, err = sys.argv[1:6]
 argv = claude.readonly_argv("opus", claude.BuiltinTools("Read,Grep,Glob")) + ["--add-dir", pair_dir]
-with open(prompt, "rb") as p, open(out, "wb") as o, open(err, "wb") as e:
-    sys.exit(subprocess.run(["claude", *argv], cwd=co, stdin=p, stdout=o, stderr=e).returncode)
+with open(prompt, "rb") as p:
+    done = proc.run_tool("claude", argv, cwd=co, stdin=p.fileno())
+for path, text in ((out, done.stdout), (err, done.stderr)):
+    with open(path, "w", encoding="utf-8", errors="surrogateescape", newline="") as f:
+        f.write(text)
+sys.exit(done.rc)
 ' "$OUT_CLAUDE/prompt.md" "$CO" "$PAIR_DIR" "$OUT_CLAUDE/run.json" "$OUT_CLAUDE/claude.err"
 ```
 
