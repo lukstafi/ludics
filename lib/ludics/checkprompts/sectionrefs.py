@@ -1,0 +1,226 @@
+"""Named-section references to issue-wave's prompts, held to the sections they name (ludics#1488).
+
+Issue-wave's references and the fleet-worker code send a reader to a section by name:
+``SKILL.md's *Base gate*``, ``(SKILL.md, Supervise: *A returned turn means the turn ended*)``,
+``*On a red at the tip* (references/integration-loop.md)`` -- the last one printed by
+``wave loop`` on a red. Renaming a section broke these in silence: the link check reads only
+Markdown links, and the reading-list check only ship-pr's list. This holds each such name to a
+heading or a bold lead of the file it names, and refuses every reference still using an old name,
+each by its file and line.
+
+The boundary is a fail-closed allowlist. What this reads, and nothing else:
+
+- the files: ``READ_GLOBS`` -- ``issue-wave/references/*.md``, ``issue-wave/scripts/*.py``,
+  ``lib/ludics/fleetworker/*.py`` and ``lib/ludics/peerplan/*.py`` -- each read whole, as text
+  (in a Python file its docstrings, comments and string literals alike).
+- the file names, each naming one target in ``TARGETS``: ``SKILL.md`` (or ``issue-wave/SKILL.md``)
+  names ``issue-wave/SKILL.md``, and ``integration-loop.md`` (or ``references/integration-loop.md``,
+  ``issue-wave/references/integration-loop.md``) names ``issue-wave/references/integration-loop.md``.
+  A name counts only where no word character, ``/``, ``.`` or ``-`` precedes it, so another
+  skill's ``ship-pr/SKILL.md`` and a link's ``(../SKILL.md)`` target are not one.
+- the forward shape: a file name, then optionally one or two closing backticks, a Markdown link's
+  ``](<target>)``, ``'s``, one ``,`` or ``:``, an opening ``(``, and a section name and colon
+  (``Supervise:``: a capital letter, then letters, blanks, ``'`` and ``-``), and then directly an
+  italic span. After that span, each further italic span joined to it by ``,``, ``and``, ``or`` or
+  an opening ``(`` belongs to the same reference (``*Supervise* (*Roll-forward ...*)``,
+  ``*On a red at the tip* and *The GPU integration loop*``).
+- the reverse shape: an italic span, then an opening ``(``, an optional ``issue-wave's``, and a
+  file name closed by ``)`` or ``,`` (``*On a red at the tip* (references/integration-loop.md)``).
+- between the parts of a shape, blank runs within one paragraph: a line break, but no blank line;
+  in a Python file a line break may carry the next comment line's ``#``.
+- an italic span: a single ``*`` not part of a run of two or more, its text, and the next ``*``,
+  within one paragraph (no blank line inside). In a span the forward shape reaches, a closing ``*``
+  that is part of a ``**`` run, or none before the paragraph ends, is refused: that span cannot be
+  read, and is not read loosely.
+
+What a name is held to: every blank run in it (a Python comment's line-break-and-``#`` included)
+reads as one space, and one trailing ``.`` is dropped. The name must then be, or be a prefix
+ending at a non-alphanumeric character of, one of the target's sections: an ATX heading outside a
+backtick fence (``readwhen.headings``), or a bold lead -- the text from a ``**`` opening a bullet
+(after ``-``, ``*``, ``+`` or ``1.``) or a paragraph (after a blank line, a heading or the file's
+start) to the next ``**``, blank runs read as one space and one trailing ``.`` dropped. The section
+named before a colon (``Supervise:``) is held the same way. So *Wave mode* names ``## Wave mode:
+regular or sprint`` and *Intervene* names ``**Intervene through the transport's own controls ...**``.
+
+What it deliberately does not read: any other file (issue-wave's own SKILL.md, whose bare
+``(*Supervise*)`` names no file; the READMEs; ship-pr; this package); a section named without a
+file name beside it in one of the two shapes, or in quotes, or in ``_underscores_``; a reference
+split across two Python string literals; a name in a file other than the two targets; whether the
+section named is the right one, which stays the review question. A reference to a target the root
+does not hold carries no obligation: the link check owns a missing file.
+"""
+
+import re
+from dataclasses import dataclass
+
+from ludics.checkprompts.bytes_view import WS, is_alnum
+from ludics.checkprompts.readwhen import headings
+from ludics.checkprompts.tree import Report, Tree
+
+READ_GLOBS = (
+    "issue-wave/references/*.md",
+    "issue-wave/scripts/*.py",
+    "lib/ludics/fleetworker/*.py",
+    "lib/ludics/peerplan/*.py",
+)
+SKILL = "issue-wave/SKILL.md"
+LOOP = "issue-wave/references/integration-loop.md"
+TARGETS = {"SKILL.md": SKILL, "integration-loop.md": LOOP}
+
+_NAME = r"(?<![\w/.\-])(?:(?:issue-wave/)?(?P<skill>SKILL\.md)|(?:(?:issue-wave/)?references/)?(?P<loop>integration-loop\.md))"
+_MD_GAP = r"(?:[ \t\v\f\r]|\n(?![ \t\v\f\r]*\n))"
+_PY_GAP = r"(?:[ \t\v\f\r]|\n(?![ \t\v\f\r]*\n)[ \t]*(?:#[ \t]?)?)"
+_ITALIC_AHEAD = r"(?=\*(?!\*))"
+
+
+@dataclass(frozen=True)
+class Grammar:
+    trigger: re.Pattern[str]
+    joint: re.Pattern[str]
+    reverse: re.Pattern[str]
+    continuation: re.Pattern[str]
+
+
+def grammar(gap: str) -> Grammar:
+    g = gap + "*"
+    tail = (
+        r"`{0,2}(?:\]\([^)\s]*\))?(?:'s)?[,:]?" + g + r"(?:\(" + g + r")?"
+        r"(?:(?P<section>[A-Z][A-Za-z' \-]*?):" + gap + "+)?" + _ITALIC_AHEAD
+    )
+    joint = r"(?:,?" + gap + r"+(?:and|or)" + gap + "+|," + gap + "+|" + g + r"\(" + g + ")" + _ITALIC_AHEAD
+    reverse = (
+        r"(?<![*\w])\*(?![*\s])(?P<name>(?:[^*\n]|\n(?![ \t\v\f\r]*\n))+?)\*(?!\*)" + g + r"\(" + g + r"(?:issue-wave's" + gap + "+)?"
+        + _NAME + r"[),]"
+    )
+    continuation = r"\n[ \t]*#[ \t]*" if gap == _PY_GAP else r"(?!)"
+    return Grammar(re.compile(_NAME + tail), re.compile(joint), re.compile(reverse), re.compile(continuation))
+
+
+MARKDOWN = grammar(_MD_GAP)
+PYTHON = grammar(_PY_GAP)
+BLANK_RUN = re.compile("[" + re.escape(WS) + "]+")
+PARAGRAPH_END = re.compile(r"\n[ \t\v\f\r]*\n")
+LEAD = re.compile(r"[ \t]*(?:(?:[-*+]|[0-9]+\.)[ \t]+)?\*\*(?!\*)")
+LIST_LEAD = re.compile(r"[ \t]*(?:[-*+]|[0-9]+\.)[ \t]+\*\*(?!\*)")
+FENCE = re.compile(r" {0,3}`{3,}")
+HEADING = re.compile(r"#{1,6}[ \t]")
+
+
+@dataclass(frozen=True)
+class Ref:
+    at: int  # offset of the span's opening `*`
+    name: str
+    target: str
+
+
+def normal(text: str) -> str:
+    """Blank runs as one space, the ends trimmed, one trailing period dropped."""
+    s = BLANK_RUN.sub(" ", text).strip(" ")
+    return s[:-1] if s.endswith(".") else s
+
+
+def bold_leads(text: str) -> set[str]:
+    """The text of each bold lead: a ``**`` opening a bullet, or a paragraph (after a blank line, a
+    heading or the start), up to the next ``**``, outside a backtick fence."""
+    lines = text.split("\n")
+    starts: list[int] = []
+    offset = 0
+    fenced = False
+    prev_breaks = True
+    for line in lines:
+        if FENCE.match(line):
+            fenced = not fenced
+            prev_breaks = False
+        elif not fenced:
+            m = LIST_LEAD.match(line) or (LEAD.match(line) if prev_breaks else None)
+            if m is not None:
+                starts.append(offset + m.end())
+            prev_breaks = line.strip(WS) == "" or HEADING.match(line) is not None
+        offset += len(line) + 1
+    found: set[str] = set()
+    for start in starts:
+        end = text.find("**", start)
+        if end >= 0:
+            found.add(normal(text[start:end]))
+    return found
+
+
+def sections(text: str) -> set[str]:
+    return {normal(h) for h in headings(text)} | bold_leads(text)
+
+
+def names_a_section(name: str, known: set[str]) -> bool:
+    return any(s == name or (s.startswith(name) and not is_alnum(s[len(name)])) for s in known)
+
+
+def span_at(text: str, at: int, gram: Grammar) -> tuple[str, int] | str:
+    """The italic span opening at ``at`` (a single ``*``): its name and the offset past its close,
+    or why it cannot be read."""
+    close = text.find("*", at + 1)
+    para = PARAGRAPH_END.search(text, at + 1)
+    if close < 0 or (para is not None and para.start() < close):
+        return "an italic span that never closes in its paragraph"
+    if close + 1 < len(text) and text[close + 1] == "*":
+        return "an italic span closed by a ** run"
+    return normal(gram.continuation.sub(" ", text[at + 1 : close])), close + 1
+
+
+def references(text: str, gram: Grammar) -> tuple[list[Ref], list[tuple[int, str]]]:
+    """Every reference of the two shapes in ``text``, and every forward span it cannot read."""
+    refs: dict[int, Ref] = {}
+    bad: list[tuple[int, str]] = []
+    for m in gram.trigger.finditer(text):
+        target = SKILL if m.group("skill") else LOOP
+        if m.group("section"):
+            refs[m.start("section")] = Ref(m.start("section"), normal(m.group("section")), target)
+        at = m.end()
+        while True:
+            got = span_at(text, at, gram)
+            if isinstance(got, str):
+                bad.append((at, got))
+                break
+            name, past = got
+            refs[at] = Ref(at, name, target)
+            j = gram.joint.match(text, past)
+            if j is None:
+                break
+            at = j.end()
+    for m in gram.reverse.finditer(text):
+        target = SKILL if m.group("skill") else LOOP
+        refs.setdefault(m.start(), Ref(m.start(), normal(gram.continuation.sub(" ", m.group("name"))), target))
+    return sorted(refs.values(), key=lambda r: r.at), bad
+
+
+def line_of(text: str, at: int) -> int:
+    return text.count("\n", 0, at) + 1
+
+
+def check_section_refs(report: Report, tree: Tree) -> None:
+    known: dict[str, set[str]] = {}
+    for target in TARGETS.values():
+        if tree.is_file(target):
+            known[target] = sections(tree.read(target) or "")
+    if not known:
+        return
+    held = 0
+    bad = False
+    for rel in sorted(set(tree.files(*READ_GLOBS))):
+        text = tree.read(rel) or ""
+        gram = PYTHON if rel.endswith(".py") else MARKDOWN
+        refs, unread = references(text, gram)
+        for at, why in unread:
+            report.ko(rel, f"line {line_of(text, at)}: a named-section reference cannot be read: {why}")
+            bad = True
+        for ref in refs:
+            if ref.target not in known:
+                continue
+            held += 1
+            if not names_a_section(ref.name, known[ref.target]):
+                report.ko(
+                    rel,
+                    f"line {line_of(text, ref.at)}: names *{ref.name}* of {ref.target},"
+                    " which opens no heading or bold lead there",
+                )
+                bad = True
+    if not bad:
+        report.ok(f"the {held} named-section references to {SKILL} and {LOOP} name their headings or bold leads")

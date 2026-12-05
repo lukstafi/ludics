@@ -2041,6 +2041,79 @@ class CeilingsTest(Case):
                    f"FAIL: {ship}: {have + 1} words, over its ceiling of {have} in {CEILINGS}")
 
 
+# --- named-section references (#1488) ------------------------------------------------------------
+# A section of issue-wave/SKILL.md or references/integration-loop.md named by a reference file or by
+# fleet-worker code, held to a heading or bold lead of the file it names. The tree is the real
+# files, copied: the prompts and the link targets as the reading-list tree has them, plus the
+# fleet-worker modules that name *On a red at the tip* and *Converge long reviews*.
+
+LOOP_REF = "issue-wave/references/integration-loop.md"
+SECTION_REF_CODE = tuple(
+    f"lib/ludics/fleetworker/{m}.py" for m in ("gate", "supervision", "tiprun", "waveloop")
+)
+SECTION_REFS_OK = re.compile(
+    r"ok: the [1-9][0-9]* named-section references to issue-wave/SKILL\.md and"
+    r" issue-wave/references/integration-loop\.md name their headings or bold leads"
+)
+
+
+def section_refs_tree(root: str) -> None:
+    shutil.rmtree(root, ignore_errors=True)
+    copy_prompts(root, "README.md", "routines/README.md", *harness.link_targets(), *SECTION_REF_CODE)
+
+
+def users_of(name: str, target: str) -> list[str]:
+    """Each copied file that names ``name`` of ``target``, read off the real files by the module
+    under test's own reader: what the refusal must list."""
+    from ludics.checkprompts import sectionrefs
+
+    found: list[str] = []
+    for rel in (*harness.wave_references(), *SECTION_REF_CODE):
+        gram = sectionrefs.PYTHON if rel.endswith(".py") else sectionrefs.MARKDOWN
+        refs, _bad = sectionrefs.references(read(os.path.join(SRC, rel)), gram)
+        if any(r.name == name and r.target == target for r in refs):
+            found.append(rel)
+    return found
+
+
+class SectionRefsTest(Case):
+    def setUp(self) -> None:
+        super().setUp()
+        section_refs_tree(self.root)
+
+    def test_the_real_references_pass(self) -> None:
+        result = run(CP, self.root)
+        self.assertEqual(result.rc, 0, result.out)
+        self.assertRegex(result.out, SECTION_REFS_OK)
+
+    # The negative control the task names: integration-loop.md's *On a red at the tip* renamed,
+    # every file still using the old name refused by name -- the printed LOOP RED line among them.
+    def test_a_renamed_heading_names_every_user(self) -> None:
+        users = users_of("On a red at the tip", LOOP_REF)
+        self.assertIn("lib/ludics/fleetworker/waveloop.py", users)
+        self.assertIn("issue-wave/references/coordinator-kit.md", users)
+        rewrite(self.root, LOOP_REF, pattern=r"^### On a red at the tip$", repl="### On a red at the head")
+        result = run(CP, self.root)
+        self.assertEqual(result.rc, 1, result.out)
+        for rel in users:
+            with self.subTest(rel=rel):
+                self.assertRegex(
+                    result.out,
+                    rf"FAIL: {re.escape(rel)}: line [0-9]+: names \*On a red at the tip\* of {re.escape(LOOP_REF)},"
+                    " which opens no heading or bold lead there",
+                )
+        self.assertNotRegex(result.out, SECTION_REFS_OK)
+
+    # A bold lead of SKILL.md reworded past the prefix its references quote.
+    def test_a_reworded_lead(self) -> None:
+        rewrite(self.root, cli.FLEET, pattern=r"^- \*\*Converge long reviews\.\*\*", repl="- **Converge long review loops.**")
+        result = run(CP, self.root)
+        self.assertEqual(result.rc, 1, result.out)
+        for rel in ("issue-wave/references/native-claude.md", "lib/ludics/fleetworker/supervision.py"):
+            with self.subTest(rel=rel):
+                self.assertRegex(result.out, rf"FAIL: {re.escape(rel)}: line [0-9]+: names \*Converge long reviews\* of {cli.FLEET}")
+
+
 # --- this checkout -------------------------------------------------------------------------------
 
 

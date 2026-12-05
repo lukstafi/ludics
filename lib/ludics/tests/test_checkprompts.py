@@ -19,6 +19,7 @@ from ludics.checkprompts.cleanup import invocation_options, lex
 from ludics.checkprompts.frontmatter import Refused, Resolved, frontmatter, value_of, well_formed_bytes
 from ludics.checkprompts.links import heading_slugs, md_links, render_spans, resolve, slug
 from ludics.checkprompts.registers import fixture_command, indexed
+from ludics.checkprompts import sectionrefs
 from ludics.checkprompts.roster import roster_of, stated_boxes
 from ludics.checkprompts.slots import (
     BadPair,
@@ -35,6 +36,7 @@ from ludics.checkprompts.slots import (
     unquote,
     word_end,
 )
+from ludics.checkprompts.tree import Report, Tree
 
 
 class BytesViewTest(unittest.TestCase):
@@ -319,6 +321,116 @@ class LinksTest(unittest.TestCase):
         self.assertEqual(slugs.anchors, {"marked", "notes", "notes-1", "notes-2", "-1", "quoted"})
         self.assertFalse(slugs.unspelled)
         self.assertTrue(heading_slugs("## [F](x)\n## F\n").unspelled)
+
+
+class SectionRefsTest(unittest.TestCase):
+    """ludics#1488: the two shapes of a named-section reference, and what each name is held to."""
+
+    def names(self, text: str, *, py: bool = False) -> list[tuple[str, str]]:
+        refs, bad = sectionrefs.references(text, sectionrefs.PYTHON if py else sectionrefs.MARKDOWN)
+        self.assertEqual(bad, [])
+        return [(r.name, r.target.rsplit("/", 1)[-1]) for r in refs]
+
+    def test_the_forward_shapes(self) -> None:
+        cases = {
+            "SKILL.md's *Base gate*.": [("Base gate", "SKILL.md")],
+            "(SKILL.md, *Wave\n  mode*)": [("Wave mode", "SKILL.md")],
+            "SKILL.md: *The brief*": [("The brief", "SKILL.md")],
+            "SKILL.md *Open*": [("Open", "SKILL.md")],
+            "(SKILL.md, Supervise: *A returned turn*)": [("Supervise", "SKILL.md"), ("A returned turn", "SKILL.md")],
+            "SKILL.md's (*Vocabulary*, *Launch*)": [("Vocabulary", "SKILL.md"), ("Launch", "SKILL.md")],
+            "SKILL.md's *Supervise* (*Roll-forward*)": [("Supervise", "SKILL.md"), ("Roll-forward", "SKILL.md")],
+            "integration-loop.md, *On a red* and *The GPU loop*": [("On a red", "integration-loop.md"), ("The GPU loop", "integration-loop.md")],
+            "[integration-loop.md](integration-loop.md#x)'s *On a\nred*": [("On a red", "integration-loop.md")],
+            "``issue-wave/SKILL.md`` (*Codex model choice*)": [("Codex model choice", "SKILL.md")],
+            "issue-wave's references/integration-loop.md, *Gone.*": [("Gone", "integration-loop.md")],
+        }
+        for text, want in cases.items():
+            with self.subTest(text=text):
+                self.assertEqual(self.names(text), want)
+
+    def test_the_reverse_shape(self) -> None:
+        self.assertEqual(self.names("the *On a red* (references/integration-loop.md), then"), [("On a red", "integration-loop.md")])
+        self.assertEqual(self.names("*Launch* (issue-wave's SKILL.md)"), [("Launch", "SKILL.md")])
+
+    def test_a_python_comment_carries_a_reference_across_lines(self) -> None:
+        text = "# the trigger (issue-wave SKILL.md,\n# *Converge long\n#   reviews*; x)\n"
+        self.assertEqual(self.names(text, py=True), [("Converge long reviews", "SKILL.md")])
+
+    def test_what_is_not_read(self) -> None:
+        for text in (
+            "ship-pr/SKILL.md, *Open*",
+            "[x](../SKILL.md) *Open*",
+            "SKILL.md's pairing rule, *Planning mode*",
+            "SKILL.md's _Launch_",
+            "SKILL.md's **Launch**",
+            "*Inputs* in `issue-wave/SKILL.md`",
+            "SKILL.md's: a worker *requests*",
+            "integration-loop.md's\n\n*Paragraph after*",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(self.names(text), [])
+
+    def test_a_span_that_cannot_be_read_is_refused(self) -> None:
+        for text, why in (
+            ("SKILL.md's *Base gate and more", "never closes"),
+            ("SKILL.md's *Base\n\ngate*", "never closes"),
+            ("SKILL.md's *Base gate**", "closed by a ** run"),
+        ):
+            with self.subTest(text=text):
+                _refs, bad = sectionrefs.references(text, sectionrefs.MARKDOWN)
+                self.assertEqual(len(bad), 1)
+                self.assertIn(why, bad[0][1])
+
+    def test_sections(self) -> None:
+        text = (
+            "# Top\n\n## Wave mode: regular or sprint\n\n- **Converge long reviews.** Text **mid**.\n"
+            "  **Wrapped line bold** is no lead.\n\n**Paragraph\nlead.** x\n\n1. **Numbered** y\n"
+            "```\n- **Fenced** z\n## Fenced heading\n```\n"
+        )
+        self.assertEqual(
+            sectionrefs.sections(text),
+            {"Top", "Wave mode: regular or sprint", "Converge long reviews", "Paragraph lead", "Numbered"},
+        )
+
+    def test_names_a_section(self) -> None:
+        known = {"Wave mode: regular or sprint", "Intervene through the transport", "Supervise"}
+        for name, want in (("Wave mode", True), ("Intervene", True), ("Supervise", True), ("Supervis", False),
+                           ("Wave mode: regular or sprint", True), ("Wave modes", False), ("Close out", False)):
+            with self.subTest(name=name):
+                self.assertEqual(sectionrefs.names_a_section(name, known), want)
+
+    def test_the_check(self) -> None:
+        root = os.path.realpath(tempfile.mkdtemp(prefix="ludics-checkprompts."))
+        self.addCleanup(shutil.rmtree, root)
+
+        def write(rel: str, text: str) -> None:
+            os.makedirs(os.path.join(root, os.path.dirname(rel)), exist_ok=True)
+            with open(os.path.join(root, rel), "w", encoding="utf-8") as f:
+                f.write(text)
+
+        def check() -> tuple[int, str]:
+            report = Report(actions=False)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                sectionrefs.check_section_refs(report, Tree(root))
+            return report.failed, out.getvalue()
+
+        write("issue-wave/references/a.md", "See SKILL.md's *Base gate*.\n\nAnd *On a red* (integration-loop.md).\n")
+        write("lib/ludics/fleetworker/b.py", '"""Per (SKILL.md, *Gone*)."""\n')
+        self.assertEqual(check(), (0, ""))  # no target in the root: no obligation
+        write("issue-wave/SKILL.md", "## Base gate\n")
+        failed, out = check()
+        self.assertEqual(failed, 1)
+        self.assertIn("FAIL: lib/ludics/fleetworker/b.py: line 1: names *Gone* of issue-wave/SKILL.md, which opens no heading or bold lead there", out)
+        write("issue-wave/SKILL.md", "## Base gate\n\n- **Gone, for good.** x\n")
+        write("issue-wave/references/integration-loop.md", "### On a red at the tip\n")
+        self.assertEqual(check(), (0, "ok: the 3 named-section references to issue-wave/SKILL.md and"
+                                      " issue-wave/references/integration-loop.md name their headings or bold leads\n"))
+        write("issue-wave/references/integration-loop.md", "### On a regression\n")
+        failed, out = check()
+        self.assertEqual(failed, 1)
+        self.assertIn("FAIL: issue-wave/references/a.md: line 3: names *On a red* of issue-wave/references/integration-loop.md", out)
 
 
 class EntryTest(unittest.TestCase):

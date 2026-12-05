@@ -3,8 +3,9 @@
 # routine `SKILL.md`, the two READMEs that index them, and the cross-file agreements that ride
 # along (the fixture register, the skill files' word ceilings, the mac-studio slot count, the
 # fleet roster's two prose lists, the routines' drift step, the cleanup helper's options, relative
-# links and anchors, lib/ludics's map of the suites that drive each module). The one CI job that
-# runs on every head (#55).
+# links and anchors, the issue-wave sections that references and fleet-worker code name (#1488),
+# lib/ludics's map of the suites that drive each module). The one CI job that runs on every head
+# (#55).
 #
 # Usage: check-prompts.sh [root]   (root defaults to this checkout; exit 0 all pass, 1 otherwise)
 #        check-prompts.sh --one <dir>   (frontmatter only, for an installed task's directory)
