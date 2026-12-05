@@ -1225,6 +1225,11 @@ if gtree guards_clean && grep -q -- '^  --base [^ ]* --regenerable ' "$T/ship-pr
   expect_line "...and the routines guard, whose suite runs the same checker" \
     0 'ran-routines-fixtures' -- "$PF" --root "$T" --guards changed --base main syntax
   git -C "$T" checkout -q -- lib/ludics/checkprompts/tree.py
+  # ReferenceDiscoveryTest in the split half imports the first half's test classes (#1444).
+  printf '# edited\n' >>"$T/lib/ludics/tests/test_checkprompts_cli.py"
+  expect_line "a change confined to test_checkprompts_cli.py runs the split companion prompt guard, whose suite imports it" \
+    0 'ran-prompt-checks-fixtures' -- "$PF" --root "$T" --guards changed --base main syntax
+  git -C "$T" checkout -q -- lib/ludics/tests/test_checkprompts_cli.py
   printf '# edited\n' >>"$T/scripts/sync-routines.sh"
   expect_line "a change to sync-routines.sh runs the routines guard" \
     0 'ran-routines-fixtures' -- "$PF" --root "$T" --guards changed --base main syntax
