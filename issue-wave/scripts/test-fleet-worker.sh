@@ -29,9 +29,11 @@
 # Each section prints its elapsed time when it ends, and a run that blocks fails by name: a section
 # (or the setup between two) still running after FLEET_WORKER_TEST_SECTION_TIMEOUT seconds (default
 # 600; 0 or off disables the watchdog) is reported, and the run's process group stopped. See the
-# section watchdog below. The default is sized on the slowest section measured: `unstick`, 350 s on
+# section watchdog below. The default was sized on the slowest section measured: `unstick`, 350 s on
 # GitHub's macOS runner, 240 s on its Ubuntu one and on a loaded mac-studio (ludics-lite#640's
-# follow-up); a CI job with a tighter cap sets its own bound in its workflow.
+# follow-up). When `unstick` reached 540 s on macOS it was split in two (ludics#1439): a section
+# that nears the default is split, not given a longer bound. A CI job with a tighter cap sets its
+# own bound in its workflow.
 
 set -uo pipefail
 # No `... | grep -q` under that pipefail: grep exits on its first match and the writer takes
@@ -64,6 +66,7 @@ SECTIONS=(
   "launch / attach / status / log with a project repo and --repo/--branch"
   "failure verdicts"
   "unstick"
+  "unstick (locks, ownership and retries)"
   "codex workers"
   "gemini workers"
   "log --last-result (fixture streams)"
@@ -2452,7 +2455,6 @@ expect "a message echoed but never answered before the CLI exited is FAILED, not
 
 section "unstick" && {
 need_lease
-need_worker w1   # its own worktree, for the sibling-session case below
 # ludics-lite#259: a live claude worker takes the message by append -- mid-turn it reaches the
 # model at the next tool boundary, idle it starts the next turn -- with no kill and no resume.
 wsd="$ISSUE_WAVE_STATE/workers/ws"
@@ -2700,7 +2702,14 @@ mv "$proj.moved" "$proj"
 expect "a non-holder cannot unstick" 1 "UNSTICK REFUSED testbox/wo: you hold no coordinator lease" -- env FLEET_COORDINATOR=other-session "$FW" unstick testbox wo --message "$TMP/msg.md"
 expect "...and as a step of execution assign it exits the lost lease status (ludics#1234)" 6 "UNSTICK REFUSED testbox/wo: you hold no coordinator lease" -- \
   env LUDICS_EXECUTION_ASSIGN_STEP=1 FLEET_COORDINATOR=other-session "$FW" unstick testbox wo --message "$TMP/msg.md"
+}
 
+# Split from `unstick` (ludics#1439): together they took 540 s on GitHub's macOS runner against the
+# 600 s section watchdog. This half is the name locks launch and unstick share, worktree ownership,
+# the exiting-tmux-server retries and unstick's expected-basis guard.
+section "unstick (locks, ownership and retries)" && {
+need_lease
+need_worker w1   # its own worktree, for the sibling-session case below
 printf 'SLEEP 5\n' > "$TMP/slow5.md"
 "$FW" launch testbox dup --target-repo example/project --kind claude --brief "$TMP/slow5.md" --cwd "$proj" >"$TMP/dup-a.out" 2>&1 & da=$!
 "$FW" launch testbox dup --target-repo example/project --kind claude --brief "$TMP/slow5.md" --cwd "$proj" >"$TMP/dup-b.out" 2>&1 & db=$!

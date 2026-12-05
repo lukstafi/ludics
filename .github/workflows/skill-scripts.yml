@@ -509,7 +509,8 @@ jobs:
         # hang in its last section still fails by name inside this job's cap: the slowest section
         # here, `unstick`, took 207-240 s over ten runs (x1.5). 470 since ludics#955: on
         # ubuntu-26.04 `unstick` took 253-310 s over the 15 green runs, p90 308 s, x1.5, against
-        # the old 360 (the next, `execution slot`, p90 264 s).
+        # the old 360 (the next, `execution slot`, p90 264 s). That `unstick` is two sections since
+        # ludics#1439 (it reached 540 s on macOS); 470 stands.
         env:
           FLEET_WORKER_TEST_SECTION_TIMEOUT: 470
         run: issue-wave/scripts/test-fleet-worker.sh --shard "${{ strategy.job-index }}/${{ strategy.job-total }}"
