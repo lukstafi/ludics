@@ -402,14 +402,22 @@ class SectionRefsTest(unittest.TestCase):
     def test_sections(self) -> None:
         text = (
             "# Top\n\n## Wave mode: regular or sprint\n\n- **Converge long reviews.** Text **mid**.\n"
-            "  **Wrapped line bold** is no lead.\n\n**Paragraph\nlead.** x\n\n1. **Numbered** y\n"
+            "  **Wrapped line bold** is no lead.\n\n**Paragraph lead.** x\n\n1. **Numbered** y\n"
+            "\n**Wrapped\nlead.** opens no lead: its ** closes on another line\n"
             "\n- **Unclosed lead\n\n- **Closed lead** z\n"
+            "- **Unclosed adjacent\n- **Adjacent closed** z\n"
+            "- **Unclosed before a heading\n### Next **detail**\n"
+            "- **Unclosed in a paragraph\n  that later sets **silent vs loud** in bold\n"
             "```\n- **Fenced** z\n## Fenced heading\n```\n"
         )
         self.assertEqual(
             sectionrefs.sections(text),
-            {"Top", "Wave mode: regular or sprint", "Converge long reviews", "Paragraph lead", "Numbered", "Closed lead"},
+            {"Top", "Wave mode: regular or sprint", "Converge long reviews", "Paragraph lead", "Numbered", "Closed lead",
+             "Adjacent closed", "Next **detail**"},
         )
+        # A stale citation of the unclosed lead fails while the valid lead after it resolves.
+        self.assertFalse(sectionrefs.names_a_section("Unclosed adjacent", sectionrefs.sections(text)))
+        self.assertTrue(sectionrefs.names_a_section("Adjacent closed", sectionrefs.sections(text)))
 
     def test_names_a_section(self) -> None:
         known = {"Wave mode: regular or sprint", "Intervene through the transport", "Supervise"}

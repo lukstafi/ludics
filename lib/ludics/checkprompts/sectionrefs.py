@@ -53,7 +53,10 @@ reads as one space, and one trailing ``.`` is dropped. The name must then be, or
 ending at a non-alphanumeric character of, one of the target's sections: an ATX heading outside a
 backtick fence (``readwhen.headings``), or a bold lead -- the text from a ``**`` opening a bullet
 (after ``-``, ``*``, ``+`` or ``1.``) or a paragraph (after a blank line, a heading or the file's
-start) to the next ``**``, blank runs read as one space and one trailing ``.`` dropped. The section
+start) to the next ``**`` ON THE SAME LINE, outside a backtick fence, blank runs read as one space
+and one trailing ``.`` dropped. A lead whose ``**`` does not close on its own line is no section
+(a reference to one is refused; the one such lead in issue-wave/SKILL.md today, *Mixed Sol +
+Neon ...*, is cited nowhere), so no later line's ``**`` can close a stale lead. The section
 named before a colon (``Supervise:``) is held the same way. So *Wave mode* names ``## Wave mode:
 regular or sprint`` and *Intervene* names ``**Intervene through the transport's own controls ...**``.
 
@@ -145,29 +148,22 @@ def normal(text: str) -> str:
 
 def bold_leads(text: str) -> set[str]:
     """The text of each bold lead: a ``**`` opening a bullet, or a paragraph (after a blank line, a
-    heading or the start), up to the next ``**`` in the same paragraph, outside a backtick fence.
-    A ``**`` with no close before the paragraph ends opens no lead."""
-    lines = text.split("\n")
-    starts: list[int] = []
-    offset = 0
+    heading or the start), up to the next ``**`` on the same line, outside a backtick fence. A
+    ``**`` that does not close on its own line opens no lead."""
+    found: set[str] = set()
     fenced = False
     prev_breaks = True
-    for line in lines:
+    for line in text.split("\n"):
         if FENCE.match(line):
             fenced = not fenced
             prev_breaks = False
         elif not fenced:
             m = LIST_LEAD.match(line) or (LEAD.match(line) if prev_breaks else None)
             if m is not None:
-                starts.append(offset + m.end())
+                end = line.find("**", m.end())
+                if end >= 0:
+                    found.add(normal(line[m.end() : end]))
             prev_breaks = line.strip(WS) == "" or HEADING.match(line) is not None
-        offset += len(line) + 1
-    found: set[str] = set()
-    for start in starts:
-        end = text.find("**", start)
-        para = PARAGRAPH_END.search(text, start)
-        if end >= 0 and (para is None or end < para.start()):
-            found.add(normal(text[start:end]))
     return found
 
 

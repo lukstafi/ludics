@@ -2068,6 +2068,7 @@ LOOP_RED_POINTER = "*On a red at the tip* (references/integration-loop.md)"
 RED_CITATIONS = (
     ("issue-wave/references/.handoff.md", "# Handoff\n\nOn a red, take integration-loop.md, *On a red at the tip*.\n", 3),
     ("issue-wave/references/bare.md", "A bare *On a red at the tip* names no file.\n", 0),
+    ("issue-wave/references/cite.md", "# Cite\n\nPer SKILL.md's *Base gate*; integration-loop.md's *On a red at the tip*.\n", 3),
     ("issue-wave/scripts/cite.py", '"""Cite."""\n\n# See references/integration-loop.md, *On a red\n# at the tip*.\n', 3),
     ("lib/ludics/fleetworker/cite.py", 'MSG = "the coordinator\'s *On a red at the tip* (references/integration-loop.md)"\n', 1),
     ("lib/ludics/peerplan/cite.py", '"""Per [integration-loop.md](../../../issue-wave/references/integration-loop.md),\n*On a red at the tip*."""\n', 2),
