@@ -64,7 +64,7 @@ class Gh:
             return self.listed or proc.Completed(0, self.runs + "\n" if self.runs else "", "")
         if "actions/runs?head_sha=" in joined:
             return proc.Completed(0, "", "")  # another commit's runs: none of the ones set
-        if "/commits/" in joined and ".sha" in joined:
+        if "/git/ref/heads/" in joined:
             return self.tip
         if "pulls/7" in joined and ".head.sha" in joined:
             return self.head
@@ -308,13 +308,16 @@ class Rerun(unittest.TestCase):
                 rc, out, err = rerun_with(gh, "tip", "o/r", branch, "101", *flags)
                 with self.subTest(branch=branch, flags=flags):
                     self.assertEqual(rc, 0, out + err)
-                    self.assertIn(["api", f"repos/o/r/commits/{encoded}", "--jq", '.sha // "-"'], gh.calls)
+                    self.assertIn(["api", f"repos/o/r/git/ref/heads/{encoded}", "--jq", '.object.sha // "-"'],
+                                  gh.calls, "the exact branch ref, never a same-named tag")
                     self.assertIn(["api", "--paginate",
-                                   f"repos/o/r/actions/runs?head_sha={HEAD}&branch={encoded}&per_page=100",
-                                   "--jq", rerun.RUNS_JQ], gh.calls, "the tip's runs on that branch only")
+                                   f"repos/o/r/actions/runs?head_sha={HEAD}&branch={encoded}&event=push&per_page=100",
+                                   "--jq", rerun.RUNS_JQ], gh.calls, "the tip's push runs on that branch only")
                     self.assertEqual(gh.sent(), [["run", "rerun", "101", *sent, "--repo", "o/r"]])
                     self.assertIn(f"rerun o/r {branch} @{HEAD[:8]}: run 101 (ci, cancelled, attempt 1):", out)
-                    self.assertIn(f"await the verdict with: pr-review.sh base o/r {shlex.quote(branch)} --wait", out)
+                    self.assertIn(f"once `pr-review.sh rerun tip o/r {shlex.quote(branch)}` lists run 101 at attempt 2"
+                                  f" (or the tip has moved), await the verdict with:"
+                                  f" pr-review.sh base o/r {shlex.quote(branch)} --wait", out)
                     self.assertEqual(out.splitlines()[-1], f"rerun: head={HEAD} sent=1")
         gh = Gh(runs=row("101", conclusion="cancelled"))
         rc, out, err = rerun_with(gh, "tip", "o/r", "main")
@@ -354,11 +357,15 @@ class Rerun(unittest.TestCase):
         self.assertIn("never cancels one", err)
 
     def test_tip_unread_is_three_and_sends_nothing(self) -> None:
-        gh = Gh(runs=row("101", conclusion="cancelled"), tip=proc.Completed(1, "", "gh: Bad Gateway (HTTP 502)\n"))
-        rc, out, err = rerun_with(gh, "tip", "o/r", "main", "101")
-        self.assertEqual(rc, 3, out + err)
-        self.assertIn("could not read o/r main's tip", err)
-        self.assertEqual(gh.sent(), [])
+        for name, tip in (("a 502", proc.Completed(1, "", "gh: Bad Gateway (HTTP 502)\n")),
+                          ("no such branch", proc.Completed(1, "", "gh: Not Found (HTTP 404)\n")),
+                          ("no full SHA", proc.Completed(0, "-\n", ""))):
+            gh = Gh(runs=row("101", conclusion="cancelled"), tip=tip)
+            rc, out, err = rerun_with(gh, "tip", "o/r", "main", "101")
+            with self.subTest(name):
+                self.assertEqual(rc, 3, out + err)
+                self.assertIn("could not read o/r main's tip", err)
+                self.assertEqual(gh.sent(), [])
 
     def test_cancel_cancels_an_unfinished_head_run(self) -> None:
         for status in ("queued", "in_progress", "waiting", "requested", "pending"):

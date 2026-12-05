@@ -76,15 +76,20 @@ re-runs once and stops).
 
 THE TIP FORM (#1489), for a run that is no PR's: what ``base`` names when a branch's tip is left
 with only a cancelled run (two pushes raced into its concurrency group). The head is the branch's
-tip, read in this call from ``repos/R/commits/<branch>`` (the read ``base`` takes the tip from),
-and the run list is ``actions/runs?head_sha=<tip>&branch=<branch>``. BOUNDARY, the PR form's (a)
-with the tip for the head: a run id is re-run only when that list holds it, so a run of an older
-commit of the branch, or of the same commit on another branch, is refused, every id checked before
-any write; (b) and (c) and ``--all`` are as above. It does not cancel (``cancel`` is refused before
+tip, read in this call from the exact ref ``repos/R/git/ref/heads/<branch>`` (``.object.sha``, a
+full SHA, or the read is unread: a deleted branch has no tip, whatever a same-named tag points at),
+and the run list is ``actions/runs?head_sha=<tip>&branch=<branch>&event=push``, the push runs
+``base`` judges a branch by. BOUNDARY, the PR form's (a) with the tip for the head: a run id is
+re-run only when that list holds it, so a run of an older commit of the branch, of the same commit
+on another branch, or of another event (a fork PR's run whose branch is named alike included) is
+refused, every id checked before any write; (b) and (c) and ``--all`` are as above. A re-run keeps
+its run id, and the list may serve the old attempt for a while, so the line after it names the
+attempt to see in the listing before ``base --wait`` (or a moved tip, whose own run is then base's
+to judge). It does not cancel (``cancel`` is refused before
 any read: a run in flight at the tip is the branch's answer to come), and it has no recovery reads
-(``jobs``, ``failed-jobs``, ``job-log``, ``wait``), which revalidate a PR's head. Not read: the
-run's event, and whether the tip moves between the read and the write (the next ``base`` judges the
-new tip). The verdict of its re-run is ``base <owner/name> <branch> --wait``'s to read.
+(``jobs``, ``failed-jobs``, ``job-log``, ``wait``), which revalidate a PR's head. Not read: whether
+the tip moves between the read and the write (the next ``base`` judges the new tip). The verdict
+of its re-run is ``base <owner/name> <branch> --wait``'s to read.
 
 THE BUDGET. All calls are own calls (``GhSession.retry``): the PR head, its runs,
 jobs and logs (reads), and each re-run or cancel (a write). Except for the read-only ``wait`` observer
@@ -108,6 +113,7 @@ from dataclasses import dataclass
 from typing import Literal, NoReturn, assert_never, cast
 
 from ludics import cli
+from ludics.prreview.branchtip import FULL_SHA, REF_JQ
 from ludics.prreview.budget import budget_dir, pause, sleep_for_poll
 from ludics.prreview.clock import clock_from_env
 from ludics.prreview.checkruns import conclusion_class, newest_first_lines
@@ -230,12 +236,12 @@ def run(session: GhSession, args: list[str]) -> int:
         label = f"{repo} {branch}"
         lister = f"pr-review.sh rerun tip {shlex.quote(repo)} {shlex.quote(branch)}"
         verdict = f"pr-review.sh base {shlex.quote(repo)} {shlex.quote(branch)} --wait"
-        head = session.retry("read", ["api", f"repos/{repo}/commits/{encode_ref(branch)}", "--jq", '.sha // "-"'])
-        if not isinstance(head, GhOk) or head.stdout in ("", "-"):
+        head = session.retry("read", ["api", f"repos/{repo}/git/ref/heads/{encode_ref(branch)}", "--jq", REF_JQ])
+        if not isinstance(head, GhOk) or not FULL_SHA.fullmatch(head.stdout):
             _unread(session, f"{repo} {branch}'s tip")
         sha = head.stdout
         whose = f"{label}'s tip {sha[:8]}"
-        query = f"head_sha={sha}&branch={encode_ref(branch)}"
+        query = f"head_sha={sha}&branch={encode_ref(branch)}&event=push"
     else:
         target = pr_arg(args[0], session.config.repo, session)
         repo, pr = target.repo, target.num
@@ -320,6 +326,14 @@ def run(session: GhSession, args: list[str]) -> int:
             f"rerun {label}: await the cancel with: {waits};"
             f" then re-run with: pr-review.sh rerun {target} {' '.join(ids)}"
         )
+    elif tip:
+        # A re-run keeps its id, and the list can serve the old attempt for a while after it: the
+        # verdict to await is the new attempt's, and a tip that moved meanwhile is base's to judge.
+        attempts = ", ".join(
+            f"run {rid} at attempt {int(by_id[rid].attempt) + 1}" if is_digits(by_id[rid].attempt)
+            else f"run {rid} at a new attempt" for rid in ids)
+        cli.say(f"rerun {label}: once `{lister}` lists {attempts} (or the tip has moved), await the verdict"
+                f" with: {verdict}")
     else:
         cli.say(f"rerun {label}: await the verdict with: {verdict}")
     cli.say(f"rerun: head={sha} sent={sent}")
