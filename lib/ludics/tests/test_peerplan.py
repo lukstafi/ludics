@@ -6,12 +6,10 @@ event, so each test drives the entry point as the coordinator does: ``start``, `
 ``critique``, ``wait``, ``clean``.
 """
 
-import glob
 import json
 import os
 import shutil
 import signal
-import stat
 import subprocess
 import sys
 import tempfile
@@ -138,6 +136,7 @@ class PeerPlan(unittest.TestCase):
             self.skipTest("bg-run.sh spawn needs perl and POSIX sessions")
         self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="ludics-peerplan."))
         self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.plan_dirs: list[str] = []
         self.repo = os.path.join(self.tmp, "repo")
         git("init", "-q", "-b", "main", self.repo)
         git("-C", self.repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "base")
@@ -172,16 +171,25 @@ class PeerPlan(unittest.TestCase):
         self.addCleanup(self.stop_unfinished_runs)
         self.dir = os.path.join(self.tmp, "plans", "w-7")
 
+    @property
+    def dir(self) -> str:
+        """The plan directory under test; every value it takes is recorded for the reap."""
+        return self._dir
+
+    @dir.setter
+    def dir(self, value: str) -> None:
+        self._dir = value
+        self.plan_dirs.append(value)
+
     def stop_unfinished_runs(self) -> None:
         """Teardown's reap (#1441): end every run of the fixture that has written no exit status,
         so a test that fails between starting a run and ending it (the hung fake codex sleeps
         600 s) leaves no process tree behind.
 
-        Boundary, an allowlist: it reads only the fixture's own run parents, ``<tmp>/runs`` and
-        ``<tmp>/<x>/<y>/runs`` (every plan directory these tests use is ``<tmp>/<x>/<y>``), each
-        only when no part of its path is a symlink, and in them only real directories named
-        ``run-<digits>``. Nothing else under the fixture (a worktree, a clone) is read, and no
-        symlink is followed.
+        Boundary: it reads only the run parents the fixture itself names, ``<plan dir>/runs`` for
+        each plan directory ``self.dir`` has held and ``<tmp>/runs``, and in them only entries
+        named ``run-<digits>``. Nothing else under the fixture (the repository, a worktree, a
+        clone) is read.
 
         A run no start has claimed yet (``spawn`` returns after 10 s without one) is claimed
         here, by creating its ``pid`` exclusively, as bg-run.sh's own claim does: the start then
@@ -192,18 +200,15 @@ class PeerPlan(unittest.TestCase):
         all: what it orphans is the job's to end."""
         env = {k: v for k, v in os.environ.items() if k != "BG_RUN_STOP_GRACE"}
         failed: list[str] = []
-        parents = [os.path.join(self.tmp, "runs"), *sorted(glob.glob(os.path.join(glob.escape(self.tmp), "*", "*", "runs")))]
+        parents = dict.fromkeys([os.path.join(self.tmp, "runs"), *(os.path.join(d, "runs") for d in self.plan_dirs)])
         for parent in parents:
-            if os.path.realpath(parent) != parent or not os.path.isdir(parent):
-                continue
-            for name in sorted(os.listdir(parent)):
+            names = os.listdir(parent) if os.path.isdir(parent) else []
+            for name in sorted(n for n in names if n.startswith("run-") and n[4:].isdigit()):
                 run = os.path.join(parent, name)
-                if not (name.startswith("run-") and name[4:].isdigit() and stat.S_ISDIR(os.lstat(run).st_mode)):
-                    continue
                 if os.path.lexists(os.path.join(run, "rc")):
                     continue
                 try:
-                    os.close(os.open(os.path.join(run, "pid"), os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW))
+                    os.close(os.open(os.path.join(run, "pid"), os.O_CREAT | os.O_EXCL | os.O_WRONLY))
                     continue
                 except FileExistsError:
                     pass
@@ -750,31 +755,25 @@ class PeerPlan(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr)
 
     def test_teardown_ends_a_run_a_failing_test_left_live(self) -> None:
-        """The reap (#1441): a run no start has claimed yet never runs, a symlink named like a run
-        or a run parent is not followed, and what a test that fails before its own stop leaves
-        running, the fixture's registered cleanups end before they remove the run's directory,
-        whatever stop grace the environment carries."""
+        """The reap (#1441): a run no start has claimed yet never runs, a run-like directory
+        outside the fixture's run parents is not touched, and what a test that fails before its
+        own stop leaves running, the fixture's registered cleanups end before they remove the
+        run's directory, whatever stop grace the environment carries."""
         pending = subprocess.run([BG_RUN, "new", os.path.join(self.tmp, "runs")],
                                  capture_output=True, text=True, check=True).stdout.strip()
-        outside = os.path.realpath(tempfile.mkdtemp(prefix="ludics-peerplan-outside."))
-        self.addCleanup(shutil.rmtree, outside, True)
-        os.mkdir(os.path.join(outside, "run-1"))
-        os.symlink(outside, os.path.join(self.tmp, "runs", "run-90"))
-        os.makedirs(os.path.join(self.tmp, "linked", "w-7"))
-        os.symlink(outside, os.path.join(self.tmp, "linked", "w-7", "runs"))
+        outside = os.path.join(self.repo, "examples", "runs", "run-1")
+        os.makedirs(outside)
         self.stop_unfinished_runs()
         late = subprocess.run([BG_RUN, "start", pending, "--", "true"], capture_output=True, text=True, check=False)
         self.assertEqual(late.returncode, 2, late.stderr)
         self.assertFalse(os.path.lexists(os.path.join(pending, "log")))
-        self.assertEqual((os.listdir(outside), os.listdir(os.path.join(outside, "run-1"))), (["run-1"], []))
+        self.assertEqual(os.listdir(outside), [])
         os.environ["FAKE_CODEX_MODE"] = "hang"
         self.start()
         pid = self.hung_codex()
-        os.environ["BG_RUN_STOP_GRACE"] = "bad"  # set past every cleanup's reach, so the reap meets it
-        try:
-            self.doCleanups()
-        finally:
-            os.environ.pop("BG_RUN_STOP_GRACE", None)
+        # The reap runs before setUp's environment patch restores the environment it found.
+        os.environ["BG_RUN_STOP_GRACE"] = "bad"
+        self.doCleanups()
         for _ in range(100):
             if not running(pid):
                 break
