@@ -130,7 +130,8 @@ StrictHostKeyChecking=accept-new -- <host> exit 0``, the preflight's cross-box p
 whole run bounded by FLEET_CROSS_TIMEOUT (20 s). Its boundary, what it reads: the host as the block
 names it (an exact ssh alias, so another OS of the same machine answering does not count), ssh's
 exit status, and of its stderr only its last line, ssh's terminal diagnostic, matched whole against
-the two credential refusals (``CREDENTIAL_REFUSALS``: ``<who>: Permission denied (<methods>).`` and
+the two credential refusals (``CREDENTIAL_REFUSALS``: a line ending ``: Permission denied (<methods>).``,
+the identity and methods opaque, and
 ``Host key verification failed.``); an earlier line, a local identity-file warning, is not read, and
 ``connect to host ...: Permission denied`` is a connection failure, not a credential refusal.
   - exit 0 (or any status the far shell returned): the host answers; the step is asked;
@@ -705,7 +706,8 @@ Unstick = Callable[[Config, str, str, str], Done]
 # authentication refusal (``<user>@<host>: Permission denied (publickey).``) and a host-key refusal.
 # Anything else -- ``ssh: connect to host ... : Permission denied`` from a local firewall included --
 # is no credential refusal.
-CREDENTIAL_REFUSALS = (re.compile(r"\S+: Permission denied \([A-Za-z0-9,-]+\)\."), re.compile(r"Host key verification failed\."))
+# The identity and the method list are opaque (a login name may hold a space, the list may be empty).
+CREDENTIAL_REFUSALS = (re.compile(r".*: Permission denied \(.*\)\."), re.compile(r"Host key verification failed\."))
 
 
 def cross_timeout(cfg: Config) -> int:
