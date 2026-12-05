@@ -528,6 +528,20 @@ class WorkerRepoFence(unittest.TestCase):
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
         self.assertIn("UNSTICK REFUSED far/w: its record's repository could not be read or changed", done.stdout)
 
+    def test_a_meta_that_is_no_regular_file_refuses_at_once_and_releases_the_lock(self) -> None:
+        # A FIFO with no writer would block grep, and with it the worker's lock, forever.
+        state = os.path.join(self.dir, "state")
+        record = os.path.join(state, "workers", "w")
+        os.makedirs(record, exist_ok=True)
+        os.mkfifo(os.path.join(record, "meta"))
+        released = os.path.join(self.dir, "released")
+        stub = (f"set -uo pipefail\nBOX=far\nSTATE={shlex.quote(state)}\nWORKERS=\"$STATE/workers\"\n"
+                f"take_lock() {{ return 0; }}\nrelease_lock() {{ : > {shlex.quote(released)}; }}\n")
+        done = subprocess.run(["/bin/bash", "-s", "--", "w"], input=stub + farside.RECORD_TARGET,
+                              text=True, capture_output=True, check=False, timeout=20)
+        self.assertEqual((done.returncode, done.stdout.strip()), (1, f"cannot read {record}/meta"), done.stderr)
+        self.assertTrue(os.path.exists(released), "the worker's lock is released on the refusal")
+
     def test_the_record_is_read_under_the_workers_lock_and_refused_while_another_holds_it(self) -> None:
         # A launch --replace holds the lock from archiving the old meta to writing the new one.
         held = 'take_lock() { echo "held by pid 7"; return 1; }\n'

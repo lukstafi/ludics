@@ -1786,11 +1786,14 @@ printf '%s' "$got" | jq -r '.text'
 
 # TARGET_READER (ludics#1459): `target_line <record dir>` prints the meta's `target_repo=` line whole
 # (so a present but empty field is told from an absent one), nothing when it has none (grep's 1),
-# and fails on any read error (grep's 2): an unread meta never reads as naming no repository. The
+# and fails on any read error (grep's 2) or a meta that is no readable regular file (a FIFO would
+# block grep while the caller holds the worker's lock): an unread meta never reads as naming no
+# repository. The
 # one reader of the field: RECORD_TARGET reads it for the lease gate, and UNSTICK and CLOSE re-read
 # it under the worker's lock against the line the gate admitted.
 TARGET_READER = r"""target_line() {
   local line rc
+  [ -f "$1/meta" ] && [ -r "$1/meta" ] || return 1
   line=$(grep -m1 '^target_repo=' "$1/meta" 2>/dev/null); rc=$?
   [ "$rc" -le 1 ] || return 1
   printf '%s\n' "$line"
