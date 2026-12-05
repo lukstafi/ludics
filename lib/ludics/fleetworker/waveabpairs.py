@@ -83,14 +83,16 @@ SCRUBBING BOUNDARY (closed allowlist of forms; forms 1, 2 and 4 scrub too much r
   - **Recognised forms (closed)**:
     1. ``Co-Authored-By:`` lines (``(?im)^Co-Authored-By:[^\n]*$`` -> ``Co-Authored-By: [agent]``).
     2. Names, matched case-insensitively ANYWHERE (no word-boundary check on either side), each
-       together with the rest of its token -> ``[agent]``. The names: the dynamic terms (each
-       exported arm's ``model`` and ``model.split("/")[0]``, wave ``profiles`` keys of length >= 3
-       when loaded from wave files, and every ``--scrub <word>``), longest first; then
-       ``Google DeepMind`` (spaces or tabs between), ``DeepMind``, ``OpenAI``, ``Anthropic``,
-       ``Antigravity``, ``Claude``, ``Codex``, ``Gemini``, ``GPT``, ``Opus``, ``Sonnet``, ``Haiku``,
-       ``Sol``, ``Astra``, ``Neon``, ``Fable``, ``agy``. The rest of the token is every following
-       character up to whitespace or one of ``` `*[](){}<>|"',;!?~ ```, where ``.``, ``:`` and
-       ``_`` count only when another token character follows them (so ``gpt-6.2-sol/high``,
+       together with the rest of its token -> ``[agent]``, in two passes. The first pass takes the
+       dynamic terms (each exported arm's ``model`` and ``model.split("/")[0]``, wave ``profiles``
+       keys of length >= 3 when loaded from wave files, and every ``--scrub <word>``), longest
+       first, so an explicit term holding a space is never cut by a built-in match starting
+       inside it. The second pass takes the built-in names ``Google``, ``DeepMind``, ``OpenAI``,
+       ``Anthropic``, ``Antigravity``, ``Claude``, ``Codex``, ``Gemini``, ``GPT``, ``Opus``,
+       ``Sonnet``, ``Haiku``, ``Sol``, ``Astra``, ``Neon``, ``Fable``, ``agy``. The rest of the
+       token is every following character up to whitespace or one of ``` `*[](){}<>|"',;!?~ ```,
+       where ``.``, ``:`` and ``_`` count only when another token character follows them (so
+       ``gpt-6.2-sol/high``,
        ``codex/w1125-999`` and ``codex_bar`` go whole, while a sentence's closing ``.`` and an
        emphasis's closing ``_`` stay). Space- or tab-separated tokens starting with a digit
        go too, so ``Opus 5.5`` leaves no version behind. Text before a name stays
@@ -112,8 +114,9 @@ SCRUBBING BOUNDARY (closed allowlist of forms; forms 1, 2 and 4 scrub too much r
        - So ``_#10_``, ``__proj#10__`` and ``_tracked in #101_`` redact, while ``foo_#10``,
          ``#101abc``, ``#10_flag`` and ``proj#10_sec`` stay. Pure-digit literals equal to ``#<N>``
          are not told apart from issue references without language parsing.
-    4. Adjacent ``[agent]`` tokens separated only by spaces, tabs, ``/``, ``:``, or ``-`` collapse
-       to a single ``[agent]`` so multi-word and single-word names leave the same shape.
+    4. Adjacent ``[agent]`` tokens separated by nothing or only by spaces, tabs, ``/``, ``:``, or
+       ``-`` collapse to a single ``[agent]`` so multi-word and single-word names leave the same
+       shape.
   - **What is deliberately NOT scrubbed**: model/profile/vendor names inside ``A.diff`` and
     ``B.diff`` (unified diffs carry no commit messages, branch names, or PR bodies, whereas
     scrubbing model words in code hunks corrupts identifiers such as OCaml ``sol`` variables or
@@ -176,14 +179,13 @@ _CO_AUTHORED_RE = re.compile(r"(?im)^Co-Authored-By:[^\n]*$")
 # the token only when another token character follows them. Both quantifiers are possessive, so
 # the tail never backtracks and a scan stays linear in the text.
 _NAMED_AGENTS = (
-    r"google[ \t]+deepmind",
-    "deepmind", "openai", "anthropic", "antigravity",
+    "google", "deepmind", "openai", "anthropic", "antigravity",
     "claude", "codex", "gemini", "gpt", "opus", "sonnet", "haiku", "sol", "astra", "neon", "fable", "agy",
 )
 _TOKEN_END = "\\s`*\\[\\](){}<>|\"',;!?~"
 _TOKEN_JOIN = "._:"
 _TOKEN_TAIL = rf"(?:[^{_TOKEN_END}{_TOKEN_JOIN}]|[{_TOKEN_JOIN}]++(?=[^{_TOKEN_END}{_TOKEN_JOIN}]))*+"
-_COLLAPSE_AGENT_RE = re.compile(r"\[agent\](?:[ \t/:-]+\[agent\])+")
+_COLLAPSE_AGENT_RE = re.compile(r"\[agent\](?:[ \t/:-]*\[agent\])+")
 
 _TEST_PATH_RE = re.compile(r"(?:^|/)(?:test|tests)/|(?:^|/)test[-_][^/]*$|_test\.[^/]+$")
 _INT_RE = re.compile(r"-?[0-9]+")
@@ -984,11 +986,12 @@ def collect_dynamic_scrub_terms(
     return tuple(unique)
 
 
-def _name_token_re(dynamic_terms: tuple[str, ...]) -> re.Pattern[str]:
-    """Form 2's pattern: any name (dynamic terms longest first), its token tail, and a version token."""
-    ordered = sorted((t for t in dynamic_terms if t), key=lambda s: (-len(s), s.lower()))
-    names = "|".join([re.escape(t) for t in ordered] + list(_NAMED_AGENTS))
-    return re.compile(rf"(?i)(?:{names}){_TOKEN_TAIL}(?:[ \t]+[0-9]{_TOKEN_TAIL})*+")
+def _name_token_re(names: list[str]) -> re.Pattern[str]:
+    """Form 2's pattern: any of ``names`` (regex alternatives), its token tail, and version tokens."""
+    return re.compile(rf"(?i)(?:{'|'.join(names)}){_TOKEN_TAIL}(?:[ \t]+[0-9]{_TOKEN_TAIL})*+")
+
+
+_NAMED_AGENTS_RE = _name_token_re(list(_NAMED_AGENTS))
 
 
 def scrub_text(text: str, dynamic_terms: tuple[str, ...] = ()) -> tuple[str, int]:
@@ -998,7 +1001,11 @@ def scrub_text(text: str, dynamic_terms: tuple[str, ...] = ()) -> tuple[str, int
     text, n = _CO_AUTHORED_RE.subn("Co-Authored-By: [agent]", text)
     hits += n
 
-    text, n = _name_token_re(dynamic_terms).subn("[agent]", text)
+    ordered = sorted((t for t in dynamic_terms if t), key=lambda s: (-len(s), s.lower()))
+    if ordered:
+        text, n = _name_token_re([re.escape(t) for t in ordered]).subn("[agent]", text)
+        hits += n
+    text, n = _NAMED_AGENTS_RE.subn("[agent]", text)
     hits += n
 
     text = _COLLAPSE_AGENT_RE.sub("[agent]", text)

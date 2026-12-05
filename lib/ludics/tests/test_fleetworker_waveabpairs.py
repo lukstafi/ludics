@@ -445,12 +445,20 @@ class TestScrubAndSides(unittest.TestCase):
                         checked += 1
         self.assertGreater(checked, 5000)
 
+        # An explicit term holding a space wins over a built-in name starting inside it.
+        for raw, term, want in (
+            ("See Google DeepMind internal-canary here.", "DeepMind internal-canary", "See [agent] here."),
+            ("See codex-team night-shift/v2 here.", "team night-shift", "See [agent] here."),
+            ("See crew night-shift codex here.", "night-shift codex", "See crew [agent] here."),
+        ):
+            self.assertEqual(waveabpairs.scrub_text(raw, (term,))[0], want, raw)
+
         # Forms 1 and 4: Co-Authored-By lines keep their key, adjacent redactions collapse, and
         # text with no name in it passes through unchanged.
         raw = "Co-Authored-By: Gemini 4 Neon <noreply@example.com>\nBy Claude Opus 5.5 (Antigravity / Google DeepMind).\n"
         out, hits = waveabpairs.scrub_text(raw)
         self.assertEqual(out, "Co-Authored-By: [agent]\nBy [agent] ([agent]).\n")
-        self.assertEqual(hits, 5)
+        self.assertEqual(hits, 6)
         plain = "Decision before launch: keep scope tight, then ship.\n"
         self.assertEqual(waveabpairs.scrub_text(plain, dynamic), (plain, 0))
 
