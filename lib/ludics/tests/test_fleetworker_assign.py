@@ -273,11 +273,13 @@ class Readers(unittest.TestCase):
     def test_the_triage_base(self) -> None:
         """THE TRIAGE BASE (ludics#1476): the triple prep writes, all-or-nothing and shape-checked."""
         self.assertIsNone(base_problem({**BASE, **TRIAGE}))
-        self.assertIsNone(base_problem({**BASE, **{k: v for k, v in TRIAGE.items() if k != "triage_boxes"}}))
         cases: dict[str, tuple[dict[str, Any], str]] = {
-            "a reason alone": ({"triage_reason": "red"}, "together or neither"),
-            "a halt alone": ({"triage_halt": "h1"}, "together or neither"),
-            "boxes alone": ({"triage_boxes": ["rog"]}, "only beside triage_reason and triage_halt"),
+            "a reason alone": ({"triage_reason": "red"}, "together or none of them"),
+            "a halt alone": ({"triage_halt": "h1"}, "together or none of them"),
+            "boxes alone": ({"triage_boxes": ["rog"]}, "together or none of them"),
+            "no boxes list": ({k: v for k, v in TRIAGE.items() if k != "triage_boxes"}, "not only triage_reason, triage_halt"),
+            "no halt": ({k: v for k, v in TRIAGE.items() if k != "triage_halt"}, "together or none of them"),
+            "no reason": ({k: v for k, v in TRIAGE.items() if k != "triage_reason"}, "together or none of them"),
             "a blank reason": ({**TRIAGE, "triage_reason": " "}, "triage_reason must be a nonempty string"),
             "a non-string halt": ({**TRIAGE, "triage_halt": 1}, "triage_halt must be a nonempty string"),
             "a string of boxes": ({**TRIAGE, "triage_boxes": "rog"}, "nonempty list of distinct box names"),

@@ -329,6 +329,7 @@ class Read(NamedTuple):
     rc: int
     pending: bool = False
     why: str = ""
+    overridden: bool = False  # a red verdict admitted by --allow-red-base (BASE TRIAGE OVERRIDE)
 
 
 def _refused(line: str, *, pending: bool = False, why: str = "") -> Read:
@@ -392,7 +393,8 @@ def base_read(cfg: Config, target: str, branch: str, force: bool, reason: str, e
             )
         admitted = jobs
         break
-    if rc == 1 and force and reason:
+    overridden = rc == 1 and force and bool(reason)
+    if overridden:
         err(f"BASE TRIAGE OVERRIDE: {where}: {reason}")
         rc = 0
     if rc != 0:
@@ -412,7 +414,7 @@ def base_read(cfg: Config, target: str, branch: str, force: bool, reason: str, e
             return _refused(f"BASE REFUSED: {target} {branch} moved or differs from fetched base {expected} (now {tip}); dispatch blocked")
     for job, sha in admitted:
         err(f"ADVISORY-RED: {shlex.quote(job)} at {sha}; launching")
-    return Read(0)
+    return Read(0, overridden=overridden)
 
 
 def base_gate(cfg: Config, target: str, branch: str, force: bool, reason: str, expected: str = "") -> int:
@@ -420,7 +422,13 @@ def base_gate(cfg: Config, target: str, branch: str, force: bool, reason: str, e
     ``expected`` (launch's fetched base), the branch's tip must still be that commit.
     Always a fresh snapshot: launch must coexist with the coordinator's waiting observer,
     even when called directly rather than after the driver's own gate read."""
-    return base_read(cfg, target, branch, force, reason, expected, no_wait=True).rc
+    return base_check(cfg, target, branch, force, reason, expected).rc
+
+
+def base_check(cfg: Config, target: str, branch: str, force: bool, reason: str, expected: str = "") -> Read:
+    """``base_gate``'s read whole: launch reads ``overridden`` off it (a triage owner's launch admitted
+    on its red-base override starts only under that halt: workers.py's --triage-halt)."""
+    return base_read(cfg, target, branch, force, reason, expected, no_wait=True)
 
 
 GATE_USAGE = ("gate: expected --target-repo <owner/repo> [--base-branch <branch>] [--wait <seconds> | --no-wait]"
@@ -510,4 +518,6 @@ def cmd_gate(cfg: Config, args: list[str]) -> int:
                 f" the last refused: {read.why}"
             )
             return 1
-    return anchor_gate(cfg, "GATE", "native-worker", halt_force, repo=target, triage_halt=triage_halt)
+    # A red base admitted on the triage's override is admitted only under that halt, still standing.
+    return anchor_gate(cfg, "GATE", "native-worker", halt_force, repo=target, triage_halt=triage_halt,
+                       strict=read.overridden)

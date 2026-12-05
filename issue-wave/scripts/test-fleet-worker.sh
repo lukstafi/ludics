@@ -3180,13 +3180,33 @@ expect "native triage gate still refuses a non-holder" 1 "you hold no coordinato
 expect "launch refuses while halted" 1 "LAUNCH REFUSED testbox/h1: launches halted -- .*master red" -- "$FW" launch testbox h1 --target-repo example/project --kind claude --brief "$brief" --cwd "$proj"
 expect "--force launches anyway (the triage worker)" 0 "LAUNCHED testbox/h1" -- "$FW" launch testbox h1 --target-repo example/project --kind claude --brief "$brief" --cwd "$proj" --force
 settle h1
-# ludics#1476: wave launch's triage owner (--triage-halt) passes its own halt and no other.
-expect "a triage owner's launch passes the halt it was appointed under" 0 "LAUNCHED testbox/h1t" -- "$FW" launch testbox h1t \
-  --target-repo example/project --kind claude --brief "$brief" --cwd "$proj" --force --allow-red-base "owner of red abc123" --triage-halt "$(halt_id)"
-settle h1t
-expect "...and is refused under another" 1 "LAUNCH REFUSED testbox/h1u: launches halted, and the triage was appointed under halt h0, not this one" -- \
-  "$FW" launch testbox h1u --target-repo example/project --kind claude --brief "$brief" --cwd "$proj" --force --allow-red-base "owner" --triage-halt h0
+# ludics#1476: wave launch's triage owner (--triage-halt, with its appointment's standing payload as
+# wave prep writes one) passes its own halt and no other, and its reservation meets the one-owner rule.
 hid=$(halt_id)
+tri_req() { # <request id> <worker> <halt id> -> a triage owner's standing payload for testbox
+  jq -n --arg id "$1" --arg w "$2" --arg h "$3" '{request_id:$id, wave:"w", worker:$w, transport:"cli", purpose:"fixture",
+    agent_host:"testbox", execution_host:"testbox", repository:"example/project", requested_revision:"origin/master",
+    kind:"correctness", standing:true, triage_reason:"owner of red abc123", triage_boxes:["testbox"], triage_halt:$h}' > "$TMP/$1.json"
+  printf '%s\n' "$TMP/$1.json"
+}
+tri_launch() { # <worker> <halt id> [launch args...]: a pinned launch of <worker> with its appointment's payload
+  local w="$1" h="$2"; shift 2
+  env FLEET_BOXES=testbox "$FW" launch testbox "$w" --target-repo example/project --kind claude --brief "$brief" --cwd "$proj" \
+    --force --allow-red-base "owner of red abc123" --triage-halt "$h" --standing "$(tri_req "$w-iterate" "$w" "$h")" "$@"
+}
+expect "a triage owner's launch passes the halt it was appointed under" 0 "LAUNCHED testbox/h1t" -- tri_launch h1t "$hid"
+settle h1t
+expect "...and while its record stands a second appointee under that halt is refused at its reservation" 1 \
+  "the halt's triage has one owner, so worker h1v is refused" -- tri_launch h1v "$hid"
+[ ! -e "$ISSUE_WAVE_STATE/workers/h1v" ] && ok "...starting no worker" || ko "a second appointee started"
+expect "...and one appointed under another halt is refused" 1 \
+  "LAUNCH REFUSED testbox/h1u: launches halted, and the triage was appointed under halt h0, not this one" -- tri_launch h1u h0
+expect "a pinned launch needs its appointment's standing payload" 2 "triage owner's, with --force --allow-red-base <reason> and its --standing payload" -- \
+  "$FW" launch testbox h1w --target-repo example/project --kind claude --brief "$brief" --cwd "$proj" --force --allow-red-base x --triage-halt "$hid"
+expect "...naming that worker" 2 "a --standing payload of this worker's appointment" -- \
+  env FLEET_BOXES=testbox "$FW" launch testbox h1w --target-repo example/project --kind claude --brief "$brief" --cwd "$proj" \
+    --force --allow-red-base "owner of red abc123" --triage-halt "$hid" --standing "$TMP/h1t-iterate.json"
+fixture_done h1t-iterate
 expect "a native triage owner's gate admits its red base under its own halt" 0 "BASE TRIAGE OVERRIDE: example/project default branch: owner" -- \
   env SHIM_BASE_RC=1 "$FW" gate --target-repo example/project --force --allow-red-base owner --triage-halt "$hid"
 expect "...and refuses under another halt" 1 "GATE REFUSED native-worker: launches halted, and the triage was appointed under halt h0" -- \
@@ -4822,17 +4842,33 @@ ww_run ww-h1
 [ "$rc" -eq 2 ] && grep -q 'NOT RESERVED: refused; nothing booted' "$ww/ww-h1.log" && grep -q 'launches halted' "$ww/ww-h1.log" &&
   [ "$calls" = "endpoint-map --roles|" ] && [ "$(record_of ww-h1)" = "{}" ] &&
   ok "under a halt an ordinary base's witness is refused, nothing booted" || ko "an ordinary witness under a halt (rc=$rc): $calls -- $said"
-jq --arg h "$whid" '. + {triage_reason:"owner of red abc", triage_boxes:["testbox"], triage_halt:$h}' "$ww/plain.json" > "$ww/base.json"
+# The owner's triage is live first: its standing record on its own box, other, as prep reserves it,
+# and the witness joins it on the second declared box with the base prep writes (wave prep's shape).
+jq -n --arg h "$whid" --arg rev "$wsha" '{request_id:"ww-owner-other", wave:"w", worker:"/root/w1206", transport:"subagent",
+  purpose:"the owner standing", agent_host:"testbox", execution_host:"other", repository:"o/r", issue:"o/r#1206",
+  requested_revision:$rev, kind:"correctness", standing:true, checkout:"/w/owner", triage_reason:"owner of red abc",
+  triage_boxes:["other","testbox"], triage_halt:$h}' > "$ww/owner.json"
+env FLEET_BOXES="testbox winbox-wsl other" "$FW" execution run "$ww/owner.json" >/dev/null 2>&1 || ko "could not reserve the owner's standing record (setup)"
+[ "$(record_of ww-owner-other | jq -r .halt_identity)" = "$whid" ] && ok "the owner's standing record founds the halt's triage" ||
+  ko "owner record: $(record_of ww-owner-other)"
+jq --arg h "$whid" '. + {triage_reason:"owner of red abc", triage_boxes:["other","testbox"], triage_halt:$h}' "$ww/plain.json" > "$ww/base.json"
 ww_run ww-h2
 got=$(record_of ww-h2 | jq -r '[.state, .verdict, .halt_identity, .request.worker] | join(" ")')
-[ "$rc" -eq 0 ] && [ "$got" = "concluded pass $whid /root/w1206" ] &&
-  ok "...the triage owner's, from its base, is reserved as the halt's triage, run and concluded" || ko "a triage witness (rc=$rc): $got -- $said"
+[ "$rc" -eq 0 ] && [ "$got" = "concluded pass $whid /root/w1206" ] && [ "$(record_of ww-owner-other | jq -r .state)" != concluded ] &&
+  ok "...the owner's witness joins that triage on its second box, run and concluded under the same halt" || ko "a triage witness (rc=$rc): $got -- $said"
+jq '.worker = "/root/w-other"' "$ww/base.json" > "$ww/rival.json" && cp "$ww/base.json" "$ww/owner-base.json" && mv "$ww/rival.json" "$ww/base.json"
+ww_run ww-h4
+[ "$rc" -eq 2 ] && [ "$calls" = "endpoint-map --roles|" ] && [ "$(record_of ww-h4)" = "{}" ] &&
+  grep -q "the halt's triage has one owner, so worker /root/w-other is refused" "$ww/ww-h4.log" &&
+  ok "...another worker's witness on that box is refused, nothing booted" || ko "a rival's witness (rc=$rc): $calls -- $said"
+mv "$ww/owner-base.json" "$ww/base.json"
 jq '.triage_halt = "h0"' "$ww/base.json" > "$ww/stale.json" && mv "$ww/stale.json" "$ww/base.json"
 ww_run ww-h3
 [ "$rc" -eq 2 ] && [ "$calls" = "endpoint-map --roles|" ] && [ "$(record_of ww-h3)" = "{}" ] &&
   grep -q 'the triage was appointed under halt h0' "$ww/ww-h3.log" &&
   ok "...and one appointed under another halt is refused, nothing booted" || ko "a stale triage witness (rc=$rc): $calls -- $said"
 mv "$ww/plain.json" "$ww/base.json"
+fixture_done ww-owner-other
 "$FW" resume-launches >/dev/null || ko "could not resume launches (setup)"
 }
 

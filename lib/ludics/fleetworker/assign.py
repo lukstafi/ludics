@@ -27,9 +27,9 @@ the registry is asked, so a malformed request reserves nothing, and neither do i
   ``assign`` never takes a standing or integration reservation (those keep their own verbs:
   ``run``, ``tip-run``), and a triage one only as the coordinator's base says.
 - THE TRIAGE BASE (ludics#1476): a triage owner's base, as ``wave prep --triage`` writes it
-  (waveprep.py's THE TRIAGE OWNER), also gives ``triage_reason`` and ``triage_halt`` (nonempty
-  strings, both or neither) and ``triage_boxes`` (a nonempty list of distinct box names, only beside
-  them). ``triage_reason`` goes into each request; ``triage_boxes`` and ``triage_halt`` ride beside
+  (waveprep.py's THE TRIAGE OWNER), also gives all three of ``triage_reason`` and ``triage_halt``
+  (nonempty strings) and ``triage_boxes`` (a nonempty list of distinct box names), or none: a base
+  without its box list could found a triage on whatever host a request names. ``triage_reason`` goes into each request; ``triage_boxes`` and ``triage_halt`` ride beside
   it, as THE CHECKOUT does, and the registry resolves them against the halt standing at the
   reservation (registry.py's THE APPOINTED TRIAGE): a triage under the halt the owner was appointed
   under, an ordinary request with no halt, a refusal under any other. ``execution windows-witness``
@@ -322,12 +322,11 @@ def base_problem(base: Any) -> str | None:
     for key in ("issue", "purpose", "triage_reason", "triage_halt"):
         if key in fields and not (isinstance(fields[key], str) and fields[key].strip()):
             return f"the base's {key} must be a nonempty string"
-    if ("triage_reason" in fields) != ("triage_halt" in fields):
-        return "the base gives triage_reason and triage_halt together or neither (THE TRIAGE BASE)"
+    given = [key for key in BASE_TRIAGE if key in fields]
+    if given and len(given) != len(BASE_TRIAGE):
+        return f"the base gives {', '.join(BASE_TRIAGE)} together or none of them (THE TRIAGE BASE), not only {', '.join(given)}"
     if "triage_boxes" in fields:
         boxes: Any = fields["triage_boxes"]
-        if "triage_reason" not in fields:
-            return "the base's triage_boxes is only beside triage_reason and triage_halt (THE TRIAGE BASE)"
         if (not isinstance(boxes, list) or not boxes
                 or not all(isinstance(box, str) and box for box in cast(list[Any], boxes))
                 or len(set(cast(list[str], boxes))) != len(cast(list[str], boxes))):

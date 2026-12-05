@@ -16,8 +16,9 @@ from unittest import mock
 
 from ludics import cli
 from ludics.fleetworker import gate, lease
-from ludics.fleetworker.config import Config
+from ludics.fleetworker.config import Config, load_config
 from ludics.fleetworker.gate import Read, advisory_red_jobs, verdict_line
+from ludics.fleetworker.transport import Done
 
 SHA = "0123456789abcdef0123456789abcdef01234567"
 
@@ -62,8 +63,11 @@ class TriagePin(unittest.TestCase):
             gate_args = ["LAUNCH", "test", "0", "mine", "1", "o/r"]
             read = lease.ANCHOR_GATE + lease.TRIAGE_READ
             read_args = ["WAVE PREP", "t1", "1", "mine", "1", "o/r"]
-            # No halt: the pin passes as an unpinned gate does, and the read refuses.
+            # No halt: the pin passes as an unpinned gate does -- unless strict (a launch admitted on the
+            # halt's red-base override) -- and the read refuses.
             self.assertEqual(self.anchor(tmp, lease.ANCHOR_GATE, *gate_args, "h1").returncode, 0)
+            done = self.anchor(tmp, lease.ANCHOR_GATE, *gate_args, "h1", "1")
+            self.assertEqual((done.returncode, "the triage's halt h1 no longer stands" in done.stdout), (1, True), done.stdout)
             done = self.anchor(tmp, read, *read_args)
             self.assertEqual((done.returncode, "no halt stands" in done.stdout), (1, True), done.stdout)
             with open(wave_halt, "w", encoding="utf-8") as f:
@@ -71,6 +75,7 @@ class TriagePin(unittest.TestCase):
             done = self.anchor(tmp, read, *read_args)
             self.assertEqual((done.returncode, done.stdout), (0, "TRIAGE HALT h1\n"))
             self.assertEqual(self.anchor(tmp, lease.ANCHOR_GATE, *gate_args, "h1").returncode, 0, "its own halt admits it")
+            self.assertEqual(self.anchor(tmp, lease.ANCHOR_GATE, *gate_args, "h1", "1").returncode, 0, "strict or not")
             for pin, why in (("", "launches halted --"), ("h0", "appointed under halt h0, not this one")):
                 with self.subTest(pin=pin):
                     done = self.anchor(tmp, lease.ANCHOR_GATE, *gate_args, pin)
@@ -83,16 +88,51 @@ class TriagePin(unittest.TestCase):
                              (1, True), done.stdout)
             self.assertEqual(self.anchor(tmp, read, *read_args).stdout, "TRIAGE HALT f1\n")
             generation = self.anchor(tmp, lease.HALT_GENERATION, "mine")
-            self.assertEqual(generation.stdout, "halt=f1\n", "the halt that stops the caller: the fleet-wide one")
+            self.assertEqual(generation.stdout, "halt present f1\n", "the halt that stops the caller: the fleet-wide one")
             # A legacy marker names no generation a triage can pin.
             with open(os.path.join(tmp, "HALT"), "w", encoding="utf-8") as f:
                 f.write("2026-01-01T00:00:00Z legacy reason\n")
             done = self.anchor(tmp, read, *read_args)
             self.assertEqual((done.returncode, "has no id (a legacy marker)" in done.stdout), (1, True), done.stdout)
-            self.assertEqual(self.anchor(tmp, lease.HALT_GENERATION, "mine").stdout, "halt=\n")
+            self.assertEqual(self.anchor(tmp, lease.HALT_GENERATION, "mine").stdout, "halt present \n")
             os.remove(os.path.join(tmp, "HALT"))
             os.remove(wave_halt)
-            self.assertEqual(self.anchor(tmp, lease.HALT_GENERATION, "mine").stdout, "halt=none\n")
+            self.assertEqual(self.anchor(tmp, lease.HALT_GENERATION, "mine").stdout, "halt absent\n")
+
+
+class PinnedRedReason(unittest.TestCase):
+    """lease.pinned_red_reason: the reason only for a successfully read, present halt of the pinned
+    generation; no status word (absent, unread) is ever a generation a caller's pin can match."""
+
+    def test_only_a_present_halt_of_the_pin_keeps_the_reason(self) -> None:
+        cfg = cast(Config, types.SimpleNamespace(anchor="anchor"))
+        cases = (("halt present h1\n", 0, "h1", "red"), ("halt present h2\n", 0, "h1", ""),
+                 ("halt absent\n", 0, "absent", ""), ("halt absent\n", 0, "none", ""), ("halt unread\n", 0, "unread", ""),
+                 ("halt present \n", 0, "", ""), ("halt present h1\n", 4, "h1", ""), ("", 0, "h1", ""))
+        for out, rc, pin, want in cases:
+            with (self.subTest(out=out, rc=rc, pin=pin), mock.patch.object(lease, "run_on", return_value=Done(rc, out)),
+                  mock.patch.object(lease, "prelude", return_value=""), mock.patch.object(lease, "my_token", return_value="t"),
+                  mock.patch.object(lease, "err") as said):
+                self.assertEqual(lease.pinned_red_reason(cfg, "LAUNCH", "box/w", pin, "red"), want)
+                self.assertEqual(said.call_count, 0 if want else 1)
+
+
+class TriageGateWait(unittest.TestCase):
+    """gate --triage-halt: a red base admitted on the triage's override is admitted only while the
+    pinned halt still stands at the final read, though it was lifted while the gate waited."""
+
+    def test_the_final_gate_is_strict_only_after_an_override(self) -> None:
+        cfg = load_config("/x/fleet-worker.sh", {"HOME": "/nowhere", gate.REREAD: "0"})
+        args = ["--target-repo", "o/r", "--force", "--allow-red-base", "red", "--triage-halt", "h1", "--wait", "60"]
+        for reads, strict in (([Read(4, pending=True, why="no verdict"), Read(0, overridden=True)], True),
+                              ([Read(4, pending=True, why="no verdict"), Read(0)], False)):
+            with (self.subTest(strict=strict), mock.patch.object(gate, "anchor_gate", return_value=0) as anchor,
+                  mock.patch.object(gate, "base_read", side_effect=reads),
+                  mock.patch.object(gate, "pinned_red_reason", return_value="red"), mock.patch.object(gate.time, "sleep"),
+                  mock.patch.object(gate, "err")):
+                self.assertEqual(gate.cmd_gate(cfg, args), 0)
+                self.assertEqual([c.kwargs.get("strict", False) for c in anchor.call_args_list], [False, False, strict])
+                self.assertEqual({c.kwargs["triage_halt"] for c in anchor.call_args_list}, {"h1"})
 
 
 class AdvisoryRedFile(unittest.TestCase):
