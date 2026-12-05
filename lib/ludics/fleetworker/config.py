@@ -142,6 +142,8 @@ def load_config(script: str, env: Mapping[str, str], host: str | None = None) ->
     default_roster = roster_words(boxes) == roster_words(DEFAULT_BOXES)
     state = _or_default(env, "ISSUE_WAVE_STATE", "$HOME/.local/state/issue-wave")
     directory = os.path.dirname(script) or "."
+    if not anchor_state_ok(anchor_state := _or_default(env, "FLEET_ANCHOR_STATE", state)):
+        cli.exit_with(1, f"REFUSED: FLEET_ANCHOR_STATE {shlex.quote(anchor_state)} is not absolute (/... or $HOME/...)")
     return Config(
         script=script,
         here=os.path.abspath(directory),
@@ -163,7 +165,7 @@ def load_config(script: str, env: Mapping[str, str], host: str | None = None) ->
         slot_state=_or_default(env, "FLEET_SLOT_STATE", "$HOME/.local/state/fleet-execution-slots"),
         inhibit=_or_default(env, "FLEET_SYSTEMD_INHIBIT", "systemd-inhibit"),
         caffeinate=_or_default(env, "FLEET_CAFFEINATE", "caffeinate"),
-        anchor_state=_or_default(env, "FLEET_ANCHOR_STATE", state),
+        anchor_state=anchor_state,
         tmux_socket=env.get("FLEET_TMUX_SOCKET", ""),
         feeder_wait=_or_default(env, "FLEET_FEEDER_WAIT", "10"),
         lock_wait=_or_default(env, "FLEET_LOCK_WAIT", "10"),
@@ -184,6 +186,13 @@ REGISTRY_PIN = "FLEET_REGISTRY_PIN"
 def anchor_name(cfg: Config) -> str:
     """The anchor as a fleet name: ``local`` is this box's own name, when it has one."""
     return cfg.local_box if cfg.anchor == "local" and cfg.local_box else cfg.anchor
+
+
+def anchor_state_ok(value: str) -> bool:
+    """The anchor state's two spellings, and nothing else: absolute (``/...``), or ``$HOME/...``, the
+    one form ``emit_var`` expands on the far side. lease.py's ``lease_scan`` trusts a missing leases
+    directory only below an absolute state root."""
+    return value.startswith("/") or (value.startswith("$HOME/") and len(value) > len("$HOME/"))
 
 
 def registry_pin(anchor: str, anchor_state: str) -> str:

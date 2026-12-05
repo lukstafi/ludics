@@ -7,7 +7,9 @@ set, and the live sets are disjoint, so a repository belongs to at most one wave
 session holds at most one lease. All of it lives on the anchor box (FLEET_ANCHOR), never on the box
 a coordinator runs on:
 
-  $ANCHOR_STATE/leases/<id>/lease   host=, token=, since=, then one repo= line per repository
+  $ANCHOR_STATE/leases/<id>/lease   host=, token=, since=, then one repo= line per repository: printable
+                                    ASCII lines, so a lease written from a host named outside ASCII (none on
+                                    this fleet; claim refuses one since ludics#1462) reads as unread, refused
   $ANCHOR_STATE/leases/<id>/HALT    that wave's halt, while it stands
   $ANCHOR_STATE/HALT                the fleet-wide halt: any lease holder sets and lifts it
   $ANCHOR_STATE/COORDINATOR.lock    the one lock every lease mutation takes (the prelude's ``take_lock``)
@@ -21,6 +23,7 @@ not answer is ``<VERB> UNREACHABLE <anchor>``, exit 4, never a verdict about a l
 """
 
 import os
+import re
 from dataclasses import dataclass
 
 from ludics import cli
@@ -47,20 +50,90 @@ holder_of() {
     if [ -f "$l" ] && grep -qFx "repo=$1" "$l"; then printf '%s\n' "${l%/lease}"; return 0; fi
   done
 }
-# Whether every lease can be read: the directory searched, and each entry's `lease` either not there
-# at all (no file, no link) or a readable regular file (links to such files work). Anything else --
-# a directory or dangling link in its place, an unreadable file -- leaves its repositories' ownership
-# unknown, which the readers that must know it (claim, the observers' read) take as a refusal.
-leases_read() {
-  local d
-  if [ ! -e "$leases" ] && [ ! -L "$leases" ]; then return 0; fi
-  [ -d "$leases" ] && [ -r "$leases" ] && [ -x "$leases" ] || return 1
-  for d in "$leases"/*; do
-    [ -d "$d" ] || continue
-    [ -x "$d" ] || return 1
-    if [ -e "$d/lease" ] || [ -L "$d/lease" ]; then [ -f "$d/lease" ] && [ -r "$d/lease" ] || return 1; fi
+# THE ABSENCE RULE (ludics#1462: written here alone; the shipped stores take its verdicts from THE
+# LEASE FACTS). ``lease_entry <entry>`` reads one entry of the leases directory: 0 when it is a
+# directory whose `lease` is a regular file that was read and is printable ASCII lines (what claim
+# writes; links to such files work), its content in ``lease_text``; 2 when that directory is
+# searchable and nothing at all is at its `lease` (no file, no link); and 1 for anything else -- an
+# entry that is no directory (a file, a link to nothing), a directory that cannot be searched, a
+# directory or dangling link in the place of its `lease`, a file that cannot be read, a lease
+# holding a byte that is no printable ASCII (a CR, a line separator, invalid UTF-8) -- which leaves
+# its repositories' ownership unknown.
+lease_entry() {
+  local LC_ALL=C tab=$'\t' nl=$'\n'
+  lease_text=
+  [ -d "$1" ] && [ -x "$1" ] || return 1
+  if [ ! -e "$1/lease" ] && [ ! -L "$1/lease" ]; then return 2; fi
+  [ -f "$1/lease" ] || return 1
+  lease_text=$(cat "$1/lease" 2>/dev/null) || return 1
+  case $lease_text in *[![:print:]"$tab$nl"]*) lease_text=; return 1 ;; esac
+}
+# ``lease_text``'s fields, read by builtins alone (nothing here can fail part way): ``lease_host``,
+# ``lease_since`` and ``lease_token`` (several lines joined by a space), ``lease_repos`` (one per
+# tab-separated field, in claim order); a tab in a value is folded to a space.
+lease_fields() {
+  local rest="$lease_text" line tab=$'\t' nl=$'\n'
+  lease_host= lease_since= lease_token= lease_repos=
+  while [ -n "$rest" ]; do
+    line=${rest%%"$nl"*}
+    if [ "$line" = "$rest" ]; then rest=; else rest=${rest#*"$nl"}; fi
+    line=${line//"$tab"/ }
+    case $line in
+      host=*) lease_host="${lease_host:+$lease_host }${line#host=}" ;;
+      since=*) lease_since="${lease_since:+$lease_since }${line#since=}" ;;
+      token=*) lease_token="${lease_token:+$lease_token }${line#token=}" ;;
+      repo=*) lease_repos="${lease_repos:+$lease_repos$tab}${line#repo=}" ;;
+    esac
   done
 }
+# ``lease_scan [token]`` reads every entry of the leases directory once, by ``lease_entry``, and sets:
+#   lease_facts_out  THE LEASE FACTS, one tab-separated line per entry: `live <id> <host> <since>
+#                    <repo>...` for a lease that reads (each repository its own field; never its
+#                    token), `unread <id>` for an entry that is there and cannot be read, and
+#                    `unread` with an empty id for an entry whose name is no lease id (claim names
+#                    them `[A-Za-z0-9][A-Za-z0-9._-]*`), so no name can frame a field or a line; no
+#                    line for a directory with nothing at its lease path. Dot entries (a claim's
+#                    staging file) are no leases;
+#   lease_mine       the directory of the first lease (as ``lease_of`` finds it) that reads and holds
+#                    ``token``, from that same read;
+#   lease_unread     1 when any entry is unread.
+# Returns 1, nothing set, when the leases directory is there and cannot be searched, or when nothing
+# at its path cannot be trusted as nothing: no leases directory is no leases only in a state root
+# that is a searchable directory, or that is itself absent from a searchable parent (no ancestor
+# above that is walked). For that parent the state root must be absolute (its trailing slashes
+# dropped); a relative one with no leases directory is unread.
+lease_scan() {
+  local d name root="$ANCHOR_STATE" parent tab=$'\t' nl=$'\n'
+  lease_facts_out= lease_mine= lease_unread=
+  if [ ! -e "$leases" ] && [ ! -L "$leases" ]; then
+    while [ "$root" != / ] && [ "${root%/}" != "$root" ]; do root=${root%/}; done
+    case $root in /*) ;; *) return 1 ;; esac
+    if [ -d "$root" ]; then [ -x "$root" ] || return 1
+    elif [ -e "$root" ] || [ -L "$root" ]; then return 1
+    else parent=${root%/*}; [ -d "${parent:-/}" ] && [ -x "${parent:-/}" ] || return 1; fi
+    return 0
+  fi
+  [ -d "$leases" ] && [ -r "$leases" ] && [ -x "$leases" ] || return 1
+  for d in "$leases"/*; do
+    [ -e "$d" ] || [ -L "$d" ] || continue   # the unmatched glob of an empty directory
+    name=${d##*/}
+    case $name in
+      [!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789]*|*[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-]*)
+        lease_unread=1; lease_facts_out="${lease_facts_out}unread$tab$nl"; continue ;;
+    esac
+    lease_entry "$d"
+    case $? in
+      0) lease_fields
+         if [ -z "$lease_mine" ] && [ -n "${1:-}" ] && [ "$lease_token" = "$1" ]; then lease_mine=$d; fi
+         lease_facts_out="${lease_facts_out}live$tab$name$tab$lease_host$tab$lease_since$tab$lease_repos$nl" ;;
+      1) lease_unread=1; lease_facts_out="${lease_facts_out}unread$tab$name$nl" ;;
+    esac
+  done
+}
+# Whether every lease can be read: the scan done, and no entry unread. A lease that is not read
+# leaves its repositories' ownership unknown, which the readers that must know it (claim, the
+# observers' read) take as a refusal.
+leases_read() { lease_scan && [ -z "$lease_unread" ]; }
 lease_repos() { lease_field "$1" repo | paste -sd' ' -; }
 lease_line() { printf '%s since %s [%s]' "$(lease_field "$1" host)" "$(lease_field "$1" since)" "$(lease_repos "$1")"; }
 """
@@ -87,14 +160,18 @@ standing_halt() {
 
 # Far side for the anchor: lease + halt checks. Args: verb label force token [lost [repository
 # [triage halt]]]. Prints nothing when the coordinator may proceed; otherwise one refusal line, exit
-# 1, or ``lost`` (default 1) when the caller holds no lease: THE LOST LEASE STATUS. A repository
-# outside the caller's set is an ordinary refusal: its lease stands. A triage halt (registry.py's THE
-# APPOINTED TRIAGE: the generation a triage owner was appointed under) admits past a standing halt
-# of that generation only; no force lifts the halt for it. ``strict`` (1) also refuses when no halt
-# stands: a launch admitted on that halt's red-base override starts under it or not at all.
+# 1, or ``lost`` (default 1) when the caller holds no lease: THE LOST LEASE STATUS, taken only when
+# every lease was read (an entry that was not may be the caller's own, so its loss is unproven: exit
+# 1). A repository outside the caller's set is an ordinary refusal: its lease stands. A triage halt
+# (registry.py's THE APPOINTED TRIAGE: the generation a triage owner was appointed under) admits past
+# a standing halt of that generation only; no force lifts the halt for it. ``strict`` (1) also
+# refuses when no halt stands: a launch admitted on that halt's red-base override starts under it or
+# not at all.
 ANCHOR_GATE = LEASES + HALT_STATE + r"""verb="$1" label="$2" force="$3" token="$4" lost="${5:-1}" repo="${6:-}" pin="${7:-}" strict="${8:-0}"
-mine=$(lease_of "$token")
+lease_scan "$token" || lease_unread=1
+mine=$lease_mine
 if [ -z "$mine" ]; then
+  [ -z "$lease_unread" ] || { printf '%s\n' "$verb REFUSED $label: cannot read every lease under $leases on $BOX, so whether you still hold one is unknown"; exit 1; }
   echo "$verb REFUSED $label: you hold no coordinator lease on the anchor (\`fleet-worker.sh coordinator\` lists who does) -- \`fleet-worker.sh claim --repos <owner/repo>[,...]\` first"; exit "$lost"
 fi
 if [ -n "$repo" ] && ! grep -qFx "repo=$repo" "$mine/lease"; then
@@ -140,6 +217,7 @@ printf 'TRIAGE HALT %s\n' "$generation"
 # no diagnostic's words. Free in every caller that asks it: the registry exits 0-5, a far side's
 # transport failure is UNREACHABLE.
 LEASE_LOST_STATUS = 6
+PRINTABLE_ASCII = re.compile(r"[ -~]*")  # what a lease's every line is (LEASES' ``lease_entry``)
 ASSIGN_STEP_ENV = "LUDICS_EXECUTION_ASSIGN_STEP"
 
 
@@ -157,16 +235,24 @@ def mutation_failure_status(rc: int) -> int:
 
 
 # Far side: take the lease lock (shared with claim and release), verify the caller still holds a
-# lease, then run the mutation with ``mine`` its directory, exported as FLEET_LEASE for the shipped
-# stores (the registry reads that wave's halt there, the board store its owner). Args: verb token
+# lease, then run the mutation with ``mine`` its directory, exported as FLEET_LEASE (the registry
+# reads that wave's halt there), and THE LEASE FACTS (``lease_scan``) in ``lease_facts_out``, which
+# ``transport.shipped_python`` hands the shipped stores on their file descriptor 4: they read every
+# lease's ownership there and open no lease file (ludics#1462). Not exported, the facts reach no
+# other process (the halt's, the lock's release), so their size limits nothing. Args: verb token
 # lockwait, then the action's. The lease refusal exits @LOST@: ``lease_mutation`` names it (THE LOST
-# LEASE STATUS); LEASE_MUTATION is 1.
+# LEASE STATUS); LEASE_MUTATION is 1. It is taken only when every lease was read: an entry that was
+# not may be the caller's own, so "no lease" is unproven and refuses with exit 1.
 _LEASE_MUTATION = LEASES + r"""verb="$1" token="$2" lockwait="$3"; shift 3
 mkdir -p "$ANCHOR_STATE" 2>/dev/null; lock="$ANCHOR_STATE/COORDINATOR.lock"
 msg=$(take_lock "$lock" "$lockwait" "$verb FAILED: lease lock on $BOX") || { echo "$msg"; exit 1; }
 trap 'release_lock "$lock"' EXIT
-mine=$(lease_of "$token")
-[ -n "$mine" ] || { echo "$verb REFUSED fleet: you hold no coordinator lease (adopted since your gate?)"; exit @LOST@; }
+lease_scan "$token" || lease_unread=1
+mine=$lease_mine
+if [ -z "$mine" ]; then
+  [ -z "$lease_unread" ] || { echo "$verb REFUSED fleet: cannot read every lease under $leases on $BOX, so whether you still hold one is unknown"; exit 1; }
+  echo "$verb REFUSED fleet: you hold no coordinator lease (adopted since your gate?)"; exit @LOST@
+fi
 export FLEET_LEASE="$mine"
 """
 
@@ -551,6 +637,13 @@ def cmd_claim(cfg: Config, args: list[str]) -> int:
     named = list(dict.fromkeys(repo.lower() for repo in repos.split(",")))
     if not all(REPOSITORY.fullmatch(repo) for repo in named):
         die(CLAIM_USAGE)
+    host = f"{short_hostname()}/{ident}"
+    if not PRINTABLE_ASCII.fullmatch(host):
+        # The lease is printable ASCII lines (LEASES' ``lease_entry``): any other byte would make
+        # every reader take it as unread, the claimer's own gate included.
+        cli.say(f"CLAIM REFUSED: this coordinator's host {host!r} is not printable ASCII, which a lease holds and"
+                " nothing else; set a plain hostname (or the coordinator id) and claim again")
+        return 1
     tf = identity.token_file(cfg)
     if not _nonempty_file(tf):
         _persist_token(tf)
@@ -560,7 +653,7 @@ def cmd_claim(cfg: Config, args: list[str]) -> int:
     return _anchor(
         cfg,
         CLAIM,
-        [f"{short_hostname()}/{ident}", my_token(cfg), "1" if take else "0", cfg.lock_wait, identity.gen_uuid(), *named],
+        [host, my_token(cfg), "1" if take else "0", cfg.lock_wait, identity.gen_uuid(), *named],
         f"CLAIM UNREACHABLE {cfg.anchor}",
     )
 

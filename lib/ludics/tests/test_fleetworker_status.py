@@ -6,6 +6,7 @@ import contextlib
 import io
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -348,6 +349,125 @@ class AnchorFacts(unittest.TestCase):
             got = parse(off)
             self.assertEqual((got.leases, got.halt.state), (None, "unread"), off)
             self.assertIn("not the lease/halt protocol", got.why)
+
+
+def lease_scan(root: str, token: str = "") -> list[str]:
+    """lease.py's ``lease_scan`` over the state root ``root``, under every bash this box has (they must
+    agree): its status, THE LEASE FACTS' lines, the caller's lease id (``mine=``), then
+    ``leases_read``'s status."""
+    script = (f"ANCHOR_STATE={shlex.quote(root)}\n" + lease.LEASES
+              + 'lease_scan "$1"; echo "scan=$?"; printf %s "$lease_facts_out"; echo "mine=${lease_mine##*/}"\n'
+              + 'leases_read; echo "read=$?"\n')
+    outs = {subprocess.run([bash, "-c", script, "lease-scan", token], capture_output=True, text=True,
+                           check=True, errors="surrogateescape").stdout
+            for bash in ("bash", "/bin/bash") if shutil.which(bash)}
+    if len(outs) != 1:
+        raise AssertionError(outs)
+    return outs.pop().splitlines()
+
+
+class LeaseFactsShell(unittest.TestCase):
+    """lease.py's THE ABSENCE RULE and THE LEASE FACTS (``lease_scan``, ludics#1462), the shell itself
+    over a scratch state root."""
+
+    def setUp(self) -> None:
+        self.root = os.path.realpath(tempfile.mkdtemp(prefix="ludics-lease-facts."))
+        self.leases = os.path.join(self.root, "leases")
+
+    def tearDown(self) -> None:
+        for path, dirs, _ in os.walk(self.root):
+            for name in dirs:
+                with contextlib.suppress(OSError):
+                    os.chmod(os.path.join(path, name), 0o755)
+        os.chmod(self.root, 0o755)
+        shutil.rmtree(self.root)
+
+    def lease(self, name: str, text: str | bytes) -> None:
+        os.makedirs(os.path.join(self.leases, name), exist_ok=True)
+        with open(os.path.join(self.leases, name, "lease"), "wb") as f:
+            f.write(text.encode() if isinstance(text, str) else text)
+
+    def test_each_entry_reads_is_unread_or_is_nothing(self) -> None:
+        self.assertEqual(lease_scan(self.root), ["scan=0", "mine=", "read=0"], "no leases directory is no leases")
+        self.lease("a", "host=h\tone\ntoken=SEKRIT\nsince=2026-12-05T00:00:00Z\nrepo=o/a\nrepo=o/b\n")
+        os.makedirs(os.path.join(self.leases, "b"))
+        os.symlink("../a/lease", os.path.join(self.leases, "b", "lease"))   # a link to a readable lease reads
+        os.makedirs(os.path.join(self.leases, "empty"))
+        with open(os.path.join(self.leases, ".claim.1"), "w"):                 # a claim's staging file is no lease
+            pass
+        live = ["live\ta\th one\t2026-12-05T00:00:00Z\to/a\to/b", "live\tb\th one\t2026-12-05T00:00:00Z\to/a\to/b"]
+        self.assertEqual(lease_scan(self.root, "SEKRIT"), ["scan=0", *live, "mine=a", "read=0"],
+                         "the token never leaves the file, a tab in a value is folded, an empty directory is nothing")
+        self.assertEqual(lease_scan(self.root, "other")[-2], "mine=", "a token no lease holds is no lease")
+        os.makedirs(os.path.join(self.leases, "dangling"))
+        os.symlink("nowhere", os.path.join(self.leases, "dangling", "lease"))
+        os.makedirs(os.path.join(self.leases, "dir", "lease"))
+        with open(os.path.join(self.leases, "file"), "w"):                     # an entry that is no directory
+            pass
+        os.symlink("nowhere", os.path.join(self.leases, "link"))
+        self.lease("crlf", "host=h\r\ntoken=t\r\nrepo=o/c\r\n")              # what splitlines() read, the shell cannot
+        self.lease("cr", "host=h\rrepo=o/c\r")
+        self.lease("sep", "host=h\nrepo=o/c\u2028repo=o/d\n")
+        self.lease("bad", b"host=\xff\nrepo=o/c\n")
+        self.assertEqual(lease_scan(self.root, "SEKRIT"),
+                         ["scan=0", *live, "unread\tbad", "unread\tcr", "unread\tcrlf", "unread\tdangling", "unread\tdir",
+                          "unread\tfile", "unread\tlink", "unread\tsep", "mine=a", "read=1"])
+
+    def test_a_name_that_is_no_lease_id_frames_nothing(self) -> None:
+        for name in ("old\tcopy", "old\ncopy", "-x", "_x", "\u00e9"):
+            self.lease(name, "host=h\ntoken=t\nsince=s\nrepo=o/c\n")
+        self.assertEqual(lease_scan(self.root, "t"), ["scan=0", *["unread\t"] * 5, "mine=", "read=1"])
+
+    def test_what_cannot_be_searched_is_unread_never_nothing(self) -> None:
+        if os.geteuid() == 0:
+            self.skipTest("root searches every directory")
+        self.lease("a", "host=h\ntoken=t\nsince=s\nrepo=o/a\n")
+        self.lease("u", "host=h\ntoken=u\nsince=s\nrepo=o/u\n")
+        os.makedirs(os.path.join(self.leases, "closed"))
+        os.chmod(os.path.join(self.leases, "u", "lease"), 0)
+        os.chmod(os.path.join(self.leases, "closed"), 0)
+        self.assertEqual(lease_scan(self.root, "u"), ["scan=0", "live\ta\th\ts\to/a", "unread\tclosed", "unread\tu",
+                                                       "mine=", "read=1"], "the caller's own lease unread is no lease of it")
+        os.chmod(self.leases, 0)
+        self.assertEqual(lease_scan(self.root, "t"), ["scan=1", "mine=", "read=1"], "a leases directory that cannot be searched")
+        os.chmod(self.leases, 0o755)
+        os.chmod(os.path.join(self.leases, "closed"), 0o755)
+        shutil.rmtree(self.leases)
+        os.chmod(self.root, 0o600)
+        self.assertEqual(lease_scan(self.root, "t"), ["scan=1", "mine=", "read=1"],
+                         "nothing at the leases path of a state root that cannot be searched is not nothing")
+        os.chmod(self.root, 0o755)
+        gone = os.path.join(self.root, "gone")
+        self.assertEqual(lease_scan(gone, "t"), ["scan=0", "mine=", "read=0"], "a state root absent from a searchable parent")
+        self.assertEqual(lease_scan(gone + "//", "t"), ["scan=0", "mine=", "read=0"], "...its trailing slashes dropped")
+        os.chmod(self.root, 0o600)
+        self.assertEqual(lease_scan(gone, "t"), ["scan=1", "mine=", "read=1"], "...but not from one that cannot be searched")
+        os.chmod(self.root, 0o755)
+        self.assertEqual(lease_scan("gone", "t"), ["scan=1", "mine=", "read=1"],
+                         "a relative state root has no parent to trust: with no leases directory it is unread")
+
+    def test_claim_refuses_a_host_a_lease_cannot_hold(self) -> None:
+        """A lease is printable ASCII lines, so a claim from a host outside that refuses before it is
+        written: published, it would read as unread to every reader, its own gate included."""
+        sent: list[list[str]] = []
+        cfg: Any = mock.Mock()
+
+        def anchor(_cfg: object, _script: str, argv: list[str], _unreachable: str) -> int:
+            sent.append(argv)
+            return 0
+        for host, status in (("m\u00fcnchen", 1), ("tab\there", 1), ("munchen", 0)):
+            out = io.StringIO()
+            with mock.patch.object(lease, "short_hostname", return_value=host), \
+                    mock.patch.object(lease, "check_identity", return_value="session"), \
+                    mock.patch.object(lease, "_nonempty_file", return_value=True), \
+                    mock.patch.object(lease.identity, "token_file", return_value="/tok"), \
+                    mock.patch.object(lease, "my_token", return_value="token"), \
+                    mock.patch.object(lease, "_anchor", side_effect=anchor), \
+                    contextlib.redirect_stdout(out):
+                self.assertEqual(lease.cmd_claim(cfg, ["--repos", "o/a"]), status, host)
+            if status:
+                self.assertIn(f"CLAIM REFUSED: this coordinator's host {host + '/session'!r} is not printable ASCII", out.getvalue())
+        self.assertEqual([argv[0] for argv in sent], ["munchen/session"], "only the plain host reached the anchor")
 
 
 class CommandLine(unittest.TestCase):

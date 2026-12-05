@@ -340,10 +340,11 @@ class LeasePreflight(unittest.TestCase):
 
     @unittest.skipUnless(os.name == "posix", "the served lease reader is POSIX")
     def test_relative_anchor_cannot_agree_from_the_current_directory(self) -> None:
+        # The fleet's configuration refuses a relative anchor state before any probe (ludics#1462).
         with tempfile.TemporaryDirectory() as directory:
-            rc, out, _ = self.local_report(Path(directory), ".")
-            self.assertEqual(rc, 1)
-            self.assertIn("state path must be absolute", out)
+            rc, out, err = self.local_report(Path(directory), ".")
+            self.assertEqual((rc, out), (1, ""))
+            self.assertIn("REFUSED: FLEET_ANCHOR_STATE . is not absolute", err)
 
     @unittest.skipUnless(os.name == "posix", "the served lease reader is POSIX")
     def test_anchor_config_refusals_identify_the_pin_or_name(self) -> None:

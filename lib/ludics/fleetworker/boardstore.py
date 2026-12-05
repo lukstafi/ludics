@@ -153,11 +153,13 @@ as ``registry.py``'s header states it for the registry; any other word is the pa
 
 THE OWNER (ludics#1429). Several coordinators write boards at once, each under its own lease
 (``lease.py``), so a board keeps the id of the lease that last wrote it, as ``lease``. A writer from
-another lease is refused while the owner's lease is live (its ``<state root>/leases/<id>/lease``
-is a file), naming it; a board with no owner, or one whose lease was released (nothing at all at
-that path, no file and no link: one that is there and cannot be read refuses), is the next writer's. The writer's lease is FLEET_LEASE, the directory LEASE_MUTATION exports; with none (a
-direct call of this module) nothing is checked or recorded. A tally by worker skips the boards
-another live lease owns.
+another lease is refused while the owner's lease is live, naming it; a board with no owner, or one
+whose lease was released (nothing at all at its lease path, no file and no link: one that is there
+and cannot be read refuses), is the next writer's. This module opens no lease file (ludics#1462):
+the leases are THE LEASE FACTS that LEASE_MUTATION read under the lock and handed this program
+on file descriptor 4 (``lease_facts``), the absence rule applied there alone, and the writer's lease
+is ``my_lease``, from FLEET_LEASE, the directory it exports; with none (a direct call of this
+module) nothing is checked or recorded. A tally by worker skips the boards another live lease owns.
 
 What it accepts, fail-closed (anything else refuses, ``BOARD REFUSED: <why>`` on stderr, exit 1):
 a wave is ``[A-Za-z0-9][A-Za-z0-9._-]*`` (it names a file); a key is ``[A-Za-z][A-Za-z0-9_-]*``; a
@@ -619,32 +621,80 @@ def set_relaunched(before: dict[str, str], after: dict[str, str], pairs: list[tu
     return not (cli_row(before) and cli_row(after) and same)
 
 
-def foreign_owner(root: str, doc: Doc) -> str | None:
-    """THE OWNER (the header): the live lease of another coordinator that owns this board, as one
-    readable phrase, or None when the caller may write it."""
-    mine = os.path.basename(os.environ.get("FLEET_LEASE", ""))
-    owner = doc.get("lease")
-    if not mine or not isinstance(owner, str) or owner == mine or not WAVE.fullmatch(owner):
+LEASE_FACTS_FD = 4
+LEASE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")  # the lease ids claim makes, and nothing else
+_FACTS: list[dict[str, list[str] | None]] = []  # this run's THE LEASE FACTS, read once (``lease_facts``)
+
+
+def my_lease() -> str | None:
+    """The caller's lease id: the last component of FLEET_LEASE, the directory LEASE_MUTATION exports
+    (a trailing slash ignored), or None for a direct call, which sets none: nothing is checked or
+    recorded. A FLEET_LEASE naming no lease id there refuses."""
+    own = os.environ.get("FLEET_LEASE")
+    if not own:
         return None
-    path = Path(root) / "leases" / owner / "lease"
-    try:
-        os.lstat(path)
-    except FileNotFoundError:
-        return None  # released: nothing at all at its path, no file and no link
-    try:
-        lines = path.read_text().splitlines()
-    except OSError as exc:
-        refuse(f"the lease that owns the board of {doc['wave']} is there and cannot be read ({exc.strerror}); nothing written")
-    said = {key: [line.partition("=")[2] for line in lines if line.startswith(key + "=")] for key in ("host", "since", "repo")}
-    return f"{' '.join(said['host'])} since {' '.join(said['since'])} [{' '.join(said['repo'])}]"
+    mine = os.path.basename(os.path.normpath(own))
+    if not LEASE_ID.fullmatch(mine):
+        refuse(f"FLEET_LEASE {json.dumps(own)} names no lease id, so no lease's ownership can be read; nothing written")
+    return mine
 
 
-def own(root: str, doc: Doc) -> None:
+def lease_facts() -> dict[str, list[str] | None] | None:
+    """THE LEASE FACTS (ludics#1462) that the mutation prelude read under the lock (lease.py's
+    ``lease_scan``) and handed this program on file descriptor 4 (``transport.shipped_python``), read
+    once per run, by lease id: a live lease's ``[host, since, repo...]``, None for one that is there
+    and cannot be read (the id ``""`` standing for every entry whose name is no lease id); an id with
+    no line has nothing at its lease path (released). None for a direct call (``my_lease``). With a
+    lease, facts that cannot be read or do not decode -- a line that is no ``live``/``unread``
+    record, an id twice, the caller's own lease not one live line -- refuse: no lease's ownership
+    could be read from them."""
+    mine = my_lease()
+    if mine is None:
+        return None
+    if not _FACTS:
+        try:
+            with open(LEASE_FACTS_FD, "rb") as stream:
+                raw = stream.read().decode("ascii")
+        except (OSError, UnicodeDecodeError) as exc:
+            refuse(f"the lease facts on file descriptor {LEASE_FACTS_FD} cannot be read ({exc}); nothing written")
+        facts: dict[str, list[str] | None] = {}
+        for line in (line for line in raw.split("\n") if line):
+            fields = line.split("\t")
+            key = fields[1] if len(fields) > 1 else ""
+            if fields[0] == "live" and len(fields) >= 4 and LEASE_ID.fullmatch(key) and key not in facts:
+                facts[key] = [fields[2], fields[3], *(field for field in fields[4:] if field)]
+            elif fields[0] == "unread" and len(fields) == 2 and (key == "" or (LEASE_ID.fullmatch(key) and key not in facts)):
+                facts[key] = None
+            else:
+                refuse(f"the lease facts the mutation prelude read do not decode at {json.dumps(line)}; nothing written")
+        if facts.get(mine) is None:
+            refuse(f"the lease facts the mutation prelude read do not hold your lease as one that reads; nothing written")
+        _FACTS.append(facts)
+    return _FACTS[0]
+
+
+def foreign_owner(doc: Doc) -> str | None:
+    """THE OWNER (the header): the live lease of another coordinator that owns this board, as one
+    readable phrase, or None when the caller may write it. Read from THE LEASE FACTS alone."""
+    facts = lease_facts()
+    owner = doc.get("lease")
+    if facts is None or not isinstance(owner, str) or not owner or owner == my_lease():
+        return None
+    if owner not in facts:
+        return None  # released: nothing at all at its lease path, no file and no link
+    said = facts[owner]
+    if said is None:
+        refuse(f"the lease that owns the board of {doc['wave']} is there and cannot be read (leases/{owner}/lease on the"
+               " anchor); nothing written")
+    return f"{said[0]} since {said[1]} [{' '.join(said[2:])}]"
+
+
+def own(doc: Doc) -> None:
     """Refuse another live lease's board; else mark it the caller's (THE OWNER)."""
-    holder = foreign_owner(root, doc)
+    holder = foreign_owner(doc)
     if holder is not None:
         refuse(f"the board of {doc['wave']} belongs to the lease of {holder}; nothing written")
-    if mine := os.path.basename(os.environ.get("FLEET_LEASE", "")):
+    if mine := my_lease():
         doc["lease"] = mine
 
 
@@ -670,7 +720,7 @@ def tally_by_worker(root: str, coordinator: str, payload: Doc) -> None:
             doc = load_regular(path, wave)
         except (ValueError, OSError):
             continue  # a board that does not load holds no row this tally can count
-        if doc is None or foreign_owner(root, doc) is not None:
+        if doc is None or foreign_owner(doc) is not None:
             continue
         for row in cast(list[Doc], doc["tasks"]):
             fields = cast(dict[str, str], row["fields"])
@@ -688,7 +738,7 @@ def tally_by_worker(root: str, coordinator: str, payload: Doc) -> None:
         print(f"BOARD TALLY NOTE: {who} names {len(found)} rows that are not done ({rows}); nothing counted")
         return
     path, doc, row = found[0]
-    own(root, doc)
+    own(doc)
     print(count(path, doc, row, coordinator, payload))
 
 
@@ -780,7 +830,7 @@ def main(argv: list[str]) -> None:
         sys.stdout.write(json.dumps(doc, indent=2, ensure_ascii=False) + "\n" if payload.get("json") else render(doc))
         return
     if doc is not None:
-        own(root, doc)
+        own(doc)
     if action == "placement":
         worker = text_ok(payload.get("worker"), "worker")
         host = text_ok(payload.get("host"), "host")
@@ -847,7 +897,7 @@ def main(argv: list[str]) -> None:
             refuse(f"no board for wave {wave} on the anchor (start it with set or note --create)")
         doc = cast(Doc, {"board": 1, "wave": wave, "created_at": now, "created_by": coordinator,
                          "updated_at": now, "notes": {}, "tasks": [], "log": []})
-        own(root, doc)
+        own(doc)
     match action:
         case "set" | "spawned":
             task = task_ok(payload.get("task"))
@@ -945,7 +995,9 @@ def run(argv: list[str]) -> int:
     """``main`` with the board's exit: any failure is one ``BOARD REFUSED: <why>`` line on stderr, exit
     1 (whether a failed write landed is a re-read's to say: the header), or NO_BOARD_EXIT for show's
     no board."""
+    _FACTS.clear()
     try:
+        lease_facts()   # first, before this program opens a file of its own that could take descriptor 4
         main(argv)
     except (ValueError, OSError, KeyError, TypeError) as exc:
         print(f"BOARD REFUSED: {exc}", file=sys.stderr)
