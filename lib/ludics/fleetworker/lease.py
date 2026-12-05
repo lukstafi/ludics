@@ -28,7 +28,7 @@ from ludics.fleetworker import identity
 from ludics.fleetworker.config import Config, short_hostname
 from ludics.fleetworker.identity import check_identity, die, my_token
 from ludics.fleetworker.revision import REPOSITORY
-from ludics.fleetworker.transport import prelude, run_on
+from ludics.fleetworker.transport import err, prelude, run_on
 
 # Far-side reads every script below starts with. ``lease_of <token>`` and ``holder_of <repository>``
 # print a lease's directory, or nothing; ``leases_read`` says whether "nothing" can be trusted.
@@ -85,11 +85,14 @@ standing_halt() {
 }
 """
 
-# Far side for the anchor: lease + halt checks. Args: verb label force token [lost [repository]].
-# Prints nothing when the coordinator may proceed; otherwise one refusal line, exit 1, or ``lost``
-# (default 1) when the caller holds no lease: THE LOST LEASE STATUS. A repository outside the
-# caller's set is an ordinary refusal: its lease stands.
-ANCHOR_GATE = LEASES + HALT_STATE + r"""verb="$1" label="$2" force="$3" token="$4" lost="${5:-1}" repo="${6:-}"
+# Far side for the anchor: lease + halt checks. Args: verb label force token [lost [repository
+# [triage halt]]]. Prints nothing when the coordinator may proceed; otherwise one refusal line, exit
+# 1, or ``lost`` (default 1) when the caller holds no lease: THE LOST LEASE STATUS. A repository
+# outside the caller's set is an ordinary refusal: its lease stands. A triage halt (registry.py's THE
+# APPOINTED TRIAGE: the generation a triage owner was appointed under) admits past a standing halt
+# of that generation only; no force lifts the halt for it. ``strict`` (1) also refuses when no halt
+# stands: a launch admitted on that halt's red-base override starts under it or not at all.
+ANCHOR_GATE = LEASES + HALT_STATE + r"""verb="$1" label="$2" force="$3" token="$4" lost="${5:-1}" repo="${6:-}" pin="${7:-}" strict="${8:-0}"
 mine=$(lease_of "$token")
 if [ -z "$mine" ]; then
   echo "$verb REFUSED $label: you hold no coordinator lease on the anchor (\`fleet-worker.sh coordinator\` lists who does) -- \`fleet-worker.sh claim --repos <owner/repo>[,...]\` first"; exit "$lost"
@@ -106,9 +109,27 @@ fi
 if [ "$force" != 1 ]; then
   standing_halt "$mine" || { printf '%s\n' "$verb REFUSED $label: cannot read HALT on $BOX; launches refused"; exit 1; }
   if [ "$halt_present" = 1 ]; then
+    if [ -n "$pin" ]; then
+      generation=$(printf '%s\n' "$halt_text" | sed -n '1s/^[^ ]* id=\([^ ]*\) .*$/\1/p')
+      [ "$generation" = "$pin" ] && exit 0
+      printf '%s\n' "$verb REFUSED $label: launches halted$halt_scope, and the triage was appointed under halt $pin, not this one -- $halt_text"; exit 1
+    fi
     printf '%s\n' "$verb REFUSED $label: launches halted$halt_scope -- $halt_text"; exit 1
   fi
+  if [ -n "$pin" ] && [ "$strict" = 1 ]; then
+    printf '%s\n' "$verb REFUSED $label: the triage's halt $pin no longer stands, and this was admitted on its red-base override"; exit 1
+  fi
 fi
+"""
+
+# Far side after ``ANCHOR_GATE`` (forced: the lease and repository checks only): the standing halt a
+# triage owner is appointed under (registry.py's THE APPOINTED TRIAGE). Prints ``TRIAGE HALT <id>``;
+# no halt, an unreadable one, and a legacy marker with no id each refuse with one line, exit 1.
+TRIAGE_READ = r"""standing_halt "$mine" || { printf '%s\n' "$verb REFUSED $label: cannot read HALT on $BOX"; exit 1; }
+[ "$halt_present" = 1 ] || { printf '%s\n' "$verb REFUSED $label: no halt stands; a triage owner is appointed under one (fleet-worker.sh halted)"; exit 1; }
+generation=$(printf '%s\n' "$halt_text" | sed -n '1s/^[^ ]* id=\([^ ]*\) .*$/\1/p')
+[ -n "$generation" ] || { printf '%s\n' "$verb REFUSED $label: the standing halt$halt_scope has no id (a legacy marker), so no triage can name it"; exit 1; }
+printf 'TRIAGE HALT %s\n' "$generation"
 """
 
 # THE LOST LEASE STATUS (ludics#1234): the exit a lease-gated call gives a caller that holds no
@@ -425,18 +446,67 @@ def _anchor(cfg: Config, script: str, args: list[str], unreachable_line: str) ->
     return done.rc
 
 
-def anchor_gate(cfg: Config, verb: str, label: str, force: bool, lost: int | None = None, repo: str = "") -> int:
+def anchor_gate(cfg: Config, verb: str, label: str, force: bool, lost: int | None = None, repo: str = "",
+                triage_halt: str = "", strict: bool = False) -> int:
     """0 proceed, 1 refused (its line printed: a halt, or ``repo`` outside the caller's lease), the
     requested loss status (THE LOST LEASE STATUS) for a caller that holds no lease, 4 the anchor did
-    not answer."""
+    not answer. A ``triage_halt`` (with ``force`` false) admits past a standing halt of that
+    generation only (registry.py's THE APPOINTED TRIAGE), and with ``strict`` only while it stands."""
     check_identity(cfg)
     return _anchor(
         cfg,
         ANCHOR_GATE,
         [verb, label, "1" if force else "0", my_token(cfg), str(cfg.lease_loss_status if lost is None else lost),
-         repo.lower() if REPOSITORY.fullmatch(repo) else ""],
+         repo.lower() if REPOSITORY.fullmatch(repo) else "", triage_halt, "1" if strict else "0"],
         f"{verb} REFUSED {label}: anchor {cfg.anchor} unreachable (lease and halt live there)",
     )
+
+
+def triage_gate(cfg: Config, verb: str, label: str, repo: str = "") -> tuple[int, str]:
+    """``anchor_gate``'s lease and repository checks, then the standing halt's generation a triage
+    owner is appointed under (registry.py's THE APPOINTED TRIAGE): ``(0, <id>)``, or ``(rc, "")``
+    with the refusal printed -- no halt, a legacy one with no id, ``anchor_gate``'s own refusals, 4
+    the anchor did not answer."""
+    check_identity(cfg)
+    done = run_on(cfg, cfg.anchor, prelude(cfg, cfg.anchor) + ANCHOR_GATE + TRIAGE_READ,
+                  [verb, label, "1", my_token(cfg), str(cfg.lease_loss_status), repo.lower() if REPOSITORY.fullmatch(repo) else ""],
+                  capture=True)
+    if done.unreachable:
+        cli.say(f"{verb} REFUSED {label}: anchor {cfg.anchor} unreachable (lease and halt live there)")
+        return 4, ""
+    lines = done.out.splitlines()
+    found = [line.removeprefix("TRIAGE HALT ") for line in lines if line.startswith("TRIAGE HALT ")]
+    for line in lines:
+        if not line.startswith("TRIAGE HALT "):
+            cli.say(line)
+    if done.rc != 0 or len(found) != 1 or not found[0].strip():
+        return (done.rc or 1), ""
+    return 0, found[0]
+
+
+# Far side for the anchor: the halt that stops the caller (arg: its token), one line whose second
+# word is its presence: ``halt present <id>`` (no id for a legacy marker), ``halt absent``, or
+# ``halt unread``. Only ``present`` carries a generation, so no status word can match a caller's id.
+HALT_GENERATION = LEASES + HALT_STATE + r"""standing_halt "$(lease_of "$1")" || { echo "halt unread"; exit 0; }
+[ "$halt_present" = 1 ] || { echo "halt absent"; exit 0; }
+printf 'halt present %s\n' "$(printf '%s\n' "$halt_text" | sed -n '1s/^[^ ]* id=\([^ ]*\) .*$/\1/p')"
+"""
+
+
+def pinned_red_reason(cfg: Config, verb: str, label: str, triage_halt: str, reason: str) -> str:
+    """A triage owner's red-base reason (waveprep.py's THE TRIAGE OWNER): ``reason`` while the halt it
+    was appointed under still stops the caller, else "" with a NOTE on stderr -- once that halt has
+    ended (or cannot be read) the base gate reads the verdict as any launch's does."""
+    done = run_on(cfg, cfg.anchor, prelude(cfg, cfg.anchor) + HALT_GENERATION, [my_token(cfg)], capture=True)
+    words = done.out.split() if done.rc == 0 else []
+    present = len(words) == 3 and words[:2] == ["halt", "present"]
+    if present and words[2] == triage_halt:
+        return reason
+    standing = (f"halt {words[2]}" if present else "a legacy halt with no id" if words == ["halt", "present"]
+                else "no halt" if words == ["halt", "absent"] else "no readable halt")
+    err(f"{verb} NOTE {label}: the triage's halt {triage_halt} no longer stands (the anchor reads {standing});"
+        " the red-base override is not applied")
+    return ""
 
 
 def _persist_token(path: str) -> None:

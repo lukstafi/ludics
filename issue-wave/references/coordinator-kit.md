@@ -295,6 +295,9 @@ driver hands you as an attention line.
    When a write fails, the `WAVE PREP MADE` lines say what was made. What to keep is your call.
    A second prep of the same task refuses on the manifest.
 
+   Under a halt it admits only the triage owner's, `--triage "<reason>" [--triage-boxes <box,...>]`
+   (executions.md, *Adoption and halt*).
+
    A CLI task (*A mixed wave*) is then started with `fleet-worker.sh wave launch <wave.json>
    <task>`, which runs the launch gate itself, in place of step 3's spawn.
 

@@ -96,16 +96,17 @@
 #   fleet-worker.sh refresh <box> [<box> ...]   # fast-forward each box's skills checkout alone, or
 #                          # report why not (never resets); `execution run`/`dispatch` run it
 #                          # on the execution host
-#   fleet-worker.sh gate --target-repo <owner/repo> [--base-branch <branch>] [--force --allow-red-base <reason>] # lease (the target in it) + halt read before native dispatch (not a reservation)
+#   fleet-worker.sh gate --target-repo <owner/repo> [--base-branch <branch>] [--force --allow-red-base <reason> [--triage-halt <halt id>]] # lease (the target in it) + halt read before native dispatch (not a reservation)
 #                          [--wait <seconds>]  # read again after a NO VERDICT (exit 4) until a read passes, a refusal
 #                          # no re-read lifts arrives (red, unknown, halt ...: at once), or no read may start
 #                          # before the deadline; pause FLEET_GATE_REREAD_INTERVAL (60) s; #872, gate.py THE WAIT
 #   fleet-worker.sh launch <box> <name> --target-repo <owner/repo> --kind claude|codex|gemini --brief <file>
 #                          [--standing <reserve.json>] [--result-file <local path>] [--status <local path>]
 #                          (--cwd <dir> | --repo <checkout-dir> --branch <branch> [--base <ref>])
-#                          [--base-branch <branch>] [--force --allow-red-base <reason>]
+#                          [--base-branch <branch>] [--force --allow-red-base <reason> [--triage-halt <halt id>]]
 #                          [--replace] [--no-cross] [-- <extra CLI args>]
-#                          # the args are kept in the record (cli-args) and every resume reuses
+#                          # --triage-halt (wave launch's, for a triage owner) keeps the halt gates,
+#                          # admitting only the halt the owner was appointed under; the args are kept in the record (cli-args) and every resume reuses
 #                          # them; meta records the model and effort they resolve to (model=,
 #                          # effort=, each with *_from= args|config|default); --no-cross skips the
 #                          # preflight's sibling reach probes (a wave with no cross-box legs)
@@ -316,13 +317,15 @@
 #   fleet-worker.sh wave prep <wave.json> <task> --base <rev> [--issue <N> | --source <N>]
 #                          [--mode none|paired|paired+critique] [--legs <box,...>] [--allow-rival <pr>]...
 #                          [--profile <name>] [--host <box>] [--tier D1|D1/D2|D2|D2/D3|D3]
-#                          [--reassignment-reason <reason>]
+#                          [--reassignment-reason <reason>] [--triage <reason> [--triage-boxes <box,...>]]
 #                          # a worker's launch prep: worktree, standing reservations, brief,
 #                          # assign base and pending board row, every read before any write; refuses
 #                          # a rival PR or an existing worktree/branch; spawns nothing. --profile
 #                          # gives the task one of the wave file's profiles (a mixed wave); a CLI
 #                          # task is prepared with nothing made or reserved; --tier writes the
-#                          # task's difficulty tier to its row as tier= (waveprep.py)
+#                          # task's difficulty tier to its row as tier=; --triage appoints the
+#                          # standing halt's triage owner, the one prep the halt admits, its facts
+#                          # in its payloads, assign base, launch record and row (waveprep.py)
 #   fleet-worker.sh wave launch <wave.json> <task> [--status <file>] [--launch-id <id>]   # start a prepared CLI worker: the rivals read
 #                          # again, its scratch on its host, launch --standing with the profile's
 #                          # model and effort, its legs' reservations and the row; exit 3 when it

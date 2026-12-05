@@ -2,7 +2,7 @@
 
 ``wave prep <wave.json> <task> --base <rev> [--issue <N> | --source <N>] [--mode none|paired|paired+critique]
 [--legs <box,...>] [--allow-rival <pr>]... [--profile <name>] [--host <box>] [--tier <tier>]
-[--acceptance measurement] [--reassignment-reason <reason>]`` makes what a worker needs before it is spawned: its
+[--acceptance measurement] [--reassignment-reason <reason>] [--triage <reason> [--triage-boxes <box,...>]]`` makes what a worker needs before it is spawned: its
 worktree and branch, its scratch directory, its standing reservations (the agent host's, and one per
 GPU home box ``--legs`` names), its rendered brief, its ``execution assign`` base, and its board row.
 Each wave's ``next.sh`` did this by hand, and each copy lost an exit status in a pipe, rendered the
@@ -23,6 +23,23 @@ coordinator does, so ``--host`` with a ``subagent`` transport refuses). A host t
 agent host is one of the wave file's ``hosts``: the worktree is then
 ``<hosts.<box>.checkout>-worktrees/<worker>`` and the scratch ``<hosts.<box>.scratch>/<wave>/<task>``,
 both on that box. HOST, WT, SCR and CHECKOUT (the host's clone) are the task's own.
+
+THE TRIAGE OWNER (ludics#1476). ``--triage <reason>`` appoints the task the owner of the standing
+halt's triage (issue-wave's references/integration-loop.md, *On a regression, stop the world*): the
+one prep the halt admits. The anchor gate's halt check becomes a read of the halt's generation
+(``lease.triage_gate``), and no halt, or a legacy one with no id, refuses, nothing made. The
+triage's boxes are the task's standing boxes (its host and each leg's) and those
+``--triage-boxes`` names (the boxes of its later assignments and its Windows witness's Linux host,
+each a FLEET_BOXES entry), sorted. Prep writes the three facts -- ``triage_reason``,
+``triage_boxes`` and ``triage_halt``, the generation -- into what the later verbs read: each
+standing payload (``triage_reason`` in the request, the others beside it), the ``execution
+assign`` base, and the launch record (``wave launch`` then passes ``launch --force --allow-red-base
+<reason> --triage-halt <id>``). The row gets them too (``triage``, ``triage_boxes``,
+``triage_halt``), as the record a reader sees; no verb reads them back from it. Every reservation
+made from them is admitted by registry.py's THE APPOINTED TRIAGE: under that halt as its triage,
+with no halt as an ordinary one, under any other halt not at all. The boundary: prep does not check
+that the reason names the red, or that no other owner holds the triage (the registry refuses a
+second owner at its first reservation: a native task's here, a CLI task's at its launch).
 
 THE ISSUE-NUMBER SPLIT. With ``"split": "issue-number"`` in the wave file, successful prep emits a
 NOTE on stderr for a worker whose resolved kind differs from the issue's arm: odd is Sol
@@ -201,10 +218,10 @@ from typing import Any, cast
 
 from ludics import cli, proc
 from ludics.fleetworker.boardstore import NO_BOARD_EXIT
-from ludics.fleetworker.config import Config
+from ludics.fleetworker.config import Config, in_roster
 from ludics.fleetworker.execution import gh_timeout, listing, records_of
 from ludics.fleetworker.identity import die
-from ludics.fleetworker.lease import anchor_gate, mutation_failure_status
+from ludics.fleetworker.lease import anchor_gate, mutation_failure_status, triage_gate
 from ludics.fleetworker.takeover import board_status, row_of
 from ludics.fleetworker.transport import run
 from ludics.fleetworker.wave import ISSUE_NUMBER_SPLIT, USAGE, Leg, Profile, Wave, load_wave, parse_wave
@@ -266,6 +283,9 @@ class Prep:
     done: list[str] = field(default_factory=lambda: [])
     task_section: str = ""  # The rendered task part of the brief, saved for the review checkpoint.
     reassignment_reason: str = ""
+    triage: str = ""  # --triage (THE TRIAGE OWNER); "" for every other task
+    triage_extra: list[str] = field(default_factory=lambda: [])  # --triage-boxes, as named
+    triage_halt: str = ""  # the halt's generation the triage gate read; "" until then
 
     def __post_init__(self) -> None:
         chosen = self.wave.profiles[self.profile] if self.profile else Profile(self.wave.transport, self.wave.kind)
@@ -292,6 +312,16 @@ class Prep:
     def boxes(self) -> list[str]:
         """The boxes the task has a standing reservation on: its host, then each leg's."""
         return [self.host, *(leg.box for leg in self.legs)]
+
+    @property
+    def triage_boxes(self) -> list[str]:
+        """THE TRIAGE OWNER's box set: the standing boxes and the named ones, sorted."""
+        return sorted({*self.boxes, *self.triage_extra})
+
+    def triage_fields(self) -> dict[str, Any]:
+        """THE TRIAGE OWNER's three facts as a payload's: empty for every other task."""
+        return ({"triage_reason": self.triage, "triage_boxes": self.triage_boxes, "triage_halt": self.triage_halt}
+                if self.triage else {})
 
     def standing_id(self, box: str) -> str:
         return f"{self.wave.wave}-{self.task}-{box}-iterate"
@@ -371,7 +401,7 @@ def parse(args: list[str]) -> tuple[str, str, dict[str, Any]]:
         die(f"wave prep: name the wave file and the task; usage: {USAGE}")
     opts: dict[str, Any] = {"base": "", "issue": "", "source": "", "mode": "none", "legs": "", "allow_rival": set(),
                             "profile": "", "host": "", "tier": None, "acceptance": None, "reassignment_reason": None,
-                            "reassignment_approval": None, "driver_config": None}
+                            "reassignment_approval": None, "driver_config": None, "triage": None, "triage_boxes": None}
     rest = args[2:]
     i = 0
     while i < len(rest):
@@ -379,7 +409,8 @@ def parse(args: list[str]) -> tuple[str, str, dict[str, Any]]:
         key = {"--base": "base", "--issue": "issue", "--source": "source", "--mode": "mode", "--legs": "legs",
                "--allow-rival": "allow_rival", "--profile": "profile", "--host": "host",
                "--tier": "tier", "--acceptance": "acceptance", "--reassignment-reason": "reassignment_reason",
-               "--reassignment-approval": "reassignment_approval", "--driver-config": "driver_config"}.get(word)
+               "--reassignment-approval": "reassignment_approval", "--driver-config": "driver_config",
+               "--triage": "triage", "--triage-boxes": "triage_boxes"}.get(word)
         if key is None or i + 1 >= len(rest):
             die(f"wave prep: {'unknown option ' + word if key is None else word + ' needs a value'}; usage: {USAGE}")
         if key == "allow_rival":
@@ -514,6 +545,17 @@ def build(cfg: Config, path: str, task: str, opts: dict[str, Any]) -> Prep:
             die("wave prep: --reassignment-reason and --reassignment-approval exclude each other")
         approval = parse_reassignment(opts["reassignment_approval"])
         reason = approval["reason"]
+    triage, named = opts["triage"], opts["triage_boxes"]
+    if triage is not None and not valid_reassignment_reason(triage):
+        die("wave prep: --triage needs a nonblank single line of printable text (the triage reason)")
+    if named is not None and triage is None:
+        die("wave prep: --triage-boxes is only for a --triage task")
+    extra = [box for box in named.split(",")] if named is not None else []
+    for box in extra:
+        if not in_roster(cfg, box):
+            die(f"wave prep: --triage-boxes names {box!r}, which is not a FLEET_BOXES entry")
+    if len(set(extra)) != len(extra):
+        die("wave prep: --triage-boxes names a box twice")
     if not opts["base"]:
         die("wave prep: --base <rev> is required (the verified base the worktree starts from)")
     number, issue_ref, source_ref = subject(wave, task, opts["issue"], opts["source"], "prep")
@@ -534,7 +576,8 @@ def build(cfg: Config, path: str, task: str, opts: dict[str, Any]) -> Prep:
             die(f"wave prep: --legs names {box} twice, or the worker's own host")
         legs.append(wave.legs[box])
     prep = Prep(wave, task, number, issue_ref, source_ref, opts["base"], opts["mode"], legs, opts["allow_rival"],
-                cfg.path(cfg.state), profile, host, opts["tier"] or "", opts["acceptance"] or "", reassignment_reason=reason or "")
+                cfg.path(cfg.state), profile, host, opts["tier"] or "", opts["acceptance"] or "", reassignment_reason=reason or "",
+                triage=triage or "", triage_extra=extra)
     if prep.acceptance == "measurement" and prep.wave.review_for(prep.kind) is None:
         die(f"wave prep: --acceptance measurement needs a configured reviewer for worker kind {prep.kind!r} in {path}")
     if approval is not None and approval != prep.reassignment:
@@ -882,7 +925,7 @@ def reservation(prep: Prep, box: str, checkout: str, purpose: str) -> dict[str, 
         payload["checkout"] = checkout
     if prep.issue_ref:  # a --source task is no issue's work: its records name none (prs --wave reads them)
         payload["issue"] = prep.issue_ref
-    return payload
+    return {**payload, **prep.triage_fields()}  # THE TRIAGE OWNER: the reason in the request, the rest beside
 
 
 def reservations(prep: Prep) -> list[tuple[str, dict[str, Any]]]:
@@ -919,7 +962,8 @@ def record(prep: Prep, step: str) -> None:
             "number": prep.number, "issue_ref": prep.issue_ref, "allow_rival": sorted(prep.allow_rival),
             "standing": prep.standing_id(prep.host),
             "legs": [{"box": leg.box, "suffix": leg.suffix, "worktree": prep.leg_worktree(leg), "standing": prep.standing_id(leg.box)}
-                     for leg in prep.legs]},
+                     for leg in prep.legs],
+            **({"triage": prep.triage, "triage_halt": prep.triage_halt} if prep.triage else {})},
         **acceptance, **reassignment, "done": prep.done}, indent=1) + "\n")
 
 
@@ -940,6 +984,8 @@ def board_fields(prep: Prep, brief: str) -> list[str]:
         fields.append(f"acceptance={prep.acceptance}")
     if prep.reassignment_reason:
         fields.append(f"reassignment_reason={prep.reassignment_reason}")
+    if prep.triage:
+        fields += [f"triage={prep.triage}", f"triage_boxes={','.join(prep.triage_boxes)}", f"triage_halt={prep.triage_halt}"]
     if prep.mode != "none":
         plan = f"{prep.wave.wave}-{prep.number if prep.issue_ref else prep.task}"
         fields += [f"planning={prep.mode}", f"plan_dir={os.path.join(prep.state, 'plans', plan)}"]
@@ -988,6 +1034,7 @@ def write(cfg: Config, prep: Prep, brief: str, payloads: list[tuple[str, dict[st
             "agent_host": prep.host, "repository": prep.wave.repository}
     if prep.issue_ref:
         base["issue"] = prep.issue_ref
+    base.update(prep.triage_fields())
     try:
         write_atomically(brief_path, brief)
         write_atomically(base_path, json.dumps(base, separators=(",", ":"), ensure_ascii=False) + "\n")
@@ -1016,7 +1063,10 @@ def cmd_prep(cfg: Config, args: list[str]) -> int:
 def prepared(cfg: Config, prep: Prep) -> int:
     task = prep.task
     try:
-        gated = anchor_gate(cfg, "WAVE PREP", task, False, repo=prep.wave.repository)
+        if prep.triage:  # THE TRIAGE OWNER: the halt's generation in place of its refusal
+            gated, prep.triage_halt = triage_gate(cfg, "WAVE PREP", task, repo=prep.wave.repository)
+        else:
+            gated = anchor_gate(cfg, "WAVE PREP", task, False, repo=prep.wave.repository)
         if gated != 0:
             return gated
         resolve_base(prep)

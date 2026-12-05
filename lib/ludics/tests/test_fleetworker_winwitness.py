@@ -181,6 +181,17 @@ class Planning(unittest.TestCase):
         self.assertEqual(self.plan(message(block())).reserve["purpose"], "base purpose")
         self.assertIn("url=https://github.com/o/r.git sha=" + A, plan.stage_script)
 
+    def test_a_triage_base_reserves_the_owners_witness(self) -> None:
+        """assign.py's THE TRIAGE BASE: the witness's reservation carries the triple as assign's does."""
+        self.assertNotIn("triage_reason", self.plan(message(block())).reserve)
+        triage = {"triage_reason": "owner of red abc", "triage_boxes": ["mac", "rog-nv-linux"], "triage_halt": "h1"}
+        self.base = self.write("base.json", json.dumps({**BASE, **triage}))
+        plan = self.plan(message(block()))
+        self.assertEqual((plan.reserve["triage_reason"], plan.reserve["triage_boxes"], plan.reserve["triage_halt"]),
+                         ("owner of red abc", ["mac", "rog-nv-linux"], "h1"))
+        self.assertEqual((plan.reserve["worker"], plan.reserve["transport"]), ("/root/w", "coordinator"),
+                         "the owner's worker, the coordinator's transport")
+
     def test_the_windows_command_lines(self) -> None:
         plan = self.plan(message(block()))
         self.assertEqual(winwitness.stage_command(plan.site),

@@ -432,6 +432,61 @@ class Prep(WaveDirCase):
                                             "repository": "o/staging", "issue": "o/up#42"})
         self.assertTrue(os.path.isdir(os.path.join(self.wavedir, "scratch", "t42", "runs")))
 
+    def test_a_triage_owner_is_prepared_under_its_halt(self) -> None:
+        """waveprep.py's THE TRIAGE OWNER (ludics#1476): the halt's generation read in place of its
+        refusal, and the three facts in every payload, the base, the launch record and the row."""
+        with (self.world(), mock.patch.object(waveprep, "triage_gate", return_value=(0, "h1")) as gate,
+              mock.patch.object(waveprep, "anchor_gate", return_value=0) as anchor):
+            rc, out, err = self.prep("t42", "--base", "main", "--legs", "gpu-box", "--triage", "owner of red abc",
+                                     "--triage-boxes", "elite-nv-wsl")
+            self.assertEqual(rc, 0, out + err)
+            gate.assert_called_once()
+            anchor.assert_not_called()
+        boxes = ["elite-nv-wsl", "gpu-box", "mac"]
+        for call in self.shim_calls[:2]:
+            with open(call[2]) as f:
+                payload = json.load(f)
+            self.assertEqual((payload["triage_reason"], payload["triage_boxes"], payload["triage_halt"]),
+                             ("owner of red abc", boxes, "h1"))
+        with open(os.path.join(self.wavedir, "reserve", "t42-base.json")) as f:
+            base = json.load(f)
+        self.assertEqual((base["triage_reason"], base["triage_boxes"], base["triage_halt"]), ("owner of red abc", boxes, "h1"))
+        with open(os.path.join(self.wavedir, "prep", "t42.json")) as f:
+            launch = json.load(f)["launch"]
+        self.assertEqual((launch["triage"], launch["triage_halt"]), ("owner of red abc", "h1"))
+        for want in ("triage=owner of red abc", "triage_boxes=elite-nv-wsl,gpu-box,mac", "triage_halt=h1"):
+            self.assertIn(want, self.shim_calls[2])
+
+    def test_an_ordinary_prep_carries_no_triage(self) -> None:
+        with self.world(), mock.patch.object(waveprep, "triage_gate") as gate:
+            self.assertEqual(self.prep("t42", "--base", "main")[0], 0)
+            gate.assert_not_called()
+        with open(self.shim_calls[0][2]) as f:
+            self.assertFalse({"triage_reason", "triage_boxes", "triage_halt"} & set(json.load(f)))
+        with open(os.path.join(self.wavedir, "reserve", "t42-base.json")) as f:
+            self.assertFalse({"triage_reason", "triage_boxes", "triage_halt"} & set(json.load(f)))
+        self.assertFalse(any(f.startswith("triage") for f in self.shim_calls[1]))
+
+    def test_a_triage_prep_the_gate_refuses_makes_nothing(self) -> None:
+        with self.world(), mock.patch.object(waveprep, "triage_gate", return_value=(1, "")):
+            rc, out, _ = self.prep("t42", "--base", "main", "--triage", "owner of red abc")
+        self.assertEqual(rc, 1)
+        self.assert_made_nothing(out)
+
+    def test_the_triage_options_are_checked_before_anything(self) -> None:
+        cases = {
+            "boxes without a triage": (["--triage-boxes", "mac-studio"], "only for a --triage task"),
+            "a blank reason": (["--triage", " "], "--triage needs a nonblank single line"),
+            "a box off the roster": (["--triage", "r", "--triage-boxes", "nowhere"], "not a FLEET_BOXES entry"),
+            "a box twice": (["--triage", "r", "--triage-boxes", "rog-nv-linux,rog-nv-linux"], "names a box twice"),
+        }
+        for name, (extra, why) in cases.items():
+            with self.subTest(name), self.world():
+                rc, out, err = self.prep("t42", "--base", "main", *extra)
+                self.assertEqual(rc, 2, out + err)
+                self.assertIn(why, err)
+                self.assert_made_nothing(out)
+
     def assert_made_nothing(self, out: str) -> None:
         self.assertEqual(self.shim_calls, [], out)
         self.assertFalse(os.path.lexists(os.path.join(self.dir, "repo-worktrees", "w1-42")), out)
@@ -1257,6 +1312,27 @@ class MixedWave(WaveDirCase):
             rc, out, _ = self.start()
             self.assertEqual((rc, self.shim_calls), (1, []))
             self.assertIn("records a launch already", out)
+
+    def test_a_triage_owners_launch_admits_its_red_base_and_pins_its_halt(self) -> None:
+        """waveprep.py's THE TRIAGE OWNER at the launch: prep's reason and halt, read off the record."""
+        with self.world(), mock.patch.object(waveprep, "triage_gate", return_value=(0, "h1")):
+            self.assertEqual(self.prep("t42", "--base", "main", "--profile", "sol", "--host", "far", "--legs", "gpu-box",
+                                       "--triage", "owner of red abc")[0], 0)
+            self.shim_calls.clear()
+            rc, out, err = self.start()
+            self.assertEqual(rc, 0, out + err)
+            launch, leg, _ = self.shim_calls
+            cut = launch.index("--")
+            self.assertEqual(launch[cut - 5:cut], ["--force", "--allow-red-base", "owner of red abc", "--triage-halt", "h1"])
+            with open(leg[2]) as f:
+                self.assertEqual(json.load(f)["triage_halt"], "h1", "the leg's standing payload carries the appointment")
+        kept = self.manifest()
+        path = os.path.join(self.wavedir, "prep", "t42.json")
+        for damage in ({k: v for k, v in kept["launch"].items() if k != "triage_halt"}, {**kept["launch"], "triage": ""}):
+            with self.subTest(damage=sorted(set(kept["launch"]) ^ set(damage))):
+                with open(path, "w") as f:
+                    json.dump({**kept, "launch": damage}, f)
+                self.assertIsNone(wavelaunch.record_of(damage), "a triage owner's pair is both or neither, nonempty")
 
     def test_launch_beside_a_live_base_observer(self) -> None:
         # Use the real launch/gate/base path and observer lock; only GitHub and far-side
