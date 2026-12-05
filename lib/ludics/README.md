@@ -359,6 +359,11 @@ fleetworker/execution.py:standing_handback_payload
 fleetworker/execution.py:standing_handback
     issue-wave/scripts/test-fleet-worker.sh "execution conclude --standing-handback" "wave kit"
 
+fleetworker/execution.py:unreached_leg_payload
+fleetworker/execution.py:conclude_unreached_leg
+    issue-wave/scripts/test-fleet-worker.sh "execution leg"
+    lib/ludics/tests/test_fleetworker_execution.py
+
 fleetworker/execution.py:open_hold
 fleetworker/execution.py:listing
 fleetworker/registry.py:time_left

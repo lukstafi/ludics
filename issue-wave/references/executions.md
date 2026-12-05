@@ -536,7 +536,8 @@ running the leg again or calling it never started. What the caller decides and r
   Its status is the leg's, unchanged, and the last line on stdout is `execution-leg: exit:
   <status>`. Without that line nothing ran to an end. `EXECUTION LEG UNREACHABLE <box>` (4) is a
   box that never answered or a connection that dropped, the runner perhaps started: look on the
-  box before running it again.
+  box before running it again. Its pre-start form concludes `not-launched` through `execution
+  conclude --unreached-leg <run-dir> --request <id>` (ludics#1475).
 - **The backend pin.** A repository whose runner selects a GPU backend states how a command pins
   one, in `.github/fleet-leg`: OCANNL's are `pin-flag --expect-backend` and `pin-env
   OCANNL_BACKEND`. A leg that may hold the GPU (one that does not declare `--cpu`, a
@@ -781,6 +782,8 @@ a file and run `fleet-worker.sh execution assign <base.json> <message file> --me
 and dispatches each block, and only when some step exited 0 does it write the continuation, the
 channel's `EXECUTION_ASSIGNED <request_id>` for each assigned block, to the `--message` file and
 send it to the worker with `unstick`.
+`ASSIGN ASLEEP` (exit 1, nothing reserved) is a box that did not answer ssh: wake it and run the
+same call again.
 Start a new tracked `attach` waiter and record the unstick/runner evidence on the board.
 
 Dispatch preceding the unstick is a point-in-time gate just as it precedes an ssh runner call.

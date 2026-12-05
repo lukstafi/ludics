@@ -4696,7 +4696,7 @@ msg=$(env FLEET_COORDINATOR=other-session "${FWA[@]}" execution assign "$(as_bas
 [ "$rc" -eq 6 ] && [ -z "$msg" ] && grep -q '^ASSIGN LEASE LOST as-lost: the run was refused on the lease' <<<"$said" &&
   [ -z "$(state_as as-lost)" ] && ok "a run refused on the lease is assign's lost lease status, nothing reserved" ||
   ko "a lost lease at the run (rc=$rc): $msg -- $said"
-[ "$(jq -c . "$TMP/as-status.json")" = '{"exit":6,"unstick":"nothing-assigned","tally":[],"lease_lost":"the run of as-lost"}' ] &&
+[ "$(jq -c . "$TMP/as-status.json")" = '{"exit":6,"unstick":"nothing-assigned","tally":[],"lease_lost":"the run of as-lost","asleep":[]}' ] &&
   ok "...and its status file names the call" || ko "status: $(cat "$TMP/as-status.json")"
 msg=$(env FLEET_COORDINATOR=other-session "${FWA[@]}" execution assign "$(as_base subagent)" "$two" --request as-1 \
   --status "$TMP/as-status.json" 2>"$TMP/as-said"); rc=$?; said=$(cat "$TMP/as-said")
