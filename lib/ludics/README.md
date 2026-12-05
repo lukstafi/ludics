@@ -294,7 +294,7 @@ checkbidi/__main__.py checkbidi/scanner.py
 checkprompts/__main__.py checkprompts/brieftemplate.py checkprompts/bytes_view.py checkprompts/ceilings.py
 checkprompts/cleanup.py
 checkprompts/drift.py checkprompts/frontmatter.py checkprompts/links.py checkprompts/readwhen.py checkprompts/registers.py
-checkprompts/roster.py checkprompts/slots.py checkprompts/suitemap.py checkprompts/tree.py
+checkprompts/roster.py checkprompts/sectionrefs.py checkprompts/slots.py checkprompts/suitemap.py checkprompts/tree.py
 checkprompts/verdicts.py
     lib/ludics/tests/test_checkprompts_cli.py
     lib/ludics/tests/test_checkprompts_cli_checks.py
