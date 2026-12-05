@@ -2,6 +2,7 @@
 
 import unittest
 
+from ludics import cli
 from ludics.fleetworker.config import (
     DEFAULT_SLOTS,
     SpecError,
@@ -40,6 +41,16 @@ class Knobs(unittest.TestCase):
         self.assertEqual(cfg.local_box, "")
         # ...where an empty FLEET_ANCHOR (`:-`) takes the default.
         self.assertEqual(load_config(SCRIPT, {"FLEET_ANCHOR": ""}, host="h").anchor, "mac-studio")
+
+    def test_a_relative_anchor_state_refuses_naming_it(self) -> None:
+        # lease.py's lease_scan trusts a missing leases directory only below an absolute state root.
+        for value in ("anchor", ".", "state/"):
+            with self.subTest(value=value), self.assertRaises(cli.Exit) as caught:
+                load_config(SCRIPT, {"FLEET_ANCHOR_STATE": value}, host="h")
+            self.assertEqual(caught.exception.rc, 1)
+            self.assertIn(f"FLEET_ANCHOR_STATE {value} is not absolute", caught.exception.message)
+        for value in ("/srv/anchor", "$HOME/.local/state/issue-wave", "${HOME}/a", "$HOME"):
+            self.assertEqual(load_config(SCRIPT, {"FLEET_ANCHOR_STATE": value}, host="h").anchor_state, value)
 
     def test_the_hostname_map_is_globs_first_match_wins_on_the_lowercased_host(self) -> None:
         self.assertEqual(detect_local_box("nomatch*=other luk*=mac-studio *=wrong", "LukaszsacStudio"), "mac-studio")

@@ -7,7 +7,9 @@ set, and the live sets are disjoint, so a repository belongs to at most one wave
 session holds at most one lease. All of it lives on the anchor box (FLEET_ANCHOR), never on the box
 a coordinator runs on:
 
-  $ANCHOR_STATE/leases/<id>/lease   host=, token=, since=, then one repo= line per repository
+  $ANCHOR_STATE/leases/<id>/lease   host=, token=, since=, then one repo= line per repository: printable
+                                    ASCII lines, so a lease written from a host named outside ASCII (none on
+                                    this fleet; claim refuses one since ludics#1462) reads as unread, refused
   $ANCHOR_STATE/leases/<id>/HALT    that wave's halt, while it stands
   $ANCHOR_STATE/HALT                the fleet-wide halt: any lease holder sets and lifts it
   $ANCHOR_STATE/COORDINATOR.lock    the one lock every lease mutation takes (the prelude's ``take_lock``)
