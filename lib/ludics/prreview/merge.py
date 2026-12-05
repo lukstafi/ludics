@@ -134,11 +134,15 @@ from ludics.prreview.runners import (
     Step,
     Stop,
     Wait,
-    cancel_command,
+    cancel_advice,
+    cancel_args,
+    gh_text,
     read_jobs,
     recovery_text,
     rerun_advice,
+    rerun_args,
     rerun_command,
+    whole_run_advice,
 )
 from ludics.prreview.shtext import tab_fields
 from ludics.prreview.threads import merge_threads_gate
@@ -397,9 +401,14 @@ class Recovery:
 
     def whole_run(self, rid: str) -> str:
         """The whole-run rerun, named after ``advice`` as its fallback and not as a second step:
-        sent after a failed-jobs rerun that took, it meets a run in flight. It is gh's own call
-        (no verb here sends it), so it is outside the polling budget."""
-        return f"or, where that rerun gets no further, the whole run: {rerun_command(rid, self.repo, failed=False)}"
+        sent after a failed-jobs rerun that took, it meets a run in flight (which ``rerun``'s
+        boundary refuses). The budgeted verb's ``--all`` form (runners.py's ``whole_run_advice``)."""
+        return f"or, where that rerun gets no further, the whole run: {whole_run_advice(rid, self.repo, self.num)}"
+
+    def cancel(self, rid: str) -> str:
+        """The cancel of ``rid`` by hand, for ``commands``: the budgeted verb's ``cancel`` form
+        (runners.py's ``cancel_advice``), never the raw call ``write`` sends."""
+        return cancel_advice(rid, self.repo, self.num)
 
     def listing(self) -> str:
         """The budgeted read of the head's runs (``rerun <pr>`` with no run id), for advice."""
@@ -428,24 +437,25 @@ class Recovery:
         if self.head_moved():
             return False
         self.done[rid] = _Recovered(action, attempt, now)
-        args = ["run", "cancel", rid, "--repo", self.repo] if action == "cancel" else \
-            ["run", "rerun", rid, "--failed", "--repo", self.repo]
-        command = cancel_command(rid, self.repo) if action == "cancel" else rerun_command(rid, self.repo)
-        warn(f"{self.repo}#{self.num}: run {rid}: {reason}; recovering once: {command}")
+        args = cancel_args(rid, self.repo) if action == "cancel" else rerun_args(rid, self.repo)
+        warn(f"{self.repo}#{self.num}: run {rid}: {reason}; recovering once: {gh_text(args)}")
         result = self.session.retry("write", args)
         if isinstance(result, GhOk):
             return True
         # An attempt that failed without saying whether it ran (a 500, a 504: #708) may have landed.
         unclear = isinstance(result, GhUnanswered) or self.session.unclear_attempts() > 0
+        # The call itself is the warn line's above; the refusal names the action (#1484 review), so
+        # the only commands it prints are the budgeted verb's.
+        what = "cancel" if action == "cancel" else "rerun of the failed jobs"
         self.why = (
-            f"`{command}` failed ({self.session.err_line()})"
+            f"the recovery's {what} of run {rid} failed ({self.session.err_line()})"
             + (
                 f"; it may have landed — read the head's runs (`{self.listing()}`) before repeating it, and"
                 " where they no longer hold the run, the PR has left that head: merge again instead"
                 if unclear else ""
             )
         )
-        self.commands = [self.advice(rid)] if action == "rerun" else [command, self.advice(rid)]
+        self.commands = [self.advice(rid)] if action == "rerun" else [self.cancel(rid), self.advice(rid)]
         return False
 
     def cancelled_runs(self, runs: list[HeadRun]) -> list[HeadRun]:
@@ -676,15 +686,15 @@ class Recovery:
                 return self.stop(
                     f"run {rid} got no runner again on its rerun (attempt {attempt}): the one recovery this wait"
                     " makes per run is spent",
-                    self.advice(rid),
+                    # A NEVER STARTED on the new attempt leaves the run in flight: cancel it first.
+                    recovery_text(orphan, self.repo, self.num),
                     self.whole_run(rid),
                 )
             elif now - done.at >= self.TRANSITION:
                 return self.stop(
                     f"run {rid} still shows the job that never got a runner {(now - done.at) // 60} min after"
                     f" its {done.action}, which did not take",
-                    *([cancel_command(rid, self.repo)] if done.action == "cancel" else []),
-                    self.advice(rid),
+                    recovery_text(orphan, self.repo, self.num),
                 )
             else:
                 acted = True
@@ -702,7 +712,7 @@ class Recovery:
             elif now - done.at >= self.TRANSITION:
                 return self.stop(
                     f"run {run.rid} is still in flight {(now - done.at) // 60} min after its cancel",
-                    cancel_command(run.rid, self.repo),
+                    self.cancel(run.rid),
                     self.advice(run.rid),
                 )
         # A head run cancelled with no red (#928): nothing the gate holds on moves until it is

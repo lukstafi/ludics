@@ -274,29 +274,51 @@ type Step = Stop | Wait | Idle
 type Recover = Callable[[list[Orphan], list[HeadRun]], Step]
 
 
+def rerun_args(rid: str, repo: str, failed: bool = True) -> list[str]:
+    """The rerun's gh arguments, with ``failed`` off the whole run: what this package SENDS
+    (merge.py's recovery, rerun.py). ``gh_text`` renders them for the line that says so; advice
+    to send one by hand is ``rerun_advice`` or ``whole_run_advice``."""
+    return ["run", "rerun", rid, *(["--failed"] if failed else []), "--repo", repo]
+
+
+def cancel_args(rid: str, repo: str) -> list[str]:
+    """The cancel's gh arguments: what this package SENDS. By hand it is ``cancel_advice``."""
+    return ["run", "cancel", rid, "--repo", repo]
+
+
+def gh_text(args: list[str]) -> str:
+    """The gh call ``args`` make, as a line that says it was sent (ids and a repository name only)."""
+    return " ".join(["gh", *args])
+
+
 def rerun_command(rid: str, repo: str, failed: bool = True) -> str:
-    """The rerun as gh takes it: what this package SENDS and says it sent, and, with ``failed``
-    off, the whole-run rerun, which has no verb here. Advice to re-run failed jobs by hand is
-    ``rerun_advice``."""
-    return f"gh run rerun {rid}{' --failed' if failed else ''} --repo {repo}"
+    """``rerun_args`` as text, for a line that says the rerun was sent."""
+    return gh_text(rerun_args(rid, repo, failed))
 
 
 def rerun_advice(rid: str, repo: str, pr: str) -> str:
     """The re-run of a run's failed jobs BY HAND, as a refusal or report advises it: the ``rerun``
     verb (rerun.py, ludics#1111), which sends ``rerun_command``'s call inside the polling budget and
-    refuses under a quota hold. A cancel and a whole-run rerun have no such verb and stay gh's."""
+    refuses under a quota hold."""
     return f"pr-review.sh rerun {shlex.quote(f'{repo}#{pr}')} {rid}"
 
 
-def cancel_command(rid: str, repo: str) -> str:
-    return f"gh run cancel {rid} --repo {repo}"
+def whole_run_advice(rid: str, repo: str, pr: str) -> str:
+    """The re-run of EVERY job of a run by hand: ``rerun``'s ``--all`` form (#1484)."""
+    return f"{rerun_advice(rid, repo, pr)} --all"
+
+
+def cancel_advice(rid: str, repo: str, pr: str) -> str:
+    """The cancel of a run by hand: ``rerun``'s ``cancel`` form (#1484), under the same budget and
+    head boundary as its re-run."""
+    return f"pr-review.sh rerun {shlex.quote(f'{repo}#{pr}')} cancel {rid}"
 
 
 def recovery_text(orphan: Orphan, repo: str, pr: str) -> str:
     """The commands that recover the orphan's run by hand."""
     if orphan.kind == "no-runner":
         return rerun_advice(orphan.rid, repo, pr)
-    return f"{cancel_command(orphan.rid, repo)}, then once it completes {rerun_advice(orphan.rid, repo, pr)}"
+    return f"{cancel_advice(orphan.rid, repo, pr)}, then once it completes {rerun_advice(orphan.rid, repo, pr)}"
 
 
 def report_line(orphan: Orphan, repo: str, pr: str, quote: Callable[[str], str]) -> str:

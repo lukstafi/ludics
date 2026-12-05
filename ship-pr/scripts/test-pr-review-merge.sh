@@ -144,6 +144,7 @@ MERGE_QUEUE_FAIL=""                    # nonempty = the merge-queue read gets a 
 # `advisory-red` is run 100 completed failure with `build` passed and only `claude` failed.
 RUNNER_CASE=""
 RUNNER_RECOVERS=""
+RUNNER_WRITE_FAILS=""                  # `cancel` or `rerun`: GitHub refuses that write (403), #1484
 RUNNER_EVENT=pull_request              # run 100's event; workflow_dispatch = an evidence dispatch (#1036)
 # The "from the SECOND read on" switches above are counted by the lib's fixture_call_count, under
 # the names body, base and default-branch: every call runs the fixture in a fresh bash of its own
@@ -729,6 +730,10 @@ gh() {
     ;;
   "run cancel" | "run rerun")
     printf 'CALL %s\n' "$*" >>"$CALLS_FILE"
+    if [ "$2" = "$RUNNER_WRITE_FAILS" ]; then
+      echo "HTTP 403: Resource not accessible by integration" >&2
+      return 1
+    fi
     : >"$TEST_ROOT/runner-$2"
     ;;
   *) bail "unexpected fixture gh call: $*" ;;
@@ -858,6 +863,7 @@ reset() {
   MERGE_QUEUE_FAIL=""
   RUNNER_CASE=""
   RUNNER_RECOVERS=""
+  RUNNER_WRITE_FAILS=""
   RUNNER_EVENT=pull_request
   rm -f "$TEST_ROOT/runner-cancel" "$TEST_ROOT/runner-rerun"
 }
@@ -3225,8 +3231,10 @@ test_a_never_started_job_ends_the_wait_early_with_its_commands() {
   assert_eq "$MERGE_RC" 6 "a never-started job is its own refusal ($MERGE_OUTPUT)"
   assert_contains "$MERGE_OUTPUT" "NEVER STARTED  build — run 100, attempt 1: queued" "the job is named"
   assert_contains "$MERGE_OUTPUT" "while run 130 of the same workflow got a runner for them" "with the run that got one"
-  assert_contains "$MERGE_OUTPUT" "gh run cancel 100 --repo $REPO, then once it completes pr-review.sh rerun '$REPO#7' 100" \
-    "and the commands that recover it"
+  assert_contains "$MERGE_OUTPUT" "pr-review.sh rerun '$REPO#7' cancel 100, then once it completes pr-review.sh rerun '$REPO#7' 100" \
+    "and the commands that recover it, the cancel through the budgeted verb (#1484)"
+  assert_not_contains "$(grep 'NEVER STARTED' <<<"$MERGE_OUTPUT")" "gh run" "the report line names no raw gh"
+  assert_not_contains "$(sed -n '/NOT merging/,$p' <<<"$MERGE_OUTPUT")" "gh run" "nor does the refusal"
   assert_contains "$MERGE_OUTPUT" "merge reruns a run only under --wait" "saying why nothing was rerun"
   assert_not_contains "$MERGE_CALLS" "CALL run " "a merge that does not wait writes nothing"
   assert_no_merge_call
@@ -3236,7 +3244,24 @@ test_a_never_started_job_ends_the_wait_early_with_its_commands() {
   assert_eq "$(grep -c '^CALL run cancel 100 --repo example/repo$' <<<"$MERGE_CALLS")" 1 "one cancel"
   assert_eq "$(grep -c '^CALL run rerun 100 --failed --repo example/repo$' <<<"$MERGE_CALLS")" 1 "then one rerun"
   assert_contains "$MERGE_OUTPUT" "run 100 got no runner again on its rerun (attempt 2)" "the second occurrence ends it"
-  assert_contains "$MERGE_OUTPUT" "or, where that rerun gets no further, the whole run: gh run rerun 100 --repo $REPO" "naming the full rerun as the fallback"
+  # The rerun's job never started either, so run 100 is in flight again: the cancel comes first
+  # (the at-open review of #1501), the whole run only as the fallback.
+  assert_contains "$MERGE_OUTPUT" "By hand: pr-review.sh rerun '$REPO#7' cancel 100, then once it completes pr-review.sh rerun '$REPO#7' 100; or, where that rerun gets no further, the whole run: pr-review.sh rerun '$REPO#7' 100 --all;" \
+    "naming the cancel, the rerun, and the full rerun as the fallback, through the budgeted verb (#1484)"
+  assert_not_contains "$(sed -n '/NOT merging/,$p' <<<"$MERGE_OUTPUT")" "gh run" "the 6 names no raw gh"
+  # A cancel GitHub refuses: the warn line names the call sent, the refusal only the action and
+  # the verb's commands.
+  reset
+  retune CHECKS_INTERVAL=1
+  RUNNER_CASE=never-started
+  RUNNER_WRITE_FAILS=cancel
+  run_merge --wait=600
+  assert_eq "$MERGE_RC" 6 "a refused cancel ends the wait ($MERGE_OUTPUT)"
+  assert_contains "$MERGE_OUTPUT" "recovering once: gh run cancel 100 --repo $REPO" "the warn line names the call sent"
+  assert_contains "$MERGE_OUTPUT" "the recovery's cancel of run 100 failed (HTTP 403" "the refusal names the action"
+  assert_contains "$MERGE_OUTPUT" "By hand: pr-review.sh rerun '$REPO#7' cancel 100; pr-review.sh rerun '$REPO#7' 100;" \
+    "and the verb's commands"
+  assert_not_contains "$(sed -n '/NOT merging/,$p' <<<"$MERGE_OUTPUT")" "gh run" "and no raw gh"
   [ $((SECONDS - start)) -lt 120 ] || bail "the wait should end early, not at its 600 s ceiling ($((SECONDS - start)) s)"
   assert_no_merge_call
 }
@@ -3286,7 +3311,8 @@ test_a_cancelled_head_run_is_rerun_once() {
   assert_eq "$MERGE_RC" 7 "a second cancellation is its own exit ($MERGE_OUTPUT)"
   assert_eq "$(grep -c '^CALL run rerun 100 --failed --repo example/repo$' <<<"$MERGE_CALLS")" 1 "one rerun, never two"
   assert_contains "$MERGE_OUTPUT" "run 100 was cancelled again on its rerun (attempt 2)" "the second cancellation ends it"
-  assert_contains "$MERGE_OUTPUT" "By hand: pr-review.sh rerun '$REPO#7' 100; or, where that rerun gets no further, the whole run: gh run rerun 100 --repo $REPO" \
+  assert_not_contains "$(sed -n '/NOT merging/,$p' <<<"$MERGE_OUTPUT")" "gh run" "the 7 names no raw gh (#1484)"
+  assert_contains "$MERGE_OUTPUT" "By hand: pr-review.sh rerun '$REPO#7' 100; or, where that rerun gets no further, the whole run: pr-review.sh rerun '$REPO#7' 100 --all" \
     "naming the rerun commands"
   [ $((SECONDS - start)) -lt 120 ] || bail "the wait should end early, not at its 600 s ceiling ($((SECONDS - start)) s)"
   assert_no_merge_call
