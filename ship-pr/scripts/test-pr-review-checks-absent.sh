@@ -1492,8 +1492,13 @@ test_settle_without_a_wait_is_a_usage_error() {
 }
 
 # ludics-lite#569: an hour on "1 check(s) running" read as a stall. The heartbeat names the
-# check(s) it is still waiting on, a bounded list, and so does the no-verdict headline.
-test_the_progress_line_names_the_running_checks() {
+# check(s) it is still waiting on, a bounded list, and so does the no-verdict headline. On the test
+# clock, which only the wait's own sleeps advance: on the wall clock a first read slower than the
+# 2-second wait (the Git Bash leg, 2026-12-05) reached the ceiling before any heartbeat (ludics#515).
+test_the_progress_line_names_the_running_checks() (
+  export SHIP_PR_TEST_CLOCK="$TEST_ROOT/clock"
+  date +%s >"$SHIP_PR_TEST_CLOCK"
+  sleep() { printf '%s\n' "$(($(cat "$SHIP_PR_TEST_CLOCK") + $1))" >"$SHIP_PR_TEST_CLOCK"; }
   reset_fixture
   retune CHECKS_HEARTBEAT=0
   CHECK_RUNS_SEQ=("$(check_runs_json '[{"name":"lint","conclusion":"success","html_url":"l"},
@@ -1513,7 +1518,7 @@ test_the_progress_line_names_the_running_checks() {
   RUNS_SEQ=("$(runs_json '[{"name":"ci","status":"in_progress","conclusion":null}]')")
   run_checks --wait=2
   assert_contains "$GATE_OUTPUT" "5 check(s) running: a, b, c (+2 more)" "the list is bounded"
-}
+)
 
 # ludics-lite#569: a selection that matches nothing is a refusal, never green and never ABSENT --
 # once no matching check can still appear. While a run is in flight it may yet create one, so the

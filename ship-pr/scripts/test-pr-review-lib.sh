@@ -78,7 +78,9 @@
 #                                       run with failures closes with `FAILED: n of m cases:
 #                                       <case>...` on stderr and exits non-zero (#809), and a
 #                                       green one ends with `PASSED: m of m cases` on stdout,
-#                                       `, a SUBSET of <all>` added on a partial run (#989)
+#                                       `, a SUBSET of <all>` added on a partial run (#989).
+#                                       SHIP_PR_TEST_SHARD=I/N runs part I of N contiguous
+#                                       parts instead, CI included (ludics#515)
 #   chained <case>...                   declares cases whose state the cases after them read:
 #                                       they run in the suite's own shell instead, and a failure
 #                                       in one ends the run there (fail-fast), naming how many
@@ -1033,6 +1035,17 @@ check_shadows() {
 # a suite. The variable is read once and unset before the first case: a case that runs a
 # throwaway suite of its own must not hand it a list naming the outer suite's cases.
 #
+# SHIP_PR_TEST_SHARD=I/N (ludics#515) runs part I (0-based, as GitHub's strategy.job-index) of N
+# contiguous parts of the suite's case list, cut by count, and ends the run with
+# `SHARD: part I of N, <n> of <m> cases`. Unlike a subset it runs under GITHUB_ACTIONS=true: the
+# parts of one N are every case once, so a workflow that runs each I of an N runs the whole suite,
+# which is how windows-git-bash.yml splits a suite longer than its job cap. A cut never falls just
+# after a `chained` case, so the case reading its state stays in its part. Refused before any case
+# runs: a value other than I/N in digits (six at most a field), I outside 0..N-1, N above the case
+# count (a part would run nothing and pass green), and a shard with cases named either way. Read
+# once and unset, as the list is. Boundary: it reads the variable and the case list, nothing else;
+# that every I of an N runs is the workflow's to hold.
+#
 # The suite's own arguments, after `--`, select the same way, so `bash <suite> <case>...` is the
 # list spelled on the command line; naming cases both ways is refused rather than merged. The
 # `--` is required, not optional: a suite that never forwarded its arguments ran the whole suite
@@ -1046,7 +1059,7 @@ check_shadows() {
 # carries and no function answers is a defect of the suite, whichever cases a run selects.
 run_tests() {
   local test_name cases=() listed=() wanted=() selected=() missing="" undefined="" from
-  local unchained="" errexit rc first_rc="" passed=0 partial=""
+  local unchained="" errexit rc first_rc="" passed=0 partial="" shard shard_i shard_n lo hi
   check_shadows
   while [ $# -gt 0 ] && [ "$1" != -- ]; do
     cases+=("$1")
@@ -1067,6 +1080,8 @@ run_tests() {
   }
   read -r -d '' -a listed <<<"${SHIP_PR_TEST_CASES:-}" || true
   unset SHIP_PR_TEST_CASES
+  shard=${SHIP_PR_TEST_SHARD-}
+  unset SHIP_PR_TEST_SHARD
   if [ $# -gt 0 ]; then
     [ "${#listed[@]}" -eq 0 ] || {
       echo "$LIB_BASENAME: REFUSING to run: cases are named both on the command line ($*) and in SHIP_PR_TEST_CASES (${listed[*]}) — name them one way" >&2
@@ -1078,7 +1093,38 @@ run_tests() {
     wanted=("${listed[@]}")
     from=SHIP_PR_TEST_CASES
   fi
-  if [ "${#wanted[@]}" -eq 0 ]; then
+  if [ -n "$shard" ]; then
+    [ "${#wanted[@]}" -eq 0 ] || {
+      echo "$LIB_BASENAME: REFUSING to run: $from names cases (${wanted[*]}) and SHIP_PR_TEST_SHARD names a part ($shard) — select one way" >&2
+      exit 2
+    }
+    # At most six digits a field, read before any arithmetic: a longer one could wrap to another
+    # part instead of being refused (local review).
+    case "$shard" in
+    *[!0-9/]* | */*/* | /* | */ | *[0-9][0-9][0-9][0-9][0-9][0-9][0-9]*) shard_n="" ;;
+    */*) shard_i=$((10#${shard%%/*})) shard_n=$((10#${shard#*/})) ;;
+    *) shard_n="" ;;
+    esac
+    [ -n "$shard_n" ] || {
+      echo "$LIB_BASENAME: REFUSING to run: SHIP_PR_TEST_SHARD wants I/N (part I of N, 0-based), got $(printf '%q' "$shard")" >&2
+      exit 2
+    }
+    { [ "$shard_n" -ge 1 ] && [ "$shard_i" -lt "$shard_n" ]; } || {
+      echo "$LIB_BASENAME: REFUSING to run: SHIP_PR_TEST_SHARD part $shard_i of $shard_n does not exist (parts are 0..$((shard_n - 1)))" >&2
+      exit 2
+    }
+    [ "$shard_n" -le "${#cases[@]}" ] || {
+      echo "$LIB_BASENAME: REFUSING to run: SHIP_PR_TEST_SHARD cuts ${#cases[@]} cases into $shard_n parts — a part with no case would pass green running nothing" >&2
+      exit 2
+    }
+    lo=$(lib_shard_cut "$shard_i" "$shard_n" "${cases[@]}")
+    hi=$(lib_shard_cut $((shard_i + 1)) "$shard_n" "${cases[@]}")
+    [ "$hi" -gt "$lo" ] || {
+      echo "$LIB_BASENAME: REFUSING to run: SHIP_PR_TEST_SHARD part $shard_i of $shard_n is empty once no cut falls after a chained case — use fewer parts" >&2
+      exit 2
+    }
+    selected=("${cases[@]:$lo:$((hi - lo))}")
+  elif [ "${#wanted[@]}" -eq 0 ]; then
     selected=("${cases[@]}")
   else
     [ "${GITHUB_ACTIONS:-}" != true ] || {
@@ -1134,13 +1180,30 @@ run_tests() {
     fi
   done
   [ "${#wanted[@]}" -eq 0 ] || echo "SUBSET: ${#selected[@]} of ${#cases[@]} cases"
+  [ -z "$shard" ] || echo "SHARD: part $shard_i of $shard_n, ${#selected[@]} of ${#cases[@]} cases"
   [ "${#LIB_FAILED[@]}" -eq 0 ] || {
     printf '%s\n' "FAILED: ${#LIB_FAILED[@]} of ${#selected[@]} cases:$(printf ' %s' "${LIB_FAILED[@]}")" >&2
     # The first failed case's own status, which is what the run exited with when it stopped there.
     exit "$first_rc"
   }
   [ "${#wanted[@]}" -eq 0 ] || partial=", a SUBSET of ${#cases[@]}"
+  [ -z "$shard" ] || partial=", SHARD $shard_i/$shard_n of ${#cases[@]}"
   echo "PASSED: $passed of ${#selected[@]} cases$partial"
+}
+
+# lib_shard_cut <k> <n> <case>...: where part k of n starts in the case list (part n's start is
+# the list's end): k x m / n cases in, moved on past any chained case just before it, so a
+# chained case and the case after it, which reads what it left, share a part.
+lib_shard_cut() {
+  local k=$1 n=$2 at m
+  shift 2
+  m=$#
+  at=$((k * m / n))
+  while [ "$at" -gt 0 ] && [ "$at" -lt "$m" ]; do
+    lib_is_chained "${!at}" || break
+    at=$((at + 1))
+  done
+  printf '%s\n' "$at"
 }
 
 # lib_is_one_of <word> <word>...: whether the first word is one of the rest, compared whole — a
@@ -1885,6 +1948,88 @@ PASS: test_three
 PASSED: 3 of 3 cases" "a full run in CI runs every case ($CONTROL_ERR)"
 }
 
+# --- SHIP_PR_TEST_SHARD: a part of a partition, CI included (ludics#515) ----------------------
+# shard_suite <line>...: a throwaway suite of five cases under GITHUB_ACTIONS=true, the given lines
+# above its `run_tests`, written to CONTROL_FILE. Each case asserts the variable is gone by the
+# time it runs, as subset_suite's do for the list.
+shard_suite() {
+  local name
+  CONTROL_FILE="$CONTROL_ROOT/shard-$((CONTROL_N += 1)).sh"
+  {
+    echo '#!/usr/bin/env bash'
+    echo 'set -euo pipefail'
+    printf 'source %s\n' "\"$TEST_LIB_FILE\""
+    for name in test_a test_b test_c test_d test_e; do
+      echo "$name() { assert_eq \"\${SHIP_PR_TEST_SHARD-unset}\" unset 'the shard is consumed before a case runs'; }"
+    done
+    printf '%s\n' "$@"
+    echo 'GITHUB_ACTIONS=true'
+    echo 'run_tests test_a test_b test_c test_d test_e -- "$@"'
+  } >"$CONTROL_FILE"
+}
+
+# The parts of one N are every case once, in order, and each says which part it was; CI runs them.
+# Few runs on purpose: each sources this file, seconds apiece under Git Bash, and the copy control
+# runs every case twice.
+test_the_parts_of_a_shard_are_every_case_once() {
+  local n i all
+  shard_suite
+  for n in 2 3; do
+    all=""
+    for ((i = 0; i < n; i++)); do
+      SHIP_PR_TEST_SHARD="$i/$n" control_run "$CONTROL_FILE"
+      assert_eq "$CONTROL_RC" 0 "part $i/$n runs under GITHUB_ACTIONS=true ($CONTROL_ERR)"
+      assert_contains "$CONTROL_OUT" "SHARD: part $i of $n, " "part $i/$n says which part it ran"
+      assert_contains "$(tail -n 1 <<<"$CONTROL_OUT")" ", SHARD $i/$n of 5" "and its last line says it was a part"
+      all="$all$(grep '^PASS: ' <<<"$CONTROL_OUT" | sed 's/^PASS: //' | tr '\n' ' ')"
+      [ "$i/$n" != 1/2 ] || assert_eq "$CONTROL_OUT" "PASS: test_c
+PASS: test_d
+PASS: test_e
+SHARD: part 1 of 2, 3 of 5 cases
+PASSED: 3 of 3 cases, SHARD 1/2 of 5" "a part is cut by count, k x m / n cases in"
+    done
+    assert_eq "$all" "test_a test_b test_c test_d test_e " "the $n parts run every case once, in order"
+  done
+}
+
+# A cut moves on past a chained case, so the case reading what it left shares its part.
+test_a_shard_cut_never_follows_a_chained_case() {
+  shard_suite 'chained test_b'
+  SHIP_PR_TEST_SHARD=0/2 control_run "$CONTROL_FILE"
+  assert_eq "$CONTROL_RC" 0 "the first part runs ($CONTROL_ERR)"
+  assert_eq "$(grep -c '^PASS: ' <<<"$CONTROL_OUT")" 3 "test_c stays with the chained test_b before it ($CONTROL_OUT)"
+  SHIP_PR_TEST_SHARD=1/2 control_run "$CONTROL_FILE"
+  assert_eq "$(grep '^PASS: ' <<<"$CONTROL_OUT" | tr '\n' ' ')" "PASS: test_d PASS: test_e " "and the second part starts after it"
+  # The control: unchained, the same cut falls after test_b.
+  shard_suite
+  SHIP_PR_TEST_SHARD=0/2 control_run "$CONTROL_FILE"
+  assert_eq "$(grep -c '^PASS: ' <<<"$CONTROL_OUT")" 2 "unchained, the cut is k x m / n ($CONTROL_OUT)"
+  # Every cut pushed to the end empties a part, which is refused rather than run green.
+  shard_suite 'chained test_a test_b test_c test_d'
+  SHIP_PR_TEST_SHARD=1/2 control_run "$CONTROL_FILE"
+  assert_refused "a part emptied by chained cases"
+  assert_contains "$CONTROL_ERR" "part 1 of 2 is empty" "the refusal names the empty part"
+}
+
+test_a_malformed_or_empty_shard_is_refused() {
+  local value
+  shard_suite
+  for value in 2/2 x/2 1/2/3 18446744073709551616/2; do
+    SHIP_PR_TEST_SHARD=$value control_run "$CONTROL_FILE"
+    assert_refused "SHIP_PR_TEST_SHARD=$(printf '%q' "$value")"
+    assert_eq "$CONTROL_OUT" "" "no case runs for $(printf '%q' "$value")"
+  done
+  SHIP_PR_TEST_SHARD=0/6 control_run "$CONTROL_FILE"
+  assert_refused "more parts than cases"
+  assert_contains "$CONTROL_ERR" "cuts 5 cases into 6 parts" "more parts than cases is refused as such"
+  SHIP_PR_TEST_SHARD=0/2 control_run "$CONTROL_FILE" test_a
+  assert_refused "a shard with a case named on the command line"
+  assert_contains "$CONTROL_ERR" "the command line names cases (test_a) and SHIP_PR_TEST_SHARD names a part (0/2)" \
+    "the refusal names both selections"
+  SHIP_PR_TEST_SHARD=0/2 SHIP_PR_TEST_CASES=test_a control_run "$CONTROL_FILE"
+  assert_refused "a shard with a case list"
+}
+
 # --- cases named on the command line --------------------------------------------------------
 # `bash test-pr-review-base-verdict.sh <case>` used to run the whole suite: run_tests saw only the
 # suite's own register, and the argument was dropped without a word. Each suite now hands
@@ -2615,6 +2760,9 @@ tests=(
   test_a_subset_runs_the_cases_it_names_and_says_so
   test_a_subset_naming_a_case_the_suite_lacks_is_refused
   test_a_subset_under_ci_is_refused
+  test_the_parts_of_a_shard_are_every_case_once
+  test_a_shard_cut_never_follows_a_chained_case
+  test_a_malformed_or_empty_shard_is_refused
   test_cases_named_on_the_command_line_select_like_the_list
   test_a_suite_that_does_not_forward_its_arguments_is_refused
   test_a_case_that_is_not_a_function_is_refused
