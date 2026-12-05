@@ -338,7 +338,8 @@ class MergeRecovery(Quiet):
         jobs(gh, "130", out=STARTED_MAC)
         rc, recovery, _clock = self.run_gate(gh, 7200)
         self.assertEqual((rc, self.writes(gh)), (4, ["run cancel 100 --repo o/r"]))
-        self.assertIn("`gh run cancel 100 --repo o/r` failed (HTTP 403", recovery.why, "the call it sent is what failed")
+        self.assertIn("the recovery's cancel of run 100 failed (HTTP 403", recovery.why, "the action that failed")
+        self.assertNotIn("gh run", recovery.why, "the refusal prints the call only in the warn line (#1484)")
         self.assertEqual(recovery.commands, ["pr-review.sh rerun 'o/r#7' cancel 100", "pr-review.sh rerun 'o/r#7' 100"])
 
     def test_a_cancel_near_the_deadline_still_gets_its_rerun(self) -> None:

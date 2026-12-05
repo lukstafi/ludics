@@ -274,11 +274,26 @@ type Step = Stop | Wait | Idle
 type Recover = Callable[[list[Orphan], list[HeadRun]], Step]
 
 
+def rerun_args(rid: str, repo: str, failed: bool = True) -> list[str]:
+    """The rerun's gh arguments, with ``failed`` off the whole run: what this package SENDS
+    (merge.py's recovery, rerun.py). ``gh_text`` renders them for the line that says so; advice
+    to send one by hand is ``rerun_advice`` or ``whole_run_advice``."""
+    return ["run", "rerun", rid, *(["--failed"] if failed else []), "--repo", repo]
+
+
+def cancel_args(rid: str, repo: str) -> list[str]:
+    """The cancel's gh arguments: what this package SENDS. By hand it is ``cancel_advice``."""
+    return ["run", "cancel", rid, "--repo", repo]
+
+
+def gh_text(args: list[str]) -> str:
+    """The gh call ``args`` make, as a line that says it was sent (ids and a repository name only)."""
+    return " ".join(["gh", *args])
+
+
 def rerun_command(rid: str, repo: str, failed: bool = True) -> str:
-    """The rerun as gh takes it, with ``failed`` off the whole run: what this package SENDS and
-    says it sent (merge.py's recovery, rerun.py). Advice to send one by hand is ``rerun_advice``
-    or ``whole_run_advice``."""
-    return f"gh run rerun {rid}{' --failed' if failed else ''} --repo {repo}"
+    """``rerun_args`` as text, for a line that says the rerun was sent."""
+    return gh_text(rerun_args(rid, repo, failed))
 
 
 def rerun_advice(rid: str, repo: str, pr: str) -> str:
@@ -291,11 +306,6 @@ def rerun_advice(rid: str, repo: str, pr: str) -> str:
 def whole_run_advice(rid: str, repo: str, pr: str) -> str:
     """The re-run of EVERY job of a run by hand: ``rerun``'s ``--all`` form (#1484)."""
     return f"{rerun_advice(rid, repo, pr)} --all"
-
-
-def cancel_command(rid: str, repo: str) -> str:
-    """The cancel as gh takes it: what this package SENDS. By hand it is ``cancel_advice``."""
-    return f"gh run cancel {rid} --repo {repo}"
 
 
 def cancel_advice(rid: str, repo: str, pr: str) -> str:

@@ -135,10 +135,12 @@ from ludics.prreview.runners import (
     Stop,
     Wait,
     cancel_advice,
-    cancel_command,
+    cancel_args,
+    gh_text,
     read_jobs,
     recovery_text,
     rerun_advice,
+    rerun_args,
     rerun_command,
     whole_run_advice,
 )
@@ -435,17 +437,18 @@ class Recovery:
         if self.head_moved():
             return False
         self.done[rid] = _Recovered(action, attempt, now)
-        args = ["run", "cancel", rid, "--repo", self.repo] if action == "cancel" else \
-            ["run", "rerun", rid, "--failed", "--repo", self.repo]
-        command = cancel_command(rid, self.repo) if action == "cancel" else rerun_command(rid, self.repo)
-        warn(f"{self.repo}#{self.num}: run {rid}: {reason}; recovering once: {command}")
+        args = cancel_args(rid, self.repo) if action == "cancel" else rerun_args(rid, self.repo)
+        warn(f"{self.repo}#{self.num}: run {rid}: {reason}; recovering once: {gh_text(args)}")
         result = self.session.retry("write", args)
         if isinstance(result, GhOk):
             return True
         # An attempt that failed without saying whether it ran (a 500, a 504: #708) may have landed.
         unclear = isinstance(result, GhUnanswered) or self.session.unclear_attempts() > 0
+        # The call itself is the warn line's above; the refusal names the action (#1484 review), so
+        # the only commands it prints are the budgeted verb's.
+        what = "cancel" if action == "cancel" else "rerun of the failed jobs"
         self.why = (
-            f"`{command}` failed ({self.session.err_line()})"
+            f"the recovery's {what} of run {rid} failed ({self.session.err_line()})"
             + (
                 f"; it may have landed — read the head's runs (`{self.listing()}`) before repeating it, and"
                 " where they no longer hold the run, the PR has left that head: merge again instead"
@@ -683,15 +686,15 @@ class Recovery:
                 return self.stop(
                     f"run {rid} got no runner again on its rerun (attempt {attempt}): the one recovery this wait"
                     " makes per run is spent",
-                    self.advice(rid),
+                    # A NEVER STARTED on the new attempt leaves the run in flight: cancel it first.
+                    recovery_text(orphan, self.repo, self.num),
                     self.whole_run(rid),
                 )
             elif now - done.at >= self.TRANSITION:
                 return self.stop(
                     f"run {rid} still shows the job that never got a runner {(now - done.at) // 60} min after"
                     f" its {done.action}, which did not take",
-                    *([self.cancel(rid)] if done.action == "cancel" else []),
-                    self.advice(rid),
+                    recovery_text(orphan, self.repo, self.num),
                 )
             else:
                 acted = True

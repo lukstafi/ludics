@@ -303,8 +303,18 @@ class Rerun(unittest.TestCase):
                 self.assertEqual(rc, 0, out + err)
                 self.assertEqual(gh.sent(), [["run", "cancel", "101", "--repo", "o/r"]])
                 self.assertIn(f"run 101 (ci, {status}, attempt 1): cancelled — gh run cancel 101 --repo o/r", out)
-                self.assertIn("pr-review.sh rerun o/r#7 wait <run-id>; then re-run with: pr-review.sh rerun o/r#7 101", out)
+                self.assertIn("await the cancel with: pr-review.sh rerun 'o/r#7' wait 101;"
+                              " then re-run with: pr-review.sh rerun 'o/r#7' 101", out)
                 self.assertEqual(out.splitlines()[-1], f"rerun: head={HEAD} sent=1")
+
+    def test_a_cancel_of_several_runs_names_a_wait_for_each(self) -> None:
+        gh = Gh(runs=row("101", "in_progress", "pending") + "\n" + row("102", "queued", "pending"))
+        rc, out, err = rerun_with(gh, "7", "cancel", "101", "102")
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(len(gh.sent()), 2)
+        self.assertIn("await the cancel with: pr-review.sh rerun 'o/r#7' wait 101; pr-review.sh rerun 'o/r#7' wait 102;"
+                      " then re-run with: pr-review.sh rerun 'o/r#7' 101 102", out)
+        self.assertNotIn("<run-id>", out, "every command it prints is pasteable")
 
     def test_what_is_not_cancelled_refuses_and_sends_nothing(self) -> None:
         for runs, ids, why in (

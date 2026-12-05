@@ -99,7 +99,7 @@ from ludics.prreview.clock import clock_from_env
 from ludics.prreview.checkruns import conclusion_class, newest_first_lines
 from ludics.prreview.core import GhFailed, GhOk, GhRefusedOwn, GhSession, GhUnanswered, api_rejection, die, fail, pr_arg
 from ludics.prreview.knobs import INTMAX, checks_timing, is_digits
-from ludics.prreview.runners import cancel_command, rerun_command
+from ludics.prreview.runners import cancel_args, gh_text, rerun_args
 from ludics.prreview.shtext import herestring_lines, placeholder, tab_fields
 
 USAGE = "usage: rerun <pr> [<run-id>... [--all]]; cancel <run-id>..."
@@ -239,12 +239,8 @@ def run(session: GhSession, args: list[str]) -> int:
     noun = "cancel(s)" if action == "cancel" else "re-run(s)"
     for rid in ids:
         found = by_id[rid]
-        if action == "cancel":
-            command, argv = cancel_command(rid, repo), ["run", "cancel", rid, "--repo", repo]
-        else:
-            failed = action == "failed"
-            command = rerun_command(rid, repo, failed=failed)
-            argv = ["run", "rerun", rid, *(["--failed"] if failed else []), "--repo", repo]
+        argv = cancel_args(rid, repo) if action == "cancel" else rerun_args(rid, repo, failed=action == "failed")
+        command = gh_text(argv)
         result = session.retry("write", argv)
         after = f" {sent} {noun} were sent before it." if sent else ""
         match result:
@@ -274,10 +270,11 @@ def run(session: GhSession, args: list[str]) -> int:
             case _:
                 assert_never(result)
     if action == "cancel":
-        named = " ".join(ids)
+        target = shlex.quote(f"{repo}#{pr}")
+        waits = "; ".join(f"pr-review.sh rerun {target} wait {rid}" for rid in ids)
         cli.say(
-            f"rerun {repo}#{pr}: await each run's completion with: pr-review.sh rerun {repo}#{pr} wait <run-id>;"
-            f" then re-run with: pr-review.sh rerun {repo}#{pr} {named}"
+            f"rerun {repo}#{pr}: await the cancel with: {waits};"
+            f" then re-run with: pr-review.sh rerun {target} {' '.join(ids)}"
         )
     else:
         cli.say(f"rerun {repo}#{pr}: await the verdict with: pr-review.sh checks {repo}#{pr} --wait")

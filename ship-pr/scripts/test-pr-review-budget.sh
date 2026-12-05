@@ -676,7 +676,8 @@ test_rerun_cancel_and_whole_run_go_through_the_budget() {
   assert_eq "$(requests)" "read repos/$REPO/pulls/7
 read repos/$REPO/actions/runs?head_sha=$HEAD_SHA&per_page=100
 cancel 101" "two reads and the cancel, in that order"
-  assert_contains "$(out cancel)" "then re-run with: pr-review.sh rerun $REPO#7 101" "naming the re-run that follows"
+  assert_contains "$(out cancel)" "await the cancel with: pr-review.sh rerun '$REPO#7' wait 101; then re-run with: pr-review.sh rerun '$REPO#7' 101" \
+    "naming the wait and the re-run that follow, pasteable"
   reset_fixture
   printf red >"$TEST_ROOT/state"
   run whole cmd_rerun "$REPO#7" 101 --all
