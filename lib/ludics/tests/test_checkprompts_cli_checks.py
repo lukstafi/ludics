@@ -2114,14 +2114,19 @@ class SectionRefsTest(Case):
         self.assertIn(f"FAIL: lib/ludics/fleetworker/waveloop.py: line {loop_red_pointer_line()}{refused}", result.out)
         self.assertNotRegex(result.out, SECTION_REFS_OK)
 
-    # A bold lead of SKILL.md reworded past the prefix its references quote.
+    # A bold lead of SKILL.md reworded past the prefix its references quote, and one whose closing
+    # pair a single blank leaves unable to close it.
     def test_a_reworded_lead(self) -> None:
-        rewrite(self.root, cli.FLEET, pattern=r"^- \*\*Converge long reviews\.\*\*", repl="- **Converge long review loops.**")
-        result = run(CP, self.root)
-        self.assertEqual(result.rc, 1, result.out)
-        for rel in ("issue-wave/references/native-claude.md", "lib/ludics/fleetworker/supervision.py"):
-            with self.subTest(rel=rel):
-                self.assertRegex(result.out, rf"FAIL: {re.escape(rel)}: line [0-9]+: names \*Converge long reviews\* of {cli.FLEET}")
+        for repl in ("- **Converge long review loops.**", "- **Converge long reviews. **"):
+            with self.subTest(repl=repl):
+                section_refs_tree(self.root)
+                rewrite(self.root, cli.FLEET, pattern=r"^- \*\*Converge long reviews\.\*\*", repl=repl)
+                result = run(CP, self.root)
+                self.assertEqual(result.rc, 1, result.out)
+                for rel in ("issue-wave/references/native-claude.md", "lib/ludics/fleetworker/supervision.py"):
+                    self.assertRegex(
+                        result.out, rf"FAIL: {re.escape(rel)}: line [0-9]+: names \*Converge long reviews\* of {cli.FLEET}"
+                    )
 
 
 # --- this checkout -------------------------------------------------------------------------------

@@ -415,6 +415,16 @@ class SectionRefsTest(unittest.TestCase):
             {"Top", "Wave mode: regular or sprint", "Converge long reviews", "Paragraph lead", "Numbered", "Closed lead",
              "Adjacent closed", "Next **detail**"},
         )
+        # The first `**` after the opening one must close the lead, or the line opens none.
+        for line in (
+            "- **Converge long reviews. ** A blank before the first pair.",
+            "- **Converge long reviews. Text **mid**.",
+            "- **Converge long reviews.\\** An escaped pair.",
+            "- **Converge long reviews. Use `**` here.",
+        ):
+            with self.subTest(line=line):
+                self.assertEqual(sectionrefs.bold_leads(line + "\n"), set())
+        self.assertEqual(sectionrefs.bold_leads("- **Converge long reviews.** Closed.\n"), {"Converge long reviews"})
         # A stale citation of the unclosed lead fails while the valid lead after it resolves.
         self.assertFalse(sectionrefs.names_a_section("Unclosed adjacent", sectionrefs.sections(text)))
         self.assertTrue(sectionrefs.names_a_section("Adjacent closed", sectionrefs.sections(text)))
