@@ -341,6 +341,21 @@ class LedgerAndSpotCheckTests(unittest.TestCase):
         self.assertEqual(labels, {"(unidentified codex)": False, "gpt-6.2-sol": True})
 
 
+class ReconciledCommentTests(unittest.TestCase):
+    def test_a_sibling_stages_plan_on_the_same_issue_is_never_this_tasks(self) -> None:
+        """ludics#1491: the stages of one issue post their plans on it; past the exact heading, a
+        comment headed for another task of the wave is not this task's plan."""
+        sibling = {"createdAt": "2026-12-02T10:00:00Z",
+                   "body": "## Reconciled plan (w1, t147b)\n\n## From the second plan\nStage 2's."}
+        self.assertEqual(wavecritiques.select_reconciled_comment([sibling], "w1", "t147a"),
+                         ("(the worker posted no reconciled-plan comment)\n", False))
+        generic = {"createdAt": "2026-12-01T10:00:00Z", "body": "## Reconciled plan\nStage 1's, unheaded."}
+        other_wave = {"createdAt": "2026-12-01T11:00:00Z", "body": "## Reconciled plan (w0, t147b)\nAn older wave's."}
+        self.assertEqual(wavecritiques.select_reconciled_comment([generic, other_wave, sibling], "w1", "t147a"),
+                         (other_wave["body"], True))
+        self.assertEqual(wavecritiques.select_reconciled_comment([generic, sibling], "w1", "t147a"), (generic["body"], True))
+        self.assertEqual(wavecritiques.select_reconciled_comment([generic, sibling], "w1", "t147b"), (sibling["body"], True))
+
 class EndToEndAuditCritiquesTests(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.mkdtemp(prefix="test-wavecritiques-")

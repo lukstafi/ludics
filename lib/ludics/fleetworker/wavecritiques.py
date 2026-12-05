@@ -888,8 +888,8 @@ def select_reconciled_comment(
     Resolves an explicit PR-body ``#issuecomment-<id>`` link FIRST (before applying timestamp
     heuristics that can break when a plan directory is copied), excluding only comments already
     present in the pre-planning ``issue.json`` snapshot. Then applies ``cutoff_iso`` to unlinked
-    candidates, preferring ``## Reconciled plan (<wave>, <task>)``, ``## Reconciled plan``, and
-    ``## From the critique`` / ``## From the second plan``.
+    candidates, preferring ``## Reconciled plan (<wave>, <task>)``, ``## Reconciled plan`` (but one headed
+    ``(<wave>, <another task>)``, a sibling stage's), and ``## From the critique`` / ``## From the second plan``.
     """
     excluded_ids = pre_planning_ids or set()
     nonblank: list[dict[str, Any]] = [
@@ -929,6 +929,11 @@ def select_reconciled_comment(
     exact_hits = [c for c in post if exact_pat.fullmatch(_first_nonblank_line(str(c["body"])))]
     if exact_hits:
         return str(exact_hits[-1]["body"]), True
+
+    # Past the exact heading, never a comment headed for another task of this wave: the stages of one
+    # issue post their plans on it (ludics#1491), and a sibling's plan is not this task's.
+    sibling_pat = re.compile(rf"^##\s+Reconciled\s+plan\s*\(\s*{re.escape(wave_name)}\s*,", re.IGNORECASE)
+    post = [c for c in post if not sibling_pat.match(_first_nonblank_line(str(c["body"])))]
 
     # 3. Any post-planning comment with ## Reconciled plan heading
     headed = [c for c in post if _RECONCILED_HEADING_RE.search(_first_nonblank_line(str(c["body"])))]

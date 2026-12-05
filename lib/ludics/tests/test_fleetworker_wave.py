@@ -644,6 +644,55 @@ class Prep(WaveDirCase):
         self.assertEqual(rc, 1)
         self.assertIn("@@ISSUE@@ is not rendered", out)
 
+    def test_the_stages_of_one_issue_get_their_own_worker_branch_and_plan_directory(self) -> None:
+        """waveprep.py's THE STAGE (ludics#1491): wave-20261204-invargent's t147a/t147b, both of issue
+        147, collided on worker, branch and plan directory; a stage each keeps them apart."""
+        for task in ("t147a", "t147b"):
+            self.write(f"tasks/{task}.md", "# Task @@T@@: @@ISSUE@@\n")
+        rows: list[dict[str, Any]] = []
+        for task, stage in (("t147a", "s1"), ("t147b", "design-2")):
+            with self.world(board={"tasks": rows}):
+                rc, out, err = self.prep(task, "--issue", "147", "--stage", stage, "--base", "main", "--mode", "paired+critique",
+                                         "--legs", "gpu-box")
+            self.assertEqual(rc, 0, out + err)
+            worker = f"w1-147-{stage}"
+            wt = os.path.join(self.dir, "repo-worktrees", worker)
+            self.assertIn(f"worktree {wt} branch claude/{worker}", out)
+            self.assertEqual(git("-C", wt, "branch", "--show-current"), f"claude/{worker}")
+            board = self.shim_calls[-1]
+            for want in (f"worker={worker}", f"plan_dir={self.dir}/state/plans/wv-147-{stage}", "issue=o/up#147",
+                         f"farside=gpu-box:/home/u/repo-worktrees/{worker}-gpu"):
+                self.assertIn(want, board)
+            with open(os.path.join(self.wavedir, "prep", f"{task}.json")) as f:
+                manifest = json.load(f)
+            self.assertEqual((manifest["stage"], manifest["worker"], manifest["launch"]["branch"], manifest["launch"]["number"]),
+                             (stage, worker, f"claude/{worker}", "147"))
+            rows.append({"task": task, "fields": {"worker": worker}})
+
+    def test_a_second_task_of_one_worker_refuses_naming_the_stage(self) -> None:
+        """THE STAGE's board read: the incident's second stage, unstaged, refuses before anything is made
+        (the base made it, and its launch was refused every 300 s on the first stage's record)."""
+        self.write("tasks/t42b.md", "# Task @@T@@: @@ISSUE@@\n")
+        board = {"tasks": [{"task": "t42", "fields": {"worker": "W1-42", "state": "merged"}}]}
+        with self.world(board=board):
+            rc, out, _ = self.prep("t42b", "--issue", "42", "--base", "main")
+        self.assertEqual(rc, 1)
+        self.assertIn("WAVE PREP REFUSED t42b: worker w1-42 is task t42's on the board of wv, and so would be its branch and plan"
+                      " directory: give this task a --stage", out)
+        self.assert_made_nothing(out)
+        with self.world(board=board):
+            rc, out, err = self.prep("t42b", "--issue", "42", "--stage", "b", "--base", "main")
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("branch claude/w1-42-b", out)
+
+    def test_a_stage_outside_its_grammar_refuses(self) -> None:
+        for stage in ("S1", "a_b", "-a", "a-", "a--b", "a/b", ""):
+            with self.subTest(stage=stage), self.world():
+                rc, _, err = self.prep("t42", "--stage", stage, "--base", "main")
+                self.assertEqual(rc, 2)
+                self.assertIn("--stage is lowercase letters and digits in hyphenated words", err)
+                self.assert_made_nothing(err)
+
     def test_a_failed_reservation_reports_what_was_made_and_writes_no_row(self) -> None:
         self.shim_rc["execution run"] = 4
         with self.world():
@@ -3601,7 +3650,8 @@ class ShippedTemplate(unittest.TestCase):
             # A CLI worker plans in every mode too: an A/B wave sends it issues of every tier.
             cases = [("t7", "7", "lukstafi/ludics#7", "", mode, profile, host)
                      for mode in waveprep.MODES for profile, host in (("", ""), ("sol", "rog"), ("neon", "rog"))]
-            cases.append(("p8", "9", "", "lukstafi/ludics#9", "none", "", ""))
+            # ludics#1491: a --source task pairs too (a stage that closes no issue), its plan on its source issue.
+            cases += [("p8", "9", "", "lukstafi/ludics#9", mode, "", "") for mode in waveprep.MODES]
             for task, number, issue, source, mode, profile, host in cases:
                 with self.subTest(task=task, mode=mode, profile=profile):
                     prep = waveprep.Prep(w, task, number, issue, source, A, mode, [], set(), "/state", profile, host)
@@ -3611,6 +3661,8 @@ class ShippedTemplate(unittest.TestCase):
                     self.assertIn("`wave-x-ludics-" + task + "-" + (host or "mac-studio") + "-iterate`", brief)
                     self.assertEqual("## Paired planning" in brief, mode != "none")
                     self.assertEqual("PEER_CRITIQUE" in brief, mode == "paired+critique")
+                    if mode != "none":
+                        self.assertIn(f"one comment on lukstafi/ludics#{number} (`gh issue comment {number} --repo", brief)
 
 
 def rec(n: int, state: str, verdict: str | None = None, sha: str = A, handle: str | None = None) -> dict[str, Any]:
@@ -6732,7 +6784,7 @@ class Queue(DriveCase):
                                          ([{"task": "t50", "profile": "sol"}], None, "takes task, profile, host"),
                                          ([good, good], None, "is queued twice"), ([{**good, "task": "5x"}], None, "is no task id"),
                                          ([{**good, "profile": "opus"}], None, "is a native entry, which takes task and optionally"
-                                                                               " profile, after, tier, acceptance: the driver prepares nothing for it"),
+                                                                               " profile, after, tier, acceptance, stage: the driver prepares nothing for it"),
                                          ([{**good, "tier": "D4"}], None, "tier is one of D1, D1/D2, D2, D2/D3, D3, not 'D4'"),
                                          ([{**good, "tier": ""}], None, "tier is one of"),
                                          ([{**good, "tier": 2}], None, "its values are text"),
@@ -6832,6 +6884,41 @@ class Queue(DriveCase):
             out = self.once()[1]
             self.assertIn("prepared with acceptance='measurement', and the queue names acceptance='standard'", out)
             self.assertEqual(self.launched(), [])
+
+    def test_queue_stage_forwarding_cues_refusals_and_manifest_mismatch(self) -> None:
+        """waveprep.py's THE STAGE through the queue (ludics#1491): two stages of one issue, each its own
+        prep; a bad stage refuses the file; a prepared stage the entry no longer names is attention."""
+        with self.world():
+            for bad, why in (("S1", "stage is lowercase letters and digits in hyphenated words"), (1, "its values are text")):
+                self.queue({"task": "t147a", "profile": "sol", "host": "far", "issue": "147", "stage": bad})
+                self.assertIn(why, self.once()[1])
+            self.queue({"task": "t147a", "profile": "sol", "host": "far", "issue": "147", "stage": "s1"},
+                       {"task": "t147c", "profile": "opus", "after": ["t147a"], "stage": "s3"},
+                       {"task": "t147b", "profile": "sol", "host": "far", "issue": "147", "stage": "s2", "after": ["t147a"]})
+            self.once()
+            self.assertEqual(self.launched()[0], ["wave", "prep", self.path, "t147a", "--base", B, "--profile", "sol", "--host", "far",
+                                                  "--issue", "147", "--stage", "s1", *self.held()])
+            self.rows = [row("t147a", state="merged")]
+            self.calls.clear()
+            out = self.once()[1]
+            self.assertIn("t147c is due: launch it (its after tasks t147a merged, launches not halted, the launch gate open):"
+                          " wave prep --stage s3, then gate --wait", out)
+            self.assertEqual(self.launched()[0], ["wave", "prep", self.path, "t147b", "--base", B, "--profile", "sol", "--host", "far",
+                                                  "--issue", "147", "--stage", "s2", *self.held()])
+            # A prepared task whose recorded stage is not its entry's is attention, and is not launched.
+            self.rows = [row("t52", state="pending")]
+            os.makedirs(os.path.join(self.wavedir, "prep"), exist_ok=True)
+            for recorded, queued, said in (({"stage": "s1"}, {}, "prepared with stage='s1', and the queue names stage='none'"),
+                                           ({}, {"stage": "s2"}, "prepared with stage='none', and the queue names stage='s2'")):
+                with self.subTest(recorded=recorded, queued=queued):
+                    with open(os.path.join(self.wavedir, "prep", "t52.json"), "w", encoding="utf-8") as f:
+                        json.dump({"task": "t52", "wave": "wv", **recorded, "done": ["manifest", "ready"]}, f)
+                    self.queue({"task": "t52", "profile": "sol", "host": "far", **queued})
+                    if os.path.exists(os.path.join(self.wavedir, "logs", "drive.jsonl")):
+                        os.remove(os.path.join(self.wavedir, "logs", "drive.jsonl"))
+                    self.calls.clear()
+                    self.assertIn(said, self.once()[1])
+                    self.assertEqual(self.launched(), [])
 
 
 class Heartbeat(unittest.TestCase):
