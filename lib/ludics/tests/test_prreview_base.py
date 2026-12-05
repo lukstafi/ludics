@@ -1254,6 +1254,38 @@ class AdvisoryStopped(unittest.TestCase):
         self.assertFalse(any("/jobs" in a for a in gh.asked), gh.asked)
 
 
+    def test_a_cancelled_tip_names_its_rerun(self) -> None:
+        """#1489: a workflow whose newest run is the tip's own, completed cancelled and not
+        released, names the budgeted whole-run re-run of it -- with or without an older commit's
+        judged run under it, with or without --wait. A stop that is not ``cancelled``, a cancel
+        below the tip, a later run in flight, a judged run of the tip under the cancel and a
+        released cancel name none."""
+        advice = (f"           (the tip's own run was cancelled; put the tip back in line with:"
+                  f" pr-review.sh rerun tip o/r main 1000 --all)\n")
+        named = [job(UBUNTU, "cancelled"), job(MAC, "cancelled")]
+        for older in (True, False):
+            for flags in (("--wait=900",), ()):
+                with self.subTest(older=older, flags=flags):
+                    rc, out, _, _ = self._base(self._world(named, older=older), *flags, advisory=False)
+                    # The plain read keeps its reading: an older judged green is the branch's.
+                    self.assertEqual(rc, 0 if older and not flags else 4, out)
+                    self.assertIn(advice, out)
+        stopped = [job(UBUNTU, "success"), job(MAC, "cancelled")]
+        quiet: list[tuple[str, dict[str, Answer], bool]] = [
+            ("stale, not cancelled", self._world(named, "stale"), False),
+            ("released by --advisory-red", self._world(stopped), True),
+            ("a cancel below the tip", world(C, runs({"conclusion": "cancelled", "head_sha": B},
+                                                     {"conclusion": "success", "head_sha": A})), False),
+            ("a later run in flight", world(C, runs({"status": "in_progress", "conclusion": None, "head_sha": C},
+                                                    {"conclusion": "cancelled", "head_sha": C})), False),
+            ("a judged run of the tip under it", world(C, runs({"conclusion": "cancelled", "head_sha": C},
+                                                               {"conclusion": "success", "head_sha": C})), False)]
+        for name, answers, advisory in quiet:
+            with self.subTest(name):
+                _, out, _, _ = self._base(answers, advisory=advisory)
+                self.assertNotIn("rerun tip", out)
+
+
 class NamedSources(unittest.TestCase):
     def test_a_clean_merge_of_a_green_head_judges_a_retired_workflow(self) -> None:
         rc, out, _, _ = base_run(pushless_world(), ["main"],

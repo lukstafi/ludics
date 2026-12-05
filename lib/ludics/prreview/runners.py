@@ -308,6 +308,12 @@ def whole_run_advice(rid: str, repo: str, pr: str) -> str:
     return f"{rerun_advice(rid, repo, pr)} --all"
 
 
+def tip_whole_run_advice(rid: str, repo: str, branch: str) -> str:
+    """The re-run of EVERY job of a branch tip's run by hand: ``rerun``'s ``tip`` form (#1489),
+    which ``base`` names for a tip left with only a cancelled run."""
+    return f"pr-review.sh rerun tip {shlex.quote(repo)} {shlex.quote(branch)} {rid} --all"
+
+
 def cancel_advice(rid: str, repo: str, pr: str) -> str:
     """The cancel of a run by hand: ``rerun``'s ``cancel`` form (#1484), under the same budget and
     head boundary as its re-run."""

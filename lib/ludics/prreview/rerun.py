@@ -1,6 +1,8 @@
 """``pr-review.sh rerun <pr> [<run-id>... [--all]]``, ``rerun <pr> cancel <run-id>...``: the PR
 head's workflow runs, and the re-run of the failed jobs of the ones named (with ``--all``, of every
-job), or their cancel, inside the polling budget (ludics#1111, #1484).
+job), or their cancel, inside the polling budget (ludics#1111, #1484). ``rerun tip <owner/name>
+<branch> [<run-id>... [--all]]``: the same listing and re-run for a branch tip's runs (#1489,
+THE TIP FORM below).
 
 Why. In the OCANNL wave of 2026-11-11 the fleet's one token reached 0 of 5000 core requests with
 20 PRs open during an apt-mirror outage. The budget's hold worked for every ``pr-review.sh``
@@ -72,6 +74,18 @@ one refused id sends nothing. Not read: which jobs failed, whether a job is advi
 run's attempt as a limit (it is printed; ``merge --wait --rerun-failed-once`` is the path that
 re-runs once and stops).
 
+THE TIP FORM (#1489), for a run that is no PR's: what ``base`` names when a branch's tip is left
+with only a cancelled run (two pushes raced into its concurrency group). The head is the branch's
+tip, read in this call from ``repos/R/commits/<branch>`` (the read ``base`` takes the tip from),
+and the run list is ``actions/runs?head_sha=<tip>&branch=<branch>``. BOUNDARY, the PR form's (a)
+with the tip for the head: a run id is re-run only when that list holds it, so a run of an older
+commit of the branch, or of the same commit on another branch, is refused, every id checked before
+any write; (b) and (c) and ``--all`` are as above. It does not cancel (``cancel`` is refused before
+any read: a run in flight at the tip is the branch's answer to come), and it has no recovery reads
+(``jobs``, ``failed-jobs``, ``job-log``, ``wait``), which revalidate a PR's head. Not read: the
+run's event, and whether the tip moves between the read and the write (the next ``base`` judges the
+new tip). The verdict of its re-run is ``base <owner/name> <branch> --wait``'s to read.
+
 THE BUDGET. All calls are own calls (``GhSession.retry``): the PR head, its runs,
 jobs and logs (reads), and each re-run or cancel (a write). Except for the read-only ``wait`` observer
 described above, under a hold no call is made and it exits 3 at once, saying when the hold ends; a write is never repeated on an
@@ -97,12 +111,14 @@ from ludics import cli
 from ludics.prreview.budget import budget_dir, pause, sleep_for_poll
 from ludics.prreview.clock import clock_from_env
 from ludics.prreview.checkruns import conclusion_class, newest_first_lines
-from ludics.prreview.core import GhFailed, GhOk, GhRefusedOwn, GhSession, GhUnanswered, api_rejection, die, fail, pr_arg
+from ludics.prreview.core import (
+    GhFailed, GhOk, GhRefusedOwn, GhSession, GhUnanswered, api_rejection, die, fail, parse_ref, pr_arg,
+)
 from ludics.prreview.knobs import INTMAX, checks_timing, is_digits
 from ludics.prreview.runners import cancel_args, gh_text, rerun_args
-from ludics.prreview.shtext import herestring_lines, placeholder, tab_fields
+from ludics.prreview.shtext import encode_ref, herestring_lines, placeholder, tab_fields
 
-USAGE = "usage: rerun <pr> [<run-id>... [--all]]; cancel <run-id>..."
+USAGE = "usage: rerun <pr> [<run-id>... [--all]]; cancel <run-id>...; rerun tip <owner/name> <branch> [<run-id>... [--all]]"
 ESCAPES_FLAG = "--allow-escape-sequences"
 
 # The run statuses ``cancel`` takes as in flight: a fail-closed allowlist, so an unread status
@@ -180,11 +196,21 @@ def _unread(session: GhSession, what: str) -> NoReturn:
 def run(session: GhSession, args: list[str]) -> int:
     if not args or not args[0]:
         die(USAGE)
-    if len(args) > 1 and args[1] in ("jobs", "failed-jobs", "job-log", "wait"):
+    tip = args[0] == "tip"
+    if tip:
+        # ``owner/name#1`` is parse_ref's own check of a repository name, the whole of it.
+        if len(args) < 3 or parse_ref(f"{args[1]}#1") is None or not args[2] or args[2].startswith("-"):
+            die(f"rerun: tip names <owner/name> <branch>; {USAGE}")
+        ids = args[3:]
+    elif len(args) > 1 and args[1] in ("jobs", "failed-jobs", "job-log", "wait"):
         return recovery_read(session, args)
-    ids = args[1:]
+    else:
+        ids = args[1:]
     action: Action = "failed"
     if ids and ids[0] == "cancel":
+        if tip:
+            die("rerun: tip re-runs a branch tip's finished runs and never cancels one: a run in flight"
+                f" there is the branch's answer to come; {USAGE}")
         action, ids = "cancel", ids[1:]
         if not ids:
             die(f"rerun: cancel names at least one run id; {USAGE}")
@@ -199,21 +225,39 @@ def run(session: GhSession, args: list[str]) -> int:
             die(f"rerun: a run id is a number, got '{rid}'; {USAGE}")
     if len(set(ids)) != len(ids):
         die(f"rerun: a run id is named twice; {USAGE}")
-    target = pr_arg(args[0], session.config.repo, session)
-    repo, pr = target.repo, target.num
-    head = session.retry("read", ["api", f"repos/{repo}/pulls/{pr}", "--jq", '.head.sha // "-"'])
-    if not isinstance(head, GhOk) or head.stdout in ("", "-"):
-        _unread(session, f"{repo}#{pr}'s head")
-    sha = head.stdout
+    if tip:
+        repo, branch = args[1], args[2]
+        label = f"{repo} {branch}"
+        lister = f"pr-review.sh rerun tip {shlex.quote(repo)} {shlex.quote(branch)}"
+        verdict = f"pr-review.sh base {shlex.quote(repo)} {shlex.quote(branch)} --wait"
+        head = session.retry("read", ["api", f"repos/{repo}/commits/{encode_ref(branch)}", "--jq", '.sha // "-"'])
+        if not isinstance(head, GhOk) or head.stdout in ("", "-"):
+            _unread(session, f"{repo} {branch}'s tip")
+        sha = head.stdout
+        whose = f"{label}'s tip {sha[:8]}"
+        query = f"head_sha={sha}&branch={encode_ref(branch)}"
+    else:
+        target = pr_arg(args[0], session.config.repo, session)
+        repo, pr = target.repo, target.num
+        label = f"{repo}#{pr}"
+        lister = f"pr-review.sh rerun {label}"
+        verdict = f"pr-review.sh checks {label} --wait"
+        head = session.retry("read", ["api", f"repos/{repo}/pulls/{pr}", "--jq", '.head.sha // "-"'])
+        if not isinstance(head, GhOk) or head.stdout in ("", "-"):
+            _unread(session, f"{label}'s head")
+        sha = head.stdout
+        whose = f"{label}'s head {sha[:8]}"
+        query = f"head_sha={sha}"
     listed = session.retry(
-        "read", ["api", "--paginate", f"repos/{repo}/actions/runs?head_sha={sha}&per_page=100", "--jq", RUNS_JQ]
+        "read", ["api", "--paginate", f"repos/{repo}/actions/runs?{query}&per_page=100", "--jq", RUNS_JQ]
     )
     if not isinstance(listed, GhOk):
-        _unread(session, f"the workflow runs of {repo}#{pr} @{sha[:8]}")
+        _unread(session, f"the workflow runs of {label} @{sha[:8]}")
     runs = parse_runs(listed.stdout)
     by_id = {r.rid: r for r in runs}
     if not ids:
-        cli.say(f"rerun {repo}#{pr} @{sha[:8]}: {len(runs)} workflow run(s) on the head; none re-run (name run ids to re-run)")
+        cli.say(f"rerun {label} @{sha[:8]}: {len(runs)} workflow run(s) on the {'tip' if tip else 'head'};"
+                " none re-run (name run ids to re-run)")
         for r in runs:
             why = r.refusal()
             mark = "re-runnable" if not why else "not re-run"
@@ -225,7 +269,7 @@ def run(session: GhSession, args: list[str]) -> int:
         found = by_id.get(rid)
         why = "" if found is None else found.cancel_refusal() if action == "cancel" else found.refusal()
         if found is None:
-            refused.append(f"run {rid} is not a workflow run of {repo}#{pr}'s head {sha[:8]}")
+            refused.append(f"run {rid} is not a workflow run of {whose}")
         elif why:
             refused.append(f"run {rid} ({found.name}): {why}")
     done = "cancelled" if action == "cancel" else "re-run"
@@ -233,7 +277,7 @@ def run(session: GhSession, args: list[str]) -> int:
         fail(
             1,
             f"rerun: REFUSING, nothing was {done}: {'; '.join(refused)}.",
-            f"`pr-review.sh rerun {repo}#{pr}` lists the head's runs.",
+            f"`{lister}` lists the {'tip' if tip else 'head'}'s runs.",
         )
     sent = 0
     noun = "cancel(s)" if action == "cancel" else "re-run(s)"
@@ -248,7 +292,7 @@ def run(session: GhSession, args: list[str]) -> int:
                 sent += 1
                 what = {"failed": "its failed jobs re-run", "all": "every job re-run", "cancel": "cancelled"}[action]
                 cli.say(
-                    f"rerun {repo}#{pr} @{sha[:8]}: run {rid} ({found.name},"
+                    f"rerun {label} @{sha[:8]}: run {rid} ({found.name},"
                     f" {found.status if action == 'cancel' else found.conclusion}, attempt"
                     f" {found.attempt or '?'}): {what} — {command}"
                 )
@@ -264,20 +308,20 @@ def run(session: GhSession, args: list[str]) -> int:
                 fail(
                     3,
                     f"rerun: `{command}` failed ({session.err_line()}) and may have landed.{after}",
-                    f"Read `pr-review.sh rerun {repo}#{pr}` (its {'status' if action == 'cancel' else 'attempt'})"
+                    f"Read `{lister}` (its {'status' if action == 'cancel' else 'attempt'})"
                     " before repeating it.",
                 )
             case _:
                 assert_never(result)
     if action == "cancel":
-        target = shlex.quote(f"{repo}#{pr}")
+        target = shlex.quote(label)
         waits = "; ".join(f"pr-review.sh rerun {target} wait {rid}" for rid in ids)
         cli.say(
-            f"rerun {repo}#{pr}: await the cancel with: {waits};"
+            f"rerun {label}: await the cancel with: {waits};"
             f" then re-run with: pr-review.sh rerun {target} {' '.join(ids)}"
         )
     else:
-        cli.say(f"rerun {repo}#{pr}: await the verdict with: pr-review.sh checks {repo}#{pr} --wait")
+        cli.say(f"rerun {label}: await the verdict with: {verdict}")
     cli.say(f"rerun: head={sha} sent={sent}")
     return 0
 

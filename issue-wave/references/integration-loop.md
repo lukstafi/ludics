@@ -35,8 +35,8 @@ loop's verdict is the tip's own run, or an integration record at it: a `base --w
 absence (a tip with no run of its own, past the grace) reports an older commit's verdict, which
 judges no merge the tip added. Which source judges a tip whose workflow no longer runs on push is
 said in SKILL.md's *Base gate*. Two pushes racing into a workflow's concurrency group can leave the
-tip with only a `cancelled` run; `base --wait` reads that as no verdict, never green, and `gh run
-rerun <its id> --repo <owner/repo>` puts the tip back in line.
+tip with only a `cancelled` run; `base --wait` reads that as no verdict, never green, and names
+the `rerun tip` command that puts the tip back in line.
 
 ### The cc loop owns a slot of a pinned home box and yields only to measurement
 
@@ -77,10 +77,11 @@ to that fix and verified at the tip instead: no halt and no rerun at the red SHA
 run, on that backend for a GPU red, judges the tip, and starts at once since the tip has moved.
 Only a red there takes the path below: a run that predates the merged fix of a known flake is
 not a regression to re-prove. Without such a merge, in order:
-1. **Rerun the failed jobs once**, to rule out a flake. For a CI red: `gh run rerun <run id>
-   --failed --repo <owner/repo>` (without `--failed` when the report names no failed job, a
-   startup failure). The rerun is a new attempt, so judge that attempt and not the red already
-   read: once `gh run view <run id> --repo <owner/repo> --json attempt` shows the attempt gone
+1. **Rerun the failed jobs once**, to rule out a flake. For a CI red: `pr-review.sh rerun tip
+   <owner/repo> <branch> <run id>` (with `--all` when the report names no failed job, a startup
+   failure); it refuses a run that is no longer the tip's, whose new tip's own run, awaited with
+   `base --wait`, is then the rerun. The rerun is a new attempt, so judge that attempt and not the
+   red already read: once `pr-review.sh rerun tip <owner/repo> <branch>` lists the attempt gone
    up, await it with `pr-review.sh retry run watch <owner/repo>#<run id>`. Green, it was a
    flake: `resume-launches` on the integration loop's next green verdict, which is about the
    CURRENT tip by the rule above (the tip's own run, or an integration record at it), so every

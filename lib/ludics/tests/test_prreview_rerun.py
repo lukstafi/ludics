@@ -38,6 +38,7 @@ class Gh:
     jobs: str = '{"id":201,"name":"build","status":"completed","conclusion":"failure"}\n{"id":202,"name":"docs","status":"completed","conclusion":"success"}'
     runs: str = ""
     head: proc.Completed = field(default_factory=lambda: proc.Completed(0, HEAD + "\n", ""))
+    tip: proc.Completed = field(default_factory=lambda: proc.Completed(0, HEAD + "\n", ""))
     listed: proc.Completed | None = None
     writes: dict[str, proc.Completed] = field(default_factory=lambda: dict[str, proc.Completed]())
     calls: list[list[str]] = field(default_factory=lambda: list[list[str]]())
@@ -61,6 +62,10 @@ class Gh:
             return proc.Completed(0, self.jobs, "")
         if f"actions/runs?head_sha={HEAD}" in joined:
             return self.listed or proc.Completed(0, self.runs + "\n" if self.runs else "", "")
+        if "actions/runs?head_sha=" in joined:
+            return proc.Completed(0, "", "")  # another commit's runs: none of the ones set
+        if "/commits/" in joined and ".sha" in joined:
+            return self.tip
         if "pulls/7" in joined and ".head.sha" in joined:
             return self.head
         raise AssertionError(f"no answer for gh {joined}")
@@ -294,6 +299,66 @@ class Rerun(unittest.TestCase):
                 self.assertIn("REFUSING, nothing was re-run", err)
                 self.assertIn(why, err)
                 self.assertEqual(gh.sent(), [], "no write")
+
+    # #1489: the tip form, what ``base`` names for a branch tip left with only a cancelled run.
+    def test_tip_reruns_a_run_of_the_branch_tip(self) -> None:
+        for branch, encoded in (("main", "main"), ("claude/w 1", "claude/w%201")):
+            for flags, sent in (([], ["--failed"]), (["--all"], [])):
+                gh = Gh(runs=row("101", conclusion="cancelled"))
+                rc, out, err = rerun_with(gh, "tip", "o/r", branch, "101", *flags)
+                with self.subTest(branch=branch, flags=flags):
+                    self.assertEqual(rc, 0, out + err)
+                    self.assertIn(["api", f"repos/o/r/commits/{encoded}", "--jq", '.sha // "-"'], gh.calls)
+                    self.assertIn(["api", "--paginate",
+                                   f"repos/o/r/actions/runs?head_sha={HEAD}&branch={encoded}&per_page=100",
+                                   "--jq", rerun.RUNS_JQ], gh.calls, "the tip's runs on that branch only")
+                    self.assertEqual(gh.sent(), [["run", "rerun", "101", *sent, "--repo", "o/r"]])
+                    self.assertIn(f"rerun o/r {branch} @{HEAD[:8]}: run 101 (ci, cancelled, attempt 1):", out)
+                    self.assertIn(f"await the verdict with: pr-review.sh base o/r {shlex.quote(branch)} --wait", out)
+                    self.assertEqual(out.splitlines()[-1], f"rerun: head={HEAD} sent=1")
+        gh = Gh(runs=row("101", conclusion="cancelled"))
+        rc, out, err = rerun_with(gh, "tip", "o/r", "main")
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("1 workflow run(s) on the tip; none re-run", out)
+        self.assertIn("  run 101  ci  (pull_request)  completed/cancelled  attempt 1  re-runnable", out)
+        self.assertEqual(gh.sent(), [])
+
+    def test_tip_refuses_a_run_that_is_not_the_tips_before_any_write(self) -> None:
+        moved = "fedcba9876543210fedcba9876543210fedcba98"
+        for name, tip, ids, why in (
+            ("an older commit's run", HEAD, ["999"], "run 999 is not a workflow run of o/r main's tip 01234567"),
+            ("the tip moved off the run", moved, ["101"], "run 101 is not a workflow run of o/r main's tip fedcba98"),
+            ("one of two ids", HEAD, ["101", "999"], "run 999 is not a workflow run"),
+            ("a green run of the tip", HEAD, ["102"], "run 102 (ci): it concluded success"),
+        ):
+            gh = Gh(runs=row("101", conclusion="cancelled") + "\n" + row("102", conclusion="success"),
+                    tip=proc.Completed(0, tip + "\n", ""))
+            rc, out, err = rerun_with(gh, "tip", "o/r", "main", *ids, "--all")
+            with self.subTest(name):
+                self.assertEqual(rc, 1, out + err)
+                self.assertIn("REFUSING, nothing was re-run", err)
+                self.assertIn(why, err)
+                self.assertIn("`pr-review.sh rerun tip o/r main` lists the tip's runs.", err)
+                self.assertEqual(gh.sent(), [], "no write")
+
+    def test_tip_usage_and_cancel_are_refused_before_any_read(self) -> None:
+        for args in (("tip",), ("tip", "o/r"), ("tip", "o/r", ""), ("tip", "o", "main"), ("tip", "o/r#7", "main"),
+                     ("tip", "o/r", "--all", "101"), ("tip", "o/r", "main", "cancel", "101"),
+                     ("tip", "o/r", "main", "jobs", "101"), ("tip", "o/r", "main", "--all")):
+            gh = Gh(runs=row("101", "in_progress", "pending"))
+            rc, out, err = rerun_with(gh, *args)
+            with self.subTest(args=args):
+                self.assertEqual(rc, 2, out + err)
+                self.assertEqual(gh.calls, [], "nothing read")
+        rc, _, err = rerun_with(Gh(), "tip", "o/r", "main", "cancel", "101")
+        self.assertIn("never cancels one", err)
+
+    def test_tip_unread_is_three_and_sends_nothing(self) -> None:
+        gh = Gh(runs=row("101", conclusion="cancelled"), tip=proc.Completed(1, "", "gh: Bad Gateway (HTTP 502)\n"))
+        rc, out, err = rerun_with(gh, "tip", "o/r", "main", "101")
+        self.assertEqual(rc, 3, out + err)
+        self.assertIn("could not read o/r main's tip", err)
+        self.assertEqual(gh.sent(), [])
 
     def test_cancel_cancels_an_unfinished_head_run(self) -> None:
         for status in ("queued", "in_progress", "waiting", "requested", "pending"):
