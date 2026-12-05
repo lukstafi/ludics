@@ -162,15 +162,14 @@ mkdir -p "$OUT_CLAUDE"
 ~/ludics/scripts/py -c '
 import sys
 from ludics import claude, proc
-prompt, co, pair_dir, out, err = sys.argv[1:6]
+prompt, co, pair_dir = sys.argv[1:4]
 argv = claude.readonly_argv("opus", claude.BuiltinTools("Read,Grep,Glob")) + ["--add-dir", pair_dir]
 with open(prompt, "rb") as p:
     done = proc.run_tool("claude", argv, cwd=co, stdin=p.fileno())
-for path, text in ((out, done.stdout), (err, done.stderr)):
-    with open(path, "w", encoding="utf-8", errors="surrogateescape", newline="") as f:
-        f.write(text)
+sys.stdout.buffer.write(done.stdout.encode("utf-8", "surrogateescape"))
+sys.stderr.buffer.write(done.stderr.encode("utf-8", "surrogateescape"))
 sys.exit(done.rc)
-' "$OUT_CLAUDE/prompt.md" "$CO" "$PAIR_DIR" "$OUT_CLAUDE/run.json" "$OUT_CLAUDE/claude.err"
+' "$OUT_CLAUDE/prompt.md" "$CO" "$PAIR_DIR" > "$OUT_CLAUDE/run.json" 2> "$OUT_CLAUDE/claude.err"
 ```
 
 ## 4. Unblind and read the result
