@@ -38,6 +38,10 @@ once: it is a verdict. The workflows read are the repository's ACTIVE ones (``Ba
 a disabled one (``disabled_manually``, ``disabled_inactivity``, ...) can create no run, so it has
 no verdict to wait for and is no newcomer; one whose ``state`` is missing counts as active.
 (``--last-green`` still reads every workflow: its question is about runs already made.)
+A workflow whose newest run is the tip's own, completed ``cancelled`` (two pushes raced into its
+concurrency group), with no judged run of the tip in the rows read and not released by ``--advisory-red``,
+gets a note naming the budgeted whole-run re-run of that run, ``rerun tip`` (rerun.py, #1489):
+nothing else will judge the tip.
 
 Stdout: the verdict line, then one line per workflow (and its notes). Exit: 0 green (an interim
 green under --interim included); 1 red; 2 usage or configuration; 3 UNKNOWN (a read the verdict
@@ -146,6 +150,7 @@ from ludics.prreview.ere import Matcher
 from ludics.prreview.gate import GateConfig, Gate, load_gate_config
 from ludics.prreview.workflows import Reads
 from ludics.prreview.checkruns import conclusion_class, newest_first
+from ludics.prreview.runners import tip_whole_run_advice
 from ludics.prreview.budget import pause, sleep_for_poll
 from ludics.prreview.clock import Clock, FuncClock, age_of, clock_from_env
 from ludics.prreview.shtext import encode_ref, herestring_lines, tab_fields
@@ -1765,7 +1770,7 @@ class Wait:
             elif rnd.inflight == 0 and rnd.nogo_at_tip > 0 and now - grace_from >= grace:
                 waited_note = ("(the tip's newest run completed stopped-not-judged and no replacement"
                                " appeared within the grace — NOT absence and NOT a verdict: re-run the"
-                               " workflow)")
+                               " workflow; a cancelled run's note names the command)")
                 no_tip_verdict = True
                 break
             if not now - started < wait_for:
@@ -2010,6 +2015,18 @@ class Wait:
                 rnd.nogo_at_tip += 1
             # The newest JUDGED run carries the verdict; a stopped run over it is context.
             stopped_note = ""
+            # #1489: the tip's newest run of the workflow, completed and cancelled (two pushes raced
+            # into its concurrency group), with nothing later in flight and no judged run of the tip
+            # anywhere in the rows read (a branch reset back to an older SHA leaves that commit's
+            # judged run below another commit's): only a re-run of it judges the tip, so the report
+            # names the budgeted command.
+            tip_rerun = ""
+            if (status == "completed" and tip and f.csha == tip and f.concl == "cancelled"
+                    and f.crun and not released
+                    and not any(r.wid == f.wfid and r.head_sha == tip and r.status == "completed"
+                                and r.conclusion in _JUDGED for r in raw)):
+                tip_rerun = (f"           (the tip's own run was cancelled; put the tip back in line with:"
+                             f" {tip_whole_run_advice(f.crun, repo, branch)})\n")
             crun, cattempt = f.crun, f.cattempt
             if released:
                 out.append(f"  advisory-stopped  {name} — {concl} at {csha[:8]} ({cwhen}), stopped only in"
@@ -2072,7 +2089,7 @@ class Wait:
             if stopped_standing:
                 stopped_note += (f"           (the tip's cancelled run is not stopped only in advisory jobs:"
                                  f" {stopped_standing})\n")
-            out.append(stopped_note + trig_note)
+            out.append(stopped_note + tip_rerun + trig_note)
             # A released tip run is the tip's verdict, so no history past it is needed.
             if f.wfid in rnd.exhausted_wids and not released:
                 rnd.exhausted.append(name)
