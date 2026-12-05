@@ -691,14 +691,14 @@ class Prep(WaveDirCase):
         self.write("tasks/t42b.md", "# Task @@T@@: @@ISSUE@@\n")
         staged = os.path.join(self.dir, "repo-worktrees", "w1-42-cpu")
         # A stage gpu prepared on gpu-box first, the leg suffix gpu added after: the leg lands on it.
-        board = {"tasks": [{"task": "t42b", "fields": {"worker": "w1-42-gpu", "agent_host": "gpu-box",
-                                                        "worktree": "/home/u/repo-worktrees/w1-42-gpu"}}]}
+        fields = {"worker": "w1-42-gpu", "agent_host": "gpu-box", "worktree": "/home/u/repo-worktrees/w1-42-gpu"}
+        board: dict[str, Any] = {"tasks": [{"task": "t42b", "fields": fields}]}
         with self.world(board=board):
             rc, out, _ = self.prep("t42", "--base", "main", "--legs", "gpu-box")
         self.assertEqual(rc, 1)
         self.assertIn("WAVE PREP REFUSED t42: the worktree /home/u/repo-worktrees/w1-42-gpu on gpu-box is task t42b's", out)
         self.assert_made_nothing(out)
-        board["tasks"][0]["fields"]["agent_host"] = "far"
+        fields["agent_host"] = "far"
         with self.world(board=board):
             self.assertEqual(self.prep("t42", "--base", "main", "--legs", "gpu-box")[0], 0, "the same path on another box is no collision")
         self.shim_calls.clear()
