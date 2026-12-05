@@ -6,6 +6,7 @@ import contextlib
 import io
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -348,6 +349,52 @@ class AnchorFacts(unittest.TestCase):
             got = parse(off)
             self.assertEqual((got.leases, got.halt.state), (None, "unread"), off)
             self.assertIn("not the lease/halt protocol", got.why)
+
+
+class LeaseFactsShell(unittest.TestCase):
+    """lease.py's THE ABSENCE RULE and THE LEASE FACTS (``lease_facts``, ludics#1462), the shell itself
+    over a scratch leases directory, under every bash the box has."""
+
+    def facts(self, root: str) -> list[str]:
+        """Each bash's ``lease_facts`` lines and status, then ``leases_read``'s, as one list per shell."""
+        script = (f"ANCHOR_STATE={shlex.quote(root)}\n" + lease.LEASES
+                  + 'lease_facts; echo "facts=$?"; leases_read; echo "read=$?"\n')
+        outs = {subprocess.run([bash, "-s"], input=script, capture_output=True, text=True, check=True).stdout
+                for bash in ("bash", "/bin/bash") if shutil.which(bash)}
+        self.assertEqual(len(outs), 1, outs)
+        return outs.pop().splitlines()
+
+    def test_each_entry_reads_is_unread_or_is_nothing(self) -> None:
+        root = os.path.realpath(tempfile.mkdtemp(prefix="ludics-lease-facts."))
+        self.addCleanup(shutil.rmtree, root)
+        leases = os.path.join(root, "leases")
+        self.assertEqual(self.facts(root), ["facts=0", "read=0"], "no leases directory is no leases")
+        for name in ("a", "b", "empty", "dangling", "dir"):
+            os.makedirs(os.path.join(leases, name))
+        with open(os.path.join(leases, "a", "lease"), "w") as f:
+            f.write("host=h\tone\ntoken=SEKRIT\nsince=2026-12-05T00:00:00Z\nrepo=o/a\nrepo=o/b\n")
+        os.symlink("../a/lease", os.path.join(leases, "b", "lease"))   # a link to a readable lease reads
+        with open(os.path.join(leases, ".claim.1"), "w"):                  # a claim's staging file is no lease
+            pass
+        self.assertEqual(self.facts(root), ["live\ta\th one\t2026-12-05T00:00:00Z\to/a\to/b",
+                                            "live\tb\th one\t2026-12-05T00:00:00Z\to/a\to/b", "facts=0", "read=0"],
+                         "the token never leaves the file, a tab in a value is folded, an empty directory is nothing")
+        os.symlink("nowhere", os.path.join(leases, "dangling", "lease"))
+        os.mkdir(os.path.join(leases, "dir", "lease"))
+        self.assertEqual(self.facts(root)[2:], ["unread\tdangling", "unread\tdir", "facts=0", "read=1"])
+        if os.geteuid() != 0:
+            os.chmod(os.path.join(leases, "a", "lease"), 0)
+            os.chmod(os.path.join(leases, "empty"), 0)
+            try:
+                self.assertEqual(self.facts(root), ["unread\ta", "unread\tb", "unread\tdangling", "unread\tdir",
+                                                    "unread\tempty", "facts=0", "read=1"],
+                                 "a file that cannot be read, and a directory that cannot be searched, are unread")
+                os.chmod(leases, 0)
+                self.assertEqual(self.facts(root), ["facts=1", "read=1"], "a leases directory that cannot be searched fails")
+            finally:
+                os.chmod(leases, 0o755)
+                os.chmod(os.path.join(leases, "empty"), 0o755)
+                os.chmod(os.path.join(leases, "a", "lease"), 0o644)
 
 
 class CommandLine(unittest.TestCase):

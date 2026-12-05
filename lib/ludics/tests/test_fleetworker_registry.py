@@ -236,6 +236,57 @@ class Registry(RegistryCase):
             self.assertEqual(self.call("list", bad, boxes=roster)[0], 1, bad)
 
 
+class LeaseFacts(RegistryCase):
+    """ANOTHER WAVE'S RECORD and the integration run's lease from THE LEASE FACTS alone (ludics#1462):
+    the leases directory is there and empty, so a registry that read lease files would find no wave."""
+
+    FACTS = "live\tmine\tme\t2026-12-01\to/a\to/b\nlive\ttheirs\tthem\t2026-12-02\to/c"
+
+    def setUp(self) -> None:
+        super().setUp()
+        os.mkdir(os.path.join(self.root, "leases"))
+
+    def as_lease(self, lease: str | None, facts: str | None) -> Any:
+        env = {key: value for key, value in os.environ.items() if key not in ("FLEET_LEASE", "FLEET_LEASES")}
+        if lease is not None:
+            env["FLEET_LEASE"] = os.path.join(self.root, "leases", lease)
+        if facts is not None:
+            env["FLEET_LEASES"] = facts
+        return mock.patch.dict(os.environ, env, clear=True)
+
+    def test_another_live_leases_repository_is_refused_however_cased(self) -> None:
+        with self.as_lease("mine", self.FACTS):
+            rc, _, err = self.call("reserve", request("c-1", repository="O/C", issue="O/C#1"))
+            self.assertEqual(self.call("reserve", request("a-1", repository="o/a", issue="o/a#1"))[0], 0)
+        self.assertEqual((rc, err), (1, "EXECUTION REFUSED: request c-1 is O/C's, which is in the lease of them since"
+                                        " 2026-12-02 [o/c]: that wave's coordinator owns it\n"))
+
+    def test_an_unread_lease_refuses_what_it_might_hold(self) -> None:
+        with self.as_lease("mine", "live\tmine\tme\ts\to/a\nunread\todd"):
+            rc, _, err = self.call("reserve", request("z-1", repository="o/z", issue="o/z#1"))
+        self.assertEqual(rc, 1, err)
+        self.assertIn("the lease at leases/odd/lease is there and cannot be read, so o/z cannot be shown", err)
+
+    def test_an_integration_run_is_admitted_for_the_callers_repositories_alone(self) -> None:
+        def integration(identity: str, repository: str) -> dict[str, object]:
+            return request(identity, repository=repository, issue=None, transport="coordinator", integration=True)
+        with self.as_lease("mine", self.FACTS):
+            admitted = self.call("reserve", {k: v for k, v in integration("b-int", "O/B").items() if v is not None})
+            refused = self.call("reserve", {k: v for k, v in integration("z-int", "o/z").items() if v is not None})
+        self.assertEqual(admitted[0], 0, admitted[2])
+        self.assertEqual(refused[0], 1)
+        self.assertIn("an integration run is its repository's verdict, and o/z is not in your lease [o/a o/b]", refused[2])
+
+    def test_a_snapshot_that_does_not_decode_refuses_and_a_direct_call_checks_nothing(self) -> None:
+        for facts in (None, "", "live\ttheirs\tthem\ts\to/c", "live\tmine", "live\tmine\tme\ts\nlive\tmine\tme\ts"):
+            with self.subTest(facts=facts), self.as_lease("mine", facts):
+                rc, _, err = self.call("reserve", request("a-1", repository="o/a", issue="o/a#1"))
+                self.assertEqual(rc, 1, err)
+                self.assertIn("the lease facts the mutation prelude exported do not", err)
+        with self.as_lease(None, "not a snapshot at all"):
+            self.assertEqual(self.call("reserve", request("c-1", repository="o/c", issue="o/c#1"))[0], 0)
+
+
 class HeadOf(RegistryCase):
     """ludics-lite#558: a head-of:<branch> request is resolved at its dispatch, never at reserve."""
 

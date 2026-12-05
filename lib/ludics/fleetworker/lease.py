@@ -47,19 +47,50 @@ holder_of() {
     if [ -f "$l" ] && grep -qFx "repo=$1" "$l"; then printf '%s\n' "${l%/lease}"; return 0; fi
   done
 }
-# Whether every lease can be read: the directory searched, and each entry's `lease` either not there
-# at all (no file, no link) or a readable regular file (links to such files work). Anything else --
-# a directory or dangling link in its place, an unreadable file -- leaves its repositories' ownership
-# unknown, which the readers that must know it (claim, the observers' read) take as a refusal.
-leases_read() {
-  local d
+# THE ABSENCE RULE (ludics#1462: written here alone; the shipped stores take its verdicts from
+# FLEET_LEASES). ``lease_entry <dir>`` returns 0 when `<dir>/lease` is a regular file that was read
+# (links to such files work), its content in ``lease_text``; 2 when nothing at all is there (no
+# file, no link) in a searchable `<dir>`; and 1 for anything else -- a directory or dangling link in
+# its place, a file that cannot be read, a `<dir>` that cannot be searched -- which leaves its
+# repositories' ownership unknown.
+lease_entry() {
+  lease_text=
+  [ -x "$1" ] || return 1
+  if [ ! -e "$1/lease" ] && [ ! -L "$1/lease" ]; then return 2; fi
+  [ -f "$1/lease" ] || return 1
+  lease_text=$(cat "$1/lease" 2>/dev/null) || return 1
+}
+# One key's values in ``lease_text`` on one line: several joined by a space, a tab folded to a space.
+lease_text_field() { printf '%s\n' "$lease_text" | sed -n "s/^$1=//p" | tr '\t' ' ' | paste -sd' ' -; }
+# THE LEASE FACTS: one tab-separated line per lease directory, `live <id> <host> <since> <repo>...`
+# for a lease that reads (each repository its own field, in claim order; never its token), and
+# `unread <id>` for one that is there and cannot be read; no line for a directory with nothing at
+# its lease path. Fails, printing nothing, when the leases directory is there and cannot be
+# searched; no leases directory at all is no leases.
+lease_facts() {
+  local d facts= repos
   if [ ! -e "$leases" ] && [ ! -L "$leases" ]; then return 0; fi
   [ -d "$leases" ] && [ -r "$leases" ] && [ -x "$leases" ] || return 1
   for d in "$leases"/*; do
     [ -d "$d" ] || continue
-    [ -x "$d" ] || return 1
-    if [ -e "$d/lease" ] || [ -L "$d/lease" ]; then [ -f "$d/lease" ] && [ -r "$d/lease" ] || return 1; fi
+    lease_entry "$d"
+    case $? in
+      0) repos=$(printf '%s\n' "$lease_text" | sed -n 's/^repo=//p' | tr '\t' ' ' | paste -sd'\t' -)
+         facts="$facts$(printf 'live\t%s\t%s\t%s\t%s' "${d##*/}" "$(lease_text_field host)" "$(lease_text_field since)" "$repos")
+" ;;
+      1) facts="$facts$(printf 'unread\t%s' "${d##*/}")
+" ;;
+    esac
   done
+  printf '%s' "$facts"
+}
+# Whether every lease can be read: THE LEASE FACTS listed with no `unread` line. A lease that is not
+# read leaves its repositories' ownership unknown, which the readers that must know it (claim, the
+# observers' read) take as a refusal.
+leases_read() {
+  local facts
+  facts=$(lease_facts) || return 1
+  ! grep -q '^unread' <<<"$facts"
 }
 lease_repos() { lease_field "$1" repo | paste -sd' ' -; }
 lease_line() { printf '%s since %s [%s]' "$(lease_field "$1" host)" "$(lease_field "$1" since)" "$(lease_repos "$1")"; }
@@ -87,11 +118,13 @@ standing_halt() {
 
 # Far side for the anchor: lease + halt checks. Args: verb label force token [lost [repository]].
 # Prints nothing when the coordinator may proceed; otherwise one refusal line, exit 1, or ``lost``
-# (default 1) when the caller holds no lease: THE LOST LEASE STATUS. A repository outside the
+# (default 1) when the caller holds no lease: THE LOST LEASE STATUS, taken only when every lease was
+# read (an entry that was not may be the caller's own, so its loss is unproven: exit 1). A repository outside the
 # caller's set is an ordinary refusal: its lease stands.
 ANCHOR_GATE = LEASES + HALT_STATE + r"""verb="$1" label="$2" force="$3" token="$4" lost="${5:-1}" repo="${6:-}"
 mine=$(lease_of "$token")
 if [ -z "$mine" ]; then
+  leases_read || { printf '%s\n' "$verb REFUSED $label: cannot read every lease under $leases on $BOX, so whether you still hold one is unknown"; exit 1; }
   echo "$verb REFUSED $label: you hold no coordinator lease on the anchor (\`fleet-worker.sh coordinator\` lists who does) -- \`fleet-worker.sh claim --repos <owner/repo>[,...]\` first"; exit "$lost"
 fi
 if [ -n "$repo" ] && ! grep -qFx "repo=$repo" "$mine/lease"; then
@@ -136,17 +169,24 @@ def mutation_failure_status(rc: int) -> int:
 
 
 # Far side: take the lease lock (shared with claim and release), verify the caller still holds a
-# lease, then run the mutation with ``mine`` its directory, exported as FLEET_LEASE for the shipped
-# stores (the registry reads that wave's halt there, the board store its owner). Args: verb token
+# lease, then run the mutation with ``mine`` its directory, exported as FLEET_LEASE (the registry
+# reads that wave's halt there), and THE LEASE FACTS exported as FLEET_LEASES for the shipped stores,
+# which read every lease's ownership there and open no lease file (ludics#1462). Args: verb token
 # lockwait, then the action's. The lease refusal exits @LOST@: ``lease_mutation`` names it (THE LOST
-# LEASE STATUS); LEASE_MUTATION is 1.
+# LEASE STATUS); LEASE_MUTATION is 1. It is taken only when every lease was read: an entry that was
+# not may be the caller's own, so "no lease" is unproven and refuses with exit 1.
 _LEASE_MUTATION = LEASES + r"""verb="$1" token="$2" lockwait="$3"; shift 3
 mkdir -p "$ANCHOR_STATE" 2>/dev/null; lock="$ANCHOR_STATE/COORDINATOR.lock"
 msg=$(take_lock "$lock" "$lockwait" "$verb FAILED: lease lock on $BOX") || { echo "$msg"; exit 1; }
 trap 'release_lock "$lock"' EXIT
 mine=$(lease_of "$token")
-[ -n "$mine" ] || { echo "$verb REFUSED fleet: you hold no coordinator lease (adopted since your gate?)"; exit @LOST@; }
+if [ -z "$mine" ]; then
+  leases_read || { echo "$verb REFUSED fleet: cannot read every lease under $leases on $BOX, so whether you still hold one is unknown"; exit 1; }
+  echo "$verb REFUSED fleet: you hold no coordinator lease (adopted since your gate?)"; exit @LOST@
+fi
 export FLEET_LEASE="$mine"
+FLEET_LEASES=$(lease_facts) || { echo "$verb REFUSED fleet: cannot search the leases under $leases on $BOX"; exit 1; }
+export FLEET_LEASES
 """
 
 

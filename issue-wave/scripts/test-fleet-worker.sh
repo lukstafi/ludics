@@ -1613,8 +1613,26 @@ for shape in unreadable directory dangling; do
   expect "a lease entry that is $shape refuses every claim" 1 "CLAIM FAILED: cannot read every lease under .* so no repository can be shown free" -- "${B[@]}" claim --repos example/other
   expect "...and status --json reads the leases as unread, exit 3" 3 '"leases": null' -- env -u FLEET_COORDINATOR "$FW" status --json
   expect "...and coordinator says so, never nobody" 1 "COORDINATOR: cannot read every lease under" -- "${B[@]}" coordinator
+  if [ "$shape" = unreadable ]; then
+    # The entry not read may be the holder's own lease, so its loss is unproven: exit 1, never the
+    # lost lease status, from the mutation prelude and the gate alike (ludics#1462).
+    expect "...and its holder's lease mutation refuses with exit 1, never the lost lease status" 1 \
+      "^BOARD REFUSED fleet: cannot read every lease under .* so whether you still hold one is unknown$" -- \
+      "$FW" --lease-status board set --create --new-row lt t1 state=pending
+    expect "......and so does its gate" 1 "^GATE REFUSED native-worker: cannot read every lease under .* so whether you still hold one is unknown$" -- \
+      "$FW" --lease-status gate --target-repo example/project
+  else
+    # Only a store that needs the unread lease's facts refuses (THE LEASE FACTS, ludics#1462).
+    expect "...yet its holder still halts the fleet beside it" 0 "^HALTED fleet-wide: " -- "$FW" halt --fleet "beside an unread lease"
+    "$FW" resume-launches --fleet >/dev/null
+    expect "...and writes its own board" 0 "^BOARD SET lt: " -- "$FW" board set --create --new-row lt t1 state=pending
+    rm -f "$ISSUE_WAVE_STATE/boards/lt.json"
+  fi
   chmod 644 "$held/lease"; rm -rf "${odd:?}"
 done
+rm -f "$ISSUE_WAVE_STATE/boards/lt.json"
+expect "with every lease read and none the holder's, its lease mutation exits the lost lease status" 6 \
+  "^BOARD REFUSED fleet: you hold no coordinator lease" -- "${B[@]}" --lease-status board set --create --new-row lt t1 state=pending
 "$FW" release >/dev/null
 
 # Project-set leases (ludics#1429): coordinators with disjoint sets hold leases side by side.
