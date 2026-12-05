@@ -1007,7 +1007,7 @@ def _name_spans(text: str, names: tuple[str, ...]) -> list[tuple[int, int]]:
     for start, name_end in found:
         if merged and start <= merged[-1][1]:
             if name_end > merged[-1][1]:
-                # The tail starts past every earlier span's end, so tails are read once: O(n).
+                # Only a name reaching past the union's end extends it, from its own end.
                 merged[-1] = (merged[-1][0], _tail_end(text, name_end))
             continue
         merged.append((start, _tail_end(text, name_end)))

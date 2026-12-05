@@ -445,8 +445,12 @@ class TestScrubAndSides(unittest.TestCase):
                         self.assertGreaterEqual(hits, 1, raw)
                         self.assertTrue(out.startswith("See ") and out.endswith(" here."), (raw, out))
                         low = out.lower()
-                        for leak in roots + own_versions:
-                            if leak in spelled.lower():
+                        # No family root may appear anywhere in the output, whichever part of
+                        # the token brought it (Codex-6.2-sol carries sol in its suffix).
+                        for leak in roots:
+                            self.assertNotIn(leak, low, f"{leak!r} survived {raw!r} -> {out!r}")
+                        for leak in own_versions:
+                            if leak in f"{spelled}{post}".lower():
                                 self.assertNotIn(leak, low, f"{leak!r} survived {raw!r} -> {out!r}")
                         if fragment is not None:
                             self.assertNotIn(fragment, low, f"{fragment!r} survived {raw!r} -> {out!r}")
