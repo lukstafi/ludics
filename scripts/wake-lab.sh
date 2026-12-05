@@ -11,7 +11,9 @@
 #                                         wake the named boxes (all: every box in the endpoint map)
 #   wake-lab.sh --wait [--wsl] rog        wake, then poll until configured OS answers, and on a
 #                                         linux box until its own ssh to the anchor works too
-#                                         (WAKE_LAB_ANCHOR, default mac-studio; "the anchor leg")
+#                                         (WAKE_LAB_ANCHOR, default mac-studio; "the anchor leg");
+#                                         exit 3 (NEEDS A PERSON) when only boxes with no waking
+#                                         NIC are left down, at once when every box named is one
 #   wake-lab.sh --wait --restart-wsl rog  ...and start WSL from a FRESH VM (wsl --shutdown first)
 #   wake-lab.sh status [box...]           per-box reachability and reached OS, whether each lab lock
 #                                         is really held, and the box's execution reservations
@@ -1127,7 +1129,7 @@ wake() { # wake <box>
   macs=$(mac_of "$name") || { echo "unknown machine: $name" >&2; return 1; }
   if ! eth_mac_of "$name" >/dev/null 2>&1; then
     echo "  $name has no waking NIC (eth_mac_of) in the site file; wake it manually (none of its NICs wakes on LAN)"
-    return 1
+    return 3
   fi
   for mac in $macs; do
     if err=$(soap_checked $HOSTS_CTL $HOSTS_SVC X_AVM-DE_WakeOnLANByMACAddress \
@@ -2020,8 +2022,26 @@ case "$VERB" in
     ;;
   wake)
     wake_rc=0
-    for t in "${TARGETS[@]}"; do echo "$t:"; wake "$t" || wake_rc=1; done
+    MANUAL=" "   # the boxes wake() found no waking NIC for: only a person brings one up (ludics#1475)
+    for t in "${TARGETS[@]}"; do
+      echo "$t:"; wake "$t"; r=$?
+      [ "$r" = 3 ] && MANUAL="$MANUAL$t "
+      [ "$r" = 0 ] || wake_rc=1
+    done
     if [ "$WAIT" = 1 ]; then
+      # NEEDS A PERSON, exit 3 (ludics#1475): every box named has no waking NIC and none answers, so
+      # nothing this script sends can bring one up, and the boot wait is skipped. A caller (wave
+      # drive) reads the status, never this line, to tell "ask a person" from "the wake failed".
+      down=""
+      for t in "${TARGETS[@]}"; do
+        [[ "$MANUAL" == *" $t "* ]] || { down=""; break; }
+        is_up "$t" && { down=""; break; }
+        down="${down:+$down }$t"
+      done
+      if [ -n "$down" ]; then
+        echo "NEEDS A PERSON: $down has no waking NIC and does not answer; a person must wake it by hand"
+        exit 3
+      fi
       echo "waiting for boot..."
       wait_for "${TARGETS[@]}"; rc=$?
       mac_rc=0; [ -z "$MAC_FAILED" ] || mac_rc=1
@@ -2070,6 +2090,17 @@ case "$VERB" in
         [ "$anchor_rc" != 0 ] && echo "NOT all up: no ssh to $ANCHOR yet from: $ANCHOR_FAILED (see above)"
         [ "$mac_rc" != 0 ] && echo "NOT all up: could not declare user activity on: $MAC_FAILED (a DarkWake drifts back to sleep)"
         [ "$wsl_rc" != 0 ] && echo "NOT all up: $WSL_FAILED (see above)"
+        # Exit 3 when what is left down is only boxes a person must wake, and every other step passed.
+        manual_only=0
+        for t in "${TARGETS[@]}"; do
+          is_up "$t" && continue
+          [[ "$MANUAL" == *" $t "* ]] || { manual_only=0; break; }
+          manual_only=1
+        done
+        if [ "$rc" != 0 ] && [ "$manual_only" = 1 ] && [ "$wsl_rc" = 0 ] && [ "$anchor_rc" = 0 ] && [ "$mac_rc" = 0 ] && [ -z "$gone" ]; then
+          echo "NEEDS A PERSON: the boxes left down have no waking NIC; a person must wake them by hand"
+          exit 3
+        fi
         exit 1
       fi
     else

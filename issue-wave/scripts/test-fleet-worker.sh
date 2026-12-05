@@ -4635,6 +4635,22 @@ as_run "$(as_base subagent)" "$two" --request as-2
 got=$("$FW" board show w --json | jq -r '.tasks[] | select(.task == "as-row") | .fields.farside')
 [ "$got" = "testbox:/worker testbox:/w/as-1" ] && ok "the refused placement leaves earlier words intact" || ko "unsafe words: $got"
 "$FW" board set w as-row worker=completed-fixture >/dev/null || ko "could not retire assignment fixture row"
+# ludics#1475, THE PROBE: a block whose box does not answer ssh is not reserved or dispatched; the
+# call says ASLEEP, exits 1 (retryable) and names the box in its status for the driver to wake.
+asleep=$(as_msg asleep "$(as_block as-y testbox correctness "$asha" '{"command":"tools/test-run.sh run y"}')" \
+  "$(as_block as-z other correctness "$asha" '{"command":"tools/test-run.sh run z"}')")
+msg=$(env SHIM_SSH_DOWN=other "${FWA[@]}" execution assign "$(as_base subagent)" "$asleep" --status "$TMP/as-asleep.json" 2>"$TMP/as-said"); rc=$?
+said=$(cat "$TMP/as-said")
+[ "$rc" -eq 1 ] && [ -z "$msg" ] && grep -q "^ASSIGN ASLEEP as-z other: it does not answer ssh from here (ssh: connect to host other port 22: Connection timed out); nothing asked" <<<"$said" &&
+  ok "a block whose box does not answer is ASLEEP, exit 1, nothing printed" || ko "an asleep box (rc=$rc): $msg -- $said"
+[ -z "$(state_as as-z)" ] && ok "...and nothing reserved for it" || ko "an asleep box's block was reserved: $(state_as as-z)"
+grep -q "^ASSIGN HELD as-y: held with this call's asleep box(es) other; nothing asked" <<<"$said" && [ -z "$(state_as as-y)" ] &&
+  ok "...nor for its sibling on a box that answers: the call is held whole" || ko "the sibling: $(state_as as-y) -- $said"
+[ "$(jq -c .asleep "$TMP/as-asleep.json")" = '["other"]' ] && ok "...its box in the status's asleep" || ko "status: $(cat "$TMP/as-asleep.json")"
+as_run "$(as_base subagent)" "$asleep"
+[ "$rc" -eq 0 ] && grep -qx 'EXECUTION_ASSIGNED as-z' <<<"$msg" && grep -qx 'EXECUTION_ASSIGNED as-y' <<<"$msg" &&
+  ok "...and the same call, once it answers, assigns the turn whole" || ko "asleep retry (rc=$rc): $said"
+fixture_done as-y; fixture_done as-z
 # One refused among two: a measurement window on `other`, which as-2 holds (not standing), is
 # pending (exit 3, registry.py's THE PENDING WINDOW), so it is not assigned.
 mixed=$(as_msg mixed "$(as_block as-3 testbox correctness "$asha" '{"command":"tools/test-run.sh run c"}')" \
@@ -4719,7 +4735,7 @@ msg=$(env FLEET_COORDINATOR=other-session "${FWA[@]}" execution assign "$(as_bas
 [ "$rc" -eq 6 ] && [ -z "$msg" ] && grep -q '^ASSIGN LEASE LOST as-lost: the run was refused on the lease' <<<"$said" &&
   [ -z "$(state_as as-lost)" ] && ok "a run refused on the lease is assign's lost lease status, nothing reserved" ||
   ko "a lost lease at the run (rc=$rc): $msg -- $said"
-[ "$(jq -c . "$TMP/as-status.json")" = '{"exit":6,"unstick":"nothing-assigned","tally":[],"lease_lost":"the run of as-lost"}' ] &&
+[ "$(jq -c . "$TMP/as-status.json")" = '{"exit":6,"unstick":"nothing-assigned","tally":[],"lease_lost":"the run of as-lost","asleep":[]}' ] &&
   ok "...and its status file names the call" || ko "status: $(cat "$TMP/as-status.json")"
 msg=$(env FLEET_COORDINATOR=other-session "${FWA[@]}" execution assign "$(as_base subagent)" "$two" --request as-1 \
   --status "$TMP/as-status.json" 2>"$TMP/as-said"); rc=$?; said=$(cat "$TMP/as-said")

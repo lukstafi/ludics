@@ -249,7 +249,8 @@
 #                          # each `execution run` (a measurement: `window <box>`); stdout is the
 #                          # EXECUTION_ASSIGNED text, printed only for a step that exited 0, a
 #                          # request's `runner` wrapped into the `execution leg` form; one ASSIGN
-#                          # ASSIGNED|REFUSED|ALREADY|UNKNOWN line per request on stderr; --unstick
+#                          # ASSIGNED|REFUSED|ALREADY|ASLEEP|UNKNOWN line per request on stderr (ASLEEP: its
+#                          # box did not answer ssh, nothing asked; ludics#1475); --unstick
 #                          # sends the --message file to a CLI worker; --status writes its outcome as
 #                          # JSON; exit 6 a lost lease (lib/ludics/fleetworker/assign.py)
 #   fleet-worker.sh execution windows-witness <base.json> <message file|-> --site <site.json> --transcript <path> --script <file>

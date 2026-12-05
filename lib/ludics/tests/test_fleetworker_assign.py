@@ -22,7 +22,7 @@ from unittest import mock
 from ludics import cli
 from ludics.fleetworker import assign, boardstore, execution, leg as legverb
 from ludics.fleetworker.assign import (StepResult, assigned_revision, base_problem, block_problem, cmd_assign, fleet_worker_word,
-                                       leg_command, parse, payload_of, read_blocks)
+                                       leg_command, parse, payload_of, probe as real_probe, read_blocks)
 from ludics.fleetworker.config import Config, load_config
 from ludics.fleetworker.registry import ASSIGN_ACTION_REQUIRED
 from ludics.fleetworker.transport import Done
@@ -45,6 +45,13 @@ def block(request_id: str, host: str = "rog", kind: str = "correctness", **field
 
 def message(*blocks: dict[str, Any]) -> str:
     return "prose\n" + "".join(f"    EXECUTION_REQUEST\n{json.dumps(b)}\n    END_EXECUTION_REQUEST\n" for b in blocks)
+
+
+def setUpModule() -> None:
+    # THE PROBE asks no real box in this module: every host answers unless a case says otherwise.
+    patcher = mock.patch.object(assign, "probe", return_value=("up", ""))
+    patcher.start()
+    unittest.addModuleCleanup(patcher.stop)
 
 
 class Readers(unittest.TestCase):
@@ -507,12 +514,12 @@ reader, writer = os.pipe()
 os.close(reader)
 setattr(sys, sys.argv[1], os.fdopen(writer, "w", buffering=4096))
 cfg = load_config(sys.argv[2], {"HOME": "/nowhere"})
-with patch.object(execution, "listing", return_value=Done(0, "[]")):
+with patch.object(execution, "listing", return_value=Done(0, "[]")), patch.object(assign, "probe", return_value=("up", "")):
     rc = cli.main_guard("fleet-worker.sh", lambda args: assign.cmd_assign(cfg, args), sys.argv[3:])
 sys.exit(rc)
 """, stream, script, self.base, requests, "--status", status], capture_output=True, text=True, timeout=10)
                 self.assertEqual((run.returncode, run.stdout), (4, ""), run.stderr)
-                self.assertEqual(self.status(status), {"exit": 4, "unstick": "not-asked", "tally": [], "lease_lost": ""})
+                self.assertEqual(self.status(status), {"exit": 4, "unstick": "not-asked", "tally": [], "lease_lost": "", "asleep": []})
                 if stream == "stdout":
                     self.assertIn("ASSIGN ASSIGNED a ", run.stderr)
 
@@ -623,7 +630,7 @@ sys.exit(rc)
                                         [self.base, requests, "--message", msg, "--unstick", "box", "w", "--status", status])
                 self.assertTrue(any(args[0].startswith(prefix) for args, _ in stream.write.call_args_list))
                 self.assertEqual((rc, out.getvalue()), (expected, ""))
-                self.assertEqual(self.status(status), {"exit": expected, "unstick": "nothing-assigned", "tally": [], "lease_lost": lease})
+                self.assertEqual(self.status(status), {"exit": expected, "unstick": "nothing-assigned", "tally": [], "lease_lost": lease, "asleep": []})
                 call.assert_called_once()
                 resend.assert_not_called()
                 self.assertFalse(os.path.exists(msg))
@@ -719,18 +726,108 @@ sys.exit(rc)
                                  unstick_err=f"UNSTICKED box/w\n{warning}\n", step_err=echoed)
         self.assertEqual(rc, 0)
         self.assertIn("printed by the step", err)
-        self.assertEqual(self.status(status), {"exit": 0, "unstick": "landed", "tally": [warning], "lease_lost": ""})
+        self.assertEqual(self.status(status), {"exit": 0, "unstick": "landed", "tally": [warning], "lease_lost": "", "asleep": []})
         rc, _, _ = self.assign([self.base, requests, "--message", msg, "--unstick", "box", "w", "--status", status],
                                {"a": StepResult(0, "{}")}, unstick_rc=1)
         self.assertEqual((rc, self.status(status)["unstick"]), (4, "failed"))
         rc, _, _ = self.assign([self.base, requests, "--message", msg, "--unstick", "box", "w", "--status", status],
                                {"a": StepResult(1, "")})
-        self.assertEqual(self.status(status), {"exit": 1, "unstick": "nothing-assigned", "tally": [], "lease_lost": ""})
+        self.assertEqual(self.status(status), {"exit": 1, "unstick": "nothing-assigned", "tally": [], "lease_lost": "", "asleep": []})
         rc, _, _ = self.assign([self.base, requests, "--message", os.path.join(self.dir, "no", "msg.txt"), "--unstick", "box", "w",
                                 "--status", status], {"a": StepResult(0, "{}")})
         self.assertEqual((rc, self.status(status)["unstick"]), (4, "message-unwritten"))
         rc, _, _ = self.assign([self.base, requests, "--status", status], {"a": StepResult(0, "{}")})
-        self.assertEqual(self.status(status), {"exit": 0, "unstick": "not-asked", "tally": [], "lease_lost": ""})
+        self.assertEqual(self.status(status), {"exit": 0, "unstick": "not-asked", "tally": [], "lease_lost": "", "asleep": []})
+
+    def test_an_asleep_host_is_refused_retryably_and_asks_nothing(self) -> None:
+        """ludics#1475: a block whose host does not answer is not reserved or dispatched, and the call holds
+        its siblings too (THE HELD CALL): a worker is never resumed with part of its turn; an ALREADY block
+        is answered as always."""
+        requests = self.write("r.txt", message(block("a"), block("m", host="tuf", kind="measurement"), block("n", host="tuf"),
+                                               block("d", host="tuf")))
+        status = os.path.join(self.dir, "status.json")
+        asked: list[str] = []
+
+        def reach(_cfg: Config, box: str) -> tuple[str, str]:
+            asked.append(box)
+            return ("asleep", "ssh: connect to host tuf port 22: Network is unreachable") if box == "tuf" else ("up", "")
+
+        records = [{"request_id": "n", "state": "reserved", "request": {**BASE, "execution_host": "tuf"}},
+                   {"request_id": "d", "state": "launching", "request": {**BASE, "execution_host": "tuf"}}]
+        self.cfg = load_config(SCRIPT, {"HOME": "/nowhere", "FLEET_BOXES": "mac rog tuf", "FLEET_LOCAL_BOX": "mac"})
+        with mock.patch.object(assign, "probe", side_effect=reach):
+            rc, out, err = self.assign([self.base, requests, "--status", status], {"a": StepResult(0, "{}")}, records=records)
+        self.assertEqual(rc, 1)
+        self.assertEqual((self.calls, out), ([], ""), "nothing asked while a host sleeps")
+        self.assertIn("ASSIGN HELD a: held with this call's asleep box(es) tuf; nothing asked", err)
+        self.assertIn("ASSIGN ALREADY d: the registry holds it launching", err)
+        self.assertIn("ASSIGN ASLEEP m tuf: it does not answer ssh from here (ssh: connect to host tuf port 22: Network is unreachable);"
+                      " nothing asked", err)
+        self.assertIn("ASSIGN ASLEEP n tuf: ", err, "a still-reserved record is not dispatched either")
+        self.assertEqual(asked, ["rog", "tuf"], "each host is probed once a call")
+        self.assertEqual(self.status(status)["asleep"], ["tuf"])
+        # Once it answers, the same call assigns the whole turn.
+        self.calls.clear()
+        with mock.patch.object(assign, "probe", return_value=("up", "")):
+            rc, out, err = self.assign([self.base, requests], {"a": StepResult(0, "{}"), "m": StepResult(0, "{}"),
+                                                               "n": StepResult(0, "{}")}, records=records)
+        self.assertEqual(rc, 0, err)
+        self.assertEqual([c[-1] for c in self.calls], ["a", "m", "n"])
+
+    def test_a_credential_refusal_or_this_box_is_no_asleep_host(self) -> None:
+        requests = self.write("r.txt", message(block("a"), block("b", host="tuf"), block("c", host="-oProxyCommand=x")))
+        asked: list[str] = []
+
+        def reach(_cfg: Config, box: str) -> tuple[str, str]:
+            asked.append(box)
+            return "unprobed", "no non-interactive ssh to it from here: tuf: Permission denied (publickey)."
+
+        self.cfg = load_config(SCRIPT, {"HOME": "/nowhere", "FLEET_LOCAL_BOX": "rog", "FLEET_BOXES": "rog tuf"})
+        with mock.patch.object(assign, "probe", side_effect=reach):
+            rc, out, err = self.assign([self.base, requests], {"a": StepResult(0, "{}"), "b": StepResult(0, "{}"),
+                                                               "c": StepResult(5, "", "not in the roster")})
+        self.assertEqual(rc, ASSIGN_ACTION_REQUIRED, err)
+        self.assertEqual(asked, ["tuf"], "this box (FLEET_LOCAL_BOX) and a host off the roster are never probed")
+        self.assertIn("ASSIGN NOTE b: tuf was not probed (no non-interactive ssh to it from here", err)
+        self.assertIn("EXECUTION_ASSIGNED b", out)
+
+    def test_the_probe_reads_ssh_exit_and_the_two_credential_refusals_alone(self) -> None:
+        cfg = load_config(SCRIPT, {"HOME": "/nowhere", "FLEET_CROSS_TIMEOUT": "3"})
+
+        def ran(rc: int, said: str) -> subprocess.CompletedProcess[bytes]:
+            return subprocess.CompletedProcess([], rc, b"", said.encode())
+
+        cases: list[tuple[Any, tuple[str, str]]] = [
+            (ran(0, ""), ("up", "")),
+            (ran(255, "ssh: connect to host tuf port 22: Network is unreachable\n"),
+             ("asleep", "ssh: connect to host tuf port 22: Network is unreachable")),
+            (ran(255, ""), ("asleep", "ssh exit 255")),
+            (ran(255, "tuf: Permission denied (publickey).\n"), ("unprobed", "no non-interactive ssh to it from here: tuf: Permission denied (publickey).")),
+            (ran(255, "Host key verification failed.\n"), ("unprobed", "no non-interactive ssh to it from here: Host key verification failed.")),
+            (ran(255, "Load key \"/k\": Permission denied\nssh: connect to host tuf port 22: Network is unreachable\n"),
+             ("asleep", "ssh: connect to host tuf port 22: Network is unreachable")),
+            (ran(255, "ssh: connect to host rog-nv-linux port 22: Permission denied\n"),
+             ("asleep", "ssh: connect to host rog-nv-linux port 22: Permission denied")),
+            (ran(255, f"lukstafi@{'h' * 220}.example: Permission denied (publickey).\n"),
+             ("unprobed", f"no non-interactive ssh to it from here: {(f'lukstafi@{chr(104) * 220}.example: Permission denied (publickey).')[:200]}")),
+            (ran(255, "Warning: Permission denied (publickey). seen\n"), ("asleep", "Warning: Permission denied (publickey). seen")),
+            (ran(255, "Jane Doe@workstation: Permission denied (publickey).\n"),
+             ("unprobed", "no non-interactive ssh to it from here: Jane Doe@workstation: Permission denied (publickey).")),
+            (ran(255, "user@workstation: Permission denied ().\n"),
+             ("unprobed", "no non-interactive ssh to it from here: user@workstation: Permission denied ().")),
+            (ran(1, ""), ("up", "")),
+            (subprocess.TimeoutExpired(["ssh"], 3), ("asleep", "no answer in 3 s")),
+            (FileNotFoundError(errno.ENOENT, "No such file or directory"), ("unprobed", "ssh could not be started here: No such file or directory")),
+        ]
+        for answer, expected in cases:
+            with self.subTest(answer=answer), mock.patch.object(assign.subprocess, "run",
+                                                                side_effect=[answer] if isinstance(answer, BaseException) else None,
+                                                                return_value=answer) as run:
+                self.assertEqual(real_probe(cfg, "tuf"), expected)
+                argv = run.call_args.args[0]
+                self.assertEqual(argv[-4:], ["--", "tuf", "exit", "0"], "ssh's options end before the host")
+                self.assertIn("BatchMode=yes", argv)
+                self.assertEqual(run.call_args.kwargs["timeout"], 3)
 
     def test_an_unwritable_status_is_a_note_above_the_action_required_summary(self) -> None:
         requests = self.write("r.txt", message(block("a")))
@@ -756,7 +853,7 @@ sys.exit(rc)
         self.assertIn("ASSIGN SKIPPED c: the lease was lost (the run of b); nothing asked", err)
         self.assertEqual(self.calls, [["execution", "run", "a"], ["execution", "run", "b"]], "a lost lease ends the asking")
         self.assertEqual(self.unsticks, [])
-        self.assertEqual(self.status(status), {"exit": lost, "unstick": "lease-lost", "tally": [], "lease_lost": "the run of b"})
+        self.assertEqual(self.status(status), {"exit": lost, "unstick": "lease-lost", "tally": [], "lease_lost": "the run of b", "asleep": []})
         self.placement_rc = lost
         rc, _, err = self.assign(args, {"a": StepResult(0, "{}"), "b": StepResult(0, "{}"), "c": StepResult(0, "{}")})
         self.assertEqual((rc, self.status(status)["lease_lost"]), (lost, "the placement of c"))
@@ -764,7 +861,7 @@ sys.exit(rc)
         self.placement_rc = 0
         rc, _, _ = self.assign(args, {"a": StepResult(0, "{}"), "b": StepResult(0, "{}"), "c": StepResult(0, "{}")}, unstick_rc=lost)
         self.assertEqual(rc, lost)
-        self.assertEqual(self.status(status), {"exit": lost, "unstick": "failed", "tally": [], "lease_lost": "the unstick of box/w"})
+        self.assertEqual(self.status(status), {"exit": lost, "unstick": "failed", "tally": [], "lease_lost": "the unstick of box/w", "asleep": []})
         # An exit 1 or 5 whose diagnostic quotes a lease refusal is that exit: assign reads statuses, never words.
         quoted = StepResult(ASSIGN_ACTION_REQUIRED, "EXECUTION REFUSED fleet: coordinator lease held by other -- not you\n")
         rc, _, _ = self.assign([self.base, requests, "--status", status], {"a": quoted, "b": StepResult(1, ""), "c": StepResult(0, "{}")})

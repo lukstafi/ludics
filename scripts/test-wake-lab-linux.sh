@@ -292,8 +292,14 @@ started=$SECONDS
 out=$(SSH_UP=1 SSH_ANCHOR_AFTER=1000 SSH_ANCHOR_HANG_AFTER=1 WAKE_LAB_WAIT_SECONDS=1 WAKE_LAB_ANCHOR_WAIT_SECONDS=3 WAKE_LAB_ANCHOR_POLL_SECONDS=1 "$tmp/wake-lab.sh" --wait tuf 2>&1); rc=$?; took=$((SECONDS - started))
 check '...and an ask that wedges after the first is cut at the time left, not at the 20s probe cap' '[ "$rc" = 1 ] && [ "$took" -lt 12 ] && [[ "$out" == *"anchor leg NOT up on tuf: its last check through tuf-amd-linux did not return within its "[1-3]"s cap"* ]]'
 : >"$SSH_LOG"
-out=$(SSH_UP=0 WAKE_LAB_WAIT_SECONDS=0 "$tmp/wake-lab.sh" --wait tuf 2>&1); rc=$?
+# Here tuf is given a waking NIC, so its failed wake is a failed wake (exit 1), not a person's (3).
+sed 's/^eth_mac_of() { return 1; }.*/eth_mac_of() { mac_of "$1"; }/' "$tmp/hosts.sh" >"$tmp/tuf-wol.sh"
+out=$(WAKE_LAB_HOSTS="$tmp/tuf-wol.sh" SSH_UP=0 WAKE_LAB_WAIT_SECONDS=0 "$tmp/wake-lab.sh" --wait tuf 2>&1); rc=$?
 check 'a box that never answered is reported not woken, and its anchor leg is never asked' '[ "$rc" = 1 ] && [[ "$out" == *"did NOT wake: tuf"* ]] && ! grep -q " true || exit " "$SSH_LOG" && [[ "$out" != *"anchor leg"* ]]'
+: >"$SSH_LOG"
+out=$(SSH_UP=0 WAKE_LAB_WAIT_SECONDS=60 "$tmp/wake-lab.sh" --wait tuf 2>&1); rc=$?
+check '...and with no waking NIC it needs a person: exit 3 at once, nothing waited for or asked (ludics#1475)' \
+  '[ "$rc" = 3 ] && [[ "$out" == *"NEEDS A PERSON: tuf has no waking NIC"* ]] && [[ "$out" != *"waiting for boot"* ]] && ! grep -q " true || exit " "$SSH_LOG"'
 : >"$SSH_LOG"
 out=$(SSH_UP=1 WAKE_LAB_ANCHOR=hub.lan WAKE_LAB_WAIT_SECONDS=1 "$tmp/wake-lab.sh" --wait tuf 2>&1); rc=$?
 check 'WAKE_LAB_ANCHOR names the anchor the box is asked to reach' '[ "$rc" = 0 ] && [[ "$out" == *"anchor leg to hub.lan: tuf=OK"* ]] && grep -q " hub.lan true || exit 3$" "$SSH_LOG" && ! grep -q "mac-studio" "$SSH_LOG"'
@@ -859,8 +865,9 @@ check '--wait on a macOS box declares user activity, so the DarkWake becomes a f
 check '...asks its own ssh to the anchor and reads all up' \
   '[[ "$out" == *"all up"* ]] && grep -q "macbook-pro ssh -o BatchMode=yes -o ConnectTimeout=10 mac-studio true" "$SSH_LOG"'
 out=$(WAKE_LAB_HOSTS="$tmp/mixed-hosts.sh" SSH_UP=macbook-pro WAKE_LAB_WAIT_SECONDS=6 "$tmp/wake-lab.sh" --wait macbook tuf 2>&1); rc=$?
+# tuf has no waking NIC here, so the only box left down needs a person: exit 3 (ludics#1475).
 check '...on the first poll that finds it up, while another box is still coming' \
-  '[ "$rc" = 1 ] && [[ "$(grep -m1 "macbook=" <<<"$out")" == *"macbook=UP(full wake) tuf=down"* ]] && [[ "$out" != *"could not declare"* ]]'
+  '[ "$rc" = 3 ] && [[ "$(grep -m1 "macbook=" <<<"$out")" == *"macbook=UP(full wake) tuf=down"* ]] && [[ "$out" != *"could not declare"* ]] && [[ "$out" == *"NEEDS A PERSON"* ]]'
 out=$(WAKE_LAB_HOSTS="$tmp/mac-hosts.sh" SSH_UP=macbook-pro SSH_MAC_NO_ACTIVITY=1 WAKE_LAB_WAIT_SECONDS=5 "$tmp/wake-lab.sh" --wait macbook 2>&1); rc=$?
 check '...and a box where it cannot be declared is not all up' \
   '[ "$rc" = 1 ] && [ "$(tail -1 <<<"$out")" != "all up" ] && [[ "$out" == *"NOT all up: could not declare user activity on: macbook"* ]]'
