@@ -109,10 +109,11 @@ FORMS: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 
 
-# Every form above matches a ``_TOKEN``, so a line it matches holds one of these literals: the forms
-# run only on the lines that carry one (ludics#1438: the forms on every line were ~70% of a real
-# checkout's check-prompts time). An exact prefilter, not a narrowing of the boundary.
-_HINT = re.compile(r"rc=|RUNNING|STARTING|DIED|STOPPED")
+# Every form above matches a ``_TOKEN``, so a line it matches holds one: the forms run only on the
+# lines that do (ludics#1438: the forms on every line were ~70% of a real checkout's check-prompts
+# time). A token never spans an LF (``rc=``'s tail stops at a blank), so each hit names one line.
+# An exact prefilter, not a narrowing of the boundary.
+_HINT = re.compile(_TOKEN)
 
 
 def whole_line_reads(text: str) -> list[tuple[int, str]]:

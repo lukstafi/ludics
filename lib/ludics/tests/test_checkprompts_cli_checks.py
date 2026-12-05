@@ -1187,7 +1187,7 @@ class VerdictReadsTest(Case):
         token = verdicts._TOKEN  # pyright: ignore[reportPrivateUsage]
         for what, rx in verdicts.FORMS:
             self.assertIn(token, rx.pattern, what)
-        extra_forms = ('echo RUNNING; [ "$v" = DIED ]', 'x=STOPPED; [ "$v" = "rc=0" ]\r')
+        extra_forms = ('echo RUNNING; [ "$v" = DIED ]', 'x=STOPPED; [ "$v" = "rc=0" ]\r', '[ "$v" = STARTING ]')
         lines = [line for _, line, _ in VERDICT_FORMS] + list(VERDICT_CONTROLS) + list(extra_forms)
         lines += ["no token here", "", "rc= DIED RUNNING STARTING STOPPED, all prose"]
         text = "\n".join(lines) + "\n[[ $s == STOPPED ]]"  # the last line has no LF
