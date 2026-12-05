@@ -1,5 +1,6 @@
 """ludics.fleetworker.config: fleet-worker.sh's knobs, read as its prelude read them."""
 
+import shlex
 import unittest
 
 from ludics import cli
@@ -44,12 +45,12 @@ class Knobs(unittest.TestCase):
 
     def test_a_relative_anchor_state_refuses_naming_it(self) -> None:
         # lease.py's lease_scan trusts a missing leases directory only below an absolute state root.
-        for value in ("anchor", ".", "state/"):
+        for value in ("anchor", ".", "state/", "$HOME", "$HOME/", "${HOME}/a", "~/a", "$HOMEX/a"):
             with self.subTest(value=value), self.assertRaises(cli.Exit) as caught:
                 load_config(SCRIPT, {"FLEET_ANCHOR_STATE": value}, host="h")
             self.assertEqual(caught.exception.rc, 1)
-            self.assertIn(f"FLEET_ANCHOR_STATE {value} is not absolute", caught.exception.message)
-        for value in ("/srv/anchor", "$HOME/.local/state/issue-wave", "${HOME}/a", "$HOME"):
+            self.assertIn(f"FLEET_ANCHOR_STATE {shlex.quote(value)} is not absolute", caught.exception.message)
+        for value in ("/srv/anchor", "$HOME/.local/state/issue-wave"):
             self.assertEqual(load_config(SCRIPT, {"FLEET_ANCHOR_STATE": value}, host="h").anchor_state, value)
 
     def test_the_hostname_map_is_globs_first_match_wins_on_the_lowercased_host(self) -> None:
