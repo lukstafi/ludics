@@ -181,7 +181,8 @@ plus the full exact-head gate on the combined result. Consolidation removes the 
 does not relax verification or permit two active writers.
 
 For a regression, set the anchor halt and tell app workers through `send_message_to_thread`;
-the rest is SKILL.md's *On a regression, stop the world*. Every new app dispatch must pass
+the rest is [integration-loop.md](integration-loop.md#on-a-regression-stop-the-world)'s *On a
+regression, stop the world*. Every new app dispatch must pass
 `gate` even though the app itself does not know the halt.
 
 For a wave that needs supervision beyond the current turn, use the available app heartbeat or

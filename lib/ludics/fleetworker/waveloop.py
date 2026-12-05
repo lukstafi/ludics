@@ -108,8 +108,9 @@ The boundary: the driver reads only its loop's runs and reservations, decides a 
 exit statuses alone (never their words), and warms nothing: the standby checkout is warm as long as
 failovers run there; the first one after a cold clone builds it.
 
-A RED is the coordinator's: the driver never halts launches. Issue-wave SKILL.md's *On a red at the
-tip* checks for a later merge that fixed the red BEFORE the halt, and that attribution is the
+A RED is the coordinator's: the driver never halts launches. Issue-wave's
+references/integration-loop.md, *On a red at the tip*, checks for a later merge that fixed the red
+BEFORE the halt, and that attribution is the
 coordinator's judgment; the ``LOOP RED`` line names the section, and its exit is the cue.
 
 Every line is timestamped, printed on stdout and appended to ``logs/loop-<name>.log`` (the line
@@ -309,7 +310,7 @@ class Driver:
             if rid.lower() != resume_after.lower():
                 word = "CANCELLED" if verdict == "cancelled" else "RED"
                 raise self.end(1, f"{word} {rid} (recorded, {verdict} at {latest[-1].get('observed_sha')}): triage it"
-                                  f" (SKILL.md, *On a red at the tip*), then restart with --resume-after {rid}")
+                                  f" (references/integration-loop.md, *On a red at the tip*), then restart with --resume-after {rid}")
             self.say(f"RESUME past {rid} ({verdict}), as --resume-after names it")
             self.last = ""  # explicit recovery judges the current tip again
         if self.last:
@@ -409,7 +410,7 @@ class Driver:
                 halt = f"TIP-RUN HALT {request_id} "
                 note = next((l[len(halt):] for l in done.out.split("\n") if l.startswith(halt)), "")
                 raise self.end(1, f"RED {request_id} ({verdict} at {sha}, log {found.group(5)}): the coordinator's"
-                                  " *On a red at the tip* (SKILL.md), then restart with --resume-after " + request_id
+                                  " *On a red at the tip* (references/integration-loop.md), then restart with --resume-after " + request_id
                                   + (f" -- {note}" if note else ""))
             if verdict == "cancelled":
                 raise self.end(1, f"CANCELLED {request_id} at {sha}: restart with --resume-after {request_id} to go on")
