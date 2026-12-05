@@ -25,6 +25,7 @@ composition the near side does around it:
                LAUNCH_STANDING_WORKTREE + LAUNCH_STANDING_START (exit LAUNCH_NOT_STARTED)
   VERDICT      the verdict of a finished worker, for ATTACH and CLOSE
   ATTACH, STATUS, LOG, LOG_LAST_RESULT, UNSTICK (after ghprobe), CLOSE, LS
+  RECORD_TARGET the worker's GitHub repository, read by unstick and close before their lease gate
 
 FRESHNESS removes a cache only from an ignored directory record in Git's NUL-delimited status,
 with the configured checkout at the worktree root. The directory must be named __pycache__,
@@ -1253,10 +1254,11 @@ git -C "$repo" rev-parse --verify "$base^{commit}"
 
 
 # `launch`'s far side, after ghprobe. Args: name kind cwd repo branch base sid coord replace stamp
-# fetch_timeout bid, then the extra CLI args. The brief was staged beside the record
+# fetch_timeout bid fbox target, then the extra CLI args (target: the --target-repo, lowercased,
+# which the record keeps as `target_repo` for RECORD_TARGET). The brief was staged beside the record
 # ($STATE/incoming/<name>-<stamp>.md) and is moved into place only after the guards pass, so a
 # refused launch leaves a finished worker's brief untouched.
-LAUNCH_WORKTREE = r"""name="$1" kind="$2" cwd="$3" repo="$4" branch="$5" base="$6" sid="$7" coord="$8" replace="$9" stamp="${10}" fetch_timeout="${11}" bid="${12}" fbox="${13}"; shift 13
+LAUNCH_WORKTREE = r"""name="$1" kind="$2" cwd="$3" repo="$4" branch="$5" base="$6" sid="$7" coord="$8" replace="$9" stamp="${10}" fetch_timeout="${11}" bid="${12}" fbox="${13}" target="${14}"; shift 14
 d="$WORKERS/$name"; incoming="$STATE/incoming/$name-$stamp.md"
 # Until the lock is held nothing here is ours but the staged brief; `fresh` (this launch
 # creates the record, so a refusal removes it whole) is decided under the lock.
@@ -1382,6 +1384,8 @@ fi
   # itself (ludics#539: a `local` launch on mac-studio recorded box=LukaszsacStudio).
   echo "kind=$kind"; echo "cwd=$cwd"; echo "box=$fbox"; echo "host=$(hostname -s)"; echo "coordinator=$coord"
   echo "launched_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"; echo "resumes=0"; echo "turn_offset=0"
+  # target_repo: the GitHub repository launched into, which fences unstick and close (RECORD_TARGET).
+  if [ -n "$target" ]; then echo "target_repo=$target"; fi
   if [ -n "$sid" ]; then echo "session=$sid"; fi
   # proc_offset: where the current process's events start; input_from: its first input line.
   # awaiting: the uuid of the latest message sent, whose reply attach waits for.
@@ -2095,6 +2099,16 @@ if [ "$given" = 1 ]; then
   { args_save "$d" "$@" && model_meta "$d" "$kind" "$@"; } || argsrc="given, NOT recorded for later resumes (cannot write $d/cli-args or meta)"
 fi
 echo "RESUMED $BOX/$name kind=$kind session=$sid resume=$n model=$(meta_get "$d" model) args=$argsrc message=$d/messages/$stamp.md ($why)"
+"""
+
+
+# THE WORKER'S REPOSITORY (ludics#1459): unstick and close read it before their lease gate, which
+# then admits only the lease holding it. Args: name. Prints the record's `target_repo` (launch's
+# --target-repo), or nothing for no record or one from before the field (any lease admits those);
+# exit 1 for a meta that is there and cannot be read, so the fence never opens on an unread record.
+RECORD_TARGET = r"""d="$WORKERS/$1"
+if [ -e "$d/meta" ] && ! { [ -f "$d/meta" ] && [ -r "$d/meta" ]; }; then echo "cannot read $d/meta"; exit 1; fi
+meta_get "$d" target_repo
 """
 
 

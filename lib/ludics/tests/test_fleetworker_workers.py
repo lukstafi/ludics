@@ -18,7 +18,7 @@ import unittest
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
-from typing import Any
+from typing import Any, cast
 
 from ludics import cli
 from ludics.fleetworker import farside, farsideclose, preflight, workers
@@ -385,8 +385,11 @@ class UnstickTally(unittest.TestCase):
         shutil.rmtree(self.dir)
 
     def unstick(self, rc: int, *args: str) -> tuple[int, Any]:
+        def far(*call: object, **kwargs: object) -> Done:
+            return Done(0, "o/r\n") if str(call[2]).endswith(farside.RECORD_TARGET) else Done(rc, "")
+
         with patch.object(workers, "anchor_gate", return_value=0), patch.object(workers, "put_file", return_value=Done(0, "")), \
-                patch.object(workers, "run_on", return_value=Done(rc, "")), \
+                patch.object(workers, "run_on", side_effect=far), \
                 patch.object(workers.tally, "after_unstick") as counted:
             return workers.cmd_unstick(self.cfg, ["box", "w1-42", *args]), counted
 
@@ -400,6 +403,105 @@ class UnstickTally(unittest.TestCase):
             rc, counted = self.unstick(failed, "--message", self.msg)
             self.assertEqual(rc, failed)
             counted.assert_not_called()
+
+
+class WorkerRepoFence(unittest.TestCase):
+    """ludics#1459: unstick and close gate on the repository the worker's record names, read before
+    anything is staged or sent; a record with none (from before the field) is gated on any lease."""
+
+    def setUp(self) -> None:
+        self.cfg = load_config(SCRIPT, {}, host="h")
+        self.dir = tempfile.mkdtemp(prefix="ludics-worker-repo.")
+        self.msg = os.path.join(self.dir, "msg.md")
+        with open(self.msg, "w") as f:
+            f.write("continue\n")
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.dir)
+
+    def verb(self, verb: str, record: Done, gate_rc: int = 0) -> tuple[int, str, list[str], Any, Any]:
+        """Run unstick or close with the record read answering ``record``: (exit, stdout, the far
+        scripts run after the read, the gate mock, the staging mock)."""
+        later: list[str] = []
+
+        def far(*call: object, **kwargs: object) -> Done:
+            script = str(call[2])
+            if script.endswith(farside.RECORD_TARGET):
+                self.assertEqual(call[3], ["w"])
+                return record
+            later.append(script)
+            return Done(0, "")
+
+        out = io.StringIO()
+        with (patch.object(workers, "anchor_gate", return_value=gate_rc) as gate,
+              patch.object(workers, "put_file", return_value=Done(0, "")) as stage,
+              patch.object(workers, "run_on", side_effect=far),
+              patch.object(workers.tally, "after_unstick"),
+              contextlib.redirect_stdout(out)):
+            args = ["box", "w", "--message", self.msg] if verb == "unstick" else ["box", "w"]
+            rc = (workers.cmd_unstick if verb == "unstick" else workers.cmd_close)(self.cfg, args)
+        return rc, out.getvalue(), later, gate, stage
+
+    def test_the_recorded_repository_is_what_every_gate_is_asked(self) -> None:
+        for verb in ("unstick", "close"):
+            rc, _, later, gate, _ = self.verb(verb, Done(0, "example/project\n"))
+            self.assertEqual(rc, 0, verb)
+            self.assertEqual(gate.call_count, 2 if verb == "unstick" else 1)
+            self.assertTrue(all(c.kwargs["repo"] == "example/project" for c in gate.call_args_list), gate.call_args_list)
+            self.assertEqual(len(later), 1, verb)
+
+    def test_a_record_naming_none_is_gated_on_any_lease(self) -> None:
+        for verb in ("unstick", "close"):
+            rc, _, _, gate, _ = self.verb(verb, Done(0, ""))
+            self.assertEqual(rc, 0, verb)
+            self.assertTrue(all(c.kwargs["repo"] == "" for c in gate.call_args_list), gate.call_args_list)
+
+    def test_a_gate_refusal_stages_and_sends_nothing(self) -> None:
+        for verb in ("unstick", "close"):
+            rc, _, later, _, stage = self.verb(verb, Done(0, "example/project\n"), gate_rc=1)
+            self.assertEqual(rc, 1, verb)
+            self.assertEqual(later, [], verb)
+            stage.assert_not_called()
+
+    def test_an_unread_or_malformed_record_refuses_before_the_gate(self) -> None:
+        for verb in ("unstick", "close"):
+            for record, rc_want, said in ((Done(1, "cannot read /s/workers/w/meta\n"), 1, "cannot read the worker's record"),
+                                          (Done(0, "not a repo\n"), 1, "names the repository 'not a repo', not an owner/repo"),
+                                          (Done(255, ""), 4, "UNREACHABLE box/w")):
+                rc, out, later, gate, stage = self.verb(verb, record)
+                self.assertEqual(rc, rc_want, (verb, record))
+                self.assertIn(said, out)
+                self.assertIn(verb.upper(), out)
+                gate.assert_not_called()
+                stage.assert_not_called()
+                self.assertEqual(later, [])
+
+    def test_launch_records_its_target_repository_lowercased(self) -> None:
+        cfg = load_config(SCRIPT, {"FLEET_LOCAL_BOX": "box"}, host="box")
+        seen: list[list[str]] = []
+
+        def far(*call: object, **kwargs: object) -> Done:
+            seen.append(list(cast_args(call[3])))
+            return Done(0, "")
+
+        with (tempfile.NamedTemporaryFile() as brief,
+              patch.object(workers, "anchor_gate", return_value=0),
+              patch.object(workers, "base_gate", return_value=0),
+              patch.object(workers, "run_preflight", return_value=Done(0, "OK")),
+              patch.object(workers, "run_on", side_effect=far),
+              patch.object(workers, "put_file", return_value=Done(0, "")),
+              contextlib.redirect_stdout(io.StringIO())):
+            rc = workers.cmd_launch(cfg, ["local", "w", "--target-repo", "Example/Project", "--kind", "codex",
+                                          "--cwd", "/checkout", "--brief", brief.name, "--", "--model", "m"])
+        self.assertEqual(rc, 0)
+        # The far side's 14 positional words, the target last, then the CLI args (LAUNCH_WORKTREE's shift 14).
+        self.assertEqual(seen[-1][13:], ["example/project", "--model", "m"])
+        self.assertIn('target="${14}"; shift 14', farside.LAUNCH_WORKTREE)
+
+
+def cast_args(value: object) -> list[str]:
+    assert isinstance(value, list)
+    return [str(v) for v in cast(list[object], value)]
 
 
 class FreshnessCache(unittest.TestCase):

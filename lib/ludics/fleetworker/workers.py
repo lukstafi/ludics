@@ -33,7 +33,9 @@ retry of an ``attach`` whose box dropped off the network -- the worker runs on r
 
 Every verb that changes a worker -- ``launch``, ``unstick``, ``close`` -- requires a lease;
 ``launch`` also refuses a ``--target-repo`` outside it, and while halted (``--force`` admits the
-one triage worker). A box that does
+one triage worker). ``launch`` records that repository in the worker's meta (``target_repo``), and
+``unstick`` and ``close`` read it back first, so only the lease holding it may intervene in the
+worker (ludics#1459); a record from before the field is admitted by any lease. A box that does
 not answer is ``<VERB> UNREACHABLE ...``, exit 4, never a verdict about the worker.
 """
 
@@ -51,6 +53,7 @@ from ludics.fleetworker.gate import base_gate
 from ludics.fleetworker.identity import die, gen_uuid
 from ludics.fleetworker.lease import LEASE_LOST_STATUS, anchor_gate, lost_status
 from ludics.fleetworker.preflight import knob, run_preflight, siblings_of
+from ludics.fleetworker.revision import REPOSITORY
 from ludics.fleetworker.transport import err, fleet_name, is_local, prelude, put_file, run_on, substitution
 from ludics.fleetworker.wavebrief import write_atomically
 
@@ -337,7 +340,7 @@ def cmd_launch(cfg: Config, args: list[str]) -> int:
     prefix = prelude(cfg, box) + farside.ghprobe(knob(cfg, "FLEET_GH_TIMEOUT", "30"))
     far_args = [
         name, kind, cwd, repo, branch, base, sid, short_hostname(), "1" if replace else "0", when,
-        fetch_timeout, bid, host, *extra,
+        fetch_timeout, bid, host, target.lower() if REPOSITORY.fullmatch(target) else "", *extra,
     ]  # fmt: skip
     script = prefix + farside.LAUNCH
     request_id = ""
@@ -509,6 +512,25 @@ def cmd_log(cfg: Config, args: list[str]) -> int:
 # --- unstick, close ------------------------------------------------------------------------------
 
 
+def worker_repo(cfg: Config, verb: str, box: str, name: str) -> tuple[int, str]:
+    """(0, the GitHub repository the worker's record names, or "" for none) for the lease gate, or
+    (status, "") with its line printed: 4 the box did not answer, 1 a record that could not be read
+    or names no owner/repo -- never "" for those, which any lease would admit (ludics#1459)."""
+    label = f"{box}/{name}"
+    done = run_on(cfg, box, prelude(cfg, box) + farside.RECORD_TARGET, [name], capture=True)
+    if done.unreachable:
+        return _unreachable(f"{verb} UNREACHABLE {label}"), ""
+    said = substitution(done.out)
+    if done.rc != 0:
+        cli.say(f"{verb} REFUSED {label}: cannot read the worker's record for its repository (exit {done.rc}): {said}")
+        return 1, ""
+    if said and not REPOSITORY.fullmatch(said):
+        cli.say(f"{verb} REFUSED {label}: the worker's record names the repository {shlex.quote(said)}, not an owner/repo"
+                " -- the lease holding it cannot be told")
+        return 1, ""
+    return 0, said
+
+
 def cmd_unstick(cfg: Config, args: list[str]) -> int:
     box, name = _box_and_name(args, "unstick")
     if not valid_name(name):
@@ -571,7 +593,10 @@ def cmd_unstick(cfg: Config, args: list[str]) -> int:
     mid = gen_uuid()
     rid = gen_uuid() if interrupt else ""
     label = f"{box}/{name}"
-    rc = anchor_gate(cfg, "UNSTICK", label, True, lost_status(cfg.lease_loss_status))
+    rc, target = worker_repo(cfg, "UNSTICK", box, name)
+    if rc != 0:
+        return rc
+    rc = anchor_gate(cfg, "UNSTICK", label, True, lost_status(cfg.lease_loss_status), repo=target)
     if rc != 0:
         return rc
     # No message (a bare --interrupt): nothing to stage, and an empty stamp tells the far side so.
@@ -586,7 +611,7 @@ def cmd_unstick(cfg: Config, args: list[str]) -> int:
             return 1
     # Re-read the lease after the upload, right before the worker is touched: an adoption that
     # completed meanwhile fences this intervention (residual window: one ssh round trip).
-    rc = anchor_gate(cfg, "UNSTICK", label, True, lost_status(cfg.lease_loss_status))
+    rc = anchor_gate(cfg, "UNSTICK", label, True, lost_status(cfg.lease_loss_status), repo=target)
     if rc != 0:
         return rc
     script = prelude(cfg, box) + farside.ghprobe(knob(cfg, "FLEET_GH_TIMEOUT", "30")) + farside.UNSTICK
@@ -612,7 +637,10 @@ def cmd_close(cfg: Config, args: list[str]) -> int:
     cwait = knob(cfg, "FLEET_CLOSE_WAIT", "60")
     if not _DIGITS.fullmatch(cwait):
         die("close: FLEET_CLOSE_WAIT must be a number of seconds")
-    rc = anchor_gate(cfg, "CLOSE", f"{box}/{name}", True)
+    rc, target = worker_repo(cfg, "CLOSE", box, name)
+    if rc != 0:
+        return rc
+    rc = anchor_gate(cfg, "CLOSE", f"{box}/{name}", True, repo=target)
     if rc != 0:
         return rc
     done = run_on(cfg, box, prelude(cfg, box) + farside.VERDICT + farside.CLOSE, [name, cwait])

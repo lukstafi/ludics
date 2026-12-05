@@ -2702,6 +2702,30 @@ mv "$proj.moved" "$proj"
 expect "a non-holder cannot unstick" 1 "UNSTICK REFUSED testbox/wo: you hold no coordinator lease" -- env FLEET_COORDINATOR=other-session "$FW" unstick testbox wo --message "$TMP/msg.md"
 expect "...and as a step of execution assign it exits the lost lease status (ludics#1234)" 6 "UNSTICK REFUSED testbox/wo: you hold no coordinator lease" -- \
   env LUDICS_EXECUTION_ASSIGN_STEP=1 FLEET_COORDINATOR=other-session "$FW" unstick testbox wo --message "$TMP/msg.md"
+# ludics#1459: unstick and close go only to the lease holding the repository the worker's record
+# names (launch's --target-repo), read before anything is staged or sent. The lease's adopter holds
+# it; a record from before the field names none, and any lease may intervene in it as before.
+wom="$ISSUE_WAVE_STATE/workers/wo/meta"
+W2=(env FLEET_COORDINATOR=wave-two "$FW")
+grep -qx 'target_repo=example/project' "$wom" && ok "launch records the worker's repository" || ko "no target_repo in the record: $(cat "$wom")"
+"${W2[@]}" claim --repos example/other >/dev/null || ko "wave-two could not claim example/other (setup)"
+cp "$wom" "$TMP/wo-fence.meta"; ls -A "$ISSUE_WAVE_STATE/incoming" > "$TMP/wo-fence.incoming" 2>/dev/null
+expect "a coordinator holding another lease is refused unstick of a worker in a repository it does not hold" 1 \
+  "UNSTICK REFUSED testbox/wo: example/project is in the lease of .*/test-coordinator" -- "${W2[@]}" unstick testbox wo --message "$TMP/msg.md"
+expect "...and close of it" 1 "CLOSE REFUSED testbox/wo: example/project is in the lease of .*/test-coordinator" -- "${W2[@]}" close testbox wo
+cmp -s "$wom" "$TMP/wo-fence.meta" && [ "$(ls -A "$ISSUE_WAVE_STATE/incoming" 2>/dev/null)" = "$(cat "$TMP/wo-fence.incoming")" ] && [ -f "$ISSUE_WAVE_STATE/workers/wo/exit" ] &&
+  ok "...with nothing staged or sent: the record and the staging dir as they were" || ko "a refused intervention touched the worker: $(cat "$wom")"
+sed -i.bak '/^target_repo=/d' "$wom" && rm -f "$wom.bak"
+expect "a record from before the field is closed by any lease" 0 "DONE testbox/wo exit=0" -- "${W2[@]}" close testbox wo
+expect "...and unstuck by it" 0 "RESUMED testbox/wo" -- "${W2[@]}" unstick testbox wo --message "$TMP/msg.md"
+settle wo
+echo "target_repo=example/project" >> "$wom"
+"${W2[@]}" release >/dev/null
+"${W2[@]}" claim --take --repos example/project >/dev/null || ko "wave-two could not adopt the lease (setup)"
+expect "the lease's adopter unsticks the worker" 0 "RESUMED testbox/wo" -- "${W2[@]}" unstick testbox wo --message "$TMP/msg.md"
+"${W2[@]}" attach testbox wo --interval 1 >/dev/null
+expect "...and closes it" 0 "DONE testbox/wo exit=0" -- "${W2[@]}" close testbox wo
+"$FW" claim --take --repos example/project >/dev/null || ko "could not take the lease back from wave-two (setup)"
 }
 
 # Split from `unstick` (ludics#1439): together they took 540 s on GitHub's macOS runner against the
