@@ -8,3 +8,4 @@ ludics.tests.test_claude
 ludics.tests.test_fleetworker_wave
 ludics.tests.test_peerplan_runs
 ludics.tests.test_prreview_merge
+ludics.tests.test_prreview_mergebuild

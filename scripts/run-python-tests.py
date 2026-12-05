@@ -60,7 +60,10 @@ UNRECORDED_MODULE_SECONDS = 5.0
 # test_peerplan (10-run median 122.4s): each run's module time apportioned by its per-test
 # durations (the gaps between unittest's verbose result lines), then the median per half.
 # test_tests_package, newer than that window, is the one sample of PR #1518's green run
-# 47543204912.
+# 47543204912, and test_fleetworker_stream that of PR #1515's run 47547388614.
+# test_prreview_merge and test_peerplan_runs are re-recorded as medians over three
+# python-unit attempts at PR #1520's head 4fbcf932 (47550357029, 47552294659, 47554155337),
+# where they ran 54.0/73.7/62.6s and 44.7/53.6/55.6s (#1455, issuecomment-7443436871).
 MODULE_TIMINGS: dict[str, float] = {
     "ludics.tests.test_bash_fragments": 1.3,
     "ludics.tests.test_bgrun": 1.2,
@@ -87,6 +90,7 @@ MODULE_TIMINGS: dict[str, float] = {
     "ludics.tests.test_fleetworker_siblingscan": 0.4,
     "ludics.tests.test_fleetworker_slot": 17.6,
     "ludics.tests.test_fleetworker_status": 4.6,
+    "ludics.tests.test_fleetworker_stream": 5.9,
     "ludics.tests.test_fleetworker_suitecalls": 0.0,
     "ludics.tests.test_fleetworker_supervision": 1.8,
     "ludics.tests.test_fleetworker_takeover": 4.3,
@@ -101,7 +105,7 @@ MODULE_TIMINGS: dict[str, float] = {
     "ludics.tests.test_fleetworker_winwitness_staging": 0.4,
     "ludics.tests.test_fleetworker_workers": 4.2,
     "ludics.tests.test_peerplan": 52.8,
-    "ludics.tests.test_peerplan_runs": 69.6,
+    "ludics.tests.test_peerplan_runs": 53.6,
     "ludics.tests.test_postmergecleanup": 5.2,
     "ludics.tests.test_proc": 0.1,
     "ludics.tests.test_prreview_base": 3.3,
@@ -114,7 +118,7 @@ MODULE_TIMINGS: dict[str, float] = {
     "ludics.tests.test_prreview_images": 0.0,
     "ludics.tests.test_prreview_jobsteps": 0.0,
     "ludics.tests.test_prreview_localreview": 1.0,
-    "ludics.tests.test_prreview_merge": 51.5,
+    "ludics.tests.test_prreview_merge": 62.6,
     "ludics.tests.test_prreview_mergebuild": 46.1,
     "ludics.tests.test_prreview_mergelease": 1.2,
     "ludics.tests.test_prreview_pathargs": 1.2,
