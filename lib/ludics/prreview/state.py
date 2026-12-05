@@ -1076,9 +1076,17 @@ def status_state(ctx: Ctx, pr: str) -> State:
     # caller, so one above it stays pending even from before a push, on the fresher head clock
     # (test_a_pre_push_nudge_keeps_the_fresher_head_clock). An arrival that does not read keeps
     # the request pending, and a head committed before it but pushed after reads it as its own.
+    # The floor is capped at when this process first saw the head (``earliest_seen``, as
+    # ``comment_about_other_head`` caps it), so a commit dated ahead of the clock cannot later
+    # disown a request made on the head after the watch saw it.
     if nudge_at and ctx.nudge_after == 0:
         floor = _arrival_floor(ctx, head_at, head.created)
-        if floor and lt(nudge_at, floor):
+        seen = ctx.earliest_seen.get(head_sha)
+        if floor and seen is not None:
+            seen_at = datetime.fromtimestamp(seen, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            if instant(seen_at) < instant(floor):
+                floor = seen_at
+        if floor and instant(nudge_at) < instant(floor):
             nudge_at = ""
     if nudge_at:
         return State(

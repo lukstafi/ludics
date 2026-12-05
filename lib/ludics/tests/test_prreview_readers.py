@@ -440,6 +440,13 @@ class StatusState(unittest.TestCase):
         self.assertEqual(st.tok, "nudged", "control: a request after the head's commit is pending on it")
         st = run_state(feeds(comments=[asked], created="", head_at=""), 0)
         self.assertEqual(st.tok, "nudged", "an arrival that does not read keeps the request pending")
+        # The local review of #1443: a commit dated ahead of the clock that the watch saw at
+        # 11:11:00Z cannot disown a request made on it at 11:12:04Z once its date reads.
+        seen = ctx(gh, 0)
+        seen.earliest_seen[HEAD] = jq.fromdateiso8601("2026-11-27T11:11:00Z")
+        with contextlib.redirect_stderr(io.StringIO()):
+            st = state.status_state(seen, "7")
+        self.assertEqual(st.tok, "nudged", "the floor is capped at when the head was first seen")
 
     def test_the_initialization_failure_names_its_head(self) -> None:
         body = ("Codex Review: Something went wrong. Try again later by commenting “@codex review”.\n\n"
