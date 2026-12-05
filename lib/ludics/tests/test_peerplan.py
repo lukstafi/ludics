@@ -6,10 +6,12 @@ event, so each test drives the entry point as the coordinator does: ``start``, `
 ``critique``, ``wait``, ``clean``.
 """
 
+import glob
 import json
 import os
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -171,24 +173,45 @@ class PeerPlan(unittest.TestCase):
         self.dir = os.path.join(self.tmp, "plans", "w-7")
 
     def stop_unfinished_runs(self) -> None:
-        """Teardown's reap (#1441): end every run under the fixture that has written no exit
-        status, so a test that fails between starting a run and ending it (the hung fake codex
-        sleeps 600 s) leaves no process tree behind. A run no start has claimed yet (``spawn``
-        returns after 10 s without one) is claimed here, by creating its ``pid`` exclusively, as
-        bg-run.sh's own claim does: the start then loses the claim and runs nothing. A claimed one
-        gets ``bg-run.sh stop``, which leaves a run that is not RUNNING alone. The package
-        watchdog's exit (``ludics/tests/__init__.py``) runs no teardown at all: what it orphans is
-        the job's to end."""
-        for top, dirs, _files in os.walk(self.tmp):
-            for name in [d for d in dirs if d.startswith("run-") and d[4:].isdigit()]:
-                dirs.remove(name)
-                run = os.path.join(top, name)
+        """Teardown's reap (#1441): end every run of the fixture that has written no exit status,
+        so a test that fails between starting a run and ending it (the hung fake codex sleeps
+        600 s) leaves no process tree behind.
+
+        Boundary, an allowlist: it reads only the fixture's own run parents, ``<tmp>/runs`` and
+        ``<tmp>/<x>/<y>/runs`` (every plan directory these tests use is ``<tmp>/<x>/<y>``), each
+        only when no part of its path is a symlink, and in them only real directories named
+        ``run-<digits>``. Nothing else under the fixture (a worktree, a clone) is read, and no
+        symlink is followed.
+
+        A run no start has claimed yet (``spawn`` returns after 10 s without one) is claimed
+        here, by creating its ``pid`` exclusively, as bg-run.sh's own claim does: the start then
+        loses the claim and runs nothing. A claimed one gets ``bg-run.sh stop``, under the grace
+        its start recorded (an inherited ``BG_RUN_STOP_GRACE`` is dropped). ``NOT RUNNING`` (exit
+        1) is a run already over; any other non-zero exit fails the test, once every run has been
+        tried. The package watchdog's exit (``ludics/tests/__init__.py``) runs no teardown at
+        all: what it orphans is the job's to end."""
+        env = {k: v for k, v in os.environ.items() if k != "BG_RUN_STOP_GRACE"}
+        failed: list[str] = []
+        parents = [os.path.join(self.tmp, "runs"), *sorted(glob.glob(os.path.join(glob.escape(self.tmp), "*", "*", "runs")))]
+        for parent in parents:
+            if os.path.realpath(parent) != parent or not os.path.isdir(parent):
+                continue
+            for name in sorted(os.listdir(parent)):
+                run = os.path.join(parent, name)
+                if not (name.startswith("run-") and name[4:].isdigit() and stat.S_ISDIR(os.lstat(run).st_mode)):
+                    continue
                 if os.path.lexists(os.path.join(run, "rc")):
                     continue
                 try:
-                    os.close(os.open(os.path.join(run, "pid"), os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+                    os.close(os.open(os.path.join(run, "pid"), os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW))
+                    continue
                 except FileExistsError:
-                    subprocess.run([BG_RUN, "stop", run], capture_output=True, check=False)
+                    pass
+                done = subprocess.run([BG_RUN, "stop", run], capture_output=True, text=True, check=False, env=env)
+                if done.returncode not in (0, 1) or (done.returncode == 1 and not done.stdout.startswith("NOT RUNNING:")):
+                    failed.append(f"{run}: exit {done.returncode}: {done.stdout}{done.stderr}".strip())
+        if failed:
+            raise AssertionError("teardown could not stop:\n" + "\n".join(failed))
 
     def hung_codex(self) -> int:
         """The pid of the fake codex in a hang mode, once it has published it. A loaded runner can
@@ -727,19 +750,31 @@ class PeerPlan(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr)
 
     def test_teardown_ends_a_run_a_failing_test_left_live(self) -> None:
-        """The reap (#1441): a run no start has claimed yet never runs, and what a test that fails
-        before its own stop leaves running, the fixture's registered cleanups end before they
-        remove the run's directory."""
+        """The reap (#1441): a run no start has claimed yet never runs, a symlink named like a run
+        or a run parent is not followed, and what a test that fails before its own stop leaves
+        running, the fixture's registered cleanups end before they remove the run's directory,
+        whatever stop grace the environment carries."""
         pending = subprocess.run([BG_RUN, "new", os.path.join(self.tmp, "runs")],
                                  capture_output=True, text=True, check=True).stdout.strip()
+        outside = os.path.realpath(tempfile.mkdtemp(prefix="ludics-peerplan-outside."))
+        self.addCleanup(shutil.rmtree, outside, True)
+        os.mkdir(os.path.join(outside, "run-1"))
+        os.symlink(outside, os.path.join(self.tmp, "runs", "run-90"))
+        os.makedirs(os.path.join(self.tmp, "linked", "w-7"))
+        os.symlink(outside, os.path.join(self.tmp, "linked", "w-7", "runs"))
         self.stop_unfinished_runs()
         late = subprocess.run([BG_RUN, "start", pending, "--", "true"], capture_output=True, text=True, check=False)
         self.assertEqual(late.returncode, 2, late.stderr)
         self.assertFalse(os.path.lexists(os.path.join(pending, "log")))
+        self.assertEqual((os.listdir(outside), os.listdir(os.path.join(outside, "run-1"))), (["run-1"], []))
         os.environ["FAKE_CODEX_MODE"] = "hang"
         self.start()
         pid = self.hung_codex()
-        self.doCleanups()
+        os.environ["BG_RUN_STOP_GRACE"] = "bad"  # set past every cleanup's reach, so the reap meets it
+        try:
+            self.doCleanups()
+        finally:
+            os.environ.pop("BG_RUN_STOP_GRACE", None)
         for _ in range(100):
             if not running(pid):
                 break
@@ -747,6 +782,24 @@ class PeerPlan(unittest.TestCase):
         else:
             os.kill(pid, signal.SIGKILL)
             self.fail("the hung codex outlived teardown's reap")
+
+    def test_teardown_fails_on_a_run_it_could_not_stop(self) -> None:
+        """The reap's refusals are the test's failure, not silence: a run whose wrapper does not
+        lead its group, which ``stop`` refuses (exit 2), is reported once every run is tried."""
+        run = subprocess.run([BG_RUN, "new", os.path.join(self.tmp, "runs")],
+                             capture_output=True, text=True, check=True).stdout.strip()
+        # A group of its own led by sh, so the wrapper is a member, not the leader.
+        holder = subprocess.Popen(["sh", "-c", 'bash "$0" start "$1" -- sleep 30; :', BG_RUN, run],
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        self.addCleanup(holder.wait)
+        self.addCleanup(os.killpg, holder.pid, signal.SIGKILL)
+        for _ in range(100):
+            if os.path.exists(os.path.join(run, "cpid")):
+                break
+            time.sleep(0.1)
+        with self.assertRaises(AssertionError) as refused:
+            self.stop_unfinished_runs()
+        self.assertIn(f"{run}: exit 2", str(refused.exception))
 
     def test_a_failed_start_leaves_nothing_behind(self) -> None:
         real = shutil.which("git")
