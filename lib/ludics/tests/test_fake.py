@@ -73,15 +73,16 @@ class Routes(unittest.TestCase):
             self.tool.route(otherwise=Answer(), through=real)
 
 
+GUARDS = ("__name__ == '__main__'", "'__main__' == __name__")
+
+
 class MainGuards(unittest.TestCase):
     def test_a_main_guard_is_the_last_top_level_statement(self) -> None:
-        """Reads only top-level `if __name__ == "__main__"` statements of this directory's test_*.py."""
+        """Reads only top-level `if __name__ == "__main__"` statements (either operand order) of this directory's test_*.py."""
         for path in sorted(Path(__file__).resolve().parent.glob("test_*.py")):
             body = ast.parse(path.read_text(encoding="utf-8"), filename=str(path)).body
             for i, node in enumerate(body):
-                if (isinstance(node, ast.If) and isinstance(node.test, ast.Compare)
-                        and isinstance(node.test.left, ast.Name) and node.test.left.id == "__name__"
-                        and any(isinstance(c, ast.Constant) and c.value == "__main__" for c in node.test.comparators)):
+                if isinstance(node, ast.If) and ast.unparse(node.test) in GUARDS:
                     with self.subTest(module=path.name):
                         self.assertEqual(i, len(body) - 1, f"line {node.lineno}: statements follow the __main__ guard")
 
