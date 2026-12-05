@@ -439,9 +439,35 @@ class LeaseFactsShell(unittest.TestCase):
         os.chmod(self.root, 0o755)
         gone = os.path.join(self.root, "gone")
         self.assertEqual(lease_scan(gone, "t"), ["scan=0", "mine=", "read=0"], "a state root absent from a searchable parent")
+        self.assertEqual(lease_scan(gone + "//", "t"), ["scan=0", "mine=", "read=0"], "...its trailing slashes dropped")
         os.chmod(self.root, 0o600)
         self.assertEqual(lease_scan(gone, "t"), ["scan=1", "mine=", "read=1"], "...but not from one that cannot be searched")
         os.chmod(self.root, 0o755)
+        self.assertEqual(lease_scan("gone", "t"), ["scan=1", "mine=", "read=1"],
+                         "a relative state root has no parent to trust: with no leases directory it is unread")
+
+    def test_claim_refuses_a_host_a_lease_cannot_hold(self) -> None:
+        """A lease is printable ASCII lines, so a claim from a host outside that refuses before it is
+        written: published, it would read as unread to every reader, its own gate included."""
+        sent: list[list[str]] = []
+        cfg: Any = mock.Mock()
+
+        def anchor(_cfg: object, _script: str, argv: list[str], _unreachable: str) -> int:
+            sent.append(argv)
+            return 0
+        for host, status in (("m\u00fcnchen", 1), ("tab\there", 1), ("munchen", 0)):
+            out = io.StringIO()
+            with mock.patch.object(lease, "short_hostname", return_value=host), \
+                    mock.patch.object(lease, "check_identity", return_value="session"), \
+                    mock.patch.object(lease, "_nonempty_file", return_value=True), \
+                    mock.patch.object(lease.identity, "token_file", return_value="/tok"), \
+                    mock.patch.object(lease, "my_token", return_value="token"), \
+                    mock.patch.object(lease, "_anchor", side_effect=anchor), \
+                    contextlib.redirect_stdout(out):
+                self.assertEqual(lease.cmd_claim(cfg, ["--repos", "o/a"]), status, host)
+            if status:
+                self.assertIn(f"CLAIM REFUSED: this coordinator's host {host + '/session'!r} is not printable ASCII", out.getvalue())
+        self.assertEqual([argv[0] for argv in sent], ["munchen/session"], "only the plain host reached the anchor")
 
 
 class CommandLine(unittest.TestCase):

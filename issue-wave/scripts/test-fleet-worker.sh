@@ -1637,17 +1637,22 @@ expect "with every lease read and none the holder's, its lease mutation exits th
   "^BOARD REFUSED fleet: you hold no coordinator lease" -- "${B[@]}" --lease-status board set --create --new-row lt t1 state=pending
 # THE LEASE FACTS past one environment entry's cap (128 KiB on Linux) reach the stores on their file
 # descriptor 4 and no other process, so a store write, a halt, its lifting and the lock's release
-# all still run beside them (ludics#1462).
+# all still run beside them, each leaving no lease lock behind (ludics#1462).
 big="$ISSUE_WAVE_STATE/leases/big"; mkdir -p "$big"
 { printf 'host=big\ntoken=big-token\nsince=s\n'; i=0; while [ "$i" -lt 5000 ]; do printf 'repo=example/big-%05d-padding-padding\n' "$i"; i=$((i + 1)); done; } > "$big/lease"
 [ "$(wc -c < "$big/lease")" -gt 140000 ] || ko "the big lease is not past the cap (setup)"
+no_lease_lock() { [ -e "$ISSUE_WAVE_STATE/COORDINATOR.lock" ] && ko "$1 left the lease lock behind" || ok "...$1 releasing the lease lock"; }
 expect "a store write beside lease facts past an environment entry's cap" 0 "^BOARD SET lt: " -- "$FW" board set --create --new-row lt t1 state=pending
-"${B[@]}" claim --repos example/other >/dev/null
-expect "...whose facts still reach the store: another wave cannot write that board" 1 "the board of lt belongs to the lease of" -- "${B[@]}" board log lt "not mine"
-"${B[@]}" release >/dev/null
+no_lease_lock "the write"
+# The big lease's whole row reaches the store: a board it owns is refused naming its last repository.
+jq '.lease = "big"' "$ISSUE_WAVE_STATE/boards/lt.json" > "$TMP/lt.json" && mv "$TMP/lt.json" "$ISSUE_WAVE_STATE/boards/lt.json"
+expect "...whose facts reach the store whole: the big lease's board is refused, its set to the last repository" 1 \
+  "the board of lt belongs to the lease of big since s \[example/big-00000-padding-padding .* example/big-04999-padding-padding\]; nothing written$" -- "$FW" board log lt "not mine"
+no_lease_lock "the refused write"
 expect "...and a fleet-wide halt" 0 "^HALTED fleet-wide: " -- "$FW" halt --fleet "beside a big lease"
+no_lease_lock "the halt"
 expect "...and its lifting" 0 "^RESUMED launches" -- "$FW" resume-launches --fleet
-expect "...each releasing the lease lock: the next takes it at once" 0 "^BOARD LOG lt: " -- env FLEET_LOCK_WAIT=1 "$FW" board log lt "after"
+no_lease_lock "the lifting"
 rm -rf "${big:?}"; rm -f "$ISSUE_WAVE_STATE/boards/lt.json"
 "$FW" release >/dev/null
 

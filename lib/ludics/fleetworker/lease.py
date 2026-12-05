@@ -21,6 +21,7 @@ not answer is ``<VERB> UNREACHABLE <anchor>``, exit 4, never a verdict about a l
 """
 
 import os
+import re
 from dataclasses import dataclass
 
 from ludics import cli
@@ -97,14 +98,17 @@ lease_fields() {
 # Returns 1, nothing set, when the leases directory is there and cannot be searched, or when nothing
 # at its path cannot be trusted as nothing: no leases directory is no leases only in a state root
 # that is a searchable directory, or that is itself absent from a searchable parent (no ancestor
-# above that is walked).
+# above that is walked). For that parent the state root must be absolute (its trailing slashes
+# dropped); a relative one with no leases directory is unread.
 lease_scan() {
-  local d name parent tab=$'\t' nl=$'\n'
+  local d name root="$ANCHOR_STATE" parent tab=$'\t' nl=$'\n'
   lease_facts_out= lease_mine= lease_unread=
   if [ ! -e "$leases" ] && [ ! -L "$leases" ]; then
-    if [ -d "$ANCHOR_STATE" ]; then [ -x "$ANCHOR_STATE" ] || return 1
-    elif [ -e "$ANCHOR_STATE" ] || [ -L "$ANCHOR_STATE" ]; then return 1
-    else parent=${ANCHOR_STATE%/*}; [ -d "${parent:-/}" ] && [ -x "${parent:-/}" ] || return 1; fi
+    while [ "$root" != / ] && [ "${root%/}" != "$root" ]; do root=${root%/}; done
+    case $root in /*) ;; *) return 1 ;; esac
+    if [ -d "$root" ]; then [ -x "$root" ] || return 1
+    elif [ -e "$root" ] || [ -L "$root" ]; then return 1
+    else parent=${root%/*}; [ -d "${parent:-/}" ] && [ -x "${parent:-/}" ] || return 1; fi
     return 0
   fi
   [ -d "$leases" ] && [ -r "$leases" ] && [ -x "$leases" ] || return 1
@@ -211,6 +215,7 @@ printf 'TRIAGE HALT %s\n' "$generation"
 # no diagnostic's words. Free in every caller that asks it: the registry exits 0-5, a far side's
 # transport failure is UNREACHABLE.
 LEASE_LOST_STATUS = 6
+PRINTABLE_ASCII = re.compile(r"[ -~]*")  # what a lease's every line is (LEASES' ``lease_entry``)
 ASSIGN_STEP_ENV = "LUDICS_EXECUTION_ASSIGN_STEP"
 
 
@@ -630,6 +635,13 @@ def cmd_claim(cfg: Config, args: list[str]) -> int:
     named = list(dict.fromkeys(repo.lower() for repo in repos.split(",")))
     if not all(REPOSITORY.fullmatch(repo) for repo in named):
         die(CLAIM_USAGE)
+    host = f"{short_hostname()}/{ident}"
+    if not PRINTABLE_ASCII.fullmatch(host):
+        # The lease is printable ASCII lines (LEASES' ``lease_entry``): any other byte would make
+        # every reader take it as unread, the claimer's own gate included.
+        cli.say(f"CLAIM REFUSED: this coordinator's host {host!r} is not printable ASCII, which a lease holds and"
+                " nothing else; set a plain hostname (or the coordinator id) and claim again")
+        return 1
     tf = identity.token_file(cfg)
     if not _nonempty_file(tf):
         _persist_token(tf)
@@ -639,7 +651,7 @@ def cmd_claim(cfg: Config, args: list[str]) -> int:
     return _anchor(
         cfg,
         CLAIM,
-        [f"{short_hostname()}/{ident}", my_token(cfg), "1" if take else "0", cfg.lock_wait, identity.gen_uuid(), *named],
+        [host, my_token(cfg), "1" if take else "0", cfg.lock_wait, identity.gen_uuid(), *named],
         f"CLAIM UNREACHABLE {cfg.anchor}",
     )
 
