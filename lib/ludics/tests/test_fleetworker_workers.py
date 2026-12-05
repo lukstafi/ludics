@@ -236,6 +236,59 @@ class StandingLaunch(unittest.TestCase):
                 self.assertEqual(base_check.call_args.args[4], "red" if standing is None else standing)
                 self.assertEqual(pinned_red.call_count, 1 if pin else 0)
 
+    def test_a_halt_lifted_after_the_owners_reservation_starts_nothing(self) -> None:
+        """The race the strict gate closes, through the real base read (gate.base_read over a fake
+        checker that reads red): the triage's halt is lifted once the standing reservation is taken,
+        so the launch admitted on its red-base override starts nothing and concludes not-launched.
+        With the halt still standing the same launch starts (the control)."""
+        checkout = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
+        cfg = load_config(os.path.join(checkout, "issue-wave", "scripts", "fleet-worker.sh"), {"FLEET_LOCAL_BOX": "box"}, host="box")
+        appointment = {"request_id": "req", "standing": True, "kind": "correctness", "execution_host": "box", "repository": "o/r",
+                       "worker": "w", "triage_reason": "red", "triage_boxes": ["box"], "triage_halt": "h1"}
+        for lift, want_events in ((True, ["run", "conclude"]), (False, ["run", "start"])):
+            halt = {"standing": True}
+            events: list[str] = []
+
+            def anchor(_cfg: object, _verb: str, _label: str, force: bool, lost: object = None, repo: str = "",
+                       triage_halt: str = "", strict: bool = False) -> int:
+                # lease.py's ANCHOR_GATE, for a pinned caller: its own halt admits; none admits unless strict.
+                return 1 if not force and not halt["standing"] and triage_halt and strict else 0
+
+            def far(*args: object, **kwargs: object) -> Done:
+                script = str(args[2])
+                if script.endswith(farside.LAUNCH_PREPARE):
+                    return Done(0, "notice: reused\n/checkout\n")
+                if not script.endswith(farside.LAUNCH_DROP_BRIEF):
+                    events.append("start")
+                return Done(0, "")
+
+            def worker(_cfg: object, args: list[str], payload: dict[str, Any], *, verb: str) -> int:
+                events.append(args[1])
+                if args[1] == "run" and lift:
+                    halt["standing"] = False  # resume-launches, right after the reservation
+                if args[1] == "conclude":
+                    self.assertEqual(payload["verdict"], "not-launched")
+                return 0
+
+            with (tempfile.NamedTemporaryFile(mode="w+", suffix=".json") as payload, self.subTest(lift=lift),
+                  patch.object(workers, "anchor_gate", side_effect=anchor),
+                  patch.object(workers, "pinned_red_reason", return_value="red"),
+                  patch.object(gate, "integration_records", return_value="[]"),
+                  patch.object(gate, "checker_read", return_value=(1, None, "red at the tip")) as checker,
+                  patch.object(workers, "run_preflight", return_value=Done(0, "OK")),
+                  patch.object(workers, "run_on", side_effect=far),
+                  patch.object(workers, "put_file", return_value=Done(0, "")),
+                  patch.object(workers.tiprun, "fleet_worker", side_effect=worker),
+                  contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as said):
+                json.dump(appointment, payload)
+                payload.flush()
+                workers.cmd_launch(cfg, ["local", "w", "--target-repo", "o/r", "--kind", "codex", "--cwd", "/checkout",
+                                         "--brief", payload.name, "--standing", payload.name,
+                                         "--force", "--allow-red-base", "red", "--triage-halt", "h1"])
+                checker.assert_called_once()
+                self.assertIn("BASE TRIAGE OVERRIDE", said.getvalue(), "the real base read admitted the red on the override")
+                self.assertEqual(events, want_events)
+
     def structured_launch(self, preparation: str, result_path: str) -> tuple[int, str, list[str]]:
         cfg = load_config(SCRIPT, {"FLEET_LOCAL_BOX": "box"}, host="box")
         events: list[str] = []

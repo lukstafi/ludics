@@ -135,6 +135,40 @@ class TriageGateWait(unittest.TestCase):
                 self.assertEqual({c.kwargs["triage_halt"] for c in anchor.call_args_list}, {"h1"})
 
 
+class TriageGateHaltLift(unittest.TestCase):
+    """The race the strict final read closes, through the real base read (gate.base_read over a fake
+    checker): ``gate --wait`` reads no verdict, the triage's halt is lifted, the next verdict is red
+    and admitted on the override -- and the final read refuses it. A halt still standing admits it."""
+
+    def test_a_halt_lifted_while_the_gate_waits_refuses_the_override(self) -> None:
+        checkout = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
+        cfg = load_config(os.path.join(checkout, "issue-wave", "scripts", "fleet-worker.sh"), {"HOME": "/nowhere", gate.REREAD: "0"})
+        args = ["--target-repo", "o/r", "--force", "--allow-red-base", "red", "--triage-halt", "h1", "--wait", "60"]
+        for lift, want in ((True, 1), (False, 0)):
+            halt = {"standing": True}
+
+            def anchor(_cfg: object, _verb: str, _label: str, force: bool, lost: object = None, repo: str = "",
+                       triage_halt: str = "", strict: bool = False) -> int:
+                # lease.py's ANCHOR_GATE, for a pinned caller: its own halt admits; none admits unless strict.
+                return 1 if not force and not halt["standing"] and triage_halt and strict else 0
+
+            def checker(*_args: object, **_kwargs: object) -> tuple[int, str | None, str]:
+                checker_calls.append(1)
+                if len(checker_calls) == 1:
+                    return 4, None, "no verdict yet"
+                halt["standing"] = not lift  # resume-launches while the gate waited
+                return 1, None, "red at the tip"
+
+            checker_calls: list[int] = []
+            with (self.subTest(lift=lift), mock.patch.object(gate, "anchor_gate", side_effect=anchor),
+                  mock.patch.object(gate, "pinned_red_reason", return_value="red"),
+                  mock.patch.object(gate, "integration_records", return_value="[]"),
+                  mock.patch.object(gate, "checker_read", side_effect=checker), mock.patch.object(gate.time, "sleep"),
+                  mock.patch.object(gate, "err")):
+                self.assertEqual(gate.cmd_gate(cfg, args), want)
+                self.assertEqual(len(checker_calls), 2)
+
+
 class AdvisoryRedFile(unittest.TestCase):
     def test_the_jobs_and_their_commits_in_the_checkers_order(self) -> None:
         text = (

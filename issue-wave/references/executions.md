@@ -831,9 +831,10 @@ two kinds of record:
   one. The registry does not check that the owner is the board's named triage worker: hold it
   to that, so the exception is never a general bypass for ordinary work. `wave prep --triage
   "<reason>" [--triage-boxes <box,...>]` appoints the owner: it writes the triple, with the halt's
-  id as `triage_halt`, into the task's payloads, assign base (the witness's too) and launch
-  record, which the registry admits under that halt only (registry.py's THE APPOINTED TRIAGE).
-  `--triage-boxes` names every further box its legs or witness will use.
+  id as `triage_halt`, into the task's payloads and assign base (the witness's too), and the
+  reason and id into its launch record. Each reservation from them is that halt's triage while it
+  stands, an ordinary one once no halt stands, and refused under any other halt (registry.py's
+  THE APPOINTED TRIAGE). `--triage-boxes` names every further box its legs or witness will use.
 - **The coordinator's own loop run.** A reservation `execution tip-run` makes is admitted, its
   dispatch evidence naming the halt and quoting its reason, and it is no member of the triage.
   So a loop's run at the tip, or its flake rerun at the red SHA (for the cc loop a targeted
