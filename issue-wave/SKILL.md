@@ -624,8 +624,7 @@ What stays yours:
 - **A known red.** One triage worker: only `--force --allow-red-base "<reason>"` admits that red
   verdict, prints the reason, and still refuses unknown/no-verdict; record the reason and the
   diagnostics on the board. `--force` alone only lifts the halt. Under a halt, prepare that worker
-  with `wave prep --triage "<reason>"`, which carries the reason through its launch, assignments
-  and witness. For lease-only administrative reads use `coordinator`, not the dispatch `gate`.
+  with `wave prep --triage "<reason>"`. For lease-only administrative reads use `coordinator`, not the dispatch `gate`.
 
 ### The brief
 
