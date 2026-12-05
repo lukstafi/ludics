@@ -1,5 +1,5 @@
 """Part 2 of the scripts/check-prompts.sh CLI conformance suite: links, shell/verdict reads,
-suite map, brief template, and this checkout (#1336).
+suite map, brief template, word ceilings, and this checkout (#1336).
 
 Split from test_checkprompts_cli.py so both halves shard across separate Ubuntu CI runners with
 headroom under LUDICS_TEST_WATCHDOG. Run with
@@ -7,7 +7,9 @@ headroom under LUDICS_TEST_WATCHDOG. Run with
 """
 
 import functools
+import glob
 import os
+import pathlib
 import re
 import shutil
 import unittest
@@ -1852,12 +1854,170 @@ class ReferenceDiscoveryTest(Case):
             harness.wave_references(empty)
 
 
+# --- the word ceilings (#1479) -------------------------------------------------------------------
+# scripts/prompt-word-ceilings.txt holds each skill file to a word count, so the trims of #1480 do
+# not grow back. The scratch tree's counts are typed by hand, not computed by the reading under
+# test: alpha's SKILL.md is `---` `name:` `alpha` `description:` `The` `first` `skill.` `---` `#`
+# `alpha`, ten words. The register opens with a comment, a blank line, and a wc-padded line.
+
+CEILINGS = "scripts/prompt-word-ceilings.txt"
+NOTES_REF = "alpha/references/notes.md"
+CEILING_COUNTS = (
+    ("alpha/SKILL.md", 10),
+    ("beta/SKILL.md", 12),
+    ("routines/nightly/SKILL.md", 10),
+    ("routines/weekly/SKILL.md", 10),
+    (NOTES_REF, 3),
+)
+CEILINGS_OK = f"ok: every one of the 5 prompt files is within its word ceiling in {CEILINGS}"
+
+
+def ceilings_tree(root: str, notes: str | bytes = "One two, three.\n", ceiling: dict[str, int] | None = None) -> None:
+    fresh(root)
+    write(os.path.join(root, NOTES_REF), notes)
+    lines = "".join(f"{(ceiling or {}).get(rel, n):7d} {rel}\n" for rel, n in CEILING_COUNTS)
+    write(os.path.join(root, CEILINGS), f"# ceilings\n\n   # indented comment\n{lines}")
+
+
+def register_lines(root: str) -> int:
+    return len(read(os.path.join(root, CEILINGS)).split("\n")) - 1
+
+
+class CeilingsTest(Case):
+    def setUp(self) -> None:
+        super().setUp()
+        ceilings_tree(self.root)
+
+    def test_files_at_their_ceilings_pass(self) -> None:
+        self.expect("every file at its ceiling passes", 0, CEILINGS_OK)
+
+    # The negative control the task names: one word over, both numbers in the refusal.
+    def test_one_word_over_is_refused(self) -> None:
+        for rel, n in (("alpha/SKILL.md", 10), (NOTES_REF, 3)):
+            with self.subTest(rel=rel):
+                ceilings_tree(self.root)
+                append(os.path.join(self.root, rel), "over\n")
+                result = self.expect(
+                    "one word over is refused",
+                    1,
+                    f"FAIL: {rel}: {n + 1} words, over its ceiling of {n} in {CEILINGS}",
+                )
+                self.lacks("...and no pass is claimed", CEILINGS_OK, result)
+
+    def test_what_a_word_is(self) -> None:
+        # (bytes, words): the six C-locale blanks separate; every other byte, a UTF-8 no-break space
+        # and Markdown punctuation included, is part of a word.
+        for text, n in (
+            (b"one\vtwo\fthree\r\nfour \t five\n", 5),
+            (b"one\xc2\xa0two\n", 1),
+            (b"| --- | `x` |\n```\n", 6),
+            (b"", 0),
+            (b"  \n\n", 0),
+            (b"no-final-newline", 1),
+        ):
+            with self.subTest(text=text):
+                ceilings_tree(self.root, text, {NOTES_REF: n})
+                self.expect("a file at its count passes", 0, CEILINGS_OK)
+                if n:
+                    ceilings_tree(self.root, text, {NOTES_REF: n - 1})
+                    self.expect("...and one under it is refused", 1, f"FAIL: {NOTES_REF}: {n} words, over its ceiling of {n - 1}")
+
+    def test_a_file_without_a_line_is_refused(self) -> None:
+        rewrite(self.root, CEILINGS, pattern=r"^ *10 alpha/SKILL\.md$", repl="# dropped")
+        self.expect(
+            "a skill file the register does not name is refused",
+            1,
+            f"FAIL: alpha/SKILL.md: has no word ceiling in {CEILINGS}: add the line '10 alpha/SKILL.md'",
+        )
+        ceilings_tree(self.root)
+        for rel in ("beta/references/new.md", "routines/nightly/references/new.md", "gamma/SKILL.md"):
+            write(os.path.join(self.root, rel), "one two\n")
+        result = run(CP, self.root)
+        for rel in ("beta/references/new.md", "routines/nightly/references/new.md", "gamma/SKILL.md"):
+            self.check(f"a new {rel} starts with a ceiling", 1, result, f"FAIL: {rel}: has no word ceiling")
+
+    def test_what_is_not_a_prompt_file(self) -> None:
+        for rel in ("alpha/README.md", "alpha/notes.md", "alpha/references/deeper/x.md", "alpha/references/x.txt",
+                    "alpha/references/.hidden.md", "issue-wave/templates/brief.md"):
+            write(os.path.join(self.root, rel), "many words here, uncounted\n")
+        result = self.expect("files outside the patterns carry no ceiling", 0, CEILINGS_OK)
+        self.lacks("...and none is named", "has no word ceiling", result)
+
+    def test_each_register_defect_is_refused(self) -> None:
+        malformed = "not '<ceiling> <path>'"
+        for line, want in (
+            ("ten alpha/SKILL.md", malformed),
+            ("10 alpha/SKILL.md extra", malformed),
+            ("10 alpha/SKILL.md ", malformed),
+            ("-10 alpha/SKILL.md", malformed),
+            ("alpha/SKILL.md 10", malformed),
+            ("10", malformed),
+            ("99\talpha/SKILL.md", "a second ceiling for alpha/SKILL.md"),
+            ("5 gone/SKILL.md", "gone/SKILL.md is no prompt file this check reads"),
+            ("10 ./alpha/SKILL.md", "./alpha/SKILL.md is no prompt file this check reads"),
+            ("100 total", "total is no prompt file this check reads"),
+            ("5 README.md", "README.md is no prompt file this check reads"),
+        ):
+            with self.subTest(line=line):
+                ceilings_tree(self.root)
+                n = register_lines(self.root) + 1
+                append(os.path.join(self.root, CEILINGS), f"{line}\n")
+                result = self.expect("a defective register line is refused", 1, f"FAIL: {CEILINGS}: line {n}: {want}")
+                self.lacks("...and no pass is claimed", CEILINGS_OK, result)
+
+    def test_no_register_no_obligation(self) -> None:
+        os.remove(os.path.join(self.root, CEILINGS))
+        append(os.path.join(self.root, "alpha", "SKILL.md"), "over\n")
+        result = self.expect("a root without the register carries no obligation", 0, clean(self.root))
+        self.lacks("no register", "ceiling", result)
+
+    def test_a_register_that_is_not_a_file_is_refused(self) -> None:
+        os.remove(os.path.join(self.root, CEILINGS))
+        os.makedirs(os.path.join(self.root, CEILINGS))
+        self.expect("a directory at the register's path is refused", 1, f"FAIL: {CEILINGS}: is not a regular file")
+
+    def test_no_prompt_file_is_said(self) -> None:
+        R = self.root
+        for d in ("alpha", "beta", "routines"):
+            shutil.rmtree(os.path.join(R, d))
+        write(os.path.join(R, CEILINGS), "# empty\n")
+        self.expect("nothing to measure is said, not passed", 1, f"ok: {CEILINGS}: no prompt file to hold to a ceiling")
+
+    # The real register over the real files: today's sizes are within it, and the file it holds
+    # first, ship-pr's prompt, fails one word past its ceiling whatever trims have landed since.
+    def test_the_real_register(self) -> None:
+        R = self.root
+        shutil.rmtree(R, ignore_errors=True)
+        real = sorted({pathlib.PurePath(rel).as_posix()
+                       for p in ("*/SKILL.md", "routines/*/SKILL.md", "*/references/*.md", "routines/*/references/*.md")
+                       for rel in glob.glob(p, root_dir=SRC) if os.path.isfile(os.path.join(SRC, rel))})
+        copy_prompts(R, "README.md", "routines/README.md", CEILINGS, *real)
+        result = run(CP, R)
+        # The copy carries no link targets or fixtures, so other checks may refuse it: read this one's line.
+        self.check("the real files are within the real register", result.rc, result,
+                   f"ok: every one of the {len(real)} prompt files is within its word ceiling")
+        ship = "ship-pr/SKILL.md"
+        m = re.search(r"^[ \t\v\f\r]*([0-9]+)[ \t\v\f\r]+ship-pr/SKILL\.md$", read(os.path.join(R, CEILINGS)), re.M)
+        if m is None:
+            raise FixtureMissed(f"no {ship} line in {CEILINGS}")
+        ceiling = int(m.group(1))
+        with open(os.path.join(R, ship), "rb") as f:
+            have = len(f.read().split())  # bytes.split(): the six C-locale blanks, as `wc -w` reads them
+        append(os.path.join(R, ship), "\n" + "x " * (ceiling - have + 1) + "\n")
+        self.check("one word past the real ceiling is refused", 1, run(CP, R),
+                   f"FAIL: {ship}: {ceiling + 1} words, over its ceiling of {ceiling} in {CEILINGS}")
+
+
 # --- this checkout -------------------------------------------------------------------------------
 
 
 class ThisCheckoutTest(Case):
     def test_this_checkouts_prompts_pass(self) -> None:
         self.expect("this checkout's prompts pass", 0, "0 failed", CP)
+
+    # The register is pinned here: deleting it would otherwise lift every ceiling in silence (#1479).
+    def test_this_checkouts_prompts_are_within_their_ceilings(self) -> None:
+        self.expect("this checkout holds its prompts to word ceilings", 0, f"within its word ceiling in {CEILINGS}", CP)
 
 
 if __name__ == "__main__":

@@ -1336,6 +1336,12 @@ if gtree guards_clean && grep -q -- '^  --base [^ ]* --regenerable ' "$T/ship-pr
   expect_line "a change confined to test_checkprompts_cli.py runs the split companion prompt guard, whose suite imports it" \
     0 'ran-prompt-checks-fixtures' -- "$PF" --root "$T" --guards changed --base main syntax
   git -C "$T" checkout -q -- lib/ludics/tests/test_checkprompts_cli.py
+  # Its this-checkout case pins the word-ceiling register, whose deletion lifts every ceiling (#1479).
+  printf '1 askill/SKILL.md\n' >"$T/scripts/prompt-word-ceilings.txt"
+  git -C "$T" add scripts/prompt-word-ceilings.txt && gcommit "a word-ceiling register"
+  expect_line "a change confined to the word-ceiling register runs the split companion prompt guard, whose suite pins it" \
+    0 'ran-prompt-checks-fixtures' -- "$PF" --root "$T" --guards changed --base main syntax
+  git -C "$T" rm -q scripts/prompt-word-ceilings.txt && gcommit "no word-ceiling register"
   printf '# edited\n' >>"$T/scripts/sync-routines.sh"
   expect_line "a change to sync-routines.sh runs the routines guard" \
     0 'ran-routines-fixtures' -- "$PF" --root "$T" --guards changed --base main syntax

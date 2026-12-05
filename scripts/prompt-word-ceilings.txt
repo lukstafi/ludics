@@ -1,0 +1,32 @@
+# Word ceilings for the skill files, read by scripts/check-prompts.sh
+# (lib/ludics/checkprompts/ceilings.py, #1479; its header is the grammar). One line a file: the
+# ceiling, blanks, the root-relative path -- the shape of a `LC_ALL=C wc -w` line. Every
+# */SKILL.md, routines/*/SKILL.md, */references/*.md and routines/*/references/*.md needs one,
+# and a file over its ceiling fails check-prompts.
+#
+# A PR may lower a line. Raising one shows in the diff: cut or move words first, and say why in
+# the PR when that is not enough. The ceilings started at each file's size on #1479's base.
+974 after-merge/SKILL.md
+14270 issue-wave/SKILL.md
+20596 ship-pr/SKILL.md
+730 wait-and-proceed/SKILL.md
+2662 routines/daily-issue-planning/SKILL.md
+2321 routines/ocannl-ci-red-triage/SKILL.md
+9053 routines/ocannl-cross-machine-sweep/SKILL.md
+1042 issue-wave/references/ab-judging.md
+1627 issue-wave/references/app-claude.md
+552 issue-wave/references/cli-antigravity.md
+2821 issue-wave/references/cli-claude.md
+419 issue-wave/references/cli-codex.md
+5241 issue-wave/references/coordinator-kit.md
+10479 issue-wave/references/executions.md
+3401 issue-wave/references/integration-loop.md
+466 issue-wave/references/linux-boxes.md
+767 issue-wave/references/native-antigravity.md
+4072 issue-wave/references/native-claude.md
+974 issue-wave/references/native-codex.md
+2288 issue-wave/references/native-workers.md
+2059 issue-wave/references/paired-planning.md
+1493 issue-wave/references/post-wave.md
+2217 issue-wave/references/separate-codex.md
+213 issue-wave/references/wsl-boxes.md
