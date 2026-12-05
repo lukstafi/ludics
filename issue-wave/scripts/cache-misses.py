@@ -309,10 +309,16 @@ def read_host(host, names, env, timeout):
     try:
         out, errs = proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except (AttributeError, OSError):
+        if os.name == 'nt':
+            # No process groups: the tree under the bash launcher goes by taskkill, as ludics.proc's.
+            subprocess.run(['taskkill', '/T', '/F', '/PID', str(proc.pid)], stdin=subprocess.DEVNULL,
+                           capture_output=True, check=False)
             proc.kill()
+        else:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                proc.kill()
         try:
             proc.communicate(timeout=5)
         except subprocess.TimeoutExpired:
