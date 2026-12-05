@@ -21,7 +21,11 @@ each archive in name order, which is time order:
   read     true when the whole file was read, its bytes then in ``text`` (UTF-8, an undecodable byte
            as U+FFFD); false with ``why``: ``absent`` (the current record has no stream; an archive
            with none is not listed), ``read exit <n>`` (the box could not read it),
-           ``cut short`` / ``garbled`` (its frame did not arrive whole)
+           ``cut short`` / ``garbled`` (its frame did not arrive whole), ``replaced during the read``
+           (every record of a worker whose archives changed while it was read: a ``launch
+           --replace`` moved its record, so its current stream may be read again as an archive),
+           ``the archive directory could not be listed`` (one record, archive ``*``, path
+           ``replaced/``: its archives are unknown, never taken as none)
 
 Exit: 0 every stream listed was read; 1 one was not (every record still printed), or the far side
 failed (nothing printed, its own words on stderr); 3 the box has no state directory, ``STREAM UNKNOWN
@@ -36,6 +40,9 @@ base64's alphabet:
   # stream <name> <archive or -> <path>      then the base64 lines, then
   # end <status>                             the encoder's exit status (0: the whole file)
   # absent <name>                            the current record has no stream file
+  # unlisted <name>                          ``replaced/`` exists but cannot be listed
+  # replaced <name>                          the name's archive directories after its read are not
+                                             the ones before it
 
 The far side needs bash and base64 (coreutils, macOS, Git Bash), no Python.
 """
@@ -62,15 +69,27 @@ frame() {
   base64 < "$STATE/$3" 2>/dev/null; rc=$?
   printf '\n# end %s\n' "$rc"
 }
+# The name's own archive directories, one a line, in name order (time order).
+archives_of() {
+  local f dir
+  for f in "$STATE/replaced/$1"-*/; do
+    [ -d "$f" ] || continue
+    dir=${f%/}; dir=${dir##*/}
+    [[ ${dir#"$1"-} =~ ^${ere}$ ]] && printf '%s\n' "$dir"
+  done
+}
+unlisted=0
+if [ "$archives" = 1 ] && [ -e "$STATE/replaced" ] && ! { [ -d "$STATE/replaced" ] && [ -r "$STATE/replaced" ] && [ -x "$STATE/replaced" ]; }; then unlisted=1; fi
 for name; do
+  before=""; [ "$archives" = 1 ] && before=$(archives_of "$name")
   if [ -f "$WORKERS/$name/stream.jsonl" ]; then frame "$name" - "workers/$name/stream.jsonl"; else printf '# absent %s\n' "$name"; fi
   [ "$archives" = 1 ] || continue
-  for f in "$STATE/replaced/$name"-*/stream.jsonl; do
-    [ -f "$f" ] || continue
-    dir=${f%/stream.jsonl}; dir=${dir##*/}
-    [[ ${dir#"$name"-} =~ ^${ere}$ ]] || continue
-    frame "$name" "$dir" "replaced/$dir/stream.jsonl"
+  [ "$unlisted" = 0 ] || printf '# unlisted %s\n' "$name"
+  for dir in $before; do
+    [ ! -f "$STATE/replaced/$dir/stream.jsonl" ] || frame "$name" "$dir" "replaced/$dir/stream.jsonl"
   done
+  # A `launch --replace` between the two listings moved the record read above: say so.
+  [ "$(archives_of "$name")" = "$before" ] || printf '# replaced %s\n' "$name"
 done
 """
 
@@ -80,11 +99,19 @@ def records(out: str) -> list[dict[str, Any]]:
     side stopped mid-file) is ``cut short``; one whose body is not base64 is ``garbled``; any other
     line outside a frame is skipped."""
     recs: list[dict[str, Any]] = []
+    moved: set[str] = set()
     lines = out.split("\n")
     i = 0
     while i < len(lines):
         words = lines[i].split(" ")
         i += 1
+        if words[:2] == ["#", "replaced"] and len(words) == 3:
+            moved.add(words[2])
+            continue
+        if words[:2] == ["#", "unlisted"] and len(words) == 3:
+            recs.append({"worker": words[2], "archive": "*", "path": "replaced/", "read": False,
+                         "why": "the archive directory could not be listed"})
+            continue
         if words[:2] == ["#", "absent"] and len(words) == 3:
             recs.append({"worker": words[2], "archive": None, "path": f"workers/{words[2]}/stream.jsonl",
                          "read": False, "why": "absent"})
@@ -110,7 +137,8 @@ def records(out: str) -> list[dict[str, Any]]:
             recs.append({**rec, "read": False, "why": "garbled"})
             continue
         recs.append({**rec, "read": True, "text": data.decode("utf-8", "replace")})
-    return recs
+    return [{"worker": r["worker"], "archive": r["archive"], "path": r["path"], "read": False,
+             "why": "replaced during the read"} if r["worker"] in moved else r for r in recs]
 
 
 def cmd_stream(cfg: Config, args: list[str]) -> int:

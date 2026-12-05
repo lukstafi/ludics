@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import tempfile
@@ -270,7 +271,11 @@ FAKE_SSH = """#!/bin/sh
 while [ "$1" = -o ]; do shift 2; done
 host=$1; shift
 echo "$host" >> "$FAKE_HOMES/../ssh.log"
-[ "$host" != slow ] || exec sleep 60
+# slow: never answers, and a descendant in a session of its own keeps the pipes open after the kill.
+if [ "$host" = slow ]; then
+  perl -MPOSIX -e 'POSIX::setsid(); sleep 60' & echo $! > "$FAKE_HOMES/../escaped.pid"
+  exec sleep 60
+fi
 [ -d "$FAKE_HOMES/$host" ] || { echo "ssh: connect to host $host port 22: Operation timed out" >&2; exit 255; }
 HOME="$FAKE_HOMES/$host" exec sh -c "$*"
 """
@@ -397,12 +402,43 @@ class AgyCache(unittest.TestCase):
         self.rows.append({'task': 't2', 'fields': {'kind': 'gemini', 'transport': 'cli', 'worker': 'w-2',
                                                    'agent_host': 'slow'}})
         self.env['CACHE_MISSES_STREAM_TIMEOUT'] = '3'
+        self.addCleanup(self.kill_escaped)
         began = time.monotonic()
         rc, out = self.run_report()
-        self.assertLess(time.monotonic() - began, 30, out)   # the stalled ssh was killed, not waited out
+        # The stalled ssh was killed and the escaped holder of its pipes abandoned, not waited out.
+        self.assertLess(time.monotonic() - began, 30, out)
+        self.assertTrue((self.root / 'escaped.pid').exists(), out)
         self.assertEqual(rc, 1, out)
         self.assertIn('  t1 w-1: 1 steps', out)
         self.assertIn('unread: t2 w-2: stream slow: no answer in 3 s', out)
+
+    def kill_escaped(self):
+        try:
+            os.kill(int((self.root / 'escaped.pid').read_text()), signal.SIGKILL)
+        except (OSError, ValueError):
+            pass
+
+    def test_a_timeout_that_is_not_whole_seconds_refuses_agy_alone(self):
+        self.worker('t1', 'w-1', 'here', [agy_init(), agy_step(1, 0, 25000)])
+        self.env['CACHE_MISSES_STREAM_TIMEOUT'] = '30s'
+        rc, out = self.run_report()
+        self.assertEqual(rc, 2, out)
+        self.assertIn("CACHE_MISSES_STREAM_TIMEOUT must be a positive whole number of seconds, not '30s'", out)
+        done = subprocess.run([sys.executable, '-I', str(SCRIPT), '--projects', str(self.root / 'none')],
+                              capture_output=True, text=True, env=self.env)
+        self.assertNotIn('Traceback', done.stderr)
+        self.assertNotIn('CACHE_MISSES_STREAM_TIMEOUT', done.stdout + done.stderr)
+
+    def test_a_worker_two_rows_name_is_read_once_under_both_tasks_and_unread(self):
+        self.worker('t1', 'w-1', 'here', [agy_init(), agy_step(1, 0, 25000)])
+        self.rows.append({'task': 't2', 'fields': {'kind': 'gemini', 'transport': 'cli', 'worker': 'w-1',
+                                                   'agent_host': 'here'}})
+        rc, out = self.run_report()
+        self.assertEqual(rc, 1, out)
+        self.assertIn('in 1 agy streams (1 worker, 0 plan, 0 review)', out)
+        self.assertIn('  t1,t2 w-1: 1 steps', out)
+        self.assertIn('unread: t1,t2 w-1: 2 board rows name this worker on here; its usage is not split between them',
+                      out)
 
     def test_a_record_of_this_name_from_another_box_is_not_read_here(self):
         # The board says far; this box's record of the same name says otherwise: ssh far, which has none.

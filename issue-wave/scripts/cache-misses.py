@@ -59,7 +59,8 @@ NO cache-write field, so nothing here is a write. The streams:
                <agent_host> <worker>... --archives`, one call a host: which box is this one, where a
                box keeps its state (ISSUE_WAVE_STATE, which --state sets for the call) and which
                archives are a worker's own are that verb's rules, not restated here (ludics#1474).
-               A host that has not answered in 300 s (CACHE_MISSES_STREAM_TIMEOUT) is unread;
+               A host that has not answered in 300 s (CACHE_MISSES_STREAM_TIMEOUT, whole seconds) is
+               unread;
   plan         a row's `plan_dir`'s `*.jsonl` (peer-plan.sh's planner and critique runs), on this
                box only, the coordinator's;
   review       `reviews/*.run.json` (`wave review`'s reviewer runs) in the wave directory, the one
@@ -86,7 +87,7 @@ of input; agy reports no cache-write field`, `compactions: <c> checkpoints, <b> 
 uncached=<tokens> <cause>` per miss. A stream that could not be read is an `unread: <label>:
 <why>` line: a box whose `stream` read failed (its last stderr line), a file that could not be read
 whole, a worker whose current stream is missing (whatever archives it has), a Gemini row naming no
-worker or host. Exit 0 when every stream the board names was read, 1 when one was not (or the board
+worker or host, a worker two rows name on one host (read once, under both tasks: `<t1>,<t2> <worker>`). Exit 0 when every stream the board names was read, 1 when one was not (or the board
 or --wave-dir was not WAVE's, or not read), 2 on a usage error.
 """
 import argparse
@@ -213,7 +214,6 @@ def cost_line(cost):
 MIN_CONTEXT = 20000
 NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]*')
 FLEET_WORKER = Path(__file__).with_name('fleet-worker.sh')
-STREAM_TIMEOUT = int(os.environ.get('CACHE_MISSES_STREAM_TIMEOUT') or 300)
 
 def agy_cause(tool):
     if tool is None:
@@ -287,35 +287,48 @@ def read_local(path):
         return None, f'cannot read {path}: {e.strerror or e}'
 
 
-def read_host(host, names, env):
-    """One `stream` call, bounded: past STREAM_TIMEOUT its whole process group (the ssh under it
-    included) is killed and the host reads as unanswered, so one stalled box never holds the report."""
+def read_host(host, names, env, timeout):
+    """One `stream` call, bounded: past `timeout` seconds its whole process group (the ssh under it
+    included) is killed and the host reads as unanswered, so one stalled box never holds the report.
+    The drain after the kill is bounded too (5 s, as ludics.proc.run_tool's): a descendant that left
+    the group with a pipe open is abandoned with its pipes closed."""
     try:
         proc = subprocess.Popen([str(FLEET_WORKER), 'stream', host, '--archives', '--', *names], stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, text=True, errors='replace', env=env, start_new_session=True)
     except OSError as e:
         return subprocess.CompletedProcess([], 127, '', str(e))
     try:
-        out, errs = proc.communicate(timeout=STREAM_TIMEOUT)
+        out, errs = proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
         try:
             os.killpg(proc.pid, signal.SIGKILL)
         except (AttributeError, OSError):
             proc.kill()
-        proc.communicate()
-        return subprocess.CompletedProcess([], 124, '', f'no answer in {STREAM_TIMEOUT} s')
+        try:
+            proc.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            for pipe in (proc.stdout, proc.stderr):
+                pipe.close()
+            proc.wait()
+        return subprocess.CompletedProcess([], 124, '', f'no answer in {timeout} s')
     return subprocess.CompletedProcess([], proc.returncode, out, errs)
 
 
-def worker_streams(rows, state):
+def worker_streams(rows, state, timeout):
     """(label, kind, text) for each Gemini worker's streams, and (label, why) for each unread one:
-    one `fleet-worker.sh stream` call a host, its records (one JSON object a line) read as given."""
+    one `fleet-worker.sh stream` call a host, its records (one JSON object a line) read as given.
+    A worker two rows name on one host is read once, labelled with both tasks, and is unread too:
+    its usage cannot be split between them."""
     found, unread, hosts = [], [], {}
     for task, worker, host in rows:
-        hosts.setdefault(host, {})[worker] = f'{task} {worker}'
+        hosts.setdefault(host, {}).setdefault(worker, []).append(task)
+    for host, workers in sorted(hosts.items()):
+        unread += [(f"{','.join(tasks)} {w}", f'{len(tasks)} board rows name this worker on {host}; its usage is '
+                    'not split between them') for w, tasks in workers.items() if len(tasks) > 1]
     env = dict(os.environ, ISSUE_WAVE_STATE=state) if state else None
-    for host, labels in sorted(hosts.items()):
-        done = read_host(host, list(labels), env)
+    for host, workers in sorted(hosts.items()):
+        labels = {w: f"{','.join(tasks)} {w}" for w, tasks in workers.items()}
+        done = read_host(host, list(labels), env, timeout)
         got = set()
         for line in done.stdout.split('\n') if done.returncode in (0, 1) else []:
             try:
@@ -342,6 +355,11 @@ def worker_streams(rows, state):
 def agy_main(args):
     if not args.wave or not NAME.fullmatch(args.wave):
         print('cache-misses: --agy needs --wave <wave name>', file=sys.stderr)
+        return 2
+    timeout = os.environ.get('CACHE_MISSES_STREAM_TIMEOUT') or '300'
+    if not re.fullmatch(r'[1-9][0-9]*', timeout):
+        print(f'cache-misses: CACHE_MISSES_STREAM_TIMEOUT must be a positive whole number of seconds, not {timeout!r}',
+              file=sys.stderr)
         return 2
     if args.board:
         try:
@@ -389,7 +407,7 @@ def agy_main(args):
                 unread.append((task, 'no worker or agent_host on its row'))
         if fields.get('plan_dir'):
             plans.append((task, Path(fields['plan_dir'])))
-    streams, missed = worker_streams(rows, args.state)
+    streams, missed = worker_streams(rows, args.state, int(timeout))
     unread += missed
     others = [(f'{task} plan {p.name}', 'plan', p) for task, d in plans for p in sorted(d.glob('*.jsonl'))]
     others += [(f'review {p.name}', 'review', p) for p in sorted((wave_dir / 'reviews').glob('*.run.json'))]

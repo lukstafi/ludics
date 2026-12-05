@@ -121,6 +121,51 @@ class Verb(unittest.TestCase):
             ("w-2", None, False, "absent"),
         ])
 
+    def test_a_record_replaced_while_it_is_read_is_not_read_twice(self) -> None:
+        # The first base64 (the current stream's, its file already open) runs `launch --replace`'s
+        # move first: the old bytes are read as current and would be read again as the new archive.
+        self.put(self.here, "workers/w-1/stream.jsonl", b'{"old":1}\n')
+        self.put(self.here, "workers/w-2/stream.jsonl", b'{"other":1}\n')
+        real = shutil.which("base64", path=self.env["PATH"])
+        fake = os.path.join(self.root, "bin", "base64")
+        flag = os.path.join(self.root, "replaced-once")
+        with open(fake, "w") as f:
+            f.write(f"""#!/bin/sh
+if [ ! -e {flag} ]; then
+  : > {flag}
+  mkdir -p {self.here}/replaced && mv {self.here}/workers/w-1 {self.here}/replaced/w-1-20261205T000000Z-9
+  mkdir {self.here}/workers/w-1 && printf '{{"new":1}}\\n' > {self.here}/workers/w-1/stream.jsonl
+fi
+exec {real} "$@"
+""")
+        os.chmod(fake, 0o755)
+        rc, recs, errs = self.run_verb("here", "--archives", "w-1", "w-2")
+        self.assertEqual(rc, 1, errs)
+        self.assertEqual([(r["worker"], r["archive"], r["read"], r.get("why")) for r in recs], [
+            ("w-1", None, False, "replaced during the read"),
+            ("w-2", None, True, None),
+        ])
+        rc, recs, errs = self.run_verb("here", "--archives", "w-1")   # read again, after the move
+        self.assertEqual(rc, 0, errs)
+        self.assertEqual([(r["archive"], r["text"]) for r in recs],
+                         [(None, '{"new":1}\n'), ("w-1-20261205T000000Z-9", '{"old":1}\n')])
+
+    def test_an_archive_directory_that_cannot_be_listed_is_not_taken_for_none(self) -> None:
+        self.put(self.here, "workers/w-1/stream.jsonl", b"{}\n")
+        self.put(self.here, "replaced/w-1-20261203T120000Z-42/stream.jsonl", b"{}\n")
+        replaced = os.path.join(self.here, "replaced")
+        os.chmod(replaced, 0)
+        self.addCleanup(os.chmod, replaced, 0o755)
+        if os.access(replaced, os.R_OK):
+            self.skipTest("a mode-0 directory is still readable here (running as root)")
+        rc, recs, errs = self.run_verb("here", "w-1", "--archives")
+        self.assertEqual(rc, 1, errs)
+        self.assertEqual([(r["archive"], r["read"], r.get("why")) for r in recs], [
+            (None, True, None), ("*", False, "the archive directory could not be listed"),
+        ])
+        rc, recs, errs = self.run_verb("here", "w-1")   # without --archives, nothing is asked of it
+        self.assertEqual((rc, len(recs)), (0, 1), errs)
+
     def test_a_box_with_no_state_or_no_answer_prints_no_record(self) -> None:
         os.makedirs(os.path.join(self.homes, "far"))
         rc, recs, errs = self.run_verb("far", "w-1")
