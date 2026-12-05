@@ -2217,8 +2217,9 @@ class Review(WaveDirCase):
                          "This is confirm round 1 of this PR",
                          "Name the producer that could emit it",
                          "A rebuttal on that stated boundary holds (REBUTTED) unless you name a real producer",
-                         "the fix to propose is the smallest input contract",
-                         "Past its third, only a counterexample with a named\n  producer and a reachable path blocks."):
+                         "a simpler way to enforce the invariant that keeps failing",
+                         "for a parser or scrubber, by default the smallest input",
+                         "Past its third, only a counterexample with a named producer and a\n  reachable path blocks."):
                 self.assertIn(want, prompt)
             self.assertTrue(self.read(stem + ".message.md").startswith(f"MERGE CLEARED 7 {fixed}\nVERDICT: clean\n"))
             # The reviewer headed it at-open: the posted review leads with the kind and head reviewed,
@@ -2286,6 +2287,24 @@ class Review(WaveDirCase):
                 else:
                     self.assertIn(f"This was confirm round {n} on this PR", message)
                     self.assertIn(steer, message)
+        # Recovery never renumbers a review: a record keeps the round its prompt was rendered with, even after
+        # later confirms; a record from before ludics#1447, with no round, is counted afresh.
+        record_path = self.stem("confirm") + ".json"
+        for kept, steered in ((2, False), (None, True)):
+            record = json.loads(self.read(record_path))
+            self.assertEqual(record["confirm_round"], 4 if kept == 2 else 2)
+            record.update(comment="", post_attempted=True)
+            if kept is None:
+                del record["confirm_round"]
+            else:
+                record["confirm_round"] = kept
+            with open(record_path, "w", encoding="utf-8") as f:
+                json.dump(record, f)
+            with self.world(verdict="VERDICT: blocking (1 blocking, 0 suggestions)"):
+                rc, out, _ = self.review("--posted", COMMENT, kind="confirm")
+                self.assertEqual((rc, len(self.claude.calls())), (0, 0), out)
+            self.assertEqual(steer in self.read(self.stem("confirm") + ".message.md"), steered, kept)
+            self.assertEqual(json.loads(self.read(record_path))["confirm_round"], 4 if kept is None else kept)
         # A confirm whose post was attempted and left ambiguous may be on GitHub: it counts as a round.
         ambiguous = os.path.join(self.wavedir, "reviews", f"7-confirm-{'e' * 12}.json")
         with open(ambiguous, "w", encoding="utf-8") as f:

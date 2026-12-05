@@ -96,7 +96,7 @@ THE DECISION, and the message the worker is resumed with (``<wave dir>/reviews/<
            confirm     blocking: before merging, end the turn with ``CONFIRM_REQUEST <pr> <head>``
   confirm  cleared     ``MERGE CLEARED <pr> <sha>``
            findings    ``MERGE NOT CLEARED <pr> <sha>``: fix or rebut, then ``CONFIRM_REQUEST`` again; from
-                       confirm round ``STEER_ROUND`` on, a steer to narrow a stuck parser rather than repair it
+                       confirm round ``STEER_ROUND`` on, a steer to enforce a recurring invariant more simply
   either   unreadable  as ``confirm`` / ``findings``, saying no verdict line was read
 
 THE RECOVERY BOUNDARY. A re-run of the same call is the recovery. The record
@@ -131,7 +131,7 @@ import re
 import shutil
 import signal
 import tempfile
-from collections.abc import Generator
+from collections.abc import Generator, Iterator
 from dataclasses import dataclass
 from typing import Any, cast
 
@@ -163,7 +163,8 @@ PART_NAMES: dict[str, frozenset[str]] = {
     "measurement.md": COMMON_NAMES,
     "verdict.md": COMMON_NAMES | {"HEADING"},
 }
-# The confirm round from which a blocking confirm's message steers a stuck parser to accept less (ludics#1447).
+# The confirm round from which a blocking confirm's message steers a recurring invariant to a simpler enforcement,
+# a stuck parser to accepting less (ludics#1447).
 STEER_ROUND = 3
 FETCH_TIMEOUT = 300.0
 PR_NUMBER = re.compile(r"[1-9][0-9]*")
@@ -465,16 +466,17 @@ def write_record(
     synth = {"synthetic": True} if synthetic else {}
     reviewed = {"reviewed_at_open": reviewed_at_open} if reviewed_at_open is not None else {}
     attempted = {"post_attempted": True} if (post_attempted and not comment) else {}
+    rnd = {"confirm_round": call.confirm_round} if call.confirm_round else {}
     write_atomically(call.stem + ".json", json.dumps({
         "task": call.task, "pr": call.pr, "kind": call.kind, "sha": call.sha, "at": utc_now(),
         "verdict": {"word": verdict.word, "blocking": verdict.blocking, "suggestions": verdict.suggestions, "line": verdict.line},
         "decision": decision_of(call.kind, verdict), "review": call.stem + ".md", "message": call.stem + ".message.md",
-        "comment": comment, "dry_run": dry_run, **acceptance, **synth, **reviewed, **attempted}, indent=1) + "\n")
+        "comment": comment, "dry_run": dry_run, **acceptance, **synth, **reviewed, **attempted, **rnd}, indent=1) + "\n")
 
 
-def posted_confirms(call: Call) -> list[dict[str, Any]]:
-    """All posted confirm records of this PR, including archived ``--again`` rounds."""
-    found: list[dict[str, Any]] = []
+def confirm_records(call: Call) -> Iterator[tuple[str, dict[str, Any]]]:
+    """Every confirm record of this PR, archived ``--again`` rounds included, with its absolute path.
+    One that cannot be read as a record refuses the call."""
     name = re.compile(re.escape(call.pr) + r"-confirm-[0-9a-f]{12}(\.r[0-9]+)?\.json")
     for path in glob.glob(glob.escape(call.path("reviews")) + f"/{call.pr}-confirm-*.json"):
         if not name.fullmatch(os.path.basename(path)):
@@ -483,28 +485,26 @@ def posted_confirms(call: Call) -> list[dict[str, Any]]:
             record = read_record(path)
         except ValueError as exc:
             raise call.refused(str(exc)) from None
-        if record is not None and record.get("comment") and isinstance(record.get("at"), str):
-            found.append(record)
-    return found
+        if record is not None:
+            yield os.path.abspath(path), record
 
 
-def confirm_round(call: Call) -> int:
-    """A confirm's round on this PR (ludics#1447): 1 + the PR's other confirm records that were posted, or
-    whose post was attempted and left ambiguous (it may be on GitHub: counted, so a lost answer never
-    delays the round-3 steer). ``--again`` rounds set aside count; this call's own record never does."""
+def posted_confirms(call: Call) -> list[dict[str, Any]]:
+    """All posted confirm records of this PR, including archived ``--again`` rounds."""
+    return [record for _, record in confirm_records(call) if record.get("comment") and isinstance(record.get("at"), str)]
+
+
+def confirm_round(call: Call, record: dict[str, Any] | None) -> int:
+    """A confirm's round on this PR (ludics#1447). A record of this call keeps the round its review was
+    rendered with (recovery never renumbers it); otherwise 1 + the PR's other confirm records that were
+    posted, or whose post was attempted and left ambiguous (it may be on GitHub: counted, so a lost answer
+    never delays the round-3 steer). ``--again`` rounds set aside count; this call's own record never does."""
+    kept: Any = record.get("confirm_round") if record is not None else None
+    if isinstance(kept, int) and not isinstance(kept, bool) and kept > 0:
+        return kept
     own_record = os.path.abspath(call.stem + ".json")
-    name = re.compile(re.escape(call.pr) + r"-confirm-[0-9a-f]{12}(\.r[0-9]+)?\.json")
-    earlier = 0
-    for path in glob.glob(glob.escape(call.path("reviews")) + f"/{call.pr}-confirm-*.json"):
-        if not name.fullmatch(os.path.basename(path)) or os.path.abspath(path) == own_record:
-            continue
-        try:
-            record = read_record(path)
-        except ValueError as exc:
-            raise call.refused(str(exc)) from None
-        if record is not None and (record.get("comment") or record.get("post_attempted")):
-            earlier += 1
-    return 1 + earlier
+    return 1 + sum(1 for path, other in confirm_records(call)
+                   if path != own_record and (other.get("comment") or other.get("post_attempted")))
 
 
 def confirm_short_circuits(call: Call, earlier: dict[str, Any] | None) -> bool:
@@ -542,19 +542,9 @@ def confirm_short_circuits(call: Call, earlier: dict[str, Any] | None) -> bool:
             since_at_open.append(prior)
     # Any confirm whose live post() was attempted and left unresolved (post_attempted=True,
     # comment="" — e.g. exit 3 or mid-post crash) may already be on GitHub; never short-circuit past it.
-    other_live_confirm = False
     own_record = os.path.abspath(call.stem + ".json")
-    conf_name = re.compile(re.escape(call.pr) + r"-confirm-[0-9a-f]{12}(\.r[0-9]+)?\.json")
-    for path in glob.glob(glob.escape(call.path("reviews")) + f"/{call.pr}-confirm-*.json"):
-        if not conf_name.fullmatch(os.path.basename(path)) or os.path.abspath(path) == own_record:
-            continue
-        try:
-            rec = read_record(path)
-        except ValueError as exc:
-            raise call.refused(str(exc)) from None
-        if rec is not None and not rec.get("comment") and rec.get("post_attempted"):
-            other_live_confirm = True
-            break
+    other_live_confirm = any(path != own_record and not rec.get("comment") and rec.get("post_attempted")
+                             for path, rec in confirm_records(call))
     return (
         not verdict_of(earlier).blocks
         and (
@@ -907,9 +897,10 @@ def message_of(call: Call, verdict: Verdict, comment: str) -> str:
         return f"REVIEW_POSTED {call.pr} {call.sha}\n{said}\n\n{where}\n\n{body}\n"
     if verdict.blocks:
         steer = "" if call.confirm_round < STEER_ROUND else (
-            f" This was confirm round {call.confirm_round} on this PR: where a finding still blocking is one more input a"
-            " parser or scrubber mishandles, in an area earlier confirms also held, narrow what it accepts to what its"
-            " producers emit and refuse the rest, or rebut on the module's stated boundary; do not add another repair case.")
+            f" This was confirm round {call.confirm_round} on this PR: where a finding still blocking is one more failure of"
+            " an invariant earlier confirms also held, enforce it more simply instead of adding another case, or rebut on"
+            " the module's stated boundary; for a parser or scrubber, narrow what it accepts to what its producers emit"
+            " and refuse the rest.")
         return (f"MERGE NOT CLEARED {call.pr} {call.sha}\n{said}\n\n{where}\n\nBlocking findings remain. Fix or rebut each and"
                 f" reply on the PR, then {ask}.{steer}\n")
     return (f"MERGE CLEARED {call.pr} {call.sha}\n{said}\n\n{where}\n\nMerge this head as ship-pr says. A push after this"
@@ -1031,7 +1022,7 @@ def reviewed_locked(cfg: Config, call: Call) -> int:
         if gated != 0:
             return gated
     if call.kind == "confirm":
-        call.confirm_round = confirm_round(call)
+        call.confirm_round = confirm_round(call, record)
     if record is not None:
         verdict = verdict_of(record)
     else:

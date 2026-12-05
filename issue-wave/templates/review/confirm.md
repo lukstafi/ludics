@@ -33,11 +33,12 @@ hold against the code:
 - A rebuttal on that stated boundary holds (REBUTTED) unless you name a real producer, with a
   reachable path, that the boundary misses. Another made-up input outside it does not reopen the
   area.
-- Through an area's third round, any sound finding blocks. From its third, for a parser or
-  scrubber that keeps losing to counterexamples, the fix to propose is the smallest input contract
-  its producers need, the rest refused (strict JSON or a refusal instead of a repair, a documented
-  nesting limit), never one more repair case. Past its third, only a counterexample with a named
-  producer and a reachable path blocks.
+- Through an area's third round, any sound finding blocks. From its third, the fix to propose is
+  a simpler way to enforce the invariant that keeps failing (fewer states, or a refusal, for a
+  recovery path), never one more case; for a parser or scrubber, by default the smallest input
+  contract its producers need, the rest refused (strict JSON or a refusal instead of a repair, a
+  documented nesting limit). Past its third, only a counterexample with a named producer and a
+  reachable path blocks.
 
 These rules weigh counterexamples only: they never clear missing measurement evidence or another
 kind of defect. The verdict is `clean` when every earlier
