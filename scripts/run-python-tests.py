@@ -59,6 +59,8 @@ UNRECORDED_MODULE_SECONDS = 5.0
 # in #1455. test_peerplan and test_peerplan_runs are the two halves of the pre-#1455
 # test_peerplan (10-run median 122.4s): each run's module time apportioned by its per-test
 # durations (the gaps between unittest's verbose result lines), then the median per half.
+# test_tests_package, newer than that window, is the one sample of PR #1518's green run
+# 47543204912.
 MODULE_TIMINGS: dict[str, float] = {
     "ludics.tests.test_bash_fragments": 1.3,
     "ludics.tests.test_bgrun": 1.2,
@@ -121,6 +123,7 @@ MODULE_TIMINGS: dict[str, float] = {
     "ludics.tests.test_prreview_runners": 0.3,
     "ludics.tests.test_prreview_watch": 10.5,
     "ludics.tests.test_prreview_writers": 1.1,
+    "ludics.tests.test_tests_package": 0.8,
 }
 
 
