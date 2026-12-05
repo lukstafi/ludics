@@ -2114,10 +2114,14 @@ class SectionRefsTest(Case):
         self.assertIn(f"FAIL: lib/ludics/fleetworker/waveloop.py: line {loop_red_pointer_line()}{refused}", result.out)
         self.assertNotRegex(result.out, SECTION_REFS_OK)
 
-    # A bold lead of SKILL.md reworded past the prefix its references quote, and one whose closing
-    # pair a single blank leaves unable to close it.
+    # A bold lead of SKILL.md reworded past the prefix its references quote, and the one-character
+    # edits that leave it outside the lead form: a blank before the closing pair, one after the
+    # opening pair, and a closing pair run into the next word.
     def test_a_reworded_lead(self) -> None:
-        for repl in ("- **Converge long review loops.**", "- **Converge long reviews. **"):
+        self.expect("the original lead resolves", 0, "0 failed")
+        edits = ("- **Converge long review loops.**", "- **Converge long reviews. **", "- ** Converge long reviews.**",
+                 "- **Converge long reviews.**An")
+        for repl in edits:
             with self.subTest(repl=repl):
                 section_refs_tree(self.root)
                 rewrite(self.root, cli.FLEET, pattern=r"^- \*\*Converge long reviews\.\*\*", repl=repl)

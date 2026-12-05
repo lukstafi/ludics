@@ -51,18 +51,17 @@ The boundary is a fail-closed allowlist. What this reads, and nothing else:
 What a name is held to: every blank run in it (a Python comment's line-break-and-``#`` included)
 reads as one space, and one trailing ``.`` is dropped. The name must then be, or be a prefix
 ending at a non-alphanumeric character of, one of the target's sections: an ATX heading outside a
-backtick fence (``readwhen.headings``), or a bold lead -- the text from a ``**`` opening a bullet
-(after ``-``, ``*``, ``+`` or ``1.``) or a paragraph (after a blank line, a heading or the file's
-start) to the next ``**`` ON THE SAME LINE, outside a backtick fence, blank runs read as one space
-and one trailing ``.`` dropped. That first ``**`` after the opening one must close it: it follows
-a non-blank character that is not a backslash, and no backtick stands between the two. So a blank
-before it, an escaped ``\\**``, a ``**`` opening a later bold run or one inside a code span closes
-nothing, and a lead holding a code span (SKILL.md's uncited ``**`tuf-amd-linux` ...**``) is none.
-A line whose first pair does not close its lead opens no lead, and no other pair is sought. A lead
-whose ``**`` does not close on its own line is no section either (the one such lead in
-issue-wave/SKILL.md today, *Mixed Sol + Neon ...*, is cited nowhere), so no later line's ``**``
-can close a stale lead; a reference to a lead that is no section is refused. The section
-named before a colon (``Supervise:``) is held the same way. So *Wave mode* names ``## Wave mode:
+backtick fence (``readwhen.headings``), or a bold lead: a line outside a backtick fence, opening
+a bullet (after ``-``, ``*``, ``+`` or ``1.``) or a paragraph (after a blank line, a heading or the
+file's start), of ONE form (``LEAD``) -- ``**``, a word character, plain text with no ``*``,
+backtick or backslash, ending in a non-blank character, ``**``, and then the line's end, a blank
+or one of ``.,:;``. Only a line of that whole form is normalized (blank runs as one space, one
+trailing ``.`` dropped) into a section; any other line opens no lead, so a lead the author breaks
+(a blank after the opening pair or before the closing one, a closing pair run into the next word,
+a code span or escape inside, a pair that never closes on the line) is no section, and a reference
+to it is refused. Two real leads of issue-wave/SKILL.md are outside the form, both cited nowhere:
+*Mixed Sol + Neon ...* wraps across lines, and ``**`tuf-amd-linux` ...**`` opens with a code span.
+The section named before a colon (``Supervise:``) is held the same way. So *Wave mode* names ``## Wave mode:
 regular or sprint`` and *Intervene* names ``**Intervene through the transport's own controls ...**``.
 
 What it deliberately does not read: any other file (issue-wave's own SKILL.md, whose bare
@@ -132,8 +131,12 @@ MARKDOWN = grammar(_MD_GAP)
 PYTHON = grammar(_PY_GAP)
 BLANK_RUN = re.compile("[" + re.escape(WS) + "]+")
 PARAGRAPH_END = re.compile(r"\n[ \t\v\f\r]*\n")
-LEAD = re.compile(r"[ \t]*(?:(?:[-*+]|[0-9]+\.)[ \t]+)?\*\*(?!\*)")
-LIST_LEAD = re.compile(r"[ \t]*(?:[-*+]|[0-9]+\.)[ \t]+\*\*(?!\*)")
+# The one form of a bold lead: an optional list marker, ``**``, a word character, plain text (no
+# ``*``, backtick or backslash) ending in a non-blank character, ``**``, and then the line's end, a
+# blank or one of ``.,:;``.
+LEAD = re.compile(
+    r"[ \t]*(?P<list>(?:[-*+]|[0-9]+\.)[ \t]+)?\*\*(?P<lead>\w(?:[^*`\\]*[^*`\\ \t])?)\*\*(?=[ \t\r.,:;]|\Z)"
+)
 FENCE = re.compile(r" {0,3}`{3,}")
 HEADING = re.compile(r"#{1,6}[ \t]")
 
@@ -151,16 +154,9 @@ def normal(text: str) -> str:
     return s[:-1] if s.endswith(".") else s
 
 
-def closes(line: str, start: int, end: int) -> bool:
-    """Whether the first ``**`` after a lead's opening one, at ``end``, closes it: it follows a
-    non-blank character that is not a backslash, and no backtick stands between the two."""
-    return end > start and line[end - 1] not in WS + "\\" and "`" not in line[start:end]
-
-
 def bold_leads(text: str) -> set[str]:
-    """The text of each bold lead: a ``**`` opening a bullet, or a paragraph (after a blank line, a
-    heading or the start), up to the next ``**`` on the same line, outside a backtick fence, when
-    that first pair ``closes`` it. Otherwise the line opens no lead: no other pair is sought."""
+    """The text of each bold lead: a line of the ``LEAD`` form, outside a backtick fence, opening a
+    bullet, or a paragraph (after a blank line, a heading or the start). Any other line opens none."""
     found: set[str] = set()
     fenced = False
     prev_breaks = True
@@ -169,11 +165,9 @@ def bold_leads(text: str) -> set[str]:
             fenced = not fenced
             prev_breaks = False
         elif not fenced:
-            m = LIST_LEAD.match(line) or (LEAD.match(line) if prev_breaks else None)
-            if m is not None:
-                end = line.find("**", m.end())
-                if closes(line, m.end(), end):
-                    found.add(normal(line[m.end() : end]))
+            m = LEAD.match(line)
+            if m is not None and (m.group("list") or prev_breaks):
+                found.add(normal(m.group("lead")))
             prev_breaks = line.strip(WS) == "" or HEADING.match(line) is not None
     return found
 

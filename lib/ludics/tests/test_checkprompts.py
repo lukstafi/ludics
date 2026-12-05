@@ -421,10 +421,14 @@ class SectionRefsTest(unittest.TestCase):
             "- **Converge long reviews. Text **mid**.",
             "- **Converge long reviews.\\** An escaped pair.",
             "- **Converge long reviews. Use `**` here.",
+            "- ** Converge long reviews.** A blank after the opening pair.",
+            "- **Converge long reviews.**An automated reviewer: a closing pair run into a word.",
         ):
             with self.subTest(line=line):
                 self.assertEqual(sectionrefs.bold_leads(line + "\n"), set())
-        self.assertEqual(sectionrefs.bold_leads("- **Converge long reviews.** Closed.\n"), {"Converge long reviews"})
+        for line in ("- **Converge long reviews.** Closed.", "**Coordinator**: x", "1. **Numbered**, y", "- **End of line**"):
+            with self.subTest(line=line):
+                self.assertEqual(len(sectionrefs.bold_leads(line + "\n")), 1)
         # A stale citation of the unclosed lead fails while the valid lead after it resolves.
         self.assertFalse(sectionrefs.names_a_section("Unclosed adjacent", sectionrefs.sections(text)))
         self.assertTrue(sectionrefs.names_a_section("Adjacent closed", sectionrefs.sections(text)))
