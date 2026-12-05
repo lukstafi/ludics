@@ -7809,24 +7809,24 @@ expect "wave drive launches the negative-control gemini task" 0 "^DRIVE t89 laun
   "${FWD[@]}" wave drive "$K/wave.json" --once
 "$FW" attach testbox wk-89 --interval 1 >/dev/null 2>&1
 expect "an unlisted leading line inside the final gemini step stays attention" 0 \
-  "^DRIVE ATTENTION t89 turn 0: no marker this driver answers;" -- "${FWD[@]}" wave drive "$K/wave.json" --once
+  "^DRIVE ATTENTION t89 turn 0 session=[^ :][^ :]*: no marker this driver answers;" -- "${FWD[@]}" wave drive "$K/wave.json" --once
 printf 'HANDBACK t89\nMerged https://github.com/example/project/pull/17.\nREVIEW_REQUEST 17 %s\n' "$pbase" > "$K/agy-say"
 printf 'try again\n' > "$K/retry-msg.md"
 setup_step "could not resume wk-89 (setup)" "$FW" unstick testbox wk-89 --message "$K/retry-msg.md"
 "$FW" attach testbox wk-89 --interval 1 >/dev/null 2>&1
 expect "a second marker inside the final gemini step stays attention" 0 \
-  "^DRIVE ATTENTION t89 turn 1: a final message with more than one marker: review, handback" -- "${FWD[@]}" wave drive "$K/wave.json" --once
+  "^DRIVE ATTENTION t89 turn 1 session=[^ :][^ :]*: a final message with more than one marker: review, handback" -- "${FWD[@]}" wave drive "$K/wave.json" --once
 printf 'REVIEW_REQUEST 17 %s\n' "$pbase" > "$K/agy-progress"
 printf 'HANDBACK t89\nMerged https://github.com/example/project/pull/17.\n' > "$K/agy-say"
 setup_step "could not resume wk-89 for earlier REVIEW_REQUEST (setup)" "$FW" unstick testbox wk-89 --message "$K/retry-msg.md"
 "$FW" attach testbox wk-89 --interval 1 >/dev/null 2>&1
 expect "a REVIEW_REQUEST in an earlier gemini step before HANDBACK stays attention" 0 \
-  "^DRIVE ATTENTION t89 turn 2: a final message with more than one marker: review, handback" -- "${FWD[@]}" wave drive "$K/wave.json" --once
+  "^DRIVE ATTENTION t89 turn 2 session=[^ :][^ :]*: a final message with more than one marker: review, handback" -- "${FWD[@]}" wave drive "$K/wave.json" --once
 printf 'EXECUTION_RESULT {"request_id":"req-1","run":"/tmp/run-1","exit":0,"observed_sha":"%s"}\n' "$pbase" > "$K/agy-progress"
 setup_step "could not resume wk-89 for earlier EXECUTION_RESULT (setup)" "$FW" unstick testbox wk-89 --message "$K/retry-msg.md"
 "$FW" attach testbox wk-89 --interval 1 >/dev/null 2>&1
 expect "an EXECUTION_RESULT in an earlier gemini step before HANDBACK stays attention" 0 \
-  "^DRIVE ATTENTION t89 turn 3: a final message with more than one marker: result, handback" -- "${FWD[@]}" wave drive "$K/wave.json" --once
+  "^DRIVE ATTENTION t89 turn 3 session=[^ :][^ :]*: a final message with more than one marker: result, handback" -- "${FWD[@]}" wave drive "$K/wave.json" --once
 printf 'Waiting for the assigned checks.\n' > "$K/agy-progress"
 printf 'Checks completed and the PR merged.\n' > "$K/agy-say"
 setup_step "could not resume wk-89 for the marker-less final (setup)" "$FW" unstick testbox wk-89 --message "$K/retry-msg.md"
@@ -7835,7 +7835,7 @@ expect "a marker-less Gemini final is re-prompted once" 0 \
   '^DRIVE t89 turn 4: reprompt answered: asked for the same final message with a marker first' -- "${FWD[@]}" wave drive "$K/wave.json" --once
 "$FW" attach testbox wk-89 --interval 1 >/dev/null 2>&1
 expect "a fresh driver leaves the second marker-less Gemini final to the coordinator" 0 \
-  '^DRIVE ATTENTION t89 turn 5: no marker this driver answers;' -- "${FWD[@]}" wave drive "$K/wave.json" --once
+  '^DRIVE ATTENTION t89 turn 5 session=[^ :][^ :]*: no marker this driver answers;' -- "${FWD[@]}" wave drive "$K/wave.json" --once
 expect "another fresh driver leaves the attended final alone" 0 '^$' -- "${FWD[@]}" wave drive "$K/wave.json" --once
 setup_step "could not close t89's row (setup)" "${FWK[@]}" board set wkv t89 state=dropped
 "$FW" close testbox wk-89 >/dev/null 2>&1
@@ -8093,7 +8093,7 @@ expect "wave drive launches t96 for deferred delivery tests" 0 "^DRIVE t96 launc
   "${FWD[@]}" wave drive "$K/wave.json" --once
 "$FW" attach testbox wk-96 --interval 1 >/dev/null 2>&1
 expect "t96 turn 0 goes to attention so the coordinator owns its parked basis" 0 \
-  "^DRIVE ATTENTION t96 turn 0: no marker this driver answers; the last line starts 'NEEDS_DESIGN'" -- \
+  "^DRIVE ATTENTION t96 turn 0 session=[^ :][^ :]*: no marker this driver answers; the last line starts 'NEEDS_DESIGN'" -- \
   "${FWD[@]}" wave drive "$K/wave.json" --once
 jq -n --arg sha "$pbase" '{request_id:"wkv-blocker-1", wave:"wkv", worker:"coordinator", transport:"coordinator", purpose:"blocking leg",
   agent_host:"testbox", execution_host:"other", repository:"example/project", kind:"correctness", requested_revision:$sha}' > "$K/blocker-1.json"
@@ -8115,12 +8115,12 @@ setup_step "could not rebind wkv-t96-other-1 (setup)" "${FWK[@]}" execution rebi
 fixture_done wkv-blocker-1
 msgs_before_rb=$(ls "$ISSUE_WAVE_STATE/workers/wk-96/messages" 2>/dev/null | wc -l | tr -d ' ')
 expect "registry rebind between queueing and delivery supersedes the stale message" 0 \
-  "^DRIVE ATTENTION t96 deliver: deferred delivery t96-1 superseded: request wkv-t96-other-1 bound commit changed" -- \
+  "^DRIVE ATTENTION t96 deliver session=[^ :][^ :]*: deferred delivery t96-1 superseded: request wkv-t96-other-1 bound commit changed" -- \
   "${FWD[@]}" wave drive "$K/wave.json" --once
 [ "$(ls "$ISSUE_WAVE_STATE/workers/wk-96/messages" 2>/dev/null | wc -l | tr -d ' ')" = "$msgs_before_rb" ] &&
   ok "...stale message never reached wk-96" || ko "superseded delivery reached wk-96"
 expect "wave heartbeat renders deferred delivery attention with turn label 'deliver'" 0 \
-  "^HEARTBEAT attention t96 deliver: deferred delivery t96-1 superseded:" -- \
+  "^HEARTBEAT attention t96 deliver session=[^ :][^ :]*: deferred delivery t96-1 superseded:" -- \
   "${FWK[@]}" wave heartbeat "$K/wave.json" --sleep 0
 # Now queue a fresh delivery t96-2 on the rebound SHA with --when-ready, mark ready, and verify normal delivery!
 printf 'EXECUTION_ASSIGNED wkv-t96-other-1\nrevision: %s\n' "$moved" > "$K/deliver-msg-b.md"
@@ -8138,7 +8138,7 @@ expect "once ready, wave drive delivers t96-2 via guarded unstick" 0 \
 # Turn 1 emitted EXECUTION_REBIND; let wave drive read it to attention, then queue t96-3, advance wk-96
 # to turn 2 with another EXECUTION_REBIND, and prove t96-3 is superseded on turn advancement!
 expect "wk-96 turn 1 EXECUTION_REBIND reaches attention" 0 \
-  "^DRIVE ATTENTION t96 turn 1: no marker this driver answers; the last line starts 'EXECUTION_REBIND'" -- \
+  "^DRIVE ATTENTION t96 turn 1 session=[^ :][^ :]*: no marker this driver answers; the last line starts 'EXECUTION_REBIND'" -- \
   "${FWD[@]}" wave drive "$K/wave.json" --once
 expect "wave deliver queues t96-3 on turn 1" 0 "^WAVE DELIVER t96: queued t96-3 " -- \
   "${FWD[@]}" wave deliver "$K/wave.json" t96 --turn 1 --message "$K/deliver-msg-b.md" --when-ready
@@ -8148,7 +8148,7 @@ setup_step "could not resume wk-96 for turn 2 (setup)" "$FW" unstick testbox wk-
 setup_step "could not mark t96-3 ready (setup)" "${FWD[@]}" wave deliver "$K/wave.json" --ready t96-3
 msgs_before_t2=$(ls "$ISSUE_WAVE_STATE/workers/wk-96/messages" 2>/dev/null | wc -l | tr -d ' ')
 expect "a newer EXECUTION_REBIND turn supersedes queued delivery t96-3 before sending" 0 \
-  "^DRIVE ATTENTION t96 deliver: deferred delivery t96-3 superseded: newer driver record landed since queueing (turn 2 turn attention:" -- \
+  "^DRIVE ATTENTION t96 deliver session=[^ :][^ :]*: deferred delivery t96-3 superseded: newer driver record landed since queueing (turn 2 turn attention:" -- \
   "${FWD[@]}" wave drive "$K/wave.json" --once
 [ "$(ls "$ISSUE_WAVE_STATE/workers/wk-96/messages" 2>/dev/null | wc -l | tr -d ' ')" = "$msgs_before_t2" ] &&
   ok "...t96-3 was not delivered past turn 2's EXECUTION_REBIND" || ko "t96-3 reached wk-96 past turn 2"

@@ -191,7 +191,8 @@ policy against the merged head (``gh pr view --json headRefOid``):
     ``at-open`` or ``confirm``, or an unreadable head from GitHub.
 
 ATTENTION is a line appended to ``<wave dir>/logs/attention.jsonl`` and printed as ``DRIVE ATTENTION
-<task> turn <n>: <why> (<file>)``, written before the turn is made final in the ledger: a driver
+<task> turn <n>[ session=<sid>]: <why> (<file>)``, the session when the worker has one (what ``wave
+deliver --session`` takes; ludics#1452), written before the turn is made final in the ledger: a driver
 killed between the two tells the coordinator again on its restart (the turn is read again), and
 never leaves a final turn nobody was told of. The driver goes on serving the other workers; ``wave heartbeat``
 prints the new attention lines and returns early when one arrives, so it stays the coordinator's
@@ -821,7 +822,8 @@ class Driver:
         extra = {"session": worker.session} if worker.session else {}
         append_line(self.path("logs", "attention.jsonl"),
                     {"at": utc_now(), "task": worker.task, "turn": turn, **extra, "why": why, "file": file})
-        self.say(f"DRIVE ATTENTION {worker.task} {label(turn)}: {why}" + (f" ({file})" if file else ""))
+        sid = f" session={worker.session}" if worker.session else ""
+        self.say(f"DRIVE ATTENTION {worker.task} {label(turn)}{sid}: {why}" + (f" ({file})" if file else ""))
 
     def tell_queue(self, why: str) -> None:
         """A refused queue file's attention record (THE QUEUE, the header): the heartbeat wakes on it.

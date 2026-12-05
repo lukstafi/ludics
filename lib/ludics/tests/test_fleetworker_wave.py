@@ -4354,10 +4354,21 @@ class Drive(DriveCase):
             self.assertEqual(self.ledger(), [(0, "reprompt", "reprompting"), (0, "reprompt", "answered")])
             self.assertEqual((self.once()[1], self.calls), ("", []))
             self.resumes += 1
-            self.assertIn("DRIVE ATTENTION t42 turn 1: no marker this driver answers", self.once()[1])
+            self.assertIn(f"DRIVE ATTENTION t42 turn 1 session={self.session}: no marker this driver answers", self.once()[1])
             self.assertEqual(self.calls, [["log", "far", "w1-42", "--last-result"]])
             self.assertEqual(len(self.attention()), 1)
             self.assertEqual((self.once()[1], self.calls), ("", []))
+
+    def test_an_attention_line_names_the_workers_session_when_it_has_one(self) -> None:
+        """ludics#1452: the line carries what `wave deliver --session` takes, beside the task and turn."""
+        os.makedirs(os.path.join(self.wavedir, "logs"), exist_ok=True)
+        driver = wavedrive.Driver(self.cfg, wave.load_wave(self.path, "drive"))
+        out = captured(lambda: driver.tell(wavedrive.Worker("t42", "w1-42", "far", {}, session="0199-b"), 1, "why", "/m/f.md"))[1]
+        self.assertEqual(out, "DRIVE ATTENTION t42 turn 1 session=0199-b: why (/m/f.md)\n")
+        out = captured(lambda: driver.tell(wavedrive.Worker("t42", "w1-42", "far", {}, session="0199-b"), wavedrive.DELIVER, "why"))[1]
+        self.assertEqual(out, "DRIVE ATTENTION t42 deliver session=0199-b: why\n")
+        out = captured(lambda: driver.tell(wavedrive.Worker("t50", "", "", {}), wavedrive.LAUNCH, "t50 is due"))[1]
+        self.assertEqual(out, "DRIVE ATTENTION t50 launch: t50 is due\n", "a worker with no session prints none")
 
     def test_t1357_an_interrupted_reprompt_is_never_sent_again(self) -> None:
         self.rows = [row("t42", kind="gemini")]
@@ -4479,7 +4490,7 @@ class Drive(DriveCase):
                                                "ASSIGN ASSIGNED b correctness far abc\n")
         with self.world():
             out = self.once()[1]
-            self.assertIn("DRIVE ATTENTION t42 turn 0: the worker was resumed with part of its assignments", out)
+            self.assertIn(f"DRIVE ATTENTION t42 turn 0 session={self.session}: the worker was resumed with part of its assignments", out)
             self.assertIn("an earlier call had dispatched a and its message is not in this one", out)
         self.assertEqual(self.ledger(), [(0, "request", "attention")])
 
@@ -4490,7 +4501,7 @@ class Drive(DriveCase):
         with self.world():
             rc, out = self.once()
             self.assertEqual(rc, 0, out)
-            self.assertIn("DRIVE ATTENTION t42 turn 0: no marker this driver answers", out)
+            self.assertIn(f"DRIVE ATTENTION t42 turn 0 session={self.session}: no marker this driver answers", out)
             # Quoted words remain diagnostic even on a failed call.
             self.resumes, self.message = 1, f"REVIEW_REQUEST 7 {A}\n"
             self.out = {"execution assign": f"quoted: {refusal}\n"}
@@ -4516,7 +4527,7 @@ class Drive(DriveCase):
                 with self.subTest(rc=rc):
                     self.assertEqual(got, 0, out)
                     self.assertNotIn("DRIVE STOPPED", out)
-                    self.assertIn("request retry: execution assign refused a block" if rc == 1 else f"DRIVE ATTENTION t42 turn {turn}:", out)
+                    self.assertIn("request retry: execution assign refused a block" if rc == 1 else f"DRIVE ATTENTION t42 turn {turn} session={self.session}:", out)
             self.resumes, self.rc["execution assign"] = 3, wavedrive.LEASE_LOST_STATUS
             self.out = {"execution assign stderr": "the anchor says this coordinator no longer leads the fleet\n"}
             self.assign_status = {"lease_lost": "the run of a"}
@@ -4582,7 +4593,7 @@ class Drive(DriveCase):
             self.rc["attach"], self.out["attach"] = 1, "FAILED far/w1-42 exit=137 no terminal event in the stream killed\n"
             out = self.once()[1]
             self.assertEqual(self.calls, [], "neither the message is read nor anything answered")
-            self.assertIn("DRIVE ATTENTION t42 turn 0: the turn did not complete: FAILED far/w1-42 exit=137 no terminal event", out)
+            self.assertIn(f"DRIVE ATTENTION t42 turn 0 session={self.session}: the turn did not complete: FAILED far/w1-42 exit=137 no terminal event", out)
             self.assertEqual(self.attach_waits, [wavedrive.ATTACH_WAIT], "attach is bounded: a worker running again is next tick's")
             self.resumes = 1
             for rc in (4, 124):
@@ -4658,7 +4669,7 @@ class Drive(DriveCase):
                 self.assign_status = {"unstick": "landed", "tally": ['BOARD TALLY NOTE: no row of worker "w1-42"', warning]}
                 out = self.once()[1]
                 with self.subTest(what):  # each path on its own, so the base fails every one, not only the first
-                    self.assertIn(f"DRIVE ATTENTION t42 turn {turn}: {why}", out)
+                    self.assertIn(f"DRIVE ATTENTION t42 turn {turn} session={self.session}: {why}", out)
                     self.assertIn(f'; BOARD TALLY NOTE: no row of worker "w1-42"; {warning}', out)
                     self.assertTrue(self.attention()[-1].endswith(f"; {warning}"), self.attention()[-1])
             # No message printed: assign's unstick never ran, so a stray tally line on its stderr is not this turn's.
@@ -4670,7 +4681,7 @@ class Drive(DriveCase):
                 self.out["execution assign stderr"] = f"ASSIGN REFUSED a: nothing assigned\n{warning}\n"
                 out = self.once()[1]
                 with self.subTest(what):
-                    self.assertIn(f"DRIVE ATTENTION t42 turn {turn}:", out)
+                    self.assertIn(f"DRIVE ATTENTION t42 turn {turn} session={self.session}:", out)
                     self.assertNotIn("BOARD TALLY", out)
         self.assertEqual(self.ledger(), [(t, "request", "attention") for t in range(len(resumed) + 3)])
         self.assertEqual(sum("BOARD TALLY" in why for why in self.attention()), len(resumed))
@@ -4718,7 +4729,7 @@ class Drive(DriveCase):
                     self.out["execution assign"] = ""
                 out = self.once()[1]
                 with self.subTest(outcome):
-                    self.assertIn(f"DRIVE ATTENTION t42 turn {turn}: execution assign exit 4: read its lines before anything else", out)
+                    self.assertIn(f"DRIVE ATTENTION t42 turn {turn} session={self.session}: execution assign exit 4: read its lines before anything else", out)
                     self.assertEqual("resumed" in out, outcome == "landed", out)
                     if outcome in ("failed", "unreadable"):  # it may have reached the worker: reconcile, never resend blind
                         self.assertIn(f"no unstick of assign's is known to have landed ({outcome}): reconcile the worker's state", out)
@@ -4739,14 +4750,14 @@ class Drive(DriveCase):
                 self.assertIn(f"(try {attempt} of 6)", self.once()[1])
             self.clock += wavedrive.RETRY
             out = self.once()[1]
-            self.assertIn("DRIVE ATTENTION t42 turn 0: execution assign exit 1 after 6 tries", out)
+            self.assertIn(f"DRIVE ATTENTION t42 turn 0 session={self.session}: execution assign exit 1 after 6 tries", out)
             self.assertEqual((self.once()[1], self.calls), ("", []))
             self.resumes, self.rc["execution assign"] = 1, 4
-            self.assertIn("DRIVE ATTENTION t42 turn 1: execution assign exit 4: read its lines before anything else", self.once()[1])
+            self.assertIn(f"DRIVE ATTENTION t42 turn 1 session={self.session}: execution assign exit 4: read its lines before anything else", self.once()[1])
             # Some blocks assigned (assign prints its message) and some refused: the worker is resumed, so the turn is over.
             self.resumes, self.rc["execution assign"], self.out["execution assign"] = 2, 1, "EXECUTION_ASSIGNED x\n"
             out = self.once()[1]
-            self.assertIn("DRIVE ATTENTION t42 turn 2: execution assign refused some of the turn's blocks and resumed the worker with the rest", out)
+            self.assertIn(f"DRIVE ATTENTION t42 turn 2 session={self.session}: execution assign refused some of the turn's blocks and resumed the worker with the rest", out)
             self.assertEqual((self.once()[1], self.calls), ("", []), "a partly assigned turn is final: its worker runs a new one")
         self.assertEqual(len(self.attention()), 3)
 
@@ -4764,7 +4775,7 @@ class Drive(DriveCase):
         )
         why = f"execution assign needs action before retrying: {details}"
         with self.world():
-            self.assertIn(f"DRIVE ATTENTION t42 turn 0: {why}", self.once()[1])
+            self.assertIn(f"DRIVE ATTENTION t42 turn 0 session={self.session}: {why}", self.once()[1])
             self.assertEqual(self.attention(), [why])
             self.assertEqual([call[:2] for call in self.calls if call[0] == "execution"], [["execution", "assign"]])
             self.clock += wavedrive.RETRY
@@ -4797,7 +4808,7 @@ class Drive(DriveCase):
             self.resumes = 2
             self.rc["execution conclude --from-bg-run"] = 1
             out = self.once()[1]
-            self.assertIn("DRIVE ATTENTION t42 turn 2: wv-t42-rog-1 could not be concluded off /runs/7", out)
+            self.assertIn(f"DRIVE ATTENTION t42 turn 2 session={self.session}: wv-t42-rog-1 could not be concluded off /runs/7", out)
             self.assertNotIn("unstick", [c[0] for c in self.calls], "an unconcluded result resumes nobody")
             self.resumes = 3
             self.message = 'EXECUTION_RESULT {"request_id":"x","run":"runs/7","observed_sha":"abc"}\n'
@@ -4874,7 +4885,7 @@ class Drive(DriveCase):
             message = self.review_log("unreadable")
             out = self.once()[1]
             self.assertEqual(self.calls[-1], ["unstick", "far", "w1-42", "--message", message], "the worker is resumed, confirm-first")
-            self.assertIn("DRIVE ATTENTION t42 turn 0: the review ended on no verdict line", out)
+            self.assertIn(f"DRIVE ATTENTION t42 turn 0 session={self.session}: the review ended on no verdict line", out)
             for turn, line, status in ((1, "rc=4\n", 0), (2, "DIED\n", 5), (3, "rc=0\n", 0)):
                 self.resumes = turn
                 self.out["bg-run.sh wait"], self.rc["bg-run.sh wait"] = "rc=0\n", 0
@@ -4883,7 +4894,7 @@ class Drive(DriveCase):
                 if turn == 3:
                     os.remove(os.path.join(self.runs, "log"))  # exit 0 and no line of its own
                 out = self.once()[1]
-                self.assertIn(f"DRIVE ATTENTION t42 turn {turn}: the review did not end with a verdict", out)
+                self.assertIn(f"DRIVE ATTENTION t42 turn {turn} session={self.session}: the review did not end with a verdict", out)
                 self.assertNotIn("unstick", [c[0] for c in self.calls])
             self.resumes, self.rc["bg-run.sh spawn"] = 4, 1
             self.assertIn("the review could not be started (bg-run.sh spawn exit 1)", self.once()[1])
@@ -4997,7 +5008,7 @@ class Drive(DriveCase):
             self.rc["board close"], self.out["board close"] = 1, "BOARD CLOSE REFUSED wv: \"t42\": o/staging#9 is OPEN, not merged; nothing closed\n"
             out = self.once()[1]
             self.assertEqual(self.calls[1][4:6], ["--pr", "9"], "the row's PR is read before the message's")
-            self.assertIn("DRIVE ATTENTION t42 turn 1: board close refused: BOARD CLOSE REFUSED", out)
+            self.assertIn(f"DRIVE ATTENTION t42 turn 1 session={self.session}: board close refused: BOARD CLOSE REFUSED", out)
             self.rc, self.rows = {}, [row("t42")]
             self.out["board close"] = "BOARD CLOSE wv: closed\n"
             os.makedirs(os.path.join(self.wavedir, "reviews"))
@@ -5281,13 +5292,13 @@ class Drive(DriveCase):
         with self.world():
             self.message = "NEEDS_DESIGN the solver needs a replay search; options A, B, C\n"
             out = self.once()[1]
-            self.assertIn(f"DRIVE ATTENTION t42 turn 0: no marker this driver answers; the last line starts 'NEEDS_DESIGN'"
+            self.assertIn(f"DRIVE ATTENTION t42 turn 0 session={self.session}: no marker this driver answers; the last line starts 'NEEDS_DESIGN'"
                           f" ({self.wavedir}/msgs/t42.w1-42.0199-a.0.md)", out)
             self.assertEqual([c[0] for c in self.calls], ["log"], "nothing is answered")
             self.resumes, self.rc["log"] = 1, 1
             self.assertIn("the turn ended with no final message (NO RESULT far/w1-42", self.once()[1])
             self.resumes, self.rc, self.state = 2, {}, "ORPHANED"
-            self.assertIn("DRIVE ATTENTION t42 turn 2: the worker is ORPHANED on far, no returned turn", self.once()[1])
+            self.assertIn(f"DRIVE ATTENTION t42 turn 2 session={self.session}: the worker is ORPHANED on far, no returned turn", self.once()[1])
             self.resumes = 3
             transients: list[tuple[dict[str, int], dict[str, str]]] = [({"status": 4}, {}), ({}, {"status": "ssh: connection reset\n"}),
                                                                        ({}, {"status": ""}), ({"log": 4}, {})]
@@ -5418,14 +5429,14 @@ class DriveClaude(DriveCase):
                 self.state = state
                 out = self.once()[1]
                 if state == "EXITED(1)":
-                    self.assertIn(f"DRIVE ATTENTION t42 turn 1: the worker is {state} on far after turn 1 was answered", out)
+                    self.assertIn(f"DRIVE ATTENTION t42 turn 1 session={self.session}: the worker is {state} on far after turn 1 was answered", out)
                 else:
                     self.assertEqual(out, "", "told once")
                 self.assertEqual(self.calls, [])
             # A worker that died at startup has written no result: its turn 0, read and handed up as any failed turn.
             self.session, self.results, self.state = "0199-b", 0, "EXITED(1)"
             self.rc["attach"], self.out["attach"] = 1, "FAILED far/w1-42 exit=1 no terminal event in the stream\n"
-            self.assertIn("DRIVE ATTENTION t42 turn 0: the turn did not complete", self.once()[1])
+            self.assertIn(f"DRIVE ATTENTION t42 turn 0 session={self.session}: the turn did not complete", self.once()[1])
         self.assertEqual(self.tagged(), [(1, "results", "request", "answered"), (1, "results", "state", "attention"),
                                          (1, "results", "request", "answered"), (1, "results", "state", "attention"),
                                          (0, "results", "turn", "attention")])
@@ -5452,7 +5463,7 @@ class DriveClaude(DriveCase):
             self.assertEqual((self.once()[1], [c[0] for c in self.calls]), ("", ["log"]), "a message the re-read does not confirm is not kept")
             out = self.once()[1]
             kept = f"{self.wavedir}/msgs/t42.w1-42.0199-a.2.md"
-            self.assertIn(f"DRIVE ATTENTION t42 turn 2: turn 2 ended while the review turn 1 asked for still runs: the review's answer"
+            self.assertIn(f"DRIVE ATTENTION t42 turn 2 session={self.session}: turn 2 ended while the review turn 1 asked for still runs: the review's answer"
                           f" is still sent; turn 2's message is kept, and is yours ({kept})", out)
             with open(kept) as f:
                 self.assertEqual(f.read(), self.message, "kept before the review's answer can move the worker on")
@@ -6634,6 +6645,29 @@ class Heartbeat(unittest.TestCase):
                 self.assertLess(time.monotonic() - started, 5, "a new attention line ends the sleep")
                 self.assertIn("HEARTBEAT attention t43 turn 0: ORPHANED\n", out)
                 self.assertRegex(out.rstrip("\n").split("\n")[-1], r"^HEARTBEAT wv ")
+
+    def test_an_attention_line_names_the_session_its_record_carries(self) -> None:
+        """ludics#1452: a record's string session prints as ``session=<sid>`` beside the turn; an absent,
+        empty or non-string one prints none."""
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "wave.json")
+            with open(path, "w") as f:
+                json.dump(wave_data(d, loops={}), f)
+            os.makedirs(os.path.join(d, "logs"))
+            open(os.path.join(d, "logs", "drive.lock"), "a").close()
+            with open(os.path.join(d, "logs", "attention.jsonl"), "w") as f:
+                for record in ({"task": "t42", "turn": 1, "session": "0199-b", "why": "no marker", "file": "/m/t42-1.md"},
+                               {"task": "t42", "turn": -2, "session": "0199-b", "why": "superseded"},
+                               {"task": "t43", "turn": 0, "why": "ORPHANED"},
+                               {"task": "t44", "turn": 0, "session": "", "why": "empty"},
+                               {"task": "t45", "turn": 0, "session": 7, "why": "not a string"}):
+                    f.write(json.dumps(record) + "\n")
+            _, lines = wave.driver_lines(wave.load_wave(path, "heartbeat"))
+            self.assertEqual(lines, ["HEARTBEAT attention t42 turn 1 session=0199-b: no marker (/m/t42-1.md)",
+                                     "HEARTBEAT attention t42 deliver session=0199-b: superseded",
+                                     "HEARTBEAT attention t43 turn 0: ORPHANED",
+                                     "HEARTBEAT attention t44 turn 0: empty",
+                                     "HEARTBEAT attention t45 turn 0: not a string"])
 
     def test_the_default_sleep_is_twenty_minutes(self) -> None:
         with tempfile.TemporaryDirectory() as d:
