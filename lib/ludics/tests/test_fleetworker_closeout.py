@@ -367,10 +367,6 @@ class TheFlags(unittest.TestCase):
                     closeout.parsed(args)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class NeverRan(unittest.TestCase):
     """#1109: a conclusion's output, the registry's record, says whether the leg ever ran."""
 
@@ -548,3 +544,7 @@ class WorktreeClose(unittest.TestCase):
             closeout.cmd_close(CFG, ["w", "t"])
         self.assertEqual(caught.exception.rc, 1)
         self.assertEqual(calls, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

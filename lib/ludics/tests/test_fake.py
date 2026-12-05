@@ -1,9 +1,15 @@
-"""tests/fake.py's FakeTool: the order script, and the argv routes four suites answer through."""
+"""tests/fake.py's FakeTool: the order script, and the argv routes four suites answer through.
 
+Also the test modules' own shape: a module's `if __name__ == "__main__":` guard is its last top-level
+statement, so direct execution defines every class before unittest.main() runs (#1435).
+"""
+
+import ast
 import os
 import shutil
 import subprocess
 import unittest
+from pathlib import Path
 
 from ludics.tests.fake import Answer, FakeTool, When
 
@@ -65,6 +71,19 @@ class Routes(unittest.TestCase):
                 self.tool.route(through=bad)
         with self.assertRaises(ValueError):
             self.tool.route(otherwise=Answer(), through=real)
+
+
+class MainGuards(unittest.TestCase):
+    def test_a_main_guard_is_the_last_top_level_statement(self) -> None:
+        """Reads only top-level `if __name__ == "__main__"` statements of this directory's test_*.py."""
+        for path in sorted(Path(__file__).resolve().parent.glob("test_*.py")):
+            body = ast.parse(path.read_text(encoding="utf-8"), filename=str(path)).body
+            for i, node in enumerate(body):
+                if (isinstance(node, ast.If) and isinstance(node.test, ast.Compare)
+                        and isinstance(node.test.left, ast.Name) and node.test.left.id == "__name__"
+                        and any(isinstance(c, ast.Constant) and c.value == "__main__" for c in node.test.comparators)):
+                    with self.subTest(module=path.name):
+                        self.assertEqual(i, len(body) - 1, f"line {node.lineno}: statements follow the __main__ guard")
 
 
 if __name__ == "__main__":
