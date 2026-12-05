@@ -1953,6 +1953,15 @@ class CeilingsTest(Case):
         append(os.path.join(self.root, rel), "four\n")
         self.expect("...and one word over it is refused", 1, f"FAIL: {rel}: 4 words, over its ceiling of 3")
 
+    # ...and a path no register line could spell is refused by name, with no line suggested.
+    @unittest.skipIf(WINDOWS, NO_NAMES)
+    def test_an_unspellable_path_is_refused(self) -> None:
+        rel = " alpha/references/notes.md"
+        write(os.path.join(self.root, " alpha", "references", "notes.md"), "one two three\n")
+        result = self.expect("a path opening with a blank is refused by name", 1,
+                             f"FAIL: {rel}: '{rel}': a prompt file whose path opens with a blank")
+        self.lacks("...and no register line is suggested for it", f"add the line '3 {rel}'", result)
+
     def test_what_is_not_a_prompt_file(self) -> None:
         for rel in ("alpha/README.md", "alpha/notes.md", "alpha/references/deeper/x.md", "alpha/references/x.txt",
                     "alpha/.hidden/SKILL.md", ".hidden/SKILL.md", "issue-wave/templates/brief.md"):

@@ -22,6 +22,8 @@ The boundary is a fail-closed allowlist. What this reads, and nothing else:
   blank in it is written as it is. Any other line is refused by its number. So is a second line
   for one path, and a line whose path is not a prompt file the first item reads (a file that
   moved, a ``wc`` total, a ``./`` spelling, a trailing blank, a file outside the patterns).
+  A prompt file whose path opens with a blank or holds a line break has no line that could spell
+  it, so it is refused by name, to be renamed.
 
 What it deliberately does not read: any other Markdown (the READMEs, ``issue-wave/templates/``,
 notes and docs); a section's size inside a file; whether a ceiling sits far above its file, which a
@@ -34,7 +36,7 @@ cannot be read, is refused.
 import os
 import re
 
-from ludics.checkprompts.bytes_view import WS_CLASS, records
+from ludics.checkprompts.bytes_view import WS, WS_CLASS, records
 from ludics.checkprompts.links import PROMPT_FILE_GLOBS
 from ludics.checkprompts.tree import Report, Tree
 
@@ -81,6 +83,11 @@ def check_ceilings(report: Report, tree: Tree) -> None:
         else:
             ceiling[rel] = int(m.group(1))
     for rel in files:
+        if rel[:1] in WS or "\n" in rel:
+            # A register line could not spell it: the blank run after the count would take it.
+            report.ko(rel, f"'{rel}': a prompt file whose path opens with a blank or holds a line break has no register line; rename it")
+            bad = True
+            continue
         body = tree.read(rel)
         if body is None:
             report.ko(rel, "cannot be read to count its words")
