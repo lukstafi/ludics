@@ -80,6 +80,10 @@ block, in file order, then has one outcome, said in one line on stderr:
   ``EXECUTION_ASSIGNED <id>`` text (command, revision, checkout, log) is printed on stdout. The
   revision is the record's ``resolved_revision`` for a ``head-of:`` request (read off the step's
   stdout, the record), else the request's ``requested_revision``.
+- ``ASSIGN ASLEEP <id> <box>: ...``: THE PROBE (below) found the block's execution host not
+  answering, so its step was not asked: nothing reserved (a ``reserved`` record stays so), nothing
+  printed. A retryable refusal (exit 1); the box joins THE STATUS's ``asleep``. Wake it and the same
+  call is its retry.
 - ``ASSIGN REFUSED <id>: ...``: the step exited nonzero but 4 (its refusal is above); nothing is
   printed for it. A window that exited 3 is pending (registry.py, THE PENDING WINDOW), and the line
   says so: the same call later is its retry. An exit 2 or 5 needs a change or reconciliation before
@@ -115,6 +119,23 @@ So a RETRY after a partial failure is the same call again: what was assigned ans
 not dispatched or printed again, a refused request is asked afresh, and an unknown one is answered by
 the registry's retry rule (``run`` refuses a dispatched record, so it is never launched twice). The
 message for an earlier call's assignment is not recomposed: keep it with ``--message``.
+
+THE PROBE (ludics#1475). A leg assigned to a box that is asleep strands its worker: its ssh fails at
+once, and its record stays ``launching``. So before a block's step is asked, its ``execution_host``
+is asked to answer, once per host per call: ``ssh -n -o BatchMode=yes -o ConnectTimeout=10 -o
+StrictHostKeyChecking=accept-new <host> exit 0``, the preflight's cross-box probe (farside.py), its
+whole run bounded by FLEET_CROSS_TIMEOUT (20 s). Its boundary, what it reads: the host as the block
+names it (an exact ssh alias, so another OS of the same machine answering does not count), ssh's
+exit status, and of its stderr only the two credential refusals the preflight allowlists.
+  - exit 0 (or any status the far shell returned): the host answers; the step is asked;
+  - no answer within the bound, or ssh's own failure (255) that is no credential refusal: ``ASSIGN
+    ASLEEP``, the step not asked;
+  - ``Permission denied`` or ``Host key verification failed``, or no ssh client here: an ``ASSIGN
+    NOTE``, and the step is asked as before -- a credential of this box says nothing about the box
+    being down, and the leg runs from the worker's box.
+Not probed: this box itself, and a block the registry already holds past ``reserved`` (ALREADY).
+The probe says the host did not answer this box at this moment, nothing about its power state:
+waking it is the caller's (wave drive wakes it once, wavedrive.py's THE ANSWERS).
 
 THE BOARD / RECOVERY BOUNDARY. For a selected block with an explicit checkout, a successful
 run/window, or ASSIGN ALREADY from the registry, unions execution_host:checkout into the unique
@@ -153,6 +174,8 @@ of this call and no line of its stderr, where the steps' relayed lines sit besid
               (``tally.said_lines``), in order; empty unless it ran
   lease_lost  which call found the lease lost (``the run of <id>``, ``the placement of <id>``, ``the
               unstick of <box>/<name>``), the first one; empty when none did
+  asleep      the execution hosts THE PROBE found not answering (``ASSIGN ASLEEP``), each once, in
+              block order; empty when none
 
 The boundary: the file says what assign observed of its own calls; it reads no step's output for
 the tally (a step's echoed ``BOARD TALLY WARNING`` is not the unstick's), and its lease answer is the
@@ -161,7 +184,7 @@ renamed over it); one that cannot be written is a ``ASSIGN STATUS NOTE`` line, a
 unchanged.
 
 Exit: 0 every selected request ASSIGNED or ALREADY (and the unstick, if asked, landed); 1 one or
-more REFUSED or BOARD NOTE failures that can be retried, none UNKNOWN; 2 usage, nothing asked;
+more REFUSED, ASLEEP or BOARD NOTE failures that can be retried, none UNKNOWN; 2 usage, nothing asked;
 4 one or more UNKNOWN, a registry that could not be read first, or an unstick that did not land;
 5 one or more refusals need action before retry and none are UNKNOWN; ``LEASE_LOST_STATUS`` (6) a
 step, a placement write or the unstick found the lease not this coordinator's, which wins over every
@@ -190,7 +213,7 @@ from ludics.fleetworker.identity import die
 from ludics.fleetworker.lease import LEASE_LOST_STATUS
 from ludics.fleetworker.registry import ASSIGN_ACTION_REQUIRED
 from ludics.fleetworker.tally import said_lines
-from ludics.fleetworker.transport import Done, err
+from ludics.fleetworker.transport import Done, err, is_local
 
 USAGE = ("execution assign <base.json> <requests file|-> [--request <id>]... [--no-gap] [--deadline <seconds>]"
          " [--message <file>] [--unstick <box> <name>] [--status <file>]")
@@ -670,6 +693,39 @@ def unstick(cfg: Config, box: str, name: str, message: str) -> Done:
 
 Step = Callable[[Config, Sequence[str], dict[str, Any]], StepResult]
 Unstick = Callable[[Config, str, str, str], Done]
+CREDENTIAL_REFUSALS = ("Permission denied", "Host key verification failed")  # the preflight's allowlist
+
+
+def cross_timeout(cfg: Config) -> int:
+    """FLEET_CROSS_TIMEOUT, the preflight's bound on one cross-box probe: positive seconds, else 20."""
+    value = cfg.env.get("FLEET_CROSS_TIMEOUT", "")
+    return int(value) if re.fullmatch(r"[1-9][0-9]{0,4}", value) else 20
+
+
+def probe(cfg: Config, box: str) -> tuple[str, str]:
+    """THE PROBE (the header): ``("up", "")``, ``("asleep", why)`` or ``("unprobed", why)``."""
+    bound = cross_timeout(cfg)
+    argv = ["ssh", "-n", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "StrictHostKeyChecking=accept-new",
+            box, "exit", "0"]
+    try:
+        done = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                              timeout=bound, check=False)
+    except subprocess.TimeoutExpired:
+        return "asleep", f"no answer in {bound} s"
+    except OSError as exc:
+        return "unprobed", f"ssh could not be started here: {exc.strerror or exc}"
+    if done.returncode == 0:
+        return "up", ""
+    said = done.stderr.decode("utf-8", "replace").strip().splitlines()
+    last = said[-1][:200] if said else f"ssh exit {done.returncode}"
+    if any(word in line for line in said for word in CREDENTIAL_REFUSALS):
+        return "unprobed", f"no non-interactive ssh to it from here: {last}"
+    if done.returncode == 255:
+        return "asleep", last
+    return "up", ""
+
+
+Probe = Callable[[Config, str], tuple[str, str]]
 
 
 @dataclass
@@ -679,6 +735,7 @@ class Status:
     unstick: str
     tally: list[str] = field(default_factory=lambda: list[str]())
     lease_lost: str = ""
+    asleep: list[str] = field(default_factory=lambda: list[str]())
 
     def lost(self, where: str) -> None:
         self.lease_lost = self.lease_lost or where
@@ -701,8 +758,8 @@ def flush_or_discard(stream: TextIO) -> None:
 
 def write_status(path: str, rc: int, status: Status) -> None:
     """THE STATUS, replaced whole; a failure is a NOTE and never changes the exit."""
-    text = json.dumps({"exit": rc, "unstick": status.unstick, "tally": status.tally, "lease_lost": status.lease_lost},
-                      ensure_ascii=False) + "\n"
+    text = json.dumps({"exit": rc, "unstick": status.unstick, "tally": status.tally, "lease_lost": status.lease_lost,
+                       "asleep": status.asleep}, ensure_ascii=False) + "\n"
     staged = ""
     try:
         descriptor, staged = tempfile.mkstemp(prefix=".assign-status.", dir=os.path.dirname(os.path.abspath(path)))
@@ -722,7 +779,8 @@ def write_status(path: str, rc: int, status: Status) -> None:
                 pass
 
 
-def cmd_assign(cfg: Config, args: list[str], *, call: Step = step, resend: Unstick = unstick) -> int:
+def cmd_assign(cfg: Config, args: list[str], *, call: Step = step, resend: Unstick = unstick, reach: Probe | None = None) -> int:
+    ask = reach or probe  # read at call time, so a test patches the module's probe
     parsed = parse(args)
     status = Status("not-asked" if parsed.unstick is None else "nothing-assigned")
 
@@ -800,6 +858,8 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step = step, resend: Unsti
                 " retry this assign call to repair the row without dispatching again")
         return rc == 0
 
+    reached: dict[str, tuple[str, str]] = {}  # THE PROBE's answer per host, once per call
+
     reconcile_on_io_error = False
     try:
         texts: list[str] = []
@@ -820,6 +880,20 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step = step, resend: Unsti
                 err(f"ASSIGN ALREADY {request_id}: the registry holds it {execution.jq_text(record.get('state'))};"
                     " an earlier call dispatched it, so it is not asked or assigned again")
                 continue
+            if not is_local(cfg, box):
+                if box not in reached:
+                    reached[box] = ask(cfg, box)
+                answered, why = reached[box]
+                if answered == "asleep":
+                    if box not in status.asleep:
+                        status.asleep.append(box)
+                    err(f"ASSIGN ASLEEP {shown_id} {execution.shown(box)}: it does not answer ssh from here ({why});"
+                        f" nothing asked: wake it (wake-lab.sh --wait {execution.shown(box)}; a box with no waking NIC"
+                        " needs a person) and assign again")
+                    refusal_status = refusal_status or 1
+                    continue
+                if answered == "unprobed":
+                    err(f"ASSIGN NOTE {shown_id}: {execution.shown(box)} was not probed ({why}); asked as before")
             verb = ["execution", "run"] if kind == "correctness" else [
                 "execution", "window", *(["--no-gap"] if parsed.no_gap else []),
                 *(["--deadline", parsed.deadline] if parsed.deadline else []), box]

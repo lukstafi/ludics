@@ -112,7 +112,9 @@ THE ANSWERS:
             with no message printed means every block was such: the worker is resumed with that
             call's saved message, and where none was saved the turn is attention. Exit 0 with a
             message and such a block beside it has resumed the worker with part of its
-            assignments, which is attention at once. Exit 1 with no message is tried again each
+            assignments, which is attention at once. Exit 1 with no message whose status names
+            ``asleep`` boxes (assign's ``ASSIGN ASLEEP``: nothing asked for them) is THE WAKE's,
+            below, and spends no try. Any other exit 1 with no message is tried again each
             ``RETRY`` seconds, ``TRIES`` times, then attention (for example, a full box or pending
             window). The closed list of incurable refusals is assign usage (exit 2), and the
             following cases reported by assign as exit 5:
@@ -150,7 +152,13 @@ THE ANSWERS:
             for these, never assign's stderr, so a step's echoed ``BOARD TALLY WARNING`` adds
             nothing; an answer whose assign printed a message and left no readable status says
             that instead, since its count is then unread.
-  result    each line needs ``request_id``, an absolute ``run`` and a 40-hex ``observed_sha``, and is
+  result    a line with ``request_id``, an absolute ``run``, an integer ``exit`` of 4 and an ``observed_sha``
+            null or absent is THE UNREACHED LEG's: ``execution conclude --unreached-leg <run> --request
+            <id>`` (execution.py's boundary: the run's rc=4, the leg's pre-start UNREACHABLE line, no
+            worktree or leg lock on the box) answers ``EXECUTION_CONCLUDED <id> not-launched``, with a
+            line telling the worker to request it again under a new id (assign then probes the box);
+            its refusal is attention, naming an unreachable box (exit 4) as one to wake. Every other
+            line needs ``request_id``, an absolute ``run`` and a 40-hex ``observed_sha``, and is
             concluded off the run record: ``execution conclude --from-run``, and when that refuses,
             ``--from-bg-run`` (a refused conclusion concludes nothing, so trying both reads is
             safe). The worker is resumed with one ``EXECUTION_CONCLUDED <id> <verdict>`` line per
@@ -176,6 +184,17 @@ THE ANSWERS:
             ``RUN``, bare ``/`` and relative paths are not read. A close that refuses is attention.
             So is a merge that THE CONFIRM does not cover: the coordinator is told, and then the
             row closes (in that order: a closed row is served no more).
+
+THE WAKE (ludics#1475). A box assign found asleep is woken once a turn: a non-final ledger line
+``waking`` naming the box is written FIRST (the intent: a driver killed before its spawn counts the
+box woken all the same, so no restart wakes it twice), then ``wake-lab.sh --wait --wsl <box>`` runs on
+FLEET_LAB_HOST (this checkout's when this box is it, else the lab host's served checkout over ssh) as a
+``bg-run.sh spawn`` under ``logs/drive-runs``, and a second ``waking`` line keeps its directory. A
+later tick reads it with ``bg-run.sh wait`` (the boot wait never holds a tick): rc 0 is a ``retry``
+line due at once, assign asked again, which probes the box itself -- the wake's word admits nothing;
+rc 3 (wake-lab's NEEDS A PERSON: the box has no waking NIC, as tuf) is attention naming a person; any
+other end is attention naming its log. A box still asleep after its wake, in the same turn, is
+attention. Only exit statuses are read: assign's status file and the wake's rc, never their lines.
 
 THE CONFIRM, read off ``wave review``'s records of the PR that were posted (a record with no
 comment, a dry run's, is no review), the rounds ``--again`` set aside included (``<stem>.r<n>.json``:
@@ -371,7 +390,7 @@ from ludics.fleetworker.lease import LEASE_LOST_STATUS
 from ludics.fleetworker.registry import ASSIGN_ACTION_REQUIRED
 from ludics.fleetworker.takeover import DONE_STATES, board_document, state_word
 from ludics.fleetworker.tally import said, suffix
-from ludics.fleetworker.transport import Done, substitution
+from ludics.fleetworker.transport import SSH_OPTS, Done, is_local, substitution
 from ludics.fleetworker.wave import USAGE, WORD, Wave, acquire_startup_lock, load_wave, parse_wave, shim, utc_now
 from ludics.fleetworker.wavebrief import write_atomically
 from ludics.fleetworker.wavelaunch import Record, read_manifest, read_wave_launch_status
@@ -409,6 +428,8 @@ POLL = 30
 ATTACH_WAIT = 60.0  # attach answers at once for an exited worker; one that started running since is left for the next tick
 RETRY, TRIES = 300, 6
 FINAL = ("answered", "attention")
+WAKING = "waking"  # THE WAKE's ledger status: not final
+WAKE_NEEDS_A_PERSON = 3  # wake-lab.sh --wait's exit when only boxes with no waking NIC are left down
 OPEN_REVIEW = ("reviewing", "review-interrupted")
 RETURNED = re.compile(r"(EXITED\([0-9]+\)|IDLE)")
 GONE = ("ORPHANED", "VANISHED", "UNKNOWN")  # states that are no returned turn and will not become one
@@ -581,8 +602,9 @@ UNSTICK_OUTCOMES = ("landed", "failed", "not-asked", "nothing-assigned", "messag
 
 def assign_status(path: str, rc: int) -> dict[str, Any] | None:
     """``execution assign``'s status file (assign.py, THE STATUS), read fail-closed: None unless it is
-    one object of its four fields, its ``exit`` this call's status, its ``unstick`` a known outcome,
-    its ``tally`` single lines and its ``lease_lost`` a single line."""
+    one object of its four fields and, optionally, ``asleep`` (absent: none), its ``exit`` this call's
+    status, its ``unstick`` a known outcome, its ``tally`` single lines, its ``lease_lost`` a single
+    line and its ``asleep`` distinct single-line box names."""
     try:
         with open(path, encoding="utf-8") as f:
             data: Any = json.load(f)
@@ -594,12 +616,26 @@ def assign_status(path: str, rc: int) -> dict[str, Any] | None:
     tally: Any = status.get("tally")
     lines = cast(list[Any], tally) if isinstance(tally, list) else None
     lost: Any = status.get("lease_lost")
-    if (set(status) != {"exit", "unstick", "tally", "lease_lost"} or type(status["exit"]) is not int or status["exit"] != rc
+    asleep: Any = status.setdefault("asleep", [])
+    boxes = cast(list[Any], asleep) if isinstance(asleep, list) else None
+    if (boxes is None or not all(isinstance(box, str) and box and box.isprintable() for box in boxes)
+            or len(set(boxes)) != len(boxes)):
+        return None
+    if (set(status) != {"exit", "unstick", "tally", "lease_lost", "asleep"} or type(status["exit"]) is not int or status["exit"] != rc
             or status["unstick"] not in UNSTICK_OUTCOMES or lines is None
             or not all(isinstance(line, str) and line and "\n" not in line for line in lines)
             or not isinstance(lost, str) or "\n" in lost):
         return None
     return status
+
+
+def wake_argv(cfg: Config, box: str) -> list[str]:
+    """THE WAKE (the header): ``wake-lab.sh --wait --wsl <box>`` on the lab host (FLEET_LAB_HOST), from
+    this checkout when this box is it, else from the lab host's served checkout over ssh."""
+    if is_local(cfg, cfg.lab_host):
+        return [os.path.join(cfg.checkout, "scripts", "wake-lab.sh"), "--wait", "--wsl", box]
+    return ["ssh", *SSH_OPTS, cfg.lab_host,
+            "cd -P ~/.claude/skills/issue-wave/scripts/../.. && exec scripts/wake-lab.sh --wait --wsl " + shlex.quote(box)]
 
 
 @dataclass(frozen=True)
@@ -909,6 +945,8 @@ class Driver:
             return  # a message the CLI has not echoed yet: this idle turn is not its reply
         if last is not None and last.get("status") in OPEN_REVIEW:
             return self.collect(worker, turn, last)
+        if last is not None and last.get("status") == WAKING:
+            return self.collect_wake(worker, turn, last)
         if last is not None and last.get("status") == "retry" and now() < float(last.get("next", 0)):
             return
         ended = self.call("attach", worker.box, worker.name, timeout=ATTACH_WAIT)
@@ -1064,6 +1102,17 @@ class Driver:
             detail = report[len(ACTION_REQUIRED_LINE):] if report.startswith(ACTION_REQUIRED_LINE) else ""
             detail = detail or "read the assignment diagnostic before retrying"
             return self.attention(worker, turn, "request", f"execution assign needs action before retrying: {detail}", message)
+        asleep: list[str] = status["asleep"] if status is not None else []
+        if done.rc == 1 and asleep:
+            # THE WAKE (the header): nothing was asked for the asleep blocks; each box is woken once a turn.
+            woken = self.woken(worker, turn)
+            left = [box for box in asleep if box not in woken]
+            if not left:
+                return self.attention(worker, turn, "request", f"{', '.join(asleep)} still does not answer ssh after its wake"
+                                      " this turn: nothing was asked for its blocks; check the box (wake-lab.sh status), then"
+                                      f" assign the turn's request by hand{counted}", message)
+            carried = int(last.get("tries", 0)) if last is not None and last.get("status") == "retry" else 0
+            return self.wake(worker, turn, left[0], carried, message)
         tries = int(last.get("tries", 0)) + 1 if last is not None and last.get("status") == "retry" else 1
         if done.rc == 1 and tries < TRIES:
             return self.note(worker, turn, "request", "retry", f"execution assign refused a block (try {tries} of {TRIES})",
@@ -1080,8 +1129,50 @@ class Driver:
         self.attention(worker, turn, "request", f"execution assign exit {done.rc}" + (f" after {tries} tries" if done.rc == 1 else "")
                        + f": read its lines before anything else{resumed}; the request is in the turn's message{counted}", message)
 
+    def woken(self, worker: Worker, turn: int) -> set[str]:
+        """The boxes THE WAKE woke (or meant to) in this turn: its ``waking`` lines, the intent included."""
+        return {str(e.get("box")) for e in self.ledger
+                if e.get("task") == worker.task and e.get("worker") == worker.name and e.get("session") == worker.session
+                and e.get("turn") == turn and e.get("count", "resumes") == worker.count and e.get("status") == WAKING}
+
+    def wake(self, worker: Worker, turn: int, box: str, tries: int, message: str) -> None:
+        """THE WAKE: the intent recorded first, so a box is woken at most once a turn across restarts."""
+        self.note(worker, turn, "request", WAKING, f"{box} does not answer: waking it once", box=box, tries=tries, file=message)
+        runs = self.path("logs", "drive-runs")
+        os.makedirs(runs, exist_ok=True)
+        rc, out, _ = execute([os.path.join(self.cfg.here, "bg-run.sh"), "spawn", runs, "--", *wake_argv(self.cfg, box)])
+        where = substitution(out).splitlines()[-1] if out.strip() else ""
+        if rc != 0 or not where.startswith("/"):
+            return self.attention(worker, turn, "request", f"the wake of {box} could not be started (bg-run.sh spawn exit {rc}):"
+                                  " wake it by hand (wake-lab.sh --wait), then assign the turn's request", message)
+        self.note(worker, turn, "request", WAKING, f"the wake of {box} started in {where}", box=box, run=where, tries=tries,
+                  file=message)
+
+    def collect_wake(self, worker: Worker, turn: int, last: dict[str, Any]) -> None:
+        box, where, message = str(last.get("box", "")), str(last.get("run", "")), str(last.get("file", ""))
+        tries = int(last.get("tries", 0))
+        if not where:
+            # Only the intent was recorded: the driver stopped before the spawn's line. Counted as woken all the same.
+            return self.note(worker, turn, "request", "retry", f"the wake of {box} was meant and its run is unrecorded;"
+                             " assigning again", tries=tries, next=now())
+        rc, out, _ = execute([os.path.join(self.cfg.here, "bg-run.sh"), "wait", where, "--within", "1"])
+        line = substitution(out).splitlines()[-1] if out.strip() else ""
+        verdict = bgrun.parse(line, rc)
+        if verdict is not None and verdict.word in (bgrun.Word.RUNNING, bgrun.Word.STARTING):
+            return
+        log = os.path.join(where, "log")
+        if verdict is not None and verdict.word is bgrun.Word.RC and verdict.status == 0:
+            return self.note(worker, turn, "request", "retry", f"woke {box}; assigning again", tries=tries, next=now())
+        if verdict is not None and verdict.word is bgrun.Word.RC and verdict.status == WAKE_NEEDS_A_PERSON:
+            return self.attention(worker, turn, "request", f"a person must wake {box} by hand: it has no waking NIC (wake-lab"
+                                  " NEEDS A PERSON, manual wake); ask the user to wake it, then assign the turn's request"
+                                  f" by hand ({message})", log)
+        self.attention(worker, turn, "request", f"the wake of {box} did not bring it up ({line or 'no wait line'}): read its"
+                       f" log, then wake it by hand and assign the turn's request ({message})", log)
+
     def conclude(self, worker: Worker, turn: int, message: str, what: Turn) -> None:
         lines: list[str] = []
+        unreached: list[str] = []
         for raw in what.results:
             try:
                 data: Any = json.loads(raw)
@@ -1089,6 +1180,21 @@ class Driver:
                 data = None
             result = cast(dict[str, Any], data) if isinstance(data, dict) else {}
             request, where, sha = result.get("request_id"), result.get("run"), result.get("observed_sha")
+            code: Any = result.get("exit")
+            if (isinstance(request, str) and request and isinstance(where, str) and where.startswith("/") and sha is None
+                    and type(code) is int and code == 4):
+                # THE UNREACHED LEG (the header): a leg that exited 4 and observed no revision.
+                done = self.call("execution", "conclude", "--unreached-leg", where, "--request", request, gated=True)
+                if done.rc != 0:
+                    said_line = (substitution(done.out).strip().splitlines() or [f"exit {done.rc}"])[-1]
+                    reach = " (its box did not answer: wake it and conclude again)" if done.rc == 4 else ""
+                    return self.attention(worker, turn, "result", f"{request}'s leg exited 4 with no observed_sha and could not"
+                                          f" be concluded not-launched{reach}: {said_line[:300]}; the worker was NOT resumed:"
+                                          " find out on the box whether the leg ran, conclude it by hand, and relay the verdict",
+                                          message)
+                lines.append(f"EXECUTION_CONCLUDED {request} not-launched")
+                unreached.append(request)
+                continue
             if not (isinstance(request, str) and request and isinstance(where, str) and where.startswith("/")
                     and isinstance(sha, str) and SHA40.fullmatch(sha)):
                 return self.attention(worker, turn, "result", "an EXECUTION_RESULT line names no request_id, absolute run and"
@@ -1113,7 +1219,9 @@ class Driver:
                                                               " do not rerun this completed command", message)
             lines.append(f"EXECUTION_CONCLUDED {request} {verdict}")
         out = self.turn_file(worker, turn, "concluded.md")
-        write_atomically(out, "\n".join(lines) + "\n\nContinue with your task.\n")
+        again = "".join(f"\n{request} never reached its box, so nothing ran: if you still need it, send a new"
+                        " EXECUTION_REQUEST under a new request_id." for request in unreached)
+        write_atomically(out, "\n".join(lines) + "\n" + again + "\nContinue with your task.\n")
         self.resume(worker, turn, "result", out, "; ".join(lines))
 
     def review(self, worker: Worker, turn: int, what: Turn, *, replay: bool = False) -> None:

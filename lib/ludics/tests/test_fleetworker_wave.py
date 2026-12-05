@@ -4920,6 +4920,124 @@ class Drive(DriveCase):
             self.assertIn("execution assign refused some of the turn's blocks and resumed the worker with the rest", self.once()[1])
         self.assertEqual(self.ledger(), [(0, "request", "attention"), (1, "request", "attention")])
 
+    def spawned_wakes(self, calls: list[list[str]]) -> list[list[str]]:
+        return [c for c in calls if c[:2] == ["bg-run.sh", "spawn"]]
+
+    def test_an_asleep_box_is_woken_once_and_the_request_assigned_again(self) -> None:
+        """ludics#1475: assign's ASLEEP (its status's asleep) is THE WAKE's, and spends no try."""
+        self.message = "EXECUTION_REQUEST\n{}\nEND_EXECUTION_REQUEST\n"
+        self.rc["execution assign"], self.assign_status = 1, {"asleep": ["rog-nv-linux"]}
+        with self.world():
+            out = self.once()[1]
+            self.assertIn("request waking: rog-nv-linux does not answer: waking it once", out)
+            wakes = self.spawned_wakes(self.calls)
+            self.assertEqual(len(wakes), 1)
+            self.assertEqual(wakes[0][2:4], [f"{self.wavedir}/logs/drive-runs", "--"])
+            self.assertEqual(wakes[0][-3:], ["--wait", "--wsl", "rog-nv-linux"])
+            self.assertIn("wake-lab.sh", " ".join(wakes[0][4:]))
+            # The boot wait runs on in its own bg-run: a tick collects it, reading nothing else.
+            self.rc["bg-run.sh wait"], self.out["bg-run.sh wait"] = 3, "RUNNING after 1 s of --within 1\n"
+            self.assertEqual((self.once()[1], self.calls), ("", [["bg-run.sh", "wait", self.runs, "--within", "1"]]))
+            self.rc["bg-run.sh wait"], self.out["bg-run.sh wait"] = 0, "rc=0\n"
+            self.assertIn("request retry: woke rog-nv-linux; assigning again", self.once()[1])
+            # Assigned again at once: the box answers this time.
+            self.rc["execution assign"], self.assign_status = 0, {}
+            self.out["execution assign"] = "EXECUTION_ASSIGNED x\n"
+            out = self.once()[1]
+            self.assertIn("request answered: assigned and resumed", out)
+            self.assertEqual(self.spawned_wakes(self.calls), [])
+        self.assertEqual(self.ledger(), [(0, "request", "waking"), (0, "request", "waking"), (0, "request", "retry"),
+                                         (0, "request", "answered")])
+        self.assertEqual(self.attention(), [])
+
+    def test_a_box_still_asleep_after_its_wake_is_attention_and_never_woken_twice(self) -> None:
+        self.message = "EXECUTION_REQUEST\n{}\nEND_EXECUTION_REQUEST\n"
+        self.rc["execution assign"], self.assign_status = 1, {"asleep": ["rog-nv-linux"]}
+        spawns = 0
+        with self.world():
+            for _ in range(2):  # the wake, then its collection: rc=0
+                self.once()
+                spawns += len(self.spawned_wakes(self.calls))
+            out = self.once()[1]
+            spawns += len(self.spawned_wakes(self.calls))
+            self.assertIn("rog-nv-linux still does not answer ssh after its wake this turn", out)
+            self.assertEqual((self.once()[1], self.calls), ("", []), "attention is final")
+        self.assertEqual(spawns, 1)
+        self.assertEqual(self.ledger()[-1], (0, "request", "attention"))
+
+    def test_a_box_a_person_must_wake_and_a_failed_wake_are_attention_naming_why(self) -> None:
+        for status, said in ((3, "a person must wake tuf-amd-linux by hand: it has no waking NIC"),
+                             (1, "the wake of tuf-amd-linux did not bring it up (rc=1): read its log")):
+            with self.subTest(status=status):
+                self.resumes += 1
+                self.message = "EXECUTION_REQUEST\n{}\nEND_EXECUTION_REQUEST\n"
+                self.rc["execution assign"], self.assign_status = 1, {"asleep": ["tuf-amd-linux"]}
+                with self.world():
+                    self.once()
+                    self.rc["bg-run.sh wait"], self.out["bg-run.sh wait"] = 0, f"rc={status}\n"
+                    out = self.once()[1]
+                    self.assertIn(said, out)
+                    self.assertIn(f"{self.runs}/log", out)
+                    self.assertEqual((self.once()[1], self.calls), ("", []), "attention is final")
+
+    def test_a_wake_meant_but_unrecorded_counts_as_woken_after_a_restart(self) -> None:
+        self.message = "EXECUTION_REQUEST\n{}\nEND_EXECUTION_REQUEST\n"
+        self.rc["execution assign"], self.assign_status = 1, {"asleep": ["rog-nv-linux"]}
+        real = self.execute
+
+        def killed(argv: list[str], timeout: float | None = None) -> tuple[int, str, str]:
+            if os.path.basename(argv[0]) == "bg-run.sh" and argv[1:2] == ["spawn"]:
+                raise KeyboardInterrupt  # the driver dies between its intent line and the spawn
+            return real(argv, timeout)
+
+        with self.world(), mock.patch.object(wavedrive, "execute", side_effect=killed):
+            with self.assertRaises(KeyboardInterrupt):
+                self.once()
+        with self.world():
+            self.assertIn("request retry: the wake of rog-nv-linux was meant and its run is unrecorded", self.once()[1])
+            out = self.once()[1]
+            self.assertIn("still does not answer ssh after its wake this turn", out)
+            self.assertEqual(self.spawned_wakes(self.calls), [], "never woken twice")
+
+    def test_assigns_asleep_field_is_optional_and_read_strictly(self) -> None:
+        path = os.path.join(self.wavedir, "status.json")
+        base = {"exit": 1, "unstick": "nothing-assigned", "tally": [], "lease_lost": ""}
+        for asleep, expected in ((None, []), (["rog"], ["rog"]), (["rog", "rog"], None), ([""], None), ("rog", None),
+                                 (["a\nb"], None), ([3], None)):
+            with self.subTest(asleep=asleep):
+                with open(path, "w", encoding="utf-8") as f:
+                    json.dump(base if asleep is None else base | {"asleep": asleep}, f)
+                got = wavedrive.assign_status(path, 1)
+                self.assertEqual(None if got is None else got["asleep"], expected)
+
+    def test_an_unreached_legs_result_is_concluded_not_launched(self) -> None:
+        """ludics#1475: exit 4 with no observed_sha is THE UNREACHED LEG's, no longer a malformed line."""
+        line = 'EXECUTION_RESULT {"request_id":"wv-t42-rog-1","run":"/runs/7","exit":4,"observed_sha":null}'
+        self.message = f"The leg never reached rog.\n{line}\n"
+        self.out["execution conclude --unreached-leg"] = '{"request_id":"wv-t42-rog-1","verdict":"not-launched"}\n'
+        with self.world():
+            out = self.once()[1]
+            self.assertEqual(self.calls[1], ["execution", "conclude", "--unreached-leg", "/runs/7", "--request", "wv-t42-rog-1"])
+            with open(f"{self.wavedir}/msgs/t42.w1-42.0199-a.0.concluded.md") as f:
+                concluded = f.read()
+            self.assertTrue(concluded.startswith("EXECUTION_CONCLUDED wv-t42-rog-1 not-launched\n"), concluded)
+            self.assertIn("wv-t42-rog-1 never reached its box, so nothing ran", concluded)
+            self.assertIn("under a new request_id", concluded)
+            self.assertIn("result answered: EXECUTION_CONCLUDED wv-t42-rog-1 not-launched", out)
+            # Its box still asleep: attention naming it, nobody resumed.
+            self.resumes = 1
+            self.rc["execution conclude --unreached-leg"] = 4
+            self.out["execution conclude --unreached-leg"] = "UNREACHED-LEG UNREACHABLE rog: the leg's box still does not answer\n"
+            out = self.once()[1]
+            self.assertIn("could not be concluded not-launched (its box did not answer: wake it and conclude again):"
+                          " UNREACHED-LEG UNREACHABLE rog", out)
+            self.assertNotIn("unstick", [c[0] for c in self.calls])
+            # Only exit 4 with no SHA takes this path: exit 0 with none is malformed as before.
+            self.resumes = 2
+            self.message = 'EXECUTION_RESULT {"request_id":"x","run":"/runs/7","exit":0,"observed_sha":null}\n'
+            self.assertIn("names no request_id, absolute run and 40-hex observed_sha", self.once()[1])
+            self.assertEqual([c for c in self.calls if c[:2] == ["execution", "conclude"]], [])
+
     def test_a_result_is_concluded_off_its_run_and_the_worker_told_the_verdict(self) -> None:
         line = 'EXECUTION_RESULT {"request_id":"wv-t42-rog-1","run":"/runs/7","exit":0,"observed_sha":"' + A + '"}'
         self.message = f"The leg passed.\n{line}\n"

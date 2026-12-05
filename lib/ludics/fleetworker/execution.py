@@ -65,6 +65,27 @@ same lock); a box that does not answer, or answers anything but ``leg=unused``, 
 The caller's ``--verdict`` is not recorded: nothing ran. A retry of a hand-back that landed this way
 gets the landed payload back (THE RETRY RULE), with nothing read on the box.
 
+THE UNREACHED LEG (ludics#1475). A leg whose ssh never reached its box exits 4 (leg.py's
+``EXECUTION LEG UNREACHABLE``), leaving its record ``launching`` with no run and no observed_sha, and
+its worker's result line names none: nothing could conclude it but a hand-written payload. ``conclude
+--unreached-leg <run-dir> --request <id> [--box <box>]`` concludes it ``not-launched``. Its boundary,
+a fail-closed allowlist, every clause read here, on the box that holds the run, or on the execution
+host by ``LEG_UNUSED``:
+  - the record is dispatched (``launching``, ``running`` or ``uncertain``) and names its ``checkout``;
+  - the bg-run directory is found on exactly one of ``bg_run_boxes``' boxes, and its ``request``
+    file names ``<id>`` (an ``execution leg`` writes it when it is the directory's command);
+  - bg-run reads it finished ``rc=4``, with no runner sentinel in its log;
+  - the log's last line that begins ``EXECUTION LEG `` is, whole, the leg's pre-start line for the
+    record's host (``EXECUTION LEG UNREACHABLE <host>: `` and leg.py's ``PRESTART``): no far pid was
+    ever read, so the far shell never reached its first line, which comes before the worktree lock;
+  - ``LEG_UNUSED`` on the execution host reads ``leg=unused`` for the record's checkout: nothing there,
+    and no leg ever opened that worktree's lock.
+A host that does not answer is ``UNREACHED-LEG UNREACHABLE`` (exit 4, nothing concluded: wake it and
+ask again); any other clause that fails is ``UNREACHED-LEG REFUSED`` (exit 1), naming it. A worktree
+an earlier leg made or locked (one a worker reuses across requests) is refused: no record on the box
+says which request entered it. The log is ``<box>:<run-dir>/log``; a retry of a conclusion that
+landed this way gets the landed payload back (THE RETRY RULE), with nothing read.
+
 THE CO-TENANT EVIDENCE (ludics-lite#566): a conclusion of a MEASUREMENT, in any of its forms,
 gets a summary of the GPU co-tenant record its ``execution hold --request`` left on the execution
 host (``cotenants.py``) appended to its evidence, read there by ``GPU_RECORD``. Nothing else is read,
@@ -930,6 +951,96 @@ def unused_leg(cfg: Config, record: dict[str, Any], request: str, host: str, che
     return compact({"request_id": request, "verdict": "not-launched", "log": log, "evidence": f"{lead}{found}"})
 
 
+# Far side of THE UNREACHED LEG on the box that holds the run directory. Arg: the directory. Prints one
+# `legline=` line: the log's last line beginning `EXECUTION LEG `, empty when there is none, `!` when
+# the log is a link or no regular file.
+LEG_LINE = r"""f="$1/log"
+if [ -L "$f" ] || [ ! -f "$f" ]; then printf 'legline=!\n'; exit 0; fi
+printf 'legline=%s\n' "$(LC_ALL=C grep -a '^EXECUTION LEG ' "$f" | tail -n 1)"
+"""
+UNREACHED_LEAD = "leg never reached its box: "
+UNREACHED_USAGE = "execution conclude --unreached-leg <run-dir> --request <id> [--box <box>]"
+
+
+def conclude_unreached_leg(
+    cfg: Config, run_dir: str, request: str, record: dict[str, Any], host: str, named: str, bgrun_path: str
+) -> Conclusion:
+    """THE UNREACHED LEG (the header): the ``not-launched`` payload of a leg whose ssh never reached
+    its execution host, or the refusal naming the clause that does not hold."""
+    landed = retried(record, {"request_id": request, "verdict": "not-launched"}, lambda said: said.startswith(UNREACHED_LEAD))
+    if landed is not None:
+        return Payload(json.dumps(landed, separators=(",", ":"), ensure_ascii=False))
+
+    def refused(why: str) -> Refusal:
+        return Refusal(f"UNREACHED-LEG REFUSED: {why}; nothing concluded", 1)
+
+    state = jq_text(record.get("state"))
+    if state not in ("launching", "running", "uncertain"):
+        return refused(f"{shown(request)} is {state}, not dispatched")
+    checkout = recorded_checkout(record)
+    if not checkout:
+        return refused(f"{shown(request)} records no checkout, so no worktree on {host} can be checked")
+    located = locate_bg_run(cfg, run_dir, bg_run_boxes(cfg, record, host, named), bgrun_path, request, require_unique=True)
+    if isinstance(located, Refusal):
+        return located
+    box, facts, _ = located
+    if run_request(facts) != ("id", request):
+        return refused(f"{shown(run_dir)} on {box} has no request file naming {shown(request)}")
+    read = bg_run_verdict(facts, run_dir, box)
+    if isinstance(read, Refusal):
+        return read
+    if read.word is not bgrun.Word.RC or read.status != 4:
+        return refused(f"{shown(run_dir)} on {box} reads {facts['said']}, not rc=4")
+    if facts["sentinel"]:
+        return refused(f"{shown(run_dir)} on {box} carries a runner sentinel ({facts['sentinel']}): a runner ran")
+    from ludics.fleetworker.leg import PRESTART, WORKTREE  # leg.py imports this module
+
+    said = run_on(cfg, box, LEG_LINE, [run_dir], capture=True)
+    if said.unreachable:
+        return Refusal(f"UNREACHED-LEG UNREACHABLE {box}: its run directory cannot be read; nothing concluded", 4)
+    line = facts_of(substitution(said.out), "legline")
+    if said.rc != 0 or line != f"EXECUTION LEG UNREACHABLE {host}: {PRESTART}":
+        return refused(f"the last leg line of {shown(run_dir + '/log')} on {box} is not the pre-start UNREACHABLE"
+                       f" line for {host} ({line[:200] or 'none'})")
+    done = run_on(cfg, host, prelude(cfg, host) + WORKTREE + LEG_UNUSED, [checkout], capture=True)
+    if done.unreachable:
+        return Refusal(f"UNREACHED-LEG UNREACHABLE {host}: the leg's box still does not answer, so its worktree"
+                       f" {shown(checkout)} cannot be checked; wake it, then conclude again; nothing concluded", 4)
+    found = facts_of(substitution(done.out), "leg")
+    if done.rc != 0 or found != "unused":
+        return refused(f"{shown(checkout)} on {host} reads leg={found or '?'} (exit {done.rc}): a leg may have entered it")
+    evidence = (f"{UNREACHED_LEAD}bg-run {run_dir} on {box}: rc=4, no runner sentinel, its last leg line the pre-start"
+                f" UNREACHABLE for {host}; no worktree {checkout} on {host}, and no leg ever opened its lock")
+    err(f"UNREACHED LEG {request}: nothing ran on {host}; concluded not-launched")
+    return Payload(compact({"request_id": request, "verdict": "not-launched", "log": f"{box}:{run_dir}/log", "evidence": evidence}))
+
+
+def unreached_leg_payload(cfg: Config, args: list[str]) -> str:
+    run_dir = run_dir_arg(args, "--unreached-leg", "the box that holds it")
+    values = flag_values(args[3:], ("--request", "--box"), UNREACHED_USAGE)
+    request = values.get("--request", "")
+    if not request:
+        die("execution conclude --unreached-leg: --request <id> required")
+    bgrun = bg_run_path(cfg)
+    if not (_nonempty(bgrun) and os.access(bgrun, os.R_OK)):
+        die(f"execution conclude --unreached-leg: missing {bgrun}")
+    check_identity(cfg)
+    done = listing(cfg)
+    if done.unreachable:
+        cli.say(f"EXECUTION UNREACHABLE {cfg.anchor}: cannot read request {request}'s record")
+        raise cli.Exit(4)
+    if done.rc != 0:
+        cli.say(substitution(done.out))
+        cli.say("EXECUTION REFUSED: the anchor's registry could not be read")
+        raise cli.Exit(1)
+    record = record_of(records_of(done.out) or [], request)
+    host = "" if record is None else jq_text(field(record, "request", "execution_host"))
+    if not host or record is None:
+        cli.say(f"EXECUTION REFUSED: unknown request_id {request} (no execution host to check the leg on)")
+        raise cli.Exit(1)
+    return concluded(conclude_unreached_leg(cfg, run_dir, request, record, host, values.get("--box", ""), bgrun))
+
+
 def standing_run_clause(facts: dict[str, str], run_dir: str, host: str) -> tuple[str, str] | Refusal:
     """A standing hand-back's run record: its verdict, and the evidence clause that records what
     ``from_run_refusal`` would have refused it for. ``run_unfinished``'s refusals stand."""
@@ -1317,6 +1428,7 @@ USAGE = (
     " run|reserve|dispatch|record|reconcile|rebind|conclude <json-file>, window [--no-gap] [--deadline <s>]"
     " [--wait-pending <s>] <box> <json-file>,"
     " conclude --from-run|--from-bg-run <run-dir> --request <id>, conclude --standing-handback --request <id> ...,"
+    " conclude --unreached-leg <run-dir> --request <id> [--box <box>],"
     " tip-run <json-file> [--tip <branch>] [--base <branch>] --checkout <dir> -- <command>, tip-run --wait <id>,"
     " assign <base.json> <requests file|-> [--request <id>]... [--message <file>] [--unstick <box> <name>] [--status <file>],"
     " or windows-witness <base.json> <message file|-> --site <site.json> --transcript <path> --script <file>"
@@ -1961,6 +2073,8 @@ def cmd_execution(cfg: Config, args: list[str]) -> int:
                 payload = from_bg_run_payload(cfg, args)
             elif mode == "--standing-handback":
                 payload = standing_handback_payload(cfg, args)
+            elif mode == "--unreached-leg":
+                payload = unreached_leg_payload(cfg, args)
             else:
                 payload = conclude_payload(cfg, args)
             payload = with_gpu_record(cfg, payload)

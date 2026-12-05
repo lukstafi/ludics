@@ -3063,6 +3063,27 @@ grep -q 'scripts/enable-wol-windows.ps1' <<<"$out" \
   || ko "wake failure advice does not name scripts/enable-wol-windows.ps1 -- $out"
 [ "$wake_rc" -ne 0 ] && ok "...and exits nonzero (rc=$wake_rc)" || ko "a wake that timed out exited 0"
 
+# --- a box with no waking NIC needs a person: exit 3 (ludics#1475) ------------------------------
+# wave drive wakes an asleep leg box once and reads the wake's exit status: 3 sends the turn to the
+# coordinator naming a person, where a failed wake (1) names the wake's log. tuf's site row has
+# no eth_mac_of, as the real one has none.
+cat > "$TMP/manual.sh" <<'EOF'
+mac_of() { case "$1" in rog) echo aa:bb:cc:00:00:01 ;; tuf) echo aa:bb:cc:00:00:05 ;; *) return 1 ;; esac; }
+eth_mac_of() { case "$1" in rog) echo aa:bb:cc:00:00:01 ;; *) return 1 ;; esac; }
+ip_of() { case "$1" in rog) echo 10.0.0.1 ;; tuf) echo 10.0.0.3 ;; *) return 1 ;; esac; }
+kind_of() { case "$1" in rog|tuf) echo linux ;; *) return 1 ;; esac; }
+EOF
+started=$SECONDS
+out=$(env WAKE_LAB_HOSTS="$TMP/manual.sh" WAKE_LAB_WAIT_SECONDS=60 "$WL" --wait --wsl tuf-amd-linux 2>&1); rc=$?
+elapsed=$((SECONDS - started))
+[ "$rc" -eq 3 ] && grep -q '^NEEDS A PERSON: tuf has no waking NIC' <<<"$out" \
+  && ok "a wait on a box with no waking NIC that does not answer exits 3, NEEDS A PERSON" \
+  || ko "a manual-wake box: rc=$rc -- $out"
+[ "$elapsed" -lt 50 ] && ok "...at once, skipping the boot wait (${elapsed}s)" || ko "the manual-wake wait ran ${elapsed}s"
+out=$(env WAKE_LAB_HOSTS="$TMP/manual.sh" WAKE_LAB_WAIT_SECONDS=1 "$WL" --wait rog tuf 2>&1); rc=$?
+[ "$rc" -eq 1 ] && grep -q 'did NOT wake: rog' <<<"$out" && ! grep -q '^NEEDS A PERSON' <<<"$out" \
+  && ok "...but beside a wakeable box that did not wake it stays exit 1" || ko "a mixed failed wake: rc=$rc -- $out"
+
 # --- the two commands that need no site data --------------------------------------------------
 # --help and --list are what you reach for on a box where the table has yet to be installed, so
 # they must work before it exists.

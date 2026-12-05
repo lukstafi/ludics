@@ -909,6 +909,8 @@ shift
 # process its client, so a signal to the client's group (bg-run.sh stop) does not reach it, and the
 # client's death leaves it running (ludics-lite#767).
 if [ -n "${SHIM_SSH_LOCAL:-}" ] && [ "$host" = "$SHIM_SSH_LOCAL" ]; then
+  # SHIM_SSH_DROP=1: the far side's first line arrives, then the connection drops (ludics#1475).
+  [ -z "${SHIM_SSH_DROP:-}" ] || { bash -c "$*" | head -n 1; exit 255; }
   [ -z "${SHIM_SSH_SESSION:-}" ] || exec perl -MPOSIX -e 'my $p = fork; defined $p or die "fork: $!";
     if (!$p) { POSIX::setsid(); exec { $ARGV[0] } @ARGV; exit 127 }
     waitpid($p, 0); exit($? & 127 ? 128 + ($? & 127) : $? >> 8)' bash -c "$*"
@@ -4598,6 +4600,18 @@ as_run "$(as_base subagent)" "$two" --request as-2
 got=$("$FW" board show w --json | jq -r '.tasks[] | select(.task == "as-row") | .fields.farside')
 [ "$got" = "testbox:/worker testbox:/w/as-1" ] && ok "the refused placement leaves earlier words intact" || ko "unsafe words: $got"
 "$FW" board set w as-row worker=completed-fixture >/dev/null || ko "could not retire assignment fixture row"
+# ludics#1475, THE PROBE: a block whose box does not answer ssh is not reserved or dispatched; the
+# call says ASLEEP, exits 1 (retryable) and names the box in its status for the driver to wake.
+asleep=$(as_msg asleep "$(as_block as-z other correctness "$asha" '{"command":"tools/test-run.sh run z"}')")
+msg=$(env SHIM_SSH_DOWN=other "${FWA[@]}" execution assign "$(as_base subagent)" "$asleep" --status "$TMP/as-asleep.json" 2>"$TMP/as-said"); rc=$?
+said=$(cat "$TMP/as-said")
+[ "$rc" -eq 1 ] && [ -z "$msg" ] && grep -q "^ASSIGN ASLEEP as-z other: it does not answer ssh from here (ssh: connect to host other port 22: Connection timed out); nothing asked" <<<"$said" &&
+  ok "a block whose box does not answer is ASLEEP, exit 1, nothing printed" || ko "an asleep box (rc=$rc): $msg -- $said"
+[ -z "$(state_as as-z)" ] && ok "...and nothing reserved for it" || ko "an asleep box's block was reserved: $(state_as as-z)"
+[ "$(jq -c .asleep "$TMP/as-asleep.json")" = '["other"]' ] && ok "...its box in the status's asleep" || ko "status: $(cat "$TMP/as-asleep.json")"
+as_run "$(as_base subagent)" "$asleep"
+[ "$rc" -eq 0 ] && grep -qx 'EXECUTION_ASSIGNED as-z' <<<"$msg" && ok "...and the same call, once it answers, assigns it" || ko "asleep retry (rc=$rc): $said"
+fixture_done as-z
 # One refused among two: a measurement window on `other`, which as-2 holds (not standing), is
 # pending (exit 3, registry.py's THE PENDING WINDOW), so it is not assigned.
 mixed=$(as_msg mixed "$(as_block as-3 testbox correctness "$asha" '{"command":"tools/test-run.sh run c"}')" \
@@ -5904,8 +5918,31 @@ expect "a leg that inherited another run's BG_RUN_DIR runs as before" 1 "EXECUTI
 expect "a leg over ssh passes the runner's words through the remote shell untouched" 0 "runner argv: \\[a b\\] \\['q'\\] \\[\$HOME\\] \\[;\\]" -- \
   env SHIM_SSH_LOCAL=other "${FWL[@]}" execution leg --request leg-o --rev claude/topic --checkout "$lco" --worktree "$lwt" -- tools/check.sh "a b" "'q'" '$HOME' ';'
 grep -q "^EXECUTION LEG other: refreshed $lwt at $lb" <<<"$out" && ok "...on the reserved box" || ko "not run as other: $out"
-expect "a box that does not answer is UNREACHABLE (exit 4), not a runner's status" 4 "^EXECUTION LEG UNREACHABLE other: ssh failed or the connection dropped" -- \
+expect "a box that does not answer is UNREACHABLE (exit 4), not a runner's status" 4 "^EXECUTION LEG UNREACHABLE other: ssh failed before the far side announced itself" -- \
   leg --request leg-o --rev claude/topic --checkout "$lco" --worktree "$lwt" -- tools/check.sh
+# ludics#1475: the pre-start form above is said only when no far pid was read. A connection that
+# drops after the far shell's first line keeps the line that says the runner may have started.
+expect "...and one that drops after the far side spoke says the runner may have started" 4 "^EXECUTION LEG UNREACHABLE other: ssh failed or the connection dropped" -- \
+  env SHIM_SSH_LOCAL=other SHIM_SSH_DROP=1 "${FWL[@]}" execution leg --request leg-o --rev claude/topic --checkout "$lco" --worktree "$lwt" -- tools/check.sh
+# ludics#1475, THE UNREACHED LEG: that pre-start leg, run under bg-run, concludes not-launched once
+# the box shows no worktree and no leg lock -- and not while the box still does not answer.
+luwt="$TMP/leg wts/unreached"
+jq -n --arg co "$luwt" '{request_id:"leg-u", wave:"w", worker:"leg-u", transport:"subagent", issue:"o/r#1475", purpose:"leg fixture",
+  agent_host:"testbox", execution_host:"other", repository:"o/r", requested_revision:"origin/main", kind:"correctness", checkout:$co}' > "$TMP/leg-u.json"
+setup_step "could not run leg-u (setup)" "${FWL[@]}" execution run "$TMP/leg-u.json"
+lubg=$(bash "$TMP/dispatcher/issue-wave/scripts/bg-run.sh" new "$TMP/leg runs") || ko "could not allocate a bg-run directory (setup)"
+bash "$TMP/dispatcher/issue-wave/scripts/bg-run.sh" start "$lubg" -- "${FWL[@]}" execution leg --request leg-u --rev claude/topic \
+  --checkout "$lco" --worktree "$luwt" -- tools/check.sh >/dev/null 2>&1
+expect "an unreached leg is not concluded while its box still does not answer" 4 "^UNREACHED-LEG UNREACHABLE other: the leg's box still does not answer" -- \
+  "${FWL[@]}" execution conclude --unreached-leg "$lubg" --request leg-u --box testbox
+expect "...and once the box answers with no worktree and no leg lock, it concludes not-launched" 0 '"verdict": "not-launched"' -- \
+  env SHIM_SSH_LOCAL=other "${FWL[@]}" execution conclude --unreached-leg "$lubg" --request leg-u --box testbox
+grep -Fq "\"log\": \"testbox:$lubg/log\"" <<<"$out" && grep -q "UNREACHED LEG leg-u: nothing ran on other" <<<"$out" &&
+  ok "...its log the run's, said on stderr" || ko "the unreached conclusion: $out"
+expect "...a retry gets the landed payload back" 0 '"verdict": "not-launched"' -- \
+  "${FWL[@]}" execution conclude --unreached-leg "$lubg" --request leg-u --box testbox
+expect "a leg concluded otherwise is no unreached leg" 1 "^UNREACHED-LEG REFUSED: leg-a is concluded, not dispatched" -- \
+  "${FWL[@]}" execution conclude --unreached-leg "$lbg" --request leg-a --box testbox
 # ludics-lite#632: the box's own env.sh names another roster, anchor, registry and slot spec. The
 # leg's slot there runs under the coordinator's: its roster has the box, its spec four slots, and
 # its registry is the one the leg's own record is in. Read with the box's, the slot would refuse.
