@@ -355,6 +355,14 @@ class ReconciledCommentTests(unittest.TestCase):
                          (other_wave["body"], True))
         self.assertEqual(wavecritiques.select_reconciled_comment([generic, sibling], "w1", "t147a"), (generic["body"], True))
         self.assertEqual(wavecritiques.select_reconciled_comment([generic, sibling], "w1", "t147b"), (sibling["body"], True))
+        # Linked from the PR body too: a sibling's plan is not this task's, and this task's own linked plan still wins.
+        linked = {**sibling, "url": "https://github.com/o/r/issues/147#issuecomment-9"}
+        own = {"createdAt": "2026-12-03T10:00:00Z", "url": "https://github.com/o/r/issues/147#issuecomment-8",
+               "body": "## Reconciled plan (w1, t147a)\nStage 1's."}
+        body = "Plans: https://github.com/o/r/issues/147#issuecomment-9 and https://github.com/o/r/issues/147#issuecomment-8"
+        self.assertEqual(wavecritiques.select_reconciled_comment([own, linked], "w1", "t147a", pr_body=body), (own["body"], True))
+        self.assertEqual(wavecritiques.select_reconciled_comment([linked], "w1", "t147a", pr_body=body),
+                         ("(the worker posted no reconciled-plan comment)\n", False))
 
 class EndToEndAuditCritiquesTests(unittest.TestCase):
     def setUp(self) -> None:

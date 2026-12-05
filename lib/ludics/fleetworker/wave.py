@@ -47,7 +47,7 @@ missing, or a value of the wrong shape is a usage refusal (exit 2) before anythi
   checkout          the local primary checkout (absolute); worktrees  required
                     go under ``<checkout>-worktrees/`` (``launch``'s convention, farside.py)
   worker_prefix     the worker is ``<prefix>-<N>`` (``<prefix>-<task>`` required
-                    for a --source task; ``-<stage>`` after either with
+                    for a --source task, ``<prefix>-<N>-<stage>`` with
                     ``wave prep --stage``), its branch ``<kind>/<worker>``
   agent_host        the box the workers' agents run on                required
   transport         the workers' transport (``subagent``, ...)         required
@@ -255,6 +255,7 @@ USAGE = (
     " [--seed <int>] [--record-decision agree|disagree --reason <text>] [--force] [--dry-run] [--json]"
 )
 WORD = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+TASK = re.compile(r"[A-Za-z][A-Za-z0-9-]*")  # a task id wave prep takes: its manifest, brief and scratch are named by it
 REPOSITORY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9._-]+")
 # The NAMEs wave prep gives every part (waveprep.py's header says what each is); a wave's own vars
 # may not shadow one.

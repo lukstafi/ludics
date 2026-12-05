@@ -650,7 +650,7 @@ class Prep(WaveDirCase):
         for task in ("t147a", "t147b"):
             self.write(f"tasks/{task}.md", "# Task @@T@@: @@ISSUE@@\n")
         rows: list[dict[str, Any]] = []
-        for task, stage in (("t147a", "s1"), ("t147b", "design-2")):
+        for task, stage in (("t147a", "s1"), ("t147b", "design2")):
             with self.world(board={"tasks": rows}):
                 rc, out, err = self.prep(task, "--issue", "147", "--stage", stage, "--base", "main", "--mode", "paired+critique",
                                          "--legs", "gpu-box")
@@ -685,12 +685,17 @@ class Prep(WaveDirCase):
         self.assertEqual(rc, 0, out + err)
         self.assertIn("branch claude/w1-42-b", out)
 
-    def test_a_stage_outside_its_grammar_refuses(self) -> None:
-        for stage in ("S1", "a_b", "-a", "a-", "a--b", "a/b", ""):
-            with self.subTest(stage=stage), self.world():
-                rc, _, err = self.prep("t42", "--stage", stage, "--base", "main")
+    def test_a_stage_outside_its_grammar_or_on_a_legs_name_refuses(self) -> None:
+        """THE STAGE's disjoint names: no case-only twin, no hyphen (``42-a-b`` is stage a's leg b, or
+        stage a-b), no leg's suffix (``42-gpu`` is t42's gpu leg worktree), and no --source task."""
+        for args, why in [*((("--stage", stage), "--stage is lowercase letters and digits")
+                            for stage in ("S1", "a-b", "a_b", "-a", "a/b", "")),
+                          (("--stage", "gpu"), "--stage 'gpu' would name a worktree another task's leg 'gpu' names"),
+                          (("--source", "42", "--stage", "s1"), "--stage is for an issue task")]:
+            with self.subTest(args=args), self.world():
+                rc, _, err = self.prep("t42", *args, "--base", "main")
                 self.assertEqual(rc, 2)
-                self.assertIn("--stage is lowercase letters and digits in hyphenated words", err)
+                self.assertIn(why, err)
                 self.assert_made_nothing(err)
 
     def test_a_failed_reservation_reports_what_was_made_and_writes_no_row(self) -> None:
@@ -6889,8 +6894,10 @@ class Queue(DriveCase):
         """waveprep.py's THE STAGE through the queue (ludics#1491): two stages of one issue, each its own
         prep; a bad stage refuses the file; a prepared stage the entry no longer names is attention."""
         with self.world():
-            for bad, why in (("S1", "stage is lowercase letters and digits in hyphenated words"), (1, "its values are text")):
-                self.queue({"task": "t147a", "profile": "sol", "host": "far", "issue": "147", "stage": bad})
+            for entry, why in (({"issue": "147", "stage": "S1"}, "stage is lowercase letters and digits"),
+                               ({"issue": "147", "stage": 1}, "its values are text"),
+                               ({"source": "147", "stage": "s1"}, "stage is for an issue task")):
+                self.queue({"task": "t147a", "profile": "sol", "host": "far", **entry})
                 self.assertIn(why, self.once()[1])
             self.queue({"task": "t147a", "profile": "sol", "host": "far", "issue": "147", "stage": "s1"},
                        {"task": "t147c", "profile": "opus", "after": ["t147a"], "stage": "s3"},

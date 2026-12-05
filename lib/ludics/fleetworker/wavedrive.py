@@ -404,8 +404,8 @@ from ludics.fleetworker.wave import USAGE, WORD, Wave, acquire_startup_lock, loa
 from ludics.fleetworker.wavebrief import write_atomically
 from ludics.fleetworker.wavelaunch import Record, read_manifest, read_wave_launch_status
 from ludics.fleetworker.waveprep import (
-    CONFIG_CHANGED, CONFIG_CHANGED_LINE, REASSIGNMENT_REASON_PROBLEM, STAGE, TASK, TIERS, Stop, config_drift, launch_config,
-    reassignment_of, reassignment_row, resolve_subject, unreadable_wave, valid_reassignment_reason,
+    CONFIG_CHANGED, CONFIG_CHANGED_LINE, REASSIGNMENT_REASON_PROBLEM, TASK, TIERS, Stop, config_drift, launch_config,
+    reassignment_of, reassignment_row, resolve_subject, stage_problem, unreadable_wave, valid_reassignment_reason,
 )
 from ludics.fleetworker.waveunprep import FENCE, legacy_reassignment
 from ludics.prreview.checkpoint import ACCEPTANCES, Post, UNREADABLE, Verdict, comment_id, hold_of
@@ -590,8 +590,8 @@ def read_queue(wave: Wave) -> tuple[dict[str, int], list[Queued]] | str | None:
             worker_kind = chosen.kind if chosen is not None else wave.kind
             if wave.review_for(worker_kind) is None:
                 return f"{what}: acceptance 'measurement' needs a configured reviewer for worker kind {worker_kind!r}"
-        if "stage" in item and not STAGE.fullmatch(texts["stage"]):
-            return f"{what}: stage is lowercase letters and digits in hyphenated words ({STAGE.pattern}), not {texts['stage']!r}"
+        if "stage" in item and (problem := stage_problem(wave, texts["stage"], bool(texts["source"]))):
+            return f"{what}: stage {problem}"
         if "reassignment_reason" in item and not valid_reassignment_reason(texts["reassignment_reason"]):
             return f"{what}: reassignment_reason {REASSIGNMENT_REASON_PROBLEM}"
         if any(not TASK.fullmatch(dep) for dep in cast(list[str], lists["after"])):

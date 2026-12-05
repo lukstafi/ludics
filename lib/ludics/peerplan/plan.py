@@ -78,8 +78,8 @@ prep rendered it, which ``wave review`` reads as the assigned scope too). A nonb
 gives the critic that copy, never the manifest as it is by then: both read what the planner read. The
 briefs say that where the scope narrows the issue (one stage of several), the plan covers the scope.
 A task with no manifest, or one whose manifest has no task section, gets the issue alone, as before;
-the task part is not read from ``tasks/<task>.md`` or from anywhere else. ``--task`` is checked as a
-board task id before it names a manifest path.
+the task part is not read from ``tasks/<task>.md`` or from anywhere else. Only a prep task id
+(wave.py's ``TASK``) names a manifest path; any other board label has no manifest.
 
 ``--managed`` is for a coordinator that must hold the run in a managed foreground session of its
 own (a native Codex runtime, issue-wave/references/native-codex.md): the run directory is only
@@ -107,7 +107,7 @@ from typing import cast
 from ludics import agy, bgrun, claude as claude_cli, cli, fs, proc
 from ludics.fleetworker.boardstore import NO_BOARD_EXIT, WAVE, planner_target_ok, string_map, task_ok
 from ludics.fleetworker.takeover import row_of
-from ludics.fleetworker.wave import REVIEW_NAME, Wave, parse_wave
+from ludics.fleetworker.wave import REVIEW_NAME, TASK, Wave, parse_wave
 from ludics.peerplan import transcript
 
 PROG = "peer-plan.sh"
@@ -305,12 +305,8 @@ def _load_wave_file(path: str) -> Wave:
 
 def _manifest(wave: Wave, task: str) -> dict[str, object] | None:
     """The task's prep manifest, or None when there is none to read."""
-    if not task:
-        return None
-    try:
-        task_ok(task)
-    except ValueError as err:
-        raise usage(f"--task: {err}") from None
+    if not TASK.fullmatch(task):
+        return None  # no prep task id (a hand-made row's label, or none): no manifest to read
     try:
         raw: object = json.loads(read(os.path.join(wave.directory, "prep", f"{task}.json")))
     except (OSError, ValueError):

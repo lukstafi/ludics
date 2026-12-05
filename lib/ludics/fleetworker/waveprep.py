@@ -17,15 +17,18 @@ than give a no-issue task a closing keyword. The worker is ``<worker_prefix>-<N>
 for a --source task), its branch ``<kind>/<worker>``, its worktree
 ``<checkout>-worktrees/<worker>``, its scratch ``<wave dir>/scratch/<task>``.
 
-THE STAGE (ludics#1491). ``--stage <s>`` (``STAGE``: lowercase letters and digits, in hyphenated
-words, so no two stages differ only by case on a case-insensitive filesystem or in the registry)
-names one stage of an issue split into several tasks. It appends ``-<s>`` to the name the worker
-and the plan directory are built from (``Prep.stem``: ``<N>``, or ``<task>`` for a --source task),
-so each stage has its own worker, branch, worktrees and plan directory. It changes nothing else:
-the task id still keys the row, the manifest (which records ``stage``), the scratch and the
-reservations, and the subject and its closing are the task's ``--issue``/``--source`` as before.
-THE BOARD read refuses a task whose worker another task's row already names (``worker=``,
-compared case-folded): two tasks of one issue need a stage each but one.
+THE STAGE (ludics#1491). ``--stage <s>`` names one stage of an issue split into several issue
+tasks. It appends ``-<s>`` to the name the worker and the plan directory are built from
+(``Prep.stem``, ``<N>``), so each stage has its own worker, branch, worktrees and plan directory.
+It changes nothing else: the task id still keys the row, the manifest (which records ``stage``),
+the scratch and the reservations, and the subject and its closing are the task's as before. The
+names stay disjoint by grammar: ``STAGE`` is lowercase letters and digits (no case-only twins on a
+case-insensitive filesystem, and no hyphen, so ``<N>-<s>`` is never another stage's leg worktree
+``<N>-<t>-<suffix>``); a stage that is a leg's ``suffix``, or its first hyphenated words, refuses
+(``<N>-<s>`` would be ``<N>``'s leg worktree); an issue task's stem starts with a digit, a --source
+task's with a letter; and a --source task takes no stage, since its task id names it already. THE
+BOARD read refuses a task whose worker another task's row already names (``worker=``, compared
+case-folded): two tasks of one issue need a stage each but one.
 
 THE WORKER'S KIND AND HOST (a mixed wave). ``--profile <name>`` gives the task one of the wave
 file's ``profiles`` in place of the wave's own transport and kind, and ``--host <box>`` puts a CLI
@@ -173,7 +176,7 @@ IN ORDER, every read before any write:
      ``execution assign``'s base: wave, worker, transport, agent_host, repository, and issue for an
      issue task; a --source task's records and base name no issue), then the
      board row with ``state=pending`` (``tier=`` with --tier; and, with a --mode, ``plan_dir=$ISSUE_WAVE_STATE/plans/<wave>-<N>``,
-     ``<wave>-<task>`` for a --source task, so two tasks of one source never share one; ``-<stage>`` after either with --stage). Each step's exit is read, never piped away, and recorded in
+     ``<wave>-<task>`` for a --source task, so two tasks of one source never share one; ``<wave>-<N>-<stage>`` with --stage). Each step's exit is read, never piped away, and recorded in
      the manifest once it is confirmed.
   3. ``WAVE PREP <task>: ready ...`` on stdout, exit 0.
 
@@ -235,7 +238,7 @@ from ludics.fleetworker.identity import die
 from ludics.fleetworker.lease import anchor_gate, mutation_failure_status, triage_gate
 from ludics.fleetworker.takeover import board_status, row_of
 from ludics.fleetworker.transport import run
-from ludics.fleetworker.wave import ISSUE_NUMBER_SPLIT, USAGE, Leg, Profile, Wave, load_wave, parse_wave
+from ludics.fleetworker.wave import ISSUE_NUMBER_SPLIT, TASK, USAGE, Leg, Profile, Wave, load_wave, parse_wave
 from ludics.fleetworker.wavebrief import PLACEHOLDER, Part, render, write_atomically
 from ludics.prreview.checkpoint import ACCEPTANCES
 from ludics.prreview.closekw import closing_refs
@@ -244,8 +247,7 @@ from ludics.prreview.jqsem import path as json_path
 
 MODES = ("none", "paired", "paired+critique")
 TIERS = ("D1", "D1/D2", "D2", "D2/D3", "D3")  # THE TIER: the sequencing plan's difficulty tiers
-TASK = re.compile(r"[A-Za-z][A-Za-z0-9-]*")
-STAGE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")  # THE STAGE (the header)
+STAGE = re.compile(r"[a-z0-9]+")  # THE STAGE (the header)
 ISSUE_TASK = re.compile(r"t([0-9]+)")
 SHA40 = re.compile(r"[0-9a-f]{40}")
 PR_PAGE = 100
@@ -315,6 +317,7 @@ class Prep:
     @property
     def stem(self) -> str:
         """THE STAGE (the header): the name the worker and the plan directory are built from."""
+        assert not (self.stage and self.source_ref), "a --source task takes no stage"
         return f"{self.number if self.issue_ref else self.task}{'-' + self.stage if self.stage else ''}"
 
     @property
@@ -408,6 +411,18 @@ def task_lock(directory: str, task: str, verb: str) -> Generator[None]:
 
 
 REASSIGNMENT_REASON_PROBLEM = "needs a nonblank single line of printable text"
+
+
+def stage_problem(wave: Wave, stage: str, source: bool) -> str:
+    """THE STAGE (the header): why ``stage`` cannot name a stage of this wave's tasks, "" when it can."""
+    if source:
+        return "is for an issue task: a --source task is named by its task id already"
+    if not STAGE.fullmatch(stage):
+        return f"is lowercase letters and digits ({STAGE.pattern}), not {stage!r}"
+    for leg in wave.legs.values():
+        if leg.suffix.casefold() == stage or leg.suffix.casefold().startswith(f"{stage}-"):
+            return f"{stage!r} would name a worktree another task's leg {leg.suffix!r} names: pick another"
+    return ""
 
 
 def valid_reassignment_reason(reason: str) -> bool:
@@ -575,8 +590,10 @@ def build(cfg: Config, path: str, task: str, opts: dict[str, Any]) -> Prep:
             die(f"wave prep: --triage-boxes names {box!r}, which is not a FLEET_BOXES entry")
     if len(set(extra)) != len(extra):
         die("wave prep: --triage-boxes names a box twice")
-    if opts["stage"] is not None and not STAGE.fullmatch(opts["stage"]):
-        die(f"wave prep: --stage is lowercase letters and digits in hyphenated words ({STAGE.pattern}), not {opts['stage']!r}")
+    if opts["stage"] is not None:
+        problem = stage_problem(wave, opts["stage"], bool(opts["source"]))
+        if problem:
+            die(f"wave prep: --stage {problem}")
     if not opts["base"]:
         die("wave prep: --base <rev> is required (the verified base the worktree starts from)")
     number, issue_ref, source_ref = subject(wave, task, opts["issue"], opts["source"], "prep")
