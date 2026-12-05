@@ -327,8 +327,9 @@ class SectionRefsTest(unittest.TestCase):
     """ludics#1488: the two shapes of a named-section reference, and what each name is held to."""
 
     def names(self, text: str, *, py: bool = False) -> list[tuple[str, str]]:
-        refs, bad = sectionrefs.references(text, sectionrefs.PYTHON if py else sectionrefs.MARKDOWN)
-        self.assertEqual(bad, [])
+        gram = sectionrefs.PYTHON if py else sectionrefs.MARKDOWN
+        refs, bad = sectionrefs.references(text, gram, "issue-wave/references/x.md")
+        self.assertEqual([(b.at, b.name) for b in bad], [])
         return [(r.name, r.target.rsplit("/", 1)[-1]) for r in refs]
 
     def test_the_forward_shapes(self) -> None:
@@ -344,6 +345,9 @@ class SectionRefsTest(unittest.TestCase):
             "[integration-loop.md](integration-loop.md#x)'s *On a\nred*": [("On a red", "integration-loop.md")],
             "``issue-wave/SKILL.md`` (*Codex model choice*)": [("Codex model choice", "SKILL.md")],
             "issue-wave's references/integration-loop.md, *Gone.*": [("Gone", "integration-loop.md")],
+            "[SKILL.md](../SKILL.md#supervise), *Launch*": [("Launch", "SKILL.md")],
+            "(Supervise: *Verify externally*)": [("Supervise", "SKILL.md"), ("Verify externally", "SKILL.md")],
+            "SKILL.md's (Supervise: *Stay alive*)": [("Supervise", "SKILL.md"), ("Stay alive", "SKILL.md")],
         }
         for text, want in cases.items():
             with self.subTest(text=text):
@@ -367,6 +371,10 @@ class SectionRefsTest(unittest.TestCase):
             "*Inputs* in `issue-wave/SKILL.md`",
             "SKILL.md's: a worker *requests*",
             "integration-loop.md's\n\n*Paragraph after*",
+            "[SKILL.md](../../ship-pr/SKILL.md)'s *After it lands*",
+            "[integration-loop.md](other.md), *Elsewhere*",
+            "(OCANNL: *Windows verification placement*)",
+            "Supervise: *No opening parenthesis*",
         ):
             with self.subTest(text=text):
                 self.assertEqual(self.names(text), [])
@@ -379,8 +387,8 @@ class SectionRefsTest(unittest.TestCase):
         ):
             with self.subTest(text=text):
                 _refs, bad = sectionrefs.references(text, sectionrefs.MARKDOWN)
-                self.assertEqual(len(bad), 1)
-                self.assertIn(why, bad[0][1])
+                self.assertEqual([b.target for b in bad], [sectionrefs.SKILL])
+                self.assertIn(why, bad[0].name)
 
     def test_sections(self) -> None:
         text = (
@@ -417,19 +425,25 @@ class SectionRefsTest(unittest.TestCase):
             return report.failed, out.getvalue()
 
         write("issue-wave/references/a.md", "See SKILL.md's *Base gate*.\n\nAnd *On a red* (integration-loop.md).\n")
+        write("issue-wave/references/c.md", "An unclosed integration-loop.md, *span\n")
         write("lib/ludics/fleetworker/b.py", '"""Per (SKILL.md, *Gone*)."""\n')
         self.assertEqual(check(), (0, ""))  # no target in the root: no obligation
         write("issue-wave/SKILL.md", "## Base gate\n")
         failed, out = check()
-        self.assertEqual(failed, 1)
+        self.assertEqual(failed, 1, out)  # c.md's unreadable span names the absent loop file: no obligation
         self.assertIn("FAIL: lib/ludics/fleetworker/b.py: line 1: names *Gone* of issue-wave/SKILL.md, which opens no heading or bold lead there", out)
         write("issue-wave/SKILL.md", "## Base gate\n\n- **Gone, for good.** x\n")
         write("issue-wave/references/integration-loop.md", "### On a red at the tip\n")
+        failed, out = check()
+        self.assertEqual(failed, 1, out)  # ...and with the loop file present, it is refused
+        self.assertIn("FAIL: issue-wave/references/c.md: line 1: a named-section reference cannot be read:"
+                      " an italic span that never closes in its paragraph", out)
+        write("issue-wave/references/c.md", "")
         self.assertEqual(check(), (0, "ok: the 3 named-section references to issue-wave/SKILL.md and"
                                       " issue-wave/references/integration-loop.md name their headings or bold leads\n"))
         write("issue-wave/references/integration-loop.md", "### On a regression\n")
         failed, out = check()
-        self.assertEqual(failed, 1)
+        self.assertEqual(failed, 1, out)
         self.assertIn("FAIL: issue-wave/references/a.md: line 3: names *On a red* of issue-wave/references/integration-loop.md", out)
 
 

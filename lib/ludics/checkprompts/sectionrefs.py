@@ -19,11 +19,18 @@ The boundary is a fail-closed allowlist. What this reads, and nothing else:
   A name counts only where no word character, ``/``, ``.`` or ``-`` precedes it, so another
   skill's ``ship-pr/SKILL.md`` and a link's ``(../SKILL.md)`` target are not one.
 - the forward shape: a file name, then optionally one or two closing backticks, a Markdown link's
-  ``](<target>)``, ``'s``, one ``,`` or ``:``, an opening ``(``, and a section name and colon
+  ``](<destination>)``, ``'s``, one ``,`` or ``:``, an opening ``(``, and a section name and colon
   (``Supervise:``: a capital letter, then letters, blanks, ``'`` and ``-``), and then directly an
   italic span. After that span, each further italic span joined to it by ``,``, ``and``, ``or`` or
   an opening ``(`` belongs to the same reference (``*Supervise* (*Roll-forward ...*)``,
-  ``*On a red at the tip* and *The GPU integration loop*``).
+  ``*On a red at the tip* and *The GPU integration loop*``). Where a link's destination spells a
+  path, that path, resolved from the reading file's directory with any ``#anchor`` dropped, names
+  the target instead of the label: a label ``SKILL.md`` linking to ``../../ship-pr/SKILL.md`` names
+  no target, and that reference is not read.
+- the standalone colon shape: an opening ``(``, a section of ``COLON_SECTIONS`` (``Supervise``,
+  the one issue-wave/SKILL.md section cited without the file name) and a colon, then the forward
+  shape's spans; the target is issue-wave/SKILL.md (``(Supervise: *Verify externally*)``). The list
+  is closed: ``(OCANNL: *...*)`` is no reference.
 - the reverse shape: an italic span, then an opening ``(``, an optional ``issue-wave's``, and a
   file name closed by ``)`` or ``,`` (``*On a red at the tip* (references/integration-loop.md)``).
 - between the parts of a shape, blank runs within one paragraph: a line break, but no blank line;
@@ -47,9 +54,12 @@ What it deliberately does not read: any other file (issue-wave's own SKILL.md, w
 file name beside it in one of the two shapes, or in quotes, or in ``_underscores_``; a reference
 split across two Python string literals; a name in a file other than the two targets; whether the
 section named is the right one, which stays the review question. A reference to a target the root
-does not hold carries no obligation: the link check owns a missing file.
+does not hold carries no obligation, an unreadable span included: the link check owns a missing
+file.
 """
 
+import os
+import posixpath
 import re
 from dataclasses import dataclass
 
@@ -66,6 +76,7 @@ READ_GLOBS = (
 SKILL = "issue-wave/SKILL.md"
 LOOP = "issue-wave/references/integration-loop.md"
 TARGETS = {"SKILL.md": SKILL, "integration-loop.md": LOOP}
+COLON_SECTIONS = ("Supervise",)
 
 _NAME = r"(?<![\w/.\-])(?:(?:issue-wave/)?(?P<skill>SKILL\.md)|(?:(?:issue-wave/)?references/)?(?P<loop>integration-loop\.md))"
 _MD_GAP = r"(?:[ \t\v\f\r]|\n(?![ \t\v\f\r]*\n))"
@@ -76,6 +87,7 @@ _ITALIC_AHEAD = r"(?=\*(?!\*))"
 @dataclass(frozen=True)
 class Grammar:
     trigger: re.Pattern[str]
+    colon: re.Pattern[str]
     joint: re.Pattern[str]
     reverse: re.Pattern[str]
     continuation: re.Pattern[str]
@@ -84,7 +96,7 @@ class Grammar:
 def grammar(gap: str) -> Grammar:
     g = gap + "*"
     tail = (
-        r"`{0,2}(?:\]\([^)\s]*\))?(?:'s)?[,:]?" + g + r"(?:\(" + g + r")?"
+        r"`{0,2}(?:\]\((?P<dest>[^)\s]*)\))?(?:'s)?[,:]?" + g + r"(?:\(" + g + r")?"
         r"(?:(?P<section>[A-Z][A-Za-z' \-]*?):" + gap + "+)?" + _ITALIC_AHEAD
     )
     joint = r"(?:,?" + gap + r"+(?:and|or)" + gap + "+|," + gap + "+|" + g + r"\(" + g + ")" + _ITALIC_AHEAD
@@ -92,8 +104,11 @@ def grammar(gap: str) -> Grammar:
         r"(?<![*\w])\*(?![*\s])(?P<name>(?:[^*\n]|\n(?![ \t\v\f\r]*\n))+?)\*(?!\*)" + g + r"\(" + g + r"(?:issue-wave's" + gap + "+)?"
         + _NAME + r"[),]"
     )
+    colon = r"\((?P<section>" + "|".join(map(re.escape, COLON_SECTIONS)) + "):" + gap + "+" + _ITALIC_AHEAD
     continuation = r"\n[ \t]*#[ \t]*" if gap == _PY_GAP else r"(?!)"
-    return Grammar(re.compile(_NAME + tail), re.compile(joint), re.compile(reverse), re.compile(continuation))
+    return Grammar(
+        re.compile(_NAME + tail), re.compile(colon), re.compile(joint), re.compile(reverse), re.compile(continuation)
+    )
 
 
 MARKDOWN = grammar(_MD_GAP)
@@ -165,19 +180,34 @@ def span_at(text: str, at: int, gram: Grammar) -> tuple[str, int] | str:
     return normal(gram.continuation.sub(" ", text[at + 1 : close])), close + 1
 
 
-def references(text: str, gram: Grammar) -> tuple[list[Ref], list[tuple[int, str]]]:
-    """Every reference of the two shapes in ``text``, and every forward span it cannot read."""
+def linked(rel: str, dest: str) -> str:
+    """The root-relative file a link destination written in ``rel`` names, anchor dropped."""
+    path = dest.split("#", 1)[0]
+    return posixpath.normpath(posixpath.join(posixpath.dirname(rel), path)) if path else rel
+
+
+def references(text: str, gram: Grammar, rel: str = "") -> tuple[list[Ref], list[Ref]]:
+    """Every reference of the shapes in ``text`` (read from ``rel``), and every forward span it
+    cannot read, its ``name`` the reason."""
     refs: dict[int, Ref] = {}
-    bad: list[tuple[int, str]] = []
+    bad: list[Ref] = []
+    starts: list[tuple[re.Match[str], str]] = []
     for m in gram.trigger.finditer(text):
         target = SKILL if m.group("skill") else LOOP
+        if m.group("dest") is not None:
+            target = linked(rel, m.group("dest"))
+            if target not in TARGETS.values():
+                continue
+        starts.append((m, target))
+    starts.extend((m, SKILL) for m in gram.colon.finditer(text))
+    for m, target in sorted(starts, key=lambda st: st[0].start()):
         if m.group("section"):
             refs[m.start("section")] = Ref(m.start("section"), normal(m.group("section")), target)
         at = m.end()
         while True:
             got = span_at(text, at, gram)
             if isinstance(got, str):
-                bad.append((at, got))
+                bad.append(Ref(at, got, target))
                 break
             name, past = got
             refs[at] = Ref(at, name, target)
@@ -204,13 +234,15 @@ def check_section_refs(report: Report, tree: Tree) -> None:
         return
     held = 0
     bad = False
-    for rel in sorted(set(tree.files(*READ_GLOBS))):
+    # Repository spelling: a native Windows Python globs with backslashes.
+    for rel in sorted({f.replace(os.sep, "/") for f in tree.files(*READ_GLOBS)}):
         text = tree.read(rel) or ""
         gram = PYTHON if rel.endswith(".py") else MARKDOWN
-        refs, unread = references(text, gram)
-        for at, why in unread:
-            report.ko(rel, f"line {line_of(text, at)}: a named-section reference cannot be read: {why}")
-            bad = True
+        refs, unread = references(text, gram, rel)
+        for ref in unread:
+            if ref.target in known:
+                report.ko(rel, f"line {line_of(text, ref.at)}: a named-section reference cannot be read: {ref.name}")
+                bad = True
         for ref in refs:
             if ref.target not in known:
                 continue
