@@ -1400,7 +1400,16 @@ class BaseAlone(Repo):
         rc, out, shared = self.build_over(head, command, WHY)
         self.assertEqual(rc, 0, out)
         self.assertEqual(shared, f"a merge-build failure main at {tip[:8]} alone shares ({command}: exit 1)")
-        self.assertIn("main alone FAILED the same way (exit 1, every line of the merge's output in its own)", out)
+        self.assertIn(
+            "main alone FAILED the same way (exit 1, every line of the merge's output in its own,"
+            " wall-clock timings masked (Timings))", out, "the verdict says what matched",
+        )
+        rc, out, shared = self.build_over(head, "printf '%s\n' 'FAIL  shared check'; " + command, WHY)
+        self.assertEqual(rc, 0, out)
+        self.assertIn(
+            "main alone FAILED the same way (exit 1, every failing check and remaining comparison line of the"
+            " merge's output in its own, wall-clock timings masked (Timings))", out, "and so in harness mode",
+        )
 
     def test_another_unittest_failure_is_refused_whatever_its_timings(self) -> None:
         head, _ = self.sides("keep", RED)

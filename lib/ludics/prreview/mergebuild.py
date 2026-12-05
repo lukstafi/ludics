@@ -362,6 +362,8 @@ whole-line forms, and every other part of the line still compares:
   ``<secs>`` is ``<digits>.<one digit>``, ``<shards>`` one or more ``<i>/<n> (exit <status>)``
   joined by ``, ``; the counts and the failed-shard list are kept.
 
+When the merge's log holds one of these lines, a "same way" verdict says the timings were masked.
+
 The boundary: no other number is read as a timing, and a near miss (another precision, a
 trailing word, a missing module) compares literally. A change to a test tally, a SKIP line, a
 passing test's report line (a test the PR adds) or a traceback's line number can still cause a
@@ -2183,6 +2185,8 @@ def _against_base(
             f"and its failure is not only {base_ref}'s ({differs}). Merge {base_ref} in, fix what is the merge's,",
             "push, and merge again" + ("; --override goes over only a failure the base alone shares." if override else "."),
         )
+    if mine and any(_literal(line)[0] == "timing" for line in mine):
+        evidence += ", wall-clock timings masked (Timings)"
     cli.say(
         f"merge build {label}: {base_ref} alone FAILED the same way (exit {rc}, {evidence}) after {base.took}s:"
         " the failure is the base's"
