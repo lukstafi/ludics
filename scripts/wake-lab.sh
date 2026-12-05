@@ -29,7 +29,9 @@
 #   wake-lab.sh boot-windows --as=ID box  reboot a dual-boot box into Windows for ONE boot,
 #                                         unattended, and wait until its Git Bash answers; ID is the
 #                                         caller's active measurement reservation on the box, and any
-#                                         other reservation there refuses it (see "dual boot" below)
+#                                         other reservation there refuses it (see "dual boot" below);
+#                                         a box the site file's boots_into leaves windows out of
+#                                         is refused unless a person already booted it into Windows
 #   wake-lab.sh boot-linux --as=ID box    ...and back: reboot it (or wake it) into Ubuntu; both are
 #                                         reboots, so a desktop session's open apps close with them
 #   wake-lab.sh --list                    dump the router's host table
@@ -61,7 +63,8 @@
 # deliberately NOT tracked: the fleet's MAC and LAN IP addresses, which live in a site file this
 # script sources at startup — ~/.config/wake-lab/hosts.sh, or wherever WAKE_LAB_HOSTS points. It
 # defines mac_of, eth_mac_of, ip_of and kind_of, and the script refuses to run without it; it may
-# also define wakes_from, the power states a box wakes from over the LAN (absent: all of them);
+# also define wakes_from, the power states a box wakes from over the LAN (absent: all of them),
+# and boots_into, the OSes boot-windows can reboot a box into unattended (absent: both);
 # scripts/wake-lab-hosts.example.sh in the checkout is the template. Everything else — the lab
 # lore below, the router endpoints, the ssh aliases, all of the logic — is tracked and reviewable.
 #
@@ -131,6 +134,12 @@ HOSTS_SVC=urn:dslforum-org:service:Hosts:1
 #   setting, and Wake On LAN there covers power-off alone. `sleep` is untested: treat it as
 #   hibernate until it is. So its site-file row is `wakes_from` = down (ludics#1466), and
 #   `sleep` and `hibernate` there are refused with nothing sent, --force included.
+# * minix cannot be rebooted into Windows unattended. On 2026-10-14 `boot-windows minix` rebooted
+#   it and it came back in Ubuntu: its firmware ignores BootNext. Booted by hand, its Windows asked
+#   for the BitLocker recovery key, so no firmware fix would make the path unattended either. So
+#   its site-file row is `boots_into` = linux (ludics#613), and boot-windows refuses it in Ubuntu
+#   or dark, --force included; a person boots it into Windows, and boot-windows then reboots
+#   nothing.
 # * Both boxes wake from a full shutdown (S5), not just from sleep — verified 2026-08-15 on both,
 #   after enabling the `Wake Up` item on minix's BIOS SECOND setup screen (not under Advanced).
 #   "Powered off" is a normal starting state for a wake, not a reason to expect failure.
@@ -1001,18 +1010,28 @@ power_phase() {
   return $rc
 }
 
-# box_wakes_from <box> <verb> -- does the site file let this box be woken from the state <verb>
-# leaves it in? wakes_from is the one optional site function: it echoes the power verbs (sleep,
-# hibernate, down) whose state the box wakes from over the LAN, and a box it echoes nothing for --
-# or a site file without it -- wakes from all of them. A word that is not a verb matches nothing, so
-# a misspelled row refuses rather than allows; the refusal prints the row ($WAKES_FROM) to show it.
-box_wakes_from() {
-  WAKES_FROM=""
-  declare -F wakes_from >/dev/null 2>&1 || return 0
-  WAKES_FROM=$(wakes_from "$1" 2>/dev/null | tr -s '\t\n ' '   ' | sed 's/^ //; s/ $//')
-  [ -n "$WAKES_FROM" ] || return 0
-  case " $WAKES_FROM " in *" $2 "*) return 0 ;; esac
+# site_row_allows <function> <box> <word> -- does the optional site function's row for this box
+# list <word>? The capability rows (wakes_from, boots_into) are the site file's optional
+# functions: each echoes the words a box is capable of, and a box it echoes nothing for -- or a
+# site file without the function -- is capable of all of them. A word the row misspells matches
+# nothing, so a misspelled row refuses rather than allows; a refusal prints the row ($SITE_ROW).
+site_row_allows() {
+  SITE_ROW=""
+  declare -F "$1" >/dev/null 2>&1 || return 0
+  SITE_ROW=$("$1" "$2" 2>/dev/null | tr -s '\t\n ' '   ' | sed 's/^ //; s/ $//')
+  [ -n "$SITE_ROW" ] || return 0
+  case " $SITE_ROW " in *" $3 "*) return 0 ;; esac
   return 1
+}
+
+# box_wakes_from <box> <verb> -- does the site file let this box be woken from the state <verb>
+# leaves it in? wakes_from echoes the power verbs (sleep, hibernate, down) whose state the box
+# wakes from over the LAN; the refusal prints the row as $WAKES_FROM.
+box_wakes_from() {
+  site_row_allows wakes_from "$1" "$2"
+  local rc=$?
+  WAKES_FROM=$SITE_ROW
+  return $rc
 }
 
 power_batch() { # power_batch <verb> <box...> — one batch of power_phase, its locks released at the end
@@ -1411,7 +1430,10 @@ wait_anchor() { # wait_anchor <box...> -- poll each box's anchor leg until it wo
 #           OS still answers at the deadline (it may yet go down). Only someone at the box can tell
 #           Windows updates from a BitLocker recovery prompt or a hang, so this never retries.
 # A box with no wired NIC in the site file (tuf) is refused: what cannot be woken remotely cannot
-# be recovered remotely either.
+# be recovered remotely either. So is one whose site row, boots_into, leaves windows out (minix):
+# found in Ubuntu or dark, boot-windows refuses it before any wake or reboot, --force included,
+# and found in Windows it reboots nothing anyway. boot-linux needs no row: coming back takes no
+# selection.
 BOOT_WAIT_SECONDS=${WAKE_LAB_BOOT_WAIT_SECONDS:-900}
 BOOT_POLL_SECONDS=${WAKE_LAB_BOOT_POLL_SECONDS:-5}   # between probes of the boot waits
 BOOT_CAP=30            # the cap on one remote command of the boot path
@@ -1572,6 +1594,13 @@ boot_windows() { # boot_windows <box>
   local box=$1 host list entry out rc blocks start
   host=$(endpoint_of "$box" linux)
   boot_probe "$box"
+  # A box whose site row says no unattended path reaches its Windows (boots_into, ludics#613) is
+  # refused before the wake or the reboot, --force included. One already in Windows, booted by a
+  # person, is not: nothing reboots it, and the Git Bash wait below is all that is left to do.
+  if [ "$BOOT_KIND" != windows ] && ! site_row_allows boots_into "$box" windows; then
+    echo "boot-windows REFUSED on $box: the site file's boots_into says it boots unattended only into: $SITE_ROW, so no reboot from here reaches its Windows; boot it into Windows by hand, and boot-windows then finds it there and reboots nothing"
+    return 1
+  fi
   case "$BOOT_KIND" in
     windows) echo "$box: already in Windows; no reboot"
              BOOT_DEADLINE=$((SECONDS + BOOT_WAIT_SECONDS)); boot_git_bash_wait "$box"; return ;;

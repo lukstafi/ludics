@@ -3082,6 +3082,26 @@ grep -q 'set -u' <<<"$help_out" \
 # --- the example table is a working one ---------------------------------------------------------
 expect "the example host table satisfies the contract" 0 "router-active=1" -- \
   env WAKE_LAB_HOSTS="$EXAMPLE" "$WL" status rog
+# ...and carries the shipped boot policy (ludics#613): its boots_into row keeps minix out of an
+# unattended Windows boot and leaves rog in. Each box answers in Ubuntu; minix is refused by the row
+# before any EFI command, while rog gets past the row to the EFI listing (which this stub leaves
+# empty, so it stops there; test-wake-lab-linux.sh drives the whole reboot).
+for b in minix:minix-amd-linux rog:rog-nv-linux; do
+  box=${b%%:*}; host=${b#*:}; : > "$SSH_LOG"
+  out=$(env WAKE_LAB_HOSTS="$EXAMPLE" SSH_UP="$host" WAKE_LAB_BOOT_WAIT_SECONDS=1 \
+    FW_LISTING='[{"request_id":"m-613","request":{"execution_host":"'"$host"'","kind":"measurement"},"state":"running"}]' \
+    "$WL" boot-windows --as=m-613 "$box" 2>&1); rc=$?
+  if [ "$box" = minix ]; then
+    [ "$rc" = 1 ] && [[ "$out" == *"boot-windows REFUSED on minix: the site file's boots_into says it boots unattended only into: linux"* ]] \
+      && grep -q "^minix-amd-linux :: " "$SSH_LOG" && ! grep -q efibootmgr "$SSH_LOG" \
+      && ok "the example table's boots_into row refuses boot-windows on minix in Ubuntu before any EFI command" \
+      || ko "boot-windows minix under the example table (rc=$rc) -- $out -- $(cat "$SSH_LOG")"
+  else
+    grep -q "^rog-nv-linux :: .*efibootmgr" "$SSH_LOG" && [[ "$out" != *boots_into* ]] \
+      && ok "...and lets rog, which it has no row for, through to the EFI listing" \
+      || ko "boot-windows rog under the example table did not reach the EFI listing (rc=$rc) -- $out -- $(cat "$SSH_LOG")"
+  fi
+done
 
 # --- no hardware addresses in the repository ----------------------------------------------------
 # The point of the split. Anything MAC-shaped in a tracked file is a leak, except the example

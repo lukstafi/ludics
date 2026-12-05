@@ -861,7 +861,8 @@ and any other active one on the box refuses the reboot; `<box>` is the short nam
 reservation's fleet name, `rog-nv-linux`. Once Linux is confirmed, follow [*Reserve, launch,
 observe, conclude*](#reserve-launch-observe-conclude) to conclude the reservation. Exit 3 is
 `NEEDS A PERSON`: tell the user at once rather than retrying. The README's lab section has the
-one-time sudoers grant each box needs.
+one-time sudoers grant each box needs. A box the site file's `boots_into` row keeps out of Windows
+(minix) is refused unless a person has already booted it there.
 
 ### Coordinator recipe for a worker's Windows witness
 

@@ -327,7 +327,11 @@ Any other active reservation naming any endpoint of the box refuses them, since 
 run holds no inhibitor and need not take a lock, and an unreadable registry refuses too. `boot-windows` also refuses a box with a run's sleep block
 inhibitor, which the lab locks do not see. Each is a real reboot, so whatever is open in the box's desktop session closes with it: the
 live witness on rog closed its Firefox and VS Code windows. They take exactly one box, and refuse one with no Wake-on-LAN NIC in the site file (tuf), since
-what cannot be woken remotely cannot be recovered remotely. The wait prints a line per poll for up
+what cannot be woken remotely cannot be recovered remotely. `boot-windows` also refuses, `--force`
+included, a box found in Ubuntu or dark whose optional site-file row `boots_into` leaves `windows`
+out, before any wake or reboot: minix, whose firmware ignores BootNext and whose Windows is
+BitLocker-gated (ludics#613). A person boots such a box into Windows, and `boot-windows` then
+reboots nothing. The wait prints a line per poll for up
 to 15 minutes in all (`WAKE_LAB_BOOT_WAIT_SECONDS`, one deadline for the old OS going down, which
 takes two dark polls in a row, the new one answering and its Git Bash) and ends in 0 (reached), 1 (refused, or back in a
 known OS: the firmware ignored BootNext, or Windows came back) or 3, `NEEDS A PERSON`: nothing
@@ -948,7 +952,8 @@ probed from its row alone, and each incomplete shape of that row is refused with
 also drives `boot-windows` and `boot-linux` against a stub box whose booted OS the stub's reboot
 rewrites: the single BootNext selection read from the listing (never BootOrder or GRUB), both lab
 locks held at the moment of the reboot, the refusal on a held lane or hold lock and none on a stale
-one, the sudoers, inhibitor, ambiguous-entry and wired-NIC refusals, and a Windows that never
+one, the sudoers, inhibitor, ambiguous-entry and wired-NIC refusals, the `boots_into` row's refusal
+(the example table's minix row among them) and its pass for a box already in Windows, and a Windows that never
 answers ending in `NEEDS A PERSON`. It pins the no-box refusal too: a bare invocation and each
 acting verb given no box print the usage, exit 2 and send nothing. And it pins `--wait`'s anchor
 leg (ludics-lite#617): a box is all up only once its own non-interactive ssh to the anchor works,
