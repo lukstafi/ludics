@@ -129,8 +129,10 @@ is asked to answer, once per host per call: ``ssh -n -o BatchMode=yes -o Connect
 StrictHostKeyChecking=accept-new -- <host> exit 0``, the preflight's cross-box probe (farside.py), its
 whole run bounded by FLEET_CROSS_TIMEOUT (20 s). Its boundary, what it reads: the host as the block
 names it (an exact ssh alias, so another OS of the same machine answering does not count), ssh's
-exit status, and of its stderr only its last line, ssh's terminal diagnostic, for the two credential
-refusals the preflight allowlists (an earlier line, a local identity-file warning, is not read).
+exit status, and of its stderr only its last line, ssh's terminal diagnostic, matched whole against
+the two credential refusals (``CREDENTIAL_REFUSALS``: ``<who>: Permission denied (<methods>).`` and
+``Host key verification failed.``); an earlier line, a local identity-file warning, is not read, and
+``connect to host ...: Permission denied`` is a connection failure, not a credential refusal.
   - exit 0 (or any status the far shell returned): the host answers; the step is asked;
   - no answer within the bound, or ssh's own failure (255) that is no credential refusal: ``ASSIGN
     ASLEEP``, the step not asked;
@@ -699,7 +701,11 @@ def unstick(cfg: Config, box: str, name: str, message: str) -> Done:
 
 Step = Callable[[Config, Sequence[str], dict[str, Any]], StepResult]
 Unstick = Callable[[Config, str, str, str], Done]
-CREDENTIAL_REFUSALS = ("Permission denied", "Host key verification failed")  # the preflight's allowlist
+# The preflight's two credential refusals, as ssh's terminal diagnostic spells them, whole lines: an
+# authentication refusal (``<user>@<host>: Permission denied (publickey).``) and a host-key refusal.
+# Anything else -- ``ssh: connect to host ... : Permission denied`` from a local firewall included --
+# is no credential refusal.
+CREDENTIAL_REFUSALS = (re.compile(r"\S+: Permission denied \([A-Za-z0-9,-]+\)\."), re.compile(r"Host key verification failed\."))
 
 
 def cross_timeout(cfg: Config) -> int:
@@ -723,11 +729,12 @@ def probe(cfg: Config, box: str) -> tuple[str, str]:
     if done.returncode == 0:
         return "up", ""
     said = done.stderr.decode("utf-8", "replace").strip().splitlines()
-    last = said[-1][:200] if said else f"ssh exit {done.returncode}"
-    if any(word in last for word in CREDENTIAL_REFUSALS):  # ssh's terminal diagnostic, never an earlier warning
-        return "unprobed", f"no non-interactive ssh to it from here: {last}"
+    last = said[-1].strip() if said else f"ssh exit {done.returncode}"
+    # The whole terminal line is classified (never an earlier warning, never a cut), then cut for display.
+    if any(form.fullmatch(last) for form in CREDENTIAL_REFUSALS):
+        return "unprobed", f"no non-interactive ssh to it from here: {last[:200]}"
     if done.returncode == 255:
-        return "asleep", last
+        return "asleep", last[:200]
     return "up", ""
 
 

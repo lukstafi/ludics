@@ -187,7 +187,9 @@ lost; another exit: a retry), and a non-final ledger line ``waking`` naming the 
 (the intent: a driver killed before its spawn counts the box woken all the same, so no restart wakes
 it twice). ``wake-lab.sh --wait --wsl <box>`` then runs on FLEET_LAB_HOST from its served checkout
 (the prelude's SKILLS_REPO, FLEET_SKILLS_REPO there), through the transport (a local bash, or ssh),
-under WAKE_LAB_ANCHOR=<the anchor's fleet name>, as a ``bg-run.sh spawn`` under ``logs/drive-runs``,
+under WAKE_LAB_ANCHOR=<the anchor's fleet name> (``local`` is the coordinator's FLEET_LOCAL_BOX, and a
+coordinator with none is attention, nothing sent: wake-lab reads ``local`` as the woken box itself
+and skips its anchor wait), as a ``bg-run.sh spawn`` under ``logs/drive-runs``,
 and a second ``waking`` line keeps its directory. A later tick reads it with ``bg-run.sh wait`` (the
 boot wait never holds a tick): rc 0 is a ``retry`` line due at once, assign asked again, which probes
 the box itself -- the wake's word admits nothing; rc 3 (wake-lab's NEEDS A PERSON: the box has no
@@ -393,7 +395,7 @@ from ludics.fleetworker.lease import LEASE_LOST_STATUS
 from ludics.fleetworker.registry import ASSIGN_ACTION_REQUIRED
 from ludics.fleetworker.takeover import DONE_STATES, board_document, state_word
 from ludics.fleetworker.tally import said, suffix
-from ludics.fleetworker.transport import Done, far_argv, fleet_name, prelude, substitution
+from ludics.fleetworker.transport import Done, Unforwardable, far_argv, fleet_box_of, prelude, substitution
 from ludics.fleetworker.wave import USAGE, WORD, Wave, acquire_startup_lock, load_wave, parse_wave, shim, utc_now
 from ludics.fleetworker.wavebrief import write_atomically
 from ludics.fleetworker.wavelaunch import Record, read_manifest, read_wave_launch_status
@@ -655,11 +657,16 @@ def wake_refusal(cfg: Config, box: str) -> str:
     return ""
 
 
-def wake_argv(cfg: Config, box: str, script: str) -> list[str]:
+def wake_anchor(cfg: Config, box: str) -> str:
+    """The anchor as the woken box reaches it (the transport's ``fleet_box_of`` rule: ``local`` is the
+    coordinator's fleet name); raises Unforwardable when the coordinator has none."""
+    return fleet_box_of(cfg, box, "FLEET_ANCHOR", cfg.anchor)
+
+
+def wake_argv(cfg: Config, box: str, script: str, anchor: str) -> list[str]:
     """THE WAKE (the header): ``wake-lab.sh --wait --wsl <box>`` on the lab host (FLEET_LAB_HOST), the
     far script ``script`` (its prelude and WAKE_FAR) fed to the transport's own command on stdin."""
-    return ["/bin/sh", "-c", 'f=$1; shift; exec "$@" < "$f"', "sh", script,
-            *far_argv(cfg, cfg.lab_host, [box, fleet_name(cfg, cfg.anchor)])]
+    return ["/bin/sh", "-c", 'f=$1; shift; exec "$@" < "$f"', "sh", script, *far_argv(cfg, cfg.lab_host, [box, anchor])]
 
 
 @dataclass(frozen=True)
@@ -1162,7 +1169,13 @@ class Driver:
     def wake(self, worker: Worker, turn: int, box: str, tries: int, message: str) -> None:
         """THE WAKE: the lease confirmed, then the intent recorded, so a box is woken at most once a turn
         across restarts, and never by a driver whose lease another coordinator holds now."""
-        refused = wake_refusal(self.cfg, box)
+        refused, anchor, script_text = wake_refusal(self.cfg, box), "", ""
+        if not refused:
+            try:
+                anchor = wake_anchor(self.cfg, box)
+                script_text = prelude(self.cfg, self.cfg.lab_host) + WAKE_FAR
+            except Unforwardable as why:
+                refused = str(why)
         if refused:
             return self.attention(worker, turn, "request", f"{box} does not answer ssh, and is not woken: {refused}; wake it"
                                   " by hand, then assign the turn's request", message)
@@ -1176,8 +1189,8 @@ class Driver:
         runs = self.path("logs", "drive-runs")
         os.makedirs(runs, exist_ok=True)
         script = os.path.join(runs, "wake.sh")
-        write_atomically(script, prelude(self.cfg, self.cfg.lab_host) + WAKE_FAR)
-        rc, out, _ = execute([os.path.join(self.cfg.here, "bg-run.sh"), "spawn", runs, "--", *wake_argv(self.cfg, box, script)])
+        write_atomically(script, script_text)
+        rc, out, _ = execute([os.path.join(self.cfg.here, "bg-run.sh"), "spawn", runs, "--", *wake_argv(self.cfg, box, script, anchor)])
         where = substitution(out).splitlines()[-1] if out.strip() else ""
         if rc != 0 or not where.startswith("/"):
             return self.attention(worker, turn, "request", f"the wake of {box} could not be started (bg-run.sh spawn exit {rc}):"
