@@ -4989,11 +4989,10 @@ class Drive(DriveCase):
         """Assign holds the whole call while any box sleeps (THE HELD CALL), so the worker is resumed once."""
         self.message = "EXECUTION_REQUEST\n{}\nEND_EXECUTION_REQUEST\n"
         self.rc["execution assign"], self.assign_status = 1, {"asleep": ["rog-nv-linux", "minix-amd-linux"]}
-        woken: list[str] = []
         with self.world():
             for after in (["minix-amd-linux"], []):
                 self.once()
-                woken += [c[-2] for c in self.spawned_wakes(self.calls)]
+                self.assertEqual(len(self.spawned_wakes(self.calls)), 1)
                 self.assertIn("request retry: woke", self.once()[1])
                 if after:
                     self.assign_status = {"asleep": after}
@@ -5003,6 +5002,8 @@ class Drive(DriveCase):
             out = self.once()[1]
             self.assertIn("request answered: assigned and resumed", out)
             self.assertEqual((self.once()[1], self.calls), ("", []), "answered once")
+        with open(os.path.join(self.wavedir, "logs", "drive.jsonl")) as f:
+            woken = [e["box"] for e in map(json.loads, f) if e["status"] == "waking" and "run" in e]
         self.assertEqual(woken, ["rog-nv-linux", "minix-amd-linux"])
         self.assertEqual([e for e in self.ledger() if e[2] == "answered"], [(0, "request", "answered")])
 
