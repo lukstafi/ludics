@@ -470,7 +470,7 @@ class WorkerRepoFence(unittest.TestCase):
 
     def test_an_unread_or_malformed_record_refuses_after_only_the_any_lease_gate(self) -> None:
         for verb in ("unstick", "close"):
-            for record, rc_want, said, gated in ((Done(1, "cannot read /s/workers/w/meta\n"), 1, "cannot read the worker's record", 1),
+            for record, rc_want, said, gated in ((Done(1, "cannot read /s/workers/w/meta\n"), 1, "the worker's record was not read for its repository -- cannot read /s/workers/w/meta", 1),
                                                  (Done(0, "target_repo=not a repo\n"), 1, "names the repository 'not a repo', not an owner/repo", 1),
                                                  (Done(0, "target_repo=\n"), 1, "names the repository '', not an owner/repo", 1),
                                                  (Done(0, "example/project\n"), 1, "names the repository", 1),
@@ -495,16 +495,17 @@ class WorkerRepoFence(unittest.TestCase):
                 stage.assert_not_called()
                 self.assertEqual(later, [])
 
-    def far_side(self, script: str, meta: str, args: list[str]) -> subprocess.CompletedProcess[str]:
+    def far_side(self, script: str, meta: str, args: list[str], stubs: str = "") -> subprocess.CompletedProcess[str]:
         """Run a far side for worker ``w`` against a record whose meta is ``meta``, with the lock
-        helpers stubbed (they are HELPERS', exercised by the shell suite)."""
+        helpers stubbed (they are HELPERS', exercised by the shell suite) unless ``stubs`` redefines
+        them or another command."""
         state = os.path.join(self.dir, "state")
         os.makedirs(os.path.join(state, "workers", "w"), exist_ok=True)
         os.makedirs(os.path.join(state, "incoming"), exist_ok=True)
         with open(os.path.join(state, "workers", "w", "meta"), "w") as f:
             f.write(meta)
         stub = (f"set -uo pipefail\nBOX=far\nSTATE={shlex.quote(state)}\nWORKERS=\"$STATE/workers\"\n"
-                "take_lock() { return 0; }\nrelease_lock() { return 0; }\n")
+                "take_lock() { return 0; }\nrelease_lock() { return 0; }\n" + stubs)
         return subprocess.run(["/bin/bash", "-s", "--", *args], input=stub + script, text=True, capture_output=True, check=False)
 
     def test_the_record_target_line_tells_absent_from_present(self) -> None:
@@ -514,16 +515,47 @@ class WorkerRepoFence(unittest.TestCase):
             self.assertEqual((done.returncode, done.stdout.rstrip("\n")), (0, want), meta)
         self.assertEqual(self.far_side(farside.RECORD_TARGET, "", ["none"]).stdout, "", "no record names nothing")
 
+    def test_a_read_error_past_the_readable_check_never_reads_as_naming_nothing(self) -> None:
+        # The meta passes -f and -r; the reader itself fails (grep's status 2), as an I/O error would.
+        failing = "grep() { return 2; }\n"
+        done = self.far_side(farside.RECORD_TARGET, "kind=claude\n", ["w"], failing)
+        self.assertEqual((done.returncode, done.stdout.strip()), (1, f"cannot read {self.dir}/state/workers/w/meta"))
+        # ...and under the lock, against an admitted legacy (empty) line, both verbs refuse.
+        done = self.far_side(farside.CLOSE, "kind=claude\n", ["w", "1", ""], failing)
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn("CLOSE REFUSED far/w: its record's repository could not be read or changed", done.stdout)
+        done = self.far_side(farside.UNSTICK, "kind=claude\n", ["w", "0", "1234", "mid", "5", "", "0", "", "", "", ""], failing)
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn("UNSTICK REFUSED far/w: its record's repository could not be read or changed", done.stdout)
+
+    def test_the_record_is_read_under_the_workers_lock_and_refused_while_another_holds_it(self) -> None:
+        # A launch --replace holds the lock from archiving the old meta to writing the new one.
+        held = 'take_lock() { echo "held by pid 7"; return 1; }\n'
+        done = self.far_side(farside.RECORD_TARGET, "kind=claude\ntarget_repo=o/r\n", ["w"], held)
+        self.assertEqual((done.returncode, done.stdout.strip()),
+                         (1, "another launch or unstick of this name is in progress (held by pid 7)"))
+        self.assertIn('take_lock "$wlock" 0 "lock"', farside.RECORD_TARGET)
+        self.assertIn('wlock="$STATE/locks/$name"', farside.LAUNCH_WORKTREE)
+        self.assertIn('wlock="$STATE/locks/$name"', farside.RECORD_TARGET)
+        # The near side stages nothing on that refusal (WorkerRepoFence.verb's put_file).
+        for verb in ("unstick", "close"):
+            rc, out, later, _, stage = self.verb(verb, Done(1, done.stdout))
+            self.assertEqual(rc, 1, verb)
+            self.assertIn("in progress", out)
+            stage.assert_not_called()
+            self.assertEqual(later, [])
+
     def test_close_refuses_under_the_lock_a_record_whose_repository_changed(self) -> None:
         done = self.far_side(farside.CLOSE, "kind=claude\ntarget_repo=o/other\n", ["w", "1", "target_repo=o/r"])
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
-        self.assertIn("CLOSE REFUSED far/w: its record's repository changed after the lease was checked", done.stdout)
+        self.assertIn("CLOSE REFUSED far/w: its record's repository could not be read or changed after the lease was checked", done.stdout)
         done = self.far_side(farside.UNSTICK, "kind=claude\ntarget_repo=o/other\n",
                              ["w", "0", "1234", "mid", "5", "", "0", "", "", "", "target_repo=o/r"])
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
-        self.assertIn("UNSTICK REFUSED far/w: its record's repository changed after the lease was checked", done.stdout)
-        self.assertIn(farside.TARGET_LINE, farside.UNSTICK)
-        self.assertIn(farside.TARGET_LINE, farside.CLOSE)
+        self.assertIn("UNSTICK REFUSED far/w: its record's repository could not be read or changed after the lease was checked", done.stdout)
+        for script in (farside.RECORD_TARGET, farside.UNSTICK, farside.CLOSE):
+            self.assertIn(farside.TARGET_READER, script)
+            self.assertEqual(script.count("^target_repo="), 1, "one reader of the field")
 
     def test_launch_records_its_target_repository_lowercased(self) -> None:
         cfg = load_config(SCRIPT, {"FLEET_LOCAL_BOX": "box"}, host="box")

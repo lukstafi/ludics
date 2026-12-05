@@ -2715,9 +2715,17 @@ expect "a coordinator holding another lease is refused unstick of a worker in a 
 expect "...and close of it" 1 "CLOSE REFUSED testbox/wo: example/project is in the lease of .*/test-coordinator" -- "${W2[@]}" close testbox wo
 cmp -s "$wom" "$TMP/wo-fence.meta" && [ "$(ls -A "$ISSUE_WAVE_STATE/incoming" 2>/dev/null)" = "$(cat "$TMP/wo-fence.incoming")" ] && [ -f "$ISSUE_WAVE_STATE/workers/wo/exit" ] &&
   ok "...with nothing staged or sent: the record and the staging dir as they were" || ko "a refused intervention touched the worker: $(cat "$wom")"
+# The record is read under the worker's lock, which a launch --replace holds while the old meta is
+# moved aside and the new one not yet written: refused while it is held, before anything is staged.
+mkdir -p "$ISSUE_WAVE_STATE/locks/wo"
+expect "a record whose lock another launch holds is not read" 1 \
+  "UNSTICK REFUSED testbox/wo: the worker's record was not read for its repository -- another launch or unstick of this name is in progress" -- \
+  "$FW" unstick testbox wo --message "$TMP/msg.md"
+[ "$(ls -A "$ISSUE_WAVE_STATE/incoming" 2>/dev/null)" = "$(cat "$TMP/wo-fence.incoming")" ] && ok "...and nothing is staged" || ko "a refused read staged: $(ls -A "$ISSUE_WAVE_STATE/incoming")"
+rmdir "$ISSUE_WAVE_STATE/locks/wo"
 if [ "$(id -u)" != 0 ]; then
   chmod 000 "$wom"
-  expect "a record that cannot be read refuses, never reads as naming no repository" 1 "CLOSE REFUSED testbox/wo: cannot read the worker's record" -- "${W2[@]}" close testbox wo
+  expect "a record that cannot be read refuses, never reads as naming no repository" 1 "CLOSE REFUSED testbox/wo: the worker's record was not read for its repository -- cannot read .*/workers/wo/meta" -- "${W2[@]}" close testbox wo
   chmod 644 "$wom"
 fi
 sed -i.bak '/^target_repo=/d' "$wom" && rm -f "$wom.bak"

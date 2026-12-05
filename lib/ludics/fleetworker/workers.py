@@ -531,7 +531,7 @@ def worker_repo(cfg: Config, verb: str, box: str, name: str, lost: int | None = 
     if done.unreachable:
         return _unreachable(f"{verb} UNREACHABLE {label}"), "", ""
     if done.rc != 0:
-        cli.say(f"{verb} REFUSED {label}: cannot read the worker's record for its repository (exit {done.rc}): {line}")
+        cli.say(f"{verb} REFUSED {label}: the worker's record was not read for its repository -- {line or f'exit {done.rc}'}")
     else:
         cli.say(f"{verb} REFUSED {label}: the worker's record names the repository {shlex.quote(repo)}, not an owner/repo"
                 " -- the lease holding it cannot be told")

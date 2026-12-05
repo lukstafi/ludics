@@ -25,7 +25,8 @@ composition the near side does around it:
                LAUNCH_STANDING_WORKTREE + LAUNCH_STANDING_START (exit LAUNCH_NOT_STARTED)
   VERDICT      the verdict of a finished worker, for ATTACH and CLOSE
   ATTACH, STATUS, LOG, LOG_LAST_RESULT, UNSTICK (after ghprobe), CLOSE, LS
-  RECORD_TARGET the worker's GitHub repository, read by unstick and close before their lease gate
+  TARGET_READER the meta's `target_repo=` line, for RECORD_TARGET, UNSTICK and CLOSE
+  RECORD_TARGET the worker's GitHub repository, read under its lock by unstick and close before their lease gate
 
 FRESHNESS removes a cache only from an ignored directory record in Git's NUL-delimited status,
 with the configured checkout at the worktree root. The directory must be named __pycache__,
@@ -1783,12 +1784,26 @@ printf '%s' "$got" | jq -r '.text'
 """
 
 
+# TARGET_READER (ludics#1459): `target_line <record dir>` prints the meta's `target_repo=` line whole
+# (so a present but empty field is told from an absent one), nothing when it has none (grep's 1),
+# and fails on any read error (grep's 2): an unread meta never reads as naming no repository. The
+# one reader of the field: RECORD_TARGET reads it for the lease gate, and UNSTICK and CLOSE re-read
+# it under the worker's lock against the line the gate admitted.
+TARGET_READER = r"""target_line() {
+  local line rc
+  line=$(grep -m1 '^target_repo=' "$1/meta" 2>/dev/null); rc=$?
+  [ "$rc" -le 1 ] || return 1
+  printf '%s\n' "$line"
+}
+"""
+
+
 # `unstick`'s far side, after ghprobe. Args: name kill stamp mid dwait rid given exp_sid exp_res
 # exp_cnt exp_target (RECORD_TARGET's line), then the extra CLI args. An empty stamp is a bare --interrupt, with no message staged.
 # When any of exp_sid/exp_res/exp_cnt is non-empty, verify inside the per-worker lock before
 # placing the message into $d/messages AND again at the append/resume boundary that the worker is
 # still parked at that exact basis.
-UNSTICK = _CLAUDE_STREAM_READERS + r"""name="$1" kill="$2" stamp="$3" mid="$4" dwait="$5" rid="$6" given="$7" exp_sid="$8" exp_res="${9}" exp_cnt="${10}" exp_target="${11}"; shift 11
+UNSTICK = _CLAUDE_STREAM_READERS + TARGET_READER + r"""name="$1" kill="$2" stamp="$3" mid="$4" dwait="$5" rid="$6" given="$7" exp_sid="$8" exp_res="${9}" exp_cnt="${10}" exp_target="${11}"; shift 11
 # "$@": the CLI args the unstick named; given=1 when it named any (`--`, even with none after it).
 # An empty stamp: a bare --interrupt, with no message staged or to place.
 d="$WORKERS/$name"; staged=""; [ -z "$stamp" ] || staged="$STATE/incoming/$name-$stamp.md"
@@ -1822,8 +1837,8 @@ on_exit() {
 }
 trap on_exit EXIT; trap 'exit 143' TERM HUP INT
 # The repository the lease gate admitted (ludics#1459), re-read under the lock.
-[ "$({ grep -m1 '^target_repo=' "$d/meta" 2>/dev/null || true; })" = "$exp_target" ] ||
-  { unstage; echo "UNSTICK REFUSED $BOX/$name: its record's repository changed after the lease was checked (a --replace?); nothing was sent -- unstick it again"; exit 1; }
+{ have=$(target_line "$d") && [ "$have" = "$exp_target" ]; } ||
+  { unstage; echo "UNSTICK REFUSED $BOX/$name: its record's repository could not be read or changed after the lease was checked (a --replace?); nothing was sent -- unstick it again"; exit 1; }
 # Optional expected-basis guard (ludics#1410): checked under the per-worker lock before placing the
 # message into $d/messages AND rechecked right at the append/resume boundary (Claude can wake up
 # without taking $wlock). Arg 1: state_of reading; Arg 2: 1 once $d/messages/$stamp.md was placed.
@@ -2105,18 +2120,19 @@ echo "RESUMED $BOX/$name kind=$kind session=$sid resume=$n model=$(meta_get "$d"
 """
 
 
-# THE WORKER'S REPOSITORY (ludics#1459): unstick and close read it before their lease gate, which
-# then admits only the lease holding it. Args: name. Prints the record's `target_repo=` line whole
-# (launch's --target-repo; the line, so a present but empty field is told from an absent one), or
-# nothing for no record or one from before the field (any lease admits those); exit 1 for a meta
-# that is there and cannot be read, so the fence never opens on an unread record. UNSTICK and CLOSE
-# take the line read here as an argument and compare the record's own (TARGET_LINE) under the
-# worker's lock, so a --replace into another repository between the gate and the act is refused.
-TARGET_LINE = r"""{ grep -m1 '^target_repo=' "$d/meta" 2>/dev/null || true; }"""
-RECORD_TARGET = r"""d="$WORKERS/$1"
+# RECORD_TARGET (ludics#1459): the record's repository for the near side's lease gate, after
+# TARGET_READER. Args: name. Read under the worker's lock -- the one launch (--replace included),
+# unstick and close take -- so it never sees a record half replaced (the old meta moved aside, the
+# new one not yet written), and refused while another holds it. Prints the `target_repo=` line, or
+# nothing for no record or one from before the field (any lease admits those); exit 1 for a lock
+# held or a meta that is there and cannot be read, so the fence never opens on an unread record.
+RECORD_TARGET = TARGET_READER + r"""name="$1"; d="$WORKERS/$name"
+mkdir -p "$STATE/locks"; wlock="$STATE/locks/$name"
+msg=$(take_lock "$wlock" 0 "lock") || { echo "another launch or unstick of this name is in progress ($msg)"; exit 1; }
+trap 'release_lock "$wlock"' EXIT; trap 'exit 143' TERM HUP INT
 [ -e "$d/meta" ] || exit 0
-[ -f "$d/meta" ] && [ -r "$d/meta" ] || { echo "cannot read $d/meta"; exit 1; }
-""" + TARGET_LINE + "\n"
+target_line "$d" || { echo "cannot read $d/meta"; exit 1; }
+"""
 
 
 # close: the end of a claude worker's life, after VERDICT. Its process outlives every turn, so
@@ -2126,14 +2142,14 @@ RECORD_TARGET = r"""d="$WORKERS/$1"
 # latest message has no reply yet (attach's own condition) is refused: close is never an interrupt
 # (that is `unstick --kill`). A worker already ended prints its verdict as it stands, so a
 # close-out can run close over every worker it finished. Args: name cwait exp_target (RECORD_TARGET's
-# line, compared under the lock as UNSTICK does).
-CLOSE = r"""name="$1" cwait="$2" exp_target="${3:-}"; d="$WORKERS/$name"
+# line, re-read with TARGET_READER under the lock as UNSTICK does).
+CLOSE = TARGET_READER + r"""name="$1" cwait="$2" exp_target="${3:-}"; d="$WORKERS/$name"
 [ -f "$d/meta" ] || { echo "CLOSE REFUSED $BOX/$name: never launched here"; exit 1; }
 mkdir -p "$STATE/locks"; wlock="$STATE/locks/$name"
 msg=$(take_lock "$wlock" 0 "lock") || { echo "CLOSE REFUSED $BOX/$name: another launch, unstick or close of this name is in progress ($msg)"; exit 1; }
 trap 'release_lock "$wlock"' EXIT; trap 'exit 143' TERM HUP INT
-[ "$({ grep -m1 '^target_repo=' "$d/meta" 2>/dev/null || true; })" = "$exp_target" ] ||
-  { echo "CLOSE REFUSED $BOX/$name: its record's repository changed after the lease was checked (a --replace?) -- close it again"; exit 1; }
+{ have=$(target_line "$d") && [ "$have" = "$exp_target" ]; } ||
+  { echo "CLOSE REFUSED $BOX/$name: its record's repository could not be read or changed after the lease was checked (a --replace?) -- close it again"; exit 1; }
 # An ended worker's verdict as it stands -- after ending a feeder that outlived its CLI.
 running "$name" || { if fpid=$(feeder_of "$name"); then kill "$fpid" 2>/dev/null; fi; verdict "$name"; exit $?; }
 state=$(state_of "$name")
