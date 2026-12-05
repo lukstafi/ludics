@@ -86,6 +86,11 @@ set -uo pipefail
 # while a run is in flight cannot resume the shell at a shifted offset; the `exit` at the foot
 # means the shell never comes back to the file for a next command (ludics-lite#10, #247).
 {
+# A git hook or `git rebase --exec` exports git's repository-local variables (GIT_DIR, GIT_INDEX_FILE
+# ...), and this suite's scratch-repository git would then write into the caller's repository and
+# index (#1437). Cleared as `git rev-parse --local-env-vars` lists them.
+# shellcheck disable=SC2046 # one variable name per word
+unset $(git rev-parse --local-env-vars)
 HERE=$(cd "$(dirname "$0")" && pwd -P)
 RAB="$HERE/run-against-base.sh"
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/run-against-base-test.XXXXXX") || exit 1

@@ -15,6 +15,11 @@ set -euo pipefail
 # still ends in `exit "$?"` and `}`, and test_runner_survives_midrun_rewrite exercises the
 # property against a scratch copy: a command appended past the group is never read.
 {
+# A git hook or `git rebase --exec` exports git's repository-local variables (GIT_DIR, GIT_INDEX_FILE
+# ...), and this suite's scratch-repository git would then write into the caller's repository and
+# index (#1437). Cleared as `git rev-parse --local-env-vars` lists them.
+# shellcheck disable=SC2046 # one variable name per word
+unset $(git rev-parse --local-env-vars)
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd -P)
 HELPER="$SCRIPT_DIR/post-merge-cleanup.sh"
 # Git for Windows' MSYS2 bash, and Cygwin: the one platform family whose shell is not the one Git

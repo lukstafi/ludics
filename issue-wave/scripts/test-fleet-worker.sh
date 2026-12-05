@@ -47,6 +47,11 @@ set -uo pipefail
 # foot, with the body's own indentation untouched (ludics-lite#10, #247); scripts/check-parse-guards.sh
 # checks the shape.
 {
+# A git hook or `git rebase --exec` exports git's repository-local variables (GIT_DIR, GIT_INDEX_FILE
+# ...), and this suite's scratch-repository git would then write into the caller's repository and
+# index (#1437). Cleared as `git rev-parse --local-env-vars` lists them.
+# shellcheck disable=SC2046 # one variable name per word
+unset $(git rev-parse --local-env-vars)
 HERE=$(cd "$(dirname "$0")" && pwd)
 FW="$HERE/fleet-worker.sh"
 if [ "${1:-}" = --sections-calling ]; then
