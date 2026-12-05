@@ -48,38 +48,52 @@ holder_of() {
   done
 }
 # THE ABSENCE RULE (ludics#1462: written here alone; the shipped stores take its verdicts from
-# FLEET_LEASES). ``lease_entry <dir>`` returns 0 when `<dir>/lease` is a regular file that was read
-# (links to such files work), its content in ``lease_text``; 2 when nothing at all is there (no
-# file, no link) in a searchable `<dir>`; and 1 for anything else -- a directory or dangling link in
-# its place, a file that cannot be read, a `<dir>` that cannot be searched -- which leaves its
-# repositories' ownership unknown.
+# FLEET_LEASES). ``lease_entry <entry>`` reads one entry of the leases directory: 0 when it is a
+# directory whose `lease` is a regular file that was read (links to such files work), its content in
+# ``lease_text``; 2 when that directory is searchable and nothing at all is at its `lease` (no file,
+# no link); and 1 for anything else -- an entry that is no directory (a file, a link to nothing), a
+# directory that cannot be searched, a directory or dangling link in the place of its `lease`, a
+# file that cannot be read -- which leaves its repositories' ownership unknown.
 lease_entry() {
   lease_text=
-  [ -x "$1" ] || return 1
+  [ -d "$1" ] && [ -x "$1" ] || return 1
   if [ ! -e "$1/lease" ] && [ ! -L "$1/lease" ]; then return 2; fi
   [ -f "$1/lease" ] || return 1
   lease_text=$(cat "$1/lease" 2>/dev/null) || return 1
 }
-# One key's values in ``lease_text`` on one line: several joined by a space, a tab folded to a space.
-lease_text_field() { printf '%s\n' "$lease_text" | sed -n "s/^$1=//p" | tr '\t' ' ' | paste -sd' ' -; }
-# THE LEASE FACTS: one tab-separated line per lease directory, `live <id> <host> <since> <repo>...`
-# for a lease that reads (each repository its own field, in claim order; never its token), and
-# `unread <id>` for one that is there and cannot be read; no line for a directory with nothing at
-# its lease path. Fails, printing nothing, when the leases directory is there and cannot be
-# searched; no leases directory at all is no leases.
+# ``lease_text``'s fields, read by builtins alone (nothing here can fail part way): ``lease_host`` and
+# ``lease_since`` (several lines joined by a space), ``lease_repos`` (one per tab-separated field, in
+# claim order); a tab in a value is folded to a space.
+lease_fields() {
+  local rest="$lease_text" line tab=$'\t' nl=$'\n'
+  lease_host= lease_since= lease_repos=
+  while [ -n "$rest" ]; do
+    line=${rest%%"$nl"*}
+    if [ "$line" = "$rest" ]; then rest=; else rest=${rest#*"$nl"}; fi
+    line=${line//"$tab"/ }
+    case $line in
+      host=*) lease_host="${lease_host:+$lease_host }${line#host=}" ;;
+      since=*) lease_since="${lease_since:+$lease_since }${line#since=}" ;;
+      repo=*) lease_repos="${lease_repos:+$lease_repos$tab}${line#repo=}" ;;
+    esac
+  done
+}
+# THE LEASE FACTS: one tab-separated line per entry of the leases directory, `live <id> <host>
+# <since> <repo>...` for a lease that reads (each repository its own field; never its token), and
+# `unread <id>` for an entry that is there and cannot be read (``lease_entry``); no line for a
+# directory with nothing at its lease path. Dot entries (a claim's staging file) are no leases. Fails,
+# printing nothing, when the leases directory is there and cannot be searched; no leases directory
+# at all is no leases.
 lease_facts() {
-  local d facts= repos
+  local d facts= tab=$'\t' nl=$'\n'
   if [ ! -e "$leases" ] && [ ! -L "$leases" ]; then return 0; fi
   [ -d "$leases" ] && [ -r "$leases" ] && [ -x "$leases" ] || return 1
   for d in "$leases"/*; do
-    [ -d "$d" ] || continue
+    [ -e "$d" ] || [ -L "$d" ] || continue   # the unmatched glob of an empty directory
     lease_entry "$d"
     case $? in
-      0) repos=$(printf '%s\n' "$lease_text" | sed -n 's/^repo=//p' | tr '\t' ' ' | paste -sd'\t' -)
-         facts="$facts$(printf 'live\t%s\t%s\t%s\t%s' "${d##*/}" "$(lease_text_field host)" "$(lease_text_field since)" "$repos")
-" ;;
-      1) facts="$facts$(printf 'unread\t%s' "${d##*/}")
-" ;;
+      0) lease_fields; facts="${facts}live$tab${d##*/}$tab$lease_host$tab$lease_since$tab$lease_repos$nl" ;;
+      1) facts="${facts}unread$tab${d##*/}$nl" ;;
     esac
   done
   printf '%s' "$facts"
@@ -88,9 +102,9 @@ lease_facts() {
 # read leaves its repositories' ownership unknown, which the readers that must know it (claim, the
 # observers' read) take as a refusal.
 leases_read() {
-  local facts
+  local facts nl=$'\n'
   facts=$(lease_facts) || return 1
-  ! grep -q '^unread' <<<"$facts"
+  case "$nl$facts" in *"${nl}unread"*) return 1 ;; esac
 }
 lease_repos() { lease_field "$1" repo | paste -sd' ' -; }
 lease_line() { printf '%s since %s [%s]' "$(lease_field "$1" host)" "$(lease_field "$1" since)" "$(lease_repos "$1")"; }
@@ -174,7 +188,10 @@ def mutation_failure_status(rc: int) -> int:
 # which read every lease's ownership there and open no lease file (ludics#1462). Args: verb token
 # lockwait, then the action's. The lease refusal exits @LOST@: ``lease_mutation`` names it (THE LOST
 # LEASE STATUS); LEASE_MUTATION is 1. It is taken only when every lease was read: an entry that was
-# not may be the caller's own, so "no lease" is unproven and refuses with exit 1.
+# not may be the caller's own, so "no lease" is unproven and refuses with exit 1. The facts ride the
+# environment, one line per live lease, so their size is bounded by the number of coordinators
+# holding leases at once (a handful), far below one environment entry's cap (Linux's 128 KiB);
+# past it the store fails to start and nothing is written.
 _LEASE_MUTATION = LEASES + r"""verb="$1" token="$2" lockwait="$3"; shift 3
 mkdir -p "$ANCHOR_STATE" 2>/dev/null; lock="$ANCHOR_STATE/COORDINATOR.lock"
 msg=$(take_lock "$lock" "$lockwait" "$verb FAILED: lease lock on $BOX") || { echo "$msg"; exit 1; }

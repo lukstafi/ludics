@@ -382,6 +382,14 @@ class LeaseFactsShell(unittest.TestCase):
         os.symlink("nowhere", os.path.join(leases, "dangling", "lease"))
         os.mkdir(os.path.join(leases, "dir", "lease"))
         self.assertEqual(self.facts(root)[2:], ["unread\tdangling", "unread\tdir", "facts=0", "read=1"])
+        # An entry that is no directory is there, and its `lease` path cannot be resolved: unread.
+        with open(os.path.join(leases, "file"), "w"):
+            pass
+        os.symlink("nowhere", os.path.join(leases, "link"))
+        self.assertEqual(self.facts(root)[2:], ["unread\tdangling", "unread\tdir", "unread\tfile", "unread\tlink",
+                                                "facts=0", "read=1"])
+        os.remove(os.path.join(leases, "file"))
+        os.remove(os.path.join(leases, "link"))
         if os.geteuid() != 0:
             os.chmod(os.path.join(leases, "a", "lease"), 0)
             os.chmod(os.path.join(leases, "empty"), 0)
