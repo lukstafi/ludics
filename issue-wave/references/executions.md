@@ -645,7 +645,8 @@ request id `<wave>-<issue>-<host>-iterate`, `"standing": true`, purpose naming t
 aliases and `-j` width, and beside the request the payload's `"checkout"`: the worker's worktree,
 absolute on the execution host) and names it in the brief; the worker then runs those batches through
 the project runner without asking, blocks on each inside its turn, and reports every run
-directory. Measurement, one-off cross-box legs and full suites still go through a request.
+directory. Measurement and one-off cross-box legs still go through a request, and so does a full
+suite unless the brief's project part puts it under the standing reservation.
 
 `"standing": true` is what exempts the record from the box's slot count: the field, not the
 `-iterate` id, so a mistyped id cannot silently escape the cap. Only a correctness reservation
