@@ -205,7 +205,8 @@ fi
 # One shellcheck per file under `xargs -P`, printed in file order (#1445). A stub shellcheck on
 # PATH makes both halves observable without timing: the two *-meet.sh files each wait (up to 10 s)
 # until both have started, so they print `stub met` only when they really ran at the same time,
-# and a-meet.sh then sleeps a second, so it finishes after b-meet.sh. The transcript must still list
+# and a-meet.sh then waits (up to 10 s) for the marker b-meet.sh leaves after printing, so it
+# finishes after b-meet.sh. The transcript must still list
 # every file in the order `files` prints them -- a completion-order transcript has b before a, and
 # a serial run has `stub alone`.
 mkdir -p "$TMP/scstub"
@@ -225,8 +226,21 @@ case $f in
     n=$((n + 1))
   done
   if [ "$n" -lt 100 ]; then met=met; else met=alone; fi
-  case $f in *a-meet*) sleep 1 ;; esac
+  n=0
+  case $f in
+  *a-meet*)
+    while [ ! -e "$STUB_MEET.b-done" ] && [ "$n" -lt 100 ]; do
+      sleep 0.1
+      n=$((n + 1))
+    done
+    ;;
+  esac
   printf 'stub %s %s\n' "$met" "$f"
+  case $f in *b-meet*) : >"$STUB_MEET.b-done" ;; esac
+  exit 1
+  ;;
+*refuse*)
+  printf 'stub finding in %s\n' "$f"
   exit 1
   ;;
 esac
@@ -271,6 +285,13 @@ expect "...and a file whose shellcheck process died before reporting a status fa
 expect_line "...and a file xargs never started fails it too, named as unchecked" \
   1 'preflight: scripts/ok.sh: shellcheck did not check scripts/ok.sh: xargs stopped before starting it' \
   -- env PATH="$TMP/scstub:$PATH" PREFLIGHT_SHELLCHECK_JOBS=1 "$PF" --root "$T" shellcheck
+# A comma ends a workflow command's property, so an unescaped `file=scripts/a,b.sh` annotates
+# `scripts/a`: the file property and the message are escaped the way GitHub reads them (#1504).
+tree sc_comma
+printf '#!/usr/bin/env bash\ntrue\n' >"$T/scripts/refuse-a,b.sh"
+expect_line "...and the annotation escapes a comma in the file property" \
+  1 '::error file=scripts/refuse-a%2Cb.sh::shellcheck refused scripts/refuse-a,b.sh (exit 1)' \
+  -- env PATH="$TMP/scstub:$PATH" "$PF" --root "$T" --as-ci shellcheck
 expect "...and a process count that is not a positive integer is refused, not guessed at" \
   1 'PREFLIGHT_SHELLCHECK_JOBS=x is not a positive integer' \
   -- env PATH="$TMP/scstub:$PATH" PREFLIGHT_SHELLCHECK_JOBS=x "$PF" --root "$T" shellcheck

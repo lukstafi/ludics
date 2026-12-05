@@ -217,9 +217,21 @@ die() { # die <message>: a usage error or a scope that describes nothing
 # A refusal about a file in the checkout. Under GitHub Actions it is an annotation on that file's
 # line of the diff, which is what the inline steps printed and is worth keeping; anywhere else the
 # annotation syntax is noise in front of the sentence, so the sentence is printed on its own.
+# The annotation is escaped as a workflow command: `%`, CR and LF in both parts, and `:` and `,` in
+# the file property too, or a path like `scripts/a,b.sh` annotates `scripts/a` (the same escaping
+# as gh_escape_property and gh_escape_data in lib/ludics/checkbidi/__main__.py; #1504's review).
 fail_file() { # fail_file <path> <message>
   if [ -n "${GITHUB_ACTIONS:-}" ]; then
-    printf '::error file=%s::%s\n' "$1" "$2"
+    local file="$1" msg="$2" pct='%' cr=$'\r' lf=$'\n'
+    file=${file//$pct/%25}
+    file=${file//$cr/%0D}
+    file=${file//$lf/%0A}
+    file=${file//:/%3A}
+    file=${file//,/%2C}
+    msg=${msg//$pct/%25}
+    msg=${msg//$cr/%0D}
+    msg=${msg//$lf/%0A}
+    printf '::error file=%s::%s\n' "$file" "$msg"
   else
     printf 'preflight: %s: %s\n' "$1" "$2"
   fi
