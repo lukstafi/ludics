@@ -17,6 +17,7 @@ from ludics import cli
 from ludics.fleetworker import assign, board, boardstore, takeover, tally, wavereview
 from ludics.fleetworker.config import load_config
 from ludics.fleetworker.transport import Done
+from ludics.tests.test_fleetworker_registry import as_lease, supply_facts
 
 CHECKOUT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
@@ -37,6 +38,7 @@ class StoreCase(unittest.TestCase):
 
     def call(self, action: str, payload: dict[str, Any]) -> tuple[int, str, str]:
         out, err = io.StringIO(), io.StringIO()
+        supply_facts()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             rc = boardstore.run(["-", self.root, action, "coord", json.dumps(payload)])
         return rc, out.getvalue(), err.getvalue()
@@ -349,6 +351,76 @@ class Store(StoreCase):
     def test_a_writer_keeps_exit_1_for_no_board(self) -> None:
         self.assertEqual(self.set("t", ("k", "v"), create=False)[0], 1)
         self.assertEqual(self.call("log", {"wave": "w", "text": "x"})[0], 1)
+
+
+class Owner(StoreCase):
+    """THE OWNER from THE LEASE FACTS alone (ludics#1462): no lease file exists under the root, so a
+    store that opened one would read every owner as released."""
+
+    FACTS = "live\tmine\tme\t2026-12-01\to/a\to/b\nlive\ttheirs\tthem host\t2026-12-02\to/c"
+
+    def as_lease(self, lease: str | None, facts: str | None) -> Any:
+        return as_lease(None if lease is None else f"/anchor/leases/{lease}", facts)
+
+    def theirs(self) -> None:
+        with self.as_lease("theirs", self.FACTS):
+            self.assertEqual(self.call("set", {"wave": "w", "create": True, "new_row": True, "task": "t1",
+                                               "fields": [["worker", "wk"], ["agent_host", "mac"], ["state", "launched"]]})[0], 0)
+        self.assertEqual(self.doc()["lease"], "theirs")
+
+    def test_a_live_owner_in_the_facts_is_refused_and_a_tally_by_worker_skips_its_board(self) -> None:
+        self.theirs()
+        before = self.doc()
+        with self.as_lease("mine", self.FACTS):
+            rc, _, err = self.call("log", {"wave": "w", "text": "not mine"})
+            tallied = self.call("tally", {"counter": "interventions", "why": "x", "worker": "wk", "hosts": ["mac"],
+                                          "done": ["done"]})
+        self.assertEqual((rc, err), (1, "BOARD REFUSED: the board of w belongs to the lease of them host since 2026-12-02"
+                                        " [o/c]; nothing written\n"))
+        self.assertEqual((tallied[0], tallied[1].startswith("BOARD TALLY NOTE: no row")), (0, True), tallied)
+        self.assertEqual(self.doc(), before, "a refused writer and a skipping tally write nothing")
+
+    def test_an_unread_owner_refuses_and_an_owner_with_no_line_is_released(self) -> None:
+        self.theirs()
+        with self.as_lease("mine", "live\tmine\tme\ts\to/a\nunread\ttheirs"):
+            rc, _, err = self.call("log", {"wave": "w", "text": "not mine"})
+        self.assertEqual((rc, err), (1, "BOARD REFUSED: the lease that owns the board of w is there and cannot be read"
+                                        " (leases/theirs/lease on the anchor); nothing written\n"))
+        with self.as_lease("mine", "live\tmine\tme\ts\to/a"):
+            self.assertEqual(self.call("log", {"wave": "w", "text": "released"})[0], 0)
+        self.assertEqual(self.doc()["lease"], "mine")
+
+    def test_a_snapshot_that_does_not_decode_refuses_every_gated_write(self) -> None:
+        self.assertEqual(self.set("t1", ("state", "pending"))[0], 0)  # a board with no owner
+        before = self.doc()
+        for facts in (None, "", "bogus\tmine", "live\tmine\tme", "unread\tmine", "live\tother\th\ts\to/a",
+                      "live\tmine\tme\ts\to/a\nunread\tmine", "unread\tx\textra\nlive\tmine\tme\ts"):
+            with self.subTest(facts=facts), self.as_lease("mine", facts):
+                rc, _, err = self.call("log", {"wave": "w", "text": "x"})
+                self.assertEqual(rc, 1, err)
+                self.assertIn("the lease facts ", err)
+        self.assertEqual(self.doc(), before)
+
+    def test_the_callers_lease_however_spelled_and_entries_that_name_no_lease(self) -> None:
+        self.theirs()
+        with self.as_lease("mine/", self.FACTS + "\nunread\t\nunread\t"):
+            rc, _, err = self.call("log", {"wave": "w", "text": "not mine"})
+            self.assertEqual(self.call("set", {"wave": "own", "create": True, "new_row": True, "task": "t1",
+                                               "fields": [["state", "pending"]]})[0], 0,
+                             "an unrelated entry that names no lease leaves the caller's own board writable")
+        self.assertEqual(rc, 1, "a trailing slash on FLEET_LEASE still checks the owner")
+        self.assertIn("belongs to the lease of them host", err)
+        self.assertEqual(self.doc("own")["lease"], "mine")
+        with as_lease("/", self.FACTS):
+            rc, _, err = self.call("log", {"wave": "w", "text": "x"})
+        self.assertEqual((rc, err), (1, 'BOARD REFUSED: FLEET_LEASE "/" names no lease id, so no lease\'s ownership can be'
+                                        " read; nothing written\n"))
+
+    def test_a_direct_call_checks_and_records_nothing(self) -> None:
+        self.theirs()
+        with self.as_lease(None, "not a snapshot at all"):
+            self.assertEqual(self.call("log", {"wave": "w", "text": "direct"})[0], 0)
+        self.assertEqual(self.doc()["lease"], "theirs")
 
 
 class Tally(StoreCase):

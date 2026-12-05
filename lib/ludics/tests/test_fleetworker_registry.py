@@ -12,6 +12,7 @@ import tempfile
 import threading
 import unittest
 from datetime import datetime, timedelta, timezone
+from collections.abc import Generator
 from typing import Any, cast
 from unittest import mock
 
@@ -40,6 +41,7 @@ def registry_call(root: str, action: str, payload: object, token: str = "token",
     argv = ["-", root, action, "owner", token, json.dumps(payload), boxes, slots, map_spec]
     if assignment:
         argv.extend(["", "", "--assignment-status"])
+    supply_facts()
     try:
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             rc = registry.run(argv)
@@ -60,6 +62,51 @@ def plant(root: str, token: str) -> None:
         rc, _, err = registry_call(root, action, payload, token)
         if rc != 0:
             raise AssertionError(f"plant: {action} exited {rc}: {err}")
+
+
+_FACTS: list[str] = []  # the facts ``as_lease`` hands each store run, while it stands
+
+
+def supply_facts() -> None:
+    """Before one in-process store run: THE LEASE FACTS ``as_lease`` holds on a fresh file descriptor
+    4, as ``transport.shipped_python`` opens it for each far-side run (the store reads and closes it)."""
+    if _FACTS:
+        with tempfile.TemporaryFile() as stream:
+            stream.write(_FACTS[-1].encode("utf-8", "surrogateescape"))
+            stream.flush()
+            copy = os.dup(stream.fileno())   # outlives the stream, whose own descriptor may be 4
+        os.lseek(copy, 0, os.SEEK_SET)
+        if copy != 4:
+            os.dup2(copy, 4)
+            os.close(copy)
+
+
+@contextlib.contextmanager
+def as_lease(lease_dir: str | None, facts: str | None) -> Generator[None]:
+    """Store runs as the mutation prelude makes them (lease.py's LEASE_MUTATION): FLEET_LEASE set to
+    ``lease_dir`` (unset for None, a direct call), and ``facts`` -- THE LEASE FACTS -- on file
+    descriptor 4 of each run (``supply_facts``; nothing open there for None). fd 4 is restored after."""
+    env = {key: value for key, value in os.environ.items() if key != "FLEET_LEASE"}
+    if lease_dir is not None:
+        env["FLEET_LEASE"] = lease_dir
+    saved = None
+    with contextlib.suppress(OSError):
+        saved = os.dup(4)
+    if saved is not None and facts is None:
+        os.close(4)
+    _FACTS.clear()
+    _FACTS.extend([] if facts is None else [facts])
+    try:
+        with mock.patch.dict(os.environ, env, clear=True):
+            yield
+    finally:
+        _FACTS.clear()
+        if saved is not None:
+            os.dup2(saved, 4)
+            os.close(saved)
+        else:
+            with contextlib.suppress(OSError):
+                os.close(4)
 
 
 class RegistryCase(unittest.TestCase):
@@ -234,6 +281,77 @@ class Registry(RegistryCase):
         self.assertEqual(rc, 1)
         for bad in ({"host": ""}, {"host": 3}, {"active": "yes"}, {"box": "mac"}):
             self.assertEqual(self.call("list", bad, boxes=roster)[0], 1, bad)
+
+
+class LeaseFacts(RegistryCase):
+    """ANOTHER WAVE'S RECORD and the integration run's lease from THE LEASE FACTS alone (ludics#1462):
+    the leases directory is there and empty, so a registry that read lease files would find no wave."""
+
+    FACTS = "live\tmine\tme\t2026-12-01\to/a\to/b\nlive\ttheirs\tthem\t2026-12-02\to/c"
+
+    def setUp(self) -> None:
+        super().setUp()
+        os.mkdir(os.path.join(self.root, "leases"))
+
+    def as_lease(self, lease: str | None, facts: str | None) -> Any:
+        return as_lease(None if lease is None else os.path.join(self.root, "leases", lease), facts)
+
+    def test_another_live_leases_repository_is_refused_however_cased(self) -> None:
+        with self.as_lease("mine", self.FACTS):
+            rc, _, err = self.call("reserve", request("c-1", repository="O/C", issue="O/C#1"))
+            self.assertEqual(self.call("reserve", request("a-1", repository="o/a", issue="o/a#1"))[0], 0)
+        self.assertEqual((rc, err), (1, "EXECUTION REFUSED: request c-1 is O/C's, which is in the lease of them since"
+                                        " 2026-12-02 [o/c]: that wave's coordinator owns it\n"))
+
+    def test_an_unread_lease_refuses_what_it_might_hold(self) -> None:
+        with self.as_lease("mine", "live\tmine\tme\ts\to/a\nunread\todd"):
+            rc, _, err = self.call("reserve", request("z-1", repository="o/z", issue="o/z#1"))
+        self.assertEqual(rc, 1, err)
+        self.assertIn("the lease at leases/odd/lease is there and cannot be read, so o/z cannot be shown", err)
+
+    def test_an_integration_run_is_admitted_for_the_callers_repositories_alone(self) -> None:
+        def integration(identity: str, repository: str) -> dict[str, object]:
+            return request(identity, repository=repository, issue=None, transport="coordinator", integration=True)
+        with self.as_lease("mine", self.FACTS):
+            admitted = self.call("reserve", {k: v for k, v in integration("b-int", "O/B").items() if v is not None})
+            refused = self.call("reserve", {k: v for k, v in integration("z-int", "o/z").items() if v is not None})
+        self.assertEqual(admitted[0], 0, admitted[2])
+        self.assertEqual(refused[0], 1)
+        self.assertIn("an integration run is its repository's verdict, and o/z is not in your lease [o/a o/b]", refused[2])
+
+    def test_a_foreign_lease_the_shell_cannot_read_fences_its_repository(self) -> None:
+        """Producer and consumer together: lease.py's ``lease_scan`` over the real files, its facts the
+        registry's. A lease whose lines end in CR (which ``splitlines()`` read as `repo=o/c`) is unread,
+        so o/c is not admitted; a trailing slash on FLEET_LEASE checks all the same."""
+        os.mkdir(os.path.join(self.root, "leases", "mine"))
+        with open(os.path.join(self.root, "leases", "mine", "lease"), "w") as f:
+            f.write("host=me\ntoken=tok\nsince=s\nrepo=o/a\n")
+        os.mkdir(os.path.join(self.root, "leases", "theirs"))
+        with open(os.path.join(self.root, "leases", "theirs", "lease"), "wb") as f:
+            f.write(b"host=them\r\ntoken=t2\r\nsince=s\r\nrepo=o/c\r\n")
+        from ludics.tests.test_fleetworker_status import lease_scan
+        scanned = lease_scan(self.root, "tok")
+        self.assertEqual(scanned[0], "scan=0")
+        facts = "\n".join(line for line in scanned[1:] if line.startswith(("live\t", "unread\t"))) + "\n"
+        with as_lease(os.path.join(self.root, "leases", "mine") + "/", facts):
+            rc, _, err = self.call("reserve", request("c-1", repository="o/c", issue="o/c#1"))
+        self.assertEqual(rc, 1, err)
+        self.assertIn("the lease at leases/theirs/lease is there and cannot be read, so o/c cannot be shown", err)
+
+    def test_an_entry_that_names_no_lease_refuses_what_it_might_hold(self) -> None:
+        with self.as_lease("mine", self.FACTS + "\nunread\t\nunread\t"):
+            rc, _, err = self.call("reserve", request("z-1", repository="o/z", issue="o/z#1"))
+        self.assertEqual(rc, 1, err)
+        self.assertIn("an entry under leases/ whose name is no lease id is there and cannot be read", err)
+
+    def test_a_snapshot_that_does_not_decode_refuses_and_a_direct_call_checks_nothing(self) -> None:
+        for facts in (None, "", "live\ttheirs\tthem\ts\to/c", "live\tmine", "live\tmine\tme\ts\nlive\tmine\tme\ts"):
+            with self.subTest(facts=facts), self.as_lease("mine", facts):
+                rc, _, err = self.call("reserve", request("a-1", repository="o/a", issue="o/a#1"))
+                self.assertEqual(rc, 1, err)
+                self.assertIn("the lease facts ", err)
+        with self.as_lease(None, "not a snapshot at all"):
+            self.assertEqual(self.call("reserve", request("c-1", repository="o/c", issue="o/c#1"))[0], 0)
 
 
 class HeadOf(RegistryCase):

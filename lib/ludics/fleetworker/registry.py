@@ -60,10 +60,12 @@ ANOTHER WAVE'S RECORD (ludics#1429). Several coordinators hold leases at once, e
 repositories (lease.py), and all book through this one ledger. A record is its repository's wave's:
 a reservation, and every later action on a record, is refused when the request's `repository` is
 in the set of a live lease other than the caller's, naming that lease, so one wave cannot
-reconcile, conclude or dispatch another's record by naming its id. The leases are read here, under
-the lock every claim takes: each `<state root>/leases/<id>/lease` but the caller's own (FLEET_LEASE,
-the directory LEASE_MUTATION exports), by its `repo=` lines; one that is there (a file, a link, a
-directory) and cannot be read refuses, and only nothing at all at its path is no lease. The
+reconcile, conclude or dispatch another's record by naming its id. This module opens no lease file
+(ludics#1462): the leases are THE LEASE FACTS that LEASE_MUTATION read under the lock every claim
+takes and handed this program on file descriptor 4 (`lease_facts`), every lease but the caller's
+own (`my_lease`: FLEET_LEASE, the directory it exports) by its repositories; one that is there and
+cannot be read refuses, and only nothing at all at its path is no lease, a rule applied in the
+prelude alone. The
 boundary: it fences the record the action names. A window still suspends every standing record on
 its box, whichever wave took it, as exclusivity needs; and a direct call of this module, with no
 FLEET_LEASE, is not checked.
@@ -83,9 +85,9 @@ the repository's full integration suite at a merged tip, and once concluded pass
 exact `observed_sha` it is the verdict source `fleet-worker.sh gate` offers `pr-review.sh base`
 for a default branch without push CI. The field is what tells it from a targeted batch, which is
 a correctness run too; the gate reads no record without it. It is the repository's verdict, so a
-new one is admitted only for a repository in the caller's lease (ludics#1429: the `repo=` lines of
-the lease LEASE_MUTATION exported as FLEET_LEASE; a direct call of this module, with none, is not
-checked).
+new one is admitted only for a repository in the caller's lease (ludics#1429: its repositories in
+THE LEASE FACTS, the caller's lease being FLEET_LEASE; a direct call of this module, with none, is
+not checked).
 
 A measurement refuses a box a sweep lane holds (ludics-lite#445). OCANNL's daily sweep owns no
 record here; what says a lane is running on a lab box is that box's LANE lock, the flock
@@ -748,26 +750,72 @@ def reservation_on(records: dict[str, Record], host: str) -> Record | None:
                  and r["request"]["execution_host"] == host), None)
 
 
-def other_wave(root: str, repository: str) -> str | None:
-    """ANOTHER WAVE'S RECORD (the header): the live lease, other than the caller's, that holds the
-    repository, as `<host> since <since>`, or None."""
+LEASE_FACTS_FD = 4
+LEASE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")  # the lease ids claim makes, and nothing else
+_FACTS: list[dict[str, list[str] | None]] = []  # this run's THE LEASE FACTS, read once (``lease_facts``)
+
+
+def my_lease() -> str | None:
+    """The caller's lease id: the last component of FLEET_LEASE, the directory LEASE_MUTATION exports
+    (a trailing slash ignored), or None for a direct call, which sets none: nothing is checked or
+    recorded. A FLEET_LEASE naming no lease id there refuses."""
     own = os.environ.get("FLEET_LEASE")
     if not own:
         return None
-    leases = Path(root) / "leases"
-    for name in sorted(os.listdir(leases)):
-        path = leases / name / "lease"
-        # A claim's staging file is no lease, and a lease directory may be empty.
-        if name.startswith(".") or name == os.path.basename(own) or absent(path):
-            continue
+    mine = os.path.basename(os.path.normpath(own))
+    if not LEASE_ID.fullmatch(mine):
+        refuse(f"FLEET_LEASE {json.dumps(own)} names no lease id, so no lease's ownership can be read")
+    return mine
+
+
+def lease_facts() -> dict[str, list[str] | None] | None:
+    """THE LEASE FACTS (ludics#1462) that the mutation prelude read under the lock (lease.py's
+    ``lease_scan``) and handed this program on file descriptor 4 (``transport.shipped_python``), read
+    once per run, by lease id: a live lease's ``[host, since, repo...]``, None for one that is there
+    and cannot be read (the id ``""`` standing for every entry whose name is no lease id); an id with
+    no line has nothing at its lease path (released). None for a direct call (``my_lease``). With a
+    lease, facts that cannot be read or do not decode -- a line that is no ``live``/``unread``
+    record, an id twice, the caller's own lease not one live line -- refuse: no lease's ownership
+    could be read from them."""
+    mine = my_lease()
+    if mine is None:
+        return None
+    if not _FACTS:
         try:
-            lines = path.read_text().splitlines()
-        except OSError as exc:
-            refuse(f"the lease at {path} is there and cannot be read ({exc.strerror}), so {repository} cannot be shown "
-                   "not to be another wave's")
-        if f"repo={repository.lower()}" in lines:
-            said = {key: next((line.partition("=")[2] for line in lines if line.startswith(key + "=")), "?") for key in ("host", "since")}
-            return f"{said['host']} since {said['since']}"
+            with open(LEASE_FACTS_FD, "rb") as stream:
+                raw = stream.read().decode("ascii")
+        except (OSError, UnicodeDecodeError) as exc:
+            refuse(f"the lease facts on file descriptor {LEASE_FACTS_FD} cannot be read ({exc})")
+        facts: dict[str, list[str] | None] = {}
+        for line in (line for line in raw.split("\n") if line):
+            fields = line.split("\t")
+            key = fields[1] if len(fields) > 1 else ""
+            if fields[0] == "live" and len(fields) >= 4 and LEASE_ID.fullmatch(key) and key not in facts:
+                facts[key] = [fields[2], fields[3], *(field for field in fields[4:] if field)]
+            elif fields[0] == "unread" and len(fields) == 2 and (key == "" or (LEASE_ID.fullmatch(key) and key not in facts)):
+                facts[key] = None
+            else:
+                refuse(f"the lease facts the mutation prelude read do not decode at {json.dumps(line)}")
+        if facts.get(mine) is None:
+            refuse(f"the lease facts the mutation prelude read do not hold your lease as one that reads")
+        _FACTS.append(facts)
+    return _FACTS[0]
+
+
+def other_wave(repository: str) -> str | None:
+    """ANOTHER WAVE'S RECORD (the header): the live lease, other than the caller's, that holds the
+    repository, as `<host> since <since> [<repo>...]`, or None. Read from THE LEASE FACTS alone."""
+    facts = lease_facts()
+    if facts is None:
+        return None
+    mine = my_lease()
+    others = {lease: said for lease, said in facts.items() if lease != mine}
+    for said in others.values():
+        if said is not None and repository.lower() in said[2:]:
+            return f"{said[0]} since {said[1]} [{' '.join(said[2:])}]"
+    if unread := sorted(lease for lease, said in others.items() if said is None):
+        where = f"the lease at leases/{unread[-1]}/lease" if unread[-1] else "an entry under leases/ whose name is no lease id"
+        refuse(f"{where} is there and cannot be read, so {repository} cannot be shown not to be another wave's")
     return None
 
 
@@ -1547,7 +1595,7 @@ def main(argv: list[str]) -> None:
         refuse("invalid empty halt record")
     record: Record | None = records.get(identity)
     named = (record["request"] if record is not None else data).get("repository")
-    if isinstance(named, str) and (holder := other_wave(root, named)) is not None:
+    if isinstance(named, str) and (holder := other_wave(named)) is not None:
         refuse(f"request {identity} is {named}'s, which is in the lease of {holder}: that wave's coordinator owns it")
     events: list[tuple[str, Record]] = []   # (action, data) pairs appended to the history, in order
     before: list[Record] = []   # other records to publish BEFORE this one (a window's restorations)
@@ -1686,9 +1734,8 @@ def main(argv: list[str]) -> None:
                 check_issue(request)
             except ValueError as exc:
                 raise AssignmentInput(str(exc)) from exc
-            if request.get("integration") and (own_lease := os.environ.get("FLEET_LEASE")):
-                held = [line.removeprefix("repo=") for line in (Path(own_lease) / "lease").read_text().splitlines()
-                        if line.startswith("repo=")]
+            if request.get("integration") and (facts := lease_facts()) is not None:
+                held = cast(list[str], facts[cast(str, my_lease())])[2:]
                 if request["repository"].lower() not in held:
                     refuse(f"an integration run is its repository's verdict, and {request['repository']} is not in your "
                            f"lease [{' '.join(held)}]")
@@ -1971,6 +2018,7 @@ def run(argv: list[str]) -> int:
     that stops reading its pipe then stalls this process alone, never every other action behind
     the lock. The lock is released whatever the outcome, so an in-process caller's next action
     does not wait on it either."""
+    _FACTS.clear()
     out, err = io.StringIO(), io.StringIO()
     try:
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
@@ -1984,8 +2032,10 @@ def run(argv: list[str]) -> int:
 
 
 def outcome(argv: list[str]) -> int:
-    """`main`, its refusals and its gap answer said, and its status (`run`'s contract)."""
+    """`main`, its refusals and its gap answer said, and its status (`run`'s contract). THE LEASE FACTS
+    are read first, before this program opens a file of its own that could take descriptor 4."""
     try:
+        lease_facts()
         main(argv)
     except Gap as gap:   # a gap's answer, or THE PENDING WINDOW's (a Gap of its own)
         print(f"EXECUTION WINDOW {next(iter(gap.answer.values()))['box']}: {gap}", file=sys.stderr)

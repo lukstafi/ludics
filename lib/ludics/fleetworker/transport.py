@@ -201,11 +201,12 @@ PAYLOAD_ON_FD = "-"
 def shipped_python(find_python: str, source: str, tag: str, payload: str) -> str:
     """The far side's last lines: ``source`` run as a program from stdin by the ``$py`` that
     ``find_python`` sets, ``"$ANCHOR_STATE" "$@"`` its argv (the payload word PAYLOAD_ON_FD among
-    them), ``payload`` on its fd 3 (the contract above). ``tag`` delimits the source; ``tag_PAYLOAD``
-    the payload."""
+    them), ``payload`` on its fd 3 (the contract above), and on its fd 4 THE LEASE FACTS the
+    lease-mutation prelude read (``lease.lease_scan``'s ``lease_facts_out``; empty with no prelude,
+    when the program checks no lease). ``tag`` delimits the source; ``tag_PAYLOAD`` the payload."""
     return (
         find_python
-        + f"\"$py\" -X utf8 -P - \"$ANCHOR_STATE\" \"$@\" 3<<'{tag}_PAYLOAD' <<'{tag}'\n"
+        + f"\"$py\" -X utf8 -P - \"$ANCHOR_STATE\" \"$@\" 4<<<\"${{lease_facts_out-}}\" 3<<'{tag}_PAYLOAD' <<'{tag}'\n"
         + json.dumps(payload)
         + f"\n{tag}_PAYLOAD\n"
         + source

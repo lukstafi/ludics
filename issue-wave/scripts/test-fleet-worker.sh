@@ -1615,8 +1615,40 @@ for shape in unreadable directory dangling; do
   expect "a lease entry that is $shape refuses every claim" 1 "CLAIM FAILED: cannot read every lease under .* so no repository can be shown free" -- "${B[@]}" claim --repos example/other
   expect "...and status --json reads the leases as unread, exit 3" 3 '"leases": null' -- env -u FLEET_COORDINATOR "$FW" status --json
   expect "...and coordinator says so, never nobody" 1 "COORDINATOR: cannot read every lease under" -- "${B[@]}" coordinator
+  if [ "$shape" = unreadable ]; then
+    # The entry not read may be the holder's own lease, so its loss is unproven: exit 1, never the
+    # lost lease status, from the mutation prelude and the gate alike (ludics#1462).
+    expect "...and its holder's lease mutation refuses with exit 1, never the lost lease status" 1 \
+      "^BOARD REFUSED fleet: cannot read every lease under .* so whether you still hold one is unknown$" -- \
+      "$FW" --lease-status board set --create --new-row lt t1 state=pending
+    expect "......and so does its gate" 1 "^GATE REFUSED native-worker: cannot read every lease under .* so whether you still hold one is unknown$" -- \
+      "$FW" --lease-status gate --target-repo example/project
+  else
+    # Only a store that needs the unread lease's facts refuses (THE LEASE FACTS, ludics#1462).
+    expect "...yet its holder still halts the fleet beside it" 0 "^HALTED fleet-wide: " -- "$FW" halt --fleet "beside an unread lease"
+    "$FW" resume-launches --fleet >/dev/null
+    expect "...and writes its own board" 0 "^BOARD SET lt: " -- "$FW" board set --create --new-row lt t1 state=pending
+    rm -f "$ISSUE_WAVE_STATE/boards/lt.json"
+  fi
   chmod 644 "$held/lease"; rm -rf "${odd:?}"
 done
+rm -f "$ISSUE_WAVE_STATE/boards/lt.json"
+expect "with every lease read and none the holder's, its lease mutation exits the lost lease status" 6 \
+  "^BOARD REFUSED fleet: you hold no coordinator lease" -- "${B[@]}" --lease-status board set --create --new-row lt t1 state=pending
+# THE LEASE FACTS past one environment entry's cap (128 KiB on Linux) reach the stores on their file
+# descriptor 4 and no other process, so a store write, a halt, its lifting and the lock's release
+# all still run beside them (ludics#1462).
+big="$ISSUE_WAVE_STATE/leases/big"; mkdir -p "$big"
+{ printf 'host=big\ntoken=big-token\nsince=s\n'; i=0; while [ "$i" -lt 5000 ]; do printf 'repo=example/big-%05d-padding-padding\n' "$i"; i=$((i + 1)); done; } > "$big/lease"
+[ "$(wc -c < "$big/lease")" -gt 140000 ] || ko "the big lease is not past the cap (setup)"
+expect "a store write beside lease facts past an environment entry's cap" 0 "^BOARD SET lt: " -- "$FW" board set --create --new-row lt t1 state=pending
+"${B[@]}" claim --repos example/other >/dev/null
+expect "...whose facts still reach the store: another wave cannot write that board" 1 "the board of lt belongs to the lease of" -- "${B[@]}" board log lt "not mine"
+"${B[@]}" release >/dev/null
+expect "...and a fleet-wide halt" 0 "^HALTED fleet-wide: " -- "$FW" halt --fleet "beside a big lease"
+expect "...and its lifting" 0 "^RESUMED launches" -- "$FW" resume-launches --fleet
+expect "...each releasing the lease lock: the next takes it at once" 0 "^BOARD LOG lt: " -- env FLEET_LOCK_WAIT=1 "$FW" board log lt "after"
+rm -rf "${big:?}"; rm -f "$ISSUE_WAVE_STATE/boards/lt.json"
 "$FW" release >/dev/null
 
 # Project-set leases (ludics#1429): coordinators with disjoint sets hold leases side by side.
