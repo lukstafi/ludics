@@ -1643,6 +1643,10 @@ expect "...naming the codex a tmux session resolved, and its version" 0 "PREFLIG
 expect "a model the box's codex cannot serve refuses the codex preflight given those args" 1 "codex cannot run headless in a tmux session with -m gpt-unservable: \"message\":\"The gpt-unservable model is not supported\"" -- \
   "$FW" preflight testbox --codex --no-cross -- -m gpt-unservable
 expect "codex args go with --codex only" 2 "goes with --codex" -- "$FW" preflight testbox --no-cross -- -m gpt-6.1-sol
+# ludics#1490: zsh's unsplit `$a` made one box word of "<box> --codex"; ssh refused it as a host name and
+# the 255 read as UNREACHABLE. A box word outside the fleet is refused by name, before any ssh.
+expect "a box word carrying its option is refused by name, not reported UNREACHABLE" 2 "preflight: 'otherbox --codex' is no box of this fleet (FLEET_BOXES: testbox otherbox); a box and its options go as separate words" -- \
+  env FLEET_BOXES="testbox otherbox" "$FW" preflight "otherbox --codex" --no-cross
 expect "gemini preflight reports lifetime unknown when no SSH token file exists" 0 "PREFLIGHT GEMINI TOKEN testbox: lifetime unknown (no SSH token file" -- \
   "$FW" preflight testbox --gemini --no-probe --no-cross
 mkdir -p "$HOME/.gemini/antigravity-cli"

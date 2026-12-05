@@ -62,6 +62,7 @@ from ludics.fleetworker.config import (
     box_correctness_slots_text,
     box_gpu_tokens_text,
     fetch_timeout_s,
+    in_roster,
 )
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.transport import Done, err, is_local, prelude, run_on
@@ -297,6 +298,12 @@ def cmd_preflight(cfg: Config, args: list[str]) -> int:
         die("preflight: which box?")
     if args[1:2] == ["--planner"]:
         return coordinator_preflight(cfg, box, args[2:])
+    # The box word must name a fleet box (ludics#1490). A zsh caller's unquoted `$a` does not split,
+    # so `a="mac-studio --codex"; preflight $a` handed ssh the one word as a host name; ssh refused it
+    # ("hostname contains invalid characters", exit 255), and that status read as UNREACHABLE.
+    if not in_roster(cfg, box) and not is_local(cfg, box):
+        hint = "; a box and its options go as separate words" if box.split() != [box] else ""
+        die(f"preflight: {shlex.quote(box)} is no box of this fleet (FLEET_BOXES: {' '.join(cfg.boxes.split())}){hint}")
     codex, probe, cross = "0", "1", siblings_of(cfg, box)
     cli_args: list[str] = []
     rest = args[1:]
