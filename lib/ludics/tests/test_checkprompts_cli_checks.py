@@ -2062,18 +2062,27 @@ def section_refs_tree(root: str) -> None:
     copy_prompts(root, "README.md", "routines/README.md", *harness.link_targets(), *SECTION_REF_CODE)
 
 
-def users_of(name: str, target: str) -> list[str]:
-    """Each copied file that names ``name`` of ``target``, read off the real files by the module
-    under test's own reader: what the refusal must list."""
-    from ludics.checkprompts import sectionrefs
+RED_AT_THE_TIP = re.compile(r"\*On(?:\s+#?\s*)a(?:\s+#?\s*)red(?:\s+#?\s*)at(?:\s+#?\s*)the(?:\s+#?\s*)tip\*")
+LOOP_RED_PRINT = '" *On a red at the tip* (references/integration-loop.md), then restart with --resume-after "'
 
-    found: list[str] = []
-    for rel in (*harness.wave_references(), *SECTION_REF_CODE):
-        gram = sectionrefs.PYTHON if rel.endswith(".py") else sectionrefs.MARKDOWN
-        refs, _bad = sectionrefs.references(read(os.path.join(SRC, rel)), gram)
-        if any(r.name == name and r.target == target for r in refs):
-            found.append(rel)
-    return found
+
+def red_at_the_tip_users() -> list[str]:
+    """Each copied file whose text holds *On a red at the tip*, by a plain search independent of
+    the reader under test: what the refusal must list. integration-loop.md's own citation of its
+    section names no file, so it is outside the check's boundary and left out here."""
+    return [
+        rel
+        for rel in (*harness.wave_references(), *SECTION_REF_CODE)
+        if rel != LOOP_REF and RED_AT_THE_TIP.search(read(os.path.join(SRC, rel)))
+    ]
+
+
+def loop_red_print_line() -> int:
+    """The line of waveloop.py that prints the LOOP RED pointer a coordinator follows at run time."""
+    hits = [n for n, line in enumerate(src_lines("lib/ludics/fleetworker/waveloop.py"), 1) if LOOP_RED_PRINT in line]
+    if len(hits) != 1:
+        raise FixtureMissed(f"waveloop.py holds {len(hits)} lines printing {LOOP_RED_PRINT}")
+    return hits[0]
 
 
 class SectionRefsTest(Case):
@@ -2089,9 +2098,9 @@ class SectionRefsTest(Case):
     # The negative control the task names: integration-loop.md's *On a red at the tip* renamed,
     # every file still using the old name refused by name -- the printed LOOP RED line among them.
     def test_a_renamed_heading_names_every_user(self) -> None:
-        users = users_of("On a red at the tip", LOOP_REF)
+        users = red_at_the_tip_users()
+        self.assertGreaterEqual(len(users), 5, users)
         self.assertIn("lib/ludics/fleetworker/waveloop.py", users)
-        self.assertIn("issue-wave/references/coordinator-kit.md", users)
         rewrite(self.root, LOOP_REF, pattern=r"^### On a red at the tip$", repl="### On a red at the head")
         result = run(CP, self.root)
         self.assertEqual(result.rc, 1, result.out)
@@ -2102,6 +2111,10 @@ class SectionRefsTest(Case):
                     rf"FAIL: {re.escape(rel)}: line [0-9]+: names \*On a red at the tip\* of {re.escape(LOOP_REF)},"
                     " which opens no heading or bold lead there",
                 )
+        self.assertIn(
+            f"FAIL: lib/ludics/fleetworker/waveloop.py: line {loop_red_print_line()}: names *On a red at the tip* of {LOOP_REF}",
+            result.out,
+        )
         self.assertNotRegex(result.out, SECTION_REFS_OK)
 
     # A bold lead of SKILL.md reworded past the prefix its references quote.
