@@ -28,7 +28,10 @@ case-insensitive filesystem, and no hyphen, so ``<N>-<s>`` is never another stag
 (``<N>-<s>`` would be ``<N>``'s leg worktree); an issue task's stem starts with a digit, a --source
 task's with a letter; and a --source task takes no stage, since its task id names it already. THE
 BOARD read refuses a task whose worker another task's row already names (``worker=``, compared
-case-folded): two tasks of one issue need a stage each but one.
+case-folded): two tasks of one issue need a stage each but one. It also refuses a worktree of this
+task, its host's or a leg's, that another row records (``agent_host=`` with ``worktree=``, and each
+``farside=<box>:<path>``, the path case-folded): the wave file's legs may have changed between two
+preps, and the board keeps what each made.
 
 THE WORKER'S KIND AND HOST (a mixed wave). ``--profile <name>`` gives the task one of the wave
 file's ``profiles`` in place of the wave's own transport and kind, and ``--host <box>`` puts a CLI
@@ -804,16 +807,25 @@ def check_board(cfg: Config, prep: Prep) -> None:
     if isinstance(doc, dict) and row_of(doc, prep.task) is not None:
         raise Stop(1, f"WAVE PREP REFUSED {prep.task}: the board of {prep.wave.wave} has a row for {prep.task}")
     if isinstance(doc, dict):
-        # THE STAGE (the header): another task's worker is this one's too, so would be its branch and plan directory.
+        # THE STAGE (the header): another task's worker or worktree is this one's too.
+        mine = {(prep.host, prep.worktree.casefold()), *((leg.box, prep.leg_worktree(leg).casefold()) for leg in prep.legs)}
         rows: Any = doc.get("tasks")
         for row in cast(list[Any], rows) if isinstance(rows, list) else []:
             fields: Any = cast(dict[str, Any], row).get("fields") if isinstance(row, dict) else None
-            worker: Any = cast(dict[str, Any], fields).get("worker") if isinstance(fields, dict) else None
+            if not isinstance(fields, dict):
+                continue
+            got = cast(dict[str, Any], fields)
+            other = shlex.quote(str(cast(dict[str, Any], row).get("task")))
+            worker: Any = got.get("worker")
             if isinstance(worker, str) and worker.casefold() == prep.worker.casefold():
-                other = shlex.quote(str(cast(dict[str, Any], row).get("task")))
                 raise Stop(1, f"WAVE PREP REFUSED {prep.task}: worker {prep.worker} is task {other}'s on the board of"
                               f" {prep.wave.wave}, and so would be its branch and plan directory: give this task a --stage"
                               " (wave prep --stage, a queue entry's stage); nothing made")
+            held = [str(got.get("farside", "")).split(), [f"{got.get('agent_host', '')}:{got.get('worktree', '')}"]]
+            for box, _, path in (word.partition(":") for words in held for word in words):
+                if (box, path.casefold()) in mine:
+                    raise Stop(1, f"WAVE PREP REFUSED {prep.task}: the worktree {shlex.quote(path)} on {box} is task {other}'s"
+                                  f" on the board of {prep.wave.wave}: give this task another --stage; nothing made")
 
 
 # --- the render -----------------------------------------------------------------------------------

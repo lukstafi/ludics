@@ -78,6 +78,8 @@ prep rendered it, which ``wave review`` reads as the assigned scope too). A nonb
 gives the critic that copy, never the manifest as it is by then: both read what the planner read. The
 briefs say that where the scope narrows the issue (one stage of several), the plan covers the scope.
 A task with no manifest, or one whose manifest has no task section, gets the issue alone, as before;
+a manifest that is there but unreadable, not this task's of this wave, or with a non-text section
+refuses before anything is allocated;
 the task part is not read from ``tasks/<task>.md`` or from anywhere else. Only a prep task id
 (wave.py's ``TASK``) names a manifest path; any other board label has no manifest.
 
@@ -304,19 +306,28 @@ def _load_wave_file(path: str) -> Wave:
 
 
 def _manifest(wave: Wave, task: str) -> dict[str, object] | None:
-    """The task's prep manifest, or None when there is none to read."""
+    """The task's prep manifest, or None when it has none: no prep task id (a hand-made row's label,
+    or no --task) or no file. A manifest that is there and cannot be read as this task's of this
+    wave refuses, before anything is allocated (THE ASSIGNED SCOPE)."""
     if not TASK.fullmatch(task):
-        return None  # no prep task id (a hand-made row's label, or none): no manifest to read
-    try:
-        raw: object = json.loads(read(os.path.join(wave.directory, "prep", f"{task}.json")))
-    except (OSError, ValueError):
         return None
-    return cast(dict[str, object], raw) if isinstance(raw, dict) else None
+    path = os.path.join(wave.directory, "prep", f"{task}.json")
+    try:
+        raw: object = json.loads(read(path))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as err:
+        raise cli.Exit(1, f"the prep manifest {path} cannot be read ({err}); nothing started") from None
+    top = cast(dict[str, object], raw) if isinstance(raw, dict) else None
+    if top is None or top.get("task") != task or top.get("wave") != wave.wave:
+        raise cli.Exit(1, f"the prep manifest {path} is not task {task}'s of wave {wave.wave}; nothing started")
+    if not isinstance(top.get("task_section", ""), str):
+        raise cli.Exit(1, f"the prep manifest {path} has a task_section that is not text; nothing started")
+    return top
 
 
-def _task_worker(wave: Wave, task: str) -> tuple[str, str]:
+def _task_worker(wave: Wave, top: dict[str, object] | None) -> tuple[str, str]:
     """Resolve the task's ``(worker_kind, profile)`` from its prep manifest when present, else ``(wave.kind, "")``."""
-    top = _manifest(wave, task)
     if top is not None:
         profile_obj = top.get("profile")
         profile = profile_obj if isinstance(profile_obj, str) else ""
@@ -329,11 +340,14 @@ def _task_worker(wave: Wave, task: str) -> tuple[str, str]:
     return wave.kind, ""
 
 
-def _task_section(wave: Wave, task: str) -> str:
-    """THE ASSIGNED SCOPE (the header): the prep manifest's rendered task part, "" when it records none."""
-    top = _manifest(wave, task)
-    section = top.get("task_section") if top is not None else None
-    return section if isinstance(section, str) and section.strip() else ""
+def _task_section(top: dict[str, object] | None) -> str:
+    """THE ASSIGNED SCOPE (the header): the prep manifest's rendered task part, "" when it records none.
+    Prep reads parts with ``surrogateescape``, so a byte that is not UTF-8 comes back as a lone
+    surrogate: it becomes U+FFFD here, before the copy is written as UTF-8."""
+    section = top.get("task_section", "") if top is not None else ""
+    if not isinstance(section, str) or not section.strip():
+        return ""
+    return section.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
 
 
 def scope_part(d: str) -> str:
@@ -523,8 +537,9 @@ def start(args: Sequence[str]) -> int:
             raise usage(f"--wave {values['--wave']!r} disagrees with --wave-file wave {wave.wave!r}")
         if "--task" in values and "--wave" not in values:
             values["--wave"] = wave.wave
-        worker_kind, worker_profile = _task_worker(wave, values.get("--task", ""))
-        scope = _task_section(wave, values.get("--task", ""))
+        top = _manifest(wave, values.get("--task", ""))
+        worker_kind, worker_profile = _task_worker(wave, top)
+        scope = _task_section(top)
         if wave.planning is not None and "--model" not in values:
             pm = wave.planning.planner_for(worker_kind)
             if pm is not None:
@@ -717,7 +732,7 @@ def critique(args: Sequence[str]) -> int:
     wave_critic_model, wave_critic_effort = meta.critic_model, meta.critic_effort
     if "--wave-file" in values:
         wave = _load_wave_file(values["--wave-file"])
-        worker_kind, worker_profile = _task_worker(wave, meta.task)
+        worker_kind, worker_profile = _task_worker(wave, _manifest(wave, meta.task))
         cm = wave.critic_for(worker_kind, worker_profile)
         if cm is not None:
             wave_critic_model = cm.model

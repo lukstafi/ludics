@@ -685,6 +685,34 @@ class Prep(WaveDirCase):
         self.assertEqual(rc, 0, out + err)
         self.assertIn("branch claude/w1-42-b", out)
 
+    def test_a_worktree_another_row_records_refuses_in_either_order(self) -> None:
+        """THE STAGE's board read of worktrees: the legs may change between two preps, so the board's
+        recorded worktrees decide, not the wave file's suffixes now."""
+        self.write("tasks/t42b.md", "# Task @@T@@: @@ISSUE@@\n")
+        staged = os.path.join(self.dir, "repo-worktrees", "w1-42-cpu")
+        # A stage gpu prepared on gpu-box first, the leg suffix gpu added after: the leg lands on it.
+        board = {"tasks": [{"task": "t42b", "fields": {"worker": "w1-42-gpu", "agent_host": "gpu-box",
+                                                        "worktree": "/home/u/repo-worktrees/w1-42-gpu"}}]}
+        with self.world(board=board):
+            rc, out, _ = self.prep("t42", "--base", "main", "--legs", "gpu-box")
+        self.assertEqual(rc, 1)
+        self.assertIn("WAVE PREP REFUSED t42: the worktree /home/u/repo-worktrees/w1-42-gpu on gpu-box is task t42b's", out)
+        self.assert_made_nothing(out)
+        board["tasks"][0]["fields"]["agent_host"] = "far"
+        with self.world(board=board):
+            self.assertEqual(self.prep("t42", "--base", "main", "--legs", "gpu-box")[0], 0, "the same path on another box is no collision")
+        self.shim_calls.clear()
+        # The unstaged task's leg first, its suffix since renamed: a stage of that name lands on it.
+        board = {"tasks": [{"task": "t42", "fields": {"worker": "w1-42", "agent_host": "mac", "worktree": "/x/w1-42",
+                                                       "farside": f"mac:{staged.upper()} gpu-box:/home/u/repo-worktrees/w1-42-gpu"}}]}
+        with self.world(board=board):
+            rc, out, _ = self.prep("t42b", "--issue", "42", "--stage", "cpu", "--base", "main")
+        self.assertEqual(rc, 1)
+        self.assertIn(f"WAVE PREP REFUSED t42b: the worktree {staged.upper()} on mac is task t42's on the board of wv:"
+                      " give this task another --stage; nothing made", out)
+        self.assertEqual(self.shim_calls, [], out)
+        self.assertFalse(os.path.lexists(staged), out)
+
     def test_a_stage_outside_its_grammar_or_on_a_legs_name_refuses(self) -> None:
         """THE STAGE's disjoint names: no case-only twin, no hyphen (``42-a-b`` is stage a's leg b, or
         stage a-b), no leg's suffix (``42-gpu`` is t42's gpu leg worktree), and no --source task."""
@@ -6912,21 +6940,29 @@ class Queue(DriveCase):
                           " wave prep --stage s3, then gate --wait", out)
             self.assertEqual(self.launched()[0], ["wave", "prep", self.path, "t147b", "--base", B, "--profile", "sol", "--host", "far",
                                                   "--issue", "147", "--stage", "s2", *self.held()])
-            # A prepared task whose recorded stage is not its entry's is attention, and is not launched.
+            # A prepared task whose recorded stage is not its entry's is told and not launched; it is no
+            # final line, so the entry corrected to the prepared stage launches on the next tick, same ledger.
             self.rows = [row("t52", state="pending")]
-            os.makedirs(os.path.join(self.wavedir, "prep"), exist_ok=True)
-            for recorded, queued, said in (({"stage": "s1"}, {}, "prepared with stage='s1', and the queue names stage='none'"),
-                                           ({}, {"stage": "s2"}, "prepared with stage='none', and the queue names stage='s2'")):
+            self.state = "RUNNING"
+            for recorded, queued, said in (("s1", {}, "prepared with stage 's1', and the queue names no stage"),
+                                           ("", {"stage": "none"}, "prepared with no stage, and the queue names stage 'none'")):
                 with self.subTest(recorded=recorded, queued=queued):
-                    with open(os.path.join(self.wavedir, "prep", "t52.json"), "w", encoding="utf-8") as f:
-                        json.dump({"task": "t52", "wave": "wv", **recorded, "done": ["manifest", "ready"]}, f)
-                    self.queue({"task": "t52", "profile": "sol", "host": "far", **queued})
                     if os.path.exists(os.path.join(self.wavedir, "logs", "drive.jsonl")):
                         os.remove(os.path.join(self.wavedir, "logs", "drive.jsonl"))
-                    self.calls.clear()
-                    self.assertIn(said, self.once()[1])
+                    self.manifest("t52", "far", B)
+                    path = os.path.join(self.wavedir, "prep", "t52.json")
+                    with open(path, encoding="utf-8") as f:
+                        manifest = json.load(f)
+                    with open(path, "w", encoding="utf-8") as f:
+                        json.dump({**manifest, **({"stage": recorded} if recorded else {})}, f)
+                    self.queue({"task": "t52", "profile": "sol", "host": "far", **queued})
+                    out = self.once()[1]
+                    self.assertIn(f"DRIVE ATTENTION t52 launch: the task is {said}", out)
                     self.assertEqual(self.launched(), [])
-
+                    self.queue({"task": "t52", "profile": "sol", "host": "far", **({"stage": recorded} if recorded else {})})
+                    out = self.once()[1]
+                    self.assertNotIn("prepared with", out)
+                    self.assertEqual(self.launched()[0][:4], ["wave", "launch", self.path, "t52"], out)
 
 class Heartbeat(unittest.TestCase):
     def test_both_drivers_start_under_a_shared_probe(self) -> None:

@@ -822,6 +822,16 @@ def _format_issue_md(issue_doc: dict[str, Any], comments: list[dict[str, Any]]) 
     return "".join(parts)
 
 
+# ``## Reconciled plan (<wave>, <task>)``, an ATX heading's optional closing hashes allowed: its owner.
+_OWNED_HEADING_RE = re.compile(r"##\s+(?i:reconciled\s+plan)\s*\(\s*([^,()]*?)\s*,\s*([^()]*?)\s*\)(?:\s+#+)?\s*")
+
+
+def _heading_owner(body: str) -> tuple[str, str] | None:
+    """The ``(wave, task)`` a comment's first line heads it for, or None when it names none."""
+    found = _OWNED_HEADING_RE.fullmatch(_first_nonblank_line(body))
+    return (found.group(1), found.group(2)) if found else None
+
+
 def _first_nonblank_line(text: str) -> str:
     for line in text.splitlines():
         s = line.strip()
@@ -889,22 +899,16 @@ def select_reconciled_comment(
     heuristics that can break when a plan directory is copied), excluding only comments already
     present in the pre-planning ``issue.json`` snapshot. Then applies ``cutoff_iso`` to unlinked
     candidates, preferring ``## Reconciled plan (<wave>, <task>)``, ``## Reconciled plan``, and
-    ``## From the critique`` / ``## From the second plan``. A comment headed ``(<wave>, <another task>)``, a
-    sibling stage's on the same issue (ludics#1491), is never selected, linked or not.
+    ``## From the critique`` / ``## From the second plan``. A comment whose heading names an owner
+    (``_heading_owner``) other than ``(<wave_name>, <task>)``, compared exactly, is never selected,
+    linked or not: the stages of one issue post their plans on it (ludics#1491), and a sibling's plan
+    is not this task's. The generic steps are for comments that name no owner.
     """
     excluded_ids = pre_planning_ids or set()
-    # Never a comment headed for another task of this wave, linked or not: the stages of one issue
-    # post their plans on it (ludics#1491), and a sibling's plan is not this task's.
-    own_pat = re.compile(
-        rf"^##\s+Reconciled\s+plan\s*\(\s*{re.escape(wave_name)}\s*,\s*{re.escape(task)}\s*\)\s*$", re.IGNORECASE)
-    sibling_pat = re.compile(rf"^##\s+Reconciled\s+plan\s*\(\s*{re.escape(wave_name)}\s*,", re.IGNORECASE)
-
-    def sibling(body: str) -> bool:
-        first = _first_nonblank_line(body)
-        return bool(sibling_pat.match(first)) and not own_pat.fullmatch(first)
-
+    mine = (wave_name, task)
     nonblank: list[dict[str, Any]] = [
-        c for c in comments if isinstance(c.get("body"), str) and str(c["body"]).strip() and not sibling(str(c["body"]))
+        c for c in comments if isinstance(c.get("body"), str) and str(c["body"]).strip()
+        and _heading_owner(str(c["body"])) in (None, mine)
     ]
 
     # 1. Explicit PR-body #issuecomment-<id> link with a reconciled-plan heading (independent of mtime cutoff).
@@ -933,7 +937,7 @@ def select_reconciled_comment(
         post.append(c)
 
     # 2. Exact heading: ## Reconciled plan (<wave>, <task>)
-    exact_hits = [c for c in post if own_pat.fullmatch(_first_nonblank_line(str(c["body"])))]
+    exact_hits = [c for c in post if _heading_owner(str(c["body"])) == mine]
     if exact_hits:
         return str(exact_hits[-1]["body"]), True
 

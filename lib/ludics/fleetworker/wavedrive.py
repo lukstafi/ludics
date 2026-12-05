@@ -244,9 +244,11 @@ heartbeat's sleep ends on it: a refused file holds every queued launch, and a re
 for was read only at the next full tick (wave-20261115-ludics: ten minutes). It is no ledger line
 and makes nothing final; a corrected file is read on the next tick, and a different refusal is
 told again. Like the gate's, its "once" is this process's (#1130's fourth item).
-A CLI entry whose task is already prepared (a prep manifest) with another ``acceptance`` or
-``stage`` than the entry names is attention each tick, and is not launched: the prepared worker,
-branch and records are what a launch would use.
+A CLI entry whose task is already prepared (a prep manifest) with another ``acceptance`` than the
+entry names is final attention. One prepared with another ``stage`` is told once per difference
+(in memory, as the missing prerequisites are) and is not launched while it differs: the prepared
+worker, branch and records are what a launch would use. An entry corrected to the prepared stage
+launches on the next tick; changing the stage itself takes ``wave unprep`` first.
 So does a wave file with no ``vars.MAIN``, the branch a queued task is prepared at. An ``after``
 task that is not queued needs no row yet: it may be a native task the coordinator has still to
 launch. With no file the driver launches nothing.
@@ -837,6 +839,7 @@ class Driver:
         self.err = ""  # the last call's stderr
         self.queue_refusal = ""  # the queue's refusal last said, so it is said once
         self.queue_missing: dict[str, tuple[str, ...]] = {}  # each task's missing prerequisites last told
+        self.stage_told: dict[str, str] = {}  # each prepared task's stage difference last told (THE QUEUE, the header)
         self.drifts: dict[str, str] = {}  # THE DRIVER'S CONFIG: each drifted task's difference
         self.drift_told: set[str] = set()  # ...and the differences told, each once whatever the tasks it holds
         self.gate_refusal, self.gate_next = "", 0.0  # THE GATE's refusal last told, and when it is read again
@@ -1558,13 +1561,16 @@ class Driver:
                     continue
                 prep_stage = manifest.get("stage", "")
                 if not isinstance(prep_stage, str) or prep_stage != queued.stage:
-                    self.attention(
-                        slot, LAUNCH, "launch",
-                        f"the task is prepared with stage={prep_stage or 'none'!r}, and the queue names"
-                        f" stage={queued.stage or 'none'!r}: its worker and branch are the prepared ones; reconcile the queue"
-                        " or unprep by hand",
-                    )
+                    def named(stage: object) -> str:
+                        return f"stage {stage!r}" if stage else "no stage"
+                    why = (f"the task is prepared with {named(prep_stage)}, and the queue names {named(queued.stage)}: its"
+                           " worker and branch are the prepared ones, so it is not launched until the entry names the"
+                           " prepared stage again (or unprep it by hand)")
+                    if self.stage_told.get(queued.task) != why:
+                        self.tell(slot, LAUNCH, why)
+                        self.stage_told[queued.task] = why
                     continue
+                self.stage_told.pop(queued.task, None)
             if live.get(queued.host, 0) >= capacity[queued.host]:
                 continue
             if last is not None and last.get("status") == "retry" and now() < float(last.get("next", 0)):

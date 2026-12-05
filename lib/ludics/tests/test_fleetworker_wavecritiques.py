@@ -351,8 +351,15 @@ class ReconciledCommentTests(unittest.TestCase):
                          ("(the worker posted no reconciled-plan comment)\n", False))
         generic = {"createdAt": "2026-12-01T10:00:00Z", "body": "## Reconciled plan\nStage 1's, unheaded."}
         other_wave = {"createdAt": "2026-12-01T11:00:00Z", "body": "## Reconciled plan (w0, t147b)\nAn older wave's."}
-        self.assertEqual(wavecritiques.select_reconciled_comment([generic, other_wave, sibling], "w1", "t147a"),
-                         (other_wave["body"], True))
+        # A comment that names an owner is that owner's alone, compared exactly: another wave's or a
+        # task id differing by case is never this task's, even as the generic fallback.
+        twin = {"createdAt": "2026-12-01T12:00:00Z", "body": "## Reconciled plan (w1, t147A)\nA case-only twin's."}
+        self.assertEqual(wavecritiques.select_reconciled_comment([generic, other_wave, twin, sibling], "w1", "t147a"),
+                         (generic["body"], True))
+        self.assertEqual(wavecritiques.select_reconciled_comment([other_wave, twin], "w1", "t147a"),
+                         ("(the worker posted no reconciled-plan comment)\n", False))
+        closed = {"createdAt": "2026-12-01T09:00:00Z", "body": "## Reconciled plan (w1, t147a) ##\nClosing hashes."}
+        self.assertEqual(wavecritiques.select_reconciled_comment([closed, generic, sibling], "w1", "t147a"), (closed["body"], True))
         self.assertEqual(wavecritiques.select_reconciled_comment([generic, sibling], "w1", "t147a"), (generic["body"], True))
         self.assertEqual(wavecritiques.select_reconciled_comment([generic, sibling], "w1", "t147b"), (sibling["body"], True))
         # Linked from the PR body too: a sibling's plan is not this task's, and this task's own linked plan still wins.
@@ -363,6 +370,7 @@ class ReconciledCommentTests(unittest.TestCase):
         self.assertEqual(wavecritiques.select_reconciled_comment([own, linked], "w1", "t147a", pr_body=body), (own["body"], True))
         self.assertEqual(wavecritiques.select_reconciled_comment([linked], "w1", "t147a", pr_body=body),
                          ("(the worker posted no reconciled-plan comment)\n", False))
+
 
 class EndToEndAuditCritiquesTests(unittest.TestCase):
     def setUp(self) -> None:
