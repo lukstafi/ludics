@@ -266,9 +266,18 @@ printf '#!/usr/bin/env bash\ntrue\n' >"$T/scripts/dies.sh"
 expect "...and a file whose shellcheck process died before reporting a status fails it, named" \
   1 'preflight: scripts/dies.sh: shellcheck refused scripts/dies.sh (exit unknown' \
   -- env PATH="$TMP/scstub:$PATH" "$PF" --root "$T" shellcheck
+# A killed worker makes xargs stop starting new ones: under one process, ok.sh (after dies.sh in
+# the list) is never checked, and is named as unchecked rather than passed over or called refused.
+expect_line "...and a file xargs never started fails it too, named as unchecked" \
+  1 'preflight: scripts/ok.sh: shellcheck did not check scripts/ok.sh: xargs stopped before starting it' \
+  -- env PATH="$TMP/scstub:$PATH" PREFLIGHT_SHELLCHECK_JOBS=1 "$PF" --root "$T" shellcheck
 expect "...and a process count that is not a positive integer is refused, not guessed at" \
   1 'PREFLIGHT_SHELLCHECK_JOBS=x is not a positive integer' \
   -- env PATH="$TMP/scstub:$PATH" PREFLIGHT_SHELLCHECK_JOBS=x "$PF" --root "$T" shellcheck
+# 00 is xargs's 0, which is no limit at all.
+expect "...nor is 00, which xargs would read as no limit" \
+  1 'PREFLIGHT_SHELLCHECK_JOBS=00 is not a positive integer' \
+  -- env PATH="$TMP/scstub:$PATH" PREFLIGHT_SHELLCHECK_JOBS=00 "$PF" --root "$T" shellcheck
 
 # --- a step whose script is not there ---------------------------------------------------------
 

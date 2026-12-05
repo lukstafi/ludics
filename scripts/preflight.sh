@@ -379,22 +379,28 @@ step_modes() {
 # output is printed in FILES order, so the transcript does not depend on which process finished
 # first. A file whose status is not 0 -- shellcheck's 1 for a finding, its 2-4 for a file it could
 # not read, or no status at all because its process died before writing one -- fails the step and
-# is named through fail_file, which is an ::error annotation in CI. xargs needs no `wait -n`, which
-# bash 3.2 does not have.
+# is named through fail_file, which is an ::error annotation in CI. A worker killed by a signal
+# makes xargs stop starting new ones (BSD and GNU alike), so a file with no output file either was
+# never checked: it fails the step too, named as unchecked rather than as refused, and a rerun is
+# the remedy. xargs needs no `wait -n`, which bash 3.2 does not have.
 step_shellcheck() {
-  local jobs
+  local jobs jobs_ok
   collect_files
   jobs=${PREFLIGHT_SHELLCHECK_JOBS:-}
   if [ -z "$jobs" ]; then
     jobs=$(getconf _NPROCESSORS_ONLN 2>/dev/null) || jobs=
     case "$jobs" in '' | *[!0-9]* | 0) jobs=4 ;; esac
   fi
+  # Numerically, so 00 is refused as the 0 xargs would take for no limit at all.
+  jobs_ok=
   case "$jobs" in
-  *[!0-9]* | 0)
+  '' | *[!0-9]*) ;;
+  *) if [ "$jobs" -gt 0 ] 2>/dev/null; then jobs_ok=1; fi ;;
+  esac
+  if [ -z "$jobs_ok" ]; then
     printf 'preflight: shellcheck: PREFLIGHT_SHELLCHECK_JOBS=%s is not a positive integer\n' "$jobs"
     return 1
-    ;;
-  esac
+  fi
   # A subshell, so the EXIT trap that removes the scratch directory is its own and not this
   # script's.
   (
@@ -415,7 +421,10 @@ step_shellcheck() {
       [ ! -f "$scdir/$i.out" ] || cat "$scdir/$i.out"
       status=
       [ ! -f "$scdir/$i.status" ] || read -r status <"$scdir/$i.status"
-      if [ "$status" != 0 ]; then
+      if [ ! -f "$scdir/$i.out" ]; then
+        fail_file "$f" "shellcheck did not check $f: xargs stopped before starting it"
+        rc=1
+      elif [ "$status" != 0 ]; then
         fail_file "$f" "shellcheck refused $f (exit ${status:-unknown: its process ended before reporting one})"
         rc=1
       fi
