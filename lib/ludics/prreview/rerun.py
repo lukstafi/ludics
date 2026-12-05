@@ -58,14 +58,16 @@ here once it completes. It waits for nothing: the verdict of a re-run is ``check
 to read, and a cancel's completion is ``rerun <pr> wait <run-id>``'s.
 
 BOUNDARY -- what it re-runs, a fail-closed allowlist. A run id is re-run only when (a) the run
-list of the PR's head, read by ``head_sha`` in this call, holds it: a run of another head, another
-PR or another repository is refused; (b) it reads ``completed``: GitHub re-runs a finished run
+list of the PR's head, read by ``head_sha`` in this call, holds it: a run of another head or
+another repository is refused (another PR or branch at the same commit is not told apart: its
+runs are the same head's, the ones ``checks`` and ``merge`` judge it by); (b) it reads ``completed``: GitHub re-runs a finished run
 only, so a run in flight is refused rather than cancelled; and (c) its conclusion is red
 (``failure``, ``timed_out``, ``startup_failure``) or ``cancelled``: a green run has no failed job,
 and ``stale`` and ``action_required`` are answered by an approval, not a re-run. ``--all`` keeps
 (a)-(c): it widens which jobs of an allowed run re-run, never which runs. A run id is cancelled
-only under (a) and when it reads anything but ``completed`` (``queued``, ``in_progress``,
-``waiting``, ...): a finished run has nothing to cancel. Every id is checked before any write, so
+only under (a) and when its status is one of ``IN_FLIGHT`` (``queued``, ``in_progress``,
+``waiting``, ``requested``, ``pending``): a finished run has nothing to cancel, and a status this
+cannot read refuses. Every id is checked before any write, so
 one refused id sends nothing. Not read: which jobs failed, whether a job is advisory, and the
 run's attempt as a limit (it is printed; ``merge --wait --rerun-failed-once`` is the path that
 re-runs once and stops).
@@ -102,6 +104,10 @@ from ludics.prreview.shtext import herestring_lines, placeholder, tab_fields
 
 USAGE = "usage: rerun <pr> [<run-id>... [--all]]; cancel <run-id>..."
 ESCAPES_FLAG = "--allow-escape-sequences"
+
+# The run statuses ``cancel`` takes as in flight: a fail-closed allowlist, so an unread status
+# (``unknown``) refuses the whole call before any write.
+IN_FLIGHT = frozenset({"queued", "in_progress", "waiting", "requested", "pending"})
 
 # What a call with run ids writes: their failed jobs re-run, every job re-run (``--all``), or a cancel.
 type Action = Literal["failed", "all", "cancel"]
@@ -149,9 +155,11 @@ class Run:
 
     def cancel_refusal(self) -> str:
         """Why this run is not cancelled (the module docstring's boundary); "" when it is."""
+        if self.status in IN_FLIGHT:
+            return ""
         if self.status == "completed":
             return f"it is completed/{self.conclusion}, so there is nothing to cancel"
-        return ""
+        return f"its status reads {self.status}, which is not a status of a run in flight"
 
 
 def parse_runs(raw: str) -> list[Run]:

@@ -296,7 +296,7 @@ class Rerun(unittest.TestCase):
                 self.assertEqual(gh.sent(), [], "no write")
 
     def test_cancel_cancels_an_unfinished_head_run(self) -> None:
-        for status in ("queued", "in_progress", "waiting"):
+        for status in ("queued", "in_progress", "waiting", "requested", "pending"):
             gh = Gh(runs=row("101", status, "pending"))
             rc, out, err = rerun_with(gh, "o/r#7", "cancel", "101")
             with self.subTest(status=status):
@@ -311,6 +311,8 @@ class Rerun(unittest.TestCase):
             (row("101", "in_progress", "pending"), ["999"], "run 999 is not a workflow run of o/r#7's head 01234567"),
             (row("101"), ["101"], "run 101 (ci): it is completed/failure, so there is nothing to cancel"),
             (row("101", conclusion="cancelled"), ["101"], "it is completed/cancelled, so there is nothing to cancel"),
+            (row("101", "in_progress", "pending") + "\n" + row("102", "unknown", "pending"), ["101", "102"],
+             "run 102 (ci): its status reads unknown, which is not a status of a run in flight"),
             (row("101", "in_progress", "pending") + "\n" + row("102"), ["101", "102"], "run 102 (ci): it is completed"),
         ):
             gh = Gh(runs=runs)
