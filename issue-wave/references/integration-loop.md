@@ -1,10 +1,11 @@
 # The integration loop
 
 Read this from SKILL.md's *Supervise* (*Roll-forward merges and the integration loop*) when you
-write a wave file's `loops`, when a loop ends with `LOOP RED` or the merged tip's own CI run is
-red, on a regression, and at close-out for the reserved slot's release and a GPU backend left
-uncovered. Two of its rules are stated there too, since they hold before any red: the loop runs at
-the merged tip, never once per merge, and a red at the tip halts launches at once.
+write a wave file's `loops`, when a `base --wait` did not judge the current tip, when a loop ends
+with `LOOP RED` or the merged tip's own CI run is red, on a regression, and at close-out for the
+reserved slot's release and a GPU backend left uncovered. Two of its rules are stated there too,
+since they hold before any red: the loop runs at the merged tip, never once per merge, and a red at
+the tip halts launches at once.
 
 ## Roll-forward merges and the integration loop
 

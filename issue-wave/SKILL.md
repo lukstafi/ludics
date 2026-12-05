@@ -953,6 +953,10 @@ native tasks it cues (*Launch*), and stopping it (*Close out*).
   The rest is [integration-loop.md](references/integration-loop.md), read when it applies:
   - **writing a wave file's `loops`**: the local run's box and reservation, the cc loop's reserved
     slot and standby, the GPU loops' boxes, priority and command;
+  - **a `base --wait` that did not judge the current tip** (it settled on an older commit's run,
+    or the tip has only a `cancelled` run): [*Roll-forward merges and the integration
+    loop*](references/integration-loop.md#roll-forward-merges-and-the-integration-loop), for what
+    the loop's verdict must be about and the rerun, before the merged span counts as judged;
   - **a `LOOP RED`, or a red CI run at the tip**: [*On a red at the
     tip*](references/integration-loop.md#on-a-red-at-the-tip), from the later-merge check through
     the rerun, attribution, bisect and the fix-forward under the halt;
