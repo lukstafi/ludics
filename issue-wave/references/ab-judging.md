@@ -45,8 +45,9 @@ judges have finished every pair.
 
 `wave ab-pairs` writes `$RETRO/pairs/manifest.json` (blinded pair ID, repository, tier group) and,
 for each pair `<PAIR>`, `$RETRO/pairs/<PAIR>/{A-task.md, A.diff, B-task.md, B.diff}`. Issue titles,
-bodies, and pre-launch comments are scrubbed by the closed list in
-`lib/ludics/fleetworker/waveabpairs.py`, and self-references to each task's own issue/PR/wave/task
+bodies, and pre-launch comments are scrubbed by the name list in
+`lib/ludics/fleetworker/waveabpairs.py`, which redacts too much rather than too little (a name
+anywhere, even inside a word, takes the rest of its token with it), and self-references to each task's own issue/PR/wave/task
 (including short `<repo>#N` forms and GitHub issue/PR URLs) are redacted from both task prose and
 diffs; PR bodies, PR titles, branch names, and commit messages are omitted. **Blinding residual:**
 the local checkout (`$CO` / `$CLONE`) is not scrubbed, so merged files and repository docs (such as
