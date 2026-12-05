@@ -17,6 +17,8 @@ import tempfile
 import unittest
 from contextlib import redirect_stderr
 
+# Run by path, the module still clears the caller's GIT_* through the package first (#1437).
+import ludics.tests  # pyright: ignore[reportUnusedImport]
 from ludics.postmergecleanup import system
 from ludics.postmergecleanup.cleanup import Cleanup, path_has_no_link_component
 from ludics.postmergecleanup.options import Options as DefaultOptions

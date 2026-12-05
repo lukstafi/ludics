@@ -16,6 +16,8 @@ from collections.abc import Generator
 from typing import Any
 from unittest import mock
 
+# Run by path, the module still clears the caller's GIT_* through the package first (#1437).
+import ludics.tests  # pyright: ignore[reportUnusedImport]
 from ludics import cli
 from ludics.fleetworker import winwitness
 from ludics.fleetworker.config import load_config

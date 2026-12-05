@@ -28,8 +28,11 @@ set -uo pipefail
 # passes locally and goes red only in CI (PR #275). Dropped once here, for every control below: the
 # annotation form is asserted only where a control sets the variable itself, or passes --as-ci.
 unset GITHUB_ACTIONS
-unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES \
-  GIT_COMMON_DIR GIT_IMPLICIT_WORK_TREE GIT_GRAFT_FILE GIT_SHALLOW_FILE
+# Git's repository-local variables as `git rev-parse --local-env-vars` lists them, GIT_CONFIG_COUNT
+# and GIT_CONFIG_PARAMETERS among them (#1437); the five that redirect a write are named outright
+# too, so a failed probe cannot leave them set.
+# shellcheck disable=SC2046 # one variable name per word
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY $(git rev-parse --local-env-vars)
 HERE=$(cd "$(dirname "$0")" && pwd -P)
 ROOT=$(cd "$HERE/.." && pwd -P)
 PF="$HERE/preflight.sh"

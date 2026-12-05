@@ -25,6 +25,8 @@ import time
 import unittest
 from unittest import mock
 
+# Run by path, the module still clears the caller's GIT_* through the package first (#1437).
+import ludics.tests  # pyright: ignore[reportUnusedImport]
 from ludics import cli, proc
 from ludics.prreview import buildhistory, drift, mergebuild
 from ludics.prreview.core import Json
