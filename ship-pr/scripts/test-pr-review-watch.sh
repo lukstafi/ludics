@@ -1614,22 +1614,33 @@ test_a_pre_push_nudge_keeps_the_fresher_head_clock() {
 }
 
 # ludics#1443, PR #1400's comment list: the PR opened at 11:09:49Z, '@codex review' (7216797972)
-# at 11:12:04Z on head 6662285a, then head 2eac7fd3 committed at 11:15:53Z. A watch with no
-# watermark read that earlier head's request as pending on the new one, and once the head's grace
-# ran out it handed back "drew no review in its grace, so no second one" with nothing ever asked
-# of that head. The head is due, and it gets its one automatic nudge.
+# at 11:12:04Z on head 6662285a, then head 2eac7fd3 committed at 11:15:53Z. A watch started with
+# no watermark read that earlier head's request as pending on the new one, and once the head's
+# grace ran out it handed back "drew no review in its grace, so no second one" with nothing ever
+# asked of that head. The head is due, and it gets its one automatic nudge. A SUPPLIED watermark
+# whose issue cursor is zero (a previous watch that saw review 500 and no issue comment) still
+# names the request as new to its caller: it stays pending, and its window extends the watch on
+# the fresher head clock, as test_a_pre_push_nudge_keeps_the_fresher_head_clock's does.
 test_an_earlier_head_s_request_is_no_pending_nudge() {
   reset_fixture
   PR_CREATED_AT=2026-11-27T11:09:49Z
   HEAD_AT=2026-11-27T11:15:53Z
   schedule comments 0 '[{"id":7216797972,"user":{"login":"maintainer"},"created_at":"2026-11-27T11:12:04Z","body":"@codex review\n\n_🤖 Addressed by an automated coding agent_"}]'
   NUDGE_ANSWER=502
-  run_watch 0,0,0 60 900
+  run_watch "" 60 900
   assert_not_contains "$WATCH_OUT$WATCH_ERR" "drew no review in its grace" \
     "a request older than the head's commit was not made on this head"
   assert_eq "$(nudges_posted)" 1 "the due head gets its one automatic nudge"
   assert_contains "$WATCH_OUT" "--- review id=502 state=COMMENTED commit=${H2:0:7}" \
     "and the watch ends on the round it drew"
+  # The control: the same pre-push request under a supplied 0,0,500, on a fresh head.
+  reset_fixture
+  HEAD_AT=$(clock_at)
+  PR_CREATED_AT=2026-11-27T11:09:49Z
+  schedule comments 1 '[{"id":7216797972,"user":{"login":"maintainer"},"created_at":"2026-11-27T11:12:04Z","body":"@codex review"}]'
+  run_watch 0,0,500 "$GRACE" 0
+  assert_contains "$WATCH_ERR" 'extending watch' "a supplied zero issue cursor keeps the pre-push request pending"
+  [ "$(poll_rounds)" -ge 3 ] || bail "the fresh head under 0,0,500 received no observation window"
 }
 
 # The issue-comment field of a watermark.

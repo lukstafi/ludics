@@ -133,6 +133,9 @@ class Ctx:
     stall: int
     snap: Snapshot = field(default_factory=Snapshot)
     nudge_after: int | None = None
+    # Inside a watch: no watermark was supplied at all, so ``nudge_after`` 0 reads the PR's whole
+    # history of requests rather than a caller's zero cursor (state.status_state, ludics#1443).
+    no_watermark: bool = False
     # The pickup margin (knobs.pickup): how long a head is new enough that a 👀 older than it is
     # not yet read as its stall.
     pickup: int = knobs.PICKUP

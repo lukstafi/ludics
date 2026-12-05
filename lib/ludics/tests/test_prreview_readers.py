@@ -427,26 +427,33 @@ class StatusState(unittest.TestCase):
         self.assertEqual(state.status_line(st, "o/r", "7").split(" — ")[0], "review EXPECTED but not started")
 
     def test_an_earlier_head_s_request_is_not_pending(self) -> None:
-        """ludics#1443, PR #1400's comment list: a request older than the head's arrival was an
-        earlier head's, as ``nudge_read`` reads it, even to a watch with no watermark."""
+        """ludics#1443, PR #1400's comment list: to a watch with no watermark at all, a request
+        older than the head's arrival was an earlier head's, as ``nudge_read`` reads it."""
         asked = comment(7216797972, "2026-11-27T11:12:04Z", "@codex review", login="me")
         created = "2026-11-27T11:09:49Z"
+
+        def read(gh: FakeGh, nudge_after: int = 0, no_watermark: bool = True, seen: str = "") -> str:
+            c = ctx(gh, nudge_after)
+            c.no_watermark = no_watermark
+            if seen:
+                c.earliest_seen[HEAD] = jq.fromdateiso8601(seen)
+            with contextlib.redirect_stderr(io.StringIO()):
+                return state.status_state(c, "7").tok
+
         gh = feeds(comments=[asked], created=created, head_at="2026-11-27T11:15:53Z")
-        st = run_state(gh, 0)
-        self.assertEqual(st.tok, "expected", st.line())
+        self.assertEqual(read(gh), "expected", "no watermark: an earlier head's request")
         self.assertEqual(run_nudge(gh), state.NudgeClear(HEAD), "and the watch's own read agrees")
-        self.assertEqual(run_state(gh, 1).tok, "nudged", "a watermark's caller keeps a request above it")
-        st = run_state(feeds(comments=[asked], created=created, head_at="2026-11-27T11:10:30Z"), 0)
-        self.assertEqual(st.tok, "nudged", "control: a request after the head's commit is pending on it")
-        st = run_state(feeds(comments=[asked], created="", head_at=""), 0)
-        self.assertEqual(st.tok, "nudged", "an arrival that does not read keeps the request pending")
+        self.assertEqual(read(gh, no_watermark=False), "nudged",
+                         "a supplied watermark with a zero issue cursor keeps the request above it")
+        self.assertEqual(read(gh, 1, no_watermark=False), "nudged", "and so does any supplied watermark")
+        early = feeds(comments=[asked], created=created, head_at="2026-11-27T11:10:30Z")
+        self.assertEqual(read(early), "nudged", "control: a request after the head's commit is pending on it")
+        self.assertEqual(read(feeds(comments=[asked], created="", head_at="")), "nudged",
+                         "an arrival that does not read keeps the request pending")
         # The local review of #1443: a commit dated ahead of the clock that the watch saw at
         # 11:11:00Z cannot disown a request made on it at 11:12:04Z once its date reads.
-        seen = ctx(gh, 0)
-        seen.earliest_seen[HEAD] = jq.fromdateiso8601("2026-11-27T11:11:00Z")
-        with contextlib.redirect_stderr(io.StringIO()):
-            st = state.status_state(seen, "7")
-        self.assertEqual(st.tok, "nudged", "the floor is capped at when the head was first seen")
+        self.assertEqual(read(gh, seen="2026-11-27T11:11:00Z"), "nudged",
+                         "the floor is capped at when the head was first seen")
 
     def test_the_initialization_failure_names_its_head(self) -> None:
         body = ("Codex Review: Something went wrong. Try again later by commenting “@codex review”.\n\n"
