@@ -1068,6 +1068,19 @@ def status_state(ctx: Ctx, pr: str) -> State:
 
     if not head_at_read:
         head_at = _commit_read(ctx, head_sha)
+    # ludics#1443: a watch started with no watermark at all (``ctx.no_watermark``) reads every
+    # request in the PR's history, so there the head's arrival (``_arrival_floor``, capped by
+    # ``_seen_floor``) is the only floor: a request older than it was an earlier head's, as
+    # ``nudge_read`` reads it, and no request is pending on this head (reading it as ``nudged``
+    # barred the head's own automatic nudge). It still bounds the reviewer's older words above. A
+    # supplied watermark, a zero issue-comment cursor included, names the requests new to its
+    # caller, so one above it stays pending even from before a push, on the fresher head clock
+    # (test_a_pre_push_nudge_keeps_the_fresher_head_clock). An arrival that does not read keeps
+    # the request pending, and a head committed before it but pushed after reads it as its own.
+    if nudge_at and ctx.no_watermark:
+        floor = _seen_floor(ctx, head_sha, _arrival_floor(ctx, head_at, head.created))
+        if floor and instant(nudge_at) < instant(floor):
+            nudge_at = ""
     if nudge_at:
         return State(
             "nudged", freshest_age(nudge_at, head_at, head.created, now=ctx.clock.time()), mstate,
@@ -1088,6 +1101,19 @@ def _arrival_floor(ctx: Ctx, head_at: str, created: str) -> str:
     floor = head_at if age_of(head_at, ctx.clock.time()) is not None else ""
     if created and age_of(created, ctx.clock.time()) is not None:
         floor = newest(floor, created)
+    return floor
+
+
+def _seen_floor(ctx: Ctx, sha: str, floor: str, first_seen: int | None = None) -> str:
+    """An arrival floor capped at when this process first saw the head (``first_seen``, else
+    ``ctx.earliest_seen``; ludics#1403), so a commit dated ahead of the clock cannot later disown
+    what was said about the head after the watch saw it. An empty floor stays empty: the cap only
+    lowers a floor that reads, it never makes one up."""
+    seen = first_seen if first_seen is not None else ctx.earliest_seen.get(sha)
+    if floor and seen is not None:
+        seen_at = datetime.fromtimestamp(seen, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        if instant(seen_at) < instant(floor):
+            return seen_at
     return floor
 
 
@@ -1373,12 +1399,7 @@ def comment_about_other_head(
     head_at = _commit_read(ctx, head.sha)
     if age_of(head_at, ctx.clock.time()) is None:
         return False
-    floor = _arrival_floor(ctx, head_at, head.created)
-    seen = first_seen if first_seen is not None else ctx.earliest_seen.get(head.sha)
-    if seen is not None:
-        seen_at = datetime.fromtimestamp(seen, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        if instant(seen_at) < instant(floor):
-            floor = seen_at
+    floor = _seen_floor(ctx, head.sha, _arrival_floor(ctx, head_at, head.created), first_seen)
     return instant(at) < instant(floor)
 
 

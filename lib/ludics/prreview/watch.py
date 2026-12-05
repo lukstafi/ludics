@@ -1059,6 +1059,7 @@ class Watch:
         last_key: str | None = None
         last_pause: int | None = None
         ctx.nudge_after = mark_of(self.mark, 2)
+        ctx.no_watermark = not self.watch_from
         # The review observer of this PR (the polling budget, budget.py), which may wait a quota
         # hold out within its window.
         budget = ctx.session.budget
