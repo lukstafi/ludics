@@ -82,22 +82,24 @@ SCRUBBING BOUNDARY (closed allowlist of forms; forms 1, 2 and 4 scrub too much r
       docstrings in exported diffs. Because it touches code, it alone keeps word boundaries.
   - **Recognised forms (closed)**:
     1. ``Co-Authored-By:`` lines (``(?im)^Co-Authored-By:[^\n]*$`` -> ``Co-Authored-By: [agent]``).
-    2. Names, matched case-insensitively ANYWHERE (no word-boundary check on either side), each
-       together with the rest of its token -> ``[agent]``, in two passes. The first pass takes the
-       dynamic terms (each exported arm's ``model`` and ``model.split("/")[0]``, wave ``profiles``
-       keys of length >= 3 when loaded from wave files, and every ``--scrub <word>``), longest
-       first, so an explicit term holding a space is never cut by a built-in match starting
-       inside it. The second pass takes the built-in names ``Google``, ``DeepMind``, ``OpenAI``,
-       ``Anthropic``, ``Antigravity``, ``Claude``, ``Codex``, ``Gemini``, ``GPT``, ``Opus``,
-       ``Sonnet``, ``Haiku``, ``Sol``, ``Astra``, ``Neon``, ``Fable``, ``agy``. The rest of the
-       token is every following character up to whitespace or one of ``` `*[](){}<>|"',;!?~ ```,
-       where ``.``, ``:`` and ``_`` count only when another token character follows them (so
-       ``gpt-6.2-sol/high``,
-       ``codex/w1125-999`` and ``codex_bar`` go whole, while a sentence's closing ``.`` and an
-       emphasis's closing ``_`` stay). Space- or tab-separated tokens starting with a digit
-       go too, so ``Opus 5.5`` leaves no version behind. Text before a name stays
-       (``foo_codex`` -> ``foo_[agent]``). Scrubbing too much is the accepted cost: ``sol`` inside
-       ``solution``, ``console`` or ``resolve`` redacts as well.
+    2. Names -> ``[agent]``. Every occurrence of every name, found case-insensitively ANYWHERE
+       (no word-boundary check on either side, overlapping occurrences included), marks a span
+       from the name's start through the rest of its token; the union of all spans is redacted,
+       each maximal run as one ``[agent]``, so no name can hide another that overlaps it (a
+       profile ``codex`` cannot cut ``--scrub 'team night-shift'`` out of
+       ``codex-team night-shift``). The names: the dynamic terms (each exported arm's ``model``
+       and ``model.split("/")[0]``, wave ``profiles`` keys of length >= 3 when loaded from wave
+       files, and every ``--scrub <word>``, spaces and all) and the built-in ``Google``,
+       ``DeepMind``, ``OpenAI``, ``Anthropic``, ``Antigravity``, ``Claude``, ``Codex``, ``Gemini``,
+       ``GPT``, ``Opus``, ``Sonnet``, ``Haiku``, ``Sol``, ``Astra``, ``Neon``, ``Fable``, ``agy``.
+       The rest of the token is every following character up to whitespace or one of
+       ``` `*[](){}<>|"',;!?~ ```, where ``.``, ``:`` and ``_`` count only when another token
+       character follows them (so ``gpt-6.2-sol/high``, ``codex/w1125-999`` and ``codex_bar`` go
+       whole, while a sentence's closing ``.`` and an emphasis's closing ``_`` stay). Space- or
+       tab-separated tokens starting with a digit go too, so ``Opus 5.5`` leaves no version
+       behind. Text before a name stays (``foo_codex`` -> ``foo_[agent]``). Scrubbing too much
+       is the accepted cost: ``sol`` inside ``solution``, ``console`` or ``resolve`` redacts as
+       well.
     3. Selected-task self-references (in both task prose and diffs): full GitHub URLs to the
        selected issue or PR (``https?://github.com/<issue_repo>/issues/<N>...`` -> ``[this-issue]``,
        ``https?://github.com/<repo>/pull/<pr>...`` -> ``[this-pr]``), ``<issue_repo>#<N>`` /
@@ -174,10 +176,10 @@ _NO_SLASH_LEFT = r"(?<![A-Za-z0-9_/])(?P<lead>_*?)"
 _NON_WORD_RIGHT = r"(?![A-Za-z0-9]|_+[A-Za-z0-9])"
 
 _CO_AUTHORED_RE = re.compile(r"(?im)^Co-Authored-By:[^\n]*$")
-# Form 2 (the header states it): a name anywhere, with no boundary check, plus the rest of its
-# token. A token ends at whitespace or a Markdown/sentence punctuation mark; '.', ':' and '_' join
-# the token only when another token character follows them. Both quantifiers are possessive, so
-# the tail never backtracks and a scan stays linear in the text.
+# Form 2 (the header states it): every occurrence of a name, with no boundary check, plus the rest
+# of its token; the union of those spans is redacted. A token ends at whitespace or a
+# Markdown/sentence punctuation mark; '.', ':' and '_' join the token only when another token
+# character follows them. Both quantifiers are possessive, so a tail never backtracks.
 _NAMED_AGENTS = (
     "google", "deepmind", "openai", "anthropic", "antigravity",
     "claude", "codex", "gemini", "gpt", "opus", "sonnet", "haiku", "sol", "astra", "neon", "fable", "agy",
@@ -185,6 +187,7 @@ _NAMED_AGENTS = (
 _TOKEN_END = "\\s`*\\[\\](){}<>|\"',;!?~"
 _TOKEN_JOIN = "._:"
 _TOKEN_TAIL = rf"(?:[^{_TOKEN_END}{_TOKEN_JOIN}]|[{_TOKEN_JOIN}]++(?=[^{_TOKEN_END}{_TOKEN_JOIN}]))*+"
+_TOKEN_TAIL_RE = re.compile(rf"{_TOKEN_TAIL}(?:[ \t]+[0-9]{_TOKEN_TAIL})*+")
 _COLLAPSE_AGENT_RE = re.compile(r"\[agent\](?:[ \t/:-]*\[agent\])+")
 
 _TEST_PATH_RE = re.compile(r"(?:^|/)(?:test|tests)/|(?:^|/)test[-_][^/]*$|_test\.[^/]+$")
@@ -986,12 +989,29 @@ def collect_dynamic_scrub_terms(
     return tuple(unique)
 
 
-def _name_token_re(names: list[str]) -> re.Pattern[str]:
-    """Form 2's pattern: any of ``names`` (regex alternatives), its token tail, and version tokens."""
-    return re.compile(rf"(?i)(?:{'|'.join(names)}){_TOKEN_TAIL}(?:[ \t]+[0-9]{_TOKEN_TAIL})*+")
+def _tail_end(text: str, pos: int) -> int:
+    """Where the token tail (and any digit-led tokens after it) starting at ``pos`` ends."""
+    m = _TOKEN_TAIL_RE.match(text, pos)
+    return m.end() if m is not None else pos
 
 
-_NAMED_AGENTS_RE = _name_token_re(list(_NAMED_AGENTS))
+def _name_spans(text: str, names: tuple[str, ...]) -> list[tuple[int, int]]:
+    """Form 2's spans: the union of every name occurrence through the rest of its token."""
+    found: list[tuple[int, int]] = []
+    for name in {n.lower(): n for n in names if n}.values():
+        # A lookahead finds overlapping occurrences too ("aa" in "aaa" at 0 and 1).
+        for m in re.finditer(rf"(?i)(?=({re.escape(name)}))", text):
+            found.append((m.start(), m.end(1)))
+    found.sort()
+    merged: list[tuple[int, int]] = []
+    for start, name_end in found:
+        if merged and start <= merged[-1][1]:
+            if name_end > merged[-1][1]:
+                # The tail starts past every earlier span's end, so tails are read once: O(n).
+                merged[-1] = (merged[-1][0], _tail_end(text, name_end))
+            continue
+        merged.append((start, _tail_end(text, name_end)))
+    return merged
 
 
 def scrub_text(text: str, dynamic_terms: tuple[str, ...] = ()) -> tuple[str, int]:
@@ -1001,12 +1021,17 @@ def scrub_text(text: str, dynamic_terms: tuple[str, ...] = ()) -> tuple[str, int
     text, n = _CO_AUTHORED_RE.subn("Co-Authored-By: [agent]", text)
     hits += n
 
-    ordered = sorted((t for t in dynamic_terms if t), key=lambda s: (-len(s), s.lower()))
-    if ordered:
-        text, n = _name_token_re([re.escape(t) for t in ordered]).subn("[agent]", text)
-        hits += n
-    text, n = _NAMED_AGENTS_RE.subn("[agent]", text)
-    hits += n
+    spans = _name_spans(text, tuple(dynamic_terms) + _NAMED_AGENTS)
+    if spans:
+        parts: list[str] = []
+        cursor = 0
+        for start, end in spans:
+            parts.append(text[cursor:start])
+            parts.append("[agent]")
+            cursor = end
+        parts.append(text[cursor:])
+        text = "".join(parts)
+        hits += len(spans)
 
     text = _COLLAPSE_AGENT_RE.sub("[agent]", text)
     return text, hits

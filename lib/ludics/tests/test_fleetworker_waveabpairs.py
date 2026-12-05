@@ -426,22 +426,30 @@ class TestScrubAndSides(unittest.TestCase):
             "gpt", "opus", "sonnet", "haiku", "sol", "astra", "neon", "fable", "agy", "custom-arm",
             "profalpha",
         )
-        tails = ("/high", "-6.2-sol", "_bar", "__bar", "/w1125-999", "_-private", " 5.5", ":v2", ".1")
-        leftovers = ("6.2", "high", "bar", "w1125", "999", "private", "5.5", "4.6", "4.5", "v2", "v9")
+        # Each wrapper pairs with the fragment it adds that must disappear with the name.
+        prefixes = ("", "_", "__", "/", "foo_", "foo/", "x")
+        suffixes = (
+            ("", None), ("_", None), ("__", None), ("/", None), (".", None),
+            ("/high", "high"), ("-6.2-sol", "6.2"), ("_bar", "bar"), ("__bar", "bar"),
+            ("/w1125-999", "w1125-999"), ("_-private", "private"), (" 5.5", "5.5"), (":v2", "v2"),
+            (".1", ".1"),
+        )
+        own_versions = ("6.2", "high", "5.5", "4.6", "4.5", "v9", "-5-5", "-4-6", "4-neon", "gpt-5")
         checked = 0
         for name in names:
             for spelled in (name, name.lower(), name.upper()):
-                for pre in ("", "_", "__", "/", "foo_", "foo/", "x"):
-                    for post in ("", "_", "__", "/", ".") + tails:
+                for pre in prefixes:
+                    for post, fragment in suffixes:
                         raw = f"See {pre}{spelled}{post} here."
                         out, hits = waveabpairs.scrub_text(raw, dynamic)
                         self.assertGreaterEqual(hits, 1, raw)
                         self.assertTrue(out.startswith("See ") and out.endswith(" here."), (raw, out))
                         low = out.lower()
-                        for leak in roots + leftovers:
-                            if leak.lower() not in raw.lower()[: -len(" here.")].lower():
-                                continue
-                            self.assertNotIn(leak.lower(), low, f"{leak!r} survived {raw!r} -> {out!r}")
+                        for leak in roots + own_versions:
+                            if leak in spelled.lower():
+                                self.assertNotIn(leak, low, f"{leak!r} survived {raw!r} -> {out!r}")
+                        if fragment is not None:
+                            self.assertNotIn(fragment, low, f"{fragment!r} survived {raw!r} -> {out!r}")
                         checked += 1
         self.assertGreater(checked, 5000)
 
@@ -452,6 +460,14 @@ class TestScrubAndSides(unittest.TestCase):
             ("See crew night-shift codex here.", "night-shift codex", "See crew [agent] here."),
         ):
             self.assertEqual(waveabpairs.scrub_text(raw, (term,))[0], want, raw)
+        # An earlier, shorter match (a profile or a built-in name) cannot cut an overlapping
+        # explicit term either: the redaction is the union of every name's span.
+        for raw, terms in (
+            ("See codex-team night-shift/v2 here.", ("codex", "team night-shift")),
+            ("See prof-team night-shift/v2 here.", ("prof", "team night-shift")),
+            ("See gpt-team night-shift/v2 here.", ("team night-shift",)),
+        ):
+            self.assertEqual(waveabpairs.scrub_text(raw, terms)[0], "See [agent] here.", (raw, terms))
 
         # Forms 1 and 4: Co-Authored-By lines keep their key, adjacent redactions collapse, and
         # text with no name in it passes through unchanged.
