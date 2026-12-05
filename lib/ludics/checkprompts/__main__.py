@@ -7,6 +7,7 @@ from typing import assert_never
 
 from ludics import cli
 from ludics.checkprompts.bytes_view import lat
+from ludics.checkprompts.ceilings import check_ceilings
 from ludics.checkprompts.cleanup import check_cleanup_options
 from ludics.checkprompts.drift import check_drift_guard
 from ludics.checkprompts.frontmatter import check_skill_file
@@ -135,6 +136,7 @@ def run(argv: list[str]) -> int:
     check_verdict_reads(report, tree)
     check_suite_map(report, tree)
     check_reading_list(report, tree)
+    check_ceilings(report, tree)
     if tree.is_file(BRIEF_TEMPLATE_PREP):
         from ludics.checkprompts.brieftemplate import check_brief_template
         check_brief_template(report, tree, prep=BRIEF_TEMPLATE_PREP)

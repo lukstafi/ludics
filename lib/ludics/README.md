@@ -287,7 +287,8 @@ checkbidi/__main__.py checkbidi/scanner.py
     scripts/test-preflight.sh
     lib/ludics/tests/test_checkbidi.py
 
-checkprompts/__main__.py checkprompts/brieftemplate.py checkprompts/bytes_view.py checkprompts/cleanup.py
+checkprompts/__main__.py checkprompts/brieftemplate.py checkprompts/bytes_view.py checkprompts/ceilings.py
+checkprompts/cleanup.py
 checkprompts/drift.py checkprompts/frontmatter.py checkprompts/links.py checkprompts/readwhen.py checkprompts/registers.py
 checkprompts/roster.py checkprompts/slots.py checkprompts/suitemap.py checkprompts/tree.py
 checkprompts/verdicts.py

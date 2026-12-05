@@ -31,6 +31,8 @@ The checks, each in its own module:
                has a line, and every suite and section it names exists (#718).
   readwhen     ship-pr's "What to read when" paragraph, and issue-wave's Landing bullet that
                points to it: every italic section name is a heading of ship-pr/SKILL.md.
+  ceilings     every ``SKILL.md`` and ``references/*.md`` within its word ceiling in
+               scripts/prompt-word-ceilings.txt (#1479).
 
 Every reader works on the C-locale (byte) view of the files, as the shell's did under
 ``LC_ALL=C``; ``bytes_view`` says why that is part of the contract. Every scanner here reads LINE
