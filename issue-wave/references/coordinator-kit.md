@@ -472,7 +472,7 @@ driver hands you as an attention line.
 
    (`--after-task <task>`, `--when-no-measurement <box>`, and `--when-ready` are the other supported
    conditions; `--list`, `--ready <id>`, and `--cancel <id>` inspect, signal, and cancel queued
-   deliveries.) The driver re-checks the worker's turn, session, `resumes`/`results`, `drive.jsonl`,
+   deliveries; `--session` takes the `session=` the attention line names.) The driver re-checks the worker's turn, session, `resumes`/`results`, `drive.jsonl`,
    and `--for-request` bindings before sending through a guarded `unstick`, and supersedes the
    queued delivery with `DRIVE ATTENTION` if a later driver message such as `EXECUTION_REBIND` or a
    registry rebind changed the worker's state (`wavedeliver.py`'s header states the closed
