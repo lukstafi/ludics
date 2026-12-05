@@ -42,7 +42,10 @@ class GitLocalEnvironment(unittest.TestCase):
         self.assertEqual(sorted(set(names) - set(package.GIT_LOCAL_ENV)), [])
 
     def test_a_scratch_fixture_leaves_the_caller_index_alone(self) -> None:
-        base = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+        # Every GIT_* dropped here, not by the list under test: should the initializer regress,
+        # this fixture's own git must still not reach a caller's index.
+        base = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        base.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
         for leg in ("GIT_INDEX_FILE", "GIT_DIR and GIT_INDEX_FILE"):
             with self.subTest(leg=leg), tempfile.TemporaryDirectory(prefix="tests-git-env-") as tmp:
                 tmp = os.path.realpath(tmp)

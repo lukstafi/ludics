@@ -88,9 +88,10 @@ set -uo pipefail
 {
 # A git hook or `git rebase --exec` exports git's repository-local variables (GIT_DIR, GIT_INDEX_FILE
 # ...), and this suite's scratch-repository git would then write into the caller's repository and
-# index (#1437). Cleared as `git rev-parse --local-env-vars` lists them.
+# index (#1437). Cleared as `git rev-parse --local-env-vars` lists them; the
+# five that redirect a write are named outright too, so a failed probe cannot leave them set.
 # shellcheck disable=SC2046 # one variable name per word
-unset $(git rev-parse --local-env-vars)
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY $(git rev-parse --local-env-vars)
 HERE=$(cd "$(dirname "$0")" && pwd -P)
 RAB="$HERE/run-against-base.sh"
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/run-against-base-test.XXXXXX") || exit 1
