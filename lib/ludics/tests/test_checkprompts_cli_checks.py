@@ -2041,6 +2041,88 @@ class CeilingsTest(Case):
                    f"FAIL: {ship}: {have + 1} words, over its ceiling of {have} in {CEILINGS}")
 
 
+# --- named-section references (#1488) ------------------------------------------------------------
+# A section of issue-wave/SKILL.md or references/integration-loop.md named by a reference file or by
+# fleet-worker code, held to a heading or bold lead of the file it names. The tree is the real
+# files, copied: the prompts and the link targets as the reading-list tree has them, plus the
+# fleet-worker modules that name *On a red at the tip* and *Converge long reviews*.
+
+LOOP_REF = "issue-wave/references/integration-loop.md"
+SECTION_REF_CODE = tuple(
+    f"lib/ludics/fleetworker/{m}.py" for m in ("gate", "supervision", "tiprun", "waveloop")
+)
+SECTION_REFS_OK = re.compile(
+    r"ok: the [1-9][0-9]* named-section references to issue-wave/SKILL\.md and"
+    r" issue-wave/references/integration-loop\.md name their headings or bold leads"
+)
+
+
+def section_refs_tree(root: str) -> None:
+    shutil.rmtree(root, ignore_errors=True)
+    copy_prompts(root, "README.md", "routines/README.md", *harness.link_targets(), *SECTION_REF_CODE)
+
+
+LOOP_RED_POINTER = "*On a red at the tip* (references/integration-loop.md)"
+# Controlled citations, one per glob of the read set, each at a known line, written into the copied
+# tree: (path, text, the line the refusal must name, or 0 for a mention that must stay quiet).
+RED_CITATIONS = (
+    ("issue-wave/references/.handoff.md", "# Handoff\n\nOn a red, take integration-loop.md, *On a red at the tip*.\n", 3),
+    ("issue-wave/references/bare.md", "A bare *On a red at the tip* names no file.\n", 0),
+    ("issue-wave/scripts/cite.py", '"""Cite."""\n\n# See references/integration-loop.md, *On a red\n# at the tip*.\n', 3),
+    ("lib/ludics/fleetworker/cite.py", 'MSG = "the coordinator\'s *On a red at the tip* (references/integration-loop.md)"\n', 1),
+    ("lib/ludics/peerplan/cite.py", '"""Per [integration-loop.md](../../../issue-wave/references/integration-loop.md),\n*On a red at the tip*."""\n', 2),
+)
+
+
+def loop_red_pointer_line() -> int:
+    """The line of waveloop.py that prints the LOOP RED pointer a coordinator follows at run time."""
+    hits = [n for n, line in enumerate(src_lines("lib/ludics/fleetworker/waveloop.py"), 1) if LOOP_RED_POINTER in line]
+    if len(hits) != 1:
+        raise FixtureMissed(f"waveloop.py holds {len(hits)} lines printing {LOOP_RED_POINTER}")
+    return hits[0]
+
+
+class SectionRefsTest(Case):
+    def setUp(self) -> None:
+        super().setUp()
+        section_refs_tree(self.root)
+
+    def test_the_real_references_pass(self) -> None:
+        result = run(CP, self.root)
+        self.assertEqual(result.rc, 0, result.out)
+        self.assertRegex(result.out, SECTION_REFS_OK)
+
+    # The negative control the task names: integration-loop.md's *On a red at the tip* renamed,
+    # every file still using the old name refused by file and line -- controlled citations across
+    # the read set (a dotted reference among them), a bare mention left quiet, and the real printed
+    # LOOP RED pointer.
+    def test_a_renamed_heading_names_every_user(self) -> None:
+        for rel, text, _line in RED_CITATIONS:
+            write(os.path.join(self.root, rel), text)
+        self.expect("the controlled citations pass before the rename", 0, "0 failed")
+        rewrite(self.root, LOOP_REF, pattern=r"^### On a red at the tip$", repl="### On a red at the head")
+        result = run(CP, self.root)
+        self.assertEqual(result.rc, 1, result.out)
+        refused = f": names *On a red at the tip* of {LOOP_REF}, which opens no heading or bold lead there"
+        for rel, _text, line in RED_CITATIONS:
+            with self.subTest(rel=rel):
+                if line:
+                    self.assertIn(f"FAIL: {rel}: line {line}{refused}", result.out)
+                else:
+                    self.assertNotIn(f"FAIL: {rel}:", result.out)
+        self.assertIn(f"FAIL: lib/ludics/fleetworker/waveloop.py: line {loop_red_pointer_line()}{refused}", result.out)
+        self.assertNotRegex(result.out, SECTION_REFS_OK)
+
+    # A bold lead of SKILL.md reworded past the prefix its references quote.
+    def test_a_reworded_lead(self) -> None:
+        rewrite(self.root, cli.FLEET, pattern=r"^- \*\*Converge long reviews\.\*\*", repl="- **Converge long review loops.**")
+        result = run(CP, self.root)
+        self.assertEqual(result.rc, 1, result.out)
+        for rel in ("issue-wave/references/native-claude.md", "lib/ludics/fleetworker/supervision.py"):
+            with self.subTest(rel=rel):
+                self.assertRegex(result.out, rf"FAIL: {re.escape(rel)}: line [0-9]+: names \*Converge long reviews\* of {cli.FLEET}")
+
+
 # --- this checkout -------------------------------------------------------------------------------
 
 
