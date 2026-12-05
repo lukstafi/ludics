@@ -1,9 +1,10 @@
 ## Requests: anything beyond your standing reservations
 
 A leg on another box not covered by your task section, a measurement (only for a timing-grade
-claim or a run that needs the box to itself), a full suite, or any batch that can hold a slot past
-about 20 minutes needs a request first. End your turn with a final message carrying the block(s)
-below, back to back, nothing after the last (do not start the run):
+claim or a run that needs the box to itself), a full suite (unless the project section says your
+standing reservation covers it), or any batch that can hold a slot past about 20 minutes needs a
+request first. End your turn with a final message carrying the block(s) below, back to back,
+nothing after the last (do not start the run):
 
     EXECUTION_REQUEST
     {"request_id":"@@WAVE@@-@@T@@-<host>-<k>","execution_host":"<box>","kind":"correctness|measurement",

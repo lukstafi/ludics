@@ -177,9 +177,10 @@ and a release through five PRs on 2026-09-15 with no stranded worker.
    refuses while a measurement is outstanding there; a measurement still needs the box to itself through the registry.
    Its `--wait-window` waits out a coordinator's *measurement
    window* on the box instead of refusing (the shipped `templates/native-claude/tests.md`).
-2. **Request, for everything else.** A measurement, a one-off cross-box leg, a full suite: the worker
-   ends its turn with its final message carrying the block, one per request and each naming one
-   execution host, back to back with nothing after the last (ahrefs/ocannl#1168 wrote its four
+2. **Request, for everything else.** A measurement, a one-off cross-box leg, a full suite (unless the
+   project part covers it): the worker ends its turn with its final message carrying the block,
+   one per request and each naming one execution host, back to back with nothing after the last
+   (ahrefs/ocannl#1168 wrote its four
    requests as prose, and none was reserved):
 
    ```
