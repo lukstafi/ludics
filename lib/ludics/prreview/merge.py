@@ -134,11 +134,13 @@ from ludics.prreview.runners import (
     Step,
     Stop,
     Wait,
+    cancel_advice,
     cancel_command,
     read_jobs,
     recovery_text,
     rerun_advice,
     rerun_command,
+    whole_run_advice,
 )
 from ludics.prreview.shtext import tab_fields
 from ludics.prreview.threads import merge_threads_gate
@@ -397,9 +399,14 @@ class Recovery:
 
     def whole_run(self, rid: str) -> str:
         """The whole-run rerun, named after ``advice`` as its fallback and not as a second step:
-        sent after a failed-jobs rerun that took, it meets a run in flight. It is gh's own call
-        (no verb here sends it), so it is outside the polling budget."""
-        return f"or, where that rerun gets no further, the whole run: {rerun_command(rid, self.repo, failed=False)}"
+        sent after a failed-jobs rerun that took, it meets a run in flight (which ``rerun``'s
+        boundary refuses). The budgeted verb's ``--all`` form (runners.py's ``whole_run_advice``)."""
+        return f"or, where that rerun gets no further, the whole run: {whole_run_advice(rid, self.repo, self.num)}"
+
+    def cancel(self, rid: str) -> str:
+        """The cancel of ``rid`` by hand, for ``commands``: the budgeted verb's ``cancel`` form
+        (runners.py's ``cancel_advice``), never the raw call ``write`` sends."""
+        return cancel_advice(rid, self.repo, self.num)
 
     def listing(self) -> str:
         """The budgeted read of the head's runs (``rerun <pr>`` with no run id), for advice."""
@@ -445,7 +452,7 @@ class Recovery:
                 if unclear else ""
             )
         )
-        self.commands = [self.advice(rid)] if action == "rerun" else [command, self.advice(rid)]
+        self.commands = [self.advice(rid)] if action == "rerun" else [self.cancel(rid), self.advice(rid)]
         return False
 
     def cancelled_runs(self, runs: list[HeadRun]) -> list[HeadRun]:
@@ -683,7 +690,7 @@ class Recovery:
                 return self.stop(
                     f"run {rid} still shows the job that never got a runner {(now - done.at) // 60} min after"
                     f" its {done.action}, which did not take",
-                    *([cancel_command(rid, self.repo)] if done.action == "cancel" else []),
+                    *([self.cancel(rid)] if done.action == "cancel" else []),
                     self.advice(rid),
                 )
             else:
@@ -702,7 +709,7 @@ class Recovery:
             elif now - done.at >= self.TRANSITION:
                 return self.stop(
                     f"run {run.rid} is still in flight {(now - done.at) // 60} min after its cancel",
-                    cancel_command(run.rid, self.repo),
+                    self.cancel(run.rid),
                     self.advice(run.rid),
                 )
         # A head run cancelled with no red (#928): nothing the gate holds on moves until it is

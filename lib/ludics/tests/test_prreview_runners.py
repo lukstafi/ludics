@@ -185,7 +185,8 @@ class Classes(Quiet):
         self.assertEqual((orphan.kind, orphan.rid, orphan.evidence, orphan.age), ("never-started", "100", "130", 1800))
         out = self.out.getvalue()
         self.assertIn("NEVER STARTED  build — run 100, attempt 1: queued 30m for macos-14 while run 130", out)
-        self.assertIn("gh run cancel 100 --repo o/r, then once it completes pr-review.sh rerun 'o/r#7' 100\n", out)
+        self.assertIn("recover: pr-review.sh rerun 'o/r#7' cancel 100, then once it completes pr-review.sh rerun 'o/r#7' 100\n", out)
+        self.assertNotIn("gh run", out, "the report names the budgeted verb only (#1484)")
 
     def test_never_started_negative_controls(self) -> None:
         newer = "130\tin_progress\t2025-12-31T23:40:00Z"
@@ -265,7 +266,7 @@ class MergeRecovery(Quiet):
         self.assertEqual(rc, 4)
         self.assertEqual(self.writes(gh), ["run rerun 100 --failed --repo o/r"], "exactly one recovery")
         self.assertIn("got no runner again on its rerun (attempt 2)", recovery.why)
-        self.assertIn("or, where that rerun gets no further, the whole run: gh run rerun 100 --repo o/r", recovery.commands, "the full rerun is named as the fallback")
+        self.assertIn("or, where that rerun gets no further, the whole run: pr-review.sh rerun 'o/r#7' 100 --all", recovery.commands, "the full rerun is named as the fallback, through the verb (#1484)")
         self.assertLess(sum(clock.sleeps), 600, "ended at the second occurrence, not at the deadline")
 
     def test_a_rerun_that_recovers_reaches_the_verdict(self) -> None:
@@ -324,6 +325,21 @@ class MergeRecovery(Quiet):
         rc, recovery, _clock = self.run_gate(gh, 7200)
         self.assertEqual((rc, recovery.why), (0, ""))
         self.assertEqual(self.writes(gh), ["run cancel 100 --repo o/r", "run rerun 100 --failed --repo o/r"])
+
+    def test_a_refused_cancel_ends_the_wait_naming_the_verbs_cancel(self) -> None:
+        """#1484: the commands a failed cancel leaves are the budgeted verb's, never raw gh."""
+        gh = FakeGh()
+        self.head(gh)
+        gh.on("run", "cancel", rc=1, err="HTTP 403: Resource not accessible by integration")
+        gh.on("check-runs", out="build\tpending\tu\t1")
+        gh.on("actions/runs?head_sha=h1", out=run_row(status="in_progress", concl="pending"))
+        jobs(gh, "100", out=QUEUED)
+        gh.on("actions/workflows/1/runs", out="130\tin_progress\t2025-12-31T23:40:00Z")
+        jobs(gh, "130", out=STARTED_MAC)
+        rc, recovery, _clock = self.run_gate(gh, 7200)
+        self.assertEqual((rc, self.writes(gh)), (4, ["run cancel 100 --repo o/r"]))
+        self.assertIn("`gh run cancel 100 --repo o/r` failed (HTTP 403", recovery.why, "the call it sent is what failed")
+        self.assertEqual(recovery.commands, ["pr-review.sh rerun 'o/r#7' cancel 100", "pr-review.sh rerun 'o/r#7' 100"])
 
     def test_a_cancel_near_the_deadline_still_gets_its_rerun(self) -> None:
         """Local Codex review: a NEVER STARTED found just before the deadline was cancelled, and the
@@ -436,7 +452,7 @@ class CancelledRecovery(MergeRecovery):
         self.assertEqual((rc, recovery.code), (4, 7))
         self.assertEqual(self.writes(gh), ["run rerun 100 --failed --repo o/r"], "exactly one rerun")
         self.assertIn("run 100 was cancelled again on its rerun (attempt 2)", recovery.why)
-        self.assertEqual(recovery.commands, ["pr-review.sh rerun 'o/r#7' 100", "or, where that rerun gets no further, the whole run: gh run rerun 100 --repo o/r"])
+        self.assertEqual(recovery.commands, ["pr-review.sh rerun 'o/r#7' 100", "or, where that rerun gets no further, the whole run: pr-review.sh rerun 'o/r#7' 100 --all"])
         self.assertLess(sum(clock.sleeps), 600, "ended at the second cancellation, not at the deadline")
 
     def test_a_rerun_that_does_not_take_ends_after_the_window(self) -> None:

@@ -44,7 +44,7 @@ class Gh:
 
     def __call__(self, name: str, args: Sequence[str]) -> proc.Completed:
         self.calls.append(list(args))
-        if args[:2] == ["run", "rerun"]:
+        if args[:2] in (["run", "rerun"], ["run", "cancel"]):
             return self.writes.get(args[2], proc.Completed(0, "", ""))
         joined = " ".join(args)
         if "actions/jobs/201/logs" in joined or "actions/jobs/98765432100/logs" in joined:
@@ -66,7 +66,7 @@ class Gh:
         raise AssertionError(f"no answer for gh {joined}")
 
     def sent(self) -> list[list[str]]:
-        return [c for c in self.calls if c[:2] == ["run", "rerun"]]
+        return [c for c in self.calls if c[:2] in (["run", "rerun"], ["run", "cancel"])]
 
 
 def rerun_with(gh: Gh, *args: str, budget: Budget | None = None) -> tuple[int, str, str]:
@@ -266,8 +266,78 @@ class Rerun(unittest.TestCase):
                 self.assertIn(why, err)
                 self.assertEqual(gh.sent(), [], "no write")
 
+    # #1484: the whole-run rerun and the cancel, the two calls merge's exit 6 and 7 used to advise
+    # as raw gh. The same head boundary, every id checked before any write.
+    def test_all_reruns_every_job_of_a_red_or_cancelled_head_run(self) -> None:
+        for conclusion in ("failure", "cancelled"):
+            for args in (("7", "101", "--all"), ("7", "--all", "101")):
+                gh = Gh(runs=row("101", conclusion=conclusion))
+                rc, out, err = rerun_with(gh, *args)
+                with self.subTest(conclusion=conclusion, args=args):
+                    self.assertEqual(rc, 0, out + err)
+                    self.assertEqual(gh.sent(), [["run", "rerun", "101", "--repo", "o/r"]], "no --failed")
+                    self.assertIn(f"run 101 (ci, {conclusion}, attempt 1): every job re-run —"
+                                  " gh run rerun 101 --repo o/r", out)
+                    self.assertEqual(out.splitlines()[-1], f"rerun: head={HEAD} sent=1")
+
+    def test_all_keeps_the_rerun_boundary(self) -> None:
+        for runs, ids, why in (
+            (row("101"), ["999"], "run 999 is not a workflow run of o/r#7's head"),
+            (row("101", "in_progress", "pending"), ["101"], "it is in_progress"),
+            (row("101", conclusion="success"), ["101"], "it concluded success"),
+            (row("101") + "\n" + row("102", conclusion="success"), ["101", "102"], "run 102 (ci): it concluded success"),
+        ):
+            gh = Gh(runs=runs)
+            rc, out, err = rerun_with(gh, "7", *ids, "--all")
+            with self.subTest(runs=runs, ids=ids):
+                self.assertEqual(rc, 1, out + err)
+                self.assertIn("REFUSING, nothing was re-run", err)
+                self.assertIn(why, err)
+                self.assertEqual(gh.sent(), [], "no write")
+
+    def test_cancel_cancels_an_unfinished_head_run(self) -> None:
+        for status in ("queued", "in_progress", "waiting"):
+            gh = Gh(runs=row("101", status, "pending"))
+            rc, out, err = rerun_with(gh, "o/r#7", "cancel", "101")
+            with self.subTest(status=status):
+                self.assertEqual(rc, 0, out + err)
+                self.assertEqual(gh.sent(), [["run", "cancel", "101", "--repo", "o/r"]])
+                self.assertIn(f"run 101 (ci, {status}, attempt 1): cancelled — gh run cancel 101 --repo o/r", out)
+                self.assertIn("pr-review.sh rerun o/r#7 wait <run-id>; then re-run with: pr-review.sh rerun o/r#7 101", out)
+                self.assertEqual(out.splitlines()[-1], f"rerun: head={HEAD} sent=1")
+
+    def test_what_is_not_cancelled_refuses_and_sends_nothing(self) -> None:
+        for runs, ids, why in (
+            (row("101", "in_progress", "pending"), ["999"], "run 999 is not a workflow run of o/r#7's head 01234567"),
+            (row("101"), ["101"], "run 101 (ci): it is completed/failure, so there is nothing to cancel"),
+            (row("101", conclusion="cancelled"), ["101"], "it is completed/cancelled, so there is nothing to cancel"),
+            (row("101", "in_progress", "pending") + "\n" + row("102"), ["101", "102"], "run 102 (ci): it is completed"),
+        ):
+            gh = Gh(runs=runs)
+            rc, out, err = rerun_with(gh, "7", "cancel", *ids)
+            with self.subTest(runs=runs, ids=ids):
+                self.assertEqual(rc, 1, out + err)
+                self.assertIn("REFUSING, nothing was cancelled", err)
+                self.assertIn(why, err)
+                self.assertEqual(gh.sent(), [], "one refused id sends nothing")
+
+    def test_a_cancel_that_fails_is_told_apart(self) -> None:
+        runs = row("101", "in_progress", "pending") + "\n" + row("102", "queued", "pending")
+        gh = Gh(runs=runs, writes={"101": proc.Completed(1, "", "gh: Cannot cancel a workflow run that is completed. (HTTP 409)")})
+        rc, _, err = rerun_with(gh, "7", "cancel", "101", "102")
+        self.assertEqual(rc, 1, err)
+        self.assertIn("`gh run cancel 101 --repo o/r` was rejected", err)
+        self.assertEqual(len(gh.sent()), 1, "the first failure ends it")
+        gh = Gh(runs=runs, writes={"102": proc.Completed(1, "", "gh: Internal Server Error (HTTP 500)")})
+        rc, _, err = rerun_with(gh, "7", "cancel", "101", "102")
+        self.assertEqual(rc, 3, err)
+        self.assertIn("may have landed. 1 cancel(s) were sent before it.", err)
+        self.assertIn("(its status) before repeating it", err)
+
     def test_usage_errors_read_nothing(self) -> None:
-        for args in ((), ("7", "abc"), ("7", "101", "101"), ("7", "--failed")):
+        for args in ((), ("7", "abc"), ("7", "101", "101"), ("7", "--failed"), ("7", "--all"),
+                     ("7", "cancel"), ("7", "cancel", "abc"), ("7", "cancel", "101", "--all"),
+                     ("7", "cancel", "101", "101"), ("7", "101", "--all", "--all")):
             gh = Gh(runs=row("101"))
             rc, _, err = rerun_with(gh, *args)
             with self.subTest(args=args):

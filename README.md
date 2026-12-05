@@ -1256,7 +1256,8 @@ run view's options before its id, the lift writing `quota-last` first) is in
 
 `test-pr-review-budget.sh` also pins `rerun`'s recovery readers (jobs, failed jobs and log
 tails): each sends nothing under a hold, and its read-only run wait sleeps until completion
-or its ceiling, sharing the build observer. A finite hold is slept through before a probe
+or its ceiling, sharing the build observer. `rerun`'s cancel and whole-run (`--all`) forms
+(#1484) send nothing under a hold either, and a cancel of a completed run sends nothing. A finite hold is slept through before a probe
 and resumed read, with no request before the hold ends.
 
 `test-pr-review-status.sh` drives `status` and `watch` against canned reactions, reviews,

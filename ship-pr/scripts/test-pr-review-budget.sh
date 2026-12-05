@@ -153,9 +153,12 @@ gh() {
     printf '%s\n' "$REPO"
     return 0
   fi
-  # `rerun`'s write (ludics#1111): logged, and refused on quota like any call while one stands.
-  if [ "${1:-} ${2:-}" = "run rerun" ]; then
-    printf 'rerun %s\n' "$3" >>"$CALL_LOG"
+  # `rerun`'s writes (ludics#1111): logged, and refused on quota like any call while one stands. A
+  # rerun without --failed is the whole run's (`rerun <pr> <id> --all`), and a cancel its own (#1484).
+  if [ "${1:-} ${2:-}" = "run rerun" ] || [ "${1:-} ${2:-}" = "run cancel" ]; then
+    a=""
+    [ "$2" = rerun ] && [ "${4:-}" != --failed ] && a=" whole"
+    printf '%s %s%s\n' "$2" "$3" "$a" >>"$CALL_LOG"
     if [ "$(now)" -lt "$QUOTA_UNTIL" ]; then
       echo "gh: API rate limit exceeded for user ID 1. (HTTP 403)" >&2
       return 1
@@ -659,6 +662,43 @@ rerun 101" "two reads and the write, in that order"
   assert_contains "$(requests)" "probe repos/$REPO/actions/runs/101" "and its refusal probed on the run"
   assert_not_contains "$(requests)" "probe graphql" "not on GraphQL"
   assert_eq "$(standing | cut -f1-2)" "$((T0 + 900))	repos/$REPO/actions/runs/101" "the hold is that endpoint's"
+}
+
+# #1484: the whole-run rerun and the cancel that merge's exit 6 and 7 advise are `rerun`'s own
+# forms, so they pass the same budget and head boundary: sent after the two reads, never sent
+# under a hold, and a run outside the boundary refused with nothing sent.
+test_rerun_cancel_and_whole_run_go_through_the_budget() {
+  local form
+  reset_fixture
+  printf running >"$TEST_ROOT/state"
+  run cancel cmd_rerun "$REPO#7" cancel 101
+  assert_eq "$(rc cancel)" 0 "a head run in flight is cancelled ($(err cancel))"
+  assert_eq "$(requests)" "read repos/$REPO/pulls/7
+read repos/$REPO/actions/runs?head_sha=$HEAD_SHA&per_page=100
+cancel 101" "two reads and the cancel, in that order"
+  assert_contains "$(out cancel)" "then re-run with: pr-review.sh rerun $REPO#7 101" "naming the re-run that follows"
+  reset_fixture
+  printf red >"$TEST_ROOT/state"
+  run whole cmd_rerun "$REPO#7" 101 --all
+  assert_eq "$(rc whole)" 0 "a red head run is re-run whole ($(err whole))"
+  assert_eq "$(requests | tail -n 1)" "rerun 101 whole" "without --failed"
+  assert_eq "$(out whole | tail -n 1)" "rerun: head=$HEAD_SHA sent=1" "the trailer counts it"
+  reset_fixture
+  printf red >"$TEST_ROOT/state"
+  run finished cmd_rerun "$REPO#7" cancel 101
+  assert_eq "$(rc finished)" 1 "a completed run is not cancelled ($(err finished))"
+  assert_contains "$(err finished)" "nothing to cancel" "the boundary says why"
+  assert_not_contains "$(requests)" "cancel 101" "and nothing is sent"
+  for form in "cancel 101" "101 --all"; do
+    reset_fixture
+    printf running >"$TEST_ROOT/state"
+    [ "$form" = "101 --all" ] && printf red >"$TEST_ROOT/state"
+    plant_hold "$((T0 + 600))" "repos/$REPO/pulls/7" 600
+    # shellcheck disable=SC2086 # the form is two words
+    run held cmd_rerun "$REPO#7" $form
+    assert_eq "$(rc held)" 3 "under a hold '$form' is unknown ($(err held))"
+    assert_eq "$(requests)" "" "and makes no request at all ('$form')"
+  done
 }
 
 # Recovery readers own their requests; the wait is the PR's build observer.
@@ -1392,6 +1432,7 @@ run_tests \
   test_a_later_refusal_never_shortens_the_hold \
   test_a_write_never_waits_a_hold \
   test_rerun_goes_through_the_budget \
+  test_rerun_cancel_and_whole_run_go_through_the_budget \
   test_recovery_reads_and_wait_use_the_budget \
   test_recovery_wait_resumes_after_hold \
   test_recovery_wait_refreshes_head_after_hold \

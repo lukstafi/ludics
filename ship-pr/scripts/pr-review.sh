@@ -195,12 +195,16 @@
 #                                          # judged check is still running, so every red is
 #                                          # reported at once, exit 1 as before
 #                                          # (see prreview/checks.py)
-#   pr-review.sh rerun <pr> [<run-id>...]  # the head's workflow runs, one line each; with run
+#   pr-review.sh rerun <pr> [<run-id>... [--all]]
+#   pr-review.sh rerun <pr> cancel <run-id>...
+#                                          # the head's workflow runs, one line each; with run
 #                                          # ids, re-runs the failed jobs of those (gh run rerun
-#                                          # <id> --failed), each a finished red or cancelled
-#                                          # run of the PR's head, else nothing is sent. Inside
+#                                          # <id> --failed; with --all, every job), each a
+#                                          # finished red or cancelled run of the PR's head;
+#                                          # `cancel` cancels head runs still in flight; else
+#                                          # nothing is sent. Inside
 #                                          # the polling budget, unlike a raw gh call or a
-#                                          # `retry` one (ludics#1111; see prreview/rerun.py)
+#                                          # `retry` one (ludics#1111, #1484; see prreview/rerun.py)
 #   pr-review.sh merge <pr> [--override "<why this red is unrelated>"] [--wait]
 #                           [--rerun-failed-once] [--allow-no-verdict] [--require-green]
 #                           [--over-checkpoint "<why>"] [-C <clone>]

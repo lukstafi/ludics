@@ -1,5 +1,6 @@
-"""``pr-review.sh rerun <pr> [<run-id>...]``: the PR head's workflow runs, and the re-run of the
-failed jobs of the ones named, inside the polling budget (ludics#1111).
+"""``pr-review.sh rerun <pr> [<run-id>... [--all]]``, ``rerun <pr> cancel <run-id>...``: the PR
+head's workflow runs, and the re-run of the failed jobs of the ones named (with ``--all``, of every
+job), or their cancel, inside the polling budget (ludics#1111, #1484).
 
 Why. In the OCANNL wave of 2026-11-11 the fleet's one token reached 0 of 5000 core requests with
 20 PRs open during an apt-mirror outage. The budget's hold worked for every ``pr-review.sh``
@@ -49,27 +50,35 @@ terminal control sequences; and the saved file, which is the reader's to open.
 WHAT IT DOES. With no run id it lists the head's runs and writes nothing: one line a run, newest
 first, with its status, conclusion and attempt, and which of them it would re-run. With run ids it
 sends ``gh run rerun <id> --failed`` for each, the call ``merge --wait``'s recovery sends
-(merge.py), and says so on one line a run. It waits for nothing: the verdict of a re-run is
-``checks <pr> --wait``'s to read.
+(merge.py), and says so on one line a run. With ``--all`` (anywhere after ``<pr>``, beside at
+least one id) it sends ``gh run rerun <id>``, the whole run: the fallback ``merge``'s exit 6 and 7
+name after a failed-jobs rerun that got no further. ``cancel <run-id>...`` sends ``gh run cancel
+<id>`` for each: the first step for a NEVER STARTED job (runners.py), whose run is then re-run
+here once it completes. It waits for nothing: the verdict of a re-run is ``checks <pr> --wait``'s
+to read, and a cancel's completion is ``rerun <pr> wait <run-id>``'s.
 
 BOUNDARY -- what it re-runs, a fail-closed allowlist. A run id is re-run only when (a) the run
 list of the PR's head, read by ``head_sha`` in this call, holds it: a run of another head, another
-PR or another repository is refused; (b) it reads ``completed``: GitHub re-runs the failed jobs of
-a finished run only, so a run in flight is refused rather than cancelled; and (c) its conclusion
-is red (``failure``, ``timed_out``, ``startup_failure``) or ``cancelled``: a green run has no
-failed job, and ``stale`` and ``action_required`` are answered by an approval, not a re-run.
-Every id is checked before any write, so one refused id sends nothing. Not read: which jobs
-failed, whether a job is advisory, and the run's attempt as a limit (it is printed; ``merge
---wait --rerun-failed-once`` is the path that re-runs once and stops).
+PR or another repository is refused; (b) it reads ``completed``: GitHub re-runs a finished run
+only, so a run in flight is refused rather than cancelled; and (c) its conclusion is red
+(``failure``, ``timed_out``, ``startup_failure``) or ``cancelled``: a green run has no failed job,
+and ``stale`` and ``action_required`` are answered by an approval, not a re-run. ``--all`` keeps
+(a)-(c): it widens which jobs of an allowed run re-run, never which runs. A run id is cancelled
+only under (a) and when it reads anything but ``completed`` (``queued``, ``in_progress``,
+``waiting``, ...): a finished run has nothing to cancel. Every id is checked before any write, so
+one refused id sends nothing. Not read: which jobs failed, whether a job is advisory, and the
+run's attempt as a limit (it is printed; ``merge --wait --rerun-failed-once`` is the path that
+re-runs once and stops).
 
 THE BUDGET. All calls are own calls (``GhSession.retry``): the PR head, its runs,
-jobs and logs (reads), and each re-run (a write). Except for the read-only ``wait`` observer
+jobs and logs (reads), and each re-run or cancel (a write). Except for the read-only ``wait`` observer
 described above, under a hold no call is made and it exits 3 at once, saying when the hold ends; a write is never repeated on an
 ambiguous failure (a 500, a 504), whose exit 3 says it may have landed.
 
 Stdout: the lines above, then the trailer ``rerun: head=<sha> sent=<n>``, ``<n>`` being how many
-re-runs were sent (0 for a listing). Exit: 0 listed, or every named run re-run; 1 a named run is
-not one this re-runs (the boundary), with nothing sent, or GitHub rejected a re-run; 2 usage; 3 a
+re-runs (or cancels) were sent (0 for a listing). Exit: 0 listed, or every named run re-run or
+cancelled; 1 a named run is not one this re-runs or cancels (the boundary), with nothing sent, or
+GitHub rejected a write; 2 usage; 3 a
 read did not answer, the hold stands, or a write failed without saying whether it landed.
 """
 
@@ -80,7 +89,7 @@ import re
 import shlex
 import tempfile
 from dataclasses import dataclass
-from typing import NoReturn, assert_never, cast
+from typing import Literal, NoReturn, assert_never, cast
 
 from ludics import cli
 from ludics.prreview.budget import budget_dir, pause, sleep_for_poll
@@ -88,11 +97,14 @@ from ludics.prreview.clock import clock_from_env
 from ludics.prreview.checkruns import conclusion_class, newest_first_lines
 from ludics.prreview.core import GhFailed, GhOk, GhRefusedOwn, GhSession, GhUnanswered, api_rejection, die, fail, pr_arg
 from ludics.prreview.knobs import INTMAX, checks_timing, is_digits
-from ludics.prreview.runners import rerun_command
+from ludics.prreview.runners import cancel_command, rerun_command
 from ludics.prreview.shtext import herestring_lines, placeholder, tab_fields
 
-USAGE = "usage: rerun <pr> [<run-id>...]"
+USAGE = "usage: rerun <pr> [<run-id>... [--all]]; cancel <run-id>..."
 ESCAPES_FLAG = "--allow-escape-sequences"
+
+# What a call with run ids writes: their failed jobs re-run, every job re-run (``--all``), or a cancel.
+type Action = Literal["failed", "all", "cancel"]
 
 # The JOB-LOG SANITIZER BOUNDARY's three steps (module header); the alternation's order matters:
 # a control string before the catch-all escape, which would otherwise take only its ESC ].
@@ -135,6 +147,12 @@ class Run:
             return f"it concluded {self.conclusion}, so no job of it failed"
         return f"it concluded {self.conclusion}, which a re-run of failed jobs does not answer"
 
+    def cancel_refusal(self) -> str:
+        """Why this run is not cancelled (the module docstring's boundary); "" when it is."""
+        if self.status == "completed":
+            return f"it is completed/{self.conclusion}, so there is nothing to cancel"
+        return ""
+
 
 def parse_runs(raw: str) -> list[Run]:
     """The projection's rows, newest first; a row without a numeric id is dropped."""
@@ -157,6 +175,17 @@ def run(session: GhSession, args: list[str]) -> int:
     if len(args) > 1 and args[1] in ("jobs", "failed-jobs", "job-log", "wait"):
         return recovery_read(session, args)
     ids = args[1:]
+    action: Action = "failed"
+    if ids and ids[0] == "cancel":
+        action, ids = "cancel", ids[1:]
+        if not ids:
+            die(f"rerun: cancel names at least one run id; {USAGE}")
+    elif "--all" in ids:
+        if ids.count("--all") > 1:
+            die(f"rerun: --all is named twice; {USAGE}")
+        action, ids = "all", [rid for rid in ids if rid != "--all"]
+        if not ids:
+            die(f"rerun: --all re-runs the runs named, and names none; {USAGE}")
     for rid in ids:
         if not is_digits(rid):
             die(f"rerun: a run id is a number, got '{rid}'; {USAGE}")
@@ -186,28 +215,38 @@ def run(session: GhSession, args: list[str]) -> int:
     refused: list[str] = []
     for rid in ids:
         found = by_id.get(rid)
+        why = "" if found is None else found.cancel_refusal() if action == "cancel" else found.refusal()
         if found is None:
             refused.append(f"run {rid} is not a workflow run of {repo}#{pr}'s head {sha[:8]}")
-        elif found.refusal():
-            refused.append(f"run {rid} ({found.name}): {found.refusal()}")
+        elif why:
+            refused.append(f"run {rid} ({found.name}): {why}")
+    done = "cancelled" if action == "cancel" else "re-run"
     if refused:
         fail(
             1,
-            f"rerun: REFUSING, nothing was re-run: {'; '.join(refused)}.",
+            f"rerun: REFUSING, nothing was {done}: {'; '.join(refused)}.",
             f"`pr-review.sh rerun {repo}#{pr}` lists the head's runs.",
         )
     sent = 0
+    noun = "cancel(s)" if action == "cancel" else "re-run(s)"
     for rid in ids:
         found = by_id[rid]
-        command = rerun_command(rid, repo)
-        result = session.retry("write", ["run", "rerun", rid, "--failed", "--repo", repo])
-        after = f" {sent} re-run(s) were sent before it." if sent else ""
+        if action == "cancel":
+            command, argv = cancel_command(rid, repo), ["run", "cancel", rid, "--repo", repo]
+        else:
+            failed = action == "failed"
+            command = rerun_command(rid, repo, failed=failed)
+            argv = ["run", "rerun", rid, *(["--failed"] if failed else []), "--repo", repo]
+        result = session.retry("write", argv)
+        after = f" {sent} {noun} were sent before it." if sent else ""
         match result:
             case GhOk():
                 sent += 1
+                what = {"failed": "its failed jobs re-run", "all": "every job re-run", "cancel": "cancelled"}[action]
                 cli.say(
-                    f"rerun {repo}#{pr} @{sha[:8]}: run {rid} ({found.name}, {found.conclusion}, attempt"
-                    f" {found.attempt or '?'}): its failed jobs re-run — {command}"
+                    f"rerun {repo}#{pr} @{sha[:8]}: run {rid} ({found.name},"
+                    f" {found.status if action == 'cancel' else found.conclusion}, attempt"
+                    f" {found.attempt or '?'}): {what} — {command}"
                 )
             case GhUnanswered() if session.quota_stopped():
                 fail(
@@ -221,11 +260,19 @@ def run(session: GhSession, args: list[str]) -> int:
                 fail(
                     3,
                     f"rerun: `{command}` failed ({session.err_line()}) and may have landed.{after}",
-                    f"Read `pr-review.sh rerun {repo}#{pr}` (its attempt) before repeating it.",
+                    f"Read `pr-review.sh rerun {repo}#{pr}` (its {'status' if action == 'cancel' else 'attempt'})"
+                    " before repeating it.",
                 )
             case _:
                 assert_never(result)
-    cli.say(f"rerun {repo}#{pr}: await the verdict with: pr-review.sh checks {repo}#{pr} --wait")
+    if action == "cancel":
+        named = " ".join(ids)
+        cli.say(
+            f"rerun {repo}#{pr}: await each run's completion with: pr-review.sh rerun {repo}#{pr} wait <run-id>;"
+            f" then re-run with: pr-review.sh rerun {repo}#{pr} {named}"
+        )
+    else:
+        cli.say(f"rerun {repo}#{pr}: await the verdict with: pr-review.sh checks {repo}#{pr} --wait")
     cli.say(f"rerun: head={sha} sent={sent}")
     return 0
 
