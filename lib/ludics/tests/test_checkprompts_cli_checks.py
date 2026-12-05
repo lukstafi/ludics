@@ -14,6 +14,8 @@ import unittest
 import unittest.mock
 from collections.abc import Callable
 
+from ludics.checkprompts import verdicts
+from ludics.checkprompts.bytes_view import records
 from ludics.tests import checkprompts_cli_harness as harness
 from ludics.tests import test_checkprompts_cli as cli
 from ludics.tests.checkprompts_cli_harness import (
@@ -1177,6 +1179,26 @@ class VerdictReadsTest(Case):
         write(os.path.join(self.root, "scripts", "a.sh"), '[ "$said" = "rc=0" ]\n')
         result = self.expect("a root without bg-run.sh carries no obligation", 0, clean(self.root))
         self.lacks("no writer", "verdict line", result)
+
+    def test_the_token_prefilter_is_exact(self) -> None:
+        """#1438: the forms run only on the lines that carry a token's literal; the findings and their
+        line numbers are those of every form on every line, the prefilter's premise being that every
+        form matches a token."""
+        token = verdicts._TOKEN  # pyright: ignore[reportPrivateUsage]
+        for what, rx in verdicts.FORMS:
+            self.assertIn(token, rx.pattern, what)
+        extra_forms = ('echo RUNNING; [ "$v" = DIED ]', 'x=STOPPED; [ "$v" = "rc=0" ]\r')
+        lines = [line for _, line, _ in VERDICT_FORMS] + list(VERDICT_CONTROLS) + list(extra_forms)
+        lines += ["no token here", "", "rc= DIED RUNNING STARTING STOPPED, all prose"]
+        text = "\n".join(lines) + "\n[[ $s == STOPPED ]]"  # the last line has no LF
+        every_line: list[tuple[int, str]] = []
+        for n, line in enumerate(records(text), 1):
+            for what, rx in verdicts.FORMS:
+                if rx.search(line):
+                    every_line.append((n, what))
+                    break
+        self.assertEqual(len(every_line), len(VERDICT_FORMS) + len(extra_forms) + 1)
+        self.assertEqual(verdicts.whole_line_reads(text), every_line)
 
 
 # --- the suite map (#718) ------------------------------------------------------------------------

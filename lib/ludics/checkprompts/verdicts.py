@@ -109,10 +109,25 @@ FORMS: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 
 
+# Every form above matches a ``_TOKEN``, so a line it matches holds one of these literals: the forms
+# run only on the lines that carry one (ludics#1438: the forms on every line were ~70% of a real
+# checkout's check-prompts time). An exact prefilter, not a narrowing of the boundary.
+_HINT = re.compile(r"rc=|RUNNING|STARTING|DIED|STOPPED")
+
+
 def whole_line_reads(text: str) -> list[tuple[int, str]]:
     """Each (line number, form) of ``text`` that compares a whole verdict line: one per line."""
     found: list[tuple[int, str]] = []
-    for n, line in enumerate(records(text), 1):
+    lines = records(text)
+    n, pos = 1, 0  # the line number of offset ``pos``: one plus the LFs before it, as ``records`` splits
+    read = 0  # the last line the forms ran on
+    for hint in _HINT.finditer(text):
+        n += text.count("\n", pos, hint.start())
+        pos = hint.start()
+        if n == read:
+            continue
+        read = n
+        line = lines[n - 1]
         for what, rx in FORMS:
             if rx.search(line):
                 found.append((n, what))
