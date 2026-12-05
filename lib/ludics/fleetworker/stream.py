@@ -40,7 +40,8 @@ base64's alphabet:
   # stream <name> <archive or -> <path>      then the base64 lines, then
   # end <status>                             the encoder's exit status (0: the whole file)
   # absent <name>                            the current record has no stream file
-  # unlisted <name>                          ``replaced/`` exists but cannot be listed
+  # unlisted <name>                          ``replaced/`` exists but one of the name's two
+                                             listings of it failed
   # replaced <name>                          the name's archive directories after its read are not
                                              the ones before it
 
@@ -69,27 +70,31 @@ frame() {
   base64 < "$STATE/$3" 2>/dev/null; rc=$?
   printf '\n# end %s\n' "$rc"
 }
-# The name's own archive directories, one a line, in name order (time order).
+# The name's own archive directories, one a line, in name order (time order); status 1 when
+# replaced/ exists but cannot be listed, so no listing that failed is ever taken for none.
 archives_of() {
   local f dir
+  [ -e "$STATE/replaced" ] || return 0
+  [ -d "$STATE/replaced" ] && [ -r "$STATE/replaced" ] && [ -x "$STATE/replaced" ] || return 1
   for f in "$STATE/replaced/$1"-*/; do
     [ -d "$f" ] || continue
     dir=${f%/}; dir=${dir##*/}
-    [[ ${dir#"$1"-} =~ ^${ere}$ ]] && printf '%s\n' "$dir"
+    [[ ! ${dir#"$1"-} =~ ^${ere}$ ]] || printf '%s\n' "$dir"
   done
+  return 0
 }
-unlisted=0
-if [ "$archives" = 1 ] && [ -e "$STATE/replaced" ] && ! { [ -d "$STATE/replaced" ] && [ -r "$STATE/replaced" ] && [ -x "$STATE/replaced" ]; }; then unlisted=1; fi
 for name; do
-  before=""; [ "$archives" = 1 ] && before=$(archives_of "$name")
+  listed=1 before=""
+  [ "$archives" = 0 ] || before=$(archives_of "$name") || listed=0
   if [ -f "$WORKERS/$name/stream.jsonl" ]; then frame "$name" - "workers/$name/stream.jsonl"; else printf '# absent %s\n' "$name"; fi
   [ "$archives" = 1 ] || continue
-  [ "$unlisted" = 0 ] || printf '# unlisted %s\n' "$name"
   for dir in $before; do
     [ ! -f "$STATE/replaced/$dir/stream.jsonl" ] || frame "$name" "$dir" "replaced/$dir/stream.jsonl"
   done
+  after=$(archives_of "$name") || listed=0
+  if [ "$listed" = 0 ]; then printf '# unlisted %s\n' "$name"
   # A `launch --replace` between the two listings moved the record read above: say so.
-  [ "$(archives_of "$name")" = "$before" ] || printf '# replaced %s\n' "$name"
+  elif [ "$after" != "$before" ]; then printf '# replaced %s\n' "$name"; fi
 done
 """
 

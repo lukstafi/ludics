@@ -274,6 +274,7 @@ echo "$host" >> "$FAKE_HOMES/../ssh.log"
 # slow: never answers, and a descendant in a session of its own keeps the pipes open after the kill.
 if [ "$host" = slow ]; then
   perl -MPOSIX -e 'POSIX::setsid(); sleep 60' & echo $! > "$FAKE_HOMES/../escaped.pid"
+  echo $$ > "$FAKE_HOMES/../slow.pid"
   exec sleep 60
 fi
 [ -d "$FAKE_HOMES/$host" ] || { echo "ssh: connect to host $host port 22: Operation timed out" >&2; exit 255; }
@@ -405,18 +406,29 @@ class AgyCache(unittest.TestCase):
         self.addCleanup(self.kill_escaped)
         began = time.monotonic()
         rc, out = self.run_report()
-        # The stalled ssh was killed and the escaped holder of its pipes abandoned, not waited out.
+        # The escaped holder of the pipes was abandoned, not waited out ...
         self.assertLess(time.monotonic() - began, 30, out)
         self.assertTrue((self.root / 'escaped.pid').exists(), out)
+        # ... and the stalled ssh itself, in the read's process group, was killed.
+        slow = int((self.root / 'slow.pid').read_text())
+        for _ in range(50):
+            try:
+                os.kill(slow, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.1)
+        else:
+            self.fail(f'the stalled ssh (pid {slow}) outlived the read')
         self.assertEqual(rc, 1, out)
         self.assertIn('  t1 w-1: 1 steps', out)
         self.assertIn('unread: t2 w-2: stream slow: no answer in 3 s', out)
 
     def kill_escaped(self):
-        try:
-            os.kill(int((self.root / 'escaped.pid').read_text()), signal.SIGKILL)
-        except (OSError, ValueError):
-            pass
+        for name in ('escaped.pid', 'slow.pid'):
+            try:
+                os.kill(int((self.root / name).read_text()), signal.SIGKILL)
+            except (OSError, ValueError):
+                pass
 
     def test_a_timeout_that_is_not_whole_seconds_refuses_agy_alone(self):
         self.worker('t1', 'w-1', 'here', [agy_init(), agy_step(1, 0, 25000)])

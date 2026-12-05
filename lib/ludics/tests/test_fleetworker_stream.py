@@ -121,24 +121,24 @@ class Verb(unittest.TestCase):
             ("w-2", None, False, "absent"),
         ])
 
+    def on_first_read(self, action: str) -> None:
+        """A base64 that runs ``action`` (sh, the state root in ``$S``) before its first read only:
+        the file it encodes is already open on its stdin. Every path travels in the environment."""
+        fake = os.path.join(self.root, "bin", "base64")
+        self.env.update({"FIRST_READ_FLAG": os.path.join(self.root, "first read done"), "S": self.here,
+                         "REAL_BASE64": shutil.which("base64", path=self.env["PATH"]) or "base64"})
+        with open(fake, "w") as f:
+            f.write('#!/bin/sh\nif [ ! -e "$FIRST_READ_FLAG" ]; then : > "$FIRST_READ_FLAG"; ' + action
+                    + '; fi\nexec "$REAL_BASE64" "$@"\n')
+        os.chmod(fake, 0o755)
+
     def test_a_record_replaced_while_it_is_read_is_not_read_twice(self) -> None:
         # The first base64 (the current stream's, its file already open) runs `launch --replace`'s
         # move first: the old bytes are read as current and would be read again as the new archive.
         self.put(self.here, "workers/w-1/stream.jsonl", b'{"old":1}\n')
         self.put(self.here, "workers/w-2/stream.jsonl", b'{"other":1}\n')
-        real = shutil.which("base64", path=self.env["PATH"])
-        fake = os.path.join(self.root, "bin", "base64")
-        flag = os.path.join(self.root, "replaced-once")
-        with open(fake, "w") as f:
-            f.write(f"""#!/bin/sh
-if [ ! -e {flag} ]; then
-  : > {flag}
-  mkdir -p {self.here}/replaced && mv {self.here}/workers/w-1 {self.here}/replaced/w-1-20261205T000000Z-9
-  mkdir {self.here}/workers/w-1 && printf '{{"new":1}}\\n' > {self.here}/workers/w-1/stream.jsonl
-fi
-exec {real} "$@"
-""")
-        os.chmod(fake, 0o755)
+        self.on_first_read('mkdir -p "$S/replaced" && mv "$S/workers/w-1" "$S/replaced/w-1-20261205T000000Z-9" && '
+                           'mkdir "$S/workers/w-1" && printf \'{"new":1}\\n\' > "$S/workers/w-1/stream.jsonl"')
         rc, recs, errs = self.run_verb("here", "--archives", "w-1", "w-2")
         self.assertEqual(rc, 1, errs)
         self.assertEqual([(r["worker"], r["archive"], r["read"], r.get("why")) for r in recs], [
@@ -165,6 +165,24 @@ exec {real} "$@"
         ])
         rc, recs, errs = self.run_verb("here", "w-1")   # without --archives, nothing is asked of it
         self.assertEqual((rc, len(recs)), (0, 1), errs)
+
+    def test_an_archive_directory_that_turns_unlistable_mid_call_is_not_taken_for_none(self) -> None:
+        # w-1 has no archive; while its stream is read, replaced/ loses its permissions: w-2's
+        # listings fail, and w-2's archive is not silently dropped.
+        self.put(self.here, "workers/w-1/stream.jsonl", b"{}\n")
+        self.put(self.here, "workers/w-2/stream.jsonl", b"{}\n")
+        self.put(self.here, "replaced/w-2-20261203T120000Z-42/stream.jsonl", b"{}\n")
+        replaced = os.path.join(self.here, "replaced")
+        self.addCleanup(os.chmod, replaced, 0o755)
+        self.on_first_read('chmod 0 "$S/replaced"')
+        rc, recs, errs = self.run_verb("here", "--archives", "w-1", "w-2")
+        if os.access(replaced, os.R_OK):
+            self.skipTest("a mode-0 directory is still readable here (running as root)")
+        self.assertEqual(rc, 1, errs)
+        self.assertEqual([(r["worker"], r["archive"], r["read"], r.get("why")) for r in recs], [
+            ("w-1", None, True, None), ("w-1", "*", False, "the archive directory could not be listed"),
+            ("w-2", None, True, None), ("w-2", "*", False, "the archive directory could not be listed"),
+        ])
 
     def test_a_box_with_no_state_or_no_answer_prints_no_record(self) -> None:
         os.makedirs(os.path.join(self.homes, "far"))
