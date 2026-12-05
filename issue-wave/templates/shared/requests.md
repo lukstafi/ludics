@@ -91,8 +91,7 @@ You will be resumed with one of:
   returned by `tools/test-run.sh paths run last`. `run` below is that record's absolute directory,
   never the `runs/` parent, a plain log directory or a nested run with a different verdict.
   As soon as it ends, before any other work, end your turn with one line:
-  `EXECUTION_RESULT {"request_id":"<id>","run":"<run dir>","exit":<n>,"observed_sha":"<40-hex sha that ran>"}`,
-  with `"observed_sha":null` when a leg exited 4 `EXECUTION LEG UNREACHABLE` before any revision.
+  `EXECUTION_RESULT {"request_id":"<id>","run":"<run dir>","exit":<n>,"observed_sha":"<40-hex sha that ran>"}`.
   An unreported finished run holds the box's reservation and blocks a sibling.
 - `EXECUTION_REFUSED <reason>` (sometimes with an offer of another box): keep implementing, or send
   a new request built for the offered box.

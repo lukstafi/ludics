@@ -4933,7 +4933,10 @@ class Drive(DriveCase):
             wakes = self.spawned_wakes(self.calls)
             self.assertEqual(len(wakes), 1)
             self.assertEqual(wakes[0][2:4], [f"{self.wavedir}/logs/drive-runs", "--"])
-            self.assertEqual(wakes[0][4:], wavedrive.wake_argv(self.cfg, "rog-nv-linux"))
+            script = f"{self.wavedir}/logs/drive-runs/wake.sh"
+            self.assertEqual(wakes[0][4:], wavedrive.wake_argv(self.cfg, "rog-nv-linux", script))
+            with open(script) as f:
+                self.assertTrue(f.read().endswith(wavedrive.WAKE_FAR))
             # The boot wait runs on in its own bg-run: a tick collects it, reading nothing else.
             self.rc["bg-run.sh wait"], self.out["bg-run.sh wait"] = 3, "RUNNING after 1 s of --within 1\n"
             self.assertEqual((self.once()[1], self.calls), ("", [["bg-run.sh", "wait", self.runs, "--within", "1"]]))
@@ -4949,18 +4952,59 @@ class Drive(DriveCase):
                                          (0, "request", "answered")])
         self.assertEqual(self.attention(), [])
 
-    def test_the_wake_runs_on_the_lab_host(self) -> None:
-        here = load_config(SCRIPT, {"HOME": "/nowhere", "FLEET_LOCAL_BOX": "mac-studio", "FLEET_LAB_HOST": "mac-studio"})
-        self.assertEqual(wavedrive.wake_argv(here, "elite-nv-wsl"),
-                         ["env", f"WAKE_LAB_ANCHOR={here.anchor}", os.path.join(here.checkout, "scripts", "wake-lab.sh"),
-                          "--wait", "--wsl", "elite-nv-wsl"])
+    def test_the_wake_runs_on_the_lab_host_from_its_served_checkout(self) -> None:
+        here = load_config(SCRIPT, {"HOME": "/nowhere", "FLEET_LOCAL_BOX": "mac-studio", "FLEET_LAB_HOST": "mac-studio",
+                                    "FLEET_ANCHOR": "local"})
+        argv = wavedrive.wake_argv(here, "elite-nv-wsl", "/w/wake.sh")
+        self.assertEqual(argv[:5], ["/bin/sh", "-c", 'f=$1; shift; exec "$@" < "$f"', "sh", "/w/wake.sh"])
+        self.assertEqual(argv[-2:], ["elite-nv-wsl", "mac-studio"], "the anchor as a fleet name, never the word local")
+        self.assertNotIn("ssh", os.path.basename(argv[5]))
         away = load_config(SCRIPT, {"HOME": "/nowhere", "FLEET_LOCAL_BOX": "macbook-pro", "FLEET_LAB_HOST": "mac-studio"})
-        argv = wavedrive.wake_argv(away, "tuf-amd-linux")
-        self.assertEqual((argv[0], argv[-3:-1]), ("ssh", ["--", "mac-studio"]))
-        self.assertIn("BatchMode=yes", argv)
-        self.assertEqual(argv[-1], f"cd -P ~/.claude/skills/issue-wave/scripts/../.. && exec env WAKE_LAB_ANCHOR={away.anchor}"
-                                   " scripts/wake-lab.sh --wait --wsl tuf-amd-linux")
-        self.assertTrue(wavedrive.wake_argv(away, "a b; c")[-1].endswith("--wsl 'a b; c'"), "the box is one quoted word")
+        argv = wavedrive.wake_argv(away, "tuf-amd-linux", "/w/wake.sh")
+        self.assertEqual(os.path.basename(argv[5]), "ssh")
+        self.assertIn("mac-studio", argv)
+        self.assertEqual(argv[-1], "bash -s -- tuf-amd-linux mac-studio")
+        # The far side runs the served checkout's wake-lab (the prelude's SKILLS_REPO), never a fixed path.
+        self.assertIn('"$SKILLS_REPO/scripts/wake-lab.sh" --wait --wsl "$1"', wavedrive.WAKE_FAR)
+        self.assertIn('WAKE_LAB_ANCHOR="$2"', wavedrive.WAKE_FAR)
+
+    def test_a_wake_target_must_be_one_box_of_the_endpoint_map(self) -> None:
+        rows = "rog rog-nv-linux rog-nv-win\ntuf tuf-amd-linux\nall x\ntwice a\nagain a\n"
+        with mock.patch("ludics.fleetworker.execution.endpoint_map", return_value=rows):
+            self.assertEqual(wavedrive.wake_refusal(self.cfg, "rog-nv-linux"), "")
+            for box in ("all", "-oProxyCommand=x", "a", "nowhere", "a b"):
+                with self.subTest(box=box):
+                    self.assertNotEqual(wavedrive.wake_refusal(self.cfg, box), "")
+        with mock.patch("ludics.fleetworker.execution.endpoint_map", return_value=None):
+            self.assertIn("cannot be read", wavedrive.wake_refusal(self.cfg, "rog-nv-linux"))
+        self.message = "EXECUTION_REQUEST\n{}\nEND_EXECUTION_REQUEST\n"
+        self.rc["execution assign"], self.assign_status = 1, {"asleep": ["all"]}
+        with self.world():
+            out = self.once()[1]
+            self.assertIn("all does not answer ssh, and is not woken: 'all' is no plain box name", out)
+            self.assertEqual(self.spawned_wakes(self.calls), [])
+            self.assertNotIn(["coordinator"], self.calls)
+
+    def test_two_asleep_boxes_are_woken_in_turn_and_the_turn_assigned_once(self) -> None:
+        """Assign holds the whole call while any box sleeps (THE HELD CALL), so the worker is resumed once."""
+        self.message = "EXECUTION_REQUEST\n{}\nEND_EXECUTION_REQUEST\n"
+        self.rc["execution assign"], self.assign_status = 1, {"asleep": ["rog-nv-linux", "minix-amd-linux"]}
+        woken: list[str] = []
+        with self.world():
+            for after in (["minix-amd-linux"], []):
+                self.once()
+                woken += [c[-2] for c in self.spawned_wakes(self.calls)]
+                self.assertIn("request retry: woke", self.once()[1])
+                if after:
+                    self.assign_status = {"asleep": after}
+                else:
+                    self.rc["execution assign"], self.assign_status = 0, {}
+                    self.out["execution assign"] = "EXECUTION_ASSIGNED a\n\nEXECUTION_ASSIGNED b\n"
+            out = self.once()[1]
+            self.assertIn("request answered: assigned and resumed", out)
+            self.assertEqual((self.once()[1], self.calls), ("", []), "answered once")
+        self.assertEqual(woken, ["rog-nv-linux", "minix-amd-linux"])
+        self.assertEqual([e for e in self.ledger() if e[2] == "answered"], [(0, "request", "answered")])
 
     def test_a_box_still_asleep_after_its_wake_is_attention_and_never_woken_twice(self) -> None:
         self.message = "EXECUTION_REQUEST\n{}\nEND_EXECUTION_REQUEST\n"
@@ -5037,34 +5081,6 @@ class Drive(DriveCase):
                     json.dump(base if asleep is None else base | {"asleep": asleep}, f)
                 got = wavedrive.assign_status(path, 1)
                 self.assertEqual(None if got is None else got["asleep"], expected)
-
-    def test_an_unreached_legs_result_is_concluded_not_launched(self) -> None:
-        """ludics#1475: exit 4 with no observed_sha is THE UNREACHED LEG's, no longer a malformed line."""
-        line = 'EXECUTION_RESULT {"request_id":"wv-t42-rog-1","run":"/runs/7","exit":4,"observed_sha":null}'
-        self.message = f"The leg never reached rog.\n{line}\n"
-        self.out["execution conclude --unreached-leg"] = '{"request_id":"wv-t42-rog-1","verdict":"not-launched"}\n'
-        with self.world():
-            out = self.once()[1]
-            self.assertEqual(self.calls[1], ["execution", "conclude", "--unreached-leg", "/runs/7", "--request", "wv-t42-rog-1"])
-            with open(f"{self.wavedir}/msgs/t42.w1-42.0199-a.0.concluded.md") as f:
-                concluded = f.read()
-            self.assertTrue(concluded.startswith("EXECUTION_CONCLUDED wv-t42-rog-1 not-launched\n"), concluded)
-            self.assertIn("wv-t42-rog-1 never reached its box, so nothing ran", concluded)
-            self.assertIn("under a new request_id", concluded)
-            self.assertIn("result answered: EXECUTION_CONCLUDED wv-t42-rog-1 not-launched", out)
-            # Its box still asleep: attention naming it, nobody resumed.
-            self.resumes = 1
-            self.rc["execution conclude --unreached-leg"] = 4
-            self.out["execution conclude --unreached-leg"] = "UNREACHED-LEG UNREACHABLE rog: the leg's box still does not answer\n"
-            out = self.once()[1]
-            self.assertIn("could not be concluded not-launched (its box did not answer: wake it and conclude again):"
-                          " UNREACHED-LEG UNREACHABLE rog", out)
-            self.assertNotIn("unstick", [c[0] for c in self.calls])
-            # Only exit 4 with no SHA takes this path: exit 0 with none is malformed as before.
-            self.resumes = 2
-            self.message = 'EXECUTION_RESULT {"request_id":"x","run":"/runs/7","exit":0,"observed_sha":null}\n'
-            self.assertIn("names no request_id, absolute run and 40-hex observed_sha", self.once()[1])
-            self.assertEqual([c for c in self.calls if c[:2] == ["execution", "conclude"]], [])
 
     def test_a_result_is_concluded_off_its_run_and_the_worker_told_the_verdict(self) -> None:
         line = 'EXECUTION_RESULT {"request_id":"wv-t42-rog-1","run":"/runs/7","exit":0,"observed_sha":"' + A + '"}'

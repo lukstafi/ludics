@@ -84,6 +84,9 @@ block, in file order, then has one outcome, said in one line on stderr:
   answering, so its step was not asked: nothing reserved (a ``reserved`` record stays so), nothing
   printed. A retryable refusal (exit 1); the box joins THE STATUS's ``asleep``. Wake it and the same
   call is its retry.
+- ``ASSIGN HELD <id>: ...``: THE HELD CALL (ludics#1475): while any block's host is ASLEEP, every other
+  block the call would ask is held, nothing asked (exit 1), so a worker is never resumed with part
+  of its turn and left waiting on the rest; ALREADY blocks are answered as always.
 - ``ASSIGN REFUSED <id>: ...``: the step exited nonzero but 4 (its refusal is above); nothing is
   printed for it. A window that exited 3 is pending (registry.py, THE PENDING WINDOW), and the line
   says so: the same call later is its retry. An exit 2 or 5 needs a change or reconciliation before
@@ -126,7 +129,8 @@ is asked to answer, once per host per call: ``ssh -n -o BatchMode=yes -o Connect
 StrictHostKeyChecking=accept-new -- <host> exit 0``, the preflight's cross-box probe (farside.py), its
 whole run bounded by FLEET_CROSS_TIMEOUT (20 s). Its boundary, what it reads: the host as the block
 names it (an exact ssh alias, so another OS of the same machine answering does not count), ssh's
-exit status, and of its stderr only the two credential refusals the preflight allowlists.
+exit status, and of its stderr only its last line, ssh's terminal diagnostic, for the two credential
+refusals the preflight allowlists (an earlier line, a local identity-file warning, is not read).
   - exit 0 (or any status the far shell returned): the host answers; the step is asked;
   - no answer within the bound, or ssh's own failure (255) that is no credential refusal: ``ASSIGN
     ASLEEP``, the step not asked;
@@ -720,7 +724,7 @@ def probe(cfg: Config, box: str) -> tuple[str, str]:
         return "up", ""
     said = done.stderr.decode("utf-8", "replace").strip().splitlines()
     last = said[-1][:200] if said else f"ssh exit {done.returncode}"
-    if any(word in line for line in said for word in CREDENTIAL_REFUSALS):
+    if any(word in last for word in CREDENTIAL_REFUSALS):  # ssh's terminal diagnostic, never an earlier warning
         return "unprobed", f"no non-interactive ssh to it from here: {last}"
     if done.returncode == 255:
         return "asleep", last
@@ -860,7 +864,16 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step = step, resend: Unsti
                 " retry this assign call to repair the row without dispatching again")
         return rc == 0
 
-    reached: dict[str, tuple[str, str]] = {}  # THE PROBE's answer per host, once per call
+    # THE PROBE, before anything is asked: each roster host a block to be asked names, once. While any
+    # sleeps the whole call is held (THE HELD CALL), so a worker is never resumed with part of a turn.
+    reached: dict[str, tuple[str, str]] = {}
+    for block in selected:
+        box, record = block["execution_host"], execution.record_of(records, block["request_id"])
+        asked = record is None or record.get("state") == "reserved"
+        if asked and not is_local(cfg, box) and in_roster(cfg, box) and box not in reached:
+            reached[box] = ask(cfg, box)
+            if reached[box][0] == "asleep":
+                status.asleep.append(box)
 
     reconcile_on_io_error = False
     try:
@@ -882,20 +895,20 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step = step, resend: Unsti
                 err(f"ASSIGN ALREADY {request_id}: the registry holds it {execution.jq_text(record.get('state'))};"
                     " an earlier call dispatched it, so it is not asked or assigned again")
                 continue
-            if not is_local(cfg, box) and in_roster(cfg, box):
-                if box not in reached:
-                    reached[box] = ask(cfg, box)
-                answered, why = reached[box]
-                if answered == "asleep":
-                    if box not in status.asleep:
-                        status.asleep.append(box)
-                    err(f"ASSIGN ASLEEP {shown_id} {execution.shown(box)}: it does not answer ssh from here ({why});"
-                        f" nothing asked: wake it (wake-lab.sh --wait {execution.shown(box)}; a box with no waking NIC"
-                        " needs a person) and assign again")
-                    refusal_status = refusal_status or 1
-                    continue
-                if answered == "unprobed":
-                    err(f"ASSIGN NOTE {shown_id}: {execution.shown(box)} was not probed ({why}); asked as before")
+            answered, why = reached.get(box, ("up", ""))
+            if answered == "asleep":
+                err(f"ASSIGN ASLEEP {shown_id} {execution.shown(box)}: it does not answer ssh from here ({why});"
+                    f" nothing asked: wake it (wake-lab.sh --wait {execution.shown(box)}; a box with no waking NIC"
+                    " needs a person) and assign again")
+                refusal_status = refusal_status or 1
+                continue
+            if status.asleep:
+                err(f"ASSIGN HELD {shown_id}: held with this call's asleep box(es) {' '.join(map(execution.shown, status.asleep))};"
+                    " nothing asked: the same call assigns it once they answer")
+                refusal_status = refusal_status or 1
+                continue
+            if answered == "unprobed":
+                err(f"ASSIGN NOTE {shown_id}: {execution.shown(box)} was not probed ({why}); asked as before")
             verb = ["execution", "run"] if kind == "correctness" else [
                 "execution", "window", *(["--no-gap"] if parsed.no_gap else []),
                 *(["--deadline", parsed.deadline] if parsed.deadline else []), box]

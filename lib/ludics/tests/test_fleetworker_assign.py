@@ -740,8 +740,11 @@ sys.exit(rc)
         self.assertEqual(self.status(status), {"exit": 0, "unstick": "not-asked", "tally": [], "lease_lost": "", "asleep": []})
 
     def test_an_asleep_host_is_refused_retryably_and_asks_nothing(self) -> None:
-        """ludics#1475: a block whose host does not answer is not reserved or dispatched; its sibling is."""
-        requests = self.write("r.txt", message(block("a"), block("m", host="tuf", kind="measurement"), block("n", host="tuf")))
+        """ludics#1475: a block whose host does not answer is not reserved or dispatched, and the call holds
+        its siblings too (THE HELD CALL): a worker is never resumed with part of its turn; an ALREADY block
+        is answered as always."""
+        requests = self.write("r.txt", message(block("a"), block("m", host="tuf", kind="measurement"), block("n", host="tuf"),
+                                               block("d", host="tuf")))
         status = os.path.join(self.dir, "status.json")
         asked: list[str] = []
 
@@ -749,19 +752,27 @@ sys.exit(rc)
             asked.append(box)
             return ("asleep", "ssh: connect to host tuf port 22: Network is unreachable") if box == "tuf" else ("up", "")
 
-        records = [{"request_id": "n", "state": "reserved", "request": {**BASE, "execution_host": "tuf"}}]
+        records = [{"request_id": "n", "state": "reserved", "request": {**BASE, "execution_host": "tuf"}},
+                   {"request_id": "d", "state": "launching", "request": {**BASE, "execution_host": "tuf"}}]
         self.cfg = load_config(SCRIPT, {"HOME": "/nowhere", "FLEET_BOXES": "mac rog tuf", "FLEET_LOCAL_BOX": "mac"})
         with mock.patch.object(assign, "probe", side_effect=reach):
             rc, out, err = self.assign([self.base, requests, "--status", status], {"a": StepResult(0, "{}")}, records=records)
         self.assertEqual(rc, 1)
-        self.assertEqual(self.calls, [["execution", "run", "a"]], "nothing asked for the asleep host's blocks")
-        self.assertIn("EXECUTION_ASSIGNED a\n", out)
-        self.assertNotIn("EXECUTION_ASSIGNED m", out)
+        self.assertEqual((self.calls, out), ([], ""), "nothing asked while a host sleeps")
+        self.assertIn("ASSIGN HELD a: held with this call's asleep box(es) tuf; nothing asked", err)
+        self.assertIn("ASSIGN ALREADY d: the registry holds it launching", err)
         self.assertIn("ASSIGN ASLEEP m tuf: it does not answer ssh from here (ssh: connect to host tuf port 22: Network is unreachable);"
                       " nothing asked", err)
         self.assertIn("ASSIGN ASLEEP n tuf: ", err, "a still-reserved record is not dispatched either")
         self.assertEqual(asked, ["rog", "tuf"], "each host is probed once a call")
         self.assertEqual(self.status(status)["asleep"], ["tuf"])
+        # Once it answers, the same call assigns the whole turn.
+        self.calls.clear()
+        with mock.patch.object(assign, "probe", return_value=("up", "")):
+            rc, out, err = self.assign([self.base, requests], {"a": StepResult(0, "{}"), "m": StepResult(0, "{}"),
+                                                               "n": StepResult(0, "{}")}, records=records)
+        self.assertEqual(rc, 0, err)
+        self.assertEqual([c[-1] for c in self.calls], ["a", "m", "n"])
 
     def test_a_credential_refusal_or_this_box_is_no_asleep_host(self) -> None:
         requests = self.write("r.txt", message(block("a"), block("b", host="tuf"), block("c", host="-oProxyCommand=x")))
@@ -793,6 +804,8 @@ sys.exit(rc)
             (ran(255, ""), ("asleep", "ssh exit 255")),
             (ran(255, "tuf: Permission denied (publickey).\n"), ("unprobed", "no non-interactive ssh to it from here: tuf: Permission denied (publickey).")),
             (ran(255, "Host key verification failed.\n"), ("unprobed", "no non-interactive ssh to it from here: Host key verification failed.")),
+            (ran(255, "Load key \"/k\": Permission denied\nssh: connect to host tuf port 22: Network is unreachable\n"),
+             ("asleep", "ssh: connect to host tuf port 22: Network is unreachable")),
             (ran(1, ""), ("up", "")),
             (subprocess.TimeoutExpired(["ssh"], 3), ("asleep", "no answer in 3 s")),
             (FileNotFoundError(errno.ENOENT, "No such file or directory"), ("unprobed", "ssh could not be started here: No such file or directory")),

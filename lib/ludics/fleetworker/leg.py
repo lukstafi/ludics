@@ -167,11 +167,6 @@ WHAT THE STATUS MEANS. The runner's, when the sentinel line was printed. Without
 an end: an ``EXECUTION LEG REFUSED`` line says why (1; 2 usage; the slot's own refusal status when
 the slot never started the runner), or ``EXECUTION LEG UNREACHABLE`` (4) that the box never answered
 or the connection dropped, with the runner perhaps started -- find out on the box before a retry.
-When no far pid was read at all (THE STOP's first line), that line is ``EXECUTION LEG UNREACHABLE
-<box>: `` and ``PRESTART`` (ludics#1475): ssh failed before the far shell spoke, which it does
-before it takes the worktree's lock. With the two copy failures before the far session (``PRE_START``)
-it is the pre-start set. ``execution conclude --unreached-leg`` reads that line, beside
-the box's own proof that no leg ever took the lock (execution.py's THE UNREACHED LEG).
 
 THE RECORD'S CHECKOUT (ludics-lite#749). A record that names a ``checkout`` (registry.py's THE
 CHECKOUT: the one checkout its conclusion reads, for a leg the far-side worktree) refuses a
@@ -1399,11 +1394,6 @@ say "the leg (pid $pid) has ended"
 # outlasts its wrapper's (WRAPPER's, whose nested per-run slot has NESTED's), and the leg waits LEG's
 # for the far stop's report, under bg-run.sh stop's BG_RUN, each from FLEET_RUNNER_GRACE.
 STOP_SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
-# The pre-start UNREACHABLE line's text after ``<box>: `` (WHAT THE STATUS MEANS, the header).
-PRESTART = "ssh failed before the far side announced itself (no far pid was read); check the box before running the leg again"
-CONTROL_UNCOPIED = "the control patch could not be copied; nothing ran"
-FILE_UNCOPIED = "the --file could not be copied; nothing ran"
-PRE_START = (PRESTART, CONTROL_UNCOPIED, FILE_UNCOPIED)  # the UNREACHABLE lines said before any far shell started
 ANNOUNCED = 1.0  # seconds a stop reads the far side's output for a pid line it has not yet consumed
 
 
@@ -1777,7 +1767,7 @@ def run_leg(cfg: Config, request: str, record: dict[str, Any], slot_flags: list[
         sent = put_file(cfg, box, control, f"{cfg.state}/leg-control/{pname}")
         if sent.rc != 0:
             if sent.unreachable:
-                cli.say(f"EXECUTION LEG UNREACHABLE {box}: {CONTROL_UNCOPIED}")
+                cli.say(f"EXECUTION LEG UNREACHABLE {box}: the control patch could not be copied; nothing ran")
                 return 4
             return refused(f"the control patch could not be copied to {box} (exit {sent.rc}); nothing ran")
     fname = ""
@@ -1787,7 +1777,7 @@ def run_leg(cfg: Config, request: str, record: dict[str, Any], slot_flags: list[
         sent = put_file(cfg, box, shipped, f"{cfg.state}/leg-files/{fname}")
         if sent.rc != 0:
             if sent.unreachable:
-                cli.say(f"EXECUTION LEG UNREACHABLE {box}: {FILE_UNCOPIED}")
+                cli.say(f"EXECUTION LEG UNREACHABLE {box}: the --file could not be copied; nothing ran")
                 return 4
             return refused(f"the --file could not be copied to {box} (exit {sent.rc}); nothing ran")
 
@@ -2027,11 +2017,6 @@ def stream(argv: list[str], script: str, box: str, token: str, *, local: bool,
         out.write(b"execution-leg: exit: %d\n" % sentinel)
         out.flush()
         return sentinel
-    if rc == 255 and not local and far_pid is None:
-        # THE PRE-START LINE (ludics#1475): no far pid was ever read, so ssh failed before the far
-        # shell reached its first line, which precedes the worktree lock and the runner.
-        cli.say(f"EXECUTION LEG UNREACHABLE {box}: {PRESTART}")
-        return 4
     if rc == 255 and not local:
         cli.say(
             f"EXECUTION LEG UNREACHABLE {box}: ssh failed or the connection dropped before the leg reported;"

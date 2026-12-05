@@ -536,8 +536,7 @@ running the leg again or calling it never started. What the caller decides and r
   Its status is the leg's, unchanged, and the last line on stdout is `execution-leg: exit:
   <status>`. Without that line nothing ran to an end. `EXECUTION LEG UNREACHABLE <box>` (4) is a
   box that never answered or a connection that dropped, the runner perhaps started: look on the
-  box before running it again. Its pre-start form concludes `not-launched` through `execution
-  conclude --unreached-leg <run-dir> --request <id>` (ludics#1475).
+  box before running it again.
 - **The backend pin.** A repository whose runner selects a GPU backend states how a command pins
   one, in `.github/fleet-leg`: OCANNL's are `pin-flag --expect-backend` and `pin-env
   OCANNL_BACKEND`. A leg that may hold the GPU (one that does not declare `--cpu`, a

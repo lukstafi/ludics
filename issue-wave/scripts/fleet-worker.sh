@@ -223,10 +223,6 @@
 #                          # read off the checkout; the verdict the run record's, else --verdict (no
 #                          # default); the record's dirty list, launch head and gone worktree go into
 #                          # the evidence, not a refusal (executions.md, Standing iteration reservation)
-#   fleet-worker.sh execution conclude --unreached-leg <run-dir> --request <id> [--box <box>]
-#                          # a leg whose ssh never reached its box (its bg-run rc=4, the leg's pre-start
-#                          # UNREACHABLE line, no worktree or leg lock on the box): not-launched
-#                          # (ludics#1475; the boundary: lib/ludics/fleetworker/execution.py)
 #   fleet-worker.sh execution tip-run <json-file> [--tip <branch>] [--base <branch>] --checkout <dir> [--id-prefix <prefix>] [--runs <dir>] [--cpu] [--full-loop] -- <command...>
 #                          # one integration-loop run (ludics-lite#615): yield to anything outstanding
 #                          # on the box but standing reservations, `execution run` the request (its
