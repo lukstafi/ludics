@@ -113,7 +113,8 @@ It exits 0 after a tick whatever its reads exited (each status is printed), 2 on
 THE DRIVER's lines (``wave drive``, wavedrive.py), printed only for a wave directory that has a
 driver's files: ``HEARTBEAT drive: running|not running`` (whether a process holds
 ``logs/drive.lock``) with the last line of ``logs/drive.log``, then one ``HEARTBEAT attention``
-line per record of ``logs/attention.jsonl`` not printed by an earlier heartbeat (a byte offset kept
+line (``<task> turn <n>[ session=<sid>]: <why> (<file>)``, as the driver's ``DRIVE ATTENTION``)
+per record of ``logs/attention.jsonl`` not printed by an earlier heartbeat (a byte offset kept
 in ``logs/attention.seen``; the first heartbeat prints every record there is). The sleep ends early
 when the attention file grows past that offset, so a turn the driver cannot answer wakes the
 coordinator within ``ATTENTION_POLL`` seconds, not at the next tick.
@@ -839,7 +840,9 @@ def driver_lines(wave: Wave, *, consume: bool = True) -> tuple[list[str], list[s
                     where = f" ({entry.get('file')})" if entry.get("file") else ""
                     t = entry.get("turn")
                     turn = "launch" if t == -1 else "deliver" if t == -2 else f"turn {t}"  # wavedrive.LAUNCH / DELIVER
-                    lines.append(f"HEARTBEAT attention {entry.get('task')} {turn}: {entry.get('why')}{where}")
+                    session = entry.get("session")
+                    sid = f" session={session}" if isinstance(session, str) and session else ""
+                    lines.append(f"HEARTBEAT attention {entry.get('task')} {turn}{sid}: {entry.get('why')}{where}")
             with open(seen, "w", encoding="ascii") as f:
                 f.write(f"{size}\n")
     return own, lines

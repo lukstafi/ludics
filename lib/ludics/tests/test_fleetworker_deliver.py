@@ -163,8 +163,8 @@ class WaveDeliver(DeliverCase):
 
             rc, out = self.once()
             self.assertEqual(rc, 0, out)
-            self.assertIn("DRIVE ATTENTION t42 turn 1: no marker this driver answers; the last line starts 'EXECUTION_REBIND'", out)
-            self.assertIn("DRIVE ATTENTION t42 deliver: deferred delivery t42-1 superseded:", out)
+            self.assertIn(f"DRIVE ATTENTION t42 turn 1 session={self.session}: no marker this driver answers; the last line starts 'EXECUTION_REBIND'", out)
+            self.assertIn(f"DRIVE ATTENTION t42 deliver session={self.session}: deferred delivery t42-1 superseded:", out)
             self.assertIn("EXECUTION_REBIND", out)
             self.assertEqual(self.load_delivery("t42-1")["status"], "superseded")
             self.assertFalse(any(c[0] == "unstick" for c in self.calls), "stale message must never reach unstick")
@@ -172,7 +172,7 @@ class WaveDeliver(DeliverCase):
             # Heartbeat renders turn=-2 as `deliver`, not `turn -2`.
             open(os.path.join(self.wavedir, "logs", "drive.lock"), "a").close()
             _, att = wave.driver_lines(wave.load_wave(self.path, "heartbeat"), consume=True)
-            self.assertTrue(any(line.startswith("HEARTBEAT attention t42 deliver: deferred delivery t42-1 superseded:") for line in att), att)
+            self.assertTrue(any(line.startswith(f"HEARTBEAT attention t42 deliver session={self.session}: deferred delivery t42-1 superseded:") for line in att), att)
 
     def test_registry_rebind_on_same_turn_supersedes_stale_message_and_allows_fresh_reply(self) -> None:
         """Same-turn execution rebind in registry catches stale SHA even when worker turn did not advance."""
@@ -190,7 +190,7 @@ class WaveDeliver(DeliverCase):
             self.registry[0]["state"] = "concluded"
             rc, out = self.once()
             self.assertEqual(rc, 0, out)
-            self.assertIn("DRIVE ATTENTION t42 deliver: deferred delivery t42-1 superseded:", out)
+            self.assertIn(f"DRIVE ATTENTION t42 deliver session={self.session}: deferred delivery t42-1 superseded:", out)
             self.assertIn("bound commit changed", out)
             self.assertEqual(self.load_delivery("t42-1")["status"], "superseded")
             self.assertFalse(any(c[0] == "unstick" for c in self.calls))
@@ -551,7 +551,7 @@ class WaveDeliver(DeliverCase):
             self.rows = [row("t42", state="dropped")]
             rc, out, _ = captured(wavedrive.cmd_turn, self.cfg, [self.path, "t42"])
             self.assertEqual(rc, 0, out)
-            self.assertIn("DRIVE ATTENTION t42 deliver: deferred delivery t42-1 superseded:", out)
+            self.assertIn(f"DRIVE ATTENTION t42 deliver session={self.session}: deferred delivery t42-1 superseded:", out)
             self.assertEqual(self.load_delivery("t42-1")["status"], "superseded")
 
             # Interrupted success journal: drive.jsonl has answered for t42-2 while JSON is still `delivering`.
