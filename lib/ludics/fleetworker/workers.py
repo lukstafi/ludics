@@ -512,28 +512,30 @@ def cmd_log(cfg: Config, args: list[str]) -> int:
 # --- unstick, close ------------------------------------------------------------------------------
 
 
-def worker_repo(cfg: Config, verb: str, box: str, name: str, lost: int | None = None) -> tuple[int, str]:
-    """(0, the GitHub repository the worker's record names, or "" for no record or one from before
-    the field) for the lease gate, or (status, "") with its line printed: 4 the box did not answer,
-    1 a record that could not be read or names no owner/repo -- never "" for those, which any lease
-    would admit (ludics#1459). A caller with no lease at all still gets the gate's own refusal and
-    status (THE LOST LEASE STATUS) first, as it would for a record that reads."""
+def worker_repo(cfg: Config, verb: str, box: str, name: str, lost: int | None = None) -> tuple[int, str, str]:
+    """(0, the GitHub repository the worker's record names or "" for no record or one from before
+    the field, the record's ``target_repo=`` line as read) for the lease gate and the far side's
+    re-check of it under the worker's lock; or (status, "", "") with its line printed: 4 the box did
+    not answer, 1 a record that could not be read or names no owner/repo -- never "" for those,
+    which any lease would admit (ludics#1459). Before either, a caller with no lease at all gets the
+    gate's own refusal and status (THE LOST LEASE STATUS), as it did before the record was read."""
     label = f"{box}/{name}"
     done = run_on(cfg, box, prelude(cfg, box) + farside.RECORD_TARGET, [name], capture=True)
-    if done.unreachable:
-        return _unreachable(f"{verb} UNREACHABLE {label}"), ""
-    said = substitution(done.out)
-    if done.rc == 0 and (not said or REPOSITORY.fullmatch(said)):
-        return 0, said
+    line = "" if done.unreachable else substitution(done.out)
+    repo = line.removeprefix("target_repo=")
+    if done.rc == 0 and (not line or (repo != line and REPOSITORY.fullmatch(repo))):
+        return 0, repo.lower(), line
     rc = anchor_gate(cfg, verb, label, True, lost)
     if rc != 0:
-        return rc, ""
+        return rc, "", ""
+    if done.unreachable:
+        return _unreachable(f"{verb} UNREACHABLE {label}"), "", ""
     if done.rc != 0:
-        cli.say(f"{verb} REFUSED {label}: cannot read the worker's record for its repository (exit {done.rc}): {said}")
+        cli.say(f"{verb} REFUSED {label}: cannot read the worker's record for its repository (exit {done.rc}): {line}")
     else:
-        cli.say(f"{verb} REFUSED {label}: the worker's record names the repository {shlex.quote(said)}, not an owner/repo"
+        cli.say(f"{verb} REFUSED {label}: the worker's record names the repository {shlex.quote(repo)}, not an owner/repo"
                 " -- the lease holding it cannot be told")
-    return 1, ""
+    return 1, "", ""
 
 
 def cmd_unstick(cfg: Config, args: list[str]) -> int:
@@ -598,7 +600,7 @@ def cmd_unstick(cfg: Config, args: list[str]) -> int:
     mid = gen_uuid()
     rid = gen_uuid() if interrupt else ""
     label = f"{box}/{name}"
-    rc, target = worker_repo(cfg, "UNSTICK", box, name, lost_status(cfg.lease_loss_status))
+    rc, target, line = worker_repo(cfg, "UNSTICK", box, name, lost_status(cfg.lease_loss_status))
     if rc != 0:
         return rc
     rc = anchor_gate(cfg, "UNSTICK", label, True, lost_status(cfg.lease_loss_status), repo=target)
@@ -623,7 +625,7 @@ def cmd_unstick(cfg: Config, args: list[str]) -> int:
     # given: the unstick named its CLI args (`--`, even with none after it), which replace the
     # recorded ones; without it a resume reuses the launch's (ludics#539).
     done = run_on(cfg, box, script, [name, "1" if kill else "0", when, mid, dwait, rid, "1" if given else "0",
-                                     exp_session, exp_resumes, exp_results, *extra])
+                                     exp_session, exp_resumes, exp_results, line, *extra])
     if done.unreachable:
         return _unreachable(f"UNSTICK UNREACHABLE {box}/{name}")
     if done.rc == 0:
@@ -642,13 +644,13 @@ def cmd_close(cfg: Config, args: list[str]) -> int:
     cwait = knob(cfg, "FLEET_CLOSE_WAIT", "60")
     if not _DIGITS.fullmatch(cwait):
         die("close: FLEET_CLOSE_WAIT must be a number of seconds")
-    rc, target = worker_repo(cfg, "CLOSE", box, name)
+    rc, target, line = worker_repo(cfg, "CLOSE", box, name)
     if rc != 0:
         return rc
     rc = anchor_gate(cfg, "CLOSE", f"{box}/{name}", True, repo=target)
     if rc != 0:
         return rc
-    done = run_on(cfg, box, prelude(cfg, box) + farside.VERDICT + farside.CLOSE, [name, cwait])
+    done = run_on(cfg, box, prelude(cfg, box) + farside.VERDICT + farside.CLOSE, [name, cwait, line])
     if done.unreachable:
         return _unreachable(f"CLOSE UNREACHABLE {box}/{name}")
     return done.rc
