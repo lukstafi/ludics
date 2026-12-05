@@ -36,7 +36,7 @@ absence (a tip with no run of its own, past the grace) reports an older commit's
 judges no merge the tip added. Which source judges a tip whose workflow no longer runs on push is
 said in SKILL.md's *Base gate*. Two pushes racing into a workflow's concurrency group can leave the
 tip with only a `cancelled` run; `base --wait` reads that as no verdict, never green, and names
-the `rerun tip` command that puts the tip back in line.
+the `rerun tip` that puts the tip back in line.
 
 ### The cc loop owns a slot of a pinned home box and yields only to measurement
 
@@ -79,9 +79,9 @@ Only a red there takes the path below: a run that predates the merged fix of a k
 not a regression to re-prove. Without such a merge, in order:
 1. **Rerun the failed jobs once**, to rule out a flake. For a CI red: `pr-review.sh rerun tip
    <owner/repo> <branch> <run id>` (`--all` when the report names no failed job, a startup
-   failure). The rerun is a new attempt, so judge that attempt and not the red already read: once
-   the listing its output names shows the attempt gone up, await it with `pr-review.sh retry run
-   watch <owner/repo>#<run id>`. Green, it was a
+   failure). Once its listing shows the new attempt, await it with `pr-review.sh retry run watch
+   <owner/repo>#<run id>`. A tip that moves past the red, before the rerun or its new attempt,
+   ends this step: `base --wait` judges the current tip, and launches stay halted. Green, it was a
    flake: `resume-launches` on the integration loop's next green verdict, which is about the
    CURRENT tip by the rule above (the tip's own run, or an integration record at it), so every
    merge landed meanwhile is in it. **A local cc-loop run reruns only what failed** (the GPU

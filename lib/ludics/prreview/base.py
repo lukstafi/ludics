@@ -39,7 +39,7 @@ a disabled one (``disabled_manually``, ``disabled_inactivity``, ...) can create 
 no verdict to wait for and is no newcomer; one whose ``state`` is missing counts as active.
 (``--last-green`` still reads every workflow: its question is about runs already made.)
 A workflow whose newest run is the tip's own, completed ``cancelled`` (two pushes raced into its
-concurrency group), with no judged run of the tip under it and not released by ``--advisory-red``,
+concurrency group), with no judged run of the tip in the rows read and not released by ``--advisory-red``,
 gets a note naming the budgeted whole-run re-run of that run, ``rerun tip`` (rerun.py, #1489):
 nothing else will judge the tip.
 
@@ -2017,10 +2017,14 @@ class Wait:
             stopped_note = ""
             # #1489: the tip's newest run of the workflow, completed and cancelled (two pushes raced
             # into its concurrency group), with nothing later in flight and no judged run of the tip
-            # under it: only a re-run of it judges the tip, so the report names the budgeted command.
+            # anywhere in the rows read (a branch reset back to an older SHA leaves that commit's
+            # judged run below another commit's): only a re-run of it judges the tip, so the report
+            # names the budgeted command.
             tip_rerun = ""
             if (status == "completed" and tip and f.csha == tip and f.concl == "cancelled"
-                    and f.vsha != tip and f.crun and not released):
+                    and f.crun and not released
+                    and not any(r.wid == f.wfid and r.head_sha == tip and r.status == "completed"
+                                and r.conclusion in _JUDGED for r in raw)):
                 tip_rerun = (f"           (the tip's own run was cancelled; put the tip back in line with:"
                              f" {tip_whole_run_advice(f.crun, repo, branch)})\n")
             crun, cattempt = f.crun, f.cattempt

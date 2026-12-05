@@ -1279,7 +1279,11 @@ class AdvisoryStopped(unittest.TestCase):
             ("a later run in flight", world(C, runs({"status": "in_progress", "conclusion": None, "head_sha": C},
                                                     {"conclusion": "cancelled", "head_sha": C})), False),
             ("a judged run of the tip under it", world(C, runs({"conclusion": "cancelled", "head_sha": C},
-                                                               {"conclusion": "success", "head_sha": C})), False)]
+                                                               {"conclusion": "success", "head_sha": C})), False),
+            # The branch reset back to C: another commit's judged run sits between.
+            ("a judged run of the tip further down", world(C, runs({"conclusion": "cancelled", "head_sha": C},
+                                                                   {"conclusion": "success", "head_sha": B},
+                                                                   {"conclusion": "success", "head_sha": C})), False)]
         for name, answers, advisory in quiet:
             with self.subTest(name):
                 _, out, _, _ = self._base(answers, advisory=advisory)

@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from unittest import mock
 
 from ludics import cli, proc
-from ludics.prreview import rerun
+from ludics.prreview import base, rerun
 from ludics.prreview.budget import Budget
 from ludics.prreview.clock import FuncClock
 from ludics.prreview.core import Config, GhSession
@@ -25,8 +25,8 @@ HEAD = "0123456789abcdef0123456789abcdef01234567"
 
 
 def row(rid: str, status: str = "completed", conclusion: str = "failure", attempt: str = "1",
-        created: str = "2026-11-11T20:00:00Z", name: str = "ci") -> str:
-    return f"{created}\t{rid}\t{name}\tpull_request\t{status}\t{conclusion}\t{attempt}"
+        created: str = "2026-11-11T20:00:00Z", name: str = "ci", event: str = "pull_request") -> str:
+    return f"{created}\t{rid}\t{name}\t{event}\t{status}\t{conclusion}\t{attempt}"
 
 
 @dataclass
@@ -260,7 +260,7 @@ class Rerun(unittest.TestCase):
             (row("101", conclusion="skipped"), ["101"], "it concluded skipped, so no job of it failed"),
             (row("101", conclusion="action_required"), ["101"], "it concluded action_required, which a re-run of failed jobs does not answer"),
             (row("101", conclusion="stale"), ["101"], "it concluded stale, which a re-run"),
-            (row("101") + "\n" + row("102", conclusion="success"), ["101", "102"], "run 102 (ci): it concluded success"),
+            (row("101") + "\n" + row("102", conclusion="success", event="push"), ["101", "102"], "run 102 (ci): it concluded success"),
         )
         for runs, ids, why in cases:
             gh = Gh(runs=runs)
@@ -290,7 +290,7 @@ class Rerun(unittest.TestCase):
             (row("101"), ["999"], "run 999 is not a workflow run of o/r#7's head"),
             (row("101", "in_progress", "pending"), ["101"], "it is in_progress"),
             (row("101", conclusion="success"), ["101"], "it concluded success"),
-            (row("101") + "\n" + row("102", conclusion="success"), ["101", "102"], "run 102 (ci): it concluded success"),
+            (row("101") + "\n" + row("102", conclusion="success", event="push"), ["101", "102"], "run 102 (ci): it concluded success"),
         ):
             gh = Gh(runs=runs)
             rc, out, err = rerun_with(gh, "7", *ids, "--all")
@@ -304,7 +304,7 @@ class Rerun(unittest.TestCase):
     def test_tip_reruns_a_run_of_the_branch_tip(self) -> None:
         for branch, encoded in (("main", "main"), ("claude/w 1", "claude/w%201")):
             for flags, sent in (([], ["--failed"]), (["--all"], [])):
-                gh = Gh(runs=row("101", conclusion="cancelled"))
+                gh = Gh(runs=row("101", conclusion="cancelled", event="push"))
                 rc, out, err = rerun_with(gh, "tip", "o/r", branch, "101", *flags)
                 with self.subTest(branch=branch, flags=flags):
                     self.assertEqual(rc, 0, out + err)
@@ -317,13 +317,18 @@ class Rerun(unittest.TestCase):
                     self.assertIn(f"rerun o/r {branch} @{HEAD[:8]}: run 101 (ci, cancelled, attempt 1):", out)
                     self.assertIn(f"once `pr-review.sh rerun tip o/r {shlex.quote(branch)}` lists run 101 at attempt 2"
                                   f" (or the tip has moved), await the verdict with:"
-                                  f" pr-review.sh base o/r {shlex.quote(branch)} --wait", out)
+                                  f" pr-review.sh --repo o/r base {shlex.quote(branch)} --wait", out)
+                    # The follow-up names o/r whatever REPO says: base reads its words after --repo.
+                    words = shlex.split(out.split("await the verdict with: ", 1)[1].splitlines()[0])
+                    self.assertEqual(words[:3], ["pr-review.sh", "--repo", "o/r"])
+                    parsed = base.parse_args(words[4:], words[2], base.load_knobs({}))
+                    self.assertEqual((parsed.repo, parsed.branch, parsed.wait_for > 0), ("o/r", branch, True))
                     self.assertEqual(out.splitlines()[-1], f"rerun: head={HEAD} sent=1")
-        gh = Gh(runs=row("101", conclusion="cancelled"))
+        gh = Gh(runs=row("101", conclusion="cancelled", event="push"))
         rc, out, err = rerun_with(gh, "tip", "o/r", "main")
         self.assertEqual(rc, 0, out + err)
         self.assertIn("1 workflow run(s) on the tip; none re-run", out)
-        self.assertIn("  run 101  ci  (pull_request)  completed/cancelled  attempt 1  re-runnable", out)
+        self.assertIn("  run 101  ci  (push)  completed/cancelled  attempt 1  re-runnable", out)
         self.assertEqual(gh.sent(), [])
 
     def test_tip_refuses_a_run_that_is_not_the_tips_before_any_write(self) -> None:
@@ -334,7 +339,7 @@ class Rerun(unittest.TestCase):
             ("one of two ids", HEAD, ["101", "999"], "run 999 is not a workflow run"),
             ("a green run of the tip", HEAD, ["102"], "run 102 (ci): it concluded success"),
         ):
-            gh = Gh(runs=row("101", conclusion="cancelled") + "\n" + row("102", conclusion="success"),
+            gh = Gh(runs=row("101", conclusion="cancelled", event="push") + "\n" + row("102", conclusion="success", event="push"),
                     tip=proc.Completed(0, tip + "\n", ""))
             rc, out, err = rerun_with(gh, "tip", "o/r", "main", *ids, "--all")
             with self.subTest(name):
@@ -360,7 +365,7 @@ class Rerun(unittest.TestCase):
         for name, tip in (("a 502", proc.Completed(1, "", "gh: Bad Gateway (HTTP 502)\n")),
                           ("no such branch", proc.Completed(1, "", "gh: Not Found (HTTP 404)\n")),
                           ("no full SHA", proc.Completed(0, "-\n", ""))):
-            gh = Gh(runs=row("101", conclusion="cancelled"), tip=tip)
+            gh = Gh(runs=row("101", conclusion="cancelled", event="push"), tip=tip)
             rc, out, err = rerun_with(gh, "tip", "o/r", "main", "101")
             with self.subTest(name):
                 self.assertEqual(rc, 3, out + err)
@@ -392,7 +397,7 @@ class Rerun(unittest.TestCase):
         for runs, ids, why in (
             (row("101", "in_progress", "pending"), ["999"], "run 999 is not a workflow run of o/r#7's head 01234567"),
             (row("101"), ["101"], "run 101 (ci): it is completed/failure, so there is nothing to cancel"),
-            (row("101", conclusion="cancelled"), ["101"], "it is completed/cancelled, so there is nothing to cancel"),
+            (row("101", conclusion="cancelled", event="push"), ["101"], "it is completed/cancelled, so there is nothing to cancel"),
             (row("101", "in_progress", "pending") + "\n" + row("102", "unknown", "pending"), ["101", "102"],
              "run 102 (ci): its status reads unknown, which is not a status of a run in flight"),
             (row("101", "in_progress", "pending") + "\n" + row("102"), ["101", "102"], "run 102 (ci): it is completed"),

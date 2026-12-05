@@ -89,7 +89,7 @@ to judge). It does not cancel (``cancel`` is refused before
 any read: a run in flight at the tip is the branch's answer to come), and it has no recovery reads
 (``jobs``, ``failed-jobs``, ``job-log``, ``wait``), which revalidate a PR's head. Not read: whether
 the tip moves between the read and the write (the next ``base`` judges the new tip). The verdict
-of its re-run is ``base <owner/name> <branch> --wait``'s to read.
+of its re-run is ``--repo <owner/name> base <branch> --wait``'s to read.
 
 THE BUDGET. All calls are own calls (``GhSession.retry``): the PR head, its runs,
 jobs and logs (reads), and each re-run or cancel (a write). Except for the read-only ``wait`` observer
@@ -235,7 +235,8 @@ def run(session: GhSession, args: list[str]) -> int:
         repo, branch = args[1], args[2]
         label = f"{repo} {branch}"
         lister = f"pr-review.sh rerun tip {shlex.quote(repo)} {shlex.quote(branch)}"
-        verdict = f"pr-review.sh base {shlex.quote(repo)} {shlex.quote(branch)} --wait"
+        # The repository as ``--repo``: ``base``'s own first slashed word is a branch once REPO is set.
+        verdict = f"pr-review.sh --repo {shlex.quote(repo)} base {shlex.quote(branch)} --wait"
         head = session.retry("read", ["api", f"repos/{repo}/git/ref/heads/{encode_ref(branch)}", "--jq", REF_JQ])
         if not isinstance(head, GhOk) or not FULL_SHA.fullmatch(head.stdout):
             _unread(session, f"{repo} {branch}'s tip")
