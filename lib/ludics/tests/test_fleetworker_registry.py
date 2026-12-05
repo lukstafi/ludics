@@ -1668,6 +1668,88 @@ class HaltTriage(RegistryCase):
         self.assertEqual(rc, 0, err)
 
 
+class AppointedTriage(RegistryCase):
+    """THE APPOINTED TRIAGE (ludics#1476): a triage pinned to the halt it was appointed under, resolved
+    at each reservation against the halt standing then."""
+
+    BOXES = "mac rog tuf"
+
+    def halt(self, generation: str = "h1") -> None:
+        with open(os.path.join(self.root, "HALT"), "w") as f:
+            f.write(f"2026-12-05T00:00:00Z id={generation} cc red at abc, owner t1\n")
+
+    def resume(self) -> None:
+        os.remove(os.path.join(self.root, "HALT"))
+
+    def appointed(self, identity: str, host: str, worker: str = "t1", halt: object = "h1",
+                  action: str = "run", boxes: tuple[str, ...] = ("mac", "rog"), **extra: object) -> tuple[int, Any, str]:
+        payload = request(identity, worker=worker, execution_host=host, triage_reason="owner of red abc", **extra)
+        payload["triage_boxes"] = list(boxes)
+        payload["triage_halt"] = halt
+        return self.call(action, payload, boxes=self.BOXES)
+
+    def test_under_its_halt_it_is_the_halts_triage(self) -> None:
+        self.halt()
+        rc, out, err = self.appointed("t1-mac", "mac", standing=True)
+        self.assertEqual(rc, 0, err)
+        self.assertEqual((out["halt_identity"], out["triage_boxes"], out["request"]["triage_reason"]),
+                         ("h1", ["mac", "rog"], "owner of red abc"))
+        self.assertNotIn("triage_halt", out, "the mark resolves to THE HALT'S TRIAGE's shapes; nothing of it is stored")
+        self.assertNotIn("triage_halt", out["request"])
+        rc, out, err = self.appointed("t1-rog", "rog")
+        self.assertEqual((rc, out and out["halt_identity"]), (0, "h1"), err)
+        # The halt still refuses everyone else: an ordinary request, and another appointee.
+        rc, _, err = self.call("run", request("o", execution_host="tuf"), boxes=self.BOXES)
+        self.assertEqual((rc, "launches halted; ordinary reservations refused" in err), (1, True))
+        rc, _, err = self.appointed("t2-tuf", "tuf", worker="t2", boxes=("tuf",))
+        self.assertEqual((rc, "the halt's triage has one owner, so worker t2 is refused" in err), (1, True))
+
+    def test_with_no_halt_it_is_an_ordinary_request(self) -> None:
+        rc, out, err = self.appointed("t1-rog", "rog")
+        self.assertEqual(rc, 0, err)
+        self.assertNotIn("triage_reason", out["request"])
+        for key in ("halt_identity", "triage_boxes", "triage_halt"):
+            self.assertNotIn(key, out)
+        self.assertNotIn("triage_boxes", out["history"][0]["data"])
+        # A retry follows its record: an ordinary one stays ordinary once a halt stands.
+        self.halt()
+        self.assertEqual(self.appointed("t1-rog", "rog", action="reserve")[0], 0)
+
+    def test_after_the_lift_the_owners_work_goes_on(self) -> None:
+        self.halt()
+        self.assertEqual(self.appointed("t1-mac", "mac", standing=True)[0], 0)
+        self.resume()
+        rc, out, err = self.appointed("t1-rog", "rog")
+        self.assertEqual(rc, 0, err)
+        self.assertNotIn("halt_identity", out)
+        # A retry of the triage record keeps its triage, its halt ended or not.
+        self.assertEqual(self.appointed("t1-mac", "mac", standing=True, action="reserve")[0], 0)
+
+    def test_under_another_halt_it_is_refused(self) -> None:
+        self.halt("h2")
+        rc, _, err = self.appointed("t1-rog", "rog")
+        self.assertEqual(rc, 1)
+        self.assertIn("the triage was appointed under halt h1, but the standing halt is h2", err)
+        self.assertEqual(self.call("list", {})[1], [], "a refusal writes nothing")
+
+    def test_a_retry_of_another_halts_triage_is_refused(self) -> None:
+        self.halt()
+        self.assertEqual(self.appointed("t1-rog", "rog", action="reserve")[0], 0)
+        rc, _, err = self.appointed("t1-rog", "rog", halt="h0", action="reserve")
+        self.assertEqual(rc, 1)
+        self.assertIn("already names a triage of halt h1, not of halt h0", err)
+
+    def test_the_marks_shape(self) -> None:
+        self.halt()
+        payload = request("bare", execution_host="rog") | {"triage_halt": "h1"}
+        rc, _, err = self.call("run", payload, boxes=self.BOXES)
+        self.assertEqual((rc, "triage_halt is only for a triage_reason reservation" in err), (1, True))
+        for bad in ("", " ", 7, None):
+            with self.subTest(bad=bad):
+                rc, _, err = self.appointed("t1-rog", "rog", halt=bad)
+                self.assertEqual((rc, "must be a halt generation" in err), (1, True))
+
+
 class LoopRunUnderHalt(RegistryCase):
     """THE LOOP RUN UNDER A HALT (ludics#1044): a halt admits `execution tip-run`'s marked loop runs,
     the verdict it waits for, and nothing else it refused before."""

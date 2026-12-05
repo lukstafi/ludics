@@ -77,7 +77,7 @@ from ludics import cli
 from ludics.fleetworker.config import Config
 from ludics.fleetworker.execution import field, listing, records_of
 from ludics.fleetworker.identity import die
-from ludics.fleetworker.lease import anchor_gate
+from ludics.fleetworker.lease import anchor_gate, pinned_red_reason
 from ludics.fleetworker.transport import err, run, substitution
 
 BASE_ABSENT_GRACE = 300
@@ -423,13 +423,15 @@ def base_gate(cfg: Config, target: str, branch: str, force: bool, reason: str, e
     return base_read(cfg, target, branch, force, reason, expected, no_wait=True).rc
 
 
-GATE_USAGE = "gate: expected --target-repo <owner/repo> [--base-branch <branch>] [--wait <seconds> | --no-wait] [--force]"
+GATE_USAGE = ("gate: expected --target-repo <owner/repo> [--base-branch <branch>] [--wait <seconds> | --no-wait]"
+              " [--force [--allow-red-base <reason> [--triage-halt <halt id>]]]")
 REREAD = "FLEET_GATE_REREAD_INTERVAL"
 
 
 def cmd_gate(cfg: Config, args: list[str]) -> int:
     started = time.monotonic()
     force, target, branch, reason, wait = False, "", "", "", 0
+    triage_halt = ""  # waveprep.py's THE TRIAGE OWNER: the halt a native owner was appointed under
     no_wait = False
     i = 0
     while i < len(args):
@@ -441,6 +443,11 @@ def cmd_gate(cfg: Config, args: list[str]) -> int:
             i += 1
         elif arg == "--force":
             force = True
+        elif arg == "--triage-halt":
+            if i + 1 >= len(args) or not args[i + 1].strip():
+                die("gate: --triage-halt <the halt's id> required")
+            triage_halt = args[i + 1]
+            i += 1
         elif arg == "--no-wait":
             no_wait = True
         elif arg == "--wait":
@@ -461,13 +468,20 @@ def cmd_gate(cfg: Config, args: list[str]) -> int:
         i += 1
     if no_wait and wait:
         die("gate: --no-wait cannot be combined with --wait")
+    if triage_halt and not (force and reason):
+        die("gate: --triage-halt is a triage owner's, with --force --allow-red-base <reason>")
+    # A triage owner's halt gates admit only the halt it was appointed under, and its red base only
+    # while that halt stands (registry.py's THE APPOINTED TRIAGE); --force lifts no other halt.
+    halt_force = force and not triage_halt
     interval = cfg.env.get(REREAD) or str(BASE_POLL_INTERVAL)
     if not re.fullmatch(r"[0-9]{1,6}", interval):
         die(f"gate: {REREAD} must be a whole number of seconds")
     pause = int(interval)
-    rc = anchor_gate(cfg, "GATE", "native-worker", force, repo=target)
+    rc = anchor_gate(cfg, "GATE", "native-worker", halt_force, repo=target, triage_halt=triage_halt)
     if rc != 0:
         return rc
+    if triage_halt:
+        reason = pinned_red_reason(cfg, "GATE", "native-worker", triage_halt, reason)
     where = f"{target} {branch or 'default branch'}"
     reads = 0
     while True:
@@ -478,7 +492,7 @@ def cmd_gate(cfg: Config, args: list[str]) -> int:
         if not (wait and read.pending):
             return 4 if no_wait and read.pending else 1
         # The halt and the lease before every pause (THE WAIT): a halt never waits out a deadline.
-        rc = anchor_gate(cfg, "GATE", "native-worker", force, repo=target)
+        rc = anchor_gate(cfg, "GATE", "native-worker", halt_force, repo=target, triage_halt=triage_halt)
         if rc != 0:
             return rc
         # No re-read starts at or past the deadline: not one the pause would put there, and not one
@@ -496,4 +510,4 @@ def cmd_gate(cfg: Config, args: list[str]) -> int:
                 f" the last refused: {read.why}"
             )
             return 1
-    return anchor_gate(cfg, "GATE", "native-worker", force, repo=target)
+    return anchor_gate(cfg, "GATE", "native-worker", halt_force, repo=target, triage_halt=triage_halt)

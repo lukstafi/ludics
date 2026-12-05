@@ -45,6 +45,56 @@ class HaltUnread(unittest.TestCase):
                     self.assertFalse(os.path.exists(os.path.join(tmp, "missing")))
 
 
+class TriagePin(unittest.TestCase):
+    """registry.py's THE APPOINTED TRIAGE at the anchor gate (ludics#1476): a triage halt admits past
+    the halt of that generation only, and the triage read names the standing halt's generation."""
+
+    def anchor(self, tmp: str, script: str, *args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(["/bin/bash", "-c", script, "bash", *args], env={**os.environ, "ANCHOR_STATE": tmp, "BOX": "test"},
+                              capture_output=True, text=True, check=False)
+
+    def test_the_pin_and_the_read(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="ludics-halt.") as tmp:
+            os.makedirs(os.path.join(tmp, "leases", "l1"))
+            with open(os.path.join(tmp, "leases", "l1", "lease"), "w", encoding="utf-8") as f:
+                f.write("host=test\ntoken=mine\nsince=now\nrepo=o/r\n")
+            wave_halt = os.path.join(tmp, "leases", "l1", "HALT")
+            gate_args = ["LAUNCH", "test", "0", "mine", "1", "o/r"]
+            read = lease.ANCHOR_GATE + lease.TRIAGE_READ
+            read_args = ["WAVE PREP", "t1", "1", "mine", "1", "o/r"]
+            # No halt: the pin passes as an unpinned gate does, and the read refuses.
+            self.assertEqual(self.anchor(tmp, lease.ANCHOR_GATE, *gate_args, "h1").returncode, 0)
+            done = self.anchor(tmp, read, *read_args)
+            self.assertEqual((done.returncode, "no halt stands" in done.stdout), (1, True), done.stdout)
+            with open(wave_halt, "w", encoding="utf-8") as f:
+                f.write("2026-12-05T00:00:00Z id=h1 cc red at abc\n")
+            done = self.anchor(tmp, read, *read_args)
+            self.assertEqual((done.returncode, done.stdout), (0, "TRIAGE HALT h1\n"))
+            self.assertEqual(self.anchor(tmp, lease.ANCHOR_GATE, *gate_args, "h1").returncode, 0, "its own halt admits it")
+            for pin, why in (("", "launches halted --"), ("h0", "appointed under halt h0, not this one")):
+                with self.subTest(pin=pin):
+                    done = self.anchor(tmp, lease.ANCHOR_GATE, *gate_args, pin)
+                    self.assertEqual((done.returncode, why in done.stdout), (1, True), done.stdout)
+            # A fleet-wide halt over the wave's is another generation: the pin refuses it.
+            with open(os.path.join(tmp, "HALT"), "w", encoding="utf-8") as f:
+                f.write("2026-12-05T01:00:00Z id=f1 anchor down\n")
+            done = self.anchor(tmp, lease.ANCHOR_GATE, *gate_args, "h1")
+            self.assertEqual((done.returncode, "halted fleet-wide, and the triage was appointed under halt h1" in done.stdout),
+                             (1, True), done.stdout)
+            self.assertEqual(self.anchor(tmp, read, *read_args).stdout, "TRIAGE HALT f1\n")
+            generation = self.anchor(tmp, lease.HALT_GENERATION, "mine")
+            self.assertEqual(generation.stdout, "halt=f1\n", "the halt that stops the caller: the fleet-wide one")
+            # A legacy marker names no generation a triage can pin.
+            with open(os.path.join(tmp, "HALT"), "w", encoding="utf-8") as f:
+                f.write("2026-01-01T00:00:00Z legacy reason\n")
+            done = self.anchor(tmp, read, *read_args)
+            self.assertEqual((done.returncode, "has no id (a legacy marker)" in done.stdout), (1, True), done.stdout)
+            self.assertEqual(self.anchor(tmp, lease.HALT_GENERATION, "mine").stdout, "halt=\n")
+            os.remove(os.path.join(tmp, "HALT"))
+            os.remove(wave_halt)
+            self.assertEqual(self.anchor(tmp, lease.HALT_GENERATION, "mine").stdout, "halt=none\n")
+
+
 class AdvisoryRedFile(unittest.TestCase):
     def test_the_jobs_and_their_commits_in_the_checkers_order(self) -> None:
         text = (

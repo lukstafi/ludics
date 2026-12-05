@@ -829,7 +829,16 @@ two kinds of record:
   was admitted, keep the first and retry the second, never roll it back. To change the list,
   conclude the triage's records: once none is outstanding, the next triage request founds a new
   one. The registry does not check that the owner is the board's named triage worker: hold it
-  to that, so the exception is never a general bypass for ordinary work.
+  to that, so the exception is never a general bypass for ordinary work. The kit appoints the
+  owner once: `wave prep --triage "<reason>" [--triage-boxes <box,...>]` reads the halt's id and
+  writes `triage_reason`, `triage_boxes` and `"triage_halt": "<id>"` into the task's standing
+  payloads, its `execution assign` base (which `execution windows-witness` reads too) and its
+  launch record, so prep, `wave launch`, the driver's assignments and the witness reserve under
+  the halt with no hand edit. The registry admits a payload carrying `triage_halt` as that halt's
+  triage, as an ordinary request once no halt stands, and refuses it under any other halt
+  (registry.py's THE APPOINTED TRIAGE). Name in `--triage-boxes` every box beyond the task's own
+  standing ones that its later legs or its witness's Linux host will use: the list is fixed at
+  the first record.
 - **The coordinator's own loop run.** A reservation `execution tip-run` makes is admitted, its
   dispatch evidence naming the halt and quoting its reason, and it is no member of the triage.
   So a loop's run at the tip, or its flake rerun at the red SHA (for the cc loop a targeted

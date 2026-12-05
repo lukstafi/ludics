@@ -188,6 +188,42 @@ class StandingLaunch(unittest.TestCase):
                     if want == 4:
                         self.assertNotIn("LAUNCH REFUSED", output.getvalue())
 
+    def test_a_triage_owners_launch_keeps_its_halt_gates_pinned(self) -> None:
+        """--triage-halt (waveprep.py's THE TRIAGE OWNER): --force admits the red base, and the three
+        halt gates stay, each admitting only the appointment's halt (lease.py's ANCHOR_GATE)."""
+        cfg = load_config(SCRIPT, {"FLEET_LOCAL_BOX": "box"}, host="box")
+        base = ["local", "w", "--target-repo", "o/r", "--kind", "codex", "--cwd", "/checkout"]
+        for extra in (["--triage-halt", "h1"], ["--force", "--triage-halt", "h1"],
+                      ["--allow-red-base", "red", "--triage-halt", "h1"], ["--force", "--allow-red-base", "red", "--triage-halt", " "]):
+            with self.subTest(extra=extra), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(cli.Exit) as caught:
+                workers.cmd_launch(cfg, [*base, "--brief", "/b", *extra])
+            self.assertEqual(caught.exception.rc, 2)
+
+        def far(*args: object, **kwargs: object) -> Done:
+            return Done(0, "notice: reused\n/checkout\n" if str(args[2]).endswith(farside.LAUNCH_PREPARE) else "")
+
+        for extra, halt_force, pin, standing, red in (
+                (["--force", "--allow-red-base", "red", "--triage-halt", "h1"], False, "h1", "red", "red"),
+                (["--force", "--allow-red-base", "red", "--triage-halt", "h1"], False, "h1", "", ""),
+                (["--force", "--allow-red-base", "red"], True, "", None, "red")):
+            with (tempfile.NamedTemporaryFile(mode="w+", suffix=".json") as payload, self.subTest(extra=extra),
+                  patch.object(workers, "anchor_gate", side_effect=[0, 0, 1]) as gate,
+                  patch.object(workers, "base_gate", return_value=0) as base_gate,
+                  patch.object(workers, "run_preflight", return_value=Done(0, "OK")),
+                  patch.object(workers, "run_on", side_effect=far),
+                  patch.object(workers, "put_file", return_value=Done(0, "")),
+                  patch.object(workers.tiprun, "fleet_worker", return_value=0),
+                  patch.object(workers, "pinned_red_reason", return_value=standing) as pinned_red,
+                  contextlib.redirect_stdout(io.StringIO())):
+                json.dump({"request_id": "req", "standing": True, "kind": "correctness", "execution_host": "box",
+                           "repository": "o/r"}, payload)
+                payload.flush()
+                workers.cmd_launch(cfg, [*base, "--brief", payload.name, "--standing", payload.name, *extra])
+                self.assertEqual([(c.args[3], c.kwargs["triage_halt"]) for c in gate.call_args_list], [(halt_force, pin)] * 3)
+                self.assertTrue(base_gate.call_args.args[3], "the red base's --force stands either way")
+                self.assertEqual(base_gate.call_args.args[4], red, "the red base only while the owner's halt stands")
+                self.assertEqual(pinned_red.call_count, 1 if pin else 0)
+
     def structured_launch(self, preparation: str, result_path: str) -> tuple[int, str, list[str]]:
         cfg = load_config(SCRIPT, {"FLEET_LOCAL_BOX": "box"}, host="box")
         events: list[str] = []

@@ -51,7 +51,7 @@ from ludics.fleetworker import farside, tally, tiprun
 from ludics.fleetworker.config import Config, fetch_timeout_s, short_hostname
 from ludics.fleetworker.gate import base_gate
 from ludics.fleetworker.identity import die, gen_uuid
-from ludics.fleetworker.lease import LEASE_LOST_STATUS, anchor_gate, lost_status
+from ludics.fleetworker.lease import LEASE_LOST_STATUS, anchor_gate, lost_status, pinned_red_reason
 from ludics.fleetworker.preflight import knob, run_preflight, siblings_of
 from ludics.fleetworker.revision import REPOSITORY
 from ludics.fleetworker.transport import err, fleet_name, is_local, prelude, put_file, run_on, substitution
@@ -180,6 +180,7 @@ def cmd_launch(cfg: Config, args: list[str]) -> int:
     if not valid_name(name):
         die("launch: name must be [A-Za-z0-9._-]+ and not start with a dot")
     kind = brief = cwd = repo = branch = target = base_branch = reason = standing = result_file = status_file = ""
+    triage_halt = ""  # --triage-halt (waveprep.py's THE TRIAGE OWNER): the halt the owner was appointed under
     base = cfg.env.get("FLEET_BASE_REF") or "origin/master"
     force = replace = no_cross = False
     extra: list[str] = []
@@ -236,6 +237,11 @@ def cmd_launch(cfg: Config, args: list[str]) -> int:
                     die("base gate: --allow-red-base requires a triage reason")
                 reason = rest[i + 1]
                 i += 1
+            case "--triage-halt":
+                triage_halt = _value(rest, i)
+                if not triage_halt.strip():
+                    die("launch: --triage-halt <the halt's id> required")
+                i += 1
             case "--force":
                 force = True
             case "--replace":
@@ -248,6 +254,11 @@ def cmd_launch(cfg: Config, args: list[str]) -> int:
             case _:
                 die(f"launch: unknown option {arg}")
         i += 1
+    if triage_halt and not (force and reason):
+        die("launch: --triage-halt is a triage owner's, with --force --allow-red-base <reason>")
+    # A triage owner's --force admits its red base; its halt gates admit only the halt it was
+    # appointed under (registry.py's THE APPOINTED TRIAGE), so no other halt is lifted for it.
+    halt_force = force and not triage_halt
     if kind not in ("claude", "codex", "gemini"):
         die("launch: --kind claude|codex|gemini")
     if kind == "gemini" and any(a in ("--conversation", "--continue", "-c") or a.startswith("--conversation=") for a in extra):
@@ -286,7 +297,7 @@ def cmd_launch(cfg: Config, args: list[str]) -> int:
                     f"launch: --repo takes the path of a checkout on {box}, not a GitHub owner/name like {repo};"
                     " the GitHub repository goes in --target-repo"
                 )
-    rc = anchor_gate(cfg, "LAUNCH", label, force, repo=target)
+    rc = anchor_gate(cfg, "LAUNCH", label, halt_force, repo=target, triage_halt=triage_halt)
     if rc != 0:
         return finish(rc, "pre-start")
     # Worktree creation names its base already. An explicit CI branch is needed for non-origin refs
@@ -327,6 +338,8 @@ def cmd_launch(cfg: Config, args: list[str]) -> int:
         pinned = substitution(done.out)
         if not _SHA.fullmatch(pinned):
             die("launch: could not resolve base commit")
+    if triage_halt:  # the red base is admitted only while the owner's halt stands (waveprep.py's THE TRIAGE OWNER)
+        reason = pinned_red_reason(cfg, "LAUNCH", label, triage_halt, reason)
     rc = base_gate(cfg, target, base_branch, force, reason, pinned)
     if rc != 0:
         return finish(rc, "pre-start")
@@ -334,7 +347,7 @@ def cmd_launch(cfg: Config, args: list[str]) -> int:
         base = pinned
     # The preflight and fetch may take minutes; a halt or adoption during that window must
     # still fence this launch, so the gate is read again right before anything is written.
-    rc = anchor_gate(cfg, "LAUNCH", label, force, repo=target)
+    rc = anchor_gate(cfg, "LAUNCH", label, halt_force, repo=target, triage_halt=triage_halt)
     if rc != 0:
         return finish(rc, "pre-start")
     # A claude worker's session id, and the uuid the brief's input line carries (its replay
@@ -400,7 +413,7 @@ def cmd_launch(cfg: Config, args: list[str]) -> int:
             return finish(rc, "pre-start" if rc == LEASE_LOST_STATUS else "uncertain")
         # A halt/adoption while reserving still fences startup. No start was attempted here,
         # so conclude not-launched; a failed conclusion must be reported as unknown.
-        rc = anchor_gate(cfg, "LAUNCH", label, force, repo=target)
+        rc = anchor_gate(cfg, "LAUNCH", label, halt_force, repo=target, triage_halt=triage_halt)
         if rc != 0:
             run_on(cfg, box, prelude(cfg, box) + farside.LAUNCH_DROP_BRIEF, [f"{name}-{when}.md"])
             if rc == LEASE_LOST_STATUS:

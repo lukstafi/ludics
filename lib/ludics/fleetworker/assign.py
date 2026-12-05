@@ -20,12 +20,20 @@ the registry is asked, so a malformed request reserves nothing, and neither do i
 
 - ``<base.json>``: one JSON object, the coordinator's completion of every request in the call, of
   BASE_FIELDS only: ``wave``, ``worker``, ``transport``, ``agent_host``, ``repository`` (required,
-  nonempty strings), ``issue`` and ``purpose`` (optional strings). The base's ``purpose`` is retained
-  for the shared Windows witness base format. Assignment takes its purpose from the request block.
-  Nothing a worker cannot be trusted to choose comes from the worker: a block cannot set the
-  transport, the wave, ``standing``,
-  ``integration`` or ``triage_reason``, so ``assign`` never takes a standing, integration or triage
-  reservation (those keep their own verbs: ``run``, ``tip-run``).
+  nonempty strings), ``issue`` and ``purpose`` (optional strings), and THE TRIAGE BASE. The base's
+  ``purpose`` is retained for the shared Windows witness base format. Assignment takes its purpose
+  from the request block. Nothing a worker cannot be trusted to choose comes from the worker: a
+  block cannot set the transport, the wave, ``standing``, ``integration`` or any triage field, so
+  ``assign`` never takes a standing or integration reservation (those keep their own verbs:
+  ``run``, ``tip-run``), and a triage one only as the coordinator's base says.
+- THE TRIAGE BASE (ludics#1476): a triage owner's base, as ``wave prep --triage`` writes it
+  (waveprep.py's THE TRIAGE OWNER), also gives ``triage_reason`` and ``triage_halt`` (nonempty
+  strings, both or neither) and ``triage_boxes`` (a nonempty list of distinct box names, only beside
+  them). ``triage_reason`` goes into each request; ``triage_boxes`` and ``triage_halt`` ride beside
+  it, as THE CHECKOUT does, and the registry resolves them against the halt standing at the
+  reservation (registry.py's THE APPOINTED TRIAGE): a triage under the halt the owner was appointed
+  under, an ordinary request with no halt, a refusal under any other. ``execution windows-witness``
+  reads the same base, so its reservation carries them the same way.
 - the requests file (``-``: stdin): the worker's final message as written, of which only the blocks
   are read -- a line that is, stripped of blanks, ``EXECUTION_REQUEST``, then everything up to a line
   that is, stripped, ``END_EXECUTION_REQUEST``, which must be one JSON object of BLOCK_FIELDS only.
@@ -187,7 +195,9 @@ from ludics.fleetworker.transport import Done, err
 USAGE = ("execution assign <base.json> <requests file|-> [--request <id>]... [--no-gap] [--deadline <seconds>]"
          " [--message <file>] [--unstick <box> <name>] [--status <file>]")
 BASE_REQUIRED = ("wave", "worker", "transport", "agent_host", "repository")
-BASE_FIELDS = frozenset((*BASE_REQUIRED, "issue", "purpose"))
+BASE_TRIAGE = ("triage_reason", "triage_boxes", "triage_halt")  # THE TRIAGE BASE (the header)
+BASE_BESIDE = ("triage_boxes", "triage_halt")  # beside the request, as THE CHECKOUT is (registry.py)
+BASE_FIELDS = frozenset((*BASE_REQUIRED, "issue", "purpose", *BASE_TRIAGE))
 BLOCK_REQUIRED = ("request_id", "execution_host", "kind", "requested_revision", "purpose")
 BLOCK_FIELDS = frozenset((*BLOCK_REQUIRED, "checkout", "command", "runner", "clone", "leg_options", "log"))
 OPEN, CLOSE = "EXECUTION_REQUEST", "END_EXECUTION_REQUEST"
@@ -309,10 +319,30 @@ def base_problem(base: Any) -> str | None:
     for key in BASE_REQUIRED:
         if not (isinstance(fields.get(key), str) and fields[key]):
             return f"the base must give {key}, a nonempty string"
-    for key in ("issue", "purpose"):
-        if key in fields and not (isinstance(fields[key], str) and fields[key]):
+    for key in ("issue", "purpose", "triage_reason", "triage_halt"):
+        if key in fields and not (isinstance(fields[key], str) and fields[key].strip()):
             return f"the base's {key} must be a nonempty string"
+    if ("triage_reason" in fields) != ("triage_halt" in fields):
+        return "the base gives triage_reason and triage_halt together or neither (THE TRIAGE BASE)"
+    if "triage_boxes" in fields:
+        boxes: Any = fields["triage_boxes"]
+        if "triage_reason" not in fields:
+            return "the base's triage_boxes is only beside triage_reason and triage_halt (THE TRIAGE BASE)"
+        if (not isinstance(boxes, list) or not boxes
+                or not all(isinstance(box, str) and box for box in cast(list[Any], boxes))
+                or len(set(cast(list[str], boxes))) != len(cast(list[str], boxes))):
+            return "the base's triage_boxes must be a nonempty list of distinct box names"
     return None
+
+
+def base_request(base: dict[str, Any]) -> dict[str, Any]:
+    """The base's request fields: all but its purpose and THE TRIAGE BASE's beside fields."""
+    return {key: base[key] for key in sorted(BASE_FIELDS) if key in base and key != "purpose" and key not in BASE_BESIDE}
+
+
+def base_beside(base: dict[str, Any]) -> dict[str, Any]:
+    """THE TRIAGE BASE's fields that ride beside the request (registry.py's THE APPOINTED TRIAGE)."""
+    return {key: base[key] for key in BASE_BESIDE if key in base}
 
 
 def read_blocks(text: str, opening: str = OPEN, closing: str = CLOSE) -> list[Any] | str:
@@ -506,11 +536,12 @@ def leg_command(fw: str, block: dict[str, Any], revision: str) -> str:
 def payload_of(base: dict[str, Any], block: dict[str, Any]) -> dict[str, Any]:
     """The ``run``/``window`` reservation: the base, the block's request fields, its checkout beside
     them (THE CHECKOUT), and the worker's command as the dispatch's evidence."""
-    request = {key: base[key] for key in BASE_FIELDS if key in base and key != "purpose"}
+    request = base_request(base)
     request.update({key: block[key] for key in BLOCK_REQUIRED})
     asked = block.get("command") if "command" in block else block["runner"]
     shown = asked if isinstance(asked, str) else shlex.join(cast(list[str], asked))
-    payload: dict[str, Any] = {**request, "evidence": f"assigned by execution assign; the worker asked: {shown}"}
+    payload: dict[str, Any] = {**request, "evidence": f"assigned by execution assign; the worker asked: {shown}",
+                               **base_beside(base)}
     if "checkout" in block:
         payload["checkout"] = block["checkout"]
     return payload

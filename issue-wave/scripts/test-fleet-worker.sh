@@ -1281,6 +1281,8 @@ need_lease() { "$FW" claim --repos example/project >/dev/null || ko "could not c
 # outlives its turns (ludics-lite#259) and an IDLE one still owns its worktree, so a case that
 # needs it finished closes it; for a worker that already ended, close prints its verdict.
 settle() { "$FW" attach testbox "$1" --interval 1 >/dev/null 2>&1; "$FW" close testbox "$1" >/dev/null 2>&1; }
+# halt_id: the standing halt's generation, as `halted` prints its marker (registry.py's halt_generation).
+halt_id() { "$FW" halted | sed -n 's/^HALTED.* id=\([^ ]*\) .*$/\1/p'; }
 # need_worker <name>: a finished worker and its worktree, as the launch section leaves behind for
 # the sections that read one. A no-op once that section has run.
 need_worker() {
@@ -3178,7 +3180,23 @@ expect "native triage gate still refuses a non-holder" 1 "you hold no coordinato
 expect "launch refuses while halted" 1 "LAUNCH REFUSED testbox/h1: launches halted -- .*master red" -- "$FW" launch testbox h1 --target-repo example/project --kind claude --brief "$brief" --cwd "$proj"
 expect "--force launches anyway (the triage worker)" 0 "LAUNCHED testbox/h1" -- "$FW" launch testbox h1 --target-repo example/project --kind claude --brief "$brief" --cwd "$proj" --force
 settle h1
+# ludics#1476: wave launch's triage owner (--triage-halt) passes its own halt and no other.
+expect "a triage owner's launch passes the halt it was appointed under" 0 "LAUNCHED testbox/h1t" -- "$FW" launch testbox h1t \
+  --target-repo example/project --kind claude --brief "$brief" --cwd "$proj" --force --allow-red-base "owner of red abc123" --triage-halt "$(halt_id)"
+settle h1t
+expect "...and is refused under another" 1 "LAUNCH REFUSED testbox/h1u: launches halted, and the triage was appointed under halt h0, not this one" -- \
+  "$FW" launch testbox h1u --target-repo example/project --kind claude --brief "$brief" --cwd "$proj" --force --allow-red-base "owner" --triage-halt h0
+hid=$(halt_id)
+expect "a native triage owner's gate admits its red base under its own halt" 0 "BASE TRIAGE OVERRIDE: example/project default branch: owner" -- \
+  env SHIM_BASE_RC=1 "$FW" gate --target-repo example/project --force --allow-red-base owner --triage-halt "$hid"
+expect "...and refuses under another halt" 1 "GATE REFUSED native-worker: launches halted, and the triage was appointed under halt h0" -- \
+  env SHIM_BASE_RC=1 "$FW" gate --target-repo example/project --force --allow-red-base owner --triage-halt h0
+expect "--triage-halt is only a triage owner's, beside --force --allow-red-base" 2 "is a triage owner's" -- \
+  "$FW" gate --target-repo example/project --force --triage-halt "$hid"
 expect "resume-launches clears it" 0 "RESUMED launches" -- "$FW" resume-launches
+expect "once the owner's halt has ended its gate reads a red base as any gate does" 1 "the triage's halt $hid no longer stands" -- \
+  env SHIM_BASE_RC=1 "$FW" gate --target-repo example/project --force --allow-red-base owner --triage-halt "$hid"
+grep -q "dispatch blocked" <<<"$out" && ok "...refusing it" || ko "an ended triage's red base: $out"
 expect "launch works again" 0 "LAUNCHED testbox/h2" -- "$FW" launch testbox h2 --target-repo example/project --kind claude --brief "$brief" --cwd "$proj"
 settle h2
 "$FW" halt "adopted mid-halt" >/dev/null
@@ -4652,6 +4670,29 @@ msg=$(env FLEET_COORDINATOR=other-session "${FWA[@]}" execution assign "$(as_bas
   [ "$(jq -r .lease_lost "$TMP/as-status.json")" = "the placement of as-1" ] &&
   ok "...as is an ALREADY block's placement write refused on the lease" || ko "a lost lease at the placement (rc=$rc): $said"
 for id in as-1 as-2 as-3 as-5 as-fill; do fixture_done "$id"; done
+# ludics#1476: THE TRIAGE BASE under a halt -- the owner's assignment admitted as the halt's triage,
+# everyone else's refused, and after the lift the owner's assignments are ordinary ones.
+"$FW" halt "cc red at abc, owner w869t" >/dev/null || ko "could not halt (setup)"
+ahid=$(halt_id)
+jq --arg h "$ahid" '. + {worker:"/root/w869t", triage_reason:"owner of red abc", triage_boxes:["other","testbox"], triage_halt:$h}' \
+  "$(as_base subagent)" > "$TMP/as-base-triage.json"
+jq '.triage_halt = "h0"' "$TMP/as-base-triage.json" > "$TMP/as-base-stale.json"
+as_run "$(as_base subagent)" "$(as_msg ord "$(as_block as-ord other correctness "$asha" '{"command":"true"}')")"
+[ "$rc" -eq 1 ] && [ -z "$msg" ] && grep -q 'launches halted; ordinary reservations refused' <<<"$said" && [ -z "$(state_as as-ord)" ] &&
+  ok "under a halt an ordinary worker's assignment is refused" || ko "an ordinary assignment under a halt (rc=$rc): $msg -- $said"
+as_run "$TMP/as-base-triage.json" "$(as_msg tri "$(as_block as-tri other correctness "$asha" '{"command":"true"}')")"
+got=$("$FW" execution list | jq -r '.[] | select(.request_id == "as-tri") | "\(.halt_identity) \(.triage_boxes | join(",")) \(.request.triage_reason)"')
+[ "$rc" -eq 0 ] && grep -qx 'EXECUTION_ASSIGNED as-tri' <<<"$msg" && [ "$got" = "$ahid other,testbox owner of red abc" ] &&
+  ok "...the triage owner's, from its base, is admitted as the halt's triage" || ko "a triage assignment (rc=$rc): $got -- $msg -- $said"
+as_run "$TMP/as-base-stale.json" "$(as_msg stale "$(as_block as-stale testbox correctness "$asha" '{"command":"true"}')")"
+[ "$rc" -eq 1 ] && [ -z "$msg" ] && grep -Fq "the triage was appointed under halt h0, but the standing halt is $ahid" <<<"$said" &&
+  [ -z "$(state_as as-stale)" ] && ok "...one appointed under another halt is refused" || ko "a stale triage assignment (rc=$rc): $msg -- $said"
+fixture_done as-tri
+"$FW" resume-launches >/dev/null || ko "could not resume launches (setup)"
+as_run "$TMP/as-base-triage.json" "$(as_msg after "$(as_block as-after other correctness "$asha" '{"command":"true"}')")"
+got=$("$FW" execution list | jq -r '.[] | select(.request_id == "as-after") | "\(.request.triage_reason // "none") \(.halt_identity // "none")"')
+[ "$rc" -eq 0 ] && [ "$got" = "none none" ] && ok "...and after the lift the owner's assignments are ordinary ones" || ko "after the lift (rc=$rc): $got -- $said"
+fixture_done as-after
 }
 
 section "execution windows-witness" && {
@@ -4772,6 +4813,27 @@ for ww_case in pass:0 fail:2; do
     ok "a Windows-only box: measured on its WSL guest, woken, staged, run and concluded $want with no boot (exit $rc)" ||
     ko "a Windows-only box $wid (rc=$rc): $calls -- $got -- $said"
 done
+# ludics#1476: under a halt the witness is the triage owner's only, through its prepared base
+# (assign.py's THE TRIAGE BASE), pinned to the halt the owner was appointed under.
+"$FW" halt "cc red at abc, owner w1206" >/dev/null || ko "could not halt (setup)"
+whid=$(halt_id)
+cp "$ww/base.json" "$ww/plain.json"
+ww_run ww-h1
+[ "$rc" -eq 2 ] && grep -q 'NOT RESERVED: refused; nothing booted' "$ww/ww-h1.log" && grep -q 'launches halted' "$ww/ww-h1.log" &&
+  [ "$calls" = "endpoint-map --roles|" ] && [ "$(record_of ww-h1)" = "{}" ] &&
+  ok "under a halt an ordinary base's witness is refused, nothing booted" || ko "an ordinary witness under a halt (rc=$rc): $calls -- $said"
+jq --arg h "$whid" '. + {triage_reason:"owner of red abc", triage_boxes:["testbox"], triage_halt:$h}' "$ww/plain.json" > "$ww/base.json"
+ww_run ww-h2
+got=$(record_of ww-h2 | jq -r '[.state, .verdict, .halt_identity, .request.worker] | join(" ")')
+[ "$rc" -eq 0 ] && [ "$got" = "concluded pass $whid /root/w1206" ] &&
+  ok "...the triage owner's, from its base, is reserved as the halt's triage, run and concluded" || ko "a triage witness (rc=$rc): $got -- $said"
+jq '.triage_halt = "h0"' "$ww/base.json" > "$ww/stale.json" && mv "$ww/stale.json" "$ww/base.json"
+ww_run ww-h3
+[ "$rc" -eq 2 ] && [ "$calls" = "endpoint-map --roles|" ] && [ "$(record_of ww-h3)" = "{}" ] &&
+  grep -q 'the triage was appointed under halt h0' "$ww/ww-h3.log" &&
+  ok "...and one appointed under another halt is refused, nothing booted" || ko "a stale triage witness (rc=$rc): $calls -- $said"
+mv "$ww/plain.json" "$ww/base.json"
+"$FW" resume-launches >/dev/null || ko "could not resume launches (setup)"
 }
 
 section "execution conclude --standing-handback" && {
@@ -7789,6 +7851,36 @@ settle wk-80
 fixture_done wkv-t80-testbox-iterate
 expect "a second launch of the task is refused on the manifest" 1 "^WAVE LAUNCH REFUSED t80: $K/prep/t80.json records a launch already$" -- "${FWK[@]}" wave launch "$K/wave.json" t80
 expect "a native task is no wave launch's" 1 "^WAVE LAUNCH REFUSED t77: a subagent worker is spawned by its coordinator's runtime" -- "${FWK[@]}" wave launch "$K/wave.json" t77
+# ludics#1476: a triage owner through one continuous halt -- prep, launch and an assignment from its
+# prepared base -- while the halt refuses everyone else (waveprep.py's THE TRIAGE OWNER).
+printf '# Task @@T@@\n' > "$K/tasks/t61.md"; printf '# Task @@T@@\n' > "$K/tasks/t62.md"
+"${FWK[@]}" halt "cc red at abc, owner t61" >/dev/null || ko "could not halt (setup)"
+thid=$(halt_id)
+expect "under a halt an ordinary prep is refused" 1 "^WAVE PREP REFUSED t62: launches halted" -- \
+  "${FWK[@]}" wave prep "$K/wave.json" t62 --base master --profile sol
+expect "...and the triage owner's is admitted" 0 "^WAVE PREP t61: ready: " -- \
+  "${FWK[@]}" wave prep "$K/wave.json" t61 --base master --profile sol --triage "owner of red abc" --triage-boxes other
+got=$("${FWK[@]}" board show wkv --json | jq -r '.tasks[] | select(.task == "t61") | .fields | "\(.triage)|\(.triage_boxes)|\(.triage_halt)"')
+[ "$got" = "owner of red abc|other,testbox|$thid" ] && ok "...its row recording the appointment" || ko "row: $got"
+expect "wave launch starts the triage owner under the halt" 0 "^WAVE LAUNCH t61: launched testbox/wk-61 " -- "${FWK[@]}" wave launch "$K/wave.json" t61
+got=$("${FWK[@]}" execution list | jq -r '.[] | select(.request_id == "wkv-t61-testbox-iterate") | "\(.halt_identity) \(.triage_boxes | join(","))"')
+[ "$got" = "$thid other,testbox" ] && ok "...its standing record the halt's triage" || ko "record: $got"
+settle wk-61
+treq=$(jq -c -n --arg rev "$pbase" '{request_id:"t61-other-1", execution_host:"other", kind:"correctness", requested_revision:$rev,
+  purpose:"the owner leg", command:"true"}')
+printf '    EXECUTION_REQUEST\n%s\n    END_EXECUTION_REQUEST\n' "$treq" > "$K/t61-request.md"
+printf '    EXECUTION_REQUEST\n%s\n    END_EXECUTION_REQUEST\n' "$(jq -c '.request_id = "t77-other-1"' <<<"$treq")" > "$K/t77-request.md"
+expect "another worker's assignment is still refused" 1 "launches halted; ordinary reservations refused" -- \
+  "${FWK[@]}" execution assign "$K/reserve/t77-base.json" "$K/t77-request.md"
+expect "the owner's assignment from its prepared base is admitted" 0 "^EXECUTION_ASSIGNED t61-other-1$" -- \
+  "${FWK[@]}" execution assign "$K/reserve/t61-base.json" "$K/t61-request.md"
+got=$("${FWK[@]}" execution list | jq -r '.[] | select(.request_id == "t61-other-1") | .halt_identity')
+[ "$got" = "$thid" ] && ok "...as the same halt's triage" || ko "assignment record: $got"
+"${FWK[@]}" halted >/dev/null; [ $? -eq 1 ] && [ "$(halt_id)" = "$thid" ] && ok "...the halt still standing, the same generation" || ko "the halt moved: $(halt_id)"
+fixture_done t61-other-1
+fixture_done wkv-t61-testbox-iterate
+"${FWK[@]}" board set wkv t61 state=dropped >/dev/null
+"${FWK[@]}" resume-launches >/dev/null || ko "could not resume launches (setup)"
 # wave drive: a CLI worker's returned turns answered without the coordinator. The fake codex says
 # what $K/say holds as each turn's final message: a review request, then the hand-back. The review
 # runs for real under bg-run.sh (the fake claude, the canned comment), and board close closes the task.
