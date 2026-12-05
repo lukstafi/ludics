@@ -17,7 +17,7 @@
 # The box names must be the ones the script knows: rog, minix, tuf, macbook, elite -- each needs a row in the
 # endpoint map (ENDPOINT_MAP in wake-lab.sh), which holds the box's ssh aliases, so this file
 # never names one. Each function echoes the value(s) for a known box and returns 1 for anything
-# else; the first four are required, and wakes_from, at the foot, is optional.
+# else; the first four are required, and wakes_from and boots_into, at the foot, are optional.
 # Sourced by a `set -u` script under bash 3.2: no associative arrays.
 
 # Every MAC of a box, Wi-Fi and Ethernet. wake() sends a magic packet to each — the Wi-Fi ones
@@ -75,4 +75,15 @@ kind_of() { case "$1" in
 # `sleep` needs `hibernate` in its row too, since its SetSuspendState may hibernate.
 wakes_from() { case "$1" in
   elite) echo down ;;
+  *) return 1 ;; esac; }
+
+# Optional: the OSes `boot-windows` can reboot a box into with nobody at it, linux and windows. A
+# box whose row leaves windows out is refused while it is in Ubuntu or dark, --force included, and
+# nothing on it is woken or rebooted; one a person has already booted into Windows reboots nothing
+# and is not refused. A box with no row here, or a file without this function, boots into both.
+# minix's firmware ignores BootNext, and its Windows asks for the BitLocker recovery key when
+# booted, so it gets linux alone (ludics#613). `boot-linux` reads no row: coming back from Windows
+# takes no boot selection.
+boots_into() { case "$1" in
+  minix) echo linux ;;
   *) return 1 ;; esac; }

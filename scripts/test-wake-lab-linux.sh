@@ -753,6 +753,35 @@ check 'a TERM after BootNext was set, before the reboot happened, takes the sele
 check 'control: that selection had been set before the TERM' 'grep -qx "rog-nv-linux sudo -n efibootmgr --bootnext 0003" "$SSH_LOG" && grep -q reboot-wedged "$SSH_LOG"'
 BOOT_HOSTS="$tmp/hosts.sh" boot_run linux boot-windows tuf
 check 'tuf, with no wired NIC, is refused with the reason and nothing sent' '[ "$rc" = 1 ] && [[ "$out" == *"boot-windows REFUSED on tuf: it has no wired NIC"* ]] && [ ! -s "$SSH_LOG" ]'
+# ludics#613: boots_into, a site row, names the OSes boot-windows can reboot a box into unattended.
+# A row that leaves windows out refuses the box in Ubuntu or dark, before any wake or selection,
+# --force included, and names the row; a box a person already booted into Windows reboots nothing
+# and passes. The fixture is rog under a row like minix's (its firmware ignores BootNext).
+{ cat "$tmp/rog-hosts.sh"; echo 'boots_into() { case "$1" in rog) echo linux ;; *) return 1 ;; esac; }'; } >"$tmp/rog-noboot.sh"
+noboot_sent() { grep -Eq 'efibootmgr|systemctl reboot|^python3 ' "$SSH_LOG"; }
+for force in "" --force; do
+  BOOT_HOSTS="$tmp/rog-noboot.sh" boot_run linux boot-windows ${force:+"$force"} rog
+  check "boot-windows ${force:+$force }on a box in Ubuntu whose boots_into row leaves windows out is refused, naming the row, before any selection or reboot" '[ "$rc" = 1 ] && [[ "$out" == *"boot-windows REFUSED on rog: the site file'"'"'s boots_into says it boots unattended only into: linux"* ]] && ! noboot_sent && [ "$(cat "$tmp/boot.state")" = linux ] && lock_free "$bl/rog.lock" && lock_free "$bl/rog.hold.lock"'
+done
+BOOT_HOSTS="$tmp/rog-noboot.sh" boot_run dark boot-windows rog
+check '...and a dark one is refused without being woken' '[ "$rc" = 1 ] && [[ "$out" == *"boots_into says it boots unattended only into: linux"* ]] && ! noboot_sent && [ "$(cat "$tmp/boot.state")" = dark ]'
+BOOT_HOSTS="$tmp/rog-noboot.sh" boot_run windows boot-windows rog
+check '...while one a person already booted into Windows passes, rebooting nothing' '[ "$rc" = 0 ] && [[ "$out" == *"already in Windows; no reboot"* ]] && [[ "$out" == *"native Git Bash answers"* ]] && ! noboot_sent'
+BOOT_HOSTS="$tmp/rog-noboot.sh" boot_run windows boot-linux rog
+check '...and boot-linux reads no row: it brings that box back' '[ "$rc" = 0 ] && [[ "$out" == *"rog: in Ubuntu"* ]] && [ "$(cat "$tmp/boot.state")" = linux ]'
+sed 's/rog) echo linux ;;/rog) echo linux windows ;;/' "$tmp/rog-noboot.sh" >"$tmp/rog-boots.sh"
+BOOT_HOSTS="$tmp/rog-boots.sh" boot_run linux boot-windows rog
+check 'a boots_into row naming windows lets boot-windows reboot the box' 'grep -q "echo linux windows" "$tmp/rog-boots.sh" && [ "$rc" = 0 ] && [ "$(nsel)" = 1 ] && [ "$(cat "$tmp/boot.state")" = windows ]'
+sed 's/rog) echo linux ;;/rog) echo linux Windows ;;/' "$tmp/rog-noboot.sh" >"$tmp/rog-misspelt.sh"
+BOOT_HOSTS="$tmp/rog-misspelt.sh" boot_run linux boot-windows rog
+check '...and a misspelled one refuses rather than allows' 'grep -q "echo linux Windows" "$tmp/rog-misspelt.sh" && [ "$rc" = 1 ] && [[ "$out" == *"only into: linux Windows"* ]] && ! noboot_sent'
+sed 's/rog) echo linux ;;/minix) echo linux ;;/' "$tmp/rog-noboot.sh" >"$tmp/rog-other.sh"
+BOOT_HOSTS="$tmp/rog-other.sh" boot_run linux boot-windows rog
+check 'a box with no boots_into row of its own boots into Windows as before' 'grep -q "minix) echo linux" "$tmp/rog-other.sh" && [ "$rc" = 0 ] && [ "$(nsel)" = 1 ]'
+# The shipped example table carries minix's real row.
+FW_LISTING='[{"request_id":"w-own","request":{"execution_host":"minix-amd-linux","kind":"measurement"},"state":"running"}]' \
+  BOOT_HOSTS="$here/wake-lab-hosts.example.sh" boot_run dark boot-windows minix
+check 'the example table refuses boot-windows on minix by its boots_into row, nothing woken' '[ "$rc" = 1 ] && [[ "$out" == *"boot-windows REFUSED on minix: the site file'"'"'s boots_into says it boots unattended only into: linux"* ]] && ! noboot_sent'
 boot_run linux boot-windows
 check 'boot-windows with no box reboots no default' '[ "$rc" = 2 ] && [[ "$out" == *"boot-windows needs a box"* ]] && [ ! -s "$SSH_LOG" ]'
 BOOT_HOSTS="$tmp/lab-hosts.sh" boot_run linux boot-windows rog minix
