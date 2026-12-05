@@ -8,11 +8,10 @@ save-plan (#1455).
 
 import json
 import os
-import subprocess
 import unittest
 
 from ludics.tests import peerplan_harness as harness
-from ludics.tests.peerplan_harness import BG_RUN, ENTRY, git
+from ludics.tests.peerplan_harness import git
 
 
 class PeerPlan(harness.PeerPlanCase):
