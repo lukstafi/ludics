@@ -4848,7 +4848,7 @@ jq -n --arg h "$whid" --arg rev "$wsha" '{request_id:"ww-owner-other", wave:"w",
   purpose:"the owner standing", agent_host:"testbox", execution_host:"other", repository:"o/r", issue:"o/r#1206",
   requested_revision:$rev, kind:"correctness", standing:true, checkout:"/w/owner", triage_reason:"owner of red abc",
   triage_boxes:["other","testbox"], triage_halt:$h}' > "$ww/owner.json"
-env FLEET_BOXES="testbox winbox-wsl other" "$FW" execution run "$ww/owner.json" >/dev/null 2>&1 || ko "could not reserve the owner's standing record (setup)"
+setup_step "could not reserve the owner's standing record (setup)" env FLEET_BOXES="testbox winbox-wsl other" "$FW" execution run "$ww/owner.json"
 [ "$(record_of ww-owner-other | jq -r .halt_identity)" = "$whid" ] && ok "the owner's standing record founds the halt's triage" ||
   ko "owner record: $(record_of ww-owner-other)"
 jq --arg h "$whid" '. + {triage_reason:"owner of red abc", triage_boxes:["other","testbox"], triage_halt:$h}' "$ww/plain.json" > "$ww/base.json"
