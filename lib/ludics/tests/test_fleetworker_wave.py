@@ -748,7 +748,7 @@ class Prep(WaveDirCase):
         self.assertIn("## Paired planning (mode: paired)", brief)
         self.assertIn("one comment on o/up#42 (`gh issue comment 42 --repo\n  o/up --body-file <file>`)", brief)
         with open(os.path.join(waveprep.TEMPLATES, "shared", "planning-paired.md")) as f:
-            self.assertIn("@@ISSUE@@", f.read(), "the fixture reads the shipped part, not a copy")
+            self.assertIn("@@ISSUE_REPO@@#@@N@@", f.read(), "the fixture reads the shipped part, not a copy")
 
     def test_the_shipped_planning_part_stands_in_for_no_native_codex_or_claude_cli_worker(self) -> None:
         for more in ({"kind": "codex"}, {"kind": "claude", "transport": "cli"}):
