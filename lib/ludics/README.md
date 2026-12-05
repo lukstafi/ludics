@@ -259,6 +259,7 @@ cli.py proc.py
     lib/ludics/tests/test_checkprompts_cli_checks.py
     lib/ludics/tests/test_checkbidi.py
     lib/ludics/tests/test_peerplan.py
+    lib/ludics/tests/test_peerplan_runs.py
     scripts/test-check-bidi-controls.sh
     scripts/test-py.sh
 
@@ -266,6 +267,7 @@ fs.py
     lib/ludics/tests/test_prreview_budget.py
     lib/ludics/tests/test_prreview_mergebuild.py
     lib/ludics/tests/test_peerplan.py
+    lib/ludics/tests/test_peerplan_runs.py
 
 agy.py
     lib/ludics/tests/test_fleetworker_wave.py
@@ -276,11 +278,13 @@ claude.py
     lib/ludics/tests/test_claude.py
     lib/ludics/tests/test_fleetworker_wave.py
     lib/ludics/tests/test_peerplan.py
+    lib/ludics/tests/test_peerplan_runs.py
 
 bgrun.py
     issue-wave/scripts/test-fleet-worker.sh "conclude --from-bg-run" tip-run board
     lib/ludics/tests/test_bgrun.py
     lib/ludics/tests/test_peerplan.py
+    lib/ludics/tests/test_peerplan_runs.py
 
 checkbidi/__main__.py checkbidi/scanner.py
     scripts/test-check-bidi-controls.sh
@@ -508,6 +512,7 @@ fleetworker/wavecritiques.py
 
 peerplan/__main__.py peerplan/plan.py peerplan/transcript.py
     lib/ludics/tests/test_peerplan.py
+    lib/ludics/tests/test_peerplan_runs.py
 
 postmergecleanup/__main__.py postmergecleanup/cleanup.py postmergecleanup/options.py
 postmergecleanup/shellquote.py postmergecleanup/system.py postmergecleanup/transaction.py

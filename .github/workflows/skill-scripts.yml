@@ -577,12 +577,11 @@ jobs:
     # scripts/python-test-cuts.txt: deleting a row refuses, and new test modules land in a range
     # without editing this job.
     # Rebalanced in #1336: PR #1371 split test_checkprompts_cli into two modules and moved to five
-    # shards; PR #1428 deferred brieftemplate's fleetworker imports and removed test_peerplan's
-    # accidental 65s grace burn and 5s poll stalls. Post-#1428 single-sample and newly added
-    # MODULE_TIMINGS entries were refreshed from seven settled green main runs
-    # (46324156872..46372921252), rebalancing the five shards to planned baselines
-    # 119.2/113.7/92.4/76.6/57.5s (x1.4 = 166.9/159.2/129.4/107.2/80.5s, leaving >= 33.1s
-    # headroom under the 200s watchdog while keeping the two merge suites in separate shards).
+    # shards. #1455 split test_peerplan (122.4s: x1.4 leaves 28.6s even in a shard of its own) into
+    # test_peerplan and test_peerplan_runs, refreshed all MODULE_TIMINGS from ten green main runs
+    # (47435352201..47544715091), and rebalanced the five shards to planned
+    # baselines 109.7/89.3/111.9/85.7/112.0s (x1.4 = 153.6/125.0/156.7/120.0/156.8s, leaving
+    # >= 43.2s headroom under the 200s watchdog; the two merge suites now share the last shard).
     # scripts/test-python-shards.py pins coverage, absence of a workflow-only PYTHON_TEST_CUTS
     # override, and >= 30s headroom at 1.4x under LUDICS_TEST_WATCHDOG.
     timeout-minutes: 5
