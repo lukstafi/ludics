@@ -426,6 +426,21 @@ class StatusState(unittest.TestCase):
         self.assertEqual(st.tok, "nudged", st.line())
         self.assertEqual(state.status_line(st, "o/r", "7").split(" — ")[0], "review EXPECTED but not started")
 
+    def test_an_earlier_head_s_request_is_not_pending(self) -> None:
+        """ludics#1443, PR #1400's comment list: a request older than the head's arrival was an
+        earlier head's, as ``nudge_read`` reads it, even to a watch with no watermark."""
+        asked = comment(7216797972, "2026-11-27T11:12:04Z", "@codex review", login="me")
+        created = "2026-11-27T11:09:49Z"
+        gh = feeds(comments=[asked], created=created, head_at="2026-11-27T11:15:53Z")
+        st = run_state(gh, 0)
+        self.assertEqual(st.tok, "expected", st.line())
+        self.assertEqual(run_nudge(gh), state.NudgeClear(HEAD), "and the watch's own read agrees")
+        self.assertEqual(run_state(gh, 1).tok, "nudged", "a watermark's caller keeps a request above it")
+        st = run_state(feeds(comments=[asked], created=created, head_at="2026-11-27T11:10:30Z"), 0)
+        self.assertEqual(st.tok, "nudged", "control: a request after the head's commit is pending on it")
+        st = run_state(feeds(comments=[asked], created="", head_at=""), 0)
+        self.assertEqual(st.tok, "nudged", "an arrival that does not read keeps the request pending")
+
     def test_the_initialization_failure_names_its_head(self) -> None:
         body = ("Codex Review: Something went wrong. Try again later by commenting “@codex review”.\n\n"
                 f"```\nProvided git ref {HEAD} does not exist\n```")

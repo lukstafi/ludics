@@ -1068,6 +1068,18 @@ def status_state(ctx: Ctx, pr: str) -> State:
 
     if not head_at_read:
         head_at = _commit_read(ctx, head_sha)
+    # ludics#1443: a watch started with no watermark (``nudge_after`` 0) reads every request in
+    # the PR's history, so there the head's arrival (``_arrival_floor``) is the only floor: a
+    # request older than it was an earlier head's, as ``nudge_read`` reads it, and no request is
+    # pending on this head (reading it as ``nudged`` barred the head's own automatic nudge). It
+    # still bounds the reviewer's older words above. A watermark names the requests new to its
+    # caller, so one above it stays pending even from before a push, on the fresher head clock
+    # (test_a_pre_push_nudge_keeps_the_fresher_head_clock). An arrival that does not read keeps
+    # the request pending, and a head committed before it but pushed after reads it as its own.
+    if nudge_at and ctx.nudge_after == 0:
+        floor = _arrival_floor(ctx, head_at, head.created)
+        if floor and lt(nudge_at, floor):
+            nudge_at = ""
     if nudge_at:
         return State(
             "nudged", freshest_age(nudge_at, head_at, head.created, now=ctx.clock.time()), mstate,
