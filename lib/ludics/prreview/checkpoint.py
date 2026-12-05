@@ -69,7 +69,8 @@ the verdict line when it is, whole, one of
     VERDICT: clean                                      (or with counts, 0 blocking)
     VERDICT: suggestions                                (or with counts, 0 blocking)
     VERDICT: blocking (<n> blocking, <m> suggestions)   (the counts required)
-with decimal counts of at most nine digits. Only the blocking count decides: more than zero blocks. Anything else is
+with decimal counts of at most nine digits, and ``suggestion`` read as ``suggestions`` at any count (#1448:
+``(7 blocking, 1 suggestion)``). Only the blocking count decides: more than zero blocks. Anything else is
 ``unreadable``, which blocks.
 """
 
@@ -88,7 +89,7 @@ HEADING = re.compile(
     r"### Review checkpoint \((at-open|confirm)\): head ([0-9a-f]{8})"
     r"|### Review checkpoint \((at-open|confirm), (measurement)\): head ([0-9a-f]{40})"
 )
-VERDICT = re.compile(r"VERDICT: (clean|suggestions|blocking)(?: \((0|[1-9][0-9]{0,8}) blocking, (0|[1-9][0-9]{0,8}) suggestions\))?")
+VERDICT = re.compile(r"VERDICT: (clean|suggestions|blocking)(?: \((0|[1-9][0-9]{0,8}) blocking, (0|[1-9][0-9]{0,8}) suggestions?\))?")
 
 
 def comment_id(url: str) -> int | None:

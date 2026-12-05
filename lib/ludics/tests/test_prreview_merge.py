@@ -916,6 +916,9 @@ class Checkpoint(unittest.TestCase):
         self.assertEqual((odd.kind, odd.at_open, odd.blocks), ("", True, True), "an unreadable heading is a blocking at-open")
         self.assertTrue(self.posts(posted("at-open", H, "VERDICT: fine"))[0].verdict.blocks, "an unreadable verdict blocks")
         self.assertEqual(parse_verdict("x\nVERDICT: clean\n").word, "clean", "wavereview's grammar, shared")
+        singular = parse_verdict("x\nVERDICT: blocking (7 blocking, 1 suggestion)\n")
+        self.assertEqual((singular.word, singular.blocking, singular.suggestions, singular.blocks), ("blocking", 7, 1, True),
+                         "#1448: PR #1425's at-open line, singular '1 suggestion', reads and blocks")
 
     def test_wave_review_writes_the_heading_and_counts_are_bounded(self) -> None:
         mine = heading("confirm", H)

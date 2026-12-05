@@ -1919,6 +1919,8 @@ class Verdict(unittest.TestCase):
         cases = {
             "VERDICT: blocking (1 blocking, 2 suggestions)": ("blocking", 1, 2, True),  # the line a pattern read as "suggestions"
             "VERDICT: blocking (0 blocking, 3 suggestions)": ("blocking", 0, 3, False),
+            "VERDICT: blocking (7 blocking, 1 suggestion)": ("blocking", 7, 1, True),  # #1448: PR #1425's at-open line
+            "VERDICT: suggestions (0 blocking, 1 suggestion)": ("suggestions", 0, 1, False),
             "VERDICT: suggestions (0 blocking, 3 suggestions)": ("suggestions", 0, 3, False),
             "VERDICT: suggestions": ("suggestions", 0, 0, False),
             "VERDICT: clean": ("clean", 0, 0, False),
@@ -1931,7 +1933,8 @@ class Verdict(unittest.TestCase):
     def test_anything_else_is_unreadable_and_blocks(self) -> None:
         for last in ("", "VERDICT: blocking", "VERDICT: blocking (1 blocking", "VERDICT: block", "verdict: clean",
                      "`VERDICT: clean`", " VERDICT: clean", "VERDICT: clean.", "VERDICT: clean (1 blocking, 0 suggestions)",
-                     "VERDICT: suggestions (2 blocking, 1 suggestions)", "VERDICT: blocking (01 blocking, 2 suggestions)",
+                     "VERDICT: suggestions (2 blocking, 1 suggestions)", "VERDICT: suggestions (2 blocking, 1 suggestion)",
+                     "VERDICT: blocking (1 blocking, 1 suggestionss)", "VERDICT: blocking (01 blocking, 2 suggestions)",
                      "VERDICT: blocking (-1 blocking, 2 suggestions)", "VERDICT: clean\nThanks.",
                      "VERDICT: blocking (1 blocking, 2 suggestions) or clean", "Overall: VERDICT: clean"):
             self.assertEqual(self.read(last), ("unreadable", 0, 0, True), repr(last))
