@@ -70,8 +70,10 @@ JSON EXTRACTION BOUNDARY (fail-closed; strict JSON only, never repaired, ludics#
     verdicts, or a verdict key (``"claims"``, ``"value"``, ``"noise"``, ``"unique_design_catches"``
     followed by ``:``) anywhere outside a strictly decoded verdict (a trailing comma, an unescaped
     quote, a missing comma), even beside a clean verdict. An unreadable answer is recorded as not
-    judged with its parse error (a task error in the report and ``audit.json``; the raw answer stays
-    in ``<family>.raw``); the ledger never takes a guessed score and the judge is not re-asked.
+    judged with its parse error (a task error in the report and ``audit.json``; the parsed answer
+    text is kept in ``<family>.answer.txt``); the ledger never takes a guessed score and the judge
+    is not re-asked. Verdict keys are matched as spelled literally: a ``\\u`` escape inside a key
+    of a malformed fragment is not read as a verdict key.
   - Deliberately NOT read: free-form prose, malformed JSON of any kind, out-of-range or boolean
     scores, unrecognised or non-string enum values, ``unique_design_catches`` unsupported by
     qualifying claims, or outputs missing any of ``value``, ``noise``, or
@@ -669,13 +671,15 @@ def _unreadable_verdict_error(text: str, spans: list[tuple[int, int]]) -> str | 
     for m in _RE_VERDICT_KEY.finditer(text):
         if any(s <= m.start() < e for s, e in spans):
             continue
+        where = f"verdict key {m.group(0)[:-1].rstrip()} at char {m.start()} outside strict JSON"
+        # The nearest preceding ``{`` is a diagnostic hint only (it may sit inside a string value).
         opening = text.rfind("{", 0, m.start())
         if opening != -1:
             try:
                 json.JSONDecoder().raw_decode(text, opening)
             except ValueError as exc:
-                return f"verdict key {m.group(0)[:-1].rstrip()} outside strict JSON: {exc}"
-        return f"verdict key {m.group(0)[:-1].rstrip()} outside strict JSON at char {m.start()}"
+                return f"{where} (decoding the object at char {opening}: {exc})"
+        return where
     return None
 
 
@@ -1369,6 +1373,7 @@ def run_judge(
     log_path = os.path.join(task_dir, f"{judge_family}.log")
     prompt_path = os.path.join(task_dir, f"{judge_family}.prompt.md")
     parsed_path = os.path.join(task_dir, f"{judge_family}.json")
+    answer_path_kept = os.path.join(task_dir, f"{judge_family}.answer.txt")
 
     audit_id = f"{task.wave}:{task.task}"
 
@@ -1509,9 +1514,11 @@ def run_judge(
     else:
         return None, f"unsupported judge family {judge_family!r}"
 
+    # Keep the exact text the parser reads: codex's ``-o`` answer lives in a temporary directory.
+    write_atomically(answer_path_kept, unwrapped)
     verdict, parse_mode, parse_err = parse_verdict_text(unwrapped)
     if verdict is None:
-        return None, f"not judged: {judge_family} answer unreadable ({parse_err}); raw output in {raw_path}"
+        return None, f"not judged: {judge_family} answer unreadable ({parse_err}); answer kept in {answer_path_kept}"
     write_atomically(parsed_path, json.dumps({"parse_mode": parse_mode, "verdict": verdict}, indent=2) + "\n")
     return JudgeOutcome(judge_family, model, effort, verdict, parse_mode), ""
 

@@ -114,9 +114,9 @@ class ParseVerdictTests(unittest.TestCase):
             with self.subTest(case=label):
                 parsed, mode, err = wavecritiques.parse_verdict_text(bad)
                 self.assertEqual((parsed, mode), (None, ""))
-                self.assertIn('verdict key "claims" outside strict JSON', err)
+                self.assertRegex(err, r'^verdict key "claims" at char [0-9]+ outside strict JSON \(decoding the object at char ')
                 self.assertIn(why, err)
-                self.assertRegex(err, r": line [0-9]+ column [0-9]+ \(char [0-9]+\)$")
+                self.assertRegex(err, r": line [0-9]+ column [0-9]+ \(char [0-9]+\)\)$")
 
     def test_genuine_zero_catches_counts_while_bad_types_and_missing_scalars_refuse(self) -> None:
         zero = _sample_verdict(value=1, noise=4, unique=0, real="no", outcome="rebutted-correctly")
@@ -624,13 +624,16 @@ class EndToEndAuditCritiquesTests(unittest.TestCase):
             rc, stdout, stderr = self._run_cmd([self.wave_path, "--out", out_dir, "--table", table], board)
         self.assertEqual((rc, stderr), (3, ""))
         self.assertIn("audited=1 reused=0 omitted=0 errors=1", stdout)
-        self.assertIn('error: t20: not judged: claude answer unreadable (verdict key "claims" outside strict JSON: ', stdout)
+        self.assertIn('error: t20: not judged: claude answer unreadable (verdict key "claims" at char ', stdout)
         with open(os.path.join(out_dir, "audit.json"), encoding="utf-8") as f:
             record = json.load(f)
         self.assertEqual(record["newly_audited"], ["t21"])
         self.assertEqual(len(record["errors"]), 1)
         self.assertTrue(record["errors"][0].startswith("t20: not judged: claude answer unreadable ("))
-        self.assertIn(os.path.join(out_dir, "t20", "claude.raw"), record["errors"][0])
+        kept = record["errors"][0].rpartition("; answer kept in ")[2]
+        self.assertEqual(os.path.realpath(kept), os.path.realpath(os.path.join(out_dir, "t20", "claude.answer.txt")))
+        with open(kept, encoding="utf-8") as f:
+            self.assertEqual(f.read(), trailing_comma)
         with open(table, encoding="utf-8") as f:
             ledger = json.load(f)
         self.assertEqual([(e["task"], e["parse_mode"]) for e in ledger["entries"]], [("t21", "json")])
