@@ -71,7 +71,8 @@ permissions:
 # group"), left implicit because actionlint 1.7.12 refuses the key; `queue: max` would bring back
 # a run per merge. A merge whose run was cancelled pending is judged by the next run, as part of
 # a span; a red over a span is attributed, then bisected, by the integration loop (issue-wave's
-# SKILL.md, *Roll-forward merges and the integration loop*), which also says what to do in the
+# references/integration-loop.md, *Roll-forward merges and the integration loop*), which also
+# says what to do in the
 # one race this leaves: GitHub orders waiting runs by when each started waiting, without a
 # guarantee, so two pushes racing in can leave the tip with only a cancelled run. The history
 # this replaces:

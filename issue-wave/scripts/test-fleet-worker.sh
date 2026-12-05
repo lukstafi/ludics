@@ -4017,7 +4017,8 @@ expect "...and --wait concludes it" 0 "^TIP-RUN CONCLUDED w-gpu-testbox-5 pass t
   "${FWT[@]}" execution tip-run --wait w-gpu-testbox-5 --within 60
 # The backend mark (registry.py, THE BACKEND MARK): the started GPU-loop runs' records say which
 # pin was checked and whether the run was the loop's full command; the refused ones and a cc-loop
-# run (tip-i) carry neither, so the last-green read (issue-wave SKILL.md) takes only the full one.
+# run (tip-i) carry neither, so the last-green read (issue-wave's integration-loop.md) takes only
+# the full one.
 marks=$("$FW" execution list | jq -r '[.[] | select(.request_id | test("^(w-gpu-testbox-[0-9]+|tip-i|tip-k)$")) | "\(.request_id)=\(.pinned_backend // "-"),\(if has("full_loop") then .full_loop else "-" end)"] | sort | join(" ")')
 [ "$marks" = "tip-i=-,- tip-k=-,- w-gpu-testbox-1=-,- w-gpu-testbox-3=-,- w-gpu-testbox-4=cuda,true w-gpu-testbox-5=cuda,false" ] && ok "...marked pinned_backend cuda with its coverage, and no run not started or not a GPU loop's is" || ko "the backend marks: $marks"
 out=$("${FWT[@]}" execution integration-records o/r --pinned-backend cuda --verdict pass 2>&1); rc=$?

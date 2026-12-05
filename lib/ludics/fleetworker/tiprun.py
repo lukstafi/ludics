@@ -2,7 +2,8 @@
 in one call (ludics-lite#615).
 
 The coordinator's loops -- the cc integration loop and the opportunistic GPU loop beside it
-(issue-wave SKILL.md, *Supervise*) -- each run a project's suite at a revision on a fleet box. By
+(issue-wave's references/integration-loop.md) -- each run a project's suite at a revision on a
+fleet box. By
 hand that was a reservation payload, ``execution run``, an ssh into the box to fetch, check out and
 check the checkout, a ``bg-run.sh`` spawn of the slot-wrapped command, and a record: wave-20261014's
 coordinator wrote a script for it. This is that script, project-neutral: the checkout and the
@@ -153,7 +154,8 @@ tool) computed against an old base: the #1042 trap. So once the commit is in the
 before the backend pin is read and the checkout moves, the far side fetches ONE branch into its
 remote-tracking ref (``+refs/heads/<branch>:refs/remotes/origin/<branch>``): the branch ``--base
 <branch>`` names (checked as the leg checks its own), else the ``--tip`` branch (a loop's tip is its
-base: SKILL.md's loops run ``--tip <base>``), else the one the checkout's ``refs/remotes/origin/HEAD``
+base: issue-wave's loops run ``--tip <base>``), else the one the checkout's
+``refs/remotes/origin/HEAD``
 names. It is said on stderr, ``TIP-RUN BASE <box>: origin/<branch> at <sha> (<--base|--tip|origin/HEAD>),
 fetched from origin before the run; was <old sha|unset>``, and a started run's record ends its
 evidence with the same words. A fetch that fails (retried once, a second later) or does not finish
@@ -240,7 +242,8 @@ answer other than a status -- notes nothing about that shape (one ``TIP-RUN NOTE
 stderr says what was not read), never a guess. The boundary: a match says the run's commit is in
 the halt's span or its log names the halt's test, not that its failure is only the owned one; and
 the reason is the coordinator's text, so a commit or test it does not spell in those shapes is not
-compared. Issue-wave SKILL.md's *On a red at the tip* says how the halt's reason spells them.
+compared. Issue-wave's references/integration-loop.md, *On a red at the tip*, says how the halt's
+reason spells them.
 """
 
 import json

@@ -21,8 +21,9 @@ objects whose ``job`` is a non-empty string and whose ``sha`` is 40 lower-case h
 else -- an empty, unwritten or malformed file refuses the gate.
 
 ``execution integration-records`` (ludics-lite#811) prints the same records, so the coordinator's
-last-green reads (issue-wave SKILL.md, *On a regression* and the GPU loop) take the gate's selection
-rather than a hand-written second one: a read of the listing, never a write.
+last-green reads (issue-wave's references/integration-loop.md, *On a red at the tip* and *The GPU
+integration loop*) take the gate's selection rather than a hand-written second one: a read of the
+listing, never a write.
 
 SINGLE READ (#1154). ``gate --no-wait`` gives the base checker ``--wait=0 --snapshot``:
 the waiting gate's admission checks, with no polling pause and no base observer claim. It may read beside the coordinator's waiting

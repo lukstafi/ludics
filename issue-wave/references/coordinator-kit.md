@@ -331,7 +331,8 @@ driver hands you as an attention line.
    Codex coordinator runs it in a managed foreground session (native-codex.md).
 
    The driver ends in one of three ways:
-   - `LOOP RED`: take SKILL.md's *On a red at the tip*, then restart the driver with
+   - `LOOP RED`: take [integration-loop.md](integration-loop.md#on-a-red-at-the-tip)'s *On a red
+     at the tip*, then restart the driver with
      `--resume-after <id>` to judge the current tip at once, even at the red SHA. For the targeted
      batch use `wave loop <wave.json> <name> --rerun <red id> -- <narrowed command>` and then
      `execution tip-run --wait <id>`; the verb derives the red SHA and a separate rerun prefix,

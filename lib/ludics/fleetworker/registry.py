@@ -328,8 +328,9 @@ later halt's triage ignores this one's records (another generation), which stay 
 concluded like any record.
 
 THE LOOP RUN UNDER A HALT (ludics#1044). A coordinator's integration-loop run is the verdict a halt
-waits for (issue-wave SKILL.md: the halt is lifted once the loop's run at a tip holding the
-fix-forward is green), so a halt that refused it could never be lifted on evidence. `execution
+waits for (issue-wave's references/integration-loop.md: the halt is lifted once the loop's run at
+a tip holding the fix-forward is green), so a halt that refused it could never be lifted on
+evidence. `execution
 tip-run` marks the `execution run` payload it sends with `"tip_run": true` BESIDE the request (as
 THE CHECKOUT is, and for its reason), and the record keeps it as a top-level `tip_run`, fixed for
 the record's life (a retry carries the same mark or is refused). The mark's shape, checked on every
@@ -397,7 +398,8 @@ other refusal write none.
 THE BACKEND MARK (after ludics-lite#793). `pinned_backend` is a top-level record field saying that
 the run's starter checked its command pins that backend: `execution tip-run` writes it on the
 running record of a GPU-loop run, which starts only once the command's pin is checked (tiprun.py,
-THE BACKEND PIN). The GPU integration loop's last-green read selects on it (issue-wave SKILL.md):
+THE BACKEND PIN). The GPU integration loop's last-green read selects on it (issue-wave's
+references/integration-loop.md):
 every GPU-loop record before #793 carries the same purpose and was a cc run, and lacks it. A
 `record` payload alone may carry it, a backend name (`[A-Za-z0-9][A-Za-z0-9_.-]*`) that is exactly
 the one the request's purpose names as `GPU integration loop, <backend>: ...`; the purpose is fixed,

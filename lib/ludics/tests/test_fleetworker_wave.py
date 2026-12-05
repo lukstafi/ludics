@@ -3664,7 +3664,7 @@ class Loop(unittest.TestCase):
         self.tips = [A]
         rc, out = self.drive([])
         self.assertEqual(rc, 1)
-        self.assertIn(f"RED wv-cc-1 (fail at {A}, log /r): the coordinator's *On a red at the tip* (SKILL.md), then restart"
+        self.assertIn(f"RED wv-cc-1 (fail at {A}, log /r): the coordinator's *On a red at the tip* (references/integration-loop.md), then restart"
                       f" with --resume-after wv-cc-1 -- {note}\n", out)
         self.assertNotIn("other run", out, "only the line naming this run is carried")
 

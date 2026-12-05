@@ -428,7 +428,8 @@ unfinished run:
   `EXECUTION SLOT REFUSED ...`) concludes `not-launched`; a refusal that comes later, or under
   another status, needs a `not-launched` conclusion by hand.
 
-**An integration run** (SKILL.md's integration loop) adds `"integration": true` to an ordinary
+**An integration run** (the integration loop's: [integration-loop.md](integration-loop.md)) adds
+`"integration": true` to an ordinary
 non-standing `correctness` request of transport `coordinator`. Concluded `pass` or `fail` at an
 exact `observed_sha`, it is the verdict `fleet-worker.sh gate` hands `pr-review.sh base` for a
 default-branch workflow that no longer runs on push; a correctness run without the field is a
@@ -832,8 +833,9 @@ two kinds of record:
   dispatch evidence naming the halt and quoting its reason, and it is no member of the triage.
   So a loop's run at the tip, or its flake rerun at the red SHA (for the cc loop a targeted
   `tip-run` whose request carries no `"integration": true`), runs under the halt while the
-  coordinator holds no triage and the halt's triage keeps its one owner (SKILL.md's red path,
-  steps 1 and 4). A worker's reservation and an unmarked coordinator one stay refused.
+  coordinator holds no triage and the halt's triage keeps its one owner
+  ([integration-loop.md](integration-loop.md#on-a-red-at-the-tip), *On a red at the tip*, steps 1
+  and 4). A worker's reservation and an unmarked coordinator one stay refused.
 
 How a halt keeps its identity is `lease.py`'s; the triage and the loop run's mark are
 `registry.py`'s THE HALT'S TRIAGE and THE LOOP RUN UNDER A HALT.

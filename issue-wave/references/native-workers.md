@@ -152,7 +152,8 @@ takeover gated when ownership cannot be established. Reconcile outstanding
 heartbeat may resume reconciliation later; it stays quiet on unchanged, non-actionable state
 and does not assume native workers survive the gap.
 
-For a regression, follow SKILL.md's *On a regression, stop the world*: halt fleet dispatch,
+For a regression, follow [integration-loop.md](integration-loop.md#on-a-regression-stop-the-world)'s
+*On a regression, stop the world*: halt fleet dispatch,
 message each native worker, and keep the named triage exception visible on the board. Keep
 administrative identity gaps distinct from dependencies: an independently verified prerequisite
 merge can unblock a dependent issue while the coordinator still pursues the missing hand-back.
