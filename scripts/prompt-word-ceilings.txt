@@ -18,7 +18,7 @@
 552 issue-wave/references/cli-antigravity.md
 2821 issue-wave/references/cli-claude.md
 419 issue-wave/references/cli-codex.md
-5241 issue-wave/references/coordinator-kit.md
+5249 issue-wave/references/coordinator-kit.md
 10479 issue-wave/references/executions.md
 3401 issue-wave/references/integration-loop.md
 466 issue-wave/references/linux-boxes.md
