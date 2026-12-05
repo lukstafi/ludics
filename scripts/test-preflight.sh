@@ -185,6 +185,12 @@ if command -v shellcheck >/dev/null 2>&1; then
   chmod +x "$T/scripts/regex.sh"
   expect "...and an error-severity finding fails it" 1 'shellcheck: FAIL' -- "$PF" --root "$T" shellcheck
   expect "...naming the file shellcheck refused" 1 'scripts/regex.sh' -- "$PF" --root "$T" shellcheck
+  # The step's own line, not shellcheck's: one process per file, and the file whose status was not
+  # 0 is named by preflight, as an annotation under --as-ci (#1445).
+  expect_line "...in preflight's own refusal line for that file" \
+    1 'preflight: scripts/regex.sh: shellcheck refused scripts/regex.sh (exit 1)' -- "$PF" --root "$T" shellcheck
+  expect_line "...which is an ::error annotation on that file under --as-ci" \
+    1 '::error file=scripts/regex.sh::shellcheck refused scripts/regex.sh (exit 1)' -- "$PF" --root "$T" --as-ci shellcheck
   # SC2034, warning severity: the tier the step deliberately does not judge, because it is style
   # and a few false positives on deliberately unquoted globs.
   tree sc_warning
@@ -195,6 +201,106 @@ if command -v shellcheck >/dev/null 2>&1; then
 else
   ok "SKIP: shellcheck is not installed, so its controls do not run here (CI runs them)"
 fi
+
+# One shellcheck per file under `xargs -P`, printed in file order (#1445). A stub shellcheck on
+# PATH makes both halves observable without timing: the two *-meet.sh files each wait (up to 10 s)
+# until both have started, so they print `stub met` only when they really ran at the same time,
+# and a-meet.sh then waits (up to 10 s) for the marker b-meet.sh leaves after printing, so it
+# finishes after b-meet.sh, printing `stub before-b-finished` if that wait ran out. The transcript
+# must still list every file in the order `files` prints them -- a completion-order transcript has
+# b before a, and a serial run has `stub alone`.
+mkdir -p "$TMP/scstub"
+cat >"$TMP/scstub/shellcheck" <<'STUB'
+#!/bin/sh
+for f in "$@"; do :; done
+case $f in
+*dies*)
+  kill -9 "$PPID"
+  exit 0
+  ;;
+*meet*)
+  : >"$STUB_MEET/$(basename "$f")"
+  n=0
+  while [ "$(ls "$STUB_MEET" | wc -l)" -lt 2 ] && [ "$n" -lt 100 ]; do
+    sleep 0.1
+    n=$((n + 1))
+  done
+  if [ "$n" -lt 100 ]; then met=met; else met=alone; fi
+  n=0
+  case $f in
+  *a-meet*)
+    while [ ! -e "$STUB_MEET.b-done" ] && [ "$n" -lt 100 ]; do
+      sleep 0.1
+      n=$((n + 1))
+    done
+    # A wait that ran out is its own line, so the transcript cannot read as in order by accident.
+    if [ "$met" = met ] && [ ! -e "$STUB_MEET.b-done" ]; then met=before-b-finished; fi
+    ;;
+  esac
+  printf 'stub %s %s\n' "$met" "$f"
+  case $f in *b-meet*) : >"$STUB_MEET.b-done" ;; esac
+  exit 1
+  ;;
+*refuse*)
+  printf 'stub finding in %s\n' "$f"
+  exit 1
+  ;;
+esac
+printf 'stub clean %s\n' "$f"
+STUB
+chmod +x "$TMP/scstub/shellcheck"
+tree sc_parallel
+printf '#!/usr/bin/env bash\ntrue\n' >"$T/scripts/a-meet.sh"
+printf '#!/usr/bin/env bash\ntrue\n' >"$T/scripts/b-meet.sh"
+sc_want=
+while IFS= read -r f; do
+  case $f in
+  *meet*) sc_want="${sc_want}stub met $f"$'\n' ;;
+  *) sc_want="${sc_want}stub clean $f"$'\n' ;;
+  esac
+done < <("$PF" --root "$T" files)
+mkdir -p "$TMP/meet"
+sc_out=$(env PATH="$TMP/scstub:$PATH" STUB_MEET="$TMP/meet" PREFLIGHT_SHELLCHECK_JOBS=2 \
+  "$PF" --root "$T" shellcheck 2>&1)
+sc_rc=$?
+sc_got=$(grep '^stub ' <<<"$sc_out")
+if [ "$sc_got"$'\n' = "$sc_want" ]; then
+  ok "shellcheck runs files at the same time and prints them in file order"
+else
+  ko "shellcheck's per-file output is not concurrent, or not in file order -- want: $sc_want -- got: $sc_out"
+fi
+if [ "$sc_rc" -eq 1 ] &&
+  grep -Fqx 'preflight: scripts/a-meet.sh: shellcheck refused scripts/a-meet.sh (exit 1)' <<<"$sc_out" &&
+  grep -Fqx 'preflight: scripts/b-meet.sh: shellcheck refused scripts/b-meet.sh (exit 1)' <<<"$sc_out" &&
+  ! grep -Fq 'scripts/ok.sh: shellcheck refused' <<<"$sc_out"; then
+  ok "...failing the step and naming each refused file, and only those"
+else
+  ko "...the refused files are not named, or a clean one is (rc=$sc_rc) -- $sc_out"
+fi
+tree sc_dies
+printf '#!/usr/bin/env bash\ntrue\n' >"$T/scripts/dies.sh"
+expect "...and a file whose shellcheck process died before reporting a status fails it, named" \
+  1 'preflight: scripts/dies.sh: shellcheck refused scripts/dies.sh (exit unknown' \
+  -- env PATH="$TMP/scstub:$PATH" "$PF" --root "$T" shellcheck
+# A killed worker makes xargs stop starting new ones: under one process, ok.sh (after dies.sh in
+# the list) is never checked, and is named as unchecked rather than passed over or called refused.
+expect_line "...and a file xargs never started fails it too, named as unchecked" \
+  1 'preflight: scripts/ok.sh: shellcheck did not check scripts/ok.sh: xargs stopped before starting it' \
+  -- env PATH="$TMP/scstub:$PATH" PREFLIGHT_SHELLCHECK_JOBS=1 "$PF" --root "$T" shellcheck
+# A comma ends a workflow command's property, so an unescaped `file=scripts/a,b.sh` annotates
+# `scripts/a`: the file property and the message are escaped the way GitHub reads them (#1504).
+tree sc_comma
+printf '#!/usr/bin/env bash\ntrue\n' >"$T/scripts/refuse-a,b.sh"
+expect_line "...and the annotation escapes a comma in the file property" \
+  1 '::error file=scripts/refuse-a%2Cb.sh::shellcheck refused scripts/refuse-a,b.sh (exit 1)' \
+  -- env PATH="$TMP/scstub:$PATH" "$PF" --root "$T" --as-ci shellcheck
+expect "...and a process count that is not a positive integer is refused, not guessed at" \
+  1 'PREFLIGHT_SHELLCHECK_JOBS=x is not a positive integer' \
+  -- env PATH="$TMP/scstub:$PATH" PREFLIGHT_SHELLCHECK_JOBS=x "$PF" --root "$T" shellcheck
+# 00 is xargs's 0, which is no limit at all.
+expect "...nor is 00, which xargs would read as no limit" \
+  1 'PREFLIGHT_SHELLCHECK_JOBS=00 is not a positive integer' \
+  -- env PATH="$TMP/scstub:$PATH" PREFLIGHT_SHELLCHECK_JOBS=00 "$PF" --root "$T" shellcheck
 
 # --- a step whose script is not there ---------------------------------------------------------
 

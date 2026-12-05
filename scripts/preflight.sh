@@ -15,7 +15,8 @@
 #   - syntax           bash -n over every tracked script (THE FILE LIST below; inside a git work
 #                      tree the scope is what git holds, which is what a push carries)
 #   - modes            the two-way mode rule: a script is executable, an *.example.sh is not
-#   - shellcheck       shellcheck --severity=error --external-sources over the same list
+#   - shellcheck       shellcheck --severity=error --external-sources over the same list, one
+#                      process per file, several at once, printed in list order (#1445)
 #   - powershell       pwsh parses scripts/*.ps1, and refuses to judge zero of them
 #   - parse-guard      scripts/check-parse-guards.sh (every suite's brace group, ludics-lite#247)
 #   - parse-fixtures   scripts/test-check-parse-guards.sh
@@ -216,9 +217,21 @@ die() { # die <message>: a usage error or a scope that describes nothing
 # A refusal about a file in the checkout. Under GitHub Actions it is an annotation on that file's
 # line of the diff, which is what the inline steps printed and is worth keeping; anywhere else the
 # annotation syntax is noise in front of the sentence, so the sentence is printed on its own.
+# The annotation is escaped as a workflow command: `%`, CR and LF in both parts, and `:` and `,` in
+# the file property too, or a path like `scripts/a,b.sh` annotates `scripts/a` (the same escaping
+# as gh_escape_property and gh_escape_data in lib/ludics/checkbidi/__main__.py; #1504's review).
 fail_file() { # fail_file <path> <message>
   if [ -n "${GITHUB_ACTIONS:-}" ]; then
-    printf '::error file=%s::%s\n' "$1" "$2"
+    local file="$1" msg="$2" pct='%' cr=$'\r' lf=$'\n'
+    file=${file//$pct/%25}
+    file=${file//$cr/%0D}
+    file=${file//$lf/%0A}
+    file=${file//:/%3A}
+    file=${file//,/%2C}
+    msg=${msg//$pct/%25}
+    msg=${msg//$cr/%0D}
+    msg=${msg//$lf/%0A}
+    printf '::error file=%s::%s\n' "$file" "$msg"
   else
     printf 'preflight: %s: %s\n' "$1" "$2"
   fi
@@ -369,9 +382,72 @@ step_modes() {
 
 # Errors only: the warning tier is style and a few false positives on deliberately unquoted globs;
 # the error tier is what breaks a script.
+#
+# ONE PROCESS PER FILE, SEVERAL AT ONCE (#1445). A single shellcheck over the whole list took
+# 60-79 s of a lint job capped at 5 minutes, and a slow runner was cancelled inside it. Each file
+# now gets its own shellcheck under `xargs -0 -P`, one per CPU (PREFLIGHT_SHELLCHECK_JOBS, a
+# positive integer, overrides the count), writing its output and its exit status to scratch files
+# named by the file's index in FILES. Nothing is printed while they run: afterwards each file's
+# output is printed in FILES order, so the transcript does not depend on which process finished
+# first. A file whose status is not 0 -- shellcheck's 1 for a finding, its 2-4 for a file it could
+# not read, or no status at all because its process died before writing one -- fails the step and
+# is named through fail_file, which is an ::error annotation in CI. A worker killed by a signal
+# makes xargs stop starting new ones (BSD and GNU alike), so a file with no output file either was
+# never checked: it fails the step too, named as unchecked rather than as refused, and a rerun is
+# the remedy. xargs needs no `wait -n`, which bash 3.2 does not have.
 step_shellcheck() {
+  local jobs jobs_ok
   collect_files
-  shellcheck --severity=error --external-sources "${FILES[@]}"
+  jobs=${PREFLIGHT_SHELLCHECK_JOBS:-}
+  if [ -z "$jobs" ]; then
+    jobs=$(getconf _NPROCESSORS_ONLN 2>/dev/null) || jobs=
+    case "$jobs" in '' | *[!0-9]* | 0) jobs=4 ;; esac
+  fi
+  # Numerically, so 00 is refused as the 0 xargs would take for no limit at all.
+  jobs_ok=
+  case "$jobs" in
+  '' | *[!0-9]*) ;;
+  *) if [ "$jobs" -gt 0 ] 2>/dev/null; then jobs_ok=1; fi ;;
+  esac
+  if [ -z "$jobs_ok" ]; then
+    printf 'preflight: shellcheck: PREFLIGHT_SHELLCHECK_JOBS=%s is not a positive integer\n' "$jobs"
+    return 1
+  fi
+  # A subshell, so the EXIT trap that removes the scratch directory is its own and not this
+  # script's.
+  (
+    scdir=$(mktemp -d "${TMPDIR:-/tmp}/preflight-shellcheck.XXXXXX") || exit 1
+    scdir=$(CDPATH= cd "$scdir" && pwd -P) || exit 1
+    trap 'rm -rf "${scdir:?}"' EXIT
+    i=0
+    for f in "${FILES[@]}"; do
+      printf '%s\0%s\0' "$i" "$f"
+      i=$((i + 1))
+    done | xargs -0 -n 2 -P "$jobs" sh -c '
+      shellcheck --severity=error --external-sources "$3" >"$1/$2.out" 2>&1
+      printf "%s\n" "$?" >"$1/$2.status"' sh "$scdir"
+    xrc=$?
+    rc=0
+    i=0
+    for f in "${FILES[@]}"; do
+      [ ! -f "$scdir/$i.out" ] || cat "$scdir/$i.out"
+      status=
+      [ ! -f "$scdir/$i.status" ] || read -r status <"$scdir/$i.status"
+      if [ ! -f "$scdir/$i.out" ]; then
+        fail_file "$f" "shellcheck did not check $f: xargs stopped before starting it"
+        rc=1
+      elif [ "$status" != 0 ]; then
+        fail_file "$f" "shellcheck refused $f (exit ${status:-unknown: its process ended before reporting one})"
+        rc=1
+      fi
+      i=$((i + 1))
+    done
+    if [ "$xrc" -ne 0 ]; then
+      printf 'preflight: shellcheck: xargs exited %s\n' "$xrc"
+      rc=1
+    fi
+    exit "$rc"
+  )
 }
 
 # Parse the Windows repair scripts without executing their Windows-only networking and registry
