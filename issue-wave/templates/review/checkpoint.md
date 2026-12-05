@@ -39,4 +39,8 @@ Look especially for:
 - a duplicated helper where an existing one fits.
 
 A finding is **blocking** when it is a real defect or it invalidates a claim the PR makes.
-Anything else is a **suggestion**. Do not pad: when the PR is good, say so in two lines.
+Anything else is a **suggestion**. Do not pad: when the PR is good, say so in two lines. For a
+finding on inputs the code mishandles, list under it every distinct failure class you can
+substantiate in this pass, one discriminating counterexample each, not only the first: a class
+left for the next round costs the worker a whole review cycle, and the classes of one defect are
+still one finding.

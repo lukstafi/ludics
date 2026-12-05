@@ -853,14 +853,16 @@ class Classify(unittest.TestCase):
     def test_every_message_the_driver_sends_is_routine(self) -> None:
         """The driver's resumes all go through unstick, so its answers are counted only if each message it can
         send classifies as routine: built here by the very code that writes them."""
-        call = mock.Mock(kind="at-open", pr=7, sha="a" * 40, wave=mock.Mock(repository="o/r"))
+        call = mock.Mock(kind="at-open", pr=7, sha="a" * 40, wave=mock.Mock(repository="o/r"), confirm_round=1)
         messages: list[str] = []
-        for kind, blocks in (("at-open", True), ("at-open", False), ("confirm", True), ("confirm", False)):
-            call.kind = kind
+        for kind, blocks, rnd in (("at-open", True, 0), ("at-open", False, 0), ("confirm", True, 1), ("confirm", False, 1),
+                                  ("confirm", True, wavereview.STEER_ROUND)):
+            call.kind, call.confirm_round = kind, rnd
             messages.append(wavereview.message_of(call, mock.Mock(line="VERDICT: x", blocks=blocks), "https://x"))
+        self.assertIn("refuse the rest", messages[4], "the round-3 steer is among the messages classified")
         block = {"request_id": "r-1", "kind": "correctness", "execution_host": "mac", "checkout": "/w"}
         messages.append(assign.assignment_text(block, "true", "b" * 40) + "\n\n" + assign.assignment_text(block, "true", "c" * 40))
-        self.assertEqual([m.split()[0] for m in messages][:4], ["REVIEW_POSTED", "REVIEW_POSTED", "MERGE", "MERGE"])
+        self.assertEqual([m.split()[0] for m in messages][:5], ["REVIEW_POSTED", "REVIEW_POSTED", "MERGE", "MERGE", "MERGE"])
         for message in messages:
             self.assertEqual(tally.classify(message)[0], "routine_answers", message[:60])
         # The result answer is the driver's own concluded.md, classified where it is written: test_fleetworker_wave's

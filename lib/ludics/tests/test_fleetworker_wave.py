@@ -2213,7 +2213,16 @@ class Review(WaveDirCase):
                          f"gh pr view 7 --repo o/staging --json comments,reviews --jq {shlex.quote(PR_FEED_FILTER)}",
                          "task's backend scope for dedicated probes",
                          "any such unmeasured consequence is **blocking**",
-                         'even if the PR says "Part of"'):
+                         'even if the PR says "Part of"',
+                         # ludics#1447: every class in one pass, a producer per counterexample, the boundary
+                         # rebuttal, and the round budget with its round-3 remedy.
+                         "every distinct failure class you can\nsubstantiate in this pass",
+                         "This is confirm round 1 of this PR",
+                         "Name the producer that could emit it",
+                         "A rebuttal on that stated boundary holds (REBUTTED) unless you name a real producer",
+                         "a simpler way to enforce the invariant that keeps failing",
+                         "for a parser or scrubber, by default the smallest input",
+                         "Past its third, only a counterexample with a named producer and a\n  reachable path blocks."):
                 self.assertIn(want, prompt)
             self.assertTrue(self.read(stem + ".message.md").startswith(f"MERGE CLEARED 7 {fixed}\nVERDICT: clean\n"))
             # The reviewer headed it at-open: the posted review leads with the kind and head reviewed,
@@ -2261,6 +2270,53 @@ class Review(WaveDirCase):
             rc, _, err = self.review(*args)
             self.assertEqual(rc, 2)
             self.assertIn("--again starts a new round, to be reviewed and posted", err)
+
+    def test_a_confirm_names_its_round_and_steers_a_stuck_parser_from_round_three(self) -> None:
+        """ludics#1447: the round is 1 + the PR's earlier confirms, --again rounds and ambiguous posts included;
+        a blocking confirm's message from round 3 steers the worker to accept less rather than repair more, and
+        earlier ones do not."""
+        steer = "narrow what it accepts to what its producers emit and refuse the rest"
+        with self.world():
+            self.assertEqual(self.review()[0], 0)
+        with self.world(verdict="VERDICT: blocking (1 blocking, 0 suggestions)"):
+            for n in (1, 2, 3, 4):
+                rc, out, _ = self.review(*(["--again"] if n > 1 else []), kind="confirm")
+                self.assertEqual((rc, len(self.claude.calls())), (0, n), out)
+                self.assertIn(f"This is confirm round {n} of this PR", self.read(self.stem("confirm") + ".prompt.md"))
+                message = self.read(self.stem("confirm") + ".message.md")
+                self.assertTrue(message.startswith(f"MERGE NOT CLEARED 7 {self.base}\n"), message)
+                if n < 3:
+                    self.assertNotIn(steer, message)
+                else:
+                    self.assertIn(f"This was confirm round {n} on this PR", message)
+                    self.assertIn(steer, message)
+        # Recovery never renumbers a review: a record keeps the round its prompt was rendered with, even after
+        # later confirms; a record from before ludics#1447, with no round, is counted afresh.
+        record_path = self.stem("confirm") + ".json"
+        for kept, steered in ((2, False), (None, True)):
+            record = json.loads(self.read(record_path))
+            self.assertEqual(record["confirm_round"], 4 if kept == 2 else 2)
+            record.update(comment="", post_attempted=True)
+            if kept is None:
+                del record["confirm_round"]
+            else:
+                record["confirm_round"] = kept
+            with open(record_path, "w", encoding="utf-8") as f:
+                json.dump(record, f)
+            with self.world(verdict="VERDICT: blocking (1 blocking, 0 suggestions)"):
+                rc, out, _ = self.review("--posted", COMMENT, kind="confirm")
+                self.assertEqual((rc, len(self.claude.calls())), (0, 0), out)
+            self.assertEqual(steer in self.read(self.stem("confirm") + ".message.md"), steered, kept)
+            self.assertEqual(json.loads(self.read(record_path))["confirm_round"], 4 if kept is None else kept)
+        # A confirm whose post was attempted and left ambiguous may be on GitHub: it counts as a round.
+        ambiguous = os.path.join(self.wavedir, "reviews", f"7-confirm-{'e' * 12}.json")
+        with open(ambiguous, "w", encoding="utf-8") as f:
+            json.dump({"verdict": {"word": "blocking"}, "comment": "", "post_attempted": True}, f)
+        with self.world(verdict="VERDICT: clean"):
+            rc, out, _ = self.review("--again", kind="confirm")
+            self.assertIn("decision=cleared", out)
+            self.assertIn("This is confirm round 6 of this PR", self.read(self.stem("confirm") + ".prompt.md"))
+            self.assertNotIn(steer, self.read(self.stem("confirm") + ".message.md"))
 
     def test_a_confirm_after_a_review_that_did_not_block_clears_without_a_reviewer(self) -> None:
         with self.world(verdict="VERDICT: suggestions (0 blocking, 1 suggestions)"):
