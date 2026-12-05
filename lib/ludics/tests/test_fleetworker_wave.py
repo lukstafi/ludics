@@ -4952,12 +4952,14 @@ class Drive(DriveCase):
     def test_the_wake_runs_on_the_lab_host(self) -> None:
         here = load_config(SCRIPT, {"HOME": "/nowhere", "FLEET_LOCAL_BOX": "mac-studio", "FLEET_LAB_HOST": "mac-studio"})
         self.assertEqual(wavedrive.wake_argv(here, "elite-nv-wsl"),
-                         [os.path.join(here.checkout, "scripts", "wake-lab.sh"), "--wait", "--wsl", "elite-nv-wsl"])
+                         ["env", f"WAKE_LAB_ANCHOR={here.anchor}", os.path.join(here.checkout, "scripts", "wake-lab.sh"),
+                          "--wait", "--wsl", "elite-nv-wsl"])
         away = load_config(SCRIPT, {"HOME": "/nowhere", "FLEET_LOCAL_BOX": "macbook-pro", "FLEET_LAB_HOST": "mac-studio"})
         argv = wavedrive.wake_argv(away, "tuf-amd-linux")
-        self.assertEqual((argv[0], argv[-2]), ("ssh", "mac-studio"))
+        self.assertEqual((argv[0], argv[-3:-1]), ("ssh", ["--", "mac-studio"]))
         self.assertIn("BatchMode=yes", argv)
-        self.assertEqual(argv[-1], "cd -P ~/.claude/skills/issue-wave/scripts/../.. && exec scripts/wake-lab.sh --wait --wsl tuf-amd-linux")
+        self.assertEqual(argv[-1], f"cd -P ~/.claude/skills/issue-wave/scripts/../.. && exec env WAKE_LAB_ANCHOR={away.anchor}"
+                                   " scripts/wake-lab.sh --wait --wsl tuf-amd-linux")
         self.assertTrue(wavedrive.wake_argv(away, "a b; c")[-1].endswith("--wsl 'a b; c'"), "the box is one quoted word")
 
     def test_a_box_still_asleep_after_its_wake_is_attention_and_never_woken_twice(self) -> None:
@@ -4989,6 +4991,22 @@ class Drive(DriveCase):
                     self.assertIn(said, out)
                     self.assertIn(f"{self.runs}/log", out)
                     self.assertEqual((self.once()[1], self.calls), ("", []), "attention is final")
+
+    def test_a_wake_is_never_sent_by_a_driver_whose_lease_is_gone(self) -> None:
+        self.message = "EXECUTION_REQUEST\n{}\nEND_EXECUTION_REQUEST\n"
+        self.rc["execution assign"], self.assign_status = 1, {"asleep": ["rog-nv-linux"]}
+        with self.world():
+            self.rc["coordinator"] = 4
+            self.assertIn("request retry: the lease could not be read (coordinator exit 4); rog-nv-linux is not woken yet",
+                          self.once()[1])
+            self.assertEqual(self.spawned_wakes(self.calls), [])
+            self.clock += wavedrive.RETRY
+            self.rc["coordinator"] = 1
+            rc, out = self.once()
+            self.assertEqual(rc, 1, out)
+            self.assertIn("DRIVE STOPPED", out)
+            self.assertEqual(self.spawned_wakes(self.calls), [])
+        self.assertNotIn((0, "request", "waking"), self.ledger())
 
     def test_a_wake_meant_but_unrecorded_counts_as_woken_after_a_restart(self) -> None:
         self.message = "EXECUTION_REQUEST\n{}\nEND_EXECUTION_REQUEST\n"

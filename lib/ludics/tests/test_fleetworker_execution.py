@@ -1437,12 +1437,15 @@ class UnreachedLeg(unittest.TestCase):
         base.update(over)
         return base
 
-    def conclude(self, record: dict[str, Any], facts: dict[str, str] | Refusal, line: Done, unused: Done) -> tuple[Any, list[str]]:
+    def conclude(self, record: dict[str, Any], facts: dict[str, str] | Refusal, line: Done, unused: Done,
+                 alive: Done = Done(0, "alive=0\n")) -> tuple[Any, list[str]]:
         boxes: list[str] = []
 
-        def run_on(_cfg: Any, box: str, _script: str, _args: Any, capture: bool = False) -> Done:
+        def run_on(_cfg: Any, box: str, script: str, _args: Any, capture: bool = False) -> Done:
             boxes.append(box)
-            return line if len(boxes) == 1 else unused
+            if len(boxes) == 1:
+                return line
+            return alive if script == execution.FAR_SHELL else unused
 
         located = facts if isinstance(facts, Refusal) else ("testbox", facts, "")
         with mock.patch.object(execution, "locate_bg_run", return_value=located), \
@@ -1457,7 +1460,11 @@ class UnreachedLeg(unittest.TestCase):
         self.assertEqual((data["verdict"], data["log"]), ("not-launched", "testbox:/runs/7/log"))
         self.assertTrue(data["evidence"].startswith(execution.UNREACHED_LEAD))
         self.assertNotIn("observed_sha", data)
-        self.assertEqual(boxes, ["testbox", "rog"], "the log read where the run is, the worktree on the leg's box")
+        self.assertEqual(boxes, ["testbox", "rog", "rog"], "the log read where the run is, the shell and worktree on the leg's box")
+        for copied in (leg.CONTROL_UNCOPIED, leg.FILE_UNCOPIED):
+            got, _ = self.conclude(self.rec(), self.facts(), Done(0, f"legline=EXECUTION LEG UNREACHABLE rog: {copied}\n"),
+                                   Done(0, "leg=unused\n"))
+            self.assertIsInstance(got, execution.Payload, copied)
         # A retry of a conclusion that landed gets the landed payload back, nothing read.
         landed = self.rec(state="concluded", history=[{"action": "conclude", "data": data}])
         again, boxes = self.conclude(landed, self.facts(), Done(0, ""), Done(0, ""))
@@ -1479,10 +1486,12 @@ class UnreachedLeg(unittest.TestCase):
              "carries a runner sentinel", 1),
             ("dropped after it spoke", self.rec(), self.facts(), Done(0, "legline=EXECUTION LEG UNREACHABLE rog: ssh failed or"
              " the connection dropped before the leg reported; the runner may have started there\n"), unused,
-             "is not the pre-start UNREACHABLE line for rog", 1),
+             "is not a pre-start UNREACHABLE line for rog", 1),
             ("another box's line", self.rec(), self.facts(),
-             Done(0, f"legline=EXECUTION LEG UNREACHABLE tuf: {leg.PRESTART}\n"), unused, "not the pre-start", 1),
+             Done(0, f"legline=EXECUTION LEG UNREACHABLE tuf: {leg.PRESTART}\n"), unused, "not a pre-start", 1),
             ("no leg line", self.rec(), self.facts(), Done(0, "legline=\n"), unused, "(none)", 1),
+            ("the anchor's line", self.rec(), self.facts(), Done(0, "legline=EXECUTION LEG UNREACHABLE mac-studio: cannot read"
+             " request r's record; nothing ran\n"), unused, "not a pre-start", 1),
             ("run box down", self.rec(), self.facts(), Done(UNREACHABLE, ""), unused, "UNREACHED-LEG UNREACHABLE testbox", 4),
             ("present", self.rec(), self.facts(), good_line, Done(0, "leg=present\n"), "reads leg=present", 1),
             ("locked", self.rec(), self.facts(), good_line, Done(0, "leg=locked\n"), "reads leg=locked", 1),
@@ -1490,6 +1499,15 @@ class UnreachedLeg(unittest.TestCase):
             ("leg box down", self.rec(), self.facts(), good_line, Done(UNREACHABLE, ""),
              "UNREACHED-LEG UNREACHABLE rog: the leg's box still does not answer", 4),
         ]
+        for name, alive, said, rc in (("a far shell lives", Done(0, "alive=1\n"), "may still run (alive=1, exit 0)", 1),
+                                      ("ps unread", Done(0, "alive=?\n"), "may still run (alive=?", 1),
+                                      ("shell probe down", Done(UNREACHABLE, ""), "UNREACHED-LEG UNREACHABLE rog", 4)):
+            with self.subTest(name):
+                got, _ = self.conclude(self.rec(), self.facts(), good_line, unused, alive)
+                self.assertIsInstance(got, Refusal)
+                assert isinstance(got, Refusal)
+                self.assertIn(said, got.text)
+                self.assertEqual(got.rc, rc)
         for name, record, facts, line, far, said, rc in cases:
             with self.subTest(name):
                 got, _ = self.conclude(record, facts, line, far)

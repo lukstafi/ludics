@@ -123,7 +123,7 @@ message for an earlier call's assignment is not recomposed: keep it with ``--mes
 THE PROBE (ludics#1475). A leg assigned to a box that is asleep strands its worker: its ssh fails at
 once, and its record stays ``launching``. So before a block's step is asked, its ``execution_host``
 is asked to answer, once per host per call: ``ssh -n -o BatchMode=yes -o ConnectTimeout=10 -o
-StrictHostKeyChecking=accept-new <host> exit 0``, the preflight's cross-box probe (farside.py), its
+StrictHostKeyChecking=accept-new -- <host> exit 0``, the preflight's cross-box probe (farside.py), its
 whole run bounded by FLEET_CROSS_TIMEOUT (20 s). Its boundary, what it reads: the host as the block
 names it (an exact ssh alias, so another OS of the same machine answering does not count), ssh's
 exit status, and of its stderr only the two credential refusals the preflight allowlists.
@@ -133,7 +133,9 @@ exit status, and of its stderr only the two credential refusals the preflight al
   - ``Permission denied`` or ``Host key verification failed``, or no ssh client here: an ``ASSIGN
     NOTE``, and the step is asked as before -- a credential of this box says nothing about the box
     being down, and the leg runs from the worker's box.
-Not probed: this box itself, and a block the registry already holds past ``reserved`` (ALREADY).
+Not probed: this box itself, a host outside the roster (FLEET_BOXES: the registry refuses it, and
+nothing off the roster reaches ssh or a wake), and a block the registry already holds past
+``reserved`` (ALREADY). ``--`` ends ssh's options before the host.
 The probe says the host did not answer this box at this moment, nothing about its power state:
 waking it is the caller's (wave drive wakes it once, wavedrive.py's THE ANSWERS).
 
@@ -208,7 +210,7 @@ from typing import Any, TextIO, assert_never, cast
 from ludics import cli, proc
 from ludics.fleetworker import execution, leg
 from ludics.fleetworker.board import record_placement
-from ludics.fleetworker.config import Config
+from ludics.fleetworker.config import Config, in_roster
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.lease import LEASE_LOST_STATUS
 from ludics.fleetworker.registry import ASSIGN_ACTION_REQUIRED
@@ -706,7 +708,7 @@ def probe(cfg: Config, box: str) -> tuple[str, str]:
     """THE PROBE (the header): ``("up", "")``, ``("asleep", why)`` or ``("unprobed", why)``."""
     bound = cross_timeout(cfg)
     argv = ["ssh", "-n", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "StrictHostKeyChecking=accept-new",
-            box, "exit", "0"]
+            "--", box, "exit", "0"]
     try:
         done = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
                               timeout=bound, check=False)
@@ -880,7 +882,7 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step = step, resend: Unsti
                 err(f"ASSIGN ALREADY {request_id}: the registry holds it {execution.jq_text(record.get('state'))};"
                     " an earlier call dispatched it, so it is not asked or assigned again")
                 continue
-            if not is_local(cfg, box):
+            if not is_local(cfg, box) and in_roster(cfg, box):
                 if box not in reached:
                     reached[box] = ask(cfg, box)
                 answered, why = reached[box]

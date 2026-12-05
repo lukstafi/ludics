@@ -750,6 +750,7 @@ sys.exit(rc)
             return ("asleep", "ssh: connect to host tuf port 22: Network is unreachable") if box == "tuf" else ("up", "")
 
         records = [{"request_id": "n", "state": "reserved", "request": {**BASE, "execution_host": "tuf"}}]
+        self.cfg = load_config(SCRIPT, {"HOME": "/nowhere", "FLEET_BOXES": "mac rog tuf", "FLEET_LOCAL_BOX": "mac"})
         with mock.patch.object(assign, "probe", side_effect=reach):
             rc, out, err = self.assign([self.base, requests, "--status", status], {"a": StepResult(0, "{}")}, records=records)
         self.assertEqual(rc, 1)
@@ -763,18 +764,19 @@ sys.exit(rc)
         self.assertEqual(self.status(status)["asleep"], ["tuf"])
 
     def test_a_credential_refusal_or_this_box_is_no_asleep_host(self) -> None:
-        requests = self.write("r.txt", message(block("a"), block("b", host="tuf")))
+        requests = self.write("r.txt", message(block("a"), block("b", host="tuf"), block("c", host="-oProxyCommand=x")))
         asked: list[str] = []
 
         def reach(_cfg: Config, box: str) -> tuple[str, str]:
             asked.append(box)
             return "unprobed", "no non-interactive ssh to it from here: tuf: Permission denied (publickey)."
 
-        self.cfg = load_config(SCRIPT, {"HOME": "/nowhere", "FLEET_LOCAL_BOX": "rog"})
+        self.cfg = load_config(SCRIPT, {"HOME": "/nowhere", "FLEET_LOCAL_BOX": "rog", "FLEET_BOXES": "rog tuf"})
         with mock.patch.object(assign, "probe", side_effect=reach):
-            rc, out, err = self.assign([self.base, requests], {"a": StepResult(0, "{}"), "b": StepResult(0, "{}")})
-        self.assertEqual(rc, 0, err)
-        self.assertEqual(asked, ["tuf"], "this box (FLEET_LOCAL_BOX) is never probed")
+            rc, out, err = self.assign([self.base, requests], {"a": StepResult(0, "{}"), "b": StepResult(0, "{}"),
+                                                               "c": StepResult(5, "", "not in the roster")})
+        self.assertEqual(rc, ASSIGN_ACTION_REQUIRED, err)
+        self.assertEqual(asked, ["tuf"], "this box (FLEET_LOCAL_BOX) and a host off the roster are never probed")
         self.assertIn("ASSIGN NOTE b: tuf was not probed (no non-interactive ssh to it from here", err)
         self.assertIn("EXECUTION_ASSIGNED b", out)
 
@@ -801,7 +803,7 @@ sys.exit(rc)
                                                                 return_value=answer) as run:
                 self.assertEqual(real_probe(cfg, "tuf"), expected)
                 argv = run.call_args.args[0]
-                self.assertEqual(argv[-3:], ["tuf", "exit", "0"])
+                self.assertEqual(argv[-4:], ["--", "tuf", "exit", "0"], "ssh's options end before the host")
                 self.assertIn("BatchMode=yes", argv)
                 self.assertEqual(run.call_args.kwargs["timeout"], 3)
 

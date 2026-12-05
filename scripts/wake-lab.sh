@@ -2091,8 +2091,12 @@ case "$VERB" in
         [ "$mac_rc" != 0 ] && echo "NOT all up: could not declare user activity on: $MAC_FAILED (a DarkWake drifts back to sleep)"
         [ "$wsl_rc" != 0 ] && echo "NOT all up: $WSL_FAILED (see above)"
         # Exit 3 when what is left down is only boxes a person must wake, and every other step passed.
-        manual_only=1
-        for t in "${TARGETS[@]}"; do is_up "$t" || [[ "$MANUAL" == *" $t "* ]] || { manual_only=0; break; }; done
+        manual_only=0
+        for t in "${TARGETS[@]}"; do
+          is_up "$t" && continue
+          [[ "$MANUAL" == *" $t "* ]] || { manual_only=0; break; }
+          manual_only=1
+        done
         if [ "$rc" != 0 ] && [ "$manual_only" = 1 ] && [ "$wsl_rc" = 0 ] && [ "$anchor_rc" = 0 ] && [ "$mac_rc" = 0 ] && [ -z "$gone" ]; then
           echo "NEEDS A PERSON: the boxes left down have no waking NIC; a person must wake them by hand"
           exit 3

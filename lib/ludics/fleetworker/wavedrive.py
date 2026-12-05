@@ -187,7 +187,9 @@ THE ANSWERS:
 
 THE WAKE (ludics#1475). A box assign found asleep is woken once a turn: a non-final ledger line
 ``waking`` naming the box is written FIRST (the intent: a driver killed before its spawn counts the
-box woken all the same, so no restart wakes it twice), then ``wake-lab.sh --wait --wsl <box>`` runs on
+box woken all the same, so no restart wakes it twice) once ``coordinator`` says this session holds a
+lease (exit 1 or 3: the driver stops, its lease lost; another exit: a retry), then ``wake-lab.sh
+--wait --wsl <box>``, under WAKE_LAB_ANCHOR=<the fleet anchor>, runs on
 FLEET_LAB_HOST (this checkout's when this box is it, else the lab host's served checkout over ssh) as a
 ``bg-run.sh spawn`` under ``logs/drive-runs``, and a second ``waking`` line keeps its directory. A
 later tick reads it with ``bg-run.sh wait`` (the boot wait never holds a tick): rc 0 is a ``retry``
@@ -632,10 +634,11 @@ def assign_status(path: str, rc: int) -> dict[str, Any] | None:
 def wake_argv(cfg: Config, box: str) -> list[str]:
     """THE WAKE (the header): ``wake-lab.sh --wait --wsl <box>`` on the lab host (FLEET_LAB_HOST), from
     this checkout when this box is it, else from the lab host's served checkout over ssh."""
+    anchor = f"WAKE_LAB_ANCHOR={cfg.anchor}"  # the box's own leg to the wave's anchor, wake-lab's anchor wait
     if is_local(cfg, cfg.lab_host):
-        return [os.path.join(cfg.checkout, "scripts", "wake-lab.sh"), "--wait", "--wsl", box]
-    return ["ssh", *SSH_OPTS, cfg.lab_host,
-            "cd -P ~/.claude/skills/issue-wave/scripts/../.. && exec scripts/wake-lab.sh --wait --wsl " + shlex.quote(box)]
+        return ["env", anchor, os.path.join(cfg.checkout, "scripts", "wake-lab.sh"), "--wait", "--wsl", box]
+    return ["ssh", *SSH_OPTS, "--", cfg.lab_host, "cd -P ~/.claude/skills/issue-wave/scripts/../.. && exec env "
+            + shlex.quote(anchor) + " scripts/wake-lab.sh --wait --wsl " + shlex.quote(box)]
 
 
 @dataclass(frozen=True)
@@ -1136,7 +1139,14 @@ class Driver:
                 and e.get("turn") == turn and e.get("count", "resumes") == worker.count and e.get("status") == WAKING}
 
     def wake(self, worker: Worker, turn: int, box: str, tries: int, message: str) -> None:
-        """THE WAKE: the intent recorded first, so a box is woken at most once a turn across restarts."""
+        """THE WAKE: the lease confirmed, then the intent recorded, so a box is woken at most once a turn
+        across restarts, and never by a driver whose lease another coordinator holds now."""
+        held = self.call("coordinator")
+        if held.rc in (1, 3):
+            raise LeaseLost(f"coordinator exit {held.rc}: this session holds no lease, so {box} is not woken")
+        if held.rc != 0:
+            return self.note(worker, turn, "request", "retry", f"the lease could not be read (coordinator exit {held.rc});"
+                             f" {box} is not woken yet", tries=tries, next=now() + RETRY)
         self.note(worker, turn, "request", WAKING, f"{box} does not answer: waking it once", box=box, tries=tries, file=message)
         runs = self.path("logs", "drive-runs")
         os.makedirs(runs, exist_ok=True)

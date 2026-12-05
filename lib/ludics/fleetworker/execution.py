@@ -75,11 +75,15 @@ host by ``LEG_UNUSED``:
   - the bg-run directory is found on exactly one of ``bg_run_boxes``' boxes, and its ``request``
     file names ``<id>`` (an ``execution leg`` writes it when it is the directory's command);
   - bg-run reads it finished ``rc=4``, with no runner sentinel in its log;
-  - the log's last line that begins ``EXECUTION LEG `` is, whole, the leg's pre-start line for the
-    record's host (``EXECUTION LEG UNREACHABLE <host>: `` and leg.py's ``PRESTART``): no far pid was
-    ever read, so the far shell never reached its first line, which comes before the worktree lock;
-  - ``LEG_UNUSED`` on the execution host reads ``leg=unused`` for the record's checkout: nothing there,
-    and no leg ever opened that worktree's lock.
+  - the log's last line that begins ``EXECUTION LEG `` is, whole, one of the leg's pre-start lines
+    for the record's host (``EXECUTION LEG UNREACHABLE <host>: `` and one of leg.py's ``PRE_START``):
+    a copy that failed before the far session, or ssh failing before any far pid was read;
+  - ``FAR_SHELL`` on the execution host finds no process whose argv holds ``bash -s -- ``, the
+    request id and the checkout (a far leg shell's argv holds all three), its own and its parent's
+    aside: a shell that started and whose pid line was lost in the drop could still go on to take
+    the lock, and one not running now never will;
+  - then ``LEG_UNUSED`` there reads ``leg=unused`` for the record's checkout: nothing there, and no
+    leg ever opened that worktree's lock.
 A host that does not answer is ``UNREACHED-LEG UNREACHABLE`` (exit 4, nothing concluded: wake it and
 ask again); any other clause that fails is ``UNREACHED-LEG REFUSED`` (exit 1), naming it. A worktree
 an earlier leg made or locked (one a worker reuses across requests) is refused: no record on the box
@@ -958,6 +962,16 @@ LEG_LINE = r"""f="$1/log"
 if [ -L "$f" ] || [ ! -f "$f" ]; then printf 'legline=!\n'; exit 0; fi
 printf 'legline=%s\n' "$(LC_ALL=C grep -a '^EXECUTION LEG ' "$f" | tail -n 1)"
 """
+# Far side of THE UNREACHED LEG on the execution host. Args: the request id, the checkout. Prints one
+# `alive=` line: 1 when a process (this shell, its children -- the forks that read ps -- and its parent
+# aside) has an argv holding `bash -s
+# -- `, the id and the checkout -- a far leg shell's -- 0 when none, `?` when ps cannot be read.
+FAR_SHELL = r"""list=$(ps -eo pid=,ppid=,args= 2>/dev/null) || { printf 'alive=?\n'; exit 0; }
+printf '%s\n' "$list" | R="$1" W="$2" SELF="$$" UP="$PPID" awk '
+  $1 == ENVIRON["SELF"] || $2 == ENVIRON["SELF"] || $1 == ENVIRON["UP"] { next }
+  index($0, "bash -s -- ") && index($0, ENVIRON["R"]) && index($0, ENVIRON["W"]) { found = 1 }
+  END { print "alive=" (found ? 1 : 0) }'
+"""
 UNREACHED_LEAD = "leg never reached its box: "
 UNREACHED_USAGE = "execution conclude --unreached-leg <run-dir> --request <id> [--box <box>]"
 
@@ -993,15 +1007,22 @@ def conclude_unreached_leg(
         return refused(f"{shown(run_dir)} on {box} reads {facts['said']}, not rc=4")
     if facts["sentinel"]:
         return refused(f"{shown(run_dir)} on {box} carries a runner sentinel ({facts['sentinel']}): a runner ran")
-    from ludics.fleetworker.leg import PRESTART, WORKTREE  # leg.py imports this module
+    from ludics.fleetworker.leg import PRE_START, WORKTREE  # leg.py imports this module
 
     said = run_on(cfg, box, LEG_LINE, [run_dir], capture=True)
     if said.unreachable:
         return Refusal(f"UNREACHED-LEG UNREACHABLE {box}: its run directory cannot be read; nothing concluded", 4)
     line = facts_of(substitution(said.out), "legline")
-    if said.rc != 0 or line != f"EXECUTION LEG UNREACHABLE {host}: {PRESTART}":
-        return refused(f"the last leg line of {shown(run_dir + '/log')} on {box} is not the pre-start UNREACHABLE"
+    if said.rc != 0 or line not in {f"EXECUTION LEG UNREACHABLE {host}: {text}" for text in PRE_START}:
+        return refused(f"the last leg line of {shown(run_dir + '/log')} on {box} is not a pre-start UNREACHABLE"
                        f" line for {host} ({line[:200] or 'none'})")
+    alive = run_on(cfg, host, FAR_SHELL, [request, checkout], capture=True)
+    if alive.unreachable:
+        return Refusal(f"UNREACHED-LEG UNREACHABLE {host}: the leg's box still does not answer, so its worktree"
+                       f" {shown(checkout)} cannot be checked; wake it, then conclude again; nothing concluded", 4)
+    shell = facts_of(substitution(alive.out), "alive")
+    if alive.rc != 0 or shell != "0":
+        return refused(f"a far leg shell of {shown(request)} on {host} may still run (alive={shell or '?'}, exit {alive.rc})")
     done = run_on(cfg, host, prelude(cfg, host) + WORKTREE + LEG_UNUSED, [checkout], capture=True)
     if done.unreachable:
         return Refusal(f"UNREACHED-LEG UNREACHABLE {host}: the leg's box still does not answer, so its worktree"
@@ -1009,8 +1030,9 @@ def conclude_unreached_leg(
     found = facts_of(substitution(done.out), "leg")
     if done.rc != 0 or found != "unused":
         return refused(f"{shown(checkout)} on {host} reads leg={found or '?'} (exit {done.rc}): a leg may have entered it")
-    evidence = (f"{UNREACHED_LEAD}bg-run {run_dir} on {box}: rc=4, no runner sentinel, its last leg line the pre-start"
-                f" UNREACHABLE for {host}; no worktree {checkout} on {host}, and no leg ever opened its lock")
+    evidence = (f"{UNREACHED_LEAD}bg-run {run_dir} on {box}: rc=4, no runner sentinel, its last leg line a pre-start"
+                f" UNREACHABLE for {host}; no far leg shell of it on {host}, no worktree {checkout} there, and no leg"
+                " ever opened its lock")
     err(f"UNREACHED LEG {request}: nothing ran on {host}; concluded not-launched")
     return Payload(compact({"request_id": request, "verdict": "not-launched", "log": f"{box}:{run_dir}/log", "evidence": evidence}))
 
