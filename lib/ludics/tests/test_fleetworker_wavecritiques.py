@@ -70,8 +70,7 @@ class ParseVerdictTests(unittest.TestCase):
         self.assertEqual((mode2, err2), ("json", ""))
         self.assertEqual(parsed2, v)
 
-        # Unmatched quote in prose preamble must never corrupt a strictly valid claim containing "a,]"
-        # (nor a trailing-comma candidate whose repair starts with fresh string state at '{').
+        # An unmatched quote in a prose preamble must not corrupt a strictly valid claim containing "a,]".
         v_literal = _sample_verdict(unique=1)
         v_literal["claims"][0]["claim"] = "preserve a,] literally"
         preamble_strict = 'The delimiter is `"`.\n' + json.dumps(v_literal)
@@ -79,17 +78,6 @@ class ParseVerdictTests(unittest.TestCase):
         self.assertEqual((m_ps, e_ps), ("json", ""))
         assert p_ps is not None
         self.assertEqual(p_ps["claims"][0]["claim"], "preserve a,] literally")
-
-        preamble_repaired = (
-            'The delimiter is `"`.\n'
-            '{"claims":[{"claim":"preserve a,] literally","real":"yes","misattributed":false,'
-            '"kind":"design","review_would_catch":false,"outcome":"improved","note":"a.py:1",}],'
-            '"value":4,"noise":1,"unique_design_catches":1,}'
-        )
-        p_pr, m_pr, e_pr = wavecritiques.parse_verdict_text(preamble_repaired)
-        self.assertEqual((m_pr, e_pr), ("json_repaired", ""))
-        assert p_pr is not None
-        self.assertEqual(p_pr["claims"][0]["claim"], "preserve a,] literally")
 
     def test_equivalent_duplicate_json_collapses_and_conflicting_refuses(self) -> None:
         v1 = _sample_verdict(value=4, noise=2, unique=2)
@@ -105,88 +93,30 @@ class ParseVerdictTests(unittest.TestCase):
         self.assertEqual(mode_c, "")
         self.assertIn("conflicting JSON verdict objects", err_c)
 
-    def test_malformed_json_recovers_via_regex_fallback(self) -> None:
-        # Broken unescaped quote inside summary + trailing comma in claims array breaks json.loads.
-        malformed = (
-            '{"id":"w1:t10","claims":[{"claim":"wrong layer","real":"yes","misattributed":false,'
-            '"kind":"design","review_would_catch":false,"outcome":"improved","note":"a.py:1"},],'
-            '"value":4,"noise":2,"unique_design_catches":1,'
-            '"summary":"Good catch on "parser" boundary"}'
-        )
-        parsed, mode, err = wavecritiques.parse_verdict_text(malformed)
-        self.assertEqual((mode, err), ("regex_fallback", ""))
-        assert parsed is not None
-        self.assertEqual((parsed["value"], parsed["noise"], parsed["unique_design_catches"]), (4, 2, 1))
-        self.assertEqual(len(parsed["claims"]), 1)
-        self.assertEqual(parsed["claims"][0]["kind"], "design")
-        self.assertEqual(parsed["id"], "w1:t10")
-        self.assertEqual(parsed["summary"], 'Good catch on "parser" boundary')
-
-        # Same recoverable summary with valid JSON escapes (\n and \\) and in both field orders
-        # (id before summary, and id immediately after summary) must decode identically.
-        escaped_id_first = (
-            r'{"id":"x","claims":[],"value":4,"noise":1,"unique_design_catches":0,'
-            r'"summary":"Line 1\nGood catch on "parser" C:\\dir"}'
-        )
-        escaped_id_after = (
-            r'{"claims":[],"value":4,"noise":1,"unique_design_catches":0,'
-            r'"summary":"Line 1\nGood catch on "parser" C:\\dir","id":"x"}'
-        )
-        for label, raw_case in (("id before summary", escaped_id_first), ("id after summary", escaped_id_after)):
-            with self.subTest(order=label):
-                p_ord, m_ord, e_ord = wavecritiques.parse_verdict_text(raw_case)
-                self.assertEqual((m_ord, e_ord), ("regex_fallback", ""))
-                assert p_ord is not None
-                self.assertEqual(p_ord["id"], "x")
-                self.assertEqual(p_ord["summary"], 'Line 1\nGood catch on "parser" C:\\dir')
-
-        # Reordered fields (scalars before claims, followed by misguided_patterns array + trailing comma) recover via Stage 2a.
-        reordered_zero = '{"value":4,"noise":1,"unique_design_catches":0,"claims":[],"misguided_patterns":[],}'
-        p_reord, m_reord, e_reord = wavecritiques.parse_verdict_text(reordered_zero)
-        self.assertEqual((m_reord, e_reord), ("json_repaired", ""))
-        assert p_reord is not None
-        self.assertEqual((p_reord["value"], p_reord["noise"], p_reord["unique_design_catches"], p_reord["claims"]), (4, 1, 0, []))
-
-        reordered_claim = (
-            '{"value":4,"noise":1,"unique_design_catches":1,'
-            '"claims":[{"claim":"bracket [0]","real":"yes","misattributed":false,'
-            '"kind":"design","review_would_catch":false,"outcome":"improved","note":"a.py:1",}],'
-            '"misguided_patterns":[],}'
-        )
-        p_rc, m_rc, e_rc = wavecritiques.parse_verdict_text(reordered_claim)
-        self.assertEqual((m_rc, e_rc), ("json_repaired", ""))
-        assert p_rc is not None
-        self.assertEqual(len(p_rc["claims"]), 1)
-        self.assertEqual(p_rc["claims"][0]["claim"], "bracket [0]")
-
-        # Valid first claim containing '{key}' literal + trailing-comma second claim: both claims recover cleanly
-        # in both Stage 2a (trailing comma only) and Stage 2b (broken outer quote in summary).
-        claim_pair = (
-            '[{"claim":"preserve {key} in template","real":"yes","misattributed":false,'
-            '"kind":"design","review_would_catch":false,"outcome":"improved","note":"a.py:1"},'
-            '{"claim":"second claim with trailing comma","real":"yes","misattributed":false,'
-            '"kind":"design","review_would_catch":false,"outcome":"improved","note":"b.py:2",}]'
-        )
-        brace_repaired = f'{{"claims":{claim_pair},"value":4,"noise":1,"unique_design_catches":2}}'
-        p_br, m_br, e_br = wavecritiques.parse_verdict_text(brace_repaired)
-        self.assertEqual((m_br, e_br), ("json_repaired", ""))
-        assert p_br is not None
-        self.assertEqual(
-            [c["claim"] for c in p_br["claims"]],
-            ["preserve {key} in template", "second claim with trailing comma"],
-        )
-
-        brace_fallback = (
-            f'{{"claims":{claim_pair},"value":4,"noise":1,"unique_design_catches":2,'
-            '"summary":"Good catch on "parser" boundary"}'
-        )
-        p_bf, m_bf, e_bf = wavecritiques.parse_verdict_text(brace_fallback)
-        self.assertEqual((m_bf, e_bf), ("regex_fallback", ""))
-        assert p_bf is not None
-        self.assertEqual(
-            [c["claim"] for c in p_bf["claims"]],
-            ["preserve {key} in template", "second claim with trailing comma"],
-        )
+    def test_malformed_json_is_unreadable_and_never_repaired(self) -> None:
+        # ludics#1456: anything but strict JSON is unreadable, with the decoder's own parse error
+        # (asserted by its line and shape: wording and column differ across Python versions), even
+        # beside a clean verdict; no repair step turns it into a score.
+        clean = json.dumps({"claims": [], "value": 5, "noise": 1, "unique_design_catches": 0})
+        for label, bad, why in (
+            ("trailing comma", '{"claims":[],"value":4,"noise":1,"unique_design_catches":0,}',
+             ": line 1 column "),
+            ("unescaped quote in summary",
+             '{"claims":[],"value":4,"noise":1,"unique_design_catches":0,"summary":"a "b" c"}',
+             ": line 1 column "),
+            ("clean verdict beside a conflicting trailing-comma verdict",
+             clean + '\n{"claims":[],"value":2,"noise":1,"unique_design_catches":0,}',
+             ": line 2 column "),
+            ("trailing-comma verdict beside an equal clean one",
+             '{"claims":[],"value":5,"noise":1,"unique_design_catches":0,}\n' + clean,
+             ": line 1 column "),
+        ):
+            with self.subTest(case=label):
+                parsed, mode, err = wavecritiques.parse_verdict_text(bad)
+                self.assertEqual((parsed, mode), (None, ""))
+                self.assertIn('verdict key "claims" outside strict JSON', err)
+                self.assertIn(why, err)
+                self.assertRegex(err, r": line [0-9]+ column [0-9]+ \(char [0-9]+\)$")
 
     def test_genuine_zero_catches_counts_while_bad_types_and_missing_scalars_refuse(self) -> None:
         zero = _sample_verdict(value=1, noise=4, unique=0, real="no", outcome="rebutted-correctly")
@@ -201,137 +131,16 @@ class ParseVerdictTests(unittest.TestCase):
             ("missing unique", '{"claims":[],"value":4,"noise":1}'),
             ("out of range value", '{"claims":[],"value":6,"noise":1,"unique_design_catches":0}'),
             ("bool for int", '{"claims":[],"value":true,"noise":1,"unique_design_catches":0}'),
-            ("conflicting fallback scalars", '{"value":4,"value":2,"noise":1,"unique_design_catches":0, broken'),
             ("bad enum", json.dumps({**_sample_verdict(), "claims": [{**_sample_verdict()["claims"][0], "real": "maybe"}]})),
             ("unhashable list enum", json.dumps({**_sample_verdict(), "claims": [{**_sample_verdict()["claims"][0], "real": ["yes"]}]})),
             ("unhashable dict enum", json.dumps({**_sample_verdict(), "claims": [{**_sample_verdict()["claims"][0], "kind": {}}]})),
             ("unsupported unique catches in json", json.dumps({**_sample_verdict(unique=1), "unique_design_catches": 3})),
-            ("unsupported unique catches in fallback", '{"claims":[],"value":4,"noise":1,"unique_design_catches":2, broken'),
-            ("malformed zero-catch with bad enum",
-             '{"claims":[{"claim":"x","real":"bogus","misattributed":false,"kind":"design","review_would_catch":false,"outcome":"improved","note":"a:1"},],'
-             '"value":1,"noise":3,"unique_design_catches":0, broken'),
-            ("malformed non-object claim in array",
-             '{"claims":["invalid"],"value":4,"noise":1,"unique_design_catches":0,}'),
-            ("malformed unclosed claim in array",
-             '{"claims":[{"real":"bogus","value":4,"noise":1,"unique_design_catches":0}'),
-            ("malformed per-object non-string claim",
-             '{"claims":[{"claim":42,"real":"yes","misattributed":false,"kind":"design","review_would_catch":false,"outcome":"improved","note":"a:1",}],'
-             '"value":4,"noise":1,"unique_design_catches":1}'),
-            ("malformed per-object non-string note",
-             '{"claims":[{"claim":"ok","real":"yes","misattributed":false,"kind":"design","review_would_catch":false,"outcome":"improved","note":123,}],'
-             '"value":4,"noise":1,"unique_design_catches":1}'),
-            ("malformed exponent-form value",
-             '{"claims":[],"value":4e99,"noise":1,"unique_design_catches":0,}'),
-            ("duplicated trailing-comma verdicts 4e99 then 5",
-             '{"claims":[],"value":4e99,"noise":1,"unique_design_catches":0,}\n'
-             '{"claims":[],"value":5,"noise":1,"unique_design_catches":0,}'),
-            ("duplicated trailing-comma verdicts 5 then 4e99",
-             '{"claims":[],"value":5,"noise":1,"unique_design_catches":0,}\n'
-             '{"claims":[],"value":4e99,"noise":1,"unique_design_catches":0,}'),
-            ("duplicated Stage-2b broken-summary verdicts 4e99 then 5",
-             '{"claims":[],"value":4e99,"noise":1,"unique_design_catches":0,"summary":"a "b" c"}\n'
-             '{"claims":[],"value":5,"noise":1,"unique_design_catches":0,"summary":"a "b" c"}'),
-            ("duplicated Stage-2b broken-summary verdicts 5 then 4e99",
-             '{"claims":[],"value":5,"noise":1,"unique_design_catches":0,"summary":"a "b" c"}\n'
-             '{"claims":[],"value":4e99,"noise":1,"unique_design_catches":0,"summary":"a "b" c"}'),
-            ("valid strict JSON paired with trailing-comma 4e99",
-             '{"claims":[],"value":5,"noise":1,"unique_design_catches":0}\n'
-             '{"claims":[],"value":4e99,"noise":1,"unique_design_catches":0,}'),
-            ("valid strict JSON paired with conflicting trailing-comma verdict",
-             '{"claims":[],"value":5,"noise":1,"unique_design_catches":0}\n'
-             '{"claims":[],"value":2,"noise":1,"unique_design_catches":0,}'),
-            ("repaired verdict paired with conflicting Stage-2b verdict (5 then 2)",
-             '{"claims":[],"value":5,"noise":1,"unique_design_catches":0,}\n'
-             '{"claims":[],"value":2,"noise":1,"unique_design_catches":0,"summary":"a "b" c"}'),
-            ("repaired verdict paired with conflicting Stage-2b verdict (2 then 5)",
-             '{"claims":[],"value":2,"noise":1,"unique_design_catches":0,"summary":"a "b" c"}\n'
-             '{"claims":[],"value":5,"noise":1,"unique_design_catches":0,}'),
-            ("strict JSON paired with conflicting Stage-2b verdict (5 then 2)",
-             '{"claims":[],"value":5,"noise":1,"unique_design_catches":0}\n'
-             '{"claims":[],"value":2,"noise":1,"unique_design_catches":0,"summary":"a "b" c"}'),
-            ("strict JSON paired with malformed Stage-2b 4e99 verdict",
-             '{"claims":[],"value":5,"noise":1,"unique_design_catches":0}\n'
-             '{"claims":[],"value":4e99,"noise":1,"unique_design_catches":0,"summary":"a "b" c"}'),
-            ("duplicate value key in trailing-comma verdict (2 then 5)",
-             '{"claims":[],"value":2,"value":5,"noise":1,"unique_design_catches":0,}'),
-            ("duplicate value key in trailing-comma verdict (5 then 2)",
-             '{"claims":[],"value":5,"value":2,"noise":1,"unique_design_catches":0,}'),
             ("duplicate value key in strict JSON verdict (2 then 5)",
              '{"claims":[],"value":2,"value":5,"noise":1,"unique_design_catches":0}'),
             ("duplicate value key in strict JSON verdict (5 then 2)",
              '{"claims":[],"value":5,"value":2,"noise":1,"unique_design_catches":0}'),
             ("duplicate claim key inside claim object",
              '{"claims":[{"claim":"a","claim":"b","real":"yes","misattributed":false,"kind":"design","review_would_catch":false,"outcome":"improved","note":"a:1"}],"value":4,"noise":1,"unique_design_catches":1}'),
-            ("split incomplete Stage-2b objects (claims+value then noise+unique)",
-             '{"claims":[],"value":5,"summary":"a "b" c"}\n'
-             '{"noise":1,"unique_design_catches":0,"summary":"a "b" c"}'),
-            ("split incomplete Stage-2b objects (noise+unique then claims+value)",
-             '{"noise":1,"unique_design_catches":0,"summary":"a "b" c"}\n'
-             '{"claims":[],"value":5,"summary":"a "b" c"}'),
-            ("split incomplete Stage-2b objects with odd unescaped quotes (claims+value first)",
-             '{"claims":[],"value":5,"summary":"a "b c"}\n'
-             '{"noise":1,"unique_design_catches":0,"summary":"d "e f"}'),
-            ("split incomplete Stage-2b objects with odd unescaped quotes (noise+unique first)",
-             '{"noise":1,"unique_design_catches":0,"summary":"d "e f"}\n'
-             '{"claims":[],"value":5,"summary":"a "b c"}'),
-            ("wrapped incomplete Stage-2b pair inside parent attempts array",
-             '{"attempts":[\n'
-             '  {"claims":[],"value":5,"summary":"a "b" c"},\n'
-             '  {"noise":1,"unique_design_catches":0,"summary":"a "b" c"}\n'
-             ']}'),
-            ("wrapped incomplete Stage-2b pair reversed inside parent attempts array",
-             '{"attempts":[\n'
-             '  {"noise":1,"unique_design_catches":0,"summary":"a "b" c"},\n'
-             '  {"claims":[],"value":5,"summary":"a "b" c"}\n'
-             ']}'),
-            ("nested claims inside child object with top-level scores",
-             '{"nested":{"claims":[]},"value":4,"noise":1,"unique_design_catches":0,"summary":"a "b" c"}'),
-            ("missing value with quoted value text inside malformed summary",
-             '{"claims":[],"noise":1,"unique_design_catches":0,"summary":"The example used "value": 4, in the form."}'),
-            ("duplicate claims null then array with malformed summary",
-             '{"claims":null,"claims":[],"value":4,"noise":1,"unique_design_catches":0,"summary":"a "b" c"}'),
-            ("duplicate claims array then null with malformed summary",
-             '{"claims":[],"claims":null,"value":4,"noise":1,"unique_design_catches":0,"summary":"a "b" c"}'),
-            ("invalid string escape without interior quotes",
-             r'{"claims":[],"value":4,"noise":1,"unique_design_catches":0,"summary":"bad\q"}'),
-            ("invalid string escape alongside unescaped interior quotes",
-             r'{"claims":[],"value":4,"noise":1,"unique_design_catches":0,"summary":"bad\q "parser""}'),
-            ("strict summary before duplicate value and broken id (5 then 2)",
-             '{"claims":[],"value":5,"noise":1,"unique_design_catches":0,"summary":"ok","value":2,"id":"a "b" c"}'),
-            ("strict summary before duplicate value and broken id (2 then 5)",
-             '{"claims":[],"value":2,"noise":1,"unique_design_catches":0,"summary":"ok","value":5,"id":"a "b" c"}'),
-            ("broken summary before duplicate value and strict id (5 then 2)",
-             '{"claims":[],"value":5,"noise":1,"unique_design_catches":0,"summary":"a "b" c","value":2,"id":"x"}'),
-            ("broken summary before duplicate value and strict id (2 then 5)",
-             '{"claims":[],"value":2,"noise":1,"unique_design_catches":0,"summary":"a "b" c","value":5,"id":"x"}'),
-            ("broken summary ending in escaped backslash before duplicate value (5 then 2)",
-             r'{"claims":[],"value":5,"noise":1,"unique_design_catches":0,"summary":"a "b" C:\\","value":2,"id":"x"}'),
-            ("broken summary ending in escaped backslash before duplicate value (2 then 5)",
-             r'{"claims":[],"value":2,"noise":1,"unique_design_catches":0,"summary":"a "b" C:\\","value":5,"id":"x"}'),
-            ("missing comma after strict summary before duplicate value (5 then 2)",
-             '{"claims":[],"value":5,"noise":1,"unique_design_catches":0,"summary":"ok" "value":2,"id":"x"}'),
-            ("missing comma after strict summary before duplicate value (2 then 5)",
-             '{"claims":[],"value":2,"noise":1,"unique_design_catches":0,"summary":"ok" "value":5,"id":"x"}'),
-            ("single-line conflicting odd-quote summaries (5 then 2)",
-             '{"claims":[],"value":5,"noise":1,"unique_design_catches":0,"summary":"a "b"} '
-             '{"claims":[],"value":2,"noise":1,"unique_design_catches":0,"summary":"a "b"}'),
-            ("single-line conflicting odd-quote summaries (2 then 5)",
-             '{"claims":[],"value":2,"noise":1,"unique_design_catches":0,"summary":"a "b"} '
-             '{"claims":[],"value":5,"noise":1,"unique_design_catches":0,"summary":"a "b"}'),
-            ("single-line conflicting odd-quote summaries with prose bridge (5 then 2)",
-             '{"claims":[],"value":5,"noise":1,"unique_design_catches":0,"summary":"a "b"} and '
-             '{"claims":[],"value":2,"noise":1,"unique_design_catches":0,"summary":"a "b"}'),
-            ("single-line conflicting odd-quote summaries with prose bridge (2 then 5)",
-             '{"claims":[],"value":2,"noise":1,"unique_design_catches":0,"summary":"a "b"} and '
-             '{"claims":[],"value":5,"noise":1,"unique_design_catches":0,"summary":"a "b"}'),
-            ("nested verdict inside trailing-comma outer claims array",
-             '{"claims":[{"claims":[],"value":4,"noise":1,"unique_design_catches":0}],"value":4,"noise":1,"unique_design_catches":0,}'),
-            ("nested verdict inside broken-summary outer claims array",
-             '{"claims":[{"claims":[],"value":4,"noise":1,"unique_design_catches":0}],"value":4,"noise":1,"unique_design_catches":0,"summary":"a "b" c"}'),
-            ("leading comma in claims array",
-             '{"claims":[,],"value":4,"noise":1,"unique_design_catches":0}'),
-            ("double trailing comma in claim object",
-             '{"claims":[{"claim":"x","real":"yes","misattributed":false,"kind":"design","review_would_catch":false,"outcome":"improved","note":"a:1",,}],"value":4,"noise":1,"unique_design_catches":1}'),
             ("valid followed by schema-invalid",
              json.dumps(_sample_verdict(value=4, unique=1)) + "\n" + json.dumps({**_sample_verdict(value=4, unique=1), "value": 99})),
         ):
@@ -773,6 +582,59 @@ class EndToEndAuditCritiquesTests(unittest.TestCase):
             # Failed plan-run (rc=1) must not feed peer-plan.md to the judge.
             with open(os.path.join(out_dir, "t20", "in", "second-plan.md"), encoding="utf-8") as f:
                 self.assertIn("produced no plan", f.read())
+
+    def test_unreadable_judge_answer_is_recorded_not_judged_and_never_scored(self) -> None:
+        # ludics#1456: a trailing-comma answer (repaired on the old Stage 2a) is a task error naming
+        # its parse error; the ledger takes only the strictly readable task.
+        p20 = self._make_plan_dir("w1-20", 20, critic_model="gpt-6.2-astra")
+        p21 = self._make_plan_dir("w1-21", 21, critic_model="gemini-4-neon-high", planner_model="fable")
+        board = {
+            "wave": "w1",
+            "tasks": [
+                {"task": "t20", "fields": {
+                    "state": "merged", "planning": "paired+critique", "plan_dir": p20,
+                    "kind": "gemini", "model": "gemini-4-neon-high", "pr": "20", "merge": self.merge_sha,
+                    "repository": "owner/repo",
+                }},
+                {"task": "t21", "fields": {
+                    "state": "merged", "planning": "paired+critique", "plan_dir": p21,
+                    "kind": "claude", "model": "opus", "pr": "21", "merge": self.merge_sha,
+                    "repository": "owner/repo",
+                }},
+            ],
+        }
+        trailing_comma = json.dumps(_sample_verdict("w1:t20", value=5, noise=1, unique=0))[:-1] + ",}"
+        v21 = _sample_verdict("w1:t21", value=3, noise=2, unique=1)
+        pr_payload = {"state": "MERGED", "mergeCommit": {"oid": self.merge_sha}, "body": ""}
+        iss_payload: dict[str, Any] = {"title": "T", "body": "B", "comments": []}
+        table = os.path.join(self.tmp, "ledger-unreadable.json")
+        out_dir = os.path.join(self.tmp, "out-unreadable")
+
+        with FakeTool("gh") as gh, FakeTool("claude") as claude_tool, FakeTool("codex") as codex_tool:
+            gh.route(
+                (When(prefix=("pr", "view")), Answer(stdout=json.dumps(pr_payload))),
+                (When(prefix=("issue", "view")), Answer(stdout=json.dumps(iss_payload))),
+            )
+            claude_tool.route((
+                When(has=("--strict-mcp-config",)),
+                Answer(stdout=json.dumps({"is_error": False, "result": trailing_comma, "session_id": "s"})),
+            ))
+            codex_tool.route((When(has=("exec",)), Answer(file_flag="-o", file_text=json.dumps(v21))))
+
+            rc, stdout, stderr = self._run_cmd([self.wave_path, "--out", out_dir, "--table", table], board)
+        self.assertEqual((rc, stderr), (3, ""))
+        self.assertIn("audited=1 reused=0 omitted=0 errors=1", stdout)
+        self.assertIn('error: t20: not judged: claude answer unreadable (verdict key "claims" outside strict JSON: ', stdout)
+        with open(os.path.join(out_dir, "audit.json"), encoding="utf-8") as f:
+            record = json.load(f)
+        self.assertEqual(record["newly_audited"], ["t21"])
+        self.assertEqual(len(record["errors"]), 1)
+        self.assertTrue(record["errors"][0].startswith("t20: not judged: claude answer unreadable ("))
+        self.assertIn(os.path.join(out_dir, "t20", "claude.raw"), record["errors"][0])
+        with open(table, encoding="utf-8") as f:
+            ledger = json.load(f)
+        self.assertEqual([(e["task"], e["parse_mode"]) for e in ledger["entries"]], [("t21", "json")])
+        self.assertFalse(os.path.exists(os.path.join(out_dir, "t20", "claude.json")))
 
     def test_non_neutral_forced_judge_is_refused_and_record_decision_persists(self) -> None:
         p30 = self._make_plan_dir("w1-30", 30, critic_model="gpt-6.2-astra")
