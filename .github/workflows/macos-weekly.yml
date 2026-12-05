@@ -45,8 +45,8 @@ name: macos suites
 # in ludics#1414 after shard 2 crossed the 20-minute cap).
 # Each step runs after an earlier one fails (`if: !cancelled()`) and names its suite in an
 # `::error` annotation when it fails. The figures at the ship-pr and guards jobs are each step's
-# slowest time over this workflow's six green runs of it from 44986007912 (2026-11-22) to
-# 47524859318 (2026-12-05), ludics#1440's PR, summed per job with the job's setup, x1.5.
+# slowest time over this workflow's seven green runs of it from 44986007912 (2026-11-22) to
+# 47531113007 (2026-12-05), ludics#1440's PR, summed per job with the job's setup, x1.5.
 
 on:
   schedule:
@@ -66,7 +66,7 @@ jobs:
   ship-pr-1:
     name: bash 3.2 suites, ship-pr part 1 of 3 (macos)
     runs-on: macos-latest
-    # The base and build gates' suites and the nudge: 765s of step times, ~11s of setup, x1.5
+    # The base and build gates' suites and the nudge: 768s of step times, ~11s of setup, x1.5
     # (THE SHAPE).
     timeout-minutes: 20
     steps:
@@ -114,7 +114,7 @@ jobs:
   ship-pr-2:
     name: bash 3.2 suites, ship-pr part 2 of 3 (macos)
     runs-on: macos-latest
-    # The merge and reply suites, the review rounds and the API contract: 811s of step times,
+    # The merge and reply suites, the review rounds and the API contract: 814s of step times,
     # ~11s of setup, x1.5 (THE SHAPE).
     timeout-minutes: 21
     steps:
@@ -143,7 +143,7 @@ jobs:
   ship-pr-3:
     name: bash 3.2 suites, ship-pr part 3 of 3 (macos)
     runs-on: macos-latest
-    # The status and watch suites, the run await, the polling budget and post-merge cleanup: 838s
+    # The status and watch suites, the run await, the polling budget and post-merge cleanup: 842s
     # of step times, ~11s of setup, x1.5 (THE SHAPE). The cleanup suite kills a stalled case at
     # SHIP_PR_TEST_CASE_TIMEOUT (ludics-lite#14); this cap is the backstop behind that.
     timeout-minutes: 22
@@ -188,8 +188,9 @@ jobs:
     name: bash 3.2 suites, repo guards (macos)
     runs-on: macos-latest
     # The repository's own guards: sync-routines, the prompt checker, the text and parse guards,
-    # preflight and the helpers around it: 695s of step times, ~36s of setup, x1.5 (THE SHAPE).
-    timeout-minutes: 19
+    # preflight, the helpers around it and the background-run waiter: 783s of step times, ~36s of
+    # setup, x1.5 (THE SHAPE).
+    timeout-minutes: 21
     steps:
       # The whole history, as the job these steps came from had it (ludics#974 moved them off the
       # fleet launcher's runner unchanged).
@@ -249,6 +250,9 @@ jobs:
       - name: Python unit shard coverage and refusals
         if: ${{ !cancelled() }}
         run: python3 scripts/test-python-shards.py || { printf '%s\n' '::error title=macOS suite failed::test-python-shards.py'; exit 1; }
+      - name: background-run waiter
+        if: ${{ !cancelled() }}
+        run: issue-wave/scripts/test-bg-run.sh || { echo '::error title=macOS suite failed::test-bg-run.sh'; exit 1; }
       - name: Provision Bash 5 for the Bash 3.2 coverage helper's negative control
         # Placed last in the job (after every other Bash 3.2 suite) so Homebrew Bash 5 on PATH
         # cannot turn earlier `#!/usr/bin/env bash` suites from Bash 3.2 into Bash 5.
@@ -267,11 +271,11 @@ jobs:
   fleet-guards:
     name: bash 3.2 suites, wake-lab and fleet guards (macos)
     runs-on: macos-latest
-    # The fleet's own tools but the launcher: wake-lab and its Linux half, the bootstrap and ssh
-    # mesh helpers, the execution registry, the background-run and branch waiters: 796s of step
-    # times (wake-lab 413s of it), ~12s of setup, x1.5 (THE SHAPE). Split off the repo guards in
-    # ludics#1440, without their tmux install: none of these suites starts a tmux session.
-    timeout-minutes: 21
+    # The fleet's own tools but the launcher and the background-run waiter: wake-lab and its Linux
+    # half, the bootstrap and ssh mesh helpers, the execution registry and the branch waiter: 725s
+    # of step times (wake-lab 416s of it), ~12s of setup, x1.5 (THE SHAPE). Split off the repo
+    # guards in ludics#1440, without their tmux install: none of these suites starts a tmux session.
+    timeout-minutes: 19
     steps:
       # The whole history, as the job these steps came from had it (ludics#974 moved them off the
       # fleet launcher's runner unchanged).
@@ -299,9 +303,6 @@ jobs:
       - name: execution reservations
         if: ${{ !cancelled() }}
         run: python3 issue-wave/scripts/test-fleet-execution.py || { echo '::error title=macOS suite failed::test-fleet-execution.py'; exit 1; }
-      - name: background-run waiter
-        if: ${{ !cancelled() }}
-        run: issue-wave/scripts/test-bg-run.sh || { echo '::error title=macOS suite failed::test-bg-run.sh'; exit 1; }
       - name: subagent cache-miss report
         if: ${{ !cancelled() }}
         run: python3 issue-wave/scripts/test-cache-misses.py || { echo '::error title=macOS suite failed::test-cache-misses.py'; exit 1; }
