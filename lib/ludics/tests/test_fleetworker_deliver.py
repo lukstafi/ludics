@@ -878,7 +878,7 @@ turn_state() {{
 }}
 """
         done = subprocess.run(
-            ["/bin/bash", "-s", "--", "wk-cl", "0", "1234", "mid-1", "5", "", "0", "sid-cl", "0", "1"],
+            ["/bin/bash", "-s", "--", "wk-cl", "0", "1234", "mid-1", "5", "", "0", "sid-cl", "0", "1", ""],
             input=stub_prelude + farside.UNSTICK,
             text=True,
             capture_output=True,

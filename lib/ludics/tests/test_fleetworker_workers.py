@@ -18,7 +18,7 @@ import unittest
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
-from typing import Any
+from typing import Any, cast
 
 from ludics import cli
 from ludics.fleetworker import farside, farsideclose, preflight, workers
@@ -385,8 +385,11 @@ class UnstickTally(unittest.TestCase):
         shutil.rmtree(self.dir)
 
     def unstick(self, rc: int, *args: str) -> tuple[int, Any]:
+        def far(*call: object, **kwargs: object) -> Done:
+            return Done(0, "target_repo=o/r\n") if str(call[2]).endswith(farside.RECORD_TARGET) else Done(rc, "")
+
         with patch.object(workers, "anchor_gate", return_value=0), patch.object(workers, "put_file", return_value=Done(0, "")), \
-                patch.object(workers, "run_on", return_value=Done(rc, "")), \
+                patch.object(workers, "run_on", side_effect=far), \
                 patch.object(workers.tally, "after_unstick") as counted:
             return workers.cmd_unstick(self.cfg, ["box", "w1-42", *args]), counted
 
@@ -400,6 +403,200 @@ class UnstickTally(unittest.TestCase):
             rc, counted = self.unstick(failed, "--message", self.msg)
             self.assertEqual(rc, failed)
             counted.assert_not_called()
+
+
+class WorkerRepoFence(unittest.TestCase):
+    """ludics#1459: unstick and close gate on the repository the worker's record names, read before
+    anything is staged or sent; a record with none (from before the field) is gated on any lease."""
+
+    def setUp(self) -> None:
+        self.cfg = load_config(SCRIPT, {}, host="h")
+        self.dir = tempfile.mkdtemp(prefix="ludics-worker-repo.")
+        self.msg = os.path.join(self.dir, "msg.md")
+        with open(self.msg, "w") as f:
+            f.write("continue\n")
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.dir)
+
+    def verb(self, verb: str, record: Done, gate_rc: int = 0) -> tuple[int, str, list[str], Any, Any]:
+        """Run unstick or close with the record read answering ``record``: (exit, stdout, the far
+        scripts run after the read, the gate mock, the staging mock)."""
+        later: list[str] = []
+        self.sent: list[list[str]] = []
+
+        def far(*call: object, **kwargs: object) -> Done:
+            script = str(call[2])
+            if script.endswith(farside.RECORD_TARGET):
+                self.assertEqual(call[3], ["w"])
+                return record
+            later.append(script)
+            self.sent.append(cast_args(call[3]))
+            return Done(0, "")
+
+        out = io.StringIO()
+        with (patch.object(workers, "anchor_gate", return_value=gate_rc) as gate,
+              patch.object(workers, "put_file", return_value=Done(0, "")) as stage,
+              patch.object(workers, "run_on", side_effect=far),
+              patch.object(workers.tally, "after_unstick"),
+              contextlib.redirect_stdout(out)):
+            args = ["box", "w", "--message", self.msg] if verb == "unstick" else ["box", "w"]
+            rc = (workers.cmd_unstick if verb == "unstick" else workers.cmd_close)(self.cfg, args)
+        return rc, out.getvalue(), later, gate, stage
+
+    def test_the_recorded_repository_is_what_every_gate_is_asked(self) -> None:
+        for verb in ("unstick", "close"):
+            rc, _, later, gate, _ = self.verb(verb, Done(0, "target_repo=Example/Project\n"))
+            self.assertEqual(rc, 0, verb)
+            self.assertEqual(gate.call_count, 2 if verb == "unstick" else 1)
+            self.assertTrue(all(c.kwargs["repo"] == "example/project" for c in gate.call_args_list), gate.call_args_list)
+            self.assertEqual(len(later), 1, verb)
+            # The line as read goes to the far side, which compares the record's own under the lock.
+            self.assertEqual(self.sent[0][10 if verb == "unstick" else 2], "target_repo=Example/Project")
+
+    def test_a_record_naming_none_is_gated_on_any_lease(self) -> None:
+        for verb in ("unstick", "close"):
+            rc, _, _, gate, _ = self.verb(verb, Done(0, ""))
+            self.assertEqual(rc, 0, verb)
+            self.assertTrue(all(c.kwargs["repo"] == "" for c in gate.call_args_list), gate.call_args_list)
+            self.assertEqual(self.sent[0][10 if verb == "unstick" else 2], "")
+
+    def test_a_gate_refusal_stages_and_sends_nothing(self) -> None:
+        for verb in ("unstick", "close"):
+            rc, _, later, _, stage = self.verb(verb, Done(0, "target_repo=example/project\n"), gate_rc=1)
+            self.assertEqual(rc, 1, verb)
+            self.assertEqual(later, [], verb)
+            stage.assert_not_called()
+
+    def test_an_unread_or_malformed_record_refuses_after_only_the_any_lease_gate(self) -> None:
+        for verb in ("unstick", "close"):
+            for record, rc_want, said, gated in ((Done(1, "cannot read /s/workers/w/meta\n"), 1, "the worker's record was not read for its repository -- cannot read /s/workers/w/meta", 1),
+                                                 (Done(0, "target_repo=not a repo\n"), 1, "names the repository 'not a repo', not an owner/repo", 1),
+                                                 (Done(0, "target_repo=\n"), 1, "names the repository '', not an owner/repo", 1),
+                                                 (Done(0, "example/project\n"), 1, "names the repository", 1),
+                                                 (Done(255, ""), 4, "UNREACHABLE box/w", 1)):
+                rc, out, later, gate, stage = self.verb(verb, record)
+                self.assertEqual(rc, rc_want, (verb, record))
+                self.assertIn(said, out)
+                self.assertIn(verb.upper(), out)
+                self.assertEqual(gate.call_count, gated, (verb, record))
+                self.assertTrue(all(c.kwargs.get("repo", "") == "" for c in gate.call_args_list), gate.call_args_list)
+                stage.assert_not_called()
+                self.assertEqual(later, [])
+
+    def test_a_caller_with_no_lease_gets_the_gates_status_before_a_record_refusal(self) -> None:
+        for verb in ("unstick", "close"):
+            for record in (Done(0, "target_repo=not a repo\n"), Done(255, "")):
+                rc, out, later, gate, stage = self.verb(verb, record, gate_rc=6)
+                self.assertEqual(rc, 6, (verb, record))
+                self.assertNotIn("names the repository", out)
+                self.assertNotIn("UNREACHABLE", out)
+                gate.assert_called_once()
+                stage.assert_not_called()
+                self.assertEqual(later, [])
+
+    def far_side(self, script: str, meta: str, args: list[str], stubs: str = "") -> subprocess.CompletedProcess[str]:
+        """Run a far side for worker ``w`` against a record whose meta is ``meta``, with the lock
+        helpers stubbed (they are HELPERS', exercised by the shell suite) unless ``stubs`` redefines
+        them or another command."""
+        state = os.path.join(self.dir, "state")
+        os.makedirs(os.path.join(state, "workers", "w"), exist_ok=True)
+        os.makedirs(os.path.join(state, "incoming"), exist_ok=True)
+        with open(os.path.join(state, "workers", "w", "meta"), "w") as f:
+            f.write(meta)
+        stub = (f"set -uo pipefail\nBOX=far\nSTATE={shlex.quote(state)}\nWORKERS=\"$STATE/workers\"\n"
+                "take_lock() { return 0; }\nrelease_lock() { return 0; }\n" + stubs)
+        return subprocess.run(["/bin/bash", "-s", "--", *args], input=stub + script, text=True, capture_output=True, check=False)
+
+    def test_the_record_target_line_tells_absent_from_present(self) -> None:
+        for meta, want in (("kind=claude\ntarget_repo=o/r\n", "target_repo=o/r"), ("kind=claude\n", ""),
+                           ("target_repo=\nkind=claude\n", "target_repo=")):
+            done = self.far_side(farside.RECORD_TARGET, meta, ["w"])
+            self.assertEqual((done.returncode, done.stdout.rstrip("\n")), (0, want), meta)
+        self.assertEqual(self.far_side(farside.RECORD_TARGET, "", ["none"]).stdout, "", "no record names nothing")
+
+    def test_a_read_error_past_the_readable_check_never_reads_as_naming_nothing(self) -> None:
+        # The meta passes -f and -r; the reader itself fails (grep's status 2), as an I/O error would.
+        failing = "grep() { return 2; }\n"
+        done = self.far_side(farside.RECORD_TARGET, "kind=claude\n", ["w"], failing)
+        self.assertEqual((done.returncode, done.stdout.strip()), (1, f"cannot read {self.dir}/state/workers/w/meta"))
+        # ...and under the lock, against an admitted legacy (empty) line, both verbs refuse.
+        done = self.far_side(farside.CLOSE, "kind=claude\n", ["w", "1", ""], failing)
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn("CLOSE REFUSED far/w: its record's repository could not be read or changed", done.stdout)
+        done = self.far_side(farside.UNSTICK, "kind=claude\n", ["w", "0", "1234", "mid", "5", "", "0", "", "", "", ""], failing)
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn("UNSTICK REFUSED far/w: its record's repository could not be read or changed", done.stdout)
+
+    def test_a_meta_that_is_no_regular_file_refuses_at_once_and_releases_the_lock(self) -> None:
+        # A FIFO with no writer would block grep, and with it the worker's lock, forever.
+        state = os.path.join(self.dir, "state")
+        record = os.path.join(state, "workers", "w")
+        os.makedirs(record, exist_ok=True)
+        os.mkfifo(os.path.join(record, "meta"))
+        released = os.path.join(self.dir, "released")
+        stub = (f"set -uo pipefail\nBOX=far\nSTATE={shlex.quote(state)}\nWORKERS=\"$STATE/workers\"\n"
+                f"take_lock() {{ return 0; }}\nrelease_lock() {{ : > {shlex.quote(released)}; }}\n")
+        done = subprocess.run(["/bin/bash", "-s", "--", "w"], input=stub + farside.RECORD_TARGET,
+                              text=True, capture_output=True, check=False, timeout=20)
+        self.assertEqual((done.returncode, done.stdout.strip()), (1, f"cannot read {record}/meta"), done.stderr)
+        self.assertTrue(os.path.exists(released), "the worker's lock is released on the refusal")
+
+    def test_the_record_is_read_under_the_workers_lock_and_refused_while_another_holds_it(self) -> None:
+        # A launch --replace holds the lock from archiving the old meta to writing the new one.
+        held = 'take_lock() { echo "held by pid 7"; return 1; }\n'
+        done = self.far_side(farside.RECORD_TARGET, "kind=claude\ntarget_repo=o/r\n", ["w"], held)
+        self.assertEqual((done.returncode, done.stdout.strip()),
+                         (1, "another launch or unstick of this name is in progress (held by pid 7)"))
+        self.assertIn('take_lock "$wlock" 0 "lock"', farside.RECORD_TARGET)
+        self.assertIn('wlock="$STATE/locks/$name"', farside.LAUNCH_WORKTREE)
+        self.assertIn('wlock="$STATE/locks/$name"', farside.RECORD_TARGET)
+        # The near side stages nothing on that refusal (WorkerRepoFence.verb's put_file).
+        for verb in ("unstick", "close"):
+            rc, out, later, _, stage = self.verb(verb, Done(1, done.stdout))
+            self.assertEqual(rc, 1, verb)
+            self.assertIn("in progress", out)
+            stage.assert_not_called()
+            self.assertEqual(later, [])
+
+    def test_close_refuses_under_the_lock_a_record_whose_repository_changed(self) -> None:
+        done = self.far_side(farside.CLOSE, "kind=claude\ntarget_repo=o/other\n", ["w", "1", "target_repo=o/r"])
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn("CLOSE REFUSED far/w: its record's repository could not be read or changed after the lease was checked", done.stdout)
+        done = self.far_side(farside.UNSTICK, "kind=claude\ntarget_repo=o/other\n",
+                             ["w", "0", "1234", "mid", "5", "", "0", "", "", "", "target_repo=o/r"])
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn("UNSTICK REFUSED far/w: its record's repository could not be read or changed after the lease was checked", done.stdout)
+        for script in (farside.RECORD_TARGET, farside.UNSTICK, farside.CLOSE):
+            self.assertIn(farside.TARGET_READER, script)
+            self.assertEqual(script.count("^target_repo="), 1, "one reader of the field")
+
+    def test_launch_records_its_target_repository_lowercased(self) -> None:
+        cfg = load_config(SCRIPT, {"FLEET_LOCAL_BOX": "box"}, host="box")
+        seen: list[list[str]] = []
+
+        def far(*call: object, **kwargs: object) -> Done:
+            seen.append(list(cast_args(call[3])))
+            return Done(0, "")
+
+        with (tempfile.NamedTemporaryFile() as brief,
+              patch.object(workers, "anchor_gate", return_value=0),
+              patch.object(workers, "base_gate", return_value=0),
+              patch.object(workers, "run_preflight", return_value=Done(0, "OK")),
+              patch.object(workers, "run_on", side_effect=far),
+              patch.object(workers, "put_file", return_value=Done(0, "")),
+              contextlib.redirect_stdout(io.StringIO())):
+            rc = workers.cmd_launch(cfg, ["local", "w", "--target-repo", "Example/Project", "--kind", "codex",
+                                          "--cwd", "/checkout", "--brief", brief.name, "--", "--model", "m"])
+        self.assertEqual(rc, 0)
+        # The far side's 14 positional words, the target last, then the CLI args (LAUNCH_WORKTREE's shift 14).
+        self.assertEqual(seen[-1][13:], ["example/project", "--model", "m"])
+        self.assertIn('target="${14}"; shift 14', farside.LAUNCH_WORKTREE)
+
+
+def cast_args(value: object) -> list[str]:
+    assert isinstance(value, list)
+    return [str(v) for v in cast(list[object], value)]
 
 
 class FreshnessCache(unittest.TestCase):

@@ -33,7 +33,9 @@ retry of an ``attach`` whose box dropped off the network -- the worker runs on r
 
 Every verb that changes a worker -- ``launch``, ``unstick``, ``close`` -- requires a lease;
 ``launch`` also refuses a ``--target-repo`` outside it, and while halted (``--force`` admits the
-one triage worker). A box that does
+one triage worker). ``launch`` records that repository in the worker's meta (``target_repo``), and
+``unstick`` and ``close`` read it back first, so only the lease holding it may intervene in the
+worker (ludics#1459); a record from before the field is admitted by any lease. A box that does
 not answer is ``<VERB> UNREACHABLE ...``, exit 4, never a verdict about the worker.
 """
 
@@ -51,6 +53,7 @@ from ludics.fleetworker.gate import base_gate
 from ludics.fleetworker.identity import die, gen_uuid
 from ludics.fleetworker.lease import LEASE_LOST_STATUS, anchor_gate, lost_status
 from ludics.fleetworker.preflight import knob, run_preflight, siblings_of
+from ludics.fleetworker.revision import REPOSITORY
 from ludics.fleetworker.transport import err, fleet_name, is_local, prelude, put_file, run_on, substitution
 from ludics.fleetworker.wavebrief import write_atomically
 
@@ -337,7 +340,7 @@ def cmd_launch(cfg: Config, args: list[str]) -> int:
     prefix = prelude(cfg, box) + farside.ghprobe(knob(cfg, "FLEET_GH_TIMEOUT", "30"))
     far_args = [
         name, kind, cwd, repo, branch, base, sid, short_hostname(), "1" if replace else "0", when,
-        fetch_timeout, bid, host, *extra,
+        fetch_timeout, bid, host, target.lower() if REPOSITORY.fullmatch(target) else "", *extra,
     ]  # fmt: skip
     script = prefix + farside.LAUNCH
     request_id = ""
@@ -509,6 +512,32 @@ def cmd_log(cfg: Config, args: list[str]) -> int:
 # --- unstick, close ------------------------------------------------------------------------------
 
 
+def worker_repo(cfg: Config, verb: str, box: str, name: str, lost: int | None = None) -> tuple[int, str, str]:
+    """(0, the GitHub repository the worker's record names or "" for no record or one from before
+    the field, the record's ``target_repo=`` line as read) for the lease gate and the far side's
+    re-check of it under the worker's lock; or (status, "", "") with its line printed: 4 the box did
+    not answer, 1 a record that could not be read or names no owner/repo -- never "" for those,
+    which any lease would admit (ludics#1459). Before either, a caller with no lease at all gets the
+    gate's own refusal and status (THE LOST LEASE STATUS), as it did before the record was read."""
+    label = f"{box}/{name}"
+    done = run_on(cfg, box, prelude(cfg, box) + farside.RECORD_TARGET, [name], capture=True)
+    line = "" if done.unreachable else substitution(done.out)
+    repo = line.removeprefix("target_repo=")
+    if done.rc == 0 and (not line or (repo != line and REPOSITORY.fullmatch(repo))):
+        return 0, repo.lower(), line
+    rc = anchor_gate(cfg, verb, label, True, lost)
+    if rc != 0:
+        return rc, "", ""
+    if done.unreachable:
+        return _unreachable(f"{verb} UNREACHABLE {label}"), "", ""
+    if done.rc != 0:
+        cli.say(f"{verb} REFUSED {label}: the worker's record was not read for its repository -- {line or f'exit {done.rc}'}")
+    else:
+        cli.say(f"{verb} REFUSED {label}: the worker's record names the repository {shlex.quote(repo)}, not an owner/repo"
+                " -- the lease holding it cannot be told")
+    return 1, "", ""
+
+
 def cmd_unstick(cfg: Config, args: list[str]) -> int:
     box, name = _box_and_name(args, "unstick")
     if not valid_name(name):
@@ -571,7 +600,10 @@ def cmd_unstick(cfg: Config, args: list[str]) -> int:
     mid = gen_uuid()
     rid = gen_uuid() if interrupt else ""
     label = f"{box}/{name}"
-    rc = anchor_gate(cfg, "UNSTICK", label, True, lost_status(cfg.lease_loss_status))
+    rc, target, line = worker_repo(cfg, "UNSTICK", box, name, lost_status(cfg.lease_loss_status))
+    if rc != 0:
+        return rc
+    rc = anchor_gate(cfg, "UNSTICK", label, True, lost_status(cfg.lease_loss_status), repo=target)
     if rc != 0:
         return rc
     # No message (a bare --interrupt): nothing to stage, and an empty stamp tells the far side so.
@@ -586,14 +618,14 @@ def cmd_unstick(cfg: Config, args: list[str]) -> int:
             return 1
     # Re-read the lease after the upload, right before the worker is touched: an adoption that
     # completed meanwhile fences this intervention (residual window: one ssh round trip).
-    rc = anchor_gate(cfg, "UNSTICK", label, True, lost_status(cfg.lease_loss_status))
+    rc = anchor_gate(cfg, "UNSTICK", label, True, lost_status(cfg.lease_loss_status), repo=target)
     if rc != 0:
         return rc
     script = prelude(cfg, box) + farside.ghprobe(knob(cfg, "FLEET_GH_TIMEOUT", "30")) + farside.UNSTICK
     # given: the unstick named its CLI args (`--`, even with none after it), which replace the
     # recorded ones; without it a resume reuses the launch's (ludics#539).
     done = run_on(cfg, box, script, [name, "1" if kill else "0", when, mid, dwait, rid, "1" if given else "0",
-                                     exp_session, exp_resumes, exp_results, *extra])
+                                     exp_session, exp_resumes, exp_results, line, *extra])
     if done.unreachable:
         return _unreachable(f"UNSTICK UNREACHABLE {box}/{name}")
     if done.rc == 0:
@@ -612,10 +644,13 @@ def cmd_close(cfg: Config, args: list[str]) -> int:
     cwait = knob(cfg, "FLEET_CLOSE_WAIT", "60")
     if not _DIGITS.fullmatch(cwait):
         die("close: FLEET_CLOSE_WAIT must be a number of seconds")
-    rc = anchor_gate(cfg, "CLOSE", f"{box}/{name}", True)
+    rc, target, line = worker_repo(cfg, "CLOSE", box, name)
     if rc != 0:
         return rc
-    done = run_on(cfg, box, prelude(cfg, box) + farside.VERDICT + farside.CLOSE, [name, cwait])
+    rc = anchor_gate(cfg, "CLOSE", f"{box}/{name}", True, repo=target)
+    if rc != 0:
+        return rc
+    done = run_on(cfg, box, prelude(cfg, box) + farside.VERDICT + farside.CLOSE, [name, cwait, line])
     if done.unreachable:
         return _unreachable(f"CLOSE UNREACHABLE {box}/{name}")
     return done.rc

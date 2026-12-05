@@ -332,7 +332,7 @@ fleetworker/farside.py:LOG fleetworker/farside.py:LOG_LAST_RESULT
     lib/ludics/tests/test_bash_fragments.py
     lib/ludics/tests/test_fleetworker_wave.py
 
-fleetworker/farside.py:UNSTICK
+fleetworker/farside.py:UNSTICK fleetworker/farside.py:RECORD_TARGET fleetworker/farside.py:TARGET_READER
     issue-wave/scripts/test-fleet-worker.sh unstick "failure verdicts" "codex workers" "gemini workers" usage
     lib/ludics/tests/test_bash_fragments.py
 

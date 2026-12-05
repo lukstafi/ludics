@@ -398,7 +398,8 @@
 #
 # `launch`, `unstick`, `close`, `farside-close`, `halt`, `resume-launches` and the board's writers require a lease;
 # `launch` also refuses a target outside it and while halted (`--force` admits the one triage worker), and runs
-# the preflight on the box first. Leases, halts and boards live on FLEET_ANCHOR.
+# the preflight on the box first. `unstick` and `close` refuse a worker whose recorded target (launch's, in its
+# meta) is outside it; a record from before ludics#1459 names none and any lease may. Leases, halts and boards live on FLEET_ANCHOR.
 #
 # <box> is an ssh destination (rog-nv-linux, minix-amd-linux, tuf-amd-linux, macbook-pro, elite-nv-wsl), or `local` / this machine's own fleet
 # name (detected from the hostname through FLEET_HOSTNAME_MAP; FLEET_LOCAL_BOX overrides) for the
