@@ -51,7 +51,8 @@ missing, or a value of the wrong shape is a usage refusal (exit 2) before anythi
                     for a --source task, ``<prefix>-<N>-<stage>`` with
                     ``wave prep --stage``), its branch ``<kind>/<worker>``
   agent_host        the box the workers' agents run on                required
-  transport         the workers' transport (``subagent``, ...)         required
+  transport         the workers' transport: ``subagent``, ``app`` or  required
+                    ``cli`` (WORKER_TRANSPORTS, registry.py); any other value is refused
   kind              ``claude``, ``codex`` or ``gemini``               required
   standing_purpose  the agent host's standing reservation purpose,    required
                     rendered with the task's placeholders (waveprep.py)
@@ -248,6 +249,7 @@ from typing import Any, Literal, cast
 from ludics import cli
 from ludics.fleetworker.config import Config
 from ludics.fleetworker.identity import die
+from ludics.fleetworker.registry import WORKER_TRANSPORTS
 from ludics.fleetworker.transport import run
 from ludics.fleetworker.wavebrief import NAME, cmd_render, write_atomically
 
@@ -641,6 +643,13 @@ def parse_split(top: dict[str, Any], profiles: dict[str, Profile]) -> tuple[str,
     return by, arms
 
 
+def top_transport(value: str, what: str) -> str:
+    # The wave's own transport is a worker's: a misspelt one would make every unprofiled task native.
+    if value not in WORKER_TRANSPORTS:
+        raise ValueError(f"{what}.transport must be one of {', '.join(WORKER_TRANSPORTS)}, not {json.dumps(value)}")
+    return value
+
+
 def parse_wave(path: str, data: Any) -> Wave:
     """The wave file's facts, or ValueError naming the first thing wrong with it."""
     if not isinstance(data, dict):
@@ -740,7 +749,7 @@ def parse_wave(path: str, data: Any) -> Wave:
         checkout=absolute(top, "checkout", w),
         worker_prefix=text(top, "worker_prefix", w, WORD),
         agent_host=text(top, "agent_host", w, WORD),
-        transport=text(top, "transport", w, WORD),
+        transport=top_transport(text(top, "transport", w, WORD), w),
         kind=kind,
         standing_purpose=text(top, "standing_purpose", w),
         issue_repository=text(top, "issue_repository", w, REPOSITORY) if "issue_repository" in top else repository,

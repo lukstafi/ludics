@@ -19,6 +19,7 @@ from ludics import cli
 from ludics.fleetworker.config import Config
 from ludics.fleetworker.execution import listing
 from ludics.fleetworker.identity import die
+from ludics.fleetworker.registry import WORKER_TRANSPORTS
 from ludics.fleetworker.transport import run, substitution
 from ludics.prreview.core import JqLiteral, Json, JsonStreamError, json_docs, json_stream
 from ludics.prreview.jqsem import JqError, alt, fromdateiso8601, idx, jstr, path, sort_by, truthy, type_name, unique
@@ -278,7 +279,6 @@ WAVE_ISSUE = re.compile(r"([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)#([1-9][0-9]*)")
 # branch names are case-sensitive), and its `isCrossRepository` is exactly false -- a worker pushes to
 # the repository itself, so a fork's branch of the same name, or a row without the field, is not one.
 # Nothing is read beyond the open list prs already holds.
-WORKER_TRANSPORTS = frozenset({"subagent", "app", "cli"})
 WAVE_WORKER = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*")
 XREF_QUERY = (
     "query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {"
