@@ -1046,7 +1046,8 @@ the merged-tip integration read and a one-item task's checkbox on its issue are 
 Once the last hand-back is in and every attention line answered, stop the driver (`touch <wave
 dir>/drive.stop`; it does not end on its own). Workers ran `after-merge` in
 hand-back mode, so each close-out - collected through the transport's channel: `handbacks/<task>.md`
-for a task the driver served, the coordinator file's messages and waits for a native worker,
+for a task the driver served, `scratch/<task>/handback.md` for a native worker (a drafting
+subagent reads them),
 `read_thread` or `list_events` for an app worker, `fleet-worker.sh log <box> <name> --last-result`
 for any other CLI worker; the thread or CLI stream is the full record - arrives carrying proposed issues, chip candidates,
 and reasoned drops; the coordinator's role here is editorial, not generative. Combine
