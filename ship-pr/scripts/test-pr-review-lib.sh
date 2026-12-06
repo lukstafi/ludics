@@ -1729,8 +1729,10 @@ test_a_child_s_gh_call_is_refused_and_fails_its_case() {
   chmod +x "$standin/gh"
   git init -q "$repo"
   suite="$root/suite.sh"
-  # The suite after its source line, which names the tracked file and then the reverted copy.
-  printf '%s\n' 'unset GITHUB_ACTIONS' \
+  # The suite after its source line, which names the tracked file and then the reverted copy. An
+  # EXPORTED gh function is a fixture the child inherits and the forward bridges, and the hostile
+  # runner exports one, so the suite drops it: this child must have none.
+  printf '%s\n' 'unset GITHUB_ACTIONS' 'unset -f gh' \
     'test_child() {' \
     '  local d' \
     '  (env -u SHIP_PR_TEST_SOURCE_ONLY bash "$HELPER" rounds o/n#7) >/dev/null 2>&1 || :' \
