@@ -94,6 +94,7 @@ class ShellSites(unittest.TestCase):
             'if mkdir "$d"; then (set -C;:>"$d/claim") || exit; fi\n',
             'mkdir "$d"\n:\n( set -C; : > "$d/claim" )\n',
         )
+        ok += ('mkdir lock\necho " # note"; ( set -C; : > lock/claim )\n',)  # a quoted # is no comment (round 6)
         for text in ok:
             with self.subTest(text=text):
                 self.assertEqual(shell(text).findings, ())
@@ -163,6 +164,10 @@ class ShellSites(unittest.TestCase):
         self.assertEqual(where(res), [(1, 1), (1, 16)])
         self.assertIn("one annotation admits one site", res.findings[0].message)
         self.assertEqual(shell('mkdir scratch # mkdir-not-a-claim: private scratch\n').findings, ())
+        # Annotation text in a quoted word is output, not an escape, and hides nothing after it (round 6).
+        res = shell('mkdir lock; echo "example # mkdir-not-a-claim: scratch"; mkdir other\n')
+        self.assertEqual((where(res), res.admitted), ([(1, 1), (1, 58)], 0))
+        self.assertEqual(shell('mkdir "a b" # mkdir-not-a-claim: our scratch\n').admitted, 1)
         # One line of code between: the block above is not "directly above".
         res = shell('# mkdir-not-a-claim: our own scratch\n:\nmkdir "$d"\n')
         self.assertEqual(where(res), [(1, 1), (3, 1)])

@@ -23,7 +23,8 @@ refused, and the reviewed escape (3) is the answer, not a wider grammar:
      and not as a function's body (``f() ( ... )``).
   3. An escape annotation ``# mkdir-not-a-claim: <reason>`` -- a reviewed site whose ``mkdir`` is
      not the claim -- on the site's line or in the run of whole-line comments directly above it.
-     Its ``#`` starts a comment (line start or after a blank), its reason holds a word of two
+     Its ``#`` starts an unquoted comment (line start or after a blank, outside a quoted word that
+     closes on its line), its reason holds a word of two
      letters or more, and it admits ONE site: an annotation over a line with two sites admits
      neither. The annotation and the rest of its line are never read as a site, and an annotation
      that admits no site, or that has no reason, is itself refused. In Python an annotation is
@@ -139,29 +140,41 @@ def _is_comment(text: str) -> bool:
     return text.lstrip(" \t").startswith("#")
 
 
+QUOTED = re.compile(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"")
+
+
+def _masked(text: str) -> str:
+    """``text`` with every quoted word that closes on its line overwritten by ``Q``s, length kept:
+    a ``#`` or an annotation or form 2 inside one is printed or stored text, not shell."""
+    return QUOTED.sub(lambda m: "Q" * len(m.group(0)), text)
+
+
+def _uncommented(text: str) -> str:
+    """``text`` up to an unquoted comment."""
+    m = COMMENT.search(_masked(text))
+    return text if m is None else text[: m.start()]
+
+
 def _code(text: str) -> str:
-    """``text`` without an annotation and the rest of its line, which name no site."""
-    m = ANNOTATION_AT.search(text)
+    """``text`` without an unquoted annotation and the rest of its line, which name no site."""
+    m = ANNOTATION_AT.search(_masked(text))
     return text if m is None else text[: m.start()]
 
 
 def _annotation_reason(line: str) -> str | None:
-    """The reason of an annotation on this line (possibly empty), or None for no annotation."""
-    m = ANNOTATION_AT.search(line)
-    return None if m is None else m.group(1).strip()
+    """The reason of an unquoted annotation on this line (possibly empty), or None for none."""
+    m = ANNOTATION_AT.search(_masked(line))
+    return None if m is None else line[m.start(1):].strip()
 
 
 FUNCTION_HEAD = re.compile(r"(?:\(\s*\)|\bfunction\s+\S+)\s*$")
 
 
-QUOTED = re.compile(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"")
-
-
 def _noclobber_in(text: str) -> bool:
     """Form 2 in ``text`` outside a quoted word closed on its line (printed or stored text runs
     nothing), and not as the body of a function definition (``f() ( ... )``), which runs nothing
-    where it stands. A quoted word becomes ``Q``, so the form's own ``> "$d/.made"`` still reads."""
-    text = QUOTED.sub("Q", text)
+    where it stands. The form's own ``> "$d/.made"`` reads as ``> QQQQ``."""
+    text = _masked(text)
     return any(not FUNCTION_HEAD.search(text[: m.start()]) for m in NOCLOBBER.finditer(text))
 
 
@@ -206,8 +219,8 @@ class _Judge:
         if _is_comment(text):
             return
         text = _code(text)
-        self.code.setdefault(row, []).append(COMMENT.sub("", text))
-        after = [COMMENT.sub("", _code(t)) for t in following or [] if not _is_comment(t)]
+        self.code.setdefault(row, []).append(_uncommented(text))
+        after = [_uncommented(_code(t)) for t in following or [] if not _is_comment(t)]
         for m in MKDIR_WORD.finditer(text):
             rest = text[m.end():]
             if not FUNCTION_DEF.match(rest) and not has_parents_option(rest):
@@ -226,7 +239,7 @@ class _Judge:
         return None
 
     def noclobber_after(self, site: _Site) -> bool:
-        texts = [COMMENT.sub("", site.rest), *site.following[:NOCLOBBER_WINDOW]]
+        texts = [_uncommented(site.rest), *site.following[:NOCLOBBER_WINDOW]]
         texts += [t for nxt in range(site.row + 1, site.row + NOCLOBBER_WINDOW + 1) for t in self.code.get(nxt, [])]
         return any(_noclobber_in(t) for t in texts)
 
