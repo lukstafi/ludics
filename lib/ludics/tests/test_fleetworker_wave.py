@@ -94,6 +94,10 @@ def wave_data(d: str, **more: Any) -> dict[str, Any]:
     return data
 
 
+SPLIT = {"by": "issue-number", "odd": "sol", "even": "neon"}
+ARMS = {"profiles": {"sol": {"transport": "cli", "kind": "codex"}, "neon": {"transport": "cli", "kind": "gemini"}}}
+
+
 class WaveFile(unittest.TestCase):
     def test_the_file_is_a_fail_closed_allowlist(self) -> None:
         good = wave_data("/tmp/x")
@@ -101,6 +105,10 @@ class WaveFile(unittest.TestCase):
         self.assertEqual((parsed.directory, parsed.issue_repository, parsed.loops["cc"].poll), ("/tmp/x", "o/up", 5))
         self.assertEqual(wave.parse_wave("/tmp/x/wave.json", {**good, "project_part": ".github/wave-brief.md"}).project_part,
                          ".github/wave-brief.md")
+        named = wave.parse_wave("/tmp/x/wave.json", {**good, **ARMS, "split": SPLIT})
+        self.assertEqual((named.split, named.split_arms), ("issue-number", {"odd": "sol", "even": "neon"}))
+        older = wave.parse_wave("/tmp/x/wave.json", {**good, "split": "issue-number"})
+        self.assertEqual((older.split, older.split_arms), ("issue-number", {}), "the text form names no profile")
         cases: list[tuple[dict[str, Any], str]] = [({**good, "extra": 1}, "unknown key"), ({k: v for k, v in good.items() if k != "kind"}, "lacks kind"),
                              ({**good, "kind": "gpt"}, "one of claude, codex, gemini"), ({**good, "vars": {"WT": "x"}}, "gives itself"),
                              ({**good, "checkout": "rel"}, "absolute"), ({**good, "legs": {"b": {"checkout": "/c"}}}, "lacks"),
@@ -112,6 +120,12 @@ class WaveFile(unittest.TestCase):
                              ({**good, "vars": {"CHECKOUT": "x"}}, "gives itself"),
                              ({**good, "split": "by-tier"}, '.split must be "issue-number"'),
                              ({**good, "split": None}, ".split must be one non-empty line"),
+                             ({**good, **ARMS, "split": {**SPLIT, "by": "by-tier"}}, '.split.by must be "issue-number"'),
+                             ({**good, **ARMS, "split": {**SPLIT, "weights": [2, 1]}}, "split has unknown key(s) weights"),
+                             ({**good, **ARMS, "split": {"by": "issue-number", "odd": "sol"}}, "split lacks even"),
+                             ({**good, **ARMS, "split": {**SPLIT, "even": "opus"}}, 'split.even names "opus", which is none of'),
+                             ({**good, "split": SPLIT}, 'split.odd names "sol", which is none of'),
+                             ({**good, **ARMS, "split": {**SPLIT, "even": "sol"}}, 'names one profile, "sol", for both arms'),
                              ({**good, "project_part": "/abs/brief.md"}, "relative to the checkout"),
                              ({**good, "project_part": "docs/../../brief.md"}, "no .. component")]
         for broken, word in cases:
@@ -1136,6 +1150,17 @@ class MixedWave(WaveDirCase):
                 wave.parse_wave("/tmp/x/wave.json", {**good, **more})
             self.assertIn(word, str(caught.exception))
 
+    def test_the_shipped_worker_defaults_are_wave_file_fragments(self) -> None:
+        """issue-wave/worker-defaults.json: one fragment per coordinator kind, each a wave file's own keys."""
+        with open(os.path.join(os.path.dirname(waveprep.TEMPLATES), "worker-defaults.json")) as f:
+            defaults: dict[str, dict[str, Any]] = json.load(f)
+        self.assertEqual(sorted(defaults), sorted(wave.KINDS), "an entry per coordinator kind, and no other")
+        for coordinator, fragment in defaults.items():
+            with self.subTest(coordinator=coordinator):
+                self.assertLessEqual(set(fragment), {"transport", "kind", "split", "profiles", "review", "planning"})
+                parsed = wave.parse_wave("/tmp/x/wave.json", {**wave_data("/tmp/x"), **fragment})
+                self.assertEqual((parsed.transport, parsed.kind), ("subagent", coordinator), "the wave's own worker is the coordinator's native one")
+
     def test_wave_review_by_kind_and_planning_config_parse_fail_closed(self) -> None:
         good = wave_data("/tmp/x", transport="subagent", kind="gemini",
                          review={"project_part": ".github/review-checkpoint.md", "timeout": 900,
@@ -1205,10 +1230,13 @@ class MixedWave(WaveDirCase):
         self.assertEqual(m.get("profile"), "sol-opus")
         self.assertIsNotNone(wavelaunch.record_of(m["launch"]))
 
-    def issue_number_split(self) -> None:
-        data = wave_data(self.dir, split="issue-number", **MIXED)
-        data["profiles"] = {**MIXED["profiles"], "neon": {"transport": "cli", "kind": "gemini"}}
+    def issue_number_split(self, split: Any = SPLIT) -> None:
+        data = wave_data(self.dir, split=split, **MIXED)
+        data["profiles"] = {**MIXED["profiles"], "neon": {"transport": "cli", "kind": "gemini"},
+                            "sol-native": {"transport": "subagent", "kind": "codex"},
+                            "astra": {"transport": "cli", "kind": "codex", "model": "gpt-6.1-astra", "effort": "medium"}}
         self.write("wave.json", json.dumps(data))
+        self.write("tasks/t45.md", "# Task @@T@@: @@ISSUE@@\n")
 
     def test_issue_number_split_notes_an_odd_issue_in_the_neon_arm(self) -> None:
         self.issue_number_split()
@@ -1216,7 +1244,7 @@ class MixedWave(WaveDirCase):
             rc, out, err = self.prep("t43", "--base", "main", "--profile", "neon", "--tier", "D2")
         self.assertEqual(rc, 0, out + err)
         self.assertIn("WAVE PREP t43: ready:", out)
-        self.assertIn("WAVE PREP NOTE t43: 'o/up#43' assigns the Sol arm (codex profile). Prep used profile neon (gemini).", err)
+        self.assertIn("WAVE PREP NOTE t43: 'o/up#43' is odd: the split assigns profile sol (codex). Prep used profile neon (gemini).", err)
         self.assertEqual(self.manifest("t43")["launch"]["kind"], "gemini")
         self.assertFalse(any(f.startswith("reassignment_reason=") for f in self.shim_calls[-1]))
 
@@ -1225,17 +1253,36 @@ class MixedWave(WaveDirCase):
         with self.world():
             rc, out, err = self.prep("t42", "--base", "main", "--profile", "sol")
         self.assertEqual(rc, 0, out + err)
-        self.assertIn("WAVE PREP NOTE t42: 'o/up#42' assigns the Neon arm (gemini profile). Prep used profile sol (codex).", err)
+        self.assertIn("WAVE PREP NOTE t42: 'o/up#42' is even: the split assigns profile neon (gemini). Prep used profile sol (codex).", err)
 
     def test_issue_number_split_uses_the_source_issue_and_accepts_a_matching_alias(self) -> None:
         self.issue_number_split()
         with self.world():
             rc, out, err = self.prep("p8", "--base", "main", "--source", "43", "--profile", "neon")
             self.assertEqual(rc, 0, out + err)
-            self.assertIn("WAVE PREP NOTE p8: 'o/up#43' assigns the Sol arm (codex profile).", err)
-            rc, out, err = self.prep("t43", "--base", "main", "--profile", "sol")
+            self.assertIn("WAVE PREP NOTE p8: 'o/up#43' is odd: the split assigns profile sol (codex).", err)
+            for task, profile in (("t43", "sol"), ("t45", "sol-native")):
+                with self.subTest(profile=profile):
+                    rc, out, err = self.prep(task, "--base", "main", "--profile", profile)
+                    self.assertEqual(rc, 0, out + err)
+                    self.assertNotIn("WAVE PREP NOTE", err, "the arm's own profile, and one of its kind naming no other model")
+
+    def test_issue_number_split_notes_another_model_of_the_arms_kind(self) -> None:
+        self.issue_number_split()
+        with self.world():
+            rc, out, err = self.prep("t43", "--base", "main", "--profile", "astra")
         self.assertEqual(rc, 0, out + err)
-        self.assertNotIn("WAVE PREP NOTE", err)
+        self.assertIn("WAVE PREP NOTE t43: 'o/up#43' is odd: the split assigns profile sol (codex). Prep used profile astra (codex).", err)
+
+    def test_the_text_form_of_the_split_assigns_a_kind(self) -> None:
+        self.issue_number_split("issue-number")
+        with self.world():
+            rc, out, err = self.prep("t43", "--base", "main", "--profile", "neon")
+            self.assertEqual(rc, 0, out + err)
+            self.assertIn("WAVE PREP NOTE t43: 'o/up#43' is odd: the split assigns a codex worker. Prep used profile neon (gemini).", err)
+            rc, out, err = self.prep("t45", "--base", "main", "--profile", "astra")
+        self.assertEqual(rc, 0, out + err)
+        self.assertNotIn("WAVE PREP NOTE", err, "the text form reads the kind alone")
 
     def test_issue_number_split_records_a_reassignment_without_a_note(self) -> None:
         self.issue_number_split()

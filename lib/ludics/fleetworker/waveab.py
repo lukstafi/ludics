@@ -1,6 +1,6 @@
 """``wave ab``: the read-only A/B comparison table across one or more waves (ludics#1274).
 
-``issue-wave/SKILL.md`` (*Codex model choice*) compares worker profiles within three tier groups
+``issue-wave/references/ab-testing.md`` compares worker profiles within three tier groups
 (D1 with D1/D2, D2, D2/D3 with D3) once each arm has ten merged tasks in the group, reading
 ``agent_host`` before launch-to-merge, checkpoint verdicts, automated review rounds, coordinator
 interventions, routine answers, and relaunches. Two retrospectives built the join of board rows,

@@ -7935,7 +7935,7 @@ printf '# Task @@T@@\n' > "$K/tasks/t80.md"
 export SHIM_GH_PR_LIST="$K/prs.json"; echo '[]' > "$SHIM_GH_PR_LIST"
 expect "prep of a CLI task says wave launch starts it" 0 "standing wkv-t80-testbox-iterate (a CLI worker on testbox, nothing made or reserved yet: wave launch starts it)$" -- \
   "${FWK[@]}" wave prep "$K/wave.json" t80 --base master --profile sol
-grep -Fq "WAVE PREP NOTE t80: 'example/project#80' assigns the Neon arm (gemini profile)." <<<"$out" &&
+grep -Fq "WAVE PREP NOTE t80: 'example/project#80' is even: the split assigns a gemini worker." <<<"$out" &&
   ok "...an off-arm prep only draws a NOTE" || ko "split note: $out"
 [ ! -e "$cli_proj-worktrees/wk-80" ] && [ -z "$("${FWK[@]}" execution list | jq -r '.[] | select(.request_id == "wkv-t80-testbox-iterate") | .request_id')" ] &&
   ok "...making no worktree and reserving nothing" || ko "a CLI prep made its worktree or reserved"
@@ -8126,7 +8126,7 @@ expect "the driver un-prepares a prepared task whose base the branch moved past"
   ls "$K/prep/t86.unprepared-"*.json >/dev/null 2>&1 && ok "...its row, manifest and brief gone, the manifest kept as a tombstone" || ko "t86 after unprep: $(ls "$K/prep" "$K/briefs" 2>&1)"
 expect "...and prepares it again under its own id at the tip, and launches it" 0 "^DRIVE t86 launch: launch answered: WAVE LAUNCH t86: launched testbox/wk-86 " -- \
   "${FWD[@]}" wave drive "$K/wave.json" --once
-grep -Fq "WAVE PREP NOTE t86: 'example/project#86' assigns the Neon arm (gemini profile)." <<<"$out" &&
+grep -Fq "WAVE PREP NOTE t86: 'example/project#86' is even: the split assigns a gemini worker." <<<"$out" &&
   ok "...the driver shows the off-arm prep's NOTE" || ko "queued split note: $out"
 [ "$("${FWK[@]}" board show wkv --json | jq -r '.tasks[] | select(.task == "t86") | .fields.base')" = "$moved" ] && ok "...its row at the moved tip" || ko "t86's base is not $moved"
 jq -n --arg m "$(printf 'b%.0s' $(seq 40))" '{number:15, state:"MERGED", headRefName:"codex/wk-86", mergeCommit:{oid:$m}}' > "$K/pr-view.json"

@@ -59,8 +59,8 @@ or one of ``.,:;``. Only a line of that whole form is normalized (blank runs as 
 trailing ``.`` dropped) into a section; any other line opens no lead, so a lead the author breaks
 (a blank after the opening pair or before the closing one, a closing pair run into the next word,
 a code span or escape inside, a pair that never closes on the line) is no section, and a reference
-to it is refused. Two real leads of issue-wave/SKILL.md are outside the form, both cited nowhere:
-*Mixed Sol + Neon ...* wraps across lines, and ``**`tuf-amd-linux` ...**`` opens with a code span.
+to it is refused. One real lead of issue-wave/SKILL.md is outside the form, and cited nowhere:
+``**`tuf-amd-linux` ...**`` opens with a code span.
 The section named before a colon (``Supervise:``) is held the same way. So *Wave mode* names ``## Wave mode:
 regular or sprint`` and *Intervene* names ``**Intervene through the transport's own controls ...**``.
 

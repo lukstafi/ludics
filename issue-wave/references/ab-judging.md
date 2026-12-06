@@ -1,7 +1,7 @@
 # Blinded A/B code-quality judging (retrospective procedure)
 
 `fleet-worker.sh wave ab` reads the quantitative A/B comparison table. For the code itself,
-[Codex model choice](../SKILL.md#codex-model-choice) pairs PRs by area before reading any diff and
+[ab-testing.md](ab-testing.md#reading-the-result) pairs PRs by area before reading any diff and
 runs one blind judge from **each arm's family** (a GPT/Codex judge and a Gemini/`agy` judge for the
 Sol-against-Neon arms; add a Claude judge when an arm is Claude). In the 2026-11-20 retrospective
 (15 pairs), each single judge preferred its own model family 9 to 6 while the 8 consensus pairs

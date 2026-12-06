@@ -20,9 +20,9 @@ passing:
   second plan beside it, and the worker answers the critique before it posts the plan and codes.
 - No pairing for D1 and plain D2 issues.
 
-The second planner is Fable beside every worker, whatever its model, so both arms of an A/B plan
-against the same peer. The critic is Astra beside every worker, whatever its model
-(`peer-plan.sh critique`'s default), for the same reason. The retro of 2026-11-27
+The planner and critic are the wave file's `planning`, else `peer-plan.sh`'s built-in Fable and
+Astra: the same beside every worker, whatever its model, so both arms of an A/B plan against the
+same peer. The retro of 2026-11-27
 (`retro-20261127-3way` in the issue-wave state directory) found a fresh Astra critique worth about
 two design catches per D3 that review would not have made cheaply. It also found that a critic
 resuming its own planning session blamed the worker for proposals from its own plan. So the critic
@@ -164,8 +164,8 @@ difference the user owns ends the turn with `PLAN_ESCALATION` instead.
 ## Close-out
 
 The board's `planning` field lets the close-out compare paired issues with unpaired ones on review
-rounds, coordinator interventions and time to merge, which is how *Codex model choice* weighs model
-assignments. Report that comparison in the wave summary. For `paired+critique`, run the versioned
+rounds, coordinator interventions and time to merge, which is how an A/B weighs worker profiles
+([ab-testing.md](ab-testing.md#reading-the-result)). Report that comparison in the wave summary. For `paired+critique`, run the versioned
 critique audit across the wave:
 
 ```bash

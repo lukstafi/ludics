@@ -73,8 +73,12 @@ missing, or a value of the wrong shape is a usage refusal (exit 2) before anythi
                     THE RESERVED SLOT's: ``reserve_slot`` needs ``cpu``, ``standby`` needs
                     ``reserve_slot`` and another box, ``failover_after`` -- whole seconds, default
                     1800 -- needs ``standby``)
-  split             "issue-number" enables wave prep's A/B NOTE      default: none
-                    (waveprep.py, THE ISSUE-NUMBER SPLIT)
+  split             {by, odd, even}: an A/B split of the wave's tasks  default: none
+                    (waveprep.py, THE ISSUE-NUMBER SPLIT, whose NOTE it enables): ``by`` is
+                    "issue-number", ``odd`` and ``even`` each name one of ``profiles``, the arm
+                    an issue of that parity runs under, and the two differ. The older text form,
+                    "issue-number" alone, names no profile: its arms are a kind each
+                    (``LEGACY_SPLIT_KINDS``), as the wave files written before the object form read
   profiles          {<name>: {transport, kind[, model][, effort][, critic]}}: a  default: {}
                     kind of worker ``wave prep --profile`` gives a task in place of the wave's
                     own transport and kind (a mixed wave: native workers beside CLI ones);
@@ -280,6 +284,11 @@ BUILTIN = frozenset({"WAVE", "T", "N", "ISSUE", "SOURCE", "REPO", "ISSUE_REPO", 
 TOP_REQUIRED = ("wave", "repository", "checkout", "worker_prefix", "agent_host", "transport", "kind", "standing_purpose")
 TOP_OPTIONAL = ("issue_repository", "vars", "legs", "loops", "project_part", "review", "planning", "profiles", "hosts", "split")
 ISSUE_NUMBER_SPLIT = "issue-number"
+SPLIT_REQUIRED = ("by", "odd", "even")
+PARITIES = ("odd", "even")
+# The text form's arms, a worker kind per parity: what "issue-number" alone meant when it was the
+# only form, kept so a wave file of that time still loads and still gets its NOTE.
+LEGACY_SPLIT_KINDS = {"odd": "codex", "even": "gemini"}
 PROFILE_REQUIRED, PROFILE_OPTIONAL = ("transport", "kind"), ("model", "effort", "critic")
 PROFILE_TRANSPORTS = ("subagent", "cli")
 KINDS = ("claude", "codex", "gemini")
@@ -415,7 +424,8 @@ class Wave:
     planning: Planning | None = None
     profiles: dict[str, Profile] = field(default_factory=lambda: {})
     hosts: dict[str, Host] = field(default_factory=lambda: {})
-    split: str = ""
+    split: str = ""  # "" or ISSUE_NUMBER_SPLIT
+    split_arms: dict[str, str] = field(default_factory=lambda: {})  # parity -> profile name; {} for the text form
 
     def has_review(self) -> bool:
         return self.review is not None or bool(self.reviews_by_kind)
@@ -603,6 +613,32 @@ def parse_planning(value: Any) -> Planning:
     return Planning(planner, critic, by_kind)
 
 
+def parse_split(top: dict[str, Any], profiles: dict[str, Profile]) -> tuple[str, dict[str, str]]:
+    """The wave file's ``split``: what it splits by, and the profile each parity names (none for the text form)."""
+    w = "the wave file"
+    arms: dict[str, str] = {}
+    if isinstance(top["split"], dict):
+        what = f"{w}.split"
+        entry = cast(dict[str, Any], top["split"])
+        problem = keys_problem(entry, what, SPLIT_REQUIRED, ())
+        if problem:
+            raise ValueError(problem)
+        by = text(entry, "by", what)
+        if by != ISSUE_NUMBER_SPLIT:
+            raise ValueError(f"{what}.by must be {json.dumps(ISSUE_NUMBER_SPLIT)}, not {json.dumps(by)}")
+        for parity in PARITIES:
+            arms[parity] = text(entry, parity, what, WORD)
+            if arms[parity] not in profiles:
+                raise ValueError(f"{what}.{parity} names {json.dumps(arms[parity])}, which is none of the wave file's profiles")
+        if arms["odd"] == arms["even"]:
+            raise ValueError(f"{what} names one profile, {json.dumps(arms['odd'])}, for both arms")
+        return by, arms
+    by = text(top, "split", w)
+    if by != ISSUE_NUMBER_SPLIT:
+        raise ValueError(f"{w}.split must be {json.dumps(ISSUE_NUMBER_SPLIT)}, not {json.dumps(by)}")
+    return by, arms
+
+
 def parse_wave(path: str, data: Any) -> Wave:
     """The wave file's facts, or ValueError naming the first thing wrong with it."""
     if not isinstance(data, dict):
@@ -615,9 +651,6 @@ def parse_wave(path: str, data: Any) -> Wave:
     kind = text(top, "kind", w)
     if kind not in KINDS:
         raise ValueError(f"{w}.kind must be one of {', '.join(KINDS)}, not {json.dumps(kind)}")
-    split = text(top, "split", w) if "split" in top else ""
-    if split and split != ISSUE_NUMBER_SPLIT:
-        raise ValueError(f"{w}.split must be {json.dumps(ISSUE_NUMBER_SPLIT)}, not {json.dumps(split)}")
     profiles: dict[str, Profile] = {}
     for name, entry in objects(top.get("profiles", {}), "profiles").items():
         what = f"profiles.{name}"
@@ -632,6 +665,7 @@ def parse_wave(path: str, data: Any) -> Wave:
         prof_effort = text(entry, "effort", what, REVIEW_NAME) if "effort" in entry else ""
         prof_critic = _parse_planning_model(entry["critic"], f"{what}.critic") if "critic" in entry else None
         profiles[name] = Profile(transport, its_kind, prof_model, prof_effort, prof_critic)
+    split, split_arms = parse_split(top, profiles) if "split" in top else ("", {})
     hosts: dict[str, Host] = {}
     for box, entry in objects(top.get("hosts", {}), "hosts").items():
         what = f"hosts.{box}"
@@ -718,6 +752,7 @@ def parse_wave(path: str, data: Any) -> Wave:
         profiles=profiles,
         hosts=hosts,
         split=split,
+        split_arms=split_arms,
     )
 
 
