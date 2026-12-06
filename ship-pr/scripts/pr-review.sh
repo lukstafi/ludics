@@ -171,10 +171,11 @@
 #                                          # another commit is printed on stderr for the record and
 #                                          # the wait continues; every exit names what it ends on,
 #                                          # and one on reviewer activity carries a `watch-rounds:`
-#                                          # line above the watermark (see prreview/rounds.py). A
-#                                          # head due a review with nothing standing for it gets
-#                                          # one '@codex review' from the watch itself, once per
-#                                          # head (prreview/watch.py); --no-nudge posts nothing
+#                                          # line above the watermark, its rounds counted as
+#                                          # `rounds` counts them. A head due a review with
+#                                          # nothing standing for it gets one '@codex review'
+#                                          # from the watch itself, once per head; --no-nudge
+#                                          # posts nothing (see prreview/watch.py)
 #   pr-review.sh status <pr>               # merge gate + who owes what: approved / unresolved
 #                                          # (approved over open review threads) / reviewing /
 #                                          # stalled / failed / expected / idle / unknown — and
@@ -190,12 +191,11 @@
 #   pr-review.sh checks <pr> [--wait] [--settle] [--check <ERE>]
 #                                          # the BUILD signal on the head commit: green / red /
 #                                          # no verdict yet / absent; ends with a
-#                                          # `checks: verdict=…` trailer (see prreview/rounds.py).
+#                                          # `checks: verdict=…` trailer (see prreview/checks.py).
 #                                          # --check judges only the checks the ERE names;
 #                                          # --settle (with --wait) waits past a red until no
 #                                          # judged check is still running, so every red is
 #                                          # reported at once, exit 1 as before
-#                                          # (see prreview/checks.py)
 #   pr-review.sh rerun <pr> [<run-id>... [--all]]
 #   pr-review.sh rerun <pr> cancel <run-id>...
 #                                          # the head's workflow runs, one line each; with run
