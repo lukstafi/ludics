@@ -27,7 +27,10 @@ WHAT IT READS (fail-closed allowlist):
                 ``gh pr view <pr> --repo <repo> --json state,mergeCommit,body`` (verified against
                 board ``merge`` via ``waveab.merge_agrees``), ``gh issue view <N> --repo <irepo>
                 --json title,body,comments`` (to extract the worker's posted reconciled-plan
-                comment), and the merged diff via local ``git -C <checkout> diff <mc>^1 <mc>``
+                comment: a ``## Reconciled plan (<wave>, <task>)`` heading is taken only for the
+                task it names exactly, with a task id of prep's grammar, and any other such
+                heading is nobody's, never a generic fallback: THE PLAN'S OWNER,
+                ``select_reconciled_comment``), and the merged diff via local ``git -C <checkout> diff <mc>^1 <mc>``
                 when the merge commit and its first parent exist locally, falling back to
                 ``gh pr diff <pr> --repo <repo>``.
   templates     ``issue-wave/templates/critique-audit/{prompt.md,direction.md}`` (with optional
@@ -138,7 +141,7 @@ from ludics.fleetworker import takeover, waveab, waveabpairs, wavedrive, waverev
 from ludics.fleetworker.config import Config
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.transport import err
-from ludics.fleetworker.wave import KINDS, REVIEW_NAME, USAGE as WAVE_USAGE, WORD, Wave, load_wave, utc_now
+from ludics.fleetworker.wave import KINDS, REVIEW_NAME, TASK, USAGE as WAVE_USAGE, WORD, Wave, load_wave, utc_now
 from ludics.fleetworker.wavebrief import Part, render, write_atomically
 from ludics.fleetworker.waveprep import TEMPLATES
 from ludics.peerplan import plan
@@ -822,14 +825,21 @@ def _format_issue_md(issue_doc: dict[str, Any], comments: list[dict[str, Any]]) 
     return "".join(parts)
 
 
-# ``## Reconciled plan (<wave>, <task>)``, an ATX heading's optional closing hashes allowed: its owner.
-_OWNED_HEADING_RE = re.compile(r"##\s+(?i:reconciled\s+plan)\s*\(\s*([^,()]*?)\s*,\s*([^()]*?)\s*\)(?:\s+#+)?\s*")
+# A QUALIFIED HEADING, ``## Reconciled plan (...)``, an ATX heading's optional closing hashes allowed:
+# what is between the first ``(`` and the last ``)`` is its owner, verbatim.
+_QUALIFIED_HEADING_RE = re.compile(r"##\s+(?i:reconciled\s+plan)\s*\((.*)\)(?:\s+#+)?")
+UNOWNED = ("", "")  # a qualified heading whose owner is no ``<wave>, <task id>``: nobody's
 
 
 def _heading_owner(body: str) -> tuple[str, str] | None:
-    """The ``(wave, task)`` a comment's first line heads it for, or None when it names none."""
-    found = _OWNED_HEADING_RE.fullmatch(_first_nonblank_line(body))
-    return (found.group(1), found.group(2)) if found else None
+    """THE PLAN'S OWNER (``select_reconciled_comment``): ``(wave, task)`` for a qualified heading whose
+    owner is the shipped ``<wave>, <task>`` with a task id of prep's grammar (``wave.TASK``), verbatim;
+    ``UNOWNED`` for any other qualified heading; None for a comment that names no owner."""
+    found = _QUALIFIED_HEADING_RE.fullmatch(_first_nonblank_line(body))
+    if not found:
+        return None
+    wave_label, comma, task_label = found.group(1).partition(", ")
+    return (wave_label, task_label) if comma and TASK.fullmatch(task_label) and wave_label.strip() == wave_label else UNOWNED
 
 
 def _first_nonblank_line(text: str) -> str:
@@ -899,10 +909,15 @@ def select_reconciled_comment(
     heuristics that can break when a plan directory is copied), excluding only comments already
     present in the pre-planning ``issue.json`` snapshot. Then applies ``cutoff_iso`` to unlinked
     candidates, preferring ``## Reconciled plan (<wave>, <task>)``, ``## Reconciled plan``, and
-    ``## From the critique`` / ``## From the second plan``. A comment whose heading names an owner
-    (``_heading_owner``) other than ``(<wave_name>, <task>)``, compared exactly, is never selected,
-    linked or not: the stages of one issue post their plans on it (ludics#1491), and a sibling's plan
-    is not this task's. The generic steps are for comments that name no owner.
+    ``## From the critique`` / ``## From the second plan``.
+
+    THE PLAN'S OWNER (ludics#1491): the stages of one issue post their plans on it, so a comment whose
+    first line is a qualified heading, ``## Reconciled plan (...)``, is selected only as the plan of the
+    task it names: its owner, read verbatim between the first ``(`` and the last ``)`` and split at the
+    shipped template's ``, ``, must be ``<wave_name>, <task>`` exactly, with a task id of prep's grammar
+    (``wave.TASK``: no blank, no parenthesis). Any other qualified heading -- another task's, another
+    wave's, a case-only twin, a hand-made label outside that grammar -- is nobody's here, linked or
+    not, and never reaches the generic steps, which are for comments that name no owner.
     """
     excluded_ids = pre_planning_ids or set()
     mine = (wave_name, task)

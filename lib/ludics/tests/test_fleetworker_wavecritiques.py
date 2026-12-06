@@ -358,6 +358,12 @@ class ReconciledCommentTests(unittest.TestCase):
                          (generic["body"], True))
         self.assertEqual(wavecritiques.select_reconciled_comment([other_wave, twin], "w1", "t147a"),
                          ("(the worker posted no reconciled-plan comment)\n", False))
+        # Hand-made labels outside prep's task grammar: a qualified heading is nobody's, never the generic fallback.
+        for label in ("t147b (parser)", "t147a "):
+            odd = {"createdAt": "2026-12-02T11:00:00Z", "body": f"## Reconciled plan (w1, {label})\nA hand-made label's."}
+            self.assertEqual(wavecritiques.select_reconciled_comment([generic, odd], "w1", "t147a"), (generic["body"], True), label)
+            self.assertEqual(wavecritiques.select_reconciled_comment([odd], "w1", "t147a"),
+                             ("(the worker posted no reconciled-plan comment)\n", False), label)
         closed = {"createdAt": "2026-12-01T09:00:00Z", "body": "## Reconciled plan (w1, t147a) ##\nClosing hashes."}
         self.assertEqual(wavecritiques.select_reconciled_comment([closed, generic, sibling], "w1", "t147a"), (closed["body"], True))
         self.assertEqual(wavecritiques.select_reconciled_comment([generic, sibling], "w1", "t147a"), (generic["body"], True))

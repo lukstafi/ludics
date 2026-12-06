@@ -30,8 +30,12 @@ task's with a letter; and a --source task takes no stage, since its task id name
 BOARD read refuses a task whose worker another task's row already names (``worker=``, compared
 case-folded): two tasks of one issue need a stage each but one. It also refuses a worktree of this
 task, its host's or a leg's, that another row records (``agent_host=`` with ``worktree=``, and each
-``farside=<box>:<path>``, the path case-folded): the wave file's legs may have changed between two
-preps, and the board keeps what each made.
+``farside=<box>:<path>`` word): one comparison of placements, whatever the legs are named or the
+wave file says now (it may have changed between two preps; the board keeps what each made). A
+placement's key is the box's fleet name (``transport.fleet_name``: ``local`` is this box) and the
+path ``os.path.normpath``-ed and case-folded; it is not ``realpath``-ed, since most are another box's
+and a symlink there cannot be read here. A leg worktree the board cannot keep as one ``farside=``
+word (``boardstore.placement_word``: whitespace in it) refuses before anything is made.
 
 THE WORKER'S KIND AND HOST (a mixed wave). ``--profile <name>`` gives the task one of the wave
 file's ``profiles`` in place of the wave's own transport and kind, and ``--host <box>`` puts a CLI
@@ -234,13 +238,13 @@ from dataclasses import dataclass, field
 from typing import Any, cast
 
 from ludics import cli, proc
-from ludics.fleetworker.boardstore import NO_BOARD_EXIT
+from ludics.fleetworker.boardstore import NO_BOARD_EXIT, placement_word
 from ludics.fleetworker.config import Config, in_roster
 from ludics.fleetworker.execution import gh_timeout, listing, records_of
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.lease import anchor_gate, mutation_failure_status, triage_gate
 from ludics.fleetworker.takeover import board_status, row_of
-from ludics.fleetworker.transport import run
+from ludics.fleetworker.transport import fleet_name, run
 from ludics.fleetworker.wave import ISSUE_NUMBER_SPLIT, TASK, USAGE, Leg, Profile, Wave, load_wave, parse_wave
 from ludics.fleetworker.wavebrief import PLACEHOLDER, Part, render, write_atomically
 from ludics.prreview.checkpoint import ACCEPTANCES
@@ -806,9 +810,20 @@ def check_board(cfg: Config, prep: Prep) -> None:
                       " it is not a wave with no board yet; nothing made")
     if isinstance(doc, dict) and row_of(doc, prep.task) is not None:
         raise Stop(1, f"WAVE PREP REFUSED {prep.task}: the board of {prep.wave.wave} has a row for {prep.task}")
+    for leg in prep.legs:  # THE STAGE (the header): a leg's worktree is one ``farside=`` word, or the board cannot keep it
+        try:
+            placement_word(leg.box, prep.leg_worktree(leg))
+        except ValueError as exc:
+            raise Stop(1, f"WAVE PREP REFUSED {prep.task}: the {leg.box} leg's worktree {shlex.quote(prep.leg_worktree(leg))}: {exc};"
+                          " nothing made") from None
+
+    def place(box: str, path: str) -> tuple[str, str]:
+        """THE STAGE's one comparison key: the fleet name, and the path normalized and case-folded."""
+        return fleet_name(cfg, box), os.path.normpath(path).casefold()
+
     if isinstance(doc, dict):
         # THE STAGE (the header): another task's worker or worktree is this one's too.
-        mine = {(prep.host, prep.worktree.casefold()), *((leg.box, prep.leg_worktree(leg).casefold()) for leg in prep.legs)}
+        mine = {place(prep.host, prep.worktree), *(place(leg.box, prep.leg_worktree(leg)) for leg in prep.legs)}
         rows: Any = doc.get("tasks")
         for row in cast(list[Any], rows) if isinstance(rows, list) else []:
             fields: Any = cast(dict[str, Any], row).get("fields") if isinstance(row, dict) else None
@@ -823,7 +838,7 @@ def check_board(cfg: Config, prep: Prep) -> None:
                               " (wave prep --stage, a queue entry's stage); nothing made")
             held = [str(got.get("farside", "")).split(), [f"{got.get('agent_host', '')}:{got.get('worktree', '')}"]]
             for box, _, path in (word.partition(":") for words in held for word in words):
-                if (box, path.casefold()) in mine:
+                if path and place(box, path) in mine:
                     raise Stop(1, f"WAVE PREP REFUSED {prep.task}: the worktree {shlex.quote(path)} on {box} is task {other}'s"
                                   f" on the board of {prep.wave.wave}: give this task another --stage; nothing made")
 

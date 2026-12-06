@@ -2,6 +2,7 @@
 shell suite's "wave kit" section drives the verbs end to end through fleet-worker.sh."""
 
 import contextlib
+import dataclasses
 import fcntl
 import glob
 import io
@@ -702,16 +703,32 @@ class Prep(WaveDirCase):
         with self.world(board=board):
             self.assertEqual(self.prep("t42", "--base", "main", "--legs", "gpu-box")[0], 0, "the same path on another box is no collision")
         self.shim_calls.clear()
-        # The unstaged task's leg first, its suffix since renamed: a stage of that name lands on it.
-        board = {"tasks": [{"task": "t42", "fields": {"worker": "w1-42", "agent_host": "mac", "worktree": "/x/w1-42",
-                                                       "farside": f"mac:{staged.upper()} gpu-box:/home/u/repo-worktrees/w1-42-gpu"}}]}
-        with self.world(board=board):
-            rc, out, _ = self.prep("t42b", "--issue", "42", "--stage", "cpu", "--base", "main")
+        # The unstaged task's leg first, its suffix since renamed or removed: a stage of that name lands
+        # on it, whatever the spelling of the box (``local`` is this box) or of the path.
+        spelled = staged.upper().replace("/REPO-WORKTREES/", "/./REPO-WORKTREES/")
+        held_cfg, self.cfg = self.cfg, dataclasses.replace(self.cfg, local_box="mac")
+        for box in ("mac", "local"):
+            board = {"tasks": [{"task": "t42", "fields": {"worker": "w1-42", "agent_host": "mac", "worktree": "/x/w1-42",
+                                                           "farside": f"{box}:{spelled} gpu-box:/home/u/repo-worktrees/w1-42-gpu"}}]}
+            with self.subTest(box=box), self.world(board=board):
+                rc, out, _ = self.prep("t42b", "--issue", "42", "--stage", "cpu", "--base", "main")
+                self.assertEqual(rc, 1)
+                self.assertIn(f"WAVE PREP REFUSED t42b: the worktree {spelled} on {box} is task t42's on the board of wv:"
+                              " give this task another --stage; nothing made", out)
+                self.assertEqual(self.shim_calls, [], out)
+                self.assertFalse(os.path.lexists(staged), out)
+        self.cfg = held_cfg
+        # A leg worktree the board's farside= words cannot keep (a blank in it) is refused before anything is made.
+        data = wave_data(self.dir)
+        data["legs"]["gpu-box"]["checkout"] = "/home/u/team repo"
+        with open(self.path, "w") as f:
+            json.dump(data, f)
+        with self.world():
+            rc, out, _ = self.prep("t42b", "--issue", "42", "--stage", "x", "--base", "main", "--legs", "gpu-box")
         self.assertEqual(rc, 1)
-        self.assertIn(f"WAVE PREP REFUSED t42b: the worktree {staged.upper()} on mac is task t42's on the board of wv:"
-                      " give this task another --stage; nothing made", out)
+        self.assertIn("WAVE PREP REFUSED t42b: the gpu-box leg's worktree '/home/u/team repo-worktrees/w1-42-x-gpu':", out)
         self.assertEqual(self.shim_calls, [], out)
-        self.assertFalse(os.path.lexists(staged), out)
+        self.assertFalse(os.path.lexists(os.path.join(self.dir, "repo-worktrees", "w1-42-x")), out)
 
     def test_a_stage_outside_its_grammar_or_on_a_legs_name_refuses(self) -> None:
         """THE STAGE's disjoint names: no case-only twin, no hyphen (``42-a-b`` is stage a's leg b, or
