@@ -1608,10 +1608,12 @@ class Gate:
             if self.orphans_on and (self.verdict in ("pending", "unjudged", "mixed") or self.settling() or red_settled):
                 if not red_settled:
                     self.orphans = self.find_orphans(sha)
+                # The recovery runs before the report: an orphan its own last re-read refutes, it
+                # withdraws from ``orphans`` (merge.py, ludics#1534), so no line advises its cancel.
+                step = self.recover(list(self.orphans), self._round_runs or []) if self.recover is not None else None
                 for orphan in self.orphans:
                     self.check_lines += report_line(orphan, repo, pr, shlex.quote)
-                if self.recover is not None:
-                    step = self.recover(self.orphans, self._round_runs or [])
+                if step is not None:
                     match step:
                         case Stop():
                             break

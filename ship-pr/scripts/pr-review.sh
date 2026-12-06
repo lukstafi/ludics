@@ -467,7 +467,8 @@
 #      walking the PR's own commits from its merge base (ludics-lite#176),
 #      SHIP_PR_NEVER_STARTED=seconds a build job may sit queued while a newer run of its
 #      workflow has started a job on the same runner labels, before `checks` and `merge` read it as
-#      NEVER STARTED (1200; `off` reads none),
+#      NEVER STARTED, and only while no other job of its run is running (#1534; 1200; `off` reads
+#      none),
 #      SHIP_PR_STALE_BASE=commits behind the base at which `merge` warns loudly (20; `off`
 #      silences the commit-count warning). A nonempty file overlap still warns at any count; no
 #      base-drift warning blocks the merge. SHIP_PR_ROUND_THRESHOLD=review rounds with findings

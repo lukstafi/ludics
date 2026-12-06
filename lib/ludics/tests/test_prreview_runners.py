@@ -11,6 +11,7 @@ import subprocess
 import typing
 import unittest
 
+from ludics import proc
 from ludics.prreview import checks, runners
 from ludics.prreview.gate import Gate
 from ludics.prreview.merge import Recovery
@@ -211,6 +212,136 @@ class Classes(Quiet):
             with self.subTest(what):
                 self.assertEqual(self.never_started(runs, jobs, job, rc), [])
 
+    # ludics#1534: #1502's shape -- one job queued past the threshold, six of its run's jobs running.
+    RUNNING = [job_row(jid=510 + i, name=f"shard {i}", status="in_progress", concl="-", steps="3", runner=f"r{i}",
+                       created="2025-12-31T23:30:00Z", labels="macos-14") for i in range(1, 7)]
+    NEWER = "130\tin_progress\t2025-12-31T23:40:00Z"
+
+    def test_never_started_is_not_named_while_another_job_of_its_run_runs(self) -> None:
+        busy = "\n".join([QUEUED, *self.RUNNING])
+        self.assertEqual(self.never_started(self.NEWER, STARTED_MAC, busy), [])
+        out = self.out.getvalue()
+        self.assertNotIn("NEVER STARTED", out)
+        self.assertNotIn("cancel", out, "no recovery that throws the running jobs away")
+
+    def test_a_busy_run_keeps_the_wait_going_to_its_verdict(self) -> None:
+        """#1502: the job started seconds after the verdict; the wait reaches the build's own."""
+        gh = FakeGh()
+        self.head(gh)
+        gh.on("check-runs", out=["build\tpending\tu\t1", "build\tsuccess\tu\t1"])
+        gh.on("actions/runs?head_sha=h1", out=[run_row(status="in_progress", concl="pending"),
+                                               run_row(concl="success")])
+        jobs(gh, "100", out="\n".join([QUEUED, *self.RUNNING]))
+        gh.on("actions/workflows/1/runs", out=self.NEWER)
+        jobs(gh, "130", out=STARTED_MAC)
+        clock = FakeClock()
+        gate = make_gate(gh, clock)
+        gate.orphans_on = True
+        self.assertEqual((gate.check("7", 600), gate.orphans, gate.verdict), (0, [], "green"))
+        self.assertEqual(clock.sleeps, [60], "the wait went on past the queued job")
+
+    def test_the_re_read_right_before_the_verdict_decides(self) -> None:
+        """The first read shows the job queued alone; the re-read after the evidence is what names it."""
+        running = job_row(jid=511, name="lint", status="in_progress", concl="-", steps="2", runner="r",
+                          created="2025-12-31T23:30:00Z", labels="ubuntu-latest")
+        started = job_row(status="in_progress", concl="-", created="2025-12-31T23:30:00Z", steps="1", runner="r",
+                          labels="macos-14")
+        cases = {
+            "another job started meanwhile": "\n".join([QUEUED, running]),
+            "the job itself started": started,
+            "an unreadable status of another job counts as running": "\n".join(
+                [QUEUED, job_row(jid=511, name="lint", status="-", concl="-", labels="ubuntu-latest")]),
+            # Checkpoint review: a row the projection cannot read may be a running job.
+            "a running row whose id is unreadable": "\n".join(
+                [QUEUED, running.replace("511\t", "-\t", 1)]),
+            "a truncated row": "\n".join([QUEUED, "\t".join(running.split("\t")[:5])]),
+            "the job read both queued and running": "\n".join(
+                [QUEUED, job_row(status="in_progress", concl="-", created="2025-12-31T23:30:00Z", steps="1",
+                                 runner="r", labels="macos-14")]),
+        }
+        for what, second in cases.items():
+            with self.subTest(what):
+                gh = FakeGh()
+                self.head(gh)
+                gh.on("check-runs", out="build\tpending\tu\t1")
+                gh.on("actions/runs?head_sha=h1", out=run_row(status="in_progress", concl="pending"))
+                jobs(gh, "100", out=[QUEUED, second])
+                gh.on("actions/workflows/1/runs", out=self.NEWER)
+                jobs(gh, "130", out=STARTED_MAC)
+                gate = self.gate(gh)
+                self.assertEqual((gate.check("7", 0), gate.orphans), (4, []))
+        with self.subTest("the re-read fails"):
+            gh = FakeGh()
+            self.head(gh)
+            gh.on("check-runs", out="build\tpending\tu\t1")
+            gh.on("actions/runs?head_sha=h1", out=run_row(status="in_progress", concl="pending"))
+            jobs(gh, "100", out=QUEUED)
+            gh.routes[-2].answers.append(proc.Completed(1, "", "gh: HTTP 503"))
+            gh.on("actions/workflows/1/runs", out=self.NEWER)
+            jobs(gh, "130", out=STARTED_MAC)
+            gate = self.gate(gh)
+            self.assertEqual((gate.check("7", 0), gate.orphans), (4, []))
+
+    def test_the_re_read_follows_every_candidates_evidence(self) -> None:
+        """Local Codex review: two queued jobs of one run; the confirming read comes after the
+        second one's evidence reads, so neither is judged on the list read before them."""
+        second = job_row(jid=502, name="shard 2", status="queued", concl="-", created="2025-12-31T23:30:00Z",
+                         labels="macos-14")
+        running = job_row(jid=511, name="lint", status="in_progress", concl="-", steps="2", runner="r",
+                          created="2025-12-31T23:30:00Z", labels="ubuntu-latest")
+        gh = FakeGh()
+        self.head(gh)
+        gh.on("check-runs", out="build\tpending\tu\t1")
+        gh.on("actions/runs?head_sha=h1", out=run_row(status="in_progress", concl="pending"))
+        jobs(gh, "100", out=["\n".join([QUEUED, second]), "\n".join([QUEUED, second, running])])
+        gh.on("actions/workflows/1/runs", out=self.NEWER)
+        jobs(gh, "130", out=STARTED_MAC)
+        gate = self.gate(gh)
+        self.assertEqual((gate.check("7", 0), gate.orphans), (4, []))
+        reads = [i for i, c in enumerate(gh.calls) if "actions/runs/100/jobs" in " ".join(c) and "run_attempt" in " ".join(c)]
+        evidence = [i for i, c in enumerate(gh.calls) if "actions/workflows/1/runs" in " ".join(c)]
+        self.assertEqual(len(reads), 2)
+        self.assertEqual(len(evidence), 2, "each candidate's evidence was read")
+        self.assertGreater(reads[1], evidence[-1])
+
+    def test_a_run_is_confirmed_after_every_runs_evidence(self) -> None:
+        """Checkpoint review: head runs 100 and 90 of one workflow, each with a job queued past the
+        threshold. Run 90's evidence reads run 100's jobs; 100 turns busy after that read's turn, and
+        the confirming read, made after it, drops 100 while 90 is named."""
+        older = job_row(jid=401, status="queued", concl="-", created="2025-12-31T23:20:00Z", labels="macos-14")
+        running = job_row(jid=511, name="lint", status="in_progress", concl="-", steps="2", runner="r",
+                          created="2025-12-31T23:30:00Z", labels="ubuntu-latest")
+        gh = FakeGh()
+        self.head(gh)
+        gh.on("check-runs", out="build\tpending\tu\t1")
+        gh.on("actions/runs?head_sha=h1", out="\n".join([
+            run_row(rid=100, status="in_progress", concl="pending", created="2025-12-31T23:10:00Z"),
+            run_row(rid=90, status="in_progress", concl="pending", created="2025-12-31T23:00:00Z")]))
+        # Run 100: the scan's read, run 90's evidence read of it, then the confirming read.
+        jobs(gh, "100", out=[QUEUED, QUEUED, "\n".join([QUEUED, running])])
+        jobs(gh, "90", out=older)
+        gh.on("actions/workflows/1/runs", out="100\tin_progress\t2025-12-31T23:25:00Z\n" + self.NEWER)
+        jobs(gh, "130", out=STARTED_MAC)
+        gate = self.gate(gh)
+        self.assertEqual(gate.check("7", 0), 4)
+        self.assertEqual([(o.rid, o.job.jid) for o in gate.orphans], [("90", "401")])
+        out = self.out.getvalue()
+        self.assertIn("cancel 90", out)
+        self.assertNotIn("cancel 100", out)
+
+    def test_an_idle_run_still_names_the_cancel(self) -> None:
+        """The negative control: the other jobs done or queued too, nothing running -- the cancel is named."""
+        idle = "\n".join([
+            QUEUED,
+            job_row(jid=511, name="lint", status="completed", concl="success", steps="4", runner="r",
+                    created="2025-12-31T23:30:00Z", labels="ubuntu-latest"),
+            job_row(jid=512, name="shard 2", status="queued", concl="-", created="2025-12-31T23:55:00Z",
+                    labels="macos-14"),
+        ])
+        (orphan,) = self.never_started(self.NEWER, STARTED_MAC, idle)
+        self.assertEqual((orphan.kind, orphan.job.jid), ("never-started", "501"))
+        self.assertIn("recover: pr-review.sh rerun 'o/r#7' cancel 100, then once it completes", self.out.getvalue())
+
     def test_the_threshold_can_be_turned_off(self) -> None:
         gh = FakeGh()
         self.head(gh)
@@ -317,8 +448,9 @@ class MergeRecovery(Quiet):
         gh.on("check-runs", out=["build\tpending\tu\t1", "build\tcancelled\tu\t1", "build\tsuccess\tu\t1"])
         gh.on("actions/runs?head_sha=h1", out=[run_row(status="in_progress", concl="pending"), run_row(),
                                                run_row(concl="success")])
-        # The scan's read, the re-read just before the cancel, the cancelled job, the rerun's.
-        jobs(gh, "100", out=[QUEUED, QUEUED, job_row(created="2025-12-31T23:30:00Z", labels="macos-14"),
+        # The scan's read, its re-read (#1534), the re-read just before the cancel, the cancelled
+        # job, the rerun's.
+        jobs(gh, "100", out=[QUEUED, QUEUED, QUEUED, job_row(created="2025-12-31T23:30:00Z", labels="macos-14"),
                                             job_row(concl="success", steps="5", runner="r", attempt="2")])
         gh.on("actions/workflows/1/runs", out="130\tin_progress\t2025-12-31T23:40:00Z")
         jobs(gh, "130", out=STARTED_MAC)
@@ -353,8 +485,9 @@ class MergeRecovery(Quiet):
         gh.on("check-runs", out=["build\tpending\tu\t1"] * 3 + ["build\tcancelled\tu\t1", "build\tsuccess\tu\t1"])
         gh.on("actions/runs?head_sha=h1", out=[run_row(status="in_progress", concl="pending")] * 3
               + [run_row(), run_row(concl="success")])
-        # Scan, scan, the re-read before the cancel, scan (still queued), the cancelled job, the rerun's.
-        jobs(gh, "100", out=[QUEUED] * 4 + [job_row(created="2025-12-31T23:30:00Z", labels="macos-14"),
+        # Scan (under the threshold); scan, its re-read (#1534), the re-read before the cancel; scan
+        # and its re-read (still queued); the cancelled job, the rerun's.
+        jobs(gh, "100", out=[QUEUED] * 6 + [job_row(created="2025-12-31T23:30:00Z", labels="macos-14"),
                                            job_row(concl="success", steps="5", runner="r", attempt="2")])
         gh.on("actions/workflows/1/runs", out="130\tin_progress\t2025-12-31T23:40:00Z")
         jobs(gh, "130", out=STARTED_MAC)
@@ -373,11 +506,131 @@ class MergeRecovery(Quiet):
         gh.on("actions/runs?head_sha=h1", out=run_row(status="in_progress", concl="pending"))
         started = job_row(status="in_progress", concl="-", created="2025-12-31T23:30:00Z", steps="1", runner="r",
                           labels="macos-14")
-        jobs(gh, "100", out=[QUEUED, started])
+        # The scan's read and its re-read show it queued; merge's own re-read before the cancel does not.
+        jobs(gh, "100", out=[QUEUED, QUEUED, started])
         gh.on("actions/workflows/1/runs", out="130\tin_progress\t2025-12-31T23:40:00Z")
         jobs(gh, "130", out=STARTED_MAC)
         rc, recovery, _clock = self.run_gate(gh, 300)
         self.assertEqual((rc, self.writes(gh), recovery.why), (4, [], ""))
+
+    def test_a_run_whose_other_job_started_before_the_cancel_is_not_cancelled(self) -> None:
+        """ludics#1534: merge's re-read applies the scan's rule -- a running job holds the cancel back,
+        on the wait's last round too."""
+        running = job_row(jid=511, name="lint", status="in_progress", concl="-", steps="2", runner="r",
+                          created="2025-12-31T23:30:00Z", labels="ubuntu-latest")
+        started = job_row(status="in_progress", concl="-", created="2025-12-31T23:30:00Z", steps="1", runner="r",
+                          labels="macos-14")
+        cases = {
+            "another job started": "\n".join([QUEUED, running]),
+            "the job itself started": started,
+            "the re-read failed": None,
+        }
+        for what, last in cases.items():
+            with self.subTest(what):
+                gh = FakeGh()
+                self.head(gh)
+                gh.on("check-runs", out="build\tpending\tu\t1")
+                gh.on("actions/runs?head_sha=h1", out=run_row(status="in_progress", concl="pending"))
+                jobs(gh, "100", out=[QUEUED, QUEUED, last or ""])
+                if last is None:
+                    gh.routes[-2].answers[2] = proc.Completed(1, "", "gh: HTTP 503")
+                gh.on("actions/workflows/1/runs", out="130\tin_progress\t2025-12-31T23:40:00Z")
+                jobs(gh, "130", out=STARTED_MAC)
+                self.out.truncate(0)
+                self.out.seek(0)
+                rc, recovery, _clock = self.run_gate(gh, 0)
+                self.assertEqual((rc, self.writes(gh), recovery.why), (4, [], ""))
+                # Checkpoint review: the refuted candidate leaves the gate's orphans (merge's exit 6
+                # and its commands read them) and its report line, so nothing advises its cancel.
+                self.assertEqual(self.gate.orphans, [])
+                self.assertNotIn("NEVER STARTED", self.out.getvalue())
+                self.assertNotIn("cancel", self.out.getvalue())
+
+    def test_merges_re_read_judges_each_candidate_of_the_run(self) -> None:
+        """Confirm checkpoint: two candidates of run 100; merge's final read shows one of them
+        completed. Either order, on the wait's last round, keeps exactly the one still queued, sends
+        the run's one cancel, and -- the cancel refused -- names only that job."""
+        second = job_row(jid=502, name="shard 2", status="queued", concl="-", created="2025-12-31T23:30:00Z",
+                         labels="macos-14")
+        both = "\n".join([QUEUED, second])
+        done_first = "\n".join([job_row(status="completed", concl="success", created="2025-12-31T23:30:00Z",
+                                         steps="4", runner="r", labels="macos-14"), second])
+        done_second = "\n".join([QUEUED, job_row(jid=502, name="shard 2", status="completed", concl="success",
+                                                  created="2025-12-31T23:30:00Z", steps="4", runner="r",
+                                                  labels="macos-14")])
+        cases = {
+            "501 completed, 502 queued": (done_first, "502", "NEVER STARTED  'shard 2' — run 100", "NEVER STARTED  build"),
+            "501 queued, 502 completed": (done_second, "501", "NEVER STARTED  build — run 100", "NEVER STARTED  'shard 2'"),
+        }
+        for what, (last, kept, named, unnamed) in cases.items():
+            with self.subTest(what):
+                gh = FakeGh()
+                self.head(gh)
+                gh.on("run", "cancel", rc=1, err="HTTP 403: Resource not accessible by integration")
+                gh.on("check-runs", out="build\tpending\tu\t1")
+                gh.on("actions/runs?head_sha=h1", out=run_row(status="in_progress", concl="pending"))
+                # The scan's read, its confirming re-read, merge's final read.
+                jobs(gh, "100", out=[both, both, last])
+                gh.on("actions/workflows/1/runs", out="130\tin_progress\t2025-12-31T23:40:00Z")
+                jobs(gh, "130", out=STARTED_MAC)
+                self.out.truncate(0)
+                self.out.seek(0)
+                rc, _recovery, _clock = self.run_gate(gh, 0)  # the wait's last round
+                self.assertEqual((rc, self.writes(gh)), (4, ["run cancel 100 --repo o/r"]))
+                self.assertEqual([o.job.jid for o in self.gate.orphans], [kept])
+                out = self.out.getvalue()
+                self.assertIn(named, out)
+                self.assertNotIn(unnamed, out)
+
+    def test_a_cancel_that_did_not_settle_names_a_second_cancel_only_on_an_idle_run(self) -> None:
+        """Checkpoint review: five minutes after its cancel the run is still in flight. A job of it
+        running names no second cancel, only the read of its runs; nothing running names one."""
+        busy = job_row(status="in_progress", concl="-", created="2025-12-31T23:30:00Z", steps="1", runner="r",
+                       labels="macos-14")
+        idle = job_row(status="completed", concl="cancelled", created="2025-12-31T23:30:00Z", labels="macos-14")
+        cases = {
+            "busy": (busy, ["pr-review.sh rerun 'o/r#7'", "pr-review.sh rerun 'o/r#7' 100"]),
+            "idle": (idle, ["pr-review.sh rerun 'o/r#7' cancel 100", "pr-review.sh rerun 'o/r#7' 100"]),
+        }
+        for what, (after, commands) in cases.items():
+            with self.subTest(what):
+                gh = FakeGh()
+                self.head(gh)
+                gh.on("run", "cancel", out="")
+                gh.on("check-runs", out="build\tpending\tu\t1")
+                gh.on("actions/runs?head_sha=h1", out=run_row(status="in_progress", concl="pending"))
+                jobs(gh, "100", out=[QUEUED, QUEUED, QUEUED, after])
+                gh.on("actions/workflows/1/runs", out="130\tin_progress\t2025-12-31T23:40:00Z")
+                jobs(gh, "130", out=STARTED_MAC)
+                rc, recovery, _clock = self.run_gate(gh, 7200)
+                self.assertEqual((rc, self.writes(gh)), (4, ["run cancel 100 --repo o/r"]))
+                self.assertIn("still in flight", recovery.why)
+                self.assertEqual(recovery.commands, commands)
+
+    def test_a_busy_run_is_cancelled_only_once_its_other_jobs_finish(self) -> None:
+        gh = FakeGh()
+        self.head(gh)
+        gh.on("run", "cancel", out="")
+        gh.on("run", "rerun", out="")
+        gh.on("check-runs", out=["build\tpending\tu\t1"] * 2 + ["build\tcancelled\tu\t1", "build\tsuccess\tu\t1"])
+        gh.on("actions/runs?head_sha=h1", out=[run_row(status="in_progress", concl="pending")] * 2
+              + [run_row(), run_row(concl="success")])
+        running = job_row(jid=511, name="lint", status="in_progress", concl="-", steps="2", runner="r",
+                          created="2025-12-31T23:30:00Z", labels="ubuntu-latest")
+        done = job_row(jid=511, name="lint", status="completed", concl="success", steps="4", runner="r",
+                       created="2025-12-31T23:30:00Z", labels="ubuntu-latest")
+        idle = "\n".join([QUEUED, done])
+        # Round 1: busy, no evidence read. Round 2: idle at the scan, its re-read and merge's. Then
+        # the cancelled run, the rerun's.
+        jobs(gh, "100", out=["\n".join([QUEUED, running]), idle, idle, idle,
+                             job_row(created="2025-12-31T23:30:00Z", labels="macos-14"),
+                             job_row(concl="success", steps="5", runner="r", attempt="2")])
+        gh.on("actions/workflows/1/runs", out="130\tin_progress\t2025-12-31T23:40:00Z")
+        jobs(gh, "130", out=STARTED_MAC)
+        rc, recovery, clock = self.run_gate(gh, 7200)
+        self.assertEqual((rc, recovery.why), (0, ""))
+        self.assertEqual(self.writes(gh), ["run cancel 100 --repo o/r", "run rerun 100 --failed --repo o/r"])
+        self.assertEqual(clock.sleeps[0], 60, "round 1 waited on, writing nothing")
 
     def test_a_moved_head_writes_nothing(self) -> None:
         gh = FakeGh()
