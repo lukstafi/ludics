@@ -141,6 +141,13 @@
 # checks the shape. Sourced by a sibling suite, the `|| return 0` dispatch below ends the source
 # inside the group, before the foot's `exit` is reached, so the caller survives.
 {
+# A git hook or `git rebase --exec` exports git's repository-local variables (GIT_DIR, GIT_INDEX_FILE
+# ...), and a suite's scratch-repository git would then write into the caller's repository and index
+# (#1437). First, so check-scratch-dirs.sh credits it to every suite sourcing this file
+# (#1538). Cleared as `git rev-parse --local-env-vars` lists them; the
+# five that redirect a write are named outright too, so a failed probe cannot leave them set.
+# shellcheck disable=SC2046 # one variable name per word
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY $(git rev-parse --local-env-vars)
 TEST_LIB_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 TEST_LIB_FILE="$TEST_LIB_DIR/$(basename "${BASH_SOURCE[0]}")"
 HELPER="$TEST_LIB_DIR/pr-review.sh"
@@ -174,12 +181,6 @@ unset lib_predefined
 export SHIP_PR_TEST_SOURCE_ONLY=1
 export SHIP_PR_API_ATTEMPTS=1
 export SHIP_PR_API_BACKOFF=0
-# A git hook or `git rebase --exec` exports git's repository-local variables (GIT_DIR, GIT_INDEX_FILE
-# ...), and a suite's scratch-repository git would then write into the caller's repository and index
-# (#1437). Cleared as `git rev-parse --local-env-vars` lists them; the
-# five that redirect a write are named outright too, so a failed probe cannot leave them set.
-# shellcheck disable=SC2046 # one variable name per word
-unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY $(git rev-parse --local-env-vars)
 # --- the network guard: no child of a suite reaches the real gh (ludics#939) -------------------
 # A suite's fixture `gh` is a shell FUNCTION. The suite's own shell and the forward's bridge call
 # it; a child process does not inherit it -- `bash "$HELPER" rounds 7`, `env -i ... bash

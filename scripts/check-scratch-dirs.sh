@@ -63,36 +63,40 @@
 # repository-local variables before its first git command. A git hook or `git rebase --exec`
 # exports GIT_DIR, GIT_INDEX_FILE ..., and a fixture's `git init`/`add` in a scratch repository
 # then writes into the caller's repository and index, silently (#1426 and #1437 were two hand
-# sweeps for the missing line). It reads three kinds of file, chosen by name, and no other:
+# sweeps for the missing line). Its boundary is a fail-closed allowlist, in three parts.
 #
-#   - a shell test, `test-*.sh`: its first line carrying `git` as a word (not `.git`, `git-x`,
-#     `github`; anywhere but a whole-line comment -- a string, a heredoc fixture and a function
-#     body all count, so a wrapper `g() { git ...; }` is caught at its definition) must be BELOW
-#     its clearing;
-#   - a Python test outside the package, `test-*.py`: the same, its trigger a string literal that
-#     is `git`, starts with `git `, or ends in `/git` (argv[0] or a shell command string);
-#   - a unit module under `ludics/tests/`: if it is runnable by path (an `if __name__ ...
-#     "__main__"` guard at column 0 or a statement opening with `unittest.main(`), its import of
-#     the package must be above that, whether or not it runs git. Run by path, the module is `__main__`, and the
-#     package initializer that clears the variables (and arms the watchdog) never runs.
+# WHAT IT READS: three kinds of file, chosen by the file's physical parent directory and its
+# basename (not by how its path is spelled), and no other:
+#   - a shell test, `test-*.sh`, read line by line;
+#   - a Python test outside the package, `test-*.py`, read as its parsed syntax tree;
+#   - a unit module directly in a `ludics/tests/` directory, parsed the same way.
 #
-# A CLEARING is one of these exact shapes, a fail-closed allowlist; nothing else counts:
+# WHAT TRIGGERS IT, over-approximated: in a shell test, any line but a whole-line comment
+# carrying `git` as a word (not `.git`, `git-x`, `github`) -- a string, a heredoc fixture and a
+# function body all count, so a wrapper `g() { git ...; }` is caught at its definition; in a
+# Python test, a string constant that is `git`, starts with `git ` or ends in `/git`; in a unit
+# module, a top-level `__name__ == "__main__"` test (either order, any spelling Python parses) or
+# any `unittest.main(...)` call, whether or not the module runs git -- run by path the module is
+# `__main__`, and the package initializer that clears the variables never runs.
 #
-#   - shell: a column-0 `unset` line carrying `$(git rev-parse --local-env-vars)`, or a column-0
-#     `source`/`.` of `$V/NAME` (quoted or braced), V assigned at column 0 above as this file's
-#     own directory (`V=$(cd "$(dirname "$0")" && pwd ...)`), where NAME beside this file itself
-#     carries such an `unset` line (one level; how the pr-review suites share theirs);
-#   - Python test: a column-0 `for NAME in ...` loop naming `--local-env-vars` whose indented
-#     body has a statement `os.environ.pop(NAME...`;
-#   - unit module: a column-0 `import ludics.tests[.x]` or `from ludics.tests[.x] import`.
+# WHAT CLEARS, exactly these and nothing else:
+#   - shell: the line `unset [NAME...] $(git rev-parse --local-env-vars)` -- column 0, the
+#     substitution unquoted, nothing after it -- among the file's OPENING STATEMENTS, which end
+#     at the first code line that is not one of: `set` with options, a lone `{`, `unset` of plain
+#     names, `V=$(cd "$(dirname "$0")" && pwd -P)` (or `${BASH_SOURCE[0]}`, or `CDPATH= cd`), or
+#     `source "$V/NAME.sh"` (`.` and `${V}` too) for such a V, which credits the clearing when
+#     NAME.sh beside this file carries that line among ITS opening statements (one level: how the
+#     pr-review suites share theirs). Among the opening statements, nothing -- no function, no
+#     subshell, no branch, no heredoc -- can stand between the clearing and the outer shell;
+#   - Python test: a top-level statement that is the house loop as `ast.unparse` prints it,
+#     `for _name in subprocess.run(["git", "rev-parse", "--local-env-vars"], check=True,
+#     capture_output=True, text=True).stdout.split(): os.environ.pop(_name, None)`;
+#   - unit module: a top-level `import ludics.tests[.x]` or `from ludics.tests[.x] import`.
+# Each must stand above the first trigger. A Python file that does not parse is refused.
 #
-# None of these counts on a line of DATA: a shell heredoc body (`<<WORD`, `<<-WORD`, quoted or
-# not) or a Python triple-quoted string -- that is text written into a fixture -- while a trigger
-# there still counts, since the fixture runs in this environment.
-#
-# Out of the boundary: a per-command `env -u`/`GIT_DIR= git`, a clearing indented into a function
-# or a branch, a git reached only through a variable (`"$GIT" init`) or through a helper in a
-# file that is not one of the three kinds, and every file not named as above (install-linux.sh's
+# Out of the boundary: a per-command `env -u`/`GIT_DIR= git`, any other spelling of a clearing
+# (refused, not guessed at), a git reached only through a variable (`"$GIT" init`) or through a
+# helper in a file of none of the three kinds, and every file not named as above (install-linux.sh's
 # clone runs in the user's own environment by design). The rule does not judge whether a
 # clearing's list is complete; `git rev-parse --local-env-vars` is git's own answer to that.
 #
@@ -135,13 +139,20 @@ EXCLUDED=(
   scripts/test-check-scratch-dirs.sh
 )
 
-# git_kind PATH: which scratch-git rule reads PATH, by its name alone -- `sh` (a shell test),
-# `py` (a Python test outside the package), `unit` (a package unit module) -- or nothing.
+# git_kind PATH: which scratch-git rule reads PATH -- `sh` (a shell test), `py` (a Python test
+# outside the package), `unit` (a package unit module) -- or nothing. Judged on the file's
+# PHYSICAL parent directory and its basename, so `lib/ludics/tests/../../../scripts/test-x.py` is
+# the Python test it is, and `test_x.py` named from inside lib/ludics/tests is a unit module. A
+# path whose directory cannot be entered is no kind; the caller reports it missing.
 git_kind() {
-  case "$1" in
-  */ludics/tests/*.py | ludics/tests/*.py) echo unit ;;
-  */test-*.sh | test-*.sh) echo sh ;;
-  */test-*.py | test-*.py) echo py ;;
+  local d b=${1##*/}
+  case "$1" in */*) d=${1%/*} ;; *) d=. ;; esac
+  d=$(CDPATH= cd -- "${d:-/}" 2>/dev/null && pwd -P) || return 0
+  case "$d/$b" in
+  */ludics/tests/*/*) ;;
+  */ludics/tests/*.py) echo unit ;;
+  */test-*.sh) echo sh ;;
+  */test-*.py) echo py ;;
   esac
 }
 
@@ -150,6 +161,10 @@ files=()
 gitfiles=()
 if [ "$#" -gt 0 ]; then
   for f in "$@"; do
+    if [ ! -f "$f" ]; then
+      echo "check-scratch-dirs.sh: no such file: $f" >&2
+      exit 2
+    fi
     case "$f" in
     *.py)
       if [ -z "$(git_kind "$f")" ]; then
@@ -944,11 +959,159 @@ for f in ${files[@]+"${files[@]}"}; do
   ' "$f" "$f" | gh_error_lines "$display" || rc=1
 done
 
-# THE SCRATCH-GIT RULE (#1538; the header states what it reads and what counts). One awk pass per
-# file, judged by the kind its name gives, printing one `<line><TAB><reason>` record at the first
-# trigger that no clearing stands above -- the same record the mktemp rule prints, annotated by
-# the same helper. The sourcing file's directory reaches awk through the environment: `-v`
-# would read backslash escapes in it.
+# THE SCRATCH-GIT RULE (#1538; the header states what it reads and what counts). One pass per
+# file, judged by its kind, printing one `<line><TAB><reason>` record at the first trigger no
+# clearing stands above -- the same record the mktemp rule prints, annotated by the same helper.
+#
+# A shell test is read line by line, by awk. A clearing counts only among the file's OPENING
+# STATEMENTS: before the first line that is not a comment, a blank, `set` with options, a lone
+# `{`, `unset` of plain names, the file's own-directory assignment or a helper source, each in
+# its exact shape. So it runs in the outer shell, before anything else does -- no function, no
+# subshell, no heredoc, no branch can have opened above it -- and the rule needs no shell parser.
+# The trigger stays broad: every later line naming git, data or code.
+SH_RULE='
+  function comment(s) { return s ~ /^[ \t]*(#|$)/ }
+  # `git` as a word: not inside `.git`, `git-x`, `github` or `gitdir`; `/usr/bin/git` counts.
+  function git_word(s) { return s ~ /(^|[^A-Za-z0-9_.-])git([^A-Za-z0-9_.\/-]|$)/ }
+  function clearing(s) { return s ~ /^unset( [A-Za-z_][A-Za-z0-9_]*)* \$\(git rev-parse --local-env-vars\)$/ }
+  # One opening statement that is not a clearing: 1 if it may precede one, else 0.
+  function opening(s,   v) {
+    if (s == "{") return 1
+    if (s ~ /^set( [-+][A-Za-z]+| [a-z]+)+$/) return 1
+    if (s ~ /^unset( [A-Za-z_][A-Za-z0-9_]*)+$/) return 1
+    if (s ~ /^[A-Za-z_][A-Za-z0-9_]*=\$\((CDPATH= )?cd "\$\(dirname "\$(0|\{BASH_SOURCE\[0\]\})"\)" && pwd -P\)$/) {
+      v = s
+      sub(/=.*/, "", v)
+      selfdir[v] = 1
+      return 1
+    }
+    return 0
+  }
+  # A helper source in its one shape, `source "$V/NAME.sh"` or `. "${V}/NAME.sh"`, V this file'"'"'s
+  # own directory: sets HELPER to NAME.sh and returns 1, else 0.
+  function source_line(s,   w, v) {
+    if (s !~ /^(source|\.) "\$(\{[A-Za-z_][A-Za-z0-9_]*\}|[A-Za-z_][A-Za-z0-9_]*)\/[A-Za-z0-9_.-]+\.sh"$/) return 0
+    w = s
+    sub(/^(source|\.) "\$/, "", w)
+    v = w
+    sub(/\/.*$/, "", v)
+    gsub(/[{}]/, "", v)
+    if (!(v in selfdir)) return 0
+    sub(/^[^\/]*\//, "", w)
+    sub(/"$/, "", w)
+    HELPER = w
+    return 1
+  }
+  # Whether the helper beside this file clears among ITS opening statements (one level: its own
+  # sources are not followed).
+  function helper_clears(name,   path, l, ok, saved) {
+    path = ENVIRON["SCAN_DIR"] "/" name
+    ok = 0
+    for (saved in selfdir) keep[saved] = 1
+    while ((getline l < path) > 0) {
+      if (comment(l)) continue
+      if (clearing(l)) { ok = 1; break }
+      if (!opening(l)) break
+    }
+    close(path)
+    split("", selfdir)
+    for (saved in keep) selfdir[saved] = 1
+    split("", keep)
+    return ok
+  }
+  function refuse(line, why) {
+    printf "%d\t%s\n", line, why
+    bad = 1
+    exit
+  }
+  BEGIN { opened = 1; HELPER = ""; tried = "" }
+  comment($0) { next }
+  opened {
+    if (clearing($0)) exit
+    if (opening($0)) next
+    if (source_line($0)) {
+      if (helper_clears(HELPER)) exit
+      tried = HELPER
+      next
+    }
+    opened = 0
+    first = FNR
+  }
+  git_word($0) {
+    if (index($0, "--local-env-vars"))
+      refuse(FNR, "this clearing does not count: only the exact column-0 line `unset [NAME...] $(git rev-parse --local-env-vars)`, the substitution unquoted and nothing after it, counts, and only among the opening statements -- comments, `set` with options, a lone `{`, `unset` of plain names, `V=$(cd \"$(dirname \"$0\")\" && pwd -P)` and `source \"$V/NAME.sh\"` -- which here end at line " first ". Put that line among them")
+    refuse(FNR, "this test runs git (this is its first line naming it) with no clearing among its opening statements: a git hook or `git rebase --exec` exports GIT_DIR, GIT_INDEX_FILE ..., and a scratch repository'"'"'s git then writes into the caller'"'"'s repository and index, silently (#1437). Put `unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY $(git rev-parse --local-env-vars)` at column 0 near the top" (tried != "" ? ", or make the sourced " tried " carry it among its own opening statements" : ""))
+  }
+  END { exit bad ? 1 : 0 }
+'
+
+# A Python file is read as Python: its syntax tree, top-level statements in order. A file that
+# does not parse is refused -- this guard cannot say what it runs. The clearings are exact: the
+# house loop, compared as `ast.unparse` prints it, and a top-level import of the package.
+PY_RULE='
+import ast, sys
+
+kind, path = sys.argv[1], sys.argv[2]
+HOUSE = ast.unparse(ast.parse(
+    "for _name in subprocess.run([\"git\", \"rev-parse\", \"--local-env-vars\"], check=True,\n"
+    "                            capture_output=True, text=True).stdout.split():\n"
+    "    os.environ.pop(_name, None)\n"))
+
+
+def refuse(line, why):
+    print(f"{line}\t{why}")
+    sys.exit(1)
+
+
+try:
+    with open(path, encoding="utf-8") as handle:
+        body = ast.parse(handle.read(), filename=path).body
+except (SyntaxError, ValueError, UnicodeDecodeError) as e:
+    refuse(getattr(e, "lineno", None) or 1, f"this file does not parse as Python ({type(e).__name__}), so this guard cannot tell whether it clears git'"'"'s local variables before it runs git")
+
+
+def git_string(node):
+    """The first string constant under node that is git, starts with `git `, or ends in `/git`."""
+    for n in ast.walk(node):
+        if isinstance(n, ast.Constant) and isinstance(n.value, str):
+            v = n.value
+            if v == "git" or v.startswith("git ") or v.endswith("/git"):
+                return n
+    return None
+
+
+def package_import(n):
+    def ours(m):
+        return m == "ludics.tests" or (m or "").startswith("ludics.tests.")
+    if isinstance(n, ast.Import):
+        return any(ours(a.name) for a in n.names)
+    return isinstance(n, ast.ImportFrom) and n.level == 0 and ours(n.module)
+
+
+def runnable(n):
+    """A top-level `__name__ == "__main__"` test (either order), or any `unittest.main(...)` call."""
+    if isinstance(n, ast.If) and isinstance(n.test, ast.Compare) and len(n.test.ops) == 1 \
+            and isinstance(n.test.ops[0], ast.Eq):
+        sides = {ast.unparse(n.test.left), ast.unparse(n.test.comparators[0])}
+        if sides in ({"__name__", repr("__main__")}, {"__name__", "\"__main__\""}):
+            return True
+    return any(isinstance(c, ast.Call) and ast.unparse(c.func) == "unittest.main" for c in ast.walk(n))
+
+
+for n in body:
+    if kind == "unit":
+        if package_import(n):
+            sys.exit(0)
+        if runnable(n):
+            refuse(n.lineno, "a unit module runnable by path with no top-level `import ludics.tests` above this statement: run by path the module is __main__ and its package initializer never runs, so a caller'"'"'s GIT_DIR, GIT_INDEX_FILE ... reach its scratch repositories (#1437), LUDICS_PR_BUDGET_DIR leaks in and the watchdog is unarmed. Add `import ludics.tests  # pyright: ignore[reportUnusedImport]` among its imports")
+    else:
+        if isinstance(n, ast.For) and ast.unparse(n) == HOUSE:
+            sys.exit(0)
+        hit = git_string(n)
+        if hit is not None:
+            refuse(hit.lineno, "this test runs git (this is its first string naming it) with no clearing in a top-level statement above: a git hook or `git rebase --exec` exports GIT_DIR, GIT_INDEX_FILE ..., and a scratch repository'"'"'s git then writes into the caller'"'"'s repository and index, silently (#1437). Above it, at top level, exactly: `for _name in subprocess.run([\"git\", \"rev-parse\", \"--local-env-vars\"], check=True, capture_output=True, text=True).stdout.split():` with `os.environ.pop(_name, None)` as its only statement")
+'
+
 git_rc=0
 git_scanned=0
 for f in ${gitfiles[@]+"${gitfiles[@]}"}; do
@@ -961,122 +1124,18 @@ for f in ${gitfiles[@]+"${gitfiles[@]}"}; do
   case "$f" in "$ROOT"/*) display=${f#"$ROOT"/} ;; esac
   dir=.
   case "$f" in */*) dir=${f%/*} ;; esac
-  SCAN_KIND=$(git_kind "$f") SCAN_DIR=$dir awk '
-    function comment(s) { return s ~ /^[ \t]*#/ }
-    # `git` as a word: not inside `.git`, `git-x`, `github` or `gitdir`; `/usr/bin/git` counts.
-    function git_word(s) { return s ~ /(^|[^A-Za-z0-9_.-])git([^A-Za-z0-9_.\/-]|$)/ }
-    # A Python string that IS git, starts a command with it, or is a path ending in it.
-    function git_string(s) { return s ~ /["'"'"']git([ \t]|["'"'"'])/ || s ~ /\/git["'"'"']/ }
-    function sh_clears(s) { return s ~ /^unset[ \t]/ && index(s, "$(git rev-parse --local-env-vars)") }
-    # The heredoc a shell line opens, or "": `<<WORD`, `<<-WORD`, `<<'"'"'WORD'"'"'`, `<<"WORD"`, not `<<<`
-    # and not an arithmetic `<<`. HDTAB says whether the terminator may be tab-indented.
-    function opener(s,   t, p, d) {
-      t = s
-      while ((p = index(t, "<<")) > 0) {
-        if (substr(t, p + 2, 1) == "<") { t = substr(t, p + 3); continue }
-        d = substr(t, p + 2)
-        t = d
-        HDTAB = (substr(d, 1, 1) == "-")
-        if (HDTAB) d = substr(d, 2)
-        sub(/^[ \t]*/, "", d)
-        if (match(d, /^["'"'"'\\]?[A-Za-z_][A-Za-z0-9_]*/)) {
-          d = substr(d, RSTART, RLENGTH)
-          gsub(/["'"'"'\\]/, "", d)
-          return d
-        }
-      }
-      return ""
-    }
-    # Carries a Python triple-quoted string across lines: INQ is its delimiter while one is open.
-    function pyquotes(s,   t, p, q1, q2) {
-      t = s
-      while (1) {
-        if (INQ == "") {
-          q1 = index(t, "\"\"\""); q2 = index(t, "'"'"''"'"''"'"'")
-          if (!q1 && !q2) return
-          if (q1 && (!q2 || q1 < q2)) { INQ = "\"\"\""; t = substr(t, q1 + 3) }
-          else { INQ = "'"'"''"'"''"'"'"; t = substr(t, q2 + 3) }
-        } else {
-          if (!(p = index(t, INQ))) return
-          INQ = ""
-          t = substr(t, p + 3)
-        }
-      }
-    }
-    # A sourced helper is credited only when the path is `$V/NAME` (quotes and braces allowed) for
-    # a V this file assigned at column 0 as its own directory, `V=$(cd "$(dirname "$0")" && pwd
-    # ...)` -- so the file it names is NAME beside this one, and that file carries a column-0
-    # clearing `unset` itself. Any other path is not followed, and not credited.
-    function helper_clears(s,   w, d, path, l, ok) {
-      w = s
-      sub(/^(source|\.)[ \t]+/, "", w)
-      sub(/[ \t;|&].*$/, "", w)
-      gsub(/["'"'"']/, "", w)
-      if (!index(w, "/")) return 0
-      d = w
-      sub(/\/[^\/]*$/, "", d)
-      sub(/.*\//, "", w)
-      helper = w
-      gsub(/^\$\{?|\}$/, "", d)
-      if (!(d in selfdir) || w == "") return 0
-      path = ENVIRON["SCAN_DIR"] "/" w
-      ok = 0
-      while ((getline l < path) > 0) if (sh_clears(l)) { ok = 1; break }
-      close(path)
-      return ok
-    }
-    function refuse(line, why) {
-      printf "%d\t%s\n", line, why
-      bad = 1
-      exit
-    }
-    BEGIN { kind = ENVIRON["SCAN_KIND"]; helper = ""; hd = ""; INQ = "" }
-    # DATA is a line inside a shell heredoc body or a Python triple-quoted string: text written
-    # somewhere, so a clearing there clears nothing, while a git there still triggers (a fixture
-    # runs in this environment). A heredoc terminator ends the body and is data itself.
-    kind == "sh" {
-      data = (hd != "")
-      if (data && ($0 == hd || (hdtab && $0 ~ ("^\t*" hd "$")))) { hd = ""; next }
-    }
-    kind != "sh" {
-      data = (INQ != "")
-      pyquotes($0)
-    }
-    !data && comment($0) { next }
-    kind == "sh" {
-      if (!data) {
-        if (sh_clears($0)) exit
-        if ($0 ~ /^(source|\.)[ \t]+[^ \t]/ && helper_clears($0)) exit
-        if (match($0, /^[A-Za-z_][A-Za-z0-9_]*=/) &&
-            substr($0, RLENGTH + 1) ~ /^\$\((CDPATH= )?cd "\$\(dirname "\$(0|\{BASH_SOURCE\[0\]\})"\)" && pwd/)
-          selfdir[substr($0, 1, RLENGTH - 1)] = 1
-        if ((o = opener($0)) != "") { hd = o; hdtab = HDTAB }
-      }
-      if (!git_word($0)) next
-      if (!data && index($0, "--local-env-vars") && $0 ~ /^[ \t]+unset[ \t]/)
-        refuse(FNR, "this clearing is indented, and only a column-0 `unset` line counts: indented, it can sit in a function or a branch that does not run before the fixtures do. Move it to column 0 above the first git command")
-      refuse(FNR, "this test runs git (this is its first line naming it) with no clearing above: a git hook or `git rebase --exec` exports GIT_DIR, GIT_INDEX_FILE ..., and a scratch repository'"'"'s git then writes into the caller'"'"'s repository and index, silently (#1437). Put `unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY $(git rev-parse --local-env-vars)` at column 0 above it" (helper != "" ? ", or source " helper " as `$DIR/" helper "` with DIR this file'"'"'s own directory, and make it carry that line" : ", or source a test helper beside this file that carries it"))
-    }
-    kind == "py" {
-      if (loopvar != "" && !data) {
-        if ($0 ~ ("^[ \t]+os\\.environ\\.pop\\(" loopvar "[ \t]*[,)]")) exit
-        if ($0 ~ /^[^ \t]/) loopvar = ""
-      }
-      if (!data && $0 ~ /^for[ \t]+[A-Za-z_][A-Za-z0-9_]*[ \t]+in[ \t]/ && index($0, "--local-env-vars")) {
-        loopvar = $2
-        next
-      }
-      if (git_string($0))
-        refuse(FNR, "this test runs git (this is its first string naming it) with no clearing above: a git hook or `git rebase --exec` exports GIT_DIR, GIT_INDEX_FILE ..., and a scratch repository'"'"'s git then writes into the caller'"'"'s repository and index, silently (#1437). Above it, at column 0: `for _name in subprocess.run([\"git\", \"rev-parse\", \"--local-env-vars\"], check=True, capture_output=True, text=True).stdout.split():` with `os.environ.pop(_name, None)` as its body")
-    }
-    kind == "unit" {
-      if (!data && ($0 ~ /^import[ \t]+ludics\.tests([.][A-Za-z0-9_.]*)?([ \t,]|$)/ ||
-          $0 ~ /^from[ \t]+ludics\.tests([.][A-Za-z0-9_.]*)?[ \t]+import[ \t]/)) exit
-      if (($0 ~ /^if[ \t]/ && index($0, "__name__") && index($0, "__main__")) || $0 ~ /^[ \t]*unittest\.main\(/)
-        refuse(FNR, "a unit module runnable by path with no `import ludics.tests` above this line: run by path the module is __main__ and its package initializer never runs, so a caller'"'"'s GIT_DIR, GIT_INDEX_FILE ... reach its scratch repositories (#1437), LUDICS_PR_BUDGET_DIR leaks in and the watchdog is unarmed. Add `import ludics.tests  # pyright: ignore[reportUnusedImport]` among its imports, outside any string")
-    }
-    END { exit bad ? 1 : 0 }
-  ' "$f" | gh_error_lines "$display" || git_rc=1
+  kind=$(git_kind "$f")
+  # The sourcing file's directory reaches awk through the environment: `-v` would read backslash
+  # escapes in it. Python runs isolated (-I): no cwd, no user site, no PYTHON* variables.
+  if [ "$kind" = sh ]; then
+    SCAN_DIR=$dir awk "$SH_RULE" "$f" | gh_error_lines "$display" || git_rc=1
+  else
+    if ! command -v python3 >/dev/null 2>&1; then
+      echo "check-scratch-dirs.sh: no python3 to parse $display with" >&2
+      exit 2
+    fi
+    python3 -I -c "$PY_RULE" "$kind" "$f" | gh_error_lines "$display" || git_rc=1
+  fi
 done
 
 if [ "$rc" -ne 0 ]; then
