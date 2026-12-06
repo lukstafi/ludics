@@ -1140,6 +1140,13 @@ class WorkerDefaults(unittest.TestCase):
             (self.with_projects({"p": {"claude": {"profiles": None}}}),
              'claude under projects.p is no part of a wave file: the wave file.split.odd names "sol", which is none of'),
             (self.with_projects({"p": {"codex": {"kind": None}}}), "codex under projects.p is no part of a wave file: the wave file lacks kind"),
+            ({**site, "codex": {**site["codex"], "transport": "app"}}, 'codex: its own worker has transport "app", none of subagent, cli'),
+            (self.with_projects({"p": {"gemini": {"transport": "cll"}}}),
+             'gemini under projects.p: its own worker has transport "cll", none of subagent, cli'),
+            (self.with_projects({"p": {"claude": {"kind": "codex"}}}),
+             "claude under projects.p: its own worker is a native codex worker, which a claude coordinator cannot spawn"),
+            (self.with_projects({"p": {"gemini": {"profiles": {"sol": {"transport": "subagent", "kind": "codex"}}}}}),
+             "gemini under projects.p: profiles.sol is a native codex worker, which a gemini coordinator cannot spawn"),
         ]
         for data, word in cases:
             with self.subTest(word=word):
@@ -1170,6 +1177,18 @@ class WorkerDefaults(unittest.TestCase):
         rc, out, err = captured(wavedefaults.cmd_defaults, None, ["claude"], "/nonexistent/worker-defaults.json")
         self.assertEqual((rc, out), (2, ""))
         self.assertIn("is not a readable JSON defaults file", err)
+
+    def test_a_key_given_twice_is_refused_not_resolved_to_the_last(self) -> None:
+        """JSON keeps the last of two equal keys: a second entry for a project would drop the first's override."""
+        twice = json.dumps(self.with_projects({"p": {"claude": {"split": None, "profiles": None}}}))[:-2] + ', "p": {"codex": {"review": null}}}}'
+        self.assertEqual(list(json.loads(twice)["projects"]["p"]), ["codex"], "what the plain reader would have kept")
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "worker-defaults.json")
+            with open(path, "w") as f:
+                f.write(twice)
+            rc, out, err = captured(wavedefaults.cmd_defaults, None, ["claude", "--project", "p"], path)
+        self.assertEqual((rc, out), (2, ""))
+        self.assertIn('the key "p" is given twice in one object', err)
 
 
 class MixedWave(WaveDirCase):

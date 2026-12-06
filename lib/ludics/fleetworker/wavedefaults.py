@@ -9,8 +9,10 @@ reader:
 
     fleet-worker.sh wave defaults <claude|codex|gemini> [--project <core>]
 
-THE FILE, a fail-closed allowlist: a key not listed here, a required one missing, or a value of the
-wrong shape is a usage refusal (exit 2) that names it, before anything is printed.
+THE FILE, a fail-closed allowlist: a key not listed here, a required one missing, a value of the
+wrong shape, or a key given twice in one object (JSON keeps the last, so a second ``projects``
+entry for a project would drop the first in silence) is a usage refusal (exit 2) that names it,
+before anything is printed.
 
   <kind>     each of ``KINDS``, required: the fragment a coordinator of that kind puts in its
              ``wave.json``. Its keys are ``FRAGMENT_KEYS``, the wave file's own (wave.py, THE WAVE
@@ -33,7 +35,12 @@ the site's fragment`` when no project was named.
 WHAT IT CHECKS, for every fragment the file can resolve to and not only the one asked for: read
 beside placeholder values for the wave's own required keys, it must be a wave file
 (``wave.parse_wave``). So an override that removes ``profiles`` under a ``split`` that still names
-them refuses here, with the kind and project it is in, and not at a wave's first ``prep``.
+them refuses here, with the kind and project it is in, and not at a wave's first ``prep``. Two
+things a wave file allows and a default does not are refused too: a transport of the wave's own
+worker that is none of ``PROFILE_TRANSPORTS`` (an app worker is the user's explicit choice, never a
+default), and a native worker, the wave's own or a profile's, of another kind than the
+coordinator's, since a runtime spawns its own provider's subagents only and another provider's
+worker is a CLI one.
 
 The boundary: it reads the shipped file beside the templates and nothing else (no wave directory,
 board, lease or halt), and writes nothing. It does not know whether ``<core>`` is a project the
@@ -48,7 +55,7 @@ from typing import Any, cast
 from ludics import cli
 from ludics.fleetworker.config import Config
 from ludics.fleetworker.identity import die
-from ludics.fleetworker.wave import KINDS, USAGE, WORD, parse_wave
+from ludics.fleetworker.wave import KINDS, PROFILE_TRANSPORTS, USAGE, WORD, parse_wave
 from ludics.fleetworker.waveprep import TEMPLATES
 
 DEFAULTS = os.path.join(os.path.dirname(TEMPLATES), "worker-defaults.json")
@@ -73,6 +80,27 @@ def keys_of(entry: dict[str, Any], what: str, required: tuple[str, ...] = ()) ->
     missing = [key for key in required if key not in entry]
     if missing:
         raise ValueError(f"{what} lacks {', '.join(missing)}")
+
+
+def unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """``json.load``'s object hook: an object as a dict, or ValueError on a key given twice (THE FILE)."""
+    out: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in out:
+            raise ValueError(f"the key {json.dumps(key)} is given twice in one object")
+        out[key] = value
+    return out
+
+
+def workers_problem(fragment: dict[str, Any], kind: str) -> str | None:
+    """What a default may not say of its workers though a wave file may (WHAT IT CHECKS), or None."""
+    workers = [("its own worker", fragment), *((f"profiles.{name}", entry) for name, entry in fragment.get("profiles", {}).items())]
+    for what, worker in workers:
+        if worker["transport"] not in PROFILE_TRANSPORTS:
+            return f"{what} has transport {json.dumps(worker['transport'])}, none of {', '.join(PROFILE_TRANSPORTS)}"
+        if worker["transport"] == "subagent" and worker["kind"] != kind:
+            return f"{what} is a native {worker['kind']} worker, which a {kind} coordinator cannot spawn (another provider's worker is a cli one)"
+    return None
 
 
 def resolve(data: dict[str, Any], kind: str, project: str = "") -> tuple[dict[str, Any], list[str]]:
@@ -113,11 +141,15 @@ def parse_defaults(value: Any) -> dict[str, Any]:
                 raise ValueError(f"{what}.{kind} overrides nothing")
             pairs.append((kind, project))
     for kind, project in pairs:
+        where = f"{kind} under {PROJECTS}.{project}" if project else kind
+        fragment = resolve(data, kind, project)[0]
         try:
-            parse_wave("/wave.json", {**OWN_KEYS, **resolve(data, kind, project)[0]})
+            parse_wave("/wave.json", {**OWN_KEYS, **fragment})
         except ValueError as exc:
-            where = f"{kind} under {PROJECTS}.{project}" if project else kind
             raise ValueError(f"{where} is no part of a wave file: {exc}") from exc
+        problem = workers_problem(fragment, kind)
+        if problem:
+            raise ValueError(f"{where}: {problem}")
     return data
 
 
@@ -125,7 +157,7 @@ def load_defaults(path: str = DEFAULTS) -> dict[str, Any]:
     """The defaults file at ``path``, or a usage refusal naming what is wrong with it."""
     try:
         with open(path, encoding="utf-8") as f:
-            value: Any = json.load(f)
+            value: Any = json.load(f, object_pairs_hook=unique_keys)
     except (OSError, ValueError) as exc:
         die(f"wave defaults: {path} is not a readable JSON defaults file ({exc})")
     try:
