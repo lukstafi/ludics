@@ -117,6 +117,9 @@ class ShellSites(unittest.TestCase):
             'mkdir "$lock"\n:;# ( set -C; : >claim )\n',
             # A safe spelling outside the closed form is the annotation's to admit (boundary).
             'mkdir "$lock"\n{ set -C; : > "$lock/c"; }\n',
+            # A function's body runs nothing where it is defined (#1574 review, round 3).
+            'mkdir lock\nclaim() ( set -C; : > lock/claim )\n',
+            'mkdir lock\nfunction claim ( set -C; : > lock/claim )\n',
             '( set -C; : > "$d/claim" )\nmkdir "$d"\n',  # before the mkdir
             '( set -C; : > "$d/claim" ) && mkdir "$d"\n',  # before it on its own line
         )
@@ -252,6 +255,20 @@ class PythonStrings(unittest.TestCase):
         self.assertEqual((len(res.findings), res.admitted), (1, 0))
         self.assertEqual(python('"""Example: # mkdir-not-a-claim: scratch setup"""\nx = 1\n').findings, ())
         self.assertEqual(python('"""' + "\u00e9" * 40 + '"""; cmd = "mkdir lock"\n').findings[0].line, 1)
+        # A string's annotation takes its reason from the string, not from code beside it (round 3).
+        res = python("cmd = 'mkdir lock # mkdir-not-a-claim:'; retries = 3\n")
+        self.assertEqual((res.admitted, len(res.findings)), (0, 2))
+        res = python("reason = ''\ncmd = f'mkdir lock # mkdir-not-a-claim: {reason}'\n")
+        self.assertEqual((res.admitted, len(res.findings)), (0, 2))
+        # Controls: a worded reason in the string, or a Python comment, admits.
+        self.assertEqual(python("cmd = 'mkdir lock # mkdir-not-a-claim: private scratch'; retries = 3\n").admitted, 1)
+        self.assertEqual(python("cmd = 'mkdir lock'  # mkdir-not-a-claim: private scratch\n").admitted, 1)
+
+    def test_a_bom_is_no_syntax_error(self) -> None:
+        self.assertEqual(python("\ufeffvalue = 1\n").findings, ())
+        self.assertEqual(entry.source_encoding(b"\xef\xbb\xbfvalue = 1\n"), "utf-8-sig")
+        self.assertEqual(entry.source_encoding(b"# -*- coding: latin-1 -*-\nx = 1\n"), "iso-8859-1")
+        self.assertEqual(entry.source_encoding(b"# -*- coding: nosuch -*-\nx = 1\n"), "utf-8")
 
     def test_unreadable_python_is_refused(self) -> None:
         res = python("def broken(:\n")

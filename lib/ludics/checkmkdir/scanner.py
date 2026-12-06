@@ -19,14 +19,15 @@ refused, and the reviewed escape (3) is the answer, not a wider grammar:
      command boundary, ``set -C`` or ``set -o noclobber``, ``;``, then ``:`` with a plain ``>``
      redirect (not ``>>``, ``>|`` or ``>&``) -- on the site's own line after the ``mkdir`` or on one
      of the next two lines (source lines, and in a Python string also its next two logical lines),
-     read from shell text only, up to a comment.
+     read from shell text only, up to a comment, and not as a function's body (``f() ( ... )``).
   3. An escape annotation ``# mkdir-not-a-claim: <reason>`` -- a reviewed site whose ``mkdir`` is
      not the claim -- on the site's line or in the run of whole-line comments directly above it.
      Its ``#`` starts a comment (line start or after a blank), its reason holds a word of two
      letters or more, and it admits ONE site: an annotation over a line with two sites admits
      neither. The annotation and the rest of its line are never read as a site, and an annotation
-     that admits no site, or that has no reason, is itself refused. A source line a Python
-     docstring touches holds no annotation, in either direction.
+     that admits no site, or that has no reason, is itself refused. In Python an annotation is
+     read from a comment token or from a string's evaluated text (an interpolation is no reason),
+     never from the raw line around it; a source line a docstring touches holds none.
 
 Whole files are skipped, never judged, only as TEST FIXTURES: a basename ``test-*`` or ``test_*``,
 or a path under ``lib/ludics/tests/``; and this scanner's own package, whose strings describe
@@ -50,7 +51,9 @@ directory -- admission 2 is a proximity rule for a reviewer, not a proof.
 """
 
 import ast
+import io
 import re
+import tokenize
 from dataclasses import dataclass, field
 
 ANNOTATION = "# mkdir-not-a-claim:"
@@ -142,6 +145,15 @@ def _annotation_reason(line: str) -> str | None:
     return None if m is None else m.group(1).strip()
 
 
+FUNCTION_HEAD = re.compile(r"(?:\(\s*\)|\bfunction\s+\S+)\s*$")
+
+
+def _noclobber_in(text: str) -> bool:
+    """Form 2 in ``text``, not as the body of a function definition (``f() ( ... )``), which runs
+    nothing where it stands."""
+    return any(not FUNCTION_HEAD.search(text[: m.start()]) for m in NOCLOBBER.finditer(text))
+
+
 def _valid(reason: str | None) -> bool:
     return reason is not None and REASON.search(reason) is not None
 
@@ -163,11 +175,20 @@ class _Judge:
     quiet_rows: set[int] = field(default_factory=lambda: set[int]())  # docstrings: no annotations
     sites: list[_Site] = field(default_factory=lambda: list[_Site]())
     code: dict[int, list[str]] = field(default_factory=lambda: dict[int, list[str]]())
+    annotations: dict[int, str] = field(default_factory=lambda: dict[int, str]())  # row -> reason
+
+    def note_annotation(self, row: int, text: str) -> None:
+        """Record an annotation in ``text`` (shell text, or a Python comment) on ``row``; its reason
+        is read from that text alone. A valid one on a row wins over one without a reason."""
+        reason = _annotation_reason(text)
+        if reason is not None and row not in self.quiet_rows and not _valid(self.annotations.get(row)):
+            self.annotations[row] = reason
 
     def add(self, row: int, col: int, text: str, following: list[str] | None = None) -> None:
         """Shell text starting at ``row``/``col`` of the file; a whole-line comment is dropped.
         ``following``: the next logical lines of the same Python string, which an escaped newline
         can keep on this source row."""
+        self.note_annotation(row, text)
         if _is_comment(text):
             return
         text = _code(text)
@@ -181,11 +202,11 @@ class _Judge:
     def annotation_for(self, row: int) -> int | None:
         """The line of a valid annotation for a site on ``row``: on it, or in the comments above.
         A line a docstring touches holds no annotation: a docstring documents, it does not escape."""
-        if row not in self.quiet_rows and _valid(_annotation_reason(self.lines[row - 1])):
+        if _valid(self.annotations.get(row)):
             return row
         above = row - 1
         while above >= 1 and _is_comment(self.lines[above - 1]):
-            if above not in self.quiet_rows and _valid(_annotation_reason(self.lines[above - 1])):
+            if _valid(self.annotations.get(above)):
                 return above
             above -= 1
         return None
@@ -193,7 +214,7 @@ class _Judge:
     def noclobber_after(self, site: _Site) -> bool:
         texts = [COMMENT.sub("", site.rest), *site.following[:NOCLOBBER_WINDOW]]
         texts += [t for nxt in range(site.row + 1, site.row + NOCLOBBER_WINDOW + 1) for t in self.code.get(nxt, [])]
-        return any(NOCLOBBER.search(t) for t in texts)
+        return any(_noclobber_in(t) for t in texts)
 
     def close(self) -> FileResult:
         findings: list[Finding] = []
@@ -222,11 +243,9 @@ class _Judge:
                     f"refused mkdir without -p: the annotation on line {row} covers {len(sites)} sites,"
                     " and one annotation admits one site",
                 ))
-        for row, line in enumerate(self.lines, start=1):
-            reason = _annotation_reason(line)
-            if reason is None or row in self.quiet_rows:
-                continue
-            col = line.index(ANNOTATION) + 1
+        for row, reason in sorted(self.annotations.items()):
+            line = self.lines[row - 1] if row <= len(self.lines) else ""
+            col = line.index(ANNOTATION) + 1 if ANNOTATION in line else 1
             if not _valid(reason):
                 findings.append(Finding(self.path, row, col,
                                         "refused mkdir-not-a-claim annotation without a reason"))
@@ -238,6 +257,7 @@ class _Judge:
 
 
 def scan_shell(path: str, text: str) -> FileResult:
+    """Every line is ``add``ed: its annotation, if any, is recorded whether or not it is a comment."""
     judge = _Judge(path, text.splitlines())
     for row, line in enumerate(judge.lines, start=1):
         judge.add(row, 0, line)
@@ -276,6 +296,7 @@ def _char_col(line: str, byte_col: int) -> int:
 
 
 def scan_python(path: str, text: str) -> FileResult:
+    text = text.removeprefix("\ufeff")
     lines = text.splitlines()
     try:
         tree = ast.parse(text)
@@ -286,6 +307,12 @@ def scan_python(path: str, text: str) -> FileResult:
     skip: set[int] = {id(d) for d in docs}
     quiet = {row for d in docs for row in range(d.lineno, (d.end_lineno or d.lineno) + 1)}
     judge = _Judge(path, lines, quiet_rows=quiet)
+    try:
+        for tok in tokenize.generate_tokens(io.StringIO(text).readline):
+            if tok.type == tokenize.COMMENT:
+                judge.note_annotation(tok.start[0], tok.string)
+    except (SyntaxError, tokenize.TokenError):
+        pass  # ast parsed it; an annotation tokenize cannot reach is simply not seen (fail-closed)
     for node in ast.walk(tree):
         if isinstance(node, _JOINED):
             skip.update(id(part) for part in getattr(node, "values", ()))

@@ -9,12 +9,15 @@ dash, ksh or zsh; PYTHON when it ends in ``.py`` or that interpreter is python[N
 else is not read. Test fixtures (scanner.is_fixture) are skipped in both modes.
 """
 
+import codecs
+import io
 import os
 import re
 import shlex
 import stat
 import subprocess
 import sys
+import tokenize
 from dataclasses import dataclass
 from typing import assert_never
 
@@ -154,6 +157,19 @@ def kind_of(path: str, data: bytes) -> str:
     return ""
 
 
+def source_encoding(data: bytes) -> str:
+    """Python's own reading of a source file's encoding: a BOM or a coding cookie, else UTF-8."""
+    try:
+        encoding, _ = tokenize.detect_encoding(io.BytesIO(data).readline)
+    except SyntaxError:
+        return "utf-8"
+    try:
+        codecs.lookup(encoding)
+    except LookupError:
+        return "utf-8"
+    return encoding
+
+
 def read_bytes(disk_path: str, display: str) -> bytes:
     try:
         with open(disk_path, "rb") as handle:
@@ -173,7 +189,7 @@ def judge(targets: list[tuple[str, str]]) -> tuple[list[Finding], Tally]:
         kind = kind_of(display, data)
         if not kind:
             continue
-        text = data.decode("utf-8", errors="replace")
+        text = data.decode(source_encoding(data) if kind == "python" else "utf-8", errors="replace")
         result: FileResult
         if kind == "shell":
             tally.shell += 1
