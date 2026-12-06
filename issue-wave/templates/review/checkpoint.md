@@ -52,9 +52,8 @@ For each counterexample you hold against the code:
   emits, outside the boundary the module's header states, is a **suggestion**: a hardening idea
   for the PR's one follow-up issue. An input inside the stated boundary blocks like any sound
   finding. Where the module states no boundary, the fix to propose is to state one.
-- A rebuttal on that stated boundary, in the PR body or a reply on the PR, holds unless you name a
-  real producer, with a reachable path, that the boundary misses. Another made-up input outside it
-  does not reopen the finding.
+- A rebuttal on that stated boundary holds unless you name a real producer, with a reachable
+  path, that the boundary misses. Another made-up input outside it does not reopen the finding.
 
 These rules weigh counterexamples only: they never clear missing measurement evidence or another
 kind of defect.

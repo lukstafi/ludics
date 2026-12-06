@@ -2440,7 +2440,7 @@ class Review(WaveDirCase):
                      # ludics#1542: the producer and boundary rules weigh at-open counterexamples too.
                      "Name the producer that could emit it",
                      "An input inside the stated boundary blocks like any sound\n  finding.",
-                     "A rebuttal on that stated boundary, in the PR body or a reply on the PR, holds unless you name a\n  real producer"):
+                     "A rebuttal on that stated boundary holds unless you name a real producer, with a reachable\n  path"):
             self.assertIn(want, prompt)
         self.assertNotIn("confirm review", prompt)
         self.assertNotIn("Past its third", prompt)
@@ -2611,7 +2611,7 @@ class Review(WaveDirCase):
                          "every distinct failure class you can\nsubstantiate in this pass",
                          "This is confirm round 1 of this PR",
                          "Name the producer that could emit it",
-                         "A rebuttal on that stated boundary, in the PR body or a reply on the PR, holds unless you name a\n  real producer",
+                         "A rebuttal on that stated boundary holds unless you name a real producer, with a reachable\n  path",
                          "a rebuttal on the stated boundary that holds is REBUTTED",
                          "a simpler way to enforce the invariant that keeps failing",
                          "for a parser or scrubber, by default the\nsmallest input",
