@@ -124,6 +124,7 @@ class ShellSites(unittest.TestCase):
             # Printed or stored text runs nothing (round 5).
             "mkdir lock\nprintf '%s\\n' 'next: ( set -C; : > lock/claim )'\n",
             'mkdir lock\nmsg="( set -C; : > lock/claim )"\n',
+            '"mkdir" lock; echo "next: ( set -C; : > lock/claim )"\n',  # the line's own quotes (round 7)
             '( set -C; : > "$d/claim" )\nmkdir "$d"\n',  # before the mkdir
             '( set -C; : > "$d/claim" ) && mkdir "$d"\n',  # before it on its own line
         )

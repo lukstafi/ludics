@@ -170,11 +170,12 @@ def _annotation_reason(line: str) -> str | None:
 FUNCTION_HEAD = re.compile(r"(?:\(\s*\)|\bfunction\s+\S+)\s*$")
 
 
-def _noclobber_in(text: str) -> bool:
+def _noclobber_in(text: str, *, masked: bool = False) -> bool:
     """Form 2 in ``text`` outside a quoted word closed on its line (printed or stored text runs
     nothing), and not as the body of a function definition (``f() ( ... )``), which runs nothing
-    where it stands. The form's own ``> "$d/.made"`` reads as ``> QQQQ``."""
-    text = _masked(text)
+    where it stands. The form's own ``> "$d/.made"`` reads as ``> QQQQ``. ``masked``: ``text`` is
+    already a slice of its whole line's mask (a slice masked anew can pair the wrong quotes)."""
+    text = text if masked else _masked(text)
     return any(not FUNCTION_HEAD.search(text[: m.start()]) for m in NOCLOBBER.finditer(text))
 
 
@@ -186,7 +187,7 @@ def _valid(reason: str | None) -> bool:
 class _Site:
     row: int
     col: int  # 0-based
-    rest: str
+    rest: str  # its line after the mkdir, masked as the whole line is and cut at a comment
     following: list[str]  # the logical lines after it in its own Python string, if any
 
 
@@ -221,10 +222,13 @@ class _Judge:
         text = _code(text)
         self.code.setdefault(row, []).append(_uncommented(text))
         after = [_uncommented(_code(t)) for t in following or [] if not _is_comment(t)]
+        line_mask = _masked(text)
+        comment = COMMENT.search(line_mask)
+        line_mask = line_mask if comment is None else line_mask[: comment.start()]
         for m in MKDIR_WORD.finditer(text):
             rest = text[m.end():]
             if not FUNCTION_DEF.match(rest) and not has_parents_option(rest):
-                self.sites.append(_Site(row, col + m.start(), rest, after))
+                self.sites.append(_Site(row, col + m.start(), line_mask[m.end():], after))
 
     def annotation_for(self, row: int) -> int | None:
         """The line of a valid annotation for a site on ``row``: on it, or in the comments above.
@@ -239,7 +243,9 @@ class _Judge:
         return None
 
     def noclobber_after(self, site: _Site) -> bool:
-        texts = [_uncommented(site.rest), *site.following[:NOCLOBBER_WINDOW]]
+        if _noclobber_in(site.rest, masked=True):
+            return True
+        texts = [*site.following[:NOCLOBBER_WINDOW]]
         texts += [t for nxt in range(site.row + 1, site.row + NOCLOBBER_WINDOW + 1) for t in self.code.get(nxt, [])]
         return any(_noclobber_in(t) for t in texts)
 
