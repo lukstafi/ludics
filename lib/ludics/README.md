@@ -258,9 +258,11 @@ cli.py proc.py
     lib/ludics/tests/test_checkprompts_cli.py
     lib/ludics/tests/test_checkprompts_cli_checks.py
     lib/ludics/tests/test_checkbidi.py
+    lib/ludics/tests/test_checkmkdir.py
     lib/ludics/tests/test_peerplan.py
     lib/ludics/tests/test_peerplan_runs.py
     scripts/test-check-bidi-controls.sh
+    scripts/test-check-mkdir-claims.sh
     scripts/test-py.sh
 
 fs.py
@@ -290,6 +292,13 @@ checkbidi/__main__.py checkbidi/scanner.py
     scripts/test-check-bidi-controls.sh
     scripts/test-preflight.sh
     lib/ludics/tests/test_checkbidi.py
+    scripts/test-check-mkdir-claims.sh
+    lib/ludics/tests/test_checkmkdir.py
+
+checkmkdir/__main__.py checkmkdir/scanner.py
+    scripts/test-check-mkdir-claims.sh
+    scripts/test-preflight.sh
+    lib/ludics/tests/test_checkmkdir.py
 
 checkprompts/__main__.py checkprompts/brieftemplate.py checkprompts/bytes_view.py checkprompts/ceilings.py
 checkprompts/cleanup.py

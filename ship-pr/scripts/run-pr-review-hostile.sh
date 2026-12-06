@@ -87,6 +87,7 @@ suites="$scratch/repo with spaces/ship-pr/scripts"
 mkdir -p "$suites" "$scratch/tmp with spaces"
 cp -p "$script_dir/"*.sh "$suites/"
 if [ -x "$script_dir/../../scripts/py" ] && [ -d "$script_dir/../../lib" ]; then
+  # mkdir-not-a-claim: fixture setup inside the fresh scratch directory this run owns
   mkdir "$scratch/repo with spaces/scripts"
   cp -p "$script_dir/../../scripts/py" "$scratch/repo with spaces/scripts/"
   cp -pR "$script_dir/../../lib" "$scratch/repo with spaces/"
@@ -118,6 +119,6 @@ for name in ${selected[@]+"${selected[@]}"}; do
   fi
   # Give the next suite a clean TMPDIR even if this one failed its cleanup check.
   rm -rf "$scratch/tmp with spaces"
-  mkdir "$scratch/tmp with spaces"
+  mkdir "$scratch/tmp with spaces" # mkdir-not-a-claim: the scratch TMPDIR this run owns, remade
 done
 exit "$result"
