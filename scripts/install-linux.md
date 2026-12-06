@@ -263,15 +263,16 @@ It differs from the native setup in three ways:
   the newest `cuda-toolkit-X-Y` at or below that ceiling. An installed pick is kept as it is;
   any other is installed. A guest no NVIDIA GPU reaches gets no toolkit. The pick's candidates,
   a closed list:
-  - a `cuda-toolkit-X-Y` some configured apt source supplies, as `apt-cache madison` lists it:
-    NVIDIA's `ubuntu2604` repository, Ubuntu's archive, or any other source in the guest's apt
-    configuration. Ubuntu's archive matters: its `multiverse` carries `cuda-toolkit-13-1` on
+  - a `cuda-toolkit-X-Y` that apt's policy (`apt-cache policy`) gives a native binary
+    candidate, from any configured source: NVIDIA's `ubuntu2604` repository, Ubuntu's archive,
+    or any other source in the guest's apt configuration. Ubuntu's archive matters: its `multiverse` carries `cuda-toolkit-13-1` on
     26.04, the toolkit elite-nv-wsl runs under its driver's 13.2 ceiling, where NVIDIA's
     repository starts at 13.3;
   - a `cuda-toolkit-X-Y` dpkg reports installed, whether or not a source still supplies it.
 
-  Everything else is excluded: a name apt knows only from dpkg's status without it being
-  installed (removed, or configuration files only); any name not exactly `cuda-toolkit-X-Y`
+  Everything else is excluded: a name with no candidate (pinned out at priority -1, known only
+  from a `deb-src` index, or from dpkg's status of a removed package); a foreign-architecture
+  entry; any name not exactly `cuda-toolkit-X-Y`
   (the `cuda-toolkit-13` and `cuda` metapackages, `-config-common`, `cuda-drivers`,
   `nvidia-cuda-toolkit`); and any release above the ceiling. After a Windows driver update or rollback, rerun the root stage: it adds the
   toolkit the new ceiling allows, points `/usr/local/cuda` at it, and removes none. The generated `env.sh` appends `/usr/lib/wsl/lib` to `PATH`, so

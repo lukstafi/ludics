@@ -361,6 +361,9 @@ install_jq() {
   sum=JQ_SHA256_$arch; sum=${!sum}
   if jq_pinned; then
     printf 'jq %s already at %s\n' "$JQ_VERSION" "$JQ_DEST"
+    # Root reads and runs any mode; the users it serves need r-x (0744 runs for root alone, 0711
+    # cannot be read to check its sum), so a mode short of the install's is restored.
+    [[ -n $(find "$JQ_DEST" -prune -perm -0555) ]] || as_root chmod 755 "$JQ_DEST"
   else
     curl --fail --show-error --silent --location --proto '=https' --tlsv1.2 \
       "https://github.com/jqlang/jq/releases/download/jq-$JQ_VERSION/jq-linux-$arch" -o "$scratch/jq"
@@ -861,15 +864,18 @@ wsl_cuda_ceiling() {
   printf '%s\n' "$out"
 }
 
-# The cuda-toolkit-X-Y packages some configured apt source supplies: NVIDIA's ubuntu2604
-# repository, or Ubuntu's archive, whose multiverse carries cuda-toolkit-13-1 on 26.04 (the
-# toolkit elite-nv-wsl runs: NVIDIA's repository starts at 13.3). apt-cache madison lists only
-# versions a source supplies, so a name apt knows only from dpkg's status is left out.
+# The cuda-toolkit-X-Y packages apt would install: those its policy gives a native binary
+# candidate, from any configured source: NVIDIA's ubuntu2604 repository, or Ubuntu's archive,
+# whose multiverse carries cuda-toolkit-13-1 on 26.04 (the toolkit elite-nv-wsl runs: NVIDIA's
+# repository starts at 13.3). A name pinned out (priority -1), known only from a deb-src index or
+# from dpkg's status of a removed package, or listed for a foreign architecture has none.
 apt_toolkits() {
   local names
   names=$(apt-cache pkgnames cuda-toolkit- | grep -E '^cuda-toolkit-[0-9]+-[0-9]+$') || return 0
   # shellcheck disable=SC2086 # one word per package name
-  apt-cache madison $names | awk -F'|' '{ gsub(/ /, "", $1); print $1 }' | sort -u
+  apt-cache policy $names | awk '
+    /^[^ ]/ { pkg = ($0 ~ /^cuda-toolkit-[0-9]+-[0-9]+:$/) ? substr($0, 1, length($0) - 1) : "" }
+    /^  Candidate: / && pkg != "" && $2 != "(none)" { print pkg }' | sort -u
 }
 
 # The cuda-toolkit-X-Y packages installed here, which need no source: apt fetches nothing for them.

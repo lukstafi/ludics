@@ -376,11 +376,13 @@ class BootstrapSafety(unittest.TestCase):
         return 'WSL_LIB=$PWD/wsl-lib; '
 
     # apt-cache's pkgnames lists every name the cache knows ($LOCAL_ONLY too: installed from a
-    # local .deb, dropped from the repository, or with no candidate); madison lists only what a
-    # source supplies, with its URL. dpkg-query reports the packages in $INSTALLED installed.
+    # local .deb, dropped from every source, pinned out, or from a deb-src index alone); policy
+    # gives those no candidate. dpkg-query reports the packages in $INSTALLED installed.
     APT_CACHE = ('apt-cache() { echo "apt-cache $*" >> calls; case $1 in '
                  'pkgnames) printf "%s\\n" cuda-toolkit-12-8 cuda-toolkit-13-1 cuda-toolkit-13-3 cuda-toolkit-13 ${LOCAL_ONLY-} ;; '
-                 'madison) shift; for p; do case " ${LOCAL_ONLY-} " in *" $p "*) ;; *) printf " %s | 1.0-1 | %s  Packages\\n" "$p" "$NVIDIA_REPO" ;; esac; done ;; '
+                 'policy) shift; for p; do printf "%s:\\n  Installed: (none)\\n" "$p"; case " ${LOCAL_ONLY-} " in '
+                 '*" $p "*) printf "  Candidate: (none)\\n" ;; *) printf "  Candidate: 1.0-1\\n" ;; esac; '
+                 'printf "  Version table:\\n     1.0-1 500\\n        500 %s  Packages\\n" "$NVIDIA_REPO"; done ;; '
                  'esac; }; '
                  'dpkg-query() { local p last=${@: -1}; for p in ${INSTALLED-}; do case $last in "$p") printf installed; return ;; '
                  '"cuda-toolkit-*") printf "%s installed\\n" "$p" ;; esac; done; }; scratch=$PWD; ')
@@ -388,9 +390,12 @@ class BootstrapSafety(unittest.TestCase):
     def test_apt_toolkits_are_what_a_configured_source_supplies(self):
         self.assertEqual(self.run_shell(self.APT_CACHE + 'LOCAL_ONLY=cuda-toolkit-13-2 apt_toolkits').stdout,
                          'cuda-toolkit-12-8\ncuda-toolkit-13-1\ncuda-toolkit-13-3\n')
-        # Ubuntu's archive counts as NVIDIA's repository does (elite-nv-wsl's 13.1 is Ubuntu's).
-        ubuntu = ('apt-cache() { case $1 in pkgnames) echo cuda-toolkit-13-1 ;; '
-                  'madison) echo "cuda-toolkit-13-1 | 13.1.1-0ubuntu1 | http://archive.ubuntu.com/ubuntu resolute/multiverse amd64 Packages" ;; esac; }; ')
+        # Ubuntu's archive counts as NVIDIA's repository does (elite-nv-wsl's 13.1 is Ubuntu's);
+        # a foreign-architecture entry with a candidate does not.
+        ubuntu = ('apt-cache() { case $1 in pkgnames) printf "%s\\n" cuda-toolkit-13-1 cuda-toolkit-13-2 ;; '
+                  'policy) printf "%s\\n" "cuda-toolkit-13-1:" "  Installed: 13.1.1-0ubuntu1" "  Candidate: 13.1.1-0ubuntu1" '
+                  '"  Version table:" " *** 13.1.1-0ubuntu1 500" "        500 http://archive.ubuntu.com/ubuntu resolute/multiverse amd64 Packages" '
+                  '"cuda-toolkit-13-2:i386:" "  Installed: (none)" "  Candidate: 13.2-1" ;; esac; }; ')
         self.assertEqual(self.run_shell(ubuntu + 'apt_toolkits').stdout, 'cuda-toolkit-13-1\n')
 
     def test_wsl_cuda_ceiling_reads_the_windows_drivers_nvidia_smi(self):
@@ -404,12 +409,19 @@ class BootstrapSafety(unittest.TestCase):
                        'mkdir cuda-13.5; ln -s cuda-13.5 cuda; CUDA_LINK=$PWD/cuda; install_wsl_cuda')
         calls = self.calls_text()
         self.assertIn('cuda-keyring_1.1-1_all.deb', calls)
-        self.assertIn('sudo apt-get install -y cuda-toolkit-13-1\n', calls)
+        self.assertEqual(self.installs(), ['sudo apt-get install -y cuda-toolkit-13-1'])
         self.assertIn('sudo update-alternatives --set cuda /usr/local/cuda-13.1\n', calls)
-        # A 13-2 the repository cannot supply and nobody installed is never the pick.
+        self.assertLess(calls.index('sudo dpkg -i'), calls.index('apt-cache pkgnames cuda-toolkit-'))
+        for driver in ('ubuntu-drivers', 'cuda-drivers', 'nvidia-driver', 'linux-headers'):
+            self.assertNotIn(driver, calls)
+        # A 13-2 apt has no candidate for (pinned out, deb-src only, or local) and nobody
+        # installed is never the pick: the eligible 13-1 below it is.
         (self.root / 'calls').unlink()
         self.run_shell(self.RECORD + self.FAKE_SMI + self.APT_CACHE + 'LOCAL_ONLY=cuda-toolkit-13-2 install_wsl_cuda')
-        self.assertIn('sudo apt-get install -y cuda-toolkit-13-1\n', self.calls_text())
+        self.assertEqual(self.installs(), ['sudo apt-get install -y cuda-toolkit-13-1'])
+
+    def installs(self):
+        return [line for line in self.calls_text().splitlines() if 'apt-get install' in line]
 
     def test_wsl_cuda_keeps_an_installed_toolkit_no_source_supplies(self):
         # 13-1 installed, no source supplying it any more, the sources at 13-3 and up, ceiling 13.2.
@@ -417,18 +429,14 @@ class BootstrapSafety(unittest.TestCase):
                 'CUDA_LINK=$PWD/cuda; readlink() { echo /usr/local/cuda-13.1; }; ')
         result = self.run_shell(stub + 'LOCAL_ONLY=cuda-toolkit-13-1 INSTALLED=cuda-toolkit-13-1 install_wsl_cuda')
         self.assertIn('cuda-toolkit-13-1 is installed', result.stdout)
-        self.assertNotIn('apt-get install', self.calls_text())
+        self.assertEqual(self.installs(), [])
         self.assertNotIn('update-alternatives', self.calls_text())
         # Installed and newer under the ceiling wins over the repository's older candidate.
         (self.root / 'calls').unlink()
         self.run_shell(self.RECORD + self.FAKE_SMI + self.APT_CACHE +
                        'LOCAL_ONLY=cuda-toolkit-13-2 INSTALLED=cuda-toolkit-13-2 CUDA_LINK=$PWD/none install_wsl_cuda')
-        calls = self.calls_text()
-        self.assertNotIn('apt-get install', calls)
-        self.assertIn('update-alternatives --set cuda /usr/local/cuda-13.2', calls)
-        self.assertLess(calls.index('sudo dpkg -i'), calls.index('apt-cache pkgnames cuda-toolkit-'))
-        for driver in ('ubuntu-drivers', 'cuda-drivers', 'nvidia-driver', 'install -y cuda-toolkit\n', 'linux-headers'):
-            self.assertNotIn(driver, calls)
+        self.assertEqual(self.installs(), [])
+        self.assertIn('update-alternatives --set cuda /usr/local/cuda-13.2', self.calls_text())
 
     def test_wsl_cuda_skips_without_a_gpu_and_refuses_a_ceiling_below_every_toolkit(self):
         skipped = self.run_shell(self.RECORD + 'WSL_LIB=$PWD/none; install_wsl_cuda')
@@ -652,6 +660,15 @@ class BootstrapSafety(unittest.TestCase):
     def test_jq_rerun_with_the_pinned_binary_in_place_downloads_nothing(self):
         self.run_shell(self.JQ_STUB + 'cp "$FAKE_JQ" bin/jq; JQ_SHA256_amd64=$(sha256_of "$FAKE_JQ"); install_jq')
         self.assertFalse((self.root / 'calls').exists())
+
+    def test_jq_rerun_restores_the_mode_users_need(self):
+        # Checked as the root stage sees it: root reads and runs any mode. 0744 runs for root
+        # alone; 0711 runs but cannot be read to check its sum.
+        for mode in ('744', '711'):
+            self.run_shell(self.JQ_STUB + 'cp "$FAKE_JQ" bin/jq; JQ_SHA256_amd64=$(sha256_of "$FAKE_JQ"); '
+                           'jq_pinned() { true; }; chmod %s bin/jq; install_jq' % mode)
+            self.assertEqual(self.calls_text(), 'chmod 755 %s/bin/jq\n' % self.root)
+            (self.root / 'calls').unlink()
 
     def test_jq_only_refuses_before_sudo(self):
         stub = 'sudo() { echo "$*" >> calls; }; curl() { echo "$*" >> calls; }; '
