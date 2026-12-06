@@ -6,8 +6,11 @@ section; what is here is the reader's allowlist one input at a time, the verdict
 that ran out names, and the wait's deadline against a clock the suite cannot move (#872).
 """
 
+import contextlib
+import io
 import types
 import os
+import re
 import subprocess
 import tempfile
 import unittest
@@ -115,6 +118,60 @@ class PinnedRedReason(unittest.TestCase):
                   mock.patch.object(lease, "err") as said):
                 self.assertEqual(lease.pinned_red_reason(cfg, "LAUNCH", "box/w", pin, "red"), want)
                 self.assertEqual(said.call_count, 0 if want else 1)
+
+
+class GateRepository(unittest.TestCase):
+    """lease.anchor_gate and lease.triage_gate refuse a non-empty repository that is not an
+    owner/repo (exit 1, before the anchor is asked) instead of widening it to the any-lease gate
+    (ludics#1547); an owner/repo reaches the anchor lower-cased, and no repository reaches it as ""."""
+
+    MALFORMED = ("not a repo", "owner", "o/r/x", "/r", "o/", "o/r;x", "o/r\n", "\no/r")
+
+    def fakes(self, out: str = "") -> tuple[mock.MagicMock, contextlib.ExitStack]:
+        stack = contextlib.ExitStack()
+        run_on = stack.enter_context(mock.patch.object(lease, "run_on", return_value=Done(0, out)))
+        for name, value in (("prelude", ""), ("my_token", "t"), ("check_identity", "me")):
+            stack.enter_context(mock.patch.object(lease, name, return_value=value))
+        return run_on, stack
+
+    def test_anchor_gate(self) -> None:
+        cfg = cast(Config, types.SimpleNamespace(anchor="anchor", lease_loss_status=6))
+        for repo in self.MALFORMED:
+            run_on, stack = self.fakes()
+            with self.subTest(repo=repo), stack, contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(lease.anchor_gate(cfg, "LAUNCH", "box/w", False, repo=repo), 1)
+                run_on.assert_not_called()
+                self.assertEqual(out.getvalue(), f"LAUNCH REFUSED box/w: the repository {repo!r} is not an"
+                                                 " owner/repo, so no lease can be told to hold it\n", "one line")
+        for repo, word in (("Example/Project", "example/project"), ("", "")):
+            run_on, stack = self.fakes()
+            with self.subTest(repo=repo), stack, contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(lease.anchor_gate(cfg, "LAUNCH", "box/w", False, repo=repo), 0)
+                self.assertEqual(run_on.call_args.args[3][5], word)
+                self.assertEqual(out.getvalue(), "")
+
+    def test_triage_gate(self) -> None:
+        cfg = cast(Config, types.SimpleNamespace(anchor="anchor", lease_loss_status=6))
+        for repo in self.MALFORMED:
+            run_on, stack = self.fakes("TRIAGE HALT h1\n")
+            with self.subTest(repo=repo), stack, contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(lease.triage_gate(cfg, "WAVE PREP", "t1", repo=repo), (1, ""))
+                run_on.assert_not_called()
+                self.assertRegex(out.getvalue(), rf"\AWAVE PREP REFUSED t1: the repository {re.escape(repr(repo))} is not an owner/repo[^\n]*\n\Z")
+        for repo, word in (("Example/Project", "example/project"), ("", "")):
+            run_on, stack = self.fakes("TRIAGE HALT h1\n")
+            with self.subTest(repo=repo), stack, contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(lease.triage_gate(cfg, "WAVE PREP", "t1", repo=repo), (0, "h1"))
+                self.assertEqual(run_on.call_args.args[3][5], word)
+
+    def test_the_gate_verb_dies_on_its_usage_before_the_lease_is_read(self) -> None:
+        cfg = load_config("/x/fleet-worker.sh", {"HOME": "/nowhere"})
+        for repo in self.MALFORMED:
+            with (self.subTest(repo=repo), mock.patch.object(gate, "anchor_gate", return_value=0) as anchor,
+                  self.assertRaises(cli.Exit) as died):
+                gate.cmd_gate(cfg, ["--target-repo", repo, "--no-wait"])
+            self.assertEqual((died.exception.rc, died.exception.message), (2, "base gate: --target-repo <owner/repo> required"))
+            anchor.assert_not_called()
 
 
 class TriageGateWait(unittest.TestCase):

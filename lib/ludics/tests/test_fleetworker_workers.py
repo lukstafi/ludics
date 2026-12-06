@@ -23,7 +23,7 @@ from typing import Any, cast
 # Run by path, the module still clears the caller's GIT_* through the package first (#1437).
 import ludics.tests  # pyright: ignore[reportUnusedImport]
 from ludics import cli
-from ludics.fleetworker import farside, farsideclose, gate, preflight, workers
+from ludics.fleetworker import farside, farsideclose, gate, lease, preflight, workers
 from ludics.fleetworker.__main__ import usage_text
 from ludics.fleetworker.config import load_config
 from ludics.fleetworker.gate import uri
@@ -673,6 +673,24 @@ class WorkerRepoFence(unittest.TestCase):
         for script in (farside.RECORD_TARGET, farside.UNSTICK, farside.CLOSE):
             self.assertIn(farside.TARGET_READER, script)
             self.assertEqual(script.count("^target_repo="), 1, "one reader of the field")
+
+    def test_launch_stops_a_malformed_target_repository_at_its_first_gate(self) -> None:
+        # ludics#1547: the real anchor gate refuses it, before the anchor is asked and before the
+        # base gate, where it used to die after this gate had admitted it to any lease.
+        cfg = load_config(SCRIPT, {"FLEET_LOCAL_BOX": "box"}, host="box")
+        with (tempfile.NamedTemporaryFile() as brief,
+              patch.object(lease, "check_identity", return_value="me"),
+              patch.object(lease, "run_on") as anchor,
+              patch.object(workers, "base_check") as base,
+              patch.object(workers, "run_on") as far,
+              contextlib.redirect_stdout(io.StringIO()) as out):
+            rc = workers.cmd_launch(cfg, ["local", "w", "--target-repo", "not a repo", "--kind", "codex",
+                                          "--cwd", "/checkout", "--brief", brief.name])
+        self.assertEqual(rc, 1)
+        self.assertIn("LAUNCH REFUSED local/w: the repository 'not a repo' is not an owner/repo", out.getvalue())
+        anchor.assert_not_called()
+        base.assert_not_called()
+        far.assert_not_called()
 
     def test_launch_records_its_target_repository_lowercased(self) -> None:
         cfg = load_config(SCRIPT, {"FLEET_LOCAL_BOX": "box"}, host="box")

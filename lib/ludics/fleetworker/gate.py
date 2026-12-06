@@ -78,6 +78,7 @@ from ludics.fleetworker.config import Config
 from ludics.fleetworker.execution import field, listing, records_of
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.lease import anchor_gate, pinned_red_reason
+from ludics.fleetworker.revision import REPOSITORY
 from ludics.fleetworker.transport import err, run, substitution
 
 BASE_ABSENT_GRACE = 300
@@ -337,11 +338,16 @@ def _refused(line: str, *, pending: bool = False, why: str = "") -> Read:
     return Read(1, pending, why or line)
 
 
+def target_or_die(target: str) -> None:
+    """The base gate's usage error (2) for a ``--target-repo`` that is not an owner/repo."""
+    if not REPOSITORY.fullmatch(target):
+        die("base gate: --target-repo <owner/repo> required")
+
+
 def base_read(cfg: Config, target: str, branch: str, force: bool, reason: str, expected: str = "", *, no_wait: bool = False) -> Read:
     """``base_gate``'s read, with whether its refusal is one a later read may lift; a usage error
     dies (2)."""
-    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", target):
-        die("base gate: --target-repo <owner/repo> required")
+    target_or_die(target)
     if reason and not force:
         die("base gate: --allow-red-base requires --force for a triage worker")
     if branch.startswith("-") or "\n" in branch:
@@ -478,6 +484,9 @@ def cmd_gate(cfg: Config, args: list[str]) -> int:
         die("gate: --no-wait cannot be combined with --wait")
     if triage_halt and not (force and reason):
         die("gate: --triage-halt is a triage owner's, with --force --allow-red-base <reason>")
+    # base_read's usage error, before the lease is read: the anchor gate would refuse a malformed
+    # target as a lease refusal (1), which a --wait loop around the gate may take as retryable.
+    target_or_die(target)
     # A triage owner's halt gates admit only the halt it was appointed under, and its red base only
     # while that halt stands (registry.py's THE APPOINTED TRIAGE); --force lifts no other halt.
     halt_force = force and not triage_halt
