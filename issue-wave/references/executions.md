@@ -826,7 +826,8 @@ two kinds of record:
   own execution host among them, its owner's agent host too when it iterates there. A request
   without the list is a triage of its own box alone. The first record fixes the owner (`worker`)
   and the box list, and a request that names another worker, another set of boxes or a box the
-  triage already holds a record on is refused. Reserve one record per box (the owner's legs run
+  triage already holds a record on is refused (not the owner's window, which suspends its
+  standing record there). Reserve one record per box (the owner's legs run
   under them, `execution leg --request <that box's id>`); when one box is refused after another
   was admitted, keep the first and retry the second, never roll it back. To change the list,
   conclude the triage's records: once none is outstanding, the next triage request founds a new

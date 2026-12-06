@@ -319,9 +319,12 @@ its own host alone (every triage record before #796). With the triage empty, a t
 founds it. Otherwise it is admitted only when it names the triage's one `worker`, the same SET of
 boxes as every record in the triage (the list is fixed by the triage's first record for as long as
 any of its records is outstanding), and a host no record of the triage is outstanding on: one
-triage record per box. Every other request is refused, naming the owner, the boxes and the records.
+triage record per box, save that the owner's measurement window (`window`) is admitted beside its
+standing records on its box, which the window suspends (ludics#1551); a non-standing record there
+still refuses it, and the window, a member itself, holds the box until it concludes and restores
+them. Every other request is refused, naming the owner, the boxes and the records.
 The boundary, and nothing else: it holds one owner (the exact `worker` string) per halt generation,
-one record per box, and boxes drawn from the coordinator's own list. It does not verify that the red
+one record per box (and the window above), and boxes drawn from the coordinator's own list. It does not verify that the red
 reproduces on those boxes (the coordinator's statement), that `worker` is the board's triage worker,
 or anything about records dispatched before the halt: the halt refuses new reservations and
 dispatch, never running work, so their slot batches and legs go on (`execution leg` reads no
@@ -667,8 +670,11 @@ def triage_boxes_of(record: Record) -> list[str]:
     return cast(list[str], record.get("triage_boxes") or [record["request"]["execution_host"]])
 
 
-def check_triage(request: Record, boxes: list[str] | None, records: dict[str, Record], halt_identity: str) -> None:
-    """Admit a new triage request into the current halt's triage, or refuse (THE HALT'S TRIAGE)."""
+def check_triage(request: Record, boxes: list[str] | None, records: dict[str, Record], halt_identity: str, *,
+                 window: bool = False) -> None:
+    """Admit a new triage request into the current halt's triage, or refuse (THE HALT'S TRIAGE). A
+    window's per-box count leaves out the standing members it suspends; the owner and box-set rules
+    read every member."""
     members = sorted((r for r in records.values()
                       if r["state"] != "concluded" and halt_generation(r.get("halt_identity")) == halt_identity),
                      key=lambda r: r["request_id"])
@@ -686,7 +692,8 @@ def check_triage(request: Record, boxes: list[str] | None, records: dict[str, Re
     if spans != {wanted}:
         refuse(f"{exists}: a record of the triage names the same triage_boxes, fixed by its first record "
                f"while any of its records is outstanding, not {', '.join(sorted(wanted))}")
-    here = [r["request_id"] for r in members if r["request"]["execution_host"] == request["execution_host"]]
+    here = [r["request_id"] for r in members if r["request"]["execution_host"] == request["execution_host"]
+            and not (window and r["request"].get("standing"))]
     if here:
         refuse(f"{exists}: the triage already holds {here[0]} on {request['execution_host']} (one triage record per box)")
 
@@ -1759,7 +1766,7 @@ def main(argv: list[str]) -> None:
                 if "triage_reason" in request:
                     nonempty(request, ["triage_reason"])
                     # One explicitly named owner, not an unrestricted force flag (THE HALT'S TRIAGE).
-                    check_triage(request, triage_boxes, records, halt_identity)
+                    check_triage(request, triage_boxes, records, halt_identity, window=action == "window")
                 elif not tip_run and not slot_reservation:
                     # The loop's own run is the verdict the halt waits for (THE LOOP RUN UNDER A HALT).
                     refuse("launches halted; ordinary reservations refused (only the named triage_reason reservation"

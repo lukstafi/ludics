@@ -1728,6 +1728,88 @@ class HaltTriage(RegistryCase):
                 self.assertIn(why, err)
         self.assertEqual(sorted(self.records()), ["t-rog"], "a refusal writes nothing")
 
+    def measure(self, identity: str, host: str, worker: str = "t1",
+                boxes: tuple[str, ...] = ("rog", "tuf")) -> tuple[int, Any, str]:
+        payload = request(identity, worker=worker, execution_host=host, kind="measurement",
+                          triage_reason="red at abc") | {"triage_boxes": list(boxes)}
+        return self.call("window", {"box": host, "request": payload}, boxes=self.BOXES)
+
+    def test_the_owners_window_suspends_its_own_standing_record(self) -> None:
+        # ludics#1551: the per-box rule leaves out the standing records the owner's window suspends.
+        self.halt()
+        self.assertEqual(self.triage("t-rog", "rog")[0], 0)
+        rc, out, err = self.measure("t-rog-m", "rog")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual((out["window"], out["halt_identity"], out["triage_boxes"]), (True, "h1", ["rog", "tuf"]))
+        held = self.records()["t-rog"]
+        self.assertEqual((held["state"], held["suspended_by"], held["suspended_from"]),
+                         ("suspended", "t-rog-m", "launching"))
+        self.assertEqual(self.measure("t-rog-m", "rog")[0], 0, "a retry answers with its record")
+        self.assertEqual([e["action"] for e in self.records()["t-rog"]["history"]].count("suspend"), 1,
+                         "a retry suspends nothing twice")
+        rc, _, err = self.triage("t-rog2", "rog")
+        self.assertEqual((rc, "(one triage record per box)" in err), (1, True), "the box still takes no second record")
+        self.assertEqual(self.call("conclude", dict(request_id="t-rog-m", verdict="not-launched", log="-",
+                                                    evidence="unit"), boxes=self.BOXES)[0], 0)
+        held = self.records()["t-rog"]
+        self.assertEqual(held["state"], "launching", "the window's conclusion restores the standing record")
+        self.assertFalse({"suspended_by", "suspended_from"} & set(held))
+
+    def test_the_window_pass_is_the_owners_over_its_standing_records_only(self) -> None:
+        self.halt()
+        self.assertEqual(self.triage("t-rog", "rog")[0], 0)
+        ordinary = request("t-rog-r", worker="t1", execution_host="rog",
+                           triage_reason="red at abc") | {"triage_boxes": ["rog", "tuf"]}
+        cases = {
+            # Asked while the standing record is the only member: the owner rule reads it.
+            "another owner's window": (self.measure("x-rog-m", "rog", worker="t2"),
+                                       "the halt's triage has one owner, so worker t2 is refused"),
+            "the owner's window with another box set": (self.measure("t-rog-m", "rog", boxes=("rog",)),
+                                                        "fixed by its first record"),
+            "the owner's second standing record": (self.triage("t-rog2", "rog"), "already holds t-rog on rog"),
+            "the owner's correctness run": (self.call("run", ordinary, boxes=self.BOXES), "already holds t-rog on rog"),
+        }
+        for name, ((rc, _, err), why) in cases.items():
+            with self.subTest(name):
+                self.assertEqual(rc, 1)
+                self.assertIn(why, err)
+        self.assertEqual(sorted(self.records()), ["t-rog"], "a refusal writes nothing")
+        self.assertEqual(self.records()["t-rog"]["state"], "launching", "and suspends nothing")
+
+    def test_a_non_standing_record_of_the_owner_still_refuses_its_window(self) -> None:
+        self.halt()
+        payload = request("t-rog", worker="t1", execution_host="rog",
+                          triage_reason="red at abc") | {"triage_boxes": ["rog", "tuf"]}
+        self.assertEqual(self.call("run", payload, boxes=self.BOXES)[0], 0)
+        rc, _, err = self.measure("t-rog-m", "rog")
+        self.assertEqual(rc, 1)
+        self.assertIn("already holds t-rog on rog (one triage record per box)", err)
+        self.assertEqual(sorted(self.records()), ["t-rog"])
+        self.assertEqual(self.call("pending-windows", {})[1], [], "a triage refusal, not a pending answer")
+
+    def test_a_non_standing_record_beside_the_standing_one_still_refuses_the_window(self) -> None:
+        # The mixed ledger the registry itself never writes (one record per box), planted: the
+        # owner's standing record and a non-standing run on one box. A window passing on finding any
+        # standing record there would open; this one is refused, naming the non-standing record.
+        self.halt()
+        self.assertEqual(self.triage("t-rog", "rog")[0], 0)
+        run = request("u-rog-run", worker="t1", execution_host="tuf",
+                      triage_reason="red at abc") | {"triage_boxes": ["rog", "tuf"]}
+        self.assertEqual(self.call("run", run, boxes=self.BOXES)[0], 0)
+        path = os.path.join(self.root, "executions", "u-rog-run.json")
+        with open(path) as f:
+            data = json.load(f)
+        data["request"]["execution_host"] = "rog"
+        with open(path, "w") as f:
+            json.dump(data, f)
+        before = self.records()
+        self.assertEqual({r["request"]["execution_host"] for r in before.values()}, {"rog"}, "the mixed ledger")
+        rc, _, err = self.measure("t-rog-m", "rog")
+        self.assertEqual(rc, 1)
+        self.assertIn("already holds u-rog-run on rog (one triage record per box)", err)
+        self.assertEqual(self.records(), before, "the standing record keeps its state; nothing written")
+        self.assertEqual(self.call("pending-windows", {})[1], [], "a triage refusal, not a pending answer")
+
     def test_a_list_without_a_triage_reason_is_refused(self) -> None:
         self.halt()
         payload = request("pre", execution_host="rog") | {"triage_boxes": ["rog"]}
@@ -1804,7 +1886,7 @@ class AppointedTriage(RegistryCase):
         payload = request(identity, worker=worker, execution_host=host, triage_reason="owner of red abc", **extra)
         payload["triage_boxes"] = list(boxes)
         payload["triage_halt"] = halt
-        return self.call(action, payload, boxes=self.BOXES)
+        return self.call(action, {"box": host, "request": payload} if action == "window" else payload, boxes=self.BOXES)
 
     def test_under_its_halt_it_is_the_halts_triage(self) -> None:
         self.halt()
@@ -1821,6 +1903,18 @@ class AppointedTriage(RegistryCase):
         self.assertEqual((rc, "launches halted; ordinary reservations refused" in err), (1, True))
         rc, _, err = self.appointed("t2-tuf", "tuf", worker="t2", boxes=("tuf",))
         self.assertEqual((rc, "the halt's triage has one owner, so worker t2 is refused" in err), (1, True))
+
+    def test_the_owners_window_over_its_appointed_standing_record(self) -> None:
+        # ludics#1551, in the form assign's base sends: triage_halt beside the window's request.
+        self.halt()
+        self.assertEqual(self.appointed("t1-mac", "mac", standing=True)[0], 0)
+        rc, _, err = self.appointed("t2-mac-m", "mac", worker="t2", action="window", kind="measurement")
+        self.assertEqual((rc, "the halt's triage has one owner, so worker t2 is refused" in err), (1, True), err)
+        rc, out, err = self.appointed("t1-mac-m", "mac", action="window", kind="measurement")
+        self.assertEqual((rc, out and out["halt_identity"]), (0, "h1"), err)
+        held = {r["request_id"]: r for r in self.call("list", {})[1]}
+        self.assertEqual(sorted(held), ["t1-mac", "t1-mac-m"])
+        self.assertEqual((held["t1-mac"]["state"], held["t1-mac"]["suspended_by"]), ("suspended", "t1-mac-m"))
 
     def test_with_no_halt_it_is_an_ordinary_request(self) -> None:
         rc, out, err = self.appointed("t1-rog", "rog")
