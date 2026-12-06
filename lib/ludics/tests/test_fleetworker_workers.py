@@ -1126,9 +1126,12 @@ class Prs(unittest.TestCase):
 
     def test_the_rounds_trailer_must_carry_round_1(self) -> None:
         found = ROUNDS_TRAILER.fullmatch("rounds: n=3 threshold=off first=7")
-        self.assertEqual(found.groups() if found else None, ("3", "7"))
-        found = ROUNDS_TRAILER.fullmatch("rounds: n=3 threshold=off first=unknown")
-        self.assertEqual(found.groups() if found else None, ("3", "unknown"))
+        self.assertEqual(found.groups() if found else None, ("3", "7", None), "a trailer without confirms= still reads its count")
+        found = ROUNDS_TRAILER.fullmatch("rounds: n=3 threshold=off first=unknown confirms=2")
+        self.assertEqual(found.groups() if found else None, ("3", "unknown", "2"))
+        found = ROUNDS_TRAILER.fullmatch("rounds: n=3 threshold=off first=7 confirms=unknown")
+        self.assertEqual(found.groups() if found else None, ("3", "7", "unknown"))
+        self.assertIsNone(ROUNDS_TRAILER.fullmatch("rounds: n=3 threshold=off first=7 confirms="))
         self.assertIsNone(ROUNDS_TRAILER.fullmatch("rounds: n=3 threshold=off"))
         self.assertIsNone(ROUNDS_TRAILER.fullmatch("rounds: n=3 threshold=12 first=7"))
 
