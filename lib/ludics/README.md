@@ -809,15 +809,18 @@ Agent notes (wave-20261206-ludics, t1536; refs #1536). `scripts/run-python-tests
 each unittest run under a token and ends it with its failing tests (kind, exception class, test
 id, noted as unittest reports each), and the base-alone comparison reads a closed run as those
 tests alone, so a PR that adds, renames or moves a test, or adds a test module, goes over the same
-failing test. `--all` names each shard's run by token in its header and failure line, which are
-keyed by that run wherever they stand: the module count is masked, and a failed shard compares
-as its own failing tests, each needing a witness in the base's same shard. A log with no run
-compares as before; a run that does not close compares literally; the failure message is not
-read. On launch base `9c7e269a` (with the new runner), the added-test and added-module cases are
+failing test. Only `--all`'s runs are read: it names each shard's run by token in its header
+and failure line (each written after a newline), which are keyed by that run wherever they
+stand: the module count is masked, and a failed shard compares as its own failing tests, each
+needing a witness in the base's same shard. A `--modules` or `--shard` run, with no exit
+record, compares literally, as do a log with no run and a run that does not close; the failure
+message is not read. On launch base `9c7e269a` (with the new runner), the added-test and added-module cases are
 refused and a merge log of passing runs alone is gone over. The checkpoint's heads were shown
 wrong on old-format logs: `79fbceb8` went over a shard failing before or after a passing run and
 a legacy header pair; `e14aa935` went over a shard that reported none after shutdown output, and
-refused a startup banner and a PR fixing one of two shared failures.
+refused a startup banner and a PR fixing one of two shared failures; `0c0eb21e` went over a
+`--shard` run that passed before its process exited 1, and a record joined text written with no
+newline before it.
 
 ## Checking
 
