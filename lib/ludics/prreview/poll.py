@@ -5,9 +5,11 @@ the incident history of each rule: the fold of duplicated threads, the anchor fi
 read from the footer, the "About Codex in GitHub" block). The rendering is byte for byte what
 poll printed, because a watch's acting exit IS that round on stdout.
 
-How an entry's anchor reads. Threads at one anchor (path, commit, author and every location field
-below) fold into one entry, ``id=900+901+902``, printing each distinct body once; ``reply`` and
-``resolve`` take that token whole, and the watch counts the entry once. After the path comes the
+How an entry's anchor reads. Inline threads whose rows agree on every field but ``_FOLD_DROPPED``'s
+(ids, urls, timestamps, reactions, the body) fold into one entry, ``id=900+901+902``, printing each
+distinct body once; ``reply`` and ``resolve`` take that token whole, and the watch counts the entry
+once. Rows can differ in a field the rendering does not show (``diff_hunk``), so two entries can
+print the same anchor: count the emitted ``id=`` tokens, never anchors. After the path comes the
 line as the feed served it: ``:447``, a multi-line ``:36-40``, ``@12`` when the row carries only a
 diff position, ``?`` when it names no place. ``side=LEFT`` marks the deletion side (``RIGHT`` prints
 nothing); ``start_side=LEFT`` a range that starts on the deletion side; ``was=30-34`` (``was=@9``)

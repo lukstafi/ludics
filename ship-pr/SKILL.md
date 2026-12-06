@@ -377,7 +377,8 @@ stall knobs are in `pr-review.sh`'s usage text; the polling budget below sets it
 foreground tool's timeout, which is why it is backgrounded. Spell the repo out, as above: a
 background shell does not reliably start in the checkout. After a plain `@codex review` you post
 by hand, arm the next watch with the last watch's watermark, so that the nudge is observed and
-buys its one grace window; a watch after that one gets no fresh grace from it.
+buys its one grace window. Always re-arm on the watermark the last watch printed: when that
+watch left the nudge pending (it says so on stderr), the next one still owes it its grace.
 
 **Never pipe a gate command** — `watch`, `poll`, `checks`, `base`, `merge` — through `tail`, `head`
 or anything else: the pipeline reports the LAST command's status, so the script's exit code (2 for
@@ -393,8 +394,11 @@ too, even after healthy rounds earlier. A 1 can also come early, when the state 
 watch's final re-read: it means re-arm, not that the whole window was seen silent.
 
 **What ends the wait is a round about the head you are watching.** Every item `poll` renders is
-stamped `commit=<sha7>`; activity about another commit is a previous round scrolling past, printed
-on stderr while the watermark moves past it. Moving past a finding is not closing it: a
+stamped `commit=<sha7>`, or `commit=-` when it carries no stamp; activity about another commit is a
+previous round scrolling past, printed on stderr while the watermark moves past it. An unstamped
+item, or any item when the head did not read, stays actionable and ends the wait (the first bullet
+of `prreview/watch.py`'s header has the narrow exceptions): act on what the watch kept, and never
+drop a finding for want of a matching stamp. Moving past a finding is not closing it: a
 scrolled-past finding whose thread is still open keeps an approval from reading clean
 (`unresolved`, below) and keeps `merge` refusing. Inline threads the reviewer posted at one anchor
 render as one entry, `id=900+901+902`: read every body under it, since it can carry more than one
@@ -413,7 +417,8 @@ dropping real findings. After any exit 0, enumerate the round's findings yoursel
 by id above the watermark you PASSED IN (`watch` prints the advanced one back, and ids above that
 are the next round's; `status`, or the comment APIs), and address THAT list; cross-check the count
 against what the watch claimed before replying or resolving. The watch counts a folded entry once,
-so count each group of threads at one anchor once too, while reading every id and body in it.
+so count each emitted `id=` token once, never groups you rebuild from the anchors shown, while
+reading every id and body under it.
 
 On every exit 0 but an approval, `watch` also prints on stderr the base-drift read that `merge`
 otherwise makes last (`prreview/drift.py`). That is the moment it is cheap to act on, before the
@@ -429,14 +434,18 @@ waits out that request's grace. A stalled round never ends the wait at once; a f
 request on the head ends it at once, with no new grace. When and why the watch
 holds or skips that nudge (a 👍 a request would clear, a draft, a conflict, a head it has only just
 seen) is `prreview/watch.py`'s header. What is yours is the line the exit ends on, which names the
-next move, and keeps the watch's holds: when it says re-arm, re-arm rather than post. Read the
-remedy off it rather than from this paragraph when the two differ. Typically:
-if the nudge drew nothing, or a request already stood on the head, read the PR feed, then push a
-new head (an amend suffices) or hand it to the maintainer; if the SAME head fails to initialize
-again, push a new head, because the reviewer's clone is what is behind. Under `--no-nudge` (`watch
+next move; a stall's advice keeps the automatic nudge's holds, so when it says re-arm, re-arm
+rather than post. Read the remedy off the line rather than from this paragraph when the two
+differ. Typically: if the nudge drew nothing, or a request already stood on the head, read the PR
+feed, then push a new head (an amend suffices) or hand it to the maintainer; when the SAME head
+fails to initialize again, the line says which (a ref the reviewer could not fetch takes a new
+head; a repository with no environment goes to the maintainer). Under `--no-nudge` (`watch
 <pr> [watermark] --no-nudge`) the watch posts nothing, and the nudge the line names, a plain
-`pr-review.sh comment <owner>/<repo>#<pr> '@codex review'`, is yours to post. Never post one while
-a 👍 stands on the PR, from whatever head: a request clears it.
+`pr-review.sh comment <owner>/<repo>#<pr> '@codex review'`, is yours to post. That advice, and a
+first initialization failure's, does not apply the automatic nudge's holds, so check them before
+posting: not on a head pushed minutes ago, not while a request on the head is inside its grace (or
+at all once one has drawn nothing), not on a draft or a PR that conflicts with its base. Never post
+one while a 👍 stands on the PR, from whatever head: a request clears it.
 
 ## Address a round
 

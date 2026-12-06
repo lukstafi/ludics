@@ -29,14 +29,18 @@ parent commit (``git show 14f2ca7:ship-pr/scripts/pr-review.sh``); read them bef
   👀 at the quiet window's deadline extends it to at most ``SHIP_PR_REVIEW_GRACE`` after that
   reaction started, and later reactions cannot renew it. A plain '@codex review' first observed by
   this watch (a hand nudge carried in on the last watch's watermark; the ``comment`` helper's
-  automation footer is accepted) buys one grace window from its creation time, past the ordinary
-  timeout and after a failed or stalled review too; older review results count as preceding it,
-  and an approval newer than it settles the status at once (queued findings still printed). An
-  unreadable status read keeps the last healthy deadline without renewing it, and leaves a newly
-  seen nudge pending rather than spending its grace. The outgoing watermark consumes the nudge, so
-  carrying it into another watch buys no fresh grace; comments that arrive after the extension was
-  fixed stay pending for the next watch. Ordinary replies and edits reset nothing, and a quiet exit
-  reports the extended elapsed time;
+  automation footer is accepted) buys one grace window, from its creation time or from the head's
+  arrival when the head came after it, past the ordinary timeout and after a failed or stalled
+  review too; older review results count as preceding it, and an approval newer than it settles
+  the status at once (queued findings still printed). An unreadable status read keeps the last
+  healthy deadline without renewing it. The outgoing watermark consumes a nudge whose grace this
+  watch spent, so carrying it into another watch buys no fresh grace. It does NOT consume one the
+  watch left pending, and says so on stderr: a round that ends on other actionable items holds the
+  issue-comment cursor below the nudge ("nudge N remains pending; keep an observer"), and a nudge
+  first seen on the final poll, or without a healthy status read, stays pending too; re-arm on the
+  printed watermark and the next watch owes it its grace. Comments that arrive after the extension
+  was fixed stay pending for the next watch. Ordinary replies and edits reset nothing, and a quiet
+  exit reports the extended elapsed time;
 - a `failed` run (a Failed summary row, or a Completed one naming no commit, #787, or recording
   no findings either way, #1387) is re-requested by the watch itself, once per head per process,
   on a state read fresh after the round, and the request is sent ONCE whatever its error (it may
