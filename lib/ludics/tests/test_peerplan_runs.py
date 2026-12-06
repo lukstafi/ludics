@@ -596,14 +596,18 @@ class SavePlan(unittest.TestCase):
         self.assertEqual(self.save(assistant(text(plan), mid="msg_1")).returncode, 0)
         self.append(*handback(plan, mid="msg_1"))
         self.not_yet(self.reconciled())
-        # Not resumes: a mention past a line's first word, an indented one, tool results quoting one.
-        self.append(user("continue; PEER_PLAN comes later"), user("  PEER_PLAN /p/indented.md"),
+        # Not resumes: a mention past the first line's first word, a later line (a resend request
+        # quoting the command, in the envelope), a later list item, tool results quoting one.
+        envelope = "The coordinator sent a message while you were working:\n"
+        self.append(user("continue; PEER_PLAN comes later"),
+                    user(envelope + "Please resend the first report. The next command will be:\nPEER_PLAN /p/peer-plan.md"),
+                    user([text("A note."), text("PEER_PLAN /p/peer-plan.md")]),
                     tool_result("PEER_PLAN /p/peer-plan.md"),
                     user([{"type": "tool_result", "tool_use_id": "t", "content": [text("PEER_PLAN /p/peer-plan.md")]}]),
                     *handback(plan, mid="msg_2"))
         self.not_yet(self.reconciled())
         # Claude Code's shape of a coordinator message to a worker (isMeta, its own first line).
-        resume = user("The coordinator sent a message while you were working:\nPEER_PLAN_UNAVAILABLE rc=1")
+        resume = user(envelope + "\n  PEER_PLAN_UNAVAILABLE rc=1\nthe log tail")
         resume.update({"isMeta": True, "origin": {"kind": "coordinator"}})
         self.append(resume, *handback("PLAN_READY\nreconciled\nEND_PLAN_READY", mid="msg_3"))
         done = self.reconciled()
@@ -645,6 +649,24 @@ class SavePlan(unittest.TestCase):
         done = self.reconciled("--from-file", message)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(self.reconciled_plan(), "reconciled\n")
+
+    def test_the_file_fallback_compares_line_endings_aside(self) -> None:
+        """A report's CRLF block is saved with its CRs; a file copy of it, CRs kept or not, is still
+        the first plan."""
+        self.assertEqual(self.save(*handback("Startup passed.\r\nPLAN_READY\r\nfirst\r\nEND_PLAN_READY\r\n")).returncode, 0)
+        with open(self.record, "rb") as f:
+            self.assertEqual(f.read(), b"first\r\n")
+        message = os.path.join(self.tmp, "report.md")
+        for copy in ("PLAN_READY\r\nfirst\r\nEND_PLAN_READY\r\n", "PLAN_READY\nfirst\nEND_PLAN_READY\n"):
+            with open(message, "w", encoding="utf-8", newline="") as f:
+                f.write(copy)
+            self.not_yet(self.reconciled("--from-file", message), "matches the first plan's file or content")
+        with open(message, "w", encoding="utf-8", newline="") as f:
+            f.write("PLAN_READY\r\nreconciled\r\nEND_PLAN_READY\r\n")
+        done = self.reconciled("--from-file", message)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        with open(os.path.join(self.dir, "reconciled-plan.md"), "rb") as f:
+            self.assertEqual(f.read(), b"reconciled\r\n")
 
     def test_save_plan_from_plain_message_file_and_reconciled(self) -> None:
         msg1 = os.path.join(self.tmp, "msg1.md")

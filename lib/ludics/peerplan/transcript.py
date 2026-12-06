@@ -17,12 +17,15 @@ What the reader accepts, as a fail-closed allowlist: everything not named here i
   list. User records (the brief, coordinator messages, tool results), ``api-request-blob`` copies
   of the request, attachments and every other type are not read for plans: they quote the brief
   and the files the worker read, ``PLAN_READY`` included.
-- The resumes: a ``user`` record whose ``message.content`` is a string, or a list whose ``text``
-  items are read, counts as one resume when one of its lines begins with the word ``PEER_PLAN``
-  or ``PEER_PLAN_UNAVAILABLE`` (from the first column, the word whole): the coordinator's relay
-  of paired planning's second plan, which Claude Code writes as ``The coordinator sent a message
-  while you were working:`` and then the message. ``tool_result`` items, other user records and
-  a marker anywhere but a line's start are not resumes. Only ``--reconciled`` reads them.
+- The resumes, a closed grammar: a ``user`` record's message text (its ``message.content`` when
+  that is a string, or the ``text`` of the list's first item when that item is a ``text`` one) is
+  one resume when, past an optional first line that is exactly Claude Code's envelope
+  ``The coordinator sent a message while you were working:``, its first non-blank line's first
+  word is ``PEER_PLAN`` or ``PEER_PLAN_UNAVAILABLE``, the word whole: the coordinator's relay of
+  paired planning's second plan, classified by its first line as a protocol answer is
+  (``fleetworker/tally.py``). A marker on any later line (a quoted command, a resend request),
+  ``tool_result`` items, later list items and every other record are not resumes. Only
+  ``--reconciled`` reads them.
 - The blocks: only ``content`` items with ``type`` ``"text"`` and a string ``text``, and
   ``tool_use`` items with ``name`` ``"SubagentHandback"`` whose ``input`` is an object with a
   string ``message``, read as that message's text. Thinking blocks, every other tool call (a
@@ -53,6 +56,7 @@ OPEN = "PLAN_READY"
 CLOSE = "END_PLAN_READY"
 HANDBACK = "SubagentHandback"  # Claude Code's tool for a subagent's final report to its caller
 RESUMES = ("PEER_PLAN", "PEER_PLAN_UNAVAILABLE")
+ENVELOPE = "The coordinator sent a message while you were working:"  # Claude Code's, before the message
 
 
 class Block(NamedTuple):
@@ -113,22 +117,17 @@ def is_resume(message: object) -> bool:
     if not isinstance(message, dict):
         return False
     content = cast(dict[str, object], message).get("content")
-    texts: list[str] = []
-    if isinstance(content, str):
-        texts.append(content)
-    elif isinstance(content, list):
-        for item in cast(list[object], content):
-            if isinstance(item, dict):
-                block = cast(dict[str, object], item)
-                text = block.get("text")
-                if block.get("type") == "text" and isinstance(text, str):
-                    texts.append(text)
-    for text in texts:
-        for line in text.split("\n"):
-            words = line.split(maxsplit=1)
-            if words and line.startswith(words[0]) and words[0] in RESUMES:
-                return True
-    return False
+    text: object = content
+    if isinstance(content, list):
+        items = cast(list[object], content)
+        first = cast(dict[str, object], items[0]) if items and isinstance(items[0], dict) else {}
+        text = first.get("text") if first.get("type") == "text" else None
+    if not isinstance(text, str):
+        return False
+    lines = [line.strip() for line in text.split("\n") if line.strip()]
+    if lines and lines[0] == ENVELOPE:
+        lines = lines[1:]
+    return bool(lines) and lines[0].split()[0] in RESUMES
 
 
 def handback_message(tool_input: object) -> str | None:
