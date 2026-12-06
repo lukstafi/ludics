@@ -17,6 +17,14 @@ SCRIPT = Path(__file__).with_name('fleet-worker.sh')
 CHECKOUT = SCRIPT.resolve().parents[2]
 PACKAGED_REGISTRY = CHECKOUT / 'lib' / 'ludics' / 'fleetworker' / 'registry.py'
 REGISTRY = PACKAGED_REGISTRY if PACKAGED_REGISTRY.exists() else SCRIPT.with_name('fleet-execution.py')
+# Hermetic, as test-fleet-worker.sh is: every ambient FLEET_*, ISSUE_WAVE_* and WAKE_LAB_* knob is
+# cleared before the suite sets its own, in this process's own environment, which every subprocess
+# and every in-process registry case below starts from. Under an `execution leg` the caller's
+# FLEET_REGISTRY_PIN refused every claim and reserve as reading another registry, and a fleet box's
+# FLEET_BOX_CORRECTNESS_SLOTS named boxes outside the fixtures' rosters (ludics#1548). By prefix, so a
+# knob added later cannot leak either. Every case that depends on a knob sets it itself.
+for _knob in [k for k in os.environ if k.startswith(('FLEET_', 'ISSUE_WAVE_', 'WAKE_LAB_'))]:
+    del os.environ[_knob]
 # A measurement on a lab box probes that box's lane lock (ludics-lite#445), and the real endpoint
 # map makes `rog` and `rog-nv-linux` lab boxes, so no case may reach the real lab's lock directory:
 # every subprocess below inherits this one.
