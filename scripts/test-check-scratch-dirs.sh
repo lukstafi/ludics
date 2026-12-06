@@ -1372,6 +1372,18 @@ for case_ in 'source SCRIPT_DIR/test-x-lib.sh' "source '\$SCRIPT_DIR/test-x-lib.
   expect "\`$case_\` credits no helper" 1 "$GIT_REFUSAL" -- "$CS" "$d/test-uses-lib.sh"
 done
 
+# A sourced helper that credits nothing ran unjudged code, which may move the directory variable
+# a later source names: it ends the opening statements (Codex review). Here setup.sh moves D,
+# and bash sources /elsewhere's clear.sh, not the clearing one beside the file.
+d="$TMP/git/sh_helper_moved"
+mkdir -p "$d"
+cp "$TMP/git/sh_helper/test-x-lib.sh" "$d/clear.sh"
+printf '%s\n' 'D=/elsewhere' >"$d/setup.sh"
+printf '%s\n' 'D=$(cd "$(dirname "$0")" && pwd -P)' 'source "$D/setup.sh"' 'source "$D/clear.sh"' \
+  'git init -q "$TMPDIR/repo"' >"$d/test-moved.sh"
+expect "a helper source that credits nothing ends the opening statements" 1 "test-moved.sh:4: this test runs git" -- \
+  "$CS" "$d/test-moved.sh"
+
 # A helper's clearing counts on the helper's own terms: in its heredoc, below a `return`, or
 # below its own git, it is no clearing, and the suite sourcing it is refused naming it.
 hb=0

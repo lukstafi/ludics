@@ -86,7 +86,8 @@
 #     names, `V=$(cd "$(dirname "$0")" && pwd -P)` (or `${BASH_SOURCE[0]}`, or `CDPATH= cd`), or
 #     `source "$V/NAME.sh"` (`.` and `${V}` too) for such a V, which credits the clearing when
 #     NAME.sh beside this file carries that line among ITS opening statements (one level: how the
-#     pr-review suites share theirs; a plain `unset V` withdraws V). Among the opening statements,
+#     pr-review suites share theirs; a plain `unset V` withdraws V, and a source that credits
+#     nothing ends the opening statements). Among the opening statements,
 #     nothing -- no function, no subshell, no branch, no heredoc -- can stand between the clearing
 #     and the outer shell; and where a lone `{` is among them, no column-0 `}` below may close
 #     piped or backgrounded (`} | x`, `} &`), which would make that group a subshell;
@@ -1054,8 +1055,9 @@ SH_RULE='
     if (opening($0)) next
     if (source_line($0)) {
       if (helper_clears(HELPER)) { if (!braced) exit; credited = 1; next }
+      # A helper that does not clear ran code this guard did not judge, which may have moved any
+      # variable a later source names: it ends the opening statements (Codex review).
       tried = HELPER
-      next
     }
     opened = 0
     first = FNR
