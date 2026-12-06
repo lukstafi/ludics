@@ -167,9 +167,27 @@ class PrsTally(unittest.TestCase):
         self.assertNotIn("CONVERGE", lines[0])
         self.assertTrue(lines[1].endswith(f"PR 9 -- CONVERGE: {supervision.CONFIRM_FLAG} peer-confirm rounds"
                                           f" (flag at {supervision.CONFIRM_FLAG}): read the confirm thread before the next round"), lines)
-        self.assertEqual(lines[-2], "PRS o/r: CONVERGE due: #9")
-        self.assertEqual(supervision.prs_sets(lines)[0], frozenset({"o/r#9"}))
+        self.assertEqual(lines[-2], "PRS o/r: CONVERGE due: #9/confirms")
+        self.assertEqual(supervision.prs_sets(lines)[0], frozenset({"o/r#9/confirms"}))
+        self.assertEqual(supervision.due_pr("o/r#9/confirms"), "o/r#9")
         self.assertEqual(supervision.CONFIRM_FLAG, 3, "the third confirm, the round wavereview's steer starts at")
+
+    def test_a_pr_due_for_both_reasons_is_named_once_per_reason(self) -> None:
+        """So the heartbeat wakes on the second reason of a PR already due for the first."""
+        listing = [pr(9, "claude/issue-9")]
+        self.helper.route(
+            (When(prefix=("retry", "--read", "pr", "list")), Answer(stdout=json.dumps(listing))),
+            (When(prefix=("retry", "--read", "api", "--paginate")),
+             comments([posted("confirm", n=i) for i in range(supervision.CONFIRM_FLAG)])),
+            (When(prefix=("rounds",)), Answer(stdout="rounds: n=6 threshold=off first=0\n")),
+            (When(prefix=("checks",)), Answer(stdout="green\nchecks: verdict=green branch=current\n")),
+            (When(prefix=("retry", "--read", "api")), Answer(stdout="2026-11-10T17:10:00Z\n")),
+        )
+        rc, lines = self.prs()
+        self.assertEqual(rc, 1, lines)
+        self.assertIn(" -- CONVERGE: 6 review rounds with findings (flag at 5): send the convergence policy -- CONVERGE: 3 peer-confirm rounds", lines[0])
+        self.assertEqual(lines[-2], "PRS o/r: CONVERGE due: #9 #9/confirms")
+        self.assertEqual(supervision.prs_sets(lines)[0], frozenset({"o/r#9", "o/r#9/confirms"}))
 
     def test_an_unread_confirm_count_reads_as_a_question_mark_and_exit_4_never_0(self) -> None:
         for answer in (Answer(rc=3), Answer(rc=1), Answer(stdout="not json"), Answer(stdout='{"message": "Not Found"}'),

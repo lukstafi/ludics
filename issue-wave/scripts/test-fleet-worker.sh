@@ -6377,7 +6377,7 @@ post() { # <kind> <comment id>: a checkpoint post as `wave review` leaves it
 }
 { jq -s . <(post at-open 1) <(post confirm 2) <(post confirm 3); jq -s . <(post confirm 4); } > "$P/comments-7"
 expect "prs shows a PR's peer-confirm round, and flags it at the third, exit 1" 1 "^o/r#7 rounds=2 confirms=3 ci=pending branch=unread head=[01]m claude/issue-7: first PR -- CONVERGE: 3 peer-confirm rounds (flag at 3): read the confirm thread before the next round$" -- "$FW" prs o/r --flag-at 7
-[ "$(tail -n 2 <<<"$out" | head -n 1)" = "PRS o/r: CONVERGE due: #7" ] && grep -q "^o/r#12 rounds=6 confirms=0 ci=green " <<<"$out" &&
+[ "$(tail -n 2 <<<"$out" | head -n 1)" = "PRS o/r: CONVERGE due: #7/confirms" ] && grep -q "^o/r#12 rounds=6 confirms=0 ci=green " <<<"$out" &&
   ok "...on the due line the heartbeat's converge wake reads, and a PR with no confirm reads confirms=0, unflagged" || ko "confirm due line: $out"
 grep -q "^retry --read api --paginate repos/o/r/issues/7/comments?per_page=100 " "$P/calls" && ok "...read off the PR's comments, every page" || ko "comments read: $(cat "$P/calls")"
 echo "exit 3" > "$P/comments-7"

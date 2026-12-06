@@ -454,23 +454,37 @@ def confirm_count(helper: str, repo: str, number: str) -> str:
     return str(sum(1 for post in posts if post.kind == "confirm"))
 
 
-def converge_line(repo: str, numbers: list[str]) -> str:
-    """``PRS <repo>: CONVERGE due: #a #b ...``: the PRs whose line carries ``converge_note``'s or
-    ``confirm_note``'s note,
-    printed above ``listed_line`` when there is one. A PR line ends in its title, which the PR's
-    author writes, so the note there is for a reader; this line is the read's own, and the one a
-    program takes the due PRs from (``prs_sets``)."""
-    return f"PRS {repo}: CONVERGE due: " + " ".join(f"#{n}" for n in numbers)
+# A due token's reason, after the PR number: ``#9`` is due on its review rounds (``converge_note``),
+# ``#9/confirms`` on its peer-confirm rounds (``confirm_note``, ludics#1543). Two tokens, so the
+# heartbeat's ``converge`` wake, which wakes on a key newly due, wakes for the second reason of a PR
+# already due for the first.
+CONFIRM_DUE = "/confirms"
+
+
+def converge_line(repo: str, tokens: list[str]) -> str:
+    """``PRS <repo>: CONVERGE due: #a #b/confirms ...``: the PRs whose line carries
+    ``converge_note``'s note (``<n>``) or ``confirm_note``'s (``<n>/confirms``), printed above
+    ``listed_line`` when there is one. A PR line ends in its title, which the PR's author writes, so
+    the note there is for a reader; this line is the read's own, and the one a program takes the
+    due PRs from (``prs_sets``)."""
+    return f"PRS {repo}: CONVERGE due: " + " ".join(f"#{n}" for n in tokens)
+
+
+def due_pr(key: str) -> str:
+    """The ``<repo>#<n>`` of a due key ``prs_sets`` read, its reason cut."""
+    return key.removesuffix(CONFIRM_DUE)
 
 
 _NUMBERS = r"((?: #[0-9]+)+)"
-_DUE_LINE = re.compile(rf"PRS (\S+): CONVERGE due:{_NUMBERS}")
+_DUE_LINE = re.compile(rf"PRS (\S+): CONVERGE due:((?: #[0-9]+(?:{CONFIRM_DUE})?)+)")
 _LISTED_LINE = re.compile(rf"PRS (\S+): [0-9]+ open PRs? listed above:{_NUMBERS}")
 _NONE_LISTED = re.compile(r"PRS \S+: no open PRs(?: .*)?")
 
 
 def prs_sets(lines: list[str]) -> tuple[frozenset[str], frozenset[str] | None]:
-    """The PRs a ``prs`` read reports due and the PRs it listed, each ``<repo>#<n>``, read off
+    """The PRs a ``prs`` read reports due, each ``<repo>#<n>`` with its reason's suffix when it is
+    not the review rounds (``CONFIRM_DUE``; ``due_pr`` cuts it), and the PRs it listed, each
+    ``<repo>#<n>``, read off
     ``converge_line`` and the read's last line (``listed_line``, or its ``no open PRs`` line) alone:
     every PR line starts ``<repo>#<n> ``, so no title can write a line that starts ``PRS ``. The
     listed set is None for a read that printed neither closing line, one that did not finish."""
@@ -670,10 +684,11 @@ def cmd_prs(cfg: Config, args: list[str]) -> int:
             worst = 4
         date_rc, date = helper_read([helper, "retry", "--read", "api", f"repos/{repo}/commits/{row.sha}", "--jq", ".commit.committer.date"])
         age = head_age(date if date_rc == 0 else "", row.created, time.time())
-        note = converge_note(rounds, first, flag) + confirm_note(confirms)
+        rounds_due, confirms_due = converge_note(rounds, first, flag), confirm_note(confirms)
+        note = rounds_due + confirms_due
         if note:
             worst = 1
-            due.append(n)
+            due.extend(([n] if rounds_due else []) + ([n + CONFIRM_DUE] if confirms_due else []))
         mark = "draft " if row.draft else ""
         build = building.get(f"{repo}#{n}".casefold())
         running = f"merge-build={build} " if build else ""

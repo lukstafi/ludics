@@ -7700,6 +7700,21 @@ class Heartbeat(unittest.TestCase):
         self.assertEqual(wave.attention_causes(mock.Mock(loops={}), None, {}, {}, None, False, None, tick), [],
                          "no previous read, no cause")
 
+    def test_a_pr_due_for_its_review_rounds_wakes_again_when_its_confirms_come_due(self) -> None:
+        """ludics#1543: a PR is due per reason (``supervision.CONFIRM_DUE``), so the second reason of a
+        PR already due for the first is a newly due key, and a kept key stays while its PR is listed."""
+        rounds_due = [converge_line("o/r", ["7"]), listed_line("o/r", ["7", "9"]), "exit=1"]
+        both_due = [converge_line("o/r", ["7", "7/confirms", "9/confirms"]), listed_line("o/r", ["7", "9"]), "exit=1"]
+        self.assertEqual(wave.converge_due(both_due), frozenset({"o/r#7", "o/r#7/confirms", "o/r#9/confirms"}))
+        kept = wave.converge_due(rounds_due)
+        tick = wave.HeartbeatTick("s", 1, 0, {"prs": both_due, "halted": ["exit=0"], "loops": [], "driver": [], "board rows": []},
+                                  [], [], [], [], {}, {}, [])
+        self.assertEqual(wave.attention_causes(mock.Mock(loops={}), None, {}, {}, None, False, kept, tick),
+                         ["converge (o/r#7/confirms; o/r#9/confirms)"])
+        kept = frozenset({"o/r#7/confirms", "o/r#9/confirms"})
+        self.assertEqual(wave.next_converge(kept, [listed_line("o/r", ["9"]), "exit=0"]), frozenset({"o/r#9/confirms"}),
+                         "a confirms key stays while its PR is listed, and leaves when it is not")
+
     def _run_heartbeat(
         self,
         cfg: Config,
