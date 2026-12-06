@@ -1047,27 +1047,19 @@ SH_RULE='
 
 # A Python file is read as Python: its syntax tree, top-level statements in order. A file that
 # does not parse is refused -- this guard cannot say what it runs. The clearings are exact: the
-# house loop, compared as `ast.unparse` prints it, and a top-level import of the package.
+# house loop, compared as `ast.unparse` prints it, and a top-level import of the package. Parsed
+# by the interpreter scripts/py chooses (>= 3.12, the version the modules are written for: a bare
+# `python3` may be Xcode's 3.9, which reads a `type X = ...` statement as a syntax error), all
+# files in ONE process; it prints `<index><TAB><line><TAB><reason>` per refused file.
 PY_RULE='
 import ast, sys
 
-kind, path = sys.argv[1], sys.argv[2]
 HOUSE = ast.unparse(ast.parse(
     "for _name in subprocess.run([\"git\", \"rev-parse\", \"--local-env-vars\"], check=True,\n"
     "                            capture_output=True, text=True).stdout.split():\n"
     "    os.environ.pop(_name, None)\n"))
-
-
-def refuse(line, why):
-    print(f"{line}\t{why}")
-    sys.exit(1)
-
-
-try:
-    with open(path, encoding="utf-8") as handle:
-        body = ast.parse(handle.read(), filename=path).body
-except (SyntaxError, ValueError, UnicodeDecodeError) as e:
-    refuse(getattr(e, "lineno", None) or 1, f"this file does not parse as Python ({type(e).__name__}), so this guard cannot tell whether it clears git'"'"'s local variables before it runs git")
+UNIT = "a unit module runnable by path with no top-level `import ludics.tests` above this statement: run by path the module is __main__ and its package initializer never runs, so a caller'"'"'s GIT_DIR, GIT_INDEX_FILE ... reach its scratch repositories (#1437), LUDICS_PR_BUDGET_DIR leaks in and the watchdog is unarmed. Add `import ludics.tests  # pyright: ignore[reportUnusedImport]` among its imports"
+PY = "this test runs git (this is its first string naming it) with no clearing in a top-level statement above: a git hook or `git rebase --exec` exports GIT_DIR, GIT_INDEX_FILE ..., and a scratch repository'"'"'s git then writes into the caller'"'"'s repository and index, silently (#1437). Above it, at top level, exactly: `for _name in subprocess.run([\"git\", \"rev-parse\", \"--local-env-vars\"], check=True, capture_output=True, text=True).stdout.split():` with `os.environ.pop(_name, None)` as its only statement"
 
 
 def git_string(node):
@@ -1093,27 +1085,47 @@ def runnable(n):
     if isinstance(n, ast.If) and isinstance(n.test, ast.Compare) and len(n.test.ops) == 1 \
             and isinstance(n.test.ops[0], ast.Eq):
         sides = {ast.unparse(n.test.left), ast.unparse(n.test.comparators[0])}
-        if sides in ({"__name__", repr("__main__")}, {"__name__", "\"__main__\""}):
+        if sides == {"__name__", repr("__main__")}:
             return True
     return any(isinstance(c, ast.Call) and ast.unparse(c.func) == "unittest.main" for c in ast.walk(n))
 
 
-for n in body:
-    if kind == "unit":
-        if package_import(n):
-            sys.exit(0)
-        if runnable(n):
-            refuse(n.lineno, "a unit module runnable by path with no top-level `import ludics.tests` above this statement: run by path the module is __main__ and its package initializer never runs, so a caller'"'"'s GIT_DIR, GIT_INDEX_FILE ... reach its scratch repositories (#1437), LUDICS_PR_BUDGET_DIR leaks in and the watchdog is unarmed. Add `import ludics.tests  # pyright: ignore[reportUnusedImport]` among its imports")
-    else:
-        if isinstance(n, ast.For) and ast.unparse(n) == HOUSE:
-            sys.exit(0)
-        hit = git_string(n)
-        if hit is not None:
-            refuse(hit.lineno, "this test runs git (this is its first string naming it) with no clearing in a top-level statement above: a git hook or `git rebase --exec` exports GIT_DIR, GIT_INDEX_FILE ..., and a scratch repository'"'"'s git then writes into the caller'"'"'s repository and index, silently (#1437). Above it, at top level, exactly: `for _name in subprocess.run([\"git\", \"rev-parse\", \"--local-env-vars\"], check=True, capture_output=True, text=True).stdout.split():` with `os.environ.pop(_name, None)` as its only statement")
+def judge(kind, path):
+    """(line, reason) for the first trigger no clearing stands above, or None."""
+    try:
+        with open(path, encoding="utf-8") as handle:
+            body = ast.parse(handle.read(), filename=path).body
+    except (SyntaxError, ValueError, UnicodeDecodeError) as e:
+        return (getattr(e, "lineno", None) or 1, f"this file does not parse as Python ({type(e).__name__}), so this guard cannot tell whether it clears git'"'"'s local variables before it runs git")
+    for n in body:
+        if kind == "unit":
+            if package_import(n):
+                return None
+            if runnable(n):
+                return (n.lineno, UNIT)
+        else:
+            if isinstance(n, ast.For) and ast.unparse(n) == HOUSE:
+                return None
+            hit = git_string(n)
+            if hit is not None:
+                return (hit.lineno, PY)
+    return None
+
+
+refused = 0
+args = sys.argv[1:]
+for i in range(0, len(args), 2):
+    verdict = judge(args[i], args[i + 1])
+    if verdict is not None:
+        print(f"{i // 2}\t{verdict[0]}\t{verdict[1]}")
+        refused = 1
+sys.exit(refused)
 '
 
 git_rc=0
 git_scanned=0
+pyargs=()
+pyshown=()
 for f in ${gitfiles[@]+"${gitfiles[@]}"}; do
   if [ ! -f "$f" ]; then
     echo "check-scratch-dirs.sh: no such file: $f" >&2
@@ -1122,21 +1134,32 @@ for f in ${gitfiles[@]+"${gitfiles[@]}"}; do
   git_scanned=$((git_scanned + 1))
   display=$f
   case "$f" in "$ROOT"/*) display=${f#"$ROOT"/} ;; esac
-  dir=.
-  case "$f" in */*) dir=${f%/*} ;; esac
   kind=$(git_kind "$f")
-  # The sourcing file's directory reaches awk through the environment: `-v` would read backslash
-  # escapes in it. Python runs isolated (-I): no cwd, no user site, no PYTHON* variables.
   if [ "$kind" = sh ]; then
+    dir=.
+    case "$f" in */*) dir=${f%/*} ;; esac
+    # The sourcing file's directory reaches awk through the environment: `-v` would read
+    # backslash escapes in it.
     SCAN_DIR=$dir awk "$SH_RULE" "$f" | gh_error_lines "$display" || git_rc=1
   else
-    if ! command -v python3 >/dev/null 2>&1; then
-      echo "check-scratch-dirs.sh: no python3 to parse $display with" >&2
-      exit 2
-    fi
-    python3 -I -c "$PY_RULE" "$kind" "$f" | gh_error_lines "$display" || git_rc=1
+    pyargs+=("$kind" "$f")
+    pyshown+=("$display")
   fi
 done
+if [ "${#pyargs[@]}" -gt 0 ]; then
+  prc=0
+  records=$("$HERE/py" -c "$PY_RULE" "${pyargs[@]}") || prc=$?
+  if [ "$prc" -gt 1 ]; then
+    echo "check-scratch-dirs.sh: the Python scan did not run to a verdict (exit $prc); scripts/py names the interpreters it tried" >&2
+    exit 2
+  fi
+  [ "$prc" -eq 0 ] || git_rc=1
+  tab=$'\t'
+  while IFS= read -r rec; do
+    [ -n "$rec" ] || continue
+    printf '%s\n' "${rec#*"$tab"}" | gh_error_lines "${pyshown[${rec%%"$tab"*}]}"
+  done <<<"$records"
+fi
 
 if [ "$rc" -ne 0 ]; then
   echo "check-scratch-dirs.sh: refused; see scripts/test-sync-routines.sh for the one-line idiom" >&2

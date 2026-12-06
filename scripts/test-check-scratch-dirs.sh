@@ -1483,6 +1483,21 @@ EOF
 expect "a runnable unit module importing ludics.tests passes" 0 "$GIT_CLEAN (1 test file(s))" -- \
   "$CS" "$TMP/git/unit_house/ludics/tests/test_house.py"
 
+# Parsed by the interpreter scripts/py picks (>= 3.12), not a bare python3 that may be 3.9: a
+# 3.12 `type` statement is a module like any other here (Codex review).
+gprobe unit_modern/ludics/tests test_modern.py <<'EOF'
+import unittest
+
+import ludics.tests
+
+type Pair = tuple[int, int]
+
+if __name__ == "__main__":
+    unittest.main()
+EOF
+expect "a module using Python 3.12 syntax is parsed, not refused" 0 "$GIT_CLEAN" -- \
+  "$CS" "$TMP/git/unit_modern/ludics/tests/test_modern.py"
+
 gprobe unit_from/ludics/tests test_from.py <<'EOF'
 import unittest
 from ludics.tests.fake import FakeTool
@@ -1571,6 +1586,7 @@ scratch_tree() {
   cp "$CS" "$d/scripts/check-scratch-dirs.sh"
   cp "$HERE/test-check-scratch-dirs.sh" "$d/scripts/test-check-scratch-dirs.sh"
   cp "$HERE/gh-annotation.sh" "$d/scripts/gh-annotation.sh"
+  cp "$HERE/py" "$d/scripts/py" # the scratch-git rule parses Python through it
   chmod +x "$d/scripts/check-scratch-dirs.sh"
   cat >"$d/ship-pr/scripts/pr-review.sh" <<'PRE'
 SNAP=$(mktemp -d "${TMPDIR:-/tmp}/pr-review.XXXXXX") || exit 1
