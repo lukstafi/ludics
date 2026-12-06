@@ -1,0 +1,75 @@
+"""proc.run_tool's bound with a descendant that escapes the kill and keeps writing (ludics#1550).
+
+Its own module, since ``test_proc`` imports the fake-tool harness, which is POSIX-only: this one
+runs under Git Bash too (windows-git-bash.yml), where the escaped descendant is real -- an MSYS
+background job that ``taskkill /T`` does not reach. On POSIX the process group kill takes it, so
+there the case shows the bound and that nothing is left reading.
+"""
+
+import os
+import shutil
+import subprocess
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+
+from ludics import proc
+
+# Writes its output forever from a background job, notes that job's pid in $1, then sleeps.
+TOOL = """#!/bin/sh
+(while :; do echo x; sleep 0.1; done) &
+echo $! > "$1"
+exec sleep 60
+"""
+
+
+class Bound(unittest.TestCase):
+    def setUp(self) -> None:
+        self.dir = Path(tempfile.mkdtemp(prefix="ludics-bound-test."))
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.tool = self.dir / "never-answers"
+        with open(self.tool, "w", encoding="utf-8", newline="\n") as f:
+            f.write(TOOL)
+        self.tool.chmod(0o755)
+        self.addCleanup(self.kill_writers)
+
+    def kill_writers(self) -> None:
+        for path in self.dir.glob("writer-*.pid"):
+            pid = path.read_text().strip()
+            if not pid.isdigit():
+                continue
+            if os.name == "nt":
+                # An MSYS pid: Git Bash's kill reads it, a native os.kill would not.
+                subprocess.run([shutil.which("bash") or "bash", "-c", 'kill -9 "$1" 2>/dev/null', "_", pid], check=False)
+            else:
+                try:
+                    os.kill(int(pid), 9)
+                except OSError:
+                    pass
+
+    def test_repeated_timeouts_return_in_bound_and_leave_nothing_reading(self) -> None:
+        threads = threading.active_count()
+        for i in range(3):
+            began = time.monotonic()
+            done = proc.run_tool(str(self.tool), [str(self.dir / f"writer-{i}.pid")], stdin=subprocess.DEVNULL, timeout=2)
+            self.assertLess(time.monotonic() - began, 15, done)
+            self.assertEqual(done.rc, 124, done)
+            self.assertTrue(done.stderr.endswith("no answer in 2s\n"), done.stderr)
+            self.assertIn("x\n", done.stdout)
+            # Under Windows communicate's reader threads would still be reading the escaped
+            # writer's pipes here, and each timeout would leave two more.
+            self.assertEqual(threading.active_count(), threads)
+
+    def test_a_tool_that_answers_in_time_is_read_whole(self) -> None:
+        tool = self.dir / "answers"
+        with open(tool, "w", encoding="utf-8", newline="\n") as f:
+            f.write('#!/bin/sh\nprintf \'out %s\\n\' "$1"; cat; echo err >&2; exit 3\n')
+        tool.chmod(0o755)
+        done = proc.run_tool(str(tool), ["a b"], stdin=b"fed\n", timeout=30)
+        self.assertEqual(done, proc.Completed(3, "out a b\nfed\n", "err\n"))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -600,16 +600,20 @@ class AgyCache(unittest.TestCase):
 
 
 FAKE_FLEET_WORKER = """#!/bin/sh
-# fleet-worker.sh's `stream <host> --archives -- <name>...`, faked: each call is logged, and host
-# slow never answers, its tree (a background child holding the pipes, then the script itself as a
-# sleep) noted by pid; any other host's answer is $FAKE_FLEET/<host>.out, verbatim.
-printf '%s\\n' "$*" >> "$FAKE_FLEET/calls.log"
-if [ "$2" = slow ]; then
-  sleep 60 &
-  echo $! > "$FAKE_FLEET/child.pid"
-  echo $$ > "$FAKE_FLEET/slow.pid"
+# fleet-worker.sh's `stream <host> --archives -- <name>...`, faked: each call is logged, one
+# bracketed word per argument, and a host named slow... never answers, its tree (a background child
+# that keeps writing to the output, then the script itself as a sleep) noted by pid under the
+# host's name; any other host's answer is $FAKE_FLEET/<host>.out, verbatim.
+printf '[%s]' "$@" >> "$FAKE_FLEET/calls.log"
+echo >> "$FAKE_FLEET/calls.log"
+case "$2" in
+slow*)
+  (while :; do echo x; sleep 0.2; done) &
+  echo $! > "$FAKE_FLEET/$2.child.pid"
+  echo $$ > "$FAKE_FLEET/$2.pid"
   exec sleep 60
-fi
+  ;;
+esac
 cat "$FAKE_FLEET/$2.out"
 """
 
@@ -682,9 +686,9 @@ class FakeFleetWorker(unittest.TestCase):
         return not state or state.startswith('Z')
 
     def kill_slow(self):
-        for name in ('child.pid', 'slow.pid'):
+        for path in self.root.glob('slow*.pid'):
             try:
-                pid = int((self.root / name).read_text())
+                pid = int(path.read_text())
             except (OSError, ValueError):
                 continue
             if os.name == 'nt':
@@ -707,7 +711,7 @@ class FakeFleetWorker(unittest.TestCase):
                                               '0 review); 0 after a resume')
         self.assertIn('  bash: 1 steps, 30500 uncached tokens, blocks 40-40 s', out)
         self.assertIn('  t1 w-1 (w-1-20261203T120000Z-4242): 1 steps', out)
-        self.assertEqual((self.root / 'calls.log').read_text(), 'stream here --archives -- w-1\n')
+        self.assertEqual((self.root / 'calls.log').read_text(), '[stream][here][--archives][--][w-1]\n')
 
     def test_a_fleet_worker_that_cannot_start_leaves_its_workers_unread_and_the_rest_reported(self):
         # No `#!` line: neither POSIX nor Windows can start the file, and the launch raises.
@@ -725,29 +729,37 @@ class FakeFleetWorker(unittest.TestCase):
         self.assertIn('  t2 plan plan.jsonl: 1 steps', out)
         self.assertIn('unread: t1 w-1: stream here: cannot start fleet-worker.sh: ', out)
 
-    def test_a_host_that_never_answers_is_killed_with_its_tree_and_the_rest_reported(self):
-        self.row('t1', 'w-1', 'here')
-        self.answer('here', 'w-1', [agy_init(), agy_step(1, 0, 25000)])
-        self.row('t2', 'w-2', 'slow')
+    def test_hosts_that_never_answer_are_killed_with_their_trees_and_the_rest_reported(self):
+        # Two timeouts in one reader, each fake leaving a writer behind; the host that answers is
+        # read after both, as hosts go in name order.
+        for task, name, host in (('t1', 'w-1', 'slow'), ('t2', 'w-2', 'slow2'), ('t3', 'w-3', 'there')):
+            self.row(task, name, host)
+        self.answer('there', 'w-3', [agy_init(), agy_step(1, 0, 25000)])
         self.env['CACHE_MISSES_STREAM_TIMEOUT'] = '3'
         began = time.monotonic()
         rc, out = self.run_report()
         self.assertLess(time.monotonic() - began, 30, out)
         self.assertEqual(rc, 1, out)
-        self.assertIn('  t1 w-1: 1 steps', out)
-        self.assertIn('unread: t2 w-2: stream slow: no answer in 3 s', out)
-        # The fake itself is gone, and on POSIX its background child, in its process group, too.
-        # Under Windows taskkill /T does not reach that child, an MSYS background job (ludics#1550's
-        # Git Bash leg): it is the escaped descendant whose pipes the read abandons, the bound held.
-        for name in ('slow.pid',) if os.name == 'nt' else ('slow.pid', 'child.pid'):
+        self.assertIn('  t3 w-3: 1 steps', out)
+        self.assertIn('unread: t1 w-1: stream slow: no answer in 3 s', out)
+        self.assertIn('unread: t2 w-2: stream slow2: no answer in 3 s', out)
+        self.assertEqual((self.root / 'calls.log').read_text().splitlines(),
+                         [f'[stream][{h}][--archives][--][{w}]' for h, w in (('slow', 'w-1'), ('slow2', 'w-2'),
+                                                                            ('there', 'w-3'))])
+        # Each fake itself is gone, and on POSIX its background writer, in its process group, too.
+        # Under Windows taskkill /T does not reach that writer, an MSYS background job (ludics#1550's
+        # Git Bash leg): it is the escaped descendant the read leaves behind, the bound held.
+        names = ['slow.pid', 'slow2.pid']
+        if os.name != 'nt':
+            names += ['slow.child.pid', 'slow2.child.pid']
+        for name in names:
             pid = int((self.root / name).read_text())
             for _ in range(50):
                 if self.gone(pid):
                     break
                 time.sleep(0.1)
             else:
-                self.fail(f'the stalled read\'s {name[:-4]} (pid {pid}) outlived the bound')
-
+                self.fail(f'{name} (pid {pid}) outlived the bound')
 
 if __name__ == '__main__':
     unittest.main()

@@ -27,8 +27,14 @@ import os
 import shutil
 import signal
 import subprocess
+import tempfile
 from collections.abc import Mapping, MutableMapping, Sequence
 from dataclasses import dataclass
+from typing import IO
+
+# Every word double-quoted for an MSYS program (its docstring); a module of its own, since
+# issue-wave/scripts/cache-misses.py loads it under any python3 (ludics#1550).
+from ludics.winargs import windows_command_line as windows_command_line
 
 BRIDGE_FUNCS = "LUDICS_BRIDGE_FUNCS"
 BRIDGE_STATE = "LUDICS_BRIDGE_STATE"
@@ -142,31 +148,6 @@ def command_argv(name: str, env: Mapping[str, str] | None = None) -> list[str] |
     return [exe]
 
 
-def windows_command_line(argv: Sequence[str]) -> str:
-    """Every argument double-quoted, by the C runtime's rules. A Cygwin/MSYS program started by a
-    native one parses its own command line and expands each UNQUOTED word as a glob, braces
-    included -- `<oid>^{object}` arrived at a fake git as `<oid>^object`, and a GraphQL query with
-    no space in it arrived at a bridged gh as two words -- so a program that Git Bash's runtime
-    starts (its bash, a #! script through it) gets nothing unquoted. subprocess's own rendering
-    quotes only a word with a space or a tab in it."""
-    words: list[str] = []
-    for arg in argv:
-        out: list[str] = []
-        slashes = 0
-        for char in arg:
-            if char == "\\":
-                slashes += 1
-                continue
-            if char == '"':
-                out.append("\\" * (2 * slashes + 1) + '"')
-            else:
-                out.append("\\" * slashes + char)
-            slashes = 0
-        out.append("\\" * (2 * slashes))
-        words.append('"' + "".join(out) + '"')
-    return " ".join(words)
-
-
 def run_tool(
     name: str,
     args: Sequence[str],
@@ -216,7 +197,8 @@ def _bounded(
     name: str, spawn: list[str] | str, environ: Mapping[str, str], cwd: str | None, stdin: int | bytes | None, timeout: float
 ) -> Completed:
     """``run_tool`` under a wall-clock bound (its docstring)."""
-    posix = os.name != "nt"
+    if os.name == "nt":
+        return _bounded_windows(name, spawn, environ, cwd, stdin, timeout)
     with subprocess.Popen(
         spawn,
         stdin=subprocess.PIPE if isinstance(stdin, bytes) else stdin,
@@ -224,34 +206,65 @@ def _bounded(
         stderr=subprocess.PIPE,
         env=environ,
         cwd=cwd,
-        start_new_session=posix,
+        start_new_session=True,
     ) as child:
         try:
             out, err = child.communicate(stdin if isinstance(stdin, bytes) else None, timeout=timeout)
         except subprocess.TimeoutExpired:
-            if posix:
-                try:
-                    os.killpg(child.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
+            try:
+                os.killpg(child.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            try:
+                out, err = child.communicate(timeout=5)
+            except subprocess.TimeoutExpired:
+                out, err = b"", b""
+            return Completed(124, decode(out), decode(err) + f"{name}: no answer in {timeout:g}s\n")
+        return Completed(child.returncode, decode(out), decode(err))
+
+
+def _bounded_windows(
+    name: str, spawn: list[str] | str, environ: Mapping[str, str], cwd: str | None, stdin: int | bytes | None, timeout: float
+) -> Completed:
+    """``_bounded`` under Windows, where the tool writes to temporary FILES, not pipes. Past the
+    bound the tree goes by ``taskkill /T``, and the files hold what was written by then. A
+    descendant the kill did not reach (an MSYS background job, in ludics#1550's Git Bash leg) keeps
+    only its own handle to a file this process no longer holds: no reader is left behind, and
+    nothing it writes later reaches this process. Pipes would need ``communicate``'s reader
+    threads, which read on until the last writer exits and hold each pipe's lock meanwhile, so
+    even closing them waits for that descendant. A temporary file goes when its last handle
+    closes, the descendant's included."""
+    with tempfile.TemporaryFile() as out_file, tempfile.TemporaryFile() as err_file:
+        feed: IO[bytes] | None = None
+        given: IO[bytes] | int | None
+        try:
+            if isinstance(stdin, bytes):
+                feed = tempfile.TemporaryFile()
+                feed.write(stdin)
+                feed.seek(0)
+                given = feed
             else:
+                given = stdin
+            child = subprocess.Popen(spawn, stdin=given, stdout=out_file, stderr=err_file, env=environ, cwd=cwd)
+            try:
+                rc = child.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
                 subprocess.run(
                     ["taskkill", "/T", "/F", "/PID", str(child.pid)],
                     stdin=subprocess.DEVNULL, capture_output=True, check=False,
                 )
                 child.kill()
-            try:
-                out, err = child.communicate(timeout=5)
-            except subprocess.TimeoutExpired:
-                out, err = b"", b""
-                if not posix:
-                    # Under Windows communicate reads each pipe in a thread, which is still blocked
-                    # in it holding the stream's lock, so closing the pipes (the with's exit) would
-                    # wait out the escaped descendant -- a minute in ludics#1550's Git Bash leg, an
-                    # MSYS background job that taskkill /T did not reach. They are left unclosed.
-                    child.stdout = child.stderr = None
-            return Completed(124, decode(out), decode(err) + f"{name}: no answer in {timeout:g}s\n")
-        return Completed(child.returncode, decode(out), decode(err))
+                child.wait()
+                rc = None
+        finally:
+            if feed is not None:
+                feed.close()
+        out_file.seek(0)
+        err_file.seek(0)
+        out, err = out_file.read(), err_file.read()
+    if rc is None:
+        return Completed(124, decode(out), decode(err) + f"{name}: no answer in {timeout:g}s\n")
+    return Completed(rc, decode(out), decode(err))
 
 
 def substitution(text: str) -> str:
