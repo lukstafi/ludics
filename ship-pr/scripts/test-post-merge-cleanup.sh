@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # End-to-end tests for post-merge-cleanup.sh. Every repository lives under one disposable /tmp tree,
 # each case in its own subtree, and the cases run concurrently (-j N; see usage). Runs every case by
-# default; name cases exactly to run only those, or --list to see the names.
+# default; name cases exactly to run only those, or --list to see the names. SHIP_PR_TEST_SHARD=I/N
+# runs part I of N instead (see usage).
 
 set -euo pipefail
 
@@ -5748,6 +5749,77 @@ test_runner_refuses_bad_arguments() {
   echo "PASS: refused arguments exit 1 before any case starts"
 }
 
+test_runner_runs_each_shard_part_once() {
+  # ludics#1529: SHIP_PR_TEST_SHARD=I/N, on a copy whose TESTS are five fakes, so every part of
+  # every N runs in a second. Each fake records its name and the shard variable as its case sees
+  # it: the parts of one N together must record every fake exactly once, each with the variable
+  # unset (a copy of the runner a real case starts must not inherit the outer run's part). Then
+  # every malformed or impossible value, and a shard beside a named case, is refused with exit 1
+  # before any fake runs.
+  local tag="sh$$" copy="$TEST_ROOT/$COPY_DIR" out="$TEST_ROOT/copy.out" record="$TEST_ROOT/ran"
+  local fakes="$TEST_ROOT/fakes.sh" patched rc n i before after want got part value
+  local names="fake_shard_case_a fake_shard_case_b fake_shard_case_c fake_shard_case_d fake_shard_case_e"
+  copy_runner "$copy" "$tag"
+  {
+    # shellcheck disable=SC2016 # the copy expands these, not this case
+    printf '%s\n' 'fake_shard_case() { printf "%s %s\n" "$CASE_NAME" "${SHIP_PR_TEST_SHARD-unset}" >>"$SHARD_RECORD"; echo "PASS: $CASE_NAME ran"; }'
+    for value in $names; do printf '%s\n' "$value() { fake_shard_case; }"; done
+    printf '%s\n' "TESTS=($names)" 'REAL_TESTS=('
+  } >"$fakes"
+  patched=$(awk -v f="$fakes" '$0 == "TESTS=(" && !done { while ((getline l < f) > 0) print l; done = 1; next } { print }' \
+    "$copy/test-post-merge-cleanup.sh")
+  printf '%s\n' "$patched" >"$copy/test-post-merge-cleanup.sh"
+  [ "$("$copy/test-post-merge-cleanup.sh" --list | tr '\n' ' ')" = "$names " ] ||
+    fail "could not plant the fakes in the copy: $("$copy/test-post-merge-cleanup.sh" --list 2>&1)"
+  want=$(for value in $names; do printf '%s unset\n' "$value"; done)
+  for n in 1 2 3 5; do
+    : >"$record"
+    i=0
+    while [ "$i" -lt "$n" ]; do
+      before=$(wc -l <"$record")
+      if run_copy env SHARD_RECORD="$record" SHIP_PR_TEST_SHARD="$i/$n" "$copy/test-post-merge-cleanup.sh" -j 1 \
+        >"$out" 2>&1 </dev/null; then rc=0; else rc=$?; fi
+      [ "$rc" -eq 0 ] || fail "part $i of $n exited $rc, expected 0: $(cat "$out")"
+      after=$(wc -l <"$record")
+      [ $((after - before)) -ge 1 ] || fail "part $i of $n ran no case: $(cat "$out")"
+      # Every Nth case from the Ith, not a contiguous run: the dealing is what spreads TESTS's
+      # slow runner self-cases at its end over the parts (local review).
+      got=$(tail -n "+$((before + 1))" "$record" | sort)
+      part=$(k=0; for value in $names; do [ $((k % n)) -ne "$i" ] || printf '%s unset\n' "$value"; k=$((k + 1)); done)
+      [ "$got" = "$part" ] || fail "part $i of $n ran $(printf '%s\n' "$got" | tr '\n' ' ')- not the cases whose place leaves $i over $n"
+      grep -qx "PASS: part $i of $n of the post-merge cleanup states ($((after - before)) of 5 cases in [0-9]*s, -j 1)" "$out" ||
+        fail "part $i of $n did not close on its part and its count of the cases it ran: $(cat "$out")"
+      i=$((i + 1))
+    done
+    got=$(sort "$record")
+    [ "$got" = "$want" ] || fail "the $n parts did not run every case once, each with the variable unset; they recorded: $got"
+  done
+  # An empty value is unset: the whole list.
+  : >"$record"
+  if run_copy env SHARD_RECORD="$record" SHIP_PR_TEST_SHARD= "$copy/test-post-merge-cleanup.sh" -j 1 \
+    >"$out" 2>&1 </dev/null; then rc=0; else rc=$?; fi
+  [ "$rc" -eq 0 ] && [ "$(sort "$record")" = "$want" ] || fail "an empty SHIP_PR_TEST_SHARD did not run every case: $(cat "$out")"
+  shard_refused() { # <value> <expected message> [case...]
+    local v="$1" msg="$2"
+    shift 2
+    : >"$record"
+    if run_copy env SHARD_RECORD="$record" SHIP_PR_TEST_SHARD="$v" "$copy/test-post-merge-cleanup.sh" -j 1 "$@" \
+      >"$out" 2>&1 </dev/null; then rc=0; else rc=$?; fi
+    [ "$rc" -eq 1 ] || fail "SHIP_PR_TEST_SHARD=$(printf '%q' "$v"): exit $rc, expected 1: $(cat "$out")"
+    grep -qF -- "$msg" "$out" || fail "SHIP_PR_TEST_SHARD=$(printf '%q' "$v"): expected '$msg' in: $(cat "$out")"
+    [ ! -s "$record" ] || fail "SHIP_PR_TEST_SHARD=$(printf '%q' "$v"): a case ran before the refusal: $(cat "$record")"
+  }
+  for value in 1 1/ /2 / a/2 1/2/3 -1/2 ' 0/2' 0x1/2 0/2x 1234567/2 0/1234567; do
+    shard_refused "$value" "FAIL: SHIP_PR_TEST_SHARD wants I/N (part I of N, 0-based), got $(printf '%q' "$value")"
+  done
+  shard_refused 2/2 "FAIL: SHIP_PR_TEST_SHARD part 2 of 2 does not exist (parts are 0..1)"
+  shard_refused 0/0 "FAIL: SHIP_PR_TEST_SHARD part 0 of 0 does not exist"
+  shard_refused 0/6 "FAIL: SHIP_PR_TEST_SHARD cuts 5 cases into 6 parts"
+  shard_refused 0/2 "FAIL: cases are named on the command line (fake_shard_case_a) and SHIP_PR_TEST_SHARD names a part (0/2) — select one way" fake_shard_case_a
+  assert_copy_root_gone "$tag"
+  echo "PASS: the parts of each SHIP_PR_TEST_SHARD N run every case once, and a malformed or impossible part is refused before any case"
+}
+
 test_runner_help_ignores_inherited_pids() {
   # Candidate (6) of ludics-lite#9: RUNNING_PIDS is declared before the EXIT trap is installed, so
   # an exit ahead of the runner (--help here) cannot signal whatever an inherited variable of that
@@ -6098,6 +6170,7 @@ TESTS=(
   test_runner_survives_midrun_rewrite
   test_runner_kills_a_case_past_its_deadline
   test_runner_refuses_bad_arguments
+  test_runner_runs_each_shard_part_once
   test_runner_help_ignores_inherited_pids
   test_runner_refuses_an_unopenable_case_log
   test_runner_keeps_job_control_to_the_spawn
@@ -6125,6 +6198,10 @@ killed and is reported as a failure naming the deadline, with its log, so one
 stalled case cannot hold the suite open until the CI job's own timeout.
 SHIP_PR_TEST_LOG_DIR keeps every case's log and status file in that directory
 instead of under the scratch root, where CI can collect them after a failure.
+
+SHIP_PR_TEST_SHARD=I/N runs part I (0-based) of N: every Nth case of the list,
+starting at the Ith. The parts of one N are every case once. It is refused
+beside named cases, and for I outside 0..N-1 or N above the number of cases.
 USAGE
 }
 
@@ -6200,6 +6277,53 @@ done
 if [ "$SELECTED_COUNT" -eq 0 ]; then
   SELECTED=("${TESTS[@]}")
   SELECTED_COUNT=${#TESTS[@]}
+fi
+
+# SHIP_PR_TEST_SHARD=I/N (ludics#1529) runs part I (0-based, as GitHub's strategy.job-index) of N:
+# the cases whose place in TESTS, counted from 0, leaves I over N. Every Nth case, not a contiguous
+# run as in test-pr-review-lib.sh's shards: TESTS groups its slow runner self-cases at the end, and
+# dealing them out keeps the parts' minutes even. The parts of one N are every case once, so a
+# workflow that runs each I of an N runs the whole suite; windows-git-bash.yml splits this suite
+# that way across two rows. Refused before any case starts: a value other than I/N in digits (six
+# at most a field, read before any arithmetic), I outside 0..N-1, N above the number of cases (a
+# part would run nothing and pass green), and a shard beside cases named on the command line.
+# Empty is unset, as for the other SHIP_PR_* knobs. Read once and unset, so a copy of the runner
+# that a case starts never inherits it. Boundary: it reads the variable and TESTS, nothing else;
+# that every I of an N runs is the workflow's to hold. test_runner_runs_each_shard_part_once pins
+# the parts and the refusals on fakes.
+SHARD="${SHIP_PR_TEST_SHARD:-}"
+unset SHIP_PR_TEST_SHARD
+SHARD_NOTE=""
+if [ -n "$SHARD" ]; then
+  [ "$NAMED" -eq 0 ] || {
+    printf '%s\n' "FAIL: cases are named on the command line (${SELECTED[*]}) and SHIP_PR_TEST_SHARD names a part ($(printf '%q' "$SHARD")) — select one way" >&2
+    exit 1
+  }
+  case "$SHARD" in
+  *[!0-9/]* | */*/* | /* | */ | *[0-9][0-9][0-9][0-9][0-9][0-9][0-9]*) SHARD_N="" ;;
+  */*) SHARD_I=$((10#${SHARD%%/*})) SHARD_N=$((10#${SHARD#*/})) ;;
+  *) SHARD_N="" ;;
+  esac
+  [ -n "$SHARD_N" ] || {
+    printf '%s\n' "FAIL: SHIP_PR_TEST_SHARD wants I/N (part I of N, 0-based), got $(printf '%q' "$SHARD")" >&2
+    exit 1
+  }
+  { [ "$SHARD_N" -ge 1 ] && [ "$SHARD_I" -lt "$SHARD_N" ]; } || {
+    printf '%s\n' "FAIL: SHIP_PR_TEST_SHARD part $SHARD_I of $SHARD_N does not exist (parts are 0..$((SHARD_N - 1)))" >&2
+    exit 1
+  }
+  [ "$SHARD_N" -le "${#TESTS[@]}" ] || {
+    printf '%s\n' "FAIL: SHIP_PR_TEST_SHARD cuts ${#TESTS[@]} cases into $SHARD_N parts — a part with no case would pass green running nothing" >&2
+    exit 1
+  }
+  SELECTED=()
+  shard_k=0
+  while [ "$shard_k" -lt "${#TESTS[@]}" ]; do
+    [ $((shard_k % SHARD_N)) -ne "$SHARD_I" ] || SELECTED+=("${TESTS[$shard_k]}")
+    shard_k=$((shard_k + 1))
+  done
+  SELECTED_COUNT=${#SELECTED[@]}
+  SHARD_NOTE=", part $SHARD_I of $SHARD_N"
 fi
 
 if [ "$JOBS_EXPLICIT" -eq 0 ] && [ -z "$JOBS" ]; then
@@ -6630,10 +6754,12 @@ BOUNDARY_NOTE=""
 [ "$BOUNDARY_COUNT" -eq 0 ] ||
   BOUNDARY_NOTE="$BOUNDARY_COUNT of them stated a platform boundary (SKIP): ${BOUNDARY[*]}"
 if [ "$FAILED_COUNT" -gt 0 ]; then
-  echo "FAIL: $FAILED_COUNT of $SELECTED_COUNT post-merge cleanup states failed in ${SECONDS}s (-j $JOBS${BOUNDARY_NOTE:+; of those that passed, $BOUNDARY_NOTE}): ${FAILED[*]}" >&2
+  echo "FAIL: $FAILED_COUNT of $SELECTED_COUNT post-merge cleanup states failed in ${SECONDS}s (-j $JOBS$SHARD_NOTE${BOUNDARY_NOTE:+; of those that passed, $BOUNDARY_NOTE}): ${FAILED[*]}" >&2
   exit 1
 fi
-if [ "$NAMED" -eq 0 ]; then
+if [ -n "$SHARD_NOTE" ]; then
+  echo "PASS: part $SHARD_I of $SHARD_N of the post-merge cleanup states ($SELECTED_COUNT of ${#TESTS[@]} cases in ${SECONDS}s, -j $JOBS)${BOUNDARY_NOTE:+; $BOUNDARY_NOTE}"
+elif [ "$NAMED" -eq 0 ]; then
   echo "PASS: all post-merge cleanup states ($SELECTED_COUNT cases in ${SECONDS}s, -j $JOBS)${BOUNDARY_NOTE:+; $BOUNDARY_NOTE}"
 else
   echo "PASS: $SELECTED_COUNT selected post-merge cleanup states (${SECONDS}s, -j $JOBS)${BOUNDARY_NOTE:+; $BOUNDARY_NOTE}"

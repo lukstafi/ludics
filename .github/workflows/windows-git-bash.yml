@@ -39,21 +39,24 @@ jobs:
     # scheduled run from 2026-11-03 to 12-05 but two, and THE CAPS (skill-scripts.yml's header)
     # allow 30 at most. Each row runs the steps whose condition names its strategy.job-index, and
     # the rows are balanced on the steps' minutes in dispatch 47525221214, the first run in rows:
-    # cleanup 15.8; lib 15.0 (its copy control runs every case twice), base-lib 0.5; base-drift
-    # 2.4, base-red 1.0, base-settle 1.4, base-verdict 1.5, base-pushless 4.7, rounds 0.7 (11.7);
-    # checks-absent 13.0; the merge suite in two SHIP_PR_TEST_SHARD parts, 13.7 and 13.3 (19-27
-    # whole on the nights of 12-01..12-05); status 12.9; watch 13.1; reply 2.5, retry 2.8,
-    # budget 3.3 and the Python fixtures, 4.0 (12.6); api-contract 12.9. The rows' jobs took
-    # 13.2-19.2 minutes, the 19.2 the lib suite's row while base-drift and base-red shared it.
-    # ceil(1.5 x 16.1) = 25 for the slowest row, cleanup's. A new suite joins the row it fits
-    # in, or a new row: add its index to the matrix, whose size the proof step checks against
-    # the rows the conditions name.
+    # cleanup 15.8; lib 15.0, base-lib 0.5; base-drift 2.4, base-red 1.0, base-settle 1.4,
+    # base-verdict 1.5, base-pushless 4.7, rounds 0.7 (11.7); checks-absent 13.0; the merge suite
+    # in two SHIP_PR_TEST_SHARD parts, 13.7 and 13.3 (19-27 whole on the nights of 12-01..12-05);
+    # status 12.9; watch 13.1; reply 2.5, retry 2.8, budget 3.3 and the Python fixtures, 4.0
+    # (12.6); api-contract 12.9. The rows' jobs took 13.2-19.2 minutes, the 19.2 the lib suite's
+    # row while base-drift and base-red shared it; ceil(1.5 x 16.1) = 25 for the slowest row
+    # then, cleanup's. Since ludics#1529 the lib suite's renamed-copy control, which ran every
+    # case twice (453 s), runs on POSIX only, and cleanup runs in two SHIP_PR_TEST_SHARD parts,
+    # rows 0 and 10. In that PR's dispatch 47693329029 cleanup's parts took 7.1 and 6.5 and the
+    # lib suite 7.4, and the rows' jobs 6.8-16.7 minutes, the 16.7 the watch suite's row (its 13.1
+    # above); 25 stays. A new suite joins the row it fits in, or a new row: add its index to the matrix,
+    # whose size the proof step checks against the rows the conditions name.
     timeout-minutes: 25
     strategy:
       # One red row must not cancel the others into stopped, unjudged ones.
       fail-fast: false
       matrix:
-        row: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+        row: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     defaults:
       run:
         # On a Windows runner `bash` is Git for Windows' bash (C:\Program Files\Git\bin\bash.exe),
@@ -117,23 +120,35 @@ jobs:
       # Every suite step below runs whether or not an earlier suite failed, but only once the
       # proof passed, only in its row, and only the named suite when one was dispatched; a failure
       # names its suite in the run's annotations. Grouped by row.
-      - name: post-merge cleanup
+      - name: post-merge cleanup, part 1 of 2
         # Green here since ludics-lite#338. What this platform cannot express is a stated boundary,
         # never an excluded case: a case prints `SKIP <case>: <the MSYS mechanism>` and the summary
         # line counts and names those cases (7 on the run that landed it: control characters in
         # file names, a directory held as a live process's working directory, a mode bit MSYS does
         # not keep). The suite sets MSYS=winsymlinks:nativestrict itself, so its symlink cases
         # test native links here.
-        id: cleanup
+        id: cleanup_part_1
         # The suite ends on its own here since ludics-lite#337 (its per-case deadline fires under
         # MSYS, and it prints its summary). 846s at -j 4 while 21 cases failed early; 1146s once
         # #338 let them run whole. The cap is the backstop for a runner that stops making
         # progress, not the suite's end, and sits under the job's so the logs step still runs.
+        # Every second case each (SHIP_PR_TEST_SHARD, the suite's usage): whole, the suite took
+        # 15.9 minutes here, near what one row may hold (ludics#1529). The two parts are every
+        # case once.
         timeout-minutes: 22
         if: ${{ !cancelled() && steps.platform.outcome == 'success' && strategy.job-index == 0 && (!inputs.suite || inputs.suite == 'test-post-merge-cleanup.sh') }}
         env:
           SHIP_PR_TEST_LOG_DIR: ${{ runner.temp }}/cleanup-logs
-        run: ship-pr/scripts/test-post-merge-cleanup.sh || { echo '::error title=Git Bash suite failed::test-post-merge-cleanup.sh'; exit 1; }
+          SHIP_PR_TEST_SHARD: 0/2
+        run: ship-pr/scripts/test-post-merge-cleanup.sh || { echo '::error title=Git Bash suite failed::test-post-merge-cleanup.sh, part 1 of 2'; exit 1; }
+      - name: post-merge cleanup, part 2 of 2
+        id: cleanup_part_2
+        timeout-minutes: 22
+        if: ${{ !cancelled() && steps.platform.outcome == 'success' && strategy.job-index == 10 && (!inputs.suite || inputs.suite == 'test-post-merge-cleanup.sh') }}
+        env:
+          SHIP_PR_TEST_LOG_DIR: ${{ runner.temp }}/cleanup-logs
+          SHIP_PR_TEST_SHARD: 1/2
+        run: ship-pr/scripts/test-post-merge-cleanup.sh || { echo '::error title=Git Bash suite failed::test-post-merge-cleanup.sh, part 2 of 2'; exit 1; }
       - name: pr-review fixtures, shared preamble and shadow guard
         if: ${{ !cancelled() && steps.platform.outcome == 'success' && strategy.job-index == 1 && (!inputs.suite || inputs.suite == 'test-pr-review-lib.sh') }}
         run: ship-pr/scripts/test-pr-review-lib.sh || { echo '::error title=Git Bash suite failed::test-pr-review-lib.sh'; exit 1; }
@@ -211,10 +226,10 @@ jobs:
         if: ${{ !cancelled() && steps.platform.outcome == 'success' && strategy.job-index == 9 && (!inputs.suite || inputs.suite == 'test-pr-review-api-contract.sh') }}
         run: ship-pr/scripts/test-pr-review-api-contract.sh || { echo '::error title=Git Bash suite failed::test-pr-review-api-contract.sh'; exit 1; }
       - name: Keep the cleanup suite's per-case logs
-        if: strategy.job-index == 0 && (failure() || cancelled() || steps.cleanup.outcome == 'failure')
+        if: (strategy.job-index == 0 || strategy.job-index == 10) && (failure() || cancelled() || steps.cleanup_part_1.outcome == 'failure' || steps.cleanup_part_2.outcome == 'failure')
         uses: actions/upload-artifact@v4
         with:
-          name: cleanup-logs-git-bash
+          name: cleanup-logs-git-bash-row-${{ strategy.job-index }}
           path: ${{ runner.temp }}/cleanup-logs
           if-no-files-found: ignore
 

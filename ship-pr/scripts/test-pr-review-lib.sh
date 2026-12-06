@@ -122,9 +122,9 @@
 # The copy needs pr-review.sh beside it (TEST_LIB_DIR comes from BASH_SOURCE and HELPER from that)
 # and nothing else: any directory will do, and the name of the copy does not matter, because this
 # file names itself through LIB_BASENAME rather than spelling it. The last control is what keeps
-# that true — it runs a renamed copy for real and holds it to this file's own PASS list, so a name
-# spelled instead of derived fails here rather than under whoever next tries the route
-# (ludics-lite#101). The PASS list alone would not do it: what a refusal SAYS is checked by the
+# that true — it runs a renamed copy for real (on POSIX hosts, ludics#1529) and holds it to this
+# file's own PASS list, so a name spelled instead of derived fails here rather than under whoever
+# next tries the route (ludics-lite#101). The PASS list alone would not do it: what a refusal SAYS is checked by the
 # controls that provoke it, so `assert_refused` matches "$LIB_BASENAME: REFUSING" rather than the
 # bare word, and the renamed inner run is where a re-spelled prefix then fails. `--inner-copy`,
 # which that control passes, is the only argument this file takes — exactly, with no trailing
@@ -2711,6 +2711,13 @@ test_green_count_mutation_is_caught() {
 # the "$LIB_BASENAME: REFUSING" prefix: the copies of those refusals rendered in the renamed run
 # are the only place a re-spelled prefix shows up, and while it matched the bare word, restoring
 # the literal in the early-definition refusal left both runs green through all 19 cases.
+#
+# The full inner run is POSIX only (ludics#1529): under Git Bash it re-ran every case and took 453 s
+# of the lib suite's ~15 minute Windows row. What it holds -- that this file derives its own name
+# rather than spelling it -- does not depend on the platform, and the Ubuntu and macOS runs hold
+# it. There the case says so on a `SKIP` line and still runs the marker's refusals below, which
+# are quick. Boundary: Git for Windows' MSYS2 bash and Cygwin, read from `uname -s` as
+# test-post-merge-cleanup.sh reads them; every other host runs the full inner run.
 test_the_self_test_runs_from_a_renamed_copy() {
   local root copy out err rc want bad
   [ -z "$LIB_INNER_RUN" ] || return 0
@@ -2718,15 +2725,22 @@ test_the_self_test_runs_from_a_renamed_copy() {
   copy="$root/lib-reverted.sh"
   cp "$TEST_LIB_FILE" "$copy"
   cp "$HELPER" "$root/"
-  set +e
-  out=$(bash "$copy" --inner-copy 2>"$root/err")
-  rc=$?
-  set -e
-  err=$(cat "$root/err")
-  assert_eq "$rc" 0 "a renamed copy beside pr-review.sh must run its own controls ($err)"
-  assert_eq "$err" "" "and say nothing on stderr"
-  want=$(printf 'PASS: %s\n' "${tests[@]}"; printf 'PASSED: %s of %s cases\n' "${#tests[@]}" "${#tests[@]}")
-  assert_eq "$out" "$want" "the copy should report every case this file runs, in the same order"
+  case "$(uname -s 2>/dev/null)" in
+  MINGW* | MSYS* | CYGWIN*)
+    printf '%s\n' "SKIP test_the_self_test_runs_from_a_renamed_copy: the full renamed-copy run is POSIX only (ludics#1529); the marker's refusals still run"
+    ;;
+  *)
+    set +e
+    out=$(bash "$copy" --inner-copy 2>"$root/err")
+    rc=$?
+    set -e
+    err=$(cat "$root/err")
+    assert_eq "$rc" 0 "a renamed copy beside pr-review.sh must run its own controls ($err)"
+    assert_eq "$err" "" "and say nothing on stderr"
+    want=$(printf 'PASS: %s\n' "${tests[@]}"; printf 'PASSED: %s of %s cases\n' "${#tests[@]}" "${#tests[@]}")
+    assert_eq "$out" "$want" "the copy should report every case this file runs, in the same order"
+    ;;
+  esac
   # The marker's own guard, shown to refuse rather than assumed to. Reading `$1` alone accepted
   # `--inner-copy typo` — the trailing word ignored, this case skipped, and all 19 PASS lines
   # reported by a run that had silently dropped the one control the typo was meant to refuse.
