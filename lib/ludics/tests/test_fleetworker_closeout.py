@@ -527,7 +527,7 @@ class WorktreeClose(unittest.TestCase):
                 self.assertEqual(rc, 0)
                 self.assertFalse(any(c[:1] in (["status"], ["close"], ["farside-close"]) for c in calls), calls)
                 self.assertIn("; NOTE far-side worktrees in a farside field from before ludics#1558", said)
-                self.assertIn("board set w t 'placements=[...]'", said)
+                self.assertIn("board set w t 'replace_placements=[...]'", said)
                 # The removal after the repair goes back through board close, so the CLI exit gate still stands.
                 self.assertIn("then run board close w t", said)
                 self.assertTrue(any(c[:2] == ["board", "set"] for c in calls), "the row is still set merged")

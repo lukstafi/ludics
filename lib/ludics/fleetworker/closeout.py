@@ -42,7 +42,7 @@ WHAT IT DOES, in this order, each read before any write:
    as a ``NOTE`` on the close line and never fails the close (exit stays 0; close-out's
    ``farside-close`` or a re-run retries it). ``--no-pr`` and unmerged closes remove nothing. A row
    from before ludics#1558 (``boardstore.legacy_farside``: an old ``farside`` text) is unconverted:
-   its close NOTEs the repair (one ``board set ... placements=[...]``, then this close again, whose
+   its close NOTEs the repair (one ``board set ... replace_placements=[...]``, then this close again, whose
    re-run reaches step 7 with the CLI worker's exit gate) and runs neither the CLI worker's
    ``status``/``close`` nor ``farside-close``, which would keep everything on such a row.
 
@@ -509,7 +509,7 @@ def cmd_close(cfg: Config, args: list[str]) -> int:
         # gate (close_worktrees) still stands before it; a --no-pr row's is farside-close, as below.
         after = ['farside-close', wave, '--task', task] if no_pr else ['board', 'close', wave, task]
         note += ("; NOTE far-side worktrees in a farside field from before ludics#1558, which no verb reads: record them with"
-                 f" {shlex.join(['board', 'set', wave, task])} 'placements=[...]' from evidence, then run {shlex.join(after)}")
+                 f" {shlex.join(['board', 'set', wave, task])} 'replace_placements=[...]' from evidence, then run {shlex.join(after)}")
     elif far:
         if no_pr:
             note += f"; NOTE {len(far)} far-side worktree(s): {shlex.join(['farside-close', wave, '--task', task])}"

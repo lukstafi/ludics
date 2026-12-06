@@ -34,18 +34,19 @@ of the row's structured placements, boardstore's THE PLACEMENTS): one comparison
 whatever the legs are named or the wave file says now (it may have changed between two preps; the
 board keeps what each made). A placement's key is the box's fleet name (``transport.fleet_name``:
 ``local`` is this box) and the path NFC-normalized, its leading slashes collapsed to one,
-``os.path.normpath``-ed and case-folded, one key for recorded and proposed paths alike (``place``),
-so a trailing ``/``, a ``//`` root or an NFD spelling a writer recorded (``execution assign`` keeps a
-checkout as given) compares equal to the same directory. What prep itself proposes it spells one
+``os.path.normpath``-ed and case-folded, one key for recorded and proposed paths alike
+(``board.place_key``, shared with farside-close's live-row gate), so a trailing ``/``, a ``//``
+root, a lexical ``..``, a case-only difference or an NFD spelling a writer recorded (``execution
+assign`` keeps a checkout as given) compares equal to the same directory. What prep itself proposes it spells one
 way: it refuses a checkout (the host's or a leg's) that is not canonical (``canonical``:
 ``os.path.normpath`` leaves it as it is, no leading ``//``, Unicode NFC). Each placement is read as
 its writer recorded it, a pair (a blank, a Windows ``C:/src``, anything absolute), and only one on
 this task's boxes is compared at all, so an unrelated row never stops a prep. The one refusal on the
 board's side is a row from before ludics#1558 (boardstore's ``legacy_farside``: a ``farside`` text
 that is not blank or ``none``), on any box: its worktrees cannot be read, so disjointness cannot be
-shown, and the refusal names the repair (one ``board set ... placements=[...]`` from evidence).
+shown, and the refusal names the repair (one ``board set ... replace_placements=[...]`` from evidence).
 Paths are not ``realpath``-ed (most are another box's, and a symlink there cannot be read here).
-Prep writes its row's placements whole, its legs' worktrees (``[]`` with none), through
+Prep writes its new row's placements, its legs' worktrees (``[]`` with none), through
 ``board.placements_field``.
 
 THE WORKER'S KIND AND HOST (a mixed wave). ``--profile <name>`` gives the task one of the wave
@@ -253,8 +254,8 @@ from dataclasses import dataclass, field
 from typing import Any, cast
 
 from ludics import cli, proc
-from ludics.fleetworker.board import placements_field
-from ludics.fleetworker.boardstore import NO_BOARD_EXIT, legacy_farside, placements_of
+from ludics.fleetworker.board import place_key, placements_field, row_placements
+from ludics.fleetworker.boardstore import NO_BOARD_EXIT, legacy_farside
 from ludics.fleetworker.config import Config, in_roster
 from ludics.fleetworker.execution import gh_timeout, listing, records_of
 from ludics.fleetworker.identity import die
@@ -434,18 +435,6 @@ def task_lock(directory: str, task: str, verb: str) -> Generator[None]:
 
 
 REASSIGNMENT_REASON_PROBLEM = "needs a nonblank single line of printable text"
-
-
-def placements(row: dict[str, Any]) -> list[tuple[str, str]]:
-    """THE STAGE (the header): a row's worktrees as ``(box, path)``: ``agent_host=`` with ``worktree=``,
-    and each of the row's structured placements (boardstore's THE PLACEMENTS), as recorded."""
-    fields: Any = row.get("fields")
-    got = cast(dict[str, Any], fields) if isinstance(fields, dict) else {}
-    found: list[tuple[str, str]] = []
-    host, worktree = str(got.get("agent_host", "")), str(got.get("worktree", ""))
-    if host and worktree:
-        found.append((host, worktree))
-    return found + placements_of(row)
 
 
 def canonical(path: str) -> bool:
@@ -854,9 +843,7 @@ def check_board(cfg: Config, prep: Prep) -> None:
                           " (os.path.normpath, no leading //, Unicode NFC); spell it so in the wave file; nothing made")
 
     def place(box: str, path: str) -> tuple[str, str]:
-        """THE STAGE's one comparison key, for recorded and proposed paths alike: the fleet name, and the
-        path NFC-normalized, its leading slashes collapsed to one, ``normpath``-ed and case-folded."""
-        return fleet_name(cfg, box), os.path.normpath(re.sub(r"\A/+", "/", unicodedata.normalize("NFC", path))).casefold()
+        return place_key(cfg, box, path)  # THE STAGE's one comparison key (board.place_key)
 
     if isinstance(doc, dict):
         # THE STAGE (the header): another task's worker or worktree is this one's too.
@@ -880,9 +867,9 @@ def check_board(cfg: Config, prep: Prep) -> None:
                 raise Stop(1, f"WAVE PREP REFUSED {prep.task}: task {other}'s row on the board of {prep.wave.wave} records its"
                               f" far-side worktrees as farside={shlex.quote(old)}, from before ludics#1558, which no verb"
                               " reads; record them with board set " + shlex.join([prep.wave.wave, str(cast(dict[str, Any], row).get("task"))])
-                              + " 'placements=[{\"box\": ..., \"path\": ...}, ...]' from evidence (its worktree=, its prep manifest's"
+                              + " 'replace_placements=[{\"box\": ..., \"path\": ...}, ...]' from evidence (its worktree=, its prep manifest's"
                               " legs, the registry's checkouts for its worker), then prep again; nothing made")
-            for box, path in placements(cast(dict[str, Any], row)):
+            for box, path in row_placements(row):
                 if fleet_name(cfg, box) not in hosts:
                     continue  # another box's placement: read and compared only on its own box
                 if place(box, path) in mine:

@@ -22,15 +22,16 @@ from typing import Any
 from unittest import mock
 
 from ludics import agy, cli, proc
-from ludics.fleetworker import farside, gate, preflight, revision, takeover, tally, wave, wavedecide, wavedefaults, wavedrive, wavelaunch, waveloop, waveprep, wavereview, waveunprep, workers
-from ludics.fleetworker.board import placements_field
+from ludics.fleetworker import boardstore, farside, gate, preflight, revision, takeover, tally, wave, wavedecide, wavedefaults, wavedrive, wavelaunch, waveloop, waveprep, wavereview, waveunprep, workers
 from ludics.fleetworker.boardstore import NO_BOARD_EXIT
 from ludics.fleetworker.supervision import confirms_line, converge_line, converge_note, listed_line
 from ludics.fleetworker.config import Config, load_config
 from ludics.fleetworker.transport import UNREACHABLE, Done
 from ludics.fleetworker.wavebrief import Part, cmd_render, render
 from ludics.prreview.state import PR_FEED_FILTER
+from ludics.fleetworker.board import payload_of as board_payload_of
 from ludics.tests.fake import Answer, FakeTool, When
+from ludics.tests.test_fleetworker_registry import supply_facts
 
 SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "issue-wave", "scripts", "fleet-worker.sh")
 A, B, C = "a" * 40, "b" * 40, "c" * 40
@@ -143,6 +144,19 @@ class WaveFile(unittest.TestCase):
 def placed(*pairs: tuple[str, str]) -> list[dict[str, str]]:
     """A row's placements as the store keeps them (boardstore's THE PLACEMENTS, ludics#1558)."""
     return [{"box": box, "path": path} for box, path in pairs]
+
+
+def placed_in(call: list[str]) -> list[dict[str, str]] | None:
+    """The placements one captured ``board set`` call records, decoded here (never by the production
+    emitter): its one ``placements=`` word's JSON, None when it has none; a ``farside=`` or a second
+    placements word fails the test."""
+    words = [w for w in call if w.startswith(("placements=", "replace_placements=", "farside="))]
+    assert len(words) <= 1 and not any(w.startswith("farside=") for w in words), call
+    if not words:
+        return None
+    key, _, value = words[0].partition("=")
+    assert key == "placements", call
+    return json.loads(value)
 
 
 def git(*args: str) -> str:
@@ -444,8 +458,9 @@ class Prep(WaveDirCase):
         self.assertEqual(board[2:6], ["--create", "--new-row", "wv", "t42"])
         for want in ("issue=o/up#42", f"worktree={wt}", "exec_hosts=mac,gpu-box", "state=pending", "requests=none",
                      "standing=wv-t42-mac-iterate wv-t42-gpu-box-iterate", "planning=paired+critique",
-                     f"plan_dir={self.dir}/state/plans/wv-42", placements_field([("gpu-box", "/home/u/repo-worktrees/w1-42-gpu")])):
+                     f"plan_dir={self.dir}/state/plans/wv-42"):
             self.assertIn(want, board)
+        self.assertEqual(placed_in(board), placed(("gpu-box", "/home/u/repo-worktrees/w1-42-gpu")))
         self.assertFalse(any(f.startswith("agent=") for f in board), "prep never names the agent")
         with open(os.path.join(self.wavedir, "briefs", "brief-t42.md")) as f:
             brief = f.read()
@@ -686,9 +701,9 @@ class Prep(WaveDirCase):
             self.assertIn(f"worktree {wt} branch claude/{worker}", out)
             self.assertEqual(git("-C", wt, "branch", "--show-current"), f"claude/{worker}")
             board = self.shim_calls[-1]
-            for want in (f"worker={worker}", f"plan_dir={self.dir}/state/plans/wv-147-{stage}", "issue=o/up#147",
-                         placements_field([("gpu-box", f"/home/u/repo-worktrees/{worker}-gpu")])):
+            for want in (f"worker={worker}", f"plan_dir={self.dir}/state/plans/wv-147-{stage}", "issue=o/up#147"):
                 self.assertIn(want, board)
+            self.assertEqual(placed_in(board), placed(("gpu-box", f"/home/u/repo-worktrees/{worker}-gpu")))
             with open(os.path.join(self.wavedir, "prep", f"{task}.json")) as f:
                 manifest = json.load(f)
             self.assertEqual((manifest["stage"], manifest["worker"], manifest["launch"]["branch"], manifest["launch"]["number"]),
@@ -764,7 +779,7 @@ class Prep(WaveDirCase):
                 self.assertEqual(rc, 1)
                 self.assertIn(f"WAVE PREP REFUSED t42c: task t42's row on the board of wv records its far-side worktrees as"
                               f" farside={shlex.quote(old)}, from before ludics#1558", out)
-                self.assertIn("board set wv t42 'placements=[", out)
+                self.assertIn("board set wv t42 'replace_placements=[", out)
                 self.assertEqual(self.shim_calls, [], out)
         # What the writers record stops nothing unrelated: on this task's own box, a trailing /, a // root and an
         # NFD spelling of other directories, and a path one blank away from this task's; on other boxes, a
@@ -809,8 +824,7 @@ class Prep(WaveDirCase):
         with self.world():
             rc, out, err = self.prep("t42b", "--issue", "42", "--stage", "x", "--base", "main", "--legs", "gpu-box")
         self.assertEqual(rc, 0, out + err)
-        self.assertIn(placements_field([("gpu-box", "/home/u/team repo-worktrees/w1-42-x-gpu")]), self.shim_calls[-1])
-        self.assertFalse(any(word.startswith("farside=") for word in self.shim_calls[-1]))
+        self.assertEqual(placed_in(self.shim_calls[-1]), placed(("gpu-box", "/home/u/team repo-worktrees/w1-42-x-gpu")))
 
     def test_a_stage_outside_its_grammar_or_on_a_legs_name_refuses(self) -> None:
         """THE STAGE's disjoint names: no case-only twin, no hyphen (``42-a-b`` is stage a's leg b, or
@@ -1629,10 +1643,9 @@ class MixedWave(WaveDirCase):
                                       "--status", launch[launch.index("--status") + 1],
                                       "--", "-m", "gpt-6.1-sol", "-c", "model_reasoning_effort=medium"])
             self.assertEqual(leg, ["execution", "run", f"{self.wavedir}/reserve/t42-gpu.json"])
-            self.assertEqual(board, ["board", "set", "wv", "t42", "worktree=/home/u/repo-worktrees/w1-42", "state=launched",
-                                     "standing=wv-t42-far-iterate wv-t42-gpu-box-iterate", "exec_hosts=far,gpu-box",
-                                     placements_field([("far", "/home/u/repo-worktrees/w1-42"),
-                                                       ("gpu-box", "/home/u/repo-worktrees/w1-42-gpu")])])
+            self.assertEqual(board[:-1], ["board", "set", "wv", "t42", "worktree=/home/u/repo-worktrees/w1-42", "state=launched",
+                                          "standing=wv-t42-far-iterate wv-t42-gpu-box-iterate"])
+            self.assertEqual(placed_in(board), placed(("far", "/home/u/repo-worktrees/w1-42"), ("gpu-box", "/home/u/repo-worktrees/w1-42-gpu")))
             self.assertTrue(out.endswith("WAVE LAUNCH t42: launched far/w1-42 worktree /home/u/repo-worktrees/w1-42"
                                          " standing wv-t42-far-iterate wv-t42-gpu-box-iterate\n"), out)
             self.assertIn("LAUNCHED far/w1-42", out)
@@ -1773,9 +1786,9 @@ class MixedWave(WaveDirCase):
             self.assertIn("WAVE LAUNCH NOTE t42: the standing leg on gpu-box is not reserved (execution run exit 1)", out)
             self.assertIn("WAVE LAUNCH NOTE t42: the row is not set (board set exit 4): worktree=/home/u/repo-worktrees/w1-42"
                           " state=launched standing=wv-t42-far-iterate", out)
-            self.assertIn("exec_hosts=far", self.shim_calls[-1])
-            self.assertIn(placements_field([("far", "/home/u/repo-worktrees/w1-42")]), self.shim_calls[-1],
-                          "a leg whose reservation failed is no placement")
+            self.assertFalse(any(w.startswith("exec_hosts=") for w in self.shim_calls[-1]), "launch leaves exec_hosts to prep and assign")
+            self.assertEqual(placed_in(self.shim_calls[-1]), placed(("far", "/home/u/repo-worktrees/w1-42")),
+                             "a leg whose reservation failed adds no placement")
             self.assertEqual(self.manifest()["done"][-1], "launched far/w1-42", "the worker runs: the launch is recorded")
 
     def test_lease_loss_after_startup_records_the_worker(self) -> None:
@@ -1858,7 +1871,7 @@ class MixedWave(WaveDirCase):
             self.assertEqual(self.start()[0], 0)
         board = self.shim_calls[-1]
         self.assertIn("worktree=/actual/wt", board)
-        self.assertIn(placements_field([("far", "/actual/wt")]), board)
+        self.assertEqual(placed_in(board), placed(("far", "/actual/wt")))
 
     def test_launch_result_requires_identity_and_never_falls_back_to_human_output(self) -> None:
         with self.world():
@@ -1883,7 +1896,7 @@ class MixedWave(WaveDirCase):
                     self.result = dict(worker="w1-42", host="far", session="sid", worktree=path)
                     self.assertEqual(self.start()[0], 0)  # ludics#1558: the placement keeps the path whole
                     self.assertIn("worktree=" + path, self.shim_calls[-1])
-                    self.assertIn(placements_field([("far", path)]), self.shim_calls[-1])
+                    self.assertEqual(placed_in(self.shim_calls[-1]), placed(("far", path)))
                     self.assertEqual(self.manifest()["worktree"], path)
                     with open(os.path.join(self.wavedir, "prep", "t42.json"), "w") as output:
                         json.dump(original, output)
@@ -1908,10 +1921,58 @@ class MixedWave(WaveDirCase):
         self.assertEqual(rc, 0, out)
         self.assertNotIn("NOTE", out)
         self.assertIn("worktree=/actual/wt old", self.shim_calls[-1])
-        word = placements_field([("far", "/actual/wt old"), ("gpu-box", "/home/u/repo-worktrees/w1-42-gpu")])
-        self.assertIn(word, self.shim_calls[-1])
-        self.assertEqual(json.loads(word.partition("=")[2]), placed(("far", "/actual/wt old"), ("gpu-box", "/home/u/repo-worktrees/w1-42-gpu")))
+        self.assertEqual(placed_in(self.shim_calls[-1]), placed(("far", "/actual/wt old"), ("gpu-box", "/home/u/repo-worktrees/w1-42-gpu")))
         self.assertEqual(self.manifest()["done"][-1], "launched far/w1-42")
+
+    def replay(self, root: str, *calls: list[str]) -> None:
+        """Apply captured ``board set`` calls to a real store under ``root``, as the shim would."""
+        for call in calls:
+            action, payload = board_payload_of(call[1:])
+            supply_facts()
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(boardstore.run(["-", root, action, "coord", json.dumps(payload)]), 0, call)
+
+    def test_launch_keeps_an_assignment_made_between_prep_and_launch(self) -> None:
+        """ludics#1558 (review): launch's row write UNIONS its worktree and reserved legs into the row, so a
+        checkout ``execution assign`` recorded after prep stays, with its host; a prepared leg whose
+        reservation failed adds nothing; and a row prepped before ludics#1558 keeps its old text for its
+        explicit repair. Replayed through the real store from the calls prep and launch made."""
+        root = tempfile.mkdtemp(prefix="ludics-launch-store.")
+        self.addCleanup(shutil.rmtree, root)
+        with self.world():
+            self.assertEqual(self.prep("t42", "--base", "main", "--profile", "sol", "--host", "far", "--legs", "gpu-box")[0], 0)
+            prepped = next(c for c in self.shim_calls if c[:2] == ["board", "set"])
+            self.shim_rc = {"execution run": 1}
+            assert self.result is not None
+            self.result["worktree"] = "/actual/wt old"
+            rc, out, _ = self.start()
+        self.assertEqual(rc, 3, out)  # the leg not reserved is the note
+        launched = self.shim_calls[-1]
+        self.replay(root, prepped)
+        supply_facts()
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(boardstore.run(["-", root, "placement", "coord", json.dumps(
+                {"wave": "wv", "worker": "w1-42", "host": "rog", "checkout": "/extra"})]), 0)
+        self.replay(root, launched)
+        with open(os.path.join(root, "boards", "wv.json")) as f:
+            row = json.load(f)["tasks"][0]
+        self.assertEqual(row["placements"], placed(("gpu-box", "/home/u/repo-worktrees/w1-42-gpu"), ("rog", "/extra"),
+                                                   ("far", "/actual/wt old")))
+        self.assertEqual(row["fields"]["exec_hosts"], "far,gpu-box,rog")
+        self.assertEqual((row["fields"]["worktree"], row["fields"]["state"]), ("/actual/wt old", "launched"))
+        # The same launch on a row from before ludics#1558 keeps the old text: only a stated list retires it.
+        path = os.path.join(root, "boards", "wv.json")
+        with open(path) as f:
+            doc = json.load(f)
+        doc["tasks"][0]["fields"]["farside"] = "gpu-box:/home/u/repo-worktrees/w1-42-gpu"
+        del doc["tasks"][0]["placements"]
+        with open(path, "w") as f:
+            json.dump(doc, f)
+        self.replay(root, launched)
+        with open(path) as f:
+            row = json.load(f)["tasks"][0]
+        self.assertEqual((row["fields"]["farside"], row["placements"]),
+                         ("gpu-box:/home/u/repo-worktrees/w1-42-gpu", placed(("far", "/actual/wt old"))))
 
     def test_launch_refuses_a_worktree_on_the_host_that_is_not_preps(self) -> None:
         with self.world():
@@ -1957,7 +2018,7 @@ class MixedWave(WaveDirCase):
                                                               "--status", launch[launch.index("--status") + 1],
                                       "--", "-m", "gpt-6.1-sol", "-c", "model_reasoning_effort=medium"])
             self.assertEqual(leg, ["execution", "run", f"{self.wavedir}/reserve/t42-gpu.json"])
-            self.assertIn(placements_field([("far", "/home/u/repo-worktrees/w1-42"), ("gpu-box", "/home/u/repo-worktrees/w1-42-gpu")]), board)
+            self.assertEqual(placed_in(board), placed(("far", "/home/u/repo-worktrees/w1-42"), ("gpu-box", "/home/u/repo-worktrees/w1-42-gpu")))
             self.assertEqual(self.far_calls, [["far", "/home/u/wave-scratch/wv/t42/runs"]])
 
     def test_launch_refuses_another_waves_manifest_one_with_no_record_and_one_with_no_base_branch(self) -> None:

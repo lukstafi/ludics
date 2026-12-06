@@ -619,7 +619,7 @@ sys.exit(rc)
                     {"box": "rog", "path": "C:/wt"}]
         with contextlib.redirect_stdout(io.StringIO()):
             boardstore.main(["-", self.dir, "set", "coord", json.dumps({"wave": "w", "task": "t42",
-                "fields": [["placements", json.dumps(repaired)]]})])
+                "fields": [["replace_placements", json.dumps(repaired)]]})])
         with open(path) as stream:
             row = json.load(stream)["tasks"][0]
         self.assertEqual((row["fields"].get("farside"), row["placements"]), (None, repaired))

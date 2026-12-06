@@ -45,10 +45,12 @@ WHAT IT DOES, in this order:
 5. Each leg's standing reservation (``execution run`` of the payload prep wrote), on the far-side
    worktree a leg will make.
 6. The row: ``worktree`` (the path launch made, read from its structured result), ``state=launched``,
-   ``standing`` and ``exec_hosts`` naming what was reserved, and its ``placements`` (boardstore's THE
-   PLACEMENTS), replaced whole by the worker's own host/worktree plus each reserved leg, every path
-   exactly as recorded (a blank, a tab, a newline included: ludics#1558). The worker path is read
-   from the JSON result; its host is the prepared host passed to launch.
+   ``standing`` naming what was reserved, and its ``placements`` (boardstore's THE PLACEMENTS): the
+   worker's own host/worktree plus each reserved leg UNIONED into what the row holds, every path
+   exactly as recorded (a blank, a tab, a newline included: ludics#1558). A union, and no
+   ``exec_hosts`` write, so a checkout ``execution assign`` recorded between prep and launch, and
+   its host, stay; a pre-#1558 ``farside`` text stays too, for its explicit repair. The worker path
+   is read from the JSON result; its host is the prepared host passed to launch.
 7. The manifest records the launch.
 
 THE RECOVERY BOUNDARY. JSON strings preserve paths including whitespace and Unicode separators.
@@ -346,8 +348,8 @@ def launched_locked(
             if rc == LEASE_LOST_STATUS:
                 lost_lease = True
                 break
-    # THE PLACEMENTS (boardstore's header): the worker's actual worktree and each reserved leg's, the
-    # row's list stated whole, exactly as recorded. Every pair has the shape already (the result's
+    # THE PLACEMENTS (boardstore's header): the worker's actual worktree and each reserved leg's,
+    # unioned into the row's list (an assignment since prep stays), exactly as recorded. Every pair has the shape already (the result's
     # check above, prep's legs); past step 4 nothing stops the verb, so a refusal is a NOTE all the same.
     try:
         placed = [placements_field([(record.host, worktree), *((leg.box, leg.worktree) for leg in reserved)])]
@@ -359,7 +361,7 @@ def launched_locked(
         notes.append("the lease was lost after startup; reconcile the remaining legs and the board row")
     else:
         rc = run([*command, "board", "set", record.wave, task, f"worktree={worktree}", "state=launched", f"standing={standing}",
-                  f"exec_hosts={','.join([record.host, *(leg.box for leg in reserved)])}", *placed],
+                  *placed],
                  stdout_to_stderr=True).rc
         if rc != 0:
             notes.append(f"the row is not set (board set exit {rc}): worktree={worktree} state=launched standing={standing}")

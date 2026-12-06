@@ -618,6 +618,40 @@ class Near(unittest.TestCase):
         self.assertEqual(self.held([self.row("t1", spaced), self.row("t2", spaced, state="reviewing")])[0],
                          "a row that is not done names it too")
 
+    def test_a_live_row_protects_every_spelling_of_its_worktrees_and_its_own_worktree(self) -> None:
+        """The live-row gate reads what prep reads (board.row_placements: a row's agent_host with worktree,
+        and its placements) under prep's one key (board.place_key), so another spelling of one directory
+        a live row names -- a ``.``, a ``//``, a lexical ``..``, a leading ``//``, a case-only difference,
+        NFD -- keeps the merged row's worktree, under --task too, and the box is never asked."""
+        merged = self.row("t1", [("rog", "/srv/team wt")])
+        cafe = self.row("t1", [("rog", "/srv/caf\u00e9")])
+        for other, done in (
+                ({"task": "t2", "fields": {"state": "reviewing", "agent_host": "rog", "worktree": "/srv/team wt"}}, merged),
+                ({"task": "t2", "fields": {"state": "reviewing", "agent_host": "rog", "worktree": "/srv/./team wt"}}, merged),
+                (self.row("t2", [("rog", "/srv/./team wt")], state="reviewing"), merged),
+                (self.row("t2", [("rog", "/srv//team wt")], state="reviewing"), merged),
+                (self.row("t2", [("rog", "//srv/team wt")], state="reviewing"), merged),
+                (self.row("t2", [("rog", "/srv/Team WT/")], state="reviewing"), merged),
+                (self.row("t2", [("rog", "/srv/cafe\u0301")], state="reviewing"), cafe),
+                (self.row("t2", [("local", "/srv/sub/../../srv/team wt")], state="reviewing"),
+                 self.row("t1", [("mac", "/srv/team wt")]))):
+            with self.subTest(other=other):
+                self.assertIn(self.held([done, other])[0], ("a row that is not done names it too",
+                                                          "a row that is not done names a path with .. on mac, which cannot"
+                                                          " be compared lexically"))
+                rc, said, _, boxes = self.run_verb(["w", "--task", "t1"], self.board(done, other))
+                self.assertEqual((rc, boxes.call_count), (3, 0), said)
+        # A live path with a ``..`` that does not even resolve lexically to it keeps every worktree on its box,
+        # and only there.
+        dots = self.row("t2", [("rog", "/link/../elsewhere")], state="reviewing")
+        self.assertIn("names a path with .. on rog", self.held([merged, dots])[0])
+        self.assertEqual(self.held([self.row("t1", [("mac", "/srv/team wt")]), dots])[0], "")
+        # A done row's own worktree protects nothing, and a merely similar path is no other spelling.
+        for other in (self.row("t2", [("rog", "/srv/team wt")]), self.row("t2", [("rog", "/srv/team wt2")], state="reviewing"),
+                      self.row("t2", [("mac", "/srv/team wt")], state="reviewing")):
+            with self.subTest(other=other):
+                self.assertEqual(self.held([merged, other])[0], "")
+
     def test_an_outstanding_record_keeps_it_by_each_way_it_can_refer_to_it(self) -> None:
         row = self.row(standing="s1", requests="r1", worker="wk")
         for rec in (record("s1", worker="z", wave="z"), record("r1", worker="z", wave="z", host="mac"),
@@ -647,7 +681,7 @@ class Near(unittest.TestCase):
         words = self.plan([self.row("t9", [], farside=old)])
         self.assertEqual([(w.text, w.box, w.path) for w in words], [(f"farside={old}", "", "")])
         self.assertIn("from before ludics#1558", words[0].held)
-        self.assertIn("placements=", words[0].held)
+        self.assertIn("replace_placements=", words[0].held)
         mixed = self.plan([self.row("t9", [("rog", "/h/wts/w7")], farside=old)])
         self.assertEqual([w.text for w in mixed], [f"farside={old}", "rog:/h/wts/w7"])
         self.assertIn("also holds a farside field", mixed[1].held)

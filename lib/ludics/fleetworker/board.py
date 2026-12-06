@@ -7,8 +7,9 @@ Its header is the contract: the document, what it accepts, and the markdown view
 
   board set [--create] [--new-row] <wave> <task> <key=value>...   a task's row (lease); a task with
                                                       no row yet refuses without ``--new-row``;
-                                                      ``placements=<JSON array>`` replaces the row's
-                                                      far-side worktrees (THE PLACEMENTS, below)
+                                                      ``placements=<JSON array>`` adds to the row's
+                                                      far-side worktrees, ``replace_placements=``
+                                                      states them whole (THE PLACEMENTS, below)
   board spawned <wave> <task> --agent <id> --transport <t> [--model <m>] [--launch-id <id>]
                                                       records a spawn on an existing row (lease);
                                                       replaying a recorded launch-attempt ID with
@@ -35,11 +36,15 @@ Its header is the contract: the document, what it accepts, and the markdown view
 
 THE PLACEMENTS (ludics#1558; boardstore.py's header is the contract). A row's far-side worktrees
 are a structured ``placements`` array of ``{"box", "path"}`` objects beside its fields, never a
-string to split. ``set`` takes the reserved pair ``placements=<JSON array>``, which replaces the
-array whole (``placements=[]``: none), and refuses the old key ``farside``. ``placements_field`` is
-the one near-side emitter of that pair, for ``wave prep`` and ``wave launch`` alike; a coordinator
-recording or repairing a row by hand writes the same pair, for example
-``'placements=[{"box": "rog", "path": "/home/u/repo-worktrees/w-1-gpu"}]'``.
+string to split. ``set`` takes the reserved pair ``placements=<JSON array>``, which unions its pairs
+into the array (so no write erases one another writer recorded), or ``replace_placements=<JSON
+array>``, which states the whole array (``[]``: none) and retires a row's pre-#1558 ``farside``
+text; it refuses the old key ``farside``. ``placements_field`` is the one near-side emitter of the
+union, for ``wave prep`` and ``wave launch`` alike; a coordinator adding a worktree by hand writes
+the same pair, for example ``'placements=[{"box": "rog", "path": "/home/u/repo-worktrees/w-1-gpu"}]'``,
+and repairs or corrects a row with ``replace_placements``. ``place_key`` is the one comparison of
+two placements (prep's collision check and farside-close's live-row gate), and ``row_placements``
+the one reading of a row's worktrees for it: its ``agent_host`` with ``worktree``, and its array.
 ``record_placement`` is assign's internal writer: the store unions a requested host/checkout
 into the unique worker row's array under the lease lock (boardstore.py's placement contract).
 ``forget_row`` is ``wave unprep``'s: the store removes a task's row only while it is the given
@@ -68,6 +73,9 @@ and a retried first write must be.
 """
 
 import json
+import os
+import re
+import unicodedata
 
 from typing import Any, cast
 
@@ -78,7 +86,7 @@ from ludics.fleetworker.farside import FLEET_PYTHON
 from ludics.fleetworker.identity import check_identity, coordinator_id, die, my_token
 from ludics.fleetworker.lease import LEASE_LOST_STATUS, lease_mutation
 from ludics.fleetworker.takeover import DONE_STATES, LIVE_STATES, board_document, cmd_takeover, phase_of, row_state, state_word
-from ludics.fleetworker.transport import Done, PAYLOAD_ON_FD, err, prelude, run_on, shipped_python
+from ludics.fleetworker.transport import Done, PAYLOAD_ON_FD, err, fleet_name, prelude, run_on, shipped_python
 
 SPAWNED_USAGE = "board spawned <wave> <task> --agent <id> --transport <t> [--model <m>] [--launch-id <id>]"
 SPAWNED_FLAGS = {
@@ -109,6 +117,25 @@ def store_command(raw: str) -> str:
     with open(boardstore.__file__, encoding="utf-8") as f:
         source = f.read()
     return shipped_python(FIND_PYTHON, source, "FLEET_BOARD_PY", raw)
+
+
+def place_key(cfg: Config, box: str, path: str) -> tuple[str, str]:
+    """THE PLACEMENTS' one comparison key (the header), for recorded and proposed paths alike: the
+    box's fleet name, and the path NFC-normalized, its leading slashes collapsed to one,
+    ``os.path.normpath``-ed and case-folded, so a trailing ``/``, a ``//`` root, a ``.``, a lexical
+    ``..``, an NFD spelling and a case-only difference (a case-insensitive volume) compare equal. A
+    ``..`` through a symlink is past it: farside-close treats a live path holding one as naming
+    every path on its box."""
+    return fleet_name(cfg, box), os.path.normpath(re.sub(r"\A/+", "/", unicodedata.normalize("NFC", path))).casefold()
+
+
+def row_placements(row: Any) -> list[tuple[str, str]]:
+    """A row's worktrees for THE PLACEMENTS' comparison: ``agent_host=`` with ``worktree=`` (its
+    worker's own, a native worker's included), then each of its structured placements."""
+    fields: Any = cast(dict[str, Any], row).get("fields") if isinstance(row, dict) else None
+    got = cast(dict[str, Any], fields) if isinstance(fields, dict) else {}
+    host, worktree = str(got.get("agent_host", "")), str(got.get("worktree", ""))
+    return ([(host, worktree)] if host and worktree else []) + boardstore.placements_of(row)
 
 
 def placements_field(pairs: list[tuple[str, str]]) -> str:

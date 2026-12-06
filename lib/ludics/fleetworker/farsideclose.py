@@ -29,8 +29,11 @@ be read for the gate below. A done unconverted row that is not selected stops no
 
 THE GATES, in order; the first that fails keeps the worktree, and says why.
   - The row is done: its ``state`` is a done word (``takeover.DONE_STATES``). An unreadable or live
-    state keeps it. A worktree a not-done row also names is kept, and so is every worktree while a
-    not-done row is unconverted (WHAT IT READS).
+    state keeps it. A worktree a not-done row also names is kept: its ``agent_host`` with
+    ``worktree`` or one of its placements (``board.row_placements``), compared by prep's one key
+    (``board.place_key``: fleet name, NFC, ``//`` collapsed, ``normpath``, case-folded), and a live
+    path holding a ``..`` keeps every worktree on its box. So is every worktree while a not-done
+    row is unconverted (WHAT IT READS).
   - No outstanding reservation refers to it: no record short of ``concluded`` is named by the row's
     ``standing`` or ``requests``, or carries the row's ``worker`` in this wave, or has this box as its
     execution host and a recorded checkout at or under the path. The registry is read once, first; a
@@ -139,6 +142,7 @@ from dataclasses import dataclass
 from typing import Any, cast
 
 from ludics import cli
+from ludics.fleetworker.board import place_key, row_placements
 from ludics.fleetworker.boardstore import legacy_farside, placements_of
 from ludics.fleetworker.config import Config, fetch_timeout_s
 from ludics.fleetworker.execution import field, jq_text, listing, recorded_checkout, records_of
@@ -349,6 +353,7 @@ class Row:
     fields: dict[str, str]
     placements: list[tuple[str, str]]
     legacy: str  # boardstore.legacy_farside: "" for a converted row or one with nothing
+    named: list[tuple[str, str]]  # board.row_placements: what the live-row gate protects for a row not done
 
 
 # WHAT IT READS (the header): characters a path may not hold, the far side's ``$(...)`` among them.
@@ -367,10 +372,9 @@ def judge(cfg: Config, box: str, path: str) -> tuple[str, str]:
     return fleet_name(cfg, box), ""
 
 
-def key_of(cfg: Config, box: str, path: str) -> tuple[str, str]:
-    """A placement as the row gate compares it: the box's fleet name, no trailing ``/``."""
-    named, why = judge(cfg, box, path)
-    return (box, path) if why else (named, path.rstrip("/"))
+def dotted(path: str) -> bool:
+    """A path with a ``..`` component, which no lexical key can place (a symlink may stand before it)."""
+    return ".." in re.split(r"[/\\]", path)
 
 
 def shown(text: str) -> str:
@@ -388,7 +392,7 @@ def rows_of(doc: dict[str, Any]) -> list[Row]:
         cell = cast(dict[str, Any], row)
         raw = cell.get("fields")
         fields = {str(k): str(v) for k, v in cast(dict[Any, Any], raw).items()} if isinstance(raw, dict) else {}
-        rows.append(Row(str(cell.get("task")), fields, placements_of(cell), legacy_farside(fields)))
+        rows.append(Row(str(cell.get("task")), fields, placements_of(cell), legacy_farside(fields), row_placements(cell)))
     return rows
 
 
@@ -443,7 +447,7 @@ def observations(cfg: Config, records: list[dict[str, Any]], wave: str, fields: 
                          and re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", sha)}))
 
 
-REPAIR = ("record its worktrees with board set <wave> <task> 'placements=[{\"box\": ..., \"path\": ...}, ...]'"
+REPAIR = ("record its worktrees with board set <wave> <task> 'replace_placements=[{\"box\": ..., \"path\": ...}, ...]'"
           " from evidence (its worktree=, its prep manifest's legs, the registry's checkouts for its worker),"
           " then run again")
 
@@ -451,8 +455,12 @@ REPAIR = ("record its worktrees with board set <wave> <task> 'placements=[{\"box
 def plan(cfg: Config, wave: str, rows: list[Row], chosen: list[str], records: list[dict[str, Any]]) -> list[Word]:
     """The chosen rows' placements, each with what the near side's gates found (THE GATES' first two,
     and WHAT IT READS' unconverted rows)."""
-    live = {key_of(cfg, box, path) for row in rows if not row_done(row.fields) for box, path in row.placements}
-    opaque = [row.task for row in rows if row.legacy and not row_done(row.fields)]
+    # THE GATES' live-row gate: every worktree a row not done names (its own worktree and its
+    # placements), under prep's one comparison key, a live path with a ``..`` naming its whole box.
+    live_rows = [row for row in rows if not row_done(row.fields)]
+    live = {place_key(cfg, box, path) for row in live_rows for box, path in row.named}
+    unplaced = {fleet_name(cfg, box) for row in live_rows for box, path in row.named if dotted(path)}
+    opaque = [row.task for row in live_rows if row.legacy]
     out: list[Word] = []
     for row in rows:
         if chosen and row.task not in chosen:
@@ -467,8 +475,10 @@ def plan(cfg: Config, wave: str, rows: list[Row], chosen: list[str], records: li
                 why = f"its row also holds a farside field from before ludics#1558: {REPAIR}"
             if not why and not row_done(fields):
                 why = f"the row's state is not a done word ({fields.get('state', fields.get('status', 'none'))})"
-            if not why and key_of(cfg, box, path) in live:
+            if not why and place_key(cfg, box, path) in live:
                 why = "a row that is not done names it too"
+            if not why and named in unplaced:
+                why = f"a row that is not done names a path with .. on {named}, which cannot be compared lexically"
             if not why and opaque:
                 why = (f"task(s) {' '.join(shown(t) for t in opaque)}, not done, hold a farside field from before"
                        " ludics#1558, which cannot be read for this gate: repair those rows, then run again")

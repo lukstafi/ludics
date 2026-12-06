@@ -31,10 +31,11 @@ as ``registry.py``'s header states it for the registry; any other word is the pa
         ``new_row`` is true, when it joins the table's end (#1114: a task typed wrong, ``2032`` for
         ``t2032``, made an empty second row each time); the refusal names the nearest task the
         board has. ``new_row`` on a task that has its row is no refusal, as ``create`` is none on
-        a board that exists. The pair ``placements`` is reserved: its value is a JSON array that
-        REPLACES the row's placements (THE PLACEMENTS, below), validated whole before anything is
-        written, and the same write removes the row's legacy ``farside`` field. The key ``farside``
-        refuses: far-side worktrees are ``placements`` now (ludics#1558).
+        a board that exists. Two pairs are reserved, each a JSON array validated whole before anything
+        is written (THE PLACEMENTS, below): ``placements`` UNIONS its pairs into the row's
+        placements, and ``replace_placements`` REPLACES them and removes the row's legacy
+        ``farside`` field in the same write; a set names at most one of the two. The key ``farside``
+        refuses: far-side worktrees are placements now (ludics#1558).
         A write of ``planner`` or ``planner_effort`` takes the existing paired row's
         ``plan_dir`` as a guard: give the same value in the write. Changing the directory
         or setting a mode other than ``paired`` or ``paired+critique`` clears the planner fields.
@@ -160,9 +161,13 @@ those two keys, the box a nonblank string, the path valid UTF-8 text that is abs
 registry's checkouts are (``/``, or a drive letter and ``/`` or ``\\``). Nothing else about the text
 is judged: a blank, a tab, a newline or a ``:`` is kept as written, since each producer (prep's legs,
 launch's result, a dispatched checkout) already accepted it. Whether a path can be removed is the
-reader's question (farside-close's allowlist), and how two spellings compare is prep's. ``set``
-replaces the array; ``placement`` unions one pair into it. No placement is ever encoded in a string
-again: the one text form is ``board set``'s ``placements=<JSON array>`` pair, decoded here.
+reader's question (farside-close's allowlist), and how two spellings name one directory is
+``board.place_key``'s, the one comparison prep and farside-close share. Every ordinary write
+UNIONS, so no writer can erase a pair another recorded: ``set``'s ``placements=<JSON array>`` (prep
+and launch, between which an assignment may land) and ``placement`` (assign) alike. The one
+replacement is a deliberate statement of the whole list, ``set``'s ``replace_placements=<JSON
+array>`` (``[]``: none), a coordinator's repair or correction. No placement is ever encoded in a
+string again: those two pairs are the one text form, decoded here.
 
 How rows written before ludics#1558 read: their far-side worktrees were one ``farside`` field,
 whitespace-joined ``<box>:<path>`` words, which no verb splits any more. ``legacy_farside`` is the
@@ -170,8 +175,10 @@ one test of it: the field's text, or "" when it is absent, blank or ``none`` (wh
 aside), a presence test and never a split. A row whose ``legacy_farside`` is not "" is
 UNCONVERTED, whatever its ``placements`` holds (an assigned checkout may have joined it): its
 readers refuse, keep or note it (each names how), and its repair is one ``set`` of
-``placements=[...]`` naming every worktree the row really has, from evidence (its ``worktree``, the
-prep manifest's legs, the registry's checkouts for its worker), which retires the text.
+``replace_placements=[...]`` naming every worktree the row really has, from evidence (its
+``worktree``, the prep manifest's legs, the registry's checkouts for its worker), which retires the
+text. Nothing else retires it: a union (prep, launch, assign) adds its pairs and leaves the text, so
+a row prepared before the change and launched after it stays unconverted until that repair.
 
 THE OWNER (ludics#1429). Several coordinators write boards at once, each under its own lease
 (``lease.py``), so a board keeps the id of the lease that last wrote it, as ``lease``. A writer from
@@ -552,6 +559,7 @@ def payload_word(word: str) -> str:
 # THE PLACEMENTS (the header): a path absolute as registry.py's THE CHECKOUT reads one.
 ABSOLUTE = re.compile(r"/|[A-Za-z]:[/\\]")
 PLACEMENT_KEYS = frozenset({"box", "path"})
+PLACEMENT_PAIRS = ("placements", "replace_placements")  # set's reserved pairs: union, replacement
 
 
 def placement_ok(box: Any, path: Any) -> tuple[str, str]:
@@ -978,20 +986,24 @@ def main(argv: list[str]) -> None:
                 refuse("launch_id is recorded by board spawned, not board set")
             named = [key for key, _ in pairs]
             placed: list[dict[str, str]] | None = None
-            if action == "set":  # THE PLACEMENTS (the header): the reserved pair, decoded and judged whole first
+            replacing = False
+            if action == "set":  # THE PLACEMENTS (the header): the reserved pairs, decoded and judged whole first
                 if "farside" in named:
                     refuse("far-side worktrees are the row's placements now (ludics#1558): write"
-                           " placements=[{\"box\": <box>, \"path\": <path>}, ...], not farside; nothing written")
-                given = [value for key, value in pairs if key == "placements"]
+                           " placements=[{\"box\": <box>, \"path\": <path>}, ...] to add, or replace_placements=[...]"
+                           " to state the whole list, not farside; nothing written")
+                given = [(key, value) for key, value in pairs if key in PLACEMENT_PAIRS]
                 if len(given) > 1:
-                    refuse("placements is given twice; nothing written")
+                    refuse("a set names at most one of placements and replace_placements, once; nothing written")
                 if given:
+                    key, value = given[0]
                     try:
-                        decoded: Any = json.loads(given[0])
+                        decoded: Any = json.loads(value)
                     except json.JSONDecodeError as exc:
-                        refuse(f"placements is not JSON ({exc}); nothing written")
+                        refuse(f"{key} is not JSON ({exc}); nothing written")
                     placed = placements_ok(decoded)
-                    pairs = [(key, value) for key, value in pairs if key != "placements"]
+                    replacing = key == "replace_placements"
+                    pairs = [(k, v) for k, v in pairs if k not in PLACEMENT_PAIRS]
             tasks = cast(list[Doc], doc["tasks"])
             row: Doc | None = next((entry for entry in tasks if entry["task"] == task), None)
             if row is None:
@@ -1034,9 +1046,11 @@ def main(argv: list[str]) -> None:
                         fields.pop(key, None)
             for key, value in pairs:
                 fields[key] = value
-            if placed is not None:
+            if placed is not None and replacing:
                 row["placements"] = placed
                 fields.pop("farside", None)  # THE PLACEMENTS: a row's list, stated whole, retires the old text
+            elif placed is not None:
+                row["placements"] = placements_ok([*cast(list[Any], row.get("placements", [])), *placed])
             if created:
                 for key in COUNTERS:
                     fields.setdefault(key, "0")  # THE COUNTERS START AT ZERO (the header)
