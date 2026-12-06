@@ -72,8 +72,10 @@ def fleet_name(cfg: Config, box: str) -> str:
 # The boundary, a fail-closed allowlist. The transport reaches ``local``, this box's own fleet name,
 # an exact FLEET_BOXES word, the configured anchor (FLEET_ANCHOR) and the configured lab host
 # (FLEET_LAB_HOST); the last two are names the configuration gives ssh, and need not be roster
-# entries. Any other word is refused by name (``BoxRefused``, exit 2) and nothing is started. A verb
-# with a stricter rule of its own (``preflight <box>``: a roster box only) keeps it.
+# entries. A remote word starting with `-` is never admitted, since ssh would read it as an option.
+# Any other word is refused by name (``BoxRefused``, exit 2) and nothing is started. A verb with a
+# stricter rule of its own (``preflight <box>``: a roster box only) keeps it, and a per-box verb
+# (``refresh``) reports a box's refusal on that box's line and goes on to the next.
 #
 # And ssh's own refusals (``ssh_refusal``): a word that passes may still be one ssh refuses before it
 # connects. A run whose ssh exits 255 with one of SSH_REFUSAL's lines as the LAST line of its stderr
@@ -98,7 +100,10 @@ class BoxRefused(cli.Exit):
 
 def box_refusal(cfg: Config, box: str) -> str:
     """Why the transport will not reach ``box`` (the allowlist above), or empty when it will."""
-    if box and (is_local(cfg, box) or in_roster(cfg, box) or box in (cfg.anchor, cfg.lab_host)):
+    if is_local(cfg, box):
+        return ""
+    # A word ssh would read as an option is never a destination, whatever the configuration says.
+    if box and not box.startswith("-") and (in_roster(cfg, box) or box in (cfg.anchor, cfg.lab_host)):
         return ""
     hint = "; a box and its options go as separate words" if len(box.split()) > 1 else ""
     return (

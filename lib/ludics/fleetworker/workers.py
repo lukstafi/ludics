@@ -54,7 +54,7 @@ from ludics.fleetworker.identity import die, gen_uuid
 from ludics.fleetworker.lease import LEASE_LOST_STATUS, anchor_gate, lost_status, pinned_red_reason
 from ludics.fleetworker.preflight import knob, run_preflight, siblings_of
 from ludics.fleetworker.revision import REPOSITORY
-from ludics.fleetworker.transport import err, fleet_name, is_local, prelude, put_file, run_on, substitution
+from ludics.fleetworker.transport import check_box, err, fleet_name, is_local, prelude, put_file, run_on, substitution
 from ludics.fleetworker.wavebrief import write_atomically
 
 _NAME = re.compile(r"[A-Za-z0-9._-]+")
@@ -693,6 +693,8 @@ def cmd_ls(cfg: Config, args: list[str]) -> int:
     boxes = " ".join(args).split()
     if not boxes:
         boxes = ["local", *(b for b in cfg.boxes.split() if not is_local(cfg, b))]
+    for box in boxes:  # every word before any box is asked: the transport's own check (ludics#1528)
+        check_box(cfg, box)
     worst = 0
     for box in boxes:
         done = run_on(cfg, box, prelude(cfg, box) + farside.LS, [])

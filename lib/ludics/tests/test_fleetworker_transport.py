@@ -2,6 +2,8 @@
 the registry pin a fleet-worker.sh started there checks (config.pin_refusal), and a shipped program's
 payload on its fd 3 (ludics-lite#636)."""
 
+import contextlib
+import io
 import json
 import os
 import shlex
@@ -373,6 +375,24 @@ esac
         for box in ("far", "asleep", "anchor-alias", "lab-alias"):
             with self.subTest(box=box):
                 self.assertEqual(far_argv(self.cfg, box, ["a b"])[-2:], [box, "bash -s -- 'a b'"])
+
+    def test_an_option_shaped_word_is_refused_even_where_the_configuration_names_it(self) -> None:
+        cfg = coordinator(FLEET_BOXES="hub far -oProxyCommand=x", FLEET_ANCHOR="-oAnchor=x", FLEET_LAB_HOST="-oLab=x")
+        for word in ("-oProxyCommand=x", "-oAnchor=x", "-oLab=x"):
+            with self.subTest(word=word), self.assertRaises(BoxRefused):
+                far_argv(cfg, word, [])
+        self.assertEqual(far_argv(cfg, "far", [])[-2], "far")
+
+    def test_a_refresh_reports_a_refused_box_on_its_line_and_keeps_its_callers_status(self) -> None:
+        # A dispatch's best-effort refresh (execution_refresh) and `refresh a b` both go on past it.
+        from ludics.fleetworker import preflight
+
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(preflight.refresh_box(self.cfg, "unnamed"), 1)
+        self.assertEqual(out.getvalue(), "REFRESH REFUSED unnamed: ssh refused unnamed before connecting (ssh: Could not"
+                                         " resolve hostname unnamed: nodename nor servname provided, or not known): the box"
+                                         " was not reached, and this is no sign that it is asleep or off the network\n")
 
     def test_ssh_refusing_a_name_is_a_refusal_with_its_message_not_unreachable(self) -> None:
         for box, line in (("unnamed", "ssh: Could not resolve hostname unnamed: nodename nor servname provided, or not known"),

@@ -65,7 +65,7 @@ from ludics.fleetworker.config import (
     in_roster,
 )
 from ludics.fleetworker.identity import die
-from ludics.fleetworker.transport import Done, check_box, err, is_local, prelude, run_on
+from ludics.fleetworker.transport import BoxRefused, Done, check_box, err, is_local, prelude, run_on
 from ludics.fleetworker.wave import load_wave
 from ludics.peerplan import plan
 
@@ -510,16 +510,20 @@ def slots_report(cfg: Config) -> None:
 
 def refresh_box(cfg: Config, box: str, *, to_stderr: bool = False) -> int:
     """The far-side refresh on one box: its line on stdout (stderr with ``to_stderr``, as the
-    refresh after an ``execution run`` prints it beside the record), exit 0/1, or 4 with a REFRESH
-    UNREACHABLE line when the box did not answer (asleep, off the network: not checked)."""
+    refresh after an ``execution run`` prints it beside the record), exit 0/1 (1 also for a REFRESH
+    REFUSED line: a name ssh refused, ludics#1528), or 4 with a REFRESH UNREACHABLE line when the box
+    did not answer (asleep, off the network: not checked)."""
     script = prelude(cfg, box) + farside.FRESHNESS + farside.REFRESH
-    done = run_on(cfg, box, script, [knob(cfg, "FLEET_REFRESH_TIMEOUT", "30")], stdout_to_stderr=to_stderr)
+    say = err if to_stderr else cli.say
+    try:
+        done = run_on(cfg, box, script, [knob(cfg, "FLEET_REFRESH_TIMEOUT", "30")], stdout_to_stderr=to_stderr)
+    except BoxRefused as refused:
+        # The transport's refusal is this box's line, not the end of the caller: a dispatch's
+        # best-effort refresh keeps the dispatch's own status, and `refresh a b` goes on to b.
+        say(f"REFRESH REFUSED {box}: {refused.message}")
+        return 1
     if done.unreachable:
-        line = f"REFRESH UNREACHABLE {box}: its skills checkout was not checked"
-        if to_stderr:
-            err(line)
-        else:
-            cli.say(line)
+        say(f"REFRESH UNREACHABLE {box}: its skills checkout was not checked")
         return 4
     return done.rc
 
