@@ -89,8 +89,8 @@
 #     pr-review suites share theirs; a plain `unset V` withdraws V, and a source that credits
 #     nothing ends the opening statements). Among the opening statements,
 #     nothing -- no function, no subshell, no branch, no heredoc -- can stand between the clearing
-#     and the outer shell; and where a lone `{` is among them, no column-0 `}` below may close
-#     piped or backgrounded (`} | x`, `} &`), which would make that group a subshell;
+#     and the outer shell; and where a lone `{` is among them, no line below may close a group
+#     piped or backgrounded (`} | x`, `} &`, at any indent), which could make it a subshell;
 #   - Python test: a top-level statement that is the house loop as `ast.unparse` prints it,
 #     `for _name in subprocess.run(["git", "rev-parse", "--local-env-vars"], check=True,
 #     capture_output=True, text=True).stdout.split(): os.environ.pop(_name, None)`;
@@ -1013,10 +1013,12 @@ SH_RULE='
   }
   # Whether the helper beside this file clears among ITS opening statements (one level: its own
   # sources are not followed).
-  # A column-0 `}` piped or backgrounded closes a brace group in a SUBSHELL: an opening `{` then
-  # means the clearing inside it may never reach this shell (Codex review), so a file that opened
-  # one must close no column-0 group that way, anywhere below.
-  function subshell_close(s) { return s ~ /^\}[ \t]*(\||&([^&]|$))/ }
+  # A `}` piped or backgrounded closes a brace group in a SUBSHELL: an opening `{` then means the
+  # clearing inside it may never reach this shell (Codex review), so a file that opened one must
+  # close no group that way, at any indent, anywhere below -- an inner group included, which is
+  # the over-approximation (a pipeline over an inner group is written `{ ...; } | x` on one line,
+  # or its output goes to a file).
+  function subshell_close(s) { return s ~ /^[ \t]*\}[ \t]*(\||&([^&]|$))/ }
   function helper_clears(name,   path, l, ok, saved, hb) {
     path = ENVIRON["SCAN_DIR"] "/" name
     ok = 0
@@ -1045,7 +1047,7 @@ SH_RULE='
   BEGIN { opened = 1; HELPER = ""; tried = "" }
   credited {
     if (subshell_close($0))
-      refuse(FNR, "this brace group closes piped or backgrounded, so it runs in a subshell, and a clearing inside it never reaches this shell; since this file opens a `{` among its opening statements, no column-0 `}` may close that way. Close the group with a bare `}`")
+      refuse(FNR, "this brace group closes piped or backgrounded, so it runs in a subshell, and a clearing inside it never reaches this shell; since this file opens a `{` among its opening statements, no line may close a group that way, at any indent. Close the outer group with a bare `}`, and an inner one on its own line or into a file")
     next
   }
   comment($0) { next }

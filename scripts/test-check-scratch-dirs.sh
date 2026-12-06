@@ -1295,7 +1295,7 @@ expect "...while the bare house substitution, unset on its own, is one" 0 "$GIT_
 # A brace group closed piped or backgrounded is a subshell: its clearing never reaches the file's
 # shell (Codex review). The control closes the same group bare, and a redirected inner group
 # (test-sync-routines.sh's `} > file`) is no subshell.
-for foot in '} | tee "$TMPDIR/log"' '} &'; do
+for foot in '} | tee "$TMPDIR/log"' '} &' '  } | cat'; do
   printf '%s\n' '{' "$HOUSE_UNSET" 'git init -q "$TMPDIR/repo"' "$foot" | gprobe "sh_foot$((${#foot}))" test-foot.sh
   expect "a group closed with \`$foot\` does not clear this shell" 1 "test-foot.sh:4: this brace group closes piped or backgrounded" -- \
     "$CS" "$TMP/git/sh_foot$((${#foot}))/test-foot.sh"
@@ -1388,6 +1388,7 @@ expect "a helper source that credits nothing ends the opening statements" 1 "tes
 # below its own git, it is no clearing, and the suite sourcing it is refused naming it.
 hb=0
 for body in "cat >/dev/null <<'X'@$HOUSE_UNSET@X" "return 0@$HOUSE_UNSET" "{@$HOUSE_UNSET@} | cat" \
+  "{@$HOUSE_UNSET@ } | cat" \
   "git init -q \"\$TMPDIR/early\"@$HOUSE_UNSET" "helper() { :; }"; do
   hb=$((hb + 1))
   d="$TMP/git/sh_helper_bad$hb"
