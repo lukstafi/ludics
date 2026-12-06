@@ -806,13 +806,16 @@ so a test the PR adds (its own report line, a larger tally) still refuses an ove
 base `3aee092d`, the shared unittest-failure case is refused, naming the three timing lines.
 
 Agent notes (wave-20261206-ludics, t1536; refs #1536). `scripts/run-python-tests.py` delimits
-each unittest run and ends it with its failing tests (kind, exception class, test id), and the
-base-alone comparison reads a closed run as those lines alone, so a PR that adds, renames or moves
-a test, or adds a test module (`Python shard i/n: <M> modules` is masked), goes over the same
-failing test. A run that does not close (a dead shard, a count that does not match) compares
-literally, and the runner's shard failure lines stay literal. The failure message is not read.
-On launch base `9c7e269a` (with the new runner), the added-test and added-module cases are refused
-and a merge log of passing runs alone is gone over.
+each unittest run under a fresh token and ends it with its failing tests (kind, exception class,
+test id, noted as unittest reports each), and the base-alone comparison reads a closed run as
+those tests alone, so a PR that adds, renames or moves a test, or adds a test module, goes over
+the same failing test. Only next to a closed run are the shard header's module count masked and
+a shard failure line keyed by that run's tests; a log with no run compares as before. A run that
+does not close (a dead shard, a count that does not match) compares literally. The failure
+message is not read. On launch base `9c7e269a` (with the new runner), the added-test and
+added-module cases are refused and a merge log of passing runs alone is gone over; on the
+checkpoint's head `79fbceb8`, a shard whose child failed before or after a passing run, and a
+legacy pair of shard headers, were gone over.
 
 ## Checking
 
