@@ -718,6 +718,27 @@ class Prep(WaveDirCase):
                 self.assertEqual(self.shim_calls, [], out)
                 self.assertFalse(os.path.lexists(staged), out)
         self.cfg = held_cfg
+        # An older row whose farside= holds a path with a blank cannot be read unambiguously: refused.
+        board = {"tasks": [{"task": "t42", "fields": {"worker": "w1-42", "agent_host": "mac", "worktree": "/x/w1-42",
+                                                       "farside": "far:/srv/team repo-worktrees/w1-42-cpu"}}]}
+        with self.world(board=board):
+            rc, out, _ = self.prep("t42b", "--issue", "42", "--stage", "cpu", "--base", "main")
+        self.assertEqual(rc, 1)
+        self.assertIn("WAVE PREP REFUSED t42b: task t42's row records farside='far:/srv/team repo-worktrees/w1-42-cpu', whose word"
+                      " repo-worktrees/w1-42-cpu is no <box>:/<path>", out)
+        self.assertEqual(self.shim_calls, [], out)
+        # A checkout spelled other than canonically is refused: placements compare as spelled.
+        for checkout in ("//home/u/repo", "/home/u/./repo", "/home/u/cafe\u0301"):
+            data = wave_data(self.dir)
+            data["legs"]["gpu-box"]["checkout"] = checkout
+            with open(self.path, "w") as f:
+                json.dump(data, f)
+            with self.subTest(checkout=checkout), self.world():
+                rc, out, _ = self.prep("t42b", "--issue", "42", "--stage", "x", "--base", "main", "--legs", "gpu-box")
+                self.assertEqual(rc, 1)
+                self.assertIn("WAVE PREP REFUSED t42b: the gpu-box leg's checkout", out)
+                self.assertIn("is not in canonical form", out)
+                self.assertEqual(self.shim_calls, [], out)
         # A leg worktree the board's farside= words cannot keep (a blank in it) is refused before anything is made.
         data = wave_data(self.dir)
         data["legs"]["gpu-box"]["checkout"] = "/home/u/team repo"

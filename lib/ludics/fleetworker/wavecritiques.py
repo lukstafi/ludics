@@ -28,8 +28,8 @@ WHAT IT READS (fail-closed allowlist):
                 board ``merge`` via ``waveab.merge_agrees``), ``gh issue view <N> --repo <irepo>
                 --json title,body,comments`` (to extract the worker's posted reconciled-plan
                 comment: a ``## Reconciled plan (<wave>, <task>)`` heading is taken only for the
-                task it names exactly, with a task id of prep's grammar, and any other such
-                heading is nobody's, never a generic fallback: THE PLAN'S OWNER,
+                row whose wave and task it names verbatim, and any other such heading is
+                nobody's, never a generic fallback: THE PLAN'S OWNER,
                 ``select_reconciled_comment``), and the merged diff via local ``git -C <checkout> diff <mc>^1 <mc>``
                 when the merge commit and its first parent exist locally, falling back to
                 ``gh pr diff <pr> --repo <repo>``.
@@ -141,7 +141,7 @@ from ludics.fleetworker import takeover, waveab, waveabpairs, wavedrive, waverev
 from ludics.fleetworker.config import Config
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.transport import err
-from ludics.fleetworker.wave import KINDS, REVIEW_NAME, TASK, USAGE as WAVE_USAGE, WORD, Wave, load_wave, utc_now
+from ludics.fleetworker.wave import KINDS, REVIEW_NAME, USAGE as WAVE_USAGE, WORD, Wave, load_wave, utc_now
 from ludics.fleetworker.wavebrief import Part, render, write_atomically
 from ludics.fleetworker.waveprep import TEMPLATES
 from ludics.peerplan import plan
@@ -833,13 +833,13 @@ UNOWNED = ("", "")  # a qualified heading whose owner is no ``<wave>, <task id>`
 
 def _heading_owner(body: str) -> tuple[str, str] | None:
     """THE PLAN'S OWNER (``select_reconciled_comment``): ``(wave, task)`` for a qualified heading whose
-    owner is the shipped ``<wave>, <task>`` with a task id of prep's grammar (``wave.TASK``), verbatim;
-    ``UNOWNED`` for any other qualified heading; None for a comment that names no owner."""
+    owner splits at the shipped template's ``, ``, both verbatim; ``UNOWNED`` for any other qualified
+    heading; None for a comment that names no owner."""
     found = _QUALIFIED_HEADING_RE.fullmatch(_first_nonblank_line(body))
     if not found:
         return None
     wave_label, comma, task_label = found.group(1).partition(", ")
-    return (wave_label, task_label) if comma and TASK.fullmatch(task_label) and wave_label.strip() == wave_label else UNOWNED
+    return (wave_label, task_label) if comma else UNOWNED
 
 
 def _first_nonblank_line(text: str) -> str:
@@ -914,10 +914,11 @@ def select_reconciled_comment(
     THE PLAN'S OWNER (ludics#1491): the stages of one issue post their plans on it, so a comment whose
     first line is a qualified heading, ``## Reconciled plan (...)``, is selected only as the plan of the
     task it names: its owner, read verbatim between the first ``(`` and the last ``)`` and split at the
-    shipped template's ``, ``, must be ``<wave_name>, <task>`` exactly, with a task id of prep's grammar
-    (``wave.TASK``: no blank, no parenthesis). Any other qualified heading -- another task's, another
-    wave's, a case-only twin, a hand-made label outside that grammar -- is nobody's here, linked or
-    not, and never reaches the generic steps, which are for comments that name no owner.
+    shipped template's first ``, ``, must equal ``<wave_name>, <task>``, the row being audited, character
+    for character (a hand-made label such as ``147a`` or ``t147.a`` is its own row's). Any other
+    qualified heading -- another task's, another wave's, a case-only twin, a label with a blank more
+    -- is nobody's here, linked or not, and never reaches the generic steps, which are for comments
+    that name no owner.
     """
     excluded_ids = pre_planning_ids or set()
     mine = (wave_name, task)

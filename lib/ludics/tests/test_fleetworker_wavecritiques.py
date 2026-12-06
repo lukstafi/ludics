@@ -364,6 +364,11 @@ class ReconciledCommentTests(unittest.TestCase):
             self.assertEqual(wavecritiques.select_reconciled_comment([generic, odd], "w1", "t147a"), (generic["body"], True), label)
             self.assertEqual(wavecritiques.select_reconciled_comment([odd], "w1", "t147a"),
                              ("(the worker posted no reconciled-plan comment)\n", False), label)
+        # ...while a hand-made label the board takes is its own row's, compared verbatim.
+        for label in ("147a", "t147_a", "t147.a", "t147b (parser)"):
+            own_row = {"createdAt": "2026-12-02T12:00:00Z", "body": f"## Reconciled plan (w1, {label})\nIts own plan."}
+            self.assertEqual(wavecritiques.select_reconciled_comment([generic, own_row, sibling], "w1", label),
+                             (own_row["body"], True), label)
         closed = {"createdAt": "2026-12-01T09:00:00Z", "body": "## Reconciled plan (w1, t147a) ##\nClosing hashes."}
         self.assertEqual(wavecritiques.select_reconciled_comment([closed, generic, sibling], "w1", "t147a"), (closed["body"], True))
         self.assertEqual(wavecritiques.select_reconciled_comment([generic, sibling], "w1", "t147a"), (generic["body"], True))

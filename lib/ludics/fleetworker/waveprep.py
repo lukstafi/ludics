@@ -33,9 +33,15 @@ task, its host's or a leg's, that another row records (``agent_host=`` with ``wo
 ``farside=<box>:<path>`` word): one comparison of placements, whatever the legs are named or the
 wave file says now (it may have changed between two preps; the board keeps what each made). A
 placement's key is the box's fleet name (``transport.fleet_name``: ``local`` is this box) and the
-path ``os.path.normpath``-ed and case-folded; it is not ``realpath``-ed, since most are another box's
-and a symlink there cannot be read here. A leg worktree the board cannot keep as one ``farside=``
-word (``boardstore.placement_word``: whitespace in it) refuses before anything is made.
+path ``os.path.normpath``-ed, NFC-normalized and case-folded. The boundary is fail-closed at both
+ends rather than a canonicalization of every spelling: prep refuses a checkout, the host's or a
+leg's, that is not already canonical (``canonical``: ``os.path.normpath`` leaves it as it is, no
+leading ``//``, Unicode NFC), and a leg worktree the board cannot keep as one ``farside=`` word
+(``boardstore.placement_word``: whitespace in it); and it refuses when another row's ``farside=``
+holds a word that is not ``<box>:/<path>`` (``FARSIDE_WORD``: the tail of an older row's path with a
+blank in it), since its placements cannot be read unambiguously. Paths are not ``realpath``-ed
+(most are another box's, and a symlink there cannot be read here), and an older row's paths are
+compared as recorded.
 
 THE WORKER'S KIND AND HOST (a mixed wave). ``--profile <name>`` gives the task one of the wave
 file's ``profiles`` in place of the wave's own transport and kind, and ``--host <box>`` puts a CLI
@@ -233,6 +239,7 @@ import json
 import os
 import re
 import shlex
+import unicodedata
 from collections.abc import Generator
 from dataclasses import dataclass, field
 from typing import Any, cast
@@ -418,6 +425,14 @@ def task_lock(directory: str, task: str, verb: str) -> Generator[None]:
 
 
 REASSIGNMENT_REASON_PROBLEM = "needs a nonblank single line of printable text"
+
+
+FARSIDE_WORD = re.compile(r"[^:\s]+:/\S*")  # THE STAGE: a ``farside=`` word as prep writes it, ``<box>:/<path>``
+
+
+def canonical(path: str) -> bool:
+    """THE STAGE (the header): a path spelled the one way the placement comparison reads."""
+    return os.path.normpath(path) == path and not path.startswith("//") and unicodedata.normalize("NFC", path) == path
 
 
 def stage_problem(wave: Wave, stage: str, source: bool) -> str:
@@ -810,6 +825,10 @@ def check_board(cfg: Config, prep: Prep) -> None:
                       " it is not a wave with no board yet; nothing made")
     if isinstance(doc, dict) and row_of(doc, prep.task) is not None:
         raise Stop(1, f"WAVE PREP REFUSED {prep.task}: the board of {prep.wave.wave} has a row for {prep.task}")
+    for what, path in (("checkout", prep.host_checkout), *((f"{leg.box} leg's checkout", leg.checkout) for leg in prep.legs)):
+        if not canonical(path):  # THE STAGE (the header): placements compare as spelled, so they are spelled one way
+            raise Stop(1, f"WAVE PREP REFUSED {prep.task}: the {what} {shlex.quote(path)} is not in canonical form"
+                          " (os.path.normpath, no leading //, Unicode NFC); spell it so in the wave file; nothing made")
     for leg in prep.legs:  # THE STAGE (the header): a leg's worktree is one ``farside=`` word, or the board cannot keep it
         try:
             placement_word(leg.box, prep.leg_worktree(leg))
@@ -819,7 +838,7 @@ def check_board(cfg: Config, prep: Prep) -> None:
 
     def place(box: str, path: str) -> tuple[str, str]:
         """THE STAGE's one comparison key: the fleet name, and the path normalized and case-folded."""
-        return fleet_name(cfg, box), os.path.normpath(path).casefold()
+        return fleet_name(cfg, box), unicodedata.normalize("NFC", os.path.normpath(path)).casefold()
 
     if isinstance(doc, dict):
         # THE STAGE (the header): another task's worker or worktree is this one's too.
@@ -836,7 +855,13 @@ def check_board(cfg: Config, prep: Prep) -> None:
                 raise Stop(1, f"WAVE PREP REFUSED {prep.task}: worker {prep.worker} is task {other}'s on the board of"
                               f" {prep.wave.wave}, and so would be its branch and plan directory: give this task a --stage"
                               " (wave prep --stage, a queue entry's stage); nothing made")
-            held = [str(got.get("farside", "")).split(), [f"{got.get('agent_host', '')}:{got.get('worktree', '')}"]]
+            farside = str(got.get("farside", "")).split()
+            for word in farside:
+                if not FARSIDE_WORD.fullmatch(word):
+                    raise Stop(1, f"WAVE PREP REFUSED {prep.task}: task {other}'s row records farside={shlex.quote(' '.join(farside))},"
+                                  f" whose word {shlex.quote(word)} is no <box>:/<path>, so its worktrees cannot be read"
+                                  " unambiguously (a path with a blank, from before ludics#1491): fix that row; nothing made")
+            held = [farside, [f"{got.get('agent_host', '')}:{got.get('worktree', '')}"]]
             for box, _, path in (word.partition(":") for words in held for word in words):
                 if path and place(box, path) in mine:
                     raise Stop(1, f"WAVE PREP REFUSED {prep.task}: the worktree {shlex.quote(path)} on {box} is task {other}'s"
