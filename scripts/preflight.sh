@@ -30,6 +30,9 @@
 #   - bidi-controls    scripts/check-bidi-controls.sh (refuses literal Trojan Source bidi controls
 #                      in tracked text files; warns on literal U+FFFD, ludics#1404)
 #   - bidi-fixtures    scripts/test-check-bidi-controls.sh
+#   - mkdir-claims     scripts/check-mkdir-claims.sh (refuses a shell mkdir without -p that no
+#                      noclobber create follows and no `# mkdir-not-a-claim:` marks, ludics#973)
+#   - mkdir-fixtures   scripts/test-check-mkdir-claims.sh
 #   - preflight-fixtures scripts/test-preflight.sh (this script's own controls; the lint job runs
 #                      them too, so leaving them out here made the local command a subset of CI)
 #   - jq-version       the jq on PATH is the fleet's minor, 1.8 (ludics-lite#508), and says which
@@ -152,6 +155,8 @@ STEPS=(
   'scratch-fixtures:scripts/test-check-scratch-dirs.sh'
   'bidi-controls:scripts/check-bidi-controls.sh'
   'bidi-fixtures:scripts/test-check-bidi-controls.sh'
+  'mkdir-claims:scripts/check-mkdir-claims.sh'
+  'mkdir-fixtures:scripts/test-check-mkdir-claims.sh'
   'preflight-fixtures:scripts/test-preflight.sh'
   'jq-version:-'
 )

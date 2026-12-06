@@ -551,6 +551,7 @@ scripts/test-check-jq-shapes.sh
 scripts/test-check-scratch-dirs.sh
 scripts/test-check-parse-guards.sh
 scripts/test-check-bidi-controls.sh
+scripts/test-check-mkdir-claims.sh
 scripts/test-preflight.sh
 scripts/test-sync-routines.sh
 scripts/test-run-against-base.sh
@@ -711,8 +712,9 @@ PowerShell parse, the parse guard (`scripts/check-parse-guards.sh`, with
 `scripts/test-check-parse-guards.sh` beside it), and the jq
 shape guard (`scripts/check-jq-shapes.sh`, with `scripts/test-check-jq-shapes.sh` beside it), the
 scratch directory guard (`scripts/check-scratch-dirs.sh`, with `scripts/test-check-scratch-dirs.sh`
-beside it), and the bidi control guard (`scripts/check-bidi-controls.sh`, with
-`scripts/test-check-bidi-controls.sh` beside it). The three shell guards print their `::error`
+beside it), the bidi control guard (`scripts/check-bidi-controls.sh`, with
+`scripts/test-check-bidi-controls.sh` beside it), and the mkdir claim guard
+(`scripts/check-mkdir-claims.sh`, with `scripts/test-check-mkdir-claims.sh` beside it). The three shell guards print their `::error`
 annotations through one escaping helper, `scripts/gh-annotation.sh` (#1541). The first four were inline `run:` shell in that job until ludics-lite#123 (the parse guard became
 a script of its own in ludics-lite#247, and preflight runs it as one more step): nothing
 but a push ran them, nothing probed them, and the file list they sweep was spelled three times in
@@ -887,6 +889,18 @@ literal `U+202A`–`U+202E` and `U+2066`–`U+2069` naming file, line, column an
 without refusing on literal `U+FFFD`, and passes source-level escapes such as `\u202e` (ludics#1404).
 `test-check-bidi-controls.sh` exercises every refused code point, `U+FFFD` warnings, escaped forms,
 binary/symlink/tracked-scope rules, and this checkout.
+
+`check-mkdir-claims.sh` (a forward to `lib/ludics/checkmkdir/`) is the mkdir claim guard, run in
+the lint job on every head over the tracked shell scripts and the string literals of the tracked
+Python files. uutils's `mkdir` (Ubuntu's coreutils since 25.10) can report success to both of two
+racers for one name (#921), so a `mkdir` without `-p` is no claim; the guard refuses each one
+unless a noclobber create (`set -C`, then a plain `>`) follows it within two lines, or a
+`# mkdir-not-a-claim: <reason>` annotation marks a reviewed site, on its line or in the comments
+directly above. Test fixtures are not judged; an annotation that admits no site is refused. Its
+boundary, a fail-closed allowlist, heads `lib/ludics/checkmkdir/scanner.py` (ludics#973).
+`test-check-mkdir-claims.sh` runs it over this checkout and over bg-run.sh with #968's noclobber
+create taken away, where it must find the claim #968 converted; the grammar's cases, each beside
+its refused control, are `lib/ludics/tests/test_checkmkdir.py`'s.
 
 `test-fleet-worker.sh 'coordinator lease'` pauses a stale contender's process-start check until
 a successor enters its lease mutation. It checks the refusal and both files in the successor's lock.

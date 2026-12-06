@@ -1539,6 +1539,35 @@ expect "bidi-controls and bidi-fixtures are registered in preflight steps" \
 expect "...including bidi-fixtures" \
   0 'bidi-fixtures	scripts/test-check-bidi-controls.sh' -- "$PF" steps
 
+# --- mkdir-claims step end to end -------------------------------------------------------------
+#
+# Runs the real scripts/check-mkdir-claims.sh through preflight.sh against a scratch git tree: a
+# tracked script whose mkdir is marked passes, and the same script with the mark gone fails the
+# step naming file and line (ludics#973).
+
+tree mkdir_step
+cp "$ROOT/scripts/check-mkdir-claims.sh" "$T/scripts/check-mkdir-claims.sh"
+cp "$ROOT/scripts/py" "$T/scripts/py"
+ln -s "$ROOT/lib" "$T/lib"
+printf '%s\n' '#!/usr/bin/env bash' 'mkdir "$1" # mkdir-not-a-claim: the caller owns the parent' >"$T/scripts/ok.sh"
+if git -C "$T" init -q >/dev/null 2>&1 &&
+  git -C "$T" add scripts/ok.sh ship-pr/hooks/hook.sh askill/scripts/s.sh scripts/repair.ps1 >/dev/null 2>&1; then
+  ok "the mkdir-claims scratch repository could be built"
+  expect "a marked mkdir passes preflight mkdir-claims" \
+    0 'mkdir-claims: PASS' -- "$PF" --root "$T" mkdir-claims
+  printf '%s\n' '#!/usr/bin/env bash' 'mkdir "$1"' >"$T/scripts/ok.sh"
+  expect "the same mkdir unmarked fails preflight mkdir-claims naming its location" \
+    1 'scripts/ok.sh:2:1: refused mkdir without -p' -- "$PF" --root "$T" mkdir-claims
+  expect "...and reports mkdir-claims: FAIL" \
+    1 'mkdir-claims: FAIL' -- "$PF" --root "$T" mkdir-claims
+else
+  ko "could not build the mkdir-claims scratch repository: these cases would prove nothing"
+fi
+expect "mkdir-claims is registered in preflight steps" \
+  0 'mkdir-claims	scripts/check-mkdir-claims.sh' -- "$PF" steps
+expect "...including mkdir-fixtures" \
+  0 'mkdir-fixtures	scripts/test-check-mkdir-claims.sh' -- "$PF" steps
+
 # --- the recursion guard on this very suite ---------------------------------------------------
 #
 # preflight runs this file as its `preflight-fixtures` step, and this file runs preflight. The

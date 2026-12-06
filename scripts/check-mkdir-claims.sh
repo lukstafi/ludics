@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Refuse a shell mkdir without -p used as a claim: uutils coreutils (Ubuntu's since 25.10) can report
+# success to both of two racers for one name (#921), so a new mkdir-as-claim site must not land
+# unread (ludics#973). #968 found the last one by reading 432 hits by hand.
+#
+# BOUNDARY, a fail-closed allowlist (the full grammar is lib/ludics/checkmkdir/scanner.py's
+# docstring): every mkdir word in a judged file is a site, refused unless
+#   - it has -p/--parents among its leading options on its line;
+#   - a noclobber create (`set -C` or `set -o noclobber`, then a plain `>` on that line) follows it
+#     on its own line or one of the next two;
+#   - an annotation `# mkdir-not-a-claim: <reason>` marks it, on its line or in the whole-line
+#     comments directly above (an annotation that admits no site, or gives no reason, is refused);
+#   - its file is a test fixture: a basename test-* or test_*, or under lib/ludics/tests/ (and the
+#     scanner's own package, whose strings describe mkdir).
+# Judged files: tracked *.sh and files with a sh/bash/dash/ksh/zsh `#!` (every line but a whole-line
+# comment is code), and tracked *.py and python `#!` files (their string literals, docstrings
+# excepted, read as shell). Deliberately not read: Markdown, YAML (workflow `run:` steps),
+# PowerShell, Python code outside strings (os.mkdir is the kernel's exclusive call), and whether a
+# noclobber create is actually conditioned on its mkdir -- that stays a reviewer's question.
+#
+# Usage: check-mkdir-claims.sh [--root DIR]
+#        check-mkdir-claims.sh [--] <file>...
+#        check-mkdir-claims.sh -h | --help
+#
+# Implementation: lib/ludics/checkmkdir/ (run through scripts/py, Python >= 3.12).
+set -euo pipefail
+LUDICS_CHECK_MKDIR_HERE=$(CDPATH= cd "$(dirname "$0")" && pwd -P) || exit 2
+export LUDICS_CHECK_MKDIR_HERE
+exec "$LUDICS_CHECK_MKDIR_HERE/py" -m ludics.checkmkdir "$@"

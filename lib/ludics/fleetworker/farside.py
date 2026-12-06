@@ -198,6 +198,7 @@ take_lock() {
   local lock="$1" wait="$2" label="$3" waited=0 missing_retries=3 registering=0 holder hstart rc owner
   while :; do
     rc=1
+    # mkdir-not-a-claim: the claim is register_lock's noclobber start file (#953), not this mkdir
     if [ "$registering" -eq 1 ] || mkdir "$lock" 2>/dev/null; then
       update_lock_dir "$lock" try register_lock; rc=$?
       [ "$rc" -ne 0 ] || return 0

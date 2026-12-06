@@ -113,6 +113,7 @@ def staging_script(site: Site, request_id: str, revision: str, url: str, script:
         "fail() { printf 'WITNESS STAGE FAILED: %s\\n' \"$1\"; exit 1; }",
         f"root={q(site.root)} url={q(url)} sha={q(revision)} dir={q(directory)}",
         '[ ! -e "$dir" ] || fail "$dir exists: a request id is staged once"',
+        # mkdir-not-a-claim: Git Bash's GNU mkdir, on a request id the coordinator stages once
         'mkdir -p "$root" && mkdir "$dir" || fail "cannot make $dir"',
         'git init --quiet "$dir/checkout" || fail "cannot make a repository at $dir/checkout"',
     ]

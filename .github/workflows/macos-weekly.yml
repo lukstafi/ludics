@@ -236,6 +236,9 @@ jobs:
       - name: bidi control guard fixtures
         if: ${{ !cancelled() }}
         run: scripts/test-check-bidi-controls.sh || { echo '::error title=macOS suite failed::test-check-bidi-controls.sh'; exit 1; }
+      - name: mkdir claim guard fixtures
+        if: ${{ !cancelled() }}
+        run: scripts/test-check-mkdir-claims.sh || { echo '::error title=macOS suite failed::test-check-mkdir-claims.sh'; exit 1; }
       - name: preflight fixtures
         # bash 3.2 is the fleet's shell and the preflight's home ground: it is run locally on
         # these macs far more often than in CI.
