@@ -676,8 +676,8 @@ scratch_checkout() { # <owner/name the origin remote points at> [branch, default
 # run_cmd, but from the scratch checkout with REPO cleared and the PR spelled as the caller would,
 # so the command has nothing but its argument to resolve from. The clearing happens INSIDE the
 # subshell: resolve_repo assigns REPO, and a case that leaked that assignment would hand the next
-# case a repo it never named. GIT_CEILING_DIRECTORIES keeps git from finding a checkout above the
-# scratch directory, so a directory with no checkout is one.
+# case a repo it never named. The lib's git ceiling at TMPDIR keeps git from finding a checkout
+# above the scratch directory, so a directory with no checkout is one (ludics#939).
 run_cmd_from_cwd() { # <cmd_reply|cmd_resolve> <pr ref> <args...>
   local fn="$1" ref="$2"
   shift 2
@@ -685,8 +685,6 @@ run_cmd_from_cwd() { # <cmd_reply|cmd_resolve> <pr ref> <args...>
   (
     cd "$CWD_CHECKOUT" || exit 9
     REPO=""
-    GIT_CEILING_DIRECTORIES=$(dirname "$CWD_CHECKOUT")
-    export GIT_CEILING_DIRECTORIES
     "$fn" "$ref" "$@"
   ) >"$TEST_ROOT/out" 2>"$TEST_ROOT/err"
   RC=$?

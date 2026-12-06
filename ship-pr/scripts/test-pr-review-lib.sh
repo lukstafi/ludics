@@ -180,6 +180,74 @@ export SHIP_PR_API_BACKOFF=0
 # five that redirect a write are named outright too, so a failed probe cannot leave them set.
 # shellcheck disable=SC2046 # one variable name per word
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY $(git rev-parse --local-env-vars)
+# --- the network guard: no child of a suite reaches the real gh (ludics#939) -------------------
+# A suite's fixture `gh` is a shell FUNCTION. The suite's own shell and the forward's bridge call
+# it; a child process does not inherit it -- `bash "$HELPER" rounds 7`, `env -i ... bash
+# "$HELPER"` -- and resolves `gh` on PATH instead, which was the real gh: the rounds suite's
+# bare-number case once read lukstafi/ludics's real PR 7 that way (ludics#882). So every suite
+# gets a `gh` FIRST on PATH that refuses: it sends nothing, says so on stderr, exits 1, and
+# records the call, and `run_tests` FAILS the case during which a call was recorded, even when
+# the case swallowed the child's status and output. A case that wants a child to read a fixture
+# puts its own `gh` ahead of this one on PATH (test-pr-review-retry.sh's stub does). And
+# GIT_CEILING_DIRECTORIES stops git's checkout discovery at this TMPDIR, so a child run from a
+# test_tmpdir directory finds no checkout above it whose remote would name a real repository.
+# It is installed HERE, before the constants probe and this file's own source of pr-review.sh, so
+# a read that sourcing makes is refused and recorded too (it is the first case's). Its directory
+# is test_tmpdir's shape, made by hand since nothing below exists yet, and removed by an EXIT trap
+# of its own until this file's test_cleanup takes it over.
+#
+# Boundary: it covers `gh` resolved on PATH by a bash that inherits this environment, and by
+# pr-review.sh's Python, whose lookup (ludics.proc) takes an extensionless `#!` file under Git Bash
+# too. A native program's own lookup, which takes `gh.exe` and passes over an extensionless file,
+# a child that sets its own PATH from scratch, a gh called by absolute path, and an EXPORTED `gh`
+# function, which a child inherits as a fixture, are all past it. So is a child that outlives its
+# case: run_tests waits for a case's background jobs before judging it, but a process a job left
+# behind (a grandchild, disowned) can call after the guard is gone. The ceiling covers git's
+# discovery from below this TMPDIR. It cannot hide the checkout the suite runs IN (git still finds
+# the cwd's own repository), which is why the guard on gh is the line that holds there.
+LIB_GH_GUARD=$(mktemp -d "${TMPDIR:-/tmp}/pr-review-test.$$.gh-guard.XXXXXX") || {
+  echo "$LIB_BASENAME: REFUSING to run: mktemp -d failed for the gh guard under ${TMPDIR:-/tmp} (ludics#939)" >&2
+  exit 2
+}
+trap 'rm -rf "$LIB_GH_GUARD"' EXIT
+LIB_GH_GUARD_TRAP=$(trap -p EXIT)
+LIB_GH_GUARD=$(CDPATH= cd "$LIB_GH_GUARD" && pwd -P) || {
+  echo "$LIB_BASENAME: REFUSING to run: cannot resolve the gh guard's directory (ludics#939)" >&2
+  exit 2
+}
+# A ':' splits a POSIX PATH entry and the ceiling, a ';' the native Windows PATH that Git Bash hands
+# a native child: either would split the guard's own directory out of the lookup.
+case "$LIB_GH_GUARD" in *[:\;]*)
+  echo "$LIB_BASENAME: REFUSING to run: TMPDIR ($LIB_GH_GUARD) holds a ':' or ';', which would split the gh guard's PATH entry and the git ceiling, leaving children free to reach the real gh (ludics#939)" >&2
+  exit 2
+  ;;
+esac
+{
+  echo '#!/usr/bin/env bash'
+  echo "# Written by $LIB_BASENAME: the suites' gh guard (ludics#939). It sends nothing."
+  printf 'calls=%q\n' "$LIB_GH_GUARD/calls"
+  printf 'who=%q\n' "$LIB_BASENAME"
+  cat <<'GUARD'
+args=$(printf ' %q' "$@")
+printf '%s\n' "gh$args" >>"$calls"
+printf '%s\n' "$who: REFUSING gh$args: this is the test suites' gh guard (ludics#939), first on PATH, and nothing was sent. A child process does not inherit the suite's gh() fixture function: put a fixture gh ahead of this one on the child's PATH, or run the command in the suite's own shell." >&2
+exit 1
+GUARD
+} >"$LIB_GH_GUARD/gh"
+chmod +x "$LIB_GH_GUARD/gh"
+# Run once by path before any case: a guard that cannot execute (a noexec TMPDIR) is passed over
+# by every PATH lookup, which then finds the real gh behind it.
+lib_gh_guard_rc=0
+"$LIB_GH_GUARD/gh" api guard-probe 2>/dev/null || lib_gh_guard_rc=$?
+if [ "$lib_gh_guard_rc" != 1 ] || [ "$(cat "$LIB_GH_GUARD/calls" 2>/dev/null)" != "gh api guard-probe" ]; then
+  echo "$LIB_BASENAME: REFUSING to run: the gh guard in $LIB_GH_GUARD did not run (exit $lib_gh_guard_rc, or no call recorded), so children would find the real gh behind it on PATH (ludics#939); a noexec TMPDIR does this" >&2
+  exit 2
+fi
+: >"$LIB_GH_GUARD/calls"
+unset lib_gh_guard_rc
+export PATH="$LIB_GH_GUARD:$PATH"
+export GIT_CEILING_DIRECTORIES="${LIB_GH_GUARD%/*}${GIT_CEILING_DIRECTORIES:+:$GIT_CEILING_DIRECTORIES}"
+
 # The set `retune` accepts: the names sourcing pr-review.sh ASSIGNS, asked of a probe that does
 # exactly that in a pristine environment, where the names in scope before and after the source
 # differ by precisely what the source set. Two cheaper answers were both wrong, in opposite ways.
@@ -218,7 +286,7 @@ lib_probe_err="${TMPDIR:-/tmp}/pr-review-probe.$$.err"
 lib_probe_rc=0
 HELPER_CONSTANTS=" $(
   env -i "PATH=$PATH" "HOME=${HOME:-}" "TMPDIR=${TMPDIR:-/tmp}" \
-    SHIP_PR_TEST_SOURCE_ONLY=1 \
+    "GIT_CEILING_DIRECTORIES=$GIT_CEILING_DIRECTORIES" SHIP_PR_TEST_SOURCE_ONLY=1 \
     bash -c '
       # The warm-up: a pipeline for PIPESTATUS, a regex match for BASH_REMATCH, a read for REPLY.
       : | : >/dev/null
@@ -308,7 +376,9 @@ state_detail() {
 # which case it was, what failed before it, and how many cases it left unrun. An isolated case's
 # subshell installs this trap over its own, emptied, list (lib_run_case), so the directories a case
 # asks for are removed when the case ends and the suite's own are not touched by it.
-TEST_CLEANUP=()
+# The gh guard's directory is the first entry: made before this list existed, and removed by the
+# guard's own EXIT trap until the line below replaces it.
+TEST_CLEANUP=("$LIB_GH_GUARD")
 LIB_CHAINED_CASE=""
 LIB_UNRUN=0
 LIB_SELECTED_N=0
@@ -368,53 +438,6 @@ test_tmpdir() {
   TEST_CLEANUP+=("$__test_tmpdir_path")
   printf -v "$1" '%s' "$__test_tmpdir_path"
 }
-
-# --- the network guard: no child of a suite reaches the real gh (ludics#939) -------------------
-# A suite's fixture `gh` is a shell FUNCTION. The suite's own shell and the forward's bridge call
-# it; a child process does not inherit it -- `bash "$HELPER" rounds 7`, `env -i ... bash
-# "$HELPER"` -- and resolves `gh` on PATH instead, which was the real gh: the rounds suite's
-# bare-number case once read lukstafi/ludics's real PR 7 that way (ludics#882). So every suite
-# gets a `gh` FIRST on PATH that refuses: it sends nothing, says so on stderr, exits 1, and
-# records the call, and `run_tests` FAILS the case during which a call was recorded, even when
-# the case swallowed the child's status and output. A case that wants a child to read a fixture
-# puts its own `gh` ahead of this one on PATH (test-pr-review-retry.sh's stub does). And
-# GIT_CEILING_DIRECTORIES stops git's checkout discovery at this TMPDIR, so a child run from a
-# test_tmpdir directory finds no checkout above it whose remote would name a real repository.
-# Boundary: it covers `gh` resolved on PATH by a process that inherits this environment -- a
-# child that sets its own PATH from scratch, or calls gh by absolute path, is past it -- and git's
-# discovery from below this TMPDIR. A ceiling cannot hide the checkout the suite runs IN (git
-# still finds the cwd's own repository), which is why the guard on gh is the line that holds there.
-test_tmpdir LIB_GH_GUARD gh-guard
-case "$LIB_GH_GUARD" in *:*)
-  echo "$LIB_BASENAME: REFUSING to run: TMPDIR ($LIB_GH_GUARD) holds a ':', which would split the gh guard's PATH entry and the git ceiling, leaving children free to reach the real gh (ludics#939)" >&2
-  exit 2
-  ;;
-esac
-{
-  echo '#!/usr/bin/env bash'
-  echo "# Written by $LIB_BASENAME: the suites' gh guard (ludics#939). It sends nothing."
-  printf 'calls=%q\n' "$LIB_GH_GUARD/calls"
-  printf 'who=%q\n' "$LIB_BASENAME"
-  cat <<'GUARD'
-args=$(printf ' %q' "$@")
-printf '%s\n' "gh$args" >>"$calls"
-printf '%s\n' "$who: REFUSING gh$args: this is the test suites' gh guard (ludics#939), first on PATH, and nothing was sent. A child process does not inherit the suite's gh() fixture function: put a fixture gh ahead of this one on the child's PATH, or run the command in the suite's own shell." >&2
-exit 1
-GUARD
-} >"$LIB_GH_GUARD/gh"
-chmod +x "$LIB_GH_GUARD/gh"
-# Run once by path before any case: a guard that cannot execute (a noexec TMPDIR) is passed over
-# by every PATH lookup, which then finds the real gh behind it.
-lib_gh_guard_rc=0
-"$LIB_GH_GUARD/gh" api guard-probe 2>/dev/null || lib_gh_guard_rc=$?
-if [ "$lib_gh_guard_rc" != 1 ] || [ "$(cat "$LIB_GH_GUARD/calls" 2>/dev/null)" != "gh api guard-probe" ]; then
-  echo "$LIB_BASENAME: REFUSING to run: the gh guard in $LIB_GH_GUARD did not run (exit $lib_gh_guard_rc, or no call recorded), so children would find the real gh behind it on PATH (ludics#939); a noexec TMPDIR does this" >&2
-  exit 2
-fi
-: >"$LIB_GH_GUARD/calls"
-unset lib_gh_guard_rc
-export PATH="$LIB_GH_GUARD:$PATH"
-export GIT_CEILING_DIRECTORIES="${LIB_GH_GUARD%/*}${GIT_CEILING_DIRECTORIES:+:$GIT_CEILING_DIRECTORIES}"
 
 # lib_gh_guard_read <case>: after each case, the calls the guard refused while it ran. None is
 # status 0; any is a FAIL line naming the case and each call on stderr, status 1, and the record
@@ -1034,12 +1057,16 @@ lib_is_chained() { case "$CHAINED" in *" $1 "*) ;; *) return 1 ;; esac; }
 # than leaked (the registration would die with the subshell), and the suite's own directories are
 # not on the list it removes. Then errexit again, when the suite runs under it: run_tests turns it
 # off around the subshell so that a failed case does not end the suite, and the subshell inherits
-# that.
+# that. A case that passes is over when its background jobs are: the wait after it is what lets
+# run_tests judge a gh call one of them makes as this case's, and keeps it from calling after the
+# guard is removed (ludics#939). A failed case is not waited for: its jobs may be the ones it
+# never got to kill.
 lib_run_case() {
   TEST_CLEANUP=()
   trap test_cleanup EXIT
   [ -z "$2" ] || set -e
   "$1"
+  wait # the case's background jobs, so a gh call one makes is judged as this case's (ludics#939)
 }
 
 # The files whose functions are protected, one per line — pr-review.sh and this file to begin
@@ -1230,6 +1257,7 @@ run_tests() {
     if lib_is_chained "$test_name"; then
       LIB_CHAINED_CASE=$test_name
       "$test_name"
+      wait # as lib_run_case does
       # Still marked, so the EXIT trap reports the stop as this chained case's.
       lib_gh_guard_read "$test_name" || exit 1
       LIB_CHAINED_CASE=""
@@ -1331,7 +1359,8 @@ lib_refuse_trap() {
   exit 2
 }
 
-[ -z "$LIB_HELPER_EXIT_TRAP" ] ||
+# The gh guard's own trap is the one expected there: this file set it before the source.
+[ "$LIB_HELPER_EXIT_TRAP" = "$LIB_GH_GUARD_TRAP" ] ||
   lib_refuse_trap "sourcing pr-review.sh installed an EXIT trap ($LIB_HELPER_EXIT_TRAP)"
 
 # What is PROTECTED is what these two files define, and only that — the table is filtered on the
@@ -1732,8 +1761,13 @@ test_the_forward_leaves_nothing_in_tmpdir() {
 # checkout. The child needs the checkout around pr-review.sh (scripts/py, lib/), so the renamed
 # copy's inner run leaves this case to the run that started it, as it leaves the forward's.
 test_a_child_s_gh_call_is_refused_and_fails_its_case() {
-  local root standin repo suite bare lib
+  local root standin repo suite bare lib late
   [ -z "$LIB_INNER_RUN" ] || return 0
+  # An EXPORTED gh function is a fixture every child inherits and the forward bridges, and the
+  # hostile runner exports one: this case's children must have none (the case runs in a subshell).
+  # Under Bash 3.2 a call to an imported function at a sourced file's top level also loses that
+  # file's BASH_SOURCE entry, which the source-time part below would trip over.
+  unset -f gh
   test_tmpdir root gh-guard
   standin="$root/standin"
   repo="$root/a checkout"
@@ -1742,10 +1776,8 @@ test_a_child_s_gh_call_is_refused_and_fails_its_case() {
   chmod +x "$standin/gh"
   git init -q "$repo"
   suite="$root/suite.sh"
-  # The suite after its source line, which names the tracked file and then the reverted copy. An
-  # EXPORTED gh function is a fixture the child inherits and the forward bridges, and the hostile
-  # runner exports one, so the suite drops it: this child must have none.
-  printf '%s\n' 'unset GITHUB_ACTIONS' 'unset -f gh' \
+  # The suite after its source line, which names the tracked file and then the reverted copy.
+  printf '%s\n' 'unset GITHUB_ACTIONS' \
     'test_child() {' \
     '  local d' \
     '  test_tmpdir d ceiling' \
@@ -1763,6 +1795,37 @@ test_a_child_s_gh_call_is_refused_and_fails_its_case() {
   assert_contains "$CONTROL_OUT" "found=no" "a test_tmpdir directory finds no checkout above TMPDIR"
   assert_eq "$(find "$repo" -mindepth 1 -maxdepth 1 ! -name .git -print)" "" \
     "the guard's directory is removed with the suite"
+  # A read made while pr-review.sh is SOURCED, status and output swallowed: the guard is on PATH
+  # before the constants probe and this file's own source, so both of those reads are refused and
+  # recorded, and they are the first case's.
+  late="$root/source-time"
+  mkdir "$late"
+  cp "$TEST_LIB_FILE" "$late/"
+  cp "$HELPER" "$late/"
+  perl -0777 -i -pe 'my $n = s/^(\[ "\$\{SHIP_PR_TEST_SOURCE_ONLY:-\}" = 1 \] \|\| main "\$@")$/gh api source-time >\/dev\/null 2>&1 || :\n$1/m; die "expected one foot line, found $n\n" unless $n == 1' "$late/pr-review.sh"
+  PATH="$standin:$PATH" control_in "$late"
+  assert_eq "$CONTROL_RC" 1 "a source-time gh read fails the first case ($CONTROL_ERR)"
+  assert_contains "$CONTROL_ERR" "FAIL: case test_a_case had a child process call gh" "naming the first case"
+  assert_contains "$CONTROL_ERR" "  gh api source-time" "and the read"
+  [ ! -e "$standin/reached" ] || bail "a source-time read reached the stand-in gh: $(cat "$standin/reached")"
+  # A case that leaves a job behind which calls gh later, after the case's shell has returned: the
+  # case is not over until the job is, so the call is the case's and is refused. The job waits up
+  # to three seconds for a go-ahead, which only the control below gives.
+  printf '%s\n' 'unset GITHUB_ACTIONS' \
+    'test_late() {' \
+    '  (' \
+    '    i=0' \
+    '    while [ ! -e "$GH_GUARD_GO" ] && [ "$i" -lt 30 ]; do sleep 0.1; i=$((i + 1)); done' \
+    '    bash -c "gh api late"' \
+    '  ) >/dev/null 2>&1 &' \
+    '}' \
+    'run_tests test_late -- "$@"' >"$suite.late"
+  { printf '%s\n' '#!/usr/bin/env bash' 'set -euo pipefail' "source $(printf '%q' "$TEST_LIB_FILE")"; cat "$suite.late"; } >"$suite"
+  GH_GUARD_GO="$root/go" PATH="$standin:$PATH" TMPDIR="$repo" control_run "$suite"
+  assert_eq "$CONTROL_RC" 1 "a gh call from a case's background job fails the case ($CONTROL_ERR)"
+  assert_contains "$CONTROL_ERR" "FAIL: case test_late had a child process call gh" "naming the case"
+  assert_contains "$CONTROL_ERR" "  gh api late" "and the late call"
+  [ ! -e "$standin/reached" ] || bail "a background job reached the stand-in gh: $(cat "$standin/reached")"
   # The control: the guard reverted in a copy, beside a copy of the checkout's layout.
   bare="$root/copy"
   mkdir -p "$bare/ship-pr/scripts" "$bare/scripts"
@@ -1778,6 +1841,20 @@ export GIT_CEILING_DIRECTORIES="${LIB_GH_GUARD%/*}${GIT_CEILING_DIRECTORIES:+:$G
   assert_contains "$CONTROL_OUT" "PASS: test_child" "control: the case reports a pass"
   [ -s "$standin/reached" ] || bail "control: without the guard the child should reach the stand-in gh"
   assert_contains "$CONTROL_OUT" "found=yes" "control: without the ceiling the checkout above is found"
+  # The control for the background job: without the wait, the case passes, the suite ends and
+  # removes the guard, and the job, given its go-ahead, reaches the stand-in.
+  rm -f "$standin/reached"
+  mutation_copy "$lib" "  wait # the case's background jobs" '  : # the case'"'"'s background jobs'
+  { printf '%s\n' '#!/usr/bin/env bash' 'set -euo pipefail' "source $(printf '%q' "$lib")"; cat "$suite.late"; } >"$suite"
+  GH_GUARD_GO="$root/go" PATH="$standin:$PATH" TMPDIR="$repo" control_run "$suite"
+  assert_eq "$CONTROL_RC" 0 "control: without the wait the case passes ($CONTROL_ERR)"
+  : >"$root/go"
+  for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+    [ ! -s "$standin/reached" ] || break
+    sleep 0.5
+  done
+  assert_contains "$(cat "$standin/reached" 2>/dev/null)" "api late" \
+    "control: without the wait the job outlives the guard and reaches the stand-in"
   # A guard that cannot execute is refused before any case, since a PATH lookup passes over it to
   # the gh behind. Shown with the copy's guard left without its mode bit; Git Bash runs a `#!`
   # file whatever its mode, so there the part is skipped.
@@ -1791,7 +1868,7 @@ export GIT_CEILING_DIRECTORIES="${LIB_GH_GUARD%/*}${GIT_CEILING_DIRECTORIES:+:$G
     ;;
   esac
   # A chained case's child call ends the run there, as the case's own failure would.
-  isolation_suite 'unset -f gh' \
+  isolation_suite \
     'test_one() { bash -c "gh api chained" >/dev/null 2>&1 || :; }' \
     'test_two() { :; }' \
     'chained test_one' \
