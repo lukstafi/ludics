@@ -352,6 +352,16 @@ def text(body: str) -> dict[str, object]:
     return {"type": "text", "text": body}
 
 
+def handback(report: object, mid: str = "msg_1", name: str = "SubagentHandback") -> list[dict[str, object]]:
+    """A native worker's final report in the shape Claude Code wrote on 2026-12-05 (t1475, t1491):
+    an assistant line whose one block is a ``SubagentHandback`` tool call carrying the report as
+    ``input.message``, the record's ``wireToolInputs`` copy beside it, then the delivery result."""
+    call: dict[str, object] = {"type": "tool_use", "id": "toolu_h", "name": name, "input": {"message": report}, "caller": {"type": "direct"}}
+    delivered = '{"success":true,"message":"Report delivered to your caller."}'
+    return [assistant(call, mid=mid, wireToolInputs={"toolu_h": {"message": report}}),
+            user([{"type": "tool_result", "tool_use_id": "toolu_h", "content": [text(delivered)]}])]
+
+
 def user(content: object) -> dict[str, object]:
     return {"type": "user", "isSidechain": True, "message": {"role": "user", "content": content}}
 
@@ -391,6 +401,10 @@ class SavePlan(unittest.TestCase):
         with open(self.record, encoding="utf-8") as f:
             return f.read()
 
+    def provenance(self) -> str:
+        with open(os.path.join(self.dir, "claude-plan.from"), encoding="utf-8") as f:
+            return f.read()
+
     def refused(self, done: subprocess.CompletedProcess[str], why: str) -> None:
         self.assertEqual(done.returncode, 1, done.stdout)
         self.assertIn(why, done.stderr)
@@ -411,6 +425,27 @@ class SavePlan(unittest.TestCase):
         done = subprocess.run([ENTRY, "save-plan", self.dir, "--from-transcript", link], capture_output=True, text=True, check=False)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(self.saved(), "linked\n")
+
+    def test_a_block_in_the_hand_back_report_is_saved(self) -> None:
+        """#1532: the report's message is read like a text block, with the block after a preamble
+        (t1475) or opening it (t1491)."""
+        preamble = "t9 startup check passed.\n\nPLAN_READY\n## Approach\n\nDo it.\nEND_PLAN_READY"
+        done = self.save(BRIEF, assistant({"type": "thinking", "thinking": ""}), *handback(preamble))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.saved(), "## Approach\n\nDo it.\n")
+        done = self.save(BRIEF, *handback("PLAN_READY\nopening\nEND_PLAN_READY"))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.saved(), "opening\n")
+        # A report after a text block with its own block (t1447's shape) is the later word.
+        done = self.save(assistant(text("PLAN_READY\ndraft\nEND_PLAN_READY")), *handback("PLAN_READY\nreport\nEND_PLAN_READY", mid="msg_2"))
+        self.assertEqual((done.returncode, self.saved()), (0, "report\n"), done.stderr)
+        self.assertIn('"block": 1', self.provenance())
+
+    def test_a_hand_back_report_with_no_block_is_refused(self) -> None:
+        self.refused(self.save(BRIEF, *handback("Blocked: the issue needs a decision first.")), "no PLAN_READY block")
+        # The report is the last word: an earlier text block is not taken over its unterminated one.
+        done = self.save(assistant(text("PLAN_READY\nearlier\nEND_PLAN_READY")), *handback("PLAN_READY\ncut off", mid="msg_2"))
+        self.refused(done, "unterminated")
 
     def test_the_last_message_with_a_block_wins(self) -> None:
         done = self.save(
@@ -454,6 +489,12 @@ class SavePlan(unittest.TestCase):
             {"type": "attachment", "attachment": {"type": "environment"}, "rendered": quoted},
             assistant({"type": "thinking", "thinking": quoted}),
             assistant({"type": "tool_use", "id": "t", "name": "Write", "input": {"content": quoted}}),
+            *handback(quoted, name="SendMessage"),
+            *handback({"text": quoted}),
+            assistant({"type": "tool_use", "id": "t", "name": "SubagentHandback", "input": {"summary": quoted}}),
+            assistant({"type": "tool_use", "id": "t", "name": "SubagentHandback", "input": quoted}),
+            assistant({"type": "tool_use", "id": "t", "name": "SubagentHandback", "input": {"message": "no block"}},
+                      wireToolInputs={"t": {"message": quoted}}),
             assistant(text(quoted), isApiErrorMessage=True),
             {"type": "assistant", "message": {"role": "assistant", "content": quoted}},
         ]
@@ -520,6 +561,23 @@ class SavePlan(unittest.TestCase):
         self.assertEqual(self.saved(), "first\n", "the first plan's record stays as it was")
         open(os.path.join(self.dir, "critique-brief.md"), "w", encoding="utf-8").close()
         self.assertIn("already has a critique", reconciled().stderr)
+
+    def test_the_reconciled_plan_comes_from_a_later_hand_back_report(self) -> None:
+        """Both plans in hand-back reports, as a native worker sends them: the first report's block
+        is never taken as the reconciled plan."""
+        first = handback("Startup passed.\nPLAN_READY\nfirst\nEND_PLAN_READY")
+        self.assertEqual(self.save(*first).returncode, 0)
+        done = subprocess.run([ENTRY, "save-plan", self.dir, "--from-transcript", self.transcript, "--reconciled"],
+                              capture_output=True, text=True, check=False)
+        self.assertIn("has not handed back its reconciled plan yet", done.stderr)
+        with open(self.transcript, "a", encoding="utf-8") as f:
+            for record in [user("PEER_PLAN /p/peer-plan.md"), *handback("PLAN_READY\nreconciled\nEND_PLAN_READY", mid="msg_2")]:
+                f.write(json.dumps(record) + "\n")
+        done = subprocess.run([ENTRY, "save-plan", self.dir, "--from-transcript", self.transcript, "--reconciled"],
+                              capture_output=True, text=True, check=False)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        with open(os.path.join(self.dir, "reconciled-plan.md"), encoding="utf-8") as f:
+            self.assertEqual(f.read(), "reconciled\n")
 
     def test_save_plan_from_plain_message_file_and_reconciled(self) -> None:
         msg1 = os.path.join(self.tmp, "msg1.md")

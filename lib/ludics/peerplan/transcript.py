@@ -1,7 +1,10 @@
 """The worker's ``PLAN_READY`` block, read from a native Claude worker's transcript (#1048).
 
 A native Claude worker hands its plan back as the ``PLAN_READY`` ... ``END_PLAN_READY`` block of
-its turn-final message, and the coordinator sees that message only in a task notification. The
+its final report, and the coordinator sees that report only in a task notification. The report
+comes in one of two shapes: a plain assistant text message, or (since early December 2026) the
+``message`` of the worker's ``SubagentHandback`` tool call, with or without text before the block
+(#1532). The
 notification's "output file" (``<tmp>/<project>/<session>/tasks/<agent-id>.output``) is a symlink
 to the worker's Claude Code transcript, ``~/.claude/projects/<project>/<session>/subagents/
 agent-<agent-id>.jsonl``: one JSON object per line. ``save-plan`` reads the plan from there.
@@ -15,12 +18,17 @@ What the reader accepts, as a fail-closed allowlist: everything not named here i
   list. User records (the brief, coordinator messages, tool results), ``api-request-blob`` copies
   of the request, attachments and every other type are not read: they quote the brief and the
   files the worker read, ``PLAN_READY`` included.
-- The blocks: only ``content`` items with ``type`` ``"text"`` and a string ``text``. Thinking and
-  ``tool_use`` blocks, a string ``content``, and any other shape are not read.
+- The blocks: only ``content`` items with ``type`` ``"text"`` and a string ``text``, and
+  ``tool_use`` items with ``name`` ``"SubagentHandback"`` whose ``input`` is an object with a
+  string ``message``, read as that message's text. Thinking blocks, every other tool call (a
+  ``Write`` or ``SendMessage`` quotes plans too), any other ``input`` field (the record's
+  ``wireToolInputs`` copy included), a string ``content``, and any other shape are not read. The
+  hand-back's ``tool_result`` (whether delivery succeeded) is not read either: the report is the
+  worker's word as written.
 - The markers: a line that is exactly ``PLAN_READY`` or ``END_PLAN_READY`` from its first column,
   trailing blanks allowed. An indented or mid-sentence mention is plan text, not a marker.
 
-Which block: the text blocks are taken in file order (Claude Code writes one content block per
+Which block: the text blocks (a hand-back message counting as one) are taken in file order (Claude Code writes one content block per
 line, and the lines of one API message share ``message.id`` and keep their order), and the last
 text block holding a marker line decides. Its markers must pair up, each ``PLAN_READY`` closed by
 an ``END_PLAN_READY`` before the next opens, and its last pair is the plan, which must not be
@@ -33,6 +41,7 @@ from typing import cast
 
 OPEN = "PLAN_READY"
 CLOSE = "END_PLAN_READY"
+HANDBACK = "SubagentHandback"  # Claude Code's tool for a subagent's final report to its caller
 
 
 class Refused(Exception):
@@ -40,7 +49,8 @@ class Refused(Exception):
 
 
 def text_blocks(lines: list[str]) -> list[str]:
-    """The allowlisted assistant text blocks of a transcript's lines, in file order."""
+    """The allowlisted assistant text blocks and hand-back messages of a transcript's lines, in
+    file order."""
     texts: list[str] = []
     for number, line in enumerate(lines, 1):
         if not line.strip():
@@ -68,7 +78,19 @@ def text_blocks(lines: list[str]) -> list[str]:
             text = block.get("text")
             if block.get("type") == "text" and isinstance(text, str):
                 texts.append(text)
+            elif block.get("type") == "tool_use" and block.get("name") == HANDBACK:
+                report = handback_message(block.get("input"))
+                if report is not None:
+                    texts.append(report)
     return texts
+
+
+def handback_message(tool_input: object) -> str | None:
+    """The report text of a ``SubagentHandback`` call's ``input``, or None for any other shape."""
+    if not isinstance(tool_input, dict):
+        return None
+    message = cast(dict[str, object], tool_input).get("message")
+    return message if isinstance(message, str) else None
 
 
 def marker(line: str) -> str:
