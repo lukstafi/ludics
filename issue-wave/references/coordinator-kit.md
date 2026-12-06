@@ -186,8 +186,9 @@ wave's own keys go beside the fragment's:
 
 A project that ships its own review part adds it to the fragment's `review`
 (`"project_part": ".github/review-checkpoint.md"`). A Neon-only wave, the user's explicit choice,
-is the same fragment without its `split` and its `sol` profile: the `gemini` entries of `by_kind`
-are then the wave's one reviewer, planner and critic.
+is the same fragment without its `split`, its `sol` profile and the `codex` entries of both
+`by_kind` maps, which `preflight --planner` would otherwise probe: the `gemini` entries are then
+the wave's one reviewer, planner and critic.
 
 ## Templates
 

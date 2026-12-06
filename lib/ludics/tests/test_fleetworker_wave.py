@@ -1274,6 +1274,16 @@ class MixedWave(WaveDirCase):
         self.assertEqual(rc, 0, out + err)
         self.assertIn("WAVE PREP NOTE t43: 'o/up#43' is odd: the split assigns profile sol (codex). Prep used profile astra (codex).", err)
 
+    def test_issue_number_split_notes_the_other_arm_though_nothing_named_differs(self) -> None:
+        """Two arms of one kind and model, one naming no effort: the other arm's profile is still off the arm."""
+        data = wave_data(self.dir, split={"by": "issue-number", "odd": "sol", "even": "sol-plain"}, **MIXED)
+        data["profiles"] = {**MIXED["profiles"], "sol-plain": {"transport": "cli", "kind": "codex", "model": "gpt-6.1-sol"}}
+        self.write("wave.json", json.dumps(data))
+        with self.world():
+            rc, out, err = self.prep("t43", "--base", "main", "--profile", "sol-plain")
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("WAVE PREP NOTE t43: 'o/up#43' is odd: the split assigns profile sol (codex). Prep used profile sol-plain (codex).", err)
+
     def test_the_text_form_of_the_split_assigns_a_kind(self) -> None:
         self.issue_number_split("issue-number")
         with self.world():

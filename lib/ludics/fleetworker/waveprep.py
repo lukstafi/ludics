@@ -78,9 +78,9 @@ second owner at its first reservation: a native task's here, a CLI task's at its
 THE ISSUE-NUMBER SPLIT. With a ``split`` in the wave file (wave.py), successful prep emits a NOTE
 on stderr for a worker that is off its issue's arm: the profile ``split`` names for the parity of
 the resolved decimal issue number (the source for a post-wave task). The worker is off the arm when
-its resolved kind differs from the arm's, or its model or effort differs where both name one, so
-another profile of the same kind and model (a native alias of a CLI arm) is on it, and so is the
-wave's own worker of that kind. The text form's arm is a kind alone (``LEGACY_SPLIT_KINDS``). The
+its profile is the other arm's, its resolved kind differs from the arm's, or its model or effort
+differs where both name one. So a third profile of the arm's kind and model (a native alias of a
+CLI arm) is on it, and so is the wave's own worker of that kind. The text form's arm is a kind alone (``LEGACY_SPLIT_KINDS``). The
 check reads neither tier nor prose. A ``--reassignment-reason <reason>`` is a nonblank single line
 of printable text; it suppresses the NOTE and is stored verbatim on the board row and with its
 resolved prep inputs.
@@ -675,9 +675,10 @@ def note_issue_number_split(prep: Prep) -> None:
         return
     parity = "odd" if int(prep.number[-1]) % 2 else "even"
     name = prep.wave.split_arms.get(parity, "")
+    other = prep.wave.split_arms.get("even" if parity == "odd" else "odd", "")
     arm = prep.wave.profiles[name] if name else Profile("", LEGACY_SPLIT_KINDS[parity])
     named = ((prep.model, arm.model), (prep.effort, arm.effort))
-    if prep.kind != arm.kind or any(mine and its and mine != its for mine, its in named):
+    if (prep.profile and prep.profile == other) or prep.kind != arm.kind or any(mine and its and mine != its for mine, its in named):
         chosen = f"profile {shlex.quote(prep.profile)} ({prep.kind})" if prep.profile else f"the wave default ({prep.kind})"
         assigned = f"profile {shlex.quote(name)} ({arm.kind})" if name else f"a {arm.kind} worker"
         cli.note(f"WAVE PREP NOTE {shlex.quote(prep.task)}",

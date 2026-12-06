@@ -715,7 +715,7 @@ transport when a task reaches those paths.
 ### Codex model choice
 
 A Codex worker's model and reasoning effort are its profile's, at every tier (the site's are in
-`worker-defaults.json`, *Launch*). Keep D1/D2/D3 as implementation-difficulty
+`worker-defaults.json`, *Launch*), and a native one is spawned with that pair. Keep D1/D2/D3 as implementation-difficulty
 labels. Assess semantic coupling, verification risk (low: local deterministic acceptance; medium:
 timing-sensitive claims or extensive negative controls; high: platform semantics, GPU searches or
 expanding language-feature combinations) and delivery overhead (shared files, dependencies, slow CI

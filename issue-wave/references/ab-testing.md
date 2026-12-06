@@ -65,7 +65,9 @@ models alone. The issue number picks the arm and the placement table the box, so
 can differ: read `agent_host` first, and compare within a box or report the imbalance. Read it
 within a tier group (D1 with D1/D2, D2, D2/D3 with D3) once each arm has ten merged tasks in the
 group: a smaller count is a description. When a reading is in, the maintainer sets the default for
-that group in `worker-defaults.json` and its split ends.
+that group and its split ends. A `split` covers every tier, so while another group's runs on, a
+settled group's off-arm tasks are prepared with a `--reassignment-reason` naming the reading, which
+keeps their rows out of the sample.
 
 ```
 fleet-worker.sh wave ab <wave.json>... [--json] [--no-github]

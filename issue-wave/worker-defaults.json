@@ -39,7 +39,8 @@
     "transport": "subagent",
     "kind": "codex",
     "profiles": {
-      "sol": {"transport": "cli", "kind": "codex", "model": "gpt-6.2-sol", "effort": "high"}
+      "sol": {"transport": "cli", "kind": "codex", "model": "gpt-6.2-sol", "effort": "high"},
+      "sol-native": {"transport": "subagent", "kind": "codex", "model": "gpt-6.2-sol", "effort": "high"}
     }
   }
 }
