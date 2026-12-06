@@ -1549,7 +1549,11 @@ assembled rows leaves the report's per-workflow lines in the order the workflow 
 
 The `test-pr-review-*.sh` suites share a preamble, `test-pr-review-lib.sh`, which sources
 `pr-review.sh` for them and carries the reporter, the assertions, the state line's field readers,
-the scratch-directory cleanup and the fixture `gh`'s argument parsing. A read that did not parse
+the scratch-directory cleanup and the fixture `gh`'s argument parsing. It also puts a refusing
+`gh` first on every suite's PATH and sets `GIT_CEILING_DIRECTORIES` at the suite's TMPDIR: a child
+process (`bash "$HELPER" ...`) does not inherit a suite's fixture `gh` function, and one read a
+real PR that way (ludics#939). The guard sends nothing, and `run_tests` fails the case during which
+a child called it, even when the case swallowed the child's status. A read that did not parse
 must refuse instead of rendering a plausible value (ludics-lite#89): the suites reach every site a
 feed can break from outside, and the package's own tests break the rest by hand
 (`lib/ludics/tests/test_prreview_readers.py`) — the preamble's `jq` shim that broke one named
