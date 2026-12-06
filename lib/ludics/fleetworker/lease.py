@@ -532,18 +532,35 @@ def _anchor(cfg: Config, script: str, args: list[str], unreachable_line: str) ->
     return done.rc
 
 
+def _gate_repo(verb: str, label: str, repo: str) -> str | None:
+    """The anchor gate's repository word: "" for no repository (any lease admits the caller), an
+    ``owner/repo`` lower-cased, or None with the refusal printed for any other non-empty value --
+    never "", which would widen a typo to every lease (ludics#1547)."""
+    if not repo:
+        return ""
+    if REPOSITORY.fullmatch(repo):
+        return repo.lower()
+    # repr, not shlex.quote: a line break in the value stays escaped, so the refusal is one line.
+    cli.say(f"{verb} REFUSED {label}: the repository {repo!r} is not an owner/repo, so no lease can be told to hold it")
+    return None
+
+
 def anchor_gate(cfg: Config, verb: str, label: str, force: bool, lost: int | None = None, repo: str = "",
                 triage_halt: str = "", strict: bool = False) -> int:
-    """0 proceed, 1 refused (its line printed: a halt, or ``repo`` outside the caller's lease), the
+    """0 proceed, 1 refused (its line printed: a halt, ``repo`` outside the caller's lease, or a
+    non-empty ``repo`` that is not an owner/repo, refused before the anchor is asked), the
     requested loss status (THE LOST LEASE STATUS) for a caller that holds no lease, 4 the anchor did
     not answer. A ``triage_halt`` (with ``force`` false) admits past a standing halt of that
     generation only (registry.py's THE APPOINTED TRIAGE), and with ``strict`` only while it stands."""
     check_identity(cfg)
+    word = _gate_repo(verb, label, repo)
+    if word is None:
+        return 1
     return _anchor(
         cfg,
         ANCHOR_GATE,
         [verb, label, "1" if force else "0", my_token(cfg), str(cfg.lease_loss_status if lost is None else lost),
-         repo.lower() if REPOSITORY.fullmatch(repo) else "", triage_halt, "1" if strict else "0"],
+         word, triage_halt, "1" if strict else "0"],
         f"{verb} REFUSED {label}: anchor {cfg.anchor} unreachable (lease and halt live there)",
     )
 
@@ -554,9 +571,11 @@ def triage_gate(cfg: Config, verb: str, label: str, repo: str = "") -> tuple[int
     with the refusal printed -- no halt, a legacy one with no id, ``anchor_gate``'s own refusals, 4
     the anchor did not answer."""
     check_identity(cfg)
+    word = _gate_repo(verb, label, repo)
+    if word is None:
+        return 1, ""
     done = run_on(cfg, cfg.anchor, prelude(cfg, cfg.anchor) + ANCHOR_GATE + TRIAGE_READ,
-                  [verb, label, "1", my_token(cfg), str(cfg.lease_loss_status), repo.lower() if REPOSITORY.fullmatch(repo) else ""],
-                  capture=True)
+                  [verb, label, "1", my_token(cfg), str(cfg.lease_loss_status), word], capture=True)
     if done.unreachable:
         cli.say(f"{verb} REFUSED {label}: anchor {cfg.anchor} unreachable (lease and halt live there)")
         return 4, ""

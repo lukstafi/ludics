@@ -78,6 +78,7 @@ from ludics.fleetworker.config import Config
 from ludics.fleetworker.execution import field, listing, records_of
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.lease import anchor_gate, pinned_red_reason
+from ludics.fleetworker.revision import REPOSITORY
 from ludics.fleetworker.transport import err, run, substitution
 
 BASE_ABSENT_GRACE = 300
@@ -478,6 +479,10 @@ def cmd_gate(cfg: Config, args: list[str]) -> int:
         die("gate: --no-wait cannot be combined with --wait")
     if triage_halt and not (force and reason):
         die("gate: --triage-halt is a triage owner's, with --force --allow-red-base <reason>")
+    if not REPOSITORY.fullmatch(target):
+        # base_read's usage error, before the lease is read: the anchor gate would refuse a malformed
+        # target as a lease refusal (1), which a --wait loop around the gate may take as retryable.
+        die("base gate: --target-repo <owner/repo> required")
     # A triage owner's halt gates admit only the halt it was appointed under, and its red base only
     # while that halt stands (registry.py's THE APPOINTED TRIAGE); --force lifts no other halt.
     halt_force = force and not triage_halt
