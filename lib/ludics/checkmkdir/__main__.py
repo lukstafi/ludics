@@ -2,9 +2,10 @@
 
 Which files are judged (the boundary of what is read inside one is scanner.py's docstring): in a
 sweep, the regular tracked files of the work tree, as they are on disk, reached through no symlink;
-explicit paths are judged as given. A file is SHELL when its name ends in ``.sh`` or its first line
-is a ``#!`` naming sh, bash, dash, ksh or zsh, PYTHON when it ends in ``.py`` or its ``#!`` names
-python; anything else is not read. Test fixtures (scanner.is_fixture) are skipped in both modes.
+explicit paths are judged as given. A file is SHELL when its name ends in ``.sh`` or its ``#!``
+interpreter (the basename of the line's first word, or of the program ``env`` runs) is sh, bash,
+dash, ksh or zsh; PYTHON when it ends in ``.py`` or that interpreter is python[N[.M]]; anything
+else is not read. Test fixtures (scanner.is_fixture) are skipped in both modes.
 """
 
 import os
@@ -32,8 +33,8 @@ USAGE = (
     "Exit: 0 clean, 1 refused site or annotation, 2 usage/IO error."
 )
 
-SHELL_SHEBANG = re.compile(rb"#![^\n]*\b(?:ba|da|k|z)?sh\b")
-PYTHON_SHEBANG = re.compile(rb"#![^\n]*\bpython[0-9.]*\b")
+SHELL_NAME = re.compile(r"(?:ba|da|k|z)?sh")
+PYTHON_NAME = re.compile(r"python[0-9.]*")
 
 
 @dataclass(frozen=True)
@@ -101,15 +102,27 @@ def this_checkout() -> str:
     return os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", ".."))
 
 
+def interpreter(data: bytes) -> str:
+    """The basename of the ``#!`` line's interpreter, or of the program ``env`` runs; else empty."""
+    if not data.startswith(b"#!"):
+        return ""
+    words = data[2:].split(b"\n", 1)[0].decode("utf-8", errors="replace").split()
+    name = words[0].rsplit("/", 1)[-1] if words else ""
+    if name == "env":
+        name = next((w for w in words[1:] if not w.startswith("-") and "=" not in w), "").rsplit("/", 1)[-1]
+    return name
+
+
 def kind_of(path: str, data: bytes) -> str:
-    """``shell``, ``python`` or empty (not read), by name and then by the ``#!`` line."""
+    """``shell``, ``python`` or empty (not read), by name and then by the ``#!`` interpreter."""
     if path.endswith(".sh"):
         return "shell"
     if path.endswith(".py"):
         return "python"
-    if SHELL_SHEBANG.match(data):
+    name = interpreter(data)
+    if SHELL_NAME.fullmatch(name):
         return "shell"
-    if PYTHON_SHEBANG.match(data):
+    if PYTHON_NAME.fullmatch(name):
         return "python"
     return ""
 
@@ -156,7 +169,7 @@ def tracked_regular(root: str) -> list[tuple[str, str]]:
     for rel in dict.fromkeys(done.stdout.split("\0")):
         if not rel:
             continue
-        full = os.path.join(root, rel)
+        full = os.path.join(root, *rel.split("/"))  # git's separator is /, Windows Python's is not
         try:
             regular = stat.S_ISREG(os.lstat(full).st_mode) and os.path.realpath(full) == full
         except (FileNotFoundError, NotADirectoryError):

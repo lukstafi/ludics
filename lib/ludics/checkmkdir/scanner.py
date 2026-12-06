@@ -7,12 +7,15 @@ the sites found by hand; this keeps a new one from landing unread.
 BOUNDARY: a fail-closed allowlist. Every ``mkdir`` word (below) in a judged file is a SITE, and a
 site is refused unless one of these admits it:
 
-  1. ``-p``/``--parents`` among its leading options on the same line (``-pv``, ``-m 700 -p``);
+  1. ``-p``/``--parents`` among its leading options on the same line (``-pv``, ``-m 700 -p``),
+     every one of them a literal word (letters and digits after the dash);
   2. a noclobber create after it: ``set -C`` or ``set -o noclobber`` followed later on one line by a
-     plain ``>`` (not ``>>``, ``>|``, ``>&`` or an fd's ``2>``), on the site's own line after the
-     ``mkdir`` or on one of the next two lines (#968's ``( set -C; : > "$d/.made" )``);
+     plain ``>`` (not ``>>``, ``>|``, ``<>``, ``>&`` or an fd's ``2>``), on the site's own line after
+     the ``mkdir`` or on one of the next two lines (#968's ``( set -C; : > "$d/.made" )``), read
+     from the shell text only (in Python, string literals) and up to a `` #`` trailing comment;
   3. an escape annotation ``# mkdir-not-a-claim: <reason>`` -- a reviewed site whose ``mkdir`` is
      not the claim -- on the site's line, or in the run of whole-line comments directly above it.
+     The annotation and the rest of its line are never read as a site.
 
 An annotation that admits no site, or that gives no reason, is refused too, so escapes do not
 outlive their sites. Whole files are skipped, never judged, only as TEST FIXTURES: a basename
@@ -24,14 +27,16 @@ and not followed by one, ``.`` or ``=``, and not a function definition ``mkdir()
 ``command mkdir``, ``/bin/mkdir`` and ``\\mkdir`` are sites. In a shell file every line is code
 except a whole-line comment (first non-blank ``#``): quotes, heredocs and trailing comments are
 not parsed, so a ``mkdir`` in them is a site. In a Python file only string literals are read, as
-shell text, docstrings excepted, with each string line whose first non-blank character is ``#``
-read as a shell comment. Options are read up to the first ``;&|)<>`` or backtick on the line; a
-line continuation, an option in a variable, a later argv element (``["mkdir", "-p"]``) or a ``-p``
-after an operand is not seen, so such a site is refused.
+shell text, docstrings (every token of one) excepted, with each string line whose first non-blank character is ``#``
+read as a shell comment. Options are read up to the first ``;&|)<>`` or backtick on the line, and
+end at the first word that is not a literal option; a line continuation, an option built by an
+expansion (``-v${p:+p}``), a later argv element (``["mkdir", "-p"]``) or a ``-p`` after an operand
+is not seen, so such a site is refused.
 
 What is deliberately not read: Markdown, YAML (workflow ``run:`` steps), PowerShell and every other
 kind of file; Python code outside string literals (``os.mkdir`` is the kernel's call, which is
-exclusive); and whether the noclobber create is actually conditioned on the ``mkdir`` or names its
+exclusive); quoting, so a ``set -C ... >`` inside a quoted word still counts; and whether the
+noclobber create is actually conditioned on the ``mkdir`` or names its
 directory -- admission 2 is a proximity rule for a reviewer, not a proof.
 """
 
@@ -47,7 +52,9 @@ NOCLOBBER_WINDOW = 2  # lines after the site's own line
 MKDIR_WORD = re.compile(r"(?<![\w.$-])mkdir(?![\w.=-])")
 FUNCTION_DEF = re.compile(r"\s*\(\s*\)")
 OPTIONS_END = re.compile(r"[;&|)<>`]")
-NOCLOBBER = re.compile(r"\bset\s+(?:-C|-o\s+noclobber)\b.*?(?<![>&|0-9])>(?![>|&])")
+NOCLOBBER = re.compile(r"\bset\s+(?:-C|-o\s+noclobber)\b.*?(?<![<>&|0-9])>(?![>|&])")
+TRAILING_COMMENT = re.compile(r"\s#.*$")
+LITERAL_OPTION = re.compile(r"-[A-Za-z][A-Za-z0-9]*|--[A-Za-z-]+(?:=\S*)?")
 ANNOTATION_AT = re.compile(r"(?:^|\s)" + re.escape(ANNOTATION) + r"(.*)$")
 STRING_OPEN = re.compile(r"[A-Za-z]*(?:'''|\"\"\"|'|\")")
 
@@ -84,6 +91,8 @@ def has_parents_option(rest: str) -> bool:
             continue
         if word == "--" or not word.startswith("-") or word == "-":
             return False
+        if not LITERAL_OPTION.fullmatch(word):
+            return False  # an expansion or a quote: what it holds is not seen
         if word.startswith("--"):
             if word == "--parents":
                 return True
@@ -102,6 +111,12 @@ def _is_comment(text: str) -> bool:
     return text.lstrip().startswith("#")
 
 
+def _code(text: str) -> str:
+    """``text`` without an annotation and the rest of its line, which name no site."""
+    at = text.find(ANNOTATION)
+    return text if at < 0 else text[:at]
+
+
 def _annotation_reason(line: str) -> str | None:
     """The reason of an annotation on this line (possibly empty), or None for no annotation."""
     m = ANNOTATION_AT.search(line)
@@ -109,12 +124,24 @@ def _annotation_reason(line: str) -> str | None:
 
 
 class _Judge:
+    """One file: ``add`` its shell text segment by segment, then ``close`` judges every site."""
+
     def __init__(self, path: str, lines: list[str]) -> None:
         self.path = path
         self.lines = lines
+        self.segments: list[tuple[int, int, str]] = []  # (1-based row, 0-based col, shell text)
+        self.code: dict[int, list[str]] = {}  # row -> its segments, the noclobber lookahead's text
         self.findings: list[Finding] = []
         self.used_annotations: set[int] = set()
         self.admitted = 0
+
+    def add(self, row: int, col: int, text: str) -> None:
+        """Shell text starting at ``row``/``col`` of the file; a whole-line comment is dropped."""
+        if _is_comment(text):
+            return
+        text = _code(text)
+        self.segments.append((row, col, text))
+        self.code.setdefault(row, []).append(text)
 
     def annotation_for(self, row: int) -> int | None:
         """The 1-based line of the annotation admitting a site on ``row``, if a valid one does."""
@@ -128,13 +155,8 @@ class _Judge:
         return None
 
     def noclobber_after(self, row: int, after: str) -> bool:
-        if NOCLOBBER.search(after):
-            return True
-        for nxt in range(row + 1, min(row + NOCLOBBER_WINDOW, len(self.lines)) + 1):
-            text = self.lines[nxt - 1]
-            if not _is_comment(text) and NOCLOBBER.search(text):
-                return True
-        return False
+        texts = [after] + [t for nxt in range(row + 1, row + NOCLOBBER_WINDOW + 1) for t in self.code.get(nxt, [])]
+        return any(NOCLOBBER.search(TRAILING_COMMENT.sub("", t)) for t in texts)
 
     def judge(self, row: int, col: int, rest: str) -> None:
         """A ``mkdir`` word at 1-based ``row``, 0-based ``col``; ``rest`` is its text after the word."""
@@ -155,12 +177,10 @@ class _Judge:
             f" '{ANNOTATION} <reason>'",
         ))
 
-    def scan_text(self, row: int, col: int, text: str) -> None:
-        """Judge every mkdir word in ``text``, which starts at ``row``/``col`` of the file."""
-        for m in MKDIR_WORD.finditer(text):
-            self.judge(row, col + m.start(), text[m.end():])
-
     def close(self) -> FileResult:
+        for row, col, text in self.segments:
+            for m in MKDIR_WORD.finditer(text):
+                self.judge(row, col + m.start(), text[m.end():])
         for row, line in enumerate(self.lines, start=1):
             reason = _annotation_reason(line)
             if reason is None:
@@ -178,20 +198,26 @@ class _Judge:
 def scan_shell(path: str, text: str) -> FileResult:
     judge = _Judge(path, text.splitlines())
     for row, line in enumerate(judge.lines, start=1):
-        if not _is_comment(line):
-            judge.scan_text(row, 0, line)
+        judge.add(row, 0, line)
     return judge.close()
 
 
-def _docstring_starts(tree: ast.AST) -> set[tuple[int, int]]:
-    starts: set[tuple[int, int]] = set()
+type Span = tuple[tuple[int, int], tuple[int, int]]
+
+
+def _docstring_spans(tree: ast.AST) -> list[Span]:
+    """Each docstring's source span, (row, col) to (row, col): all of an implicit concatenation."""
+    spans: list[Span] = []
     for node in ast.walk(tree):
         if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and node.body:
             first = node.body[0]
             if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant) \
                     and isinstance(first.value.value, str):
-                starts.add((first.value.lineno, first.value.col_offset))
-    return starts
+                value = first.value
+                end_row, end_col = value.end_lineno, value.end_col_offset
+                if end_row is not None and end_col is not None:
+                    spans.append(((value.lineno, value.col_offset), (end_row, end_col)))
+    return spans
 
 
 # A t-string (Python 3.14) is read as an f-string is; on an older Python there is none to read.
@@ -204,13 +230,13 @@ _STRING_PARTS: frozenset[int] = frozenset(
 def scan_python(path: str, text: str) -> FileResult:
     judge = _Judge(path, text.splitlines())
     try:
-        docstrings = _docstring_starts(ast.parse(text))
+        docstrings = _docstring_spans(ast.parse(text))
         tokens = list(tokenize.generate_tokens(io.StringIO(text).readline))
     except (SyntaxError, tokenize.TokenError, ValueError) as exc:
         return FileResult((Finding(path, 1, 1, f"refused: cannot read as Python, so its shell strings"
                                                f" cannot be judged ({type(exc).__name__})"),), 0)
     for tok in tokens:
-        if tok.type not in _STRING_PARTS or tok.start in docstrings:
+        if tok.type not in _STRING_PARTS or any(lo <= tok.start and tok.end <= hi for lo, hi in docstrings):
             continue
         row, col = tok.start
         body = tok.string
@@ -219,7 +245,5 @@ def scan_python(path: str, text: str) -> FileResult:
             skip = opened.end() if opened else 0
             body, col = body[skip:], col + skip
         for k, part in enumerate(body.split("\n")):
-            start = col if k == 0 else 0
-            if not _is_comment(part):
-                judge.scan_text(row + k, start, part)
+            judge.add(row + k, col if k == 0 else 0, part)
     return judge.close()

@@ -12,11 +12,11 @@
 #     comments directly above (an annotation that admits no site, or gives no reason, is refused);
 #   - its file is a test fixture: a basename test-* or test_*, or under lib/ludics/tests/ (and the
 #     scanner's own package, whose strings describe mkdir).
-# Judged files: tracked *.sh and files with a sh/bash/dash/ksh/zsh `#!` (every line but a whole-line
-# comment is code), and tracked *.py and python `#!` files (their string literals, docstrings
-# excepted, read as shell). Deliberately not read: Markdown, YAML (workflow `run:` steps),
-# PowerShell, Python code outside strings (os.mkdir is the kernel's exclusive call), and whether a
-# noclobber create is actually conditioned on its mkdir -- that stays a reviewer's question.
+# Judged files: tracked *.sh and files whose `#!` runs sh/bash/dash/ksh/zsh (every line but a
+# whole-line comment is code), and tracked *.py and files whose `#!` runs python (their string
+# literals, docstrings excepted, read as shell). Deliberately not read: Markdown, YAML (workflow
+# `run:` steps), PowerShell, Python code outside strings (os.mkdir is the kernel's exclusive call),
+# and whether a noclobber create is actually conditioned on its mkdir -- a reviewer's question.
 #
 # Usage: check-mkdir-claims.sh [--root DIR]
 #        check-mkdir-claims.sh [--] <file>...

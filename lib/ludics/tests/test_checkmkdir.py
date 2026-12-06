@@ -37,7 +37,8 @@ class Options(unittest.TestCase):
             (" --mode=700 -p d", True), (" -Z -p d", True),
             (' "$d"', False), (" -v d", False), (" -m p d", False), (" -mp d", False),
             (" -- -p", False), (' "$d" -p', False), (" -v d; mkdir -p e", False), ("", False),
-            (" \\", False), (" $flags d", False),
+            (" \\", False), (" $flags d", False), (' -v${parents:+p} "$lock"', False), (' "-p" d', False),
+            (' -v${parents:+p} -p "$lock"', False),
         ):
             with self.subTest(rest=rest):
                 self.assertEqual(has_parents_option(rest), want)
@@ -100,6 +101,9 @@ class ShellSites(unittest.TestCase):
             'mkdir "$d" && ( set -C; foo 2>/dev/null )\n',  # an fd redirect
             'mkdir "$d" && ( set -C; foo >&2 )\n',
             'mkdir "$d" && : > "$d/claim"\n',  # no set -C
+            'mkdir "$d" && ( set -C; : <> "$d/claim" )\n',  # read-write, no O_EXCL
+            'mkdir "$lock" # TODO: add ( set -C; : > "$lock/.made" )\n',  # a comment's create
+            'mkdir "$lock"\n: # then ( set -C; : > "$lock/.made" )\n',
             '( set -C; : > "$d/claim" )\nmkdir "$d"\n',  # before the mkdir
             '( set -C; : > "$d/claim" ) && mkdir "$d"\n',  # before it on its own line
         )
@@ -129,6 +133,10 @@ class ShellSites(unittest.TestCase):
         # Above a site that needs none (-p): unused.
         res = shell('# mkdir-not-a-claim: our own scratch\nmkdir -p "$d"\n')
         self.assertEqual(where(res), [(1, 1)])
+        # An annotation's own text names no site: on a line whose mkdir needs none, it is unused.
+        res = shell('mkdir -p "$d" # mkdir-not-a-claim: this mkdir only stages files\n')
+        self.assertEqual(where(res), [(1, 15)])
+        self.assertIn("admits no mkdir site", res.findings[0].message)
         # One line of code between: the block above is not "directly above".
         res = shell('# mkdir-not-a-claim: our own scratch\n:\nmkdir "$d"\n')
         self.assertEqual(where(res), [(1, 1), (3, 1)])
@@ -176,6 +184,15 @@ class PythonStrings(unittest.TestCase):
         text = 'S = """if mkdir "$d"; then\n  ( set -C; : > "$d/c" ) || exit\nfi"""\n'
         self.assertEqual(python(text).findings, ())
 
+    def test_noclobber_lookahead_reads_string_text_only(self) -> None:
+        text = 'CMD = \'mkdir "$lock"\'\nif mode == "set -C" and retries > 0:\n    pass\n'
+        self.assertEqual(where(python(text)), [(1, 8)])
+
+    def test_every_token_of_a_concatenated_docstring_is_skipped(self) -> None:
+        doc = '("Create the directory with "\n     "mkdir when needed.")'
+        self.assertEqual(python(f"def f() -> None:\n    {doc}\n").findings, ())
+        self.assertEqual(where(python(f"def f() -> None:\n    x = 1\n    MSG = {doc}\n")), [(4, 7)])
+
     def test_unreadable_python_is_refused(self) -> None:
         res = python("def broken(:\n")
         self.assertEqual(len(res.findings), 1)
@@ -197,6 +214,9 @@ class Files(unittest.TestCase):
             ("a.sh", b"", "shell"), ("a.py", b"", "python"), ("py", b"#!/usr/bin/env bash\n", "shell"),
             ("tool", b"#!/bin/sh -eu\n", "shell"), ("tool", b"#!/usr/bin/env python3\n", "python"),
             ("a.md", b"mkdir d\n", ""), ("tool", b"#!/usr/bin/env perl\n", ""), ("tool", b"x #!/bin/sh\n", ""),
+            ("tool", b"#!/opt/tools-sh/bin/python3\n", "python"), ("tool", b"#!/opt/python3/bin/sh\n", "shell"),
+            ("tool", b"#!/usr/bin/env -S bash -e\n", "shell"), ("tool", b"#!/usr/bin/env A=1 python3.12\n", "python"),
+            ("tool", b"#!/usr/bin/perl -w sh\n", ""),
         ):
             with self.subTest(path=path, data=data):
                 self.assertEqual(entry.kind_of(path, data), want)
@@ -251,11 +271,14 @@ class Cli(unittest.TestCase):
             # Control: the same text in a tracked non-fixture shell file is refused, in both forms.
             with open(os.path.join(root, "claim.sh"), "w", encoding="utf-8") as handle:
                 handle.write('mkdir "$d"\n')
-            git("add", "claim.sh")
+            os.makedirs(os.path.join(root, "sub", "dir"))
+            with open(os.path.join(root, "sub", "dir", "deep.sh"), "w", encoding="utf-8") as handle:
+                handle.write('mkdir -p "$d"\n')
+            git("add", "claim.sh", "sub/dir/deep.sh")
             rc, out, err = self.run_cli(["--root", root])
             self.assertEqual(rc, 1)
             self.assertIn("check-mkdir-claims.sh: claim.sh:1:1: refused mkdir without -p", out)
-            self.assertIn("refused (1 finding(s)", err)
+            self.assertIn("refused (1 finding(s); 3 shell and 0 Python file(s) read", err)
             rc, out, _err = self.run_cli(["--root", root], actions=True)
             self.assertEqual(rc, 1)
             self.assertIn("::error file=claim.sh,line=1,col=1::claim.sh:1:1: refused mkdir without -p", out)
