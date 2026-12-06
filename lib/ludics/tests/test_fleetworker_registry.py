@@ -1787,6 +1787,29 @@ class HaltTriage(RegistryCase):
         self.assertEqual(sorted(self.records()), ["t-rog"])
         self.assertEqual(self.call("pending-windows", {})[1], [], "a triage refusal, not a pending answer")
 
+    def test_a_non_standing_record_beside_the_standing_one_still_refuses_the_window(self) -> None:
+        # The mixed ledger the registry itself never writes (one record per box), planted: the
+        # owner's standing record and a non-standing run on one box. A window passing on finding any
+        # standing record there would open; this one is refused, naming the non-standing record.
+        self.halt()
+        self.assertEqual(self.triage("t-rog", "rog")[0], 0)
+        run = request("u-rog-run", worker="t1", execution_host="tuf",
+                      triage_reason="red at abc") | {"triage_boxes": ["rog", "tuf"]}
+        self.assertEqual(self.call("run", run, boxes=self.BOXES)[0], 0)
+        path = os.path.join(self.root, "executions", "u-rog-run.json")
+        with open(path) as f:
+            data = json.load(f)
+        data["request"]["execution_host"] = "rog"
+        with open(path, "w") as f:
+            json.dump(data, f)
+        before = self.records()
+        self.assertEqual({r["request"]["execution_host"] for r in before.values()}, {"rog"}, "the mixed ledger")
+        rc, _, err = self.measure("t-rog-m", "rog")
+        self.assertEqual(rc, 1)
+        self.assertIn("already holds u-rog-run on rog (one triage record per box)", err)
+        self.assertEqual(self.records(), before, "the standing record keeps its state; nothing written")
+        self.assertEqual(self.call("pending-windows", {})[1], [], "a triage refusal, not a pending answer")
+
     def test_a_list_without_a_triage_reason_is_refused(self) -> None:
         self.halt()
         payload = request("pre", execution_host="rog") | {"triage_boxes": ["rog"]}
