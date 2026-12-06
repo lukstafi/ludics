@@ -32,6 +32,9 @@ more jobs read of that run (the re-read above). It is an allowlist, failing clos
   STARTED.
 - A job status outside ``IDLE_STATUSES`` (``in_progress``, an unread ``-``, a value GitHub may add)
   counts as running work, so it holds the NEVER STARTED back rather than let a cancel discard it.
+- The rule holds at the re-read, not after it: a job that starts in the seconds between that read
+  and the report (or ``merge --wait``'s cancel, which re-reads once more, merge.py) is not seen, and
+  a cancel named in a report is a snapshot the reader acts on later.
 - It does not read the "not acquired" annotation (``check-runs/{id}/annotations``): a job that ran
   no step on no runner was not acquired, whatever the annotation says, and an annotated job cannot
   have run a step.
@@ -246,11 +249,11 @@ def newer_started(session: GhSession, repo: str, run: HeadRun, job: Job) -> str 
 def classify(session: GhSession, repo: str, run: HeadRun, jobs: list[Job], now: float,
              threshold: int | None, wanted: Callable[[str], bool]) -> list[Orphan]:
     """The orphans among one head run's jobs that ``wanted`` (not advisory; selected under
-    ``--check``) keeps. A NEVER STARTED is confirmed by one re-read of the run's jobs, made after
-    its evidence and shared by the run's other candidates (``cancel_safe``, ludics#1534)."""
+    ``--check``) keeps. The run's NEVER STARTED candidates are confirmed by one re-read of its jobs,
+    made after every candidate's evidence (``cancel_safe``, ludics#1534)."""
     out: list[Orphan] = []
     completed = run.status == "completed"
-    reread: list[list[Job] | None] = []
+    confirm: list[tuple[Job, str, int]] = []
     for job in jobs:
         if not job.name or not wanted(job.name):
             continue
@@ -267,12 +270,13 @@ def classify(session: GhSession, repo: str, run: HeadRun, jobs: list[Job], now: 
         if running_besides(jobs, job.jid):
             continue
         evidence = newer_started(session, repo, run, job)
-        if evidence is None:
-            continue
-        if not reread:
-            reread.append(read_jobs(session, repo, run.rid))
-        if cancel_safe(reread[0], job.jid):
-            out.append(Orphan("never-started", run.rid, job, evidence, age))
+        if evidence is not None:
+            confirm.append((job, evidence, age))
+    if confirm:
+        # The re-read comes after every candidate's evidence, so none is judged on a stale list.
+        fresh = read_jobs(session, repo, run.rid)
+        out.extend(Orphan("never-started", run.rid, job, evidence, age)
+                   for job, evidence, age in confirm if cancel_safe(fresh, job.jid))
     return out
 
 

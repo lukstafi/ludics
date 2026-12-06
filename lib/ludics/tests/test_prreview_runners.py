@@ -275,6 +275,28 @@ class Classes(Quiet):
             gate = self.gate(gh)
             self.assertEqual((gate.check("7", 0), gate.orphans), (4, []))
 
+    def test_the_re_read_follows_every_candidates_evidence(self) -> None:
+        """Local Codex review: two queued jobs of one run; the confirming read comes after the
+        second one's evidence reads, so neither is judged on the list read before them."""
+        second = job_row(jid=502, name="shard 2", status="queued", concl="-", created="2025-12-31T23:30:00Z",
+                         labels="macos-14")
+        running = job_row(jid=511, name="lint", status="in_progress", concl="-", steps="2", runner="r",
+                          created="2025-12-31T23:30:00Z", labels="ubuntu-latest")
+        gh = FakeGh()
+        self.head(gh)
+        gh.on("check-runs", out="build\tpending\tu\t1")
+        gh.on("actions/runs?head_sha=h1", out=run_row(status="in_progress", concl="pending"))
+        jobs(gh, "100", out=["\n".join([QUEUED, second]), "\n".join([QUEUED, second, running])])
+        gh.on("actions/workflows/1/runs", out=self.NEWER)
+        jobs(gh, "130", out=STARTED_MAC)
+        gate = self.gate(gh)
+        self.assertEqual((gate.check("7", 0), gate.orphans), (4, []))
+        reads = [i for i, c in enumerate(gh.calls) if "actions/runs/100/jobs" in " ".join(c) and "run_attempt" in " ".join(c)]
+        evidence = [i for i, c in enumerate(gh.calls) if "actions/workflows/1/runs" in " ".join(c)]
+        self.assertEqual(len(reads), 2)
+        self.assertEqual(len(evidence), 2, "each candidate's evidence was read")
+        self.assertGreater(reads[1], evidence[-1])
+
     def test_an_idle_run_still_names_the_cancel(self) -> None:
         """The negative control: the other jobs done or queued too, nothing running -- the cancel is named."""
         idle = "\n".join([
