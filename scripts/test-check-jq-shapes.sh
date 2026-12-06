@@ -29,6 +29,10 @@ TMP=$(mktemp -d "${TMPDIR:-/tmp}/check-jq-shapes-test.XXXXXX") || exit 1
 # ones phrased as "this must NOT appear" then pass over anything.
 TMP=$(cd "$TMP" && pwd -P) || exit 1
 trap 'rm -rf "$TMP"' EXIT
+# $TMP as an annotation's `file=` property spells it: scripts/gh-annotation.sh escapes `%`, `:` and
+# `,` there, so an assertion reading an absolute $TMP path back out of an annotation compares
+# against this, escaped here independently of the helper (#1541).
+TMP_PROP=$(printf '%s' "$TMP" | sed -e 's/%/%25/g' -e 's/:/%3A/g' -e 's/,/%2C/g')
 
 pass=0
 fail=0
@@ -374,7 +378,7 @@ else
   ko "reverting the annotation guard in a scratch copy did not take -- $(grep -n 'gh_error_lines ' "$T")"
 fi
 out=$("$T" 2>&1)
-if grep -qF -- "::error file=$TMP/wide_annotation_mutant/other-skill/scripts/stamp.sh,line=" <<<"$out" &&
+if grep -qF -- "::error file=$TMP_PROP/wide_annotation_mutant/other-skill/scripts/stamp.sh,line=" <<<"$out" &&
   ! grep -qF -- '::error file=other-skill/scripts/stamp.sh,line=' <<<"$out"; then
   ok "a guard without the fix annotates the absolute path, which is what the two cases above catch"
 else
@@ -385,7 +389,7 @@ fi
 # was given -- there is nothing for a `${f#$ROOT/}` to strip, and a truncated path would name a
 # file that is not there.
 out=$("$CJ" "$TMP/bad_no_test.sh" 2>&1)
-if grep -qF -- "::error file=$TMP/bad_no_test.sh," <<<"$out"; then
+if grep -qF -- "::error file=$TMP_PROP/bad_no_test.sh," <<<"$out"; then
   ok "a file passed by a path outside the checkout is annotated as given"
 else
   ko "a file passed by a path outside the checkout must be annotated as given -- $out"

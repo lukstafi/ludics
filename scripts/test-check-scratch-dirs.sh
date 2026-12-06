@@ -34,6 +34,10 @@ TMP=$(mktemp -d "${TMPDIR:-/tmp}/check-scratch-dirs-test.XXXXXX") || exit 1
 # differently and every assertion comparing its output against a $TMP path would stop matching.
 TMP=$(CDPATH= cd "$TMP" && pwd -P) || exit 1
 trap 'rm -rf "$TMP"' EXIT
+# $TMP as an annotation's `file=` property spells it: scripts/gh-annotation.sh escapes `%`, `:` and
+# `,` there, so an assertion reading an absolute $TMP path back out of an annotation compares
+# against this, escaped here independently of the helper (#1541).
+TMP_PROP=$(printf '%s' "$TMP" | sed -e 's/%/%25/g' -e 's/:/%3A/g' -e 's/,/%2C/g')
 
 pass=0
 fail=0
@@ -1312,7 +1316,7 @@ else
   ko "reverting the annotation guard in a scratch copy did not take -- $(grep -n 'gh_error_lines ' "$mutant")"
 fi
 out=$("$mutant" 2>&1)
-if grep -qF -- "::error file=$TMP/annotation_mutant/other-skill/scripts/stage.sh,line=" <<<"$out" &&
+if grep -qF -- "::error file=$TMP_PROP/annotation_mutant/other-skill/scripts/stage.sh,line=" <<<"$out" &&
   ! grep -qF -- '::error file=other-skill/scripts/stage.sh,line=' <<<"$out"; then
   ok "a guard without the fix annotates the absolute path, which is what the two cases above catch"
 else
@@ -1323,7 +1327,7 @@ fi
 # was given. The needle is a $TMP path compared against the guard's own output, which is vacuous
 # unless $TMP is the physical spelling the guard prints -- this suite's own stake in its rule.
 out=$("$CS" "$TMP/bad_tmpdir.sh" 2>&1)
-if grep -qF -- "::error file=$TMP/bad_tmpdir.sh," <<<"$out"; then
+if grep -qF -- "::error file=$TMP_PROP/bad_tmpdir.sh," <<<"$out"; then
   ok "a file passed by a path outside the checkout is annotated as given"
 else
   ko "a file passed by a path outside the checkout must be annotated as given -- $out"

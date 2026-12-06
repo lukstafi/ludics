@@ -35,6 +35,10 @@ TMP=$(mktemp -d "${TMPDIR:-/tmp}/check-parse-guards-test.XXXXXX") || exit 1
 # "this must NOT appear" then pass over anything (ludics-lite#197, #214).
 TMP=$(CDPATH= cd "$TMP" && pwd -P) || exit 1
 trap 'rm -rf "$TMP"' EXIT
+# $TMP as an annotation's `file=` property spells it: scripts/gh-annotation.sh escapes `%`, `:` and
+# `,` there, so an assertion reading an absolute $TMP path back out of an annotation compares
+# against this, escaped here independently of the helper (#1541).
+TMP_PROP=$(printf '%s' "$TMP" | sed -e 's/%/%25/g' -e 's/:/%3A/g' -e 's/,/%2C/g')
 
 pass=0
 fail=0
@@ -577,7 +581,7 @@ fi
 # an earlier suite here passed such a check against a guard with the fix torn out, because the
 # string it looked for could never match (ludics-lite#197). It can: a file passed by a path outside
 # the checkout has no relative spelling and keeps the one it was given, which is the case below.
-expect "a file passed from outside the checkout is annotated as given" 1 "::error file=$TMP/bad_no_group.sh" -- \
+expect "a file passed from outside the checkout is annotated as given" 1 "::error file=$TMP_PROP/bad_no_group.sh" -- \
   "$CP" "$TMP/bad_no_group.sh"
 
 # A path GitHub would split. The annotation is a workflow command whose properties are separated by
