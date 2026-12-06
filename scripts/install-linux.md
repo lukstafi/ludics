@@ -113,7 +113,8 @@ does not tell us the target Unix username.
   `tinygrad==0.14.0` and torch from the GPU's index on `download.pytorch.org/whl`: `cu130`
   (2.14.0) on NVIDIA, `rocm7.1` (2.13.0) on AMD, `rocm7.2` (2.14.1) on gfx1151, where the
   rocm7.1 wheel segfaults in its bundled rocprofiler-sdk on the first host-to-device copy, and
-  `cpu` (2.14.0) otherwise. The GPU comes from `lspci` (and the gfx from `rocminfo`). The live
+  `cpu` (2.14.0) otherwise. The GPU comes from `lspci` (and the gfx from `rocminfo`); in a WSL
+  guest, whose `lspci` shows only Microsoft's adapter, from `/usr/lib/wsl/lib/nvidia-smi`. The live
   venv is never edited: a rebuild goes into a fresh `~/.venvs/ocannl-bench-<stamp>.*`, which must
   pass the smoke (the pins in `pip freeze`, the imports, `torch.cuda.is_available()` and
   `torch.ones(1).cuda()` on a GPU) before `~/.venvs/ocannl-bench` becomes a symlink to it. The
@@ -247,8 +248,9 @@ It differs from the native setup in three ways:
   installs through sudo) and the jq pin, then the CUDA toolkit below, and enables sshd (with a
   warning instead when systemd is not running). Then the user runs `bash ~/install-linux.sh`
   interactively, as on a native box (`ssh -t <guest>` once sshd is up). That run checks the root
-  stage and never calls sudo. If any package or the jq pin is missing, it refuses, naming them and
-  the `wsl.exe` command. It skips the SSH, GPU and aarch64-compiler steps the root stage did.
+  stage's state and never calls sudo: every package installed, the jq pin, a running sshd (under
+  systemd), and, where a GPU reaches the guest, `/usr/local/cuda` at a toolkit at or below the
+  ceiling. If any is missing, it refuses, naming them and the `wsl.exe` command. It skips the SSH, GPU and aarch64-compiler steps the root stage did.
   opam's own system-dependency step is opam's: it asks sudo as on native. Give the password, or
   run the `apt-get install` it names through `wsl.exe -u root` and rerun.
 - **CUDA is toolkit-only, under the Windows driver's ceiling.** The driver is the Windows one.
@@ -256,8 +258,8 @@ It differs from the native setup in three ways:
   ever installed (NVIDIA's CUDA on WSL guide forbids one in the guest). The root stage reads the ceiling from
   `nvidia-smi`'s `CUDA Version` and registers NVIDIA's `ubuntu2604` repository. It then installs
   the newest `cuda-toolkit-X-Y` there at or below that ceiling. A guest no NVIDIA GPU reaches
-  gets no toolkit. After a Windows driver update, rerun the root stage: it adds the newer
-  toolkit and removes none. The generated `env.sh` appends `/usr/lib/wsl/lib` to `PATH`, so
+  gets no toolkit. After a Windows driver update or rollback, rerun the root stage: it adds the
+  toolkit the new ceiling allows, points `/usr/local/cuda` at it, and removes none. The generated `env.sh` appends `/usr/lib/wsl/lib` to `PATH`, so
   `nvidia-smi` is found over SSH too.
   Check: `ldconfig -p | grep libcuda.so.1` points into `/usr/lib/wsl/lib`, and `nvcc --version`
   is at or below the ceiling.
