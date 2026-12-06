@@ -403,12 +403,23 @@ exit 1
 GUARD
 } >"$LIB_GH_GUARD/gh"
 chmod +x "$LIB_GH_GUARD/gh"
+# Run once by path before any case: a guard that cannot execute (a noexec TMPDIR) is passed over
+# by every PATH lookup, which then finds the real gh behind it.
+lib_gh_guard_rc=0
+"$LIB_GH_GUARD/gh" api guard-probe 2>/dev/null || lib_gh_guard_rc=$?
+if [ "$lib_gh_guard_rc" != 1 ] || [ "$(cat "$LIB_GH_GUARD/calls" 2>/dev/null)" != "gh api guard-probe" ]; then
+  echo "$LIB_BASENAME: REFUSING to run: the gh guard in $LIB_GH_GUARD did not run (exit $lib_gh_guard_rc, or no call recorded), so children would find the real gh behind it on PATH (ludics#939); a noexec TMPDIR does this" >&2
+  exit 2
+fi
+: >"$LIB_GH_GUARD/calls"
+unset lib_gh_guard_rc
 export PATH="$LIB_GH_GUARD:$PATH"
 export GIT_CEILING_DIRECTORIES="${LIB_GH_GUARD%/*}${GIT_CEILING_DIRECTORIES:+:$GIT_CEILING_DIRECTORIES}"
 
 # lib_gh_guard_read <case>: after each case, the calls the guard refused while it ran. None is
 # status 0; any is a FAIL line naming the case and each call on stderr, status 1, and the record
-# emptied for the next case. A call made before the first case is the first case's.
+# emptied for the next case. A call made before the first case is the first case's. An isolated
+# case's status becomes 1; a chained case's ends the run, as its own failure would.
 lib_gh_guard_read() {
   [ -s "$LIB_GH_GUARD/calls" ] || return 0
   printf '%s\n' "FAIL: case $1 had a child process call gh with no fixture to answer it; the guard refused, and nothing was sent (ludics#939):" >&2
@@ -1219,6 +1230,8 @@ run_tests() {
     if lib_is_chained "$test_name"; then
       LIB_CHAINED_CASE=$test_name
       "$test_name"
+      # Still marked, so the EXIT trap reports the stop as this chained case's.
+      lib_gh_guard_read "$test_name" || exit 1
       LIB_CHAINED_CASE=""
       restore_tuning
       rc=0
@@ -1227,8 +1240,8 @@ run_tests() {
       (lib_run_case "$test_name" "$errexit")
       rc=$?
       [ -z "$errexit" ] || set -e
+      lib_gh_guard_read "$test_name" || [ "$rc" -ne 0 ] || rc=1
     fi
-    lib_gh_guard_read "$test_name" || [ "$rc" -ne 0 ] || rc=1
     if [ "$rc" -eq 0 ]; then
       echo "PASS: $test_name"
       passed=$((passed + 1))
@@ -1712,7 +1725,7 @@ test_the_forward_leaves_nothing_in_tmpdir() {
 
 # The network guard (ludics#939), shown both ways. A throwaway suite's case runs pr-review.sh as a
 # CHILD, `bash "$HELPER" rounds o/n#7`, which no fixture function reaches, and swallows its status
-# and output; a stand-in for the real gh sits on PATH behind the guard. With the guard the stand-in
+# and output (its polling budget in a scratch SHIP_PR_STATE_DIR, never this host's quota hold); a stand-in for the real gh sits on PATH behind the guard. With the guard the stand-in
 # is never reached and the case FAILS, naming the call. Its TMPDIR is the top of a checkout, which a
 # test_tmpdir directory must not find above it. The control: a copy of this file without the guard's
 # PATH entry and ceiling lets the same child reach the stand-in in a green run, and finds the
@@ -1735,8 +1748,8 @@ test_a_child_s_gh_call_is_refused_and_fails_its_case() {
   printf '%s\n' 'unset GITHUB_ACTIONS' 'unset -f gh' \
     'test_child() {' \
     '  local d' \
-    '  (env -u SHIP_PR_TEST_SOURCE_ONLY bash "$HELPER" rounds o/n#7) >/dev/null 2>&1 || :' \
     '  test_tmpdir d ceiling' \
+    '  (env -u SHIP_PR_TEST_SOURCE_ONLY SHIP_PR_STATE_DIR="$d" bash "$HELPER" rounds o/n#7) >/dev/null 2>&1 || :' \
     '  if git -C "$d" rev-parse --git-dir >/dev/null 2>&1; then echo found=yes; else echo found=no; fi' \
     '}' \
     'run_tests test_child -- "$@"' >"$suite.body"
@@ -1765,6 +1778,27 @@ export GIT_CEILING_DIRECTORIES="${LIB_GH_GUARD%/*}${GIT_CEILING_DIRECTORIES:+:$G
   assert_contains "$CONTROL_OUT" "PASS: test_child" "control: the case reports a pass"
   [ -s "$standin/reached" ] || bail "control: without the guard the child should reach the stand-in gh"
   assert_contains "$CONTROL_OUT" "found=yes" "control: without the ceiling the checkout above is found"
+  # A guard that cannot execute is refused before any case, since a PATH lookup passes over it to
+  # the gh behind. Shown with the copy's guard left without its mode bit; Git Bash runs a `#!`
+  # file whatever its mode, so there the part is skipped.
+  case "$(uname -s 2>/dev/null)" in
+  MINGW* | MSYS* | CYGWIN*) ;;
+  *)
+    mutation_copy "$lib" 'chmod +x "$LIB_GH_GUARD/gh"' 'chmod -x "$LIB_GH_GUARD/gh"'
+    PATH="$standin:$PATH" TMPDIR="$repo" control_run "$suite"
+    assert_refused "a gh guard that cannot execute"
+    assert_contains "$CONTROL_ERR" "the gh guard in" "the refusal names the guard"
+    ;;
+  esac
+  # A chained case's child call ends the run there, as the case's own failure would.
+  isolation_suite 'unset -f gh' \
+    'test_one() { bash -c "gh api chained" >/dev/null 2>&1 || :; }' \
+    'test_two() { :; }' \
+    'chained test_one' \
+    'run_tests test_one test_two -- "$@"'
+  assert_eq "$CONTROL_RC" 1 "a chained case whose child called gh ends the run ($CONTROL_ERR)"
+  assert_contains "$CONTROL_ERR" "FAILED: chained case test_one ended the run" "the stop is the chained case's"
+  assert_not_contains "$CONTROL_OUT" "PASS:" "no case passes, and the case after it does not run"
 }
 
 # And the guard that keeps the script trapless. A trap added back to pr-review.sh would be replaced
