@@ -79,11 +79,16 @@
 # A CLEARING is one of these exact shapes, a fail-closed allowlist; nothing else counts:
 #
 #   - shell: a column-0 `unset` line carrying `$(git rev-parse --local-env-vars)`, or a column-0
-#     `source`/`.` of a test helper, looked up by its basename BESIDE the sourcing file, that
-#     itself carries such an `unset` line (one level; how the pr-review suites share theirs);
+#     `source`/`.` of `$V/NAME` (quoted or braced), V assigned at column 0 above as this file's
+#     own directory (`V=$(cd "$(dirname "$0")" && pwd ...)`), where NAME beside this file itself
+#     carries such an `unset` line (one level; how the pr-review suites share theirs);
 #   - Python test: a column-0 `for NAME in ...` loop naming `--local-env-vars` whose indented
-#     body calls `os.environ.pop(`;
+#     body has a statement `os.environ.pop(NAME...`;
 #   - unit module: a column-0 `import ludics.tests[.x]` or `from ludics.tests[.x] import`.
+#
+# None of these counts on a line of DATA: a shell heredoc body (`<<WORD`, `<<-WORD`, quoted or
+# not) or a Python triple-quoted string -- that is text written into a fixture -- while a trigger
+# there still counts, since the fixture runs in this environment.
 #
 # Out of the boundary: a per-command `env -u`/`GIT_DIR= git`, a clearing indented into a function
 # or a branch, a git reached only through a variable (`"$GIT" init`) or through a helper in a
@@ -963,16 +968,57 @@ for f in ${gitfiles[@]+"${gitfiles[@]}"}; do
     # A Python string that IS git, starts a command with it, or is a path ending in it.
     function git_string(s) { return s ~ /["'"'"']git([ \t]|["'"'"'])/ || s ~ /\/git["'"'"']/ }
     function sh_clears(s) { return s ~ /^unset[ \t]/ && index(s, "$(git rev-parse --local-env-vars)") }
-    # The first word after a column-0 `source`/`.`, quotes dropped, looked up by its basename
-    # beside the sourcing file; it clears if it carries a column-0 clearing `unset` line itself.
-    function helper_clears(s,   w, path, l, ok) {
+    # The heredoc a shell line opens, or "": `<<WORD`, `<<-WORD`, `<<'"'"'WORD'"'"'`, `<<"WORD"`, not `<<<`
+    # and not an arithmetic `<<`. HDTAB says whether the terminator may be tab-indented.
+    function opener(s,   t, p, d) {
+      t = s
+      while ((p = index(t, "<<")) > 0) {
+        if (substr(t, p + 2, 1) == "<") { t = substr(t, p + 3); continue }
+        d = substr(t, p + 2)
+        t = d
+        HDTAB = (substr(d, 1, 1) == "-")
+        if (HDTAB) d = substr(d, 2)
+        sub(/^[ \t]*/, "", d)
+        if (match(d, /^["'"'"'\\]?[A-Za-z_][A-Za-z0-9_]*/)) {
+          d = substr(d, RSTART, RLENGTH)
+          gsub(/["'"'"'\\]/, "", d)
+          return d
+        }
+      }
+      return ""
+    }
+    # Carries a Python triple-quoted string across lines: INQ is its delimiter while one is open.
+    function pyquotes(s,   t, p, q1, q2) {
+      t = s
+      while (1) {
+        if (INQ == "") {
+          q1 = index(t, "\"\"\""); q2 = index(t, "'"'"''"'"''"'"'")
+          if (!q1 && !q2) return
+          if (q1 && (!q2 || q1 < q2)) { INQ = "\"\"\""; t = substr(t, q1 + 3) }
+          else { INQ = "'"'"''"'"''"'"'"; t = substr(t, q2 + 3) }
+        } else {
+          if (!(p = index(t, INQ))) return
+          INQ = ""
+          t = substr(t, p + 3)
+        }
+      }
+    }
+    # A sourced helper is credited only when the path is `$V/NAME` (quotes and braces allowed) for
+    # a V this file assigned at column 0 as its own directory, `V=$(cd "$(dirname "$0")" && pwd
+    # ...)` -- so the file it names is NAME beside this one, and that file carries a column-0
+    # clearing `unset` itself. Any other path is not followed, and not credited.
+    function helper_clears(s,   w, d, path, l, ok) {
       w = s
       sub(/^(source|\.)[ \t]+/, "", w)
       sub(/[ \t;|&].*$/, "", w)
       gsub(/["'"'"']/, "", w)
+      if (!index(w, "/")) return 0
+      d = w
+      sub(/\/[^\/]*$/, "", d)
       sub(/.*\//, "", w)
-      if (w == "") return 0
       helper = w
+      gsub(/^\$\{?|\}$/, "", d)
+      if (!(d in selfdir) || w == "") return 0
       path = ENVIRON["SCAN_DIR"] "/" w
       ok = 0
       while ((getline l < path) > 0) if (sh_clears(l)) { ok = 1; break }
@@ -984,30 +1030,50 @@ for f in ${gitfiles[@]+"${gitfiles[@]}"}; do
       bad = 1
       exit
     }
-    BEGIN { kind = ENVIRON["SCAN_KIND"]; helper = "" }
-    comment($0) { next }
+    BEGIN { kind = ENVIRON["SCAN_KIND"]; helper = ""; hd = ""; INQ = "" }
+    # DATA is a line inside a shell heredoc body or a Python triple-quoted string: text written
+    # somewhere, so a clearing there clears nothing, while a git there still triggers (a fixture
+    # runs in this environment). A heredoc terminator ends the body and is data itself.
     kind == "sh" {
-      if (sh_clears($0)) exit
-      if ($0 ~ /^(source|\.)[ \t]+[^ \t]/ && helper_clears($0)) exit
+      data = (hd != "")
+      if (data && ($0 == hd || (hdtab && $0 ~ ("^\t*" hd "$")))) { hd = ""; next }
+    }
+    kind != "sh" {
+      data = (INQ != "")
+      pyquotes($0)
+    }
+    !data && comment($0) { next }
+    kind == "sh" {
+      if (!data) {
+        if (sh_clears($0)) exit
+        if ($0 ~ /^(source|\.)[ \t]+[^ \t]/ && helper_clears($0)) exit
+        if (match($0, /^[A-Za-z_][A-Za-z0-9_]*=/) &&
+            substr($0, RLENGTH + 1) ~ /^\$\((CDPATH= )?cd "\$\(dirname "\$(0|\{BASH_SOURCE\[0\]\})"\)" && pwd/)
+          selfdir[substr($0, 1, RLENGTH - 1)] = 1
+        if ((o = opener($0)) != "") { hd = o; hdtab = HDTAB }
+      }
       if (!git_word($0)) next
-      if (index($0, "--local-env-vars") && $0 ~ /^[ \t]+unset[ \t]/)
+      if (!data && index($0, "--local-env-vars") && $0 ~ /^[ \t]+unset[ \t]/)
         refuse(FNR, "this clearing is indented, and only a column-0 `unset` line counts: indented, it can sit in a function or a branch that does not run before the fixtures do. Move it to column 0 above the first git command")
-      refuse(FNR, "this test runs git (this is its first line naming it) with no clearing above: a git hook or `git rebase --exec` exports GIT_DIR, GIT_INDEX_FILE ..., and a scratch repository'"'"'s git then writes into the caller'"'"'s repository and index, silently (#1437). Put `unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY $(git rev-parse --local-env-vars)` at column 0 above it" (helper != "" ? ", or make the sourced " helper " (looked up beside this file) carry that line" : ", or source a test helper beside this file that carries it"))
+      refuse(FNR, "this test runs git (this is its first line naming it) with no clearing above: a git hook or `git rebase --exec` exports GIT_DIR, GIT_INDEX_FILE ..., and a scratch repository'"'"'s git then writes into the caller'"'"'s repository and index, silently (#1437). Put `unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY $(git rev-parse --local-env-vars)` at column 0 above it" (helper != "" ? ", or source " helper " as `$DIR/" helper "` with DIR this file'"'"'s own directory, and make it carry that line" : ", or source a test helper beside this file that carries it"))
     }
     kind == "py" {
-      if (pending) {
-        if ($0 ~ /^[ \t]+/ && index($0, "os.environ.pop(")) exit
-        if ($0 ~ /^[^ \t]/) pending = 0
+      if (loopvar != "" && !data) {
+        if ($0 ~ ("^[ \t]+os\\.environ\\.pop\\(" loopvar "[ \t]*[,)]")) exit
+        if ($0 ~ /^[^ \t]/) loopvar = ""
       }
-      if ($0 ~ /^for[ \t]+[A-Za-z_][A-Za-z0-9_]*[ \t]+in[ \t]/ && index($0, "--local-env-vars")) { pending = FNR; next }
+      if (!data && $0 ~ /^for[ \t]+[A-Za-z_][A-Za-z0-9_]*[ \t]+in[ \t]/ && index($0, "--local-env-vars")) {
+        loopvar = $2
+        next
+      }
       if (git_string($0))
         refuse(FNR, "this test runs git (this is its first string naming it) with no clearing above: a git hook or `git rebase --exec` exports GIT_DIR, GIT_INDEX_FILE ..., and a scratch repository'"'"'s git then writes into the caller'"'"'s repository and index, silently (#1437). Above it, at column 0: `for _name in subprocess.run([\"git\", \"rev-parse\", \"--local-env-vars\"], check=True, capture_output=True, text=True).stdout.split():` with `os.environ.pop(_name, None)` as its body")
     }
     kind == "unit" {
-      if ($0 ~ /^import[ \t]+ludics\.tests([.][A-Za-z0-9_.]*)?([ \t,]|$)/ ||
-          $0 ~ /^from[ \t]+ludics\.tests([.][A-Za-z0-9_.]*)?[ \t]+import[ \t]/) exit
+      if (!data && ($0 ~ /^import[ \t]+ludics\.tests([.][A-Za-z0-9_.]*)?([ \t,]|$)/ ||
+          $0 ~ /^from[ \t]+ludics\.tests([.][A-Za-z0-9_.]*)?[ \t]+import[ \t]/)) exit
       if (($0 ~ /^if[ \t]/ && index($0, "__name__") && index($0, "__main__")) || $0 ~ /^[ \t]*unittest\.main\(/)
-        refuse(FNR, "a unit module runnable by path with no `import ludics.tests` above this line: run by path the module is __main__ and its package initializer never runs, so a caller'"'"'s GIT_DIR, GIT_INDEX_FILE ... reach its scratch repositories (#1437), LUDICS_PR_BUDGET_DIR leaks in and the watchdog is unarmed. Add `import ludics.tests  # pyright: ignore[reportUnusedImport]` among its imports")
+        refuse(FNR, "a unit module runnable by path with no `import ludics.tests` above this line: run by path the module is __main__ and its package initializer never runs, so a caller'"'"'s GIT_DIR, GIT_INDEX_FILE ... reach its scratch repositories (#1437), LUDICS_PR_BUDGET_DIR leaks in and the watchdog is unarmed. Add `import ludics.tests  # pyright: ignore[reportUnusedImport]` among its imports, outside any string")
     }
     END { exit bad ? 1 : 0 }
   ' "$f" | gh_error_lines "$display" || git_rc=1

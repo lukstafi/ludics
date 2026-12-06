@@ -1301,6 +1301,7 @@ gprobe sh_helper test-x-lib.sh <<'EOF'
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY $(git rev-parse --local-env-vars)
 EOF
 gprobe sh_helper test-uses-lib.sh <<'EOF'
+SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd -P)
 source "$SCRIPT_DIR/test-x-lib.sh" || exit 1
 git init -q "$TMPDIR/repo"
 EOF
@@ -1310,19 +1311,48 @@ gprobe sh_helper_bare test-x-lib.sh <<'EOF'
 helper() { :; }
 EOF
 gprobe sh_helper_bare test-uses-lib.sh <<'EOF'
-source "$SCRIPT_DIR/test-x-lib.sh" || exit 1
+SCRIPT_DIR=$(CDPATH= cd "$(dirname "$0")" && pwd -P)
+source "${SCRIPT_DIR}/test-x-lib.sh" || exit 1
 git init -q "$TMPDIR/repo"
 EOF
 expect "a sourced helper that does not clear is named in the refusal" 1 \
-  "or make the sourced test-x-lib.sh (looked up beside this file) carry that line" -- \
+  "or source test-x-lib.sh as \`\$DIR/test-x-lib.sh\` with DIR this file's own directory, and make it carry that line" -- \
   "$CS" "$TMP/git/sh_helper_bare/test-uses-lib.sh"
-# The lookup is BESIDE the sourcing file: a clearing helper of the same name elsewhere is not it.
+# Credited only through this file's own directory: with a clearing test-x-lib.sh beside the file,
+# a source of a same-named helper from anywhere else loads that other file, and is not credited
+# (local review: a basename lookup alone passed this).
+gprobe sh_helper_away test-x-lib.sh <<'EOF'
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY $(git rev-parse --local-env-vars)
+EOF
 gprobe sh_helper_away test-uses-lib.sh <<'EOF'
-source "$TMPDIR/sh_helper/test-x-lib.sh" || exit 1
+SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd -P)
+source "$OTHER_DIR/test-x-lib.sh" || exit 1
 git init -q "$TMPDIR/repo"
 EOF
-expect "a sourced helper is looked up beside the sourcing file, not where its path points" 1 \
-  "$GIT_REFUSAL" -- "$CS" "$TMP/git/sh_helper_away/test-uses-lib.sh"
+expect "a same-named helper sourced from elsewhere is not the clearing one beside the file" 1 \
+  "test-uses-lib.sh:3: this test runs git" -- "$CS" "$TMP/git/sh_helper_away/test-uses-lib.sh"
+
+# A heredoc body is data: an `unset` written into a fixture clears the fixture, not this shell,
+# while a git written there still triggers. The control is the same file with the unset above.
+gprobe sh_heredoc_unset test-heredoc-unset.sh <<'EOF'
+cat >"$TMPDIR/fixture.sh" <<'FIX'
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY $(git rev-parse --local-env-vars)
+FIX
+git init -q "$TMPDIR/repo"
+EOF
+expect "an unset inside a heredoc fixture does not clear the test" 1 "test-heredoc-unset.sh:2: this test runs git" -- \
+  "$CS" "$TMP/git/sh_heredoc_unset/test-heredoc-unset.sh"
+gprobe sh_heredoc_unset_ok test-heredoc-unset.sh <<'EOF'
+cat >"$TMPDIR/fixture.sh" <<-FIX
+	echo fixture
+	FIX
+x=$((1 << 2))
+grep -q x <<<"$x"
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY $(git rev-parse --local-env-vars)
+git init -q "$TMPDIR/repo"
+EOF
+expect "...and a body ends at its (tab-indented) terminator, an arithmetic << and a <<< open none, so a clearing below counts" 0 "$GIT_CLEAN" -- \
+  "$CS" "$TMP/git/sh_heredoc_unset_ok/test-heredoc-unset.sh"
 
 # The boundary: a file not named test-* is the mktemp rule's alone (install-linux.sh's clone runs
 # in the user's environment by design).
@@ -1366,6 +1396,30 @@ subprocess.run(["git", "init", "-q", "repo"], check=True)
 EOF
 expect "a --local-env-vars loop that pops nothing is not a clearing" 1 "test-nopop.py:5: this test runs git" -- \
   "$CS" "$TMP/git/py_nopop/test-nopop.py"
+
+# The pop has to be the loop body's own statement on the loop variable (local review: a printed
+# `os.environ.pop(` was credited).
+gprobe py_printpop test-printpop.py <<'EOF'
+import subprocess
+for _name in subprocess.run(["git", "rev-parse", "--local-env-vars"], check=True,
+                            capture_output=True, text=True).stdout.split():
+    print("os.environ.pop(_name, None)")
+    os.environ.pop(other, None)
+subprocess.run(["git", "init", "-q", "repo"], check=True)
+EOF
+expect "a loop whose body only mentions the pop, or pops another name, is not a clearing" 1 \
+  "test-printpop.py:6: this test runs git" -- "$CS" "$TMP/git/py_printpop/test-printpop.py"
+
+gprobe py_fixture test-fixture.py <<'EOF'
+import subprocess
+FIXTURE = """
+for _name in subprocess.run(["git", "rev-parse", "--local-env-vars"], check=True,
+                            capture_output=True, text=True).stdout.split():
+    os.environ.pop(_name, None)
+"""
+EOF
+expect "a clearing loop inside a triple-quoted fixture is text, and the git in it triggers" 1 \
+  "test-fixture.py:3: this test runs git" -- "$CS" "$TMP/git/py_fixture/test-fixture.py"
 
 gprobe py_shell test-shell.py <<'EOF'
 import subprocess
@@ -1418,6 +1472,24 @@ if '__main__' == __name__:
 EOF
 expect "a from-import of a ludics.tests module imports the package too" 0 "$GIT_CLEAN" -- \
   "$CS" "$TMP/git/unit_from/ludics/tests/test_from.py"
+
+# test_tests_package.py's shape: a fixture module written from a triple-quoted string. Its
+# import is text, and the module run by path has still not imported its package (local review).
+gprobe unit_fixture/ludics/tests test_fixture.py <<'EOF'
+import unittest
+
+FIXTURE = '''
+import ludics.tests
+'''
+SECOND = """one line""" ; THIRD = """
+from ludics.tests.fake import FakeTool
+"""
+
+if __name__ == "__main__":
+    unittest.main()
+EOF
+expect "an import inside a triple-quoted fixture is not the module's own" 1 \
+  "test_fixture.py:10: a unit module runnable by path" -- "$CS" "$TMP/git/unit_fixture/ludics/tests/test_fixture.py"
 
 gprobe unit_after/ludics/tests test_after.py <<'EOF'
 import unittest
