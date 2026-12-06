@@ -562,53 +562,89 @@ class SavePlan(unittest.TestCase):
         open(os.path.join(self.dir, "critique-brief.md"), "w", encoding="utf-8").close()
         self.assertIn("already has a critique", reconciled().stderr)
 
+    def reconciled(self, *source: str) -> subprocess.CompletedProcess[str]:
+        args = list(source) or ["--from-transcript", self.transcript]
+        return subprocess.run([ENTRY, "save-plan", self.dir, *args, "--reconciled"], capture_output=True, text=True, check=False)
+
+    def append(self, *records: dict[str, object]) -> None:
+        with open(self.transcript, "a", encoding="utf-8") as f:
+            f.write("".join(json.dumps(r) + "\n" for r in records))
+
+    def not_yet(self, done: subprocess.CompletedProcess[str], why: str = "has not handed back its reconciled plan yet") -> None:
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertIn(why, done.stderr)
+        self.assertFalse(os.path.lexists(os.path.join(self.dir, "reconciled-plan.md")))
+
+    def reconciled_plan(self) -> str:
+        with open(os.path.join(self.dir, "reconciled-plan.md"), encoding="utf-8") as f:
+            return f.read()
+
     def test_the_reconciled_plan_comes_from_a_later_hand_back_report(self) -> None:
         """Both plans in hand-back reports, as a native worker sends them: the first report's block
         is never taken as the reconciled plan."""
-        first = handback("Startup passed.\nPLAN_READY\nfirst\nEND_PLAN_READY")
-        self.assertEqual(self.save(*first).returncode, 0)
-        done = subprocess.run([ENTRY, "save-plan", self.dir, "--from-transcript", self.transcript, "--reconciled"],
-                              capture_output=True, text=True, check=False)
-        self.assertIn("has not handed back its reconciled plan yet", done.stderr)
-        with open(self.transcript, "a", encoding="utf-8") as f:
-            for record in [user("PEER_PLAN /p/peer-plan.md"), *handback("PLAN_READY\nreconciled\nEND_PLAN_READY", mid="msg_2")]:
-                f.write(json.dumps(record) + "\n")
-        done = subprocess.run([ENTRY, "save-plan", self.dir, "--from-transcript", self.transcript, "--reconciled"],
-                              capture_output=True, text=True, check=False)
+        self.assertEqual(self.save(*handback("Startup passed.\nPLAN_READY\nfirst\nEND_PLAN_READY")).returncode, 0)
+        self.not_yet(self.reconciled())
+        self.append(user("PEER_PLAN /p/peer-plan.md"), *handback("PLAN_READY\nreconciled\nEND_PLAN_READY", mid="msg_2"))
+        done = self.reconciled()
         self.assertEqual(done.returncode, 0, done.stderr)
-        with open(os.path.join(self.dir, "reconciled-plan.md"), encoding="utf-8") as f:
-            self.assertEqual(f.read(), "reconciled\n")
+        self.assertEqual(self.reconciled_plan(), "reconciled\n")
 
-    def test_a_first_plan_saved_before_hand_backs_were_read_is_compared_in_its_own_count(self) -> None:
+    def test_a_reconciled_plan_answers_a_peer_plan_resume(self) -> None:
+        """Block order is not the boundary: t1447's first turn carries the first plan twice, as text
+        and again in its report, and the report can land after the first plan was saved."""
+        plan = "PLAN_READY\nfirst\nEND_PLAN_READY"
+        self.assertEqual(self.save(assistant(text(plan), mid="msg_1")).returncode, 0)
+        self.append(*handback(plan, mid="msg_1"))
+        self.not_yet(self.reconciled())
+        # Not resumes: a mention past a line's first word, an indented one, tool results quoting one.
+        self.append(user("continue; PEER_PLAN comes later"), user("  PEER_PLAN /p/indented.md"),
+                    tool_result("PEER_PLAN /p/peer-plan.md"),
+                    user([{"type": "tool_result", "tool_use_id": "t", "content": [text("PEER_PLAN /p/peer-plan.md")]}]),
+                    *handback(plan, mid="msg_2"))
+        self.not_yet(self.reconciled())
+        # Claude Code's shape of a coordinator message to a worker (isMeta, its own first line).
+        resume = user("The coordinator sent a message while you were working:\nPEER_PLAN_UNAVAILABLE rc=1")
+        resume.update({"isMeta": True, "origin": {"kind": "coordinator"}})
+        self.append(resume, *handback("PLAN_READY\nreconciled\nEND_PLAN_READY", mid="msg_3"))
+        done = self.reconciled()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.reconciled_plan(), "reconciled\n")
+
+    def test_a_first_plan_saved_before_hand_backs_were_read(self) -> None:
         """A claude-plan.from with no counts_handbacks mark was written by the reader before #1532,
-        whose "block" counts plain text blocks only."""
-        def reconciled() -> subprocess.CompletedProcess[str]:
-            return subprocess.run([ENTRY, "save-plan", self.dir, "--from-transcript", self.transcript, "--reconciled"],
-                                  capture_output=True, text=True, check=False)
-        def legacy(*records: dict[str, object]) -> None:
+        whose "block" indexes plain text blocks alone."""
+        plan = "PLAN_READY\nfirst\nEND_PLAN_READY"
+        startup = handback("Startup passed.", mid="msg_0")
+        def legacy(*records: dict[str, object], block: int = 0) -> None:
             with open(self.transcript, "w", encoding="utf-8") as f:
                 f.write("".join(json.dumps(r) + "\n" for r in records))
             with open(self.record, "w", encoding="utf-8") as f:
                 f.write("first\n")
             with open(os.path.join(self.dir, "claude-plan.from"), "w", encoding="utf-8") as f:
-                json.dump({"transcript": self.transcript, "block": 0}, f)
-        # A marker-less report before the first plan shifts the new count by one, not the old one.
-        startup = [*handback("Startup passed; planning now.", mid="msg_0"), user("go on")]
-        first = assistant(text("PLAN_READY\nfirst\nEND_PLAN_READY"), mid="msg_1")
-        legacy(*startup, first)
-        self.assertIn("has not handed back its reconciled plan yet", reconciled().stderr)
-        later = assistant(text("PLAN_READY\nreconciled\nEND_PLAN_READY"), mid="msg_2")
-        legacy(*startup, first, user("PEER_PLAN /p/peer-plan.md"), later)
-        done = reconciled()
+                json.dump({"transcript": self.transcript, "block": block}, f)
+        # t1447's first turn: the report's copy of the first plan is not a reconciled plan.
+        legacy(*startup, assistant(text(plan), mid="msg_1"), *handback(plan, mid="msg_1"))
+        self.not_yet(self.reconciled())
+        # After the resume (a list-content message), the reconciled plan as text, then its report.
+        recon = "PLAN_READY\nreconciled\nEND_PLAN_READY"
+        self.append(user([text("PEER_PLAN /p/peer-plan.md")]), assistant(text(recon), mid="msg_2"), *handback(recon, mid="msg_2"))
+        done = self.reconciled()
         self.assertEqual(done.returncode, 0, done.stderr)
-        # t1447's first turn: the plan as text, then the same plan in the report the old reader did
-        # not see. Which plan a later report holds cannot be told, so it refuses.
+        self.assertEqual(self.reconciled_plan(), "reconciled\n")
         os.remove(os.path.join(self.dir, "reconciled-plan.md"))
-        legacy(first, *handback("PLAN_READY\nfirst\nEND_PLAN_READY", mid="msg_1"))
-        done = reconciled()
-        self.assertEqual(done.returncode, 1, done.stdout)
-        self.assertIn("save the reconciled plan with --from-file", done.stderr)
-        self.assertFalse(os.path.lexists(os.path.join(self.dir, "reconciled-plan.md")))
+        # Block 1 counts text blocks only: this transcript has one, whatever its reports.
+        legacy(*startup, assistant(text(plan), mid="msg_1"), *handback(plan, mid="msg_1"), block=1)
+        self.not_yet(self.reconciled(), "does not hold the first plan's block (1)")
+        # The --from-file fallback refuses a copy of the first plan and saves a changed one.
+        message = os.path.join(self.tmp, "report.md")
+        with open(message, "w", encoding="utf-8") as f:
+            f.write("Startup passed.\n" + plan + "\n")
+        self.not_yet(self.reconciled("--from-file", message), "matches the first plan's file or content")
+        with open(message, "w", encoding="utf-8") as f:
+            f.write(recon + "\n")
+        done = self.reconciled("--from-file", message)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.reconciled_plan(), "reconciled\n")
 
     def test_save_plan_from_plain_message_file_and_reconciled(self) -> None:
         msg1 = os.path.join(self.tmp, "msg1.md")

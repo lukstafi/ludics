@@ -19,8 +19,9 @@ the last ``PLAN_READY`` block of the worker's own messages, read as ``ludics.pee
 states, or a refusal and no file. The first plan goes to ``<dir>/claude-plan.md``, and where it
 came from (the transcript and the block's position) to ``<dir>/claude-plan.from``; with
 ``--reconciled``, the worker's reconciled plan goes to ``<dir>/reconciled-plan.md``, and only from
-a block AFTER the first plan's in the same transcript, so a worker that has not handed back its
-reconciled plan yet cannot have its first plan critiqued in its place. It replaces the file whole
+a block after a ``PEER_PLAN`` resume that follows the first plan's block in the same transcript
+(from a message file, only one that differs from the first plan), so a worker that has not handed
+back its reconciled plan yet cannot have its first plan critiqued in its place. It replaces the file whole
 (never a partial plan), and refuses once a critique has started. Each prints the run's
 bg-run directory, to block on with ``bg-run.sh wait``; ``<dir>/plan-run`` and
 ``<dir>/critique-run`` keep them for a coordinator that lost track. ``clean`` removes the worktree
@@ -677,10 +678,11 @@ def save_plan(args: Sequence[str]) -> int:
         what = "transcript" if has_transcript else "file"
         raise cli.Exit(1, f"cannot read the {what} {source}: {err}") from None
     position = -1
-    text_position: int | None = None
+    blocks: list[transcript.Block] = []
     try:
         if has_transcript:
-            position, text_position, plan = transcript.plan_block(raw_text.split("\n"))
+            blocks = transcript.text_blocks(raw_text.split("\n"))
+            position, plan = transcript.decisive(blocks)
         else:
             plan = transcript.extract_plan(raw_text)
     except transcript.Refused as err:
@@ -699,18 +701,20 @@ def save_plan(args: Sequence[str]) -> int:
                 raise cli.Exit(1, f"{source} is not the transcript the first plan came from ({fields.get('transcript')})")
             at = fields.get("block")
             # A record without the mark was saved by a reader that counted plain text blocks only
-            # (before #1532): compare in its count, and a hand-back block it never saw is
-            # ambiguous, since the worker's first turn may carry its first plan in both shapes.
-            now: int | None = position if fields.get(COUNTS_HANDBACKS) is True else text_position
-            if now is None:
-                raise cli.Exit(1, f"{source}: the last PLAN_READY block is in a hand-back report, and {d}'s first plan was"
-                                  " saved before save-plan read those (#1532), so its position cannot be compared:"
-                                  " save the reconciled plan with --from-file")
-            if not isinstance(at, int) or now <= at:
-                raise cli.Exit(1, f"{source}: no PLAN_READY block after the first plan's: the worker has not handed back"
-                                  " its reconciled plan yet")
+            # (before #1532): its "block" indexes those alone.
+            counted = blocks if fields.get(COUNTS_HANDBACKS) is True else [b for b in blocks if not b.handback]
+            if not isinstance(at, int) or not 0 <= at < len(counted):
+                raise cli.Exit(1, f"{source} does not hold the first plan's block ({at}): not the transcript it came from")
+            # A reconciled plan answers a resume: block order alone takes the first turn's second
+            # copy of the first plan (its text, then its report) for one (the transcript module).
+            if blocks[position].resumes <= counted[at].resumes:
+                raise cli.Exit(1, f"{source}: no PLAN_READY block after a PEER_PLAN resume that follows the first plan's:"
+                                  " the worker has not handed back its reconciled plan yet")
         else:
-            if fields.get("file") == os.path.realpath(source) or fields.get("sha256") == plan_digest:
+            # A transcript-origin record has no file or digest: the saved first plan is the compare.
+            first_text = read(os.path.join(d, "claude-plan.md"))
+            if (fields.get("file") == os.path.realpath(source) or fields.get("sha256") == plan_digest
+                    or plan == first_text):
                 raise cli.Exit(1, f"{source}: reconciled plan matches the first plan's file or content:"
                                   " the worker has not handed back its reconciled plan yet")
     # A temporary file renamed over the record: a reader sees the old plan or the new one, whole.
