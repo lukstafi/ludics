@@ -409,9 +409,10 @@ class LeaseFactsShell(unittest.TestCase):
         self.lease("cr", "host=h\rrepo=o/c\r")
         self.lease("sep", "host=h\nrepo=o/c\u2028repo=o/d\n")
         self.lease("bad", b"host=\xff\nrepo=o/c\n")
+        self.lease("nul", b"host=h\ntoken=t\nrepo=o/a\x00b\n")                # the shell's read drops a NUL unseen
         self.assertEqual(lease_scan(self.root, "SEKRIT"),
                          ["scan=0", *live, "unread\tbad", "unread\tcr", "unread\tcrlf", "unread\tdangling", "unread\tdir",
-                          "unread\tfile", "unread\tlink", "unread\tsep", "mine=a", "read=1"])
+                          "unread\tfile", "unread\tlink", "unread\tnul", "unread\tsep", "mine=a", "read=1"])
 
     def test_a_name_that_is_no_lease_id_frames_nothing(self) -> None:
         for name in ("old\tcopy", "old\ncopy", "-x", "_x", "\u00e9"):
@@ -499,8 +500,8 @@ class LeaseFactsShell(unittest.TestCase):
         for token in ("BAD", "nobody"):
             with self.subTest(token=token):
                 self.assertEqual(self.anchor(lease.HALTED, token),
-                                 (1, f"HALTED: cannot read every lease under {self.leases} on test, so which halt stops"
-                                     " you is unknown; launches refused\n"))
+                                 (1, f"HALTED: cannot read every lease under {self.leases} on test, so whether your wave's"
+                                     " halt stops you is unknown; launches refused\n"))
                 self.assertEqual(self.anchor(lease.HALT_GENERATION, token), (0, "halt unread\n"))
                 self.assertEqual(self.anchor(tiprun.HALT_READ, token), (0, "halt=unread\n"))
                 self.assertEqual(self.anchor(lease.RELEASE, token, "5"),
@@ -508,6 +509,14 @@ class LeaseFactsShell(unittest.TestCase):
                                      " you hold one is unknown\n"))
         self.assertEqual(self.anchor(lease.HALTED, "SEKRIT"), (0, "launches open\n"), "the caller's own lease reads")
         self.assertTrue(os.path.isfile(os.path.join(self.leases, "bad", "lease")))
+        # The fleet-wide halt stops every caller, so whose lease it is need not be known to read it.
+        with open(os.path.join(self.root, "HALT"), "w", encoding="utf-8") as f:
+            f.write("2026-12-06T01:00:00Z id=f1 anchor down\n")
+        for token in ("BAD", "nobody"):
+            with self.subTest(token=token, halt="fleet-wide"):
+                self.assertEqual(self.anchor(lease.HALTED, token), (1, "HALTED fleet-wide 2026-12-06T01:00:00Z id=f1 anchor down\n"))
+                self.assertEqual(self.anchor(lease.HALT_GENERATION, token), (0, "halt present f1\n"))
+                self.assertEqual(self.anchor(tiprun.HALT_READ, token), (0, "halt=1\n2026-12-06T01:00:00Z id=f1 anchor down\n"))
 
     def test_an_unreadable_own_lease_is_never_no_lease(self) -> None:
         """The negative control (ludics#1549): before every reader took the scan's facts, a caller
@@ -534,19 +543,24 @@ class LeaseFactsShell(unittest.TestCase):
         def anchor(_cfg: object, _script: str, argv: list[str], _unreachable: str) -> int:
             sent.append(argv)
             return 0
-        for host, status in (("m\u00fcnchen", 1), ("tab\there", 1), ("munchen", 0)):
+        for host, token, status in (("m\u00fcnchen", "token", 1), ("tab\there", "token", 1), ("munchen", "token", 0),
+                                    ("munchen", "to\tken", 1), ("munchen", "token\nmore", 1)):
             out = io.StringIO()
             with mock.patch.object(lease, "short_hostname", return_value=host), \
                     mock.patch.object(lease, "check_identity", return_value="session"), \
                     mock.patch.object(lease, "_nonempty_file", return_value=True), \
                     mock.patch.object(lease.identity, "token_file", return_value="/tok"), \
-                    mock.patch.object(lease, "my_token", return_value="token"), \
+                    mock.patch.object(lease, "my_token", return_value=token), \
                     mock.patch.object(lease, "_anchor", side_effect=anchor), \
                     contextlib.redirect_stdout(out):
-                self.assertEqual(lease.cmd_claim(cfg, ["--repos", "o/a"]), status, host)
-            if status:
+                self.assertEqual(lease.cmd_claim(cfg, ["--repos", "o/a"]), status, (host, token))
+            if status and token == "token":
                 self.assertIn(f"CLAIM REFUSED: this coordinator's host {host + '/session'!r} is not printable ASCII", out.getvalue())
-        self.assertEqual([argv[0] for argv in sent], ["munchen/session"], "only the plain host reached the anchor")
+            elif status:
+                # A token a lease cannot hold reads back unequal: the lease written, an adopted one
+                # included, would be no one's (ludics#1549).
+                self.assertIn("CLAIM REFUSED: this coordinator's token at /tok is not one printable ASCII line", out.getvalue())
+        self.assertEqual([argv[0] for argv in sent], ["munchen/session"], "only the plain host and token reached the anchor")
 
 
 class CommandLine(unittest.TestCase):

@@ -47,8 +47,8 @@ LEASES = r"""leases="$ANCHOR_STATE/leases"
 # searchable and nothing at all is at its `lease` (no file, no link); and 1 for anything else -- an
 # entry that is no directory (a file, a link to nothing), a directory that cannot be searched, a
 # directory or dangling link in the place of its `lease`, a file that cannot be read, a lease
-# holding a byte that is no printable ASCII (a CR, a line separator, invalid UTF-8) -- which leaves
-# its repositories' ownership unknown.
+# holding a byte that is no printable ASCII (a CR, a line separator, invalid UTF-8, a NUL, which the
+# shell's read would drop unseen) -- which leaves its repositories' ownership unknown.
 lease_entry() {
   local LC_ALL=C tab=$'\t' nl=$'\n'
   lease_text=
@@ -57,6 +57,7 @@ lease_entry() {
   [ -f "$1/lease" ] || return 1
   lease_text=$(cat "$1/lease" 2>/dev/null) || return 1
   case $lease_text in *[![:print:]"$tab$nl"]*) lease_text=; return 1 ;; esac
+  [ "$(tr -cd '\000' < "$1/lease" 2>/dev/null | wc -c)" -eq 0 ] || { lease_text=; return 1; }
 }
 # ``lease_text``'s fields, read by builtins alone (nothing here can fail part way): ``lease_host``,
 # ``lease_since`` and ``lease_token`` (several lines joined by a space), ``lease_repos`` (one per
@@ -186,6 +187,15 @@ standing_halt() {
   halt_scope=" fleet-wide"
   read_halt "$ANCHOR_STATE" || return 1
   if [ "$halt_present" = 0 ] && [ -n "$1" ]; then halt_scope=; read_halt "$1" || return 1; fi
+}
+# ``caller_halt <token>``: ``standing_halt`` for the caller named by its token (after LEASES). The
+# fleet-wide halt stops every caller, so it is read first; only past it must the caller's lease be
+# known (``caller_lease``): 2 when it is not, 1 a halt that cannot be read.
+caller_halt() {
+  standing_halt "" || return 1
+  [ "$halt_present" = 0 ] || return 0
+  caller_lease "${1:-}" || return 2
+  standing_halt "$lease_mine"
 }
 """
 
@@ -446,10 +456,11 @@ if ! read_halt "$other" || [ "$halt_present" = 1 ]; then printf '%s\n' "$still s
 """
 
 # The halt that stops the caller (``standing_halt``); a caller with no lease reads the fleet-wide
-# one alone, and one whose lease is unknown (``caller_lease``) cannot be told which halts stop it.
+# one alone, and one whose lease is unknown (``caller_lease``) past no fleet-wide halt is refused.
 # Args: token.
-HALTED = LEASES + HALT_STATE + r"""caller_lease "${1:-}" || { printf '%s\n' "HALTED: cannot read every lease under $leases on $BOX, so which halt stops you is unknown; launches refused"; exit 1; }
-standing_halt "$lease_mine" || { printf '%s\n' "HALTED: cannot read HALT on $BOX; launches refused"; exit 1; }
+HALTED = LEASES + HALT_STATE + r"""caller_halt "${1:-}"; read=$?
+[ "$read" != 1 ] || { printf '%s\n' "HALTED: cannot read HALT on $BOX; launches refused"; exit 1; }
+[ "$read" != 2 ] || { printf '%s\n' "HALTED: cannot read every lease under $leases on $BOX, so whether your wave's halt stops you is unknown; launches refused"; exit 1; }
 if [ "$halt_present" = 1 ]; then printf '%s\n' "HALTED$halt_scope $halt_text"; exit 1; fi
 printf '%s\n' "launches open"
 """
@@ -625,7 +636,7 @@ def triage_gate(cfg: Config, verb: str, label: str, repo: str = "") -> tuple[int
 # Far side for the anchor: the halt that stops the caller (arg: its token), one line whose second
 # word is its presence: ``halt present <id>`` (no id for a legacy marker), ``halt absent``, or
 # ``halt unread``. Only ``present`` carries a generation, so no status word can match a caller's id.
-HALT_GENERATION = LEASES + HALT_STATE + r"""caller_lease "${1:-}" && standing_halt "$lease_mine" || { echo "halt unread"; exit 0; }
+HALT_GENERATION = LEASES + HALT_STATE + r"""caller_halt "${1:-}" || { echo "halt unread"; exit 0; }
 [ "$halt_present" = 1 ] || { echo "halt absent"; exit 0; }
 printf 'halt present %s\n' "$(printf '%s\n' "$halt_text" | sed -n '1s/^[^ ]* id=\([^ ]*\) .*$/\1/p')"
 """
@@ -702,10 +713,17 @@ def cmd_claim(cfg: Config, args: list[str]) -> int:
     if not _nonempty_file(tf):
         cli.say(f"CLAIM REFUSED: cannot persist this coordinator's token at {tf}")
         return 1
+    token = my_token(cfg)
+    if not PRINTABLE_ASCII.fullmatch(token):
+        # As the host: a token past printable ASCII (a tab, a second line) reads back unequal to the
+        # caller's own, so the lease written -- an adopted one included -- would be no one's.
+        cli.say(f"CLAIM REFUSED: this coordinator's token at {tf} is not one printable ASCII line, which a lease holds"
+                " and nothing else; remove the file to have a fresh one made")
+        return 1
     return _anchor(
         cfg,
         CLAIM,
-        [host, my_token(cfg), "1" if take else "0", cfg.lock_wait, identity.gen_uuid(), *named],
+        [host, token, "1" if take else "0", cfg.lock_wait, identity.gen_uuid(), *named],
         f"CLAIM UNREACHABLE {cfg.anchor}",
     )
 
