@@ -111,9 +111,10 @@ def cmd_load(cfg: Config, args: list[str]) -> int:
 
 _REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 _POSITIVE = re.compile(r"[1-9][0-9]*")
-# The rounds trailer; its confirms field (ludics#1543) is optional, so a helper's trailer without
-# it still reads its count, the confirm round then unread ("?").
-ROUNDS_TRAILER = re.compile(r"rounds: n=([0-9]+) threshold=off first=([0-9]+|unknown)(?: confirms=([0-9]+|unknown))?")
+ROUNDS_TRAILER = re.compile(r"rounds: n=([0-9]+) threshold=off first=([0-9]+|unknown)")
+# ``pr-review.sh rounds``'s confirm line, the line right above its trailer (ludics#1543): read on
+# its own, so a count the helper could not make still shows a confirm round it read.
+CONFIRMS_LINE = re.compile(r"confirms: n=([0-9]+)")
 # The convergence note's early trigger (issue-wave SKILL.md, *Converge long reviews*; ludics-lite#650):
 # a round 1 of LARGE_FIRST or more inline findings is flagged from round EARLY_ROUND, ahead of --flag-at.
 EARLY_ROUND = 3
@@ -604,7 +605,7 @@ def cmd_prs(cfg: Config, args: list[str]) -> int:
     PRs (ludics-lite#405). The skill sends the convergence policy "after ~5 rounds", but no view
     showed the count: staging#783 reached round 10 before the coordinator noticed, and ended at 14.
     One line per open PR -- ``pr-review.sh rounds`` (review rounds with findings, and from its
-    trailer the peer-confirm round, ``confirms=<n>``, ludics#1543), ``pr-review.sh
+    confirm line the peer-confirm round, ``confirms=<n>``, ludics#1543), ``pr-review.sh
     checks`` (the build signal on the head, never waited for; ``pending(<kinds>)`` when a build job
     never got a runner, ludics#753), branch agreement (branch=current|behind|unread), and the head's
     age, ``merge-build=<elapsed>s/<bound>s`` while
@@ -613,8 +614,8 @@ def cmd_prs(cfg: Config, args: list[str]) -> int:
     note on a PR at --flag-at rounds or more, or at EARLY_ROUND or more when round 1 had LARGE_FIRST
     or more inline findings (the rounds trailer's ``first``, ludics-lite#650), or at CONFIRM_FLAG or
     more peer-confirm rounds (``confirm_note``). Of the helper's text
-    only the machine-readable trailer each command ends with is read (ludics-lite#423), never the
-    prose above it. --wave keeps the PRs that close an issue some execution record of that wave
+    only the machine-readable trailer each command ends with is read (ludics-lite#423), and
+    ``rounds``' confirm line right above it, never the prose above them. --wave keeps the PRs that close an issue some execution record of that wave
     names, and those that only reference one (its cross-reference timeline, one paged read per wave
     issue: see the boundary above WAVE_ISSUE), and those on a branch of one of its workers (the
     boundary above WAVE_WORKER). The last line names every PR printed (``listed_line``, ludics#1050),
@@ -667,7 +668,9 @@ def cmd_prs(cfg: Config, args: list[str]) -> int:
         found = ROUNDS_TRAILER.fullmatch(last_line(rounds_out))
         rounds = found.group(1) if found else "?"
         first = found.group(2) if found else "unknown"
-        confirms = found.group(3) if found and found.group(3) not in (None, "unknown") else "?"
+        tail = rounds_out.split("\n")[-2:]
+        read = CONFIRMS_LINE.fullmatch(tail[0]) if len(tail) == 2 else None
+        confirms = read.group(1) if read else "?"
         if (rounds == "?" or first == "unknown" or confirms == "?") and worst != 1:
             worst = 4
         checks_rc, checks_out = helper_read([helper, "checks", f"{repo}#{n}"])

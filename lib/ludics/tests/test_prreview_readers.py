@@ -401,7 +401,27 @@ class Rounds(unittest.TestCase):
         down.down.add("repos/o/r/issues/7/comments?per_page=100")
         self.assertEqual(state.review_rounds(ctx(down), "7", 900, first=True).confirms_token(), "unknown",
                          "an unread feed is unknown, never 0")
+        self.assertEqual(down.calls.count("repos/o/r/issues/7/comments?per_page=100"), 1, "and a failed read is not re-sent")
         self.assertEqual(state.confirm_posts({"message": "Not Found"}), None)
+
+    def test_the_confirm_round_survives_a_count_that_failed(self) -> None:
+        """The confirm round is the comments feed's alone: a reviews read that failed, a substantive
+        check that could not be made, or a parse that failed leaves it known (the checkpoint's
+        confirm finding on #1584), the feed read once each time."""
+        footer = "\n\n(Posted by the wave coordinator, Astra review checkpoint)"
+        confirms = [comment(i, "2026-09-01T11:00:00Z", "### Review checkpoint (confirm): head abcdef12\n\nVERDICT: clean" + footer, "me")
+                    for i in (1, 2, 3)]
+        reviews_down = feeds(comments=confirms)
+        reviews_down.down.add("repos/o/r/pulls/7/reviews?per_page=100")
+        empty = review(1, "aaaa", "2026-09-01T10:00:00Z", body="")
+        unsubstantive = feeds(comments=confirms, reviews=[empty])
+        unsubstantive.down.add("repos/o/r/pulls/7/reviews/1/comments?per_page=100")
+        unparsed = feeds(comments=confirms, reviews=[review(1, "aaaa", "yesterday")])
+        for name, gh in (("reviews read failed", reviews_down), ("not substantive", unsubstantive), ("parse failed", unparsed)):
+            with self.subTest(name):
+                got = state.review_rounds(ctx(gh), "7", 900, first=True)
+                self.assertEqual((got.token(), got.confirms_token()), ("unknown", "3"))
+                self.assertEqual(gh.calls.count("repos/o/r/issues/7/comments?per_page=100"), 1)
 
     def test_rounds_line(self) -> None:
         self.assertEqual(rounds.rounds_line("2|d", 12), ("review rounds with findings: 2 of 12 (d)", 0))

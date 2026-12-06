@@ -8,12 +8,13 @@ than SHIP_PR_ROUND_GAP seconds after the previous item. Not rounds: pending revi
 own replies, the round-started placeholder, a no-findings verdict, an initialization failure
 (either shape), and an empty envelope holding nothing but the connector's fixed reply.
 
-Stdout: the count line, then the trailer ``rounds: n=<count|unknown> threshold=<n|off>
-first=<k|unknown> confirms=<c|unknown>``, ``first`` being round 1's inline findings
+Stdout: the count line, the confirm line ``confirms: n=<c|unknown>``, then the trailer ``rounds:
+n=<count|unknown> threshold=<n|off> first=<k|unknown>``, ``first`` being round 1's inline findings
 (``state.first_round_findings``, ludics-lite#650: ``fleet-worker.sh prs`` flags a large round 1 at
-round 3) and ``confirms`` the PR's peer-confirm round, its review-checkpoint confirm posts counted
-off the comments feed the count already read (``state.confirm_posts``, ludics#1543: ``prs`` shows
-it). An unread ``confirms`` leaves the exit to the count too.
+round 3). The confirm line is the PR's peer-confirm round, its review-checkpoint confirm posts
+counted off the comments feed the count reads (``state.confirm_posts``, ludics#1543: ``prs`` shows
+it), known whenever that feed was read; a line of its own above the trailer, which keeps the shape
+a ``prs`` already running full-matches. An unread confirm round leaves the exit to the count.
 Exit: 0 at or under the threshold (or none set), 1 past it, 3 the count could not be read; an
 unread ``first`` alone leaves the exit to the count.
 """
@@ -82,8 +83,9 @@ def run(session: GhSession, args: list[str]) -> int:
     result = as_result(rounds)
     line, rc = rounds_line(result, session.config.round_threshold)
     cli.say(line)
+    cli.say(f"confirms: n={rounds.confirms_token()}")
     cli.say(
         f"rounds: n={count_token(result)} threshold={threshold_text(session.config.round_threshold)}"
-        f" first={rounds.first_token()} confirms={rounds.confirms_token()}"
+        f" first={rounds.first_token()}"
     )
     return rc

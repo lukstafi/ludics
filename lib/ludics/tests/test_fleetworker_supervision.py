@@ -26,9 +26,10 @@ def pr(number: int, branch: str) -> dict[str, object]:
             "closingIssuesReferences": []}
 
 
-def trailer(n: int = 1, confirms: str = "0") -> Answer:
-    """``pr-review.sh rounds``'s output, its trailer carrying the confirm round (``confirms=``)."""
-    return Answer(stdout=f"review rounds with findings: {n}\nrounds: n={n} threshold=off first=0 confirms={confirms}\n")
+def trailer(n: int | str = 1, confirms: str = "0") -> Answer:
+    """``pr-review.sh rounds``'s output: its confirm line, then its trailer (unchanged by ludics#1543)."""
+    first = "unknown" if n == "unknown" else "0"
+    return Answer(stdout=f"review rounds with findings: {n}\nconfirms: n={confirms}\nrounds: n={n} threshold=off first={first}\n")
 
 
 class PrsTally(unittest.TestCase):
@@ -130,9 +131,9 @@ class PrsTally(unittest.TestCase):
             self.assertEqual(supervision.steady_prs_line(written), steady)
 
     def test_each_pr_shows_its_peer_confirm_round_beside_its_review_rounds(self) -> None:
-        """ludics#1543: a PR at its third confirm looked quiet. The round is the rounds trailer's
-        (``pr-review.sh rounds`` counts it off the comments feed it reads, inside the polling
-        budget), so ``prs`` makes no read of its own for it; a PR with none reads confirms=0."""
+        """ludics#1543: a PR at its third confirm looked quiet. The round is ``pr-review.sh rounds``'
+        confirm line (counted off the comments feed it reads, inside the polling budget), so ``prs``
+        makes no read of its own for it; a PR with none reads confirms=0."""
         self.answer([pr(7, "claude/issue-7"), pr(9, "claude/issue-9")], (9, trailer(confirms="2")))
         rc, lines = self.prs()
         self.assertEqual(rc, 0, lines)
@@ -172,10 +173,20 @@ class PrsTally(unittest.TestCase):
         base_due = re.compile(r"PRS (\S+): CONVERGE due:((?: #[0-9]+)+)")  # 23b880e2's _DUE_LINE
         self.assertEqual([line for line in lines if base_due.fullmatch(line)], ["PRS o/r: CONVERGE due: #7 #9"])
 
+    def test_a_count_the_helper_could_not_make_still_flags_a_read_confirm_round(self) -> None:
+        """The confirm line stands apart from the trailer: a PR whose review rounds are unread (its
+        reviews read failed) still shows its third confirm, due on the confirms line, exit 1."""
+        self.answer([pr(7, "claude/issue-7")], (7, trailer("unknown", "3")))
+        rc, lines = self.prs()
+        self.assertEqual(rc, 1, lines)
+        self.assertRegex(lines[0], r"^o/r#7 rounds=\? confirms=3 ci=green .* -- CONVERGE: 3 peer-confirm rounds")
+        self.assertEqual(lines[-2], "PRS o/r: CONVERGE confirms due: #7")
+
     def test_an_unread_confirm_round_reads_as_a_question_mark_and_exit_4_never_0(self) -> None:
         for answer in (trailer(confirms="unknown"),
-                       Answer(stdout="rounds: n=1 threshold=off first=0\n"),  # a trailer without the field
-                       Answer(stdout="rounds: n=1 threshold=off first=0 confirms=\n")):
+                       Answer(stdout="review rounds with findings: 1\nrounds: n=1 threshold=off first=0\n"),  # no confirm line
+                       Answer(stdout="rounds: n=1 threshold=off first=0\n"),
+                       Answer(stdout="confirms: n=\nrounds: n=1 threshold=off first=0\n")):
             with self.subTest(answer=answer):
                 self.answer([pr(7, "claude/issue-7"), pr(9, "claude/issue-9")], (7, answer))
                 rc, lines = self.prs()

@@ -450,7 +450,9 @@ if [ "$1" = comment ]; then echo "https://github.com/${2%%#*}/pull/${2##*#}#issu
 # `prs` reads (SHIM_PRS names a fixture directory): the open-PR list, `rounds`, `checks` and the
 # head commit's date, each answered from a file there, or 3 (the API never answered) without one.
 # `rounds-N` holds the count, then optionally the trailer line to print instead of the real shape
-# (`-` prints none); `checks-N` holds the exit status, the verdict's prose, and the trailer line
+# (`-` prints none); the confirm line above the trailer (ludics#1543) is `confirms-N`'s line when
+# there is one (`-` prints none), else `confirms: n=0`, or `confirms: n=unknown` with no `rounds-N`;
+# `checks-N` holds the exit status, the verdict's prose, and the trailer line
 # as printed (empty: none), then any lines to print after it. A wave issue's cross-reference read
 # (GraphQL, ludics-lite#650's follow-up) is answered from `xref-<owner>-<name>-<N>`: its pages as
 # printed, or `exit <n>` alone for that status.
@@ -479,9 +481,12 @@ if [ -n "${SHIM_PRS:-}" ]; then
   case "$1" in
     rounds)
       [ "${SHIP_PR_ROUND_THRESHOLD:-}" = off ] || exit 2
-      [ -f "$SHIM_PRS/rounds-${2##*#}" ] || { echo "review rounds: UNKNOWN — fixture; this is NOT 'no rounds yet', retry"; echo "rounds: n=unknown threshold=off first=unknown confirms=unknown"; exit 3; }
-      { read -r cnt; read -r trailer || trailer="rounds: n=$cnt threshold=off first=0 confirms=0"; } < "$SHIM_PRS/rounds-${2##*#}"
+      cl="confirms: n=0"; [ -f "$SHIM_PRS/rounds-${2##*#}" ] || cl="confirms: n=unknown"
+      [ -f "$SHIM_PRS/confirms-${2##*#}" ] && cl=$(cat "$SHIM_PRS/confirms-${2##*#}")
+      [ -f "$SHIM_PRS/rounds-${2##*#}" ] || { echo "review rounds: UNKNOWN — fixture; this is NOT 'no rounds yet', retry"; [ "$cl" = - ] || printf '%s\n' "$cl"; echo "rounds: n=unknown threshold=off first=unknown"; exit 3; }
+      { read -r cnt; read -r trailer || trailer="rounds: n=$cnt threshold=off first=0"; } < "$SHIM_PRS/rounds-${2##*#}"
       echo "review rounds with findings: $cnt (fixture); no threshold set"
+      [ "$cl" = - ] || printf '%s\n' "$cl"
       [ "$trailer" = - ] || printf '%s\n' "$trailer"; exit 0 ;;
     checks)
       [ -f "$SHIM_PRS/checks-${2##*#}" ] || exit 3
@@ -6362,23 +6367,26 @@ grep -q "^o/r#9 rounds=? confirms=? ci=absent branch=unread head=[01]m claude/is
 grep -q "rounds o/r#12 threshold=off" "$P/calls" && grep -q "^retry --read pr list --repo o/r --state open .*isCrossRepository" "$P/calls" && ok "...through pr-review.sh, the repo spelled out in every read" || ko "calls: $(cat "$P/calls")"
 expect "--flag-at raises the flag; an unread count alone exits 4" 4 "o/r#9 rounds=?" -- "$FW" prs o/r --flag-at 7
 grep -q CONVERGE <<<"$out" && ko "a PR under --flag-at was flagged: $out" || ok "...and nothing is flagged under it"
-# ludics#1543: the peer-confirm round, read off the rounds trailer (pr-review.sh rounds counts the PR's
+# ludics#1543: the peer-confirm round, read off pr-review.sh rounds' confirm line (it counts the PR's
 # confirm checkpoint posts on the comments feed it reads), beside the review rounds. PR 9 gets a
 # readable count here, so the exit is this case's own; PR 12 (confirms=0) is the negative control.
 echo 1 > "$P/rounds-9"
-printf '2\nrounds: n=2 threshold=off first=0 confirms=2\n' > "$P/rounds-7"
-expect "prs shows a PR's peer-confirm round off the rounds trailer; under the flag, exit 0" 0 "^o/r#7 rounds=2 confirms=2 ci=pending branch=unread head=[01]m claude/issue-7: first PR$" -- "$FW" prs o/r --flag-at 7
-printf '2\nrounds: n=2 threshold=off first=0 confirms=3\n' > "$P/rounds-7"
+echo "confirms: n=2" > "$P/confirms-7"
+expect "prs shows a PR's peer-confirm round off the rounds confirm line; under the flag, exit 0" 0 "^o/r#7 rounds=2 confirms=2 ci=pending branch=unread head=[01]m claude/issue-7: first PR$" -- "$FW" prs o/r --flag-at 7
+echo "confirms: n=3" > "$P/confirms-7"
 expect "...and flags it at the third, exit 1" 1 "^o/r#7 rounds=2 confirms=3 ci=pending branch=unread head=[01]m claude/issue-7: first PR -- CONVERGE: 3 peer-confirm rounds (flag at 3): read the confirm thread before the next round$" -- "$FW" prs o/r --flag-at 7
 [ "$(tail -n 2 <<<"$out" | head -n 1)" = "PRS o/r: CONVERGE confirms due: #7" ] && grep -q "^o/r#12 rounds=6 confirms=0 ci=green .*second.tPR$" <<<"$out" &&
   ok "...named on its own due line, and a PR with no confirm reads confirms=0, unflagged" || ko "confirms due line: $out"
 expect "...beside a review-rounds due line, which keeps its PR-numbers-only shape" 1 "^PRS o/r: CONVERGE due: #12$" -- "$FW" prs o/r
 [ "$(tail -n 3 <<<"$out" | head -n 1)" = "PRS o/r: CONVERGE confirms due: #7" ] && ok "...the confirms line above it" || ko "two due lines: $out"
-printf '2\nrounds: n=2 threshold=off first=0 confirms=unknown\n' > "$P/rounds-7"
+mv "$P/rounds-7" "$P/rounds-7.kept"
+expect "a review count the helper could not make still shows and flags a confirm round it read, exit 1" 1 "^o/r#7 rounds=? confirms=3 ci=pending .* -- CONVERGE: 3 peer-confirm rounds" -- "$FW" prs o/r --flag-at 7
+mv "$P/rounds-7.kept" "$P/rounds-7"
+echo "confirms: n=unknown" > "$P/confirms-7"
 expect "an unread confirm round is confirms=?, exit 4, never 0" 4 "^o/r#7 rounds=2 confirms=? ci=pending " -- "$FW" prs o/r --flag-at 7
-printf '2\nrounds: n=2 threshold=off first=0\n' > "$P/rounds-7"
-expect "...as is a trailer without the field" 4 "^o/r#7 rounds=2 confirms=? ci=pending " -- "$FW" prs o/r --flag-at 7
-echo 2 > "$P/rounds-7"; rm -f "$P/rounds-9"
+echo "-" > "$P/confirms-7"
+expect "...as is a rounds read with no confirm line" 4 "^o/r#7 rounds=2 confirms=? ci=pending " -- "$FW" prs o/r --flag-at 7
+rm -f "$P/confirms-7" "$P/rounds-9"
 # A merge build running in this box's slot shows on its PR's line, elapsed and bound, read from the
 # holder record merge's wrapper writes (#982): a real slot, the shape mergebuild.build_of reads.
 prs_slot() { # <log> <words after the status path...>
@@ -6452,16 +6460,16 @@ probe '3\n' '4\nx\nchecks: verdict=pending runners=asleep\n'
 [ "$rc" -eq 4 ] && grep -q "^o/r#9 rounds=3 confirms=0 ci=unknown " <<<"$out" && ok "...as is a kind outside the field's vocabulary" || ko "unknown kind (exit $rc): $out"
 probe '3\n-\n' '0\ngreen -- 3 passed\nchecks: verdict=green\n'
 [ "$rc" -eq 4 ] && grep -q "^o/r#9 rounds=? confirms=? ci=green " <<<"$out" && ok "a count with no rounds trailer is rounds=?, even under readable prose" || ko "no rounds trailer (exit $rc): $out"
-probe '3\nrounds: n=6 threshold=off first=0 confirms=0\n' '0\ngreen -- 3 passed\nchecks: verdict=green\n'
+probe '3\nrounds: n=6 threshold=off first=0\n' '0\ngreen -- 3 passed\nchecks: verdict=green\n'
 [ "$rc" -eq 1 ] && grep -q "^o/r#9 rounds=6 confirms=0 ci=green .*CONVERGE" <<<"$out" && ok "...and the count is the trailer's, not the prose's" || ko "trailer count (exit $rc): $out"
 probe '3\nrounds: n=6 threshold=off\n' '0\ngreen -- 3 passed\nchecks: verdict=green\n'
 [ "$rc" -eq 4 ] && grep -q "^o/r#9 rounds=? " <<<"$out" && ok "a rounds trailer without round 1's size is not read" || ko "no first= (exit $rc): $out"
 # ludics-lite#650: round 3 is due after a round 1 of five or more inline findings, round 5 otherwise.
-probe '3\nrounds: n=3 threshold=off first=5 confirms=0\n' '0\ngreen -- 3 passed\nchecks: verdict=green\n'
+probe '3\nrounds: n=3 threshold=off first=5\n' '0\ngreen -- 3 passed\nchecks: verdict=green\n'
 [ "$rc" -eq 1 ] && grep -q "^o/r#9 rounds=3 confirms=0 ci=green .* -- CONVERGE: 3 review rounds with findings after a round 1 of 5 (flag at 3 after 5 or more)" <<<"$out" && ok "a large round 1 is flagged at round 3" || ko "early flag (exit $rc): $out"
-probe '3\nrounds: n=4 threshold=off first=4 confirms=0\n' '0\ngreen -- 3 passed\nchecks: verdict=green\n'
+probe '3\nrounds: n=4 threshold=off first=4\n' '0\ngreen -- 3 passed\nchecks: verdict=green\n'
 [ "$rc" -eq 0 ] && ! grep -q CONVERGE <<<"$out" && ok "...and a smaller one waits for round 5" || ko "small round 1 (exit $rc): $out"
-probe '3\nrounds: n=4 threshold=off first=unknown confirms=0\n' '0\ngreen -- 3 passed\nchecks: verdict=green\n'
+probe '3\nrounds: n=4 threshold=off first=unknown\n' '0\ngreen -- 3 passed\nchecks: verdict=green\n'
 [ "$rc" -eq 4 ] && grep -q "^o/r#9 rounds=4 confirms=0 ci=green " <<<"$out" && ! grep -q CONVERGE <<<"$out" && ok "...and an unread round 1 is exit 4, no flag" || ko "unread round 1 (exit $rc): $out"
 probe '3\nrounds: n=6 threshold=12 first=0\n' '0\ngreen -- 3 passed\nchecks: verdict=green\n'
 [ "$rc" -eq 4 ] && grep -q "^o/r#9 rounds=? " <<<"$out" && ok "a rounds trailer under a threshold prs did not ask for is not read" || ko "threshold mismatch (exit $rc): $out"

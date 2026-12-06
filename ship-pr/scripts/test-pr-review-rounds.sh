@@ -505,17 +505,18 @@ test_rounds_ends_with_its_trailer() {
   set -e
   assert_eq "$rc" 0 "under the threshold"
   assert_contains "$out" "review rounds with findings: 2 of 12" "the prose line stays"
-  assert_eq "$(tail -n 1 <<<"$out")" "rounds: n=2 threshold=12 first=2 confirms=0" "and the trailer is the last line"
+  assert_eq "$(tail -n 1 <<<"$out")" "rounds: n=2 threshold=12 first=2" "and the trailer is the last line"
+  assert_eq "$(tail -n 2 <<<"$out" | head -n 1)" "confirms: n=0" "the confirm line right above it, no checkpoint post read"
   ROUND_THRESHOLD=1
   set +e
   out=$(cmd_rounds 7 2>&1)
   rc=$?
   set -e
   assert_eq "$rc" 1 "past the threshold, the exit is unchanged"
-  assert_eq "$(tail -n 1 <<<"$out")" "rounds: n=2 threshold=1 first=2 confirms=0" "and the trailer still follows"
+  assert_eq "$(tail -n 1 <<<"$out")" "rounds: n=2 threshold=1 first=2" "and the trailer still follows"
   ROUND_THRESHOLD=off
   out=$(cmd_rounds 7 2>&1)
-  assert_eq "$(tail -n 1 <<<"$out")" "rounds: n=2 threshold=off first=2 confirms=0" "no threshold reads as off"
+  assert_eq "$(tail -n 1 <<<"$out")" "rounds: n=2 threshold=off first=2" "no threshold reads as off"
   FAIL_INLINE=1
   ROUND_THRESHOLD=12
   set +e
@@ -523,7 +524,7 @@ test_rounds_ends_with_its_trailer() {
   rc=$?
   set -e
   assert_eq "$rc" 0 "an unread round 1 leaves the exit to the count"
-  assert_eq "$(tail -n 1 <<<"$out")" "rounds: n=2 threshold=12 first=unknown confirms=0" "and its size says unknown, not 0"
+  assert_eq "$(tail -n 1 <<<"$out")" "rounds: n=2 threshold=12 first=unknown" "and its size says unknown, not 0"
   FAIL_INLINE=""
   INLINE_JSON='[]'
   FAIL_READ=1
@@ -533,7 +534,26 @@ test_rounds_ends_with_its_trailer() {
   rc=$?
   set -e
   assert_eq "$rc" 3 "an unread feed exits 3"
-  assert_eq "$(tail -n 1 <<<"$out")" "rounds: n=unknown threshold=12 first=unknown confirms=unknown" "and its trailer says unknown, not 0"
+  assert_eq "$(tail -n 1 <<<"$out")" "rounds: n=unknown threshold=12 first=unknown" "and its trailer says unknown, not 0"
+  # ludics#1543: the confirm round is the comments feed's alone, so a failed reviews read still
+  # reports the checkpoint confirms that feed holds (and only confirms, not the at-open post).
+  set_comments \
+    "$(checkpoint_post at-open)" "$(checkpoint_post confirm)" "$(checkpoint_post confirm)" "$(checkpoint_post confirm)"
+  set +e
+  out=$(cmd_rounds 7 2>&1)
+  rc=$?
+  set -e
+  assert_eq "$rc" 3 "a failed reviews read still exits 3"
+  assert_eq "$(tail -n 2 <<<"$out" | head -n 1)" "confirms: n=3" "and the confirm line reads the comments feed anyway"
+  assert_eq "$(tail -n 1 <<<"$out")" "rounds: n=unknown threshold=12 first=unknown" "under the unchanged unknown trailer"
+}
+
+checkpoint_post() { # <at-open|confirm>: a review-checkpoint post as `wave review` leaves it
+  comment someone 2026-09-01T12:00:00Z "### Review checkpoint ($1): head abcdef12
+
+VERDICT: blocking (1 blocking, 0 suggestions)
+
+(Posted by the wave coordinator, Astra review checkpoint)"
 }
 
 # --- a read that does not parse must not render as a count (ludics-lite#89) ---------------------
@@ -563,7 +583,7 @@ test_a_broken_jq_program_is_not_a_round_count() {
   assert_contains "$ROUNDS_OUTPUT" "NOT 'no rounds yet'" "and the line says so"
   assert_contains "$ROUNDS_OUTPUT" "the reviews feed did not parse" "naming the read"
   assert_not_contains "$ROUNDS_OUTPUT" "rounds with findings: 0" "must not print a zero count"
-  assert_eq "$(tail -n 1 <<<"$ROUNDS_OUTPUT")" "rounds: n=unknown threshold=12 first=unknown confirms=unknown" "and the trailer says unknown"
+  assert_eq "$(tail -n 1 <<<"$ROUNDS_OUTPUT")" "rounds: n=unknown threshold=12 first=unknown" "and the trailer says unknown"
 }
 
 tests=(

@@ -770,9 +770,9 @@ previous review, so a re-requested round on the same head counts on its own. It 
 threshold (`SHIP_PR_ROUND_THRESHOLD`, 12) and enforces nothing: the threshold is a policy, and the
 merge is still the build gate's to allow.
 
-A program reads the machine-readable trailer, never the prose above, which gets reworded
-(ludics-lite#423). `rounds` ends with `rounds: n=<N|unknown> threshold=<T|off> first=<K|unknown>
-confirms=<C|unknown>`, `first` being round 1's inline findings (ludics-lite#650). `checks` ends with
+A program reads the machine-readable trailer, never the reworded prose (ludics-lite#423).
+`rounds` ends with `confirms: n=<C|unknown>` then `rounds: n=<N|unknown> threshold=<T|off>
+first=<K|unknown>`, `first` being round 1's inline findings (ludics-lite#650). `checks` ends with
 `checks: verdict=<green|absent|red|runred|waived|pending|mixed|unjudged|superseded|unknown|conflict>`,
 and on exit 4 a `runners=<no-runner|never-started|no-runner,never-started>` field when a build
 job never got a runner (`prs` shows it as `ci=pending(no-runner)`). It always ends with
