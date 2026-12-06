@@ -373,30 +373,39 @@ can still cause a refusal.
 Python runner reports (closed, #1536). scripts/run-python-tests.py delimits each unittest run it
 makes and ends it with its failing-test summary (that script's docstring), so a PR that adds,
 renames or moves a test can go over a red the base shares. Before either comparison, both logs
-are read for runs, in exactly these whole-line forms:
+are read for runs, in exactly these whole-line forms, ``<token>`` 16 lowercase hex digits:
 
-* ``run-python-tests.py: unittest run begins`` opens a run.
-* ``run-python-tests.py: failing test: <KIND> <class> <id>``, KIND one of ``FAIL``, ``ERROR``,
-  ``UNEXPECTED-SUCCESS``, ``<class>`` one nonspace word and ``<id>`` starting with a nonspace.
-* ``run-python-tests.py: unittest run ends: <N> failing`` (``<N>`` 0, or up to nine digits with no
-  leading zero) closes the run opened before it when exactly the ``<N>`` lines just above it are
-  failing-test lines and the line above those is not one.
+* ``run-python-tests.py: unittest run <token> begins`` opens a run.
+* ``run-python-tests.py: unittest run <token> failing test: <KIND> <class> <id>``, KIND one of
+  ``FAIL``, ``ERROR``, ``UNEXPECTED-SUCCESS``, ``<class>`` one nonspace word and ``<id>``
+  starting with a nonspace.
+* ``run-python-tests.py: unittest run <token> ends: <N> failing`` (``<N>`` 0, or up to nine digits
+  with no leading zero).
 
-A closed run, begin to end, compares as its failing-test lines alone, counted, in a scope no
-literal line shares; nothing else in it is read: unittest's report and tracebacks, the
-``--- <secs>s`` lines and whatever the tests print. Only the first begin or end line after a
-begin line can close its run, and only when it is an end line; a run that does not close (the
-count does not match, another run begins or the log ends first, the run died: the tests'
-watchdog exits 1 and prints no end line) is no run, and its lines compare as before. A line after
-a closed run is never the detail line of a harness FAIL before it. Outside runs, the runner's shard header ``Python shard <i>/<n>: <M> modules``
-compares with ``<M>`` masked; its shard failure lines and the ``--all`` summary stay literal, so
-a shard that failed only on the merge is a line the base lacks. When the merge's log, read so,
-holds no failing-test line and no nonblank line outside its runs, there is no failure evidence
-to compare, and the comparison refuses as an empty log does (Evidence on each side). The
-boundary: the identity is the test, its outcome and its exception's class, not the message, so
-the same test failing the same exception differently on both sides reads as the same failure,
-as a harness label does; the override's reason names it. A run on one side only (a base before
-#1536) is a failing-test line the other lacks.
+A run closes only at the first begin or end line of its own token after its begin line, when
+that is an end line and exactly the ``<N>`` lines just above it are failing-test lines of that
+token and the line above those is not one. A closed run, begin to end, compares as its failing
+tests alone (``<KIND> <class> <id>``), counted, in a scope no literal line shares; nothing else
+in it is read: unittest's report and tracebacks, the ``--- <secs>s`` lines, whatever the tests
+print, and runs nested in it (another token). A run that does not close (the count does not
+match, the log ends or its token begins again first, the run died: the tests' watchdog exits 1
+and prints no end line) is no run: its lines compare as before, its markers with the token
+masked. Around a closed run, and only there, two lines of the runner are keyed by it:
+
+* ``Python shard <i>/<n>: <M> modules`` just before its begin line compares with ``<M>`` masked.
+* ``run-python-tests.py: shard <i>/<n> failed (exit <status>)`` just after its end line compares
+  together with the run's failing tests, so a shard that failed with other tests (or none: it
+  died after its summary) is not the base's; one after no closed run (the child died before
+  its begin line) compares literally, and so is never one after a run.
+
+The ``--all`` summary stays literal. A line after a closed run is never the detail line of a
+harness FAIL before it. When the merge's log, read so, holds no failing test and no nonblank
+line outside its runs, there is no failure evidence to compare, and the comparison refuses as
+an empty log does (Evidence on each side). The boundary: the identity is the test, its outcome
+and its exception's class, not the message, so the same test failing the same exception
+differently on both sides reads as the same failure, as a harness label does; the override's
+reason names it. A log with no closed run compares exactly as before #1536, and a run on one
+side only (a base before #1536) is a failing test the other lacks.
 
 Evidence on each side (#1382). An override names what it goes over, so a comparison needs
 something to compare on BOTH sides: each log must hold at least one nonblank line. When the merge
@@ -410,6 +419,7 @@ The override's reason names the failure for the reader (merge.py). The dry run (
 takes no override, so a shared failure is its exit 1.
 """
 
+import bisect
 import contextlib
 import fnmatch
 import os
@@ -2079,68 +2089,97 @@ _TIMINGS = (  # Timings (module docstring): (prefix)<secs>(suffix), whole lines 
 )
 
 
-_SHARD_MODULES = re.compile(r"(Python shard [0-9]+/[1-9][0-9]*: )[0-9]+( modules)")  # Python runner reports
-_RUN_BEGINS = re.compile(r"run-python-tests\.py: unittest run begins")
-_RUN_FAILING = re.compile(r"run-python-tests\.py: failing test: (?:FAIL|ERROR|UNEXPECTED-SUCCESS) \S+ \S.*")
-_RUN_ENDS = re.compile(r"run-python-tests\.py: unittest run ends: (0|[1-9][0-9]{0,8}) failing")
+_RUN = r"run-python-tests\.py: unittest run ([0-9a-f]{16}) "  # Python runner reports: the run's token
+_RUN_BEGINS = re.compile(_RUN + "begins")
+_RUN_FAILING = re.compile(_RUN + r"failing test: ((?:FAIL|ERROR|UNEXPECTED-SUCCESS) \S+ \S.*)")
+_RUN_ENDS = re.compile(_RUN + r"ends: (0|[1-9][0-9]{0,8}) failing")
+_SHARD_MODULES = re.compile(r"(Python shard [0-9]+/[1-9][0-9]*: )[0-9]+( modules)")
+_SHARD_FAILED_LINE = re.compile(r"run-python-tests\.py: shard [0-9]+/[1-9][0-9]* failed \(exit -?[0-9]+\)")
 UNITTEST = "unittest"  # the comparison key's scope of a closed run's failing-test line
 
 
 def _literal(line: str) -> tuple[str, str]:
     """A line compared literally, as its comparison key: one of the Timings forms (module
-    docstring) with its wall-clock figure masked, in a scope no plain line shares, or the runner's
-    shard header with its module count masked (Python runner reports), else the line."""
+    docstring) with its wall-clock figure masked, in a scope no plain line shares, else the line."""
     for form in _TIMINGS:
         timed = form.fullmatch(line)
         if timed and (form.groups < 3 or all(part.isidentifier() for part in timed[3].split("."))):
             return "timing", f"{timed[1]}<secs>{timed[2]}"
-    if counted := _SHARD_MODULES.fullmatch(line):
-        return "count", f"{counted[1]}<modules>{counted[2]}"
     return "", line
 
 
 class _Runs:
     """Python runner reports (module docstring), read from one log by ``_runner_scopes``."""
 
-    def __init__(self, rest: list[str], breaks: frozenset[int], failing: Counter[tuple[str, str]], closed: int):
+    def __init__(
+        self, rest: list[str], breaks: frozenset[int], keys: dict[int, tuple[str, str]],
+        failing: Counter[tuple[str, str]], closed: int,
+    ):
         self.rest = rest  # the lines outside every closed run, in order
         self.breaks = breaks  # indices into rest where a closed run stood (no adjacency across it)
-        self.failing = failing  # the closed runs' failing-test lines, counted
+        self.keys = keys  # indices into rest compared by these keys, not as their lines
+        self.failing = failing  # the closed runs' failing tests, counted
         self.closed = closed  # how many runs closed
+
+    def key(self, at: int, line: str) -> tuple[str, str]:
+        return self.keys.get(at) or _literal(line)
+
+    def literal(self) -> Counter[tuple[str, str]]:
+        return Counter(self.key(at, line) for at, line in enumerate(self.rest))
+
+
+def _run_failing(line: str, token: str) -> str | None:
+    """The failing test a failing-test line of run ``token`` names, or None for any other line."""
+    failed = _RUN_FAILING.fullmatch(line)
+    return failed[2] if failed and failed[1] == token else None
 
 
 def _runner_scopes(lines: list[str]) -> _Runs:
-    """Python runner reports (module docstring): a run closes at the first begin-or-end line after
-    its begin line when that is an end line whose count is the number of failing-test lines just
-    above it; a run that does not close is no run, and its lines stay as they are."""
-    # The next begin-or-end line after each index (one backward pass, so a log of many begin lines
-    # that never close is still read in linear time).
-    marks: list[int | None] = [None] * (len(lines) + 1)
-    for i in range(len(lines) - 1, -1, -1):
-        marks[i] = i if _RUN_BEGINS.fullmatch(lines[i]) or _RUN_ENDS.fullmatch(lines[i]) else marks[i + 1]
+    """Python runner reports (module docstring): a run closes at the first begin or end line of
+    its own token after its begin line when that is an end line whose count is the number of its
+    failing-test lines just above it; a run that does not close is no run, and its lines stay."""
+    marks: dict[str, list[int]] = {}  # each token's begin and end lines, in order
+    for at, line in enumerate(lines):
+        if mark := _RUN_BEGINS.fullmatch(line) or _RUN_ENDS.fullmatch(line):
+            marks.setdefault(mark[1], []).append(at)
     rest: list[str] = []
+    origin: list[int] = []  # each rest line's index in lines
     breaks: set[int] = set()
+    keys: dict[int, tuple[str, str]] = {}
     failing: Counter[tuple[str, str]] = Counter()
     closed = 0
+    after: tuple[int, str] | None = None  # the rest index right after a closed run, and its failing tests
     at = 0
     while at < len(lines):
-        end = marks[at + 1] if _RUN_BEGINS.fullmatch(lines[at]) else None
-        ending = _RUN_ENDS.fullmatch(lines[end]) if end is not None else None
-        if end is not None and ending is not None:
-            first = end - int(ending[1])  # the failing-test block: lines[first:end], inside the run
-            if (
-                first > at
-                and all(_RUN_FAILING.fullmatch(line) for line in lines[first:end])
-                and (first == at + 1 or not _RUN_FAILING.fullmatch(lines[first - 1]))
-            ):
-                failing.update((UNITTEST, line) for line in lines[first:end])
-                closed += 1
-                breaks.add(len(rest))
-                at = end + 1
-                continue
-        rest.append(lines[at])
+        line = lines[at]
+        if begins := _RUN_BEGINS.fullmatch(line):
+            token = begins[1]
+            own = marks[token]
+            following = bisect.bisect_right(own, at)
+            end = own[following] if following < len(own) else None
+            ending = _RUN_ENDS.fullmatch(lines[end]) if end is not None else None
+            if end is not None and ending is not None:
+                first = end - int(ending[2])  # the failing-test block: lines[first:end], inside the run
+                tests = [_run_failing(lines[i], token) for i in range(first, end)] if first > at else [None]
+                if all(tests) and (first == at + 1 or _run_failing(lines[first - 1], token) is None):
+                    named = sorted(test for test in tests if test)
+                    failing.update((UNITTEST, test) for test in named)
+                    if origin and origin[-1] == at - 1 and len(rest) - 1 not in keys:
+                        if counted := _SHARD_MODULES.fullmatch(rest[-1]):
+                            keys[len(rest) - 1] = ("count", f"{counted[1]}<modules>{counted[2]}")
+                    closed += 1
+                    breaks.add(len(rest))
+                    after = (len(rest), " | ".join(named) if named else "0 failing")
+                    at = end + 1
+                    continue
+        if after is not None and after[0] == len(rest) and _SHARD_FAILED_LINE.fullmatch(line):
+            keys[len(rest)] = ("shard", f"{line} [its run: {after[1]}]")
+        elif marker := _RUN_BEGINS.fullmatch(line) or _RUN_ENDS.fullmatch(line) or _RUN_FAILING.fullmatch(line):
+            keys[len(rest)] = ("run", line.replace(marker[1], "<token>", 1))
+        rest.append(line)
+        origin.append(at)
         at += 1
-    return _Runs(rest, frozenset(breaks), failing, closed)
+    return _Runs(rest, frozenset(breaks), keys, failing, closed)
 
 
 def _silent_sides(mine: list[str], theirs: list[str], base_ref: str) -> str:
@@ -2153,9 +2192,11 @@ def _silent_sides(mine: list[str], theirs: list[str], base_ref: str) -> str:
     return " and ".join(quiet)
 
 
-def _failure_evidence(lines: list[str], breaks: frozenset[int] = frozenset()) -> Counter[tuple[str, str]]:
-    """Failing checks and literal lines are counted so each has a matching witness on the base. A
-    line at an index in ``breaks`` followed a closed unittest run, so it is no FAIL's detail line."""
+def _failure_evidence(lines: list[str], runs: _Runs | None = None) -> Counter[tuple[str, str]]:
+    """Failing checks and literal lines are counted so each has a matching witness on the base.
+    With ``runs`` (``lines`` its rest), a line right after a closed unittest run is no FAIL's
+    detail line, and a line it keys compares by that key."""
+    breaks = runs.breaks if runs else frozenset[int]()
     evidence: Counter[tuple[str, str]] = Counter()
     member = ""
     header = ""
@@ -2175,7 +2216,7 @@ def _failure_evidence(lines: list[str], breaks: frozenset[int] = frozenset()) ->
                 header = line
             elif (end := _MEMBER_END.fullmatch(line)) and end[1] == member:
                 member = header = ""
-            evidence[_literal(line)] += 1
+            evidence[runs.key(at, line) if runs else _literal(line)] += 1
     return evidence
 
 
@@ -2229,6 +2270,7 @@ def _against_base(
         fail(1, *plain, f"though each side is green on its own. Merge {base_ref} in, fix the clash, push, and merge again.")
     mine, theirs = _log_lines(merged.log), _log_lines(base.log)
     evidence = "every line of the merge's output in its own"
+    masked: set[str] = set()
     extra_count = 0
     extra: Iterable[tuple[str, str]] = ()
     if base.status != rc:
@@ -2263,14 +2305,14 @@ def _against_base(
             )
         if any(_FAILED_CHECK.fullmatch(line) for line in mine):
             missing = (
-                _failure_evidence(mine, ours.breaks) + failing
-                - (_failure_evidence(base_runs.rest, base_runs.breaks) + base_runs.failing)
+                _failure_evidence(mine, ours) + failing - (_failure_evidence(base_runs.rest, base_runs) + base_runs.failing)
             )
             evidence = "every failing check and remaining comparison line of the merge's output in its own"
             differs = "line(s) of the merge's failure evidence are"
         else:
-            missing = Counter(map(_literal, mine)) + failing - (Counter(map(_literal, base_runs.rest)) + base_runs.failing)
+            missing = ours.literal() + failing - (base_runs.literal() + base_runs.failing)
             differs = "line(s) of the merge's output are"
+        masked = {scope for scope, _ in ours.literal()}
         extra_count = missing.total()
         extra = missing.elements()
         differs = f"{extra_count} {differs} not in {base_ref}'s" if extra_count else ""
@@ -2288,7 +2330,6 @@ def _against_base(
             f"and its failure is not only {base_ref}'s ({differs}). Merge {base_ref} in, fix what is the merge's,",
             "push, and merge again" + ("; --override goes over only a failure the base alone shares." if override else "."),
         )
-    masked = {_literal(line)[0] for line in mine or ()}
     if "timing" in masked:
         evidence += ", wall-clock timings masked (Timings)"
     if "count" in masked:

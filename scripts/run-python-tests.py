@@ -35,15 +35,20 @@ Imports/load_tests are not timed.
 
 Failing-test summary (#1536): every unittest run (--shard, or each --all child via --modules)
 is delimited on unittest's stream, stderr, for ship-pr's merge build, which compares a red
-the base shares by it (lib/ludics/prreview/mergebuild.py, THE BASE ALONE):
-  run-python-tests.py: unittest run begins                 (before loading)
-  run-python-tests.py: failing test: <KIND> <class> <id>   (sorted, one per failure)
-  run-python-tests.py: unittest run ends: <N> failing      (N = the lines just above)
-KIND is FAIL, ERROR or UNEXPECTED-SUCCESS (what makes wasSuccessful() false); <class> is the
-exception's class (module-qualified outside builtins; "-" for an unexpected success); <id> is
-test.id(), a subtest's with its parameters. Both are one line: backslashes doubled, other
-unprintable characters escaped. Stdout is flushed before each marker, so what the tests print
-lands inside. A run that dies (the tests' watchdog) prints no end line.
+the base shares by it (lib/ludics/prreview/mergebuild.py, THE BASE ALONE). <token> is 16
+random lowercase hex digits, new for each run, so a run's lines are told from a nested run's
+(a test that runs this script) and from a quoted marker:
+  run-python-tests.py: unittest run <token> begins                 (before loading)
+  run-python-tests.py: unittest run <token> failing test: <KIND> <class> <id>
+  run-python-tests.py: unittest run <token> ends: <N> failing
+The failing-test lines are sorted, one per failure, and noted when unittest reports it (a
+subtest's parameters as they were then); N is unittest's count of failures, errors and
+unexpected successes. KIND is FAIL, ERROR or UNEXPECTED-SUCCESS; <class> is the exception's
+class (module-qualified outside builtins; "-" for an unexpected success); <id> is test.id().
+Both are one line: backslashes doubled, other unprintable characters escaped. Stdout is
+flushed before each marker and a blank line precedes the summary, so what the tests print,
+with or without a final newline, lands inside. A run that dies (the tests' watchdog) prints no
+end line.
 """
 
 import argparse
@@ -53,6 +58,7 @@ import math
 import os
 from pathlib import Path
 import re
+import secrets
 import shlex
 import subprocess
 import sys
@@ -275,9 +281,7 @@ class TimedModule(unittest.TestSuite):
             print(f"--- {time.monotonic() - started:.3f}s: {self.name}", flush=True)
 
 
-RUN_BEGINS = "run-python-tests.py: unittest run begins"
-FAILING_TEST = "run-python-tests.py: failing test: "
-RUN_ENDS = "run-python-tests.py: unittest run ends: {} failing"
+RUN_MARK = "run-python-tests.py: unittest run {} "  # the run's token: 16 lowercase hex digits
 
 
 def _one_line(text: str) -> str:
@@ -288,47 +292,45 @@ def _one_line(text: str) -> str:
     )
 
 
+def _class_name(cls: type) -> str:
+    return cls.__qualname__ if cls.__module__ == "builtins" else f"{cls.__module__}.{cls.__qualname__}"
+
+
 class _Outcomes(unittest.TextTestResult):
-    """unittest's verbose result, remembering each failure's exception class (the run's summary)."""
+    """unittest's verbose result, noting each failure as it is reported: its kind, its exception's
+    class and the test's id, read then (a subtest's parameters can change after it)."""
 
     def __init__(self, *args: Any, **kwargs: Any):
         super().__init__(*args, **kwargs)
-        self.classes: dict[tuple[str, int], list[str]] = {}
+        self.failing: list[str] = []
 
-    def _note(self, kind: str, test: Any, err: Any) -> None:
-        cls = err[0]
-        name = cls.__qualname__ if cls.__module__ == "builtins" else f"{cls.__module__}.{cls.__qualname__}"
-        self.classes.setdefault((kind, id(test)), []).append(name)
+    def _note(self, kind: str, cls: str, test: Any) -> None:
+        self.failing.append(f"{kind} {_one_line(cls)} {_one_line(test.id())}")
 
     def addFailure(self, test, err):
+        self._note("FAIL", _class_name(err[0]), test)
         super().addFailure(test, err)
-        self._note("FAIL", test, err)
 
     def addError(self, test, err):
+        self._note("ERROR", _class_name(err[0]), test)
         super().addError(test, err)
-        self._note("ERROR", test, err)
 
     def addSubTest(self, test, subtest, err):
-        super().addSubTest(test, subtest, err)
         if err is not None:
-            self._note("FAIL" if issubclass(err[0], test.failureException) else "ERROR", subtest, err)
+            self._note("FAIL" if issubclass(err[0], test.failureException) else "ERROR", _class_name(err[0]), subtest)
+        super().addSubTest(test, subtest, err)
 
-    def summary(self) -> list[str]:
-        """The failing-test lines: one per entry of failures, errors and unexpected successes."""
-        lines = []
-        for kind, entries in (("FAIL", self.failures), ("ERROR", self.errors)):
-            for test, _ in entries:
-                names = self.classes.get((kind, id(test))) or ["-"]
-                lines.append(f"{FAILING_TEST}{kind} {_one_line(names.pop(0))} {_one_line(test.id())}")
-        lines.extend(f"{FAILING_TEST}UNEXPECTED-SUCCESS - {_one_line(test.id())}" for test in self.unexpectedSuccesses)
-        return sorted(lines)
+    def addUnexpectedSuccess(self, test):
+        self._note("UNEXPECTED-SUCCESS", "-", test)
+        super().addUnexpectedSuccess(test)
 
 
 def run_modules(selected: list[str]):
     # The run's report is delimited for a reader of the log (the module docstring's summary):
     # the begin line precedes loading, so a failed import is inside, as an ERROR.
+    mark = RUN_MARK.format(secrets.token_hex(8))
     sys.stdout.flush()
-    print(RUN_BEGINS, file=sys.stderr, flush=True)
+    print(f"{mark}begins", file=sys.stderr, flush=True)
     loader = unittest.TestLoader()
     # Load every module before running any, just as loadTestsFromNames did before
     # timing. Keep one outer suite/result so module/class fixtures and errors retain
@@ -338,11 +340,15 @@ def run_modules(selected: list[str]):
         TimedModule(name, tests) for name, tests in zip(selected, loaded, strict=True)
     )
     result = unittest.TextTestRunner(verbosity=2, resultclass=_Outcomes).run(suite)
-    sys.stdout.flush()  # what the last fixtures printed lands inside the run, not after its end
-    summary = result.summary()
-    for line in summary:
-        print(line, file=sys.stderr)
-    print(RUN_ENDS.format(len(summary)), file=sys.stderr, flush=True)
+    # What the last fixtures printed lands inside the run, and a fresh line (after output with no
+    # newline) starts the summary. The count is unittest's own: a failure noted otherwise than
+    # through _Outcomes leaves the count off its lines, and the run does not close.
+    sys.stdout.flush()
+    print(file=sys.stderr)
+    for line in sorted(result.failing):
+        print(f"{mark}failing test: {line}", file=sys.stderr)
+    count = len(result.failures) + len(result.errors) + len(result.unexpectedSuccesses)
+    print(f"{mark}ends: {count} failing", file=sys.stderr, flush=True)
     return result
 
 

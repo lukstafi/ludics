@@ -355,8 +355,9 @@ class Shards(unittest.TestCase):
             self.assertTrue(shards.run_modules(["last"]).wasSuccessful())
 
     def test_run_modules_prints_its_failing_test_summary(self):
-        """#1536: a run is delimited on unittest's stream and ends with its failing tests, sorted,
-        each with its exception's class, on one line; a passing run ends with none."""
+        """#1536: a run is delimited on unittest's stream, under a fresh token, and ends with its
+        failing tests, sorted, each with its exception's class and its id as unittest reported it,
+        on one line; a passing run ends with none."""
 
         class Err(Exception):
             pass
@@ -373,6 +374,15 @@ class Shards(unittest.TestCase):
                     with self.subTest(case=case):
                         self.assertEqual(case, "a")
 
+            def test_reused(self):
+                # One list for two subtests: the failing one is named as it was when it failed.
+                case = ["first"]
+                with self.subTest(case=case):
+                    self.fail("first")
+                case[0] = "second"
+                with self.subTest(case=case):
+                    pass
+
             @unittest.expectedFailure
             def test_unexpected(self):
                 pass
@@ -388,42 +398,47 @@ class Shards(unittest.TestCase):
                     return unittest.TestSuite([Case("test_passes")])
                 return self.loadTestsFromTestCase(Case)
 
-        stderr = io.StringIO()
-        with mock.patch.object(shards.unittest, "TestLoader", Loader), \
-                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(stderr):
-            self.assertFalse(shards.run_modules(["case", "missing"]).wasSuccessful())
-        lines = stderr.getvalue().splitlines()
-        self.assertEqual(lines[0], "run-python-tests.py: unittest run begins")
-        prefix = "run-python-tests.py: failing test: "
+        def run(names):
+            stderr = io.StringIO()
+            with mock.patch.object(shards.unittest, "TestLoader", Loader), \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(stderr):
+                result = shards.run_modules(names)
+            lines = stderr.getvalue().splitlines()
+            begins = re.fullmatch(r"(run-python-tests\.py: unittest run [0-9a-f]{16} )begins", lines[0])
+            self.assertIsNotNone(begins, lines[0])
+            return result, lines, begins[1]
+
+        result, lines, mark = run(["case", "missing"])
+        self.assertFalse(result.wasSuccessful())
         case = f"{__name__}.Shards.test_run_modules_prints_its_failing_test_summary.<locals>.Case"
         err = f"{__name__}.Shards.test_run_modules_prints_its_failing_test_summary.<locals>.Err"
-        self.assertEqual(lines[-6:], [
-            f"{prefix}ERROR ImportError unittest.loader._FailedTest.absent_shard_fixture_module",
-            f"{prefix}ERROR {err} {case}.test_errs",
-            f"{prefix}FAIL AssertionError {case}.test_fails",
-            f"{prefix}FAIL AssertionError {case}.test_sub (case='b\\\\nc')",
-            f"{prefix}UNEXPECTED-SUCCESS - {case}.test_unexpected",
-            "run-python-tests.py: unittest run ends: 5 failing",
+        self.assertEqual(lines[-8:], [
+            "",
+            f"{mark}failing test: ERROR ImportError unittest.loader._FailedTest.absent_shard_fixture_module",
+            f"{mark}failing test: ERROR {err} {case}.test_errs",
+            f"{mark}failing test: FAIL AssertionError {case}.test_fails",
+            f"{mark}failing test: FAIL AssertionError {case}.test_reused (case=['first'])",
+            f"{mark}failing test: FAIL AssertionError {case}.test_sub (case='b\\\\nc')",
+            f"{mark}failing test: UNEXPECTED-SUCCESS - {case}.test_unexpected",
+            f"{mark}ends: 6 failing",
         ])
 
-        stderr = io.StringIO()
-        with mock.patch.object(shards.unittest, "TestLoader", Loader), \
-                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(stderr):
-            self.assertTrue(shards.run_modules(["passing"]).wasSuccessful())
-        lines = stderr.getvalue().splitlines()
-        self.assertEqual((lines[0], lines[-1]), (
-            "run-python-tests.py: unittest run begins", "run-python-tests.py: unittest run ends: 0 failing"))
-        self.assertFalse(any(line.startswith(prefix) for line in lines))
-        self.assertEqual(shards._one_line("a\\b\u2028c\x1c"), "a\\\\b\\u2028c\\x1c")
+        result, lines, again = run(["passing"])
+        self.assertTrue(result.wasSuccessful())
+        self.assertNotEqual(again, mark, "each run has its own token")
+        self.assertEqual(lines[-2:], ["", f"{again}ends: 0 failing"])
+        self.assertFalse(any("failing test:" in line for line in lines))
+        self.assertEqual(shards._one_line("a\\b c\x1c"), "a\\\\b\\u2028c\\x1c")
 
     def test_what_the_last_fixture_prints_lands_inside_the_run(self):
         """#1536: stdout to a file is block-buffered, and the last module's teardown runs after
-        the last module's timing line: it is flushed before the end line, not at exit."""
+        the last module's timing line: it is flushed before the summary, on a line of its own
+        even when it ends with no newline."""
         with tempfile.TemporaryDirectory(prefix="python-shards-flush-") as temporary:
             Path(temporary, "flushfx.py").write_text(
-                "import unittest\n"
-                "def tearDownModule():\n    print('teardown words')\n"
-                "class T(unittest.TestCase):\n    def test_a(self):\n        pass\n",
+                "import sys, unittest\n"
+                "def tearDownModule():\n    sys.stdout.write('teardown words')\n"
+                "class T(unittest.TestCase):\n    def test_a(self):\n        self.fail('x')\n",
                 encoding="utf-8",
             )
             log = Path(temporary, "log")
@@ -434,8 +449,10 @@ class Shards(unittest.TestCase):
                     env={**os.environ, "PYTHONPATH": temporary},
                 ).returncode
             lines = log.read_text(encoding="utf-8").splitlines()
-        self.assertEqual(rc, 0, lines)
-        self.assertLess(lines.index("teardown words"), lines.index("run-python-tests.py: unittest run ends: 0 failing"))
+        self.assertEqual(rc, 1, lines)
+        self.assertEqual(lines[-3][:len("teardown words")], "teardown words", lines)
+        self.assertRegex(lines[-2], r"^run-python-tests\.py: unittest run [0-9a-f]{16} failing test: FAIL AssertionError flushfx\.T\.test_a$")
+        self.assertRegex(lines[-1], r"^run-python-tests\.py: unittest run [0-9a-f]{16} ends: 1 failing$")
 
     def test_single_shard(self):
         self.assertEqual(shards.select(["a", "b"], [], "0/1"), ["a", "b"])
