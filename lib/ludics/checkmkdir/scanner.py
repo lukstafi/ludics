@@ -18,13 +18,15 @@ refused, and the reviewed escape (3) is the answer, not a wider grammar:
   2. The noclobber create of #968, ``( set -C; : > FILE )`` exactly: a subshell opening at a
      command boundary, ``set -C`` or ``set -o noclobber``, ``;``, then ``:`` with a plain ``>``
      redirect (not ``>>``, ``>|`` or ``>&``) -- on the site's own line after the ``mkdir`` or on one
-     of the next two lines, read from shell text only, up to a comment.
+     of the next two lines (source lines, and in a Python string also its next two logical lines),
+     read from shell text only, up to a comment.
   3. An escape annotation ``# mkdir-not-a-claim: <reason>`` -- a reviewed site whose ``mkdir`` is
      not the claim -- on the site's line or in the run of whole-line comments directly above it.
      Its ``#`` starts a comment (line start or after a blank), its reason holds a word of two
      letters or more, and it admits ONE site: an annotation over a line with two sites admits
      neither. The annotation and the rest of its line are never read as a site, and an annotation
-     that admits no site, or that has no reason, is itself refused.
+     that admits no site, or that has no reason, is itself refused. A source line a Python
+     docstring touches holds no annotation, in either direction.
 
 Whole files are skipped, never judged, only as TEST FIXTURES: a basename ``test-*`` or ``test_*``,
 or a path under ``lib/ludics/tests/``; and this scanner's own package, whose strings describe
@@ -149,6 +151,7 @@ class _Site:
     row: int
     col: int  # 0-based
     rest: str
+    following: list[str]  # the logical lines after it in its own Python string, if any
 
 
 @dataclass
@@ -161,30 +164,34 @@ class _Judge:
     sites: list[_Site] = field(default_factory=lambda: list[_Site]())
     code: dict[int, list[str]] = field(default_factory=lambda: dict[int, list[str]]())
 
-    def add(self, row: int, col: int, text: str) -> None:
-        """Shell text starting at ``row``/``col`` of the file; a whole-line comment is dropped."""
+    def add(self, row: int, col: int, text: str, following: list[str] | None = None) -> None:
+        """Shell text starting at ``row``/``col`` of the file; a whole-line comment is dropped.
+        ``following``: the next logical lines of the same Python string, which an escaped newline
+        can keep on this source row."""
         if _is_comment(text):
             return
         text = _code(text)
         self.code.setdefault(row, []).append(COMMENT.sub("", text))
+        after = [COMMENT.sub("", _code(t)) for t in following or [] if not _is_comment(t)]
         for m in MKDIR_WORD.finditer(text):
             rest = text[m.end():]
             if not FUNCTION_DEF.match(rest) and not has_parents_option(rest):
-                self.sites.append(_Site(row, col + m.start(), rest))
+                self.sites.append(_Site(row, col + m.start(), rest, after))
 
     def annotation_for(self, row: int) -> int | None:
-        """The line of a valid annotation for a site on ``row``: on it, or in the comments above."""
-        if _valid(_annotation_reason(self.lines[row - 1])):
+        """The line of a valid annotation for a site on ``row``: on it, or in the comments above.
+        A line a docstring touches holds no annotation: a docstring documents, it does not escape."""
+        if row not in self.quiet_rows and _valid(_annotation_reason(self.lines[row - 1])):
             return row
         above = row - 1
         while above >= 1 and _is_comment(self.lines[above - 1]):
-            if _valid(_annotation_reason(self.lines[above - 1])):
+            if above not in self.quiet_rows and _valid(_annotation_reason(self.lines[above - 1])):
                 return above
             above -= 1
         return None
 
     def noclobber_after(self, site: _Site) -> bool:
-        texts = [COMMENT.sub("", site.rest)]
+        texts = [COMMENT.sub("", site.rest), *site.following[:NOCLOBBER_WINDOW]]
         texts += [t for nxt in range(site.row + 1, site.row + NOCLOBBER_WINDOW + 1) for t in self.code.get(nxt, [])]
         return any(NOCLOBBER.search(t) for t in texts)
 
@@ -302,6 +309,7 @@ def scan_python(path: str, text: str) -> FileResult:
         col = _char_col(source, getattr(node, "col_offset", 0))
         opened = STRING_OPEN.match(source, col)
         col = opened.end() if opened else col
-        for k, part in enumerate(body.split("\n")):
-            judge.add(min(start + k, end), col if k == 0 else 0, part)
+        parts = body.split("\n")
+        for k, part in enumerate(parts):
+            judge.add(min(start + k, end), col if k == 0 else 0, part, parts[k + 1:k + 1 + NOCLOBBER_WINDOW])
     return judge.close()

@@ -203,6 +203,13 @@ class PythonStrings(unittest.TestCase):
     def test_noclobber_in_a_python_string_admits(self) -> None:
         text = 'S = """if mkdir "$d"; then\n  ( set -C; : > "$d/c" ) || exit\nfi"""\n'
         self.assertEqual(python(text).findings, ())
+        # Spelled with an escaped newline, the same shell text is admitted too (#1574 review) ...
+        self.assertEqual(python('cmd = "mkdir lock\\n( set -C; : > lock/claim )"\n').findings, ())
+        # ... and so is a create in the next string of a list of lines.
+        self.assertEqual(python("L = [\n  'mkdir \"$d\"',\n  '( set -C; : > \"$d/c\" )',\n]\n").findings, ())
+        # Controls: three logical lines on, or no create, it is refused.
+        self.assertEqual(len(python('cmd = "mkdir lock\\n:\\n:\\n( set -C; : > lock/claim )"\n').findings), 1)
+        self.assertEqual(len(python('cmd = "mkdir lock\\n: > lock/claim"\n').findings), 1)
 
     def test_noclobber_lookahead_reads_string_text_only(self) -> None:
         text = 'CMD = \'mkdir "$lock"\'\nif mode == "set -C" and retries > 0:\n    pass\n'
@@ -240,6 +247,11 @@ class PythonStrings(unittest.TestCase):
         doc = 'def f() -> None:\n    """Mark it # mkdir-not-a-claim: like this."""\n'
         self.assertEqual(python(doc).findings, ())
         self.assertEqual(len(python("x = 1  # mkdir-not-a-claim: like this\n").findings), 1)
+        # A docstring's annotation does not admit a string beside it on its line (#1574 review).
+        res = python('"""Example: # mkdir-not-a-claim: scratch setup"""; cmd = "mkdir lock"\n')
+        self.assertEqual((len(res.findings), res.admitted), (1, 0))
+        self.assertEqual(python('"""Example: # mkdir-not-a-claim: scratch setup"""\nx = 1\n').findings, ())
+        self.assertEqual(python('"""' + "\u00e9" * 40 + '"""; cmd = "mkdir lock"\n').findings[0].line, 1)
 
     def test_unreadable_python_is_refused(self) -> None:
         res = python("def broken(:\n")
