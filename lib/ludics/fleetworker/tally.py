@@ -1,7 +1,7 @@
 """``tally``: a task's coordinator turns on its board row, routine or not, the same for every
 transport (ludics#1214), and its relaunches beside them (ludics#1236).
 
-issue-wave SKILL.md's *Codex model choice* compares worker models by "review rounds, coordinator
+issue-wave's references/ab-testing.md compares worker profiles by "review rounds, coordinator
 interventions and time to merge", and the boards could not count the middle one: a CLI worker's
 ``msgs/`` files counted every driver answer, a native worker's messages lived only in its
 coordinator's transcript, and resumes only in per-worker meta on the agent host. So each row

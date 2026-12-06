@@ -7,18 +7,19 @@
 # A PR may lower a line. Raising one shows in the diff: cut or move words first, and say why in
 # the PR when that is not enough. The ceilings started at each file's size on #1479's base.
 974 after-merge/SKILL.md
-14282 issue-wave/SKILL.md
+13450 issue-wave/SKILL.md
 20627 ship-pr/SKILL.md
 730 wait-and-proceed/SKILL.md
 2751 routines/daily-issue-planning/SKILL.md
 2321 routines/ocannl-ci-red-triage/SKILL.md
 9053 routines/ocannl-cross-machine-sweep/SKILL.md
-1134 issue-wave/references/ab-judging.md
+1132 issue-wave/references/ab-judging.md
+1111 issue-wave/references/ab-testing.md
 1627 issue-wave/references/app-claude.md
 552 issue-wave/references/cli-antigravity.md
 2821 issue-wave/references/cli-claude.md
 419 issue-wave/references/cli-codex.md
-5291 issue-wave/references/coordinator-kit.md
+5035 issue-wave/references/coordinator-kit.md
 10615 issue-wave/references/executions.md
 3419 issue-wave/references/integration-loop.md
 466 issue-wave/references/linux-boxes.md
@@ -26,7 +27,7 @@
 4078 issue-wave/references/native-claude.md
 974 issue-wave/references/native-codex.md
 2288 issue-wave/references/native-workers.md
-2076 issue-wave/references/paired-planning.md
-1493 issue-wave/references/post-wave.md
+2071 issue-wave/references/paired-planning.md
+1491 issue-wave/references/post-wave.md
 2217 issue-wave/references/separate-codex.md
 213 issue-wave/references/wsl-boxes.md

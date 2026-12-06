@@ -75,12 +75,15 @@ with no halt as an ordinary one, under any other halt not at all. The boundary: 
 that the reason names the red, or that no other owner holds the triage (the registry refuses a
 second owner at its first reservation: a native task's here, a CLI task's at its launch).
 
-THE ISSUE-NUMBER SPLIT. With ``"split": "issue-number"`` in the wave file, successful prep emits a
-NOTE on stderr for a worker whose resolved kind differs from the issue's arm: odd is Sol
-(``codex``), even is Neon (``gemini``). It uses the resolved decimal issue number (the source
-for a post-wave task) and kind, so profile aliases work. The check reads neither model nor tier
-nor prose. A ``--reassignment-reason <reason>`` is a nonblank single line of printable text;
-it suppresses the NOTE and is stored verbatim on the board row and with its resolved prep inputs.
+THE ISSUE-NUMBER SPLIT. With a ``split`` in the wave file (wave.py), successful prep emits a NOTE
+on stderr for a worker that is off its issue's arm: the profile ``split`` names for the parity of
+the resolved decimal issue number (the source for a post-wave task). The worker is off the arm when
+its profile is the other arm's, its resolved kind differs from the arm's, or its model or effort
+differs where both name one. So a third profile of the arm's kind and model (a native alias of a
+CLI arm) is on it, and so is the wave's own worker of that kind. The text form's arm is a kind alone (``LEGACY_SPLIT_KINDS``). The
+check reads neither tier nor prose. A ``--reassignment-reason <reason>`` is a nonblank single line
+of printable text; it suppresses the NOTE and is stored verbatim on the board row and with its
+resolved prep inputs.
 Presence of that field marks the reassignment. The comparison changes neither the worker nor
 the prep exit status. The driver's internal ``--reassignment-approval`` carries a saved approval
 instead of a manual reason. Prep checks it against the inputs it resolves before making anything.
@@ -110,7 +113,7 @@ on the box. Its shipped template directory is ``cli-<kind>``.
 
 THE TIER. ``--tier`` is the task's difficulty tier as the sequencing plan rates it, one of ``TIERS``
 (D1, D1/D2, D2, D2/D3, D3), written to the row as ``tier=``. It changes nothing prep makes; it is
-there so a comparison of worker models (issue-wave SKILL.md's *Codex model choice*) reads each
+there so a comparison of worker profiles (issue-wave's references/ab-testing.md) reads each
 row's tier, ``model=`` and ``launched_at`` beside its PR's outcome, not the task part's prose. A
 task prepared with no ``--tier`` gets no ``tier=``.
 
@@ -259,7 +262,7 @@ from ludics.fleetworker.identity import die
 from ludics.fleetworker.lease import anchor_gate, mutation_failure_status, triage_gate
 from ludics.fleetworker.takeover import board_status, row_of
 from ludics.fleetworker.transport import fleet_name, run
-from ludics.fleetworker.wave import ISSUE_NUMBER_SPLIT, TASK, USAGE, Leg, Profile, Wave, load_wave, parse_wave
+from ludics.fleetworker.wave import ISSUE_NUMBER_SPLIT, LEGACY_SPLIT_KINDS, TASK, USAGE, Leg, Profile, Wave, load_wave, parse_wave
 from ludics.fleetworker.wavebrief import PLACEHOLDER, Part, render, write_atomically
 from ludics.prreview.checkpoint import ACCEPTANCES
 from ludics.prreview.closekw import closing_refs
@@ -670,11 +673,16 @@ def build(cfg: Config, path: str, task: str, opts: dict[str, Any]) -> Prep:
 def note_issue_number_split(prep: Prep) -> None:
     if prep.wave.split != ISSUE_NUMBER_SPLIT or prep.reassignment_reason or not prep.number.isdecimal():
         return
-    kind, arm = ("codex", "Sol") if int(prep.number[-1]) % 2 else ("gemini", "Neon")
-    if prep.kind != kind:
+    parity = "odd" if int(prep.number[-1]) % 2 else "even"
+    name = prep.wave.split_arms.get(parity, "")
+    other = prep.wave.split_arms.get("even" if parity == "odd" else "odd", "")
+    arm = prep.wave.profiles[name] if name else Profile("", LEGACY_SPLIT_KINDS[parity])
+    named = ((prep.model, arm.model), (prep.effort, arm.effort))
+    if (prep.profile and prep.profile == other) or prep.kind != arm.kind or any(mine and its and mine != its for mine, its in named):
         chosen = f"profile {shlex.quote(prep.profile)} ({prep.kind})" if prep.profile else f"the wave default ({prep.kind})"
+        assigned = f"profile {shlex.quote(name)} ({arm.kind})" if name else f"a {arm.kind} worker"
         cli.note(f"WAVE PREP NOTE {shlex.quote(prep.task)}",
-                 f"{shlex.quote(prep.issue_ref or prep.source_ref)} assigns the {arm} arm ({kind} profile). Prep used {chosen}.")
+                 f"{shlex.quote(prep.issue_ref or prep.source_ref)} is {parity}: the split assigns {assigned}. Prep used {chosen}.")
 
 
 def git(prep: Prep, *args: str, timeout: float | None = None) -> proc.Completed:

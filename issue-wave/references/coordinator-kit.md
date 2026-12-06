@@ -129,7 +129,7 @@ runs another kind of worker names each kind as a profile, and each other box a C
 as a host:
 
 ```json
-"split": "issue-number",
+"split": {"by": "issue-number", "odd": "sol", "even": "neon"},
 "profiles": {"sol": {"transport": "cli", "kind": "codex", "model": "gpt-6.2-sol", "effort": "high"},
              "neon": {"transport": "cli", "kind": "gemini", "model": "gemini-4-neon-high"}},
 "hosts": {"rog-nv-linux": {"checkout": "/home/lukstafi/ocannl-staging", "scratch": "/home/lukstafi/wave-scratch"}}
@@ -142,16 +142,8 @@ records the chosen profile name in `prep/<task>.json`, `peer-plan.sh --wave-file
 automatically, and `preflight --planner --mode paired+critique` probes each distinct configured
 profile critic.
 
-The optional `split` key enables a prep NOTE when a worker's profile kind differs from the arm's
-kind. Odd issue numbers use Sol (`codex`), even numbers use Neon (`gemini`), and a post-wave task
-uses its source issue number. For an approved exception, pass `--reassignment-reason <reason>`
-to prep or give the CLI entry in `queue.json` a `reassignment_reason`. A nonblank single line of
-printable text marks the row as `reassignment_reason=<reason>` and suppresses the NOTE. The field
-also appears in `status --json`. The driver carries the approval from the prep manifest across
-stale re-prep and restart when the issue or source, effective profile and host match and any
-queue reason agrees. Legacy preps need the reason explicitly in the queue. If the driver reports
-a conflict, reconcile the inputs, use `wave unprep` if the task is still prepared, then prep at
-the current base with the approved reason and launch by hand.
+The optional `split` key names two of the profiles as the arms of an A/B, and `wave prep` then
+notes a worker that is off its issue's arm: [ab-testing.md](ab-testing.md#the-split).
 
 `wave prep <wave.json> <task> --base <sha> --profile sol [--host rog-nv-linux]` prepares such a
 task. For a CLI task it makes nothing on the box and reserves nothing: `fleet-worker.sh launch`
@@ -169,12 +161,14 @@ directly, ludics#1358).
 
 ## Antigravity (no-Claude) wave files
 
-Under an Antigravity (Neon) coordinator running without Claude agents, put the reviewer and
-paired-planning models in `wave.json` (`review` and `planning`) so `wave review`, `wave drive`,
+Under an Antigravity (Neon) coordinator running without Claude agents, the reviewer and
+paired-planning models go in `wave.json` (`review` and `planning`), so `wave review`, `wave drive`,
 `peer-plan.sh --wave-file` and `preflight --planner` select every model automatically with no
-`--model` overrides:
-
-**Mixed Sol + Neon with cross-family reviews and native Neon on the coordinator's box:**
+`--model` overrides. The site's are the `gemini` fragment of
+[`worker-defaults.json`](../worker-defaults.json): a native Gemini wave with `agy` and Codex CLI
+profiles, cross-family review checkpoints (`review.by_kind`: a Gemini reviewer for a Codex worker's
+PR, a Codex one for a Gemini worker's) and cross-family paired planning (`planning.by_kind`). The
+wave's own keys go beside the fragment's:
 
 ```json
 {
@@ -184,61 +178,17 @@ paired-planning models in `wave.json` (`review` and `planning`) so `wave review`
   "checkout": "/Users/lukstafi/ocannl-staging",
   "worker_prefix": "w1129",
   "agent_host": "mac-studio",
-  "transport": "subagent",
-  "kind": "gemini",
   "standing_purpose": "standing iteration: targeted aliases for @@T@@, slot-wrapped",
   "project_part": ".github/wave-brief.md",
-  "vars": {"COORDINATOR": "<ANTIGRAVITY_CONVERSATION_ID>", "MAIN": "master"},
-  "split": "issue-number",
-  "profiles": {
-    "sol": {"transport": "cli", "kind": "codex", "model": "gpt-6.2-sol", "effort": "high"},
-    "neon-native": {"transport": "subagent", "kind": "gemini", "model": "gemini-4-neon-high"},
-    "neon": {"transport": "cli", "kind": "gemini", "model": "gemini-4-neon-high"}
-  },
-  "review": {
-    "project_part": ".github/review-checkpoint.md",
-    "by_kind": {
-      "codex": {"kind": "gemini", "model": "gemini-4-neon-high", "label": "Gemini 4 Neon"},
-      "gemini": {"kind": "codex", "model": "gpt-6.2-astra", "effort": "high", "label": "GPT-6.2 Astra"}
-    }
-  },
-  "planning": {
-    "by_kind": {
-      "codex": {"planner": {"model": "gemini-4-neon-high"}, "critic": {"model": "gpt-6.2-astra", "effort": "high"}},
-      "gemini": {"planner": {"model": "gpt-6.2-sol", "effort": "high"}, "critic": {"model": "gpt-6.2-astra", "effort": "high"}}
-    }
-  }
+  "vars": {"COORDINATOR": "<ANTIGRAVITY_CONVERSATION_ID>", "MAIN": "master"}
 }
 ```
 
-**Neon-only sub-mode (native Neon on the coordinator's box + `agy` CLI on remote boxes, Codex cross-family review and paired planning):**
-
-```json
-{
-  "wave": "wave-20261129-neon",
-  "repository": "lukstafi/ocannl-staging",
-  "issue_repository": "ahrefs/ocannl",
-  "checkout": "/Users/lukstafi/ocannl-staging",
-  "worker_prefix": "w1129n",
-  "agent_host": "mac-studio",
-  "transport": "subagent",
-  "kind": "gemini",
-  "standing_purpose": "standing iteration: targeted aliases for @@T@@, slot-wrapped",
-  "project_part": ".github/wave-brief.md",
-  "vars": {"COORDINATOR": "<ANTIGRAVITY_CONVERSATION_ID>", "MAIN": "master"},
-  "profiles": {
-    "neon": {"transport": "cli", "kind": "gemini", "model": "gemini-4-neon-high"}
-  },
-  "review": {
-    "kind": "codex", "model": "gpt-6.2-astra", "effort": "high",
-    "label": "GPT-6.2 Astra", "project_part": ".github/review-checkpoint.md"
-  },
-  "planning": {
-    "planner": {"model": "gpt-6.2-sol", "effort": "high"},
-    "critic": {"model": "gpt-6.2-astra", "effort": "high"}
-  }
-}
-```
+A project that ships its own review part adds it to the fragment's `review`
+(`"project_part": ".github/review-checkpoint.md"`). A Neon-only wave, the user's explicit choice,
+is the same fragment without its `split`, its `sol` profile and the `codex` entries of both
+`by_kind` maps, which `preflight --planner` would otherwise probe: the `gemini` entries are then
+the wave's one reviewer, planner and critic.
 
 ## Templates
 
@@ -566,18 +516,9 @@ driver hands you as an attention line.
     reporting any refusal as a `NOTE` without failing the close. At wave close-out, run
     `fleet-worker.sh farside-close <wave>` once to sweep any worktrees kept during the wave
     (open reservations, unlisted ignored files, unreachable boxes, or `--no-pr` rows).
-12. **An A/B comparison across waves** is read with one read-only verb (no lease, nothing written):
-
-    ```
-    fleet-worker.sh wave ab <wave.json>... [--json] [--no-github]
-    ```
-
-    It joins each named wave's board rows, posted `reviews/*.json` checkpoint records, and GitHub
-    PRs, prints per-wave `split` and issue-number parity, per-arm `agent_host` counts, the
-    three-group comparison table, ten-per-arm readings, reassigned rows set apart, and any missing
-    or partial data without guessing (`waveab.py`). For the blind code reading, export area-matched
-    pairs with `fleet-worker.sh wave ab-pairs` (`waveabpairs.py`) and run the dual-family judging
-    procedure in [ab-judging.md](ab-judging.md) using `issue-wave/templates/ab/judge.md`.
+12. **An A/B comparison across waves** is read with `fleet-worker.sh wave ab <wave.json>...`, one
+    read-only verb (no lease, nothing written), and its blind code reading starts from
+    `fleet-worker.sh wave ab-pairs`: [ab-testing.md](ab-testing.md#reading-the-result).
 13. **A close-out critique audit** across `paired+critique` tasks runs with one verb (no lease;
     writes only its audit scratch directory and the running cross-wave ledger):
 
