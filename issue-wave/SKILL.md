@@ -77,7 +77,7 @@ One term per concept, used in this file and in every reference it links:
 
 This skill is written against one particular fleet, and the prose below names it throughout:
 boxes, hardware, URLs, a project. Everything a copy for another site has to change is in one
-of three places. The site's workers, reviewers and planners are data,
+of three places. The site's default workers are data,
 [`worker-defaults.json`](worker-defaults.json) (*Launch*). The script reads its values from environment variables, each defaulting to the
 author's fleet (the header of `scripts/fleet-worker.sh` is the authoritative list):
 
@@ -423,18 +423,18 @@ explicit provider, model and transport choices** - this is the one statement of 
 every reference defers to it.
 
 **Workers the user left open come from the site's defaults**,
-[`worker-defaults.json`](worker-defaults.json): one wave-file fragment per coordinator kind
-(`claude`, `gemini` for Antigravity, `codex`). Copy your kind's fragment into `wave.json`, drop
-what the user's choices replace, and name each task's profile in the wave summary, where the user
-can change it before launch. Its keys:
+[`worker-defaults.json`](worker-defaults.json): a wave-file fragment per coordinator kind
+(`claude`, `gemini` for Antigravity, `codex`), and under `projects` a project's changes to it.
+`fleet-worker.sh wave defaults <kind> --project <core>` prints yours with the project's
+override applied: put it in `wave.json`, drop what the user's choices replace, and name each
+task's profile in the wave summary, where the user can veto it. Its keys:
 
 - **Profiles** (`profiles`, beside the wave's own `transport` and `kind`): the kinds of worker the
-  wave runs. A CLI profile's worker runs on its issue's home box, of any tier (the sprint's
-  *Native or CLI by home box* rule places Claude workers), and the handoff driver answers its
-  routine turns ([coordinator-kit.md](references/coordinator-kit.md#a-mixed-wave)).
+  wave runs. A CLI profile's worker runs on its issue's home box (the sprint's *Native or CLI by
+  home box* rule places Claude workers), and the handoff driver answers its routine turns
+  ([coordinator-kit.md](references/coordinator-kit.md#a-mixed-wave)).
 - **Split** (`split`): two profiles compared as an A/B, each issue assigned by its number and never
-  for fit. Read [ab-testing.md](references/ab-testing.md) before scoping a wave that has one; no
-  other wave needs it.
+  for fit. Read [ab-testing.md](references/ab-testing.md) before scoping such a wave.
 - **Review** (`review`): the reviewer whose checkpoint every PR of the wave gets.
 - **Planning** (`planning`): the paired planner and critic (*Planning mode, per issue*).
 
@@ -442,10 +442,9 @@ An Antigravity (Neon) coordinator launches no Claude agents (worker, reviewer or
 fragment names every model, by worker kind
 ([coordinator-kit.md](references/coordinator-kit.md#antigravity-no-claude-wave-files)), and
 `ANTIGRAVITY_CONVERSATION_ID` supplies its lease identity. Its Gemini workers are native subagents
-on the coordinator's box and `agy` CLI workers on other boxes, or all of one transport on the
-user's word. A task given no profile runs as the wave's own `transport` and `kind`, natively the
-coordinator's provider: recommend a CLI profile when cross-provider work or host-resident iteration
-calls for it.
+on the coordinator's box and `agy` CLI workers on other boxes, or one transport on the
+user's word. A task given no profile runs as the wave's own `transport` and `kind`: recommend a
+CLI profile when cross-provider work or host-resident iteration calls for it.
 
 **Never substitute a transport to get past a missing capability or a permission gate**: report the
 gate instead. Codex model tiers are in *Codex model choice* at the end of this section; a

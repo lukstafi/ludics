@@ -20,6 +20,7 @@ loop orphaning its run. The kit is those four, project-neutral, so a wave direct
   wave decide <wave.json> <issue> --tier 2|mid-wave|3 --call <line> --body-file <file>     wavedecide.py
               --by <model> [--task <task>] [--posted <url>]
   wave decisions <wave.json>                                                               wavedecide.py
+  wave defaults <claude|codex|gemini> [--project <core>]                                   wavedefaults.py
   wave review <wave.json> <task> <pr> <sha> --kind at-open|confirm                         wavereview.py
               [--issue <N> | --source <N>] [--acceptance measurement] [--dry-run | --posted <url> | --again]
   wave ab <wave.json>... [--json] [--no-github]                                            waveab.py
@@ -264,6 +265,7 @@ USAGE = (
     " | --ready <id> | --cancel <id>) | "
     "wave decide <wave.json> <issue> --tier 2|mid-wave|3 --call <line> --body-file <file> --by <model> [--task <task>]"
     " [--posted <url>] | wave decisions <wave.json> | "
+    "wave defaults <claude|codex|gemini> [--project <core>] | "
     "wave review <wave.json> <task> <pr> <sha> --kind at-open|confirm [--issue <N> | --source <N>]"
     " [--acceptance measurement] [--dry-run | --posted <url> | --again] | "
     "wave ab <wave.json>... [--json] [--no-github] | "
@@ -1535,7 +1537,8 @@ def cmd_heartbeat(cfg: Config, args: list[str]) -> int:
 
 def cmd_wave(cfg: Config, args: list[str]) -> int:
     from ludics.fleetworker import (
-        waveab, waveabpairs, wavecritiques, wavedecide, wavedeliver, wavedrive, wavelaunch, waveloop, waveprep, wavereview, waveunprep,
+        waveab, waveabpairs, wavecritiques, wavedecide, wavedefaults, wavedeliver, wavedrive, wavelaunch, waveloop, waveprep, wavereview,
+        waveunprep,
     )
 
     match args[:1]:
@@ -1563,6 +1566,8 @@ def cmd_wave(cfg: Config, args: list[str]) -> int:
             return wavedecide.cmd_decide(cfg, args[1:])
         case ["decisions"]:
             return wavedecide.cmd_decisions(cfg, args[1:])
+        case ["defaults"]:
+            return wavedefaults.cmd_defaults(cfg, args[1:])
         case ["drive"]:
             return wavedrive.cmd_drive(cfg, args[1:])
         case ["turn"]:
