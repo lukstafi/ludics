@@ -2,8 +2,9 @@
 
 Its own module, since ``test_proc`` imports the fake-tool harness, which is POSIX-only: this one
 runs under Git Bash too (windows-git-bash.yml), where the escaped descendant is real -- an MSYS
-background job that ``taskkill /T`` does not reach. On POSIX the process group kill takes it, so
-there the case shows the bound and that nothing is left reading.
+background job that ``taskkill /T`` does not reach, still writing for half a minute after each
+timeout. On POSIX the process group kill takes it, so there the case shows the bound and that
+nothing is left reading.
 """
 
 import os
@@ -17,9 +18,11 @@ from pathlib import Path
 
 from ludics import proc
 
-# Writes its output forever from a background job, notes that job's pid in $1, then sleeps.
+# A background job that writes a line every 0.1 s for 40 s, its pid noted in $1, then a sleep. The
+# job EXECS its writer: under Git Bash an exec'd program leaves the Windows process tree that
+# taskkill /T walks (a writer loop in the subshell itself stays in it, and is killed).
 TOOL = """#!/bin/sh
-(while :; do echo x; sleep 0.1; done) &
+(exec perl -e '$| = 1; for (1 .. 400) { print "x\\n"; select(undef, undef, undef, 0.1) }') &
 echo $! > "$1"
 exec sleep 60
 """

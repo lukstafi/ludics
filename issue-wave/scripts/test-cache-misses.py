@@ -601,14 +601,15 @@ class AgyCache(unittest.TestCase):
 
 FAKE_FLEET_WORKER = """#!/bin/sh
 # fleet-worker.sh's `stream <host> --archives -- <name>...`, faked: each call is logged, one
-# bracketed word per argument, and a host named slow... never answers, its tree (a background child
-# that keeps writing to the output, then the script itself as a sleep) noted by pid under the
-# host's name; any other host's answer is $FAKE_FLEET/<host>.out, verbatim.
+# bracketed word per argument, and a host named slow... never answers, its tree (a background job
+# that execs a writer to the output, which under Git Bash leaves the tree taskkill /T walks, then
+# the script itself as a sleep) noted by pid under the host's name; any other host's answer is
+# $FAKE_FLEET/<host>.out, verbatim.
 printf '[%s]' "$@" >> "$FAKE_FLEET/calls.log"
 echo >> "$FAKE_FLEET/calls.log"
 case "$2" in
 slow*)
-  (while :; do echo x; sleep 0.2; done) &
+  (exec perl -e '$| = 1; for (1 .. 300) { print "x\\n"; select(undef, undef, undef, 0.2) }') &
   echo $! > "$FAKE_FLEET/$2.child.pid"
   echo $$ > "$FAKE_FLEET/$2.pid"
   exec sleep 60
