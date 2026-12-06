@@ -10,7 +10,7 @@
 14282 issue-wave/SKILL.md
 20627 ship-pr/SKILL.md
 730 wait-and-proceed/SKILL.md
-2662 routines/daily-issue-planning/SKILL.md
+2759 routines/daily-issue-planning/SKILL.md
 2321 routines/ocannl-ci-red-triage/SKILL.md
 9053 routines/ocannl-cross-machine-sweep/SKILL.md
 1134 issue-wave/references/ab-judging.md

@@ -45,8 +45,6 @@ An issue that waits on another group's issue names it as `owner/repo#N` and leav
 
 Then do one sync commit of the plans that succeeded, its message carrying each group's narrative under the group's core name, and push. If the push does not succeed — rejected, or failing for any other reason (auth, network, remote down) — run `git -C ~/self-improve pull --rebase` once and push again. If that still fails, do not leave it silent: end your report with an explicit final line saying the plans were updated locally but not pushed, and why (the error, and any rebase conflict you left behind) — other boxes read these files live and would otherwise keep working off stale plans.
 
-This routine is started inside the ocannl-staging repository, as this one has the richest related memory and context.
-
 ## 2. Report
 
 Close the report with the routine-drift finding from step 0, below step 1's lines on any group whose plan was not updated and on plans "updated locally but not pushed", when those apply, so none hides another. Report it even when everything is in sync, in one line: a check whose silence and whose absence look alike is not a check. When there is more to say, say it in this order.
@@ -91,6 +89,13 @@ Arrange the material without unhelpful redundancy, the following are needs, not 
     is still listed, with that question named as its gate.
   - Among them, show which ones are good to run in parallel to one-another.
   - Among them, show which ones prefer to run on ROG (NVIDIA GPU), which on Minix (AMD GPU, unified memory), and which on TUF (AMD GPU, discrete memory).
+  - A group whose repository holds the wave machinery (ludics) gates the other groups' waves with a short
+    list, never its whole close-out. Its first wavefront item is that gate: only issues a worker or
+    coordinator of another group's next wave would meet (a refusal, a wrong verdict or a lost round a wave
+    has already seen), each naming its sighting, and about ten at most. Everything else joins the group's
+    backlog item and gates nothing. A machinery wave and another group's wave must not overlap, since a
+    script edit must not land under a wave running it, but neither has to come first; another group's plan
+    names the gate only while it is non-empty.
 - The Macs are one group in the Machine-placement section: `mac-studio` and `macbook-pro` (M4 Pro) both run Metal and platform-neutral work, so give them one paragraph, and split the Mac-homed wavefront items between them so both get work — the home-box field still names one of the two. Every Mac measurement the plan cites or asks for names the Mac it ran on, since a number from one does not stand in for the other. `macbook-pro` wakes over Wi-Fi, so its placements carry no "manual wake" note.
 - CPU ISA: `rog-nv-linux` is Arrow Lake, AVX2 only; `minix-amd-linux` (Zen 5) is the only AVX-512 box, so AVX-512 witnesses and timings go on minix.
 - `elite-nv-wsl` is the WSL guest of `elite`, a box that boots Windows and nothing else: a second NVIDIA GPU, of another architecture than ROG's (RTX 3050 Ti Laptop, Ampere sm_86, 4 GB, CUDA 13.1, against ROG's Blackwell sm_120 on 13.5), reached through WSL's dxg bridge, beside an i9-12900T (24 threads, AVX2) and 15 GB in the guest. It has one slot, and its GPU suites take the bridge's `-j 2` cap; on elite, widths 1 to 8 gave the same verdicts, and the cap costs about 16% of a full unit's time (2026-12-02 ladder, ahrefs/ocannl#2609). Home CUDA work there that another architecture or a WSL CUDA stack should see, or that should not queue behind ROG; four CUDA stanzas are red there at every width (ahrefs/ocannl#2609), so read a red there against that issue before calling it a regression. Keep CUDA timings and memory-sized CUDA work on ROG: elite is not a measurement box, and under WSL a reservation past its 4 GB was not refused, so a size-dependent result there is not ROG's. Its Windows side is always up, so a native Windows witness runs there without rebooting a dual-boot box (`execution windows-witness` takes it, ludics#1465): place Windows legs on elite rather than ROG. It wakes on LAN from a shutdown, so its placements carry no "manual wake" note.
