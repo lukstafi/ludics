@@ -14,6 +14,10 @@
 # that IS a checkout is still a path; a directory that is not a checkout is exit 4, saying --repo
 # wants a checkout.
 #
+# And that its own fixtures are built: a fixture command that fails stops the suite red with a
+# FIXTURE FAILED line naming the command, and a global config planting a failing hook shows it
+# (#1537). The caller's git config is not masked, so an environment leak shows here as red.
+#
 # Usage: test-wait-for.sh   (exit 0 all pass, 1 otherwise)
 
 set -uo pipefail
@@ -77,21 +81,36 @@ check_contains() {
   esac
 }
 
+# A fixture step: run it, and on a non-zero exit stop the whole suite red, naming the command. A
+# fixture that half-built its repositories verifies nothing -- a commit refused by a hook or a
+# signing program, a push with no branch to send -- and the cases after it would still pass
+# against what is left (#1537). Called only at a test function's top level, never inside a
+# command substitution or pipeline, so `exit` leaves the suite and not a subshell.
+fixture() {
+  "$@" && return 0
+  local rc=$?
+  printf 'FIXTURE FAILED (exit %s):' "$rc" >&2
+  printf ' %q' "$@" >&2
+  printf '\n%s\n' "suite stopped: a fixture it relies on was not built" >&2
+  exit 1
+}
+
 # A work checkout on `topic`, one commit past main; with an origin, topic is pushed there and NOT
 # an ancestor of origin/main -- the shape a squash merge leaves, which only the PR can report.
 make_checkout() {
   local dir="$1" with_origin="$2"
-  git init -q -b main "$dir"
-  git -C "$dir" commit -q --allow-empty -m base
+  fixture git init -q -b main "$dir"
+  fixture git -C "$dir" commit -q --allow-empty -m base
   if [ "$with_origin" = yes ]; then
-    git init -q --bare "$dir.origin.git"
-    git -C "$dir" remote add origin "$dir.origin.git"
-    git -C "$dir" push -q origin main
+    fixture git init -q --bare "$dir.origin.git"
+    fixture git -C "$dir" remote add origin "$dir.origin.git"
+    fixture git -C "$dir" push -q origin main
   fi
-  git -C "$dir" checkout -q -b topic
-  git -C "$dir" commit -q --allow-empty -m work
-  [ "$with_origin" = yes ] && git -C "$dir" push -q origin topic
-  return 0
+  fixture git -C "$dir" checkout -q -b topic
+  fixture git -C "$dir" commit -q --allow-empty -m work
+  if [ "$with_origin" = yes ]; then
+    fixture git -C "$dir" push -q origin topic
+  fi
 }
 
 run_wait() {
@@ -108,7 +127,7 @@ run_wait() {
 test_fork_checkout_asks_origin() {
   local dir="$TMP/fork"
   make_checkout "$dir" yes
-  git -C "$dir" remote add upstream https://github.com/example/parent.git
+  fixture git -C "$dir" remote add upstream https://github.com/example/parent.git
   FAKE_GH_REPO="$dir.origin.git" run_wait "$dir"
   check "$RC" 0 "fork checkout: a PR merged on origin clears the wait"
   check_contains "$OUT" "CLEAR: topic merged (1234abcd)" "fork checkout: the PR reported the landing"
@@ -144,7 +163,7 @@ test_owner_name_is_refused() {
 
 # The shape alone does not decide: a relative path that exists is a path.
 test_relative_checkout_of_owner_name_shape() {
-  mkdir -p "$TMP/rel/owner"
+  fixture mkdir -p "$TMP/rel/owner"
   make_checkout "$TMP/rel/owner/name" yes
   GH_LOG="$TMP/rel.gh-log"
   : >"$GH_LOG"
@@ -157,11 +176,34 @@ test_relative_checkout_of_owner_name_shape() {
 }
 
 test_non_checkout_dir_is_error() {
-  mkdir -p "$TMP/plain"
+  fixture mkdir -p "$TMP/plain"
   OUT=$("$WAIT_FOR" branch topic --repo "$TMP/plain" --timeout 0 --interval 1 2>&1)
   RC=$?
   check "$RC" 4 "a directory that is not a checkout: exit 4"
   check_contains "$OUT" "(--repo takes the path of a local checkout)" "a directory that is not a checkout: the error says what --repo wants"
+}
+
+# The suite's own fixtures under a hostile environment (#1537): a global config whose hooks refuse
+# every commit. The suite run inside it must stop red at its first fixture commit, naming the
+# command, before any case reports -- not pass its cases against repositories it never built. The
+# hook's own line in the output shows the refusal came from the plant. The inner run skips this
+# case, so a regression ends in a summary line instead of recursing.
+test_planted_hook_stops_the_suite() {
+  [ -z "${WAIT_FOR_TEST_INNER:-}" ] || return 0
+  fixture mkdir -p "$TMP/planted/hooks" "$TMP/planted/tmp"
+  fixture printf '%s\n' '#!/bin/sh' 'echo "planted hook refused" >&2' 'exit 1' >"$TMP/planted/hooks/pre-commit"
+  fixture chmod +x "$TMP/planted/hooks/pre-commit"
+  fixture git config --file "$TMP/planted/gitconfig" core.hooksPath "$TMP/planted/hooks"
+  OUT=$(WAIT_FOR_TEST_INNER=1 GIT_CONFIG_GLOBAL="$TMP/planted/gitconfig" TMPDIR="$TMP/planted/tmp" \
+    "$HERE/test-wait-for.sh" 2>&1)
+  RC=$?
+  check "$RC" 1 "planted failing hook: the suite exits red"
+  check_contains "$OUT" "planted hook refused" "planted failing hook: the plant ran"
+  check_contains "$OUT" "FIXTURE FAILED (exit 1): git -C" "planted failing hook: the failure names the command"
+  case "$OUT" in
+    *" passed, "*) check "a summary line" "no summary line" "planted failing hook: the suite stopped before any case reported" ;;
+    *) check ok ok "planted failing hook: the suite stopped before any case reported" ;;
+  esac
 }
 
 test_fork_checkout_asks_origin
@@ -169,6 +211,7 @@ test_no_origin_falls_back_to_gh_default
 test_owner_name_is_refused
 test_relative_checkout_of_owner_name_shape
 test_non_checkout_dir_is_error
+test_planted_hook_stops_the_suite
 
 printf '%s passed, %s failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]
