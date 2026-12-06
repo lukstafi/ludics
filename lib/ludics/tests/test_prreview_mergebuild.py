@@ -416,11 +416,16 @@ class Log(unittest.TestCase):
 
     def test_runner_reports_read_closed_runs_as_their_failing_tests(self) -> None:
         """#1536: a closed run is its failing tests; anything else stays a line."""
-        def scopes(lines: list[str]) -> tuple[list[str], Counter[tuple[str, str]], int]:
-            runs = mergebuild._runner_scopes(lines)  # pyright: ignore[reportPrivateUsage]
-            return runs.rest, runs.failing, runs.closed
+        tok, oth = "0123456789abcdef", "fedcba9876543210"
+        owners = [f"Python shard 0/2: 1 modules, run {tok}", f"Python shard 1/2: 1 modules, run {oth}"]
 
-        mark, other = "run-python-tests.py: unittest run 0123456789abcdef ", "run-python-tests.py: unittest run fedcba9876543210 "
+        def scopes(lines: list[str]) -> tuple[list[str], Counter[tuple[str, str]], int]:
+            """Read with --all's headers naming both tokens (they stay first in the rest)."""
+            runs = mergebuild._runner_scopes([*owners, *lines])  # pyright: ignore[reportPrivateUsage]
+            self.assertEqual(runs.rest[:2], owners)
+            return runs.rest[2:], runs.failing, runs.closed
+
+        mark, other = f"run-python-tests.py: unittest run {tok} ", f"run-python-tests.py: unittest run {oth} "
         begin, ends = f"{mark}begins", f"{mark}ends: {{}} failing"
         test, error = "FAIL AssertionError m.T.test_a", "ERROR builtins.KeyError setUpClass (m.T)"
         fail, erred = f"{mark}failing test: {test}", f"{mark}failing test: {error}"
@@ -453,7 +458,9 @@ class Log(unittest.TestCase):
                 self.assertEqual((rest, failing, closed), (lines, Counter(), 0))
         self.assertEqual(scopes([begin, "x", begin, fail, ends.format(1)]), ([begin, "x"], Counter({(key, test): 1}), 1),
                          "a run whose token begins again first is no run; the later one closes")
-        tok, oth = "0123456789abcdef", "fedcba9876543210"
+        unowned = mergebuild._runner_scopes([begin, fail, ends.format(1)])  # pyright: ignore[reportPrivateUsage]
+        self.assertEqual((unowned.closed, unowned.failing), (0, Counter()),
+                         "a run no shard header names (--modules, --shard) is not read")
         failed0, failed1 = "run-python-tests.py: shard 0/2 failed (exit 1)", "run-python-tests.py: shard 1/2 failed (exit 1)"
         dead = mergebuild._runner_scopes([  # pyright: ignore[reportPrivateUsage]
             f"Python shard 0/2: 12 modules, run {tok}", begin, "Fatal Python error: Aborted", f"{failed0}, run {tok}",
@@ -477,11 +484,14 @@ class Log(unittest.TestCase):
             ("shard", f"{failed1}: no failing test"): 1,
         }), "a shard's records key by the closed run their token names, wherever they stand")
         self.assertEqual(runs.breaks, frozenset({2, 5}))
+        legacy = mergebuild._runner_scopes(["Python shard 0/02: 12 modules, run " + tok, begin, ends.format(0)])  # pyright: ignore[reportPrivateUsage]
+        self.assertEqual(legacy.closed, 0, "a header off the one spelling names no run")
         evidence = mergebuild._failure_evidence  # pyright: ignore[reportPrivateUsage]
         detail = "      new diagnostic"
-        split = mergebuild._runner_scopes(["FAIL  check", begin, ends.format(0), detail])  # pyright: ignore[reportPrivateUsage]
-        self.assertEqual(evidence(split.rest, split), {("", "FAIL  check"): 1, ("", detail): 1},
-                         "no detail line across a closed run")
+        split = mergebuild._runner_scopes([owners[0], "FAIL  check", begin, ends.format(0), detail])  # pyright: ignore[reportPrivateUsage]
+        self.assertEqual(evidence(split.rest, split), {
+            ("count", "Python shard 0/2: <modules> modules, run <token>"): 1, ("", "FAIL  check"): 1, ("", detail): 1,
+        }, "no detail line across a closed run")
         self.assertEqual(evidence(["FAIL  check", detail]), {("", "FAIL  check"): 1})
         key_of = mergebuild._literal  # pyright: ignore[reportPrivateUsage]
         self.assertEqual(key_of("Python shard 0/8: 12 modules"), ("", "Python shard 0/8: 12 modules"),
@@ -1689,11 +1699,14 @@ class BaseAlone(Repo):
         merge[ends] = merge[ends].replace(" ends: 1 failing", " ends: 2 failing")
         self.refused([*merge, *self.shard_one(), self.SUMMARY.format("148.2")], "A docstring the PR wrote. ... ok")
 
-    def test_passing_runs_alone_are_no_failure_evidence(self) -> None:
-        """Passing runs read as nothing, so a merge that printed only those names no failure."""
-        out = self.refused(self.runner_run(["OK"], []))
-        self.assertIn("not comparable: the merge's build printed only 1 passing unittest run(s)", out)
-        self.assertIn("--override goes over only a failure both builds show", out)
+    def test_a_shard_run_alone_is_not_read(self) -> None:
+        """run-python-tests.py --shard prints no exit record, so its process can fail after a clean
+        report: the base fails test_shared, the merge's run passes and its process exits 1. Its
+        run is not read, and its lines compare literally."""
+        report = ["Ran 2 tests in 0.412s", "", "FAILED (failures=1)"]
+        base = ["Python shard 0/6: 1 modules", *self.runner_run(report, [self.SHARED])]
+        merge = ["Python shard 0/6: 1 modules", *self.runner_run(["Ran 2 tests in 0.412s", "", "OK"], [])]
+        self.refused(merge, "run-python-tests.py: unittest run <token> ends: 0 failing", "OK", base=base)
 
     def test_a_shard_header_outside_a_run_compares_literally(self) -> None:
         """No runner run, no mask: a header without its run's token compares as before #1536."""
@@ -1716,15 +1729,25 @@ class BaseAlone(Repo):
             "    def test_kept(self):\n        pass\n"
         )})
         mine = self.fixture_modules("merge", merge)
+        site = os.path.join(self.dir, "fixtures", "site")
+        os.makedirs(site, exist_ok=True)
+        with open(os.path.join(site, "sitecustomize.py"), "w", encoding="utf-8") as handle:
+            # Every interpreter, parent and child, writes with no final newline as it starts and exits.
+            handle.write(
+                "import atexit, sys\nsys.stdout.write('banner')\nsys.stdout.flush()\n"
+                "atexit.register(lambda: (sys.stdout.write('cleanup'), sys.stdout.flush()))\n"
+            )
         return (
             f"mkdir -p rt/scripts && cp {shlex.quote(self.RUNNER)} rt/scripts/ && if git diff --quiet HEAD^1 HEAD;"
             f" then cp -R {shlex.quote(base)} rt/lib; else cp -R {shlex.quote(mine)} rt/lib; fi &&"
-            f" PYTHON_TEST_CUTS= exec {shlex.quote(sys.executable)} rt/scripts/run-python-tests.py --all"
+            f" PYTHON_TEST_CUTS= PYTHONPATH={shlex.quote(site)} exec {shlex.quote(sys.executable)} rt/scripts/run-python-tests.py --all"
         )
 
     def test_the_real_runner_adding_a_test_and_a_module_goes_over_the_shared_test(self) -> None:
         """The merge adds a docstring test, a module whose teardown prints with no newline, and a
-        test that runs the runner itself (a nested run on the same stderr)."""
+        test that runs the runner itself (a nested run on the same stderr); on both sides every
+        interpreter writes with no newline as it starts and exits (``real_runner``'s site), next to
+        the parent's records and the child's begin line."""
         head, _ = self.sides("keep", RED)
         command = self.real_runner({
             "test_a.py": (

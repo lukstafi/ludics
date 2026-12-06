@@ -41,19 +41,22 @@ that runs this script) and from a quoted marker:
   run-python-tests.py: unittest run <token> begins                 (before loading)
   run-python-tests.py: unittest run <token> failing test: <KIND> <class> <id>
   run-python-tests.py: unittest run <token> ends: <N> failing
-A shard's own records name its run's token: --all draws one per shard, prints it in the
-shard's header and failure line, and passes it to the child as --token; --shard does the same
-in process:
+--all names each shard's run in the shard's own records: it draws a token per shard, prints it
+in the shard's header and failure line, and passes it to the child as --token (a shard run
+alone with --shard prints its header without one, and no failure line):
   Python shard <i>/<n>: <M> modules, run <token>
   run-python-tests.py: shard <i>/<n> failed (exit <status>), run <token>
+Every protocol line here, the --all summary lines included, is written after a newline (and
+both streams flushed), so output with no final newline before it ends on a line of its own;
+<i>/<n> is always in plain decimal, however --shard spelled it.
 The failing-test lines are sorted, one per failure, and noted when unittest reports it (a
 subtest's parameters as they were then); N is unittest's count of failures, errors and
 unexpected successes. KIND is FAIL, ERROR or UNEXPECTED-SUCCESS; <class> is the exception's
 class (module-qualified outside builtins; "-" for an unexpected success); <id> is test.id().
 Both are one line: backslashes doubled, other unprintable characters escaped. Stdout is
-flushed before each marker and a blank line precedes the summary, so what the tests print,
-with or without a final newline, lands inside. A run that dies (the tests' watchdog) prints no
-end line.
+flushed before each marker and a newline precedes the summary and the begin line, so what the
+tests print, with or without a final newline, lands inside, on lines of its own. A run that
+dies (the tests' watchdog) prints no end line.
 """
 
 import argparse
@@ -330,12 +333,19 @@ class _Outcomes(unittest.TextTestResult):
         super().addUnexpectedSuccess(test)
 
 
+def record(line: str, stream: Any = None) -> None:
+    """A protocol line (the module docstring's summary) on a physical line of its own: whatever the
+    tests or their interpreter wrote with no final newline ends before it, on a line kept as is."""
+    sys.stdout.flush()
+    sys.stderr.flush()
+    print(f"\n{line}", file=stream or sys.stdout, flush=True)
+
+
 def run_modules(selected: list[str], token: str | None = None):
     # The run's report is delimited for a reader of the log (the module docstring's summary):
     # the begin line precedes loading, so a failed import is inside, as an ERROR.
     mark = RUN_MARK.format(token or secrets.token_hex(8))
-    sys.stdout.flush()
-    print(f"{mark}begins", file=sys.stderr, flush=True)
+    record(f"{mark}begins", sys.stderr)
     loader = unittest.TestLoader()
     # Load every module before running any, just as loadTestsFromNames did before
     # timing. Keep one outer suite/result so module/class fixtures and errors retain
@@ -416,30 +426,19 @@ def run_all_shards(
         shard = f"{index}/{total}"
         # The shard's records name its child's report by the token the child runs under.
         token = secrets.token_hex(8)
-        print(f"Python shard {shard}: {len(selected)} modules, run {token}", flush=True)
+        record(f"Python shard {shard}: {len(selected)} modules, run {token}")
         completed = runner([*base_cmd, "--token", token, "--modules", *selected], check=False)
         rc = completed.returncode
         if rc != 0:
             mapped = 128 - rc if rc < 0 else rc
             failures.append((shard, mapped))
-            print(
-                f"run-python-tests.py: shard {shard} failed (exit {rc}), run {token}",
-                file=sys.stderr,
-                flush=True,
-            )
+            record(f"run-python-tests.py: shard {shard} failed (exit {rc}), run {token}", sys.stderr)
     elapsed = time.monotonic() - started
     if failures:
         summary = ", ".join(f"{shard} (exit {rc})" for shard, rc in failures)
-        print(
-            f"run-python-tests.py: {len(failures)} of {total} shards failed ({elapsed:.1f}s): {summary}",
-            file=sys.stderr,
-            flush=True,
-        )
+        record(f"run-python-tests.py: {len(failures)} of {total} shards failed ({elapsed:.1f}s): {summary}", sys.stderr)
         return failures[0][1]
-    print(
-        f"All {total} Python shards passed ({len(all_modules)} modules, {elapsed:.1f}s)",
-        flush=True,
-    )
+    record(f"All {total} Python shards passed ({len(all_modules)} modules, {elapsed:.1f}s)")
     return 0
 
 
@@ -533,10 +532,12 @@ def main(argv: list[str] | None = None) -> int:
     if args.list:
         print("\n".join(selected))
         return 0
-    token = secrets.token_hex(8)
-    print(f"Python shard {args.shard}: {len(selected)} modules, run {token}", flush=True)
+    # A shard run alone prints its header in one spelling and without a token: no exit record
+    # follows it, so ship-pr's merge build reads none of its run (only --all's).
+    index, total = map(int, args.shard.split("/"))
+    record(f"Python shard {index}/{total}: {len(selected)} modules")
     sys.path.insert(0, str(root))
-    return 0 if run_modules(selected, token).wasSuccessful() else 1
+    return 0 if run_modules(selected).wasSuccessful() else 1
 
 
 if __name__ == "__main__":

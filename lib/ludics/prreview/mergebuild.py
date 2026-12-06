@@ -382,7 +382,11 @@ are read for runs, in exactly these whole-line forms, ``<token>`` 16 lowercase h
 * ``run-python-tests.py: unittest run <token> ends: <N> failing`` (``<N>`` 0, or up to nine digits
   with no leading zero).
 
-A run closes only at the first begin or end line of its own token after its begin line, when
+A run is read only when a shard header (below) names its token: only run-python-tests.py --all
+prints one, with the shard's failure line after the run, so a run with no exit record (a
+``--modules`` or ``--shard`` invocation, whose process can fail after a clean report) is never
+read and its lines compare literally. A run closes only at the first begin or end line of its
+own token after its begin line, when
 that is an end line and exactly the ``<N>`` lines just above it are failing-test lines of that
 token and the line above those is not one. A closed run, begin to end, compares as its failing
 tests alone (``<KIND> <class> <id>``), counted, in a scope no literal line shares; nothing else
@@ -394,7 +398,8 @@ masked. A shard's two records name its run by token (run-python-tests.py prints 
 the run) and are keyed by that run wherever they stand, so the tests' startup and shutdown
 output, which compares literally, does not move them:
 
-* ``Python shard <i>/<n>: <M> modules, run <token>`` compares with the token masked, and with
+* ``Python shard <i>/<n>: <M> modules, run <token>`` (``<n>`` with no leading zero) compares
+  with the token masked, and with
   ``<M>`` masked too when a closed run of that token is in the log.
 * ``run-python-tests.py: shard <i>/<n> failed (exit <status>), run <token>`` compares, when a
   closed run of that token is in the log, as one key per failing test of that run (shard,
@@ -405,10 +410,10 @@ output, which compares literally, does not move them:
 
 A header or failure line without ``, run <token>`` (a runner before #1536) is a literal line.
 
-The ``--all`` summary stays literal. A line after a closed run is never the detail line of a
-harness FAIL before it. When the merge's log, read so, holds no failing test and no nonblank
-line outside its runs, there is no failure evidence to compare, and the comparison refuses as
-an empty log does (Evidence on each side). The boundary: the identity is the test, its outcome
+The ``--all`` summary stays literal. The runner writes every one of these lines after a newline,
+so a record is read only as a whole line: text written with no newline before it stays a line
+of its own. A line after a closed run is never the detail line of a harness FAIL before it.
+The boundary: the identity is the test, its outcome
 and its exception's class, not the message, so the same test failing the same exception
 differently on both sides reads as the same failure, as a harness label does; the override's
 reason names it. A log with no closed run compares exactly as before #1536, and a run on one
@@ -2145,12 +2150,16 @@ def _run_failing(line: str, token: str) -> str | None:
 def _runner_scopes(lines: list[str]) -> _Runs:
     """Python runner reports (module docstring): a run closes at the first begin or end line of
     its own token after its begin line when that is an end line whose count is the number of its
-    failing-test lines just above it; a run that does not close is no run, and its lines stay.
-    A shard record keys by the closed run its token names, wherever it stands."""
+    failing-test lines just above it, and only for a token a shard header names; a run that does
+    not close is no run, and its lines stay. A shard record keys by the closed run its token
+    names, wherever it stands."""
     marks: dict[str, list[int]] = {}  # each token's begin and end lines, in order
+    owned: set[str] = set()  # the tokens a shard header of --all names: only their runs are read
     for at, line in enumerate(lines):
         if mark := _RUN_BEGINS.fullmatch(line) or _RUN_ENDS.fullmatch(line):
             marks.setdefault(mark[1], []).append(at)
+        elif header := _SHARD_HEADER.fullmatch(line):
+            owned.add(header[4])
     rest: list[str] = []
     breaks: set[int] = set()
     failing: Counter[tuple[str, str]] = Counter()
@@ -2158,7 +2167,7 @@ def _runner_scopes(lines: list[str]) -> _Runs:
     closed = 0
     at = 0
     while at < len(lines):
-        if begins := _RUN_BEGINS.fullmatch(lines[at]):
+        if (begins := _RUN_BEGINS.fullmatch(lines[at])) and begins[1] in owned:
             token = begins[1]
             own = marks[token]
             following = bisect.bisect_right(own, at)
@@ -2305,17 +2314,6 @@ def _against_base(
         # Python runner reports (module docstring): a closed unittest run is its failing-test lines.
         ours, base_runs = _runner_scopes(mine), _runner_scopes(theirs)
         mine, failing, runs = ours.rest, ours.failing, ours.closed
-        if not failing and not any(line.strip() for line in mine):
-            cli.say(
-                f"merge build {label}: {base_ref} alone FAILED (exit {base.status}) after {base.took}s, not comparable:"
-                f" the merge's build printed only {runs} passing unittest run(s), so no failure evidence was compared"
-            )
-            fail(
-                1, *plain,
-                f"and the merge's build printed only passing unittest runs, so whether {base_ref} shares the failure",
-                "cannot be told: a failure gone over must be named. Make the command say what failed, push,",
-                "and merge again" + ("; --override goes over only a failure both builds show." if override else "."),
-            )
         if any(_FAILED_CHECK.fullmatch(line) for line in mine):
             missing = (
                 _failure_evidence(mine, ours) + failing - (_failure_evidence(base_runs.rest, base_runs) + base_runs.failing)

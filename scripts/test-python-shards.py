@@ -404,8 +404,9 @@ class Shards(unittest.TestCase):
                     contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(stderr):
                 result = shards.run_modules(names)
             lines = stderr.getvalue().splitlines()
-            begins = re.fullmatch(r"(run-python-tests\.py: unittest run [0-9a-f]{16} )begins", lines[0])
-            self.assertIsNotNone(begins, lines[0])
+            self.assertEqual(lines[0], "", "the begin line starts after a newline")
+            begins = re.fullmatch(r"(run-python-tests\.py: unittest run [0-9a-f]{16} )begins", lines[1])
+            self.assertIsNotNone(begins, lines[1])
             return result, lines, begins[1]
 
         result, lines, mark = run(["case", "missing"])
@@ -439,6 +440,55 @@ class Shards(unittest.TestCase):
                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as given:
             self.assertEqual(shards.main(["--token", "0123456789abcdef", "--modules", "passing"]), 0)
         self.assertIn("run-python-tests.py: unittest run 0123456789abcdef ends: 0 failing", given.getvalue())
+
+    def test_a_shard_run_alone_prints_one_header_spelling_and_no_token(self):
+        """#1536: --shard 0/02 is shard 0/2; its header names no run (no exit record follows it)."""
+        stdout = io.StringIO()
+        with mock.patch.object(shards, "modules", return_value=["a", "b"]), \
+                mock.patch.object(shards, "resolve_cuts", return_value=["b"]), \
+                mock.patch.object(shards, "run_modules", return_value=mock.Mock(wasSuccessful=lambda: True)) as run, \
+                contextlib.redirect_stdout(stdout):
+            self.assertEqual(shards.main(["--shard", "0/02"]), 0)
+        self.assertEqual(stdout.getvalue(), "\nPython shard 0/2: 1 modules\n")
+        run.assert_called_once_with(["a"])
+
+    def test_records_start_on_a_line_of_their_own(self):
+        """#1536: a child that writes with no final newline as it starts and exits leaves its text on
+        lines of its own, and every --all record, the begin line and the summary are whole lines."""
+        with tempfile.TemporaryDirectory(prefix="python-shards-records-") as temporary:
+            root = Path(temporary)
+            (root / "scripts").mkdir()
+            shutil.copy(ROOT / "scripts/run-python-tests.py", root / "scripts")
+            (root / "lib" / "fx").mkdir(parents=True)
+            (root / "lib" / "fx" / "__init__.py").write_text("", encoding="utf-8")
+            for name in ("a", "b"):
+                (root / "lib" / "fx" / f"test_{name}.py").write_text(
+                    f"import unittest\nclass T(unittest.TestCase):\n    def test_{name}(self):\n"
+                    f"        {'self.fail()' if name == 'a' else 'pass'}\n", encoding="utf-8")
+            (root / "site").mkdir()
+            (root / "site" / "sitecustomize.py").write_text(
+                "import atexit, sys\nsys.stdout.write('banner')\nsys.stdout.flush()\n"
+                "atexit.register(lambda: (sys.stdout.write('cleanup'), sys.stdout.flush()))\n", encoding="utf-8")
+            log = root / "log"
+            with log.open("wb") as handle:
+                rc = subprocess.run(
+                    [sys.executable, "-B", str(root / "scripts/run-python-tests.py"), "--all"],
+                    stdout=handle, stderr=subprocess.STDOUT, check=False,
+                    env={**os.environ, "PYTHONPATH": str(root / "site"), "PYTHON_TEST_CUTS": "fx.test_b"},
+                ).returncode
+            lines = log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(rc, 1, lines)
+        token = r"[0-9a-f]{16}"
+        for pattern in (
+            rf"Python shard 0/2: 1 modules, run {token}", rf"run-python-tests\.py: unittest run {token} ends: 1 failing",
+            rf"run-python-tests\.py: shard 0/2 failed \(exit 1\), run {token}", rf"Python shard 1/2: 1 modules, run {token}",
+            rf"run-python-tests\.py: unittest run {token} ends: 0 failing",
+            r"run-python-tests\.py: 1 of 2 shards failed \([0-9]+\.[0-9]s\): 0/2 \(exit 1\)",
+        ):
+            self.assertEqual(sum(1 for line in lines if re.fullmatch(pattern, line)), 1, (pattern, lines))
+        self.assertEqual(sum(1 for line in lines if re.fullmatch(rf"run-python-tests\.py: unittest run {token} begins", line)), 2)
+        self.assertEqual(lines.count("banner"), 3, lines)  # the parent and two children, each a line
+        self.assertEqual(lines.count("cleanup"), 3, lines)  # the children's before the parent's records, and the parent's
 
     def test_what_the_last_fixture_prints_lands_inside_the_run(self):
         """#1536: stdout to a file is block-buffered, and the last module's teardown runs after
