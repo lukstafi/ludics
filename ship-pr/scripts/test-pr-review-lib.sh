@@ -205,16 +205,13 @@ unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY $
 # behind (a grandchild, disowned) can call after the guard is gone. The ceiling covers git's
 # discovery from below this TMPDIR. It cannot hide the checkout the suite runs IN (git still finds
 # the cwd's own repository), which is why the guard on gh is the line that holds there.
-LIB_GH_GUARD=$(mktemp -d "${TMPDIR:-/tmp}/pr-review-test.$$.gh-guard.XXXXXX") || {
-  echo "$LIB_BASENAME: REFUSING to run: mktemp -d failed for the gh guard under ${TMPDIR:-/tmp} (ludics#939)" >&2
+LIB_GH_GUARD=$(mktemp -d "${TMPDIR:-/tmp}/pr-review-test.$$.gh-guard.XXXXXX") || LIB_GH_GUARD=/nonexistent
+LIB_GH_GUARD=$(CDPATH= cd "$LIB_GH_GUARD" && pwd -P) || {
+  echo "$LIB_BASENAME: REFUSING to run: could not make or resolve the gh guard's directory under ${TMPDIR:-/tmp} (ludics#939)" >&2
   exit 2
 }
 trap 'rm -rf "$LIB_GH_GUARD"' EXIT
 LIB_GH_GUARD_TRAP=$(trap -p EXIT)
-LIB_GH_GUARD=$(CDPATH= cd "$LIB_GH_GUARD" && pwd -P) || {
-  echo "$LIB_BASENAME: REFUSING to run: cannot resolve the gh guard's directory (ludics#939)" >&2
-  exit 2
-}
 # A ':' splits a POSIX PATH entry and the ceiling, a ';' the native Windows PATH that Git Bash hands
 # a native child: either would split the guard's own directory out of the lookup.
 case "$LIB_GH_GUARD" in *[:\;]*)
