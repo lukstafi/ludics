@@ -704,8 +704,8 @@ class Prep(WaveDirCase):
             self.assertEqual(self.prep("t42", "--base", "main", "--legs", "gpu-box")[0], 0, "the same path on another box is no collision")
         self.shim_calls.clear()
         # The unstaged task's leg first, its suffix since renamed or removed: a stage of that name lands
-        # on it, whatever the spelling of the box (``local`` is this box) or of the path.
-        spelled = staged.upper().replace("/REPO-WORKTREES/", "/./REPO-WORKTREES/")
+        # on it, whatever the spelling of the box (``local`` is this box) or the case of the path.
+        spelled = staged.upper()
         held_cfg, self.cfg = self.cfg, dataclasses.replace(self.cfg, local_box="mac")
         for box in ("mac", "local"):
             board = {"tasks": [{"task": "t42", "fields": {"worker": "w1-42", "agent_host": "mac", "worktree": "/x/w1-42",
@@ -718,15 +718,28 @@ class Prep(WaveDirCase):
                 self.assertEqual(self.shim_calls, [], out)
                 self.assertFalse(os.path.lexists(staged), out)
         self.cfg = held_cfg
-        # An older row whose farside= holds a path with a blank cannot be read unambiguously: refused.
-        board = {"tasks": [{"task": "t42", "fields": {"worker": "w1-42", "agent_host": "mac", "worktree": "/x/w1-42",
-                                                       "farside": "far:/srv/team repo-worktrees/w1-42-cpu"}}]}
+        # A row from before ludics#1491 on this task's box that cannot be read unambiguously refuses: the tail of
+        # a leg path with a blank, or a path that is not canonical there.
+        self.write("tasks/t42c.md", "# Task @@T@@: @@ISSUE@@\n")
+        for farside, word in (("mac:/srv/team repo-worktrees/w1-42-cpu", "farside word repo-worktrees/w1-42-cpu"),
+                              ("mac://srv/repo-worktrees/w1-42-cpu", "farside word mac://srv/repo-worktrees/w1-42-cpu")):
+            board = {"tasks": [{"task": "t42", "fields": {"worker": "w1-42", "agent_host": "far", "farside": farside}}]}
+            with self.subTest(farside=farside), self.world(board=board):
+                rc, out, _ = self.prep("t42c", "--issue", "42", "--stage", "y", "--base", "main")
+                self.assertEqual(rc, 1)
+                self.assertIn(f"WAVE PREP REFUSED t42c: task t42's row records {shlex.quote(word)} on mac, which is no canonical"
+                              " <box>:<path>", out)
+                self.assertEqual(self.shim_calls, [], out)
+        # ...while what the writers record on other boxes stops nothing: a legless launch's farside=none beside a
+        # worktree with a blank (wavelaunch.py), a Windows checkout (assign.py), the same old tail on another box.
+        unrelated = [{"worker": "w1-50", "agent_host": "far", "worktree": "/srv/team repo-worktrees/w1-50", "farside": "none"},
+                     {"worker": "w1-51", "agent_host": "far", "worktree": "/home/u/repo-worktrees/w1-51", "farside": "win:C:/src/repo"},
+                     {"worker": "w1-52", "agent_host": "far", "farside": "far:/srv/team repo-worktrees/w1-52-cpu"}]
+        board = {"tasks": [{"task": f"t{50 + i}", "fields": fields} for i, fields in enumerate(unrelated)]}
         with self.world(board=board):
-            rc, out, _ = self.prep("t42b", "--issue", "42", "--stage", "cpu", "--base", "main")
-        self.assertEqual(rc, 1)
-        self.assertIn("WAVE PREP REFUSED t42b: task t42's row records farside='far:/srv/team repo-worktrees/w1-42-cpu', whose word"
-                      " repo-worktrees/w1-42-cpu is no <box>:/<path>", out)
-        self.assertEqual(self.shim_calls, [], out)
+            rc, out, err = self.prep("t42c", "--issue", "42", "--stage", "y", "--base", "main")
+        self.assertEqual(rc, 0, out + err)
+        self.shim_calls.clear()
         # A checkout spelled other than canonically is refused: placements compare as spelled.
         for checkout in ("//home/u/repo", "/home/u/./repo", "/home/u/cafe\u0301"):
             data = wave_data(self.dir)
