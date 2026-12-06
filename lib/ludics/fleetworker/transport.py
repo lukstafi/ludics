@@ -26,7 +26,7 @@ import sys
 import threading
 import time
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from ludics import cli
 from ludics.fleetworker.config import REGISTRY_PIN, Config, anchor_name, in_roster, registry_pin
@@ -52,7 +52,7 @@ class Done:
 
     rc: int
     out: str
-    refused: str = ""
+    refused: str = field(default="", kw_only=True)  # keyword-only: subclasses add positional fields
 
     @property
     def unreachable(self) -> bool:
@@ -146,7 +146,7 @@ def ssh_done(box: str, rc: int, out: str, stderr: str) -> Done:
     if why:
         err(f"SSH REFUSED {shlex.quote(box)} before connecting: {why}; the box was not reached, and this is"
             " no sign that it is asleep or off the network")
-    return Done(rc, out, why)
+    return Done(rc, out, refused=why)
 
 
 def emit_var(name: str, value: str) -> str:
