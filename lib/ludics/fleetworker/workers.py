@@ -698,7 +698,11 @@ def cmd_ls(cfg: Config, args: list[str]) -> int:
     worst = 0
     for box in boxes:
         done = run_on(cfg, box, prelude(cfg, box) + farside.LS, [])
-        if done.unreachable:
+        if done.refused:  # ludics#1528: not asleep, so not exit 4; the inventory failed
+            cli.say(f"{box}: ssh refused it before connecting ({done.refused})")
+            if worst != 4:
+                worst = 1
+        elif done.unreachable:
             cli.say(f"{box}: unreachable")
             worst = 4
         elif done.rc != 0:

@@ -11,6 +11,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from collections.abc import Mapping
 from unittest import mock
@@ -32,6 +34,7 @@ from ludics.fleetworker.transport import (
 )
 
 SCRIPT = "/repo/issue-wave/scripts/fleet-worker.sh"
+BG_RUN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "issue-wave", "scripts", "bg-run.sh")
 # A box's own ~/.config/fleet/env.sh, every forwarded knob set to something else.
 BOX_ENV = {
     "FLEET_BOXES": "elsewhere",
@@ -321,6 +324,7 @@ case $host in
   bad) printf 'hostname contains invalid characters\r\n' >&2; exit 255 ;;
   tempdns) echo "ssh: Could not resolve hostname $host: Temporary failure in name resolution" >&2; exit 255 ;;
   nested) sh -c "$*"; echo "far side: done" >&2; exit 255 ;;
+  lingers) sleep 6 </dev/null >/dev/null & echo "hostname contains invalid characters" >&2; exit 255 ;;
   *) echo "ssh: connect to host $host port 22: Operation timed out" >&2; exit 255 ;;
 esac
 """
@@ -335,7 +339,7 @@ esac
         patcher = mock.patch.object(transport, "_ssh", return_value=ssh)
         patcher.start()
         self.addCleanup(patcher.stop)
-        self.cfg = coordinator(FLEET_BOXES="hub far asleep unnamed bad tempdns nested",
+        self.cfg = coordinator(FLEET_BOXES="hub far asleep unnamed bad tempdns nested lingers",
                                FLEET_ANCHOR="anchor-alias", FLEET_LAB_HOST="lab-alias")
 
     def far(self, box: str, script: str = "echo ran\n") -> tuple[Done, str]:
@@ -390,31 +394,102 @@ esac
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             self.assertEqual(preflight.refresh_box(self.cfg, "unnamed"), 1)
-        self.assertEqual(out.getvalue(), "REFRESH REFUSED unnamed: ssh refused unnamed before connecting (ssh: Could not"
-                                         " resolve hostname unnamed: nodename nor servname provided, or not known): the box"
-                                         " was not reached, and this is no sign that it is asleep or off the network\n")
+            self.assertEqual(preflight.refresh_box(self.cfg, "fra"), 1)
+        self.assertEqual(out.getvalue().splitlines(), [
+            "REFRESH REFUSED unnamed: ssh refused it before connecting (ssh: Could not resolve hostname unnamed: nodename"
+            " nor servname provided, or not known); its skills checkout was not checked, and the box is not known to be asleep",
+            f"REFRESH REFUSED fra: {transport.box_refusal(self.cfg, 'fra')}",
+        ])
 
-    def test_ssh_refusing_a_name_is_a_refusal_with_its_message_not_unreachable(self) -> None:
+    def test_ssh_refusing_a_name_is_named_and_the_run_keeps_its_fail_safe_reading(self) -> None:
+        # Mid-operation (a reservation published, a message delivered) a caller's own 255 handling must
+        # still run, so the run stays unreachable; it carries ssh's line, and the transport names it.
         for box, line in (("unnamed", "ssh: Could not resolve hostname unnamed: nodename nor servname provided, or not known"),
                           ("bad", "hostname contains invalid characters")):
             with self.subTest(box=box):
-                with self.assertRaises(BoxRefused) as refused:
-                    self.far(box)
-                self.assertEqual(refused.exception.rc, 2)
-                self.assertEqual(refused.exception.message,
-                                 f"ssh refused {box} before connecting ({line}): the box was not reached,"
-                                 " and this is no sign that it is asleep or off the network")
+                done, err = self.far(box)
+                self.assertEqual((done.rc, done.unreachable, done.refused), (255, True, line))
+                self.assertTrue(err.startswith(line), err)
+                self.assertTrue(err.endswith(f"SSH REFUSED {box} before connecting: {line}; the box was not reached,"
+                                             " and this is no sign that it is asleep or off the network\n"), err)
 
     def test_a_box_that_does_not_answer_stays_unreachable_and_its_stderr_still_passes(self) -> None:
         for box, line in (("asleep", "ssh: connect to host asleep port 22: Operation timed out\n"),
                           ("tempdns", "ssh: Could not resolve hostname tempdns: Temporary failure in name resolution\n")):
             with self.subTest(box=box):
                 done, err = self.far(box)
-                self.assertEqual((done.rc, done.unreachable, err), (255, True, line))
+                self.assertEqual((done.rc, done.unreachable, done.refused, err), (255, True, "", line))
         done, err = self.far("nested", "echo out; echo far-said >&2\n")
-        self.assertEqual((done.rc, done.out, err), (255, "out\n", "far-said\nfar side: done\n"))
+        self.assertEqual((done.rc, done.out, done.refused, err), (255, "out\n", "", "far-said\nfar side: done\n"))
         done, err = self.far("far", "echo out; echo far-said >&2; exit 3\n")
         self.assertEqual((done.rc, done.out, err), (3, "out\n", "far-said\n"))
+
+    def test_a_paused_reader_of_our_stderr_does_not_hide_the_refusal(self) -> None:
+        # Our stderr is a full pipe nobody reads for 3 s: ssh's refusal is still read whole before
+        # the run is classified, and every byte still reaches that reader, in order, once it reads.
+        read_end, write_end = os.pipe()
+        os.set_blocking(write_end, False)
+        filler = 0
+        try:
+            while True:
+                filler += os.write(write_end, b"x" * 4096)
+        except BlockingIOError:
+            pass
+        os.set_blocking(write_end, True)
+        drained = bytearray()
+
+        def drain() -> None:
+            time.sleep(3)
+            while chunk := os.read(read_end, 65536):
+                drained.extend(chunk)
+
+        drainer = threading.Thread(target=drain, daemon=True)
+        drainer.start()
+        saved = os.dup(2)
+        try:
+            os.dup2(write_end, 2)
+            done = run_on(self.cfg, "unnamed", "echo ran\n", [], capture=True)
+        finally:
+            os.dup2(saved, 2)
+            os.close(saved)
+            os.close(write_end)
+        drainer.join(timeout=30)
+        os.close(read_end)
+        self.assertEqual(done.refused, "ssh: Could not resolve hostname unnamed: nodename nor servname provided, or not known")
+        self.assertEqual(bytes(drained[:filler]), b"x" * filler)
+        self.assertIn(b"SSH REFUSED unnamed before connecting", bytes(drained[filler:]))
+
+    def test_a_process_ssh_leaves_holding_its_stderr_does_not_hold_the_run(self) -> None:
+        started = time.monotonic()
+        done, _ = self.far("lingers")
+        self.assertLess(time.monotonic() - started, 8)
+        self.assertEqual(done.refused, "hostname contains invalid characters")
+
+    def test_put_file_refuses_the_box_before_it_opens_the_source(self) -> None:
+        missing = os.path.join(self.root, "no-such-source")
+        with self.assertRaises(BoxRefused):
+            put_file(self.cfg, "fra", missing, "$HOME/x")
+        with mock.patch("builtins.open") as opened, self.assertRaises(BoxRefused):
+            put_file(self.cfg, "fra", __file__, "$HOME/x")
+        opened.assert_not_called()
+
+    def test_board_takeover_says_each_sections_refusal_and_reads_the_next_host(self) -> None:
+        from ludics.fleetworker import takeover
+
+        for host, said in (("unnamed", "- not read: ssh refused unnamed before connecting (ssh: Could not resolve hostname"),
+                           ("fra", "- not read: fra is no box of this fleet")):
+            with self.subTest(host=host):
+                lines = takeover.worktree_lines(self.cfg, {"worktree": "/nowhere/wt", "agent_host": host})
+                self.assertTrue(lines[0].startswith(said), lines)
+                with mock.patch.object(takeover, "bg_run_path", return_value=BG_RUN):
+                    lines = takeover.run_lines(self.cfg, {"runs": "/nowhere/runs", "agent_host": host})
+                self.assertTrue(lines[0].startswith(said), lines)
+                text, why = takeover.brief_text(self.cfg, {"brief": "/nowhere/brief.md", "brief_host": host}, {"brief_host": host})
+                self.assertIsNone(text)
+                self.assertIn("before connecting" if host == "unnamed" else "is no box of this fleet", why)
+        lines = takeover.worktree_lines(self.cfg, {"worktree": "/nowhere/wt", "agent_host": "far"})
+        self.assertFalse(lines[0].startswith("- not read"), lines)
+        self.assertNotIn("did not answer", lines[0])
 
     def test_ssh_refusal_reads_the_last_line_only_and_only_those_shapes(self) -> None:
         refusal = "ssh: Could not resolve hostname x: Name or service not known"

@@ -167,6 +167,9 @@ def cmd_stream(cfg: Config, args: list[str]) -> int:
         if not valid_name(name):
             die("stream: name must be [A-Za-z0-9._-]+, not starting with a dot")
     done = run_on(cfg, box, prelude(cfg, box) + STREAM, [STAMP_ERE, "1" if archives else "0", *names], capture=True)
+    if done.refused:  # ludics#1528: a read that changed nothing, so the refusal is the verb's own
+        err(f"STREAM REFUSED {box}: ssh refused it before connecting ({done.refused})")
+        return 2
     if done.unreachable:
         err(f"STREAM UNREACHABLE {box}")
         return 4

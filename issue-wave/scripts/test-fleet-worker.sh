@@ -6709,7 +6709,7 @@ expect "a box that does not answer is unreachable (exit 4), not failed" 4 "^REFR
 expect "a word that names no box is refused by name, before any box is refreshed" 2 "'testbox other' is no box of this fleet .*a box and its options go as separate words; nothing was run" -- \
   env FLEET_BOXES="testbox other" "$FW" refresh testbox "testbox other"
 grep -q "REFRESH" <<<"$out" && ko "...yet a box was refreshed first: $out" || ok "...and no box was refreshed first"
-expect "a name ssh refuses before connecting is that box's refusal, not an unreachable box" 1 "^REFRESH REFUSED unnamed: ssh refused unnamed before connecting (ssh: Could not resolve hostname unnamed: .*): the box was not reached" -- \
+expect "a name ssh refuses before connecting is that box's refusal, not an unreachable box" 1 "^REFRESH REFUSED unnamed: ssh refused it before connecting (ssh: Could not resolve hostname unnamed: .*); its skills checkout was not checked" -- \
   env FLEET_BOXES="testbox other unnamed" SHIM_SSH_UNRESOLVED=unnamed "$FW" refresh unnamed other
 grep -q "UNREACHABLE unnamed" <<<"$out" && ko "...yet it still read as UNREACHABLE: $out" || ok "...and says nothing of UNREACHABLE for it"
 grep -q "^REFRESH UNREACHABLE other" <<<"$out" && ok "...and the next box is still asked" || ko "a refused box ended the refresh: $out"

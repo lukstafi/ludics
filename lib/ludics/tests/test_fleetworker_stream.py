@@ -208,7 +208,8 @@ class Verb(unittest.TestCase):
         rc, recs, errs = self.run_verb("unnamed", "w-1")
         self.assertEqual((rc, recs), (2, []), errs)
         self.assertIn("ssh: Could not resolve hostname unnamed: nodename nor servname provided, or not known\n", errs)
-        self.assertIn("ssh refused unnamed before connecting (ssh: Could not resolve hostname unnamed:", errs)
+        self.assertIn("STREAM REFUSED unnamed: ssh refused it before connecting (ssh: Could not resolve hostname unnamed:", errs)
+        self.assertIn("SSH REFUSED unnamed before connecting: ssh: Could not resolve hostname unnamed:", errs)
         self.assertNotIn("UNREACHABLE", errs)
 
     def test_after_dashes_every_word_is_a_name(self) -> None:

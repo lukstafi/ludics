@@ -25,9 +25,9 @@ from ludics.tests.fake import Answer, FakeTool
 class LeasePreflight(unittest.TestCase):
     def answer(
         self, *, accepted: bool = True, endpoint: str = "anchor", inode: int = 42,
-        anchor_rc: int = 0,
+        anchor_rc: int = 0, reply: str | None = None,
     ) -> proc.Completed:
-        identity = json.dumps(["anchor.host", "/var/fleet state", 7, inode])
+        identity = json.dumps(["anchor.host", "/var/fleet state", 7, inode]) if reply is None else reply
         return proc.Completed(0, json.dumps([accepted, endpoint, anchor_rc, identity]), "")
 
     def ps_answer(self, *lines: str, rc: int = 0) -> proc.Completed:
@@ -95,6 +95,15 @@ class LeasePreflight(unittest.TestCase):
         self.assertIn(f"second: ssh refused it before connecting ({refusal})", out)
         self.assertNotIn("second: unreachable", out)
         self.assertIn("could not verify all prerequisites", err)
+
+        # ...and so is a reader's own anchor probe that ssh refused there; another 255 stays unreachable.
+        rc, out, err, _ = self.report(self.answer(), self.ps_answer(), self.answer(anchor_rc=255, reply=refusal), self.ps_answer())
+        self.assertEqual(rc, 1)
+        self.assertIn(f"second: reader accepts lease fleet, anchor anchor refused by ssh before connecting ({refusal})", out)
+        rc, out, err, _ = self.report(self.answer(), self.ps_answer(),
+                                      self.answer(anchor_rc=255, reply="ssh: connect to host anchor port 22: Operation timed out"),
+                                      self.ps_answer())
+        self.assertIn("second: reader accepts lease fleet, anchor anchor unreachable (exit 255)", out)
 
         rc, out, err, _ = self.report(self.answer(), self.ps_answer(), self.answer(anchor_rc=124), self.ps_answer())
         self.assertEqual(rc, 1)

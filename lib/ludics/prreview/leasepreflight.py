@@ -123,7 +123,9 @@ else:
     except OSError:
         print(json.dumps([accepted, endpoint, 255, ""]))
     else:
-        print(json.dumps([accepted, endpoint, done.rc, done.stdout]))
+        # ssh's 255 carries its last stderr line as the reply, for the coordinator to read (ludics#1528).
+        last = (done.stderr.strip().splitlines() or [""])[-1] if done.rc == 255 else done.stdout
+        print(json.dumps([accepted, endpoint, done.rc, last]))
 READER_PY
 """.encode()
 
@@ -344,6 +346,8 @@ def _probe_reader(cfg: Config, box: str, cross_timeout: int) -> ReaderProbe:
             return ReaderProbe(True, "unrecognized reader reply", None)
     reader = f"reader {'accepts' if accepted else 'rejects'} lease fleet"
     anchor = f"anchor {shlex.quote(endpoint)}"
+    if status == UNREACHABLE and (refused := ssh_refusal(reply)):
+        return ReaderProbe(True, f"{reader}, {anchor} refused by ssh before connecting ({refused})", None)
     if status in (UNREACHABLE, 124):
         return ReaderProbe(True, f"{reader}, {anchor} unreachable (exit {status})", None)
     if status == 2:

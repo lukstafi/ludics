@@ -518,9 +518,13 @@ def refresh_box(cfg: Config, box: str, *, to_stderr: bool = False) -> int:
     try:
         done = run_on(cfg, box, script, [knob(cfg, "FLEET_REFRESH_TIMEOUT", "30")], stdout_to_stderr=to_stderr)
     except BoxRefused as refused:
-        # The transport's refusal is this box's line, not the end of the caller: a dispatch's
-        # best-effort refresh keeps the dispatch's own status, and `refresh a b` goes on to b.
+        # A refusal is this box's line, not the end of the caller: a dispatch's best-effort refresh
+        # keeps the dispatch's own status, and `refresh a b` goes on to b.
         say(f"REFRESH REFUSED {box}: {refused.message}")
+        return 1
+    if done.refused:
+        say(f"REFRESH REFUSED {box}: ssh refused it before connecting ({done.refused}); its skills checkout was"
+            " not checked, and the box is not known to be asleep")
         return 1
     if done.unreachable:
         say(f"REFRESH UNREACHABLE {box}: its skills checkout was not checked")
