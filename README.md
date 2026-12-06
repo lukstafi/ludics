@@ -885,6 +885,14 @@ explained, the second runs at exit. `test-check-scratch-dirs.sh` runs it against
 shape with the passing shape beside each, against scratch checkouts that pin the default sweep's
 scope, and finally against the three suites that rediscovered the fix, each with its resolution
 line removed, where the guard must find what their authors found by accident.
+Its second rule (#1538) is the scratch-git one: a test that names git clears git's
+repository-local variables first, since a git hook or `git rebase --exec` exports `GIT_DIR`,
+`GIT_INDEX_FILE` ..., and a fixture's scratch-repository git then writes into the caller's
+repository and index. #1426 and #1437 were two hand sweeps for the missing line. A `test-*.sh`
+needs the column-0 `unset ... $(git rev-parse --local-env-vars)` line (or a sourced helper beside
+it carrying one) above its first line naming git, a `test-*.py` the house `--local-env-vars` loop,
+and a unit module runnable by path an `import ludics.tests` above its guard. The header states the
+accepted shapes as a fail-closed allowlist.
 
 `check-bidi-controls.sh` (a forward to `lib/ludics/checkbidi/`) is the Trojan Source bidirectional
 control guard, run in the lint job on every head over tracked UTF-8 text files (`git ls-files -z`,
