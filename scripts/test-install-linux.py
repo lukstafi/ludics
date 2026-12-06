@@ -385,13 +385,13 @@ class BootstrapSafety(unittest.TestCase):
                  'dpkg-query() { local p last=${@: -1}; for p in ${INSTALLED-}; do case $last in "$p") printf installed; return ;; '
                  '"cuda-toolkit-*") printf "%s installed\\n" "$p" ;; esac; done; }; scratch=$PWD; ')
 
-    def test_nvidia_toolkits_are_the_repositorys_candidates_alone(self):
-        self.assertEqual(self.run_shell(self.APT_CACHE + 'LOCAL_ONLY=cuda-toolkit-13-2 nvidia_toolkits').stdout,
+    def test_apt_toolkits_are_what_a_configured_source_supplies(self):
+        self.assertEqual(self.run_shell(self.APT_CACHE + 'LOCAL_ONLY=cuda-toolkit-13-2 apt_toolkits').stdout,
                          'cuda-toolkit-12-8\ncuda-toolkit-13-1\ncuda-toolkit-13-3\n')
-        # A package another source supplies under the same name is not NVIDIA's.
-        other = ('apt-cache() { case $1 in pkgnames) echo cuda-toolkit-13-2 ;; '
-                 'madison) echo " cuda-toolkit-13-2 | 13.2-1 | http://mirror.example/ubuntu resolute/multiverse Packages" ;; esac; }; ')
-        self.assertEqual(self.run_shell(other + 'nvidia_toolkits').stdout, '')
+        # Ubuntu's archive counts as NVIDIA's repository does (elite-nv-wsl's 13.1 is Ubuntu's).
+        ubuntu = ('apt-cache() { case $1 in pkgnames) echo cuda-toolkit-13-1 ;; '
+                  'madison) echo "cuda-toolkit-13-1 | 13.1.1-0ubuntu1 | http://archive.ubuntu.com/ubuntu resolute/multiverse amd64 Packages" ;; esac; }; ')
+        self.assertEqual(self.run_shell(ubuntu + 'apt_toolkits').stdout, 'cuda-toolkit-13-1\n')
 
     def test_wsl_cuda_ceiling_reads_the_windows_drivers_nvidia_smi(self):
         self.assertEqual(self.run_shell(self.FAKE_SMI + 'wsl_cuda_ceiling').stdout, '13.2\n')
@@ -411,8 +411,8 @@ class BootstrapSafety(unittest.TestCase):
         self.run_shell(self.RECORD + self.FAKE_SMI + self.APT_CACHE + 'LOCAL_ONLY=cuda-toolkit-13-2 install_wsl_cuda')
         self.assertIn('sudo apt-get install -y cuda-toolkit-13-1\n', self.calls_text())
 
-    def test_wsl_cuda_keeps_an_installed_toolkit_the_repository_has_dropped(self):
-        # elite-nv-wsl, 2026-12: 13-1 installed, the repository down to 13-3 and up, ceiling 13.2.
+    def test_wsl_cuda_keeps_an_installed_toolkit_no_source_supplies(self):
+        # 13-1 installed, no source supplying it any more, the sources at 13-3 and up, ceiling 13.2.
         stub = (self.RECORD + self.FAKE_SMI + self.APT_CACHE + 'mkdir cuda-13.1; ln -s cuda-13.1 cuda; '
                 'CUDA_LINK=$PWD/cuda; readlink() { echo /usr/local/cuda-13.1; }; ')
         result = self.run_shell(stub + 'LOCAL_ONLY=cuda-toolkit-13-1 INSTALLED=cuda-toolkit-13-1 install_wsl_cuda')
@@ -435,7 +435,7 @@ class BootstrapSafety(unittest.TestCase):
         self.assertIn('no NVIDIA GPU reaches this guest', skipped.stdout)
         self.assertEqual(self.calls_text(), '')
         refused = self.run_shell(self.RECORD + self.FAKE_SMI + self.APT_CACHE + 'export FAKE_CEILING=12.6; install_wsl_cuda', False)
-        self.assertIn('No cuda-toolkit-X-Y installed or offered', refused.stderr)
+        self.assertIn('No cuda-toolkit-X-Y installed or offered by a configured apt source', refused.stderr)
         self.assertNotIn('apt-get install', self.calls_text())
 
     def test_wsl_root_only_refuses_a_native_box_and_a_user_before_any_package_step(self):

@@ -259,11 +259,21 @@ It differs from the native setup in three ways:
 - **CUDA is toolkit-only, under the Windows driver's ceiling.** The driver is the Windows one.
   `nvidia-smi` and `libcuda.so.1` come from `/usr/lib/wsl/lib`, and no Linux driver package is
   ever installed (NVIDIA's CUDA on WSL guide forbids one in the guest). The root stage reads the ceiling from
-  `nvidia-smi`'s `CUDA Version` and registers NVIDIA's `ubuntu2604` repository. It then installs
-  the newest `cuda-toolkit-X-Y` at or below that ceiling, among those the repository supplies
-  (`apt-cache madison`) and those already installed (the repository drops old releases: by
-  2026-12 it no longer offered the 13.1 elite-nv-wsl runs). An installed pick is kept as it is. A guest no NVIDIA GPU reaches
-  gets no toolkit. After a Windows driver update or rollback, rerun the root stage: it adds the
+  `nvidia-smi`'s `CUDA Version` and registers NVIDIA's `ubuntu2604` repository. It then picks
+  the newest `cuda-toolkit-X-Y` at or below that ceiling. An installed pick is kept as it is;
+  any other is installed. A guest no NVIDIA GPU reaches gets no toolkit. The pick's candidates,
+  a closed list:
+  - a `cuda-toolkit-X-Y` some configured apt source supplies, as `apt-cache madison` lists it:
+    NVIDIA's `ubuntu2604` repository, Ubuntu's archive, or any other source in the guest's apt
+    configuration. Ubuntu's archive matters: its `multiverse` carries `cuda-toolkit-13-1` on
+    26.04, the toolkit elite-nv-wsl runs under its driver's 13.2 ceiling, where NVIDIA's
+    repository starts at 13.3;
+  - a `cuda-toolkit-X-Y` dpkg reports installed, whether or not a source still supplies it.
+
+  Everything else is excluded: a name apt knows only from dpkg's status without it being
+  installed (removed, or configuration files only); any name not exactly `cuda-toolkit-X-Y`
+  (the `cuda-toolkit-13` and `cuda` metapackages, `-config-common`, `cuda-drivers`,
+  `nvidia-cuda-toolkit`); and any release above the ceiling. After a Windows driver update or rollback, rerun the root stage: it adds the
   toolkit the new ceiling allows, points `/usr/local/cuda` at it, and removes none. The generated `env.sh` appends `/usr/lib/wsl/lib` to `PATH`, so
   `nvidia-smi` is found over SSH too.
   Check: `ldconfig -p | grep libcuda.so.1` points into `/usr/lib/wsl/lib`, and `nvcc --version`
