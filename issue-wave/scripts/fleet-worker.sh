@@ -415,7 +415,9 @@
 #
 # <box> is an ssh destination (rog-nv-linux, minix-amd-linux, tuf-amd-linux, macbook-pro, elite-nv-wsl), or `local` / this machine's own fleet
 # name (detected from the hostname through FLEET_HOSTNAME_MAP; FLEET_LOCAL_BOX overrides) for the
-# coordinator's own machine.
+# coordinator's own machine. Only `local`, that name, a FLEET_BOXES word, FLEET_ANCHOR and FLEET_LAB_HOST
+# are reached: any other word, or a name ssh refuses before connecting, is refused by name (exit 2),
+# never read as a box that did not answer (ludics#1528, ONE BOX-WORD CHECK in lib/ludics/fleetworker/transport.py).
 #
 # Exit: 0 ok | 1 the fact does not hold (refused, worker failed, stale) | 2 usage |
 #       3 worker vanished without an exit record | 4 the box never answered |
