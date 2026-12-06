@@ -548,8 +548,8 @@ class MergeRecovery(Quiet):
 
     def test_merges_re_read_judges_each_candidate_of_the_run(self) -> None:
         """Confirm checkpoint: two candidates of run 100; merge's final read shows one of them
-        completed. Either order keeps exactly the one still queued, sends the run's one cancel, and
-        -- the cancel refused -- names only that job."""
+        completed. Either order, on the wait's last round, keeps exactly the one still queued, sends
+        the run's one cancel, and -- the cancel refused -- names only that job."""
         second = job_row(jid=502, name="shard 2", status="queued", concl="-", created="2025-12-31T23:30:00Z",
                          labels="macos-14")
         both = "\n".join([QUEUED, second])
@@ -575,7 +575,7 @@ class MergeRecovery(Quiet):
                 jobs(gh, "130", out=STARTED_MAC)
                 self.out.truncate(0)
                 self.out.seek(0)
-                rc, _recovery, _clock = self.run_gate(gh, 7200)
+                rc, _recovery, _clock = self.run_gate(gh, 0)  # the wait's last round
                 self.assertEqual((rc, self.writes(gh)), (4, ["run cancel 100 --repo o/r"]))
                 self.assertEqual([o.job.jid for o in self.gate.orphans], [kept])
                 out = self.out.getvalue()
