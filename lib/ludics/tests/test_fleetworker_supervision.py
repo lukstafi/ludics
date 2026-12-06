@@ -1,5 +1,6 @@
 """ludics.fleetworker.supervision: ``prs`` ends a read that printed PRs with one line naming each
-of them, so a reader's ``tail`` that cut the first PR line still names that PR (ludics#1050)."""
+of them, so a reader's ``tail`` that cut the first PR line still names that PR (ludics#1050), and
+shows each PR's peer-confirm round beside its review rounds (ludics#1543)."""
 
 import contextlib
 import io
@@ -13,6 +14,7 @@ from unittest import mock
 from ludics.fleetworker import supervision
 from ludics.fleetworker.config import load_config
 from ludics.fleetworker.transport import Done
+from ludics.prreview.checkpoint import headed
 from ludics.prreview.core import Json
 from ludics.tests import fake
 from ludics.tests.fake import Answer, When
@@ -22,6 +24,18 @@ def pr(number: int, branch: str) -> dict[str, object]:
     return {"number": number, "title": f"PR {number}", "headRefName": branch, "headRefOid": f"c{number}",
             "createdAt": "2026-11-10T16:48:32Z", "isDraft": False, "isCrossRepository": False,
             "closingIssuesReferences": []}
+
+
+def posted(kind: str, verdict: str = "VERDICT: blocking (1 blocking, 0 suggestions)", n: int = 1) -> dict[str, object]:
+    """A review-checkpoint post as ``wave review`` leaves it on the PR."""
+    body = headed(kind, "abcdef1234567890" * 2 + "abcdef12", f"A finding.\n\n{verdict}\n")
+    return {"html_url": f"https://github.com/o/r/pull/7#issuecomment-{n}",
+            "body": body + "\n(Posted by the wave coordinator, Astra review checkpoint)\n"}
+
+
+def comments(*pages: list[dict[str, object]]) -> Answer:
+    """A paged ``issues/<pr>/comments`` read: one JSON document per page, as ``gh --paginate`` prints."""
+    return Answer(stdout="".join(json.dumps(page) for page in pages) + "\n")
 
 
 class PrsTally(unittest.TestCase):
@@ -42,9 +56,14 @@ class PrsTally(unittest.TestCase):
         self.cfg = load_config(os.path.join(self.root, "issue-wave", "scripts", "fleet-worker.sh"),
                                {"FLEET_LOCAL_BOX": ""}, host="unmapped")
 
-    def answer(self, listing: list[dict[str, object]]) -> None:
+    def answer(self, listing: list[dict[str, object]], *confirms: tuple[int, Answer]) -> None:
+        """The reads, every PR's comments holding no checkpoint post unless ``confirms`` gives
+        ``(PR number, its comments read's answer)``."""
         self.helper.route(
             (When(prefix=("retry", "--read", "pr", "list")), Answer(stdout=json.dumps(listing))),
+            *((When(prefix=("retry", "--read", "api", "--paginate", f"repos/o/r/issues/{n}/comments?per_page=100")), a)
+              for n, a in confirms),
+            (When(prefix=("retry", "--read", "api", "--paginate")), comments([{"html_url": "u", "body": "LGTM"}])),
             (When(prefix=("rounds",)), Answer(stdout="rounds: n=1 threshold=off first=0\n")),
             (When(prefix=("checks",)), Answer(stdout="green\nchecks: verdict=green branch=current\n")),
             (When(prefix=("retry", "--read", "api")), Answer(stdout="2026-11-10T17:10:00Z\n")),
@@ -69,6 +88,7 @@ class PrsTally(unittest.TestCase):
         listing[0]["title"] = "a title" + supervision.converge_note("9", "unknown", "5")
         self.helper.route(
             (When(prefix=("retry", "--read", "pr", "list")), Answer(stdout=json.dumps(listing))),
+            (When(prefix=("retry", "--read", "api", "--paginate")), comments([])),
             (When(prefix=("rounds", "o/r#7")), Answer(stdout="rounds: n=1 threshold=off first=0\n")),
             (When(prefix=("rounds",)), Answer(stdout="rounds: n=6 threshold=off first=0\n")),
             (When(prefix=("checks",)), Answer(stdout="green\nchecks: verdict=green branch=current\n")),
@@ -108,7 +128,7 @@ class PrsTally(unittest.TestCase):
         self.answer([pr(7, "claude/issue-7")])
         line = self.prs()[1][0]
         self.assertRegex(line, r" head=[0-9]", "the writer prints the head's age (the line steady_prs_line reads)")
-        self.assertEqual(supervision.steady_prs_line(line), "o/r#7 rounds=1 ci=green branch=current claude/issue-7: PR 7")
+        self.assertEqual(supervision.steady_prs_line(line), "o/r#7 rounds=1 confirms=0 ci=green branch=current claude/issue-7: PR 7")
         for written, steady in (
                 ("o/r#7 rounds=2 ci=red branch=behind head=3h2m merge-build=412s/1800s draft claude/x: T head=1m",
                  "o/r#7 rounds=2 ci=red branch=behind merge-build=running/1800s draft claude/x: T head=1m"),
@@ -118,6 +138,47 @@ class PrsTally(unittest.TestCase):
                  "o/r#7 rounds=2 ci=green branch=current merge-build=waiting(slot) claude/x: T"),
                 ("PRS o/r: 1 open PR listed above: #7", "PRS o/r: 1 open PR listed above: #7")):
             self.assertEqual(supervision.steady_prs_line(written), steady)
+
+    def test_each_pr_shows_its_peer_confirm_round_beside_its_review_rounds(self) -> None:
+        """ludics#1543: a PR at its third confirm looked quiet. Only posts whose heading reads
+        ``confirm`` count, across every page; a PR with none reads confirms=0 (the negative control)."""
+        self.answer([pr(7, "claude/issue-7"), pr(9, "claude/issue-9")],
+                    (9, comments([posted("at-open", n=1), {"html_url": "u", "body": "a plain comment"}, posted("confirm", n=2)],
+                                 [posted("confirm", "VERDICT: clean", n=3),
+                                  {"html_url": "u", "body": "### Review checkpoint (confirm): head ABCDEF12\n\nVERDICT: clean\n"
+                                   "(Posted by the wave coordinator, Astra review checkpoint)"}])))
+        rc, lines = self.prs()
+        self.assertEqual(rc, 0, lines)
+        self.assertRegex(lines[0], r"^o/r#7 rounds=1 confirms=0 ci=green ")
+        self.assertRegex(lines[1], r"^o/r#9 rounds=1 confirms=2 ci=green ",
+                         "two confirms over two pages; the at-open post, a plain comment and an unread heading are none")
+        self.assertNotIn("CONVERGE", "\n".join(lines))
+        self.assertIn(["retry", "--read", "api", "--paginate", "repos/o/r/issues/9/comments?per_page=100"],
+                      [call[:5] for call in self.helper.calls()])
+
+    def test_a_pr_at_the_confirm_flag_joins_the_due_line(self) -> None:
+        """The heartbeat's ``converge`` wake reads the due line, so a confirm-due PR wakes it with no
+        change in wave.py; under the flag it does not."""
+        flagged = [posted("confirm", n=i) for i in range(supervision.CONFIRM_FLAG)]
+        self.answer([pr(7, "claude/issue-7"), pr(9, "claude/issue-9")],
+                    (7, comments(flagged[:-1])), (9, comments(flagged)))
+        rc, lines = self.prs()
+        self.assertEqual(rc, 1, lines)
+        self.assertNotIn("CONVERGE", lines[0])
+        self.assertTrue(lines[1].endswith(f"PR 9 -- CONVERGE: {supervision.CONFIRM_FLAG} peer-confirm rounds"
+                                          f" (flag at {supervision.CONFIRM_FLAG}): read the confirm thread before the next round"), lines)
+        self.assertEqual(lines[-2], "PRS o/r: CONVERGE due: #9")
+        self.assertEqual(supervision.prs_sets(lines)[0], frozenset({"o/r#9"}))
+        self.assertEqual(supervision.CONFIRM_FLAG, 3, "the third confirm, the round wavereview's steer starts at")
+
+    def test_an_unread_confirm_count_reads_as_a_question_mark_and_exit_4_never_0(self) -> None:
+        for answer in (Answer(rc=3), Answer(rc=1), Answer(stdout="not json"), Answer(stdout='{"message": "Not Found"}'),
+                       Answer(stdout=""), comments([{"body": "no url"}])):
+            with self.subTest(answer=answer):
+                self.answer([pr(7, "claude/issue-7")], (7, answer))
+                rc, lines = self.prs()
+                self.assertEqual(rc, 4, lines)
+                self.assertRegex(lines[0], r"^o/r#7 rounds=1 confirms=\? ci=green ")
 
 
 class ClosingReferences(unittest.TestCase):

@@ -1,5 +1,6 @@
 """The coordinator's read-only views: ``load`` (what each machine is doing, from the flotilla
-dashboard) and ``prs`` (the open PRs with their review rounds, CI and head age) -- fleet-worker.sh's
+dashboard) and ``prs`` (the open PRs with their review and peer-confirm rounds, CI and head age) --
+fleet-worker.sh's
 ``cmd_load`` and ``cmd_prs``.
 
 Neither takes the lease or changes anything. Their jq programs are ported to plain Python with
@@ -18,9 +19,11 @@ from typing import cast
 from ludics import cli
 from ludics.fleetworker.config import Config
 from ludics.fleetworker.execution import listing
+from ludics.fleetworker.wavereview import STEER_ROUND
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.registry import WORKER_TRANSPORTS
 from ludics.fleetworker.transport import run, substitution
+from ludics.prreview.checkpoint import posts_in
 from ludics.prreview.core import JqLiteral, Json, JsonStreamError, json_docs, json_stream
 from ludics.prreview.jqsem import JqError, alt, fromdateiso8601, idx, jstr, path, sort_by, truthy, type_name, unique
 
@@ -114,6 +117,9 @@ ROUNDS_TRAILER = re.compile(r"rounds: n=([0-9]+) threshold=off first=([0-9]+|unk
 # a round 1 of LARGE_FIRST or more inline findings is flagged from round EARLY_ROUND, ahead of --flag-at.
 EARLY_ROUND = 3
 LARGE_FIRST = 5
+# The peer-confirm round a PR's line flags (ludics#1543): the round from which a blocking confirm's
+# message steers the worker (wavereview.STEER_ROUND), so the coordinator sees the PR that reached it.
+CONFIRM_FLAG = STEER_ROUND
 # The checks trailer: its verdict, and the runners= field a head held by a job that never got a
 # runner carries (ludics#753; prreview/checks.py writes it, its kinds in that order).
 # Boundary: only this final-line grammar is read, never prose. The optional branch field
@@ -421,8 +427,36 @@ def converge_note(rounds: str, first: str, flag: str) -> str:
     return ""
 
 
+def confirm_note(confirms: str) -> str:
+    """The CONVERGE note of a PR at CONFIRM_FLAG or more peer-confirm rounds, or "" (an unread
+    count, "?", included: ``cmd_prs`` reads it as exit 4)."""
+    if confirms == "?" or int(confirms) < CONFIRM_FLAG:
+        return ""
+    return (f" -- CONVERGE: {confirms} peer-confirm rounds (flag at {CONFIRM_FLAG}):"
+            " read the confirm thread before the next round")
+
+
+def confirm_count(helper: str, repo: str, number: str) -> str:
+    """The PR's peer-confirm round as its posts read: how many of its comments are review-checkpoint
+    posts whose heading reads ``confirm`` (``prreview.checkpoint.posts_in``, the boundary ``merge``
+    reads; at-open posts, and posts whose heading does not read, are not confirms), or "?" when the
+    paged comments read did not answer, was refused or did not parse -- never 0. The posts, not the
+    wave directory's records (``wavereview.confirm_round``), since ``prs`` runs on any box and with
+    no wave; the two differ only by a confirm whose post was attempted and left ambiguous."""
+    rc, out = helper_read([helper, "retry", "--read", "api", "--paginate",
+                           f"repos/{repo}/issues/{number}/comments?per_page=100"])
+    if rc != 0:
+        return "?"
+    try:
+        posts = posts_in(out, number)
+    except ValueError:
+        return "?"
+    return str(sum(1 for post in posts if post.kind == "confirm"))
+
+
 def converge_line(repo: str, numbers: list[str]) -> str:
-    """``PRS <repo>: CONVERGE due: #a #b ...``: the PRs whose line carries ``converge_note``'s note,
+    """``PRS <repo>: CONVERGE due: #a #b ...``: the PRs whose line carries ``converge_note``'s or
+    ``confirm_note``'s note,
     printed above ``listed_line`` when there is one. A PR line ends in its title, which the PR's
     author writes, so the note there is for a reader; this line is the read's own, and the one a
     program takes the due PRs from (``prs_sets``)."""
@@ -563,14 +597,16 @@ def cmd_prs(cfg: Config, args: list[str]) -> int:
     """``prs <owner/repo> [--wave <id>] [--flag-at <n>]``: the coordinator's supervision read of open
     PRs (ludics-lite#405). The skill sends the convergence policy "after ~5 rounds", but no view
     showed the count: staging#783 reached round 10 before the coordinator noticed, and ended at 14.
-    One line per open PR -- ``pr-review.sh rounds`` (review rounds with findings), ``pr-review.sh
+    One line per open PR -- ``pr-review.sh rounds`` (review rounds with findings), the peer-confirm
+    round (``confirms=<n>``, ``confirm_count``, ludics#1543), ``pr-review.sh
     checks`` (the build signal on the head, never waited for; ``pending(<kinds>)`` when a build job
     never got a runner, ludics#753), branch agreement (branch=current|behind|unread), and the head's
     age, ``merge-build=<elapsed>s/<bound>s`` while
     its merge build runs or ``merge-build=waiting(<phase>)`` while it queues (``merge_builds``), --
     and a CONVERGE
     note on a PR at --flag-at rounds or more, or at EARLY_ROUND or more when round 1 had LARGE_FIRST
-    or more inline findings (the rounds trailer's ``first``, ludics-lite#650). Of the helper's text
+    or more inline findings (the rounds trailer's ``first``, ludics-lite#650), or at CONFIRM_FLAG or
+    more peer-confirm rounds (``confirm_note``). Of the helper's text
     only the machine-readable trailer each command ends with is read (ludics-lite#423), never the
     prose above it. --wave keeps the PRs that close an issue some execution record of that wave
     names, and those that only reference one (its cross-reference timeline, one paged read per wave
@@ -625,20 +661,23 @@ def cmd_prs(cfg: Config, args: list[str]) -> int:
         first = found.group(2) if found else "unknown"
         if (rounds == "?" or first == "unknown") and worst != 1:
             worst = 4
+        confirms = confirm_count(helper, repo, n)
+        if confirms == "?" and worst != 1:
+            worst = 4
         checks_rc, checks_out = helper_read([helper, "checks", f"{repo}#{n}"])
         ci, agreement = parse_checks(checks_rc, checks_out)
         if ci == "unknown" and worst != 1:
             worst = 4
         date_rc, date = helper_read([helper, "retry", "--read", "api", f"repos/{repo}/commits/{row.sha}", "--jq", ".commit.committer.date"])
         age = head_age(date if date_rc == 0 else "", row.created, time.time())
-        note = converge_note(rounds, first, flag)
+        note = converge_note(rounds, first, flag) + confirm_note(confirms)
         if note:
             worst = 1
             due.append(n)
         mark = "draft " if row.draft else ""
         build = building.get(f"{repo}#{n}".casefold())
         running = f"merge-build={build} " if build else ""
-        cli.say(f"{repo}#{n} rounds={rounds} ci={ci} branch={agreement} head={age} {running}{mark}{row.branch}: {row.title}{note}")
+        cli.say(f"{repo}#{n} rounds={rounds} confirms={confirms} ci={ci} branch={agreement} head={age} {running}{mark}{row.branch}: {row.title}{note}")
     if due:
         cli.say(converge_line(repo, due))
     if rows:
