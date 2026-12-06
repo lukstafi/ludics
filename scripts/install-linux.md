@@ -246,7 +246,9 @@ It differs from the native setup in three ways:
   ```
 
   It installs the shared apt set plus `gcc-aarch64-linux-gnu` (which the native OCANNL stage
-  installs through sudo) and the jq pin, then the CUDA toolkit below, and enables sshd (with a
+  installs through sudo) and the jq pin, which it reinstalls on every run as a regular 0755
+  file (whatever was at `/usr/local/bin/jq`, a link or a file only root could use, is replaced),
+  then the CUDA toolkit below, and enables sshd (with a
   warning instead when systemd is not running). Then the user runs `bash ~/install-linux.sh`
   interactively, as on a native box (`ssh -t <guest>` once sshd is up). That run checks the root
   stage's state and never calls sudo: every package installed, the jq pin, a running sshd (under
@@ -272,9 +274,13 @@ It differs from the native setup in three ways:
 
   Everything else is excluded: a name with no candidate (pinned out at priority -1, known only
   from a `deb-src` index, or from dpkg's status of a removed package); a foreign-architecture
-  entry; any name not exactly `cuda-toolkit-X-Y`
+  entry in apt's policy; any name not exactly `cuda-toolkit-X-Y`
   (the `cuda-toolkit-13` and `cuda` metapackages, `-config-common`, `cuda-drivers`,
-  `nvidia-cuda-toolkit`); and any release above the ceiling. After a Windows driver update or rollback, rerun the root stage: it adds the
+  `nvidia-cuda-toolkit`); and any release above the ceiling. The rule covers the fleet's
+  single-architecture guests installing from configured apt sources: a toolkit installed by hand
+  outside them (a foreign-architecture package, a `.deb` unpacked with `dpkg --unpack`) is the
+  operator's, and the readiness check's `nvcc` release probe is what catches one that does not
+  work. After a Windows driver update or rollback, rerun the root stage: it adds the
   toolkit the new ceiling allows, points `/usr/local/cuda` at it, and removes none. The generated `env.sh` appends `/usr/lib/wsl/lib` to `PATH`, so
   `nvidia-smi` is found over SSH too.
   Check: `ldconfig -p | grep libcuda.so.1` points into `/usr/lib/wsl/lib`, and `nvcc --version`

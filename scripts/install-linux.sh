@@ -354,22 +354,21 @@ jq_pinned() {
 }
 
 # Idempotent: a JQ_DEST already holding the pinned binary is left alone, and nothing reaches sudo
-# until the download matches its sum.
+# until the download matches its sum. --replace (the WSL root stage) installs it regardless: root
+# can read and run a binary its users cannot (a mode, an ACL, a link into /root), so the state is
+# made, a regular 0755 file in place of whatever JQ_DEST was, rather than judged as root.
 install_jq() {
   local arch sum
   arch=$(jq_arch "$(uname -m)")
   sum=JQ_SHA256_$arch; sum=${!sum}
-  if jq_pinned; then
+  if [[ ${1:-} != --replace ]] && jq_pinned; then
     printf 'jq %s already at %s\n' "$JQ_VERSION" "$JQ_DEST"
-    # Root reads and runs any mode; the users it serves need r-x (0744 runs for root alone, 0711
-    # cannot be read to check its sum), so a mode short of the install's is restored.
-    # -H: a JQ_DEST that is a link is judged, and chmod repairs, by its target.
-    [[ -n $(find -H "$JQ_DEST" -prune -perm -0555) ]] || as_root chmod 755 "$JQ_DEST"
   else
     curl --fail --show-error --silent --location --proto '=https' --tlsv1.2 \
       "https://github.com/jqlang/jq/releases/download/jq-$JQ_VERSION/jq-linux-$arch" -o "$scratch/jq"
     [[ $(sha256_of "$scratch/jq") == "$sum" ]] || fail "jq-linux-$arch from jq-$JQ_VERSION does not match its pinned sha256; nothing installed."
-    as_root install -m 755 "$scratch/jq" "$JQ_DEST"
+    as_root rm -f -- "$JQ_DEST"
+    as_root install -m 0755 "$scratch/jq" "$JQ_DEST"
   fi
   hash -r
   # A PATH that puts /usr/bin first would keep running apt's jq: say so rather than claim success.
@@ -970,7 +969,7 @@ wsl_root_only() {
   trap 'rm -rf -- "$scratch"' EXIT
   export DEBIAN_FRONTEND=noninteractive
   install_packages "${WSL_ROOT_PACKAGES[@]}"
-  install_jq
+  install_jq --replace
   install_wsl_cuda
   if [[ -d $SYSTEMD_RUN ]]; then
     systemctl enable --now ssh

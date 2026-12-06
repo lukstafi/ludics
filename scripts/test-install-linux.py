@@ -505,7 +505,7 @@ class BootstrapSafety(unittest.TestCase):
         calls = self.calls_text()
         self.assertIn('-v', calls.splitlines())
         self.assertIn('apt-get install -y ca-certificates curl git gh jq ', calls)
-        self.assertIn('install -m 755 ' + str(self.root) + '/jq ', calls)
+        self.assertIn('install -m 0755 ' + str(self.root) + '/jq ', calls)
 
     HOST_STUB = ('ask() { echo "ask $1" >> calls; }; prompt() { REPLY=$2; }; id() { echo lukstafi; }; '
                  'mkdir -p lid/LID0; export FLEET_LID_GLOB="$PWD/lid/*"; scratch=$PWD; ')
@@ -632,7 +632,7 @@ class BootstrapSafety(unittest.TestCase):
     # sum check is exercised without a download. sudo is recorded, never run.
     JQ_STUB = ('scratch=$PWD; FAKE_JQ=$PWD/fake-jq; printf "#!/bin/sh\\necho jq-fake\\n" > "$FAKE_JQ"; chmod +x "$FAKE_JQ"; '
                'curl() { echo "curl $*" >> calls; cp "$FAKE_JQ" "${@: -1}"; }; '
-               'as_root() { sudo "$@"; }; sudo() { echo "$*" >> calls; [ "$1" != install ] || command install "${@:2}"; }; '
+               'as_root() { sudo "$@"; }; sudo() { echo "$*" >> calls; case $1 in install|rm) command "$@" ;; esac; }; '
                'uname() { echo x86_64; }; JQ_DEST=$PWD/bin/jq; mkdir -p bin; ')
 
     def test_jq_pin_matches_ci(self):
@@ -653,7 +653,7 @@ class BootstrapSafety(unittest.TestCase):
         self.run_shell(self.JQ_STUB + 'JQ_SHA256_amd64=$(sha256_of "$FAKE_JQ"); install_jq')
         calls = (self.root / 'calls').read_text()
         self.assertIn('/releases/download/jq-1.8.2/jq-linux-amd64', calls)
-        self.assertIn('install -m 755 ' + str(self.root) + '/jq ' + str(self.root) + '/bin/jq', calls)
+        self.assertIn('install -m 0755 ' + str(self.root) + '/jq ' + str(self.root) + '/bin/jq', calls)
         self.assertEqual((self.root / 'bin/jq').read_text(), '#!/bin/sh\necho jq-fake\n')
 
     def test_jq_refuses_a_download_that_misses_its_sum_before_sudo(self):
@@ -665,18 +665,18 @@ class BootstrapSafety(unittest.TestCase):
         self.run_shell(self.JQ_STUB + 'install -m 755 "$FAKE_JQ" bin/jq; JQ_SHA256_amd64=$(sha256_of "$FAKE_JQ"); install_jq')
         self.assertFalse((self.root / 'calls').exists())
 
-    def test_jq_rerun_restores_the_mode_users_need(self):
-        # Checked as the root stage sees it: root reads and runs any mode. 0744 runs for root
-        # alone; 0711 runs but cannot be read to check its sum.
-        for mode in ('744', '711'):
-            self.run_shell(self.JQ_STUB + 'install -m %s "$FAKE_JQ" bin/jq; JQ_SHA256_amd64=$(sha256_of "$FAKE_JQ"); '
-                           'jq_pinned() { true; }; install_jq' % mode)
-            self.assertEqual(self.calls_text(), 'chmod 755 %s/bin/jq\n' % self.root)
+    def test_jq_replace_reinstalls_a_regular_0755_file_over_whatever_was_there(self):
+        # The root stage's view: root could read and run each of these, its users not.
+        for setup in ('install -m 744 "$FAKE_JQ" bin/jq', 'mkdir -p rootonly; '
+                      'install -m 755 "$FAKE_JQ" rootonly/jq; ln -s ../rootonly/jq bin/jq'):
+            self.run_shell(self.JQ_STUB + 'rm -f bin/jq; ' + setup + '; JQ_SHA256_amd64=$(sha256_of "$FAKE_JQ"); install_jq --replace')
+            jq = self.root / 'bin/jq'
+            self.assertFalse(jq.is_symlink())
+            self.assertEqual(jq.stat().st_mode & 0o7777, 0o755)
+            calls = self.calls_text()
+            self.assertIn('/releases/download/jq-1.8.2/jq-linux-amd64', calls)
+            self.assertLess(calls.index('rm -f -- ' + str(jq)), calls.index('install -m 0755 '))
             (self.root / 'calls').unlink()
-        # A JQ_DEST linked to its binary is judged by the target, not the link's own 0777.
-        self.run_shell(self.JQ_STUB + 'install -m 744 "$FAKE_JQ" jq-1.8.2; rm -f bin/jq; ln -s ../jq-1.8.2 bin/jq; '
-                       'jq_pinned() { true; }; install_jq')
-        self.assertEqual(self.calls_text(), 'chmod 755 %s/bin/jq\n' % self.root)
 
     def test_jq_only_refuses_before_sudo(self):
         stub = 'sudo() { echo "$*" >> calls; }; curl() { echo "$*" >> calls; }; '
