@@ -47,11 +47,11 @@ WHAT IT DOES, in this order:
 6. The row: ``worktree`` (the path launch made, read from its structured result), ``state=launched``,
    ``standing`` naming what was reserved, and its ``placements`` (boardstore's THE PLACEMENTS): the
    worker's own host/worktree plus each reserved leg UNIONED into what the row holds, every path
-   exactly as recorded (a blank, a tab, a newline included: ludics#1558), and each prepared leg
-   not reserved dropped (``drop_placements``), so a path this task never made is no cleanup target
-   (prep recorded it to keep its collision check whole until launch). A union, and no
+   exactly as recorded (a blank, a tab, a newline included: ludics#1558). A union, and no
    ``exec_hosts`` write, so a checkout ``execution assign`` recorded between prep and launch, and
-   its host, stay; a pre-#1558 ``farside`` text stays too, for its explicit repair. The worker path
+   its host, stay; a pre-#1558 ``farside`` text stays too, for its explicit repair. Prep's record
+   of a leg whose reservation failed stays as well: it names a worktree that may not exist, which
+   farside-close reads GONE. The worker path
    is read from the JSON result; its host is the prepared host passed to launch.
 7. The manifest records the launch.
 
@@ -351,14 +351,10 @@ def launched_locked(
                 lost_lease = True
                 break
     # THE PLACEMENTS (boardstore's header): the worker's actual worktree and each reserved leg's,
-    # unioned into the row's list (an assignment since prep stays), exactly as recorded; a prepared
-    # leg not reserved is dropped, so nothing this task never made stays a cleanup target. Every pair
-    # has the shape already (the result's check above, prep's legs); past step 4 nothing stops the
-    # verb, so a refusal is a NOTE all the same.
-    unreserved = [(leg.box, leg.worktree) for leg in record.legs if leg not in reserved]
+    # unioned into the row's list (an assignment since prep stays), exactly as recorded. Every pair has the shape already (the result's
+    # check above, prep's legs); past step 4 nothing stops the verb, so a refusal is a NOTE all the same.
     try:
-        placed = [placements_field([(record.host, worktree), *((leg.box, leg.worktree) for leg in reserved)]),
-                  *([placements_field(unreserved, "drop_placements")] if unreserved else [])]
+        placed = [placements_field([(record.host, worktree), *((leg.box, leg.worktree) for leg in reserved)])]
     except ValueError as exc:
         placed = []
         notes.append(f"the row's placements are not recorded ({exc}); reconcile by hand")

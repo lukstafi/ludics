@@ -172,11 +172,10 @@ class Store(StoreCase):
                     self.assertEqual(rc, 1)
                     self.assertIn(why, err)
                     self.assertEqual(self.doc(), before, "a refused list writes nothing, not even the other pairs")
-        for pairs in ((("placements", "[]"), ("placements", "[]")), (("placements", "[]"), ("replace_placements", "[]")),
-                      (("drop_placements", "[]"), ("replace_placements", "[]")), (("drop_placements", "[]"), ("drop_placements", "[]"))):
+        for pairs in ((("placements", "[]"), ("placements", "[]")), (("placements", "[]"), ("replace_placements", "[]"))):
             with self.subTest(pairs=pairs):
                 rc, _, err = self.set("t1", *pairs)
-                self.assertEqual((rc, "replace_placements alone" in err), (1, True))
+                self.assertEqual((rc, "at most one of placements and replace_placements" in err), (1, True))
         for text in ("mac:/x", "none", ""):
             with self.subTest(text=text):
                 rc, _, err = self.set("t1", ("farside", text))
@@ -200,27 +199,6 @@ class Store(StoreCase):
         self.assertNotIn("farside", row["fields"])
         self.assertEqual(row["placements"], repaired, "the repair keeps the checkouts it names")
         self.assertEqual(boardstore.legacy_farside(row["fields"]), "")
-
-    def test_drop_placements_removes_exact_pairs_before_a_union(self) -> None:
-        """Launch's ``drop_placements``: a prepared leg it could not reserve leaves the row, exactly that
-        pair (another spelling, another box stays), in the same write as its union; an old text stays."""
-        self.set("t1", ("worker", "wk"), ("placements", json.dumps(
-            [{"box": "gpu", "path": "/w/leg"}, {"box": "gpu", "path": "/w/leg/"}, {"box": "rog", "path": "/w/leg"}])))
-        self.legacy("t1", "gpu:/w/old")
-        rc, out, _ = self.set("t1", ("state", "launched"), ("placements", '[{"box": "far", "path": "/w/wt"}]'),
-                              ("drop_placements", '[{"box": "gpu", "path": "/w/leg"}, {"box": "gpu", "path": "/never"}]'))
-        self.assertEqual((rc, out), (0, 'BOARD SET w: "t1" state placements drop_placements\n'))
-        row = self.doc()["tasks"][0]
-        self.assertEqual(row["placements"], [{"box": "gpu", "path": "/w/leg/"}, {"box": "rog", "path": "/w/leg"}, {"box": "far", "path": "/w/wt"}])
-        self.assertEqual(row["fields"]["farside"], "gpu:/w/old")
-        self.assertEqual(self.set("t1", ("drop_placements", '[{"box": "far", "path": "/w/wt"}]'))[0], 0, "a drop alone is a set")
-        self.assertEqual(self.placed(), [{"box": "gpu", "path": "/w/leg/"}, {"box": "rog", "path": "/w/leg"}])
-        before = self.doc()
-        rc, _, err = self.set("t1", ("drop_placements", '[{"box": "gpu", "path": "rel"}]'))
-        self.assertEqual((rc, "must be absolute" in err, self.doc() == before), (1, True, True))
-        self.assertEqual(board.placements_field([("gpu", "/w/leg")], "drop_placements"), 'drop_placements=[{"box":"gpu","path":"/w/leg"}]')
-        with self.assertRaises(ValueError):
-            board.placements_field([("gpu", "/w/leg")], "farside")
 
     def test_an_old_farside_text_is_tested_for_presence_never_split(self) -> None:
         for fields, want in (({}, ""), ({"farside": "none"}, ""), ({"farside": "  none \t"}, ""), ({"farside": " "}, ""),

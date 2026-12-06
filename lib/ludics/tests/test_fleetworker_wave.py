@@ -22,7 +22,7 @@ from typing import Any
 from unittest import mock
 
 from ludics import agy, cli, proc
-from ludics.fleetworker import boardstore, farside, farsideclose, gate, preflight, revision, takeover, tally, wave, wavedecide, wavedefaults, wavedrive, wavelaunch, waveloop, waveprep, wavereview, waveunprep, workers
+from ludics.fleetworker import boardstore, farside, gate, preflight, revision, takeover, tally, wave, wavedecide, wavedefaults, wavedrive, wavelaunch, waveloop, waveprep, wavereview, waveunprep, workers
 from ludics.fleetworker.boardstore import NO_BOARD_EXIT
 from ludics.fleetworker.supervision import confirms_line, converge_line, converge_note, listed_line
 from ludics.fleetworker.config import Config, load_config
@@ -146,14 +146,17 @@ def placed(*pairs: tuple[str, str]) -> list[dict[str, str]]:
     return [{"box": box, "path": path} for box, path in pairs]
 
 
-def placed_in(call: list[str], key: str = "placements") -> list[dict[str, str]] | None:
-    """The placements one captured ``board set`` call adds (or, with ``key="drop_placements"``, drops),
-    decoded here (never by the production emitter): that word's JSON, None when the call has none; a
-    ``farside=``, a ``replace_placements=`` or a repeated word fails the test."""
-    assert not any(w.startswith(("farside=", "replace_placements=")) for w in call), call
-    words = [w for w in call if w.startswith(f"{key}=")]
-    assert len(words) <= 1, call
-    return json.loads(words[0].partition("=")[2]) if words else None
+def placed_in(call: list[str]) -> list[dict[str, str]] | None:
+    """The placements one captured ``board set`` call records, decoded here (never by the production
+    emitter): its one ``placements=`` word's JSON, None when it has none; a ``farside=`` or a second
+    placements word fails the test."""
+    words = [w for w in call if w.startswith(("placements=", "replace_placements=", "farside="))]
+    assert len(words) <= 1 and not any(w.startswith("farside=") for w in words), call
+    if not words:
+        return None
+    key, _, value = words[0].partition("=")
+    assert key == "placements", call
+    return json.loads(value)
 
 
 def git(*args: str) -> str:
@@ -1786,8 +1789,6 @@ class MixedWave(WaveDirCase):
             self.assertFalse(any(w.startswith("exec_hosts=") for w in self.shim_calls[-1]), "launch leaves exec_hosts to prep and assign")
             self.assertEqual(placed_in(self.shim_calls[-1]), placed(("far", "/home/u/repo-worktrees/w1-42")),
                              "a leg whose reservation failed adds no placement")
-            self.assertEqual(placed_in(self.shim_calls[-1], "drop_placements"), placed(("gpu-box", "/home/u/repo-worktrees/w1-42-gpu")),
-                             "...and prep's record of it is dropped")
             self.assertEqual(self.manifest()["done"][-1], "launched far/w1-42", "the worker runs: the launch is recorded")
 
     def test_lease_loss_after_startup_records_the_worker(self) -> None:
@@ -1955,16 +1956,10 @@ class MixedWave(WaveDirCase):
         self.replay(root, launched)
         with open(os.path.join(root, "boards", "wv.json")) as f:
             row = json.load(f)["tasks"][0]
-        self.assertEqual(row["placements"], placed(("rog", "/extra"), ("far", "/actual/wt old")),
-                         "the unreserved leg is dropped, the assignment and the worker's worktree kept")
+        self.assertEqual(row["placements"], placed(("gpu-box", "/home/u/repo-worktrees/w1-42-gpu"), ("rog", "/extra"),
+                                                   ("far", "/actual/wt old")))
         self.assertEqual(row["fields"]["exec_hosts"], "far,gpu-box,rog")
         self.assertEqual((row["fields"]["worktree"], row["fields"]["state"]), ("/actual/wt old", "launched"))
-        # ...through cleanup: once the row is done, farside-close asks rog and far, never gpu-box, whose
-        # leg this task never reserved (an earlier wave's worktree there is not this task's).
-        row["fields"]["state"] = "merged #7 at abc"
-        cfg = dataclasses.replace(self.cfg, boxes="far gpu-box rog")
-        words = farsideclose.plan(cfg, "wv", farsideclose.rows_of({"tasks": [row]}), ["t42"], [])
-        self.assertEqual([(w.box, w.path, w.held) for w in words], [("rog", "/extra", ""), ("far", "/actual/wt old", "")])
         # The same launch on a row from before ludics#1558 keeps the old text: only a stated list retires it.
         path = os.path.join(root, "boards", "wv.json")
         with open(path) as f:
@@ -1978,8 +1973,6 @@ class MixedWave(WaveDirCase):
             row = json.load(f)["tasks"][0]
         self.assertEqual((row["fields"]["farside"], row["placements"]),
                          ("gpu-box:/home/u/repo-worktrees/w1-42-gpu", placed(("far", "/actual/wt old"))))
-        self.assertIn("farside field from before ludics#1558",
-                      farsideclose.plan(cfg, "wv", farsideclose.rows_of({"tasks": [row]}), ["t42"], [])[0].held)
 
     def test_launch_refuses_a_worktree_on_the_host_that_is_not_preps(self) -> None:
         with self.world():

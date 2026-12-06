@@ -40,8 +40,7 @@ string to split. ``set`` takes the reserved pair ``placements=<JSON array>``, wh
 into the array (so no write erases one another writer recorded), or ``replace_placements=<JSON
 array>``, which states the whole array (``[]``: none) and retires a row's pre-#1558 ``farside``
 text; it refuses the old key ``farside``. ``placements_field`` is the one near-side emitter of the
-union, for ``wave prep`` and ``wave launch`` alike (and of launch's ``drop_placements`` of a
-prepared leg it could not reserve); a coordinator adding a worktree by hand writes
+union, for ``wave prep`` and ``wave launch`` alike; a coordinator adding a worktree by hand writes
 the same pair, for example ``'placements=[{"box": "rog", "path": "/home/u/repo-worktrees/w-1-gpu"}]'``,
 and repairs or corrects a row with ``replace_placements``. ``place_key`` is the one comparison of
 two placements (prep's collision check and farside-close's live-row gate), and ``row_placements``
@@ -148,14 +147,12 @@ def row_placements(row: Any) -> list[tuple[str, str]]:
     return ([(host, worktree)] if host and worktree else []) + boardstore.placements_of(row)
 
 
-def placements_field(pairs: list[tuple[str, str]], key: str = "placements") -> str:
-    """THE PLACEMENTS' one emitter (the header): the ``<key>=<JSON array>`` pair a ``board set`` word
-    carries (``placements``, or launch's ``drop_placements``), each pair through the store's own
-    constructor first (ValueError on a pair outside its shape)."""
-    if key not in boardstore.PLACEMENT_PAIRS:
-        raise ValueError(f"{key} is no reserved placements pair")
+def placements_field(pairs: list[tuple[str, str]]) -> str:
+    """THE PLACEMENTS' one emitter (the header): the ``placements=<JSON array>`` pair a ``board set``
+    word carries, each pair through the store's own constructor first (ValueError on a pair outside
+    its shape)."""
     placed = boardstore.placements_ok([{"box": box, "path": path} for box, path in pairs])
-    return f"{key}=" + json.dumps(placed, ensure_ascii=False, separators=(",", ":"))
+    return "placements=" + json.dumps(placed, ensure_ascii=False, separators=(",", ":"))
 
 
 def fields_of(words: list[str], action: str) -> list[list[str]]:
