@@ -5757,7 +5757,7 @@ test_runner_runs_each_shard_part_once() {
   # every malformed or impossible value, and a shard beside a named case, is refused with exit 1
   # before any fake runs.
   local tag="sh$$" copy="$TEST_ROOT/$COPY_DIR" out="$TEST_ROOT/copy.out" record="$TEST_ROOT/ran"
-  local fakes="$TEST_ROOT/fakes.sh" patched rc n i before after want got value
+  local fakes="$TEST_ROOT/fakes.sh" patched rc n i before after want got part value
   local names="fake_shard_case_a fake_shard_case_b fake_shard_case_c fake_shard_case_d fake_shard_case_e"
   copy_runner "$copy" "$tag"
   {
@@ -5782,6 +5782,11 @@ test_runner_runs_each_shard_part_once() {
       [ "$rc" -eq 0 ] || fail "part $i of $n exited $rc, expected 0: $(cat "$out")"
       after=$(wc -l <"$record")
       [ $((after - before)) -ge 1 ] || fail "part $i of $n ran no case: $(cat "$out")"
+      # Every Nth case from the Ith, not a contiguous run: the dealing is what spreads TESTS's
+      # slow runner self-cases at its end over the parts (local review).
+      got=$(tail -n "+$((before + 1))" "$record" | sort)
+      part=$(k=0; for value in $names; do [ $((k % n)) -ne "$i" ] || printf '%s unset\n' "$value"; k=$((k + 1)); done)
+      [ "$got" = "$part" ] || fail "part $i of $n ran $(printf '%s\n' "$got" | tr '\n' ' ')- not the cases whose place leaves $i over $n"
       grep -qx "PASS: part $i of $n of the post-merge cleanup states ($((after - before)) of 5 cases in [0-9]*s, -j 1)" "$out" ||
         fail "part $i of $n did not close on its part and its count of the cases it ran: $(cat "$out")"
       i=$((i + 1))
