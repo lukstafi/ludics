@@ -33,21 +33,22 @@ task, its host's or a leg's, that another row records (``agent_host=`` with ``wo
 ``farside=<box>:<path>`` word): one comparison of placements, whatever the legs are named or the
 wave file says now (it may have changed between two preps; the board keeps what each made). A
 placement's key is the box's fleet name (``transport.fleet_name``: ``local`` is this box) and the
-path ``os.path.normpath``-ed, NFC-normalized and case-folded. The boundary is fail-closed at both
-ends rather than a canonicalization of every spelling, one rule (``canonical``: ``os.path.normpath``
-leaves the path as it is, no leading ``//``, Unicode NFC) on both sides. On this task's side, prep
-refuses a checkout (the host's or a leg's) that is not canonical, and a leg worktree the board
-cannot keep as one ``farside=`` word (``boardstore.placement_word``: whitespace in it). On the
-board's side, a row's worktrees are read under the writers' contract (``placements``:
-``farside=none`` is no leg, and a word is ``<box>:<path>``, a Windows ``win:C:/src`` too); only a
-placement on one of this task's boxes is read at all, so an unrelated row never stops a prep; and
-one there whose path is not canonical, or is the colon-less tail of a path with a blank, refuses,
-since it cannot be read unambiguously. Paths are not ``realpath``-ed (most are another box's, and a
-symlink there cannot be read here). Past the boundary: a path with a blank that an older prep
-split into words that each read as a canonical ``<box>:<path>`` (``mac:/srv/team mac:/repo-worktrees/...``)
-is compared as those words. Only a board started under the prep before ludics#1491 and continued
-across the upgrade can hold one, since this prep refuses a leg checkout with a blank; no prep
-manifest is read to recover it.
+path NFC-normalized, its leading slashes collapsed to one, ``os.path.normpath``-ed and case-folded,
+one key for recorded and proposed paths alike (``place``), so a trailing ``/``, a ``//`` root or an
+NFD spelling a writer recorded (``execution assign`` keeps a checkout as given) compares equal to
+the same directory. What prep itself proposes it spells one way: it refuses a checkout (the host's
+or a leg's) that is not canonical (``canonical``: ``os.path.normpath`` leaves it as it is, no
+leading ``//``, Unicode NFC), and a leg worktree the board cannot keep as one ``farside=`` word
+(``boardstore.placement_word``: whitespace in it). A row's worktrees are read under the writers'
+contract (``placements``: ``worktree=`` whole, ``farside=none`` no leg, each other word
+``<box>:<path>``, a Windows ``win:C:/src`` too), and only a placement on one of this task's boxes
+is read at all, so an unrelated row never stops a prep. The one refusal on the board's side is a
+placement that cannot be recovered there: the colon-less tail of a path with a blank that the prep
+before ludics#1491 split. Paths are not ``realpath``-ed (most are another box's, and a symlink there
+cannot be read here). Past the boundary: a path with a blank that the older prep split into words
+that each read as ``<box>:<path>`` (``mac:/srv/team mac:/repo-worktrees/...``) is compared as those
+words. Only a board started under that prep and continued across the upgrade can hold one, since
+this prep refuses a leg checkout with a blank; no prep manifest is read to recover it.
 
 THE WORKER'S KIND AND HOST (a mixed wave). ``--profile <name>`` gives the task one of the wave
 file's ``profiles`` in place of the wave's own transport and kind, and ``--host <box>`` puts a CLI
@@ -858,8 +859,9 @@ def check_board(cfg: Config, prep: Prep) -> None:
                           " nothing made") from None
 
     def place(box: str, path: str) -> tuple[str, str]:
-        """THE STAGE's one comparison key: the fleet name, and the path normalized and case-folded."""
-        return fleet_name(cfg, box), unicodedata.normalize("NFC", os.path.normpath(path)).casefold()
+        """THE STAGE's one comparison key, for recorded and proposed paths alike: the fleet name, and the
+        path NFC-normalized, its leading slashes collapsed to one, ``normpath``-ed and case-folded."""
+        return fleet_name(cfg, box), os.path.normpath(re.sub(r"\A/+", "/", unicodedata.normalize("NFC", path))).casefold()
 
     if isinstance(doc, dict):
         # THE STAGE (the header): another task's worker or worktree is this one's too.
@@ -880,10 +882,10 @@ def check_board(cfg: Config, prep: Prep) -> None:
             for box, path, word in placements(got):
                 if fleet_name(cfg, box) not in hosts:
                     continue  # another box's placement: read and compared only on its own box
-                if not path or not canonical(path):
+                if not path:
                     raise Stop(1, f"WAVE PREP REFUSED {prep.task}: task {other}'s row records {shlex.quote(word)} on {box},"
-                                  " which is no canonical <box>:<path>, so its worktree there cannot be read unambiguously"
-                                  " (a row from before ludics#1491): fix that row; nothing made")
+                                  " the colon-less tail of a path with a blank, so its worktree there cannot be read"
+                                  " unambiguously (a row from before ludics#1491): fix that row; nothing made")
                 if place(box, path) in mine:
                     raise Stop(1, f"WAVE PREP REFUSED {prep.task}: the worktree {shlex.quote(path)} on {box} is task {other}'s"
                                   f" on the board of {prep.wave.wave}: give this task another --stage; nothing made")

@@ -718,24 +718,36 @@ class Prep(WaveDirCase):
                 self.assertEqual(self.shim_calls, [], out)
                 self.assertFalse(os.path.lexists(staged), out)
         self.cfg = held_cfg
-        # A row from before ludics#1491 on this task's box that cannot be read unambiguously refuses: the tail of
-        # a leg path with a blank, or a path that is not canonical there.
+        # A recorded placement on this task's box compares under one key whatever its writer's spelling (a
+        # trailing /, a // root, NFD: execution assign keeps a checkout as given): an equivalent spelling of
+        # the proposed worktree refuses...
         self.write("tasks/t42c.md", "# Task @@T@@: @@ISSUE@@\n")
-        for farside, word in (("mac:/srv/team repo-worktrees/w1-42-cpu", "farside word repo-worktrees/w1-42-cpu"),
-                              ("mac://srv/repo-worktrees/w1-42-cpu", "farside word mac://srv/repo-worktrees/w1-42-cpu")):
+        wt = os.path.join(self.dir, "repo-worktrees", "w1-42-y")
+        for farside in (f"mac:{wt}/", f"mac:/{wt}", f"mac:{wt.upper()}/./"):
             board = {"tasks": [{"task": "t42", "fields": {"worker": "w1-42", "agent_host": "far", "farside": farside}}]}
             with self.subTest(farside=farside), self.world(board=board):
                 rc, out, _ = self.prep("t42c", "--issue", "42", "--stage", "y", "--base", "main")
                 self.assertEqual(rc, 1)
-                self.assertIn(f"WAVE PREP REFUSED t42c: task t42's row records {shlex.quote(word)} on mac, which is no canonical"
-                              " <box>:<path>", out)
+                self.assertIn(f"WAVE PREP REFUSED t42c: the worktree {shlex.quote(farside[4:])} on mac is task t42's", out)
                 self.assertEqual(self.shim_calls, [], out)
-        # ...while what the writers record on other boxes stops nothing: a legless launch's farside=none beside a
-        # worktree with a blank (wavelaunch.py), a Windows checkout (assign.py), the same old tail on another box.
-        unrelated = [{"worker": "w1-50", "agent_host": "far", "worktree": "/srv/team repo-worktrees/w1-50", "farside": "none"},
+        # ...and the one placement that cannot be recovered there, the colon-less tail of a path with a blank
+        # an older prep split, refuses too.
+        board = {"tasks": [{"task": "t42", "fields": {"worker": "w1-42", "agent_host": "far",
+                                                       "farside": "mac:/srv/team repo-worktrees/w1-42-cpu"}}]}
+        with self.world(board=board):
+            rc, out, _ = self.prep("t42c", "--issue", "42", "--stage", "y", "--base", "main")
+        self.assertEqual(rc, 1)
+        self.assertIn("WAVE PREP REFUSED t42c: task t42's row records 'farside word repo-worktrees/w1-42-cpu' on mac, the colon-less"
+                      " tail of a path with a blank", out)
+        self.assertEqual(self.shim_calls, [], out)
+        # What the writers record stops nothing unrelated: on this task's own box, a trailing /, a // root and an
+        # NFD spelling of other directories; on other boxes, a legless launch's farside=none beside a worktree
+        # with a blank (wavelaunch.py), a Windows checkout (assign.py), the same old tail.
+        unrelated = [{"worker": "w1-49", "agent_host": "far", "farside": "mac:/srv/build/ mac://Users/shared/build mac:/Users/shared/cafe\u0301"},
+                     {"worker": "w1-50", "agent_host": "far", "worktree": "/srv/team repo-worktrees/w1-50", "farside": "none"},
                      {"worker": "w1-51", "agent_host": "far", "worktree": "/home/u/repo-worktrees/w1-51", "farside": "win:C:/src/repo"},
                      {"worker": "w1-52", "agent_host": "far", "farside": "far:/srv/team repo-worktrees/w1-52-cpu"}]
-        board = {"tasks": [{"task": f"t{50 + i}", "fields": fields} for i, fields in enumerate(unrelated)]}
+        board = {"tasks": [{"task": f"t{49 + i}", "fields": fields} for i, fields in enumerate(unrelated)]}
         with self.world(board=board):
             rc, out, err = self.prep("t42c", "--issue", "42", "--stage", "y", "--base", "main")
         self.assertEqual(rc, 0, out + err)
