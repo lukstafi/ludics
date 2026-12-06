@@ -429,6 +429,16 @@ class Shards(unittest.TestCase):
         self.assertEqual(lines[-2:], ["", f"{again}ends: 0 failing"])
         self.assertFalse(any("failing test:" in line for line in lines))
         self.assertEqual(shards._one_line("a\\b c\x1c"), "a\\\\b\\u2028c\\x1c")
+        for argv in (["--token", "0123456789abcdef", "--all"], ["--token", "0123456789ABCDEF", "--modules", "m"],
+                     ["--token", "0123", "--modules", "m"]):
+            with self.subTest(argv=argv), contextlib.redirect_stderr(io.StringIO()), \
+                    self.assertRaises(SystemExit) as exited:
+                shards.main(argv)
+            self.assertEqual(exited.exception.code, 2)
+        with mock.patch.object(shards.unittest, "TestLoader", Loader), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as given:
+            self.assertEqual(shards.main(["--token", "0123456789abcdef", "--modules", "passing"]), 0)
+        self.assertIn("run-python-tests.py: unittest run 0123456789abcdef ends: 0 failing", given.getvalue())
 
     def test_what_the_last_fixture_prints_lands_inside_the_run(self):
         """#1536: stdout to a file is block-buffered, and the last module's teardown runs after
@@ -602,9 +612,16 @@ class Shards(unittest.TestCase):
             self.assertIn("-B", cmd)
             self.assertIn("-X", cmd)
             self.assertIn("utf8", cmd)
-        self.assertIn("Python shard 0/3: 1 modules", stdout.getvalue())
-        self.assertIn("Python shard 1/3: 2 modules", stdout.getvalue())
-        self.assertIn("Python shard 2/3: 1 modules", stdout.getvalue())
+        # #1536: each shard's header names the report token its child runs under, a fresh one each.
+        tokens = [cmd[cmd.index("--token") + 1] for cmd in calls]
+        self.assertEqual(len(set(tokens)), 3)
+        for token in tokens:
+            self.assertRegex(token, r"^[0-9a-f]{16}$")
+        self.assertEqual(
+            [line for line in stdout.getvalue().splitlines() if line.startswith("Python shard ")],
+            [f"Python shard 0/3: 1 modules, run {tokens[0]}", f"Python shard 1/3: 2 modules, run {tokens[1]}",
+             f"Python shard 2/3: 1 modules, run {tokens[2]}"],
+        )
         self.assertIn("All 3 Python shards passed (4 modules, 4.5s)", stdout.getvalue())
 
         # Bad cuts refuse before spawning any child process.
@@ -632,8 +649,9 @@ class Shards(unittest.TestCase):
                 ["--modules", "b"],
                 ["--modules", "c"],
             ])
-            self.assertIn("shard 1/3 failed", stderr.getvalue())
-            self.assertIn("shard 2/3 failed", stderr.getvalue())
+            tokens = [cmd[cmd.index("--token") + 1] for cmd in calls]
+            self.assertRegex(stderr.getvalue(), rf"(?m)^run-python-tests\.py: shard 1/3 failed \(exit -?[0-9]+\), run {tokens[1]}$")
+            self.assertIn(f"run-python-tests.py: shard 2/3 failed (exit 2), run {tokens[2]}\n", stderr.getvalue())
             self.assertIn(f"2 of 3 shards failed (2.0s): 1/3 (exit {expected_rc}), 2/3 (exit 2)", stderr.getvalue())
 
         # --all and --modules reject incompatible flags and invalid module names.

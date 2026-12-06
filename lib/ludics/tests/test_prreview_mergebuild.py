@@ -453,22 +453,30 @@ class Log(unittest.TestCase):
                 self.assertEqual((rest, failing, closed), (lines, Counter(), 0))
         self.assertEqual(scopes([begin, "x", begin, fail, ends.format(1)]), ([begin, "x"], Counter({(key, test): 1}), 1),
                          "a run whose token begins again first is no run; the later one closes")
-        dead = mergebuild._runner_scopes([begin, "Fatal Python error: Aborted", "run-python-tests.py: shard 0/2 failed (exit 1)"])  # pyright: ignore[reportPrivateUsage]
+        tok, oth = "0123456789abcdef", "fedcba9876543210"
+        failed0, failed1 = "run-python-tests.py: shard 0/2 failed (exit 1)", "run-python-tests.py: shard 1/2 failed (exit 1)"
+        dead = mergebuild._runner_scopes([  # pyright: ignore[reportPrivateUsage]
+            f"Python shard 0/2: 12 modules, run {tok}", begin, "Fatal Python error: Aborted", f"{failed0}, run {tok}",
+            "run-python-tests.py: shard 0/2 failed (exit 1)",
+        ])
         self.assertEqual(dead.literal(), Counter({
+            ("shard", "Python shard 0/2: 12 modules, run <token>"): 1,
             ("run", "run-python-tests.py: unittest run <token> begins"): 1, ("", "Fatal Python error: Aborted"): 1,
-            ("", "run-python-tests.py: shard 0/2 failed (exit 1)"): 1,
-        }), "an unclosed run's markers compare with the token masked; a shard line after no run, literally")
+            ("shard", f"{failed0}, run <token>"): 1, ("", failed0): 1,
+        }), "with no closed run of its token, a record compares as its line, the token masked; a record"
+            " without a token is a line")
         runs = mergebuild._runner_scopes([  # pyright: ignore[reportPrivateUsage]
-            "Python shard 0/2: 12 modules", begin, fail, ends.format(1), "run-python-tests.py: shard 0/2 failed (exit 1)",
-            "Python shard 1/2: 4 modules", "x", f"{other}begins", f"{other}ends: 0 failing", "run-python-tests.py: shard 1/2 failed (exit 1)",
+            f"Python shard 0/2: 12 modules, run {tok}", "startup banner", begin, fail, erred, ends.format(2), "cleanup",
+            f"{failed0}, run {tok}", f"Python shard 1/2: 4 modules, run {oth}", f"{other}begins", f"{other}ends: 0 failing",
+            "shutdown", f"{failed1}, run {oth}",
         ])
         self.assertEqual(runs.literal(), Counter({
-            ("count", "Python shard 0/2: <modules> modules"): 1,
-            ("shard", f"run-python-tests.py: shard 0/2 failed (exit 1) [its run: {test}]"): 1,
-            ("", "Python shard 1/2: 4 modules"): 1, ("", "x"): 1,
-            ("shard", "run-python-tests.py: shard 1/2 failed (exit 1) [its run: 0 failing]"): 1,
-        }), "a header right before a closed run is masked, a shard line right after one keyed by its tests")
-        self.assertEqual(runs.breaks, frozenset({1, 4}))
+            ("count", "Python shard 0/2: <modules> modules, run <token>"): 1, ("", "startup banner"): 1, ("", "cleanup"): 1,
+            ("shard", f"{failed0}: {test}"): 1, ("shard", f"{failed0}: {error}"): 1,
+            ("count", "Python shard 1/2: <modules> modules, run <token>"): 1, ("", "shutdown"): 1,
+            ("shard", f"{failed1}: no failing test"): 1,
+        }), "a shard's records key by the closed run their token names, wherever they stand")
+        self.assertEqual(runs.breaks, frozenset({2, 5}))
         evidence = mergebuild._failure_evidence  # pyright: ignore[reportPrivateUsage]
         detail = "      new diagnostic"
         split = mergebuild._runner_scopes(["FAIL  check", begin, ends.format(0), detail])  # pyright: ignore[reportPrivateUsage]
@@ -478,6 +486,10 @@ class Log(unittest.TestCase):
         key_of = mergebuild._literal  # pyright: ignore[reportPrivateUsage]
         self.assertEqual(key_of("Python shard 0/8: 12 modules"), ("", "Python shard 0/8: 12 modules"),
                          "outside the runner's reports, a shard header is a line")
+        for near_miss in (f"Python shard 0/2: 12 modules, run {tok.upper()}", f"Python shard 0/2: 12 modules, run {tok} ",
+                          f"{failed0}, run {tok[:15]}"):
+            self.assertEqual(mergebuild._runner_scopes([near_miss, begin, ends.format(0)]).key(0, near_miss),  # pyright: ignore[reportPrivateUsage]
+                             (("", near_miss),))
 
     def test_overrun_keeps_middle_diagnostics(self) -> None:
         with tempfile.NamedTemporaryFile() as handle:
@@ -1493,13 +1505,29 @@ class BaseAlone(Repo):
     RUNNER = str(Path(__file__).resolve().parents[3] / "scripts" / "run-python-tests.py")
     tokens = 0
 
-    def runner_run(self, report: list[str], failing: list[str]) -> list[str]:
-        """One delimited unittest run, a fresh token: ``report`` stands for unittest's output."""
+    def token(self) -> str:
         BaseAlone.tokens += 1
-        mark = f"run-python-tests.py: unittest run {BaseAlone.tokens:016x} "
+        return f"{BaseAlone.tokens:016x}"
+
+    def runner_run(self, report: list[str], failing: list[str], token: str | None = None) -> list[str]:
+        """One delimited unittest run: ``report`` stands for unittest's output."""
+        mark = f"run-python-tests.py: unittest run {token or self.token()} "
         return [
             f"{mark}begins", *report, "", *(f"{mark}failing test: {line}" for line in failing),
             f"{mark}ends: {len(failing)} failing",
+        ]
+
+    def shard(
+        self, index: int, modules: int, report: list[str], failing: list[str], *,
+        before: list[str] | None = None, after: list[str] | None = None, failed: bool | None = None,
+    ) -> list[str]:
+        """Shard ``index`` of 2 as run-python-tests.py --all prints it: its header and failure line
+        name its child's run by token; ``before``/``after``, the child's startup/shutdown output."""
+        token = self.token()
+        return [
+            f"Python shard {index}/2: {modules} modules, run {token}", *(before or []),
+            *self.runner_run(report, failing, token), *(after or []),
+            *([f"run-python-tests.py: shard {index}/2 failed (exit 1), run {token}"] if (bool(failing) if failed is None else failed) else []),
         ]
 
     def runner_logs(self, merge: list[str], base: list[str] | None = None) -> str:
@@ -1516,15 +1544,15 @@ class BaseAlone(Repo):
     SHARED = "FAIL AssertionError ludics.tests.test_x.T.test_shared"
     SECOND = "FAIL AssertionError ludics.tests.test_y.Y.test_two"  # a second shard the base fails too
 
-    def shard_zero(self, *, added: bool, failing: list[str] | None = None, nested: list[str] | None = None) -> list[str]:
-        """Shard 0 of run-python-tests.py --all failing test_shared; ``added``: the PR's test, its
-        new module and a docstring line, shifted traceback lines, another message, another tally."""
+    def zero_report(self, *, added: bool, nested: list[str] | None = None) -> list[str]:
+        """Shard 0's unittest output, failing test_shared; ``added``: the PR's test, its new module and
+        a docstring line, shifted traceback lines, another message, another tally."""
         new = [
             "test_new (ludics.tests.test_new.N.test_new)", "A docstring the PR wrote. ... ok", *(nested or []),
             "--- 0.020s: ludics.tests.test_new",
         ] if added else []
         line = 19 if added else 12
-        report = [
+        return [
             *new, "test_shared (ludics.tests.test_x.T.test_shared) ... FAIL",
             f"--- {'1.250' if added else '0.412'}s: ludics.tests.test_x", "", "=" * 70,
             "FAIL: test_shared (ludics.tests.test_x.T.test_shared)", "-" * 70,
@@ -1533,30 +1561,29 @@ class BaseAlone(Repo):
             f"AssertionError: {'/tmp/tmpq81 != 2' if added else '/tmp/tmpz0c != 2'}", "", "-" * 70,
             f"Ran {3 if added else 2} tests in {'1.270' if added else '0.412'}s", "", "FAILED (failures=1)",
         ]
-        return [
-            f"Python shard 0/2: {2 if added else 1} modules",
-            *self.runner_run(report, [self.SHARED] if failing is None else failing),
-            "run-python-tests.py: shard 0/2 failed (exit 1)",
-        ]
+
+    def shard_zero(
+        self, *, added: bool, failing: list[str] | None = None, nested: list[str] | None = None,
+        before: list[str] | None = None, after: list[str] | None = None,
+    ) -> list[str]:
+        return self.shard(0, 2 if added else 1, self.zero_report(added=added, nested=nested),
+                          [self.SHARED] if failing is None else failing, before=before, after=after)
 
     def shard_one(self) -> list[str]:
         report = ["test_two (ludics.tests.test_y.Y.test_two) ... FAIL", "Ran 1 test in 0.100s", "", "FAILED (failures=1)"]
-        return [
-            "Python shard 1/2: 3 modules", *self.runner_run(report, [self.SECOND]),
-            "run-python-tests.py: shard 1/2 failed (exit 1)",
-        ]
+        return self.shard(1, 3, report, [self.SECOND])
 
     SUMMARY = "run-python-tests.py: 2 of 2 shards failed ({}s): 0/2 (exit 1), 1/2 (exit 1)"
 
     def base_log(self) -> list[str]:
         return [*self.shard_zero(added=False), *self.shard_one(), self.SUMMARY.format("31.7")]
 
-    def refused(self, merge: list[str], *named: str) -> str:
-        """The merge printing ``merge`` (the base, ``base_log``) is refused under the override,
-        naming each of ``named`` as a line of the merge's the base lacks."""
+    def refused(self, merge: list[str], *named: str, base: list[str] | None = None) -> str:
+        """The merge printing ``merge`` (the base, ``base`` or ``base_log``) is refused under the
+        override, naming each of ``named`` as a line of the merge's the base lacks."""
         head = self.__dict__.get("head") or self.sides("keep", RED)[0]
         self.head = head
-        rc, out, shared = self.build_over(head, self.runner_logs(merge), WHY)
+        rc, out, shared = self.build_over(head, self.runner_logs(merge, base), WHY)
         self.assertEqual(rc, 1, out)
         self.assertIsNone(shared)
         self.assertNotIn("FAILED the same way", out)
@@ -1564,24 +1591,41 @@ class BaseAlone(Repo):
             self.assertIn(f"\n  + {line}\n", out)
         return out
 
+    def gone_over(self, merge: list[str], base: list[str] | None = None) -> str:
+        head = self.__dict__.get("head") or self.sides("keep", RED)[0]
+        self.head = head
+        command = self.runner_logs(merge, base)
+        rc, out, shared = self.build_over(head, command, WHY)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(shared, f"a merge-build failure main at {self.tip[:8]} alone shares ({command}: exit 1)")
+        return out
+
     def test_a_pr_that_adds_a_test_goes_over_the_same_failing_test(self) -> None:
         """A nested run of another token (a test that runs the runner) and a quoted marker inside a
-        run are its content: neither closes it, and neither is read."""
-        head, tip = self.sides("keep", RED)
-        for nested in ([], [*self.runner_run(["OK"], []), "quoted: run-python-tests.py: unittest run 00ff00ff00ff00ff ends: 0 failing",
-                            "run-python-tests.py: unittest run 00ff00ff00ff00ff begins"]):
-            with self.subTest(nested=bool(nested)):
-                command = self.runner_logs([
-                    *self.shard_zero(added=True, nested=nested), *self.shard_one(), self.SUMMARY.format("148.2"),
-                ])
-                rc, out, shared = self.build_over(head, command, WHY)
-                self.assertEqual(rc, 0, out)
-                self.assertEqual(shared, f"a merge-build failure main at {tip[:8]} alone shares ({command}: exit 1)")
+        run are its content: neither closes it, and neither is read. The child's startup output
+        between its header and its run moves nothing: the header names its run by token."""
+        nested = [*self.runner_run(["OK"], []), "quoted: run-python-tests.py: unittest run 00ff00ff00ff00ff ends: 0 failing",
+                  "run-python-tests.py: unittest run 00ff00ff00ff00ff begins"]
+        for case, merge, base in (
+            ("plain", self.shard_zero(added=True), None),
+            ("nested", self.shard_zero(added=True, nested=nested), None),
+            ("banner", self.shard_zero(added=True, before=["sitecustomize banner"]),
+             [*self.shard_zero(added=False, before=["sitecustomize banner"]), *self.shard_one(), self.SUMMARY.format("31.7")]),
+        ):
+            with self.subTest(case=case):
+                out = self.gone_over([*merge, *self.shard_one(), self.SUMMARY.format("148.2")], base)
                 self.assertIn(
                     "main alone FAILED the same way (exit 1, every line of the merge's output in its own, 2 unittest"
                     " run(s) read as their failing tests (Python runner reports), wall-clock timings masked (Timings),"
                     " shard module counts masked (Python runner reports))", out, "the verdict says what it read",
                 )
+
+    def test_a_pr_that_fixes_one_of_two_shared_failures_goes_over_the_other(self) -> None:
+        """Per shard, each failing test of the merge's needs a witness in the base's: a base shard
+        may fail more."""
+        both = [self.SHARED, "FAIL AssertionError ludics.tests.test_x.T.test_also"]
+        base = [*self.shard_zero(added=False, failing=both), *self.shard_one(), self.SUMMARY.format("31.7")]
+        self.gone_over([*self.shard_zero(added=True), *self.shard_one(), self.SUMMARY.format("148.2")], base)
 
     def test_another_failing_test_is_refused_beside_an_added_one(self) -> None:
         """The negative control: the same tally of failures, another test or another class."""
@@ -1589,43 +1633,55 @@ class BaseAlone(Repo):
             with self.subTest(failing=failing):
                 out = self.refused(
                     [*self.shard_zero(added=True, failing=[failing]), *self.shard_one(), self.SUMMARY.format("148.2")],
-                    failing,
+                    failing, f"run-python-tests.py: shard 0/2 failed (exit 1): {failing}",
                 )
                 self.assertIn("not the same way: 2 line(s) of the merge's output are not in main's", out)
-                self.assertIn(f"\n  + run-python-tests.py: shard 0/2 failed (exit 1) [its run: {failing}]\n", out)
+
+    def test_a_shared_failure_in_another_shard_is_no_witness(self) -> None:
+        """The base fails test_shared in shard 1; the merge fails it in shard 0."""
+        report = ["Ran 1 test in 0.100s", "", "FAILED (failures=1)"]
+        base = [*self.shard(0, 1, ["OK"], [], failed=False), *self.shard(1, 3, report, [self.SHARED]),
+                "run-python-tests.py: 1 of 2 shards failed (31.7s): 1/2 (exit 1)"]
+        merge = [*self.shard(0, 1, report, [self.SHARED]), *self.shard(1, 3, ["OK"], [], failed=False),
+                 "run-python-tests.py: 1 of 2 shards failed (31.7s): 0/2 (exit 1)"]
+        self.refused(merge, f"run-python-tests.py: shard 0/2 failed (exit 1): {self.SHARED}", base=base)
 
     def test_a_shard_that_dies_after_the_shared_red_is_refused(self) -> None:
         """The watchdog exits 1 with no end line, so the overall status is the same: the dead
-        run does not close, its lines compare literally, and its shard's failure line is the merge's."""
-        dead = self.runner_run(["test_two (ludics.tests.test_y.Y.test_two) ... ok", "Fatal Python error: Aborted"], [])[:3]
+        run does not close, its lines compare literally, and so does its shard's failure line."""
+        token = self.token()
+        dead = self.runner_run(["test_two (ludics.tests.test_y.Y.test_two) ... ok", "Fatal Python error: Aborted"], [], token)[:3]
         self.refused(
-            [*self.shard_zero(added=True), "Python shard 1/2: 3 modules", *dead,
-             "run-python-tests.py: shard 1/2 failed (exit 1)", self.SUMMARY.format("148.2")],
+            [*self.shard_zero(added=True), f"Python shard 1/2: 3 modules, run {token}", *dead,
+             f"run-python-tests.py: shard 1/2 failed (exit 1), run {token}", self.SUMMARY.format("148.2")],
             "run-python-tests.py: unittest run <token> begins", "Fatal Python error: Aborted",
-            "run-python-tests.py: shard 1/2 failed (exit 1)",
+            "run-python-tests.py: shard 1/2 failed (exit 1), run <token>", "Python shard 1/2: 3 modules, run <token>",
         )
 
     def test_a_shard_that_dies_before_another_run_is_refused(self) -> None:
         """The dead run is not closed by the next shard's end line, another token's."""
-        dead = self.runner_run(["test_shared (ludics.tests.test_x.T.test_shared) ... FAIL", "Fatal Python error: Aborted"], [])[:3]
+        token = self.token()
+        dead = self.runner_run(["test_shared (ludics.tests.test_x.T.test_shared) ... FAIL", "Fatal Python error: Aborted"], [], token)[:3]
         self.refused(
-            ["Python shard 0/2: 2 modules", *dead, "run-python-tests.py: shard 0/2 failed (exit 1)", *self.shard_one(),
-             self.SUMMARY.format("148.2")],
-            "Fatal Python error: Aborted", "run-python-tests.py: shard 0/2 failed (exit 1)",
+            [f"Python shard 0/2: 2 modules, run {token}", *dead, f"run-python-tests.py: shard 0/2 failed (exit 1), run {token}",
+             *self.shard_one(), self.SUMMARY.format("148.2")],
+            "Fatal Python error: Aborted", "run-python-tests.py: shard 0/2 failed (exit 1), run <token>",
         )
 
     def test_a_shard_failing_without_its_failing_test_is_refused(self) -> None:
-        """Every other line is the base's (shard 1 fails test_two on both sides): shard 0's child
-        exited 1 before its run began, or after a run that reported no failing test."""
+        """Every other line is the base's (shard 1 fails test_two on both sides, the shutdown output
+        is the same): shard 0's child exited 1 before its run began, or after a run that reported no
+        failing test, wherever its failure line stands."""
+        base = [*self.shard_zero(added=False, after=["cleanup"]), *self.shard_one(), self.SUMMARY.format("31.7")]
+        token = self.token()
         for merge, named in (
-            (["Python shard 0/2: 1 modules", "run-python-tests.py: shard 0/2 failed (exit 1)"],
-             "run-python-tests.py: shard 0/2 failed (exit 1)"),
-            (["Python shard 0/2: 1 modules", *self.runner_run(["Ran 2 tests in 0.412s", "", "OK"], []),
-              "run-python-tests.py: shard 0/2 failed (exit 1)"],
-             "run-python-tests.py: shard 0/2 failed (exit 1) [its run: 0 failing]"),
+            ([f"Python shard 0/2: 1 modules, run {token}", f"run-python-tests.py: shard 0/2 failed (exit 1), run {token}"],
+             "run-python-tests.py: shard 0/2 failed (exit 1), run <token>"),
+            (self.shard(0, 1, ["Ran 2 tests in 0.412s", "", "OK"], [], after=["cleanup"], failed=True),
+             "run-python-tests.py: shard 0/2 failed (exit 1): no failing test"),
         ):
             with self.subTest(named=named):
-                self.refused([*merge, *self.shard_one(), self.SUMMARY.format("148.2")], named)
+                self.refused([*merge, *self.shard_one(), self.SUMMARY.format("148.2")], named, base=base)
 
     def test_a_run_whose_count_is_not_its_summary_is_not_read_as_one(self) -> None:
         merge = self.shard_zero(added=True)
@@ -1640,14 +1696,8 @@ class BaseAlone(Repo):
         self.assertIn("--override goes over only a failure both builds show", out)
 
     def test_a_shard_header_outside_a_run_compares_literally(self) -> None:
-        """No runner run, no mask: a log of the header alone compares as before #1536."""
-        head, _ = self.sides("keep", RED)
-        rc, out, shared = self.build_over(
-            head, self.runner_logs(["Python shard 0/1: 3 modules"], ["Python shard 0/1: 2 modules"]), WHY,
-        )
-        self.assertEqual(rc, 1, out)
-        self.assertIsNone(shared)
-        self.assertIn("\n  + Python shard 0/1: 3 modules\n", out)
+        """No runner run, no mask: a header without its run's token compares as before #1536."""
+        self.refused(["Python shard 0/1: 3 modules"], "Python shard 0/1: 3 modules", base=["Python shard 0/1: 2 modules"])
 
     def fixture_modules(self, side: str, files: dict[str, str]) -> str:
         root = os.path.join(self.dir, "fixtures", side)

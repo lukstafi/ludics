@@ -36,11 +36,16 @@ Imports/load_tests are not timed.
 Failing-test summary (#1536): every unittest run (--shard, or each --all child via --modules)
 is delimited on unittest's stream, stderr, for ship-pr's merge build, which compares a red
 the base shares by it (lib/ludics/prreview/mergebuild.py, THE BASE ALONE). <token> is 16
-random lowercase hex digits, new for each run, so a run's lines are told from a nested run's
-(a test that runs this script) and from a quoted marker:
+lowercase hex digits, new for each run, so a run's lines are told from a nested run's (a test
+that runs this script) and from a quoted marker:
   run-python-tests.py: unittest run <token> begins                 (before loading)
   run-python-tests.py: unittest run <token> failing test: <KIND> <class> <id>
   run-python-tests.py: unittest run <token> ends: <N> failing
+A shard's own records name its run's token: --all draws one per shard, prints it in the
+shard's header and failure line, and passes it to the child as --token; --shard does the same
+in process:
+  Python shard <i>/<n>: <M> modules, run <token>
+  run-python-tests.py: shard <i>/<n> failed (exit <status>), run <token>
 The failing-test lines are sorted, one per failure, and noted when unittest reports it (a
 subtest's parameters as they were then); N is unittest's count of failures, errors and
 unexpected successes. KIND is FAIL, ERROR or UNEXPECTED-SUCCESS; <class> is the exception's
@@ -325,10 +330,10 @@ class _Outcomes(unittest.TextTestResult):
         super().addUnexpectedSuccess(test)
 
 
-def run_modules(selected: list[str]):
+def run_modules(selected: list[str], token: str | None = None):
     # The run's report is delimited for a reader of the log (the module docstring's summary):
     # the begin line precedes loading, so a failed import is inside, as an ERROR.
-    mark = RUN_MARK.format(secrets.token_hex(8))
+    mark = RUN_MARK.format(token or secrets.token_hex(8))
     sys.stdout.flush()
     print(f"{mark}begins", file=sys.stderr, flush=True)
     loader = unittest.TestLoader()
@@ -409,14 +414,16 @@ def run_all_shards(
     failures: list[tuple[str, int]] = []
     for index, selected in enumerate(slices):
         shard = f"{index}/{total}"
-        print(f"Python shard {shard}: {len(selected)} modules", flush=True)
-        completed = runner([*base_cmd, "--modules", *selected], check=False)
+        # The shard's records name its child's report by the token the child runs under.
+        token = secrets.token_hex(8)
+        print(f"Python shard {shard}: {len(selected)} modules, run {token}", flush=True)
+        completed = runner([*base_cmd, "--token", token, "--modules", *selected], check=False)
         rc = completed.returncode
         if rc != 0:
             mapped = 128 - rc if rc < 0 else rc
             failures.append((shard, mapped))
             print(
-                f"run-python-tests.py: shard {shard} failed (exit {rc})",
+                f"run-python-tests.py: shard {shard} failed (exit {rc}), run {token}",
                 file=sys.stderr,
                 flush=True,
             )
@@ -462,7 +469,13 @@ def main(argv: list[str] | None = None) -> int:
         type=float,
         help="watchdog seconds for --check-headroom (defaults to LUDICS_TEST_WATCHDOG)",
     )
+    parser.add_argument(
+        "--token",
+        help="with --modules: the run's report token, 16 lowercase hex digits (--all names each child's)",
+    )
     args = parser.parse_args(argv)
+    if args.token is not None and (args.modules is None or not re.fullmatch(r"[0-9a-f]{16}", args.token)):
+        parser.error("--token takes 16 lowercase hex digits and requires --modules")
     if args.list and not args.shard:
         parser.error("--list requires --shard")
     if args.watchdog is not None and not args.check_headroom:
@@ -475,7 +488,7 @@ def main(argv: list[str] | None = None) -> int:
         except ValueError as error:
             parser.error(str(error))
         sys.path.insert(0, str(root))
-        return 0 if run_modules(selected).wasSuccessful() else 1
+        return 0 if run_modules(selected, args.token).wasSuccessful() else 1
 
     try:
         cuts = resolve_cuts()
@@ -520,9 +533,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.list:
         print("\n".join(selected))
         return 0
-    print(f"Python shard {args.shard}: {len(selected)} modules", flush=True)
+    token = secrets.token_hex(8)
+    print(f"Python shard {args.shard}: {len(selected)} modules, run {token}", flush=True)
     sys.path.insert(0, str(root))
-    return 0 if run_modules(selected).wasSuccessful() else 1
+    return 0 if run_modules(selected, token).wasSuccessful() else 1
 
 
 if __name__ == "__main__":
