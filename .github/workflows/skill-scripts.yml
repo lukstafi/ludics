@@ -538,6 +538,11 @@ jobs:
         timeout-minutes: 1
         uses: ./.github/actions/setup-tmux
       - name: Exercise execution reservations
+        # A caller's fleet environment, as an `execution leg` passes it on: the suite clears it
+        # (ludics#1548), and refused every claim under this pin before it did.
+        env:
+          FLEET_REGISTRY_PIN: '["elsewhere", "/nonexistent"]'
+          FLEET_BOX_CORRECTNESS_SLOTS: mac-studio=6
         run: python3 issue-wave/scripts/test-fleet-execution.py
       - name: Exercise the background-run waiter
         run: issue-wave/scripts/test-bg-run.sh
