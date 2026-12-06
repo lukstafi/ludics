@@ -25,7 +25,18 @@ parent commit (``git show 14f2ca7:ship-pr/scripts/pr-review.sh``); read them bef
   withheld (exit 3) when either did not answer -- a nudge over a round that just landed clears
   the 👍 it was about to get;
 - "keep waiting" is said only while something runs: a live round or a fresh nudge extends the
-  window ONCE, to a frozen deadline (handed off once from a nudge's pickup to its review);
+  window ONCE, to a frozen deadline (handed off once from a nudge's pickup to its review). A live
+  👀 at the quiet window's deadline extends it to at most ``SHIP_PR_REVIEW_GRACE`` after that
+  reaction started, and later reactions cannot renew it. A plain '@codex review' first observed by
+  this watch (a hand nudge carried in on the last watch's watermark; the ``comment`` helper's
+  automation footer is accepted) buys one grace window from its creation time, past the ordinary
+  timeout and after a failed or stalled review too; older review results count as preceding it,
+  and an approval newer than it settles the status at once (queued findings still printed). An
+  unreadable status read keeps the last healthy deadline without renewing it, and leaves a newly
+  seen nudge pending rather than spending its grace. The outgoing watermark consumes the nudge, so
+  carrying it into another watch buys no fresh grace; comments that arrive after the extension was
+  fixed stay pending for the next watch. Ordinary replies and edits reset nothing, and a quiet exit
+  reports the extended elapsed time;
 - a `failed` run (a Failed summary row, or a Completed one naming no commit, #787, or recording
   no findings either way, #1387) is re-requested by the watch itself, once per head per process,
   on a state read fresh after the round, and the request is sent ONCE whatever its error (it may
