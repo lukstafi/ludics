@@ -244,6 +244,12 @@ def _bounded(
                 out, err = child.communicate(timeout=5)
             except subprocess.TimeoutExpired:
                 out, err = b"", b""
+                if not posix:
+                    # Under Windows communicate reads each pipe in a thread, which is still blocked
+                    # in it holding the stream's lock, so closing the pipes (the with's exit) would
+                    # wait out the escaped descendant -- a minute in ludics#1550's Git Bash leg, an
+                    # MSYS background job that taskkill /T did not reach. They are left unclosed.
+                    child.stdout = child.stderr = None
             return Completed(124, decode(out), decode(err) + f"{name}: no answer in {timeout:g}s\n")
         return Completed(child.returncode, decode(out), decode(err))
 

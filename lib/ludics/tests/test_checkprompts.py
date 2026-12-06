@@ -18,7 +18,7 @@ from ludics.checkprompts.bytes_view import awk_records, lat, records, u
 from ludics.checkprompts.cleanup import invocation_options, lex
 from ludics.checkprompts.frontmatter import Refused, Resolved, frontmatter, value_of, well_formed_bytes
 from ludics.checkprompts.links import heading_slugs, md_links, render_spans, resolve, slug
-from ludics.checkprompts.registers import fixture_command, indexed
+from ludics.checkprompts.registers import fixture_command, indexed, platforms_of
 from ludics.checkprompts import sectionrefs
 from ludics.checkprompts.roster import roster_of, stated_boxes
 from ludics.checkprompts.slots import (
@@ -113,10 +113,12 @@ class RegistersTest(unittest.TestCase):
         self.assertFalse(indexed(["The `beta` skill."], "beta"))
 
     def test_fixture_command(self) -> None:
-        readme = ["intro", "a/test-x.sh", "## Tests", "python3 a/test-y.py", "./a/test-z.sh", "## Next"]
+        readme = ["intro", "a/test-x.sh", "## Tests", "python3 a/test-y.py", "./a/test-z.sh", "scripts/py a/test-w.py",
+                  "## Next"]
         self.assertFalse(fixture_command(readme, "a/test-x.sh"))
         self.assertTrue(fixture_command(readme, "a/test-y.py"))
         self.assertTrue(fixture_command(readme, "a/test-z.sh"))
+        self.assertTrue(fixture_command(readme, "a/test-w.py"))
         workflow = [
             "jobs:",
             "  git-bash:",
@@ -129,6 +131,13 @@ class RegistersTest(unittest.TestCase):
         self.assertTrue(fixture_command(workflow, "s/test-a.sh", "git-bash"))
         self.assertFalse(fixture_command(workflow, "s/test-b.sh", "git-bash"))
         self.assertTrue(fixture_command(workflow, "s/test-b.sh", "windows"))
+
+    def test_platforms_of(self) -> None:
+        both = ("ubuntu", "macos")
+        self.assertEqual(platforms_of("ship-pr/scripts/test-pr-review-lib.sh"), (*both, "git-bash"))
+        self.assertEqual(platforms_of("issue-wave/scripts/test-cache-misses.py"), (*both, "git-bash"))
+        self.assertEqual(platforms_of("issue-wave/scripts/test-fleet-execution.py"), both)
+        self.assertEqual(platforms_of("ship-pr/scripts/test-pr-review-hostile.py"), ("ubuntu",))
 
 
 class ShellWordsTest(unittest.TestCase):

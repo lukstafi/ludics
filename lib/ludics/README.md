@@ -42,6 +42,8 @@ lib/ludics/cli.py                shared by every entry point: Exit, main (the ca
                                  it ended the shell's printf), say/emit/note
 lib/ludics/proc.py               run_tool, the shell bridge, and Git Bash's PATH lookup and quoting
 lib/ludics/bgrun.py              bg-run.sh wait's verdict line: parse, its one reader
+lib/ludics/cachemisses.py        cache-misses.py's two readers (Claude subagent transcripts, --agy
+                                 streams), the script itself a forward through scripts/py (#1550)
 lib/ludics/agy.py                one headless agy (Gemini) turn in a disposable clone: argv, message,
                                  result, clone (the gemini reviewer's and planner's)
 lib/ludics/claude.py             shared read-only ``claude -p`` argv builder (--strict-mcp-config,
@@ -261,6 +263,7 @@ cli.py proc.py
     lib/ludics/tests/test_checkmkdir.py
     lib/ludics/tests/test_peerplan.py
     lib/ludics/tests/test_peerplan_runs.py
+    issue-wave/scripts/test-cache-misses.py
     scripts/test-check-bidi-controls.sh
     scripts/test-check-mkdir-claims.sh
     scripts/test-py.sh
@@ -281,6 +284,9 @@ claude.py
     lib/ludics/tests/test_fleetworker_wave.py
     lib/ludics/tests/test_peerplan.py
     lib/ludics/tests/test_peerplan_runs.py
+
+cachemisses.py
+    issue-wave/scripts/test-cache-misses.py
 
 bgrun.py
     issue-wave/scripts/test-fleet-worker.sh "conclude --from-bg-run" tip-run board

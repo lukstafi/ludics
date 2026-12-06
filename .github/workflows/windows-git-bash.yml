@@ -14,8 +14,8 @@ name: windows git bash
 # it. Every `ship-pr/scripts/test-*.sh` has a run line in the `git-bash` job here, which
 # `scripts/check-prompts.sh` holds. KNOWN RED steps (`continue-on-error: true`) still run, fail
 # and annotate, with the issue that removes the line named at the step. Python coverage is limited
-# to the Windows-witness first checkout and the prompt checker's suite (ported off bash under
-# ludics-lite#403). The Ubuntu hostile pass and the repo and fleet shell suites run in other lanes.
+# to the Windows-witness first checkout, the prompt checker's suite (ported off bash under
+# ludics-lite#403) and issue-wave's cache-miss report (ludics#1550). The Ubuntu hostile pass and the repo and fleet shell suites run in other lanes.
 
 on:
   schedule:
@@ -24,7 +24,7 @@ on:
   workflow_dispatch:
     inputs:
       suite:
-        description: One ship-pr suite by file name, test_fleetworker_winwitness_staging.py, test_checkprompts_cli.py, or test_checkprompts_cli_checks.py; empty runs all
+        description: One ship-pr suite by file name, test-cache-misses.py, test_fleetworker_winwitness_staging.py, test_checkprompts_cli.py, or test_checkprompts_cli_checks.py; empty runs all
         required: false
         default: ''
 
@@ -49,7 +49,8 @@ jobs:
     # case twice (453 s), runs on POSIX only, and cleanup runs in two SHIP_PR_TEST_SHARD parts,
     # rows 0 and 10. In that PR's dispatch 47693329029 cleanup's parts took 7.1 and 6.5 and the
     # lib suite 7.4, and the rows' jobs 6.8-16.7 minutes, the 16.7 the watch suite's row (its 13.1
-    # above); 25 stays. A new suite joins the row it fits in, or a new row: add its index to the matrix,
+    # above); 25 stays. Since ludics#1550 row 10 also runs test-cache-misses.py, 0.2 minutes in
+    # dispatch 47705224765. A new suite joins the row it fits in, or a new row: add its index to the matrix,
     # whose size the proof step checks against the rows the conditions name.
     timeout-minutes: 25
     strategy:
@@ -113,9 +114,9 @@ jobs:
             { printf '::error title=Git Bash rows do not match the matrix::the steps name rows %s; the matrix has %s rows\n' "$named" "$ROWS"; exit 1; }
           # A suite name that matches no step would skip them all and read green.
           case "$SUITE" in
-          '' | test_fleetworker_winwitness_staging.py | test_checkprompts_cli.py | test_checkprompts_cli_checks.py) ;;
+          '' | test-cache-misses.py | test_fleetworker_winwitness_staging.py | test_checkprompts_cli.py | test_checkprompts_cli_checks.py) ;;
           test-*.sh) [ -f "ship-pr/scripts/$SUITE" ] || { echo "::error title=No such suite::ship-pr/scripts/$SUITE does not exist"; exit 1; } ;;
-          *) printf '::error title=No such suite::suite accepts a ship-pr/scripts/test-*.sh filename, test_fleetworker_winwitness_staging.py, test_checkprompts_cli.py, or test_checkprompts_cli_checks.py. Got %q\n' "$SUITE"; exit 1 ;;
+          *) printf '::error title=No such suite::suite accepts a ship-pr/scripts/test-*.sh filename, test-cache-misses.py, test_fleetworker_winwitness_staging.py, test_checkprompts_cli.py, or test_checkprompts_cli_checks.py. Got %q\n' "$SUITE"; exit 1 ;;
           esac
       # Every suite step below runs whether or not an earlier suite failed, but only once the
       # proof passed, only in its row, and only the named suite when one was dispatched; a failure
@@ -149,6 +150,15 @@ jobs:
           SHIP_PR_TEST_LOG_DIR: ${{ runner.temp }}/cleanup-logs
           SHIP_PR_TEST_SHARD: 1/2
         run: ship-pr/scripts/test-post-merge-cleanup.sh || { echo '::error title=Git Bash suite failed::test-post-merge-cleanup.sh, part 2 of 2'; exit 1; }
+      - name: subagent cache-miss report
+        # issue-wave's suite, not ship-pr's (ludics#1550): its --agy reader runs fleet-worker.sh's
+        # `stream` through ludics.proc.run_tool, whose Windows branches -- a `#!` script handed to
+        # the bash on PATH, the whole tree killed by `taskkill /T` past the bound -- only this leg
+        # reaches, in the suite's FakeFleetWorker cases. The real fleet-worker.sh is POSIX-only (its
+        # package imports fcntl), so the cases that read a stream through it skip here, each with
+        # that reason. Through scripts/py, since a Windows runner has `python`, not `python3`.
+        if: ${{ !cancelled() && steps.platform.outcome == 'success' && strategy.job-index == 10 && (!inputs.suite || inputs.suite == 'test-cache-misses.py') }}
+        run: scripts/py issue-wave/scripts/test-cache-misses.py || { echo '::error title=Git Bash suite failed::test-cache-misses.py'; exit 1; }
       - name: pr-review fixtures, shared preamble and shadow guard
         if: ${{ !cancelled() && steps.platform.outcome == 'success' && strategy.job-index == 1 && (!inputs.suite || inputs.suite == 'test-pr-review-lib.sh') }}
         run: ship-pr/scripts/test-pr-review-lib.sh || { echo '::error title=Git Bash suite failed::test-pr-review-lib.sh'; exit 1; }

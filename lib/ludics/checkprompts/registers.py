@@ -63,7 +63,9 @@ def check_index(report: Report, tree: Tree, readme: str, prefix: str, what: str)
 JOB_KEY = re.compile(r"  [A-Za-z0-9_-]+:")
 RUNS_ON = re.compile(WS_CLASS + "*runs-on: ")
 RUN_LINE = re.compile(r"(?:- )?run: ")
-PYTHON3 = re.compile(r"python3" + WS_CLASS + "+")
+# The interpreter word a command line may lead with: ``python3``, or this repository's wrapper
+# ``scripts/py`` (a Windows runner has ``python``, not ``python3``; ludics#1550).
+PYTHON3 = re.compile(r"(?:python3|scripts/py)" + WS_CLASS + "+")
 
 
 def awk_fields(line: str) -> list[str]:
@@ -125,6 +127,9 @@ def workflow_of(platform: str) -> str:
         return MACOS_WEEKLY
     return SKILL_SCRIPTS
 UBUNTU_ONLY = ("scripts/test-workflow-reporters.py", "ship-pr/scripts/test-pr-review-hostile.py")
+# Suites besides ship-pr's shell suites that owe a Git Bash leg: test-cache-misses.py, whose --agy
+# cases run fleet-worker.sh through proc.run_tool's Windows launcher (ludics#1550).
+GIT_BASH_TOO = ("issue-wave/scripts/test-cache-misses.py",)
 
 
 def platforms_of(suite: str) -> tuple[str, ...]:
@@ -133,8 +138,8 @@ def platforms_of(suite: str) -> tuple[str, ...]:
     # These probe Ubuntu production reporters and the Ubuntu-only hostile runner.
     if suite in UBUNTU_ONLY:
         return ("ubuntu",)
-    # ship-pr's shell suites run under Git Bash too (ludics-lite#318).
-    if suite.startswith("ship-pr/scripts/test-") and suite.endswith(".sh"):
+    # ship-pr's shell suites run under Git Bash too (ludics-lite#318), and GIT_BASH_TOO's.
+    if (suite.startswith("ship-pr/scripts/test-") and suite.endswith(".sh")) or suite in GIT_BASH_TOO:
         return ("ubuntu", "macos", "git-bash")
     return ("ubuntu", "macos")
 
