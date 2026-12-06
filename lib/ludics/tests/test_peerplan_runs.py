@@ -439,7 +439,7 @@ class SavePlan(unittest.TestCase):
         # A report after a text block with its own block (t1447's shape) is the later word.
         done = self.save(assistant(text("PLAN_READY\ndraft\nEND_PLAN_READY")), *handback("PLAN_READY\nreport\nEND_PLAN_READY", mid="msg_2"))
         self.assertEqual((done.returncode, self.saved()), (0, "report\n"), done.stderr)
-        self.assertIn('"block": 1', self.provenance())
+        self.assertEqual(json.loads(self.provenance()), {"transcript": self.transcript, "block": 1, "counts_handbacks": True})
 
     def test_a_hand_back_report_with_no_block_is_refused(self) -> None:
         self.refused(self.save(BRIEF, *handback("Blocked: the issue needs a decision first.")), "no PLAN_READY block")
@@ -578,6 +578,37 @@ class SavePlan(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         with open(os.path.join(self.dir, "reconciled-plan.md"), encoding="utf-8") as f:
             self.assertEqual(f.read(), "reconciled\n")
+
+    def test_a_first_plan_saved_before_hand_backs_were_read_is_compared_in_its_own_count(self) -> None:
+        """A claude-plan.from with no counts_handbacks mark was written by the reader before #1532,
+        whose "block" counts plain text blocks only."""
+        def reconciled() -> subprocess.CompletedProcess[str]:
+            return subprocess.run([ENTRY, "save-plan", self.dir, "--from-transcript", self.transcript, "--reconciled"],
+                                  capture_output=True, text=True, check=False)
+        def legacy(*records: dict[str, object]) -> None:
+            with open(self.transcript, "w", encoding="utf-8") as f:
+                f.write("".join(json.dumps(r) + "\n" for r in records))
+            with open(self.record, "w", encoding="utf-8") as f:
+                f.write("first\n")
+            with open(os.path.join(self.dir, "claude-plan.from"), "w", encoding="utf-8") as f:
+                json.dump({"transcript": self.transcript, "block": 0}, f)
+        # A marker-less report before the first plan shifts the new count by one, not the old one.
+        startup = [*handback("Startup passed; planning now.", mid="msg_0"), user("go on")]
+        first = assistant(text("PLAN_READY\nfirst\nEND_PLAN_READY"), mid="msg_1")
+        legacy(*startup, first)
+        self.assertIn("has not handed back its reconciled plan yet", reconciled().stderr)
+        later = assistant(text("PLAN_READY\nreconciled\nEND_PLAN_READY"), mid="msg_2")
+        legacy(*startup, first, user("PEER_PLAN /p/peer-plan.md"), later)
+        done = reconciled()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        # t1447's first turn: the plan as text, then the same plan in the report the old reader did
+        # not see. Which plan a later report holds cannot be told, so it refuses.
+        os.remove(os.path.join(self.dir, "reconciled-plan.md"))
+        legacy(first, *handback("PLAN_READY\nfirst\nEND_PLAN_READY", mid="msg_1"))
+        done = reconciled()
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertIn("save the reconciled plan with --from-file", done.stderr)
+        self.assertFalse(os.path.lexists(os.path.join(self.dir, "reconciled-plan.md")))
 
     def test_save_plan_from_plain_message_file_and_reconciled(self) -> None:
         msg1 = os.path.join(self.tmp, "msg1.md")

@@ -653,6 +653,10 @@ def launch(
     return 0
 
 
+# claude-plan.from's mark that its "block" counts hand-back reports as text blocks (#1532).
+COUNTS_HANDBACKS = "counts_handbacks"
+
+
 def save_plan(args: Sequence[str]) -> int:
     d, values = parse(args, {"--from-transcript", "--from-file"}, frozenset({"--reconciled"}))
     has_transcript = "--from-transcript" in values
@@ -673,9 +677,10 @@ def save_plan(args: Sequence[str]) -> int:
         what = "transcript" if has_transcript else "file"
         raise cli.Exit(1, f"cannot read the {what} {source}: {err}") from None
     position = -1
+    text_position: int | None = None
     try:
         if has_transcript:
-            position, plan = transcript.last_plan_block(raw_text.split("\n"))
+            position, text_position, plan = transcript.plan_block(raw_text.split("\n"))
         else:
             plan = transcript.extract_plan(raw_text)
     except transcript.Refused as err:
@@ -693,7 +698,15 @@ def save_plan(args: Sequence[str]) -> int:
             if fields.get("transcript") != os.path.realpath(source):
                 raise cli.Exit(1, f"{source} is not the transcript the first plan came from ({fields.get('transcript')})")
             at = fields.get("block")
-            if not isinstance(at, int) or position <= at:
+            # A record without the mark was saved by a reader that counted plain text blocks only
+            # (before #1532): compare in its count, and a hand-back block it never saw is
+            # ambiguous, since the worker's first turn may carry its first plan in both shapes.
+            now: int | None = position if fields.get(COUNTS_HANDBACKS) is True else text_position
+            if now is None:
+                raise cli.Exit(1, f"{source}: the last PLAN_READY block is in a hand-back report, and {d}'s first plan was"
+                                  " saved before save-plan read those (#1532), so its position cannot be compared:"
+                                  " save the reconciled plan with --from-file")
+            if not isinstance(at, int) or now <= at:
                 raise cli.Exit(1, f"{source}: no PLAN_READY block after the first plan's: the worker has not handed back"
                                   " its reconciled plan yet")
         else:
@@ -708,7 +721,7 @@ def save_plan(args: Sequence[str]) -> int:
         os.replace(partial, record)
         if not reconciled:
             provenance: dict[str, object] = (
-                {"transcript": os.path.realpath(source), "block": position}
+                {"transcript": os.path.realpath(source), "block": position, COUNTS_HANDBACKS: True}
                 if has_transcript
                 else {"file": os.path.realpath(source), "sha256": plan_digest}
             )

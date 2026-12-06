@@ -28,9 +28,9 @@ What the reader accepts, as a fail-closed allowlist: everything not named here i
 - The markers: a line that is exactly ``PLAN_READY`` or ``END_PLAN_READY`` from its first column,
   trailing blanks allowed. An indented or mid-sentence mention is plan text, not a marker.
 
-Which block: the text blocks (a hand-back message counting as one) are taken in file order (Claude Code writes one content block per
-line, and the lines of one API message share ``message.id`` and keep their order), and the last
-text block holding a marker line decides. Its markers must pair up, each ``PLAN_READY`` closed by
+Which block: the text blocks (a hand-back message counting as one) are taken in file order
+(Claude Code writes one content block per line, and the lines of one API message share
+``message.id`` and keep their order), and the last text block holding a marker line decides. Its markers must pair up, each ``PLAN_READY`` closed by
 an ``END_PLAN_READY`` before the next opens, and its last pair is the plan, which must not be
 blank. A decisive block that is unterminated, nested or stray refuses: an earlier complete block
 is never taken in its place, since it is not the worker's last word.
@@ -48,10 +48,10 @@ class Refused(Exception):
     """The transcript holds no plan this reader takes; the message says why."""
 
 
-def text_blocks(lines: list[str]) -> list[str]:
+def text_blocks(lines: list[str]) -> list[tuple[str, bool]]:
     """The allowlisted assistant text blocks and hand-back messages of a transcript's lines, in
-    file order."""
-    texts: list[str] = []
+    file order, each with whether it is a hand-back message."""
+    texts: list[tuple[str, bool]] = []
     for number, line in enumerate(lines, 1):
         if not line.strip():
             continue
@@ -77,11 +77,11 @@ def text_blocks(lines: list[str]) -> list[str]:
             block = cast(dict[str, object], item)
             text = block.get("text")
             if block.get("type") == "text" and isinstance(text, str):
-                texts.append(text)
+                texts.append((text, False))
             elif block.get("type") == "tool_use" and block.get("name") == HANDBACK:
                 report = handback_message(block.get("input"))
                 if report is not None:
-                    texts.append(report)
+                    texts.append((report, True))
     return texts
 
 
@@ -101,7 +101,7 @@ def marker(line: str) -> str:
 
 def last_plan(lines: list[str]) -> str:
     """The plan of the decisive text block (the module docstring), newline-terminated."""
-    return last_plan_block(lines)[1]
+    return plan_block(lines)[2]
 
 
 def extract_plan(text: str) -> str:
@@ -136,15 +136,21 @@ def _extract_from_lines(decisive: list[str]) -> str:
     return text + "\n"
 
 
-def last_plan_block(lines: list[str]) -> tuple[int, str]:
-    """The decisive text block's position among the transcript's allowlisted text blocks, and its
-    plan: a later handoff in the same transcript has a larger position."""
+def plan_block(lines: list[str]) -> tuple[int, int | None, str]:
+    """The decisive text block's position among the transcript's allowlisted text blocks (a later
+    handoff in the same transcript has a larger one), its position among the plain text blocks
+    alone (what a reader before #1532 counted; None when it is a hand-back message, which that
+    reader did not see), and its plan."""
     decisive: list[str] | None = None
-    position = -1
-    for index, text in enumerate(text_blocks(lines)):
+    position = text_only = -1
+    text_position: int | None = None
+    for index, (text, from_handback) in enumerate(text_blocks(lines)):
+        if not from_handback:
+            text_only += 1
         split = text.split("\n")
         if any(marker(line) for line in split):
             decisive, position = split, index
+            text_position = None if from_handback else text_only
     if decisive is None:
         raise Refused(f"no {OPEN} block in the worker's messages")
-    return position, _extract_from_lines(decisive)
+    return position, text_position, _extract_from_lines(decisive)
