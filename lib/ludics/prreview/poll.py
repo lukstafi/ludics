@@ -5,6 +5,21 @@ the incident history of each rule: the fold of duplicated threads, the anchor fi
 read from the footer, the "About Codex in GitHub" block). The rendering is byte for byte what
 poll printed, because a watch's acting exit IS that round on stdout.
 
+How an entry's anchor reads. Inline threads whose rows agree on every field but ``_FOLD_DROPPED``'s
+(ids, urls, timestamps, reactions, the body) fold into one entry, ``id=900+901+902``, printing each
+distinct body once; ``reply`` and ``resolve`` take that token whole, and the watch counts the entry
+once. Rows can differ in a field the rendering does not show (``diff_hunk``), so two entries can
+print the same anchor: count the emitted ``id=`` tokens, never anchors. After the path comes the
+line as the feed served it: ``:447``, a multi-line ``:36-40``, ``@12`` when the row carries only a
+diff position, ``?`` when it names no place. ``side=LEFT`` marks the deletion side (``RIGHT`` prints
+nothing); ``start_side=LEFT`` a range that starts on the deletion side; ``was=30-34`` (``was=@9``)
+where the reviewer wrote a finding GitHub has since migrated forward. Two entries that differ only
+in one of these are two places, not one finding posted twice.
+
+The connector's trailing "About Codex in GitHub" block is folded to one marker line, and only in
+the body of a summary comment or a review, and only when it is exactly the allowlisted shape;
+inline findings and every other text print whole.
+
 The watch reads two machine lines of it, the LAST ``items:`` and ``watermark:`` lines, and never
 the rendered headers -- a reviewer body can quote a header -- so ``Poll`` carries both as they
 were printed, beside the whole text.

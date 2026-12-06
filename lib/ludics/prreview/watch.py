@@ -25,13 +25,29 @@ parent commit (``git show 14f2ca7:ship-pr/scripts/pr-review.sh``); read them bef
   withheld (exit 3) when either did not answer -- a nudge over a round that just landed clears
   the 👍 it was about to get;
 - "keep waiting" is said only while something runs: a live round or a fresh nudge extends the
-  window ONCE, to a frozen deadline (handed off once from a nudge's pickup to its review);
+  window ONCE, to a frozen deadline (handed off once from a nudge's pickup to its review). A live
+  👀 at the quiet window's deadline extends it to at most ``SHIP_PR_REVIEW_GRACE`` after that
+  reaction started, and later reactions cannot renew it. A plain '@codex review' first observed by
+  this watch (a hand nudge carried in on the last watch's watermark; the ``comment`` helper's
+  automation footer is accepted) buys one grace window, from its creation time or from the head's
+  arrival when the head came after it, past the ordinary timeout and after a failed or stalled
+  review too; older review results count as preceding it, and an approval newer than it settles
+  the status at once (queued findings still printed). An unreadable status read keeps the last
+  healthy deadline without renewing it. The outgoing watermark consumes a nudge whose grace this
+  watch spent, so carrying it into another watch buys no fresh grace. It does NOT consume one the
+  watch left pending, and says so on stderr: a round that ends on other actionable items holds the
+  issue-comment cursor below the nudge ("nudge N remains pending; keep an observer"), and a nudge
+  first seen on the final poll, or without a healthy status read, stays pending too; re-arm on the
+  printed watermark and the next watch owes it its grace. Comments that arrive after the extension
+  was fixed stay pending for the next watch. Ordinary replies and edits reset nothing, and a quiet
+  exit reports the extended elapsed time;
 - a `failed` run (a Failed summary row, or a Completed one naming no commit, #787, or recording
   no findings either way, #1387) is re-requested by the watch itself, once per head per process,
   on a state read fresh after the round, and the request is sent ONCE whatever its error (it may
   have landed);
   so is a first initialization failure (#792), when ``state.stall_nudge_read`` also finds nothing
-  standing for the head; a failure after a request on the head (``-again``) is handed back. The
+  standing for the head, and the watch waits out that request's grace; a failure after a request
+  on the head (``-again``) is handed back at once, through the final read, with no grace. The
   failure comment is not a round (ludics#824, ``only_init_failure``): a round whose only items
   about the head are that comment, over such a first failure, prints it for the record and goes on
   to the request rather than ending on it;
@@ -52,7 +68,10 @@ parent commit (``git show 14f2ca7:ship-pr/scripts/pr-review.sh``); read them bef
   under an old head's hung 👀 reads stalled at once) and on a round whose poll answered. Otherwise, and always under ``--no-nudge``, it posts
   nothing and keeps waiting, bounded by the window: the reviewer posting ends it as any round does,
   a state that leaves ``stalled`` goes on by that state's rules, and a stall still standing at the
-  window's end is answered as a verdict, with the move the final read names.
+  window's end is answered as a verdict, with the move the final read names. That advice keeps
+  the same holds and the write gate (``stall_remedy``): inside the pickup margin or a standing
+  request's grace it says re-arm, not post, under ``--no-nudge`` too; and a 👍 on the PR, from
+  whatever head, bars any nudge, since a request clears it.
 
 Every exit that reports a state (0 or 1) prints, before its watermark (and in a round, before the
 rounds trailer), a ``review threads:`` line: the open review threads written on the head and on

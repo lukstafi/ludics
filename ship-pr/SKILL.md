@@ -338,17 +338,15 @@ plan answers `no plan`.
 
 Poll for the review yourself. A repository with automatic reviews on starts its review
 unrequested when a PR opens for review (a draft, once it is marked ready); what never arms on its
-own is an observer. In the Claude Desktop
-client, the `<pr-created>` tag renders a PR card, and the review-event feed behind that card is its
-"Auto-fix CI & address comments" switch. Do not assume it is off: on ludics-lite#653
-(2026-10-16) `mcp__ccd_pr__get_status` read `auto_fix: true` right after `gh pr create`, in a
-session whose app setting "Auto-fix pull requests" was on; elsewhere a PR opened with the tag and
-no other setup drew a review no event announced. `get_status` reports the switch. A PR an
-issue wave owns (a worker's, or its coordinator's) follows issue-wave's
+own is an observer. In the Claude Desktop client, the `<pr-created>` tag renders a PR card whose
+"Auto-fix CI & address comments" switch is a review-event feed. Do not assume it is off: it can
+read on right after `gh pr create` when the app's "Auto-fix pull requests" setting is on, and
+`mcp__ccd_pr__get_status` reports it. A PR an issue wave owns (a worker's, or its coordinator's)
+follows issue-wave's
 [native-claude.md](../issue-wave/references/native-claude.md#auto-fix-events-on-worker-prs):
-its events are log-only, and nobody in the wave switches it. If
-review events do arrive and carry the comment bodies and ids inline, take them as they come and
-stop polling for what they delivered.
+its events are log-only, and nobody in the wave switches it. If review events do arrive and carry
+the comment bodies and ids inline, take them as they come and stop polling for what they
+delivered.
 
 Never end a turn with a PR in flight and nothing that will wake you. Under Claude Code, run `watch`
 with Bash `run_in_background: true` and yield; the completion notification is the wake. Under Codex
@@ -365,187 +363,87 @@ spawned `merge --wait` (a pause, or "do not merge"), run
 which is never re-armed. A merge already inside its merge call may still land, so re-read the PR's
 state after (that section is the verb's contract).
 
-`watch` *is* the polling loop — don't hand-roll a sleep loop around `poll`, which is what a long
-review otherwise turns into. It returns the moment a round lands (printing exactly what `poll`
-would), the approval arrives, or it can tell that no review is coming; exits 1 having stayed quiet;
-and ends on a watermark either way:
+`watch` *is* the polling loop — don't hand-roll a sleep loop around `poll`, or a query of your own
+around the feeds: the traps such a query falls into, and how the script reads past each, are
+listed at the top of `pr-review.sh`, and the watch's own rules in `prreview/watch.py`'s header.
 
 ```bash
 ~/.claude/skills/ship-pr/scripts/pr-review.sh watch <owner>/<repo>#<pr> [watermark]  # background it
 ~/.claude/skills/ship-pr/scripts/pr-review.sh poll <owner>/<repo>#<pr> [watermark]   # one shot
 ```
 
-A live 👀 at the quiet-window deadline extends the watch until at most
-`SHIP_PR_REVIEW_GRACE` after that reaction started. The first extension fixes the deadline;
-more reactions cannot renew it. When you post a plain `@codex review` nudge, arm the next
-watch with the last watch's watermark. That newly observed comment buys one bounded grace
-window measured from its creation time (the `comment` helper's automation footer is accepted).
-That window also extends past the ordinary timeout until the nudge's grace expires, including
-when the nudge follows a failed or stalled review. A temporary unreadable status retains the
-last healthy deadline; it cannot renew it. When pickup becomes an active review, the deadline
-hands off once to that review's eyes-start grace, then stays fixed. Quiet exits report the
-extended elapsed duration. The observer treats older review results as preceding that explicit
-request. An approval newer than the nudge settles the status immediately; queued actionable
-findings are still surfaced with that approved status. Unreadable status reads
-leave newly seen nudge identities pending instead of consuming their grace.
-The outgoing watermark consumes the nudge identity, so carrying it into another watch does
-not buy fresh grace. Comments arriving after the extension was fixed remain pending for the
-next observer, so a later request cannot renew this window or lose its own opportunity to be
-observed. Ordinary replies and edits reset nothing.
-
-Its default window (15 min; `WATCH_INTERVAL`/`WATCH_TIMEOUT` retune it; the polling budget below
-sets its pause) outlasts a foreground tool's timeout, which is why it is backgrounded. Spell the repo out, as above: a background shell
-does not reliably start in the checkout.
+Its default window (15 min; `WATCH_INTERVAL`/`WATCH_TIMEOUT` retune it, and the review grace and
+stall knobs are in `pr-review.sh`'s usage text; the polling budget below sets its pause) outlasts a
+foreground tool's timeout, which is why it is backgrounded. Spell the repo out, as above: a
+background shell does not reliably start in the checkout. After a plain `@codex review` you post
+by hand, arm the next watch with the last watch's watermark, so that the nudge is observed and
+buys its one grace window. Always re-arm on the watermark the last watch printed: when that
+watch left the nudge pending (it says so on stderr), the next one still owes it its grace.
 
 **Never pipe a gate command** — `watch`, `poll`, `checks`, `base`, `merge` — through `tail`, `head`
 or anything else: the pipeline reports the LAST command's status, so the script's exit code (2 for
-a usage error, 1 for red, 3 transport, 4 no verdict) is replaced by the pager's 0, and the harness
-then reports a clean exit for a call that never ran. On 2026-09-01 a `checks 587 --repo …` — wrong
-option, `checks` takes the repo through `REPO=` — died on stderr and the run was recorded as
-exit 0, which reads exactly like a passing build gate. Let these commands write straight to the
+a usage error, 1 for red, 3 transport, 4 no verdict) is replaced by the pager's 0, and a call that
+died on a usage error reads exactly like a passing gate. Let these commands write straight to the
 output file, where the message is anyway.
 
 Read its exit code, which is three-valued: **0** = act on what it printed; **1** = the window
 passed quietly, so hand the watermark it printed to the next `watch` and keep working meanwhile;
 **3** = it did not read the PR (API trouble), which is *not* quiet — nothing was observed, so
 re-arm rather than concluding the reviewer is silent. A window whose *last* polls failed exits 3
-too, even after healthy rounds earlier: the round you are waiting for could be sitting in the part
-of the window that was never read.
+too, even after healthy rounds earlier. A 1 can also come early, when the state moved during the
+watch's final re-read: it means re-arm, not that the whole window was seen silent.
 
-**What ends the wait is a round about the head you are watching**, and nothing else. Every item
-`poll` renders is stamped with the commit it is about — `commit=<sha7>`, from a review's
-`commit_id`, an inline comment's `original_commit_id` (GitHub migrates `commit_id` forward as the
-branch advances, so it would name your current head for a finding written against the last one) or
-a comment's `Reviewed commit:` stamp, taken from the FOOTER a body may quote another commit above
-— and `watch` compares that to the head it reads after each poll. It compares the machine-readable
-`items:` line `poll` ends with, never the rendered headers: a reviewer body can carry a line that
-looks exactly like one (a review quoting this script's output does), and a watch that scanned the
-rendering would take the quotation for an item. **Inline threads at one anchor render as one entry.** The connector posts one finding as several
-threads often enough to matter — round 11 of #66 posted nine threads for four findings — and it
-duplicates by RE-WRITING, so the copies share their location exactly and share no byte of their
-text. So threads at the same anchor (path, commit, author, and every location field the row
-carries) fold into a single entry whose id field lists every thread, with every *distinct* body
-under the id of the thread carrying it:
+**What ends the wait is a round about the head you are watching.** Every item `poll` renders is
+stamped `commit=<sha7>`, or `commit=-` when it carries no stamp; activity about another commit is a
+previous round scrolling past, printed on stderr while the watermark moves past it. An unstamped
+item, or any item when the head did not read, is not held back as old (the first bullet of
+`prreview/watch.py`'s header has the narrow exceptions): act on the findings the watch kept, and
+never drop one for want of a matching stamp. Moving past a finding is not closing it: a
+scrolled-past finding whose thread is still open keeps an approval from reading clean
+(`unresolved`, below) and keeps `merge` refusing. Duplicate inline threads fold into one entry,
+`id=900+901+902`. For each emitted inline entry, read every body, since one can carry more than one
+finding, and reply once using its whole `id=` token (*Address a round*); two entries showing the
+same anchor are two tokens. `prreview/poll.py`'s header says what folds and how an anchor reads.
 
-```
---- inline id=900+901+902 a.sh:447 commit=252e336 by codex[bot] (3 threads at one location, 3 findings as written; one reply answers all)
-[thread 900]
-…
-```
+The line each exit ends on says what it ended on: the round's own descriptor, with the round number
+`rounds` reports (cite that rather than a count you kept), or the head the silence was about and
+how much scrolled past. "The reviewer answered this head" and "an old review went by" read
+differently.
 
-Read every body — a folded entry can carry more than one finding — and answer once: that id token
-is what `reply` and `resolve` take. The `path:line` after the id is the anchor as the feed served
-it: a line number when there is one, `@12` when the row carries only a diff *position* (the rows
-poll reads from the per-review endpoint while the flat feed lags carry no line at all), and `?`
-when it names no place in the file. Two entries showing `@12` and `@40` are two places, the same
-as `:12` and `:40` would be. The anchor is the WHOLE anchor: `a.sh:36-40` is a multi-line comment,
-`side=LEFT` after it is the deletion side of the diff (`RIGHT` is where every other finding is and
-prints nothing), `start_side=LEFT` is a range that starts on the deletion side and ends on the
-addition side, and `was=30-34` is where the reviewer wrote a finding GitHub has since migrated
-forward (`was=@9` on a row anchored by a diff position rather than by a line). Those fields are what keeps two entries apart in the fold, so two entries that differ
-only by one of them say so on the line rather than reading as one finding posted twice — a
-correct non-fold must not look like a broken one. A folded entry is still one finding for the loop: the round
-count and the watch's act/quiet decision are unchanged, and every folded id is still advanced past
-by the watermark.
+**The watch's printout is not the record of the round.** The Bash tool's display cuts a long
+round's output (the head goes, the tail stays), and agents have answered half a round that way,
+dropping real findings. After any exit 0, enumerate the round's findings yourself from the feeds,
+by id above the watermark you PASSED IN (`watch` prints the advanced one back, and ids above that
+are the next round's; `status`, or the comment APIs), and address THAT list; cross-check the count
+against what the watch claimed before replying or resolving. The watch counts a folded entry once,
+so count each emitted `id=` token once, never groups you rebuild from the anchors shown, while
+reading every id and body under it.
 
-Reviewer activity about some other commit is a *previous* round scrolling past above the
-watermark: it is printed on stderr for the record, the watermark advances past it so it never
-comes back, and the window keeps waiting. That is the shape this repository hit — one window
-exited on a round's inline findings, the reviewer's separate summary review landed seconds later
-with a higher id, and the next window woke on it at once with nothing to do. Moving past a finding
-is not closing it, though: a scrolled-past finding whose thread is still open keeps an approval
-from reading clean (`unresolved`, below) and keeps `merge` refusing.
+On every exit 0 but an approval, `watch` also prints on stderr the base-drift read that `merge`
+otherwise makes last (`prreview/drift.py`). That is the moment it is cheap to act on, before the
+round's fixes are written: "CONFLICTS" means merge the base in *first*, so the next push is one CI
+can test; an overlap, same-region or not, is information only. *How stale the base has grown*
+(below) is the rule for both.
 
-So read the line each exit ends on, which now says what it ended *on*: the item's own descriptor
-(`ending the wait on review id=… state=… commit=… by … — this window opened round 3 of 12`,
-by the count `rounds` reports, so cite that number rather than one you kept) when a round ended
-it, and the head the
-silence was about plus how much scrolled past (`no reviewer activity about head abc1234 in 900s;
-2 item(s) about another commit scrolled past …`) when nothing did. "The reviewer answered this
-head" and "an old review went by" are different windows and read differently.
-
-**The watch's printout is not the record of the round.** A long round's output is cut by the Bash
-tool's display (the head goes, the tail stays), and on 2026-08-22 two agents answered half a round
-that way, both times dropping real findings. After any exit 0, enumerate the round's findings
-yourself from the feeds, by id above the watermark you PASSED IN — `watch` prints the advanced one
-back, and ids above that are the next round's (`status`, or the comment APIs) — and address
-THAT list; cross-check the count against what the watch claimed before replying/resolving.
-`poll` folds the connector's fixed "About Codex in GitHub" block at a body's tail into one
-`[Codex "About Codex in GitHub" boilerplate folded]` line; nothing else is folded.
-
-On every exit 0 but an approval, `watch` also prints (on stderr, so a round's stdout stays
-poll's) the base-drift read that `merge` otherwise makes last: how many commits behind its base
-the branch is, the file overlap with the base's advance — split into paths whose hunks MEET
-(the same regions edited on both sides) and paths changed in DISJOINT hunks only (a sibling's
-appended stanza; nothing to act on) — and whether the PR CONFLICTS. That is the moment it is
-cheap to act on — the round's fixes are about to be written. "CONFLICTS" means merge the base in
-*first*, so the next push is one CI can test; an overlap, same-region or not, is information only.
-*How stale the base has grown* (below) is the rule for both. Read only at merge time, the same
-information arrives after every round has been paid for.
-
-An exit 0 is not always a round: `watch` also returns when it can tell that **nothing is coming** —
-the 👀 went spent without a review of the head, or never landed, or a push has been sitting
-unreviewed past the grace (20 min, `SHIP_PR_REVIEW_GRACE`), or the reviewer said outright that it
-could not start (`failed`, below, which exits at once rather than holding the grace — except on a
-first Failed summary row, which `watch` re-requests itself and waits on). A stalled round is not
-one of these: it does not end the wait (below).
-
-**The watch nudges for you, once per head** (ludics-lite#570). When the head is `expected` — a 👀
-round ended without reviewing it (a push landed during the round, so the round was the old head's),
-or it has no 👀 past the grace — and nothing stands for it (no review, no verdict, no 👍, no
-Completed row, and no `@codex review` on the PR since the head arrived, a hand nudge included),
-`watch` posts a plain top-level `@codex review` itself and keeps watching that request's grace, so
-the window ends on the head's round. It holds the nudge until it has itself seen the head for five
-minutes with nothing started (a commit's date is not its push, so an old-dated push reads as
-overdue the moment it lands), and while a request on the head is younger than its grace; it never
-nudges a draft or a PR that conflicts with its base. The request on the PR is the once-per-head
-record: a re-armed watch reads it and posts no second one. If the nudge draws nothing, or a request
-already stood past its grace, the line says so and names the next move: read the feed, then push a
-new head (an amend suffices) or hand it to the maintainer. A nudge posted on a thumbs-up for the head would clear it, and these
-reads are what rule that out; they are the same final poll and state re-read below. Pass
-`--no-nudge` (`watch <pr> [watermark] --no-nudge`) to post nothing, the failed run's re-request
-included: the line then names the remedy, a plain `pr-review.sh comment <owner>/<repo>#<pr>
-'@codex review'`, and it is yours to post. Read the remedy off the line rather than from this
-paragraph when the two differ: on `failed` the nudge is the first move and not the only one — if
-the SAME head fails to initialize again, the next move is a new head, because the reviewer's clone
-is what is behind.
-
-**A stalled round is nudged the same way, once per head, and never ends the wait at once**
-(ludics-lite#760). `stalled` is a 👀 or a Running row on the head up longer than a round takes
-(`SHIP_PR_REVIEW_STALL`, 30 minutes by default: rounds on this repository draw their review within
-about 17 minutes, and the hung ones sat 35 minutes to over an hour). When no 👍 is on the PR (a
-request clears it, whatever head it was for), no no-findings verdict names the head, the summary
-marks no Completed round on it, and no `@codex review` stands on it since it arrived, `watch` posts
-one `@codex review` — the same once-per-head record as the `expected` nudge — and watches that
-request's grace for the new round. It holds the nudge until it has itself seen the head for five
-minutes, and while a request on the head is younger than its grace, as for `expected` (a 👀 is a
-level, so a push under an old head's hung 👀 reads STALLED at once), and its advice at a window's
-end keeps those holds and the write gate. Otherwise, and always under `--no-nudge`, it posts nothing and
-keeps waiting to the window's end: the reviewer posting ends the wait as any round does, and a stall
-still standing then exits 0 with the move the final read names — post the one nudge yourself, or,
-when a request already stood on the head, read the feed and push a new head.
-
-Every one of those verdicts polls once more before it prints, and re-reads the state behind that
-poll. A round found by the last look wins; a 👍 that landed in the same gap is reported as the
-approval it is (`poll` reads comments and reviews, and the 👍 is on neither); a state that moved
-some other way makes the window a quiet **1**; and a poll or state read that did not answer
-WITHHOLDS the verdict for a **3**. The seconds a state read takes are exactly when a round lands,
-and a nudge posted over one re-requests the review and CLEARS the 👍 it was about to get. The grace itself is measured from
-the newest of the head commit's date and the PR's *creation* — the push time is not an API field,
-and a commit's date can predate by hours the push that delivered it, so on a freshly opened PR the
-committer date alone once reported a review "due for 22m" and recommended a nudge at a reviewer
-that had had no time at all.
-
-Hand-rolling that query has produced seven false readings, all of which the script handles: app
-reviewers' logins carry a `[bot]` suffix so an exact-match filter never fires; your own replies
-bump both counts — and are themselves recorded as `COMMENTED` reviews — so "new" must mean an id
-above a watermark, not a delta; the three feeds number their items in SEPARATE id spaces, so one
-shared watermark takes the max from the reviews feed and then hides every inline finding — the
-dangerous one, because it looks exactly like the reviewer going quiet; the comment APIs paginate
-at 30; `[ "$n" -gt 0 ]` on empty output aborts the watcher mid-run; a failed request renders
-as the same empty list as a quiet feed, so an outage reads as "no findings, no approval" unless
-the two are kept apart; and a 👀 reaction is a LEVEL that the app does not always take back, so
-reading it as "a review is running" waits on a round that already finished.
+**An exit 0 is not always a round.** `watch` also returns when it can tell that nothing is coming
+for the head (its 👀 went spent without a review, no 👀 came within the grace, or the reviewer said
+it could not start), and it nudges for you: once per head, it posts a plain `@codex review` for an
+`expected` head, a first `failed` run or a `stalled` round when nothing stands for the head, and
+waits out that request's grace. A stalled round never ends the wait at once; a failure after a
+request on the head ends it at once, with no new grace. When and why the watch
+holds or skips that nudge (a 👍 a request would clear, a draft, a conflict, a head it has only just
+seen) is `prreview/watch.py`'s header. What is yours is the line the exit ends on, which names the
+next move; a stall's advice keeps the automatic nudge's holds, so when it says re-arm, re-arm
+rather than post. Read the remedy off the line rather than from this paragraph when the two
+differ. Typically: if the nudge drew nothing, or a request already stood on the head, read the PR
+feed, then push a new head (an amend suffices) or hand it to the maintainer; when the SAME head
+fails to initialize again, the line says which (a ref the reviewer could not fetch takes a new
+head; a repository with no environment goes to the maintainer). Under `--no-nudge` (`watch
+<pr> [watermark] --no-nudge`) the watch posts nothing, and the nudge the line names, a plain
+`pr-review.sh comment <owner>/<repo>#<pr> '@codex review'`, is yours to post. That advice, and a
+first initialization failure's, is printed without the eligibility reads the automatic nudge makes
+(`prreview/watch.py`'s header names them), so read the PR's feed and reactions before posting.
+Never post one while a 👍 stands on the PR, from whatever head: a request clears it.
 
 ## Address a round
 
