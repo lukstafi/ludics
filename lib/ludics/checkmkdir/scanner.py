@@ -15,12 +15,13 @@ refused, and the reviewed escape (3) is the answer, not a wider grammar:
      without ``=``, or ``-m``/``--mode`` with a literal mode (``0700``, ``u+rwx,go=``) attached or
      as the next word. ``-m $mode -p``, ``-v${p:+p}``, ``"-p"`` and a ``-p`` after an operand are
      not seen.
-  2. The noclobber create of #968, ``( set -C; : > FILE )`` exactly: a subshell opening at a
-     command boundary, ``set -C`` or ``set -o noclobber``, ``;``, then ``:`` with a plain ``>``
-     redirect (not ``>>``, ``>|`` or ``>&``) -- on the site's own line after the ``mkdir`` or on one
-     of the next two lines (source lines, and in a Python string also its next two logical lines),
-     read from shell text only, up to a comment, not inside a quoted word that closes on its line,
-     and not as a function's body (``f() ( ... )``).
+  2. The noclobber create of #968, ``( set -C; : > FILE )`` exactly -- ``set -C`` or ``set -o
+     noclobber``, ``;``, then ``:`` with a plain ``>`` redirect (not ``>>``, ``>|`` or ``>&``) --
+     OPENING one of the next two lines after the site's (source lines, and in a Python string also
+     its next two logical lines): only blanks and ``if``/``elif``/``then``/``!``/``&&``/``||`` words
+     before its ``(``, as bg-run.sh's ``if ( set -C; : > "$d/.made" ) ...; then``. Anchored so that
+     nothing before it on its line can quote it, print it or make it a function's body; the same
+     line as the ``mkdir`` never counts. A heredoc body line is not told from code.
   3. An escape annotation ``# mkdir-not-a-claim: <reason>`` -- a reviewed site whose ``mkdir`` is
      not the claim -- on the site's line or in the run of whole-line comments directly above it.
      Its ``#`` starts an unquoted comment (line start or after a blank, outside a quoted word that
@@ -75,7 +76,9 @@ MODE = re.compile(r"[0-7]{1,4}|[ugoa]*[-+=][rwxXst]*(?:,[ugoa]*[-+=][rwxXst]*)*"
 LONG_OPTION = re.compile(r"--[a-z][a-z-]*")
 SHORT_LETTERS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")
 COMMENT = re.compile(r"(?:^|(?<=[ \t;&|()]))#.*$")
-NOCLOBBER = re.compile(r"(?:^|(?<=[ \t;&|!(]))\([ \t]*set[ \t]+(?:-C|-o[ \t]+noclobber)[ \t]*;[ \t]*:[ \t]*>(?![>|&])")
+# Form 2 opens its line: blanks, then at most `if`/`elif`/`then`/`!`/`&&`/`||` words, then the subshell.
+NOCLOBBER = re.compile(r"[ \t]*(?:(?:if|elif|then|!|&&|\|\|)[ \t]+)*"
+                       r"\([ \t]*set[ \t]+(?:-C|-o[ \t]+noclobber)[ \t]*;[ \t]*:[ \t]*>(?![>|&])")
 ANNOTATION_AT = re.compile(r"(?:^|(?<=[ \t]))" + re.escape(ANNOTATION) + r"(.*)$")
 REASON = re.compile(r"[A-Za-z]{2,}")
 STRING_OPEN = re.compile(r"[A-Za-z]*(?:'''|\"\"\"|'|\")")
@@ -140,7 +143,7 @@ def _is_comment(text: str) -> bool:
     return text.lstrip(" \t").startswith("#")
 
 
-QUOTED = re.compile(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"")
+QUOTED = re.compile(r"(?<!\\)'[^']*'|(?<!\\)\"(?:[^\"\\]|\\.)*\"")  # an escaped quote opens nothing
 
 
 def _masked(text: str) -> str:
@@ -167,16 +170,10 @@ def _annotation_reason(line: str) -> str | None:
     return None if m is None else line[m.start(1):].strip()
 
 
-FUNCTION_HEAD = re.compile(r"(?:\(\s*\)|\bfunction\s+\S+)\s*$")
-
-
-def _noclobber_in(text: str, *, masked: bool = False) -> bool:
-    """Form 2 in ``text`` outside a quoted word closed on its line (printed or stored text runs
-    nothing), and not as the body of a function definition (``f() ( ... )``), which runs nothing
-    where it stands. The form's own ``> "$d/.made"`` reads as ``> QQQQ``. ``masked``: ``text`` is
-    already a slice of its whole line's mask (a slice masked anew can pair the wrong quotes)."""
-    text = text if masked else _masked(text)
-    return any(not FUNCTION_HEAD.search(text[: m.start()]) for m in NOCLOBBER.finditer(text))
+def _noclobber_in(text: str) -> bool:
+    """Form 2 opening ``text``, a line: nothing before it on the line can quote it, print it or
+    make it a function's body."""
+    return NOCLOBBER.match(text) is not None
 
 
 def _valid(reason: str | None) -> bool:
@@ -187,7 +184,6 @@ def _valid(reason: str | None) -> bool:
 class _Site:
     row: int
     col: int  # 0-based
-    rest: str  # its line after the mkdir, masked as the whole line is and cut at a comment
     following: list[str]  # the logical lines after it in its own Python string, if any
 
 
@@ -222,13 +218,10 @@ class _Judge:
         text = _code(text)
         self.code.setdefault(row, []).append(_uncommented(text))
         after = [_uncommented(_code(t)) for t in following or [] if not _is_comment(t)]
-        line_mask = _masked(text)
-        comment = COMMENT.search(line_mask)
-        line_mask = line_mask if comment is None else line_mask[: comment.start()]
         for m in MKDIR_WORD.finditer(text):
             rest = text[m.end():]
             if not FUNCTION_DEF.match(rest) and not has_parents_option(rest):
-                self.sites.append(_Site(row, col + m.start(), line_mask[m.end():], after))
+                self.sites.append(_Site(row, col + m.start(), after))
 
     def annotation_for(self, row: int) -> int | None:
         """The line of a valid annotation for a site on ``row``: on it, or in the comments above.
@@ -243,8 +236,6 @@ class _Judge:
         return None
 
     def noclobber_after(self, site: _Site) -> bool:
-        if _noclobber_in(site.rest, masked=True):
-            return True
         texts = [*site.following[:NOCLOBBER_WINDOW]]
         texts += [t for nxt in range(site.row + 1, site.row + NOCLOBBER_WINDOW + 1) for t in self.code.get(nxt, [])]
         return any(_noclobber_in(t) for t in texts)

@@ -4,7 +4,8 @@ Which files are judged (the boundary of what is read inside one is scanner.py's 
 sweep, the regular tracked files of the work tree, as they are on disk, reached through no symlink;
 explicit paths are judged as given. A file is SHELL when its name ends in ``.sh`` or its ``#!``
 interpreter (the basename of the line's first word, or of the program ``env`` runs, its options,
-assignments and ``-S`` string read as env reads them) is sh, bash,
+assignments and ``-S`` string read as env reads them, ``\\_`` as a blank; env's other ``-S``
+escapes are not read) is sh, bash,
 dash, ksh or zsh; PYTHON when it ends in ``.py`` or that interpreter is python[N[.M]]; anything
 else is not read. Test fixtures (scanner.is_fixture) are skipped in both modes.
 """
@@ -118,7 +119,8 @@ def _env_program(words: list[str]) -> str:
         i += 1
         if word in ("-S", "--split-string") or word.startswith(("-S", "--split-string=")):
             inline = word[2:] if word.startswith("-S") else word.partition("=")[2]
-            rest = " ".join(([inline] if inline else []) + words[i:])
+            # env's own separator escape, \_, is a blank outside quotes; its other escapes are not read.
+            rest = " ".join(([inline] if inline else []) + words[i:]).replace("\\_", " ")
             try:
                 return _env_program(shlex.split(rest))
             except ValueError:

@@ -7,8 +7,8 @@
 # lib/ludics/checkmkdir/scanner.py's docstring): every mkdir word in a judged file is a site,
 # refused unless
 #   - it has -p/--parents among its literal leading options on its line;
-#   - #968's noclobber create, `( set -C; : > FILE )` exactly (or `set -o noclobber`), follows it
-#     on its own line or one of the next two;
+#   - #968's noclobber create, `( set -C; : > FILE )` exactly (or `set -o noclobber`), opens one
+#     of the next two lines (after blanks and if/elif/then/!/&&/|| words only);
 #   - an annotation `# mkdir-not-a-claim: <reason>` marks it, on its line or in the whole-line
 #     comments directly above; one annotation admits one site, and one that admits none, or gives
 #     no reason, is refused;

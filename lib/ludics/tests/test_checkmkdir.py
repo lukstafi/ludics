@@ -89,12 +89,13 @@ class ShellSites(unittest.TestCase):
 
     def test_noclobber_spellings_and_their_controls(self) -> None:
         ok = (
-            'mkdir "$d" && ( set -C; : > "$d/claim" )\n',
-            'mkdir "$d" && ( set -o noclobber; : >"$d/claim" )\n',
-            'if mkdir "$d"; then (set -C;:>"$d/claim") || exit; fi\n',
+            'mkdir "$d" &&\n  ( set -o noclobber; : >"$d/claim" )\n',
+            'if mkdir "$d"; then\n  (set -C;:>"$d/claim") || exit\nfi\n',
             'mkdir "$d"\n:\n( set -C; : > "$d/claim" )\n',
+            'mkdir "$d" || exit 1\n  ( set -C; : > "$d/claim" ) # a comment after it\n',
+            'mkdir "$d" \\\n  && ( set -C; : > "$d/claim" )\n',
+            'mkdir "$d"\nif ! ( set -C; : > "$d/#claim" ) 2>/dev/null; then exit 1; fi\n',
         )
-        ok += ('mkdir lock\necho " # note"; ( set -C; : > lock/claim )\n',)  # a quoted # is no comment (round 6)
         for text in ok:
             with self.subTest(text=text):
                 self.assertEqual(shell(text).findings, ())
@@ -125,6 +126,14 @@ class ShellSites(unittest.TestCase):
             "mkdir lock\nprintf '%s\\n' 'next: ( set -C; : > lock/claim )'\n",
             'mkdir lock\nmsg="( set -C; : > lock/claim )"\n',
             '"mkdir" lock; echo "next: ( set -C; : > lock/claim )"\n',  # the line's own quotes (round 7)
+            # Round 8: an escaped quote, and a create inside a function's brace body.
+            "mkdir lock\nprintf '%s\\n' \\' 'next: ( set -C; : > lock/claim )'\n",
+            'mkdir lock\nclaim() { ( set -C; : > lock/claim ); }\n',
+            # Form 2 opens its own line (round 8): on the mkdir's line, or after another command, it
+            # is another spelling, the annotation's to admit.
+            'mkdir "$d" && ( set -C; : > "$d/claim" )\n',
+            'if mkdir "$d"; then (set -C;:>"$d/claim") || exit; fi\n',
+            'mkdir lock\necho " # note"; ( set -C; : > lock/claim )\n',
             '( set -C; : > "$d/claim" )\nmkdir "$d"\n',  # before the mkdir
             '( set -C; : > "$d/claim" ) && mkdir "$d"\n',  # before it on its own line
         )
@@ -313,6 +322,7 @@ class Files(unittest.TestCase):
             ("tool", b"#!/usr/bin/env -S -u BASH_ENV bash\n", "shell"), ("tool", b"#!/usr/bin/env -S 'bash' -eu\n", "shell"),
             ("tool", b"#!/usr/bin/env -S python3 -u\n", "python"), ("tool", b"#!/usr/bin/env -u X -- sh\n", "shell"),
             ("tool", b"#!/usr/bin/env -Sbash -e\n", "shell"), ("tool", b"#!/usr/bin/env -u bash perl\n", ""),
+            ("tool", b"#!/usr/bin/env -S bash\\_-e\n", "shell"),  # env's own \_ separator (round 8)
         ):
             with self.subTest(path=path, data=data):
                 self.assertEqual(entry.kind_of(path, data), want)
