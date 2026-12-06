@@ -712,7 +712,8 @@ PowerShell parse, the parse guard (`scripts/check-parse-guards.sh`, with
 shape guard (`scripts/check-jq-shapes.sh`, with `scripts/test-check-jq-shapes.sh` beside it), the
 scratch directory guard (`scripts/check-scratch-dirs.sh`, with `scripts/test-check-scratch-dirs.sh`
 beside it), and the bidi control guard (`scripts/check-bidi-controls.sh`, with
-`scripts/test-check-bidi-controls.sh` beside it). The first four were inline `run:` shell in that job until ludics-lite#123 (the parse guard became
+`scripts/test-check-bidi-controls.sh` beside it). The three shell guards print their `::error`
+annotations through one escaping helper, `scripts/gh-annotation.sh` (#1541). The first four were inline `run:` shell in that job until ludics-lite#123 (the parse guard became
 a script of its own in ludics-lite#247, and preflight runs it as one more step): nothing
 but a push ran them, nothing probed them, and the file list they sweep was spelled three times in
 the YAML and a fourth time by hand in whatever buffer the next worker pre-flighted a push in. The suites

@@ -79,6 +79,9 @@
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd -P)
+# The annotations are printed through the one escaping helper (scripts/gh-annotation.sh, #1541).
+# shellcheck source=scripts/gh-annotation.sh
+source "$ROOT/scripts/gh-annotation.sh" || exit 2
 
 case "${1:-}" in
 -h | --help)
@@ -161,7 +164,8 @@ for f in "${files[@]}"; do
 
   # Rule 1: the foot. Both lines, in this order, and last.
   if [ "$(tail -n 2 "$f")" != "$(printf 'exit "$?"\n}')" ]; then
-    printf '::error file=%s::%s must end in `exit "$?"` and `}`, the two lines that close the brace group: without them bash comes back to this file for a next command after the run, at whatever offset an edit has left there (ludics-lite#10, #247)\n' "$display" "$display"
+    printf -v msg '%s must end in `exit "$?"` and `}`, the two lines that close the brace group: without them bash comes back to this file for a next command after the run, at whatever offset an edit has left there (ludics-lite#10, #247)' "$display"
+    gh_error "$display" "" "$msg"
     rc=1
     continue
   fi
@@ -188,12 +192,14 @@ for f in "${files[@]}"; do
   head_last=${head_rest%%	*}
   head_txt=${head_rest#*	}
   if [ "$head_txt" != "{" ]; then
-    printf '::error file=%s,line=%d::%s:%d: the brace group must open as this file'\''s first command, or as the first below a preamble -- found `%s` instead. Above the `{` may stand what forks nothing -- the shebang, comments, blank lines, `set` lines, an `export NAME=value` with no substitution -- and what the sources need: one `DIR=$(cd "$(dirname "$0")" && pwd -P)` and the `source "$DIR/..."` lines (ludics-lite#10, #247)\n' "$display" "$head_no" "$display" "$head_no" "$head_txt"
+    printf -v msg '%s:%d: the brace group must open as this file'\''s first command, or as the first below a preamble -- found `%s` instead. Above the `{` may stand what forks nothing -- the shebang, comments, blank lines, `set` lines, an `export NAME=value` with no substitution -- and what the sources need: one `DIR=$(cd "$(dirname "$0")" && pwd -P)` and the `source "$DIR/..."` lines (ludics-lite#10, #247)' "$display" "$head_no" "$head_txt"
+    gh_error "$display" "$head_no" "$msg"
     rc=1
     continue
   fi
   if [ -n "$head_last" ] && [ "$head_last" != source ]; then
-    printf '::error file=%s,line=%d::%s:%d: the preamble above the brace group does not end in a `source`: a preamble is there to load a library the suite cannot source from inside the group, and a directory resolution with nothing sourced under it is one more command the file is read after (ludics-lite#247)\n' "$display" "$head_no" "$display" "$head_no"
+    printf -v msg '%s:%d: the preamble above the brace group does not end in a `source`: a preamble is there to load a library the suite cannot source from inside the group, and a directory resolution with nothing sourced under it is one more command the file is read after (ludics-lite#247)' "$display" "$head_no"
+    gh_error "$display" "$head_no" "$msg"
     rc=1
     continue
   fi
@@ -206,7 +212,8 @@ for f in "${files[@]}"; do
   ' "$f")
   if [ -n "$inside" ]; then
     inside_no=${inside%%	*}
-    printf '::error file=%s,line=%d::%s:%d: `%s` sources a sibling test library from INSIDE the brace group: bash binds the location `declare -F` reports when it PARSES a definition, so every function below is parsed before the library is read, and the ludics-lite#46 shadow guard then reads each of them as still the library'\''s -- it refuses a declared `stub`, and accepts an undeclared shadow in silence. Move the source into the preamble, above the `{` (ludics-lite#247)\n' "$display" "$inside_no" "$display" "$inside_no" "${inside#*	}"
+    printf -v msg '%s:%d: `%s` sources a sibling test library from INSIDE the brace group: bash binds the location `declare -F` reports when it PARSES a definition, so every function below is parsed before the library is read, and the ludics-lite#46 shadow guard then reads each of them as still the library'\''s -- it refuses a declared `stub`, and accepts an undeclared shadow in silence. Move the source into the preamble, above the `{` (ludics-lite#247)' "$display" "$inside_no" "${inside#*	}"
+    gh_error "$display" "$inside_no" "$msg"
     rc=1
     continue
   fi
@@ -214,7 +221,8 @@ for f in "${files[@]}"; do
   # Rule 4: the file parses, and the two wrapper lines are only a wrapper. A `{` closed by some `}`
   # midway leaves that `}` orphaned once the wrapper is deleted, and bash says so.
   if ! parse_err=$(bash -n "$f" 2>&1); then
-    printf '::error file=%s::%s does not parse: %s\n' "$display" "$display" "$(printf '%s' "$parse_err" | tr '\n' ' ')"
+    printf -v msg '%s does not parse: %s' "$display" "$(printf '%s' "$parse_err" | tr '\n' ' ')"
+    gh_error "$display" "" "$msg"
     rc=1
     continue
   fi
@@ -222,7 +230,8 @@ for f in "${files[@]}"; do
   if parse_err=$(bash -n "$TMP/body.sh" 2>&1); then
     :
   else
-    printf '::error file=%s,line=%d::%s: the `{` on line %d is not the brace that the final `}` closes -- with the two wrapper lines removed the body no longer parses (%s), so part of this file sits outside the group and bash reads it after the run\n' "$display" "$head_no" "$display" "$head_no" "$(printf '%s' "$parse_err" | sed "s|$TMP/body.sh|<body>|g" | tr '\n' ' ')"
+    printf -v msg '%s: the `{` on line %d is not the brace that the final `}` closes -- with the two wrapper lines removed the body no longer parses (%s), so part of this file sits outside the group and bash reads it after the run' "$display" "$head_no" "$(printf '%s' "$parse_err" | sed "s|$TMP/body.sh|<body>|g" | tr '\n' ' ')"
+    gh_error "$display" "$head_no" "$msg"
     rc=1
     continue
   fi

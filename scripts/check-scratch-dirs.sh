@@ -66,6 +66,9 @@
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd -P)
+# The annotations are printed through the one escaping helper (scripts/gh-annotation.sh, #1541).
+# shellcheck source=scripts/gh-annotation.sh
+source "$ROOT/scripts/gh-annotation.sh" || exit 2
 
 case "${1:-}" in
 -h | --help)
@@ -111,8 +114,10 @@ else
       exit 2
     fi
   done
-  # Fail closed rather than print a clean verdict over nothing.
-  if [ "${#files[@]}" -eq 0 ]; then
+  # Fail closed rather than print a clean verdict over nothing. The guard's own helper is swept
+  # but not counted: it sits beside the guard in every checkout the guard can run in.
+  if [ "${#files[@]}" -eq 0 ] ||
+    { [ "${#files[@]}" -eq 1 ] && [ "${files[0]}" = "$ROOT/scripts/gh-annotation.sh" ]; }; then
     echo "check-scratch-dirs.sh: no scripts matched */scripts/*.sh, scripts/*.sh or ship-pr/hooks/*.sh under $ROOT" >&2
     exit 2
   fi
@@ -127,10 +132,12 @@ for f in "${files[@]}"; do
   fi
   scanned=$((scanned + 1))
   # `file=` is resolved by GitHub Actions against the workspace root, so what is PRINTED is made
-  # repo-relative while the path is still read absolute.
+  # repo-relative while the path is still read absolute. The awk program prints a
+  # `<line><TAB><reason>` record per refusal (its `refuse`) and never sees the path:
+  # gh_error_lines writes the annotation, escaped (#1541).
   display=$f
   case "$f" in "$ROOT"/*) display=${f#"$ROOT"/} ;; esac
-  awk -v file="$display" '
+  if refusals=$(awk '
     # THE TEXT THIS SCANNER READS is the file with three things taken out, because none of them is
     # shell this file executes: a comment (it is where the resolution gets explained, and naming
     # the variable there is not a use), the CONTENTS of a single-quoted run, and a heredoc body.
@@ -401,7 +408,7 @@ for f in "${files[@]}"; do
     function has_mktemp_d(s) { return dir_calls(s) > 0 }
     function template_of(s) { if (!dir_calls(s)) return ""; scan_cmd(DIR_CMD); return MT_TPL }
     function refuse(line, why) {
-      printf "::error file=%s,line=%d::%s:%d: %s\n", file, line, file, line, why
+      printf "%d\t%s\n", line, why
       bad = 1
     }
     # Pass 1 collects the code text of every line, the functions whose body carries `pwd -P`
@@ -854,7 +861,8 @@ for f in "${files[@]}"; do
       refuse(FNR, "a `mktemp -d` into $" nm " whose next command, at line " u ", is not its resolution: mktemp answers with the path as the environment spells it, and on macOS /var and /tmp are symlinks into /private, so this is a second spelling of a directory every `pwd -P` in the repository names differently — an assertion comparing it against a script'"'"'s output stops matching in silence, and a \"must NOT appear\" one then passes over anything. The guard asks for the two lines adjacent rather than searching for a resolution below: put `" nm "=$(CDPATH= cd \"$" nm "\" && pwd -P)` directly under it, or build the template on a directory this file already resolved")
     }
     END { exit bad ? 1 : 0 }
-  ' "$f" "$f" || rc=1
+  ' "$f" "$f"); then :; else rc=1; fi
+  gh_error_lines "$display" <<<"$refusals"
 done
 
 if [ "$rc" -ne 0 ]; then

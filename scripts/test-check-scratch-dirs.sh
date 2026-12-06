@@ -1216,6 +1216,7 @@ scratch_tree() {
   mkdir -p "$d/scripts" "$d/ship-pr/scripts"
   cp "$CS" "$d/scripts/check-scratch-dirs.sh"
   cp "$HERE/test-check-scratch-dirs.sh" "$d/scripts/test-check-scratch-dirs.sh"
+  cp "$HERE/gh-annotation.sh" "$d/scripts/gh-annotation.sh"
   chmod +x "$d/scripts/check-scratch-dirs.sh"
   cat >"$d/ship-pr/scripts/pr-review.sh" <<'PRE'
 SNAP=$(mktemp -d "${TMPDIR:-/tmp}/pr-review.XXXXXX") || exit 1
@@ -1302,13 +1303,13 @@ echo "$work"
 EOF
 mutant="$TMP/annotation_mutant/scripts/check-scratch-dirs.sh"
 # `-i.bak` and a removal, not a bare `-i`: the in-place-without-suffix spelling is GNU-only.
-sed -i.bak 's/awk -v file="$display"/awk -v file="$f"/' "$mutant" && rm -f "$mutant.bak"
+sed -i.bak 's/gh_error_lines "$display"/gh_error_lines "$f"/' "$mutant" && rm -f "$mutant.bak"
 # A sed that matched nothing would leave the guard whole and hand back a case passing for exactly
 # the vacuity it exists to rule out, so the mutation is asserted on the file's text before it runs.
-if grep -qF -- 'awk -v file="$f"' "$mutant" && ! grep -qF -- 'awk -v file="$display"' "$mutant"; then
+if grep -qF -- 'gh_error_lines "$f"' "$mutant" && ! grep -qF -- 'gh_error_lines "$display"' "$mutant"; then
   ok "the annotation guard can be reverted in a scratch copy"
 else
-  ko "reverting the annotation guard in a scratch copy did not take -- $(grep -n 'awk -v file=' "$mutant")"
+  ko "reverting the annotation guard in a scratch copy did not take -- $(grep -n 'gh_error_lines ' "$mutant")"
 fi
 out=$("$mutant" 2>&1)
 if grep -qF -- "::error file=$TMP/annotation_mutant/other-skill/scripts/stage.sh,line=" <<<"$out" &&
@@ -1327,6 +1328,20 @@ if grep -qF -- "::error file=$TMP/bad_tmpdir.sh," <<<"$out"; then
 else
   ko "a file passed by a path outside the checkout must be annotated as given -- $out"
 fi
+
+# A path GitHub would split. The annotation is a workflow command whose properties are separated
+# by `,` and closed by `:`, so a raw `a,b%c.sh` annotates a file named `.../a` and hands GitHub a
+# stray `b%c.sh` property; escaped, the property reads `a%2Cb%25c.sh` and the message `a,b%25c.sh`
+# (#1541). With the escaping undone -- the scanner printing the path raw, as it did before -- the
+# exact line below is not in the output and this case fails.
+scratch_tree comma_path
+in_tree comma_path other-skill/scripts/a,b%c.sh <<'EOF'
+work=$(mktemp -d "${TMPDIR:-/tmp}/stage.XXXXXX") || exit 1
+echo "$work"
+EOF
+expect "a refusal on a path with a comma and a percent sign is an escaped annotation" 1 \
+  '::error file=other-skill/scripts/a%2Cb%25c.sh,line=1::other-skill/scripts/a,b%25c.sh:1: a `mktemp -d` into $work whose next command' -- \
+  "$TMP/comma_path/scripts/check-scratch-dirs.sh"
 
 # Fail closed on a scope that has stopped describing the checkout.
 scratch_tree sweep_stale_exclusion
