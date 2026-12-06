@@ -4,6 +4,26 @@
 
 $ErrorActionPreference = 'Stop'
 
+# Drivers spell the same two states differently: Intel's I219-LM offers Off/On for "Energy
+# Efficient Ethernet" where others offer Disabled/Enabled, and a value the property does not list
+# is refused ("No matching display value found"), which left EEE on when elite was onboarded.
+# $Wanted is the list of spellings a setting names, in order of preference. Return the first one
+# this property lists, in the driver's own casing; failing those, the Off/On counterpart of each,
+# so a setting that names only Disabled/Enabled still lands on a driver that says Off/On. When
+# the property lists none of them, return the first wanted spelling, so the Set call below
+# reports the valid values itself.
+function Resolve-DisplayValue {
+  param($Property, [string[]] $Wanted)
+  $valid = @($Property.ValidDisplayValues)
+  $synonyms = @{ 'Disabled' = 'Off'; 'Enabled' = 'On' }
+  $candidates = @($Wanted) + @($Wanted | ForEach-Object { $synonyms[$_] } | Where-Object { $_ })
+  foreach ($candidate in $candidates) {
+    $match = $valid | Where-Object { $_ -eq $candidate } | Select-Object -First 1
+    if ($match) { return $match }
+  }
+  return $Wanted[0]
+}
+
 Write-Host "== Ethernet adapters =="
 Get-NetAdapter -Physical | Where-Object { $_.MediaType -eq '802.3' } | Format-Table Name, Status, MacAddress
 
@@ -41,8 +61,7 @@ foreach ($nic in Get-NetAdapter -Physical | Where-Object { $_.MediaType -eq '802
   foreach ($kw in $advancedSettings.Keys) {
     $p = Get-NetAdapterAdvancedProperty -Name $nic.Name -DisplayName $kw -ErrorAction SilentlyContinue
     if ($p) {
-      $val = $advancedSettings[$kw] | Where-Object { $p.ValidDisplayValues -contains $_ } | Select-Object -First 1
-      if (-not $val) { $val = $advancedSettings[$kw][0] }   # none listed: let the driver say so below
+      $val = Resolve-DisplayValue $p $advancedSettings[$kw]   # none listed: the driver says so below
       try {
         Set-NetAdapterAdvancedProperty -Name $nic.Name -DisplayName $kw -DisplayValue $val
         Write-Host "  $kw -> $val"
@@ -54,10 +73,11 @@ foreach ($nic in Get-NetAdapter -Physical | Where-Object { $_.MediaType -eq '802
   foreach ($kw in 'Shutdown Wake-On-Lan', 'Shutdown Wake Up', 'Wake on Magic Packet from power off state') {
     $p = Get-NetAdapterAdvancedProperty -Name $nic.Name -DisplayName $kw -ErrorAction SilentlyContinue
     if ($p) {
+      $val = Resolve-DisplayValue $p 'Enabled'
       try {
-        Set-NetAdapterAdvancedProperty -Name $nic.Name -DisplayName $kw -DisplayValue 'Enabled'
-        Write-Host "  $kw -> Enabled"
-      } catch { Write-Warning "  $kw : could not enable: $($_.Exception.Message)" }
+        Set-NetAdapterAdvancedProperty -Name $nic.Name -DisplayName $kw -DisplayValue $val
+        Write-Host "  $kw -> $val"
+      } catch { Write-Warning "  $kw : could not enable ($val): $($_.Exception.Message)" }
     }
   }
 }
