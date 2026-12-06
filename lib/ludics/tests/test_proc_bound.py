@@ -7,7 +7,6 @@ timeout. On POSIX the process group kill takes it, so there the case shows the b
 nothing is left reading.
 """
 
-import os
 import shutil
 import subprocess
 import tempfile
@@ -18,12 +17,14 @@ from pathlib import Path
 
 from ludics import proc
 
-# A background job that writes a line every 0.1 s for 40 s, its pid noted in $1, then a sleep. The
-# job EXECS its writer: under Git Bash an exec'd program leaves the Windows process tree that
-# taskkill /T walks (a writer loop in the subshell itself stays in it, and is killed).
+# A background job that writes a first record, then lines as fast as it can while the sentinel file
+# $1 is there, then a sleep: a writer that is writing at the moment the capture is read. The job
+# EXECS its writer: under Git Bash an exec'd program leaves the Windows process tree that
+# taskkill /T walks (a writer loop in the subshell itself stays in it, and is killed). The case
+# ends a surviving writer by removing the sentinel, never by a signal to a pid that may since name
+# another process.
 TOOL = """#!/bin/sh
-(exec perl -e '$| = 1; for (1 .. 400) { print "x\\n"; select(undef, undef, undef, 0.1) }') &
-echo $! > "$1"
+(exec perl -e '$| = 1; print "first\\n"; for (1 .. 5000000) { last unless -e $ARGV[0]; print "x\\n" }' "$1") &
 exec sleep 60
 """
 
@@ -36,31 +37,23 @@ class Bound(unittest.TestCase):
         with open(self.tool, "w", encoding="utf-8", newline="\n") as f:
             f.write(TOOL)
         self.tool.chmod(0o755)
-        self.addCleanup(self.kill_writers)
-
-    def kill_writers(self) -> None:
-        for path in self.dir.glob("writer-*.pid"):
-            pid = path.read_text().strip()
-            if not pid.isdigit():
-                continue
-            if os.name == "nt":
-                # An MSYS pid: Git Bash's kill reads it, a native os.kill would not.
-                subprocess.run([shutil.which("bash") or "bash", "-c", 'kill -9 "$1" 2>/dev/null', "_", pid], check=False)
-            else:
-                try:
-                    os.kill(int(pid), 9)
-                except OSError:
-                    pass
+        self.sentinel = self.dir / "writers-live"
+        self.sentinel.write_text("")
+        # Runs before the directory's removal (cleanups go last-in first-out): the writers stop.
+        self.addCleanup(self.sentinel.unlink, True)
 
     def test_repeated_timeouts_return_in_bound_and_leave_nothing_reading(self) -> None:
         threads = threading.active_count()
-        for i in range(3):
+        for _ in range(3):
             began = time.monotonic()
-            done = proc.run_tool(str(self.tool), [str(self.dir / f"writer-{i}.pid")], stdin=subprocess.DEVNULL, timeout=2)
+            done = proc.run_tool(str(self.tool), [str(self.sentinel)], stdin=subprocess.DEVNULL, timeout=2)
             self.assertLess(time.monotonic() - began, 15, done)
             self.assertEqual(done.rc, 124, done)
             self.assertTrue(done.stderr.endswith("no answer in 2s\n"), done.stderr)
-            self.assertIn("x\n", done.stdout)
+            # What was written by the deadline, from its first byte: under Windows the escaped
+            # writer is still writing through a handle that shares the capture's file position.
+            self.assertTrue(done.stdout.startswith("first\nx\n"), done.stdout[:40])
+            self.assertEqual(set(done.stdout.splitlines()[1:]), {"x"}, done.stdout[:200])
             # Under Windows communicate's reader threads would still be reading the escaped
             # writer's pipes here, and each timeout would leave two more.
             self.assertEqual(threading.active_count(), threads)

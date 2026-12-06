@@ -244,6 +244,22 @@ class CacheMisses(unittest.TestCase):
         self.assertEqual(done.returncode, 1, done.stderr)
         self.assertIn(f'cannot read the board {Path(given)}: ', done.stderr)
 
+    def test_an_isolated_start_keeps_its_isolation_across_scripts_py(self):
+        # What -I ignored stays ignored after the forward: a PYTHONHOME naming no installation (every
+        # interpreter scripts/py probed would fail to start), and a PYTHONPATH whose sitecustomize
+        # would run in the probes and the reader.
+        self.transcript('agent-k', [message(0, 'brief'), reply(1, 'm1', 0, 40000)])
+        hooks = self.root / 'hooks'
+        hooks.mkdir()
+        marker = self.root / 'sitecustomize-ran'
+        (hooks / 'sitecustomize.py').write_text(f'open({str(marker)!r}, "w").close()\n')
+        env = dict(os.environ, PYTHONHOME=str(self.root / 'removed-python'), PYTHONPATH=str(hooks))
+        done = subprocess.run([sys.executable, '-I', str(SCRIPT), '--projects', str(self.root), '--since', '2000-01-01'],
+                              capture_output=True, text=True, env=env)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn('cache-misses: 0 miss turns of 1 in 1 subagent transcripts', done.stdout)
+        self.assertFalse(marker.exists())
+
     def test_a_bad_date_is_a_usage_error(self):
         done = subprocess.run([sys.executable, '-I', str(SCRIPT), '--since', 'yesterday'],
                               capture_output=True, text=True)
@@ -603,13 +619,13 @@ FAKE_FLEET_WORKER = """#!/bin/sh
 # fleet-worker.sh's `stream <host> --archives -- <name>...`, faked: each call is logged, one
 # bracketed word per argument, and a host named slow... never answers, its tree (a background job
 # that execs a writer to the output, which under Git Bash leaves the tree taskkill /T walks, then
-# the script itself as a sleep) noted by pid under the host's name; any other host's answer is
-# $FAKE_FLEET/<host>.out, verbatim.
+# the script itself as a sleep) noted by pid under the host's name; the writer stops once
+# $FAKE_FLEET/live is gone. Any other host's answer is $FAKE_FLEET/<host>.out, verbatim.
 printf '[%s]' "$@" >> "$FAKE_FLEET/calls.log"
 echo >> "$FAKE_FLEET/calls.log"
 case "$2" in
 slow*)
-  (exec perl -e '$| = 1; for (1 .. 300) { print "x\\n"; select(undef, undef, undef, 0.2) }') &
+  (exec perl -e '$| = 1; for (1 .. 300) { last unless -e $ARGV[0]; print "x\\n"; select(undef, undef, undef, 0.2) }' "$FAKE_FLEET/live") &
   echo $! > "$FAKE_FLEET/$2.child.pid"
   echo $$ > "$FAKE_FLEET/$2.pid"
   exec sleep 60
@@ -650,7 +666,10 @@ class FakeFleetWorker(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
-        self.addCleanup(self.kill_slow)
+        # A writer the kill did not reach stops when this goes (before the directory: cleanups run
+        # last-in first-out), never by a signal to a pid that may since name another process.
+        (self.root / 'live').write_text('')
+        self.addCleanup((self.root / 'live').unlink, True)
         self.env = dict(os.environ, FAKE_FLEET=self.root.as_posix(), HOME=str(self.root / 'home'))
         self.rows = []
 
@@ -686,20 +705,6 @@ class FakeFleetWorker(unittest.TestCase):
         state = subprocess.run(['ps', '-o', 'stat=', '-p', str(pid)], capture_output=True, text=True).stdout.strip()
         return not state or state.startswith('Z')
 
-    def kill_slow(self):
-        for path in self.root.glob('slow*.pid'):
-            try:
-                pid = int(path.read_text())
-            except (OSError, ValueError):
-                continue
-            if os.name == 'nt':
-                subprocess.run([shutil.which('bash'), '-c', 'kill -9 "$1" 2>/dev/null', '_', str(pid)])
-            else:
-                try:
-                    os.kill(pid, signal.SIGKILL)
-                except OSError:
-                    pass
-
     def test_a_local_workers_streams_are_read_from_its_fleet_worker_answer(self):
         self.row('t1', 'w-1', 'here')
         self.answer('here', 'w-1', [agy_init(), agy_step(1, 0, 30000), agy_tool(2, seconds=40),
@@ -713,6 +718,8 @@ class FakeFleetWorker(unittest.TestCase):
         self.assertIn('  bash: 1 steps, 30500 uncached tokens, blocks 40-40 s', out)
         self.assertIn('  t1 w-1 (w-1-20261203T120000Z-4242): 1 steps', out)
         self.assertEqual((self.root / 'calls.log').read_text(), '[stream][here][--archives][--][w-1]\n')
+        # Under Windows the shim imports the package's quoting: it writes no bytecode into the checkout.
+        self.assertEqual(list(self.checkout.rglob('__pycache__')), [])
 
     def test_a_fleet_worker_that_cannot_start_leaves_its_workers_unread_and_the_rest_reported(self):
         # No `#!` line: neither POSIX nor Windows can start the file, and the launch raises.

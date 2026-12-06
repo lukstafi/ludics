@@ -16,7 +16,13 @@ so ludics.proc's), the one module of the package this file loads, written to loa
 python3. And MSYS2_ARG_CONV_EXCL=* keeps that bash from rewriting a Unix-shaped argument into a
 Windows path as it starts the native interpreter, the caller's own value noted in
 LUDICS_CALLER_ARG_CONV_EXCL, which the entry point puts back before it runs anything
-(pr-review.sh's forward does the same).
+(pr-review.sh's forward does the same). The import writes no bytecode: the checkout is a served
+skills checkout, which scripts/py's -B keeps free of __pycache__ too.
+
+Started isolated (`python3 -I cache-misses.py`), it keeps that isolation across scripts/py: every
+PYTHON* variable of its environment is dropped before scripts/py probes for an interpreter, and
+PYTHONNOUSERSITE=1 set, so neither the probes nor the reader see a PYTHONHOME, a PYTHONPATH (and
+a sitecustomize there) or a user site that -I ignored. Without -I the environment passes as it is.
 """
 import os
 import shutil
@@ -26,17 +32,21 @@ import sys
 CHECKOUT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
 PY = os.path.join(CHECKOUT, 'scripts', 'py')
 ARGV = [PY, '-m', 'ludics.cachemisses', *sys.argv[1:]]
+ENV = dict(os.environ)
+if sys.flags.isolated:
+    ENV = {k: v for k, v in ENV.items() if not k.upper().startswith('PYTHON')}
+    ENV['PYTHONNOUSERSITE'] = '1'
 
 if os.name == 'nt':
     shell = shutil.which('bash')
     if shell is None:
         sys.stderr.write('cache-misses.py: no bash on PATH to run scripts/py with\n')
         sys.exit(2)
-    caller = os.environ.get('MSYS2_ARG_CONV_EXCL')
-    env = dict(os.environ, MSYS2_ARG_CONV_EXCL='*',
-               LUDICS_CALLER_ARG_CONV_EXCL='' if caller is None else '=' + caller)
+    caller = ENV.get('MSYS2_ARG_CONV_EXCL')
+    ENV.update(MSYS2_ARG_CONV_EXCL='*', LUDICS_CALLER_ARG_CONV_EXCL='' if caller is None else '=' + caller)
+    sys.dont_write_bytecode = True
     sys.path.insert(0, os.path.join(CHECKOUT, 'lib'))
     from ludics.winargs import windows_command_line
-    sys.exit(subprocess.run(windows_command_line([shell, *ARGV]), env=env, check=False).returncode)
+    sys.exit(subprocess.run(windows_command_line([shell, *ARGV]), env=ENV, check=False).returncode)
 sys.stdout.flush()
-os.execv(PY, ARGV)
+os.execve(PY, ARGV, ENV)
