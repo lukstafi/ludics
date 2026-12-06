@@ -42,7 +42,8 @@ the base shares by it (lib/ludics/prreview/mergebuild.py, THE BASE ALONE):
 KIND is FAIL, ERROR or UNEXPECTED-SUCCESS (what makes wasSuccessful() false); <class> is the
 exception's class (module-qualified outside builtins; "-" for an unexpected success); <id> is
 test.id(), a subtest's with its parameters. Both are one line: backslashes doubled, other
-unprintable characters escaped. A run that dies (the tests' watchdog) prints no end line.
+unprintable characters escaped. Stdout is flushed before each marker, so what the tests print
+lands inside. A run that dies (the tests' watchdog) prints no end line.
 """
 
 import argparse
@@ -326,6 +327,7 @@ class _Outcomes(unittest.TextTestResult):
 def run_modules(selected: list[str]):
     # The run's report is delimited for a reader of the log (the module docstring's summary):
     # the begin line precedes loading, so a failed import is inside, as an ERROR.
+    sys.stdout.flush()
     print(RUN_BEGINS, file=sys.stderr, flush=True)
     loader = unittest.TestLoader()
     # Load every module before running any, just as loadTestsFromNames did before
@@ -336,6 +338,7 @@ def run_modules(selected: list[str]):
         TimedModule(name, tests) for name, tests in zip(selected, loaded, strict=True)
     )
     result = unittest.TextTestRunner(verbosity=2, resultclass=_Outcomes).run(suite)
+    sys.stdout.flush()  # what the last fixtures printed lands inside the run, not after its end
     summary = result.summary()
     for line in summary:
         print(line, file=sys.stderr)

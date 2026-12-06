@@ -384,10 +384,11 @@ are read for runs, in exactly these whole-line forms:
 
 A closed run, begin to end, compares as its failing-test lines alone, counted, in a scope no
 literal line shares; nothing else in it is read: unittest's report and tracebacks, the
-``--- <secs>s`` lines and whatever the tests print. Only the first end line after a begin line can
-close it; a run that does not close (the count does not match, the log ends, the run died: the
-tests' watchdog exits 1 and prints no end line) is no run, and its lines compare as before, from
-its begin line on. Outside runs, the runner's shard header ``Python shard <i>/<n>: <M> modules``
+``--- <secs>s`` lines and whatever the tests print. Only the first begin or end line after a
+begin line can close its run, and only when it is an end line; a run that does not close (the
+count does not match, another run begins or the log ends first, the run died: the tests'
+watchdog exits 1 and prints no end line) is no run, and its lines compare as before. A line after
+a closed run is never the detail line of a harness FAIL before it. Outside runs, the runner's shard header ``Python shard <i>/<n>: <M> modules``
 compares with ``<M>`` masked; its shard failure lines and the ``--all`` summary stay literal, so
 a shard that failed only on the merge is a line the base lacks. When the merge's log, read so,
 holds no failing-test line and no nonblank line outside its runs, there is no failure evidence
@@ -2098,25 +2099,35 @@ def _literal(line: str) -> tuple[str, str]:
     return "", line
 
 
-def _runner_scopes(lines: list[str]) -> tuple[list[str], Counter[tuple[str, str]], int]:
-    """Python runner reports (module docstring): the lines outside every closed unittest run, the
-    closed runs' failing-test lines counted, and how many runs closed. A run closes at the first
-    end line after its begin line whose count is the number of failing-test lines just above it;
-    a run that does not close is no run, and its lines stay in the first list."""
-    # The next end line at or after each index, with its count (one backward pass, so a log of
-    # many begin lines that never close is still read in linear time).
-    ends: list[tuple[int, int] | None] = [None] * (len(lines) + 1)
+class _Runs:
+    """Python runner reports (module docstring), read from one log by ``_runner_scopes``."""
+
+    def __init__(self, rest: list[str], breaks: frozenset[int], failing: Counter[tuple[str, str]], closed: int):
+        self.rest = rest  # the lines outside every closed run, in order
+        self.breaks = breaks  # indices into rest where a closed run stood (no adjacency across it)
+        self.failing = failing  # the closed runs' failing-test lines, counted
+        self.closed = closed  # how many runs closed
+
+
+def _runner_scopes(lines: list[str]) -> _Runs:
+    """Python runner reports (module docstring): a run closes at the first begin-or-end line after
+    its begin line when that is an end line whose count is the number of failing-test lines just
+    above it; a run that does not close is no run, and its lines stay as they are."""
+    # The next begin-or-end line after each index (one backward pass, so a log of many begin lines
+    # that never close is still read in linear time).
+    marks: list[int | None] = [None] * (len(lines) + 1)
     for i in range(len(lines) - 1, -1, -1):
-        ending = _RUN_ENDS.fullmatch(lines[i])
-        ends[i] = (i, int(ending[1])) if ending else ends[i + 1]
+        marks[i] = i if _RUN_BEGINS.fullmatch(lines[i]) or _RUN_ENDS.fullmatch(lines[i]) else marks[i + 1]
     rest: list[str] = []
+    breaks: set[int] = set()
     failing: Counter[tuple[str, str]] = Counter()
     closed = 0
     at = 0
     while at < len(lines):
-        if _RUN_BEGINS.fullmatch(lines[at]) and (found := ends[at + 1]) is not None:
-            end, count = found
-            first = end - count  # the failing-test block: lines[first:end], inside the run
+        end = marks[at + 1] if _RUN_BEGINS.fullmatch(lines[at]) else None
+        ending = _RUN_ENDS.fullmatch(lines[end]) if end is not None else None
+        if end is not None and ending is not None:
+            first = end - int(ending[1])  # the failing-test block: lines[first:end], inside the run
             if (
                 first > at
                 and all(_RUN_FAILING.fullmatch(line) for line in lines[first:end])
@@ -2124,11 +2135,12 @@ def _runner_scopes(lines: list[str]) -> tuple[list[str], Counter[tuple[str, str]
             ):
                 failing.update((UNITTEST, line) for line in lines[first:end])
                 closed += 1
+                breaks.add(len(rest))
                 at = end + 1
                 continue
         rest.append(lines[at])
         at += 1
-    return rest, failing, closed
+    return _Runs(rest, frozenset(breaks), failing, closed)
 
 
 def _silent_sides(mine: list[str], theirs: list[str], base_ref: str) -> str:
@@ -2141,14 +2153,15 @@ def _silent_sides(mine: list[str], theirs: list[str], base_ref: str) -> str:
     return " and ".join(quiet)
 
 
-def _failure_evidence(lines: list[str]) -> Counter[tuple[str, str]]:
-    """Failing checks and literal lines are counted so each has a matching witness on the base."""
+def _failure_evidence(lines: list[str], breaks: frozenset[int] = frozenset()) -> Counter[tuple[str, str]]:
+    """Failing checks and literal lines are counted so each has a matching witness on the base. A
+    line at an index in ``breaks`` followed a closed unittest run, so it is no FAIL's detail line."""
     evidence: Counter[tuple[str, str]] = Counter()
     member = ""
     header = ""
     after_fail = False
-    for line in lines:
-        if after_fail and _CHECK_DETAIL.fullmatch(line):
+    for at, line in enumerate(lines):
+        if after_fail and at not in breaks and _CHECK_DETAIL.fullmatch(line):
             after_fail = False
             continue
         after_fail = _FAILED_CHECK.fullmatch(line) is not None
@@ -2235,8 +2248,8 @@ def _against_base(
         )
     else:
         # Python runner reports (module docstring): a closed unittest run is its failing-test lines.
-        mine, failing, runs = _runner_scopes(mine)
-        theirs, their_failing, _ = _runner_scopes(theirs)
+        ours, base_runs = _runner_scopes(mine), _runner_scopes(theirs)
+        mine, failing, runs = ours.rest, ours.failing, ours.closed
         if not failing and not any(line.strip() for line in mine):
             cli.say(
                 f"merge build {label}: {base_ref} alone FAILED (exit {base.status}) after {base.took}s, not comparable:"
@@ -2249,11 +2262,14 @@ def _against_base(
                 "and merge again" + ("; --override goes over only a failure both builds show." if override else "."),
             )
         if any(_FAILED_CHECK.fullmatch(line) for line in mine):
-            missing = _failure_evidence(mine) + failing - (_failure_evidence(theirs) + their_failing)
+            missing = (
+                _failure_evidence(mine, ours.breaks) + failing
+                - (_failure_evidence(base_runs.rest, base_runs.breaks) + base_runs.failing)
+            )
             evidence = "every failing check and remaining comparison line of the merge's output in its own"
             differs = "line(s) of the merge's failure evidence are"
         else:
-            missing = Counter(map(_literal, mine)) + failing - (Counter(map(_literal, theirs)) + their_failing)
+            missing = Counter(map(_literal, mine)) + failing - (Counter(map(_literal, base_runs.rest)) + base_runs.failing)
             differs = "line(s) of the merge's output are"
         extra_count = missing.total()
         extra = missing.elements()

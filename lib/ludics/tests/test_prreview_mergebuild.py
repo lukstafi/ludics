@@ -416,7 +416,10 @@ class Log(unittest.TestCase):
 
     def test_runner_reports_read_closed_runs_as_their_failing_tests(self) -> None:
         """#1536: a closed run is its failing-test lines; anything else stays a line."""
-        scopes = mergebuild._runner_scopes  # pyright: ignore[reportPrivateUsage]
+        def scopes(lines: list[str]) -> tuple[list[str], Counter[tuple[str, str]], int]:
+            runs = mergebuild._runner_scopes(lines)  # pyright: ignore[reportPrivateUsage]
+            return runs.rest, runs.failing, runs.closed
+
         begin, ends = "run-python-tests.py: unittest run begins", "run-python-tests.py: unittest run ends: {} failing"
         fail = "run-python-tests.py: failing test: FAIL AssertionError m.T.test_a"
         error = "run-python-tests.py: failing test: ERROR builtins.KeyError setUpClass (m.T)"
@@ -437,11 +440,19 @@ class Log(unittest.TestCase):
             [begin, "run-python-tests.py: failing test: FAIL AssertionError", ends.format(1)],
         ):
             with self.subTest(lines=lines):
-                rest, failing, closed = scopes(lines)
-                self.assertEqual((rest, failing, closed), (lines, Counter(), 0))
-        self.assertEqual(scopes([begin, "noise", begin, fail, ends.format(1), "after"]),
-                         (["after"], Counter({(key, fail): 1}), 1), "only the first end line after a begin closes it")
-        self.assertEqual(scopes([begin, "x", begin, fail, ends.format(2)])[2], 0)
+                self.assertEqual(scopes(lines), (lines, Counter(), 0))
+        self.assertEqual(
+            scopes([begin, "Fatal Python error: Aborted", "shard 0 failed", begin, "y ... ok", ends.format(0), "after"]),
+            ([begin, "Fatal Python error: Aborted", "shard 0 failed", "after"], Counter(), 1),
+            "a run another run's begin line follows is no run: the next run's end does not close it",
+        )
+        runs = mergebuild._runner_scopes(["a", begin, ends.format(0), "b"])  # pyright: ignore[reportPrivateUsage]
+        self.assertEqual((runs.rest, runs.breaks), (["a", "b"], frozenset({1})))
+        evidence = mergebuild._failure_evidence  # pyright: ignore[reportPrivateUsage]
+        detail = "      new diagnostic"
+        self.assertEqual(evidence(["FAIL  check", detail], frozenset({1})),
+                         {("", "FAIL  check"): 1, ("", detail): 1}, "no detail line across a closed run")
+        self.assertEqual(evidence(["FAIL  check", detail]), {("", "FAIL  check"): 1})
         key_of = mergebuild._literal  # pyright: ignore[reportPrivateUsage]
         self.assertEqual(key_of("Python shard 0/8: 12 modules"), key_of("Python shard 0/8: 13 modules"))
         self.assertEqual(key_of("Python shard 0/8: 12 modules")[0], "count")
@@ -1570,6 +1581,21 @@ class BaseAlone(Repo):
         for line in ("run-python-tests.py: unittest run begins", "Fatal Python error: Aborted",
                      "run-python-tests.py: shard 1/2 failed (exit 1)"):
             self.assertIn(f"\n  + {line}\n", out)
+
+    def test_a_shard_that_dies_before_a_passing_one_is_refused(self) -> None:
+        """The dead run is not closed by the next shard's end line: the base failed test_shared in
+        shard 0 too, and the status and failed-shard list are the same, but the hang is not."""
+        head, _ = self.sides("keep", RED)
+        command = self.runner_logs([
+            "Python shard 0/2: 2 modules", "run-python-tests.py: unittest run begins",
+            "test_shared (ludics.tests.test_x.T.test_shared) ... FAIL", "Fatal Python error: Aborted",
+            "run-python-tests.py: shard 0/2 failed (exit 1)", *self.shard_one(),
+            "run-python-tests.py: 1 of 2 shards failed (148.2s): 0/2 (exit 1)",
+        ])
+        rc, out, shared = self.build_over(head, command, WHY)
+        self.assertEqual(rc, 1, out)
+        self.assertIsNone(shared)
+        self.assertIn("\n  + Fatal Python error: Aborted\n", out)
 
     def test_a_run_whose_count_is_not_its_summary_is_not_read_as_one(self) -> None:
         head, _ = self.sides("keep", RED)

@@ -416,6 +416,27 @@ class Shards(unittest.TestCase):
         self.assertFalse(any(line.startswith(prefix) for line in lines))
         self.assertEqual(shards._one_line("a\\b\u2028c\x1c"), "a\\\\b\\u2028c\\x1c")
 
+    def test_what_the_last_fixture_prints_lands_inside_the_run(self):
+        """#1536: stdout to a file is block-buffered, and the last module's teardown runs after
+        the last module's timing line: it is flushed before the end line, not at exit."""
+        with tempfile.TemporaryDirectory(prefix="python-shards-flush-") as temporary:
+            Path(temporary, "flushfx.py").write_text(
+                "import unittest\n"
+                "def tearDownModule():\n    print('teardown words')\n"
+                "class T(unittest.TestCase):\n    def test_a(self):\n        pass\n",
+                encoding="utf-8",
+            )
+            log = Path(temporary, "log")
+            with log.open("wb") as handle:
+                rc = subprocess.run(
+                    [sys.executable, "-B", str(ROOT / "scripts/run-python-tests.py"), "--modules", "flushfx"],
+                    stdout=handle, stderr=subprocess.STDOUT, check=False,
+                    env={**os.environ, "PYTHONPATH": temporary},
+                ).returncode
+            lines = log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(rc, 0, lines)
+        self.assertLess(lines.index("teardown words"), lines.index("run-python-tests.py: unittest run ends: 0 failing"))
+
     def test_single_shard(self):
         self.assertEqual(shards.select(["a", "b"], [], "0/1"), ["a", "b"])
 
