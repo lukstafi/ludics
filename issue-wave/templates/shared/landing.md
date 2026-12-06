@@ -22,17 +22,19 @@ to `@@MAIN@@`.
   path, open on your base as it is: CI builds the PR merged with `@@MAIN@@`, and so does `merge`
   where the repository names a merge build (ship-pr's *How stale the base has grown*). What main
   changed outside your paths, an input of your runs included, is the integration loop's after the
-  merge, as it is for every sibling merging after you open. After opening, rebase only when `merge`
-  reports conflicts, never just before a confirm. Sibling workers edit nearby files (your task
-  section names them); expect it.
+  merge, as it is for every sibling merging after you open. After opening, rebase only for a
+  conflict, when `watch` or `merge` reports `CONFLICTS`, before that round's fixes (ship-pr's
+  *Monitor*); never just before a confirm. Sibling workers edit nearby files (your task section
+  names them); expect it.
 - **Which green counts.** Every run the project and task sections ask for before a push runs on the
-  head you open, with one exception: a green at an earlier commit (before a rebase, say) carries to
-  the head when `git diff --name-only --no-renames <the SHA it ran at> HEAD` lists none of that
-  run's inputs. That diff holds main's incoming changes and any conflict resolution alike. A run's
-  inputs are the files it reads: a unit-test run's package and runner, a suite's own file and the
-  scripts and modules it drives. A repository-wide guard (a lint, a prompt check) reads every file,
-  so it runs again, and so does a measurement; a path you are unsure of is an input. The PR body
-  names each green that carried: its run directory, the SHA it ran at, and why that diff misses
+  head you open, with one exception: a green on the head you rebased carries to the rebased head
+  when `git diff --name-only --no-renames <the pre-rebase head> HEAD` lists none of that run's
+  inputs. That diff holds main's incoming changes and any conflict resolution alike. Only a run on
+  a clean tree at that head carries; one with uncommitted edits carries nothing. A run's inputs are
+  the files it reads: a unit-test run's package and runner, a suite's own file and the scripts and
+  modules it drives. A repository-wide guard (a lint, a prompt check) reads every file, so it runs
+  again, and so does a measurement; a path you are unsure of is an input. The PR body names each
+  green that carried: its run directory or batch log, the pre-rebase head, and why that diff misses
   its inputs.
 - PR body: what and why, the verification you ran with its evidence (run directories, and each
   leg's box), the decisions you made, and a `Closes @@ISSUE_REPO@@#<N>` line for each issue this PR
