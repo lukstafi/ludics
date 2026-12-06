@@ -31,7 +31,7 @@
 #                      in tracked text files; warns on literal U+FFFD, ludics#1404)
 #   - bidi-fixtures    scripts/test-check-bidi-controls.sh
 #   - mkdir-claims     scripts/check-mkdir-claims.sh (refuses a shell mkdir without -p that no
-#                      noclobber create follows and no `# mkdir-not-a-claim:` marks, ludics#973)
+#                      `( set -C; : > FILE )` follows and no `# mkdir-not-a-claim:` marks, ludics#973)
 #   - mkdir-fixtures   scripts/test-check-mkdir-claims.sh
 #   - preflight-fixtures scripts/test-preflight.sh (this script's own controls; the lint job runs
 #                      them too, so leaving them out here made the local command a subset of CI)

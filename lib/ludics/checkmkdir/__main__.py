@@ -3,7 +3,8 @@
 Which files are judged (the boundary of what is read inside one is scanner.py's docstring): in a
 sweep, the regular tracked files of the work tree, as they are on disk, reached through no symlink;
 explicit paths are judged as given. A file is SHELL when its name ends in ``.sh`` or its ``#!``
-interpreter (the basename of the line's first word, or of the program ``env`` runs) is sh, bash,
+interpreter (the basename of the line's first word, or of the program ``env`` runs, its options,
+assignments and ``-S`` string read as env reads them) is sh, bash,
 dash, ksh or zsh; PYTHON when it ends in ``.py`` or that interpreter is python[N[.M]]; anything
 else is not read. Test fixtures (scanner.is_fixture) are skipped in both modes.
 """
@@ -29,7 +30,7 @@ USAGE = (
     "       check-mkdir-claims.sh -h | --help\n"
     "\n"
     "Refuse a shell mkdir without -p (in shell scripts and in Python's string literals) unless a\n"
-    "noclobber create follows it or '# mkdir-not-a-claim: <reason>' marks it (ludics#973).\n"
+    "'( set -C; : > FILE )' follows it or '# mkdir-not-a-claim: <reason>' marks it (ludics#973).\n"
     "Exit: 0 clean, 1 refused site or annotation, 2 usage/IO error."
 )
 
@@ -102,6 +103,32 @@ def this_checkout() -> str:
     return os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", ".."))
 
 
+ENV_OPERAND_OPTIONS = frozenset(("-u", "-C", "-P", "--unset", "--chdir"))
+
+
+def _env_program(words: list[str]) -> str:
+    """The program ``env WORDS...`` runs: options (``-S``'s string split as env splits it, and an
+    option's operand) and NAME=VALUE assignments skipped. Empty when it cannot be told."""
+    i = 0
+    while i < len(words):
+        word = words[i]
+        i += 1
+        if word in ("-S", "--split-string") or word.startswith(("-S", "--split-string=")):
+            inline = word[2:] if word.startswith("-S") else word.partition("=")[2]
+            rest = " ".join(([inline] if inline else []) + words[i:])
+            try:
+                return _env_program(shlex.split(rest))
+            except ValueError:
+                return ""
+        if word in ENV_OPERAND_OPTIONS:
+            i += 1
+        elif word == "--":
+            return words[i] if i < len(words) else ""
+        elif not word.startswith("-") and "=" not in word:
+            return word
+    return ""
+
+
 def interpreter(data: bytes) -> str:
     """The basename of the ``#!`` line's interpreter, or of the program ``env`` runs; else empty."""
     if not data.startswith(b"#!"):
@@ -109,7 +136,7 @@ def interpreter(data: bytes) -> str:
     words = data[2:].split(b"\n", 1)[0].decode("utf-8", errors="replace").split()
     name = words[0].rsplit("/", 1)[-1] if words else ""
     if name == "env":
-        name = next((w for w in words[1:] if not w.startswith("-") and "=" not in w), "").rsplit("/", 1)[-1]
+        name = _env_program(words[1:]).rsplit("/", 1)[-1]
     return name
 
 

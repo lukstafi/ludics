@@ -3,18 +3,21 @@
 # success to both of two racers for one name (#921), so a new mkdir-as-claim site must not land
 # unread (ludics#973). #968 found the last one by reading 432 hits by hand.
 #
-# BOUNDARY, a fail-closed allowlist (the full grammar is lib/ludics/checkmkdir/scanner.py's
-# docstring): every mkdir word in a judged file is a site, refused unless
-#   - it has -p/--parents among its leading options on its line;
-#   - a noclobber create (`set -C` or `set -o noclobber`, then a plain `>` on that line) follows it
+# RECOGNISED FORMS (CLOSED), a fail-closed allowlist (the full grammar is
+# lib/ludics/checkmkdir/scanner.py's docstring): every mkdir word in a judged file is a site,
+# refused unless
+#   - it has -p/--parents among its literal leading options on its line;
+#   - #968's noclobber create, `( set -C; : > FILE )` exactly (or `set -o noclobber`), follows it
 #     on its own line or one of the next two;
 #   - an annotation `# mkdir-not-a-claim: <reason>` marks it, on its line or in the whole-line
-#     comments directly above (an annotation that admits no site, or gives no reason, is refused);
+#     comments directly above; one annotation admits one site, and one that admits none, or gives
+#     no reason, is refused;
 #   - its file is a test fixture: a basename test-* or test_*, or under lib/ludics/tests/ (and the
 #     scanner's own package, whose strings describe mkdir).
+# Any other safe spelling is the annotation's to admit, not a reason to widen the grammar.
 # Judged files: tracked *.sh and files whose `#!` runs sh/bash/dash/ksh/zsh (every line but a
 # whole-line comment is code), and tracked *.py and files whose `#!` runs python (their string
-# literals, docstrings excepted, read as shell). Deliberately not read: Markdown, YAML (workflow
+# constants as Python evaluates them, docstrings excepted, read as shell). Deliberately not read: Markdown, YAML (workflow
 # `run:` steps), PowerShell, Python code outside strings (os.mkdir is the kernel's exclusive call),
 # and whether a noclobber create is actually conditioned on its mkdir -- a reviewer's question.
 #

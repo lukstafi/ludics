@@ -39,6 +39,9 @@ class Options(unittest.TestCase):
             (" -- -p", False), (' "$d" -p', False), (" -v d; mkdir -p e", False), ("", False),
             (" \\", False), (" $flags d", False), (' -v${parents:+p} "$lock"', False), (' "-p" d', False),
             (' -v${parents:+p} -p "$lock"', False),
+            (" -m $mode -p lock", False), (" --mode=$mode -p lock", False), (" -m700$x -p d", False),
+            (" -m u+rwx,go= -p d", True), (" --verbose -p d", True), (" --context=x -p d", False),
+            (" \u00a0-p lock", False), ("\t-p d", True),
         ):
             with self.subTest(rest=rest):
                 self.assertEqual(has_parents_option(rest), want)
@@ -88,6 +91,7 @@ class ShellSites(unittest.TestCase):
         ok = (
             'mkdir "$d" && ( set -C; : > "$d/claim" )\n',
             'mkdir "$d" && ( set -o noclobber; : >"$d/claim" )\n',
+            'if mkdir "$d"; then (set -C;:>"$d/claim") || exit; fi\n',
             'mkdir "$d"\n:\n( set -C; : > "$d/claim" )\n',
         )
         for text in ok:
@@ -104,6 +108,15 @@ class ShellSites(unittest.TestCase):
             'mkdir "$d" && ( set -C; : <> "$d/claim" )\n',  # read-write, no O_EXCL
             'mkdir "$lock" # TODO: add ( set -C; : > "$lock/.made" )\n',  # a comment's create
             'mkdir "$lock"\n: # then ( set -C; : > "$lock/.made" )\n',
+            # The checkpoint review's six (#1574): no exclusive create happens in any of them.
+            'mkdir "$lock"\necho set -C >log\n',
+            'mkdir "$lock"\nset -C >claim\n',
+            'mkdir "$lock"\n(set -C); : >claim\n',
+            'mkdir "$lock"\nset -C; set +C; : >claim\n',
+            'mkdir "$lock"\nset -C; (( retries > 0 ))\n',
+            'mkdir "$lock"\n:;# ( set -C; : >claim )\n',
+            # A safe spelling outside the closed form is the annotation's to admit (boundary).
+            'mkdir "$lock"\n{ set -C; : > "$lock/c"; }\n',
             '( set -C; : > "$d/claim" )\nmkdir "$d"\n',  # before the mkdir
             '( set -C; : > "$d/claim" ) && mkdir "$d"\n',  # before it on its own line
         )
@@ -137,6 +150,13 @@ class ShellSites(unittest.TestCase):
         res = shell('mkdir -p "$d" # mkdir-not-a-claim: this mkdir only stages files\n')
         self.assertEqual(where(res), [(1, 15)])
         self.assertIn("admits no mkdir site", res.findings[0].message)
+        # A `#` inside a word starts no comment: no annotation, and the mkdir after it is a site.
+        self.assertEqual(where(shell(': x# mkdir-not-a-claim: example; mkdir lock\n')), [(1, 34)])
+        # One annotation, two sites: neither is admitted; with one site, it is.
+        res = shell('mkdir scratch; mkdir lock # mkdir-not-a-claim: private scratch\n')
+        self.assertEqual(where(res), [(1, 1), (1, 16)])
+        self.assertIn("one annotation admits one site", res.findings[0].message)
+        self.assertEqual(shell('mkdir scratch # mkdir-not-a-claim: private scratch\n').findings, ())
         # One line of code between: the block above is not "directly above".
         res = shell('# mkdir-not-a-claim: our own scratch\n:\nmkdir "$d"\n')
         self.assertEqual(where(res), [(1, 1), (3, 1)])
@@ -191,7 +211,35 @@ class PythonStrings(unittest.TestCase):
     def test_every_token_of_a_concatenated_docstring_is_skipped(self) -> None:
         doc = '("Create the directory with "\n     "mkdir when needed.")'
         self.assertEqual(python(f"def f() -> None:\n    {doc}\n").findings, ())
-        self.assertEqual(where(python(f"def f() -> None:\n    x = 1\n    MSG = {doc}\n")), [(4, 7)])
+        # Read as the joined constant: reported at its first line.
+        self.assertEqual(where(python(f"def f() -> None:\n    x = 1\n    MSG = {doc}\n")), [(3, 39)])
+
+    def test_docstrings_are_found_by_node_not_by_offset(self) -> None:
+        self.assertEqual(python('def café() -> None:\n    "mkdir lock"\n').findings, ())
+        self.assertEqual(len(python('"""' + "\U0001f512" * 8 + '"""; cmd = "mkdir lock"\n').findings), 1)
+
+    def test_strings_are_read_as_python_evaluates_them(self) -> None:
+        # The checkpoint review's spellings (#1574), each beside its -p control.
+        for text in ('cmd = "true\\nmkdir lock"\n', 'cmd = "# setup\\nmkdir lock"\n', 'cmd = "mk" "dir lock"\n',
+                     'x = 1\ncmd = f"echo pre{x}#tag; mkdir lock"\n', "cmd = b'mkdir lock'\n",
+                     "x = 1\ncmd = f\"{f'mkdir {x}'}\"\n"):
+            with self.subTest(text=text):
+                self.assertEqual(len(python(text).findings), 1)
+                self.assertEqual(python(text.replace("dir lock", "dir -p lock").replace("dir {x}", "dir -p {x}"))
+                                 .findings, ())
+
+    def test_interpolation_hides_no_option(self) -> None:
+        self.assertEqual(len(python("f = '-p'\ncmd = f'mkdir {f} lock'\n").findings), 1)
+
+    def test_annotations_in_python(self) -> None:
+        # The closing quote is no reason.
+        res = python("cmd = 'mkdir lock # mkdir-not-a-claim:'\n")
+        self.assertTrue(any("refused mkdir without -p" in f.message for f in res.findings))
+        self.assertTrue(any("without a reason" in f.message for f in res.findings))
+        # An annotation shown inside a docstring is documentation, not an escape; outside one it is.
+        doc = 'def f() -> None:\n    """Mark it # mkdir-not-a-claim: like this."""\n'
+        self.assertEqual(python(doc).findings, ())
+        self.assertEqual(len(python("x = 1  # mkdir-not-a-claim: like this\n").findings), 1)
 
     def test_unreadable_python_is_refused(self) -> None:
         res = python("def broken(:\n")
@@ -217,6 +265,9 @@ class Files(unittest.TestCase):
             ("tool", b"#!/opt/tools-sh/bin/python3\n", "python"), ("tool", b"#!/opt/python3/bin/sh\n", "shell"),
             ("tool", b"#!/usr/bin/env -S bash -e\n", "shell"), ("tool", b"#!/usr/bin/env A=1 python3.12\n", "python"),
             ("tool", b"#!/usr/bin/perl -w sh\n", ""),
+            ("tool", b"#!/usr/bin/env -S -u BASH_ENV bash\n", "shell"), ("tool", b"#!/usr/bin/env -S 'bash' -eu\n", "shell"),
+            ("tool", b"#!/usr/bin/env -S python3 -u\n", "python"), ("tool", b"#!/usr/bin/env -u X -- sh\n", "shell"),
+            ("tool", b"#!/usr/bin/env -Sbash -e\n", "shell"), ("tool", b"#!/usr/bin/env -u bash perl\n", ""),
         ):
             with self.subTest(path=path, data=data):
                 self.assertEqual(entry.kind_of(path, data), want)
@@ -275,10 +326,16 @@ class Cli(unittest.TestCase):
             with open(os.path.join(root, "sub", "dir", "deep.sh"), "w", encoding="utf-8") as handle:
                 handle.write('mkdir -p "$d"\n')
             git("add", "claim.sh", "sub/dir/deep.sh")
+            for name, bang in (("envs", "#!/usr/bin/env -S -u BASH_ENV bash"), ("envq", "#!/usr/bin/env -S 'bash' -eu")):
+                with open(os.path.join(root, name), "w", encoding="utf-8") as handle:
+                    handle.write(bang + '\nmkdir "$d"\n')
+                git("add", name)
             rc, out, err = self.run_cli(["--root", root])
             self.assertEqual(rc, 1)
             self.assertIn("check-mkdir-claims.sh: claim.sh:1:1: refused mkdir without -p", out)
-            self.assertIn("refused (1 finding(s); 3 shell and 0 Python file(s) read", err)
+            self.assertIn("check-mkdir-claims.sh: envs:2:1: refused mkdir without -p", out)
+            self.assertIn("check-mkdir-claims.sh: envq:2:1: refused mkdir without -p", out)
+            self.assertIn("refused (3 finding(s); 5 shell and 0 Python file(s) read", err)
             rc, out, _err = self.run_cli(["--root", root], actions=True)
             self.assertEqual(rc, 1)
             self.assertIn("::error file=claim.sh,line=1,col=1::claim.sh:1:1: refused mkdir without -p", out)

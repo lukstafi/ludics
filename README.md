@@ -894,10 +894,11 @@ binary/symlink/tracked-scope rules, and this checkout.
 the lint job on every head over the tracked shell scripts and the string literals of the tracked
 Python files. uutils's `mkdir` (Ubuntu's coreutils since 25.10) can report success to both of two
 racers for one name (#921), so a `mkdir` without `-p` is no claim; the guard refuses each one
-unless a noclobber create (`set -C`, then a plain `>`) follows it within two lines, or a
-`# mkdir-not-a-claim: <reason>` annotation marks a reviewed site, on its line or in the comments
+unless #968's noclobber create, `( set -C; : > FILE )`, follows it within two lines, or a
+`# mkdir-not-a-claim: <reason>` annotation marks one reviewed site, on its line or in the comments
 directly above. Test fixtures are not judged; an annotation that admits no site is refused. Its
-boundary, a fail-closed allowlist, heads `lib/ludics/checkmkdir/scanner.py` (ludics#973).
+recognised forms, a closed fail-closed allowlist, head `lib/ludics/checkmkdir/scanner.py`
+(ludics#973): another safe spelling is the annotation's to admit, not the grammar's.
 `test-check-mkdir-claims.sh` runs it over this checkout and over bg-run.sh with #968's noclobber
 create taken away, where it must find the claim #968 converted; the grammar's cases, each beside
 its refused control, are `lib/ludics/tests/test_checkmkdir.py`'s.

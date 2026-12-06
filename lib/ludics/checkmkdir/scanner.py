@@ -4,58 +4,68 @@ Under uutils coreutils (Ubuntu's since 25.10) ``mkdir`` can report success to bo
 for one name (#921), so ``mkdir`` alone is no lock and no exclusive name. #954 and #968 converted
 the sites found by hand; this keeps a new one from landing unread.
 
-BOUNDARY: a fail-closed allowlist. Every ``mkdir`` word (below) in a judged file is a SITE, and a
-site is refused unless one of these admits it:
+RECOGNISED FORMS (CLOSED). A fail-closed allowlist: every ``mkdir`` word (below) in a judged file is
+a SITE, and a site is refused unless exactly one of these admits it. Any other spelling of a safe
+form -- a ``{ set -C; ...; }`` group, a create in a function, a ``-p`` the grammar does not see -- is
+refused, and the reviewed escape (3) is the answer, not a wider grammar:
 
-  1. ``-p``/``--parents`` among its leading options on the same line (``-pv``, ``-m 700 -p``),
-     every one of them a literal word (letters and digits after the dash);
-  2. a noclobber create after it: ``set -C`` or ``set -o noclobber`` followed later on one line by a
-     plain ``>`` (not ``>>``, ``>|``, ``<>``, ``>&`` or an fd's ``2>``), on the site's own line after
-     the ``mkdir`` or on one of the next two lines (#968's ``( set -C; : > "$d/.made" )``), read
-     from the shell text only (in Python, string literals) and up to a `` #`` trailing comment;
-  3. an escape annotation ``# mkdir-not-a-claim: <reason>`` -- a reviewed site whose ``mkdir`` is
-     not the claim -- on the site's line, or in the run of whole-line comments directly above it.
-     The annotation and the rest of its line are never read as a site.
+  1. ``-p``/``--parents`` among its leading options on its line. Options are split on blanks
+     (space, tab) up to the first ``;&|)<>`` or backtick, and end at the first word that is not a
+     literal option: a short cluster of ASCII letters (``-pv``), ``--parents``, another ``--name``
+     without ``=``, or ``-m``/``--mode`` with a literal mode (``0700``, ``u+rwx,go=``) attached or
+     as the next word. ``-m $mode -p``, ``-v${p:+p}``, ``"-p"`` and a ``-p`` after an operand are
+     not seen.
+  2. The noclobber create of #968, ``( set -C; : > FILE )`` exactly: a subshell opening at a
+     command boundary, ``set -C`` or ``set -o noclobber``, ``;``, then ``:`` with a plain ``>``
+     redirect (not ``>>``, ``>|`` or ``>&``) -- on the site's own line after the ``mkdir`` or on one
+     of the next two lines, read from shell text only, up to a comment.
+  3. An escape annotation ``# mkdir-not-a-claim: <reason>`` -- a reviewed site whose ``mkdir`` is
+     not the claim -- on the site's line or in the run of whole-line comments directly above it.
+     Its ``#`` starts a comment (line start or after a blank), its reason holds a word of two
+     letters or more, and it admits ONE site: an annotation over a line with two sites admits
+     neither. The annotation and the rest of its line are never read as a site, and an annotation
+     that admits no site, or that has no reason, is itself refused.
 
-An annotation that admits no site, or that gives no reason, is refused too, so escapes do not
-outlive their sites. Whole files are skipped, never judged, only as TEST FIXTURES: a basename
-``test-*`` or ``test_*``, or a path under ``lib/ludics/tests/``; and this scanner's own package,
-whose strings describe ``mkdir``.
+Whole files are skipped, never judged, only as TEST FIXTURES: a basename ``test-*`` or ``test_*``,
+or a path under ``lib/ludics/tests/``; and this scanner's own package, whose strings describe
+``mkdir``.
 
-What is read: a ``mkdir`` word is ``mkdir`` not preceded by a word character, ``.``, ``$`` or ``-``
-and not followed by one, ``.`` or ``=``, and not a function definition ``mkdir()``; so
-``command mkdir``, ``/bin/mkdir`` and ``\\mkdir`` are sites. In a shell file every line is code
-except a whole-line comment (first non-blank ``#``): quotes, heredocs and trailing comments are
-not parsed, so a ``mkdir`` in them is a site. In a Python file only string literals are read, as
-shell text, docstrings (every token of one) excepted, with each string line whose first non-blank character is ``#``
-read as a shell comment. Options are read up to the first ``;&|)<>`` or backtick on the line, and
-end at the first word that is not a literal option; a line continuation, an option built by an
-expansion (``-v${p:+p}``), a later argv element (``["mkdir", "-p"]``) or a ``-p`` after an operand
-is not seen, so such a site is refused.
+What is read. A ``mkdir`` word is ``mkdir`` not preceded by a word character, ``.``, ``$`` or ``-``
+and not followed by one, ``.`` or ``=``, and not a function definition ``mkdir()``; so ``command
+mkdir``, ``/bin/mkdir`` and ``\\mkdir`` are sites. In a shell file every line is code except a
+whole-line comment (first non-blank ``#``): quotes, heredocs and trailing comments are not parsed
+for sites, so a ``mkdir`` in them is a site. In a Python file every string constant is read as
+shell text, as Python evaluates it -- escapes decoded, adjacent literals joined, an f-string's or
+t-string's interpolations standing as one NUL character (which separates no word and starts no
+comment) -- except docstrings; each line of that text whose first non-blank character is ``#`` is
+a shell comment. A Python site is reported at the constant's first source line plus the newlines
+before it, which is exact for a raw multi-line string and approximate otherwise.
 
 What is deliberately not read: Markdown, YAML (workflow ``run:`` steps), PowerShell and every other
-kind of file; Python code outside string literals (``os.mkdir`` is the kernel's call, which is
-exclusive); quoting, so a ``set -C ... >`` inside a quoted word still counts; and whether the
-noclobber create is actually conditioned on the ``mkdir`` or names its
+kind of file; Python code outside string constants (``os.mkdir`` is the kernel's call, which is
+exclusive); and whether the noclobber create is actually conditioned on the ``mkdir`` or names its
 directory -- admission 2 is a proximity rule for a reviewer, not a proof.
 """
 
 import ast
-import io
 import re
-import tokenize
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 ANNOTATION = "# mkdir-not-a-claim:"
 NOCLOBBER_WINDOW = 2  # lines after the site's own line
+HOLE = "\0"  # an f-string interpolation, in the shell text read from it
 
 MKDIR_WORD = re.compile(r"(?<![\w.$-])mkdir(?![\w.=-])")
-FUNCTION_DEF = re.compile(r"\s*\(\s*\)")
+FUNCTION_DEF = re.compile(r"[ \t]*\([ \t]*\)")
 OPTIONS_END = re.compile(r"[;&|)<>`]")
-NOCLOBBER = re.compile(r"\bset\s+(?:-C|-o\s+noclobber)\b.*?(?<![<>&|0-9])>(?![>|&])")
-TRAILING_COMMENT = re.compile(r"\s#.*$")
-LITERAL_OPTION = re.compile(r"-[A-Za-z][A-Za-z0-9]*|--[A-Za-z-]+(?:=\S*)?")
-ANNOTATION_AT = re.compile(r"(?:^|\s)" + re.escape(ANNOTATION) + r"(.*)$")
+BLANKS = re.compile(r"[ \t]+")
+MODE = re.compile(r"[0-7]{1,4}|[ugoa]*[-+=][rwxXst]*(?:,[ugoa]*[-+=][rwxXst]*)*")
+LONG_OPTION = re.compile(r"--[a-z][a-z-]*")
+SHORT_LETTERS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")
+COMMENT = re.compile(r"(?:^|(?<=[ \t;&|()]))#.*$")
+NOCLOBBER = re.compile(r"(?:^|(?<=[ \t;&|!(]))\([ \t]*set[ \t]+(?:-C|-o[ \t]+noclobber)[ \t]*;[ \t]*:[ \t]*>(?![>|&])")
+ANNOTATION_AT = re.compile(r"(?:^|(?<=[ \t]))" + re.escape(ANNOTATION) + r"(.*)$")
+REASON = re.compile(r"[A-Za-z]{2,}")
 STRING_OPEN = re.compile(r"[A-Za-z]*(?:'''|\"\"\"|'|\")")
 
 FIXTURE_DIRS = ("lib/ludics/tests/", "lib/ludics/checkmkdir/")
@@ -81,40 +91,47 @@ def is_fixture(path: str) -> bool:
 
 
 def has_parents_option(rest: str) -> bool:
-    """Whether the leading options of ``mkdir<rest>`` include -p/--parents."""
+    """Whether the leading options of ``mkdir<rest>`` include -p/--parents (form 1)."""
     cut = OPTIONS_END.search(rest)
-    words = (rest[: cut.start()] if cut else rest).split()
-    skip = False
-    for word in words:
-        if skip:
-            skip = False
+    words = [w for w in BLANKS.split(rest[: cut.start()] if cut else rest) if w]
+    i = 0
+    while i < len(words):
+        word = words[i]
+        i += 1
+        if word == "--parents":
+            return True
+        if word == "--mode" or word.startswith("--mode="):
+            value = word[len("--mode="):] if "=" in word else (words[i] if i < len(words) else "")
+            i += 0 if "=" in word else 1
+            if not MODE.fullmatch(value):
+                return False
             continue
-        if word == "--" or not word.startswith("-") or word == "-":
-            return False
-        if not LITERAL_OPTION.fullmatch(word):
-            return False  # an expansion or a quote: what it holds is not seen
-        if word.startswith("--"):
-            if word == "--parents":
-                return True
-            skip = word == "--mode"
+        if LONG_OPTION.fullmatch(word):
             continue
-        for i, ch in enumerate(word[1:], start=1):
+        if len(word) < 2 or word[0] != "-" or word[1] == "-":
+            return False  # an operand, `--`, or a long option this grammar does not read
+        for k, ch in enumerate(word[1:], start=1):
             if ch == "p":
                 return True
             if ch == "m":
-                skip = i == len(word) - 1
+                value = word[k + 1:] or (words[i] if i < len(words) else "")
+                i += 0 if word[k + 1:] else 1
+                if not MODE.fullmatch(value):
+                    return False
                 break
+            if ch not in SHORT_LETTERS:
+                return False  # an expansion, a quote or another character: what it holds is unseen
     return False
 
 
 def _is_comment(text: str) -> bool:
-    return text.lstrip().startswith("#")
+    return text.lstrip(" \t").startswith("#")
 
 
 def _code(text: str) -> str:
     """``text`` without an annotation and the rest of its line, which name no site."""
-    at = text.find(ANNOTATION)
-    return text if at < 0 else text[:at]
+    m = ANNOTATION_AT.search(text)
+    return text if m is None else text[: m.start()]
 
 
 def _annotation_reason(line: str) -> str | None:
@@ -123,76 +140,94 @@ def _annotation_reason(line: str) -> str | None:
     return None if m is None else m.group(1).strip()
 
 
+def _valid(reason: str | None) -> bool:
+    return reason is not None and REASON.search(reason) is not None
+
+
+@dataclass
+class _Site:
+    row: int
+    col: int  # 0-based
+    rest: str
+
+
+@dataclass
 class _Judge:
     """One file: ``add`` its shell text segment by segment, then ``close`` judges every site."""
 
-    def __init__(self, path: str, lines: list[str]) -> None:
-        self.path = path
-        self.lines = lines
-        self.segments: list[tuple[int, int, str]] = []  # (1-based row, 0-based col, shell text)
-        self.code: dict[int, list[str]] = {}  # row -> its segments, the noclobber lookahead's text
-        self.findings: list[Finding] = []
-        self.used_annotations: set[int] = set()
-        self.admitted = 0
+    path: str
+    lines: list[str]
+    quiet_rows: set[int] = field(default_factory=lambda: set[int]())  # docstrings: no annotations
+    sites: list[_Site] = field(default_factory=lambda: list[_Site]())
+    code: dict[int, list[str]] = field(default_factory=lambda: dict[int, list[str]]())
 
     def add(self, row: int, col: int, text: str) -> None:
         """Shell text starting at ``row``/``col`` of the file; a whole-line comment is dropped."""
         if _is_comment(text):
             return
         text = _code(text)
-        self.segments.append((row, col, text))
-        self.code.setdefault(row, []).append(text)
+        self.code.setdefault(row, []).append(COMMENT.sub("", text))
+        for m in MKDIR_WORD.finditer(text):
+            rest = text[m.end():]
+            if not FUNCTION_DEF.match(rest) and not has_parents_option(rest):
+                self.sites.append(_Site(row, col + m.start(), rest))
 
     def annotation_for(self, row: int) -> int | None:
-        """The 1-based line of the annotation admitting a site on ``row``, if a valid one does."""
-        if _annotation_reason(self.lines[row - 1]):
+        """The line of a valid annotation for a site on ``row``: on it, or in the comments above."""
+        if _valid(_annotation_reason(self.lines[row - 1])):
             return row
         above = row - 1
         while above >= 1 and _is_comment(self.lines[above - 1]):
-            if _annotation_reason(self.lines[above - 1]):
+            if _valid(_annotation_reason(self.lines[above - 1])):
                 return above
             above -= 1
         return None
 
-    def noclobber_after(self, row: int, after: str) -> bool:
-        texts = [after] + [t for nxt in range(row + 1, row + NOCLOBBER_WINDOW + 1) for t in self.code.get(nxt, [])]
-        return any(NOCLOBBER.search(TRAILING_COMMENT.sub("", t)) for t in texts)
-
-    def judge(self, row: int, col: int, rest: str) -> None:
-        """A ``mkdir`` word at 1-based ``row``, 0-based ``col``; ``rest`` is its text after the word."""
-        if FUNCTION_DEF.match(rest) or has_parents_option(rest):
-            return
-        annotated = self.annotation_for(row)
-        if annotated is not None:
-            self.used_annotations.add(annotated)
-            self.admitted += 1
-            return
-        if self.noclobber_after(row, rest):
-            self.admitted += 1
-            return
-        self.findings.append(Finding(
-            self.path, row, col + 1,
-            "refused mkdir without -p: uutils's mkdir is no exclusive claim (#921); follow it with a"
-            f" noclobber create within {NOCLOBBER_WINDOW} lines, or mark a reviewed non-claim"
-            f" '{ANNOTATION} <reason>'",
-        ))
+    def noclobber_after(self, site: _Site) -> bool:
+        texts = [COMMENT.sub("", site.rest)]
+        texts += [t for nxt in range(site.row + 1, site.row + NOCLOBBER_WINDOW + 1) for t in self.code.get(nxt, [])]
+        return any(NOCLOBBER.search(t) for t in texts)
 
     def close(self) -> FileResult:
-        for row, col, text in self.segments:
-            for m in MKDIR_WORD.finditer(text):
-                self.judge(row, col + m.start(), text[m.end():])
+        findings: list[Finding] = []
+        admitted = 0
+        by_annotation: dict[int, list[_Site]] = {}
+        for site in self.sites:
+            annotated = self.annotation_for(site.row) if site.row <= len(self.lines) else None
+            if annotated is not None:
+                by_annotation.setdefault(annotated, []).append(site)
+            elif self.noclobber_after(site):
+                admitted += 1
+            else:
+                findings.append(Finding(
+                    self.path, site.row, site.col + 1,
+                    "refused mkdir without -p: uutils's mkdir is no exclusive claim (#921); follow it"
+                    f" with ( set -C; : > FILE ) within {NOCLOBBER_WINDOW} lines, or mark a reviewed"
+                    f" non-claim '{ANNOTATION} <reason>'",
+                ))
+        for row, sites in by_annotation.items():
+            if len(sites) == 1:
+                admitted += 1
+                continue
+            for site in sites:
+                findings.append(Finding(
+                    self.path, site.row, site.col + 1,
+                    f"refused mkdir without -p: the annotation on line {row} covers {len(sites)} sites,"
+                    " and one annotation admits one site",
+                ))
         for row, line in enumerate(self.lines, start=1):
             reason = _annotation_reason(line)
-            if reason is None:
+            if reason is None or row in self.quiet_rows:
                 continue
-            if not reason:
-                self.findings.append(Finding(self.path, row, line.index(ANNOTATION) + 1,
-                                             "refused mkdir-not-a-claim annotation without a reason"))
-            elif row not in self.used_annotations:
-                self.findings.append(Finding(self.path, row, line.index(ANNOTATION) + 1,
-                                             "refused mkdir-not-a-claim annotation that admits no mkdir site"))
-        self.findings.sort(key=lambda f: (f.line, f.col))
-        return FileResult(tuple(self.findings), self.admitted)
+            col = line.index(ANNOTATION) + 1
+            if not _valid(reason):
+                findings.append(Finding(self.path, row, col,
+                                        "refused mkdir-not-a-claim annotation without a reason"))
+            elif row not in by_annotation:
+                findings.append(Finding(self.path, row, col,
+                                        "refused mkdir-not-a-claim annotation that admits no mkdir site"))
+        findings.sort(key=lambda f: (f.line, f.col))
+        return FileResult(tuple(findings), admitted)
 
 
 def scan_shell(path: str, text: str) -> FileResult:
@@ -202,48 +237,71 @@ def scan_shell(path: str, text: str) -> FileResult:
     return judge.close()
 
 
-type Span = tuple[tuple[int, int], tuple[int, int]]
+# A t-string (Python 3.14) is read as an f-string is; on an older Python there is none to read.
+_JOINED: tuple[type[ast.AST], ...] = tuple(
+    t for t in (ast.JoinedStr, getattr(ast, "TemplateStr", None)) if isinstance(t, type)
+)
 
 
-def _docstring_spans(tree: ast.AST) -> list[Span]:
-    """Each docstring's source span, (row, col) to (row, col): all of an implicit concatenation."""
-    spans: list[Span] = []
+def _docstrings(tree: ast.AST) -> list[ast.Constant]:
+    out: list[ast.Constant] = []
     for node in ast.walk(tree):
         if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and node.body:
             first = node.body[0]
             if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant) \
                     and isinstance(first.value.value, str):
-                value = first.value
-                end_row, end_col = value.end_lineno, value.end_col_offset
-                if end_row is not None and end_col is not None:
-                    spans.append(((value.lineno, value.col_offset), (end_row, end_col)))
-    return spans
+                out.append(first.value)
+    return out
 
 
-# A t-string (Python 3.14) is read as an f-string is; on an older Python there is none to read.
-_TSTRING_MIDDLE: int | None = getattr(tokenize, "TSTRING_MIDDLE", None)
-_STRING_PARTS: frozenset[int] = frozenset(
-    {tokenize.STRING, tokenize.FSTRING_MIDDLE} | ({_TSTRING_MIDDLE} if _TSTRING_MIDDLE is not None else set())
-)
+def _joined_text(node: ast.AST) -> str:
+    parts: list[str] = []
+    for part in getattr(node, "values", ()):
+        if isinstance(part, ast.Constant) and isinstance(part.value, str):
+            parts.append(part.value)
+        else:
+            parts.append(HOLE)
+    return "".join(parts)
+
+
+def _char_col(line: str, byte_col: int) -> int:
+    return len(line.encode("utf-8", errors="surrogateescape")[:byte_col].decode("utf-8", errors="replace"))
 
 
 def scan_python(path: str, text: str) -> FileResult:
-    judge = _Judge(path, text.splitlines())
+    lines = text.splitlines()
     try:
-        docstrings = _docstring_spans(ast.parse(text))
-        tokens = list(tokenize.generate_tokens(io.StringIO(text).readline))
-    except (SyntaxError, tokenize.TokenError, ValueError) as exc:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError) as exc:
         return FileResult((Finding(path, 1, 1, f"refused: cannot read as Python, so its shell strings"
                                                f" cannot be judged ({type(exc).__name__})"),), 0)
-    for tok in tokens:
-        if tok.type not in _STRING_PARTS or any(lo <= tok.start and tok.end <= hi for lo, hi in docstrings):
+    docs = _docstrings(tree)
+    skip: set[int] = {id(d) for d in docs}
+    quiet = {row for d in docs for row in range(d.lineno, (d.end_lineno or d.lineno) + 1)}
+    judge = _Judge(path, lines, quiet_rows=quiet)
+    for node in ast.walk(tree):
+        if isinstance(node, _JOINED):
+            skip.update(id(part) for part in getattr(node, "values", ()))
+            for part in getattr(node, "values", ()):
+                spec = getattr(part, "format_spec", None)
+                if spec is not None:
+                    skip.add(id(spec))
+    for node in ast.walk(tree):
+        if id(node) in skip:
             continue
-        row, col = tok.start
-        body = tok.string
-        if tok.type == tokenize.STRING:
-            opened = STRING_OPEN.match(body)
-            skip = opened.end() if opened else 0
-            body, col = body[skip:], col + skip
+        if isinstance(node, ast.Constant) and isinstance(node.value, (str, bytes)):
+            value = node.value
+            body = value if isinstance(value, str) else value.decode("utf-8", errors="replace")
+        elif isinstance(node, _JOINED):
+            body = _joined_text(node)
+        else:
+            continue
+        start = getattr(node, "lineno", 1)
+        end = getattr(node, "end_lineno", None) or start
+        source = lines[start - 1] if start <= len(lines) else ""
+        col = _char_col(source, getattr(node, "col_offset", 0))
+        opened = STRING_OPEN.match(source, col)
+        col = opened.end() if opened else col
         for k, part in enumerate(body.split("\n")):
-            judge.add(row + k, col if k == 0 else 0, part)
+            judge.add(min(start + k, end), col if k == 0 else 0, part)
     return judge.close()
