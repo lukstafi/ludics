@@ -940,223 +940,99 @@ module headers under `lib/ludics/prreview/`: `gate.py`, `merge.py`, `runners.py`
 ### How stale the base has grown
 
 Both gates above read the *head commit*, and both are satisfied by a branch whose base has moved on
-without it. `merge` therefore also prints how many commits behind its base the branch is and the
-exact intersection between paths changed by the PR and paths changed by the base since their merge
-base (and `watch` prints the same read, on stderr, whenever a round lands). It says so loudly —
-`!!! … COMMITS BEHIND`, on stdout and stderr — past 20 (`SHIP_PR_STALE_BASE`, or `off`), warns at
-any count when that intersection is nonempty, and says `!!! … CONFLICTS` when GitHub reports the
-PR's `mergeable_state` as `dirty`: nothing has tested that head merged with the *current* base — a
-`pull_request` run from before the base moved tested it against an older base, a branch-push run
-tested it alone, and a push made after the conflict gets no `pull_request` run at all — and the
-merge call would fail on it.
+without it. `merge` therefore also prints how far behind its base the branch is, the intersection
+of the paths the PR and the base changed since their merge base, and `CONFLICTS` when GitHub
+reports the PR unmergeable (`watch` prints the same read, on stderr, whenever a round lands).
+Past `SHIP_PR_STALE_BASE` (20; `pr-review.sh`'s usage) the count is loud: `!!! … COMMITS BEHIND`
+on stdout, `MERGING A STALE BRANCH` on stderr; a conflict prints `!!! … CONFLICTS` on stdout and
+`CONFLICTS` on stderr (`prreview/drift.py` states the read). Nothing has tested a conflicted head
+merged with the *current* base: a `pull_request` run from before the base moved built
+`refs/pull/N/merge` against the base as it stood then, a branch-push run tested the head alone, and
+a push made after the conflict gets no `pull_request` run at all. The merge call would fail on it.
 
-It warns and merges anyway. That is the **roll-forward policy** (ahrefs/ocannl#861, decided
-2026-08-30 after a wave where every sibling merge invalidated every open PR's verification —
-staging#533 ran three clean rebases and three full CI cycles over an unchanged topic diff): a PR
-merges on one build verdict for its own head, the one *The approval is one gate* (above) reads. It
-never waits on the base branch's tip; the base enters only an `absent` verdict, whose workflow-file
-recognition reads it. GitHub merging a green head cleanly into a base that has moved on restarts
-nothing: `merge` merges with `--merge`, whose merge commit combines the head with the newer base,
-and the PR's `pull_request` run already built `refs/pull/N/merge`, the head merged with the base as
-it stood then. A push that moves the head to a commit no run has built restarts the wait, a clean
-rebase included (until #496), which is why the head moves only for a conflict (below). What owns
-semantic drift instead is the wave coordinator's post-merge **integration loop** (issue-wave skill):
-the repository's full suite on merged master, on a quiet, strong fleet machine, with
-stop-the-world triage on a regression.
+It warns and merges anyway. That is the **roll-forward policy** (ahrefs/ocannl#861; `pr-review.sh`'s
+header gives the history): a PR merges on one build verdict for its own head, the one *The approval
+is one gate* (above) reads, and never waits on the base branch's tip. A push that moves the head to
+a commit no run has built restarts the wait, a clean rebase included, which is why the head moves
+only for a conflict (below). What owns semantic drift instead is the wave coordinator's post-merge
+**integration loop** (issue-wave skill), or, standalone, the repository's post-merge owner (below).
 
-**When a wave coordinator is actively running that integration loop**, the division is strict
-on the landing side too: after `merge` confirms `merged`, the worker's verification is over.
-Do not run the `base --wait` tail below and do not watch master's subsequent workflows — under
-concurrent sibling merges "the current tip" is a moving target and the wait never terminates
-(on 2026-08-30 seven wave workers each chased it for 100–120 minutes; every one ended unjudged
-or had to be killed). If a wave worker checks anything post-merge, it is the single run for its
-OWN merge commit, read once — a run superseded or cancelled by a later sibling merge is the
-integration loop's business. In standalone use — no coordinator, no loop — trailing CI is
-likewise not the merger's to watch: it belongs to the repository's post-merge owner (below).
+**When a wave coordinator is actively running that integration loop**, the worker's verification
+ends when `merge` confirms `merged`. Do not run the `base --wait` tail below and do not watch
+master's later workflows: under concurrent sibling merges "the current tip" is a moving target and
+the wait never ends. If a wave worker checks anything post-merge, it is the single run for its OWN
+merge commit, read once; a run superseded or cancelled by a later sibling merge is the integration
+loop's business.
 
-**Still read the intersection before letting the merge stand.** On staging#488 (2026-08-28) sixteen review
-rounds ran against a base that had gone 136 commits stale, `master` had meanwhile edited the very
-file the PR changed, and every signal on the merge path was clean: green checks (on the stale
-head), an approval (of the stale diff), `mergeable=true` (semantic drift produces no textual
-conflict). What caught it was a hand-run endpoint diff whose 258 files were visibly not the
-two-file branch. Endpoint diffs are eyeball tools, not the answer: they include the PR's own edits,
-so every nonempty PR looks drifted by them. Read `merge`'s `base-drift file overlap` line instead.
-It reads the PR's head SHA and the base *branch's* current tip and compares those two exact SHAs in
-both directions — not the PR's own `base.sha`, which is the base as of the last merge commit
-GitHub could build and so stands still on precisely the conflicted PR that is furthest behind
-(#39 read "0 behind" off it while `main` was 7 commits and 4 overlapping files ahead); renames
-contribute both the old and new path, and paths remain JSON strings so spaces and unusual
-characters are not split. `none` is an exact empty intersection. `UNKNOWN` means an API call failed
-or GitHub's 300-file compare cap made a list potentially incomplete; it never means none, so retry
-the read.
+**Still read the intersection before letting the merge stand.** Green checks on a stale head, an
+approval of the stale diff and `mergeable=true` all stay clean under semantic drift. Read `merge`'s
+`base-drift file overlap` line, not an endpoint diff (which includes the PR's own edits, so every
+PR looks drifted by it). Its paths are JSON strings, so a path with spaces is one entry; `none` is
+an exact empty intersection; `UNKNOWN`, for the overlap or the
+behind count, never means none or "not behind": retry the read or check it by hand.
 
 **A green head merges as it is.** An overlap with the base, same-region or not, is information, not
-a reason to rebase: read those files for semantic drift, then merge. The integration loop catches
-interactions that fall outside the merge build below (standalone, the post-merge owner's).
-Rebase, or merge the base in where the branch is shared,
-only for a textual conflict: `CONFLICTS`, or `merge` refusing the PR as not mergeable. Push that
-resolution once the head's own run has finished, never while it is in flight: a CI with
-`cancel-in-progress` cancels that run, and its verdict on the change itself with it. A count the
-compare API could not answer prints `UNKNOWN`, which is not "not behind": check it by hand.
+a reason to rebase: read those files for semantic drift, then merge. Rebase, or merge the base in
+where the branch is shared, only for a textual conflict: `CONFLICTS`, or `merge` refusing the PR as
+not mergeable. Push that resolution once the head's own run has finished, never while it is in
+flight: a CI with `cancel-in-progress` cancels that run, and its verdict on the change with it.
 
-**Where the repository asks, `merge` builds the merge commit first** (ludics-lite#611). On
-2026-10-15 ocannl-staging#1142 and #1139 merged minutes apart, each green on its own head, their
-five shared paths changed "all in DISJOINT hunks" — and the merge did not compile, leaving master
-red for an hour. A repository that names a build in `.github/ship-pr-merge-build` on its default
-branch (read like the advisory list: only a 404 the listing confirms is "no file") gets one local
-check on a stable base. When the file's trigger holds (by default, a path in the drift read's
-intersection matches one of its `input` globs; under `trigger always`, on every merge) or the two
-sides are UNKNOWN, `merge` builds the
-gated head merged with the base's tip in a scratch repository that borrows the objects of the clone
-it runs in (nothing is registered in the clone, and nothing of the build outlives it), inside the
-box's run-time slot where it has slots, bounded by the file's timeout, and refuses with exit 1 and
-the build's output when it fails:
+**Where the repository asks, `merge` builds the merge commit first** (ludics-lite#611). A repository
+that names a build in `.github/ship-pr-merge-build` on its default branch gets the gated head built
+merged with the base's tip, locally (inside the box's run-time slot where it has slots), before
+the merge call, and the
+merge refused when that build fails. The merge still waits only on the head's own verdict, so
+roll-forward stands, and a repository without the file merges as before. `prreview/mergebuild.py`'s
+header states the rest: the file's grammar (THE CONFIG: `command`, `recheck`, `input`, `comments`,
+`timeout`, `trigger`, `plan`, `plan-timeout`, `lease fleet`; any other line refuses with exit 2),
+when it builds
+(by default, when a path both sides changed is a build input; `trigger any-input` and `trigger
+always` widen that), the refresh when the base moves before the call (BASE FRESHNESS), the base-alone
+comparison after a failure, the hosts and clones it needs (a full clone on a POSIX host), its exit
+statuses, and where each attempt's logs are kept (`log_dir` in its receipt). What is yours:
 
-```
-# pr-review.sh merge's build of the would-be merge commit (ludics-lite#611). A path is a build
-# input when an `input` glob matches the whole repository path (fnmatch: `*` crosses `/`).
-# The command is trusted as a developer's build is: its scratch repository is a place to build,
-# not a sandbox. timeout: 1 to 86400 seconds. trigger: same-input (default), any-input or always.
-# The command runs at the merged tree's root; HEAD^1 is the base's tip and HEAD^2 the PR's head,
-# also named by $SHIP_PR_MERGE_BASE_SHA and $SHIP_PR_MERGE_HEAD_SHA. comments: build inputs whose
-# comments the command does not read (#861), so a side changing only their comments counts not.
-command dune build @check
-input *.ml
-input *.mli
-input dune
-input */dune
-input dune-project
-input *.opam
-comments *.mli
-timeout 1200
-```
+- **A refused build is yours to fix.** When the refusal says the failure is the merge's own (the
+  base alone passes, or fails differently; the merge's lines the base's output lacks are shown as
+  `+` lines, which is where to look), no flag goes over it: merge the base in, fix the clash,
+  push. When the refusal says a build printed no nonblank line and it cannot tell whether the base
+  shares the failure, no flag goes over it either: make the command say what failed, push, and
+  merge again. When it says the
+  failure is the base's, only `--override` goes over it (*The
+  override*); without it, that merge waits for the base's fix. A red shared on a refreshed base
+  needs a fresh override reason citing the new base SHA and failure.
+- **A plan's `unadmitted` refusal** (a build that owes a run it does not make, #1218) is not
+  overridable: record or waive what it names, then merge again.
+- **An overrun** (exit 4) says whether a re-run will likely repeat it; when it says so, raise
+  `timeout` on the default branch instead of re-running (`prreview/buildhistory.py`).
+- **Running elsewhere:** `pr-review.sh merge -C <clone> owner/name#<n>` names the clone the build
+  uses, for a `merge` started outside it (a `bg-run.sh spawn`); the PR is still named by
+  `owner/name#<n>`, never by the clone. The default branch's copy of the config judges every PR, so
+  a PR that adds or changes the file is not judged by its own copy (`mergebuild.py`'s THE CONFIG
+  NOTE says when `merge` prints a `NOTE` about it).
+- **Trying a config change:** `pr-review.sh merge-build --base <rev> --head <rev> --config <file>`
+  (or `--repo owner/name` for the default branch's copy) in a full clone holding both commits runs
+  the build step as `merge` would, merging nothing (`prreview/mergedry.py`). A config change's
+  negative control is that run on a pair the config must refuse.
+- **Rolling a config out to a fleet:** add a line only once every merging box's skills checkout
+  has its reader. A reader older than `trigger always` refuses the config with exit 2 on a merge
+  whose two sides both changed something, but reads no config on one where a side changed
+  nothing, so it lands that merge UNBUILT (#936). A reader that has `trigger always` but not
+  `lease fleet` reads the config on every merge and refuses the unknown line with exit 2. `trigger always` makes the build the repository's merge gate; such a repository
+  may move to a schedule the `pull_request` jobs that command covers, and keeps per PR the jobs it
+  does not (another platform, a clean-room install). `lease fleet` goes only alongside `trigger
+  always`. Before enabling it (it serializes the final checks and merge calls across boxes; `merge.py`'s MERGE LEASE), drain any
+  in-flight merges and enable it only once `pr-review.sh lease-preflight <owner/repo>` passes
+  across every merging box: it also refuses a box that rejects the line, is unreachable, or
+  resolves a different anchor, and boxes on different anchors do not serialize
+  (`prreview/leasepreflight.py` states what its snapshot cannot see). A `comments <glob>` line
+  names only paths whose comments the command does not read.
 
-Any other line refuses the merge with exit 2. The merge still waits only on the head's own verdict,
-never on the base tip's CI, so roll-forward stands, and a repository without the file merges as
-before. Just before each merge attempt with a completed build, `merge` reads both live refs
-together (#1241). If the base tip moved, it builds the new candidate with the same gated head and
-re-runs the pre-call checks. It re-runs any configured plan and uses the same `timeout` for the optional
-`recheck <shell command>` or, if absent, for `command` again. It falls back to the full `command`
-instead of `recheck` when a configured plan gives no verdict or when the previous build verdict on
-the head was accepted with `--override` over a shared failure (#1314). If the refreshed tree and its base
-share a red, run `merge` again with an override reason that cites the new base SHA and failure.
-`merge` can refresh twice. The second refresh requires a fast-forward delta that touches no PR
-path. It still needs a green verdict on the new union. Overlap, an unreadable comparison, a third
-move, or a move before a gateway resend refuses with the applicable rule and both SHAs. A
-retarget or an unread base also requires a fresh invocation.
-
-On a busy fleet repository, add `lease fleet` alongside `trigger always` to serialize the final
-checks, refreshes and merge call across boxes. The initial builds run in parallel. Every merging
-box must carry this reader and resolve the same fleet anchor and state directory. Before enabling
-the line, run `pr-review.sh lease-preflight <owner/repo>`. It checks the configured roster, or
-just the names given after `--boxes`, and refuses if a box rejects the directive, is unreachable,
-or resolves a different anchor directory. The probe parses a synthetic config with each box's
-served reader and compares the anchor name, host, device and inode. Configure the anchor with a
-plain fleet name and a state path that is absolute after expanding a leading `$HOME/`. The probe
-reads no repository config
-or lease records and acquires nothing. It also takes a bounded point-in-time `ps` snapshot on each
-reachable box, reporting recognizable ship-pr merge processes (and refusing if any are in flight or a
-process listing cannot be read); this snapshot cannot cover merges started afterwards, unexamined
-hosts, web/API merges, or unrecognized wrappers/command lines, so drain any reported merges before
-enabling the line, since they still use the config they read at the gate. Older readers reject `lease fleet` with
-exit 2. `merge` logs lease acquisition and acknowledged release on stderr. A waiter
-has 1,800 seconds to acquire the lease, including time a holder spends waiting
-for a refresh's slot. A dead holder's lease expires 120 seconds after its last renewal. A timeout
-or lost lease refuses a new merge write. Removing the line restores unleased merges. The lease
-cannot fence web merges, direct pushes, deferred auto-merges or other writers outside this
-protocol. GitHub pins only the head, so the integration loop still catches movement between the
-last read and the merge call.
-After a gateway backoff, the resend repeats the attempt's pre-merge reads in order. A moved checked base requires a fresh invocation.
-
-A shared path renamed on either side counts by its other name too. Run such a merge on a
-POSIX host (the fleet's macOS and Linux boxes; Windows is refused) from a full clone of the
-repository: one with no remote naming it, a shallow one (which may lack the merge base) or a
-partial one (a promisor remote) is exit 2. A
-build that does not finish is exit 4, one that could not run (the fetch, the slot) exit 3, a head
-that moved exit 5, a textual conflict exit 1. A failed build is followed by the same command on the
-base alone (the base tip's tree, with the merge's parents and environment), so a red the base
-already has is told from the merge's own (#860). When the base alone passes, or fails with another
-status or without every failing check and remaining literal line from the merge (shown as `+` lines), or either
-build printed no nonblank line, so there is no failure to name (#1382), the merge is
-refused whatever the flags: merge the base in, fix the clash, push (for a silent build: make the
-command say what failed, push). When it fails the same way, the
-refusal says the failure is the base's, and only `--override` goes over it (*The override*); without
-the flag that merge waits for the base's fix. By default the boundary is the intersection: a clash across paths only one side
-changed (a caller in a file the base never touched) is still the integration loop's. `trigger
-any-input` widens it to a build whenever EACH side changed some build input, which catches that
-clash at about three times the builds (ludics-lite#635), so it suits a cheap command. `trigger
-always` builds every merge, a base that has not moved included, and needs no `input` line (it takes
-no `comments` line): the build is then the repository's merge gate, run where the merge is. Such a
-repository may take off its `pull_request` CI the jobs that command covers, the same build and tests
-on the merging boxes' platform, and move them to a schedule; jobs the command does not cover
-(another platform or toolchain, a clean-room install) stay per PR. Any other trigger word refuses
-the merge. An older `pr-review.sh` refuses the word where it reads the config and merges an unmoved
-base unbuilt, so a repository adds the line only once every fleet box's skills checkout has it
-(#936). A `comments
-<glob>` line (any number) makes a build input a side changed in comments alone not count for that
-side, read before the slot is taken, so a doc-comment edit on one side builds nothing (#861). Only
-OCaml (`*.ml`, `*.mli`) and dune files have comments there (anything else is code); name only paths
-whose comments the command does not read (no doc build over them, no output naming their lines). A base that
-moves again between the build and the call is the integration loop's either way
-(`prreview/mergebuild.py` states both).
-
-**A plan before the slot** (#1218). A build that owes a run it does not make (OCANNL's refuses a
-cross-cutting change without a recorded full-suite run) is told so by a `plan <shell command>` line
-in the same file (bound: `plan-timeout <seconds>`, default 300). Where a build is to run, `merge`
-runs the plan at the merge commit under the build command's contract, bare and before the slot,
-and reads its exit status and its one `ship-pr-merge-plan:` line: `nothing-owed` and `admitted
-[<what>]` go on to the build, which still decides; `unadmitted [<what>]` refuses with exit 1 and
-that line, nothing built and no slot taken, and `--override` does not go over it. Any other
-answer (it exited nonzero, timed out, printed no such line or a malformed one) is no verdict: said
-which, and the build runs as without a plan. Record (or waive) what the refusal names, then merge
-again. The plan runs in a checkout of its own, so nothing it writes reaches the build's tree
-(`prreview/mergebuild.py`'s THE PLAN states the line shapes and the closed list).
-
-**Where the merge build runs, how long it waits, and how to try a config** (ludics-lite#730, #764,
-#751). `merge -C <clone>` names the clone the build uses, for a `merge` started anywhere else (a
-`bg-run.sh spawn`); the PR is still named by `owner/name#<n>`, never by the clone, and `-C` is checked
-before anything is read, so a `--wait` never ends on "not a clone". `-C` (like every option of
-`merge`) may stand before the PR or after it. On a box with run-time slots a
-measurement window holding the box is waited for within what is left of `--wait`'s ceiling (never
-less than 30 min, and 30 min without `--wait`), and the slot's lines naming the measurement (its
-request id, coordinator and worker) appear in `merge`'s stderr as soon as it finds it. The build
-judges by the DEFAULT branch's copy of `.github/ship-pr-merge-build`, so a PR that adds or changes
-that file is not judged by its own copy; `merge` then prints a `NOTE` saying which copy judged it.
-To show a config working, a PR's own copy included, run the dry run in a full clone holding both
-commits: `pr-review.sh merge-build --base <rev> --head <rev> --config <file>` (or `--repo
-owner/name` and no `--config` for the default branch's copy). It merges the two as `merge` would,
-applies the trigger, runs the command, and exits as `merge`'s build step would (0 would proceed, 1
-refused); it reads no PR, fetches nothing and merges nothing. A config change's negative control is
-that run on a pair the config must refuse.
-
-The build prints its attempt directory under ship-pr's state directory and records it as `log_dir`
-in the JSONL receipt on success and refusal alike. For PR 7 in `owner/repo`, the build pair lives at
-`merge-builds/logs/owner--repo/7/<head>/<base>/build/<attempt>/` and its base-alone comparison lives at
-`merge-builds/logs/owner--repo/7/<head>/<base>/base/<attempt>/`.
-
-A repository-named dry run retains its build under
-`merge-builds/logs/owner--repo/dry-run/<head>/<base>/build/<attempt>/`.
-A repository-named plan-only run retains `plan.log` and `plan.status` under
-`merge-builds/logs/owner--repo/plan-only/<head>/<base>/plan/<attempt>/`.
-A dry run that names only a config file has no retention directory. Same-candidate retries publish a
-complete pair before removing the earlier attempt path. A missing attempt path in a receipt means
-its evidence was replaced or removed. A legacy receipt naming just the candidate directory has no
-attempt identity. Old candidates remain until manual removal.
-
-**A merge build that overruns its bound** ends `merge` with exit 4 and no verdict. The refusal shows
-how far the build got and what the same command has taken on this box, and says when a re-run will
-likely repeat the overrun: then do not re-run, raise `timeout` on the default branch
-(`prreview/buildhistory.py` states the reading). `fleet-worker.sh prs` shows a build running in one
-of the coordinator's box's slots as `merge-build=<elapsed>s/<bound>s`.
-
-**Standalone use does not watch CI at all** (since 2026-08-31): trailing failures on the merged
-base belong to the repository's **post-merge owner**, the watch or triage routine its agent notes
-name, which claims a red with one issue and may open a fix PR. So after `merge` confirms
-`merged`, this session's verification is over: do not run `base --wait`, do not watch the base's
-subsequent workflows. (Briefly that day the rule was the opposite — every merger blocked on its
-own `base --wait` — which stacked N sessions on the same remote CI cycle; a single owner
-replaced it.) A repository with no owner is no exception: its trailing red is the next session's
-pre-branch `base` read, above.
+**Standalone use does not watch CI at all**: trailing failures on the merged base belong to the
+repository's **post-merge owner**, the watch or triage routine its agent notes name, which claims a
+red with one issue and may open a fix PR. So after `merge` confirms `merged`, this session's
+verification is over: do not run `base --wait`, do not watch the base's later workflows. A
+repository with no owner is no exception: its trailing red is the next session's pre-branch `base`
+read, above.
 
 Two local touchpoints remain. Where the repository has an owner, a red you happen to see — in
 the pre-branch `base` read, or anywhere else — is presumptively CLAIMED work: find the claiming
