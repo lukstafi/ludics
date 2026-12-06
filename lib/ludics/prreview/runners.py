@@ -11,18 +11,27 @@ Two classes, over the PR head's own workflow runs:
   the JOB's ``created_at``) while a run of the same workflow created strictly after it has a job
   with the same runner labels that started -- a runner named, or a step ran. The labels are what
   tell an orphan from a deep queue for one label: a macOS queue can be deep while a newer run's
-  Linux job starts at once (#728's evidence).
+  Linux job starts at once (#728's evidence). Its recovery begins by cancelling the run, so it is
+  named only while no OTHER job of the run may be running (``cancel_safe``): every other job reads
+  one of ``IDLE_STATUSES``, at the first read and again at a re-read of the run's jobs made right
+  before the job is classified, which must show the job still ``queued`` (ludics#1534: on #1502 a
+  job read NEVER STARTED beside six running jobs and started five seconds later). A run with
+  running work is no orphan's yet, and the wait goes on.
 
 Boundary -- what this reads, and what it does not. It reads, and only on a round the gate has no
 verdict for: ``repos/R/actions/runs/{id}/jobs`` for the head's runs (the newest completed run per
 workflow and event that is not green, and the runs in flight at least the threshold old); and,
 only for a queued job past the threshold, ``repos/R/actions/workflows/{wid}/runs?created=>…`` and
-the jobs of at most ``EVIDENCE_RUNS`` of those newer runs. It is an allowlist, failing closed:
+the jobs of at most ``EVIDENCE_RUNS`` of those newer runs; and, for a run with such evidence, one
+more jobs read of that run (the re-read above). It is an allowlist, failing closed:
 - A field the projection cannot read is ``-``, and ``-`` classifies nothing: an absent or
   non-array ``steps`` is not zero steps, a job without labels matches no newer job, a job without a
   creation stamp has no age.
 - A read that fails classifies nothing either: it is never "no orphan" and never an orphan, and
-  the gate's verdict and wait stay what they were without it.
+  the gate's verdict and wait stay what they were without it. The re-read failing is no NEVER
+  STARTED.
+- A job status outside ``IDLE_STATUSES`` (``in_progress``, an unread ``-``, a value GitHub may add)
+  counts as running work, so it holds the NEVER STARTED back rather than let a cancel discard it.
 - It does not read the "not acquired" annotation (``check-runs/{id}/annotations``): a job that ran
   no step on no runner was not acquired, whatever the annotation says, and an annotated job cannot
   have run a step.
@@ -45,6 +54,10 @@ from ludics.prreview.shtext import herestring_lines, tab_fields
 
 # How many runs of the same workflow, created after a queued job, are read for a started job.
 EVIDENCE_RUNS = 3
+
+# The job statuses that hold no runner's work: cancelling a run whose other jobs all read one of
+# these throws nothing running away (ludics#1534). An allowlist: any other status counts as running.
+IDLE_STATUSES = frozenset({"queued", "completed", "waiting", "pending", "requested"})
 
 _DIGITS = re.compile(r"[0-9]+")
 
@@ -151,6 +164,21 @@ def read_jobs(session: GhSession, repo: str, rid: str) -> list[Job] | None:
     return parse_jobs(result.stdout) if isinstance(result, GhOk) else None
 
 
+def running_besides(jobs: list[Job], jid: str) -> list[Job]:
+    """The jobs of a run, other than ``jid``, that may be running: their status is not one of
+    ``IDLE_STATUSES`` (an unread status included, failing closed)."""
+    return [j for j in jobs if j.jid != jid and j.status not in IDLE_STATUSES]
+
+
+def cancel_safe(jobs: list[Job] | None, jid: str) -> bool:
+    """May the run whose jobs are ``jobs`` be cancelled for its job ``jid`` that never started?
+    Only when the read answered, shows that job still ``queued``, and shows no other job that may
+    be running (ludics#1534). ``checks`` names the cancel on it, ``merge --wait`` sends it."""
+    if jobs is None or not any(j.jid == jid and j.status == "queued" for j in jobs):
+        return False
+    return not running_besides(jobs, jid)
+
+
 def no_runner(job: Job) -> bool:
     return (
         job.status == "completed" and job.conclusion == "cancelled" and job.steps == 0 and not job.runner
@@ -218,9 +246,11 @@ def newer_started(session: GhSession, repo: str, run: HeadRun, job: Job) -> str 
 def classify(session: GhSession, repo: str, run: HeadRun, jobs: list[Job], now: float,
              threshold: int | None, wanted: Callable[[str], bool]) -> list[Orphan]:
     """The orphans among one head run's jobs that ``wanted`` (not advisory; selected under
-    ``--check``) keeps."""
+    ``--check``) keeps. A NEVER STARTED is confirmed by one re-read of the run's jobs, made after
+    its evidence and shared by the run's other candidates (``cancel_safe``, ludics#1534)."""
     out: list[Orphan] = []
     completed = run.status == "completed"
+    reread: list[list[Job] | None] = []
     for job in jobs:
         if not job.name or not wanted(job.name):
             continue
@@ -232,8 +262,16 @@ def classify(session: GhSession, repo: str, run: HeadRun, jobs: list[Job], now: 
         age = age_of(job.created, now)
         if age is None or age < threshold:
             continue
+        # A run with work running is no orphan's yet: its recovery's cancel would discard that
+        # work, and the job may start any second (#1502's started five seconds later).
+        if running_besides(jobs, job.jid):
+            continue
         evidence = newer_started(session, repo, run, job)
-        if evidence is not None:
+        if evidence is None:
+            continue
+        if not reread:
+            reread.append(read_jobs(session, repo, run.rid))
+        if cancel_safe(reread[0], job.jid):
             out.append(Orphan("never-started", run.rid, job, evidence, age))
     return out
 

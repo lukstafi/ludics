@@ -136,6 +136,7 @@ from ludics.prreview.runners import (
     Wait,
     cancel_advice,
     cancel_args,
+    cancel_safe,
     gh_text,
     read_jobs,
     recovery_text,
@@ -307,7 +308,8 @@ class Recovery:
 
     - NO RUNNER: ``gh run rerun <id> --failed``, and the wait's deadline moves to at least
       ``now + wait`` -- the rerun gets the budget the first run had.
-    - NEVER STARTED: the job re-read still ``queued``, then ``gh run cancel <id>``, and the deadline
+    - NEVER STARTED: the run's jobs re-read (runners.py's ``cancel_safe``: the job still ``queued``,
+      no other job that may be running, ludics#1534), then ``gh run cancel <id>``, and the deadline
       moves to at least ``TRANSITION`` seconds on; on a later round that sees the run completed,
       the rerun as above. A cancel that has not completed the run within ``TRANSITION`` seconds
       ends the wait.
@@ -634,8 +636,8 @@ class Recovery:
         return lines
 
     def still_queued(self, rid: str, jid: str) -> bool:
-        jobs = read_jobs(self.session, self.repo, rid)
-        return jobs is not None and any(j.jid == jid and j.status == "queued" for j in jobs)
+        """The re-read right before the cancel: the scan's rule (``cancel_safe``) on fresh jobs."""
+        return cancel_safe(read_jobs(self.session, self.repo, rid), jid)
 
     def __call__(self, orphans: list[Orphan], runs: list[HeadRun]) -> Step:
         now = self.clock.now()
