@@ -924,8 +924,10 @@ native tasks it cues (*Launch*), and stopping it (*Close out*).
     thread answered with its classification, and a review-record paragraph in the PR body. Your
     pre-authorization moves ship-pr's exits earlier, never later. Name *removal* explicitly -
     delete the lock or rollback a round introduced rather than harden it a fourth time - because a
-    worker fixing "bugs against itself" does not take it on its own. Expect good workers to push
-    back on your framing with verified evidence; endorse that, don't override it.
+    worker fixing "bugs against itself" does not take it on its own. A note names the move
+    (remove, narrow, rebut on the boundary, defer), never the check itself: you lack the code, and
+    on #1555 two prescribed checks each drew the next round's blocking finding. Endorse a
+    worker's evidenced pushback or design.
   - **One push per CI cycle** in late rounds: every push supersedes the ubuntu leg, so a fix only
     x86 can confirm stays unconfirmed while pushes keep coming. CI builds the MERGE commit, so a
     worker rebases before opening; before merging, a green head is not rebased (ship-pr's *How
