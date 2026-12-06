@@ -943,9 +943,12 @@ Both gates above read the *head commit*, and both are satisfied by a branch whos
 without it. `merge` therefore also prints how far behind its base the branch is, the intersection
 of the paths the PR and the base changed since their merge base, and `CONFLICTS` when GitHub
 reports the PR unmergeable (`watch` prints the same read, on stderr, whenever a round lands).
-`prreview/drift.py`'s header states how it is read, and `SHIP_PR_STALE_BASE` (in `pr-review.sh`'s
-usage) when the count is said loudly. A conflicted head has been tested merged with the current
-base by nothing, and the merge call would fail on it.
+Past `SHIP_PR_STALE_BASE` (20; `pr-review.sh`'s usage) the count is loud: `!!! … COMMITS BEHIND`
+on stdout, `MERGING A STALE BRANCH` on stderr; a conflict prints `!!! … CONFLICTS` on stdout and
+`CONFLICTS` on stderr (`prreview/drift.py` states the read). Nothing has tested a conflicted head
+merged with the *current* base: a `pull_request` run from before the base moved built
+`refs/pull/N/merge` against the base as it stood then, a branch-push run tested the head alone, and
+a push made after the conflict gets no `pull_request` run at all. The merge call would fail on it.
 
 It warns and merges anyway. That is the **roll-forward policy** (ahrefs/ocannl#861; `pr-review.sh`'s
 header gives the history): a PR merges on one build verdict for its own head, the one *The approval
@@ -964,7 +967,8 @@ loop's business.
 **Still read the intersection before letting the merge stand.** Green checks on a stale head, an
 approval of the stale diff and `mergeable=true` all stay clean under semantic drift. Read `merge`'s
 `base-drift file overlap` line, not an endpoint diff (which includes the PR's own edits, so every
-PR looks drifted by it). `none` is an exact empty intersection; `UNKNOWN`, for the overlap or the
+PR looks drifted by it). Its paths are JSON strings, so a path with spaces is one entry; `none` is
+an exact empty intersection; `UNKNOWN`, for the overlap or the
 behind count, never means none or "not behind": retry the read or check it by hand.
 
 **A green head merges as it is.** An overlap with the base, same-region or not, is information, not
@@ -975,18 +979,21 @@ flight: a CI with `cancel-in-progress` cancels that run, and its verdict on the 
 
 **Where the repository asks, `merge` builds the merge commit first** (ludics-lite#611). A repository
 that names a build in `.github/ship-pr-merge-build` on its default branch gets the gated head built
-merged with the base's tip, locally, inside the box's run-time slot, before the merge call, and the
+merged with the base's tip, locally (inside the box's run-time slot where it has slots), before
+the merge call, and the
 merge refused when that build fails. The merge still waits only on the head's own verdict, so
 roll-forward stands, and a repository without the file merges as before. `prreview/mergebuild.py`'s
 header states the rest: the file's grammar (THE CONFIG: `command`, `recheck`, `input`, `comments`,
-`timeout`, `trigger`, `plan`, `lease fleet`; any other line refuses with exit 2), when it builds
+`timeout`, `trigger`, `plan`, `plan-timeout`, `lease fleet`; any other line refuses with exit 2),
+when it builds
 (by default, when a path both sides changed is a build input; `trigger any-input` and `trigger
 always` widen that), the refresh when the base moves before the call (BASE FRESHNESS), the base-alone
 comparison after a failure, the hosts and clones it needs (a full clone on a POSIX host), its exit
 statuses, and where each attempt's logs are kept (`log_dir` in its receipt). What is yours:
 
 - **A refused build is yours to fix.** When the refusal says the failure is the merge's own (the
-  base alone passes, fails differently, or either build printed nothing to name), no flag goes
+  base alone passes, fails differently, or either build printed nothing to name; the merge's
+  lines the base's output lacks are shown as `+` lines, which is where to look), no flag goes
   over it: merge the base in, fix the clash, push (for a silent build, make the command say what
   failed). When it says the failure is the base's, only `--override` goes over it (*The
   override*); without it, that merge waits for the base's fix. A red shared on a refreshed base
@@ -1003,12 +1010,15 @@ statuses, and where each attempt's logs are kept (`log_dir` in its receipt). Wha
   the build step as `merge` would, merging nothing (`prreview/mergedry.py`). A config change's
   negative control is that run on a pair the config must refuse.
 - **Rolling a config out to a fleet:** an older `pr-review.sh` refuses a newer line (`trigger
-  always`, `lease fleet`) with exit 2, so add one only once every merging box's skills checkout
-  has it (#936). `trigger always` makes the build the repository's merge gate; such a repository
+  always`, `lease fleet`) with exit 2 where it reads the config, and reads none on a merge where
+  one side changed nothing, so it lands that merge UNBUILT: add a line only once every merging
+  box's skills checkout has it (#936). `trigger always` makes the build the repository's merge gate; such a repository
   may move to a schedule the `pull_request` jobs that command covers, and keeps per PR the jobs it
   does not (another platform, a clean-room install). Before enabling `lease fleet` (which
-  serializes the final checks and merge calls across boxes; `merge.py`'s MERGE LEASE), run
-  `pr-review.sh lease-preflight <owner/repo>` and drain any merges it reports
+  serializes the final checks and merge calls across boxes; `merge.py`'s MERGE LEASE), drain any
+  in-flight merges and enable it only once `pr-review.sh lease-preflight <owner/repo>` passes
+  across every merging box: it also refuses a box that rejects the line, is unreachable, or
+  resolves a different anchor, and boxes on different anchors do not serialize
   (`prreview/leasepreflight.py` states what its snapshot cannot see). A `comments <glob>` line
   names only paths whose comments the command does not read.
 
