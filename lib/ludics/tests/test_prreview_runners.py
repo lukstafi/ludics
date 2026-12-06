@@ -537,6 +537,7 @@ class MergeRecovery(Quiet):
                 gh.on("actions/workflows/1/runs", out="130\tin_progress\t2025-12-31T23:40:00Z")
                 jobs(gh, "130", out=STARTED_MAC)
                 self.out.truncate(0)
+                self.out.seek(0)
                 rc, recovery, _clock = self.run_gate(gh, 0)
                 self.assertEqual((rc, self.writes(gh), recovery.why), (4, [], ""))
                 # Checkpoint review: the refuted candidate leaves the gate's orphans (merge's exit 6
@@ -544,6 +545,42 @@ class MergeRecovery(Quiet):
                 self.assertEqual(self.gate.orphans, [])
                 self.assertNotIn("NEVER STARTED", self.out.getvalue())
                 self.assertNotIn("cancel", self.out.getvalue())
+
+    def test_merges_re_read_judges_each_candidate_of_the_run(self) -> None:
+        """Confirm checkpoint: two candidates of run 100; merge's final read shows one of them
+        completed. Either order keeps exactly the one still queued, sends the run's one cancel, and
+        -- the cancel refused -- names only that job."""
+        second = job_row(jid=502, name="shard 2", status="queued", concl="-", created="2025-12-31T23:30:00Z",
+                         labels="macos-14")
+        both = "\n".join([QUEUED, second])
+        done_first = "\n".join([job_row(status="completed", concl="success", created="2025-12-31T23:30:00Z",
+                                         steps="4", runner="r", labels="macos-14"), second])
+        done_second = "\n".join([QUEUED, job_row(jid=502, name="shard 2", status="completed", concl="success",
+                                                  created="2025-12-31T23:30:00Z", steps="4", runner="r",
+                                                  labels="macos-14")])
+        cases = {
+            "501 completed, 502 queued": (done_first, "502", "NEVER STARTED  'shard 2' — run 100", "NEVER STARTED  build"),
+            "501 queued, 502 completed": (done_second, "501", "NEVER STARTED  build — run 100", "NEVER STARTED  'shard 2'"),
+        }
+        for what, (last, kept, named, unnamed) in cases.items():
+            with self.subTest(what):
+                gh = FakeGh()
+                self.head(gh)
+                gh.on("run", "cancel", rc=1, err="HTTP 403: Resource not accessible by integration")
+                gh.on("check-runs", out="build\tpending\tu\t1")
+                gh.on("actions/runs?head_sha=h1", out=run_row(status="in_progress", concl="pending"))
+                # The scan's read, its confirming re-read, merge's final read.
+                jobs(gh, "100", out=[both, both, last])
+                gh.on("actions/workflows/1/runs", out="130\tin_progress\t2025-12-31T23:40:00Z")
+                jobs(gh, "130", out=STARTED_MAC)
+                self.out.truncate(0)
+                self.out.seek(0)
+                rc, _recovery, _clock = self.run_gate(gh, 7200)
+                self.assertEqual((rc, self.writes(gh)), (4, ["run cancel 100 --repo o/r"]))
+                self.assertEqual([o.job.jid for o in self.gate.orphans], [kept])
+                out = self.out.getvalue()
+                self.assertIn(named, out)
+                self.assertNotIn(unnamed, out)
 
     def test_a_cancel_that_did_not_settle_names_a_second_cancel_only_on_an_idle_run(self) -> None:
         """Checkpoint review: five minutes after its cancel the run is still in flight. A job of it

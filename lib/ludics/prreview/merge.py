@@ -311,8 +311,9 @@ class Recovery:
     - NEVER STARTED: the run's jobs re-read (runners.py's ``cancel_safe``: the job still ``queued``,
       no other job that may be running, ludics#1534), then ``gh run cancel <id>``, and the deadline
       moves to at least ``TRANSITION`` seconds on; on a later round that sees the run completed,
-      the rerun as above. A re-read that refutes the job withdraws the run's NEVER STARTED from
-      the gate's orphans: no write, no report line, no advice. A cancel that has not completed the
+      the rerun as above. The re-read is applied to each of the run's candidates: one it refutes
+      leaves the gate's orphans (no report line, no advice), and the run is cancelled when any
+      survives. A cancel that has not completed the
       run within ``TRANSITION`` seconds ends the wait, naming a second cancel only when a fresh
       whole read shows nothing of the run running, else the read of the head's runs.
     - After a rerun, a job of the run that again never got a runner on a LATER attempt is the second
@@ -637,14 +638,17 @@ class Recovery:
                 lines.append(f"--rerun-failed-once: {first}, rerun once; {self.why or 'its rerun has no verdict yet'}.")
         return lines
 
-    def still_queued(self, rid: str, jid: str) -> bool:
-        """The re-read right before the cancel: the scan's rule (``cancel_safe``) on a fresh,
-        complete read. When it refutes the job, the run's NEVER STARTED orphans are withdrawn from
-        the gate's, so neither its report nor merge's refusal advises the cancel (ludics#1534)."""
-        if cancel_safe(read_jobs_complete(self.session, self.repo, rid), jid):
-            return True
-        self.gate.orphans = [o for o in self.gate.orphans if not (o.rid == rid and o.kind == "never-started")]
-        return False
+    def still_queued(self, rid: str) -> bool:
+        """The re-read right before the cancel: the scan's rule (``cancel_safe``) applied to EACH of
+        the run's NEVER STARTED candidates against one fresh, complete read. The survivors replace
+        the run's candidates in the gate's orphans, so neither its report nor merge's refusal names
+        a job that read refuted (ludics#1534); True when any survived, and the run is cancelled."""
+        fresh = read_jobs_complete(self.session, self.repo, rid)
+        self.gate.orphans = [
+            o for o in self.gate.orphans
+            if not (o.rid == rid and o.kind == "never-started") or cancel_safe(fresh, o.job.jid)
+        ]
+        return any(o.rid == rid and o.kind == "never-started" for o in self.gate.orphans)
 
     def __call__(self, orphans: list[Orphan], runs: list[HeadRun]) -> Step:
         now = self.clock.now()
@@ -675,7 +679,7 @@ class Recovery:
             if done is None:
                 acted = True
                 if orphan.kind == "never-started":
-                    if not self.still_queued(rid, orphan.job.jid):
+                    if not self.still_queued(rid):
                         continue
                     if not self.write(rid, "cancel", attempt, now):
                         return Stop()
