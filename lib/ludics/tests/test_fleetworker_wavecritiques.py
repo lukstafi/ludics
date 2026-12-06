@@ -341,6 +341,48 @@ class LedgerAndSpotCheckTests(unittest.TestCase):
         self.assertEqual(labels, {"(unidentified codex)": False, "gpt-6.2-sol": True})
 
 
+class ReconciledCommentTests(unittest.TestCase):
+    def test_a_sibling_stages_plan_on_the_same_issue_is_never_this_tasks(self) -> None:
+        """ludics#1491: the stages of one issue post their plans on it; past the exact heading, a
+        comment headed for another task of the wave is not this task's plan."""
+        sibling = {"createdAt": "2026-12-02T10:00:00Z",
+                   "body": "## Reconciled plan (w1, t147b)\n\n## From the second plan\nStage 2's."}
+        self.assertEqual(wavecritiques.select_reconciled_comment([sibling], "w1", "t147a"),
+                         ("(the worker posted no reconciled-plan comment)\n", False))
+        generic = {"createdAt": "2026-12-01T10:00:00Z", "body": "## Reconciled plan\nStage 1's, unheaded."}
+        other_wave = {"createdAt": "2026-12-01T11:00:00Z", "body": "## Reconciled plan (w0, t147b)\nAn older wave's."}
+        # A comment that names an owner is that owner's alone, compared exactly: another wave's or a
+        # task id differing by case is never this task's, even as the generic fallback.
+        twin = {"createdAt": "2026-12-01T12:00:00Z", "body": "## Reconciled plan (w1, t147A)\nA case-only twin's."}
+        self.assertEqual(wavecritiques.select_reconciled_comment([generic, other_wave, twin, sibling], "w1", "t147a"),
+                         (generic["body"], True))
+        self.assertEqual(wavecritiques.select_reconciled_comment([other_wave, twin], "w1", "t147a"),
+                         ("(the worker posted no reconciled-plan comment)\n", False))
+        # Hand-made labels outside prep's task grammar: a qualified heading is nobody's, never the generic fallback.
+        for label in ("t147b (parser)", "t147a "):
+            odd = {"createdAt": "2026-12-02T11:00:00Z", "body": f"## Reconciled plan (w1, {label})\nA hand-made label's."}
+            self.assertEqual(wavecritiques.select_reconciled_comment([generic, odd], "w1", "t147a"), (generic["body"], True), label)
+            self.assertEqual(wavecritiques.select_reconciled_comment([odd], "w1", "t147a"),
+                             ("(the worker posted no reconciled-plan comment)\n", False), label)
+        # ...while a hand-made label the board takes is its own row's, compared verbatim.
+        for label in ("147a", "t147_a", "t147.a", "t147b (parser)"):
+            own_row = {"createdAt": "2026-12-02T12:00:00Z", "body": f"## Reconciled plan (w1, {label})\nIts own plan."}
+            self.assertEqual(wavecritiques.select_reconciled_comment([generic, own_row, sibling], "w1", label),
+                             (own_row["body"], True), label)
+        closed = {"createdAt": "2026-12-01T09:00:00Z", "body": "## Reconciled plan (w1, t147a) ##\nClosing hashes."}
+        self.assertEqual(wavecritiques.select_reconciled_comment([closed, generic, sibling], "w1", "t147a"), (closed["body"], True))
+        self.assertEqual(wavecritiques.select_reconciled_comment([generic, sibling], "w1", "t147a"), (generic["body"], True))
+        self.assertEqual(wavecritiques.select_reconciled_comment([generic, sibling], "w1", "t147b"), (sibling["body"], True))
+        # Linked from the PR body too: a sibling's plan is not this task's, and this task's own linked plan still wins.
+        linked = {**sibling, "url": "https://github.com/o/r/issues/147#issuecomment-9"}
+        own = {"createdAt": "2026-12-03T10:00:00Z", "url": "https://github.com/o/r/issues/147#issuecomment-8",
+               "body": "## Reconciled plan (w1, t147a)\nStage 1's."}
+        body = "Plans: https://github.com/o/r/issues/147#issuecomment-9 and https://github.com/o/r/issues/147#issuecomment-8"
+        self.assertEqual(wavecritiques.select_reconciled_comment([own, linked], "w1", "t147a", pr_body=body), (own["body"], True))
+        self.assertEqual(wavecritiques.select_reconciled_comment([linked], "w1", "t147a", pr_body=body),
+                         ("(the worker posted no reconciled-plan comment)\n", False))
+
+
 class EndToEndAuditCritiquesTests(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.mkdtemp(prefix="test-wavecritiques-")

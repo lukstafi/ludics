@@ -1440,7 +1440,7 @@ Worker of `@@WAVE@@` in `@@WT@@`, run by `@@COORDINATOR@@` on `@@MAIN@@`.
 Read `issue-wave/references/notes.md`, *Blocking on a run*, and run
 `~/.claude/skills/issue-wave/scripts/bg-run.sh wait <dir>` and `~/ludics/scripts/run-*.sh`.
 """
-BRIEF_PLANNING = "## Paired planning (mode: @@MODE@@)\n\nComment on @@ISSUE@@.\n"
+BRIEF_PLANNING = "## Paired planning (mode: @@MODE@@)\n\nComment on @@ISSUE_REPO@@#@@N@@.\n"
 BRIEF_PROJECT = (
     "## This project\n\n"
     "Read `lib/ludics/README.md`, *Which suites drive\n  each module*.\n"
@@ -1564,6 +1564,9 @@ class BriefTemplateTest(Case):
              "FAIL: issue-wave/templates/cli-codex/tests.md: is missing, or no regular file"),
             ("an issue name in a common part", lambda: append(os.path.join(R, T, "who.md"), "Closes @@ISSUE@@\n"),
              f"FAIL: {T}who.md: {T}who.md:9: @@ISSUE@@ is not rendered (no value for ISSUE)"),
+            # ludics#1491: a paired --source task renders the planning parts, so they name no ISSUE either.
+            ("an issue name in a planning part", lambda: append(os.path.join(R, S, "planning-paired.md"), "Closes @@ISSUE@@\n"),
+             f"FAIL: {S}planning-paired.md: {S}planning-paired.md:4: @@ISSUE@@ is not rendered (no value for ISSUE)"),
             ("a leg name in a shared part", lambda: append(os.path.join(R, S, "requests.md"), "@@LEG_WT@@\n"),
              f"FAIL: {S}requests.md: {S}requests.md:2: @@LEG_WT@@ is not rendered"),
             ("a name no wave file supplies", lambda: append(os.path.join(R, S, "planning-paired.md"), "@@COORD@@\n"),

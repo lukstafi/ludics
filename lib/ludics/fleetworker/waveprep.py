@@ -2,7 +2,8 @@
 
 ``wave prep <wave.json> <task> --base <rev> [--issue <N> | --source <N>] [--mode none|paired|paired+critique]
 [--legs <box,...>] [--allow-rival <pr>]... [--profile <name>] [--host <box>] [--tier <tier>]
-[--acceptance measurement] [--reassignment-reason <reason>] [--triage <reason> [--triage-boxes <box,...>]]`` makes what a worker needs before it is spawned: its
+[--acceptance measurement] [--reassignment-reason <reason>] [--triage <reason> [--triage-boxes <box,...>]]
+[--stage <s>]`` makes what a worker needs before it is spawned: its
 worktree and branch, its scratch directory, its standing reservations (the agent host's, and one per
 GPU home box ``--legs`` names), its rendered brief, its ``execution assign`` base, and its board row.
 Each wave's ``next.sh`` did this by hand, and each copy lost an exit status in a pipe, rendered the
@@ -15,6 +16,39 @@ issue's and needs ``--source <N>``, the issue it came from: it gets no ``ISSUE``
 than give a no-issue task a closing keyword. The worker is ``<worker_prefix>-<N>`` (``-<task>``
 for a --source task), its branch ``<kind>/<worker>``, its worktree
 ``<checkout>-worktrees/<worker>``, its scratch ``<wave dir>/scratch/<task>``.
+
+THE STAGE (ludics#1491). ``--stage <s>`` names one stage of an issue split into several issue
+tasks. It appends ``-<s>`` to the name the worker and the plan directory are built from
+(``Prep.stem``, ``<N>``), so each stage has its own worker, branch, worktrees and plan directory.
+It changes nothing else: the task id still keys the row, the manifest (which records ``stage``),
+the scratch and the reservations, and the subject and its closing are the task's as before. The
+names stay disjoint by grammar: ``STAGE`` is lowercase letters and digits (no case-only twins on a
+case-insensitive filesystem, and no hyphen, so ``<N>-<s>`` is never another stage's leg worktree
+``<N>-<t>-<suffix>``); a stage that is a leg's ``suffix``, or its first hyphenated words, refuses
+(``<N>-<s>`` would be ``<N>``'s leg worktree); an issue task's stem starts with a digit, a --source
+task's with a letter; and a --source task takes no stage, since its task id names it already. THE
+BOARD read refuses a task whose worker another task's row already names (``worker=``, compared
+case-folded): two tasks of one issue need a stage each but one. It also refuses a worktree of this
+task, its host's or a leg's, that another row records (``agent_host=`` with ``worktree=``, and each
+``farside=<box>:<path>`` word): one comparison of placements, whatever the legs are named or the
+wave file says now (it may have changed between two preps; the board keeps what each made). A
+placement's key is the box's fleet name (``transport.fleet_name``: ``local`` is this box) and the
+path NFC-normalized, its leading slashes collapsed to one, ``os.path.normpath``-ed and case-folded,
+one key for recorded and proposed paths alike (``place``), so a trailing ``/``, a ``//`` root or an
+NFD spelling a writer recorded (``execution assign`` keeps a checkout as given) compares equal to
+the same directory. What prep itself proposes it spells one way: it refuses a checkout (the host's
+or a leg's) that is not canonical (``canonical``: ``os.path.normpath`` leaves it as it is, no
+leading ``//``, Unicode NFC), and a leg worktree the board cannot keep as one ``farside=`` word
+(``boardstore.placement_word``: whitespace in it). A row's worktrees are read under the writers'
+contract (``placements``: ``worktree=`` whole, ``farside=none`` no leg, each other word
+``<box>:<path>``, a Windows ``win:C:/src`` too), and only a placement on one of this task's boxes
+is read at all, so an unrelated row never stops a prep. The one refusal on the board's side is a
+placement that cannot be recovered there: the colon-less tail of a path with a blank that the prep
+before ludics#1491 split. Paths are not ``realpath``-ed (most are another box's, and a symlink there
+cannot be read here). Past the boundary: a path with a blank that the older prep split into words
+that each read as ``<box>:<path>`` (``mac:/srv/team mac:/repo-worktrees/...``) is compared as those
+words. Only a board started under that prep and continued across the upgrade can hold one, since
+this prep refuses a leg checkout with a blank; no prep manifest is read to recover it.
 
 THE WORKER'S KIND AND HOST (a mixed wave). ``--profile <name>`` gives the task one of the wave
 file's ``profiles`` in place of the wave's own transport and kind, and ``--host <box>`` puts a CLI
@@ -129,9 +163,9 @@ either supplies its own); any other part is the wave directory's or refuses. The
 a worker's rules live (issue-wave SKILL.md's *The brief* says what a task part adds to them), and
 are read by check-prompts (checkprompts/brieftemplate.py). They hold no project fact: the NAMEs they use are the built-ins
 above plus ``SHIPPED_VARS`` (COORDINATOR, the coordinator's session id, and MAIN, the main branch),
-which the wave file's ``vars`` supply, and PROJECT. The common parts speak of no issue (no ISSUE,
-no SOURCE), so they render for a --source task; the planning parts name ISSUE, so a paired --source
-task refuses on them unless the wave directory gives its own.
+which the wave file's ``vars`` supply, and PROJECT. The common parts and the planning parts speak of
+no ISSUE and no SOURCE (a plan comment goes on ``@@ISSUE_REPO@@#@@N@@``, the source issue for a
+--source task), so they render for a --source task, paired or not (ludics#1491).
 
 THE PROJECT PART, the value of PROJECT, read only when some part names ``@@PROJECT@@``: the wave
 directory's ``project.md`` when it exists, else the file the wave file's ``project_part`` names,
@@ -162,7 +196,7 @@ IN ORDER, every read before any write:
      ``execution assign``'s base: wave, worker, transport, agent_host, repository, and issue for an
      issue task; a --source task's records and base name no issue), then the
      board row with ``state=pending`` (``tier=`` with --tier; and, with a --mode, ``plan_dir=$ISSUE_WAVE_STATE/plans/<wave>-<N>``,
-     ``<wave>-<task>`` for a --source task, so two tasks of one source never share one). Each step's exit is read, never piped away, and recorded in
+     ``<wave>-<task>`` for a --source task, so two tasks of one source never share one; ``<wave>-<N>-<stage>`` with --stage). Each step's exit is read, never piped away, and recorded in
      the manifest once it is confirmed.
   3. ``WAVE PREP <task>: ready ...`` on stdout, exit 0.
 
@@ -212,19 +246,20 @@ import json
 import os
 import re
 import shlex
+import unicodedata
 from collections.abc import Generator
 from dataclasses import dataclass, field
 from typing import Any, cast
 
 from ludics import cli, proc
-from ludics.fleetworker.boardstore import NO_BOARD_EXIT
+from ludics.fleetworker.boardstore import NO_BOARD_EXIT, placement_word
 from ludics.fleetworker.config import Config, in_roster
 from ludics.fleetworker.execution import gh_timeout, listing, records_of
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.lease import anchor_gate, mutation_failure_status, triage_gate
 from ludics.fleetworker.takeover import board_status, row_of
-from ludics.fleetworker.transport import run
-from ludics.fleetworker.wave import ISSUE_NUMBER_SPLIT, USAGE, Leg, Profile, Wave, load_wave, parse_wave
+from ludics.fleetworker.transport import fleet_name, run
+from ludics.fleetworker.wave import ISSUE_NUMBER_SPLIT, TASK, USAGE, Leg, Profile, Wave, load_wave, parse_wave
 from ludics.fleetworker.wavebrief import PLACEHOLDER, Part, render, write_atomically
 from ludics.prreview.checkpoint import ACCEPTANCES
 from ludics.prreview.closekw import closing_refs
@@ -233,7 +268,7 @@ from ludics.prreview.jqsem import path as json_path
 
 MODES = ("none", "paired", "paired+critique")
 TIERS = ("D1", "D1/D2", "D2", "D2/D3", "D3")  # THE TIER: the sequencing plan's difficulty tiers
-TASK = re.compile(r"[A-Za-z][A-Za-z0-9-]*")
+STAGE = re.compile(r"[a-z0-9]+")  # THE STAGE (the header)
 ISSUE_TASK = re.compile(r"t([0-9]+)")
 SHA40 = re.compile(r"[0-9a-f]{40}")
 PR_PAGE = 100
@@ -286,6 +321,7 @@ class Prep:
     triage: str = ""  # --triage (THE TRIAGE OWNER); "" for every other task
     triage_extra: list[str] = field(default_factory=lambda: [])  # --triage-boxes, as named
     triage_halt: str = ""  # the halt's generation the triage gate read; "" until then
+    stage: str = ""  # --stage (THE STAGE); "" for an unstaged task
 
     def __post_init__(self) -> None:
         chosen = self.wave.profiles[self.profile] if self.profile else Profile(self.wave.transport, self.wave.kind)
@@ -293,11 +329,17 @@ class Prep:
         self.host = self.host or self.wave.agent_host
         place = self.wave.hosts[self.host] if self.remote else None
         self.host_checkout = place.checkout if place else self.wave.checkout
-        self.worker = f"{self.wave.worker_prefix}-{self.number if self.issue_ref else self.task}"
+        self.worker = f"{self.wave.worker_prefix}-{self.stem}"
         self.branch = f"{self.kind}/{self.worker}"
         self.worktree = f"{self.host_checkout}-worktrees/{self.worker}"
         self.scratch = (os.path.join(place.scratch, self.wave.wave, self.task) if place
                         else os.path.join(self.wave.directory, "scratch", self.task))
+
+    @property
+    def stem(self) -> str:
+        """THE STAGE (the header): the name the worker and the plan directory are built from."""
+        assert not (self.stage and self.source_ref), "a --source task takes no stage"
+        return f"{self.number if self.issue_ref else self.task}{'-' + self.stage if self.stage else ''}"
 
     @property
     def cli(self) -> bool:
@@ -392,6 +434,41 @@ def task_lock(directory: str, task: str, verb: str) -> Generator[None]:
 REASSIGNMENT_REASON_PROBLEM = "needs a nonblank single line of printable text"
 
 
+def placements(fields: dict[str, Any]) -> list[tuple[str, str, str]]:
+    """THE STAGE (the header): a row's worktrees as ``(box, path, as recorded)``, read under the writers'
+    contract: ``agent_host=`` with ``worktree=`` (whole: a blank is allowed), and each ``farside=`` word
+    ``<box>:<path>`` (``none``: no leg). A word with no ``:`` is the tail of the word before it, a path
+    with a blank an older prep split, so it is that box's with no readable path."""
+    found: list[tuple[str, str, str]] = []
+    host, worktree = str(fields.get("agent_host", "")), str(fields.get("worktree", ""))
+    if host and worktree:
+        found.append((host, worktree, f"worktree={worktree}"))
+    box = ""
+    for word in [] if str(fields.get("farside", "")).strip() == "none" else str(fields.get("farside", "")).split():
+        named, colon, path = word.partition(":")
+        if colon:
+            box = named
+        found.append((box, path if colon else "", f"farside word {word}"))
+    return found
+
+
+def canonical(path: str) -> bool:
+    """THE STAGE (the header): a path spelled the one way the placement comparison reads."""
+    return os.path.normpath(path) == path and not path.startswith("//") and unicodedata.normalize("NFC", path) == path
+
+
+def stage_problem(wave: Wave, stage: str, source: bool) -> str:
+    """THE STAGE (the header): why ``stage`` cannot name a stage of this wave's tasks, "" when it can."""
+    if source:
+        return "is for an issue task: a --source task is named by its task id already"
+    if not STAGE.fullmatch(stage):
+        return f"is lowercase letters and digits ({STAGE.pattern}), not {stage!r}"
+    for leg in wave.legs.values():
+        if leg.suffix.casefold() == stage or leg.suffix.casefold().startswith(f"{stage}-"):
+            return f"{stage!r} would name a worktree another task's leg {leg.suffix!r} names: pick another"
+    return ""
+
+
 def valid_reassignment_reason(reason: str) -> bool:
     return reason.isprintable() and bool(reason.strip())
 
@@ -401,7 +478,8 @@ def parse(args: list[str]) -> tuple[str, str, dict[str, Any]]:
         die(f"wave prep: name the wave file and the task; usage: {USAGE}")
     opts: dict[str, Any] = {"base": "", "issue": "", "source": "", "mode": "none", "legs": "", "allow_rival": set(),
                             "profile": "", "host": "", "tier": None, "acceptance": None, "reassignment_reason": None,
-                            "reassignment_approval": None, "driver_config": None, "triage": None, "triage_boxes": None}
+                            "reassignment_approval": None, "driver_config": None, "triage": None, "triage_boxes": None,
+                            "stage": None}
     rest = args[2:]
     i = 0
     while i < len(rest):
@@ -410,7 +488,7 @@ def parse(args: list[str]) -> tuple[str, str, dict[str, Any]]:
                "--allow-rival": "allow_rival", "--profile": "profile", "--host": "host",
                "--tier": "tier", "--acceptance": "acceptance", "--reassignment-reason": "reassignment_reason",
                "--reassignment-approval": "reassignment_approval", "--driver-config": "driver_config",
-               "--triage": "triage", "--triage-boxes": "triage_boxes"}.get(word)
+               "--triage": "triage", "--triage-boxes": "triage_boxes", "--stage": "stage"}.get(word)
         if key is None or i + 1 >= len(rest):
             die(f"wave prep: {'unknown option ' + word if key is None else word + ' needs a value'}; usage: {USAGE}")
         if key == "allow_rival":
@@ -556,6 +634,10 @@ def build(cfg: Config, path: str, task: str, opts: dict[str, Any]) -> Prep:
             die(f"wave prep: --triage-boxes names {box!r}, which is not a FLEET_BOXES entry")
     if len(set(extra)) != len(extra):
         die("wave prep: --triage-boxes names a box twice")
+    if opts["stage"] is not None:
+        problem = stage_problem(wave, opts["stage"], bool(opts["source"]))
+        if problem:
+            die(f"wave prep: --stage {problem}")
     if not opts["base"]:
         die("wave prep: --base <rev> is required (the verified base the worktree starts from)")
     number, issue_ref, source_ref = subject(wave, task, opts["issue"], opts["source"], "prep")
@@ -577,7 +659,7 @@ def build(cfg: Config, path: str, task: str, opts: dict[str, Any]) -> Prep:
         legs.append(wave.legs[box])
     prep = Prep(wave, task, number, issue_ref, source_ref, opts["base"], opts["mode"], legs, opts["allow_rival"],
                 cfg.path(cfg.state), profile, host, opts["tier"] or "", opts["acceptance"] or "", reassignment_reason=reason or "",
-                triage=triage or "", triage_extra=extra)
+                triage=triage or "", triage_extra=extra, stage=opts["stage"] or "")
     if prep.acceptance == "measurement" and prep.wave.review_for(prep.kind) is None:
         die(f"wave prep: --acceptance measurement needs a configured reviewer for worker kind {prep.kind!r} in {path}")
     if approval is not None and approval != prep.reassignment:
@@ -765,6 +847,48 @@ def check_board(cfg: Config, prep: Prep) -> None:
                       " it is not a wave with no board yet; nothing made")
     if isinstance(doc, dict) and row_of(doc, prep.task) is not None:
         raise Stop(1, f"WAVE PREP REFUSED {prep.task}: the board of {prep.wave.wave} has a row for {prep.task}")
+    for what, path in (("checkout", prep.host_checkout), *((f"{leg.box} leg's checkout", leg.checkout) for leg in prep.legs)):
+        if not canonical(path):  # THE STAGE (the header): placements compare as spelled, so they are spelled one way
+            raise Stop(1, f"WAVE PREP REFUSED {prep.task}: the {what} {shlex.quote(path)} is not in canonical form"
+                          " (os.path.normpath, no leading //, Unicode NFC); spell it so in the wave file; nothing made")
+    for leg in prep.legs:  # THE STAGE (the header): a leg's worktree is one ``farside=`` word, or the board cannot keep it
+        try:
+            placement_word(leg.box, prep.leg_worktree(leg))
+        except ValueError as exc:
+            raise Stop(1, f"WAVE PREP REFUSED {prep.task}: the {leg.box} leg's worktree {shlex.quote(prep.leg_worktree(leg))}: {exc};"
+                          " nothing made") from None
+
+    def place(box: str, path: str) -> tuple[str, str]:
+        """THE STAGE's one comparison key, for recorded and proposed paths alike: the fleet name, and the
+        path NFC-normalized, its leading slashes collapsed to one, ``normpath``-ed and case-folded."""
+        return fleet_name(cfg, box), os.path.normpath(re.sub(r"\A/+", "/", unicodedata.normalize("NFC", path))).casefold()
+
+    if isinstance(doc, dict):
+        # THE STAGE (the header): another task's worker or worktree is this one's too.
+        mine = {place(prep.host, prep.worktree), *(place(leg.box, prep.leg_worktree(leg)) for leg in prep.legs)}
+        hosts = {box for box, _ in mine}
+        rows: Any = doc.get("tasks")
+        for row in cast(list[Any], rows) if isinstance(rows, list) else []:
+            fields: Any = cast(dict[str, Any], row).get("fields") if isinstance(row, dict) else None
+            if not isinstance(fields, dict):
+                continue
+            got = cast(dict[str, Any], fields)
+            other = shlex.quote(str(cast(dict[str, Any], row).get("task")))
+            worker: Any = got.get("worker")
+            if isinstance(worker, str) and worker.casefold() == prep.worker.casefold():
+                raise Stop(1, f"WAVE PREP REFUSED {prep.task}: worker {prep.worker} is task {other}'s on the board of"
+                              f" {prep.wave.wave}, and so would be its branch and plan directory: give this task a --stage"
+                              " (wave prep --stage, a queue entry's stage); nothing made")
+            for box, path, word in placements(got):
+                if fleet_name(cfg, box) not in hosts:
+                    continue  # another box's placement: read and compared only on its own box
+                if not path:
+                    raise Stop(1, f"WAVE PREP REFUSED {prep.task}: task {other}'s row records {shlex.quote(word)} on {box},"
+                                  " the colon-less tail of a path with a blank, so its worktree there cannot be read"
+                                  " unambiguously (a row from before ludics#1491): fix that row; nothing made")
+                if place(box, path) in mine:
+                    raise Stop(1, f"WAVE PREP REFUSED {prep.task}: the worktree {shlex.quote(path)} on {box} is task {other}'s"
+                                  f" on the board of {prep.wave.wave}: give this task another --stage; nothing made")
 
 
 # --- the render -----------------------------------------------------------------------------------
@@ -947,6 +1071,7 @@ def record(prep: Prep, step: str) -> None:
     os.makedirs(os.path.dirname(prep.manifest), exist_ok=True)
     reassignment = {"reassignment": prep.reassignment} if prep.reassignment_reason else {}
     acceptance = {"acceptance": prep.acceptance} if prep.acceptance else {}
+    stage = {"stage": prep.stage} if prep.stage else {}
     write_atomically(prep.manifest, json.dumps({
         "task": prep.task, "wave": prep.wave.wave, "worker": prep.worker, "branch": prep.branch, "base": prep.base,
         "worktree": prep.worktree, "standing": [prep.standing_id(b) for b in prep.boxes], "task_section": prep.task_section,
@@ -964,7 +1089,7 @@ def record(prep: Prep, step: str) -> None:
             "legs": [{"box": leg.box, "suffix": leg.suffix, "worktree": prep.leg_worktree(leg), "standing": prep.standing_id(leg.box)}
                      for leg in prep.legs],
             **({"triage": prep.triage, "triage_halt": prep.triage_halt} if prep.triage else {})},
-        **acceptance, **reassignment, "done": prep.done}, indent=1) + "\n")
+        **acceptance, **stage, **reassignment, "done": prep.done}, indent=1) + "\n")
 
 
 def board_fields(prep: Prep, brief: str) -> list[str]:
@@ -987,7 +1112,7 @@ def board_fields(prep: Prep, brief: str) -> list[str]:
     if prep.triage:
         fields += [f"triage={prep.triage}", f"triage_boxes={','.join(prep.triage_boxes)}", f"triage_halt={prep.triage_halt}"]
     if prep.mode != "none":
-        plan = f"{prep.wave.wave}-{prep.number if prep.issue_ref else prep.task}"
+        plan = f"{prep.wave.wave}-{prep.stem}"
         fields += [f"planning={prep.mode}", f"plan_dir={os.path.join(prep.state, 'plans', plan)}"]
     if prep.legs:
         fields.append("farside=" + " ".join(f"{leg.box}:{prep.leg_worktree(leg)}" for leg in prep.legs))

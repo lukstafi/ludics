@@ -38,7 +38,8 @@ waits for the user's answer before it launches, as any issue does.
 
 All of it runs on the coordinator's box, which needs whichever CLI the wave's planner and critic
 use signed in (`claude`, `codex`, and/or `agy`). The plan directory is
-`$ISSUE_WAVE_STATE/plans/<wave>-<issue>`:
+`$ISSUE_WAVE_STATE/plans/<wave>-<issue>[-<stage>]`. With `--wave-file` and `--task`, the planner
+and critic also read prep's task part (`peer-plan.sh`'s THE ASSIGNED SCOPE).
 
 1. **At launch**: post any decision comments first, because the planner reads the issue only
    once, here. Both planners must read one tree, so resolve the base to one SHA after a fetch

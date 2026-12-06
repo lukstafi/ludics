@@ -2,6 +2,7 @@
 shell suite's "wave kit" section drives the verbs end to end through fleet-worker.sh."""
 
 import contextlib
+import dataclasses
 import fcntl
 import glob
 import io
@@ -644,6 +645,150 @@ class Prep(WaveDirCase):
         self.assertEqual(rc, 1)
         self.assertIn("@@ISSUE@@ is not rendered", out)
 
+    def test_the_stages_of_one_issue_get_their_own_worker_branch_and_plan_directory(self) -> None:
+        """waveprep.py's THE STAGE (ludics#1491): wave-20261204-invargent's t147a/t147b, both of issue
+        147, collided on worker, branch and plan directory; a stage each keeps them apart."""
+        for task in ("t147a", "t147b"):
+            self.write(f"tasks/{task}.md", "# Task @@T@@: @@ISSUE@@\n")
+        rows: list[dict[str, Any]] = []
+        for task, stage in (("t147a", "s1"), ("t147b", "design2")):
+            with self.world(board={"tasks": rows}):
+                rc, out, err = self.prep(task, "--issue", "147", "--stage", stage, "--base", "main", "--mode", "paired+critique",
+                                         "--legs", "gpu-box")
+            self.assertEqual(rc, 0, out + err)
+            worker = f"w1-147-{stage}"
+            wt = os.path.join(self.dir, "repo-worktrees", worker)
+            self.assertIn(f"worktree {wt} branch claude/{worker}", out)
+            self.assertEqual(git("-C", wt, "branch", "--show-current"), f"claude/{worker}")
+            board = self.shim_calls[-1]
+            for want in (f"worker={worker}", f"plan_dir={self.dir}/state/plans/wv-147-{stage}", "issue=o/up#147",
+                         f"farside=gpu-box:/home/u/repo-worktrees/{worker}-gpu"):
+                self.assertIn(want, board)
+            with open(os.path.join(self.wavedir, "prep", f"{task}.json")) as f:
+                manifest = json.load(f)
+            self.assertEqual((manifest["stage"], manifest["worker"], manifest["launch"]["branch"], manifest["launch"]["number"]),
+                             (stage, worker, f"claude/{worker}", "147"))
+            rows.append({"task": task, "fields": {"worker": worker}})
+
+    def test_a_second_task_of_one_worker_refuses_naming_the_stage(self) -> None:
+        """THE STAGE's board read: the incident's second stage, unstaged, refuses before anything is made
+        (the base made it, and its launch was refused every 300 s on the first stage's record)."""
+        self.write("tasks/t42b.md", "# Task @@T@@: @@ISSUE@@\n")
+        board = {"tasks": [{"task": "t42", "fields": {"worker": "W1-42", "state": "merged"}}]}
+        with self.world(board=board):
+            rc, out, _ = self.prep("t42b", "--issue", "42", "--base", "main")
+        self.assertEqual(rc, 1)
+        self.assertIn("WAVE PREP REFUSED t42b: worker w1-42 is task t42's on the board of wv, and so would be its branch and plan"
+                      " directory: give this task a --stage", out)
+        self.assert_made_nothing(out)
+        with self.world(board=board):
+            rc, out, err = self.prep("t42b", "--issue", "42", "--stage", "b", "--base", "main")
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("branch claude/w1-42-b", out)
+
+    def test_a_worktree_another_row_records_refuses_in_either_order(self) -> None:
+        """THE STAGE's board read of worktrees: the legs may change between two preps, so the board's
+        recorded worktrees decide, not the wave file's suffixes now."""
+        self.write("tasks/t42b.md", "# Task @@T@@: @@ISSUE@@\n")
+        staged = os.path.join(self.dir, "repo-worktrees", "w1-42-cpu")
+        # A stage gpu prepared on gpu-box first, the leg suffix gpu added after: the leg lands on it.
+        fields = {"worker": "w1-42-gpu", "agent_host": "gpu-box", "worktree": "/home/u/repo-worktrees/w1-42-gpu"}
+        board: dict[str, Any] = {"tasks": [{"task": "t42b", "fields": fields}]}
+        with self.world(board=board):
+            rc, out, _ = self.prep("t42", "--base", "main", "--legs", "gpu-box")
+        self.assertEqual(rc, 1)
+        self.assertIn("WAVE PREP REFUSED t42: the worktree /home/u/repo-worktrees/w1-42-gpu on gpu-box is task t42b's", out)
+        self.assert_made_nothing(out)
+        fields["agent_host"] = "far"
+        with self.world(board=board):
+            self.assertEqual(self.prep("t42", "--base", "main", "--legs", "gpu-box")[0], 0, "the same path on another box is no collision")
+        self.shim_calls.clear()
+        # The unstaged task's leg first, its suffix since renamed or removed: a stage of that name lands
+        # on it, whatever the spelling of the box (``local`` is this box) or the case of the path.
+        spelled = staged.upper()
+        held_cfg, self.cfg = self.cfg, dataclasses.replace(self.cfg, local_box="mac")
+        for box in ("mac", "local"):
+            board = {"tasks": [{"task": "t42", "fields": {"worker": "w1-42", "agent_host": "mac", "worktree": "/x/w1-42",
+                                                           "farside": f"{box}:{spelled} gpu-box:/home/u/repo-worktrees/w1-42-gpu"}}]}
+            with self.subTest(box=box), self.world(board=board):
+                rc, out, _ = self.prep("t42b", "--issue", "42", "--stage", "cpu", "--base", "main")
+                self.assertEqual(rc, 1)
+                self.assertIn(f"WAVE PREP REFUSED t42b: the worktree {spelled} on {box} is task t42's on the board of wv:"
+                              " give this task another --stage; nothing made", out)
+                self.assertEqual(self.shim_calls, [], out)
+                self.assertFalse(os.path.lexists(staged), out)
+        self.cfg = held_cfg
+        # A recorded placement on this task's box compares under one key whatever its writer's spelling (a
+        # trailing /, a // root, NFD: execution assign keeps a checkout as given): an equivalent spelling of
+        # the proposed worktree refuses...
+        self.write("tasks/t42c.md", "# Task @@T@@: @@ISSUE@@\n")
+        wt = os.path.join(self.dir, "repo-worktrees", "w1-42-y")
+        for farside in (f"mac:{wt}/", f"mac:/{wt}", f"mac:{wt.upper()}/./"):
+            board = {"tasks": [{"task": "t42", "fields": {"worker": "w1-42", "agent_host": "far", "farside": farside}}]}
+            with self.subTest(farside=farside), self.world(board=board):
+                rc, out, _ = self.prep("t42c", "--issue", "42", "--stage", "y", "--base", "main")
+                self.assertEqual(rc, 1)
+                self.assertIn(f"WAVE PREP REFUSED t42c: the worktree {shlex.quote(farside[4:])} on mac is task t42's", out)
+                self.assertEqual(self.shim_calls, [], out)
+        # ...and the one placement that cannot be recovered there, the colon-less tail of a path with a blank
+        # an older prep split, refuses too.
+        board = {"tasks": [{"task": "t42", "fields": {"worker": "w1-42", "agent_host": "far",
+                                                       "farside": "mac:/srv/team repo-worktrees/w1-42-cpu"}}]}
+        with self.world(board=board):
+            rc, out, _ = self.prep("t42c", "--issue", "42", "--stage", "y", "--base", "main")
+        self.assertEqual(rc, 1)
+        self.assertIn("WAVE PREP REFUSED t42c: task t42's row records 'farside word repo-worktrees/w1-42-cpu' on mac, the colon-less"
+                      " tail of a path with a blank", out)
+        self.assertEqual(self.shim_calls, [], out)
+        # What the writers record stops nothing unrelated: on this task's own box, a trailing /, a // root and an
+        # NFD spelling of other directories; on other boxes, a legless launch's farside=none beside a worktree
+        # with a blank (wavelaunch.py), a Windows checkout (assign.py), the same old tail.
+        unrelated = [{"worker": "w1-49", "agent_host": "far", "farside": "mac:/srv/build/ mac://Users/shared/build mac:/Users/shared/cafe\u0301"},
+                     {"worker": "w1-50", "agent_host": "far", "worktree": "/srv/team repo-worktrees/w1-50", "farside": "none"},
+                     {"worker": "w1-51", "agent_host": "far", "worktree": "/home/u/repo-worktrees/w1-51", "farside": "win:C:/src/repo"},
+                     {"worker": "w1-52", "agent_host": "far", "farside": "far:/srv/team repo-worktrees/w1-52-cpu"}]
+        board = {"tasks": [{"task": f"t{49 + i}", "fields": fields} for i, fields in enumerate(unrelated)]}
+        with self.world(board=board):
+            rc, out, err = self.prep("t42c", "--issue", "42", "--stage", "y", "--base", "main")
+        self.assertEqual(rc, 0, out + err)
+        self.shim_calls.clear()
+        # A checkout spelled other than canonically is refused: placements compare as spelled.
+        for checkout in ("//home/u/repo", "/home/u/./repo", "/home/u/cafe\u0301"):
+            data = wave_data(self.dir)
+            data["legs"]["gpu-box"]["checkout"] = checkout
+            with open(self.path, "w") as f:
+                json.dump(data, f)
+            with self.subTest(checkout=checkout), self.world():
+                rc, out, _ = self.prep("t42b", "--issue", "42", "--stage", "x", "--base", "main", "--legs", "gpu-box")
+                self.assertEqual(rc, 1)
+                self.assertIn("WAVE PREP REFUSED t42b: the gpu-box leg's checkout", out)
+                self.assertIn("is not in canonical form", out)
+                self.assertEqual(self.shim_calls, [], out)
+        # A leg worktree the board's farside= words cannot keep (a blank in it) is refused before anything is made.
+        data = wave_data(self.dir)
+        data["legs"]["gpu-box"]["checkout"] = "/home/u/team repo"
+        with open(self.path, "w") as f:
+            json.dump(data, f)
+        with self.world():
+            rc, out, _ = self.prep("t42b", "--issue", "42", "--stage", "x", "--base", "main", "--legs", "gpu-box")
+        self.assertEqual(rc, 1)
+        self.assertIn("WAVE PREP REFUSED t42b: the gpu-box leg's worktree '/home/u/team repo-worktrees/w1-42-x-gpu':", out)
+        self.assertEqual(self.shim_calls, [], out)
+        self.assertFalse(os.path.lexists(os.path.join(self.dir, "repo-worktrees", "w1-42-x")), out)
+
+    def test_a_stage_outside_its_grammar_or_on_a_legs_name_refuses(self) -> None:
+        """THE STAGE's disjoint names: no case-only twin, no hyphen (``42-a-b`` is stage a's leg b, or
+        stage a-b), no leg's suffix (``42-gpu`` is t42's gpu leg worktree), and no --source task."""
+        for args, why in [*((("--stage", stage), "--stage is lowercase letters and digits")
+                            for stage in ("S1", "a-b", "a_b", "-a", "a/b", "")),
+                          (("--stage", "gpu"), "--stage 'gpu' would name a worktree another task's leg 'gpu' names"),
+                          (("--source", "42", "--stage", "s1"), "--stage is for an issue task")]:
+            with self.subTest(args=args), self.world():
+                rc, _, err = self.prep("t42", *args, "--base", "main")
+                self.assertEqual(rc, 2)
+                self.assertIn(why, err)
+                self.assert_made_nothing(err)
+
     def test_a_failed_reservation_reports_what_was_made_and_writes_no_row(self) -> None:
         self.shim_rc["execution run"] = 4
         with self.world():
@@ -699,7 +844,7 @@ class Prep(WaveDirCase):
         self.assertIn("## Paired planning (mode: paired)", brief)
         self.assertIn("one comment on o/up#42 (`gh issue comment 42 --repo\n  o/up --body-file <file>`)", brief)
         with open(os.path.join(waveprep.TEMPLATES, "shared", "planning-paired.md")) as f:
-            self.assertIn("@@ISSUE@@", f.read(), "the fixture reads the shipped part, not a copy")
+            self.assertIn("@@ISSUE_REPO@@#@@N@@", f.read(), "the fixture reads the shipped part, not a copy")
 
     def test_the_shipped_planning_part_stands_in_for_no_native_codex_or_claude_cli_worker(self) -> None:
         for more in ({"kind": "codex"}, {"kind": "claude", "transport": "cli"}):
@@ -3601,7 +3746,8 @@ class ShippedTemplate(unittest.TestCase):
             # A CLI worker plans in every mode too: an A/B wave sends it issues of every tier.
             cases = [("t7", "7", "lukstafi/ludics#7", "", mode, profile, host)
                      for mode in waveprep.MODES for profile, host in (("", ""), ("sol", "rog"), ("neon", "rog"))]
-            cases.append(("p8", "9", "", "lukstafi/ludics#9", "none", "", ""))
+            # ludics#1491: a --source task pairs too (a stage that closes no issue), its plan on its source issue.
+            cases += [("p8", "9", "", "lukstafi/ludics#9", mode, "", "") for mode in waveprep.MODES]
             for task, number, issue, source, mode, profile, host in cases:
                 with self.subTest(task=task, mode=mode, profile=profile):
                     prep = waveprep.Prep(w, task, number, issue, source, A, mode, [], set(), "/state", profile, host)
@@ -3611,6 +3757,8 @@ class ShippedTemplate(unittest.TestCase):
                     self.assertIn("`wave-x-ludics-" + task + "-" + (host or "mac-studio") + "-iterate`", brief)
                     self.assertEqual("## Paired planning" in brief, mode != "none")
                     self.assertEqual("PEER_CRITIQUE" in brief, mode == "paired+critique")
+                    if mode != "none":
+                        self.assertIn(f"one comment on lukstafi/ludics#{number} (`gh issue comment {number} --repo", brief)
 
 
 def rec(n: int, state: str, verdict: str | None = None, sha: str = A, handle: str | None = None) -> dict[str, Any]:
@@ -6732,7 +6880,7 @@ class Queue(DriveCase):
                                          ([{"task": "t50", "profile": "sol"}], None, "takes task, profile, host"),
                                          ([good, good], None, "is queued twice"), ([{**good, "task": "5x"}], None, "is no task id"),
                                          ([{**good, "profile": "opus"}], None, "is a native entry, which takes task and optionally"
-                                                                               " profile, after, tier, acceptance: the driver prepares nothing for it"),
+                                                                               " profile, after, tier, acceptance, stage: the driver prepares nothing for it"),
                                          ([{**good, "tier": "D4"}], None, "tier is one of D1, D1/D2, D2, D2/D3, D3, not 'D4'"),
                                          ([{**good, "tier": ""}], None, "tier is one of"),
                                          ([{**good, "tier": 2}], None, "its values are text"),
@@ -6833,6 +6981,51 @@ class Queue(DriveCase):
             self.assertIn("prepared with acceptance='measurement', and the queue names acceptance='standard'", out)
             self.assertEqual(self.launched(), [])
 
+    def test_queue_stage_forwarding_cues_refusals_and_manifest_mismatch(self) -> None:
+        """waveprep.py's THE STAGE through the queue (ludics#1491): two stages of one issue, each its own
+        prep; a bad stage refuses the file; a prepared stage the entry no longer names is attention."""
+        with self.world():
+            for entry, why in (({"issue": "147", "stage": "S1"}, "stage is lowercase letters and digits"),
+                               ({"issue": "147", "stage": 1}, "its values are text"),
+                               ({"source": "147", "stage": "s1"}, "stage is for an issue task")):
+                self.queue({"task": "t147a", "profile": "sol", "host": "far", **entry})
+                self.assertIn(why, self.once()[1])
+            self.queue({"task": "t147a", "profile": "sol", "host": "far", "issue": "147", "stage": "s1"},
+                       {"task": "t147c", "profile": "opus", "after": ["t147a"], "stage": "s3"},
+                       {"task": "t147b", "profile": "sol", "host": "far", "issue": "147", "stage": "s2", "after": ["t147a"]})
+            self.once()
+            self.assertEqual(self.launched()[0], ["wave", "prep", self.path, "t147a", "--base", B, "--profile", "sol", "--host", "far",
+                                                  "--issue", "147", "--stage", "s1", *self.held()])
+            self.rows = [row("t147a", state="merged")]
+            self.calls.clear()
+            out = self.once()[1]
+            self.assertIn("t147c is due: launch it (its after tasks t147a merged, launches not halted, the launch gate open):"
+                          " wave prep --stage s3, then gate --wait", out)
+            self.assertEqual(self.launched()[0], ["wave", "prep", self.path, "t147b", "--base", B, "--profile", "sol", "--host", "far",
+                                                  "--issue", "147", "--stage", "s2", *self.held()])
+            # A prepared task whose recorded stage is not its entry's is told and not launched; it is no
+            # final line, so the entry corrected to the prepared stage launches on the next tick, same ledger.
+            self.rows = [row("t52", state="pending")]
+            self.state = "RUNNING"
+            for recorded, queued, said in (("s1", {}, "prepared with stage 's1', and the queue names no stage"),
+                                           ("", {"stage": "none"}, "prepared with no stage, and the queue names stage 'none'")):
+                with self.subTest(recorded=recorded, queued=queued):
+                    if os.path.exists(os.path.join(self.wavedir, "logs", "drive.jsonl")):
+                        os.remove(os.path.join(self.wavedir, "logs", "drive.jsonl"))
+                    self.manifest("t52", "far", B)
+                    path = os.path.join(self.wavedir, "prep", "t52.json")
+                    with open(path, encoding="utf-8") as f:
+                        manifest = json.load(f)
+                    with open(path, "w", encoding="utf-8") as f:
+                        json.dump({**manifest, **({"stage": recorded} if recorded else {})}, f)
+                    self.queue({"task": "t52", "profile": "sol", "host": "far", **queued})
+                    out = self.once()[1]
+                    self.assertIn(f"DRIVE ATTENTION t52 launch: the task is {said}", out)
+                    self.assertEqual(self.launched(), [])
+                    self.queue({"task": "t52", "profile": "sol", "host": "far", **({"stage": recorded} if recorded else {})})
+                    out = self.once()[1]
+                    self.assertNotIn("prepared with", out)
+                    self.assertEqual(self.launched()[0][:4], ["wave", "launch", self.path, "t52"], out)
 
 class Heartbeat(unittest.TestCase):
     def test_both_drivers_start_under_a_shared_probe(self) -> None:

@@ -24,7 +24,8 @@ without it has no template to keep, as the suites' trees of copied prompts do no
 - THE NAMES. Each shipped part, and the project part, renders through wavebrief's own ``render``
   with one value for each NAME it may use: a common part the built-ins every task is given (no
   ISSUE, no SOURCE, no leg NAME; BASE_ORIGIN describes the resolved base), waveprep's
-  ``SHIPPED_VARS`` and PROJECT; a planning part those and ISSUE; the project part those of a common
+  ``SHIPPED_VARS`` and PROJECT; a planning part the same (no ISSUE either: a paired --source task
+  renders it, ludics#1491); the project part those of a common
   part but PROJECT; a ``review`` part the NAMEs wavereview's ``PART_NAMES`` gives it, an ``ab``
   part the NAMEs waveabpairs's ``AB_PART_NAMES`` gives it, a ``critique-audit`` part the NAMEs
   wavecritiques's ``CRITIQUE_AUDIT_PART_NAMES`` gives it, and this
@@ -79,7 +80,7 @@ REQUIRED_KIND = "native-claude"
 REVIEW_PROJECT_PART = ".github/review-checkpoint.md"
 NOT_COMMON = frozenset({"ISSUE", "SOURCE", "LEGLINES", "LEG", "LEG_ID", "LEG_WT", "LEG_CHECKOUT"})
 COMMON_NAMES = (BUILTIN - NOT_COMMON) | frozenset(SHIPPED_VARS)
-PLANNING_NAMES = COMMON_NAMES | {"ISSUE"}
+PLANNING_NAMES = COMMON_NAMES  # a paired --source task renders the planning parts too (ludics#1491)
 PROJECT_NAMES = COMMON_NAMES - {"PROJECT"}
 RETIRED: tuple[tuple[str, str], ...] = (
     ("set_monitor", "#1078 retired the worker's Auto-fix step"),

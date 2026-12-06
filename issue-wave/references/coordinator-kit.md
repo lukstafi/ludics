@@ -247,9 +247,10 @@ A placeholder is `@@NAME@@`, where NAME is `[A-Z][A-Z0-9_]*`. Any other `@@` is 
 Prep gives every part a fixed set of built-in values (the list is in waveprep.py's header), plus
 the wave file's `vars`. `leg.md` also gets the leg's own values.
 
-A post-wave task (`--source <N>`) gets `SOURCE` and no `ISSUE`. A common template that still
-says `Closes @@ISSUE@@` therefore refuses to render for that task, rather than give it a closing
-keyword.
+A post-wave task (`--source <N>`) gets `SOURCE` and no `ISSUE`, so a template that says
+`Closes @@ISSUE@@` refuses to render for it; the shipped planning parts name no `ISSUE`, so it can
+pair. An issue split into tasks (one per stage, chained by `after`) gives each a `stage` (waveprep.py's
+THE STAGE): worker, branch and plan directory `<prefix>-<N>-<s>`.
 
 The template is also where a task can be given a sanctioned in-tree probe spot, with the
 project's marker line (native-workers.md, *Scratch files*). The project supplies that line; the

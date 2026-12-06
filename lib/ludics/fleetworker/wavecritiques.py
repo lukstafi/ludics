@@ -27,7 +27,10 @@ WHAT IT READS (fail-closed allowlist):
                 ``gh pr view <pr> --repo <repo> --json state,mergeCommit,body`` (verified against
                 board ``merge`` via ``waveab.merge_agrees``), ``gh issue view <N> --repo <irepo>
                 --json title,body,comments`` (to extract the worker's posted reconciled-plan
-                comment), and the merged diff via local ``git -C <checkout> diff <mc>^1 <mc>``
+                comment: a ``## Reconciled plan (<wave>, <task>)`` heading is taken only for the
+                row whose wave and task it names verbatim, and any other such heading is
+                nobody's, never a generic fallback: THE PLAN'S OWNER,
+                ``select_reconciled_comment``), and the merged diff via local ``git -C <checkout> diff <mc>^1 <mc>``
                 when the merge commit and its first parent exist locally, falling back to
                 ``gh pr diff <pr> --repo <repo>``.
   templates     ``issue-wave/templates/critique-audit/{prompt.md,direction.md}`` (with optional
@@ -822,6 +825,23 @@ def _format_issue_md(issue_doc: dict[str, Any], comments: list[dict[str, Any]]) 
     return "".join(parts)
 
 
+# A QUALIFIED HEADING, ``## Reconciled plan (...)``, an ATX heading's optional closing hashes allowed:
+# what is between the first ``(`` and the last ``)`` is its owner, verbatim.
+_QUALIFIED_HEADING_RE = re.compile(r"##\s+(?i:reconciled\s+plan)\s*\((.*)\)(?:\s+#+)?")
+UNOWNED = ("", "")  # a qualified heading whose owner is no ``<wave>, <task id>``: nobody's
+
+
+def _heading_owner(body: str) -> tuple[str, str] | None:
+    """THE PLAN'S OWNER (``select_reconciled_comment``): ``(wave, task)`` for a qualified heading whose
+    owner splits at the shipped template's ``, ``, both verbatim; ``UNOWNED`` for any other qualified
+    heading; None for a comment that names no owner."""
+    found = _QUALIFIED_HEADING_RE.fullmatch(_first_nonblank_line(body))
+    if not found:
+        return None
+    wave_label, comma, task_label = found.group(1).partition(", ")
+    return (wave_label, task_label) if comma else UNOWNED
+
+
 def _first_nonblank_line(text: str) -> str:
     for line in text.splitlines():
         s = line.strip()
@@ -890,10 +910,21 @@ def select_reconciled_comment(
     present in the pre-planning ``issue.json`` snapshot. Then applies ``cutoff_iso`` to unlinked
     candidates, preferring ``## Reconciled plan (<wave>, <task>)``, ``## Reconciled plan``, and
     ``## From the critique`` / ``## From the second plan``.
+
+    THE PLAN'S OWNER (ludics#1491): the stages of one issue post their plans on it, so a comment whose
+    first line is a qualified heading, ``## Reconciled plan (...)``, is selected only as the plan of the
+    task it names: its owner, read verbatim between the first ``(`` and the last ``)`` and split at the
+    shipped template's first ``, ``, must equal ``<wave_name>, <task>``, the row being audited, character
+    for character (a hand-made label such as ``147a`` or ``t147.a`` is its own row's). Any other
+    qualified heading -- another task's, another wave's, a case-only twin, a label with a blank more
+    -- is nobody's here, linked or not, and never reaches the generic steps, which are for comments
+    that name no owner.
     """
     excluded_ids = pre_planning_ids or set()
+    mine = (wave_name, task)
     nonblank: list[dict[str, Any]] = [
         c for c in comments if isinstance(c.get("body"), str) and str(c["body"]).strip()
+        and _heading_owner(str(c["body"])) in (None, mine)
     ]
 
     # 1. Explicit PR-body #issuecomment-<id> link with a reconciled-plan heading (independent of mtime cutoff).
@@ -922,11 +953,7 @@ def select_reconciled_comment(
         post.append(c)
 
     # 2. Exact heading: ## Reconciled plan (<wave>, <task>)
-    exact_pat = re.compile(
-        rf"^##\s+Reconciled\s+plan\s*\(\s*{re.escape(wave_name)}\s*,\s*{re.escape(task)}\s*\)\s*$",
-        re.IGNORECASE,
-    )
-    exact_hits = [c for c in post if exact_pat.fullmatch(_first_nonblank_line(str(c["body"])))]
+    exact_hits = [c for c in post if _heading_owner(str(c["body"])) == mine]
     if exact_hits:
         return str(exact_hits[-1]["body"]), True
 

@@ -8,6 +8,7 @@ save-plan (#1455).
 
 import json
 import os
+import subprocess
 import unittest
 
 from ludics.tests import peerplan_harness as harness
@@ -158,6 +159,81 @@ class PeerPlan(harness.PeerPlanCase):
         critic_call, = self.codex_calls(self.agy)
         self.assertIn("gemini-4-neon-high", critic_call.argv)
         self.assertFalse(os.path.exists(os.path.join(self.claude.dir, "calls.jsonl")))
+
+    def scope_wave(self) -> tuple[str, str]:
+        """A wave file with codex planner and critic (the fake records their stdin), and its prep directory."""
+        wavedir = os.path.join(self.tmp, "wave-scope")
+        os.makedirs(os.path.join(wavedir, "prep"), exist_ok=True)
+        wave_path = os.path.join(wavedir, "wave.json")
+        with open(wave_path, "w", encoding="utf-8") as f:
+            json.dump({
+                "wave": "w", "repository": "owner/repo", "checkout": self.repo,
+                "worker_prefix": "w7", "agent_host": "mac", "transport": "cli", "kind": "codex",
+                "standing_purpose": "standing",
+                "planning": {"planner": {"model": "gpt-6.2-sol", "effort": "high"},
+                             "critic": {"model": "gpt-6.2-astra", "effort": "high"}},
+            }, f)
+        return os.path.join(wavedir, "prep", "t7.json"), wave_path
+
+    def start_scoped(self, wave_path: str) -> subprocess.CompletedProcess[str]:
+        return self.entry("start", self.dir, "--issue", "owner/repo#7", "--checkout", self.repo,
+                          "--base", "main", "--wave-file", wave_path, "--task", "t7")
+
+    def test_the_planner_and_the_critic_read_the_assigned_scope_prep_recorded(self) -> None:
+        """plan.py's THE ASSIGNED SCOPE (ludics#1491): a stage's planner read only the issue, so it
+        planned the whole issue; now both briefs carry the task part, the critique the planner's copy.
+        Prep reads a part with surrogateescape, so a byte that is not UTF-8 reaches the manifest."""
+        manifest, wave_path = self.scope_wave()
+        scope = "# Task t7: stage 1 of owner/repo#7\n\nOnly the parser, caf\udce9; ```fenced``` text stays data.\n"
+        shown = "# Task t7: stage 1 of owner/repo#7\n\nOnly the parser, caf\ufffd; ```fenced``` text stays data."
+        with open(manifest, "w", encoding="utf-8") as f:
+            json.dump({"task": "t7", "wave": "w", "launch": {"kind": "codex"}, "task_section": scope}, f)
+        self.paired_board("paired+critique")
+        done = self.start_scoped(wave_path)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.wait(done.stdout.strip()), "rc=0")
+        with open(os.path.join(self.dir, "task-section.md"), encoding="utf-8") as f:
+            self.assertEqual(f.read(), shown + "\n")
+        # The manifest changes after the planner read it: the critic reads what the planner read.
+        with open(manifest, "w", encoding="utf-8") as f:
+            json.dump({"task": "t7", "wave": "w", "launch": {"kind": "codex"}, "task_section": "# A later edit\n"}, f)
+        self.critique_ok()
+        planner, critic = self.codex_calls()
+        for call in (planner, critic):
+            self.assertIn("When an \"Assigned scope\"" if call is planner else "when an \"Assigned scope\" follows the issue", call.stdin)
+            tail = call.stdin.split("\n## Assigned scope\n\n", 1)[1]
+            self.assertTrue(tail.startswith(f"````markdown\n{shown}\n````\n"), tail[:200])
+            self.assertNotIn("A later edit", call.stdin)
+        self.assertTrue(planner.stdin.rstrip().endswith("````"), "the scope is the planner brief's last section")
+
+    def test_a_paired_task_with_no_manifest_plans_the_issue_alone(self) -> None:
+        """A compatibility check (it passes on the base too): a paired board row made by hand, with no
+        prep manifest, plans from the issue alone, through the same --wave-file --task lookup."""
+        _, wave_path = self.scope_wave()
+        self.paired_board("paired")
+        done = self.start_scoped(wave_path)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.wait(done.stdout.strip()), "rc=0")
+        self.assertFalse(os.path.exists(os.path.join(self.dir, "task-section.md")))
+        planner, = self.codex_calls()
+        self.assertNotIn("\n## Assigned scope\n", planner.stdin)
+
+    def test_a_manifest_that_is_not_this_tasks_refuses_before_anything_is_allocated(self) -> None:
+        """A manifest that is there and is not this task's readable record would silently change the
+        planner's assignment: an unreadable file, an array, a sibling's copy, a non-text section."""
+        manifest, wave_path = self.scope_wave()
+        self.paired_board("paired")
+        for text, said in (("{", "cannot be read"), ("[]", "is not task t7's of wave w"),
+                           (json.dumps({"task": "t147a", "wave": "w", "task_section": "stage A"}), "is not task t7's of wave w"),
+                           (json.dumps({"task": "t7", "wave": "w0", "task_section": "x"}), "is not task t7's of wave w"),
+                           (json.dumps({"task": "t7", "wave": "w", "task_section": ["x"]}), "a task_section that is not text")):
+            with self.subTest(text=text):
+                with open(manifest, "w", encoding="utf-8") as f:
+                    f.write(text)
+                done = self.start_scoped(wave_path)
+                self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+                self.assertIn(said, done.stderr)
+                self.assertFalse(os.path.lexists(self.dir), "nothing allocated")
 
     def test_critique_model_override_uses_default_effort_not_replaced_wave_effort(self) -> None:
         wavedir = os.path.join(self.tmp, "wave-low")

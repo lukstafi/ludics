@@ -227,14 +227,15 @@ THE QUEUE, ``<wave dir>/queue.json``, is the launches the coordinator decided an
 
     {"capacity": {"<box>": <n>, ...},
      "tasks": [{"task", "profile", "host"[, "legs": [<box>, ...]][, "mode"][, "after": [<task>, ...]]
-                [, "issue" | "source"][, "tier"][, "acceptance"][, "reassignment_reason"]}, ...]}
+                [, "issue" | "source"][, "tier"][, "acceptance"][, "reassignment_reason"][, "stage"]}, ...]}
 
 A fail-closed allowlist, read each tick (the coordinator may add tasks while the driver runs): any
 other key, a task named twice, a profile that is no profile of the wave file, a CLI entry's host with
 no ``capacity``, a ``tier`` that is no tier of ``wave prep --tier`` (waveprep.py's THE TIER),
 an ``acceptance`` that is no value of ``wave prep --acceptance`` (or ``measurement`` when the wave
 file names no reviewer for the task's worker kind),
-a ``reassignment_reason`` that is no nonblank single line of printable text, an
+a ``reassignment_reason`` that is no nonblank single line of printable text, a ``stage`` that is no
+``wave prep --stage`` (waveprep.py's THE STAGE: one stage of an issue several tasks share), an
 ``after`` that is no task id, or one that names the task itself or a task
 queued LATER (the file's order is the launch order, so no two queued tasks can wait on each other)
 refuses the whole file, said once as ``DRIVE QUEUE REFUSED`` and launching nothing until it reads.
@@ -243,14 +244,19 @@ heartbeat's sleep ends on it: a refused file holds every queued launch, and a re
 for was read only at the next full tick (wave-20261115-ludics: ten minutes). It is no ledger line
 and makes nothing final; a corrected file is read on the next tick, and a different refusal is
 told again. Like the gate's, its "once" is this process's (#1130's fourth item).
+A CLI entry whose task is already prepared (a prep manifest) with another ``acceptance`` than the
+entry names is final attention. One prepared with another ``stage`` is told once per difference
+(in memory, as the missing prerequisites are) and is not launched while it differs: the prepared
+worker, branch and records are what a launch would use. An entry corrected to the prepared stage
+launches on the next tick; changing the stage itself takes ``wave unprep`` first.
 So does a wave file with no ``vars.MAIN``, the branch a queued task is prepared at. An ``after``
 task that is not queued needs no row yet: it may be a native task the coordinator has still to
 launch. With no file the driver launches nothing.
 A NATIVE ENTRY is one whose worker is not a CLI worker: it names a profile whose ``transport`` is not
 ``cli``, or it names no profile and the wave file's own ``transport`` is not ``cli`` (a wave whose
 native workers are its default worker has no native profile to name). It takes ``task`` and
-optionally ``profile``, ``after`` and ``tier``, and no other key: the driver prepares nothing for it, so
-prep's flags are the coordinator's (its cue names ``--tier <tier>`` when the entry has one). The driver never refreshes, prepares, un-prepares or launches
+optionally ``profile``, ``after``, ``tier``, ``acceptance`` and ``stage``, and no other key: the driver prepares nothing for it, so
+prep's flags are the coordinator's (its cue names ``--tier``, ``--acceptance`` and ``--stage`` as the entry has them). The driver never refreshes, prepares, un-prepares or launches
 it and counts it against no capacity; when it is due (as below, but for the capacity, the backoff
 and the prepared record: no row or a ``pending`` one, every ``after`` row landed, not halted, THE
 GATE open) it CUES it: one attention line, ``<task> is due: launch it``, then a ledger line
@@ -401,7 +407,7 @@ from ludics.fleetworker.wavebrief import write_atomically
 from ludics.fleetworker.wavelaunch import Record, read_manifest, read_wave_launch_status
 from ludics.fleetworker.waveprep import (
     CONFIG_CHANGED, CONFIG_CHANGED_LINE, REASSIGNMENT_REASON_PROBLEM, TASK, TIERS, Stop, config_drift, launch_config,
-    reassignment_of, reassignment_row, resolve_subject, unreadable_wave, valid_reassignment_reason,
+    reassignment_of, reassignment_row, resolve_subject, stage_problem, unreadable_wave, valid_reassignment_reason,
 )
 from ludics.fleetworker.waveunprep import FENCE, legacy_reassignment
 from ludics.prreview.checkpoint import ACCEPTANCES, Post, UNREADABLE, Verdict, comment_id, hold_of
@@ -482,8 +488,8 @@ LANDED = ("merged", "done")  # the row states of an ``after`` task that let its 
 # verb's refusal as stdout's last line, or the base gate's, which it writes to stderr.
 PRESTART = re.compile(r"^(?:LAUNCH REFUSED |BASE REFUSED: ).*$", re.M)
 QUEUE_KEYS, QUEUED_REQUIRED = ("capacity", "tasks"), ("task", "profile", "host")
-QUEUED_OPTIONAL = ("legs", "mode", "after", "issue", "source", "tier", "acceptance", "reassignment_reason")
-NATIVE_KEYS = ("profile", "after", "tier", "acceptance")  # a native entry's keys beside ``task`` (A NATIVE ENTRY, the header)
+QUEUED_OPTIONAL = ("legs", "mode", "after", "issue", "source", "tier", "acceptance", "reassignment_reason", "stage")
+NATIVE_KEYS = ("profile", "after", "tier", "acceptance", "stage")  # a native entry's keys beside ``task`` (A NATIVE ENTRY, the header)
 CUED = "cued"  # a native entry's ledger status once its cue was told: never told again, and no launch decision
 
 
@@ -501,6 +507,7 @@ class Queued:
     tier: str = ""  # wave prep's --tier (waveprep.py's THE TIER); "" when the entry names none
     reassignment_reason: str = ""
     acceptance: str = ""  # wave prep's --acceptance (waveprep.py's THE ACCEPTANCE); "" when absent
+    stage: str = ""  # wave prep's --stage (waveprep.py's THE STAGE); "" when absent
 
 
 def launch_attempt_id(wave_name: str, task: str, attempt: int) -> str:
@@ -560,7 +567,8 @@ def read_queue(wave: Wave) -> tuple[dict[str, int], list[Queued]] | str | None:
         elif set(item) - set(QUEUED_REQUIRED) - set(QUEUED_OPTIONAL) or any(key not in item for key in QUEUED_REQUIRED):
             return f"{what} takes {', '.join(QUEUED_REQUIRED)} and optionally {', '.join(QUEUED_OPTIONAL)}"
         lists = {key: item.get(key, []) for key in ("legs", "after")}
-        texts = {key: item.get(key, "") for key in ("task", "profile", "host", "mode", "issue", "source", "tier", "acceptance", "reassignment_reason")}
+        texts = {key: item.get(key, "") for key in ("task", "profile", "host", "mode", "issue", "source", "tier", "acceptance",
+                                                    "reassignment_reason", "stage")}
         if not all(isinstance(v, str) for v in texts.values()) or not all(
                 isinstance(v, list) and all(isinstance(x, str) and x for x in cast(list[Any], v)) for v in lists.values()):
             return f"{what}: its values are text, and legs and after lists of text"
@@ -584,6 +592,8 @@ def read_queue(wave: Wave) -> tuple[dict[str, int], list[Queued]] | str | None:
             worker_kind = chosen.kind if chosen is not None else wave.kind
             if wave.review_for(worker_kind) is None:
                 return f"{what}: acceptance 'measurement' needs a configured reviewer for worker kind {worker_kind!r}"
+        if "stage" in item and (problem := stage_problem(wave, texts["stage"], bool(texts["source"]))):
+            return f"{what}: stage {problem}"
         if "reassignment_reason" in item and not valid_reassignment_reason(texts["reassignment_reason"]):
             return f"{what}: reassignment_reason {REASSIGNMENT_REASON_PROBLEM}"
         if any(not TASK.fullmatch(dep) for dep in cast(list[str], lists["after"])):
@@ -594,7 +604,7 @@ def read_queue(wave: Wave) -> tuple[dict[str, int], list[Queued]] | str | None:
                     " order, so a task's queued prerequisites are above it")
         tasks.append(Queued(texts["task"], texts["profile"], texts["host"], tuple(cast(list[str], lists["legs"])), texts["mode"],
                             tuple(cast(list[str], lists["after"])), texts["issue"], texts["source"], native, texts["tier"],
-                            texts["reassignment_reason"], texts["acceptance"]))
+                            texts["reassignment_reason"], texts["acceptance"], texts["stage"]))
     return capacity, tasks
 
 
@@ -829,6 +839,7 @@ class Driver:
         self.err = ""  # the last call's stderr
         self.queue_refusal = ""  # the queue's refusal last said, so it is said once
         self.queue_missing: dict[str, tuple[str, ...]] = {}  # each task's missing prerequisites last told
+        self.stage_told: dict[str, str] = {}  # each prepared task's stage difference last told (THE QUEUE, the header)
         self.drifts: dict[str, str] = {}  # THE DRIVER'S CONFIG: each drifted task's difference
         self.drift_told: set[str] = set()  # ...and the differences told, each once whatever the tasks it holds
         self.gate_refusal, self.gate_next = "", 0.0  # THE GATE's refusal last told, and when it is read again
@@ -1526,7 +1537,8 @@ class Driver:
                     continue
                 merged = f"its after tasks {', '.join(queued.after)} merged" if queued.after else "it waits on no task"
                 prep_flags = "".join([f" --tier {queued.tier}" if queued.tier else "",
-                                      f" --acceptance {queued.acceptance}" if queued.acceptance else ""])
+                                      f" --acceptance {queued.acceptance}" if queued.acceptance else "",
+                                      f" --stage {queued.stage}" if queued.stage else ""])
                 self.tell(slot, LAUNCH, f"{queued.task} is due: launch it ({merged}, launches not halted, the launch gate open):"
                                        f" wave prep{prep_flags}, then gate --wait right before the spawn")
                 self.note(slot, LAUNCH, "launch", CUED, f"{queued.task} is due ({merged}); the coordinator launches it")
@@ -1547,6 +1559,18 @@ class Driver:
                         f" acceptance={queued.acceptance or 'standard'!r}: reconcile the queue or unprep by hand",
                     )
                     continue
+                prep_stage = manifest.get("stage", "")
+                if not isinstance(prep_stage, str) or prep_stage != queued.stage:
+                    def named(stage: object) -> str:
+                        return f"stage {stage!r}" if stage else "no stage"
+                    why = (f"the task is prepared with {named(prep_stage)}, and the queue names {named(queued.stage)}: its"
+                           " worker and branch are the prepared ones, so it is not launched until the entry names the"
+                           " prepared stage again (or unprep it by hand)")
+                    if self.stage_told.get(queued.task) != why:
+                        self.tell(slot, LAUNCH, why)
+                        self.stage_told[queued.task] = why
+                    continue
+                self.stage_told.pop(queued.task, None)
             if live.get(queued.host, 0) >= capacity[queued.host]:
                 continue
             if last is not None and last.get("status") == "retry" and now() < float(last.get("next", 0)):
@@ -1732,6 +1756,7 @@ class Driver:
                              *(["--source", queued.source] if queued.source else []),
                              *(["--tier", queued.tier] if queued.tier else []),
                              *(["--acceptance", queued.acceptance] if queued.acceptance else []),
+                             *(["--stage", queued.stage] if queued.stage else []),
                              "--driver-config", json.dumps(launch_config(self.wave, queued.profile)),
                              *(bound or manual), gated=True)
             if done.rc == 4:

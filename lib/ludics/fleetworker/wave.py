@@ -47,7 +47,8 @@ missing, or a value of the wrong shape is a usage refusal (exit 2) before anythi
   checkout          the local primary checkout (absolute); worktrees  required
                     go under ``<checkout>-worktrees/`` (``launch``'s convention, farside.py)
   worker_prefix     the worker is ``<prefix>-<N>`` (``<prefix>-<task>`` required
-                    for a --source task), its branch ``<kind>/<worker>``
+                    for a --source task, ``<prefix>-<N>-<stage>`` with
+                    ``wave prep --stage``), its branch ``<kind>/<worker>``
   agent_host        the box the workers' agents run on                required
   transport         the workers' transport (``subagent``, ...)         required
   kind              ``claude``, ``codex`` or ``gemini``               required
@@ -234,7 +235,7 @@ USAGE = (
     "wave render [--set NAME=VALUE]... [--set-file NAME=<path>]... [--out <file>] <part>... | "
     "wave prep <wave.json> <task> --base <base-or-stacked-rev> [--issue <N> | --source <N>] [--mode none|paired|paired+critique]"
     " [--legs <box,...>] [--allow-rival <pr>]... [--profile <name>] [--host <box>] [--tier D1|D1/D2|D2|D2/D3|D3]"
-    " [--acceptance measurement] [--reassignment-reason <reason>] [--triage <reason> [--triage-boxes <box,...>]] | wave launch <wave.json> <task> [--status <file>] [--launch-id <id>] | "
+    " [--acceptance measurement] [--reassignment-reason <reason>] [--triage <reason> [--triage-boxes <box,...>]] [--stage <s>] | wave launch <wave.json> <task> [--status <file>] [--launch-id <id>] | "
     "wave unprep <wave.json> <task> | "
     "wave loop <wave.json> <name> [--resume-after <request id> | --rerun <red id> -- <command> | --release] | "
     "wave heartbeat <wave.json> [--sleep <seconds>] [--until-attention] [--max-quiet <seconds>] | "
@@ -254,6 +255,7 @@ USAGE = (
     " [--seed <int>] [--record-decision agree|disagree --reason <text>] [--force] [--dry-run] [--json]"
 )
 WORD = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+TASK = re.compile(r"[A-Za-z][A-Za-z0-9-]*")  # a task id wave prep takes: its manifest, brief and scratch are named by it
 REPOSITORY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9._-]+")
 # The NAMEs wave prep gives every part (waveprep.py's header says what each is); a wave's own vars
 # may not shadow one.
