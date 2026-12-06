@@ -120,6 +120,9 @@ class ShellSites(unittest.TestCase):
             # A function's body runs nothing where it is defined (#1574 review, round 3).
             'mkdir lock\nclaim() ( set -C; : > lock/claim )\n',
             'mkdir lock\nfunction claim ( set -C; : > lock/claim )\n',
+            # Printed or stored text runs nothing (round 5).
+            "mkdir lock\nprintf '%s\\n' 'next: ( set -C; : > lock/claim )'\n",
+            'mkdir lock\nmsg="( set -C; : > lock/claim )"\n',
             '( set -C; : > "$d/claim" )\nmkdir "$d"\n',  # before the mkdir
             '( set -C; : > "$d/claim" ) && mkdir "$d"\n',  # before it on its own line
         )

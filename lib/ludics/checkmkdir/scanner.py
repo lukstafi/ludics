@@ -19,7 +19,8 @@ refused, and the reviewed escape (3) is the answer, not a wider grammar:
      command boundary, ``set -C`` or ``set -o noclobber``, ``;``, then ``:`` with a plain ``>``
      redirect (not ``>>``, ``>|`` or ``>&``) -- on the site's own line after the ``mkdir`` or on one
      of the next two lines (source lines, and in a Python string also its next two logical lines),
-     read from shell text only, up to a comment, and not as a function's body (``f() ( ... )``).
+     read from shell text only, up to a comment, not inside a quoted word that closes on its line,
+     and not as a function's body (``f() ( ... )``).
   3. An escape annotation ``# mkdir-not-a-claim: <reason>`` -- a reviewed site whose ``mkdir`` is
      not the claim -- on the site's line or in the run of whole-line comments directly above it.
      Its ``#`` starts a comment (line start or after a blank), its reason holds a word of two
@@ -49,8 +50,10 @@ before it, which is exact for a raw multi-line string and approximate otherwise.
 
 What is deliberately not read: Markdown, YAML (workflow ``run:`` steps), PowerShell and every other
 kind of file; Python code outside string constants (``os.mkdir`` is the kernel's call, which is
-exclusive); and whether the noclobber create is actually conditioned on the ``mkdir`` or names its
-directory -- admission 2 is a proximity rule for a reviewer, not a proof.
+exclusive); a quote that spans lines; and whether the noclobber create is actually conditioned on
+the ``mkdir`` or names its directory -- admission 2 is a proximity rule for a reviewer, not a
+proof. Placement (3) is read on source lines: in a Python string, an annotation on the opening
+quote's line is no whole-line comment above the next line, so it admits nothing there.
 """
 
 import ast
@@ -151,9 +154,14 @@ def _annotation_reason(line: str) -> str | None:
 FUNCTION_HEAD = re.compile(r"(?:\(\s*\)|\bfunction\s+\S+)\s*$")
 
 
+QUOTED = re.compile(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"")
+
+
 def _noclobber_in(text: str) -> bool:
-    """Form 2 in ``text``, not as the body of a function definition (``f() ( ... )``), which runs
-    nothing where it stands."""
+    """Form 2 in ``text`` outside a quoted word closed on its line (printed or stored text runs
+    nothing), and not as the body of a function definition (``f() ( ... )``), which runs nothing
+    where it stands. A quoted word becomes ``Q``, so the form's own ``> "$d/.made"`` still reads."""
+    text = QUOTED.sub("Q", text)
     return any(not FUNCTION_HEAD.search(text[: m.start()]) for m in NOCLOBBER.finditer(text))
 
 
