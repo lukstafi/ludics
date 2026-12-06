@@ -350,7 +350,7 @@ jq_pinned() {
   local arch sum
   arch=$(jq_arch "$(uname -m)") || return 1
   sum=JQ_SHA256_$arch
-  [[ -f $JQ_DEST && $(sha256_of "$JQ_DEST") == "${!sum}" ]]
+  [[ -f $JQ_DEST && -x $JQ_DEST && $(sha256_of "$JQ_DEST") == "${!sum}" ]]
 }
 
 # Idempotent: a JQ_DEST already holding the pinned binary is left alone, and nothing reaches sudo
@@ -491,7 +491,9 @@ bench_dev_headers() {
   local include
   include=$(python3 -c 'import sysconfig; print(sysconfig.get_config_var("INCLUDEPY"))')
   [[ ! -f $include/Python.h ]] || return 0
-  if [[ -t 0 ]] || sudo -n true 2>/dev/null; then
+  if in_wsl; then  # the guest's user run never calls sudo
+    BENCH_WARNINGS+=("No $include/Python.h for the python3 at $(command -v python3), so torch.compile cannot build its launcher. In this WSL guest root is wsl.exe's: install that interpreter's headers as root (Ubuntu's python3: wsl.exe -d <distro> -u root -- apt-get install -y python3-dev).")
+  elif [[ -t 0 ]] || sudo -n true 2>/dev/null; then
     sudo apt-get install -y python3-dev
     [[ -f $include/Python.h ]] || fail "python3-dev installed, but $include/Python.h is still missing."
   else
@@ -786,9 +788,11 @@ require_ubuntu_2604() {
   [[ ${ID:-} == ubuntu && ${VERSION_ID:-} == 26.04 ]] || fail "This script targets Ubuntu 26.04; found ${ID:-unknown} ${VERSION_ID:-unknown}."
 }
 
+NVIDIA_REPO=https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2604/x86_64
+
 add_nvidia_repo() {
   curl -fL --proto '=https' --tlsv1.2 \
-    https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2604/x86_64/cuda-keyring_1.1-1_all.deb \
+    "$NVIDIA_REPO/cuda-keyring_1.1-1_all.deb" \
     -o "$scratch/cuda-keyring.deb"
   as_root dpkg -i "$scratch/cuda-keyring.deb"
   as_root apt-get update
@@ -803,8 +807,9 @@ add_nvidia_repo() {
 #   the Windows driver's ceiling. The driver is the Windows one: nvidia-smi and libcuda.so.1 come
 #   from /usr/lib/wsl/lib, and no Linux driver package is ever installed.
 # - The Windows host owns power, so the sleep-inhibitor grant, lid drop-in and RTC wake are skipped.
-# Detection fails closed: WSL is a microsoft kernel (osrelease) that WSL's interop registration
-# or WSL_DISTRO_NAME confirms; a microsoft kernel neither confirms is refused, any other is native.
+# Detection: WSL's interop registration (binfmt_misc WSLInterop*, which only WSL's init writes)
+# is WSL whatever the kernel says; WSL_DISTRO_NAME counts only on a microsoft kernel (osrelease),
+# so a stray one on native Linux does not; a microsoft kernel neither confirms is refused.
 WSL_LIB=${FLEET_WSL_LIB:-/usr/lib/wsl/lib}
 CUDA_LINK=${FLEET_CUDA_LINK:-/usr/local/cuda}
 SYSTEMD_RUN=${FLEET_SYSTEMD_RUN:-/run/systemd/system}
@@ -813,8 +818,8 @@ WSL_ROOT_PACKAGES=(gcc-aarch64-linux-gnu)
 
 wsl_kernel() { grep -qi microsoft "${FLEET_OSRELEASE:-/proc/sys/kernel/osrelease}" 2>/dev/null; }
 in_wsl() {
-  wsl_kernel || return 1
-  compgen -G "${FLEET_WSL_INTEROP_GLOB:-/proc/sys/fs/binfmt_misc/WSLInterop*}" >/dev/null || [[ -n ${WSL_DISTRO_NAME:-} ]]
+  compgen -G "${FLEET_WSL_INTEROP_GLOB:-/proc/sys/fs/binfmt_misc/WSLInterop*}" >/dev/null && return 0
+  wsl_kernel && [[ -n ${WSL_DISTRO_NAME:-} ]]
 }
 
 # Prints native or wsl.
@@ -856,6 +861,15 @@ wsl_cuda_ceiling() {
   printf '%s\n' "$out"
 }
 
+# The cuda-toolkit-X-Y packages NVIDIA's repository itself offers: apt-cache madison lists only
+# versions a source can supply, so a local or unavailable package of the same name is left out.
+nvidia_toolkits() {
+  local names
+  names=$(apt-cache pkgnames cuda-toolkit- | grep -E '^cuda-toolkit-[0-9]+-[0-9]+$') || return 0
+  # shellcheck disable=SC2086 # one word per package name
+  apt-cache madison $names | awk -F'|' -v repo="$NVIDIA_REPO" 'index($3, repo) { gsub(/ /, "", $1); print $1 }' | sort -u
+}
+
 # Package names on stdin; prints the newest cuda-toolkit-X-Y at or below the ceiling $1.
 cuda_toolkit_pick() {
   local name best='' best_version='' version
@@ -879,7 +893,7 @@ install_wsl_cuda() {
   ceiling=$(wsl_cuda_ceiling) || fail "$WSL_LIB/nvidia-smi reports no CUDA Version; no CUDA toolkit installed."
   [[ $(dpkg --print-architecture) == amd64 ]] || fail 'CUDA setup here targets amd64.'
   add_nvidia_repo
-  pkg=$(apt-cache pkgnames cuda-toolkit- | cuda_toolkit_pick "$ceiling") ||
+  pkg=$(nvidia_toolkits | cuda_toolkit_pick "$ceiling") ||
     fail "NVIDIA's ubuntu2604 repository offers no cuda-toolkit-X-Y at or below the Windows driver's CUDA $ceiling."
   printf 'The Windows driver supports CUDA %s: installing %s, toolkit only.\n' "$ceiling" "$pkg"
   as_root apt-get install -y "$pkg"
@@ -889,12 +903,15 @@ install_wsl_cuda() {
   if [[ $(readlink -f "$CUDA_LINK") != "$home" ]]; then as_root update-alternatives --set cuda "$home"; fi
 }
 
-# The version of the toolkit /usr/local/cuda resolves to, X.Y.
+# The release, X.Y, of the nvcc behind /usr/local/cuda, as nvcc itself reports it.
 cuda_link_version() {
-  local target
-  target=$(readlink -f "$CUDA_LINK") || return 1
-  [[ $target =~ /cuda-([0-9]+\.[0-9]+)$ ]] || return 1
-  printf '%s\n' "${BASH_REMATCH[1]}"
+  local out
+  [[ -x $CUDA_LINK/bin/nvcc ]] || return 1
+  out=$("$CUDA_LINK/bin/nvcc" --version) || return 1
+  out=$(sed -n 's/.*release \([0-9][0-9]*\.[0-9][0-9]*\),.*/\1/p' <<<"$out")
+  out=${out%%$'\n'*}
+  [[ -n $out ]] || return 1
+  printf '%s\n' "$out"
 }
 
 # What the root stage leaves for the user's run to find: one line per missing piece. The state is
@@ -909,7 +926,7 @@ wsl_root_missing() {
     if ! ceiling=$(wsl_cuda_ceiling); then
       printf 'a CUDA Version from %s/nvidia-smi\n' "$WSL_LIB"
     elif ! version=$(cuda_link_version) || ! version_le "$version" "$ceiling"; then
-      printf 'a CUDA toolkit at or below the Windows driver'\''s %s at %s\n' "$ceiling" "$CUDA_LINK"
+      printf 'a CUDA toolkit at or below the Windows driver'\''s %s (nvcc at %s/bin)\n' "$ceiling" "$CUDA_LINK"
     fi
   fi
   if [[ -d $SYSTEMD_RUN ]] && ! systemctl is-active --quiet ssh && ! systemctl is-active --quiet ssh.socket; then

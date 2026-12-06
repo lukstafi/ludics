@@ -322,7 +322,7 @@ class BootstrapSafety(unittest.TestCase):
     NATIVE_KERNEL = 'printf "7.0.0-15-generic\\n" > osrelease; export FLEET_OSRELEASE=$PWD/osrelease; '
     INTEROP = 'mkdir -p binfmt; touch binfmt/WSLInterop-late; export FLEET_WSL_INTEROP_GLOB="$PWD/binfmt/WSLInterop*"; '
     NO_INTEROP = 'export FLEET_WSL_INTEROP_GLOB="$PWD/no-binfmt/WSLInterop*"; '
-    RECORD = ('sudo() { echo "sudo $*" >> calls; [ "$1" != cmp ] || return 1; }; '
+    RECORD = ('as_root() { sudo "$@"; }; sudo() { echo "sudo $*" >> calls; [ "$1" != cmp ] || return 1; }; '
               'apt-get() { echo "apt-get $*" >> calls; }; curl() { echo "curl $*" >> calls; }; '
               'dpkg() { [ "$1" = --print-architecture ] && echo amd64 || echo "dpkg $*" >> calls; }; '
               'uname() { case ${1-} in -m) echo x86_64 ;; *) echo Linux ;; esac; }; ')
@@ -331,14 +331,18 @@ class BootstrapSafety(unittest.TestCase):
         path = self.root / 'calls'
         return path.read_text() if path.exists() else ''
 
-    def test_wsl_mode_needs_a_microsoft_kernel_and_a_wsl_marker(self):
+    def test_wsl_mode_from_the_interop_registration_or_a_wsl_kernel_with_its_distro_name(self):
         mode = 'unset WSL_DISTRO_NAME; setup_mode'
         self.assertEqual(self.run_shell(self.WSL_KERNEL + self.INTEROP + mode).stdout, 'wsl')
         self.assertEqual(self.run_shell(self.WSL_KERNEL + self.NO_INTEROP + 'WSL_DISTRO_NAME=Ubuntu setup_mode').stdout, 'wsl')
         refused = self.run_shell(self.WSL_KERNEL + self.NO_INTEROP + mode, False)
         self.assertIn("neither WSL's interop registration nor WSL_DISTRO_NAME confirms", refused.stderr)
-        self.assertEqual(self.run_shell(self.NATIVE_KERNEL + self.INTEROP + 'WSL_DISTRO_NAME=Ubuntu setup_mode').stdout, 'native')
-        self.assertEqual(self.run_shell('export FLEET_OSRELEASE=$PWD/none; unset WSL_DISTRO_NAME; setup_mode').stdout, 'native')
+        # The registration is WSL's init's alone: a custom guest kernel or an unreadable osrelease.
+        self.assertEqual(self.run_shell(self.NATIVE_KERNEL + self.INTEROP + mode).stdout, 'wsl')
+        self.assertEqual(self.run_shell('export FLEET_OSRELEASE=$PWD/none; ' + self.INTEROP + mode).stdout, 'wsl')
+        # A stray WSL_DISTRO_NAME on native Linux is not WSL.
+        self.assertEqual(self.run_shell(self.NATIVE_KERNEL + self.NO_INTEROP + 'WSL_DISTRO_NAME=Ubuntu setup_mode').stdout, 'native')
+        self.assertEqual(self.run_shell('export FLEET_OSRELEASE=$PWD/none; ' + self.NO_INTEROP + mode).stdout, 'native')
 
     def test_endpoint_native_refuses_a_wsl_name_and_wsl_requires_one(self):
         self.run_shell('valid_box native rog-nv-linux && valid_box wsl elite-nv-wsl')
@@ -371,8 +375,20 @@ class BootstrapSafety(unittest.TestCase):
         smi.chmod(0o755)
         return 'WSL_LIB=$PWD/wsl-lib; '
 
-    APT_CACHE = ('apt-cache() { echo "apt-cache $*" >> calls; printf "%s\\n" cuda-toolkit-12-8 cuda-toolkit-13-1 '
-                 'cuda-toolkit-13-3 cuda-toolkit-13; }; scratch=$PWD; ')
+    # apt-cache's pkgnames lists every name the cache knows ($LOCAL_ONLY too: installed from a
+    # local .deb, or with no candidate); madison lists only what a source supplies, with its URL.
+    APT_CACHE = ('apt-cache() { echo "apt-cache $*" >> calls; case $1 in '
+                 'pkgnames) printf "%s\\n" cuda-toolkit-12-8 cuda-toolkit-13-1 cuda-toolkit-13-3 cuda-toolkit-13 ${LOCAL_ONLY-} ;; '
+                 'madison) shift; for p; do case $p in ${LOCAL_ONLY:-none}) ;; *) printf " %s | 1.0-1 | %s  Packages\\n" "$p" "$NVIDIA_REPO" ;; esac; done ;; '
+                 'esac; }; scratch=$PWD; ')
+
+    def test_nvidia_toolkits_are_the_repositorys_candidates_alone(self):
+        self.assertEqual(self.run_shell(self.APT_CACHE + 'LOCAL_ONLY=cuda-toolkit-13-2 nvidia_toolkits').stdout,
+                         'cuda-toolkit-12-8\ncuda-toolkit-13-1\ncuda-toolkit-13-3\n')
+        # A package another source supplies under the same name is not NVIDIA's.
+        other = ('apt-cache() { case $1 in pkgnames) echo cuda-toolkit-13-2 ;; '
+                 'madison) echo " cuda-toolkit-13-2 | 13.2-1 | http://mirror.example/ubuntu resolute/multiverse Packages" ;; esac; }; ')
+        self.assertEqual(self.run_shell(other + 'nvidia_toolkits').stdout, '')
 
     def test_wsl_cuda_ceiling_reads_the_windows_drivers_nvidia_smi(self):
         self.assertEqual(self.run_shell(self.FAKE_SMI + 'wsl_cuda_ceiling').stdout, '13.2\n')
@@ -387,6 +403,10 @@ class BootstrapSafety(unittest.TestCase):
         self.assertIn('cuda-keyring_1.1-1_all.deb', calls)
         self.assertIn('sudo apt-get install -y cuda-toolkit-13-1\n', calls)
         self.assertIn('sudo update-alternatives --set cuda /usr/local/cuda-13.1\n', calls)
+        # A 13-2 the repository cannot supply (local, or no candidate) is never the pick.
+        (self.root / 'calls').unlink()
+        self.run_shell(self.RECORD + self.FAKE_SMI + self.APT_CACHE + 'LOCAL_ONLY=cuda-toolkit-13-2 install_wsl_cuda')
+        self.assertIn('sudo apt-get install -y cuda-toolkit-13-1\n', self.calls_text())
         self.assertLess(calls.index('sudo dpkg -i'), calls.index('apt-cache pkgnames cuda-toolkit-'))
         for driver in ('ubuntu-drivers', 'cuda-drivers', 'nvidia-driver', 'install -y cuda-toolkit\n', 'linux-headers'):
             self.assertNotIn(driver, calls)
@@ -400,7 +420,7 @@ class BootstrapSafety(unittest.TestCase):
         self.assertNotIn('apt-get install', self.calls_text())
 
     def test_wsl_root_only_refuses_a_native_box_and_a_user_before_any_package_step(self):
-        native = self.run_shell(self.RECORD + self.NATIVE_KERNEL + self.INTEROP + 'wsl_root_only', False)
+        native = self.run_shell(self.RECORD + self.NATIVE_KERNEL + self.NO_INTEROP + 'WSL_DISTRO_NAME=Ubuntu wsl_root_only', False)
         self.assertIn("a WSL guest's root stage", native.stderr)
         if os.geteuid() == 0:
             self.skipTest('as root the simulated guest would pass the root check and reach apt')
@@ -413,7 +433,7 @@ class BootstrapSafety(unittest.TestCase):
     # status); JQ_DEST holds a binary whose sum the test pins, as the jq cases do. No GPU and no
     # systemd unless a case adds them.
     ROOT_STAGE = ('dpkg-query() { [ "${@: -1}" = "${MISSING-}" ] || case $2 in *Status-Status*) printf installed ;; *) printf "hi " ;; esac; }; '
-                  'printf "jq\\n" > jq; JQ_DEST=$PWD/jq; JQ_SHA256_amd64=$(sha256_of jq); WSL_LIB=$PWD/none; SYSTEMD_RUN=$PWD/none; ')
+                  'printf "jq\\n" > jq; chmod +x jq; JQ_DEST=$PWD/jq; JQ_SHA256_amd64=$(sha256_of jq); WSL_LIB=$PWD/none; SYSTEMD_RUN=$PWD/none; ')
 
     def test_system_stage_in_wsl_checks_the_root_stage_and_never_sudoes(self):
         found = self.run_shell(self.RECORD + self.ROOT_STAGE + 'system_stage wsl')
@@ -422,16 +442,27 @@ class BootstrapSafety(unittest.TestCase):
             refused = self.run_shell(self.RECORD + self.ROOT_STAGE + 'WSL_DISTRO_NAME=Ubuntu MISSING=%s system_stage wsl' % missing, False)
             self.assertIn('missing: %s.' % missing, refused.stderr)
             self.assertIn('wsl.exe -d Ubuntu -u root -- bash ', refused.stderr)
-        unpinned = self.run_shell(self.RECORD + self.ROOT_STAGE + 'JQ_SHA256_amd64=0; system_stage wsl', False)
-        self.assertIn('missing: jq 1.8.2 at ' + str(self.root / 'jq'), unpinned.stderr)
+        for broken in ('JQ_SHA256_amd64=0', 'chmod -x jq'):
+            unpinned = self.run_shell(self.RECORD + self.ROOT_STAGE + broken + '; system_stage wsl', False)
+            self.assertIn('missing: jq 1.8.2 at ' + str(self.root / 'jq'), unpinned.stderr)
         self.assertEqual(self.calls_text(), '')
 
+    def fake_nvcc(self, home, release):
+        (self.root / home / 'bin').mkdir(parents=True)
+        nvcc = self.root / home / 'bin/nvcc'
+        nvcc.write_text('#!/bin/sh\necho "Cuda compilation tools, release %s, V%s.115"\n' % (release, release))
+        nvcc.chmod(0o755)
+
     def test_system_stage_in_wsl_wants_the_toolkit_under_the_ceiling_and_sshd(self):
-        gpu = self.RECORD + self.ROOT_STAGE + self.FAKE_SMI + 'mkdir -p cuda-13.1 cuda-13.5; CUDA_LINK=$PWD/cuda; '
+        self.fake_nvcc('cuda-13.1', '13.1')
+        self.fake_nvcc('cuda-13.5', '13.5')
+        self.fake_nvcc('mislabelled/cuda-13.1', '13.5')  # the directory's name is not the release
+        (self.root / 'empty/cuda-13.1').mkdir(parents=True)
+        gpu = self.RECORD + self.ROOT_STAGE + self.FAKE_SMI + 'CUDA_LINK=$PWD/cuda; '
         self.run_shell(gpu + 'ln -s cuda-13.1 cuda; system_stage wsl')
-        for link in ('ln -s cuda-13.5 cuda', ':'):
+        for link in ('ln -s cuda-13.5 cuda', 'ln -s mislabelled/cuda-13.1 cuda', 'ln -s empty/cuda-13.1 cuda', ':'):
             refused = self.run_shell(gpu + 'rm -f cuda; %s; system_stage wsl' % link, False)
-            self.assertIn("missing: a CUDA toolkit at or below the Windows driver's 13.2 at " + str(self.root / 'cuda'), refused.stderr)
+            self.assertIn("missing: a CUDA toolkit at or below the Windows driver's 13.2 (nvcc at %s/bin)." % (self.root / 'cuda'), refused.stderr)
         sshd = self.RECORD + self.ROOT_STAGE + 'mkdir -p systemd; SYSTEMD_RUN=$PWD/systemd; '
         self.run_shell(sshd + 'systemctl() { [ "${@: -1}" = ssh.socket ]; }; system_stage wsl')
         refused = self.run_shell(sshd + 'systemctl() { return 3; }; system_stage wsl', False)
@@ -466,7 +497,7 @@ class BootstrapSafety(unittest.TestCase):
         with_nvcc = self.run_shell(stub + 'nvcc() { echo "nvcc release 13.1"; }; setup_gpu wsl')
         self.assertIn('CUDA Version: 13.2', with_nvcc.stdout)
         self.assertIn('nvcc release 13.1', with_nvcc.stdout)
-        self.assertIn('No nvcc', self.run_shell(stub + 'PATH=/usr/bin:/bin; setup_gpu wsl').stdout)
+        self.assertIn('No nvcc', self.run_shell(stub + 'mkdir -p nobin; PATH=$PWD/nobin; setup_gpu wsl').stdout)
         self.assertEqual(self.calls_text(), '')
 
     def test_lid_dropin_ignores_lid_on_external_power_only(self):
@@ -570,7 +601,7 @@ class BootstrapSafety(unittest.TestCase):
     # sum check is exercised without a download. sudo is recorded, never run.
     JQ_STUB = ('scratch=$PWD; FAKE_JQ=$PWD/fake-jq; printf "#!/bin/sh\\necho jq-fake\\n" > "$FAKE_JQ"; chmod +x "$FAKE_JQ"; '
                'curl() { echo "curl $*" >> calls; cp "$FAKE_JQ" "${@: -1}"; }; '
-               'sudo() { echo "$*" >> calls; [ "$1" != install ] || command install "${@:2}"; }; '
+               'as_root() { sudo "$@"; }; sudo() { echo "$*" >> calls; [ "$1" != install ] || command install "${@:2}"; }; '
                'uname() { echo x86_64; }; JQ_DEST=$PWD/bin/jq; mkdir -p bin; ')
 
     def test_jq_pin_matches_ci(self):
@@ -653,6 +684,7 @@ if __name__ == '__main__':
     sys.exit(0 if ok else 1)
 """
     BENCH_STUB = (
+        'export FLEET_OSRELEASE=$PWD/no-osrelease FLEET_WSL_INTEROP_GLOB="$PWD/no-binfmt/WSLInterop*"; '
         'BENCH_VENV=$PWD/venvs/ocannl-bench; BENCH_CHECKOUT=$PWD/ocannl; scratch=$PWD/scratch; '
         'export CALLS=$PWD/calls FAKE_PY=$PWD/fake-python; FAKE_INCLUDE=$PWD/include; ANCHOR=$PWD/anchor; '
         'FAKE_LSPCI=${FAKE_LSPCI-"02:00.0 VGA compatible controller: NVIDIA Corporation GB205M"}; '
@@ -727,7 +759,7 @@ if __name__ == '__main__':
         self.run_shell('bench_torch_spec none', False)
 
     def test_bench_gpu_detect_reads_the_display_devices(self):
-        stub = 'export FLEET_OSRELEASE=$PWD/none; lspci() { printf "%s\\n" "$@" "${DEV[@]}"; }; '
+        stub = 'export FLEET_OSRELEASE=$PWD/none FLEET_WSL_INTEROP_GLOB="$PWD/none/WSLInterop*"; lspci() { printf "%s\\n" "$@" "${DEV[@]}"; }; '
         rog = ('00:02.0 VGA compatible controller: Intel Corporation Arrow Lake-S',
                '02:00.0 VGA compatible controller: NVIDIA Corporation GB205M')
         cases = [(rog, 'nvidia'),
@@ -964,6 +996,14 @@ if __name__ == '__main__':
         out = self.run_shell(self.BENCH_STUB + 'SUDO_N_RC=0 bench_provision').stdout
         self.assertIn('sudo apt-get install -y python3-dev', self.calls())
         self.assertNotIn('WARNING', out)
+
+    def test_bench_dev_headers_in_wsl_name_the_interpreter_and_never_sudo(self):
+        self.bench_setup()
+        (self.root / 'include/Python.h').unlink()
+        out = self.run_shell(self.BENCH_STUB + self.WSL_KERNEL + self.INTEROP + 'SUDO_N_RC=0 bench_provision').stdout
+        self.assertNotIn('sudo', self.calls())
+        self.assertIn('WARNING: No %s/include/Python.h for the python3 at python3' % self.root, out)
+        self.assertIn('wsl.exe -d <distro> -u root -- apt-get install -y python3-dev', out)
 
     def test_bench_venv_only_refuses_before_any_work(self):
         stub = self.BENCH_STUB + 'uname() { echo Linux; }; '
