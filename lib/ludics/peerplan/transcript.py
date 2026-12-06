@@ -1,8 +1,10 @@
 """The worker's ``PLAN_READY`` block, read from a native Claude worker's transcript (#1048).
 
 A native Claude worker hands its plan back as the ``PLAN_READY`` ... ``END_PLAN_READY`` block of
-its turn-final message, and the coordinator sees that message only in a task notification. The
-notification's "output file" (``<tmp>/<project>/<session>/tasks/<agent-id>.output``) is a symlink
+its final report, and the coordinator sees that report only in a task notification. The report
+comes in one of two shapes: a plain assistant text message, or (since early December 2026) the
+``message`` of the worker's ``SubagentHandback`` tool call, with or without text before the block
+(#1532). The notification's "output file" (``<tmp>/<project>/<session>/tasks/<agent-id>.output``) is a symlink
 to the worker's Claude Code transcript, ``~/.claude/projects/<project>/<session>/subagents/
 agent-<agent-id>.jsonl``: one JSON object per line. ``save-plan`` reads the plan from there.
 
@@ -13,35 +15,68 @@ What the reader accepts, as a fail-closed allowlist: everything not named here i
 - The records: only those with ``type`` ``"assistant"`` whose ``isApiErrorMessage`` is not
   ``true``, and whose ``message`` is an object with ``role`` ``"assistant"`` and a ``content``
   list. User records (the brief, coordinator messages, tool results), ``api-request-blob`` copies
-  of the request, attachments and every other type are not read: they quote the brief and the
-  files the worker read, ``PLAN_READY`` included.
-- The blocks: only ``content`` items with ``type`` ``"text"`` and a string ``text``. Thinking and
-  ``tool_use`` blocks, a string ``content``, and any other shape are not read.
+  of the request, attachments and every other type are not read for plans: they quote the brief
+  and the files the worker read, ``PLAN_READY`` included.
+- The resumes, a closed grammar: a ``user`` record's message text (its ``message.content`` when
+  that is a string, or the ``text`` of the list's first item when that item is a ``text`` one) is
+  one resume when, past an optional first line that is exactly Claude Code's envelope
+  ``The coordinator sent a message while you were working:``, its first non-blank line's first
+  word is ``PEER_PLAN`` or ``PEER_PLAN_UNAVAILABLE``, the word whole: the coordinator's relay of
+  paired planning's second plan, classified by its first line as a protocol answer is
+  (``fleetworker/tally.py``). A marker on any later line (a quoted command, a resend request),
+  ``tool_result`` items, later list items and every other record are not resumes. Only
+  ``--reconciled`` reads them.
+- The blocks: only ``content`` items with ``type`` ``"text"`` and a string ``text``, and
+  ``tool_use`` items with ``name`` ``"SubagentHandback"`` whose ``input`` is an object with a
+  string ``message``, read as that message's text. Thinking blocks, every other tool call (a
+  ``Write`` or ``SendMessage`` quotes plans too), any other ``input`` field (the record's
+  ``wireToolInputs`` copy included), a string ``content``, and any other shape are not read. The
+  hand-back's ``tool_result`` (whether delivery succeeded) is not read either: the report is the
+  worker's word as written.
 - The markers: a line that is exactly ``PLAN_READY`` or ``END_PLAN_READY`` from its first column,
   trailing blanks allowed. An indented or mid-sentence mention is plan text, not a marker.
 
-Which block: the text blocks are taken in file order (Claude Code writes one content block per
-line, and the lines of one API message share ``message.id`` and keep their order), and the last
-text block holding a marker line decides. Its markers must pair up, each ``PLAN_READY`` closed by
-an ``END_PLAN_READY`` before the next opens, and its last pair is the plan, which must not be
-blank. A decisive block that is unterminated, nested or stray refuses: an earlier complete block
-is never taken in its place, since it is not the worker's last word.
+Which block: the text blocks (a hand-back message counting as one) are taken in file order
+(Claude Code writes one content block per line, and the lines of one API message share
+``message.id`` and keep their order), and the last text block holding a marker line decides.
+Its markers must pair up, each ``PLAN_READY`` closed by an ``END_PLAN_READY`` before the next
+opens, and its last pair is the plan, which must not be blank. A decisive block that is
+unterminated, nested or stray refuses: an earlier complete block is never taken in its place,
+since it is not the worker's last word.
+
+Which block is a reconciled plan: one with a resume between it and the first plan's block. Block
+order alone does not tell, since a worker's one turn can carry its first plan twice, as text and
+again in its report (t1447), and a resumed worker can do the same with its reconciled plan.
 """
 
 import json
-from typing import cast
+from typing import NamedTuple, cast
 
 OPEN = "PLAN_READY"
 CLOSE = "END_PLAN_READY"
+HANDBACK = "SubagentHandback"  # Claude Code's tool for a subagent's final report to its caller
+RESUMES = ("PEER_PLAN", "PEER_PLAN_UNAVAILABLE")
+ENVELOPE = "The coordinator sent a message while you were working:"  # Claude Code's, before the message
+
+
+class Block(NamedTuple):
+    """One allowlisted text block: its text, whether it is a hand-back report's message, and how
+    many resumes precede it in the transcript."""
+
+    text: str
+    handback: bool
+    resumes: int
 
 
 class Refused(Exception):
     """The transcript holds no plan this reader takes; the message says why."""
 
 
-def text_blocks(lines: list[str]) -> list[str]:
-    """The allowlisted assistant text blocks of a transcript's lines, in file order."""
-    texts: list[str] = []
+def text_blocks(lines: list[str]) -> list[Block]:
+    """The allowlisted assistant text blocks and hand-back messages of a transcript's lines, in
+    file order."""
+    texts: list[Block] = []
+    resumes = 0
     for number, line in enumerate(lines, 1):
         if not line.strip():
             continue
@@ -52,6 +87,8 @@ def text_blocks(lines: list[str]) -> list[str]:
         if not isinstance(record, dict):
             raise Refused(f"line {number} is not a JSON object: not a Claude Code transcript")
         fields = cast(dict[str, object], record)
+        if fields.get("type") == "user" and is_resume(fields.get("message")):
+            resumes += 1
         if fields.get("type") != "assistant" or fields.get("isApiErrorMessage") is True:
             continue
         message = fields.get("message")
@@ -67,8 +104,38 @@ def text_blocks(lines: list[str]) -> list[str]:
             block = cast(dict[str, object], item)
             text = block.get("text")
             if block.get("type") == "text" and isinstance(text, str):
-                texts.append(text)
+                texts.append(Block(text, False, resumes))
+            elif block.get("type") == "tool_use" and block.get("name") == HANDBACK:
+                report = handback_message(block.get("input"))
+                if report is not None:
+                    texts.append(Block(report, True, resumes))
     return texts
+
+
+def is_resume(message: object) -> bool:
+    """Whether a user record's ``message`` is a paired-planning resume (the module docstring)."""
+    if not isinstance(message, dict):
+        return False
+    content = cast(dict[str, object], message).get("content")
+    text: object = content
+    if isinstance(content, list):
+        items = cast(list[object], content)
+        first = cast(dict[str, object], items[0]) if items and isinstance(items[0], dict) else {}
+        text = first.get("text") if first.get("type") == "text" else None
+    if not isinstance(text, str):
+        return False
+    lines = [line.strip() for line in text.split("\n") if line.strip()]
+    if lines and lines[0] == ENVELOPE:
+        lines = lines[1:]
+    return bool(lines) and lines[0].split()[0] in RESUMES
+
+
+def handback_message(tool_input: object) -> str | None:
+    """The report text of a ``SubagentHandback`` call's ``input``, or None for any other shape."""
+    if not isinstance(tool_input, dict):
+        return None
+    message = cast(dict[str, object], tool_input).get("message")
+    return message if isinstance(message, str) else None
 
 
 def marker(line: str) -> str:
@@ -88,6 +155,12 @@ def extract_plan(text: str) -> str:
     if not any(marker(line) for line in lines):
         raise Refused(f"no {OPEN} block in the worker's message")
     return _extract_from_lines(lines)
+
+
+def comparable(plan: str) -> str:
+    """A plan body as two copies of one plan agree on it: line endings made LF, then the blank
+    lines at either edge trimmed (a CR-ended blank line survives the extractor's trim)."""
+    return plan.replace("\r\n", "\n").replace("\r", "\n").strip("\n")
 
 
 def _extract_from_lines(decisive: list[str]) -> str:
@@ -114,15 +187,18 @@ def _extract_from_lines(decisive: list[str]) -> str:
     return text + "\n"
 
 
-def last_plan_block(lines: list[str]) -> tuple[int, str]:
-    """The decisive text block's position among the transcript's allowlisted text blocks, and its
-    plan: a later handoff in the same transcript has a larger position."""
-    decisive: list[str] | None = None
+def decisive(blocks: list[Block]) -> tuple[int, str]:
+    """The decisive block's position among ``blocks`` (a later handoff in the same transcript has
+    a larger one) and its plan."""
     position = -1
-    for index, text in enumerate(text_blocks(lines)):
-        split = text.split("\n")
-        if any(marker(line) for line in split):
-            decisive, position = split, index
-    if decisive is None:
+    for index, block in enumerate(blocks):
+        if any(marker(line) for line in block.text.split("\n")):
+            position = index
+    if position < 0:
         raise Refused(f"no {OPEN} block in the worker's messages")
-    return position, _extract_from_lines(decisive)
+    return position, _extract_from_lines(blocks[position].text.split("\n"))
+
+
+def last_plan_block(lines: list[str]) -> tuple[int, str]:
+    """``decisive`` over a transcript's lines."""
+    return decisive(text_blocks(lines))
