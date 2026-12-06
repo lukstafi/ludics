@@ -311,8 +311,10 @@ class Recovery:
     - NEVER STARTED: the run's jobs re-read (runners.py's ``cancel_safe``: the job still ``queued``,
       no other job that may be running, ludics#1534), then ``gh run cancel <id>``, and the deadline
       moves to at least ``TRANSITION`` seconds on; on a later round that sees the run completed,
-      the rerun as above. A cancel that has not completed the run within ``TRANSITION`` seconds
-      ends the wait.
+      the rerun as above. A re-read that refutes the job withdraws the run's NEVER STARTED from
+      the gate's orphans: no write, no report line, no advice. A cancel that has not completed the
+      run within ``TRANSITION`` seconds ends the wait, naming a second cancel only when a fresh
+      whole read shows nothing of the run running, else the read of the head's runs.
     - After a rerun, a job of the run that again never got a runner on a LATER attempt is the second
       occurrence: the wait ends. Jobs still of the attempt that was rerun are the API showing the
       old attempt, ignored for ``TRANSITION`` seconds, after which the rerun did not take and the
