@@ -2436,9 +2436,14 @@ class Review(WaveDirCase):
                      "project's full-suite requirements for controls",
                      "missing measurements for the PR's predicted consequences",
                      "any such unmeasured consequence is **blocking**",
-                     'even if the PR says "Part of"'):
+                     'even if the PR says "Part of"',
+                     # ludics#1542: the producer and boundary rules weigh at-open counterexamples too.
+                     "Name the producer that could emit it",
+                     "An input inside the stated boundary blocks like any sound\n  finding.",
+                     "A rebuttal on that stated boundary, in the PR body or a reply on the PR, holds unless you name a\n  real producer"):
             self.assertIn(want, prompt)
         self.assertNotIn("confirm review", prompt)
+        self.assertNotIn("Past its third", prompt)
         self.assertNotIn("@@", prompt)
         self.assertEqual(self.shim_calls, [
             ["pr-review.sh", "comment", "o/staging#7", "--body-file", self.stem() + ".md", "--coordinator", "Claude Opus 5.5 review checkpoint"],
@@ -2606,11 +2611,15 @@ class Review(WaveDirCase):
                          "every distinct failure class you can\nsubstantiate in this pass",
                          "This is confirm round 1 of this PR",
                          "Name the producer that could emit it",
-                         "A rebuttal on that stated boundary holds (REBUTTED) unless you name a real producer",
+                         "A rebuttal on that stated boundary, in the PR body or a reply on the PR, holds unless you name a\n  real producer",
+                         "a rebuttal on the stated boundary that holds is REBUTTED",
                          "a simpler way to enforce the invariant that keeps failing",
-                         "for a parser or scrubber, by default the smallest input",
-                         "Past its third, only a counterexample with a named producer and a\n  reachable path blocks."):
+                         "for a parser or scrubber, by default the\nsmallest input",
+                         "Past its third, only a counterexample with a named producer\nand a reachable path blocks."):
                 self.assertIn(want, prompt)
+            # ludics#1542: the producer and boundary rules sit once, in the common part, ahead of the round budget.
+            self.assertEqual(prompt.count("Name the producer that could emit it"), 1)
+            self.assertLess(prompt.index("Name the producer that could emit it"), prompt.index("This is confirm round 1 of this PR"))
             self.assertTrue(self.read(stem + ".message.md").startswith(f"MERGE CLEARED 7 {fixed}\nVERDICT: clean\n"))
             # The reviewer headed it at-open: the posted review leads with the kind and head reviewed,
             # which is what a merge reads (prreview/checkpoint.py, #1242).
