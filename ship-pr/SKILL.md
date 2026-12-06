@@ -577,155 +577,66 @@ of *When the loop ends* (below), at one of the loop's two exits — and nothing 
 build gate.
 
 The review gate is the reviewer's approval — for the Codex integration, a 👍 reaction on the PR,
-not a review state. The two channels are disjoint: a round WITH findings posts `COMMENTED` reviews
-— one carrying each inline comment, plus one summary — and no reaction, while a clean round posts no
-review at all and only the reaction. So a string of `COMMENTED` reviews is neither rejection nor
-sign-off, and their absence after a push is the approval, not silence. The app does not always
-put the 👍 up (ludics-lite#439: ocannl-staging#828's clean round left only its 👀, and `status`
-read `stalled` and recommended the nudge that clears approvals), so `status` also reads a clean
-round off the summary comment: its newest Code Review row, in exactly the `✅ **Completed**` shape
-the app writes, naming the head, newer than the 👀, with the reviewer silent since that 👀. A
-findings round submits its review seconds before that row flips, which is why the test is "nothing
-since the 👀" and not "nothing since the row"; any other row shape, or no 👀 to bound the round,
-reads as it did without the row. A clean round can also leave neither 👍 nor 👀 (ludics-lite#702:
-PRs #677 and #690 read EXPECTED, and `watch` advised the nudge). Then the summary's hidden
-`<!-- codex-review-state:v1 {...} -->` record decides. It is read whole, fail-closed on any other
-shape. It approves when its `code_review` names the head's full SHA, is `completed` with
-`has_unresolved_findings: false`, and agrees with the Completed row above, which dates it (the
-comment's own edit time moves with any edit). Anything posted after that time outranks it,
-including a 👀, and so does any finding about this head, whenever it was posted.
+not a review state. A round with findings posts `COMMENTED` reviews and no reaction; a clean round
+posts no review at all, only the reaction. So a string of `COMMENTED` reviews is neither rejection
+nor sign-off, and their absence after a push is the approval, not silence. The app does not always
+put the 👍 up, so `status` also reads a clean round off the reviewer's summary comment. Read the
+state with `status`, never by hand: the 👀 is a level the app does not reliably take back, a 👍
+carries no commit, and every comparison that decides the state is easy to get wrong
+(`prreview/state.py`'s header, HOW THE STATE IS READ, states each one).
 
 ```bash
 ~/.claude/skills/ship-pr/scripts/pr-review.sh status <owner>/<repo>#<pr>
 ```
 
-The 👀 reaction is the one signal you cannot read on its own. It is a level, not an event, and the
-app does not reliably take it back: on #364 a 👀 outlived the review it announced by an hour, and
-three consecutive 15-minute windows reported "reviewing — wait it out" over a PR nothing was
-reading. So `status` crosses the reactions with what the reviewer has actually posted and with the
-head SHA, and answers with one of eight:
+It answers with one of eight:
 
 | state | means | what to do |
 | --- | --- | --- |
-| `approved` | 👍 is on the PR and was given for this head, with no newer current-head running review or findings — or, with no 👍, a no-findings verdict comment naming this head, or a no-findings receipt naming no commit for the head that stood at the request it answers (below), or the summary's Code Review row marking this head Completed after the 👀 with nothing posted since that 👀, or the summary's state record marking this head completed with no unresolved findings, with nothing posted since and no finding about this head — and no review thread left unresolved | merge |
-| `unresolved` | that same 👍, over review threads still open — whatever head they cite | answer each thread and `resolve` it; `merge` refuses until none is open |
-| `reviewing` | the 👀 is newer than the reviewer's last word — a round really is in flight; or the summary's newest Code Review row is Running on this head, newer than the reviewer's last word and than any 👀: the round is aged from the row, not from a 👀 an older head's stuck round left up (ludics-lite#586), and a same-head rerun after findings or a no-findings verdict is not `idle` or `approved`. Only the newest summary's newest row is read, on every path: a Running row the reviewer has since written past holds no 👍 back (ludics-lite#752). A 👀 older than the head's arrival reads as the head's pickup while the head is younger than `watch`'s pickup margin (5 min), and as `stalled` after it | wait it out |
-| `stalled` | that 👀 (or that Running row, when it decides) has been up longer than a round takes and nothing was posted | `watch` nudges it itself, once per head, when nothing stands for the head. Outside a watch: read the feed first, then one `@codex review` if it holds no verdict and no 👍 for the head — never while a 👍 may stand |
-| `failed` | the reviewer's newest word is an initialization failure — "Something went wrong", over "Provided git ref `<sha>` does not exist" — naming this head, or "To use Codex here, create an environment for this repo" newer than the head's commit — or the summary's Code Review row marks this head's run "⚠️ Failed" with no review, no 👍 and nothing said inside the run: the round never ran | `@codex review` once; if the same head fails again, push a new head (an amend is enough) — or, for the environment one, hand it to the maintainer, since no push reaches it. `watch` posts that one request itself, on the Failed row and on a first initialization failure while no 👍 stands, and hands back a failure after a request on the head |
+| `approved` | a 👍 given for this head, or the summary's no-findings verdict for it, with nothing newer about this head — and no review thread left open | merge |
+| `unresolved` | that same approval, over review threads still open — whatever head they cite | answer each thread and `resolve` it; `merge` refuses until none is open |
+| `reviewing` | a round really is in flight on this head (a 👀 newer than the reviewer's last word, or a Running row) | wait it out |
+| `stalled` | that 👀 or Running row has been up longer than a round takes and nothing was posted | `watch` nudges it itself, once per head, when nothing stands for the head. Outside a watch: read the feed first, then one `@codex review` if it holds no verdict and no 👍 for the head — never while a 👍 may stand |
+| `failed` | the reviewer's newest word says it could not run on this head ("Provided git ref … does not exist", "create an environment for this repo", or a Failed run row): the round never ran | `@codex review` once; if the same head fails again, push a new head (an amend is enough) — or, for the environment one, hand it to the maintainer, since no push reaches it. `watch` posts that one request itself, on the Failed row and on a first initialization failure while no 👍 stands, and hands back a failure after a request on the head |
 | `expected` | no live 👀, and no review of the head SHA: a round is due and has not started — including a 👍 left from before a push, until the app takes it down | wait out the grace, then `@codex review` |
 | `idle` | the reviewer has reviewed this exact head and left no 👍 | the next move is yours: address the round and push — or, at one of the loop's exits (below), close out and merge |
 | `unknown` (exit 3) | a read failed, or a Running Code Review row could not be read where it would decide | retry — this is *not* "not approved yet" |
 
-`unresolved` is the approval over findings nobody closed (ludics-lite#289). On PR #277's round 6
-the reviewer left two findings on the previous head and put its 👍 on the base-merge commit above
-it; `watch` printed the findings as NOT about head, moved past them, and reported `approved`. The
-merge had changed neither line, so both were live in the head about to be merged. An open thread
-is therefore read as a live finding whatever head it cites — `status`, and `watch` when an
-approval ends its wait, read every review thread (GraphQL, paged to the end) before reporting the
-👍, and `merge` refuses while any is open, with no flag to bypass it. Clearing it needs no push:
-answer each thread named on the line (a fix or a rebuttal, `reply`) and close it (`resolve`). A
-thread read that fails is `unknown`, never a clean approval. Whether the head changed a finding's
-lines is not checked: every open thread counts, an outdated one or a human's included.
+`unresolved` is the approval over findings nobody closed: an open thread is a live finding
+whatever head it cites (an outdated one or a human's included), and `merge` refuses while any is
+open, with no flag to bypass it. Clearing it needs no push: answer each thread named on the line
+(a fix or a rebuttal, `reply`) and close it (`resolve`). A thread read that fails is `unknown`,
+never a clean approval.
 
-Under every state, `status` (on the line after the state) and every `watch` exit that reports one
-(the line above the watermark, or above the rounds trailer in a round) count the open threads by
-the head they were written on (ludics-lite#587): `review threads: 1 open on head abc1234, 2 on
-earlier heads (1 of them on lines head abc1234 still has): <id> by <author> on <path>, …`. The
-earlier heads' threads are named because they are the ones a push walks past: answer them before
-pushing, not after the next round. A thread whose origin does not read counts as an earlier
-head's, and `UNREAD` is never "none open". It costs one thread walk per `status` and per `watch`
-exit, shared with the approval check; a polling round still reads no threads.
+Under every state, `status` and every `watch` exit that reports one print a `review threads:`
+line counting the open threads by the head they were written on, naming those on earlier heads.
+Those are the ones a push walks past: answer them before pushing, not after the next round.
+`UNREAD` there is never "none open".
 
-`failed` is the reviewer telling you its own clone is behind: the ref it says does not exist is
-one the PR's `head.sha` and `git ls-remote` both serve, so nothing about your push is wrong and
-nothing you wait for fixes it (on lukstafi/ocannl-staging#677 it fired on two consecutive heads,
-and the third reviewed normally after one nudge). It ranks below the 👍 and below a 👀 raised
-after it — a round that started later is a round to wait out — and above `idle` and `expected`,
-which is what it used to read as: three `watch` windows recommending the grace for a round that
-had already ended. A failure naming a head you have since replaced is not it; that is `expected`
-again, correctly — and so is a "Something went wrong" that names no ref at all, which is
-attributed to no head. Nudge once, and if the same head fails again, amend and push; the line
-states both moves in order, because no feed records a reaction-only success reliably enough for
-the script to say which of the two you are due. The one ref-less exception is the connector's
-"To use Codex here, create an environment for this repo" (ludics-lite#421), which never names a
-ref: it is attributed to the head by the clock — newer than both the head's commit date and the
-PR's creation, neither unread nor in the future, else `expected` — and its second move is the
-maintainer's, since no push reaches it. The failed attempt is not a round, so it does not count
-against the convergence threshold.
-
-The third shape is a run the app started and could not finish (ludics-lite#453): the summary's
-Code Review row reads "⚠️ **Failed**" on the head (once in 621 rows, ocannl-staging#633), with no
-review and no 👍. A re-request cannot cost an approval there, so `watch`
-makes it — it posts `@codex review` and keeps watching the request's grace — as it does for an
-`expected` head and a stalled round with nothing standing (above). The reading is fail-closed: only the
-observed row shape, only on the head, with no 👍 on the PR, nothing from the reviewer inside the
-run (since its 👀, or about this head at all once the 👀 is down), and no request since the row.
-It fires once per head (two watches on one PR at the same moment could each post one, which is a
-duplicate request and never a cleared 👍): the request is its own record, so a second Failed row
-on a head that already had a `@codex review` reads `reviewer's run FAILED AGAIN`, and `watch` exits on it for
-you — read the feed, then push a new head or hand it over. `status` states the same move and
-posts nothing. A row marked "✅ **Completed**" whose Commit cell is "—", its state record's
-`commit_sha` null, is the same run (ocannl-staging#1347, ludics-lite#787): it names no head, so
-it counts only when newer than the head's arrival and with nothing from the reviewer about the head.
-Unless the round closed WITH a verdict: a "Didn't find any major issues" receipt naming no commit
-(ocannl-staging#1424, ludics#815), the reviewer's newest word, is the verdict for the head current
-at the request it answers, and for no later head. The request is the one the summary's commit-less
-row names as its trigger — "Manual request", the newest `@codex review` before the receipt; "PR
-opened", the PR's creation — and the head is bound to it when it arrived (commit date read) at or
-before it. A head pushed between request and receipt, a "New commits" or "Draft marked ready"
-trigger, no summary row, or an unread commit date reads `expected`: a verdict for an unknown head,
-neither approval nor a failed run, so a round for the head is due.
-
-An empty `COMMENTED` review counts as no completed review unless its own inline-comments
-endpoint contains findings. This also excludes it from the convergence count; comments on another
-review cannot make it substantive, and an unread endpoint yields `unknown`. Existing reactions,
-verdicts and genuine findings still decide status; otherwise the ordinary `expected`/grace path
-applies. This structural check does not classify plain, unstamped setup messages by their prose,
-with one verbatim exception: the connector's fixed reply posted INTO a review thread ("To use Codex
-here, create an environment for this repo", which a mention of its handle draws there,
-ludics-lite#472) is not a finding, so an envelope holding only that reply is no review and no round.
+`failed` is the reviewer telling you its own clone is behind: nothing about your push is wrong
+and nothing you wait for fixes it. Nudge once, and if the same head fails again, amend and push;
+the line states both moves in order, because the script cannot tell which of the two you are due.
+A failure naming a head you have since replaced reads `expected`, correctly. The failed attempt is
+not a round, so it does not count against the convergence threshold.
 
 Every one of those lines also says **`CONFLICTS with the base (mergeable_state=dirty)`** when
 GitHub cannot build the PR's merge commit, and on `idle` that replaces "the next move is yours".
 It is not another state — the reviewer keeps reviewing a conflicted PR — but it changes what a
 round is worth: GitHub creates no `pull_request` workflow run for a head whose merge commit it
-cannot build, so every push made after the conflict is one CI does not test against the base (a
-run that completed before the base moved still stands, but it tested an older merge). On
-ludics-lite#39 (2026-09-04) a sibling landed on `main` during round 6, and rounds 6–12 each got
-findings, "the next move is yours", and no CI at all, over eight pushes and 80 minutes; one of
-them landed a broken test suite, and two of them built machinery the sibling had already
-superseded. The first thing that noticed was `merge`. When the line says CONFLICTS, the next
-move is `git merge origin/<base>`, resolve, push (once the head's own run has finished, *How
-stale the base has grown*) — before addressing anything else. Commit and push that merge on its
-own *before* writing the round's fixes, because a merge left uncommitted
-absorbs whatever you edit next: on ludics-lite#102 (2026-09-10) the resolved merge sat
-uncommitted while the round's fixes were written on top of it, and one `git add -A && git
-commit` swept both in, so the round's commit — the one that names its findings and their
-severity — hid inside a merge commit, where `git show` renders it against two parents instead of
-as its own readable diff, and had to be recovered by resetting to the pre-merge SHA and redoing
-the merge alone. GitHub recomputes the mergeability after every push, so for the seconds it
-reports `unknown` the line says so as **not yet computed** — a conflict the push just caused would
-not show yet — and, unlike `dirty`, that caveat rides alongside "the next move is yours" rather
+cannot build, so every push made after the conflict is one CI does not test against the base.
+When the line says CONFLICTS, the next move is `git merge origin/<base>`, resolve, push (once the
+head's own run has finished, *How stale the base has grown*) — before addressing anything else.
+Commit and push that merge on its own *before* writing the round's fixes: a merge left
+uncommitted absorbs whatever you edit next, and the round's commit then hides inside a merge
+commit, where `git show` renders it against two parents instead of as its own readable diff. For
+the seconds after a push while GitHub recomputes mergeability, the line says **not yet computed**
+— a conflict the push just caused would not show yet — beside "the next move is yours" rather
 than replacing it.
 
-Two comparisons carry that, and both are easy to get wrong by hand. Whether the reviewer has *seen*
-the head is a SHA equality (each review records the `commit_id` it was submitted against), never a
-time comparison — a commit's date can long predate the push that delivered it. Whether a 👀 is live
-is judged against the reviewer's own last word, never against the head commit: a 👀 raised just
-before your next push is a round that is genuinely running, and #358 had exactly that shape (👀 at
-20:34:13Z, head committed 20:35:01Z) twenty minutes after #364 had the stale one. A 👍 carries no
-commit at all, and the app takes it down only when it raises the 👀 for the next head, minutes after
-the push, so it is matched to the head through the reviewer's summary comment, whose newest Code
-Review row names the commit the app last took up: a 👍 under a row naming another commit is a
-previous head's, and the head reads `expected` (ludics-lite#418). Only where no row is read does a
-clock stand in, and only in the direction a clock can prove: a 👍 older than the head's commit
-date cannot be about it.
-
-The whole polling and merge-gate path is REST: GitHub's GraphQL endpoint 503s independently of REST,
-and a GraphQL-borne silence is indistinguishable from a reviewer's. Review threads are the one
-GraphQL-only subject left, having no REST field for resolution: `resolve` reports a transport
-failure as a retry rather than as a missing thread, and the open-thread read an approval and
-`merge` make (above) reports it as `unknown` and exit 3, never as "none are open".
+The whole polling and merge-gate path is REST (`pr-review.sh`'s header says why). Review threads
+are the one GraphQL-only subject: `resolve` reports a transport failure as a retry rather than as
+a missing thread, and the open-thread read an approval and `merge` make reports it as `unknown`
+and exit 3, never as "none are open".
 
 ### When the loop ends
 
