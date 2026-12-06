@@ -16,8 +16,21 @@ to `@@MAIN@@`.
   in flight.
 - Before opening, run `gh pr list --repo @@REPO@@ --state open` and search for your issue numbers or
   topic. On a hit, adopt that PR instead of opening a competitor, and say so in your report.
-- Rebase onto `origin/@@MAIN@@` before opening (siblings are landing all day), and again if `merge`
-  reports conflicts. Sibling workers edit nearby files (your task section names them); expect it.
+- Before opening, fetch and set `B=$(git merge-base HEAD origin/@@MAIN@@)`. Rebase onto
+  `origin/@@MAIN@@` when a path in `git diff --name-only "$B" HEAD` is also in `git diff
+  --name-only "$B" origin/@@MAIN@@` (siblings are landing all day); with no such path, open on your
+  base as it is: CI builds the PR merged with `@@MAIN@@`, and so does `merge` where the repository
+  names a merge build (ship-pr's *How stale the base has grown*). After opening, rebase only when
+  `merge` reports conflicts, never just before a confirm. Sibling workers edit nearby files (your
+  task section names them); expect it.
+- **Which green counts.** Every run the project and task sections ask for before a push runs on the
+  head you open, with one exception: a green from before a rebase carries across it when `git diff
+  --name-only <old base> <new base>` lists none of that run's inputs. A run's inputs are the files
+  it reads: a unit-test run's package and runner, a suite's own file and the scripts and modules it
+  drives. A repository-wide guard (a lint, a prompt check) reads every file, so it runs again, and
+  so does a measurement; a path you are unsure of is an input. The PR body names each green that
+  carried: its run directory, the SHA it ran at, both bases, and why the incoming diff misses its
+  inputs.
 - PR body: what and why, the verification you ran with its evidence (run directories, and each
   leg's box), the decisions you made, and a `Closes @@ISSUE_REPO@@#<N>` line for each issue this PR
   fully resolves, ON ITS OWN LINE, never inside a sentence (GitHub binds a closing keyword to every

@@ -6,7 +6,7 @@ A second reviewer, another model than yours, reads your PR for the coordinator. 
 checkpoint, and a second when the first is blocking — or, when task acceptance mode is
 `measurement`, whenever a newer commit is pushed past the last clearing checkpoint.
 
-1. **Right after you open the PR** (rebased, pushed, the PR body written — and when task acceptance
+1. **Right after you open the PR** (rebased where *Landing* asks, pushed, the PR body written — and when task acceptance
    mode is `measurement`, with the exact-head measurement evidence already published in the PR body
    or comments), and before you start
    the review watch, end your turn. The LAST line of your final message is

@@ -867,8 +867,8 @@ native tasks it cues (*Launch*), and stopping it (*Close out*).
     worker's evidenced pushback or design.
   - **One push per CI cycle** in late rounds: every push supersedes the ubuntu leg, so a fix only
     x86 can confirm stays unconfirmed while pushes keep coming. CI builds the MERGE commit, so a
-    worker rebases before opening; before merging, a green head is not rebased (ship-pr's *How
-    stale the base has grown*). Where the ci workflow has NO concurrency group, pushes queue
+    worker rebases only on overlap (brief, *Landing*); a green head is not rebased (ship-pr's
+    *How stale the base has grown*). Where the ci workflow has NO concurrency group, pushes queue
     serially behind runs for commits nobody will merge. The play: freeze pushes, cancel exactly
     the runs for superseded intermediate commits, let the head's run through, then one batched
     push carrying the held fixes. A worker told to freeze holds locally-verified commits unpushed

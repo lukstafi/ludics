@@ -54,3 +54,4 @@ batch's own `exit=0`, with no edit in between, and never chained after the batch
 Your standing reservation `@@WAVE@@-@@T@@-@@HOST@@-iterate` (kind correctness, execution host
 `@@HOST@@`, checkout your worktree) covers these targeted batches, with no per-batch request.
 Report each batch by its log, with its command, wall time and exit status, in your messages.
+Whether a green from before a rebase still counts is *Landing*'s rule.
