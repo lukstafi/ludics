@@ -138,7 +138,7 @@ from ludics.prreview.runners import (
     cancel_args,
     cancel_safe,
     gh_text,
-    read_jobs,
+    read_jobs_complete,
     recovery_text,
     rerun_advice,
     rerun_args,
@@ -636,8 +636,13 @@ class Recovery:
         return lines
 
     def still_queued(self, rid: str, jid: str) -> bool:
-        """The re-read right before the cancel: the scan's rule (``cancel_safe``) on fresh jobs."""
-        return cancel_safe(read_jobs(self.session, self.repo, rid), jid)
+        """The re-read right before the cancel: the scan's rule (``cancel_safe``) on a fresh,
+        complete read. When it refutes the job, the run's NEVER STARTED orphans are withdrawn from
+        the gate's, so neither its report nor merge's refusal advises the cancel (ludics#1534)."""
+        if cancel_safe(read_jobs_complete(self.session, self.repo, rid), jid):
+            return True
+        self.gate.orphans = [o for o in self.gate.orphans if not (o.rid == rid and o.kind == "never-started")]
+        return False
 
     def __call__(self, orphans: list[Orphan], runs: list[HeadRun]) -> Step:
         now = self.clock.now()
@@ -712,9 +717,19 @@ class Recovery:
                     return Stop()
                 until = max(until, now + self.wait_for)
             elif now - done.at >= self.TRANSITION:
+                # A second cancel is named only on a fresh, complete read with nothing of the run
+                # running (runners.py's ``cancel_safe``, ludics#1534); else the run's state is read.
+                if cancel_safe(read_jobs_complete(self.session, self.repo, run.rid), None):
+                    return self.stop(
+                        f"run {run.rid} is still in flight {(now - done.at) // 60} min after its cancel",
+                        self.cancel(run.rid),
+                        self.advice(run.rid),
+                    )
                 return self.stop(
-                    f"run {run.rid} is still in flight {(now - done.at) // 60} min after its cancel",
-                    self.cancel(run.rid),
+                    f"run {run.rid} is still in flight {(now - done.at) // 60} min after its cancel, a job of it"
+                    " running or its jobs not read whole, so no second cancel is named: read its runs, and once"
+                    " it completes rerun it",
+                    self.listing(),
                     self.advice(run.rid),
                 )
         # A head run cancelled with no red (#928): nothing the gate holds on moves until it is

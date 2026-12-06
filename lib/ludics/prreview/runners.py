@@ -13,8 +13,10 @@ Two classes, over the PR head's own workflow runs:
   tell an orphan from a deep queue for one label: a macOS queue can be deep while a newer run's
   Linux job starts at once (#728's evidence). Its recovery begins by cancelling the run, so it is
   named only while no OTHER job of the run may be running (``cancel_safe``): every other job reads
-  one of ``IDLE_STATUSES``, at the first read and again at a re-read of the run's jobs made right
-  before the job is classified, which must show the job still ``queued`` (ludics#1534: on #1502 a
+  one of ``IDLE_STATUSES``, at the first read and again at a re-read of the run's jobs made after
+  every head run's evidence reads (``confirm``), which must show the job still ``queued`` and
+  nothing else running. ``merge --wait`` withdraws a candidate its own last re-read refutes, report
+  line and advice included (merge.py, ``Recovery``) (ludics#1534: on #1502 a
   job read NEVER STARTED beside six running jobs and started five seconds later). A run with
   running work is no orphan's yet, and the wait goes on.
 
@@ -22,8 +24,8 @@ Boundary -- what this reads, and what it does not. It reads, and only on a round
 verdict for: ``repos/R/actions/runs/{id}/jobs`` for the head's runs (the newest completed run per
 workflow and event that is not green, and the runs in flight at least the threshold old); and,
 only for a queued job past the threshold, ``repos/R/actions/workflows/{wid}/runs?created=>…`` and
-the jobs of at most ``EVIDENCE_RUNS`` of those newer runs; and, for a run with such evidence, one
-more jobs read of that run (the re-read above). It is an allowlist, failing closed:
+the jobs of at most ``EVIDENCE_RUNS`` of those newer runs; and, for each run with such evidence,
+one more jobs read of that run (the re-read above). It is an allowlist, failing closed:
 - A field the projection cannot read is ``-``, and ``-`` classifies nothing: an absent or
   non-array ``steps`` is not zero steps, a job without labels matches no newer job, a job without a
   creation stamp has no age.
@@ -32,6 +34,8 @@ more jobs read of that run (the re-read above). It is an allowlist, failing clos
   STARTED.
 - A job status outside ``IDLE_STATUSES`` (``in_progress``, an unread ``-``, a value GitHub may add)
   counts as running work, so it holds the NEVER STARTED back rather than let a cancel discard it.
+  The re-read must be whole: a row that does not parse (``parse_jobs_complete``), or more than one
+  row for the job, confirms nothing.
 - The rule holds at the re-read, not after it: a job that starts in the seconds between that read
   and the report (or ``merge --wait``'s cancel, which re-reads once more, merge.py) is not seen, and
   a cancel named in a report is a snapshot the reader acts on later.
@@ -135,36 +139,63 @@ def _int(text: str) -> int | None:
     return int(text) if _DIGITS.fullmatch(text) else None
 
 
+def _job(line: str) -> Job | None:
+    """One row of the projection; None when it is not one (a wrong field count, an id that is not
+    a number)."""
+    fields = tab_fields(line, 9)
+    if len(line.split("\t")) != 9 or not _DIGITS.fullmatch(fields[0]):
+        return None
+    jid, name, status, concl, created, steps, runner, labels, attempt = fields
+    label_text = _field(labels)
+    return Job(
+        jid=jid,
+        name=_field(name),
+        status=_field(status),
+        conclusion=_field(concl),
+        created=_field(created),
+        steps=_int(steps),
+        runner=_field(runner),
+        labels=tuple(sorted(label_text.split(","))) if label_text else (),
+        attempt=_int(attempt),
+    )
+
+
 def parse_jobs(raw: str) -> list[Job]:
-    """The projection's rows; a row that is not one (a wrong field count, an id that is not a
-    number) is dropped, so it can classify nothing."""
+    """The projection's rows; a row that is not one is dropped, so it can classify nothing."""
+    return [job for line in herestring_lines(raw) if (job := _job(line)) is not None]
+
+
+def parse_jobs_complete(raw: str) -> list[Job] | None:
+    """The projection's rows, or None when any nonblank row is not one: a list a cancel is decided
+    on must not have dropped a row that may be a running job (ludics#1534)."""
     jobs: list[Job] = []
     for line in herestring_lines(raw):
-        fields = tab_fields(line, 9)
-        if len(line.split("\t")) != 9 or not _DIGITS.fullmatch(fields[0]):
+        if not line.strip():
             continue
-        jid, name, status, concl, created, steps, runner, labels, attempt = fields
-        label_text = _field(labels)
-        jobs.append(Job(
-            jid=jid,
-            name=_field(name),
-            status=_field(status),
-            conclusion=_field(concl),
-            created=_field(created),
-            steps=_int(steps),
-            runner=_field(runner),
-            labels=tuple(sorted(label_text.split(","))) if label_text else (),
-            attempt=_int(attempt),
-        ))
+        job = _job(line)
+        if job is None:
+            return None
+        jobs.append(job)
     return jobs
+
+
+def _jobs_read(session: GhSession, repo: str, rid: str) -> str | None:
+    result = session.retry(
+        "read", ["api", "--paginate", f"repos/{repo}/actions/runs/{rid}/jobs?per_page=100", "--jq", JOBS_JQ]
+    )
+    return result.stdout if isinstance(result, GhOk) else None
 
 
 def read_jobs(session: GhSession, repo: str, rid: str) -> list[Job] | None:
     """The run's jobs (its latest attempt, the endpoint's default); None when the read failed."""
-    result = session.retry(
-        "read", ["api", "--paginate", f"repos/{repo}/actions/runs/{rid}/jobs?per_page=100", "--jq", JOBS_JQ]
-    )
-    return parse_jobs(result.stdout) if isinstance(result, GhOk) else None
+    raw = _jobs_read(session, repo, rid)
+    return None if raw is None else parse_jobs(raw)
+
+
+def read_jobs_complete(session: GhSession, repo: str, rid: str) -> list[Job] | None:
+    """``read_jobs`` for a cancel's decision: None also when a row of the read did not parse."""
+    raw = _jobs_read(session, repo, rid)
+    return None if raw is None else parse_jobs_complete(raw)
 
 
 def running_besides(jobs: list[Job], jid: str) -> list[Job]:
@@ -173,13 +204,19 @@ def running_besides(jobs: list[Job], jid: str) -> list[Job]:
     return [j for j in jobs if j.jid != jid and j.status not in IDLE_STATUSES]
 
 
-def cancel_safe(jobs: list[Job] | None, jid: str) -> bool:
-    """May the run whose jobs are ``jobs`` be cancelled for its job ``jid`` that never started?
-    Only when the read answered, shows that job still ``queued``, and shows no other job that may
-    be running (ludics#1534). ``checks`` names the cancel on it, ``merge --wait`` sends it."""
-    if jobs is None or not any(j.jid == jid and j.status == "queued" for j in jobs):
+def cancel_safe(jobs: list[Job] | None, jid: str | None) -> bool:
+    """May the run whose jobs are ``jobs`` (``read_jobs_complete``'s) be cancelled for its job
+    ``jid`` that never started -- or, with ``jid`` None, cancelled again at all? Only when the read
+    answered whole, shows exactly one row for that job and it ``queued``, and shows every other job
+    in one of ``IDLE_STATUSES`` (ludics#1534). ``checks`` names the cancel on it, ``merge --wait``
+    sends it and names it."""
+    if not jobs:
         return False
-    return not running_besides(jobs, jid)
+    if jid is not None:
+        rows = [j for j in jobs if j.jid == jid]
+        if len(rows) != 1 or rows[0].status != "queued":
+            return False
+    return not running_besides(jobs, jid or "")
 
 
 def no_runner(job: Job) -> bool:
@@ -249,11 +286,17 @@ def newer_started(session: GhSession, repo: str, run: HeadRun, job: Job) -> str 
 def classify(session: GhSession, repo: str, run: HeadRun, jobs: list[Job], now: float,
              threshold: int | None, wanted: Callable[[str], bool]) -> list[Orphan]:
     """The orphans among one head run's jobs that ``wanted`` (not advisory; selected under
-    ``--check``) keeps. The run's NEVER STARTED candidates are confirmed by one re-read of its jobs,
-    made after every candidate's evidence (``cancel_safe``, ludics#1534)."""
+    ``--check``) keeps: its NO RUNNER jobs, and its NEVER STARTED candidates as ``confirm`` leaves
+    them. ``scan`` confirms after every run's evidence instead."""
+    found = candidates(session, repo, run, jobs, now, threshold, wanted)
+    return confirm(session, repo, found)
+
+
+def candidates(session: GhSession, repo: str, run: HeadRun, jobs: list[Job], now: float,
+               threshold: int | None, wanted: Callable[[str], bool]) -> list[Orphan]:
+    """One run's NO RUNNER orphans and its NEVER STARTED candidates, the latter not yet confirmed."""
     out: list[Orphan] = []
     completed = run.status == "completed"
-    confirm: list[tuple[Job, str, int]] = []
     for job in jobs:
         if not job.name or not wanted(job.name):
             continue
@@ -271,25 +314,37 @@ def classify(session: GhSession, repo: str, run: HeadRun, jobs: list[Job], now: 
             continue
         evidence = newer_started(session, repo, run, job)
         if evidence is not None:
-            confirm.append((job, evidence, age))
-    if confirm:
-        # The re-read comes after every candidate's evidence, so none is judged on a stale list.
-        fresh = read_jobs(session, repo, run.rid)
-        out.extend(Orphan("never-started", run.rid, job, evidence, age)
-                   for job, evidence, age in confirm if cancel_safe(fresh, job.jid))
+            out.append(Orphan("never-started", run.rid, job, evidence, age))
+    return out
+
+
+def confirm(session: GhSession, repo: str, found: list[Orphan]) -> list[Orphan]:
+    """``found`` with each NEVER STARTED kept only if one fresh, complete re-read of its run, made
+    after every candidate's evidence reads, passes ``cancel_safe`` (ludics#1534): one read per run."""
+    fresh: dict[str, list[Job] | None] = {}
+    out: list[Orphan] = []
+    for orphan in found:
+        if orphan.kind == "never-started":
+            if orphan.rid not in fresh:
+                fresh[orphan.rid] = read_jobs_complete(session, repo, orphan.rid)
+            if not cancel_safe(fresh[orphan.rid], orphan.job.jid):
+                continue
+        out.append(orphan)
     return out
 
 
 def scan(session: GhSession, repo: str, runs: list[HeadRun], now: float, threshold: int | None,
          is_advisory: Callable[[str], bool], wanted: Callable[[str], bool]) -> list[Orphan]:
-    """Every orphan of the head's runs; a run whose jobs could not be read contributes none."""
-    out: list[Orphan] = []
+    """Every orphan of the head's runs; a run whose jobs could not be read contributes none. The
+    NEVER STARTED candidates are confirmed once every run's evidence is read, so a later run's
+    evidence reads cannot outdate an earlier run's confirmation."""
+    found: list[Orphan] = []
     for run in scan_candidates(runs, now, threshold, is_advisory):
         jobs = read_jobs(session, repo, run.rid)
         if jobs is None:
             continue
-        out.extend(classify(session, repo, run, jobs, now, threshold, wanted))
-    return out
+        found.extend(candidates(session, repo, run, jobs, now, threshold, wanted))
+    return confirm(session, repo, found)
 
 
 @dataclass(frozen=True)
