@@ -4,6 +4,7 @@ payload on its fd 3 (ludics-lite#636)."""
 
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -14,7 +15,19 @@ from unittest import mock
 
 from ludics.fleetworker import board, boardstore, execution, leg, registry, tiprun
 from ludics.fleetworker.config import REGISTRY_PIN, Config, load_config, pin_refusal, registry_pin
-from ludics.fleetworker.transport import FORWARDED, PAYLOAD_ON_FD, Done, forwarded, prelude, run_on
+from ludics.fleetworker import transport
+from ludics.fleetworker.transport import (
+    FORWARDED,
+    PAYLOAD_ON_FD,
+    BoxRefused,
+    Done,
+    far_argv,
+    forwarded,
+    prelude,
+    put_file,
+    run_on,
+    ssh_refusal,
+)
 
 SCRIPT = "/repo/issue-wave/scripts/fleet-worker.sh"
 # A box's own ~/.config/fleet/env.sh, every forwarded knob set to something else.
@@ -287,6 +300,111 @@ class Pin(unittest.TestCase):
         for pin in ("", "not json", '["hub"]', '["hub", 1]', '{"a": "b"}', '["a", "b", "c"]'):
             refusal = pin_refusal(load_config(SCRIPT, {REGISTRY_PIN: pin}, host="h"))
             self.assertIn("an unreadable pin", refusal, pin)
+
+
+class BoxWord(unittest.TestCase):
+    """ludics#1528: the transport's one box-word check (a fail-closed allowlist: local, this box's own
+    name, a FLEET_BOXES word, the anchor, the lab host), and ssh's own refusal before connecting told
+    from a box that does not answer. Every refusal has its control beside it."""
+
+    # ssh -o K=V... HOST CMD, as ssh answers each of these hosts: `far` runs CMD here; `unnamed` and
+    # `bad` are ssh's own refusals; `tempdns` is a resolver that may yet answer; any other host never
+    # answers. `nested` runs CMD, then ends 255 after a line that is not ssh's refusal.
+    FAKE_SSH = """#!/bin/sh
+while [ "$1" = -o ]; do shift 2; done
+host=$1; shift
+case $host in
+  far) exec sh -c "$*" ;;
+  unnamed) echo "ssh: Could not resolve hostname $host: nodename nor servname provided, or not known" >&2; exit 255 ;;
+  bad) printf 'hostname contains invalid characters\r\n' >&2; exit 255 ;;
+  tempdns) echo "ssh: Could not resolve hostname $host: Temporary failure in name resolution" >&2; exit 255 ;;
+  nested) sh -c "$*"; echo "far side: done" >&2; exit 255 ;;
+  *) echo "ssh: connect to host $host port 22: Operation timed out" >&2; exit 255 ;;
+esac
+"""
+
+    def setUp(self) -> None:
+        self.root = os.path.realpath(tempfile.mkdtemp(prefix="ludics-boxword-test."))
+        self.addCleanup(shutil.rmtree, self.root, True)
+        ssh = os.path.join(self.root, "ssh")
+        with open(ssh, "w") as f:
+            f.write(self.FAKE_SSH)
+        os.chmod(ssh, 0o755)
+        patcher = mock.patch.object(transport, "_ssh", return_value=ssh)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.cfg = coordinator(FLEET_BOXES="hub far asleep unnamed bad tempdns nested",
+                               FLEET_ANCHOR="anchor-alias", FLEET_LAB_HOST="lab-alias")
+
+    def far(self, box: str, script: str = "echo ran\n") -> tuple[Done, str]:
+        """run_on with fd 2 caught: the Done, and what reached our stderr."""
+        caught = os.path.join(self.root, "stderr")
+        saved = os.dup(2)
+        try:
+            with open(caught, "wb") as f:
+                os.dup2(f.fileno(), 2)
+            done = run_on(self.cfg, box, script, [], capture=True)
+        finally:
+            os.dup2(saved, 2)
+            os.close(saved)
+        with open(caught, encoding="utf-8") as f:
+            return done, f.read()
+
+    def test_a_word_off_the_allowlist_is_refused_by_name_and_nothing_starts(self) -> None:
+        for word, hint in (("fra", False), ("far --codex", True), ("-oProxyCommand=x", False), ("", False)):
+            with self.subTest(word=word), mock.patch.object(transport, "run") as ran, \
+                    mock.patch.object(transport.subprocess, "Popen") as started:
+                with self.assertRaises(BoxRefused) as refused:
+                    run_on(self.cfg, word, "echo ran\n", [])
+                self.assertEqual(refused.exception.rc, 2)
+                self.assertIn(f"{shlex.quote(word)} is no box of this fleet (FLEET_BOXES: hub far", refused.exception.message)
+                self.assertIn("anchor anchor-alias; lab host lab-alias", refused.exception.message)
+                self.assertEqual("a box and its options go as separate words" in refused.exception.message, hint)
+                with self.assertRaises(BoxRefused):
+                    far_argv(self.cfg, word, [])
+                with self.assertRaises(BoxRefused):
+                    put_file(self.cfg, word, __file__, "$HOME/x")
+                ran.assert_not_called()
+                started.assert_not_called()
+
+    def test_the_allowlist_reaches_local_its_own_name_the_roster_the_anchor_and_the_lab_host(self) -> None:
+        self.assertEqual(far_argv(self.cfg, "local", ["a"])[1:], ["-s", "--", "a"])
+        self.assertEqual(far_argv(self.cfg, "hub", ["a"])[1:], ["-s", "--", "a"])
+        for box in ("far", "asleep", "anchor-alias", "lab-alias"):
+            with self.subTest(box=box):
+                self.assertEqual(far_argv(self.cfg, box, ["a b"])[-2:], [box, "bash -s -- 'a b'"])
+
+    def test_ssh_refusing_a_name_is_a_refusal_with_its_message_not_unreachable(self) -> None:
+        for box, line in (("unnamed", "ssh: Could not resolve hostname unnamed: nodename nor servname provided, or not known"),
+                          ("bad", "hostname contains invalid characters")):
+            with self.subTest(box=box):
+                with self.assertRaises(BoxRefused) as refused:
+                    self.far(box)
+                self.assertEqual(refused.exception.rc, 2)
+                self.assertEqual(refused.exception.message,
+                                 f"ssh refused {box} before connecting ({line}): the box was not reached,"
+                                 " and this is no sign that it is asleep or off the network")
+
+    def test_a_box_that_does_not_answer_stays_unreachable_and_its_stderr_still_passes(self) -> None:
+        for box, line in (("asleep", "ssh: connect to host asleep port 22: Operation timed out\n"),
+                          ("tempdns", "ssh: Could not resolve hostname tempdns: Temporary failure in name resolution\n")):
+            with self.subTest(box=box):
+                done, err = self.far(box)
+                self.assertEqual((done.rc, done.unreachable, err), (255, True, line))
+        done, err = self.far("nested", "echo out; echo far-said >&2\n")
+        self.assertEqual((done.rc, done.out, err), (255, "out\n", "far-said\nfar side: done\n"))
+        done, err = self.far("far", "echo out; echo far-said >&2; exit 3\n")
+        self.assertEqual((done.rc, done.out, err), (3, "out\n", "far-said\n"))
+
+    def test_ssh_refusal_reads_the_last_line_only_and_only_those_shapes(self) -> None:
+        refusal = "ssh: Could not resolve hostname x: Name or service not known"
+        self.assertEqual(ssh_refusal(f"noise\n{refusal}\r\n"), refusal)
+        self.assertEqual(ssh_refusal("hostname contains invalid characters\r\n"), "hostname contains invalid characters")
+        for text in (f"{refusal}\nmore", "ssh: Could not resolve hostname x: Temporary failure in name resolution",
+                     "ssh: connect to host x port 22: Connection refused", "x: Permission denied (publickey).", "",
+                     f"prefix {refusal}"):
+            with self.subTest(text=text):
+                self.assertEqual(ssh_refusal(text), "")
 
 
 class ShippedPayload(unittest.TestCase):

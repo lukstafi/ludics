@@ -16,14 +16,17 @@ both output streams for callers such as the bounded registry read.
 
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
 import sys
+import threading
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
-from ludics.fleetworker.config import REGISTRY_PIN, Config, anchor_name, registry_pin
+from ludics import cli
+from ludics.fleetworker.config import REGISTRY_PIN, Config, anchor_name, in_roster, registry_pin
 from ludics.fleetworker.farside import HELPERS
 
 SSH_OPTS = [
@@ -57,6 +60,75 @@ def is_local(cfg: Config, box: str) -> bool:
 def fleet_name(cfg: Config, box: str) -> str:
     """A configured box as a fleet name: ``local`` is this box's own name, when it has one."""
     return cfg.local_box if box == "local" and cfg.local_box else box
+
+
+# ONE BOX-WORD CHECK, IN THE TRANSPORT (ludics#1528). Every far side reaches its box through
+# ``far_argv`` (``run_on``'s, and the bounded callers' that start it with ``proc.run_tool``) or
+# ``put_file``, so the box word is checked here, once, not per verb. ssh exits 255 both when a box
+# does not answer and when it refuses its own arguments, and every caller reads 255 as UNREACHABLE:
+# a typo, or `"box --flag"` handed over as one word (ludics#1490), sent someone to wake a box that
+# was up.
+#
+# The boundary, a fail-closed allowlist. The transport reaches ``local``, this box's own fleet name,
+# an exact FLEET_BOXES word, the configured anchor (FLEET_ANCHOR) and the configured lab host
+# (FLEET_LAB_HOST); the last two are names the configuration gives ssh, and need not be roster
+# entries. Any other word is refused by name (``BoxRefused``, exit 2) and nothing is started. A verb
+# with a stricter rule of its own (``preflight <box>``: a roster box only) keeps it.
+#
+# And ssh's own refusals (``ssh_refusal``): a word that passes may still be one ssh refuses before it
+# connects. A run whose ssh exits 255 with one of SSH_REFUSAL's lines as the LAST line of its stderr
+# is refused with ssh's message (exit 2), not read as UNREACHABLE. Read: that exit and that one line
+# only. Not read: any other line, or a resolver's temporary failure ("Temporary failure in name
+# resolution"), which waiting may lift and so stays UNREACHABLE. Not told apart: a far side that
+# itself ends 255 right after printing such a line (a nested ssh of its own) reads as a refusal too.
+SSH_REFUSAL = re.compile(
+    r"hostname contains invalid characters"
+    r"|ssh: Could not resolve hostname [^:]*: (?!temporary failure in name resolution).*",
+    re.IGNORECASE,
+)
+
+
+class BoxRefused(cli.Exit):
+    """A box word the transport will not hand ssh, or one ssh refused before connecting: the verb
+    ends exit 2 with the reason, and nothing ran on any box by that word."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(2, message)
+
+
+def box_refusal(cfg: Config, box: str) -> str:
+    """Why the transport will not reach ``box`` (the allowlist above), or empty when it will."""
+    if box and (is_local(cfg, box) or in_roster(cfg, box) or box in (cfg.anchor, cfg.lab_host)):
+        return ""
+    hint = "; a box and its options go as separate words" if len(box.split()) > 1 else ""
+    return (
+        f"{shlex.quote(box)} is no box of this fleet (FLEET_BOXES: {' '.join(cfg.boxes.split())};"
+        f" anchor {shlex.quote(cfg.anchor)}; lab host {shlex.quote(cfg.lab_host)}){hint}; nothing was run"
+    )
+
+
+def check_box(cfg: Config, box: str) -> None:
+    """Raise ``BoxRefused`` for a box word the transport will not reach."""
+    why = box_refusal(cfg, box)
+    if why:
+        raise BoxRefused(why)
+
+
+def ssh_refusal(stderr: str) -> str:
+    """ssh's own refusal before connecting, read off the last line of its stderr, or empty."""
+    lines = [line.strip("\r \t") for line in stderr.splitlines() if line.strip()]
+    return lines[-1] if lines and SSH_REFUSAL.fullmatch(lines[-1]) else ""
+
+
+def check_ssh(box: str, rc: int, stderr: str) -> None:
+    """Raise ``BoxRefused`` when ssh, run for ``box``, refused before connecting (exit 255 and one of
+    SSH_REFUSAL's lines last on its stderr): a word or a name ssh cannot use, not a box asleep."""
+    why = ssh_refusal(stderr) if rc == UNREACHABLE else ""
+    if why:
+        raise BoxRefused(
+            f"ssh refused {shlex.quote(box)} before connecting ({why}): the box was not reached,"
+            " and this is no sign that it is asleep or off the network"
+        )
 
 
 def emit_var(name: str, value: str) -> str:
@@ -271,19 +343,74 @@ def run(
     return Done(proc.returncode, text)
 
 
+# How much of ssh's stderr ``run_ssh`` keeps for ``check_ssh``: ssh's own refusal is its last line.
+_STDERR_TAIL = 4096
+
+
+def run_ssh(box: str, argv: Sequence[str], *, stdin: bytes, capture: bool = False, stdout_to_stderr: bool = False) -> Done:
+    """``run`` for an ssh ``argv`` to ``box``: its stderr still reaches ours as it comes, chunk by
+    chunk, and its tail is kept, so an exit 255 that ssh's own refusal ended is ``check_ssh``'s
+    BoxRefused rather than an UNREACHABLE box."""
+    sys.stdout.flush()
+    sys.stderr.flush()
+    out = subprocess.PIPE if capture else (sys.stderr.fileno() if stdout_to_stderr else None)
+    read_fd, write_fd = os.pipe()
+    try:
+        proc = subprocess.Popen(list(argv), stdin=subprocess.PIPE, stdout=out, stderr=write_fd)
+    except OSError as exc:
+        os.close(read_fd)
+        os.close(write_fd)
+        sys.stderr.write(f"{argv[0]}: {exc.strerror}\n")
+        return Done(127, "")
+    os.close(write_fd)
+    tail = bytearray()
+
+    def tee() -> None:
+        passing = True  # a closed stderr of ours stops the copy, never the draining
+        with os.fdopen(read_fd, "rb", buffering=0) as pipe:
+            while chunk := pipe.read(65536):
+                view = memoryview(chunk)
+                while passing and view:
+                    try:
+                        view = view[os.write(2, view) :]
+                    except OSError:
+                        passing = False
+                del tail[: max(0, len(tail) + len(chunk) - _STDERR_TAIL)]
+                tail.extend(chunk[-_STDERR_TAIL:])
+
+    teeing = threading.Thread(target=tee, name=f"ssh-stderr-{box}", daemon=True)
+    teeing.start()
+    try:
+        stdout, _ = proc.communicate(stdin)
+    except BaseException:
+        proc.kill()
+        proc.wait()
+        raise
+    # A process ssh left behind may hold the pipe open: ssh's own last line came before its exit.
+    teeing.join(timeout=2)
+    check_ssh(box, proc.returncode, bytes(tail).decode("utf-8", "replace"))
+    return Done(proc.returncode, stdout.decode("utf-8", "surrogateescape") if capture else "")
+
+
 def run_on(
     cfg: Config, box: str, script: str, args: Sequence[str], *, capture: bool = False, stdout_to_stderr: bool = False
 ) -> Done:
     """Run ``script`` (on stdin) on the box, ``args`` as its $1..: a local ``bash -s`` here, ``bash -s``
-    over ssh for any other box, its arguments quoted for the remote login shell (bash on every box)."""
+    over ssh for any other box, its arguments quoted for the remote login shell (bash on every box).
+    A box word the transport will not reach, or one ssh refuses, raises BoxRefused (exit 2)."""
     argv = far_argv(cfg, box, args)
-    return run(argv, stdin=script.encode("utf-8", "surrogateescape"), capture=capture, stdout_to_stderr=stdout_to_stderr)
+    data = script.encode("utf-8", "surrogateescape")
+    if is_local(cfg, box):
+        return run(argv, stdin=data, capture=capture, stdout_to_stderr=stdout_to_stderr)
+    return run_ssh(box, argv, stdin=data, capture=capture, stdout_to_stderr=stdout_to_stderr)
 
 
 def far_argv(cfg: Config, box: str, args: Sequence[str]) -> list[str]:
-    """The command that reads a far-side script on stdin on the box (``run_on``'s)."""
+    """The command that reads a far-side script on stdin on the box (``run_on``'s). A box word the
+    transport will not reach (``box_refusal``) raises BoxRefused, and nothing is started."""
     if is_local(cfg, box):
         return [_bash(), "-s", "--", *args]
+    check_box(cfg, box)
     quoted = "".join(" " + shlex.quote(a) for a in args)
     return [_ssh(), *SSH_OPTS, box, "bash -s --" + quoted]
 
@@ -312,11 +439,12 @@ def put_file(cfg: Config, box: str, src: str, dst: str) -> Done:
         return Done(1, "")
     if is_local(cfg, box):
         return run([_bash(), "-c", _PUT, "--", cfg.path(dst)], stdin=data)
+    check_box(cfg, box)
     if dst.startswith("$HOME/"):
         word = '"$HOME"/' + shlex.quote(dst[len("$HOME/") :])
     else:
         word = shlex.quote(dst)
-    return run([_ssh(), *SSH_OPTS, box, f"bash -c '{_PUT}' -- {word}"], stdin=data)
+    return run_ssh(box, [_ssh(), *SSH_OPTS, box, f"bash -c '{_PUT}' -- {word}"], stdin=data)
 
 
 def err(text: str) -> None:

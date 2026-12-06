@@ -65,7 +65,7 @@ from ludics.fleetworker.config import (
     in_roster,
 )
 from ludics.fleetworker.identity import die
-from ludics.fleetworker.transport import Done, err, is_local, prelude, run_on
+from ludics.fleetworker.transport import Done, check_box, err, is_local, prelude, run_on
 from ludics.fleetworker.wave import load_wave
 from ludics.peerplan import plan
 
@@ -532,6 +532,8 @@ def cmd_refresh(cfg: Config, args: list[str]) -> int:
     for box in args:
         if box.startswith("-"):
             die(f"refresh: unknown option {box}")
+    for box in args:  # every word before any box is refreshed: the transport's own check (ludics#1528)
+        check_box(cfg, box)
     worst = 0
     for box in args:
         rc = refresh_box(cfg, box)

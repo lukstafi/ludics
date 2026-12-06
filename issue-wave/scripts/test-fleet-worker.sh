@@ -919,7 +919,10 @@ if [ -n "${SHIM_SSH_LOCAL:-}" ] && [ "$host" = "$SHIM_SSH_LOCAL" ]; then
     waitpid($p, 0); exit($? & 127 ? 128 + ($? & 127) : $? >> 8)' bash -c "$*"
   exec bash -c "$*"
 fi
-[ "$*" = "exit 0" ] || { echo "ssh: Could not resolve hostname $host: nodename nor servname provided" >&2; exit 255; }
+# SHIM_SSH_UNRESOLVED=<host>: ssh refuses that name before connecting, as it does a name no resolver
+# knows (ludics#1528); any other host's far side here does not answer, as ssh's own timeout says.
+[ "$host" != "${SHIM_SSH_UNRESOLVED:-}" ] || { echo "ssh: Could not resolve hostname $host: nodename nor servname provided, or not known" >&2; exit 255; }
+[ "$*" = "exit 0" ] || { echo "ssh: connect to host $host port 22: Operation timed out" >&2; exit 255; }
 [ "$host" = "${SHIM_SSH_HANG:-}" ] && sleep 30
 [ "$host" = "${SHIM_SSH_SLURP:-}" ] && cat > /dev/null
 [ "$host" = "${SHIM_SSH_DENY:-}" ] && { echo "$host: Permission denied (publickey)." >&2; exit 255; }
@@ -3820,7 +3823,7 @@ expect "conclude --from-run with no --box cannot resolve the host over an unreac
   env FLEET_ANCHOR=far-anchor "${FWX[@]}" execution conclude --from-run "$run1" --request run-a --sha "$ran"
 "${FWX[@]}" execution run "$(reqjson run-far)" >/dev/null || ko "could not reserve run-far (setup)"
 expect "a run record on a box that does not answer concludes nothing (exit 4)" 4 "^FROM-RUN UNREACHABLE far-box: nothing concluded$" -- \
-  "${FWX[@]}" execution conclude --from-run "$run1" --request run-far --sha "$ran" --box far-box
+  env FLEET_BOXES="testbox other far-box" "$FW" execution conclude --from-run "$run1" --request run-far --sha "$ran" --box far-box
 fixture_done run-far
 # The base gate offers the checker the registry's INTEGRATION RECORDS for its target (ludics-lite
 # #401): concluded records marked `"integration": true` for that repository, with a pass or fail at
@@ -4056,7 +4059,7 @@ expect "--from-bg-run needs the request id" 2 "--request <id> required" -- "${FW
 expect "--from-bg-run needs the revision that ran" 2 "--sha <full commit SHA> required" -- "${FWB[@]}" execution conclude --from-bg-run "$ok_dir" --request bg-live
 expect "--from-bg-run refuses a stray flag" 2 "conclude --from-bg-run <run-dir>" -- "${FWB[@]}" execution conclude --from-bg-run "$ok_dir" --request bg-live --sha "$sha" --oops
 expect "a directory on a box that does not answer concludes nothing (exit 4)" 4 "^FROM-BG-RUN UNREACHABLE far-box: nothing concluded$" -- \
-  "${FWB[@]}" execution conclude --from-bg-run "$ok_dir" --request bg-live --sha "$sha" --box far-box
+  env FLEET_BOXES="testbox other far-box" SHIM_SSH_LOCAL=other "$FW" execution conclude --from-bg-run "$ok_dir" --request bg-live --sha "$sha" --box far-box
 expect "...nor does one whose anchor does not answer" 4 "EXECUTION UNREACHABLE far-anchor: cannot resolve the request's execution host" -- \
   env FLEET_ANCHOR=far-anchor "${FWB[@]}" execution conclude --from-bg-run "$ok_dir" --request bg-live --sha "$sha"
 "$FW" execution list | jq -e '[.[] | select(.request_id == "bg-live") | .state] == ["launching"]' >/dev/null && ok "every refusal left the assignment dispatched" || ko "a refusal changed bg-live"
@@ -6700,6 +6703,15 @@ expect "a holder that outlasts the bound fails the refresh, whatever the caller'
   env ISSUE_WAVE_STATE="$TMP/sweep-state" FLEET_REFRESH_TIMEOUT=2 "$FW" refresh testbox
 kill "$lockholder" 2>/dev/null; wait "$lockholder" 2>/dev/null; rm -rf "$repo/.git/fleet-checkout.lock"
 expect "a box that does not answer is unreachable (exit 4), not failed" 4 "^REFRESH UNREACHABLE other: its skills checkout was not checked" -- env FLEET_BOXES="testbox other" "$FW" refresh other
+# One box-word check, in the transport (ludics#1528): a word that names no box, and a name ssh
+# refuses before connecting, are refusals by name (exit 2), never UNREACHABLE; the box above that
+# does not answer is the control, and nothing is refreshed before the refusal.
+expect "a word that names no box is refused by name, before any box is refreshed" 2 "'testbox other' is no box of this fleet .*a box and its options go as separate words; nothing was run" -- \
+  env FLEET_BOXES="testbox other" "$FW" refresh testbox "testbox other"
+grep -q "REFRESH" <<<"$out" && ko "...yet a box was refreshed first: $out" || ok "...and no box was refreshed first"
+expect "a name ssh refuses before connecting is ssh's refusal, not an unreachable box" 2 "ssh refused unnamed before connecting (ssh: Could not resolve hostname unnamed: .*): the box was not reached" -- \
+  env FLEET_BOXES="testbox other unnamed" SHIM_SSH_UNRESOLVED=unnamed "$FW" refresh unnamed
+grep -q "UNREACHABLE" <<<"$out" && ko "...yet it still read as UNREACHABLE: $out" || ok "...and says nothing of UNREACHABLE"
 expect "several boxes: one line each, and a failure outranks an unreachable box" 1 "REFRESH UNREACHABLE other" -- env FLEET_BOXES="testbox other" SHIM_GIT_HANG_FETCH=1 FLEET_REFRESH_TIMEOUT=1 "$FW" refresh other testbox
 grep -q "^REFRESH FAILED testbox" <<<"$out" && ok "...with the failed box's own line" || ko "multi-box refresh lost a line: $out"
 expect "refresh needs a box" 2 "refresh: which box" -- "$FW" refresh
@@ -8453,11 +8465,11 @@ expect "launch refuses a feeder wait that is not a positive number" 2 "launch: F
 expect "...and so does unstick" 2 "unstick: FLEET_FEEDER_WAIT must be a positive number" -- env FLEET_FEEDER_WAIT=1s "$FW" unstick testbox w1 --message "$TMP/msg.md"
 expect "close is fenced by the lease" 1 "CLOSE REFUSED testbox/w1: you hold no coordinator lease" -- env FLEET_COORDINATOR=other-session "$FW" close testbox w1
 expect "without FLEET_LOCAL_BOX an unrecognized host is local only to 'local'" 0 "EXITED(0) local/w1" -- env -u FLEET_LOCAL_BOX "$FW" status local w1
-out=$(env -u FLEET_LOCAL_BOX "$FW" status testbox w1 2>&1); rc=$?
+out=$(env -u FLEET_LOCAL_BOX FLEET_BOXES=testbox "$FW" status testbox w1 2>&1); rc=$?
 [ "$rc" -eq 4 ] && grep -q "UNREACHABLE testbox" <<<"$out" && ok "...and a named box that is not this host goes over ssh (unreachable here)" || ko "named box without local mapping: rc=$rc $out"
 me=$(hostname -s | tr 'A-Z' 'a-z')
 expect "FLEET_HOSTNAME_MAP maps this host to a fleet name (glob, first match wins)" 0 "EXITED(0) testbox/w1" -- env -u FLEET_LOCAL_BOX FLEET_HOSTNAME_MAP="nomatch*=other ${me%?}*=testbox *=wrong" "$FW" status testbox w1
-expect "...and a map that does not match leaves the host unnamed" 4 "UNREACHABLE testbox" -- env -u FLEET_LOCAL_BOX FLEET_HOSTNAME_MAP="nomatch*=testbox" "$FW" status testbox w1
+expect "...and a map that does not match leaves the host unnamed" 4 "UNREACHABLE testbox" -- env -u FLEET_LOCAL_BOX FLEET_BOXES=testbox FLEET_HOSTNAME_MAP="nomatch*=testbox" "$FW" status testbox w1
 mkdir "$TMP/glob-cwd"; touch "$TMP/glob-cwd/cache=testbox"
 expect "hostname-map tokens do not expand as filenames in the launcher's cwd" 0 "EXITED(0) testbox/w1" -- \
   bash -c 'cd "$1" && exec env -u FLEET_LOCAL_BOX FLEET_HOSTNAME_MAP="*=testbox" "$2" status testbox w1' _ "$TMP/glob-cwd" "$FW"

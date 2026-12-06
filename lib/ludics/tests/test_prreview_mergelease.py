@@ -88,6 +88,14 @@ class LeasePreflight(unittest.TestCase):
         self.assertIn("second: unreachable (exit 255)", out)
         self.assertIn("could not verify all prerequisites", err)
 
+        # ludics#1528: ssh refusing the name before connecting is said with its message, not unreachable.
+        refusal = "ssh: Could not resolve hostname second: Name or service not known"
+        rc, out, err, _ = self.report(self.answer(), self.ps_answer(), proc.Completed(255, "", refusal + "\n"))
+        self.assertEqual(rc, 1)
+        self.assertIn(f"second: ssh refused it before connecting ({refusal})", out)
+        self.assertNotIn("second: unreachable", out)
+        self.assertIn("could not verify all prerequisites", err)
+
         rc, out, err, _ = self.report(self.answer(), self.ps_answer(), self.answer(anchor_rc=124), self.ps_answer())
         self.assertEqual(rc, 1)
         self.assertIn("second: reader accepts lease fleet, anchor anchor unreachable (exit 124); in-flight merges: none", out)

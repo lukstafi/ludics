@@ -41,7 +41,7 @@ from ludics import cli, proc
 from ludics.fleetworker.config import Config, load_config, roster_words
 from ludics.fleetworker.farside import FLEET_PYTHON
 from ludics.fleetworker.preflight import knob
-from ludics.fleetworker.transport import UNREACHABLE, far_argv, fleet_name
+from ludics.fleetworker.transport import UNREACHABLE, far_argv, fleet_name, ssh_refusal
 from ludics.prreview.core import die, fail, parse_ref
 from ludics.prreview.mergebuild import fleet_worker_path
 
@@ -331,7 +331,8 @@ def _probe_reader(cfg: Config, box: str, cross_timeout: int) -> ReaderProbe:
     except OSError:
         return ReaderProbe(False, "unreachable (could not start probe)", None)
     if done.rc == UNREACHABLE:
-        return ReaderProbe(False, f"unreachable (exit {done.rc})", None)
+        refused = ssh_refusal(done.stderr)
+        return ReaderProbe(False, f"ssh refused it before connecting ({refused})" if refused else f"unreachable (exit {done.rc})", None)
     if done.rc == 124:
         return ReaderProbe(True, f"reader probe timed out (exit {done.rc})", None)
     if done.rc:
@@ -369,6 +370,8 @@ def _probe_merges(cfg: Config, box: str, cross_timeout: int) -> MergeScan:
         done = proc.run_tool(argv[0], argv[1:], stdin=_PROCESS_PROBE, timeout=cross_timeout)
     except OSError:
         return MergeScan(False, "process probe unreachable (could not start probe)")
+    if done.rc == UNREACHABLE and (refused := ssh_refusal(done.stderr)):
+        return MergeScan(False, f"process probe refused by ssh before connecting ({refused})")
     if done.rc in (UNREACHABLE, 124):
         return MergeScan(False, f"process probe unreachable (exit {done.rc})")
     if done.rc:
