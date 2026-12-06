@@ -214,25 +214,16 @@ def read_posts(session: GhSession, repo: str, pr: str) -> list[Post]:
     if not isinstance(result, GhOk):
         fail(3, f"{unread} ({session.err_line()}), so whether its review checkpoint holds the merge is unknown"
              " — not 'no checkpoint'. Retry.")
-    try:
-        return posts_in(result.stdout, pr)
-    except ValueError as exc:
-        fail(3, f"{unread}: {exc}. Retry.")
-
-
-def posts_in(stdout: str, pr: str) -> list[Post]:
-    """Every checkpoint post in a paged ``issues/<pr>/comments`` read's output, oldest first
-    (the boundary); ValueError, saying why, when the output is not whole pages of comments, each
-    with a body and a URL. ``read_posts``'s parse, and ``fleet-worker.sh prs``'s confirm count."""
+    pages = json_stream(result.stdout)
     posts: list[Post] = []
-    for page in json_stream(stdout) or [None]:
+    for page in pages or [None]:
         if not isinstance(page, list):
-            raise ValueError(f"a page of issues/{pr}/comments is not a list of comments")
+            fail(3, f"{unread}: a page of issues/{pr}/comments is not a list of comments. Retry.")
         for item in cast(list[Any], page):
             body: Any = cast(dict[str, Any], item).get("body") if isinstance(item, dict) else None
             url: Any = cast(dict[str, Any], item).get("html_url") if isinstance(item, dict) else None
             if not isinstance(body, str) or not isinstance(url, str):
-                raise ValueError("a comment on it carries no body or URL")
+                fail(3, f"{unread}: a comment on it carries no body or URL. Retry.")
             post = post_of(url, body)
             if post is not None:
                 posts.append(post)

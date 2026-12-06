@@ -9,8 +9,11 @@ own replies, the round-started placeholder, a no-findings verdict, an initializa
 (either shape), and an empty envelope holding nothing but the connector's fixed reply.
 
 Stdout: the count line, then the trailer ``rounds: n=<count|unknown> threshold=<n|off>
-first=<k|unknown>``, ``first`` being round 1's inline findings (``state.first_round_findings``,
-ludics-lite#650: ``fleet-worker.sh prs`` flags a large round 1 at round 3).
+first=<k|unknown> confirms=<c|unknown>``, ``first`` being round 1's inline findings
+(``state.first_round_findings``, ludics-lite#650: ``fleet-worker.sh prs`` flags a large round 1 at
+round 3) and ``confirms`` the PR's peer-confirm round, its review-checkpoint confirm posts counted
+off the comments feed the count already read (``state.confirm_posts``, ludics#1543: ``prs`` shows
+it). An unread ``confirms`` leaves the exit to the count too.
 Exit: 0 at or under the threshold (or none set), 1 past it, 3 the count could not be read; an
 unread ``first`` alone leaves the exit to the count.
 """
@@ -81,6 +84,6 @@ def run(session: GhSession, args: list[str]) -> int:
     cli.say(line)
     cli.say(
         f"rounds: n={count_token(result)} threshold={threshold_text(session.config.round_threshold)}"
-        f" first={rounds.first_token()}"
+        f" first={rounds.first_token()} confirms={rounds.confirms_token()}"
     )
     return rc

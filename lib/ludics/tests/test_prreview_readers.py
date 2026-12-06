@@ -379,6 +379,30 @@ class Rounds(unittest.TestCase):
         only = feeds(comments=[comment(9, "2026-09-01T10:00:00Z", "**Reviewed commit:** `aaaa111`")])
         self.assertEqual(state.review_rounds(ctx(only), "7", 900, first=True).first_token(), "0")
 
+    def test_the_confirm_round_is_counted_off_the_comments_feed_the_count_read(self) -> None:
+        """ludics#1543: the PR's confirm checkpoint posts, read off the same comments feed (no read
+        of its own, so inside the polling budget). At-open posts, plain comments and a heading that
+        does not read are not confirms; it is only read when asked, like ``first``."""
+        footer = "\n\n(Posted by the wave coordinator, Astra review checkpoint)"
+        posts = [comment(1, "2026-09-01T10:00:00Z", "### Review checkpoint (at-open): head abcdef12\n\nVERDICT: blocking (1 blocking, 0 suggestions)" + footer, "me"),
+                 comment(2, "2026-09-01T11:00:00Z", "### Review checkpoint (confirm): head abcdef12\n\nVERDICT: blocking (1 blocking, 0 suggestions)" + footer, "me"),
+                 comment(3, "2026-09-01T12:00:00Z", "### Review checkpoint (confirm, measurement): head " + "ab" * 20 + "\n\nVERDICT: clean" + footer, "me"),
+                 comment(4, "2026-09-01T13:00:00Z", "### Review checkpoint (confirm): head ABCDEF12\n\nVERDICT: clean" + footer, "me"),
+                 comment(5, "2026-09-01T14:00:00Z", "### Review checkpoint (confirm): head abcdef12\n\nVERDICT: clean", "me")]
+        gh = feeds(comments=posts)
+        got = state.review_rounds(ctx(gh), "7", 900, first=True)
+        self.assertEqual(got.confirms_token(), "2", "the confirm and the measurement confirm; not the at-open, an unread heading, or no footer")
+        self.assertEqual(gh.calls.count("repos/o/r/issues/7/comments?per_page=100"), 1, "one read of the comments, the count's")
+        self.assertIsNone(state.review_rounds(ctx(gh), "7", 900).confirms, "not read unless asked")
+        self.assertEqual(state.review_rounds(ctx(feeds()), "7", 900, first=True).confirms_token(), "0")
+        unread = feeds(comments=[{"id": 9, "user": {"login": "me"}, "created_at": "2026-09-01T10:00:00Z", "body": None}])
+        self.assertEqual(state.review_rounds(ctx(unread), "7", 900, first=True).confirms_token(), "unknown")
+        down = feeds()
+        down.down.add("repos/o/r/issues/7/comments?per_page=100")
+        self.assertEqual(state.review_rounds(ctx(down), "7", 900, first=True).confirms_token(), "unknown",
+                         "an unread feed is unknown, never 0")
+        self.assertEqual(state.confirm_posts({"message": "Not Found"}), None)
+
     def test_rounds_line(self) -> None:
         self.assertEqual(rounds.rounds_line("2|d", 12), ("review rounds with findings: 2 of 12 (d)", 0))
         self.assertEqual(rounds.rounds_line("2|d", None)[1], 0)

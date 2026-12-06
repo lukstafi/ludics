@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from typing import Literal, assert_never, cast
 
 from ludics.prreview import knobs
+from ludics.prreview.checkpoint import post_of
 from ludics.prreview.core import GhFailed, GhOk, GhUnanswered, Json
 from ludics.prreview.clock import age_of, age_text, fmt_age, freshest_age, newest
 from ludics.prreview.threads import (
@@ -1641,11 +1642,13 @@ def gated_state(ctx: Ctx, pr: str) -> State:
 class Rounds:
     """``review_rounds``'s "count|detail": ``count`` is None for unknown. ``first`` is round 1's
     inline findings when the caller asked for them (``first_round_findings``), None for unknown or
-    not asked."""
+    not asked. ``confirms`` is the PR's peer-confirm round, read off the same comments feed
+    (``confirm_posts``), None for unknown or not asked."""
 
     count: int | None
     detail: str
     first: int | None = None
+    confirms: int | None = None
 
     def token(self) -> str:
         """``count_token``."""
@@ -1653,6 +1656,25 @@ class Rounds:
 
     def first_token(self) -> str:
         return "unknown" if self.count is None or self.first is None else str(self.first)
+
+    def confirms_token(self) -> str:
+        return "unknown" if self.count is None or self.confirms is None else str(self.confirms)
+
+
+def confirm_posts(comments: Json) -> int | None:
+    """How many of the PR's comments are review-checkpoint posts whose heading reads ``confirm``
+    (``checkpoint.post_of``, the posted form ``merge`` reads; ludics#1543): the PR's peer-confirm
+    round, which ``fleet-worker.sh prs`` shows. At-open posts and posts whose heading does not read
+    are not confirms. None (unknown) when the feed is not a list or a comment is not an object with
+    a text body."""
+    count = 0
+    for item in comments if isinstance(comments, list) else [None]:
+        body = item.get("body") if isinstance(item, dict) else None
+        if not isinstance(body, str):
+            return None
+        post = post_of("", body)
+        count += post is not None and post.kind == "confirm"
+    return count
 
 
 def first_round_findings(ctx: Ctx, pr: str, review_ids: list[Json]) -> int | None:
@@ -1743,7 +1765,8 @@ def review_rounds(
     except JqError:
         head_count = "?"
     size = first_round_findings(ctx, pr, round1) if first else None
-    return Rounds(n, f"{n} round(s) of {rev} findings over {head_count} head(s)", size)
+    confirms = confirm_posts(comments) if first else None
+    return Rounds(n, f"{n} round(s) of {rev} findings over {head_count} head(s)", size, confirms)
 
 
 def _same_head(a: Json, b: Json) -> bool:

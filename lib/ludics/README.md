@@ -615,8 +615,7 @@ prreview/checks.py prreview/runners.py prreview/jobsteps.py
 prreview/checkpoint.py
     ship-pr/scripts/test-pr-review-merge.sh
     lib/ludics/tests/test_prreview_merge.py
-    issue-wave/scripts/test-fleet-worker.sh "wave kit" "prs ("
-    lib/ludics/tests/test_fleetworker_supervision.py
+    issue-wave/scripts/test-fleet-worker.sh "wave kit"
     lib/ludics/tests/test_fleetworker_wave.py
 
 prreview/merge.py

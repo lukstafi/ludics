@@ -6,6 +6,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import shutil
 import tempfile
 import unittest
@@ -14,7 +15,6 @@ from unittest import mock
 from ludics.fleetworker import supervision
 from ludics.fleetworker.config import load_config
 from ludics.fleetworker.transport import Done
-from ludics.prreview.checkpoint import headed
 from ludics.prreview.core import Json
 from ludics.tests import fake
 from ludics.tests.fake import Answer, When
@@ -26,16 +26,9 @@ def pr(number: int, branch: str) -> dict[str, object]:
             "closingIssuesReferences": []}
 
 
-def posted(kind: str, verdict: str = "VERDICT: blocking (1 blocking, 0 suggestions)", n: int = 1) -> dict[str, object]:
-    """A review-checkpoint post as ``wave review`` leaves it on the PR."""
-    body = headed(kind, "abcdef1234567890" * 2 + "abcdef12", f"A finding.\n\n{verdict}\n")
-    return {"html_url": f"https://github.com/o/r/pull/7#issuecomment-{n}",
-            "body": body + "\n(Posted by the wave coordinator, Astra review checkpoint)\n"}
-
-
-def comments(*pages: list[dict[str, object]]) -> Answer:
-    """A paged ``issues/<pr>/comments`` read: one JSON document per page, as ``gh --paginate`` prints."""
-    return Answer(stdout="".join(json.dumps(page) for page in pages) + "\n")
+def trailer(n: int = 1, confirms: str = "0") -> Answer:
+    """``pr-review.sh rounds``'s output, its trailer carrying the confirm round (``confirms=``)."""
+    return Answer(stdout=f"review rounds with findings: {n}\nrounds: n={n} threshold=off first=0 confirms={confirms}\n")
 
 
 class PrsTally(unittest.TestCase):
@@ -56,15 +49,13 @@ class PrsTally(unittest.TestCase):
         self.cfg = load_config(os.path.join(self.root, "issue-wave", "scripts", "fleet-worker.sh"),
                                {"FLEET_LOCAL_BOX": ""}, host="unmapped")
 
-    def answer(self, listing: list[dict[str, object]], *confirms: tuple[int, Answer]) -> None:
-        """The reads, every PR's comments holding no checkpoint post unless ``confirms`` gives
-        ``(PR number, its comments read's answer)``."""
+    def answer(self, listing: list[dict[str, object]], *rounds: tuple[int, Answer]) -> None:
+        """The reads, every PR at one round and no confirm unless ``rounds`` gives ``(PR number,
+        its rounds answer)``."""
         self.helper.route(
             (When(prefix=("retry", "--read", "pr", "list")), Answer(stdout=json.dumps(listing))),
-            *((When(prefix=("retry", "--read", "api", "--paginate", f"repos/o/r/issues/{n}/comments?per_page=100")), a)
-              for n, a in confirms),
-            (When(prefix=("retry", "--read", "api", "--paginate")), comments([{"html_url": "u", "body": "LGTM"}])),
-            (When(prefix=("rounds",)), Answer(stdout="rounds: n=1 threshold=off first=0\n")),
+            *((When(prefix=("rounds", f"o/r#{n}")), a) for n, a in rounds),
+            (When(prefix=("rounds",)), trailer()),
             (When(prefix=("checks",)), Answer(stdout="green\nchecks: verdict=green branch=current\n")),
             (When(prefix=("retry", "--read", "api")), Answer(stdout="2026-11-10T17:10:00Z\n")),
         )
@@ -88,9 +79,8 @@ class PrsTally(unittest.TestCase):
         listing[0]["title"] = "a title" + supervision.converge_note("9", "unknown", "5")
         self.helper.route(
             (When(prefix=("retry", "--read", "pr", "list")), Answer(stdout=json.dumps(listing))),
-            (When(prefix=("retry", "--read", "api", "--paginate")), comments([])),
-            (When(prefix=("rounds", "o/r#7")), Answer(stdout="rounds: n=1 threshold=off first=0\n")),
-            (When(prefix=("rounds",)), Answer(stdout="rounds: n=6 threshold=off first=0\n")),
+            (When(prefix=("rounds", "o/r#7")), trailer(1)),
+            (When(prefix=("rounds",)), trailer(6)),
             (When(prefix=("checks",)), Answer(stdout="green\nchecks: verdict=green branch=current\n")),
             (When(prefix=("retry", "--read", "api")), Answer(stdout="2026-11-10T17:10:00Z\n")),
         )
@@ -140,63 +130,61 @@ class PrsTally(unittest.TestCase):
             self.assertEqual(supervision.steady_prs_line(written), steady)
 
     def test_each_pr_shows_its_peer_confirm_round_beside_its_review_rounds(self) -> None:
-        """ludics#1543: a PR at its third confirm looked quiet. Only posts whose heading reads
-        ``confirm`` count, across every page; a PR with none reads confirms=0 (the negative control)."""
-        self.answer([pr(7, "claude/issue-7"), pr(9, "claude/issue-9")],
-                    (9, comments([posted("at-open", n=1), {"html_url": "u", "body": "a plain comment"}, posted("confirm", n=2)],
-                                 [posted("confirm", "VERDICT: clean", n=3),
-                                  {"html_url": "u", "body": "### Review checkpoint (confirm): head ABCDEF12\n\nVERDICT: clean\n"
-                                   "(Posted by the wave coordinator, Astra review checkpoint)"}])))
+        """ludics#1543: a PR at its third confirm looked quiet. The round is the rounds trailer's
+        (``pr-review.sh rounds`` counts it off the comments feed it reads, inside the polling
+        budget), so ``prs`` makes no read of its own for it; a PR with none reads confirms=0."""
+        self.answer([pr(7, "claude/issue-7"), pr(9, "claude/issue-9")], (9, trailer(confirms="2")))
         rc, lines = self.prs()
         self.assertEqual(rc, 0, lines)
         self.assertRegex(lines[0], r"^o/r#7 rounds=1 confirms=0 ci=green ")
-        self.assertRegex(lines[1], r"^o/r#9 rounds=1 confirms=2 ci=green ",
-                         "two confirms over two pages; the at-open post, a plain comment and an unread heading are none")
+        self.assertRegex(lines[1], r"^o/r#9 rounds=1 confirms=2 ci=green ")
         self.assertNotIn("CONVERGE", "\n".join(lines))
-        self.assertIn(["retry", "--read", "api", "--paginate", "repos/o/r/issues/9/comments?per_page=100"],
-                      [call[:5] for call in self.helper.calls()])
+        self.assertFalse([call for call in self.helper.calls() if any("/comments" in arg for arg in call)],
+                         "no comments read beside rounds' own")
 
-    def test_a_pr_at_the_confirm_flag_joins_the_due_line(self) -> None:
-        """The heartbeat's ``converge`` wake reads the due line, so a confirm-due PR wakes it with no
-        change in wave.py; under the flag it does not."""
-        flagged = [posted("confirm", n=i) for i in range(supervision.CONFIRM_FLAG)]
+    def test_a_pr_at_the_confirm_flag_is_named_on_its_own_due_line(self) -> None:
+        """The heartbeat's ``converge`` wake reads it; under the flag nothing is due."""
+        flag = supervision.CONFIRM_FLAG
         self.answer([pr(7, "claude/issue-7"), pr(9, "claude/issue-9")],
-                    (7, comments(flagged[:-1])), (9, comments(flagged)))
+                    (7, trailer(confirms=str(flag - 1))), (9, trailer(confirms=str(flag))))
         rc, lines = self.prs()
         self.assertEqual(rc, 1, lines)
         self.assertNotIn("CONVERGE", lines[0])
-        self.assertTrue(lines[1].endswith(f"PR 9 -- CONVERGE: {supervision.CONFIRM_FLAG} peer-confirm rounds"
-                                          f" (flag at {supervision.CONFIRM_FLAG}): read the confirm thread before the next round"), lines)
-        self.assertEqual(lines[-2], "PRS o/r: CONVERGE due: #9/confirms")
+        self.assertTrue(lines[1].endswith(f"PR 9 -- CONVERGE: {flag} peer-confirm rounds"
+                                          f" (flag at {flag}): read the confirm thread before the next round"), lines)
+        self.assertEqual(lines[-2], "PRS o/r: CONVERGE confirms due: #9")
         self.assertEqual(supervision.prs_sets(lines)[0], frozenset({"o/r#9/confirms"}))
         self.assertEqual(supervision.due_pr("o/r#9/confirms"), "o/r#9")
-        self.assertEqual(supervision.CONFIRM_FLAG, 3, "the third confirm, the round wavereview's steer starts at")
+        self.assertEqual(flag, 3, "the third confirm, the round wavereview's steer starts at")
 
-    def test_a_pr_due_for_both_reasons_is_named_once_per_reason(self) -> None:
-        """So the heartbeat wakes on the second reason of a PR already due for the first."""
-        listing = [pr(9, "claude/issue-9")]
-        self.helper.route(
-            (When(prefix=("retry", "--read", "pr", "list")), Answer(stdout=json.dumps(listing))),
-            (When(prefix=("retry", "--read", "api", "--paginate")),
-             comments([posted("confirm", n=i) for i in range(supervision.CONFIRM_FLAG)])),
-            (When(prefix=("rounds",)), Answer(stdout="rounds: n=6 threshold=off first=0\n")),
-            (When(prefix=("checks",)), Answer(stdout="green\nchecks: verdict=green branch=current\n")),
-            (When(prefix=("retry", "--read", "api")), Answer(stdout="2026-11-10T17:10:00Z\n")),
-        )
+    def test_a_pr_due_for_both_reasons_keeps_the_review_rounds_line_in_its_old_shape(self) -> None:
+        """Each reason its own key, so the heartbeat wakes on the second reason of a PR already due
+        for the first; the review-rounds line stays PR numbers alone, so a heartbeat still running the
+        previous ``prs_sets`` reads it whole (the base's grammar, below) and passes the confirms line by."""
+        self.answer([pr(7, "claude/issue-7"), pr(9, "claude/issue-9")],
+                    (7, trailer(6, "0")), (9, trailer(6, str(supervision.CONFIRM_FLAG))))
         rc, lines = self.prs()
         self.assertEqual(rc, 1, lines)
-        self.assertIn(" -- CONVERGE: 6 review rounds with findings (flag at 5): send the convergence policy -- CONVERGE: 3 peer-confirm rounds", lines[0])
-        self.assertEqual(lines[-2], "PRS o/r: CONVERGE due: #9 #9/confirms")
-        self.assertEqual(supervision.prs_sets(lines)[0], frozenset({"o/r#9", "o/r#9/confirms"}))
+        self.assertIn(" -- CONVERGE: 6 review rounds with findings (flag at 5): send the convergence policy"
+                      " -- CONVERGE: 3 peer-confirm rounds", lines[1])
+        self.assertEqual(lines[-3:-1], ["PRS o/r: CONVERGE confirms due: #9", "PRS o/r: CONVERGE due: #7 #9"])
+        self.assertEqual(supervision.prs_sets(lines)[0], frozenset({"o/r#7", "o/r#9", "o/r#9/confirms"}))
+        base_due = re.compile(r"PRS (\S+): CONVERGE due:((?: #[0-9]+)+)")  # 23b880e2's _DUE_LINE
+        self.assertEqual([line for line in lines if base_due.fullmatch(line)], ["PRS o/r: CONVERGE due: #7 #9"])
 
-    def test_an_unread_confirm_count_reads_as_a_question_mark_and_exit_4_never_0(self) -> None:
-        for answer in (Answer(rc=3), Answer(rc=1), Answer(stdout="not json"), Answer(stdout='{"message": "Not Found"}'),
-                       Answer(stdout=""), comments([{"body": "no url"}])):
+    def test_an_unread_confirm_round_reads_as_a_question_mark_and_exit_4_never_0(self) -> None:
+        for answer in (trailer(confirms="unknown"),
+                       Answer(stdout="rounds: n=1 threshold=off first=0\n"),  # a trailer without the field
+                       Answer(stdout="rounds: n=1 threshold=off first=0 confirms=\n")):
             with self.subTest(answer=answer):
-                self.answer([pr(7, "claude/issue-7")], (7, answer))
+                self.answer([pr(7, "claude/issue-7"), pr(9, "claude/issue-9")], (7, answer))
                 rc, lines = self.prs()
                 self.assertEqual(rc, 4, lines)
-                self.assertRegex(lines[0], r"^o/r#7 rounds=1 confirms=\? ci=green ")
+                self.assertRegex(lines[0], r"^o/r#7 rounds=(1|\?) confirms=\? ci=green ")
+                self.assertRegex(lines[1], r"^o/r#9 rounds=1 confirms=0 ci=green ", "the other PR reads whole")
+        self.answer([pr(7, "claude/issue-7"), pr(9, "claude/issue-9")], (7, trailer(confirms="unknown")), (9, trailer(6)))
+        rc, lines = self.prs()
+        self.assertEqual(rc, 1, "a flag on another PR wins over an unread round, as for review rounds")
 
 
 class ClosingReferences(unittest.TestCase):
