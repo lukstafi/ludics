@@ -579,7 +579,8 @@ build gate.
 The review gate is the reviewer's approval — for the Codex integration, a 👍 reaction on the PR,
 not a review state. A round with findings posts `COMMENTED` reviews and no reaction; a clean round
 posts no review at all, only the reaction. So a string of `COMMENTED` reviews is neither rejection
-nor sign-off, and their absence after a push is the approval, not silence. The app does not always
+nor sign-off, and a head with no review is not yet approved either: merge when `status` says
+`approved`. The app does not always
 put the 👍 up, so `status` also reads a clean round off the reviewer's summary comment. Read the
 state with `status`, never by hand: the 👀 is a level the app does not reliably take back, a 👍
 carries no commit, and every comparison that decides the state is easy to get wrong
@@ -593,11 +594,11 @@ It answers with one of eight:
 
 | state | means | what to do |
 | --- | --- | --- |
-| `approved` | a 👍 given for this head, or a no-findings verdict for it (a verdict comment naming the head, or the summary's Completed row or state record), with nothing newer about this head — and no review thread left open | merge |
+| `approved` | a 👍 or a no-findings verdict attributed to this head (a verdict comment naming it, a receipt naming no commit bound to the request it answers, or the summary's Completed row or state record), with nothing newer from the reviewer about this head — and no review thread left open | merge |
 | `unresolved` | that same approval, over review threads still open — whatever head they cite | answer each thread and `resolve` it; `merge` refuses until none is open |
-| `reviewing` | a round really is in flight on this head (a 👀 newer than the reviewer's last word, or a Running row) | wait it out |
+| `reviewing` | a 👀 newer than the reviewer's last word, or a Running row on this head: a round in flight — or a fresh push still inside its pickup allowance under an older 👀, not yet evidence of a run on this head | wait it out |
 | `stalled` | that 👀 or Running row has been up longer than a round takes and nothing was posted | `watch` nudges it itself, once per head, when nothing stands for the head. Outside a watch: read the feed first, then one `@codex review` if it holds no verdict and no 👍 for the head — never while a 👍 may stand |
-| `failed` | the reviewer's newest word says it could not run on this head ("Provided git ref … does not exist", "create an environment for this repo", or a Failed run row): the round never ran | `@codex review` once; if the same head fails again, push a new head (an amend is enough) — or, for the environment one, hand it to the maintainer, since no push reaches it. `watch` posts that one request itself, on the Failed row and on a first initialization failure while no 👍 stands, and hands back a failure after a request on the head |
+| `failed` | the reviewer's newest word says it could not run on this head ("Provided git ref … does not exist", "create an environment for this repo", or a Failed run row): the round never ran | `@codex review` once. After a request on the head, the line says which: a ref failure again, push a new head (an amend is enough); the environment one, hand it to the maintainer, since no push reaches it; a run FAILED AGAIN, read the feed, then push a new head or hand it over. `watch` posts that one request itself, on the Failed row and on a first initialization failure while no 👍 stands, and hands back a failure after a request on the head |
 | `expected` | no live 👀, and no review of the head SHA: a round is due and has not started — including a 👍 left from before a push, until the app takes it down | wait out the grace, then `@codex review` |
 | `idle` | the reviewer has reviewed this exact head and left no 👍 | the next move is yours: address the round and push — or, at one of the loop's exits (below), close out and merge |
 | `unknown` (exit 3) | a read failed, or a Running Code Review row could not be read where it would decide | retry — this is *not* "not approved yet" |
@@ -615,8 +616,7 @@ Those are the ones a push walks past: answer them before pushing, not after the 
 
 `failed` on a git ref is the reviewer telling you its own clone is behind: nothing about your
 push is wrong and nothing you wait for fixes it. Nudge once; if the same head fails again, follow
-the move the `status` or `watch` line names: a new head (amend and push), or, for the environment
-message, the maintainer. A failure naming a head you have since replaced reads `expected`,
+the move the `status` or `watch` line names (the table's `failed` row lists the three). A failure naming a head you have since replaced reads `expected`,
 correctly. The failed attempt is
 not a round, so it does not count against the convergence threshold.
 

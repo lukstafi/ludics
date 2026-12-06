@@ -28,16 +28,17 @@ each state's meaning in brief and what to do on it):
   summary's newest Code Review row in exactly the ``✅ **Completed**`` shape, naming the head,
   newer than the 👀, with the reviewer silent since that 👀 (a findings round submits its review
   seconds before the row flips, hence "nothing since the 👀"); any other row shape, or no 👀 to
-  bound the round, reads as it did without the row. Not when the state record for that row has
-  ``has_any_findings`` and ``has_unresolved_findings`` both null and nothing was posted about the
-  head (ludics#1387): that run ended without a verdict and reads ``failed``, like a Failed row,
-  even with the 👀 still up. A clean round can leave neither 👍 nor 👀
+  bound the round, reads as it did without the row. A row whose state record has
+  ``has_any_findings`` and ``has_unresolved_findings`` both null, with nothing from the reviewer
+  about the head (ludics#1387), gives no approval: that run ended without a verdict, and it goes
+  to the failed-run checks the Failed row does (``failed``, or ``expected`` once a request stands
+  after it; a current-head 👍 or a newer live 👀 still decides first). A clean round can leave neither 👍 nor 👀
   (ludics-lite#702): then the summary's hidden ``<!-- codex-review-state:v1 {...} -->`` record
   decides, read whole and fail-closed on any other shape. It approves when its ``code_review``
   names the head's full SHA, is ``completed`` with ``has_unresolved_findings: false``, and agrees
-  with the Completed row, which dates it (the comment's edit time moves with any edit). Anything
-  posted after that time outranks it, a 👀 included, and so does any finding about this head,
-  whenever posted.
+  with the Completed row, which dates it (the comment's edit time moves with any edit). Reviewer
+  activity after that time outranks it (a 👀, or the reviewer's last word), and so does any
+  finding about this head, whenever posted; other people's comments do not.
 - A 👀 is a LEVEL the app does not reliably take back (#364: three 15-minute windows read
   "reviewing" over a PR nothing was reading), so it counts as in flight only while newer than the
   reviewer's last word, never judged against the head commit (#358: a 👀 raised just before a
@@ -45,9 +46,10 @@ each state's meaning in brief and what to do on it):
   each review's ``commit_id``, never a time comparison. A Running Code Review row on the head,
   newer than the reviewer's last word and any 👀, is ``reviewing`` aged from the row
   (ludics-lite#586); only the newest summary's newest row is read, so a Running row the reviewer
-  has written past holds no 👍 back (ludics-lite#752). A 👀 older than the head's arrival reads as
-  the head's pickup while the head is younger than the pickup margin (knobs.py), and ``stalled``
-  after it.
+  has written past holds no 👍 back (ludics-lite#752). A 👀 old enough to read stalled but older
+  than the head's arrival reads as the head's pickup (``reviewing``, aged from the arrival) while
+  the head is younger than the pickup margin (knobs.py), and ``stalled`` after it; a 👀 younger
+  than the stall threshold is ``reviewing`` either way.
 - ``unresolved`` (ludics-lite#289): any approval above (a 👍, a verdict, a Completed row or
   record) over open review threads, whatever head they cite. On PR #277's round 6 the 👍 landed on
   a base-merge commit above two findings the merge had not touched. ``status``, and ``watch`` when an approval ends its wait, read every thread (GraphQL,
@@ -75,12 +77,10 @@ each state's meaning in brief and what to do on it):
   arrival with nothing from the reviewer about the head, unless the round closed WITH a verdict: a
   "Didn't find any major issues" receipt naming no commit (ludics#815), the reviewer's newest
   word, approves the head current at the request it answers -- the row's trigger, "Manual
-  request" (the newest '@codex review' before the receipt) or "PR opened" (the PR's creation) --
-  and no later head. The head is bound when it arrived at or before that request, arrival being
-  the newer of the head's commit date and the PR's creation (``_arrival_floor``): the push time is
-  not readable, so a commit dated before the request but pushed after it still binds. A head that
-  arrived between request and receipt, a "New commits" or "Draft marked ready" trigger, no row, or
-  an unread commit date reads ``expected``.
+  request" or "PR opened" -- and no later head. ``_receipt_binding`` states the exact contract:
+  which request binds, every case that leaves the receipt unbound (``expected``), and its stated
+  residuals (a commit dated before the request but pushed after it; a delayed receipt for an
+  earlier round).
 - An empty ``COMMENTED`` review is no completed review unless its own inline-comments endpoint
   holds findings (``feeds.substantive_reviews``), and so no round; another review's comments
   cannot make it substantive, and an unread endpoint is ``unknown``. Plain unstamped setup
