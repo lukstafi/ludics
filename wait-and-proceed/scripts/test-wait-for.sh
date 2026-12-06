@@ -45,10 +45,31 @@ export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.com
 export GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.com
 export GIT_CONFIG_NOSYSTEM=1
 
+# A fixture step: run it, and on a non-zero exit stop the whole suite red, naming the command. A
+# fixture that half-built its repositories verifies nothing -- a commit refused by a hook or a
+# signing program, a push with no branch to send -- and the cases after it would still pass
+# against what is left (#1537). Called only in the suite's own shell (its top level, a test
+# function, run_wait), never inside a command substitution or pipeline, so `exit` leaves the
+# suite and not a subshell. A file write
+# goes as `fixture write_to <path>` with the content on stdin, so a destination the shell cannot
+# open fails inside the checked step and the diagnostic names it.
+fixture() {
+  "$@" && return 0
+  local rc=$?
+  printf 'FIXTURE FAILED (exit %s):' "$rc" >&2
+  printf ' %q' "$@" >&2
+  printf '\n%s\n' "suite stopped: a fixture it relies on was not built" >&2
+  exit 1
+}
+
+write_to() {
+  cat >"$1"
+}
+
 # The stub answers a merged PR only when asked about FAKE_GH_REPO (empty: asked with no --repo),
 # and for any other repository behaves as gh does for a branch with no PR there.
-mkdir -p "$TMP/bin"
-cat >"$TMP/bin/gh" <<'EOF'
+fixture mkdir -p "$TMP/bin"
+fixture write_to "$TMP/bin/gh" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"$GH_LOG"
 repo=""
@@ -61,7 +82,7 @@ done
 [ "$repo" = "$FAKE_GH_REPO" ] || { echo "no pull requests found" >&2; exit 1; }
 echo "MERGED 1234abcd"
 EOF
-chmod +x "$TMP/bin/gh"
+fixture chmod +x "$TMP/bin/gh"
 export PATH="$TMP/bin:$PATH"
 
 pass=0
@@ -79,20 +100,6 @@ check_contains() {
     *"$2"*) pass=$((pass + 1)) ;;
     *) fail=$((fail + 1)); printf 'FAIL: %s\n  expected to contain: %s\n  actual: %s\n' "$3" "$2" "$1" ;;
   esac
-}
-
-# A fixture step: run it, and on a non-zero exit stop the whole suite red, naming the command. A
-# fixture that half-built its repositories verifies nothing -- a commit refused by a hook or a
-# signing program, a push with no branch to send -- and the cases after it would still pass
-# against what is left (#1537). Called only at a test function's top level, never inside a
-# command substitution or pipeline, so `exit` leaves the suite and not a subshell.
-fixture() {
-  "$@" && return 0
-  local rc=$?
-  printf 'FIXTURE FAILED (exit %s):' "$rc" >&2
-  printf ' %q' "$@" >&2
-  printf '\n%s\n' "suite stopped: a fixture it relies on was not built" >&2
-  exit 1
 }
 
 # A work checkout on `topic`, one commit past main; with an origin, topic is pushed there and NOT
@@ -116,7 +123,7 @@ make_checkout() {
 run_wait() {
   local dir="$1"
   GH_LOG="$dir.gh-log"
-  : >"$GH_LOG"
+  fixture write_to "$GH_LOG" </dev/null
   export GH_LOG
   OUT=$("$WAIT_FOR" branch topic --base origin/main --repo "$dir" --timeout 0 --interval 1 2>&1)
   RC=$?
@@ -151,7 +158,7 @@ test_no_origin_falls_back_to_gh_default() {
 test_owner_name_is_refused() {
   local out rc
   GH_LOG="$TMP/owner-name.gh-log"
-  : >"$GH_LOG"
+  fixture write_to "$GH_LOG" </dev/null
   export GH_LOG
   out=$(CDPATH= cd "$TMP" && "$WAIT_FOR" branch topic --repo lukstafi/ocannl-staging --timeout 0 --interval 1 2>&1)
   rc=$?
@@ -166,7 +173,7 @@ test_relative_checkout_of_owner_name_shape() {
   fixture mkdir -p "$TMP/rel/owner"
   make_checkout "$TMP/rel/owner/name" yes
   GH_LOG="$TMP/rel.gh-log"
-  : >"$GH_LOG"
+  fixture write_to "$GH_LOG" </dev/null
   export GH_LOG
   OUT=$(CDPATH= cd "$TMP/rel" && FAKE_GH_REPO="$TMP/rel/owner/name.origin.git" \
     "$WAIT_FOR" branch topic --base origin/main --repo owner/name --timeout 0 --interval 1 2>&1)
@@ -193,9 +200,13 @@ test_non_checkout_dir_is_error() {
 # recursing.
 test_planted_hook_stops_the_suite() {
   [ -z "${WAIT_FOR_TEST_INNER:-}" ] || return 0
-  local first
+  local first line
   fixture mkdir -p "$TMP/planted/home" "$TMP/planted/hooks" "$TMP/planted/tmp"
-  fixture printf '%s\n' '#!/bin/sh' 'echo "planted hook refused" >&2' 'exit 1' >"$TMP/planted/hooks/pre-commit"
+  fixture write_to "$TMP/planted/hooks/pre-commit" <<'EOF'
+#!/bin/sh
+echo "planted hook refused" >&2
+exit 1
+EOF
   fixture chmod +x "$TMP/planted/hooks/pre-commit"
   fixture git config --file "$TMP/planted/home/.gitconfig" core.hooksPath "$TMP/planted/hooks"
   OUT=$(env -u GIT_CONFIG_GLOBAL -u XDG_CONFIG_HOME WAIT_FOR_TEST_INNER=1 HOME="$TMP/planted/home" \
@@ -203,17 +214,23 @@ test_planted_hook_stops_the_suite() {
   RC=$?
   check "$RC" 1 "planted failing hook: the suite exits red"
   check_contains "$OUT" "planted hook refused" "planted failing hook: the plant ran"
-  first=$(printf '%s\n' "$OUT" | grep -m 1 'FIXTURE FAILED')
+  # The first line the wrapper wrote (it begins the line; a traced git line does not), matched on
+  # its exit status and the command's trailing arguments, whatever %q made of the scratch path.
+  first=""
+  while IFS= read -r line; do
+    case "$line" in "FIXTURE FAILED "*) first="$line"; break ;; esac
+  done <<<"$OUT"
   case "$first" in
-    "FIXTURE FAILED (exit 1): git -C "*"/fork commit -q --allow-empty -m base")
+    "FIXTURE FAILED (exit 1): git -C "*" commit -q --allow-empty -m base")
       check ok ok "planted failing hook: the suite stopped at the refused commit, naming it" ;;
     *) check "$first" "FIXTURE FAILED (exit 1): git -C .../fork commit -q --allow-empty -m base" \
       "planted failing hook: the suite stopped at the refused commit, naming it" ;;
   esac
-  case "$OUT" in
-    *" passed, "*) check "a summary line" "no summary line" "planted failing hook: the suite stopped before any case reported" ;;
-    *) check ok ok "planted failing hook: the suite stopped before any case reported" ;;
-  esac
+  if grep -Eq '^[0-9]+ passed, [0-9]+ failed$' <<<"$OUT"; then
+    check "a summary line" "no summary line" "planted failing hook: the suite stopped before any case reported"
+  else
+    check ok ok "planted failing hook: the suite stopped before any case reported"
+  fi
 }
 
 test_fork_checkout_asks_origin
