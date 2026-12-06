@@ -651,19 +651,26 @@ class SavePlan(unittest.TestCase):
         self.assertEqual(self.reconciled_plan(), "reconciled\n")
 
     def test_the_file_fallback_compares_line_endings_aside(self) -> None:
-        """A report's CRLF block is saved with its CRs; a file copy of it, CRs kept or not, is still
-        the first plan."""
-        self.assertEqual(self.save(*handback("Startup passed.\r\nPLAN_READY\r\nfirst\r\nEND_PLAN_READY\r\n")).returncode, 0)
-        with open(self.record, "rb") as f:
-            self.assertEqual(f.read(), b"first\r\n")
+        """A report's CRLF block is saved with its CRs; a file copy of the same report, with the
+        other line endings, is still the first plan, a blank line at either edge included."""
         message = os.path.join(self.tmp, "report.md")
-        for copy in ("PLAN_READY\r\nfirst\r\nEND_PLAN_READY\r\n", "PLAN_READY\nfirst\nEND_PLAN_READY\n"):
+        def copy(body: str) -> subprocess.CompletedProcess[str]:
             with open(message, "w", encoding="utf-8", newline="") as f:
-                f.write(copy)
-            self.not_yet(self.reconciled("--from-file", message), "matches the first plan's file or content")
-        with open(message, "w", encoding="utf-8", newline="") as f:
-            f.write("PLAN_READY\r\nreconciled\r\nEND_PLAN_READY\r\n")
-        done = self.reconciled("--from-file", message)
+                f.write(body)
+            return self.reconciled("--from-file", message)
+        for first in ("first", "\nfirst", "first\n"):
+            report = f"PLAN_READY\n{first}\nEND_PLAN_READY\n"
+            for saved_eol, copy_eol in (("\r\n", "\n"), ("\n", "\r\n"), ("\r\n", "\r\n")):
+                with self.subTest(first=first, saved=saved_eol, copy=copy_eol):
+                    for name in ("claude-plan.md", "claude-plan.from", "reconciled-plan.md"):
+                        if os.path.lexists(os.path.join(self.dir, name)):
+                            os.remove(os.path.join(self.dir, name))
+                    done = self.save(*handback("Startup passed.\n" + report.replace("\n", saved_eol)))
+                    self.assertEqual(done.returncode, 0, done.stderr)
+                    self.not_yet(copy(report.replace("\n", copy_eol)), "matches the first plan's file or content")
+        with open(self.record, "rb") as f:
+            self.assertEqual(f.read(), b"first\r\n\r\n", "a CRLF report is saved as it came")
+        done = copy("PLAN_READY\r\nreconciled\r\nEND_PLAN_READY\r\n")
         self.assertEqual(done.returncode, 0, done.stderr)
         with open(os.path.join(self.dir, "reconciled-plan.md"), "rb") as f:
             self.assertEqual(f.read(), b"reconciled\r\n")

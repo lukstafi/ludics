@@ -712,12 +712,12 @@ def save_plan(args: Sequence[str]) -> int:
                                   " the worker has not handed back its reconciled plan yet")
         else:
             # A transcript-origin record has no file or digest: the saved first plan is the compare,
-            # read with universal newlines and the candidate made to match: a report's CRLF block is
-            # saved as it came, and a copy of it may or may not keep the CRs.
-            with open(os.path.join(d, "claude-plan.md"), encoding="utf-8") as f:
+            # both sides through one rule, since a report's CRLF block is saved as it came and a copy
+            # of it may or may not keep the CRs (transcript.comparable).
+            with open(os.path.join(d, "claude-plan.md"), encoding="utf-8", newline="") as f:
                 first_text = f.read()
             if (fields.get("file") == os.path.realpath(source) or fields.get("sha256") == plan_digest
-                    or plan.replace("\r\n", "\n").replace("\r", "\n") == first_text):
+                    or transcript.comparable(plan) == transcript.comparable(first_text)):
                 raise cli.Exit(1, f"{source}: reconciled plan matches the first plan's file or content:"
                                   " the worker has not handed back its reconciled plan yet")
     # A temporary file renamed over the record: a reader sees the old plan or the new one, whole.

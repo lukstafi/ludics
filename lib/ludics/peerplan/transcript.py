@@ -157,6 +157,12 @@ def extract_plan(text: str) -> str:
     return _extract_from_lines(lines)
 
 
+def comparable(plan: str) -> str:
+    """A plan body as two copies of one plan agree on it: line endings made LF, then the blank
+    lines at either edge trimmed (a CR-ended blank line survives the extractor's trim)."""
+    return plan.replace("\r\n", "\n").replace("\r", "\n").strip("\n")
+
+
 def _extract_from_lines(decisive: list[str]) -> str:
     plan: list[str] | None = None
     body: list[str] | None = None
