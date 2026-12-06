@@ -495,7 +495,8 @@ def nonempty(obj: Record, keys: list[str]) -> None:
 REQUEST_FIELDS = {"request_id", "wave", "worker", "transport", "purpose",
                   "agent_host", "execution_host", "repository", "requested_revision", "kind"}
 OPTIONAL_FIELDS = {"issue", "triage_reason", "standing", "integration"}
-TRANSPORTS = ("subagent", "app", "cli", "coordinator")
+WORKER_TRANSPORTS = ("subagent", "app", "cli")  # a worker's; the wave file's top-level transport is one (wave.py)
+TRANSPORTS = (*WORKER_TRANSPORTS, "coordinator")
 ISSUE = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[1-9][0-9]*")
 STATES = {"reserved", "launching", "running", "uncertain", "suspended", "concluded"}
 SUSPENDABLE = STATES - {"suspended", "concluded"}   # what `suspended_from` may name

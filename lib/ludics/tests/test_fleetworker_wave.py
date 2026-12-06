@@ -107,6 +107,8 @@ class WaveFile(unittest.TestCase):
                          ".github/wave-brief.md")
         named = wave.parse_wave("/tmp/x/wave.json", {**good, **ARMS, "split": SPLIT})
         self.assertEqual((named.split, named.split_arms), ("issue-number", {"odd": "sol", "even": "neon"}))
+        for transport in ("subagent", "app", "cli"):
+            self.assertEqual(wave.parse_wave("/tmp/x/wave.json", {**good, "transport": transport}).transport, transport)
         older = wave.parse_wave("/tmp/x/wave.json", {**good, "split": "issue-number"})
         self.assertEqual((older.split, older.split_arms), ("issue-number", {}), "the text form names no profile")
         cases: list[tuple[dict[str, Any], str]] = [({**good, "extra": 1}, "unknown key"), ({k: v for k, v in good.items() if k != "kind"}, "lacks kind"),
@@ -127,7 +129,9 @@ class WaveFile(unittest.TestCase):
                              ({**good, "split": SPLIT}, 'split.odd names "sol", which is none of'),
                              ({**good, **ARMS, "split": {**SPLIT, "even": "sol"}}, 'names one profile, "sol", for both arms'),
                              ({**good, "project_part": "/abs/brief.md"}, "relative to the checkout"),
-                             ({**good, "project_part": "docs/../../brief.md"}, "no .. component")]
+                             ({**good, "project_part": "docs/../../brief.md"}, "no .. component"),
+                             ({**good, "transport": "cll"}, '.transport must be one of subagent, app, cli, not "cll"'),
+                             ({**good, "transport": "coordinator"}, '.transport must be one of subagent, app, cli, not "coordinator"')]
         for broken, word in cases:
             with self.subTest(word):
                 with self.assertRaises(ValueError) as caught:
@@ -1142,7 +1146,7 @@ class WorkerDefaults(unittest.TestCase):
             (self.with_projects({"p": {"codex": {"kind": None}}}), "codex under projects.p is no part of a wave file: the wave file lacks kind"),
             ({**site, "codex": {**site["codex"], "transport": "app"}}, 'codex: its own worker has transport "app", none of subagent, cli'),
             (self.with_projects({"p": {"gemini": {"transport": "cll"}}}),
-             'gemini under projects.p: its own worker has transport "cll", none of subagent, cli'),
+             'gemini under projects.p is no part of a wave file: the wave file.transport must be one of subagent, app, cli, not "cll"'),
             (self.with_projects({"p": {"claude": {"kind": "codex"}}}),
              "claude under projects.p: its own worker is a native codex worker, which a claude coordinator cannot spawn"),
             (self.with_projects({"p": {"gemini": {"profiles": {"sol": {"transport": "subagent", "kind": "codex"}}}}}),
