@@ -870,6 +870,16 @@ nvidia_toolkits() {
   apt-cache madison $names | awk -F'|' -v repo="$NVIDIA_REPO" 'index($3, repo) { gsub(/ /, "", $1); print $1 }' | sort -u
 }
 
+# The cuda-toolkit-X-Y packages installed here. One the repository has since dropped (elite-nv-wsl's
+# 13.1, 2026-12) still serves; it needs no candidate, as apt has nothing to fetch for it.
+installed_toolkits() {
+  { dpkg-query -W -f='${Package} ${db:Status-Status}\n' 'cuda-toolkit-*' 2>/dev/null || true; } |
+    awk '$2 == "installed" && $1 ~ /^cuda-toolkit-[0-9]+-[0-9]+$/ { print $1 }'
+}
+
+# What the pick chooses among: what NVIDIA's repository supplies, and what is already installed.
+wsl_toolkit_candidates() { { nvidia_toolkits; installed_toolkits; } | sort -u; }
+
 # Package names on stdin; prints the newest cuda-toolkit-X-Y at or below the ceiling $1.
 cuda_toolkit_pick() {
   local name best='' best_version='' version
@@ -893,10 +903,14 @@ install_wsl_cuda() {
   ceiling=$(wsl_cuda_ceiling) || fail "$WSL_LIB/nvidia-smi reports no CUDA Version; no CUDA toolkit installed."
   [[ $(dpkg --print-architecture) == amd64 ]] || fail 'CUDA setup here targets amd64.'
   add_nvidia_repo
-  pkg=$(nvidia_toolkits | cuda_toolkit_pick "$ceiling") ||
-    fail "NVIDIA's ubuntu2604 repository offers no cuda-toolkit-X-Y at or below the Windows driver's CUDA $ceiling."
-  printf 'The Windows driver supports CUDA %s: installing %s, toolkit only.\n' "$ceiling" "$pkg"
-  as_root apt-get install -y "$pkg"
+  pkg=$(wsl_toolkit_candidates | cuda_toolkit_pick "$ceiling") ||
+    fail "No cuda-toolkit-X-Y installed or offered by NVIDIA's ubuntu2604 repository at or below the Windows driver's CUDA $ceiling."
+  if [[ $(dpkg-query -W -f='${db:Status-Status}' "$pkg" 2>/dev/null) == installed ]]; then
+    printf 'The Windows driver supports CUDA %s: %s is installed, toolkit only.\n' "$ceiling" "$pkg"
+  else
+    printf 'The Windows driver supports CUDA %s: installing %s, toolkit only.\n' "$ceiling" "$pkg"
+    as_root apt-get install -y "$pkg"
+  fi
   # A newer toolkit left from a higher ceiling (a driver rollback) may own /usr/local/cuda.
   local home=/usr/local/cuda-${pkg#cuda-toolkit-}
   home=${home%-*}.${home##*-}

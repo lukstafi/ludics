@@ -260,8 +260,9 @@ It differs from the native setup in three ways:
   `nvidia-smi` and `libcuda.so.1` come from `/usr/lib/wsl/lib`, and no Linux driver package is
   ever installed (NVIDIA's CUDA on WSL guide forbids one in the guest). The root stage reads the ceiling from
   `nvidia-smi`'s `CUDA Version` and registers NVIDIA's `ubuntu2604` repository. It then installs
-  the newest `cuda-toolkit-X-Y` that repository supplies (`apt-cache madison`) at or below that
-  ceiling. A guest no NVIDIA GPU reaches
+  the newest `cuda-toolkit-X-Y` at or below that ceiling, among those the repository supplies
+  (`apt-cache madison`) and those already installed (the repository drops old releases: by
+  2026-12 it no longer offered the 13.1 elite-nv-wsl runs). An installed pick is kept as it is. A guest no NVIDIA GPU reaches
   gets no toolkit. After a Windows driver update or rollback, rerun the root stage: it adds the
   toolkit the new ceiling allows, points `/usr/local/cuda` at it, and removes none. The generated `env.sh` appends `/usr/lib/wsl/lib` to `PATH`, so
   `nvidia-smi` is found over SSH too.
