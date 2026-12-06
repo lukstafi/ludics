@@ -330,7 +330,7 @@ class AgyCache(unittest.TestCase):
         (bin_dir / 'ssh').chmod(0o755)
         self.env = dict(os.environ, PATH=f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
                         FAKE_HOMES=str(self.root / 'homes'), HOME=str(self.root / 'homes' / 'here'),
-                        ISSUE_WAVE_STATE='$HOME/.local/state/issue-wave', FLEET_LOCAL_BOX='here')
+                        ISSUE_WAVE_STATE='$HOME/.local/state/issue-wave', FLEET_LOCAL_BOX='here', FLEET_BOXES='here far gone slow')
 
     def write(self, path, entries):
         path.parent.mkdir(parents=True, exist_ok=True)
