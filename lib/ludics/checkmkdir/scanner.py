@@ -27,7 +27,10 @@ refused, and the reviewed escape (3) is the answer, not a wider grammar:
      neither. The annotation and the rest of its line are never read as a site, and an annotation
      that admits no site, or that has no reason, is itself refused. In Python an annotation is
      read from a comment token or from a string's evaluated text (an interpolation is no reason),
-     never from the raw line around it; a source line a docstring touches holds none.
+     never from the raw line around it, and from a string line only when it stands on its own
+     source line (an escaped newline folds the lines after it onto the string's last source line,
+     where an annotation would sit beside sites above it); a source line a docstring touches holds
+     none.
 
 Whole files are skipped, never judged, only as TEST FIXTURES: a basename ``test-*`` or ``test_*``,
 or a path under ``lib/ludics/tests/``; and this scanner's own package, whose strings describe
@@ -184,11 +187,14 @@ class _Judge:
         if reason is not None and row not in self.quiet_rows and not _valid(self.annotations.get(row)):
             self.annotations[row] = reason
 
-    def add(self, row: int, col: int, text: str, following: list[str] | None = None) -> None:
+    def add(self, row: int, col: int, text: str, following: list[str] | None = None, *,
+            exact: bool = True) -> None:
         """Shell text starting at ``row``/``col`` of the file; a whole-line comment is dropped.
         ``following``: the next logical lines of the same Python string, which an escaped newline
-        can keep on this source row."""
-        self.note_annotation(row, text)
+        can keep on this source row. ``exact``: ``row`` is this text's own source line, not one an
+        escaped newline folded it onto -- only then can an annotation in it admit a site."""
+        if exact:
+            self.note_annotation(row, text)
         if _is_comment(text):
             return
         text = _code(text)
@@ -338,5 +344,6 @@ def scan_python(path: str, text: str) -> FileResult:
         col = opened.end() if opened else col
         parts = body.split("\n")
         for k, part in enumerate(parts):
-            judge.add(min(start + k, end), col if k == 0 else 0, part, parts[k + 1:k + 1 + NOCLOBBER_WINDOW])
+            judge.add(min(start + k, end), col if k == 0 else 0, part, parts[k + 1:k + 1 + NOCLOBBER_WINDOW],
+                      exact=start + k <= end)
     return judge.close()

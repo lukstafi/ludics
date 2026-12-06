@@ -260,6 +260,13 @@ class PythonStrings(unittest.TestCase):
         self.assertEqual((res.admitted, len(res.findings)), (0, 2))
         res = python("reason = ''\ncmd = f'mkdir lock # mkdir-not-a-claim: {reason}'\n")
         self.assertEqual((res.admitted, len(res.findings)), (0, 2))
+        # An annotation an escaped newline folds onto the mkdir's source row admits nothing (round 4);
+        # the same text as a raw multi-line string refuses too, and an annotation above still admits.
+        for text in ('cmd = "mkdir lock\\n# mkdir-not-a-claim: private scratch"\n',
+                     'cmd = """mkdir lock\n# mkdir-not-a-claim: private scratch"""\n'):
+            with self.subTest(text=text):
+                self.assertEqual(python(text).admitted, 0)
+        self.assertEqual(python('cmd = """\n# mkdir-not-a-claim: private scratch\nmkdir lock"""\n').admitted, 1)
         # Controls: a worded reason in the string, or a Python comment, admits.
         self.assertEqual(python("cmd = 'mkdir lock # mkdir-not-a-claim: private scratch'; retries = 3\n").admitted, 1)
         self.assertEqual(python("cmd = 'mkdir lock'  # mkdir-not-a-claim: private scratch\n").admitted, 1)
