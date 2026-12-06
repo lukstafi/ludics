@@ -65,10 +65,14 @@
 
 set -euo pipefail
 
-ROOT=$(cd "$(dirname "$0")/.." && pwd -P)
+# This script's directory, physically and with CDPATH off: an inherited CDPATH makes `cd` print
+# the directory it found, and the capture then holds two lines. ROOT is its parent, taken as a
+# string so a checkout name ending in a newline is not cut by a second command substitution.
+HERE=$(CDPATH= cd "$(dirname "$0")" && pwd -P)
+ROOT=${HERE%/*}
 # The annotations are printed through the one escaping helper (scripts/gh-annotation.sh, #1541).
 # shellcheck source=scripts/gh-annotation.sh
-source "$ROOT/scripts/gh-annotation.sh" || exit 2
+source "$HERE/gh-annotation.sh" || exit 2
 
 case "${1:-}" in
 -h | --help)
@@ -137,7 +141,7 @@ for f in "${files[@]}"; do
   # gh_error_lines writes the annotation, escaped (#1541).
   display=$f
   case "$f" in "$ROOT"/*) display=${f#"$ROOT"/} ;; esac
-  if refusals=$(awk '
+  awk '
     # THE TEXT THIS SCANNER READS is the file with three things taken out, because none of them is
     # shell this file executes: a comment (it is where the resolution gets explained, and naming
     # the variable there is not a use), the CONTENTS of a single-quoted run, and a heredoc body.
@@ -861,8 +865,7 @@ for f in "${files[@]}"; do
       refuse(FNR, "a `mktemp -d` into $" nm " whose next command, at line " u ", is not its resolution: mktemp answers with the path as the environment spells it, and on macOS /var and /tmp are symlinks into /private, so this is a second spelling of a directory every `pwd -P` in the repository names differently — an assertion comparing it against a script'"'"'s output stops matching in silence, and a \"must NOT appear\" one then passes over anything. The guard asks for the two lines adjacent rather than searching for a resolution below: put `" nm "=$(CDPATH= cd \"$" nm "\" && pwd -P)` directly under it, or build the template on a directory this file already resolved")
     }
     END { exit bad ? 1 : 0 }
-  ' "$f" "$f"); then :; else rc=1; fi
-  gh_error_lines "$display" <<<"$refusals"
+  ' "$f" "$f" | gh_error_lines "$display" || rc=1
 done
 
 if [ "$rc" -ne 0 ]; then

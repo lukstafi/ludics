@@ -29,10 +29,11 @@ TMP=$(mktemp -d "${TMPDIR:-/tmp}/check-jq-shapes-test.XXXXXX") || exit 1
 # ones phrased as "this must NOT appear" then pass over anything.
 TMP=$(cd "$TMP" && pwd -P) || exit 1
 trap 'rm -rf "$TMP"' EXIT
-# $TMP as an annotation's `file=` property spells it: scripts/gh-annotation.sh escapes `%`, `:` and
-# `,` there, so an assertion reading an absolute $TMP path back out of an annotation compares
-# against this, escaped here independently of the helper (#1541).
-TMP_PROP=$(printf '%s' "$TMP" | sed -e 's/%/%25/g' -e 's/:/%3A/g' -e 's/,/%2C/g')
+# $TMP as an annotation's `file=` property spells it (`%`, CR, LF, `:` and `,` escaped), for the
+# assertions that read an absolute $TMP path back out of an annotation (#1541). Escaped by the
+# helper itself, in a subshell: the environment's TMPDIR can hold any of the five, and the
+# fixed-path fixtures below are the helper's independent expectations.
+TMP_PROP=$(source "$HERE/gh-annotation.sh" && gh_escape_property "$TMP")
 
 pass=0
 fail=0
@@ -394,6 +395,13 @@ if grep -qF -- "::error file=$TMP_PROP/bad_no_test.sh," <<<"$out"; then
 else
   ko "a file passed by a path outside the checkout must be annotated as given -- $out"
 fi
+
+# The guard finds its helper from its own directory, and an inherited CDPATH must not move that:
+# invoked by a relative path from the checkout root with `CDPATH=.`, a bare `cd` prints the
+# directory it found, and a capture of `cd ... && pwd -P` then holds two lines -- the helper's
+# path with them was no file, and the guard exited 2 before reading its argument (#1541's review).
+expect "an inherited CDPATH does not move the guard's helper lookup" 1 "::error file=$TMP_PROP/bad_no_test.sh" -- \
+  bash -c 'cd "$1" && CDPATH=. exec scripts/check-jq-shapes.sh "$2"' _ "$ROOT" "$TMP/bad_no_test.sh"
 
 # A path GitHub would split. The annotation is a workflow command whose properties are separated
 # by `,` and closed by `:`, so a raw `a,b%c.sh` annotates a file named `.../a` and hands GitHub a

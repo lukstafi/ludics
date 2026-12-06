@@ -78,10 +78,14 @@
 
 set -euo pipefail
 
-ROOT=$(cd "$(dirname "$0")/.." && pwd -P)
+# This script's directory, physically and with CDPATH off: an inherited CDPATH makes `cd` print
+# the directory it found, and the capture then holds two lines. ROOT is its parent, taken as a
+# string so a checkout name ending in a newline is not cut by a second command substitution.
+HERE=$(CDPATH= cd "$(dirname "$0")" && pwd -P)
+ROOT=${HERE%/*}
 # The annotations are printed through the one escaping helper (scripts/gh-annotation.sh, #1541).
 # shellcheck source=scripts/gh-annotation.sh
-source "$ROOT/scripts/gh-annotation.sh" || exit 2
+source "$HERE/gh-annotation.sh" || exit 2
 
 case "${1:-}" in
 -h | --help)

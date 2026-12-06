@@ -57,10 +57,14 @@
 
 set -euo pipefail
 
-ROOT=$(cd "$(dirname "$0")/.." && pwd -P)
+# This script's directory, physically and with CDPATH off: an inherited CDPATH makes `cd` print
+# the directory it found, and the capture then holds two lines. ROOT is its parent, taken as a
+# string so a checkout name ending in a newline is not cut by a second command substitution.
+HERE=$(CDPATH= cd "$(dirname "$0")" && pwd -P)
+ROOT=${HERE%/*}
 # The annotations are printed through the one escaping helper (scripts/gh-annotation.sh, #1541).
 # shellcheck source=scripts/gh-annotation.sh
-source "$ROOT/scripts/gh-annotation.sh" || exit 2
+source "$HERE/gh-annotation.sh" || exit 2
 
 case "${1:-}" in
 -h | --help)
@@ -144,7 +148,7 @@ for f in "${files[@]}"; do
   # gh_error_lines writes the annotation, escaped (#1541).
   display=$f
   case "$f" in "$ROOT"/*) display=${f#"$ROOT"/} ;; esac
-  if refusals=$(awk '
+  awk '
     # How many `capture` calls <s> holds. jq allows whitespace between a filter name and its
     # argument list, so `capture ("x")` is the same call; and the leading non-word character
     # keeps a name that merely ENDS in capture (an awk `safe_capture(`, say) out of the count.
@@ -286,8 +290,7 @@ for f in "${files[@]}"; do
       buf[++n] = line
     }
     END { flush(); exit bad ? 1 : 0 }
-  ' "$f"); then :; else rc=1; fi
-  gh_error_lines "$display" <<<"$refusals"
+  ' "$f" | gh_error_lines "$display" || rc=1
 done
 
 if [ "$rc" -ne 0 ]; then
