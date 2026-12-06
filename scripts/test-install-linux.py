@@ -8,7 +8,10 @@ import hashlib
 import os
 from pathlib import Path
 import re
+import shlex
+import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -33,7 +36,8 @@ class BootstrapSafety(unittest.TestCase):
         result = subprocess.run(
             ['bash', '-c', 'source "$1"; cd "$2"; ' + body, 'test', str(SCRIPT), str(self.root)],
             text=True, capture_output=True, stdin=subprocess.DEVNULL)
-        self.assertEqual(result.returncode == 0, success, result.stdout + result.stderr)
+        if success is not None:
+            self.assertEqual(result.returncode == 0, success, result.stdout + result.stderr)
         return result
 
     def test_import_has_no_install_side_effects(self):
@@ -145,9 +149,86 @@ class BootstrapSafety(unittest.TestCase):
                        "echo junk > bad; echo junk > bad.pub; ! key_pair_matches bad bad.pub; "
                        "ssh-keygen -q -t ed25519 -N '' -f other; ! key_pair_matches good other.pub")
 
+    # The installer calls private_key_mode_ok as a condition (`|| fail`), where errexit is off
+    # inside it; these call it the same way. A bare `! private_key_mode_ok k` mid-body asserts
+    # nothing, since errexit ignores a `!` command, and only the body's last status counts.
+    KEY_MODE = ('admitted() { if private_key_mode_ok "$1"; then :; else return 1; fi; }; '
+                'refused() { if private_key_mode_ok "$1"; then return 1; fi; }; ')
+
     def test_private_key_mode_ok_refuses_a_key_others_can_read(self):
-        self.run_shell("touch k; chmod 600 k; private_key_mode_ok k; chmod 400 k; private_key_mode_ok k; "
-                       "chmod 644 k; ! private_key_mode_ok k; chmod 640 k; ! private_key_mode_ok k")
+        self.run_shell(self.KEY_MODE + "touch k; chmod 600 k; admitted k; chmod 400 k; admitted k; "
+                       "chmod 644 k; refused k; chmod 640 k; refused k")
+
+    # A fake `ls` (a shell function, ahead of PATH) prints $LND for -lnd and $LNDE for -lnde, if
+    # set, and returns $LND_RC / $LNDE_RC (default 0) apart from what it printed, so a failed listing
+    # can still print an admissible line. It logs each mode flag it is called with, so every listing
+    # shape #933 names is tested on every platform and the log proves the fake answered.
+    FAKE_LS = ('ls() { printf "%s\\n" "$1" >> calls; case $1 in '
+               '-lnd) [ -z "${LND+x}" ] || printf "%s\\n" "$LND"; return "${LND_RC:-0}" ;; '
+               '-lnde) [ -z "${LNDE+x}" ] || printf "%s\\n" "$LNDE"; return "${LNDE_RC:-0}" ;; '
+               '*) return 2 ;; esac; }; ')
+
+    def fake_mode_ok(self, mode, admitted, acl=None, calls='-lnd\n', rcs=''):
+        line = mode + ' 1 501 20 0 Dec  6 10:00 k'
+        lnde = '' if acl is None else 'LNDE=' + shlex.quote(line + acl) + '; '
+        self.run_shell(rcs + 'LND=' + shlex.quote(line) + '; ' + lnde + self.FAKE_LS + self.KEY_MODE
+                       + ('admitted k' if admitted else 'refused k'))
+        self.assertEqual((self.root / 'calls').read_text(), calls, mode)
+        (self.root / 'calls').unlink()
+
+    def test_private_key_mode_ok_admits_0600_and_0400_with_no_acl_marker(self):
+        for mode in ('-rw-------', '-r--------', '-rw-------.', '-r--------.'):
+            self.fake_mode_ok(mode, True)
+        # xattr-only: BSD's @ passes once ls -lnde adds no ACL entry to the line.
+        for mode in ('-rw-------@', '-r--------@'):
+            self.fake_mode_ok(mode, True, acl='', calls='-lnd\n-lnde\n')
+
+    def test_private_key_mode_ok_refuses_an_acl_or_a_readable_mode_behind_any_marker(self):
+        for mode in ('-rw-r--r--', '-rw-r--r--@', '-rw-r--r--.', '-rw-r--r--+', '-rw-r-----@',
+                     '-rw-------+', '-r--------+', '-rw-------*', '-rw-------@+', '-rwx------',
+                     '-rw-------@.', 'lrwxrwxrwx', 'drw-------'):
+            self.fake_mode_ok(mode, False)
+        # A failed listing refuses, with no ACL read, even when it printed an admissible line.
+        self.fake_mode_ok('-rw-------', False, rcs='LND_RC=1; ')
+        self.run_shell(self.FAKE_LS + self.KEY_MODE + 'refused k')
+        self.assertEqual((self.root / 'calls').read_text(), '-lnd\n')
+        (self.root / 'calls').unlink()
+        # xattr plus ACL: BSD shows @ over +, and -e adds the entry, so the listings differ.
+        self.fake_mode_ok('-rw-------@', False, acl='\n 0: group:everyone allow read',
+                          calls='-lnd\n-lnde\n')
+        # An ACL listing that fails refuses too, even when it repeats the first listing exactly.
+        self.fake_mode_ok('-rw-------@', False, acl='', calls='-lnd\n-lnde\n', rcs='LNDE_RC=1; ')
+        self.fake_mode_ok('-rw-------@', False, calls='-lnd\n-lnde\n', rcs='LNDE_RC=1; ')
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'BSD ls, xattr and chmod +a')
+    def test_private_key_mode_ok_on_real_macos_xattr_and_acl_files(self):
+        # BSD's /bin/ls, for the probes and the function alike: a GNU ls ahead on PATH shows no @.
+        self.run_shell(
+            self.KEY_MODE + 'ls() { /bin/ls "$@"; }; ' + "touch k; chmod 600 k; xattr -w org.ludics.test 1 k; ls -lnd k | grep -q '^-rw-------@ '; "
+            "admitted k; chmod 644 k; refused k; chmod 600 k; "
+            "chmod +a 'everyone allow read' k; ls -lnd k | grep -q '^-rw-------@ '; refused k; "
+            "chmod -N k; admitted k")
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'BSD ls, xattr and chmod +a')
+    def test_private_key_mode_ok_on_a_real_macos_acl_only_file(self):
+        # Explicit ACL with no xattr: + must show, so this never repeats the xattr-plus-ACL case.
+        # Skipped where macOS keeps an attribute of its own on the file that xattr -c cannot clear.
+        sh = self.KEY_MODE + 'ls() { /bin/ls "$@"; }; '
+        if self.run_shell(sh + "touch a; chmod 600 a; xattr -c a; ls -lnd a | grep -q '^-rw------- '",
+                          success=None).returncode:
+            self.skipTest('an extended attribute xattr -c cannot clear')
+        self.run_shell(sh + "chmod +a 'everyone allow read' a; ls -lnd a | grep -q '^-rw-------+ '; "
+                       "refused a; chmod -N a; admitted a")
+
+    @unittest.skipUnless(shutil.which('setfacl'), 'POSIX ACL tools')
+    def test_private_key_mode_ok_on_a_real_posix_acl_file(self):
+        if self.run_shell('touch k; setfacl -m u:0:r k', success=None).returncode:
+            self.skipTest('no ACL support on this file system')
+        # chmod 600 sets the ACL mask to ---. GNU ls shows +, refused; an ls that shows an SELinux
+        # `.` over the + gets the documented admission (the mask leaves the ACL no access).
+        self.run_shell(self.KEY_MODE + 'chmod 600 k; m=$(ls -lnd k); case "${m%% *}" in '
+                       '-rw-------+) refused k ;; -rw-------.) admitted k ;; *) exit 1 ;; esac; '
+                       'setfacl -b k; admitted k')
 
     def test_private_fingerprint_ignores_the_sibling_public_key(self):
         self.run_shell("scratch=$PWD; ssh-keygen -q -t ed25519 -N pw -f a; ssh-keygen -q -t ed25519 -N '' -f b; "

@@ -110,8 +110,24 @@ private_fingerprint() {
 }
 
 # OpenSSH ignores a private key with any group or other permission; private_fingerprint's 0600
-# copy cannot see the original's mode, so it is read here (`ls -ln`, GNU and BSD alike).
-private_key_mode_ok() { case "$(ls -ln "$1" 2>/dev/null)" in "-rw------- "*|"-r-------- "*) ;; *) return 1 ;; esac; }
+# copy cannot see the original's mode, so it is read here (`ls -lnd`, GNU and BSD alike).
+# Mode boundary (#933), a fail-closed allowlist on the mode field: 0600 or 0400 with no marker,
+# GNU's `.` (an SELinux context only: GNU shows `+` over `.` when an ACL exists too), or BSD's
+# `@` (extended attributes, which macOS adds to files on its own). BSD shows `@` over `+`, so `@`
+# also needs an identical `ls -lnde` listing (-e adds the ACL entries). Any other mode or marker
+# refuses, `+` (an ACL, which may let others read the key) among them, as does an unreadable
+# listing or ACL; no ACL entry or xattr is interpreted. stat's mode bits alone would admit an ACL.
+# `.` needs no ACL probe: a Linux POSIX ACL's named entries are capped by its mask, which the group
+# bits show, so a 0600 or 0400 mode grants no one else access even where an ls shows `.` over `+`.
+private_key_mode_ok() {
+  local line acl
+  line=$(ls -lnd -- "$1" 2>/dev/null) || return 1
+  case "${line%% *}" in
+    -rw-------|-r--------|-rw-------.|-r--------.) ;;
+    -rw-------@|-r--------@) acl=$(ls -lnde -- "$1" 2>/dev/null) && [[ $acl == "$line" ]] || return 1 ;;
+    *) return 1 ;;
+  esac
+}
 
 # Both halves fingerprint, and to the same key: two failed reads are two empty strings, which
 # would otherwise compare equal.
@@ -917,7 +933,7 @@ main() {
     fi
     [[ -f $HOME/.ssh/id_ed25519 && -f $HOME/.ssh/id_ed25519.pub ]] || fail 'Need both halves of ~/.ssh/id_ed25519; configure your existing key manually.'
     private_key_mode_ok "$HOME/.ssh/id_ed25519" ||
-      fail 'OpenSSH ignores a private key others can read: chmod 600 ~/.ssh/id_ed25519, then rerun.'
+      fail 'Others may read ~/.ssh/id_ed25519 (OpenSSH ignores a private key with group or other permission): chmod 600 it and remove any ACL on it (setfacl -b; macOS: chmod -N), then rerun.'
     key_pair_matches "$HOME/.ssh/id_ed25519" "$HOME/.ssh/id_ed25519.pub" ||
       fail 'The public key ~/.ssh/id_ed25519.pub does not match its private key; configure your existing key manually.'
     printf 'For a passphrase-protected key, load ssh-agent before running unattended workers.\n'
