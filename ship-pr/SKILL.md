@@ -992,30 +992,34 @@ comparison after a failure, the hosts and clones it needs (a full clone on a POS
 statuses, and where each attempt's logs are kept (`log_dir` in its receipt). What is yours:
 
 - **A refused build is yours to fix.** When the refusal says the failure is the merge's own (the
-  base alone passes, fails differently, or either build printed nothing to name; the merge's
-  lines the base's output lacks are shown as `+` lines, which is where to look), no flag goes
-  over it: merge the base in, fix the clash, push (for a silent build, make the command say what
-  failed). When it says the failure is the base's, only `--override` goes over it (*The
+  base alone passes, or fails differently; the merge's lines the base's output lacks are shown as
+  `+` lines, which is where to look), no flag goes over it: merge the base in, fix the clash,
+  push. When either build printed nothing to name, no flag goes over it either, and there is no
+  clash identified yet: make the command say what failed, push, and merge again. When it says the
+  failure is the base's, only `--override` goes over it (*The
   override*); without it, that merge waits for the base's fix. A red shared on a refreshed base
   needs a fresh override reason citing the new base SHA and failure.
 - **A plan's `unadmitted` refusal** (a build that owes a run it does not make, #1218) is not
   overridable: record or waive what it names, then merge again.
 - **An overrun** (exit 4) says whether a re-run will likely repeat it; when it says so, raise
   `timeout` on the default branch instead of re-running (`prreview/buildhistory.py`).
-- **Running elsewhere:** `merge -C <clone>` names the clone the build uses, for a `merge` started
-  outside it (a `bg-run.sh spawn`). The default branch's copy of the config judges every PR, its
-  own included (`merge` prints a `NOTE` saying which copy judged it).
+- **Running elsewhere:** `pr-review.sh merge -C <clone> owner/name#<n>` names the clone the build
+  uses, for a `merge` started outside it (a `bg-run.sh spawn`); the PR is still named by
+  `owner/name#<n>`, never by the clone. The default branch's copy of the config judges every PR, so
+  a PR that adds or changes the file is not judged by its own copy (`mergebuild.py`'s THE CONFIG
+  NOTE says when `merge` prints a `NOTE` about it).
 - **Trying a config change:** `pr-review.sh merge-build --base <rev> --head <rev> --config <file>`
   (or `--repo owner/name` for the default branch's copy) in a full clone holding both commits runs
   the build step as `merge` would, merging nothing (`prreview/mergedry.py`). A config change's
   negative control is that run on a pair the config must refuse.
-- **Rolling a config out to a fleet:** an older `pr-review.sh` refuses a newer line (`trigger
-  always`, `lease fleet`) with exit 2 where it reads the config, and reads none on a merge where
-  one side changed nothing, so it lands that merge UNBUILT: add a line only once every merging
-  box's skills checkout has it (#936). `trigger always` makes the build the repository's merge gate; such a repository
+- **Rolling a config out to a fleet:** add a line only once every merging box's skills checkout
+  has its reader. A reader older than `trigger always` refuses the config with exit 2 on a merge
+  whose two sides both changed something, but reads no config on one where a side changed
+  nothing, so it lands that merge UNBUILT (#936). A reader that has `trigger always` but not
+  `lease fleet` reads the config on every merge and refuses the unknown line with exit 2. `trigger always` makes the build the repository's merge gate; such a repository
   may move to a schedule the `pull_request` jobs that command covers, and keeps per PR the jobs it
-  does not (another platform, a clean-room install). Before enabling `lease fleet` (which
-  serializes the final checks and merge calls across boxes; `merge.py`'s MERGE LEASE), drain any
+  does not (another platform, a clean-room install). `lease fleet` goes only alongside `trigger
+  always`. Before enabling it (it serializes the final checks and merge calls across boxes; `merge.py`'s MERGE LEASE), drain any
   in-flight merges and enable it only once `pr-review.sh lease-preflight <owner/repo>` passes
   across every merging box: it also refuses a box that rejects the line, is unreachable, or
   resolves a different anchor, and boxes on different anchors do not serialize
