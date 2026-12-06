@@ -329,6 +329,8 @@ class Shards(unittest.TestCase):
                     return self.loadTestsFromTestCase(FixtureCase)
                 if name == "missing":
                     return super().loadTestsFromName("absent_shard_fixture_module")
+                if name == "passing":
+                    return unittest.TestSuite([Case("test_passes")])
                 return self.loadTestsFromTestCase(Case)
 
         output = io.StringIO()
@@ -351,6 +353,68 @@ class Shards(unittest.TestCase):
                 mock.patch.object(shards.time, "monotonic", side_effect=[1, 1.5]), \
                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             self.assertTrue(shards.run_modules(["last"]).wasSuccessful())
+
+    def test_run_modules_prints_its_failing_test_summary(self):
+        """#1536: a run is delimited on unittest's stream and ends with its failing tests, sorted,
+        each with its exception's class, on one line; a passing run ends with none."""
+
+        class Err(Exception):
+            pass
+
+        class Case(unittest.TestCase):
+            def test_fails(self):
+                self.fail("no")
+
+            def test_errs(self):
+                raise Err("no")
+
+            def test_sub(self):
+                for case in ("a", "b\nc"):
+                    with self.subTest(case=case):
+                        self.assertEqual(case, "a")
+
+            @unittest.expectedFailure
+            def test_unexpected(self):
+                pass
+
+            def test_passes(self):
+                pass
+
+        class Loader(unittest.TestLoader):
+            def loadTestsFromName(self, name, module=None):
+                if name == "missing":
+                    return super().loadTestsFromName("absent_shard_fixture_module")
+                if name == "passing":
+                    return unittest.TestSuite([Case("test_passes")])
+                return self.loadTestsFromTestCase(Case)
+
+        stderr = io.StringIO()
+        with mock.patch.object(shards.unittest, "TestLoader", Loader), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(stderr):
+            self.assertFalse(shards.run_modules(["case", "missing"]).wasSuccessful())
+        lines = stderr.getvalue().splitlines()
+        self.assertEqual(lines[0], "run-python-tests.py: unittest run begins")
+        prefix = "run-python-tests.py: failing test: "
+        case = f"{__name__}.Shards.test_run_modules_prints_its_failing_test_summary.<locals>.Case"
+        err = f"{__name__}.Shards.test_run_modules_prints_its_failing_test_summary.<locals>.Err"
+        self.assertEqual(lines[-6:], [
+            f"{prefix}ERROR ImportError unittest.loader._FailedTest.absent_shard_fixture_module",
+            f"{prefix}ERROR {err} {case}.test_errs",
+            f"{prefix}FAIL AssertionError {case}.test_fails",
+            f"{prefix}FAIL AssertionError {case}.test_sub (case='b\\\\nc')",
+            f"{prefix}UNEXPECTED-SUCCESS - {case}.test_unexpected",
+            "run-python-tests.py: unittest run ends: 5 failing",
+        ])
+
+        stderr = io.StringIO()
+        with mock.patch.object(shards.unittest, "TestLoader", Loader), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(stderr):
+            self.assertTrue(shards.run_modules(["passing"]).wasSuccessful())
+        lines = stderr.getvalue().splitlines()
+        self.assertEqual((lines[0], lines[-1]), (
+            "run-python-tests.py: unittest run begins", "run-python-tests.py: unittest run ends: 0 failing"))
+        self.assertFalse(any(line.startswith(prefix) for line in lines))
+        self.assertEqual(shards._one_line("a\\b\u2028c\x1c"), "a\\\\b\\u2028c\\x1c")
 
     def test_single_shard(self):
         self.assertEqual(shards.select(["a", "b"], [], "0/1"), ["a", "b"])

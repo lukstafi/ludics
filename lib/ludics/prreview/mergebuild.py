@@ -314,8 +314,9 @@ are the merge's (THE COMMAND'S CONTRACT), so a command that picks its tiers by w
 changed picks the same ones. Its verdict:
 
   passed                    the failure is the merge's own: refused (exit 1), as before.
-  failed the same way       the same exit status, and every failing-check identity and remaining
-                            literal line from the merge's log is in the base's:
+  failed the same way       the same exit status, and every failing-test and failing-check
+                            identity and remaining literal line from the merge's log is in the
+                            base's:
                             the failure is the base's. Without ``--override`` refused (exit 1),
                             saying so and naming the flag; with it, the merge proceeds, and merge
                             announces what it went over with the gate's override, before the call.
@@ -365,9 +366,36 @@ whole-line forms, and every other part of the line still compares:
 When the merge's log holds one of these lines, a "same way" verdict says the timings were masked.
 
 The boundary: no other number is read as a timing, and a near miss (another precision, a
-trailing word, a missing module) compares literally. A change to a test tally, a SKIP line, a
-passing test's report line (a test the PR adds) or a traceback's line number can still cause a
-refusal.
+trailing word, a missing module) compares literally. Outside a closed unittest run (below), a
+change to a test tally, a SKIP line, a passing test's report line or a traceback's line number
+can still cause a refusal.
+
+Python runner reports (closed, #1536). scripts/run-python-tests.py delimits each unittest run it
+makes and ends it with its failing-test summary (that script's docstring), so a PR that adds,
+renames or moves a test can go over a red the base shares. Before either comparison, both logs
+are read for runs, in exactly these whole-line forms:
+
+* ``run-python-tests.py: unittest run begins`` opens a run.
+* ``run-python-tests.py: failing test: <KIND> <class> <id>``, KIND one of ``FAIL``, ``ERROR``,
+  ``UNEXPECTED-SUCCESS``, ``<class>`` one nonspace word and ``<id>`` starting with a nonspace.
+* ``run-python-tests.py: unittest run ends: <N> failing`` (``<N>`` 0, or up to nine digits with no
+  leading zero) closes the run opened before it when exactly the ``<N>`` lines just above it are
+  failing-test lines and the line above those is not one.
+
+A closed run, begin to end, compares as its failing-test lines alone, counted, in a scope no
+literal line shares; nothing else in it is read: unittest's report and tracebacks, the
+``--- <secs>s`` lines and whatever the tests print. Only the first end line after a begin line can
+close it; a run that does not close (the count does not match, the log ends, the run died: the
+tests' watchdog exits 1 and prints no end line) is no run, and its lines compare as before, from
+its begin line on. Outside runs, the runner's shard header ``Python shard <i>/<n>: <M> modules``
+compares with ``<M>`` masked; its shard failure lines and the ``--all`` summary stay literal, so
+a shard that failed only on the merge is a line the base lacks. When the merge's log, read so,
+holds no failing-test line and no nonblank line outside its runs, there is no failure evidence
+to compare, and the comparison refuses as an empty log does (Evidence on each side). The
+boundary: the identity is the test, its outcome and its exception's class, not the message, so
+the same test failing the same exception differently on both sides reads as the same failure,
+as a harness label does; the override's reason names it. A run on one side only (a base before
+#1536) is a failing-test line the other lacks.
 
 Evidence on each side (#1382). An override names what it goes over, so a comparison needs
 something to compare on BOTH sides: each log must hold at least one nonblank line. When the merge
@@ -2050,14 +2078,57 @@ _TIMINGS = (  # Timings (module docstring): (prefix)<secs>(suffix), whole lines 
 )
 
 
+_SHARD_MODULES = re.compile(r"(Python shard [0-9]+/[1-9][0-9]*: )[0-9]+( modules)")  # Python runner reports
+_RUN_BEGINS = re.compile(r"run-python-tests\.py: unittest run begins")
+_RUN_FAILING = re.compile(r"run-python-tests\.py: failing test: (?:FAIL|ERROR|UNEXPECTED-SUCCESS) \S+ \S.*")
+_RUN_ENDS = re.compile(r"run-python-tests\.py: unittest run ends: (0|[1-9][0-9]{0,8}) failing")
+UNITTEST = "unittest"  # the comparison key's scope of a closed run's failing-test line
+
+
 def _literal(line: str) -> tuple[str, str]:
     """A line compared literally, as its comparison key: one of the Timings forms (module
-    docstring) with its wall-clock figure masked, in a scope no plain line shares, else the line."""
+    docstring) with its wall-clock figure masked, in a scope no plain line shares, or the runner's
+    shard header with its module count masked (Python runner reports), else the line."""
     for form in _TIMINGS:
         timed = form.fullmatch(line)
         if timed and (form.groups < 3 or all(part.isidentifier() for part in timed[3].split("."))):
             return "timing", f"{timed[1]}<secs>{timed[2]}"
+    if counted := _SHARD_MODULES.fullmatch(line):
+        return "count", f"{counted[1]}<modules>{counted[2]}"
     return "", line
+
+
+def _runner_scopes(lines: list[str]) -> tuple[list[str], Counter[tuple[str, str]], int]:
+    """Python runner reports (module docstring): the lines outside every closed unittest run, the
+    closed runs' failing-test lines counted, and how many runs closed. A run closes at the first
+    end line after its begin line whose count is the number of failing-test lines just above it;
+    a run that does not close is no run, and its lines stay in the first list."""
+    # The next end line at or after each index, with its count (one backward pass, so a log of
+    # many begin lines that never close is still read in linear time).
+    ends: list[tuple[int, int] | None] = [None] * (len(lines) + 1)
+    for i in range(len(lines) - 1, -1, -1):
+        ending = _RUN_ENDS.fullmatch(lines[i])
+        ends[i] = (i, int(ending[1])) if ending else ends[i + 1]
+    rest: list[str] = []
+    failing: Counter[tuple[str, str]] = Counter()
+    closed = 0
+    at = 0
+    while at < len(lines):
+        if _RUN_BEGINS.fullmatch(lines[at]) and (found := ends[at + 1]) is not None:
+            end, count = found
+            first = end - count  # the failing-test block: lines[first:end], inside the run
+            if (
+                first > at
+                and all(_RUN_FAILING.fullmatch(line) for line in lines[first:end])
+                and (first == at + 1 or not _RUN_FAILING.fullmatch(lines[first - 1]))
+            ):
+                failing.update((UNITTEST, line) for line in lines[first:end])
+                closed += 1
+                at = end + 1
+                continue
+        rest.append(lines[at])
+        at += 1
+    return rest, failing, closed
 
 
 def _silent_sides(mine: list[str], theirs: list[str], base_ref: str) -> str:
@@ -2162,17 +2233,33 @@ def _against_base(
             "cannot be told: a failure gone over must be named. Make the command say what failed, push,",
             "and merge again" + ("; --override goes over only a failure both builds show." if override else "."),
         )
-    elif any(_FAILED_CHECK.fullmatch(line) for line in mine):
-        missing = _failure_evidence(mine) - _failure_evidence(theirs)
+    else:
+        # Python runner reports (module docstring): a closed unittest run is its failing-test lines.
+        mine, failing, runs = _runner_scopes(mine)
+        theirs, their_failing, _ = _runner_scopes(theirs)
+        if not failing and not any(line.strip() for line in mine):
+            cli.say(
+                f"merge build {label}: {base_ref} alone FAILED (exit {base.status}) after {base.took}s, not comparable:"
+                f" the merge's build printed only {runs} passing unittest run(s), so no failure evidence was compared"
+            )
+            fail(
+                1, *plain,
+                f"and the merge's build printed only passing unittest runs, so whether {base_ref} shares the failure",
+                "cannot be told: a failure gone over must be named. Make the command say what failed, push,",
+                "and merge again" + ("; --override goes over only a failure both builds show." if override else "."),
+            )
+        if any(_FAILED_CHECK.fullmatch(line) for line in mine):
+            missing = _failure_evidence(mine) + failing - (_failure_evidence(theirs) + their_failing)
+            evidence = "every failing check and remaining comparison line of the merge's output in its own"
+            differs = "line(s) of the merge's failure evidence are"
+        else:
+            missing = Counter(map(_literal, mine)) + failing - (Counter(map(_literal, theirs)) + their_failing)
+            differs = "line(s) of the merge's output are"
         extra_count = missing.total()
         extra = missing.elements()
-        differs = f"{extra_count} line(s) of the merge's failure evidence are not in {base_ref}'s" if extra_count else ""
-        evidence = "every failing check and remaining comparison line of the merge's output in its own"
-    else:
-        missing_lines = Counter(map(_literal, mine)) - Counter(map(_literal, theirs))
-        extra_count = missing_lines.total()
-        extra = missing_lines.elements()
-        differs = f"{extra_count} line(s) of the merge's output are not in {base_ref}'s" if extra_count else ""
+        differs = f"{extra_count} {differs} not in {base_ref}'s" if extra_count else ""
+        if runs:
+            evidence += f", {runs} unittest run(s) read as their failing tests (Python runner reports)"
     if differs:
         cli.say(f"merge build {label}: {base_ref} alone FAILED (exit {base.status}) after {base.took}s, not the same way: {differs}")
         for scope, line in islice(extra, NAMED_LINES):
@@ -2185,8 +2272,11 @@ def _against_base(
             f"and its failure is not only {base_ref}'s ({differs}). Merge {base_ref} in, fix what is the merge's,",
             "push, and merge again" + ("; --override goes over only a failure the base alone shares." if override else "."),
         )
-    if mine and any(_literal(line)[0] == "timing" for line in mine):
+    masked = {_literal(line)[0] for line in mine or ()}
+    if "timing" in masked:
         evidence += ", wall-clock timings masked (Timings)"
+    if "count" in masked:
+        evidence += ", shard module counts masked (Python runner reports)"
     cli.say(
         f"merge build {label}: {base_ref} alone FAILED the same way (exit {rc}, {evidence}) after {base.took}s:"
         " the failure is the base's"

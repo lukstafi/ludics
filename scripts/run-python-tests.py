@@ -32,6 +32,17 @@ Elapsed lines measure each loaded module suite with a monotonic clock, including
 fixture transitions performed there by unittest. A module's final class/module
 teardown is counted in the next module's line, and the last module's in none.
 Imports/load_tests are not timed.
+
+Failing-test summary (#1536): every unittest run (--shard, or each --all child via --modules)
+is delimited on unittest's stream, stderr, for ship-pr's merge build, which compares a red
+the base shares by it (lib/ludics/prreview/mergebuild.py, THE BASE ALONE):
+  run-python-tests.py: unittest run begins                 (before loading)
+  run-python-tests.py: failing test: <KIND> <class> <id>   (sorted, one per failure)
+  run-python-tests.py: unittest run ends: <N> failing      (N = the lines just above)
+KIND is FAIL, ERROR or UNEXPECTED-SUCCESS (what makes wasSuccessful() false); <class> is the
+exception's class (module-qualified outside builtins; "-" for an unexpected success); <id> is
+test.id(), a subtest's with its parameters. Both are one line: backslashes doubled, other
+unprintable characters escaped. A run that dies (the tests' watchdog) prints no end line.
 """
 
 import argparse
@@ -263,7 +274,59 @@ class TimedModule(unittest.TestSuite):
             print(f"--- {time.monotonic() - started:.3f}s: {self.name}", flush=True)
 
 
+RUN_BEGINS = "run-python-tests.py: unittest run begins"
+FAILING_TEST = "run-python-tests.py: failing test: "
+RUN_ENDS = "run-python-tests.py: unittest run ends: {} failing"
+
+
+def _one_line(text: str) -> str:
+    """``text`` on one physical line: a backslash doubled, any other unprintable character escaped."""
+    return "".join(
+        "\\\\" if char == "\\" else char if char.isprintable() else char.encode("unicode_escape").decode("ascii")
+        for char in text
+    )
+
+
+class _Outcomes(unittest.TextTestResult):
+    """unittest's verbose result, remembering each failure's exception class (the run's summary)."""
+
+    def __init__(self, *args: Any, **kwargs: Any):
+        super().__init__(*args, **kwargs)
+        self.classes: dict[tuple[str, int], list[str]] = {}
+
+    def _note(self, kind: str, test: Any, err: Any) -> None:
+        cls = err[0]
+        name = cls.__qualname__ if cls.__module__ == "builtins" else f"{cls.__module__}.{cls.__qualname__}"
+        self.classes.setdefault((kind, id(test)), []).append(name)
+
+    def addFailure(self, test, err):
+        super().addFailure(test, err)
+        self._note("FAIL", test, err)
+
+    def addError(self, test, err):
+        super().addError(test, err)
+        self._note("ERROR", test, err)
+
+    def addSubTest(self, test, subtest, err):
+        super().addSubTest(test, subtest, err)
+        if err is not None:
+            self._note("FAIL" if issubclass(err[0], test.failureException) else "ERROR", subtest, err)
+
+    def summary(self) -> list[str]:
+        """The failing-test lines: one per entry of failures, errors and unexpected successes."""
+        lines = []
+        for kind, entries in (("FAIL", self.failures), ("ERROR", self.errors)):
+            for test, _ in entries:
+                names = self.classes.get((kind, id(test))) or ["-"]
+                lines.append(f"{FAILING_TEST}{kind} {_one_line(names.pop(0))} {_one_line(test.id())}")
+        lines.extend(f"{FAILING_TEST}UNEXPECTED-SUCCESS - {_one_line(test.id())}" for test in self.unexpectedSuccesses)
+        return sorted(lines)
+
+
 def run_modules(selected: list[str]):
+    # The run's report is delimited for a reader of the log (the module docstring's summary):
+    # the begin line precedes loading, so a failed import is inside, as an ERROR.
+    print(RUN_BEGINS, file=sys.stderr, flush=True)
     loader = unittest.TestLoader()
     # Load every module before running any, just as loadTestsFromNames did before
     # timing. Keep one outer suite/result so module/class fixtures and errors retain
@@ -272,7 +335,12 @@ def run_modules(selected: list[str]):
     suite = unittest.TestSuite(
         TimedModule(name, tests) for name, tests in zip(selected, loaded, strict=True)
     )
-    return unittest.TextTestRunner(verbosity=2).run(suite)
+    result = unittest.TextTestRunner(verbosity=2, resultclass=_Outcomes).run(suite)
+    summary = result.summary()
+    for line in summary:
+        print(line, file=sys.stderr)
+    print(RUN_ENDS.format(len(summary)), file=sys.stderr, flush=True)
+    return result
 
 
 def load_cuts(path: Path) -> list[str]:

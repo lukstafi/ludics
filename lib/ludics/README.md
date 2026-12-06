@@ -805,6 +805,15 @@ figure of three whole-line forms: run-python-tests.py's `--- <secs>s: <module>`,
 so a test the PR adds (its own report line, a larger tally) still refuses an override. On launch
 base `3aee092d`, the shared unittest-failure case is refused, naming the three timing lines.
 
+Agent notes (wave-20261206-ludics, t1536; refs #1536). `scripts/run-python-tests.py` delimits
+each unittest run and ends it with its failing tests (kind, exception class, test id), and the
+base-alone comparison reads a closed run as those lines alone, so a PR that adds, renames or moves
+a test, or adds a test module (`Python shard i/n: <M> modules` is masked), goes over the same
+failing test. A run that does not close (a dead shard, a count that does not match) compares
+literally, and the runner's shard failure lines stay literal. The failure message is not read.
+On launch base `9c7e269a` (with the new runner), the added-test and added-module cases are refused
+and a merge log of passing runs alone is gone over.
+
 ## Checking
 
 Placement recovery (#1133, #1160): `wave launch` reads a caller-named JSON result file,
