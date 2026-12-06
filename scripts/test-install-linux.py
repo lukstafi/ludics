@@ -380,10 +380,13 @@ class BootstrapSafety(unittest.TestCase):
         self.run_shell('WSL_LIB=$PWD/none wsl_cuda_ceiling', False)
 
     def test_wsl_cuda_installs_the_toolkit_under_the_ceiling_and_no_driver(self):
-        self.run_shell(self.RECORD + self.FAKE_SMI + self.APT_CACHE + 'install_wsl_cuda')
+        # /usr/local/cuda still points at a newer toolkit (a driver rollback): it is moved back.
+        self.run_shell(self.RECORD + self.FAKE_SMI + self.APT_CACHE +
+                       'mkdir cuda-13.5; ln -s cuda-13.5 cuda; CUDA_LINK=$PWD/cuda; install_wsl_cuda')
         calls = self.calls_text()
         self.assertIn('cuda-keyring_1.1-1_all.deb', calls)
         self.assertIn('sudo apt-get install -y cuda-toolkit-13-1\n', calls)
+        self.assertIn('sudo update-alternatives --set cuda /usr/local/cuda-13.1\n', calls)
         self.assertLess(calls.index('sudo dpkg -i'), calls.index('apt-cache pkgnames cuda-toolkit-'))
         for driver in ('ubuntu-drivers', 'cuda-drivers', 'nvidia-driver', 'install -y cuda-toolkit\n', 'linux-headers'):
             self.assertNotIn(driver, calls)
@@ -399,15 +402,18 @@ class BootstrapSafety(unittest.TestCase):
     def test_wsl_root_only_refuses_a_native_box_and_a_user_before_any_package_step(self):
         native = self.run_shell(self.RECORD + self.NATIVE_KERNEL + self.INTEROP + 'wsl_root_only', False)
         self.assertIn("a WSL guest's root stage", native.stderr)
+        if os.geteuid() == 0:
+            self.skipTest('as root the simulated guest would pass the root check and reach apt')
         user = self.run_shell(self.RECORD + self.WSL_KERNEL + self.INTEROP + 'WSL_DISTRO_NAME=Ubuntu wsl_root_only', False)
         self.assertIn('Run the root stage as root: wsl.exe -d Ubuntu -u root -- bash ', user.stderr)
         self.run_shell(self.RECORD + self.WSL_KERNEL + self.INTEROP + 'wsl_root_only extra', False)
         self.assertEqual(self.calls_text(), '')
 
-    # dpkg-query answers "ii " (installed) for every package but $MISSING; JQ_DEST holds a binary
-    # whose sum the test pins, as the jq cases do.
-    ROOT_STAGE = ('dpkg-query() { [ "${@: -1}" = "${MISSING-}" ] || printf "ii "; }; '
-                  'printf "jq\\n" > jq; JQ_DEST=$PWD/jq; JQ_SHA256_amd64=$(sha256_of jq); ')
+    # dpkg-query reports every package but $MISSING installed and held ("hi " to an abbreviated
+    # status); JQ_DEST holds a binary whose sum the test pins, as the jq cases do. No GPU and no
+    # systemd unless a case adds them.
+    ROOT_STAGE = ('dpkg-query() { [ "${@: -1}" = "${MISSING-}" ] || case $2 in *Status-Status*) printf installed ;; *) printf "hi " ;; esac; }; '
+                  'printf "jq\\n" > jq; JQ_DEST=$PWD/jq; JQ_SHA256_amd64=$(sha256_of jq); WSL_LIB=$PWD/none; SYSTEMD_RUN=$PWD/none; ')
 
     def test_system_stage_in_wsl_checks_the_root_stage_and_never_sudoes(self):
         found = self.run_shell(self.RECORD + self.ROOT_STAGE + 'system_stage wsl')
@@ -418,6 +424,18 @@ class BootstrapSafety(unittest.TestCase):
             self.assertIn('wsl.exe -d Ubuntu -u root -- bash ', refused.stderr)
         unpinned = self.run_shell(self.RECORD + self.ROOT_STAGE + 'JQ_SHA256_amd64=0; system_stage wsl', False)
         self.assertIn('missing: jq 1.8.2 at ' + str(self.root / 'jq'), unpinned.stderr)
+        self.assertEqual(self.calls_text(), '')
+
+    def test_system_stage_in_wsl_wants_the_toolkit_under_the_ceiling_and_sshd(self):
+        gpu = self.RECORD + self.ROOT_STAGE + self.FAKE_SMI + 'mkdir -p cuda-13.1 cuda-13.5; CUDA_LINK=$PWD/cuda; '
+        self.run_shell(gpu + 'ln -s cuda-13.1 cuda; system_stage wsl')
+        for link in ('ln -s cuda-13.5 cuda', ':'):
+            refused = self.run_shell(gpu + 'rm -f cuda; %s; system_stage wsl' % link, False)
+            self.assertIn("missing: a CUDA toolkit at or below the Windows driver's 13.2 at " + str(self.root / 'cuda'), refused.stderr)
+        sshd = self.RECORD + self.ROOT_STAGE + 'mkdir -p systemd; SYSTEMD_RUN=$PWD/systemd; '
+        self.run_shell(sshd + 'systemctl() { [ "${@: -1}" = ssh.socket ]; }; system_stage wsl')
+        refused = self.run_shell(sshd + 'systemctl() { return 3; }; system_stage wsl', False)
+        self.assertIn('missing: a running sshd.', refused.stderr)
         self.assertEqual(self.calls_text(), '')
 
     def test_system_stage_natively_installs_the_apt_set_and_jq_through_sudo(self):
@@ -709,7 +727,7 @@ if __name__ == '__main__':
         self.run_shell('bench_torch_spec none', False)
 
     def test_bench_gpu_detect_reads_the_display_devices(self):
-        stub = 'lspci() { printf "%s\\n" "$@" "${DEV[@]}"; }; '
+        stub = 'export FLEET_OSRELEASE=$PWD/none; lspci() { printf "%s\\n" "$@" "${DEV[@]}"; }; '
         rog = ('00:02.0 VGA compatible controller: Intel Corporation Arrow Lake-S',
                '02:00.0 VGA compatible controller: NVIDIA Corporation GB205M')
         cases = [(rog, 'nvidia'),
@@ -720,6 +738,10 @@ if __name__ == '__main__':
             self.assertEqual(self.run_shell(body).stdout, gpu + '\n')
         both = stub + 'DEV=("01:00.0 VGA: NVIDIA Corporation" "02:00.0 VGA: Advanced Micro Devices"); bench_gpu_detect'
         self.run_shell(both, False)
+        # A WSL guest's lspci lists Microsoft's adapter; its GPU is the Windows driver's nvidia-smi.
+        wsl = (self.WSL_KERNEL + self.INTEROP + 'lspci() { echo "3D controller: Microsoft Corporation Basic Render Driver"; }; ')
+        self.assertEqual(self.run_shell(wsl + self.FAKE_SMI + 'bench_gpu_detect').stdout, 'nvidia\n')
+        self.assertEqual(self.run_shell(wsl + 'WSL_LIB=$PWD/none; bench_gpu_detect').stdout, 'cpu\n')
         gfx = self.run_shell('rocminfo() { printf "  Name:   AMD Ryzen AI Max\\n  Name:   gfx1151\\n  Name:   amdgcn-amd-amdhsa--gfx1151\\n"; }; bench_amd_gfx')
         self.assertEqual(gfx.stdout, 'gfx1151\n')
 

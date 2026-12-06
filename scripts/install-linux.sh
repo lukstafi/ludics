@@ -435,6 +435,11 @@ bench_torch_spec() {
 # than guessed (name one: --bench-venv nvidia|amd|cpu).
 bench_gpu_detect() {
   local devices nvidia='' amd=''
+  # A WSL guest's lspci shows Microsoft's virtual adapter; its GPU is the Windows driver's.
+  if in_wsl; then
+    if [[ -x $WSL_LIB/nvidia-smi ]]; then printf 'nvidia\n'; else printf 'cpu\n'; fi
+    return
+  fi
   devices=$(lspci 2>/dev/null | grep -Ei 'VGA|3D|Display') || devices=''
   [[ $devices != *NVIDIA* ]] || nvidia=1
   [[ $devices != *'Advanced Micro Devices'* && $devices != *AMD/ATI* ]] || amd=1
@@ -801,6 +806,8 @@ add_nvidia_repo() {
 # Detection fails closed: WSL is a microsoft kernel (osrelease) that WSL's interop registration
 # or WSL_DISTRO_NAME confirms; a microsoft kernel neither confirms is refused, any other is native.
 WSL_LIB=${FLEET_WSL_LIB:-/usr/lib/wsl/lib}
+CUDA_LINK=${FLEET_CUDA_LINK:-/usr/local/cuda}
+SYSTEMD_RUN=${FLEET_SYSTEMD_RUN:-/run/systemd/system}
 # The native OCANNL stage installs these through sudo; the guest's root stage installs them first.
 WSL_ROOT_PACKAGES=(gcc-aarch64-linux-gnu)
 
@@ -876,15 +883,38 @@ install_wsl_cuda() {
     fail "NVIDIA's ubuntu2604 repository offers no cuda-toolkit-X-Y at or below the Windows driver's CUDA $ceiling."
   printf 'The Windows driver supports CUDA %s: installing %s, toolkit only.\n' "$ceiling" "$pkg"
   as_root apt-get install -y "$pkg"
+  # A newer toolkit left from a higher ceiling (a driver rollback) may own /usr/local/cuda.
+  local home=/usr/local/cuda-${pkg#cuda-toolkit-}
+  home=${home%-*}.${home##*-}
+  if [[ $(readlink -f "$CUDA_LINK") != "$home" ]]; then as_root update-alternatives --set cuda "$home"; fi
 }
 
-# What the root stage leaves for the user's run to find: one line per missing piece.
+# The version of the toolkit /usr/local/cuda resolves to, X.Y.
+cuda_link_version() {
+  local target
+  target=$(readlink -f "$CUDA_LINK") || return 1
+  [[ $target =~ /cuda-([0-9]+\.[0-9]+)$ ]] || return 1
+  printf '%s\n' "${BASH_REMATCH[1]}"
+}
+
+# What the root stage leaves for the user's run to find: one line per missing piece. The state is
+# read, not a marker, so a guest set up by hand passes once it matches.
 wsl_root_missing() {
-  local p
+  local p ceiling version
   for p in software-properties-common "${APT_PACKAGES[@]}" "${WSL_ROOT_PACKAGES[@]}"; do
-    [[ $(dpkg-query -W -f='${db:Status-Abbrev}' "$p" 2>/dev/null) == ii* ]] || printf '%s\n' "$p"
+    [[ $(dpkg-query -W -f='${db:Status-Status}' "$p" 2>/dev/null) == installed ]] || printf '%s\n' "$p"
   done
   jq_pinned || printf 'jq %s at %s\n' "$JQ_VERSION" "$JQ_DEST"
+  if [[ -x $WSL_LIB/nvidia-smi ]]; then
+    if ! ceiling=$(wsl_cuda_ceiling); then
+      printf 'a CUDA Version from %s/nvidia-smi\n' "$WSL_LIB"
+    elif ! version=$(cuda_link_version) || ! version_le "$version" "$ceiling"; then
+      printf 'a CUDA toolkit at or below the Windows driver'\''s %s at %s\n' "$ceiling" "$CUDA_LINK"
+    fi
+  fi
+  if [[ -d $SYSTEMD_RUN ]] && ! systemctl is-active --quiet ssh && ! systemctl is-active --quiet ssh.socket; then
+    printf 'a running sshd\n'
+  fi
 }
 
 # The guest's root stage, non-interactive, from Windows (or any shell that reaches wsl.exe):
@@ -903,7 +933,7 @@ wsl_root_only() {
   install_packages "${WSL_ROOT_PACKAGES[@]}"
   install_jq
   install_wsl_cuda
-  if [[ -d /run/systemd/system ]]; then
+  if [[ -d $SYSTEMD_RUN ]]; then
     systemctl enable --now ssh
   else
     printf 'WARNING: systemd is not running in this guest, so sshd was not enabled: set [boot] systemd=true in /etc/wsl.conf, wsl --shutdown, and rerun.\n'
