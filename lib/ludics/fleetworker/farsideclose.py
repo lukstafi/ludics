@@ -31,8 +31,9 @@ THE GATES, in order; the first that fails keeps the worktree, and says why.
   - The row is done: its ``state`` is a done word (``takeover.DONE_STATES``). An unreadable or live
     state keeps it. A worktree a not-done row also names is kept: its ``agent_host`` with
     ``worktree`` or one of its placements (``board.row_placements``), compared by prep's one key
-    (``board.place_key``: fleet name, NFC, ``//`` collapsed, ``normpath``, case-folded), and a live
-    path holding a ``..`` keeps every worktree on its box. So is every worktree while a not-done
+    (``board.place_key``, whose closed list is ``board.py``'s THE KEY'S BOUNDARY), and a live path
+    holding a ``..`` component (split at ``/``; at ``/`` and ``\\`` for a drive-letter path) keeps
+    every worktree on its box. So is every worktree while a not-done
     row is unconverted (WHAT IT READS).
   - No outstanding reservation refers to it: no record short of ``concluded`` is named by the row's
     ``standing`` or ``requests``, or carries the row's ``worker`` in this wave, or has this box as its
@@ -373,8 +374,13 @@ def judge(cfg: Config, box: str, path: str) -> tuple[str, str]:
 
 
 def dotted(path: str) -> bool:
-    """A path with a ``..`` component, which no lexical key can place (a symlink may stand before it)."""
-    return ".." in re.split(r"[/\\]", path)
+    """A path with a ``..`` component, which no lexical key can place (a symlink may stand before it):
+    split at ``/`` alone for a POSIX path (a backslash is a filename character there), at ``/`` and
+    ``\\`` for a drive-letter one."""
+    return ".." in (re.split(r"[/\\]", path) if DRIVE.match(path) else path.split("/"))
+
+
+DRIVE = re.compile(r"[A-Za-z]:[/\\]")
 
 
 def shown(text: str) -> str:

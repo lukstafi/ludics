@@ -40,11 +40,21 @@ string to split. ``set`` takes the reserved pair ``placements=<JSON array>``, wh
 into the array (so no write erases one another writer recorded), or ``replace_placements=<JSON
 array>``, which states the whole array (``[]``: none) and retires a row's pre-#1558 ``farside``
 text; it refuses the old key ``farside``. ``placements_field`` is the one near-side emitter of the
-union, for ``wave prep`` and ``wave launch`` alike; a coordinator adding a worktree by hand writes
+union, for ``wave prep`` and ``wave launch`` alike (and of launch's ``drop_placements`` of a
+prepared leg it could not reserve); a coordinator adding a worktree by hand writes
 the same pair, for example ``'placements=[{"box": "rog", "path": "/home/u/repo-worktrees/w-1-gpu"}]'``,
 and repairs or corrects a row with ``replace_placements``. ``place_key`` is the one comparison of
 two placements (prep's collision check and farside-close's live-row gate), and ``row_placements``
 the one reading of a row's worktrees for it: its ``agent_host`` with ``worktree``, and its array.
+
+THE KEY'S BOUNDARY, a closed list. Two placements name one directory for ``place_key`` exactly when
+their boxes have one fleet name (``transport.fleet_name``: ``local`` is this box) and their paths
+are equal after these steps, and no others: Unicode NFC; leading slashes collapsed to one;
+``os.path.normpath`` (a trailing ``/``, a doubled ``/``, a ``.``, a lexical ``..``); ``str.casefold``
+(a case-insensitive volume). Past it, deliberately: a symlink or a hard link (nothing is
+``realpath``-ed, most paths being another box's), a ``..`` through a symlink (farside-close keeps a
+live row's whole box for it instead), Windows separators and short names, firmlinks and any other
+alias a filesystem keeps. A spelling outside the list compares unequal.
 ``record_placement`` is assign's internal writer: the store unions a requested host/checkout
 into the unique worker row's array under the lease lock (boardstore.py's placement contract).
 ``forget_row`` is ``wave unprep``'s: the store removes a task's row only while it is the given
@@ -138,12 +148,14 @@ def row_placements(row: Any) -> list[tuple[str, str]]:
     return ([(host, worktree)] if host and worktree else []) + boardstore.placements_of(row)
 
 
-def placements_field(pairs: list[tuple[str, str]]) -> str:
-    """THE PLACEMENTS' one emitter (the header): the ``placements=<JSON array>`` pair a ``board set``
-    word carries, each pair through the store's own constructor first (ValueError on a pair outside
-    its shape)."""
+def placements_field(pairs: list[tuple[str, str]], key: str = "placements") -> str:
+    """THE PLACEMENTS' one emitter (the header): the ``<key>=<JSON array>`` pair a ``board set`` word
+    carries (``placements``, or launch's ``drop_placements``), each pair through the store's own
+    constructor first (ValueError on a pair outside its shape)."""
+    if key not in boardstore.PLACEMENT_PAIRS:
+        raise ValueError(f"{key} is no reserved placements pair")
     placed = boardstore.placements_ok([{"box": box, "path": path} for box, path in pairs])
-    return "placements=" + json.dumps(placed, ensure_ascii=False, separators=(",", ":"))
+    return f"{key}=" + json.dumps(placed, ensure_ascii=False, separators=(",", ":"))
 
 
 def fields_of(words: list[str], action: str) -> list[list[str]]:

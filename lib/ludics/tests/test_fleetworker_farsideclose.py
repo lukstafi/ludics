@@ -646,6 +646,12 @@ class Near(unittest.TestCase):
         dots = self.row("t2", [("rog", "/link/../elsewhere")], state="reviewing")
         self.assertIn("names a path with .. on rog", self.held([merged, dots])[0])
         self.assertEqual(self.held([self.row("t1", [("mac", "/srv/team wt")]), dots])[0], "")
+        # A backslash is a filename character in a POSIX path: no ``..`` component there, so nothing is held for
+        # it; in a drive-letter path it is a separator.
+        backslash = self.row("t2", [("rog", "/srv/build\\..\\cache")], state="reviewing")
+        self.assertEqual(self.held([merged, backslash])[0], "")
+        windows = self.row("t2", [("rog", "C:\\src\\..\\other")], state="reviewing")
+        self.assertIn("names a path with .. on rog", self.held([merged, windows])[0])
         # A done row's own worktree protects nothing, and a merely similar path is no other spelling.
         for other in (self.row("t2", [("rog", "/srv/team wt")]), self.row("t2", [("rog", "/srv/team wt2")], state="reviewing"),
                       self.row("t2", [("mac", "/srv/team wt")], state="reviewing")):

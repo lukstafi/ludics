@@ -31,11 +31,12 @@ as ``registry.py``'s header states it for the registry; any other word is the pa
         ``new_row`` is true, when it joins the table's end (#1114: a task typed wrong, ``2032`` for
         ``t2032``, made an empty second row each time); the refusal names the nearest task the
         board has. ``new_row`` on a task that has its row is no refusal, as ``create`` is none on
-        a board that exists. Two pairs are reserved, each a JSON array validated whole before anything
-        is written (THE PLACEMENTS, below): ``placements`` UNIONS its pairs into the row's
-        placements, and ``replace_placements`` REPLACES them and removes the row's legacy
-        ``farside`` field in the same write; a set names at most one of the two. The key ``farside``
-        refuses: far-side worktrees are placements now (ludics#1558).
+        a board that exists. Three pairs are reserved, each a JSON array validated whole before
+        anything is written (THE PLACEMENTS, below): ``placements`` UNIONS its pairs into the row's
+        placements, ``drop_placements`` REMOVES those exact pairs (before the union, when a set names
+        both), and ``replace_placements`` REPLACES them all and removes the row's legacy ``farside``
+        field in the same write, named alone. The key ``farside`` refuses: far-side worktrees are
+        placements now (ludics#1558).
         A write of ``planner`` or ``planner_effort`` takes the existing paired row's
         ``plan_dir`` as a guard: give the same value in the write. Changing the directory
         or setting a mode other than ``paired`` or ``paired+critique`` clears the planner fields.
@@ -166,8 +167,11 @@ reader's question (farside-close's allowlist), and how two spellings name one di
 UNIONS, so no writer can erase a pair another recorded: ``set``'s ``placements=<JSON array>`` (prep
 and launch, between which an assignment may land) and ``placement`` (assign) alike. The one
 replacement is a deliberate statement of the whole list, ``set``'s ``replace_placements=<JSON
-array>`` (``[]``: none), a coordinator's repair or correction. No placement is ever encoded in a
-string again: those two pairs are the one text form, decoded here.
+array>`` (``[]``: none), a coordinator's repair or correction. The one removal is ``set``'s
+``drop_placements=<JSON array>`` of exact pairs: launch's, for a prepared leg whose reservation
+failed, so nothing it never made stays a cleanup target (only that task's own leg has that path).
+No placement is ever encoded in a string again: those three pairs are the one text form, decoded
+here.
 
 How rows written before ludics#1558 read: their far-side worktrees were one ``farside`` field,
 whitespace-joined ``<box>:<path>`` words, which no verb splits any more. ``legacy_farside`` is the
@@ -559,7 +563,7 @@ def payload_word(word: str) -> str:
 # THE PLACEMENTS (the header): a path absolute as registry.py's THE CHECKOUT reads one.
 ABSOLUTE = re.compile(r"/|[A-Za-z]:[/\\]")
 PLACEMENT_KEYS = frozenset({"box", "path"})
-PLACEMENT_PAIRS = ("placements", "replace_placements")  # set's reserved pairs: union, replacement
+PLACEMENT_PAIRS = ("placements", "replace_placements", "drop_placements")  # set's reserved pairs: union, replacement, removal
 
 
 def placement_ok(box: Any, path: Any) -> tuple[str, str]:
@@ -986,6 +990,7 @@ def main(argv: list[str]) -> None:
                 refuse("launch_id is recorded by board spawned, not board set")
             named = [key for key, _ in pairs]
             placed: list[dict[str, str]] | None = None
+            dropped: list[dict[str, str]] = []
             replacing = False
             if action == "set":  # THE PLACEMENTS (the header): the reserved pairs, decoded and judged whole first
                 if "farside" in named:
@@ -993,17 +998,21 @@ def main(argv: list[str]) -> None:
                            " placements=[{\"box\": <box>, \"path\": <path>}, ...] to add, or replace_placements=[...]"
                            " to state the whole list, not farside; nothing written")
                 given = [(key, value) for key, value in pairs if key in PLACEMENT_PAIRS]
-                if len(given) > 1:
-                    refuse("a set names at most one of placements and replace_placements, once; nothing written")
-                if given:
-                    key, value = given[0]
+                given_keys = [key for key, _ in given]
+                if len(set(given_keys)) < len(given_keys) or ("replace_placements" in given_keys and len(given_keys) > 1):
+                    refuse("a set names each of placements and drop_placements at most once, and replace_placements"
+                           " alone; nothing written")
+                for key, value in given:
                     try:
                         decoded: Any = json.loads(value)
                     except json.JSONDecodeError as exc:
                         refuse(f"{key} is not JSON ({exc}); nothing written")
-                    placed = placements_ok(decoded)
-                    replacing = key == "replace_placements"
-                    pairs = [(k, v) for k, v in pairs if k not in PLACEMENT_PAIRS]
+                    if key == "drop_placements":
+                        dropped = placements_ok(decoded)
+                    else:
+                        placed = placements_ok(decoded)
+                        replacing = key == "replace_placements"
+                pairs = [(k, v) for k, v in pairs if k not in PLACEMENT_PAIRS]
             tasks = cast(list[Doc], doc["tasks"])
             row: Doc | None = next((entry for entry in tasks if entry["task"] == task), None)
             if row is None:
@@ -1049,8 +1058,9 @@ def main(argv: list[str]) -> None:
             if placed is not None and replacing:
                 row["placements"] = placed
                 fields.pop("farside", None)  # THE PLACEMENTS: a row's list, stated whole, retires the old text
-            elif placed is not None:
-                row["placements"] = placements_ok([*cast(list[Any], row.get("placements", [])), *placed])
+            elif placed is not None or dropped:
+                kept = [entry for entry in cast(list[dict[str, str]], row.get("placements", [])) if entry not in dropped]
+                row["placements"] = placements_ok([*kept, *(placed or [])])
             if created:
                 for key in COUNTERS:
                     fields.setdefault(key, "0")  # THE COUNTERS START AT ZERO (the header)
