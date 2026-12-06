@@ -75,7 +75,8 @@
 # scripts/test-preflight.sh pins the table to the job: every guard is a step of it, and every
 # step of it is a guard or one of the steps above. It pins each trigger's lib/ part too: a trigger
 # matches every file of the static import closure of the lib/ code its guard runs (the guard's own
-# module, and each lib/ module the trigger names), read by scripts/guard-import-closure.py (#1540).
+# module, the `-m` entry point of each shim the trigger names, and each lib/ module it names), read
+# by scripts/guard-import-closure.py (#1540).
 #
 # MISSING TOOLS. Without --require-tools a step whose interpreter is absent is SKIPped by name and
 # does not fail the run: pwsh is on neither fleet mac, and a preflight that goes red for a tool

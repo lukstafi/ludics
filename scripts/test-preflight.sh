@@ -1451,6 +1451,17 @@ if [ "$t1540" != "$live_table" ]; then
 else
   ko "the #1540 control removed nothing: the routines guard's trigger no longer names lib/ludics/fleetworker/* as this file expects"
 fi
+# A trigger that keeps every checker module but the entry point check-prompts.sh runs: no module
+# imports __main__.py, so only the shim's `-m` word makes it a root (local review).
+no_main=$(git -C "$ROOT" ls-files -- 'lib/ludics/checkprompts/*' | grep -v '/__main__\.py$' | tr '\n' ' ')
+t_main=$(awk -F'\t' -v l="$no_main" 'BEGIN { OFS = "\t" } $1 == "routines-fixtures" { sub(/lib\/ludics\/checkprompts\/\*/, l, $3) } { print }' <<<"$live_table")
+if [ "$t_main" != "$live_table" ]; then
+  expect "...and so is one that names every checker module but the entry point check-prompts.sh runs" \
+    1 'FAIL: routines-fixtures: lib/ludics/checkprompts/__main__.py, run by scripts/check-prompts.sh as -m ludics.checkprompts, is not matched by its trigger' \
+    -- closure_judge "$ROOT" "$t_main"
+else
+  ko "the entry-point control replaced nothing: the routines guard's trigger no longer names lib/ludics/checkprompts/* as this file expects"
+fi
 # The grammar, on a scratch package: a function-local relative import, `from <package> import
 # <submodule>`, and the packages enclosing a root, which the import system runs first.
 C="$TMP/closure"
@@ -1461,6 +1472,8 @@ mkdir -p "$C/lib/ludics/tests" "$C/lib/ludics/pkg"
 printf 'import os\n\n\ndef helper() -> None:\n    from . import b\n' >"$C/lib/ludics/tests/test_a.py"
 printf 'from ludics.pkg import c\n' >"$C/lib/ludics/tests/b.py"
 printf 'X = 1\n' >"$C/lib/ludics/pkg/c.py"
+printf 'from ludics.pkg import c\n' >"$C/lib/ludics/pkg/__main__.py"
+printf '#!/usr/bin/env bash\nexec scripts/py -m ludics.pkg "$@"\n' >"$C/run.sh"
 if git -C "$C" init -q >/dev/null 2>&1 && git -C "$C" add -A; then
   narrow=$(printf 'g\tlib/ludics/tests/test_a.py\tlib/ludics/tests/*\nquiet\tlib/ludics/pkg/c.py\t')
   expect_line "a planted import the trigger does not match is refused, through a function-local relative import" \
@@ -1470,11 +1483,18 @@ if git -C "$C" init -q >/dev/null 2>&1 && git -C "$C" add -A; then
     1 'FAIL: g: lib/ludics/pkg/__init__.py, imported by lib/ludics/tests/b.py, is not matched by its trigger' \
     -- closure_judge "$C" "$narrow"
   expect_line "...and the package enclosing the guard's own module" \
-    1 'FAIL: g: lib/ludics/__init__.py, imported by lib/ludics/tests/test_a.py, is not matched by its trigger' \
+    1 'FAIL: g: lib/ludics/__init__.py, a package enclosing lib/ludics/tests/test_a.py, is not matched by its trigger' \
     -- closure_judge "$C" "$narrow"
   expect_line "...with a guard of no file trigger left unjudged, as preflight leaves it to --guards all" \
-    0 'PASS: g: 6 files of its import closure, all matched by its trigger' \
+    0 'PASS: g: 7 files of its import closure, all matched by its trigger' \
     -- closure_judge "$C" "$(printf 'g\tlib/ludics/tests/test_a.py\tlib/ludics/__init__.py lib/ludics/tests/* lib/ludics/pkg/*\nquiet\tlib/ludics/pkg/c.py\t')"
+  expect_line "a shim the trigger names makes the module it runs as \`-m\` a root, which no import reaches" \
+    1 'FAIL: s: lib/ludics/pkg/__main__.py, run by run.sh as -m ludics.pkg, is not matched by its trigger' \
+    -- closure_judge "$C" "$(printf 's\trun.sh\trun.sh lib/ludics/__init__.py lib/ludics/pkg/__init__.py lib/ludics/pkg/c.py')"
+  printf 'def scratch(:\n' >"$C/lib/ludics/pkg/scratch.py"
+  expect "an untracked module the trigger matches is no root, as preflight's scope holds no untracked file" \
+    0 'PASS: all: ' -- closure_judge "$C" "$(printf 'all\tlib/ludics/tests/test_a.py\tlib/*')"
+  rm -f "$C/lib/ludics/pkg/scratch.py"
   printf 'def broken(:\n' >"$C/lib/ludics/pkg/c.py"
   expect "a file of the closure that does not parse is a refusal, not a pass" \
     2 'lib/ludics/pkg/c.py: cannot be read as Python' -- closure_judge "$C" "$narrow"

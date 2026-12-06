@@ -9,40 +9,52 @@ test_checkprompts_cli` to the second prompt suite, nobody widened its trigger, a
 fix. This reads the table (`name<TAB>command<TAB>trigger` per line, as `preflight.sh guards`
 prints it) and refuses a trigger that does not match every file of its guard's closure.
 
-ROOTS. A guard's roots are its command when that is a module under lib/ (run as `scripts/py -m
-unittest <module>`), and every lib/**/*.py its own trigger matches: a trigger that names a lib
-module says the suite runs it -- the prompt suites run check-prompts.sh, whose package is in their
-trigger -- so that module's imports are the suite's inputs too. A guard with an empty trigger has
-no file trigger by design (it runs under --guards all or by name) and is not judged.
+ROOTS. A guard's roots are
+  - its command, when that is a module under lib/ (run as `scripts/py -m unittest <module>`);
+  - the file `-m <module>` runs (a package's `__main__.py`, or the module), for each `-m ludics...`
+    word in a tracked `*.sh` its trigger matches: a trigger names a shim because the suite runs it
+    -- the prompt suites run check-prompts.sh, which runs `-m ludics.checkprompts` -- so the entry
+    point is a root whether or not the trigger also names it (a comment's `-m ludics.x` counts
+    too: over-reading costs a wider trigger, under-reading a skipped guard);
+  - every lib/**/*.py its trigger matches: a trigger that names a lib module says the suite runs
+    it, so that module's imports are the suite's inputs too.
+The last two read tracked files present on disk, as preflight's scope does: an untracked scratch
+module is no root, and a deleted one not yet staged is gone. A guard with an empty trigger has no
+file trigger by design (it runs under --guards all or by name) and is not judged.
 
 THE CLOSURE is the roots, the `__init__.py` of every package enclosing each of them (the import
 system runs those first), and, repeatedly, every file of the `ludics` package that a file already
-in it imports.
+in it imports. A static closure cannot tell which branch a suite reaches, so a lazy import counts
+for every guard whose roots hold it: the routines guard owes check-prompts' brief-template imports
+though its fixtures never load that check, the price of a pin that cannot skip a reachable one.
 
 BOUNDARY: what this reads, and nothing else --
   - `import ludics...` and `from ludics... import X` statements, absolute or relative, anywhere in
     a file's syntax tree (a function-local import, such as check-prompts' lazy brief-template
     import, counts: it runs when its branch does); `X` counts as a module when lib/ holds one by
     that name, and the module and each package above it resolve to the file lib/ holds for them;
+  - the `-m ludics...` words of the shims named above, read as text, with no shell parsing;
   - names outside the `ludics` package (the standard library: the rewrite imports nothing else).
-It does NOT read: a dynamic import (importlib, `__import__`; lib/ has none today), a subprocess a
-suite starts other than through a lib module its trigger names, or a non-Python input (a
-SKILL.md, a live script a suite reads) -- those stay the table's hand-kept part, which
-scripts/test-preflight.sh's behaviour cases hold. A file that does not parse is a refusal (exit
-2), not a pass.
+It does NOT read: a dynamic import (importlib, `__import__`; lib/ has none today), a script one
+shim runs through another, a `-m` in anything but a tracked `*.sh` the trigger matches, or a
+non-Python input (a SKILL.md, a live script a suite reads) -- those stay the table's hand-kept
+part, which scripts/test-preflight.sh's behaviour cases hold. A file that does not parse is a
+refusal (exit 2), not a pass.
 
 MATCHING is git's: the trigger's pathspecs go to `git ls-files` in DIR (which must be a git work
 tree), with the pathspec-mode variables unset as preflight.sh unsets them, so a `*` crosses `/`
 here exactly as it does when preflight decides a guard is due.
 
 Exit 0 when every closure is covered, printing one line per judged guard; 1 naming each uncovered
-file, the guard and the file that imports it; 2 on a usage error, a table line that is not three
-fields, a file that does not parse, or a DIR git cannot list.
+file, its guard and how it came in (its importer, or its root's reason); 2 on a usage error, a
+table line that is not three fields, a file that does not parse, a shim's `-m` module lib/ does
+not hold, or a DIR git cannot list.
 """
 
 import argparse
 import ast
 import os
+import re
 import subprocess
 import sys
 from collections import deque
@@ -75,15 +87,31 @@ def read_table(text: str) -> list[Guard]:
     return guards
 
 
-def git_ls(root: str, specs: tuple[str, ...]) -> set[str]:
+def git_ls(root: str, specs: tuple[str, ...], *, others: bool) -> set[str]:
+    """The paths `specs` match in `root`: tracked ones, and with `others` untracked ones too."""
     env = {k: v for k, v in os.environ.items() if k not in PATHSPEC_VARS}
+    which = ["--cached", "--others", "--exclude-standard"] if others else ["--cached"]
     done = subprocess.run(
-        ["git", "-C", root, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", *specs],
+        ["git", "-C", root, "ls-files", "-z", *which, "--", *specs],
         env=env, capture_output=True, check=False,
     )
     if done.returncode != 0:
-        raise Refusal(f"git ls-files failed in {root}: {done.stderr.decode(errors='replace').strip()}")
-    return {p for p in done.stdout.decode().split("\0") if p}
+        raise Refusal(f"git ls-files failed in {root}: {os.fsdecode(done.stderr).strip()}")
+    # fsdecode, not decode: a tracked name that is not UTF-8 is a name like any other here.
+    return {os.fsdecode(p) for p in done.stdout.split(b"\0") if p}
+
+
+ENTRY = re.compile(r"(?<![\w.-])-m[ \t]+(ludics(?:\.[A-Za-z_][A-Za-z0-9_]*)*)(?![\w.])")
+
+
+def entry_modules(root: str, script: str) -> list[str]:
+    """The `ludics` modules shell script `script` runs as `-m <module>`."""
+    try:
+        with open(os.path.join(root, script), "rb") as f:
+            text = os.fsdecode(f.read())
+    except OSError as e:
+        raise Refusal(f"{script}: cannot be read: {e}") from e
+    return sorted(set(ENTRY.findall(text)))
 
 
 class Closure:
@@ -138,23 +166,28 @@ class Closure:
         self.parsed[path] = files
         return files
 
-    def of(self, roots: list[str]) -> dict[str, str]:
-        """Every file of the closure, mapped to the file that brought it in ('' for a root)."""
+    def entry_file(self, dotted: str) -> str | None:
+        """The file `python -m <dotted>` runs: a package's __main__.py, or the module itself."""
+        main = "lib/" + dotted.replace(".", "/") + "/__main__.py"
+        if os.path.isfile(os.path.join(self.root, main)):
+            return main
+        return self.module_file(dotted)
+
+    def of(self, roots: list[tuple[str, str]]) -> dict[str, str]:
+        """Every file of the closure, mapped to how it came in: its root's reason, or its importer."""
         # Breadth first from the roots in order, so a file is reported as imported by the file
         # nearest a root that imports it, and the report does not change with the walk's order.
         found: dict[str, str] = {}
-        todo: deque[tuple[str, str]] = deque()
-        for root in roots:
-            todo.append((root, ""))
-        for root in roots:
+        todo: deque[tuple[str, str]] = deque(roots)
+        for root, _ in roots:
             dotted = ".".join(PurePosixPath(root).relative_to("lib").with_suffix("").parts)
-            todo.extend((package, root) for package in self.with_packages(dotted)[:-1])
+            todo.extend((package, f"a package enclosing {root}") for package in self.with_packages(dotted)[:-1])
         while todo:
-            path, by = todo.popleft()
+            path, how = todo.popleft()
             if path in found:
                 continue
-            found[path] = by
-            todo.extend((f, path) for f in sorted(self.imports(path)) if f not in found)
+            found[path] = how
+            todo.extend((f, f"imported by {path}") for f in sorted(self.imports(path)) if f not in found)
         return found
 
 
@@ -165,19 +198,27 @@ def judge(root: str, guards: list[Guard]) -> tuple[list[str], list[str]]:
     for guard in guards:
         if not guard.trigger:
             continue
-        covered = git_ls(root, guard.trigger)
-        roots = sorted(p for p in covered if p.startswith("lib/") and p.endswith(".py"))
+        covered = git_ls(root, guard.trigger, others=True)
+        tracked = sorted(git_ls(root, guard.trigger, others=False))
+        roots: list[tuple[str, str]] = []
         if guard.command.startswith("lib/") and guard.command.endswith(".py"):
             if not os.path.isfile(os.path.join(root, guard.command)):
                 raise Refusal(f"{guard.name}: its command {guard.command} is not a file in {root}")
-            roots.insert(0, guard.command)
+            roots.append((guard.command, "the guard's own module"))
+        # A deleted file is still tracked until the deletion is staged: only what is on disk counts.
+        on_disk = [p for p in tracked if os.path.isfile(os.path.join(root, p))]
+        for script in (p for p in on_disk if p.endswith(".sh")):
+            for module in entry_modules(root, script):
+                entry = closure.entry_file(module)
+                if entry is None:
+                    raise Refusal(f"{guard.name}: {script} runs -m {module}, which lib/ does not hold")
+                roots.append((entry, f"run by {script} as -m {module}"))
+        roots.extend((p, "named by the trigger") for p in on_disk if p.startswith("lib/") and p.endswith(".py"))
         if not roots:
             continue
         found = closure.of(roots)
         missing = sorted(p for p in found if p not in covered)
-        for path in missing:
-            by = found[path] or "(a root)"
-            uncovered.append(f"{guard.name}: {path}, imported by {by}, is not matched by its trigger")
+        uncovered.extend(f"{guard.name}: {p}, {found[p]}, is not matched by its trigger" for p in missing)
         if not missing:
             passed.append(f"{guard.name}: {len(found)} files of its import closure, all matched by its trigger")
     return passed, uncovered
