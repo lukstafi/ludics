@@ -178,6 +178,12 @@ class ShellSites(unittest.TestCase):
         res = shell('mkdir lock; echo "example # mkdir-not-a-claim: scratch"; mkdir other\n')
         self.assertEqual((where(res), res.admitted), ([(1, 1), (1, 58)], 0))
         self.assertEqual(shell('mkdir "a b" # mkdir-not-a-claim: our scratch\n').admitted, 1)
+        # Round 9: an even backslash run before the quote; no quote parsing is needed to refuse it.
+        res = shell("mkdir lock; printf '%s\\n' \\\\\"example # mkdir-not-a-claim: scratch\"; mkdir other\n")
+        self.assertEqual((len(res.findings), res.admitted), (2, 0))
+        # A quote character after the annotation's start makes it no annotation at all.
+        res = shell("mkdir lock # mkdir-not-a-claim: this run's scratch\n")
+        self.assertEqual((len(res.findings), res.admitted), (1, 0))
         # One line of code between: the block above is not "directly above".
         res = shell('# mkdir-not-a-claim: our own scratch\n:\nmkdir "$d"\n')
         self.assertEqual(where(res), [(1, 1), (3, 1)])
@@ -323,6 +329,8 @@ class Files(unittest.TestCase):
             ("tool", b"#!/usr/bin/env -S python3 -u\n", "python"), ("tool", b"#!/usr/bin/env -u X -- sh\n", "shell"),
             ("tool", b"#!/usr/bin/env -Sbash -e\n", "shell"), ("tool", b"#!/usr/bin/env -u bash perl\n", ""),
             ("tool", b"#!/usr/bin/env -S bash\\_-e\n", "shell"),  # env's own \_ separator (round 8)
+            ("tool", b"#!/usr/bin/env -S -- CHECK_MKDIR=1 bash\n", "shell"),  # assignments after -- (round 9)
+            ("tool", b"#!/usr/bin/env -- A=1 B=2 python3\n", "python"),
         ):
             with self.subTest(path=path, data=data):
                 self.assertEqual(entry.kind_of(path, data), want)

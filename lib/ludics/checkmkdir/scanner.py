@@ -24,8 +24,9 @@ refused, and the reviewed escape (3) is the answer, not a wider grammar:
      line as the ``mkdir`` never counts. A heredoc body line is not told from code.
   3. An escape annotation ``# mkdir-not-a-claim: <reason>`` -- a reviewed site whose ``mkdir`` is
      not the claim -- on the site's line or in the run of whole-line comments directly above it.
-     Its ``#`` starts an unquoted comment (line start or after a blank, outside a quoted word that
-     closes on its line), its reason holds a word of two
+     Its ``#`` is at line start or after a blank, nothing after it on its line is a quote
+     character (``'``, ``"`` or a backtick: a quote that closes after it may have opened before
+     it), and its reason holds a word of two
      letters or more, and it admits ONE site: an annotation over a line with two sites admits
      neither. The annotation and the rest of its line are never read as a site, and an annotation
      that admits no site, or that has no reason, is itself refused. In Python an annotation is
@@ -75,11 +76,12 @@ BLANKS = re.compile(r"[ \t]+")
 MODE = re.compile(r"[0-7]{1,4}|[ugoa]*[-+=][rwxXst]*(?:,[ugoa]*[-+=][rwxXst]*)*")
 LONG_OPTION = re.compile(r"--[a-z][a-z-]*")
 SHORT_LETTERS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")
-COMMENT = re.compile(r"(?:^|(?<=[ \t;&|()]))#.*$")
 # Form 2 opens its line: blanks, then at most `if`/`elif`/`then`/`!`/`&&`/`||` words, then the subshell.
 NOCLOBBER = re.compile(r"[ \t]*(?:(?:if|elif|then|!|&&|\|\|)[ \t]+)*"
                        r"\([ \t]*set[ \t]+(?:-C|-o[ \t]+noclobber)[ \t]*;[ \t]*:[ \t]*>(?![>|&])")
-ANNOTATION_AT = re.compile(r"(?:^|(?<=[ \t]))" + re.escape(ANNOTATION) + r"(.*)$")
+# No quote character after it: the annotation is the line's last word, never text a quote opened
+# before it and closes after it (quote parsing kept drawing findings; this reads no quotes at all).
+ANNOTATION_AT = re.compile(r"(?:^|(?<=[ \t]))" + re.escape(ANNOTATION) + r"([^'\"`]*)$")
 REASON = re.compile(r"[A-Za-z]{2,}")
 STRING_OPEN = re.compile(r"[A-Za-z]*(?:'''|\"\"\"|'|\")")
 
@@ -143,31 +145,16 @@ def _is_comment(text: str) -> bool:
     return text.lstrip(" \t").startswith("#")
 
 
-QUOTED = re.compile(r"(?<!\\)'[^']*'|(?<!\\)\"(?:[^\"\\]|\\.)*\"")  # an escaped quote opens nothing
-
-
-def _masked(text: str) -> str:
-    """``text`` with every quoted word that closes on its line overwritten by ``Q``s, length kept:
-    a ``#`` or an annotation or form 2 inside one is printed or stored text, not shell."""
-    return QUOTED.sub(lambda m: "Q" * len(m.group(0)), text)
-
-
-def _uncommented(text: str) -> str:
-    """``text`` up to an unquoted comment."""
-    m = COMMENT.search(_masked(text))
-    return text if m is None else text[: m.start()]
-
-
 def _code(text: str) -> str:
-    """``text`` without an unquoted annotation and the rest of its line, which name no site."""
-    m = ANNOTATION_AT.search(_masked(text))
+    """``text`` without an annotation and the rest of its line, which name no site."""
+    m = ANNOTATION_AT.search(text)
     return text if m is None else text[: m.start()]
 
 
 def _annotation_reason(line: str) -> str | None:
-    """The reason of an unquoted annotation on this line (possibly empty), or None for none."""
-    m = ANNOTATION_AT.search(_masked(line))
-    return None if m is None else line[m.start(1):].strip()
+    """The reason of an annotation on this line (possibly empty), or None for none."""
+    m = ANNOTATION_AT.search(line)
+    return None if m is None else m.group(1).strip()
 
 
 def _noclobber_in(text: str) -> bool:
@@ -216,8 +203,8 @@ class _Judge:
         if _is_comment(text):
             return
         text = _code(text)
-        self.code.setdefault(row, []).append(_uncommented(text))
-        after = [_uncommented(_code(t)) for t in following or [] if not _is_comment(t)]
+        self.code.setdefault(row, []).append(text)
+        after = [t for t in following or [] if not _is_comment(t)]
         for m in MKDIR_WORD.finditer(text):
             rest = text[m.end():]
             if not FUNCTION_DEF.match(rest) and not has_parents_option(rest):

@@ -127,8 +127,8 @@ def _env_program(words: list[str]) -> str:
                 return ""
         if word in ENV_OPERAND_OPTIONS:
             i += 1
-        elif word == "--":
-            return words[i] if i < len(words) else ""
+        elif word == "--":  # options end; assignments do not
+            return next((w for w in words[i:] if "=" not in w), "")
         elif not word.startswith("-") and "=" not in word:
             return word
     return ""

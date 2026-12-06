@@ -1155,7 +1155,7 @@ install() {
     if [ -L "$dest" ] || { [ -e "$dest" ] && [ ! -d "$dest" ]; }; then
       rm -f "$dest" || die "cannot replace ${dest#"$WT"/} in the base worktree"
     fi
-    # mkdir-not-a-claim: one component of a path in this run's own base worktree, not a lock
+    # mkdir-not-a-claim: one component of a path in the base worktree this run owns, not a lock
     [ -d "$dest" ] || mkdir "$dest" || die "cannot create ${dest#"$WT"/} in the base worktree"
   done
   dest="$dest/$rest"

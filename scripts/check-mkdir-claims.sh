@@ -10,8 +10,8 @@
 #   - #968's noclobber create, `( set -C; : > FILE )` exactly (or `set -o noclobber`), opens one
 #     of the next two lines (after blanks and if/elif/then/!/&&/|| words only);
 #   - an annotation `# mkdir-not-a-claim: <reason>` marks it, on its line or in the whole-line
-#     comments directly above; one annotation admits one site, and one that admits none, or gives
-#     no reason, is refused;
+#     comments directly above, with no quote character after it on its line; one annotation admits
+#     one site, and one that admits none, or gives no reason, is refused;
 #   - its file is a test fixture: a basename test-* or test_*, or under lib/ludics/tests/ (and the
 #     scanner's own package, whose strings describe mkdir).
 # Any other safe spelling is the annotation's to admit, not a reason to widen the grammar.
