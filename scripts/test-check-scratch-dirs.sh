@@ -1338,8 +1338,10 @@ fi
 # invoked by a relative path from the checkout root with `CDPATH=.`, a bare `cd` prints the
 # directory it found, and a capture of `cd ... && pwd -P` then holds two lines -- the helper's
 # path with them was no file, and the guard exited 2 before reading its argument (#1541's review).
+# No `exec` in front of the guard: bash's exec hands the program an absolute $0, and the relative
+# `dirname "$0"` this case is about never reaches `cd`.
 expect "an inherited CDPATH does not move the guard's helper lookup" 1 "::error file=$TMP_PROP/bad_tmpdir.sh" -- \
-  bash -c 'cd "$1" && CDPATH=. exec scripts/check-scratch-dirs.sh "$2"' _ "$ROOT" "$TMP/bad_tmpdir.sh"
+  bash -c 'cd "$1" && CDPATH=. scripts/check-scratch-dirs.sh "$2"' _ "$ROOT" "$TMP/bad_tmpdir.sh"
 
 # A path GitHub would split. The annotation is a workflow command whose properties are separated
 # by `,` and closed by `:`, so a raw `a,b%c.sh` annotates a file named `.../a` and hands GitHub a
