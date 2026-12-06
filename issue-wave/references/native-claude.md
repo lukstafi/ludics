@@ -266,9 +266,9 @@ and a release through five PRs on 2026-09-15 with no stranded worker.
 6. **Count each message on the row.** Every message the coordinator sends a worker with
    `SendMessage`, a protocol answer or not, is saved to a file and counted beside the send:
    `fleet-worker.sh board tally <wave> <task> --message <file> [--turn-id <id>]` (ludics#1214,
-   ludics#1342). Pass a stable `--turn-id` per message — `<wave>-<task-slug>-<n>` (same token
-   grammar as `--launch-id`: `[A-Za-z0-9][A-Za-z0-9._-]*`, with `<n>` chosen before sending and
-   reused on every retry of that turn). The verb reads the
+   ludics#1342). The turn's ID is the message file's name, so each message gets its own file,
+   `msgs/<task-slug>-<n>.md` (`--launch-id`'s grammar: `[A-Za-z0-9][A-Za-z0-9._-]*`);
+   `--turn-id` is for a message sent again unchanged. The verb reads the
    message's first non-blank line: a protocol answer (`REVIEW_POSTED`, `EXECUTION_ASSIGNED`,
    `PEER_PLAN`, ... the closed list in `lib/ludics/fleetworker/tally.py`) counts in the row's
    `routine_answers`, anything else (an escalation's answer, a nudge, a forwarded finding) in its
@@ -276,10 +276,10 @@ and a release through five PRs on 2026-09-15 with no stranded worker.
    native rows carry the same two fields. Record a respawn or finisher with
    `fleet-worker.sh board spawned <wave> <task> --agent <id> --transport subagent [--model <m>] [--launch-id <id>]`.
    The spawn verb counts it in `relaunches` as part of the same write (ludics#1264). With
-   `--launch-id` on `board spawned` (ludics#1294) or `--turn-id` on `board tally` (ludics#1342),
+   `--launch-id` on `board spawned` (ludics#1294), and on every `board tally` (ludics#1342),
    replaying the same ID and facts is a no-op that answers as the first call did, so an
-   unacknowledged report can be retried directly without re-reading the board; without an ID,
-   re-read with `board show` first, and never send the message again to repair a count.
+   unacknowledged report can be retried directly without re-reading the board; without
+   `--launch-id`, re-read with `board show` first, and never send the message again to repair a count.
 
 The same request and result lines work for a Codex native worker that prefers them; what
 differs is only that Codex may keep its turn open and wait.

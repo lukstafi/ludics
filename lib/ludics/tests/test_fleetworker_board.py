@@ -978,16 +978,18 @@ class TallyVerbs(StoreCase):
                 rc = exc.rc
         return rc, out.getvalue(), err.getvalue()
 
-    def write(self, text: str) -> None:
-        with open(self.message, "w") as f:
+    def write(self, text: str, name: str = "msg.md") -> str:
+        path = os.path.join(self.root, name)
+        with open(path, "w") as f:
             f.write(text)
+        return path
 
     def test_board_tally_classifies_the_native_message(self) -> None:
         self.write("REVIEW_POSTED 7 " + "a" * 40 + "\n...")
         self.assertEqual(self.run_verb(board.cmd_board, self.cfg, ["tally", "w", "t1", "--message", self.message])[:2],
                          (0, 'BOARD TALLY w: "t1" routine_answers=1\n'))
-        self.write("Your plan's step 3 is wrong: read #1210 first.\n")
-        self.assertEqual(self.run_verb(board.cmd_board, self.cfg, ["tally", "w", "t1", "--message", self.message])[:2],
+        nudge = self.write("Your plan's step 3 is wrong: read #1210 first.\n", "t1-2.md")
+        self.assertEqual(self.run_verb(board.cmd_board, self.cfg, ["tally", "w", "t1", "--message", nudge])[:2],
                          (0, 'BOARD TALLY w: "t1" interventions=1\n'))
         self.assertEqual(self.doc()["log"][-1]["text"], 't1 interventions=1: message "Your plan\'s step 3 is wrong: read #1210 first."')
         for args in (["tally", "w", "t1"], ["tally", "w", "t1", "--message", self.root], ["tally", "w", "t1", "-m", self.message]):
@@ -1026,10 +1028,10 @@ class TallyVerbs(StoreCase):
         self.assertEqual(
             self.run_verb(board.cmd_board, self.cfg, ["tally", "w", "t1", "--message", self.message])[:2],
             (0, 'BOARD TALLY w: "t1" interventions=3\n'),
-            "omitting --turn-id behaves as before",
+            "omitting --turn-id counts the file once, under its own name",
         )
-        self.assertNotIn("turn_id", self.payloads[-1])
-        self.assertNotIn("message_sha256", self.payloads[-1])
+        self.assertEqual(self.payloads[-1]["turn_id"], "msg.md")
+        self.assertEqual(len(self.payloads[-1]["message_sha256"]), 64)
         bad_cli = (
             ["tally", "w", "t1", "--turn-id", "w-t1-9"],
             ["tally", "w", "t1", "--message", self.message, "--turn-id"],
@@ -1044,6 +1046,40 @@ class TallyVerbs(StoreCase):
         for args in bad_cli:
             with self.subTest(args=args):
                 self.assertEqual(self.run_verb(board.cmd_board, self.cfg, args)[0], 2)
+
+    def test_board_tally_without_turn_id_counts_one_message_file_once(self) -> None:
+        # wave-20261205-ludics: a fresh --turn-id at each call counted three messages twice.
+        cleared = self.write("MERGE CLEARED 7 " + "a" * 40 + "\nVERDICT: clean\n", "t1-cleared.md")
+        first = self.run_verb(board.cmd_board, self.cfg, ["tally", "w", "t1", "--message", cleared])
+        self.assertEqual(first[:2], (0, 'BOARD TALLY w: "t1" routine_answers=1\n'))
+        before = self.doc()
+        with mock.patch.object(boardstore.os, "replace", side_effect=AssertionError("replay must not write")):
+            self.assertEqual(self.run_verb(board.cmd_board, self.cfg, ["tally", "w", "t1", "--message", cleared]), first,
+                             "the same file again answers as the first call did")
+            other_dir = os.path.join(self.root, "again")
+            os.mkdir(other_dir)
+            copy = os.path.join(other_dir, "t1-cleared.md")
+            shutil.copyfile(cleared, copy)
+            self.assertEqual(self.run_verb(board.cmd_board, self.cfg, ["tally", "w", "t1", "--message", copy]), first,
+                             "the ID is the file's name, whatever its directory")
+        self.assertEqual(self.doc(), before)
+        self.assertEqual(
+            self.run_verb(board.cmd_board, self.cfg, ["tally", "w", "t1", "--message", cleared, "--turn-id", "w-t1-resend"])[:2],
+            (0, 'BOARD TALLY w: "t1" routine_answers=2\n'),
+            "a message sent again from the same file counts under its own --turn-id",
+        )
+        self.write("MERGE CLEARED 8 " + "b" * 40 + "\n", "t1-cleared.md")
+        rc, out, err = self.run_verb(board.cmd_board, self.cfg, ["tally", "w", "t1", "--message", cleared])
+        self.assertEqual((rc, out), (1, ""))
+        self.assertIn('turn_id "t1-cleared.md" is already recorded on "t1" with different tally facts; nothing written', err)
+        for name in ("a b.md", "-lead.md", "ll#1-1.md"):
+            with self.subTest(name=name):
+                with self.assertRaises(cli.Exit) as refused:
+                    board.cmd_board(self.cfg, ["tally", "w", "t1", "--message", self.write("Continue\n", name)])
+                self.assertEqual(refused.exception.rc, 2)
+                self.assertIn(f"board tally: the message file's name {name!r} is no turn id", refused.exception.message)
+                self.assertIn("pass --turn-id <id>", refused.exception.message)
+        self.assertEqual((self.fields_of()["interventions"], self.fields_of()["routine_answers"]), ("0", "2"))
 
     def test_unstick_counts_by_worker_on_stderr_and_a_failure_is_a_warning(self) -> None:
         self.write("PEER_PLAN /x/peer-plan.md\n")

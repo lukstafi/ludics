@@ -3374,8 +3374,9 @@ expect "...a task with no row refuses, naming the nearest" 1 'no task "ll#2" on 
   "$FW" board tally bw "ll#2" --message "$TMP/followup.md"
 expect "...another coordinator cannot tally" 1 "BOARD REFUSED fleet: you hold no coordinator lease" -- "${B[@]}" board tally bw "ll#1" --message "$TMP/followup.md"
 expect "...and a message that is no readable file is a usage error" 2 "board tally: --message <readable file>" -- "$FW" board tally bw "ll#1" --message "$TMP/no-such.md"
-"$FW" board tally bw "ll#1" --message "$TMP/followup.md" >/dev/null & t1=$!
-"$FW" board tally bw "ll#1" --message "$TMP/followup.md" >/dev/null & t2=$!
+cp "$TMP/followup.md" "$TMP/followup-a.md"; cp "$TMP/followup.md" "$TMP/followup-b.md"
+"$FW" board tally bw "ll#1" --message "$TMP/followup-a.md" >/dev/null & t1=$!
+"$FW" board tally bw "ll#1" --message "$TMP/followup-b.md" >/dev/null & t2=$!
 wait "$t1"; r1=$?; wait "$t2"; r2=$?
 [ "$r1 $r2 $(jq -r '.tasks[0].fields.interventions' "$ISSUE_WAVE_STATE/boards/bw.json")" = "0 0 3" ] &&
   ok "two tallies at once both count: the store increments under the lock" || ko "concurrent: $r1 $r2 $(jq -c '.tasks[0].fields' "$ISSUE_WAVE_STATE/boards/bw.json")"
@@ -3409,6 +3410,18 @@ expect "reusing a turn_id for the same first line with a different body is refus
   ok "...replays and conflicts leave the board untouched" || ko "bw conflict: $(cat "$ISSUE_WAVE_STATE/boards/bw.json")"
 expect "a turn_id outside the grammar is a usage error" 2 'board tally: --turn-id must be' -- \
   "$FW" board tally bw "ll#1" --message "$TMP/followup.md" --turn-id bad/id
+# Without --turn-id the turn's ID is the message file's name (tally.py, THE TURN'S ID): one file counts once.
+bwbefore=$(git hash-object "$ISSUE_WAVE_STATE/boards/bw.json")
+expect "an unkeyed tally of a file already counted answers as its first call did" 0 '^BOARD TALLY bw: "ll#1" interventions=1$' -- \
+  "$FW" board tally bw "ll#1" --message "$TMP/followup.md"
+mkdir "$TMP/tally-other" && cp "$TMP/followup2.md" "$TMP/tally-other/followup.md"
+expect "...a file of that name holding another message is refused" 1 '^BOARD REFUSED: turn_id "followup.md" is already recorded' -- \
+  "$FW" board tally bw "ll#1" --message "$TMP/tally-other/followup.md"
+cp "$TMP/followup.md" "$TMP/follow up.md"
+expect "...and a file name that is no turn id is a usage error naming --turn-id" 2 "board tally: the message file's name 'follow up.md' is no turn id .*pass --turn-id <id>" -- \
+  "$FW" board tally bw "ll#1" --message "$TMP/follow up.md"
+[ "$bwbefore" = "$(git hash-object "$ISSUE_WAVE_STATE/boards/bw.json")" ] &&
+  ok "...none of the three writes the board" || ko "bw unkeyed replay: $(cat "$ISSUE_WAVE_STATE/boards/bw.json")"
 # A row's state grammar (ludics#810): set warns on status= and on a state with no state word, and writes
 # both as given; check, a read, exits 3 listing each row not done and 0 when every row is.
 expect "set warns on status=, and writes it" 0 "^BOARD WARNING: task \"ck-1\": a row's state is its state key, not status; written as given$" -- \

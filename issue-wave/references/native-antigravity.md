@@ -65,7 +65,7 @@ they reply or call `send_message`: do not poll them in a loop.
     `send_message` `PEER_PLAN <plan-dir>/peer-plan.md` or `PEER_CRITIQUE <plan-dir>/critique.md`.
 - **Tally every message.** Save the exact text sent via `send_message` to a file (for example
   under `<wave>/msgs/`) and record it on the board with `fleet-worker.sh board tally <wave> <task>
-  --message <file> --turn-id <id>` (matching `lib/ludics/fleetworker/tally.py`). A protocol answer
+  --message <file>` (matching `lib/ludics/fleetworker/tally.py`). A protocol answer
   starting with `EXECUTION_ASSIGNED`, `EXECUTION_CONCLUDED`, `REVIEW_POSTED`, `MERGE CLEARED`,
   `MERGE NOT CLEARED`, `PEER_PLAN`, `PEER_CRITIQUE`, or `WINDOWS_WITNESS_RESULT` counts as a
   routine answer; everything else counts as an intervention.
