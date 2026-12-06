@@ -73,7 +73,9 @@
 #   - bash32-wrapper       scripts/test-run-bash32.sh, on scripts/run-bash32.sh and its suite
 #   - python-shards        scripts/test-python-shards.py, on its runner, cuts file, workflow and lib/ paths
 # scripts/test-preflight.sh pins the table to the job: every guard is a step of it, and every
-# step of it is a guard or one of the steps above.
+# step of it is a guard or one of the steps above. It pins each trigger's lib/ part too: a trigger
+# matches every file of the static import closure of the lib/ code its guard runs (the guard's own
+# module, and each lib/ module the trigger names), read by scripts/guard-import-closure.py (#1540).
 #
 # MISSING TOOLS. Without --require-tools a step whose interpreter is absent is SKIPped by name and
 # does not fail the run: pwsh is on neither fleet mac, and a preflight that goes red for a tool
@@ -166,11 +168,15 @@ STEPS=(
 # runs as the job runs it too: `scripts/py -m unittest <module>`, named from its path. A suite's
 # trigger is every input that can turn it red, not only its subject: its own file, the code it
 # runs, and whatever it reads from the live checkout.
-# CHECKER: what check-prompts.sh runs, which both prompt suites run -- its whole import chain.
-CHECKER='scripts/check-prompts.sh scripts/py lib/ludics/__init__.py lib/ludics/cli.py lib/ludics/proc.py lib/ludics/winargs.py lib/ludics/checkprompts/*'
+# CHECKER: what check-prompts.sh runs, which both prompt suites run -- its whole import chain,
+# which includes the brief-template check's lazy import of the wave machinery (fleetworker,
+# prreview, peerplan, postmergecleanup and the modules they import), loaded whenever the judged
+# tree carries waveprep.py, as BriefTemplateTest's trees do (#1540). The lib/ part of every trigger is pinned to
+# its import closure by scripts/guard-import-closure.py, which scripts/test-preflight.sh runs.
+CHECKER='scripts/check-prompts.sh scripts/py lib/ludics/__init__.py lib/ludics/cli.py lib/ludics/proc.py lib/ludics/winargs.py lib/ludics/checkprompts/* lib/ludics/fleetworker/* lib/ludics/prreview/* lib/ludics/peerplan/* lib/ludics/postmergecleanup/* lib/ludics/agy.py lib/ludics/bgrun.py lib/ludics/claude.py lib/ludics/fs.py'
 GUARDS=(
-  "prompt-fixtures:lib/ludics/tests/test_checkprompts_cli.py:*.md lib/ludics/tests/test_checkprompts_cli.py lib/ludics/tests/checkprompts_cli_harness.py lib/ludics/tests/__init__.py $CHECKER issue-wave/scripts/fleet-worker.sh scripts/sync-routines.sh ship-pr/scripts/post-merge-cleanup.sh lib/ludics/postmergecleanup/*"
-  "prompt-checks-fixtures:lib/ludics/tests/test_checkprompts_cli_checks.py:*.md scripts/prompt-word-ceilings.txt lib/ludics/tests/test_checkprompts_cli_checks.py lib/ludics/tests/test_checkprompts_cli.py lib/ludics/tests/checkprompts_cli_harness.py lib/ludics/tests/__init__.py $CHECKER issue-wave/scripts/fleet-worker.sh scripts/sync-routines.sh ship-pr/scripts/post-merge-cleanup.sh lib/ludics/postmergecleanup/*"
+  "prompt-fixtures:lib/ludics/tests/test_checkprompts_cli.py:*.md lib/ludics/tests/test_checkprompts_cli.py lib/ludics/tests/checkprompts_cli_harness.py lib/ludics/tests/__init__.py $CHECKER issue-wave/scripts/fleet-worker.sh scripts/sync-routines.sh ship-pr/scripts/post-merge-cleanup.sh"
+  "prompt-checks-fixtures:lib/ludics/tests/test_checkprompts_cli_checks.py:*.md scripts/prompt-word-ceilings.txt lib/ludics/tests/test_checkprompts_cli_checks.py lib/ludics/tests/test_checkprompts_cli.py lib/ludics/tests/checkprompts_cli_harness.py lib/ludics/tests/__init__.py $CHECKER issue-wave/scripts/fleet-worker.sh scripts/sync-routines.sh ship-pr/scripts/post-merge-cleanup.sh"
   "routines-fixtures:scripts/test-sync-routines.sh:routines/*.md scripts/test-sync-routines.sh scripts/sync-routines.sh $CHECKER"
   'reporters:scripts/test-workflow-reporters.py:'
   'nudge-fixtures:ship-pr/hooks/test-ship-pr-nudge.py:'
