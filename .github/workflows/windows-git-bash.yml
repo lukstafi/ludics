@@ -44,12 +44,13 @@ jobs:
     # in two SHIP_PR_TEST_SHARD parts, 13.7 and 13.3 (19-27 whole on the nights of 12-01..12-05);
     # status 12.9; watch 13.1; reply 2.5, retry 2.8, budget 3.3 and the Python fixtures, 4.0
     # (12.6); api-contract 12.9. The rows' jobs took 13.2-19.2 minutes, the 19.2 the lib suite's
-    # row while base-drift and base-red shared it. Since ludics#1529 the lib suite's renamed-copy
-    # control, which ran every case twice (453 s), runs on POSIX only, and cleanup runs in two
-    # SHIP_PR_TEST_SHARD parts, rows 0 and 10 (minutes in that PR's dispatch). ceil(1.5 x 16.1) =
-    # 25 for the slowest row then, cleanup's. A new suite joins the row it fits in, or a new row:
-    # add its index to the matrix, whose size the proof step checks against the rows the
-    # conditions name.
+    # row while base-drift and base-red shared it; ceil(1.5 x 16.1) = 25 for the slowest row
+    # then, cleanup's. Since ludics#1529 the lib suite's renamed-copy control, which ran every
+    # case twice (453 s), runs on POSIX only, and cleanup runs in two SHIP_PR_TEST_SHARD parts,
+    # rows 0 and 10. In that PR's dispatch 47693329029 cleanup's parts took 7.1 and 6.5 and the
+    # lib suite 7.4, and the rows' jobs 6.8-14.7 minutes, the 14.7 the merge suite's first part;
+    # 25 stays. A new suite joins the row it fits in, or a new row: add its index to the matrix,
+    # whose size the proof step checks against the rows the conditions name.
     timeout-minutes: 25
     strategy:
       # One red row must not cancel the others into stopped, unjudged ones.
