@@ -184,22 +184,32 @@ test_non_checkout_dir_is_error() {
 }
 
 # The suite's own fixtures under a hostile environment (#1537): a global config whose hooks refuse
-# every commit. The suite run inside it must stop red at its first fixture commit, naming the
-# command, before any case reports -- not pass its cases against repositories it never built. The
-# hook's own line in the output shows the refusal came from the plant. The inner run skips this
-# case, so a regression ends in a summary line instead of recursing.
+# every commit. The suite run inside it must stop red at its first fixture commit, naming that
+# command, before any case reports -- not pass its cases against repositories it never built, nor
+# stop only at a later step the ignored commit broke. The hook's own line in the output shows the
+# refusal came from the plant. The plant is the global file of a scratch HOME, with
+# GIT_CONFIG_GLOBAL and XDG_CONFIG_HOME cleared, so a Git older than GIT_CONFIG_GLOBAL (2.32)
+# loads it too. The inner run skips this case, so a regression ends in a summary line instead of
+# recursing.
 test_planted_hook_stops_the_suite() {
   [ -z "${WAIT_FOR_TEST_INNER:-}" ] || return 0
-  fixture mkdir -p "$TMP/planted/hooks" "$TMP/planted/tmp"
+  local first
+  fixture mkdir -p "$TMP/planted/home" "$TMP/planted/hooks" "$TMP/planted/tmp"
   fixture printf '%s\n' '#!/bin/sh' 'echo "planted hook refused" >&2' 'exit 1' >"$TMP/planted/hooks/pre-commit"
   fixture chmod +x "$TMP/planted/hooks/pre-commit"
-  fixture git config --file "$TMP/planted/gitconfig" core.hooksPath "$TMP/planted/hooks"
-  OUT=$(WAIT_FOR_TEST_INNER=1 GIT_CONFIG_GLOBAL="$TMP/planted/gitconfig" TMPDIR="$TMP/planted/tmp" \
-    "$HERE/test-wait-for.sh" 2>&1)
+  fixture git config --file "$TMP/planted/home/.gitconfig" core.hooksPath "$TMP/planted/hooks"
+  OUT=$(env -u GIT_CONFIG_GLOBAL -u XDG_CONFIG_HOME WAIT_FOR_TEST_INNER=1 HOME="$TMP/planted/home" \
+    TMPDIR="$TMP/planted/tmp" "$HERE/test-wait-for.sh" 2>&1)
   RC=$?
   check "$RC" 1 "planted failing hook: the suite exits red"
   check_contains "$OUT" "planted hook refused" "planted failing hook: the plant ran"
-  check_contains "$OUT" "FIXTURE FAILED (exit 1): git -C" "planted failing hook: the failure names the command"
+  first=$(printf '%s\n' "$OUT" | grep -m 1 'FIXTURE FAILED')
+  case "$first" in
+    "FIXTURE FAILED (exit 1): git -C "*"/fork commit -q --allow-empty -m base")
+      check ok ok "planted failing hook: the suite stopped at the refused commit, naming it" ;;
+    *) check "$first" "FIXTURE FAILED (exit 1): git -C .../fork commit -q --allow-empty -m base" \
+      "planted failing hook: the suite stopped at the refused commit, naming it" ;;
+  esac
   case "$OUT" in
     *" passed, "*) check "a summary line" "no summary line" "planted failing hook: the suite stopped before any case reported" ;;
     *) check ok ok "planted failing hook: the suite stopped before any case reported" ;;
