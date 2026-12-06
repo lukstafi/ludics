@@ -17,10 +17,11 @@ import json
 import os
 import re
 import shlex
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Literal, assert_never, cast
 
 from ludics.prreview import knobs
+from ludics.prreview.checkpoint import post_of
 from ludics.prreview.core import GhFailed, GhOk, GhUnanswered, Json
 from ludics.prreview.clock import age_of, age_text, fmt_age, freshest_age, newest
 from ludics.prreview.threads import (
@@ -1641,11 +1642,14 @@ def gated_state(ctx: Ctx, pr: str) -> State:
 class Rounds:
     """``review_rounds``'s "count|detail": ``count`` is None for unknown. ``first`` is round 1's
     inline findings when the caller asked for them (``first_round_findings``), None for unknown or
-    not asked."""
+    not asked. ``confirms`` is the PR's peer-confirm round, read off the same comments feed
+    (``confirm_posts``), None for unknown or not asked; it is known whenever that feed was read,
+    whatever became of the count."""
 
     count: int | None
     detail: str
     first: int | None = None
+    confirms: int | None = None
 
     def token(self) -> str:
         """``count_token``."""
@@ -1653,6 +1657,25 @@ class Rounds:
 
     def first_token(self) -> str:
         return "unknown" if self.count is None or self.first is None else str(self.first)
+
+    def confirms_token(self) -> str:
+        return "unknown" if self.confirms is None else str(self.confirms)
+
+
+def confirm_posts(comments: Json) -> int | None:
+    """How many of the PR's comments are review-checkpoint posts whose heading reads ``confirm``
+    (``checkpoint.post_of``, the posted form ``merge`` reads; ludics#1543): the PR's peer-confirm
+    round, which ``fleet-worker.sh prs`` shows. At-open posts and posts whose heading does not read
+    are not confirms. None (unknown) when the feed is not a list or a comment is not an object with
+    a text body."""
+    count = 0
+    for item in comments if isinstance(comments, list) else [None]:
+        body = item.get("body") if isinstance(item, dict) else None
+        if not isinstance(body, str):
+            return None
+        post = post_of("", body)
+        count += post is not None and post.kind == "confirm"
+    return count
 
 
 def first_round_findings(ctx: Ctx, pr: str, review_ids: list[Json]) -> int | None:
@@ -1681,6 +1704,27 @@ def review_rounds(
     ctx: Ctx, pr: str, round_gap: int, icap: int | None = None, rcap: int | None = None,
     first: bool = False,
 ) -> Rounds:
+    """The automated reviewer's rounds; with ``first``, round 1's size and the PR's confirm round
+    too. The confirm round is the comments feed's alone (ludics#1543): a count that failed before
+    reading that feed (the reviews read, the substantive-review check) or after it (a parse) still
+    reports it, the feed read once either way and never re-read after a failed read."""
+    seen: list[tuple[bool, Json]] = []  # (read, the feed) once the count tried the comments feed
+    rounds = _count_rounds(ctx, pr, round_gap, icap, rcap, first, seen)
+    if not first:
+        return rounds
+    if not seen:
+        try:
+            seen.append((True, state_comments(ctx, pr)))
+        except ReadFailed:
+            seen.append((False, None))
+    read, comments = seen[0]
+    return replace(rounds, confirms=confirm_posts(comments)) if read else rounds
+
+
+def _count_rounds(
+    ctx: Ctx, pr: str, round_gap: int, icap: int | None, rcap: int | None, first: bool,
+    seen: list[tuple[bool, Json]],
+) -> Rounds:
     rev = ctx.reviewer
     try:
         raw = state_reviews(ctx, pr)
@@ -1693,7 +1737,9 @@ def review_rounds(
     try:
         comments = state_comments(ctx, pr)
     except ReadFailed:
+        seen.append((False, None))
         return Rounds(None, f"the comments API did not answer ({ctx.session.err_line()})")
+    seen.append((True, comments))
     try:
         # (head, when, ("review", its id) or None for a comment): round 1's reviews, for `first`
         events: list[tuple[Json, int, tuple[str, Json] | None]] = []

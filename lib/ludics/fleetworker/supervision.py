@@ -1,5 +1,6 @@
 """The coordinator's read-only views: ``load`` (what each machine is doing, from the flotilla
-dashboard) and ``prs`` (the open PRs with their review rounds, CI and head age) -- fleet-worker.sh's
+dashboard) and ``prs`` (the open PRs with their review and peer-confirm rounds, CI and head age) --
+fleet-worker.sh's
 ``cmd_load`` and ``cmd_prs``.
 
 Neither takes the lease or changes anything. Their jq programs are ported to plain Python with
@@ -18,6 +19,7 @@ from typing import cast
 from ludics import cli
 from ludics.fleetworker.config import Config
 from ludics.fleetworker.execution import listing
+from ludics.fleetworker.wavereview import STEER_ROUND
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.registry import WORKER_TRANSPORTS
 from ludics.fleetworker.transport import run, substitution
@@ -110,10 +112,16 @@ def cmd_load(cfg: Config, args: list[str]) -> int:
 _REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 _POSITIVE = re.compile(r"[1-9][0-9]*")
 ROUNDS_TRAILER = re.compile(r"rounds: n=([0-9]+) threshold=off first=([0-9]+|unknown)")
+# ``pr-review.sh rounds``'s confirm line, the line right above its trailer (ludics#1543): read on
+# its own, so a count the helper could not make still shows a confirm round it read.
+CONFIRMS_LINE = re.compile(r"confirms: n=([0-9]+)")
 # The convergence note's early trigger (issue-wave SKILL.md, *Converge long reviews*; ludics-lite#650):
 # a round 1 of LARGE_FIRST or more inline findings is flagged from round EARLY_ROUND, ahead of --flag-at.
 EARLY_ROUND = 3
 LARGE_FIRST = 5
+# The peer-confirm round a PR's line flags (ludics#1543): the round from which a blocking confirm's
+# message steers the worker (wavereview.STEER_ROUND), so the coordinator sees the PR that reached it.
+CONFIRM_FLAG = STEER_ROUND
 # The checks trailer: its verdict, and the runners= field a head held by a job that never got a
 # runner carries (ludics#753; prreview/checks.py writes it, its kinds in that order).
 # Boundary: only this final-line grammar is read, never prose. The optional branch field
@@ -421,6 +429,15 @@ def converge_note(rounds: str, first: str, flag: str) -> str:
     return ""
 
 
+def confirm_note(confirms: str) -> str:
+    """The CONVERGE note of a PR at CONFIRM_FLAG or more peer-confirm rounds, or "" (an unread
+    count, "?", included: ``cmd_prs`` reads it as exit 4)."""
+    if confirms == "?" or int(confirms) < CONFIRM_FLAG:
+        return ""
+    return (f" -- CONVERGE: {confirms} peer-confirm rounds (flag at {CONFIRM_FLAG}):"
+            " read the confirm thread before the next round")
+
+
 def converge_line(repo: str, numbers: list[str]) -> str:
     """``PRS <repo>: CONVERGE due: #a #b ...``: the PRs whose line carries ``converge_note``'s note,
     printed above ``listed_line`` when there is one. A PR line ends in its title, which the PR's
@@ -429,15 +446,37 @@ def converge_line(repo: str, numbers: list[str]) -> str:
     return f"PRS {repo}: CONVERGE due: " + " ".join(f"#{n}" for n in numbers)
 
 
+# A PR due on its peer-confirm rounds (``confirm_note``, ludics#1543) is named on a line of its own,
+# ``confirms_line``, and keyed ``<repo>#<n>/confirms`` by ``prs_sets``: a reason per key, so the
+# heartbeat's ``converge`` wake, which wakes on a key newly due, wakes for the second reason of a PR
+# already due for the first. Its own line, so a heartbeat still running an older ``prs_sets`` (which
+# full-matches the due line against PR numbers alone) keeps reading the review-rounds line whole
+# and passes this one by.
+CONFIRM_DUE = "/confirms"
+
+
+def confirms_line(repo: str, numbers: list[str]) -> str:
+    """``PRS <repo>: CONVERGE confirms due: #a #b ...``: the PRs whose line carries
+    ``confirm_note``'s note, printed above ``converge_line`` (or ``listed_line``)."""
+    return f"PRS {repo}: CONVERGE confirms due: " + " ".join(f"#{n}" for n in numbers)
+
+
+def due_pr(key: str) -> str:
+    """The ``<repo>#<n>`` of a due key ``prs_sets`` read, its reason cut."""
+    return key.removesuffix(CONFIRM_DUE)
+
+
 _NUMBERS = r"((?: #[0-9]+)+)"
 _DUE_LINE = re.compile(rf"PRS (\S+): CONVERGE due:{_NUMBERS}")
+_CONFIRMS_LINE = re.compile(rf"PRS (\S+): CONVERGE confirms due:{_NUMBERS}")
 _LISTED_LINE = re.compile(rf"PRS (\S+): [0-9]+ open PRs? listed above:{_NUMBERS}")
 _NONE_LISTED = re.compile(r"PRS \S+: no open PRs(?: .*)?")
 
 
 def prs_sets(lines: list[str]) -> tuple[frozenset[str], frozenset[str] | None]:
-    """The PRs a ``prs`` read reports due and the PRs it listed, each ``<repo>#<n>``, read off
-    ``converge_line`` and the read's last line (``listed_line``, or its ``no open PRs`` line) alone:
+    """The PRs a ``prs`` read reports due, each ``<repo>#<n>`` (``converge_line``) or
+    ``<repo>#<n>/confirms`` (``confirms_line``; ``due_pr`` cuts the reason), and the PRs it listed,
+    each ``<repo>#<n>``, read off those lines and the read's last line (``listed_line``, or its ``no open PRs`` line) alone:
     every PR line starts ``<repo>#<n> ``, so no title can write a line that starts ``PRS ``. The
     listed set is None for a read that printed neither closing line, one that did not finish."""
     due: set[str] = set()
@@ -446,6 +485,8 @@ def prs_sets(lines: list[str]) -> tuple[frozenset[str], frozenset[str] | None]:
     for line in lines:
         if found := _DUE_LINE.fullmatch(line):
             due.update(f"{found.group(1)}{n}" for n in found.group(2).split())
+        elif found := _CONFIRMS_LINE.fullmatch(line):
+            due.update(f"{found.group(1)}{n}{CONFIRM_DUE}" for n in found.group(2).split())
         elif found := _LISTED_LINE.fullmatch(line):
             closed = True
             listed.update(f"{found.group(1)}{n}" for n in found.group(2).split())
@@ -563,20 +604,23 @@ def cmd_prs(cfg: Config, args: list[str]) -> int:
     """``prs <owner/repo> [--wave <id>] [--flag-at <n>]``: the coordinator's supervision read of open
     PRs (ludics-lite#405). The skill sends the convergence policy "after ~5 rounds", but no view
     showed the count: staging#783 reached round 10 before the coordinator noticed, and ended at 14.
-    One line per open PR -- ``pr-review.sh rounds`` (review rounds with findings), ``pr-review.sh
+    One line per open PR -- ``pr-review.sh rounds`` (review rounds with findings, and from its
+    confirm line the peer-confirm round, ``confirms=<n>``, ludics#1543), ``pr-review.sh
     checks`` (the build signal on the head, never waited for; ``pending(<kinds>)`` when a build job
     never got a runner, ludics#753), branch agreement (branch=current|behind|unread), and the head's
     age, ``merge-build=<elapsed>s/<bound>s`` while
     its merge build runs or ``merge-build=waiting(<phase>)`` while it queues (``merge_builds``), --
     and a CONVERGE
     note on a PR at --flag-at rounds or more, or at EARLY_ROUND or more when round 1 had LARGE_FIRST
-    or more inline findings (the rounds trailer's ``first``, ludics-lite#650). Of the helper's text
-    only the machine-readable trailer each command ends with is read (ludics-lite#423), never the
-    prose above it. --wave keeps the PRs that close an issue some execution record of that wave
+    or more inline findings (the rounds trailer's ``first``, ludics-lite#650), or at CONFIRM_FLAG or
+    more peer-confirm rounds (``confirm_note``). Of the helper's text
+    only the machine-readable trailer each command ends with is read (ludics-lite#423), and
+    ``rounds``' confirm line right above it, never the prose above them. --wave keeps the PRs that close an issue some execution record of that wave
     names, and those that only reference one (its cross-reference timeline, one paged read per wave
     issue: see the boundary above WAVE_ISSUE), and those on a branch of one of its workers (the
     boundary above WAVE_WORKER). The last line names every PR printed (``listed_line``, ludics#1050),
-    and the line above it the PRs with a note, when any has one (``converge_line``).
+    and the line above it the PRs with a review-rounds note, when any has one (``converge_line``),
+    above that the PRs with a confirms note (``confirms_line``).
     Exit: 0 read | 1 a PR is at the flag, or refused |
     4 some read did not answer (a flag wins)."""
     repo = wave = ""
@@ -617,13 +661,17 @@ def cmd_prs(cfg: Config, args: list[str]) -> int:
     rounds_env = {**cfg.env, "SHIP_PR_ROUND_THRESHOLD": "off"}
     building = merge_builds(cfg) if rows else {}
     due: list[str] = []
+    confirms_due: list[str] = []
     for row in rows:
         n = row.number
         _, rounds_out = helper_read([helper, "rounds", f"{repo}#{n}"], env=rounds_env)
         found = ROUNDS_TRAILER.fullmatch(last_line(rounds_out))
         rounds = found.group(1) if found else "?"
         first = found.group(2) if found else "unknown"
-        if (rounds == "?" or first == "unknown") and worst != 1:
+        tail = rounds_out.split("\n")[-2:]
+        read = CONFIRMS_LINE.fullmatch(tail[0]) if len(tail) == 2 else None
+        confirms = read.group(1) if read else "?"
+        if (rounds == "?" or first == "unknown" or confirms == "?") and worst != 1:
             worst = 4
         checks_rc, checks_out = helper_read([helper, "checks", f"{repo}#{n}"])
         ci, agreement = parse_checks(checks_rc, checks_out)
@@ -631,14 +679,20 @@ def cmd_prs(cfg: Config, args: list[str]) -> int:
             worst = 4
         date_rc, date = helper_read([helper, "retry", "--read", "api", f"repos/{repo}/commits/{row.sha}", "--jq", ".commit.committer.date"])
         age = head_age(date if date_rc == 0 else "", row.created, time.time())
-        note = converge_note(rounds, first, flag)
+        rounds_note, confirms_note = converge_note(rounds, first, flag), confirm_note(confirms)
+        note = rounds_note + confirms_note
         if note:
             worst = 1
+        if rounds_note:
             due.append(n)
+        if confirms_note:
+            confirms_due.append(n)
         mark = "draft " if row.draft else ""
         build = building.get(f"{repo}#{n}".casefold())
         running = f"merge-build={build} " if build else ""
-        cli.say(f"{repo}#{n} rounds={rounds} ci={ci} branch={agreement} head={age} {running}{mark}{row.branch}: {row.title}{note}")
+        cli.say(f"{repo}#{n} rounds={rounds} confirms={confirms} ci={ci} branch={agreement} head={age} {running}{mark}{row.branch}: {row.title}{note}")
+    if confirms_due:
+        cli.say(confirms_line(repo, confirms_due))
     if due:
         cli.say(converge_line(repo, due))
     if rows:

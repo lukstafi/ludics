@@ -850,8 +850,8 @@ native tasks it cues (*Launch*), and stopping it (*Close out*).
   thirteenth round with findings ship-pr's *When the loop ends*). What stays yours:
   - **Read the rounds on every heartbeat**, with `fleet-worker.sh prs <owner/repo> --wave <id>`
     for EACH wave repository - the PR repository (`lukstafi/ocannl-staging` for an ahrefs/ocannl
-    wave), not the tracker. It lists each open PR's round count, CI and head age, a `CONVERGE`
-    note on the PRs due, and a merge build running in this box's slots or queued for them
+    wave), not the tracker. It lists each open PR's review and peer-confirm rounds, CI, head age,
+    a `CONVERGE` note on the PRs due, and a merge build running or queued in this box's slots
     (`lib/ludics/fleetworker/supervision.py`, `cmd_prs`). Its last line names every PR it printed,
     so a PR named there with no line above was cut by the reader's `tail`. The heartbeat's
     `converge` wake covers the wave file's repository; no other (a CI-monitor event, a

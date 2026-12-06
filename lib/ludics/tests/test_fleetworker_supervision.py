@@ -1,10 +1,12 @@
 """ludics.fleetworker.supervision: ``prs`` ends a read that printed PRs with one line naming each
-of them, so a reader's ``tail`` that cut the first PR line still names that PR (ludics#1050)."""
+of them, so a reader's ``tail`` that cut the first PR line still names that PR (ludics#1050), and
+shows each PR's peer-confirm round beside its review rounds (ludics#1543)."""
 
 import contextlib
 import io
 import json
 import os
+import re
 import shutil
 import tempfile
 import unittest
@@ -22,6 +24,12 @@ def pr(number: int, branch: str) -> dict[str, object]:
     return {"number": number, "title": f"PR {number}", "headRefName": branch, "headRefOid": f"c{number}",
             "createdAt": "2026-11-10T16:48:32Z", "isDraft": False, "isCrossRepository": False,
             "closingIssuesReferences": []}
+
+
+def trailer(n: int | str = 1, confirms: str = "0") -> Answer:
+    """``pr-review.sh rounds``'s output: its confirm line, then its trailer (unchanged by ludics#1543)."""
+    first = "unknown" if n == "unknown" else "0"
+    return Answer(stdout=f"review rounds with findings: {n}\nconfirms: n={confirms}\nrounds: n={n} threshold=off first={first}\n")
 
 
 class PrsTally(unittest.TestCase):
@@ -42,10 +50,13 @@ class PrsTally(unittest.TestCase):
         self.cfg = load_config(os.path.join(self.root, "issue-wave", "scripts", "fleet-worker.sh"),
                                {"FLEET_LOCAL_BOX": ""}, host="unmapped")
 
-    def answer(self, listing: list[dict[str, object]]) -> None:
+    def answer(self, listing: list[dict[str, object]], *rounds: tuple[int, Answer]) -> None:
+        """The reads, every PR at one round and no confirm unless ``rounds`` gives ``(PR number,
+        its rounds answer)``."""
         self.helper.route(
             (When(prefix=("retry", "--read", "pr", "list")), Answer(stdout=json.dumps(listing))),
-            (When(prefix=("rounds",)), Answer(stdout="rounds: n=1 threshold=off first=0\n")),
+            *((When(prefix=("rounds", f"o/r#{n}")), a) for n, a in rounds),
+            (When(prefix=("rounds",)), trailer()),
             (When(prefix=("checks",)), Answer(stdout="green\nchecks: verdict=green branch=current\n")),
             (When(prefix=("retry", "--read", "api")), Answer(stdout="2026-11-10T17:10:00Z\n")),
         )
@@ -69,8 +80,8 @@ class PrsTally(unittest.TestCase):
         listing[0]["title"] = "a title" + supervision.converge_note("9", "unknown", "5")
         self.helper.route(
             (When(prefix=("retry", "--read", "pr", "list")), Answer(stdout=json.dumps(listing))),
-            (When(prefix=("rounds", "o/r#7")), Answer(stdout="rounds: n=1 threshold=off first=0\n")),
-            (When(prefix=("rounds",)), Answer(stdout="rounds: n=6 threshold=off first=0\n")),
+            (When(prefix=("rounds", "o/r#7")), trailer(1)),
+            (When(prefix=("rounds",)), trailer(6)),
             (When(prefix=("checks",)), Answer(stdout="green\nchecks: verdict=green branch=current\n")),
             (When(prefix=("retry", "--read", "api")), Answer(stdout="2026-11-10T17:10:00Z\n")),
         )
@@ -108,7 +119,7 @@ class PrsTally(unittest.TestCase):
         self.answer([pr(7, "claude/issue-7")])
         line = self.prs()[1][0]
         self.assertRegex(line, r" head=[0-9]", "the writer prints the head's age (the line steady_prs_line reads)")
-        self.assertEqual(supervision.steady_prs_line(line), "o/r#7 rounds=1 ci=green branch=current claude/issue-7: PR 7")
+        self.assertEqual(supervision.steady_prs_line(line), "o/r#7 rounds=1 confirms=0 ci=green branch=current claude/issue-7: PR 7")
         for written, steady in (
                 ("o/r#7 rounds=2 ci=red branch=behind head=3h2m merge-build=412s/1800s draft claude/x: T head=1m",
                  "o/r#7 rounds=2 ci=red branch=behind merge-build=running/1800s draft claude/x: T head=1m"),
@@ -118,6 +129,73 @@ class PrsTally(unittest.TestCase):
                  "o/r#7 rounds=2 ci=green branch=current merge-build=waiting(slot) claude/x: T"),
                 ("PRS o/r: 1 open PR listed above: #7", "PRS o/r: 1 open PR listed above: #7")):
             self.assertEqual(supervision.steady_prs_line(written), steady)
+
+    def test_each_pr_shows_its_peer_confirm_round_beside_its_review_rounds(self) -> None:
+        """ludics#1543: a PR at its third confirm looked quiet. The round is ``pr-review.sh rounds``'
+        confirm line (counted off the comments feed it reads, inside the polling budget), so ``prs``
+        makes no read of its own for it; a PR with none reads confirms=0."""
+        self.answer([pr(7, "claude/issue-7"), pr(9, "claude/issue-9")], (9, trailer(confirms="2")))
+        rc, lines = self.prs()
+        self.assertEqual(rc, 0, lines)
+        self.assertRegex(lines[0], r"^o/r#7 rounds=1 confirms=0 ci=green ")
+        self.assertRegex(lines[1], r"^o/r#9 rounds=1 confirms=2 ci=green ")
+        self.assertNotIn("CONVERGE", "\n".join(lines))
+        self.assertFalse([call for call in self.helper.calls() if any("/comments" in arg for arg in call)],
+                         "no comments read beside rounds' own")
+
+    def test_a_pr_at_the_confirm_flag_is_named_on_its_own_due_line(self) -> None:
+        """The heartbeat's ``converge`` wake reads it; under the flag nothing is due."""
+        flag = supervision.CONFIRM_FLAG
+        self.answer([pr(7, "claude/issue-7"), pr(9, "claude/issue-9")],
+                    (7, trailer(confirms=str(flag - 1))), (9, trailer(confirms=str(flag))))
+        rc, lines = self.prs()
+        self.assertEqual(rc, 1, lines)
+        self.assertNotIn("CONVERGE", lines[0])
+        self.assertTrue(lines[1].endswith(f"PR 9 -- CONVERGE: {flag} peer-confirm rounds"
+                                          f" (flag at {flag}): read the confirm thread before the next round"), lines)
+        self.assertEqual(lines[-2], "PRS o/r: CONVERGE confirms due: #9")
+        self.assertEqual(supervision.prs_sets(lines)[0], frozenset({"o/r#9/confirms"}))
+        self.assertEqual(supervision.due_pr("o/r#9/confirms"), "o/r#9")
+        self.assertEqual(flag, 3, "the third confirm, the round wavereview's steer starts at")
+
+    def test_a_pr_due_for_both_reasons_keeps_the_review_rounds_line_in_its_old_shape(self) -> None:
+        """Each reason its own key, so the heartbeat wakes on the second reason of a PR already due
+        for the first; the review-rounds line stays PR numbers alone, so a heartbeat still running the
+        previous ``prs_sets`` reads it whole (the base's grammar, below) and passes the confirms line by."""
+        self.answer([pr(7, "claude/issue-7"), pr(9, "claude/issue-9")],
+                    (7, trailer(6, "0")), (9, trailer(6, str(supervision.CONFIRM_FLAG))))
+        rc, lines = self.prs()
+        self.assertEqual(rc, 1, lines)
+        self.assertIn(" -- CONVERGE: 6 review rounds with findings (flag at 5): send the convergence policy"
+                      " -- CONVERGE: 3 peer-confirm rounds", lines[1])
+        self.assertEqual(lines[-3:-1], ["PRS o/r: CONVERGE confirms due: #9", "PRS o/r: CONVERGE due: #7 #9"])
+        self.assertEqual(supervision.prs_sets(lines)[0], frozenset({"o/r#7", "o/r#9", "o/r#9/confirms"}))
+        base_due = re.compile(r"PRS (\S+): CONVERGE due:((?: #[0-9]+)+)")  # 23b880e2's _DUE_LINE
+        self.assertEqual([line for line in lines if base_due.fullmatch(line)], ["PRS o/r: CONVERGE due: #7 #9"])
+
+    def test_a_count_the_helper_could_not_make_still_flags_a_read_confirm_round(self) -> None:
+        """The confirm line stands apart from the trailer: a PR whose review rounds are unread (its
+        reviews read failed) still shows its third confirm, due on the confirms line, exit 1."""
+        self.answer([pr(7, "claude/issue-7")], (7, trailer("unknown", "3")))
+        rc, lines = self.prs()
+        self.assertEqual(rc, 1, lines)
+        self.assertRegex(lines[0], r"^o/r#7 rounds=\? confirms=3 ci=green .* -- CONVERGE: 3 peer-confirm rounds")
+        self.assertEqual(lines[-2], "PRS o/r: CONVERGE confirms due: #7")
+
+    def test_an_unread_confirm_round_reads_as_a_question_mark_and_exit_4_never_0(self) -> None:
+        for answer in (trailer(confirms="unknown"),
+                       Answer(stdout="review rounds with findings: 1\nrounds: n=1 threshold=off first=0\n"),  # no confirm line
+                       Answer(stdout="rounds: n=1 threshold=off first=0\n"),
+                       Answer(stdout="confirms: n=\nrounds: n=1 threshold=off first=0\n")):
+            with self.subTest(answer=answer):
+                self.answer([pr(7, "claude/issue-7"), pr(9, "claude/issue-9")], (7, answer))
+                rc, lines = self.prs()
+                self.assertEqual(rc, 4, lines)
+                self.assertRegex(lines[0], r"^o/r#7 rounds=(1|\?) confirms=\? ci=green ")
+                self.assertRegex(lines[1], r"^o/r#9 rounds=1 confirms=0 ci=green ", "the other PR reads whole")
+        self.answer([pr(7, "claude/issue-7"), pr(9, "claude/issue-9")], (7, trailer(confirms="unknown")), (9, trailer(6)))
+        rc, lines = self.prs()
+        self.assertEqual(rc, 1, "a flag on another PR wins over an unread round, as for review rounds")
 
 
 class ClosingReferences(unittest.TestCase):

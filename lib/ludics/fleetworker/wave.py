@@ -198,11 +198,13 @@ Closed list of exit conditions (fail-closed):
                   merge already handled). A fail-closed allowlist: a row of any other transport, or
                   of none, wakes, a CLI row the coordinator closed by hand included. Live-state or
                   field changes do not exit
-  converge        a PR that ``prs`` reports due on its own ``CONVERGE due`` line
-                  (``supervision.prs_sets``; never read off a PR line, which ends in the PR's
-                  title) and that is not in the set kept from earlier reads (bounded to 5 PRs +
-                  ``+N more``): the one PR change no worker's turn reports. The set keeps a PR
-                  while ``prs`` still lists it, since a round count only grows: a read that could
+  converge        a PR that ``prs`` reports due on its own ``CONVERGE due`` or ``CONVERGE
+                  confirms due`` line (``supervision.prs_sets``; never read off a PR line, which
+                  ends in the PR's title) and that is not in the set kept from earlier reads
+                  (bounded to 5 PRs + ``+N more``): the one PR change no worker's turn reports. A
+                  PR is due per reason (``<repo>#<n>`` its review rounds, ``<repo>#<n>/confirms``
+                  its peer-confirm rounds), so each reason wakes once. The set keeps a key
+                  while ``prs`` still lists its PR, since a round count only grows: a read that could
                   not count its rounds, and so wrote no note for it, drops nothing, and neither
                   does a read that ended before its closing line. An unread board saves the set's
                   source in ``alert_state``, as it does a halt. At least once: a re-armed heartbeat
@@ -1050,14 +1052,17 @@ def converge_due(prs: Any) -> frozenset[str] | None:
 
 def next_converge(previous: frozenset[str] | None, prs: Any) -> frozenset[str] | None:
     """The set the next tick compares against (UNTIL-ATTENTION MODE, converge): this read's due
-    PRs, and of ``previous`` those the read still lists, or all of them when it did not finish."""
+    keys, and of ``previous`` those whose PR the read still lists (``supervision.due_pr``), or all
+    of them when it did not finish."""
+    from ludics.fleetworker.supervision import due_pr
+
     sets = converge_sets(prs)
     if sets is None:
         return previous
     due, listed = sets
     if previous is None:
         return due
-    return due | (previous if listed is None else previous & listed)
+    return due | (previous if listed is None else frozenset(key for key in previous if due_pr(key) in listed))
 
 
 def loop_alert(name: str, line: str | None) -> str | None:

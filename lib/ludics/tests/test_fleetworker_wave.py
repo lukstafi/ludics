@@ -24,7 +24,7 @@ from unittest import mock
 from ludics import agy, cli, proc
 from ludics.fleetworker import farside, gate, preflight, revision, takeover, tally, wave, wavedecide, wavedefaults, wavedrive, wavelaunch, waveloop, waveprep, wavereview, waveunprep, workers
 from ludics.fleetworker.boardstore import NO_BOARD_EXIT
-from ludics.fleetworker.supervision import converge_line, converge_note, listed_line
+from ludics.fleetworker.supervision import confirms_line, converge_line, converge_note, listed_line
 from ludics.fleetworker.config import Config, load_config
 from ludics.fleetworker.transport import UNREACHABLE, Done
 from ludics.fleetworker.wavebrief import Part, cmd_render, render
@@ -7699,6 +7699,21 @@ class Heartbeat(unittest.TestCase):
         self.assertEqual(causes, ["converge (o/r#1; o/r#2; o/r#3; o/r#4; o/r#5; +1 more)"])
         self.assertEqual(wave.attention_causes(mock.Mock(loops={}), None, {}, {}, None, False, None, tick), [],
                          "no previous read, no cause")
+
+    def test_a_pr_due_for_its_review_rounds_wakes_again_when_its_confirms_come_due(self) -> None:
+        """ludics#1543: a PR is due per reason (``supervision.CONFIRM_DUE``), so the second reason of a
+        PR already due for the first is a newly due key, and a kept key stays while its PR is listed."""
+        rounds_due = [converge_line("o/r", ["7"]), listed_line("o/r", ["7", "9"]), "exit=1"]
+        both_due = [confirms_line("o/r", ["7", "9"]), converge_line("o/r", ["7"]), listed_line("o/r", ["7", "9"]), "exit=1"]
+        self.assertEqual(wave.converge_due(both_due), frozenset({"o/r#7", "o/r#7/confirms", "o/r#9/confirms"}))
+        kept = wave.converge_due(rounds_due)
+        tick = wave.HeartbeatTick("s", 1, 0, {"prs": both_due, "halted": ["exit=0"], "loops": [], "driver": [], "board rows": []},
+                                  [], [], [], [], {}, {}, [])
+        self.assertEqual(wave.attention_causes(mock.Mock(loops={}), None, {}, {}, None, False, kept, tick),
+                         ["converge (o/r#7/confirms; o/r#9/confirms)"])
+        kept = frozenset({"o/r#7/confirms", "o/r#9/confirms"})
+        self.assertEqual(wave.next_converge(kept, [listed_line("o/r", ["9"]), "exit=0"]), frozenset({"o/r#9/confirms"}),
+                         "a confirms key stays while its PR is listed, and leaves when it is not")
 
     def _run_heartbeat(
         self,

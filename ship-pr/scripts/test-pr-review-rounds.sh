@@ -506,6 +506,7 @@ test_rounds_ends_with_its_trailer() {
   assert_eq "$rc" 0 "under the threshold"
   assert_contains "$out" "review rounds with findings: 2 of 12" "the prose line stays"
   assert_eq "$(tail -n 1 <<<"$out")" "rounds: n=2 threshold=12 first=2" "and the trailer is the last line"
+  assert_eq "$(tail -n 2 <<<"$out" | head -n 1)" "confirms: n=0" "the confirm line right above it, no checkpoint post read"
   ROUND_THRESHOLD=1
   set +e
   out=$(cmd_rounds 7 2>&1)
@@ -534,6 +535,25 @@ test_rounds_ends_with_its_trailer() {
   set -e
   assert_eq "$rc" 3 "an unread feed exits 3"
   assert_eq "$(tail -n 1 <<<"$out")" "rounds: n=unknown threshold=12 first=unknown" "and its trailer says unknown, not 0"
+  # ludics#1543: the confirm round is the comments feed's alone, so a failed reviews read still
+  # reports the checkpoint confirms that feed holds (and only confirms, not the at-open post).
+  set_comments \
+    "$(checkpoint_post at-open)" "$(checkpoint_post confirm)" "$(checkpoint_post confirm)" "$(checkpoint_post confirm)"
+  set +e
+  out=$(cmd_rounds 7 2>&1)
+  rc=$?
+  set -e
+  assert_eq "$rc" 3 "a failed reviews read still exits 3"
+  assert_eq "$(tail -n 2 <<<"$out" | head -n 1)" "confirms: n=3" "and the confirm line reads the comments feed anyway"
+  assert_eq "$(tail -n 1 <<<"$out")" "rounds: n=unknown threshold=12 first=unknown" "under the unchanged unknown trailer"
+}
+
+checkpoint_post() { # <at-open|confirm>: a review-checkpoint post as `wave review` leaves it
+  comment someone 2026-09-01T12:00:00Z "### Review checkpoint ($1): head abcdef12
+
+VERDICT: blocking (1 blocking, 0 suggestions)
+
+(Posted by the wave coordinator, Astra review checkpoint)"
 }
 
 # --- a read that does not parse must not render as a count (ludics-lite#89) ---------------------
