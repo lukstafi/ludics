@@ -356,9 +356,11 @@ jq_pinned() {
 # Idempotent: a JQ_DEST already holding the pinned binary is left alone, and nothing reaches sudo
 # until the download matches its sum. --replace (the WSL root stage) installs it regardless: root
 # can read and run a binary its users cannot (a mode, an ACL, a link into /root), so the state is
-# made, a regular 0755 file in place of whatever JQ_DEST was, rather than judged as root.
+# made, a regular 0755 file in place of whatever JQ_DEST was, rather than judged as root. The new
+# binary goes to a temporary name beside JQ_DEST and is renamed over it in one step, which
+# replaces a link without following it and never leaves JQ_DEST missing or half-written.
 install_jq() {
-  local arch sum
+  local arch sum tmp
   arch=$(jq_arch "$(uname -m)")
   sum=JQ_SHA256_$arch; sum=${!sum}
   if [[ ${1:-} != --replace ]] && jq_pinned; then
@@ -367,8 +369,11 @@ install_jq() {
     curl --fail --show-error --silent --location --proto '=https' --tlsv1.2 \
       "https://github.com/jqlang/jq/releases/download/jq-$JQ_VERSION/jq-linux-$arch" -o "$scratch/jq"
     [[ $(sha256_of "$scratch/jq") == "$sum" ]] || fail "jq-linux-$arch from jq-$JQ_VERSION does not match its pinned sha256; nothing installed."
-    as_root rm -f -- "$JQ_DEST"
-    as_root install -m 0755 "$scratch/jq" "$JQ_DEST"
+    tmp=${JQ_DEST%/*}/.jq.new.$$
+    if ! as_root install -m 0755 "$scratch/jq" "$tmp" || ! as_root mv -f -- "$tmp" "$JQ_DEST"; then
+      as_root rm -f -- "$tmp"
+      fail "Could not put jq $JQ_VERSION at $JQ_DEST; whatever was there is left as it was."
+    fi
   fi
   hash -r
   # A PATH that puts /usr/bin first would keep running apt's jq: say so rather than claim success.
