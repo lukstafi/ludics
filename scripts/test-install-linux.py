@@ -397,6 +397,10 @@ class BootstrapSafety(unittest.TestCase):
                   '"  Version table:" " *** 13.1.1-0ubuntu1 500" "        500 http://archive.ubuntu.com/ubuntu resolute/multiverse amd64 Packages" '
                   '"cuda-toolkit-13-2:i386:" "  Installed: (none)" "  Candidate: 13.2-1" ;; esac; }; ')
         self.assertEqual(self.run_shell(ubuntu + 'apt_toolkits').stdout, 'cuda-toolkit-13-1\n')
+        # The parse reads apt's C locale, whatever the guest's (German: "Installationskandidat:").
+        german = ('apt-cache() { case $1 in pkgnames) echo cuda-toolkit-13-1 ;; policy) label=Candidate; '
+                  '[ "${LC_ALL-}" = C ] || label=Installationskandidat; printf "%s\\n" "cuda-toolkit-13-1:" "  $label: 13.1.1-0ubuntu1" ;; esac; }; ')
+        self.assertEqual(self.run_shell(german + 'LANG=de_DE.UTF-8 LC_ALL=de_DE.UTF-8 apt_toolkits').stdout, 'cuda-toolkit-13-1\n')
 
     def test_wsl_cuda_ceiling_reads_the_windows_drivers_nvidia_smi(self):
         self.assertEqual(self.run_shell(self.FAKE_SMI + 'wsl_cuda_ceiling').stdout, '13.2\n')
@@ -658,17 +662,21 @@ class BootstrapSafety(unittest.TestCase):
         self.assertFalse((self.root / 'bin/jq').exists())
 
     def test_jq_rerun_with_the_pinned_binary_in_place_downloads_nothing(self):
-        self.run_shell(self.JQ_STUB + 'cp "$FAKE_JQ" bin/jq; JQ_SHA256_amd64=$(sha256_of "$FAKE_JQ"); install_jq')
+        self.run_shell(self.JQ_STUB + 'install -m 755 "$FAKE_JQ" bin/jq; JQ_SHA256_amd64=$(sha256_of "$FAKE_JQ"); install_jq')
         self.assertFalse((self.root / 'calls').exists())
 
     def test_jq_rerun_restores_the_mode_users_need(self):
         # Checked as the root stage sees it: root reads and runs any mode. 0744 runs for root
         # alone; 0711 runs but cannot be read to check its sum.
         for mode in ('744', '711'):
-            self.run_shell(self.JQ_STUB + 'cp "$FAKE_JQ" bin/jq; JQ_SHA256_amd64=$(sha256_of "$FAKE_JQ"); '
-                           'jq_pinned() { true; }; chmod %s bin/jq; install_jq' % mode)
+            self.run_shell(self.JQ_STUB + 'install -m %s "$FAKE_JQ" bin/jq; JQ_SHA256_amd64=$(sha256_of "$FAKE_JQ"); '
+                           'jq_pinned() { true; }; install_jq' % mode)
             self.assertEqual(self.calls_text(), 'chmod 755 %s/bin/jq\n' % self.root)
             (self.root / 'calls').unlink()
+        # A JQ_DEST linked to its binary is judged by the target, not the link's own 0777.
+        self.run_shell(self.JQ_STUB + 'install -m 744 "$FAKE_JQ" jq-1.8.2; rm -f bin/jq; ln -s ../jq-1.8.2 bin/jq; '
+                       'jq_pinned() { true; }; install_jq')
+        self.assertEqual(self.calls_text(), 'chmod 755 %s/bin/jq\n' % self.root)
 
     def test_jq_only_refuses_before_sudo(self):
         stub = 'sudo() { echo "$*" >> calls; }; curl() { echo "$*" >> calls; }; '

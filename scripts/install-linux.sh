@@ -363,7 +363,8 @@ install_jq() {
     printf 'jq %s already at %s\n' "$JQ_VERSION" "$JQ_DEST"
     # Root reads and runs any mode; the users it serves need r-x (0744 runs for root alone, 0711
     # cannot be read to check its sum), so a mode short of the install's is restored.
-    [[ -n $(find "$JQ_DEST" -prune -perm -0555) ]] || as_root chmod 755 "$JQ_DEST"
+    # -H: a JQ_DEST that is a link is judged, and chmod repairs, by its target.
+    [[ -n $(find -H "$JQ_DEST" -prune -perm -0555) ]] || as_root chmod 755 "$JQ_DEST"
   else
     curl --fail --show-error --silent --location --proto '=https' --tlsv1.2 \
       "https://github.com/jqlang/jq/releases/download/jq-$JQ_VERSION/jq-linux-$arch" -o "$scratch/jq"
@@ -873,14 +874,14 @@ apt_toolkits() {
   local names
   names=$(apt-cache pkgnames cuda-toolkit- | grep -E '^cuda-toolkit-[0-9]+-[0-9]+$') || return 0
   # shellcheck disable=SC2086 # one word per package name
-  apt-cache policy $names | awk '
+  LC_ALL=C apt-cache policy $names | awk '
     /^[^ ]/ { pkg = ($0 ~ /^cuda-toolkit-[0-9]+-[0-9]+:$/) ? substr($0, 1, length($0) - 1) : "" }
     /^  Candidate: / && pkg != "" && $2 != "(none)" { print pkg }' | sort -u
 }
 
 # The cuda-toolkit-X-Y packages installed here, which need no source: apt fetches nothing for them.
 installed_toolkits() {
-  { dpkg-query -W -f='${Package} ${db:Status-Status}\n' 'cuda-toolkit-*' 2>/dev/null || true; } |
+  { LC_ALL=C dpkg-query -W -f='${Package} ${db:Status-Status}\n' 'cuda-toolkit-*' 2>/dev/null || true; } |
     awk '$2 == "installed" && $1 ~ /^cuda-toolkit-[0-9]+-[0-9]+$/ { print $1 }'
 }
 
