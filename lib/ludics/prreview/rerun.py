@@ -61,7 +61,10 @@ to read, and a cancel's completion is ``rerun <pr> wait <run-id>``'s. A re-run k
 and the run list may serve the old attempt for a while, so a ``checks --wait`` started at once can
 come back red on the attempt just re-run: the line after a re-run names, per run, the attempt to
 see in the listing first (the attempt read plus one, or "a new attempt" when none was read), or a
-moved head, whose own runs ``checks`` then judges (#1527).
+moved head, whose own runs ``checks`` then judges (#1527). BOUNDARY: the listed attempt is the
+readiness named, not the new attempt's check runs, which ``checks`` reads apart from the run list;
+GitHub created a re-run's jobs one to two seconds after its attempt started on this repository's
+runs, and a job it creates later (behind ``needs``, a dynamic matrix) is not waited for here.
 
 BOUNDARY -- what it re-runs, a fail-closed allowlist. A run id is re-run only when (a) the run
 list of the PR's head, read by ``head_sha`` in this call, holds it: a run of another head or
