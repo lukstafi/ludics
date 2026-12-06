@@ -12,6 +12,8 @@ import unittest
 from collections.abc import Mapping
 from unittest import mock
 
+# Run by path, the module still clears the caller's GIT_* through the package first (#1437, #1538).
+import ludics.tests  # pyright: ignore[reportUnusedImport]
 from ludics.fleetworker import board, boardstore, execution, leg, registry, tiprun
 from ludics.fleetworker.config import REGISTRY_PIN, Config, load_config, pin_refusal, registry_pin
 from ludics.fleetworker.transport import FORWARDED, PAYLOAD_ON_FD, Done, forwarded, prelude, run_on

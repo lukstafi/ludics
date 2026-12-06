@@ -24,6 +24,13 @@ set -uo pipefail
 # foot, with the body's own indentation untouched (ludics-lite#10, #247); scripts/check-parse-guards.sh
 # checks the shape.
 {
+# A git hook or `git rebase --exec` exports git's repository-local variables (GIT_DIR, GIT_INDEX_FILE
+# ...), and this suite's `git -C "$ROOT"` reads would then follow them to the caller's repository
+# instead of this checkout (#1437; check-scratch-dirs.sh's scratch-git rule asks it of every suite
+# naming git, #1538). Cleared as `git rev-parse --local-env-vars` lists them; the five that redirect
+# a read or write are named outright too, so a failed probe cannot leave them set.
+# shellcheck disable=SC2046 # one variable name per word
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY $(git rev-parse --local-env-vars)
 HERE=$(cd "$(dirname "$0")" && pwd -P)
 ROOT=$(cd "$HERE/.." && pwd -P)
 CP="$HERE/check-parse-guards.sh"

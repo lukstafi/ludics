@@ -9,6 +9,8 @@ import tempfile
 import unittest
 from unittest import mock
 
+# Run by path, the module still clears the caller's GIT_* through the package first (#1437, #1538).
+import ludics.tests  # pyright: ignore[reportUnusedImport]
 from ludics import cli
 from ludics.fleetworker import graces, group, leg, slot
 from ludics.fleetworker.config import load_config

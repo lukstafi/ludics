@@ -15,6 +15,8 @@ import unittest
 from collections.abc import Sequence
 from unittest import mock
 
+# Run by path, the module still clears the caller's GIT_* through the package first (#1437, #1538).
+import ludics.tests  # pyright: ignore[reportUnusedImport]
 from ludics import proc
 from ludics.prreview import budget, core
 from ludics.prreview.budget import Budget, Hold, endpoint, pause

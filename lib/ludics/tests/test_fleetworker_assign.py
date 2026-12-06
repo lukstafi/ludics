@@ -19,6 +19,8 @@ from collections.abc import Mapping, Sequence
 from typing import Any, assert_never, cast, get_args
 from unittest import mock
 
+# Run by path, the module still clears the caller's GIT_* through the package first (#1437, #1538).
+import ludics.tests  # pyright: ignore[reportUnusedImport]
 from ludics import cli
 from ludics.fleetworker import assign, boardstore, execution, leg as legverb
 from ludics.fleetworker.assign import (StepResult, assigned_revision, base_problem, block_problem, cmd_assign, fleet_worker_word,

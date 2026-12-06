@@ -37,6 +37,8 @@ import unittest
 from types import ModuleType
 from unittest import mock
 
+# Run by path, the module still clears the caller's GIT_* through the package first (#1437, #1538).
+import ludics.tests  # pyright: ignore[reportUnusedImport]
 import ludics.fleetworker
 
 EXTRA_MODULES = ("ludics.prreview.mergebuild", "ludics.prreview.mergelease")

@@ -59,9 +59,44 @@
 # the dozens of snapshot files in post-merge-cleanup.sh would refuse a great deal to catch
 # nothing. The day a file path is compared, this is where the rule grows.
 #
+# THE SCRATCH-GIT RULE (#1538), the second rule here: a test that runs git clears git's
+# repository-local variables before its first git command. A git hook or `git rebase --exec`
+# exports GIT_DIR, GIT_INDEX_FILE ..., and a fixture's `git init`/`add` in a scratch repository
+# then writes into the caller's repository and index, silently (#1426 and #1437 were two hand
+# sweeps for the missing line). It reads three kinds of file, chosen by name, and no other:
+#
+#   - a shell test, `test-*.sh`: its first line carrying `git` as a word (not `.git`, `git-x`,
+#     `github`; anywhere but a whole-line comment -- a string, a heredoc fixture and a function
+#     body all count, so a wrapper `g() { git ...; }` is caught at its definition) must be BELOW
+#     its clearing;
+#   - a Python test outside the package, `test-*.py`: the same, its trigger a string literal that
+#     is `git`, starts with `git `, or ends in `/git` (argv[0] or a shell command string);
+#   - a unit module under `ludics/tests/`: if it is runnable by path (an `if __name__ ...
+#     "__main__"` guard at column 0 or a statement opening with `unittest.main(`), its import of
+#     the package must be above that, whether or not it runs git. Run by path, the module is `__main__`, and the
+#     package initializer that clears the variables (and arms the watchdog) never runs.
+#
+# A CLEARING is one of these exact shapes, a fail-closed allowlist; nothing else counts:
+#
+#   - shell: a column-0 `unset` line carrying `$(git rev-parse --local-env-vars)`, or a column-0
+#     `source`/`.` of a test helper, looked up by its basename BESIDE the sourcing file, that
+#     itself carries such an `unset` line (one level; how the pr-review suites share theirs);
+#   - Python test: a column-0 `for NAME in ...` loop naming `--local-env-vars` whose indented
+#     body calls `os.environ.pop(`;
+#   - unit module: a column-0 `import ludics.tests[.x]` or `from ludics.tests[.x] import`.
+#
+# Out of the boundary: a per-command `env -u`/`GIT_DIR= git`, a clearing indented into a function
+# or a branch, a git reached only through a variable (`"$GIT" init`) or through a helper in a
+# file that is not one of the three kinds, and every file not named as above (install-linux.sh's
+# clone runs in the user's own environment by design). The rule does not judge whether a
+# clearing's list is complete; `git rev-parse --local-env-vars` is git's own answer to that.
+#
 # Usage: check-scratch-dirs.sh [file...]   (default: every */scripts/*.sh, scripts/*.sh and
-# ship-pr/hooks/*.sh in the checkout, less this guard and its fixtures -- see EXCLUDED below)
-# Exit 0 when every `mktemp -d` is resolved or inherits one, 1 when one is not, 2 on a usage error.
+# ship-pr/hooks/*.sh in the checkout, less this guard and its fixtures -- see EXCLUDED below --
+# for the mktemp rule; for the scratch-git rule the test-*.sh among them, fixtures included, and
+# every */scripts/test-*.py, scripts/test-*.py, ship-pr/hooks/test-*.py and lib/ludics/tests/*.py.
+# A file passed by path is judged by the same names: a `.py` no rule reads is a usage error.)
+# Exit 0 when both rules pass, 1 when one refuses, 2 on a usage error.
 
 set -euo pipefail
 
@@ -95,12 +130,38 @@ EXCLUDED=(
   scripts/test-check-scratch-dirs.sh
 )
 
+# git_kind PATH: which scratch-git rule reads PATH, by its name alone -- `sh` (a shell test),
+# `py` (a Python test outside the package), `unit` (a package unit module) -- or nothing.
+git_kind() {
+  case "$1" in
+  */ludics/tests/*.py | ludics/tests/*.py) echo unit ;;
+  */test-*.sh | test-*.sh) echo sh ;;
+  */test-*.py | test-*.py) echo py ;;
+  esac
+}
+
+# files: what the mktemp rule reads; gitfiles: what the scratch-git rule reads.
+files=()
+gitfiles=()
 if [ "$#" -gt 0 ]; then
-  files=("$@")
+  for f in "$@"; do
+    case "$f" in
+    *.py)
+      if [ -z "$(git_kind "$f")" ]; then
+        printf '%s\n' "check-scratch-dirs.sh: no rule reads $f: a .py file is read only as a test-*.py or under ludics/tests/" >&2
+        exit 2
+      fi
+      ;;
+    *) files+=("$f") ;;
+    esac
+    [ -z "$(git_kind "$f")" ] || gitfiles+=("$f")
+  done
 else
-  files=()
   for f in "$ROOT"/*/scripts/*.sh "$ROOT"/scripts/*.sh "$ROOT"/ship-pr/hooks/*.sh; do
     [ -f "$f" ] || continue # an unmatched glob arrives as the pattern itself
+    # The scratch-git rule takes the shell tests before the exclusions: they are the mktemp
+    # rule's (its own text and its probes), and this guard's fixtures run git like any suite.
+    [ -z "$(git_kind "$f")" ] || gitfiles+=("$f")
     rel=${f#"$ROOT"/}
     excluded=
     for x in "${EXCLUDED[@]}"; do
@@ -125,11 +186,21 @@ else
     echo "check-scratch-dirs.sh: no scripts matched */scripts/*.sh, scripts/*.sh or ship-pr/hooks/*.sh under $ROOT" >&2
     exit 2
   fi
+  for f in "$ROOT"/*/scripts/test-*.py "$ROOT"/scripts/test-*.py "$ROOT"/ship-pr/hooks/test-*.py \
+    "$ROOT"/lib/ludics/tests/*.py; do
+    [ -f "$f" ] || continue
+    gitfiles+=("$f")
+  done
+  # Fail closed here too: a sweep that finds no test file is not a clean scratch-git verdict.
+  if [ "${#gitfiles[@]}" -eq 0 ]; then
+    echo "check-scratch-dirs.sh: no test files matched the scratch-git rule's names under $ROOT" >&2
+    exit 2
+  fi
 fi
 
 rc=0
 scanned=0
-for f in "${files[@]}"; do
+for f in ${files[@]+"${files[@]}"}; do
   if [ ! -f "$f" ]; then
     echo "check-scratch-dirs.sh: no such file: $f" >&2
     exit 2
@@ -868,8 +939,86 @@ for f in "${files[@]}"; do
   ' "$f" "$f" | gh_error_lines "$display" || rc=1
 done
 
+# THE SCRATCH-GIT RULE (#1538; the header states what it reads and what counts). One awk pass per
+# file, judged by the kind its name gives, printing one `<line><TAB><reason>` record at the first
+# trigger that no clearing stands above -- the same record the mktemp rule prints, annotated by
+# the same helper. The sourcing file's directory reaches awk through the environment: `-v`
+# would read backslash escapes in it.
+git_rc=0
+git_scanned=0
+for f in ${gitfiles[@]+"${gitfiles[@]}"}; do
+  if [ ! -f "$f" ]; then
+    echo "check-scratch-dirs.sh: no such file: $f" >&2
+    exit 2
+  fi
+  git_scanned=$((git_scanned + 1))
+  display=$f
+  case "$f" in "$ROOT"/*) display=${f#"$ROOT"/} ;; esac
+  dir=.
+  case "$f" in */*) dir=${f%/*} ;; esac
+  SCAN_KIND=$(git_kind "$f") SCAN_DIR=$dir awk '
+    function comment(s) { return s ~ /^[ \t]*#/ }
+    # `git` as a word: not inside `.git`, `git-x`, `github` or `gitdir`; `/usr/bin/git` counts.
+    function git_word(s) { return s ~ /(^|[^A-Za-z0-9_.-])git([^A-Za-z0-9_.\/-]|$)/ }
+    # A Python string that IS git, starts a command with it, or is a path ending in it.
+    function git_string(s) { return s ~ /["'"'"']git([ \t]|["'"'"'])/ || s ~ /\/git["'"'"']/ }
+    function sh_clears(s) { return s ~ /^unset[ \t]/ && index(s, "$(git rev-parse --local-env-vars)") }
+    # The first word after a column-0 `source`/`.`, quotes dropped, looked up by its basename
+    # beside the sourcing file; it clears if it carries a column-0 clearing `unset` line itself.
+    function helper_clears(s,   w, path, l, ok) {
+      w = s
+      sub(/^(source|\.)[ \t]+/, "", w)
+      sub(/[ \t;|&].*$/, "", w)
+      gsub(/["'"'"']/, "", w)
+      sub(/.*\//, "", w)
+      if (w == "") return 0
+      helper = w
+      path = ENVIRON["SCAN_DIR"] "/" w
+      ok = 0
+      while ((getline l < path) > 0) if (sh_clears(l)) { ok = 1; break }
+      close(path)
+      return ok
+    }
+    function refuse(line, why) {
+      printf "%d\t%s\n", line, why
+      bad = 1
+      exit
+    }
+    BEGIN { kind = ENVIRON["SCAN_KIND"]; helper = "" }
+    comment($0) { next }
+    kind == "sh" {
+      if (sh_clears($0)) exit
+      if ($0 ~ /^(source|\.)[ \t]+[^ \t]/ && helper_clears($0)) exit
+      if (!git_word($0)) next
+      if (index($0, "--local-env-vars") && $0 ~ /^[ \t]+unset[ \t]/)
+        refuse(FNR, "this clearing is indented, and only a column-0 `unset` line counts: indented, it can sit in a function or a branch that does not run before the fixtures do. Move it to column 0 above the first git command")
+      refuse(FNR, "this test runs git (this is its first line naming it) with no clearing above: a git hook or `git rebase --exec` exports GIT_DIR, GIT_INDEX_FILE ..., and a scratch repository'"'"'s git then writes into the caller'"'"'s repository and index, silently (#1437). Put `unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY $(git rev-parse --local-env-vars)` at column 0 above it" (helper != "" ? ", or make the sourced " helper " (looked up beside this file) carry that line" : ", or source a test helper beside this file that carries it"))
+    }
+    kind == "py" {
+      if (pending) {
+        if ($0 ~ /^[ \t]+/ && index($0, "os.environ.pop(")) exit
+        if ($0 ~ /^[^ \t]/) pending = 0
+      }
+      if ($0 ~ /^for[ \t]+[A-Za-z_][A-Za-z0-9_]*[ \t]+in[ \t]/ && index($0, "--local-env-vars")) { pending = FNR; next }
+      if (git_string($0))
+        refuse(FNR, "this test runs git (this is its first string naming it) with no clearing above: a git hook or `git rebase --exec` exports GIT_DIR, GIT_INDEX_FILE ..., and a scratch repository'"'"'s git then writes into the caller'"'"'s repository and index, silently (#1437). Above it, at column 0: `for _name in subprocess.run([\"git\", \"rev-parse\", \"--local-env-vars\"], check=True, capture_output=True, text=True).stdout.split():` with `os.environ.pop(_name, None)` as its body")
+    }
+    kind == "unit" {
+      if ($0 ~ /^import[ \t]+ludics\.tests([.][A-Za-z0-9_.]*)?([ \t,]|$)/ ||
+          $0 ~ /^from[ \t]+ludics\.tests([.][A-Za-z0-9_.]*)?[ \t]+import[ \t]/) exit
+      if (($0 ~ /^if[ \t]/ && index($0, "__name__") && index($0, "__main__")) || $0 ~ /^[ \t]*unittest\.main\(/)
+        refuse(FNR, "a unit module runnable by path with no `import ludics.tests` above this line: run by path the module is __main__ and its package initializer never runs, so a caller'"'"'s GIT_DIR, GIT_INDEX_FILE ... reach its scratch repositories (#1437), LUDICS_PR_BUDGET_DIR leaks in and the watchdog is unarmed. Add `import ludics.tests  # pyright: ignore[reportUnusedImport]` among its imports")
+    }
+    END { exit bad ? 1 : 0 }
+  ' "$f" | gh_error_lines "$display" || git_rc=1
+done
+
 if [ "$rc" -ne 0 ]; then
   echo "check-scratch-dirs.sh: refused; see scripts/test-sync-routines.sh for the one-line idiom" >&2
-  exit 1
 fi
+if [ "$git_rc" -ne 0 ]; then
+  echo "check-scratch-dirs.sh: refused; a test that runs git clears git's local variables first -- see scripts/test-sync-routines.sh's unset line" >&2
+fi
+[ "$rc" -eq 0 ] && [ "$git_rc" -eq 0 ] || exit 1
 echo "check-scratch-dirs.sh: every mktemp -d is resolved or rooted in a resolved path ($scanned file(s))"
+echo "check-scratch-dirs.sh: every test that runs git clears git's local variables first ($git_scanned test file(s))"
