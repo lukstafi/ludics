@@ -86,8 +86,10 @@
 #     names, `V=$(cd "$(dirname "$0")" && pwd -P)` (or `${BASH_SOURCE[0]}`, or `CDPATH= cd`), or
 #     `source "$V/NAME.sh"` (`.` and `${V}` too) for such a V, which credits the clearing when
 #     NAME.sh beside this file carries that line among ITS opening statements (one level: how the
-#     pr-review suites share theirs). Among the opening statements, nothing -- no function, no
-#     subshell, no branch, no heredoc -- can stand between the clearing and the outer shell;
+#     pr-review suites share theirs; a plain `unset V` withdraws V). Among the opening statements,
+#     nothing -- no function, no subshell, no branch, no heredoc -- can stand between the clearing
+#     and the outer shell; and where a lone `{` is among them, no column-0 `}` below may close
+#     piped or backgrounded (`} | x`, `} &`), which would make that group a subshell;
 #   - Python test: a top-level statement that is the house loop as `ast.unparse` prints it,
 #     `for _name in subprocess.run(["git", "rev-parse", "--local-env-vars"], check=True,
 #     capture_output=True, text=True).stdout.split(): os.environ.pop(_name, None)`;
@@ -975,10 +977,16 @@ SH_RULE='
   function git_word(s) { return s ~ /(^|[^A-Za-z0-9_.-])git([^A-Za-z0-9_.\/-]|$)/ }
   function clearing(s) { return s ~ /^unset( [A-Za-z_][A-Za-z0-9_]*)* \$\(git rev-parse --local-env-vars\)$/ }
   # One opening statement that is not a clearing: 1 if it may precede one, else 0.
-  function opening(s,   v) {
+  # A plain `unset` also takes its names out of the own-directory table (Codex review: `unset D`
+  # then `source "$D/x.sh"` sources `/x.sh`).
+  function opening(s,   v, w, n, i) {
     if (s == "{") return 1
     if (s ~ /^set( [-+][A-Za-z]+| [a-z]+)+$/) return 1
-    if (s ~ /^unset( [A-Za-z_][A-Za-z0-9_]*)+$/) return 1
+    if (s ~ /^unset( [A-Za-z_][A-Za-z0-9_]*)+$/) {
+      n = split(s, w, " ")
+      for (i = 2; i <= n; i++) delete selfdir[w[i]]
+      return 1
+    }
     if (s ~ /^[A-Za-z_][A-Za-z0-9_]*=\$\((CDPATH= )?cd "\$\(dirname "\$(0|\{BASH_SOURCE\[0\]\})"\)" && pwd -P\)$/) {
       v = s
       sub(/=.*/, "", v)
@@ -1004,13 +1012,22 @@ SH_RULE='
   }
   # Whether the helper beside this file clears among ITS opening statements (one level: its own
   # sources are not followed).
-  function helper_clears(name,   path, l, ok, saved) {
+  # A column-0 `}` piped or backgrounded closes a brace group in a SUBSHELL: an opening `{` then
+  # means the clearing inside it may never reach this shell (Codex review), so a file that opened
+  # one must close no column-0 group that way, anywhere below.
+  function subshell_close(s) { return s ~ /^\}[ \t]*(\||&([^&]|$))/ }
+  function helper_clears(name,   path, l, ok, saved, hb) {
     path = ENVIRON["SCAN_DIR"] "/" name
     ok = 0
     for (saved in selfdir) keep[saved] = 1
     while ((getline l < path) > 0) {
       if (comment(l)) continue
-      if (clearing(l)) { ok = 1; break }
+      if (l == "{") hb = 1
+      if (clearing(l)) {
+        ok = 1
+        if (hb) while ((getline l < path) > 0) if (subshell_close(l)) { ok = 0; break }
+        break
+      }
       if (!opening(l)) break
     }
     close(path)
@@ -1025,12 +1042,18 @@ SH_RULE='
     exit
   }
   BEGIN { opened = 1; HELPER = ""; tried = "" }
+  credited {
+    if (subshell_close($0))
+      refuse(FNR, "this brace group closes piped or backgrounded, so it runs in a subshell, and a clearing inside it never reaches this shell; since this file opens a `{` among its opening statements, no column-0 `}` may close that way. Close the group with a bare `}`")
+    next
+  }
   comment($0) { next }
   opened {
-    if (clearing($0)) exit
+    if ($0 == "{") braced = 1
+    if (clearing($0)) { if (!braced) exit; credited = 1; next }
     if (opening($0)) next
     if (source_line($0)) {
-      if (helper_clears(HELPER)) exit
+      if (helper_clears(HELPER)) { if (!braced) exit; credited = 1; next }
       tried = HELPER
       next
     }

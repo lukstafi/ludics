@@ -1292,6 +1292,19 @@ printf '%s\n%s\n' 'unset $(git rev-parse --local-env-vars)' 'git init -q "$TMPDI
 expect "...while the bare house substitution, unset on its own, is one" 0 "$GIT_CLEAN" -- \
   "$CS" "$TMP/git/sh_bare_unset/test-odd.sh"
 
+# A brace group closed piped or backgrounded is a subshell: its clearing never reaches the file's
+# shell (Codex review). The control closes the same group bare, and a redirected inner group
+# (test-sync-routines.sh's `} > file`) is no subshell.
+for foot in '} | tee "$TMPDIR/log"' '} &'; do
+  printf '%s\n' '{' "$HOUSE_UNSET" 'git init -q "$TMPDIR/repo"' "$foot" | gprobe "sh_foot$((${#foot}))" test-foot.sh
+  expect "a group closed with \`$foot\` does not clear this shell" 1 "test-foot.sh:4: this brace group closes piped or backgrounded" -- \
+    "$CS" "$TMP/git/sh_foot$((${#foot}))/test-foot.sh"
+done
+printf '%s\n' '{' "$HOUSE_UNSET" 'f() {' 'echo x' '} > "$TMPDIR/out"' 'git init -q "$TMPDIR/repo"' '}' |
+  gprobe sh_foot_ok test-foot.sh
+expect "...while a bare closing brace, and a redirected inner group, keep the clearing" 0 "$GIT_CLEAN" -- \
+  "$CS" "$TMP/git/sh_foot_ok/test-foot.sh"
+
 # The named-only spelling of the sweep that missed the rest of the list (#1426): only the
 # substitution is git's own answer, so a hand list is not a clearing.
 gprobe sh_named test-named.sh <<'EOF'
@@ -1345,7 +1358,7 @@ expect "a helper sourced from this file's own directory that clears passes" 0 "$
 ho=0
 for case_ in 'source SCRIPT_DIR/test-x-lib.sh' "source '\$SCRIPT_DIR/test-x-lib.sh'" \
   'source "$SCRIPT_DIR/test-x-lib.sh" | cat' 'source "$SCRIPT_DIR/test-x-lib.sh" || exit 1' \
-  'SCRIPT_DIR=$OTHER' 'D=$(cd "$(dirname "$0")" && pwd -P)/elsewhere'; do
+  'SCRIPT_DIR=$OTHER' 'unset SCRIPT_DIR' 'D=$(cd "$(dirname "$0")" && pwd -P)/elsewhere'; do
   ho=$((ho + 1))
   d="$TMP/git/sh_helper_odd$ho"
   mkdir -p "$d"
@@ -1362,15 +1375,15 @@ done
 # A helper's clearing counts on the helper's own terms: in its heredoc, below a `return`, or
 # below its own git, it is no clearing, and the suite sourcing it is refused naming it.
 hb=0
-for body in "cat >/dev/null <<'X'|$HOUSE_UNSET|X" "return 0|$HOUSE_UNSET" \
-  "git init -q \"\$TMPDIR/early\"|$HOUSE_UNSET" "helper() { :; }"; do
+for body in "cat >/dev/null <<'X'@$HOUSE_UNSET@X" "return 0@$HOUSE_UNSET" "{@$HOUSE_UNSET@} | cat" \
+  "git init -q \"\$TMPDIR/early\"@$HOUSE_UNSET" "helper() { :; }"; do
   hb=$((hb + 1))
   d="$TMP/git/sh_helper_bad$hb"
   mkdir -p "$d"
-  printf '%s\n' "$body" | tr '|' '\n' >"$d/test-x-lib.sh"
+  printf '%s\n' "$body" | tr '@' '\n' >"$d/test-x-lib.sh"
   printf '%s\n%s\n%s\n' 'SCRIPT_DIR=$(CDPATH= cd "$(dirname "$0")" && pwd -P)' \
     'source "${SCRIPT_DIR}/test-x-lib.sh"' 'git init -q "$TMPDIR/repo"' >"$d/test-uses-lib.sh"
-  expect "a helper whose clearing is not among its opening statements credits nothing (${body%%|*})" 1 \
+  expect "a helper whose clearing is not among its opening statements credits nothing (${body%%@*})" 1 \
     "or make the sourced test-x-lib.sh carry it among its own opening statements" -- "$CS" "$d/test-uses-lib.sh"
 done
 
