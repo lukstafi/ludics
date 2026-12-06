@@ -17,7 +17,7 @@ from unittest import mock
 
 from ludics import cli
 from ludics.fleetworker import __main__ as entry
-from ludics.fleetworker import boardstore, lease, status, takeover, transport
+from ludics.fleetworker import boardstore, farside, lease, status, takeover, tiprun, transport
 from ludics.fleetworker.config import load_config
 from ludics.fleetworker.transport import UNREACHABLE, Done
 from ludics.tests.test_fleetworker_registry import plant
@@ -445,6 +445,85 @@ class LeaseFactsShell(unittest.TestCase):
         os.chmod(self.root, 0o755)
         self.assertEqual(lease_scan("gone", "t"), ["scan=1", "mine=", "read=1"],
                          "a relative state root has no parent to trust: with no leases directory it is unread")
+
+    def anchor(self, script: str, *args: str, bashes: tuple[str, ...] = ("bash", "/bin/bash")) -> tuple[int, str]:
+        """``script`` over this state root after the far side's helpers, under every bash this box has
+        (they must agree; a script that changes the state names one): its status and output."""
+        outs = {(done.returncode, done.stdout + done.stderr)
+                for bash in bashes if shutil.which(bash)
+                for done in [subprocess.run([bash, "-c", farside.HELPERS + script, "anchor", *args],
+                                            env={**os.environ, "STATE": self.root, "ANCHOR_STATE": self.root, "BOX": "test"},
+                                            capture_output=True, text=True, check=False, errors="surrogateescape")]}
+        if len(outs) != 1:
+            raise AssertionError(outs)
+        return outs.pop()
+
+    def test_every_reader_takes_the_scans_facts(self) -> None:
+        """THE ONE LEASE READER (ludics#1549): the caller's lease, a repository's holder, a set and the
+        listings, each from ``lease_scan``; a key repeated in a lease reads as its lines joined."""
+        self.lease("a", "host=h\tone\ntoken=SEKRIT\nsince=s1\nrepo=o/a\nrepo=o/b\n")
+        self.lease("b", "host=h2\nhost=again\ntoken=other\nsince=s2\nrepo=o/c\n")
+        self.assertEqual(self.anchor(lease.COORDINATOR, "SEKRIT"),
+                         (0, "COORDINATOR: you, h one since s1 [o/a o/b]\nCOORDINATOR: h2 again since s2 [o/c] (not you)\n"))
+        self.assertEqual(self.anchor(lease.COORDINATOR, "nobody")[0], 1)
+        gate = ("LAUNCH", "t", "0", "SEKRIT", "6")
+        self.assertEqual(self.anchor(lease.ANCHOR_GATE, *gate, "o/b"), (0, ""))
+        self.assertEqual(self.anchor(lease.ANCHOR_GATE, *gate, "o/c"),
+                         (1, "LAUNCH REFUSED t: o/c is in the lease of h2 again since s2 [o/c] -- adopt that lease with"
+                             " `fleet-worker.sh claim --take --repos o/c` only if its coordinator is gone\n"))
+        self.assertEqual(self.anchor(lease.ANCHOR_GATE, *gate, "o/a/x")[1].split(" -- ")[0],
+                         "LAUNCH REFUSED t: o/a/x is not in your lease [o/a o/b]", "a repository matches a whole field")
+        self.assertEqual(self.anchor(lease.ANCHOR_GATE, "LAUNCH", "t", "0", "nobody", "6", "o/c")[0], 6)
+        facts = self.anchor(lease.ANCHOR_FACTS)
+        self.assertEqual(facts[0], 0)
+        self.assertEqual(lease.parse_anchor_facts(facts[1]).leases,
+                         [lease.LeaseFacts("h one", "s1", ["o/a", "o/b"], lease.Halt("absent")),
+                          lease.LeaseFacts("h2 again", "s2", ["o/c"], lease.Halt("absent"))])
+        self.assertNotIn("SEKRIT", facts[1])
+        self.assertEqual(self.anchor(lease.RELEASE, "SEKRIT", "5", bashes=("/bin/bash",)),
+                         (0, "RELEASED coordinator lease on test: [o/a o/b]\n"))
+        self.assertEqual(self.anchor(lease.RELEASE, "SEKRIT", "5"), (0, "RELEASE: you hold no lease\n"))
+
+    def test_an_unread_lease_is_no_caller_and_no_holder(self) -> None:
+        """A lease the scan cannot read is nobody's known lease: whoever's token it holds, the halt
+        readers and release refuse it as unknown, and the gate does not name it as a repository's
+        holder or say the repository is free (ludics#1549)."""
+        self.lease("a", "host=h\ntoken=SEKRIT\nsince=s\nrepo=o/a\n")
+        self.lease("bad", b"host=\xff\ntoken=BAD\nsince=s\nrepo=o/x\n")
+        with open(os.path.join(self.leases, "bad", "HALT"), "w", encoding="utf-8") as f:
+            f.write("2026-12-06T00:00:00Z id=w1 red\n")
+        self.assertEqual(self.anchor(lease.ANCHOR_GATE, "LAUNCH", "t", "0", "SEKRIT", "6", "o/x"),
+                         (1, f"LAUNCH REFUSED t: o/x is not in your lease [o/a], and a lease under {self.leases} on test"
+                             " cannot be read, so whether another holds it is unknown\n"))
+        self.assertEqual(self.anchor(lease.ANCHOR_GATE, "LAUNCH", "t", "0", "SEKRIT", "6", "o/a"), (0, ""))
+        for token in ("BAD", "nobody"):
+            with self.subTest(token=token):
+                self.assertEqual(self.anchor(lease.HALTED, token),
+                                 (1, f"HALTED: cannot read every lease under {self.leases} on test, so which halt stops"
+                                     " you is unknown; launches refused\n"))
+                self.assertEqual(self.anchor(lease.HALT_GENERATION, token), (0, "halt unread\n"))
+                self.assertEqual(self.anchor(tiprun.HALT_READ, token), (0, "halt=unread\n"))
+                self.assertEqual(self.anchor(lease.RELEASE, token, "5"),
+                                 (1, f"RELEASE FAILED: cannot read every lease under {self.leases} on test, so whether"
+                                     " you hold one is unknown\n"))
+        self.assertEqual(self.anchor(lease.HALTED, "SEKRIT"), (0, "launches open\n"), "the caller's own lease reads")
+        self.assertTrue(os.path.isfile(os.path.join(self.leases, "bad", "lease")))
+
+    def test_an_unreadable_own_lease_is_never_no_lease(self) -> None:
+        """The negative control (ludics#1549): before every reader took the scan's facts, a caller
+        whose own lease could not be read was told it held none -- launches open past its wave's
+        halt, and a release that removed nothing said so with exit 0."""
+        if os.geteuid() == 0:
+            self.skipTest("root reads every file")
+        self.lease("u", "host=h\ntoken=U\nsince=s\nrepo=o/u\n")
+        with open(os.path.join(self.leases, "u", "HALT"), "w", encoding="utf-8") as f:
+            f.write("2026-12-06T00:00:00Z id=w1 red\n")
+        os.chmod(os.path.join(self.leases, "u", "lease"), 0)
+        self.assertEqual(self.anchor(lease.HALTED, "U")[0], 1)
+        self.assertEqual(self.anchor(lease.HALT_GENERATION, "U"), (0, "halt unread\n"))
+        self.assertEqual(self.anchor(tiprun.HALT_READ, "U"), (0, "halt=unread\n"))
+        self.assertEqual(self.anchor(lease.RELEASE, "U", "5")[0], 1)
+        self.assertTrue(os.path.exists(os.path.join(self.leases, "u", "lease")))
 
     def test_claim_refuses_a_host_a_lease_cannot_hold(self) -> None:
         """A lease is printable ASCII lines, so a claim from a host outside that refuses before it is
