@@ -45,11 +45,10 @@ WHAT IT DOES, in this order:
 5. Each leg's standing reservation (``execution run`` of the payload prep wrote), on the far-side
    worktree a leg will make.
 6. The row: ``worktree`` (the path launch made, read from its structured result), ``state=launched``,
-   ``standing`` and ``exec_hosts`` naming what was reserved, and ``farside`` naming the worker's
-   own host/worktree plus each reserved leg. The worker path is read from the JSON result; its host
-   is the prepared host passed to launch.
-   A placement with whitespace, or a host with a colon, cannot fit one cleanup word: it is omitted
-   with a NOTE (exit 3, reconcile by hand), never split into a different cleanup target.
+   ``standing`` and ``exec_hosts`` naming what was reserved, and its ``placements`` (boardstore's THE
+   PLACEMENTS), replaced whole by the worker's own host/worktree plus each reserved leg, every path
+   exactly as recorded (a blank, a tab, a newline included: ludics#1558). The worker path is read
+   from the JSON result; its host is the prepared host passed to launch.
 7. The manifest records the launch.
 
 THE RECOVERY BOUNDARY. JSON strings preserve paths including whitespace and Unicode separators.
@@ -84,14 +83,14 @@ Exit: 0 launched; 1 refused; 2 usage; 3 launched, with a NOTE to reconcile; 4 un
 import json
 import os
 import re
-import shlex
 import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, cast
 
 from ludics import cli
-from ludics.fleetworker.boardstore import LAUNCH_ID, placement_word
+from ludics.fleetworker.board import placements_field
+from ludics.fleetworker.boardstore import LAUNCH_ID
 from ludics.fleetworker.config import Config
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.lease import LEASE_LOST_STATUS
@@ -347,19 +346,20 @@ def launched_locked(
             if rc == LEASE_LOST_STATUS:
                 lost_lease = True
                 break
-    far_words: list[str] = []
-    for box, checkout in [(record.host, worktree), *((leg.box, leg.worktree) for leg in reserved)]:
-        try:
-            far_words.append(placement_word(box, checkout))
-        except ValueError as exc:
-            notes.append(f"cannot record farside placement {shlex.quote(box + ':' + checkout)} ({exc}); reconcile by hand")
-    far = " ".join(dict.fromkeys(far_words))
+    # THE PLACEMENTS (boardstore's header): the worker's actual worktree and each reserved leg's, the
+    # row's list stated whole, exactly as recorded. Every pair has the shape already (the result's
+    # check above, prep's legs); past step 4 nothing stops the verb, so a refusal is a NOTE all the same.
+    try:
+        placed = [placements_field([(record.host, worktree), *((leg.box, leg.worktree) for leg in reserved)])]
+    except ValueError as exc:
+        placed = []
+        notes.append(f"the row's placements are not recorded ({exc}); reconcile by hand")
     standing = " ".join([record.standing, *(leg.standing for leg in reserved)])
     if lost_lease:
         notes.append("the lease was lost after startup; reconcile the remaining legs and the board row")
     else:
         rc = run([*command, "board", "set", record.wave, task, f"worktree={worktree}", "state=launched", f"standing={standing}",
-                  f"exec_hosts={','.join([record.host, *(leg.box for leg in reserved)])}", f"farside={far or 'none'}"],
+                  f"exec_hosts={','.join([record.host, *(leg.box for leg in reserved)])}", *placed],
                  stdout_to_stderr=True).rc
         if rc != 0:
             notes.append(f"the row is not set (board set exit {rc}): worktree={worktree} state=launched standing={standing}")

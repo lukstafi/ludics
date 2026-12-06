@@ -377,13 +377,17 @@ class NeverRan(unittest.TestCase):
             self.assertFalse(closeout.never_ran(out), out)
 
 
+WT = [("box", "/wt")]
+
+
 class WorktreeClose(unittest.TestCase):
-    """#1310: merged ``board close`` removes ``farside`` worktrees through ``farside-close --task``;
-    any refusal becomes a NOTE and never fails the close; ``--no-pr`` and unmerged closes remove nothing."""
+    """#1310: merged ``board close`` removes the row's placements (far-side worktrees, ludics#1558) through
+    ``farside-close --task``; any refusal becomes a NOTE and never fails the close; ``--no-pr`` and
+    unmerged closes remove nothing."""
 
     def run_merged(
         self,
-        farside: str,
+        placed: list[tuple[str, str]] | None,
         farside_result: tuple[int, str, str] = (0, "FARSIDE REMOVED box:/wt (t): ok\nFARSIDE CLOSE w: 1 removed", ""),
         *,
         extra_fields: dict[str, str] | None = None,
@@ -391,15 +395,16 @@ class WorktreeClose(unittest.TestCase):
         close_result: tuple[int, str, str] = (0, "DONE box/w1", ""),
     ) -> tuple[int, str, list[list[str]]]:
         fields: dict[str, str] = {"repository": "o/r", "pr": "7", "standing": "none", "transport": "subagent"}
-        if farside:
-            fields["farside"] = farside
         if extra_fields is not None:
             for k, v in extra_fields.items():
                 if v == "":
                     fields.pop(k, None)
                 else:
                     fields[k] = v
-        doc: dict[str, Any] = {"tasks": [{"task": "t", "fields": fields}], "log": []}
+        row: dict[str, Any] = {"task": "t", "fields": fields}
+        if placed is not None:
+            row["placements"] = [{"box": box, "path": path} for box, path in placed]
+        doc: dict[str, Any] = {"tasks": [row], "log": []}
         calls: list[list[str]] = []
         statuses = list(status_results or [(0, "EXITED(0) box/w1 codex", "")])
 
@@ -423,7 +428,7 @@ class WorktreeClose(unittest.TestCase):
         return rc, out.getvalue(), calls
 
     def test_merged_close_with_farside_runs_farside_close_and_reports_cleared(self) -> None:
-        rc, said, calls = self.run_merged("box:/wt")
+        rc, said, calls = self.run_merged(WT)
         self.assertEqual(rc, 0)
         self.assertEqual(calls[-1], ["farside-close", "w", "--task", "t"])
         self.assertIn("; worktrees: 1 removed", said)
@@ -445,7 +450,7 @@ class WorktreeClose(unittest.TestCase):
         ]
         for far_rc, far_out, far_err, expected in cases:
             with self.subTest(rc=far_rc, out=far_out, err=far_err):
-                rc, said, _ = self.run_merged("box:/wt", (far_rc, far_out, far_err))
+                rc, said, _ = self.run_merged(WT, (far_rc, far_out, far_err))
                 self.assertEqual(rc, 0)
                 self.assertIn(expected, said)
 
@@ -456,13 +461,13 @@ class WorktreeClose(unittest.TestCase):
         ):
             with self.subTest(label=label):
                 # Already exited (Codex/Gemini/closed Claude) -> proceeds straight to farside-close.
-                rc, said, calls = self.run_merged("box:/wt", extra_fields=extra, status_results=[(0, "EXITED(0) box/w1 codex", "")])
+                rc, said, calls = self.run_merged(WT, extra_fields=extra, status_results=[(0, "EXITED(0) box/w1 codex", "")])
                 self.assertEqual(rc, 0)
                 self.assertEqual(calls[-2:], [["status", "box", "w1"], ["farside-close", "w", "--task", "t"]])
                 self.assertIn("; worktrees: 1 removed", said)
                 # IDLE Claude worker -> closes input, re-reads EXITED(0), then removes worktree.
                 rc, said, calls = self.run_merged(
-                    "box:/wt", extra_fields=extra,
+                    WT, extra_fields=extra,
                     status_results=[(0, "IDLE box/w1 claude", ""), (0, "EXITED(0) box/w1 claude", "")],
                 )
                 self.assertEqual(rc, 0)
@@ -473,7 +478,7 @@ class WorktreeClose(unittest.TestCase):
                 self.assertIn("; worktrees: 1 removed", said)
                 # IDLE whose close refuses -> stays IDLE -> NOTE naming close refusal, no farside-close.
                 rc, said, calls = self.run_merged(
-                    "box:/wt", extra_fields=extra,
+                    WT, extra_fields=extra,
                     status_results=[(0, "IDLE box/w1 claude", ""), (0, "IDLE box/w1 claude", "")],
                     close_result=(1, "CLOSE REFUSED box/w1: background tasks", ""),
                 )
@@ -488,29 +493,54 @@ class WorktreeClose(unittest.TestCase):
                     ((4, "STATUS UNREACHABLE box/w1", ""), "not exited (STATUS UNREACHABLE box/w1)"),
                 ):
                     with self.subTest(status=status_result):
-                        rc, said, calls = self.run_merged("box:/wt", extra_fields=extra, status_results=[status_result])
+                        rc, said, calls = self.run_merged(WT, extra_fields=extra, status_results=[status_result])
                         self.assertEqual(rc, 0)
                         self.assertFalse(any(c[:1] in (["close"], ["farside-close"]) for c in calls), calls)
                         self.assertIn(expected, said)
                         self.assertIn("farside-close w --task t", said)
         for missing in ({"transport": "cli", "worker": "w1"}, {"transport": ""}):
             with self.subTest(missing=missing):
-                rc, said, calls = self.run_merged("box:/wt", extra_fields=missing)
+                rc, said, calls = self.run_merged(WT, extra_fields=missing)
                 self.assertEqual(rc, 0)
                 self.assertFalse(any(c[:1] == ["farside-close"] for c in calls), calls)
                 self.assertIn("CLI worker identity missing", said)
 
-    def test_no_farside_or_none_never_calls_farside_close(self) -> None:
-        for farside in ("", "none"):
-            with self.subTest(farside=farside):
-                rc, said, calls = self.run_merged(farside)
+    def test_no_placements_or_an_old_none_never_calls_farside_close(self) -> None:
+        none: list[tuple[str, str]] = []
+        cases: list[tuple[list[tuple[str, str]] | None, dict[str, str]]] = [
+            (None, {}), (none, {}), (None, {"farside": "none"}), (none, {"farside": "  none "}), (None, {"farside": " "})]
+        for placed, extra in cases:
+            with self.subTest(placed=placed, extra=extra):
+                rc, said, calls = self.run_merged(placed, extra_fields=extra)
                 self.assertEqual(rc, 0)
                 self.assertFalse(any(c[:1] == ["farside-close"] for c in calls), calls)
                 self.assertNotIn("worktrees", said)
 
+    def test_an_unconverted_row_notes_its_repair_and_closes_no_worker_for_it(self) -> None:
+        """ludics#1558: a row from before the placements (an old ``farside`` text) would keep everything in
+        farside-close, so its merged close NOTEs the repair and runs neither status, close nor farside-close,
+        an IDLE CLI worker included; the close itself still lands."""
+        cli_row = {"transport": "cli", "agent_host": "box", "worker": "w1", "farside": "box:/h/a b box:/h/c"}
+        for placed in (None, WT):
+            with self.subTest(placed=placed):
+                rc, said, calls = self.run_merged(placed, extra_fields=cli_row, status_results=[(0, "IDLE box/w1 claude", "")])
+                self.assertEqual(rc, 0)
+                self.assertFalse(any(c[:1] in (["status"], ["close"], ["farside-close"]) for c in calls), calls)
+                self.assertIn("; NOTE far-side worktrees in a farside field from before ludics#1558", said)
+                self.assertIn("board set w t 'placements=[...]'", said)
+                # The removal after the repair goes back through board close, so the CLI exit gate still stands.
+                self.assertIn("then run board close w t", said)
+                self.assertTrue(any(c[:2] == ["board", "set"] for c in calls), "the row is still set merged")
+        # The re-run after the repair: the row converted, the exit gate runs before farside-close.
+        rc, said, calls = self.run_merged(WT, extra_fields={**cli_row, "farside": ""},
+                                          status_results=[(0, "IDLE box/w1 claude", ""), (0, "IDLE box/w1 claude", "")])
+        self.assertEqual(rc, 0)
+        self.assertEqual(calls[-3:], [["status", "box", "w1"], ["close", "box", "w1"], ["status", "box", "w1"]])
+        self.assertIn("not exited (IDLE)", said)
+
     def test_no_pr_close_with_farside_removes_nothing_and_keeps_note(self) -> None:
         doc: dict[str, Any] = {"tasks": [{"task": "t", "fields": {
-            "repository": "o/r", "standing": "none", "transport": "subagent", "farside": "box:/wt"}}], "log": []}
+            "repository": "o/r", "standing": "none", "transport": "subagent"}, "placements": [{"box": "box", "path": "/wt"}]}], "log": []}
         calls: list[list[str]] = []
 
         def fake_both(_c: Any, args: list[str]) -> tuple[int, str, str]:
@@ -529,7 +559,8 @@ class WorktreeClose(unittest.TestCase):
 
     def test_unmerged_pr_refuses_before_writing_or_calling_farside_close(self) -> None:
         doc: dict[str, Any] = {"tasks": [{"task": "t", "fields": {
-            "repository": "o/r", "pr": "7", "standing": "none", "transport": "subagent", "farside": "box:/wt"}}], "log": []}
+            "repository": "o/r", "pr": "7", "standing": "none", "transport": "subagent"},
+            "placements": [{"box": "box", "path": "/wt"}]}], "log": []}
         calls: list[list[str]] = []
 
         def fake_both(_c: Any, args: list[str]) -> tuple[int, str, str]:

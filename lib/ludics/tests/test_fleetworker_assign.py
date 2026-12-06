@@ -563,31 +563,67 @@ sys.exit(rc)
         with contextlib.redirect_stdout(io.StringIO()):
             boardstore.main(["-", self.dir, "set", "coord", json.dumps({"wave": "w", "create": True,
                 "new_row": True, "task": "t42", "fields": [["worker", BASE["worker"]],
-                ["farside", "mac:/worker"], ["exec_hosts", "mac"]]})])
+                ["placements", '[{"box": "mac", "path": "/worker"}]'], ["exec_hosts", "mac"]]})])
         self.addCleanup(lambda: shutil.rmtree(os.path.join(self.dir, "boards")))
-        requests = self.write("r.txt", message(block("a", runner="check", clone="/repo", checkout="/wt"),
-                                               block("b", host="tuf", runner="check", clone="/repo", checkout="/wt")))
+        requests = self.write("r.txt", message(block("a", runner="check", clone="/repo", checkout="/w t"),
+                                               block("b", host="tuf", runner="check", clone="/repo", checkout="/w t")))
         args = [self.base, requests]
         self.assertEqual(self.assign(args, {"a": StepResult(0, "{}"), "b": StepResult(0, "{}")} )[0], 0)
-        records = [{"request_id": name, "state": state, "checkout": "/wt",
+        records = [{"request_id": name, "state": state, "checkout": "/w t",
                     "request": {**BASE, "execution_host": host}}
                    for name, state, host in (("a", "launching", "rog"), ("b", "concluded", "tuf"))]
         # Simulate the interrupted write after an earlier dispatch; ALREADY repairs it.
         path = os.path.join(self.dir, "boards", "w.json")
         with open(path) as stream:
             doc = json.load(stream)
-        doc["tasks"][0]["fields"]["farside"] = "mac:/worker rog:/wt"
+        doc["tasks"][0]["placements"] = [{"box": "mac", "path": "/worker"}, {"box": "rog", "path": "/w t"}]
         with open(path, "w") as stream:
             json.dump(doc, stream)
         for _ in range(2):
             rc, out, _ = self.assign(args, {}, records)
             self.assertEqual((rc, out), (0, ""))
         with open(path) as stream:
-            fields = json.load(stream)["tasks"][0]["fields"]
-        self.assertEqual(fields["farside"], "mac:/worker rog:/wt tuf:/wt")
-        self.assertEqual(fields["exec_hosts"], "mac,rog,tuf")
+            row = json.load(stream)["tasks"][0]
+        self.assertEqual(row["placements"], [{"box": "mac", "path": "/worker"}, {"box": "rog", "path": "/w t"},
+                                             {"box": "tuf", "path": "/w t"}], "each pair once, whole, a blank and all")
+        self.assertNotIn("farside", row["fields"])
+        self.assertEqual(row["fields"]["exec_hosts"], "mac,rog,tuf")
         self.assertEqual(len(self.calls), 2, "ALREADY never dispatches again")
         self.assertEqual(len(self.placements), 6)
+
+    def test_an_old_rows_text_survives_an_assigned_checkout_until_its_repair_keeps_both(self) -> None:
+        """ludics#1558, one row through its life: a row from before the placements (its ``farside`` text)
+        gets an assigned checkout through ALREADY, stays unconverted for every reader, and the repair that
+        states its whole list retires the text and keeps the assigned checkout."""
+        from ludics.fleetworker import farsideclose
+        with contextlib.redirect_stdout(io.StringIO()):
+            boardstore.main(["-", self.dir, "set", "coord", json.dumps({"wave": "w", "create": True,
+                "new_row": True, "task": "t42", "fields": [["worker", BASE["worker"]], ["state", "launched"]]})])
+        self.addCleanup(lambda: shutil.rmtree(os.path.join(self.dir, "boards")))
+        path = os.path.join(self.dir, "boards", "w.json")
+        old = "mac:/h/team repo-worktrees/w1-42 rog:/h/wts/w1-42-gpu"
+        with open(path) as stream:
+            doc = json.load(stream)
+        doc["tasks"][0]["fields"]["farside"] = old
+        with open(path, "w") as stream:
+            json.dump(doc, stream)
+        requests = self.write("r.txt", message(block("a", runner="check", clone="/repo", checkout="C:/wt")))
+        records = [{"request_id": "a", "state": "launching", "checkout": "C:/wt", "request": {**BASE, "execution_host": "rog"}}]
+        self.assertEqual(self.assign([self.base, requests], {}, records)[0], 0)
+        with open(path) as stream:
+            row = json.load(stream)["tasks"][0]
+        self.assertEqual((row["fields"]["farside"], row["placements"]), (old, [{"box": "rog", "path": "C:/wt"}]))
+        rows = farsideclose.rows_of({"tasks": [row]})
+        self.assertEqual((rows[0].legacy, rows[0].placements), (old, [("rog", "C:/wt")]), "unconverted, its checkout recorded")
+        repaired = [{"box": "mac", "path": "/h/team repo-worktrees/w1-42"}, {"box": "rog", "path": "/h/wts/w1-42-gpu"},
+                    {"box": "rog", "path": "C:/wt"}]
+        with contextlib.redirect_stdout(io.StringIO()):
+            boardstore.main(["-", self.dir, "set", "coord", json.dumps({"wave": "w", "task": "t42",
+                "fields": [["placements", json.dumps(repaired)]]})])
+        with open(path) as stream:
+            row = json.load(stream)["tasks"][0]
+        self.assertEqual((row["fields"].get("farside"), row["placements"]), (None, repaired))
+        self.assertEqual(farsideclose.rows_of({"tasks": [row]})[0].legacy, "")
 
     def test_board_failure_keeps_assignment_and_retry_repairs_without_dispatch(self) -> None:
         requests = self.write("r.txt", message(block("a", checkout="/wt")))

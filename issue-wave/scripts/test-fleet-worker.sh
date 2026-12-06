@@ -603,6 +603,9 @@ setup_step() {
   step_rc=$?
   ko "$msg: rc=$step_rc -- $(tail -n 5 "$TMP/setup-step.out")"
 }
+# placed <box> <path>...: the ``placements=<JSON array>`` pair a board set takes for a row's far-side
+# worktrees (boardstore's THE PLACEMENTS, ludics#1558), each path whole, a blank and all.
+placed() { printf 'placements=%s' "$(jq -cn --args '[$ARGS.positional as $a | range(0; $a | length; 2) | {box: $a[.], path: $a[. + 1]}]' "$@")"; }
 # section_left: after each section (section() runs it for the one before, and the foot for the
 # last), fail THAT section by name for any active record it left outstanding on any fixture host.
 # A leftover otherwise fails some later section's reservation, as a misleading "(setup)" or
@@ -4642,16 +4645,18 @@ as_run "$(as_base subagent)" "$two"
 [ "$rc" -eq 0 ] && [ -z "$msg" ] && [ "$(grep -c '^ASSIGN ALREADY as-[12]: the registry holds it launching' <<<"$said")" -eq 2 ] &&
   ok "the same call again assigns nothing twice: each answers ALREADY" || ko "a retry (rc=$rc): $msg -- $said"
 # A board added after dispatch is repaired through ALREADY, under the board lease lock.
-"$FW" board set --create --new-row w as-row worker=/root/w869 farside=testbox:/worker exec_hosts=testbox >/dev/null || ko "could not create assignment row"
+"$FW" board set --create --new-row w as-row worker=/root/w869 'placements=[{"box":"testbox","path":"/worker"}]' exec_hosts=testbox >/dev/null || ko "could not create assignment row"
 as_run "$(as_base subagent)" "$two" --request as-1
 [ "$rc" -eq 0 ] && [ -z "$msg" ] && ok "ALREADY records a dispatched checkout without another assignment" || ko "board retry: $rc $msg $said"
 as_run "$(as_base subagent)" "$two" --request as-1
-got=$("$FW" board show w --json | jq -r '.tasks[] | select(.task == "as-row") | .fields | "\(.farside)|\(.exec_hosts)"')
-[ "$got" = "testbox:/worker testbox:/w/as-1|testbox" ] && ok "assignment retry preserves worker placement and one copy of its leg" || ko "placement: $got"
+as_placed='.tasks[] | select(.task == "as-row") | "\([.placements[] | "\(.box):\(.path)"] | join(";"))|\(.fields.exec_hosts)|\(.fields.farside)"'
+got=$("$FW" board show w --json | jq -r "$as_placed")
+[ "$got" = "testbox:/worker;testbox:/w/as-1|testbox|null" ] && ok "assignment retry preserves worker placement and one copy of its leg" || ko "placement: $got"
+# ludics#1558: a checkout with a blank is one structured placement, recorded whole; no prefix of it is a word.
 as_run "$(as_base subagent)" "$two" --request as-2
-[ "$rc" -eq 1 ] && [ -z "$msg" ] && grep -q 'ASSIGN BOARD NOTE' <<<"$said" && ok "a whitespace checkout is not published as a cleanup prefix" || ko "unsafe word: $rc $msg $said"
-got=$("$FW" board show w --json | jq -r '.tasks[] | select(.task == "as-row") | .fields.farside')
-[ "$got" = "testbox:/worker testbox:/w/as-1" ] && ok "the refused placement leaves earlier words intact" || ko "unsafe words: $got"
+[ "$rc" -eq 0 ] && [ -z "$msg" ] && ! grep -q 'ASSIGN BOARD NOTE' <<<"$said" && ok "a whitespace checkout is recorded whole" || ko "spaced placement: $rc $msg $said"
+got=$("$FW" board show w --json | jq -r "$as_placed")
+[ "$got" = "testbox:/worker;testbox:/w/as-1;other:/srv/wt b|testbox,other|null" ] && ok "...beside the earlier placements, each once" || ko "spaced placements: $got"
 "$FW" board set w as-row worker=completed-fixture >/dev/null || ko "could not retire assignment fixture row"
 # ludics#1475, THE PROBE: a block whose box does not answer ssh is not reserved or dispatched; the
 # call says ASLEEP, exits 1 (retryable) and names the box in its status for the driver to wake.
@@ -5131,9 +5136,9 @@ expect "a close run again writes nothing and says so" 0 '^BOARD CLOSE cw: "t1" m
 "$FW" board set cw t1 state=reviewing >/dev/null
 expect "a close that lost its last write is finished by a re-run" 0 '; 0 standing concluded, 2 already; row set; NOTE' -- "$FW" board close cw t1
 [ "$(clog)" = 1 ] && [ "$(cfield t1 state)" = "merged #7 at ${MERGE:0:12}" ] && ok "...with no second log line" || ko "log $(clog) state $(cfield t1 state)"
-"$FW" board set --new-row cw t4 repository=o/r pr=7 standing=none "farside=none" >/dev/null
+"$FW" board set --new-row cw t4 repository=o/r pr=7 standing=none 'placements=[]' >/dev/null
 expect "standing=none closes a task with no reservation" 0 '"t4" merged o/r#7 at aaaaaaaaaaaa; 0 standing concluded, 0 already; row set$' -- "$FW" board close cw t4
-"$FW" board set --new-row cw t5 repository=o/r pr=7 standing=none transport=subagent "farside=other:/wt/a other:/wt/b" >/dev/null
+"$FW" board set --new-row cw t5 repository=o/r pr=7 standing=none transport=subagent "$(placed other /wt/a other /wt/b)" >/dev/null
 expect "...and a far-side worktree that cannot be removed becomes a NOTE, never a failed close" 0 '; row set; NOTE farside-close cw --task t5 (2 kept):' -- "$FW" board close cw t5
 # #1310: merged board close removes farside worktrees under farside-close's own checks (reading
 # .github/fleet-regenerable from origin/<main>), keeps any with an open reservation or unlisted
@@ -5156,7 +5161,7 @@ for d in "$cw_wt_clean" "$cw_wt_res" "$cw_wt_ign" "$cw_wt_nopr" "$cw_wt_open"; d
   mkdir -p "$d/_build" && printf 'built\n' > "$d/_build/o"
 done
 # 1) Merged task: .github/fleet-regenerable allows _build, so the worktree goes at board close.
-"$FW" board set --new-row cw t7 repository=o/r pr=7 standing=none transport=subagent "farside=testbox:$cw_wt_clean" >/dev/null
+"$FW" board set --new-row cw t7 repository=o/r pr=7 standing=none transport=subagent "$(placed testbox "$cw_wt_clean")" >/dev/null
 expect "merged board close removes a clean worktree (reading .github/fleet-regenerable)" 0 '; row set; worktrees: 1 removed$' -- \
   "${FWCF[@]}" board close cw t7
 [ ! -e "$cw_wt_clean" ] && ok "...and the worktree is gone from disk" || ko "worktree stayed: $cw_wt_clean"
@@ -5166,7 +5171,7 @@ jq -n --arg co "$cw_wt_res" --arg rev "$cw_base" '{request_id:"c-hold", wave:"cw
   issue:"o/r#1310", purpose:"hold fixture", agent_host:"testbox", execution_host:"testbox", repository:"o/r",
   requested_revision:$rev, kind:"correctness", checkout:$co}' > "$TMP/c-hold.json"
 setup_step "could not reserve c-hold (setup)" "${FWCF[@]}" execution run "$TMP/c-hold.json"
-"$FW" board set --new-row cw t8 repository=o/r pr=7 standing=none transport=subagent worker=w-hold "farside=testbox:$cw_wt_res" >/dev/null
+"$FW" board set --new-row cw t8 repository=o/r pr=7 standing=none transport=subagent worker=w-hold "$(placed testbox "$cw_wt_res")" >/dev/null
 expect "merged board close keeps a worktree with an outstanding reservation, with a NOTE" 0 '; row set; NOTE still open: c-hold; NOTE farside-close cw --task t8 (1 kept): FARSIDE KEPT .*outstanding reservation: c-hold$' -- \
   "${FWCF[@]}" board close cw t8
 [ -d "$cw_wt_res/_build" ] && ok "...and leaves the reserved worktree intact" || ko "reserved worktree went"
@@ -5175,27 +5180,27 @@ jq -n --arg sha "$cw_base" --arg wt "$cw_wt_res" '{request_id:"c-hold", verdict:
 "${FWCF[@]}" execution conclude "$TMP/c-hold-done.json" >/dev/null || ko "could not conclude c-hold (cleanup)"
 # 3) Unlisted ignored file keeps it, refused as farside-close refuses today, with a NOTE, exit 0.
 printf 'precious\n' > "$cw_wt_ign/extra.log"
-"$FW" board set --new-row cw t9r repository=o/r pr=7 standing=none transport=subagent "farside=testbox:$cw_wt_ign" >/dev/null
+"$FW" board set --new-row cw t9r repository=o/r pr=7 standing=none transport=subagent "$(placed testbox "$cw_wt_ign")" >/dev/null
 expect "merged board close keeps a worktree with an unlisted ignored file, with a NOTE" 0 '; row set; NOTE farside-close cw --task t9r (1 kept): FARSIDE KEPT .*ignored data that --regenerable does not name: extra\.log$' -- \
   "${FWCF[@]}" board close cw t9r
 [ -f "$cw_wt_ign/extra.log" ] && [ -d "$cw_wt_ign/_build" ] && ok "...and leaves the worktree and its ignored files intact" || ko "unlisted-ignored worktree changed"
 # 4) --no-pr and unmerged closes remove nothing.
-"$FW" board set --new-row cw t10 repository=o/r standing=none transport=subagent "farside=testbox:$cw_wt_nopr" >/dev/null
+"$FW" board set --new-row cw t10 repository=o/r standing=none transport=subagent "$(placed testbox "$cw_wt_nopr")" >/dev/null
 expect "--no-pr board close removes no worktree and keeps the NOTE" 0 '; row set; NOTE 1 far-side worktree(s): farside-close cw --task t10$' -- \
   "${FWCF[@]}" board close cw t10 --no-pr
 [ -d "$cw_wt_nopr/_build" ] && ok "...--no-pr left the worktree intact" || ko "--no-pr removed worktree"
-"$FW" board set --new-row cw t11 repository=o/r pr=7 standing=none transport=subagent "farside=testbox:$cw_wt_open" >/dev/null
+"$FW" board set --new-row cw t11 repository=o/r pr=7 standing=none transport=subagent "$(placed testbox "$cw_wt_open")" >/dev/null
 cpr OPEN - claude/close
 expect "unmerged board close refuses and removes nothing" 1 'o/r#7 is OPEN, not merged; nothing closed' -- \
   "${FWCF[@]}" board close cw t11
 [ -d "$cw_wt_open/_build" ] && ok "...unmerged close left the worktree intact" || ko "unmerged close removed worktree"
 cpr MERGED "$MERGE" claude/close
 # 5) A CLI row (explicit transport=cli or absent transport) whose worker has not exited keeps its worktree.
-"$FW" board set --new-row cw t12 repository=o/r pr=7 standing=none transport=cli agent_host=testbox worker=w-live "farside=testbox:$cw_wt_open" >/dev/null
+"$FW" board set --new-row cw t12 repository=o/r pr=7 standing=none transport=cli agent_host=testbox worker=w-live "$(placed testbox "$cw_wt_open")" >/dev/null
 expect "CLI board close keeps the worktree when the worker has not exited" 0 '; row set; NOTE CLI worker w-live on testbox is not exited .*; close it first, then run farside-close cw --task t12$' -- \
   "${FWCF[@]}" board close cw t12
 [ -d "$cw_wt_open/_build" ] && ok "...unexited CLI worker kept its worktree" || ko "unexited CLI worker lost worktree"
-"$FW" board set --new-row cw t12b repository=o/r pr=7 standing=none agent_host=testbox worker=w-legacy "farside=testbox:$cw_wt_open" >/dev/null
+"$FW" board set --new-row cw t12b repository=o/r pr=7 standing=none agent_host=testbox worker=w-legacy "$(placed testbox "$cw_wt_open")" >/dev/null
 expect "row with absent transport applies the CLI exit gate" 0 '; row set; NOTE CLI worker w-legacy on testbox is not exited .*; close it first, then run farside-close cw --task t12b$' -- \
   "${FWCF[@]}" board close cw t12b
 [ -d "$cw_wt_open/_build" ] && ok "...absent-transport row kept its worktree" || ko "absent-transport row lost worktree"
@@ -5207,7 +5212,7 @@ mkdir -p "$cw_wt_idle/_build" && printf 'built\n' > "$cw_wt_idle/_build/o"
 cw_idle_st=$("$FW" status testbox w-idle-close)
 grep -q '^IDLE ' <<<"$cw_idle_st" && ok "fixture Claude CLI worker is IDLE before board close" || ko "fixture not IDLE: $cw_idle_st"
 cpr MERGED "$MERGE" claude/idle-close
-"$FW" board set --new-row cw t13 repository=o/r pr=7 standing=none transport=cli agent_host=testbox worker=w-idle-close branch=claude/idle-close "farside=testbox:$cw_wt_idle" >/dev/null
+"$FW" board set --new-row cw t13 repository=o/r pr=7 standing=none transport=cli agent_host=testbox worker=w-idle-close branch=claude/idle-close "$(placed testbox "$cw_wt_idle")" >/dev/null
 expect "merged board close closes an IDLE Claude CLI worker and removes its worktree" 0 '; row set; worktrees: 1 removed$' -- \
   "${FWCF[@]}" board close cw t13
 cw_idle_st=$("$FW" status testbox w-idle-close)
@@ -6286,7 +6291,7 @@ done
 # gates themselves, each against real git, are test_fleetworker_farsideclose.py's. Worktrees made by
 # real legs, so the lock and the layout are a leg's own.
 FWC=(env FLEET_BOXES="testbox other" FLEET_BOX_CORRECTNESS_SLOTS="testbox=4 other=2" FLEET_SKILLS_REPO="$TMP/dispatcher" "$FW" farside-close)
-"$FW" board set --create --new-row fcw t1 state=reviewing "farside=testbox:$TMP/fcwts/a" >/dev/null || ko "could not start the board (setup)"
+"$FW" board set --create --new-row fcw t1 state=reviewing "$(placed testbox "$TMP/fcwts/a")" >/dev/null || ko "could not start the board (setup)"
 setup_step "could not make worktree a (setup)" "${FWL[@]}" execution leg --request leg-fl --rev main --checkout "$lco" --worktree "$TMP/fcwts/a" -- tools/check.sh
 expect "a row that is not done keeps its far-side worktree" 3 "^FARSIDE KEPT testbox:.*/fcwts/a (t1): the row's state is not a done word (reviewing)$" -- "${FWC[@]}" fcw
 "$FW" board set fcw t1 state=merged requests=leg-fl >/dev/null
@@ -6305,7 +6310,7 @@ expect "a re-run says it is gone" 0 "^FARSIDE GONE testbox:.*/fcwts/a (t1): " --
 grep -q "^FARSIDE CLOSE fcw: 1 gone$" <<<"$out" && ok "...and counts it" || ko "no count line: $out"
 # A leg running in a worktree the row does not otherwise tie to any record: the leg's own lock keeps it.
 lreq leg-busy
-"$FW" board set --new-row fcw t2 state=done "farside=testbox:$TMP/fcwts/busy" >/dev/null
+"$FW" board set --new-row fcw t2 state=done "$(placed testbox "$TMP/fcwts/busy")" >/dev/null
 fcrun="$TMP/fc-running"; rm -f "$fcrun" "$fcrun.go"
 "${FWL[@]}" execution leg --request leg-busy --rev main --checkout "$lco" --worktree "$TMP/fcwts/busy" --cpu -- \
   sh -c 'touch "$0"; while [ ! -e "$0.go" ]; do sleep 0.1; done' "$fcrun" >/dev/null 2>&1 &
@@ -6325,7 +6330,7 @@ fixture_done leg-nest
 fcexclude="$(git -C "$lco" rev-parse --path-format=absolute --git-common-dir)/info/exclude"
 mkdir -p "$(dirname "$fcexclude")" && touch "$fcexclude" && cp "$fcexclude" "$TMP/fc-exclude" && printf 'log_files/\n' >> "$fcexclude" || ko "could not ignore log_files (setup)"
 mkdir -p "$TMP/fcwts/n/log_files" "$TMP/fcwts/n/tools/log_files" && touch "$TMP/fcwts/n/log_files/r" "$TMP/fcwts/n/tools/log_files/r"
-"$FW" board set --new-row fcw t3 state=done "farside=testbox:$TMP/fcwts/n" >/dev/null
+"$FW" board set --new-row fcw t3 state=done "$(placed testbox "$TMP/fcwts/n")" >/dev/null
 expect "a top-level value names the top-level directory alone: a nested one keeps it, named" 3 "^FARSIDE KEPT testbox:.*/fcwts/n (t3): ignored data that --regenerable does not name: tools/log_files/$" -- \
   "${FWC[@]}" fcw --task t3 --regenerable _build --regenerable log_files
 expect "a --regenerable value escaping the worktree is a usage error" 2 "farside-close: --regenerable ../n is neither a directory path inside a worktree" -- \
@@ -6336,6 +6341,14 @@ expect "**/log_files names them at every depth, and the worktree goes" 0 "^FARSI
   "${FWC[@]}" fcw --task t3 --regenerable '**/log_files'
 [ ! -e "$TMP/fcwts/n" ] && ok "...from the box" || ko "still there: $(ls "$TMP/fcwts")"
 cp "$TMP/fc-exclude" "$fcexclude"
+# ludics#1558: a placement with a blank reaches its box whole. A plain directory at the whole path is
+# no worktree (KEPT); the path cut at its blank names nothing (it would read GONE).
+mkdir -p "$TMP/fcwts/sp ace" || ko "could not make the spaced directory (setup)"
+"$FW" board set --new-row fcw t4 state=done "$(placed testbox "$TMP/fcwts/sp ace")" >/dev/null
+expect "a placement with a blank reaches the box as one path" 3 "^FARSIDE KEPT 'testbox:.*/fcwts/sp ace' (t4): not the top of a worktree$" -- "${FWC[@]}" fcw --task t4
+[ -d "$TMP/fcwts/sp ace" ] && ok "...and stays" || ko "the spaced directory went"
+expect "the old farside key is refused, naming the placements" 1 "far-side worktrees are the row's placements now (ludics#1558)" -- \
+  "$FW" board set fcw t4 "farside=testbox:$TMP/fcwts/n"
 expect "a wave with no board is refused" 1 "no board" -- "${FWC[@]}" no-such-wave
 unset LEG_MARK
 }
@@ -7952,8 +7965,8 @@ expect "measurement confirm on moved head after clean at-open invokes the review
 fixture_done wkv-t77m-testbox-iterate
 # A mixed wave: a CLI task takes a profile, is prepared with nothing made, and wave launch starts it
 # through launch --standing, which makes the worktree and takes the reservation.
-# The shared project path contains a space. Automatic board placement uses whitespace words;
-# its successful case uses a clone alias without spaces, while unit cases pin the NOTE boundary.
+# The shared project path contains a space; the case uses a clone alias without one, so the launched
+# worktree's path is the alias's (a placement keeps any path whole: ludics#1558, its unit cases).
 cli_proj="$TMP/cli-project"; ln -s "$proj" "$cli_proj"
 jq --arg co "$cli_proj" '. + {checkout:$co, split:"issue-number", profiles:{sol:{transport:"cli", kind:"codex"}}}' "$K/wave.json" > "$K/wave-mixed.json" && mv "$K/wave-mixed.json" "$K/wave.json"
 printf '# Task @@T@@\n' > "$K/tasks/t80.md"
@@ -7972,7 +7985,7 @@ grep -q "notice: reusing existing worktree" <<<"$out" && ko "fresh standing laun
 grep -q "^LAUNCHED testbox/wk-80 kind=codex " <<<"$out" && ok "...printing launch's own line" || ko "launch output: $out"
 got=$("${FWK[@]}" execution list | jq -r '.[] | select(.request_id == "wkv-t80-testbox-iterate") | "\(.request.standing) \(.request.transport) \(.checkout)"')
 [ "$got" = "true cli $cli_proj-worktrees/wk-80" ] && ok "...the standing record on that worktree" || ko "record: $got"
-got=$("${FWK[@]}" board show wkv --json | jq -r '.tasks[] | select(.task == "t80") | .fields | "\(.state) \(.worktree) \(.standing) \(.farside)"')
+got=$("${FWK[@]}" board show wkv --json | jq -r '.tasks[] | select(.task == "t80") | "\(.fields.state) \(.fields.worktree) \(.fields.standing) \([.placements[] | "\(.box):\(.path)"] | join(";"))"')
 [ "$got" = "launched $cli_proj-worktrees/wk-80 wkv-t80-testbox-iterate testbox:$cli_proj-worktrees/wk-80" ] && ok "...and the row launched" || ko "row: $got"
 [ "$(git -C "$cli_proj-worktrees/wk-80" branch --show-current)" = codex/wk-80 ] && [ "$(git -C "$cli_proj-worktrees/wk-80" rev-parse HEAD)" = "$pbase" ] &&
   ok "...on its branch at prep's base" || ko "worktree: $(git -C "$cli_proj-worktrees/wk-80" status -sb 2>&1 | head -n 1)"

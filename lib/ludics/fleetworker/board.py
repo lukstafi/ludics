@@ -6,7 +6,9 @@ Python >= 3.12 the far side finds, as the execution registry's does (``execution
 Its header is the contract: the document, what it accepts, and the markdown view's boundary.
 
   board set [--create] [--new-row] <wave> <task> <key=value>...   a task's row (lease); a task with
-                                                      no row yet refuses without ``--new-row``
+                                                      no row yet refuses without ``--new-row``;
+                                                      ``placements=<JSON array>`` replaces the row's
+                                                      far-side worktrees (THE PLACEMENTS, below)
   board spawned <wave> <task> --agent <id> --transport <t> [--model <m>] [--launch-id <id>]
                                                       records a spawn on an existing row (lease);
                                                       replaying a recorded launch-attempt ID with
@@ -31,8 +33,15 @@ Its header is the contract: the document, what it accepts, and the markdown view
                                                       with the same message is a no-op answering as
                                                       the first did
 
+THE PLACEMENTS (ludics#1558; boardstore.py's header is the contract). A row's far-side worktrees
+are a structured ``placements`` array of ``{"box", "path"}`` objects beside its fields, never a
+string to split. ``set`` takes the reserved pair ``placements=<JSON array>``, which replaces the
+array whole (``placements=[]``: none), and refuses the old key ``farside``. ``placements_field`` is
+the one near-side emitter of that pair, for ``wave prep`` and ``wave launch`` alike; a coordinator
+recording or repairing a row by hand writes the same pair, for example
+``'placements=[{"box": "rog", "path": "/home/u/repo-worktrees/w-1-gpu"}]'``.
 ``record_placement`` is assign's internal writer: the store unions a requested host/checkout
-into the unique worker row under the lease lock (boardstore.py's placement contract).
+into the unique worker row's array under the lease lock (boardstore.py's placement contract).
 ``forget_row`` is ``wave unprep``'s: the store removes a task's row only while it is the given
 worker's ``pending`` row (boardstore.py's forget contract). Neither is a board verb.
 
@@ -100,6 +109,14 @@ def store_command(raw: str) -> str:
     with open(boardstore.__file__, encoding="utf-8") as f:
         source = f.read()
     return shipped_python(FIND_PYTHON, source, "FLEET_BOARD_PY", raw)
+
+
+def placements_field(pairs: list[tuple[str, str]]) -> str:
+    """THE PLACEMENTS' one emitter (the header): the ``placements=<JSON array>`` pair a ``board set``
+    word carries, each pair through the store's own constructor first (ValueError on a pair outside
+    its shape)."""
+    placed = boardstore.placements_ok([{"box": box, "path": path} for box, path in pairs])
+    return "placements=" + json.dumps(placed, ensure_ascii=False, separators=(",", ":"))
 
 
 def fields_of(words: list[str], action: str) -> list[list[str]]:

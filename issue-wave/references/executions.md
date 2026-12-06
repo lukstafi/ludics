@@ -740,9 +740,9 @@ it.
 
 The removal is `fleet-worker.sh farside-close <wave> [--task <task>]... [--regenerable <dir>]...
 [--remote <name>] [--dry-run]`, with the lease (a dry run needs none), once the conclusions have
-landed. It reads the board's `farside` words and nothing else: `wave launch` and `execution
+landed. It reads the rows' `placements` and nothing else: `wave launch` and `execution
 assign` write them, and for work launched outside these verbs the coordinator records its
-checkouts on the row before close-out. For a task whose PR `board close` verifies merged, `board
+checkouts as the row's `placements` before close-out. For a task whose PR `board close` verifies merged, `board
 close` runs `farside-close <wave> --task <task>` right after closing the row (any refusal
 becomes a `NOTE`, never failing the close); close-out's `farside-close <wave>` sweeps whatever
 stayed, and a past wave's debris goes the same way, once its words are on a board.

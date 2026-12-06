@@ -65,7 +65,8 @@ class Takeover(unittest.TestCase):
         fields = dict(worktree=self.wt, branch="claude/w-7", base=SHA[:8], agent="a1", transport="native",
                       agent_host="local", exec_hosts="local", brief=self.brief, brief_host="local", repository="o/r",
                       issue="o/r#7", worker="w-7", pr="42", runs=os.path.join(self.root, "runs"),
-                      standing="w-7-iterate", requests="none", farside="rog:/home/u/wt", plan_dir="/plans/7",
+                      standing="w-7-iterate", requests="none",
+                      placements='[{"box": "rog", "path": "/home/u/team wt"}, {"box": "rog", "path": "/home/u/new\\nline"}]', plan_dir="/plans/7",
                       state="reviewing round 2")
         fields.update(over)
         return {k: v for k, v in fields.items() if v != "-"}
@@ -112,6 +113,8 @@ class Takeover(unittest.TestCase):
         stamp = r" \(finished earlier, at [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\)"
         self.assertRegex(out, f"- {re.escape(runs)}/run-2: rc=0{stamp}\n- {re.escape(runs)}/run-10: rc=1{stamp}\n")
         self.assertNotIn("missing", out.split("### Board keys")[1].split("###")[0])
+        # The row's placements (boardstore's THE PLACEMENTS): one line each, a blank kept, a newline quoted.
+        self.assertIn("- placement: rog /home/u/team wt\n- placement: rog \"/home/u/new\\nline\"\n", out)
         self.assertNotIn("CONFLICT", out)
         self.assertEqual(self.gh, [["pr", "view", "42", "--repo", "o/r", "--json", takeover.PR_FIELDS]])
 
@@ -164,11 +167,12 @@ class Takeover(unittest.TestCase):
         self.assertIn("### Worktree", out)
 
     def test_a_missing_key_is_printed_missing_and_nothing_is_guessed(self) -> None:
-        self.board("t7", **self.full(pr="-", runs="-", worker="-", brief_host="-", requests="-"))
+        self.board("t7", **self.full(pr="-", runs="-", worker="-", brief_host="-", requests="-", placements="-"))
         rc, out, _ = self.takeover()
         self.assertEqual(rc, 0)
         for key in ("pr", "runs", "worker", "brief_host", "requests"):
             self.assertIn(f"- {key}: missing\n", out)
+        self.assertIn("- placements: none\n", out)  # no placements member: none recorded, nothing guessed
         self.assertIn("on this box (the row names no brief_host)", out)
         self.assertIn("- not read: the row lacks a valid runs or agent_host", out)
         self.assertIn("- not looked up by worker: the row lacks a valid worker key", out)

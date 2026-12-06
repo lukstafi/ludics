@@ -30,8 +30,8 @@ WHAT IT DOES, in this order, each read before any write:
 6. With a PR, ``board set``: ``state`` ``merged #<n> at <sha>``, ``merge`` the full SHA, ``pr``, and ``agent`` when
    given. It comes last, so a row reads done only once every step before it landed. A row already
    holding those values is not written.
-7. With a verified merged PR and a non-empty ``farside`` key on the row (ludics#1310),
-   ``farside-close <wave> --task <task>`` runs after ``board set``, applying every gate of
+7. With a verified merged PR and placements on the row (boardstore's THE PLACEMENTS, ludics#1310,
+   ludics#1558), ``farside-close <wave> --task <task>`` runs after ``board set``, applying every gate of
    ``farside-close`` (clean tree, no outstanding reservation, no not-done row naming the path,
    only ignored directories allowed by the project's ``.github/fleet-regenerable`` on
    ``origin/<main>``, HEAD proved). For a CLI row (``boardstore.cli_row``: ``transport=cli`` or
@@ -40,7 +40,11 @@ WHAT IT DOES, in this order, each read before any write:
    once ``status`` reports ``EXITED(<n>)`` (a live running/orphaned worker or one whose ``close``
    refuses keeps its worktrees). Any worktree kept, trimmed, unreachable, or refused is reported
    as a ``NOTE`` on the close line and never fails the close (exit stays 0; close-out's
-   ``farside-close`` or a re-run retries it). ``--no-pr`` and unmerged closes remove nothing.
+   ``farside-close`` or a re-run retries it). ``--no-pr`` and unmerged closes remove nothing. A row
+   from before ludics#1558 (``boardstore.legacy_farside``: an old ``farside`` text) is unconverted:
+   its close NOTEs the repair (one ``board set ... placements=[...]``, then this close again, whose
+   re-run reaches step 7 with the CLI worker's exit gate) and runs neither the CLI worker's
+   ``status``/``close`` nor ``farside-close``, which would keep everything on such a row.
 
 THE VERDICT. ``conclude --standing-handback`` takes no default because its verdict is the hand-back's
 word. Here ``pass`` is what this verb establishes: a standing record is concluded as the worker's
@@ -78,7 +82,7 @@ each write's own lease lock: the lease has one coordinator.
 
 WHAT IT DOES NOT DO. It does not verify the hand-back (the coordinator reads that, and names it in
 ``--evidence``), close the issue, or remove worktrees on ``--no-pr`` or unmerged closes (a
-``--no-pr`` row whose ``farside`` key names a worktree gets a ``NOTE`` naming ``farside-close``).
+``--no-pr`` row whose placements name a worktree gets a ``NOTE`` naming ``farside-close``).
 It concludes no record but a standing one: any other request of this worker still open is named in
 the line, for the coordinator to resolve, and keeps its worktrees through ``farside-close``'s
 reservation gate. A task without a merged PR or matching run evidence keeps the steps by hand.
@@ -100,7 +104,7 @@ import tempfile
 from typing import Any, cast
 
 from ludics import cli
-from ludics.fleetworker.boardstore import cli_row
+from ludics.fleetworker.boardstore import cli_row, legacy_farside, placements_of
 from ludics.fleetworker.config import Config
 from ludics.fleetworker import execution as ex
 from ludics.fleetworker.execution import field, listing, record_of, recorded_checkout, records_of
@@ -382,7 +386,7 @@ def _last_line(out: str, err_out: str, fallback: str) -> str:
 
 
 def close_worktrees(cfg: Config, wave: str, task: str, fields: dict[str, str]) -> str:
-    """Remove a merged task's ``farside`` worktrees through ``farside-close --task`` (#1310).
+    """Remove a merged task's placements (far-side worktrees) through ``farside-close --task`` (#1310).
     For a CLI row (``boardstore.cli_row``: ``transport=cli`` or absent), checks ``status
     <agent_host> <worker>``, closes an ``IDLE`` stream worker first and re-reads ``status``, and
     proceeds only once ``status`` reports ``EXITED(<n>)``.
@@ -497,8 +501,16 @@ def cmd_close(cfg: Config, args: list[str]) -> int:
     tail = (f"{len(landed)} standing concluded{idle}, {len(ids) - len(todo)} already; row {'set' if changed else 'as it was'}"
             if wrote else "already closed")
     note = f"; NOTE still open: {' '.join(others)}" if others else ""
-    far = [word for word in fields.get("farside", "").split() if word != "none"]
-    if far:
+    far = placements_of(row)
+    if legacy_farside(fields):
+        # boardstore's THE PLACEMENTS: an unconverted row's cleanup would keep everything, so no
+        # worker is closed for it; the repair comes first.
+        # The removal after the repair goes back through this verb when merged, so a CLI worker's exit
+        # gate (close_worktrees) still stands before it; a --no-pr row's is farside-close, as below.
+        after = ['farside-close', wave, '--task', task] if no_pr else ['board', 'close', wave, task]
+        note += ("; NOTE far-side worktrees in a farside field from before ludics#1558, which no verb reads: record them with"
+                 f" {shlex.join(['board', 'set', wave, task])} 'placements=[...]' from evidence, then run {shlex.join(after)}")
+    elif far:
         if no_pr:
             note += f"; NOTE {len(far)} far-side worktree(s): {shlex.join(['farside-close', wave, '--task', task])}"
         else:
