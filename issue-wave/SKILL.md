@@ -917,7 +917,7 @@ native tasks it cues (*Launch*), and stopping it (*Close out*).
     note on the PRs due, and a merge build running in this box's slots or queued for them
     (`lib/ludics/fleetworker/supervision.py`, `cmd_prs`). Its last line names every PR it printed,
     so a PR named there with no line above was cut by the reader's `tail`. The heartbeat's
-    `converge` wake covers the wave file's repository; no other wake (a CI-monitor event, a
+    `converge` wake covers the wave file's repository; no other (a CI-monitor event, a
     worker's notification) replaces the read, and a PR nobody read gets no note.
   - **Pre-authorize merge-on-substance** when a reviewer approves only by finding nothing and the
     last rounds are confined to review-requested machinery: CI green on the final head, every
@@ -926,7 +926,7 @@ native tasks it cues (*Launch*), and stopping it (*Close out*).
     delete the lock or rollback a round introduced rather than harden it a fourth time - because a
     worker fixing "bugs against itself" does not take it on its own. A note names the move
     (remove, narrow, rebut on the boundary, defer), never the check itself: you lack the code, and
-    on #1555 two prescribed checks each drew the next round's blocking finding. Endorse a
+    on #1555 two prescribed checks drew the next rounds' blocking findings. Endorse a
     worker's evidenced pushback or design.
   - **One push per CI cycle** in late rounds: every push supersedes the ubuntu leg, so a fix only
     x86 can confirm stays unconfirmed while pushes keep coming. CI builds the MERGE commit, so a
@@ -1048,8 +1048,8 @@ the merged-tip integration read and a one-item task's checkbox on its issue are 
 Once the last hand-back is in and every attention line answered, stop the driver (`touch <wave
 dir>/drive.stop`; it does not end on its own). Workers ran `after-merge` in
 hand-back mode, so each close-out - collected through the transport's channel: `handbacks/<task>.md`
-for a task the driver served, `scratch/<task>/handback.md` for a native worker (a drafting
-subagent reads them),
+for a task the driver served, `scratch/<task>/handback.md`, else its reply, for a native worker
+(a drafting subagent reads them),
 `read_thread` or `list_events` for an app worker, `fleet-worker.sh log <box> <name> --last-result`
 for any other CLI worker; the thread or CLI stream is the full record - arrives carrying proposed issues, chip candidates,
 and reasoned drops; the coordinator's role here is editorial, not generative. Combine

@@ -63,6 +63,29 @@ class PrsTally(unittest.TestCase):
         self.assertEqual([line.split(" ")[0] for line in lines[:-1]], ["o/r#1877", "o/r#1878", "o/r#1880"])
         self.assertEqual(lines[-1], "PRS o/r: 3 open PRs listed above: #1877 #1878 #1880")
 
+    def test_the_prs_due_are_named_on_a_line_of_the_reads_own_above_the_last(self) -> None:
+        """The wave heartbeat's ``converge`` wake reads this line, never a PR line: that ends in a title."""
+        listing = [pr(7, "claude/issue-7"), pr(9, "claude/issue-9"), pr(12, "claude/issue-12")]
+        listing[0]["title"] = "a title" + supervision.converge_note("9", "unknown", "5")
+        self.helper.route(
+            (When(prefix=("retry", "--read", "pr", "list")), Answer(stdout=json.dumps(listing))),
+            (When(prefix=("rounds", "o/r#7")), Answer(stdout="rounds: n=1 threshold=off first=0\n")),
+            (When(prefix=("rounds",)), Answer(stdout="rounds: n=6 threshold=off first=0\n")),
+            (When(prefix=("checks",)), Answer(stdout="green\nchecks: verdict=green branch=current\n")),
+            (When(prefix=("retry", "--read", "api")), Answer(stdout="2026-11-10T17:10:00Z\n")),
+        )
+        rc, lines = self.prs()
+        self.assertEqual(rc, 1, lines)
+        self.assertEqual(lines[-2:], ["PRS o/r: CONVERGE due: #9 #12", "PRS o/r: 3 open PRs listed above: #7 #9 #12"])
+        self.assertEqual(supervision.prs_sets(lines), (frozenset({"o/r#9", "o/r#12"}), frozenset({"o/r#7", "o/r#9", "o/r#12"})),
+                         "the PR whose title quotes a note is listed and not due")
+        self.answer(listing)
+        rc, lines = self.prs()
+        self.assertEqual(rc, 0, lines)
+        self.assertEqual([line for line in lines if line.startswith("PRS ")], ["PRS o/r: 3 open PRs listed above: #7 #9 #12"],
+                         "a read with no PR due prints no due line")
+        self.assertEqual(supervision.prs_sets(lines)[0], frozenset())
+
     def test_a_tail_that_cut_the_first_pr_line_still_names_that_pr(self) -> None:
         """The heartbeat of ludics#1050: read through ``tail``, its first PR line was gone."""
         self.answer([pr(n, f"claude/w1110-{n}") for n in (1877, 1878, 1880, 1881, 1882, 1883)])

@@ -6355,6 +6355,8 @@ grep -q "^o/r#7 rounds=2 ci=pending branch=unread head=[01]m claude/issue-7: fir
 # ludics#1050: a heartbeat read through `tail` lost its first PR line; the last line names them all.
 [ "$(tail -n 1 <<<"$out")" = "PRS o/r: 3 open PRs listed above: #7 #9 #12" ] &&
   ok "...and the read's last line names every PR it printed, in order" || ko "the closing tally: $out"
+[ "$(tail -n 2 <<<"$out" | head -n 1)" = "PRS o/r: CONVERGE due: #12" ] &&
+  ok "...and the line above it names the PR due, for the heartbeat's converge wake" || ko "the due line: $out"
 grep -q "^o/r#9 rounds=? ci=absent branch=unread head=[01]m claude/issue-9: -$" <<<"$out" && ok "...an unread count reads as ?, never as 0, and an unread commit date leaves the age to the creation time" || ko "PR 9's line: $out"
 [ "$(grep -o '^o/r#[0-9]*' <<<"$out" | tr '\n' ' ')" = "o/r#7 o/r#9 o/r#12 " ] && ok "...in PR order" || ko "order: $out"
 grep -q "rounds o/r#12 threshold=off" "$P/calls" && grep -q "^retry --read pr list --repo o/r --state open .*isCrossRepository" "$P/calls" && ok "...through pr-review.sh, the repo spelled out in every read" || ko "calls: $(cat "$P/calls")"

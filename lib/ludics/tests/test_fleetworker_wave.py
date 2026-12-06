@@ -24,7 +24,7 @@ from unittest import mock
 from ludics import agy, cli, proc
 from ludics.fleetworker import farside, gate, preflight, revision, takeover, tally, wave, wavedecide, wavedrive, wavelaunch, waveloop, waveprep, wavereview, waveunprep, workers
 from ludics.fleetworker.boardstore import NO_BOARD_EXIT
-from ludics.fleetworker.supervision import converge_note
+from ludics.fleetworker.supervision import converge_line, converge_note, listed_line
 from ludics.fleetworker.config import Config, load_config
 from ludics.fleetworker.transport import UNREACHABLE, Done
 from ludics.fleetworker.wavebrief import Part, cmd_render, render
@@ -7448,8 +7448,16 @@ class Heartbeat(unittest.TestCase):
             note = converge_note("5", "unknown", "5")
             self.assertIn(" -- CONVERGE: ", note)
 
-            def pr(n: int, rounds: str, due: bool = False) -> str:
-                return f"o/staging#{n} rounds={rounds} ci=green branch=current head=10m claude/w1-{n}: T{n}{note if due else ''}\n"
+            def read(*prs: tuple[int, str], closed: bool = True) -> str:
+                """A ``prs`` read as ``cmd_prs`` prints it: a PR at five rounds or more is due."""
+                due = [str(n) for n, rounds in prs if rounds != "?" and int(rounds) >= 5]
+                lines = [f"o/staging#{n} rounds={rounds} ci=green branch=current head=10m claude/w1-{n}: T{n}"
+                         f"{note if str(n) in due else ''}" for n, rounds in prs]
+                if due:
+                    lines.append(converge_line("o/staging", due))
+                if closed:
+                    lines.append(listed_line("o/staging", [str(n) for n, _ in prs]))
+                return "".join(line + "\n" for line in lines)
 
             def prs_run(reads: list[tuple[int, str]]) -> Callable[..., Done]:
                 calls = [0]
@@ -7464,21 +7472,22 @@ class Heartbeat(unittest.TestCase):
             args = [path, "--sleep", "600", "--until-attention", "--max-quiet", "3600"]
             rows = [["t7", [["state", "reviewing"], ["transport", "subagent"]]]]
             now = [0.0]
-            first = prs_run([(1, pr(3, "5", True) + pr(7, "4")), (1, pr(3, "5", True) + pr(7, "4")),
-                             (1, pr(3, "5", True) + pr(7, "5", True))])
+            first = prs_run([(1, read((3, "5"), (7, "4"))), (1, read((3, "5"), (7, "4"))), (1, read((3, "5"), (7, "5")))])
             rc, out, _ = self._run_heartbeat(cfg, args, now=now, prs_or_run=first, rows=rows)
             self.assertEqual((rc, now[0]), (0, 1200.0))
             self.assertEqual(out.split("\n")[0], "HEARTBEAT wake wv: converge (o/staging#7)",
                              "the PR due at the baseline read is not named")
-            # Re-armed: a read that did not answer cuts both notes, and their return wakes nobody; a third PR does.
+            # Re-armed. No read below wakes for #3 or #7 again: one whose exit 1 (another PR's note) hides
+            # that #7's rounds did not count, one that counted nobody's, one cut before its closing line.
+            # A PR no longer listed leaves the set, and a third PR coming due wakes.
             now[0] = 0.0
-            unanswered = pr(3, "?") + pr(7, "?")
-            both = pr(3, "5", True) + pr(7, "6", True)
-            again = prs_run([(4, unanswered), (1, both), (1, both + pr(9, "5", True))])
+            both = read((3, "5"), (7, "6"))
+            again = prs_run([(1, read((3, "5"), (7, "?"))), (1, both), (4, read((3, "?"), (7, "?"))), (1, both),
+                             (4, read((3, "?"), closed=False)), (1, both), (1, read((7, "6"), (9, "5")))])
             rc, out, _ = self._run_heartbeat(cfg, args, now=now, prs_or_run=again, rows=rows)
-            self.assertEqual((rc, now[0]), (0, 1800.0))
+            self.assertEqual((rc, now[0]), (0, 4200.0))
             self.assertEqual(out.split("\n")[0], "HEARTBEAT wake wv: converge (o/staging#9)")
-            # A wake the board did not read for keeps the set in alert_state, so the re-armed heartbeat is quiet.
+            # A wake the board did not read for keeps the read in alert_state, so the re-armed heartbeat is quiet.
             now[0] = 0.0
             reads = [0]
 
@@ -7486,26 +7495,39 @@ class Heartbeat(unittest.TestCase):
                 reads[0] += 1
                 return None if reads[0] == 1 else rows
 
-            eleven = both + pr(9, "5", True) + pr(11, "5", True)
+            eleven = read((7, "6"), (9, "5"), (11, "5"))
             rc, out, _ = self._run_heartbeat(cfg, args, now=now, prs_or_run=prs_run([(1, eleven)]), rows=unread_then_read)
             self.assertEqual((rc, now[0]), (0, 600.0))
             self.assertEqual(out.split("\n")[0], "HEARTBEAT wake wv: converge (o/staging#11)")
             with open(os.path.join(d, "logs", "heartbeat.last")) as f:
-                self.assertIn(pr(11, "5", True).replace(" head=10m", "").rstrip("\n"), json.load(f)["alert_state"]["prs"])
+                self.assertIn(converge_line("o/staging", ["7", "9", "11"]), json.load(f)["alert_state"]["prs"])
             now[0] = 0.0
             rc, out, _ = self._run_heartbeat(cfg, args, now=now, prs_or_run=prs_run([(1, eleven)]), rows=rows)
             self.assertEqual(rc, 0)
             self.assertRegex(out.split("\n")[0], r"^HEARTBEAT wake wv: quiet 3600s \(max-quiet 3600s\)$")
 
-    def test_converge_due_names_only_lines_that_end_in_the_note_and_bounds_the_cause(self) -> None:
-        early, late = converge_note("3", "6", "5"), converge_note("5", "unknown", "5")
-        self.assertTrue(early and late and early != late, "both of converge_note's forms are read")
-        prs = [f"o/r#{n} rounds=3 ci=green branch=current claude/w-{n}: T{early if n % 2 else late}" for n in range(1, 8)]
-        self.assertEqual(wave.converge_due([*prs, "o/r#8 rounds=1 ci=green branch=current claude/w-8: CONVERGE notes in prs",
-                                            "PRS o/r: 8 open PRs listed above: #1 #2", "exit=1"]),
-                         frozenset(f"o/r#{n}" for n in range(1, 8)))
-        self.assertIsNone(wave.converge_due(None))
-        self.assertIsNone(wave.converge_due([1]))
+    def test_the_converge_set_is_read_off_the_reads_own_lines_and_never_a_title(self) -> None:
+        note = converge_note("5", "unknown", "5")
+        forged = [f"o/r#8 rounds=1 ci=green branch=current claude/w-8: a title{note}",
+                  "o/r#9 rounds=1 ci=green branch=current claude/w-9: PRS o/r: CONVERGE due: #9"]
+        self.assertEqual(wave.converge_sets([*forged, listed_line("o/r", ["8", "9"]), "exit=0"]),
+                         (frozenset(), frozenset({"o/r#8", "o/r#9"})), "a note or a due line inside a title is no due PR")
+        numbers = [str(n) for n in range(1, 8)]
+        prs = [*forged, converge_line("o/r", numbers), listed_line("o/r", [*numbers, "8", "9"]), "exit=1"]
+        self.assertEqual(wave.converge_due(prs), frozenset(f"o/r#{n}" for n in numbers))
+        self.assertEqual(wave.converge_sets(["PRS o/r: no open PRs closing or referencing an issue of wave w, or on a branch of its workers",
+                                             "exit=0"]), (frozenset(), frozenset()))
+        self.assertEqual(wave.converge_sets(["PRS REFUSED: ship-pr's pr-review.sh missing: /x", "exit=1"]), (frozenset(), None),
+                         "a read with neither closing line did not finish")
+        for unread in (None, [1], ["exit=0", None]):
+            self.assertIsNone(wave.converge_sets(unread))
+            self.assertIsNone(wave.converge_due(unread))
+        kept = frozenset({"o/r#1", "o/r#2"})
+        self.assertEqual(wave.next_converge(kept, [listed_line("o/r", ["2", "3"])]), frozenset({"o/r#2"}),
+                         "a kept PR stays while it is listed, with or without its note, and leaves when it is not")
+        self.assertEqual(wave.next_converge(kept, ["exit=3"]), kept, "an unfinished read drops nothing")
+        self.assertEqual(wave.next_converge(kept, None), kept)
+        self.assertEqual(wave.next_converge(None, prs), frozenset(f"o/r#{n}" for n in numbers))
         tick = wave.HeartbeatTick("s", 1, 0, {"prs": prs, "halted": ["exit=0"], "loops": [], "driver": [], "board rows": []},
                                   [], [], [], [], {}, {}, [])
         causes = wave.attention_causes(mock.Mock(loops={}), None, {}, {}, None, False, frozenset({"o/r#7"}), tick)

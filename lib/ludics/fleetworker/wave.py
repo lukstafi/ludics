@@ -192,13 +192,16 @@ Closed list of exit conditions (fail-closed):
                   merge already handled). A fail-closed allowlist: a row of any other transport, or
                   of none, wakes, a CLI row the coordinator closed by hand included. Live-state or
                   field changes do not exit
-  converge        a PR whose ``prs`` line carries a CONVERGE note (``supervision.converge_pr``) now
-                  and carried none in the previous read (bounded to 5 PRs + ``+N more``): the one
-                  PR change no worker's turn reports. A ``prs`` read that did not answer (exit 4)
-                  drops no PR from the previous read's set, so a note it cut does not wake again
-                  when it returns. An unread board saves the set in ``alert_state``, as it does a
-                  halt. At least once: a heartbeat re-armed from a saved read whose ``prs`` did not
-                  answer may name a PR again
+  converge        a PR that ``prs`` reports due on its own ``CONVERGE due`` line
+                  (``supervision.prs_sets``; never read off a PR line, which ends in the PR's
+                  title) and that is not in the set kept from earlier reads (bounded to 5 PRs +
+                  ``+N more``): the one PR change no worker's turn reports. The set keeps a PR
+                  while ``prs`` still lists it, since a round count only grows: a read that could
+                  not count its rounds, and so wrote no note for it, drops nothing, and neither
+                  does a read that ended before its closing line. An unread board saves the set's
+                  source in ``alert_state``, as it does a halt. At least once: a re-armed heartbeat
+                  starts from the saved read's due line alone, so a PR whose rounds that read
+                  could not count may wake once more
   driver stopped  ``logs/drive.lock`` went from held (``HEARTBEAT drive: running``) to not held or absent
   max-quiet       no compared part (THE NO-CHANGE LINE's allowlist) and no loop lock state changed
                   for at least ``--max-quiet`` seconds (each sleep is capped to the remaining budget);
@@ -983,28 +986,32 @@ def done_board_rows(previous: Any, current: list[Any]) -> str | None:
     return f"board done ({'; '.join(shown)})"
 
 
-def converge_due(prs: Any) -> frozenset[str] | None:
-    """The PRs whose line in ``parts['prs']`` carries a CONVERGE note, or None on an unexpected shape."""
-    from ludics.fleetworker.supervision import converge_pr
+def converge_sets(prs: Any) -> tuple[frozenset[str], frozenset[str] | None] | None:
+    """``supervision.prs_sets`` of ``parts['prs']`` (the due PRs, and the listed ones or None for a
+    read that did not finish), or None on an unexpected shape."""
+    from ludics.fleetworker.supervision import prs_sets
 
-    if not isinstance(prs, list):
+    if not isinstance(prs, list) or not all(isinstance(line, str) for line in cast(list[Any], prs)):
         return None
-    due: set[str] = set()
-    for line in cast(list[Any], prs):
-        if not isinstance(line, str):
-            return None
-        if pr := converge_pr(line):
-            due.add(pr)
-    return frozenset(due)
+    return prs_sets(cast(list[str], prs))
 
 
-def next_converge(previous: frozenset[str] | None, tick: "HeartbeatTick") -> frozenset[str] | None:
-    """The set the next tick compares against (UNTIL-ATTENTION MODE, converge): this tick's, joined
-    with ``previous`` when its ``prs`` read did not answer."""
-    due = converge_due(tick.parts["prs"])
-    if due is None:
+def converge_due(prs: Any) -> frozenset[str] | None:
+    """The PRs ``parts['prs']`` reports due, or None on an unexpected shape."""
+    sets = converge_sets(prs)
+    return None if sets is None else sets[0]
+
+
+def next_converge(previous: frozenset[str] | None, prs: Any) -> frozenset[str] | None:
+    """The set the next tick compares against (UNTIL-ATTENTION MODE, converge): this read's due
+    PRs, and of ``previous`` those the read still lists, or all of them when it did not finish."""
+    sets = converge_sets(prs)
+    if sets is None:
         return previous
-    return due | previous if previous is not None and tick.prs_rc not in (0, 1) else due
+    due, listed = sets
+    if previous is None:
+        return due
+    return due | (previous if listed is None else previous & listed)
 
 
 def loop_alert(name: str, line: str | None) -> str | None:
@@ -1488,7 +1495,7 @@ def cmd_heartbeat(cfg: Config, args: list[str]) -> int:
         if h is not None and h[0] in (0, 1):
             prev_halted = h
         prev_driver_running = driver_running(tick.own)
-        prev_converge = next_converge(prev_converge, tick)
+        prev_converge = next_converge(prev_converge, tick.parts["prs"])
 
 
 def cmd_wave(cfg: Config, args: list[str]) -> int:
