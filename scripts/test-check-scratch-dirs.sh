@@ -1332,12 +1332,10 @@ gprobe sh_helper test-x-lib.sh <<'EOF'
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY $(git rev-parse --local-env-vars)
 HELPER_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 EOF
-gprobe sh_helper test-uses-lib.sh <<'EOF'
-set -euo pipefail
-SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd -P)
-source "$SCRIPT_DIR/test-x-lib.sh"
-git init -q "$TMPDIR/repo"
-EOF
+# Written with printf, not a heredoc: check-parse-guards.sh reads a column-0 `source` of a
+# test-*-lib.sh in this file as this suite sourcing a library inside its brace group.
+printf '%s\n' 'set -euo pipefail' 'SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd -P)' \
+  'source "$SCRIPT_DIR/test-x-lib.sh"' 'git init -q "$TMPDIR/repo"' | gprobe sh_helper test-uses-lib.sh
 expect "a helper sourced from this file's own directory that clears passes" 0 "$GIT_CLEAN" -- \
   "$CS" "$TMP/git/sh_helper/test-uses-lib.sh"
 
