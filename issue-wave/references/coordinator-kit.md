@@ -355,10 +355,11 @@ driver hands you as an attention line.
    ```
 
    Run it with `run_in_background` and re-arm it after each wake. With `--until-attention`, it keeps
-   ticking silently (updating `logs/heartbeat.last` on each tick without waking you on quiet or
-   routine ticks) and exits only on the closed list in `wave.py`'s header (*UNTIL-ATTENTION MODE*)
+   ticking silently (updating `logs/heartbeat.last` each tick) and exits only on the closed list
+   in `wave.py`'s header (*UNTIL-ATTENTION MODE*)
    - a new attention line, a loop reaching `RED` or `UNKNOWN` or its driver stopping, a halt
-   appearing or changing its reason, a board row reaching a done state, or the handoff driver
+   appearing or changing its reason, a board row reaching a done state (not a native or app
+   worker's), a PR newly due for convergence, or the handoff driver
    stopping - or after `--max-quiet <seconds>` (default 4 h, 14400 s) of unchanged ticks. Each exit
    prints `HEARTBEAT wake <wave>: <causes>` first, then the full read (`prs` whole, `halted`, each
    loop's last line, the driver's lines, and its time last). Plain `fleet-worker.sh wave heartbeat
@@ -373,7 +374,7 @@ driver hands you as an attention line.
    attention line), every wake that matters ends the sleep early. When a wake that matters sits
    outside `--until-attention`'s closed list — such as a CLI worker you answer yourself with no
    driver, or a native task you launch on a merge without queueing it unless you wait on its
-   prerequisite row reaching a done state — run plain `fleet-worker.sh wave heartbeat <wave.json>
+   prerequisite's hand-back — run plain `fleet-worker.sh wave heartbeat <wave.json>
    --sleep 600` (single ticks, without `--until-attention`) instead.
 
 7. **For a paired worker's plan,** start the peer planner with `peer-plan.sh start <plan dir>

@@ -421,6 +421,17 @@ def converge_note(rounds: str, first: str, flag: str) -> str:
     return ""
 
 
+# A ``prs`` line whose PR is due: ``cmd_prs`` writes ``<repo>#<n> ...: <title><converge_note>``. A title that
+# itself holds the note's opening words reads as due, which costs the wave heartbeat one wake.
+_CONVERGE_DUE = re.compile(r"^(\S+#[0-9]+) .* -- CONVERGE: [0-9]+ review rounds with findings ")
+
+
+def converge_pr(line: str) -> str:
+    """The ``<repo>#<n>`` of a ``prs`` line that carries ``converge_note``'s note, or ""."""
+    found = _CONVERGE_DUE.match(line)
+    return found.group(1) if found else ""
+
+
 def helper_read(argv: list[str], env: dict[str, str] | None = None) -> tuple[int, str]:
     """``$("$helper" ... 2>/dev/null)``: the status and the output, its trailing newlines dropped."""
     done = run(argv, capture=True, stderr_null=True, env=env)

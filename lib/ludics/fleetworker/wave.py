@@ -183,10 +183,22 @@ Closed list of exit conditions (fail-closed):
                   original text); clearing a halt (exit 0) or an unreachable anchor (exit 4) does
                   not exit, and a transient unreadable ``halted`` preserves the last readable halt
                   state in memory
-  board done      any board row whose derived phase (``takeover.phase_of``: ``merged``, ``done``,
+  board done      a board row whose derived phase (``takeover.phase_of``: ``merged``, ``done``,
                   ``closed``, ``dropped``) is in ``DONE_STATES`` now and was not in the previous read
-                  (including a newly added done row; bounded to 5 tasks + ``+N more``); live-state
-                  or field changes do not exit
+                  (including a newly added done row; bounded to 5 tasks + ``+N more``), unless its
+                  ``transport`` is one of ``OWN_CLOSE`` (``subagent``, ``app``): only the coordinator
+                  closes a native or app worker's row, after reading its hand-back, so that wake
+                  reported the coordinator's own write (wave-20261205-ludics: 21 wakes, each for a
+                  merge already handled). A fail-closed allowlist: a row of any other transport, or
+                  of none, wakes, a CLI row the coordinator closed by hand included. Live-state or
+                  field changes do not exit
+  converge        a PR whose ``prs`` line carries a CONVERGE note (``supervision.converge_pr``) now
+                  and carried none in the previous read (bounded to 5 PRs + ``+N more``): the one
+                  PR change no worker's turn reports. A ``prs`` read that did not answer (exit 4)
+                  drops no PR from the previous read's set, so a note it cut does not wake again
+                  when it returns. An unread board saves the set in ``alert_state``, as it does a
+                  halt. At least once: a heartbeat re-armed from a saved read whose ``prs`` did not
+                  answer may name a PR again
   driver stopped  ``logs/drive.lock`` went from held (``HEARTBEAT drive: running``) to not held or absent
   max-quiet       no compared part (THE NO-CHANGE LINE's allowlist) and no loop lock state changed
                   for at least ``--max-quiet`` seconds (each sleep is capped to the remaining budget);
@@ -945,6 +957,9 @@ def changed_board_rows(previous: Any, current: list[Any]) -> str:
     return f"board rows ({'; '.join(names)})"
 
 
+OWN_CLOSE = frozenset({"subagent", "app"})  # the transports whose rows only the coordinator closes (UNTIL-ATTENTION MODE)
+
+
 def done_board_rows(previous: Any, current: list[Any]) -> str | None:
     """Bounded detail for tasks reaching a done phase since ``previous`` (UNTIL-ATTENTION MODE), or None."""
     from ludics.fleetworker.takeover import DONE_STATES, phase_of
@@ -955,7 +970,7 @@ def done_board_rows(previous: Any, current: list[Any]) -> str | None:
     reached: list[str] = []
     for task in sorted(new):
         after = phase_of(new[task])
-        if after not in DONE_STATES:
+        if after not in DONE_STATES or new[task].get("transport") in OWN_CLOSE:
             continue
         before = phase_of(old[task]) if task in old else None
         if before not in DONE_STATES:
@@ -966,6 +981,30 @@ def done_board_rows(previous: Any, current: list[Any]) -> str | None:
     if len(reached) > 5:
         shown.append(f"+{len(reached) - 5} more")
     return f"board done ({'; '.join(shown)})"
+
+
+def converge_due(prs: Any) -> frozenset[str] | None:
+    """The PRs whose line in ``parts['prs']`` carries a CONVERGE note, or None on an unexpected shape."""
+    from ludics.fleetworker.supervision import converge_pr
+
+    if not isinstance(prs, list):
+        return None
+    due: set[str] = set()
+    for line in cast(list[Any], prs):
+        if not isinstance(line, str):
+            return None
+        if pr := converge_pr(line):
+            due.add(pr)
+    return frozenset(due)
+
+
+def next_converge(previous: frozenset[str] | None, tick: "HeartbeatTick") -> frozenset[str] | None:
+    """The set the next tick compares against (UNTIL-ATTENTION MODE, converge): this tick's, joined
+    with ``previous`` when its ``prs`` read did not answer."""
+    due = converge_due(tick.parts["prs"])
+    if due is None:
+        return previous
+    return due | previous if previous is not None and tick.prs_rc not in (0, 1) else due
 
 
 def loop_alert(name: str, line: str | None) -> str | None:
@@ -1132,6 +1171,7 @@ def _alert_state_of(tick: HeartbeatTick, prev_halted: tuple[int, tuple[str, ...]
         "loop_running": tick.loop_running,
         "halted": halted_part,
         "driver": tick.own,
+        "prs": tick.parts["prs"],
     }
 
 
@@ -1197,6 +1237,7 @@ def attention_causes(
     prev_loop_running: dict[str, bool],
     prev_halted: tuple[int, tuple[str, ...]] | None,
     prev_driver_running: bool,
+    prev_converge: frozenset[str] | None,
     tick: HeartbeatTick,
 ) -> list[str]:
     """Closed list of event causes that end ``wave heartbeat --until-attention`` (UNTIL-ATTENTION MODE)."""
@@ -1224,6 +1265,10 @@ def attention_causes(
         done_now = done_board_rows(prev_rows, tick.rows)
         if done_now is not None:
             causes.append(done_now)
+
+    due = converge_due(tick.parts["prs"])
+    if prev_converge is not None and due is not None and (fresh := sorted(due - prev_converge)):
+        causes.append(f"converge ({'; '.join(fresh[:5] + ([f'+{len(fresh) - 5} more'] if len(fresh) > 5 else []))})")
 
     if prev_driver_running and not driver_running(tick.own):
         causes.append("driver stopped")
@@ -1316,6 +1361,7 @@ def cmd_heartbeat(cfg: Config, args: list[str]) -> int:
     prev_loop_running: dict[str, bool] = {}
     prev_halted: tuple[int, tuple[str, ...]] | None = None
     prev_driver_running = False
+    prev_converge: frozenset[str] | None = None
     if saved is not None:
         saved_parts = dict(cast(dict[str, Any], saved["parts"]))
         saved_at = cast(str, saved["at"])
@@ -1326,6 +1372,7 @@ def cmd_heartbeat(cfg: Config, args: list[str]) -> int:
         if h is not None and h[0] in (0, 1):
             prev_halted = h
         prev_driver_running = driver_running(saved_parts.get("driver"))
+        prev_converge = converge_due(saved_parts.get("prs"))
     if alerts is not None:
         prev_loops = _loops_by_name(alerts.get("loops"))
         alert_loops = _parse_bool_map(alerts.get("loop_running"))
@@ -1335,6 +1382,8 @@ def cmd_heartbeat(cfg: Config, args: list[str]) -> int:
         if h is not None and h[0] in (0, 1):
             prev_halted = h
         prev_driver_running = driver_running(alerts.get("driver"))
+        if "prs" in alerts:
+            prev_converge = converge_due(alerts["prs"])
     if saved is not None or alerts is not None:
         prev_loop_running = probe_loops(wave, previously_running=prev_loop_running)
     elif not has_unread_attention(wave):
@@ -1345,6 +1394,7 @@ def cmd_heartbeat(cfg: Config, args: list[str]) -> int:
         if h is not None and h[0] in (0, 1):
             prev_halted = h
         prev_driver_running = driver_running(base.own)
+        prev_converge = converge_due(base.parts["prs"])
         reported_at = base.stamp
         reported_parts = dict(base.parts)
         if base.rows is not None:
@@ -1373,6 +1423,7 @@ def cmd_heartbeat(cfg: Config, args: list[str]) -> int:
             prev_loop_running,
             prev_halted,
             prev_driver_running,
+            prev_converge,
             tick,
         )
         snapshot_changed = tick.rows is not None and (saved_parts is None or saved_parts != tick.parts)
@@ -1437,6 +1488,7 @@ def cmd_heartbeat(cfg: Config, args: list[str]) -> int:
         if h is not None and h[0] in (0, 1):
             prev_halted = h
         prev_driver_running = driver_running(tick.own)
+        prev_converge = next_converge(prev_converge, tick)
 
 
 def cmd_wave(cfg: Config, args: list[str]) -> int:

@@ -24,6 +24,7 @@ from unittest import mock
 from ludics import agy, cli, proc
 from ludics.fleetworker import farside, gate, preflight, revision, takeover, tally, wave, wavedecide, wavedrive, wavelaunch, waveloop, waveprep, wavereview, waveunprep, workers
 from ludics.fleetworker.boardstore import NO_BOARD_EXIT
+from ludics.fleetworker.supervision import converge_note
 from ludics.fleetworker.config import Config, load_config
 from ludics.fleetworker.transport import UNREACHABLE, Done
 from ludics.fleetworker.wavebrief import Part, cmd_render, render
@@ -7398,6 +7399,119 @@ class Heartbeat(unittest.TestCase):
             self.assertEqual(lines[0], "HEARTBEAT wake wv: board done (t7 merged; t8 dropped)")
             self.assertRegex(lines[1], r"^HEARTBEAT changed since \S+: board rows \(t0 merged→closed; t7 reviewing→merged; t8 added\)$")
             self.assertRegex(lines[-1], r"^HEARTBEAT wv \S+Z$")
+
+    def test_until_attention_skips_a_done_row_only_the_coordinator_closes(self) -> None:
+        # wave-20261205-ludics: 21 wakes, each "board done" for a native row the coordinator had closed itself.
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "wave.json")
+            with open(path, "w") as f:
+                json.dump(wave_data(d, loops={}), f)
+            cfg = load_config(SCRIPT, {"HOME": d})
+
+            def live(task: str, transport: str | None) -> list[Any]:
+                return [task, [["state", "reviewing"], *([["transport", transport]] if transport else [])]]
+
+            def merged(task: str, transport: str | None) -> list[Any]:
+                return [task, [["state", f"merged #{task[1:]}"], *([["transport", transport]] if transport else [])]]
+
+            rows_by_tick: list[list[Any]] = [
+                [live("t1", "subagent"), live("t2", "app"), live("t3", "cli"), live("t4", None), live("t5", "coordinator")],
+                [merged("t1", "subagent"), live("t2", "app"), live("t3", "cli"), live("t4", None), live("t5", "coordinator")],
+                [merged("t1", "subagent"), merged("t2", "app"), live("t3", "cli"), live("t4", None), live("t5", "coordinator"),
+                 merged("t6", "subagent")],
+                [merged("t1", "subagent"), merged("t2", "app"), merged("t3", "cli"), merged("t4", None), merged("t5", "coordinator"),
+                 merged("t6", "subagent")],
+            ]
+            now = [0.0]
+            seen: list[float] = []
+
+            def rows(*_: Any) -> list[Any]:
+                seen.append(now[0])
+                return rows_by_tick[min(len(seen) - 1, len(rows_by_tick) - 1)]
+
+            rc, out, _ = self._run_heartbeat(cfg, [path, "--sleep", "600", "--until-attention", "--max-quiet", "3600"],
+                                             now=now, prs_or_run="", rows=rows)
+            self.assertEqual(rc, 0)
+            self.assertEqual(seen, [0.0, 600.0, 1200.0, 1800.0], "a native, an app and an added native done row end no sleep")
+            lines = out.rstrip("\n").split("\n")
+            self.assertEqual(lines[0], "HEARTBEAT wake wv: board done (t3 merged; t4 merged; t5 merged)",
+                             "a CLI row, a row of no transport and one of a transport outside the allowlist wake")
+            self.assertRegex(lines[1], r"^HEARTBEAT changed since \S+: board rows \(t1 reviewing→merged; t2 reviewing→merged; ",
+                             "the rows closed in silence are still in the wake's diff")
+
+    def test_until_attention_wakes_once_on_a_pr_newly_due_for_convergence(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "wave.json")
+            with open(path, "w") as f:
+                json.dump(wave_data(d, loops={}), f)
+            cfg = load_config(SCRIPT, {"HOME": d})
+            note = converge_note("5", "unknown", "5")
+            self.assertIn(" -- CONVERGE: ", note)
+
+            def pr(n: int, rounds: str, due: bool = False) -> str:
+                return f"o/staging#{n} rounds={rounds} ci=green branch=current head=10m claude/w1-{n}: T{n}{note if due else ''}\n"
+
+            def prs_run(reads: list[tuple[int, str]]) -> Callable[..., Done]:
+                calls = [0]
+
+                def fake(argv: list[str], **_: Any) -> Done:
+                    if argv[1] != "prs":
+                        return Done(0, "launches open\n")
+                    calls[0] += 1
+                    return Done(*reads[min(calls[0] - 1, len(reads) - 1)])
+                return fake
+
+            args = [path, "--sleep", "600", "--until-attention", "--max-quiet", "3600"]
+            rows = [["t7", [["state", "reviewing"], ["transport", "subagent"]]]]
+            now = [0.0]
+            first = prs_run([(1, pr(3, "5", True) + pr(7, "4")), (1, pr(3, "5", True) + pr(7, "4")),
+                             (1, pr(3, "5", True) + pr(7, "5", True))])
+            rc, out, _ = self._run_heartbeat(cfg, args, now=now, prs_or_run=first, rows=rows)
+            self.assertEqual((rc, now[0]), (0, 1200.0))
+            self.assertEqual(out.split("\n")[0], "HEARTBEAT wake wv: converge (o/staging#7)",
+                             "the PR due at the baseline read is not named")
+            # Re-armed: a read that did not answer cuts both notes, and their return wakes nobody; a third PR does.
+            now[0] = 0.0
+            unanswered = pr(3, "?") + pr(7, "?")
+            both = pr(3, "5", True) + pr(7, "6", True)
+            again = prs_run([(4, unanswered), (1, both), (1, both + pr(9, "5", True))])
+            rc, out, _ = self._run_heartbeat(cfg, args, now=now, prs_or_run=again, rows=rows)
+            self.assertEqual((rc, now[0]), (0, 1800.0))
+            self.assertEqual(out.split("\n")[0], "HEARTBEAT wake wv: converge (o/staging#9)")
+            # A wake the board did not read for keeps the set in alert_state, so the re-armed heartbeat is quiet.
+            now[0] = 0.0
+            reads = [0]
+
+            def unread_then_read(*_: Any) -> list[Any] | None:
+                reads[0] += 1
+                return None if reads[0] == 1 else rows
+
+            eleven = both + pr(9, "5", True) + pr(11, "5", True)
+            rc, out, _ = self._run_heartbeat(cfg, args, now=now, prs_or_run=prs_run([(1, eleven)]), rows=unread_then_read)
+            self.assertEqual((rc, now[0]), (0, 600.0))
+            self.assertEqual(out.split("\n")[0], "HEARTBEAT wake wv: converge (o/staging#11)")
+            with open(os.path.join(d, "logs", "heartbeat.last")) as f:
+                self.assertIn(pr(11, "5", True).replace(" head=10m", "").rstrip("\n"), json.load(f)["alert_state"]["prs"])
+            now[0] = 0.0
+            rc, out, _ = self._run_heartbeat(cfg, args, now=now, prs_or_run=prs_run([(1, eleven)]), rows=rows)
+            self.assertEqual(rc, 0)
+            self.assertRegex(out.split("\n")[0], r"^HEARTBEAT wake wv: quiet 3600s \(max-quiet 3600s\)$")
+
+    def test_converge_due_names_only_lines_that_end_in_the_note_and_bounds_the_cause(self) -> None:
+        early, late = converge_note("3", "6", "5"), converge_note("5", "unknown", "5")
+        self.assertTrue(early and late and early != late, "both of converge_note's forms are read")
+        prs = [f"o/r#{n} rounds=3 ci=green branch=current claude/w-{n}: T{early if n % 2 else late}" for n in range(1, 8)]
+        self.assertEqual(wave.converge_due([*prs, "o/r#8 rounds=1 ci=green branch=current claude/w-8: CONVERGE notes in prs",
+                                            "PRS o/r: 8 open PRs listed above: #1 #2", "exit=1"]),
+                         frozenset(f"o/r#{n}" for n in range(1, 8)))
+        self.assertIsNone(wave.converge_due(None))
+        self.assertIsNone(wave.converge_due([1]))
+        tick = wave.HeartbeatTick("s", 1, 0, {"prs": prs, "halted": ["exit=0"], "loops": [], "driver": [], "board rows": []},
+                                  [], [], [], [], {}, {}, [])
+        causes = wave.attention_causes(mock.Mock(loops={}), None, {}, {}, None, False, frozenset({"o/r#7"}), tick)
+        self.assertEqual(causes, ["converge (o/r#1; o/r#2; o/r#3; o/r#4; o/r#5; +1 more)"])
+        self.assertEqual(wave.attention_causes(mock.Mock(loops={}), None, {}, {}, None, False, None, tick), [],
+                         "no previous read, no cause")
 
     def _run_heartbeat(
         self,

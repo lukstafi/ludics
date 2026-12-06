@@ -827,8 +827,7 @@ native tasks it cues (*Launch*), and stopping it (*Close out*).
   a background shell command whose exit re-invokes the coordinator, past the pause too. That is
   Claude Code's `run_in_background` on `fleet-worker.sh wave heartbeat <wave.json>
   --until-attention`, which exits only when a tick has something for you to act on, or after
-  `--max-quiet` of unchanged ticks. It prints the wake cause first and then the full read, so the
-  review-rounds read of *Converge long reviews* arrives with the wake
+  `--max-quiet` of unchanged ticks. It prints the wake cause, then the full read
   ([coordinator-kit.md](references/coordinator-kit.md#when-to-call-each-verb), step 6, and
   `lib/ludics/fleetworker/wave.py`'s header list what ends it and what it prints). Re-arm it after
   handling a wake. A /loop or ScheduleWakeup tick is a fallback at most: in desktop waves they fire
@@ -917,10 +916,9 @@ native tasks it cues (*Launch*), and stopping it (*Close out*).
     wave), not the tracker. It lists each open PR's round count, CI and head age, a `CONVERGE`
     note on the PRs due, and a merge build running in this box's slots or queued for them
     (`lib/ludics/fleetworker/supervision.py`, `cmd_prs`). Its last line names every PR it printed,
-    so a PR named there with no line above was cut by the reader's `tail`. No wake event (a
-    desktop CI-monitor event, a worker's notification) stands in for that read: a note that
-    removes machinery or states a boundary ends a loop within a round or two, and a PR nobody
-    read gets none.
+    so a PR named there with no line above was cut by the reader's `tail`. The heartbeat's
+    `converge` wake covers the wave file's repository; no other wake (a CI-monitor event, a
+    worker's notification) replaces the read, and a PR nobody read gets no note.
   - **Pre-authorize merge-on-substance** when a reviewer approves only by finding nothing and the
     last rounds are confined to review-requested machinery: CI green on the final head, every
     thread answered with its classification, and a review-record paragraph in the PR body. Your
