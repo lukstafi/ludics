@@ -159,17 +159,19 @@ class BootstrapSafety(unittest.TestCase):
         self.run_shell(self.KEY_MODE + "touch k; chmod 600 k; admitted k; chmod 400 k; admitted k; "
                        "chmod 644 k; refused k; chmod 640 k; refused k")
 
-    # A fake `ls` (a shell function, ahead of PATH) prints $LND for -lnd and $LNDE for -lnde, fails
-    # for an unset one, and logs each mode flag it is called with, so every listing shape #933
-    # names is tested on every platform and the log proves the fake, not the real ls, answered.
+    # A fake `ls` (a shell function, ahead of PATH) prints $LND for -lnd and $LNDE for -lnde, if
+    # set, and returns $LND_RC / $LNDE_RC (default 0) apart from what it printed, so a failed listing
+    # can still print an admissible line. It logs each mode flag it is called with, so every listing
+    # shape #933 names is tested on every platform and the log proves the fake answered.
     FAKE_LS = ('ls() { printf "%s\\n" "$1" >> calls; case $1 in '
-               '-lnd) [ -n "${LND+x}" ] && printf "%s\\n" "$LND" ;; '
-               '-lnde) [ -n "${LNDE+x}" ] && printf "%s\\n" "$LNDE" ;; *) return 2 ;; esac; }; ')
+               '-lnd) [ -z "${LND+x}" ] || printf "%s\\n" "$LND"; return "${LND_RC:-0}" ;; '
+               '-lnde) [ -z "${LNDE+x}" ] || printf "%s\\n" "$LNDE"; return "${LNDE_RC:-0}" ;; '
+               '*) return 2 ;; esac; }; ')
 
-    def fake_mode_ok(self, mode, admitted, acl=None, calls='-lnd\n'):
+    def fake_mode_ok(self, mode, admitted, acl=None, calls='-lnd\n', rcs=''):
         line = mode + ' 1 501 20 0 Dec  6 10:00 k'
         lnde = '' if acl is None else 'LNDE=' + shlex.quote(line + acl) + '; '
-        self.run_shell('LND=' + shlex.quote(line) + '; ' + lnde + self.FAKE_LS + self.KEY_MODE
+        self.run_shell(rcs + 'LND=' + shlex.quote(line) + '; ' + lnde + self.FAKE_LS + self.KEY_MODE
                        + ('admitted k' if admitted else 'refused k'))
         self.assertEqual((self.root / 'calls').read_text(), calls, mode)
         (self.root / 'calls').unlink()
@@ -186,15 +188,17 @@ class BootstrapSafety(unittest.TestCase):
                      '-rw-------+', '-r--------+', '-rw-------*', '-rw-------@+', '-rwx------',
                      '-rw-------@.', 'lrwxrwxrwx', 'drw-------'):
             self.fake_mode_ok(mode, False)
-        # A listing that cannot be read refuses, with no ACL read.
+        # A failed listing refuses, with no ACL read, even when it printed an admissible line.
+        self.fake_mode_ok('-rw-------', False, rcs='LND_RC=1; ')
         self.run_shell(self.FAKE_LS + self.KEY_MODE + 'refused k')
         self.assertEqual((self.root / 'calls').read_text(), '-lnd\n')
         (self.root / 'calls').unlink()
         # xattr plus ACL: BSD shows @ over +, and -e adds the entry, so the listings differ.
         self.fake_mode_ok('-rw-------@', False, acl='\n 0: group:everyone allow read',
                           calls='-lnd\n-lnde\n')
-        # An ACL listing that cannot be read refuses too.
-        self.fake_mode_ok('-rw-------@', False, calls='-lnd\n-lnde\n')
+        # An ACL listing that fails refuses too, even when it repeats the first listing exactly.
+        self.fake_mode_ok('-rw-------@', False, acl='', calls='-lnd\n-lnde\n', rcs='LNDE_RC=1; ')
+        self.fake_mode_ok('-rw-------@', False, calls='-lnd\n-lnde\n', rcs='LNDE_RC=1; ')
 
     @unittest.skipUnless(sys.platform == 'darwin', 'BSD ls, xattr and chmod +a')
     def test_private_key_mode_ok_on_real_macos_xattr_and_acl_files(self):
@@ -203,18 +207,28 @@ class BootstrapSafety(unittest.TestCase):
             self.KEY_MODE + 'ls() { /bin/ls "$@"; }; ' + "touch k; chmod 600 k; xattr -w org.ludics.test 1 k; ls -lnd k | grep -q '^-rw-------@ '; "
             "admitted k; chmod 644 k; refused k; chmod 600 k; "
             "chmod +a 'everyone allow read' k; ls -lnd k | grep -q '^-rw-------@ '; refused k; "
-            "chmod -N k; admitted k; "
-            # Explicit ACL with no xattr of ours: + shows, or @ where macOS adds its own attribute.
-            "touch a; chmod 600 a; chmod +a 'everyone allow read' a; ls -lnd a | grep -q '^-rw-------[@+] '; "
-            "refused a")
+            "chmod -N k; admitted k")
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'BSD ls, xattr and chmod +a')
+    def test_private_key_mode_ok_on_a_real_macos_acl_only_file(self):
+        # Explicit ACL with no xattr: + must show, so this never repeats the xattr-plus-ACL case.
+        # Skipped where macOS keeps an attribute of its own on the file that xattr -c cannot clear.
+        sh = self.KEY_MODE + 'ls() { /bin/ls "$@"; }; '
+        if self.run_shell(sh + "touch a; chmod 600 a; xattr -c a; ls -lnd a | grep -q '^-rw------- '",
+                          success=None).returncode:
+            self.skipTest('an extended attribute xattr -c cannot clear')
+        self.run_shell(sh + "chmod +a 'everyone allow read' a; ls -lnd a | grep -q '^-rw-------+ '; "
+                       "refused a; chmod -N a; admitted a")
 
     @unittest.skipUnless(shutil.which('setfacl'), 'POSIX ACL tools')
     def test_private_key_mode_ok_on_a_real_posix_acl_file(self):
         if self.run_shell('touch k; setfacl -m u:0:r k', success=None).returncode:
             self.skipTest('no ACL support on this file system')
-        # chmod 600 sets the ACL mask to ---, so only the + marker shows the ACL.
-        self.run_shell(self.KEY_MODE + "chmod 600 k; ls -lnd k | grep -q '^-rw-------+ '; refused k; "
-                       "setfacl -b k; admitted k")
+        # chmod 600 sets the ACL mask to ---. GNU ls shows +, refused; an ls that shows an SELinux
+        # `.` over the + gets the documented admission (the mask leaves the ACL no access).
+        self.run_shell(self.KEY_MODE + 'chmod 600 k; m=$(ls -lnd k); case "${m%% *}" in '
+                       '-rw-------+) refused k ;; -rw-------.) admitted k ;; *) exit 1 ;; esac; '
+                       'setfacl -b k; admitted k')
 
     def test_private_fingerprint_ignores_the_sibling_public_key(self):
         self.run_shell("scratch=$PWD; ssh-keygen -q -t ed25519 -N pw -f a; ssh-keygen -q -t ed25519 -N '' -f b; "
