@@ -22,11 +22,16 @@ each state's meaning in brief and what to do on it):
   another commit is a previous head's, and the head reads ``expected`` (ludics-lite#418). Only
   where no row is read does a clock stand in, and only as a clock can prove: a 👍 older than the
   head's commit date cannot be about it.
+- A no-findings verdict comment from the reviewer ("Didn't find any major issues") stamped with
+  the head (its ``Reviewed commit:`` footer) approves the head without a 👍 or a Completed row.
 - The app does not always put the 👍 up (ludics-lite#439), so a clean round is also read off the
   summary's newest Code Review row in exactly the ``✅ **Completed**`` shape, naming the head,
   newer than the 👀, with the reviewer silent since that 👀 (a findings round submits its review
   seconds before the row flips, hence "nothing since the 👀"); any other row shape, or no 👀 to
-  bound the round, reads as it did without the row. A clean round can leave neither 👍 nor 👀
+  bound the round, reads as it did without the row. Not when the state record for that row has
+  ``has_any_findings`` and ``has_unresolved_findings`` both null and nothing was posted about the
+  head (ludics#1387): that run ended without a verdict and reads ``failed``, like a Failed row,
+  even with the 👀 still up. A clean round can leave neither 👍 nor 👀
   (ludics-lite#702): then the summary's hidden ``<!-- codex-review-state:v1 {...} -->`` record
   decides, read whole and fail-closed on any other shape. It approves when its ``code_review``
   names the head's full SHA, is ``completed`` with ``has_unresolved_findings: false``, and agrees
@@ -43,9 +48,9 @@ each state's meaning in brief and what to do on it):
   has written past holds no 👍 back (ludics-lite#752). A 👀 older than the head's arrival reads as
   the head's pickup while the head is younger than the pickup margin (knobs.py), and ``stalled``
   after it.
-- ``unresolved`` (ludics-lite#289): a 👍 over open review threads, whatever head they cite. On PR
-  #277's round 6 the 👍 landed on a base-merge commit above two findings the merge had not
-  touched. ``status``, and ``watch`` when an approval ends its wait, read every thread (GraphQL,
+- ``unresolved`` (ludics-lite#289): any approval above (a 👍, a verdict, a Completed row or
+  record) over open review threads, whatever head they cite. On PR #277's round 6 the 👍 landed on
+  a base-merge commit above two findings the merge had not touched. ``status``, and ``watch`` when an approval ends its wait, read every thread (GraphQL,
   paged to the end) before reporting the 👍; ``merge`` refuses while any is open, with no flag
   past it. Whether the head changed a finding's lines is not checked: an outdated thread or a
   human's counts. A thread read that fails is ``unknown``. The ``review threads:`` line
@@ -71,9 +76,11 @@ each state's meaning in brief and what to do on it):
   "Didn't find any major issues" receipt naming no commit (ludics#815), the reviewer's newest
   word, approves the head current at the request it answers -- the row's trigger, "Manual
   request" (the newest '@codex review' before the receipt) or "PR opened" (the PR's creation) --
-  and no later head; the head is bound when it arrived at or before that request. A head pushed
-  between request and receipt, a "New commits" or "Draft marked ready" trigger, no row, or an
-  unread commit date reads ``expected``.
+  and no later head. The head is bound when it arrived at or before that request, arrival being
+  the newer of the head's commit date and the PR's creation (``_arrival_floor``): the push time is
+  not readable, so a commit dated before the request but pushed after it still binds. A head that
+  arrived between request and receipt, a "New commits" or "Draft marked ready" trigger, no row, or
+  an unread commit date reads ``expected``.
 - An empty ``COMMENTED`` review is no completed review unless its own inline-comments endpoint
   holds findings (``feeds.substantive_reviews``), and so no round; another review's comments
   cannot make it substantive, and an unread endpoint is ``unknown``. Plain unstamped setup

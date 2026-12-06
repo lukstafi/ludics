@@ -593,7 +593,7 @@ It answers with one of eight:
 
 | state | means | what to do |
 | --- | --- | --- |
-| `approved` | a 👍 given for this head, or the summary's no-findings verdict for it, with nothing newer about this head — and no review thread left open | merge |
+| `approved` | a 👍 given for this head, or a no-findings verdict for it (a verdict comment naming the head, or the summary's Completed row or state record), with nothing newer about this head — and no review thread left open | merge |
 | `unresolved` | that same approval, over review threads still open — whatever head they cite | answer each thread and `resolve` it; `merge` refuses until none is open |
 | `reviewing` | a round really is in flight on this head (a 👀 newer than the reviewer's last word, or a Running row) | wait it out |
 | `stalled` | that 👀 or Running row has been up longer than a round takes and nothing was posted | `watch` nudges it itself, once per head, when nothing stands for the head. Outside a watch: read the feed first, then one `@codex review` if it holds no verdict and no 👍 for the head — never while a 👍 may stand |
@@ -613,10 +613,11 @@ line counting the open threads by the head they were written on, naming those on
 Those are the ones a push walks past: answer them before pushing, not after the next round.
 `UNREAD` there is never "none open".
 
-`failed` is the reviewer telling you its own clone is behind: nothing about your push is wrong
-and nothing you wait for fixes it. Nudge once, and if the same head fails again, amend and push;
-the line states both moves in order, because the script cannot tell which of the two you are due.
-A failure naming a head you have since replaced reads `expected`, correctly. The failed attempt is
+`failed` on a git ref is the reviewer telling you its own clone is behind: nothing about your
+push is wrong and nothing you wait for fixes it. Nudge once; if the same head fails again, follow
+the move the `status` or `watch` line names: a new head (amend and push), or, for the environment
+message, the maintainer. A failure naming a head you have since replaced reads `expected`,
+correctly. The failed attempt is
 not a round, so it does not count against the convergence threshold.
 
 Every one of those lines also says **`CONFLICTS with the base (mergeable_state=dirty)`** when
