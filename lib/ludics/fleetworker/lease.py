@@ -7,9 +7,7 @@ set, and the live sets are disjoint, so a repository belongs to at most one wave
 session holds at most one lease. All of it lives on the anchor box (FLEET_ANCHOR), never on the box
 a coordinator runs on:
 
-  $ANCHOR_STATE/leases/<id>/lease   host=, token=, since=, then one repo= line per repository: printable
-                                    ASCII lines, so a lease written from a host named outside ASCII (none on
-                                    this fleet; claim refuses one since ludics#1462) reads as unread, refused
+  $ANCHOR_STATE/leases/<id>/lease   a lease, in THE LEASE GRAMMAR below
   $ANCHOR_STATE/leases/<id>/HALT    that wave's halt, while it stands
   $ANCHOR_STATE/HALT                the fleet-wide halt: any lease holder sets and lifts it
   $ANCHOR_STATE/COORDINATOR.lock    the one lock every lease mutation takes (the prelude's ``take_lock``)
@@ -20,6 +18,21 @@ with its lease. The repositories keep the order they were named in: the first is
 project, whose name the wave's id and paths are built from (``wave-<date>-<core>``), and it stays
 first through growth and adoption. Repositories are compared lower-cased, as GitHub compares them. An anchor that does
 not answer is ``<VERB> UNREACHABLE <anchor>``, exit 4, never a verdict about a lease.
+
+THE LEASE GRAMMAR (ludics#1549), a closed list -- what claim writes and nothing else. A lease is
+lines, each of exactly one of these forms:
+
+  host=<text>                exactly once
+  token=<text>               exactly once, <text> not empty
+  since=<text>               exactly once
+  repo=<owner>/<name>        once or more, each part [A-Za-z0-9_.-]+ (revision.REPOSITORY)
+
+where every byte of the file is printable ASCII or a line's newline (no tab, CR or NUL; claim refuses a
+host or token outside that before writing, ludics#1462), no line is empty, and the trailing newlines
+are dropped. A file off the grammar is no lease to anyone: it reads as UNREAD, its repositories'
+ownership unknown, and every reader that must know it refuses -- never "held by nobody", never
+"launches open". ``lease_parse`` in LEASES is the grammar's one reader; a new spelling is a change
+to it, never a reader's own leniency.
 """
 
 import os
@@ -34,48 +47,53 @@ from ludics.fleetworker.revision import REPOSITORY
 from ludics.fleetworker.transport import err, prelude, run_on
 
 # Far-side reads every script below starts with. THE ONE LEASE READER (ludics#1549): a lease file is
-# opened and parsed by ``lease_entry`` and ``lease_fields`` alone, called by ``lease_scan`` (every
-# lease) and by CLAIM's write check (the lease it just wrote); every other reader -- the caller's
+# opened and parsed by ``lease_parse`` alone, called by ``lease_scan`` (every lease, through
+# ``lease_entry``) and by CLAIM's ``publish`` (the lease it stages, before it replaces one); every other reader -- the caller's
 # lease, a repository's holder, a lease's set, the listings -- takes its facts from ``lease_scan``'s
 # THE LEASE FACTS. The one other file of that shape, THE CUTOVER's $ANCHOR_STATE/COORDINATOR, is
 # no lease under leases/ and is read by the cutover alone, transitional as it is.
 LEASES = r"""leases="$ANCHOR_STATE/leases"
 # THE ABSENCE RULE (ludics#1462: written here alone; the shipped stores take its verdicts from THE
 # LEASE FACTS). ``lease_entry <entry>`` reads one entry of the leases directory: 0 when it is a
-# directory whose `lease` is a regular file that was read and is printable ASCII lines (what claim
-# writes; links to such files work), its content in ``lease_text``; 2 when that directory is
-# searchable and nothing at all is at its `lease` (no file, no link); and 1 for anything else -- an
-# entry that is no directory (a file, a link to nothing), a directory that cannot be searched, a
-# directory or dangling link in the place of its `lease`, a file that cannot be read, a lease
-# holding a byte that is no printable ASCII (a CR, a line separator, invalid UTF-8, a NUL, which the
-# shell's read would drop unseen) -- which leaves its repositories' ownership unknown.
+# directory whose `lease` is a regular file (links to such files work) that ``lease_parse`` reads;
+# 2 when that directory is searchable and nothing at all is at its `lease` (no file, no link); and 1
+# for anything else -- an entry that is no directory (a file, a link to nothing), a directory that
+# cannot be searched, a directory or dangling link in the place of its `lease`, a lease off THE LEASE
+# GRAMMAR -- which leaves its repositories' ownership unknown.
 lease_entry() {
-  local LC_ALL=C tab=$'\t' nl=$'\n'
-  lease_text=
   [ -d "$1" ] && [ -x "$1" ] || return 1
   if [ ! -e "$1/lease" ] && [ ! -L "$1/lease" ]; then return 2; fi
   [ -f "$1/lease" ] || return 1
-  lease_text=$(cat "$1/lease" 2>/dev/null) || return 1
-  case $lease_text in *[![:print:]"$tab$nl"]*) lease_text=; return 1 ;; esac
-  [ "$(tr -cd '\000' < "$1/lease" 2>/dev/null | wc -c)" -eq 0 ] || { lease_text=; return 1; }
+  lease_parse "$1/lease"
 }
-# ``lease_text``'s fields, read by builtins alone (nothing here can fail part way): ``lease_host``,
-# ``lease_since`` and ``lease_token`` (several lines joined by a space), ``lease_repos`` (one per
-# tab-separated field, in claim order); a tab in a value is folded to a space.
-lease_fields() {
-  local rest="$lease_text" line tab=$'\t' nl=$'\n'
+# ``lease_parse <file>``: THE LEASE GRAMMAR's one reader (the module docstring). 0 when the file was
+# read and is a lease, its fields set: ``lease_host``, ``lease_since``, ``lease_token`` and
+# ``lease_repos`` (tab-separated, in claim order); 1 for anything else, the fields then meaningless.
+# The file is opened once, by one ``tr`` whose status is checked, mapping a NUL (which the shell's
+# read would drop unseen) to a byte the grammar refuses; the rest is builtins.
+lease_parse() {
+  local LC_ALL=C rest line repo nl=$'\n' tab=$'\t' hosts=0 tokens=0 sinces=0
   lease_host= lease_since= lease_token= lease_repos=
+  rest=$(LC_ALL=C tr '\000' '\001' 2>/dev/null < "$1") || return 1
+  case $rest in ''|*[![:print:]"$nl"]*) return 1 ;; esac
   while [ -n "$rest" ]; do
     line=${rest%%"$nl"*}
     if [ "$line" = "$rest" ]; then rest=; else rest=${rest#*"$nl"}; fi
-    line=${line//"$tab"/ }
     case $line in
-      host=*) lease_host="${lease_host:+$lease_host }${line#host=}" ;;
-      since=*) lease_since="${lease_since:+$lease_since }${line#since=}" ;;
-      token=*) lease_token="${lease_token:+$lease_token }${line#token=}" ;;
-      repo=*) lease_repos="${lease_repos:+$lease_repos$tab}${line#repo=}" ;;
+      host=*) hosts=$((hosts + 1)); lease_host=${line#host=} ;;
+      token=?*) tokens=$((tokens + 1)); lease_token=${line#token=} ;;
+      since=*) sinces=$((sinces + 1)); lease_since=${line#since=} ;;
+      repo=*)
+        repo=${line#repo=}
+        case $repo in
+          */*/*|/*|*/|*[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_./-]*) return 1 ;;
+          */*) lease_repos="${lease_repos:+$lease_repos$tab}$repo" ;;
+          *) return 1 ;;
+        esac ;;
+      *) return 1 ;;
     esac
   done
+  [ "$hosts.$tokens.$sinces" = 1.1.1 ] && [ -n "$lease_repos" ]
 }
 # ``lease_scan [token]`` reads every entry of the leases directory once, by ``lease_entry``, and sets:
 #   lease_facts_out  THE LEASE FACTS, one tab-separated line per entry: `live <id> <host> <since>
@@ -114,8 +132,7 @@ lease_scan() {
     esac
     lease_entry "$d"
     case $? in
-      0) lease_fields
-         if [ -z "$lease_mine" ] && [ -n "${1:-}" ] && [ "$lease_token" = "$1" ]; then lease_mine=$d; fi
+      0) if [ -z "$lease_mine" ] && [ -n "${1:-}" ] && [ "$lease_token" = "$1" ]; then lease_mine=$d; fi
          lease_facts_out="${lease_facts_out}live$tab$name$tab$lease_host$tab$lease_since$tab$lease_repos$nl" ;;
       1) lease_unread=1; lease_facts_out="${lease_facts_out}unread$tab$name$nl" ;;
     esac
@@ -132,7 +149,7 @@ caller_lease() { lease_scan "${1:-}" || return 1; [ -n "$lease_mine" ] || [ -z "
 # The readers of THE LEASE FACTS, after a ``lease_scan``. ``lease_next`` takes the next `live` line
 # from ``lease_rest`` (set it to ``$lease_facts_out`` to start), 1 past the last, and sets
 # ``fact_id``, ``fact_host``, ``fact_since`` and ``fact_repos`` (tab-separated, in claim order).
-# Each line ends in a newline and its id, host and since hold no tab (``lease_fields``).
+# Each line ends in a newline and its id, host and since hold no tab (THE LEASE GRAMMAR).
 lease_next() {
   local line tab=$'\t' nl=$'\n'
   while [ -n "$lease_rest" ]; do
@@ -259,7 +276,7 @@ printf 'TRIAGE HALT %s\n' "$generation"
 # no diagnostic's words. Free in every caller that asks it: the registry exits 0-5, a far side's
 # transport failure is UNREACHABLE.
 LEASE_LOST_STATUS = 6
-PRINTABLE_ASCII = re.compile(r"[ -~]*")  # what a lease's every line is (LEASES' ``lease_entry``)
+PRINTABLE_ASCII = re.compile(r"[ -~]*")  # what a lease's every line is (THE LEASE GRAMMAR)
 ASSIGN_STEP_ENV = "LUDICS_EXECUTION_ASSIGN_STEP"
 
 
@@ -318,11 +335,14 @@ tmp="$leases/.claim.$$"; trap 'rm -f "$tmp"; release_lock "$lock"' EXIT
 publish() {
   local dir="$1" since="$2"; shift 2
   { printf 'host=%s\ntoken=%s\nsince=%s\n' "$host" "$token" "$since" && printf 'repo=%s\n' "$@"; } > "$tmp" 2>/dev/null \
-    && mkdir -p "$dir" 2>/dev/null && mv -f "$tmp" "$dir/lease" 2>/dev/null \
-    && lease_entry "$dir" && lease_fields && [ "$lease_token" = "$token" ] && return 0
+    || { echo "CLAIM FAILED: could not stage the lease for $dir/lease on $BOX; nothing changed"; exit 1; }
+  # The staged record is read back as every reader will read it BEFORE it replaces anything.
+  lease_parse "$tmp" && [ "$lease_token" = "$token" ] \
+    || { echo "CLAIM FAILED: the lease staged for $dir/lease on $BOX does not read back as this coordinator's lease; nothing changed"; exit 1; }
+  mkdir -p "$dir" 2>/dev/null && mv -f "$tmp" "$dir/lease" 2>/dev/null && return 0
   echo "CLAIM FAILED: could not write the lease at $dir/lease on $BOX; nothing changed"; exit 1
 }
-# The set ``publish`` read back from the lease it wrote (``lease_fields``' ``lease_repos``).
+# The set ``publish`` read back from the lease it staged (``lease_parse``' ``lease_repos``).
 written_set() { fact_repos=$lease_repos; fact_set; }
 # THE CUTOVER (transitional: remove with its tests once no checkout from before ludics#1429 can
 # reach the anchor). Such a checkout keeps one fleet-wide lease in $ANCHOR_STATE/COORDINATOR and
@@ -469,8 +489,7 @@ printf '%s\n' "launches open"
 # with no lock, no lease and no identity (a lease is published by rename, a halt by its own
 # writes). A fixed protocol, read fail-closed by ``parse_anchor_facts``: the fleet-wide halt, then a
 # ``leases=absent|present|unread`` line (unread when ``leases_read`` fails), then for each lease a ``lease`` line, its ``host=``,
-# ``since=`` and ``repos=`` lines (from THE LEASE FACTS, which carry no token; a key repeated in the
-# file is its lines joined by a space, as ``lease_fields`` joins them) and its halt. A halt is ``halt=absent``, ``halt=unread``, or ``halt=present <n>``
+# ``since=`` and ``repos=`` lines (from THE LEASE FACTS, which carry no token) and its halt. A halt is ``halt=absent``, ``halt=unread``, or ``halt=present <n>``
 # followed by the marker's text, its <n> lines.
 ANCHOR_FACTS = LEASES + HALT_STATE + r"""say_halt() {
   if ! read_halt "$1"; then echo "halt=unread"
@@ -702,7 +721,7 @@ def cmd_claim(cfg: Config, args: list[str]) -> int:
         die(CLAIM_USAGE)
     host = f"{short_hostname()}/{ident}"
     if not PRINTABLE_ASCII.fullmatch(host):
-        # The lease is printable ASCII lines (LEASES' ``lease_entry``): any other byte would make
+        # The lease is printable ASCII lines (THE LEASE GRAMMAR): any other byte would make
         # every reader take it as unread, the claimer's own gate included.
         cli.say(f"CLAIM REFUSED: this coordinator's host {host!r} is not printable ASCII, which a lease holds and"
                 " nothing else; set a plain hostname (or the coordinator id) and claim again")
@@ -714,11 +733,12 @@ def cmd_claim(cfg: Config, args: list[str]) -> int:
         cli.say(f"CLAIM REFUSED: cannot persist this coordinator's token at {tf}")
         return 1
     token = my_token(cfg)
-    if not PRINTABLE_ASCII.fullmatch(token):
-        # As the host: a token past printable ASCII (a tab, a second line) reads back unequal to the
-        # caller's own, so the lease written -- an adopted one included -- would be no one's.
-        cli.say(f"CLAIM REFUSED: this coordinator's token at {tf} is not one printable ASCII line, which a lease holds"
-                " and nothing else; remove the file to have a fresh one made")
+    if not token or not PRINTABLE_ASCII.fullmatch(token):
+        # THE LEASE GRAMMAR's token: one non-empty printable ASCII line. Any other (a tab, a second
+        # line, nothing -- a file of newlines, or one that cannot be read) would stage a lease that
+        # is no one's; refused before the anchor is asked.
+        cli.say(f"CLAIM REFUSED: this coordinator's token at {tf} is not one non-empty printable ASCII line, which a"
+                " lease holds and nothing else; remove the file to have a fresh one made")
         return 1
     return _anchor(
         cfg,
