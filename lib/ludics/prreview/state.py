@@ -31,14 +31,15 @@ each state's meaning in brief and what to do on it):
   bound the round, reads as it did without the row. A row whose state record has
   ``has_any_findings`` and ``has_unresolved_findings`` both null, with nothing from the reviewer
   about the head (ludics#1387), gives no approval: that run ended without a verdict, and it goes
-  to the failed-run checks the Failed row does (``failed``, or ``expected`` once a request stands
-  after it; a current-head 👍 or a newer live 👀 still decides first). A clean round can leave neither 👍 nor 👀
+  to the failed-run checks the Failed row does (the arms after them decide what it reads). A
+  clean round can leave neither 👍 nor 👀
   (ludics-lite#702): then the summary's hidden ``<!-- codex-review-state:v1 {...} -->`` record
   decides, read whole and fail-closed on any other shape. It approves when its ``code_review``
   names the head's full SHA, is ``completed`` with ``has_unresolved_findings: false``, and agrees
   with the Completed row, which dates it (the comment's edit time moves with any edit). Reviewer
   activity after that time outranks it (a 👀, or the reviewer's last word), and so does any
-  finding about this head, whenever posted; other people's comments do not.
+  finding about this head, whenever posted. Other people's ordinary comments do not; a review
+  request a ``watch`` holds pending (above its comment watermark, ``_after_nudge``) does.
 - A 👀 is a LEVEL the app does not reliably take back (#364: three 15-minute windows read
   "reviewing" over a PR nothing was reading), so it counts as in flight only while newer than the
   reviewer's last word, never judged against the head commit (#358: a 👀 raised just before a

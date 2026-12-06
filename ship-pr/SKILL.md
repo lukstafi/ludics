@@ -579,8 +579,7 @@ build gate.
 The review gate is the reviewer's approval — for the Codex integration, a 👍 reaction on the PR,
 not a review state. A round with findings posts `COMMENTED` reviews and no reaction; a clean round
 posts no review at all, only the reaction. So a string of `COMMENTED` reviews is neither rejection
-nor sign-off, and a head with no review is not yet approved either: merge when `status` says
-`approved`. The app does not always
+nor sign-off: merge when `status` says `approved`. The app does not always
 put the 👍 up, so `status` also reads a clean round off the reviewer's summary comment. Read the
 state with `status`, never by hand: the 👀 is a level the app does not reliably take back, a 👍
 carries no commit, and every comparison that decides the state is easy to get wrong
@@ -596,7 +595,7 @@ It answers with one of eight:
 | --- | --- | --- |
 | `approved` | a 👍 or a no-findings verdict attributed to this head (a verdict comment naming it, a receipt naming no commit bound to the request it answers, or the summary's Completed row or state record), with nothing newer from the reviewer about this head — and no review thread left open | merge |
 | `unresolved` | that same approval, over review threads still open — whatever head they cite | answer each thread and `resolve` it; `merge` refuses until none is open |
-| `reviewing` | a 👀 newer than the reviewer's last word, or a Running row on this head: a round in flight — or a fresh push still inside its pickup allowance under an older 👀, not yet evidence of a run on this head | wait it out |
+| `reviewing` | `status` sees a live 👀 or a Running row on this head | wait it out |
 | `stalled` | that 👀 or Running row has been up longer than a round takes and nothing was posted | `watch` nudges it itself, once per head, when nothing stands for the head. Outside a watch: read the feed first, then one `@codex review` if it holds no verdict and no 👍 for the head — never while a 👍 may stand |
 | `failed` | the reviewer's newest word says it could not run on this head ("Provided git ref … does not exist", "create an environment for this repo", or a Failed run row): the round never ran | `@codex review` once. After a request on the head, the line says which: a ref failure again, push a new head (an amend is enough); the environment one, hand it to the maintainer, since no push reaches it; a run FAILED AGAIN, read the feed, then push a new head or hand it over. `watch` posts that one request itself, on the Failed row and on a first initialization failure while no 👍 stands, and hands back a failure after a request on the head |
 | `expected` | no live 👀, and no review of the head SHA: a round is due and has not started — including a 👍 left from before a push, until the app takes it down | wait out the grace, then `@codex review` |
