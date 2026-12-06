@@ -396,15 +396,14 @@ watch's final re-read: it means re-arm, not that the whole window was seen silen
 **What ends the wait is a round about the head you are watching.** Every item `poll` renders is
 stamped `commit=<sha7>`, or `commit=-` when it carries no stamp; activity about another commit is a
 previous round scrolling past, printed on stderr while the watermark moves past it. An unstamped
-item, or any item when the head did not read, stays actionable and ends the wait (the first bullet
-of `prreview/watch.py`'s header has the narrow exceptions): act on what the watch kept, and never
-drop a finding for want of a matching stamp. Moving past a finding is not closing it: a
+item, or any item when the head did not read, is not held back as old (the first bullet of
+`prreview/watch.py`'s header has the narrow exceptions): act on the findings the watch kept, and
+never drop one for want of a matching stamp. Moving past a finding is not closing it: a
 scrolled-past finding whose thread is still open keeps an approval from reading clean
-(`unresolved`, below) and keeps `merge` refusing. Inline threads the reviewer posted at one anchor
-render as one entry, `id=900+901+902`: read every body under it, since it can carry more than one
-finding, and answer it once with that whole id token (*Address a round*). The anchor's fields
-(`@12`, `side=LEFT`, `was=30-34`, ...) are what keeps two entries apart; `prreview/poll.py`'s
-header says how each is read.
+(`unresolved`, below) and keeps `merge` refusing. Duplicate inline threads fold into one entry,
+`id=900+901+902`. For each emitted inline entry, read every body, since one can carry more than one
+finding, and reply once using its whole `id=` token (*Address a round*); two entries showing the
+same anchor are two tokens. `prreview/poll.py`'s header says what folds and how an anchor reads.
 
 The line each exit ends on says what it ended on: the round's own descriptor, with the round number
 `rounds` reports (cite that rather than a count you kept), or the head the silence was about and
@@ -442,10 +441,9 @@ fails to initialize again, the line says which (a ref the reviewer could not fet
 head; a repository with no environment goes to the maintainer). Under `--no-nudge` (`watch
 <pr> [watermark] --no-nudge`) the watch posts nothing, and the nudge the line names, a plain
 `pr-review.sh comment <owner>/<repo>#<pr> '@codex review'`, is yours to post. That advice, and a
-first initialization failure's, does not apply the automatic nudge's holds, so check them before
-posting: not on a head pushed minutes ago, not while a request on the head is inside its grace (or
-at all once one has drawn nothing), not on a draft or a PR that conflicts with its base. Never post
-one while a 👍 stands on the PR, from whatever head: a request clears it.
+first initialization failure's, is printed without the eligibility reads the automatic nudge makes
+(`prreview/watch.py`'s header names them), so read the PR's feed and reactions before posting.
+Never post one while a 👍 stands on the PR, from whatever head: a request clears it.
 
 ## Address a round
 
