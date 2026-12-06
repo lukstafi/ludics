@@ -57,7 +57,14 @@ least one id) it sends ``gh run rerun <id>``, the whole run: the fallback ``merg
 name after a failed-jobs rerun that got no further. ``cancel <run-id>...`` sends ``gh run cancel
 <id>`` for each: the first step for a NEVER STARTED job (runners.py), whose run is then re-run
 here once it completes. It waits for nothing: the verdict of a re-run is ``checks <pr> --wait``'s
-to read, and a cancel's completion is ``rerun <pr> wait <run-id>``'s.
+to read, and a cancel's completion is ``rerun <pr> wait <run-id>``'s. A re-run keeps its run id,
+and the run list may serve the old attempt for a while, so a ``checks --wait`` started at once can
+come back red on the attempt just re-run: the line after a re-run names, per run, the attempt to
+see in the listing first (the attempt read plus one, or "a new attempt" when none was read), or a
+moved head, whose own runs ``checks`` then judges (#1527). BOUNDARY: the listed attempt is the
+readiness named, not the new attempt's check runs, which ``checks`` reads apart from the run list;
+GitHub created a re-run's jobs one to two seconds after its attempt started on this repository's
+runs, and a job it creates later (behind ``needs``, a dynamic matrix) is not waited for here.
 
 BOUNDARY -- what it re-runs, a fail-closed allowlist. A run id is re-run only when (a) the run
 list of the PR's head, read by ``head_sha`` in this call, holds it: a run of another head or
@@ -83,9 +90,8 @@ and the run list is ``actions/runs?head_sha=<tip>&branch=<branch>&event=push``, 
 re-run only when that list holds it, so a run of an older commit of the branch, of the same commit
 on another branch, or of another event (a fork PR's run whose branch is named alike included) is
 refused, every id checked before any write; (b) and (c) and ``--all`` are as above. A re-run keeps
-its run id, and the list may serve the old attempt for a while, so the line after it names the
-attempt to see in the listing before ``base --wait`` (or a moved tip, whose own run is then base's
-to judge). It does not cancel (``cancel`` is refused before
+its run id, so the line after it names the attempt to see in the listing before ``base --wait``
+(or a moved tip, whose own run is then base's to judge), as the PR form's does before ``checks``. It does not cancel (``cancel`` is refused before
 any read: a run in flight at the tip is the branch's answer to come), and it has no recovery reads
 (``jobs``, ``failed-jobs``, ``job-log``, ``wait``), which revalidate a PR's head. Not read: whether
 the tip moves between the read and the write (the next ``base`` judges the new tip). The verdict
@@ -327,16 +333,15 @@ def run(session: GhSession, args: list[str]) -> int:
             f"rerun {label}: await the cancel with: {waits};"
             f" then re-run with: pr-review.sh rerun {target} {' '.join(ids)}"
         )
-    elif tip:
-        # A re-run keeps its id, and the list can serve the old attempt for a while after it: the
-        # verdict to await is the new attempt's, and a tip that moved meanwhile is base's to judge.
+    else:
+        # A re-run keeps its id, and the list can serve the old attempt for a while after it, so a
+        # wait started at once can read the attempt just re-run (#1489, #1527): the verdict to await
+        # is the new attempt's, and a tip or head that moved meanwhile is judged afresh by the wait.
         attempts = ", ".join(
             f"run {rid} at attempt {int(by_id[rid].attempt) + 1}" if is_digits(by_id[rid].attempt)
             else f"run {rid} at a new attempt" for rid in ids)
-        cli.say(f"rerun {label}: once `{lister}` lists {attempts} (or the tip has moved), await the verdict"
-                f" with: {verdict}")
-    else:
-        cli.say(f"rerun {label}: await the verdict with: {verdict}")
+        cli.say(f"rerun {label}: once `{lister}` lists {attempts} (or the {'tip' if tip else 'head'} has"
+                f" moved), await the verdict with: {verdict}")
     cli.say(f"rerun: head={sha} sent={sent}")
     return 0
 

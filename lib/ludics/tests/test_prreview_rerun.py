@@ -249,6 +249,25 @@ class Rerun(unittest.TestCase):
                               " gh run rerun 101 --failed --repo o/r", out)
                 self.assertEqual(out.splitlines()[-1], f"rerun: head={HEAD} sent=1")
 
+    # #1527: the list can serve the old attempt after a re-run, so the follow-up names the new one,
+    # as the tip form does (its own line is pinned unchanged in test_tip_reruns_a_run_of_the_branch_tip).
+    def test_the_follow_up_names_the_new_attempt_to_wait_for(self) -> None:
+        for runs, ids, attempts in (
+            (row("101"), ["101"], "run 101 at attempt 2"),
+            (row("101", attempt="3"), ["101", "--all"], "run 101 at attempt 4"),
+            (row("101", attempt="-"), ["101"], "run 101 at a new attempt"),
+            (row("102", conclusion="cancelled", attempt="2") + "\n" + row("101"), ["101", "102"],
+             "run 101 at attempt 2, run 102 at attempt 3"),
+        ):
+            gh = Gh(runs=runs)
+            rc, out, err = rerun_with(gh, "o/r#7", *ids)
+            with self.subTest(runs=runs, ids=ids):
+                self.assertEqual(rc, 0, out + err)
+                self.assertEqual(out.splitlines()[-2],
+                                 f"rerun o/r#7: once `pr-review.sh rerun o/r#7` lists {attempts}"
+                                 " (or the head has moved), await the verdict with: pr-review.sh checks o/r#7 --wait")
+                self.assertNotIn("rerun o/r#7: await the verdict with:", out, "no bare wait right after the re-run")
+
     def test_what_is_not_rerun_refuses_and_sends_nothing(self) -> None:
         # The boundary: a run that is not the head's, one in flight, a green one, and the stopped
         # states an approval answers. One refused id among good ones sends none of them.
