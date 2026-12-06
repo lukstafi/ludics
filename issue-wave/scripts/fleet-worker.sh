@@ -368,6 +368,10 @@
 #                          # wave's own post, or the maintainer's answer), labelled design-joint,
 #                          # and recorded for the project's ledger (wavedecide.py)
 #   fleet-worker.sh wave decisions <wave.json>   # the wave's recorded decisions as ledger rows
+#   fleet-worker.sh wave defaults <claude|codex|gemini> [--project <core>]   # the site's default
+#                          # workers, reviewer and planners for a coordinator of that kind, as the
+#                          # wave-file fragment worker-defaults.json resolves to with the
+#                          # project's override applied (wavedefaults.py)
 #   fleet-worker.sh wave review <wave.json> <task> <pr> <sha> --kind at-open|confirm
 #                          [--issue <N> | --source <N>] [--dry-run | --posted <url> | --again]   # the review
 #                          # checkpoint: the wave file's reviewer reads the PR headless, with a

@@ -11,14 +11,15 @@
 - the review checkpoint;
 - the handoff driver;
 - the decision record;
+- the site's default workers for a wave file;
 - the read-only A/B comparison reading;
 - the `paired+critique` close-out critique audit.
 
 With the kit, the wave directory holds data only: no script is copied forward from the last
 wave. The contracts are the module headers in `lib/ludics/fleetworker/`: `wave.py` for the wave
 file and the heartbeat, `wavebrief.py`, `waveprep.py`, `wavelaunch.py`, `waveloop.py`,
-`wavereview.py`, `wavedrive.py`, `wavedecide.py`, `waveab.py`, `waveabpairs.py` and
-`wavecritiques.py`. This page covers what a coordinator puts in the wave directory and when it calls each verb.
+`wavereview.py`, `wavedrive.py`, `wavedecide.py`, `wavedefaults.py`, `waveab.py`, `waveabpairs.py`
+and `wavecritiques.py`. This page covers what a coordinator puts in the wave directory and when it calls each verb.
 
 ## The wave directory
 
@@ -122,6 +123,18 @@ A native Claude wave with one GPU home box and one loop looks like this:
                         "command": ["env", "OCANNL_BACKEND=cuda", "tools/test-run.sh", "run", "--test-cap", "0", "build", "@runtest", "@train"]}}}
 ```
 
+## Worker defaults
+
+`fleet-worker.sh wave defaults <claude|codex|gemini> [--project <core>]` prints, as JSON on stdout,
+the part of a wave file the site gives a coordinator of that kind when the user leaves the workers
+open, and on stderr whether a project's override applied (`wavedefaults.py`). It reads
+[`worker-defaults.json`](../worker-defaults.json): a fragment per kind, in the wave file's own keys
+and grammar, and under `projects` a core project's override of a kind's fragment (the core is the
+name in the wave id). A key the override names replaces the fragment's value whole, and `null`
+removes the key: this repository's waves run the wave's own native Claude worker, with no profiles
+and no split. A standing preference for one project goes there; one wave's choice goes in that
+wave's file.
+
 ## A mixed wave
 
 A wave file's `transport`, `kind` and `agent_host` describe its default worker. A wave that also
@@ -164,11 +177,10 @@ directly, ludics#1358).
 Under an Antigravity (Neon) coordinator running without Claude agents, the reviewer and
 paired-planning models go in `wave.json` (`review` and `planning`), so `wave review`, `wave drive`,
 `peer-plan.sh --wave-file` and `preflight --planner` select every model automatically with no
-`--model` overrides. The site's are the `gemini` fragment of
-[`worker-defaults.json`](../worker-defaults.json): a native Gemini wave with `agy` and Codex CLI
-profiles, cross-family review checkpoints (`review.by_kind`: a Gemini reviewer for a Codex worker's
-PR, a Codex one for a Gemini worker's) and cross-family paired planning (`planning.by_kind`). The
-wave's own keys go beside the fragment's:
+`--model` overrides. The site's are what `wave defaults gemini` prints: a native Gemini wave with
+`agy` and Codex CLI profiles, cross-family review checkpoints (`review.by_kind`: a Gemini reviewer
+for a Codex worker's PR, a Codex one for a Gemini worker's) and cross-family paired planning
+(`planning.by_kind`). The wave's own keys go beside the fragment's:
 
 ```json
 {

@@ -42,5 +42,18 @@
       "sol": {"transport": "cli", "kind": "codex", "model": "gpt-6.2-sol", "effort": "high"},
       "sol-native": {"transport": "subagent", "kind": "codex", "model": "gpt-6.2-sol", "effort": "high"}
     }
+  },
+  "projects": {
+    "ludics": {
+      "claude": {
+        "profiles": null,
+        "split": null,
+        "review": {"kind": "codex", "model": "gpt-6.2-astra", "effort": "high", "label": "GPT-6.2 Astra"},
+        "planning": {
+          "planner": {"model": "gpt-6.2-astra", "effort": "high"},
+          "critic": {"model": "gpt-6.2-astra", "effort": "high"}
+        }
+      }
+    }
   }
 }
