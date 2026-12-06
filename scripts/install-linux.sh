@@ -117,6 +117,8 @@ private_fingerprint() {
 # also needs an identical `ls -lnde` listing (-e adds the ACL entries). Any other mode or marker
 # refuses, `+` (an ACL, which may let others read the key) among them, as does an unreadable
 # listing or ACL; no ACL entry or xattr is interpreted. stat's mode bits alone would admit an ACL.
+# `.` needs no ACL probe: a Linux POSIX ACL's named entries are capped by its mask, which the group
+# bits show, so a 0600 or 0400 mode grants no one else access even where an ls shows `.` over `+`.
 private_key_mode_ok() {
   local line acl
   line=$(ls -lnd -- "$1" 2>/dev/null) || return 1

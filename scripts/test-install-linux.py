@@ -198,8 +198,9 @@ class BootstrapSafety(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform == 'darwin', 'BSD ls, xattr and chmod +a')
     def test_private_key_mode_ok_on_real_macos_xattr_and_acl_files(self):
+        # BSD's /bin/ls, for the probes and the function alike: a GNU ls ahead on PATH shows no @.
         self.run_shell(
-            self.KEY_MODE + "touch k; chmod 600 k; xattr -w org.ludics.test 1 k; ls -lnd k | grep -q '^-rw-------@ '; "
+            self.KEY_MODE + 'ls() { /bin/ls "$@"; }; ' + "touch k; chmod 600 k; xattr -w org.ludics.test 1 k; ls -lnd k | grep -q '^-rw-------@ '; "
             "admitted k; chmod 644 k; refused k; chmod 600 k; "
             "chmod +a 'everyone allow read' k; ls -lnd k | grep -q '^-rw-------@ '; refused k; "
             "chmod -N k; admitted k; "
