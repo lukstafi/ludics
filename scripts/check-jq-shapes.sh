@@ -57,7 +57,14 @@
 
 set -euo pipefail
 
-ROOT=$(cd "$(dirname "$0")/.." && pwd -P)
+# This script's directory, physically and with CDPATH off: an inherited CDPATH makes `cd` print
+# the directory it found, and the capture then holds two lines. ROOT is its parent, taken as a
+# string so a checkout name ending in a newline is not cut by a second command substitution.
+HERE=$(CDPATH= cd "$(dirname "$0")" && pwd -P)
+ROOT=${HERE%/*}
+# The annotations are printed through the one escaping helper (scripts/gh-annotation.sh, #1541).
+# shellcheck source=scripts/gh-annotation.sh
+source "$HERE/gh-annotation.sh" || exit 2
 
 case "${1:-}" in
 -h | --help)
@@ -116,8 +123,11 @@ else
     fi
   done
   # Fail closed rather than print a clean verdict over nothing: an empty sweep means the globs
-  # have stopped describing the checkout, which reads as a pass on every head thereafter.
-  if [ "${#files[@]}" -eq 0 ]; then
+  # have stopped describing the checkout, which reads as a pass on every head thereafter. The
+  # guard's own helper is swept but not counted: it sits beside the guard in every checkout the
+  # guard can run in, so it would keep the sweep non-empty whatever the globs had stopped matching.
+  if [ "${#files[@]}" -eq 0 ] ||
+    { [ "${#files[@]}" -eq 1 ] && [ "${files[0]}" = "$ROOT/scripts/gh-annotation.sh" ]; }; then
     echo "check-jq-shapes.sh: no scripts matched */scripts/*.sh or scripts/*.sh under $ROOT" >&2
     exit 2
   fi
@@ -134,9 +144,11 @@ for f in "${files[@]}"; do
   # comment on the offending line of the diff. The path is still READ absolute -- the guard is
   # invoked from any cwd -- and only what is printed is made repo-relative. An explicitly passed
   # file outside the checkout has no relative spelling and keeps the path it was given.
+  # The awk program prints a `<line><TAB><reason>` record per refusal and never sees the path:
+  # gh_error_lines writes the annotation, escaped (#1541).
   display=$f
   case "$f" in "$ROOT"/*) display=${f#"$ROOT"/} ;; esac
-  awk -v file="$display" '
+  awk '
     # How many `capture` calls <s> holds. jq allows whitespace between a filter name and its
     # argument list, so `capture ("x")` is the same call; and the leading non-word character
     # keeps a name that merely ENDS in capture (an awk `safe_capture(`, say) out of the count.
@@ -227,6 +239,11 @@ for f in "${files[@]}"; do
       }
       return out
     }
+    # A refusal: the record gh_error_lines turns into the annotation.
+    function refuse(line, why) {
+      printf "%d\t%s\n", line, why
+      bad = 1
+    }
     function flush(   i, txt, p, cpos, verdict, why) {
       if (n == 0) return
       txt = ""
@@ -237,8 +254,7 @@ for f in "${files[@]}"; do
       # Refused rather than followed: the grammar below is line-shaped, and a call written
       # across the break is asking the guard for something it does not do.
       if (txt ~ /(^|[^A-Za-z0-9_])capture[ \t]*$/) {
-        printf "::error file=%s,line=%d::%s:%d: a `capture` whose argument list is not on the same logical expression: this guard is line-shaped and cannot follow the call across the break, so it cannot certify the wrapper either — put the call and its `[...]` together\n", file, start, file, start
-        bad = 1
+        refuse(start, "a `capture` whose argument list is not on the same logical expression: this guard is line-shaped and cannot follow the call across the break, so it cannot certify the wrapper either — put the call and its `[...]` together")
         n = 0
         return
       }
@@ -259,8 +275,7 @@ for f in "${files[@]}"; do
           if (txt ~ /test[ \t]*\(/)
             why = why " — and this expression also carries a `test(`, the ludics-lite#104 shape: a guard pattern and a near-identical re-matching pattern that must agree forever, with nothing to notice the day they stop"
         }
-        printf "::error file=%s,line=%d::%s:%d: %s\n", file, start, file, start, why
-        bad = 1
+        refuse(start, why)
         break                          # one refusal per expression; the rest read the same
       }
       n = 0
@@ -275,7 +290,7 @@ for f in "${files[@]}"; do
       buf[++n] = line
     }
     END { flush(); exit bad ? 1 : 0 }
-  ' "$f" || rc=1
+  ' "$f" | gh_error_lines "$display" || rc=1
 done
 
 if [ "$rc" -ne 0 ]; then

@@ -29,6 +29,11 @@ TMP=$(mktemp -d "${TMPDIR:-/tmp}/check-jq-shapes-test.XXXXXX") || exit 1
 # ones phrased as "this must NOT appear" then pass over anything.
 TMP=$(cd "$TMP" && pwd -P) || exit 1
 trap 'rm -rf "$TMP"' EXIT
+# $TMP as an annotation's `file=` property spells it (`%`, CR, LF, `:` and `,` escaped), for the
+# assertions that read an absolute $TMP path back out of an annotation (#1541). Escaped by the
+# helper itself, in a subshell: the environment's TMPDIR can hold any of the five, and the
+# fixed-path fixtures below are the helper's independent expectations.
+TMP_PROP=$(source "$HERE/gh-annotation.sh" && gh_escape_property "$TMP")
 
 pass=0
 fail=0
@@ -291,6 +296,7 @@ scratch_tree() {
   mkdir -p "$d/scripts" "$d/ship-pr/scripts"
   cp "$CJ" "$d/scripts/check-jq-shapes.sh"
   cp "$HERE/test-check-jq-shapes.sh" "$d/scripts/test-check-jq-shapes.sh"
+  cp "$HERE/gh-annotation.sh" "$d/scripts/gh-annotation.sh"
   chmod +x "$d/scripts/check-jq-shapes.sh"
   cat >"$d/ship-pr/scripts/pr-review.sh" <<'PRE'
 jq -r '{sha: ([(.body // "") | capture($rc).s] | first // "")}' <<<"$raw"
@@ -364,16 +370,16 @@ T=$(scratch_tree wide_annotation_mutant)
 in_tree wide_annotation_mutant other-skill/scripts/stamp.sh <<'EOF'
 jq -r '.[] | capture($rc) | {sha: .s}' <<<"$raw"
 EOF
-sed -i.bak 's/awk -v file="$display"/awk -v file="$f"/' "$T" && rm -f "$T.bak"
+sed -i.bak 's/gh_error_lines "$display"/gh_error_lines "$f"/' "$T" && rm -f "$T.bak"
 # A sed that matched nothing would leave the guard whole and hand back a case that passes for the
 # same vacuous reason it exists to rule out, so the mutation is asserted before it is run.
-if grep -qF -- 'awk -v file="$f"' "$T" && ! grep -qF -- 'awk -v file="$display"' "$T"; then
+if grep -qF -- 'gh_error_lines "$f"' "$T" && ! grep -qF -- 'gh_error_lines "$display"' "$T"; then
   ok "the annotation guard can be reverted in a scratch copy"
 else
-  ko "reverting the annotation guard in a scratch copy did not take -- $(grep -n 'awk -v file=' "$T")"
+  ko "reverting the annotation guard in a scratch copy did not take -- $(grep -n 'gh_error_lines ' "$T")"
 fi
 out=$("$T" 2>&1)
-if grep -qF -- "::error file=$TMP/wide_annotation_mutant/other-skill/scripts/stamp.sh,line=" <<<"$out" &&
+if grep -qF -- "::error file=$TMP_PROP/wide_annotation_mutant/other-skill/scripts/stamp.sh,line=" <<<"$out" &&
   ! grep -qF -- '::error file=other-skill/scripts/stamp.sh,line=' <<<"$out"; then
   ok "a guard without the fix annotates the absolute path, which is what the two cases above catch"
 else
@@ -384,10 +390,41 @@ fi
 # was given -- there is nothing for a `${f#$ROOT/}` to strip, and a truncated path would name a
 # file that is not there.
 out=$("$CJ" "$TMP/bad_no_test.sh" 2>&1)
-if grep -qF -- "::error file=$TMP/bad_no_test.sh," <<<"$out"; then
+if grep -qF -- "::error file=$TMP_PROP/bad_no_test.sh," <<<"$out"; then
   ok "a file passed by a path outside the checkout is annotated as given"
 else
   ko "a file passed by a path outside the checkout must be annotated as given -- $out"
+fi
+
+# The guard finds its helper from its own directory, and an inherited CDPATH must not move that:
+# invoked by a relative path from the checkout root with `CDPATH=.`, a bare `cd` prints the
+# directory it found, and a capture of `cd ... && pwd -P` then holds two lines -- the helper's
+# path with them was no file, and the guard exited 2 before reading its argument (#1541's review).
+# No `exec` in front of the guard: bash's exec hands the program an absolute $0, and the relative
+# `dirname "$0"` this case is about never reaches `cd`.
+expect "an inherited CDPATH does not move the guard's helper lookup" 1 "::error file=$TMP_PROP/bad_no_test.sh" -- \
+  bash -c 'cd "$1" && CDPATH=. scripts/check-jq-shapes.sh "$2"' _ "$ROOT" "$TMP/bad_no_test.sh"
+
+# A path GitHub would split. The annotation is a workflow command whose properties are separated
+# by `,` and closed by `:`, so a raw `a,b%c.sh` annotates a file named `.../a` and hands GitHub a
+# stray `b%c.sh` property; escaped, the property reads `a%2Cb%25c.sh` and the message `a,b%25c.sh`
+# (#1541). With the escaping undone -- the scanner printing the path raw, as it did before -- the
+# exact line below is not in the output and this case fails.
+T=$(scratch_tree comma_path)
+in_tree comma_path other-skill/scripts/a,b%c.sh <<'EOF'
+jq -r '.[] | capture($rc) | {sha: .s}' <<<"$raw"
+EOF
+expect "a refusal on a path with a comma and a percent sign is an escaped annotation" 1 \
+  "::error file=other-skill/scripts/a%2Cb%25c.sh,line=1::other-skill/scripts/a,b%25c.sh:1: $REFUSAL" -- "$T"
+
+# The helper itself on what no fixture can put in a file name everywhere: a `:` (not a legal
+# Windows name, and the Git Bash leg runs this suite) and CR/LF. Sourced in a subshell, so this
+# suite's own functions are not touched.
+out=$(source "$HERE/gh-annotation.sh" && gh_error "$(printf 'a:b,c%%d\r\ne')" 7 "$(printf 'x:y,z%%\r\nw')")
+if [ "$out" = '::error file=a%3Ab%2Cc%25d%0D%0Ae,line=7::x:y,z%25%0D%0Aw' ]; then
+  ok "gh_error escapes : , % CR LF in the property and % CR LF in the message"
+else
+  ko "gh_error must escape : , % CR LF in the property and % CR LF in the message -- $out"
 fi
 
 # Fail closed on a scope that has stopped describing the checkout. An exclusion entry naming a
