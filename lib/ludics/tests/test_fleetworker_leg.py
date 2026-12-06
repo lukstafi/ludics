@@ -266,7 +266,8 @@ class RecordCheckout(unittest.TestCase):
     --worktree, lexically, before anything reaches the box."""
 
     def run_leg(self, worktree: str, checkout: str | None) -> tuple[int, str, mock.Mock]:
-        cfg = load_config("/x/issue-wave/scripts/fleet-worker.sh", {"FLEET_LOCAL_BOX": "agent"}, host="agent")
+        cfg = load_config("/x/issue-wave/scripts/fleet-worker.sh", {"FLEET_LOCAL_BOX": "agent", "FLEET_BOXES": "agent testbox"},
+                          host="agent")
         record = standing(state="launching")
         if checkout is not None:
             record["checkout"] = checkout
