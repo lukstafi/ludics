@@ -10,7 +10,12 @@ Usage: bash scripts/install-linux.sh [--help]
        bash scripts/install-linux.sh --wake-timer [HH:MM]
        bash scripts/install-linux.sh --jq
        bash scripts/install-linux.sh --bench-venv [nvidia|amd|cpu]
+       wsl.exe -d DISTRO -u root -- bash scripts/install-linux.sh --wsl-root
 --setup-peers runs on Mac Studio, without installing packages or contacting MacBook Air.
+--wsl-root is a WSL guest's root stage, run as root by the caller's wsl.exe: the apt set, jq,
+a toolkit-only CUDA the Windows driver supports, and sshd. The guest's interactive run as the
+user then takes the WSL mode: it checks that stage, never calls sudo, and skips the sleep-guard,
+lid and RTC-wake steps (the Windows host owns power).
 --wake-timer installs only the laptop's daily RTC wake for the OCANNL sweep (default 06:55
 local), for a box bootstrapped before that step existed.
 --jq installs only the fleet's pinned jq into /usr/local/bin, on native Linux or WSL.
@@ -19,7 +24,7 @@ the missing fixtures from the anchor; the GPU is detected unless named. It ends 
 benchmarks/check-box.sh --box-only from origin's tip, which reports and never repairs. Exit 0:
 provisioned and READY; 1: provisioning failed; 3: provisioned, the check found a GAP; 4:
 provisioned, the check did not run.
-Interactive setup for native Ubuntu 26.04, with Tailscale already connected.
+Interactive setup for native Ubuntu 26.04 or its WSL guest, with Tailscale already connected.
 Installs development tools, Codex, Claude Code, Bun and ludics skills;
 optionally configures SSH, logins and an OCANNL OCaml 5.5.1 switch.
 Prompts before installation. Rerun to finish skipped or interrupted stages.
@@ -27,6 +32,8 @@ See scripts/install-linux.md for fleet registration and GPU prerequisites.
 HELP
 }
 fail() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
+# sudo for the user's run; the WSL guest's root stage (--wsl-root) already runs as root.
+as_root() { if [[ $EUID -eq 0 ]]; then "$@"; else sudo "$@"; fi; }
 ask() {
   local reply
   read -r -p "$1 [y/N] " reply || fail 'Input closed; rerun from a terminal.'
@@ -339,19 +346,26 @@ jq_arch() {
   esac
 }
 
+jq_pinned() {
+  local arch sum
+  arch=$(jq_arch "$(uname -m)") || return 1
+  sum=JQ_SHA256_$arch
+  [[ -f $JQ_DEST && $(sha256_of "$JQ_DEST") == "${!sum}" ]]
+}
+
 # Idempotent: a JQ_DEST already holding the pinned binary is left alone, and nothing reaches sudo
 # until the download matches its sum.
 install_jq() {
   local arch sum
   arch=$(jq_arch "$(uname -m)")
   sum=JQ_SHA256_$arch; sum=${!sum}
-  if [[ -f $JQ_DEST && $(sha256_of "$JQ_DEST") == "$sum" ]]; then
+  if jq_pinned; then
     printf 'jq %s already at %s\n' "$JQ_VERSION" "$JQ_DEST"
   else
     curl --fail --show-error --silent --location --proto '=https' --tlsv1.2 \
       "https://github.com/jqlang/jq/releases/download/jq-$JQ_VERSION/jq-linux-$arch" -o "$scratch/jq"
     [[ $(sha256_of "$scratch/jq") == "$sum" ]] || fail "jq-linux-$arch from jq-$JQ_VERSION does not match its pinned sha256; nothing installed."
-    sudo install -m 755 "$scratch/jq" "$JQ_DEST"
+    as_root install -m 755 "$scratch/jq" "$JQ_DEST"
   fi
   hash -r
   # A PATH that puts /usr/bin first would keep running apt's jq: say so rather than claim success.
@@ -745,7 +759,202 @@ bench_venv_only() {
   bench_check "${FLEET_LOCAL_BOX:-}"
 }
 
+# The apt set every box takes: the native run installs it through sudo, a WSL guest's root stage
+# as root. Extra package names go after it.
+APT_PACKAGES=(ca-certificates curl git gh jq ripgrep tmux unzip zip rsync
+  build-essential pkg-config cmake ninja-build clang gdb m4 bubblewrap opam
+  python3 python3-dev python3-venv python3-pip shellcheck openssh-client openssh-server
+  nodejs npm libgmp-dev libffi-dev libssl-dev zlib1g-dev libopenblas-dev pciutils)
+
+install_packages() {
+  as_root apt-get update
+  as_root apt-get install -y software-properties-common
+  as_root add-apt-repository -y universe
+  as_root apt-get update
+  as_root apt-get install -y "${APT_PACKAGES[@]}" "$@"
+}
+
+require_ubuntu_2604() {
+  [[ -f /etc/os-release ]] || fail 'Missing /etc/os-release.'
+  # shellcheck disable=SC1091
+  . /etc/os-release
+  [[ ${ID:-} == ubuntu && ${VERSION_ID:-} == 26.04 ]] || fail "This script targets Ubuntu 26.04; found ${ID:-unknown} ${VERSION_ID:-unknown}."
+}
+
+add_nvidia_repo() {
+  curl -fL --proto '=https' --tlsv1.2 \
+    https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2604/x86_64/cuda-keyring_1.1-1_all.deb \
+    -o "$scratch/cuda-keyring.deb"
+  as_root dpkg -i "$scratch/cuda-keyring.deb"
+  as_root apt-get update
+}
+
+# THE WSL GUEST (ludics#1470). elite boots Windows alone, so its WSL guest (elite-nv-wsl) is its
+# fleet endpoint. A guest runs this setup with three departures, each a named skip below:
+# - Root comes from the caller's `wsl.exe -u root`, not sudo: the guest user's sudo wants a
+#   password nothing over ssh can type. --wsl-root, run as root, installs the apt set, the jq pin,
+#   the CUDA toolkit and sshd; the user's interactive run checks that stage and never calls sudo.
+# - CUDA is toolkit-only, its version the newest NVIDIA's ubuntu2604 repository offers at or below
+#   the Windows driver's ceiling. The driver is the Windows one: nvidia-smi and libcuda.so.1 come
+#   from /usr/lib/wsl/lib, and no Linux driver package is ever installed.
+# - The Windows host owns power, so the sleep-inhibitor grant, lid drop-in and RTC wake are skipped.
+# Detection fails closed: WSL is a microsoft kernel (osrelease) that WSL's interop registration
+# or WSL_DISTRO_NAME confirms; a microsoft kernel neither confirms is refused, any other is native.
+WSL_LIB=${FLEET_WSL_LIB:-/usr/lib/wsl/lib}
+# The native OCANNL stage installs these through sudo; the guest's root stage installs them first.
+WSL_ROOT_PACKAGES=(gcc-aarch64-linux-gnu)
+
+wsl_kernel() { grep -qi microsoft "${FLEET_OSRELEASE:-/proc/sys/kernel/osrelease}" 2>/dev/null; }
+in_wsl() {
+  wsl_kernel || return 1
+  compgen -G "${FLEET_WSL_INTEROP_GLOB:-/proc/sys/fs/binfmt_misc/WSLInterop*}" >/dev/null || [[ -n ${WSL_DISTRO_NAME:-} ]]
+}
+
+# Prints native or wsl.
+setup_mode() {
+  if in_wsl; then printf wsl
+  elif wsl_kernel; then
+    fail 'A WSL kernel that neither WSL'\''s interop registration nor WSL_DISTRO_NAME confirms: rerun with WSL_DISTRO_NAME=<distro> set for the WSL mode.'
+  else printf native
+  fi
+}
+
+# The endpoint being set up: a native box's never names WSL; a guest's ends in -wsl.
+valid_box() {
+  [[ $2 =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ ]] || return 1
+  if [[ $1 == wsl ]]; then [[ $2 == *-wsl ]]; else [[ $2 != *wsl* ]]; fi
+}
+
+script_path() { printf '%s/%s' "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)" "$(basename "${BASH_SOURCE[0]}")"; }
+
+wsl_root_command() {
+  local distro='<distro>'
+  [[ -z ${WSL_DISTRO_NAME:-} ]] || distro=$(printf %q "$WSL_DISTRO_NAME")
+  printf 'wsl.exe -d %s -u root -- bash %q --wsl-root' "$distro" "$(script_path)"
+}
+
+# Major.minor versions: $1 <= $2.
+version_le() {
+  local a=$1 b=$2
+  (( 10#${a%%.*} < 10#${b%%.*} || (10#${a%%.*} == 10#${b%%.*} && 10#${a#*.} <= 10#${b#*.}) ))
+}
+
+# The Windows driver's CUDA ceiling, from the nvidia-smi WSL maps into the guest.
+wsl_cuda_ceiling() {
+  local out
+  out=$("$WSL_LIB/nvidia-smi") || return 1
+  out=$(sed -n 's/.*CUDA Version: *\([0-9][0-9]*\.[0-9][0-9]*\).*/\1/p' <<<"$out")
+  out=${out%%$'\n'*}
+  [[ -n $out ]] || return 1
+  printf '%s\n' "$out"
+}
+
+# Package names on stdin; prints the newest cuda-toolkit-X-Y at or below the ceiling $1.
+cuda_toolkit_pick() {
+  local name best='' best_version='' version
+  [[ $1 =~ ^[0-9]+\.[0-9]+$ ]] || return 1
+  while IFS= read -r name; do
+    [[ $name =~ ^cuda-toolkit-([0-9]+)-([0-9]+)$ ]] || continue
+    version=${BASH_REMATCH[1]}.${BASH_REMATCH[2]}
+    version_le "$version" "$1" || continue
+    if [[ -z $best ]] || version_le "$best_version" "$version"; then best=$name best_version=$version; fi
+  done
+  [[ -n $best ]] || return 1
+  printf '%s\n' "$best"
+}
+
+install_wsl_cuda() {
+  local ceiling pkg
+  if [[ ! -x $WSL_LIB/nvidia-smi ]]; then
+    printf 'No %s/nvidia-smi: no NVIDIA GPU reaches this guest, so no CUDA toolkit.\n' "$WSL_LIB"
+    return 0
+  fi
+  ceiling=$(wsl_cuda_ceiling) || fail "$WSL_LIB/nvidia-smi reports no CUDA Version; no CUDA toolkit installed."
+  [[ $(dpkg --print-architecture) == amd64 ]] || fail 'CUDA setup here targets amd64.'
+  add_nvidia_repo
+  pkg=$(apt-cache pkgnames cuda-toolkit- | cuda_toolkit_pick "$ceiling") ||
+    fail "NVIDIA's ubuntu2604 repository offers no cuda-toolkit-X-Y at or below the Windows driver's CUDA $ceiling."
+  printf 'The Windows driver supports CUDA %s: installing %s, toolkit only.\n' "$ceiling" "$pkg"
+  as_root apt-get install -y "$pkg"
+}
+
+# What the root stage leaves for the user's run to find: one line per missing piece.
+wsl_root_missing() {
+  local p
+  for p in software-properties-common "${APT_PACKAGES[@]}" "${WSL_ROOT_PACKAGES[@]}"; do
+    [[ $(dpkg-query -W -f='${db:Status-Abbrev}' "$p" 2>/dev/null) == ii* ]] || printf '%s\n' "$p"
+  done
+  jq_pinned || printf 'jq %s at %s\n' "$JQ_VERSION" "$JQ_DEST"
+}
+
+# The guest's root stage, non-interactive, from Windows (or any shell that reaches wsl.exe):
+#   wsl.exe -d <distro> -u root -- bash <this script's path in the guest> --wsl-root
+wsl_root_only() {
+  [[ $# -eq 0 ]] || fail 'Usage: --wsl-root'
+  if [[ $(uname -s) != Linux ]] || ! in_wsl; then
+    fail '--wsl-root is a WSL guest'\''s root stage; a native box runs the interactive setup, whose sudo does this.'
+  fi
+  [[ $EUID -eq 0 ]] || fail "Run the root stage as root: $(wsl_root_command)"
+  require_ubuntu_2604
+  scratch=$(mktemp -d)
+  scratch=$(cd "$scratch" && pwd -P)
+  trap 'rm -rf -- "$scratch"' EXIT
+  export DEBIAN_FRONTEND=noninteractive
+  install_packages "${WSL_ROOT_PACKAGES[@]}"
+  install_jq
+  install_wsl_cuda
+  if [[ -d /run/systemd/system ]]; then
+    systemctl enable --now ssh
+  else
+    printf 'WARNING: systemd is not running in this guest, so sshd was not enabled: set [boot] systemd=true in /etc/wsl.conf, wsl --shutdown, and rerun.\n'
+  fi
+  printf 'Root stage done. Next, as the user and interactively: bash %q\n' "$(script_path)"
+}
+
+# The system set: a native box's through sudo here; a WSL guest's is its root stage's, checked.
+system_stage() {
+  if [[ $1 == wsl ]]; then
+    local missing
+    missing=$(wsl_root_missing)
+    [[ -z $missing ]] || fail "The WSL root stage has not run; missing: ${missing//$'\n'/, }. Run, as root: $(wsl_root_command); then rerun this."
+    printf 'WSL root stage found: the apt set and jq %s.\n' "$JQ_VERSION"
+    return
+  fi
+  sudo -v
+  install_packages
+  install_jq
+}
+
+# A native box's host steps. A WSL guest's sshd is its root stage's, and its power the host's.
+host_stage() {
+  if [[ $1 == wsl ]]; then
+    printf 'WSL guest: no sleep-inhibitor grant, lid drop-in or RTC wake; the Windows host owns power.\n'
+    return
+  fi
+  if ask 'Enable OpenSSH for fleet access (keeps existing SSH/firewall policy)?'; then
+    sudo systemctl enable --now ssh
+    printf 'Authorize console public keys below, or use ssh-copy-id from each console later.\n'
+  fi
+  if ask 'Let fleet runs over SSH hold a sleep inhibitor (polkit rule for this user)?'; then
+    install_inhibit_grant
+  fi
+  if has_lid && ask 'Keep this laptop running with its lid closed on external power?'; then
+    install_lid_dropin
+  fi
+  if has_lid && ask 'Wake this laptop from suspend daily for the OCANNL sweep (RTC timer)?'; then
+    prompt 'Local wake time, HH:MM, a few minutes before the sweep routine fires' "$DEFAULT_WAKE_TIME"
+    valid_wake_time "$REPLY" || fail "Invalid wake time (want HH:MM, 24-hour): $REPLY"
+    install_wake_timer "$REPLY"
+  fi
+}
+
 setup_gpu() {
+  if [[ $1 == wsl ]]; then
+    printf '\nWSL guest GPU: the root stage installed any CUDA toolkit; the driver is the Windows one.\n'
+    if [[ -x $WSL_LIB/nvidia-smi ]]; then "$WSL_LIB/nvidia-smi" || true; fi
+    if command -v nvcc >/dev/null; then nvcc --version; else printf 'No nvcc: no NVIDIA GPU reaches this guest, or the root stage predates its CUDA step.\n'; fi
+    return
+  fi
   printf '\nDetected display devices:\n'
   lspci | grep -Ei 'VGA|3D|Display' || true
   prompt 'GPU setup: none, nvidia (ROG), or amd (MINIX/TUF)' none
@@ -757,11 +966,7 @@ setup_gpu() {
       if ask 'Install the Ubuntu recommended NVIDIA driver and NVIDIA CUDA toolkit?'; then
         sudo apt-get install -y ubuntu-drivers-common "linux-headers-$(uname -r)"
         sudo ubuntu-drivers install
-        curl -fL --proto '=https' --tlsv1.2 \
-          https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2604/x86_64/cuda-keyring_1.1-1_all.deb \
-          -o "$scratch/cuda-keyring.deb"
-        sudo dpkg -i "$scratch/cuda-keyring.deb"
-        sudo apt-get update
+        add_nvidia_repo
         sudo apt-get install -y cuda-toolkit
         export PATH="/usr/local/cuda/bin:$PATH"
         printf 'Driver changes may require reboot and Secure Boot MOK enrollment. No automatic reboot.\n'
@@ -818,23 +1023,34 @@ main() {
     bench_venv_only "$@"
     return
   fi
+  if [[ ${1:-} == --wsl-root ]]; then
+    shift
+    wsl_root_only "$@"
+    return
+  fi
   case ${1:-} in -h|--help) usage; return ;; '') ;; *) usage >&2; return 2 ;; esac
   [[ $# -eq 0 ]] || fail 'Unexpected arguments.'
   [[ $(uname -s) == Linux ]] || fail 'Run this on the target Linux machine.'
-  [[ $EUID -ne 0 ]] || fail 'Run as your normal user; the script invokes sudo for system packages.'
+  [[ $EUID -ne 0 ]] || fail 'Run as your normal user; the script invokes sudo for system packages (a WSL guest: --wsl-root as root first).'
   [[ -t 0 && -t 1 ]] || fail 'Interactive terminal required (SSH: ssh -t HOST). Do not pipe this script into bash.'
-  ! grep -qi microsoft /proc/sys/kernel/osrelease || fail 'This installer targets native Linux, not WSL.'
-  [[ -f /etc/os-release ]] || fail 'Missing /etc/os-release.'
-  # shellcheck disable=SC1091
-  . /etc/os-release
-  [[ ${ID:-} == ubuntu && ${VERSION_ID:-} == 26.04 ]] || fail "This script targets Ubuntu 26.04; found ${ID:-unknown} ${VERSION_ID:-unknown}."
+  local mode
+  mode=$(setup_mode)
+  require_ubuntu_2604
   command -v tailscale >/dev/null || fail 'Tailscale must already be installed and connected.'
   tailscale ip -4 || fail 'Tailscale is not connected.'
-  command -v sudo >/dev/null || fail 'Install sudo and grant this user sudo access first.'
-  printf 'Native Linux setup: %s, %s, user %s\n' "$PRETTY_NAME" "$(uname -m)" "$(id -un)"
-  prompt 'This machine native Tailscale/SSH endpoint (not its WSL endpoint)' "$(hostname -s)"
+  if [[ $mode == wsl ]]; then
+    printf 'WSL guest setup (no sudo; root steps are the --wsl-root stage): %s, %s, user %s\n' "$PRETTY_NAME" "$(uname -m)" "$(id -un)"
+    prompt 'This WSL guest'\''s own Tailscale/SSH endpoint (its -wsl name)' "$(hostname -s)"
+  else
+    command -v sudo >/dev/null || fail 'Install sudo and grant this user sudo access first.'
+    printf 'Native Linux setup: %s, %s, user %s\n' "$PRETTY_NAME" "$(uname -m)" "$(id -un)"
+    prompt 'This machine native Tailscale/SSH endpoint (not its WSL endpoint)' "$(hostname -s)"
+  fi
   local box=$REPLY
-  [[ $box =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ && $box != *wsl* ]] || fail 'Use a native hostname, not a user@host or WSL alias.'
+  if ! valid_box "$mode" "$box"; then
+    [[ $mode == wsl ]] || fail 'Use a native hostname, not a user@host or WSL alias.'
+    fail 'Use the guest'\''s own -wsl endpoint (elite-nv-wsl), not a user@host or the Windows host'\''s name.'
+  fi
   # Native fleet names verified with tailscale status on mac-studio.
   # fleet-worker.sh's DEFAULT_BOXES, restated: env.sh exports a roster only where it differs.
   local site_boxes='mac-studio rog-nv-linux minix-amd-linux tuf-amd-linux macbook-pro elite-nv-wsl'
@@ -846,22 +1062,15 @@ main() {
   [[ " $boxes " == *" $box "* && " $boxes " == *' mac-studio '* ]] || fail 'Roster must include this endpoint and mac-studio.'
   printf '\nWill install apt packages, user-local CLIs, ~/ludics, skill links, and shell environment.\n'
   ask 'Proceed with the shared setup?' || return 0
-  sudo -v
-  sudo apt-get update
-  sudo apt-get install -y software-properties-common
-  sudo add-apt-repository -y universe
-  sudo apt-get update
-  sudo apt-get install -y ca-certificates curl git gh jq ripgrep tmux unzip zip rsync \
-    build-essential pkg-config cmake ninja-build clang gdb m4 bubblewrap opam \
-    python3 python3-dev python3-venv python3-pip shellcheck openssh-client openssh-server \
-    nodejs npm libgmp-dev libffi-dev libssl-dev zlib1g-dev libopenblas-dev pciutils
   scratch=$(mktemp -d)
   scratch=$(cd "$scratch" && pwd -P)
   trap 'printf "Setup stopped at line %s. Fix the reported error and rerun.\n" "$LINENO" >&2' ERR
   trap 'rm -rf -- "$scratch"; bench_cleanup' EXIT
-  install_jq
+  system_stage "$mode"
   mkdir -p "$HOME/.local/bin" "$HOME/.config/fleet" "$HOME/.claude/skills" "$HOME/.codex/skills" "$HOME/.gemini/config/skills"
   export PATH="$HOME/.local/bin:$HOME/.bun/bin:$PATH"
+  # The guest's toolkit is the root stage's, and its nvidia-smi the Windows driver's.
+  if [[ $mode == wsl ]]; then export PATH="/usr/local/cuda/bin:$PATH:$WSL_LIB"; fi
   installer codex https://chatgpt.com/codex/install.sh sh
   installer claude https://claude.ai/install.sh bash
   installer agy https://antigravity.google/cli/install.sh bash
@@ -880,7 +1089,11 @@ main() {
   else
     {
       printf '# Generated by ludics/scripts/install-linux.sh; edit locally.\n'
-      printf 'export PATH="$HOME/.local/bin:$HOME/.bun/bin:/usr/local/cuda/bin:/opt/rocm/bin:$PATH"\n'
+      if [[ $mode == wsl ]]; then
+        printf 'export PATH="$HOME/.local/bin:$HOME/.bun/bin:/usr/local/cuda/bin:$PATH:%s"\n' "$WSL_LIB"
+      else
+        printf 'export PATH="$HOME/.local/bin:$HOME/.bun/bin:/usr/local/cuda/bin:/opt/rocm/bin:$PATH"\n'
+      fi
       printf 'export FLEET_LOCAL_BOX=%q\n' "$box"
       # The default roster is left to fleet-worker.sh's own default (ludics#538): an exported
       # copy of it stops being the default the day a box joins, and a roster that is not the
@@ -903,21 +1116,7 @@ main() {
   if [[ ${SHELL:-} != */bash ]]; then
     printf 'Your login shell is %s. Source %s in its SSH startup file too.\n' "${SHELL:-unknown}" "$envfile"
   fi
-  if ask 'Enable OpenSSH for fleet access (keeps existing SSH/firewall policy)?'; then
-    sudo systemctl enable --now ssh
-    printf 'Authorize console public keys below, or use ssh-copy-id from each console later.\n'
-  fi
-  if ask 'Let fleet runs over SSH hold a sleep inhibitor (polkit rule for this user)?'; then
-    install_inhibit_grant
-  fi
-  if has_lid && ask 'Keep this laptop running with its lid closed on external power?'; then
-    install_lid_dropin
-  fi
-  if has_lid && ask 'Wake this laptop from suspend daily for the OCANNL sweep (RTC timer)?'; then
-    prompt 'Local wake time, HH:MM, a few minutes before the sweep routine fires' "$DEFAULT_WAKE_TIME"
-    valid_wake_time "$REPLY" || fail "Invalid wake time (want HH:MM, 24-hour): $REPLY"
-    install_wake_timer "$REPLY"
-  fi
+  host_stage "$mode"
   local console console_key
   for console in mac-studio macbook-air; do
     if ask "Authorize an incoming SSH public key from $console?"; then
@@ -981,7 +1180,7 @@ main() {
     prompt 'Git author email' ''; [[ -n $REPLY ]] || fail 'Git email is required.'
     git config --global user.email "$REPLY"
   fi
-  setup_gpu
+  setup_gpu "$mode"
   if ask 'Set up ~/ocannl-staging and its OCaml development dependencies?'; then
     clone_if_missing lukstafi/ocannl-staging "$HOME/ocannl-staging"
     if ! git -C "$HOME/ocannl-staging" remote get-url upstream >/dev/null 2>&1; then
@@ -989,7 +1188,7 @@ main() {
     fi
     # The aarch64 -march columns of OCANNL's test/operations/cc_march_census compile emitted C with
     # an aarch64 cross gcc found on PATH; without one they skip on every box (ahrefs/ocannl#621).
-    sudo apt-get install -y gcc-aarch64-linux-gnu
+    if [[ $mode != wsl ]]; then sudo apt-get install -y "${WSL_ROOT_PACKAGES[@]}"; fi
     opam init --bare --no-setup -y
     if ! opam switch list --short | grep -Fxq fleet-5.5.1; then
       opam switch create fleet-5.5.1 ocaml-base-compiler.5.5.1 -y

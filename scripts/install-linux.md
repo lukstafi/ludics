@@ -23,7 +23,7 @@ If SSH is not yet available, use the local console or install it there with
 OpenSSH or Tailscale SSH is enabled. Existing Tailscale SSH policy is left alone.
 
 The script asks for the native endpoint and full roster. Use names from
-`tailscale status`, not the WSL names. Use the same complete roster on each
+`tailscale status`, not the WSL names (a WSL guest gives its own `-wsl` name). Use the same complete roster on each
 machine and on the coordinator. The default roster, verified with Tailscale status,
 is `mac-studio rog-nv-linux minix-amd-linux tuf-amd-linux macbook-pro elite-nv-wsl`. An unlisted current
 endpoint is appended automatically. You can edit the roster at the prompt. The
@@ -31,8 +31,7 @@ generated `env.sh` exports `FLEET_BOXES` only for a roster other than that defau
 so a box joining the fleet later changes the roster with the code alone.
 These are the native Linux endpoints, distinct from the existing `*-wsl` and
 `*-win` names, except `elite-nv-wsl`: `elite` boots Windows and nothing else, so its WSL
-guest is its fleet endpoint. The script refuses WSL, so that guest was set up by following
-it step by step (lukstafi/self-improve#35). SSH usernames are prompted separately: Tailscale account ownership
+guest is its fleet endpoint, set up in the script's WSL mode (*A WSL guest* below). SSH usernames are prompted separately: Tailscale account ownership
 does not tell us the target Unix username.
 
 ## What gets installed
@@ -45,8 +44,7 @@ does not tell us the target Unix username.
   26.04's apt jq is already 1.8.1 and stays installed; this copy makes the patch CI's. A rerun with
   the pinned binary in place downloads nothing. On a box where something prepends `/usr/bin` to
   PATH -- the `hipjit` opam package's setenv does, on minix and tuf -- apt's jq still wins, and the
-  step says so. A box bootstrapped before this step existed, or a WSL box (which the full
-  installer refuses), takes jq alone, from the Mac: `git -C ~/ludics fetch -q origin && ssh
+  step says so. A box bootstrapped before this step existed takes jq alone, from the Mac: `git -C ~/ludics fetch -q origin && ssh
   -t <box> "bash <(printf %s $(git -C ~/ludics show origin/main:scripts/install-linux.sh |
   base64 | tr -d '\n') | base64 -d) --jq"`. Check: `command -v jq` is `/usr/local/bin/jq`, `jq
   --version` prints `jq-1.8.2`, and `jq -nc '[true and ("x") as $b | ($b == "x")]'` prints
@@ -225,6 +223,47 @@ by the authoring session. Do not run a fleet wave until the applicable backend
 works. Python ML packages such as PyTorch go only into the shared benchmark venv
 above, with its GPU-specific wheel; system Python is not modified with pip.
 
+## A WSL guest
+
+A Windows-only box's WSL guest (`elite-nv-wsl`, ludics#1470) takes the same setup in a WSL
+mode. The script takes it when the kernel is WSL's (`microsoft` in
+`/proc/sys/kernel/osrelease`) and WSL's interop registration
+(`/proc/sys/fs/binfmt_misc/WSLInterop*`) or `WSL_DISTRO_NAME` confirms it. A WSL kernel that
+neither confirms is refused (set `WSL_DISTRO_NAME=<distro>` to take the mode); any other kernel
+is native. Preconditions as native: Ubuntu 26.04 in the distro, with systemd on (Ubuntu's WSL
+default), and the guest's own Tailscale node.
+
+It differs from the native setup in three ways:
+
+- **Root comes from `wsl.exe -u root`, not sudo.** The guest user's sudo wants a password that
+  nothing over SSH can type. So a separate, non-interactive root stage runs first, as root,
+  from Windows or any shell that reaches `wsl.exe`:
+
+  ```sh
+  wsl.exe -d <distro> -u root -- bash /home/<user>/install-linux.sh --wsl-root
+  ```
+
+  It installs the shared apt set plus `gcc-aarch64-linux-gnu` (which the native OCANNL stage
+  installs through sudo) and the jq pin, then the CUDA toolkit below, and enables sshd (with a
+  warning instead when systemd is not running). Then the user runs `bash ~/install-linux.sh`
+  interactively, as on a native box (`ssh -t <guest>` once sshd is up). That run checks the root
+  stage and never calls sudo. If any package or the jq pin is missing, it refuses, naming them and
+  the `wsl.exe` command. It skips the SSH, GPU and aarch64-compiler steps the root stage did.
+  opam's own system-dependency step is opam's: it asks sudo as on native. Give the password, or
+  run the `apt-get install` it names through `wsl.exe -u root` and rerun.
+- **CUDA is toolkit-only, under the Windows driver's ceiling.** The driver is the Windows one.
+  `nvidia-smi` and `libcuda.so.1` come from `/usr/lib/wsl/lib`, and no Linux driver package is
+  ever installed (NVIDIA's CUDA on WSL guide forbids one in the guest). The root stage reads the ceiling from
+  `nvidia-smi`'s `CUDA Version` and registers NVIDIA's `ubuntu2604` repository. It then installs
+  the newest `cuda-toolkit-X-Y` there at or below that ceiling. A guest no NVIDIA GPU reaches
+  gets no toolkit. After a Windows driver update, rerun the root stage: it adds the newer
+  toolkit and removes none. The generated `env.sh` appends `/usr/lib/wsl/lib` to `PATH`, so
+  `nvidia-smi` is found over SSH too.
+  Check: `ldconfig -p | grep libcuda.so.1` points into `/usr/lib/wsl/lib`, and `nvcc --version`
+  is at or below the ceiling.
+- **The Windows host owns power.** The sleep-inhibitor grant, the lid drop-in and the RTC wake are
+  skipped. Waking, holding and releasing the guest are `wake-lab.sh`'s (`--wsl`).
+
 ## Exchange peer keys once, from Mac Studio
 
 After each Linux machine accepts Mac Studio's default public key and SSH works
@@ -358,6 +397,7 @@ Installation sources checked while writing the script:
 [Bun](https://bun.com/docs/installation),
 [Ubuntu NVIDIA drivers](https://ubuntu.com/desktop/docs/en/latest/how-to/graphics/install-nvidia-drivers/),
 [NVIDIA CUDA](https://docs.nvidia.com/cuda/cuda-installation-guide-linux/),
+[CUDA on WSL](https://docs.nvidia.com/cuda/wsl-user-guide/),
 [Ubuntu 26.04 HIP packages](https://packages.ubuntu.com/en/resolute/devel/hipcc),
 [AMD ROCm documentation](https://rocm.docs.amd.com/en/latest/).
 Local fleet conventions come from ludics's README and fleet-worker.sh,
