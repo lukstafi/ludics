@@ -15,8 +15,9 @@ refused, and the reviewed escape (3) is the answer, not a wider grammar:
      without ``=``, or ``-m``/``--mode`` with a literal mode (``0700``, ``u+rwx,go=``) attached or
      as the next word. ``-m $mode -p``, ``-v${p:+p}``, ``"-p"`` and a ``-p`` after an operand are
      not seen.
-  2. The noclobber create of #968, ``( set -C; : > FILE )`` exactly -- ``set -C`` or ``set -o
-     noclobber``, ``;``, then ``:`` with a plain ``>`` redirect (not ``>>``, ``>|`` or ``>&``) --
+  2. The noclobber create of #968, ``( set -C; : > FILE )`` whole -- ``set -C`` or ``set -o
+     noclobber``, ``;``, then ``:`` with a plain ``>`` redirect (not ``>>``, ``>|`` or ``>&``) to one
+     FILE word (quoted, or with no blank, quote or ``;&|()<>``), then the closing ``)`` --
      OPENING one of the next two lines after the site's (source lines, and in a Python string also
      its next two logical lines): only blanks and ``if``/``elif``/``then``/``!``/``&&``/``||`` words
      before its ``(``, as bg-run.sh's ``if ( set -C; : > "$d/.made" ) ...; then``. Anchored so that
@@ -34,7 +35,8 @@ refused, and the reviewed escape (3) is the answer, not a wider grammar:
      never from the raw line around it, and from a string line only when it stands on its own
      source line (an escaped newline folds the lines after it onto the string's last source line,
      where an annotation would sit beside sites above it); a source line a docstring touches holds
-     none.
+     none. A string's annotation on the same row as a site in ANOTHER string admits nothing (the
+     strings may be joined into lines in either order): give it its own line above the site.
 
 Whole files are skipped, never judged, only as TEST FIXTURES: a basename ``test-*`` or ``test_*``,
 or a path under ``lib/ludics/tests/``; and this scanner's own package, whose strings describe
@@ -78,7 +80,8 @@ LONG_OPTION = re.compile(r"--[a-z][a-z-]*")
 SHORT_LETTERS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")
 # Form 2 opens its line: blanks, then at most `if`/`elif`/`then`/`!`/`&&`/`||` words, then the subshell.
 NOCLOBBER = re.compile(r"[ \t]*(?:(?:if|elif|then|!|&&|\|\|)[ \t]+)*"
-                       r"\([ \t]*set[ \t]+(?:-C|-o[ \t]+noclobber)[ \t]*;[ \t]*:[ \t]*>(?![>|&])")
+                       r"\([ \t]*set[ \t]+(?:-C|-o[ \t]+noclobber)[ \t]*;[ \t]*:[ \t]*>(?![>|&])[ \t]*"
+                       r"(?:\"[^\"]*\"|'[^']*'|[^ \t;&|()<>'\"]+)[ \t]*\)")  # whole: one FILE word, then )
 # No quote character after it: the annotation is the line's last word, never text a quote opened
 # before it and closes after it (quote parsing kept drawing findings; this reads no quotes at all).
 ANNOTATION_AT = re.compile(r"(?:^|(?<=[ \t]))" + re.escape(ANNOTATION) + r"([^'\"`]*)$")
@@ -172,6 +175,7 @@ class _Site:
     row: int
     col: int  # 0-based
     following: list[str]  # the logical lines after it in its own Python string, if any
+    segment: int | None  # the Python string it came from; None in a shell file
 
 
 @dataclass
@@ -184,22 +188,25 @@ class _Judge:
     sites: list[_Site] = field(default_factory=lambda: list[_Site]())
     code: dict[int, list[str]] = field(default_factory=lambda: dict[int, list[str]]())
     annotations: dict[int, str] = field(default_factory=lambda: dict[int, str]())  # row -> reason
+    owners: dict[int, int | None] = field(default_factory=lambda: dict[int, int | None]())  # row -> string
 
-    def note_annotation(self, row: int, text: str) -> None:
+    def note_annotation(self, row: int, text: str, segment: int | None = None) -> None:
         """Record an annotation in ``text`` (shell text, or a Python comment) on ``row``; its reason
-        is read from that text alone. A valid one on a row wins over one without a reason."""
+        is read from that text alone. A valid one on a row wins over one without a reason.
+        ``segment``: the Python string it sits in, if any, which owns it."""
         reason = _annotation_reason(text)
         if reason is not None and row not in self.quiet_rows and not _valid(self.annotations.get(row)):
             self.annotations[row] = reason
+            self.owners[row] = segment
 
     def add(self, row: int, col: int, text: str, following: list[str] | None = None, *,
-            exact: bool = True) -> None:
+            exact: bool = True, segment: int | None = None) -> None:
         """Shell text starting at ``row``/``col`` of the file; a whole-line comment is dropped.
         ``following``: the next logical lines of the same Python string, which an escaped newline
         can keep on this source row. ``exact``: ``row`` is this text's own source line, not one an
         escaped newline folded it onto -- only then can an annotation in it admit a site."""
         if exact:
-            self.note_annotation(row, text)
+            self.note_annotation(row, text, segment)
         if _is_comment(text):
             return
         text = _code(text)
@@ -208,7 +215,7 @@ class _Judge:
         for m in MKDIR_WORD.finditer(text):
             rest = text[m.end():]
             if not FUNCTION_DEF.match(rest) and not has_parents_option(rest):
-                self.sites.append(_Site(row, col + m.start(), after))
+                self.sites.append(_Site(row, col + m.start(), after, segment))
 
     def annotation_for(self, row: int) -> int | None:
         """The line of a valid annotation for a site on ``row``: on it, or in the comments above.
@@ -233,7 +240,14 @@ class _Judge:
         by_annotation: dict[int, list[_Site]] = {}
         for site in self.sites:
             annotated = self.annotation_for(site.row) if site.row <= len(self.lines) else None
-            if annotated is not None:
+            owner = self.owners.get(site.row) if annotated == site.row else None
+            if owner is not None and owner != site.segment:
+                findings.append(Finding(
+                    self.path, site.row, site.col + 1,
+                    "refused mkdir without -p: the annotation on its row is in another string, which"
+                    " the shell may receive after it; give the annotation its own line above the mkdir",
+                ))
+            elif annotated is not None:
                 by_annotation.setdefault(annotated, []).append(site)
             elif self.noclobber_after(site):
                 admitted += 1
@@ -350,5 +364,5 @@ def scan_python(path: str, text: str) -> FileResult:
         parts = body.split("\n")
         for k, part in enumerate(parts):
             judge.add(min(start + k, end), col if k == 0 else 0, part, parts[k + 1:k + 1 + NOCLOBBER_WINDOW],
-                      exact=start + k <= end)
+                      exact=start + k <= end, segment=id(node))
     return judge.close()

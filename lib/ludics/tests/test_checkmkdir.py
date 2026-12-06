@@ -102,12 +102,17 @@ class ShellSites(unittest.TestCase):
         refused = (
             'mkdir "$d"\n:\n:\n( set -C; : > "$d/claim" )\n',  # three lines after
             'mkdir "$d"\n# ( set -C; : > "$d/claim" )\n',  # a comment
-            'mkdir "$d" && ( set -C; : >> "$d/claim" )\n',  # appends: no O_EXCL
-            'mkdir "$d" && ( set -C; : >| "$d/claim" )\n',  # >| overrides noclobber
-            'mkdir "$d" && ( set -C; foo 2>/dev/null )\n',  # an fd redirect
-            'mkdir "$d" && ( set -C; foo >&2 )\n',
-            'mkdir "$d" && : > "$d/claim"\n',  # no set -C
-            'mkdir "$d" && ( set -C; : <> "$d/claim" )\n',  # read-write, no O_EXCL
+            # On the following line, as `:`, so only the redirect decides (confirm checkpoint).
+            'mkdir "$d"\n( set -C; : >> "$d/claim" )\n',  # appends: no O_EXCL
+            'mkdir "$d"\n( set -C; : >| "$d/claim" )\n',  # >| overrides noclobber
+            'mkdir "$d"\n( set -C; : 2>"$d/claim" )\n',  # an fd redirect
+            'mkdir "$d"\n( set -C; : >&2 )\n',
+            'mkdir "$d"\n: > "$d/claim"\n',  # no set -C
+            'mkdir "$d"\n( set -C; : <> "$d/claim" )\n',  # read-write, no O_EXCL
+            # bg-run.sh's own line with the subshell's contents changed: the form is matched whole.
+            'if mkdir -- "$d" 2>/dev/null; then\n  if ( set -C; : > "$d/.made" || : ) 2>/dev/null; then\n',
+            'if mkdir -- "$d" 2>/dev/null; then\n  if ( set -C; : >(cat) ) 2>/dev/null; then\n',
+            'if mkdir -- "$d" 2>/dev/null; then\n  if ( set -C; : > "$d/.made"; : ) 2>/dev/null; then\n',
             'mkdir "$lock" # TODO: add ( set -C; : > "$lock/.made" )\n',  # a comment's create
             'mkdir "$lock"\n: # then ( set -C; : > "$lock/.made" )\n',
             # The checkpoint review's six (#1574): no exclusive create happens in any of them.
@@ -250,6 +255,7 @@ class PythonStrings(unittest.TestCase):
 
     def test_docstrings_are_found_by_node_not_by_offset(self) -> None:
         self.assertEqual(python('def café() -> None:\n    "mkdir lock"\n').findings, ())
+        self.assertEqual(python('def café(): "mkdir lock"\n').findings, ())  # one line: bytes != chars
         self.assertEqual(len(python('"""' + "\U0001f512" * 8 + '"""; cmd = "mkdir lock"\n').findings), 1)
 
     def test_strings_are_read_as_python_evaluates_them(self) -> None:
@@ -291,6 +297,13 @@ class PythonStrings(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(python(text).admitted, 0)
         self.assertEqual(python('cmd = """\n# mkdir-not-a-claim: private scratch\nmkdir lock"""\n').admitted, 1)
+        # Two strings on one row, a claim and an annotation: a join may emit the comment after the
+        # claim, so the row is refused; the cure is the annotation on its own line (confirm checkpoint).
+        res = python("lines = [\n    'mkdir lock', '# mkdir-not-a-claim: private scratch',\n]\n")
+        self.assertEqual(res.admitted, 0)
+        self.assertTrue(any("in another string" in f.message for f in res.findings))
+        self.assertEqual(python("lines = [\n    # mkdir-not-a-claim: private scratch\n    'mkdir lock',\n]\n")
+                         .admitted, 1)
         # Controls: a worded reason in the string, or a Python comment, admits.
         self.assertEqual(python("cmd = 'mkdir lock # mkdir-not-a-claim: private scratch'; retries = 3\n").admitted, 1)
         self.assertEqual(python("cmd = 'mkdir lock'  # mkdir-not-a-claim: private scratch\n").admitted, 1)
