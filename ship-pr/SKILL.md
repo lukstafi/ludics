@@ -389,7 +389,8 @@ Read its exit code, which is three-valued: **0** = act on what it printed; **1**
 passed quietly, so hand the watermark it printed to the next `watch` and keep working meanwhile;
 **3** = it did not read the PR (API trouble), which is *not* quiet — nothing was observed, so
 re-arm rather than concluding the reviewer is silent. A window whose *last* polls failed exits 3
-too, even after healthy rounds earlier.
+too, even after healthy rounds earlier. A 1 can also come early, when the state moved during the
+watch's final re-read: it means re-arm, not that the whole window was seen silent.
 
 **What ends the wait is a round about the head you are watching.** Every item `poll` renders is
 stamped `commit=<sha7>`; activity about another commit is a previous round scrolling past, printed
@@ -398,8 +399,8 @@ scrolled-past finding whose thread is still open keeps an approval from reading 
 (`unresolved`, below) and keeps `merge` refusing. Inline threads the reviewer posted at one anchor
 render as one entry, `id=900+901+902`: read every body under it, since it can carry more than one
 finding, and answer it once with that whole id token (*Address a round*). The anchor's fields
-(`@12`, `side=LEFT`, `was=30-34`, ...) are what keeps two entries apart; `pr-review.sh`'s header
-and `prreview/poll.py`'s say how each is read.
+(`@12`, `side=LEFT`, `was=30-34`, ...) are what keeps two entries apart; `prreview/poll.py`'s
+header says how each is read.
 
 The line each exit ends on says what it ended on: the round's own descriptor, with the round number
 `rounds` reports (cite that rather than a count you kept), or the head the silence was about and
@@ -411,7 +412,8 @@ round's output (the head goes, the tail stays), and agents have answered half a 
 dropping real findings. After any exit 0, enumerate the round's findings yourself from the feeds,
 by id above the watermark you PASSED IN (`watch` prints the advanced one back, and ids above that
 are the next round's; `status`, or the comment APIs), and address THAT list; cross-check the count
-against what the watch claimed before replying or resolving.
+against what the watch claimed before replying or resolving. The watch counts a folded entry once,
+so count each group of threads at one anchor once too, while reading every id and body in it.
 
 On every exit 0 but an approval, `watch` also prints on stderr the base-drift read that `merge`
 otherwise makes last (`prreview/drift.py`). That is the moment it is cheap to act on, before the
@@ -423,16 +425,18 @@ can test; an overlap, same-region or not, is information only. *How stale the ba
 for the head (its 👀 went spent without a review, no 👀 came within the grace, or the reviewer said
 it could not start), and it nudges for you: once per head, it posts a plain `@codex review` for an
 `expected` head, a first `failed` run or a `stalled` round when nothing stands for the head, and
-waits out that request's grace. A stalled round never ends the wait at once. When and why the watch
+waits out that request's grace. A stalled round never ends the wait at once; a failure after a
+request on the head ends it at once, with no new grace. When and why the watch
 holds or skips that nudge (a 👍 a request would clear, a draft, a conflict, a head it has only just
 seen) is `prreview/watch.py`'s header. What is yours is the line the exit ends on, which names the
-next move: read the remedy off it rather than from this paragraph when the two differ. Typically:
+next move, and keeps the watch's holds: when it says re-arm, re-arm rather than post. Read the
+remedy off it rather than from this paragraph when the two differ. Typically:
 if the nudge drew nothing, or a request already stood on the head, read the PR feed, then push a
 new head (an amend suffices) or hand it to the maintainer; if the SAME head fails to initialize
 again, push a new head, because the reviewer's clone is what is behind. Under `--no-nudge` (`watch
 <pr> [watermark] --no-nudge`) the watch posts nothing, and the nudge the line names, a plain
 `pr-review.sh comment <owner>/<repo>#<pr> '@codex review'`, is yours to post. Never post one while
-a 👍 may stand for the head: a request clears it.
+a 👍 stands on the PR, from whatever head: a request clears it.
 
 ## Address a round
 

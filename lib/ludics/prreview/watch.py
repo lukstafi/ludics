@@ -42,7 +42,8 @@ parent commit (``git show 14f2ca7:ship-pr/scripts/pr-review.sh``); read them bef
   on a state read fresh after the round, and the request is sent ONCE whatever its error (it may
   have landed);
   so is a first initialization failure (#792), when ``state.stall_nudge_read`` also finds nothing
-  standing for the head; a failure after a request on the head (``-again``) is handed back. The
+  standing for the head, and the watch waits out that request's grace; a failure after a request
+  on the head (``-again``) is handed back at once, through the final read, with no grace. The
   failure comment is not a round (ludics#824, ``only_init_failure``): a round whose only items
   about the head are that comment, over such a first failure, prints it for the record and goes on
   to the request rather than ending on it;
@@ -63,7 +64,10 @@ parent commit (``git show 14f2ca7:ship-pr/scripts/pr-review.sh``); read them bef
   under an old head's hung 👀 reads stalled at once) and on a round whose poll answered. Otherwise, and always under ``--no-nudge``, it posts
   nothing and keeps waiting, bounded by the window: the reviewer posting ends it as any round does,
   a state that leaves ``stalled`` goes on by that state's rules, and a stall still standing at the
-  window's end is answered as a verdict, with the move the final read names.
+  window's end is answered as a verdict, with the move the final read names. That advice keeps
+  the same holds and the write gate (``stall_remedy``): inside the pickup margin or a standing
+  request's grace it says re-arm, not post, under ``--no-nudge`` too; and a 👍 on the PR, from
+  whatever head, bars any nudge, since a request clears it.
 
 Every exit that reports a state (0 or 1) prints, before its watermark (and in a round, before the
 rounds trailer), a ``review threads:`` line: the open review threads written on the head and on
