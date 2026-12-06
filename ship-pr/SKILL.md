@@ -994,8 +994,9 @@ statuses, and where each attempt's logs are kept (`log_dir` in its receipt). Wha
 - **A refused build is yours to fix.** When the refusal says the failure is the merge's own (the
   base alone passes, or fails differently; the merge's lines the base's output lacks are shown as
   `+` lines, which is where to look), no flag goes over it: merge the base in, fix the clash,
-  push. When either build printed nothing to name, no flag goes over it either, and there is no
-  clash identified yet: make the command say what failed, push, and merge again. When it says the
+  push. When the refusal says a build printed no nonblank line and it cannot tell whether the base
+  shares the failure, no flag goes over it either: make the command say what failed, push, and
+  merge again. When it says the
   failure is the base's, only `--override` goes over it (*The
   override*); without it, that merge waits for the base's fix. A red shared on a refreshed base
   needs a fresh override reason citing the new base SHA and failure.
