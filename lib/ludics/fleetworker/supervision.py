@@ -421,6 +421,39 @@ def converge_note(rounds: str, first: str, flag: str) -> str:
     return ""
 
 
+def converge_line(repo: str, numbers: list[str]) -> str:
+    """``PRS <repo>: CONVERGE due: #a #b ...``: the PRs whose line carries ``converge_note``'s note,
+    printed above ``listed_line`` when there is one. A PR line ends in its title, which the PR's
+    author writes, so the note there is for a reader; this line is the read's own, and the one a
+    program takes the due PRs from (``prs_sets``)."""
+    return f"PRS {repo}: CONVERGE due: " + " ".join(f"#{n}" for n in numbers)
+
+
+_NUMBERS = r"((?: #[0-9]+)+)"
+_DUE_LINE = re.compile(rf"PRS (\S+): CONVERGE due:{_NUMBERS}")
+_LISTED_LINE = re.compile(rf"PRS (\S+): [0-9]+ open PRs? listed above:{_NUMBERS}")
+_NONE_LISTED = re.compile(r"PRS \S+: no open PRs(?: .*)?")
+
+
+def prs_sets(lines: list[str]) -> tuple[frozenset[str], frozenset[str] | None]:
+    """The PRs a ``prs`` read reports due and the PRs it listed, each ``<repo>#<n>``, read off
+    ``converge_line`` and the read's last line (``listed_line``, or its ``no open PRs`` line) alone:
+    every PR line starts ``<repo>#<n> ``, so no title can write a line that starts ``PRS ``. The
+    listed set is None for a read that printed neither closing line, one that did not finish."""
+    due: set[str] = set()
+    listed: set[str] = set()
+    closed = False
+    for line in lines:
+        if found := _DUE_LINE.fullmatch(line):
+            due.update(f"{found.group(1)}{n}" for n in found.group(2).split())
+        elif found := _LISTED_LINE.fullmatch(line):
+            closed = True
+            listed.update(f"{found.group(1)}{n}" for n in found.group(2).split())
+        elif _NONE_LISTED.fullmatch(line):
+            closed = True
+    return frozenset(due), frozenset(listed) if closed else None
+
+
 def helper_read(argv: list[str], env: dict[str, str] | None = None) -> tuple[int, str]:
     """``$("$helper" ... 2>/dev/null)``: the status and the output, its trailing newlines dropped."""
     done = run(argv, capture=True, stderr_null=True, env=env)
@@ -542,7 +575,8 @@ def cmd_prs(cfg: Config, args: list[str]) -> int:
     prose above it. --wave keeps the PRs that close an issue some execution record of that wave
     names, and those that only reference one (its cross-reference timeline, one paged read per wave
     issue: see the boundary above WAVE_ISSUE), and those on a branch of one of its workers (the
-    boundary above WAVE_WORKER). The last line names every PR printed (``listed_line``, ludics#1050).
+    boundary above WAVE_WORKER). The last line names every PR printed (``listed_line``, ludics#1050),
+    and the line above it the PRs with a note, when any has one (``converge_line``).
     Exit: 0 read | 1 a PR is at the flag, or refused |
     4 some read did not answer (a flag wins)."""
     repo = wave = ""
@@ -582,6 +616,7 @@ def cmd_prs(cfg: Config, args: list[str]) -> int:
     rows = selected
     rounds_env = {**cfg.env, "SHIP_PR_ROUND_THRESHOLD": "off"}
     building = merge_builds(cfg) if rows else {}
+    due: list[str] = []
     for row in rows:
         n = row.number
         _, rounds_out = helper_read([helper, "rounds", f"{repo}#{n}"], env=rounds_env)
@@ -599,10 +634,13 @@ def cmd_prs(cfg: Config, args: list[str]) -> int:
         note = converge_note(rounds, first, flag)
         if note:
             worst = 1
+            due.append(n)
         mark = "draft " if row.draft else ""
         build = building.get(f"{repo}#{n}".casefold())
         running = f"merge-build={build} " if build else ""
         cli.say(f"{repo}#{n} rounds={rounds} ci={ci} branch={agreement} head={age} {running}{mark}{row.branch}: {row.title}{note}")
+    if due:
+        cli.say(converge_line(repo, due))
     if rows:
         cli.say(listed_line(repo, [row.number for row in rows]))
     else:

@@ -90,10 +90,9 @@ as ``registry.py``'s header states it for the registry; any other word is the pa
         refuses).
         THE TURN IDENTITY (ludics#1342): an optional caller-chosen opaque identifier matching
         ``TURN_ID`` (same regex as ``WAVE`` and ``LAUNCH_ID``: ``[A-Za-z0-9][A-Za-z0-9._-]*``,
-        validated by ``turn_id_ok``; CLI flag ``--turn-id <id>``, payload key ``turn_id``). The
-        wave's recipe is ``<wave>-<task-slug>-<n>`` (for example ``w1125-t1342-1``, replacing
-        characters outside ``[A-Za-z0-9._-]`` in task names such as ``ll#1``, where ``<n>`` is the
-        1-based message/turn number chosen before sending and reused on every retry of that turn).
+        validated by ``turn_id_ok``; CLI flag ``--turn-id <id>``, payload key ``turn_id``).
+        ``board tally`` passes the message file's name when no ``--turn-id`` is given (tally.py, THE
+        TURN'S ID), so a wave names each message's file for its turn (``<task-slug>-<n>.md``).
         When ``turn_id`` is supplied, ``tally`` records the turn's facts (``counter``, ``why``,
         optional 64-hex ``message_sha256``) and exact acknowledgement ``said`` under
         ``row["tallies"][turn_id]`` in the same atomic publish. Replaying an ID already in
@@ -106,7 +105,7 @@ as ``registry.py``'s header states it for the registry; any other word is the pa
         Recovery boundary: ``turn_id`` (and ``message_sha256``, which requires ``turn_id``) is
         accepted only on explicit ``wave``/``task`` payloads, never on worker-addressed tallies
         whose row lookup follows the currently active row. ``board tally`` hashes the raw message
-        bytes into ``message_sha256`` when ``--turn-id`` is passed so two different messages
+        bytes into ``message_sha256`` so two different messages
         sharing a first line cannot silently collide under one ID; direct store callers without
         ``message_sha256`` match on ``counter`` and ``why`` alone.
         ``unstick`` and ``launch --replace`` know only a box and a worker, so they name

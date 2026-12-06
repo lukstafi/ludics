@@ -50,9 +50,10 @@ The turns: two writers, one classifier (``classify``):
                                                  a native worker's: the coordinator saves each
                                                  message it sends the worker (SendMessage, a Codex
                                                  follow-up) to a file and calls this beside it;
-                                                 with ``--turn-id <id>``, replaying the same ID
-                                                 and message is a no-op answering as the first did
-                                                 (ludics#1342)
+                                                 the turn's ID is ``--turn-id <id>``, else the
+                                                 message file's name (THE TURN'S ID), and replaying
+                                                 the same ID and message is a no-op answering as
+                                                 the first did (ludics#1342)
 
 THE MESSAGE CLASSIFIES ITSELF. Recognised forms (closed): a message is ROUTINE when its first
 non-blank line, read as whitespace-separated words, begins with the words of one of ``ROUTINE``:
@@ -77,9 +78,16 @@ down) is routine for both transports alike.
 NOT COUNTED as a turn, deliberately: a launch, a relaunch or a finisher (``relaunches`` counts the
 last two, above), ``close``, board edits, the driver's attention lines, a decision ``wave decide`` posts, a hand-back's
 closure, PR comments and CI reruns, and an unstick that exits non-zero (it reached no worker, or not
-surely: its retry is the one counted). With ``--turn-id <id>``, ``board tally`` deduplicates
-replays of the same turn ID and message bytes (refusing conflicting facts); without an ID, it
-counts what it is given once per call.
+surely: its retry is the one counted).
+
+THE TURN'S ID. ``board tally`` deduplicates replays of the same turn ID and message bytes, and
+refuses an ID recorded with other facts. The ID is ``--turn-id <id>``, else the message file's
+name (its last path component, whole): each message is saved to its own file, so one file is one
+turn and a second call on it counts nothing. On wave-20261205-ludics a fresh ``--turn-id`` chosen
+at each call counted three messages twice. A fail-closed boundary: a file name outside ``TURN_ID``'s
+grammar is a usage refusal naming ``--turn-id``, never an unkeyed count. A message sent again from
+the same file with the same bytes is one turn unless it is given its own ``--turn-id``. An unstick's
+own tally has no ID and counts once per call.
 
 The board is best effort (boardstore.py's header): a tally that fails, or finds no row, is one
 ``BOARD TALLY WARNING`` or ``BOARD TALLY NOTE`` line on stderr, and the unstick's exit is its own;
@@ -89,9 +97,8 @@ unstick's own stderr alone, which assign's ``--status`` file carries: never a st
 ``answered`` notes, and the attention lines of a partly assigned turn (wavedrive.py's *request*
 answer names them), so a lost count is never silent; an unstick that exits non-zero prints no such
 line, so the answers that resumed nobody carry none.
-With ``--turn-id <id>``, a lost acknowledgement on ``board tally`` can be retried directly without
-``board show``; without an ID (or on ``unstick``), reconcile with ``board show``, never by sending
-a worker a message again.
+A lost acknowledgement on ``board tally`` can be retried directly without ``board show``; on
+``unstick``, reconcile with ``board show``, never by sending a worker a message again.
 """
 
 import hashlib
@@ -255,11 +262,14 @@ def cmd_tally(cfg: Config, args: list[str]) -> int:
         raw = read_message_bytes(path)
     except OSError as exc:
         die(f"board tally: cannot read {path}: {exc.strerror}")
+    if turn_id is None:  # THE TURN'S ID
+        turn_id = os.path.basename(path)
+        if not TURN_ID.fullmatch(turn_id):
+            die(f"board tally: the message file's name {turn_id!r} is no turn id ({TURN_ID.pattern}):"
+                f" pass --turn-id <id> ({USAGE})")
     counter, why = classify(raw.decode("utf-8", errors="replace"))
-    payload: dict[str, object] = {"wave": wave, "task": task, "counter": counter, "why": f"message {why}"}
-    if turn_id is not None:
-        payload["turn_id"] = turn_id
-        payload["message_sha256"] = hashlib.sha256(raw).hexdigest()
+    payload: dict[str, object] = {"wave": wave, "task": task, "counter": counter, "why": f"message {why}",
+                                  "turn_id": turn_id, "message_sha256": hashlib.sha256(raw).hexdigest()}
     rc = tally(cfg, payload, stdout_to_stderr=False)
     if rc == 4:
         cli.say(f"BOARD UNREACHABLE {cfg.anchor}")

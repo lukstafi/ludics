@@ -34,9 +34,9 @@ wakeup** when a backgrounded command finishes, plus `manage_task` (`list`, `stat
 - **The heartbeat (`IsDaemon: false`).** Start `fleet-worker.sh wave heartbeat <wave.json>
   --until-attention` with `run_command(..., IsDaemon=false, WaitMsBeforeAsync=500)` (setting
   `NotificationTimeoutSeconds` if desired as a fallback safety alert), then end the turn without
-  calling more tools. Antigravity wakes the coordinator automatically when `wave heartbeat` exits
-  on an attention line, loop alert, halt, done row, driver stop, or `--max-quiet`. Re-arm it after
-  handling each wake.
+  calling more tools. Antigravity wakes the coordinator when `wave heartbeat` exits
+  on an attention line, loop alert, halt, done row, due PR, driver stop, or `--max-quiet`. Re-arm it
+  after each wake.
 - **Timers.** When a bounded one-shot wait or recurring check is needed outside `wave heartbeat`,
   use Antigravity's `schedule` tool (never shell `sleep`).
 

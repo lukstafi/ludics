@@ -827,8 +827,7 @@ native tasks it cues (*Launch*), and stopping it (*Close out*).
   a background shell command whose exit re-invokes the coordinator, past the pause too. That is
   Claude Code's `run_in_background` on `fleet-worker.sh wave heartbeat <wave.json>
   --until-attention`, which exits only when a tick has something for you to act on, or after
-  `--max-quiet` of unchanged ticks. It prints the wake cause first and then the full read, so the
-  review-rounds read of *Converge long reviews* arrives with the wake
+  `--max-quiet` of unchanged ticks. It prints the wake cause, then the full read
   ([coordinator-kit.md](references/coordinator-kit.md#when-to-call-each-verb), step 6, and
   `lib/ludics/fleetworker/wave.py`'s header list what ends it and what it prints). Re-arm it after
   handling a wake. A /loop or ScheduleWakeup tick is a fallback at most: in desktop waves they fire
@@ -917,17 +916,18 @@ native tasks it cues (*Launch*), and stopping it (*Close out*).
     wave), not the tracker. It lists each open PR's round count, CI and head age, a `CONVERGE`
     note on the PRs due, and a merge build running in this box's slots or queued for them
     (`lib/ludics/fleetworker/supervision.py`, `cmd_prs`). Its last line names every PR it printed,
-    so a PR named there with no line above was cut by the reader's `tail`. No wake event (a
-    desktop CI-monitor event, a worker's notification) stands in for that read: a note that
-    removes machinery or states a boundary ends a loop within a round or two, and a PR nobody
-    read gets none.
+    so a PR named there with no line above was cut by the reader's `tail`. The heartbeat's
+    `converge` wake covers the wave file's repository; no other (a CI-monitor event, a
+    worker's notification) replaces the read, and a PR nobody read gets no note.
   - **Pre-authorize merge-on-substance** when a reviewer approves only by finding nothing and the
     last rounds are confined to review-requested machinery: CI green on the final head, every
     thread answered with its classification, and a review-record paragraph in the PR body. Your
     pre-authorization moves ship-pr's exits earlier, never later. Name *removal* explicitly -
     delete the lock or rollback a round introduced rather than harden it a fourth time - because a
-    worker fixing "bugs against itself" does not take it on its own. Expect good workers to push
-    back on your framing with verified evidence; endorse that, don't override it.
+    worker fixing "bugs against itself" does not take it on its own. A note names the move
+    (remove, narrow, rebut on the boundary, defer), never the check itself: you lack the code, and
+    on #1555 two prescribed checks drew the next rounds' blocking findings. Endorse a
+    worker's evidenced pushback or design.
   - **One push per CI cycle** in late rounds: every push supersedes the ubuntu leg, so a fix only
     x86 can confirm stays unconfirmed while pushes keep coming. CI builds the MERGE commit, so a
     worker rebases before opening; before merging, a green head is not rebased (ship-pr's *How
@@ -1048,7 +1048,8 @@ the merged-tip integration read and a one-item task's checkbox on its issue are 
 Once the last hand-back is in and every attention line answered, stop the driver (`touch <wave
 dir>/drive.stop`; it does not end on its own). Workers ran `after-merge` in
 hand-back mode, so each close-out - collected through the transport's channel: `handbacks/<task>.md`
-for a task the driver served, the coordinator file's messages and waits for a native worker,
+for a task the driver served, `scratch/<task>/handback.md`, else its reply, for a native worker
+(a drafting subagent reads them),
 `read_thread` or `list_events` for an app worker, `fleet-worker.sh log <box> <name> --last-result`
 for any other CLI worker; the thread or CLI stream is the full record - arrives carrying proposed issues, chip candidates,
 and reasoned drops; the coordinator's role here is editorial, not generative. Combine
