@@ -13,6 +13,7 @@ import unittest
 from typing import Any
 from unittest import mock
 
+import ludics.tests  # pyright: ignore[reportUnusedImport]
 from ludics import agy, cli
 from ludics.fleetworker import wave, waveabjudge, wavereview
 from ludics.fleetworker.config import load_config
