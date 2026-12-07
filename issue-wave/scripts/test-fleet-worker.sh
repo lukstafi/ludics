@@ -67,7 +67,7 @@ SECTIONS=(
   "the real checkout under the README's install loops"
   "base gate"
   "coordinator lease"
-  "preflight"
+  "preflight (probes, reach, slots and box tools)"
   "preflight (GitHub and git credentials)"
   "preflight (CLI probes, served checkout and skill links)"
   "preflight (tmux server environment)"
@@ -1691,7 +1691,9 @@ expect "...leaving the other wave's lease" 1 "\[example/other\] (not you)" -- "$
   ko "left: $(ls -R "$ISSUE_WAVE_STATE/leases") $(cat "$ISSUE_WAVE_STATE/COORDINATOR" 2>/dev/null)"
 }
 
-section "preflight" && {
+# Since the split (ludics#1535, below) every preflight section has a name of its own, so each can
+# be selected alone; `preflight` selects all four.
+section "preflight (probes, reach, slots and box tools)" && {
 expect "clean main on origin passes (claude, live probe via shim)" 0 "PREFLIGHT OK" -- "$FW" preflight testbox
 expect "clean main passes for codex (live probe via shim)" 0 "PREFLIGHT OK" -- "$FW" preflight testbox --codex
 # ludics#539: the probe is a turn in a tmux session, with the worker's args, and says what it ran.
@@ -1827,10 +1829,10 @@ expect "...and without the grant notes the unguarded sleep guard on the OK line"
   env PATH="$TMP/pk-no:$TMP/pk-yes:$PATH" FLEET_SYSTEMD_INHIBIT=fleet-test-inhibit "$FW" preflight testbox --no-probe --no-cross
 }
 
-# Split from `preflight` (ludics#1535), as are the next two sections: the four took 495 s together
-# on GitHub's macOS runner against the 600 s section watchdog, at about 3 s a preflight run with no
-# single slow case, so it is cut along its subjects. This part is the GitHub API credential, the
-# fleet PAT file and the credential git returns for a worker's push.
+# Split from `preflight` (ludics#1535), as are the next two sections: the four, then one section,
+# took 495 s on GitHub's macOS runner against the 600 s section watchdog, at about 3 s a preflight
+# run with no single slow case, so it is cut along its subjects. This part is the GitHub API
+# credential, the fleet PAT file and the credential git returns for a worker's push.
 section "preflight (GitHub and git credentials)" && {
 # The repairs that differ by box are read from `other`, a second box the ssh shim maps here, so
 # they go through run_on's real ssh path; `testbox` is this suite's LOCAL box.
