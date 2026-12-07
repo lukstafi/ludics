@@ -201,12 +201,16 @@ Closed list of exit conditions (fail-closed):
                   merge already handled). A fail-closed allowlist: a row of any other transport, or
                   of none, wakes, a CLI row the coordinator closed by hand included. Live-state or
                   field changes do not exit
-  converge        a PR that ``prs`` reports due on its own ``CONVERGE due`` or ``CONVERGE
-                  confirms due`` line (``supervision.prs_sets``; never read off a PR line, which
-                  ends in the PR's title) and that is not in the set kept from earlier reads
-                  (bounded to 5 PRs + ``+N more``): the one PR change no worker's turn reports. A
-                  PR is due per reason (``<repo>#<n>`` its review rounds, ``<repo>#<n>/confirms``
-                  its peer-confirm rounds), so each reason wakes once. The set keeps a key
+  converge        a PR that ``prs`` reports due on its own ``CONVERGE due``, ``CONVERGE
+                  confirms due`` or ``CONVERGE past the <T>-round cap`` line
+                  (``supervision.prs_sets``; never read off a PR line, which ends in the PR's
+                  title) and that is not in the set kept from earlier reads (bounded to 5 PRs +
+                  ``+N more``): the one PR change no worker's turn reports. A PR is due per reason
+                  (``<repo>#<n>`` its review rounds, ``<repo>#<n>/confirms`` its peer-confirm
+                  rounds, ``<repo>#<n>/round<k>`` each round ``k`` past ship-pr's cap up to its
+                  own), so each reason wakes once, and each round past the cap is a reason of its
+                  own: a native worker running rounds past the cap inside one turn wakes the
+                  coordinator on every rise, and never on a fall (ludics#1653). The set keeps a key
                   while ``prs`` still lists its PR, since a round count only grows: a read that could
                   not count its rounds, and so wrote no note for it, drops nothing, and neither
                   does a read that ended before its closing line. An unread board saves the set's

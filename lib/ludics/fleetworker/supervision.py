@@ -111,7 +111,9 @@ def cmd_load(cfg: Config, args: list[str]) -> int:
 
 _REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 _POSITIVE = re.compile(r"[1-9][0-9]*")
-ROUNDS_TRAILER = re.compile(r"rounds: n=([0-9]+) threshold=off first=([0-9]+|unknown)")
+# Its threshold is ship-pr's round cap as the helper resolves it (SHIP_PR_ROUND_THRESHOLD, passed
+# through: ludics#1653), ``off`` when none is set.
+ROUNDS_TRAILER = re.compile(r"rounds: n=([0-9]+) threshold=([0-9]+|off) first=([0-9]+|unknown)")
 # ``pr-review.sh rounds``'s confirm line, the line right above its trailer (ludics#1543): read on
 # its own, so a count the helper could not make still shows a confirm round it read.
 CONFIRMS_LINE = re.compile(r"confirms: n=([0-9]+)")
@@ -438,6 +440,15 @@ def confirm_note(confirms: str) -> str:
             " read the confirm thread before the next round")
 
 
+def cap_note(rounds: str, cap: str) -> str:
+    """The CONVERGE note of a PR past ship-pr's round cap (the rounds trailer's threshold), or ""
+    (an unread count, "?", or no cap, ``off``, included)."""
+    if rounds == "?" or cap == "off" or int(rounds) <= int(cap):
+        return ""
+    return (f" -- CONVERGE: round {rounds} past ship-pr's {cap}-round cap:"
+            " read the worker's transcript tail and hold it to the cap")
+
+
 def converge_line(repo: str, numbers: list[str]) -> str:
     """``PRS <repo>: CONVERGE due: #a #b ...``: the PRs whose line carries ``converge_note``'s note,
     printed above ``listed_line`` when there is one. A PR line ends in its title, which the PR's
@@ -461,21 +472,39 @@ def confirms_line(repo: str, numbers: list[str]) -> str:
     return f"PRS {repo}: CONVERGE confirms due: " + " ".join(f"#{n}" for n in numbers)
 
 
+# A PR past ship-pr's round cap (``cap_note``, ludics#1653) is named with its round on a line of its
+# own, ``cap_line``, and ``prs_sets`` keys it ``<repo>#<n>/round<k>`` for every round k past the cap
+# up to its own: a rise adds a key, so the heartbeat's ``converge`` wake, which wakes on a key newly
+# due, wakes on every round a worker runs past the cap -- a native worker mid-turn notifies nobody
+# (t926, #1615: rounds 14 to 21 in one turn) -- and a count that falls (a dismissed review leaves the
+# tally) adds none. Its own line, for the reason ``confirms_line`` has one.
+CAP_DUE = "/round"
+
+
+def cap_line(repo: str, cap: str, past: list[tuple[str, str]]) -> str:
+    """``PRS <repo>: CONVERGE past the <T>-round cap: #a/<r> #b/<r> ...``: the PRs whose line carries
+    ``cap_note``'s note, each with its round, printed above ``confirms_line`` (or the lines below it)."""
+    return f"PRS {repo}: CONVERGE past the {cap}-round cap: " + " ".join(f"#{n}/{r}" for n, r in past)
+
+
 def due_pr(key: str) -> str:
     """The ``<repo>#<n>`` of a due key ``prs_sets`` read, its reason cut."""
-    return key.removesuffix(CONFIRM_DUE)
+    repo, _, reason = key.rpartition("#")
+    return f"{repo}#{reason.split('/', 1)[0]}"
 
 
 _NUMBERS = r"((?: #[0-9]+)+)"
 _DUE_LINE = re.compile(rf"PRS (\S+): CONVERGE due:{_NUMBERS}")
 _CONFIRMS_LINE = re.compile(rf"PRS (\S+): CONVERGE confirms due:{_NUMBERS}")
+_CAP_LINE = re.compile(r"PRS (\S+): CONVERGE past the ([0-9]+)-round cap:((?: #[0-9]+/[0-9]+)+)")
 _LISTED_LINE = re.compile(rf"PRS (\S+): [0-9]+ open PRs? listed above:{_NUMBERS}")
 _NONE_LISTED = re.compile(r"PRS \S+: no open PRs(?: .*)?")
 
 
 def prs_sets(lines: list[str]) -> tuple[frozenset[str], frozenset[str] | None]:
-    """The PRs a ``prs`` read reports due, each ``<repo>#<n>`` (``converge_line``) or
-    ``<repo>#<n>/confirms`` (``confirms_line``; ``due_pr`` cuts the reason), and the PRs it listed,
+    """The PRs a ``prs`` read reports due, each ``<repo>#<n>`` (``converge_line``),
+    ``<repo>#<n>/confirms`` (``confirms_line``) or ``<repo>#<n>/round<k>``, one per round past the
+    cap (``cap_line``; ``due_pr`` cuts the reason), and the PRs it listed,
     each ``<repo>#<n>``, read off those lines and the read's last line (``listed_line``, or its ``no open PRs`` line) alone:
     every PR line starts ``<repo>#<n> ``, so no title can write a line that starts ``PRS ``. The
     listed set is None for a read that printed neither closing line, one that did not finish."""
@@ -487,6 +516,10 @@ def prs_sets(lines: list[str]) -> tuple[frozenset[str], frozenset[str] | None]:
             due.update(f"{found.group(1)}{n}" for n in found.group(2).split())
         elif found := _CONFIRMS_LINE.fullmatch(line):
             due.update(f"{found.group(1)}{n}{CONFIRM_DUE}" for n in found.group(2).split())
+        elif found := _CAP_LINE.fullmatch(line):
+            for entry in found.group(3).split():
+                n, _, past = entry.partition("/")
+                due.update(f"{found.group(1)}{n}{CAP_DUE}{k}" for k in range(int(found.group(2)) + 1, int(past) + 1))
         elif found := _LISTED_LINE.fullmatch(line):
             closed = True
             listed.update(f"{found.group(1)}{n}" for n in found.group(2).split())
@@ -613,14 +646,17 @@ def cmd_prs(cfg: Config, args: list[str]) -> int:
     and a CONVERGE
     note on a PR at --flag-at rounds or more, or at EARLY_ROUND or more when round 1 had LARGE_FIRST
     or more inline findings (the rounds trailer's ``first``, ludics-lite#650), or at CONFIRM_FLAG or
-    more peer-confirm rounds (``confirm_note``). Of the helper's text
+    more peer-confirm rounds (``confirm_note``), or past ship-pr's round cap, the threshold
+    ``rounds`` resolves from SHIP_PR_ROUND_THRESHOLD and prints in its trailer (``cap_note``,
+    ludics#1653). Of the helper's text
     only the machine-readable trailer each command ends with is read (ludics-lite#423), and
     ``rounds``' confirm line right above it, never the prose above them. --wave keeps the PRs that close an issue some execution record of that wave
     names, and those that only reference one (its cross-reference timeline, one paged read per wave
     issue: see the boundary above WAVE_ISSUE), and those on a branch of one of its workers (the
     boundary above WAVE_WORKER). The last line names every PR printed (``listed_line``, ludics#1050),
     and the line above it the PRs with a review-rounds note, when any has one (``converge_line``),
-    above that the PRs with a confirms note (``confirms_line``).
+    above that the PRs with a confirms note (``confirms_line``), above that the PRs past the cap,
+    each with its round (``cap_line``).
     Exit: 0 read | 1 a PR is at the flag, or refused |
     4 some read did not answer (a flag wins)."""
     repo = wave = ""
@@ -658,16 +694,18 @@ def cmd_prs(cfg: Config, args: list[str]) -> int:
     if selected is None:
         return worst
     rows = selected
-    rounds_env = {**cfg.env, "SHIP_PR_ROUND_THRESHOLD": "off"}
     building = merge_builds(cfg) if rows else {}
     due: list[str] = []
     confirms_due: list[str] = []
+    past_cap: list[tuple[str, str]] = []
+    cap = "off"
     for row in rows:
         n = row.number
-        _, rounds_out = helper_read([helper, "rounds", f"{repo}#{n}"], env=rounds_env)
+        _, rounds_out = helper_read([helper, "rounds", f"{repo}#{n}"], env=dict(cfg.env))
         found = ROUNDS_TRAILER.fullmatch(last_line(rounds_out))
         rounds = found.group(1) if found else "?"
-        first = found.group(2) if found else "unknown"
+        threshold = found.group(2) if found else "off"
+        first = found.group(3) if found else "unknown"
         tail = rounds_out.split("\n")[-2:]
         read = CONFIRMS_LINE.fullmatch(tail[0]) if len(tail) == 2 else None
         confirms = read.group(1) if read else "?"
@@ -680,17 +718,23 @@ def cmd_prs(cfg: Config, args: list[str]) -> int:
         date_rc, date = helper_read([helper, "retry", "--read", "api", f"repos/{repo}/commits/{row.sha}", "--jq", ".commit.committer.date"])
         age = head_age(date if date_rc == 0 else "", row.created, time.time())
         rounds_note, confirms_note = converge_note(rounds, first, flag), confirm_note(confirms)
-        note = rounds_note + confirms_note
+        past_note = cap_note(rounds, threshold)
+        note = rounds_note + confirms_note + past_note
         if note:
             worst = 1
         if rounds_note:
             due.append(n)
         if confirms_note:
             confirms_due.append(n)
+        if past_note:
+            past_cap.append((n, rounds))
+            cap = threshold
         mark = "draft " if row.draft else ""
         build = building.get(f"{repo}#{n}".casefold())
         running = f"merge-build={build} " if build else ""
         cli.say(f"{repo}#{n} rounds={rounds} confirms={confirms} ci={ci} branch={agreement} head={age} {running}{mark}{row.branch}: {row.title}{note}")
+    if past_cap:
+        cli.say(cap_line(repo, cap, past_cap))
     if confirms_due:
         cli.say(confirms_line(repo, confirms_due))
     if due:
