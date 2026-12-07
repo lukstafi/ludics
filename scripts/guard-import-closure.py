@@ -42,7 +42,8 @@ its branch does), and no others --
 Two shapes inside that reach are REFUSED as unsupported (exit 2), not resolved: a star import from
 the `ludics` package (`from ludics.x import *`; no module writes one, and what it brings in is an
 `__all__` this does not evaluate), and any other `-m ludics...` target (a module, a deeper
-package, a package without that __main__.py).
+package, a package without that __main__.py file, or one whose `__main__` is itself a package,
+which Python selects over the file).
 Every other form is out of scope, and a closure it would add is not seen: a dynamic import
 (importlib.import_module, `__import__`, runpy, exec -- test_bash_fragments.py imports discovered
 modules this way), a name outside the `ludics` package, a script one shim runs through another, a
@@ -192,8 +193,9 @@ class Closure:
         if (
             len(parts) != 2
             or not os.path.isfile(os.path.join(self.root, base, "__init__.py"))
-            or not os.path.isfile(os.path.join(self.root, base, "__main__.py"))
-            or os.path.isdir(os.path.join(self.root, base, "__main__"))
+            # What Python selects for <name>.__main__: a __main__/ package would shadow the file,
+            # a plain __main__/ directory does not.
+            or self.module_file(dotted + ".__main__") != base + "/__main__.py"
         ):
             raise Refusal(
                 f"-m {dotted} is unsupported: the only -m form read is -m ludics.<name>, "

@@ -1525,6 +1525,15 @@ $(row quiet lib/ludics/pkg/c.py '')"
   expect_all "a shim the trigger names makes the module it runs as \`-m\` a root, which no import reaches" 1 \
     'FAIL: s: lib/ludics/pkg/__main__.py, run by run.sh as -m ludics.pkg, is not matched by its trigger' \
     -- closure_judge "$C" "$(row s run.sh 'run.sh lib/ludics/__init__.py lib/ludics/pkg/__init__.py lib/ludics/pkg/c.py')"
+  mkdir -p "$L/pkg/__main__" && printf 'data\n' >"$L/pkg/__main__/fixture.txt"
+  expect_all "...with a plain __main__/ directory beside the file, which Python does not select, read the same" 1 \
+    'FAIL: s: lib/ludics/pkg/__main__.py, run by run.sh as -m ludics.pkg, is not matched by its trigger' \
+    -- closure_judge "$C" "$(row s run.sh 'run.sh lib/ludics/__init__.py lib/ludics/pkg/__init__.py lib/ludics/pkg/c.py')"
+  : >"$L/pkg/__main__/__init__.py"
+  expect "...while a __main__/ package, which shadows the file, is refused as unsupported" \
+    2 'run.sh: -m ludics.pkg is unsupported' \
+    -- closure_judge "$C" "$(row s run.sh 'run.sh lib/ludics/__init__.py lib/ludics/pkg/__init__.py lib/ludics/pkg/c.py')"
+  rm -rf "$L/pkg/__main__"
   expect_all "...and any other \`-m\` target, here a module beside a namespace directory, is refused as unsupported" 2 \
     'guard-import-closure: t: tool.sh: -m ludics.tool is unsupported: the only -m form read is -m ludics.<name>, a package with an __init__.py and a __main__.py file' \
     -- closure_judge "$C" "$(row t tool.sh 'tool.sh lib/ludics/__init__.py lib/ludics/tool/__main__.py')"
