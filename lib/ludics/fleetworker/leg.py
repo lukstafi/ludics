@@ -166,7 +166,9 @@ already recorded the dirt as NO CONTROL.
 WHAT THE STATUS MEANS. The runner's, when the sentinel line was printed. Without it, nothing ran to
 an end: an ``EXECUTION LEG REFUSED`` line says why (1; 2 usage; the slot's own refusal status when
 the slot never started the runner), or ``EXECUTION LEG UNREACHABLE`` (4) that the box never answered
-or the connection dropped, with the runner perhaps started -- find out on the box before a retry.
+or the connection dropped, with the runner perhaps started -- find out on the box before a retry --
+unless the line ends ``nothing that runs was sent to it, so nothing ran`` or ``nothing ran``: then
+the leg released no body (THE ACKNOWLEDGEMENT), and its receipt says so (THE RECEIPT).
 
 THE RECORD'S CHECKOUT (ludics-lite#749). A record that names a ``checkout`` (registry.py's THE
 CHECKOUT: the one checkout its conclusion reads, for a leg the far-side worktree) refuses a
@@ -344,8 +346,34 @@ writes one too; ``execution slot --bg`` and a plain ``execution hold -- <command
 their directory is on the box that runs them, the reservation's execution host, where the box
 alone binds it (execution.py's ``bg_run_boxes``).
 
+THE ACKNOWLEDGEMENT (ludics#1530). A dropped connection used to leave a far shell that could start
+late, after the leg had given up, holding the whole script it was sent. Now the leg writes its far
+shell one line first, ``ack_stub``, which prints the shell's pid under this invocation's token, and
+nothing else: the body (the prelude and LEG, everything that can take the worktree's lock or run
+the runner) is written only once the leg has read that line, at a line's end (a login banner with no
+newline before it passes through), in its normal reading -- never in a stop's -- and the anchor has
+released it (registry.py's THE RELEASE; refused once the request is concluded, so no leg can send a
+body after a conclusion that saw none released). The release's anchor process is the stream's child,
+owned as the far side is: spawned under the same stop deferral and held before it clears, then
+killed (its session) and reaped by the stream after the answer, or by its stop handler, whatever
+interrupted the release. Otherwise the leg closes the far shell's stdin
+with the body unsent -- at EOF, a stop, a refusal, an anchor that did not answer, or no pid line in
+FLEET_LEG_ACK_WAIT seconds (120; the client is then killed) -- so a far shell started at any time
+reads the stub, prints its pid and ends. The boundary: what is copied before the far shell (the
+control patch, the --file) is inert, and swept (THE SWEEP); a far side that answers and then hangs
+before its pid line is bounded by the wait, one that hangs after it is not.
+
+THE RECEIPT (ludics#1530). A leg that ends unreachable with no body released -- ssh's 255 or the
+wait before the pid line (stage ``ack``), an anchor that did not answer the release (``release``),
+a copy that failed (``control-copy``, ``file-copy``) -- writes ``unsent`` into the bg-run.sh
+directory it is the command of, as it writes ``request`` (THE RUN'S REQUEST: complete, by link,
+never over one there, nothing from a leg that is not the directory's own command): one line,
+``v1 <request> <execution host> <stage>``. It is the evidence ``execution conclude --unreached-leg``
+reads; its absence proves nothing, and a write the filesystem refuses is a warning, the leg's status
+unchanged.
+
 THE STOP (ludics-lite#767). The far side reports its shell's pid first, under this invocation's
-token (``execution-leg <token>: far: <pid>``, consumed, never passed through). While the leg streams,
+token (``execution-leg <token>: far: <pid>``, consumed, never passed through: THE ACKNOWLEDGEMENT). While the leg streams,
 a SIGTERM, SIGINT or SIGHUP to it (``bg-run.sh stop`` signals the run's whole group; a Ctrl-C) ends
 the far side too, where until #767 it ran on holding the worktree's lock: the leg starts ``STOP`` on
 the box in a session of its own (so the stop's group signals do not cut it), which, once the pid
@@ -406,6 +434,7 @@ one born after the last look at the tree, and a tree whose far shell still runs 
 control's revert) are not in it.
 """
 
+import contextlib
 import os
 import re
 import secrets
@@ -419,7 +448,7 @@ import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from types import FrameType, MappingProxyType
-from typing import Any, Literal, assert_never
+from typing import IO, Any, Literal, assert_never, cast
 
 from ludics import cli
 from ludics.fleetworker import execution, graces, revision, slot
@@ -427,7 +456,7 @@ from ludics.fleetworker.config import Config, fetch_timeout_s
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.preflight import knob
 from ludics.fleetworker.registry import bound_commit, ref_name_ok
-from ludics.fleetworker.transport import fleet_name, far_argv, is_local, prelude, put_file, substitution
+from ludics.fleetworker.transport import UNREACHABLE, Done, fleet_name, far_argv, is_local, prelude, put_file, substitution
 
 USAGE = (
     "execution leg --request <id> [--box <box>] --rev <sha|branch> --checkout <dir> --worktree <dir>"
@@ -890,8 +919,7 @@ BASE = r"""refresh_base() {
 # (fleet-worker.sh's own verb and flags, ending before its `--`), each run's nested-slot flags'
 # count and words, then the runner's argv.
 LEG = NOT_HOME + PIN + SWEEP + WORKTREE + FLOOR + BASE + r"""co=$(expand_tilde "$1") wt=$(expand_tilde "$2") remote="$3" rev="$4" want="$5" pname="$6" request="$7" fetch_timeout="$8" token="$9" fname="${10}" no_config="${11}" min_free="${12}" base="${13}" nwrap="${14}"
-# THE STOP (see the header): this shell's pid, first, under the token; the leg keeps it.
-printf 'execution-leg %s: far: %s\n' "$token" "$$"
+# THE STOP's pid line came first, in the stub (``ack_stub``): this body is sent only once it was read.
 # A nested leg must never tag a runner with its enclosing leg's identity.
 unset FLEET_LEG_RUN_RECORD FLEET_LEG_RECEIPT_LINK FLEET_LEG_RECEIPT_DIR
 shift 14
@@ -1395,6 +1423,18 @@ say "the leg (pid $pid) has ended"
 # for the far stop's report, under bg-run.sh stop's BG_RUN, each from FLEET_RUNNER_GRACE.
 STOP_SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
 ANNOUNCED = 1.0  # seconds a stop reads the far side's output for a pid line it has not yet consumed
+# THE ACKNOWLEDGEMENT (see the header): how long the leg waits for its far shell's pid line before it
+# gives the body up (FLEET_LEG_ACK_WAIT, whole seconds), and the UNREACHABLE line's reason for each
+# stage at which nothing that runs was sent -- the receipt's stage, but for ``ack-wait``, written ``ack``.
+ACK_WAIT = 120.0
+UNSENT_WHY = {
+    "ack": "ssh failed or the connection dropped before the far shell acknowledged its start",
+    "ack-wait": "the far shell did not acknowledge its start within {ack_wait:g}s",
+    "release": "the anchor did not answer the release of the leg's body",
+}
+NOTHING_SENT = "nothing that runs was sent to it, so nothing ran"
+RECEIPT_VERSION = "v1"  # THE RECEIPT's first word (execution.py's THE UNREACHED LEG reads it)
+RECEIPT_STAGES = ("ack", "release", "control-copy", "file-copy")
 
 
 class LegStopped(Exception):
@@ -1403,6 +1443,17 @@ class LegStopped(Exception):
     def __init__(self, signum: int) -> None:
         super().__init__(signum)
         self.signum = signum
+
+
+def ack_wait_s(cfg: Config) -> float:
+    """THE ACKNOWLEDGEMENT's bound: FLEET_LEG_ACK_WAIT, positive whole seconds, ACK_WAIT when unset
+    or empty; anything else is a usage error before anything reaches the box."""
+    value = cfg.env.get("FLEET_LEG_ACK_WAIT", "")
+    if not value:
+        return ACK_WAIT
+    if not SECONDS.fullmatch(value):
+        die(f"execution leg: FLEET_LEG_ACK_WAIT must be a positive whole number of seconds, not {value!r}")
+    return float(value)
 
 
 def min_free_gib(cfg: Config) -> str:
@@ -1422,6 +1473,14 @@ def refused(text: str, rc: int = 1) -> int:
 def mark_run_request(env: Mapping[str, str], request: str) -> None:
     """THE RUN'S REQUEST: write ``request`` into the bg-run.sh directory this process is the command
     of, once; nothing for a process that is not that directory's own command."""
+    publish_run_file(env, "request", request + "\n", f"request {request}")
+
+
+def publish_run_file(env: Mapping[str, str], name: str, text: str, what: str) -> None:
+    """Write ``text`` as ``name`` in the bg-run.sh directory this process is the command of (its
+    ``cpid``), complete before it is visible and never over one already there; nothing for a
+    process that is not that directory's own command, and a warning when the filesystem refuses
+    (THE RUN'S REQUEST, THE RECEIPT)."""
     run_dir = env.get("BG_RUN_DIR", "")
     if not run_dir or not os.path.isabs(run_dir):
         return
@@ -1432,17 +1491,17 @@ def mark_run_request(env: Mapping[str, str], request: str) -> None:
         return
     if cpid != str(os.getpid()):
         return
-    path = os.path.join(run_dir, "request")
-    temporary = os.path.join(run_dir, f".request.{os.getpid()}")
+    path = os.path.join(run_dir, name)
+    temporary = os.path.join(run_dir, f".{name}.{os.getpid()}")
     try:
         with open(temporary, "x", encoding="utf-8") as f:
-            f.write(request + "\n")
+            f.write(text)
         try:
             os.link(temporary, path)  # complete before it is visible, and never over one already there
         except FileExistsError:
             pass
     except OSError as exc:
-        cli.note("execution leg", f"warning: cannot record request {request} in {shlex.quote(run_dir)}: {exc}")
+        cli.note("execution leg", f"warning: cannot record {what} in {shlex.quote(run_dir)}: {exc}")
     finally:
         try:
             os.unlink(temporary)
@@ -1667,6 +1726,7 @@ def leg_command(cfg: Config, args: list[str], *, hold: bool = False) -> int:
 
     fetch_timeout = fetch_timeout_s(cfg)
     min_free_gib(cfg)  # a usage error before the reservation is read; run_leg passes it on
+    ack_wait_s(cfg)  # so is this one
     mark_run_request(cfg.env, request)  # THE RUN'S REQUEST, before anything can refuse the leg
 
     # The reservation: a dispatched record, whose execution host is the box. A leg that may wait out a
@@ -1761,12 +1821,19 @@ def run_leg(cfg: Config, request: str, record: dict[str, Any], slot_flags: list[
     # name on the box, which no other leg's can share.
     token = secrets.token_hex(8)
     stem = f"{re.sub(r'[^A-Za-z0-9._-]', '_', request)}.{token}"
+    host = fleet_name(cfg, box)
+
+    def unsent(stage: str) -> None:
+        # THE RECEIPT (see the header): this leg sent its box nothing that runs.
+        publish_run_file(cfg.env, "unsent", f"{RECEIPT_VERSION} {request} {host} {stage}\n", "the unsent receipt")
+
     pname = ""
     if control:
         pname = f"{stem}.patch"
         sent = put_file(cfg, box, control, f"{cfg.state}/leg-control/{pname}")
         if sent.rc != 0:
             if sent.unreachable:
+                unsent("control-copy")
                 cli.say(f"EXECUTION LEG UNREACHABLE {box}: the control patch could not be copied; nothing ran")
                 return 4
             return refused(f"the control patch could not be copied to {box} (exit {sent.rc}); nothing ran")
@@ -1777,6 +1844,7 @@ def run_leg(cfg: Config, request: str, record: dict[str, Any], slot_flags: list[
         sent = put_file(cfg, box, shipped, f"{cfg.state}/leg-files/{fname}")
         if sent.rc != 0:
             if sent.unreachable:
+                unsent("file-copy")
                 cli.say(f"EXECUTION LEG UNREACHABLE {box}: the --file could not be copied; nothing ran")
                 return 4
             return refused(f"the --file could not be copied to {box} (exit {sent.rc}); nothing ran")
@@ -1793,8 +1861,12 @@ def run_leg(cfg: Config, request: str, record: dict[str, Any], slot_flags: list[
     def stop(far_pid: str) -> tuple[list[str], str]:
         return far_argv(cfg, box, [far_pid, token, str(graces.seconds(graces.FAR_SHELL, cfg.env))]), prelude(cfg, box) + STOP
 
+    ack_wait = ack_wait_s(cfg)  # THE ACKNOWLEDGEMENT's bound, and the release's
+
     return stream(argv, script, box, token, local=is_local(cfg, box), stop=stop,
-                  stop_wait=graces.seconds(graces.LEG, cfg.env))
+                  stop_wait=graces.seconds(graces.LEG, cfg.env),
+                  gate=Gate(lambda spawn: execution.release_leg(cfg, request, host, ack_wait, spawn=spawn), unsent),
+                  ack_wait=ack_wait)
 
 
 def hold_in_worktree(cfg: Config, request: str, rev: str, checkout: str, worktree: str, deadline: int | None,
@@ -1868,26 +1940,50 @@ def end_far(box: str, far_pid: str | None, signum: int, stop: Callable[[str], tu
         cli.say(f"EXECUTION LEG STOPPING {box}: the far stop exit {rc} (above); if the far side still runs: {remedy}")
 
 
+@dataclass(frozen=True)
+class Gate:
+    """THE ACKNOWLEDGEMENT's two hooks (see the header): ``release`` asks the anchor to release the
+    leg's body once its far shell has acknowledged, starting its process with the spawn it is given
+    (the stream's, which defers a stop as the far side's own spawn does) (``execution.release_leg``: rc 0 released, an
+    unreachable Done the anchor did not answer, any other a refusal, its text in ``out``), and
+    ``unsent`` publishes the run's receipt for a stage at which nothing that runs was sent."""
+
+    release: Callable[[execution.Spawn], Done]
+    unsent: Callable[[str], None]
+
+
+def ack_stub(token: str) -> str:
+    """The far script's first line, all a far shell gets before the release: its pid, under the
+    token (THE STOP's pid line, which is also THE ACKNOWLEDGEMENT)."""
+    return f"printf 'execution-leg %s: far: %s\\n' {token} \"$$\"\n"
+
+
 def stream(argv: list[str], script: str, box: str, token: str, *, local: bool,
-           stop: Callable[[str], tuple[list[str], str]] | None = None, stop_wait: float | None = None) -> int:
+           stop: Callable[[str], tuple[list[str], str]] | None = None, stop_wait: float | None = None,
+           gate: Gate | None = None, ack_wait: float = ACK_WAIT) -> int:
     """Run the far side with its stdout passed through, watching for its status line under
     ``token``: the runner's status when it came (printed last, as the plain sentinel), else the far
-    side's own (or UNREACHABLE for ssh's 255). With ``stop``, which builds the far stop's argv and
+    side's own (or UNREACHABLE for ssh's 255). THE ACKNOWLEDGEMENT (see the header): only
+    ``ack_stub`` is written before this token's pid line is read and ``gate.release`` agrees (no
+    gate: agreed); ``script``, the body, after. With ``stop``, which builds the far stop's argv and
     script for a pid, a SIGTERM, SIGINT or SIGHUP while it streams ends the far side too, waiting up
     to ``stop_wait`` seconds for the far stop (THE GRACES' LEG; by default the default input's), and
     raises LegStopped (THE STOP)."""
     # The status line ends the far side's output; after a runner whose output ended with no newline
-    # it ends that line, whose text is kept and ended.
+    # it ends that line, whose text is kept and ended. The pid line is read at a line's end, so a
+    # banner the far login printed with no newline before it does not hide it.
     reported = re.compile(rb"execution-leg " + re.escape(token.encode()) + rb": exit: ([0-9]{1,3})\r?\n?\Z")
-    far = re.compile(rb"execution-leg " + re.escape(token.encode()) + rb": far: ([0-9]+)\r?\n")
+    far = re.compile(rb"execution-leg " + re.escape(token.encode()) + rb": far: ([0-9]+)\r?\n\Z")
     sentinel: int | None = None
     far_pid: str | None = None
     out = sys.stdout.buffer
 
     def line_out(line: bytes) -> None:
         nonlocal sentinel, far_pid
-        if far_pid is None and (pid := far.fullmatch(line)):
+        if far_pid is None and (pid := far.search(line)):
             far_pid = pid.group(1).decode()
+            if pid.start() > 0:
+                out.write(line[: pid.start()] + b"\n")
             return
         found = reported.search(line)
         if found:
@@ -1911,6 +2007,42 @@ def stream(argv: list[str], script: str, box: str, token: str, *, local: bool,
             return
         raise LegStopped(signum)
 
+    def acked() -> bool:
+        # Read through a call: ``line_out`` sets far_pid, which a checker would narrow to None here.
+        return far_pid is not None
+
+    # The release's anchor call is this stream's child, owned as the far side is: spawned under the
+    # same deferral and held here before the deferral clears, so from its spawn to its reap one owner
+    # ends it -- ``end_anchor``, after the release's answer, and the stop handler below whatever
+    # interrupted the release (a TERM mid-handoff, at its deadline, during cleanup).
+    anchors: list["subprocess.Popen[bytes]"] = []
+
+    def owned_spawn(argv: list[str], **kwargs: Any) -> "subprocess.Popen[bytes]":
+        nonlocal spawning
+        spawning = True
+        try:
+            kwargs["start_new_session"] = True  # a session of its own, which end_anchor kills whole
+            anchors.append(cast("subprocess.Popen[bytes]", subprocess.Popen(argv, **kwargs)))
+        finally:
+            spawning = False
+        if noted:
+            raise LegStopped(noted)
+        return anchors[-1]
+
+    def end_anchor() -> None:
+        # Its session, killed while it may run (never once reaped: that group may be another's by
+        # then), then reaped; idempotent, so a stop that lands in here runs it again, whole.
+        for spawned in anchors:
+            if spawned.returncode is None:
+                with contextlib.suppress(OSError):
+                    os.killpg(spawned.pid, signal.SIGKILL)
+                spawned.wait()
+            for pipe in (spawned.stdin, spawned.stdout):
+                if pipe is not None:
+                    with contextlib.suppress(OSError):
+                        pipe.close()
+        anchors.clear()
+
     sys.stdout.flush()
     sys.stderr.flush()
     # The handlers go in before the far side starts, so no moment of it runs unreachable by a stop.
@@ -1918,6 +2050,12 @@ def stream(argv: list[str], script: str, box: str, token: str, *, local: bool,
     child: "subprocess.Popen[bytes] | None" = None
     feeder: threading.Thread | None = None
     pending = b""
+    # THE ACKNOWLEDGEMENT's state: ``released`` turns on before the body's first byte is written,
+    # and only here, in the normal reading below -- never in a stop's ``announced`` read; ``unsent``
+    # names why the body was not sent (the receipt's stage) once that is final.
+    released = False
+    unsent = ""
+    refusal = ""
 
     def take(chunk: bytes) -> None:
         nonlocal pending
@@ -1942,6 +2080,21 @@ def stream(argv: list[str], script: str, box: str, token: str, *, local: bool,
                 return
             take(chunk)
 
+    def write_all(stdin: IO[bytes], data: bytes) -> None:
+        # The pipe is raw (bufsize=0): a write may take part of the data, so it goes on until done.
+        view = memoryview(data)
+        while view:
+            n = stdin.write(view)
+            view = view[n or 0 :]
+
+    def hold_back(stdin: IO[bytes], why: str) -> str:
+        # The body is never sent: closing stdin gives a far shell started at any time EOF after the stub.
+        try:
+            stdin.close()
+        except OSError:
+            pass
+        return why
+
     try:
         if stop is not None and threading.current_thread() is threading.main_thread():
             for sig in STOP_SIGNALS:
@@ -1962,37 +2115,84 @@ def stream(argv: list[str], script: str, box: str, token: str, *, local: bool,
             raise LegStopped(noted)
         assert child.stdin is not None and child.stdout is not None
         stdin = child.stdin
+        try:
+            # One short line, far under a pipe's buffer: written here, before anything is read.
+            write_all(stdin, ack_stub(token).encode())
+        except OSError:
+            pass
+        body = script.encode("utf-8", "surrogateescape")
 
         def feed() -> None:
             # From a thread of its own: bash reads a script on stdin as it runs it, so a far side
-            # that writes before it has read the whole script must never wait for this write.
+            # that writes before it has read the whole body must never wait for this write.
             try:
-                stdin.write(script.encode("utf-8", "surrogateescape"))
+                write_all(stdin, body)
                 stdin.close()
             except OSError:
                 pass
 
-        feeder = threading.Thread(target=feed, daemon=True)
-        feeder.start()
         # Bounded reads, not readline: a runner's output with no newline in it (progress bars,
         # binary) passes through as it comes, and only a short tail of an unfinished line is held
         # back, enough for a sentinel at its end to be seen.
         fd = child.stdout.fileno()
-        while chunk := os.read(fd, 65536):
+        until = time.monotonic() + ack_wait
+        while True:
+            if not released and not unsent:
+                left = until - time.monotonic()
+                if left <= 0 or not select.select([fd], [], [], left)[0]:
+                    # No acknowledgement in time: the body stays here, and the transport goes, with
+                    # no further read (a process the far login left holding the pipe never ends it).
+                    unsent = hold_back(stdin, "ack-wait")
+                    child.kill()
+                    break
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
             take(chunk)
+            if acked() and not released and not unsent:
+                try:
+                    answer = gate.release(owned_spawn) if gate is not None else Done(0, "")
+                finally:
+                    end_anchor()  # whatever ended the release; a stop in here is the handler's, which runs it again
+                if answer.rc == 0:
+                    released = True
+                    feeder = threading.Thread(target=feed, daemon=True)
+                    feeder.start()
+                    continue
+                if answer.unreachable:
+                    unsent = hold_back(stdin, "release")
+                else:
+                    refusal = substitution(answer.out)
+                    unsent = hold_back(stdin, "refused")
+                # The far shell holds the stub alone and has nothing more to say: the transport goes.
+                child.kill()
+                break
         if pending:
             line_out(pending)
             out.flush()
-        rc = child.wait()
+        if not released and not unsent:
+            unsent = hold_back(stdin, "ack")
+        if released:
+            rc = child.wait()
+        else:
+            # Nothing runs there, so the transport's end is bounded by what is left of the wait.
+            try:
+                rc = child.wait(timeout=max(0.0, until - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                child.kill()
+                rc = child.wait()
     except LegStopped as why:
         # A second signal ends this process at once; the far stop runs in a session of its own.
         for sig in previous:
             signal.signal(sig, signal.SIG_DFL)
+        end_anchor()
         try:
             out.flush()
         except OSError:
             pass
         assert stop is not None
+        if child is not None and child.stdin is not None and not released:
+            unsent = hold_back(child.stdin, "stopped")
         if far_pid is None and child is not None and child.stdout is not None:
             # The far shell's first line is its pid: read it if it is already written (up to
             # ANNOUNCED seconds). With none, on the caller's box this is the far shell before its
@@ -2012,12 +2212,29 @@ def stream(argv: list[str], script: str, box: str, token: str, *, local: bool,
     finally:
         for sig, handler in previous.items():
             signal.signal(sig, handler)
-    feeder.join()
+    if feeder is not None:
+        feeder.join()
     if sentinel is not None:
         out.write(b"execution-leg: exit: %d\n" % sentinel)
         out.flush()
         return sentinel
-    if rc == 255 and not local:
+    if unsent == "refused":
+        return refused(f"the anchor did not release the leg's body ({refusal or 'no reason given'});"
+                       " nothing that runs was sent to the far shell, so nothing ran")
+    if unsent and (unsent != "ack" or (rc == UNREACHABLE and not local)):
+        # Nothing that runs was sent (THE ACKNOWLEDGEMENT): the receipt says so, for
+        # `execution conclude --unreached-leg`.
+        if gate is not None:
+            gate.unsent("ack" if unsent == "ack-wait" else unsent)
+        cli.say(f"EXECUTION LEG UNREACHABLE {box}: {UNSENT_WHY[unsent].format(ack_wait=ack_wait)};"
+                f" {NOTHING_SENT}")
+        return 4
+    if unsent:
+        # The far side ended without acknowledging, and the transport did not fail (ssh with
+        # StdinNull, say, ran the shell on empty input): the body was never sent.
+        return refused(f"the far side on {box} ended without acknowledging its start (exit {rc});"
+                       " nothing that runs was sent to it, so nothing ran")
+    if rc == UNREACHABLE and not local:
         cli.say(
             f"EXECUTION LEG UNREACHABLE {box}: ssh failed or the connection dropped before the leg reported;"
             " the runner may have started there -- check the box before running the leg again"

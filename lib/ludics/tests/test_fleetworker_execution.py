@@ -10,6 +10,8 @@ import subprocess
 import tempfile
 import time
 import unittest
+from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 from unittest import mock
 
@@ -406,6 +408,235 @@ class FromBgRunBox(unittest.TestCase):
         self.assertIn("FROM-BG-RUN REFUSED: /runs/run-3 on mac-studio is request leg-2's run (its request file names it),"
                       " not leg-1's; nothing concluded",
                       self.refusal({"rog": Done(0, "dir=0"), "mac-studio": Done(0, bg_text(request=":leg-2"))}))
+
+
+class UnreachedLeg(unittest.TestCase):
+    """THE UNREACHED LEG (ludics#1530): ``conclude --unreached-leg`` concludes not-launched off the
+    reporting leg's bg-run directory and receipt and a record no leg of which was released, reading
+    nothing on the execution host; each clause refuses alone, and a replay matches what landed."""
+
+    ENV = {"FLEET_BOXES": "rog mac-studio", "FLEET_LOCAL_BOX": "mac-studio"}
+    RECEIPT = "v1 leg-1 rog ack"
+    LANDED = {"request_id": "leg-1", "verdict": "not-launched", "log": "mac-studio:/runs/7/log",
+              "evidence": "an unreached leg: x", "unreached_leg": True}
+
+    def setUp(self) -> None:
+        self.cfg = load_config("/nonexistent/issue-wave/scripts/fleet-worker.sh", self.ENV, host="mac-studio")
+        self.bgrun = tempfile.NamedTemporaryFile("w", suffix=".sh")
+        self.bgrun.write("# bg-run.sh\n")
+        self.bgrun.flush()
+        self.addCleanup(self.bgrun.close)
+        self.record: dict[str, Any] = {
+            "request_id": "leg-1", "state": "launching",
+            "request": {"request_id": "leg-1", "transport": "subagent", "kind": "correctness", "repository": "o/r",
+                        "agent_host": "mac-studio", "execution_host": "rog"},
+            "history": [{"action": "reserve", "data": {}}, {"action": "dispatch", "data": {}}]}
+        # Each box's reading of the directory, and of its receipt (a line, or a far-side word).
+        self.bg: dict[str, Done] = {"rog": Done(UNREACHABLE, ""), "mac-studio": Done(0, bg_text(request=":leg-1", said="rc=4"))}
+        self.unsent: dict[str, str | Done] = {"mac-studio": self.RECEIPT}
+
+    def run_on(self, _cfg: object, box: str, script: str, args: list[str], capture: bool = False) -> Done:
+        box = "mac-studio" if box == "local" else box  # this box, by either of its names
+        if script != execution.UNSENT:
+            return self.bg[box]
+        held = self.unsent.get(box, "0")
+        if isinstance(held, Done):
+            return held
+        if held in ("0", "!"):
+            return Done(0, f"unsent={held}")
+        return Done(0, f"unsent={args[1:].index(held) + 1}" if held in args[1:] else "unsent=?")
+
+    def conclude(self, *args: str, run: str = "/runs/7") -> tuple[str, mock.Mock]:
+        run_on = mock.Mock(side_effect=self.run_on)
+        self.reader = run_on  # the reader of this call, for a refusal's no-read assertion
+        with mock.patch.object(execution, "check_identity"), \
+                mock.patch.object(execution, "listing", return_value=Done(0, json.dumps([self.record]))), \
+                mock.patch.object(execution, "bg_run_path", return_value=self.bgrun.name), \
+                mock.patch.object(execution, "run_on", run_on), contextlib.redirect_stderr(io.StringIO()):
+            out = execution.unreached_leg_payload(self.cfg, ["conclude", "--unreached-leg", run, "--request", "leg-1", *args])
+        return out, run_on
+
+    def refusal(self, *args: str, rc: int = 1, run: str = "/runs/7") -> str:
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said), self.assertRaises(cli.Exit) as raised:
+            self.conclude(*args, run=run)
+        self.assertEqual(raised.exception.rc, rc, said.getvalue())
+        return said.getvalue()
+
+    def test_a_receipt_and_an_unreleased_record_conclude_not_launched_off_the_named_box(self) -> None:
+        out, run_on = self.conclude("--box", "mac-studio")
+        payload = json.loads(out)
+        self.assertEqual({k: payload[k] for k in ("request_id", "verdict", "log", "unreached_leg")},
+                         {"request_id": "leg-1", "verdict": "not-launched", "log": "mac-studio:/runs/7/log", "unreached_leg": True})
+        self.assertIn("its leg's receipt says it sent rog nothing that runs (stage ack); no leg of leg-1 was released",
+                      payload["evidence"])
+        self.assertEqual({c.args[1] for c in run_on.call_args_list}, {"mac-studio"}, "the execution host is never read")
+        self.assertEqual(json.loads(self.conclude("--box", "local")[0])["log"], "mac-studio:/runs/7/log",
+                         "the log names the box's fleet name")
+        self.assertEqual(json.loads(self.conclude("--box", "mac-studio", run="/runs/7/")[0])["log"], "mac-studio:/runs/7/log")
+
+    def test_unnamed_the_one_box_that_holds_it_and_an_ambiguity_names_the_retry(self) -> None:
+        self.assertIn("--box <box>", self.refusal(rc=4), "an execution host that does not answer names the --box retry")
+        self.bg["rog"] = Done(0, "dir=0")
+        self.assertEqual(json.loads(self.conclude()[0])["log"], "mac-studio:/runs/7/log")
+        self.bg["rog"] = Done(0, bg_text(request=":leg-1", said="rc=4"))
+        said = self.refusal()
+        self.assertIn("a run directory /runs/7 is on both rog and mac-studio", said)
+        self.assertIn("execution conclude --unreached-leg /runs/7 --request leg-1 --box <box>", said)
+        self.assertEqual(json.loads(self.conclude("--box", "mac-studio")[0])["verdict"], "not-launched")
+
+    def test_each_clause_of_the_run_refuses_alone(self) -> None:
+        cases: list[tuple[str, Done | None, str | Done | None, str]] = [
+            ("request file of another id", Done(0, bg_text(request=":leg-2", said="rc=4")), None, "has no request file naming leg-1"),
+            ("no request file", Done(0, bg_text(said="rc=4")), None, "has no request file naming leg-1"),
+            ("another status", Done(0, bg_text(request=":leg-1", said="rc=3")), None, "not rc=4"),
+            ("a runner sentinel", Done(0, bg_text(request=":leg-1", said="rc=4", sentinel="execution-leg: exit: 4")), None,
+             "carries a runner sentinel"),
+            ("still running", Done(0, bg_text(request=":leg-1", wait="3", said="RUNNING")), None, "RUNNING"),
+            ("no directory", Done(0, "dir=0"), None, "no run directory /runs/7"),
+            ("no receipt", None, "0", "is none: no receipt"),
+            ("a receipt that is a link", None, "!", "is not a regular file"),
+            ("another request's receipt", None, "v1 leg-2 rog ack", "is not this request's receipt for its host"),
+            ("another host's receipt", None, "v1 leg-1 mac-studio ack", "is not this request's receipt for its host"),
+            ("an unknown stage", None, "v1 leg-1 rog boot", "is not this request's receipt for its host"),
+            ("an unreadable receipt", None, Done(UNREACHABLE, ""), "UNREACHED-LEG UNREACHABLE mac-studio"),
+        ]
+        good_bg, good_unsent = self.bg["mac-studio"], self.unsent["mac-studio"]
+        for name, bg, unsent, why in cases:
+            with self.subTest(name):
+                self.bg["mac-studio"] = bg or good_bg
+                self.unsent["mac-studio"] = good_unsent if unsent is None else unsent
+                self.assertIn(why, self.refusal("--box", "mac-studio", rc=4 if "UNREACHABLE" in why else 1))
+        self.bg["mac-studio"], self.unsent["mac-studio"] = good_bg, good_unsent
+        for stage in ("release", "control-copy", "file-copy"):
+            self.unsent["mac-studio"] = f"v1 leg-1 rog {stage}"
+            self.assertIn(f"(stage {stage})", json.loads(self.conclude("--box", "mac-studio")[0])["evidence"])
+
+    def test_registry_evidence_refuses_before_anything_is_read(self) -> None:
+        cases: list[tuple[dict[str, Any], str]] = [
+            ({"released_at": "2026-12-07T00:00:00+00:00"}, "was released to its box"),
+            ({"observed_sha": SHA}, "records observed_sha"),
+            ({"handle": "h"}, "records handle h"),
+            ({"state": "running"}, "is running, not launching"),
+            ({"request": {**self.record["request"], "standing": True}}, "is a standing reservation"),
+            ({"hold_opened_at": "2026-12-07T00:00:00+00:00"}, "'s measurement hold opened at"),
+        ]
+        cases += [
+            ({"request": {**self.record["request"], "transport": "coordinator"}}, "is a coordinator request"),
+            ({"tip_run": True}, "is a coordinator request"),
+        ]
+        clean = dict(self.record)
+        for extra, why in cases:
+            with self.subTest(why):
+                self.record = {**clean, **extra}
+                self.assertIn(f"UNREACHED-LEG REFUSED: leg-1{'' if why.startswith(chr(39)) else ' '}{why}"
+                              if "released" not in why else why, self.refusal("--box", "mac-studio"))
+                self.assertEqual(self.reader.call_count, 0, "a registry refusal read the run box")
+        self.record = {**clean, "hold_opened_at": None}
+        self.assertEqual(json.loads(self.conclude("--box", "mac-studio")[0])["verdict"], "not-launched",
+                         "a window whose hold has not opened ran nothing")
+
+    def anchor(self, script: str) -> Any:
+        """``release_leg``'s anchor as a local shell running ``script`` (its stdin the registry's)."""
+        def far_argv(_cfg: object, _box: str, _args: object) -> list[str]:
+            return ["bash", "-c", script]
+        return mock.patch.object(execution, "far_argv", far_argv)
+
+    def test_a_release_is_the_anchors_answer_or_unanswered_at_its_deadline(self) -> None:
+        # The anchor's process is its caller's (the leg's stream ends and reaps it): at the deadline
+        # the call answers unanswered and leaves it to that owner.
+        spawned: list[Any] = []
+
+        def spawn(*args: Any, **kwargs: Any) -> Any:
+            spawned.append(subprocess.Popen(*args, **kwargs))
+            return spawned[-1]
+
+        with self.anchor("cat > /dev/null; echo refused; exit 1"):
+            self.assertEqual(execution.release_leg(self.cfg, "leg-1", "rog", 30.0, spawn=spawn), Done(1, "refused\n"))
+        started = time.monotonic()
+        with self.anchor("exec sleep 30"), contextlib.redirect_stderr(io.StringIO()) as said:
+            self.assertEqual(execution.release_leg(self.cfg, "leg-1", "rog", 1.0, spawn=spawn), Done(UNREACHABLE, ""))
+        self.assertLess(time.monotonic() - started, 10)
+        self.assertIn("no answer in 1s", said.getvalue())
+        self.assertIsNone(spawned[1].poll(), "the call ended what its caller owns")
+        spawned[1].kill()
+        spawned[1].wait()
+
+    def test_a_local_box_with_no_fleet_name_names_no_log(self) -> None:
+        # Two unmapped machines would both write and replay `local:/runs/7/log`, named or not: a
+        # request whose agent_host is `local` (wave prep writes it) finds its run on `local` unnamed.
+        self.cfg = load_config("/nonexistent/issue-wave/scripts/fleet-worker.sh",
+                               {"FLEET_BOXES": "rog mac-studio", "FLEET_LOCAL_BOX": ""}, host="unmapped")
+        self.assertIn("--box local has no fleet name here", self.refusal("--box", "local", rc=2))
+        self.record["request"]["agent_host"] = "local"
+        self.bg["rog"] = Done(0, "dir=0")
+        self.assertIn("the run's box local has no fleet name here", self.refusal())
+        clean = self.record
+        self.record = {**clean, "state": "concluded", "history": [
+            *clean["history"], {"action": "conclude", "data": {**self.LANDED, "log": "local:/runs/7/log"}}]}
+        for args in (("--box", "local"), ()):
+            with self.subTest(args=args):
+                said = self.refusal(*args, rc=2 if args else 1)
+                self.assertNotIn('"verdict"', said, "another machine's local conclusion was replayed")
+        # Control: this box named, the same unnamed call composes and replays under its name.
+        self.cfg = load_config("/nonexistent/issue-wave/scripts/fleet-worker.sh", self.ENV, host="mac-studio")
+        self.record = clean
+        landed = json.loads(self.conclude()[0])
+        self.assertEqual(landed["log"], "mac-studio:/runs/7/log")
+        self.record = {**clean, "state": "concluded", "history": [*clean["history"], {"action": "conclude", "data": landed}]}
+        out, reader = self.conclude()
+        self.assertEqual((json.loads(out), reader.call_count), (landed, 0))
+
+    def test_a_replay_matches_the_landed_log_and_box_and_reads_nothing(self) -> None:
+        self.record = {**self.record, "state": "concluded",
+                       "history": [*self.record["history"], {"action": "conclude", "data": self.LANDED}]}
+        self.bg = {}
+        self.unsent = {}
+        for args, run in ((("--box", "mac-studio"), "/runs/7"), ((), "/runs/7"), (("--box", "local"), "/runs/7/")):
+            out, run_on = self.conclude(*args, run=run)
+            self.assertEqual(json.loads(out), self.LANDED, args)
+            self.assertEqual(run_on.call_count, 0)
+        for args, run in ((("--box", "mac-studio"), "/runs/8"), (("--box", "rog"), "/runs/7"), ((), "/runs/8")):
+            with self.subTest(args=args, run=run):
+                self.assertIn("leg-1 is concluded, not launching", self.refusal(*args, run=run))
+        with self.assertRaises(cli.Exit) as raised:
+            self.conclude("--box", "nowhere")
+        self.assertEqual(raised.exception.rc, 2, "a named box is the transport's even on a replay")
+
+
+class UnsentFarSide(unittest.TestCase):
+    """THE UNREACHED LEG's far side: the receipt is matched byte for byte, its newline included."""
+
+    LINES = ["v1 leg-1 rog ack", "v1 leg-1 rog release"]
+
+    def far(self, make: Callable[[str], None] | None) -> str:
+        root = os.path.realpath(tempfile.mkdtemp(prefix="ludics-unsent."))
+        self.addCleanup(shutil.rmtree, root)
+        if make is not None:
+            make(os.path.join(root, "unsent"))
+        done = subprocess.run(["bash", "-c", execution.UNSENT, "far", root, *self.LINES], capture_output=True,
+                              text=True, check=False)
+        self.assertEqual(done.returncode, 0, done)
+        return done.stdout
+
+    def test_the_receipt_is_read_exactly(self) -> None:
+        def text(content: bytes) -> Callable[[str], None]:
+            def write(path: str) -> None:
+                Path(path).write_bytes(content)
+            return write
+
+        def link(path: str) -> None:
+            Path(path + ".real").write_text("v1 leg-1 rog ack\n")
+            os.symlink(path + ".real", path)
+
+        self.assertEqual(self.far(text(b"v1 leg-1 rog ack\n")), "unsent=1\n")
+        self.assertEqual(self.far(text(b"v1 leg-1 rog release\n")), "unsent=2\n")
+        self.assertEqual(self.far(None), "unsent=0\n")
+        self.assertEqual(self.far(link), "unsent=!\n")
+        self.assertEqual(self.far(os.mkdir), "unsent=!\n")
+        for bad in (b"v1 leg-1 rog ack", b"v1 leg-1 rog ack\n\n", b"v1 leg-1 rog ack\0\n", b" v1 leg-1 rog ack\n",
+                    b"v1 leg-1 rog ack\nv1 leg-1 rog release\n"):
+            self.assertEqual(self.far(text(bad)), "unsent=?\n", bad)
 
 
 class FromBgRunFarSide(unittest.TestCase):

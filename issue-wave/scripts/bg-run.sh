@@ -207,7 +207,8 @@
 # nothing but `new` reads it. `request`, which only the command writes (`execution leg`, above;
 # complete, by link, and never over one already there), is one line, the reservation's request id
 # the run belongs to; `execution conclude --from-bg-run` reads it (ludics#1063), and `wait` and
-# `stop` never do.
+# `stop` never do. `unsent`, written the same way by a leg that sent its box nothing that runs, is
+# its receipt, which `execution conclude --unreached-leg` reads (ludics#1530).
 #
 # THE START TOKEN (ludics#786), the start time a pid file and the marker record and every identity
 # check compares. On Linux it is field 22 of /proc/<pid>/stat, the kernel's own start tick since
