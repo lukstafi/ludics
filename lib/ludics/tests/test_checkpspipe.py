@@ -335,6 +335,7 @@ class Sites(unittest.TestCase):
             (": \"${x:-y}\"; source /dev/stdin <<EOF\nps -A | awk '$rule'\nEOF\n", False),
             ("bash -o pipefail <<'OUTER'\nsource /dev/stdin <<INNER\nps -A | awk '$rule'\nINNER\nOUTER\n", False),
             ("bash -o pipefail <<'OUTER'\nps -A | awk '$1 == 1'\nOUTER\n", True),
+            ("cat >probe <<'EOF'\nps -A | awk 'END {exit}'\nEOF\n", True),
             # Codex round 20 at 495e8b7d: quoting inside a quoted ${...} (every reading is tried);
             # a #-led line after an unestablished heredoc.
             ("unset x; : \"${x:-'\"'}\"; ps '-A' | head -n 1\n", False),
