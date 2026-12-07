@@ -24,7 +24,8 @@ WHAT IT READS, a fail-closed allowlist; anything outside it names no leg:
   in a dispatched state (``execution.DISPATCHED``, run_leg's). A ``suspended`` leg is held by a
   measurement window, and a leg on a box where this read shows a measurement outstanding is held by
   it: neither is named. The leg's IDS are its own and those of every other outstanding standing
-  record on the same execution host with the same checkout, whose runs take the same worktree lock.
+  record on the same execution host with the same checkout (trailing separators dropped, as the
+  worktree lock reads it), whose runs take the same worktree lock.
 - Whether a leg is busy, read from the run directories beside the batch's own: the parent of
   ``BG_RUN_DIR`` (bg-run.sh's, set for the slot's ``--bg`` form, under the one parent the brief
   gives every run), absolute. A RUN OF THE LEG is a directory there, not the batch's own, whose
@@ -40,9 +41,9 @@ WHAT IT READS, a fail-closed allowlist; anything outside it names no leg:
   ``rc=0``: that run held the same worktree's lock to its end. Any other ``rc`` ends a run. A batch
   with no ``BG_RUN_DIR``, or a parent that cannot be listed, names no leg: it cannot tell.
 - Its BUDGET: the slot gives it the wait's time left less the slot's own one-second retry, at most
-  ``BUDGET`` seconds. Every directory is judged inside it, a run not judged by then makes the leg
-  busy, and a budget that is already spent names nothing; so the lookup never moves the slot's last
-  try past its ``--wait`` (slot.py's ``take_slot``).
+  ``BUDGET`` seconds. The scan of the parent and every directory's judgement run inside it; a budget
+  spent mid-scan or before a run is judged makes the leg busy, and one already spent names nothing;
+  so the lookup never moves the slot's last try past its ``--wait`` (slot.py's ``take_slot``).
 
 WHAT IT DOES NOT SEE, by the boundary above: the leg box's own slots (a far read at every wait; the
 leg waits there under its own ``--wait``, and the line says so); a leg run that has published its
@@ -105,7 +106,9 @@ def legs(box: str, records: Sequence[dict[str, Any]], cwd: str) -> list[tuple[di
                 if r.get("state") != "concluded" and field(r, "request", "kind") == "measurement"}
 
     def place(r: dict[str, Any]) -> tuple[Any, Any]:
-        return field(r, "request", "execution_host"), r.get("checkout")
+        # The far worktree's lock and run_leg both read a checkout without its trailing separators.
+        far = r.get("checkout")
+        return field(r, "request", "execution_host"), far.rstrip("/") or "/" if isinstance(far, str) else far
 
     found = [r for r in records
              if standing(r, box) and field(r, "request", "wave") == wave and field(r, "request", "worker") == worker
@@ -166,11 +169,17 @@ def asked(bg_run: str, run_dir: str, timeout: float) -> bgrun.Verdict | None:
 def busy(parent: str, own: str, ids: frozenset[str], bg_run: str, until: float) -> bool | None:
     """Whether a run of the leg (``ids``) under ``parent`` may hold it (the header's rule), judged by
     ``until`` (``time.monotonic()``); None when the parent cannot be listed."""
+    runs: list[str] = []
     try:
-        runs = sorted(e.path for e in os.scandir(parent)
-                      if e.is_dir(follow_symlinks=False) and e.path != own and names(e.path, ids))
+        with os.scandir(parent) as entries:
+            for entry in entries:
+                if time.monotonic() >= until:
+                    return True  # the scan itself spent the budget
+                if entry.is_dir(follow_symlinks=False) and entry.path != own and names(entry.path, ids):
+                    runs.append(entry.path)
     except OSError:
         return None
+    runs.sort()
     clean: list[float] = []      # the starts of runs that ended rc=0
     unsettled: list[float] = []  # the starts of runs whose runner may still be going
     for path in runs:
@@ -213,6 +222,8 @@ def lines(box: str, records: Sequence[dict[str, Any]], env: Mapping[str, str], b
     parent = os.path.dirname(own)
     out: list[str] = []
     for leg, ids in legs(box, records, here):
+        if time.monotonic() >= until:
+            break  # no leg is named unjudged
         request, host = str(leg["request_id"]), str(field(leg, "request", "execution_host"))
         if busy(parent, own, ids, bg_run, until) is not False:
             continue

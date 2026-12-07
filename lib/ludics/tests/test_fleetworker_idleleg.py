@@ -180,6 +180,16 @@ class IdleLeg(unittest.TestCase):
         with mock.patch.object(idleleg.time, "monotonic", side_effect=[0.0] + [2.0] * 20):
             self.assertEqual(self.lines(self.records(), bg_run=missing, budget=1), [],
                              "a clock past the budget before a directory is judged: busy (a fake clock)")
+        for name in ("hand-a", "hand-b", "hand-c", "hand-d"):
+            os.makedirs(os.path.join(self.runs, name))
+        names = mock.Mock(wraps=idleleg.names)
+        with mock.patch.object(idleleg.time, "monotonic", side_effect=[0.0, 2.0] + [2.0] * 20), \
+                mock.patch.object(idleleg, "names", names):
+            self.assertIs(idleleg.busy(self.runs, self.env["BG_RUN_DIR"], frozenset({LEG}), missing, 1.0), True,
+                          "a budget spent mid-scan: busy (a fake clock)")
+        self.assertLessEqual(names.call_count, 1, "and the scan stopped there, its other directories unread")
+        for name in ("hand-a", "hand-b", "hand-c", "hand-d"):
+            os.rmdir(os.path.join(self.runs, name))
         self.run_dir()
         slow = os.path.join(self.top, "slow-bg-run.sh")
         with open(slow, "w", encoding="utf-8") as f:
@@ -218,6 +228,8 @@ class IdleLeg(unittest.TestCase):
         with open(os.path.join(live, "request"), "w", encoding="utf-8") as f:
             f.write("w-t1-twin-iterate\n")
         self.assertEqual(self.lines([*self.records(), twin]), [], "the twin's live run takes the same worktree lock")
+        slashed = record("w-t1-twin-iterate", "far", "/far/wt//", worker="w-other")
+        self.assertEqual(self.lines([*self.records(), slashed]), [], "a trailing separator names the same worktree")
         elsewhere = record("w-t1-twin-iterate", "far", "/far/other-wt", worker="w-other")
         self.assertEqual(len(self.lines([*self.records(), elsewhere])), 1, "a run in another worktree does not")
 
