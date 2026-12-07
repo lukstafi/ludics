@@ -679,7 +679,9 @@ using a monotonic clock. A module's final class/module teardown is counted in th
 line, and the last module's in none. Imports and `load_tests` are excluded. All modules still
 load before any tests run, with one shared result and the same failure exit. The fake-clock
 case in `test-python-shards.py` pins loading order, class fixtures, continued execution after an
-import error, and elapsed lines. `run-python-tests.py --check-headroom` (and `test-python-shards.py`)
+import error, and elapsed lines. Each run is delimited on stderr under its own token and ends with
+its failing tests, one line each, which ship-pr's merge build compares a shared red by (#1536).
+`run-python-tests.py --check-headroom` (and `test-python-shards.py`)
 also scales each shard's recorded Ubuntu baseline total by `1.4` and refuses any plan that leaves
 less than 30 s headroom under `LUDICS_TEST_WATCHDOG` (#1336).
 

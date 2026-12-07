@@ -32,6 +32,31 @@ Elapsed lines measure each loaded module suite with a monotonic clock, including
 fixture transitions performed there by unittest. A module's final class/module
 teardown is counted in the next module's line, and the last module's in none.
 Imports/load_tests are not timed.
+
+Failing-test summary (#1536): every unittest run (--shard, or each --all child via --modules)
+is delimited on unittest's stream, stderr, for ship-pr's merge build, which compares a red
+the base shares by it (lib/ludics/prreview/mergebuild.py, THE BASE ALONE). <token> is 16
+lowercase hex digits, new for each run, so a run's lines are told from a nested run's (a test
+that runs this script) and from a quoted marker:
+  run-python-tests.py: unittest run <token> begins                 (before loading)
+  run-python-tests.py: unittest run <token> failing test: <KIND> <class> <id>
+  run-python-tests.py: unittest run <token> ends: <N> failing
+--all names each shard's run in the shard's own records: it draws a token per shard, prints it
+in the shard's header and failure line, and passes it to the child as --token (a shard run
+alone with --shard prints its header without one, and no failure line):
+  Python shard <i>/<n>: <M> modules, run <token>
+  run-python-tests.py: shard <i>/<n> failed (exit <status>), run <token>
+Every protocol line here, the --all summary lines included, is written after a newline (and
+both streams flushed), so output with no final newline before it ends on a line of its own;
+<i>/<n> is always in plain decimal, however --shard spelled it.
+The failing-test lines are sorted, one per failure, and noted when unittest reports it (a
+subtest's parameters as they were then); N is unittest's count of failures, errors and
+unexpected successes. KIND is FAIL, ERROR or UNEXPECTED-SUCCESS; <class> is the exception's
+class (module-qualified outside builtins; "-" for an unexpected success); <id> is test.id().
+Both are one line: backslashes doubled, other unprintable characters escaped. Stdout is
+flushed before each marker and a newline precedes the summary and the begin line, so what the
+tests print, with or without a final newline, lands inside, on lines of its own. A run that
+dies (the tests' watchdog) prints no end line.
 """
 
 import argparse
@@ -41,6 +66,7 @@ import math
 import os
 from pathlib import Path
 import re
+import secrets
 import shlex
 import subprocess
 import sys
@@ -263,7 +289,63 @@ class TimedModule(unittest.TestSuite):
             print(f"--- {time.monotonic() - started:.3f}s: {self.name}", flush=True)
 
 
-def run_modules(selected: list[str]):
+RUN_MARK = "run-python-tests.py: unittest run {} "  # the run's token: 16 lowercase hex digits
+
+
+def _one_line(text: str) -> str:
+    """``text`` on one physical line: a backslash doubled, any other unprintable character escaped."""
+    return "".join(
+        "\\\\" if char == "\\" else char if char.isprintable() else char.encode("unicode_escape").decode("ascii")
+        for char in text
+    )
+
+
+def _class_name(cls: type) -> str:
+    return cls.__qualname__ if cls.__module__ == "builtins" else f"{cls.__module__}.{cls.__qualname__}"
+
+
+class _Outcomes(unittest.TextTestResult):
+    """unittest's verbose result, noting each failure as it is reported: its kind, its exception's
+    class and the test's id, read then (a subtest's parameters can change after it)."""
+
+    def __init__(self, *args: Any, **kwargs: Any):
+        super().__init__(*args, **kwargs)
+        self.failing: list[str] = []
+
+    def _note(self, kind: str, cls: str, test: Any) -> None:
+        self.failing.append(f"{kind} {_one_line(cls)} {_one_line(test.id())}")
+
+    def addFailure(self, test, err):
+        self._note("FAIL", _class_name(err[0]), test)
+        super().addFailure(test, err)
+
+    def addError(self, test, err):
+        self._note("ERROR", _class_name(err[0]), test)
+        super().addError(test, err)
+
+    def addSubTest(self, test, subtest, err):
+        if err is not None:
+            self._note("FAIL" if issubclass(err[0], test.failureException) else "ERROR", _class_name(err[0]), subtest)
+        super().addSubTest(test, subtest, err)
+
+    def addUnexpectedSuccess(self, test):
+        self._note("UNEXPECTED-SUCCESS", "-", test)
+        super().addUnexpectedSuccess(test)
+
+
+def record(line: str, stream: Any = None) -> None:
+    """A protocol line (the module docstring's summary) on a physical line of its own: whatever the
+    tests or their interpreter wrote with no final newline ends before it, on a line kept as is."""
+    sys.stdout.flush()
+    sys.stderr.flush()
+    print(f"\n{line}", file=stream or sys.stdout, flush=True)
+
+
+def run_modules(selected: list[str], token: str | None = None):
+    # The run's report is delimited for a reader of the log (the module docstring's summary):
+    # the begin line precedes loading, so a failed import is inside, as an ERROR.
+    mark = RUN_MARK.format(token or secrets.token_hex(8))
+    record(f"{mark}begins", sys.stderr)
     loader = unittest.TestLoader()
     # Load every module before running any, just as loadTestsFromNames did before
     # timing. Keep one outer suite/result so module/class fixtures and errors retain
@@ -272,7 +354,17 @@ def run_modules(selected: list[str]):
     suite = unittest.TestSuite(
         TimedModule(name, tests) for name, tests in zip(selected, loaded, strict=True)
     )
-    return unittest.TextTestRunner(verbosity=2).run(suite)
+    result = unittest.TextTestRunner(verbosity=2, resultclass=_Outcomes).run(suite)
+    # What the last fixtures printed lands inside the run, and a fresh line (after output with no
+    # newline) starts the summary. The count is unittest's own: a failure noted otherwise than
+    # through _Outcomes leaves the count off its lines, and the run does not close.
+    sys.stdout.flush()
+    print(file=sys.stderr)
+    for line in sorted(result.failing):
+        print(f"{mark}failing test: {line}", file=sys.stderr)
+    count = len(result.failures) + len(result.errors) + len(result.unexpectedSuccesses)
+    print(f"{mark}ends: {count} failing", file=sys.stderr, flush=True)
+    return result
 
 
 def load_cuts(path: Path) -> list[str]:
@@ -332,30 +424,21 @@ def run_all_shards(
     failures: list[tuple[str, int]] = []
     for index, selected in enumerate(slices):
         shard = f"{index}/{total}"
-        print(f"Python shard {shard}: {len(selected)} modules", flush=True)
-        completed = runner([*base_cmd, "--modules", *selected], check=False)
+        # The shard's records name its child's report by the token the child runs under.
+        token = secrets.token_hex(8)
+        record(f"Python shard {shard}: {len(selected)} modules, run {token}")
+        completed = runner([*base_cmd, "--token", token, "--modules", *selected], check=False)
         rc = completed.returncode
         if rc != 0:
             mapped = 128 - rc if rc < 0 else rc
             failures.append((shard, mapped))
-            print(
-                f"run-python-tests.py: shard {shard} failed (exit {rc})",
-                file=sys.stderr,
-                flush=True,
-            )
+            record(f"run-python-tests.py: shard {shard} failed (exit {rc}), run {token}", sys.stderr)
     elapsed = time.monotonic() - started
     if failures:
         summary = ", ".join(f"{shard} (exit {rc})" for shard, rc in failures)
-        print(
-            f"run-python-tests.py: {len(failures)} of {total} shards failed ({elapsed:.1f}s): {summary}",
-            file=sys.stderr,
-            flush=True,
-        )
+        record(f"run-python-tests.py: {len(failures)} of {total} shards failed ({elapsed:.1f}s): {summary}", sys.stderr)
         return failures[0][1]
-    print(
-        f"All {total} Python shards passed ({len(all_modules)} modules, {elapsed:.1f}s)",
-        flush=True,
-    )
+    record(f"All {total} Python shards passed ({len(all_modules)} modules, {elapsed:.1f}s)")
     return 0
 
 
@@ -385,7 +468,13 @@ def main(argv: list[str] | None = None) -> int:
         type=float,
         help="watchdog seconds for --check-headroom (defaults to LUDICS_TEST_WATCHDOG)",
     )
+    parser.add_argument(
+        "--token",
+        help="with --modules: the run's report token, 16 lowercase hex digits (--all names each child's)",
+    )
     args = parser.parse_args(argv)
+    if args.token is not None and (args.modules is None or not re.fullmatch(r"[0-9a-f]{16}", args.token)):
+        parser.error("--token takes 16 lowercase hex digits and requires --modules")
     if args.list and not args.shard:
         parser.error("--list requires --shard")
     if args.watchdog is not None and not args.check_headroom:
@@ -398,7 +487,7 @@ def main(argv: list[str] | None = None) -> int:
         except ValueError as error:
             parser.error(str(error))
         sys.path.insert(0, str(root))
-        return 0 if run_modules(selected).wasSuccessful() else 1
+        return 0 if run_modules(selected, args.token).wasSuccessful() else 1
 
     try:
         cuts = resolve_cuts()
@@ -443,7 +532,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.list:
         print("\n".join(selected))
         return 0
-    print(f"Python shard {args.shard}: {len(selected)} modules", flush=True)
+    # A shard run alone prints its header in one spelling and without a token: no exit record
+    # follows it, so ship-pr's merge build reads none of its run (only --all's).
+    index, total = map(int, args.shard.split("/"))
+    record(f"Python shard {index}/{total}: {len(selected)} modules")
     sys.path.insert(0, str(root))
     return 0 if run_modules(selected).wasSuccessful() else 1
 

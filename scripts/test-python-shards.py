@@ -329,6 +329,8 @@ class Shards(unittest.TestCase):
                     return self.loadTestsFromTestCase(FixtureCase)
                 if name == "missing":
                     return super().loadTestsFromName("absent_shard_fixture_module")
+                if name == "passing":
+                    return unittest.TestSuite([Case("test_passes")])
                 return self.loadTestsFromTestCase(Case)
 
         output = io.StringIO()
@@ -351,6 +353,166 @@ class Shards(unittest.TestCase):
                 mock.patch.object(shards.time, "monotonic", side_effect=[1, 1.5]), \
                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             self.assertTrue(shards.run_modules(["last"]).wasSuccessful())
+
+    def test_run_modules_prints_its_failing_test_summary(self):
+        """#1536: a run is delimited on unittest's stream, under a fresh token, and ends with its
+        failing tests, sorted, each with its exception's class and its id as unittest reported it,
+        on one line; a passing run ends with none."""
+
+        class Err(Exception):
+            pass
+
+        class Case(unittest.TestCase):
+            def test_fails(self):
+                self.fail("no")
+
+            def test_errs(self):
+                raise Err("no")
+
+            def test_sub(self):
+                for case in ("a", "b\nc"):
+                    with self.subTest(case=case):
+                        self.assertEqual(case, "a")
+
+            def test_reused(self):
+                # One list for two subtests: the failing one is named as it was when it failed.
+                case = ["first"]
+                with self.subTest(case=case):
+                    self.fail("first")
+                case[0] = "second"
+                with self.subTest(case=case):
+                    pass
+
+            @unittest.expectedFailure
+            def test_unexpected(self):
+                pass
+
+            def test_passes(self):
+                pass
+
+        class Loader(unittest.TestLoader):
+            def loadTestsFromName(self, name, module=None):
+                if name == "missing":
+                    return super().loadTestsFromName("absent_shard_fixture_module")
+                if name == "passing":
+                    return unittest.TestSuite([Case("test_passes")])
+                return self.loadTestsFromTestCase(Case)
+
+        def run(names):
+            stderr = io.StringIO()
+            with mock.patch.object(shards.unittest, "TestLoader", Loader), \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(stderr):
+                result = shards.run_modules(names)
+            lines = stderr.getvalue().splitlines()
+            self.assertEqual(lines[0], "", "the begin line starts after a newline")
+            begins = re.fullmatch(r"(run-python-tests\.py: unittest run [0-9a-f]{16} )begins", lines[1])
+            self.assertIsNotNone(begins, lines[1])
+            return result, lines, begins[1]
+
+        result, lines, mark = run(["case", "missing"])
+        self.assertFalse(result.wasSuccessful())
+        case = f"{__name__}.Shards.test_run_modules_prints_its_failing_test_summary.<locals>.Case"
+        err = f"{__name__}.Shards.test_run_modules_prints_its_failing_test_summary.<locals>.Err"
+        self.assertEqual(lines[-8:], [
+            "",
+            f"{mark}failing test: ERROR ImportError unittest.loader._FailedTest.absent_shard_fixture_module",
+            f"{mark}failing test: ERROR {err} {case}.test_errs",
+            f"{mark}failing test: FAIL AssertionError {case}.test_fails",
+            f"{mark}failing test: FAIL AssertionError {case}.test_reused (case=['first'])",
+            f"{mark}failing test: FAIL AssertionError {case}.test_sub (case='b\\\\nc')",
+            f"{mark}failing test: UNEXPECTED-SUCCESS - {case}.test_unexpected",
+            f"{mark}ends: 6 failing",
+        ])
+
+        result, lines, again = run(["passing"])
+        self.assertTrue(result.wasSuccessful())
+        self.assertNotEqual(again, mark, "each run has its own token")
+        self.assertEqual(lines[-2:], ["", f"{again}ends: 0 failing"])
+        self.assertFalse(any("failing test:" in line for line in lines))
+        self.assertEqual(shards._one_line("a\\b c\x1c"), "a\\\\b\\u2028c\\x1c")
+        for argv in (["--token", "0123456789abcdef", "--all"], ["--token", "0123456789ABCDEF", "--modules", "m"],
+                     ["--token", "0123", "--modules", "m"]):
+            with self.subTest(argv=argv), contextlib.redirect_stderr(io.StringIO()), \
+                    self.assertRaises(SystemExit) as exited:
+                shards.main(argv)
+            self.assertEqual(exited.exception.code, 2)
+        with mock.patch.object(shards.unittest, "TestLoader", Loader), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as given:
+            self.assertEqual(shards.main(["--token", "0123456789abcdef", "--modules", "passing"]), 0)
+        self.assertIn("run-python-tests.py: unittest run 0123456789abcdef ends: 0 failing", given.getvalue())
+
+    def test_a_shard_run_alone_prints_one_header_spelling_and_no_token(self):
+        """#1536: --shard 0/02 is shard 0/2; its header names no run (no exit record follows it)."""
+        stdout = io.StringIO()
+        with mock.patch.object(shards, "modules", return_value=["a", "b"]), \
+                mock.patch.object(shards, "resolve_cuts", return_value=["b"]), \
+                mock.patch.object(shards, "run_modules", return_value=mock.Mock(wasSuccessful=lambda: True)) as run, \
+                contextlib.redirect_stdout(stdout):
+            self.assertEqual(shards.main(["--shard", "0/02"]), 0)
+        self.assertEqual(stdout.getvalue(), "\nPython shard 0/2: 1 modules\n")
+        run.assert_called_once_with(["a"])
+
+    def test_records_start_on_a_line_of_their_own(self):
+        """#1536: a child that writes with no final newline as it starts and exits leaves its text on
+        lines of its own, and every --all record, the begin line and the summary are whole lines."""
+        with tempfile.TemporaryDirectory(prefix="python-shards-records-") as temporary:
+            root = Path(temporary)
+            (root / "scripts").mkdir()
+            shutil.copy(ROOT / "scripts/run-python-tests.py", root / "scripts")
+            (root / "lib" / "fx").mkdir(parents=True)
+            (root / "lib" / "fx" / "__init__.py").write_text("", encoding="utf-8")
+            for name in ("a", "b"):
+                (root / "lib" / "fx" / f"test_{name}.py").write_text(
+                    f"import unittest\nclass T(unittest.TestCase):\n    def test_{name}(self):\n"
+                    f"        {'self.fail()' if name == 'a' else 'pass'}\n", encoding="utf-8")
+            (root / "site").mkdir()
+            (root / "site" / "sitecustomize.py").write_text(
+                "import atexit, sys\nsys.stdout.write('banner')\nsys.stdout.flush()\n"
+                "atexit.register(lambda: (sys.stdout.write('cleanup'), sys.stdout.flush()))\n", encoding="utf-8")
+            log = root / "log"
+            with log.open("wb") as handle:
+                rc = subprocess.run(
+                    [sys.executable, "-B", str(root / "scripts/run-python-tests.py"), "--all"],
+                    stdout=handle, stderr=subprocess.STDOUT, check=False,
+                    env={**os.environ, "PYTHONPATH": str(root / "site"), "PYTHON_TEST_CUTS": "fx.test_b"},
+                ).returncode
+            lines = log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(rc, 1, lines)
+        token = r"[0-9a-f]{16}"
+        for pattern in (
+            rf"Python shard 0/2: 1 modules, run {token}", rf"run-python-tests\.py: unittest run {token} ends: 1 failing",
+            rf"run-python-tests\.py: shard 0/2 failed \(exit 1\), run {token}", rf"Python shard 1/2: 1 modules, run {token}",
+            rf"run-python-tests\.py: unittest run {token} ends: 0 failing",
+            r"run-python-tests\.py: 1 of 2 shards failed \([0-9]+\.[0-9]s\): 0/2 \(exit 1\)",
+        ):
+            self.assertEqual(sum(1 for line in lines if re.fullmatch(pattern, line)), 1, (pattern, lines))
+        self.assertEqual(sum(1 for line in lines if re.fullmatch(rf"run-python-tests\.py: unittest run {token} begins", line)), 2)
+        self.assertEqual(lines.count("banner"), 3, lines)  # the parent and two children, each a line
+        self.assertEqual(lines.count("cleanup"), 3, lines)  # the children's before the parent's records, and the parent's
+
+    def test_what_the_last_fixture_prints_lands_inside_the_run(self):
+        """#1536: stdout to a file is block-buffered, and the last module's teardown runs after
+        the last module's timing line: it is flushed before the summary, on a line of its own
+        even when it ends with no newline."""
+        with tempfile.TemporaryDirectory(prefix="python-shards-flush-") as temporary:
+            Path(temporary, "flushfx.py").write_text(
+                "import sys, unittest\n"
+                "def tearDownModule():\n    sys.stdout.write('teardown words')\n"
+                "class T(unittest.TestCase):\n    def test_a(self):\n        self.fail('x')\n",
+                encoding="utf-8",
+            )
+            log = Path(temporary, "log")
+            with log.open("wb") as handle:
+                rc = subprocess.run(
+                    [sys.executable, "-B", str(ROOT / "scripts/run-python-tests.py"), "--modules", "flushfx"],
+                    stdout=handle, stderr=subprocess.STDOUT, check=False,
+                    env={**os.environ, "PYTHONPATH": temporary},
+                ).returncode
+            lines = log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(rc, 1, lines)
+        self.assertEqual(lines[-3][:len("teardown words")], "teardown words", lines)
+        self.assertRegex(lines[-2], r"^run-python-tests\.py: unittest run [0-9a-f]{16} failing test: FAIL AssertionError flushfx\.T\.test_a$")
+        self.assertRegex(lines[-1], r"^run-python-tests\.py: unittest run [0-9a-f]{16} ends: 1 failing$")
 
     def test_single_shard(self):
         self.assertEqual(shards.select(["a", "b"], [], "0/1"), ["a", "b"])
@@ -500,9 +662,16 @@ class Shards(unittest.TestCase):
             self.assertIn("-B", cmd)
             self.assertIn("-X", cmd)
             self.assertIn("utf8", cmd)
-        self.assertIn("Python shard 0/3: 1 modules", stdout.getvalue())
-        self.assertIn("Python shard 1/3: 2 modules", stdout.getvalue())
-        self.assertIn("Python shard 2/3: 1 modules", stdout.getvalue())
+        # #1536: each shard's header names the report token its child runs under, a fresh one each.
+        tokens = [cmd[cmd.index("--token") + 1] for cmd in calls]
+        self.assertEqual(len(set(tokens)), 3)
+        for token in tokens:
+            self.assertRegex(token, r"^[0-9a-f]{16}$")
+        self.assertEqual(
+            [line for line in stdout.getvalue().splitlines() if line.startswith("Python shard ")],
+            [f"Python shard 0/3: 1 modules, run {tokens[0]}", f"Python shard 1/3: 2 modules, run {tokens[1]}",
+             f"Python shard 2/3: 1 modules, run {tokens[2]}"],
+        )
         self.assertIn("All 3 Python shards passed (4 modules, 4.5s)", stdout.getvalue())
 
         # Bad cuts refuse before spawning any child process.
@@ -530,8 +699,9 @@ class Shards(unittest.TestCase):
                 ["--modules", "b"],
                 ["--modules", "c"],
             ])
-            self.assertIn("shard 1/3 failed", stderr.getvalue())
-            self.assertIn("shard 2/3 failed", stderr.getvalue())
+            tokens = [cmd[cmd.index("--token") + 1] for cmd in calls]
+            self.assertRegex(stderr.getvalue(), rf"(?m)^run-python-tests\.py: shard 1/3 failed \(exit -?[0-9]+\), run {tokens[1]}$")
+            self.assertIn(f"run-python-tests.py: shard 2/3 failed (exit 2), run {tokens[2]}\n", stderr.getvalue())
             self.assertIn(f"2 of 3 shards failed (2.0s): 1/3 (exit {expected_rc}), 2/3 (exit 2)", stderr.getvalue())
 
         # --all and --modules reject incompatible flags and invalid module names.
