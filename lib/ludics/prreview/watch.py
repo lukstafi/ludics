@@ -1031,14 +1031,18 @@ class Watch:
         ):
             return None
         read: NudgeRead | None = None
+        now = self.clock.now()
         if state.tok == "nudged":
             # ludics#1539: a `nudged` head is nudged only when its request was an earlier head's
             # (``nudge_or_remedy``), and then held as an `expected` one is; a request standing on
-            # the head has had its grace, so nothing holds its remedy.
+            # the head has had its grace, so nothing holds its remedy. Its verdict is always the
+            # grace's, so the read that clears it -- ``end``'s final one too, whose head date may
+            # read where the loop's did not -- holds it to the head's own grace while that runs.
             read = nudge_read(self.ctx, self.pr)
             if not isinstance(read, NudgeClear):
                 return None
-        now = self.clock.now()
+            if state.age is not None and state.age < self.cfg.grace:
+                return now + self.cfg.grace - state.age
         hold = self.first_seen.get(head, now) + self.ctx.pickup
         if hold > now:
             return hold
