@@ -868,8 +868,8 @@ table, a multi-step or recovery procedure), so the brief has it state its bounda
 push, and a finding past it is rebutted or deferred. The policy is the brief's, applied by the
 worker itself, since your note lands only when a heartbeat is read (`templates/shared/landing.md`:
 from round 3 when round 1 had five or more findings, else from round 5; **silent vs loud**, a
-silent defect must-fix through round twelve and a loud one deferred to ONE follow-up issue; the
-review's own machinery the worker's to fix; from the thirteenth round with findings ship-pr's
+silent defect must-fix through round six and a loud one deferred to ONE follow-up issue; the
+review's own machinery the worker's to fix; from the seventh round with findings ship-pr's
 *When the loop ends*). What stays yours:
 - **Read the rounds on every heartbeat**, with `fleet-worker.sh prs <owner/repo> --wave <id>` for
   EACH wave repository - the PR repository (`lukstafi/ocannl-staging` for an ahrefs/ocannl wave),
@@ -881,7 +881,7 @@ review's own machinery the worker's to fix; from the thirteenth round with findi
   replaces the read. On `CONVERGE confirms due`, read the confirm thread, then steer (below) or
   merge over the checkpoint. A native worker mid-turn notifies nobody, and once review rounds are
   due a further rise alone does not wake `--until-attention`, so while it runs, heartbeat in
-  single ticks: each rise past twelve is a new event. Read its transcript's tail and send it
+  single ticks: each rise past six is a new event. Read its transcript's tail and send it
   ship-pr's cap (only its *Blocking* conditions get fixed, and a gap in a completeness claim
   narrows it, #1618).
 - **Pre-authorize merge-on-substance** when a reviewer approves only by finding nothing and the

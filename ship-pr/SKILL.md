@@ -463,7 +463,7 @@ pre-existing defects the work merely exposes. Do not turn a bounded correction i
 complete coverage, then disable working paths to make that stronger promise true. Preserve the requested behavior,
 narrow an overstated contract, and record a justified out-of-scope limitation in a focused
 follow-up with a reply linking the evidence. Apply the blocking criteria in *When the loop ends*
-after round twelve; discovering a severe existing defect does not itself meet them. In a wave,
+after round six; discovering a severe existing defect does not itself meet them. In a wave,
 surface the scope decision to the coordinator before implementing it, rather than waiting for
 the late-round threshold.
 
@@ -649,7 +649,7 @@ rollback windows, backup ordering, lock-holder identity. Each was a real silent-
 was cheap, and each spawned one or two successors in the next round. The reviewer approved at
 round 23, four hours in, most of them spent hardening concurrency paths a single coordinator per
 fleet never exercises. A long review is welcome when it makes the code better, and the loop has
-no round limit. The first twelve rounds give worthwhile improvements a generous exploration
+no round limit. The first six rounds give worthwhile improvements a generous exploration
 budget, not an obligation to implement every suggestion or proof that all defects have been found.
 After that, distinguish work worth doing from work required before this PR lands. The loop has
 two exits, and deferred improvements remain recorded for follow-up.
@@ -660,11 +660,11 @@ rebutted with evidence — the code path that makes it unreachable, the invarian
 harmless, the design boundary that puts it out of scope — is *closed*, not deferred. When every
 finding in a round is closed that way, the loop is over: reply in each thread, and merge. There is
 no push, so the reviewer gets no further turn; the judgement is yours, and the threads are its
-audit trail. So a rebuttal is about the code and never about the budget — "this is round 11" is
+audit trail. So a rebuttal is about the code and never about the budget — "this is round 5" is
 not a reason a finding is wrong — and it cites what it rests on, so the maintainer can check it
 after the merge.
 
-**From the thirteenth round with findings on, only blocking findings are fixed.** Every other
+**From the seventh round with findings on, only blocking findings are fixed.** Every other
 finding is handed to ONE follow-up issue for the whole residual set — never one issue per finding
 — and its thread answered with the deferral. The loop then ends the first time a round yields
 nothing to push: every finding rebutted or deferred, reply in each thread, and merge. Read the
@@ -678,7 +678,7 @@ round it is in:
 It counts bursts of the reviewer's reviews — a round's reviews land within seconds of each other,
 and a new round starts on a different head or after a gap (`SHIP_PR_ROUND_GAP`, 15 min) since the
 previous review, so a re-requested round on the same head counts on its own. It exits 1 past the
-threshold (`SHIP_PR_ROUND_THRESHOLD`, 12) and enforces nothing: the threshold is a policy, and the
+threshold (`SHIP_PR_ROUND_THRESHOLD`, 6) and enforces nothing: the threshold is a policy, and the
 merge is still the build gate's to allow.
 
 A program reads the machine-readable trailer, never the reworded prose (ludics-lite#423).
@@ -694,7 +694,7 @@ A `watch` that ends on reviewer activity puts `watch-rounds: from=<b> to=<n> thr
 just above its watermark: the window opened rounds b+1 to n, or none when n ≤ b.
 `fleet-worker.sh prs` reads a missing or malformed trailer as unknown, never as green.
 
-*Blocking* after round twelve requires one of these conditions:
+*Blocking* after round six requires one of these conditions:
 
 - The PR introduces or materially worsens a defect that materially prevents the intended use,
   causes a consequential regression in supported behavior, or creates a substantial risk of data
@@ -715,7 +715,7 @@ gets a bug report, not a merge block. Record it in the residual issue, or link i
 and explain it in the thread.
 Other valid findings are deferred too, including silent defects and defects in machinery an earlier review round added,
 unless they meet the conditions above. This narrows issue-wave's silent-vs-loud policy after
-round twelve; being quiet or review-requested does not itself make a defect blocking.
+round six; being quiet or review-requested does not itself make a defect blocking.
 
 Findings past the threshold have a recognisable shape: their subject exists
 only because an earlier round asked for it — the lock added in round

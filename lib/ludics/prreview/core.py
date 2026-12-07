@@ -101,7 +101,7 @@ _NATURAL = re.compile(r"0|[1-9][0-9]*")
 
 
 def load_config(env: Mapping[str, str]) -> Config:
-    threshold_text = _env(env, "SHIP_PR_ROUND_THRESHOLD", "12")
+    threshold_text = _env(env, "SHIP_PR_ROUND_THRESHOLD", "6")
     # A typo ("12x") must not read as `off`: anything but a number or the literal `off` is a
     # usage error. The shell's pattern admits `0` and numbers without a leading zero.
     if threshold_text == "off":

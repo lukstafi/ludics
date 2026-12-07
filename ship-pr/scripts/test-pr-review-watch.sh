@@ -623,13 +623,13 @@ test_the_ending_line_names_the_round() {
   run_watch 0,0,500
   assert_eq "$WATCH_RC" 0 "the round ends the wait"
   assert_contains "$WATCH_ERR" \
-    "ending the wait on review id=600 state=COMMENTED commit=${H2:0:7} by ${REVIEWER}[bot] — this window opened round 3 of 12" \
+    "ending the wait on review id=600 state=COMMENTED commit=${H2:0:7} by ${REVIEWER}[bot] — this window opened round 3 of 6" \
     "the exit line carries the round as \`rounds\` counts it, against the threshold"
-  assert_contains "$(cmd_rounds 7 || :)" "review rounds with findings: 3 of 12" \
+  assert_contains "$(cmd_rounds 7 || :)" "review rounds with findings: 3 of 6" \
     "the same count \`rounds\` reports"
   # The same window as a machine-readable trailer on stdout (ludics-lite#423, part 1), just above
   # the watermark, which stays the last line.
-  assert_eq "$(tail -n 2 <<<"$WATCH_OUT" | head -n 1)" "watch-rounds: from=2 to=3 threshold=12" \
+  assert_eq "$(tail -n 2 <<<"$WATCH_OUT" | head -n 1)" "watch-rounds: from=2 to=3 threshold=6" \
     "the trailer carries the window's counts and the threshold"
   assert_contains "$(tail -n 1 <<<"$WATCH_OUT")" "watermark: " "and the watermark is still last"
   # Past the threshold the line says what that means, where the caller is about to act on it.
@@ -662,14 +662,14 @@ test_the_ending_line_claims_only_the_rounds_the_window_opened() {
   schedule reviews 1 "[$(review 400 "$H1" 2026-09-01T00:00:00Z),$(review 500 "$H2" 2026-09-01T01:00:00Z),$(
     review 600 "$H2" 2026-09-01T01:30:00Z),$(review 601 "$H2" 2026-09-01T01:30:05Z)]"
   run_watch 0,0,0
-  assert_contains "$WATCH_ERR" "— this window opened rounds 1–3 of 12" \
+  assert_contains "$WATCH_ERR" "— this window opened rounds 1–3 of 6" \
     "a backlog names the span, not the last round against the first item"
-  assert_contains "$WATCH_OUT" "watch-rounds: from=0 to=3 threshold=12" "and the trailer the same span"
+  assert_contains "$WATCH_OUT" "watch-rounds: from=0 to=3 threshold=6" "and the trailer the same span"
   run_watch 0,0,600
   assert_contains "$WATCH_ERR" "ending the wait on review id=601" "the burst's tail still ends the wait"
-  assert_contains "$WATCH_ERR" "— this window opened no round; rounds with findings: 3 of 12" \
+  assert_contains "$WATCH_ERR" "— this window opened no round; rounds with findings: 3 of 6" \
     "the tail of round 3 is not round 4, nor round 3 claimed again as new"
-  assert_contains "$WATCH_OUT" "watch-rounds: from=3 to=3 threshold=12" "a window that opened none: from = to"
+  assert_contains "$WATCH_OUT" "watch-rounds: from=3 to=3 threshold=6" "a window that opened none: from = to"
   # A tail past the threshold is still past it: its findings are blocking-only too (review of
   # #434, round 4).
   ROUND_THRESHOLD=2
@@ -677,7 +677,7 @@ test_the_ending_line_claims_only_the_rounds_the_window_opened() {
   assert_contains "$WATCH_ERR" \
     "— this window opened no round; rounds with findings: 3 of 2, PAST the threshold: blocking-only from here" \
     "the tail of an over-threshold round keeps the warning"
-  ROUND_THRESHOLD=12
+  ROUND_THRESHOLD=6
   # The tail of round 3 AND a new round 4 in one window (review of #434, round 2): the named item
   # is the tail, so the line speaks of what the window opened, not of the item's round.
   schedule reviews 1 "[$(review 400 "$H1" 2026-09-01T00:00:00Z),$(review 500 "$H2" 2026-09-01T01:00:00Z),$(
@@ -685,7 +685,7 @@ test_the_ending_line_claims_only_the_rounds_the_window_opened() {
     review 700 "$H2" 2026-09-01T02:30:00Z)]"
   run_watch 0,0,600
   assert_contains "$WATCH_ERR" \
-    "ending the wait on review id=601 state=COMMENTED commit=${H2:0:7} by ${REVIEWER}[bot] (+1 more about this head) — this window opened round 4 of 12" \
+    "ending the wait on review id=601 state=COMMENTED commit=${H2:0:7} by ${REVIEWER}[bot] (+1 more about this head) — this window opened round 4 of 6" \
     "the window opened round 4; review 601 is not claimed to be it"
 }
 
@@ -699,9 +699,9 @@ test_the_round_span_is_the_whole_watch() {
   run_watch 0,0,0 1 10
   assert_eq "$(poll_rounds)" 2 "the round about the head lands on the second poll"
   assert_contains "$WATCH_ERR" "ending the wait on review id=500" "and ends the wait"
-  assert_contains "$WATCH_ERR" "— this window opened rounds 1–2 of 12" \
+  assert_contains "$WATCH_ERR" "— this window opened rounds 1–2 of 6" \
     "the span is counted from the watermark the watch started with"
-  assert_contains "$WATCH_OUT" "watch-rounds: from=0 to=2 threshold=12" "and so is the trailer's"
+  assert_contains "$WATCH_OUT" "watch-rounds: from=0 to=2 threshold=6" "and so is the trailer's"
 }
 
 # The label reads no feed of its own inside a round (review of #434, round 2): both counts take the
@@ -712,7 +712,7 @@ test_the_round_label_costs_no_request() {
   schedule reviews 1 "[$(review 500 "$H2" 2026-09-01T01:00:00Z ' '),$(review 600 "$H2" 2026-09-01T01:30:00Z ' ')]"
   schedule review_comments 1 "[$(inline_comment 900 "$H2" "$H2")]"
   run_watch 0,0,500
-  assert_contains "$WATCH_ERR" "— this window opened round 2 of 12" "the empty-bodied reviews are rounds"
+  assert_contains "$WATCH_ERR" "— this window opened round 2 of 6" "the empty-bodied reviews are rounds"
   # ONE read of review 500's comments, and the watch cannot do without it: the round's state read
   # (the poll reads only NEW reviews' own comments, 600's, and the opening state saw an empty feed —
   # the schedule starts at round 1). The label's two counts add none: nothing re-reads it after.
@@ -774,7 +774,7 @@ test_the_missing_environment_draws_the_nudge_in_the_window_that_sees_it() {
   assert_eq "$(nudges_posted)" 0 "nothing is posted over a failure the state does not read"
   assert_contains "$WATCH_OUT" "--- summary id=100 commit=-" "the comment is the activity the wait ends on"
   assert_contains "$WATCH_ERR" "status: review EXPECTED" "unattributed, the state is the ordinary one"
-  assert_contains "$WATCH_ERR" "— this window opened no round; rounds with findings: 0 of 12" \
+  assert_contains "$WATCH_ERR" "— this window opened no round; rounds with findings: 0 of 6" \
     "and the count, not the state, decides that no round was opened"
   assert_not_contains "$WATCH_ERR" "— round 0" "never an impossible round zero"
 }
@@ -826,7 +826,7 @@ test_the_missing_environment_under_a_standing_thumb_posts_nothing() {
 # The same reply posted INTO a review thread (ludics-lite#472), as #465 saw it: a thread reply that
 # quoted the nudge summoned the connector, which answered in the thread (inline comment 4138519259,
 # an empty-bodied COMMENTED review on the head). The window still ends on it, since it is new
-# activity about the head, but its line must not number it: #465's said "opened round 5 of 12".
+# activity about the head, but its line must not number it: #465's said "opened round 5 of 6".
 # The control is the same envelope carrying a finding, which does open the next round.
 test_the_connector_thread_reply_opens_no_round() {
   local env_body='To use Codex here, [create an environment for this repo](https://chatgpt.com/codex/cloud/settings/environments).'
@@ -836,16 +836,16 @@ test_the_connector_thread_reply_opens_no_round() {
   schedule review_comments 1 "[$(inline_comment 4138519259 "$H2" "$H2" "$env_body" a.sh 3 '' '{"in_reply_to_id":900}')]"
   run_watch 0,0,500
   assert_eq "$WATCH_RC" 0 "the reply is new activity about the head"
-  assert_contains "$WATCH_ERR" "— this window opened no round; rounds with findings: 1 of 12" \
+  assert_contains "$WATCH_ERR" "— this window opened no round; rounds with findings: 1 of 6" \
     "the connector's thread reply is not numbered as a round"
-  assert_contains "$WATCH_OUT" "watch-rounds: from=1 to=1 threshold=12" "nor counted in the trailer"
+  assert_contains "$WATCH_OUT" "watch-rounds: from=1 to=1 threshold=6" "nor counted in the trailer"
   reset_fixture
   schedule reviews 1 "[$(review 500 "$H1" 2026-09-01T00:00:00Z),$(review 600 "$H2" 2026-09-01T01:00:00Z ' ')]"
   schedule inline 1 "[$(inline_comment 901 "$H2" "$H2" 'a finding')]"
   schedule review_comments 1 "[$(inline_comment 901 "$H2" "$H2" 'a finding')]"
   run_watch 0,0,500
-  assert_contains "$WATCH_ERR" "— this window opened round 2 of 12" "a finding in the envelope is a round"
-  assert_contains "$WATCH_OUT" "watch-rounds: from=1 to=2 threshold=12" "and the trailer counts it"
+  assert_contains "$WATCH_ERR" "— this window opened round 2 of 6" "a finding in the envelope is a round"
+  assert_contains "$WATCH_OUT" "watch-rounds: from=1 to=2 threshold=6" "and the trailer counts it"
 }
 
 # The two silences a log could not tell apart: a window in which the reviewer said nothing about

@@ -472,7 +472,7 @@
 #      SHIP_PR_STALE_BASE=commits behind the base at which `merge` warns loudly (20; `off`
 #      silences the commit-count warning). A nonempty file overlap still warns at any count; no
 #      base-drift warning blocks the merge. SHIP_PR_ROUND_THRESHOLD=review rounds with findings
-#      after which only BLOCKING findings are fixed and the rest go to one follow-up issue (12;
+#      after which only BLOCKING findings are fixed and the rest go to one follow-up issue (6;
 #      ship-pr's "When the loop ends" — `rounds` and `status` report the count against it,
 #      nothing here enforces it; `off` reports the count alone; anything else is refused).
 #      SHIP_PR_ROUND_GAP=seconds between two of the reviewer's reviews on the same head beyond
@@ -492,7 +492,7 @@ REPO="${REPO:-}"
 # --repo from a session's REPO= (#1526: base reads a lone slashed word by it).
 REPO_FLAG=""
 REVIEWER="${REVIEWER:-chatgpt-codex-connector}"
-ROUND_THRESHOLD="${SHIP_PR_ROUND_THRESHOLD:-12}"
+ROUND_THRESHOLD="${SHIP_PR_ROUND_THRESHOLD:-6}"
 # Reviews of one round land within seconds of each other; a re-requested round on the SAME head
 # lands minutes or hours later. This gap is what tells them apart (seconds).
 ROUND_GAP="${SHIP_PR_ROUND_GAP:-900}"
