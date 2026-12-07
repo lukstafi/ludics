@@ -54,25 +54,37 @@ a number too large for a float, ``1e400``, reads as infinity and is refused; a n
 to decode or encode is refused). The scores, lists and ``why`` are not read: they are the human
 reading's. Anything else is no verdict, the answer kept in ``answer.txt``.
 
-WHAT IT WRITES, AND THE STALE-OUTPUT BOUNDARY. Each pair's outputs go to ``<out>/<family>/<PAIR>/``:
-``inputs.sha256`` (the pair's four files' digest, ``inputs_digest``), ``prompt.md``, ``run.out``
-and ``run.err`` (the judge's streams), ``answer.txt`` and, last and atomically, ``verdict.json``
-(the verdict object, JSON-escaped), written only for a verdict. A judge runs only into a pair
-directory that is absent or empty, so nothing an earlier run left can be read as this run's, and
-this verb removes nothing, ever. A pair directory whose ``verdict.json`` reads as a verdict for
-it (the check above) and whose ``inputs.sha256`` matches its files is skipped as judged. Any other
-pair path that is not an empty directory (a failed run's outputs, a verdict of another export's
-P01, an unblinding key put there, a link) is left whole and counted without a verdict, named;
-judging that pair again is the operator's call: remove its directory. Codex's ``-o`` goes to a
-fresh temporary directory, never under ``--out``. Neither ``--out`` nor ``<out>/<family>`` may
-overlap ``--pairs`` in either direction, decided by ``waveabpairs.is_inside`` (links resolved,
-filesystem identity, casefolded on a case-insensitive volume), so no judge output reaches the
-pairs. One run per family directory at a time (a ``flock`` on ``<out>/<family>/.lock``, taken
-without waiting). What this does not stop: a judge that reads another family's verdicts or
-the key against the prompt's blind rules (ab-judging.md's blinding residual), and a gemini judge's
-writes outside its clone (agy has no working sandbox, agy.py's header). A SIGTERM during a turn
-unwinds only once that judge exits: ``proc.run_tool`` kills a judge's process group on its
-timeout, not on its caller's signal.
+WHAT IT WRITES. Each pair's outputs go to ``<out>/<family>/<PAIR>/``: ``inputs.sha256`` (the
+pair's four files' digest, ``inputs_digest``), ``prompt.md``, ``run.out`` and ``run.err`` (the
+judge's streams), ``answer.txt`` and, last, ``verdict.json`` (the verdict object, JSON-escaped),
+written only for a verdict. A judge runs only into a pair directory that is absent or empty. A pair
+directory whose ``verdict.json`` reads as a verdict for it (the check above) and whose
+``inputs.sha256`` matches its files is skipped as judged. Any other pair path that is not an empty
+directory (a failed run's outputs, a verdict of another export's P01, an unblinding key put there,
+a link, one this user cannot read) is left whole and counted without a verdict, named; judging that
+pair again is the operator's call: a fresh ``--out``, or the directory removed by hand. Codex's
+``-o`` goes to a fresh temporary directory, never under ``--out``. Neither ``--out`` nor
+``<out>/<family>`` may overlap ``--pairs`` in either direction, decided by
+``waveabpairs.is_inside`` (links resolved, filesystem identity, casefolded on a case-insensitive
+volume). One run per family directory at a time (a ``flock`` on ``<out>/<family>/.lock``, taken
+without waiting).
+
+THE OUTPUT BOUNDARY, a closed list. The verb guarantees exactly these three:
+  1. NO-REPLACE PUBLICATION. Every file is published by ``publish``: written whole to a fresh
+     temporary file beside it, then ``os.link``-ed to its name, which fails when the name exists.
+     No file the verb did not just create is ever replaced, a file another writer puts there while
+     a judge runs included; such a collision is that pair's NO VERDICT.
+  2. PER-PAIR CONTAINMENT. A filesystem error (``OSError``, ``UnicodeError``) while inspecting or
+     judging a pair, and any provider failure (an exit, a timeout, no answer, an answer that is no
+     verdict, a ``RecursionError``), is that pair's NO VERDICT; the next pair still runs.
+  3. NO DELETION. The verb removes nothing under ``--out`` but its own temporary files.
+It does not guard against: other writers beyond no-replace publication (one that edits or removes a
+file already published, or races ``inputs.sha256`` against a later run's skip); operator-hostile
+paths in fixtures or arguments; a judge that reads another family's verdicts or the key against
+the prompt's blind rules (ab-judging.md's blinding residual); a gemini judge's writes outside its
+clone (agy has no working sandbox, agy.py's header); and a SIGTERM during a turn, which unwinds
+only once that judge exits (``proc.run_tool`` kills a judge's process group on its timeout, not on
+its caller's signal).
 
 Exit: 0 every selected pair holds a verdict; 3 some do not (each named, with why); 1 refused, no
 judge run (a manifest, pair file, checkout, template or CLI missing, ``--out`` overlapping ``--pairs``,
@@ -99,7 +111,7 @@ from ludics.fleetworker.identity import die
 from ludics.fleetworker.transport import err
 from ludics.fleetworker.wave import REPOSITORY, REVIEW_KINDS, REVIEW_NAME
 from ludics.fleetworker.waveabpairs import is_inside
-from ludics.fleetworker.wavebrief import Part, render, write_atomically
+from ludics.fleetworker.wavebrief import Part, render
 from ludics.fleetworker.waveprep import TEMPLATES
 from ludics.fleetworker.wavereview import codex_argv, final_message
 
@@ -297,33 +309,48 @@ def judge_place(opts: Options, pair: Pair, head: str) -> Generator[tuple[str, st
         shutil.rmtree(parent, ignore_errors=True)
 
 
+def publish(path: str, text: str) -> None:
+    """``text`` at ``path``, which must not exist (THE OUTPUT BOUNDARY, 1): a fresh temporary file
+    beside it, linked to the name, which ``os.link`` refuses to replace."""
+    descriptor, temporary = tempfile.mkstemp(prefix=".wave-ab-judge-", dir=os.path.dirname(path))
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8", errors="surrogateescape") as f:
+            f.write(text)
+        try:
+            os.link(temporary, path)
+        except FileExistsError:
+            raise OSError(f"{path} appeared while the judge ran, and is left whole") from None
+    finally:
+        os.unlink(temporary)
+
+
 def judge(opts: Options, part: Part, pair: Pair, where: str, head: str) -> str:
     """One pair's judge into ``where``, absent or empty: "" when it wrote a verdict, else why not."""
     try:
         os.makedirs(where, exist_ok=True)
-        write_atomically(os.path.join(where, INPUTS), inputs_digest(pair) + "\n")
+        publish(os.path.join(where, INPUTS), inputs_digest(pair) + "\n")
         with judge_place(opts, pair, head) as (checkout, pair_dir, answer):
             prompt = render([part], {"REPO": pair.repository, "CHECKOUT": checkout, "DIR": pair_dir, "PAIR": pair.id})
             if isinstance(prompt, list):
                 return "the prompt does not render: " + "; ".join(prompt)
-            write_atomically(os.path.join(where, "prompt.md"), prompt)
+            publish(os.path.join(where, "prompt.md"), prompt)
             if opts.family == "gemini" and agy.size(prompt) > agy.MESSAGE_BOUND:
                 return f"the prompt is {agy.size(prompt)} bytes, past agy's one-message bound ({agy.MESSAGE_BOUND})"
             tool, argv, env = invocation(opts, checkout, pair_dir, answer)
             stdin = agy.message(prompt) if opts.family == "gemini" else prompt.encode("utf-8", "surrogateescape")
             done = proc.run_tool(tool, argv, cwd=checkout, stdin=stdin, env=env, timeout=opts.timeout)
-            write_atomically(os.path.join(where, "run.out"), done.stdout)
-            write_atomically(os.path.join(where, "run.err"), done.stderr)
+            publish(os.path.join(where, "run.out"), done.stdout)
+            publish(os.path.join(where, "run.err"), done.stderr)
             if done.rc != 0:
                 return f"{tool} exited {done.rc} ({done.stderr.strip()[-200:]})"
             text, why = answer_of(opts.family, done.stdout, answer)
             if not text:
                 return f"{tool} gave no answer: {why}"
-            write_atomically(os.path.join(where, "answer.txt"), text)
+            publish(os.path.join(where, "answer.txt"), text)
             verdict, why = read_verdict(text, pair.id)
             if verdict is None:
                 return why
-            write_atomically(os.path.join(where, VERDICT), verdict)
+            publish(os.path.join(where, VERDICT), verdict)
             return ""
     except (OSError, UnicodeError, RecursionError) as exc:
         return f"{type(exc).__name__}: {str(exc)[:300]}"
@@ -341,21 +368,27 @@ def inputs_digest(pair: Pair) -> str:
 
 
 def standing(where: str, pair: Pair) -> str:
-    """What ``where`` holds for ``pair`` (THE STALE-OUTPUT BOUNDARY): "" (nothing, or an empty
-    directory: judge it), ``judged`` (a verdict that reads, of these inputs), or why it is left whole."""
+    """What ``where`` holds for ``pair`` (WHAT IT WRITES): "" (nothing, or an empty directory: judge
+    it), ``judged`` (a verdict that reads, of these inputs), or why it is left whole."""
+    try:
+        return _standing(where, pair)
+    except (OSError, UnicodeError) as exc:
+        return f"{where} could not be read ({type(exc).__name__}: {str(exc)[:200]})"
+
+
+def _standing(where: str, pair: Pair) -> str:
     if not os.path.lexists(where):
         return ""
     if os.path.islink(where) or not os.path.isdir(where):
         return f"{where} is no directory"
     if not os.listdir(where):
         return ""
-    try:
-        with open(os.path.join(where, VERDICT), encoding="utf-8") as f:
-            saved = f.read()
-        with open(os.path.join(where, INPUTS), encoding="utf-8") as f:
-            recorded = f.read().strip()
-    except (OSError, UnicodeError):
+    if not (os.path.isfile(os.path.join(where, VERDICT)) and os.path.isfile(os.path.join(where, INPUTS))):
         return f"{where} holds no verdict of this run's making"
+    with open(os.path.join(where, VERDICT), encoding="utf-8") as f:
+        saved = f.read()
+    with open(os.path.join(where, INPUTS), encoding="utf-8") as f:
+        recorded = f.read().strip()
     if read_verdict(saved, pair.id)[0] is None:
         return f"{where} holds a verdict.json that does not read as {pair.id}'s"
     if recorded != inputs_digest(pair):
@@ -438,17 +471,18 @@ def cmd_ab_judge(_cfg: Config, args: list[str]) -> int:
             where = os.path.join(family_dir, pair.id)
             state = standing(where, pair)
             if state == "judged":
-                print(f"WAVE AB JUDGE {opts.family} {pair.id}: already judged ({where}/{VERDICT}); remove the directory to judge it anew")
+                print(f"WAVE AB JUDGE {opts.family} {pair.id}: already judged ({where}/{VERDICT}); a fresh --out judges it anew")
                 kept += 1
                 continue
             if state:
-                print(f"WAVE AB JUDGE {opts.family} {pair.id}: NO VERDICT: {state}; it is left whole: remove it to judge"
-                      " this pair again")
+                print(f"WAVE AB JUDGE {opts.family} {pair.id}: NO VERDICT: {state}; it is left whole: judge this pair into"
+                      " a fresh --out, or remove it by hand once nothing in it is needed")
                 without.append(pair.id)
                 continue
             why = judge(opts, part, pair, where, head)
             if why:
-                print(f"WAVE AB JUDGE {opts.family} {pair.id}: NO VERDICT: {why}; its outputs are in {where}")
+                print(f"WAVE AB JUDGE {opts.family} {pair.id}: NO VERDICT: {why}; its outputs are in {where}, left whole:"
+                      " judge this pair into a fresh --out")
                 without.append(pair.id)
             else:
                 print(f"WAVE AB JUDGE {opts.family} {pair.id}: judged ({where}/{VERDICT})")

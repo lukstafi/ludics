@@ -21,9 +21,13 @@ from ludics.fleetworker.config import load_config
 CHECKOUT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 SCRIPT = os.path.join(CHECKOUT, "issue-wave", "scripts", "fleet-worker.sh")
 
-# A judge CLI that records each run and answers it. It records its argv, cwd, stdin and environment,
-# and opens each pair file through the whole path field of the prompt's two input lines (agy's prompt
-# is a stream-json message), so a wrong DIR, a wrong name or a swapped file shows. It answers from <name>.answer.json (rc, stdout, stderr, and
+# A judge CLI that records each run and answers it. It records its argv, cwd, stdin and environment.
+# It matches the template's two input lines for the DIR it expects as literal strings in its prompt
+# (agy's is a stream-json message), then opens the four paths and records their contents, so a wrong
+# DIR, a wrong file name or a swapped file shows; a line it cannot find fails the run. The expected
+# DIR is <pairs>/<PAIR> (expect.json, the test's) for codex and claude, and the copy beside agy's
+# clone, <cwd>/../<PAIR>, for agy. With "plant", it writes a file before it answers: another writer
+# while the judge runs. It answers from <name>.answer.json (rc, stdout, stderr, and
 # with "o" the text written to codex's -o file), or with "by_pair" from the entry of the pair its
 # prompt names.
 FAKE = """\
@@ -34,22 +38,29 @@ argv = sys.argv[1:]
 data = sys.stdin.buffer.read().decode("utf-8", "surrogateescape")
 prompt = json.loads(data)["message"]["content"] if name == "agy" else data
 cwd = os.getcwd()
-inputs, dirs = {}, set()
-for line in prompt.split("\\n"):  # the template's two input lines: "- <path> and <path> : <what>"
-    if not line.startswith("- ") or " : " not in line:
-        continue
-    for path in line[2:].split(" : ", 1)[0].split(" and "):
-        dirs.add(os.path.dirname(path))
-        with open(path, encoding="utf-8") as fh:  # verbatim: a path the judge cannot open fails the run
-            inputs[os.path.basename(path)] = fh.read()
+pid = re.search(r'"pair":"(P[0-9]+)"', prompt).group(1)
+with open(os.path.join(here, "expect.json"), encoding="utf-8") as f:
+    pairs = json.load(f)["pairs"]
+d = os.path.join(os.path.dirname(cwd), pid) if name == "agy" else os.path.join(pairs, pid)
+inputs, dirs = {}, [d]
+for a_name, b_name in (("A-task.md", "A.diff"), ("B-task.md", "B.diff")):
+    line = f"- {d}/{a_name} and {d}/{b_name} : "
+    if line not in prompt:
+        sys.exit(f"fake {name}: the prompt has no input line {line!r}")
+    for f_name in (a_name, b_name):
+        with open(os.path.join(d, f_name), encoding="utf-8") as fh:
+            inputs[f_name] = fh.read()
 seen = {"argv": argv, "cwd": cwd, "stdin": data, "git_dir": os.environ.get("GIT_DIR"),
-        "marked": os.path.exists(os.path.join(cwd, ".git", "ludics-clone")), "inputs": inputs, "dirs": sorted(dirs)}
+        "marked": os.path.exists(os.path.join(cwd, ".git", "ludics-clone")), "inputs": inputs, "dirs": dirs}
 with open(os.path.join(here, name + ".calls.jsonl"), "a", encoding="utf-8") as log:
     log.write(json.dumps(seen) + "\\n")
 with open(os.path.join(here, name + ".answer.json"), encoding="utf-8") as f:
     a = json.load(f)
 if "by_pair" in a:
-    a = a["by_pair"][re.search(r'"pair":"(P[0-9]+)"', prompt).group(1)]
+    a = a["by_pair"][pid]
+if a.get("plant"):
+    with open(a["plant"]["path"], "x", encoding="utf-8") as out:
+        out.write(a["plant"]["text"])
 if a.get("o") is not None and "-o" in argv:
     with open(argv[argv.index("-o") + 1], "w", encoding="utf-8") as out:
         out.write(a["o"])
@@ -79,12 +90,12 @@ def git(cwd: str, *args: str) -> str:
 
 class JudgeBase(unittest.TestCase):
     def setUp(self) -> None:
-        # A space in every path (the fixture root, and the verb's own temporary directories): the
-        # rendered paths must reach a judge whole.
-        self.root = os.path.realpath(tempfile.mkdtemp(prefix="ludics waveabjudge test."))
-        self.scratch = os.path.join(self.root, "judge scratch")
+        # " and " and " : " in the pairs' and the verb's temporary directories' paths, a space in every
+        # path: the rendered paths must reach a judge whole (PATH, which a ":" splits, stays clear of it).
+        self.root = os.path.realpath(tempfile.mkdtemp(prefix="ludics waveabjudge and test."))
+        self.scratch = os.path.join(self.root, "judge scratch and : more")
         os.makedirs(self.scratch)
-        self.pairs = os.path.join(self.root, "pairs")
+        self.pairs = os.path.join(self.root, "pairs and : more")
         self.out = os.path.join(self.root, "judges")
         self.co = os.path.join(self.root, "co")
         self.bin = os.path.join(self.root, "bin")
@@ -97,6 +108,8 @@ class JudgeBase(unittest.TestCase):
         git(self.co, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "base")
         git(self.co, "remote", "add", "origin", "https://example.invalid/o/p.git")
         self.write_pairs({"P01": "o/p", "P02": "o/p"})
+        with open(os.path.join(self.bin, "expect.json"), "w", encoding="utf-8") as f:
+            json.dump({"pairs": self.pairs}, f)
         for tool in ("codex", "claude", "agy"):
             path = os.path.join(self.bin, tool)
             with open(path, "w", encoding="utf-8") as f:
@@ -213,7 +226,9 @@ class TestJudges(JudgeBase):
             with self.subTest(family=family), mock.patch.object(waveabjudge, "TEMPLATES", templates):
                 rc, out, _ = self.run_judge(family, "--pair", "P01")
                 self.assertEqual(rc, 3, out)
-                self.assertIn("B.diff.bak", out)
+                self.assertIn("the prompt has no input line", self.read(self.pair_out(family, "P01", "run.err")))
+                self.assertIn("B.diff.bak", self.read(self.pair_out(family, "P01", "prompt.md")))
+                shutil.rmtree(os.path.join(self.out, family))
 
     def test_claude_error_result_is_no_verdict(self) -> None:
         self.answer("claude", stdout=json.dumps({"is_error": True, "result": json.dumps(verdict())}))
@@ -256,7 +271,7 @@ class TestStaleOutput(JudgeBase):
 
     def assert_left_whole(self, where: str, before: dict[str, str], out: str, why: str) -> None:
         self.assertIn(why, out)
-        self.assertIn("it is left whole: remove it to judge this pair again", out)
+        self.assertIn("it is left whole: judge this pair into a fresh --out", out)
         self.assertEqual({n: self.read(os.path.join(where, n)) for n in os.listdir(where)}, before, "nothing is removed or rewritten")
 
     def contents(self, where: str) -> dict[str, str]:
@@ -315,6 +330,39 @@ class TestStaleOutput(JudgeBase):
                 self.assertEqual(os.listdir(where), [name])
                 with open(os.path.join(where, name), "rb") as f:
                     self.assertEqual(f.read(), b'{"seed": 1, "pairs": []}\n')
+
+    def test_a_key_another_writer_puts_there_while_the_judge_runs_is_never_replaced(self) -> None:
+        where = os.path.join(self.out, "codex", "P01")
+        key = os.path.join(where, "answer.txt")
+        self.answer("codex", by_pair={"P01": {"o": json.dumps(verdict("P01")), "plant": {"path": key, "text": '{"seed": 7}\n'}},
+                                      "P02": {"o": json.dumps(verdict("P02"))}})
+        rc, out, _ = self.run_judge("codex")
+        self.assertEqual(rc, 3, out)
+        self.assertIn(f"P01: NO VERDICT: OSError: {key} appeared while the judge ran, and is left whole", out)
+        self.assertIn("judge this pair into a fresh --out", out)
+        self.assertIn("P02: judged", out)
+        self.assertEqual(self.read(key), '{"seed": 7}\n')
+        self.assertFalse(os.path.exists(os.path.join(where, "verdict.json")))
+        self.assertEqual(sorted(os.listdir(where)), ["answer.txt", "inputs.sha256", "prompt.md", "run.err", "run.out"],
+                         "no temporary file is left")
+
+    def test_an_unreadable_pair_directory_is_one_pair_and_left_whole(self) -> None:
+        if os.geteuid() == 0:
+            self.skipTest("root reads every directory")
+        where = os.path.join(self.out, "codex", "P01")
+        os.makedirs(where)
+        with open(os.path.join(where, "key.json"), "w", encoding="utf-8") as f:
+            f.write("{}\n")
+        os.chmod(where, 0o311)  # searchable and writable, not listable
+        try:
+            self.answer("codex", o=json.dumps(verdict("P02")))
+            rc, out, err = self.run_judge("codex")
+        finally:
+            os.chmod(where, 0o755)
+        self.assertEqual(rc, 3, out + err)
+        self.assertIn(f"P01: NO VERDICT: {where} could not be read (PermissionError", out)
+        self.assertIn("P02: judged", out)
+        self.assertEqual(os.listdir(where), ["key.json"])
 
     def test_a_pair_path_that_is_no_directory_is_left_whole(self) -> None:
         os.makedirs(os.path.join(self.out, "codex"))
@@ -400,7 +448,7 @@ class TestRefusals(JudgeBase):
         self.assertEqual((rc, "overlaps --pairs" in err), (1, True), "--out holding --pairs is refused too")
         # On a case-insensitive volume, --out spelled in another case inside --pairs is inside it.
         if waveabpairs.dir_is_case_insensitive(self.root):
-            rc, _, err = self.run_judge("codex", out=os.path.join(self.root, "PAIRS", "judges"))
+            rc, _, err = self.run_judge("codex", out=os.path.join(self.root, "PAIRS AND : MORE", "judges"))
             self.assertEqual((rc, "overlaps --pairs" in err), (1, True), err)
         for name, text in self.fixture("P01").items():
             self.assertEqual(self.read(os.path.join(self.pairs, "P01", name)), text)
