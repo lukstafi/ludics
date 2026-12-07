@@ -22,7 +22,7 @@ to `@@MAIN@@`.
   (ship-pr's *How stale the base has grown*). A rebase of a branch already pushed (for a leg before
   opening, or on `CONFLICTS` after) goes up as `git push --force-with-lease=@@BR@@:<the SHA you last
   pushed> origin @@BR@@`: your own branch only, never `--force`, `-f`, a bare lease or a `+`
-  refspec. Claude Code's auto mode allows this push on a `claude/w*` branch only. Where you know
+  refspec. Use this push only on your own `claude/w*` branch. Where you know
   before the rebase that the push is unavailable (a branch outside `claude/w*`, an adopted PR's
   branch), merge `origin/@@MAIN@@` instead of rebasing. If the push is first refused after a rebase,
   leave HEAD as it is, push nothing else, and end your turn reporting the SHA you hold, the push you
