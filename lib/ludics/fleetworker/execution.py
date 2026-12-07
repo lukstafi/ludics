@@ -69,7 +69,8 @@ THE UNREACHED LEG (ludics#1530). A leg whose box did not answer exits 4 with no 
 its record stays ``launching``. ``conclude --unreached-leg <run-dir> --request <id> [--box <box>]``
 concludes it ``not-launched`` with nothing read on its execution host. Its boundary, a fail-closed
 allowlist, every clause required:
-  - the record passes ``registry.unreached_refusal``: ``launching``, not standing, holding no
+  - the record passes ``registry.unreached_refusal``: ``launching``, not standing, no coordinator
+    request (tip-run's and windows-witness's run with no leg), holding no
     ``observed_sha``, ``handle``, ``remote_checkout``, ``log`` or opened measurement hold, and never
     released (registry.py's THE RELEASE) -- checked here and again by the registry under its lock
     when the payload, which carries ``unreached_leg: true``, commits;
@@ -144,10 +145,13 @@ printed. The boundary: it reads only the registry's ``{"pending": ...}`` answer;
 renewal and its lapse are the registry's, unchanged, and nothing here stops the loop's running run.
 """
 
+import contextlib
 import json
 import os
 import re
 import shlex
+import signal
+import subprocess
 import sys
 import time
 from datetime import datetime, timedelta
@@ -258,9 +262,30 @@ def release_leg(cfg: Config, request: str, box: str, timeout: float) -> Done:
     script = prelude(cfg, cfg.anchor) + "shift 3\n" + registry_command(registry_source(), payload)
     args = ["EXECUTION", "x", "x", "release", "leg", "x", PAYLOAD_ON_FD, cfg.boxes, cfg.slots]
     argv = far_argv(cfg, cfg.anchor, args)
-    done = proc.run_tool(argv[0], argv[1:], stdin=script.encode("utf-8", "surrogateescape"), timeout=timeout)
-    sys.stderr.write(done.stderr)
-    return Done(UNREACHABLE if done.rc == 124 else done.rc, done.stdout)
+    sys.stdout.flush()
+    sys.stderr.flush()
+    try:
+        # A session of its own, which this call ends whatever ends the call: the deadline, or a stop
+        # raised in the leg's handler while it waits (THE STOP), which a group signal never reached.
+        child = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, start_new_session=True)
+    except OSError as exc:
+        sys.stderr.write(f"{argv[0]}: {exc.strerror}\n")
+        return Done(127, "")
+    try:
+        out, _ = child.communicate(script.encode("utf-8", "surrogateescape"), timeout=timeout)
+    except BaseException as exc:
+        with contextlib.suppress(OSError):
+            os.killpg(child.pid, signal.SIGKILL)
+        child.wait()
+        for pipe in (child.stdin, child.stdout):
+            if pipe is not None:
+                with contextlib.suppress(OSError):
+                    pipe.close()
+        if isinstance(exc, subprocess.TimeoutExpired):
+            sys.stderr.write(f"{argv[0]}: no answer in {timeout:g}s\n")
+            return Done(UNREACHABLE, "")
+        raise
+    return Done(child.returncode, out.decode("utf-8", "surrogateescape"))
 
 
 def pending_windows(cfg: Config) -> Done:
@@ -1010,6 +1035,10 @@ def conclude_unreached_leg(
     box = fleet_name(cfg, named) if named else ""
     if named and not is_local(cfg, named):
         check_box(cfg, named)  # a named box is the transport's even when nothing is read (a replay)
+    if box == "local":
+        # The log names a box by its fleet name: `local` names whichever box reads it.
+        return Refusal("UNREACHED-LEG REFUSED: --box local needs this box's fleet name (FLEET_LOCAL_BOX); name the"
+                       " box itself; nothing concluded", 2)
     if box:
         landed = retried(record, {"request_id": request, "verdict": "not-launched", "log": f"{box}:{run_dir}/log",
                                   "unreached_leg": True})

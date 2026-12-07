@@ -647,6 +647,34 @@ class Release(RegistryCase):
         self.assertEqual(rc, 1)
         self.assertIn("unreached_leg is true, and only beside", err)
 
+    def test_a_marked_conclusion_carries_no_run_evidence_of_its_own(self) -> None:
+        # `conclude <json> --observed-from` adds observed_sha and remote_checkout; a payload may name a
+        # handle: none of them stands beside the mark, on a record that is clean.
+        self.call("run", request("e"))
+        for extra in ({"observed_sha": "a" * 40, "remote_checkout": "/wt"}, {"handle": "h"}, {"remote_checkout": "/wt"}):
+            with self.subTest(extra=extra):
+                rc, _, err = self.call("conclude", {"request_id": "e", **self.UNREACHED, **extra})
+                self.assertEqual(rc, 1)
+                self.assertIn("an unreached_leg conclusion carries request_id, verdict, log and evidence only", err)
+                self.assertEqual(self.stored()["state"], "launching")
+
+    def test_a_coordinators_launcher_request_is_never_an_unreached_legs(self) -> None:
+        # tip-run (its mark) and windows-witness (a coordinator request) run their command with no leg:
+        # a second leg's receipt under the same id proves nothing about it. A worker's request is the control.
+        for identity, extra, req in (("t", {"tip_run": True}, {"transport": "coordinator"}),
+                                     ("w", {}, {"transport": "coordinator"})):
+            with self.subTest(identity):
+                self.assertEqual(self.call("run", {**request(identity, **req), **extra})[0], 0)
+                rc, _, err = self.call("conclude", {"request_id": identity, **self.UNREACHED})
+                self.assertEqual(rc, 1)
+                self.assertIn(f"{identity} is a coordinator request, whose launcher runs it with no leg to release", err)
+                plain = {k: v for k, v in self.UNREACHED.items() if k != "unreached_leg"}
+                self.assertEqual(self.call("conclude", {"request_id": identity, **plain})[0], 0)  # frees the box's slot
+        rc, _, err = self.call("run", request("e"))
+        self.assertEqual(rc, 0, err)
+        rc, _, err = self.call("conclude", {"request_id": "e", **self.UNREACHED})
+        self.assertEqual(rc, 0, err)
+
 
 class Rebind(RegistryCase):
     """ludics#829: the coordinator rebinds a bound record to a rebased head it confirms."""

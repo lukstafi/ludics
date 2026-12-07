@@ -208,8 +208,10 @@ host's, and stamps `released_at` once on the anchor's clock (no history event: a
 many legs add nothing). Its other half is a conclusion payload's `unreached_leg: true` (only beside
 `not-launched`, never copied to the record; `execution conclude --unreached-leg`): it is refused,
 under the same lock, unless `unreached_refusal` passes -- the record `launching`, not standing,
-holding no `observed_sha`, `handle`, `remote_checkout` or `log`, no opened measurement hold
-(`hold_opened_at`), and never released. So a release and that conclusion exclude each other for the
+not a coordinator request (`transport: coordinator`, or a tip-run's mark: tip-run and
+windows-witness run their command with no leg), holding no `observed_sha`, `handle`,
+`remote_checkout` or `log`, no opened measurement hold (`hold_opened_at`), and never released; the
+payload itself carries nothing but request_id, verdict, log and evidence beside its mark. So a release and that conclusion exclude each other for the
 whole request, whichever leg, box or retry asks. The boundary: only a leg releases. A leg whose code
 predates this sends its body unreleased and marks nothing; the receipt that conclusion requires
 (execution.py's THE UNREACHED LEG) keeps such a leg's own report out, and a box still serving that
@@ -1125,8 +1127,12 @@ def unreached_refusal(record: Record) -> str:
     request = record.get("request")
     if state != "launching":
         return f"{identity} is {state}, not launching (dispatched, with nothing recorded since)"
-    if isinstance(request, dict) and cast(dict[str, Any], request).get("standing") is True:
+    fields: dict[str, Any] = cast(dict[str, Any], request) if isinstance(request, dict) else {}
+    if fields.get("standing") is True:
         return f"{identity} is a standing reservation, which its worker's hand-back concludes"
+    if fields.get("transport") == "coordinator" or record.get("tip_run") is True:
+        # The coordinator's own launchers (tip-run, windows-witness) run their command with no leg.
+        return f"{identity} is a coordinator request, whose launcher runs it with no leg to release"
     for key in ("observed_sha", "handle", "remote_checkout", "log"):
         if key in record:
             return f"{identity} records {key} {record[key]}: evidence of a run"
@@ -1880,6 +1886,9 @@ def main(argv: list[str]) -> None:
         if "unreached_leg" in data and (action != "conclude" or data["unreached_leg"] is not True
                                         or data.get("verdict") != "not-launched"):
             refuse("unreached_leg is true, and only beside a not-launched conclusion (THE RELEASE)")
+        if "unreached_leg" in data and set(data) - {"request_id", "verdict", "log", "evidence", "unreached_leg"}:
+            # What `conclude --unreached-leg` composes, and nothing a run would carry.
+            refuse("an unreached_leg conclusion carries request_id, verdict, log and evidence only (THE RELEASE)")
         if "resolved_revision" in data and action != "dispatch":
             refuse("resolved_revision is only valid for dispatch")
         if ("rebound_revision" in data) != (action == "rebind"):

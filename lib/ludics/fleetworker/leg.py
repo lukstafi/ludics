@@ -2127,7 +2127,15 @@ def stream(argv: list[str], script: str, box: str, token: str, *, local: bool,
             out.flush()
         if not released and not unsent:
             unsent = hold_back(stdin, "ack")
-        rc = child.wait()
+        if released:
+            rc = child.wait()
+        else:
+            # Nothing runs there, so the transport's end is bounded by what is left of the wait.
+            try:
+                rc = child.wait(timeout=max(1.0, until - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                child.kill()
+                rc = child.wait()
     except LegStopped as why:
         # A second signal ends this process at once; the far stop runs in a session of its own.
         for sig in previous:
@@ -2175,6 +2183,11 @@ def stream(argv: list[str], script: str, box: str, token: str, *, local: bool,
         cli.say(f"EXECUTION LEG UNREACHABLE {box}: {UNSENT_WHY[unsent].format(ack_wait=ack_wait)};"
                 f" {NOTHING_SENT}")
         return 4
+    if unsent:
+        # The far side ended without acknowledging, and the transport did not fail (ssh with
+        # StdinNull, say, ran the shell on empty input): the body was never sent.
+        return refused(f"the far side on {box} ended without acknowledging its start (exit {rc});"
+                       " nothing that runs was sent to it, so nothing ran")
     if rc == UNREACHABLE and not local:
         cli.say(
             f"EXECUTION LEG UNREACHABLE {box}: ssh failed or the connection dropped before the leg reported;"

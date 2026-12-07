@@ -199,6 +199,23 @@ class Acknowledgement(unittest.TestCase):
         self.assertLess(time.monotonic() - started, 15)
         self.assertEqual((rc, self.receipts), (4, ["ack"]))
 
+    def test_a_far_side_that_ends_unacknowledged_with_success_is_refused(self) -> None:
+        # ssh with StdinNull runs the far shell on empty input: it exits 0 having run nothing, and the
+        # leg says so, never 0.
+        rc, out, said = self.run_far([self.bash, "-c", "exit 0"])
+        self.assertEqual((rc, out, self.receipts), (1, "", []))
+        self.assertIn("EXECUTION LEG REFUSED: the far side on box ended without acknowledging its start (exit 0);"
+                      " nothing that runs was sent to it, so nothing ran", said)
+
+    def test_an_early_end_of_output_does_not_unbound_the_wait(self) -> None:
+        # A startup hook that closes stdout and goes on: the output ends at once, and the transport's
+        # end is still bounded by the wait.
+        started = time.monotonic()
+        rc, _, said = self.run_far([self.bash, "-c", "exec >&-; exec sleep 30"], ack_wait=1)
+        self.assertLess(time.monotonic() - started, 15)
+        self.assertEqual(rc, 1, said)
+        self.assertFalse(os.path.exists(self.witness))
+
     def test_a_banner_before_the_pid_line_passes_through_and_the_line_still_releases(self) -> None:
         rc, out, _ = self.run_far([self.bash, "-c", "printf motd; exec bash -s"])
         self.assertEqual((rc, out), (0, "motd\nexecution-leg: exit: 0\n"))
@@ -1441,6 +1458,31 @@ class WorktreeReading(unittest.TestCase):
             input=script, env={**os.environ, "HOME": str(self.tmp)}, capture_output=True, text=True)
         self.assertEqual(done.returncode, 1)
         self.assertEqual(done.stderr, f"EXECUTION LEG REFUSED box: --checkout {self.plain} is not a git checkout on box\n")
+
+
+class CopyReceipts(unittest.TestCase):
+    """THE RECEIPT on each copy branch of ``run_leg``: a staged file that could not reach the box."""
+
+    def test_each_copy_that_did_not_reach_the_box_leaves_its_receipt(self) -> None:
+        for stage, control, shipped in (("control-copy", True, False), ("file-copy", False, True)):
+            with self.subTest(stage), tempfile.TemporaryDirectory() as tmp:
+                run_dir = os.path.realpath(tmp)
+                Path(run_dir, "cpid").write_text(f"{os.getpid()}\nsometime\n")
+                staged = os.path.join(run_dir, "staged")
+                Path(staged).write_text("x\n")
+                cfg = load_config("/nonexistent/issue-wave/scripts/fleet-worker.sh",
+                                  {"FLEET_LOCAL_BOX": "agent", "FLEET_BOXES": "agent rog", "BG_RUN_DIR": run_dir}, host="agent")
+                record = {"request_id": "req-1", "state": "launching",
+                          "request": {"execution_host": "rog", "kind": "correctness", "requested_revision": "origin/main"}}
+                put = mock.Mock(return_value=Done(UNREACHABLE, ""))
+                with mock.patch.object(leg, "put_file", put), mock.patch.object(leg, "stream") as stream, \
+                        contextlib.redirect_stdout(io.StringIO()) as said:
+                    rc = leg.run_leg(cfg, "req-1", record, ["--cpu"], ["true"], "rog", "/co", "/wt", "origin", "main",
+                                     staged if control else "", "300", shipped=staged if shipped else "")
+                self.assertEqual(rc, 4, said.getvalue())
+                self.assertEqual(stream.call_count, 0, "a leg whose copy failed started its far shell")
+                self.assertEqual(Path(run_dir, "unsent").read_text(), f"v1 req-1 rog {stage}\n")
+                self.assertIn("could not be copied; nothing ran", said.getvalue())
 
 
 class RunRequest(unittest.TestCase):
