@@ -16,7 +16,7 @@ from ludics import cli
 from ludics.checkbidi.__main__ import git_env
 from ludics.checkpspipe import __main__ as entry
 from ludics.checkpspipe.scanner import (FileResult, Unreadable, awk_stops_outside_end, scan_shell,
-                                        word_context)
+                                        unquoted_heredoc_lines, word_context)
 
 
 def shell(text: str) -> FileResult:
@@ -153,6 +153,39 @@ class Sites(unittest.TestCase):
             with self.subTest(text=text):
                 res = shell(text)
                 self.assertEqual((res.admitted, len(res.findings)), (admitted, refused), res.findings)
+
+    def test_local_review_shapes_each_beside_its_admitted_control(self) -> None:
+        for text, ok in (
+            # A quoted command word is the ps word; its quote does not close the pipe.
+            ('"/bin/ps" -A | head -n 1\n', False), ('"/bin/ps" -A | tr a b\n', True),
+            # A \-newline joins the words around it, so n=1 is one word and the program follows.
+            ("ps -A | awk -v n=\\\n1 '{ exit }'\n", False), ("ps -A | awk -v n=\\\n1 '{ print }'\n", True),
+            # A consumer whose fd 0 is not the pipe does not read it.
+            ("ps -A | cat </dev/null\n", False), ("ps -A | cat 0<f\n", False),
+            ("ps -A | cat 2>/dev/null >out\n", True),
+            # A consumer that reads a file operand does not drain the pipe.
+            ("ps -A | wc -l snap.txt\n", False), ("ps -A | wc -l -\n", True),
+            ("ps -A | awk '1' snap.txt\n", False), ("ps -A | awk '{ print }' n=1 -\n", True),
+            ("ps -A | cut -d ' ' -f 1 f\n", False), ("ps -A | cut -d ' ' -f 1\n", True),
+            ("ps -A | uniq in\n", False), ("ps -A | uniq -f 1\n", True),
+            ("ps -A | sed -f filter.sed\n", False), ("ps -A | sed -e 's/a/b/' f\n", False),
+            ("ps -A | sed 's/a/b/' f\n", False), ("ps -A | sed -n -e 's/a/b/p'\n", True),
+            # A POSIX class inside a bracket keeps its own ].
+            ("ps -A | awk '/[[:alpha:]/]#/ { exit }'\n", False), ("ps -A | awk '/[[:alpha:]/]#/ { print }'\n", True),
+            # An unquoted expansion among awk's words may split into the program.
+            ("ps -A | awk -v $binding '{ print }'\n", False), ("ps -A | awk -v \"$binding\" '{ print }'\n", True),
+            # In an unquoted heredoc the program's $ expands first; quoted or escaped, it does not.
+            ("cat <<EOF\nps -A | awk '$rule'\nEOF\n", False), ("cat <<'EOF'\nps -A | awk '$rule'\nEOF\n", True),
+            ("cat <<EOF\nx=\\$(ps -A | awk '\\$1 == 1 { f = 1 }')\nEOF\n", True),
+            ("cat <<\\EOF\nps -A | awk '$rule'\nEOF\n", True), ("cat <<-EOF\n\tps -A | awk '`x`'\n\tEOF\n", False),
+        ):
+            with self.subTest(text=text):
+                res = shell(text)
+                self.assertEqual((res.admitted, len(res.findings)), (1, 0) if ok else (0, 1), res.findings)
+
+    def test_unquoted_heredoc_bodies(self) -> None:
+        lines = ["cat <<EOF", "a", "EOF", "cat <<'Q' <<R", "b", "Q", "c", "R", "x <<<w", "d", "cat <<-T", "\te", "\tT"]
+        self.assertEqual(sorted(unquoted_heredoc_lines(lines)), [1, 6, 11])
 
     def test_unreadable_pipes_are_refused(self) -> None:
         for text in ("ps -A | awk '{ print }\n", "ps -A | \n", 'ps -A | tr "a\n'):

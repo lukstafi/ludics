@@ -7,20 +7,26 @@ that ``test-post-merge-cleanup.sh`` sources into its pipefail runner.
 
 RECOGNISED FORMS (CLOSED). A fail-closed allowlist: every ``ps`` pipe (below) in a judged file is a
 SITE, and it is refused unless every stage after ``ps`` is one of these consumers -- each reads
-its input to the end:
+its input to the end -- with no redirect of its fd 0 (``<``, ``0<``, ``<<``, ``<&``) and no file
+operand (only ``-``, the pipe, where the command takes files):
 
   1. ``awk`` (``gawk``, ``mawk``, ``nawk``) whose options are only ``-v``/``-F`` (attached or with
-     their operand, or ``--assign``/``--field-separator``) and ``--``, and whose program operand is
-     one literal word -- quoted pieces with no ``$`` or backtick expansion outside single quotes --
-     in which no ``exit`` and no ``nextfile`` stands outside an ``END`` block. The program is
-     lexed for its strings, comments and regex literals (a ``/`` starts one where an operand
-     cannot end: after nothing, an operator, ``(``, ``,``, ``{``, ``}``, ``;``, a newline or
-     ``print``/``printf``/``return``), and its braces must balance. An ``exit`` in ``BEGIN``, in a
-     pattern's action, in a ``function`` or in ``ENDFILE`` is refused, ``exit`` read as a whole
-     identifier.
-  2. ``cat``, ``cut``, ``tr``, ``uniq`` and ``wc``, with any arguments.
-  3. ``sed`` whose argument words are literal and hold no ``q`` and no ``Q`` character at all
-     (a ``q`` in a regex is refused with the command: the annotation admits it).
+     their operand, or ``--assign``/``--field-separator``) and ``--``, no word of them an unquoted
+     expansion (which may split), whose program operand is one literal word -- quoted pieces with
+     no ``$`` or backtick expansion outside single quotes; in an unquoted heredoc's body, no
+     unescaped ``$`` expansion or backtick in it at all, since the heredoc expands those first --
+     in which no ``exit`` and no ``nextfile`` stands outside an ``END`` block, and whose later
+     operands are literal ``NAME=value`` assignments or ``-``. The program is lexed for its
+     strings, comments and regex literals (a ``/`` starts one where an operand cannot end: after
+     nothing, an operator, ``(``, ``,``, ``{``, ``}``, ``;``, a newline or ``print``/``printf``/
+     ``return``; a bracket expression, with its ``[:class:]``s, is read whole), and its braces must
+     balance. An ``exit`` in ``BEGIN``, in a pattern's action, in a ``function`` or in ``ENDFILE``
+     is refused, ``exit`` read as a whole identifier.
+  2. ``cat``, ``cut``, ``uniq`` and ``wc`` with no operand but ``-`` (their operand-taking options
+     ``cut -b/-c/-d/-f`` and ``uniq -f/-s/-w`` read as such), and ``tr``, which reads no file.
+  3. ``sed`` whose argument words are literal, hold no ``q`` and no ``Q`` character at all (a
+     ``q`` in a regex is refused with the command: the annotation admits it), name no script
+     file (``-f``, ``--file``), and give no file operand after the script.
 
   Any other consumer -- ``head``, ``grep`` (``-q``, ``-m``, ``-l`` stop reading), ``sort -c``, a
   ``while read`` loop, a subshell, a function -- is refused, and so is a pipe the lexer cannot
@@ -55,6 +61,7 @@ annotation's reason to give.
 """
 
 import re
+import shlex
 from dataclasses import dataclass, field
 
 ANNOTATION = "# ps-pipe-ok:"
@@ -66,7 +73,6 @@ ANNOTATION_AT = re.compile(r"(?:^|(?<=[ \t]))" + re.escape(ANNOTATION) + r"([^'\
 REASON = re.compile(r"[A-Za-z]{2,}")
 
 AWKS = frozenset(("awk", "gawk", "mawk", "nawk"))
-FULL_READERS = frozenset(("cat", "cut", "tr", "uniq", "wc"))
 AWK_STOPS = frozenset(("exit", "nextfile"))
 AWK_IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 AWK_NUMBER = re.compile(r"[0-9.]+(?:[eE][-+]?[0-9]+)?")
@@ -97,6 +103,13 @@ class Word:
     start: int  # offset of its first character in the file
     end: int
     literal: bool  # no $ or backtick expansion outside single quotes
+    bare: bool = False  # an expansion outside every quote: it may split into words or glob
+
+
+@dataclass
+class Stage:
+    words: list[Word] = field(default_factory=lambda: [])
+    stdin_elsewhere: bool = False  # a redirect gives fd 0 something other than the pipe
 
 
 class Unreadable(Exception):
@@ -184,21 +197,22 @@ def _sq_end(text: str, i: int) -> int:
     return len(text) if j < 0 else j
 
 
-def read_pipeline(text: str, pos: int, enclose: str) -> list[list[Word]]:
-    """The stages after the ``ps`` word that ends at ``pos``, each a list of words (stage 0 is
-    ``ps``'s own arguments). Raises Unreadable."""
-    stages: list[list[Word]] = [[]]
+def read_pipeline(text: str, pos: int, enclose: str) -> list[Stage]:
+    """The stages of the pipe whose ``ps`` word ends at ``pos`` (stage 0 holds ``ps``'s own
+    arguments). Raises Unreadable."""
+    stages: list[Stage] = [Stage()]
     n = len(text)
     i = pos
     buf: list[str] | None = None
     start = 0
     literal = True
+    bare = False
     drop_next = False
 
     def begin() -> None:
-        nonlocal buf, start, literal
+        nonlocal buf, start, literal, bare
         if buf is None:
-            buf, start, literal = [], i, True
+            buf, start, literal, bare = [], i, True, False
 
     def flush() -> None:
         nonlocal buf, drop_next
@@ -207,7 +221,7 @@ def read_pipeline(text: str, pos: int, enclose: str) -> list[list[Word]]:
         if drop_next:
             drop_next = False
         else:
-            stages[-1].append(Word("".join(buf), start, i, literal))
+            stages[-1].words.append(Word("".join(buf), start, i, literal, bare))
         buf = None
 
     while i < n:
@@ -217,16 +231,14 @@ def read_pipeline(text: str, pos: int, enclose: str) -> list[list[Word]]:
             flush()
             i += 1
         elif ch == "\\":
-            if nxt == "\n":
-                flush()
-            else:
+            if nxt != "\n":  # a \-newline is removed, joining the words around it
                 begin()
                 assert buf is not None
                 buf.append(nxt)
             i += 2
         elif ch == "\n":
             flush()
-            if len(stages) > 1 and not stages[-1]:
+            if len(stages) > 1 and not stages[-1].words:
                 i += 1  # a newline after `|` continues the pipe
                 continue
             break
@@ -286,26 +298,30 @@ def read_pipeline(text: str, pos: int, enclose: str) -> list[list[Word]]:
             assert buf is not None
             j = _skip_opaque(text, i + 1, nxt, ")" if nxt == "(" else "}")
             buf.append(text[i:j])
-            literal = False
+            literal, bare = False, True
             i = j
         elif ch == "$":
             begin()
             assert buf is not None
             buf.append(ch)
-            literal = False
+            literal, bare = False, True
             i += 1
         elif ch == "|":
             flush()
             if nxt == "|":
                 break
-            if not stages[-1] and len(stages) > 1:
+            if not stages[-1].words and len(stages) > 1:
                 raise Unreadable("a | with no command before it")
-            stages.append([])
+            stages.append(Stage())
             i += 2 if nxt == "&" else 1
         elif ch in "<>" or (ch == "&" and nxt == ">"):
+            fd = ""
             if buf is not None and "".join(buf).isdigit():
+                fd = "".join(buf)
                 buf = None  # the redirect's file descriptor
             flush()
+            if ch == "<" and fd in ("", "0"):
+                stages[-1].stdin_elsewhere = True
             i += 1
             while i < n and text[i] in "<>&":
                 i += 1
@@ -316,7 +332,7 @@ def read_pipeline(text: str, pos: int, enclose: str) -> list[list[Word]]:
             break
         elif ch == "(":
             flush()
-            stages[-1].append(Word("(", i, i + 1, True))
+            stages[-1].words.append(Word("(", i, i + 1, True))
             i += 1
         else:
             begin()
@@ -326,7 +342,7 @@ def read_pipeline(text: str, pos: int, enclose: str) -> list[list[Word]]:
     else:
         flush()
     flush()
-    if len(stages) > 1 and not stages[-1]:
+    if len(stages) > 1 and not stages[-1].words:
         raise Unreadable("a | with no command after it")
     return stages
 
@@ -383,6 +399,13 @@ def awk_stops_outside_end(prog: str) -> list[int]:
                     j += 2
                     continue
                 if bracket:
+                    if c == "[" and prog[j + 1 : j + 2] in (":", ".", "="):
+                        # A [:class:], [.coll.] or [=equiv=] inside the bracket: its ] is its own.
+                        close = prog.find(prog[j + 1] + "]", j + 2)
+                        if close < 0:
+                            raise Unreadable("an awk bracket class that does not close")
+                        j = close + 2
+                        continue
                     if c == "]":
                         bracket = False
                 elif c == "[":
@@ -454,8 +477,48 @@ def _line_col(starts: list[int], offset: int) -> tuple[int, int]:
     return lo + 1, offset - starts[lo] + 1
 
 
-def judge_awk(text: str, starts: list[int], args: list[Word]) -> str:
-    """Empty when the awk stage is admitted (form 1); else why not."""
+def _split_args(args: list[Word], short_with: str, long_with: frozenset[str]) -> tuple[list[str], list[Word]]:
+    """(the options named, the operands) of a command's arguments: a short option letter in
+    ``short_with`` takes the rest of its word or else the next word, a long option in ``long_with``
+    its ``=value`` or else the next word, and after ``--`` every word is an operand."""
+    opts: list[str] = []
+    operands: list[Word] = []
+    i = 0
+    while i < len(args):
+        word = args[i].text
+        i += 1
+        if word == "--":
+            operands.extend(args[i:])
+            break
+        if word.startswith("--"):
+            name = word.split("=", 1)[0]
+            opts.append(name)
+            i += 1 if name in long_with and "=" not in word else 0
+        elif word.startswith("-") and len(word) > 1:
+            for k, letter in enumerate(word[1:], start=1):
+                opts.append("-" + letter)
+                if letter in short_with:
+                    i += 1 if k == len(word) - 1 else 0
+                    break
+        else:
+            operands.append(args[i - 1])
+    return opts, operands
+
+
+def _stdin_only(name: str, operands: list[Word]) -> str:
+    """Empty when every operand is ``-`` (the pipe); else why the stage reads something else."""
+    other = next((w for w in operands if w.text != "-" or not w.literal), None)
+    if other is None:
+        return ""
+    return f"{name} reads the operand {shlex.quote(other.text)}, not only the pipe"
+
+
+HEREDOC_EXPANSION = re.compile(r"(?<!\\)(?:\$[A-Za-z0-9_{(@*#?$!-]|`)")
+
+
+def judge_awk(text: str, starts: list[int], args: list[Word], expands: bool) -> str:
+    """Empty when the awk stage is admitted (form 1); else why not. ``expands``: the pipe stands
+    in an unquoted heredoc body, where a ``$`` in the program expands before awk reads it."""
     i = 0
     while i < len(args):
         opt = args[i].text
@@ -469,13 +532,21 @@ def judge_awk(text: str, starts: list[int], args: list[Word]) -> str:
             i += 1
             continue
         if opt.startswith("-") and opt != "-":
-            return f"awk option {opt} is not one this scanner reads"
+            return f"awk option {shlex.quote(opt)} is not one this scanner reads"
         break
     if i >= len(args):
         return "awk has no program operand"
+    bare = next((w for w in args[: i + 1] if w.bare), None)
+    if bare is not None:
+        return f"awk's word {shlex.quote(bare.text)} is an unquoted expansion, which may split into the program"
     prog = args[i]
     if not prog.literal:
         return "awk's program is not a literal (an expansion outside single quotes)"
+    if expands and HEREDOC_EXPANSION.search(text[prog.start : prog.end]):
+        return "awk's program stands in an unquoted heredoc, whose $ or backtick expands before awk reads it"
+    rest = next((w for w in args[i + 1 :] if w.bare or not (w.text == "-" or ASSIGNMENT.fullmatch(w.text))), None)
+    if rest is not None:
+        return f"awk reads the operand {shlex.quote(rest.text)}, not only the pipe"
     try:
         stops = awk_stops_outside_end(prog.text)
     except Unreadable as exc:
@@ -490,8 +561,31 @@ def judge_awk(text: str, starts: list[int], args: list[Word]) -> str:
     return f"awk's {word}{where} stands outside END, so awk may stop reading while ps writes"
 
 
-def judge_stage(text: str, starts: list[int], words: list[Word]) -> str:
+def judge_sed(args: list[Word]) -> str:
+    if any(not w.literal for w in args):
+        return "sed's arguments are not literal"
+    opts, operands = _split_args(args, "efl", frozenset(("--expression", "--file", "--line-length")))
+    if "-f" in opts or "--file" in opts:
+        return "sed reads its script from a file, which this scanner does not read"
+    if any("q" in w.text or "Q" in w.text for w in args):
+        return "sed's arguments hold a q or Q, which may stop it reading"
+    scripted = "-e" in opts or "--expression" in opts
+    return _stdin_only("sed", operands if scripted else operands[1:])
+
+
+# The operand-taking options of the consumers that read their input to its end (form 2).
+FULL_READERS: dict[str, tuple[str, frozenset[str]]] = {
+    "cat": ("", frozenset()),
+    "cut": ("bcdf", frozenset(("--bytes", "--characters", "--delimiter", "--fields", "--output-delimiter"))),
+    "tr": ("", frozenset()),
+    "uniq": ("fsw", frozenset(("--skip-fields", "--skip-chars", "--check-chars"))),
+    "wc": ("", frozenset()),
+}
+
+
+def judge_stage(text: str, starts: list[int], stage: Stage, expands: bool) -> str:
     """Empty when the stage reads all of its input (a recognised form); else why not."""
+    words = stage.words
     k = 0
     while k < len(words) and (words[k].text in ("command", "env", "exec") or ASSIGNMENT.fullmatch(words[k].text)):
         k += 1
@@ -499,18 +593,48 @@ def judge_stage(text: str, starts: list[int], words: list[Word]) -> str:
         return "a stage with no command"
     name = words[k].text.rsplit("/", 1)[-1]
     args = words[k + 1 :]
+    shown = shlex.quote(name)
+    if stage.stdin_elsewhere:
+        return f"{shown} has its input redirected away from the pipe"
     if name in AWKS:
-        return judge_awk(text, starts, args)
-    if name in FULL_READERS:
-        return ""
+        return judge_awk(text, starts, args, expands)
     if name == "sed":
-        if any(not w.literal for w in args):
-            return "sed's arguments are not literal"
-        if any("q" in w.text or "Q" in w.text for w in args):
-            return "sed's arguments hold a q or Q, which may stop it reading"
-        return ""
-    shown = name if re.fullmatch(r"[\w.+/-]+", name) else repr(name)
+        return judge_sed(args)
+    if name in FULL_READERS:
+        if name == "tr":
+            return ""  # tr reads no file: its operands are sets
+        short_with, long_with = FULL_READERS[name]
+        return _stdin_only(name, _split_args(args, short_with, long_with)[1])
     return f"{shown} is not a consumer this scanner knows to read all of its input"
+
+
+HEREDOC_OP = re.compile(r"(?<!<)<<(?!<)(-?)[ \t]*(?:'([^'\n]*)'|\"([^\"\n]*)\"|(\\?)([^ \t;&|()<>'\"\n]+))")
+
+
+def unquoted_heredoc_lines(raw_lines: list[str]) -> set[int]:
+    """The indexes of the lines in the body of a heredoc whose delimiter is unquoted (so ``$``
+    and backticks expand in it). Read per line: an operator in a quote or comment counts too."""
+    out: set[int] = set()
+    pending: list[tuple[str, bool, bool]] = []  # (delimiter, strip tabs, expands)
+    idx = 0
+    while idx < len(raw_lines):
+        line = raw_lines[idx]
+        idx += 1
+        if not line.lstrip(" \t").startswith("#"):
+            for m in HEREDOC_OP.finditer(line):
+                quoted = m.group(2) is not None or m.group(3) is not None or m.group(4) == "\\"
+                word = m.group(2) if m.group(2) is not None else m.group(3) if m.group(3) is not None else m.group(5)
+                pending.append((word, m.group(1) == "-", not quoted))
+        while pending:
+            word, strip, expands = pending.pop(0)
+            while idx < len(raw_lines):
+                body = raw_lines[idx]
+                idx += 1
+                if (body.lstrip("\t") if strip else body) == word:
+                    break
+                if expands:
+                    out.add(idx - 1)
+    return out
 
 
 @dataclass
@@ -534,6 +658,7 @@ def scan_shell(path: str, text: str) -> FileResult:
         ann = ANNOTATION_AT.search(raw)
         lines.append(_Line(comment, ann.start() if ann else len(raw), ann.group(1) if ann else None))
 
+    expanding = unquoted_heredoc_lines(raw_lines)
     admitted = 0
     for idx, raw in enumerate(raw_lines):
         line = lines[idx]
@@ -544,12 +669,17 @@ def scan_shell(path: str, text: str) -> FileResult:
             is_code, enclose = word_context(code[: match.start()])
             if not is_code:
                 continue
-            here = starts[idx] + match.end()
+            end = match.end()
+            if enclose and code[match.start() - 1 : match.start()] == enclose and code[end : end + 1] == enclose:
+                # A quoted command word ("/bin/ps"), not a quoted script: its quote closes the word.
+                is_code, enclose = word_context(code[: match.start() - 1])
+                end += 1
             try:
-                stages = read_pipeline(text, here, enclose)
+                stages = read_pipeline(text, starts[idx] + end, enclose)
                 if len(stages) < 2:
                     continue  # nothing piped: no site
-                why = next((w for w in (judge_stage(text, starts, s) for s in stages[1:]) if w), "")
+                expands = idx in expanding
+                why = next((w for w in (judge_stage(text, starts, s, expands) for s in stages[1:]) if w), "")
             except Unreadable as exc:
                 why = f"the pipe cannot be read: {exc}"
             if not why:

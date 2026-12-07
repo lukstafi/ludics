@@ -7,12 +7,14 @@
 # RECOGNISED FORMS (CLOSED), a fail-closed allowlist (the full grammar is
 # lib/ludics/checkpspipe/scanner.py's docstring): every `ps` word outside a comment with a `|`
 # after it in its pipe is a site, in command position or not (a quoted string or a heredoc body is
-# code once something runs it), refused unless every stage after ps is
-#   - awk/gawk/mawk/nawk with only -v/-F options and one literal program word in which no `exit`
-#     and no `nextfile` stands outside an END block (strings, comments and regexes lexed, braces
+# code once something runs it), refused unless every stage after ps leaves its fd 0 to the pipe,
+# takes no file operand, and is
+#   - awk/gawk/mawk/nawk with only -v/-F options, no unquoted expansion among them, and one literal
+#     program word (in an unquoted heredoc, with no $ expansion or backtick) in which no `exit` and
+#     no `nextfile` stands outside an END block (strings, comments and regexes lexed, braces
 #     balanced);
 #   - cat, cut, tr, uniq or wc;
-#   - sed whose literal arguments hold no q and no Q at all;
+#   - sed whose literal arguments hold no q and no Q at all and name no script file;
 # or an annotation `# ps-pipe-ok: <reason>` marks it, on its line or in the whole-line comments
 # directly above, with no quote character after it on its line; one annotation admits one site,
 # and one that admits none, or gives no reason, is refused. Any other consumer (head, grep, a while
