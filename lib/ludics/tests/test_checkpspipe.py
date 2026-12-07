@@ -183,6 +183,45 @@ class Sites(unittest.TestCase):
                 res = shell(text)
                 self.assertEqual((res.admitted, len(res.findings)), (1, 0) if ok else (0, 1), res.findings)
 
+    def test_review_checkpoint_shapes_each_beside_its_end_control(self) -> None:
+        for text, ok in (
+            # A process substitution is one word: its ) does not end the pipe.
+            ("ps -A 2> >(cat >&2) | awk '{exit}'\n", False), ("ps -A 2> >(cat >&2) | awk 'END {exit}'\n", True),
+            # An escaped blank does not end a word, so the # after it opens no comment.
+            (": a\\ #tag; ps -A | awk '{exit}'\n", False), (": a\\ #tag; ps -A | awk 'END {exit}'\n", True),
+            # In a double-quoted string the outer shell expands the program's $ first.
+            ("bash -o pipefail -c \"ps -A | awk '$rule'\"\n", False),
+            ("bash -o pipefail -c \"ps -A | awk 'END {exit}'\"\n", True),
+            ("bash -o pipefail -c \"ps -A | awk '\\$1 == 1 { f = 1 }'\"\n", True),
+            # "$@" is as many words as there are arguments.
+            ("ps -A | awk -F \"$@\" 'n=1'\n", False), ("ps -A | awk -F \"$sep\" 'END {exit}'\n", True),
+            # A \-newline inside the program is removed before awk reads it.
+            ("ps -A | awk '{ ex\\\nit }'\n", False), ("ps -A | awk 'END { ex\\\nit }'\n", True),
+            ("cat <<EOF\nps -A | awk '{ ex\\\nit }'\nEOF\n", False),
+            # A << in a comment opens no heredoc, so the real one after it is still read.
+            (": # <<'OLD'\ncat <<EOF\nps -A | awk '$rule'\nEOF\n", False),
+            (": # <<'OLD'\ncat <<'EOF'\nps -A | awk '$rule'\nEOF\n", True),
+            # An awk with no rule but BEGIN never reads its input.
+            ("ps -A | awk 'BEGIN { getline; print }'\n", False), ("ps -A | awk 'BEGIN { getline } END {exit}'\n", True),
+            ("ps -A | awk '1'\n", True), ("ps -A | awk 'function f() { return 1 }\nBEGIN { f() }'\n", False),
+            ("ps -A | awk 'function f()\n{ return 1 }'\n", False),
+            ("ps -A | awk 'function f()\n{ return 1 }\n{ print f() }'\n", True),
+            # ARGV, ARGC and a close of stdin point awk's input away from the pipe.
+            ("ps -A | awk 'BEGIN { ARGV[1]=\"/dev/null\"; ARGC=2 } 1'\n", False),
+            ("ps -A | awk '{ close(\"-\") }'\n", False), ("ps -A | awk '{ close(f) } END {exit}'\n", True),
+            # gawk's @ syntax is not read.
+            ("ps -A | gawk '@include \"stop.awk\"'\n", False), ("ps -A | gawk '!match($0, @/#/) {exit}'\n", False),
+            ("ps -A | gawk '!match($0, /#/) { n++ } END {exit}'\n", True),
+            # Readers' options are allowlisted, and every redirect that replaces fd 0 counts.
+            ("ps -A | cat --help\n", False), ("ps -A | wc --files0-from=/dev/null\n", False),
+            ("ps -A | tr --help\n", False), ("ps -A | wc -l\n", True), ("ps -A | tr -d ' '\n", True),
+            ("ps -A | cat 3</dev/null 0>&3\n", False), ("ps -A | cat <&3\n", False), ("ps -A | cat 2>&1\n", True),
+            ("ps -A | sed -l 's/x/y/' /dev/null\n", False), ("ps -A | sed 's/x/y/'\n", True),
+        ):
+            with self.subTest(text=text):
+                res = shell(text)
+                self.assertEqual((res.admitted, len(res.findings)), (1, 0) if ok else (0, 1), res.findings)
+
     def test_unquoted_heredoc_bodies(self) -> None:
         lines = ["cat <<EOF", "a", "EOF", "cat <<'Q' <<R", "b", "Q", "c", "R", "x <<<w", "d", "cat <<-T", "\te", "\tT"]
         self.assertEqual(sorted(unquoted_heredoc_lines(lines)), [1, 6, 11])

@@ -9,12 +9,13 @@
 # after it in its pipe is a site, in command position or not (a quoted string or a heredoc body is
 # code once something runs it), refused unless every stage after ps leaves its fd 0 to the pipe,
 # takes no file operand, and is
-#   - awk/gawk/mawk/nawk with only -v/-F options, no unquoted expansion among them, and one literal
-#     program word (in an unquoted heredoc, with no $ expansion or backtick) in which no `exit` and
-#     no `nextfile` stands outside an END block (strings, comments and regexes lexed, braces
-#     balanced);
-#   - cat, cut, tr, uniq or wc;
-#   - sed whose literal arguments hold no q and no Q at all and name no script file;
+#   - awk/gawk/mawk/nawk with only -v/-F options, no unquoted expansion or "$@" among them, and one
+#     literal program word (in an unquoted heredoc or a double-quoted string, with no $ expansion
+#     or backtick) that has a rule other than BEGIN, no `exit` and no `nextfile` outside an END
+#     block, no ARGV/ARGC, no close of stdin and no gawk @ syntax (strings, comments and regexes
+#     lexed, braces balanced);
+#   - cat, cut, tr, uniq or wc with only their allowlisted short options;
+#   - sed with only -n/-E/-r/-e, whose literal arguments hold no q and no Q at all;
 # or an annotation `# ps-pipe-ok: <reason>` marks it, on its line or in the whole-line comments
 # directly above, with no quote character after it on its line; one annotation admits one site,
 # and one that admits none, or gives no reason, is refused. Any other consumer (head, grep, a while
