@@ -33,6 +33,10 @@
 #   - mkdir-claims     scripts/check-mkdir-claims.sh (refuses a shell mkdir without -p that no
 #                      `( set -C; : > FILE )` follows and no `# mkdir-not-a-claim:` marks, ludics#973)
 #   - mkdir-fixtures   scripts/test-check-mkdir-claims.sh
+#   - ps-pipes         scripts/check-ps-pipes.sh (refuses a ps pipe whose consumer may stop reading
+#                      while ps writes, such as an awk exit outside END: a latent pipefail 141,
+#                      ludics#926)
+#   - ps-pipe-fixtures scripts/test-check-ps-pipes.sh
 #   - preflight-fixtures scripts/test-preflight.sh (this script's own controls; the lint job runs
 #                      them too, so leaving them out here made the local command a subset of CI)
 #   - jq-version       the jq on PATH is the fleet's minor, 1.8 (ludics-lite#508), and says which
@@ -162,6 +166,8 @@ STEPS=(
   'bidi-fixtures:scripts/test-check-bidi-controls.sh'
   'mkdir-claims:scripts/check-mkdir-claims.sh'
   'mkdir-fixtures:scripts/test-check-mkdir-claims.sh'
+  'ps-pipes:scripts/check-ps-pipes.sh'
+  'ps-pipe-fixtures:scripts/test-check-ps-pipes.sh'
   'preflight-fixtures:scripts/test-preflight.sh'
   'jq-version:-'
 )

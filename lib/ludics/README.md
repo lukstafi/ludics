@@ -262,11 +262,13 @@ cli.py proc.py
     lib/ludics/tests/test_checkprompts_cli_checks.py
     lib/ludics/tests/test_checkbidi.py
     lib/ludics/tests/test_checkmkdir.py
+    lib/ludics/tests/test_checkpspipe.py
     lib/ludics/tests/test_peerplan.py
     lib/ludics/tests/test_peerplan_runs.py
     issue-wave/scripts/test-cache-misses.py
     scripts/test-check-bidi-controls.sh
     scripts/test-check-mkdir-claims.sh
+    scripts/test-check-ps-pipes.sh
     scripts/test-py.sh
 
 fs.py
@@ -307,11 +309,20 @@ checkbidi/__main__.py checkbidi/scanner.py
     lib/ludics/tests/test_checkbidi.py
     scripts/test-check-mkdir-claims.sh
     lib/ludics/tests/test_checkmkdir.py
+    scripts/test-check-ps-pipes.sh
+    lib/ludics/tests/test_checkpspipe.py
 
 checkmkdir/__main__.py checkmkdir/scanner.py
     scripts/test-check-mkdir-claims.sh
     scripts/test-preflight.sh
     lib/ludics/tests/test_checkmkdir.py
+    scripts/test-check-ps-pipes.sh
+    lib/ludics/tests/test_checkpspipe.py
+
+checkpspipe/__main__.py checkpspipe/scanner.py
+    scripts/test-check-ps-pipes.sh
+    scripts/test-preflight.sh
+    lib/ludics/tests/test_checkpspipe.py
 
 checkprompts/__main__.py checkprompts/brieftemplate.py checkprompts/bytes_view.py
 checkprompts/cleanup.py

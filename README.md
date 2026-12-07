@@ -554,6 +554,7 @@ scripts/test-check-scratch-dirs.sh
 scripts/test-check-parse-guards.sh
 scripts/test-check-bidi-controls.sh
 scripts/test-check-mkdir-claims.sh
+scripts/test-check-ps-pipes.sh
 scripts/test-preflight.sh
 scripts/test-sync-routines.sh
 scripts/test-run-against-base.sh
@@ -729,8 +730,9 @@ PowerShell parse, the parse guard (`scripts/check-parse-guards.sh`, with
 shape guard (`scripts/check-jq-shapes.sh`, with `scripts/test-check-jq-shapes.sh` beside it), the
 scratch directory guard (`scripts/check-scratch-dirs.sh`, with `scripts/test-check-scratch-dirs.sh`
 beside it), the bidi control guard (`scripts/check-bidi-controls.sh`, with
-`scripts/test-check-bidi-controls.sh` beside it), and the mkdir claim guard
-(`scripts/check-mkdir-claims.sh`, with `scripts/test-check-mkdir-claims.sh` beside it). The three shell guards print their `::error`
+`scripts/test-check-bidi-controls.sh` beside it), the mkdir claim guard
+(`scripts/check-mkdir-claims.sh`, with `scripts/test-check-mkdir-claims.sh` beside it), and the ps
+pipe guard (`scripts/check-ps-pipes.sh`, with `scripts/test-check-ps-pipes.sh` beside it). The three shell guards print their `::error`
 annotations through one escaping helper, `scripts/gh-annotation.sh` (#1541). The first four were inline `run:` shell in that job until ludics-lite#123 (the parse guard became
 a script of its own in ludics-lite#247, and preflight runs it as one more step): nothing
 but a push ran them, nothing probed them, and the file list they sweep was spelled three times in
@@ -929,6 +931,19 @@ recognised forms, a closed fail-closed allowlist, head `lib/ludics/checkmkdir/sc
 `test-check-mkdir-claims.sh` runs it over this checkout and over bg-run.sh with #968's noclobber
 create taken away, where it must find the claim #968 converted; the grammar's cases, each beside
 its refused control, are `lib/ludics/tests/test_checkmkdir.py`'s.
+
+`check-ps-pipes.sh` (a forward to `lib/ludics/checkpspipe/`) is the ps pipe guard, run in the lint
+job on every head over the tracked shell scripts, test suites included. An awk that exits at its
+first match while `ps` is still writing kills `ps` with SIGPIPE once the process table outgrows the
+pipe buffer, and pipefail turns that into exit 141 (#917 fixed the one instance). Every `ps` word
+with a `|` after it is a site, refused unless each later stage reads all its input: an awk whose
+literal program has no `exit` or `nextfile` outside `END`, `cat`, `cut`, `tr`, `uniq`, `wc`, or a
+`sed` with no `q`; a `# ps-pipe-ok: <reason>` annotation admits one reviewed site, and one that
+admits none is refused. Its recognised forms, a closed fail-closed allowlist, head
+`lib/ludics/checkpspipe/scanner.py` (ludics#926). `test-check-ps-pipes.sh` runs it over this
+checkout and over #917's probe, run-against-base.sh, bg-run.sh and wake-lab-wsl.sh each with its
+fix undone, where it must refuse at the `ps`; the grammar's cases, each beside its refused control,
+are `lib/ludics/tests/test_checkpspipe.py`'s.
 
 `test-fleet-worker.sh 'coordinator lease'` pauses a stale contender's process-start check until
 a successor enters its lease mutation. It checks the refusal and both files in the successor's lock.

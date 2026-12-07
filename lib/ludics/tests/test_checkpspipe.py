@@ -141,6 +141,19 @@ class Sites(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(bool(shell(text).findings), refused)
 
+    def test_quotes_inside_an_enclosing_quote(self) -> None:
+        # Inside the quote that opened before ps, the other quote quotes only when it closes first
+        # (an sh -c string's program), else it is a character (an apostrophe in prose).
+        for text, admitted, refused in (
+            ('ko "ps: awk\'s exit"\n', 0, 0), ('echo "ps -A \'x | tr a b"\n', 1, 0),
+            ("echo 'ps -A \"x | tr a b'\n", 1, 0),
+            ('sh -c "ps -A | awk \'{ print }\'"\n', 1, 0), ('sh -c "ps -A | awk \'{ exit }\'"\n', 0, 1),
+            ("sh -c 'ps -A | awk \"{ print }\"'\n", 1, 0), ("sh -c 'ps -A | awk \"{ exit }\"'\n", 0, 1),
+        ):
+            with self.subTest(text=text):
+                res = shell(text)
+                self.assertEqual((res.admitted, len(res.findings)), (admitted, refused), res.findings)
+
     def test_unreadable_pipes_are_refused(self) -> None:
         for text in ("ps -A | awk '{ print }\n", "ps -A | \n", 'ps -A | tr "a\n'):
             with self.subTest(text=text):

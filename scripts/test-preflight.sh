@@ -1717,6 +1717,37 @@ expect "mkdir-claims is registered in preflight steps" \
 expect "...including mkdir-fixtures" \
   0 'mkdir-fixtures	scripts/test-check-mkdir-claims.sh' -- "$PF" steps
 
+# --- ps-pipes step end to end ----------------------------------------------------------------
+#
+# Runs the real scripts/check-ps-pipes.sh through preflight.sh against a scratch git tree: a
+# tracked script whose ps pipe ends in an END-only awk passes, and the same pipe with the awk
+# exiting at its match fails the step naming file and line (ludics#926). The planted pipes spell
+# ps through PS_WORD, so this file's own text holds no ps pipe for the sweep of this checkout.
+
+PS_WORD=ps
+tree ps_step
+cp "$ROOT/scripts/check-ps-pipes.sh" "$T/scripts/check-ps-pipes.sh"
+cp "$ROOT/scripts/py" "$T/scripts/py"
+ln -s "$ROOT/lib" "$T/lib"
+printf '%s\n' '#!/usr/bin/env bash' "x=\$($PS_WORD -A | awk 'END { print NR }')" >"$T/scripts/ok.sh"
+if git -C "$T" init -q >/dev/null 2>&1 &&
+  git -C "$T" add scripts/ok.sh ship-pr/hooks/hook.sh askill/scripts/s.sh scripts/repair.ps1 >/dev/null 2>&1; then
+  ok "the ps-pipes scratch repository could be built"
+  expect "an END-only awk after ps passes preflight ps-pipes" \
+    0 'ps-pipes: PASS' -- "$PF" --root "$T" ps-pipes
+  printf '%s\n' '#!/usr/bin/env bash' "x=\$($PS_WORD -A | awk '{ print; exit }')" >"$T/scripts/ok.sh"
+  expect "the same pipe exiting at its match fails preflight ps-pipes naming its location" \
+    1 "scripts/ok.sh:2:5: refused ps pipe: awk's exit at 2:27" -- "$PF" --root "$T" ps-pipes
+  expect "...and reports ps-pipes: FAIL" \
+    1 'ps-pipes: FAIL' -- "$PF" --root "$T" ps-pipes
+else
+  ko "could not build the ps-pipes scratch repository: these cases would prove nothing"
+fi
+expect "ps-pipes is registered in preflight steps" \
+  0 'ps-pipes	scripts/check-ps-pipes.sh' -- "$PF" steps
+expect "...including ps-pipe-fixtures" \
+  0 'ps-pipe-fixtures	scripts/test-check-ps-pipes.sh' -- "$PF" steps
+
 # --- the recursion guard on this very suite ---------------------------------------------------
 #
 # preflight runs this file as its `preflight-fixtures` step, and this file runs preflight. The

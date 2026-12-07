@@ -73,6 +73,7 @@ FLAT=(
   scripts/test-check-jq-shapes.sh
   scripts/test-check-mkdir-claims.sh
   scripts/test-check-parse-guards.sh
+  scripts/test-check-ps-pipes.sh
   scripts/test-check-scratch-dirs.sh
   scripts/test-preflight.sh
   scripts/test-py.sh

@@ -165,6 +165,25 @@ def _skip_opaque(text: str, i: int, open_ch: str, close_ch: str) -> int:
     raise Unreadable(f"a ${open_ch}...{close_ch} that does not close")
 
 
+def _dq_end(text: str, i: int) -> int:
+    """The offset of the double quote that closes the one at ``text[i]``, or -1."""
+    j = i + 1
+    while j < len(text):
+        if text[j] == "\\":
+            j += 2
+            continue
+        if text[j] == '"':
+            return j
+        j += 1
+    return -1
+
+
+def _sq_end(text: str, i: int) -> int:
+    """The offset of the next single quote after ``text[i]``, or the text's length."""
+    j = text.find("'", i + 1)
+    return len(text) if j < 0 else j
+
+
 def read_pipeline(text: str, pos: int, enclose: str) -> list[list[Word]]:
     """The stages after the ``ps`` word that ends at ``pos``, each a list of words (stage 0 is
     ``ps``'s own arguments). Raises Unreadable."""
@@ -218,6 +237,14 @@ def read_pipeline(text: str, pos: int, enclose: str) -> list[list[Word]]:
             if enclose == "'":
                 break
             j = text.find("'", i + 1)
+            if enclose == '"' and not 0 <= j < _dq_end(text, i):
+                # Inside the enclosing double quote a ' that does not close before it is an
+                # apostrophe, not a quote.
+                begin()
+                assert buf is not None
+                buf.append(ch)
+                i += 1
+                continue
             if j < 0:
                 raise Unreadable("a single quote that does not close")
             begin()
@@ -227,23 +254,30 @@ def read_pipeline(text: str, pos: int, enclose: str) -> list[list[Word]]:
         elif ch == '"':
             if enclose == '"':
                 break
+            j = _dq_end(text, i)
+            if enclose == "'" and not 0 <= j < _sq_end(text, i):
+                begin()  # inside the enclosing single quote: a lone " is a character
+                assert buf is not None
+                buf.append(ch)
+                i += 1
+                continue
+            if j < 0:
+                raise Unreadable("a double quote that does not close")
             begin()
             assert buf is not None
-            j = i + 1
-            while j < n and text[j] != '"':
-                if text[j] == "\\" and j + 1 < n:
-                    if text[j + 1] in '$`"\\':
-                        buf.append(text[j + 1])
-                    elif text[j + 1] != "\n":
-                        buf.append(text[j : j + 2])
-                    j += 2
+            k = i + 1
+            while k < j:
+                if text[k] == "\\" and k + 1 < j:
+                    if text[k + 1] in '$`"\\':
+                        buf.append(text[k + 1])
+                    elif text[k + 1] != "\n":
+                        buf.append(text[k : k + 2])
+                    k += 2
                     continue
-                if text[j] in "$`":
+                if text[k] in "$`":
                     literal = False
-                buf.append(text[j])
-                j += 1
-            if j >= n:
-                raise Unreadable("a double quote that does not close")
+                buf.append(text[k])
+                k += 1
             i = j + 1
         elif ch == "`":
             break
