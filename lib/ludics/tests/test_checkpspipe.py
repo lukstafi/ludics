@@ -259,6 +259,10 @@ class Sites(unittest.TestCase):
             ("cat <<EOF\nps -A | awk \"\\$rule\"\nEOF\n", False), ("cat <<EOF\nps -A | awk \\$rule\nEOF\n", False),
             ("cat <<EOF\nx=\\$(ps -A | awk -v r=\"\\$\\$\" '\\$1 == r { n++ }')\nEOF\n", True),
             ("mask=$((1 << 2))\nps -A | awk '{ print $1 }'\n", True),
+            # Codex round 8 at a6ab63ae: the word rules hold for every word of the stage.
+            ("bash -o pipefail -c \"ps -A | env X='$extra' cat\"\n", False),
+            ("bash -o pipefail -c \"ps -A | env X='x' cat\"\n", True),
+            ("ps -A | */cat\n", False), ("ps -A | \"$dir\"/cat\n", False), ("ps -A | /bin/cat\n", True),
         ):
             with self.subTest(text=text):
                 res = shell(text)

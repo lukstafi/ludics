@@ -10,9 +10,11 @@ SITE, and it is refused unless every stage after ``ps`` is one of these consumer
 its input to the end -- with no redirect that replaces its fd 0 (any redirect of an explicit fd
 0 -- an unquoted number, ``'2'>f`` being a word -- and ``<``, ``<<``, ``<&`` and ``<>`` with
 none, and a move ``N<&0-``, fd numbers read by value), no file operand (only ``-``, the pipe,
-where the command takes files), no word that may split among the assignments and
-``command``/``env``/``exec`` words before the command, and, in an unquoted heredoc's body or a
-double-quoted string, no ``$`` expansion or backtick in any word after an even run of
+where the command takes files), a literal command word, and the word rules over EVERY word of
+the stage (the assignments and ``command``/``env``/``exec`` before the command, the command word,
+its arguments): no word that may split (an unquoted expansion, ``"$@"``, a pathname or brace
+pattern), and, in an unquoted heredoc's body or a double-quoted string, no ``$`` expansion or
+backtick in any word after an even run of
 backslashes, since the enclosing shell expands those first. In an unquoted heredoc's body an
 escaped ``\\$`` or ``\\``` outside single quotes is live too, in the code the heredoc writes:
 its word counts as an expansion (unquoted, one that may split):
@@ -741,26 +743,35 @@ FULL_READERS: dict[str, tuple[str, str]] = {
 
 
 def judge_stage(text: str, starts: list[int], stage: Stage, expands: bool) -> str:
-    """Empty when the stage reads all of its input (a recognised form); else why not."""
+    """Empty when the stage reads all of its input (a recognised form); else why not.
+
+    The word rules hold for EVERY word of the stage -- the assignments and ``command``/``env``/
+    ``exec`` before the command, the command word, its arguments -- so that no word decides the
+    command or its operands behind the scanner's back: none may split (an unquoted expansion,
+    ``"$@"``, a pathname or brace pattern), none may hold an enclosing shell's expansion, and the
+    command word is literal."""
     words = stage.words
+    split = next((w for w in words if w.bare), None)
+    if split is not None:
+        return f"the word {shlex.quote(split.text)} may become several words"
+    if expands:
+        # Form 1's expansion rule for every word: the enclosing shell expands these first.
+        expanded = next((w for w in words if expands_in_enclosing(text[w.start : w.end])), None)
+        if expanded is not None:
+            return (f"the word {shlex.quote(expanded.text)} stands in an unquoted heredoc or a"
+                    " double-quoted string, whose $ or backtick expands before the command runs")
     k = 0
     while k < len(words) and (words[k].text in ("command", "env", "exec") or ASSIGNMENT.fullmatch(words[k].text)):
-        if words[k].bare:
-            return f"the word {shlex.quote(words[k].text)} before the command may split into several words"
         k += 1
     if k >= len(words):
         return "a stage with no command"
+    if not words[k].literal:
+        return f"the command word {shlex.quote(words[k].text)} is an expansion"
     name = words[k].text.rsplit("/", 1)[-1]
     args = words[k + 1 :]
     shown = shlex.quote(name)
     if stage.stdin_elsewhere:
         return f"{shown} has its input redirected away from the pipe"
-    if expands:
-        # Form 1's expansion rule for every consumer: the enclosing shell expands these first.
-        expanded = next((w for w in args if expands_in_enclosing(text[w.start : w.end])), None)
-        if expanded is not None:
-            return (f"{shown}'s word {shlex.quote(expanded.text)} stands in an unquoted heredoc or a"
-                    " double-quoted string, whose $ or backtick expands before the command runs")
     if name in AWKS:
         return judge_awk(text, starts, args)
     if name == "sed":
