@@ -40,9 +40,11 @@ def dispatch(argv: list[str]) -> int:
         if len(args) < 2 or not args[1]:
             die("--repo owner/name")
         env["REPO"] = args[1]
+        env["LUDICS_PR_REPO_FLAG"] = "1"
         args = args[2:]
     elif args and args[0].startswith("--repo="):
         env["REPO"] = args[0][len("--repo=") :]
+        env["LUDICS_PR_REPO_FLAG"] = "1"
         args = args[1:]
     config = load_config(env)
     # The polling budget every subcommand's own calls share (its knobs validated here, for every

@@ -488,6 +488,9 @@ set -uo pipefail
 # module that reads it carries why it is what it is (prreview/core.py, knobs.py, budget.py).
 
 REPO="${REPO:-}"
+# Set by main's --repo alone, never read from the environment: it tells the Python an explicit
+# --repo from a session's REPO= (#1526: base reads a lone slashed word by it).
+REPO_FLAG=""
 REVIEWER="${REVIEWER:-chatgpt-codex-connector}"
 ROUND_THRESHOLD="${SHIP_PR_ROUND_THRESHOLD:-12}"
 # Reviews of one round land within seconds of each other; a re-requested round on the SAME head
@@ -676,7 +679,7 @@ esac
 # constant whose being SET is itself read (SHIP_PR_ADVISORY_CHECKS, ADVISORY_FROM_ENV) needs its own
 # name for the forward, or the Python would read every default as a caller's choice. So does one no
 # caller's environment sets at all (THREADS_PAGE_CAP): its LUDICS_ name is the forward's alone.
-PY_FORWARD_VARS=(REPO=REPO REVIEWER=REVIEWER ROUND_THRESHOLD=SHIP_PR_ROUND_THRESHOLD
+PY_FORWARD_VARS=(REPO=REPO REPO_FLAG=LUDICS_PR_REPO_FLAG REVIEWER=REVIEWER ROUND_THRESHOLD=SHIP_PR_ROUND_THRESHOLD
   ROUND_GAP=SHIP_PR_ROUND_GAP API_ATTEMPTS=SHIP_PR_API_ATTEMPTS API_BACKOFF=SHIP_PR_API_BACKOFF
   GRACE=SHIP_PR_REVIEW_GRACE STALL=SHIP_PR_REVIEW_STALL STALE_BASE=SHIP_PR_STALE_BASE
   CHECKS_INTERVAL=SHIP_PR_CHECKS_INTERVAL CHECKS_WAIT=SHIP_PR_CHECKS_WAIT
@@ -851,8 +854,8 @@ py_forward() { # <exec|call> <subcommand> <args...>
 # --repo mirrors gh's own flag, so reaching for it out of gh habit works instead of hitting usage.
 main() {
   case "${1:-}" in
-  --repo) REPO="${2:?--repo owner/name}" && shift 2 ;;
-  --repo=*) REPO="${1#--repo=}" && shift ;;
+  --repo) REPO="${2:?--repo owner/name}" && REPO_FLAG=1 && shift 2 ;;
+  --repo=*) REPO="${1#--repo=}" && REPO_FLAG=1 && shift ;;
   esac
   case "${1:-}" in
   poll | watch | status | rounds | checks | rerun | merge | merge-build | lease-preflight | base | reply | resolve | comment | body | retry | local-review)

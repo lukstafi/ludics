@@ -1478,23 +1478,29 @@ def advisory_red_refusal(path: str) -> str:
     return ""
 
 
-def positional_target(words: Sequence[str], repo: str) -> tuple[str, str]:
+def positional_target(words: Sequence[str], repo: str, repo_flag: bool) -> tuple[str, str]:
     """``(repo, branch)`` from ``base``'s words that are not options, ``[owner/name] [branch]`` in
-    either order, against ``repo`` from ``--repo``/``REPO=`` ("" when neither is set) (#1526).
+    either order (#1526). ``repo`` is the configured one ("" for none), and ``repo_flag`` says
+    whether it was given as ``--repo`` (an explicit target) or comes from ``REPO=`` in the
+    environment (a session default, which a word overrides, as ``run watch`` treats it).
 
     A branch carries slashes too (``claude/...``, ludics-lite ffefd9a), so a slash alone does not
-    make a word the repository. BOUNDARY, by word count, and nothing else is read into a word:
+    make a word the repository. BOUNDARY, by word count and position, and nothing else is read
+    into a word (no read asks GitHub which one a word is):
     - none: the configured repo, the default branch;
-    - one: the repository when it is slashed and no repo is configured; otherwise the branch, even
-      when it spells the configured repo: under ``--repo``/``REPO=`` a lone word is the branch, as
-      the fleet-worker gate's ``--repo <r> base <branch>`` needs, whatever the branch is called;
+    - one: after ``--repo``, the branch, whatever it is called, even a slashed one or one that
+      spells the repo: the fleet-worker gate's ``--repo <r> base <branch>``. Otherwise a slashed
+      word is the repository, its default branch (``REPO=x/y base o/r`` reads o/r), and an
+      unslashed one is the branch. So under ``REPO=`` alone a lone slashed BRANCH reads as a
+      repository, a read of a repository that is not there, which fails loudly; name the
+      repository with ``--repo`` or beside the branch;
     - two: the first slashed word names the repository, by position alone, and the other word is
       the branch; two words with no slash are two branches, refused;
     - three or more: refused.
-    A repository word that disagrees with a configured repo (compared case-blind, as GitHub names
-    compare) is refused: ``--repo``/``REPO=`` and the word are two explicit targets, and reading
-    either one would hand back a verdict about a repository the other spelling did not mean, with
-    nothing in the report to say so."""
+    A repository word that disagrees with ``--repo`` (compared case-blind, as GitHub names compare)
+    is refused before any read: the two are explicit targets, and reading either one would hand
+    back a verdict about a repository the other spelling did not mean. Against ``REPO=`` the word
+    wins: the caller named it in this command."""
     if len(words) > 2:
         die(f"base: takes at most [owner/name] [branch], got {len(words)} words:"
             f" {' '.join(shell_quote(w) for w in words)}")
@@ -1502,7 +1508,7 @@ def positional_target(words: Sequence[str], repo: str) -> tuple[str, str]:
     branch = ""
     if len(words) == 1:
         word = words[0]
-        if "/" in word and not repo:
+        if "/" in word and not (repo and repo_flag):
             named = word
         else:
             branch = word
@@ -1512,15 +1518,15 @@ def positional_target(words: Sequence[str], repo: str) -> tuple[str, str]:
             die(f"base: {shell_quote(words[0])} and {shell_quote(words[1])} are two branches;"
                 " name one, with the repository as owner/name")
         named, branch = words[slashed[0]], words[1 - slashed[0]]
-    if named and repo and named.casefold() != repo.casefold():
-        die(f"base: {shell_quote(named)} names the repository and --repo/REPO= names"
-            f" {shell_quote(repo)}, two explicit targets that disagree; name the repo once.")
-    return (repo or named), branch
+    if named and repo and repo_flag and named.casefold() != repo.casefold():
+        die(f"base: {shell_quote(named)} names the repository and --repo names {shell_quote(repo)},"
+            " two explicit targets that disagree; name the repo once.")
+    return (named or repo), branch
 
 
-def parse_args(args: Sequence[str], repo: str, knobs: Knobs) -> Args:
+def parse_args(args: Sequence[str], repo: str, knobs: Knobs, *, repo_flag: bool = True) -> Args:
     """The shell's parse, in its case order, with the words that are not options read by
-    ``positional_target``. ``repo`` is ``--repo``/``REPO=``'s, which this parse cannot tell apart."""
+    ``positional_target``. ``repo`` is ``--repo``'s, or ``REPO=``'s when ``repo_flag`` is false."""
     interim = False
     snapshot = False
     records = ""
@@ -1579,7 +1585,7 @@ def parse_args(args: Sequence[str], repo: str, knobs: Knobs) -> Args:
         else:
             words.append(arg)
         i += 1
-    repo, branch = positional_target(words, repo)
+    repo, branch = positional_target(words, repo, repo_flag)
     if not _DIGITS.fullmatch(wait_text):
         die(f"base: --wait takes seconds, got '{wait_text}'")
     if snapshot and int(wait_text) != 0:
@@ -1596,7 +1602,7 @@ def run(session: GhSession, args: list[str], *, clock: Clock | FuncClock | None 
         gate: GateRunner | None = None, env: Mapping[str, str] | None = None) -> int:
     environ = os.environ if env is None else env
     knobs = load_knobs(environ)
-    parsed = parse_args(args, session.config.repo, knobs)
+    parsed = parse_args(args, session.config.repo, knobs, repo_flag=session.config.repo_flag)
     if parsed.advisory_red and (why := advisory_red_refusal(parsed.advisory_red)):
         die(f"base: --advisory-red names the file base WRITES (the advisory reds it discounted, as a"
             f" JSON array), never the advisory list it reads; refusing {shell_quote(parsed.advisory_red)}:"
