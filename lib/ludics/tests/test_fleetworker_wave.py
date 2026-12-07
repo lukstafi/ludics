@@ -3362,6 +3362,151 @@ class Review(WaveDirCase):
         rc, _, err = captured(wavereview.cmd_review, self.cfg, [self.path, "t42", "seven", self.base, "--kind", "at-open"])
         self.assertIn("a PR is its number", err)
 
+    # ludics#1553: a raised word-ceiling line reaches the prompt with its delta, measured against the
+    # PR's fork point. After the fork the base lowered c's line, which the PR leaves at the fork's
+    # value, and the PR lowers b's: neither is quoted (against the base, c would read as +50). The
+    # PR raises a's and adds d's, and only those two are.
+    REGISTER = "scripts/prompt-word-ceilings.txt"
+
+    def commit_files(self, message: str, files: dict[str, str]) -> str:
+        repo = os.path.join(self.dir, "repo")
+        for rel, text in files.items():
+            os.makedirs(os.path.dirname(os.path.join(repo, rel)), exist_ok=True)
+            with open(os.path.join(repo, rel), "w") as f:
+                f.write(text)
+        git("-C", repo, "add", "-A")
+        git("-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", message)
+        return git("-C", repo, "rev-parse", "HEAD")
+
+    def ceilings_history(self) -> tuple[str, str, str]:
+        """(fork, base, head): the base and the PR's head both descend from the fork, apart."""
+        fork = self.commit_files("fork", {"a/SKILL.md": "one two three\n", "b/SKILL.md": "four\n", "c/SKILL.md": "five\n",
+                                          self.REGISTER: "# ceilings\n100 a/SKILL.md\n200 b/SKILL.md\n300 c/SKILL.md\n"})
+        base = self.commit_files("the base lowers c", {self.REGISTER: "# ceilings\n100 a/SKILL.md\n200 b/SKILL.md\n250 c/SKILL.md\n"})
+        git("-C", os.path.join(self.dir, "repo"), "checkout", "-q", "-b", "pr", fork)
+        head = self.commit_files("the PR", {
+            "d/references/new.md": "six seven\n",
+            self.REGISTER: "# ceilings\n120 a/SKILL.md\n150 b/SKILL.md\n  300\tc/SKILL.md\n50 d/references/new.md\n"})
+        return fork, base, head
+
+    def ceilings_review(self, base: str, head: str, kind: str = "claude") -> tuple[int, str, str, str]:
+        with open(self.path) as f:
+            data = json.load(f)
+        data["review"]["kind"] = kind
+        with open(self.path, "w") as f:
+            json.dump(data, f)
+        with (FakeTool("gh") as gh, FakeTool(kind) as reviewer,
+              mock.patch.object(wavereview, "run", side_effect=self.helper_run)):
+            gh.route((When(prefix=("pr", "view"), has=("baseRefOid",)), Answer(stdout=json.dumps({"baseRefOid": base}))),
+                     (When(prefix=("pr", "view"), has=("title,body,headRefOid,baseRefOid,comments,reviews",)),
+                      Answer(stdout=json.dumps({"title": "t", "body": "b", "headRefOid": head, "baseRefOid": base,
+                                                "comments": [], "reviews": []}))),
+                     (When(prefix=("pr", "view")), Answer(stdout=json.dumps({"state": "OPEN", "headRefOid": head}))),
+                     (When(prefix=("issue", "view")), Answer(stdout=json.dumps({"number": 42}))))
+            said = REVIEW_TEXT.format(sha8=head[:8], verdict="VERDICT: clean")
+            reviewer.script(Answer(stdout=json.dumps({"type": "result", "is_error": False, "result": said}) if kind == "claude"
+                                   else json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": said}})))
+            rc, out, err = self.review("--dry-run", sha=head)
+        stem = os.path.join(self.wavedir, "reviews", f"7-at-open-{head[:12]}")
+        prompt = self.read(stem + ".prompt.md") if os.path.isfile(stem + ".prompt.md") else ""
+        return rc, out, err, prompt
+
+    def test_a_raised_ceiling_line_is_quoted_with_its_delta_against_the_fork(self) -> None:
+        fork, base, head = self.ceilings_history()
+        for kind in ("claude", "codex"):
+            with self.subTest(kind=kind):
+                shutil.rmtree(os.path.join(self.wavedir, "reviews"), ignore_errors=True)
+                rc, out, err, prompt = self.ceilings_review(base, head, kind)
+                self.assertEqual(rc, 0, out + err)
+                self.assertIn(f"## Raised word ceilings\n\nAgainst its fork point `{fork}`", prompt)
+                self.assertIn("- `a/SKILL.md`: 100 -> 120 (+20); 3 words at the head\n"
+                              "- `d/references/new.md`: a new line at 50; 2 words at the head\n\n", prompt)
+                for quiet in ("`b/SKILL.md`", "`c/SKILL.md`"):
+                    self.assertNotIn(quiet, prompt, "a lowered line, and one the base lowered after the fork, are not raises")
+                self.assertNotIn("@@", prompt)
+                # The part follows checkpoint.md, ahead of the reviewer's transport part and the issue.
+                self.assertLess(prompt.index("Name the producer that could emit it"), prompt.index("## Raised word ceilings"))
+                self.assertLess(prompt.index("## Raised word ceilings"), prompt.index("The PR is for issue o/up#42"))
+
+    def test_no_raise_no_ceilings_part(self) -> None:
+        fork, base, _ = self.ceilings_history()
+        git("-C", os.path.join(self.dir, "repo"), "checkout", "-q", "-b", "lowering", fork)
+        lowering = self.commit_files("the PR lowers only", {self.REGISTER: "# ceilings\n90 a/SKILL.md\n200 b/SKILL.md\n300 c/SKILL.md\n"})
+        git("-C", os.path.join(self.dir, "repo"), "rm", "-q", self.REGISTER)
+        git("-C", os.path.join(self.dir, "repo"), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "drop it")
+        bare = git("-C", os.path.join(self.dir, "repo"), "rev-parse", "HEAD")
+        for head in (lowering, bare):
+            with self.subTest(head=head):
+                shutil.rmtree(os.path.join(self.wavedir, "reviews"), ignore_errors=True)
+                rc, out, err, prompt = self.ceilings_review(base, head)
+                self.assertEqual(rc, 0, out + err)
+                self.assertTrue(prompt, out + err)
+                self.assertNotIn("Raised word ceilings", prompt)
+                self.assertNotIn("prompt-word-ceilings", prompt)
+
+    def test_a_register_git_cannot_read_refuses_the_review(self) -> None:
+        _, base, head = self.ceilings_history()
+        real = wavereview.git
+
+        def broken(call: wavereview.Call, *args: str, timeout: float | None = None) -> proc.Completed:
+            if args[:1] == ("show",) and args[1].endswith(":" + self.REGISTER):
+                return proc.Completed(128, "", "fatal: bad object")
+            return real(call, *args, timeout=timeout)
+
+        with mock.patch.object(wavereview, "git", side_effect=broken):
+            rc, out, err, prompt = self.ceilings_review(base, head)
+        self.assertEqual(rc, 4, out + err)
+        self.assertIn(f"{self.REGISTER} could not be read at {head[:12]}", out)
+        self.assertEqual(prompt, "")
+
+    # Local review: a path is looked up literally (a leading `:` is no pathspec magic), and a
+    # symbolic link, whose blob is its target's name, refuses rather than reads as the register.
+    @unittest.skipIf(os.name == "nt", "a Windows file name cannot hold a colon")
+    def test_a_path_is_read_literally(self) -> None:
+        fork, base, _ = self.ceilings_history()
+        git("-C", os.path.join(self.dir, "repo"), "checkout", "-q", "-b", "colon", fork)
+        head = self.commit_files("a colon path", {
+            ":x/SKILL.md": "one two\n",
+            self.REGISTER: "# ceilings\n100 a/SKILL.md\n200 b/SKILL.md\n300 c/SKILL.md\n9 :x/SKILL.md\n"})
+        rc, out, err, prompt = self.ceilings_review(base, head)
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("- `:x/SKILL.md`: a new line at 9; 2 words at the head\n", prompt)
+
+    @unittest.skipIf(os.name == "nt", "a symbolic link here needs privileges")
+    def test_a_register_that_is_a_link_refuses_the_review(self) -> None:
+        fork, base, _ = self.ceilings_history()
+        repo = os.path.join(self.dir, "repo")
+        git("-C", repo, "checkout", "-q", "-b", "link", fork)
+        self.commit_files("the real register elsewhere", {"scripts/real.txt": "# ceilings\n999 a/SKILL.md\n"})
+        os.remove(os.path.join(repo, self.REGISTER))
+        os.symlink("real.txt", os.path.join(repo, self.REGISTER))
+        head = self.commit_files("the register a link", {})
+        rc, out, err, prompt = self.ceilings_review(base, head)
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn(f"{self.REGISTER} is no regular file at {head[:12]} (mode 120000)", out)
+        self.assertEqual(prompt, "")
+
+    # Checkpoint review of #1605: a raise of a prompt file the head holds as a link, or under a
+    # linked directory (both of which check-prompts reads through the link, and --ceilings
+    # writes), is still quoted with its delta; only its count is marked unread.
+    @unittest.skipIf(os.name == "nt", "a symbolic link here needs privileges")
+    def test_a_raise_through_a_link_is_quoted_with_its_count_unread(self) -> None:
+        fork, base, _ = self.ceilings_history()
+        repo = os.path.join(self.dir, "repo")
+        git("-C", repo, "checkout", "-q", "-b", "links", fork)
+        self.commit_files("a shared reference", {"shared/guide.md": "one two three four\n"})
+        os.remove(os.path.join(repo, "a/SKILL.md"))
+        os.symlink("../c/SKILL.md", os.path.join(repo, "a/SKILL.md"))
+        os.symlink("../shared", os.path.join(repo, "a/references"))
+        head = self.commit_files("links", {
+            self.REGISTER: "# ceilings\n120 a/SKILL.md\n200 b/SKILL.md\n300 c/SKILL.md\n4 a/references/guide.md\n"})
+        rc, out, err, prompt = self.ceilings_review(base, head)
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("- `a/SKILL.md`: 100 -> 120 (+20); its words not counted here: no regular file in the head's tree"
+                      " (mode 120000, a symbolic link)\n", prompt)
+        self.assertIn("- `a/references/guide.md`: a new line at 4; its words not counted here: no file at this path in the"
+                      " head's tree (or one under a linked directory)\n", prompt)
+
 
 HEADINGS = ("## Who you are and where you work", "## Startup (first thing, before reading the issue)", "## The task",
             "## Running tests", "## Requests: anything beyond your standing reservations",

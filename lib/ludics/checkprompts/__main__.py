@@ -1,4 +1,4 @@
-"""``scripts/py -m ludics.checkprompts [root] | --one <dir>``: what scripts/check-prompts.sh runs."""
+"""``scripts/py -m ludics.checkprompts [root] | --one <dir> | --ceilings [root]``: what scripts/check-prompts.sh runs."""
 
 import os
 import sys
@@ -6,8 +6,8 @@ from dataclasses import dataclass
 from typing import assert_never
 
 from ludics import cli
-from ludics.checkprompts.bytes_view import lat
-from ludics.checkprompts.ceilings import check_ceilings
+from ludics.checkprompts.bytes_view import lat, u
+from ludics.checkprompts.ceilings import check_ceilings, register_at_size
 from ludics.checkprompts.cleanup import check_cleanup_options
 from ludics.checkprompts.drift import check_drift_guard
 from ludics.checkprompts.frontmatter import check_skill_file
@@ -22,7 +22,7 @@ from ludics.checkprompts.tree import Report, Tree
 from ludics.checkprompts.verdicts import check_verdict_reads
 
 PROG = "check-prompts"
-USAGE = "usage: check-prompts.sh [root] | --one <dir>"
+USAGE = "usage: check-prompts.sh [root] | --one <dir> | --ceilings [root]"
 # Single activation condition for check_brief_template: importing brieftemplate pulls in
 # fleetworker/prreview (~50 modules), so load it only when the checked tree carries waveprep.py.
 BRIEF_TEMPLATE_PREP = "lib/ludics/fleetworker/waveprep.py"
@@ -43,7 +43,12 @@ class Whole:
     root: str  # empty: this checkout
 
 
-type Mode = Help | One | Whole
+@dataclass(frozen=True)
+class Ceilings:
+    root: str  # empty: this checkout
+
+
+type Mode = Help | One | Whole | Ceilings
 
 
 def parse(argv: list[str]) -> Mode:
@@ -52,6 +57,10 @@ def parse(argv: list[str]) -> Mode:
         if len(argv) != 2:
             raise cli.Exit(2, "usage: check-prompts.sh --one <dir>", raw=True)
         return One(argv[1])
+    if first == "--ceilings":
+        if len(argv) > 2 or argv[1:2] and argv[1].startswith("-"):
+            raise cli.Exit(2, "usage: check-prompts.sh --ceilings [root]", raw=True)
+        return Ceilings(argv[1] if len(argv) == 2 else "")
     if first in ("-h", "--help"):
         return Help()
     if first.startswith("-"):
@@ -117,6 +126,15 @@ def run(argv: list[str]) -> int:
                 report.ko("SKILL.md", f"missing regular SKILL.md in {lat(tree.root)}")
             cli.say(f"{PROG}: {report.passed} passed, {report.failed} failed")
             return 0 if report.failed == 0 else 1
+        case Ceilings(given):
+            lines, refused = register_at_size(Tree(canonical(given or this_checkout())))
+            for line in refused:
+                cli.note(PROG, line)
+            if refused:
+                return 1
+            for line in lines:
+                cli.say(u(line))
+            return 0
         case Whole(given):
             tree = Tree(canonical(given or this_checkout()))
         case _ as unreachable:

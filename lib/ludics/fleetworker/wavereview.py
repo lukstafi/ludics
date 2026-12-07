@@ -43,6 +43,21 @@ WHAT IT DOES, in this order:
    headings or scope keywords. For older or manual tasks, the reviewer can read the worker brief.
    A confirm's part names its round on the PR (``confirm_round``: 1 + the PR's earlier confirms,
    ``--again`` rounds and ambiguous posts included): the reviewer judges which share an area (ludics#1447).
+   RAISED CEILINGS (ludics#1553): when the head holds check-prompts's word-ceiling register
+   (``checkprompts.ceilings.CEILINGS``), the shipped ``ceilings.md`` part follows ``checkpoint.md``
+   and quotes each line the head holds higher than the PR's fork point does, or that the fork point
+   lacks, with both ceilings, the delta and the file's words at the head (``ceiling_lines``). The
+   fork point is the merge base of the PR's ``baseRefOid`` and ``<sha>``, the one step 7 names to a
+   gemini or codex reviewer (read here for a claude reviewer too), so a line the base lowered after
+   the fork is not quoted, and neither is a line the PR lowers or leaves. What it reads is the two
+   revisions' register text by ``ceilings.ENTRY`` (``ceiling_raises``'s header): not whether the
+   raise was justified, which is the reviewer's to weigh, and no register at another path. Paths
+   are looked up literally. A register or quoted file that git cannot list or show refuses the
+   review (exit 4), and so does a register that is no regular file (exit 1: a symbolic link's blob
+   would read as no lines), so a raise is never dropped unread; a head without a register adds
+   nothing. A raise is quoted whatever its file is at the head: a link, or a path git's tree lookup
+   does not reach (one under a linked directory), carries its delta with its count marked unread. A path that spells a
+   placeholder (``@@NAME@@``) is refused by the render, as any value carrying one is.
 7. The reviewer, headless, the prompt on its stdin (``reviewer_call``). Its final message is the
    review. READ-ONLY is enforced by the CLI, not only the prompt's word, in one of two forms:
 
@@ -137,6 +152,7 @@ from dataclasses import dataclass
 from typing import Any, cast
 
 from ludics import agy, claude, cli, proc
+from ludics.checkprompts.ceilings import CEILINGS, ceiling_raises, words
 from ludics.fleetworker.config import Config
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.lease import LEASE_LOST_STATUS, anchor_gate
@@ -149,13 +165,16 @@ from ludics.fleetworker.waveprep import SHA40, TASK, TEMPLATES, subject
 from ludics.prreview.checkpoint import (
     ACCEPTANCES, LABEL_SUFFIX, UNREADABLE, Verdict, comment_id, headed, heading, parse_verdict,
 )
+from ludics.prreview.core import shell_quote
 
 KINDS = ("at-open", "confirm")
-SHIPPED = ("checkpoint.md", "clone.md", "codex.md", "issue.md", "source.md", "confirm.md", "measurement.md", "verdict.md")
+SHIPPED = ("checkpoint.md", "ceilings.md", "clone.md", "codex.md", "issue.md", "source.md", "confirm.md", "measurement.md",
+           "verdict.md")
 # The NAMEs each shipped part may use (checkprompts/brieftemplate.py renders each with exactly these).
 COMMON_NAMES = frozenset({"WAVE", "KIND", "REPO", "PR", "SHA", "SHA8", "CHECKOUT", "MAIN"})
 PART_NAMES: dict[str, frozenset[str]] = {
     "checkpoint.md": COMMON_NAMES | {"BRIEF"},
+    "ceilings.md": COMMON_NAMES | {"FORK", "CEILING_RAISES"},
     "clone.md": COMMON_NAMES | {"FORK"},
     "codex.md": COMMON_NAMES | {"FORK", "PR_FILE", "CONTEXT_FILES"},
     "issue.md": COMMON_NAMES | {"ISSUE", "ISSUE_N", "ISSUE_REPO"},
@@ -785,7 +804,67 @@ def codex_context(cfg: Config, call: Call) -> Generator[None]:
         call.fork = call.pr_file = call.issue_file = call.comments_file = ""
 
 
-def prompt_of(call: Call, earlier: dict[str, Any] | None) -> str:
+REGULAR = ("100644", "100755")
+
+
+def mode_at(call: Call, rev: str, path: str) -> str:
+    """``path``'s entry mode at ``rev`` in the checkout, read literally (no pathspec magic), ``""``
+    when the tree has no such entry (a path through a linked directory included: git's tree lookup
+    does not follow links). A listing git does not answer refuses (exit 4)."""
+    listed = git(call, "--literal-pathspecs", "ls-tree", "-z", rev, "--", path)
+    if listed.rc != 0:
+        raise call.refused(f"{shell_quote(path)} could not be listed at {rev[:12]} in {shell_quote(call.wave.checkout)}"
+                           f" ({listed.stderr.strip()[-200:]}); nothing reviewed", 4)
+    return listed.stdout.split(" ", 1)[0] if listed.stdout else ""
+
+
+def text_at(call: Call, rev: str, path: str) -> str:
+    """A regular file's text at ``rev``; a read git does not answer refuses (exit 4)."""
+    shown = git(call, "show", f"{rev}:{path}")
+    if shown.rc != 0:
+        raise call.refused(f"{shell_quote(path)} could not be read at {rev[:12]} in {shell_quote(call.wave.checkout)}"
+                           f" ({shown.stderr.strip()[-200:]}); nothing reviewed", 4)
+    return shown.stdout
+
+
+def register_at(call: Call, rev: str) -> str | None:
+    """The register's text at ``rev``, None when the tree has none. A register that is no regular
+    file refuses (exit 1): a symbolic link's blob is its target's name, which would read as a
+    register with no lines, and every raise would drop unread."""
+    mode = mode_at(call, rev, CEILINGS)
+    if not mode:
+        return None
+    if mode not in REGULAR:
+        raise call.refused(f"{CEILINGS} is no regular file at {rev[:12]} (mode {mode}): the ceilings part reads"
+                           " a regular register only; nothing reviewed")
+    return text_at(call, rev, CEILINGS)
+
+
+def size_at_head(call: Call, path: str) -> str:
+    """The annotation beside a quoted raise: the file's words at the head when git holds it there as
+    a regular file. Otherwise the delta still stands, with the count marked unavailable."""
+    mode = mode_at(call, call.sha, path)
+    if mode in REGULAR:
+        return f"{words(text_at(call, call.sha, path))} words at the head"
+    if mode:
+        return f"its words not counted here: no regular file in the head's tree (mode {mode}, a symbolic link)"
+    return "its words not counted here: no file at this path in the head's tree (or one under a linked directory)"
+
+
+def ceiling_lines(cfg: Config, call: Call) -> tuple[str, str]:
+    """Step 6's RAISED CEILINGS: the fork point and one line per raise, or ``("", "")`` for none."""
+    head = register_at(call, call.sha)
+    if head is None:
+        return "", ""
+    fork = call.fork or _pr_fork(cfg, call)[0]
+    lines: list[str] = []
+    for up in ceiling_raises(register_at(call, fork) or "", head):
+        step = f"a new line at {up.new}" if up.old is None else f"{up.old} -> {up.new} (+{up.new - up.old})"
+        lines.append(f"- `{up.path}`: {step}; {size_at_head(call, up.path)}")
+    return (fork, "\n".join(lines)) if lines else ("", "")
+
+
+def prompt_of(cfg: Config, call: Call, earlier: dict[str, Any] | None) -> str:
     """Step 6: the rendered prompt."""
     brief = call.path("briefs", f"brief-{call.task}.md")
     values = {"WAVE": call.wave.wave, "KIND": call.kind, "REPO": call.wave.repository, "PR": call.pr, "SHA": call.sha,
@@ -802,7 +881,11 @@ def prompt_of(call: Call, earlier: dict[str, Any] | None) -> str:
         if call.comments_file:
             ctx_lines.append(f"- PR inline review comments (including resolved threads): `{call.comments_file}`")
         values |= {"FORK": call.fork, "PR_FILE": call.pr_file, "CONTEXT_FILES": "\n".join(ctx_lines)}
+    fork, raises = ceiling_lines(cfg, call)
+    if raises:
+        values |= {"FORK": fork, "CEILING_RAISES": raises}
     parts = [read_part(call, "checkpoint.md"),
+             *([read_part(call, "ceilings.md")] if raises else []),
              *([read_part(call, "clone.md")] if gemini else []),
              *([read_part(call, "codex.md")] if codex else [])]
     if call.issue_ref:
@@ -1045,7 +1128,7 @@ def reviewed_locked(cfg: Config, call: Call) -> int:
                    else codex_context(cfg, call) if call.review.kind == "codex"
                    else contextlib.nullcontext())
             with ctx:
-                prompt = prompt_of(call, earlier)
+                prompt = prompt_of(cfg, call, earlier)
                 write_atomically(call.stem + ".prompt.md", prompt)
                 review = run_reviewer(call, prompt)
         review = headed(call.kind, call.sha, review, call.acceptance)
