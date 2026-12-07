@@ -820,9 +820,9 @@ conclude --from-run <run-dir> --request <id> --sha <sha>` (`--from-bg-run <dir>`
 under `bg-run.sh`) reads the verdict off the record and refuses an unfinished run
 ([executions.md](references/executions.md#reserve-launch-observe-conclude)); then resume
 implementation or review. Formats and the per-transport sides, the CLI resume by `--unstick`
-included: [native Claude](references/native-claude.md#worker-channel), [native
-Codex](references/native-codex.md#worker-channel), [native
-Antigravity](references/native-antigravity.md#worker-channel),
+included: [native Claude](references/native-claude.md#worker-channel),
+[native Codex](references/native-codex.md#worker-channel),
+[native Antigravity](references/native-antigravity.md#worker-channel),
 [CLI](references/executions.md#cli-reservation-handoff).
 
 ### Intervene through the transport's own controls; escalation is two failed interventions
