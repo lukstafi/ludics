@@ -407,6 +407,22 @@ class Stop(unittest.TestCase):
         self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
         body, ready, fifo = os.path.join(tmp, "body"), os.path.join(tmp, "ready"), os.path.join(tmp, "fifo")
         descendants: list[int] = []
+
+        def reap_all() -> None:
+            # At teardown, after the assertions and after the FIFO's writer has closed (cleanups run
+            # last-first): every process the test started ends with it -- the far shell's stdin
+            # closed (an error can leave the stream before its own close), then each one reaped.
+            for child in spawned:
+                if child.stdin is not None:
+                    with contextlib.suppress(OSError):
+                        child.stdin.close()
+                try:
+                    child.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    child.kill()
+                    child.wait()
+
+        self.addCleanup(reap_all)
         os.mkfifo(fifo)
         writer = os.open(fifo, os.O_RDWR)  # the FIFO's writer, held open until teardown; never blocks
         self.addCleanup(os.close, writer)
@@ -461,18 +477,6 @@ class Stop(unittest.TestCase):
                                             err=Diagnostics())
             except OSError as exc:
                 got, asked, raised = None, [], exc
-            finally:
-                # Every process the test started ends with it: the far shell's stdin closed (an error
-                # can leave the stream before its own close), then each one reaped.
-                for child in spawned:
-                    if child.stdin is not None:
-                        with contextlib.suppress(OSError):
-                            child.stdin.close()
-                    try:
-                        child.wait(timeout=10)
-                    except subprocess.TimeoutExpired:
-                        child.kill()
-                        child.wait()
         self.assertEqual(len(descendants), 1, "the anchor's descendant was never ready")
         self.assertIsNotNone(spawned[1].returncode, "the anchor's leader was left running")
         self.assertTrue(self.gone(descendants[0]), "the anchor's descendant outlived the release: its session was not ended")
