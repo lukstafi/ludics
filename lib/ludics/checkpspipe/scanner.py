@@ -19,11 +19,13 @@ SITE, and it is refused unless ALL of these hold:
   - Every redirect has a literal ASCII-digit fd (``[0-9]+``) or none, and none gives a stage's fd 0
     anything but the pipe: a redirect of fd 0 by number, ``<``, ``<<``, ``<&`` or ``<>`` with no
     fd, or a move ``N<&0-``.
-  - The site is not inside a quoted string left open before ``ps`` on its line (an ``sh -c``
-    string, or prose), and not in the body of a heredoc whose delimiter is unquoted (its shell
-    expands the body before running it).
+  - The site is not inside a quoted string (an ``sh -c`` string, or prose): neither one left open
+    before ``ps`` on its line nor one its line starts inside, opened on an earlier line (the file's
+    code read left to right, heredoc bodies skipped); and not in the body of a heredoc whose
+    delimiter is unquoted (its shell expands the body before running it).
   - Every stage after ``ps`` is one of these consumers -- each reads its input to the end -- after
-    any ``NAME=value`` words and ``command``/``env``/``exec``:
+    any ``NAME=value`` words and ``command``/``env``/``exec`` (and no word of the stage, redirect
+    targets included, an unquoted pattern):
 
     1. ``awk`` (``gawk``, ``mawk``, ``nawk``) whose options are only ``-v``/``-F`` (attached, or
        with their operand present) and ``--``; whose program operand, read both as written and
@@ -134,6 +136,7 @@ class Word:
 @dataclass
 class Stage:
     words: list[Word] = field(default_factory=lambda: [])
+    targets: list[Word] = field(default_factory=lambda: [])  # redirect targets, kept for the glob check
     stdin_elsewhere: bool = False  # a redirect gives fd 0 something other than the pipe
 
 
@@ -242,6 +245,7 @@ def read_pipeline(text: str, pos: int, enclose: str) -> tuple[list[Stage], int, 
         if drop_next:
             if dup_target and re.fullmatch(r"0+-", "".join(buf)):
                 stages[-1].stdin_elsewhere = True  # fd 0 moved away, and closed
+            stages[-1].targets.append(Word("".join(buf), start, i, glob))
             drop_next = False
         else:
             stages[-1].words.append(Word("".join(buf), start, i, glob))
@@ -651,7 +655,7 @@ def judge_stage(text: str, starts: list[int], stage: Stage) -> str:
     """Empty when the stage reads all of its input (a recognised form); else why not. The
     pipeline is already known literal."""
     words = stage.words
-    pattern = next((w for w in words if w.glob), None)
+    pattern = next((w for w in [*words, *stage.targets] if w.glob), None)
     if pattern is not None:
         return f"the word {pattern.text!r} is a pathname or brace pattern, which may become several words"
     k = 0
@@ -681,12 +685,13 @@ HEREDOC_DELIMITER = re.compile(r"(-?)[ \t]*(?:'([A-Za-z_][A-Za-z0-9_]*)'|\"([A-Z
                                r"([A-Za-z_][A-Za-z0-9_]*))(?=[ \t;&|)<>]|$)")
 
 
-def heredoc_lines(raw_lines: list[str]) -> tuple[set[int], int]:
+def heredoc_lines(raw_lines: list[str], bodies: set[int] | None = None) -> tuple[set[int], int]:
     """(the indexes of the lines in the body of a heredoc whose delimiter is unquoted, so that its
     shell expands them; the index of the first line holding a ``<<`` whose delimiter cannot be
     established, or the number of lines when there is none). A ``<<`` counts only in code: not in a
     comment, nor in a quote left open before it on its line."""
     expanding: set[int] = set()
+    bodies = set() if bodies is None else bodies
     pending: list[tuple[str, bool, bool]] = []  # (delimiter, strip tabs, expands)
     idx = 0
     while idx < len(raw_lines):
@@ -710,9 +715,58 @@ def heredoc_lines(raw_lines: list[str]) -> tuple[set[int], int]:
                 idx += 1
                 if (body.lstrip("\t") if strip else body) == word:
                     break
+                bodies.add(idx - 1)
                 if expands:
                     expanding.add(idx - 1)
     return expanding, len(raw_lines)
+
+
+def quoted_line_starts(raw_lines: list[str], bodies: set[int]) -> set[int]:
+    """The indexes of the lines that start inside a quote opened on an earlier line: the file's
+    code read left to right for quotes, backslashes, backquotes, ``$(`` and comments (as
+    word_context reads a line), heredoc bodies (``bodies``) skipped."""
+    inside: set[int] = set()
+    stack: list[str] = []
+    for idx, line in enumerate(raw_lines):
+        if any(q in stack for q in "'\"`"):
+            inside.add(idx)
+        if idx in bodies:
+            continue
+        i, n = 0, len(line)
+        word_start = True
+        while i < n:
+            ch = line[i]
+            top = stack[-1] if stack else ""
+            starts = word_start
+            word_start = (not stack or top == "(") and ch in " \t;&|()"
+            if top == "'":
+                if ch == "'":
+                    stack.pop()
+            elif ch == "\\":
+                i += 1
+            elif top == '"':
+                if ch == '"':
+                    stack.pop()
+                elif line[i : i + 2] == "$(":
+                    stack.append("(")
+                    i += 1
+                elif ch == "`":
+                    stack.append(ch)
+            elif ch in "'\"":
+                stack.append(ch)
+            elif ch == "`":
+                if top == "`":
+                    stack.pop()
+                else:
+                    stack.append(ch)
+            elif ch == "(":
+                stack.append("(")
+            elif ch == ")" and top == "(":
+                stack.pop()
+            elif ch == "#" and starts:
+                break
+            i += 1
+    return inside
 
 
 @dataclass
@@ -724,7 +778,7 @@ class _Line:
 
 
 def judge_site(text: str, starts: list[int], ps_start: int, ps_end: int, enclose: str,
-               expanding: bool) -> str | None:
+               expanding: bool, continued: bool = False) -> str | None:
     """None when the ``ps`` word is no site (nothing piped after it); else empty when the site is
     admitted, or why it is refused."""
     try:
@@ -735,7 +789,7 @@ def judge_site(text: str, starts: list[int], ps_start: int, ps_end: int, enclose
         return None
     if expanding:
         return "it stands in the body of a heredoc whose shell expands it before running it"
-    if enclose in ("'", '"'):
+    if enclose in ("'", '"') or continued:
         return "it stands in a quoted string (an sh -c string runs it after another expansion)"
     if expansion:
         return f"the pipeline is not literal (a {expansion} outside single quotes)"
@@ -758,7 +812,9 @@ def scan_shell(path: str, text: str) -> FileResult:
         ann = ANNOTATION_AT.search(raw)
         lines.append(_Line(comment, ann.start() if ann else len(raw), ann.group(1) if ann else None))
 
-    expanding, unestablished = heredoc_lines(raw_lines)
+    bodies: set[int] = set()
+    expanding, unestablished = heredoc_lines(raw_lines, bodies)
+    continued = quoted_line_starts(raw_lines, bodies)
     admitted = 0
     for idx, raw in enumerate(raw_lines):
         line = lines[idx]
@@ -779,7 +835,7 @@ def scan_shell(path: str, text: str) -> FileResult:
                                    " established")
             else:
                 why = judge_site(text, starts, starts[idx] + match.start(), starts[idx] + end, enclose,
-                                 idx in expanding)
+                                 idx in expanding, idx in continued)
             if why is None:
                 continue  # nothing piped: no site
             if not why:

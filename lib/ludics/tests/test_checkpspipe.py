@@ -304,6 +304,10 @@ class Sites(unittest.TestCase):
             ("ps -A | cat \u00b2>/dev/null\n", False), ("ps -A | cat 2>/dev/null\n", True),
             ("ps -A | POSIXLY_CORRECT=1 sed 's/x/y/' -n\n", False), ("ps -A | sed -e\n", False),
             ("ps -A | sed -e 's/x/y/'\n", True), ("ps -A | sed -n 's/x/y/p'\n", True),
+            # Codex round 10 at 705f5f3f: a quote opened on an earlier line, a pattern as a redirect target.
+            ("bash -o pipefail -c \"\nps -A | awk '$rule'\n\"\n", False),
+            ("echo \"one\ntwo\"\nps -A | awk '{ print }'\n", True),
+            ("ps -A | cat >*\n", False), ("ps -A | cat >out\n", True),
         ):
             with self.subTest(text=text):
                 res = shell(text)
