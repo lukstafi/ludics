@@ -85,7 +85,8 @@ prreview/localreview.py    local-review, the local Codex review before a PR open
 prreview/rerun.py          rerun, the head's (with tip, a branch tip's, #1489) workflow runs, their
                            jobs/log tails (escapes stripped, the log saved as read, #1386), a run's completion
                            wait, and the re-run of failed jobs inside the polling budget (#1111);
-                           read_jobs is the shared paginated latest-attempt reader
+                           read_jobs is the shared paginated latest-attempt reader; cancel_merged,
+                           merge's cancel of the merged head's moot pull_request runs (#873)
 prreview/checkruns.py      conclusion_class, newest_first
 prreview/ere.py            the advisory list, asked of grep (is_advisory, ere_valid)
 prreview/gate.py           gate_checks (checks, merge, and base's merged-head source)
@@ -697,6 +698,7 @@ prreview/localreview.py
 prreview/rerun.py
     lib/ludics/tests/test_prreview_rerun.py
     ship-pr/scripts/test-pr-review-budget.sh
+    ship-pr/scripts/test-pr-review-merge.sh
 ```
 
 Agent notes (#1241, #1269): `Merge.merge_call` carries `BuildVerdict` and checks both live refs in

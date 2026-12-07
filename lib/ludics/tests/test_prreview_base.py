@@ -1070,6 +1070,24 @@ class RepositoryAdvisoryInterim(unittest.TestCase):
         self.assertEqual(rc, 4, out)
         self.assertNotIn("green, interim", out, "without the flag the default list holds it, as before")
 
+    def test_a_head_cancelled_only_in_advisory_jobs_is_green_meanwhile(self) -> None:
+        """#873: `merge` cancels the merged head's run left going only on the macOS jobs, so the
+        head read above is then completed `cancelled`: under the repository's list it stays green,
+        as the run in flight was; a required job stopped, or no flag, keeps it from the interim."""
+        answers = self._world(head_concl="cancelled", head_jobs=[job(UBUNTU, "success"), job(MAC, "cancelled")])
+        rc, out, record = self._base(answers, advisory=True)
+        self.assertEqual(rc, 0, out)
+        self.assertIn(f"green, interim (tip {C[:8]}", out)
+        self.assertIn("ci cancelled there only in jobs the repository's advisory list names", out)
+        self.assertEqual(record, [])
+        rc, out, _ = self._base(answers)
+        self.assertEqual(rc, 4, out)
+        self.assertNotIn("green, interim", out, "without the flag a stopped run judges nothing, as before")
+        answers = self._world(head_concl="cancelled", head_jobs=[job(UBUNTU, "cancelled"), job(MAC, "cancelled")])
+        rc, out, _ = self._base(answers, advisory=True)
+        self.assertEqual(rc, 4, out)
+        self.assertNotIn("green, interim", out, "a required job stopped is no advisory stop")
+
     def test_a_head_red_only_in_advisory_jobs_is_green_meanwhile(self) -> None:
         answers = self._world(head_concl="failure", head_jobs=[job(UBUNTU, "success"), job(MAC, "failure")])
         rc, out, _ = self._base(answers, advisory=True)

@@ -3377,6 +3377,45 @@ test_a_run_cancelled_only_in_advisory_jobs_merges_unrerun() {
   assert_not_contains "$MERGE_CALLS" "CALL run " "and it writes nothing"
 }
 
+# #873: a merged PR's runs went on holding runners while the base's own run queued. Once merged at
+# the gated head, merge cancels that head's pull_request run left going only on an advisory job
+# (the gate's own release), and leaves alone a push run, a schedule run and a run of another head
+# in flight beside it, and a run with a required job still running (here a merge over an unread
+# signal): the merge made only the first moot.
+moot_run() { # <id> <workflow id> <event> <head sha>
+  jq -cn --argjson id "$1" --argjson wf "$2" --arg ev "$3" --arg sha "$4" \
+    '{id: $id, workflow_id: $wf, event: $ev, name: ("ci-" + $ev), status: "in_progress", conclusion: null,
+      head_sha: $sha, pull_requests: (if $ev == "pull_request" then [{number: 7}] else [] end),
+      created_at: "2026-09-01T00:00:00Z", check_suite_id: $wf}'
+}
+test_a_merge_cancels_the_heads_moot_pull_request_run_alone() {
+  local job
+  job='{"name":"build","conclusion":"success","created_at":"2026-09-01T00:00:00Z","completed_at":"2026-09-01T00:05:00Z"}'
+  reset
+  HEAD_RUNS=$(printf '%s\n' "$(moot_run 100 1 pull_request head-sha)" "$(moot_run 101 2 push head-sha)" \
+    "$(moot_run 102 3 schedule head-sha)" "$(moot_run 103 4 pull_request other-sha)" | jq -cs '{workflow_runs: .}')
+  RUN_JOBS='{"jobs":['"$job"',{"name":"claude","conclusion":null,"created_at":"2026-09-01T00:00:00Z"}]}'
+  run_merge
+  assert_eq "$MERGE_RC" 0 "the runs in flight only on an advisory job hold nothing ($MERGE_OUTPUT)"
+  assert_contains "$MERGE_CALLS" "--match-head-commit head-sha " "bound to the gated head"
+  assert_eq "$(grep -c '^CALL run cancel' <<<"$MERGE_CALLS")" 1 "one cancel ($MERGE_CALLS)"
+  assert_eq "$(grep -A1 '^CALL pr merge' <<<"$MERGE_CALLS" | grep -c '^CALL run cancel 100 --repo example/repo$')" 1 \
+    "the head's pull_request run is cancelled, after the merge call ($MERGE_CALLS)"
+  assert_contains "$MERGE_STDOUT" "after the merge, $REPO#7: run 100 (ci-pull_request) of the merged head head-sha, in_progress only in advisory jobs, cancelled — gh run cancel 100 --repo $REPO" \
+    "and the cancel is said"
+  for rid in 101 102 103; do
+    assert_not_contains "$MERGE_CALLS" "CALL run cancel $rid " "run $rid (a push, a schedule, another head) is left alone"
+  done
+  reset
+  HEAD_RUNS=$(head_runs "$(moot_run 100 1 pull_request head-sha)")
+  RUN_JOBS='{"jobs":[{"name":"build","conclusion":null,"created_at":"2026-09-01T00:00:00Z"}]}'
+  run_merge --allow-no-verdict
+  assert_eq "$MERGE_RC" 0 "a merge over the unread signal lands ($MERGE_OUTPUT)"
+  assert_not_contains "$MERGE_CALLS" "CALL run cancel" "and the run it never judged is not cancelled"
+  assert_contains "$MERGE_STDOUT" "run 100 (ci-pull_request) of the merged head head-sha is in_progress and left running: job build is still running (or queued) and is not advisory" \
+    "and it says why"
+}
+
 # #1065: a flaky red job used to sit until someone hand-rolled a `gh run view` poll for the run to
 # finish and reran it. `merge --wait --rerun-failed-once` settles the red, reruns its failed jobs
 # once and merges a green rerun; a second red is the ordinary 1, naming both attempts. Without the
@@ -5517,6 +5556,7 @@ tests=(
   test_a_cancelled_head_run_is_rerun_once
   test_a_cancelled_dispatch_run_is_not_rerun_and_override_waives_it
   test_a_run_cancelled_only_in_advisory_jobs_merges_unrerun
+  test_a_merge_cancels_the_heads_moot_pull_request_run_alone
   test_a_settled_red_is_rerun_once_with_rerun_failed_once
   test_an_unread_build_signal_never_merges
   test_not_mergeable_is_decided_by_the_mergeable_field
