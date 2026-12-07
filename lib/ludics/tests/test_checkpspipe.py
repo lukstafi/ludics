@@ -222,12 +222,17 @@ class Sites(unittest.TestCase):
             ("ps -A | cat 0>&-\n", False), ("ps -A | cat 0>/dev/null\n", False),
             ("ps -A | cat `printf /dev/null`\n", False), ("x=`ps -A | cat`\n", True),
             ("x=`ps -A | head -1`\n", False), ('x="`ps -A | head -1`"\n', False),
-            ("fields='1 /dev/null'; ps -A | cut -f $fields\n", False), ("ps -A | cut -f \"$fields\"\n", True),
+            ("fields='1 /dev/null'; ps -A | cut -f $fields\n", False), ("ps -A | cut -f \"$fields\"\n", False),
             ("ps -A | uniq -f $skip\n", False), ("ps -A | tr -d $set\n", False),
             ("ps -A | cat 2>&- /dev/null\n", False), ("ps -A | cat 2>&-\n", True), ("ps -A | cat 2>&1\n", True),
             ("bash -o pipefail -c \"ps -A | sed '$script'\"\n", False),
             ("bash -o pipefail -c \"ps -A | sed 's/a/b/'\"\n", True),
             ("cat <<EOF\nps -A | sed '$script'\nEOF\n", False),
+            # Codex round 3 at b91690f8.
+            ("set=--help; ps -A | tr \"$set\" a\n", False), ("ps -A | tr -d ' '\n", True),
+            ("ps -A | cut -f *\n", False), ("ps -A | cut -f {1,input}\n", False), ("ps -A | cut -f 1\n", True),
+            ("ps -A | awk '1 # c\\\n{exit}'\n", False), ("ps -A | awk '1 # c\\\nEND {exit}'\n", True),
+            ("ps -A | cat 3<&0-\n", False), ("ps -A | cat 3<&0\n", True),
         ):
             with self.subTest(text=text):
                 res = shell(text)

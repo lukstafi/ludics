@@ -17,8 +17,8 @@ where the command takes files):
      literal word -- quoted pieces with no ``$`` or backtick expansion outside single quotes; in
      an unquoted heredoc's body or a double-quoted string, no unescaped ``$`` expansion or
      backtick in it at all, since the enclosing shell expands those first -- and whose later
-     operands are literal ``NAME=value`` assignments or ``-``. The program, its ``\\``-newlines
-     removed first, must hold a rule other than ``BEGIN`` (a main rule or ``END``: with none awk
+     operands are literal ``NAME=value`` assignments or ``-``. The program, read both as written
+     and with its ``\\``-newlines removed (each reading must pass), must hold a rule other than ``BEGIN`` (a main rule or ``END``: with none awk
      never reads), no ``exit`` and no ``nextfile`` outside an ``END`` block, no ``ARGV``/``ARGC``
      and no ``close("-")``/``close("/dev/stdin")`` (each points the input elsewhere), and no gawk
      ``@`` syntax (``@include``, ``@load``, ``@/regex/``), which is not read. It is lexed for its
@@ -31,8 +31,8 @@ where the command takes files):
      file, each with only its allowlisted short options: ``cat -u``; ``cut -n -s`` and ``-b -c
      -d -f`` with their operand; ``tr -c -C -d -s``; ``uniq -c -d -i -u`` and ``-f -s -w`` with
      their operand; ``wc -c -l -m -w``. A long option (``--help``, ``--files0-from=``), any other
-     letter, and any unquoted expansion or ``"$@"`` among the words (it may split into an operand)
-     are refused.
+     letter, and any expansion among the words -- quoted (it may become an option) or unquoted,
+     a pathname or brace pattern included (it may become several words) -- are refused.
   3. ``sed`` whose argument words are literal, hold no ``q`` and no ``Q`` character at all (a
      ``q`` in a regex is refused with the command: the annotation admits it), whose options are
      only ``-n``, ``-E``, ``-r`` and ``-e`` with its script (no ``-f`` script file, no ``-l``,
@@ -238,6 +238,7 @@ def read_pipeline(text: str, pos: int, enclose: str) -> list[Stage]:
     literal = True
     bare = False
     drop_next = False
+    dup_target = False  # the word to drop is a descriptor duplication's (`3<&0-` moves fd 0)
 
     def begin() -> None:
         nonlocal buf, start, literal, bare
@@ -249,6 +250,8 @@ def read_pipeline(text: str, pos: int, enclose: str) -> list[Stage]:
         if buf is None:
             return
         if drop_next:
+            if dup_target and "".join(buf) == "0-":
+                stages[-1].stdin_elsewhere = True  # fd 0 moved away, and closed
             drop_next = False
         else:
             stages[-1].words.append(Word("".join(buf), start, i, literal, bare))
@@ -379,6 +382,7 @@ def read_pipeline(text: str, pos: int, enclose: str) -> list[Stage]:
             if i < n and text[i] in "|-" and text[i - 1] in ">&":
                 i += 1
             drop_next = not closes  # `>&-` closes the fd: no target word follows
+            dup_target = text[i - 1] == "&"
         elif ch in ";&)":
             break
         elif ch == "(":
@@ -389,6 +393,8 @@ def read_pipeline(text: str, pos: int, enclose: str) -> list[Stage]:
             begin()
             assert buf is not None
             buf.append(ch)
+            if ch in "*?[{":
+                bare = True  # a pathname or brace expansion may become several words
             i += 1
     else:
         flush()
@@ -641,9 +647,17 @@ def judge_awk(text: str, starts: list[int], args: list[Word], expands: bool) -> 
     rest = next((w for w in args[i + 1 :] if w.bare or not (w.text == "-" or ASSIGNMENT.fullmatch(w.text))), None)
     if rest is not None:
         return f"awk reads the operand {shlex.quote(rest.text)}, not only the pipe"
-    # A \-newline is removed before awk splits tokens (and before a heredoc writes its body), so
-    # `ex\<newline>it` is `exit`.
-    source = prog.text.replace("\\\n", "")
+    # Read both as written and with its \-newlines removed, and admitted only when both admit it:
+    # a heredoc writes `ex\<newline>it` as `exit`, while a \-newline in an awk comment does not
+    # continue the comment.
+    for source in (prog.text, prog.text.replace("\\\n", "")):
+        why = _judge_awk_source(text, starts, prog, source)
+        if why:
+            return why
+    return ""
+
+
+def _judge_awk_source(text: str, starts: list[int], prog: Word, source: str) -> str:
     try:
         scan = scan_awk(source)
     except Unreadable as exc:
@@ -707,9 +721,10 @@ def judge_stage(text: str, starts: list[int], stage: Stage, expands: bool) -> st
     if name == "sed":
         return judge_sed(text, args, expands)
     if name in FULL_READERS:
-        bare = next((w for w in args if w.bare), None)
-        if bare is not None:
-            return f"{name}'s word {shlex.quote(bare.text)} is an unquoted expansion, which may split into operands"
+        dynamic = next((w for w in args if w.bare or not w.literal), None)
+        if dynamic is not None:
+            return (f"{name}'s word {shlex.quote(dynamic.text)} is an expansion, which may become an option"
+                    " or several words")
         flags, with_operand = FULL_READERS[name]
         why, _letters, operands = _read_options(name, args, flags, with_operand)
         if why or name == "tr":
