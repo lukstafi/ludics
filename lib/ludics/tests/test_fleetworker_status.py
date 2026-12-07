@@ -540,25 +540,34 @@ class LeaseFactsShell(unittest.TestCase):
         self.lease("tab", "host=h\ntoken=A\tB\nsince=s\nrepo=o/t\n")
         self.lease("two", "host=h\ntoken=C\ntoken=D\nsince=s\nrepo=o/u\n")
         self.lease("blank", "host=h\ntoken=\ntoken=E\nsince=s\nrepo=o/v\n")
-        for name in ("tab", "two", "blank"):
-            with open(os.path.join(self.leases, name, "HALT"), "w", encoding="utf-8") as f:
-                f.write("2026-12-06T00:00:00Z id=w1 red\n")
         before = {name: open(os.path.join(self.leases, name, "lease"), "rb").read() for name in ("tab", "two", "blank")}
-        for token in ("A B", "A\tB", "C D", "C", "D", "E"):
-            with self.subTest(token=token):
-                self.assertEqual(self.anchor(lease.RELEASE, token, "5"),
+        tokens = ("A B", "A\tB", "C D", "C", "D", "E")
+        # No halt stands, so nothing but the lease read stops a release: a folded or joined token
+        # would remove the lease (dc19d724 released `A<TAB>B`'s to a caller `A B`).
+        for token in tokens:
+            with self.subTest(token=token, read="release"):
+                self.assertEqual(self.anchor(lease.RELEASE, token, "5", bashes=("/bin/bash",)),
                                  (1, f"RELEASE FAILED: cannot read every lease under {self.leases} on test, so whether"
                                      " you hold one is unknown\n"))
-                self.assertEqual(self.anchor(lease.HALTED, token)[0], 1)
-                self.assertNotIn("launches open", self.anchor(lease.HALTED, token)[1])
         self.assertEqual({name: open(os.path.join(self.leases, name, "lease"), "rb").read() for name in before}, before)
+        # Each wave's halt is unknown to any caller, its own writer's included: never "launches open".
+        for name in before:
+            with open(os.path.join(self.leases, name, "HALT"), "w", encoding="utf-8") as f:
+                f.write("2026-12-06T00:00:00Z id=w1 red\n")
+        for token in tokens:
+            with self.subTest(token=token, read="halted"):
+                self.assertEqual(self.anchor(lease.HALTED, token),
+                                 (1, f"HALTED: cannot read every lease under {self.leases} on test, so whether your wave's"
+                                     " halt stops you is unknown; launches refused\n"))
 
     def fake_tr(self, fail_on: str = "") -> str:
-        """A ``tr`` that fails, printing nothing: always, or for an input holding ``fail_on``."""
+        """A ``tr`` that prints the real one's whole output and then fails -- an I/O error after a
+        valid read, so only the status check can catch it: always, or for an input holding ``fail_on``."""
         bindir = os.path.join(self.root, "bin")
         os.makedirs(bindir, exist_ok=True)
         real = shutil.which("tr") or "/usr/bin/tr"
-        test = (f"grep -q {shlex.quote(fail_on)} \"$out\" && {{ rm -f \"$out\"; exit 1; }}\n" if fail_on else "rm -f \"$out\"; exit 1\n")
+        test = (f"grep -q {shlex.quote(fail_on)} \"$out\" && {{ cat \"$out\"; rm -f \"$out\"; exit 1; }}\n" if fail_on
+                else "cat \"$out\"; rm -f \"$out\"; exit 1\n")
         with open(os.path.join(bindir, "tr"), "w", encoding="utf-8") as f:
             f.write(f"#!/bin/sh\nout=$(mktemp) || exit 1\n{shlex.quote(real)} \"$@\" > \"$out\" || {{ rm -f \"$out\"; exit 1; }}\n"
                     + test + "cat \"$out\"; rm -f \"$out\"\n")
