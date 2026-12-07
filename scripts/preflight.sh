@@ -72,8 +72,8 @@
 #   - py-wrapper           scripts/test-py.sh                   } name, and CI runs them always
 #   - bash32-wrapper       scripts/test-run-bash32.sh, on scripts/run-bash32.sh and its suite
 #   - python-shards        scripts/test-python-shards.py, on its runner, cuts file, workflow and lib/ paths
-#   - suite-foot           scripts/test-suite-foot.sh, on any test-*.sh: each flat suite's early exit 0
-#                          must fail, and every suite must be classified (ludics#925)
+#   - suite-foot           scripts/test-suite-foot.sh, no file trigger as the four above: each flat
+#                          suite's early exit 0 must fail, every suite be classified (ludics#925)
 # scripts/test-preflight.sh pins the table to the job: every guard is a step of it, and every
 # step of it is a guard or one of the steps above. It pins each trigger's lib/ part too: a trigger
 # matches every file of the static import closure of the lib/ code its guard runs (the guard's own
@@ -187,7 +187,7 @@ GUARDS=(
   'py-wrapper:scripts/test-py.sh:'
   'bash32-wrapper:scripts/test-run-bash32.sh:scripts/run-bash32.sh scripts/test-run-bash32.sh'
   'python-shards:scripts/test-python-shards.py:scripts/test-python-shards.py scripts/run-python-tests.py scripts/python-test-cuts.txt .github/workflows/skill-scripts.yml lib/*'
-  'suite-foot:scripts/test-suite-foot.sh:scripts/test-*.sh */scripts/test-*.sh */hooks/test-*.sh'
+  'suite-foot:scripts/test-suite-foot.sh:'
 )
 
 # The jq minor the fleet and CI run (ludics-lite#508). CI pins the patch in
