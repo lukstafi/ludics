@@ -6,7 +6,9 @@ read files outside `@@DIR@@` and `@@CHECKOUT@@` (do not search parent directorie
 not speculate about authorship. You are read-only: do not modify anything outside your working scratch, do
 not push or post anywhere, and do not run builds or tests.
 
-`[agent]` in the task files is a blinding redaction.
+`[agent]` in the task files is a blinding redaction. It can replace the rest of an ordinary word or path
+(`con[agent]`, `foo_[agent]`, `lib/[agent]`): read that as the redaction, not as garbled text or an error in
+the work being judged.
 
 Inputs (read all four in full):
 - @@DIR@@/A-task.md and @@DIR@@/A.diff : the task given for A, and A's final merged diff
