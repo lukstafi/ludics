@@ -139,7 +139,7 @@ a sent message alone does not prove an active task stopped or obeyed it.
 For stalls, compare app status/output over a task-appropriate interval with git, process and
 PR evidence. Quiet output during a long test is not a failure. Retry a failed capacity turn in
 the same thread with a disk-first note after confirming it ended. Escalation follows SKILL.md's
-*Intervene* bullet: after two failed interventions, establish the old worker is stopped and its
+*Intervene* section: after two failed interventions, establish the old worker is stopped and its
 child processes cannot write before any takeover, and if the app's controls cannot establish
 that, leave the takeover gated and report the blocker. A finisher's brief names the inherited
 branch, commits and PR; request the original worker's brainstorm in the original thread when it
