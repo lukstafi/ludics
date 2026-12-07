@@ -479,7 +479,7 @@ test_a_page_whose_judged_run_is_older_than_an_earlier_rounds_is_not_settled_on()
 # A wait whose stale page never goes away ends at its ceiling with no verdict, and the round's
 # report says why it would not settle. On the test clock, so the ceiling is reached after round
 # two however slow the box is: a sleep advances the clock instead of waiting.
-test_a_page_that_stays_inconsistent_runs_out_the_ceiling() (
+test_a_page_that_stays_inconsistent_runs_out_the_ceiling() {
   export SHIP_PR_TEST_CLOCK="$TEST_ROOT/clock"
   date +%s >"$SHIP_PR_TEST_CLOCK"
   sleep() { printf '%s\n' "$(($(cat "$SHIP_PR_TEST_CLOCK") + $1))" >"$SHIP_PR_TEST_CLOCK"; }
@@ -495,11 +495,11 @@ test_a_page_that_stays_inconsistent_runs_out_the_ceiling() (
   assert_not_contains "$BASE_OUTPUT" "$BRANCH: green" "never green"
   assert_contains "$BASE_OUTPUT" "--wait ceiling of 1 min reached" "the ceiling ended it"
   assert_contains "$BASE_OUTPUT" "contradicts an earlier round's" "the report names the inconsistent read"
-)
+}
 
 # The evidence: a round that settles on ABSENCE keeps the raw runs pages it read, under the state
 # directory, so the next stale page that slips past the checks above carries its own record.
-test_a_settle_on_absence_keeps_its_runs_pages() (
+test_a_settle_on_absence_keeps_its_runs_pages() {
   local kept
   reset_fixture
   retune ABSENT_GRACE=0
@@ -525,12 +525,12 @@ test_a_settle_on_absence_keeps_its_runs_pages() (
   assert_not_contains "$BASE_OUTPUT" "kept the runs pages" "and keeps nothing"
   [ ! -e "$BUDGET_DIR/base-pages" ] || bail "no pages directory for a covered tip"
   rm -rf "$BUDGET_DIR"
-)
+}
 
 # The other settle on absence: every run there is covers the tip, and a listed workflow has no push
 # run on the branch at all (dispatch-only, its first run past the creation window). An empty page
 # read stale would settle the same way, so its pages are kept too, naming that workflow.
-test_a_settle_over_a_workflow_with_no_runs_keeps_its_runs_pages() (
+test_a_settle_over_a_workflow_with_no_runs_keeps_its_runs_pages() {
   local kept
   reset_fixture
   BUDGET_DIR="$TEST_ROOT/budget-state"
@@ -547,7 +547,7 @@ test_a_settle_over_a_workflow_with_no_runs_keeps_its_runs_pages() (
     "naming the empty workflow's read"
   assert_contains "$(cat "$kept")" "no push run on $BRANCH for nightly" "and why the round settled"
   rm -rf "$BUDGET_DIR"
-)
+}
 
 tests=(
   test_a_paths_ignored_tip_settles_without_waiting_out_the_grace

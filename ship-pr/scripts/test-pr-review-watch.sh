@@ -616,7 +616,7 @@ test_the_acting_exit_names_the_item() {
 # worker numbered its round 12 as 13 from memory and posted a threshold deferral it had to
 # retract. The fixture is that shape in small: a round on H1, one on H2, and a re-requested round
 # on H2 with no push — so counting heads (or pushes) says 2, and the line must say 3.
-test_the_ending_line_names_the_round() (
+test_the_ending_line_names_the_round() {
   reset_fixture
   schedule reviews 1 "[$(review 400 "$H1" 2026-09-01T00:00:00Z),$(review 500 "$H2" 2026-09-01T01:00:00Z),$(
     review 600 "$H2" 2026-09-01T01:30:00Z)]"
@@ -652,12 +652,12 @@ test_the_ending_line_names_the_round() (
   run_watch 0,0,400
   assert_contains "$WATCH_ERR" "— this window opened rounds 2–3 of 1, PAST the threshold: blocking-only from here" \
     "a span wholly past the threshold is past as a whole"
-)
+}
 
 # The line claims only what the window's own items opened (review of #434, round 1). A first watch
 # over a backlog holds several rounds, and naming the last one against the first item would
 # mislabel it; the tail of a round the previous window already ended on opens none.
-test_the_ending_line_claims_only_the_rounds_the_window_opened() (
+test_the_ending_line_claims_only_the_rounds_the_window_opened() {
   reset_fixture
   schedule reviews 1 "[$(review 400 "$H1" 2026-09-01T00:00:00Z),$(review 500 "$H2" 2026-09-01T01:00:00Z),$(
     review 600 "$H2" 2026-09-01T01:30:00Z),$(review 601 "$H2" 2026-09-01T01:30:05Z)]"
@@ -687,7 +687,7 @@ test_the_ending_line_claims_only_the_rounds_the_window_opened() (
   assert_contains "$WATCH_ERR" \
     "ending the wait on review id=601 state=COMMENTED commit=${H2:0:7} by ${REVIEWER}[bot] (+1 more about this head) — this window opened round 4 of 12" \
     "the window opened round 4; review 601 is not claimed to be it"
-)
+}
 
 # The window is the whole watch, not the last poll (review of #434, round 3): the first poll sees
 # only a round about H1, scrolls past it and advances the watermark; the round about H2 lands on
@@ -707,7 +707,7 @@ test_the_round_span_is_the_whole_watch() {
 # The label reads no feed of its own inside a round (review of #434, round 2): both counts take the
 # round's snapshot, and an empty-bodied review's own comments — which substantive_reviews asks for
 # on every count — come from the per-round cache the poll and the state read already filled.
-test_the_round_label_costs_no_request() (
+test_the_round_label_costs_no_request() {
   reset_fixture
   schedule reviews 1 "[$(review 500 "$H2" 2026-09-01T01:00:00Z ' '),$(review 600 "$H2" 2026-09-01T01:30:00Z ' ')]"
   schedule review_comments 1 "[$(inline_comment 900 "$H2" "$H2")]"
@@ -721,7 +721,7 @@ test_the_round_label_costs_no_request() (
     "the round label adds no read of a review's comments"
   assert_eq "$(grep -c -F -x "repos/$REPO/pulls/7/reviews?per_page=100" "$REQUEST_LOG" || true)" 2 \
     "nor of the reviews feed: the opening state and the round's poll"
-)
+}
 
 # The missing-environment answer (ludics-lite#421), as #420 saw it: the connector's first word on
 # the head, and as ludics#821 saw it, the state the watch OPENS on. The window used to end on the
@@ -868,12 +868,13 @@ test_the_quiet_exit_names_the_head_and_what_scrolled_past() {
 
 # The polling budget (ludics-lite#543): a window whose state does not move backs off from the
 # interval toward the review cap, so a quiet 900s window at the 90s interval reads six times, not
-# eleven. The last pause is cut to the window's end, so the window's last read is at its end. A subshell case, like the
-# others that redefine sleep, so it is listed after the cases that make the snapshot directory in
-# the suite's own shell (one made in a subshell outlives it). The sleep is the suite's, to log each
+# eleven. The last pause is cut to the window's end, so the window's last read is at its end. Its
+# sleep stays in run_tests' subshell, like the others that redefine sleep, so it is listed after
+# the cases that make the snapshot directory in the suite's own shell (one made in a subshell
+# outlives it). The sleep is the suite's, to log each
 # pause, and it advances the test clock the window is kept on (the shell bridge hands it to the
 # Python; SECONDS is what a shell watch kept its window on).
-test_an_unmoving_window_backs_off_to_the_review_cap() (
+test_an_unmoving_window_backs_off_to_the_review_cap() {
   sleep() {
     printf '%s\n' "$1" >>"$TEST_ROOT/sleeps"
     SECONDS=$((SECONDS + $1))
@@ -893,12 +894,12 @@ test_an_unmoving_window_backs_off_to_the_review_cap() (
   assert_eq "$([ "${last:-0}" -ge 1 ] && [ "$last" -le 30 ] && echo cut)" cut \
     "and the last is cut to the window's end (got '$last')"
   assert_eq "$(poll_rounds)" 7 "six reads in the window, the last at its end, and the settle"
-)
+}
 
 # A new head is movement even when the state's token stays put (ludics-lite#551): the pause keys on
-# the head and the state's detail, without its age, and goes back to the interval. A subshell case
-# for its sleep, like the one above.
-test_a_new_head_in_one_state_resets_the_pause() (
+# the head and the state's detail, without its age, and goes back to the interval. Its sleep stays
+# in run_tests' subshell, like the one above's.
+test_a_new_head_in_one_state_resets_the_pause() {
   sleep() {
     printf '%s\n' "$1" >>"$TEST_ROOT/sleeps"
     SECONDS=$((SECONDS + $1))
@@ -914,7 +915,7 @@ test_a_new_head_in_one_state_resets_the_pause() (
   assert_eq "$WATCH_RC" 1 "nothing about either head is a quiet window ($WATCH_ERR)"
   assert_eq "$(sed -n 1,4p "$TEST_ROOT/sleeps" | tr '\n' ' ')" "90 180 90 180 " \
     "the pause doubles while the head stands, and the new head's round is read at the interval"
-)
+}
 
 # --- one final poll before any verdict ------------------------------------------------------------
 

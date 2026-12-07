@@ -390,8 +390,9 @@ if [ "$SECTION_TIMEOUT" -gt 0 ] && [ -z "${TEST_FLEET_WORKER_WATCH:-}" ]; then
   watch_end "$rc"
 fi
 
-TMP=$(mktemp -d "${TMPDIR:-/tmp}/fleet-worker-test.XXXXXX")
-TMP=$(cd "$TMP" && pwd -P)   # canonical: macOS mktemp answers under /var, which resolves to /private/var
+# Each step checked: an empty TMP would resolve to the cwd, which the cleanup below removes.
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/fleet-worker-test.XXXXXX") || exit 1
+TMP=$(CDPATH= cd "$TMP" && pwd -P) || exit 1   # canonical: macOS mktemp answers under /var, which resolves to /private/var
 # kill-server leaves the socket file behind, so each run's own are removed by name (run_cleanup,
 # above, beside the watchdog that also calls it): never a prefix glob, since peer sessions run this
 # suite concurrently on the same box. FLEET_TMUX_SOCKET is the first of its names.
@@ -8710,14 +8711,40 @@ for at in 'section "usage" && {' 'watch_now "the setup before the first section"
 done
 left=$(ls -A "$wd/tmp")
 [ -z "$left" ] && ok "...and the early exits left nothing in their TMPDIR" || ko "an early exit left in its TMPDIR: $left"
+# A scratch directory that cannot be made stops the run, exit 1, and removes nothing: an unchecked
+# mktemp left TMP empty, and the cleanup trap would have removed the directory the run started in.
+mkdir -p "$wd/cwd" && : > "$wd/cwd/keep"
+(cd "$wd/cwd" && env -u TEST_FLEET_WORKER_WATCH PATH="$SUITE_PATH" TMPDIR="$wd/absent" FLEET_WORKER_TEST_SECTION_TIMEOUT=off \
+  "$BASH" "$HERE/test-fleet-worker.sh" usage > "$wd/out" 2>&1 </dev/null); rc=$?
+[ "$rc" -eq 1 ] && [ -f "$wd/cwd/keep" ] && ok "a scratch tree that cannot be made stops the run, exit 1, and removes nothing" ||
+  ko "a failed mktemp: rc=$rc, keep $( [ -f "$wd/cwd/keep" ] && echo survived || echo REMOVED) -- $(cat "$wd/out")"
 # A host without tmux or jq skips the suite, except under GITHUB_ACTIONS=true, where a CI run that
-# skipped would read green having run nothing.
-out=$(GITHUB_ACTIONS=true missing_tool tmux 2>&1); rc=$?
-[ "$rc" -eq 1 ] && [ "$out" = "FAIL: tmux not installed under GITHUB_ACTIONS=true: a CI run that skips here runs nothing and would read green" ] &&
-  ok "a missing tool under GITHUB_ACTIONS=true fails, exit 1" || ko "a missing tool under CI: rc=$rc -- $out"
-out=$(GITHUB_ACTIONS= missing_tool jq 2>&1); rc=$?
-[ "$rc" -eq 0 ] && [ "$out" = "SKIP: jq not installed" ] &&
-  ok "...and outside CI it is still a SKIP, exit 0" || ko "a missing tool outside CI: rc=$rc -- $out"
+# skipped would read green having run nothing. Run through the suite's entry, on a PATH that is the
+# suite's own with that one tool left out (a directory of links to everything else on it).
+for tool in tmux jq; do
+  nt="$wd/no-$tool"
+  mkdir -p "$nt"
+  IFS=: read -r -a dirs <<<"$SUITE_PATH"
+  for d in "${dirs[@]}"; do
+    [ -d "$d" ] || continue
+    for x in "$d"/*; do
+      n=${x##*/}
+      [ "$n" != "$tool" ] && [ -x "$x" ] && [ ! -e "$nt/$n" ] && ln -s "$x" "$nt/$n"
+    done
+  done
+  for ci in true ""; do
+    env -u TEST_FLEET_WORKER_WATCH PATH="$nt" GITHUB_ACTIONS="$ci" FLEET_WORKER_TEST_SECTION_TIMEOUT=off \
+      "$BASH" "$HERE/test-fleet-worker.sh" usage > "$wd/out" 2>&1 </dev/null; rc=$?
+    out=$(cat "$wd/out")
+    if [ -n "$ci" ]; then
+      [ "$rc" -eq 1 ] && [ "$out" = "FAIL: $tool not installed under GITHUB_ACTIONS=true: a CI run that skips here runs nothing and would read green" ] &&
+        ok "no $tool under GITHUB_ACTIONS=true fails the run, exit 1" || ko "no $tool under CI: rc=$rc -- $out"
+    else
+      [ "$rc" -eq 0 ] && [ "$out" = "SKIP: $tool not installed" ] &&
+        ok "...and outside CI it is still a SKIP, exit 0" || ko "no $tool outside CI: rc=$rc -- $out"
+    fi
+  done
+done
 }
 
 section_left

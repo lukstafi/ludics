@@ -213,7 +213,9 @@ LIB_GH_GUARD=$(CDPATH= cd "$LIB_GH_GUARD" && pwd -P) || {
   echo "$LIB_BASENAME: REFUSING to run: could not resolve the gh guard's directory under ${TMPDIR:-/tmp} (ludics#939)" >&2
   exit 2
 }
-trap 'rm -rf "$LIB_GH_GUARD"' EXIT
+# Until test_cleanup replaces it, an exit of 0 is one taken while this file is still being sourced,
+# before any case could run: never a green exit (ludics#925).
+trap 'lib_rc=$?; rm -rf "$LIB_GH_GUARD"; [ "$lib_rc" -ne 0 ] || { printf "%s\n" "FAILED: the suite exited 0 while $LIB_BASENAME was still being sourced, so no case ran (ludics#925)" >&2; exit 1; }' EXIT
 LIB_GH_GUARD_TRAP=$(trap -p EXIT)
 # A ':' splits a POSIX PATH entry and the ceiling, a ';' the native Windows PATH that Git Bash hands
 # a native child: either would split the guard's own directory out of the lookup.
@@ -412,8 +414,11 @@ lib_finish_jobs() {
 }
 
 test_cleanup() {
-  local rc=$? p
-  lib_finish_jobs "$rc" # first: no job outlives the case, or the guard (ludics#939)
+  local rc=$? p jobs_rc
+  # An early exit 0 is a failure, so its jobs are stopped as a failed case's are, not waited for.
+  jobs_rc=$rc
+  [ "$rc" -ne 0 ] || [ -n "$LIB_AT_FOOT" ] || jobs_rc=1
+  lib_finish_jobs "$jobs_rc" # first: no job outlives the case, or the guard (ludics#939)
   # bash 3.2 under `set -u` rejects "${TEST_CLEANUP[@]}" while it is empty.
   [ "${#TEST_CLEANUP[@]}" -eq 0 ] || for p in "${TEST_CLEANUP[@]}"; do rm -rf "$p"; done
   [ -z "$LIB_CHAINED_CASE" ] || {
@@ -1852,8 +1857,8 @@ test_a_child_s_gh_call_is_refused_and_fails_its_case() {
   # Cases that leave a job behind which calls gh later, after the case's shell has ended: by a
   # return, by `exit 0`, by a failed assertion, and in a chained case that fails. Each job waits up
   # to three seconds for a go-ahead, which only the control below gives. A case that passes is not
-  # over until its job is, so the call is the case's and is refused; a case that failed has its job
-  # killed, so the call never comes, the case after it is not blamed, and nothing reaches the
+  # over until its job is, so the call is the case's and is refused; a case that failed, the one
+  # that left with `exit 0` included (ludics#925), has its job killed, so the call never comes, the case after it is not blamed, and nothing reaches the
   # stand-in once the guard is gone. And the wait leaves a failed case's own status alone.
   # shellcheck disable=SC2016 # the job is the fixture suite's text, expanded there
   job='( i=0; while [ ! -e "$GH_GUARD_GO" ] && [ "$i" -lt 30 ]; do sleep 0.1; i=$((i + 1)); done; bash -c "gh api $1" ) >/dev/null 2>&1 &'
@@ -1867,8 +1872,8 @@ test_a_child_s_gh_call_is_refused_and_fails_its_case() {
   assert_eq "$CONTROL_RC" 1 "a gh call from a case's background job fails the case ($CONTROL_ERR)"
   assert_contains "$CONTROL_ERR" "FAIL: case test_late had a child process call gh" "naming the case that returned"
   assert_contains "$CONTROL_ERR" "  gh api returned" "and its late call"
-  assert_contains "$CONTROL_ERR" "FAIL: case test_late_exit had a child process call gh" "naming the case that exited 0"
-  assert_contains "$CONTROL_ERR" "  gh api exited" "and its late call"
+  assert_contains "$CONTROL_ERR" "FAIL: case test_late_exit exited 0 before it returned" "the case that exited 0 fails"
+  assert_not_contains "$CONTROL_ERR" "gh api exited" "and its job was stopped before its late call"
   printf '%s\n' '#!/usr/bin/env bash' 'set -euo pipefail' "source $(printf '%q' "$TEST_LIB_FILE")" 'unset GITHUB_ACTIONS' \
     "late_job() { $job }" \
     'test_late_fail() { late_job failed; assert_eq 1 2 "a failed assertion after the job"; }' \
@@ -1910,7 +1915,7 @@ export GIT_CEILING_DIRECTORIES="${LIB_GH_GUARD%/*}${GIT_CEILING_DIRECTORIES:+:$G
   # that left with `exit 0` fails for that alone, ludics#925), the suite ends and removes the
   # guard, and the jobs, given their go-ahead, reach the stand-in.
   rm -f "$standin/reached"
-  mutation_copy "$lib" '  lib_finish_jobs "$rc" # first' '  : # first'
+  mutation_copy "$lib" '  lib_finish_jobs "$jobs_rc" # first' '  : # first'
   { printf '%s\n' '#!/usr/bin/env bash' 'set -euo pipefail' "source $(printf '%q' "$lib")"; cat "$suite.late"; } >"$suite"
   GH_GUARD_GO="$root/go" PATH="$standin:$PATH" TMPDIR="$repo" control_run "$suite"
   assert_eq "$CONTROL_RC" 1 "control: without the jobs' end only the early exit fails ($CONTROL_ERR)"
@@ -2612,30 +2617,51 @@ test_a_green_run_ends_with_its_count() {
 }
 
 # A status of 0 from a shell that never reached its foot is a failure (ludics#925): a case that said
-# it passed and then left with `exit 0`, a case that died on an unbound variable after a command
-# that succeeded (bash 3.2 exits that shell 0, bash 5 exits 1: either way the case fails), and a
-# suite that exited 0 before run_tests, or that a case's `exit 0` in its own shell would have ended
-# had it been chained. The cases after a failed one still run, and the run prints no green count.
+# it passed and then left with `exit 0` (its holder job stopped at once rather than waited for), a
+# case that died on an unbound variable after a command that succeeded (bash 3.2 exits that shell
+# 0, bash 5 exits 1: either way the case fails), a suite that exited 0 before run_tests, one that
+# exited 0 while the library was still being sourced, and a chained case's `exit 0`. The cases after
+# a failed one still run, and the run prints no green count.
 test_a_case_or_suite_that_exits_0_early_fails() {
+  local root started
+  started=$SECONDS
   isolation_suite \
     'test_one() { :; }' \
-    'test_early() { echo "PASS: said before leaving"; exit 0; }' \
-    'test_unbound() { local one=(only); true; echo "${one[1]}"; }' \
+    'test_early() { sleep 60 & echo "PASS: said before leaving"; exit 0; }' \
     'test_four() { :; }' \
-    'run_tests test_one test_early test_unbound test_four -- "$@"'
+    'run_tests test_one test_early test_four -- "$@"'
   assert_eq "$CONTROL_RC" 1 "a case that left with exit 0 fails the run ($CONTROL_ERR)"
   assert_eq "$CONTROL_OUT" "PASS: test_one
 PASS: said before leaving
-PASS: test_four" "only the cases that returned pass, and the cases after the early ones still run"
+PASS: test_four" "only the cases that returned pass, and the case after the early one still runs"
   assert_contains "$CONTROL_ERR" "FAIL: case test_early exited 0 before it returned" "the early exit is named"
-  assert_contains "$CONTROL_ERR" "FAILED: 2 of 4 cases: test_early test_unbound" \
-    "and the unbound-variable death is a failure too, whichever bash ran it"
+  assert_contains "$CONTROL_ERR" "FAILED: 1 of 3 cases: test_early" "and tallied"
+  [ $((SECONDS - started)) -lt 30 ] ||
+    bail "the early exit's holder job was waited for ($((SECONDS - started))s), not stopped"
+  isolation_suite \
+    'test_unbound() { local one=(only); true; echo "${one[1]}"; }' \
+    'test_after() { :; }' \
+    'run_tests test_unbound test_after -- "$@"'
+  assert_eq "$CONTROL_RC" 1 "a case that died on an unbound variable fails, whichever bash ran it ($CONTROL_ERR)"
+  assert_contains "$CONTROL_ERR" "FAILED: 1 of 2 cases: test_unbound" "and the case after it still runs"
   [ "$(bash -c 'printf %s "${BASH_VERSINFO[0]}"')" -ge 4 ] ||
     assert_contains "$CONTROL_ERR" "FAIL: case test_unbound exited 0 before it returned" \
       "under bash 3.2, as the early exit it is"
   isolation_suite 'test_one() { :; }' 'exit 0' 'run_tests test_one -- "$@"'
   assert_eq "$CONTROL_RC" 1 "a suite that exits 0 before run_tests fails ($CONTROL_ERR)"
   assert_contains "$CONTROL_ERR" "FAILED: the suite exited 0 before run_tests printed its green count" \
+    "and says why"
+  # An exit 0 while the library is being sourced, straight after pr-review.sh: a copy of this file
+  # with the exit planted there, beside a copy of pr-review.sh.
+  TMPDIR=/tmp test_tmpdir root startup-exit
+  cp "$HELPER" "$root/"
+  mutation_copy "$root/$LIB_BASENAME" 'source "$HELPER"
+' 'source "$HELPER"
+echo "PASS: printed while the library was sourced"; exit 0
+'
+  control_in "$root"
+  assert_eq "$CONTROL_RC" 1 "a suite whose library exits 0 while it is sourced fails ($CONTROL_ERR)"
+  assert_contains "$CONTROL_ERR" "FAILED: the suite exited 0 while $LIB_BASENAME was still being sourced" \
     "and says why"
   isolation_suite 'test_one() { :; }' 'test_two() { exit 0; }' 'test_three() { :; }' 'chained test_two' \
     'run_tests test_one test_two test_three -- "$@"'
@@ -3011,7 +3037,7 @@ test_green_count_mutation_is_caught() {
 # The foot marks, dropped: a case's `exit 0` reads as a pass again (ludics#925).
 test_early_exit_mutation_is_caught() {
   mutant test_a_case_or_suite_that_exits_0_early_fails \
-    '[ "$rc" -ne 0 ] || [ -n "$LIB_AT_FOOT" ] ||' '[ "$rc" -ne 0 ] || : ||' \
+    '[ "$rc" -ne 0 ] || [ -n "$LIB_AT_FOOT" ] || {' '[ "$rc" -ne 0 ] || : || {' \
     "a case that left with exit 0 fails the run"
 }
 

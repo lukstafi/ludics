@@ -1,16 +1,28 @@
 #!/usr/bin/env bash
 # Holds every flat suite to its foot (ludics#925): a suite that leaves with status 0 before its last
 # case fails instead of passing. Each flat suite below is copied, `exit 0` planted after its EXIT
-# trap together with a PASS line, and the copy run: it must exit 1 and say why. And every tracked
-# `test-*.sh` under scripts/, */scripts/ and */hooks/ must be one this file knows: a flat suite
-# listed here, a suite that sources ship-pr/scripts/test-pr-review-lib.sh and ends in its run_tests
-# call (whose runner the lib's own cases hold to the same rule), or one of the three runners with
-# cases of their own. A new suite is refused until it is classified.
+# trap together with a PASS line, and the copy run: it must exit 1 and say why.
 #
-# Boundary: what it reads is the tracked file list, each other suite's source line and foot, and,
-# in each flat suite, the first line of the form `trap '<body>' EXIT`, where it plants; the copy
-# runs only the suite's lines above that plant. It does not read where a suite sets SUITE_AT_FOOT,
-# nor whether its cases are well written: a mark set too early in the body is past this check.
+# THE CLASSIFICATION, a closed list. Every tracked `*.sh` named `test-*` under scripts/, */scripts/
+# and */hooks/ is exactly one of these, and anything else is refused until it is added here:
+#   - a flat suite: one shell, cases inline, a `N passed, M failed` tally at its foot. Exactly the
+#     files in FLAT below, each probed as above.
+#   - a library suite: it sources ship-pr/scripts/test-pr-review-lib.sh (a `source "$VAR/..."`
+#     line) and its foot is that library's run_tests call (`-- "$@"` on the last line before the
+#     foot's `exit "$?"`). The library's own cases hold its runner to the rule; here each such
+#     suite is also refused a case written `test_x() (`, whose body is a subshell, since an `exit 0`
+#     inside it ends only that subshell and the case would read as returned.
+#   - a runner with cases of its own, exempt from the probe because its runner is not a flat
+#     tally: exactly the files in OWN below (the library itself, post-merge cleanup's parallel
+#     run_case, #917, and test-fleet-worker.sh's watched sections).
+# Not read: Python and PowerShell suites, and any other runner shape; those are added to this list
+# when one exists, not inferred.
+#
+# Boundary: what it reads is the tracked file list, each other suite's source line, case
+# definition lines and foot, and, in each flat suite, the first line of the form
+# `trap '<body>' EXIT`, where it plants; the copy runs only the suite's lines above that plant. It
+# does not read where a suite sets SUITE_AT_FOOT, nor whether its cases are well written: a mark
+# set too early in the body is past this check.
 #
 # Usage: test-suite-foot.sh   (exit 0 all pass, 1 otherwise)
 
@@ -105,11 +117,19 @@ done < <(git -C "$ROOT" ls-files -z)
 [ "${#tracked[@]}" -gt "${#FLAT[@]}" ] && ok "the checkout lists ${#tracked[@]} suites" ||
   ko "the checkout lists ${#tracked[@]} suites, fewer than the ${#FLAT[@]} flat ones named here"
 unknown=""
+subshell_cases=""
 for f in ${tracked[@]+"${tracked[@]}"}; do
   if is_one_of "$f" "${FLAT[@]}" || is_one_of "$f" "${OWN[@]}"; then continue; fi
-  lib_suite "$ROOT/$f" && continue
+  if lib_suite "$ROOT/$f"; then
+    while IFS= read -r line; do subshell_cases="$subshell_cases $f:${line%%:*}"; done < <(
+      grep -nE '^test_[A-Za-z0-9_]*\(\) *\(' "$ROOT/$f"
+    )
+    continue
+  fi
   unknown="$unknown $(printf '%q' "$f")"
 done
+[ -z "$subshell_cases" ] && ok "no library suite writes a case's body as a subshell" ||
+  ko "cases written \`test_x() (\`, whose \`exit 0\` would end only that subshell and read as returned:$subshell_cases -- write the body in braces (run_tests already runs each case in a subshell)"
 [ -z "$unknown" ] && ok "every tracked suite is a flat one named here, a pr-review library suite, or a runner of its own" ||
   ko "suites this file does not classify:$unknown -- name a flat suite in FLAT, with its foot"
 for f in "${FLAT[@]}" "${OWN[@]}"; do

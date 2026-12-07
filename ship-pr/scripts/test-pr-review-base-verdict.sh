@@ -539,10 +539,10 @@ test_a_wait_heartbeats_what_it_waits_on() {
 
 # `base --wait` is an observer of the polling budget like a PR's (ludics-lite#551): a branch whose
 # runs sit still backs off from the interval to the build cap rather than reading every interval,
-# and a second wait on the same branch is refused before it reads the runs. Subshell cases: each
-# keeps its clock (the script's test clock, which its own sleep advances and logs) and its state
-# directory to itself.
-test_a_still_base_wait_backs_off_to_the_build_cap() (
+# and a second wait on the same branch is refused before it reads the runs. Each runs in
+# run_tests' subshell, so each keeps its clock (the script's test clock, which its own sleep
+# advances and logs) and its state directory to itself.
+test_a_still_base_wait_backs_off_to_the_build_cap() {
   export SHIP_PR_TEST_CLOCK="$TEST_ROOT/clock"
   date +%s >"$SHIP_PR_TEST_CLOCK"
   sleep() {
@@ -558,11 +558,11 @@ test_a_still_base_wait_backs_off_to_the_build_cap() (
   assert_eq "$BASE_RC" 4 "the ceiling ends the wait without a verdict ($BASE_OUTPUT)"
   assert_eq "$(tr '\n' ' ' <"$TEST_ROOT/sleeps")" "60 120 240 480 100 " \
     "an unchanged branch doubles the pause up to the cap, the last cut to the ceiling"
-)
+}
 
 # The branch's runs are part of what "moved" means: a run that goes from queued to in progress,
 # the round's counts unchanged, resets the pause to the interval.
-test_a_moving_base_run_resets_the_pause() (
+test_a_moving_base_run_resets_the_pause() {
   export SHIP_PR_TEST_CLOCK="$TEST_ROOT/clock"
   date +%s >"$SHIP_PR_TEST_CLOCK"
   sleep() {
@@ -579,9 +579,9 @@ test_a_moving_base_run_resets_the_pause() (
   assert_eq "$BASE_RC" 4 "the ceiling ends the wait without a verdict ($BASE_OUTPUT)"
   assert_eq "$(tr '\n' ' ' <"$TEST_ROOT/sleeps")" "60 60 120 240 480 40 " \
     "the run's move resets the pause, which then doubles again"
-)
+}
 
-test_a_second_base_wait_on_a_branch_is_refused() (
+test_a_second_base_wait_on_a_branch_is_refused() {
   local holder
   reset_fixture
   BUDGET_DIR="$TEST_ROOT/budget-state"
@@ -596,7 +596,7 @@ test_a_second_base_wait_on_a_branch_is_refused() (
   assert_eq "$BASE_RC" 2 "a second wait on the branch is refused ($BASE_OUTPUT)"
   assert_contains "$BASE_OUTPUT" "pid $holder" "naming the one already waiting"
   assert_eq "$(wc -l <"$REQUEST_LOG" | tr -d ' ')" 0 "having read nothing"
-)
+}
 
 tests=(
   test_a_red_at_the_tip_ends_the_wait_at_once
