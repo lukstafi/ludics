@@ -129,6 +129,7 @@ import secrets
 import shlex
 import shutil
 import signal
+import stat
 import statistics
 import subprocess
 import tempfile
@@ -821,15 +822,20 @@ def _assigned_scope(plan_dir: str) -> tuple[str | None, str]:
     A staged task's planner and critic read the issue and then the plan dir's ``task-section.md``
     (``peer-plan.sh start`` copies the prep manifest's task part there, ludics#1491), so the judge
     reads the same section as ``plan.scope_part`` rendered it for them: that scope bounds one
-    stage of a larger issue. A plan dir without the file (or with an empty one, which ``start``
-    never writes) gives ``""``, and the issue alone bounds the task, as before. An unreadable one is
-    ``(None, why)``: the task is not judged against a scope it cannot show, nor silently against the
-    whole issue. The manifest is not read here: the plan dir's copy is what the critic read.
+    stage of a larger issue. A plan dir with no such path (or an empty regular file, which ``start``
+    never writes) gives ``""``, and the issue alone bounds the task, as before. Any other path there
+    (a directory, a dangling link, a file that cannot be read or is not UTF-8) is ``(None, why)``:
+    the task is not judged against a scope it cannot show, nor silently against the whole issue.
+    The manifest is not read here: the plan dir's copy is what the critic read.
     """
-    if not _nonempty(os.path.join(plan_dir, "task-section.md")):
+    path = os.path.join(plan_dir, "task-section.md")
+    if not os.path.lexists(path):
         return "", ""
     try:
-        return plan.scope_part(plan_dir), ""
+        st = os.stat(path)
+        if not stat.S_ISREG(st.st_mode):
+            return None, "unreadable task-section.md (not a regular file)"
+        return (plan.scope_part(plan_dir) if st.st_size else ""), ""
     except (OSError, UnicodeDecodeError) as exc:
         return None, f"unreadable task-section.md ({exc})"
 

@@ -594,10 +594,13 @@ class EndToEndAuditCritiquesTests(unittest.TestCase):
     def test_a_staged_task_is_judged_against_its_saved_assigned_scope(self) -> None:
         # ludics#1557: t10 is stage 1 of issue #10 and its critique cites stage 2's work; the judge's
         # task.md closes with the scope the planner and critic read. t11 has no task-section.md
-        # (the negative control): the issue alone, as before. t12's copy is not UTF-8: an error.
+        # (the negative control): the issue alone, as before. t12's copy is not UTF-8, and t13's is a
+        # directory: each is an error for that task, never a silent fallback to the issue alone.
         p10 = self._make_plan_dir("w1-10", 10)
         p11 = self._make_plan_dir("w1-11", 11)
         p12 = self._make_plan_dir("w1-12", 12)
+        p13 = self._make_plan_dir("w1-13", 13)
+        os.makedirs(os.path.join(p13, "task-section.md"))
         scope = "Stage 1 of #10: the parser boundary only. Stage 2 (the Sol renderer) is another task's.\n"
         with open(os.path.join(p10, "task-section.md"), "w", encoding="utf-8") as f:
             f.write(scope)
@@ -611,12 +614,13 @@ class EndToEndAuditCritiquesTests(unittest.TestCase):
                 "kind": "codex", "model": "gpt-6.2-sol/high", "pr": str(n), "merge": self.merge_sha,
                 "repository": "owner/repo", "issue": f"owner/repo#{n}",
             }}
-            for n, p in ((10, p10), (11, p11), (12, p12))
+            for n, p in ((10, p10), (11, p11), (12, p12), (13, p13))
         ]
         pr_payload = {"state": "MERGED", "mergeCommit": {"oid": self.merge_sha}, "body": "PR body"}
         out_dir = os.path.join(self.tmp, "audit-out")
         issue_payload: dict[str, Any] = {"title": "Issue", "body": "Two stages: parser, then renderer.", "comments": []}
-        with FakeTool("gh") as gh:
+        # The neutral judge's CLI must be on PATH for a dry run to plan it; it is never called.
+        with FakeTool("gh") as gh, FakeTool("agy") as agy_tool:
             gh.route(
                 (When(prefix=("pr", "view")), Answer(stdout=json.dumps(pr_payload))),
                 (When(prefix=("issue", "view")), Answer(stdout=json.dumps(issue_payload))),
@@ -643,9 +647,12 @@ class EndToEndAuditCritiquesTests(unittest.TestCase):
         # The shipped judge prompt names the section, so the judge reads it as the bound.
         with open(os.path.join(TEMPLATES, "critique-audit", "prompt.md"), encoding="utf-8") as f:
             self.assertIn("When `task.md` ends with an `## Assigned scope` section", " ".join(f.read().split()))
-        self.assertIn("t12: unreadable task-section.md", stdout + stderr)
+        self.assertIn("t12: unreadable task-section.md (", stdout + stderr)
+        self.assertIn("t13: unreadable task-section.md (not a regular file)", stdout + stderr)
         self.assertEqual(rc, 3, stdout + stderr)
-        self.assertFalse(os.path.exists(os.path.join(out_dir, "t12", "in", "task.md")))
+        self.assertEqual(agy_tool.calls(), [])
+        for task in ("t12", "t13"):
+            self.assertFalse(os.path.exists(os.path.join(out_dir, task, "in", "task.md")), task)
 
     def test_claude_and_codex_judge_wrappers_and_failed_plan_run_unavailable(self) -> None:
         # Neon worker + Astra critic -> neutral judge is claude; failed plan-run means peer plan unavailable.
