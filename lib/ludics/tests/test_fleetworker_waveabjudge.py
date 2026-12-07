@@ -14,30 +14,39 @@ from typing import Any
 from unittest import mock
 
 import ludics.tests  # pyright: ignore[reportUnusedImport]
-from ludics import agy, cli
-from ludics.fleetworker import wave, waveabjudge, wavereview
+from ludics import cli
+from ludics.fleetworker import wave, waveabjudge, waveabpairs, wavereview
 from ludics.fleetworker.config import load_config
 
 CHECKOUT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 SCRIPT = os.path.join(CHECKOUT, "issue-wave", "scripts", "fleet-worker.sh")
 
-# A judge CLI that records each run (argv, cwd, stdin, what its working directory holds) and answers
-# from <name>.answer.json: rc, stdout, stderr, and with "o" the text written to codex's -o file.
+# A judge CLI that records each run and answers it. It records its argv, cwd, stdin and environment,
+# and reads each pair file through the path its prompt names (agy's prompt is a stream-json message),
+# so a wrong DIR or a swapped file shows. It answers from <name>.answer.json (rc, stdout, stderr, and
+# with "o" the text written to codex's -o file), or with "by_pair" from the entry of the pair its
+# prompt names.
 FAKE = """\
-import json, os, sys
+import json, os, re, sys
 here = os.path.dirname(os.path.abspath(__file__))
 name = os.path.basename(sys.argv[0])
 argv = sys.argv[1:]
 data = sys.stdin.buffer.read().decode("utf-8", "surrogateescape")
+prompt = json.loads(data)["message"]["content"] if name == "agy" else data
 cwd = os.getcwd()
-staged = os.path.join(os.path.dirname(cwd), "P01")
+inputs, dirs = {}, set()
+for d, f in re.findall(r"(/\\S+)/(A-task\\.md|A\\.diff|B-task\\.md|B\\.diff)", prompt):
+    dirs.add(d)
+    with open(os.path.join(d, f), encoding="utf-8") as fh:
+        inputs[f] = fh.read()
 seen = {"argv": argv, "cwd": cwd, "stdin": data, "git_dir": os.environ.get("GIT_DIR"),
-        "marked": os.path.exists(os.path.join(cwd, ".git", "ludics-clone")),
-        "staged": sorted(os.listdir(staged)) if os.path.isdir(staged) else None}
+        "marked": os.path.exists(os.path.join(cwd, ".git", "ludics-clone")), "inputs": inputs, "dirs": sorted(dirs)}
 with open(os.path.join(here, name + ".calls.jsonl"), "a", encoding="utf-8") as log:
     log.write(json.dumps(seen) + "\\n")
 with open(os.path.join(here, name + ".answer.json"), encoding="utf-8") as f:
     a = json.load(f)
+if "by_pair" in a:
+    a = a["by_pair"][re.search(r'"pair":"(P[0-9]+)"', prompt).group(1)]
 if a.get("o") is not None and "-o" in argv:
     with open(argv[argv.index("-o") + 1], "w", encoding="utf-8") as out:
         out.write(a["o"])
@@ -129,6 +138,9 @@ class JudgeBase(unittest.TestCase):
                 rc = exc.rc
         return rc, out_buf.getvalue(), err_buf.getvalue()
 
+    def fixture(self, pid: str) -> dict[str, str]:
+        return {name: f"{pid} {name}\n" for name in waveabjudge.PAIR_FILES}
+
     def pair_out(self, family: str, pid: str, name: str) -> str:
         return os.path.join(self.out, family, pid, name)
 
@@ -144,8 +156,11 @@ class TestJudges(JudgeBase):
         self.assertEqual(rc, 0, out + err)
         [call] = self.calls("codex")
         answer = call["argv"][call["argv"].index("-o") + 1]
-        self.assertEqual(call["argv"], wavereview.codex_argv("m-1", "high", self.co, answer))
+        self.assertEqual(call["argv"], ["exec", "--json", "-m", "m-1", "-c", "model_reasoning_effort=high", "-s", "read-only",
+                                        "-C", self.co, "--ephemeral", "-o", answer, "-"])
+        self.assertEqual(wavereview.codex_argv("m-1", "high", self.co, answer), call["argv"], "wave review shares the argv")
         self.assertEqual(call["cwd"], self.co)
+        self.assertEqual((call["inputs"], call["dirs"]), (self.fixture("P01"), [os.path.join(self.pairs, "P01")]))
         self.assertFalse(answer.startswith(self.out + os.sep), "codex's -o never lies under --out")
         self.assertFalse(os.path.exists(answer), "the -o file's directory is removed after the turn")
         prompt = self.read(self.pair_out("codex", "P01", "prompt.md"))
@@ -157,7 +172,7 @@ class TestJudges(JudgeBase):
 
     def test_codex_falls_back_to_its_last_agent_message(self) -> None:
         events = json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": json.dumps(verdict("P02", "tie"))}})
-        self.answer("codex", stdout=events + "\n")
+        self.answer("codex", stdout=events + "\n")  # what codex exec --json prints, with no -o file written
         rc, out, err = self.run_judge("codex", "--pair", "P02", "--effort", "medium")
         self.assertEqual(rc, 0, out + err)
         self.assertIn("model_reasoning_effort=medium", self.calls("codex")[0]["argv"])
@@ -168,12 +183,11 @@ class TestJudges(JudgeBase):
         rc, out, err = self.run_judge("claude", "--pair", "P01")
         self.assertEqual(rc, 0, out + err)
         [call] = self.calls("claude")
-        argv = call["argv"]
-        self.assertEqual(argv[-2:], ["--add-dir", os.path.join(self.pairs, "P01")])
-        for word in ("--strict-mcp-config", '{"disableAllHooks":true}', "--no-session-persistence"):
-            self.assertIn(word, argv)
-        self.assertEqual(argv[argv.index("--tools") + 1], "Read,Grep,Glob")
+        self.assertEqual(call["argv"], ["-p", "--model", "m-1", "--output-format", "json", "--no-session-persistence",
+                                        "--strict-mcp-config", "--settings", '{"disableAllHooks":true}',
+                                        "--tools", "Read,Grep,Glob", "--add-dir", os.path.join(self.pairs, "P01")])
         self.assertEqual(call["cwd"], self.co)
+        self.assertEqual((call["inputs"], call["dirs"]), (self.fixture("P01"), [os.path.join(self.pairs, "P01")]))
         self.assertEqual(call["stdin"], self.read(self.pair_out("claude", "P01", "prompt.md")))
         self.assertTrue(os.path.isfile(self.pair_out("claude", "P01", "verdict.json")))
 
@@ -193,13 +207,16 @@ class TestJudges(JudgeBase):
         self.assertNotEqual(call["cwd"], self.co)
         self.assertTrue(call["marked"], "agy runs in a marked clone")
         self.assertIsNone(call["git_dir"], "the turn's environment drops GIT_DIR")
-        self.assertEqual(call["staged"], sorted(waveabjudge.PAIR_FILES))
+        self.assertEqual(call["inputs"], self.fixture("P01"), "the prompt's DIR holds a faithful copy of the pair")
+        [staged] = call["dirs"]
+        self.assertEqual(os.path.dirname(staged), os.path.dirname(call["cwd"]), "the copy sits beside the clone")
         self.assertFalse(os.path.exists(call["cwd"]), "the clone is removed after the turn")
         self.assertEqual(json.loads(call["stdin"])["event"], "user")
         prompt = json.loads(call["stdin"])["message"]["content"]
         self.assertIn(f"checked out at {call['cwd']}", prompt)
         self.assertNotIn(self.pairs, prompt)
-        self.assertEqual(call["argv"], agy.argv("m-1"))
+        self.assertEqual(call["argv"], ["--model", "m-1", "--input-format", "stream-json", "--output-format", "stream-json",
+                                        "--dangerously-skip-permissions"])
         self.assertEqual(json.loads(self.read(self.pair_out("gemini", "P01", "verdict.json")))["prefer"], "B")
 
 
@@ -265,6 +282,37 @@ class TestStaleOutput(JudgeBase):
         self.assertEqual(rc, 0, out + err)
         self.assertEqual(json.loads(self.read(self.pair_out("codex", "P01", "verdict.json")))["prefer"], "tie")
 
+    def test_a_file_the_judge_never_writes_is_never_removed(self) -> None:
+        where = os.path.join(self.out, "codex", "P01")
+        os.makedirs(where)
+        with open(os.path.join(where, "key.json"), "w", encoding="utf-8") as f:
+            f.write('{"seed": 1}\n')
+        with open(os.path.join(where, "answer.txt"), "w", encoding="utf-8") as f:
+            f.write(json.dumps(verdict()))
+        self.answer("codex", o=json.dumps(verdict("P01")))
+        rc, out, _ = self.run_judge("codex", "--pair", "P01", "--again")
+        self.assertEqual(rc, 3, out)
+        self.assertIn("holds key.json, which this verb never writes; it is left whole", out)
+        self.assertEqual(self.calls("codex"), [])
+        self.assertEqual(sorted(os.listdir(where)), ["answer.txt", "key.json"])
+        self.assertEqual(self.read(os.path.join(where, "key.json")), '{"seed": 1}\n')
+
+    def test_an_answer_that_is_no_strict_json_is_one_pair_without_a_verdict(self) -> None:
+        deep = json.dumps(verdict("P01"))[:-1] + ', "x": ' + "[" * 200000 + "]" * 200000 + "}"
+        for bad, why in ('{"pair":"P01","prefer":"A","score":1e400}', "does not write back as strict JSON"), (deep, "RecursionError"):
+            with self.subTest(why=why):
+                shutil.rmtree(self.out, ignore_errors=True)
+                self.answer("codex", by_pair={"P01": {"o": bad}, "P02": {"o": json.dumps(verdict("P02"))}})
+                rc, out, err = self.run_judge("codex")
+                self.assertEqual(rc, 3, out + err)
+                self.assertIn("P01: NO VERDICT", out)
+                self.assertIn(why, out)
+                self.assertIn("P02: judged", out)
+                self.assertEqual(self.read(self.pair_out("codex", "P01", "answer.txt")), bad)
+                self.assertFalse(os.path.exists(self.pair_out("codex", "P01", "verdict.json")))
+                rc, out, _ = self.run_judge("codex")
+                self.assertIn("P02: already judged", out)
+
     def test_a_lone_surrogate_in_a_verdict_is_written_escaped(self) -> None:
         self.answer("codex", o=json.dumps(verdict("P01")).replace('"Because."', '"\\ud800"'))
         rc, out, err = self.run_judge("codex", "--pair", "P01")
@@ -321,12 +369,15 @@ class TestRefusals(JudgeBase):
         os.symlink(self.pairs, os.path.join(linked, "codex"))
         rc, _, err = self.run_judge("codex", out=linked)
         self.assertEqual((rc, "overlaps --pairs" in err), (1, True), err)
-        moved = os.path.join(self.root, "codex")
-        os.rename(self.pairs, moved)
-        self.pairs = moved
         rc, _, err = self.run_judge("codex", out=self.root)
-        self.assertEqual((rc, "its codex directory overlaps --pairs" in err), (1, True), err)
-        self.assertEqual(sorted(os.listdir(os.path.join(moved, "P01"))), sorted(waveabjudge.PAIR_FILES))
+        self.assertEqual((rc, "overlaps --pairs" in err), (1, True), "--out holding --pairs is refused too")
+        # On a case-insensitive volume, --out spelled in another case inside --pairs is inside it.
+        if waveabpairs.dir_is_case_insensitive(self.root):
+            rc, _, err = self.run_judge("codex", out=os.path.join(self.root, "PAIRS", "judges"))
+            self.assertEqual((rc, "overlaps --pairs" in err), (1, True), err)
+        for name, text in self.fixture("P01").items():
+            self.assertEqual(self.read(os.path.join(self.pairs, "P01", name)), text)
+        self.assertEqual(self.calls("codex"), [])
         self.write_pairs({"P01": "o/p", "P02": "o/q"})
         rc, _, err = self.run_judge("codex")
         self.assertEqual((rc, "span o/p, o/q" in err), (1, True), err)

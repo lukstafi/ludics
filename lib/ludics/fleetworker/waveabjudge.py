@@ -49,8 +49,10 @@ THE ANSWER AND THE VERDICT. The final message is ``wavereview.final_message``'s 
 is false), and ``agy.result``'s ``response`` for gemini. It is a verdict when, stripped and with
 one surrounding Markdown code fence (```` ``` ```` or ```` ```json ````) taken off, it is a single
 JSON object (``NaN`` and ``Infinity`` refused) whose ``pair`` is the pair's ID and whose
-``prefer`` is ``A``, ``B`` or ``tie``. The scores, lists and ``why`` are not read: they are the
-human reading's. Anything else is no verdict, the answer kept in ``answer.txt``.
+``prefer`` is ``A``, ``B`` or ``tie``, and which writes back as strict JSON (``allow_nan=False``:
+a number too large for a float, ``1e400``, reads as infinity and is refused; a nesting too deep
+to decode or encode is refused). The scores, lists and ``why`` are not read: they are the human
+reading's. Anything else is no verdict, the answer kept in ``answer.txt``.
 
 WHAT IT WRITES, AND THE STALE-OUTPUT BOUNDARY. Each pair's outputs go to ``<out>/<family>/<PAIR>/``:
 ``inputs.sha256`` (the pair's four files' digest, ``inputs_digest``), ``prompt.md``, ``run.out``
@@ -58,19 +60,23 @@ and ``run.err`` (the judge's streams), ``answer.txt`` and, last and atomically, 
 (the verdict object, JSON-escaped), written only for a verdict. Unless ``--again``, a pair whose
 ``verdict.json`` reads as a verdict for it (the check above) is skipped as judged when
 ``inputs.sha256`` matches its files, and kept but counted without a verdict when it does not (a
-reused ``--out`` from another export, whose IDs also start at P01). Any other pair's directory,
-``--again``'s included, is removed whole before its judge starts, so no earlier run's prompt,
-stream, answer or verdict survives to be read as this run's; codex's ``-o`` goes to a fresh
-temporary directory, never under ``--out``. Neither ``--out`` nor ``<out>/<family>`` may overlap
-``--pairs`` (links resolved), so no judge output, and no clearing, reaches the pairs. One run per family directory at a time (a ``flock`` on ``<out>/<family>/.lock``,
-taken without waiting). What this does not stop: a judge that reads another family's verdicts or
+reused ``--out`` from another export, whose IDs also start at P01). For any other pair, the files
+this verb writes there (``ARTIFACTS``, and a ``write_atomically`` leftover ``.wave-*``) are removed
+before its judge starts, ``--again``'s included, so no earlier run's prompt, stream, answer or
+verdict survives to be read as this run's; codex's ``-o`` goes to a fresh temporary directory,
+never under ``--out``. Nothing else is removed: a pair path holding any other entry (an unblinding
+key put there, say), or that is no directory, is left whole and counted without a verdict. Neither
+``--out`` nor ``<out>/<family>`` may overlap ``--pairs`` in either direction, decided by
+``waveabpairs.is_inside`` (links resolved, filesystem identity, casefolded on a case-insensitive
+volume), so no judge output and no clearing reaches the pairs. One run per family directory at a
+time (a ``flock`` on ``<out>/<family>/.lock``, taken without waiting). What this does not stop: a judge that reads another family's verdicts or
 the key against the prompt's blind rules (ab-judging.md's blinding residual), and a gemini judge's
 writes outside its clone (agy has no working sandbox, agy.py's header). A SIGTERM during a turn
 unwinds only once that judge exits: ``proc.run_tool`` kills a judge's process group on its
 timeout, not on its caller's signal.
 
 Exit: 0 every selected pair holds a verdict; 3 some do not (each named, with why); 1 refused, no
-judge run (a manifest, pair file, checkout, template or CLI missing, ``--out`` inside ``--pairs``,
+judge run (a manifest, pair file, checkout, template or CLI missing, ``--out`` overlapping ``--pairs``,
 or the family directory held); 2 usage.
 """
 
@@ -93,6 +99,7 @@ from ludics.fleetworker.config import Config
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.transport import err
 from ludics.fleetworker.wave import REPOSITORY, REVIEW_KINDS, REVIEW_NAME
+from ludics.fleetworker.waveabpairs import is_inside
 from ludics.fleetworker.wavebrief import Part, render, write_atomically
 from ludics.fleetworker.waveprep import TEMPLATES
 from ludics.fleetworker.wavereview import codex_argv, final_message
@@ -113,6 +120,7 @@ FENCE = re.compile(r"```(?:json)?[ \t]*\n(.*)\n```", re.DOTALL)
 TIMEOUT = 1800
 VERDICT = "verdict.json"
 INPUTS = "inputs.sha256"
+ARTIFACTS = frozenset({INPUTS, "prompt.md", "run.out", "run.err", "answer.txt", VERDICT})
 PARTIAL = 3
 
 
@@ -186,12 +194,6 @@ def parse_args(args: list[str]) -> Options:
                    tuple(dict.fromkeys(selected)), float(timeout), again)
 
 
-def inside(path: str, directory: str) -> bool:
-    """Whether ``path`` is ``directory`` or lies under it, links resolved."""
-    path, directory = os.path.realpath(path), os.path.realpath(directory)
-    return os.path.commonpath([path, directory]) == directory
-
-
 def selected_pairs(opts: Options) -> list[Pair]:
     """The manifest's pairs this run judges (WHAT IT READS), or Refused."""
     path = os.path.join(opts.pairs, "manifest.json")
@@ -247,16 +249,17 @@ def _not_json(name: str) -> Any:
     raise ValueError(f"{name} is not JSON")
 
 
-def read_verdict(answer: str, pair: str) -> tuple[dict[str, Any] | None, str]:
-    """The verdict object, or None and why the answer is none (THE ANSWER AND THE VERDICT)."""
+def read_verdict(answer: str, pair: str) -> tuple[str | None, str]:
+    """The verdict as the strict JSON ``verdict.json`` holds, or None and why the answer is none
+    (THE ANSWER AND THE VERDICT)."""
     body = answer.strip()
     fenced = FENCE.fullmatch(body)
     if fenced:
         body = fenced.group(1)
     try:
         found: Any = json.loads(body, parse_constant=_not_json)
-    except ValueError as exc:
-        return None, f"the answer is not one JSON object ({exc})"
+    except (ValueError, RecursionError) as exc:
+        return None, f"the answer is not one JSON object ({type(exc).__name__}: {str(exc)[:200]})"
     if not isinstance(found, dict):
         return None, "the answer is JSON but not an object"
     verdict = cast(dict[str, Any], found)
@@ -264,7 +267,10 @@ def read_verdict(answer: str, pair: str) -> tuple[dict[str, Any] | None, str]:
         return None, f"the verdict names pair {verdict.get('pair')!r}, not {pair}"
     if verdict.get("prefer") not in PREFER:
         return None, f"the verdict's prefer is {verdict.get('prefer')!r}, not one of {', '.join(PREFER)}"
-    return verdict, ""
+    try:
+        return json.dumps(verdict, indent=2, allow_nan=False) + "\n", ""
+    except (ValueError, RecursionError) as exc:
+        return None, f"the verdict does not write back as strict JSON ({type(exc).__name__}: {str(exc)[:200]})"
 
 
 def answer_of(family: str, stdout: str, answer_file: str) -> tuple[str, str]:
@@ -301,7 +307,9 @@ def judge_place(opts: Options, pair: Pair, head: str) -> Generator[tuple[str, st
 def judge(opts: Options, part: Part, pair: Pair, where: str, head: str) -> str:
     """One pair's judge into ``where``, made afresh: "" when it wrote a verdict, else why not."""
     try:
-        fresh(where)
+        cleared = clear(where)
+        if cleared:
+            return cleared
         write_atomically(os.path.join(where, INPUTS), inputs_digest(pair) + "\n")
         with judge_place(opts, pair, head) as (checkout, pair_dir, answer):
             prompt = render([part], {"REPO": pair.repository, "CHECKOUT": checkout, "DIR": pair_dir, "PAIR": pair.id})
@@ -324,10 +332,10 @@ def judge(opts: Options, part: Part, pair: Pair, where: str, head: str) -> str:
             verdict, why = read_verdict(text, pair.id)
             if verdict is None:
                 return why
-            write_atomically(os.path.join(where, VERDICT), json.dumps(verdict, indent=2) + "\n")
+            write_atomically(os.path.join(where, VERDICT), verdict)
             return ""
-    except (OSError, UnicodeError) as exc:
-        return str(exc)
+    except (OSError, UnicodeError, RecursionError) as exc:
+        return f"{type(exc).__name__}: {str(exc)[:300]}"
 
 
 def inputs_digest(pair: Pair) -> str:
@@ -359,13 +367,21 @@ def standing(where: str, pair: Pair) -> str:
     return "judged" if recorded == inputs_digest(pair) else "other"
 
 
-def fresh(where: str) -> None:
-    """``where`` removed whole and made again (THE STALE-OUTPUT BOUNDARY)."""
-    if os.path.isdir(where) and not os.path.islink(where):
-        shutil.rmtree(where)
-    elif os.path.lexists(where):
-        os.unlink(where)
-    os.mkdir(where)
+def clear(where: str) -> str:
+    """``where`` made, or emptied of this verb's own files: "" or why it is left whole (THE
+    STALE-OUTPUT BOUNDARY)."""
+    if not os.path.lexists(where):
+        os.mkdir(where)
+        return ""
+    if os.path.islink(where) or not os.path.isdir(where):
+        return f"{where} is no directory; it is left whole"
+    names = os.listdir(where)
+    foreign = sorted(n for n in names if n not in ARTIFACTS and not n.startswith(".wave-"))
+    if foreign:
+        return f"{where} holds {', '.join(foreign)[:200]}, which this verb never writes; it is left whole"
+    for name in names:
+        os.unlink(os.path.join(where, name))
+    return ""
 
 
 @contextlib.contextmanager
@@ -399,9 +415,10 @@ def sigterm_exits() -> Generator[None]:
 def checked(opts: Options) -> tuple[list[Pair], Part, str]:
     """The pairs, the template and the gemini clone's revision, or Refused before any judge runs."""
     family_dir = os.path.join(opts.out, opts.family)
-    if inside(opts.out, opts.pairs) or inside(family_dir, opts.pairs) or inside(opts.pairs, family_dir):
-        raise Refused(f"--out ({opts.out}) or its {opts.family} directory overlaps --pairs ({opts.pairs}), links"
-                      " resolved; judge outputs stay out of the pairs")
+    for target in (opts.out, family_dir):
+        if is_inside(opts.pairs, target) or is_inside(target, opts.pairs):
+            raise Refused(f"--out ({opts.out}) or its {opts.family} directory overlaps --pairs ({opts.pairs});"
+                          " judge outputs stay apart from the pairs")
     if not os.path.isdir(opts.checkout):
         raise Refused(f"--checkout {opts.checkout} is no directory")
     pairs = selected_pairs(opts)

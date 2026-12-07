@@ -79,8 +79,9 @@ an arm is Claude, or as a third-family check. Each pair's outputs land in
 streams, its `answer.txt`, and `verdict.json` only when the answer is one JSON object naming that
 pair and its `prefer`. A judge is slow (minutes per pair), so run each family as a background job.
 A rerun skips pairs that already hold a verdict of the same pair files, keeps (and reports) a
-verdict of other files, and judges the rest afresh, clearing any earlier output first; `--again` re-judges a judged pair, and `--pair <P..>` picks pairs. Exit 3 names each
-pair left without a verdict.
+verdict of other files, and judges the rest afresh, clearing its own earlier output first (it never
+removes a file it does not write); `--again` re-judges a judged pair, and `--pair <P..>` picks
+pairs. Exit 3 names each pair left without a verdict.
 
 ## 4. Unblind and read the result
 
