@@ -375,7 +375,7 @@ def read_pipeline(text: str, pos: int, enclose: str) -> list[Stage]:
                 fd = text[start:i]
                 buf = None  # the redirect's file descriptor (unquoted digits only: '2'>f is a word)
             flush()
-            if fd == "0" or (ch == "<" and not fd):
+            if (fd and int(fd) == 0) or (ch == "<" and not fd):
                 stages[-1].stdin_elsewhere = True  # <file, <&3, 0>&3, 0<>f: fd 0 is not the pipe
             i += 1
             while i < n and text[i] in "<>&":
@@ -613,7 +613,20 @@ def _stdin_only(name: str, operands: list[Word]) -> str:
     return f"{name} reads the operand {shlex.quote(other.text)}, not only the pipe"
 
 
-HEREDOC_EXPANSION = re.compile(r"(?<!\\)(?:\$[A-Za-z0-9_{(@*#?$!-]|`)")
+EXPANSION_AT = re.compile(r"\$[A-Za-z0-9_{(@*#?$!-]|`")
+
+
+def expands_in_enclosing(raw: str) -> bool:
+    """Whether ``raw`` (a word's source text) holds a ``$`` expansion or backtick that an
+    enclosing heredoc or double-quoted string expands: one after an even run of backslashes."""
+    for m in EXPANSION_AT.finditer(raw):
+        k = m.start()
+        while k > 0 and raw[k - 1] == "\\":
+            k -= 1
+        if (m.start() - k) % 2 == 0:
+            return True
+    return False
+
 
 
 def judge_awk(text: str, starts: list[int], args: list[Word], expands: bool) -> str:
@@ -643,7 +656,7 @@ def judge_awk(text: str, starts: list[int], args: list[Word], expands: bool) -> 
     prog = args[i]
     if not prog.literal:
         return "awk's program is not a literal (an expansion outside single quotes)"
-    if expands and HEREDOC_EXPANSION.search(text[prog.start : prog.end]):
+    if expands and expands_in_enclosing(text[prog.start : prog.end]):
         return ("awk's program stands in an unquoted heredoc or a double-quoted string, whose $ or"
                 " backtick expands before awk reads it")
     rest = next((w for w in args[i + 1 :] if w.bare or not (w.text == "-" or ASSIGNMENT.fullmatch(w.text))), None)
@@ -679,9 +692,9 @@ def _judge_awk_source(text: str, starts: list[int], prog: Word, source: str) -> 
 
 
 def judge_sed(text: str, args: list[Word], expands: bool) -> str:
-    if any(not w.literal for w in args):
-        return "sed's arguments are not literal"
-    if expands and any(HEREDOC_EXPANSION.search(text[w.start : w.end]) for w in args):
+    if any(not w.literal or w.bare for w in args):
+        return "sed's arguments are not literal (an expansion, or a pathname or brace pattern)"
+    if expands and any(expands_in_enclosing(text[w.start : w.end]) for w in args):
         return ("sed's arguments stand in an unquoted heredoc or a double-quoted string, whose $ or"
                 " backtick expands before sed reads them")
     why, letters, operands = _read_options("sed", args, "nEr", "e")
@@ -720,7 +733,7 @@ def judge_stage(text: str, starts: list[int], stage: Stage, expands: bool) -> st
         return f"{shown} has its input redirected away from the pipe"
     if expands and name not in AWKS:
         # Form 1's expansion rule for every consumer: the enclosing shell expands these first.
-        expanded = next((w for w in args if HEREDOC_EXPANSION.search(text[w.start : w.end])), None)
+        expanded = next((w for w in args if expands_in_enclosing(text[w.start : w.end])), None)
         if expanded is not None:
             return (f"{shown}'s word {shlex.quote(expanded.text)} stands in an unquoted heredoc or a"
                     " double-quoted string, whose $ or backtick expands before the command runs")

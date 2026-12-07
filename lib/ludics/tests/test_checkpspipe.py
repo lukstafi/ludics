@@ -238,6 +238,11 @@ class Sites(unittest.TestCase):
             ("bash -o pipefail -c \"ps -A | tr 'a' b\"\n", True), ("cat <<EOF\nps -A | cut -f '$f'\nEOF\n", False),
             ("ps -A | cat '2'>/dev/null\n", False), ("ps -A | cat \\2>/dev/null\n", False),
             ("ps -A | cat 2>/dev/null\n", True),
+            # Codex round 5 at e191ae22.
+            ("ps -A | cat 00</dev/null\n", False), ("ps -A | cat 10</dev/null\n", True),
+            ("ps -A | sed -e *\n", False), ("ps -A | sed -e '*'\n", True),
+            ("bash -o pipefail -c \"ps -A | sed '\\\\$script'\"\n", False),
+            ("bash -o pipefail -c \"ps -A | sed 's/\\$x//'\"\n", True),
         ):
             with self.subTest(text=text):
                 res = shell(text)
