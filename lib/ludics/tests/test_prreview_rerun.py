@@ -19,9 +19,10 @@ from unittest import mock
 import ludics.tests  # pyright: ignore[reportUnusedImport]
 from ludics import cli, proc
 from ludics.prreview import base, rerun
-from ludics.prreview.budget import Budget
+from ludics.prreview.budget import Budget, endpoint
 from ludics.prreview.clock import FuncClock
 from ludics.prreview.core import Config, GhSession
+from ludics.prreview.gate import Gate, load_gate_config
 
 HEAD = "0123456789abcdef0123456789abcdef01234567"
 
@@ -42,6 +43,11 @@ class Gh:
     head: proc.Completed = field(default_factory=lambda: proc.Completed(0, HEAD + "\n", ""))
     tip: proc.Completed = field(default_factory=lambda: proc.Completed(0, HEAD + "\n", ""))
     listed: proc.Completed | None = None
+    # For cancel_merged: the PR read (head, head branch, its base repository's default branch),
+    # each run's re-read by id, and a run's jobs by id.
+    owner: proc.Completed = field(default_factory=lambda: proc.Completed(0, f"{HEAD}\tclaude/topic\tmain\n", ""))
+    now: dict[str, proc.Completed] = field(default_factory=lambda: dict[str, proc.Completed]())
+    jobs_by_run: dict[str, proc.Completed] = field(default_factory=lambda: dict[str, proc.Completed]())
     writes: dict[str, proc.Completed] = field(default_factory=lambda: dict[str, proc.Completed]())
     calls: list[list[str]] = field(default_factory=lambda: list[list[str]]())
 
@@ -68,6 +74,14 @@ class Gh:
             return proc.Completed(0, "", "")  # another commit's runs: none of the ones set
         if "/git/ref/heads/" in joined:
             return self.tip
+        if "pulls/7" in joined and "default_branch" in joined:
+            return self.owner
+        if len(args) > 1 and args[1].startswith("repos/o/r/actions/runs/") and args[1].rsplit("/", 1)[1].isdigit():
+            rid = args[1].rsplit("/", 1)[1]
+            return self.now.get(rid, proc.Completed(0, f"in_progress\t1\tpull_request\t{HEAD}\tclaude/topic\n", ""))
+        for rid, answer in self.jobs_by_run.items():
+            if f"actions/runs/{rid}/jobs?" in joined:
+                return answer
         if "pulls/7" in joined and ".head.sha" in joined:
             return self.head
         raise AssertionError(f"no answer for gh {joined}")
@@ -101,6 +115,26 @@ def _rerun(gh: Gh, *args: str, budget: Budget | None = None) -> tuple[int, str, 
             err.write(exc.message + "\n")
     return rc, out.getvalue(), err.getvalue()
 
+
+def cancel_merged_with(gh: Gh, released: Sequence[tuple[str, str]], held: dict[str, str] | None = None, *,
+                       attempts: int = 1, gate: bool = False) -> tuple[int, str, str, list[str]]:
+    """``cancel_merged`` for o/r#7 merged at ``HEAD`` with the gate's ``released`` (run id, attempt)
+    pairs, the gate now holding the runs ``held`` names (with why) and releasing every other -- or,
+    with ``gate``, the real ``Gate.run_inflight_hold`` reading the jobs; the cancels sent, its stdout
+    and stderr, and the runs asked."""
+    config = Config(repo="o/r", reviewer="r", round_threshold=None, round_gap=0, api_attempts=attempts, api_backoff=0)
+    session = GhSession(config, run=gh, sleep=lambda _s: None)
+    asked: list[str] = []
+    real = Gate(session, "o/r", load_gate_config({}))
+
+    def hold(rid: str) -> str | None:
+        asked.append(rid)
+        return real.run_inflight_hold(rid) if gate else (held or {}).get(rid)
+
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        sent = rerun.cancel_merged(session, "o/r", "7", HEAD, released, hold)
+    return sent, out.getvalue(), err.getvalue(), asked
 
 class Rerun(unittest.TestCase):
     def test_recovery_readers(self) -> None:
@@ -486,6 +520,105 @@ class Rerun(unittest.TestCase):
         self.assertIn("run 101 (ci, failure, attempt 1): its failed jobs re-run", out)
         self.assertNotIn("rerun: head=", out, "no trailer claims a count it does not know")
 
+
+    def test_after_a_merge_the_gates_released_runs_alone_are_cancelled(self) -> None:
+        """#873: the runs the gate's last round released are each judged again and cancelled with the
+        verb's own call; one the gate now holds is left running, saying why; no run is listed."""
+        gh = Gh(now={"101": proc.Completed(0, f"in_progress\t2\tpull_request\t{HEAD}\tclaude/topic\n", "")})
+        sent, out, err, asked = cancel_merged_with(
+            gh, [("102", "1"), ("101", "2"), ("108", "1")],
+            held={"108": "job build is still running (or queued) and is not advisory"})
+        self.assertEqual(sent, 2, out + err)
+        self.assertEqual(gh.sent(), [["run", "cancel", "102", "--repo", "o/r"], ["run", "cancel", "101", "--repo", "o/r"]])
+        self.assertEqual(asked, ["102", "101", "108"], "each released run's jobs are read again, in the gate's order")
+        self.assertIn("after the merge, o/r#7: run 102 of the merged head 01234567, attempt 1, in flight only in"
+                      " advisory jobs, cancelled — gh run cancel 102 --repo o/r", out)
+        self.assertIn("run 101 of the merged head 01234567, attempt 2, in flight only in advisory jobs, cancelled", out)
+        self.assertIn("run 108 of the merged head 01234567, released by the gate at attempt 1, is left running: job"
+                      " build is still running (or queued) and is not advisory", out)
+        self.assertEqual(err, "")
+        self.assertIn("api repos/o/r/pulls/7 --jq", " ".join(gh.calls[0]), "the PR's head branch is read first")
+        self.assertFalse([c for c in gh.calls if "actions/runs?" in " ".join(c)], "no run is listed: none but these is read")
+        # The polling budget probes each cancel on its run's own REST endpoint (#1111).
+        for argv in gh.sent():
+            self.assertEqual(endpoint(argv), f"repos/o/r/actions/runs/{argv[2]}")
+
+    def test_after_a_merge_with_nothing_released_no_call_is_made(self) -> None:
+        gh = Gh()
+        self.assertEqual(cancel_merged_with(gh, []), (0, "", "", []))
+        self.assertEqual(gh.calls, [])
+
+    def test_after_a_merge_a_pr_from_the_default_branch_cancels_nothing(self) -> None:
+        gh = Gh(owner=proc.Completed(0, f"{HEAD}\tmain\tmain\n", ""))
+        sent, out, _, asked = cancel_merged_with(gh, [("101", "1")])
+        self.assertEqual((sent, gh.sent(), asked), (0, [], []))
+        self.assertIn("no run of the merged head 01234567 is cancelled: its head is the default branch main", out)
+
+    def test_after_a_merge_a_run_that_changed_since_the_gate_is_left_running(self) -> None:
+        """(d): re-run since the gate (the jobs then read were the new attempt's), finished, or
+        another event or head at the re-read: not cancelled; an unread re-read ends the cleanup."""
+        for now, said in ((f"in_progress\t2\tpull_request\t{HEAD}\tclaude/topic", "now in_progress, attempt 2"),
+                          (f"completed\t1\tpull_request\t{HEAD}\tclaude/topic", "now completed, attempt 1"),
+                          (f"in_progress\t1\tpull_request\t{'f' * 40}\tclaude/topic", "now in_progress, attempt 1")):
+            gh = Gh(now={"101": proc.Completed(0, now + "\n", "")})
+            sent, out, _, _ = cancel_merged_with(gh, [("101", "1")])
+            with self.subTest(now=now):
+                self.assertEqual((sent, gh.sent()), (0, []))
+                self.assertIn("run 101 of the merged head 01234567, released by the gate at attempt 1, is left running:"
+                              f" it is no longer the attempt 1 in flight the gate released ({said})", out)
+        gh = Gh(now={"101": proc.Completed(1, "", "gh: HTTP 503")})
+        sent, _, err, asked = cancel_merged_with(gh, [("101", "1"), ("102", "1")])
+        self.assertEqual((sent, gh.sent(), asked), (0, [], ["101"]), "an unread re-read cancels nothing more")
+        self.assertIn("run 101 could not be read", err)
+
+    def test_after_a_merge_a_failure_is_a_warning_and_never_repeated(self) -> None:
+        unanswered = proc.Completed(1, "", "gh: HTTP 503")
+        for owner in (unanswered, proc.Completed(0, f"{'f' * 40}\tclaude/topic\tmain\n", ""),
+                      proc.Completed(0, f"{HEAD}\tclaude/topic\t-\n", "")):
+            gh = Gh(owner=owner)
+            sent, out, err, asked = cancel_merged_with(gh, [("101", "1")])
+            with self.subTest(owner=owner.stdout):
+                self.assertEqual((sent, out, gh.sent(), asked), (0, "", [], []))
+                self.assertIn("after the merge, o/r#7's head branch at the merged head 01234567 could not be read", err)
+        gh = Gh(writes={"102": proc.Completed(1, "", "gh: Cannot cancel a workflow run that is completed. (HTTP 409)")})
+        sent, out, err, _ = cancel_merged_with(gh, [("102", "1"), ("101", "1")])
+        self.assertEqual(sent, 1, out + err)
+        self.assertEqual(len(gh.sent()), 2, "a rejection ends nothing but its own cancel")
+        self.assertIn("`gh run cancel 102 --repo o/r` was rejected", err)
+        gh = Gh(writes={"101": proc.Completed(1, "", "gh: Internal Server Error (HTTP 500)")})
+        sent, _, err, _ = cancel_merged_with(gh, [("102", "1"), ("101", "1")])
+        self.assertEqual((sent, len(gh.sent())), (1, 2))
+        self.assertIn("`gh run cancel 101 --repo o/r` failed (gh: Internal Server Error (HTTP 500)) and may have"
+                      " landed: `pr-review.sh rerun 'o/r#7'` reads its status before pr-review.sh rerun 'o/r#7' cancel 101.", err)
+
+    def test_after_a_merge_a_gateway_refusal_is_never_resent(self) -> None:
+        """A resend after the backoff could reach an attempt no read judged: one send per run."""
+        gh = Gh(writes={"101": proc.Completed(1, "", "gh: HTTP 502: Bad Gateway")})
+        sent, _, err, _ = cancel_merged_with(gh, [("101", "1")], attempts=3)
+        self.assertEqual((sent, len(gh.sent())), (0, 1))
+        self.assertIn("`gh run cancel 101 --repo o/r` was refused at the gateway (gh: HTTP 502: Bad Gateway) and is"
+                      " not resent", err)
+
+    def test_after_a_merge_the_quota_on_a_jobs_read_ends_the_cleanup(self) -> None:
+        """(e) through GhSession and the real gate: GitHub's 429 on the first run's jobs read ends it,
+        and the later released run has its jobs never read and is never cancelled."""
+        refused = proc.Completed(1, "", "gh: API rate limit exceeded for user ID 1. (HTTP 429)")
+        gh = Gh(jobs_by_run={"102": refused})
+        sent, out, err, asked = cancel_merged_with(gh, [("102", "1"), ("101", "1")], gate=True)
+        self.assertEqual((sent, gh.sent(), asked), (0, [], ["102"]))
+        self.assertFalse([c for c in gh.calls if "actions/runs/101" in " ".join(c)], "run 101 is not even read")
+        self.assertIn("run 102's jobs could not be read (gh: API rate limit exceeded for user ID 1. (HTTP 429)) on the"
+                      " API quota (the polling budget's hold, or GitHub refusing the call): no later run is read or cancelled", err)
+        self.assertEqual(out, "")
+
+    def test_after_a_merge_the_quota_on_a_cancel_ends_the_cleanup(self) -> None:
+        """(e) on the write: GitHub's 429 on the first cancel ends the cleanup, the later run unsent."""
+        gh = Gh(writes={"102": proc.Completed(1, "", "gh: API rate limit exceeded for user ID 1. (HTTP 429)")})
+        sent, _, err, asked = cancel_merged_with(gh, [("102", "1"), ("101", "1")])
+        self.assertEqual((sent, len(gh.sent()), asked), (0, 1, ["102"]), "the first cancel the quota stopped is the last tried")
+        self.assertIn("`gh run cancel 102 --repo o/r` was not done on the API quota (the polling budget's hold, or"
+                      " GitHub refusing the call): no later run is read or cancelled. Once the quota allows:"
+                      " pr-review.sh rerun 'o/r#7' cancel 102", err)
 
 if __name__ == "__main__":
     unittest.main()

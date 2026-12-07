@@ -24,7 +24,9 @@ review round:
   then what the merge goes over (an override's
   waived red, a merge-build failure the base alone shares, an unread signal), announced once, after every refusal before the first call has
   passed; then the call, bound to the gated head (``--match-head-commit``), and the merged state confirmed
-  over REST, with the head it merged at (``confirm``, ludics#823).
+  over REST, with the head it merged at (``confirm``, ludics#823); merged at the gated head, the cancel of
+  that head's ``pull_request`` runs the merge made moot (rerun.py's AFTER A MERGE, #873), which never
+  changes the exit.
 
 POST-WRITE LANDING CONFIRMATION -- the recovery boundary (#1289, #1340). Once a first ``gh pr merge``
 write has been sent (an outer retry or a gateway-backoff resend), any pre-write exit with status in
@@ -120,6 +122,7 @@ from ludics.prreview.core import (
     warn,
 )
 from ludics.prreview.reply import MARKER, mention_refusal
+from ludics.prreview.rerun import cancel_merged
 from ludics.prreview.drift import Drift, read_base_drift
 from ludics.prreview.clock import Clock, clock_from_env
 from ludics.prreview.gate import Gate, GateConfig, RunKey, load_gate_config
@@ -1573,6 +1576,13 @@ class Merge:
                     "it was merged by another call, at a head this merge never read a build signal for —",
                     "not this merge. It has landed, so do NOT re-merge; judge what landed on the base.",
                 )
+            # The merged head's pull_request runs the merge made moot hold runners the base's own
+            # run queues for (#873): those the gate's last round released, cancelled here.
+            try:
+                released = [(rid, attempt) for sha, rid, attempt in self.gate.released_runs if sha == head]
+                cancel_merged(self.session, repo, pr, head, released, self.gate.run_inflight_hold)
+            except cli.Exit as stopped:  # GhRefusedOwn among them: the landing stands, exit 0.
+                warn(f"after the merge, the cancel of {repo}#{pr}'s moot runs stopped: {stopped.message}")
             return 0
         if already_merged:
             fail(

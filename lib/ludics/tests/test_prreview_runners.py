@@ -351,7 +351,9 @@ class Classes(Quiet):
         gate = self.gate(gh, SHIP_PR_NEVER_STARTED="off")
         gate.check("7", 0)
         self.assertEqual(gate.orphans, [])
-        self.assertFalse(any("run_attempt" in " ".join(c) for c in gh.calls), "no run is old enough to read")
+        # The scan's jobs read is the one projecting run_attempt (the run read projects it too, #873).
+        self.assertFalse(any("/jobs" in " ".join(c) and "run_attempt" in " ".join(c) for c in gh.calls),
+                         "no run is old enough to read")
 
 
 class Trailer(unittest.TestCase):

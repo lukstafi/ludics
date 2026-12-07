@@ -126,6 +126,12 @@ MERGEABILITY_LATER=""
 CONFLICT_STATE=clean
 HEAD_RUNS=""                           # nonempty = the head's workflow runs, as the feed's JSON
 RUN_JOBS=""                            # nonempty = every run's jobs, as the feed's JSON (no RUNNER_CASE)
+# #873: nonempty = what the head's runs and their jobs read once the PR merge call was made, for the
+# cancel after a landing (its re-read by id and its jobs read).
+HEAD_RUNS_AFTER_MERGE=""
+RUN_JOBS_AFTER_MERGE=""
+RUNNER_WRITE_GATEWAY=""                # nonempty = a run cancel or rerun of that run id gets a 502
+RUN_JOBS_LATER=""                      # nonempty = what the gate's jobs read answers from its 2nd read on
 STATE_FAIL=""                          # nonempty = the merged-state read after the call does not answer
 MERGED_PROBE_FAIL=""                   # nonempty = a refused resend's `.merged` probe gets a 503
 DISABLE_AUTO_FAIL=""                   # nonempty = `pr merge --disable-auto` is refused
@@ -262,6 +268,8 @@ runs_answer() {
     red | advisory-red) runner_run completed failure ;;
     *) runner_run in_progress null ;;
     esac
+  elif [ -n "$HEAD_RUNS_AFTER_MERGE" ] && grep -q '^CALL pr merge' "$CALLS_FILE"; then
+    printf '%s\n' "$HEAD_RUNS_AFTER_MERGE"
   elif [ -n "$HEAD_RUNS" ]; then
     printf '%s\n' "$HEAD_RUNS"
   elif [ -n "$MOVED_RUN_RC" ] && [ "$(fixture_call_total base-sha)" -ge "$BASE_MOVE_AFTER_READS" ]; then
@@ -319,6 +327,11 @@ gh() {
     # The series scan's count read: the count and the head, derived from the rows the matching
     # commits read serves, so the two agree unless a case says otherwise.
     # The --wait's conflict preflight (ludics-lite#729), told by its interpolated projection.
+    # The cancel after a landing (#873) reads the head, its branch and the base repository's
+    # default branch: told by that last field.
+    *default_branch*)
+      printf '%s\tclaude/topic\t%s\n' "${MERGED_HEAD:-$CURRENT_HEAD}" "$DEFAULT_BRANCH"
+      ;;
     # The branch-tip read, told by its head repository field, above every other head read.
     *'.head.repo.full_name'*)
       printf '%s\t%s\tclaude/topic\t%s\n' "$PR_OPEN_STATE" "$(fixture_head "$CURRENT_HEAD")" "${HEAD_REPO:-$REPO}"
@@ -538,9 +551,17 @@ gh() {
       ;;
     *"repos/$REPO/actions/runs/"*"/jobs?per_page=100"*)
       gh_fixture_parse "$@"
+      # The gate's own jobs judgment (run_jobs: no run_attempt in its projection), counted apart from
+      # the never-started scan's reads (runners.py), which project run_attempt.
+      reads=0
+      case "$*" in *run_attempt*) ;; *) reads=$(fixture_call_count gate-jobs) || return 1 ;; esac
       if [ -n "$RUNNER_CASE" ]; then
         reads=${FIXTURE_ENDPOINT#repos/"$REPO"/actions/runs/}
         gh_fixture_answer "$(runner_jobs "${reads%%/*}")"
+      elif [ -n "$RUN_JOBS_AFTER_MERGE" ] && grep -q '^CALL pr merge' "$CALLS_FILE"; then
+        gh_fixture_answer "$RUN_JOBS_AFTER_MERGE"
+      elif [ -n "$RUN_JOBS_LATER" ] && [ "$reads" -ge 2 ]; then
+        gh_fixture_answer "$RUN_JOBS_LATER"
       elif [ -n "$RUN_JOBS" ]; then
         gh_fixture_answer "$RUN_JOBS"
       else
@@ -719,6 +740,16 @@ gh() {
     ;;
   # The recovery's re-read of one head run (#928): its status, conclusion and attempt as the story has it.
   "api repos/$REPO/actions/runs/"[0-9]*)
+    # The cancel's re-read of one head run by id (#873), told by its head_branch field: the run as
+    # the head's runs list it (once merged, HEAD_RUNS_AFTER_MERGE when set).
+    case "$*" in *head_branch*)
+      gh_fixture_parse "$@"
+      reads=$HEAD_RUNS
+      if [ -n "$HEAD_RUNS_AFTER_MERGE" ] && grep -q '^CALL pr merge' "$CALLS_FILE"; then reads=$HEAD_RUNS_AFTER_MERGE; fi
+      gh_fixture_answer "$(jq -c --argjson id "${2##*/}" '.workflow_runs[] | select(.id == $id)' <<<"$reads")"
+      return 0
+      ;;
+    esac
     [ -n "$RUNNER_CASE" ] || bail "a run read with no RUNNER_CASE: $*"
     gh_fixture_parse "$@"
     case "$(runner_state)" in
@@ -730,6 +761,10 @@ gh() {
     ;;
   "run cancel" | "run rerun")
     printf 'CALL %s\n' "$*" >>"$CALLS_FILE"
+    if [ -n "$RUNNER_WRITE_GATEWAY" ] && [ "${3:-}" = "$RUNNER_WRITE_GATEWAY" ]; then
+      echo "HTTP 502: Bad Gateway" >&2
+      return 1
+    fi
     if [ "$2" = "$RUNNER_WRITE_FAILS" ]; then
       echo "HTTP 403: Resource not accessible by integration" >&2
       return 1
@@ -857,6 +892,10 @@ reset() {
   CONFLICT_STATE=clean
   HEAD_RUNS=""
   RUN_JOBS=""
+  HEAD_RUNS_AFTER_MERGE=""
+  RUN_JOBS_AFTER_MERGE=""
+  RUNNER_WRITE_GATEWAY=""
+  RUN_JOBS_LATER=""
   STATE_FAIL=""
   MERGED_PROBE_FAIL=""
   DISABLE_AUTO_FAIL=""
@@ -3377,6 +3416,87 @@ test_a_run_cancelled_only_in_advisory_jobs_merges_unrerun() {
   assert_not_contains "$MERGE_CALLS" "CALL run " "and it writes nothing"
 }
 
+# #873: a merged PR's runs went on holding runners while the base's own run queued. Once merged at
+# the gated head, merge cancels the runs the gate's last round RELEASED for this PR -- a
+# pull_request run left going only on an advisory job, whose pull_requests named this PR alone --
+# and nothing else: a push run, a schedule run and a run of another head beside it are left alone.
+# The reviewer's three controls each send no cancel: a run a sibling PR shared at the gate, a run
+# created after the gate read, and a run the gate held (a required job running, merged over with
+# --allow-no-verdict) whose required job is green by the cleanup.
+moot_run() { # <id> <workflow id> <event> <head sha> [pull_requests JSON]
+  local prs='[{"number":7}]'
+  [ $# -lt 5 ] || prs=$5
+  jq -cn --argjson id "$1" --argjson wf "$2" --arg ev "$3" --arg sha "$4" --argjson prs "$prs" \
+    '{id: $id, workflow_id: $wf, event: $ev, name: ("ci-" + $ev), status: "in_progress", conclusion: null,
+      head_sha: $sha, head_branch: "claude/topic", head_repository: {full_name: "example/repo"}, run_attempt: 1,
+      pull_requests: (if $ev == "pull_request" then $prs else [] end),
+      created_at: "2026-09-01T00:00:00Z", check_suite_id: $wf}'
+}
+test_a_merge_cancels_the_runs_its_gate_released_alone() {
+  local built advisory required
+  built='{"name":"build","conclusion":"success","created_at":"2026-09-01T00:00:00Z","completed_at":"2026-09-01T00:05:00Z"}'
+  advisory='{"name":"claude","conclusion":null,"created_at":"2026-09-01T00:00:00Z"}'
+  required='{"name":"build","conclusion":null,"created_at":"2026-09-01T00:00:00Z"}'
+  reset
+  HEAD_RUNS=$(head_runs "$(moot_run 100 1 pull_request head-sha)" "$(moot_run 101 2 push head-sha)" \
+    "$(moot_run 102 3 schedule head-sha)" "$(moot_run 103 4 pull_request other-sha)")
+  RUN_JOBS='{"jobs":['"$built,$advisory"']}'
+  run_merge
+  assert_eq "$MERGE_RC" 0 "the runs in flight only on an advisory job hold nothing ($MERGE_OUTPUT)"
+  assert_contains "$MERGE_CALLS" "--match-head-commit head-sha " "bound to the gated head"
+  assert_eq "$(grep -c '^CALL run cancel' <<<"$MERGE_CALLS")" 1 "one cancel ($MERGE_CALLS)"
+  assert_eq "$(grep -A1 '^CALL pr merge' <<<"$MERGE_CALLS" | grep -c '^CALL run cancel 100 --repo example/repo$')" 1 \
+    "the head's pull_request run is cancelled, after the merge call ($MERGE_CALLS)"
+  assert_contains "$MERGE_STDOUT" "after the merge, $REPO#7: run 100 of the merged head head-sha, attempt 1, in flight only in advisory jobs, cancelled — gh run cancel 100 --repo $REPO" \
+    "and the cancel is said"
+  reset
+  HEAD_RUNS=$(head_runs "$(moot_run 100 1 pull_request head-sha '[{"number":7},{"number":8}]')" \
+    "$(moot_run 106 2 pull_request head-sha '[{"number":8}]')")
+  RUN_JOBS='{"jobs":['"$built,$advisory"']}'
+  HEAD_RUNS_AFTER_MERGE=$(head_runs "$(moot_run 100 1 pull_request head-sha '[]')" "$(moot_run 106 2 pull_request head-sha '[]')")
+  run_merge
+  assert_eq "$MERGE_RC" 0 "a run a sibling PR shares holds nothing either ($MERGE_OUTPUT)"
+  assert_not_contains "$MERGE_CALLS" "CALL run cancel" "but no run another PR was named for is cancelled, both merged"
+  reset
+  HEAD_RUNS=$(head_runs "$(jq -c '.status = "completed" | .conclusion = "success"' <<<"$(moot_run 100 1 pull_request head-sha)")")
+  HEAD_RUNS_AFTER_MERGE=$(head_runs "$(moot_run 104 5 pull_request head-sha)")
+  RUN_JOBS_AFTER_MERGE='{"jobs":['"$built,$advisory"']}'
+  run_merge
+  assert_eq "$MERGE_RC" 0 "a green head merges ($MERGE_OUTPUT)"
+  assert_not_contains "$MERGE_CALLS" "CALL run cancel" "and a run created after the gate's read is never cancelled"
+  reset
+  HEAD_RUNS=$(head_runs "$(moot_run 100 1 pull_request head-sha)")
+  RUN_JOBS='{"jobs":['"$required,$advisory"']}'
+  RUN_JOBS_AFTER_MERGE='{"jobs":['"$built,$advisory"']}'
+  run_merge --allow-no-verdict
+  assert_eq "$MERGE_RC" 0 "a merge over the unread signal lands ($MERGE_OUTPUT)"
+  assert_not_contains "$MERGE_CALLS" "CALL run cancel" "and the run the gate held is not cancelled, green as its job now is"
+  assert_not_contains "$MERGE_STDOUT" "after the merge" "nor read again"
+  reset
+  retune API_ATTEMPTS=3
+  HEAD_RUNS=$(head_runs "$(moot_run 100 1 pull_request head-sha)" "$(moot_run 100 1 pull_request head-sha)")
+  RUN_JOBS='{"jobs":['"$built,$advisory"']}'
+  RUNNER_WRITE_GATEWAY=100
+  run_merge
+  assert_eq "$MERGE_RC" 0 "a run the read listed twice merges as once ($MERGE_OUTPUT)"
+  assert_eq "$(grep -c '^CALL run cancel 100 ' <<<"$MERGE_CALLS")" 1 "and gets one cancel, a 502 on it no second ($MERGE_CALLS)"
+  assert_contains "$MERGE_STDERR" "was refused at the gateway" "the refusal is said"
+  reset
+  HEAD_RUNS=$(head_runs "$(moot_run 100 1 pull_request head-sha)" "$(jq -c '.run_attempt = 2' <<<"$(moot_run 100 1 pull_request head-sha)")")
+  RUN_JOBS='{"jobs":['"$built,$advisory"']}'
+  run_merge
+  assert_eq "$MERGE_RC" 0 "a run whose rows disagree merges ($MERGE_OUTPUT)"
+  assert_not_contains "$MERGE_CALLS" "CALL run cancel" "but is never cancelled: its rows disagree on the attempt"
+  reset
+  HEAD_RUNS=$(head_runs "$(moot_run 100 1 pull_request head-sha)" "$(moot_run 100 1 pull_request head-sha)")
+  RUN_JOBS='{"jobs":['"$required,$advisory"']}'
+  RUN_JOBS_LATER='{"jobs":['"$built,$advisory"']}'
+  run_merge --allow-no-verdict
+  assert_eq "$MERGE_RC" 0 "a run listed twice that the round holds merges over the unread signal ($MERGE_OUTPUT)"
+  assert_eq "$(fixture_call_total gate-jobs)" 1 "after ONE gate jobs read of it: one judgment per run id a round"
+  assert_not_contains "$MERGE_CALLS" "CALL run cancel" "and the run the round held is never cancelled"
+}
+
 # #1065: a flaky red job used to sit until someone hand-rolled a `gh run view` poll for the run to
 # finish and reran it. `merge --wait --rerun-failed-once` settles the red, reruns its failed jobs
 # once and merges a green rerun; a second red is the ordinary 1, naming both attempts. Without the
@@ -5517,6 +5637,7 @@ tests=(
   test_a_cancelled_head_run_is_rerun_once
   test_a_cancelled_dispatch_run_is_not_rerun_and_override_waives_it
   test_a_run_cancelled_only_in_advisory_jobs_merges_unrerun
+  test_a_merge_cancels_the_runs_its_gate_released_alone
   test_a_settled_red_is_rerun_once_with_rerun_failed_once
   test_an_unread_build_signal_never_merges
   test_not_mergeable_is_decided_by_the_mergeable_field

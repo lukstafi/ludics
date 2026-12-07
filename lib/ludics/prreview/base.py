@@ -60,7 +60,8 @@ report: a gate that discounted the red afterwards would take workflows the wait 
 The same flag puts the interim under that one list (ludics-lite#659), at its two other places:
 the merged PR head's build signal (source (a)) and the interim's "nothing else in flight". A
 merged head is judged as ``checks``/``merge`` judged it when it merged -- jobs the list names still
-running, or red, do not hold it -- and a run at an older commit still in flight ONLY on jobs the
+running, or red, do not hold it, nor stopped (``Gate.run_stopped_hold``: ``merge`` cancels the merged
+head's runs left going only on them, #873) -- and a run at an older commit still in flight ONLY on jobs the
 list names, every other job of it passed (``Gate.run_inflight_hold``, the rule ``checks``
 releases a head's run by), is not in flight for the interim, on a note line of its own. A run the
 rule does not release names, on a line of its own too, the job that kept it and why (#930's
@@ -1077,6 +1078,7 @@ class Base:
         unbuilt: list[str] = []
         rerun: list[str] = []
         released: list[str] = []
+        stopped: list[str] = []
         for wid, wname in wants:
             row = next((r for r in runs if r[2] == wid), None)
             if row is not None and row[3] != "completed":
@@ -1084,6 +1086,10 @@ class Base:
                     rerun.append(f"{wname} (run {row[1]} held: {hold})" if hold else wname)
                     continue
                 released.append(wname)
+            elif row is not None and row[4] == "cancelled" and self.repo_advisory and self.stopped_hold(row[1]) is None:
+                # The run in flight above, once ``merge`` cancelled it as moot (rerun.py's AFTER A
+                # MERGE, #873): stopped in advisory jobs alone, so released by the same list.
+                stopped.append(wname)
             else:
                 concl = row[4] if row is not None else ""
                 if concl != "success" or row is None:
@@ -1115,6 +1121,9 @@ class Base:
                          f" is being re-run by {', '.join(rerun)}", num, head)
         if released:
             why += (f" ({', '.join(released)} still running there only in jobs the repository's advisory"
+                    " list names)")
+        if stopped:
+            why += (f" ({', '.join(stopped)} cancelled there only in jobs the repository's advisory"
                     " list names)")
         return TipPr(verdict, why, num, head, first)
 
