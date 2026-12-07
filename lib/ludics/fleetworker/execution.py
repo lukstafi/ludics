@@ -153,7 +153,6 @@ from ludics.fleetworker.transport import (
     run,
     run_on,
     shipped_python,
-    ssh_done,
     substitution,
 )
 
@@ -209,9 +208,7 @@ def listing(cfg: Config, waiter: dict[str, Any] | None = None, options: dict[str
         argv = far_argv(cfg, cfg.anchor, args)
         done = proc.run_tool(argv[0], argv[1:], stdin=script.encode("utf-8", "surrogateescape"), timeout=timeout)
         sys.stderr.write(done.stderr)
-        if is_local(cfg, cfg.anchor):
-            return Done(done.rc, done.stdout)
-        return ssh_done(cfg.anchor, done.rc, done.stdout, done.stderr)
+        return Done(done.rc, done.stdout)
     return run_on(cfg, cfg.anchor, script, args, capture=True)
 
 

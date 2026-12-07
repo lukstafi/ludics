@@ -16,13 +16,11 @@ both output streams for callers such as the bounded registry read.
 
 import json
 import os
-import re
 import shlex
 import shutil
 import subprocess
 import sys
-import threading
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 from ludics import cli
@@ -78,21 +76,10 @@ def fleet_name(cfg: Config, box: str) -> str:
 # (``preflight <box>`` and farside-close: a roster box or this box only); the multi-box verbs
 # (``refresh``, ``ls``) check every word first.
 #
-# And ssh's own refusals (``ssh_refusal``), a CLOSED list, as INFORMATION ONLY (the decision on
-# ludics#1528): a word that passes may still be a name ssh refuses before it connects. Recognised,
-# only when ssh exits 255 with it as the LAST line of its stderr: `hostname contains invalid
-# characters`, and `ssh: Could not resolve hostname <h>: <why>` for any <why> but a resolver's
-# temporary failure. For a recognised one the transport writes `SSH REFUSED <box> before connecting:
-# ...` on stderr, best-effort, beside the caller's own output, and nothing else: the run's result is
-# the same as for a box that did not answer (exit 255, ``unreachable``), so every caller's verdict
-# and recovery stay what they were, UNREACHABLE (exit 4). Telling the two apart in a verdict is a
-# follow-up. Not told apart either way: a far side that itself ends 255 right after printing such a
-# line (a nested ssh of its own) draws the line too.
-SSH_REFUSAL = re.compile(
-    r"hostname contains invalid characters"
-    r"|ssh: Could not resolve hostname [^:]*: (?!temporary failure in name resolution).*",
-    re.IGNORECASE,
-)
+# Not here (the decision on ludics#1528): telling a name ssh refuses before connecting ("Could not
+# resolve hostname", "hostname contains invalid characters") from a box that did not answer. Both
+# exit 255 and read UNREACHABLE (exit 4), as before; ssh's own message reaches the caller's stderr
+# unchanged, since the transport passes ssh's stderr through untouched. A follow-up owns it.
 
 
 class BoxRefused(cli.Exit):
@@ -122,33 +109,6 @@ def check_box(cfg: Config, box: str) -> None:
     why = box_refusal(cfg, box)
     if why:
         raise BoxRefused(why)
-
-
-def ssh_refusal(stderr: str) -> str:
-    """ssh's own refusal before connecting, read off the last line of its stderr, or empty."""
-    lines = [line.strip("\r \t") for line in stderr.splitlines() if line.strip()]
-    return lines[-1] if lines and SSH_REFUSAL.fullmatch(lines[-1]) else ""
-
-
-def ssh_done(box: str, rc: int, out: str, stderr: str) -> Done:
-    """A finished ssh run for ``box`` as a Done, unchanged by what its stderr said: when ssh refused
-    before connecting (exit 255 and one of SSH_REFUSAL's lines last on its stderr), the transport's
-    own `SSH REFUSED` line goes to stderr, best-effort, as information only."""
-    why = ssh_refusal(stderr) if rc == UNREACHABLE else ""
-    if why:
-        line = (f"SSH REFUSED {shlex.quote(box)} before connecting: {why}; the box was not reached, and this is"
-                " no sign that it is asleep or off the network")
-        _say_safely(lambda: err(line))
-    return Done(rc, out)
-
-
-def _say_safely(say: Callable[[], object]) -> None:
-    """A diagnostic of the transport's own, best-effort: a reader of our output that has gone away
-    must not keep the run's result from its caller, whose bookkeeping comes after it."""
-    try:
-        say()
-    except (OSError, ValueError):
-        pass
 
 
 def emit_var(name: str, value: str) -> str:
@@ -363,61 +323,6 @@ def run(
     return Done(proc.returncode, text)
 
 
-# How much of ssh's stderr ``run_ssh`` keeps for ``ssh_refusal``: ssh's own refusal is its last line.
-_STDERR_TAIL = 4096
-# How long ``run_ssh`` waits, after ssh has exited, for the rest of its stderr: a process ssh left
-# behind may hold the pipe open.
-_STDERR_GRACE = 2.0
-
-
-def run_ssh(box: str, argv: Sequence[str], *, stdin: bytes, capture: bool = False, stdout_to_stderr: bool = False) -> Done:
-    """``run`` for an ssh ``argv`` to ``box``: its stderr passes to ours as it comes, chunk by chunk,
-    through one thread that keeps its tail (ssh blocks, as before, while our stderr's reader does),
-    for ``ssh_done``'s diagnostic line. The result is ssh's status and stdout alone: no verdict
-    depends on the tail. THE TEE'S BOUNDARY: the tail is read when ssh has exited and the pipe has
-    ended, or after _STDERR_GRACE more; a line the thread has not reached by then (a reader of our
-    stderr that stalls past the grace, a process ssh left holding the pipe) draws no diagnostic."""
-    _say_safely(sys.stdout.flush)
-    _say_safely(sys.stderr.flush)
-    out = subprocess.PIPE if capture else (sys.stderr.fileno() if stdout_to_stderr else None)
-    read_fd, write_fd = os.pipe()
-    try:
-        proc = subprocess.Popen(list(argv), stdin=subprocess.PIPE, stdout=out, stderr=write_fd)
-    except OSError as exc:
-        os.close(read_fd)
-        os.close(write_fd)
-        _say_safely(lambda: sys.stderr.write(f"{argv[0]}: {exc.strerror}\n"))
-        return Done(127, "")
-    os.close(write_fd)
-    tail = bytearray()
-
-    def tee() -> None:
-        passing = True  # a closed stderr of ours stops the copy, never the draining
-        with os.fdopen(read_fd, "rb", buffering=0) as pipe:
-            while chunk := pipe.read(65536):
-                # The tail first: what ssh wrote is classified whatever our stderr's reader does.
-                del tail[: max(0, len(tail) + len(chunk) - _STDERR_TAIL)]
-                tail.extend(chunk[-_STDERR_TAIL:])
-                view = memoryview(chunk)
-                while passing and view:
-                    try:
-                        view = view[os.write(2, view) :]
-                    except OSError:
-                        passing = False
-
-    teeing = threading.Thread(target=tee, name=f"ssh-stderr-{box}", daemon=True)
-    teeing.start()
-    try:
-        stdout, _ = proc.communicate(stdin)
-    except BaseException:
-        proc.kill()
-        proc.wait()
-        raise
-    teeing.join(timeout=_STDERR_GRACE)
-    return ssh_done(box, proc.returncode, stdout.decode("utf-8", "surrogateescape") if capture else "",
-                    bytes(tail).decode("utf-8", "replace"))
-
-
 def run_on(
     cfg: Config, box: str, script: str, args: Sequence[str], *, capture: bool = False, stdout_to_stderr: bool = False
 ) -> Done:
@@ -425,10 +330,7 @@ def run_on(
     over ssh for any other box, its arguments quoted for the remote login shell (bash on every box).
     A box word the transport will not reach raises BoxRefused (exit 2) before anything starts."""
     argv = far_argv(cfg, box, args)
-    data = script.encode("utf-8", "surrogateescape")
-    if is_local(cfg, box):
-        return run(argv, stdin=data, capture=capture, stdout_to_stderr=stdout_to_stderr)
-    return run_ssh(box, argv, stdin=data, capture=capture, stdout_to_stderr=stdout_to_stderr)
+    return run(argv, stdin=script.encode("utf-8", "surrogateescape"), capture=capture, stdout_to_stderr=stdout_to_stderr)
 
 
 def far_argv(cfg: Config, box: str, args: Sequence[str]) -> list[str]:
@@ -471,7 +373,7 @@ def put_file(cfg: Config, box: str, src: str, dst: str) -> Done:
         word = '"$HOME"/' + shlex.quote(dst[len("$HOME/") :])
     else:
         word = shlex.quote(dst)
-    return run_ssh(box, [_ssh(), *SSH_OPTS, box, f"bash -c '{_PUT}' -- {word}"], stdin=data)
+    return run([_ssh(), *SSH_OPTS, box, f"bash -c '{_PUT}' -- {word}"], stdin=data)
 
 
 def err(text: str) -> None:

@@ -205,11 +205,11 @@ class Verb(unittest.TestCase):
                 self.assertEqual((rc, recs), (2, []), errs)
                 self.assertIn(f"{shlex.quote(word)} is no box of this fleet (FLEET_BOXES: here far gone unnamed;", errs)
                 self.assertNotIn("UNREACHABLE", errs)
-        # A name ssh refuses before connecting: information only (the decision on ludics#1528), so the
-        # verdict stays the no-answer one, exit 4, with the transport's SSH REFUSED line beside it.
+        # A name ssh refuses before connecting is not classified (the decision on ludics#1528): the
+        # verdict stays the no-answer one, exit 4, with ssh's own message passed through above it.
         rc, recs, errs = self.run_verb("unnamed", "w-1")
         self.assertEqual((rc, recs), (4, []), errs)
-        self.assertIn("SSH REFUSED unnamed before connecting: ssh: Could not resolve hostname unnamed:", errs)
+        self.assertIn("ssh: Could not resolve hostname unnamed: nodename nor servname provided, or not known\n", errs)
         self.assertEqual(errs.splitlines()[-1], "STREAM UNREACHABLE unnamed")
 
     def test_after_dashes_every_word_is_a_name(self) -> None:
