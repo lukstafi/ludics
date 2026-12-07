@@ -574,6 +574,22 @@ class NudgeRead(unittest.TestCase):
         self.assertEqual(run_nudge(feeds(comments=[mine], head_at=iso(600))), state.NudgeClear(HEAD),
                          "the reviewer's own words are not a request")
 
+    def test_the_record_s_floor_is_capped_at_the_head_s_first_sight(self) -> None:
+        """ludics#1539: ``watch`` nudges a ``nudged`` head when this read is CLEAR, so a commit
+        dated past when the watch first saw the head (a clock ahead of GitHub's, once its date
+        reads) cannot disown a request made on the head after that sight, as ``status_state``'s
+        floor cannot (ludics#1443)."""
+        asked = comment(9, iso(30), "@codex review", login="me")
+        gh = feeds(comments=[asked], head_at=iso(10), created=iso(9000))
+        self.assertEqual(run_nudge(gh), state.NudgeClear(HEAD), "uncapped: the commit's date is the floor")
+        c = ctx(gh)
+        c.earliest_seen[HEAD] = int(time.time()) - 60
+        with contextlib.redirect_stderr(io.StringIO()):
+            read = state.nudge_read(c, "7")
+        self.assertIsInstance(read, state.NudgeBarred, "the head was seen before the request")
+        assert isinstance(read, state.NudgeBarred)
+        self.assertTrue(read.asked, read.why)
+
     def test_the_reviewers_word_on_the_head_bars_it(self) -> None:
         for name, gh in (
             ("review", feeds(reviews=[review(5, HEAD, iso(60))])),

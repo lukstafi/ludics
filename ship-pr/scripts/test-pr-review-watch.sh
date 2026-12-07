@@ -1643,6 +1643,38 @@ test_an_earlier_head_s_request_is_no_pending_nudge() {
   [ "$(poll_rounds)" -ge 3 ] || bail "the fresh head under 0,0,500 received no observation window"
 }
 
+# ludics#1539: under a supplied watermark the same pre-push request stays pending, on the fresher
+# head clock, so the state reads `nudged` through the head's grace. When that grace ran out the
+# watch handed back "drew no review in its grace, so no second one", although the request was an
+# earlier head's and nothing was ever asked of this one. The remedy now asks the request record
+# (`nudge_read`) first: an earlier head's request leaves the head due, and it gets its one
+# automatic nudge after the pickup margin. The control is a request made on the head (after its
+# commit), which still draws the once-per-head remedy and posts nothing.
+test_a_pre_push_request_above_the_watermark_does_not_bar_the_nudge() {
+  reset_fixture
+  PR_CREATED_AT=2026-11-27T11:09:49Z
+  HEAD_AT=2026-11-27T11:15:53Z
+  schedule comments 0 '[{"id":7216797972,"user":{"login":"maintainer"},"created_at":"2026-11-27T11:12:04Z","body":"@codex review"}]'
+  NUDGE_ANSWER=502
+  run_watch 0,0,500 60 900
+  assert_contains "$WATCH_ERR" 'fresh review nudge' "the supplied watermark keeps the pre-push request pending"
+  assert_not_contains "$WATCH_OUT$WATCH_ERR" "drew no review in its grace" \
+    "a request older than the head's commit was not made on this head"
+  assert_eq "$(nudges_posted)" 1 "the due head gets its one automatic nudge"
+  assert_contains "$WATCH_OUT" "--- review id=502 state=COMMENTED commit=${H2:0:7}" \
+    "and the watch ends on the round it drew"
+  # The control: the request came after the head's commit, so it was made on this head.
+  reset_fixture
+  PR_CREATED_AT=2026-11-27T11:09:49Z
+  HEAD_AT=2026-11-27T11:10:30Z
+  schedule comments 0 '[{"id":7216797972,"user":{"login":"maintainer"},"created_at":"2026-11-27T11:12:04Z","body":"@codex review"}]'
+  NUDGE_ANSWER=502
+  run_watch 0,0,500 60 900
+  assert_contains "$WATCH_OUT" "drew no review in its grace, so no second one" \
+    "a request on the head that drew nothing gets the once-per-head remedy"
+  assert_eq "$(nudges_posted)" 0 "and nothing is posted over it"
+}
+
 # The issue-comment field of a watermark.
 mark_issue() { # <watermark>
   cut -d, -f2 <<<"$1"
@@ -2988,6 +3020,7 @@ tests=(
   test_one_empty_reaction_read_retains_the_live_boundary
   test_a_pre_push_nudge_keeps_the_fresher_head_clock
   test_an_earlier_head_s_request_is_no_pending_nudge
+  test_a_pre_push_request_above_the_watermark_does_not_bar_the_nudge
   test_old_unseen_findings_leave_the_new_request_pending
   test_initial_grace_cannot_renew_indefinitely_after_unknown_reads
   test_a_fresh_nudge_supersedes_old_same_head_results

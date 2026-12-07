@@ -1232,8 +1232,9 @@ type NudgeRead = NudgeClear | NudgeBarred
 def nudge_read(ctx: Ctx, pr: str) -> NudgeRead:
     """May ``watch`` post its automatic '@codex review' for the head (ludics-lite#570)? Asked only
     after a fresh state read said ``expected`` -- no 👀 in flight, no review of the head, no
-    no-findings verdict for it, no 👍 that approves it, no request pending in the watch -- and read
-    from the same round's snapshot as that state.
+    no-findings verdict for it, no 👍 that approves it, no request pending in the watch -- or
+    ``nudged`` past its grace, where only this read tells a request on the head from an earlier
+    head's (ludics#1539), and read from the same round's snapshot as that state.
 
     Boundary, fail-closed: CLEAR only when every read below answered and none of these is there --
     the reviewer's evidence for the head that ``_evidence`` reads (the newest summary's newest
@@ -1341,13 +1342,16 @@ def stall_nudge_read(ctx: Ctx, pr: str) -> NudgeRead:
 
 def _request_record(ctx: Ctx, asked: list[Json], head: Head) -> NudgeRead:
     """The once-per-head record both automatic requests keep in the feed: barred by a
-    '@codex review' request at or after the head's arrival, CLEAR otherwise."""
+    '@codex review' request at or after the head's arrival, CLEAR otherwise. The arrival is capped
+    at the head's first sight (``_seen_floor``, as ``status_state`` caps it): ``watch`` posts over
+    a ``nudged`` state when this reads CLEAR (ludics#1539), so a commit dated ahead of the clock
+    must not disown a request made on the head after the watch saw it."""
     short = _short(head.sha)
     if any(not isinstance(a, str) or not _ISO_STAMP.fullmatch(a) for a in asked):
         # A request whose time does not read is a request: it may be this head's (review of #583,
         # rounds 4 and 6), and the string order would put it below any floor.
         return NudgeBarred(f"a '@codex review' request on the PR has no readable time (head {short})", "-")
-    floor = _arrival_floor(ctx, _commit_read(ctx, head.sha), head.created)
+    floor = _seen_floor(ctx, head.sha, _arrival_floor(ctx, _commit_read(ctx, head.sha), head.created))
     try:
         since = [a for a in asked if ge(a, floor)]
         standing = jstr(alt(jmax(since), ""))

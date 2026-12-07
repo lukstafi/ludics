@@ -55,7 +55,10 @@ parent commit (``git show 14f2ca7:ship-pr/scripts/pr-review.sh``); read them bef
   during it), or a head with no 👀 past its grace -- is answered with the watch's own
   '@codex review' (ludics-lite#570), once per head, when the verdict's re-reads stand and
   ``state.nudge_read`` finds nothing for the head, its request record included; the watch then
-  waits out that request's grace for the head's round. It is held, not given, while this watch
+  waits out that request's grace for the head's round. A ``nudged`` head past its grace is
+  answered the same way, held the same way, when ``state.nudge_read`` reads its request as an
+  earlier head's (a supplied watermark keeps a pre-push request pending, ludics#1539); a request
+  on the head draws the once-per-head remedy instead, never a second one. It is held, not given, while this watch
   has seen the head for less than ``PICKUP`` (a commit's date is not its push, so an old-dated
   push reads as overdue the moment it lands), while a request on the head is younger than its
   grace, and for a draft or a PR that conflicts with its base. ``--no-nudge`` posts nothing, here
@@ -883,8 +886,9 @@ class Watch:
 
     def nudge_or_remedy(self, state: State, verdict: str) -> str | int | None:
         """The remedy a due head's verdict prints, or None when the watch posted the nudge itself
-        (on an ``expected`` head only: a ``nudged`` one has a request pending, and an ``idle`` one
-        the reviewer's word), or the time to hold to when the head moved under the write gate."""
+        (on an ``expected`` head, or a ``nudged`` one whose request ``nudge_read`` reads as an
+        earlier head's; an ``idle`` one has the reviewer's word), or the time to hold to when the
+        head moved under the write gate."""
         where = f"PR {self.repo}#{self.pr}"
         failed = self.stall_failed.get(self.polled.head)
         if failed is not None:
@@ -897,14 +901,24 @@ class Watch:
                 f" {fmt_age(self.clock.now() - own)} ago, drew no review, and a second is never posted"
                 f" automatically: {self.new_head_advice()}"
             )
+        read: NudgeRead | None = None
         if self.nudge and state.tok == "nudged":
-            # A request stood on the head through its grace and drew nothing: the once-per-head
-            # remedy, as for one below the watermark (review of #583, round 6).
-            return (
-                " — a '@codex review' request on this head drew no review in its grace,"
-                f" so no second one: {self.new_head_advice()}"
-            )
-        if not self.nudge or state.tok != "expected":
+            # ludics#1539: a supplied watermark keeps a request above it pending even from before
+            # the push (the fresher head clock, ludics#1443), so the state's `nudged` does not say
+            # whose head the request was. The request record does. Only a CLEAR read -- the
+            # request was an earlier head's, and nothing else stands for the head -- leaves the
+            # head due, and it goes on to its one automatic nudge. Any bar keeps the once-per-head
+            # remedy, as for a request below the watermark (review of #583, round 6): a request
+            # on the head that stood through its grace and drew nothing, or a read that cannot
+            # rule that out (fail-closed), or the reviewer's word on the head, such as the Failed
+            # row a watch's own re-request answered.
+            read = nudge_read(self.ctx, self.pr)
+            if not isinstance(read, NudgeClear):
+                return (
+                    " — a '@codex review' request on this head drew no review in its grace,"
+                    f" so no second one: {self.new_head_advice()}"
+                )
+        if not self.nudge or state.tok not in ("expected", "nudged"):
             return _ADVICE
         if state.merge in ("dirty", "draft"):
             return (
@@ -912,7 +926,8 @@ class Watch:
                 " status below is dealt with (a draft marked ready, a conflict merged), so take"
                 " that move first"
             )
-        read = nudge_read(self.ctx, self.pr)
+        if read is None:
+            read = nudge_read(self.ctx, self.pr)
         match read:
             case NudgeBarred(why=why, asked=asked) if asked:
                 return f" — {why}, so the watch posts no second one: {self.new_head_advice()}"
@@ -1011,15 +1026,24 @@ class Watch:
         round's own snapshot; ``end`` decides the nudge afresh."""
         head = self.polled.head
         if (
-            not self.nudge or state.tok != "expected" or state.merge in ("dirty", "draft")
+            not self.nudge or state.tok not in ("expected", "nudged") or state.merge in ("dirty", "draft")
             or not head or self.own_nudge() is not None or head in self.stall_failed
         ):
             return None
+        read: NudgeRead | None = None
+        if state.tok == "nudged":
+            # ludics#1539: a `nudged` head is nudged only when its request was an earlier head's
+            # (``nudge_or_remedy``), and then held as an `expected` one is; a request standing on
+            # the head has had its grace, so nothing holds its remedy.
+            read = nudge_read(self.ctx, self.pr)
+            if not isinstance(read, NudgeClear):
+                return None
         now = self.clock.now()
         hold = self.first_seen.get(head, now) + self.ctx.pickup
         if hold > now:
             return hold
-        read = nudge_read(self.ctx, self.pr)
+        if read is None:
+            read = nudge_read(self.ctx, self.pr)
         match read:
             case NudgeBarred(asked=asked) if asked:
                 age = age_of(asked, self.clock.time())
