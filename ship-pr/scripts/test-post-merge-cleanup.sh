@@ -5884,11 +5884,11 @@ test_runner_keeps_job_control_to_the_spawn() {
   cat >"$probe" <<EOF
 probe_tries=0 probe_poll=
 while [ "\$probe_tries" -lt 100 ] && [ -z "\$probe_poll" ]; do
-  probe_poll=\$(ps -A -o ppid=,pgid=,comm= | awk -v r="\$\$" '!found && \$1 == r && \$3 ~ /(^|\\/)sleep\$/ { print \$2; found = 1 }')
+  probe_poll=\$(ps -A -o ppid=,pgid=,comm= | awk -v r="\$\$" '!found && \$1 == r && \$3 ~ /(^|\\/)sleep\$/ { print \$2; found = 1 }') # ps-pipe-ok: the probe of #917, whose awk reads every line; the heredoc escapes each dollar
   [ -n "\$probe_poll" ] || sleep 0.1
   probe_tries=\$((probe_tries + 1))
 done
-printf '%s\\n' "\$probe_poll \$(ps -o pgid= -p "\$\$" | tr -d ' ') \$(sh -c 'ps -o pgid= -p "\$PPID"' | tr -d ' ')" >"$seen"
+printf '%s\\n' "\$probe_poll \$(ps -o pgid= -p "\$\$" | tr -d ' ') \$(sh -c 'ps -o pgid= -p "\$PPID"' | tr -d ' ')" >"$seen" # ps-pipe-ok: ps -p prints one process, a line the pipe buffer holds whole
 EOF
   copy_runner "$copy" "$tag"
   patched=$(sed "s|^$SELF_CASE() {\$|$SELF_CASE() { . '$probe';|" "$copy/test-post-merge-cleanup.sh")
@@ -6584,7 +6584,7 @@ group_alive() {
     kill -0 -- "-$1" 2>/dev/null
     return
   fi
-  [ "$(ps -A -o pgid=,stat= 2>/dev/null | awk -v g="$1" '$1 == g && $2 !~ /^Z/ { n++ } END { print n + 0 }')" -gt 0 ]
+  [ "$(ps -A -o pgid=,stat= 2>/dev/null | awk -v g="$1" '$1 == g && $2 !~ /^Z/ { n++ } END { print n + 0 }')" -gt 0 ] # ps-pipe-ok: awk reads to its END; only its -v operand expands
 }
 
 # pid_alive <pid>: the process is still running, zombies excluded — a killed orphan stays a
@@ -6594,7 +6594,7 @@ pid_alive() {
     kill -0 "$1" 2>/dev/null
     return
   fi
-  case "$(ps -o stat= -p "$1" 2>/dev/null | tr -d ' ')" in
+  case "$(ps -o stat= -p "$1" 2>/dev/null | tr -d ' ')" in # ps-pipe-ok: ps -p prints one process, a line the pipe buffer holds whole
   '' | Z*) return 1 ;;
   esac
 }

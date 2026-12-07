@@ -351,7 +351,7 @@ zombie_seen=false
 if until_file "$d/cpid" 10; then
   z=$(head -n 1 "$d/cpid")
   for _ in 1 2 3 4 5 6 7 8 9 10; do
-    case $(ps -o stat= -p "$z" 2>/dev/null | tr -d ' ') in Z*) zombie_seen=true; break ;; esac
+    case $(ps -o stat= -p "$z" 2>/dev/null | tr -d ' ') in Z*) zombie_seen=true; break ;; esac # ps-pipe-ok: ps -p prints one process, a line the pipe buffer holds whole
     sleep 0.2
   done
 fi
@@ -368,7 +368,7 @@ kill -9 "$zp" 2>/dev/null; { wait "$zp"; } 2>/dev/null
 # same pid with its own start time recorded, and with none recorded (where ps could not say).
 sleep 30 &
 sp=$!; BGPIDS="$BGPIDS $sp"
-sp_start=$(TZ=UTC LC_ALL=C ps -o lstart= -p "$sp" 2>/dev/null | tr -d ' ')
+sp_start=$(TZ=UTC LC_ALL=C ps -o lstart= -p "$sp" 2>/dev/null | tr -d ' ') # ps-pipe-ok: ps -p prints one process, a line the pipe buffer holds whole
 if [ -n "$sp_start" ]; then
   d="$TMP/reused"; mkdir -p "$d"
   printf '%s\n%s\n' "$sp" 'ThuJan100:00:001970' > "$d/pid"
@@ -450,10 +450,10 @@ if [ "$os" = Linux ]; then
   d=$("$BG" spawn "$TMP/legacy" -- sleep 300)
   if until_file "$d/cpid" 10; then
     { IFS= read -r w; IFS= read -r _; IFS= read -r g; } < "$d/pid"
-    printf '%s\n%s\n%s\n' "$w" "$(TZ=UTC LC_ALL=C ps -o lstart= -p "$w" | tr -d ' ')" "$g" > "$d/pid.new"
+    printf '%s\n%s\n%s\n' "$w" "$(TZ=UTC LC_ALL=C ps -o lstart= -p "$w" | tr -d ' ')" "$g" > "$d/pid.new" # ps-pipe-ok: ps -p prints one process, a line the pipe buffer holds whole
     mv -f "$d/pid.new" "$d/pid"
     c=$(head -n 1 "$d/cpid")
-    printf '%s\n%s\n' "$c" "$(TZ=UTC LC_ALL=C ps -o lstart= -p "$c" | tr -d ' ')" > "$d/cpid.new"
+    printf '%s\n%s\n' "$c" "$(TZ=UTC LC_ALL=C ps -o lstart= -p "$c" | tr -d ' ')" > "$d/cpid.new" # ps-pipe-ok: ps -p prints one process, a line the pipe buffer holds whole
     mv -f "$d/cpid.new" "$d/cpid"
     expect "Linux: a run whose pid files carry lstarts (pre-#786) reads RUNNING" 3 RUNNING -- "$BG" wait "$d" --within 0
     expect "...and stop ends it" 0 "STOPPED $d: process group $w" -- env BG_RUN_STOP_GRACE=1 "$BG" stop "$d"
@@ -824,7 +824,7 @@ rs=$!; BGPIDS="$BGPIDS $rs"
 # A wrapper a non-reaping PID 1 leaves a zombie has exited, as bg-run.sh's own `running` reads it.
 proc_live() {
   kill -0 "$1" 2>/dev/null || return 1
-  case $(ps -o stat= -p "$1" 2>/dev/null | tr -d ' ') in Z*|X*) return 1 ;; esac
+  case $(ps -o stat= -p "$1" 2>/dev/null | tr -d ' ') in Z*|X*) return 1 ;; esac # ps-pipe-ok: ps -p prints one process, a line the pipe buffer holds whole
   return 0
 }
 i=0
@@ -942,7 +942,7 @@ else
   fi
   # The control's stop leaves the batch's session too: its `sleep 300`, the escapee's parent,
   # would hold whatever the suite's caller handed it (a leg's lock, a slot) for five minutes.
-  bp=$(ps -o ppid= -p "${esc:-99999999}" 2>/dev/null | tr -d ' ')
+  bp=$(ps -o ppid= -p "${esc:-99999999}" 2>/dev/null | tr -d ' ') # ps-pipe-ok: ps -p prints one process, a line the pipe buffer holds whole
   kill -9 "${esc:-99999999}" 2>/dev/null
   case $bp in ''|*[!0-9]*|0|1) ;; *) kill -9 "$bp" 2>/dev/null ;; esac
 fi

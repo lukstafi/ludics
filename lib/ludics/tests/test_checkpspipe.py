@@ -16,7 +16,7 @@ from ludics import cli
 from ludics.checkbidi.__main__ import git_env
 from ludics.checkpspipe import __main__ as entry
 from ludics.checkpspipe.scanner import (FileResult, Unreadable, awk_stops_outside_end, scan_shell,
-                                        unquoted_heredoc_lines, word_context)
+                                        heredoc_lines, word_context)
 
 
 def shell(text: str) -> FileResult:
@@ -86,18 +86,22 @@ class WordContext(unittest.TestCase):
 
 class Sites(unittest.TestCase):
     def test_917s_instance_is_refused_and_its_fix_admitted(self) -> None:
-        bad = "probe_poll=\\$(ps -A -o ppid=,pgid=,comm= | awk -v r=\"\\$\\$\" '\\$1 == r && \\$3 ~ /(^|\\\\/)sleep\\$/ { print \\$2; exit }')\n"
-        res = shell("cat >f <<EOF\n" + bad + "EOF\n")
-        self.assertEqual(where(res), [(2, 15)])
-        self.assertIn("awk's exit at 2:", res.findings[0].message)
-        good = bad.replace("'\\$1 == r", "'!found && \\$1 == r").replace("exit }", "found = 1 }")
-        res = shell("cat >f <<EOF\n" + good + "EOF\n")
-        self.assertEqual((where(res), res.admitted), ([], 1))
+        # #917's probe, written literal: its awk exiting at the match is refused, its fix admitted.
+        bad = "probe_poll=$(ps -A -o ppid=,pgid=,comm= | awk '$1 == 1 && $3 ~ /(^|\\/)sleep$/ { print $2; exit }')\n"
+        res = shell(bad)
+        self.assertEqual(where(res), [(1, 14)])
+        self.assertIn("awk's exit at 1:", res.findings[0].message)
+        good = bad.replace("'$1 == 1", "'!found && $1 == 1").replace("exit }", "found = 1 }")
+        self.assertEqual((where(shell(good)), shell(good).admitted), ([], 1))
+        # As #917 wrote it, in an unquoted heredoc, both are refused: that shell expands the body.
+        heredoc = "cat >f <<EOF\n" + good.replace("$", "\\$") + "EOF\n"
+        self.assertIn("heredoc whose shell expands it", shell(heredoc).findings[0].message)
+        self.assertEqual(where(shell("cat >f <<'EOF'\n" + good + "EOF\n")), [])
 
     def test_awk_exit_in_end_is_admitted_and_outside_refused(self) -> None:
-        ok = "ps -A -o pgid=,stat= 2>/dev/null | awk -v g=\"$1\" '$1 == g && $2 !~ /^Z/ { f = 1 } END { exit !f }'\n"
+        ok = "ps -A -o pgid=,stat= 2>/dev/null | awk -v g=1 '$1 == g && $2 !~ /^Z/ { f = 1 } END { exit !f }'\n"
         self.assertEqual((where(shell(ok)), shell(ok).admitted), ([], 1))
-        bad = "ps -A -o pgid=,stat= 2>/dev/null | awk -v g=\"$1\" '$1 == g && $2 !~ /^Z/ { exit 0 }'\n"
+        bad = "ps -A -o pgid=,stat= 2>/dev/null | awk -v g=1 '$1 == g && $2 !~ /^Z/ { exit 0 }'\n"
         self.assertEqual(where(shell(bad)), [(1, 1)])
 
     def test_a_multiline_program_is_read_to_its_closing_quote(self) -> None:
@@ -142,13 +146,15 @@ class Sites(unittest.TestCase):
                 self.assertEqual(bool(shell(text).findings), refused)
 
     def test_quotes_inside_an_enclosing_quote(self) -> None:
-        # Inside the quote that opened before ps, the other quote quotes only when it closes first
-        # (an sh -c string's program), else it is a character (an apostrophe in prose).
+        # A pipe inside the quote that opened before ps is refused (an sh -c string expands it
+        # again); the quote still ends the pipe, so a quoted ps with no | inside it is no site.
         for text, admitted, refused in (
-            ('ko "ps: awk\'s exit"\n', 0, 0), ('echo "ps -A \'x | tr a b"\n', 1, 0),
-            ("echo 'ps -A \"x | tr a b'\n", 1, 0),
-            ('sh -c "ps -A | awk \'{ print }\'"\n', 1, 0), ('sh -c "ps -A | awk \'{ exit }\'"\n', 0, 1),
-            ("sh -c 'ps -A | awk \"{ print }\"'\n", 1, 0), ("sh -c 'ps -A | awk \"{ exit }\"'\n", 0, 1),
+            ('ko "ps: awk\'s exit"\n', 0, 0), ('echo "ps -A \'x | tr a b"\n', 0, 1),
+            ("echo 'ps -A \"x | tr a b'\n", 0, 1),
+            ('sh -c "ps -A | awk \'{ print }\'"\n', 0, 1), ('sh -c "ps -A | awk \'{ exit }\'"\n', 0, 1),
+            ("sh -c 'ps -A | awk \"{ print }\"'\n", 0, 1), ("sh -c 'ps -A | awk \"{ exit }\"'\n", 0, 1),
+            # Refused for standing in a quote, wherever the quote ends: a site in prose pays an annotation.
+            ("sh -c 'ps -o pid= -p 1' | tr a b\n", 0, 0),
         ):
             with self.subTest(text=text):
                 res = shell(text)
@@ -173,10 +179,10 @@ class Sites(unittest.TestCase):
             # A POSIX class inside a bracket keeps its own ].
             ("ps -A | awk '/[[:alpha:]/]#/ { exit }'\n", False), ("ps -A | awk '/[[:alpha:]/]#/ { print }'\n", True),
             # An unquoted expansion among awk's words may split into the program.
-            ("ps -A | awk -v $binding '{ print }'\n", False), ("ps -A | awk -v \"$binding\" '{ print }'\n", True),
+            ("ps -A | awk -v $binding '{ print }'\n", False), ("ps -A | awk -v \"$binding\" '{ print }'\n", False),
             # In an unquoted heredoc the program's $ expands first; quoted or escaped, it does not.
             ("cat <<EOF\nps -A | awk '$rule'\nEOF\n", False), ("cat <<'EOF'\nps -A | awk '$rule'\nEOF\n", True),
-            ("cat <<EOF\nx=\\$(ps -A | awk '\\$1 == 1 { f = 1 }')\nEOF\n", True),
+            ("cat <<EOF\nx=\\$(ps -A | awk '\\$1 == 1 { f = 1 }')\nEOF\n", False),
             ("cat <<\\EOF\nps -A | awk '$rule'\nEOF\n", True), ("cat <<-EOF\n\tps -A | awk '`x`'\n\tEOF\n", False),
         ):
             with self.subTest(text=text):
@@ -186,15 +192,15 @@ class Sites(unittest.TestCase):
     def test_review_checkpoint_shapes_each_beside_its_end_control(self) -> None:
         for text, ok in (
             # A process substitution is one word: its ) does not end the pipe.
-            ("ps -A 2> >(cat >&2) | awk '{exit}'\n", False), ("ps -A 2> >(cat >&2) | awk 'END {exit}'\n", True),
+            ("ps -A 2> >(cat >&2) | awk '{exit}'\n", False), ("ps -A 2> >(cat >&2) | awk 'END {exit}'\n", False),
             # An escaped blank does not end a word, so the # after it opens no comment.
             (": a\\ #tag; ps -A | awk '{exit}'\n", False), (": a\\ #tag; ps -A | awk 'END {exit}'\n", True),
             # In a double-quoted string the outer shell expands the program's $ first.
             ("bash -o pipefail -c \"ps -A | awk '$rule'\"\n", False),
-            ("bash -o pipefail -c \"ps -A | awk 'END {exit}'\"\n", True),
-            ("bash -o pipefail -c \"ps -A | awk '\\$1 == 1 { f = 1 }'\"\n", True),
+            ("bash -o pipefail -c \"ps -A | awk 'END {exit}'\"\n", False),
+            ("bash -o pipefail -c \"ps -A | awk '\\$1 == 1 { f = 1 }'\"\n", False),
             # "$@" is as many words as there are arguments.
-            ("ps -A | awk -F \"$@\" 'n=1'\n", False), ("ps -A | awk -F \"$sep\" 'END {exit}'\n", True),
+            ("ps -A | awk -F \"$@\" 'n=1'\n", False), ("ps -A | awk -F \"$sep\" 'END {exit}'\n", False),
             # A \-newline inside the program is removed before awk reads it.
             ("ps -A | awk '{ ex\\\nit }'\n", False), ("ps -A | awk 'END { ex\\\nit }'\n", True),
             ("cat <<EOF\nps -A | awk '{ ex\\\nit }'\nEOF\n", False),
@@ -202,13 +208,13 @@ class Sites(unittest.TestCase):
             (": # <<'OLD'\ncat <<EOF\nps -A | awk '$rule'\nEOF\n", False),
             (": # <<'OLD'\ncat <<'EOF'\nps -A | awk '$rule'\nEOF\n", True),
             # An awk with no rule but BEGIN never reads its input.
-            ("ps -A | awk 'BEGIN { getline; print }'\n", False), ("ps -A | awk 'BEGIN { getline } END {exit}'\n", True),
+            ("ps -A | awk 'BEGIN { getline; print }'\n", False), ("ps -A | awk 'BEGIN { getline } END {exit}'\n", False),
             ("ps -A | awk '1'\n", True), ("ps -A | awk 'function f() { return 1 }\nBEGIN { f() }'\n", False),
             ("ps -A | awk 'function f()\n{ return 1 }'\n", False),
             ("ps -A | awk 'function f()\n{ return 1 }\n{ print f() }'\n", True),
             # ARGV, ARGC and a close of stdin point awk's input away from the pipe.
             ("ps -A | awk 'BEGIN { ARGV[1]=\"/dev/null\"; ARGC=2 } 1'\n", False),
-            ("ps -A | awk '{ close(\"-\") }'\n", False), ("ps -A | awk '{ close(f) } END {exit}'\n", True),
+            ("ps -A | awk '{ close(\"-\") }'\n", False), ("ps -A | awk '{ close(f) } END {exit}'\n", False),
             # gawk's @ syntax is not read.
             ("ps -A | gawk '@include \"stop.awk\"'\n", False), ("ps -A | gawk '!match($0, @/#/) {exit}'\n", False),
             ("ps -A | gawk '!match($0, /#/) { n++ } END {exit}'\n", True),
@@ -226,7 +232,7 @@ class Sites(unittest.TestCase):
             ("ps -A | uniq -f $skip\n", False), ("ps -A | tr -d $set\n", False),
             ("ps -A | cat 2>&- /dev/null\n", False), ("ps -A | cat 2>&-\n", True), ("ps -A | cat 2>&1\n", True),
             ("bash -o pipefail -c \"ps -A | sed '$script'\"\n", False),
-            ("bash -o pipefail -c \"ps -A | sed 's/a/b/'\"\n", True),
+            ("bash -o pipefail -c \"ps -A | sed 's/a/b/'\"\n", False),
             ("cat <<EOF\nps -A | sed '$script'\nEOF\n", False),
             # Codex round 3 at b91690f8.
             ("set=--help; ps -A | tr \"$set\" a\n", False), ("ps -A | tr -d ' '\n", True),
@@ -236,37 +242,37 @@ class Sites(unittest.TestCase):
             ("ps -A | cat 3<&0-\n", False), ("ps -A | cat 3<&0\n", True),
             # Codex round 4 at 1c4acf26.
             ("bash -o pipefail -c \"ps -A | tr '$set' a\"\n", False),
-            ("bash -o pipefail -c \"ps -A | tr 'a' b\"\n", True), ("cat <<EOF\nps -A | cut -f '$f'\nEOF\n", False),
+            ("bash -o pipefail -c \"ps -A | tr 'a' b\"\n", False), ("cat <<EOF\nps -A | cut -f '$f'\nEOF\n", False),
             ("ps -A | cat '2'>/dev/null\n", False), ("ps -A | cat \\2>/dev/null\n", False),
             ("ps -A | cat 2>/dev/null\n", True),
             # Codex round 5 at e191ae22.
             ("ps -A | cat 00</dev/null\n", False), ("ps -A | cat 10</dev/null\n", True),
             ("ps -A | sed -e *\n", False), ("ps -A | sed -e '*'\n", True),
             ("bash -o pipefail -c \"ps -A | sed '\\\\$script'\"\n", False),
-            ("bash -o pipefail -c \"ps -A | sed 's/\\$x//'\"\n", True),
+            ("bash -o pipefail -c \"ps -A | sed 's/\\$x//'\"\n", False),
             # Codex round 6 at 9aa0d5fa: every awk word takes the enclosing-expansion rule, and a
             # regex may follow a division; what the lexer reads as text may hide no exit or brace.
             ("bash -o pipefail -c \"ps -A | awk -F '$sep' '1'\"\n", False),
-            ("bash -o pipefail -c \"ps -A | awk -F ':' '1'\"\n", True),
+            ("bash -o pipefail -c \"ps -A | awk -F ':' '1'\"\n", False),
             ("ps -A | awk '/./ / /#|./ {exit}'\n", False), ("ps -A | awk '/./ / /#|./ { n++ }'\n", True),
             ("ps -A | awk '{ print \"exit\" }'\n", False), ("ps -A | awk '$0 ~ /{/ { n++ }'\n", False),
             ("ps -A | awk '{ print \"done\" }'\n", True),
             # Codex round 7 at dfbc6a69.
-            ("ps -A | env X=$extra cat\n", False), ("ps -A | env X=\"$extra\" cat\n", True),
+            ("ps -A | env X=$extra cat\n", False), ("ps -A | env X=\"$extra\" cat\n", False),
             ("ps -A | cat 3<&00-\n", False), ("ps -A | cat 3<&00\n", True),
             ("ps -A | awk 'func f() { return 1 } BEGIN { f() }'\n", False),
             ("ps -A | awk 'func f() { return 1 } { print f() }'\n", True),
             ("cat <<EOF\nps -A | awk \"\\$rule\"\nEOF\n", False), ("cat <<EOF\nps -A | awk \\$rule\nEOF\n", False),
-            ("cat <<EOF\nx=\\$(ps -A | awk -v r=\"\\$\\$\" '\\$1 == r { n++ }')\nEOF\n", True),
+            ("cat <<EOF\nx=\\$(ps -A | awk -v r=\"\\$\\$\" '\\$1 == r { n++ }')\nEOF\n", False),
             # A << in arithmetic reads as a heredoc: a loud refusal, deferred (rounds 7 and 9).
             ("mask=$((1 << 2))\nps -A | awk '{ print $1 }'\n", False),
             # Codex round 8 at a6ab63ae: the word rules hold for every word of the stage.
             ("bash -o pipefail -c \"ps -A | env X='$extra' cat\"\n", False),
-            ("bash -o pipefail -c \"ps -A | env X='x' cat\"\n", True),
+            ("bash -o pipefail -c \"ps -A | env X='x' cat\"\n", False),
             ("ps -A | */cat\n", False), ("ps -A | \"$dir\"/cat\n", False), ("ps -A | /bin/cat\n", True),
             # Codex round 9 at 3475c450.
             ("bash -o pipefail -c \"ps -A | cat > '$target'\"\n", False),
-            ("bash -o pipefail -c \"ps -A | cat > '/dev/null'\"\n", True), ("ps -A | cat > $f\n", False),
+            ("bash -o pipefail -c \"ps -A | cat > '/dev/null'\"\n", False), ("ps -A | cat > $f\n", False),
             (": '(('; source /dev/stdin <<EOF\nps -A | awk '$rule'\nEOF\n", False),
             ("ps -A | awk 'function f(x,\ny) { return 1 }\nBEGIN { f() }'\n", False),
             ("ps -A | awk 'function f(x,\ny) { return 1 }\n{ print f() }'\n", True),
@@ -275,16 +281,50 @@ class Sites(unittest.TestCase):
                 res = shell(text)
                 self.assertEqual((res.admitted, len(res.findings)), (1, 0) if ok else (0, 1), res.findings)
 
+    def test_confirm_checkpoint_shapes_each_beside_its_literal_control(self) -> None:
+        # The literal-only boundary (ludics#926 issuecomment-7476810927): what the scanner does not
+        # read whole as literal text is refused.
+        for text, ok in (
+            # 1: a process substitution ends nothing; the pipe's end is not established.
+            ("ps -A 2> >(printf '%s' \");\" >&2) | awk '{exit}'\n", False),
+            ("ps -A 2> >(case x in x) cat >&2;; esac) | awk '{exit}'\n", False),
+            ("ps -A 2> >(cat >&2 # )\n) | awk '{exit}'\n", False),
+            ("ps -A 2>/dev/null | awk 'END {exit}'\n", True),
+            # 2: an expansion anywhere, a -c string, or a heredoc whose delimiter is not established.
+            ("rule='{exit}' bash -o pipefail -c \"ps -A | awk \\$rule\"\n", False),
+            ("bash -o pipefail -c \"ps $opts | awk '1'\"\n", False),
+            ("ps -A | awk -F \"${!pfx_@}\"';{exit}' 'n=1'\n", False),
+            ("mask=$((1 << \"2\"))\ncat >\"$probe\" <<EOF\nps -A | awk '$rule'\nEOF\n", False),
+            ("mask=$((1 << 2))\nps -A | awk '{ print $1 }'\n", False), ("ps -A | awk '{ print $1 }'\n", True),
+            # 3: SYMTAB, like ARGV, can point awk's input elsewhere.
+            ("ps -A | gawk 'BEGIN { SYMTAB[\"ARGV\"][1] = \"/dev/null\" } 1' n=1\n", False),
+            ("ps -A | gawk '1' n=1\n", True),
+            # 4: literal ASCII fds and targets; options before operands; an option's operand present.
+            ("ps -A | cat 3<&\"$fd\"\n", False), ("ps -A | cat \u0662>/dev/null\n", False),
+            ("ps -A | cat \u00b2>/dev/null\n", False), ("ps -A | cat 2>/dev/null\n", True),
+            ("ps -A | POSIXLY_CORRECT=1 sed 's/x/y/' -n\n", False), ("ps -A | sed -e\n", False),
+            ("ps -A | sed -e 's/x/y/'\n", True), ("ps -A | sed -n 's/x/y/p'\n", True),
+        ):
+            with self.subTest(text=text):
+                res = shell(text)
+                self.assertEqual((res.admitted, len(res.findings)), (1, 0) if ok else (0, 1), res.findings)
+
     def test_unquoted_heredoc_bodies(self) -> None:
         lines = ["cat <<EOF", "a", "EOF", "cat <<'Q' <<R", "b", "Q", "c", "R", "x <<<w", "d", "cat <<-T", "\te", "\tT"]
-        self.assertEqual(sorted(unquoted_heredoc_lines(lines)), [1, 6, 11])
+        expanding, unestablished = heredoc_lines(lines)
+        self.assertEqual((sorted(expanding), unestablished), ([1, 6, 11], len(lines)))
+        # A delimiter that is not a plain or wholly quoted name, or a << beside ((, establishes none.
+        for opener in ('x=$((1 << 2))', 'x=$((1 << "2"))', ": '(('; cat <<EOF", 'cat <<$d', "cat <<'a b'"):
+            with self.subTest(opener=opener):
+                self.assertEqual(heredoc_lines(["a", opener, "b"])[1], 1)
+        self.assertEqual(heredoc_lines(["# cat <<OLD", "echo '<<X'", "b"])[1], 3)
 
     def test_unreadable_pipes_are_refused(self) -> None:
         for text in ("ps -A | awk '{ print }\n", "ps -A | \n", 'ps -A | tr "a\n'):
             with self.subTest(text=text):
                 res = shell(text)
                 self.assertEqual(where(res), [(1, 1)])
-                self.assertIn("cannot be read", res.findings[0].message)
+                self.assertIn("cannot be established", res.findings[0].message)
 
 
 class Annotations(unittest.TestCase):

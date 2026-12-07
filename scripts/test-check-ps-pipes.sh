@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Exercises scripts/check-ps-pipes.sh end to end (ludics#926): this checkout passes, and so do the
-# files whose ps pipes the issue named (bg-run.sh, run-against-base.sh) and #917's fixed probe in
-# test-post-merge-cleanup.sh; each with its fix undone -- #917's awk exiting at its match, run-
-# against-base's exit moved out of END, wake-lab-wsl.sh's annotations taken away -- is refused at
-# the ps; a scratch repository's sweep refuses a planted instance and admits its END form, in the
-# plain and the GitHub Actions form; usage errors exit 2. The grammar's cases, each admission
-# beside its refused control, are lib/ludics/tests/test_checkpspipe.py's.
+# Exercises scripts/check-ps-pipes.sh end to end (ludics#926): this checkout passes; a tree site
+# the literal grammar admits (test-wake-lab.sh's naps) is refused with an exit added to its awk;
+# the annotated sites the issue named (bg-run.sh, run-against-base.sh, #917's probe in
+# test-post-merge-cleanup.sh, wake-lab-wsl.sh's ps -p reads) are refused at the ps with their
+# annotations taken away; a scratch repository's sweep refuses a planted instance and admits its
+# END form, in the plain and the GitHub Actions form; usage errors exit 2. The grammar's cases,
+# each admission beside its refused control, are lib/ludics/tests/test_checkpspipe.py's.
 #
 # Usage: test-check-ps-pipes.sh   (exit 0 all pass, 1 otherwise)
 
@@ -91,26 +91,32 @@ undo() {
     ko "$label: the edit changed nothing, so the control would prove nothing"
     return 0
   fi
-  expect "$label: with its fix undone, it is refused at the ps" 1 "$(basename "$file"):$site:$6" -- "$CP" "$copy"
+  expect "$label: with its fix or annotation undone, it is refused at the ps" 1 "$(basename "$file"):$site:$6" -- "$CP" "$copy"
 }
 
 # --- this checkout, and each fix undone ---------------------------------------------------------
 
 expect "this checkout passes" 0 'check-ps-pipes.sh: clean (' -- "$CP"
 
-a917="awk -v r=\"\\\$\\\$\" '!found && "
+# A site the literal grammar admits, with an exit added to its awk.
+naps='naps() { '"$P"' -eo pid,command 2>/dev/null | awk'
+undo "test-wake-lab.sh's literal naps() read" "$ROOT/scripts/test-wake-lab.sh" \
+  's/{ print $1 }/{ print $1; exit }/' "$naps" "$naps" "10: refused ps pipe: awk's exit at"
+# Annotated sites, each with its annotation taken away (the comment left empty, so no line moves).
+strip='s/# ps-pipe-ok: .*/#/'
+a917='# ps-pipe-ok: the probe of #917'
 undo "#917's probe in test-post-merge-cleanup.sh" "$ROOT/ship-pr/scripts/test-post-merge-cleanup.sh" \
-  "s/'!found [&][&] /'/; s/found = 1 }')/exit }')/" "$a917" "$a917" "17: refused ps pipe: awk's exit at"
+  "$strip" "$a917" "$a917" "17: refused ps pipe: it stands in the body of a heredoc"
 arb='{ f = 1 } END { exit !f }'
 undo "run-against-base.sh's group probe" "$ROOT/scripts/run-against-base.sh" \
-  "s/$arb/{ exit 0 }/" "$arb" "$arb" "7: refused ps pipe: awk's exit at"
-# bg-run.sh's awk spans lines, so the refusal names the ps's line, above the edited one.
+  "$strip" "$arb" "$arb" "7: refused ps pipe: the pipeline is not literal"
+# bg-run.sh's annotation is the comment line above its ps.
 undo "bg-run.sh's process table" "$ROOT/issue-wave/scripts/bg-run.sh" \
-  's/print $1, $2, $3, $4, t$/&; exit/' 'print $1, $2, $3, $4, t' \
-  "$P -A -o pid= -o ppid= -o pgid= -o stat= 2>/dev/null | awk" "13: refused ps pipe: awk's exit at"
+  "$strip" '# ps-pipe-ok: awk reads every line; its getline' \
+  "$P -A -o pid= -o ppid= -o pgid= -o stat= 2>/dev/null | awk" "13: refused ps pipe: awk's program mentions getline"
 wlw='"$d $HOLD_CMD_LEGACY" # ps-pipe-ok:'
 undo "wake-lab-wsl.sh's annotated ps -p reads" "$ROOT/scripts/wake-lab-wsl.sh" \
-  "s/ # ps-pipe-ok: .*//" "$wlw" "$wlw" "5: refused ps pipe: grep is not a consumer"
+  "$strip" "$wlw" "$wlw" "5: refused ps pipe: the pipeline is not literal"
 
 # --- a scratch repository's sweep ---------------------------------------------------------------
 

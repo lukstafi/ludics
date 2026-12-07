@@ -936,13 +936,17 @@ its refused control, are `lib/ludics/tests/test_checkmkdir.py`'s.
 job on every head over the tracked shell scripts, test suites included. An awk that exits at its
 first match while `ps` is still writing kills `ps` with SIGPIPE once the process table outgrows the
 pipe buffer, and pipefail turns that into exit 141 (#917 fixed the one instance). Every `ps` word
-with a `|` after it is a site, refused unless each later stage reads all its input: an awk whose
-literal program has no `exit` or `nextfile` outside `END`, `cat`, `cut`, `tr`, `uniq`, `wc`, or a
-`sed` with no `q`; a `# ps-pipe-ok: <reason>` annotation admits one reviewed site, and one that
-admits none is refused. Its recognised forms, a closed fail-closed allowlist, head
+with a `|` after it is a site. It models no shell: a site passes only when its whole pipeline is
+literal (no `$` or backquote outside single quotes, no process substitution, no `-c` string or
+expanding heredoc) and each later stage reads all its input: an awk whose program has no `exit`
+or `nextfile` outside `END` and never mentions `ARGV`, `ARGC`, `SYMTAB`, `getline`, `close` or
+`@`, `cat`, `cut`, `tr`, `uniq`, `wc`, or a `sed` with no `q`. Anything else takes a
+`# ps-pipe-ok: <reason>` annotation, which admits one reviewed site; one that admits none is
+refused. Its recognised forms, a closed fail-closed allowlist, head
 `lib/ludics/checkpspipe/scanner.py` (ludics#926). `test-check-ps-pipes.sh` runs it over this
-checkout and over #917's probe, run-against-base.sh, bg-run.sh and wake-lab-wsl.sh each with its
-fix undone, where it must refuse at the `ps`; the grammar's cases, each beside its refused control,
+checkout, over a literal site with an exit added to its awk, and over the annotated sites of
+#917's probe, run-against-base.sh, bg-run.sh and wake-lab-wsl.sh with their annotations taken
+away, where it must refuse at the `ps`; the grammar's cases, each beside its refused control,
 are `lib/ludics/tests/test_checkpspipe.py`'s.
 
 `test-fleet-worker.sh 'coordinator lease'` pauses a stale contender's process-start check until
