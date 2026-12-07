@@ -78,8 +78,8 @@ class WordContext(unittest.TestCase):
             ('*"-e ', (True, '"')), ("grep -e 'a' ", (True, "")), ("${#x} ", (True, "")),
             # Outside a heredoc an escaped \$( opens nothing (see heredoc_context below).
             ('echo "\\$(', (True, '"')), ("x=\\$(", (True, "")),
-            # Controls: a # that starts a word opens a comment, and no site stands in it.
-            ("x # see ", (False, "")), ("x;# ", (False, "")), ("#", (False, "")),
+            # A trailing comment is not told from code (round 15): the word after it is read as code.
+            ("x # see ", (True, "")), ("x;# ", (True, "")), ("#", (True, "")),
         ):
             with self.subTest(prefix=prefix):
                 self.assertEqual(word_context(prefix), want)
@@ -146,7 +146,7 @@ class Sites(unittest.TestCase):
             ("ps -A | head\n", True), ("/bin/ps -A | head\n", True), ("ps -A |\n  head\n", True),
             ("ps -A \\\n  | head\n", True), ("ps -A \\\n  | tr a b\n", True), ("ps -A >f\n", True), ("ps -A 2>&1 | head\n", True), ("sh -c 'ps -A | head'\n", True),
             ("case $1 in -*) ps -A | head ;; esac\n", True),
-            ("echo ps | head\n", True), ("echo x # ps -A | head\n", False), ("r=$(printf x # ps -A | head -1\n)\n", False), ("$ps | head\n", False), ("grep -e 'ps -o args' f\n", False),
+            ("echo ps | head\n", True), ("echo x # ps -A | head\n", True), ("r=$(printf x # ps -A | head -1\n)\n", True), ("$ps | head\n", False), ("grep -e 'ps -o args' f\n", False),
         ):
             with self.subTest(text=text):
                 self.assertEqual(bool(shell(text).findings), refused)
@@ -212,7 +212,8 @@ class Sites(unittest.TestCase):
             ("cat <<EOF\nps -A | awk '{ ex\\\nit }'\nEOF\n", False),
             # A << in a comment opens no heredoc, so the real one after it is still read.
             (": # <<'OLD'\ncat <<EOF\nps -A | awk '$rule'\nEOF\n", False),
-            (": # <<'OLD'\ncat <<'EOF'\nps -A | awk '$rule'\nEOF\n", True),
+            # Since round 15 a << after a word-starting # is not established: every later site refused.
+            (": # <<'OLD'\ncat <<'EOF'\nps -A | awk '$rule'\nEOF\n", False),
             # An awk with no rule but BEGIN never reads its input.
             ("ps -A | awk 'BEGIN { getline; print }'\n", False), ("ps -A | awk 'BEGIN { getline } END {exit}'\n", False),
             ("ps -A | awk '1'\n", True), ("ps -A | awk 'function f() { return 1 }\nBEGIN { f() }'\n", False),
@@ -329,6 +330,10 @@ class Sites(unittest.TestCase):
             ("HOME=--help; ps -A | tr ~ a\n", False), ("ps -A | sed -e ~\n", False), ("ps -A | tr '~' a\n", True),
             ("source /dev/stdin <<'Q' \\\n<<EOF\nq\nQ\nps -A | awk '$rule'\nEOF\n", False),
             ("source /dev/stdin <<'Q'\nps -A | awk '$1 == 1'\nQ\n", True),
+            # Codex round 15 at 5cf324dd: no trailing comment hides a site, and in an expanding
+            # heredoc's body a leading # is data.
+            (": $'\\' #'; ps -A | head -1\n", False), ("cat <<EOF\n# $(ps -A | head -1)\nEOF\n", False),
+            (": x # ps -A | head\n", False), ("# ps -A | head\nps -A | tr a b\n", True),
             # Third confirm at 31bfde21: a token the reader cannot consume refuses at once, so it
             # cannot hide the | after it and turn the ps word into "no site".
             ("ps -A 2>'ps;err' | awk '{exit}'\n", False), ("ps -A 2>ps\\;err | awk '{exit}'\n", False),

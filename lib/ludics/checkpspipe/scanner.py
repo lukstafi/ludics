@@ -52,7 +52,8 @@ SITE, and it is refused unless ALL of these hold:
   ``while read`` loop, a subshell, a function -- is refused, and so is a site whose pipe's end the
   scanner cannot establish (a quote that never closes, a ``$(`` or backquote substitution after
   ``ps``, a ``|`` with no command after it). A heredoc whose delimiter cannot be established (a
-  ``<<`` not followed by a plain or wholly quoted name, one on a line holding ``((``, or one on a
+  ``<<`` not followed by a plain or wholly quoted name, one after a ``#`` that starts a word (it may
+  or may not be a comment), one on a line holding ``((``, or one on a
   line that starts inside a quote opened earlier, the quotes read with no heredoc body skipped, or
   one on a line that ends in, or follows one that ends in, a backslash) makes
   every later ``ps`` word in its file refused. The reviewed escape is an annotation
@@ -64,13 +65,15 @@ SITE, and it is refused unless ALL of these hold:
 
 What is a site. Every ``ps`` word -- ``ps`` (or ``/path/ps``) after the line's start, a blank or
 one of ``;&|(){}``, a backtick, a quote or ``!``, and before a blank, ``;&|)``, a backtick, a quote
-or the line's end -- outside a comment, in command position or not (``echo ps | head`` is a site,
-the annotation's to admit), with a ``|`` after it in its pipe, or whose pipe's end cannot be
-established. Every line but a whole-line comment (first non-blank ``#``) is searched, heredoc
-bodies and quoted strings included (#917's instance was in a heredoc). The line before the word is
-read for its quotes, backslashes, ``$(``...``)`` and a ``#`` that starts a word: a word in a
-trailing comment is no site, and a quote or backtick left open before ``ps`` on its line closes
-the pipe, unless a quote quotes the ``ps`` word alone (``"/bin/ps"``). From the word the pipe is
+or the line's end -- in command position or not (``echo ps | head`` is a site, the annotation's to
+admit), with a ``|`` after it in its pipe, or whose pipe's end cannot be established. Every line
+but a whole-line comment (first non-blank ``#``, and not in an expanding heredoc's body, where a
+leading ``#`` is data and a substitution on it runs) is searched, heredoc bodies and quoted strings
+included (#917's instance was in a heredoc). A trailing comment is NOT told from code: a ``ps``
+word in one is a site like any other (telling them apart let a misread context -- ``${x:- #}``,
+``$'\\' #'`` -- hide a real pipe). The line before the word is read for its quotes, backslashes and
+``$(``...``)``: a quote or backtick left open before ``ps`` on its line closes the pipe, unless a
+quote quotes the ``ps`` word alone (``"/bin/ps"``). From the word the pipe is
 lexed as literal shell: blanks split words, quotes are removed (a quote may span lines; inside the
 quote that closes the pipe, the other quote character quotes only when it closes first), a
 newline after a ``|`` continues the pipe, redirect tokens from the closed list are set aside, and
@@ -154,17 +157,15 @@ class Unreadable(Exception):
 
 
 def word_context(prefix: str, heredoc: bool = False) -> tuple[bool, str]:
-    """Whether a word after ``prefix`` (its line before it) stands outside a comment, and the quote
-    or backtick left open before it on its line (empty for none). ``heredoc``: the line is an
+    """(True, the quote or backtick left open before a word after ``prefix``, its line before it;
+    empty for none). A trailing comment is not told from code (ludics#926: telling it kept letting a
+    misread context hide a site), so the first element is always True. ``heredoc``: the line is an
     expanding heredoc's body, whose ``\\$(`` is a ``$(`` in the code the heredoc writes."""
     stack: list[str] = []  # open contexts: "'", '"', "`", "(" (a subshell or a $( ))
     i, n = 0, len(prefix)
-    word_start = True  # after an unescaped, unquoted blank or operator (or the line's start)
     while i < n:
         ch = prefix[i]
         top = stack[-1] if stack else ""
-        starts = word_start
-        word_start = (not stack or stack[-1] == "(") and ch in " \t;&|()"
         if heredoc and ch == "\\" and prefix[i + 1 : i + 3] == "$(" and top != "'":
             i += 1
             ch = "$"
@@ -192,15 +193,8 @@ def word_context(prefix: str, heredoc: bool = False) -> tuple[bool, str]:
         elif opens_subst or ch == "(":
             stack.append("(")
             i += 1 if opens_subst else 0
-        elif ch == "$" and prefix[i + 1 : i + 2] == "{":
-            stack.append("{")  # a parameter expansion: a # in it is no comment
-            i += 1
-        elif ch == "}" and top == "{":
-            stack.pop()
         elif ch == ")" and top == "(":
             stack.pop()
-        elif ch == "#" and starts:
-            return False, ""
         i += 1
     top = stack[-1] if stack else ""
     return True, top if top in ("'", '"', "`") else ""
@@ -687,8 +681,9 @@ def heredoc_lines(raw_lines: list[str], bodies: set[int] | None = None,
                   quoted_starts: set[int] | None = None) -> tuple[set[int], int]:
     """(the indexes of the lines in the body of a heredoc whose delimiter is unquoted, so that its
     shell expands them; the index of the first line holding a ``<<`` whose delimiter cannot be
-    established, or the number of lines when there is none). A ``<<`` counts only in code: not in a
-    comment, nor in a quote left open before it on its line."""
+    established, or the number of lines when there is none). A ``<<`` in a quote left open before it
+    on its line opens nothing; one after a ``#`` that starts a word (perhaps a comment) is not
+    established."""
     expanding: set[int] = set()
     bodies = set() if bodies is None else bodies
     pending: list[tuple[str, bool, bool]] = []  # (delimiter, strip tabs, expands)
@@ -703,8 +698,12 @@ def heredoc_lines(raw_lines: list[str], bodies: set[int] | None = None,
                     return expanding, idx - 1  # its line starts inside a quote: not read
                 if line.endswith("\\") or (idx >= 2 and raw_lines[idx - 2].endswith("\\")):
                     return expanding, idx - 1  # a command continued across lines: its redirects not read
+                if re.search(r"(?:^|[ \t;&|()])#", before):
+                    # Perhaps in a trailing comment, perhaps not (``$'\\' #'``): either reading
+                    # could hide a real opener, so the heredoc is not established.
+                    return expanding, idx - 1
                 if word_context(before) != (True, ""):
-                    continue  # in a comment or a quote: no heredoc opens here
+                    continue  # in a quote: no heredoc opens here
                 d = HEREDOC_DELIMITER.match(line, m.end())
                 if d is None or "((" in before:
                     return expanding, idx - 1  # an arithmetic shift, or a delimiter not read
@@ -814,17 +813,18 @@ def scan_shell(path: str, text: str) -> FileResult:
     for raw in raw_lines:
         starts.append(offset)
         offset += len(raw) + 1
-    lines: list[_Line] = []
-    for raw in raw_lines:
-        comment = raw.lstrip(" \t").startswith("#")
-        ann = ANNOTATION_AT.search(raw)
-        lines.append(_Line(comment, ann.start() if ann else len(raw), ann.group(1) if ann else None))
-
     # Quote state and heredoc bodies depend on each other: a first reading of the quotes, with no
     # bodies skipped, makes a << on a line that starts inside a quote unestablished.
     bodies: set[int] = set()
     expanding, unestablished = heredoc_lines(raw_lines, bodies, quoted_line_starts(raw_lines, set()))
     continued = quoted_line_starts(raw_lines, bodies)
+    lines: list[_Line] = []
+    for idx, raw in enumerate(raw_lines):
+        # In an expanding heredoc's body a leading # is data, and a substitution on it runs.
+        comment = raw.lstrip(" \t").startswith("#") and idx not in expanding
+        ann = ANNOTATION_AT.search(raw)
+        lines.append(_Line(comment, ann.start() if ann else len(raw), ann.group(1) if ann else None))
+
     admitted = 0
     for idx, raw in enumerate(raw_lines):
         line = lines[idx]
