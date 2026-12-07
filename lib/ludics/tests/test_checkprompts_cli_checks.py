@@ -1601,6 +1601,7 @@ class BriefTemplateTest(Case):
         def review_tree() -> None:
             brief_tree(R)
             for part, text in (("checkpoint.md", "Review @@REPO@@#@@PR@@ at @@SHA8@@ of @@WAVE@@.\n"), ("clone.md", "In a clone of @@REPO@@ (@@KIND@@).\n"),
+                               ("ceilings.md", "Raised since @@FORK@@:\n@@CEILING_RAISES@@\n"),
                                ("codex.md", "In a read-only sandbox of @@REPO@@ at @@FORK@@ (@@PR_FILE@@, @@CONTEXT_FILES@@).\n"),
                                ("issue.md", "For @@ISSUE@@.\n"),
                                ("source.md", "From @@SOURCE@@, see `@@BRIEF@@`.\n"), ("confirm.md", "After @@REVIEWED_SHA@@.\n"),
@@ -1610,7 +1611,7 @@ class BriefTemplateTest(Case):
             write(os.path.join(R, ".github", "review-checkpoint.md"), "## This project\n\nRead `lib/ludics/README.md` at @@MAIN@@.\n")
 
         review_tree()
-        self.expect("the review parts and the project's review part pass", 0, BRIEF_OK.replace("14 parts", "23 parts"))
+        self.expect("the review parts and the project's review part pass", 0, BRIEF_OK.replace("14 parts", "24 parts"))
         cases: tuple[tuple[str, Callable[[], None], str], ...] = (
             ("a missing review part", lambda: os.remove(os.path.join(R, V, "confirm.md")),
              f"FAIL: {V}confirm.md: is missing, or no regular file: wave review looks this shipped part up"),
@@ -2012,6 +2013,44 @@ class CeilingsTest(Case):
         write(os.path.join(R, CEILINGS), "# empty\n")
         self.expect("nothing to measure is said, not passed", 1, f"ok: {CEILINGS}: no prompt file to hold to a ceiling")
 
+    # --ceilings (#1553): the register at today's sizes, its opening comments kept, in the patterns'
+    # order, every line tight: written back, the check passes, and one word more on any file fails.
+    def test_the_register_at_size(self) -> None:
+        R = self.root
+        ceilings_tree(R, ceiling={rel: n + 5 for rel, n in CEILING_COUNTS})
+        append(os.path.join(R, CEILINGS), "# a comment after the first entry is dropped\n")
+        write(os.path.join(R, "beta/references/new.md"), "one two\n")
+        result = run(CP, "--ceilings", R)
+        at_size = (*CEILING_COUNTS[:4], (NOTES_REF, 3), ("beta/references/new.md", 2), (DOTTED_REF, 2))
+        want = "# ceilings\n\n   # indented comment\n" + "".join(f"{n} {rel}\n" for rel, n in at_size)
+        self.assertEqual((result.rc, result.out), (0, want))
+        write(os.path.join(R, CEILINGS), result.out)
+        self.expect("the printed register is one the check passes", 0, "ok: every one of the 7 prompt files")
+        for rel, n in at_size:
+            with self.subTest(rel=rel):
+                write(os.path.join(R, CEILINGS), result.out)
+                append(os.path.join(R, rel), "over\n")
+                self.expect("...and it is tight: one word more is refused", 1, f"FAIL: {rel}: {n + 1} words, over its ceiling of {n}")
+
+    def test_the_register_at_size_without_a_register(self) -> None:
+        os.remove(os.path.join(self.root, CEILINGS))
+        result = run(CP, "--ceilings", self.root)
+        self.assertEqual((result.rc, result.out), (0, "".join(f"{n} {rel}\n" for rel, n in CEILING_COUNTS)))
+
+    @unittest.skipIf(WINDOWS, NO_NAMES)
+    def test_the_register_at_size_refuses_an_unspellable_path(self) -> None:
+        write(os.path.join(self.root, " alpha", "references", "notes.md"), "one two three\n")
+        result = run(CP, "--ceilings", self.root)
+        self.check("a path no register line could spell is refused by name", 1, result,
+                   "check-prompts: ' alpha/references/notes.md': a prompt file whose path opens with a blank")
+        self.lacks("...and no register is printed", "alpha/SKILL.md", result)
+
+    def test_the_register_at_size_usage(self) -> None:
+        for argv in (("--ceilings", self.root, self.root), ("--ceilings", "-x")):
+            with self.subTest(argv=argv):
+                self.check("a second root or an option is a usage error", 2, run(CP, *argv),
+                           "usage: check-prompts.sh --ceilings [root]")
+
     # The real register over the real files: today's sizes are within it, and the file it holds
     # first, ship-pr's prompt, fails one word past its ceiling whatever trims have landed since.
     def test_the_real_register(self) -> None:
@@ -2146,6 +2185,21 @@ class ThisCheckoutTest(Case):
     # The register is pinned here: deleting it would otherwise lift every ceiling in silence (#1479).
     def test_this_checkouts_prompts_are_within_their_ceilings(self) -> None:
         self.expect("this checkout holds its prompts to word ceilings", 0, f"within its word ceiling in {CEILINGS}", CP)
+
+    # --ceilings over this checkout (#1553): the same files in the same order as the register, none
+    # above its line, and the register's header kept, so the printed file is the register at size.
+    def test_this_checkouts_register_at_size(self) -> None:
+        result = run(CP, "--ceilings")
+        self.assertEqual(result.rc, 0, result.out)
+        register = records(read(os.path.join(SRC, CEILINGS)))
+        printed = records(result.out)
+        entry = re.compile(r"[ \t]*([0-9]+)[ \t]+(.*)")
+        held = [(m.group(2), int(m.group(1))) for m in map(entry.fullmatch, register) if m]
+        sized = [(m.group(2), int(m.group(1))) for m in map(entry.fullmatch, printed) if m]
+        self.assertEqual([rel for rel, _ in sized], [rel for rel, _ in held])
+        for (rel, have), (_, ceiling) in zip(sized, held):
+            self.assertLessEqual(have, ceiling, rel)
+        self.assertEqual(printed[:len(printed) - len(sized)], register[:len(register) - len(held)])
 
 
 if __name__ == "__main__":

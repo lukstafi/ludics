@@ -9,6 +9,8 @@ with no verdict at all, which ``pr-review.sh merge`` refuses as ABSENT.
     check-prompts.sh --one <dir>   one prompt directory, frontmatter only: no index and no
                                    directory-name equality, since installed scheduler IDs may
                                    differ from prompt names
+    check-prompts.sh --ceilings [root]   no check: prints the word-ceiling register with each
+                                   line at its file's size today (ceilings.py, #1553)
 
 Exit 0 when everything passes, 1 otherwise, 2 on a usage error. Each verdict is a line on stdout,
 ``ok: …`` or ``FAIL: <file>: …``, and under GitHub Actions each failure is also an ``::error``

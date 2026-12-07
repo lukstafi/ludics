@@ -25,6 +25,22 @@ The boundary is a fail-closed allowlist. What this reads, and nothing else:
   A prompt file whose path opens with a blank or holds a line break has no line that could spell
   it, so it is refused by name, to be renamed.
 
+THE REGISTER AT SIZE (``check-prompts.sh --ceilings [root]``, #1553): ``register_at_size`` prints
+the register the first item's files need at their sizes today, so lowering lines after a trim is
+one command and its globs are this check's. It prints the register's opening lines up to its first
+entry (its comment and blank lines) verbatim, then one ``<words> <path>`` line per prompt file in
+``PATTERNS`` order, each pattern's matches byte-sorted: the order this register was made in. A
+line over its file's ceiling today prints the file's size, a raise for the diff to show (and the
+review checkpoint to quote, ``ceiling_raises`` below). A path no register line could spell, or a
+file that cannot be read, is refused by name with exit 1. Every entry and comment line after the
+first entry is dropped: the printed lines replace them.
+
+THE RAISES (``ceiling_raises``, read by the review checkpoint, ``fleetworker/wavereview.py``):
+given the register's text at two revisions, the entries the newer one holds higher than the older,
+and the entries the older lacks, each with both ceilings. A lowered or unchanged line is not one.
+It reads entry lines only, by ``ENTRY``, the first line of a path winning: a line this check
+refuses (malformed, a second for one path) is check-prompts's to refuse, not a raise.
+
 What it deliberately does not read: any other Markdown (the READMEs, ``issue-wave/templates/``,
 notes and docs); a section's size inside a file; whether a ceiling sits far above its file, which a
 trim leaves for the next PR that touches the line to lower. A root with no register at all carries
@@ -35,6 +51,7 @@ cannot be read, is refused.
 
 import os
 import re
+from dataclasses import dataclass
 
 from ludics.checkprompts.bytes_view import WS, WS_CLASS, records
 from ludics.checkprompts.links import PROMPT_FILE_GLOBS
@@ -53,6 +70,56 @@ def words(text: str) -> int:
     return sum(1 for _ in WORD.finditer(text))
 
 
+def ceilings_of(text: str) -> dict[str, int]:
+    """The register's entries, path to ceiling: the first ``ENTRY`` line of each path, nothing else."""
+    found: dict[str, int] = {}
+    for line in records(text):
+        m = ENTRY.fullmatch(line)
+        if m is not None:
+            found.setdefault(m.group(2), int(m.group(1)))
+    return found
+
+
+@dataclass(frozen=True)
+class Raise:
+    path: str
+    old: int | None  # None: the older register has no line for the path
+    new: int
+
+
+def ceiling_raises(older: str, newer: str) -> list[Raise]:
+    """The header's THE RAISES: each entry of ``newer`` above ``older``'s, or new in it, in ``newer``'s order."""
+    before = ceilings_of(older)
+    return [Raise(rel, before.get(rel), n) for rel, n in ceilings_of(newer).items()
+            if rel not in before or n > before[rel]]
+
+
+def prompt_files(tree: Tree) -> list[str]:
+    """``PATTERNS``' regular files in pattern order, each pattern's matches byte-sorted, in the
+    repository's ``/`` spelling (a native Windows Python globs with backslashes)."""
+    return list(dict.fromkeys(rel.replace(os.sep, "/") for rel in tree.files(*PATTERNS)))
+
+
+def register_at_size(tree: Tree) -> tuple[list[str], list[str]]:
+    """The header's THE REGISTER AT SIZE: the lines to print and the refusals, byte strings."""
+    text = tree.read(CEILINGS) if tree.is_file(CEILINGS) else None
+    lines: list[str] = []
+    for line in records(text or ""):
+        if not SKIPPED.fullmatch(line):
+            break
+        lines.append(line)
+    refused: list[str] = []
+    for rel in prompt_files(tree):
+        body = tree.read(rel)
+        if rel[:1] in WS or "\n" in rel:
+            refused.append(f"'{rel}': a prompt file whose path opens with a blank or holds a line break has no register line; rename it")
+        elif body is None:
+            refused.append(f"'{rel}': cannot be read to count its words")
+        else:
+            lines.append(f"{words(body)} {rel}")
+    return lines, refused
+
+
 def check_ceilings(report: Report, tree: Tree) -> None:
     if not os.path.lexists(tree.path(CEILINGS)):
         return
@@ -60,8 +127,7 @@ def check_ceilings(report: Report, tree: Tree) -> None:
     if text is None:
         report.ko(CEILINGS, "is not a regular file that can be read: it holds the skill files' word ceilings")
         return
-    # Repository spelling: a native Windows Python globs with backslashes, the register uses `/`.
-    files = sorted({rel.replace(os.sep, "/") for rel in tree.files(*PATTERNS)})
+    files = sorted(prompt_files(tree))
     known = set(files)
     ceiling: dict[str, int] = {}
     bad = False

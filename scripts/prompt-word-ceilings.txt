@@ -4,8 +4,10 @@
 # */SKILL.md, routines/*/SKILL.md, */references/*.md and routines/*/references/*.md (dotted
 # reference files too) needs one, and a file over its ceiling fails check-prompts.
 #
-# A PR may lower a line. Raising one shows in the diff: cut or move words first, and say why in
-# the PR when that is not enough. The ceilings started at each file's size on #1479's base.
+# A PR may lower a line. Raising one shows in the diff, and the review checkpoint quotes it: cut
+# or move words first, and say why in the PR when that is not enough. The ceilings started at each
+# file's size on #1479's base. `scripts/check-prompts.sh --ceilings` prints this file with every
+# line at its file's size today; write it to another file and move that over this one.
 974 after-merge/SKILL.md
 13449 issue-wave/SKILL.md
 15861 ship-pr/SKILL.md
