@@ -27,8 +27,11 @@ outside it prints ``invalid: <value> (<why>)`` and is not used, a key the row la
 
 Beside the keys, the row's far-side worktrees, its structured ``placements`` (boardstore's THE
 PLACEMENTS, ludics#1558), are printed one ``- placement: <box> <path>`` line each (``- placements:
-none`` for none or no member), each part JSON-quoted when it is not printable text; never read. A
-row's old ``farside`` text prints with the row's other keys, unread.
+none`` for none or no member), then its UNCONFIRMED hold one ``- unconfirmed: <box> <path>`` line
+each and one ``- the hold:`` line carrying farside-close's ``recovery_hint`` (a pending CLI row is
+left intact until its launch or cancel); each part JSON-quoted when it is not printable text; never
+read. A row's old ``farside`` text prints with the
+row's other keys, unread.
 
 THE STATE WORDS, the one vocabulary of a row's state (``board set`` warns on any other first word and
 on a ``status`` key; ``board check`` reads done-ness by them). A state's first word, compared
@@ -80,7 +83,7 @@ from typing import Any, cast
 
 from ludics import bgrun, cli, proc
 from ludics.fleetworker.config import Config
-from ludics.fleetworker.boardstore import NO_BOARD_EXIT, placements_of
+from ludics.fleetworker.boardstore import NO_BOARD_EXIT, placements_of, unconfirmed_of
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.transport import (
     BG_RUN_TAG,
@@ -271,12 +274,19 @@ def row_of(doc: dict[str, Any], task: str) -> dict[str, Any] | None:
     return None
 
 
-def placement_lines(row: dict[str, Any]) -> list[str]:
-    """The row's placements as printed (the header): one line each, never read back."""
+def placement_lines(row: dict[str, Any], fields: dict[str, str]) -> list[str]:
+    """The row's placements and its UNCONFIRMED hold as printed (the header): one line each, never read back."""
+    from ludics.fleetworker.farsideclose import recovery_hint  # farsideclose imports this module
+
     def part(text: str) -> str:
         return text if text.isprintable() else json.dumps(text)
     placed = placements_of(row)
-    return [f"- placement: {part(box)} {part(path)}" for box, path in placed] or ["- placements: none"]
+    held = unconfirmed_of(row)
+    out = [f"- placement: {part(box)} {part(path)}" for box, path in placed] or ["- placements: none"]
+    out += [f"- unconfirmed: {part(box)} {part(path)}" for box, path in held]
+    if held:
+        out.append(f"- the hold: farside-close keeps every placement of this row until it is reconciled: {recovery_hint(fields)}")
+    return out
 
 
 def checked(fields: dict[str, str]) -> tuple[dict[str, str], list[str]]:
@@ -525,7 +535,7 @@ def cmd_takeover(cfg: Config, args: list[str]) -> int:
         "",
         "### Board keys",
         *key_lines,
-        *placement_lines(row),
+        *placement_lines(row, fields),
         "",
         f"### Worktree ({keys.get('worktree', 'missing')})",
         *worktree_lines(cfg, keys),

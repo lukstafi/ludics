@@ -272,6 +272,27 @@ class Store(StoreCase):
         self.assertIn("| t1 | wk | 0 | 0 | 0 | rog:/a b<br>win:C:/x |", out)
         self.assertIn("| t2 | w2 | 0 | 0 | 0 |  |", out)
 
+    def test_the_view_marks_each_pair_the_unconfirmed_hold_names(self) -> None:
+        """THE PLACEMENTS' UNCONFIRMED in the view (post-wave t1558): a held pair is led by ``(unconfirmed)``
+        (a confirmed path ending in that text stays told apart), a confirmed one is not, and a pair held but
+        not placed (a hand-edited board) is shown, not hidden."""
+        self.set("t1", ("worker", "wk"), ("placements", '[{"box": "far", "path": "/w/wt (unconfirmed)"}]'),
+                 ("unconfirmed_placements", '[{"box": "gpu", "path": "/w/leg"}, {"box": "tuf", "path": "/w/t"}]'))
+        self.assertEqual(self.set("t1", ("confirmed_placements", '[{"box": "tuf", "path": "/w/t"}]'))[0], 0)
+        rc, out, _ = self.call("show", {"wave": "w"})
+        self.assertEqual(rc, 0)
+        self.assertIn("| t1 | wk | 0 | 0 | 0 | far:/w/wt (unconfirmed)<br>(unconfirmed) gpu:/w/leg<br>tuf:/w/t |", out)
+        path = os.path.join(self.root, "boards", "w.json")
+        with open(path, encoding="utf-8") as f:
+            doc = json.load(f)
+        doc["tasks"][0].pop("placements")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(doc, f)
+        rc, out, _ = self.call("show", {"wave": "w"})
+        self.assertEqual(rc, 0)
+        self.assertIn("| task | worker | interventions | routine_answers | relaunches | placements |", out)
+        self.assertIn("| t1 | wk | 0 | 0 | 0 | (unconfirmed) gpu:/w/leg |", out)
+
     def test_the_one_emitter_writes_the_pair_the_store_reads_back(self) -> None:
         """board.placements_field: THE PLACEMENTS' one near-side emitter (prep and launch), its pairs through
         the store's own constructor, so what it writes the store reads back as given."""

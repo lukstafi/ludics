@@ -179,7 +179,7 @@ prep reserves its legs before it writes the row (it stops otherwise), so it reco
 placements. A row with an ``unconfirmed`` pair needs reconciliation: farside-close keeps its every
 placement before asking any box, naming the step (the coordinator reads the registry and the
 worker's assignments, then states the row's list with ``replace_placements=``, which clears the
-hold). No placement is ever encoded in a string again: those four pairs are the one text form,
+hold). The view leads each held pair with ``(unconfirmed)``, and ``board takeover`` prints the hold. No placement is ever encoded in a string again: those four pairs are the one text form,
 decoded here.
 
 How rows written before ludics#1558 read: their far-side worktrees were one ``farside`` field,
@@ -537,8 +537,10 @@ def render(doc: Doc) -> str:
         for key in cast(dict[str, str], row["fields"]):
             if key not in columns:
                 columns.append(key)
-    # THE PLACEMENTS (the header), shown as one ``box:path`` a line: a view, never read back.
-    placed = any("placements" in row for row in tasks)
+    # THE PLACEMENTS (the header), shown as one ``box:path`` a line, a pair the UNCONFIRMED hold names
+    # led by ``(unconfirmed) `` (a path may end in any text; one held but not placed is shown too):
+    # a view, never read back.
+    placed = any("placements" in row or "unconfirmed" in row for row in tasks)
     if tasks:
         out.append("| " + " | ".join(["task", *columns, *(["placements"] if placed else [])]) + " |")
         out.append("|" + " --- |" * (len(columns) + 1 + placed))
@@ -546,7 +548,11 @@ def render(doc: Doc) -> str:
             fields = cast(dict[str, str], row["fields"])
             cells = [cell(row["task"]), *(cell(fields.get(key, "")) for key in columns)]
             if placed:
-                cells.append(cell("\n".join(f"{box}:{path}" for box, path in placements_of(row))))
+                held = unconfirmed_of(row)
+                pairs = placements_of(row)
+                shown = [*pairs, *(pair for pair in held if pair not in pairs)]
+                cells.append(cell("\n".join(("(unconfirmed) " if (box, path) in held else "") + f"{box}:{path}"
+                                             for box, path in shown)))
             out.append("| " + " | ".join(cells) + " |")
     else:
         out.append("(no tasks)")
