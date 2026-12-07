@@ -40,8 +40,7 @@ class IdleLeg(unittest.TestCase):
         self.worktree = os.path.join(self.top, "wt")
         self.runs = os.path.join(self.top, "runs")
         os.makedirs(os.path.join(self.worktree, "sub"))
-        os.makedirs(os.path.join(self.runs, "run-9"))
-        self.env = {"BG_RUN_DIR": os.path.join(self.runs, "run-9")}
+        os.makedirs(os.path.join(self.runs, "run-9"))  # a run of the worker's that is no leg's
 
     def records(self, **leg: Any) -> list[dict[str, Any]]:
         return [record("w-t1-home-iterate", "home", self.worktree), record(LEG, "far", "/far/wt", **leg)]
@@ -55,10 +54,9 @@ class IdleLeg(unittest.TestCase):
             f.write(request + "\n")
         return path
 
-    def lines(self, records: list[dict[str, Any]], env: dict[str, str] | None = None, cwd: str = "",
+    def lines(self, records: list[dict[str, Any]], parent: str = "", cwd: str = "",
               bg_run: str = BG_RUN, budget: float = idleleg.BUDGET) -> list[str]:
-        return idleleg.lines("home", records, self.env if env is None else env, bg_run, budget,
-                             cwd=cwd or self.worktree)
+        return idleleg.lines("home", records, parent or self.runs, bg_run, budget, cwd=cwd or self.worktree)
 
     def finished(self, status: int = 0, at: float | None = None) -> str:
         """A run of the leg that ended with ``status``, started at ``at`` (its pid file's time)."""
@@ -94,11 +92,13 @@ class IdleLeg(unittest.TestCase):
         self.run_dir("another-request")
         lines = self.lines(self.records())
         self.assertEqual(len(lines), 1, lines)
-        self.assertIn(f"EXECUTION SLOT home: your standing leg {LEG} on far is idle", lines[0])
-        self.assertIn(f"no run of it under {self.runs} may still hold it", lines[0])
-        self.assertIn("a batch whose source is already pushed can run there instead, as an `execution leg` at that SHA",
+        self.assertIn(f"EXECUTION SLOT home: your standing leg {LEG} on far appears idle from its recorded runs",
                       lines[0])
-        self.assertIn("far's own slots are not read from here", lines[0])
+        self.assertIn(f"no run of yours under {self.runs} appears to hold it; advice, not a check of far", lines[0])
+        self.assertIn("a batch whose source is already pushed may run there as an `execution leg` at that SHA",
+                      lines[0])
+        self.assertNotIn("may still", lines[0])
+        self.assertEqual(self.lines(self.records(), parent=self.runs + "/"), lines, "the parent as spelled with a /")
         self.assertEqual(self.lines(self.records(), cwd=os.path.join(self.worktree, "sub")), lines,
                          "a batch in a subdirectory of the worktree is the worker's too")
 
@@ -186,7 +186,7 @@ class IdleLeg(unittest.TestCase):
         names = mock.Mock(wraps=idleleg.names)
         with mock.patch.object(idleleg.time, "monotonic", side_effect=[0.0, 2.0] + [2.0] * 20), \
                 mock.patch.object(idleleg, "names", names):
-            self.assertIs(idleleg.busy(self.runs, self.env["BG_RUN_DIR"], frozenset({LEG}), missing, 1.0), True,
+            self.assertIs(idleleg.busy(self.runs, frozenset({LEG}), missing, 1.0), True,
                           "a budget spent mid-scan: busy (a fake clock)")
         self.assertLessEqual(names.call_count, 1, "and the scan stopped there, its other directories unread")
         for name in ("hand-a", "hand-b", "hand-c", "hand-d"):
@@ -251,115 +251,73 @@ class IdleLeg(unittest.TestCase):
         concluded = [*self.records(), record("m-1", "far", "/far/m", kind="measurement", standing=False, state="concluded")]
         self.assertEqual(len(self.lines(concluded)), 1)
 
-    def test_without_its_run_directory_the_batch_cannot_tell(self) -> None:
-        for env in ({}, {"BG_RUN_DIR": ""}, {"BG_RUN_DIR": "runs/run-9"},
-                    {"BG_RUN_DIR": os.path.join(self.top, "missing", "run-1")}):
-            with self.subTest(env=env):
-                self.assertEqual(self.lines(self.records(), env=env), [])
+    def test_without_a_readable_runs_parent_it_cannot_tell(self) -> None:
+        for parent in ("runs", os.path.join(self.top, "missing")):
+            with self.subTest(parent=parent):
+                self.assertEqual(self.lines(self.records(), parent=parent), [])
 
 
-class SlotWait(unittest.TestCase):
-    """The line comes once, right after the wait's own, and only when the batch waits."""
+class Query(unittest.TestCase):
+    """``execution slot --idle-leg <runs parent>``: a query apart from any wait, and the wait's one
+    fixed sentence pointing at it."""
 
     def setUp(self) -> None:
         self.dir = tempfile.mkdtemp(prefix="ludics-idleleg-slot.")
         self.addCleanup(shutil.rmtree, self.dir)
+        self.cfg = load_config("/x/issue-wave/scripts/fleet-worker.sh",
+                               {"FLEET_LOCAL_BOX": "testbox", "FLEET_BOXES": "testbox", "FLEET_SLOT_STATE": self.dir},
+                               host="testbox")
 
-    def take(self, wait: int, elsewhere: mock.Mock) -> str:
-        err = io.StringIO()
-        with mock.patch.object(slot, "run_command", mock.Mock(side_effect=cli.Exit(0))), \
-                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err), self.assertRaises(cli.Exit):
-            slot.take_slot("testbox", self.dir, 1, 0, True, wait, None, ["make"], None, elsewhere=elsewhere)
-        return err.getvalue()
+    def refused(self, args: list[str]) -> str:
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(cli.Exit) as caught:
+            slot.parse_slot(args)
+        self.assertEqual(caught.exception.rc, 2)
+        return caught.exception.message
 
-    def test_said_after_the_wait_line_once(self) -> None:
+    def test_the_query_takes_one_absolute_directory(self) -> None:
+        self.assertEqual(slot.parse_slot(["--idle-leg", "/runs"]).idle_leg, "/runs")
+        for args in (["--idle-leg"], ["--idle-leg", "runs"], ["--idle-leg", "/runs", "x"],
+                     ["--cpu", "--idle-leg", "/runs"]):
+            with self.subTest(args=args):
+                self.assertIn("--idle-leg takes one word", self.refused(args))
+        self.assertIn("--idle-leg <runs parent>", slot.SLOT_USAGE)
+
+    def query(self, read: object, found: list[str]) -> tuple[int, str, mock.Mock]:
+        lines = mock.Mock(return_value=found)
+        take = mock.Mock(side_effect=AssertionError("a slot was taken"))
+        out = io.StringIO()
+        with mock.patch.object(slot, "read_registry", return_value=read), mock.patch.object(slot, "registry_source"), \
+                mock.patch.object(slot, "take_slot", take), mock.patch.object(idleleg, "lines", lines), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            rc = slot.cmd_slot(self.cfg, ["--idle-leg", "/runs"])
+        return rc, out.getvalue(), lines
+
+    def test_the_query_answers_from_one_registry_read_and_takes_nothing(self) -> None:
+        read = [record("r", "testbox", "/wt")]
+        rc, out, lines = self.query(read, ["LEG LINE"])
+        self.assertEqual((rc, out), (0, "LEG LINE\n"))
+        self.assertEqual(lines.call_args.args, ("testbox", read, "/runs", "/x/issue-wave/scripts/bg-run.sh"))
+        rc, out, _ = self.query(read, [])
+        self.assertEqual(rc, 0)
+        self.assertIn("no standing leg of yours on another box appears idle from the runs under /runs", out)
+        rc, out, lines = self.query(slot.Unread(4, ("UNREACHABLE line",), "anchor down"), ["LEG LINE"])
+        self.assertEqual((rc, out), (4, "UNREACHABLE line\n"))
+        lines.assert_not_called()
+
+    def test_the_wait_points_at_the_query_and_looks_nothing_up(self) -> None:
         descriptor = os.open(os.path.join(self.dir, "slot.1"), os.O_CREAT | os.O_RDWR, 0o644)
         self.addCleanup(os.close, descriptor)
         fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        elsewhere = mock.Mock(return_value=["IDLE LEG LINE"])
-        err = self.take(2, elsewhere)
-        self.assertEqual(elsewhere.call_count, 1)
-        left = elsewhere.call_args.args[0]
-        self.assertTrue(0 < left <= 2, f"given the wait's time left, {left}")
-        self.assertEqual(err.count("IDLE LEG LINE"), 1)
-        self.assertLess(err.index("waiting up to 2s for an execution slot"), err.index("IDLE LEG LINE"))
-
-    def scheduled(self, released_at: float, lookup: float) -> tuple[list[float], bool]:
-        """``take_slot --wait 3`` on a fake clock: slot 1 frees at ``released_at`` and THE IDLE LEG's
-        lookup takes ``lookup`` seconds; the times slot 1 was tried, and whether the command ran."""
-        clock = [100.0]
-        path = os.path.join(self.dir, "slot.1")
-        os.close(os.open(path, os.O_CREAT | os.O_RDWR, 0o644))
-        slot1 = os.stat(path).st_ino
-        tries: list[float] = []
-
-        def flock(descriptor: int, operation: int) -> None:
-            if os.fstat(descriptor).st_ino != slot1:
-                return  # the waiting record's own file
-            if operation & fcntl.LOCK_UN:
-                return
-            tries.append(round(clock[0] - 100.0, 3))
-            if clock[0] - 100.0 < released_at:
-                raise BlockingIOError("held")
-
-        def sleep(seconds: float) -> None:
-            clock[0] += seconds
-
-        def elsewhere(left: float) -> list[str]:
-            clock[0] += lookup
-            return []
-
-        fake_time = mock.Mock(wraps=time)
-        fake_time.monotonic = lambda: clock[0]
-        fake_time.sleep = sleep
-        fake_fcntl = mock.Mock(wraps=fcntl)
-        fake_fcntl.flock = flock
-        fake_fcntl.LOCK_EX, fake_fcntl.LOCK_NB, fake_fcntl.LOCK_UN, fake_fcntl.LOCK_SH = (
-            fcntl.LOCK_EX, fcntl.LOCK_NB, fcntl.LOCK_UN, fcntl.LOCK_SH)
-        ran = mock.Mock(side_effect=cli.Exit(0))
-        with mock.patch.object(slot, "time", fake_time), mock.patch.object(slot, "fcntl", fake_fcntl), \
-                mock.patch.object(slot, "run_command", ran), mock.patch.object(slot, "waiting_holders", return_value=""), \
-                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()), \
-                self.assertRaises(cli.Exit):
-            slot.take_slot("testbox", self.dir, 1, 0, True, 3, None, ["make"], None, elsewhere=elsewhere)
-        return tries, ran.called
-
-    def test_the_lookup_moves_no_try_of_the_wait(self) -> None:
-        """THE SCHEDULE (the checkpoint's --wait 3 case): with a 0.5 s lookup the tries still fall at
-        0, 1, 2 and 3 s, so a slot freed at 3.25 s is refused as without it, and one freed at 2.9 s runs.
-        A lookup that spans whole seconds skips those tries and moves none after it."""
-        for lookup, want in ((0.0, [0.0, 1.0, 2.0, 3.0]), (0.5, [0.0, 1.0, 2.0, 3.0]), (2.4, [0.0, 3.0])):
-            with self.subTest(lookup=lookup):
-                tries, ran = self.scheduled(3.25, lookup)
-                self.assertEqual(tries, want)
-                self.assertFalse(ran, "the last try is at the deadline, before the release")
-                tries, ran = self.scheduled(2.9, lookup)
-                self.assertEqual(tries, want)
-                self.assertTrue(ran)
-        tries, ran = self.scheduled(3.25, 7.0)
-        self.assertEqual((tries, ran), ([0.0], False), "a lookup that overran the wait gets no try past it")
-
-    def test_not_judged_when_a_slot_is_free(self) -> None:
-        elsewhere = mock.Mock(return_value=["IDLE LEG LINE"])
-        self.assertNotIn("IDLE LEG LINE", self.take(2, elsewhere))
-        elsewhere.assert_not_called()
-
-    def test_cmd_slot_judges_its_own_registry_read(self) -> None:
-        cfg = load_config("/x/issue-wave/scripts/fleet-worker.sh",
-                          {"FLEET_LOCAL_BOX": "testbox", "FLEET_BOXES": "testbox", "FLEET_SLOT_STATE": self.dir},
-                          host="testbox")
-        read = [record("r", "testbox", "/wt")]
-        take = mock.Mock(side_effect=cli.Exit(0))
-        lines = mock.Mock(return_value=[])
-        with mock.patch.object(slot, "read_registry", return_value=read), mock.patch.object(slot, "registry_source"), \
-                mock.patch.object(slot, "take_slot", take), mock.patch.object(idleleg, "lines", lines), \
-                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-            with self.assertRaises(cli.Exit):
-                slot.cmd_slot(cfg, ["--cpu", "--", "make"])
-            lines.assert_not_called()  # judged only once the batch waits
-            take.call_args.kwargs["elsewhere"](3.0)
-        self.assertEqual(lines.call_args.args[:2], ("testbox", read))
-        self.assertEqual(lines.call_args.args[3:], ("/x/issue-wave/scripts/bg-run.sh", 3.0))
+        err = io.StringIO()
+        lines = mock.Mock(side_effect=AssertionError("a lookup ran in the wait"))
+        with mock.patch.object(slot, "run_command", mock.Mock(side_effect=cli.Exit(0))), \
+                mock.patch.object(idleleg, "lines", lines), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err), self.assertRaises(cli.Exit):
+            slot.take_slot("testbox", self.dir, 1, 0, True, 1, None, ["make"], None)
+        said = err.getvalue()
+        self.assertEqual(said.count(slot.IDLE_LEG_POINTER), 1)
+        self.assertLess(said.index("waiting up to 1s for an execution slot"), said.index(slot.IDLE_LEG_POINTER))
+        self.assertIn("`execution slot --idle-leg <your runs parent>`", slot.IDLE_LEG_POINTER)
 
 
 if __name__ == "__main__":

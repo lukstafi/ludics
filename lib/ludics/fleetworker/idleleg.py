@@ -1,12 +1,15 @@
-"""THE IDLE LEG (ludics#1544): the line ``execution slot`` says when it starts to wait on a full box,
-naming the batch's worker's own standing leg on another box when no run of the worker's holds it.
+"""THE IDLE LEG (ludics#1544): ``execution slot --idle-leg <runs parent>``, a query that names the
+caller's worker's standing leg on another box when no run of the worker's appears to hold it.
 
 In wave-20261205-ludics a one-minute batch waited over 12 minutes for one of mac-studio's six slots,
 while its worker's standing reservation on macbook-pro sat idle; run there as a leg, it took about
-two. The slot is what knows the home box is full, so it names the idle leg in the wait's own
-announcement, where the worker reads it. It changes nothing else: the batch waits as before.
+two. A batch waiting for a slot says, in one fixed sentence of the wait's line (slot.py's
+``IDLE_LEG_POINTER``), that this query exists; the worker runs it from its worktree. The query runs
+apart from any slot wait, so no lookup moves a try or changes which batch gets a slot (the
+wave-20261206-ludics decision on ludics#1544). It takes nothing.
 
-THE LINE IS ADVICE, and that is its boundary. The worker decides whether to move a batch (the
+THE ANSWER IS ADVICE, and that is its boundary: "appears idle from its recorded runs", never a
+claim that the far worktree is free. The worker decides whether to move a batch (the
 brief's *Running tests* says which batches may move at all), and a wrong "idle" costs one leg that
 waits for a slot on the leg box, or that the far worktree's lock refuses at once (leg.py: one leg at
 a time holds a worktree, a second is refused, never queued). So it is fail-closed where it reads, and
@@ -14,10 +17,10 @@ does not chase every way a leg could hold its box unseen; those are listed below
 
 WHAT IT READS, a fail-closed allowlist; anything outside it names no leg:
 
-- The registry read the slot made anyway (no second read). The batch's OWN records are the
+- One registry read. The caller's OWN records are the
   outstanding ones (state not ``concluded``) that are standing (``request.standing`` exactly
   ``true``), of kind correctness, with this box as both execution host and agent host, whose
-  top-level ``checkout`` is an absolute path that, resolved, is the batch's working directory or
+  top-level ``checkout`` is an absolute path that, resolved, is the caller's working directory or
   an ancestor of it. They must agree on one wave and one worker. A LEG is an outstanding record of
   that wave and worker, standing, of kind correctness, with this box as agent host, another box as
   execution host, and an absolute top-level ``checkout`` (the far worktree leg.py binds its runs to),
@@ -26,9 +29,9 @@ WHAT IT READS, a fail-closed allowlist; anything outside it names no leg:
   it: neither is named. The leg's IDS are its own and those of every other outstanding standing
   record on the same execution host with the same checkout (trailing separators dropped, as the
   worktree lock reads it), whose runs take the same worktree lock.
-- Whether a leg is busy, read from the run directories beside the batch's own: the parent of
-  ``BG_RUN_DIR`` (bg-run.sh's, set for the slot's ``--bg`` form, under the one parent the brief
-  gives every run), absolute. A RUN OF THE LEG is a directory there, not the batch's own, whose
+- Whether a leg is busy, read from the run directories under the RUNS PARENT the query is given
+  (absolute: the one parent the brief gives every run of the worker's). A RUN OF THE LEG is a
+  directory there whose
   ``request`` file (bg-run.sh's, written by ``execution leg``) is a regular file holding exactly one
   of the leg's ids and a newline. Its ``rc`` file (bg-run.sh's layout: published whole, by rename),
   a regular file of one decimal line, says it is over; with none, or a malformed one, it is asked
@@ -38,22 +41,20 @@ WHAT IT READS, a fail-closed allowlist; anything outside it names no leg:
   ``rc`` of 128 or more: a leg killed or stopped before its far stop answered), DIED or STOPPED may
   have left its runner going on the box (leg.py: only a stop that reaches the far side ends it), so
   it keeps the leg busy until a run of the leg STARTED LATER -- its ``pid`` file newer -- ended
-  ``rc=0``: that run held the same worktree's lock to its end. Any other ``rc`` ends a run. A batch
-  with no ``BG_RUN_DIR``, or a parent that cannot be listed, names no leg: it cannot tell.
-- Its BUDGET: the slot gives it the wait's time left, at most ``BUDGET`` seconds. The grouping of
-  the records, the scan of the parent and every directory's judgement run inside it, the clock read
-  between them and right before each probe; a budget spent by then makes the leg busy, and one
-  already spent names nothing. The slot's tries keep their own schedule from the wait's start
-  (slot.py's THE SCHEDULE), so the lookup moves none of them.
+  ``rc=0`` (a heuristic on local file times, not a proof the far run ended). Any other ``rc``
+  ends a run. A parent that cannot be listed names no leg: it cannot tell.
+- Its BUDGET: at most ``BUDGET`` seconds for the grouping, the scan and the probes, the clock read
+  between them and right before each probe; a run not judged by then makes its leg busy.
 
-WHAT IT DOES NOT SEE, by the boundary above: the leg box's own slots (a far read at every wait; the
-leg waits there under its own ``--wait``, and the line says so); a leg run that has published its
+WHAT IT DOES NOT SEE, by the boundary above: the leg box's own slots (that is a far read; the
+leg waits there under its own ``--wait``, and the answer says so); a leg run that has published its
 pid but not yet its ``request`` (the moment before ``execution leg`` reads the registry), or that
 never writes one (a leg wrapped in a shell, whose pid is not bg-run.sh's ``cpid``, or one whose
 write failed), or that runs under another parent or outside bg-run.sh -- each reads as no run;
 two legs of one worktree racing (a run started before a later clean one that took the lock only
-after it ended), which the one-leg-at-a-time brief does not make; a run's log; and any
-non-standing record.
+after it ended), which the one-leg-at-a-time brief does not make, or a wall-clock step between two
+runs; checkout spellings only the far side's ``canon`` unites (``/far/./wt``, a symlinked ancestor);
+a run's log; and any non-standing record.
 """
 
 import os
@@ -62,7 +63,7 @@ import shlex
 import stat
 import subprocess
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from typing import Any
 
 from ludics import bgrun
@@ -169,7 +170,7 @@ def asked(bg_run: str, run_dir: str, timeout: float) -> bgrun.Verdict | None:
     return bgrun.parse(said[0], done.returncode) if len(said) == 1 else None
 
 
-def busy(parent: str, own: str, ids: frozenset[str], bg_run: str, until: float) -> bool | None:
+def busy(parent: str, ids: frozenset[str], bg_run: str, until: float) -> bool | None:
     """Whether a run of the leg (``ids``) under ``parent`` may hold it (the header's rule), judged by
     ``until`` (``time.monotonic()``); None when the parent cannot be listed."""
     runs: list[str] = []
@@ -178,7 +179,7 @@ def busy(parent: str, own: str, ids: frozenset[str], bg_run: str, until: float) 
             for entry in entries:
                 if time.monotonic() >= until:
                     return True  # the scan itself spent the budget
-                if entry.is_dir(follow_symlinks=False) and entry.path != own and names(entry.path, ids):
+                if entry.is_dir(follow_symlinks=False) and names(entry.path, ids):
                     runs.append(entry.path)
     except OSError:
         return None
@@ -210,22 +211,18 @@ def busy(parent: str, own: str, ids: frozenset[str], bg_run: str, until: float) 
     return any(not any(later > when for later in clean) for when in unsettled)
 
 
-def lines(box: str, records: Sequence[dict[str, Any]], env: Mapping[str, str], bg_run: str,
+def lines(box: str, records: Sequence[dict[str, Any]], parent: str, bg_run: str,
           budget: float = BUDGET, cwd: str | None = None) -> list[str]:
-    """THE IDLE LEG's lines for a batch starting to wait on ``box``: one per idle leg, or none, judged
-    within ``budget`` seconds (at most ``BUDGET``)."""
-    if budget <= 0:
-        return []  # no time left to judge anything
-    until = time.monotonic() + min(budget, BUDGET)
-    run_dir = env.get("BG_RUN_DIR", "")
-    if not run_dir or not os.path.isabs(run_dir):
+    """THE IDLE LEG's answer for a caller on ``box`` whose runs are under ``parent``: one line per leg
+    that appears idle, or none, judged within ``budget`` seconds (at most ``BUDGET``)."""
+    if budget <= 0 or not os.path.isabs(parent):
         return []
+    until = time.monotonic() + min(budget, BUDGET)
     try:
         here = os.path.realpath(os.getcwd() if cwd is None else cwd)
     except OSError:
         return []
-    own = os.path.normpath(run_dir)
-    parent = os.path.dirname(own)
+    parent = os.path.normpath(parent)
     found = legs(box, records, here)
     if time.monotonic() >= until:
         return []  # the grouping spent the budget
@@ -234,10 +231,10 @@ def lines(box: str, records: Sequence[dict[str, Any]], env: Mapping[str, str], b
         if time.monotonic() >= until:
             break  # no leg is named unjudged
         request, host = str(leg["request_id"]), str(field(leg, "request", "execution_host"))
-        if busy(parent, own, ids, bg_run, until) is not False:
+        if busy(parent, ids, bg_run, until) is not False:
             continue
-        out.append(f"EXECUTION SLOT {box}: your standing leg {request} on {host} is idle (no run of it under"
-                   f" {shlex.quote(parent)} may still hold it): a batch whose source is already pushed can run"
-                   f" there instead, as an `execution leg` at that SHA; {host}'s own slots are not read from here,"
-                   " and the leg waits for one there under its own --wait")
+        out.append(f"EXECUTION SLOT {box}: your standing leg {request} on {host} appears idle from its recorded"
+                   f" runs (no run of yours under {shlex.quote(parent)} appears to hold it; advice, not a check of"
+                   f" {host}): a batch whose source is already pushed may run there as an `execution leg` at that"
+                   f" SHA, where it waits for {host}'s own slot under its own --wait")
     return out

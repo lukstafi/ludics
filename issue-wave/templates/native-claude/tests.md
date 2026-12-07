@@ -16,13 +16,14 @@ fit?" judgment to make:
 
 `--cpu` goes before the `--` for a batch that holds no GPU; drop it for one that does.
 `--wait 1800`: several workers share the box's slots, so wait for one instead of failing.
-A batch still queued has `waiting up to` and no `held for:` in its log, which names your standing
-leg on another box when no run of yours holds it (advice: the leg may still wait there). Only a
-batch that is safe to interrupt and rerun (tests or lint that write nothing outside scratch) and
-whose exact source is already pushed may move: `bg-run.sh stop <dir>`, then by its answer:
-`STOPPED` means relaunch it as the leg at that SHA; `NOT RUNNING: rc=...` means it finished, so use
-that result and move nothing; any other answer leaves it where it is. Any other batch, including
-one that gates uncommitted edits, stays here.
+A batch still queued has `waiting up to` and no `held for:` in its log. Then, from the worktree,
+`~/.claude/skills/issue-wave/scripts/fleet-worker.sh execution slot --idle-leg "@@SCR@@/runs"`
+names your standing leg on another box when no run of yours appears to hold it: advice, not a check
+of that box. Only a batch that is safe to interrupt and rerun (tests or lint that write nothing
+outside scratch) and whose exact source is already pushed may move: run `bg-run.sh stop <dir>`,
+then `bg-run.sh wait <dir>`. Relaunch it as the leg at that SHA only when both read `STOPPED`; on
+`NOT RUNNING: rc=...` it finished, so use that result; on anything else leave it where it is. Any
+other batch, including one that gates uncommitted edits, stays here.
 `--wait-window` waits out a coordinator's measurement window on the box inside the batch: keep
 re-issuing the wait. The command after `--` is exec'd, so a shell builtin goes as `sh -c '...'`.
 **Never pipe a suite**, inside that `sh -c` or anywhere: `rc=` is then the pipe's last stage, and a

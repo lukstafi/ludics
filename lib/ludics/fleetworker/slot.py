@@ -64,9 +64,10 @@ brief:
   included. The boundary: the reservation is read once, at the batch's start, as the measurement
   check is; a batch that already held the highest slot when the reservation was taken keeps it
   until it ends, and the loop's batch is refused meanwhile.
-- THE IDLE LEG (ludics#1544, ``idleleg.py``): a batch that starts to wait for a slot says, after the
-  wait's line, each standing leg of its own worker's on another box that no run beside its own
-  bg-run.sh directory holds, as a place it could run instead; the leg box's own slots are not read.
+- THE IDLE LEG (ludics#1544, ``idleleg.py``): ``execution slot --idle-leg <runs parent>``, a query
+  that takes nothing, reads the registry and names each standing leg of the caller's worker on
+  another box that no run of the worker's under that parent appears to hold: advice for a batch
+  queued here. The wait's line points at it in one fixed sentence; no lookup runs in the wait.
 - THE GUARD (ludics-lite#317): a logind ``block`` inhibitor on sleep:idle, held by a HELPER beside
   the command (systemd-inhibit closes the descriptors of the process it runs, SIGTERMs it, and
   rewrites its exit status, so it must never wrap the batch), alive for as long as anything in the
@@ -890,12 +891,10 @@ def waiting_holders(directory: str, order: Sequence[int]) -> str:
 
 def take_slot(box: str, directory: str, cap: int, tokens: int, cpu: bool, wait: int, inhibitor: Guard | None,
               command: Sequence[str], bound: int | None, waiting: "WaitingRecord | None" = None,
-              release: Callable[[], None] = lambda: None, reservation: "Reservation | None" = None,
-              elsewhere: Callable[[float], Sequence[str]] = lambda _left: ()) -> NoReturn:
+              release: Callable[[], None] = lambda: None, reservation: "Reservation | None" = None) -> NoReturn:
     """Wait up to ``wait`` seconds for a slot (a GPU token unless ``cpu``), then run the command in it;
     from the first pass that finds none free, under a WaitingRecord (``waiting``, when the window
-    wait already keeps one), having said where else the batch could run (``elsewhere``, THE IDLE
-    LEG, given the wait's seconds left), its tries on THE SCHEDULE."""
+    wait already keeps one)."""
     # The candidate slots, in the order this batch tries them (THE GPU TOKENS).
     order: Sequence[int]
     if not tokens:
@@ -907,28 +906,7 @@ def take_slot(box: str, directory: str, cap: int, tokens: int, cpu: bool, wait: 
     if reservation is not None:
         # THE RESERVED SLOT: the reservation's batch takes its slot alone, every other batch the rest.
         order = [reservation.index] if reservation.mine else [i for i in order if i != reservation.index]
-    def refuse() -> NoReturn:
-        if waiting is not None:
-            waiting.done()
-        release()
-        if reservation is not None and reservation.mine:
-            cli.say(f"{SLOT_PREFIX} REFUSED {box}: slot {reservation.index} of {cap}, reserved by {reservation.holder},"
-                    f" busy after {wait}s")
-        elif reservation is not None and not (tokens and not cpu):
-            cli.say(f"{SLOT_PREFIX} REFUSED {box}: all {cap - 1} run-time correctness slots busy after {wait}s"
-                    f" (slot {reservation.index} of {cap} is reserved for the integration loop by {reservation.holder})")
-        elif tokens and not cpu:
-            cli.say(f"{SLOT_PREFIX} REFUSED {box}: all {tokens} GPU tokens (slots 1-{tokens} of {cap}) busy"
-                    f" after {wait}s; a batch that holds no GPU declares --cpu")
-        else:
-            cli.say(f"{SLOT_PREFIX} REFUSED {box}: all {cap} run-time correctness slots busy after {wait}s")
-        raise cli.Exit(1)
-
-    # THE SCHEDULE: the tries fall on whole seconds from the wait's start, and the last on its deadline,
-    # whatever ran between them (THE IDLE LEG's lookup), so nothing said while waiting moves a try.
-    start = time.monotonic()
-    deadline = start + wait
-    tick = 0
+    deadline = time.monotonic() + wait
     announced = False
     while True:
         for index in order:
@@ -960,22 +938,31 @@ def take_slot(box: str, directory: str, cap: int, tokens: int, cpu: bool, wait: 
             run_command(SLOT_PREFIX, box, command, inhibitor, f"{box} {held}: {' '.join(command)}", bound,
                         on_start=counting)
         if time.monotonic() >= deadline:
-            refuse()
+            if waiting is not None:
+                waiting.done()
+            release()
+            if reservation is not None and reservation.mine:
+                cli.say(f"{SLOT_PREFIX} REFUSED {box}: slot {reservation.index} of {cap}, reserved by {reservation.holder},"
+                        f" busy after {wait}s")
+            elif reservation is not None and not (tokens and not cpu):
+                cli.say(f"{SLOT_PREFIX} REFUSED {box}: all {cap - 1} run-time correctness slots busy after {wait}s"
+                        f" (slot {reservation.index} of {cap} is reserved for the integration loop by {reservation.holder})")
+            elif tokens and not cpu:
+                cli.say(f"{SLOT_PREFIX} REFUSED {box}: all {tokens} GPU tokens (slots 1-{tokens} of {cap}) busy"
+                        f" after {wait}s; a batch that holds no GPU declares --cpu")
+            else:
+                cli.say(f"{SLOT_PREFIX} REFUSED {box}: all {cap} run-time correctness slots busy after {wait}s")
+            raise cli.Exit(1)
         if not announced:
             errline(f"{SLOT_PREFIX} {box}: waiting up to {wait}s for an execution slot; "
                     f"{waiting_holders(directory, order)}")
-            for line in elsewhere(deadline - time.monotonic()):  # THE IDLE LEG, inside the wait
-                errline(line)
-            if time.monotonic() > deadline:
-                refuse()  # a lookup that overran the wait gets no try past it
+            errline(f"{SLOT_PREFIX} {box}: {IDLE_LEG_POINTER}")
             announced = True
         if waiting is None:
             waiting = WaitingRecord(directory, command, "slot", "cpu" if cpu else "gpu")
         else:
             waiting.phase("slot")
-        now = time.monotonic()
-        tick = max(tick + 1, math.floor(now - start) + 1)
-        time.sleep(max(0.0, min(start + tick, deadline) - now))
+        time.sleep(1)
 
 
 def hold(box: str, inhibitor: Guard | None, why: str, hold_lock: str, marker: str, cap: int,
@@ -1103,7 +1090,11 @@ SLOT_USAGE = (
     " -- <command> [args...]"
     " | execution slot --probe"
     " | execution slot --holders"
+    " | execution slot --idle-leg <runs parent>"
 )
+# THE IDLE LEG's one fixed sentence in the wait's output: a pointer, no lookup.
+IDLE_LEG_POINTER = ("a standing leg of yours on another box may be idle: from your worktree,"
+                    " `execution slot --idle-leg <your runs parent>` names one no run of yours appears to hold")
 WINDOW_OPEN_CHECK = 15  # final pending-window read; proc.run_tool adds at most 5s of pipe drainage
 WINDOW_WAIT = 3600  # a bare --wait-window's bound behind a measurement that records no deadline
 BY_DEADLINE: Literal["deadline"] = "deadline"  # a bare --wait-window: the window's own deadline (#737)
@@ -1126,6 +1117,7 @@ class SlotArgs:
     window_wait: WindowBound | None = None  # --wait-window's bound; None: refuse at once under a measurement
     deadline: int | None = None
     holders: bool = False  # --holders (ludics-lite#639): list who holds this box's slots, take nothing
+    idle_leg: str = ""  # --idle-leg <runs parent> (THE IDLE LEG): name the worker's idle standing legs, take nothing
     reserved: str = ""  # --reserved <id> (THE RESERVED SLOT): the slot reservation this batch runs under
 
 
@@ -1143,6 +1135,12 @@ def parse_slot(args: list[str]) -> SlotArgs:
         if len(args) > 1:
             die("execution slot: --holders takes no other word; it runs nothing")
         return SlotArgs(600, "", False, "", [], holders=True)
+    if args and args[0] == "--idle-leg":
+        # A query, like --holders: one absolute directory, no other word.
+        if len(args) != 2 or not os.path.isabs(args[1]):
+            die("execution slot: --idle-leg takes one word, the absolute directory your bg-run.sh runs are under;"
+                " it runs nothing")
+        return SlotArgs(600, "", False, "", [], idle_leg=args[1])
     wait, kind, probe, bg, reserved = 600, "", False, "", ""
     deadline: int | None = None
     window_wait: WindowBound | None = None
@@ -1155,6 +1153,9 @@ def parse_slot(args: list[str]) -> SlotArgs:
             probe = True
         elif arg == "--holders":
             die("execution slot: --holders takes no other word; it runs nothing")
+        elif arg == "--idle-leg":
+            die("execution slot: --idle-leg takes one word, the absolute directory your bg-run.sh runs are under;"
+                " it runs nothing")
         elif arg == "--bg":
             if i + 1 >= len(args) or not args[i + 1]:
                 die("execution slot: expected a parent directory for --bg")
@@ -1673,6 +1674,22 @@ def reserved_slot(box: str, cap: int, tokens: int, cpu: bool, records: list[dict
     return Reservation(cap, named, True)
 
 
+def idle_leg_query(cfg: Config, box: str, parent: str) -> int:
+    """THE IDLE LEG: ``--idle-leg <runs parent>``'s answer, one line per idle leg or one saying none,
+    from a registry read; exit 0 (advice), or the read's own status when it cannot be read."""
+    registry_source()
+    records = read_registry(cfg, box)
+    if isinstance(records, Unread):
+        for line in records.lines:
+            cli.say(line)
+        return records.rc
+    found = idleleg.lines(box, records, parent, os.path.join(cfg.here, "bg-run.sh"))
+    for line in found or [f"{SLOT_PREFIX} {box}: no standing leg of yours on another box appears idle"
+                          f" from the runs under {shlex.quote(parent)}"]:
+        cli.say(line)
+    return 0
+
+
 def cmd_slot(cfg: Config, args: list[str]) -> int:
     parsed = parse_slot(args)
     check_graces("slot", cfg)
@@ -1703,6 +1720,8 @@ def cmd_slot(cfg: Config, args: list[str]) -> int:
         waiters = holders.waiters(box, directory)
         sys.stdout.write(holders.render(holders.holders(box, directory, cap, tokens) + waiters))
         return 0
+    if parsed.idle_leg:
+        return idle_leg_query(cfg, box, parsed.idle_leg)
     if parsed.probe:
         # THE PROBE: what a slot here would be, taking nothing and reading no registry; inside a
         # live `execution hold --request` here, the measurement it runs. fleet-worker.sh answers
@@ -1824,10 +1843,8 @@ def cmd_slot(cfg: Config, args: list[str]) -> int:
         os.makedirs(directory, exist_ok=True)
     except OSError:
         die(f"execution slot: cannot create the slot directory {directory}")
-    read = records  # the read THE IDLE LEG judges, only once the batch waits
     take_slot(box, directory, cap, tokens, cpu, parsed.wait, inhibitor_path(cfg), command, parsed.deadline, waiting,
-              lambda: release_waiter(cfg, waiter), reservation,
-              elsewhere=lambda left: idleleg.lines(box, read, os.environ, os.path.join(cfg.here, "bg-run.sh"), left))
+              lambda: release_waiter(cfg, waiter), reservation)
 
 
 def cmd_hold(cfg: Config, args: list[str]) -> int:

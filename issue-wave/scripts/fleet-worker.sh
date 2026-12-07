@@ -168,6 +168,10 @@
 #                          # elsewhere null, each named in `unknown`), and the holder `record`,
 #                          # confirmed|unconfirmed|unknown (lock table, /proc fds or lsof), taking
 #                          # nothing (lib/ludics/fleetworker/holders.py)
+#   fleet-worker.sh execution slot --idle-leg <runs parent>  # from a worktree: each standing leg of
+#                          # its worker's on another box that no run under <runs parent> appears to
+#                          # hold, as advice for a batch queued here; takes nothing
+#                          # (lib/ludics/fleetworker/idleleg.py)
 #   fleet-worker.sh execution hold [--why <text>] [--request <id>] [--deadline <seconds>] -- <command...>
 #                          # run under THIS box's OS-level sleep guard alone (a systemd-inhibit
 #                          # block lock; bare where none): the wrapper for an exclusive
