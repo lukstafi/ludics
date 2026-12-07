@@ -16,19 +16,21 @@ or backtick in any word, since the enclosing shell expands those first:
   1. ``awk`` (``gawk``, ``mawk``, ``nawk``) whose options are only ``-v``/``-F`` (attached or with
      their operand, or ``--assign``/``--field-separator``) and ``--``, no word of them an unquoted
      expansion or a ``"$@"`` (either may become several words), whose program operand is one
-     literal word -- quoted pieces with no ``$`` or backtick expansion outside single quotes; in
-     an unquoted heredoc's body or a double-quoted string, no unescaped ``$`` expansion or
-     backtick in it at all, since the enclosing shell expands those first -- and whose later
-     operands are literal ``NAME=value`` assignments or ``-``. The program, read both as written
-     and with its ``\\``-newlines removed (each reading must pass), must hold a rule other than ``BEGIN`` (a main rule or ``END``: with none awk
-     never reads), no ``exit`` and no ``nextfile`` outside an ``END`` block, no ``ARGV``/``ARGC``
-     and no ``close("-")``/``close("/dev/stdin")`` (each points the input elsewhere), and no gawk
-     ``@`` syntax (``@include``, ``@load``, ``@/regex/``), which is not read. It is lexed for its
-     strings, comments and regex literals (a ``/`` starts one where an operand cannot end: after
-     nothing, an operator, ``(``, ``,``, ``{``, ``}``, ``;``, a newline or ``print``/``printf``/
-     ``return``; a bracket expression, with its ``[:class:]``s, is read whole), and its braces
-     must balance. An ``exit`` in ``BEGIN``, in a pattern's action, in a ``function`` or in
-     ``ENDFILE`` is refused, ``exit`` read as a whole identifier.
+     literal word -- quoted pieces with no ``$`` or backtick expansion outside single quotes --
+     and whose later operands are literal ``NAME=value`` assignments or ``-``. The program, read
+     both as written and with its ``\\``-newlines removed (each reading must pass), must hold a
+     rule other than ``BEGIN`` (a main rule or ``END``: with none awk never reads), no ``exit``
+     and no ``nextfile`` outside an ``END`` block, no ``ARGV``/``ARGC`` and no ``close("-")``/
+     ``close("/dev/stdin")`` (each points the input elsewhere), and no gawk ``@`` syntax
+     (``@include``, ``@load``, ``@/regex/``), which is not read. It is lexed for its strings,
+     comments and regex literals (a ``/`` starts one where an operand cannot end: after nothing,
+     an operator, ``/`` included, ``(``, ``,``, ``{``, ``}``, ``;``, a newline or ``print``/
+     ``printf``/``return``; a bracket expression, with its ``[:class:]``s, is read whole), and its
+     braces must balance. The lexer cannot hide what decides the verdict: an ``exit`` or
+     ``nextfile`` word, or a brace, anywhere in the program's text that it did not read as code
+     (in a string, regex or comment, ``print "exit"`` too) refuses the program. An ``exit`` in
+     ``BEGIN``, in a pattern's action, in a ``function`` or in ``ENDFILE`` is refused, ``exit``
+     read as a whole identifier.
   2. ``cat``, ``cut``, ``uniq`` and ``wc`` with no operand but ``-``, and ``tr``, which reads no
      file, each with only its allowlisted short options: ``cat -u``; ``cut -n -s`` and ``-b -c
      -d -f`` with their operand; ``tr -c -C -d -s``; ``uniq -c -d -i -u`` and ``-f -s -w`` with
@@ -96,11 +98,12 @@ REASON = re.compile(r"[A-Za-z]{2,}")
 AWKS = frozenset(("awk", "gawk", "mawk", "nawk"))
 AWK_STOPS = frozenset(("exit", "nextfile"))
 AWK_CLOSES_STDIN = re.compile(r"[ \t]*\([ \t]*\"(?:-|/dev/stdin)\"")
+AWK_STOP_WORD = re.compile(r"(?<![A-Za-z0-9_])(?:exit|nextfile)(?![A-Za-z0-9_])")
 AWK_IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 AWK_NUMBER = re.compile(r"[0-9.]+(?:[eE][-+]?[0-9]+)?")
 # After one of these an awk `/` opens a regex; after anything else (an operand) it divides.
 AWK_REGEX_AFTER = frozenset(("", "(", ",", "{", "}", ";", "\n", "!", "~", "&&", "||", "?", ":", "=",
-                             "==", "!=", "<", "<=", ">", ">=", "+", "-", "*", "%", "^", "in"))
+                             "==", "!=", "<", "<=", ">", ">=", "+", "-", "*", "/", "%", "^", "in"))
 AWK_REGEX_KEYWORDS = frozenset(("print", "printf", "return"))
 
 
@@ -426,6 +429,8 @@ def scan_awk(prog: str) -> AwkScan:
     reads = False
     function_body_next = False  # a function header ended its line; its { follows
     why = ""
+    seen_stops = 0  # exit/nextfile words read as code
+    seen_braces = 0  # braces read as code
     n = len(prog)
     i = 0
 
@@ -508,8 +513,10 @@ def scan_awk(prog: str) -> AwkScan:
         ident = AWK_IDENT.match(prog, i)
         if ident:
             word = ident.group(0)
-            if word in AWK_STOPS and not (blocks and blocks[-1]):
-                stops.append(i)
+            if word in AWK_STOPS:
+                seen_stops += 1
+                if not (blocks and blocks[-1]):
+                    stops.append(i)
             if word in ("ARGV", "ARGC") and not why:
                 why = f"awk's program names {word}, which can point its input away from the pipe"
             if word == "close" and AWK_CLOSES_STDIN.match(prog, ident.end()) and not why:
@@ -522,6 +529,8 @@ def scan_awk(prog: str) -> AwkScan:
             i = number.end()
             token("number", "operand")
             continue
+        if ch in "{}":
+            seen_braces += 1
         if ch == "{":
             if not blocks:
                 if head == [] and function_body_next or head and head[0] == "function":
@@ -555,6 +564,13 @@ def scan_awk(prog: str) -> AwkScan:
     if blocks:
         raise Unreadable("unbalanced braces in the awk program")
     end_head()
+    # The lexer's calls are checked against the raw text, so that a string, regex or comment it
+    # misreads cannot hide what decides the verdict: every exit/nextfile word and every brace of
+    # the program must have been read as code.
+    if len(AWK_STOP_WORD.findall(prog)) > seen_stops:
+        why = "an exit or nextfile stands in what this scanner reads as a string, regex or comment"
+    elif prog.count("{") + prog.count("}") > seen_braces:
+        why = "a brace stands in what this scanner reads as a string, regex or comment"
     return AwkScan(stops, reads, why)
 
 
@@ -629,10 +645,8 @@ def expands_in_enclosing(raw: str) -> bool:
 
 
 
-def judge_awk(text: str, starts: list[int], args: list[Word], expands: bool) -> str:
-    """Empty when the awk stage is admitted (form 1); else why not. ``expands``: the pipe stands
-    in an unquoted heredoc body or in a double-quoted string, where a ``$`` in the program
-    expands before awk reads it."""
+def judge_awk(text: str, starts: list[int], args: list[Word]) -> str:
+    """Empty when the awk stage is admitted (form 1); else why not."""
     i = 0
     while i < len(args):
         opt = args[i].text
@@ -656,9 +670,6 @@ def judge_awk(text: str, starts: list[int], args: list[Word], expands: bool) -> 
     prog = args[i]
     if not prog.literal:
         return "awk's program is not a literal (an expansion outside single quotes)"
-    if expands and expands_in_enclosing(text[prog.start : prog.end]):
-        return ("awk's program stands in an unquoted heredoc or a double-quoted string, whose $ or"
-                " backtick expands before awk reads it")
     rest = next((w for w in args[i + 1 :] if w.bare or not (w.text == "-" or ASSIGNMENT.fullmatch(w.text))), None)
     if rest is not None:
         return f"awk reads the operand {shlex.quote(rest.text)}, not only the pipe"
@@ -731,14 +742,14 @@ def judge_stage(text: str, starts: list[int], stage: Stage, expands: bool) -> st
     shown = shlex.quote(name)
     if stage.stdin_elsewhere:
         return f"{shown} has its input redirected away from the pipe"
-    if expands and name not in AWKS:
+    if expands:
         # Form 1's expansion rule for every consumer: the enclosing shell expands these first.
         expanded = next((w for w in args if expands_in_enclosing(text[w.start : w.end])), None)
         if expanded is not None:
             return (f"{shown}'s word {shlex.quote(expanded.text)} stands in an unquoted heredoc or a"
                     " double-quoted string, whose $ or backtick expands before the command runs")
     if name in AWKS:
-        return judge_awk(text, starts, args, expands)
+        return judge_awk(text, starts, args)
     if name == "sed":
         return judge_sed(text, args, expands)
     if name in FULL_READERS:
