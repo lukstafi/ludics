@@ -194,8 +194,8 @@ class PrsTally(unittest.TestCase):
         base_due = re.compile(r"PRS (\S+): CONVERGE due:((?: #[0-9]+)+)")  # 23b880e2's _DUE_LINE
         self.assertEqual([line for line in lines if base_due.fullmatch(line)], ["PRS o/r: CONVERGE due: #7 #9 #12"])
         self.answer([pr(9, "claude/issue-9")], (9, trailer(8, threshold="6")))
-        self.assertEqual(supervision.prs_sets(self.prs()[1])[0], frozenset({"o/r#9", "o/r#9/round8"}),
-                         "the next round is a new key")
+        self.assertEqual(supervision.prs_sets(self.prs()[1])[0], frozenset({"o/r#9", "o/r#9/round7", "o/r#9/round8"}),
+                         "the next round adds a key, and every round past the cap keeps one")
 
     def test_the_rounds_read_passes_ship_prs_threshold_through(self) -> None:
         """The cap is the helper's to resolve: ``prs`` sets no SHIP_PR_ROUND_THRESHOLD of its own."""

@@ -207,10 +207,10 @@ Closed list of exit conditions (fail-closed):
                   title) and that is not in the set kept from earlier reads (bounded to 5 PRs +
                   ``+N more``): the one PR change no worker's turn reports. A PR is due per reason
                   (``<repo>#<n>`` its review rounds, ``<repo>#<n>/confirms`` its peer-confirm
-                  rounds, ``<repo>#<n>/round<r>`` its round ``r`` past ship-pr's cap), so each
-                  reason wakes once, and each round past the cap is a reason of its own: a native
-                  worker running rounds past the cap inside one turn wakes the coordinator on
-                  every rise (ludics#1653). The set keeps a key
+                  rounds, ``<repo>#<n>/round<k>`` each round ``k`` past ship-pr's cap up to its
+                  own), so each reason wakes once, and each round past the cap is a reason of its
+                  own: a native worker running rounds past the cap inside one turn wakes the
+                  coordinator on every rise, and never on a fall (ludics#1653). The set keeps a key
                   while ``prs`` still lists its PR, since a round count only grows: a read that could
                   not count its rounds, and so wrote no note for it, drops nothing, and neither
                   does a read that ended before its closing line. An unread board saves the set's

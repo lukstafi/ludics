@@ -8284,6 +8284,8 @@ class Heartbeat(unittest.TestCase):
         self.assertEqual(causes(kept, read(("7", "7"))), [], "the same round again does not")
         self.assertEqual(causes(kept, read(("7", "8"), ("9", "7"))), ["converge (o/r#7/round8; o/r#9/round7)"],
                          "each rise past the cap wakes")
+        self.assertEqual(causes(wave.converge_due(read(("7", "8"))), read(("7", "7"))), [],
+                         "a count that falls (a dismissed review) wakes nobody, even a heartbeat re-armed on the higher read")
         kept = wave.next_converge(kept, read(("7", "8"), ("9", "7")))
         self.assertEqual(wave.next_converge(kept, [listed_line("o/r", ["9"]), "exit=0"]),
                          frozenset({"o/r#9", "o/r#9/round7"}), "a round key leaves with its PR")

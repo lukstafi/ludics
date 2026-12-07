@@ -1126,11 +1126,13 @@ class Prs(unittest.TestCase):
 
     def test_the_rounds_trailer_must_carry_round_1(self) -> None:
         found = ROUNDS_TRAILER.fullmatch("rounds: n=3 threshold=off first=7")
-        self.assertEqual(found.groups() if found else None, ("3", "7"))
+        self.assertEqual(found.groups() if found else None, ("3", "off", "7"))
         found = ROUNDS_TRAILER.fullmatch("rounds: n=3 threshold=off first=unknown")
-        self.assertEqual(found.groups() if found else None, ("3", "unknown"))
+        self.assertEqual(found.groups() if found else None, ("3", "off", "unknown"))
         self.assertIsNone(ROUNDS_TRAILER.fullmatch("rounds: n=3 threshold=off"))
-        self.assertIsNone(ROUNDS_TRAILER.fullmatch("rounds: n=3 threshold=12 first=7"))
+        found = ROUNDS_TRAILER.fullmatch("rounds: n=3 threshold=12 first=7")
+        self.assertEqual(found.groups() if found else None, ("3", "12", "7"), "ship-pr's cap, passed through (ludics#1653)")
+        self.assertIsNone(ROUNDS_TRAILER.fullmatch("rounds: n=3 threshold=12x first=7"))
 
     def test_head_age_reads_the_newer_date_and_formats_it_as_the_shell_did(self) -> None:
         epoch = calendar.timegm((2027, 1, 15, 8, 0, 0, 0, 0, 0)) + 0.5  # jq's `now`, a float

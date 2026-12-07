@@ -473,10 +473,11 @@ def confirms_line(repo: str, numbers: list[str]) -> str:
 
 
 # A PR past ship-pr's round cap (``cap_note``, ludics#1653) is named with its round on a line of its
-# own, ``cap_line``, and keyed ``<repo>#<n>/round<r>`` by ``prs_sets``: the key moves with the round,
-# so the heartbeat's ``converge`` wake, which wakes on a key newly due, wakes on every round a worker
-# runs past the cap -- a native worker mid-turn notifies nobody (t926, #1615: rounds 14 to 21 in one
-# turn). Its own line, for the reason ``confirms_line`` has one.
+# own, ``cap_line``, and ``prs_sets`` keys it ``<repo>#<n>/round<k>`` for every round k past the cap
+# up to its own: a rise adds a key, so the heartbeat's ``converge`` wake, which wakes on a key newly
+# due, wakes on every round a worker runs past the cap -- a native worker mid-turn notifies nobody
+# (t926, #1615: rounds 14 to 21 in one turn) -- and a count that falls (a dismissed review leaves the
+# tally) adds none. Its own line, for the reason ``confirms_line`` has one.
 CAP_DUE = "/round"
 
 
@@ -495,15 +496,15 @@ def due_pr(key: str) -> str:
 _NUMBERS = r"((?: #[0-9]+)+)"
 _DUE_LINE = re.compile(rf"PRS (\S+): CONVERGE due:{_NUMBERS}")
 _CONFIRMS_LINE = re.compile(rf"PRS (\S+): CONVERGE confirms due:{_NUMBERS}")
-_CAP_LINE = re.compile(r"PRS (\S+): CONVERGE past the [0-9]+-round cap:((?: #[0-9]+/[0-9]+)+)")
+_CAP_LINE = re.compile(r"PRS (\S+): CONVERGE past the ([0-9]+)-round cap:((?: #[0-9]+/[0-9]+)+)")
 _LISTED_LINE = re.compile(rf"PRS (\S+): [0-9]+ open PRs? listed above:{_NUMBERS}")
 _NONE_LISTED = re.compile(r"PRS \S+: no open PRs(?: .*)?")
 
 
 def prs_sets(lines: list[str]) -> tuple[frozenset[str], frozenset[str] | None]:
     """The PRs a ``prs`` read reports due, each ``<repo>#<n>`` (``converge_line``),
-    ``<repo>#<n>/confirms`` (``confirms_line``) or ``<repo>#<n>/round<r>`` (``cap_line``; ``due_pr``
-    cuts the reason), and the PRs it listed,
+    ``<repo>#<n>/confirms`` (``confirms_line``) or ``<repo>#<n>/round<k>``, one per round past the
+    cap (``cap_line``; ``due_pr`` cuts the reason), and the PRs it listed,
     each ``<repo>#<n>``, read off those lines and the read's last line (``listed_line``, or its ``no open PRs`` line) alone:
     every PR line starts ``<repo>#<n> ``, so no title can write a line that starts ``PRS ``. The
     listed set is None for a read that printed neither closing line, one that did not finish."""
@@ -516,7 +517,9 @@ def prs_sets(lines: list[str]) -> tuple[frozenset[str], frozenset[str] | None]:
         elif found := _CONFIRMS_LINE.fullmatch(line):
             due.update(f"{found.group(1)}{n}{CONFIRM_DUE}" for n in found.group(2).split())
         elif found := _CAP_LINE.fullmatch(line):
-            due.update(f"{found.group(1)}{n.replace('/', CAP_DUE)}" for n in found.group(2).split())
+            for entry in found.group(3).split():
+                n, _, past = entry.partition("/")
+                due.update(f"{found.group(1)}{n}{CAP_DUE}{k}" for k in range(int(found.group(2)) + 1, int(past) + 1))
         elif found := _LISTED_LINE.fullmatch(line):
             closed = True
             listed.update(f"{found.group(1)}{n}" for n in found.group(2).split())
