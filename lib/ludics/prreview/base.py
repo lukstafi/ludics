@@ -1485,17 +1485,16 @@ def positional_target(words: Sequence[str], repo: str) -> tuple[str, str]:
     A branch carries slashes too (``claude/...``, ludics-lite ffefd9a), so a slash alone does not
     make a word the repository. BOUNDARY, by word count, and nothing else is read into a word:
     - none: the configured repo, the default branch;
-    - one: the repository when it is slashed and no repo is configured, or when it is the
-      configured repo itself (compared case-blind, as GitHub names compare); otherwise the branch.
-      So under ``--repo``/``REPO=`` a lone slashed word that is not that repo is a branch, as the
-      fleet-worker gate's ``--repo <r> base <branch>`` needs;
-    - two: one of them names the repository -- the configured repo when one word is it, else the
-      first slashed word -- and the other is the branch; two words with no slash are two
-      branches, refused;
+    - one: the repository when it is slashed and no repo is configured; otherwise the branch, even
+      when it spells the configured repo: under ``--repo``/``REPO=`` a lone word is the branch, as
+      the fleet-worker gate's ``--repo <r> base <branch>`` needs, whatever the branch is called;
+    - two: the first slashed word names the repository, by position alone, and the other word is
+      the branch; two words with no slash are two branches, refused;
     - three or more: refused.
-    A repository word that disagrees with a configured repo is refused: ``--repo``/``REPO=`` and the
-    word are two explicit targets, and reading either one would hand back a verdict about a
-    repository the other spelling did not mean, with nothing in the report to say so."""
+    A repository word that disagrees with a configured repo (compared case-blind, as GitHub names
+    compare) is refused: ``--repo``/``REPO=`` and the word are two explicit targets, and reading
+    either one would hand back a verdict about a repository the other spelling did not mean, with
+    nothing in the report to say so."""
     if len(words) > 2:
         die(f"base: takes at most [owner/name] [branch], got {len(words)} words:"
             f" {' '.join(shell_quote(w) for w in words)}")
@@ -1503,7 +1502,7 @@ def positional_target(words: Sequence[str], repo: str) -> tuple[str, str]:
     branch = ""
     if len(words) == 1:
         word = words[0]
-        if "/" in word and (not repo or word.casefold() == repo.casefold()):
+        if "/" in word and not repo:
             named = word
         else:
             branch = word
@@ -1512,8 +1511,7 @@ def positional_target(words: Sequence[str], repo: str) -> tuple[str, str]:
         if not slashed:
             die(f"base: {shell_quote(words[0])} and {shell_quote(words[1])} are two branches;"
                 " name one, with the repository as owner/name")
-        k = next((k for k in slashed if repo and words[k].casefold() == repo.casefold()), slashed[0])
-        named, branch = words[k], words[1 - k]
+        named, branch = words[slashed[0]], words[1 - slashed[0]]
     if named and repo and named.casefold() != repo.casefold():
         die(f"base: {shell_quote(named)} names the repository and --repo/REPO= names"
             f" {shell_quote(repo)}, two explicit targets that disagree; name the repo once.")

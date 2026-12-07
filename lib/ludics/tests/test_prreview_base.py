@@ -405,10 +405,9 @@ class WaitLoop(unittest.TestCase):
             (["o/r", "claude/x"], "", ("o/r", "claude/x")),
             (["main"], "o/r", ("o/r", "main")),
             (["claude/x"], "o/r", ("o/r", "claude/x")),
-            (["o/r"], "o/r", ("o/r", "")),
+            (["o/r"], "o/r", ("o/r", "o/r")),
             (["O/R", "main"], "o/r", ("o/r", "main")),
             (["o/r", "claude/x"], "o/r", ("o/r", "claude/x")),
-            (["claude/x", "o/r"], "o/r", ("o/r", "claude/x")),
             (["o/r", ""], "o/r", ("o/r", "")),
         ):
             with self.subTest(words=words, repo=repo):
@@ -417,6 +416,8 @@ class WaitLoop(unittest.TestCase):
             (["x/y", "main"], "o/r", "x/y names the repository and --repo/REPO= names o/r"),
             (["main", "x/y"], "o/r", "x/y names the repository and --repo/REPO= names o/r"),
             (["x/y", ""], "o/r", "x/y names the repository and --repo/REPO= names o/r"),
+            # Position alone names the repo: REPO= matching the second word does not swap them.
+            (["x/y", "o/r"], "o/r", "x/y names the repository and --repo/REPO= names o/r"),
             (["main", "dev"], "", "main and dev are two branches"),
             (["o/r", "main", "dev"], "", "at most [owner/name] [branch], got 3 words"),
         ):
@@ -427,7 +428,7 @@ class WaitLoop(unittest.TestCase):
 
     def test_an_explicit_repo_is_never_read_as_a_branch_of_the_configured_one(self) -> None:
         # #1526: under REPO=o/r, `base x/y main` read o/r's main. Now it is refused before any read,
-        # and the configured repo named again is that repo, not a branch called "o/r".
+        # and the configured repo named again beside a branch is that repo.
         rc, out, err, gh = base_run({}, ["x/y", "main"])
         self.assertEqual((rc, out), (2, ""))
         self.assertIn("base: x/y names the repository and --repo/REPO= names o/r", err)
