@@ -762,6 +762,19 @@ class Near(unittest.TestCase):
                                            far=[Done(0, "REMOVED\twhy\n")])
         self.assertEqual((rc, boxes.call_count), (0, 1), said)
 
+    def test_an_unconverted_rows_hint_names_the_repair_unless_the_row_is_still_pending(self) -> None:
+        """boardstore's repair sentence: a settled row is repaired with replace_placements; a pending row is not
+        repaired at all, but reconciled after its launch or cancel."""
+        for state, want, absent in (("merged #7", "replace_placements=", "do not repair a pending CLI row"),
+                                    ("pending", "do not repair a pending CLI row; reconcile it after its launch or cancel",
+                                     "replace_placements=")):
+            with self.subTest(state=state):
+                words = self.plan([self.row("t9", [("rog", "/h/w9")], farside="rog:/h/w9-gpu", state=state)])
+                self.assertEqual(len(words), 2)
+                for word in words:
+                    self.assertIn(want, word.held)
+                    self.assertNotIn(absent, word.held)
+
     def test_a_board_with_no_words_is_done(self) -> None:
         for row in (self.row(placed=[]), {"task": "t1", "fields": {"state": "merged", "farside": "none"}},
                     {"task": "t1", "fields": {"state": "merged", "farside": " none  "}}, {"task": "t1", "fields": {"state": "merged"}}):

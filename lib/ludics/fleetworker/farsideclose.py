@@ -23,7 +23,8 @@ past wave's debris is removed only by a coordinator who has written it on a boar
 any other shape (a Windows ``C:/`` path included) is reported KEPT before its box is asked.
 A row from before ludics#1558 (boardstore's ``legacy_farside``: a ``farside`` text, not blank or
 ``none``) is UNCONVERTED, its text never split: a selected one is one KEPT line naming its text and
-the repair, and every placement it also holds is KEPT; and while any row that is not done is
+the repair (for a ``pending`` row, none yet: reconcile it after its launch or cancel), and every
+placement it also holds is KEPT; and while any row that is not done is
 unconverted, selected or not, every placement on the board is KEPT, since what that row holds cannot
 be read for the gate below. A done unconverted row that is not selected stops nothing. A selected
 row with UNCONFIRMED legs (boardstore's header: no launch confirmed their reservations) is one
@@ -152,7 +153,7 @@ from ludics.fleetworker.execution import field, jq_text, listing, recorded_check
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.lease import anchor_gate
 from ludics.fleetworker.leg import REMOTE, WORKTREE
-from ludics.fleetworker.takeover import DONE_STATES, board_document, phase_of
+from ludics.fleetworker.takeover import DONE_STATES, board_document, phase_of, row_state, state_word
 from ludics.fleetworker.transport import box_refusal, err, fleet_name, is_local, prelude, run_on
 from ludics.postmergecleanup.cleanup import ACTIVE_OPERATIONS
 
@@ -466,6 +467,15 @@ def observations(cfg: Config, records: list[dict[str, Any]], wave: str, fields: 
 REPAIR = ("record its worktrees with board set <wave> <task> 'replace_placements=[{\"box\": ..., \"path\": ...}, ...]'"
           " from evidence (its worktree=, its prep manifest's legs, the registry's checkouts for its worker),"
           " then run again")
+# boardstore's repair sentence: a pending CLI row's proposed legs are settled by its launch or cancel.
+PENDING = ("do not repair a pending CLI row; reconcile it after its launch or cancel, from the registry and its"
+           " assignments, then run again")
+
+
+def repair_hint(fields: dict[str, str]) -> str:
+    """The repair an unconverted row's KEPT line names: none yet for a row still ``pending``."""
+    state = row_state(fields)
+    return PENDING if state is not None and state_word(state[1]) == "pending" else REPAIR
 
 
 RECONCILE = ("no launch confirmed these legs' reservations (boardstore's UNCONFIRMED): read the registry"
@@ -489,14 +499,14 @@ def plan(cfg: Config, wave: str, rows: list[Row], chosen: list[str], records: li
         fields = row.fields
         if row.legacy:
             out.append(Word(row.task, f"farside={row.legacy}", "", "", (),
-                            f"a farside field from before ludics#1558, which no verb reads: {REPAIR}"))
+                            f"a farside field from before ludics#1558, which no verb reads: {repair_hint(fields)}"))
         if row.unconfirmed:
             listed = " ".join(f"{box}:{path}" for box, path in row.unconfirmed)
             out.append(Word(row.task, f"unconfirmed={listed}", "", "", (), RECONCILE))
         for box, path in row.placements:
             named, why = judge(cfg, box, path)
             if not why and row.legacy:
-                why = f"its row also holds a farside field from before ludics#1558: {REPAIR}"
+                why = f"its row also holds a farside field from before ludics#1558: {repair_hint(fields)}"
             if not why and row.unconfirmed:
                 why = f"its row has unconfirmed legs: {RECONCILE}"
             if not why and not row_done(fields):
