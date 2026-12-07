@@ -42,6 +42,7 @@ When running the batch and commit in one shell command, join them with `&&`, nev
 semicolon would commit even after a failed batch.
 Your standing reservation `@@WAVE@@-@@T@@-@@HOST@@-iterate` (kind correctness, execution host
 `@@HOST@@`, checkout your worktree) covers targeted batches. Report each batch's command, log,
-wall time and exit status. For work beyond that reservation, message the coordinator using the
+wall time and exit status; whether a green from before a rebase still counts is *Landing*'s
+rule. For work beyond that reservation, message the coordinator using the
 request block below and wait for assignment before starting it; report the result immediately
 by message, then wait for further dispatch.
