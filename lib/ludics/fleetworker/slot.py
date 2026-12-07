@@ -895,7 +895,7 @@ def take_slot(box: str, directory: str, cap: int, tokens: int, cpu: bool, wait: 
     """Wait up to ``wait`` seconds for a slot (a GPU token unless ``cpu``), then run the command in it;
     from the first pass that finds none free, under a WaitingRecord (``waiting``, when the window
     wait already keeps one), having said where else the batch could run (``elsewhere``, THE IDLE
-    LEG, given the wait's seconds left)."""
+    LEG, given the wait's seconds left before its last retry)."""
     # The candidate slots, in the order this batch tries them (THE GPU TOKENS).
     order: Sequence[int]
     if not tokens:
@@ -957,7 +957,9 @@ def take_slot(box: str, directory: str, cap: int, tokens: int, cpu: bool, wait: 
         if not announced:
             errline(f"{SLOT_PREFIX} {box}: waiting up to {wait}s for an execution slot; "
                     f"{waiting_holders(directory, order)}")
-            for line in elsewhere(max(0.0, deadline - time.monotonic())):
+            # THE IDLE LEG's budget leaves the one-second sleep below inside the deadline, so the
+            # lookup never moves the next try past --wait.
+            for line in elsewhere(deadline - time.monotonic() - 1):
                 errline(line)
             announced = True
         if waiting is None:

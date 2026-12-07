@@ -6,6 +6,12 @@ while its worker's standing reservation on macbook-pro sat idle; run there as a 
 two. The slot is what knows the home box is full, so it names the idle leg in the wait's own
 announcement, where the worker reads it. It changes nothing else: the batch waits as before.
 
+THE LINE IS ADVICE, and that is its boundary. The worker decides whether to move a batch (the
+brief's *Running tests* says which batches may move at all), and a wrong "idle" costs one leg that
+waits for a slot on the leg box, or that the far worktree's lock refuses at once (leg.py: one leg at
+a time holds a worktree, a second is refused, never queued). So it is fail-closed where it reads, and
+does not chase every way a leg could hold its box unseen; those are listed below.
+
 WHAT IT READS, a fail-closed allowlist; anything outside it names no leg:
 
 - The registry read the slot made anyway (no second read). The batch's OWN records are the
@@ -13,31 +19,39 @@ WHAT IT READS, a fail-closed allowlist; anything outside it names no leg:
   ``true``), of kind correctness, with this box as both execution host and agent host, whose
   top-level ``checkout`` is an absolute path that, resolved, is the batch's working directory or
   an ancestor of it. They must agree on one wave and one worker. A LEG is an outstanding record of
-  that wave and worker, standing, of kind correctness, with this box as agent host and another box
-  as execution host, in a dispatched state (``launching``, ``running``, ``uncertain``). A
-  ``suspended`` leg is held by a measurement window, and a leg on a box where this read shows a
-  measurement outstanding is held by it: neither is named.
+  that wave and worker, standing, of kind correctness, with this box as agent host, another box as
+  execution host, and an absolute top-level ``checkout`` (the far worktree leg.py binds its runs to),
+  in a dispatched state (``execution.DISPATCHED``, run_leg's). A ``suspended`` leg is held by a
+  measurement window, and a leg on a box where this read shows a measurement outstanding is held by
+  it: neither is named. The leg's IDS are its own and those of every other outstanding standing
+  record on the same execution host with the same checkout, whose runs take the same worktree lock.
 - Whether a leg is busy, read from the run directories beside the batch's own: the parent of
   ``BG_RUN_DIR`` (bg-run.sh's, set for the slot's ``--bg`` form, under the one parent the brief
   gives every run), absolute. A RUN OF THE LEG is a directory there, not the batch's own, whose
-  ``request`` file (bg-run.sh's, written by ``execution leg``) is a regular file holding exactly
-  the leg's id and a newline. Its ``rc`` file (bg-run.sh's layout: published whole, by rename), a
-  regular file of one decimal line, says it is over; with none, or a malformed one, it is asked
+  ``request`` file (bg-run.sh's, written by ``execution leg``) is a regular file holding exactly one
+  of the leg's ids and a newline. Its ``rc`` file (bg-run.sh's layout: published whole, by rename),
+  a regular file of one decimal line, says it is over; with none, or a malformed one, it is asked
   ``bg-run.sh wait <dir> --within 0`` (``bgrun.parse``). RUNNING, STARTING, an answer that is no
   verdict, and no answer within the budget make the leg busy. A run that ended ``rc=4`` (the
-  leg's UNREACHABLE: the connection dropped and the runner may have started), DIED or STOPPED
-  may have left its runner going on the box (leg.py: only a stop that reaches the far side ends
-  it), so it keeps the leg busy until a later run of the leg -- its ``pid`` file newer -- ended
-  ``rc=0``, which a far worktree still held could not have done. Any other ``rc`` ends a run. A
-  batch with no ``BG_RUN_DIR``, or a parent that cannot be listed, names no leg: it cannot tell.
-- Its BUDGET: the slot gives it the wait's time left, at most ``BUDGET`` seconds; the reads run
-  inside it, and a run not judged by then is busy. So the batch's own slot wait is never stretched
-  past its ``--wait`` by more than one bounded probe's grace.
+  leg's UNREACHABLE: the connection dropped and the runner may have started), by a signal (an
+  ``rc`` of 128 or more: a leg killed or stopped before its far stop answered), DIED or STOPPED may
+  have left its runner going on the box (leg.py: only a stop that reaches the far side ends it), so
+  it keeps the leg busy until a run of the leg STARTED LATER -- its ``pid`` file newer -- ended
+  ``rc=0``: that run held the same worktree's lock to its end. Any other ``rc`` ends a run. A batch
+  with no ``BG_RUN_DIR``, or a parent that cannot be listed, names no leg: it cannot tell.
+- Its BUDGET: the slot gives it the wait's time left less the slot's own one-second retry, at most
+  ``BUDGET`` seconds. Every directory is judged inside it, a run not judged by then makes the leg
+  busy, and a budget that is already spent names nothing; so the lookup never moves the slot's last
+  try past its ``--wait`` (slot.py's ``take_slot``).
 
-WHAT IT DOES NOT READ: the leg box's own slots (that would be a far read at every wait; the leg
-waits there under its own ``--wait``, and the line says so), a leg run under another parent or
-outside bg-run.sh (read as idle: the line is advice, and the leg's own slot is what refuses), a
-run's log, and any non-standing record.
+WHAT IT DOES NOT SEE, by the boundary above: the leg box's own slots (a far read at every wait; the
+leg waits there under its own ``--wait``, and the line says so); a leg run that has published its
+pid but not yet its ``request`` (the moment before ``execution leg`` reads the registry), or that
+never writes one (a leg wrapped in a shell, whose pid is not bg-run.sh's ``cpid``, or one whose
+write failed), or that runs under another parent or outside bg-run.sh -- each reads as no run;
+two legs of one worktree racing (a run started before a later clean one that took the lock only
+after it ended), which the one-leg-at-a-time brief does not make; a run's log; and any
+non-standing record.
 """
 
 import os
@@ -50,9 +64,8 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from ludics import bgrun
-from ludics.fleetworker.execution import field
+from ludics.fleetworker.execution import DISPATCHED, field
 
-DISPATCHED = ("launching", "running", "uncertain")  # leg.py's: a record a leg can run under
 UNREACHABLE = 4  # `execution leg`'s exit when its box stopped answering mid-run
 BUDGET = 5.0  # seconds, at most, of the wait spent on the lookup
 SMALL_READ = 4096
@@ -77,9 +90,9 @@ def within(checkout: Any, cwd: str) -> bool:
     return cwd == root or cwd.startswith(root.rstrip(os.sep) + os.sep)
 
 
-def legs(box: str, records: Sequence[dict[str, Any]], cwd: str) -> list[dict[str, Any]]:
-    """The batch's worker's standing legs on other boxes, by the header's allowlist; no measurement
-    or window holds them in this read."""
+def legs(box: str, records: Sequence[dict[str, Any]], cwd: str) -> list[tuple[dict[str, Any], frozenset[str]]]:
+    """The batch's worker's standing legs on other boxes, by the header's allowlist (no measurement or
+    window holds them in this read), each with its ids: its own and those sharing its worktree."""
     own = [r for r in records if standing(r, box) and field(r, "request", "execution_host") == box
            and within(r.get("checkout"), cwd)]
     owners = {(field(r, "request", "wave"), field(r, "request", "worker")) for r in own}
@@ -90,10 +103,19 @@ def legs(box: str, records: Sequence[dict[str, Any]], cwd: str) -> list[dict[str
         return []
     measured = {field(r, "request", "execution_host") for r in records
                 if r.get("state") != "concluded" and field(r, "request", "kind") == "measurement"}
-    return [r for r in records
-            if standing(r, box) and field(r, "request", "wave") == wave and field(r, "request", "worker") == worker
-            and isinstance(host := field(r, "request", "execution_host"), str) and host and host != box
-            and host not in measured and r.get("state") in DISPATCHED and isinstance(r.get("request_id"), str)]
+
+    def place(r: dict[str, Any]) -> tuple[Any, Any]:
+        return field(r, "request", "execution_host"), r.get("checkout")
+
+    found = [r for r in records
+             if standing(r, box) and field(r, "request", "wave") == wave and field(r, "request", "worker") == worker
+             and isinstance(host := field(r, "request", "execution_host"), str) and host and host != box
+             and isinstance(far := r.get("checkout"), str) and os.path.isabs(far)
+             and host not in measured and r.get("state") in DISPATCHED and isinstance(r.get("request_id"), str)]
+    sharing = [r for r in records if r.get("state") != "concluded" and field(r, "request", "standing") is True
+               and isinstance(r.get("request_id"), str)]
+    return [(r, frozenset(str(o["request_id"]) for o in sharing if place(o) == place(r)) | {str(r["request_id"])})
+            for r in found]
 
 
 def small_file(path: str) -> bytes | None:
@@ -107,9 +129,10 @@ def small_file(path: str) -> bytes | None:
         return None
 
 
-def names(run_dir: str, request: str) -> bool:
-    """The directory's ``request`` file is a regular file holding exactly ``request`` and a newline."""
-    return small_file(os.path.join(run_dir, "request")) == (request + "\n").encode()
+def names(run_dir: str, ids: frozenset[str]) -> bool:
+    """The directory's ``request`` file is a regular file holding exactly one of ``ids`` and a newline."""
+    data = small_file(os.path.join(run_dir, "request"))
+    return data is not None and any(data == (i + "\n").encode() for i in ids)
 
 
 def published_rc(run_dir: str) -> int | None:
@@ -140,21 +163,23 @@ def asked(bg_run: str, run_dir: str, timeout: float) -> bgrun.Verdict | None:
     return bgrun.parse(said[0], done.returncode) if len(said) == 1 else None
 
 
-def busy(parent: str, own: str, request: str, bg_run: str, until: float) -> bool | None:
-    """Whether a run of the leg ``request`` under ``parent`` may hold it (the header's rule), judged
-    by ``until`` (``time.monotonic()``); None when the parent cannot be listed."""
+def busy(parent: str, own: str, ids: frozenset[str], bg_run: str, until: float) -> bool | None:
+    """Whether a run of the leg (``ids``) under ``parent`` may hold it (the header's rule), judged by
+    ``until`` (``time.monotonic()``); None when the parent cannot be listed."""
     try:
         runs = sorted(e.path for e in os.scandir(parent)
-                      if e.is_dir(follow_symlinks=False) and e.path != own and names(e.path, request))
+                      if e.is_dir(follow_symlinks=False) and e.path != own and names(e.path, ids))
     except OSError:
         return None
     clean: list[float] = []      # the starts of runs that ended rc=0
     unsettled: list[float] = []  # the starts of runs whose runner may still be going
     for path in runs:
+        left = until - time.monotonic()
+        if left <= 0:
+            return True  # not judged within the budget
         status = published_rc(path)
         if status is None:
-            left = until - time.monotonic()
-            verdict = asked(bg_run, path, left) if left > 0 else None
+            verdict = asked(bg_run, path, left)
             if verdict is None or verdict.word in (bgrun.Word.RUNNING, bgrun.Word.STARTING):
                 return True
             if verdict.word is not bgrun.Word.RC:
@@ -163,8 +188,10 @@ def busy(parent: str, own: str, request: str, bg_run: str, until: float) -> bool
             status = verdict.status
         if status == 0:
             clean.append(started(path))
-        elif status == UNREACHABLE:
+        elif status == UNREACHABLE or (status is not None and status >= 128):
             unsettled.append(started(path))
+    if until - time.monotonic() <= 0:
+        return True
     return any(not any(later > when for later in clean) for when in unsettled)
 
 
@@ -172,7 +199,9 @@ def lines(box: str, records: Sequence[dict[str, Any]], env: Mapping[str, str], b
           budget: float = BUDGET, cwd: str | None = None) -> list[str]:
     """THE IDLE LEG's lines for a batch starting to wait on ``box``: one per idle leg, or none, judged
     within ``budget`` seconds (at most ``BUDGET``)."""
-    until = time.monotonic() + max(0.0, min(budget, BUDGET))
+    if budget <= 0:
+        return []  # no time left to judge anything
+    until = time.monotonic() + min(budget, BUDGET)
     run_dir = env.get("BG_RUN_DIR", "")
     if not run_dir or not os.path.isabs(run_dir):
         return []
@@ -183,9 +212,9 @@ def lines(box: str, records: Sequence[dict[str, Any]], env: Mapping[str, str], b
     own = os.path.normpath(run_dir)
     parent = os.path.dirname(own)
     out: list[str] = []
-    for leg in legs(box, records, here):
+    for leg, ids in legs(box, records, here):
         request, host = str(leg["request_id"]), str(field(leg, "request", "execution_host"))
-        if busy(parent, own, request, bg_run, until) is not False:
+        if busy(parent, own, ids, bg_run, until) is not False:
             continue
         out.append(f"EXECUTION SLOT {box}: your standing leg {request} on {host} is idle (no run of it under"
                    f" {shlex.quote(parent)} may still hold it): a batch whose source is already pushed can run"

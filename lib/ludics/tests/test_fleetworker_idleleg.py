@@ -72,6 +72,12 @@ class IdleLeg(unittest.TestCase):
     def unreachable(self, at: float) -> str:
         return self.finished(4, at=at)
 
+    def killed(self, at: float) -> str:
+        return self.finished(137, at=at)
+
+    def termed(self, at: float) -> str:
+        return self.finished(143, at=at)
+
     def died(self, at: float) -> str:
         """A run of the leg whose task was killed before its command returned: bg-run.sh reads DIED."""
         path = self.run_dir()
@@ -136,7 +142,8 @@ class IdleLeg(unittest.TestCase):
         self.assertEqual(len(self.lines(self.records())), 1, "a later run that ended rc=0 settles it")
 
     def test_a_run_that_may_have_left_its_runner_holds_the_leg_until_a_later_clean_run(self) -> None:
-        for name, make in (("rc=4, the leg's UNREACHABLE", self.unreachable), ("DIED", self.died)):
+        for name, make in (("rc=4, the leg's UNREACHABLE", self.unreachable), ("DIED", self.died),
+                           ("rc=137, a killed leg", self.killed), ("rc=143, a TERMed leg", self.termed)):
             with self.subTest(name=name):
                 shutil.rmtree(self.runs)
                 os.makedirs(os.path.join(self.runs, "run-9"))
@@ -166,8 +173,13 @@ class IdleLeg(unittest.TestCase):
     def test_the_budget_bounds_the_lookup(self) -> None:
         self.finished()
         missing = os.path.join(self.top, "missing")
-        self.assertEqual(len(self.lines(self.records(), bg_run=missing, budget=0)), 1,
-                         "a published rc is read with no probe and no budget")
+        self.assertEqual(len(self.lines(self.records(), bg_run=missing, budget=1)), 1,
+                         "a published rc is read with no probe")
+        self.assertEqual(self.lines(self.records(), bg_run=missing, budget=0), [], "a spent budget names nothing")
+        self.assertEqual(self.lines(self.records(), bg_run=missing, budget=-0.5), [])
+        with mock.patch.object(idleleg.time, "monotonic", side_effect=[0.0] + [2.0] * 20):
+            self.assertEqual(self.lines(self.records(), bg_run=missing, budget=1), [],
+                             "a clock past the budget before a directory is judged: busy (a fake clock)")
         self.run_dir()
         slow = os.path.join(self.top, "slow-bg-run.sh")
         with open(slow, "w", encoding="utf-8") as f:
@@ -195,6 +207,29 @@ class IdleLeg(unittest.TestCase):
         os.symlink(target, os.path.join(linked, "request"))
         # None of them is read as the leg's run (each would read STARTING, busy), so the leg is idle.
         self.assertEqual(len(self.lines(self.records())), 1)
+
+    def test_a_run_of_another_record_sharing_the_worktree_holds_the_leg(self) -> None:
+        twin = record("w-t1-twin-iterate", "far", "/far/wt", worker="w-other")
+        spawned = subprocess.run([BG_RUN, "spawn", self.runs, "--", "sleep", "30"], capture_output=True, text=True,
+                                 check=False)
+        self.assertEqual(spawned.returncode, 0, spawned.stderr)
+        live = spawned.stdout.strip()
+        self.addCleanup(subprocess.run, [BG_RUN, "stop", live], capture_output=True, check=False)
+        with open(os.path.join(live, "request"), "w", encoding="utf-8") as f:
+            f.write("w-t1-twin-iterate\n")
+        self.assertEqual(self.lines([*self.records(), twin]), [], "the twin's live run takes the same worktree lock")
+        elsewhere = record("w-t1-twin-iterate", "far", "/far/other-wt", worker="w-other")
+        self.assertEqual(len(self.lines([*self.records(), elsewhere])), 1, "a run in another worktree does not")
+
+    def test_a_leg_with_no_bound_worktree_is_not_named(self) -> None:
+        for checkout in (None, "", "far/wt"):
+            with self.subTest(checkout=checkout):
+                records = self.records()
+                if checkout is None:
+                    del records[1]["checkout"]
+                else:
+                    records[1]["checkout"] = checkout
+                self.assertEqual(self.lines(records), [])
 
     def test_a_window_or_measurement_on_the_leg_box_names_nothing(self) -> None:
         self.assertEqual(self.lines(self.records(state="suspended")), [])
@@ -232,7 +267,7 @@ class SlotWait(unittest.TestCase):
         err = self.take(2, elsewhere)
         self.assertEqual(elsewhere.call_count, 1)
         left = elsewhere.call_args.args[0]
-        self.assertTrue(0 < left <= 2, f"given the wait's time left, {left}")
+        self.assertTrue(0 < left <= 1, f"given the wait's time left less its one-second retry, {left}")
         self.assertEqual(err.count("IDLE LEG LINE"), 1)
         self.assertLess(err.index("waiting up to 2s for an execution slot"), err.index("IDLE LEG LINE"))
 

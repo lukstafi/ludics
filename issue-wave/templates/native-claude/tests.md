@@ -17,9 +17,11 @@ fit?" judgment to make:
 `--cpu` goes before the `--` for a batch that holds no GPU; drop it for one that does.
 `--wait 1800`: several workers share the box's slots, so wait for one instead of failing.
 A batch still queued has `waiting up to` and no `held for:` in its log, which names your standing
-leg on another box when no run of yours holds it. If that batch's exact source is already pushed,
-it may move there: `bg-run.sh stop <dir>` while it is still queued, then the leg at that SHA. A
-batch that gates uncommitted edits stays here.
+leg on another box when no run of yours holds it (advice: the leg may still wait there). Only a
+batch that is safe to interrupt and rerun (tests or lint that write nothing outside scratch) and
+whose exact source is already pushed may move: `bg-run.sh stop <dir>`; if its log then shows `held
+for:`, it had started, so treat it as not run; then run the leg at that SHA. Any other batch,
+including one that gates uncommitted edits, stays here.
 `--wait-window` waits out a coordinator's measurement window on the box inside the batch: keep
 re-issuing the wait. The command after `--` is exec'd, so a shell builtin goes as `sh -c '...'`.
 **Never pipe a suite**, inside that `sh -c` or anywhere: `rc=` is then the pipe's last stage, and a
