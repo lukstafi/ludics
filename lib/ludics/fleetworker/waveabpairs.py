@@ -157,11 +157,6 @@ VERSION = 1
 BATCH_SIZE = 20
 MIN_PROFILE_SCRUB_LEN = 3
 
-# Shipped prompt template under issue-wave/templates/ab/ (checked by checkprompts/brieftemplate.py).
-AB_PART_NAMES: dict[str, frozenset[str]] = {
-    "judge.md": frozenset({"REPO", "CHECKOUT", "DIR", "PAIR"}),
-}
-
 # Form 3 (self-references, also applied to diffs) keeps symmetric word boundaries: reject
 # alphanumeric and identifier/fragment continuations (foo__#10, #101abc, #10_flag, proj#10_sec),
 # while still redacting inside Markdown underscore emphasis delimiters (_#10_, __proj#10__).

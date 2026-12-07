@@ -213,12 +213,16 @@ def reviewer_call(call: "Call", prompt: str) -> tuple[str, list[str], bytes]:
     if review.kind == "gemini":
         return "agy", agy.argv(review.model), agy.message(prompt)
     if review.kind == "codex":
-        effort = review.effort or "high"
-        return "codex", [
-            "exec", "--json", "-m", review.model, "-c", f"model_reasoning_effort={effort}",
-            "-s", "read-only", "-C", checkout, "--ephemeral", "-o", call.answer, "-",
-        ], prompt.encode("utf-8", "surrogateescape")
+        return "codex", codex_argv(review.model, review.effort or "high", checkout, call.answer), \
+            prompt.encode("utf-8", "surrogateescape")
     raise AssertionError(f"no reviewer for kind {review.kind}")
+
+
+def codex_argv(model: str, effort: str, checkout: str, answer: str) -> list[str]:
+    """``codex exec`` headless in its ``read-only`` sandbox rooted at ``checkout`` (the header, step
+    7), the prompt on stdin and the final message written to ``answer``; ``wave ab judge``'s too."""
+    return ["exec", "--json", "-m", model, "-c", f"model_reasoning_effort={effort}",
+            "-s", "read-only", "-C", checkout, "--ephemeral", "-o", answer, "-"]
 
 
 def _codex_jsonl_message(stdout: str) -> str:

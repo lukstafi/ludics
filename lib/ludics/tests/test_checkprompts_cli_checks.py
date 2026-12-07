@@ -1641,9 +1641,9 @@ class BriefTemplateTest(Case):
         self.expect("the ab judge part passes", 0, BRIEF_OK.replace("14 parts", "15 parts"))
         cases: tuple[tuple[str, Callable[[], None], str], ...] = (
             ("missing judge.md", lambda: os.remove(os.path.join(R, A, "judge.md")),
-             f"FAIL: {A}judge.md: is missing, or no regular file: wave ab-pairs looks this shipped part up"),
+             f"FAIL: {A}judge.md: is missing, or no regular file: wave ab judge looks this shipped part up"),
             ("an extra file in templates/ab", lambda: write(os.path.join(R, A, "extra.md"), "x\n"),
-             f"FAIL: {A}extra.md: is no part wave ab-pairs reads there (it reads judge.md)"),
+             f"FAIL: {A}extra.md: is no part wave ab judge reads there (it reads judge.md)"),
             ("a brief placeholder in judge.md", lambda: append(os.path.join(R, A, "judge.md"), "@@WT@@\n"),
              f"FAIL: {A}judge.md: {A}judge.md:2: @@WT@@ is not rendered"),
             ("a broken reference in judge.md", lambda: append(os.path.join(R, A, "judge.md"), "See `issue-wave/references/gone.md`.\n"),

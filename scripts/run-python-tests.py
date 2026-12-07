@@ -125,6 +125,7 @@ MODULE_TIMINGS: dict[str, float] = {
     "ludics.tests.test_fleetworker_transport": 1.2,
     "ludics.tests.test_fleetworker_wave": 47.4,
     "ludics.tests.test_fleetworker_waveab": 1.9,
+    "ludics.tests.test_fleetworker_waveabjudge": 1.7,
     "ludics.tests.test_fleetworker_waveabpairs": 3.6,
     "ludics.tests.test_fleetworker_wavecritiques": 1.5,
     "ludics.tests.test_fleetworker_winwitness": 0.1,

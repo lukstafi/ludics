@@ -8280,6 +8280,18 @@ if [ -f "$K/abp-out/manifest.json" ] && [ -f "$K/abp-key.json" ] &&
 else
   ko "wave ab-pairs export check failed"
 fi
+expect "wave ab judge refuses a judge family it does not know" 2 "wave ab judge: name the judge's family first" -- \
+  "${FWK[@]}" wave ab judge bogus --pairs "$K/abp-out"
+cat > "$K/bin-abp/codex" <<'ABJ_CODEX'
+#!/usr/bin/env bash
+while [ "$#" -gt 0 ] && [ "$1" != "-o" ]; do shift; done
+printf '{"pair":"P01","prefer":"tie","margin":"slight","why":"x"}\n' > "$2"
+ABJ_CODEX
+chmod +x "$K/bin-abp/codex"
+expect "wave ab judge runs a codex judge over the exported pairs through the shim" 0 "^WAVE AB JUDGE codex P01: judged" -- \
+  env PATH="$K/bin-abp:$PATH" "${FWK[@]}" wave ab judge codex --pairs "$K/abp-out" --out "$K/abj" --checkout "$K" --model m-1
+grep -q '"prefer": "tie"' "$K/abj/codex/P01/verdict.json" && ok "...writing the pair's verdict outside the pairs" ||
+  ko "wave ab judge wrote no verdict: $(ls -la "$K/abj/codex/P01" 2>&1)"
 expect "wave audit-critiques runs on a zero-D3 wave and prints READY: no" 0 "READY: no" -- \
   "${FWK[@]}" wave audit-critiques "$K/wave.json" --table "$K/critique-ledger.json"
 expect "wave audit-critiques refuses unknown --judge family" 2 "--judge must be one of" -- \

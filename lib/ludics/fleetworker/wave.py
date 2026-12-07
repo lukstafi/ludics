@@ -24,6 +24,9 @@ loop orphaning its run. The kit is those four, project-neutral, so a wave direct
   wave review <wave.json> <task> <pr> <sha> --kind at-open|confirm                         wavereview.py
               [--issue <N> | --source <N>] [--acceptance measurement] [--dry-run | --posted <url> | --again]
   wave ab <wave.json>... [--json] [--no-github]                                            waveab.py
+  wave ab judge <claude|codex|gemini> --pairs <dir> --out <dir> --checkout <dir>           waveabjudge.py
+                --model <model> [--effort <e>] [--repository <owner/name>] [--pair <P..>]...
+                [--timeout <seconds>] [--again]
   wave ab-pairs (<wave.json>... | --from-json <ab.json>) --out <dir> --key <file>          waveabpairs.py
                 [--arms <armA> <armB>] [--group D1+D1/D2|D2|D2/D3+D3]
                 [--max-pairs <N>] [--seed <int>] [--scrub <word>]...
@@ -273,6 +276,8 @@ USAGE = (
     "wave review <wave.json> <task> <pr> <sha> --kind at-open|confirm [--issue <N> | --source <N>]"
     " [--acceptance measurement] [--dry-run | --posted <url> | --again] | "
     "wave ab <wave.json>... [--json] [--no-github] | "
+    "wave ab judge <claude|codex|gemini> --pairs <dir> --out <dir> --checkout <dir> --model <model> [--effort <effort>]"
+    " [--repository <owner/name>] [--pair <P..>]... [--timeout <seconds>] [--again] | "
     "wave ab-pairs (<wave.json>... | --from-json <ab.json>) --out <dir> --key <file>"
     " [--arms <armA> <armB>] [--group D1+D1/D2|D2|D2/D3+D3] [--max-pairs <N>] [--seed <int>] [--scrub <word>]... | "
     "wave audit-critiques <wave.json> [--out <dir>] [--table <path>] [--judge <claude|codex|gemini>]"
@@ -1551,12 +1556,14 @@ def cmd_heartbeat(cfg: Config, args: list[str]) -> int:
 
 def cmd_wave(cfg: Config, args: list[str]) -> int:
     from ludics.fleetworker import (
-        waveab, waveabpairs, wavecritiques, wavedecide, wavedefaults, wavedeliver, wavedrive, wavelaunch, waveloop, waveprep, wavereview,
-        waveunprep,
+        waveab, waveabjudge, waveabpairs, wavecritiques, wavedecide, wavedefaults, wavedeliver, wavedrive, wavelaunch, waveloop,
+        waveprep, wavereview, waveunprep,
     )
 
     match args[:1]:
         case ["ab"]:
+            if args[1:2] == ["judge"]:
+                return waveabjudge.cmd_ab_judge(cfg, args[2:])
             return waveab.cmd_ab(cfg, args[1:])
         case ["ab-pairs"]:
             return waveabpairs.cmd_ab_pairs(cfg, args[1:])
