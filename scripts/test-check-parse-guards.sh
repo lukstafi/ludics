@@ -111,13 +111,16 @@ EOF
 
 # `set` is a builtin: it forks nothing, so no line of the file is read after any of it has run, and
 # a second one below the first changes nothing about that. The guard lets them stand above the `{`.
+# This probe is only scanned (the guard runs `bash -n` on it), never run, so its `set` lines set
+# nothing in this suite. Its second one was `set -m`, which a grep read as this suite's own job
+# control (#927); the suite turns none on.
 expect "set lines above the group are allowed" 0 "$PASSED" -- \
   "$CP" "$(probe good_two_sets <<'EOF'
 #!/usr/bin/env bash
 # a comment, and a blank line, may stand above the group too
 
 set -euo pipefail
-set -m
+set -f
 {
 echo body
 exit "$?"
