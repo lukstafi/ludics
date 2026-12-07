@@ -334,8 +334,8 @@ msg=$(take_lock "$lock" "$lockwait" "CLAIM FAILED: lease lock on $BOX") || { ech
 tmp="$leases/.claim.$$"; trap 'rm -f "$tmp"; release_lock "$lock"' EXIT
 publish() {
   local dir="$1" since="$2"; shift 2
-  { printf 'host=%s\ntoken=%s\nsince=%s\n' "$host" "$token" "$since" && printf 'repo=%s\n' "$@"; } > "$tmp" 2>/dev/null \
-    || { echo "CLAIM FAILED: could not stage the lease for $dir/lease on $BOX; nothing changed"; exit 1; }
+  { printf 'host=%s\ntoken=%s\nsince=%s\n' "$host" "$token" "$since" && printf 'repo=%s\n' "$@"; } 2>/dev/null > "$tmp" \
+    || { echo "CLAIM FAILED: could not write the lease at $dir/lease on $BOX (staging it failed); nothing changed"; exit 1; }
   # The staged record is read back as every reader will read it BEFORE it replaces anything.
   lease_parse "$tmp" && [ "$lease_token" = "$token" ] \
     || { echo "CLAIM FAILED: the lease staged for $dir/lease on $BOX does not read back as this coordinator's lease; nothing changed"; exit 1; }
