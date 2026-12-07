@@ -393,6 +393,50 @@ class WaitLoop(unittest.TestCase):
         self.assertIn("cannot be combined", err)
         self.assertEqual(gh.asked, [])
 
+    def test_the_positional_words_name_repo_and_branch_by_count(self) -> None:
+        # #1526: (words, --repo/REPO=) -> (repo, branch). The first rows are the negative
+        # controls the fix must keep: with no repo configured the first slashed word is the repo,
+        # and a slashed branch after a named repo, or alone under --repo, is the branch.
+        for words, repo, expected in (
+            ([], "", ("", "")),
+            (["o/r"], "", ("o/r", "")),
+            (["o/r", "main"], "", ("o/r", "main")),
+            (["main", "o/r"], "", ("o/r", "main")),
+            (["o/r", "claude/x"], "", ("o/r", "claude/x")),
+            (["main"], "o/r", ("o/r", "main")),
+            (["claude/x"], "o/r", ("o/r", "claude/x")),
+            (["o/r"], "o/r", ("o/r", "")),
+            (["O/R", "main"], "o/r", ("o/r", "main")),
+            (["o/r", "claude/x"], "o/r", ("o/r", "claude/x")),
+            (["claude/x", "o/r"], "o/r", ("o/r", "claude/x")),
+            (["o/r", ""], "o/r", ("o/r", "")),
+        ):
+            with self.subTest(words=words, repo=repo):
+                self.assertEqual(base.positional_target(words, repo), expected)
+        for words, repo, said in (
+            (["x/y", "main"], "o/r", "x/y names the repository and --repo/REPO= names o/r"),
+            (["main", "x/y"], "o/r", "x/y names the repository and --repo/REPO= names o/r"),
+            (["x/y", ""], "o/r", "x/y names the repository and --repo/REPO= names o/r"),
+            (["main", "dev"], "", "main and dev are two branches"),
+            (["o/r", "main", "dev"], "", "at most [owner/name] [branch], got 3 words"),
+        ):
+            with self.subTest(words=words, repo=repo), self.assertRaises(cli.Exit) as caught:
+                base.positional_target(words, repo)
+            self.assertEqual(caught.exception.rc, 2)
+            self.assertIn(said, caught.exception.message)
+
+    def test_an_explicit_repo_is_never_read_as_a_branch_of_the_configured_one(self) -> None:
+        # #1526: under REPO=o/r, `base x/y main` read o/r's main. Now it is refused before any read,
+        # and the configured repo named again is that repo, not a branch called "o/r".
+        rc, out, err, gh = base_run({}, ["x/y", "main"])
+        self.assertEqual((rc, out), (2, ""))
+        self.assertIn("base: x/y names the repository and --repo/REPO= names o/r", err)
+        self.assertEqual(gh.asked, [])
+        rc, out, _, gh = base_run(world(C, runs({"conclusion": "success", "head_sha": C})), ["o/r", "main"])
+        self.assertEqual(rc, 0)
+        self.assertTrue(out.startswith(f"o/r main: green (tip {C[:8]})"), out)
+        self.assertIn("repos/o/r/commits/main", gh.asked)
+
     def test_the_absence_grace_settles_on_the_clock_and_not_before(self) -> None:
         answers = world(C, runs({"conclusion": "success", "head_sha": A}),
                         **{f"repos/o/r/compare/{A}...{C}?per_page=20": json.dumps(

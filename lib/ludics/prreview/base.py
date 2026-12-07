@@ -1478,9 +1478,51 @@ def advisory_red_refusal(path: str) -> str:
     return ""
 
 
+def positional_target(words: Sequence[str], repo: str) -> tuple[str, str]:
+    """``(repo, branch)`` from ``base``'s words that are not options, ``[owner/name] [branch]`` in
+    either order, against ``repo`` from ``--repo``/``REPO=`` ("" when neither is set) (#1526).
+
+    A branch carries slashes too (``claude/...``, ludics-lite ffefd9a), so a slash alone does not
+    make a word the repository. BOUNDARY, by word count, and nothing else is read into a word:
+    - none: the configured repo, the default branch;
+    - one: the repository when it is slashed and no repo is configured, or when it is the
+      configured repo itself (compared case-blind, as GitHub names compare); otherwise the branch.
+      So under ``--repo``/``REPO=`` a lone slashed word that is not that repo is a branch, as the
+      fleet-worker gate's ``--repo <r> base <branch>`` needs;
+    - two: one of them names the repository -- the configured repo when one word is it, else the
+      first slashed word -- and the other is the branch; two words with no slash are two
+      branches, refused;
+    - three or more: refused.
+    A repository word that disagrees with a configured repo is refused: ``--repo``/``REPO=`` and the
+    word are two explicit targets, and reading either one would hand back a verdict about a
+    repository the other spelling did not mean, with nothing in the report to say so."""
+    if len(words) > 2:
+        die(f"base: takes at most [owner/name] [branch], got {len(words)} words:"
+            f" {' '.join(shell_quote(w) for w in words)}")
+    named = ""
+    branch = ""
+    if len(words) == 1:
+        word = words[0]
+        if "/" in word and (not repo or word.casefold() == repo.casefold()):
+            named = word
+        else:
+            branch = word
+    elif len(words) == 2:
+        slashed = [k for k, w in enumerate(words) if "/" in w]
+        if not slashed:
+            die(f"base: {shell_quote(words[0])} and {shell_quote(words[1])} are two branches;"
+                " name one, with the repository as owner/name")
+        k = next((k for k in slashed if repo and words[k].casefold() == repo.casefold()), slashed[0])
+        named, branch = words[k], words[1 - k]
+    if named and repo and named.casefold() != repo.casefold():
+        die(f"base: {shell_quote(named)} names the repository and --repo/REPO= names"
+            f" {shell_quote(repo)}, two explicit targets that disagree; name the repo once.")
+    return (repo or named), branch
+
+
 def parse_args(args: Sequence[str], repo: str, knobs: Knobs) -> Args:
-    """The shell's parse, in its case order: the first SLASHED argument is the repo unless one is
-    already named -- branches carry slashes too (``claude/...``)."""
+    """The shell's parse, in its case order, with the words that are not options read by
+    ``positional_target``. ``repo`` is ``--repo``/``REPO=``'s, which this parse cannot tell apart."""
     interim = False
     snapshot = False
     records = ""
@@ -1488,7 +1530,7 @@ def parse_args(args: Sequence[str], repo: str, knobs: Knobs) -> Args:
     last_green_red = ""
     greens = ""
     waited = False
-    branch = ""
+    words: list[str] = []
     wait_text = "0"
     i = 0
     while i < len(args):
@@ -1528,11 +1570,6 @@ def parse_args(args: Sequence[str], repo: str, knobs: Knobs) -> Args:
                 if not value:
                     die("base: --greens takes a file, or - for stdin")
                 greens = value
-        elif "/" in arg:
-            if not repo:
-                repo = arg
-            else:
-                branch = arg
         elif arg == "--wait":
             wait_text = str(knobs.checks_wait)
             waited = True
@@ -1542,8 +1579,9 @@ def parse_args(args: Sequence[str], repo: str, knobs: Knobs) -> Args:
         elif arg.startswith("-"):
             die(f"base: unknown option '{arg}'")
         else:
-            branch = arg
+            words.append(arg)
         i += 1
+    repo, branch = positional_target(words, repo)
     if not _DIGITS.fullmatch(wait_text):
         die(f"base: --wait takes seconds, got '{wait_text}'")
     if snapshot and int(wait_text) != 0:

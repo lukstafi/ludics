@@ -507,6 +507,10 @@ test_the_command_line_refuses_what_it_cannot_mean() {
   run_base --integration-records
   assert_eq "$BASE_RC" 2 "--integration-records with no file is refused ($BASE_OUTPUT)"
   assert_contains "$BASE_OUTPUT" "base: --integration-records takes a file" "saying so"
+  # #1526: an owner/name that disagrees with REPO= is refused, never read as a branch of REPO's.
+  base_call other/repo main
+  assert_eq "$BASE_RC" 2 "an explicit repo other than REPO= is refused ($BASE_OUTPUT)"
+  assert_contains "$BASE_OUTPUT" "base: other/repo names the repository and --repo/REPO= names $REPO" "naming both"
   assert_eq "$(wc -l <"$REQUEST_LOG" | tr -d ' ')" 0 "and nothing was read"
 }
 
