@@ -21,8 +21,9 @@ WHAT IT READS (fail-closed allowlist):
                 ``plan.CRITIC_MODEL``), ``critique.md``, pre-critique ``reconciled-plan.md``
                 (fallback ``claude-plan.md``), ``peer-plan.md`` (honoring ``plan-run`` verdict via
                 ``plan.settled`` when present so a failed planner's partial file is not treated as
-                delivered; fallback legacy ``astra-plan.md``), and ``issue.json`` (pre-planning
-                snapshot). Optional ``prep/<task>.json`` supplies ``profile``.
+                delivered; fallback legacy ``astra-plan.md``), ``issue.json`` (pre-planning
+                snapshot), and ``task-section.md`` when present (THE ASSIGNED SCOPE,
+                ``_assigned_scope``). Optional ``prep/<task>.json`` supplies ``profile``.
   GitHub & git  for eligible merged tasks only, through ``ludics.prreview.core.GhSession.retry("read", ...)``:
                 ``gh pr view <pr> --repo <repo> --json state,mergeCommit,body`` (verified against
                 board ``merge`` via ``waveab.merge_agrees``), ``gh issue view <N> --repo <irepo>
@@ -814,6 +815,25 @@ def _load_critic_model(plan_dir: str, meta: plan.Meta) -> tuple[str | None, str]
     return meta.critic_model or plan.CRITIC_MODEL, ""
 
 
+def _assigned_scope(plan_dir: str) -> tuple[str | None, str]:
+    """THE ASSIGNED SCOPE (ludics#1557): ``task.md``'s closing section, ``(section, "")``.
+
+    A staged task's planner and critic read the issue and then the plan dir's ``task-section.md``
+    (``peer-plan.sh start`` copies the prep manifest's task part there, ludics#1491), so the judge
+    reads the same section as ``plan.scope_part`` rendered it for them: that scope bounds one
+    stage of a larger issue. A plan dir without the file (or with an empty one, which ``start``
+    never writes) gives ``""``, and the issue alone bounds the task, as before. An unreadable one is
+    ``(None, why)``: the task is not judged against a scope it cannot show, nor silently against the
+    whole issue. The manifest is not read here: the plan dir's copy is what the critic read.
+    """
+    if not _nonempty(os.path.join(plan_dir, "task-section.md")):
+        return "", ""
+    try:
+        return plan.scope_part(plan_dir), ""
+    except (OSError, UnicodeDecodeError) as exc:
+        return None, f"unreadable task-section.md ({exc})"
+
+
 def _format_issue_md(issue_doc: dict[str, Any], comments: list[dict[str, Any]]) -> str:
     title = str(issue_doc.get("title") or "")
     body = str(issue_doc.get("body") or "")
@@ -1208,6 +1228,11 @@ def gather_wave_critiques(
                 if cutoff_iso and isinstance(c.get("createdAt"), str) and str(c["createdAt"]) < cutoff_iso
             ]
             task_md_raw = _format_issue_md(issue_dict, pre_comments)
+        scope_md, scope_err = _assigned_scope(plan_dir)
+        if scope_md is None:
+            errors.append(f"{task}: {scope_err}")
+            continue
+        task_md_raw += scope_md
 
         pr_body = str(pr_dict.get("body") or "")
         reconciled_raw, has_reconciled = select_reconciled_comment(

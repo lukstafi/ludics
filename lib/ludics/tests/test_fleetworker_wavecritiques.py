@@ -15,6 +15,7 @@ from unittest import mock
 
 from ludics import cli
 from ludics.fleetworker import config as fw_config, takeover, wave, wavecritiques
+from ludics.fleetworker.waveprep import TEMPLATES
 from ludics.tests.fake import Answer, FakeTool, When
 
 
@@ -589,6 +590,62 @@ class EndToEndAuditCritiquesTests(unittest.TestCase):
             self.assertEqual((rc2, stderr2), (0, ""))
             self.assertIn("audited=0 reused=1", stdout2)
             self.assertEqual(len(agy_tool.calls()), 1, "re-run must reuse scored ledger row")
+
+    def test_a_staged_task_is_judged_against_its_saved_assigned_scope(self) -> None:
+        # ludics#1557: t10 is stage 1 of issue #10 and its critique cites stage 2's work; the judge's
+        # task.md closes with the scope the planner and critic read. t11 has no task-section.md
+        # (the negative control): the issue alone, as before. t12's copy is not UTF-8: an error.
+        p10 = self._make_plan_dir("w1-10", 10)
+        p11 = self._make_plan_dir("w1-11", 11)
+        p12 = self._make_plan_dir("w1-12", 12)
+        scope = "Stage 1 of #10: the parser boundary only. Stage 2 (the Sol renderer) is another task's.\n"
+        with open(os.path.join(p10, "task-section.md"), "w", encoding="utf-8") as f:
+            f.write(scope)
+        with open(os.path.join(p10, "critique.md"), "w", encoding="utf-8") as f:
+            f.write("## Design errors\n1. The plan never rewrites the renderer (stage 2's work).\n")
+        with open(os.path.join(p12, "task-section.md"), "wb") as f:
+            f.write(b"Stage \xff\n")
+        rows = [
+            {"task": f"t{n}", "fields": {
+                "state": "merged", "planning": "paired+critique", "plan_dir": p,
+                "kind": "codex", "model": "gpt-6.2-sol/high", "pr": str(n), "merge": self.merge_sha,
+                "repository": "owner/repo", "issue": f"owner/repo#{n}",
+            }}
+            for n, p in ((10, p10), (11, p11), (12, p12))
+        ]
+        pr_payload = {"state": "MERGED", "mergeCommit": {"oid": self.merge_sha}, "body": "PR body"}
+        out_dir = os.path.join(self.tmp, "audit-out")
+        issue_payload: dict[str, Any] = {"title": "Issue", "body": "Two stages: parser, then renderer.", "comments": []}
+        with FakeTool("gh") as gh:
+            gh.route(
+                (When(prefix=("pr", "view")), Answer(stdout=json.dumps(pr_payload))),
+                (When(prefix=("issue", "view")), Answer(stdout=json.dumps(issue_payload))),
+            )
+            rc, stdout, stderr = self._run_cmd(
+                [self.wave_path, "--out", out_dir, "--table", os.path.join(self.tmp, "ledger.json"), "--dry-run"],
+                {"wave": "w1", "tasks": rows},
+            )
+
+        def task_md(task: str) -> str:
+            with open(os.path.join(out_dir, task, "in", "task.md"), encoding="utf-8") as f:
+                return f.read()
+
+        staged, unstaged = task_md("t10"), task_md("t11")
+        self.assertTrue(staged.startswith("# Fix [agent] bug #10\n"), staged)
+        _, sep, section = staged.partition("\n## Assigned scope\n\n")
+        self.assertEqual(sep, "\n## Assigned scope\n\n", staged)
+        self.assertIn("Stage 1 of #10: the parser boundary only. Stage 2 (the [agent] renderer)", section)
+        self.assertTrue(section.startswith("```markdown\n") and section.endswith("```\n"), section)
+        self.assertTrue(unstaged.startswith("# Fix [agent] bug #11\n"), unstaged)
+        self.assertNotIn("Assigned scope", unstaged)
+        with open(os.path.join(out_dir, "t10", "in", "critique.md"), encoding="utf-8") as f:
+            self.assertIn("stage 2's work", f.read())
+        # The shipped judge prompt names the section, so the judge reads it as the bound.
+        with open(os.path.join(TEMPLATES, "critique-audit", "prompt.md"), encoding="utf-8") as f:
+            self.assertIn("When `task.md` ends with an `## Assigned scope` section", " ".join(f.read().split()))
+        self.assertIn("t12: unreadable task-section.md", stdout + stderr)
+        self.assertEqual(rc, 3, stdout + stderr)
+        self.assertFalse(os.path.exists(os.path.join(out_dir, "t12", "in", "task.md")))
 
     def test_claude_and_codex_judge_wrappers_and_failed_plan_run_unavailable(self) -> None:
         # Neon worker + Astra critic -> neutral judge is claude; failed plan-run means peer plan unavailable.

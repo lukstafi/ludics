@@ -21,6 +21,12 @@ file in the checkout. The checkout is AFTER the merge: read `final.diff` to see 
 It can replace the rest of an ordinary word or path (`con[agent]`, `foo_[agent]`, `lib/[agent]`):
 read that as the redaction, not as garbled text or an error in the plans or the critique.
 
+When `task.md` ends with an `## Assigned scope` section, the task was one stage of a larger issue,
+and that scope, which the planners and the critic read too, bounds it: the issue's other work, and
+any of it in the checkout, belongs to other stages. A claimed error that faults the worker plan for
+work the scope leaves out is not real, and a catch that only another stage's work bears out earns
+the critique no credit.
+
 Inputs (read every one in full; read the preferences file first):
 - @@DIRECTION@@: the maintainer's standing development preferences; AGENTS.md (repository root) is
   the rulebook.
