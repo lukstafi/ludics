@@ -1084,8 +1084,8 @@ when the repository uses a different base:
 
 It proves the topic is an ancestor of `origin/<base>` before it touches the topic (only the
 `--regenerable` directories below go earlier), fast-forwards the local base, archives the session worktree into a sibling recovery directory, deletes the local
-branch, and deletes the remote branch last, so a cleanup that stops part-way leaves the public
-branch in place. Do not reconstruct its state machine in prose or replace the ancestry guard with
+branch, and attempts the remote branch's deletion last, only after the local deletion has been
+read back. Do not reconstruct its state machine in prose or replace the ancestry guard with
 `git branch -d`, which may test a configured upstream unrelated to the base. The order is in
 `lib/ludics/postmergecleanup/cleanup.py`'s header, and each gate's rules and history in that
 file's section comments (*the session gates*, *--regenerable*, *the base owner's locked
@@ -1097,12 +1097,14 @@ What the helper refuses, and what is yours to do about it:
 **The session must be clean and carry no ignored local data**, since cleanup archives it by
 renaming it. Two classes are exempt, harness-owned `.claude/` and an ignored file byte-identical
 to the base checkout's copy, or an ignored directory every file beneath which is one (neither
-through a symlink). A dirty-worktree refusal (a tracked edit, an untracked file) is generic: read
-`git status`. An ignored-data refusal names the ignored paths it tripped on. Deal with each, and
+through a symlink). A dirty-worktree refusal (a tracked edit, an untracked file) names no paths:
+read the session's own status as the gate does, `git -C <session-worktree> status
+--untracked-files=normal`. An ignored-data refusal names the ignored paths it tripped on. Deal with each, and
 never `git stash` them: session worktrees share one stash stack with the primary checkout.
 
-**A build tree** is neither exempt class, so it is refused. Name it instead, and cleanup removes
-it rather than refusing over it:
+**A build tree** holding anything but byte-identical copies of the base checkout's files is
+neither exempt class, so it blocks cleanup. `--regenerable` is the project's way to discard such a
+rebuildable directory: cleanup removes it rather than refusing over it:
 
 ```bash
 ~/.claude/skills/ship-pr/scripts/post-merge-cleanup.sh <main-checkout> <session-worktree> <branch> \

@@ -6192,9 +6192,10 @@ output is buffered and printed whole when it completes, so a failure report is
 never interleaved with another case; passing cases print only their PASS lines
 unless -v/--verbose asks for their full output. -j 1 runs the cases serially.
 A failure does not stop the other cases: the closing FAIL line names every case
-that failed. A case its platform cannot express prints a SKIP line naming the
-mechanism, and the closing line counts and names those too, so a boundary never
-reads as a pass.
+that failed. A leg its platform cannot express prints a SKIP line naming the
+mechanism (one case can print SKIP and still PASS); the closing line counts and
+names the passing cases that printed at least one SKIP, so a boundary never
+reads as a plain pass. A case that printed SKIP and failed is among the failures.
 
 Each case has a deadline: SHIP_PR_TEST_CASE_TIMEOUT seconds (default 300; 0 or
 off disables it). A case still running at its deadline has its process group
