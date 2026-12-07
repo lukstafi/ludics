@@ -21,8 +21,9 @@ WHAT IT READS (fail-closed allowlist):
                 ``plan.CRITIC_MODEL``), ``critique.md``, pre-critique ``reconciled-plan.md``
                 (fallback ``claude-plan.md``), ``peer-plan.md`` (honoring ``plan-run`` verdict via
                 ``plan.settled`` when present so a failed planner's partial file is not treated as
-                delivered; fallback legacy ``astra-plan.md``), and ``issue.json`` (pre-planning
-                snapshot). Optional ``prep/<task>.json`` supplies ``profile``.
+                delivered; fallback legacy ``astra-plan.md``), ``issue.json`` (pre-planning
+                snapshot), and ``task-section.md`` when present (THE ASSIGNED SCOPE,
+                ``_assigned_scope``). Optional ``prep/<task>.json`` supplies ``profile``.
   GitHub & git  for eligible merged tasks only, through ``ludics.prreview.core.GhSession.retry("read", ...)``:
                 ``gh pr view <pr> --repo <repo> --json state,mergeCommit,body`` (verified against
                 board ``merge`` via ``waveab.merge_agrees``), ``gh issue view <N> --repo <irepo>
@@ -33,8 +34,10 @@ WHAT IT READS (fail-closed allowlist):
                 ``select_reconciled_comment``), and the merged diff via local ``git -C <checkout> diff <mc>^1 <mc>``
                 when the merge commit and its first parent exist locally, falling back to
                 ``gh pr diff <pr> --repo <repo>``.
-  templates     ``issue-wave/templates/critique-audit/{prompt.md,direction.md}`` (with optional
+  templates     ``issue-wave/templates/critique-audit/{prompt.md,direction.md,scope.md}`` (with optional
                 override ``<wave dir>/critique-audit/direction.md`` or ``--direction <file>``).
+                ``scope.md`` follows ``prompt.md`` in a judge's prompt only when ``_assigned_scope``
+                staged a saved assignment, so no issue text can borrow its authority.
 
 NEUTRAL-JUDGE SELECTION BOUNDARY (fail-closed):
   - Closed family set: ``{"gemini", "claude", "codex"}``, derived from board ``kind`` (validated
@@ -128,10 +131,11 @@ import secrets
 import shlex
 import shutil
 import signal
+import stat
 import statistics
 import subprocess
 import tempfile
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Generator, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, assert_never, cast
@@ -164,6 +168,7 @@ DEFAULT_JUDGE_MODELS: dict[str, tuple[str, str]] = {
 CRITIQUE_AUDIT_PART_NAMES: dict[str, frozenset[str]] = {
     "prompt.md": frozenset({"REPO", "CHECKOUT", "DIR", "DIRECTION", "ID"}),
     "direction.md": frozenset(),
+    "scope.md": frozenset(),
 }
 
 VALID_REAL = frozenset({"yes", "partly", "no"})
@@ -223,6 +228,7 @@ class GatheredTask:
     has_reconciled_comment: bool
     critique_text: str
     reconciled_answer_text: str
+    scoped: bool  # task.md closes with the saved assignment (``_assigned_scope``)
 
     @property
     def entry_key(self) -> str:
@@ -814,6 +820,30 @@ def _load_critic_model(plan_dir: str, meta: plan.Meta) -> tuple[str | None, str]
     return meta.critic_model or plan.CRITIC_MODEL, ""
 
 
+def _assigned_scope(plan_dir: str) -> tuple[str | None, str]:
+    """THE ASSIGNED SCOPE (ludics#1557): ``task.md``'s closing section, ``(section, "")``.
+
+    A staged task's planner and critic read the issue and then the plan dir's ``task-section.md``
+    (``peer-plan.sh start`` copies the prep manifest's task part there, ludics#1491), so the judge
+    reads the same section as ``plan.scope_part`` rendered it for them, and its prompt gains the
+    ``scope.md`` part (``judge_parts``), which says how that assignment bounds the task. A plan dir with no such path (or an empty regular file, which ``start``
+    never writes) gives ``""``, and the issue alone bounds the task, as before. Any other path there
+    (a directory, a dangling link, a file that cannot be read or is not UTF-8) is ``(None, why)``:
+    the task is not judged against a scope it cannot show, nor silently against the whole issue.
+    The manifest is not read here: the plan dir's copy is what the critic read.
+    """
+    path = os.path.join(plan_dir, "task-section.md")
+    if not os.path.lexists(path):
+        return "", ""
+    try:
+        st = os.stat(path)
+        if not stat.S_ISREG(st.st_mode):
+            return None, "unreadable task-section.md (not a regular file)"
+        return (plan.scope_part(plan_dir) if st.st_size else ""), ""
+    except (OSError, UnicodeDecodeError) as exc:
+        return None, f"unreadable task-section.md ({exc})"
+
+
 def _format_issue_md(issue_doc: dict[str, Any], comments: list[dict[str, Any]]) -> str:
     title = str(issue_doc.get("title") or "")
     body = str(issue_doc.get("body") or "")
@@ -1208,6 +1238,11 @@ def gather_wave_critiques(
                 if cutoff_iso and isinstance(c.get("createdAt"), str) and str(c["createdAt"]) < cutoff_iso
             ]
             task_md_raw = _format_issue_md(issue_dict, pre_comments)
+        scope_md, scope_err = _assigned_scope(plan_dir)
+        if scope_md is None:
+            errors.append(f"{task}: {scope_err}")
+            continue
+        task_md_raw += scope_md
 
         pr_body = str(pr_dict.get("body") or "")
         reconciled_raw, has_reconciled = select_reconciled_comment(
@@ -1281,6 +1316,7 @@ def gather_wave_critiques(
             has_reconciled_comment=has_reconciled,
             critique_text=critique_raw,
             reconciled_answer_text=reconciled_raw,
+            scoped=bool(scope_md),
         ))
 
     return gathered, omissions, errors, 0
@@ -1312,9 +1348,23 @@ def resolve_templates(wave: Wave, direction_override: str | None) -> tuple[Part,
     return prompt_part, direction_path
 
 
-def render_prompt(prompt_part: Part, *, repo: str, checkout: str, in_dir: str, direction: str, audit_id: str) -> str:
+def resolve_scope_part(wave: Wave) -> Part:
+    """The ``scope.md`` part (``<wave dir>/critique-audit/scope.md`` over the shipped one)."""
+    wave_scope = os.path.join(wave.directory, "critique-audit", "scope.md")
+    chosen = wave_scope if os.path.isfile(wave_scope) else os.path.join(TEMPLATES, "critique-audit", "scope.md")
+    if not os.path.isfile(chosen):
+        die(f"wave audit-critiques: scope template {shlex.quote(chosen)} is missing")
+    return Part(chosen, _read_text(chosen))
+
+
+def judge_parts(task: GatheredTask, prompt_part: Part, scope_part: Part) -> list[Part]:
+    """A judge's prompt: ``scope.md`` follows ``prompt.md`` only when the audit staged a saved assignment."""
+    return [prompt_part, scope_part] if task.scoped else [prompt_part]
+
+
+def render_prompt(parts: Sequence[Part], *, repo: str, checkout: str, in_dir: str, direction: str, audit_id: str) -> str:
     rendered = render(
-        [prompt_part],
+        parts,
         {"REPO": repo, "CHECKOUT": checkout, "DIR": in_dir, "DIRECTION": direction, "ID": audit_id},
     )
     if isinstance(rendered, list):
@@ -1410,7 +1460,7 @@ def run_judge(
     task: GatheredTask,
     wave: Wave,
     judge_family: str,
-    prompt_part: Part,
+    prompt_parts: Sequence[Part],
     direction_path: str,
     opts: Options,
 ) -> tuple[JudgeOutcome | None, str]:
@@ -1439,7 +1489,7 @@ def run_judge(
                 shutil.copyfile(direction_path, clone_dir_file)
 
                 prompt_text = render_prompt(
-                    prompt_part,
+                    prompt_parts,
                     repo=task.repository,
                     checkout=clone_dir,
                     in_dir=clone_in,
@@ -1474,7 +1524,7 @@ def run_judge(
         try:
             with _merged_source_tree(wave.checkout, task.merge_sha) as tree_dir:
                 prompt_text = render_prompt(
-                    prompt_part,
+                    prompt_parts,
                     repo=task.repository,
                     checkout=tree_dir,
                     in_dir=task.in_dir,
@@ -1525,7 +1575,7 @@ def run_judge(
                 # Allocate -o inside a fresh audit-owned directory so no dangling symlink under --out can redirect it.
                 answer_path = os.path.join(codex_tmp, "answer")
                 prompt_text = render_prompt(
-                    prompt_part,
+                    prompt_parts,
                     repo=task.repository,
                     checkout=tree_dir,
                     in_dir=task.in_dir,
@@ -2013,6 +2063,7 @@ def cmd_audit_critiques(cfg: Config, args: list[str]) -> int:
         return 0
 
     prompt_part, direction_path = resolve_templates(wave, opts.direction_path)
+    scope_part = resolve_scope_part(wave)
 
     # Validate existing ledger before doing GitHub/judge work.
     try:
@@ -2081,7 +2132,7 @@ def cmd_audit_critiques(cfg: Config, args: list[str]) -> int:
     new_entries: list[dict[str, Any]] = []
     newly_audited: list[str] = []
     for task, judge_family in tasks_to_run:
-        outcome, jerr = run_judge(task, wave, judge_family, prompt_part, direction_path, opts)
+        outcome, jerr = run_judge(task, wave, judge_family, judge_parts(task, prompt_part, scope_part), direction_path, opts)
         if outcome is None:
             errors.append(f"{task.task}: {jerr}")
             continue
