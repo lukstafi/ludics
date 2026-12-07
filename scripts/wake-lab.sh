@@ -102,8 +102,10 @@ HOSTS_SVC=urn:dslforum-org:service:Hosts:1
 #   and .29 Wi-Fi leases are minix's and tuf's). tuf (formerly asus-amd) is cabled but still
 #   needs manual wake, though native Linux SSH can be checked after it resumes: an s2idle-only
 #   ASUS laptop whose onboard r8169 loses power in sleep, and whose USB AX88179B adapter cannot
-#   arm WoL under cdc_ncm and gets no link under ax88179_178a (all tested 2026-10-12). Its
-#   Ethernet MAC is therefore left out of eth_mac_of in the site file.
+#   arm WoL under cdc_ncm and gets no link under ax88179_178a (all tested 2026-10-12). Nor does
+#   it wake from a full shutdown (the r8169 armed, direct and router packets), nor over Wi-Fi from
+#   sleep (rtw89 WoWLAN magic-packet armed with the card and its root port wakeup-enabled) -- both
+#   tested 2026-12-07. Its Ethernet MAC is therefore left out of eth_mac_of in the site file.
 # * macbook (the M4 Pro MacBook Pro, fleet box macbook-pro; ludics#538) is a macOS laptop on Wi-Fi,
 #   and the exception to the rule above: a SLEEPING Mac keeps its Wi-Fi associated, and on AC
 #   ("Wake for network access", womp 1) a magic packet to its Wi-Fi MAC wakes it -- verified
