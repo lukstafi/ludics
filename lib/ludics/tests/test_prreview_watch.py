@@ -55,6 +55,7 @@ from ludics.prreview.poll import (
     short,
 )
 from ludics.prreview.checkruns import conclusion_class
+from ludics.prreview.state import State
 from ludics.tests.fake import Answer, FakeTool, When
 
 LIB = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
@@ -473,6 +474,48 @@ class Pieces(unittest.TestCase):
         self.assertEqual(commit_calls3.count(1), 1, "poll 1 failed once")
         self.assertEqual(commit_calls3.count(2), 1, "poll 2 retried once and cached the answer")
         self.assertIn("1 item(s) NOT about head 2222222", err3.getvalue())
+
+    def test_a_nudged_head_s_hold_reads_the_request_record_and_the_head_s_grace(self) -> None:
+        """ludics#1539: a `nudged` head whose request the record reads as an earlier head's is held
+        as an `expected` one is (the pickup margin), and to the head's own grace while that runs
+        (``end``'s final read can date the head where the loop's could not); one whose request
+        stands on the head holds nothing, and goes on to its once-per-head remedy."""
+        h2 = "2222222bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        now = float(fromdateiso8601("2026-11-27T12:00:00Z"))
+        asked_at = ["2026-11-27T11:12:04Z"]
+
+        def run(_tool: str, args: Sequence[str]) -> proc.Completed:
+            if "repos/o/r/issues/7/comments?per_page=100" in args:
+                items = [{"id": 7216797972, "user": {"login": "maintainer"}, "created_at": asked_at[0],
+                          "updated_at": asked_at[0], "body": "@codex review"}]
+                return proc.Completed(0, json.dumps(items) + "\n", "")
+            if "repos/o/r/pulls/7/reviews?per_page=100" in args:
+                return proc.Completed(0, "[]\n", "")
+            if "repos/o/r/pulls/7" in args and ".head.sha" in args[-1]:
+                return proc.Completed(0, f"{h2}\tclean\t2026-11-27T11:09:49Z\n", "")
+            if f"repos/o/r/commits/{h2}" in args and ".commit.committer.date" in args[-1]:
+                return proc.Completed(0, "2026-11-27T11:15:53Z\n", "")
+            return proc.Completed(1, "", "gh: no answer\n")
+
+        def hold(age: int, seen: float = now - 1800) -> int | None:
+            session = GhSession(load_config({"REPO": "o/r", "SHIP_PR_API_ATTEMPTS": "1",
+                                             "SHIP_PR_API_BACKOFF": "0"}), run=run, sleep=lambda _s: None)
+            ctx = Ctx(session, "o/r", "r", FuncClock(time=lambda: now), 2400, pickup=300)
+            # The process first read the head after the request (the cap, ``_seen_floor``).
+            ctx.earliest_seen[h2] = int(now - 1800)
+            cfg = WatchConfig(grace=1200, stall=2400, stale_base=None, interval=60, timeout=900)
+            watch = Watch(ctx, "7", "0,0,500", cfg, round_gap=300, threshold="12")
+            watch.polled.head = h2
+            watch.first_seen[h2] = int(seen)
+            state = State("nudged", age, "clean", "7216797972|fresh review nudge; waiting for pickup")
+            with contextlib.redirect_stderr(io.StringIO()):
+                return watch.nudge_hold(state)
+
+        self.assertEqual(hold(600), int(now) + 600, "an earlier head's request: held to the head's grace")
+        self.assertIsNone(hold(1300), "past the grace and the pickup margin: nudged now")
+        self.assertEqual(hold(1300, seen=now - 100), int(now) + 200, "inside the pickup margin: held to it")
+        asked_at[0] = "2026-11-27T11:20:00Z"
+        self.assertIsNone(hold(600), "control: a request on the head holds nothing")
 
     def test_cut_keeps_a_line_without_the_delimiter(self) -> None:
         self.assertEqual((_cut_f12("a|run|text|more"), _cut_f12("plain")), ("a|run", "plain"))
