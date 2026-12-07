@@ -644,7 +644,11 @@ class LegSlotWait(unittest.TestCase):
         cfg = load_config("/x/issue-wave/scripts/fleet-worker.sh", {"FLEET_LOCAL_BOX": "agent", "FLEET_BOXES": "agent testbox"},
                           host="agent")
         streamed = mock.Mock(return_value=0)
-        with mock.patch.object(leg, "stream", streamed), mock.patch.object(leg, "far_argv", lambda _c, _b, words: words), \
+
+        def far_argv(_cfg: object, _box: str, words: list[str]) -> list[str]:
+            return words
+
+        with mock.patch.object(leg, "stream", streamed), mock.patch.object(leg, "far_argv", far_argv), \
                 contextlib.redirect_stdout(io.StringIO()):
             leg.run_leg(cfg, "it", standing(state="launching"), flags, ["tools/check.sh"], "testbox", "/h/co", "/h/wt",
                         "origin", "main", "", "300")

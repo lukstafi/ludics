@@ -676,14 +676,14 @@ class Queue(unittest.TestCase):
         self.dir = tempfile.mkdtemp(prefix="ludics-queue-test.")
         self.addCleanup(shutil.rmtree, self.dir)
 
-    def waiter(self, pid: int, order: list[int], queued: float, polled: float | None = None, phase: str = "slot") -> None:
+    def waiter(self, pid: int, order: list[Any], queued: float, polled: float | None = None, phase: str = "slot") -> None:
         """Another batch's waiting record, flocked here as its own process would hold it."""
         path = os.path.join(self.dir, f"waiting.{pid}")
         descriptor = os.open(path, os.O_CREAT | os.O_RDWR, 0o644)
         self.addCleanup(os.close, descriptor)
         fcntl.flock(descriptor, fcntl.LOCK_EX)
         os.write(descriptor, json.dumps({"pid": pid, "phase": phase, "argv": ["other"], "queued": queued,
-                                         "order": order, "polled": time.time() if polled is None else polled}).encode())
+                                         "order": order, "polled": time.monotonic() if polled is None else polled}).encode())
 
     def hold(self, index: int, command: list[str], deadline: int | None) -> None:
         descriptor = os.open(os.path.join(self.dir, f"slot.{index}"), os.O_CREAT | os.O_RDWR, 0o644)
@@ -699,42 +699,53 @@ class Queue(unittest.TestCase):
         return caught.exception.rc, out.getvalue(), err.getvalue()
 
     def test_a_free_slot_goes_to_the_waiter_ahead_not_to_a_newcomer(self) -> None:
-        self.waiter(999999, [1], time.time() - 60)
+        self.waiter(999999, [1], time.monotonic() - 60)
         rc, out, _ = self.take(1)
         self.assertEqual(rc, 1)
         self.assertIn("all 1 run-time correctness slots busy after 0s", out)
         self.assertIn("1 waiting batch(es) ahead of this one in the slot queue", out)
 
     def test_only_the_slots_the_waiter_ahead_takes_are_held_back(self) -> None:
-        self.waiter(999999, [1], time.time() - 60)
+        self.waiter(999999, [1], time.monotonic() - 60)
         rc, _, err = self.take(2)
         self.assertEqual(rc, 0)
         self.assertIn("slot 2 of 2 held for: make", err)
 
     def test_a_stale_window_phase_or_malformed_waiter_holds_no_place(self) -> None:
-        for name, kwargs in (("stale", {"polled": time.time() - 600}), ("window", {"phase": "window"})):
+        for name in ("stale", "window"):
             with self.subTest(name):
                 self.setUp()
-                self.waiter(999999, [1], time.time() - 60, **kwargs)
+                if name == "stale":
+                    self.waiter(999999, [1], time.monotonic() - 60, polled=time.monotonic() - 600)
+                else:
+                    self.waiter(999999, [1], time.monotonic() - 60, phase="window")
                 rc, _, err = self.take(1)
                 self.assertEqual(rc, 0)
                 self.assertIn("slot 1 of 1 held for: make", err)
         self.setUp()
-        self.waiter(999999, ["1"], time.time() - 60)  # type: ignore[list-item]
+        self.waiter(999999, ["1"], time.monotonic() - 60)
         self.assertEqual(slot.queued_ahead(self.dir, None), [])
 
     def test_a_waiter_that_joined_later_is_behind(self) -> None:
-        now = time.time()
+        now = time.monotonic()
         self.waiter(999998, [1, 2], now + 5)
         self.waiter(999999, [3], now - 5)
-        self.assertEqual(slot.queued_ahead(self.dir, (now, os.getpid())), [{3}])
-        self.assertEqual(sorted(map(sorted, slot.queued_ahead(self.dir, None))), [[1, 2], [3]])
+        self.assertEqual([w[1:] for w in slot.queued_ahead(self.dir, (now, os.getpid()))], [(999999, [3])])
+        self.assertEqual([w[1:] for w in slot.queued_ahead(self.dir, None)], [(999999, [3]), (999998, [1, 2])])
+
+    def test_one_free_slot_is_held_back_per_waiter_ahead_not_every_slot_it_could_take(self) -> None:
+        # Two slots free, one waiter ahead that could take either: the newcomer takes the other.
+        self.waiter(999999, [1, 2], time.monotonic() - 60)
+        rc, _, err = self.take(2)
+        self.assertEqual(rc, 0)
+        self.assertIn("slot 2 of 2 held for: make", err)
 
     def test_the_record_keeps_its_place_across_passes(self) -> None:
         waiting = slot.WaitingRecord(self.dir, ["make"], "window", "cpu")
         self.addCleanup(waiting.done)
         waiting.phase("slot")
         first = waiting.queue([4, 3])
+        assert first is not None
         time.sleep(0.01)
         self.assertEqual(waiting.queue([4, 3]), first)
         with open(os.path.join(self.dir, f"waiting.{os.getpid()}")) as f:
@@ -749,10 +760,10 @@ class Queue(unittest.TestCase):
         self.hold(1, ["leg", "run"], 86400)
         with mock.patch.object(slot.os, "kill", side_effect=ProcessLookupError):
             _, out, _ = self.take(1)
-        self.assertIn(f"busy after 0s; holders: slot 1: pid {os.getpid()} (gone: a stale record, or a tree that kept"
+        self.assertIn(f"busy after 0s; holders: slot 1: recorded holder pid {os.getpid()} (gone: a stale record, or a tree that kept"
                       " the lock), taken 1h40m ago, recorded --deadline 86400s, about 24h00m left, for: leg run", out)
         _, out, _ = self.take(1)
-        self.assertIn(f"slot 1: pid {os.getpid()} (alive), taken 1h40m ago", out)
+        self.assertIn(f"slot 1: recorded holder pid {os.getpid()} (alive), taken 1h40m ago", out)
 
 
 class WindowWait(unittest.TestCase):

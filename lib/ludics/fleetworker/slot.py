@@ -901,7 +901,7 @@ HOLDER_COMMAND = 200  # characters of a holder's command a refusal quotes
 
 def holder_ages(directory: str, order: Sequence[int]) -> str:
     """THE REFUSAL'S HOLDERS (ludics#1620): for each slot of ``order`` held now, its holder record's
-    pid, whether that pid still runs here, how long ago the slot was taken and what its --deadline
+    pid (labelled recorded: a record may be an earlier taker's, THE HOLDER RECORD), whether that pid still runs here, how long ago the slot was taken and what its --deadline
     leaves, so a refused batch shows a stale holder (a day-old leg, a pid gone while its tree keeps
     the lock) without a second look. As recorded, the drain's way (THE HOLDER RECORD): ``alive`` is
     a signal-0 test of the recorded pid, not the confirmation ``--holders`` reads."""
@@ -925,7 +925,7 @@ def holder_ages(directory: str, order: Sequence[int]) -> str:
         command = printable(shlex.join(holder.command))
         if len(command) > HOLDER_COMMAND:
             command = command[: HOLDER_COMMAND - 3] + "..."
-        named.append(f"slot {index}: pid {holder.pid} ({state}), taken {span(now - holder.started)} ago,"
+        named.append(f"slot {index}: recorded holder pid {holder.pid} ({state}), taken {span(now - holder.started)} ago,"
                      f" {cap_text(holder, clock)}, for: {command}")
     return "holders: " + ("; ".join(named) if named else "none named")
 
@@ -933,25 +933,31 @@ def holder_ages(directory: str, order: Sequence[int]) -> str:
 # THE QUEUE (ludics#1620). The slot wait was a scramble: every waiter polled each second, so a batch
 # arriving as a slot freed took it ahead of one that had waited 50 minutes, and on a wave's shared
 # leg box four legs at a time kept refusing the rest. Now a waiter keeps its place: from the pass it
-# starts to wait for a slot, its waiting record (``WaitingRecord``) carries ``queued`` (the epoch
-# second it joined), ``order`` (the slots it takes) and ``polled`` (its latest pass), and a free slot
-# is taken only by a batch no live waiter ahead of it would take: earlier ``queued``, ties by pid, a
-# batch not yet waiting being behind every waiter. What it reads, a fail-closed allowlist: a record
+# starts to wait for a slot, its waiting record (``WaitingRecord``) carries ``queued`` (when it
+# joined), ``order`` (the slots it takes, in the order it tries them) and ``polled`` (its latest
+# pass), both on this box's ``time.monotonic()``, one system-wide clock a wall-clock step does not
+# move. Each pass gives every live waiter ahead (earlier ``queued``, ties by pid, a batch not yet
+# waiting being behind every waiter), in queue order, the first free slot of its ``order`` not
+# already given to one before it, and a batch takes only a free slot left over: one per waiter
+# ahead is held back, never every slot it could take. What it reads, a fail-closed allowlist: a record
 # whose flock is held now (``holders.waiting_files``), in phase ``slot``, whose ``queued`` and
 # ``polled`` are finite numbers, ``polled`` within QUEUE_STALE seconds (a waiter stopped, not dead,
 # keeps its flock and stops polling), and whose ``order`` is a list of slot indices; any other record
-# (an older fleet-worker's, one caught mid-rewrite) holds no place, and its batch scrambles as before.
+# (an older fleet-worker's, one past HOLDER_READ for its long argv) holds no place, and its batch
+# scrambles as before. Its boundary: best-effort fairness, not admission control. A batch's queue
+# read and its flock are two steps, so a waiter that joins between them, as the slot frees, can be
+# passed once; the cost is the old scramble, never a refusal or a slot over the cap.
 # Only slots both want are deferred, so a GPU batch queued for a token never holds back a CPU batch
 # from a slot past the tokens. A refused waiter's place goes with its record: the remedy is a wait
 # sized for the box (``execution leg``'s LEG_SLOT_WAIT), not a re-queue.
 QUEUE_STALE = 30
 
 
-def queued_ahead(directory: str, mine: tuple[float, int] | None) -> list[set[int]]:
-    """The slot sets of the live waiters ahead of this batch (THE QUEUE); ``mine`` is this batch's
-    ``(queued, pid)``, None before it waits."""
-    now = time.time()
-    ahead: list[set[int]] = []
+def queued_ahead(directory: str, mine: tuple[float, int] | None) -> list[tuple[float, int, list[int]]]:
+    """The live waiters ahead of this batch (THE QUEUE), in queue order: ``(queued, pid, order)``;
+    ``mine`` is this batch's ``(queued, pid)``, None before it waits."""
+    now = time.monotonic()
+    ahead: list[tuple[float, int, list[int]]] = []
     for pid, path in holders.waiting_files(directory):
         if pid == os.getpid():
             continue
@@ -964,11 +970,24 @@ def queued_ahead(directory: str, mine: tuple[float, int] | None) -> list[set[int
         indices = cast(list[Any], order)
         if not all(isinstance(i, int) and not isinstance(i, bool) for i in indices):
             continue
-        if now - float(polled) > QUEUE_STALE:
+        joined = float(cast(float, queued))
+        if now - float(cast(float, polled)) > QUEUE_STALE:
             continue
-        if mine is None or (float(queued), pid) < mine:
-            ahead.append(set(cast(list[int], indices)))
-    return ahead
+        if mine is None or (joined, pid) < mine:
+            ahead.append((joined, pid, cast(list[int], indices)))
+    return sorted(ahead)
+
+
+def held_back(directory: str, ahead: list[tuple[float, int, list[int]]]) -> set[int]:
+    """THE QUEUE's allotment: the free slots the waiters ahead take, one each, in queue order."""
+    given: set[int] = set()
+    for _, _, order in ahead:
+        for index in order:
+            # Not held: free, or a slot file not made yet (None), which the waiter's take creates.
+            if index not in given and _is_held(os.path.join(directory, f"slot.{index}")) is not True:
+                given.add(index)
+                break
+    return given
 
 
 def finite(value: object) -> bool:
@@ -1002,7 +1021,7 @@ def take_slot(box: str, directory: str, cap: int, tokens: int, cpu: bool, wait: 
     mine: tuple[float, int] | None = None  # THE QUEUE: this batch's place, once it waits
     while True:
         ahead = queued_ahead(directory, mine)
-        deferred = set[int]().union(*ahead)
+        deferred = held_back(directory, ahead)
         for index in order:
             if index in deferred:
                 continue  # a waiter ahead takes it (THE QUEUE)
@@ -1578,7 +1597,7 @@ class WaitingRecord:
     def queue(self, order: Sequence[int]) -> tuple[float, int] | None:
         """THE QUEUE: this waiter's place (joined at its first call, kept after), its slots, and this
         pass's ``polled``; the place, or None when no record could be written (it then holds none)."""
-        now = time.time()
+        now = time.monotonic()
         self.fields.setdefault("queued", now)
         self.fields["order"] = list(order)
         self.fields["polled"] = now

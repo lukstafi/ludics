@@ -37,9 +37,9 @@ fleet-worker.sh execution slot [--wait <seconds>] [--wait-window[=<seconds>]] [-
 ```
 
 It holds one of the box's slots for exactly as long as the command runs, and returns the
-command's own status. A waiting batch keeps its place in a queue (`slot.py`'s THE QUEUE). A
-refusal is a line beginning `EXECUTION SLOT REFUSED` that says why: exit 1, or 4 when the anchor's
-registry cannot be read. A busy one names each holder's pid, liveness, age and `--deadline` left.
+command's own status. A waiting batch keeps its place (`slot.py`'s THE QUEUE). A refusal is a
+line beginning `EXECUTION SLOT REFUSED` that says why: exit 1, or 4 when the anchor's registry
+cannot be read. A busy one names each recorded holder, its liveness, age and `--deadline` left.
 What the caller decides:
 
 - **`--cpu` or not.** Every batch is a GPU batch unless it declares `--cpu` (a CPU backend such as
