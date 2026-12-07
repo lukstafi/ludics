@@ -107,22 +107,23 @@ LAST round released it for THIS PR at the judged head (``Gate.released_runs``, c
 merge and passed in as (run id, attempt)): a ``pull_request`` run in flight that
 ``Gate.run_inflight_hold`` let go -- every unfinished job advisory, every finished non-advisory job
 green, its job list settled -- whose ``pull_requests`` named this PR and no other at that read, by
-every row of the read that lists the run (one entry per run id; an id whose rows disagree on event,
-attempt or PRs is left out) (positive association: a fork PR's run, which lists none, and a run
-another open PR shares are never released for it). So a run the gate never saw (one created after
-the gate's read), one it held (a required job running at the gate, as under ``--allow-no-verdict``),
-a run of another event (``push``, ``schedule``, ``workflow_dispatch``, ``merge_group``,
-``pull_request_target``) or of the default branch's runs, and a sibling PR's run are out by
-construction. (b) The PR's head branch, read in this call, is not its base repository's default
-branch. (c) At cleanup ``run_inflight_hold`` still releases it: only advisory jobs unfinished. (d)
-Re-read right after that jobs read, the run is still in flight, at the very attempt the gate
-released, ``event`` ``pull_request``, at the merged head and the PR's head branch: since an attempt
-only grows, the jobs judged in (c) were that attempt's. The attempt cancelled is the one the gate
-released, which may itself be a re-run already in flight at that round; an attempt changed by the
-re-read (a re-run made after the gate) prevents the cancel. Each run id is judged once and sent at
-most one cancel, however often it is named. (e) No call of this cleanup has met the API quota (the
-polling budget's hold, or GitHub's refusal): from the first that does, nothing more is read or
-cancelled.
+every row of the read that lists the run (an id whose rows disagree on event, attempt or PRs is left
+out). Each run id gets ONE jobs judgment per gate round, which both the round's verdict and this
+release use: a run the round held is never released, and an id appears once (positive association: a
+fork PR's run, which lists none, and a run another open PR shares are never released for it). So a
+run the gate never saw (one created after the gate's read), one it held (a required job running at
+the gate, as under ``--allow-no-verdict``), a run of another event (``push``, ``schedule``,
+``workflow_dispatch``, ``merge_group``, ``pull_request_target``) or of the default branch's runs,
+and a sibling PR's run are out by construction. (b) The PR's head branch, read in this call, is not
+its base repository's default branch. (c) At cleanup ``run_inflight_hold`` still releases it: only
+advisory jobs unfinished. (d) Re-read right after that jobs read, the run is still in flight, at the
+very attempt the gate released, ``event`` ``pull_request``, at the merged head and the PR's head
+branch: since an attempt only grows, the jobs judged in (c) were that attempt's. The attempt
+cancelled is the one the gate released, which may itself be a re-run already in flight at that
+round; an attempt changed by the re-read (a re-run made after the gate) prevents the cancel. Each
+released run id is judged once more here and sent at most one cancel. (e) No call of this cleanup
+has met the API quota (the polling budget's hold, or GitHub's refusal): from the first that does,
+nothing more is read or cancelled.
 
 Why the gate's own release, and only for its last round: the merge was decided on that round, and
 every run it released had only advisory jobs left, which the merge did not wait for -- the merge
@@ -440,12 +441,7 @@ def cancel_merged(session: GhSession, repo: str, pr: str, head: str, released: S
                 f" default branch {default}")
         return 0
     sent = 0
-    done: set[str] = set()
     for rid, attempt in released:
-        # One judgement and at most one send per run id, however often it is named.
-        if rid in done:
-            continue
-        done.add(rid)
         # (c): only advisory jobs still unfinished, read now; (e) after it.
         why = hold(rid)
         if session.quota_stopped():

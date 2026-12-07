@@ -343,7 +343,8 @@ class Gate:
     read_failure: Unread = "unanswered"
     _round_runs: list[HeadRun] | None = None
     # The runs the LAST round released for the PR (#873), as (head, run id, attempt), one entry per
-    # run id: a ``pull_request`` run in flight that ``run_inflight_hold`` let go, whose
+    # run id (one jobs judgment per id a round, shared with the round's verdict): a
+    # ``pull_request`` run in flight that ``run_inflight_hold`` let go, whose
     # ``pull_requests`` named this PR and no other at that read -- by every row listing the id, an id
     # whose rows disagree on event, attempt or PRs being left out. ``merge`` cancels those once
     # landed (rerun.py's AFTER A MERGE) and nothing else; a round that judged no run in flight
@@ -975,8 +976,16 @@ class Gate:
         by_id: dict[str, list[HeadRun]] = {}
         for head_run in self._round_runs or []:
             by_id.setdefault(head_run.rid, []).append(head_run)
+        # One jobs judgment per run id a round (#873): a paginated run read can list a run twice,
+        # and two reads of its jobs could disagree (one holding, one releasing). The first row's
+        # judgment is the run's, for the round's verdict and for ``released_runs`` alike, so a run
+        # the round held is never one ``merge`` cancels.
+        judged_ids: set[str] = set()
         for run in inflight_runs:
             rid, rsuite, rname, later = run.rid, run.suite, run.name, run.later
+            if rid in judged_ids:
+                continue
+            judged_ids.add(rid)
             jobs = self.run_jobs(rid)
             if later and jobs is not None and not any(tab_fields(job, 4)[0] for job in herestring_lines(jobs)):
                 superseded += (
@@ -990,10 +999,9 @@ class Gate:
             if hold is None:
                 released += 1
                 # Positive association (#873): this PR named alone, at a readable attempt, by every
-                # row of the run read that lists the id (a paginated read can list a run twice), and
-                # one entry per id.
+                # row of the run read that lists the id (a paginated read can list a run twice).
                 seen = {(r.event, r.attempt, r.prs) for r in by_id.get(rid, [])}
-                if len(seen) == 1 and rid not in {r for _, r, _ in self.released_runs}:
+                if len(seen) == 1:
                     event, attempt, prs = next(iter(seen))
                     if (event == "pull_request" and is_digits(attempt) and int(attempt) > 0 and is_digits(prs)
                             and is_digits(pr) and int(prs) == int(pr)):

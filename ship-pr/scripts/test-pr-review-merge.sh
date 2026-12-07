@@ -131,6 +131,7 @@ RUN_JOBS=""                            # nonempty = every run's jobs, as the fee
 HEAD_RUNS_AFTER_MERGE=""
 RUN_JOBS_AFTER_MERGE=""
 RUNNER_WRITE_GATEWAY=""                # nonempty = a run cancel or rerun of that run id gets a 502
+RUN_JOBS_LATER=""                      # nonempty = what the gate's jobs read answers from its 2nd read on
 STATE_FAIL=""                          # nonempty = the merged-state read after the call does not answer
 MERGED_PROBE_FAIL=""                   # nonempty = a refused resend's `.merged` probe gets a 503
 DISABLE_AUTO_FAIL=""                   # nonempty = `pr merge --disable-auto` is refused
@@ -550,11 +551,17 @@ gh() {
       ;;
     *"repos/$REPO/actions/runs/"*"/jobs?per_page=100"*)
       gh_fixture_parse "$@"
+      # The gate's own jobs judgment (run_jobs: no run_attempt in its projection), counted apart from
+      # the never-started scan's reads (runners.py), which project run_attempt.
+      reads=0
+      case "$*" in *run_attempt*) ;; *) reads=$(fixture_call_count gate-jobs) || return 1 ;; esac
       if [ -n "$RUNNER_CASE" ]; then
         reads=${FIXTURE_ENDPOINT#repos/"$REPO"/actions/runs/}
         gh_fixture_answer "$(runner_jobs "${reads%%/*}")"
       elif [ -n "$RUN_JOBS_AFTER_MERGE" ] && grep -q '^CALL pr merge' "$CALLS_FILE"; then
         gh_fixture_answer "$RUN_JOBS_AFTER_MERGE"
+      elif [ -n "$RUN_JOBS_LATER" ] && [ "$reads" -ge 2 ]; then
+        gh_fixture_answer "$RUN_JOBS_LATER"
       elif [ -n "$RUN_JOBS" ]; then
         gh_fixture_answer "$RUN_JOBS"
       else
@@ -888,6 +895,7 @@ reset() {
   HEAD_RUNS_AFTER_MERGE=""
   RUN_JOBS_AFTER_MERGE=""
   RUNNER_WRITE_GATEWAY=""
+  RUN_JOBS_LATER=""
   STATE_FAIL=""
   MERGED_PROBE_FAIL=""
   DISABLE_AUTO_FAIL=""
@@ -3479,6 +3487,14 @@ test_a_merge_cancels_the_runs_its_gate_released_alone() {
   run_merge
   assert_eq "$MERGE_RC" 0 "a run whose rows disagree merges ($MERGE_OUTPUT)"
   assert_not_contains "$MERGE_CALLS" "CALL run cancel" "but is never cancelled: its rows disagree on the attempt"
+  reset
+  HEAD_RUNS=$(head_runs "$(moot_run 100 1 pull_request head-sha)" "$(moot_run 100 1 pull_request head-sha)")
+  RUN_JOBS='{"jobs":['"$required,$advisory"']}'
+  RUN_JOBS_LATER='{"jobs":['"$built,$advisory"']}'
+  run_merge --allow-no-verdict
+  assert_eq "$MERGE_RC" 0 "a run listed twice that the round holds merges over the unread signal ($MERGE_OUTPUT)"
+  assert_eq "$(fixture_call_total gate-jobs)" 1 "after ONE gate jobs read of it: one judgment per run id a round"
+  assert_not_contains "$MERGE_CALLS" "CALL run cancel" "and the run the round held is never cancelled"
 }
 
 # #1065: a flaky red job used to sit until someone hand-rolled a `gh run view` poll for the run to
