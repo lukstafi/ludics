@@ -79,7 +79,16 @@ TMP=$(mktemp -d "${TMPDIR:-/tmp}/sync-routines-test.XXXXXX") || exit 1
 # a clean root, so the symlink cases can put the link where they mean it. Directly under the
 # allocation, which is where check-scratch-dirs.sh looks and all it looks at (ludics-lite#208).
 TMP=$(CDPATH= cd "$TMP" && pwd -P) || exit 1
-trap 'rm -rf "$TMP"' EXIT
+# ludics#925: a 0 exit counts only from the foot. SUITE_AT_FOOT is set after the last case, so a
+# stray `exit 0` (a helper's, or a skip's) that leaves cases unrun fails here instead of passing.
+# Boundary: the shell's own exit, read in this trap; a subshell's early exit is its caller's to read.
+suite_foot() {
+  [ "$1" -ne 0 ] || [ -n "${SUITE_AT_FOOT:-}" ] || {
+    printf '%s\n' "FAIL: the suite exited 0 before its foot, so its cases did not all run (ludics#925)" >&2
+    exit 1
+  }
+}
+trap 'suite_rc=$?; rm -rf "$TMP"; suite_foot "$suite_rc"' EXIT
 
 pass=0; fail=0
 # Both report and then RETURN 0 explicitly. These are used as `<test> && ok ... || ko ...`, the
@@ -1444,6 +1453,7 @@ out=$(env CLAUDE_SCHEDULED_TASKS_DIR="$TMP/empty-dest" "$SYNC" 2>&1); rc=$?
 
 echo
 echo "$pass passed, $fail failed"
+SUITE_AT_FOOT=1
 [ "$fail" -eq 0 ]
 exit "$?"
 }

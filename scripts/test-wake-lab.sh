@@ -34,7 +34,16 @@ TMP=$(CDPATH= cd "$TMP" && pwd -P) || exit 1
 # The holders this suite spawns outlive the cases that spawn them -- a holder that ended on its own
 # would not be a holder -- so the cleanup ends them before it removes the directory they record
 # themselves in. The guard is for the cases that fail before the shim exists.
-trap 'declare -F kill_stub_holders >/dev/null 2>&1 && kill_stub_holders; rm -rf "$TMP"' EXIT
+# ludics#925: a 0 exit counts only from the foot. SUITE_AT_FOOT is set after the last case, so a
+# stray `exit 0` (a helper's, or a skip's) that leaves cases unrun fails here instead of passing.
+# Boundary: the shell's own exit, read in this trap; a subshell's early exit is its caller's to read.
+suite_foot() {
+  [ "$1" -ne 0 ] || [ -n "${SUITE_AT_FOOT:-}" ] || {
+    printf '%s\n' "FAIL: the suite exited 0 before its foot, so its cases did not all run (ludics#925)" >&2
+    exit 1
+  }
+}
+trap 'suite_rc=$?; declare -F kill_stub_holders >/dev/null 2>&1 && kill_stub_holders; rm -rf "$TMP"; suite_foot "$suite_rc"' EXIT
 
 # The lab lock directory, for the WHOLE suite and not merely the cases that are about locking.
 # Every `restart-wsl` here reserves its box for real, so without this the suite takes flocks under
@@ -3213,6 +3222,7 @@ lab_untouched "the suite as a whole"
 
 echo
 echo "$pass passed, $fail failed, $skipped skipped"
+SUITE_AT_FOOT=1
 [ "$fail" -eq 0 ]
 exit "$?"
 }

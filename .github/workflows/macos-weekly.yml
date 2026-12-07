@@ -270,6 +270,9 @@ jobs:
         env:
           RUN_BASH32_TEST_REQUIRE_BASH5: '1'
         run: scripts/test-run-bash32.sh || { printf '%s\n' '::error title=macOS suite failed::test-run-bash32.sh'; exit 1; }
+      - name: every flat suite held to its foot
+        if: ${{ !cancelled() }}
+        run: scripts/test-suite-foot.sh || { printf '%s\n' '::error title=macOS suite failed::test-suite-foot.sh'; exit 1; }
 
   fleet-guards:
     name: bash 3.2 suites, wake-lab and fleet guards (macos)

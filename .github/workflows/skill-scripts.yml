@@ -168,6 +168,9 @@ jobs:
       - name: Exercise the Bash 3.2 coverage helper
         if: ${{ !cancelled() }}
         run: scripts/test-run-bash32.sh || { printf '%s\n' '::error title=suite failed::test-run-bash32.sh'; exit 1; }
+      - name: Hold every flat suite to its foot
+        if: ${{ !cancelled() }}
+        run: scripts/test-suite-foot.sh || { printf '%s\n' '::error title=suite failed::test-suite-foot.sh'; exit 1; }
 
   lint:
     name: syntax, shellcheck, mode bits, parse guard

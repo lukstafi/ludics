@@ -25,7 +25,16 @@ ROOT=$(cd "$HERE/.." && pwd -P)
 CM="$HERE/check-mkdir-claims.sh"
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/check-mkdir-claims-test.XXXXXX") || exit 1
 TMP=$(CDPATH= cd "$TMP" && pwd -P) || exit 1
-trap 'rm -rf "$TMP"' EXIT
+# ludics#925: a 0 exit counts only from the foot. SUITE_AT_FOOT is set after the last case, so a
+# stray `exit 0` (a helper's, or a skip's) that leaves cases unrun fails here instead of passing.
+# Boundary: the shell's own exit, read in this trap; a subshell's early exit is its caller's to read.
+suite_foot() {
+  [ "$1" -ne 0 ] || [ -n "${SUITE_AT_FOOT:-}" ] || {
+    printf '%s\n' "FAIL: the suite exited 0 before its foot, so its cases did not all run (ludics#925)" >&2
+    exit 1
+  }
+}
+trap 'suite_rc=$?; rm -rf "$TMP"; suite_foot "$suite_rc"' EXIT
 
 pass=0
 fail=0
@@ -97,6 +106,7 @@ expect "an unknown option exits 2" 2 'unknown option' -- "$CM" --bogus
 expect "a missing file exits 2" 2 'no such file' -- "$CM" "$TMP/absent.sh"
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
+SUITE_AT_FOOT=1
 [ "$fail" -eq 0 ]
 exit "$?"
 }
