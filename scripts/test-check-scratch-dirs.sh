@@ -1340,10 +1340,12 @@ expect "git in a comment, .git, github, git-x and gitdir are not git commands" 0
 
 # The pr-review suites' shape: the clearing lives in a helper sourced from this file's own
 # directory, and the helper clears among ITS opening statements.
+# A whole group, as bash must parse it before running its first line (confirm review).
 gprobe sh_helper test-x-lib.sh <<'EOF'
 {
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY $(git rev-parse --local-env-vars)
 HELPER_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
+}
 EOF
 # Written with printf, not a heredoc: check-parse-guards.sh reads a column-0 `source` of a
 # test-*-lib.sh in this file as this suite sourcing a library inside its brace group.
