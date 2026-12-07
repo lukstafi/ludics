@@ -10,8 +10,10 @@ The order, in one breath: validate the arguments and both checkouts; remove the 
 recovery namespace and both sibling archives; fetch the base and prove the topic integrated;
 fast-forward the local base under a continuous owner; retain every tip the topic and its tracking
 ref reach; observe the remote topic; prune the tracking ref; hand the topic to a temporary
-reservation; archive the session by an atomic rename and retain all of its Git metadata; delete
-the local topic; and only then, last, delete the remote topic, leased on the tip observed.
+reservation, rechecking its ancestry against the updated local base; archive the session by an
+atomic rename and retain all of its Git metadata; delete the local topic and read the deletion
+back; and only then, last, delete the remote topic, leased on the tip observed, with a fresh read
+of the remote base after it.
 """
 
 import os

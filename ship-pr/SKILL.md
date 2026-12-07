@@ -1082,8 +1082,8 @@ when the repository uses a different base:
   --base main
 ```
 
-It proves the topic is an ancestor of `origin/<base>` before deleting anything, fast-forwards the
-local base, archives the session worktree into a sibling recovery directory, deletes the local
+It proves the topic is an ancestor of `origin/<base>` before it touches the topic (only the
+`--regenerable` directories below go earlier), fast-forwards the local base, archives the session worktree into a sibling recovery directory, deletes the local
 branch, and deletes the remote branch last, so a cleanup that stops part-way leaves the public
 branch in place. Do not reconstruct its state machine in prose or replace the ancestry guard with
 `git branch -d`, which may test a configured upstream unrelated to the base. The order is in
@@ -1097,9 +1097,9 @@ What the helper refuses, and what is yours to do about it:
 **The session must be clean and carry no ignored local data**, since cleanup archives it by
 renaming it. Two classes are exempt, harness-owned `.claude/` and an ignored file byte-identical
 to the base checkout's copy, or an ignored directory every file beneath which is one (neither
-through a symlink). A refusal names the paths it tripped
-on; deal with each, and never `git stash` them: session worktrees share one stash stack with the
-primary checkout.
+through a symlink). A dirty-worktree refusal (a tracked edit, an untracked file) is generic: read
+`git status`. An ignored-data refusal names the ignored paths it tripped on. Deal with each, and
+never `git stash` them: session worktrees share one stash stack with the primary checkout.
 
 **A build tree** is neither exempt class, so it is refused. Name it instead, and cleanup removes
 it rather than refusing over it:
@@ -1114,12 +1114,12 @@ names `_build`); `_opam` and `node_modules` are the same shape. The flag is repe
 default; each value must be one untracked top-level directory of the session worktree, spelled
 exactly as the root holds it, never followed through a symlink, and a name the worktree does not
 carry is a no-op. The removal happens before either gate reads the worktree, so a cleanup that
-then refuses still leaves the named directories gone. The base owner is never touched this way:
-an unignored build tree there is refused by name, and the remedy is an ignore rule.
+then refuses still leaves the named directories gone. The base owner is never touched this way.
 
 **The base owner** (the checkout holding the base branch) must carry no tracked change. Its
-ignored and untracked data passes, except on a path the fast-forward changes or an ancestor of
-one; the refusal names the shell-quoted path to clear.
+ignored and untracked data passes unless the fast-forward would overwrite it: on a path it
+changes, an ancestor of one, or inside a directory it replaces. The refusal names the
+shell-quoted path to clear; an ignore rule does not clear it.
 
 **A squash or rebase merge** does not preserve ancestry. After independently confirming that
 merge, make the exception explicit and leave its reason in the transcript:
