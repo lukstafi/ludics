@@ -26,7 +26,8 @@ it: its RX 7700S (gfx1102) is the fleet's one DISCRETE-memory AMD GPU, where a m
 host↔device transfer reads stale memory, while minix's gfx1151 is an iGPU whose device memory is
 host memory and can read the right bytes anyway (ludics-lite#320, gh-ocannl-1035). tuf has no
 Wake-on-LAN path, so this routine never wakes it: its own RTC timer does, a few minutes before this
-routine fires, or a person does. Its lane is therefore **gated**: the sweep asks `wake-lab.sh status
+routine fires (a `WakeSystem=true` systemd timer that `scripts/install-linux.sh` installs), or a
+person does. Its lane is therefore **gated**: the sweep asks `wake-lab.sh status
 tuf` itself, runs the unit only when that reaches tuf's Linux, and otherwise records the unit as
 `gate` — nothing tested, nothing failed, and nothing for this routine to repair. When the lane did
 reach tuf it ends by putting the box back to sleep (`wake-lab.sh sleep tuf`), so a timer-woken laptop
@@ -206,9 +207,9 @@ What a unit records when a box is busy:
   sweep and `wake-lab.sh` agree on the lane-lock contract: `agree with ...` is its only verdict and
   needs nothing; a contract or endpoint map the sweep cannot read refuses the run at startup with
   exit 2 (step 2 says how to read it).
-- A kernel window whose verdict is `vm-replaced` means the guest was destroyed and recreated while
-  that unit ran: the result says nothing about the code, the unit gets the serial rerun
-  automatically, and the thing to investigate is who restarted the box.
+- A `dxg` kernel window whose verdict is `vm-replaced` means the guest was destroyed and recreated
+  while that unit ran: the result says nothing about the code, and the thing to investigate is who
+  restarted the box. Step 3 says when such a unit is rerun.
 
 For WSL boxes, the retry budget is exactly one re-kick and one rerun. If the sweep records cuda,
 hip or multidev_cc as `skip (unreachable)` while `status` shows that box `win=UP`, the VM was up and
@@ -252,11 +253,11 @@ the three directories together from master:
 
 (`~/.ocannl-sweep` is also the script's state directory, and `tar -C` needs it to exist.) If a future
 master grows a dependency outside those three directories, the failure is an exit 2 during startup,
-where the shell's or interpreter's own error above the `sweep:` line names the missing sibling and
-the `sweep:` line itself can name an unrelated cause, so read both. A missing
-`scripts/process-group.sh` shows as `sweep.sh: line N: .../scripts/process-group.sh: No such file or
-directory` followed by a misleading `endpoint-map gave no map (...)`; a missing
-`benchmarks/fixture_digest.py` as `cannot parse measurement boxes at <sha>`. Widen the pathspec in
+where the shell's or interpreter's own error above the `sweep:` line can name the missing sibling
+while the `sweep:` line itself names an unrelated cause, so read both. A missing
+`scripts/process-group.sh` is refused by name (`sweep: cannot read .../scripts/process-group.sh
+(extract scripts/ beside tools/)`); a missing `benchmarks/fixture_digest.py` shows as `cannot parse
+measurement boxes at <sha>`. Widen the pathspec in
 the `git archive` line above (that is the whole fix), then relaunch once.
 
 The script refuses to run without `OCANNL_TOOL_SWEEP_LOCAL_BOX`, the measurement-box ID of THIS host
@@ -272,7 +273,7 @@ in step 1 — the setup is the finding, nothing was swept, and it is notify-wort
 If that fires, DO NOT launch the sweep (an empty ID dies with the same exit 2 as any other unusable
 environment, which the corrected relaunch below cannot fix). Release only step 1's recorded holders
 first — they are already running by then, nothing else ends them, and this path never reaches the
-cleanup below:
+cleanup below — and read its output as that cleanup says:
 
     # Restore held_file from the "holder list:" path printed in step 1 if using a new shell.
     held_boxes=()
@@ -284,7 +285,8 @@ site configuration as the finding, and notify in step 6. The same goes for any o
 this step that never launches the sweep: unhold before you leave it.
 
 A typo in the file is caught by the script itself: a misspelled local ID dies with `declared
-measurement box '<id>' has no sweep unit`.
+measurement box 'm4-max' has no sweep unit`, naming the declared box the typo left without a unit
+(so fix the local file, not the declaration).
 
 Then, if today is Sunday, run the weekly full check
 `OCANNL_TOOL_SWEEP_LOCAL_BOX=$box OCANNL_TOOL_SWEEP_WAKE_LAB=$HOME/.ocannl-sweep/wake-lab-tuf-awake.sh ~/.ocannl-sweep/tools/sweep.sh --slow --force`;
@@ -334,17 +336,20 @@ recorded in step 1 (unless the earlier missing-box path already released them):
     [ ${#held_boxes[@]} -eq 0 ] || ~/bin/wake-lab.sh unhold "${held_boxes[@]}"
 
 A lane that is never unheld leaves a `wsl.exe` pinning the VM until the box reboots. Read
-`unhold`'s output before anything else (`scripts/wake-lab.sh`'s header states its exits):
+`unhold`'s output before anything else, at either cleanup site (`scripts/wake-lab.sh`'s header
+states its exits). Read it per box: the exit status aggregates every box released, and 2 takes
+precedence over 3, so a box can need the exit-3 handling under an exit 2. Each box's lines say
+whether its holder was ended, its orphan cleaned up, or the box never answered:
 
-- **Exit 2, `ANOMALY: wsl holder on <box> had already exited`**: the lane LOST its holder (the box
+- **`ANOMALY: wsl holder on <box> had already exited` (exit 2)**: the lane LOST its holder (the box
   slept or rebooted under it, the network dropped, something killed it), and with it the lock that
-  kept other sessions' `restart-wsl` off the VM. `unhold` then ends any orphaned guest shell by pid,
-  and says so. Treat it as a failed lane for that box: report it, quote the line (it carries the pid
+  kept other sessions' `restart-wsl` off the VM. `unhold` then tries to end any orphaned guest shell
+  by pid, and its lines say whether it did. Treat it as a failed lane for that box: report it, quote the line (it carries the pid
   and how long the holder lived), treat that box's results as suspect, and do not call the run clean
   on the strength of green units. A box slept by hand or from Windows takes its holder with it, and
   this line is the only report of it.
-- **Exit 3**: the release could not leave the box demonstrably free (a holder survived both its
-  channel and a kill by pid, or the box never answered). That box needs a human, though the lane's
+- **A box the release could not leave demonstrably free (exit 3)**: a holder survived both its
+  channel and a kill by pid, or the box never answered. That box needs a human, though the lane's
   results are fine. On the "never answered" case, run `unhold` again once it is reachable and the
   release finishes the job off the record it kept. Only an orphan the release reported it could
   NOT end justifies `restart-wsl`, which is host-global and destroys every other session on the box.
@@ -441,8 +446,9 @@ and its GPU-TOKEN readings; OCANNL's `tools/sweep.sh` states the schema (its sch
   not what the backend did.
 - The memory field (`discrete/<arch>`, `unified/<arch>`, `-`) is how you tell tuf/hip's discrete
   coverage from minix/hip's unified one.
-- A nonzero GPU-token reading beside a launch out-of-memory is contention until the serial rerun
-  says otherwise. `skip (no GPU token on <box>: <holders>; <n>s)` means a token did not come free in
+- A token reading is `<event>=<GPU holders>/<tokens>` (`opened=1/2` at the unit's start: another
+  batch held one of two tokens). A nonzero holder count beside a launch out-of-memory is contention
+  until the serial rerun says otherwise. `skip (no GPU token on <box>: <holders>; <n>s)` means a token did not come free in
   time (each holder is in the `<log stem>.gpu-tokens` file beside the log): nothing was tested and
   nothing failed. Report it like the lock skip, attributing it to the holders it names (a worker's
   batch, the GPU integration loop), never as a test failure, and do not rerun into it.
