@@ -389,7 +389,9 @@ reads — run when a tracked file matching them differs from the
 merge base with `origin/main` (`--base <ref>` for another; a base that cannot be resolved runs
 them), adding a minute or two. `--guards all` runs every small-guards suite, `--guards none` none,
 and a guard named on the command line runs alone. `scripts/test-preflight.sh` pins the guard table
-to the small-guards job's steps.
+to the small-guards job's steps, and each trigger to the `ludics` import closure of the code its
+guard runs (`scripts/guard-import-closure.py`, #1540): the checker's wave-module imports make the
+prompt guards due on a `fleetworker/` or `prreview/` change.
 
 To iterate on a few cases of a `ship-pr/scripts/test-pr-review-*.sh` suite, name them:
 `ship-pr/scripts/test-pr-review-watch.sh test_a test_b` (or
