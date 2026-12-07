@@ -2150,8 +2150,10 @@ def stream(argv: list[str], script: str, box: str, token: str, *, local: bool,
                 break
             take(chunk)
             if acked() and not released and not unsent:
-                answer = gate.release(owned_spawn) if gate is not None else Done(0, "")
-                end_anchor()
+                try:
+                    answer = gate.release(owned_spawn) if gate is not None else Done(0, "")
+                finally:
+                    end_anchor()  # whatever ended the release; a stop in here is the handler's, which runs it again
                 if answer.rc == 0:
                     released = True
                     feeder = threading.Thread(target=feed, daemon=True)
