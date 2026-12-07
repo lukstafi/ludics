@@ -9,9 +9,13 @@ RECOGNISED FORMS (CLOSED). A fail-closed allowlist: every ``ps`` pipe (below) in
 SITE, and it is refused unless every stage after ``ps`` is one of these consumers -- each reads
 its input to the end -- with no redirect that replaces its fd 0 (any redirect of an explicit fd
 0 -- an unquoted number, ``'2'>f`` being a word -- and ``<``, ``<<``, ``<&`` and ``<>`` with
-none, and a move ``N<&0-``), no file operand (only ``-``, the pipe, where the command takes
-files) and, in an unquoted heredoc's body or a double-quoted string, no unescaped ``$`` expansion
-or backtick in any word, since the enclosing shell expands those first:
+none, and a move ``N<&0-``, fd numbers read by value), no file operand (only ``-``, the pipe,
+where the command takes files), no word that may split among the assignments and
+``command``/``env``/``exec`` words before the command, and, in an unquoted heredoc's body or a
+double-quoted string, no ``$`` expansion or backtick in any word after an even run of
+backslashes, since the enclosing shell expands those first. In an unquoted heredoc's body an
+escaped ``\\$`` or ``\\``` outside single quotes is live too, in the code the heredoc writes:
+its word counts as an expansion (unquoted, one that may split):
 
   1. ``awk`` (``gawk``, ``mawk``, ``nawk``) whose options are only ``-v``/``-F`` (attached or with
      their operand, or ``--assign``/``--field-separator``) and ``--``, no word of them an unquoted
@@ -29,8 +33,8 @@ or backtick in any word, since the enclosing shell expands those first:
      braces must balance. The lexer cannot hide what decides the verdict: an ``exit`` or
      ``nextfile`` word, or a brace, anywhere in the program's text that it did not read as code
      (in a string, regex or comment, ``print "exit"`` too) refuses the program. An ``exit`` in
-     ``BEGIN``, in a pattern's action, in a ``function`` or in ``ENDFILE`` is refused, ``exit``
-     read as a whole identifier.
+     ``BEGIN``, in a pattern's action, in a ``function`` (or gawk's ``func``) or in ``ENDFILE`` is
+     refused, ``exit`` read as a whole identifier.
   2. ``cat``, ``cut``, ``uniq`` and ``wc`` with no operand but ``-``, and ``tr``, which reads no
      file, each with only its allowlisted short options: ``cat -u``; ``cut -n -s`` and ``-b -c
      -d -f`` with their operand; ``tr -c -C -d -s``; ``uniq -c -d -i -u`` and ``-f -s -w`` with
@@ -98,6 +102,7 @@ REASON = re.compile(r"[A-Za-z]{2,}")
 AWKS = frozenset(("awk", "gawk", "mawk", "nawk"))
 AWK_STOPS = frozenset(("exit", "nextfile"))
 AWK_CLOSES_STDIN = re.compile(r"[ \t]*\([ \t]*\"(?:-|/dev/stdin)\"")
+AWK_FUNCTION = frozenset(("function", "func"))  # gawk reads `func` as `function`
 AWK_STOP_WORD = re.compile(r"(?<![A-Za-z0-9_])(?:exit|nextfile)(?![A-Za-z0-9_])")
 AWK_IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 AWK_NUMBER = re.compile(r"[0-9.]+(?:[eE][-+]?[0-9]+)?")
@@ -232,9 +237,11 @@ def _sq_end(text: str, i: int) -> int:
     return len(text) if j < 0 else j
 
 
-def read_pipeline(text: str, pos: int, enclose: str) -> list[Stage]:
+def read_pipeline(text: str, pos: int, enclose: str, heredoc: bool = False) -> list[Stage]:
     """The stages of the pipe whose ``ps`` word ends at ``pos`` (stage 0 holds ``ps``'s own
-    arguments). Raises Unreadable."""
+    arguments). Raises Unreadable. ``heredoc``: the pipe is an unquoted heredoc's body, whose
+    ``\\$`` and ``\\``` become a live ``$`` and backtick in the code the heredoc writes, outside
+    single quotes."""
     stages: list[Stage] = [Stage()]
     n = len(text)
     i = pos
@@ -255,7 +262,7 @@ def read_pipeline(text: str, pos: int, enclose: str) -> list[Stage]:
         if buf is None:
             return
         if drop_next:
-            if dup_target and "".join(buf) == "0-":
+            if dup_target and re.fullmatch(r"0+-", "".join(buf)):
                 stages[-1].stdin_elsewhere = True  # fd 0 moved away, and closed
             drop_next = False
         else:
@@ -273,6 +280,8 @@ def read_pipeline(text: str, pos: int, enclose: str) -> list[Stage]:
                 begin()
                 assert buf is not None
                 buf.append(nxt)
+                if heredoc and nxt in "$`":
+                    literal, bare = False, True
             i += 2
         elif ch == "\n":
             flush()
@@ -318,6 +327,8 @@ def read_pipeline(text: str, pos: int, enclose: str) -> list[Stage]:
             k = i + 1
             while k < j:
                 if text[k] == "\\" and k + 1 < j:
+                    if heredoc and text[k + 1] in "$`":
+                        literal = False  # live in the double quotes the heredoc writes
                     if text[k + 1] in '$`"\\':
                         buf.append(text[k + 1])
                     elif text[k + 1] != "\n":
@@ -443,7 +454,7 @@ def scan_awk(prog: str) -> AwkScan:
     def end_head() -> None:
         """A depth-0 head with no block of its own: a pattern-only rule, or a function header."""
         nonlocal reads, function_body_next
-        if head and head[0] == "function":
+        if head and head[0] in AWK_FUNCTION:
             function_body_next = True
         elif head and head != ["BEGIN"]:
             reads = True
@@ -533,7 +544,7 @@ def scan_awk(prog: str) -> AwkScan:
             seen_braces += 1
         if ch == "{":
             if not blocks:
-                if head == [] and function_body_next or head and head[0] == "function":
+                if head == [] and function_body_next or head and head[0] in AWK_FUNCTION:
                     pass  # a function's body
                 elif head != ["BEGIN"]:
                     reads = True
@@ -734,6 +745,8 @@ def judge_stage(text: str, starts: list[int], stage: Stage, expands: bool) -> st
     words = stage.words
     k = 0
     while k < len(words) and (words[k].text in ("command", "env", "exec") or ASSIGNMENT.fullmatch(words[k].text)):
+        if words[k].bare:
+            return f"the word {shlex.quote(words[k].text)} before the command may split into several words"
         k += 1
     if k >= len(words):
         return "a stage with no command"
@@ -780,8 +793,9 @@ def unquoted_heredoc_lines(raw_lines: list[str]) -> set[int]:
         idx += 1
         if not line.lstrip(" \t").startswith("#"):
             for m in HEREDOC_OP.finditer(line):
-                if word_context(line[: m.start()]) != (True, ""):
-                    continue  # in a comment or a quote: no heredoc opens here
+                before = line[: m.start()]
+                if word_context(before) != (True, "") or before.count("((") > before.count("))"):
+                    continue  # in a comment, a quote or an arithmetic (( )): no heredoc opens here
                 quoted = m.group(2) is not None or m.group(3) is not None or m.group(4) == "\\"
                 word = m.group(2) if m.group(2) is not None else m.group(3) if m.group(3) is not None else m.group(5)
                 pending.append((word, m.group(1) == "-", not quoted))
@@ -835,7 +849,7 @@ def scan_shell(path: str, text: str) -> FileResult:
                 is_code, enclose = word_context(code[: match.start() - 1])
                 end += 1
             try:
-                stages = read_pipeline(text, starts[idx] + end, enclose)
+                stages = read_pipeline(text, starts[idx] + end, enclose, idx in expanding)
                 if len(stages) < 2:
                     continue  # nothing piped: no site
                 expands = idx in expanding or enclose == '"'

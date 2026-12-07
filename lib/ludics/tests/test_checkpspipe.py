@@ -251,6 +251,14 @@ class Sites(unittest.TestCase):
             ("ps -A | awk '/./ / /#|./ {exit}'\n", False), ("ps -A | awk '/./ / /#|./ { n++ }'\n", True),
             ("ps -A | awk '{ print \"exit\" }'\n", False), ("ps -A | awk '$0 ~ /{/ { n++ }'\n", False),
             ("ps -A | awk '{ print \"done\" }'\n", True),
+            # Codex round 7 at dfbc6a69.
+            ("ps -A | env X=$extra cat\n", False), ("ps -A | env X=\"$extra\" cat\n", True),
+            ("ps -A | cat 3<&00-\n", False), ("ps -A | cat 3<&00\n", True),
+            ("ps -A | awk 'func f() { return 1 } BEGIN { f() }'\n", False),
+            ("ps -A | awk 'func f() { return 1 } { print f() }'\n", True),
+            ("cat <<EOF\nps -A | awk \"\\$rule\"\nEOF\n", False), ("cat <<EOF\nps -A | awk \\$rule\nEOF\n", False),
+            ("cat <<EOF\nx=\\$(ps -A | awk -v r=\"\\$\\$\" '\\$1 == r { n++ }')\nEOF\n", True),
+            ("mask=$((1 << 2))\nps -A | awk '{ print $1 }'\n", True),
         ):
             with self.subTest(text=text):
                 res = shell(text)
