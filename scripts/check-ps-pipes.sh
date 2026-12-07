@@ -9,8 +9,9 @@
 # every `ps` word outside a comment with a `|` after it in its pipe is a site, in command position
 # or not, and so is one whose pipe's end cannot be established. A site passes only if
 #   - the whole pipeline is literal: no $ or backquote outside single quotes, no <( or >(, no
-#     non-ASCII character, no unquoted glob or brace pattern;
-#   - every redirect has a literal ASCII-digit fd or none, and none takes a stage's fd 0;
+#     non-ASCII character, no unquoted glob or brace pattern, no backslash-newline anywhere;
+#   - every redirect is one whole token from the closed list 2>/dev/null, 2>&1, >&2 (none touches
+#     fd 0); any other redirect form is refused;
 #   - it is not inside a quoted string (an sh -c string) nor in an expanding heredoc's body, and
 #     no heredoc whose delimiter cannot be established comes before it in its file;
 #   - every stage after ps is awk/gawk/mawk/nawk with only -v/-F options and a program that has a

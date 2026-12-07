@@ -15,21 +15,22 @@ SITE, and it is refused unless ALL of these hold:
   - The whole pipeline is literal: from ``ps`` to the end of its last stage there is no ``$`` and
     no backquote outside single quotes (escaped or not: single-quoted text is the only literal
     ``$``, awk's ``$1``), no ``<(`` or ``>(``, no non-ASCII character, and no unquoted ``*``,
-    ``?``, ``[`` or ``{`` (a pathname or brace pattern).
-  - Every redirect has a literal ASCII-digit fd (``[0-9]+``) or none, and none gives a stage's fd 0
-    anything but the pipe: a redirect of fd 0 by number, ``<``, ``<<``, ``<&`` or ``<>`` with no
-    fd, or a move ``N<&0-``.
+    ``?``, ``[`` or ``{`` (a pathname or brace pattern), and no backslash-newline anywhere, quoted
+    or not (no joining is modelled).
+  - Every redirect in the pipeline, in any stage, is one whole token from the closed list
+    ``2>/dev/null``, ``2>&1`` and ``>&2`` (read raw from its word's start to a blank, ``|``, ``;``,
+    ``(``, ``)`` or the line's end). None of them touches fd 0 or takes a target word; any other
+    form -- ``<file``, ``>out``, ``&>``, another fd, a redirect glued to another -- is refused.
   - The site is not inside a quoted string (an ``sh -c`` string, or prose): neither one left open
     before ``ps`` on its line nor one its line starts inside, opened on an earlier line (the file's
     code read left to right, heredoc bodies skipped); and not in the body of a heredoc whose
     delimiter is unquoted (its shell expands the body before running it).
   - Every stage after ``ps`` is one of these consumers -- each reads its input to the end -- after
-    any ``NAME=value`` words and ``command``/``env``/``exec`` (and no word of the stage, redirect
-    targets included, an unquoted pattern):
+    any ``NAME=value`` words and ``command``/``env``/``exec`` (and no word of the stage an unquoted
+    pattern):
 
     1. ``awk`` (``gawk``, ``mawk``, ``nawk``) whose options are only ``-v``/``-F`` (attached, or
-       with their operand present) and ``--``; whose program operand, read both as written and
-       with its ``\\``-newlines removed (each reading must pass), never mentions ``ARGV``,
+       with their operand present) and ``--``; whose program operand never mentions ``ARGV``,
        ``ARGC``, ``SYMTAB``, ``getline`` or ``close`` (as a whole word) or ``@``, anywhere in its
        text; holds a rule other than ``BEGIN`` (a main rule or ``END``: with none awk never
        reads); and has no ``exit`` and no ``nextfile`` outside an ``END`` block. The program is
@@ -70,9 +71,9 @@ trailing comment is no site, and a quote or backtick left open before ``ps`` on 
 the pipe, unless a quote quotes the ``ps`` word alone (``"/bin/ps"``). From the word the pipe is
 lexed as literal shell: blanks split words, quotes are removed (a quote may span lines; inside the
 quote that closes the pipe, the other quote character quotes only when it closes first), a
-``\\``-newline is removed, a newline after a ``|`` continues the pipe, redirections and their
-targets are set aside, and ``||``, ``&&``, ``;``, ``&``, ``)``, an enclosing quote or backtick, a
-comment or a newline ends it.
+``\\``-newline is removed only to find where the pipe ends (the site is then refused), a newline
+after a ``|`` continues the pipe, redirect tokens are set aside, and ``||``, ``&&``, ``;``, ``&``,
+``)``, an enclosing quote or backtick, a comment or a newline ends it.
 
 Judged: every judged shell file, whether or not it sets pipefail itself (a sourced file runs
 under its sourcer's pipefail, as #917's probe did), test suites included (#917's instance was in
@@ -90,7 +91,9 @@ ANNOTATION = "# ps-pipe-ok:"
 
 PS_WORD = re.compile(r"(?<![^ \t;&|(){}`'\"!])(?:[\w.+-]*/)*ps(?=[ \t;&|)`'\"]|$)")
 ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=[^ \t;&|()<>`'\"]*")
-FD = re.compile(r"[0-9]+")  # ASCII digits only: str.isdigit() takes other scripts' digits too
+# The only redirects a ps pipeline may carry, each one whole token: none touches fd 0, and none
+# takes a separate target word (what the tree writes; anything else takes the annotation).
+REDIRECTS = frozenset(("2>/dev/null", "2>&1", ">&2"))
 NOT_LITERAL = re.compile(r"[^\x00-\x7f]")
 
 ANNOTATION_AT = re.compile(r"(?:^|(?<=[ \t]))" + re.escape(ANNOTATION) + r"([^'\"`]*)$")
@@ -136,8 +139,6 @@ class Word:
 @dataclass
 class Stage:
     words: list[Word] = field(default_factory=lambda: [])
-    targets: list[Word] = field(default_factory=lambda: [])  # redirect targets, kept for the glob check
-    stdin_elsewhere: bool = False  # a redirect gives fd 0 something other than the pipe
 
 
 class Unreadable(Exception):
@@ -213,20 +214,19 @@ def _sq_end(text: str, i: int) -> int:
     return len(text) if j < 0 else j
 
 
-def read_pipeline(text: str, pos: int, enclose: str) -> tuple[list[Stage], int, str]:
+def read_pipeline(text: str, pos: int, enclose: str) -> tuple[list[Stage], int, str, str]:
     """The stages of the pipe whose ``ps`` word ends at ``pos`` (stage 0 holds ``ps``'s own
-    arguments), the offset where the pipe ends, and the first expansion outside single quotes (a
-    ``$`` or backquote; empty when there is none). Raises Unreadable when the end cannot be
-    established."""
+    arguments), the offset where the pipe ends, the first expansion outside single quotes (a ``$``
+    or backquote; empty when there is none), and the first redirect not on the closed list
+    (REDIRECTS; empty when there is none). Raises Unreadable when the end cannot be established."""
     stages: list[Stage] = [Stage()]
     n = len(text)
     i = pos
     buf: list[str] | None = None
     start = 0
     glob = False
-    drop_next = False
-    dup_target = False  # the word to set aside is a descriptor duplication's (`3<&0-` moves fd 0)
     expansion = ""
+    bad_redirect = ""  # the first redirect token not on the closed list
 
     def begin() -> None:
         nonlocal buf, start, glob
@@ -239,16 +239,10 @@ def read_pipeline(text: str, pos: int, enclose: str) -> tuple[list[Stage], int, 
         buf.append(piece)
 
     def flush() -> None:
-        nonlocal buf, drop_next
+        nonlocal buf
         if buf is None:
             return
-        if drop_next:
-            if dup_target and re.fullmatch(r"0+-", "".join(buf)):
-                stages[-1].stdin_elsewhere = True  # fd 0 moved away, and closed
-            stages[-1].targets.append(Word("".join(buf), start, i, glob))
-            drop_next = False
-        else:
-            stages[-1].words.append(Word("".join(buf), start, i, glob))
+        stages[-1].words.append(Word("".join(buf), start, i, glob))
         buf = None
 
     while i < n:
@@ -322,21 +316,16 @@ def read_pipeline(text: str, pos: int, enclose: str) -> tuple[list[Stage], int, 
             stages.append(Stage())
             i += 2 if nxt == "&" else 1
         elif ch in "<>" or (ch == "&" and nxt == ">"):
-            fd = ""
-            if buf is not None and FD.fullmatch(text[start:i]):
-                fd = text[start:i]
-                buf = None  # the redirect's file descriptor (unquoted ASCII digits only)
-            flush()
-            if (fd and int(fd) == 0) or (ch == "<" and not fd):
-                stages[-1].stdin_elsewhere = True  # <file, <<EOF, <&3, 0>&3, 0<>f: fd 0 is not the pipe
-            i += 1
-            while i < n and text[i] in "<>&":
-                i += 1
-            closes = i < n and text[i] == "-" and text[i - 1] == "&"
-            if i < n and (text[i] == "|" and text[i - 1] == ">" or closes):
-                i += 1  # `>|` clobbers; `&-` closes (`>-` is a file named -)
-            drop_next = not closes  # `>&-` closes the fd: no target word follows
-            dup_target = text[i - 1] == "&"
+            # A redirect is one whole token from the closed list, read raw from its word's start
+            # to a blank, | ; ( ) or the line's end; anything else is noted and refuses the site.
+            j = i
+            while j < n and text[j] not in " \t\n|;()":
+                j += 1
+            token = text[start if buf is not None else i : j]
+            if token not in REDIRECTS and not bad_redirect:
+                bad_redirect = token
+            buf = None
+            i = j
         elif ch in ";&)":
             break
         elif ch == "(":
@@ -351,7 +340,7 @@ def read_pipeline(text: str, pos: int, enclose: str) -> tuple[list[Stage], int, 
     flush()
     if len(stages) > 1 and not stages[-1].words:
         raise Unreadable("a | with no command after it")
-    return stages, i, expansion
+    return stages, i, expansion, bad_redirect
 
 
 @dataclass(frozen=True)
@@ -600,24 +589,14 @@ def judge_awk(text: str, starts: list[int], args: list[Word]) -> str:
     mention = AWK_INPUT_WORD.search(prog.text)
     if mention:
         return f"awk's program mentions {mention.group(0)}, which can point its input away from the pipe"
-    # Read both as written and with its \-newlines removed, and admitted only when both admit it:
-    # a heredoc writes `ex\<newline>it` as `exit`, while a \-newline in an awk comment does not
-    # continue the comment.
-    for source in (prog.text, prog.text.replace("\\\n", "")):
-        why = _judge_awk_source(text, starts, prog, source)
-        if why:
-            return why
-    return ""
-
-
-def _judge_awk_source(text: str, starts: list[int], prog: Word, source: str) -> str:
+    source = prog.text  # a pipeline holding a backslash-newline is refused before this
     try:
         scan = scan_awk(source)
     except Unreadable as exc:
         return f"awk's program cannot be read: {exc}"
     if scan.stops:
         where = ""
-        if source == prog.text and text[prog.start : prog.end] == "'" + prog.text + "'":
+        if text[prog.start : prog.end] == "'" + prog.text + "'":
             line, col = _line_col(starts, prog.start + 1 + scan.stops[0])
             where = f" at {line}:{col}"
         word = "nextfile" if source.startswith("nextfile", scan.stops[0]) else "exit"
@@ -655,7 +634,7 @@ def judge_stage(text: str, starts: list[int], stage: Stage) -> str:
     """Empty when the stage reads all of its input (a recognised form); else why not. The
     pipeline is already known literal."""
     words = stage.words
-    pattern = next((w for w in [*words, *stage.targets] if w.glob), None)
+    pattern = next((w for w in words if w.glob), None)
     if pattern is not None:
         return f"the word {pattern.text!r} is a pathname or brace pattern, which may become several words"
     k = 0
@@ -665,8 +644,6 @@ def judge_stage(text: str, starts: list[int], stage: Stage) -> str:
         return "a stage with no command"
     name = words[k].text.rsplit("/", 1)[-1]
     args = words[k + 1 :]
-    if stage.stdin_elsewhere:
-        return f"{name!r} has its input redirected away from the pipe"
     if name in AWKS:
         return judge_awk(text, starts, args)
     if name == "sed":
@@ -782,7 +759,7 @@ def judge_site(text: str, starts: list[int], ps_start: int, ps_end: int, enclose
     """None when the ``ps`` word is no site (nothing piped after it); else empty when the site is
     admitted, or why it is refused."""
     try:
-        stages, end, expansion = read_pipeline(text, ps_end, enclose)
+        stages, end, expansion, bad_redirect = read_pipeline(text, ps_end, enclose)
     except Unreadable as exc:
         return f"the pipe's end cannot be established: {exc}"
     if len(stages) < 2:
@@ -791,8 +768,12 @@ def judge_site(text: str, starts: list[int], ps_start: int, ps_end: int, enclose
         return "it stands in the body of a heredoc whose shell expands it before running it"
     if enclose in ("'", '"') or continued:
         return "it stands in a quoted string (an sh -c string runs it after another expansion)"
+    if "\\\n" in text[ps_start:end]:
+        return "the pipeline holds a backslash-newline, which this scanner does not join"
     if expansion:
         return f"the pipeline is not literal (a {expansion} outside single quotes)"
+    if bad_redirect:
+        return f"the redirect {bad_redirect!r} is not one of {' '.join(sorted(REDIRECTS))}"
     found = NOT_LITERAL.search(text, ps_start, end)
     if found:
         return f"the pipeline is not literal ({found.group(0)!r})"

@@ -127,7 +127,7 @@ class Sites(unittest.TestCase):
     def test_which_ps_words_are_sites(self) -> None:
         for text, sites in (
             ("ps -A >f\n", 0), ("ps -A | tr -d x\n", 1), ("x=$(ps -o pid= -p 1 | tr -d ' ')\n", 1),
-            ("/bin/ps -A | tr a b\n", 1), ("ps -A |\n  tr a b\n", 1), ("ps -A \\\n  | tr a b\n", 1),
+            ("/bin/ps -A | tr a b\n", 1), ("ps -A |\n  tr a b\n", 1),
             ("echo ps | tr a b\n", 1), ("ps2pdf x | tr a b\n", 0), ("$ps | tr a b\n", 0),
             ("# ps -A | head\n", 0), ("ps -A || head\n", 0), ("ps -A && head\n", 0), ("ps -A; head\n", 0),
             ("ps -A 2>&1 | tr a b\n", 1), ("x=`ps` | head\n", 0), ("x=$(ps -A); y | head\n", 0), ("ps -A # | head\n", 0),
@@ -138,7 +138,7 @@ class Sites(unittest.TestCase):
         # The same words before an early stop: sites are refused, the non-sites still pass.
         for text, refused in (
             ("ps -A | head\n", True), ("/bin/ps -A | head\n", True), ("ps -A |\n  head\n", True),
-            ("ps -A \\\n  | head\n", True), ("ps -A 2>&1 | head\n", True), ("sh -c 'ps -A | head'\n", True),
+            ("ps -A \\\n  | head\n", True), ("ps -A \\\n  | tr a b\n", True), ("ps -A 2>&1 | head\n", True), ("sh -c 'ps -A | head'\n", True),
             ("case $1 in -*) ps -A | head ;; esac\n", True),
             ("echo ps | head\n", True), ("echo x # ps -A | head\n", False), ("r=$(printf x # ps -A | head -1\n)\n", False), ("$ps | head\n", False), ("grep -e 'ps -o args' f\n", False),
         ):
@@ -165,10 +165,10 @@ class Sites(unittest.TestCase):
             # A quoted command word is the ps word; its quote does not close the pipe.
             ('"/bin/ps" -A | head -n 1\n', False), ('"/bin/ps" -A | tr a b\n', True),
             # A \-newline joins the words around it, so n=1 is one word and the program follows.
-            ("ps -A | awk -v n=\\\n1 '{ exit }'\n", False), ("ps -A | awk -v n=\\\n1 '{ print }'\n", True),
+            ("ps -A | awk -v n=\\\n1 '{ exit }'\n", False), ("ps -A | awk -v n=\\\n1 '{ print }'\n", False),
             # A consumer whose fd 0 is not the pipe does not read it.
             ("ps -A | cat </dev/null\n", False), ("ps -A | cat 0<f\n", False),
-            ("ps -A | cat 2>/dev/null >out\n", True),
+            ("ps -A | cat 2>/dev/null >out\n", False),
             # A consumer that reads a file operand does not drain the pipe.
             ("ps -A | wc -l snap.txt\n", False), ("ps -A | wc -l -\n", True),
             ("ps -A | awk '1' snap.txt\n", False), ("ps -A | awk '{ print }' n=1 -\n", True),
@@ -202,7 +202,7 @@ class Sites(unittest.TestCase):
             # "$@" is as many words as there are arguments.
             ("ps -A | awk -F \"$@\" 'n=1'\n", False), ("ps -A | awk -F \"$sep\" 'END {exit}'\n", False),
             # A \-newline inside the program is removed before awk reads it.
-            ("ps -A | awk '{ ex\\\nit }'\n", False), ("ps -A | awk 'END { ex\\\nit }'\n", True),
+            ("ps -A | awk '{ ex\\\nit }'\n", False), ("ps -A | awk 'END { ex\\\nit }'\n", False),
             ("cat <<EOF\nps -A | awk '{ ex\\\nit }'\nEOF\n", False),
             # A << in a comment opens no heredoc, so the real one after it is still read.
             (": # <<'OLD'\ncat <<EOF\nps -A | awk '$rule'\nEOF\n", False),
@@ -230,7 +230,7 @@ class Sites(unittest.TestCase):
             ("x=`ps -A | head -1`\n", False), ('x="`ps -A | head -1`"\n', False),
             ("fields='1 /dev/null'; ps -A | cut -f $fields\n", False), ("ps -A | cut -f \"$fields\"\n", False),
             ("ps -A | uniq -f $skip\n", False), ("ps -A | tr -d $set\n", False),
-            ("ps -A | cat 2>&- /dev/null\n", False), ("ps -A | cat 2>&-\n", True), ("ps -A | cat 2>&1\n", True),
+            ("ps -A | cat 2>&- /dev/null\n", False), ("ps -A | cat 2>&-\n", False), ("ps -A | cat 2>&1\n", True),
             ("bash -o pipefail -c \"ps -A | sed '$script'\"\n", False),
             ("bash -o pipefail -c \"ps -A | sed 's/a/b/'\"\n", False),
             ("cat <<EOF\nps -A | sed '$script'\nEOF\n", False),
@@ -238,15 +238,15 @@ class Sites(unittest.TestCase):
             ("set=--help; ps -A | tr \"$set\" a\n", False), ("ps -A | tr -d ' '\n", True),
             ("ps -A | cut -f *\n", False), ("ps -A | cut -f {1,input}\n", False), ("ps -A | cut -f 1\n", True),
             ("ps -A | awk '1 # c\\\n{exit}'\n", False), ("ps -A | awk '1 # c\\\nEND {exit}'\n", False),
-            ("ps -A | awk '1\\\n; END {exit}'\n", True),
-            ("ps -A | cat 3<&0-\n", False), ("ps -A | cat 3<&0\n", True),
+            ("ps -A | awk '1\\\n; END {exit}'\n", False),
+            ("ps -A | cat 3<&0-\n", False), ("ps -A | cat 3<&0\n", False),
             # Codex round 4 at 1c4acf26.
             ("bash -o pipefail -c \"ps -A | tr '$set' a\"\n", False),
             ("bash -o pipefail -c \"ps -A | tr 'a' b\"\n", False), ("cat <<EOF\nps -A | cut -f '$f'\nEOF\n", False),
             ("ps -A | cat '2'>/dev/null\n", False), ("ps -A | cat \\2>/dev/null\n", False),
             ("ps -A | cat 2>/dev/null\n", True),
             # Codex round 5 at e191ae22.
-            ("ps -A | cat 00</dev/null\n", False), ("ps -A | cat 10</dev/null\n", True),
+            ("ps -A | cat 00</dev/null\n", False), ("ps -A | cat 10</dev/null\n", False),
             ("ps -A | sed -e *\n", False), ("ps -A | sed -e '*'\n", True),
             ("bash -o pipefail -c \"ps -A | sed '\\\\$script'\"\n", False),
             ("bash -o pipefail -c \"ps -A | sed 's/\\$x//'\"\n", False),
@@ -259,7 +259,7 @@ class Sites(unittest.TestCase):
             ("ps -A | awk '{ print \"done\" }'\n", True),
             # Codex round 7 at dfbc6a69.
             ("ps -A | env X=$extra cat\n", False), ("ps -A | env X=\"$extra\" cat\n", False),
-            ("ps -A | cat 3<&00-\n", False), ("ps -A | cat 3<&00\n", True),
+            ("ps -A | cat 3<&00-\n", False), ("ps -A | cat 3<&00\n", False),
             ("ps -A | awk 'func f() { return 1 } BEGIN { f() }'\n", False),
             ("ps -A | awk 'func f() { return 1 } { print f() }'\n", True),
             ("cat <<EOF\nps -A | awk \"\\$rule\"\nEOF\n", False), ("cat <<EOF\nps -A | awk \\$rule\nEOF\n", False),
@@ -307,9 +307,18 @@ class Sites(unittest.TestCase):
             # Codex round 10 at 705f5f3f: a quote opened on an earlier line, a pattern as a redirect target.
             ("bash -o pipefail -c \"\nps -A | awk '$rule'\n\"\n", False),
             ("echo \"one\ntwo\"\nps -A | awk '{ print }'\n", True),
-            ("ps -A | cat >*\n", False), ("ps -A | cat >out\n", True),
+            ("ps -A | cat >*\n", False), ("ps -A | cat >out\n", False),
+            # Second confirm at 7b0d9361. 1: no backslash-newline anywhere in the pipeline.
+            ("ps -A | gawk \"\\\n-fstop.awk\"\n", False),
+            ("ps -A | awk -v f=/dev/null \"BEGIN { AR\\\nGV[1]=f } 1\" n=1\n", False),
+            ("ps -A | tr \"\\\n--help\"\n", False), ("ps -A | cat 3<&\"0\\\n-\"\n", False),
+            ("ps -A | gawk '1'\n", True), ("ps -A | tr -d ' '\n", True), ("ps -A | cat 3<&0\n", False),
+            # 2: redirects only from the closed list, each one whole token.
+            ("ps -A | cat 2>&1</dev/null\n", False), ("ps -A | cat 2&>/dev/null\n", False),
+            ("ps -A | cat &>/dev/null\n", False), ("ps -A | cat 2>&1\n", True),
+            ("ps -A 2>/dev/null | cat >&2\n", True), ("x=$(ps -A 2>/dev/null | tr -d ' ')\n", True),
             # Codex round 11 at e1ce95ca: `>-` writes a file named -, whose target the - is.
-            ("ps -A | cat >- /dev/null\n", False), ("ps -A | cat >-\n", True), ("ps -A | cat >|out\n", True),
+            ("ps -A | cat >- /dev/null\n", False), ("ps -A | cat >-\n", False), ("ps -A | cat >|out\n", False),
         ):
             with self.subTest(text=text):
                 res = shell(text)
