@@ -56,8 +56,8 @@ A wave copies no brief text forward. The repository ships the reference template
 Nothing is shipped for a Claude CLI worker's own four parts, so such a wave writes them under
 `common/`. Native Codex uses managed foreground command sessions and messages its coordinator
 mid-turn. The shipped planning parts are not for it: under a Codex coordinator, pairing a Codex worker needs
-the user's tier-3 confirmation (issue-wave SKILL.md's pairing rule, *Planning mode, per issue*
-in its [Decision gate](../SKILL.md#decision-gate-before-launch-batched-fatigue-aware)); an approved paired wave
+the user's tier-3 confirmation (issue-wave SKILL.md's pairing rule,
+[*Planning mode, per issue*](../SKILL.md#planning-mode-per-issue)); an approved paired wave
 supplies its own planning parts.
 
 The template holds no project fact. It takes them from three places:
