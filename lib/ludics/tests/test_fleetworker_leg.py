@@ -395,7 +395,8 @@ class Stop(unittest.TestCase):
 
     def anchored(self, stop_at: str) -> tuple[int | None, list[str], list[Any], list[int], BaseException | None]:
         """A stream whose release's anchor -- a shell that starts a descendant in its own group, says
-        its pid, and blocks on it -- meets, once that descendant is ready, a TERM ``stop_at``: inside
+        its pid, and blocks on it (the descendant blocks on a FIFO whose one writer is this test's,
+        closed at teardown: nothing outlives the test, and no saved pid is ever signalled) -- meets, once that descendant is ready, a TERM ``stop_at``: inside
         its spawn, just after the spawn returned it, as its timeout's diagnostic is written; or its
         timeout alone (``timeout``), or a diagnostic that cannot be written (``enospc``). Whatever
         ends the release, the stream owns the anchor and ends its whole session: the leader and its
@@ -404,18 +405,16 @@ class Stop(unittest.TestCase):
         spawned: list[Any] = []
         tmp = os.path.realpath(tempfile.mkdtemp(prefix="ludics-anchor."))
         self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
-        body, ready = os.path.join(tmp, "body"), os.path.join(tmp, "ready")
+        body, ready, fifo = os.path.join(tmp, "body"), os.path.join(tmp, "ready"), os.path.join(tmp, "fifo")
         descendants: list[int] = []
-
-        def reap(pid: int) -> None:
-            with contextlib.suppress(OSError):
-                os.kill(pid, signal.SIGKILL)
+        os.mkfifo(fifo)
+        writer = os.open(fifo, os.O_RDWR)  # the FIFO's writer, held open until teardown; never blocks
+        self.addCleanup(os.close, writer)
 
         def await_ready() -> None:
             for _ in range(100):
                 if os.path.exists(ready) and Path(ready).read_text().endswith("\n"):
                     descendants.append(int(Path(ready).read_text()))
-                    self.addCleanup(reap, descendants[-1])
                     return
                 time.sleep(0.05)
             self.fail("the fake anchor never became ready")
@@ -434,7 +433,7 @@ class Stop(unittest.TestCase):
             return child
 
         def far_argv(_cfg: object, _box: str, _args: object) -> list[str]:
-            return [self.bash, "-c", f"sleep 300 & echo $! > {shlex.quote(ready)}; wait"]
+            return [self.bash, "-c", f"( read -r _ < {shlex.quote(fifo)} ) & echo $! > {shlex.quote(ready)}; wait"]
 
         class Diagnostics(io.StringIO):
             def write(self, text: str) -> int:
@@ -462,6 +461,18 @@ class Stop(unittest.TestCase):
                                             err=Diagnostics())
             except OSError as exc:
                 got, asked, raised = None, [], exc
+            finally:
+                # Every process the test started ends with it: the far shell's stdin closed (an error
+                # can leave the stream before its own close), then each one reaped.
+                for child in spawned:
+                    if child.stdin is not None:
+                        with contextlib.suppress(OSError):
+                            child.stdin.close()
+                    try:
+                        child.wait(timeout=10)
+                    except subprocess.TimeoutExpired:
+                        child.kill()
+                        child.wait()
         self.assertEqual(len(descendants), 1, "the anchor's descendant was never ready")
         self.assertIsNotNone(spawned[1].returncode, "the anchor's leader was left running")
         self.assertTrue(self.gone(descendants[0]), "the anchor's descendant outlived the release: its session was not ended")
