@@ -67,12 +67,14 @@ What is a site. Every ``ps`` word -- ``ps`` (or ``/path/ps``) after the line's s
 one of ``;&|(){}``, a backtick, a quote or ``!``, and before a blank, ``;&|)``, a backtick, a quote
 or the line's end -- in command position or not (``echo ps | head`` is a site, the annotation's to
 admit), with a ``|`` after it in its pipe, or whose pipe's end cannot be established. Every line
-but a whole-line comment (first non-blank ``#``, and not in an expanding heredoc's body, where a
-leading ``#`` is data and a substitution on it runs) is searched, heredoc bodies and quoted strings
+but a whole-line comment (first non-blank ``#``, and neither in an expanding heredoc's body nor on
+a line that starts inside a quote, where a leading ``#`` is data and a substitution on it runs) is
+searched, heredoc bodies and quoted strings
 included (#917's instance was in a heredoc). A trailing comment is NOT told from code: a ``ps``
 word in one is a site like any other (telling them apart let a misread context -- ``${x:- #}``,
 ``$'\\' #'`` -- hide a real pipe). The line before the word is read for its quotes, backslashes and
-``$(``...``)``: a quote or backtick left open before ``ps`` on its line closes the pipe, unless a
+``$(``...``)`` (an ANSI-C ``$'...'`` quote read with its backslash escapes, so ``\\'`` closes
+nothing): a quote or backtick left open before ``ps`` on its line closes the pipe, unless a
 quote quotes the ``ps`` word alone (``"/bin/ps"``). From the word the pipe is
 lexed as literal shell: blanks split words, quotes are removed (a quote may span lines; inside the
 quote that closes the pipe, the other quote character quotes only when it closes first), a
@@ -173,6 +175,11 @@ def word_context(prefix: str, heredoc: bool = False) -> tuple[bool, str]:
         if top == "'":
             if ch == "'":
                 stack.pop()
+        elif top == "$'":  # ANSI-C: a backslash escapes, so \' is no closing quote
+            if ch == "\\":
+                i += 1
+            elif ch == "'":
+                stack.pop()
         elif ch == "\\":
             i += 1
         elif top == '"':
@@ -183,6 +190,9 @@ def word_context(prefix: str, heredoc: bool = False) -> tuple[bool, str]:
                 i += 1
             elif ch == "`":
                 stack.append(ch)
+        elif ch == "$" and prefix[i + 1 : i + 2] == "'":
+            stack.append("$'")
+            i += 1
         elif ch in "'\"":
             stack.append(ch)
         elif ch == "`":
@@ -197,7 +207,7 @@ def word_context(prefix: str, heredoc: bool = False) -> tuple[bool, str]:
             stack.pop()
         i += 1
     top = stack[-1] if stack else ""
-    return True, top if top in ("'", '"', "`") else ""
+    return True, top if top in ("'", '"', "`", "$'") else ""
 
 
 def _dq_end(text: str, i: int) -> int:
@@ -276,7 +286,7 @@ def read_pipeline(text: str, pos: int, enclose: str) -> tuple[list[Stage], int, 
             j = text.find("\n", i)
             i = n if j < 0 else j
         elif ch == "'":
-            if enclose == "'":
+            if enclose in ("'", "$'"):
                 break
             j = text.find("'", i + 1)
             if enclose == '"' and not 0 <= j < _dq_end(text, i):
@@ -314,6 +324,15 @@ def read_pipeline(text: str, pos: int, enclose: str) -> tuple[list[Stage], int, 
             raise Unreadable("a backquote substitution")
         elif ch == "$" and nxt == "(":
             raise Unreadable("a $( substitution")
+        elif ch == "$" and nxt == "'":
+            j = i + 2  # ANSI-C: a backslash escapes, so \' is no closing quote
+            while j < n and text[j] != "'":
+                j += 2 if text[j] == "\\" else 1
+            if j >= n:
+                raise Unreadable("an ANSI-C quote that does not close")
+            expansion = expansion or "$"
+            add(text[i + 2 : j])
+            i = j + 1
         elif ch in "<>" and nxt == "(":
             raise Unreadable("a process substitution")
         elif ch == "$":
@@ -730,7 +749,7 @@ def quoted_line_starts(raw_lines: list[str], bodies: set[int]) -> set[int]:
     inside: set[int] = set()
     stack: list[str] = []
     for idx, line in enumerate(raw_lines):
-        if any(q in stack for q in "'\"`"):
+        if any(q in stack for q in ("'", '"', "`", "$'")):
             inside.add(idx)
         if idx in bodies:
             continue
@@ -744,6 +763,11 @@ def quoted_line_starts(raw_lines: list[str], bodies: set[int]) -> set[int]:
             if top == "'":
                 if ch == "'":
                     stack.pop()
+            elif top == "$'":  # ANSI-C: a backslash escapes
+                if ch == "\\":
+                    i += 1
+                elif ch == "'":
+                    stack.pop()
             elif ch == "\\":
                 i += 1
             elif top == '"':
@@ -754,6 +778,9 @@ def quoted_line_starts(raw_lines: list[str], bodies: set[int]) -> set[int]:
                     i += 1
                 elif ch == "`":
                     stack.append(ch)
+            elif line[i : i + 2] == "$'":
+                stack.append("$'")
+                i += 1
             elif ch in "'\"":
                 stack.append(ch)
             elif ch == "`":
@@ -796,7 +823,7 @@ def judge_site(text: str, starts: list[int], ps_start: int, ps_end: int, enclose
         return None
     if expanding:
         return "it stands in the body of a heredoc whose shell expands it before running it"
-    if enclose in ("'", '"') or continued:
+    if enclose in ("'", '"', "$'") or continued:
         return "it stands in a quoted string (an sh -c string runs it after another expansion)"
     if expansion:
         return f"the pipeline is not literal (a {expansion} outside single quotes)"
@@ -821,7 +848,7 @@ def scan_shell(path: str, text: str) -> FileResult:
     lines: list[_Line] = []
     for idx, raw in enumerate(raw_lines):
         # In an expanding heredoc's body a leading # is data, and a substitution on it runs.
-        comment = raw.lstrip(" \t").startswith("#") and idx not in expanding
+        comment = raw.lstrip(" \t").startswith("#") and idx not in expanding and idx not in continued
         ann = ANNOTATION_AT.search(raw)
         lines.append(_Line(comment, ann.start() if ann else len(raw), ann.group(1) if ann else None))
 

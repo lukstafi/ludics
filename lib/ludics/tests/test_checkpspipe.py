@@ -330,6 +330,11 @@ class Sites(unittest.TestCase):
             ("HOME=--help; ps -A | tr ~ a\n", False), ("ps -A | sed -e ~\n", False), ("ps -A | tr '~' a\n", True),
             ("source /dev/stdin <<'Q' \\\n<<EOF\nq\nQ\nps -A | awk '$rule'\nEOF\n", False),
             ("source /dev/stdin <<'Q'\nps -A | awk '$1 == 1'\nQ\n", True),
+            # Codex round 16 at 5f82b28d: a #-led line inside a quote is no comment; an ANSI-C
+            # $'...' string's \' is no closing quote.
+            ("out=\"\n# $(ps -A | head -n 1)\n\"\n", False),
+            (": $'\\' \"'; ps \"-A\" | head -n 1\n", False), (": $'a\\'b'; ps -A | tr a b\n", True),
+            ("x=$'ps -A | head'\n", False), ("ps -A | tr $'\\n' x\n", False),
             # Codex round 15 at 5cf324dd: no trailing comment hides a site, and in an expanding
             # heredoc's body a leading # is data.
             (": $'\\' #'; ps -A | head -1\n", False), ("cat <<EOF\n# $(ps -A | head -1)\nEOF\n", False),
