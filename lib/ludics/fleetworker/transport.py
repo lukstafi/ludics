@@ -23,7 +23,8 @@ import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
-from ludics.fleetworker.config import REGISTRY_PIN, Config, anchor_name, registry_pin
+from ludics import cli
+from ludics.fleetworker.config import REGISTRY_PIN, Config, anchor_name, in_roster, registry_pin
 from ludics.fleetworker.farside import HELPERS
 
 SSH_OPTS = [
@@ -57,6 +58,57 @@ def is_local(cfg: Config, box: str) -> bool:
 def fleet_name(cfg: Config, box: str) -> str:
     """A configured box as a fleet name: ``local`` is this box's own name, when it has one."""
     return cfg.local_box if box == "local" and cfg.local_box else box
+
+
+# ONE BOX-WORD CHECK, IN THE TRANSPORT (ludics#1528). Every far side reaches its box through
+# ``far_argv`` (``run_on``'s, and the bounded callers' that start it with ``proc.run_tool``) or
+# ``put_file``, so the box word is checked here, once, not per verb. ssh exits 255 both when a box
+# does not answer and when it refuses its own arguments, and every caller reads 255 as UNREACHABLE:
+# a typo, or `"box --flag"` handed over as one word (ludics#1490), sent someone to wake a box that
+# was up.
+#
+# The boundary, a fail-closed allowlist. The transport reaches ``local``, this box's own fleet name,
+# an exact FLEET_BOXES word, the configured anchor (FLEET_ANCHOR) and the configured lab host
+# (FLEET_LAB_HOST); the last two are names the configuration gives ssh, and need not be roster
+# entries. A remote word starting with `-` is never admitted, since ssh would read it as an option.
+# Any other word is refused by name (``BoxRefused``, exit 2) before anything connects, so nothing
+# has changed when it ends the verb. A verb with a stricter rule of its own keeps it beside this one
+# (``preflight <box>`` and farside-close: a roster box or this box only); the multi-box verbs
+# (``refresh``, ``ls``) check every word first.
+#
+# Not here (the decision on ludics#1528): telling a name ssh refuses before connecting ("Could not
+# resolve hostname", "hostname contains invalid characters") from a box that did not answer. Both
+# exit 255 and read UNREACHABLE (exit 4), as before; ssh's own message reaches the caller's stderr
+# unchanged, since the transport passes ssh's stderr through untouched. A follow-up owns it.
+
+
+class BoxRefused(cli.Exit):
+    """A box word the transport will not hand ssh: the verb ends exit 2 with the reason, before
+    anything connected, so nothing ran on any box by that word."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(2, message)
+
+
+def box_refusal(cfg: Config, box: str) -> str:
+    """Why the transport will not reach ``box`` (the allowlist above), or empty when it will."""
+    if is_local(cfg, box):
+        return ""
+    # A word ssh would read as an option is never a destination, whatever the configuration says.
+    if box and not box.startswith("-") and (in_roster(cfg, box) or box in (cfg.anchor, cfg.lab_host)):
+        return ""
+    hint = "; a box and its options go as separate words" if len(box.split()) > 1 else ""
+    return (
+        f"{shlex.quote(box)} is no box of this fleet (FLEET_BOXES: {' '.join(cfg.boxes.split())};"
+        f" anchor {shlex.quote(cfg.anchor)}; lab host {shlex.quote(cfg.lab_host)}){hint}; nothing was run"
+    )
+
+
+def check_box(cfg: Config, box: str) -> None:
+    """Raise ``BoxRefused`` for a box word the transport will not reach."""
+    why = box_refusal(cfg, box)
+    if why:
+        raise BoxRefused(why)
 
 
 def emit_var(name: str, value: str) -> str:
@@ -275,15 +327,18 @@ def run_on(
     cfg: Config, box: str, script: str, args: Sequence[str], *, capture: bool = False, stdout_to_stderr: bool = False
 ) -> Done:
     """Run ``script`` (on stdin) on the box, ``args`` as its $1..: a local ``bash -s`` here, ``bash -s``
-    over ssh for any other box, its arguments quoted for the remote login shell (bash on every box)."""
+    over ssh for any other box, its arguments quoted for the remote login shell (bash on every box).
+    A box word the transport will not reach raises BoxRefused (exit 2) before anything starts."""
     argv = far_argv(cfg, box, args)
     return run(argv, stdin=script.encode("utf-8", "surrogateescape"), capture=capture, stdout_to_stderr=stdout_to_stderr)
 
 
 def far_argv(cfg: Config, box: str, args: Sequence[str]) -> list[str]:
-    """The command that reads a far-side script on stdin on the box (``run_on``'s)."""
+    """The command that reads a far-side script on stdin on the box (``run_on``'s). A box word the
+    transport will not reach (``box_refusal``) raises BoxRefused, and nothing is started."""
     if is_local(cfg, box):
         return [_bash(), "-s", "--", *args]
+    check_box(cfg, box)
     quoted = "".join(" " + shlex.quote(a) for a in args)
     return [_ssh(), *SSH_OPTS, box, "bash -s --" + quoted]
 
@@ -304,6 +359,8 @@ def put_file(cfg: Config, box: str, src: str, dst: str) -> Done:
     """Copy a local file to a path on the box, its parent created (fleet-worker.sh's ``put_file``).
     The destination travels as ONE quoted word ($HOME kept expandable, the rest quoted), never
     interpolated into the command text where a quote or $() in a configured path would run."""
+    if not is_local(cfg, box):
+        check_box(cfg, box)  # before the source is opened: a refused box never reads it
     try:
         with open(src, "rb") as f:
             data = f.read()

@@ -127,13 +127,13 @@ from dataclasses import dataclass
 from typing import Any, cast
 
 from ludics import cli
-from ludics.fleetworker.config import Config, fetch_timeout_s
+from ludics.fleetworker.config import Config, fetch_timeout_s, in_roster
 from ludics.fleetworker.execution import field, jq_text, listing, recorded_checkout, records_of
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.lease import anchor_gate
 from ludics.fleetworker.leg import REMOTE, WORKTREE
 from ludics.fleetworker.takeover import DONE_STATES, board_document, phase_of
-from ludics.fleetworker.transport import err, fleet_name, is_local, prelude, run_on
+from ludics.fleetworker.transport import box_refusal, err, fleet_name, is_local, prelude, run_on
 from ludics.postmergecleanup.cleanup import ACTIVE_OPERATIONS
 
 USAGE = "farside-close <wave> [--task <task>]... [--regenerable <dir>]... [--remote <name>] [--dry-run]"
@@ -333,8 +333,14 @@ def parse_word(cfg: Config, word: str) -> tuple[str, str, str]:
     box, sep, path = word.partition(":")
     if not sep or not box or not path:
         return box, path, "not <box>:<path>"
-    if box not in cfg.boxes.split() and not is_local(cfg, box):
-        return box, path, f"{shlex.quote(box)} is no box of this fleet"
+    # The transport's own validator (ludics#1528), then this verb's stricter rule: a cleanup reaches
+    # a roster box or this box only, never the anchor or lab host the transport also admits by an
+    # alias, which the live-row and reservation comparisons below would not recognise.
+    why = box_refusal(cfg, box)
+    if why:
+        return box, path, why
+    if not in_roster(cfg, box) and not is_local(cfg, box):
+        return box, path, f"{shlex.quote(box)} is no box of this fleet (a cleanup reaches FLEET_BOXES or this box only)"
     parts = path.rstrip("/").split("/")[1:]
     if not path.startswith("/") or not parts or any(part in ("", ".", "..") for part in parts):
         return box, path, "not an absolute path to a directory, with no ., .. or empty component"
