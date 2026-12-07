@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import signal
 import subprocess
 import sys
@@ -234,6 +235,31 @@ class CacheMisses(unittest.TestCase):
         rc, out = self.run_report()
         self.assertIn('cache-misses: 1 miss turns of 2 in 1 subagent transcripts', out)
 
+    def test_a_unix_shaped_path_reaches_the_reader_as_given(self):
+        # Under Git Bash the shim's bash would rewrite it as a Windows path under Git's own root as it
+        # starts the native interpreter, unless MSYS2_ARG_CONV_EXCL stops it.
+        given = '/no/such/board.json'
+        done = subprocess.run([sys.executable, '-I', str(SCRIPT), '--agy', '--wave', 'wave-x', '--board', given],
+                              capture_output=True, text=True)
+        self.assertEqual(done.returncode, 1, done.stderr)
+        self.assertIn(f'cannot read the board {Path(given)}: ', done.stderr)
+
+    def test_an_isolated_start_keeps_its_isolation_across_scripts_py(self):
+        # What -I ignored stays ignored after the forward: a PYTHONHOME naming no installation (every
+        # interpreter scripts/py probed would fail to start), and a PYTHONPATH whose sitecustomize
+        # would run in the probes and the reader.
+        self.transcript('agent-k', [message(0, 'brief'), reply(1, 'm1', 0, 40000)])
+        hooks = self.root / 'hooks'
+        hooks.mkdir()
+        marker = self.root / 'sitecustomize-ran'
+        (hooks / 'sitecustomize.py').write_text(f'open({str(marker)!r}, "w").close()\n')
+        env = dict(os.environ, PYTHONHOME=str(self.root / 'removed-python'), PYTHONPATH=str(hooks))
+        done = subprocess.run([sys.executable, '-I', str(SCRIPT), '--projects', str(self.root), '--since', '2000-01-01'],
+                              capture_output=True, text=True, env=env)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn('cache-misses: 0 miss turns of 1 in 1 subagent transcripts', done.stdout)
+        self.assertFalse(marker.exists())
+
     def test_a_bad_date_is_a_usage_error(self):
         done = subprocess.run([sys.executable, '-I', str(SCRIPT), '--since', 'yesterday'],
                               capture_output=True, text=True)
@@ -282,6 +308,13 @@ HOME="$FAKE_HOMES/$host" exec sh -c "$*"
 """
 
 
+# A worker's stream is read through this checkout's fleet-worker.sh, whose Python imports fcntl, so
+# under native Windows (the Git Bash leg) every such case is a boundary, not a run; FakeFleetWorker's
+# cases run the reader's side of that call there (ludics#1550).
+NO_FLEET_WORKER = ('fleet-worker.sh runs on POSIX only (its package imports fcntl, lib/ludics/README.md); '
+                   'FakeFleetWorker runs the reader here')
+
+
 class AgyCache(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -305,12 +338,18 @@ class AgyCache(unittest.TestCase):
         return path
 
     def worker(self, task, name, host, entries, state=None, kind='gemini', transport='cli', box=None):
+        if os.name == 'nt':
+            self.skipTest(NO_FLEET_WORKER)
         record = (state or self.state) / 'workers' / name
         self.write(record / 'stream.jsonl', entries)
         (record / 'meta').write_text(f'kind={kind}\ncwd=/x\nbox={box or host}\n')
+        self.board_row(task, name, host, kind, transport)
+        return record
+
+    def board_row(self, task, name, host, kind='gemini', transport='cli'):
+        """A row alone, for a case refused before any stream is read: it runs on every platform."""
         self.rows.append({'task': task, 'fields': {'kind': kind, 'transport': transport, 'worker': name,
                                                    'agent_host': host}})
-        return record
 
     def run_report(self, *extra, wave='wave-x', board_wave=None):
         board = self.root / 'board.json'
@@ -432,7 +471,7 @@ class AgyCache(unittest.TestCase):
                 pass
 
     def test_a_timeout_that_is_not_whole_seconds_refuses_agy_alone(self):
-        self.worker('t1', 'w-1', 'here', [agy_init(), agy_step(1, 0, 25000)])
+        self.board_row('t1', 'w-1', 'here')
         self.env['CACHE_MISSES_STREAM_TIMEOUT'] = '30s'
         rc, out = self.run_report()
         self.assertEqual(rc, 2, out)
@@ -552,7 +591,7 @@ class AgyCache(unittest.TestCase):
         self.assertIn('unread: t2: no worker or agent_host on its row', out)
 
     def test_a_board_of_another_wave_is_refused(self):
-        self.worker('t1', 'w-1', 'here', [agy_init(), agy_step(1, 0, 25000)])
+        self.board_row('t1', 'w-1', 'here')
         rc, out = self.run_report(board_wave='wave-y')
         self.assertEqual(rc, 1, out)
         self.assertIn('is not the board of wave-x', out)
@@ -574,6 +613,167 @@ class AgyCache(unittest.TestCase):
         self.assertEqual(done.returncode, 2, done.stderr)
         rc, out = self.run_report(wave='../x')
         self.assertEqual(rc, 2, out)
+
+
+FAKE_FLEET_WORKER = """#!/bin/sh
+# fleet-worker.sh's `stream <host> --archives -- <name>...`, faked: each call is logged, one
+# bracketed word per argument, and a host named slow... never answers, its tree (on POSIX a
+# background subshell that keeps writing to the output, then the script itself as a sleep) noted
+# by pid under the host's name; the writer stops once $FAKE_FLEET/live is gone. Any other host's
+# answer is $FAKE_FLEET/<host>.out, verbatim. Under Git Bash the fake starts no background writer:
+# taskkill /T does not reliably reach one, and one it misses holds the pipes past run_tool's bound
+# (306 s in dispatch 47720428753), a limit this case does not cover (ludics#1550's hand-back
+# proposes its follow-up).
+printf '[%s]' "$@" >> "$FAKE_FLEET/calls.log"
+echo >> "$FAKE_FLEET/calls.log"
+case "$2" in
+slow*)
+  case "$(uname -s)" in
+  MINGW* | MSYS*) ;;
+  *)
+    (while [ -e "$FAKE_FLEET/live" ]; do echo x; sleep 0.2; done) &
+    echo $! > "$FAKE_FLEET/$2.child.pid"
+    ;;
+  esac
+  echo $$ > "$FAKE_FLEET/$2.pid"
+  exec sleep 60
+  ;;
+esac
+cat "$FAKE_FLEET/$2.out"
+"""
+
+
+class FakeFleetWorker(unittest.TestCase):
+    """The --agy reader against a copy of this checkout whose fleet-worker.sh is a fake: what reaches
+    the reader on every platform, and under native Windows the only way it reaches it, since the
+    real one runs on POSIX only. There the call goes through proc.run_tool's Windows branches: the
+    `#!` script handed to the bash on PATH, and past the bound the tree killed by `taskkill /T`."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.checkout = Path(cls.tmp.name) / 'checkout'
+        real = SCRIPT.resolve().parents[2]
+        shutil.copytree(real / 'lib' / 'ludics', cls.checkout / 'lib' / 'ludics',
+                        ignore=shutil.ignore_patterns('tests', '__pycache__'))
+        (cls.checkout / 'scripts').mkdir()
+        shutil.copy2(real / 'scripts' / 'py', cls.checkout / 'scripts' / 'py')
+        scripts = cls.checkout / 'issue-wave' / 'scripts'
+        scripts.mkdir(parents=True)
+        shutil.copy2(SCRIPT, scripts / SCRIPT.name)
+        with open(scripts / 'fleet-worker.sh', 'w', newline='\n') as fake:  # LF under Windows too
+            fake.write(FAKE_FLEET_WORKER)
+        (scripts / 'fleet-worker.sh').chmod(0o755)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        # A writer the kill did not reach stops when this goes (before the directory: cleanups run
+        # last-in first-out), never by a signal to a pid that may since name another process.
+        (self.root / 'live').write_text('')
+        self.addCleanup((self.root / 'live').unlink, True)
+        self.env = dict(os.environ, FAKE_FLEET=self.root.as_posix(), HOME=str(self.root / 'home'))
+        self.rows = []
+
+    def answer(self, host, name, entries, archive=None):
+        record = {'worker': name, 'archive': archive, 'path': f'workers/{name}/stream.jsonl', 'read': True,
+                  'text': ''.join(json.dumps(e) + '\n' for e in entries)}
+        with open(self.root / f'{host}.out', 'a', encoding='utf-8', newline='\n') as out:
+            out.write(json.dumps(record, ensure_ascii=True) + '\n')
+
+    def row(self, task, name, host):
+        self.rows.append({'task': task, 'fields': {'kind': 'gemini', 'transport': 'cli', 'worker': name,
+                                                   'agent_host': host}})
+
+    def run_report(self):
+        board = self.root / 'board.json'
+        board.write_text(json.dumps({'board': 1, 'wave': 'wave-x', 'tasks': self.rows}))
+        script = self.checkout / 'issue-wave' / 'scripts' / SCRIPT.name
+        done = subprocess.run([sys.executable, '-I', str(script), '--agy', '--wave', 'wave-x', '--board', str(board),
+                               '--wave-dir', str(self.wave_dir())], capture_output=True, text=True, env=self.env)
+        return done.returncode, done.stdout + done.stderr
+
+    def wave_dir(self):
+        wave_dir = self.root / 'wave'
+        wave_dir.mkdir(exist_ok=True)
+        (wave_dir / 'wave.json').write_text(json.dumps({'wave': 'wave-x'}))
+        return wave_dir
+
+    def gone(self, pid):
+        """Whether the process the fake noted is gone: a zombie counts (an init that reaps no orphans
+        leaves the killed one so), and under Windows the pid is MSYS's, read by Git Bash's kill."""
+        if os.name == 'nt':
+            return subprocess.run([shutil.which('bash'), '-c', 'kill -0 "$1" 2>/dev/null', '_', str(pid)]).returncode != 0
+        state = subprocess.run(['ps', '-o', 'stat=', '-p', str(pid)], capture_output=True, text=True).stdout.strip()
+        return not state or state.startswith('Z')
+
+    def test_a_local_workers_streams_are_read_from_its_fleet_worker_answer(self):
+        self.row('t1', 'w-1', 'here')
+        self.answer('here', 'w-1', [agy_init(), agy_step(1, 0, 30000), agy_tool(2, seconds=40),
+                                    agy_step(3, 1000, 30500)])
+        self.answer('here', 'w-1', [agy_init('c0'), agy_step(1, 0, 22000, conversation='c0')],
+                    archive='w-1-20261203T120000Z-4242')
+        rc, out = self.run_report()
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(out.splitlines()[0], 'agy-cache: 1 miss steps of 3 in 2 agy streams (2 worker, 0 plan, '
+                                              '0 review); 0 after a resume')
+        self.assertIn('  bash: 1 steps, 30500 uncached tokens, blocks 40-40 s', out)
+        self.assertIn('  t1 w-1 (w-1-20261203T120000Z-4242): 1 steps', out)
+        self.assertEqual((self.root / 'calls.log').read_text(), '[stream][here][--archives][--][w-1]\n')
+        # Under Windows the shim imports the package's quoting: it writes no bytecode into the checkout.
+        self.assertEqual(list(self.checkout.rglob('__pycache__')), [])
+
+    def test_a_fleet_worker_that_cannot_start_leaves_its_workers_unread_and_the_rest_reported(self):
+        # No `#!` line: neither POSIX nor Windows can start the file, and the launch raises.
+        fake = self.checkout / 'issue-wave' / 'scripts' / 'fleet-worker.sh'
+        self.addCleanup(fake.write_bytes, fake.read_bytes())
+        fake.write_bytes(b'\x7fnot a program\n')
+        self.row('t1', 'w-1', 'here')
+        plan = self.root / 'plans' / 'wave-x-1'
+        plan.mkdir(parents=True)
+        (plan / 'plan.jsonl').write_text(''.join(json.dumps(e) + '\n' for e in [agy_init('p'), agy_step(1, 0, 9000)]))
+        self.rows.append({'task': 't2', 'fields': {'kind': 'codex', 'plan_dir': str(plan)}})
+        rc, out = self.run_report()
+        self.assertEqual(rc, 1, out)
+        self.assertNotIn('Traceback', out)
+        self.assertIn('  t2 plan plan.jsonl: 1 steps', out)
+        self.assertIn('unread: t1 w-1: stream here: cannot start fleet-worker.sh: ', out)
+
+    def test_hosts_that_never_answer_are_killed_with_their_trees_and_the_rest_reported(self):
+        # Two timeouts in one reader, each fake leaving a writer behind; the host that answers is
+        # read after both, as hosts go in name order.
+        for task, name, host in (('t1', 'w-1', 'slow'), ('t2', 'w-2', 'slow2'), ('t3', 'w-3', 'there')):
+            self.row(task, name, host)
+        self.answer('there', 'w-3', [agy_init(), agy_step(1, 0, 25000)])
+        self.env['CACHE_MISSES_STREAM_TIMEOUT'] = '3'
+        began = time.monotonic()
+        rc, out = self.run_report()
+        self.assertLess(time.monotonic() - began, 30, out)
+        self.assertEqual(rc, 1, out)
+        self.assertIn('  t3 w-3: 1 steps', out)
+        self.assertIn('unread: t1 w-1: stream slow: no answer in 3 s', out)
+        self.assertIn('unread: t2 w-2: stream slow2: no answer in 3 s', out)
+        self.assertEqual((self.root / 'calls.log').read_text().splitlines(),
+                         [f'[stream][{h}][--archives][--][{w}]' for h, w in (('slow', 'w-1'), ('slow2', 'w-2'),
+                                                                            ('there', 'w-3'))])
+        # Each fake is gone (under Windows by taskkill /T), and on POSIX its background writer, in
+        # its process group, too.
+        names = ['slow.pid', 'slow2.pid']
+        if os.name != 'nt':
+            names += ['slow.child.pid', 'slow2.child.pid']
+        for name in names:
+            pid = int((self.root / name).read_text())
+            for _ in range(50):
+                if self.gone(pid):
+                    break
+                time.sleep(0.1)
+            else:
+                self.fail(f'{name} (pid {pid}) outlived the bound')
 
 
 if __name__ == '__main__':

@@ -30,6 +30,10 @@ import subprocess
 from collections.abc import Mapping, MutableMapping, Sequence
 from dataclasses import dataclass
 
+# Every word double-quoted for an MSYS program (its docstring); a module of its own, since
+# issue-wave/scripts/cache-misses.py loads it under any python3 (ludics#1550).
+from ludics.winargs import windows_command_line as windows_command_line
+
 BRIDGE_FUNCS = "LUDICS_BRIDGE_FUNCS"
 BRIDGE_STATE = "LUDICS_BRIDGE_STATE"
 BRIDGE_SHELL = "LUDICS_BRIDGE_SHELL"
@@ -140,31 +144,6 @@ def command_argv(name: str, env: Mapping[str, str] | None = None) -> list[str] |
         if shell is not None:
             return [shell, exe]
     return [exe]
-
-
-def windows_command_line(argv: Sequence[str]) -> str:
-    """Every argument double-quoted, by the C runtime's rules. A Cygwin/MSYS program started by a
-    native one parses its own command line and expands each UNQUOTED word as a glob, braces
-    included -- `<oid>^{object}` arrived at a fake git as `<oid>^object`, and a GraphQL query with
-    no space in it arrived at a bridged gh as two words -- so a program that Git Bash's runtime
-    starts (its bash, a #! script through it) gets nothing unquoted. subprocess's own rendering
-    quotes only a word with a space or a tab in it."""
-    words: list[str] = []
-    for arg in argv:
-        out: list[str] = []
-        slashes = 0
-        for char in arg:
-            if char == "\\":
-                slashes += 1
-                continue
-            if char == '"':
-                out.append("\\" * (2 * slashes + 1) + '"')
-            else:
-                out.append("\\" * slashes + char)
-            slashes = 0
-        out.append("\\" * (2 * slashes))
-        words.append('"' + "".join(out) + '"')
-    return " ".join(words)
 
 
 def run_tool(

@@ -747,7 +747,9 @@ inside the shell the suites run in (`uname -s` is `MINGW*`/`MSYS*` and `git --ve
 `.windows.`), every suite is gated on that proof, and the job's header names what it does not
 cover and why. `check-prompts.sh` checks each fixture file against this command register and the
 inline CI run commands on its required platforms, so a new shell or Python suite cannot silently
-miss either Unix platform, nor a new `ship-pr/scripts/test-*.sh` its Git Bash leg.
+miss either Unix platform, nor a new `ship-pr/scripts/test-*.sh` its Git Bash leg. One suite
+outside ship-pr owes that leg too, `issue-wave/scripts/test-cache-misses.py` (ludics#1550): its
+`--agy` cases run `fleet-worker.sh` through `ludics.proc.run_tool`'s Windows launcher.
 Platform-specific fixtures have explicit exceptions in the checker.
 
 `check-prompts.sh` (since ludics-lite#403 a forward to the Python in `lib/ludics/checkprompts/`) is
