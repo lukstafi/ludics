@@ -11,8 +11,8 @@ prints it) and refuses a trigger that does not match every file of its guard's c
 
 ROOTS. A guard's roots are
   - its command, when that is a module under lib/ (run as `scripts/py -m unittest <module>`);
-  - the file `-m <module>` runs (a package's `__main__.py`, or the module), for each `-m ludics...`
-    word in a tracked `*.sh` its trigger matches: a trigger names a shim because the suite runs it
+  - the `__main__.py` that `-m ludics.<name>` runs, for each such word in a tracked `*.sh` its
+    trigger matches: a trigger names a shim because the suite runs it
     -- the prompt suites run check-prompts.sh, which runs `-m ludics.checkprompts` -- so the entry
     point is a root whether or not the trigger also names it (a comment's `-m ludics.x` counts
     too: over-reading costs a wider trigger, under-reading a skipped guard);
@@ -36,10 +36,13 @@ its branch does), and no others --
     `N` that lib/ holds as a module (otherwise `N` is a name, not a file);
   - the same `from` form written relative (`from . import N`, `from ..x import N`), resolved from
     the importing file's package;
-  - `from <package> import *`, which brings in every module directly inside the package, since
-    its `__all__` may name any of them (an over-read: `__all__` is not evaluated);
-  - the `-m ludics...` words of the shims named above, read as text, with no shell parsing, and
-    resolved as `python -m` resolves them.
+  - the `-m ludics.<name>` words of the shims named above, read as text, with no shell parsing,
+    where lib/ludics/<name>/ is a package with an __init__.py and a __main__.py file (the shape
+    check-prompts.sh, fleet-worker.sh and post-merge-cleanup.sh use); its root is that __main__.py.
+Two shapes inside that reach are REFUSED as unsupported (exit 2), not resolved: a star import from
+the `ludics` package (`from ludics.x import *`; no module writes one, and what it brings in is an
+`__all__` this does not evaluate), and any other `-m ludics...` target (a module, a deeper
+package, a package without that __main__.py).
 Every other form is out of scope, and a closure it would add is not seen: a dynamic import
 (importlib.import_module, `__import__`, runpy, exec -- test_bash_fragments.py imports discovered
 modules this way), a name outside the `ludics` package, a script one shim runs through another, a
@@ -54,8 +57,8 @@ here exactly as it does when preflight decides a guard is due.
 
 Exit 0 when every closure is covered, printing one line per judged guard; 1 naming each uncovered
 file, its guard and how it came in (its importer, or its root's reason); 2 on a usage error, a
-table line that is not three fields, a file that does not parse, a shim's `-m` that lib/ holds no
-module for or that names a package without a __main__.py, or a DIR git cannot list.
+table line that is not three fields, a file that does not parse, one of the two unsupported
+shapes above, or a DIR git cannot list.
 """
 
 import argparse
@@ -152,7 +155,6 @@ class Closure:
         # The package a relative import starts from: a module's parent, or an __init__'s own.
         package = list(PurePosixPath(path).relative_to("lib").with_suffix("").parts)[:-1]
         names: set[str] = set()
-        starred: set[str] = set()
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 names.update(alias.name for alias in node.names)
@@ -165,50 +167,39 @@ class Closure:
                     module = f"{head}.{node.module}" if node.module else head
                 else:
                     module = node.module or ""
+                if any(alias.name == "*" for alias in node.names) and (
+                    module == "ludics" or module.startswith("ludics.")
+                ):
+                    # No module of the package writes one, and what it brings in is the source
+                    # module's __all__, which this does not evaluate: refused, not guessed.
+                    raise Refusal(f"{path}:{node.lineno}: `from {module} import *` is unsupported: name the imports")
                 names.add(module)
-                names.update(f"{module}.{alias.name}" for alias in node.names if alias.name != "*")
-                if any(alias.name == "*" for alias in node.names):
-                    starred.add(module)
+                names.update(f"{module}.{alias.name}" for alias in node.names)
         files: set[str] = set()
         for name in names:
             if name == "ludics" or name.startswith("ludics."):
                 files.update(self.with_packages(name))
-        for name in starred:
-            if name == "ludics" or name.startswith("ludics."):
-                files.update(self.children(name))
         files.discard(path)
         self.parsed[path] = files
         return files
 
-    def children(self, dotted: str) -> list[str]:
-        """Every module directly inside package `dotted` (none when it is a module): what a
-        `from <package> import *` may import, since its __all__ can name any of them."""
-        base = "lib/" + dotted.replace(".", "/")
-        if not os.path.isfile(os.path.join(self.root, base, "__init__.py")):
-            return []
-        found: list[str] = []
-        for name in sorted(os.listdir(os.path.join(self.root, base))):
-            if name.endswith(".py") and name not in ("__init__.py", "__main__.py"):
-                found.append(f"{base}/{name}")
-            elif os.path.isfile(os.path.join(self.root, base, name, "__init__.py")):
-                found.append(f"{base}/{name}/__init__.py")
-        return found
-
     def entry_file(self, dotted: str) -> str:
-        """The file `python -m <dotted>` runs, resolved as the import system resolves `dotted`:
-        a regular package (its __init__.py) before a module, then a namespace directory. A package
-        runs its __main__.py and is refused without one, since Python cannot run it either."""
-        base = "lib/" + dotted.replace(".", "/")
-        main = base + "/__main__.py"
-        if os.path.isfile(os.path.join(self.root, base, "__init__.py")):
-            if os.path.isfile(os.path.join(self.root, main)):
-                return main
-            raise Refusal(f"-m {dotted} names a package with no __main__.py: Python cannot run it")
-        if os.path.isfile(os.path.join(self.root, base + ".py")):
-            return base + ".py"
-        if os.path.isfile(os.path.join(self.root, main)):
-            return main
-        raise Refusal(f"-m {dotted} names no module lib/ holds")
+        """The file `python -m <dotted>` runs, for the one shape the guards' shims use:
+        `-m ludics.<name>`, a regular package with a __main__.py file. Any other target is refused
+        as unsupported rather than resolved."""
+        parts = dotted.split(".")
+        base = "lib/" + "/".join(parts)
+        if (
+            len(parts) != 2
+            or not os.path.isfile(os.path.join(self.root, base, "__init__.py"))
+            or not os.path.isfile(os.path.join(self.root, base, "__main__.py"))
+            or os.path.isdir(os.path.join(self.root, base, "__main__"))
+        ):
+            raise Refusal(
+                f"-m {dotted} is unsupported: the only -m form read is -m ludics.<name>, "
+                "a package with an __init__.py and a __main__.py file"
+            )
+        return base + "/__main__.py"
 
     def of(self, roots: list[tuple[str, str]]) -> dict[str, str]:
         """Every file of the closure, mapped to how it came in: its root's reason, or its importer."""

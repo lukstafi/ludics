@@ -1480,13 +1480,11 @@ L="$C/lib/ludics"
 mkdir -p "$L/tests" "$L/pkg" "$L/tool"
 : >"$L/__init__.py"
 : >"$L/tests/__init__.py"
-printf '__all__ = ["child"]\n' >"$L/pkg/__init__.py"
+: >"$L/pkg/__init__.py"
 printf 'X = 1\n' >"$L/pkg/c.py"
-printf 'X = 1\n' >"$L/pkg/child.py"
 printf 'from ludics.pkg import c\n' >"$L/pkg/__main__.py"
 printf 'import os\n\n\ndef helper() -> None:\n    from . import b\n' >"$L/tests/test_a.py"
 printf 'from ludics.pkg import c\n' >"$L/tests/b.py"
-printf 'from ludics.pkg import *\n' >"$L/tests/test_star.py"
 printf 'from ludics.tests import bom, latin\n' >"$L/tests/test_enc.py"
 printf '\357\273\277X = 1\n' >"$L/tests/bom.py"
 printf '# -*- coding: latin-1 -*-\nX = "\351"\n' >"$L/tests/latin.py"
@@ -1515,21 +1513,23 @@ FAIL: g: lib/ludics/tests/b.py, imported by lib/ludics/tests/test_a.py, is not m
     'PASS: g: 6 files of its import closure, all matched by its trigger' \
     -- closure_judge "$C" "$(row g lib/ludics/tests/test_a.py "$INITS lib/ludics/tests/test_a.py lib/ludics/tests/b.py lib/ludics/pkg/__init__.py lib/ludics/pkg/c.py")
 $(row quiet lib/ludics/pkg/c.py '')"
-  expect_all "a star import from a package owes every module in it, since its __all__ can name any" 1 \
-"FAIL: st: lib/ludics/pkg/c.py, imported by lib/ludics/tests/test_star.py, is not matched by its trigger
-FAIL: st: lib/ludics/pkg/child.py, imported by lib/ludics/tests/test_star.py, is not matched by its trigger" \
-    -- closure_judge "$C" "$(row st lib/ludics/tests/test_star.py "$INITS lib/ludics/tests/test_star.py lib/ludics/pkg/__init__.py")"
+  # Untracked, and named only as the command, so no other case's trigger roots it.
+  printf 'import os\n\n\nfrom ludics.pkg import *\n' >"$L/tests/test_star.py"
+  expect_all "a star import from the package is refused as unsupported, naming its line" 2 \
+    'guard-import-closure: lib/ludics/tests/test_star.py:4: `from ludics.pkg import *` is unsupported: name the imports' \
+    -- closure_judge "$C" "$(row st lib/ludics/tests/test_star.py "$INITS lib/ludics/pkg/__init__.py")"
+  rm -f "$L/tests/test_star.py"
   expect_all "a BOM and a coding declaration are read as Python reads them" 0 \
     'PASS: en: 5 files of its import closure, all matched by its trigger' \
     -- closure_judge "$C" "$(row en lib/ludics/tests/test_enc.py "$INITS lib/ludics/tests/test_enc.py lib/ludics/tests/bom.py lib/ludics/tests/latin.py")"
   expect_all "a shim the trigger names makes the module it runs as \`-m\` a root, which no import reaches" 1 \
     'FAIL: s: lib/ludics/pkg/__main__.py, run by run.sh as -m ludics.pkg, is not matched by its trigger' \
     -- closure_judge "$C" "$(row s run.sh 'run.sh lib/ludics/__init__.py lib/ludics/pkg/__init__.py lib/ludics/pkg/c.py')"
-  expect_all "...resolved as Python resolves it: a module before a namespace directory's __main__.py" 1 \
-    'FAIL: t: lib/ludics/tool.py, run by tool.sh as -m ludics.tool, is not matched by its trigger' \
+  expect_all "...and any other \`-m\` target, here a module beside a namespace directory, is refused as unsupported" 2 \
+    'guard-import-closure: t: tool.sh: -m ludics.tool is unsupported: the only -m form read is -m ludics.<name>, a package with an __init__.py and a __main__.py file' \
     -- closure_judge "$C" "$(row t tool.sh 'tool.sh lib/ludics/__init__.py lib/ludics/tool/__main__.py')"
   expect "...and a package with no __main__.py, which Python cannot run, is a refusal" \
-    2 'run-tests.sh: -m ludics.tests names a package with no __main__.py' \
+    2 'run-tests.sh: -m ludics.tests is unsupported' \
     -- closure_judge "$C" "$(row r run-tests.sh 'run-tests.sh')"
   printf 'def scratch(:\n' >"$L/tool/scratch.py"
   expect "an untracked module the trigger matches is no root, as preflight's scope holds no untracked file" \
