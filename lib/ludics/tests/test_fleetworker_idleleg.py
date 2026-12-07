@@ -280,9 +280,64 @@ class SlotWait(unittest.TestCase):
         err = self.take(2, elsewhere)
         self.assertEqual(elsewhere.call_count, 1)
         left = elsewhere.call_args.args[0]
-        self.assertTrue(0 < left <= 1, f"given the wait's time left less its one-second retry, {left}")
+        self.assertTrue(0 < left <= 2, f"given the wait's time left, {left}")
         self.assertEqual(err.count("IDLE LEG LINE"), 1)
         self.assertLess(err.index("waiting up to 2s for an execution slot"), err.index("IDLE LEG LINE"))
+
+    def scheduled(self, released_at: float, lookup: float) -> tuple[list[float], bool]:
+        """``take_slot --wait 3`` on a fake clock: slot 1 frees at ``released_at`` and THE IDLE LEG's
+        lookup takes ``lookup`` seconds; the times slot 1 was tried, and whether the command ran."""
+        clock = [100.0]
+        path = os.path.join(self.dir, "slot.1")
+        os.close(os.open(path, os.O_CREAT | os.O_RDWR, 0o644))
+        slot1 = os.stat(path).st_ino
+        tries: list[float] = []
+
+        def flock(descriptor: int, operation: int) -> None:
+            if os.fstat(descriptor).st_ino != slot1:
+                return  # the waiting record's own file
+            if operation & fcntl.LOCK_UN:
+                return
+            tries.append(round(clock[0] - 100.0, 3))
+            if clock[0] - 100.0 < released_at:
+                raise BlockingIOError("held")
+
+        def sleep(seconds: float) -> None:
+            clock[0] += seconds
+
+        def elsewhere(left: float) -> list[str]:
+            clock[0] += lookup
+            return []
+
+        fake_time = mock.Mock(wraps=time)
+        fake_time.monotonic = lambda: clock[0]
+        fake_time.sleep = sleep
+        fake_fcntl = mock.Mock(wraps=fcntl)
+        fake_fcntl.flock = flock
+        fake_fcntl.LOCK_EX, fake_fcntl.LOCK_NB, fake_fcntl.LOCK_UN, fake_fcntl.LOCK_SH = (
+            fcntl.LOCK_EX, fcntl.LOCK_NB, fcntl.LOCK_UN, fcntl.LOCK_SH)
+        ran = mock.Mock(side_effect=cli.Exit(0))
+        with mock.patch.object(slot, "time", fake_time), mock.patch.object(slot, "fcntl", fake_fcntl), \
+                mock.patch.object(slot, "run_command", ran), mock.patch.object(slot, "waiting_holders", return_value=""), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()), \
+                self.assertRaises(cli.Exit):
+            slot.take_slot("testbox", self.dir, 1, 0, True, 3, None, ["make"], None, elsewhere=elsewhere)
+        return tries, ran.called
+
+    def test_the_lookup_moves_no_try_of_the_wait(self) -> None:
+        """THE SCHEDULE (the checkpoint's --wait 3 case): with a 0.5 s lookup the tries still fall at
+        0, 1, 2 and 3 s, so a slot freed at 3.25 s is refused as without it, and one freed at 2.9 s runs.
+        A lookup that spans whole seconds skips those tries and moves none after it."""
+        for lookup, want in ((0.0, [0.0, 1.0, 2.0, 3.0]), (0.5, [0.0, 1.0, 2.0, 3.0]), (2.4, [0.0, 3.0])):
+            with self.subTest(lookup=lookup):
+                tries, ran = self.scheduled(3.25, lookup)
+                self.assertEqual(tries, want)
+                self.assertFalse(ran, "the last try is at the deadline, before the release")
+                tries, ran = self.scheduled(2.9, lookup)
+                self.assertEqual(tries, want)
+                self.assertTrue(ran)
+        tries, ran = self.scheduled(3.25, 7.0)
+        self.assertEqual((tries, ran), ([0.0], False), "a lookup that overran the wait gets no try past it")
 
     def test_not_judged_when_a_slot_is_free(self) -> None:
         elsewhere = mock.Mock(return_value=["IDLE LEG LINE"])

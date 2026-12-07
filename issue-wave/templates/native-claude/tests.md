@@ -19,9 +19,10 @@ fit?" judgment to make:
 A batch still queued has `waiting up to` and no `held for:` in its log, which names your standing
 leg on another box when no run of yours holds it (advice: the leg may still wait there). Only a
 batch that is safe to interrupt and rerun (tests or lint that write nothing outside scratch) and
-whose exact source is already pushed may move: `bg-run.sh stop <dir>`; if its log then shows `held
-for:`, it had started, so treat it as not run; then run the leg at that SHA. Any other batch,
-including one that gates uncommitted edits, stays here.
+whose exact source is already pushed may move: `bg-run.sh stop <dir>`, then by its answer:
+`STOPPED` means relaunch it as the leg at that SHA; `NOT RUNNING: rc=...` means it finished, so use
+that result and move nothing; any other answer leaves it where it is. Any other batch, including
+one that gates uncommitted edits, stays here.
 `--wait-window` waits out a coordinator's measurement window on the box inside the batch: keep
 re-issuing the wait. The command after `--` is exec'd, so a shell builtin goes as `sh -c '...'`.
 **Never pipe a suite**, inside that `sh -c` or anywhere: `rc=` is then the pipe's last stage, and a

@@ -895,7 +895,7 @@ def take_slot(box: str, directory: str, cap: int, tokens: int, cpu: bool, wait: 
     """Wait up to ``wait`` seconds for a slot (a GPU token unless ``cpu``), then run the command in it;
     from the first pass that finds none free, under a WaitingRecord (``waiting``, when the window
     wait already keeps one), having said where else the batch could run (``elsewhere``, THE IDLE
-    LEG, given the wait's seconds left before its last retry)."""
+    LEG, given the wait's seconds left), its tries on THE SCHEDULE."""
     # The candidate slots, in the order this batch tries them (THE GPU TOKENS).
     order: Sequence[int]
     if not tokens:
@@ -907,7 +907,28 @@ def take_slot(box: str, directory: str, cap: int, tokens: int, cpu: bool, wait: 
     if reservation is not None:
         # THE RESERVED SLOT: the reservation's batch takes its slot alone, every other batch the rest.
         order = [reservation.index] if reservation.mine else [i for i in order if i != reservation.index]
-    deadline = time.monotonic() + wait
+    def refuse() -> NoReturn:
+        if waiting is not None:
+            waiting.done()
+        release()
+        if reservation is not None and reservation.mine:
+            cli.say(f"{SLOT_PREFIX} REFUSED {box}: slot {reservation.index} of {cap}, reserved by {reservation.holder},"
+                    f" busy after {wait}s")
+        elif reservation is not None and not (tokens and not cpu):
+            cli.say(f"{SLOT_PREFIX} REFUSED {box}: all {cap - 1} run-time correctness slots busy after {wait}s"
+                    f" (slot {reservation.index} of {cap} is reserved for the integration loop by {reservation.holder})")
+        elif tokens and not cpu:
+            cli.say(f"{SLOT_PREFIX} REFUSED {box}: all {tokens} GPU tokens (slots 1-{tokens} of {cap}) busy"
+                    f" after {wait}s; a batch that holds no GPU declares --cpu")
+        else:
+            cli.say(f"{SLOT_PREFIX} REFUSED {box}: all {cap} run-time correctness slots busy after {wait}s")
+        raise cli.Exit(1)
+
+    # THE SCHEDULE: the tries fall on whole seconds from the wait's start, and the last on its deadline,
+    # whatever ran between them (THE IDLE LEG's lookup), so nothing said while waiting moves a try.
+    start = time.monotonic()
+    deadline = start + wait
+    tick = 0
     announced = False
     while True:
         for index in order:
@@ -939,34 +960,22 @@ def take_slot(box: str, directory: str, cap: int, tokens: int, cpu: bool, wait: 
             run_command(SLOT_PREFIX, box, command, inhibitor, f"{box} {held}: {' '.join(command)}", bound,
                         on_start=counting)
         if time.monotonic() >= deadline:
-            if waiting is not None:
-                waiting.done()
-            release()
-            if reservation is not None and reservation.mine:
-                cli.say(f"{SLOT_PREFIX} REFUSED {box}: slot {reservation.index} of {cap}, reserved by {reservation.holder},"
-                        f" busy after {wait}s")
-            elif reservation is not None and not (tokens and not cpu):
-                cli.say(f"{SLOT_PREFIX} REFUSED {box}: all {cap - 1} run-time correctness slots busy after {wait}s"
-                        f" (slot {reservation.index} of {cap} is reserved for the integration loop by {reservation.holder})")
-            elif tokens and not cpu:
-                cli.say(f"{SLOT_PREFIX} REFUSED {box}: all {tokens} GPU tokens (slots 1-{tokens} of {cap}) busy"
-                        f" after {wait}s; a batch that holds no GPU declares --cpu")
-            else:
-                cli.say(f"{SLOT_PREFIX} REFUSED {box}: all {cap} run-time correctness slots busy after {wait}s")
-            raise cli.Exit(1)
+            refuse()
         if not announced:
             errline(f"{SLOT_PREFIX} {box}: waiting up to {wait}s for an execution slot; "
                     f"{waiting_holders(directory, order)}")
-            # THE IDLE LEG's budget leaves the one-second sleep below inside the deadline, so the
-            # lookup never moves the next try past --wait.
-            for line in elsewhere(deadline - time.monotonic() - 1):
+            for line in elsewhere(deadline - time.monotonic()):  # THE IDLE LEG, inside the wait
                 errline(line)
+            if time.monotonic() > deadline:
+                refuse()  # a lookup that overran the wait gets no try past it
             announced = True
         if waiting is None:
             waiting = WaitingRecord(directory, command, "slot", "cpu" if cpu else "gpu")
         else:
             waiting.phase("slot")
-        time.sleep(1)
+        now = time.monotonic()
+        tick = max(tick + 1, math.floor(now - start) + 1)
+        time.sleep(max(0.0, min(start + tick, deadline) - now))
 
 
 def hold(box: str, inhibitor: Guard | None, why: str, hold_lock: str, marker: str, cap: int,
