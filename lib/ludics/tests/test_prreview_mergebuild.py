@@ -598,6 +598,34 @@ class Repo(unittest.TestCase):
         self.tip = git(self.work, "rev-parse", "HEAD")
         return head, self.tip
 
+    def commit_ml(self) -> None:
+        """Adds lib.ml (``ML``) on main, for COMMENTS ONLY's cases."""
+        with open(os.path.join(self.work, "lib.ml"), "w", encoding="utf-8") as f:
+            f.write("\n".join(ML))
+        git(self.work, "add", "lib.ml")
+        git(self.work, "commit", "-q", "-m", "lib.ml")
+        git(self.work, "push", "-q", self.remote, "HEAD:refs/heads/main")
+
+    def ml(self, path: str, first: str, last: str) -> None:
+        with open(os.path.join(self.work, path), "w", encoding="utf-8") as f:
+            f.write("\n".join([first, *ML[1:-2], last, ""]))
+
+    def ml_sides(self, pr_last: str, base_first: str, *, rename: bool = False) -> str:
+        """The PR rewrites lib.ml's last line, the base its first (renaming it to lib2.ml when
+        ``rename``): disjoint hunks. Returns the PR's head; sets ``self.tip``."""
+        self.ml("lib.ml", ML[0], pr_last)
+        git(self.work, "commit", "-q", "-a", "-m", "pr")
+        git(self.work, "push", "-q", self.remote, "HEAD:refs/pull/7/head")
+        head = git(self.work, "rev-parse", "HEAD")
+        git(self.work, "checkout", "-q", "--detach", "HEAD~1")
+        self.ml("lib.ml", base_first, ML[-2])
+        if rename:
+            git(self.work, "mv", "lib.ml", "lib2.ml")
+        git(self.work, "commit", "-q", "-a", "-m", "base")
+        git(self.work, "push", "-q", self.remote, "HEAD:refs/heads/main")
+        self.tip = git(self.work, "rev-parse", "HEAD")
+        return head
+
     def refs(self) -> str:
         return git(self.clone, "for-each-ref", "--format=%(refname) %(objectname)")
 
@@ -2217,31 +2245,7 @@ class CommentsOnly(Repo):
 
     def setUp(self) -> None:
         super().setUp()
-        with open(os.path.join(self.work, "lib.ml"), "w", encoding="utf-8") as f:
-            f.write("\n".join(ML))
-        git(self.work, "add", "lib.ml")
-        git(self.work, "commit", "-q", "-m", "lib.ml")
-        git(self.work, "push", "-q", self.remote, "HEAD:refs/heads/main")
-
-    def ml(self, path: str, first: str, last: str) -> None:
-        with open(os.path.join(self.work, path), "w", encoding="utf-8") as f:
-            f.write("\n".join([first, *ML[1:-2], last, ""]))
-
-    def ml_sides(self, pr_last: str, base_first: str, *, rename: bool = False) -> str:
-        """The PR rewrites lib.ml's last line, the base its first (renaming it to lib2.ml when
-        ``rename``): disjoint hunks. Returns the PR's head; sets ``self.tip``."""
-        self.ml("lib.ml", ML[0], pr_last)
-        git(self.work, "commit", "-q", "-a", "-m", "pr")
-        git(self.work, "push", "-q", self.remote, "HEAD:refs/pull/7/head")
-        head = git(self.work, "rev-parse", "HEAD")
-        git(self.work, "checkout", "-q", "--detach", "HEAD~1")
-        self.ml("lib.ml", base_first, ML[-2])
-        if rename:
-            git(self.work, "mv", "lib.ml", "lib2.ml")
-        git(self.work, "commit", "-q", "-a", "-m", "base")
-        git(self.work, "push", "-q", self.remote, "HEAD:refs/heads/main")
-        self.tip = git(self.work, "rev-parse", "HEAD")
-        return head
+        self.commit_ml()
 
     def run_build(
         self, head: str, config: BuildConfig, cand: mergebuild.Candidates | None
@@ -2445,6 +2449,41 @@ class DryRun(Repo):
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertIn("no build — the PR changed no path since their merge base, so no build is possible"
                       " (trigger same-input)", done.stdout)
+
+    def test_a_comments_line_reads_a_comment_only_side_again(self) -> None:
+        """#947: the dry run hands COMMENTS ONLY the drift's candidates (mergedry.py's
+        ``comment_candidates(drift, config)``). A base that changed the shared build input in
+        comments only is ``no build``, and under --plan-only ``no plan``: neither the failing
+        command nor the refusing plan runs. Without the ``comments`` line the same pair is built,
+        or planned, and refused."""
+        self.commit_ml()
+        head = self.ml_sides("let b = 3 (* two *)", "(* The library, reworded\n   over two lines. *)")
+        self.fetched()
+        built, planned = os.path.join(self.dir, "built"), os.path.join(self.dir, "planned")
+        build = [f"command : >{shlex.quote(built)}; exit 1", "input *.ml"]
+        plan = [*build, f"plan : >{shlex.quote(planned)}; echo 'ship-pr-merge-plan: unadmitted runtest'"]
+        skipped = ("each of the 1 build input(s) changed on both sides (lib.ml) changed in comments only"
+                   " on one side (comments *.ml)")
+        refs = self.refs()
+        for flags, word, lines, ran in (((), "build", build, built), (("--plan-only",), "plan", plan, planned)):
+            with self.subTest(word=word):
+                for marker in (built, planned):
+                    if os.path.exists(marker):
+                        os.remove(marker)
+                cfg = self.config("\n".join([*lines, "comments *.ml", ""]))
+                done = self.dry(*flags, "--base", self.tip, "--head", head, "--config", cfg)
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                self.assertIn(f"no {word} — {skipped}", done.stdout)
+                self.assertFalse(os.path.exists(built), "the command never ran")
+                self.assertFalse(os.path.exists(planned), "the plan never ran")
+                # The control: no comments line, so the same pair runs, and is refused.
+                cfg = self.config("\n".join([*lines, ""]))
+                done = self.dry(*flags, "--base", self.tip, "--head", head, "--config", cfg)
+                self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+                self.assertTrue(os.path.exists(ran), f"the {word} ran")
+                self.assertFalse(word == "plan" and os.path.exists(built), "--plan-only runs no command")
+        self.assertEqual(self.gh_calls(), "", "no gh call: no PR, no config read")
+        self.assert_untouched(refs)
 
     def test_a_rename_counts_by_its_other_name(self) -> None:
         git(self.work, "mv", "api.sh", "lib.sh")
