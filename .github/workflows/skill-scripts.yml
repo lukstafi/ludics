@@ -357,8 +357,11 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.scripts == 'true') }}
     runs-on: ubuntu-latest
-    # Part 1's other half (ludics#974): these suites' p90s sum to 561s, x1.5.
-    timeout-minutes: 15
+    # Part 1's other half (ludics#974): these suites' p90s summed to 561s, x1.5. Above the floor
+    # since ludics#975's PR: the job's p90 over its 19 latest green runs (2026-12-07) was 885s,
+    # already at the old 15-minute cap, and that PR's api-contract cases (17 to 37; 80s to 139s
+    # locally) add about 75s, so ceil(1.5 x 960s) = 24.
+    timeout-minutes: 24
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup-jq
