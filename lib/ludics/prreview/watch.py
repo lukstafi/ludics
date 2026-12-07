@@ -1155,8 +1155,10 @@ class Watch:
                     candidate_kind = tok
                 self.last_healthy_mark = self.mark
             own = self.own_nudge()
-            if own is not None and candidate_end is None:
-                # The automatic nudge's grace, while the feed has not caught up with it.
+            if own is not None and (candidate_end is None or candidate_end < own + cfg.grace):
+                # The automatic nudge's grace, while the feed has not caught up with it: a state
+                # with no deadline (`expected`), or one still reading the request the nudge was
+                # posted over (an earlier head's, ludics#1539), whose grace had already run out.
                 candidate_end = own + cfg.grace
                 candidate_kind = "nudged"
 

@@ -1663,6 +1663,23 @@ test_a_pre_push_request_above_the_watermark_does_not_bar_the_nudge() {
   assert_eq "$(nudges_posted)" 1 "the due head gets its one automatic nudge"
   assert_contains "$WATCH_OUT" "--- review id=502 state=COMMENTED commit=${H2:0:7}" \
     "and the watch ends on the round it drew"
+  # The review of #1608: a feed that has not caught up with the post still reads the earlier
+  # head's request, whose grace ran out long ago, and must not cut the nudge's own grace short.
+  # The polls back off (0, 60, 180, 360, then 660s): the post lands on the 360s poll, past the
+  # pickup margin, and the window ends on the next one, whose read still shows only the earlier
+  # head's request. The watch waits the nudge's grace out and ends on the remedy naming its own
+  # request; the base ended quiet there (exit 1), on the spent deadline.
+  reset_fixture
+  PR_CREATED_AT=2026-11-27T11:09:49Z
+  HEAD_AT=2026-11-27T11:15:53Z
+  schedule comments 0 '[{"id":7216797972,"user":{"login":"maintainer"},"created_at":"2026-11-27T11:12:04Z","body":"@codex review"}]'
+  HIDE_POSTED=1
+  run_watch 0,0,500 60 660
+  assert_eq "$(nudges_posted)" 1 "the nudge is posted once"
+  assert_contains "$WATCH_ERR" 'extending watch' "its grace extends the window past the timeout"
+  assert_eq "$WATCH_RC" 0 "the window does not end quiet on the earlier head's spent grace"
+  assert_contains "$WATCH_OUT" "this watch's own '@codex review' on head ${H2:0:7}" \
+    "the verdict names the watch's own request"
   # The control: the request came after the head's commit, so it was made on this head.
   reset_fixture
   PR_CREATED_AT=2026-11-27T11:09:49Z
