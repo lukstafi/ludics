@@ -1098,8 +1098,8 @@ lib_is_chained() { case "$CHAINED" in *" $1 "*) ;; *) return 1 ;; esac; }
 # status, and the status the subshell exits with stays the case's own, except that a 0 from a
 # case that never returned is a failure (LIB_AT_FOOT, ludics#925).
 lib_run_case() {
-  TEST_CLEANUP=()
   LIB_IN_CASE=$1 LIB_AT_FOOT=""
+  TEST_CLEANUP=()
   trap test_cleanup EXIT
   [ -z "$2" ] || set -e
   "$1"
@@ -1906,13 +1906,16 @@ export GIT_CEILING_DIRECTORIES="${LIB_GH_GUARD%/*}${GIT_CEILING_DIRECTORIES:+:$G
   assert_contains "$CONTROL_OUT" "PASS: test_child" "control: the case reports a pass"
   [ -s "$standin/reached" ] || bail "control: without the guard the child should reach the stand-in gh"
   assert_contains "$CONTROL_OUT" "found=yes" "control: without the ceiling the checkout above is found"
-  # The control for the background jobs: without their end, both cases pass, the suite ends and
-  # removes the guard, and the jobs, given their go-ahead, reach the stand-in.
+  # The control for the background jobs: without their end, the case that returned passes (the one
+  # that left with `exit 0` fails for that alone, ludics#925), the suite ends and removes the
+  # guard, and the jobs, given their go-ahead, reach the stand-in.
   rm -f "$standin/reached"
   mutation_copy "$lib" '  lib_finish_jobs "$rc" # first' '  : # first'
   { printf '%s\n' '#!/usr/bin/env bash' 'set -euo pipefail' "source $(printf '%q' "$lib")"; cat "$suite.late"; } >"$suite"
   GH_GUARD_GO="$root/go" PATH="$standin:$PATH" TMPDIR="$repo" control_run "$suite"
-  assert_eq "$CONTROL_RC" 0 "control: without the jobs' end both cases pass ($CONTROL_ERR)"
+  assert_eq "$CONTROL_RC" 1 "control: without the jobs' end only the early exit fails ($CONTROL_ERR)"
+  assert_contains "$CONTROL_OUT" "PASS: test_late" "control: the case that returned passes"
+  assert_contains "$CONTROL_ERR" "FAILED: 1 of 2 cases: test_late_exit" "control: and no gh call is blamed on either"
   : >"$root/go"
   for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
     [ "$(grep -c 'api' "$standin/reached" 2>/dev/null)" != 2 ] || break
