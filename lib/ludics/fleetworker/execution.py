@@ -145,12 +145,10 @@ printed. The boundary: it reads only the registry's ``{"pending": ...}`` answer;
 renewal and its lapse are the registry's, unchanged, and nothing here stops the loop's running run.
 """
 
-import contextlib
 import json
 import os
 import re
 import shlex
-import signal
 import subprocess
 import sys
 import time
@@ -255,11 +253,13 @@ def open_hold(cfg: Config, request: str, box: str) -> Done:
 type Spawn = Callable[..., "subprocess.Popen[bytes]"]  # a Popen, or a leg's stop-deferring one
 
 
-def release_leg(cfg: Config, request: str, box: str, timeout: float, *, spawn: Spawn = subprocess.Popen) -> Done:
+def release_leg(cfg: Config, request: str, box: str, timeout: float, *, spawn: Spawn) -> Done:
     """THE RELEASE (registry.py, ludics#1530): ask the anchor, under its lock and without borrowing a
     coordinator lease, to release a leg's body to its acknowledged far shell. Refused once the
     request is concluded; stamps ``released_at`` once. An answer not in ``timeout`` seconds is the
-    anchor's that did not answer (the leg sends nothing: a stamp that did land refuses the conclusion)."""
+    anchor's that did not answer (the leg sends nothing: a stamp that did land refuses the conclusion).
+    The anchor's process is started by ``spawn`` and is its caller's: the leg's stream owns it from its
+    spawn to its reap and ends it, whatever ends this call (leg.py's THE ACKNOWLEDGEMENT)."""
     payload = json.dumps({"request_id": request, "execution_host": box,
                           "evidence": "a leg's far shell acknowledged its start; releasing its body"})
     script = prelude(cfg, cfg.anchor) + "shift 3\n" + registry_command(registry_source(), payload)
@@ -268,28 +268,16 @@ def release_leg(cfg: Config, request: str, box: str, timeout: float, *, spawn: S
     sys.stdout.flush()
     sys.stderr.flush()
     try:
-        # A session of its own, which this call ends whatever ends the call: the deadline, or a stop
-        # raised in the leg's handler while it waits (THE STOP), which a group signal never reached.
         child = spawn(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, start_new_session=True)
     except OSError as exc:
         sys.stderr.write(f"{argv[0]}: {exc.strerror}\n")
         return Done(127, "")
     try:
         out, _ = child.communicate(script.encode("utf-8", "surrogateescape"), timeout=timeout)
-    except BaseException as exc:
-        with contextlib.suppress(OSError):
-            os.killpg(child.pid, signal.SIGKILL)
-        child.wait()
-        for pipe in (child.stdin, child.stdout):
-            if pipe is not None:
-                with contextlib.suppress(OSError):
-                    pipe.close()
-        if isinstance(exc, subprocess.TimeoutExpired):
-            sys.stderr.write(f"{argv[0]}: no answer in {timeout:g}s\n")
-            return Done(UNREACHABLE, "")
-        raise
+    except subprocess.TimeoutExpired:
+        sys.stderr.write(f"{argv[0]}: no answer in {timeout:g}s\n")
+        return Done(UNREACHABLE, "")
     return Done(child.returncode, out.decode("utf-8", "surrogateescape"))
-
 
 def pending_windows(cfg: Config) -> Done:
     """The anchor's live pending-window marks as JSON (registry.py, THE PENDING WINDOW): a read, lease-free

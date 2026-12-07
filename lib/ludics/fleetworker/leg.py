@@ -353,7 +353,10 @@ nothing else: the body (the prelude and LEG, everything that can take the worktr
 the runner) is written only once the leg has read that line, at a line's end (a login banner with no
 newline before it passes through), in its normal reading -- never in a stop's -- and the anchor has
 released it (registry.py's THE RELEASE; refused once the request is concluded, so no leg can send a
-body after a conclusion that saw none released). Otherwise the leg closes the far shell's stdin
+body after a conclusion that saw none released). The release's anchor process is the stream's child,
+owned as the far side is: spawned under the same stop deferral and held before it clears, then
+killed (its session) and reaped by the stream after the answer, or by its stop handler, whatever
+interrupted the release. Otherwise the leg closes the far shell's stdin
 with the body unsent -- at EOF, a stop, a refusal, an anchor that did not answer, or no pid line in
 FLEET_LEG_ACK_WAIT seconds (120; the client is then killed) -- so a far shell started at any time
 reads the stub, prints its pid and ends. The boundary: what is copied before the far shell (the
@@ -2008,25 +2011,37 @@ def stream(argv: list[str], script: str, box: str, token: str, *, local: bool,
         # Read through a call: ``line_out`` sets far_pid, which a checker would narrow to None here.
         return far_pid is not None
 
+    # The release's anchor call is this stream's child, owned as the far side is: spawned under the
+    # same deferral and held here before the deferral clears, so from its spawn to its reap one owner
+    # ends it -- ``end_anchor``, after the release's answer, and the stop handler below whatever
+    # interrupted the release (a TERM mid-handoff, at its deadline, during cleanup).
+    anchors: list["subprocess.Popen[bytes]"] = []
+
     def owned_spawn(argv: list[str], **kwargs: Any) -> "subprocess.Popen[bytes]":
-        # The release's anchor call, under the far spawn's own deferral: a stop that lands while it
-        # is spawned is raised once the child is held, its session ended first, never left running.
         nonlocal spawning
         spawning = True
         try:
-            spawned = cast("subprocess.Popen[bytes]", subprocess.Popen(argv, **kwargs))
+            kwargs["start_new_session"] = True  # a session of its own, which end_anchor kills whole
+            anchors.append(cast("subprocess.Popen[bytes]", subprocess.Popen(argv, **kwargs)))
         finally:
             spawning = False
         if noted:
-            with contextlib.suppress(OSError):
-                os.killpg(spawned.pid, signal.SIGKILL)
-            spawned.wait()
+            raise LegStopped(noted)
+        return anchors[-1]
+
+    def end_anchor() -> None:
+        # Its session, killed while it may run (never once reaped: that group may be another's by
+        # then), then reaped; idempotent, so a stop that lands in here runs it again, whole.
+        for spawned in anchors:
+            if spawned.returncode is None:
+                with contextlib.suppress(OSError):
+                    os.killpg(spawned.pid, signal.SIGKILL)
+                spawned.wait()
             for pipe in (spawned.stdin, spawned.stdout):
                 if pipe is not None:
                     with contextlib.suppress(OSError):
                         pipe.close()
-            raise LegStopped(noted)
-        return spawned
+        anchors.clear()
 
     sys.stdout.flush()
     sys.stderr.flush()
@@ -2136,6 +2151,7 @@ def stream(argv: list[str], script: str, box: str, token: str, *, local: bool,
             take(chunk)
             if acked() and not released and not unsent:
                 answer = gate.release(owned_spawn) if gate is not None else Done(0, "")
+                end_anchor()
                 if answer.rc == 0:
                     released = True
                     feeder = threading.Thread(target=feed, daemon=True)
@@ -2167,6 +2183,7 @@ def stream(argv: list[str], script: str, box: str, token: str, *, local: bool,
         # A second signal ends this process at once; the far stop runs in a session of its own.
         for sig in previous:
             signal.signal(sig, signal.SIG_DFL)
+        end_anchor()
         try:
             out.flush()
         except OSError:

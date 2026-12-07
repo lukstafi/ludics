@@ -217,21 +217,24 @@ class Acknowledgement(unittest.TestCase):
         self.assertFalse(os.path.exists(self.witness))
 
     def test_a_late_end_of_output_leaves_only_what_is_left_of_the_wait(self) -> None:
-        # Output ending at 0.9 s of a 1 s wait leaves the transport the rest, not a second more.
+        # The clock is the test's: the wait starts at 100.0 and the output's end (at once: the far
+        # side closes it) is read at 100.9, so the transport is given what is left, 0.1 s.
         real = subprocess.Popen
         waits: list[float | None] = []
+        clock = iter([100.0])
 
         class Popen(real):  # type: ignore[valid-type, misc]
             def wait(self, timeout: float | None = None) -> int:
                 waits.append(timeout)
                 return super().wait(timeout)
 
-        with mock.patch.object(leg.subprocess, "Popen", Popen):
-            rc, _, _ = self.run_far([self.bash, "-c", "sleep 0.9; exec >&-; exec sleep 30"], ack_wait=1)
+        with mock.patch.object(leg.subprocess, "Popen", Popen), \
+                mock.patch.object(leg.time, "monotonic", lambda: next(clock, 100.9)):
+            rc, _, _ = self.run_far([self.bash, "-c", "exec >&-; exec sleep 30"], ack_wait=1)
         self.assertEqual(rc, 1)
-        self.assertIsNotNone(waits[0])
+        self.assertEqual(len(waits), 2, waits)  # the bounded wait, then the reap after its kill
         assert waits[0] is not None
-        self.assertLess(waits[0], 0.5)
+        self.assertAlmostEqual(waits[0], 0.1, places=6)
 
     def test_a_banner_before_the_pid_line_passes_through_and_the_line_still_releases(self) -> None:
         rc, out, _ = self.run_far([self.bash, "-c", "printf motd; exec bash -s"])
@@ -365,16 +368,27 @@ class Stop(unittest.TestCase):
             self.assertFalse(os.path.exists(witness))
         self.assertEqual((got, asked), (signal.SIGTERM, []))
 
-    def test_a_signal_while_the_anchor_is_spawned_ends_its_session(self) -> None:
-        # The release's anchor call is spawned under the far spawn's own deferral: a TERM that lands
-        # in that instant is raised once the child is held, its session ended first, never left running.
+    def anchored(self, stop_at: str, timeout: float = 30.0) -> tuple[int | None, list[str], list[Any]]:
+        """A stream whose release's anchor (a fake that would write a witness after a second) meets a
+        TERM ``stop_at``: inside its spawn, just after the spawn returned it, as its deadline's cleanup
+        begins -- or none. Whatever ends the release, the stream owns the anchor and ends its session:
+        the witness never appears, and neither does the body's."""
         real = subprocess.Popen
         spawned: list[Any] = []
 
+        class Anchor(real):  # type: ignore[valid-type, misc]
+            def communicate(self, *args: Any, **kwargs: Any) -> Any:
+                try:
+                    return real.communicate(self, *args, **kwargs)  # pyright: ignore[reportUnknownVariableType, reportUnknownMemberType]
+                except subprocess.TimeoutExpired:
+                    if stop_at == "deadline":
+                        os.kill(os.getpid(), signal.SIGTERM)
+                    raise
+
         def popen(*args: Any, **kwargs: Any) -> Any:
-            child = real(*args, **kwargs)
+            child = (Anchor if len(spawned) == 1 else real)(*args, **kwargs)
             spawned.append(child)
-            if len(spawned) == 2:
+            if len(spawned) == 2 and stop_at == "spawn":
                 os.kill(os.getpid(), signal.SIGTERM)
             return child
 
@@ -384,16 +398,33 @@ class Stop(unittest.TestCase):
             def far_argv(_cfg: object, _box: str, _args: object) -> list[str]:
                 return [self.bash, "-c", f"sleep 1; touch {shlex.quote(anchored)}"]
 
+            def release(spawn: Any) -> Done:
+                def handed(argv: list[str], **kwargs: Any) -> Any:
+                    child = spawn(argv, **kwargs)
+                    if stop_at == "handoff":
+                        os.kill(os.getpid(), signal.SIGTERM)
+                    return child
+                return execution.release_leg(cfg, "r", "box", timeout, spawn=handed)
+
             cfg = load_config("/nonexistent/issue-wave/scripts/fleet-worker.sh", {"FLEET_LOCAL_BOX": "agent"}, host="agent")
-            gate = leg.Gate(lambda spawn: execution.release_leg(cfg, "r", "box", 30.0, spawn=spawn), lambda _stage: None)
             with mock.patch.object(leg.subprocess, "Popen", popen), mock.patch.object(execution, "far_argv", far_argv):
-                got, asked, _ = self.stream(f"touch {shlex.quote(body)}\n", gate=gate)
-            self.assertEqual(len(spawned), 3, "the far side, the anchor, the far stop")
+                got, asked, _ = self.stream(f"touch {shlex.quote(body)}\n", gate=leg.Gate(release, lambda _stage: None))
             self.assertIsNotNone(spawned[1].returncode, "the anchor's call was left running")
             time.sleep(1.5)
-            self.assertFalse(os.path.exists(anchored), "the anchor's session outlived the stop")
+            self.assertFalse(os.path.exists(anchored), "the anchor's session outlived the release")
             self.assertFalse(os.path.exists(body), "the body was sent")
-        self.assertEqual((got, asked), (signal.SIGTERM, [str(spawned[0].pid)]))
+        return got, asked, spawned
+
+    def test_a_signal_at_any_point_of_the_release_ends_the_anchors_session(self) -> None:
+        for stop_at, timeout in (("spawn", 30.0), ("handoff", 30.0), ("deadline", 0.5)):
+            with self.subTest(stop_at):
+                got, asked, spawned = self.anchored(stop_at, timeout)
+                self.assertEqual(len(spawned), 3, "the far side, the anchor, the far stop")
+                self.assertEqual((got, asked), (signal.SIGTERM, [str(spawned[0].pid)]))
+
+    def test_a_release_past_its_deadline_ends_the_anchors_session(self) -> None:
+        got, asked, spawned = self.anchored("none", 0.5)
+        self.assertEqual((got, asked, len(spawned)), (None, [], 2))
 
     def test_a_pid_line_still_in_the_pipe_is_read_before_the_stop_and_releases_nothing(self) -> None:
         # The far side has written its pid, but the leg has not read the line yet when the signal

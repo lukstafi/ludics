@@ -6,7 +6,6 @@ import json
 import os
 import shlex
 import shutil
-import signal
 import subprocess
 import tempfile
 import time
@@ -544,42 +543,24 @@ class UnreachedLeg(unittest.TestCase):
         return mock.patch.object(execution, "far_argv", far_argv)
 
     def test_a_release_is_the_anchors_answer_or_unanswered_at_its_deadline(self) -> None:
+        # The anchor's process is its caller's (the leg's stream ends and reaps it): at the deadline
+        # the call answers unanswered and leaves it to that owner.
+        spawned: list[Any] = []
+
+        def spawn(*args: Any, **kwargs: Any) -> Any:
+            spawned.append(subprocess.Popen(*args, **kwargs))
+            return spawned[-1]
+
         with self.anchor("cat > /dev/null; echo refused; exit 1"):
-            self.assertEqual(execution.release_leg(self.cfg, "leg-1", "rog", 30.0), Done(1, "refused\n"))
+            self.assertEqual(execution.release_leg(self.cfg, "leg-1", "rog", 30.0, spawn=spawn), Done(1, "refused\n"))
         started = time.monotonic()
         with self.anchor("exec sleep 30"), contextlib.redirect_stderr(io.StringIO()) as said:
-            self.assertEqual(execution.release_leg(self.cfg, "leg-1", "rog", 1.0), Done(UNREACHABLE, ""))
+            self.assertEqual(execution.release_leg(self.cfg, "leg-1", "rog", 1.0, spawn=spawn), Done(UNREACHABLE, ""))
         self.assertLess(time.monotonic() - started, 10)
         self.assertIn("no answer in 1s", said.getvalue())
-
-    def test_a_stop_while_the_anchor_answers_ends_the_anchors_call(self) -> None:
-        # THE STOP raises in the leg's handler while it waits: the anchor's session, which the group
-        # signal never reached, is ended before the stop goes on, not waited for.
-        pids = os.path.join(tempfile.mkdtemp(prefix="ludics-release."), "anchor")
-        self.addCleanup(shutil.rmtree, os.path.dirname(pids))
-
-        class Stopped(Exception):
-            pass
-
-        def stop(_signum: int, _frame: object) -> None:
-            raise Stopped
-
-        before = signal.signal(signal.SIGALRM, stop)
-        self.addCleanup(signal.signal, signal.SIGALRM, before)
-        started = time.monotonic()
-        with self.anchor(f"sleep 30 & echo $! > {shlex.quote(pids)}; wait"), self.assertRaises(Stopped):
-            signal.setitimer(signal.ITIMER_REAL, 0.5)
-            execution.release_leg(self.cfg, "leg-1", "rog", 60.0)
-        self.assertLess(time.monotonic() - started, 10)
-        pid = int(Path(pids).read_text())
-        for _ in range(50):
-            gone = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
-            if not gone or gone.startswith("Z"):
-                break
-            time.sleep(0.1)
-        else:
-            os.kill(pid, signal.SIGKILL)
-            self.fail("the anchor's process outlived the stop")
+        self.assertIsNone(spawned[1].poll(), "the call ended what its caller owns")
+        spawned[1].kill()
+        spawned[1].wait()
 
     def test_a_local_box_with_no_fleet_name_names_no_log(self) -> None:
         # Two unmapped machines would both write and replay `local:/runs/7/log`, named or not: a
