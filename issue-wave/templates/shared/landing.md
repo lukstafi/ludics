@@ -19,8 +19,15 @@ to `@@MAIN@@`.
 - Rebase onto `origin/@@MAIN@@` before opening (siblings are landing all day). After opening,
   rebase only for a conflict, when `watch` or `merge` reports `CONFLICTS`, before that round's
   fixes (ship-pr's *Monitor*); never just before a confirm: `merge` builds the merge commit itself
-  (ship-pr's *How stale the base has grown*). Sibling workers edit nearby files (your task section
-  names them); expect it.
+  (ship-pr's *How stale the base has grown*). A rebase of a branch already pushed (for a leg before
+  opening, or on `CONFLICTS` after) goes up as `git push --force-with-lease=@@BR@@:<the SHA you last
+  pushed> origin @@BR@@`: your own branch only, never `--force`, `-f`, a bare lease or a `+`
+  refspec. Claude Code's auto mode allows this push on a `claude/w*` branch only. Where you know
+  before the rebase that the push is unavailable (a branch outside `claude/w*`, an adopted PR's
+  branch), merge `origin/@@MAIN@@` instead of rebasing. If the push is first refused after a rebase,
+  leave HEAD as it is, push nothing else, and end your turn reporting the SHA you hold, the push you
+  tried and the refusal text; the coordinator decides. Sibling workers edit nearby files (your task
+  section names them); expect it.
 - **Which green counts.** Every run the project and task sections ask for before a push runs on the
   head you open, with one exception: a green on the pre-rebase head carries to the rebased head
   when neither `git diff --name-only --no-renames <the SHA it ran at> HEAD` nor `git diff
