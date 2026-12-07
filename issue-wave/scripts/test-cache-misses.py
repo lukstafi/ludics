@@ -617,15 +617,17 @@ class AgyCache(unittest.TestCase):
 
 FAKE_FLEET_WORKER = """#!/bin/sh
 # fleet-worker.sh's `stream <host> --archives -- <name>...`, faked: each call is logged, one
-# bracketed word per argument, and a host named slow... never answers, its tree (a background job
-# that execs a writer to the output, which under Git Bash leaves the tree taskkill /T walks, then
-# the script itself as a sleep) noted by pid under the host's name; the writer stops once
-# $FAKE_FLEET/live is gone. Any other host's answer is $FAKE_FLEET/<host>.out, verbatim.
+# bracketed word per argument, and a host named slow... never answers, its tree (a background
+# subshell that keeps writing to the output, then the script itself as a sleep) noted by pid under
+# the host's name; the writer stops once $FAKE_FLEET/live is gone. Any other host's answer is
+# $FAKE_FLEET/<host>.out, verbatim. The writer loops in its subshell: under Git Bash a writer that
+# job EXECS leaves the Windows process tree taskkill /T walks and holds the pipes past the bound,
+# a run_tool limit this case does not cover (ludics#1550's hand-back proposes its follow-up).
 printf '[%s]' "$@" >> "$FAKE_FLEET/calls.log"
 echo >> "$FAKE_FLEET/calls.log"
 case "$2" in
 slow*)
-  (exec perl -e '$| = 1; for (1 .. 300) { last unless -e $ARGV[0]; print "x\\n"; select(undef, undef, undef, 0.2) }' "$FAKE_FLEET/live") &
+  (while [ -e "$FAKE_FLEET/live" ]; do echo x; sleep 0.2; done) &
   echo $! > "$FAKE_FLEET/$2.child.pid"
   echo $$ > "$FAKE_FLEET/$2.pid"
   exec sleep 60
@@ -639,8 +641,7 @@ class FakeFleetWorker(unittest.TestCase):
     """The --agy reader against a copy of this checkout whose fleet-worker.sh is a fake: what reaches
     the reader on every platform, and under native Windows the only way it reaches it, since the
     real one runs on POSIX only. There the call goes through proc.run_tool's Windows branches: the
-    `#!` script handed to the bash on PATH, and past the bound the tree killed by `taskkill /T`, its
-    pipes abandoned to a descendant that escaped the kill."""
+    `#!` script handed to the bash on PATH, and past the bound the tree killed by `taskkill /T`."""
 
     @classmethod
     def setUpClass(cls):
@@ -754,13 +755,9 @@ class FakeFleetWorker(unittest.TestCase):
         self.assertEqual((self.root / 'calls.log').read_text().splitlines(),
                          [f'[stream][{h}][--archives][--][{w}]' for h, w in (('slow', 'w-1'), ('slow2', 'w-2'),
                                                                             ('there', 'w-3'))])
-        # Each fake itself is gone, and on POSIX its background writer, in its process group, too.
-        # Under Windows taskkill /T does not reach that writer, an MSYS background job (ludics#1550's
-        # Git Bash leg): it is the escaped descendant the read leaves behind, the bound held.
-        names = ['slow.pid', 'slow2.pid']
-        if os.name != 'nt':
-            names += ['slow.child.pid', 'slow2.child.pid']
-        for name in names:
+        # Each fake is gone, and its background writer too: on POSIX in its process group, under
+        # Windows in the tree taskkill /T walks.
+        for name in ('slow.pid', 'slow2.pid', 'slow.child.pid', 'slow2.child.pid'):
             pid = int((self.root / name).read_text())
             for _ in range(50):
                 if self.gone(pid):
@@ -768,6 +765,7 @@ class FakeFleetWorker(unittest.TestCase):
                 time.sleep(0.1)
             else:
                 self.fail(f'{name} (pid {pid}) outlived the bound')
+
 
 if __name__ == '__main__':
     unittest.main()

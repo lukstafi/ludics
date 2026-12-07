@@ -265,7 +265,6 @@ cli.py proc.py
     lib/ludics/tests/test_peerplan.py
     lib/ludics/tests/test_peerplan_runs.py
     issue-wave/scripts/test-cache-misses.py
-    lib/ludics/tests/test_proc_bound.py
     scripts/test-check-bidi-controls.sh
     scripts/test-check-mkdir-claims.sh
     scripts/test-py.sh

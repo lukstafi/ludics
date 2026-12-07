@@ -27,10 +27,8 @@ import os
 import shutil
 import signal
 import subprocess
-import tempfile
 from collections.abc import Mapping, MutableMapping, Sequence
 from dataclasses import dataclass
-from typing import IO
 
 # Every word double-quoted for an MSYS program (its docstring); a module of its own, since
 # issue-wave/scripts/cache-misses.py loads it under any python3 (ludics#1550).
@@ -197,8 +195,7 @@ def _bounded(
     name: str, spawn: list[str] | str, environ: Mapping[str, str], cwd: str | None, stdin: int | bytes | None, timeout: float
 ) -> Completed:
     """``run_tool`` under a wall-clock bound (its docstring)."""
-    if os.name == "nt":
-        return _bounded_windows(name, spawn, environ, cwd, stdin, timeout)
+    posix = os.name != "nt"
     with subprocess.Popen(
         spawn,
         stdin=subprocess.PIPE if isinstance(stdin, bytes) else stdin,
@@ -206,85 +203,28 @@ def _bounded(
         stderr=subprocess.PIPE,
         env=environ,
         cwd=cwd,
-        start_new_session=True,
+        start_new_session=posix,
     ) as child:
         try:
             out, err = child.communicate(stdin if isinstance(stdin, bytes) else None, timeout=timeout)
         except subprocess.TimeoutExpired:
-            try:
-                os.killpg(child.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+            if posix:
+                try:
+                    os.killpg(child.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            else:
+                subprocess.run(
+                    ["taskkill", "/T", "/F", "/PID", str(child.pid)],
+                    stdin=subprocess.DEVNULL, capture_output=True, check=False,
+                )
+                child.kill()
             try:
                 out, err = child.communicate(timeout=5)
             except subprocess.TimeoutExpired:
                 out, err = b"", b""
             return Completed(124, decode(out), decode(err) + f"{name}: no answer in {timeout:g}s\n")
         return Completed(child.returncode, decode(out), decode(err))
-
-
-def _bounded_windows(
-    name: str, spawn: list[str] | str, environ: Mapping[str, str], cwd: str | None, stdin: int | bytes | None, timeout: float
-) -> Completed:
-    """``_bounded`` under Windows, where the tool writes to temporary FILES, not pipes. Past the
-    bound the tree goes by ``taskkill /T``, and the files hold what was written by then. Pipes
-    would need ``communicate``'s reader threads, which read on until the last writer exits and
-    hold each pipe's lock meanwhile, so even closing them waits for a descendant the kill did not
-    reach (an MSYS background job, in ludics#1550's Git Bash leg).
-
-    Such a descendant may still be writing, through a handle it inherited from this process's
-    own, and an inherited handle SHARES the file position: a seek and read through this
-    process's handle would move the position its writes land at, and they could overwrite the
-    start of the capture. So this process never reads through that handle. It takes each file's
-    size once the direct child is done or killed, closes its handle, and reads that many bytes
-    through a handle of its own, opened again by path. Nothing written later is read. A file is
-    removed afterwards; one a surviving descendant still holds open cannot be, and stays in the
-    temporary directory."""
-    captures: list[tuple[int, str]] = []
-    feed: IO[bytes] | None = None
-    try:
-        for _ in range(2):
-            captures.append(tempfile.mkstemp(prefix="ludics-run-"))
-        given: IO[bytes] | int | None
-        if isinstance(stdin, bytes):
-            feed = tempfile.TemporaryFile()
-            feed.write(stdin)
-            feed.seek(0)
-            given = feed
-        else:
-            given = stdin
-        child = subprocess.Popen(spawn, stdin=given, stdout=captures[0][0], stderr=captures[1][0], env=environ, cwd=cwd)
-        try:
-            rc: int | None = child.wait(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            subprocess.run(
-                ["taskkill", "/T", "/F", "/PID", str(child.pid)],
-                stdin=subprocess.DEVNULL, capture_output=True, check=False,
-            )
-            child.kill()
-            child.wait()
-            rc = None
-        sizes = [os.fstat(fd).st_size for fd, _ in captures]
-        taken: list[bytes] = []
-        for (fd, path), size in zip(captures, sizes):
-            os.close(fd)
-            with open(path, "rb") as own:
-                taken.append(own.read(size))
-        captures = [(-1, path) for _, path in captures]
-    finally:
-        if feed is not None:
-            feed.close()
-        for fd, path in captures:
-            if fd >= 0:
-                os.close(fd)
-            try:
-                os.unlink(path)
-            except OSError:
-                pass
-    out, err = taken
-    if rc is None:
-        return Completed(124, decode(out), decode(err) + f"{name}: no answer in {timeout:g}s\n")
-    return Completed(rc, decode(out), decode(err))
 
 
 def substitution(text: str) -> str:
