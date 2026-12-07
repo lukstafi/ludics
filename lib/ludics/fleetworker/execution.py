@@ -890,6 +890,9 @@ def conclude_from_bg_run(
     )
 
 
+# The states a record a leg can run under is in (leg.py's ``run_leg``; idleleg.py names only such legs).
+DISPATCHED = ("launching", "running", "uncertain")
+
 HANDBACK_VERDICTS = ("pass", "fail", "timeout", "cancelled")  # not-launched names no run, so no observed_sha
 
 # Far side of THE UNUSED LEG, on the execution host, after the prelude and leg.WORKTREE. Arg: the

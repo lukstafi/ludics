@@ -2100,7 +2100,7 @@ class CeilingsTest(Case):
 
 # --- named-section references (#1488) ------------------------------------------------------------
 # A section of issue-wave/SKILL.md or references/integration-loop.md named by a reference file or by
-# fleet-worker code, held to a heading or bold lead of the file it names. The tree is the real
+# fleet-worker code, held to a heading of the file it names. The tree is the real
 # files, copied: the prompts and the link targets as the reading-list tree has them, plus the
 # fleet-worker modules that name *On a red at the tip* and *Converge long reviews*.
 
@@ -2110,7 +2110,7 @@ SECTION_REF_CODE = tuple(
 )
 SECTION_REFS_OK = re.compile(
     r"ok: the [1-9][0-9]* named-section references to issue-wave/SKILL\.md and"
-    r" issue-wave/references/integration-loop\.md name their headings or bold leads"
+    r" issue-wave/references/integration-loop\.md name their headings"
 )
 
 
@@ -2161,7 +2161,7 @@ class SectionRefsTest(Case):
         rewrite(self.root, LOOP_REF, pattern=r"^### On a red at the tip$", repl="### On a red at the head")
         result = run(CP, self.root)
         self.assertEqual(result.rc, 1, result.out)
-        refused = f": names *On a red at the tip* of {LOOP_REF}, which opens no heading or bold lead there"
+        refused = f": names *On a red at the tip* of {LOOP_REF}, which opens no heading there"
         for rel, _text, line in RED_CITATIONS:
             with self.subTest(rel=rel):
                 if line:
@@ -2171,17 +2171,17 @@ class SectionRefsTest(Case):
         self.assertIn(f"FAIL: lib/ludics/fleetworker/waveloop.py: line {loop_red_pointer_line()}{refused}", result.out)
         self.assertNotRegex(result.out, SECTION_REFS_OK)
 
-    # A bold lead of SKILL.md reworded past the prefix its references quote, and the one-character
-    # edits that leave it outside the lead form: a blank before the closing pair, one after the
-    # opening pair, and a closing pair run into the next word.
-    def test_a_reworded_lead(self) -> None:
-        self.expect("the original lead resolves", 0, "0 failed")
-        edits = ("- **Converge long review loops.**", "- **Converge long reviews. **", "- ** Converge long reviews.**",
-                 "- **Converge long reviews.**An")
+    # A heading of SKILL.md reworded past the prefix its references quote, and the negative control
+    # #1525 names: the same section turned back into a bold lead, well-formed or not, is refused --
+    # a citation is held to headings alone.
+    def test_a_reworded_or_demoted_heading(self) -> None:
+        self.expect("the original heading resolves", 0, "0 failed")
+        edits = ("### Converge long review loops", "- **Converge long reviews.**", "**Converge long reviews.**",
+                 "- **Converge long reviews. **", "- **Converge long reviews.**An")
         for repl in edits:
             with self.subTest(repl=repl):
                 section_refs_tree(self.root)
-                rewrite(self.root, cli.FLEET, pattern=r"^- \*\*Converge long reviews\.\*\*", repl=repl)
+                rewrite(self.root, cli.FLEET, pattern=r"^### Converge long reviews$", repl=repl)
                 result = run(CP, self.root)
                 self.assertEqual(result.rc, 1, result.out)
                 for rel in ("issue-wave/references/native-claude.md", "lib/ludics/fleetworker/supervision.py"):

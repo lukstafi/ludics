@@ -24,6 +24,9 @@ import re
 import unittest
 from pathlib import Path
 
+# Run by path, the module still clears the caller's GIT_* through the package first (#1437, #1538).
+import ludics.tests  # pyright: ignore[reportUnusedImport]
+
 ROOT = Path(__file__).resolve().parents[3]
 PRREVIEW = ROOT / "lib" / "ludics" / "prreview"
 PR_REVIEW_SH = ROOT / "ship-pr" / "scripts" / "pr-review.sh"

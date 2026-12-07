@@ -5,8 +5,8 @@ Issue-wave's references and the fleet-worker code send a reader to a section by 
 ``*On a red at the tip* (references/integration-loop.md)`` -- the last one printed by
 ``wave loop`` on a red. Renaming a section broke these in silence: the link check reads only
 Markdown links, and the reading-list check only ship-pr's list. This holds each such name to a
-heading or a bold lead of the file it names, and refuses every reference still using an old name,
-each by its file and line.
+heading of the file it names, and refuses every reference still using an old name, each by its
+file and line.
 
 The boundary is a fail-closed allowlist. What this reads, and nothing else:
 
@@ -51,18 +51,12 @@ The boundary is a fail-closed allowlist. What this reads, and nothing else:
 What a name is held to: every blank run in it (a Python comment's line-break-and-``#`` included)
 reads as one space, and one trailing ``.`` is dropped. The name must then be, or be a prefix
 ending at a non-alphanumeric character of, one of the target's sections: an ATX heading outside a
-backtick fence (``readwhen.headings``), or a bold lead: a line outside a backtick fence, opening
-a bullet (after ``-``, ``*``, ``+`` or ``1.``) or a paragraph (after a blank line, a heading or the
-file's start), of ONE form (``LEAD``) -- ``**``, a word character, plain text with no ``*``,
-backtick or backslash, ending in a non-blank character, ``**``, and then the line's end, a blank
-or one of ``.,:;``. Only a line of that whole form is normalized (blank runs as one space, one
-trailing ``.`` dropped) into a section; any other line opens no lead, so a lead the author breaks
-(a blank after the opening pair or before the closing one, a closing pair run into the next word,
-a code span or escape inside, a pair that never closes on the line) is no section, and a reference
-to it is refused. One real lead of issue-wave/SKILL.md is outside the form, and cited nowhere:
-``**`tuf-amd-linux` ...**`` opens with a code span.
-The section named before a colon (``Supervise:``) is held the same way. So *Wave mode* names ``## Wave mode:
-regular or sprint`` and *Intervene* names ``**Intervene through the transport's own controls ...**``.
+backtick fence (``readwhen.headings``), normalized the same way. Headings alone: a bold lead (a
+bullet or paragraph opening ``**...**``) is no section, so a cited lead is made a heading
+(ludics#1525, as #1492 did for integration-loop.md), and a reference to a lead that is not one is
+refused. The section named before a colon (``Supervise:``) is held the same way. So *Wave mode*
+names ``## Wave mode: regular or sprint`` and *Intervene* names ``### Intervene through the
+transport's own controls ...``.
 
 What it deliberately does not read: any other file (issue-wave's own SKILL.md, whose bare
 ``(*Supervise*)`` names no file; the READMEs; ship-pr; this package); a section named without a
@@ -131,14 +125,6 @@ MARKDOWN = grammar(_MD_GAP)
 PYTHON = grammar(_PY_GAP)
 BLANK_RUN = re.compile("[" + re.escape(WS) + "]+")
 PARAGRAPH_END = re.compile(r"\n[ \t\v\f\r]*\n")
-# The one form of a bold lead: an optional list marker, ``**``, a word character, plain text (no
-# ``*``, backtick or backslash) ending in a non-blank character, ``**``, and then the line's end, a
-# blank or one of ``.,:;``.
-LEAD = re.compile(
-    r"[ \t]*(?P<list>(?:[-*+]|[0-9]+\.)[ \t]+)?\*\*(?P<lead>\w(?:[^*`\\]*[^*`\\ \t])?)\*\*(?=[ \t\r.,:;]|\Z)"
-)
-FENCE = re.compile(r" {0,3}`{3,}")
-HEADING = re.compile(r"#{1,6}[ \t]")
 
 
 @dataclass(frozen=True)
@@ -154,26 +140,8 @@ def normal(text: str) -> str:
     return s[:-1] if s.endswith(".") else s
 
 
-def bold_leads(text: str) -> set[str]:
-    """The text of each bold lead: a line of the ``LEAD`` form, outside a backtick fence, opening a
-    bullet, or a paragraph (after a blank line, a heading or the start). Any other line opens none."""
-    found: set[str] = set()
-    fenced = False
-    prev_breaks = True
-    for line in text.split("\n"):
-        if FENCE.match(line):
-            fenced = not fenced
-            prev_breaks = False
-        elif not fenced:
-            m = LEAD.match(line)
-            if m is not None and (m.group("list") or prev_breaks):
-                found.add(normal(m.group("lead")))
-            prev_breaks = line.strip(WS) == "" or HEADING.match(line) is not None
-    return found
-
-
 def sections(text: str) -> set[str]:
-    return {normal(h) for h in headings(text)} | bold_leads(text)
+    return {normal(h) for h in headings(text)}
 
 
 def names_a_section(name: str, known: set[str]) -> bool:
@@ -279,8 +247,8 @@ def check_section_refs(report: Report, tree: Tree) -> None:
                 report.ko(
                     rel,
                     f"line {line_of(text, ref.at)}: names *{ref.name}* of {ref.target},"
-                    " which opens no heading or bold lead there",
+                    " which opens no heading there",
                 )
                 bad = True
     if not bad:
-        report.ok(f"the {held} named-section references to {SKILL} and {LOOP} name their headings or bold leads")
+        report.ok(f"the {held} named-section references to {SKILL} and {LOOP} name their headings")

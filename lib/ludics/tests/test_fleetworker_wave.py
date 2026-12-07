@@ -6781,6 +6781,97 @@ class Queue(DriveCase):
         self.assertEqual(self.ledger(), [(-1, "launch", "cued"), (-1, "launch", "attention"), (-1, "launch", "launching"),
                                          (-1, "launch", "answered")])
 
+    # A TRIAGE ENTRY (wavedrive.py's header; ludics#1552): cued under a halt with an id, never prepared or launched.
+    REASON = "main red at abc in test-x: t51 owns the fix"
+    HALT = "HALTED 2026-12-06T10:00:00Z id=H1 t42's merge turned main red\n"
+
+    def triage_queue(self) -> None:
+        """Ordinary entries above the triage entries, native and CLI, all otherwise due on far."""
+        self.queue({"task": "t53", "profile": "opus"}, {"task": "t50", "profile": "sol", "host": "far"},
+                   {"task": "t51", "profile": "sol", "host": "far", "tier": "D2", "triage": self.REASON,
+                    "triage_boxes": ["gpu-box", "far"]},
+                   {"task": "t54", "profile": "opus", "triage": "native red"})
+
+    def test_a_triage_entrys_cue_names_the_task_its_halt_reason_and_boxes_and_no_command(self) -> None:
+        self.triage_queue()
+        self.state = "RUNNING"
+        self.rc["halted"], self.out["halted"] = 1, self.HALT
+        with self.world():
+            out = self.once()[1]
+        cues = [f"t51 is due as the triage owner of halt H1: its triage reason {self.REASON!r}, its triage boxes gpu-box,far",
+                "t54 is due as the triage owner of halt H1: its triage reason 'native red'"]
+        self.assertEqual(self.attention(), cues, "one cue each, CLI and native, and nothing for the ordinary entries above them")
+        for cue in cues:
+            self.assertIn(f"DRIVE ATTENTION {cue[:3]} launch: {cue}", out)
+        self.assertEqual(self.ledger(), [(-1, "launch", "attention"), (-1, "launch", "attention")], "final: each told once")
+
+    def test_a_triage_entry_after_an_unknown_task_is_told_it_is_cued_and_is_cued_once_it_merges(self) -> None:
+        self.queue({"task": "t51", "profile": "sol", "host": "far", "after": ["t42"], "triage": self.REASON})
+        self.state = "RUNNING"
+        self.rows = []
+        self.rc["halted"], self.out["halted"] = 1, self.HALT
+        os.makedirs(os.path.join(self.wavedir, "logs"), exist_ok=True)
+        driver = wavedrive.Driver(self.cfg, wave.load_wave(self.path, "drive"))
+        with self.world():
+            out = captured(lambda: driver.round())[1]
+            self.assertIn("DRIVE ATTENTION t51 launch: the queued triage task waits only on after tasks with no row or queue entry: t42;"
+                          " check their names, or launch them when ready; it is cued when they merge, if a halt with an id still stands", out)
+            self.rows = [row("t42", state="merged #7")]
+            self.calls.clear()
+            out = captured(lambda: driver.round())[1]
+            self.assertIn(f"DRIVE ATTENTION t51 launch: t51 is due as the triage owner of halt H1: its triage reason {self.REASON!r}", out)
+            self.assertEqual(self.calls, [["halted"]], "cued: nothing prepared or launched")
+
+    def test_a_triage_entry_is_never_prepared_or_launched_and_ordinary_ones_resume_after_the_halt(self) -> None:
+        self.triage_queue()
+        self.state = "RUNNING"
+        self.rows = [row("t51", state="pending")]  # prepared by hand, its launch not made yet: still the coordinator's
+        self.manifest("t51", "far", B)
+        self.rc["halted"], self.out["halted"] = 1, self.HALT
+        with self.world():
+            self.once()
+            self.assertEqual(self.calls, [["halted"]], "the halt read alone: no gate read, no prep, no launch")
+            self.once()
+            self.assertEqual((self.calls, self.launched()), ([["halted"]], []), "a next tick under the halt: nothing again")
+            del self.rc["halted"], self.out["halted"]
+            out = self.once()[1]
+            self.assertIn("t53 is due: launch it (it waits on no task, launches not halted", out, "the ordinary native entry is cued")
+            self.assertEqual([c[1:4] for c in self.launched()], [["prep", self.path, "t50"], ["launch", self.path, "t50"]],
+                             "the ordinary CLI entry starts; the triage ones, told once, are final")
+        self.assertEqual(len(self.attention()), 3)
+
+    def test_a_triage_entry_waits_told_once_without_a_halt_it_can_name(self) -> None:
+        self.queue({"task": "t51", "profile": "sol", "host": "far", "triage": self.REASON},
+                   {"task": "t50", "profile": "sol", "host": "far"})
+        self.state = "RUNNING"
+        os.makedirs(os.path.join(self.wavedir, "logs"), exist_ok=True)
+        driver = wavedrive.Driver(self.cfg, wave.load_wave(self.path, "drive"))
+
+        def tick() -> str:
+            self.calls.clear()
+            return captured(lambda: driver.round())[1]
+
+        with self.world():
+            self.assertIn("DRIVE ATTENTION t51 launch: the queued triage entry waits: no halt stands;", tick())
+            self.assertEqual([c[3] for c in self.launched()], ["t50", "t50"], "the ordinary entry behind it goes on")
+            self.rows = [row("t50")]
+            self.assertEqual((tick(), self.launched()), ("", []), "told once per reason")
+            # An ordinary entry due above it is held by any halt, not the scan's end: the owner is still told why it waits.
+            self.queue({"task": "t52", "profile": "sol", "host": "far"}, {"task": "t51", "profile": "sol", "host": "far", "triage": self.REASON})
+            for line in ("HALTED 2026-12-06T10:00:00Z red at abc, a legacy marker\n",
+                         "HALTED: cannot read HALT on anchor; launches refused\n"):
+                self.rc["halted"], self.out["halted"] = 1, line
+                tick()
+                self.assertEqual(self.calls, [["halted"]], line)
+            self.assertEqual(len([a for a in self.attention() if "the standing halt has no id" in a]), 1)
+            self.rc["halted"] = 4
+            self.assertEqual((tick(), self.calls), ("", [["halted"]]), "a halted that did not answer ends the scan")
+            self.queue({"task": "t51", "profile": "sol", "host": "far", "triage": self.REASON})
+            driver = wavedrive.Driver(self.cfg, wave.load_wave(self.path, "drive"))
+            self.assertEqual(tick(), "", "...and tells a triage entry nothing: it is no halt, with an id or without")
+        self.assertEqual(len(self.attention()), 2, "non-final notices only")
+        self.assertEqual(self.ledger(), [(-1, "launch", "launching"), (-1, "launch", "answered")], "no line of t51's")
+
     def test_nothing_is_prepared_while_the_launch_gate_refuses_and_the_coordinator_is_told_once(self) -> None:
         self.queue({"task": "t50", "profile": "sol", "host": "far"})
         red = "BASE REFUSED: o/staging main: red at abc (base checker exit 1); dispatch blocked\n"
@@ -7418,7 +7509,8 @@ class Queue(DriveCase):
                                          ([{"task": "t50", "profile": "sol"}], None, "takes task, profile, host"),
                                          ([good, good], None, "is queued twice"), ([{**good, "task": "5x"}], None, "is no task id"),
                                          ([{**good, "profile": "opus"}], None, "is a native entry, which takes task and optionally"
-                                                                               " profile, after, tier, acceptance, stage: the driver prepares nothing for it"),
+                                                                               " profile, after, tier, acceptance, stage, triage, triage_boxes: the driver"
+                                                                               " prepares nothing for it"),
                                          ([{**good, "tier": "D4"}], None, "tier is one of D1, D1/D2, D2, D2/D3, D3, not 'D4'"),
                                          ([{**good, "tier": ""}], None, "tier is one of"),
                                          ([{**good, "tier": 2}], None, "its values are text"),
@@ -7430,7 +7522,19 @@ class Queue(DriveCase):
                                          ([{**good, "profile": "astra"}], None, "profile 'astra' is no profile of the wave file"),
                                          ([{**good, "host": "rog"}], None, "host 'rog' has no capacity"),
                                          ([{**good, "issue": "1", "source": "2"}], None, "names both an issue and a source"),
-                                         ([{**good, "after": "t42"}], None, "legs and after lists of text"),
+                                         ([{**good, "after": "t42"}], None, "legs, after and triage_boxes lists of text"),
+                                         # A TRIAGE ENTRY: prep's --triage reason, and its boxes only beside one.
+                                         ([{**good, "triage": " "}], None, "triage (the triage reason wave prep --triage takes) needs a"
+                                                                          " nonblank single line"),
+                                         ([{**good, "triage": "red\nred"}], None, "triage (the triage reason"),
+                                         ([{**good, "triage": True}], None, "its values are text"),
+                                         ([{**good, "triage_boxes": ["far"]}], None, "triage_boxes is a nonempty list of distinct box"
+                                                                                  " names, beside a triage reason only"),
+                                         ([{**good, "triage": "red", "triage_boxes": list[str]()}], None, "triage_boxes is a nonempty list"),
+                                         ([{**good, "triage": "red", "triage_boxes": ["far", "far"]}], None, "triage_boxes is a nonempty"),
+                                         ([{**good, "triage": "red", "triage_boxes": ["-x"]}], None, "triage_boxes is a nonempty"),
+                                         ([{**good, "triage": "red", "triage_boxes": "far"}], None, "triage_boxes lists of text"),
+                                         ([{"task": "t53", "profile": "opus", "triage_boxes": ["far"]}], None, "triage_boxes is a nonempty"),
                                          ([{**good, "after": ["42"]}], None, "after takes task ids"),
                                          ([{**good, "after": ["t50"]}], None, "comes after itself"),
                                          ([{**good, "task": "t49", "after": ["t50"]}, good], None, "is queued after a task that waits on it"),

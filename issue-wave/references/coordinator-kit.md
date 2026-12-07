@@ -56,8 +56,8 @@ A wave copies no brief text forward. The repository ships the reference template
 Nothing is shipped for a Claude CLI worker's own four parts, so such a wave writes them under
 `common/`. Native Codex uses managed foreground command sessions and messages its coordinator
 mid-turn. The shipped planning parts are not for it: under a Codex coordinator, pairing a Codex worker needs
-the user's tier-3 confirmation (issue-wave SKILL.md's pairing rule, *Planning mode, per issue*
-in its [Decision gate](../SKILL.md#decision-gate-before-launch-batched-fatigue-aware)); an approved paired wave
+the user's tier-3 confirmation (issue-wave SKILL.md's pairing rule,
+[*Planning mode, per issue*](../SKILL.md#planning-mode-per-issue)); an approved paired wave
 supplies its own planning parts.
 
 The template holds no project fact. It takes them from three places:
@@ -487,7 +487,8 @@ driver hands you as an attention line.
    (passed as `--acceptance measurement`, persisted in the prep manifest and board row, requiring a
    configured reviewer for the worker kind; any disagreement between `queue.json` and a pending
    prep manifest raises attention before launch or re-prep, and hand-back flags any merge lacking
-   head-bound measurement clearance). You may add tasks to the file while the driver runs. The driver keeps the
+   head-bound measurement clearance). Under a halt the others wait, and an entry carrying `"triage": "<reason>"`
+   is cued once as its triage owner, for you to prepare and launch (wavedrive.py's A TRIAGE ENTRY). You may add tasks to the file while the driver runs. The driver keeps the
    `wave.json` it started with. When the file's `wave`, `repository`, `issue_repository`, `checkout`,
    `agent_host` or `vars.MAIN`, or the profile a queued task names, no longer matches that copy, it prepares nothing
    for the task and writes one attention line naming each key with both values (one per edit, not one a task). Revert the edit, or

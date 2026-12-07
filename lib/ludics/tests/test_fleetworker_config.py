@@ -3,6 +3,8 @@
 import shlex
 import unittest
 
+# Run by path, the module still clears the caller's GIT_* through the package first (#1437, #1538).
+import ludics.tests  # pyright: ignore[reportUnusedImport]
 from ludics import cli
 from ludics.fleetworker.config import (
     DEFAULT_SLOTS,

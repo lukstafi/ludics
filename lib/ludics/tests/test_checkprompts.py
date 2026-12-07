@@ -13,6 +13,8 @@ import sys
 import tempfile
 import unittest
 
+# Run by path, the module still clears the caller's GIT_* through the package first (#1437, #1538).
+import ludics.tests  # pyright: ignore[reportUnusedImport]
 from ludics.checkprompts import __main__ as entry
 from ludics.checkprompts.bytes_view import awk_records, lat, records, u
 from ludics.checkprompts.cleanup import invocation_options, lex
@@ -410,37 +412,31 @@ class SectionRefsTest(unittest.TestCase):
 
     def test_sections(self) -> None:
         text = (
-            "# Top\n\n## Wave mode: regular or sprint\n\n- **Converge long reviews.** Text **mid**.\n"
-            "  **Wrapped line bold** is no lead.\n\n**Paragraph lead.** x\n\n1. **Numbered** y\n"
-            "\n**Wrapped\nlead.** opens no lead: its ** closes on another line\n"
-            "\n- **Unclosed lead\n\n- **Closed lead** z\n"
-            "- **Unclosed adjacent\n- **Adjacent closed** z\n"
-            "- **Unclosed before a heading\n### Next **detail**\n"
-            "- **Unclosed in a paragraph\n  that later sets **silent vs loud** in bold\n"
-            "```\n- **Fenced** z\n## Fenced heading\n```\n"
+            "# Top\n\n## Wave mode: regular or sprint\n\n### Converge long reviews.\n\nText **mid**.\n"
+            "#### Trailing blanks   \n"
+            "```\n## Fenced heading\n```\n"
         )
         self.assertEqual(
-            sectionrefs.sections(text),
-            {"Top", "Wave mode: regular or sprint", "Converge long reviews", "Paragraph lead", "Numbered", "Closed lead",
-             "Adjacent closed", "Next **detail**"},
+            sectionrefs.sections(text), {"Top", "Wave mode: regular or sprint", "Converge long reviews", "Trailing blanks"}
         )
-        # The first `**` after the opening one must close the lead, or the line opens none.
+        # Headings alone (#1525): a bold lead of any form, well-formed or broken, opens no section.
         for line in (
-            "- **Converge long reviews. ** A blank before the first pair.",
-            "- **Converge long reviews. Text **mid**.",
-            "- **Converge long reviews.\\** An escaped pair.",
-            "- **Converge long reviews. Use `**` here.",
-            "- ** Converge long reviews.** A blank after the opening pair.",
+            "- **Converge long reviews.** A bullet lead.",
+            "**Paragraph lead.** x",
+            "1. **Numbered** y",
+            "**Coordinator**: x",
+            "- **End of line**",
+            "- **Converge long reviews. ** A blank before the closing pair.",
             "- **Converge long reviews.**An automated reviewer: a closing pair run into a word.",
         ):
             with self.subTest(line=line):
-                self.assertEqual(sectionrefs.bold_leads(line + "\n"), set())
-        for line in ("- **Converge long reviews.** Closed.", "**Coordinator**: x", "1. **Numbered**, y", "- **End of line**"):
-            with self.subTest(line=line):
-                self.assertEqual(len(sectionrefs.bold_leads(line + "\n")), 1)
-        # A stale citation of the unclosed lead fails while the valid lead after it resolves.
-        self.assertFalse(sectionrefs.names_a_section("Unclosed adjacent", sectionrefs.sections(text)))
-        self.assertTrue(sectionrefs.names_a_section("Adjacent closed", sectionrefs.sections(text)))
+                self.assertEqual(sectionrefs.sections("# Top\n\n" + line + "\n"), {"Top"})
+        # The negative control: a citation of a bold lead that is not a heading is refused, and the
+        # same text as a heading resolves.
+        lead = "# Top\n\n- **Converge long reviews.** An automated reviewer keeps finding.\n"
+        self.assertFalse(sectionrefs.names_a_section("Converge long reviews", sectionrefs.sections(lead)))
+        heading = "# Top\n\n### Converge long reviews\n\nAn automated reviewer keeps finding.\n"
+        self.assertTrue(sectionrefs.names_a_section("Converge long reviews", sectionrefs.sections(heading)))
 
     def test_names_a_section(self) -> None:
         known = {"Wave mode: regular or sprint", "Intervene through the transport", "Supervise"}
@@ -472,8 +468,12 @@ class SectionRefsTest(unittest.TestCase):
         write("issue-wave/SKILL.md", "## Base gate\n")
         failed, out = check()
         self.assertEqual(failed, 1, out)  # c.md's unreadable span names the absent loop file: no obligation
-        self.assertIn("FAIL: lib/ludics/fleetworker/b.py: line 1: names *Gone* of issue-wave/SKILL.md, which opens no heading or bold lead there", out)
+        self.assertIn("FAIL: lib/ludics/fleetworker/b.py: line 1: names *Gone* of issue-wave/SKILL.md, which opens no heading there", out)
         write("issue-wave/SKILL.md", "## Base gate\n\n- **Gone, for good.** x\n")
+        failed, out = check()
+        self.assertEqual(failed, 1, out)  # a bold lead is no section (#1525): *Gone* is still refused
+        self.assertIn("FAIL: lib/ludics/fleetworker/b.py: line 1: names *Gone* of issue-wave/SKILL.md, which opens no heading there", out)
+        write("issue-wave/SKILL.md", "## Base gate\n\n### Gone, for good\n\nx\n")
         write("issue-wave/references/integration-loop.md", "### On a red at the tip\n")
         failed, out = check()
         self.assertEqual(failed, 1, out)  # ...and with the loop file present, it is refused
@@ -481,7 +481,7 @@ class SectionRefsTest(unittest.TestCase):
                       " an italic span that never closes in its paragraph", out)
         write("issue-wave/references/c.md", "")
         self.assertEqual(check(), (0, "ok: the 3 named-section references to issue-wave/SKILL.md and"
-                                      " issue-wave/references/integration-loop.md name their headings or bold leads\n"))
+                                      " issue-wave/references/integration-loop.md name their headings\n"))
         write("issue-wave/references/integration-loop.md", "### On a regression\n")
         write("issue-wave/references/.dotted.md", "x\n(integration-loop.md, *On a red*)\n")
         failed, out = check()

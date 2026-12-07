@@ -15,6 +15,8 @@ from collections.abc import Callable, Sequence
 from typing import Any
 from unittest import mock
 
+# Run by path, the module still clears the caller's GIT_* through the package first (#1437, #1538).
+import ludics.tests  # pyright: ignore[reportUnusedImport]
 from ludics import proc
 from ludics.prreview import jqsem as jq
 from ludics.prreview import branchtip, poll, rounds, state, status, threads

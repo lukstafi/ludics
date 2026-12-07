@@ -491,7 +491,7 @@ fleetworker/closeout.py
     lib/ludics/tests/test_fleetworker_closeout.py
 
 fleetworker/slot.py fleetworker/holders.py fleetworker/group.py fleetworker/slotrecord.py
-fleetworker/graces.py fleetworker/leg.py
+fleetworker/graces.py fleetworker/leg.py fleetworker/idleleg.py
     issue-wave/scripts/test-fleet-worker.sh "execution slot" "execution leg" tip-run
 
 fleetworker/farsideclose.py

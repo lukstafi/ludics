@@ -7,6 +7,9 @@
 # independently rediscovered this fix -- test-sync-routines.sh, test-fleet-worker.sh,
 # test-check-jq-shapes.sh -- each with its one resolution line removed, where the guard must find
 # what its author found by accident. A rule nobody has ever seen fire is a rule nobody can trust.
+# The scratch-git rule (#1538) gets the same three parts: a probe per shape with its control, a
+# scratch checkout per kind of file the sweep must find, and three files the hand sweeps fixed,
+# each with its clearing removed.
 #
 # Usage: test-check-scratch-dirs.sh   (exit 0 all pass, 1 otherwise)
 
@@ -1207,6 +1210,413 @@ echo "$TMP"
 EOF
 expect "a command-wrapped call is the same call" 1 "$REFUSAL" -- "$CS" "$TMP/bad_command_wrapper.sh"
 
+# --- the scratch-git rule (#1538) ------------------------------------------------------------
+# The second rule: a test file that names git clears git's repository-local variables first. Each
+# probe is a file the rule reads by its NAME (`test-*.sh`, `test-*.py`, a module under
+# `ludics/tests/`), each refusal beside the shape that passes, so neither a rule that cannot fire
+# nor one that fires on everything gets through. A shell clearing counts only in its exact shape
+# among the file's opening statements; a Python one only as a top-level statement of the parsed
+# module (the header states both allowlists).
+
+GIT_CLEAN="every test that runs git clears git's local variables first"
+GIT_REFUSAL='with no clearing'
+NOT_COUNTED='this clearing does not count'
+UNIT_REFUSAL='with no top-level `import ludics.tests` above this statement'
+HOUSE_UNSET='unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY $(git rev-parse --local-env-vars)'
+
+# gprobe DIR NAME: writes $TMP/git/DIR/NAME from stdin (DIR may be nested, `x/ludics/tests`).
+gprobe() {
+  mkdir -p "$TMP/git/$1"
+  cat >"$TMP/git/$1/$2"
+}
+
+gprobe sh_bare test-bare.sh <<'EOF'
+R=$TMPDIR/repo
+git init -q "$R"
+EOF
+expect "a shell test running git init with no clearing is refused" 1 "test-bare.sh:2: this test runs git" -- \
+  "$CS" "$TMP/git/sh_bare/test-bare.sh"
+
+gprobe sh_house test-house.sh <<'EOF'
+#!/usr/bin/env bash
+# A comment naming git init is not a git command.
+
+set -euo pipefail
+{
+unset GITHUB_ACTIONS
+# shellcheck disable=SC2046
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY $(git rev-parse --local-env-vars)
+R=$TMPDIR/repo
+cat >"$TMPDIR/fixture.sh" <<-FIX
+	git init -q "$TMPDIR/other"
+	FIX
+git init -q "$R"
+git -C "$R" clone -q "$R" "$R.2"
+}
+EOF
+expect "the house unset among the opening statements passes" 0 "$GIT_CLEAN (1 test file(s))" -- \
+  "$CS" "$TMP/git/sh_house/test-house.sh"
+
+gprobe sh_below test-below.sh <<'EOF'
+git init -q "$TMPDIR/repo"
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY $(git rev-parse --local-env-vars)
+EOF
+expect "a clearing below the first git is refused at that git" 1 "test-below.sh:1: this test runs git" -- \
+  "$CS" "$TMP/git/sh_below/test-below.sh"
+
+# Past the opening statements, the exact line counts for nothing: a command, a function, a
+# subshell, a branch or a heredoc above it may mean it never runs in this shell, or runs late.
+# One probe per thing that ends the opening statements, the clearing line itself unchanged.
+late=0
+for opener in 'HERE=$(pwd)' 'setup() {' '(' 'if true; then' 'cat >"$TMPDIR/f.sh" <<EOF2'; do
+  late=$((late + 1))
+  printf '%s\n%s\n%s\n' "$opener" "$HOUSE_UNSET" 'git init -q "$TMPDIR/repo"' |
+    gprobe "sh_late$late" test-late.sh
+  expect "a clearing below \`$opener\` does not count" 1 "test-late.sh:2: $NOT_COUNTED" -- \
+    "$CS" "$TMP/git/sh_late$late/test-late.sh"
+done
+
+# Not the exact line: the substitution commented out, `unset -f` (functions), the substitution
+# quoted into one name, a trailing word, an indent. Each is refused as the clearing it is not.
+odd=0
+for line in 'unset TMP # $(git rev-parse --local-env-vars)' \
+  'unset -f $(git rev-parse --local-env-vars)' \
+  'unset "$(git rev-parse --local-env-vars)"' \
+  'unset $(git rev-parse --local-env-vars) || true' \
+  '  unset $(git rev-parse --local-env-vars)'; do
+  odd=$((odd + 1))
+  printf '%s\n%s\n' "$line" 'git init -q "$TMPDIR/repo"' | gprobe "sh_odd$odd" test-odd.sh
+  expect "\`$line\` is not a clearing" 1 "test-odd.sh:1: $NOT_COUNTED" -- "$CS" "$TMP/git/sh_odd$odd/test-odd.sh"
+done
+printf '%s\n%s\n' 'unset $(git rev-parse --local-env-vars)' 'git init -q "$TMPDIR/repo"' | gprobe sh_bare_unset test-odd.sh
+expect "...while the bare house substitution, unset on its own, is one" 0 "$GIT_CLEAN" -- \
+  "$CS" "$TMP/git/sh_bare_unset/test-odd.sh"
+
+# A brace group closed piped or backgrounded is a subshell: its clearing never reaches the file's
+# shell (Codex review). The control closes the same group bare, and a redirected inner group
+# (test-sync-routines.sh's `} > file`) is no subshell.
+for foot in '} | tee "$TMPDIR/log"' '} &' '  } | cat'; do
+  printf '%s\n' '{' "$HOUSE_UNSET" 'git init -q "$TMPDIR/repo"' "$foot" | gprobe "sh_foot$((${#foot}))" test-foot.sh
+  expect "a group closed with \`$foot\` does not clear this shell" 1 "test-foot.sh:4: this brace group closes piped or backgrounded" -- \
+    "$CS" "$TMP/git/sh_foot$((${#foot}))/test-foot.sh"
+done
+printf '%s\n' '{' "$HOUSE_UNSET" 'f() {' 'echo x' '} > "$TMPDIR/out"' 'git init -q "$TMPDIR/repo"' '}' |
+  gprobe sh_foot_ok test-foot.sh
+expect "...while a bare closing brace, and a redirected inner group, keep the clearing" 0 "$GIT_CLEAN" -- \
+  "$CS" "$TMP/git/sh_foot_ok/test-foot.sh"
+
+# The named-only spelling of the sweep that missed the rest of the list (#1426): only the
+# substitution is git's own answer, so a hand list is not a clearing.
+gprobe sh_named test-named.sh <<'EOF'
+unset GIT_DIR GIT_INDEX_FILE
+git init -q "$TMPDIR/repo"
+EOF
+expect "a hand-named unset without --local-env-vars is not a clearing" 1 "test-named.sh:2: this test runs git" -- \
+  "$CS" "$TMP/git/sh_named/test-named.sh"
+
+# test-run-against-base.sh's shape: git reached through a wrapper. The wrapper's definition names
+# git, so it is the trigger; a rule keyed on `git init` alone would read this file as gitless.
+gprobe sh_wrapper test-wrapper.sh <<'EOF'
+g() { git -c user.name=t "$@"; }
+g init -q "$TMPDIR/repo"
+EOF
+expect "a git wrapper is caught at its definition" 1 "test-wrapper.sh:1: this test runs git" -- \
+  "$CS" "$TMP/git/sh_wrapper/test-wrapper.sh"
+
+gprobe sh_heredoc test-heredoc.sh <<'EOF'
+cat >"$TMPDIR/fixture.sh" <<'FIX'
+git init -q "$TMPDIR/repo"
+FIX
+EOF
+expect "a git command in a heredoc fixture counts: the fixture runs in this environment" 1 \
+  "test-heredoc.sh:2: this test runs git" -- "$CS" "$TMP/git/sh_heredoc/test-heredoc.sh"
+
+gprobe sh_words test-words.sh <<'EOF'
+# git init in a comment, and below, words that only contain the letters.
+echo "$ROOT/.git" github.com git-annotation gitdir
+EOF
+expect "git in a comment, .git, github, git-x and gitdir are not git commands" 0 "$GIT_CLEAN" -- \
+  "$CS" "$TMP/git/sh_words/test-words.sh"
+
+# The pr-review suites' shape: the clearing lives in a helper sourced from this file's own
+# directory, and the helper clears among ITS opening statements.
+# A whole group, as bash must parse it before running its first line (confirm review).
+gprobe sh_helper test-x-lib.sh <<'EOF'
+{
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY $(git rev-parse --local-env-vars)
+HELPER_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
+}
+EOF
+# Written with printf, not a heredoc: check-parse-guards.sh reads a column-0 `source` of a
+# test-*-lib.sh in this file as this suite sourcing a library inside its brace group.
+printf '%s\n' 'set -euo pipefail' 'SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd -P)' \
+  'source "$SCRIPT_DIR/test-x-lib.sh"' 'git init -q "$TMPDIR/repo"' | gprobe sh_helper test-uses-lib.sh
+expect "a helper sourced from this file's own directory that clears passes" 0 "$GIT_CLEAN" -- \
+  "$CS" "$TMP/git/sh_helper/test-uses-lib.sh"
+
+# Every other way to name, reach or run that same clearing helper is refused: a path with no `$`,
+# a single-quoted one, a pipeline (a subshell), a trailing word, a directory variable that is not
+# this file's own (suffixed, or reassigned in between), and a helper in a parent directory.
+ho=0
+for case_ in 'source SCRIPT_DIR/test-x-lib.sh' "source '\$SCRIPT_DIR/test-x-lib.sh'" \
+  'source "$SCRIPT_DIR/test-x-lib.sh" | cat' 'source "$SCRIPT_DIR/test-x-lib.sh" || exit 1' \
+  'SCRIPT_DIR=$OTHER' 'unset SCRIPT_DIR' 'D=$(cd "$(dirname "$0")" && pwd -P)/elsewhere'; do
+  ho=$((ho + 1))
+  d="$TMP/git/sh_helper_odd$ho"
+  mkdir -p "$d"
+  cp "$TMP/git/sh_helper/test-x-lib.sh" "$d/test-x-lib.sh"
+  case "$case_" in
+  source*) printf '%s\n%s\n%s\n' 'SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd -P)' "$case_" 'git init -q "$TMPDIR/repo"' ;;
+  D=*) printf '%s\n%s\n%s\n' "$case_" 'source "$D/test-x-lib.sh"' 'git init -q "$TMPDIR/repo"' ;;
+  *) printf '%s\n%s\n%s\n%s\n' 'SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd -P)' "$case_" \
+    'source "$SCRIPT_DIR/test-x-lib.sh"' 'git init -q "$TMPDIR/repo"' ;;
+  esac >"$d/test-uses-lib.sh"
+  expect "\`$case_\` credits no helper" 1 "$GIT_REFUSAL" -- "$CS" "$d/test-uses-lib.sh"
+done
+
+# A sourced helper that credits nothing ran unjudged code, which may move the directory variable
+# a later source names: it ends the opening statements (Codex review). Here setup.sh moves D,
+# and bash sources /elsewhere's clear.sh, not the clearing one beside the file.
+d="$TMP/git/sh_helper_moved"
+mkdir -p "$d"
+cp "$TMP/git/sh_helper/test-x-lib.sh" "$d/clear.sh"
+printf '%s\n' 'D=/elsewhere' >"$d/setup.sh"
+printf '%s\n' 'D=$(cd "$(dirname "$0")" && pwd -P)' 'source "$D/setup.sh"' 'source "$D/clear.sh"' \
+  'git init -q "$TMPDIR/repo"' >"$d/test-moved.sh"
+expect "a helper source that credits nothing ends the opening statements" 1 "test-moved.sh:4: this test runs git" -- \
+  "$CS" "$d/test-moved.sh"
+
+# A helper's clearing counts on the helper's own terms: in its heredoc, below a `return`, or
+# below its own git, it is no clearing, and the suite sourcing it is refused naming it.
+hb=0
+for body in "cat >/dev/null <<'X'@$HOUSE_UNSET@X" "return 0@$HOUSE_UNSET" "{@$HOUSE_UNSET@} | cat" \
+  "{@$HOUSE_UNSET@ } | cat" \
+  "git init -q \"\$TMPDIR/early\"@$HOUSE_UNSET" "helper() { :; }"; do
+  hb=$((hb + 1))
+  d="$TMP/git/sh_helper_bad$hb"
+  mkdir -p "$d"
+  printf '%s\n' "$body" | tr '@' '\n' >"$d/test-x-lib.sh"
+  printf '%s\n%s\n%s\n' 'SCRIPT_DIR=$(CDPATH= cd "$(dirname "$0")" && pwd -P)' \
+    'source "${SCRIPT_DIR}/test-x-lib.sh"' 'git init -q "$TMPDIR/repo"' >"$d/test-uses-lib.sh"
+  expect "a helper whose clearing is not among its opening statements credits nothing (${body%%@*})" 1 \
+    "or make the sourced test-x-lib.sh carry it among its own opening statements" -- "$CS" "$d/test-uses-lib.sh"
+done
+
+# The boundary: a file not named test-* is the mktemp rule's alone (install-linux.sh's clone runs
+# in the user's environment by design).
+gprobe sh_unnamed stage.sh <<'EOF'
+git init -q "$TMPDIR/repo"
+EOF
+expect "a shell file not named test-* is outside the scratch-git rule" 0 "$GIT_CLEAN (0 test file(s))" -- \
+  "$CS" "$TMP/git/sh_unnamed/stage.sh"
+
+# --- Python tests outside the package: the house loop, as a top-level statement, or a refusal.
+gprobe py_bare test-bare.py <<'EOF'
+"""A docstring that mentions git init is not a call."""
+import subprocess
+subprocess.run(["git", "init", "-q", "repo"], check=True)
+EOF
+expect "a Python test running git with no clearing is refused" 1 "test-bare.py:3: this test runs git" -- \
+  "$CS" "$TMP/git/py_bare/test-bare.py"
+
+gprobe py_house test-house.py <<'EOF'
+"""A docstring that mentions git init is not a call."""
+import os
+import subprocess
+
+# A comment: subprocess.run(["git", "init"]).
+for _name in subprocess.run(["git", "rev-parse", "--local-env-vars"], check=True,
+                            capture_output=True, text=True).stdout.split():
+    os.environ.pop(_name, None)
+
+subprocess.run(["git", "init", "-q", "repo"], check=True)
+GIT = "/usr/bin/git"
+EOF
+expect "the house loop above the first git passes" 0 "$GIT_CLEAN (1 test file(s))" -- \
+  "$CS" "$TMP/git/py_house/test-house.py"
+
+# Any loop but the house one is no clearing: one that pops nothing, prints the pop, iterates the
+# probe's characters (`.stdout`), guards the pop, or carries the flag only in a comment over an
+# empty list -- each is refused at its own `git` string, or at the run below it.
+pl=0
+for loop in 'for _name in subprocess.run(["git", "rev-parse", "--local-env-vars"], check=True, capture_output=True, text=True).stdout.split():|    print(_name)' \
+  'for _name in subprocess.run(["git", "rev-parse", "--local-env-vars"], check=True, capture_output=True, text=True).stdout.split():|    print("os.environ.pop(_name, None)")' \
+  'for _name in subprocess.run(["git", "rev-parse", "--local-env-vars"], check=True, capture_output=True, text=True).stdout:|    os.environ.pop(_name, None)' \
+  'for _name in subprocess.run(["git", "rev-parse", "--local-env-vars"], check=True, capture_output=True, text=True).stdout.split():|    if False:|        os.environ.pop(_name, None)' \
+  'for _name in []:  # --local-env-vars|    os.environ.pop(_name, None)'; do
+  pl=$((pl + 1))
+  { printf '%s\n' 'import os, subprocess'; printf '%s\n' "$loop" | tr '|' '\n'
+    printf '%s\n' 'subprocess.run(["git", "init", "-q", "repo"], check=True)'; } | gprobe "py_loop$pl" test-loop.py
+  expect "a loop that is not the house one is no clearing ($pl)" 1 "$GIT_REFUSAL" -- "$CS" "$TMP/git/py_loop$pl/test-loop.py"
+done
+
+gprobe py_fixture test-fixture.py <<'EOF'
+import os
+import subprocess
+FIXTURE = """
+for _name in subprocess.run(["git", "rev-parse", "--local-env-vars"], check=True,
+                            capture_output=True, text=True).stdout.split():
+    os.environ.pop(_name, None)
+"""
+subprocess.run(["git", "init", "-q", "repo"], check=True)
+EOF
+expect "a clearing loop inside a string is text, not a clearing" 1 \
+  "test-fixture.py:8: this test runs git" -- "$CS" "$TMP/git/py_fixture/test-fixture.py"
+
+gprobe py_shell test-shell.py <<'EOF'
+import subprocess
+subprocess.run('git init -q repo', shell=True, check=True)
+EOF
+expect "a shell command string starting with git is a trigger" 1 "test-shell.py:2: this test runs git" -- \
+  "$CS" "$TMP/git/py_shell/test-shell.py"
+
+gprobe py_path test-path.py <<'EOF'
+import subprocess
+subprocess.run(["/usr/bin/git", "init", "-q", "repo"], check=True)
+EOF
+expect "a path ending in /git is a trigger" 1 "test-path.py:2: this test runs git" -- \
+  "$CS" "$TMP/git/py_path/test-path.py"
+
+gprobe py_broken test-broken.py <<'EOF'
+import subprocess
+    capture_output=True).stdout.split():
+EOF
+expect "a Python test that does not parse is refused, not passed" 1 "does not parse as Python" -- \
+  "$CS" "$TMP/git/py_broken/test-broken.py"
+
+# --- unit modules under ludics/tests: runnable by path means importing the package first.
+gprobe unit_bare/ludics/tests test_bare.py <<'EOF'
+"""Docstring: before unittest.main() runs, nothing here is a trigger."""
+import unittest
+from ludics import cli
+
+
+if __name__ == "__main__":
+    unittest.main()
+EOF
+expect "a runnable unit module without import ludics.tests is refused at its guard" 1 \
+  "test_bare.py:6: a unit module runnable by path $UNIT_REFUSAL" -- \
+  "$CS" "$TMP/git/unit_bare/ludics/tests/test_bare.py"
+
+gprobe unit_house/ludics/tests test_house.py <<'EOF'
+import unittest
+
+import ludics.tests  # pyright: ignore[reportUnusedImport]
+from ludics import cli
+
+
+if __name__ == "__main__":
+    unittest.main()
+EOF
+expect "a runnable unit module importing ludics.tests passes" 0 "$GIT_CLEAN (1 test file(s))" -- \
+  "$CS" "$TMP/git/unit_house/ludics/tests/test_house.py"
+
+# Parsed by the interpreter scripts/py picks (>= 3.12), not a bare python3 that may be 3.9: a
+# 3.12 `type` statement is a module like any other here (Codex review).
+gprobe unit_modern/ludics/tests test_modern.py <<'EOF'
+import unittest
+
+import ludics.tests
+
+type Pair = tuple[int, int]
+
+if __name__ == "__main__":
+    unittest.main()
+EOF
+expect "a module using Python 3.12 syntax is parsed, not refused" 0 "$GIT_CLEAN" -- \
+  "$CS" "$TMP/git/unit_modern/ludics/tests/test_modern.py"
+
+gprobe unit_from/ludics/tests test_from.py <<'EOF'
+import unittest
+from ludics.tests.fake import FakeTool
+
+
+if '__main__' == __name__:
+    unittest.main()
+EOF
+expect "a from-import of a ludics.tests module imports the package too" 0 "$GIT_CLEAN" -- \
+  "$CS" "$TMP/git/unit_from/ludics/tests/test_from.py"
+
+# test_tests_package.py's shape: a fixture module written from a string. Its import is text, and
+# the module run by path has still not imported its package -- whatever quotes a comment holds.
+gprobe unit_fixture/ludics/tests test_fixture.py <<'EOF'
+import unittest
+
+# a comment with """ in it
+FIXTURE = '''
+import ludics.tests
+'''
+SECOND = """
+from ludics.tests.fake import FakeTool
+"""
+
+if __name__ == "__main__":
+    unittest.main()
+EOF
+expect "an import inside a string fixture is not the module's own" 1 \
+  "test_fixture.py:11: a unit module runnable by path" -- "$CS" "$TMP/git/unit_fixture/ludics/tests/test_fixture.py"
+
+gprobe unit_compact/ludics/tests test_compact.py <<'EOF'
+import unittest
+if(__name__ == "__main__"): unittest.main()
+import ludics.tests
+EOF
+expect "a compact one-line guard is a guard" 1 "test_compact.py:2: a unit module runnable by path" -- \
+  "$CS" "$TMP/git/unit_compact/ludics/tests/test_compact.py"
+
+gprobe unit_main_only/ludics/tests test_main_only.py <<'EOF'
+import unittest
+
+def run():
+    unittest.main()
+EOF
+expect "a unittest.main( call alone makes a module runnable" 1 \
+  "test_main_only.py:3: a unit module runnable by path" -- \
+  "$CS" "$TMP/git/unit_main_only/ludics/tests/test_main_only.py"
+
+gprobe unit_helper/ludics/tests fake_helper.py <<'EOF'
+import subprocess
+subprocess.run(["git", "init", "-q", "repo"], check=True)
+EOF
+expect "a package module with no guard is imported through the package and passes" 0 "$GIT_CLEAN" -- \
+  "$CS" "$TMP/git/unit_helper/ludics/tests/fake_helper.py"
+
+# --- the kind follows the file, not the spelling of its path.
+expect "a unit module named from inside its directory is still a unit module" 1 \
+  "test_bare.py:6: a unit module runnable by path" -- \
+  bash -c 'cd "$1" && "$2" test_bare.py' _ "$TMP/git/unit_bare/ludics/tests" "$CS"
+gprobe spell/ludics/tests placeholder.py </dev/null
+gprobe spell test-spell.py <<'EOF'
+import subprocess
+subprocess.run(["git", "init", "-q", "repo"], check=True)
+EOF
+expect "a Python test named through ludics/tests/.. is judged as the Python test it is" 1 \
+  "this test runs git" -- "$CS" "$TMP/git/spell/ludics/tests/../../test-spell.py"
+
+# An ANCESTOR named ludics/tests decides nothing: with TMPDIR inside the checkout, this suite's
+# own scratch files sit below lib/ludics/tests, and a test file there must still get its rule
+# (confirm review: such a shell test reached only the mktemp rule, a Python one a usage error).
+gprobe anc/ludics/tests/fixtures test-anc.sh <<'EOF'
+git init -q "$TMPDIR/repo"
+EOF
+expect "a shell test below an ancestor named ludics/tests is still a shell test" 1 \
+  "test-anc.sh:1: this test runs git" -- "$CS" "$TMP/git/anc/ludics/tests/fixtures/test-anc.sh"
+gprobe anc/ludics/tests/fixtures test-anc.py <<'EOF'
+import subprocess
+subprocess.run(["git", "init", "-q", "repo"], check=True)
+EOF
+expect "a Python test below an ancestor named ludics/tests is still a Python test" 1 \
+  "test-anc.py:2: this test runs git" -- "$CS" "$TMP/git/anc/ludics/tests/fixtures/test-anc.py"
+expect "...and the whole suite's probes, under a TMPDIR inside lib/ludics/tests, keep their rules" 1 \
+  "test-bare.sh:2: this test runs git" -- \
+  env TMPDIR="$TMP/git/anc/ludics/tests" bash -c 'mkdir -p "$TMPDIR/x" && cp "$1" "$TMPDIR/x/test-bare.sh" && "$2" "$TMPDIR/x/test-bare.sh"' _ "$TMP/git/sh_bare/test-bare.sh" "$CS"
+
+gprobe py_none helper.py <<'EOF'
+import subprocess
+EOF
+expect "a .py file no rule reads is a usage error, not a pass" 2 'no rule reads' -- \
+  "$CS" "$TMP/git/py_none/helper.py"
+
 # --- the default sweep's scope --------------------------------------------------------------
 # With no arguments the guard reads every `*/scripts/*.sh` and `scripts/*.sh` in its checkout.
 # Exercised against scratch checkouts: what has to be pinned is that a file in a scripts
@@ -1222,6 +1632,7 @@ scratch_tree() {
   cp "$CS" "$d/scripts/check-scratch-dirs.sh"
   cp "$HERE/test-check-scratch-dirs.sh" "$d/scripts/test-check-scratch-dirs.sh"
   cp "$HERE/gh-annotation.sh" "$d/scripts/gh-annotation.sh"
+  cp "$HERE/py" "$d/scripts/py" # the scratch-git rule parses Python through it
   chmod +x "$d/scripts/check-scratch-dirs.sh"
   cat >"$d/ship-pr/scripts/pr-review.sh" <<'PRE'
 SNAP=$(mktemp -d "${TMPDIR:-/tmp}/pr-review.XXXXXX") || exit 1
@@ -1252,6 +1663,36 @@ echo "$work"
 EOF
 expect "a second scripts directory that resolves its scratch dir passes the default sweep" 0 \
   "$CLEAN" -- "$TMP/sweep_second_dir_ok/scripts/check-scratch-dirs.sh"
+
+# The scratch-git rule's sweep (#1538): a test file in a scripts directory nobody has written yet,
+# a Python test beside it and a unit module in the package are each read with no line here. The
+# scratch tree itself passes (its copy of this suite clears), which is the control: the tree
+# above with nothing added passed the same sweep.
+expect "the scratch-git sweep reads the tree's own suite and passes it" 0 "$GIT_CLEAN (1 test file(s))" -- \
+  "$TMP/sweep_second_dir_ok/scripts/check-scratch-dirs.sh"
+scratch_tree sweep_git_sh
+in_tree sweep_git_sh other-skill/scripts/test-new.sh <<'EOF'
+git init -q "$TMPDIR/repo"
+EOF
+expect "a new shell test that runs git uncleared is refused by the default sweep" 1 \
+  "::error file=other-skill/scripts/test-new.sh,line=1::" -- "$TMP/sweep_git_sh/scripts/check-scratch-dirs.sh"
+scratch_tree sweep_git_py
+in_tree sweep_git_py ship-pr/hooks/test-new.py <<'EOF'
+import subprocess
+subprocess.run(["git", "init", "-q", "repo"], check=True)
+EOF
+expect "a new Python test in the hooks that runs git uncleared is refused by the default sweep" 1 \
+  "::error file=ship-pr/hooks/test-new.py,line=2::" -- "$TMP/sweep_git_py/scripts/check-scratch-dirs.sh"
+scratch_tree sweep_git_unit
+in_tree sweep_git_unit lib/ludics/tests/test_new.py <<'EOF'
+import unittest
+
+
+if __name__ == "__main__":
+    unittest.main()
+EOF
+expect "a new unit module runnable by path without the package import is refused by the default sweep" 1 \
+  "::error file=lib/ludics/tests/test_new.py,line=4::" -- "$TMP/sweep_git_unit/scripts/check-scratch-dirs.sh"
 
 # Round 4: the hooks are in the lint job's file list, so they are in this sweep's. The first
 # `mktemp -d` added to one of them must not need a line here to be judged.
@@ -1399,6 +1840,40 @@ witness() {
 witness scripts/test-sync-routines.sh test-sync-routines.sh
 witness issue-wave/scripts/test-fleet-worker.sh test-fleet-worker.sh
 witness scripts/test-check-jq-shapes.sh test-check-jq-shapes.sh
+
+# The scratch-git rule's witnesses (#1538): three files the two hand sweeps fixed (#1426, #1437),
+# each with its clearing removed and nothing else, refused; and as they stand, passing. A copy is
+# judged by its name, so each keeps its basename (and a unit module its `ludics/tests/` parent).
+git_witness() {
+  local rel="$1" drop="$2" dst="$TMP/git-witness/$3"
+  if [ ! -f "$ROOT/$rel" ]; then
+    ko "the scratch-git witness $rel is not in this checkout"
+    return
+  fi
+  mkdir -p "$(dirname "$dst")"
+  sed -e "$drop" "$ROOT/$rel" >"$dst"
+  if [ "$(wc -l <"$dst")" -eq "$(wc -l <"$ROOT/$rel")" ]; then
+    ko "$rel: no clearing line was removed, so this witness proves nothing"
+    return
+  fi
+  # A Python copy must still BE Python, or its refusal is the parse failure and proves nothing.
+  case "$dst" in
+  *.py)
+    if ! python3 -I -c 'import ast, sys; ast.parse(open(sys.argv[1], encoding="utf-8").read())' "$dst"; then
+      ko "$rel: the copy with its clearing removed does not parse, so this witness proves nothing"
+      return
+    fi
+    ;;
+  esac
+  expect "$rel is refused with its clearing removed" 1 "$4" -- "$CS" "$dst"
+  expect "...and passes with it" 0 "$GIT_CLEAN" -- "$CS" "$ROOT/$rel"
+}
+git_witness scripts/test-sync-routines.sh '/^unset .*--local-env-vars/d' sh/test-sync-routines.sh \
+  'this test runs git (this is its first line naming it)'
+git_witness scripts/test-install-linux.py '/^for _name in .*--local-env-vars/,/os\.environ\.pop/d' \
+  py/test-install-linux.py 'this test runs git (this is its first string naming it)'
+git_witness lib/ludics/tests/test_checkbidi.py '/^import ludics\.tests/d' unit/ludics/tests/test_checkbidi.py \
+  "$UNIT_REFUSAL"
 
 echo
 echo "$pass passed, $fail failed"

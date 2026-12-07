@@ -502,7 +502,7 @@ CLI_OPTIONS: Mapping[str, OptionSpec] = MappingProxyType({
 })
 # Direct CLI flags taking a required value in the next argv entry (derived from CLI_OPTIONS).
 REQUIRED_VALUE_FLAGS = frozenset(flag for flag, spec in CLI_OPTIONS.items() if spec.takes_value)
-DISPATCHED = ("launching", "running", "uncertain")
+DISPATCHED = execution.DISPATCHED
 HEX = re.compile(r"[0-9a-fA-F]{7,}")
 OBJECT_ID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 REMOTE = re.compile(r"[A-Za-z0-9._-]+")

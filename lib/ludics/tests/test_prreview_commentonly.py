@@ -3,6 +3,8 @@ within its fail-closed allowlist of languages and forms."""
 
 import unittest
 
+# Run by path, the module still clears the caller's GIT_* through the package first (#1437, #1538).
+import ludics.tests  # pyright: ignore[reportUnusedImport]
 from ludics.prreview.commentonly import code_of, language, same_code
 
 

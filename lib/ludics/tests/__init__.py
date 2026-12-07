@@ -5,8 +5,9 @@ forward. It would outrank each fixture's ``SHIP_PR_STATE_DIR`` under an actual m
 mix their histories. Also discarded: git's repository-local variables (``GIT_DIR``,
 ``GIT_INDEX_FILE`` ..., ``GIT_LOCAL_ENV``), which a git hook or ``git rebase --exec`` exports and
 which would send every scratch repository's ``git init``/``add`` into the caller's repository and
-index (#1437); ``test_tests_package`` pins both. Cases probing either set it themselves; other
-environment is untouched.
+index (#1437); ``test_tests_package`` pins both, and ``scripts/check-scratch-dirs.sh`` refuses a
+module runnable by path that does not import this package above its guard (#1538). Cases
+probing either set it themselves; other environment is untouched.
 
 Importing this package arms a watchdog: once ``LUDICS_TEST_WATCHDOG`` seconds (default 600) have
 passed, faulthandler prints every thread's stack to stderr and exits the process with status 1.

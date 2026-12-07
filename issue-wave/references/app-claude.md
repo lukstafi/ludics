@@ -62,7 +62,7 @@ reconnected within about 2 s, and the end-of-turn note arrived. The Mac sleeping
 
    A replacement worker takes over the old worker's worktree, where the topic branch is
    already checked out. Start it only after the old writer is proven stopped as SKILL.md's
-   *Intervene* bullet requires. That means its session process, which archiving stops, every
+   *Intervene* section requires. That means its session process, which archiving stops, every
    child of it such as a `bg-run.sh` run, and its reservations. Pass `cwd`: the old `worktreePath` and `use_worktree: false`, which the
    schema defines as that folder as it is. Its brief names the topic branch, commits and PR
    where they exist. If the inherited worktree is still on the app's branch, the replacement
@@ -136,7 +136,7 @@ no new transcript activity, may be on a prompt. Tell the user which session to o
 ## Intervention and close-out
 
 Correct, nudge or request the hand-back with `SendMessage` to the worker's id, and observe the
-response. Escalation is SKILL.md's *Intervene* bullet. `archive_session` stopped the pilot's
+response. Escalation is SKILL.md's *Intervene* section. `archive_session` stopped the pilot's
 process, and no `ccd-cli` process for it remained on the box. That tool needs the user's
 explicit agreement for each session, so ask in a batch at close-out, or before a takeover that
 needs the old writer stopped.
