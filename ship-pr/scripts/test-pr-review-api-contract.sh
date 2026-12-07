@@ -587,9 +587,9 @@ ok    every check run filter=all has that filter=latest lacks (1, with 0 created
 ok    every run row carries a numeric check_suite_id (the join to a check run's check_suite.id)
 ok    every github-actions check run of the tip's newest 10 runs is named after a job of ITS run (the advisory deny-list matches JOB names), on 2 check runs
 ok    the actions/runs read the sample is drawn from is workflow_runs[]
-ok    every row of that read carries the fields the sample is selected and joined on: string status, conclusion (present), a numeric id and check_suite_id, and a 40-hex head_sha
+ok    every row of that read carries the fields the sample is selected and joined on: a status in the known vocabulary, conclusion (present, null or in the vocabulary), an id and check_suite_id the sample's guard accepts, and a 40-hex head_sha
 ok    the green run's head's check-runs read is check_runs[] too
-ok    every check run on that head carries the fields the sample is selected on: a numeric id and check_suite.id, a string app.slug, and conclusion (present)
+ok    every check run on that head carries the fields the sample is selected on: an id and check_suite.id the guard accepts, a string app.slug, and conclusion (present, null or in the vocabulary)
 ok    a green Actions job's check-run html_url is https://github.com/<owner/name>/actions/runs/<run>/job/<job>, its run the one the check belongs to (images.job_of_url; jobsteps.py and the cancellation notice read the same ids off it) (check run 503, run 203)
 ok    the job-log read under Range: bytes=0-4095 answers at most 4096 bytes (images.py reads the head only: a whole log can be megabytes, and gh withholds one whose colour it reaches)
 ok    the log head's ##[group]Runner Image group, in its first 4096 bytes, holds an Image: line the gate parses (images.image_of_log, the NEW IMAGE line's read) (job 503: ubuntu-26.04)
@@ -970,13 +970,46 @@ test_a_sample_check_run_without_its_suite_id_moves_the_check_row_claim() {
   world_healthy
   doctor "repos/$REPO/commits/$HS/check-runs?filter=latest&per_page=100" '.check_runs[0] |= del(.check_suite)'
   moves_alone "every check run on that head carries the fields the sample is selected on" \
-    "skip  $SAMPLE_CLAIMS — run 203's suite has no github-actions check run"
+    "skip  $SAMPLE_CLAIMS — its input is not usable"
 }
 test_a_sample_check_run_without_its_app_slug_moves_the_check_row_claim() {
   world_healthy
   doctor "repos/$REPO/commits/$HS/check-runs?filter=latest&per_page=100" '.check_runs[0] |= del(.app)'
   moves_alone "every check run on that head carries the fields the sample is selected on" \
-    "skip  $SAMPLE_CLAIMS — run 203's suite has no github-actions check run"
+    "skip  $SAMPLE_CLAIMS — its input is not usable"
+}
+# A value of the right type that the selection or its guard cannot use is a MOVED too: the sample
+# accepts only the contract's vocabularies and the ids its guard accepts, and a feed whose rows
+# moved is not sampled past them (the next green row would be a sample nobody chose).
+test_a_sample_run_with_a_surprise_status_moves_the_runs_row_claim() {
+  world_healthy
+  doctor "repos/$REPO/actions/runs?per_page=100" '.workflow_runs[0].status = "surprise"'
+  moves_alone "every row of that read carries the fields the sample is selected and joined on" \
+    "skip  $SAMPLE_CLAIMS — its input is not usable"
+}
+test_a_sample_run_with_an_object_conclusion_moves_the_runs_row_claim() {
+  world_healthy
+  doctor "repos/$REPO/actions/runs?per_page=100" '.workflow_runs[0].conclusion = {name: "success"}'
+  moves_alone "every row of that read carries the fields the sample is selected and joined on" \
+    "skip  $SAMPLE_CLAIMS — its input is not usable"
+}
+test_a_sample_run_with_a_negative_suite_id_moves_the_runs_row_claim() {
+  world_healthy
+  doctor "repos/$REPO/actions/runs?per_page=100" '.workflow_runs[0].check_suite_id = -1'
+  moves_alone "every row of that read carries the fields the sample is selected and joined on" \
+    "skip  $SAMPLE_CLAIMS — its input is not usable"
+}
+test_a_sample_run_with_a_negative_id_moves_the_runs_row_claim() {
+  world_healthy
+  doctor "repos/$REPO/actions/runs?per_page=100" '.workflow_runs[0].id = -1'
+  moves_alone "every row of that read carries the fields the sample is selected and joined on" \
+    "skip  $SAMPLE_CLAIMS — its input is not usable"
+}
+test_a_sample_check_run_with_an_object_conclusion_moves_the_check_row_claim() {
+  world_healthy
+  doctor "repos/$REPO/commits/$HS/check-runs?filter=latest&per_page=100" '.check_runs[0].conclusion = {name: "success"}'
+  moves_alone "every check run on that head carries the fields the sample is selected on" \
+    "skip  $SAMPLE_CLAIMS — its input is not usable"
 }
 
 # A wrapper that moved is ONE MOVED, and the row-level claims on it skip with UNUSABLE instead of
@@ -1032,13 +1065,17 @@ test_an_unanswered_api_exits_3_and_leaves_nothing_behind() {
 # encoder first), so a Python that does not answer is a usage-class stop, exit 2 -- never an
 # empty ref read as the base. Run from a copy of the two scripts whose checkout's scripts/py
 # fails, since the contract finds its runner beside itself as pr-review.sh's forward does.
+no_gate_tree() { # <tree>: a copy of the two scripts whose checkout's scripts/py fails
+  rm -rf "${1:?}"
+  mkdir -p "$1/ship-pr/scripts" "$1/scripts"
+  cp "$SCRIPT_DIR/pr-review.sh" "$SCRIPT_DIR/pr-review-api-contract.sh" "$1/ship-pr/scripts/"
+  printf '#!/bin/sh\necho "no gate here" >&2\nexit 1\n' >"$1/scripts/py"
+  chmod +x "$1/scripts/py"
+}
+
 test_a_gate_python_that_does_not_answer_exits_2() {
   local tree="$TEST_ROOT/no-py"
-  rm -rf "${tree:?}"
-  mkdir -p "$tree/ship-pr/scripts" "$tree/scripts"
-  cp "$SCRIPT_DIR/pr-review.sh" "$SCRIPT_DIR/pr-review-api-contract.sh" "$tree/ship-pr/scripts/"
-  printf '#!/bin/sh\necho "no gate here" >&2\nexit 1\n' >"$tree/scripts/py"
-  chmod +x "$tree/scripts/py"
+  no_gate_tree "$tree"
   world_healthy
   local CONTRACT="$tree/ship-pr/scripts/pr-review-api-contract.sh"
   run_contract
@@ -1048,6 +1085,20 @@ test_a_gate_python_that_does_not_answer_exits_2() {
   assert_eq "$(cat "$TEST_ROOT/calls")" "api repos/$REPO" "the run should stop after the repository read, before reading an unencoded ref"
   assert_not_contains "$CONTRACT_OUT" "beliefs checked" "no verdict should be claimed"
   assert_nothing_left "an exit 2"
+}
+
+# api() asks the gate whether a failed read was gh withholding its answer; a gate that does not
+# answer that question ends the read with exit 2 at once, never "not withheld", retried into 3.
+test_a_gate_python_that_does_not_classify_a_failed_read_exits_2() {
+  local tree="$TEST_ROOT/no-py"
+  no_gate_tree "$tree"
+  world_healthy
+  local CONTRACT="$tree/ship-pr/scripts/pr-review-api-contract.sh"
+  run_contract CONTRACT_FIXTURE_FAIL_LINE="$GATE_WITHHELD"
+  assert_eq "$CONTRACT_RC" 2 "a gate Python that cannot classify a failed read should end the run 2 ($CONTRACT_ERR)"
+  assert_eq "$(wc -l <"$TEST_ROOT/calls" | tr -d ' ')" 1 "the read should be made once, not retried"
+  assert_contains "$CONTRACT_ERR" "the gate's Python ($tree/scripts/py) did not answer" "the message should name the runner"
+  assert_nothing_left "an exit 2 inside api"
 }
 
 tests=(
@@ -1085,9 +1136,15 @@ tests=(
   test_a_sample_head_s_check_runs_without_their_wrapper_move_its_claim
   test_a_sample_check_run_without_its_suite_id_moves_the_check_row_claim
   test_a_sample_check_run_without_its_app_slug_moves_the_check_row_claim
+  test_a_sample_run_with_a_surprise_status_moves_the_runs_row_claim
+  test_a_sample_run_with_an_object_conclusion_moves_the_runs_row_claim
+  test_a_sample_run_with_a_negative_suite_id_moves_the_runs_row_claim
+  test_a_sample_run_with_a_negative_id_moves_the_runs_row_claim
+  test_a_sample_check_run_with_an_object_conclusion_moves_the_check_row_claim
   test_a_moved_wrapper_is_one_moved_and_its_rows_skip
   test_an_unanswered_api_exits_3_and_leaves_nothing_behind
   test_a_gate_python_that_does_not_answer_exits_2
+  test_a_gate_python_that_does_not_classify_a_failed_read_exits_2
 )
 
 run_tests "${tests[@]}" -- "$@"
