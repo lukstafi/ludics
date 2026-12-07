@@ -22,8 +22,8 @@ CHECKOUT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.pa
 SCRIPT = os.path.join(CHECKOUT, "issue-wave", "scripts", "fleet-worker.sh")
 
 # A judge CLI that records each run and answers it. It records its argv, cwd, stdin and environment,
-# and reads each pair file through the path its prompt names (agy's prompt is a stream-json message),
-# so a wrong DIR or a swapped file shows. It answers from <name>.answer.json (rc, stdout, stderr, and
+# and opens each pair file through the whole path field of the prompt's two input lines (agy's prompt
+# is a stream-json message), so a wrong DIR, a wrong name or a swapped file shows. It answers from <name>.answer.json (rc, stdout, stderr, and
 # with "o" the text written to codex's -o file), or with "by_pair" from the entry of the pair its
 # prompt names.
 FAKE = """\
@@ -35,10 +35,13 @@ data = sys.stdin.buffer.read().decode("utf-8", "surrogateescape")
 prompt = json.loads(data)["message"]["content"] if name == "agy" else data
 cwd = os.getcwd()
 inputs, dirs = {}, set()
-for d, f in re.findall(r"(/\\S+)/(A-task\\.md|A\\.diff|B-task\\.md|B\\.diff)", prompt):
-    dirs.add(d)
-    with open(os.path.join(d, f), encoding="utf-8") as fh:
-        inputs[f] = fh.read()
+for line in prompt.split("\\n"):  # the template's two input lines: "- <path> and <path> : <what>"
+    if not line.startswith("- ") or " : " not in line:
+        continue
+    for path in line[2:].split(" : ", 1)[0].split(" and "):
+        dirs.add(os.path.dirname(path))
+        with open(path, encoding="utf-8") as fh:  # verbatim: a path the judge cannot open fails the run
+            inputs[os.path.basename(path)] = fh.read()
 seen = {"argv": argv, "cwd": cwd, "stdin": data, "git_dir": os.environ.get("GIT_DIR"),
         "marked": os.path.exists(os.path.join(cwd, ".git", "ludics-clone")), "inputs": inputs, "dirs": sorted(dirs)}
 with open(os.path.join(here, name + ".calls.jsonl"), "a", encoding="utf-8") as log:
@@ -76,7 +79,11 @@ def git(cwd: str, *args: str) -> str:
 
 class JudgeBase(unittest.TestCase):
     def setUp(self) -> None:
-        self.root = os.path.realpath(tempfile.mkdtemp(prefix="ludics-waveabjudge-test."))
+        # A space in every path (the fixture root, and the verb's own temporary directories): the
+        # rendered paths must reach a judge whole.
+        self.root = os.path.realpath(tempfile.mkdtemp(prefix="ludics waveabjudge test."))
+        self.scratch = os.path.join(self.root, "judge scratch")
+        os.makedirs(self.scratch)
         self.pairs = os.path.join(self.root, "pairs")
         self.out = os.path.join(self.root, "judges")
         self.co = os.path.join(self.root, "co")
@@ -129,8 +136,8 @@ class JudgeBase(unittest.TestCase):
                 "--model", "m-1", *extra]
         cfg = load_config(SCRIPT, self.env, host="testbox")
         out_buf, err_buf = io.StringIO(), io.StringIO()
-        with (mock.patch.dict(os.environ, self.env, clear=False), contextlib.redirect_stdout(out_buf),
-              contextlib.redirect_stderr(err_buf)):
+        with (mock.patch.dict(os.environ, self.env, clear=False), mock.patch.object(tempfile, "tempdir", self.scratch),
+              contextlib.redirect_stdout(out_buf), contextlib.redirect_stderr(err_buf)):
             try:
                 rc = wave.cmd_wave(cfg, args)
             except cli.Exit as exc:
@@ -191,6 +198,23 @@ class TestJudges(JudgeBase):
         self.assertEqual(call["stdin"], self.read(self.pair_out("claude", "P01", "prompt.md")))
         self.assertTrue(os.path.isfile(self.pair_out("claude", "P01", "verdict.json")))
 
+    def test_a_template_naming_another_file_fails_every_judge(self) -> None:
+        templates = os.path.join(self.root, "templates")
+        os.makedirs(os.path.join(templates, "ab"))
+        with open(os.path.join(waveabjudge.TEMPLATES, "ab", "judge.md"), encoding="utf-8") as f:
+            text = f.read()
+        self.assertIn("@@DIR@@/B.diff :", text)
+        with open(os.path.join(templates, "ab", "judge.md"), "w", encoding="utf-8") as f:
+            f.write(text.replace("@@DIR@@/B.diff :", "@@DIR@@/B.diff.bak :"))
+        self.answer("codex", o=json.dumps(verdict("P01")))
+        self.answer("claude", stdout=json.dumps({"is_error": False, "result": json.dumps(verdict())}))
+        self.answer("agy", stdout=agy_stream(json.dumps(verdict())))
+        for family in ("codex", "claude", "gemini"):
+            with self.subTest(family=family), mock.patch.object(waveabjudge, "TEMPLATES", templates):
+                rc, out, _ = self.run_judge(family, "--pair", "P01")
+                self.assertEqual(rc, 3, out)
+                self.assertIn("B.diff.bak", out)
+
     def test_claude_error_result_is_no_verdict(self) -> None:
         self.answer("claude", stdout=json.dumps({"is_error": True, "result": json.dumps(verdict())}))
         rc, out, _ = self.run_judge("claude", "--pair", "P01")
@@ -221,38 +245,52 @@ class TestJudges(JudgeBase):
 
 
 class TestStaleOutput(JudgeBase):
-    def plant_earlier_run(self, family: str, pid: str, *, digest: str | None = None, saved: str = "") -> None:
+    def plant_earlier_run(self, family: str, pid: str, *, digest: str | None = None, saved: str | None = None) -> None:
         where = os.path.join(self.out, family, pid)
         os.makedirs(where)
         pair = waveabjudge.Pair(pid, "o/p", os.path.join(self.pairs, pid))
-        for name, text in (("verdict.json", saved or json.dumps(verdict(pid, "A"))), ("answer.txt", json.dumps(verdict(pid, "A"))),
+        for name, text in (("verdict.json", json.dumps(verdict(pid, "A")) if saved is None else saved), ("answer.txt", json.dumps(verdict(pid, "A"))),
                            ("run.out", "earlier\n"), ("inputs.sha256", waveabjudge.inputs_digest(pair) if digest is None else digest)):
             with open(os.path.join(where, name), "w", encoding="utf-8") as f:
                 f.write(text)
 
-    def test_an_earlier_verdict_is_never_read_as_a_new_one(self) -> None:
-        self.plant_earlier_run("codex", "P01")
-        self.answer("codex", stdout="")  # exits 0 and writes no -o: no answer at all
-        rc, out, _ = self.run_judge("codex", "--pair", "P01", "--again")
+    def assert_left_whole(self, where: str, before: dict[str, str], out: str, why: str) -> None:
+        self.assertIn(why, out)
+        self.assertIn("it is left whole: remove it to judge this pair again", out)
+        self.assertEqual({n: self.read(os.path.join(where, n)) for n in os.listdir(where)}, before, "nothing is removed or rewritten")
+
+    def contents(self, where: str) -> dict[str, str]:
+        return {n: self.read(os.path.join(where, n)) for n in os.listdir(where)}
+
+    def test_an_earlier_run_is_never_read_as_this_one(self) -> None:
+        # A failed earlier run (no verdict) and a verdict of another export's P01: neither is judged
+        # over, read, or removed; the judge never starts.
+        self.plant_earlier_run("codex", "P01", saved="", digest="")
+        os.remove(self.pair_out("codex", "P01", "verdict.json"))
+        self.plant_earlier_run("codex", "P02", digest="0" * 64)
+        before = {pid: self.contents(os.path.join(self.out, "codex", pid)) for pid in ("P01", "P02")}
+        self.answer("codex", o=json.dumps(verdict("P01")))
+        rc, out, _ = self.run_judge("codex")
         self.assertEqual(rc, 3, out)
-        self.assertIn("P01: NO VERDICT: codex gave no answer", out)
-        for name in ("verdict.json", "answer.txt"):
-            self.assertFalse(os.path.exists(self.pair_out("codex", "P01", name)), name)
-        self.assertEqual(self.read(self.pair_out("codex", "P01", "run.out")), "")
+        self.assertEqual(self.calls("codex"), [])
+        self.assert_left_whole(os.path.join(self.out, "codex", "P01"), before["P01"], out, "holds no verdict of this run's making")
+        self.assert_left_whole(os.path.join(self.out, "codex", "P02"), before["P02"], out, "holds a verdict of other inputs")
+        shutil.rmtree(os.path.join(self.out, "codex", "P01"))
+        rc, out, _ = self.run_judge("codex", "--pair", "P01")
+        self.assertEqual((rc, "P01: judged" in out), (0, True), out)
 
-    def test_a_failed_earlier_run_is_cleared_before_the_judge(self) -> None:
-        where = os.path.join(self.out, "gemini", "P01")
-        os.makedirs(where)
-        with open(os.path.join(where, "answer.txt"), "w", encoding="utf-8") as f:
-            f.write(json.dumps(verdict()))
-        self.answer("agy", rc=1, stderr="not signed in")
-        rc, out, _ = self.run_judge("gemini", "--pair", "P01")
-        self.assertEqual(rc, 3)
-        self.assertIn("agy exited 1 (not signed in)", out)
-        self.assertEqual(sorted(os.listdir(where)), ["inputs.sha256", "prompt.md", "run.err", "run.out"])
-
-    def test_a_judged_pair_is_kept_unless_again(self) -> None:
+    def test_a_saved_verdict_that_does_not_read_is_left_whole(self) -> None:
         self.plant_earlier_run("codex", "P01")
+        with open(self.pair_out("codex", "P01", "verdict.json"), "w", encoding="utf-8") as f:
+            f.write("")
+        before = self.contents(os.path.join(self.out, "codex", "P01"))
+        rc, out, _ = self.run_judge("codex", "--pair", "P01")
+        self.assertEqual(rc, 3, out)
+        self.assert_left_whole(os.path.join(self.out, "codex", "P01"), before, out, "does not read as P01's")
+
+    def test_a_judged_pair_is_kept_and_an_empty_directory_is_judged(self) -> None:
+        self.plant_earlier_run("codex", "P01")
+        os.makedirs(os.path.join(self.out, "codex", "P02"))
         self.answer("codex", o=json.dumps(verdict("P02")))
         rc, out, err = self.run_judge("codex")
         self.assertEqual(rc, 0, out + err)
@@ -260,42 +298,31 @@ class TestStaleOutput(JudgeBase):
         self.assertEqual(len(self.calls("codex")), 1, "only P02 is judged")
         self.assertIn("1 judged, 1 already judged, 0 without a verdict", out)
 
-    def test_a_saved_verdict_that_does_not_read_is_judged_again(self) -> None:
-        self.plant_earlier_run("codex", "P01", saved="")
-        with open(self.pair_out("codex", "P01", "verdict.json"), "w", encoding="utf-8") as f:
-            f.write("")
-        self.answer("codex", o=json.dumps(verdict("P01", "B")))
-        rc, out, err = self.run_judge("codex", "--pair", "P01")
-        self.assertEqual(rc, 0, out + err)
-        self.assertIn("P01: judged", out)
-        self.assertEqual(json.loads(self.read(self.pair_out("codex", "P01", "verdict.json")))["prefer"], "B")
+    def test_a_key_put_in_a_pair_directory_survives_the_first_run(self) -> None:
+        # wave ab-pairs takes any --key path outside its --out, a judge's pair directory included,
+        # under a name this verb also writes or one it might take for its own leftovers.
+        for name in ("answer.txt", ".wave-key.json"):
+            with self.subTest(name=name):
+                shutil.rmtree(self.out, ignore_errors=True)
+                where = os.path.join(self.out, "codex", "P01")
+                os.makedirs(where)
+                with open(os.path.join(where, name), "wb") as f:
+                    f.write(b'{"seed": 1, "pairs": []}\n')
+                self.answer("codex", o=json.dumps(verdict("P01")))
+                rc, out, _ = self.run_judge("codex", "--pair", "P01")
+                self.assertEqual(rc, 3, out)
+                self.assertEqual(self.calls("codex"), [])
+                self.assertEqual(os.listdir(where), [name])
+                with open(os.path.join(where, name), "rb") as f:
+                    self.assertEqual(f.read(), b'{"seed": 1, "pairs": []}\n')
 
-    def test_a_verdict_of_other_inputs_is_kept_and_not_counted(self) -> None:
-        self.plant_earlier_run("codex", "P01", digest="0" * 64)
+    def test_a_pair_path_that_is_no_directory_is_left_whole(self) -> None:
+        os.makedirs(os.path.join(self.out, "codex"))
+        os.symlink(os.path.join(self.pairs, "P01"), os.path.join(self.out, "codex", "P01"))
         rc, out, _ = self.run_judge("codex", "--pair", "P01")
         self.assertEqual(rc, 3, out)
-        self.assertIn("holds a verdict of other inputs", out)
+        self.assertIn("is no directory", out)
         self.assertEqual(self.calls("codex"), [])
-        self.assertEqual(json.loads(self.read(self.pair_out("codex", "P01", "verdict.json")))["prefer"], "A")
-        self.answer("codex", o=json.dumps(verdict("P01", "tie")))
-        rc, out, err = self.run_judge("codex", "--pair", "P01", "--again")
-        self.assertEqual(rc, 0, out + err)
-        self.assertEqual(json.loads(self.read(self.pair_out("codex", "P01", "verdict.json")))["prefer"], "tie")
-
-    def test_a_file_the_judge_never_writes_is_never_removed(self) -> None:
-        where = os.path.join(self.out, "codex", "P01")
-        os.makedirs(where)
-        with open(os.path.join(where, "key.json"), "w", encoding="utf-8") as f:
-            f.write('{"seed": 1}\n')
-        with open(os.path.join(where, "answer.txt"), "w", encoding="utf-8") as f:
-            f.write(json.dumps(verdict()))
-        self.answer("codex", o=json.dumps(verdict("P01")))
-        rc, out, _ = self.run_judge("codex", "--pair", "P01", "--again")
-        self.assertEqual(rc, 3, out)
-        self.assertIn("holds key.json, which this verb never writes; it is left whole", out)
-        self.assertEqual(self.calls("codex"), [])
-        self.assertEqual(sorted(os.listdir(where)), ["answer.txt", "key.json"])
-        self.assertEqual(self.read(os.path.join(where, "key.json")), '{"seed": 1}\n')
 
     def test_an_answer_that_is_no_strict_json_is_one_pair_without_a_verdict(self) -> None:
         deep = json.dumps(verdict("P01"))[:-1] + ', "x": ' + "[" * 200000 + "]" * 200000 + "}"

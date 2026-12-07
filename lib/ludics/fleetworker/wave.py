@@ -26,7 +26,7 @@ loop orphaning its run. The kit is those four, project-neutral, so a wave direct
   wave ab <wave.json>... [--json] [--no-github]                                            waveab.py
   wave ab judge <claude|codex|gemini> --pairs <dir> --out <dir> --checkout <dir>           waveabjudge.py
                 --model <model> [--effort <e>] [--repository <owner/name>] [--pair <P..>]...
-                [--timeout <seconds>] [--again]
+                [--timeout <seconds>]
   wave ab-pairs (<wave.json>... | --from-json <ab.json>) --out <dir> --key <file>          waveabpairs.py
                 [--arms <armA> <armB>] [--group D1+D1/D2|D2|D2/D3+D3]
                 [--max-pairs <N>] [--seed <int>] [--scrub <word>]...
@@ -277,7 +277,7 @@ USAGE = (
     " [--acceptance measurement] [--dry-run | --posted <url> | --again] | "
     "wave ab <wave.json>... [--json] [--no-github] | "
     "wave ab judge <claude|codex|gemini> --pairs <dir> --out <dir> --checkout <dir> --model <model> [--effort <effort>]"
-    " [--repository <owner/name>] [--pair <P..>]... [--timeout <seconds>] [--again] | "
+    " [--repository <owner/name>] [--pair <P..>]... [--timeout <seconds>] | "
     "wave ab-pairs (<wave.json>... | --from-json <ab.json>) --out <dir> --key <file>"
     " [--arms <armA> <armB>] [--group D1+D1/D2|D2|D2/D3+D3] [--max-pairs <N>] [--seed <int>] [--scrub <word>]... | "
     "wave audit-critiques <wave.json> [--out <dir>] [--table <path>] [--judge <claude|codex|gemini>]"

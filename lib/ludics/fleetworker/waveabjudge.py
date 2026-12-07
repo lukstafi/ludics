@@ -8,7 +8,7 @@ once, with the argv, working directory and output handling unit-tested:
 
     fleet-worker.sh wave ab judge <claude|codex|gemini> --pairs <dir> --out <dir> --checkout <dir>
                     --model <model> [--effort <effort>] [--repository <owner/name>]
-                    [--pair <P..>]... [--timeout <seconds>] [--again]
+                    [--pair <P..>]... [--timeout <seconds>]
 
 It runs judges and checks each verdict's shape; it tallies nothing and unblinds nothing. The
 reading stays the human retrospective ab-judging.md describes.
@@ -57,19 +57,18 @@ reading's. Anything else is no verdict, the answer kept in ``answer.txt``.
 WHAT IT WRITES, AND THE STALE-OUTPUT BOUNDARY. Each pair's outputs go to ``<out>/<family>/<PAIR>/``:
 ``inputs.sha256`` (the pair's four files' digest, ``inputs_digest``), ``prompt.md``, ``run.out``
 and ``run.err`` (the judge's streams), ``answer.txt`` and, last and atomically, ``verdict.json``
-(the verdict object, JSON-escaped), written only for a verdict. Unless ``--again``, a pair whose
-``verdict.json`` reads as a verdict for it (the check above) is skipped as judged when
-``inputs.sha256`` matches its files, and kept but counted without a verdict when it does not (a
-reused ``--out`` from another export, whose IDs also start at P01). For any other pair, the files
-this verb writes there (``ARTIFACTS``, and a ``write_atomically`` leftover ``.wave-*``) are removed
-before its judge starts, ``--again``'s included, so no earlier run's prompt, stream, answer or
-verdict survives to be read as this run's; codex's ``-o`` goes to a fresh temporary directory,
-never under ``--out``. Nothing else is removed: a pair path holding any other entry (an unblinding
-key put there, say), or that is no directory, is left whole and counted without a verdict. Neither
-``--out`` nor ``<out>/<family>`` may overlap ``--pairs`` in either direction, decided by
-``waveabpairs.is_inside`` (links resolved, filesystem identity, casefolded on a case-insensitive
-volume), so no judge output and no clearing reaches the pairs. One run per family directory at a
-time (a ``flock`` on ``<out>/<family>/.lock``, taken without waiting). What this does not stop: a judge that reads another family's verdicts or
+(the verdict object, JSON-escaped), written only for a verdict. A judge runs only into a pair
+directory that is absent or empty, so nothing an earlier run left can be read as this run's, and
+this verb removes nothing, ever. A pair directory whose ``verdict.json`` reads as a verdict for
+it (the check above) and whose ``inputs.sha256`` matches its files is skipped as judged. Any other
+pair path that is not an empty directory (a failed run's outputs, a verdict of another export's
+P01, an unblinding key put there, a link) is left whole and counted without a verdict, named;
+judging that pair again is the operator's call: remove its directory. Codex's ``-o`` goes to a
+fresh temporary directory, never under ``--out``. Neither ``--out`` nor ``<out>/<family>`` may
+overlap ``--pairs`` in either direction, decided by ``waveabpairs.is_inside`` (links resolved,
+filesystem identity, casefolded on a case-insensitive volume), so no judge output reaches the
+pairs. One run per family directory at a time (a ``flock`` on ``<out>/<family>/.lock``, taken
+without waiting). What this does not stop: a judge that reads another family's verdicts or
 the key against the prompt's blind rules (ab-judging.md's blinding residual), and a gemini judge's
 writes outside its clone (agy has no working sandbox, agy.py's header). A SIGTERM during a turn
 unwinds only once that judge exits: ``proc.run_tool`` kills a judge's process group on its
@@ -109,7 +108,7 @@ AB_PART_NAMES: dict[str, frozenset[str]] = {
     "judge.md": frozenset({"REPO", "CHECKOUT", "DIR", "PAIR"}),
 }
 USAGE = ("wave ab judge <claude|codex|gemini> --pairs <dir> --out <dir> --checkout <dir> --model <model>"
-         " [--effort <effort>] [--repository <owner/name>] [--pair <P..>]... [--timeout <seconds>] [--again]")
+         " [--effort <effort>] [--repository <owner/name>] [--pair <P..>]... [--timeout <seconds>]")
 FAMILIES = REVIEW_KINDS
 TOOLS = {"claude": "claude", "codex": "codex", "gemini": "agy"}
 MANIFEST_VERSION = 1  # waveabpairs.VERSION, the manifest's
@@ -120,7 +119,6 @@ FENCE = re.compile(r"```(?:json)?[ \t]*\n(.*)\n```", re.DOTALL)
 TIMEOUT = 1800
 VERDICT = "verdict.json"
 INPUTS = "inputs.sha256"
-ARTIFACTS = frozenset({INPUTS, "prompt.md", "run.out", "run.err", "answer.txt", VERDICT})
 PARTIAL = 3
 
 
@@ -135,7 +133,6 @@ class Options:
     repository: str
     selected: tuple[str, ...]
     timeout: float
-    again: bool
 
 
 @dataclass(frozen=True)
@@ -154,14 +151,10 @@ def parse_args(args: list[str]) -> Options:
         die(f"wave ab judge: name the judge's family first, one of {', '.join(FAMILIES)}; usage: {USAGE}")
     values = dict.fromkeys(("--pairs", "--out", "--checkout", "--model", "--effort", "--repository", "--timeout"), "")
     selected: list[str] = []
-    again = False
     rest = args[1:]
     i = 0
     while i < len(rest):
         word = rest[i]
-        if word == "--again":
-            again, i = True, i + 1
-            continue
         if word not in values and word != "--pair":
             die(f"wave ab judge: unknown option {word}; usage: {USAGE}")
         if i + 1 >= len(rest) or not rest[i + 1]:
@@ -191,7 +184,7 @@ def parse_args(args: list[str]) -> Options:
     effort = values["--effort"] or ("high" if family == "codex" else "")
     return Options(family, os.path.abspath(values["--pairs"]), os.path.abspath(values["--out"]),
                    os.path.abspath(values["--checkout"]), values["--model"], effort, values["--repository"],
-                   tuple(dict.fromkeys(selected)), float(timeout), again)
+                   tuple(dict.fromkeys(selected)), float(timeout))
 
 
 def selected_pairs(opts: Options) -> list[Pair]:
@@ -305,11 +298,9 @@ def judge_place(opts: Options, pair: Pair, head: str) -> Generator[tuple[str, st
 
 
 def judge(opts: Options, part: Part, pair: Pair, where: str, head: str) -> str:
-    """One pair's judge into ``where``, made afresh: "" when it wrote a verdict, else why not."""
+    """One pair's judge into ``where``, absent or empty: "" when it wrote a verdict, else why not."""
     try:
-        cleared = clear(where)
-        if cleared:
-            return cleared
+        os.makedirs(where, exist_ok=True)
         write_atomically(os.path.join(where, INPUTS), inputs_digest(pair) + "\n")
         with judge_place(opts, pair, head) as (checkout, pair_dir, answer):
             prompt = render([part], {"REPO": pair.repository, "CHECKOUT": checkout, "DIR": pair_dir, "PAIR": pair.id})
@@ -350,38 +341,26 @@ def inputs_digest(pair: Pair) -> str:
 
 
 def standing(where: str, pair: Pair) -> str:
-    """What ``where`` holds for ``pair``: ``judged`` (a verdict that reads, of these inputs),
-    ``other`` (a verdict that reads, of other or unrecorded inputs), or "" (no verdict to keep)."""
+    """What ``where`` holds for ``pair`` (THE STALE-OUTPUT BOUNDARY): "" (nothing, or an empty
+    directory: judge it), ``judged`` (a verdict that reads, of these inputs), or why it is left whole."""
+    if not os.path.lexists(where):
+        return ""
+    if os.path.islink(where) or not os.path.isdir(where):
+        return f"{where} is no directory"
+    if not os.listdir(where):
+        return ""
     try:
         with open(os.path.join(where, VERDICT), encoding="utf-8") as f:
             saved = f.read()
-    except (OSError, UnicodeError):
-        return ""
-    if read_verdict(saved, pair.id)[0] is None:
-        return ""
-    try:
         with open(os.path.join(where, INPUTS), encoding="utf-8") as f:
             recorded = f.read().strip()
     except (OSError, UnicodeError):
-        recorded = ""
-    return "judged" if recorded == inputs_digest(pair) else "other"
-
-
-def clear(where: str) -> str:
-    """``where`` made, or emptied of this verb's own files: "" or why it is left whole (THE
-    STALE-OUTPUT BOUNDARY)."""
-    if not os.path.lexists(where):
-        os.mkdir(where)
-        return ""
-    if os.path.islink(where) or not os.path.isdir(where):
-        return f"{where} is no directory; it is left whole"
-    names = os.listdir(where)
-    foreign = sorted(n for n in names if n not in ARTIFACTS and not n.startswith(".wave-"))
-    if foreign:
-        return f"{where} holds {', '.join(foreign)[:200]}, which this verb never writes; it is left whole"
-    for name in names:
-        os.unlink(os.path.join(where, name))
-    return ""
+        return f"{where} holds no verdict of this run's making"
+    if read_verdict(saved, pair.id)[0] is None:
+        return f"{where} holds a verdict.json that does not read as {pair.id}'s"
+    if recorded != inputs_digest(pair):
+        return f"{where} holds a verdict of other inputs (another export's {pair.id}?)"
+    return "judged"
 
 
 @contextlib.contextmanager
@@ -457,14 +436,14 @@ def cmd_ab_judge(_cfg: Config, args: list[str]) -> int:
             return 1
         for pair in pairs:
             where = os.path.join(family_dir, pair.id)
-            state = "" if opts.again else standing(where, pair)
+            state = standing(where, pair)
             if state == "judged":
-                print(f"WAVE AB JUDGE {opts.family} {pair.id}: already judged ({where}/{VERDICT}); --again judges it anew")
+                print(f"WAVE AB JUDGE {opts.family} {pair.id}: already judged ({where}/{VERDICT}); remove the directory to judge it anew")
                 kept += 1
                 continue
-            if state == "other":
-                print(f"WAVE AB JUDGE {opts.family} {pair.id}: NO VERDICT: {where} holds a verdict of other inputs"
-                      " (another export's pair?), kept; use another --out, or --again to replace it")
+            if state:
+                print(f"WAVE AB JUDGE {opts.family} {pair.id}: NO VERDICT: {state}; it is left whole: remove it to judge"
+                      " this pair again")
                 without.append(pair.id)
                 continue
             why = judge(opts, part, pair, where, head)
