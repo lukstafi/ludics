@@ -2439,6 +2439,7 @@ class Review(WaveDirCase):
                      'even if the PR says "Part of"',
                      # ludics#1542: the producer and boundary rules weigh at-open counterexamples too.
                      "Name the producer that could emit it",
+                     "outside the boundary the module's header states, is a **suggestion**",
                      "An input inside the stated boundary blocks like any sound\n  finding.",
                      "A rebuttal on that stated boundary holds unless you name a real producer, with a reachable\n  path"):
             self.assertIn(want, prompt)
@@ -2618,8 +2619,10 @@ class Review(WaveDirCase):
                          "Past its third, only a counterexample with a named producer\nand a reachable path blocks."):
                 self.assertIn(want, prompt)
             # ludics#1542: the producer and boundary rules sit once, in the common part, ahead of the round budget.
-            self.assertEqual(prompt.count("Name the producer that could emit it"), 1)
-            self.assertLess(prompt.index("Name the producer that could emit it"), prompt.index("This is confirm round 1 of this PR"))
+            for rule in ("Name the producer that could emit it", "A rebuttal on that stated boundary holds unless",
+                         "outside the boundary the module's header states, is a **suggestion**"):
+                self.assertEqual(prompt.count(rule), 1, rule)
+                self.assertLess(prompt.index(rule), prompt.index("This is confirm round 1 of this PR"), rule)
             self.assertTrue(self.read(stem + ".message.md").startswith(f"MERGE CLEARED 7 {fixed}\nVERDICT: clean\n"))
             # The reviewer headed it at-open: the posted review leads with the kind and head reviewed,
             # which is what a merge reads (prreview/checkpoint.py, #1242).
