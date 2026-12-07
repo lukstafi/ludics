@@ -395,8 +395,9 @@ class Stop(unittest.TestCase):
 
     def anchored(self, stop_at: str) -> tuple[int | None, list[str], list[Any], list[int], BaseException | None]:
         """A stream whose release's anchor -- a shell that starts a descendant in its own group, says
-        its pid, and blocks on it (the descendant blocks on a FIFO whose one writer is this test's,
-        closed at teardown: nothing outlives the test, and no saved pid is ever signalled) -- meets, once that descendant is ready, a TERM ``stop_at``: inside
+        its pid, and blocks on it (the descendant blocks reading a pipe it inherits already open, whose
+        one writer is this test's, closed at teardown: nothing outlives the test, and no saved pid is
+        ever signalled) -- meets, once that descendant is ready, a TERM ``stop_at``: inside
         its spawn, just after the spawn returned it, as its timeout's diagnostic is written; or its
         timeout alone (``timeout``), or a diagnostic that cannot be written (``enospc``). Whatever
         ends the release, the stream owns the anchor and ends its whole session: the leader and its
@@ -405,11 +406,11 @@ class Stop(unittest.TestCase):
         spawned: list[Any] = []
         tmp = os.path.realpath(tempfile.mkdtemp(prefix="ludics-anchor."))
         self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
-        body, ready, fifo = os.path.join(tmp, "body"), os.path.join(tmp, "ready"), os.path.join(tmp, "fifo")
+        body, ready = os.path.join(tmp, "body"), os.path.join(tmp, "ready")
         descendants: list[int] = []
 
         def reap_all() -> None:
-            # At teardown, after the assertions and after the FIFO's writer has closed (cleanups run
+            # At teardown, after the assertions and after the pipe's writer has closed (cleanups run
             # last-first): every process the test started ends with it -- the far shell's stdin
             # closed (an error can leave the stream before its own close), then each one reaped.
             for child in spawned:
@@ -423,8 +424,8 @@ class Stop(unittest.TestCase):
                     child.wait()
 
         self.addCleanup(reap_all)
-        os.mkfifo(fifo)
-        writer = os.open(fifo, os.O_RDWR)  # the FIFO's writer, held open until teardown; never blocks
+        reader, writer = os.pipe()  # the reader goes to the anchor already open (pass_fds); the writer is ours
+        self.addCleanup(os.close, reader)
         self.addCleanup(os.close, writer)
 
         def await_ready() -> None:
@@ -441,6 +442,8 @@ class Stop(unittest.TestCase):
                 raise subprocess.TimeoutExpired(self.args, 0.5)  # its deadline, at once: no real wait
 
         def popen(*args: Any, **kwargs: Any) -> Any:
+            if len(spawned) == 1:
+                kwargs["pass_fds"] = (reader,)
             child = (Anchor if len(spawned) == 1 else real)(*args, **kwargs)
             spawned.append(child)
             if len(spawned) == 2 and stop_at == "spawn":
@@ -449,7 +452,7 @@ class Stop(unittest.TestCase):
             return child
 
         def far_argv(_cfg: object, _box: str, _args: object) -> list[str]:
-            return [self.bash, "-c", f"( read -r _ < {shlex.quote(fifo)} ) & echo $! > {shlex.quote(ready)}; wait"]
+            return [self.bash, "-c", f"( read -r _ <&{reader} ) & echo $! > {shlex.quote(ready)}; wait"]
 
         class Diagnostics(io.StringIO):
             def write(self, text: str) -> int:
