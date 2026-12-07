@@ -1192,7 +1192,8 @@ class Gate:
         """Has the repository no workflow at all, for this head (ludics#1658)? BOUNDARY, fail-closed:
         True only when the repository's workflow list reads ``total_count`` 0 AND
         ``.github/workflows`` holds no ``.yml``/``.yaml`` file at the head or at the base, each read
-        answering a listing or a 404. The list alone is not enough: it carries the default branch's
+        answering a listing or a 404. A listing at the recognition's ``contents_dir_cap`` entries or
+        more may be truncated, and is False. The list alone is not enough: it carries the default branch's
         workflows and those that have run, so a PR adding the first workflow reads 0 there. Any
         other answer is False; a read that failed, answered or refused, is ``(what, failure)``,
         which the caller reports unread: a refusal is no evidence either way."""
@@ -1215,8 +1216,8 @@ class Gate:
                     "api",
                     f"repos/{repo}/contents/.github/workflows?ref={ref}",
                     "--jq",
-                    'if type == "array" then ([.[] | select(.type == "file" and (.path | test("\\\\.ya?ml$")))]'
-                    " | length) else -1 end",
+                    f'if type == "array" and length < {self.config.limits.contents_dir_cap} then'
+                    ' ([.[] | select(.type == "file" and (.path | test("\\\\.ya?ml$")))] | length) else -1 end',
                 ],
             )
             match files:

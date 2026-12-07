@@ -566,6 +566,16 @@ test_stale_push_without_a_run_is_absent() {
   run_gate
   assert_eq "$GATE_RC" 4 "a workflow the head adds could have built it ($GATE_OUTPUT)"
   assert_not_contains "$GATE_OUTPUT" ": ABSENT" "so it is not the absence"
+  # A directory listing at the endpoint's cap may be truncated, so its lack of a workflow file
+  # proves nothing (round 1 of #1659; the recognition's own cap, as in
+  # test_a_capped_workflow_directory_keeps_the_head_waiting).
+  reset_fixture
+  COMMIT_AGE=1800
+  no_workflow
+  WORKFLOW_DIR_OTHER=$(jq -cn '[range(1000) | ".github/workflows/d\(.)"]')
+  run_gate
+  assert_eq "$GATE_RC" 4 "a capped listing is no inventory ($GATE_OUTPUT)"
+  assert_not_contains "$GATE_OUTPUT" ": ABSENT" "so it is not the absence"
 }
 
 # ludics#1658: in an Actions outage lukstafi/ludics#1657 had no run 8 minutes after its push,
