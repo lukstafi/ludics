@@ -182,9 +182,11 @@ worker's assignments, then states the row's list with ``replace_placements=``, w
 hold). The view writes each pair as one entry led by a status word, ``held`` (the hold names it) or
 ``placed``, and ``board takeover`` prints the hold as ``- unconfirmed:`` lines, each part through
 ``placement_part``. The boundary of that display: the status word is decided by the code and
-precedes the data, and ``placement_part`` keeps each value inside its one entry; how a markdown
-renderer draws the data after the word (trimmed blanks, escapes, entities, links) is out of scope,
-since board values are written by the coordinator and prep, not by untrusted input. No placement is ever encoded in a string again: those four
+precedes the data, the entries' separator (`` <br>``, a blank first) is the code's too, and
+``placement_part`` keeps each value inside its one entry. How a markdown renderer draws the data
+after the word is out of scope -- trimmed blanks, escapes, entities, links (a link title spanning
+entries included), code spans -- since board values are written by the coordinator and prep, not
+by untrusted input, and no writer of theirs builds markdown into a path. No placement is ever encoded in a string again: those four
 pairs are the one text form, decoded here.
 
 How rows written before ludics#1558 read: their far-side worktrees were one ``farside`` field,
@@ -555,7 +557,9 @@ def render(doc: Doc) -> str:
                 columns.append(key)
     # THE PLACEMENTS (the header), one ``<status> <box>:<path>`` entry a line, the status word written by
     # this code before any data: ``held`` for a pair the UNCONFIRMED hold names (one held but not placed
-    # is shown too), ``placed`` for any other; each part through ``placement_part``. A view, never read back.
+    # is shown too), ``placed`` for any other; each part through ``placement_part``. The entries are
+    # joined by `` <br>``, a blank first, so no value's last character (a Windows path's ``\``) can
+    # escape the separator. A view, never read back.
     placed = any("placements" in row or "unconfirmed" in row for row in tasks)
     if tasks:
         out.append("| " + " | ".join(["task", *columns, *(["placements"] if placed else [])]) + " |")
@@ -567,7 +571,7 @@ def render(doc: Doc) -> str:
                 held = unconfirmed_of(row)
                 pairs = placements_of(row)
                 shown = [*pairs, *(pair for pair in held if pair not in pairs)]
-                cells.append(cell("\n".join(("held " if (box, path) in held else "placed ")
+                cells.append(cell(" \n".join(("held " if (box, path) in held else "placed ")
                                              + f"{placement_part(box)}:{placement_part(path)}" for box, path in shown)))
             out.append("| " + " | ".join(cells) + " |")
     else:
