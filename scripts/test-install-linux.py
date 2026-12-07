@@ -629,12 +629,16 @@ class BootstrapSafety(unittest.TestCase):
         self.assertNotIn('preferences.d', calls)
 
     # A stub curl writes FAKE_JQ's bytes; the test sets the pinned sum to those bytes' own, so the
-    # sum check is exercised without a download. sudo is recorded, never run.
+    # sum check is exercised without a download. sudo is recorded; install, rm and mv run, mv as
+    # GNU `mv -fT` does on the boxes (rename(2): a link is replaced, a directory refused), which
+    # BSD mv cannot do.
     JQ_STUB = ('scratch=$PWD; FAKE_JQ=$PWD/fake-jq; printf "#!/bin/sh\\necho jq-fake\\n" > "$FAKE_JQ"; chmod +x "$FAKE_JQ"; '
                'curl() { echo "curl $*" >> calls; cp "$FAKE_JQ" "${@: -1}"; }; '
                'as_root() { sudo "$@"; }; sudo() { echo "$*" >> calls; case $1 in '
                'install) if [ -n "${FAIL_INSTALL-}" ]; then printf partial > "${@: -1}"; return 1; fi; command "$@" ;; '
-               'mv|rm) command "$@" ;; esac; }; '
+               'rm) command "$@" ;; '
+               'mv) [ "$2" = -fT ] && [ "$3" = -- ] || return 64; '
+               'python3 -c "import os, sys; os.replace(sys.argv[1], sys.argv[2])" "$4" "$5" 2>/dev/null ;; esac; }; '
                'uname() { echo x86_64; }; JQ_DEST=$PWD/bin/jq; mkdir -p bin; ')
 
     def test_jq_pin_matches_ci(self):
@@ -655,7 +659,7 @@ class BootstrapSafety(unittest.TestCase):
         self.run_shell(self.JQ_STUB + 'JQ_SHA256_amd64=$(sha256_of "$FAKE_JQ"); install_jq')
         calls = (self.root / 'calls').read_text()
         self.assertIn('/releases/download/jq-1.8.2/jq-linux-amd64', calls)
-        self.assertRegex(calls, r'install -m 0755 ' + re.escape(str(self.root)) + r'/jq (\S+/bin/\.jq\.new\.[0-9]+)\nmv -f -- \1 ' + re.escape(str(self.root)) + '/bin/jq\n')
+        self.assertRegex(calls, self.jq_replace_calls())
         self.assertEqual((self.root / 'bin/jq').read_text(), '#!/bin/sh\necho jq-fake\n')
 
     def test_jq_refuses_a_download_that_misses_its_sum_before_sudo(self):
@@ -667,6 +671,12 @@ class BootstrapSafety(unittest.TestCase):
         self.run_shell(self.JQ_STUB + 'install -m 755 "$FAKE_JQ" bin/jq; JQ_SHA256_amd64=$(sha256_of "$FAKE_JQ"); install_jq')
         self.assertFalse((self.root / 'calls').exists())
 
+    def jq_replace_calls(self):
+        # The exact install-then-rename lines, against the fixture's own root (spaces and all).
+        root = re.escape(str(self.root))
+        return ('install -m 0755 ' + root + '/jq (' + root + r'/bin/\.jq\.new\.[0-9]+)\n'
+                'mv -fT -- ' + r'\1 ' + root + '/bin/jq\n')
+
     def test_jq_replace_reinstalls_a_regular_0755_file_over_whatever_was_there(self):
         # The root stage's view: root could read and run each of these, its users not.
         for setup in ('install -m 744 "$FAKE_JQ" bin/jq', 'mkdir -p rootonly; '
@@ -675,21 +685,28 @@ class BootstrapSafety(unittest.TestCase):
             jq = self.root / 'bin/jq'
             self.assertFalse(jq.is_symlink())
             self.assertEqual(jq.stat().st_mode & 0o7777, 0o755)
-            calls = self.calls_text().splitlines()
-            self.assertIn('/releases/download/jq-1.8.2/jq-linux-amd64', calls[0])
-            # Installed beside it under a temporary name, then renamed over it: never removed first.
-            self.assertRegex(calls[1], r'^install -m 0755 \S+/jq \S+/bin/\.jq\.new\.[0-9]+$')
-            self.assertEqual(calls[2], 'mv -f -- %s %s' % (calls[1].split()[-1], jq))
-            self.assertEqual(len(calls), 3)
+            calls = self.calls_text()
+            download = 'curl --fail --show-error --silent --location --proto =https --tlsv1.2 https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-linux-amd64 -o %s/jq\n' % self.root
+            # Downloaded, installed beside it under a temporary name, renamed over it: nothing else.
+            self.assertTrue(calls.startswith(download), calls)
+            self.assertRegex(calls[len(download):], '^' + self.jq_replace_calls() + '$')
             self.assertEqual(list((self.root / 'bin').glob('.jq.new.*')), [])
             (self.root / 'calls').unlink()
 
     def test_jq_replace_that_fails_leaves_the_previous_jq_working(self):
-        for setup in ('install -m 755 "$FAKE_JQ" bin/jq', 'mkdir -p old; install -m 755 "$FAKE_JQ" old/jq; ln -s ../old/jq bin/jq'):
-            result = self.run_shell(self.JQ_STUB + 'rm -f bin/jq; ' + setup + '; JQ_SHA256_amd64=$(sha256_of "$FAKE_JQ"); '
-                                    'FAIL_INSTALL=1 install_jq --replace', False)
+        cases = [('install -m 755 "$FAKE_JQ" bin/jq', 'FAIL_INSTALL=1'),
+                 ('mkdir -p old; install -m 755 "$FAKE_JQ" old/jq; ln -s ../old/jq bin/jq', 'FAIL_INSTALL=1'),
+                 # A directory at JQ_DEST: mv -T refuses to move into it, and it stays as it was.
+                 ('mkdir bin/jq; install -m 755 "$FAKE_JQ" bin/jq/keep', '')]
+        for setup, fail in cases:
+            result = self.run_shell(self.JQ_STUB + 'rm -rf bin/jq; ' + setup + '; JQ_SHA256_amd64=$(sha256_of "$FAKE_JQ"); '
+                                    + fail + ' install_jq --replace', False)
             self.assertIn('whatever was there is left as it was', result.stderr)
-            self.assertEqual(subprocess.run([str(self.root / 'bin/jq')], capture_output=True, text=True).stdout, 'jq-fake\n')
+            jq = self.root / 'bin/jq'
+            if fail:
+                self.assertEqual(subprocess.run([str(jq)], capture_output=True, text=True).stdout, 'jq-fake\n')
+            else:
+                self.assertEqual([p.name for p in jq.iterdir()], ['keep'])
             self.assertEqual(list((self.root / 'bin').glob('.jq.new.*')), [])
             (self.root / 'calls').unlink()
 

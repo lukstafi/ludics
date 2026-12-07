@@ -358,7 +358,8 @@ jq_pinned() {
 # can read and run a binary its users cannot (a mode, an ACL, a link into /root), so the state is
 # made, a regular 0755 file in place of whatever JQ_DEST was, rather than judged as root. The new
 # binary goes to a temporary name beside JQ_DEST and is renamed over it in one step, which
-# replaces a link without following it and never leaves JQ_DEST missing or half-written.
+# replaces a link without following it and never leaves JQ_DEST missing or half-written. -T
+# (GNU, as on every Linux box this runs on): JQ_DEST is a name, never a directory to move into.
 install_jq() {
   local arch sum tmp
   arch=$(jq_arch "$(uname -m)")
@@ -370,7 +371,7 @@ install_jq() {
       "https://github.com/jqlang/jq/releases/download/jq-$JQ_VERSION/jq-linux-$arch" -o "$scratch/jq"
     [[ $(sha256_of "$scratch/jq") == "$sum" ]] || fail "jq-linux-$arch from jq-$JQ_VERSION does not match its pinned sha256; nothing installed."
     tmp=${JQ_DEST%/*}/.jq.new.$$
-    if ! as_root install -m 0755 "$scratch/jq" "$tmp" || ! as_root mv -f -- "$tmp" "$JQ_DEST"; then
+    if ! as_root install -m 0755 "$scratch/jq" "$tmp" || ! as_root mv -fT -- "$tmp" "$JQ_DEST"; then
       as_root rm -f -- "$tmp"
       fail "Could not put jq $JQ_VERSION at $JQ_DEST; whatever was there is left as it was."
     fi
