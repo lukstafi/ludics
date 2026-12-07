@@ -100,32 +100,34 @@ of its re-run is ``--repo <owner/name> base <branch> --wait``'s to read.
 AFTER A MERGE (#873), ``cancel_merged``, which ``merge`` calls once REST confirms the PR merged at
 the head its gate judged: a merged PR's runs went on holding runners while the base's own run queued
 (a merge burst of about 25 merges in 2.5 h; three runners freed by hand). It cancels, with this
-verb's own call (``cancel_args``), the merged head's runs the merge made moot, and no other.
+verb's own call (``cancel_args``), runs the merge made moot, and no other: it lists no runs at all.
 
-BOUNDARY, a closed allowlist: a run is cancelled only when ALL of (a)-(e) hold, every other run
-being left as it is. (a) This PR and this run are a same-repository PR's: the PR read in this call
-names the merged head, a head repository equal to the base repository, and a head branch that is not
-that repository's default branch (so a PR from the default branch cancels nothing); and the run's
-row reads ``event`` exactly ``pull_request`` (never ``push``, ``schedule``, ``workflow_dispatch``,
-``merge_group`` or ``pull_request_target``), ``head_sha`` the merged head, ``head_branch`` the PR's
-head branch and ``head_repository`` the PR's head repository. A fork's PR cancels nothing. (b) Its
-status is one of ``IN_FLIGHT`` and its ``run_attempt`` is 1, both at the listing and at a re-read of
-the run right after its jobs are read: a re-run (made before the merge or after it) is never
-cancelled, and since an attempt only grows, the jobs judged were that first attempt's. (c) No PR
-from the same head branch is open (read in this call; its failure cancels nothing), and the run's
-``pull_requests`` names no other PR, by number: a merged PR's runs list no PR at all (read on
-#1608's runs), so that list proves nothing alone, and an open sibling PR into another base shares
-the head's runs. (d) The merge gate's own release rule holds for it (``Gate.run_inflight_hold``
-under the gate's advisory list, ludics#1534/#1587): every unfinished job advisory, every finished
-non-advisory job green, its job list read whole and settled. A run with a required job running or
-queued is one the gate never released, so its result may still be read (``base``'s source (a) reads
-the merged head's runs): it is left running, on a line saying why. A run (d) releases has only
-advisory jobs left, which the merge did not wait for: the merge made it moot, and ``base`` reads its
-cancel as it read the run in flight (``tip_pr_head_verdict``'s ``stopped`` release under
-``--advisory-red``). (e) No call of this cleanup has met the API quota (the polling budget's hold,
-or GitHub's refusal): from the first that does, nothing more is read or cancelled.
+BOUNDARY, a closed allowlist: a run is cancelled only when ALL of (a)-(e) hold. (a) The merge gate's
+LAST round released it for THIS PR at the judged head (``Gate.released_runs``, captured before the
+merge and passed in as (run id, attempt)): a ``pull_request`` run in flight that
+``Gate.run_inflight_hold`` let go -- every unfinished job advisory, every finished non-advisory job
+green, its job list settled -- whose ``pull_requests`` named this PR and no other at that read
+(positive association: a fork PR's run, which lists none, and a run another open PR shares are never
+released for it). So a run the gate never saw (one created after the gate's read), one it held (a
+required job running at the gate, as under ``--allow-no-verdict``), a run of another event
+(``push``, ``schedule``, ``workflow_dispatch``, ``merge_group``, ``pull_request_target``) or of the
+default branch's runs, and a sibling PR's run are out by construction. (b) The PR's head branch,
+read in this call, is not its base repository's default branch. (c) At cleanup ``run_inflight_hold``
+still releases it: only advisory jobs unfinished. (d) Re-read right after that jobs read, the run is
+still in flight, at the very attempt the gate released, ``event`` ``pull_request``, at the merged
+head and the PR's head branch: since an attempt only grows, the jobs judged in (c) were that
+attempt's, and a re-run is never cancelled. (e) No call of this cleanup has met the API quota (the
+polling budget's hold, or GitHub's refusal): from the first that does, nothing more is read or
+cancelled.
 
-Not closed: the one call between the re-read in (b) and the cancel (GitHub's cancel names a run, not
+Why the gate's own release, and only for its last round: the merge was decided on that round, and
+every run it released had only advisory jobs left, which the merge did not wait for -- the merge
+made it moot, and ``base`` reads its cancel as it read the run in flight (``tip_pr_head_verdict``'s
+``stopped`` release under ``--advisory-red``). A run with a required job still running is one the
+gate never released, so its result may still be read (``base``'s source (a) reads the merged head's
+runs).
+
+Not closed: the one call between the re-read in (d) and the cancel (GitHub's cancel names a run, not
 an attempt). Each cancel is sent once (a gateway refusal is not resent, since a resend could reach
 an attempt no read judged), and nothing here changes the merge's exit: a failed read or write is a
 warning naming the hand command (``cancel_advice``), and ``merge`` turns any exit raised in here (a
@@ -150,7 +152,7 @@ import re
 import shlex
 import tempfile
 from dataclasses import dataclass
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Literal, NoReturn, assert_never, cast
 
 from ludics import cli
@@ -381,24 +383,13 @@ def run(session: GhSession, args: list[str]) -> int:
     return 0
 
 
-# ``RUNS_JQ``'s row with the run's head, branch and head repository and the PRs GitHub lists for
-# it, for ``cancel_merged``.
-MERGED_RUNS_JQ = (
-    '.workflow_runs[] | [(.created_at // "-"), ((.id // 0) | tostring), (.name // "-"), (.event // "-"),\n'
-    '          (.status // "unknown"), (.conclusion // "pending"), ((.run_attempt // "-") | tostring),\n'
-    '          (.head_sha // "-"), (.head_branch // "-"), (.head_repository.full_name // "-"),\n'
-    '          ([(.pull_requests // [])[] | ((.number // 0) | tostring)] | join(","))]\n'
-    '          | map(if type == "string" and length > 0 then . else "-" end) | @tsv'
-)
-
-
-# The PR read ``cancel_merged`` starts from: its head, head branch and head repository, and its
-# base repository with that repository's default branch.
+# The PR read ``cancel_merged`` starts from: its head and head branch, and its base repository's
+# default branch.
 MERGED_PR_JQ = (
-    '[(.head.sha // "-"), (.head.ref // "-"), (.head.repo.full_name // "-"), (.base.repo.full_name // "-"),'
-    ' (.base.repo.default_branch // "-")] | map(if type == "string" and length > 0 then . else "-" end) | @tsv'
+    '[(.head.sha // "-"), (.head.ref // "-"), (.base.repo.default_branch // "-")]'
+    ' | map(if type == "string" and length > 0 then . else "-" end) | @tsv'
 )
-# One run re-read right before its cancel: what (a) and (b) bind, at that instant.
+# One released run re-read right before its cancel: what (d) binds, at that instant.
 MERGED_RUN_JQ = (
     '[(.status // "unknown"), ((.run_attempt // 0) | tostring), (.event // "-"), (.head_sha // "-"),'
     ' (.head_branch // "-")] | map(if type == "string" and length > 0 then . else "-" end) | @tsv'
@@ -413,11 +404,15 @@ def _no_resend() -> None:
     raise _NoResend
 
 
-def cancel_merged(session: GhSession, repo: str, pr: str, head: str, hold: Callable[[str], str | None]) -> int:
-    """AFTER A MERGE (the module header's boundary, (a)-(e)): cancel the merged ``head``'s
-    ``pull_request`` runs that boundary admits, ``hold`` being the merge gate's
-    ``run_inflight_hold``; say which on stdout, and which it left running and why; how many cancels
-    were sent. A failed read or write is a warning, the merge having landed."""
+def cancel_merged(session: GhSession, repo: str, pr: str, head: str, released: Sequence[tuple[str, str]],
+                  hold: Callable[[str], str | None]) -> int:
+    """AFTER A MERGE (the module header's boundary, (a)-(e)): cancel those of ``released`` -- the
+    (run id, attempt) pairs the merge gate's last round released for this PR at ``head`` -- that
+    still hold, ``hold`` being the gate's ``run_inflight_hold``; say which on stdout, and which it
+    left running and why; how many cancels were sent. Nothing else is read or cancelled, and with
+    nothing released no call is made. A failed read or write is a warning, the merge having landed."""
+    if not released:
+        return 0
     label, h8 = f"{repo}#{pr}", head[:8]
     lister = f"pr-review.sh rerun {shlex.quote(label)}"
 
@@ -428,68 +423,39 @@ def cancel_merged(session: GhSession, repo: str, pr: str, head: str, hold: Calla
 
     def stop(what: str) -> None:
         warn(f"after the merge, {what} could not be read ({session.err_line() or 'it did not answer'}){quota()};"
-             f" no run of it was cancelled. A pull_request run still going there holds a runner: `{lister}` lists them.")
+             f" no further run was cancelled. A pull_request run still going there holds a runner: `{lister}` lists them.")
 
-    # (a)'s PR side: a same-repository PR whose head branch is not the default branch.
+    # (b): the PR's head branch, which is not the repository's default branch.
     pr_read = session.retry("read", ["api", f"repos/{repo}/pulls/{pr}", "--jq", MERGED_PR_JQ])
-    pr_head, ref, head_repo, base_repo, default = tab_fields(pr_read.stdout if isinstance(pr_read, GhOk) else "", 5)
-    if not isinstance(pr_read, GhOk) or "-" in (ref, head_repo, base_repo, default) or pr_head != head:
+    pr_head, ref, default = tab_fields(pr_read.stdout if isinstance(pr_read, GhOk) else "", 3)
+    if not isinstance(pr_read, GhOk) or "-" in (ref, default) or pr_head != head:
         stop(f"{label}'s head branch at the merged head {h8}")
         return 0
-    if head_repo.lower() != base_repo.lower() or ref == default:
-        why = (f"its head is the default branch {default}" if ref == default
-               else f"its head branch is in another repository ({head_repo})")
-        cli.say(f"after the merge, {label}: no run of the merged head {h8} is cancelled: {why}")
-        return 0
-    # (c): no PR from the same head branch is open, whose run at this commit could be the one listed.
-    owner = head_repo.split("/", 1)[0]
-    open_prs = session.retry("read", [
-        "api", f"repos/{repo}/pulls?state=open&head={owner}:{encode_ref(ref)}&per_page=100", "--jq", ".[].number",
-    ])
-    if not isinstance(open_prs, GhOk):
-        stop(f"the open PRs from {label}'s head branch")
-        return 0
-    siblings = [n for n in open_prs.stdout.split() if is_digits(n) and int(n) != int(pr)]
-    if siblings:
-        cli.say(f"after the merge, {label}: no run of the merged head {h8} is cancelled: PR(s)"
-                f" #{', #'.join(siblings)} from the same head branch are open, and their runs may be the ones listed")
-        return 0
-    listed = session.retry("read", [
-        "api", "--paginate", f"repos/{repo}/actions/runs?head_sha={head}&event=pull_request&per_page=100",
-        "--jq", MERGED_RUNS_JQ,
-    ])
-    if not isinstance(listed, GhOk):
-        stop(f"{label}'s runs at the merged head {h8}")
+    if ref == default:
+        cli.say(f"after the merge, {label}: no run of the merged head {h8} is cancelled: its head is the"
+                f" default branch {default}")
         return 0
     sent = 0
-    for line in herestring_lines(newest_first_lines(listed.stdout, 1, 2)):
-        _created, rid, name, event, status, _concl, attempt, sha, branch, run_repo, prs = tab_fields(line, 11)
-        found = Run(rid, placeholder(name), event, status, _concl, placeholder(attempt))
-        # (a) and (b) at the listing; a row without a numeric id is no run to name.
-        if (not (is_digits(rid) and rid != "0" and event == "pull_request" and sha == head and branch == ref
-                 and run_repo.lower() == head_repo.lower()) or found.cancel_refusal()):
-            continue
-        # (c), by number: GitHub's ``7`` is the ``007`` a PR may be named by.
-        others = sorted({n for n in prs.split(",") if is_digits(n) and int(n) != int(pr)}, key=int)
-        why = (f"GitHub lists it for PR(s) #{', #'.join(others)} too" if others
-               else f"it is at attempt {attempt}, a re-run the merge never judged" if attempt != "1"
-               else hold(rid))
-        if session.quota_stopped():  # (e): the jobs read hit the quota.
+    for rid, attempt in released:
+        # (c): only advisory jobs still unfinished, read now; (e) after it.
+        why = hold(rid)
+        if session.quota_stopped():
             stop(f"run {rid}'s jobs")
             return sent
         if why is None:
-            # (b) again, after the jobs read: the same first attempt, still in flight, so the jobs
-            # judged were that attempt's (an attempt only grows).
+            # (d): the same attempt, still in flight, read after the jobs (an attempt only grows,
+            # so the jobs judged were that attempt's).
             again = session.retry("read", ["api", f"repos/{repo}/actions/runs/{rid}", "--jq", MERGED_RUN_JQ])
             if not isinstance(again, GhOk):
                 stop(f"run {rid}")
                 return sent
             now = tab_fields(again.stdout, 5)
-            if now[0] not in IN_FLIGHT or list(now[1:]) != ["1", "pull_request", head, ref]:
-                why = f"it changed while its jobs were read (now {now[0]}, attempt {now[1]})"
+            if now[0] not in IN_FLIGHT or now[1:] != [attempt, "pull_request", head, ref]:
+                why = (f"it is no longer the attempt {attempt} in flight the gate released"
+                       f" (now {now[0]}, attempt {now[1]})")
         if why is not None:
-            cli.say(f"after the merge, {label}: run {rid} ({found.name}) of the merged head {h8} is {status}"
-                    f" and left running: {why}")
+            cli.say(f"after the merge, {label}: run {rid} of the merged head {h8}, released by the gate at attempt"
+                    f" {attempt}, is left running: {why}")
             continue
         argv = cancel_args(rid, repo)
         command = gh_text(argv)
@@ -503,8 +469,8 @@ def cancel_merged(session: GhSession, repo: str, pr: str, head: str, hold: Calla
         match result:
             case GhOk():
                 sent += 1
-                cli.say(f"after the merge, {label}: run {rid} ({found.name}) of the merged head {h8},"
-                        f" {status} only in advisory jobs, cancelled — {command}")
+                cli.say(f"after the merge, {label}: run {rid} of the merged head {h8}, attempt {attempt}, in flight"
+                        f" only in advisory jobs, cancelled — {command}")
             case GhUnanswered() if session.quota_stopped():
                 warn(f"after the merge, `{command}` was not done{quota()}. Once the quota allows: {by_hand}")
                 return sent

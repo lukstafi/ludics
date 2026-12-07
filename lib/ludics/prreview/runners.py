@@ -95,6 +95,9 @@ class HeadRun:
     status: str
     conclusion: str
     created: str
+    # ``run_attempt`` and the ``pull_requests`` numbers, comma-joined (``-`` for none); "" unread.
+    attempt: str = ""
+    prs: str = ""
 
 
 @dataclass(frozen=True)

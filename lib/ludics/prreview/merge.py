@@ -1577,9 +1577,10 @@ class Merge:
                     "not this merge. It has landed, so do NOT re-merge; judge what landed on the base.",
                 )
             # The merged head's pull_request runs the merge made moot hold runners the base's own
-            # run queues for (#873): cancelled here, under the gate's own release rule.
+            # run queues for (#873): those the gate's last round released, cancelled here.
             try:
-                cancel_merged(self.session, repo, pr, head, self.gate.run_inflight_hold)
+                released = [(rid, attempt) for sha, rid, attempt in self.gate.released_runs if sha == head]
+                cancel_merged(self.session, repo, pr, head, released, self.gate.run_inflight_hold)
             except cli.Exit as stopped:  # GhRefusedOwn among them: the landing stands, exit 0.
                 warn(f"after the merge, the cancel of {repo}#{pr}'s moot runs stopped: {stopped.message}")
             return 0

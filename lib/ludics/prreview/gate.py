@@ -342,6 +342,11 @@ class Gate:
     # How the last failed ``build_checks`` or ``read_runs`` failed, for ``_unread``.
     read_failure: Unread = "unanswered"
     _round_runs: list[HeadRun] | None = None
+    # The runs the LAST round released for the PR (#873), as (head, run id, attempt): a
+    # ``pull_request`` run in flight that ``run_inflight_hold`` let go, whose ``pull_requests`` named
+    # this PR and no other at that read. ``merge`` cancels those once landed (rerun.py's AFTER A
+    # MERGE) and nothing else; a round that judged no run in flight leaves it empty.
+    released_runs: list[tuple[str, str, str]] = field(default_factory=lambda: list[tuple[str, str, str]]())
     # The round's run read as ``read_runs`` returned it, so the check fold's workflow lookup and
     # ``run_signal`` ask the API once a round.
     _round_raw: str | None = None
@@ -477,7 +482,7 @@ class Gate:
             return rows
         suites: set[str] = set()
         for line in herestring_lines(raw):
-            _created, rid, _wid, _event, name, _status, _concl, suite = tab_fields(line, 8)
+            _created, rid, _wid, _event, name, _status, _concl, suite, _attempt, _prs = tab_fields(line, 10)
             if rid and suite and suite != "-" and self.is_advisory(name):
                 suites.add(suite)
         return [row for row in rows if tab_fields(row, 6)[4] not in suites]
@@ -776,7 +781,8 @@ class Gate:
                 '.workflow_runs[] | [(.created_at // "-"), ((.id // 0) | tostring),\n'
                 "          ((.workflow_id // 0) | tostring),\n"
                 '          (.event // "-"), (.name // "-"), (.status // "unknown"), (.conclusion // "pending"),\n'
-                '          ((.check_suite_id // "-") | tostring)]\n'
+                '          ((.check_suite_id // "-") | tostring), ((.run_attempt // 0) | tostring),\n'
+                '          ([(.pull_requests // [])[] | ((.number // 0) | tostring)] | join(",") | if . == "" then "-" else . end)]\n'
                 "          | @tsv",
             ],
         )
@@ -787,9 +793,9 @@ class Gate:
         raw = newest_first_lines(result.stdout, 1, 2)
         runs: list[HeadRun] = []
         for line in herestring_lines(raw):
-            created, rid, wid, event, name, status, concl, _suite = tab_fields(line, 8)
+            created, rid, wid, event, name, status, concl, _suite, attempt, prs = tab_fields(line, 10)
             if rid:
-                runs.append(HeadRun(rid, wid, event, name, status, concl, created))
+                runs.append(HeadRun(rid, wid, event, name, status, concl, created, attempt, prs))
         self._round_runs = runs
         self._round_raw = raw
         return raw
@@ -817,7 +823,7 @@ class Gate:
         older completed one of the same key is not yielded."""
         seen: dict[str, str] = {}
         for line in herestring_lines(raw):
-            _created, rid, wid, event, name, status, concl, suite = tab_fields(line, 8)
+            _created, rid, wid, event, name, status, concl, suite, _attempt, _prs = tab_fields(line, 10)
             if not rid or self.is_advisory(name):
                 continue
             key = f"{wid}/{event}"
@@ -870,7 +876,7 @@ class Gate:
                 unread=self.read_failure,
             )
         self.run_state = " ".join(
-            f"{f[1]}:{f[5]}:{f[6]}" for f in (tab_fields(line, 8) for line in herestring_lines(raw)) if f[1]
+            f"{f[1]}:{f[5]}:{f[6]}" for f in (tab_fields(line, 10) for line in herestring_lines(raw)) if f[1]
         )
         red_runs: list[JudgedRun] = []
         inflight_runs: list[JudgedRun] = []
@@ -964,6 +970,7 @@ class Gate:
         # by nothing.
         inflight = released = 0
         holds = superseded = ""
+        by_id = {r.rid: r for r in self._round_runs or []}
         for run in inflight_runs:
             rid, rsuite, rname, later = run.rid, run.suite, run.name, run.later
             jobs = self.run_jobs(rid)
@@ -978,6 +985,12 @@ class Gate:
             hold = self._inflight_hold(jobs, rsuite)
             if hold is None:
                 released += 1
+                head_run = by_id.get(rid)
+                # Positive association (#873): this PR named alone, at a readable attempt.
+                if (head_run is not None and head_run.event == "pull_request" and is_digits(head_run.attempt)
+                        and int(head_run.attempt) > 0 and is_digits(head_run.prs) and is_digits(pr)
+                        and int(head_run.prs) == int(pr)):
+                    self.released_runs.append((sha, rid, head_run.attempt))
             else:
                 inflight += 1
                 holds += f"  held     workflow run {rid} ({shlex.quote(rname)}): {hold}\n"
@@ -1161,7 +1174,7 @@ class Gate:
         by_suite: dict[str, tuple[str, str]] = {}
         names: dict[str, str] = {}
         for line in herestring_lines(self._round_raw):
-            _created, rid, _wid, _event, name, _status, _concl, suite = tab_fields(line, 8)
+            _created, rid, _wid, _event, name, _status, _concl, suite, _attempt, _prs = tab_fields(line, 10)
             if not rid:
                 continue
             names.setdefault(rid, name)
@@ -1404,6 +1417,7 @@ class Gate:
             self._round_runs = None
             self._round_raw = None
             self._round_runs_failure = None
+            self.released_runs = []
             rows = self.build_checks(sha)
             if rows is None:
                 # A round whose check runs did not answer judges nothing: under a wait with budget
