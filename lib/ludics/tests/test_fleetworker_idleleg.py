@@ -9,6 +9,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 from typing import Any
 from unittest import mock
@@ -54,22 +55,42 @@ class IdleLeg(unittest.TestCase):
         return path
 
     def lines(self, records: list[dict[str, Any]], env: dict[str, str] | None = None, cwd: str = "",
-              bg_run: str = BG_RUN) -> list[str]:
-        return idleleg.lines("home", records, self.env if env is None else env, bg_run, cwd or self.worktree)
+              bg_run: str = BG_RUN, budget: float = idleleg.BUDGET) -> list[str]:
+        return idleleg.lines("home", records, self.env if env is None else env, bg_run, budget,
+                             cwd=cwd or self.worktree)
 
-    def finished(self) -> None:
+    def finished(self, status: int = 0, at: float | None = None) -> str:
+        """A run of the leg that ended with ``status``, started at ``at`` (its pid file's time)."""
         path = self.run_dir()
-        done = subprocess.run([BG_RUN, "start", path, "--", "true"], capture_output=True, check=False)
-        self.assertEqual(done.returncode, 0, done.stderr)
+        done = subprocess.run([BG_RUN, "start", path, "--", "sh", "-c", f"exit {status}"], capture_output=True,
+                              check=False)
+        self.assertEqual(done.returncode, status, done.stderr)  # start returns its command's status
+        if at is not None:
+            os.utime(os.path.join(path, "pid"), (at, at))
+        return path
+
+    def unreachable(self, at: float) -> str:
+        return self.finished(4, at=at)
+
+    def died(self, at: float) -> str:
+        """A run of the leg whose task was killed before its command returned: bg-run.sh reads DIED."""
+        path = self.run_dir()
+        gone = subprocess.Popen(["true"])
+        gone.wait()
+        with open(os.path.join(path, "pid"), "w", encoding="utf-8") as f:
+            f.write(f"{gone.pid}\n\n")
+        os.utime(os.path.join(path, "pid"), (at, at))
+        return path
 
     def test_an_idle_leg_is_named_as_the_place_to_run(self) -> None:
         self.finished()  # a leg that ran and finished leaves it idle
         self.run_dir("another-request")
         lines = self.lines(self.records())
         self.assertEqual(len(lines), 1, lines)
-        self.assertIn(f"EXECUTION SLOT home: your standing leg {LEG} on far runs nothing now", lines[0])
-        self.assertIn(f"under {self.runs} names it", lines[0])
-        self.assertIn("can run there instead, as an `execution leg` at a pushed SHA", lines[0])
+        self.assertIn(f"EXECUTION SLOT home: your standing leg {LEG} on far is idle", lines[0])
+        self.assertIn(f"no run of it under {self.runs} may still hold it", lines[0])
+        self.assertIn("a batch whose source is already pushed can run there instead, as an `execution leg` at that SHA",
+                      lines[0])
         self.assertIn("far's own slots are not read from here", lines[0])
         self.assertEqual(self.lines(self.records(), cwd=os.path.join(self.worktree, "sub")), lines,
                          "a batch in a subdirectory of the worktree is the worker's too")
@@ -110,19 +131,55 @@ class IdleLeg(unittest.TestCase):
         self.assertEqual(self.lines(self.records()), [], "a running leg is busy")
         stopped = subprocess.run([BG_RUN, "stop", busy], capture_output=True, text=True, check=False)
         self.assertEqual(stopped.returncode, 0, stopped.stdout + stopped.stderr)
-        self.assertEqual(len(self.lines(self.records())), 1, "once stopped, the leg is idle again")
+        self.assertEqual(self.lines(self.records()), [], "a stopped leg may have left its runner on the box")
+        self.finished(0, at=os.stat(os.path.join(busy, "pid")).st_mtime + 10)
+        self.assertEqual(len(self.lines(self.records())), 1, "a later run that ended rc=0 settles it")
+
+    def test_a_run_that_may_have_left_its_runner_holds_the_leg_until_a_later_clean_run(self) -> None:
+        for name, make in (("rc=4, the leg's UNREACHABLE", self.unreachable), ("DIED", self.died)):
+            with self.subTest(name=name):
+                shutil.rmtree(self.runs)
+                os.makedirs(os.path.join(self.runs, "run-9"))
+                make(1000.0)
+                self.assertEqual(self.lines(self.records()), [])
+                self.finished(0, at=900.0)
+                self.assertEqual(self.lines(self.records()), [], "an EARLIER clean run settles nothing")
+                self.finished(1, at=1100.0)
+                self.assertEqual(self.lines(self.records()), [], "a later run that did not end rc=0 neither")
+                self.finished(0, at=1100.0)
+                self.assertEqual(len(self.lines(self.records())), 1, "a later rc=0 run does")
+        shutil.rmtree(self.runs)
+        os.makedirs(os.path.join(self.runs, "run-9"))
+        self.finished(1)
+        self.assertEqual(len(self.lines(self.records())), 1, "a run that ended rc=1 is over")
 
     def test_a_starting_or_unreadable_run_counts_as_busy(self) -> None:
-        starting = self.run_dir()  # no pid published: STARTING
+        self.run_dir()  # no pid published: STARTING
         self.assertEqual(self.lines(self.records()), [])
-        shutil.rmtree(starting)
-        self.finished()
         broken = os.path.join(self.top, "bg-run.sh")
         with open(broken, "w", encoding="utf-8") as f:
             f.write("#!/bin/sh\necho 'something else'\nexit 0\n")
         os.chmod(broken, 0o755)
         self.assertEqual(self.lines(self.records(), bg_run=broken), [], "an answer that is no verdict")
         self.assertEqual(self.lines(self.records(), bg_run=os.path.join(self.top, "missing")), [], "no bg-run.sh")
+
+    def test_the_budget_bounds_the_lookup(self) -> None:
+        self.finished()
+        missing = os.path.join(self.top, "missing")
+        self.assertEqual(len(self.lines(self.records(), bg_run=missing, budget=0)), 1,
+                         "a published rc is read with no probe and no budget")
+        self.run_dir()
+        slow = os.path.join(self.top, "slow-bg-run.sh")
+        with open(slow, "w", encoding="utf-8") as f:
+            f.write("#!/bin/sh\nexec sleep 30\n")
+        os.chmod(slow, 0o755)
+        started = time.monotonic()
+        self.assertEqual(self.lines(self.records(), bg_run=slow, budget=0.5), [], "a run not judged in time is busy")
+        self.assertLess(time.monotonic() - started, 5)
+        self.assertEqual(self.lines(self.records(), bg_run=slow, budget=0), [], "and none is asked with no time left")
+        started = time.monotonic()
+        self.assertEqual(self.lines(self.records(), bg_run=slow, budget=100), [])
+        self.assertLess(time.monotonic() - started, idleleg.BUDGET + 3, "never past BUDGET")
 
     def test_a_request_file_off_the_allowlist_is_not_the_legs(self) -> None:
         for name, content in (("hand-6", LEG), ("hand-7", LEG + "\nmore\n"), ("hand-8", " " + LEG + "\n")):
@@ -174,6 +231,8 @@ class SlotWait(unittest.TestCase):
         elsewhere = mock.Mock(return_value=["IDLE LEG LINE"])
         err = self.take(2, elsewhere)
         self.assertEqual(elsewhere.call_count, 1)
+        left = elsewhere.call_args.args[0]
+        self.assertTrue(0 < left <= 2, f"given the wait's time left, {left}")
         self.assertEqual(err.count("IDLE LEG LINE"), 1)
         self.assertLess(err.index("waiting up to 2s for an execution slot"), err.index("IDLE LEG LINE"))
 
@@ -195,9 +254,9 @@ class SlotWait(unittest.TestCase):
             with self.assertRaises(cli.Exit):
                 slot.cmd_slot(cfg, ["--cpu", "--", "make"])
             lines.assert_not_called()  # judged only once the batch waits
-            take.call_args.kwargs["elsewhere"]()
+            take.call_args.kwargs["elsewhere"](3.0)
         self.assertEqual(lines.call_args.args[:2], ("testbox", read))
-        self.assertEqual(lines.call_args.args[3], "/x/issue-wave/scripts/bg-run.sh")
+        self.assertEqual(lines.call_args.args[3:], ("/x/issue-wave/scripts/bg-run.sh", 3.0))
 
 
 if __name__ == "__main__":

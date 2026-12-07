@@ -891,11 +891,11 @@ def waiting_holders(directory: str, order: Sequence[int]) -> str:
 def take_slot(box: str, directory: str, cap: int, tokens: int, cpu: bool, wait: int, inhibitor: Guard | None,
               command: Sequence[str], bound: int | None, waiting: "WaitingRecord | None" = None,
               release: Callable[[], None] = lambda: None, reservation: "Reservation | None" = None,
-              elsewhere: Callable[[], Sequence[str]] = lambda: ()) -> NoReturn:
+              elsewhere: Callable[[float], Sequence[str]] = lambda _left: ()) -> NoReturn:
     """Wait up to ``wait`` seconds for a slot (a GPU token unless ``cpu``), then run the command in it;
     from the first pass that finds none free, under a WaitingRecord (``waiting``, when the window
     wait already keeps one), having said where else the batch could run (``elsewhere``, THE IDLE
-    LEG)."""
+    LEG, given the wait's seconds left)."""
     # The candidate slots, in the order this batch tries them (THE GPU TOKENS).
     order: Sequence[int]
     if not tokens:
@@ -957,7 +957,7 @@ def take_slot(box: str, directory: str, cap: int, tokens: int, cpu: bool, wait: 
         if not announced:
             errline(f"{SLOT_PREFIX} {box}: waiting up to {wait}s for an execution slot; "
                     f"{waiting_holders(directory, order)}")
-            for line in elsewhere():
+            for line in elsewhere(max(0.0, deadline - time.monotonic())):
                 errline(line)
             announced = True
         if waiting is None:
@@ -1816,7 +1816,7 @@ def cmd_slot(cfg: Config, args: list[str]) -> int:
     read = records  # the read THE IDLE LEG judges, only once the batch waits
     take_slot(box, directory, cap, tokens, cpu, parsed.wait, inhibitor_path(cfg), command, parsed.deadline, waiting,
               lambda: release_waiter(cfg, waiter), reservation,
-              elsewhere=lambda: idleleg.lines(box, read, os.environ, os.path.join(cfg.here, "bg-run.sh")))
+              elsewhere=lambda left: idleleg.lines(box, read, os.environ, os.path.join(cfg.here, "bg-run.sh"), left))
 
 
 def cmd_hold(cfg: Config, args: list[str]) -> int:
