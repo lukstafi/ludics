@@ -68,10 +68,10 @@ What is a site. Every ``ps`` word -- ``ps`` (or ``/path/ps``) after the line's s
 one of ``;&|(){}``, a backtick, a quote or ``!``, and before a blank, ``;&|)``, a backtick, a quote
 or the line's end -- in command position or not (``echo ps | head`` is a site, the annotation's to
 admit), with a ``|`` after it in its pipe, or whose pipe's end cannot be established. Every line
-but a whole-line comment (first non-blank ``#``, and neither in an expanding heredoc's body nor on
-a line that starts inside a context still open -- a quote, ``$(``, ``(`` or ``${`` -- where a
-leading ``#`` is data and a substitution on it runs) is searched, an expanding heredoc's line whole
-(an annotation there is data too), heredoc bodies and quoted strings
+but a whole-line comment is searched, and only on a PLAIN line -- one that starts in no open
+context (a quote, ``$(``, ``(`` or ``${``), is in no expanding heredoc's body, and follows no line
+ending in a backslash -- is a leading ``#`` a comment and an annotation's text left unsearched;
+elsewhere both are data, a substitution after them runs, and the whole line is searched, heredoc bodies and quoted strings
 included (#917's instance was in a heredoc). A trailing comment is NOT told from code: a ``ps``
 word in one is a site like any other (telling them apart let a misread context -- ``${x:- #}``,
 ``$'\\' #'`` -- hide a real pipe). The line before the word is read for its quotes, backslashes and
@@ -856,10 +856,13 @@ def scan_shell(path: str, text: str) -> FileResult:
     lines: list[_Line] = []
     for idx, raw in enumerate(raw_lines):
         # In an expanding heredoc's body a leading # is data, and a substitution on it runs.
-        comment = raw.lstrip(" \t").startswith("#") and idx not in expanding and idx not in opened
+        # A line is plain when it starts in no open context, in no expanding heredoc's body, and
+        # joined to no previous line by a backslash; only on a plain line is a leading # a comment
+        # and an annotation's text unsearched (elsewhere both are data, and what follows runs).
+        plain = idx not in expanding and idx not in opened and not (idx and raw_lines[idx - 1].endswith("\\"))
+        comment = plain and raw.lstrip(" \t").startswith("#")
         ann = ANNOTATION_AT.search(raw)
-        # In an expanding heredoc's body an annotation is data too: the whole line is searched.
-        code_end = ann.start() if ann and idx not in expanding else len(raw)
+        code_end = ann.start() if ann and plain else len(raw)
         lines.append(_Line(comment, code_end, ann.group(1) if ann else None))
 
     admitted = 0
