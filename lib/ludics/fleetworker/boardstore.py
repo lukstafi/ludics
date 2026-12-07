@@ -179,8 +179,9 @@ prep reserves its legs before it writes the row (it stops otherwise), so it reco
 placements. A row with an ``unconfirmed`` pair needs reconciliation: farside-close keeps its every
 placement before asking any box, naming the step (the coordinator reads the registry and the
 worker's assignments, then states the row's list with ``replace_placements=``, which clears the
-hold). The view leads each held pair with ``(unconfirmed)``, and ``board takeover`` prints the hold. No placement is ever encoded in a string again: those four pairs are the one text form,
-decoded here.
+hold). The view leads each held pair with ``(unconfirmed)``, and ``board takeover`` prints the hold,
+each part through ``placement_part``. No placement is ever encoded in a string again: those four
+pairs are the one text form, decoded here.
 
 How rows written before ludics#1558 read: their far-side worktrees were one ``farside`` field,
 whitespace-joined ``<box>:<path>`` words, which no verb splits any more. ``legacy_farside`` is the
@@ -524,6 +525,17 @@ def lines(text: str) -> str:
     return "".join("\ufffd" if c != "\t" and unicodedata.category(c) == "Cc" else c for c in one)
 
 
+def placement_part(text: str) -> str:
+    """One box or path of THE PLACEMENTS as shown (the view and ``board takeover``): the text as stored
+    when it is printable, holds no ``<`` or ``|`` and starts with neither ``(`` nor ``"``; otherwise
+    JSON-quoted, ASCII-only and ``<`` as ``\\u003c``, so no value can end a line (a line break, a
+    ``<br>``), split a cell, start with the hold's ``(unconfirmed)`` mark or pass for another value's
+    quoted form. A fail-closed allowlist for the raw form."""
+    if text.isprintable() and text[:1] not in ("(", '"') and "<" not in text and "|" not in text:
+        return text
+    return json.dumps(text).replace("<", "\\u003c")
+
+
 def render(doc: Doc) -> str:
     out = [f"# Board: {doc['wave']}", ""]
     notes = cast(dict[str, str], doc["notes"])
@@ -537,9 +549,9 @@ def render(doc: Doc) -> str:
         for key in cast(dict[str, str], row["fields"]):
             if key not in columns:
                 columns.append(key)
-    # THE PLACEMENTS (the header), shown as one ``box:path`` a line, a pair the UNCONFIRMED hold names
-    # led by ``(unconfirmed) `` (a path may end in any text; one held but not placed is shown too):
-    # a view, never read back.
+    # THE PLACEMENTS (the header), shown as one ``box:path`` a line, each part through ``placement_part``
+    # so no value can forge a line or the hold's mark; a pair the UNCONFIRMED hold names is led by
+    # ``(unconfirmed) `` (one held but not placed is shown too): a view, never read back.
     placed = any("placements" in row or "unconfirmed" in row for row in tasks)
     if tasks:
         out.append("| " + " | ".join(["task", *columns, *(["placements"] if placed else [])]) + " |")
@@ -551,8 +563,8 @@ def render(doc: Doc) -> str:
                 held = unconfirmed_of(row)
                 pairs = placements_of(row)
                 shown = [*pairs, *(pair for pair in held if pair not in pairs)]
-                cells.append(cell("\n".join(("(unconfirmed) " if (box, path) in held else "") + f"{box}:{path}"
-                                             for box, path in shown)))
+                cells.append(cell("\n".join(("(unconfirmed) " if (box, path) in held else "")
+                                             + f"{placement_part(box)}:{placement_part(path)}" for box, path in shown)))
             out.append("| " + " | ".join(cells) + " |")
     else:
         out.append("(no tasks)")

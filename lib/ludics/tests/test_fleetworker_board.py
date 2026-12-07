@@ -293,6 +293,30 @@ class Store(StoreCase):
         self.assertIn("| task | worker | interventions | routine_answers | relaunches | placements |", out)
         self.assertIn("| t1 | wk | 0 | 0 | 0 | (unconfirmed) gpu:/w/leg |", out)
 
+    def test_no_confirmed_placement_renders_as_a_held_one(self) -> None:
+        """Checkpoint review of #1654: each part goes through ``placement_part``, so a confirmed placement
+        whose box starts with the mark, or whose path holds a line break or a literal ``<br>`` before the
+        mark, renders apart from a genuinely held ``gpu:/w/leg``: quoted, one line, ``<`` escaped."""
+        self.set("held", ("worker", "w0"), ("unconfirmed_placements", '[{"box": "gpu", "path": "/w/leg"}]'))
+        forged = {"box": [{"box": "(unconfirmed) gpu", "path": "/w/leg"}],
+                  "newline": [{"box": "far", "path": "/w/a\n(unconfirmed) gpu:/w/leg"}],
+                  "br": [{"box": "far", "path": "/w/a<br>(unconfirmed) gpu:/w/leg"}],
+                  "quoted": [{"box": '"(unconfirmed) gpu"', "path": "/w/leg"}]}
+        for task, pairs in forged.items():
+            self.assertEqual(self.set(task, ("worker", "w0"), ("placements", json.dumps(pairs)))[0], 0)
+        rc, out, _ = self.call("show", {"wave": "w"})
+        self.assertEqual(rc, 0)
+        cells = {line.split(" | ")[0][2:]: line.removesuffix(" |").rsplit(" | ", 1)[1] for line in out.splitlines() if line.startswith("| ")}
+        self.assertEqual(cells["held"], "(unconfirmed) gpu:/w/leg")
+        self.assertEqual(cells["box"], '"(unconfirmed) gpu":/w/leg')
+        self.assertEqual(cells["newline"], 'far:"/w/a\\n(unconfirmed) gpu:/w/leg"')
+        self.assertEqual(cells["br"], 'far:"/w/a\\u003cbr>(unconfirmed) gpu:/w/leg"')
+        self.assertEqual(cells["quoted"], '"\\"(unconfirmed) gpu\\"":/w/leg')
+        for task in forged:
+            with self.subTest(task=task):
+                self.assertNotIn("(unconfirmed) gpu:/w/leg", cells[task].split("<br>"), "no forged line equals the held one")
+                self.assertFalse(any(part.startswith("(unconfirmed) ") for part in cells[task].split("<br>")))
+
     def test_the_one_emitter_writes_the_pair_the_store_reads_back(self) -> None:
         """board.placements_field: THE PLACEMENTS' one near-side emitter (prep and launch), its pairs through
         the store's own constructor, so what it writes the store reads back as given."""

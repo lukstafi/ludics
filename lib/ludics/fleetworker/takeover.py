@@ -29,8 +29,8 @@ Beside the keys, the row's far-side worktrees, its structured ``placements`` (bo
 PLACEMENTS, ludics#1558), are printed one ``- placement: <box> <path>`` line each (``- placements:
 none`` for none or no member), then its UNCONFIRMED hold one ``- unconfirmed: <box> <path>`` line
 each and one ``- the hold:`` line carrying farside-close's ``recovery_hint`` (a pending CLI row is
-left intact until its launch or cancel); each part JSON-quoted when it is not printable text; never
-read. A row's old ``farside`` text prints with the
+left intact until its launch or cancel); each part as boardstore's ``placement_part`` shows it
+(JSON-quoted when it is not plain printable text); never read. A row's old ``farside`` text prints with the
 row's other keys, unread.
 
 THE STATE WORDS, the one vocabulary of a row's state (``board set`` warns on any other first word and
@@ -83,7 +83,7 @@ from typing import Any, cast
 
 from ludics import bgrun, cli, proc
 from ludics.fleetworker.config import Config
-from ludics.fleetworker.boardstore import NO_BOARD_EXIT, placements_of, unconfirmed_of
+from ludics.fleetworker.boardstore import NO_BOARD_EXIT, placement_part, placements_of, unconfirmed_of
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.transport import (
     BG_RUN_TAG,
@@ -277,13 +277,10 @@ def row_of(doc: dict[str, Any], task: str) -> dict[str, Any] | None:
 def placement_lines(row: dict[str, Any], fields: dict[str, str]) -> list[str]:
     """The row's placements and its UNCONFIRMED hold as printed (the header): one line each, never read back."""
     from ludics.fleetworker.farsideclose import recovery_hint  # farsideclose imports this module
-
-    def part(text: str) -> str:
-        return text if text.isprintable() else json.dumps(text)
     placed = placements_of(row)
     held = unconfirmed_of(row)
-    out = [f"- placement: {part(box)} {part(path)}" for box, path in placed] or ["- placements: none"]
-    out += [f"- unconfirmed: {part(box)} {part(path)}" for box, path in held]
+    out = [f"- placement: {placement_part(box)} {placement_part(path)}" for box, path in placed] or ["- placements: none"]
+    out += [f"- unconfirmed: {placement_part(box)} {placement_part(path)}" for box, path in held]
     if held:
         out.append(f"- the hold: farside-close keeps every placement of this row until it is reconciled: {recovery_hint(fields)}")
     return out
