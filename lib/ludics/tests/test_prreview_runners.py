@@ -752,6 +752,8 @@ class CancelledRecovery(MergeRecovery):
                 self.cancelled(gh, runs=runs)
                 jobs(gh, "101", out="")
                 gh.on("commits/h1", out=T0)  # an advisory run's suite leaves no check: the head's age
+                # ... and, past the grace with no run, whether a workflow could build it (#1658).
+                gh.on("actions/workflows?per_page=100", out="1")
                 run_read(gh, "100", **read)
                 clock = FakeClock()
                 gate = make_gate(gh, clock, **env)

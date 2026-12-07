@@ -796,7 +796,7 @@ established yourself: a doc-only diff, or a shell-only one whose script you ran 
 cancelled run, or a waiter that died. `--override` is for a red that is not this PR's (*The
 override*). `--require-green` is the opposite hatch, for the close-out merges of *When the loop
 ends*: it also refuses a head on which no build ran green, which the ordinary gate merges when no
-build is coming (path filters).
+build comes (`paths-ignore`, or no workflow).
 
 **The harness can kill a backgrounded `merge --wait` well before its ceiling** (seen at about
 40 min; `bg-run.sh wait` reads that kill as `DIED`). Re-read the merge state over REST (`gh pr view

@@ -152,6 +152,14 @@ jobs:
     runs-on: ubuntu-latest
 '
 
+# A repository with no workflow at all, listed or in its tree: nothing can create a run, so past
+# the grace the clock settles a run-less, checkless head as ABSENT (ludics#1658), as it once did
+# for every such head.
+no_workflow() {
+  WORKFLOWS_JSON='{"workflows":[]}'
+  WORKFLOW_DIR_HEAD='[]'
+}
+
 check_runs_json() { jq -cn --argjson runs "$1" '{check_runs:$runs}'; }
 # Each row gets a distinct workflow_id unless the case names one, because the gate folds the run
 # list per workflow and a shared id means "these are the same workflow's runs" — which is what the
@@ -537,20 +545,74 @@ test_fresh_push_without_a_run_waits() {
   assert_not_contains "$GATE_OUTPUT" ": ABSENT" "a head inside the grace must not print ABSENT"
 }
 
-# Past the grace with no run: this is the verdict the word ABSENT was always meant for.
+# Past the grace with no run, in a repository with no workflow to create one: the clock settles it.
 test_stale_push_without_a_run_is_absent() {
   reset_fixture
   COMMIT_AGE=1800
+  no_workflow
   run_gate
-  assert_eq "$GATE_RC" 0 "no run 30 min after the push is the absence verdict"
+  assert_eq "$GATE_RC" 0 "no run 30 min after the push, and no workflow, is the absence verdict"
   assert_contains "$GATE_OUTPUT" ": ABSENT" "past the grace should print ABSENT"
   assert_contains "$GATE_OUTPUT" "no workflow run exists for this head in the 30m" \
     "the absence should say what was read and how long it waited"
+  assert_contains "$GATE_OUTPUT" "has no workflow to create one" "and why none is coming"
+  # The list carries the default branch's workflows and those that have run, so a PR adding the
+  # repository's first workflow reads none there: only the head's own tree shows it.
+  reset_fixture
+  COMMIT_AGE=1800
+  no_workflow
+  WORKFLOW_DIR_BASE='[]'
+  WORKFLOW_DIR_HEAD='[".github/workflows/ci.yml"]'
+  run_gate
+  assert_eq "$GATE_RC" 4 "a workflow the head adds could have built it ($GATE_OUTPUT)"
+  assert_not_contains "$GATE_OUTPUT" ": ABSENT" "so it is not the absence"
+  # A directory listing at the endpoint's cap may be truncated, so its lack of a workflow file
+  # proves nothing (round 1 of #1659; the recognition's own cap, as in
+  # test_a_capped_workflow_directory_keeps_the_head_waiting).
+  reset_fixture
+  COMMIT_AGE=1800
+  no_workflow
+  WORKFLOW_DIR_OTHER=$(jq -cn '[range(1000) | ".github/workflows/d\(.)"]')
+  run_gate
+  assert_eq "$GATE_RC" 4 "a capped listing is no inventory ($GATE_OUTPUT)"
+  assert_not_contains "$GATE_OUTPUT" ": ABSENT" "so it is not the absence"
+}
+
+# ludics#1658: in an Actions outage lukstafi/ludics#1657 had no run 8 minutes after its push,
+# though skill-scripts.yml's pull_request trigger fires on the paths it changed, and the clock read
+# that ABSENT and merged it unbuilt. Past the grace a workflow that fires on the change and created
+# no run is an outage or a startup failure: no verdict, never the path-filter allowance.
+test_a_stale_push_a_workflow_fires_on_is_no_verdict() {
+  reset_fixture
+  COMMIT_AGE=1800
+  WORKFLOW_YAML="$UNFILTERED_YAML"
+  run_gate
+  assert_eq "$GATE_RC" 4 "a run that should exist and does not is no verdict"
+  assert_contains "$GATE_OUTPUT" "NO VERDICT YET" "headlined as no verdict"
+  assert_not_contains "$GATE_OUTPUT" ": ABSENT" "and never as the absence"
+  assert_contains "$GATE_OUTPUT" "a workflow's trigger may fire on this change with no run created" \
+    "naming what was read"
+  assert_contains "$GATE_OUTPUT" "most likely an Actions outage or a startup failure" "and what it means"
+  assert_contains "$GATE_OUTPUT" "--allow-no-verdict after verifying locally" "and the remedy"
+  # The same through `checks`' trailer: unjudged, not absent.
+  reset_fixture
+  COMMIT_AGE=1800
+  check_trailer 4 unjudged "NO VERDICT YET"
+  # A recognition read that does not answer is unread, never green and never a guess.
+  reset_fixture
+  COMMIT_AGE=1800
+  FAIL_ENDPOINT="repos/$REPO/compare/*"
+  run_gate
+  assert_eq "$GATE_RC" 3 "an unanswered recognition read is unread ($GATE_OUTPUT)"
+  assert_contains "$GATE_OUTPUT" "whether any workflow's trigger fires on this change could not be read" \
+    "naming the read"
+  assert_not_contains "$GATE_OUTPUT" ": ABSENT" "and never the absence"
 }
 
 test_grace_of_zero_settles_at_once() {
   reset_fixture
   COMMIT_AGE=1
+  no_workflow
   retune ABSENT_GRACE=0
   run_gate
   assert_eq "$GATE_RC" 0 "a zero grace is the escape hatch and must settle immediately"
@@ -1087,16 +1149,19 @@ test_a_head_with_a_run_never_consults_the_filter() {
     "with a run in hand there is nothing for a filter to explain"
 }
 
-# Past the grace the absence is already the verdict, so the reads the recognition would make buy
-# nothing and are not made.
-test_a_head_past_the_grace_never_consults_the_filter() {
+# Past the grace the clock no longer settles a run-less head on its own (ludics#1658): the
+# recognition is what tells a path filter from an outage, so it is asked there too, and a head it
+# clears is the absence it always was.
+test_a_head_past_the_grace_consults_the_filter() {
   reset_fixture
   COMMIT_AGE=1800
   WORKFLOW_YAML="$DOCS_IGNORED_YAML"
   run_gate
-  assert_eq "$GATE_RC" 0 "past the grace the clock has already settled it"
-  assert_contains "$GATE_OUTPUT" "past the" "and says so on the clock's own terms"
-  assert_eq "$(grep -c "compare/" "$REQUEST_LOG")" 0 "no read is spent on an answer already given"
+  assert_eq "$GATE_RC" 0 "a head the filter clears is absence past the grace too"
+  assert_contains "$GATE_OUTPUT" ": ABSENT" "the recognized absence is the verdict"
+  assert_contains "$GATE_OUTPUT" "none can be created by ci" "on the filter's terms"
+  assert_contains "$(cat "$REQUEST_LOG")" "compare/$MERGE_BASE...$HEAD_SHA?per_page=" \
+    "the recognition walked the range"
 }
 
 # The advisory list is the same list in both directions: the review app's own run must not hold a
@@ -1104,6 +1169,9 @@ test_a_head_past_the_grace_never_consults_the_filter() {
 test_advisory_run_does_not_hold_the_gate() {
   reset_fixture
   COMMIT_AGE=1800
+  # The build workflow filters this change out (past the grace an unfiltered one that created no
+  # run is an outage, ludics#1658), so the advisory run is all there is.
+  WORKFLOW_YAML="$DOCS_IGNORED_YAML"
   RUNS_SEQ=("$(runs_json '[{"name":"claude","status":"in_progress","conclusion":null}]')")
   run_gate
   assert_eq "$GATE_RC" 0 "an in-flight advisory run is not a build signal on the way"
@@ -1322,6 +1390,7 @@ test_future_commit_date_falls_back_to_the_pr_clock() {
   reset_fixture
   COMMIT_AGE=-86400
   PR_UPDATED_AGE=7200
+  no_workflow
   run_gate
   assert_eq "$GATE_RC" 0 "a future commit date must not block the absence verdict"
   assert_contains "$GATE_OUTPUT" ": ABSENT" "the PR clock should carry it past the grace"
@@ -1625,6 +1694,7 @@ test_old_commit_and_quiet_pr_is_absent() {
   reset_fixture
   COMMIT_AGE=86400
   PR_UPDATED_AGE=7200
+  no_workflow
   run_gate
   assert_eq "$GATE_RC" 0 "an old head on a quiet PR is the absence verdict"
   assert_contains "$GATE_OUTPUT" ": ABSENT" "a quiet old head should print ABSENT"
@@ -2377,6 +2447,7 @@ test_checks_ends_with_its_verdict_trailer() {
   check_trailer 0 green "green — 1 build checks passed"
   reset_fixture
   COMMIT_AGE=1800
+  no_workflow
   check_trailer 0 absent ": ABSENT"
   reset_fixture
   COMMIT_AGE=20
@@ -2485,6 +2556,7 @@ tests=(
   test_queued_run_is_not_absent
   test_fresh_push_without_a_run_waits
   test_stale_push_without_a_run_is_absent
+  test_a_stale_push_a_workflow_fires_on_is_no_verdict
   test_grace_of_zero_settles_at_once
   test_finished_run_without_checks_is_absent
   test_advisory_run_does_not_hold_the_gate
@@ -2514,7 +2586,7 @@ tests=(
   test_a_sample_without_checks_keeps_the_head_waiting
   test_a_base_side_workflow_edit_keeps_the_head_waiting
   test_a_head_with_a_run_never_consults_the_filter
-  test_a_head_past_the_grace_never_consults_the_filter
+  test_a_head_past_the_grace_consults_the_filter
   test_unreadable_run_list_is_unknown
   test_unreadable_push_time_is_unknown
   test_cancelled_run_is_not_absent
