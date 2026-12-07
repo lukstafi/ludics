@@ -44,3 +44,16 @@ finding on inputs the code mishandles, list under it every distinct failure clas
 substantiate in this pass, one discriminating counterexample each, not only the first: a class
 left for the next round costs the worker a whole review cycle, and the classes of one defect are
 still one finding.
+
+For each counterexample you hold against the code:
+
+- Name the producer that could emit it (the writer, provider envelope or upstream tool) and the
+  path by which its output reaches the branch that mishandles it. One that no named producer
+  emits, outside the boundary the module's header states, is a **suggestion**: a hardening idea
+  for the PR's one follow-up issue. An input inside the stated boundary blocks like any sound
+  finding. Where the module states no boundary, the fix to propose is to state one.
+- A rebuttal on that stated boundary holds unless you name a real producer, with a reachable
+  path, that the boundary misses. Another made-up input outside it does not reopen the finding.
+
+These rules weigh counterexamples only: they never clear missing measurement evidence or another
+kind of defect.
