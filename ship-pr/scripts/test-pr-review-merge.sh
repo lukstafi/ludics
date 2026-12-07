@@ -40,8 +40,9 @@ CHECK_ROWS_LATER=""                    # nonempty = the rows from the SECOND che
 NO_CHECKS=""                           # the head carries no build check and no workflow run; its
                                        # commit is older than the run-creation grace, so the gate
                                        # reads that as ABSENT when WORKFLOW_COUNT is 0
-WORKFLOW_COUNT=0                       # the repository's workflows: past the grace a run-less head
-                                       # in a repository with one is no verdict (ludics#1658)
+WORKFLOW_COUNT=0                       # the repository's listed workflows (no .github/workflows at
+                                       # either end): past the grace a run-less head in a repository
+                                       # with one is no verdict (ludics#1658)
 MERGE_STATE="merged=true state=MERGED" # what REST says after the merge call
 MERGED_HEAD=""                         # nonempty = the head that read answers (`-` = none); empty = CURRENT_HEAD
 # nonempty = the PR has landed before the next eligible merge call, or before its post-refusal
@@ -740,6 +741,11 @@ gh() {
   # heads are not SHAs, so the paths-ignore recognition refuses before any read of its own.
   "api repos/$REPO/actions/workflows?per_page=100")
     printf '%s\n' "$WORKFLOW_COUNT"
+    ;;
+  # ... and, when that count is 0, the workflow directory at the head and at the base: none here.
+  "api repos/$REPO/contents/.github/workflows?ref="*)
+    printf 'gh: Not Found (HTTP 404)\n' >&2
+    return 1
     ;;
   "api repos/$REPO/actions/workflows/1/runs?"*)
     gh_fixture_parse "$@"

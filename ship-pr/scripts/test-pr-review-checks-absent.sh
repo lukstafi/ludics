@@ -152,8 +152,9 @@ jobs:
     runs-on: ubuntu-latest
 '
 
-# A repository with no workflow at all: nothing can create a run, so past the grace the clock
-# settles a run-less, checkless head as ABSENT (ludics#1658), as it once did for every such head.
+# A repository with no workflow at all, listed or in its tree: nothing can create a run, so past
+# the grace the clock settles a run-less, checkless head as ABSENT (ludics#1658), as it once did
+# for every such head.
 no_workflow() {
   WORKFLOWS_JSON='{"workflows":[]}'
   WORKFLOW_DIR_HEAD='[]'
@@ -555,6 +556,16 @@ test_stale_push_without_a_run_is_absent() {
   assert_contains "$GATE_OUTPUT" "no workflow run exists for this head in the 30m" \
     "the absence should say what was read and how long it waited"
   assert_contains "$GATE_OUTPUT" "has no workflow to create one" "and why none is coming"
+  # The list carries the default branch's workflows and those that have run, so a PR adding the
+  # repository's first workflow reads none there: only the head's own tree shows it.
+  reset_fixture
+  COMMIT_AGE=1800
+  no_workflow
+  WORKFLOW_DIR_BASE='[]'
+  WORKFLOW_DIR_HEAD='[".github/workflows/ci.yml"]'
+  run_gate
+  assert_eq "$GATE_RC" 4 "a workflow the head adds could have built it ($GATE_OUTPUT)"
+  assert_not_contains "$GATE_OUTPUT" ": ABSENT" "so it is not the absence"
 }
 
 # ludics#1658: in an Actions outage lukstafi/ludics#1657 had no run 8 minutes after its push,
@@ -569,9 +580,9 @@ test_a_stale_push_a_workflow_fires_on_is_no_verdict() {
   assert_eq "$GATE_RC" 4 "a run that should exist and does not is no verdict"
   assert_contains "$GATE_OUTPUT" "NO VERDICT YET" "headlined as no verdict"
   assert_not_contains "$GATE_OUTPUT" ": ABSENT" "and never as the absence"
-  assert_contains "$GATE_OUTPUT" "a workflow's trigger fires on this change and no run was created" \
+  assert_contains "$GATE_OUTPUT" "a workflow's trigger may fire on this change with no run created" \
     "naming what was read"
-  assert_contains "$GATE_OUTPUT" "an Actions outage or a startup failure" "and what it means"
+  assert_contains "$GATE_OUTPUT" "most likely an Actions outage or a startup failure" "and what it means"
   assert_contains "$GATE_OUTPUT" "--allow-no-verdict after verifying locally" "and the remedy"
   # The same through `checks`' trailer: unjudged, not absent.
   reset_fixture

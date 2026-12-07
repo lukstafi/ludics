@@ -714,39 +714,62 @@ class GateLoop(unittest.TestCase):
         # recognition refuses "h1" before any read, so the count read is the one that decides).
         for commit, want, verdict in (("2026-01-01T00:00:00Z", 0, "absent"), ("2025-12-31T23:59:00Z", 4, "unjudged")):
             gh = FakeGh()
-            gh.on("pulls/7", ".updated_at", out="h1\t2025-01-01T00:00:00Z\t-\ttopic")
-            gh.on("pulls/7", out="h1\t-\ttopic")
+            gh.on("pulls/7", ".updated_at", out="h1\t2025-01-01T00:00:00Z\tb1\ttopic")
+            gh.on("pulls/7", out="h1\tb1\ttopic")
             gh.on("check-runs", out="")
             gh.on("actions/runs?head_sha=h1", out="")
             gh.on("commits/h1", out=commit)
-            gh.on("actions/workflows?per_page=100", out="0")
+            self.no_workflow(gh)
             clock = FakeClock(t=1767225600.0 + 3600) if verdict == "absent" else FakeClock()
             with self.subTest(verdict=verdict):
                 gate = make_gate(gh, clock)
                 self.assertEqual((gate.check("7", 0), gate.verdict), (want, verdict))
+
+    def no_workflow(self, gh: FakeGh, head_files: str | None = None) -> None:
+        """A repository with no workflow: none listed, and no ``.github/workflows`` at the head
+        (``head_files``: what its listing answers instead) or at the base."""
+        gh.on("actions/workflows?per_page=100", out="0")
+        if head_files is None:
+            gh.on("contents/.github/workflows?ref=h1", rc=1, err="gh: Not Found (HTTP 404)")
+        else:
+            gh.on("contents/.github/workflows?ref=h1", out=head_files)
+        gh.on("contents/.github/workflows?ref=b1", rc=1, err="gh: Not Found (HTTP 404)")
 
     def test_a_runless_head_past_the_grace_is_no_verdict_unless_nothing_could_build_it(self) -> None:
         # ludics#1658: in an Actions outage lukstafi/ludics#1657 had no run past the grace though
         # skill-scripts.yml fires on its paths, and merged as ABSENT. Past the grace only the
         # paths-ignore recognition, or a repository with no workflow, settles a run-less head; a
         # workflow that could fire is no verdict, and a read that did not answer is unread.
-        for count, want, verdict, says in (
-            ("1", 4, "unjudged", "a workflow's trigger fires on this change and no run was created"),
-            ("0", 0, "absent", "has no workflow to create one"),
-            (None, 3, "unknown", "whether o/r has any workflow could not be read"),
+        fires = "a workflow's trigger may fire on this change with no run created"
+        unread = "whether o/r has any workflow could not be read"
+        for case, want, verdict, says in (
+            ("listed", 4, "unjudged", fires),
+            ("none", 0, "absent", "has no workflow to create one"),
+            # The list carries the default branch's workflows and those that ran: a PR adding the
+            # first workflow reads 0 there, and only its own tree shows the file.
+            ("added", 4, "unjudged", fires),
+            ("unanswered", 3, "unknown", unread),
+            ("refused", 3, "unknown", unread),
         ):
             gh = FakeGh()
             self.quiet_head(gh)
             gh.on("actions/runs?head_sha=h1", out="")
             gh.on("commits/h1", out="2026-01-01T00:00:00Z")
-            if count is None:
-                gh.on("actions/workflows?per_page=100", rc=1, err="gh: HTTP 503")
-            else:
-                gh.on("actions/workflows?per_page=100", out=count)
+            match case:
+                case "listed":
+                    gh.on("actions/workflows?per_page=100", out="1")
+                case "none":
+                    self.no_workflow(gh)
+                case "added":
+                    self.no_workflow(gh, head_files="1")
+                case "unanswered":
+                    gh.on("actions/workflows?per_page=100", rc=1, err="gh: HTTP 503")
+                case _:
+                    gh.on("actions/workflows?per_page=100", rc=1, err="gh: Forbidden (HTTP 403)")
             gate = make_gate(gh, FakeClock(t=1767225600.0 + 3600))
             self.out.truncate(0)
             self.out.seek(0)
-            with self.subTest(count=count):
+            with self.subTest(case=case):
                 self.assertEqual((gate.check("7", 0), gate.verdict), (want, verdict))
                 self.assertIn(says, self.out.getvalue())
         # A head the recognition reads (hex SHAs): its first read unanswered is a 3, never green,
@@ -1105,17 +1128,20 @@ class GateLoop(unittest.TestCase):
         # A head GitHub cannot build has no run at all, which past the creation grace reads ABSENT
         # (a repository with no workflow) or no verdict (one with a workflow, ludics#1658): either
         # round asks before it answers, with no wait and no further grace.
-        for count, settled in (("0", (0, "absent")), ("1", (4, "unjudged"))):
+        for none, settled in ((True, (0, "absent")), (False, (4, "unjudged"))):
             for state, want in (("dirty", (4, "conflict")), ("unknown", settled), ("clean", settled),
                                 (None, settled)):
                 gh = FakeGh()
                 self.quiet_head(gh, state)
                 gh.on("actions/runs?head_sha=h1", out="")
                 gh.on("commits/h1", out="2026-01-01T00:00:00Z")
-                gh.on("actions/workflows?per_page=100", out=count)
+                if none:
+                    self.no_workflow(gh)
+                else:
+                    gh.on("actions/workflows?per_page=100", out="1")
                 gate = make_gate(gh, FakeClock(t=1767225600.0 + 3600))
                 gate.conflicts_on = True
-                with self.subTest(count=count, state=state):
+                with self.subTest(none=none, state=state):
                     self.assertEqual((gate.check("7", 0), gate.verdict), want)
                     self.assertEqual(self.conflict_reads(gh), 1)
 

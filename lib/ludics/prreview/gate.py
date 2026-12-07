@@ -1109,7 +1109,7 @@ class Gate:
                     superseded=superseded,
                 )
             if past:
-                return self._absent_past_grace(reads, sha, age, grace, waived_runs, superseded)
+                return self._absent_past_grace(reads, sha, base_sha, age, grace, waived_runs, superseded)
         if not past:
             return RunSignal(
                 4,
@@ -1129,14 +1129,15 @@ class Gate:
         )
 
     def _absent_past_grace(
-        self, reads: Reads, sha: str, age: int, grace: int, waived_runs: list[WaivedRun], superseded: str
+        self, reads: Reads, sha: str, base_sha: str, age: int, grace: int, waived_runs: list[WaivedRun],
+        superseded: str,
     ) -> RunSignal:
         """``run_signal``'s run-less, checkless head past the run-creation grace that the paths-ignore
         recognition did not clear (ludics#1658). A recognition read that went unanswered is a 3. A
         repository with no workflow at all has nothing to create a run, and stays a 0 -- the one
-        absence the clock still settles, read on one more call. Anything else is a 4: a workflow
-        whose trigger fires on this change (or that nothing here rules out) created no run, which
-        is an Actions outage or a startup failure, not the path-filter allowance."""
+        absence the clock still settles (``_no_workflow``). Anything else is a 4: nothing here
+        establishes that no workflow fires on the change, so a missing run is most likely an Actions
+        outage or a startup failure, never the path-filter allowance."""
         repo = self.repo
         if reads.unanswered is not None:
             return RunSignal(
@@ -1150,28 +1151,26 @@ class Gate:
                 unread_what=f"read whether a workflow of {repo} fires on @{sha[:8]}",
                 superseded=superseded,
             )
-        # The recognition's own workflow-list endpoint, asked for its count alone.
-        total = self.session.retry(
-            "read", ["api", f"repos/{repo}/actions/workflows?per_page=100", "--jq", ".total_count"]
-        )
-        if isinstance(total, GhUnanswered):
+        none = self._no_workflow(sha, base_sha)
+        if isinstance(none, tuple):
+            what, failed = none
             return RunSignal(
                 3,
                 0,
                 waived_runs,
                 f"{self.session.err_line() or 'it did not answer'}; no workflow run exists for this head"
                 f" {fmt_age(age)} after it appeared, and whether {repo} has any workflow could not be read",
-                unread=self._failure_of(total),
-                unread_what=f"read the workflow count of {repo}",
+                unread=self._failure_of(failed),
+                unread_what=what,
                 superseded=superseded,
             )
-        if isinstance(total, GhOk) and total.stdout == "0":
+        if none:
             return RunSignal(
                 0,
                 0,
                 waived_runs,
                 f"no workflow run exists for this head in the {fmt_age(age)} since it appeared, and {repo}"
-                " has no workflow to create one",
+                " has no workflow to create one: none is listed, and neither the head nor the base holds one",
                 superseded=superseded,
             )
         return RunSignal(
@@ -1180,13 +1179,56 @@ class Gate:
             waived_runs,
             f"no workflow run exists for this head in the {fmt_age(age)} since it appeared — past the"
             f" {fmt_age(grace)} run-creation grace (SHIP_PR_BASE_ABSENT_GRACE) — and the paths-ignore"
-            " recognition does not clear it, so a workflow's trigger fires on this change and no run was"
-            " created: an Actions outage or a startup failure, not a path filter (one the recognition does"
-            " not read, such as `paths:`, reads the same). Re-push (or close and reopen the PR) once Actions"
-            " runs, or merge with --allow-no-verdict after verifying locally",
+            " recognition does not clear it: a workflow's trigger may fire on this change with no run"
+            " created, most likely an Actions outage or a startup failure, not a path filter (or a"
+            " trigger the recognition does not read: a `paths:` filter, a dispatch- or schedule-only"
+            " workflow). Re-push (or close and reopen the PR) once Actions runs, or merge with"
+            " --allow-no-verdict after verifying locally",
             superseded=superseded,
             runless=True,
         )
+
+    def _no_workflow(self, sha: str, base_sha: str) -> bool | tuple[str, GhFailed | GhUnanswered]:
+        """Has the repository no workflow at all, for this head (ludics#1658)? BOUNDARY, fail-closed:
+        True only when the repository's workflow list reads ``total_count`` 0 AND
+        ``.github/workflows`` holds no ``.yml``/``.yaml`` file at the head or at the base, each read
+        answering a listing or a 404. The list alone is not enough: it carries the default branch's
+        workflows and those that have run, so a PR adding the first workflow reads 0 there. Any
+        other answer is False; a read that failed, answered or refused, is ``(what, failure)``,
+        which the caller reports unread: a refusal is no evidence either way."""
+        repo = self.repo
+        what = f"read the workflow list of {repo}"
+        total = self.session.retry(
+            "read", ["api", f"repos/{repo}/actions/workflows?per_page=100", "--jq", ".total_count"]
+        )
+        if isinstance(total, (GhFailed, GhUnanswered)):
+            return what, total
+        if total.stdout != "0":
+            return False
+        for ref in (sha, base_sha):
+            if not ref or ref == "-":
+                return False
+            what = f"read .github/workflows of {repo} @{ref[:8]}"
+            files = self.session.retry(
+                "read",
+                [
+                    "api",
+                    f"repos/{repo}/contents/.github/workflows?ref={ref}",
+                    "--jq",
+                    'if type == "array" then ([.[] | select(.type == "file" and (.path | test("\\\\.ya?ml$")))]'
+                    " | length) else -1 end",
+                ],
+            )
+            match files:
+                case GhOk(stdout="0"):
+                    pass
+                case GhFailed() if "HTTP 404" in self.session.err_line():
+                    pass
+                case GhFailed() | GhUnanswered():
+                    return what, files
+                case _:
+                    return False
+        return True
 
     def checkless_reds(self, rows: list[str]) -> int:
         """The red runs a ``red`` fold would leave unreported (#1066): ``run_signal`` is not asked
