@@ -710,6 +710,8 @@ class GateLoop(unittest.TestCase):
         self.assertEqual((gate.check_waived, gate.check_red), (1, 1), "ci waived, lint red")
 
     def test_a_checkless_head_inside_the_grace_holds_and_past_it_is_absent(self) -> None:
+        # Past the grace in a repository with no workflow: nothing could have built it (the
+        # recognition refuses "h1" before any read, so the count read is the one that decides).
         for commit, want, verdict in (("2026-01-01T00:00:00Z", 0, "absent"), ("2025-12-31T23:59:00Z", 4, "unjudged")):
             gh = FakeGh()
             gh.on("pulls/7", ".updated_at", out="h1\t2025-01-01T00:00:00Z\t-\ttopic")
@@ -717,10 +719,52 @@ class GateLoop(unittest.TestCase):
             gh.on("check-runs", out="")
             gh.on("actions/runs?head_sha=h1", out="")
             gh.on("commits/h1", out=commit)
+            gh.on("actions/workflows?per_page=100", out="0")
             clock = FakeClock(t=1767225600.0 + 3600) if verdict == "absent" else FakeClock()
             with self.subTest(verdict=verdict):
                 gate = make_gate(gh, clock)
                 self.assertEqual((gate.check("7", 0), gate.verdict), (want, verdict))
+
+    def test_a_runless_head_past_the_grace_is_no_verdict_unless_nothing_could_build_it(self) -> None:
+        # ludics#1658: in an Actions outage lukstafi/ludics#1657 had no run past the grace though
+        # skill-scripts.yml fires on its paths, and merged as ABSENT. Past the grace only the
+        # paths-ignore recognition, or a repository with no workflow, settles a run-less head; a
+        # workflow that could fire is no verdict, and a read that did not answer is unread.
+        for count, want, verdict, says in (
+            ("1", 4, "unjudged", "a workflow's trigger fires on this change and no run was created"),
+            ("0", 0, "absent", "has no workflow to create one"),
+            (None, 3, "unknown", "whether o/r has any workflow could not be read"),
+        ):
+            gh = FakeGh()
+            self.quiet_head(gh)
+            gh.on("actions/runs?head_sha=h1", out="")
+            gh.on("commits/h1", out="2026-01-01T00:00:00Z")
+            if count is None:
+                gh.on("actions/workflows?per_page=100", rc=1, err="gh: HTTP 503")
+            else:
+                gh.on("actions/workflows?per_page=100", out=count)
+            gate = make_gate(gh, FakeClock(t=1767225600.0 + 3600))
+            self.out.truncate(0)
+            self.out.seek(0)
+            with self.subTest(count=count):
+                self.assertEqual((gate.check("7", 0), gate.verdict), (want, verdict))
+                self.assertIn(says, self.out.getvalue())
+        # A head the recognition reads (hex SHAs): its first read unanswered is a 3, never green,
+        # and the count is not asked.
+        head, base = "a" * 40, "b" * 40
+        gh = FakeGh()
+        gh.on("pulls/7", ".updated_at", out=f"{head}\t2026-01-01T00:00:00Z\t{base}\ttopic")
+        gh.on("pulls/7", out=f"{head}\t{base}\ttopic")
+        gh.on("check-runs", out="")
+        gh.on(f"actions/runs?head_sha={head}", out="")
+        gh.on(f"commits/{head}", out="2026-01-01T00:00:00Z")
+        gh.on(f"compare/{base}...{head}", rc=1, err="gh: HTTP 503")
+        gate = make_gate(gh, FakeClock(t=1767225600.0 + 3600))
+        self.out.truncate(0)
+        self.out.seek(0)
+        self.assertEqual((gate.check("7", 0), gate.verdict), (3, "unknown"))
+        self.assertIn("whether any workflow's trigger fires on this change could not be read", self.out.getvalue())
+        self.assertFalse([c for c in gh.calls if any("actions/workflows" in a for a in c)])
 
     def test_a_cancelled_job_of_an_advisory_workflow_does_not_hold_the_gate(self) -> None:
         # ludics-lite#785: the check is named for its job (build), the list for its workflow; the
@@ -1058,19 +1102,22 @@ class GateLoop(unittest.TestCase):
                 self.assertEqual(self.conflict_reads(gh), 0)
 
     def test_an_absent_head_that_conflicts_is_a_conflict_at_once(self) -> None:
-        # A head GitHub cannot build has no run at all, which past the creation grace reads ABSENT:
-        # that round asks before it answers, with no wait and no further grace.
-        for state, want in (("dirty", (4, "conflict")), ("unknown", (0, "absent")), ("clean", (0, "absent")),
-                            (None, (0, "absent"))):
-            gh = FakeGh()
-            self.quiet_head(gh, state)
-            gh.on("actions/runs?head_sha=h1", out="")
-            gh.on("commits/h1", out="2026-01-01T00:00:00Z")
-            gate = make_gate(gh, FakeClock(t=1767225600.0 + 3600))
-            gate.conflicts_on = True
-            with self.subTest(state=state):
-                self.assertEqual((gate.check("7", 0), gate.verdict), want)
-                self.assertEqual(self.conflict_reads(gh), 1)
+        # A head GitHub cannot build has no run at all, which past the creation grace reads ABSENT
+        # (a repository with no workflow) or no verdict (one with a workflow, ludics#1658): either
+        # round asks before it answers, with no wait and no further grace.
+        for count, settled in (("0", (0, "absent")), ("1", (4, "unjudged"))):
+            for state, want in (("dirty", (4, "conflict")), ("unknown", settled), ("clean", settled),
+                                (None, settled)):
+                gh = FakeGh()
+                self.quiet_head(gh, state)
+                gh.on("actions/runs?head_sha=h1", out="")
+                gh.on("commits/h1", out="2026-01-01T00:00:00Z")
+                gh.on("actions/workflows?per_page=100", out=count)
+                gate = make_gate(gh, FakeClock(t=1767225600.0 + 3600))
+                gate.conflicts_on = True
+                with self.subTest(count=count, state=state):
+                    self.assertEqual((gate.check("7", 0), gate.verdict), want)
+                    self.assertEqual(self.conflict_reads(gh), 1)
 
     def test_a_checks_wait_ends_on_a_stopped_run_nothing_reruns(self) -> None:
         # ludics#1097: a cancelled run with no build check behind it holds the head, and nothing

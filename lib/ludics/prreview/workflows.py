@@ -17,7 +17,7 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from ludics.prreview.core import GhOk, GhSession
+from ludics.prreview.core import GhOk, GhSession, GhUnanswered
 from ludics.prreview.workflow_yaml import paths_ignore_covers, workflow_filter, workflow_keys
 from ludics.prreview.shtext import (
     after_line,
@@ -56,10 +56,19 @@ class Reads:
         self.repo = repo
         self.limits = limits
         self.is_advisory = is_advisory
+        # The first read that went unanswered (ludics#1658): transport, or the polling budget.
+        # Every failed read ends the recognition at once with None, so a None with this set is
+        # unread rather than an answer, which the gate past the run-creation grace tells apart. A
+        # refusal (a 404 for a file one end lacks) is GitHub's answer, and is not recorded.
+        self.unanswered: GhUnanswered | None = None
 
     def read(self, args: list[str]) -> str | None:
         result = self.session.retry("read", args)
-        return result.stdout if isinstance(result, GhOk) else None
+        if isinstance(result, GhOk):
+            return result.stdout
+        if isinstance(result, GhUnanswered) and self.unanswered is None:
+            self.unanswered = result
+        return None
 
     def workflow_path(self, wid: str) -> str | None:
         wpath = self.read(["api", f"repos/{self.repo}/actions/workflows/{wid}", "--jq", '.path // ""'])

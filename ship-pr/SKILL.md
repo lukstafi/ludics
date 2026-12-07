@@ -785,7 +785,7 @@ over an unresolved review thread, a head that is not its branch's tip, or a head
 | 1 | refused (a red build, an open thread, a conflict, a head that moved or lags its branch), or landed otherwise than gated | fix what it names, then merge again; a landing or a deferral it reports is never merged again (*What `merge` absorbs*) |
 | 2 | usage, or a second observer on this PR | wait on the observer it names |
 | 3 | a read that decides it did not answer, or a merge call that may have landed | retry: unread is never green. Where it asks, confirm the PR's state over REST first |
-| 4 | no verdict: checks still running at the ceiling, or stopped unjudged | wait again, or the rerun it names |
+| 4 | no verdict: checks still running at the ceiling, stopped unjudged, or no run created for a change a workflow fires on (an Actions outage) | wait again, the rerun it names, or a re-push once Actions runs |
 | 5 | the head moved under the wait | merge again, to judge the new head |
 | 6, 7 | a job never got a runner, or a run was cancelled, and the wait's one rerun did not settle it | read the run it names, re-run it through `rerun` as the refusal says, then merge again |
 
@@ -796,7 +796,8 @@ established yourself: a doc-only diff, or a shell-only one whose script you ran 
 cancelled run, or a waiter that died. `--override` is for a red that is not this PR's (*The
 override*). `--require-green` is the opposite hatch, for the close-out merges of *When the loop
 ends*: it also refuses a head on which no build ran green, which the ordinary gate merges when no
-build is coming (path filters).
+build is coming (a `paths-ignore` covering the change, or no workflow at all). Any other head with
+no run past the grace reads no verdict: nothing rules a run out, so its absence is an outage.
 
 **The harness can kill a backgrounded `merge --wait` well before its ceiling** (seen at about
 40 min; `bg-run.sh wait` reads that kill as `DIED`). Re-read the merge state over REST (`gh pr view

@@ -39,7 +39,9 @@ CHECK_ROWS=""                          # nonempty = the head's check runs, as ro
 CHECK_ROWS_LATER=""                    # nonempty = the rows from the SECOND check-run read on
 NO_CHECKS=""                           # the head carries no build check and no workflow run; its
                                        # commit is older than the run-creation grace, so the gate
-                                       # reads that as ABSENT
+                                       # reads that as ABSENT when WORKFLOW_COUNT is 0
+WORKFLOW_COUNT=0                       # the repository's workflows: past the grace a run-less head
+                                       # in a repository with one is no verdict (ludics#1658)
 MERGE_STATE="merged=true state=MERGED" # what REST says after the merge call
 MERGED_HEAD=""                         # nonempty = the head that read answers (`-` = none); empty = CURRENT_HEAD
 # nonempty = the PR has landed before the next eligible merge call, or before its post-refusal
@@ -734,6 +736,11 @@ gh() {
       printf '%s\n' "${BRANCH_TIP:-$(fixture_head "$CURRENT_HEAD")}"
     fi
     ;;
+  # The workflow count a run-less head past the grace is read against (ludics#1658). The fixture's
+  # heads are not SHAs, so the paths-ignore recognition refuses before any read of its own.
+  "api repos/$REPO/actions/workflows?per_page=100")
+    printf '%s\n' "$WORKFLOW_COUNT"
+    ;;
   "api repos/$REPO/actions/workflows/1/runs?"*)
     gh_fixture_parse "$@"
     gh_fixture_answer '{"workflow_runs":[{"id":130,"status":"in_progress","created_at":"2026-09-01T00:10:00Z"}]}'
@@ -833,6 +840,7 @@ reset() {
   CHECK_ROWS=""
   CHECK_ROWS_LATER=""
   NO_CHECKS=""
+  WORKFLOW_COUNT=0
   MERGE_STATE="merged=true state=MERGED"
   MERGED_HEAD=""
   ALREADY_MERGED=""
@@ -1130,6 +1138,24 @@ test_an_absent_head_merges_and_a_close_out_refuses_it() {
   assert_contains "$MERGE_OUTPUT" "the build signal is absent" "the refusal names the verdict"
   assert_contains "$MERGE_OUTPUT" "path filters" "and points at the dispatch that would get one"
   assert_no_merge_call
+}
+
+# ludics#1658: lukstafi/ludics#1657 merged during an Actions outage as ABSENT, no run 8 minutes
+# after its push although a workflow fires on the paths it changed. A run-less head past the grace
+# in a repository with a workflow the recognition does not clear is no verdict: merge refuses it,
+# and --allow-no-verdict is the hatch for a maintainer who verified it locally.
+test_a_runless_head_a_workflow_could_build_is_not_merged() {
+  reset
+  NO_CHECKS=1
+  WORKFLOW_COUNT=1
+  run_merge
+  assert_eq "$MERGE_RC" 4 "an outage's missing run is no verdict ($MERGE_OUTPUT)"
+  assert_not_contains "$MERGE_OUTPUT" ": ABSENT" "never the absence"
+  assert_contains "$MERGE_OUTPUT" "an Actions outage or a startup failure" "naming what it is"
+  assert_no_merge_call
+  run_merge --allow-no-verdict
+  assert_eq "$MERGE_RC" 0 "the hatch still merges it ($MERGE_OUTPUT)"
+  assert_contains "$MERGE_CALLS" "--match-head-commit head-sha " "bound to the gated head"
 }
 
 # ludics-lite#623: a coordinated wave's close-out merge may go over its owned base red. A red
@@ -5519,6 +5545,7 @@ tests=(
   test_require_green_disables_a_deferred_auto_merge
   test_require_green_refuses_a_merge_queue
   test_an_absent_head_merges_and_a_close_out_refuses_it
+  test_a_runless_head_a_workflow_could_build_is_not_merged
   test_an_override_waits_for_a_check_still_running
   test_a_check_that_turns_red_during_the_wait_is_not_waived
   test_one_sentence_closing_two_issues_warns

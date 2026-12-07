@@ -5,7 +5,9 @@ the advisory list and the repository's own advisory file (``advisory_policy``, #
 override's waiver (``apply_waiver`` and the typed keys below, #392/#1098; a cancel read at the first read too, #1036), the check fold (``build_checks``,
 ``summarize_checks``), and the run list that overrules it (``run_signal`` with its job reads,
 #24/#38/#500) -- whose run-less head, inside the grace, asks the paths-ignore recognition
-(``workflows.head_within_paths_ignore``, #176). On a round with no verdict, ``checks`` and
+(``workflows.head_within_paths_ignore``, #176), and past it, with no check either, is green only
+when that recognition clears it or the repository has no workflow (ludics#1658: an Actions outage
+creates no run, and is no path filter). On a round with no verdict, ``checks`` and
 ``merge`` also look for jobs that never got a runner (runners.py, #560/#728): named in the report,
 they end the wait, unless ``merge --wait``'s one recovery keeps it. Under a wait, a round's read
 that did not answer -- the head's (ludics-lite#795), the check runs' or the workflow runs'
@@ -248,6 +250,10 @@ class RunSignal:
     # On a 3: the read that failed, as "<verb> <the thing read>"; "" the head's workflow runs.
     unread_what: str = ""
     holds: str = ""
+    # On a 4: a run-less, checkless head past the run-creation grace that the paths-ignore
+    # recognition did not clear (ludics#1658), which ``check`` asks about a conflict at once, as
+    # it asks about an ABSENT head: GitHub creates no run for a head it cannot merge.
+    runless: bool = False
     # On a 1: the ids of the red runs counted, in the run list's order (``Gate.red_runs``).
     red_ids: list[str] = field(default_factory=lambda: list[str]())
     superseded: str = ""
@@ -1081,7 +1087,14 @@ class Gate:
         else:
             seen_text = "no workflow run exists for this head"
         grace = self.config.absent_grace
-        if runs == 0 and age < grace:
+        past = age >= grace
+        # The paths-ignore recognition is asked for a run-less head inside the grace, and past it
+        # for one with no check either -- the ABSENT head (ludics#1658). Past the grace the clock
+        # alone used to settle that head whatever its paths, so an Actions outage, in which a
+        # workflow that fires on the change creates no run, merged lukstafi/ludics#1657 with
+        # nothing judging it. Now the recognition clears it, or a repository with no workflow: any
+        # other such head is no verdict, and one whose recognition went unanswered is unread.
+        if runs == 0 and (not past or checks == 0):
             reads = Reads(self.session, repo, self.config.limits, self.is_advisory)
             why = head_within_paths_ignore(reads, pr, sha, base_sha, head_ref)
             if why is not None:
@@ -1095,7 +1108,9 @@ class Gate:
                     " paths — or cannot reach this branch at all",
                     superseded=superseded,
                 )
-        if age < grace:
+            if past:
+                return self._absent_past_grace(reads, sha, age, grace, waived_runs, superseded)
+        if not past:
             return RunSignal(
                 4,
                 0,
@@ -1111,6 +1126,66 @@ class Gate:
             waived_runs,
             f"{seen_text} in the {fmt_age(age)} since it appeared — past the {fmt_age(grace)} run-creation grace",
             superseded=superseded,
+        )
+
+    def _absent_past_grace(
+        self, reads: Reads, sha: str, age: int, grace: int, waived_runs: list[WaivedRun], superseded: str
+    ) -> RunSignal:
+        """``run_signal``'s run-less, checkless head past the run-creation grace that the paths-ignore
+        recognition did not clear (ludics#1658). A recognition read that went unanswered is a 3. A
+        repository with no workflow at all has nothing to create a run, and stays a 0 -- the one
+        absence the clock still settles, read on one more call. Anything else is a 4: a workflow
+        whose trigger fires on this change (or that nothing here rules out) created no run, which
+        is an Actions outage or a startup failure, not the path-filter allowance."""
+        repo = self.repo
+        if reads.unanswered is not None:
+            return RunSignal(
+                3,
+                0,
+                waived_runs,
+                f"{self.session.err_line() or 'it did not answer'}; no workflow run exists for this head"
+                f" {fmt_age(age)} after it appeared, and whether any workflow's trigger fires on this change"
+                " could not be read",
+                unread=self._failure_of(reads.unanswered),
+                unread_what=f"read whether a workflow of {repo} fires on @{sha[:8]}",
+                superseded=superseded,
+            )
+        # The recognition's own workflow-list endpoint, asked for its count alone.
+        total = self.session.retry(
+            "read", ["api", f"repos/{repo}/actions/workflows?per_page=100", "--jq", ".total_count"]
+        )
+        if isinstance(total, GhUnanswered):
+            return RunSignal(
+                3,
+                0,
+                waived_runs,
+                f"{self.session.err_line() or 'it did not answer'}; no workflow run exists for this head"
+                f" {fmt_age(age)} after it appeared, and whether {repo} has any workflow could not be read",
+                unread=self._failure_of(total),
+                unread_what=f"read the workflow count of {repo}",
+                superseded=superseded,
+            )
+        if isinstance(total, GhOk) and total.stdout == "0":
+            return RunSignal(
+                0,
+                0,
+                waived_runs,
+                f"no workflow run exists for this head in the {fmt_age(age)} since it appeared, and {repo}"
+                " has no workflow to create one",
+                superseded=superseded,
+            )
+        return RunSignal(
+            4,
+            0,
+            waived_runs,
+            f"no workflow run exists for this head in the {fmt_age(age)} since it appeared — past the"
+            f" {fmt_age(grace)} run-creation grace (SHIP_PR_BASE_ABSENT_GRACE) — and the paths-ignore"
+            " recognition does not clear it, so a workflow's trigger fires on this change and no run was"
+            " created: an Actions outage or a startup failure, not a path filter (one the recognition does"
+            " not read, such as `paths:`, reads the same). Re-push (or close and reopen the PR) once Actions"
+            " runs, or merge with --allow-no-verdict after verifying locally",
+            superseded=superseded,
+            runless=True,
         )
 
     def checkless_reds(self, rows: list[str]) -> int:
@@ -1428,6 +1503,7 @@ class Gate:
             if budget is not None:
                 budget.waited = False
             stopped = False
+            runless = False
             self.run_state = ""
             self._round_runs = None
             self._round_raw = None
@@ -1546,6 +1622,7 @@ class Gate:
                             self.check_lines += run_holds
                             self.check_holds = run_holds
                             stopped = sig.stopped
+                            runless = sig.runless
                     case _:
                         if self.run_waived and self.verdict in ("green", "absent"):
                             self.verdict = "waived"
@@ -1589,7 +1666,7 @@ class Gate:
                 stopped_since = None
             elif stopped_since is None:
                 stopped_since = self.clock.now()
-            conflict = self.conflicts_on and (quiet or self.verdict == "absent") and self.conflicting(pr)
+            conflict = self.conflicts_on and (quiet or runless or self.verdict == "absent") and self.conflicting(pr)
             # A round that waited a quota hold out between its reads is two moments, not one: a
             # check read green before the wait may have been re-run since. Read the round again.
             if budget is not None and budget.waited:

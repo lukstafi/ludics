@@ -1125,10 +1125,14 @@ verdict): a queued or running workflow — including under a green check from a 
 run that completed stopped-not-judged with nothing behind it, a green check with no Actions run
 behind it at all, and a checkless head still inside `SHIP_PR_BASE_ABSENT_GRACE`, measured from the
 fresher of the commit date and the PR's `updated_at` (each validated on its own, so a long-local
-commit pushed a moment ago counts as fresh and a future commit date does not blind the gate).
-Exit 1: a run that concluded red without producing a check to be red, over a green, pending or
-stopped check alike. Exit 0: green over a finished, judged run list, and the absence itself once
-the grace is spent — or, for a head with no run at all, as soon as no workflow of
+commit pushed a moment ago counts as fresh and a future commit date does not blind the gate), and
+past that grace a head with no run and no check that the paths-ignore recognition below does not
+clear — an Actions outage or a startup failure created no run (ludics#1658), which is no path
+filter. Exit 1: a run
+that concluded red without producing a check to be red, over a green, pending or stopped check
+alike. Exit 0: green over a finished, judged run list; a checkless head past the grace in a
+repository with no workflow at all; and, for a head with no run at all, inside the grace or past
+it, the absence once no workflow of
 the repository can create one for it (ludics-lite#176): every `pull_request` trigger's
 `paths-ignore` covers every commit from the PR's merge base up, every declared `push` trigger refuses outright — nothing about a
 push event is establishable from these feeds, which is most of the recognition's reach given away

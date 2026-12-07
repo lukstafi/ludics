@@ -451,7 +451,9 @@
 #      SHIP_PR_CHECKS_INTERVAL=seconds between re-reads (60), SHIP_PR_CHECKS_HEARTBEAT=seconds
 #      between the one-line "still waiting" progress notes a `--wait` prints (600),
 #      SHIP_PR_BASE_ABSENT_GRACE=seconds a commit with no workflow run yet is allowed before its
-#      absence is read as a fact (300; paths-ignore pushes never get one). A `checks` or `merge`
+#      absence is read as a fact (300; paths-ignore pushes never get one) -- on a PR head with no
+#      check either, only when the paths-ignore recognition clears it or the repository has no
+#      workflow; past the grace any other is an outage, no verdict (ludics#1658). A `checks` or `merge`
 #      wait that has had nothing to wait for that long reads whether the PR conflicts with its
 #      base, and `checks --wait` then ends on a stopped run nothing reruns. `base --wait` applies
 #      it to the tip — from the first READ of it, not from that round's last answer — and then
