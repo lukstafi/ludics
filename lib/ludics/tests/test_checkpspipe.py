@@ -1,0 +1,236 @@
+"""Unit tests for ``ludics.checkpspipe`` (ludics#926): each admission of the allowlist beside the
+negative control that the same pipe without it is refused."""
+
+import io
+import os
+import subprocess
+import tempfile
+import textwrap
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from unittest import mock
+
+# Run by path, the module still clears the caller's GIT_* through the package first (#1437).
+import ludics.tests  # pyright: ignore[reportUnusedImport]
+from ludics import cli
+from ludics.checkbidi.__main__ import git_env
+from ludics.checkpspipe import __main__ as entry
+from ludics.checkpspipe.scanner import (FileResult, Unreadable, awk_stops_outside_end, scan_shell,
+                                        word_context)
+
+
+def shell(text: str) -> FileResult:
+    return scan_shell("x.sh", textwrap.dedent(text))
+
+
+def where(result: FileResult) -> list[tuple[int, int]]:
+    return [(f.line, f.col) for f in result.findings]
+
+
+class AwkProgram(unittest.TestCase):
+    def test_exit_in_end_is_not_a_stop_and_its_controls_are(self) -> None:
+        for prog, stops in (
+            ("END { exit !f }", []),
+            ("$1 == g { f = 1 } END { exit !f }", []),
+            ("END{if (x) { exit 1 } }", []),
+            ("{ print; exit }", [9]),
+            ("BEGIN { exit }", [8]),
+            ("$1 == g { exit }", [10]),
+            ("function f() { exit } END { f() }", [15]),
+            ("ENDFILE { exit }", [10]),
+            ("{ nextfile } END { exit }", [2]),
+            ("x END { exit }", [8]),  # END not alone at depth 0: no END block
+            ("END\n{ exit }", [6]),  # awk's END needs its brace on its line
+            ("END { } { exit }", [10]),
+        ):
+            with self.subTest(prog=prog):
+                self.assertEqual(awk_stops_outside_end(prog), stops)
+
+    def test_strings_comments_and_regexes_hide_their_text(self) -> None:
+        for prog, stops in (
+            ('{ print "exit {" }', []),
+            ("{ print } # exit\nEND { }", []),
+            ("$2 !~ /^Z/ { f = 1 }", []),
+            ("{ n = split(l, a, /[)] /) }", []),
+            ("$0 ~ /{/ { x = 1 }", []),
+            ("$0 ~ /[/]exit/ { x = 1 }", []),
+            ("exit_code = 1; { my_exit = 2 }", []),
+            ("{ x = a / b; y = c / d } END { exit }", []),
+            # A brace inside END's regex neither closes END early nor keeps it open past its own }.
+            ("$0 ~ x { x = 1 } END { a ~ /}/ } { exit }", [35]),
+            ("END { a ~ /{/ } { exit }", [18]),
+        ):
+            with self.subTest(prog=prog):
+                self.assertEqual(awk_stops_outside_end(prog), stops)
+
+    def test_unbalanced_or_unclosed_programs_are_unreadable(self) -> None:
+        for prog in ("{ print", "}", '{ print "x }', "$0 ~ /x { print }", "END { a ~ {/ } { exit }"):
+            with self.subTest(prog=prog), self.assertRaises(Unreadable):
+                awk_stops_outside_end(prog)
+
+
+class WordContext(unittest.TestCase):
+    def test_comments_and_open_quotes_before_the_word(self) -> None:
+        for prefix, want in (
+            ("", (True, "")), ("x=$(", (True, "")), ("echo ", (True, "")), ("  -*) ", (True, "")),
+            ("sh -c '", (True, "'")), ('ssh h "', (True, '"')), ("echo 'a # b ", (True, "'")),
+            ('echo "$(', (True, "")), ('echo "$(a) ', (True, '"')), ("echo \\' ", (True, "")),
+            ('*"-e ', (True, '"')), ("grep -e 'a' ", (True, "")), ("${#x} ", (True, "")),
+            ('echo "\\$(', (True, "")), ("x=\\$(", (True, "")),
+            # Controls: a # that starts a word opens a comment, and no site stands in it.
+            ("x # see ", (False, "")), ("x;# ", (False, "")), ("#", (False, "")),
+        ):
+            with self.subTest(prefix=prefix):
+                self.assertEqual(word_context(prefix), want)
+
+
+class Sites(unittest.TestCase):
+    def test_917s_instance_is_refused_and_its_fix_admitted(self) -> None:
+        bad = "probe_poll=\\$(ps -A -o ppid=,pgid=,comm= | awk -v r=\"\\$\\$\" '\\$1 == r && \\$3 ~ /(^|\\\\/)sleep\\$/ { print \\$2; exit }')\n"
+        res = shell("cat >f <<EOF\n" + bad + "EOF\n")
+        self.assertEqual(where(res), [(2, 15)])
+        self.assertIn("awk's exit at 2:", res.findings[0].message)
+        good = bad.replace("'\\$1 == r", "'!found && \\$1 == r").replace("exit }", "found = 1 }")
+        res = shell("cat >f <<EOF\n" + good + "EOF\n")
+        self.assertEqual((where(res), res.admitted), ([], 1))
+
+    def test_awk_exit_in_end_is_admitted_and_outside_refused(self) -> None:
+        ok = "ps -A -o pgid=,stat= 2>/dev/null | awk -v g=\"$1\" '$1 == g && $2 !~ /^Z/ { f = 1 } END { exit !f }'\n"
+        self.assertEqual((where(shell(ok)), shell(ok).admitted), ([], 1))
+        bad = "ps -A -o pgid=,stat= 2>/dev/null | awk -v g=\"$1\" '$1 == g && $2 !~ /^Z/ { exit 0 }'\n"
+        self.assertEqual(where(shell(bad)), [(1, 1)])
+
+    def test_a_multiline_program_is_read_to_its_closing_quote(self) -> None:
+        text = "x=$(ps -A | awk '{\n  print $1\n}\n$1 == 3 { exit }')\n"
+        res = shell(text)
+        self.assertEqual(where(res), [(1, 5)])
+        self.assertIn("awk's exit at 4:11", res.findings[0].message)
+        self.assertEqual(where(shell(text.replace("$1 == 3 { exit }", "END { exit }"))), [])
+
+    def test_full_readers_are_admitted_and_early_stoppers_refused(self) -> None:
+        for consumer, ok in (
+            ("tr -d ' '", True), ("cut -d' ' -f1", True), ("wc -l", True), ("cat", True), ("uniq", True),
+            ("sed 's/^ *//'", True), ("/usr/bin/awk '{ print }'", True), ("LC_ALL=C awk '{ print }'", True),
+            ("head -1", False), ("grep -q x", False), ("sed q", False), ("sed '/x/Q'", False),
+            ("sed \"s/$x//\"", False), ("while read -r l; do :; done", False), ("(cat)", False),
+            ("awk -f prog.awk", False), ("awk \"$prog\"", False), ("awk -e '{ print }'", False),
+            ("awk", False), ("awk '{ print }' | head -1", False), ("tr -d ' ' | grep -q x", False),
+        ):
+            with self.subTest(consumer=consumer):
+                res = shell(f"v=$(ps -A | {consumer})\n")
+                self.assertEqual((where(res) == [], res.admitted), (ok, 1 if ok else 0))
+
+    def test_which_ps_words_are_sites(self) -> None:
+        for text, sites in (
+            ("ps -A >f\n", 0), ("ps -A | tr -d x\n", 1), ("x=$(ps -o pid= -p 1 | tr -d ' ')\n", 1),
+            ("/bin/ps -A | tr a b\n", 1), ("ps -A |\n  tr a b\n", 1), ("ps -A \\\n  | tr a b\n", 1),
+            ("echo ps | tr a b\n", 1), ("ps2pdf x | tr a b\n", 0), ("$ps | tr a b\n", 0),
+            ("# ps -A | head\n", 0), ("ps -A || head\n", 0), ("ps -A && head\n", 0), ("ps -A; head\n", 0),
+            ("ps -A 2>&1 | tr a b\n", 1), ("x=$(ps -A); y | head\n", 0), ("ps -A # | head\n", 0),
+        ):
+            with self.subTest(text=text):
+                res = shell(text)
+                self.assertEqual((res.admitted, res.findings), (sites, ()))
+        # The same words before an early stop: sites are refused, the non-sites still pass.
+        for text, refused in (
+            ("ps -A | head\n", True), ("/bin/ps -A | head\n", True), ("ps -A |\n  head\n", True),
+            ("ps -A \\\n  | head\n", True), ("ps -A 2>&1 | head\n", True), ("sh -c 'ps -A | head'\n", True),
+            ("case $1 in -*) ps -A | head ;; esac\n", True),
+            ("echo ps | head\n", True), ("echo x # ps -A | head\n", False), ("$ps | head\n", False), ("grep -e 'ps -o args' f\n", False),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(bool(shell(text).findings), refused)
+
+    def test_unreadable_pipes_are_refused(self) -> None:
+        for text in ("ps -A | awk '{ print }\n", "ps -A | \n", 'ps -A | tr "a\n'):
+            with self.subTest(text=text):
+                res = shell(text)
+                self.assertEqual(where(res), [(1, 1)])
+                self.assertIn("cannot be read", res.findings[0].message)
+
+
+class Annotations(unittest.TestCase):
+    def test_an_annotation_admits_one_refused_site(self) -> None:
+        res = shell("ps -p 1 | grep -q x # ps-pipe-ok: ps -p prints one line\n")
+        self.assertEqual((where(res), res.annotated), ([], 1))
+        res = shell("# ps-pipe-ok: ps -p prints one line\n# more\nps -p 1 | grep -q x\n")
+        self.assertEqual((where(res), res.annotated), ([], 1))
+        # Controls: without it, refused; above a code line, it governs nothing past it.
+        self.assertEqual(where(shell("ps -p 1 | grep -q x\n")), [(1, 1)])
+        res = shell("# ps-pipe-ok: one line\n:\nps -p 1 | grep -q x\n")
+        self.assertEqual(where(res), [(1, 1), (3, 1)])
+
+    def test_bad_annotations_are_refused(self) -> None:
+        res = shell("ps -p 1 | grep -q x # ps-pipe-ok:\n")
+        self.assertEqual(where(res), [(1, 1), (1, 21)])
+        self.assertIn("gives no reason", res.findings[1].message)
+        res = shell("ps -A | tr a b # ps-pipe-ok: not needed here\n")
+        self.assertEqual(where(res), [(1, 16)])
+        self.assertIn("admits no refused ps pipe", res.findings[0].message)
+        res = shell("ps -p 1 | grep -q x; ps -p 2 | head # ps-pipe-ok: two sites\n")
+        self.assertEqual(where(res), [(1, 1), (1, 22), (1, 37)])
+        res = shell("ps -p 1 | grep -q x # ps-pipe-ok: 'quoted after'\n")
+        self.assertEqual(where(res), [(1, 1)])
+
+
+class Cli(unittest.TestCase):
+    def run_cli(self, argv: list[str], *, actions: bool = False) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        env = {"GITHUB_ACTIONS": "true"} if actions else {}
+        with mock.patch.dict(os.environ, env), redirect_stdout(out), redirect_stderr(err):
+            if not actions:
+                os.environ.pop("GITHUB_ACTIONS", None)
+            rc = cli.main_guard(entry.PROG, entry.run, argv)
+        return rc, out.getvalue(), err.getvalue()
+
+    def test_usage(self) -> None:
+        rc, out, _err = self.run_cli(["--help"])
+        self.assertEqual((rc, out.startswith("Usage: check-ps-pipes.sh")), (0, True))
+        for argv, snippet in ((["--bogus"], "unknown option"), (["--root"], "--root needs a directory"),
+                              (["--root", "/tmp", "a.sh"], "--root cannot be combined"),
+                              (["/nonexistent/a.sh"], "no such file")):
+            with self.subTest(argv=argv):
+                rc, _out, err = self.run_cli(argv)
+                self.assertEqual(rc, 2)
+                self.assertIn(snippet, err)
+
+    def test_sweep_reads_tracked_shell_files_test_suites_included(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="checkpspipe-") as tmp:
+            root = os.path.realpath(tmp)
+            env = git_env()
+
+            def git(*args: str) -> None:
+                subprocess.run(["git", "-C", root, *args], check=True, env=env,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+            git("init", "-q")
+            files = {
+                "ok.sh": "ps -A | tr a b\n",
+                "notes.md": "ps -A | head -1\n",
+                "tool.py": "S = 'ps -A | head -1'\n",
+                "untracked.sh": "ps -A | head -1\n",
+                "tool": "#!/usr/bin/env bash\nps -A | awk 'END { print NR }'\n",
+            }
+            for name, body in files.items():
+                with open(os.path.join(root, name), "w", encoding="utf-8") as handle:
+                    handle.write(body)
+            git("add", "ok.sh", "notes.md", "tool.py", "tool")
+            rc, out, _err = self.run_cli(["--root", root])
+            self.assertEqual(rc, 0, out)
+            self.assertIn("clean (2 shell file(s) read, 2 ps pipe(s) admitted, 0 by annotation)", out)
+
+            # Control: the same early stop in a tracked test suite is refused, in both forms.
+            with open(os.path.join(root, "test-suite.sh"), "w", encoding="utf-8") as handle:
+                handle.write("set -o pipefail\nx=$(ps -A | awk '{ print; exit }')\n")
+            git("add", "test-suite.sh")
+            rc, out, err = self.run_cli(["--root", root])
+            self.assertEqual(rc, 1)
+            self.assertIn("check-ps-pipes.sh: test-suite.sh:2:5: refused ps pipe: awk's exit at 2:27", out)
+            self.assertIn("refused (1 finding(s); 3 shell file(s) read", err)
+            rc, out, _err = self.run_cli(["--root", root], actions=True)
+            self.assertEqual(rc, 1)
+            self.assertIn("::error file=test-suite.sh,line=2,col=5::test-suite.sh:2:5: refused ps pipe", out)
+
+
+if __name__ == "__main__":
+    unittest.main()

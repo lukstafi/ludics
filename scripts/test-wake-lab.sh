@@ -797,6 +797,7 @@ grep -qE '^rog-lan :: wsl\.exe -d Ubuntu -e sh -s wlh-[A-Za-z0-9-]+$' "$SSH_LOG"
 grep -qE 'sleep [0-9]' "$SSH_LOG" \
   && ko "the holder was sized with a fixed sleep, which expires under the last unit: $(cat "$SSH_LOG")" \
   || ok "...never a fixed sleep N"
+# ps-pipe-ok: the ps below is a regex alternative in a grep pattern, not a command
 grep -qE '^rog-nv-wsl :: .*(sh -s|ps -o args|--list --running)' "$SSH_LOG" \
   && ko "a holder command reached the -wsl guest, where it would die with the VM it holds: $(cat "$SSH_LOG")" \
   || ok "...and never inside the guest, which would die with the VM it is meant to hold"
