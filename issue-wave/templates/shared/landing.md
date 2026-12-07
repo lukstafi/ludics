@@ -25,8 +25,10 @@ to `@@MAIN@@`.
   refspec. Claude Code's auto mode allows this push on a `claude/w*` branch only. Where you know
   before the rebase that the push is unavailable (a branch outside `claude/w*`, an adopted PR's
   branch), merge `origin/@@MAIN@@` instead of rebasing. If the push is first refused after a rebase,
-  reset to the SHA you last pushed (`git reset --keep <that SHA>`), merge `origin/@@MAIN@@` there
-  and push normally; if that is not possible, stop and report the refusal. Sibling workers edit nearby files (your task section names them); expect it.
+  reset to your pre-rebase head (note its SHA before every rebase; `git reset --keep <that SHA>`),
+  which keeps commits made since your last push, merge `origin/@@MAIN@@` there and push normally;
+  if that is not possible, stop and report the refusal. Sibling workers edit nearby files (your
+  task section names them); expect it.
 - **Which green counts.** Every run the project and task sections ask for before a push runs on the
   head you open, with one exception: a green on the pre-rebase head carries to the rebased head
   when neither `git diff --name-only --no-renames <the SHA it ran at> HEAD` nor `git diff
