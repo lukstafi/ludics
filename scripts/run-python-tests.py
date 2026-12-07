@@ -90,10 +90,13 @@ UNRECORDED_MODULE_SECONDS = 5.0
 # test_prreview_merge and test_peerplan_runs are re-recorded as medians over three
 # python-unit attempts at PR #1520's head 4fbcf932 (47550357029, 47552294659, 47554155337),
 # where they ran 54.0/73.7/62.6s and 44.7/53.6/55.6s (#1455, issuecomment-7443436871).
+# test_checkpspipe (#926) is no CI median: a new module in shard 0, whose 5.0s unrecorded default
+# would leave that shard under its headroom, recorded at its local runs (0.09s, mac-studio).
 MODULE_TIMINGS: dict[str, float] = {
     "ludics.tests.test_bash_fragments": 1.3,
     "ludics.tests.test_bgrun": 1.2,
     "ludics.tests.test_checkbidi": 0.1,
+    "ludics.tests.test_checkpspipe": 0.1,
     "ludics.tests.test_checkprompts": 0.5,
     "ludics.tests.test_checkprompts_cli": 48.1,
     "ludics.tests.test_checkprompts_cli_checks": 58.5,
