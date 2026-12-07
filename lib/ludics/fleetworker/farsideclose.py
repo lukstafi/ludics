@@ -133,7 +133,7 @@ from ludics.fleetworker.identity import die
 from ludics.fleetworker.lease import anchor_gate
 from ludics.fleetworker.leg import REMOTE, WORKTREE
 from ludics.fleetworker.takeover import DONE_STATES, board_document, phase_of
-from ludics.fleetworker.transport import err, fleet_name, is_local, prelude, run_on
+from ludics.fleetworker.transport import box_refusal, err, fleet_name, prelude, run_on
 from ludics.postmergecleanup.cleanup import ACTIVE_OPERATIONS
 
 USAGE = "farside-close <wave> [--task <task>]... [--regenerable <dir>]... [--remote <name>] [--dry-run]"
@@ -333,8 +333,9 @@ def parse_word(cfg: Config, word: str) -> tuple[str, str, str]:
     box, sep, path = word.partition(":")
     if not sep or not box or not path:
         return box, path, "not <box>:<path>"
-    if box not in cfg.boxes.split() and not is_local(cfg, box):
-        return box, path, f"{shlex.quote(box)} is no box of this fleet"
+    why = box_refusal(cfg, box)  # the transport's own validator (ludics#1528): one grammar, not two
+    if why:
+        return box, path, why
     parts = path.rstrip("/").split("/")[1:]
     if not path.startswith("/") or not parts or any(part in ("", ".", "..") for part in parts):
         return box, path, "not an absolute path to a directory, with no ., .. or empty component"

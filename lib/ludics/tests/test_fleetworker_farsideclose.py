@@ -584,6 +584,16 @@ class Near(unittest.TestCase):
         self.assertEqual(farsideclose.parse_word(self.cfg, "rog:/h/w:1"), ("rog", "/h/w:1", ""))
         self.assertEqual(farsideclose.parse_word(self.cfg, "local:/h/w/"), ("mac", "/h/w/", ""))
 
+    def test_a_roster_word_the_transport_refuses_is_kept_and_the_next_word_still_planned(self) -> None:
+        # ludics#1528: one validator, the transport's. A roster entry ssh would read as an option is
+        # held here, by the transport's reason, and never reaches close_on_box's BoxRefused.
+        self.cfg = load_config("/x/issue-wave/scripts/fleet-worker.sh",
+                               {"HOME": "/h", "FLEET_BOXES": "rog mac -bad", "FLEET_LOCAL_BOX": "mac", "FLEET_ANCHOR": "mac",
+                                "FLEET_COORDINATOR": "c"}, host="mac")
+        held = self.held([self.row(farside="-bad:/wt/a rog:/wt/b")])
+        self.assertIn("-bad is no box of this fleet", held[0])
+        self.assertEqual(held[1:], [""])
+
     def test_a_live_row_or_a_state_that_is_no_done_word_keeps_its_words(self) -> None:
         for state in ("reviewing", "launched", "whatever", ""):
             with self.subTest(state=state):

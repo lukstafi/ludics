@@ -19,13 +19,10 @@ import os
 import re
 import shlex
 import shutil
-import queue
-import select
 import subprocess
 import sys
 import threading
-import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 
 from ludics import cli
@@ -144,9 +141,19 @@ def ssh_done(box: str, rc: int, out: str, stderr: str) -> Done:
     `SSH REFUSED` line goes to stderr."""
     why = ssh_refusal(stderr) if rc == UNREACHABLE else ""
     if why:
-        err(f"SSH REFUSED {shlex.quote(box)} before connecting: {why}; the box was not reached, and this is"
-            " no sign that it is asleep or off the network")
+        line = (f"SSH REFUSED {shlex.quote(box)} before connecting: {why}; the box was not reached, and this is"
+                " no sign that it is asleep or off the network")
+        _say_safely(lambda: err(line))
     return Done(rc, out, refused=why)
+
+
+def _say_safely(say: Callable[[], object]) -> None:
+    """A diagnostic of the transport's own, best-effort: a reader of our output that has gone away
+    must not keep the run's result from its caller, whose bookkeeping comes after it."""
+    try:
+        say()
+    except (OSError, ValueError):
+        pass
 
 
 def emit_var(name: str, value: str) -> str:
@@ -363,95 +370,58 @@ def run(
 
 # How much of ssh's stderr ``run_ssh`` keeps for ``ssh_refusal``: ssh's own refusal is its last line.
 _STDERR_TAIL = 4096
-# How long the tee keeps reading after ssh has exited: a process ssh left behind may hold the pipe.
+# How long ``run_ssh`` waits, after ssh has exited, for the rest of its stderr: a process ssh left
+# behind may hold the pipe open.
 _STDERR_GRACE = 2.0
 
 
-class _StderrTee:
-    """ssh's stderr on its way to ours. One thread READS the pipe and keeps its tail; another WRITES
-    to our stderr, so a reader of ours that has paused cannot hold back what ssh wrote before it
-    exited, and the tail is whole when the run is classified. ``finish`` (after ssh has exited)
-    lets the reader run to the pipe's end or for _STDERR_GRACE more, then closes it, and waits for
-    every byte read to be written, in order."""
-
-    def __init__(self, name: str) -> None:
-        self.read_fd, self.write_fd = os.pipe()
-        self._tail = bytearray()
-        self._chunks: "queue.SimpleQueue[bytes | None]" = queue.SimpleQueue()
-        self._exited: float | None = None
-        self._reader = threading.Thread(target=self._read, name=f"{name}-read", daemon=True)
-        self._writer = threading.Thread(target=self._write, name=f"{name}-write", daemon=True)
-
-    def start(self) -> None:
-        """After the child holds ``write_fd``: close ours, and start both threads."""
-        os.close(self.write_fd)
-        self._reader.start()
-        self._writer.start()
-
-    def abandon(self) -> None:
-        """No child was started: close both ends."""
-        os.close(self.read_fd)
-        os.close(self.write_fd)
-
-    def _read(self) -> None:
-        try:
-            while True:
-                exited = self._exited
-                if exited is not None and time.monotonic() >= exited + _STDERR_GRACE:
-                    return
-                if not select.select([self.read_fd], [], [], 0.1)[0]:
-                    continue
-                chunk = os.read(self.read_fd, 65536)
-                if not chunk:
-                    return
-                del self._tail[: max(0, len(self._tail) + len(chunk) - _STDERR_TAIL)]
-                self._tail.extend(chunk[-_STDERR_TAIL:])
-                self._chunks.put(chunk)
-        finally:
-            os.close(self.read_fd)
-            self._chunks.put(None)
-
-    def _write(self) -> None:
-        passing = True  # a closed stderr of ours stops the copy, never the reading
-        while (chunk := self._chunks.get()) is not None:
-            view = memoryview(chunk)
-            while passing and view:
-                try:
-                    view = view[os.write(2, view) :]
-                except OSError:
-                    passing = False
-
-    def finish(self) -> str:
-        """The child has exited: everything it wrote, read and passed on; its tail as text."""
-        self._exited = time.monotonic()
-        self._reader.join()
-        self._writer.join()
-        return bytes(self._tail).decode("utf-8", "replace")
-
-
 def run_ssh(box: str, argv: Sequence[str], *, stdin: bytes, capture: bool = False, stdout_to_stderr: bool = False) -> Done:
-    """``run`` for an ssh ``argv`` to ``box``: its stderr still reaches ours as it comes (_StderrTee),
-    and an exit 255 that ssh's own refusal ended carries it as ``Done.refused`` (``ssh_done``)."""
-    sys.stdout.flush()
-    sys.stderr.flush()
+    """``run`` for an ssh ``argv`` to ``box``: its stderr passes to ours as it comes, chunk by chunk,
+    through one thread that keeps its tail (ssh blocks, as before, while our stderr's reader does),
+    and an exit 255 that ssh's own refusal ended carries it as ``Done.refused`` (``ssh_done``).
+    THE TEE'S BOUNDARY: the tail is read when ssh has exited and the pipe has ended, or after
+    _STDERR_GRACE more; a line the thread has not reached by then (a reader of our stderr that
+    stalls past the grace, a process ssh left holding the pipe) is not read, and the run then keeps
+    the fail-safe UNREACHABLE reading."""
+    _say_safely(sys.stdout.flush)
+    _say_safely(sys.stderr.flush)
     out = subprocess.PIPE if capture else (sys.stderr.fileno() if stdout_to_stderr else None)
-    tee = _StderrTee(f"ssh-stderr-{box}")
+    read_fd, write_fd = os.pipe()
     try:
-        proc = subprocess.Popen(list(argv), stdin=subprocess.PIPE, stdout=out, stderr=tee.write_fd)
+        proc = subprocess.Popen(list(argv), stdin=subprocess.PIPE, stdout=out, stderr=write_fd)
     except OSError as exc:
-        tee.abandon()
-        sys.stderr.write(f"{argv[0]}: {exc.strerror}\n")
+        os.close(read_fd)
+        os.close(write_fd)
+        _say_safely(lambda: sys.stderr.write(f"{argv[0]}: {exc.strerror}\n"))
         return Done(127, "")
-    tee.start()
+    os.close(write_fd)
+    tail = bytearray()
+
+    def tee() -> None:
+        passing = True  # a closed stderr of ours stops the copy, never the draining
+        with os.fdopen(read_fd, "rb", buffering=0) as pipe:
+            while chunk := pipe.read(65536):
+                # The tail first: what ssh wrote is classified whatever our stderr's reader does.
+                del tail[: max(0, len(tail) + len(chunk) - _STDERR_TAIL)]
+                tail.extend(chunk[-_STDERR_TAIL:])
+                view = memoryview(chunk)
+                while passing and view:
+                    try:
+                        view = view[os.write(2, view) :]
+                    except OSError:
+                        passing = False
+
+    teeing = threading.Thread(target=tee, name=f"ssh-stderr-{box}", daemon=True)
+    teeing.start()
     try:
         stdout, _ = proc.communicate(stdin)
     except BaseException:
         proc.kill()
         proc.wait()
-        tee.finish()
         raise
-    tail = tee.finish()
-    return ssh_done(box, proc.returncode, stdout.decode("utf-8", "surrogateescape") if capture else "", tail)
+    teeing.join(timeout=_STDERR_GRACE)
+    return ssh_done(box, proc.returncode, stdout.decode("utf-8", "surrogateescape") if capture else "",
+                    bytes(tail).decode("utf-8", "replace"))
 
 
 def run_on(

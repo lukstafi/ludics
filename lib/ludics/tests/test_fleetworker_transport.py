@@ -8,10 +8,10 @@ import json
 import os
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 import unittest
 from collections.abc import Mapping
@@ -324,7 +324,7 @@ case $host in
   bad) printf 'hostname contains invalid characters\r\n' >&2; exit 255 ;;
   tempdns) echo "ssh: Could not resolve hostname $host: Temporary failure in name resolution" >&2; exit 255 ;;
   nested) sh -c "$*"; echo "far side: done" >&2; exit 255 ;;
-  lingers) sleep 6 </dev/null >/dev/null & echo "hostname contains invalid characters" >&2; exit 255 ;;
+  lingers) sleep 30 </dev/null >/dev/null & echo $! > "$HOLDER_PID"; echo "hostname contains invalid characters" >&2; exit 255 ;;
   *) echo "ssh: connect to host $host port 22: Operation timed out" >&2; exit 255 ;;
 esac
 """
@@ -424,46 +424,47 @@ esac
         done, err = self.far("far", "echo out; echo far-said >&2; exit 3\n")
         self.assertEqual((done.rc, done.out, err), (3, "out\n", "far-said\n"))
 
-    def test_a_paused_reader_of_our_stderr_does_not_hide_the_refusal(self) -> None:
-        # Our stderr is a full pipe nobody reads for 3 s: ssh's refusal is still read whole before
-        # the run is classified, and every byte still reaches that reader, in order, once it reads.
+    def test_a_reader_of_our_stderr_that_went_away_does_not_cost_the_caller_its_result(self) -> None:
+        # The caller's bookkeeping comes after the run (a reservation published, then this start):
+        # neither ssh's bytes nor the transport's SSH REFUSED line may raise past it.
         read_end, write_end = os.pipe()
-        os.set_blocking(write_end, False)
-        filler = 0
-        try:
-            while True:
-                filler += os.write(write_end, b"x" * 4096)
-        except BlockingIOError:
-            pass
-        os.set_blocking(write_end, True)
-        drained = bytearray()
+        os.close(read_end)
 
-        def drain() -> None:
-            time.sleep(3)
-            while chunk := os.read(read_end, 65536):
-                drained.extend(chunk)
+        class Gone(io.StringIO):
+            def write(self, s: str) -> int:
+                raise BrokenPipeError(32, "Broken pipe")
 
-        drainer = threading.Thread(target=drain, daemon=True)
-        drainer.start()
         saved = os.dup(2)
         try:
             os.dup2(write_end, 2)
-            done = run_on(self.cfg, "unnamed", "echo ran\n", [], capture=True)
+            with mock.patch.object(transport.sys, "stderr", Gone()):
+                done = run_on(self.cfg, "unnamed", "echo ran\n", [], capture=True)
         finally:
             os.dup2(saved, 2)
             os.close(saved)
             os.close(write_end)
-        drainer.join(timeout=30)
-        os.close(read_end)
-        self.assertEqual(done.refused, "ssh: Could not resolve hostname unnamed: nodename nor servname provided, or not known")
-        self.assertEqual(bytes(drained[:filler]), b"x" * filler)
-        self.assertIn(b"SSH REFUSED unnamed before connecting", bytes(drained[filler:]))
+        self.assertEqual((done.rc, done.unreachable, done.refused),
+                         (255, True, "ssh: Could not resolve hostname unnamed: nodename nor servname provided, or not known"))
 
     def test_a_process_ssh_leaves_holding_its_stderr_does_not_hold_the_run(self) -> None:
+        # The descendant outlives the run by far (30 s): the transport returns within its grace, and
+        # the refusal ssh wrote before it exited is read.
+        holder = os.path.join(self.root, "holder.pid")
+        self.addCleanup(self.stop_holder, holder)
         started = time.monotonic()
-        done, _ = self.far("lingers")
-        self.assertLess(time.monotonic() - started, 8)
+        with mock.patch.dict(os.environ, {"HOLDER_PID": holder}):
+            done, _ = self.far("lingers")
+        took = time.monotonic() - started
+        with open(holder) as f:
+            os.kill(int(f.read()), 0)  # still alive when the transport returned
+        self.assertLess(took, 8)
         self.assertEqual(done.refused, "hostname contains invalid characters")
+
+    @staticmethod
+    def stop_holder(path: str) -> None:
+        with contextlib.suppress(OSError, ValueError):
+            with open(path) as f:
+                os.kill(int(f.read()), signal.SIGKILL)
 
     def test_put_file_refuses_the_box_before_it_opens_the_source(self) -> None:
         missing = os.path.join(self.root, "no-such-source")
