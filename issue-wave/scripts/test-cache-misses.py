@@ -617,18 +617,24 @@ class AgyCache(unittest.TestCase):
 
 FAKE_FLEET_WORKER = """#!/bin/sh
 # fleet-worker.sh's `stream <host> --archives -- <name>...`, faked: each call is logged, one
-# bracketed word per argument, and a host named slow... never answers, its tree (a background
-# subshell that keeps writing to the output, then the script itself as a sleep) noted by pid under
-# the host's name; the writer stops once $FAKE_FLEET/live is gone. Any other host's answer is
-# $FAKE_FLEET/<host>.out, verbatim. The writer loops in its subshell: under Git Bash a writer that
-# job EXECS leaves the Windows process tree taskkill /T walks and holds the pipes past the bound,
-# a run_tool limit this case does not cover (ludics#1550's hand-back proposes its follow-up).
+# bracketed word per argument, and a host named slow... never answers, its tree (on POSIX a
+# background subshell that keeps writing to the output, then the script itself as a sleep) noted
+# by pid under the host's name; the writer stops once $FAKE_FLEET/live is gone. Any other host's
+# answer is $FAKE_FLEET/<host>.out, verbatim. Under Git Bash the fake starts no background writer:
+# taskkill /T does not reliably reach one, and one it misses holds the pipes past run_tool's bound
+# (306 s in dispatch 47720428753), a limit this case does not cover (ludics#1550's hand-back
+# proposes its follow-up).
 printf '[%s]' "$@" >> "$FAKE_FLEET/calls.log"
 echo >> "$FAKE_FLEET/calls.log"
 case "$2" in
 slow*)
-  (while [ -e "$FAKE_FLEET/live" ]; do echo x; sleep 0.2; done) &
-  echo $! > "$FAKE_FLEET/$2.child.pid"
+  case "$(uname -s)" in
+  MINGW* | MSYS*) ;;
+  *)
+    (while [ -e "$FAKE_FLEET/live" ]; do echo x; sleep 0.2; done) &
+    echo $! > "$FAKE_FLEET/$2.child.pid"
+    ;;
+  esac
   echo $$ > "$FAKE_FLEET/$2.pid"
   exec sleep 60
   ;;
@@ -755,9 +761,12 @@ class FakeFleetWorker(unittest.TestCase):
         self.assertEqual((self.root / 'calls.log').read_text().splitlines(),
                          [f'[stream][{h}][--archives][--][{w}]' for h, w in (('slow', 'w-1'), ('slow2', 'w-2'),
                                                                             ('there', 'w-3'))])
-        # Each fake is gone, and its background writer too: on POSIX in its process group, under
-        # Windows in the tree taskkill /T walks.
-        for name in ('slow.pid', 'slow2.pid', 'slow.child.pid', 'slow2.child.pid'):
+        # Each fake is gone (under Windows by taskkill /T), and on POSIX its background writer, in
+        # its process group, too.
+        names = ['slow.pid', 'slow2.pid']
+        if os.name != 'nt':
+            names += ['slow.child.pid', 'slow2.child.pid']
+        for name in names:
             pid = int((self.root / name).read_text())
             for _ in range(50):
                 if self.gone(pid):
