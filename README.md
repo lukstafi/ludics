@@ -1554,7 +1554,8 @@ the scratch-directory cleanup and the fixture `gh`'s argument parsing. It also p
 process (`bash "$HELPER" ...`) does not inherit a suite's fixture `gh` function, and one read a
 real PR that way (ludics#939). The guard is on PATH before `pr-review.sh` is first sourced. It
 sends nothing, and `run_tests` fails the case during which a child called it, even when the case
-swallowed the child's status, after waiting for the case's background jobs. A read that did not parse
+swallowed the child's status. A case's background jobs are ended first however it ends: waited
+for after a pass, killed and reaped after a failure. A read that did not parse
 must refuse instead of rendering a plausible value (ludics-lite#89): the suites reach every site a
 feed can break from outside, and the package's own tests break the rest by hand
 (`lib/ludics/tests/test_prreview_readers.py`) — the preamble's `jq` shim that broke one named
