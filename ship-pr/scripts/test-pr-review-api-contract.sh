@@ -62,6 +62,7 @@ H9=$(sha40 1)   # the reviewed anchor #9's head
 H12=$(sha40 2)  # the open PR #12's head, the open-PR anchor
 H13=$(sha40 4)  # another open PR's head, for the cases where the anchor is not the only one
 WIDE=$(sha40 3)  # the wide commit, past one default page of files
+HS=$(sha40 5)   # the head of the newest green run, the job-URL and log-head sample, not the tip
 WIDE_REPO=example/wide
 BOT="${REVIEWER}[bot]"
 # The gate's review-threads query, which the contract asks of the Python and sends verbatim: the
@@ -70,6 +71,13 @@ BOT="${REVIEWER}[bot]"
 GATE_PY="$SCRIPT_DIR/../../scripts/py"
 GATE_THREADS_QUERY=$("$GATE_PY" -c 'import sys; sys.stdout.reconfigure(newline="\n")
 from ludics.prreview.threads import THREADS_QUERY; print(THREADS_QUERY)')
+# The job-log read's Range header, from the gate's LOG_BYTES, and gh's withheld-answer refusal, the
+# gate's own text: the fixture answers that header alone, and refuses an escape with that line.
+GATE_LOG_BYTES=$("$GATE_PY" -c 'import sys; sys.stdout.reconfigure(newline="\n")
+from ludics.prreview.images import LOG_BYTES; print(LOG_BYTES)')
+GATE_LOG_RANGE="Range: bytes=0-$((GATE_LOG_BYTES - 1))"
+GATE_WITHHELD=$("$GATE_PY" -c 'import sys; sys.stdout.reconfigure(newline="\n")
+from ludics.prreview.core import _ESCAPE_REFUSAL; print(_ESCAPE_REFUSAL)')
 
 # --- the fixture gh and sleep -------------------------------------------------------------------
 # The endpoint's file name: `/?&=` mapped to `,@+~`, which the alphabet below excludes from an
@@ -80,9 +88,12 @@ fixture_key() { printf '%s' "$1" | tr '/?&=' ',@+~'; }
 cat >"$BIN/gh" <<'EOF'
 #!/usr/bin/env bash
 # The contract suite's fixture gh: `gh api [--paginate] [-H <the raw media type>] <endpoint>`
-# answered from $CONTRACT_FIXTURE_WORLD, one file per endpoint, and `gh api graphql` with the
-# reviewThreads query's fields, answered from the file of the virtual endpoint
-# `graphql?pr=<pr>&first=<page size>&after=<cursor, or ->`; nothing else.
+# answered from $CONTRACT_FIXTURE_WORLD, one file per endpoint, `gh api -H <the gate's log Range>
+# <endpoint>` answered with that range of the endpoint's `.log` file (the whole file under
+# CONTRACT_FIXTURE_RANGE_IGNORED=1), and withheld as gh 2.101 withholds it when the bytes served
+# hold an escape, and `gh api graphql` with the reviewThreads query's fields, answered from the
+# file of the virtual endpoint `graphql?pr=<pr>&first=<page size>&after=<cursor, or ->`; nothing
+# else.
 set -u
 printf '%s\n' "$*" >>"$CONTRACT_FIXTURE_CALLS"
 refuse() { printf 'gh: %s\n' "$1" >&2; exit 1; }
@@ -105,8 +116,11 @@ while [ $# -gt 0 ]; do
     shift
     ;;
   -H)
-    [ "${2:-}" = "Accept: application/vnd.github.raw" ] || refuse "a header the fixture does not model (HTTP 400): ${2:-}"
-    raw=.raw
+    case "${2:-}" in
+    "Accept: application/vnd.github.raw") raw=.raw ;;
+    "$CONTRACT_FIXTURE_RANGE") raw=.log ;;
+    *) refuse "a header the fixture does not model (HTTP 400): ${2:-}" ;;
+    esac
     shift
     ;;
   -*) refuse "an option the fixture does not model (HTTP 400): $1" ;;
@@ -118,6 +132,13 @@ while [ $# -gt 0 ]; do
   shift
 done
 [ -z "${CONTRACT_FIXTURE_FAIL:-}" ] || refuse "the fixture refuses every read ($CONTRACT_FIXTURE_FAIL)"
+# A failure spelled exactly: CONTRACT_FIXTURE_FAIL_STDOUT on stdout (a page gh printed before it
+# failed), then CONTRACT_FIXTURE_FAIL_LINE as the whole first line on stderr.
+if [ -n "${CONTRACT_FIXTURE_FAIL_LINE:-}" ]; then
+  [ -z "${CONTRACT_FIXTURE_FAIL_STDOUT:-}" ] || printf '%s\n' "$CONTRACT_FIXTURE_FAIL_STDOUT"
+  printf '%s\n' "$CONTRACT_FIXTURE_FAIL_LINE" >&2
+  exit 1
+fi
 if [ "$endpoint" = graphql ]; then
   # The gate's THREADS_QUERY, verbatim but for the page size, on this repository: anything
   # else is a query the world does not model.
@@ -141,6 +162,18 @@ if [ -z "$paginate" ] && [ -z "$raw" ] && [ "$(jq -s length <"$file" | tr -d '\r
   refuse "a multi-page answer to an unpaginated read (HTTP 400): $endpoint"
 fi
 printf '%s\n' "$endpoint$raw" >>"$CONTRACT_FIXTURE_ASKED"
+if [ "$raw" = .log ]; then
+  last=${CONTRACT_FIXTURE_RANGE##*-}
+  if [ "${CONTRACT_FIXTURE_RANGE_IGNORED:-}" = 1 ]; then
+    served=$(cat "$file"; printf .)
+  else
+    served=$(head -c "$((last + 1))" "$file"; printf .)
+  fi
+  served=${served%.}
+  case "$served" in *$'\033'*) printf '%s\n' "$CONTRACT_FIXTURE_WITHHELD" >&2; exit 1 ;; esac
+  printf '%s' "$served"
+  exit 0
+fi
 cat "$file"
 EOF
 # The backoff between retries, recorded instead of slept: three attempts would cost 15 seconds.
@@ -157,6 +190,7 @@ answer() { # <endpoint> <json>...: one page per argument
   printf '%s\n' "$@" >"$WORLD/$(fixture_key "$endpoint")"
 }
 answer_raw() { printf '%s' "$2" >"$WORLD/$(fixture_key "$1").raw"; }
+answer_log() { printf '%s' "$2" >"$WORLD/$(fixture_key "$1").log"; }
 unanswer() { rm -f "$WORLD/$(fixture_key "$1")"; }
 # doctor <endpoint> <jq filter>: rewrites a one-page answer, the response a case needs moved.
 doctor() {
@@ -179,10 +213,25 @@ wide_files() { # <from> <count>: one page of the wide commit's files, the 301st 
        | if . == 300 then {filename:"f300", status:"renamed", previous_filename:"old-f300"}
          else {filename:"f\(.)", status:"modified"} end]}'
 }
-check_run() { # <id> <name> <check suite id> <conclusion>
-  jq -cn --argjson id "$1" --arg n "$2" --argjson s "$3" --arg c "$4" \
-    '{id:$id, name:$n, status:"completed", conclusion:$c, html_url:"https://example/checks/\($id)",
+check_run() { # <id> <name> <check suite id> <conclusion> <run id>
+  jq -cn --argjson id "$1" --arg n "$2" --argjson s "$3" --arg c "$4" --arg r "$REPO" --argjson run "$5" \
+    '{id:$id, name:$n, status:"completed", conclusion:$c, html_url:"https://github.com/\($r)/actions/runs/\($run)/job/\($id)",
       app:{slug:"github-actions"}, check_suite:{id:$s}}'
+}
+
+# A hosted runner's job log as GitHub serves it: a BOM, timestamped lines, the setup header's
+# groups with `Image:` inside `##[group]Runner Image`, then step output well past the gate's 4 KiB
+# head, with colour (an escape gh withholds an answer for) only out there, as on a Windows job.
+runner_log() { # [padding lines ahead of the Runner Image group, pushing it out of the head]
+  local t='2026-09-30T10:00:06.1234567Z' i
+  printf '\357\273\277%s Current runner version: 2.338.2\n' "$t"
+  printf '%s %s\n' "$t" '##[group]Runner Image Provisioner' "$t" 'Hosted Compute Agent' "$t" '##[endgroup]' \
+    "$t" '##[group]Operating System' "$t" 'Ubuntu' "$t" '##[endgroup]'
+  for ((i = 0; i < ${1:-0}; i++)); do printf '%s header line %03d, ahead of the Runner Image group by one line more\n' "$t" "$i"; done
+  printf '%s %s\n' "$t" '##[group]Runner Image' "$t" 'Image: ubuntu-26.04' "$t" 'Version: 20260928.1.1' "$t" '##[endgroup]' \
+    "$t" '##[group]GITHUB_TOKEN Permissions' "$t" 'Actions: read' "$t" '##[endgroup]'
+  for ((i = 0; i < 80; i++)); do printf '%s step output line %03d, the bulk of a log that the Range keeps out\n' "$t" "$i"; done
+  printf '%s \033[36;1mcoloured step output\033[0m\n' "$t"
 }
 
 # The healthy world: every read the contract makes on a merge-merged anchor, answered in the shape
@@ -200,8 +249,9 @@ world_healthy() {
   tip_runs="[$(run_row 202 11 402 push completed '"success"' 2026-09-30T10:00:05Z "$TIP"),$(run_row 201 11 401 pull_request completed '"failure"' 2026-09-30T10:00:00Z "$TIP")]"
   answer "$R/actions/runs?head_sha=$TIP&per_page=100" "{\"total_count\":2,\"workflow_runs\":$tip_runs}"
   answer "$R/actions/runs?head_sha=$TIP&per_page=10" "{\"total_count\":2,\"workflow_runs\":$tip_runs}"
-  answer "$R/actions/runs?per_page=100" "{\"total_count\":3,\"workflow_runs\":$(jq -c --argjson older \
-    "$(run_row 150 11 350 push completed '"success"' 2026-09-29T10:00:00Z "$P1")" '. + [$older]' <<<"$tip_runs")}"
+  answer "$R/actions/runs?per_page=100" "{\"total_count\":4,\"workflow_runs\":$(jq -c --argjson older \
+    "$(run_row 150 11 350 push completed '"success"' 2026-09-29T10:00:00Z "$P1")" --argjson newer \
+    "$(run_row 203 11 403 push completed '"success"' 2026-09-30T10:00:10Z "$HS")" '[$newer] + . + [$older]' <<<"$tip_runs")}"
   answer "$R/actions/workflows/11" '{"id":11,"name":"CI","path":".github/workflows/ci.yml","state":"active"}'
   answer_raw "$R/contents/.github/workflows/ci.yml?ref=$TIP" $'name: CI\non:\n  push:\n'
   answer "$R/actions/workflows?per_page=100" '{"total_count":1,"workflows":[{"id":11,"name":"CI","path":".github/workflows/ci.yml","state":"active"}]}'
@@ -212,9 +262,13 @@ world_healthy() {
     '{"total_count":2,"jobs":[{"name":"test","status":"completed","conclusion":"failure","created_at":"2026-09-30T10:00:01Z","completed_at":"2026-09-30T10:02:00Z"}]}'
   answer "$R/actions/runs/202/jobs?per_page=100" '{"total_count":1,"jobs":[{"name":"test","status":"completed","conclusion":"success","created_at":"2026-09-30T10:00:06Z","completed_at":"2026-09-30T10:02:00Z"}]}'
   answer "$R/commits/$TIP/check-runs?filter=latest&per_page=100" \
-    "{\"total_count\":2,\"check_runs\":[$(check_run 502 test 402 success),$(check_run 501 test 401 failure)]}"
+    "{\"total_count\":2,\"check_runs\":[$(check_run 502 test 402 success 202),$(check_run 501 test 401 failure 201)]}"
   answer "$R/commits/$TIP/check-runs?filter=all&per_page=100" \
-    "{\"total_count\":3,\"check_runs\":[$(check_run 502 test 402 success),$(check_run 501 test 401 failure),$(check_run 500 test 401 cancelled)]}"
+    "{\"total_count\":3,\"check_runs\":[$(check_run 502 test 402 success 202),$(check_run 501 test 401 failure 201),$(check_run 500 test 401 cancelled 201)]}"
+  # The newest success run is 203, on a head that is not the tip: its green check run 503's log.
+  answer "$R/commits/$HS/check-runs?filter=latest&per_page=100" \
+    "{\"total_count\":1,\"check_runs\":[$(check_run 503 test 403 success 203)]}"
+  answer_log "$R/actions/jobs/503/logs" "$(runner_log)"
 
   # The stale-base anchor #7, merge-merged behind a sibling. Its mergeability is the computed
   # shape GitHub serves for a merged PR since 2026-10-27 (ludics#818); the uncomputed one it served
@@ -305,11 +359,13 @@ run_contract() { # [VAR=value...]: extra environment for this run
   (
     unexport_functions
     exec env -u GITHUB_RUN_ID -u CONTRACT_OWN_HEAD -u CONTRACT_BASE -u GITHUB_REPOSITORY -u GITHUB_EVENT_NAME \
-      -u CONTRACT_SUMMARY_SAMPLE -u CONTRACT_TEST_SOURCE_ONLY -u CONTRACT_FIXTURE_FAIL \
+      -u CONTRACT_SUMMARY_SAMPLE -u CONTRACT_TEST_SOURCE_ONLY -u CONTRACT_FIXTURE_FAIL -u CONTRACT_FIXTURE_RANGE_IGNORED \
+      -u CONTRACT_FIXTURE_FAIL_LINE -u CONTRACT_FIXTURE_FAIL_STDOUT \
       PATH="$BIN:$PATH" TMPDIR="$tmp" REVIEWER="$REVIEWER" \
       CONTRACT_STALE_BASE_PR=7 CONTRACT_REVIEWED_PR=9 CONTRACT_THREADS_PR=9 CONTRACT_OPEN_PR=12 \
       CONTRACT_WIDE_COMMIT="$WIDE_REPO@$WIDE" CONTRACT_WIDE_COMMIT_FILES=301 \
       CONTRACT_FIXTURE_REPO="$REPO" CONTRACT_FIXTURE_THREADS_QUERY="$GATE_THREADS_QUERY" \
+      CONTRACT_FIXTURE_RANGE="$GATE_LOG_RANGE" CONTRACT_FIXTURE_WITHHELD="$GATE_WITHHELD" \
       CONTRACT_FIXTURE_WORLD="$WORLD" CONTRACT_FIXTURE_CALLS="$TEST_ROOT/calls" \
       CONTRACT_FIXTURE_ASKED="$TEST_ROOT/asked" CONTRACT_FIXTURE_SLEEPS="$TEST_ROOT/sleeps" "$@" \
       bash "$CONTRACT" "$REPO"
@@ -342,8 +398,9 @@ sourced() { # <script> [VAR=value...]
   SOURCED_RC=0
   SOURCED_OUT=$(
     unexport_functions
-    exec env -u CONTRACT_FIXTURE_FAIL PATH="$BIN:$PATH" TMPDIR="$tmp" CONTRACT_TEST_SOURCE_ONLY=1 \
+    exec env -u CONTRACT_FIXTURE_FAIL -u CONTRACT_FIXTURE_RANGE_IGNORED -u CONTRACT_FIXTURE_FAIL_LINE -u CONTRACT_FIXTURE_FAIL_STDOUT PATH="$BIN:$PATH" TMPDIR="$tmp" CONTRACT_TEST_SOURCE_ONLY=1 \
       CONTRACT_FIXTURE_REPO="$REPO" CONTRACT_FIXTURE_THREADS_QUERY="$GATE_THREADS_QUERY" \
+      CONTRACT_FIXTURE_RANGE="$GATE_LOG_RANGE" CONTRACT_FIXTURE_WITHHELD="$GATE_WITHHELD" \
       CONTRACT_FIXTURE_WORLD="$WORLD" CONTRACT_FIXTURE_CALLS="$TEST_ROOT/calls" \
       CONTRACT_FIXTURE_ASKED="$TEST_ROOT/asked" CONTRACT_FIXTURE_SLEEPS="$TEST_ROOT/sleeps" "$@" \
       bash -c 'source "$1" '"$REPO"'; eval "$2"' _ "$CONTRACT" "$script" 2>"$TEST_ROOT/err"
@@ -514,6 +571,8 @@ ok    the workflow_id in the path is the workflow every row belongs to (the per-
 ok    the event= filter filters: every row is a push run
 ok    the branch= filter filters: every row's head_branch is main
 ok    the page comes back newest-first (created_at non-increasing over its 2 rows), so per_page=10 is the newest ten
+ok    the repository-wide actions/runs?per_page=100 read is workflow_runs[]
+ok    every row of the repository-wide actions/runs read carries the fields its selectors read (the red run's jobs, the green job's sample): a status in the known vocabulary, conclusion (present, null or in the vocabulary), an id and check_suite_id the guard accepts, and a 40-hex head_sha
 ok    the feed is jobs[] (run 201, the latest red run: failure)
 ok    jobs[] rows carry a non-empty name (run_red_is_advisory_only skips a row with none) and conclusion (present, null while unfinished)
 ok    job conclusions are in the same vocabulary as run conclusions
@@ -529,6 +588,11 @@ ok    filter=latest is a subset of filter=all by id (it filters; it does not inv
 ok    every check run filter=all has that filter=latest lacks (1, with 0 created between the two reads set aside) is a superseded attempt: a newer row of the same suite and name is in filter=latest (no stale twin, and no uniqueness asked of same-named jobs)
 ok    every run row carries a numeric check_suite_id (the join to a check run's check_suite.id)
 ok    every github-actions check run of the tip's newest 10 runs is named after a job of ITS run (the advisory deny-list matches JOB names), on 2 check runs
+ok    the green run's head's check-runs read is check_runs[] too
+ok    every check run on that head carries the fields the sample is selected on: an id and check_suite.id the guard accepts, a string app.slug, and conclusion (present, null or in the vocabulary)
+ok    a green Actions job's check-run html_url is https://github.com/<owner/name>/actions/runs/<run>/job/<job>, its run the one the check belongs to (images.job_of_url; jobsteps.py and the cancellation notice read the same ids off it) (check run 503, run 203)
+ok    the job-log read under Range: bytes=0-4095 answers at most 4096 bytes (images.py reads the head only: a whole log can be megabytes, and gh withholds one whose colour it reaches)
+ok    the log head's ##[group]Runner Image group, in its first 4096 bytes, holds an Image: line the gate parses (images.image_of_log, the NEW IMAGE line's read) (job 503: ubuntu-26.04)
 ok    the anchor PR #7 is merged, with a merge_commit_sha, a base.sha, a head.sha and a base.ref
 ok    a merged PR's mergeability never reads as a conflict: mergeable present, true or null, and mergeable_state in the vocabulary, not 'dirty' (what conflict_preflight, await_mergeable and status refuse on)
 ok    pulls/<n>/commits serves as many rows as the PR's .commits, oldest first, each with a sha and a string commit.message, the last one the PR's head (warn_series_close's shape)
@@ -759,6 +823,250 @@ test_a_doctored_response_moves_its_pin_and_only_it() {
   done
 }
 
+# gh's withheld-answer refusal is exit 6 only as the gate recognizes it, core.gh_withheld_escapes on
+# stderr's whole first line, and at once (re-sending is withheld again); the same words anywhere
+# else -- inside gh's own error, or quoted by a page printed before a 502 -- are not it.
+test_api_takes_gh_s_withheld_refusal_alone_as_exit_6() {
+  world_healthy
+  sourced 'api "repos/'"$REPO"'"' CONTRACT_FIXTURE_FAIL_LINE="$GATE_WITHHELD"
+  assert_eq "$SOURCED_RC" 6 "gh's exact refusal should exit 6 ($SOURCED_ERR)"
+  assert_eq "$(wc -l <"$TEST_ROOT/calls" | tr -d ' ')" 1 "a withheld answer should be asked once"
+  assert_eq "$(cat "$TEST_ROOT/sleeps")" "" "a withheld answer should take no backoff"
+  assert_contains "$SOURCED_ERR" "gh withheld the answer for its terminal escape sequences" "the message should say so"
+  assert_nothing_left "a withheld read"
+}
+test_api_does_not_take_the_refusal_inside_another_error_as_exit_6() {
+  world_healthy
+  sourced 'api "repos/'"$REPO"'"' CONTRACT_FIXTURE_FAIL="$GATE_WITHHELD"
+  assert_eq "$SOURCED_RC" 3 "the refusal's words inside another error line should be retried into transport ($SOURCED_ERR)"
+  assert_eq "$(wc -l <"$TEST_ROOT/calls" | tr -d ' ')" 3 "that read should be tried three times"
+}
+test_api_does_not_take_a_page_quoting_the_refusal_as_exit_6() {
+  world_healthy
+  sourced 'api --paginate "repos/'"$REPO"'"' CONTRACT_FIXTURE_FAIL_LINE="gh: Server Error (HTTP 502)" \
+    CONTRACT_FIXTURE_FAIL_STDOUT="[{\"body\":\"$GATE_WITHHELD\"}]"
+  assert_eq "$SOURCED_RC" 3 "a page quoting the refusal before a 502 should be retried into transport ($SOURCED_ERR)"
+  assert_eq "$(wc -l <"$TEST_ROOT/calls" | tr -d ' ')" 3 "that read should be tried three times"
+}
+
+# The two shapes images.py's NEW IMAGE line, jobsteps.py and the cancellation notice rest on
+# (ludics#975), each moved on its own, one case each (one refusal per case, so a control on the
+# base shows every one): the sample's check-run URL, and its log head's Runner Image group within
+# the gate's Range, which the fixture serves as GitHub does (the bytes asked for, or the whole log
+# when CONTRACT_FIXTURE_RANGE_IGNORED=1) and withholds as gh does when they hold an escape; and the
+# fields the sample is selected on, in the reads it is drawn from.
+URL_CLAIM="a green Actions job's check-run html_url"
+IMAGE_CLAIM="the log head's ##[group]Runner Image group"
+RANGE_CLAIM="the job-log read under Range"
+SAMPLE_CLAIMS="a green job's check-run URL and its log head's Runner Image"
+RUNS_WRAPPER_CLAIM="the repository-wide actions/runs?per_page=100 read is workflow_runs[]"
+RUNS_ROW_CLAIM="every row of the repository-wide actions/runs read carries the fields its selectors read"
+sample_url() { # <the sample check run's html_url, as a jq string body>
+  world_healthy
+  doctor "repos/$REPO/commits/$HS/check-runs?filter=latest&per_page=100" ".check_runs[0].html_url = \"$1\""
+}
+sample_log() { # <the sample job's log>
+  world_healthy
+  answer_log "repos/$REPO/actions/jobs/503/logs" "$1"
+}
+moves_alone() { # <the MOVED belief's prefix> <another verdict line's prefix> [VAR=value...]
+  local moved="$1" stated="$2"
+  shift 2
+  run_contract "$@"
+  assert_eq "$CONTRACT_RC" 1 "the doctored sample should end the run 1 ($CONTRACT_ERR)"
+  assert_contains "$(verdicts)" "MOVED $moved" "the doctored sample should move its pin"
+  assert_contains "$(verdicts)" "$stated" "the doctored sample should leave the other claims as stated"
+  assert_eq "$(verdicts | grep -c '^MOVED ' || true)" 1 "the doctored sample should move that pin alone"
+  assert_nothing_left "a doctored sample"
+}
+
+test_a_job_url_on_jobs_moves_the_url_claim() {
+  sample_url "https://github.com/$REPO/actions/runs/203/jobs/503"
+  moves_alone "$URL_CLAIM" "skip  the green job's log-head claims — no job id to read the log of"
+}
+test_a_job_url_under_an_attempt_moves_the_url_claim() {
+  sample_url "https://github.com/$REPO/actions/runs/203/attempts/1/job/503"
+  moves_alone "$URL_CLAIM" "skip  the green job's log-head claims — no job id"
+}
+test_a_job_url_in_another_repository_moves_the_url_claim() {
+  sample_url "https://github.com/other/repo/actions/runs/203/job/503"
+  moves_alone "$URL_CLAIM" "skip  the green job's log-head claims — no job id"
+}
+test_a_job_url_naming_another_run_moves_the_url_claim_and_reads_no_log() {
+  sample_url "https://github.com/$REPO/actions/runs/202/job/503"
+  moves_alone "$URL_CLAIM" "skip  the green job's log-head claims — the URL names run 202, not the sampled run"
+}
+test_a_job_url_with_a_trailing_newline_moves_the_url_claim() {
+  sample_url "https://github.com/$REPO/actions/runs/203/job/503\\n"
+  moves_alone "$URL_CLAIM" "skip  the green job's log-head claims — no job id"
+}
+test_a_renamed_image_line_moves_the_image_claim() {
+  local log
+  log=$(runner_log)
+  sample_log "${log/Image: ubuntu-26.04/Image name: ubuntu-26.04}"
+  moves_alone "$IMAGE_CLAIM" "ok    $RANGE_CLAIM"
+}
+test_a_renamed_runner_image_group_moves_the_image_claim() {
+  local log
+  log=$(runner_log)
+  sample_log "${log/Runner Image$'\n'/Runner image$'\n'}"
+  moves_alone "$IMAGE_CLAIM" "ok    $RANGE_CLAIM"
+}
+test_a_malformed_image_name_moves_the_image_claim() {
+  local log
+  log=$(runner_log)
+  sample_log "${log/Image: ubuntu-26.04/Image: ubuntu 26.04}"
+  moves_alone "$IMAGE_CLAIM" "ok    $RANGE_CLAIM"
+}
+test_an_image_group_past_the_head_moves_the_image_claim() {
+  sample_log "$(runner_log 50)"
+  moves_alone "$IMAGE_CLAIM" "ok    $RANGE_CLAIM"
+}
+test_colour_in_the_head_is_withheld_and_moves_the_image_claim() {
+  local log
+  log=$(runner_log)
+  sample_log "${log/Ubuntu/$'\033'[1mUbuntu$'\033'[0m}"
+  moves_alone "$IMAGE_CLAIM" "skip  $RANGE_CLAIM: bytes=0-4095 answers at most 4096 bytes (images.py reads the head only: a whole log can be megabytes, and gh withholds one whose colour it reaches) — gh withheld the answer"
+}
+test_an_ignored_range_reaching_colour_is_withheld_and_moves_the_image_claim() {
+  world_healthy
+  moves_alone "$IMAGE_CLAIM" "skip  $RANGE_CLAIM" CONTRACT_FIXTURE_RANGE_IGNORED=1
+}
+test_an_ignored_range_moves_the_range_claim() {
+  local log
+  log=$(runner_log)
+  sample_log "${log//$'\033'/}"
+  moves_alone "$RANGE_CLAIM" "ok    $IMAGE_CLAIM" CONTRACT_FIXTURE_RANGE_IGNORED=1
+}
+# The Range ignored AND the group past the gate's head: the parse reads the head alone, so an Image
+# line the whole answer holds past it does not pass.
+test_an_ignored_range_does_not_let_an_image_past_the_head_pass() {
+  local log
+  log=$(runner_log 50)
+  sample_log "${log//$'\033'/}"
+  run_contract CONTRACT_FIXTURE_RANGE_IGNORED=1
+  assert_eq "$CONTRACT_RC" 1 "the run should end 1 ($CONTRACT_ERR)"
+  assert_contains "$(verdicts)" "MOVED $RANGE_CLAIM" "the Range claim should move"
+  assert_contains "$(verdicts)" "MOVED $IMAGE_CLAIM" "an Image line past the head should not pass"
+  assert_eq "$(verdicts | grep -c '^MOVED ' || true)" 2 "those two should be the only MOVED"
+}
+test_a_sample_runs_feed_without_its_wrapper_moves_its_claim() {
+  world_healthy
+  doctor "repos/$REPO/actions/runs?per_page=100" 'del(.workflow_runs)'
+  moves_alone "$RUNS_WRAPPER_CLAIM" \
+    "skip  $SAMPLE_CLAIMS — its input is not usable"
+}
+test_a_sample_run_without_its_suite_id_moves_the_runs_row_claim() {
+  world_healthy
+  doctor "repos/$REPO/actions/runs?per_page=100" '.workflow_runs[0] |= del(.check_suite_id)'
+  moves_alone "$RUNS_ROW_CLAIM" \
+    "skip  $SAMPLE_CLAIMS — its input is not usable"
+}
+test_a_sample_head_s_check_runs_without_their_wrapper_move_its_claim() {
+  world_healthy
+  doctor "repos/$REPO/commits/$HS/check-runs?filter=latest&per_page=100" 'del(.check_runs)'
+  moves_alone "the green run's head's check-runs read is check_runs[] too" \
+    "skip  $SAMPLE_CLAIMS — its input is not usable"
+}
+test_a_sample_check_run_without_its_suite_id_moves_the_check_row_claim() {
+  world_healthy
+  doctor "repos/$REPO/commits/$HS/check-runs?filter=latest&per_page=100" '.check_runs[0] |= del(.check_suite)'
+  moves_alone "every check run on that head carries the fields the sample is selected on" \
+    "skip  $SAMPLE_CLAIMS — its input is not usable"
+}
+test_a_sample_check_run_without_its_app_slug_moves_the_check_row_claim() {
+  world_healthy
+  doctor "repos/$REPO/commits/$HS/check-runs?filter=latest&per_page=100" '.check_runs[0] |= del(.app)'
+  moves_alone "every check run on that head carries the fields the sample is selected on" \
+    "skip  $SAMPLE_CLAIMS — its input is not usable"
+}
+# A value of the right type that the selection or its guard cannot use is a MOVED too: the sample
+# accepts only the contract's vocabularies and the ids its guard accepts, and a feed whose rows
+# moved is not sampled past them (the next green row would be a sample nobody chose).
+test_a_sample_run_with_a_surprise_status_moves_the_runs_row_claim() {
+  world_healthy
+  doctor "repos/$REPO/actions/runs?per_page=100" '.workflow_runs[0].status = "surprise"'
+  moves_alone "$RUNS_ROW_CLAIM" \
+    "skip  $SAMPLE_CLAIMS — its input is not usable"
+}
+test_a_sample_run_with_an_object_conclusion_moves_the_runs_row_claim() {
+  world_healthy
+  doctor "repos/$REPO/actions/runs?per_page=100" '.workflow_runs[0].conclusion = {name: "success"}'
+  moves_alone "$RUNS_ROW_CLAIM" \
+    "skip  $SAMPLE_CLAIMS — its input is not usable"
+}
+test_a_sample_run_with_a_negative_suite_id_moves_the_runs_row_claim() {
+  world_healthy
+  doctor "repos/$REPO/actions/runs?per_page=100" '.workflow_runs[0].check_suite_id = -1'
+  moves_alone "$RUNS_ROW_CLAIM" \
+    "skip  $SAMPLE_CLAIMS — its input is not usable"
+}
+test_a_sample_run_with_a_negative_id_moves_the_runs_row_claim() {
+  world_healthy
+  doctor "repos/$REPO/actions/runs?per_page=100" '.workflow_runs[0].id = -1'
+  moves_alone "$RUNS_ROW_CLAIM" \
+    "skip  $SAMPLE_CLAIMS — its input is not usable"
+}
+# A word is a scalar string equal to a vocabulary entry: an array holding one is not (jq's `index`
+# would find it as a subsequence); a sha is 40 characters, so a trailing LF a regex `$` passes is not.
+test_a_sample_run_with_an_array_status_moves_the_runs_row_claim() {
+  world_healthy
+  doctor "repos/$REPO/actions/runs?per_page=100" '.workflow_runs[0].status = ["completed"]'
+  moves_alone "$RUNS_ROW_CLAIM" \
+    "skip  $SAMPLE_CLAIMS — its input is not usable"
+}
+test_a_sample_run_with_an_array_conclusion_moves_the_runs_row_claim() {
+  world_healthy
+  doctor "repos/$REPO/actions/runs?per_page=100" '.workflow_runs[0].conclusion = ["success"]'
+  moves_alone "$RUNS_ROW_CLAIM" \
+    "skip  $SAMPLE_CLAIMS — its input is not usable"
+}
+test_a_sample_run_whose_head_sha_ends_in_a_newline_moves_the_runs_row_claim() {
+  world_healthy
+  doctor "repos/$REPO/actions/runs?per_page=100" '.workflow_runs[0].head_sha += "\n"'
+  moves_alone "$RUNS_ROW_CLAIM" \
+    "skip  $SAMPLE_CLAIMS — its input is not usable"
+}
+test_a_sample_check_run_with_an_array_conclusion_moves_the_check_row_claim() {
+  world_healthy
+  doctor "repos/$REPO/commits/$HS/check-runs?filter=latest&per_page=100" '.check_runs[0].conclusion = ["success"]'
+  moves_alone "every check run on that head carries the fields the sample is selected on" \
+    "skip  $SAMPLE_CLAIMS — its input is not usable"
+}
+# A row that moved stops the section at its pin: no selector reads it (a string `app` would stop
+# jq in the selector, an exit the reporter misnames).
+test_a_sample_check_run_with_a_string_app_moves_the_check_row_claim() {
+  world_healthy
+  doctor "repos/$REPO/commits/$HS/check-runs?filter=latest&per_page=100" '.check_runs[0].app = "github-actions"'
+  moves_alone "every check run on that head carries the fields the sample is selected on" \
+    "skip  $SAMPLE_CLAIMS — its input is not usable"
+}
+# The repository-wide runs feed is validated once, at its first read, before either selector reads
+# it or a request is built on it: a sha with a character outside the alphabet (a 39-digit sha plus
+# an LF, on a row nobody samples), a row that is not an object, and an id that is a string each
+# move its row claim, and neither the red run's jobs nor the sample is read.
+test_a_runs_row_sha_with_a_newline_inside_its_40_moves_the_runs_row_claim() {
+  world_healthy
+  doctor "repos/$REPO/actions/runs?per_page=100" '.workflow_runs[-1].head_sha |= (.[0:39] + "\n")'
+  moves_alone "$RUNS_ROW_CLAIM" "skip  $SAMPLE_CLAIMS — its input is not usable"
+}
+test_a_runs_row_that_is_not_an_object_moves_the_runs_row_claim() {
+  world_healthy
+  doctor "repos/$REPO/actions/runs?per_page=100" '.workflow_runs[0] = "bad"'
+  moves_alone "$RUNS_ROW_CLAIM" "skip  a red run's jobs name the red job — its input is not usable"
+}
+test_a_red_run_with_a_string_id_moves_the_runs_row_claim_before_its_jobs_are_read() {
+  world_healthy
+  doctor "repos/$REPO/actions/runs?per_page=100" '.workflow_runs[2].id = "999"'
+  moves_alone "$RUNS_ROW_CLAIM" "skip  a red run's jobs name the red job — its input is not usable"
+}
+test_a_sample_check_run_with_an_object_conclusion_moves_the_check_row_claim() {
+  world_healthy
+  doctor "repos/$REPO/commits/$HS/check-runs?filter=latest&per_page=100" '.check_runs[0].conclusion = {name: "success"}'
+  moves_alone "every check run on that head carries the fields the sample is selected on" \
+    "skip  $SAMPLE_CLAIMS — its input is not usable"
+}
+
 # A wrapper that moved is ONE MOVED, and the row-level claims on it skip with UNUSABLE instead of
 # crashing a jq under errexit or reading an empty list as "no rows". The jobs feed's moved wrapper
 # is on its second page, which only a `pages` that reads every page can see.
@@ -812,13 +1120,17 @@ test_an_unanswered_api_exits_3_and_leaves_nothing_behind() {
 # encoder first), so a Python that does not answer is a usage-class stop, exit 2 -- never an
 # empty ref read as the base. Run from a copy of the two scripts whose checkout's scripts/py
 # fails, since the contract finds its runner beside itself as pr-review.sh's forward does.
+no_gate_tree() { # <tree>: a copy of the two scripts whose checkout's scripts/py fails
+  rm -rf "${1:?}"
+  mkdir -p "$1/ship-pr/scripts" "$1/scripts"
+  cp "$SCRIPT_DIR/pr-review.sh" "$SCRIPT_DIR/pr-review-api-contract.sh" "$1/ship-pr/scripts/"
+  printf '#!/bin/sh\necho "no gate here" >&2\nexit 1\n' >"$1/scripts/py"
+  chmod +x "$1/scripts/py"
+}
+
 test_a_gate_python_that_does_not_answer_exits_2() {
   local tree="$TEST_ROOT/no-py"
-  rm -rf "${tree:?}"
-  mkdir -p "$tree/ship-pr/scripts" "$tree/scripts"
-  cp "$SCRIPT_DIR/pr-review.sh" "$SCRIPT_DIR/pr-review-api-contract.sh" "$tree/ship-pr/scripts/"
-  printf '#!/bin/sh\necho "no gate here" >&2\nexit 1\n' >"$tree/scripts/py"
-  chmod +x "$tree/scripts/py"
+  no_gate_tree "$tree"
   world_healthy
   local CONTRACT="$tree/ship-pr/scripts/pr-review-api-contract.sh"
   run_contract
@@ -828,6 +1140,20 @@ test_a_gate_python_that_does_not_answer_exits_2() {
   assert_eq "$(cat "$TEST_ROOT/calls")" "api repos/$REPO" "the run should stop after the repository read, before reading an unencoded ref"
   assert_not_contains "$CONTRACT_OUT" "beliefs checked" "no verdict should be claimed"
   assert_nothing_left "an exit 2"
+}
+
+# api() asks the gate whether a failed read was gh withholding its answer; a gate that does not
+# answer that question ends the read with exit 2 at once, never "not withheld", retried into 3.
+test_a_gate_python_that_does_not_classify_a_failed_read_exits_2() {
+  local tree="$TEST_ROOT/no-py"
+  no_gate_tree "$tree"
+  world_healthy
+  local CONTRACT="$tree/ship-pr/scripts/pr-review-api-contract.sh"
+  run_contract CONTRACT_FIXTURE_FAIL_LINE="$GATE_WITHHELD"
+  assert_eq "$CONTRACT_RC" 2 "a gate Python that cannot classify a failed read should end the run 2 ($CONTRACT_ERR)"
+  assert_eq "$(wc -l <"$TEST_ROOT/calls" | tr -d ' ')" 1 "the read should be made once, not retried"
+  assert_contains "$CONTRACT_ERR" "the gate's Python ($tree/scripts/py) did not answer" "the message should name the runner"
+  assert_nothing_left "an exit 2 inside api"
 }
 
 tests=(
@@ -844,9 +1170,44 @@ tests=(
   test_the_open_pr_anchor_keeps_the_open_pr_claims_made
   test_the_review_trigger_claim_is_the_gate_s_vocabulary
   test_a_doctored_response_moves_its_pin_and_only_it
+  test_api_takes_gh_s_withheld_refusal_alone_as_exit_6
+  test_api_does_not_take_the_refusal_inside_another_error_as_exit_6
+  test_api_does_not_take_a_page_quoting_the_refusal_as_exit_6
+  test_a_job_url_on_jobs_moves_the_url_claim
+  test_a_job_url_under_an_attempt_moves_the_url_claim
+  test_a_job_url_in_another_repository_moves_the_url_claim
+  test_a_job_url_naming_another_run_moves_the_url_claim_and_reads_no_log
+  test_a_job_url_with_a_trailing_newline_moves_the_url_claim
+  test_a_renamed_image_line_moves_the_image_claim
+  test_a_renamed_runner_image_group_moves_the_image_claim
+  test_a_malformed_image_name_moves_the_image_claim
+  test_an_image_group_past_the_head_moves_the_image_claim
+  test_colour_in_the_head_is_withheld_and_moves_the_image_claim
+  test_an_ignored_range_reaching_colour_is_withheld_and_moves_the_image_claim
+  test_an_ignored_range_moves_the_range_claim
+  test_an_ignored_range_does_not_let_an_image_past_the_head_pass
+  test_a_sample_runs_feed_without_its_wrapper_moves_its_claim
+  test_a_sample_run_without_its_suite_id_moves_the_runs_row_claim
+  test_a_sample_head_s_check_runs_without_their_wrapper_move_its_claim
+  test_a_sample_check_run_without_its_suite_id_moves_the_check_row_claim
+  test_a_sample_check_run_without_its_app_slug_moves_the_check_row_claim
+  test_a_sample_run_with_a_surprise_status_moves_the_runs_row_claim
+  test_a_sample_run_with_an_object_conclusion_moves_the_runs_row_claim
+  test_a_sample_run_with_a_negative_suite_id_moves_the_runs_row_claim
+  test_a_sample_run_with_a_negative_id_moves_the_runs_row_claim
+  test_a_sample_check_run_with_an_object_conclusion_moves_the_check_row_claim
+  test_a_sample_run_with_an_array_status_moves_the_runs_row_claim
+  test_a_sample_run_with_an_array_conclusion_moves_the_runs_row_claim
+  test_a_sample_run_whose_head_sha_ends_in_a_newline_moves_the_runs_row_claim
+  test_a_sample_check_run_with_an_array_conclusion_moves_the_check_row_claim
+  test_a_sample_check_run_with_a_string_app_moves_the_check_row_claim
+  test_a_runs_row_sha_with_a_newline_inside_its_40_moves_the_runs_row_claim
+  test_a_runs_row_that_is_not_an_object_moves_the_runs_row_claim
+  test_a_red_run_with_a_string_id_moves_the_runs_row_claim_before_its_jobs_are_read
   test_a_moved_wrapper_is_one_moved_and_its_rows_skip
   test_an_unanswered_api_exits_3_and_leaves_nothing_behind
   test_a_gate_python_that_does_not_answer_exits_2
+  test_a_gate_python_that_does_not_classify_a_failed_read_exits_2
 )
 
 run_tests "${tests[@]}" -- "$@"

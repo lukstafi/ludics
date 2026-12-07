@@ -140,6 +140,15 @@ REVIEW_STATE_VOCAB='["APPROVED","CHANGES_REQUESTED","COMMENTED","DISMISSED","PEN
 APP='((.user.login // "") | startswith($rev))'
 ISO='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
 HEX40='^[0-9a-f]{40}$'
+# The one set of predicates a sampled field passes (the job-URL and log-head section): a word is a
+# scalar string equal to one entry of an exact vocabulary (never jq's `index`, which finds an array
+# as a subsequence), or null where the API sends null; a sha is a string of length 40 with no
+# character outside lowercase hex (never an anchored match: `$` matches before a trailing LF); an id is a whole, non-negative
+# number whose printed form is digits alone, what the shell's is_num accepts once jq prints it.
+SAMPLE_DEFS='def word($v): type == "string" and (. as $x | any($v[]; . == $x));
+def word_or_null($v): . == null or word($v);
+def sha40: type == "string" and length == 40 and (test("[^0-9a-f]") | not);
+def id_ok: type == "number" and . >= 0 and . == floor and (tostring | test("^[0-9]+$"));'
 
 CLAIMS=0
 MOVED=0
@@ -164,9 +173,15 @@ WRAPPER_CLAIMS=0
 # so that shape is the same exit 4 rather than three retries ending as transport (exit 3, which
 # the workflow does not report); its own timeout message is retried like a 5xx. Each ends the run
 # from inside a command substitution too: the caller's assignment fails, and the script runs
-# under errexit.
+# under errexit. One more answer is not transport: gh WITHHOLDING a plain-text body for the
+# terminal escape sequences in it (the gate does not pass --allow-escape-sequences, and re-sending
+# is withheld again). It is recognized as the gate recognizes it, core.gh_withheld_escapes on the
+# first line gh writes to STDERR, never by text anywhere in the answer (a body may quote it). Only
+# the job-log read meets it — a JSON body carries an escape as text — and it turns exit 6 into a
+# claim; anywhere else 6 is an early stop the EXIT trap names. stderr is kept apart for that, and
+# joined after stdout for the sorting below; a read that succeeds prints stdout alone.
 api() {
-  local attempt out
+  local attempt out err withheld
   case " $* " in
   *" --jq "* | *" --jq="* | *" -q "*)
     echo "pr-review-api-contract.sh: api takes no --jq — project the body locally, where a wrong shape is a claim and not a transport failure: gh api $*" >&2
@@ -174,10 +189,20 @@ api() {
     ;;
   esac
   for attempt in 1 2 3; do
-    if out=$(gh api "$@" 2>&1); then
+    if out=$(gh api "$@" 2>"$SCRATCH/api.err"); then
       printf '%s\n' "$out"
       return 0
     fi
+    err=$(cat "$SCRATCH/api.err")
+    # Its own assignment, so a gate that does not answer ends the read with gate_py's exit 2
+    # rather than reading as "not withheld" and retrying into exit 3.
+    withheld=$(gate_py 'from ludics.prreview.core import gh_withheld_escapes
+print("withheld" if gh_withheld_escapes(sys.argv[1]) else "-")' "${err%%$'\n'*}") || exit "$?"
+    if [ "$withheld" = withheld ]; then
+      echo "pr-review-api-contract.sh: gh withheld the answer for its terminal escape sequences: gh api $* -> ${err%%$'\n'*}" >&2
+      exit 6
+    fi
+    out="$out${out:+${err:+$'\n'}}$err"
     case "$out" in
     # The 4xx about the connection rather than the request: throttling, and a request timeout.
     *"HTTP 429"* | *"HTTP 408"* | *"HTTP 425"* | *"rate limit"* | *"Rate limit"*) ;; # retried, transport if it persists
@@ -269,6 +294,28 @@ skip() { # <belief> <why>
 
 section() { printf '\n== %s\n' "$*"; }
 
+# The repository-wide runs feed, actions/runs?per_page=100: read ONCE, wherever it is first needed
+# (the order claim when the tip has fewer than two runs, else the red run's jobs), and validated
+# there, its wrapper and then every row through SAMPLE_DEFS, before anything is extracted from it or
+# requested on it. ALL_RUNS_OK is set only when both hold; every consumer reads it, and a feed that
+# moved is used by none of them (their claims skip behind its MOVED).
+ALL_RUNS_READ=""
+ALL_RUNS_OK=""
+read_all_runs() {
+  local before
+  [ -z "$ALL_RUNS_READ" ] || return 0
+  ALL_RUNS_READ=1
+  all_runs=$(api "repos/$REPO/actions/runs?per_page=100" | pages workflow_runs)
+  pin "the repository-wide actions/runs?per_page=100 read is workflow_runs[]" 'type == "array"' "$all_runs"
+  is_list "$all_runs" || return 0
+  before=$MOVED
+  pin "every row of the repository-wide actions/runs read carries the fields its selectors read (the red run's jobs, the green job's sample): a status in the known vocabulary, conclusion (present, null or in the vocabulary), an id and check_suite_id the guard accepts, and a 40-hex head_sha" \
+    "$SAMPLE_DEFS all(.[]; type == \"object\" and (.status | word(\$st)) and has(\"conclusion\") and (.conclusion | word_or_null(\$cv))
+               and (.id | id_ok) and (.check_suite_id | id_ok) and (.head_sha | sha40))" \
+    "$all_runs" --argjson st "$STATUS_VOCAB" --argjson cv "$CONCLUSION_VOCAB"
+  [ "$MOVED" -ne "$before" ] || ALL_RUNS_OK=1
+}
+
 # The fixture suite (test-pr-review-api-contract.sh) loads everything above — the helpers, the
 # scratch directory and the EXIT trap that removes it — without the reads below: sourced with
 # CONTRACT_TEST_SOURCE_ONLY=1, this file ends here (ludics-lite#91). pr-review.sh's own
@@ -357,9 +404,8 @@ if [ "$(jq length <<<"$runs")" -ge 2 ]; then
   # run_attempt bumped) — but it is an observation now, not a hazard.
   echo "      created_at ties on the tip: $(jq '[group_by(.created_at)[] | select(length > 1)] | length' <<<"$runs") group(s); same workflow-and-event inside one tie: $(jq '[group_by(.created_at)[] | select(length > 1) | group_by([.workflow_id, .event])[] | select(length > 1)] | length' <<<"$runs")"
 else
-  all_runs=$(api "repos/$REPO/actions/runs?per_page=100" | pages workflow_runs)
-  pin "actions/runs is workflow_runs[] here too" 'type == "array"' "$all_runs"
-  if is_list "$all_runs" && [ "$(jq length <<<"$all_runs")" -ge 2 ]; then
+  read_all_runs
+  if [ -n "$ALL_RUNS_OK" ] && [ "$(jq length <<<"$all_runs")" -ge 2 ]; then
     pin "actions/runs comes back newest-first (created_at non-increasing, over the latest $(jq length <<<"$all_runs") runs)" \
       '[.[].created_at] | . == (sort | reverse)' "$all_runs"
   else
@@ -519,11 +565,11 @@ fi
 
 # --- actions/runs/<id>/jobs ---------------------------------------------------------------------
 section "actions/runs/<id>/jobs — run_jobs' feed (run_red_is_advisory_only, run_inflight_is_advisory_only)"
-all_runs="${all_runs:-$(api "repos/$REPO/actions/runs?per_page=100" | pages workflow_runs)}"
+read_all_runs
 # The sample is the latest run of ANY conclusion conclusion_class calls red, since the advisory
 # read runs for each of them, not only for `failure`.
 red_run=""
-if is_list "$all_runs"; then
+if [ -n "$ALL_RUNS_OK" ]; then
   red_run=$(jq -r '[.[] | select(.status == "completed" and (.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "startup_failure"))][0].id // empty' <<<"$all_runs")
 fi
 if is_num "$red_run"; then
@@ -552,7 +598,7 @@ if is_num "$red_run"; then
   # that projection, which is the direction the contract exists to show.
   pin "a red run's jobs carry the red: at least one job concluded failure, timed_out or startup_failure, or no jobs at all (the startup_failure shape)" \
     'length == 0 or any(.[]; .conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "startup_failure")' "$jobs"
-elif is_list "$all_runs"; then
+elif [ -n "$ALL_RUNS_OK" ]; then
   skip "a red run's jobs name the red job" "no failure, timed_out or startup_failure run among the latest $(jq length <<<"$all_runs")"
 else
   skip "a red run's jobs name the red job" "$UNUSABLE"
@@ -661,6 +707,131 @@ else
     pin "$correlation, on $in_sample check runs" \
       '[.[] | select(.app.slug == "github-actions") | select((.check_suite.id | tostring) as $s | $m[0] | has($s))]
        | all(.[]; (.check_suite.id | tostring) as $s | .name as $n | $m[0][$s] | index($n))' "$checks" --slurpfile m "$SCRATCH/suite_jobs.json"
+  fi
+fi
+fi
+
+# --- a green job's check-run URL and its log head ------------------------------------------------
+section "a green job's check-run URL and its log head — images.py's NEW IMAGE read, and the job ids jobsteps.py and the cancellation notice take off the URL"
+# Diagnostics that go quiet by design when a shape is not theirs (ludics#975): images.py prints a
+# red job's NEW IMAGE line only when the check run's html_url is exactly
+# https://github.com/<R>/actions/runs/<run>/job/<job> and the job log's first LOG_BYTES bytes, read
+# under a Range header, hold an `Image:` line inside the `##[group]Runner Image` group; jobsteps.py
+# reads the job id off the same URL, and the cancellation notice in Gate.check searches it for the
+# same `/actions/runs/<run>/job/<job>` suffix (a superset of job_of_url's full match, so the claim
+# below speaks for all three). Every judgment is asked of the gate (images.job_of_url,
+# images.image_of_log, images.LOG_BYTES), never restated.
+# Boundary — what this reads, as a fail-closed allowlist; anything else is not read:
+#   - the sample: the newest completed `success` run of the `actions/runs` read above, any event
+#     (the base tip often has no check run at all: its suites run on pull requests); its head's
+#     check runs under filter=latest, build_checks's feed; of those, the lowest-id github-actions
+#     row concluded `success` in that run's own suite (check_suite.id is the run's check_suite_id).
+#     Both reads carry claims on the fields that selection reads, so a field that moved there is a
+#     MOVED, not a skip. Sampled fields are scalar strings checked against exact vocabularies, through
+#     SAMPLE_DEFS alone: a run's status a word of STATUS_VOCAB, a run's and a check run's
+#     conclusion null or a word of CONCLUSION_VOCAB, a head_sha a 40-character lowercase-hex
+#     string, ids whole non-negative numbers, app.slug a string; any other value is a MOVED. Each
+#     feed is validated once, at its first read and before any use (the repository-wide runs feed
+#     in read_all_runs, which the red run's jobs read too): its rows are pinned before any field
+#     is extracted, any selector runs or any request is built on them, and a feed whose
+#     rows moved is read no further. A well-formed feed with no eligible row is the one skip;
+#   - that row's html_url, parsed by job_of_url, whose run must be the sampled run;
+#   - that job's log, one read under `Range: bytes=0-<LOG_BYTES - 1>` as images.py sends it,
+#     claimed to answer at most LOG_BYTES bytes, and its first LOG_BYTES bytes, whatever the read
+#     answered, parsed by image_of_log. The head reaches the
+#     parse without its last line (the command substitution strips the final newline, and
+#     image_of_log drops the text after the last one): stricter than the gate by at most one
+#     complete line, never a real log's Image line, which the header's later groups follow.
+#   Not read: any other run, job or attempt; the image's version lines; a red job's base run (the
+#   gate's pairing is its own logic, pinned by its unit tests). A self-hosted runner's log has no
+#   Runner Image group, so a repository whose newest green job ran self-hosted reads MOVED here
+#   (this one has none); a log past retention answers 410, exit 4; a head gh withholds for its
+#   escape sequences (api's exit 6) is the image claim's MOVED, since the gate's read is withheld
+#   the same way.
+green_claims="a green job's check-run URL and its log head's Runner Image"
+url_claim="a green Actions job's check-run html_url is https://github.com/<owner/name>/actions/runs/<run>/job/<job>, its run the one the check belongs to (images.job_of_url; jobsteps.py and the cancellation notice read the same ids off it)"
+# The responses the sample is drawn from carry their own claims on the fields it is selected and
+# joined on, since the earlier sections' claims are about other reads (the tip's): the runs feed
+# at its first read (read_all_runs), the sampled head's check runs below. A field that moved there
+# is a MOVED and the claims below skip behind it; a well-formed feed with nothing eligible in it
+# is the one plain skip.
+read_all_runs
+if [ -z "$ALL_RUNS_OK" ]; then
+  skip "$green_claims" "$UNUSABLE"
+else
+green_run=$(jq -c 'first(.[] | select(.status == "completed" and .conclusion == "success")) // {}' <<<"$all_runs")
+if [ "$green_run" = '{}' ]; then
+  skip "$green_claims" "no success run among the latest $(jq length <<<"$all_runs")"
+else
+  g_id=$(jq -r '.id | tostring' <<<"$green_run")
+  g_sha=$(jq -r '.head_sha' <<<"$green_run")
+  g_suite=$(jq -r '.check_suite_id | tostring' <<<"$green_run")
+  g_checks=$(api "repos/$REPO/commits/$g_sha/check-runs?filter=latest&per_page=100" | pages check_runs)
+  pin "the green run's head's check-runs read is check_runs[] too" 'type == "array"' "$g_checks"
+  moved_before=$MOVED
+  if is_list "$g_checks"; then
+    pin "every check run on that head carries the fields the sample is selected on: an id and check_suite.id the guard accepts, a string app.slug, and conclusion (present, null or in the vocabulary)" \
+      "$SAMPLE_DEFS all(.[]; type == \"object\" and (.id | id_ok) and (.check_suite | type == \"object\" and (.id | id_ok))
+               and (.app | type == \"object\" and (.slug | type == \"string\")) and has(\"conclusion\") and (.conclusion | word_or_null(\$cv)))" \
+      "$g_checks" --argjson cv "$CONCLUSION_VOCAB"
+  fi
+  if ! is_list "$g_checks" || [ "$MOVED" -ne "$moved_before" ]; then
+    skip "$green_claims" "$UNUSABLE"
+  else
+  g_check=$(jq -c --argjson s "$g_suite" \
+    '[.[] | select(.app.slug == "github-actions" and .conclusion == "success" and .check_suite.id == $s)] | sort_by(.id) | first // empty' <<<"$g_checks")
+  if [ -z "$g_check" ]; then
+    skip "$green_claims" "run $g_id's suite has no github-actions check run concluded success on its head's filter=latest page (every job skipped, or a page of 100 others)"
+  else
+    # The row reaches the parser as JSON, so the URL is the one the gate reads, byte for byte
+    # (a command substitution would strip a trailing newline the gate's full match refuses).
+    g_ids=$(gate_py 'import json
+from ludics.prreview.images import job_of_url
+url = json.loads(sys.argv[2]).get("html_url")
+ids = job_of_url(sys.argv[1], url) if isinstance(url, str) else None
+print(" ".join(ids) if ids else "")' "$REPO" "$g_check")
+    pin "$url_claim (check run $(jq -r '.id' <<<"$g_check"), run $g_id)" \
+      '.run_and_job != null and .run_and_job[0] == $run' \
+      "$(jq -c --arg ids "$g_ids" '{html_url, run_and_job: (if $ids == "" then null else ($ids | split(" ")) end)}' <<<"$g_check")" \
+      --arg run "$g_id"
+    log_bytes=$(gate_py 'from ludics.prreview.images import LOG_BYTES; print(LOG_BYTES)')
+    range_claim="the job-log read under Range: bytes=0-$((log_bytes - 1)) answers at most $log_bytes bytes (images.py reads the head only: a whole log can be megabytes, and gh withholds one whose colour it reaches)"
+    image_claim="the log head's ##[group]Runner Image group, in its first $log_bytes bytes, holds an Image: line the gate parses (images.image_of_log, the NEW IMAGE line's read)"
+    if [ -z "$g_ids" ]; then
+      skip "the green job's log-head claims" "no job id to read the log of — see the MOVED above"
+    elif [ "${g_ids%% *}" != "$g_id" ]; then
+      skip "the green job's log-head claims" "the URL names run ${g_ids%% *}, not the sampled run, so its job may be another sample's — see the MOVED above"
+    else
+      g_job=${g_ids#* }
+      log_rc=0
+      g_log=$(api -H "Range: bytes=0-$((log_bytes - 1))" "repos/$REPO/actions/jobs/$g_job/logs") || log_rc=$?
+      case "$log_rc" in
+      0) ;;
+      6) g_log="" ;;
+      *) exit "$log_rc" ;;
+      esac
+      # The answer goes to a file, and only its first LOG_BYTES bytes reach the parse and the
+      # excerpt: a read that ignored the Range must not let an Image line past them pass.
+      printf '%s' "$g_log" >"$SCRATCH/log"
+      head -c "$log_bytes" "$SCRATCH/log" >"$SCRATCH/log_head"
+      g_image=""
+      if [ "$log_rc" = 6 ]; then
+        skip "$range_claim" "gh withheld the answer — see the MOVED below"
+      else
+        # Counted as api's capture holds it, trailing newlines stripped: a read that ignored the
+        # Range answers a whole log, megabytes, not a byte or two past it.
+        pin "$range_claim" '.bytes <= $max' "{\"bytes\":$(wc -c <"$SCRATCH/log" | tr -d ' ')}" --argjson max "$log_bytes"
+        g_image=$(gate_py 'from ludics.prreview.images import image_of_log
+print(image_of_log(sys.stdin.buffer.read().decode("utf-8", "replace")) or "")' <"$SCRATCH/log_head")
+      fi
+      # The read shows the head's image lines, which a MOVED needs and the first 400 bytes of
+      # the head (the provisioner group) would not; the head reaches jq on stdin, never argv.
+      g_lines=$(jq -Rsc '[split("\n")[] | select(test("Runner Image|Image:"))] | .[0:6]' <"$SCRATCH/log_head")
+      pin "$image_claim (job $g_job${g_image:+: $g_image})" '.withheld == false and .image != null' \
+        "$(jq -cn --arg image "$g_image" --argjson lines "$g_lines" --argjson withheld "$([ "$log_rc" = 6 ] && echo true || echo false)" \
+          '{withheld: $withheld, image: (if $image == "" then null else $image end), lines: $lines}')"
+    fi
+  fi
   fi
 fi
 fi
