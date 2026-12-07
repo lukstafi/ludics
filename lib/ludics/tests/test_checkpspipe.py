@@ -136,7 +136,7 @@ class Sites(unittest.TestCase):
             ("ps -A | head\n", True), ("/bin/ps -A | head\n", True), ("ps -A |\n  head\n", True),
             ("ps -A \\\n  | head\n", True), ("ps -A 2>&1 | head\n", True), ("sh -c 'ps -A | head'\n", True),
             ("case $1 in -*) ps -A | head ;; esac\n", True),
-            ("echo ps | head\n", True), ("echo x # ps -A | head\n", False), ("$ps | head\n", False), ("grep -e 'ps -o args' f\n", False),
+            ("echo ps | head\n", True), ("echo x # ps -A | head\n", False), ("r=$(printf x # ps -A | head -1\n)\n", False), ("$ps | head\n", False), ("grep -e 'ps -o args' f\n", False),
         ):
             with self.subTest(text=text):
                 self.assertEqual(bool(shell(text).findings), refused)
@@ -258,11 +258,18 @@ class Sites(unittest.TestCase):
             ("ps -A | awk 'func f() { return 1 } { print f() }'\n", True),
             ("cat <<EOF\nps -A | awk \"\\$rule\"\nEOF\n", False), ("cat <<EOF\nps -A | awk \\$rule\nEOF\n", False),
             ("cat <<EOF\nx=\\$(ps -A | awk -v r=\"\\$\\$\" '\\$1 == r { n++ }')\nEOF\n", True),
-            ("mask=$((1 << 2))\nps -A | awk '{ print $1 }'\n", True),
+            # A << in arithmetic reads as a heredoc: a loud refusal, deferred (rounds 7 and 9).
+            ("mask=$((1 << 2))\nps -A | awk '{ print $1 }'\n", False),
             # Codex round 8 at a6ab63ae: the word rules hold for every word of the stage.
             ("bash -o pipefail -c \"ps -A | env X='$extra' cat\"\n", False),
             ("bash -o pipefail -c \"ps -A | env X='x' cat\"\n", True),
             ("ps -A | */cat\n", False), ("ps -A | \"$dir\"/cat\n", False), ("ps -A | /bin/cat\n", True),
+            # Codex round 9 at 3475c450.
+            ("bash -o pipefail -c \"ps -A | cat > '$target'\"\n", False),
+            ("bash -o pipefail -c \"ps -A | cat > '/dev/null'\"\n", True), ("ps -A | cat > $f\n", False),
+            (": '(('; source /dev/stdin <<EOF\nps -A | awk '$rule'\nEOF\n", False),
+            ("ps -A | awk 'function f(x,\ny) { return 1 }\nBEGIN { f() }'\n", False),
+            ("ps -A | awk 'function f(x,\ny) { return 1 }\n{ print f() }'\n", True),
         ):
             with self.subTest(text=text):
                 res = shell(text)

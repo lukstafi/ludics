@@ -141,6 +141,7 @@ class Word:
 @dataclass
 class Stage:
     words: list[Word] = field(default_factory=lambda: [])
+    targets: list[Word] = field(default_factory=lambda: [])  # redirect targets: no argument, same word rules
     stdin_elsewhere: bool = False  # a redirect gives fd 0 something other than the pipe
 
 
@@ -158,7 +159,7 @@ def word_context(prefix: str) -> tuple[bool, str]:
         ch = prefix[i]
         top = stack[-1] if stack else ""
         starts = word_start
-        word_start = not stack and ch in " \t;&|()"
+        word_start = (not stack or stack[-1] == "(") and ch in " \t;&|()"
         if ch == "\\" and prefix[i + 1 : i + 3] == "$(" and top != "'":
             i += 1  # a heredoc's \$( is a $( once the heredoc runs
             ch = "$"
@@ -266,6 +267,7 @@ def read_pipeline(text: str, pos: int, enclose: str, heredoc: bool = False) -> l
         if drop_next:
             if dup_target and re.fullmatch(r"0+-", "".join(buf)):
                 stages[-1].stdin_elsewhere = True  # fd 0 moved away, and closed
+            stages[-1].targets.append(Word("".join(buf), start, i, literal, bare))
             drop_next = False
         else:
             stages[-1].words.append(Word("".join(buf), start, i, literal, bare))
@@ -440,7 +442,6 @@ def scan_awk(prog: str) -> AwkScan:
     head: list[str] = []  # the tokens at depth 0 since the last block, newline or `;`
     prev = ""  # the last significant token, for the regex/division call
     reads = False
-    function_body_next = False  # a function header ended its line; its { follows
     why = ""
     seen_stops = 0  # exit/nextfile words read as code
     seen_braces = 0  # braces read as code
@@ -454,11 +455,12 @@ def scan_awk(prog: str) -> AwkScan:
         prev = after
 
     def end_head() -> None:
-        """A depth-0 head with no block of its own: a pattern-only rule, or a function header."""
-        nonlocal reads, function_body_next
+        """A depth-0 head ends with no block of its own: a pattern-only rule. A function header is
+        kept whole, across newlines, until its body's brace."""
+        nonlocal reads
         if head and head[0] in AWK_FUNCTION:
-            function_body_next = True
-        elif head and head != ["BEGIN"]:
+            return
+        if head and head != ["BEGIN"]:
             reads = True
         head.clear()
 
@@ -546,11 +548,10 @@ def scan_awk(prog: str) -> AwkScan:
             seen_braces += 1
         if ch == "{":
             if not blocks:
-                if head == [] and function_body_next or head and head[0] in AWK_FUNCTION:
+                if head and head[0] in AWK_FUNCTION:
                     pass  # a function's body
                 elif head != ["BEGIN"]:
                     reads = True
-                function_body_next = False
             blocks.append(blocks[-1] if blocks else head == ["END"])
             head.clear()
             i, prev = i + 1, "{"
@@ -751,12 +752,12 @@ def judge_stage(text: str, starts: list[int], stage: Stage, expands: bool) -> st
     ``"$@"``, a pathname or brace pattern), none may hold an enclosing shell's expansion, and the
     command word is literal."""
     words = stage.words
-    split = next((w for w in words if w.bare), None)
+    split = next((w for w in [*words, *stage.targets] if w.bare), None)
     if split is not None:
         return f"the word {shlex.quote(split.text)} may become several words"
     if expands:
         # Form 1's expansion rule for every word: the enclosing shell expands these first.
-        expanded = next((w for w in words if expands_in_enclosing(text[w.start : w.end])), None)
+        expanded = next((w for w in [*words, *stage.targets] if expands_in_enclosing(text[w.start : w.end])), None)
         if expanded is not None:
             return (f"the word {shlex.quote(expanded.text)} stands in an unquoted heredoc or a"
                     " double-quoted string, whose $ or backtick expands before the command runs")
@@ -804,9 +805,8 @@ def unquoted_heredoc_lines(raw_lines: list[str]) -> set[int]:
         idx += 1
         if not line.lstrip(" \t").startswith("#"):
             for m in HEREDOC_OP.finditer(line):
-                before = line[: m.start()]
-                if word_context(before) != (True, "") or before.count("((") > before.count("))"):
-                    continue  # in a comment, a quote or an arithmetic (( )): no heredoc opens here
+                if word_context(line[: m.start()]) != (True, ""):
+                    continue  # in a comment or a quote: no heredoc opens here
                 quoted = m.group(2) is not None or m.group(3) is not None or m.group(4) == "\\"
                 word = m.group(2) if m.group(2) is not None else m.group(3) if m.group(3) is not None else m.group(5)
                 pending.append((word, m.group(1) == "-", not quoted))
