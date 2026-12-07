@@ -285,15 +285,15 @@ case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) PROC_READING=kill ;; *) PROC_REA
 # proc_alive <pid> / group_alive <pgid>: running, zombies excluded.
 proc_alive() {
   if [ "$PROC_READING" = kill ]; then kill -0 "$1" 2>/dev/null; return; fi
-  case "$(ps -o stat= -p "$1" 2>/dev/null | tr -d ' ')" in '' | Z*) return 1 ;; esac
+  case "$(ps -o stat= -p "$1" 2>/dev/null | tr -d ' ')" in '' | Z*) return 1 ;; esac # ps-pipe-ok: ps -p prints one process, a line the pipe buffer holds whole
 }
 group_alive() {
   if [ "$PROC_READING" = kill ]; then kill -0 -- "-$1" 2>/dev/null; return; fi
-  ps -A -o pgid=,stat= 2>/dev/null | awk -v g="$1" '$1 == g && $2 !~ /^Z/ { f = 1 } END { exit !f }'
+  ps -A -o pgid=,stat= 2>/dev/null | awk -v g="$1" '$1 == g && $2 !~ /^Z/ { f = 1 } END { exit !f }' # ps-pipe-ok: awk reads to its END; only its -v operand expands
 }
 proc_pgid() {
   if [ "$PROC_READING" = kill ]; then cat "/proc/$1/pgid" 2>/dev/null; return; fi
-  ps -o pgid= -p "$1" 2>/dev/null | tr -d ' '
+  ps -o pgid= -p "$1" 2>/dev/null | tr -d ' ' # ps-pipe-ok: ps -p prints one process, a line the pipe buffer holds whole
 }
 # stop_group <pgid>: TERM, then KILL for what is still running after the grace.
 stop_group() {
@@ -2886,7 +2886,7 @@ mkdir -p "$ISSUE_WAVE_STATE/locks/q"; echo $$ > "$ISSUE_WAVE_STATE/locks/q/pid";
 expect "a lock whose pid is live but whose start time differs (pid reuse) is reclaimed" 0 "LAUNCHED testbox/q" -- "$FW" launch testbox q --target-repo example/project --kind claude --brief "$brief" --cwd "$proj" --replace
 settle q
 # The holder's start token as take_lock records it (#953): on Linux its /proc start tick, else lstart.
-start_token() { if [ "$(uname -s)" = Linux ]; then local s; s=$(cat "/proc/$1/stat"); set -- ${s##*") "}; printf '%s\n' "${20}"; else ps -o lstart= -p "$1" | tr -s ' '; fi; }
+start_token() { if [ "$(uname -s)" = Linux ]; then local s; s=$(cat "/proc/$1/stat"); set -- ${s##*") "}; printf '%s\n' "${20}"; else ps -o lstart= -p "$1" | tr -s ' '; fi; } # ps-pipe-ok: ps -p prints one process, a line the pipe buffer holds whole
 mkdir -p "$ISSUE_WAVE_STATE/locks/q"; echo $$ > "$ISSUE_WAVE_STATE/locks/q/pid"; start_token $$ > "$ISSUE_WAVE_STATE/locks/q/start"
 expect "a lock held by a live process still refuses" 1 "another launch or unstick of this name is in progress" -- "$FW" launch testbox q --target-repo example/project --kind claude --brief "$brief" --cwd "$proj" --replace
 if [ "$(uname -s)" = Linux ]; then
@@ -2896,7 +2896,7 @@ if [ "$(uname -s)" = Linux ]; then
 fi
 expect "...and when a mkdir answers a racer that it made the held lock's directory (uutils, #921)" 1 "another launch or unstick of this name is in progress" -- \
   env PATH="$TMP/bin-racy:$PATH" "$FW" launch testbox q --target-repo example/project --kind claude --brief "$brief" --cwd "$proj" --replace
-ps -o lstart= -p $$ | tr -s ' ' > "$ISSUE_WAVE_STATE/locks/q/start"
+ps -o lstart= -p $$ | tr -s ' ' > "$ISSUE_WAVE_STATE/locks/q/start" # ps-pipe-ok: ps -p prints one process, a line the pipe buffer holds whole
 expect "a lock recorded with an lstart (a far side from before #953) is read as one, and still refuses" 1 "another launch or unstick of this name is in progress" -- "$FW" launch testbox q --target-repo example/project --kind claude --brief "$brief" --cwd "$proj" --replace
 rm -rf "$ISSUE_WAVE_STATE/locks/q"
 "$FW" launch testbox q.mutating --target-repo example/project --kind claude --brief "$brief" --cwd "$proj" >/dev/null; settle q.mutating
@@ -6796,6 +6796,7 @@ expect "a stalling fetch is bounded by FLEET_REFRESH_TIMEOUT and reported" 1 "RE
 # the checkout then checked here; one never freed in time is a failure, not a pass.
 hold_checkout_lock() { # <seconds>: a live holder of the checkout's lock, as take_lock records one
   sleep "$1" & lockholder=$!
+  # ps-pipe-ok: ps -p prints one process, a line the pipe buffer holds whole
   mkdir "$repo/.git/fleet-checkout.lock" && ps -o lstart= -p "$lockholder" | tr -s ' ' > "$repo/.git/fleet-checkout.lock/start" \
     && echo "$lockholder" > "$repo/.git/fleet-checkout.lock/pid" || ko "could not plant the lock holder (setup)"
 }
@@ -7436,7 +7437,7 @@ if held "$TMP/slot-i0.log" "block inhibitor held"; then
   kill -0 "$(cat "$INHIBIT_PID")" 2>/dev/null && ok "an inhibited batch's helper is alive while the batch runs" || ko "the helper was not running under a live batch"
   ichild=""
   for _ in $(seq 50); do ichild=$(pgrep -P "$ipid" sleep 2>/dev/null) && break; sleep 0.1; done
-  [ -n "$ichild" ] && [ "$(ps -o pgid= -p "$ichild" | tr -d ' ')" = "$ichild" ] &&
+  [ -n "$ichild" ] && [ "$(ps -o pgid= -p "$ichild" | tr -d ' ')" = "$ichild" ] && # ps-pipe-ok: ps -p prints one process, a line the pipe buffer holds whole
     ok "...and the batch, the child of the pid the caller holds, leads a process group of its own" ||
     ko "the batch is not a group leader under the caller's pid: child=$ichild $(ps -o pid,pgid,comm -p "${ichild:-$ipid}")"
   kill -KILL "$ipid"; wait "$ipid" 2>/dev/null

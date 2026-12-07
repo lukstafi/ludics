@@ -797,6 +797,7 @@ grep -qE '^rog-lan :: wsl\.exe -d Ubuntu -e sh -s wlh-[A-Za-z0-9-]+$' "$SSH_LOG"
 grep -qE 'sleep [0-9]' "$SSH_LOG" \
   && ko "the holder was sized with a fixed sleep, which expires under the last unit: $(cat "$SSH_LOG")" \
   || ok "...never a fixed sleep N"
+# ps-pipe-ok: the ps below is a regex alternative in a grep pattern, not a command
 grep -qE '^rog-nv-wsl :: .*(sh -s|ps -o args|--list --running)' "$SSH_LOG" \
   && ko "a holder command reached the -wsl guest, where it would die with the VM it holds: $(cat "$SSH_LOG")" \
   || ok "...and never inside the guest, which would die with the VM it is meant to hold"
@@ -2846,7 +2847,7 @@ sweep_lock() { # sweep_lock <lock-dir|-> <home> <ssh-alias> [<ready> <keep>]
 # no longer observes LAB_LOCK_WAIT would otherwise hang this suite outright instead of reporting
 # the regression the cases below exist to report. Holding rather than returning is also what lets
 # a caller prove the lock is REAL, since the flock lives exactly as long as the shell that took it.
-SUITE_PGID=$(ps -o pgid= -p $$ 2>/dev/null | tr -d ' ')
+SUITE_PGID=$(ps -o pgid= -p $$ 2>/dev/null | tr -d ' ') # ps-pipe-ok: ps -p prints one process, a line the pipe buffer holds whole
 sweep_hold_start() { # sweep_hold_start <lock-dir|-> <home> <ssh-alias> -- 0 iff it is now holding
   rm -f "$TMP/sweep-ready" "$TMP/sweep-pgid"; : > "$TMP/sweep-keep"
   sweep_lock "$1" "$2" "$3" "$TMP/sweep-ready" "$TMP/sweep-keep" >"$TMP/sweep-holder.log" 2>&1 &

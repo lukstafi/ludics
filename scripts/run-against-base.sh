@@ -855,7 +855,7 @@ INNER_LEAK=
 # still reaches a zombie, so the state is read instead.
 live() {
   case "$1" in
-  -*) ps -eo pgid=,stat= 2>/dev/null | awk -v g="${1#-}" '$1 == g && $2 !~ /^Z/ { f = 1 } END { exit !f }' ;;
+  -*) ps -eo pgid=,stat= 2>/dev/null | awk -v g="${1#-}" '$1 == g && $2 !~ /^Z/ { f = 1 } END { exit !f }' ;; # ps-pipe-ok: awk reads to its END; only its -v operand expands
   *) case $(ps -o stat= -p "$1" 2>/dev/null) in '' | Z*) return 1 ;; esac ;;
   esac
 }
@@ -918,7 +918,7 @@ fifo_holders() {
     line=$(ps -o pid=,ppid=,pgid=,stat=,command= -p "$p" 2>/dev/null) || continue
     out="$out${out:+; }${line#"${line%%[! ]*}"}"
   done
-  printf '%s' "tee is [$(ps -o pid=,stat=,command= -p "$teepid" 2>/dev/null | sed 's/^ *//')]; the fifo is also open in [${none:-${out:-nothing else}}]"
+  printf '%s' "tee is [$(ps -o pid=,stat=,command= -p "$teepid" 2>/dev/null | sed 's/^ *//')]; the fifo is also open in [${none:-${out:-nothing else}}]" # ps-pipe-ok: ps -p prints one process, a line the pipe buffer holds whole
 }
 # stop_group: the suite runs as the leader of its own process group, so this reaches whatever it
 # left behind in that group as well -- a background child that outlived it, one that ignores

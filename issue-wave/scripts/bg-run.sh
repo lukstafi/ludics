@@ -409,7 +409,7 @@ cmd_start() {
     if [ "$kind" = tick ]; then
       t=$( { IFS= read -r l < "/proc/$$/stat"; } 2>/dev/null && set -- ${l##*") "} \
         && [ $# -ge 20 ] && shift 19 && printf "%s" "$1")
-    else t=$(TZ=UTC LC_ALL=C ps -o lstart= -p "$$" 2>/dev/null | tr -d " ")
+    else t=$(TZ=UTC LC_ALL=C ps -o lstart= -p "$$" 2>/dev/null | tr -d " ") # ps-pipe-ok: ps -p prints one process, a line the pipe buffer holds whole
     fi
     printf "%s\n%s\n" "$$" "$t" > "$cpid.$$" \
       && mv -f "$cpid.$$" "$cpid" || exit
@@ -465,7 +465,7 @@ tick_of() {
 
 # lstart_of <pid>: ps's lstart, blanks removed, in one fixed locale and zone so the start and the
 # wait spell it alike; empty where ps cannot say.
-lstart_of() { TZ=UTC LC_ALL=C ps -o lstart= -p "$1" 2>/dev/null | tr -d ' '; }
+lstart_of() { TZ=UTC LC_ALL=C ps -o lstart= -p "$1" 2>/dev/null | tr -d ' '; } # ps-pipe-ok: ps -p prints one process, a line the pipe buffer holds whole
 
 # started <pid>: the process's start token in this platform's kind; empty where it cannot be read.
 # (The inner sh in cmd_start spells both reads out, since it cannot call these functions.)
@@ -490,7 +490,7 @@ alive() {
   [ -s "$1" ] || return 1
   { IFS= read -r p; IFS= read -r t; } < "$1"
   kill -0 "$p" 2>/dev/null || return 1
-  case $(ps -o stat= -p "$p" 2>/dev/null | tr -d ' ') in Z*|X*) return 1 ;; esac
+  case $(ps -o stat= -p "$p" 2>/dev/null | tr -d ' ') in Z*|X*) return 1 ;; esac # ps-pipe-ok: ps -p prints one process, a line the pipe buffer holds whole
   if [ -n "${t:-}" ]; then
     start_is "$p" "$t" || return 1
   fi
@@ -526,7 +526,7 @@ finished_at() {
 # running <pid>: a live process holds the pid; a zombie, which has exited, does not.
 running() {
   kill -0 "$1" 2>/dev/null || return 1
-  case $(ps -o stat= -p "$1" 2>/dev/null | tr -d ' ') in Z*|X*) return 1 ;; esac
+  case $(ps -o stat= -p "$1" 2>/dev/null | tr -d ' ') in Z*|X*) return 1 ;; esac # ps-pipe-ok: ps -p prints one process, a line the pipe buffer holds whole
   return 0
 }
 
@@ -665,10 +665,11 @@ tree_scan() {
     done
     seeds=${norm# }
   fi
-  me=$(ps -o pgid= -p "$$" 2>/dev/null | tr -d ' ')
+  me=$(ps -o pgid= -p "$$" 2>/dev/null | tr -d ' ') # ps-pipe-ok: ps -p prints one process, a line the pipe buffer holds whole
   if [ "$TOKEN_KIND" = tick ]; then
     # ps lists the processes, as everywhere; each one's start is its tick, read as tick_of reads
     # it (an awk regex for the last `) `), and blank where its stat is gone by now.
+    # ps-pipe-ok: awk reads every line; its getline and close read /proc files, never stdin
     table=$(ps -A -o pid= -o ppid= -o pgid= -o stat= 2>/dev/null | awk '{
       t = ""; f = "/proc/" $1 "/stat"
       if ((getline l < f) > 0) { n = split(l, a, /[)] /); if (split(a[n], b, " ") >= 20) t = b[20] }
@@ -774,13 +775,13 @@ cmd_stop() {
   for f in pid cpid; do
     alive "$dir/$f" || continue
     { IFS= read -r p; } < "$dir/$f"
-    g=$(ps -o pgid= -p "$p" 2>/dev/null | tr -d ' ')
+    g=$(ps -o pgid= -p "$p" 2>/dev/null | tr -d ' ') # ps-pipe-ok: ps -p prints one process, a line the pipe buffer holds whole
     [ -z "$g" ] || break
   done
   # Wrapper and command gone, a member of their group left, and a stop's marker there: a stop
   # ended inside its grace left this remnant, and the group is still the wrapper's (verdict).
   [ -n "$g" ] || [ ! -e "$dir/stopped" ] || g=$lead
-  mine=$(ps -o pgid= -p "$$" 2>/dev/null | tr -d ' ')
+  mine=$(ps -o pgid= -p "$$" 2>/dev/null | tr -d ' ') # ps-pipe-ok: ps -p prints one process, a line the pipe buffer holds whole
   if [ -z "$g" ] || [ "$g" != "$lead" ] || [ "$g" = "$mine" ]; then
     say "refused: the run in $(printf '%q' "$dir") has no process group of its own (it was started by start, not spawn), so a group kill would reach whoever started it; nothing was signalled -- stop it through the task that runs it"
     exit 2

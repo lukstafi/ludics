@@ -406,9 +406,9 @@ hold_pid_live() { # hold_pid_live <pidfile> — is the recorded holder still OUR
   # -ww: macOS ps truncates args to the output width otherwise, and this command line is long —
   # a truncated one matches nothing, and every live holder would read as somebody else's process.
   if [ "$tok" = '-' ]; then
-    ps -ww -o args= -p "$p" 2>/dev/null | grep -q -- "$d $HOLD_CMD_LEGACY"
+    ps -ww -o args= -p "$p" 2>/dev/null | grep -q -- "$d $HOLD_CMD_LEGACY" # ps-pipe-ok: ps -p prints one line, which the pipe buffer holds whole
   else
-    ps -ww -o args= -p "$p" 2>/dev/null | grep -q -- "$d $HOLD_PAYLOAD $tok"
+    ps -ww -o args= -p "$p" 2>/dev/null | grep -q -- "$d $HOLD_PAYLOAD $tok" # ps-pipe-ok: ps -p prints one line, which the pipe buffer holds whole
   fi
 }
 

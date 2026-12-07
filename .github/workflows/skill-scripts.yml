@@ -265,6 +265,13 @@ jobs:
         run: scripts/check-mkdir-claims.sh
       - name: mkdir claim guard fixtures
         run: scripts/test-check-mkdir-claims.sh
+      - name: ps pipe guard
+        # Refuses a ps pipe whose consumer may stop reading while ps writes -- an awk exit outside
+        # END, head, grep -q -- unless `# ps-pipe-ok: <reason>` marks it: once the process table
+        # outgrows the pipe buffer, ps dies of SIGPIPE and pipefail reads 141 (#917, ludics#926).
+        run: scripts/check-ps-pipes.sh
+      - name: ps pipe guard fixtures
+        run: scripts/test-check-ps-pipes.sh
       - name: preflight fixtures
         # The controls for the five steps above, and the pin that keeps this job and the script
         # the same set of checks: a step added here and not to the script's table fails it.

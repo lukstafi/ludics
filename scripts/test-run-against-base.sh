@@ -511,7 +511,7 @@ signal_case() {
     sleep 0.1
   done
   if case $(ps -o stat= -p "$hpid" 2>/dev/null) in '' | Z*) false ;; *) true ;; esac then
-    ko "$sig: the helper was still running 45s after $sig -- $(cat "$TMP/sig.$sig.out"; ps -eo pid=,ppid=,pgid=,stat=,command= | awk -v h="$hpid" -v s="$spid" '$3 == h || $3 == s')"
+    ko "$sig: the helper was still running 45s after $sig -- $(cat "$TMP/sig.$sig.out"; ps -eo pid=,ppid=,pgid=,stat=,command= | awk -v h="$hpid" -v s="$spid" '$3 == h || $3 == s')" # ps-pipe-ok: awk reads every line, no exit; only its -v operands expand
     kill -KILL -- "-$hpid" "-$spid" 2>/dev/null
   fi
   wait "$hpid"
