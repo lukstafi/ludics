@@ -126,7 +126,7 @@ class Sites(unittest.TestCase):
             ("/bin/ps -A | tr a b\n", 1), ("ps -A |\n  tr a b\n", 1), ("ps -A \\\n  | tr a b\n", 1),
             ("echo ps | tr a b\n", 1), ("ps2pdf x | tr a b\n", 0), ("$ps | tr a b\n", 0),
             ("# ps -A | head\n", 0), ("ps -A || head\n", 0), ("ps -A && head\n", 0), ("ps -A; head\n", 0),
-            ("ps -A 2>&1 | tr a b\n", 1), ("x=$(ps -A); y | head\n", 0), ("ps -A # | head\n", 0),
+            ("ps -A 2>&1 | tr a b\n", 1), ("x=`ps` | head\n", 0), ("x=$(ps -A); y | head\n", 0), ("ps -A # | head\n", 0),
         ):
             with self.subTest(text=text):
                 res = shell(text)
@@ -217,6 +217,17 @@ class Sites(unittest.TestCase):
             ("ps -A | tr --help\n", False), ("ps -A | wc -l\n", True), ("ps -A | tr -d ' '\n", True),
             ("ps -A | cat 3</dev/null 0>&3\n", False), ("ps -A | cat <&3\n", False), ("ps -A | cat 2>&1\n", True),
             ("ps -A | sed -l 's/x/y/' /dev/null\n", False), ("ps -A | sed 's/x/y/'\n", True),
+            # Codex rounds 1-2 at 749bdef8 and 3eb7113d.
+            ("ps -A | awk 'BEGIN { print 1 }'\n", False), ("ps -A | wc -l --files0-from=/dev/null\n", False),
+            ("ps -A | cat 0>&-\n", False), ("ps -A | cat 0>/dev/null\n", False),
+            ("ps -A | cat `printf /dev/null`\n", False), ("x=`ps -A | cat`\n", True),
+            ("x=`ps -A | head -1`\n", False), ('x="`ps -A | head -1`"\n', False),
+            ("fields='1 /dev/null'; ps -A | cut -f $fields\n", False), ("ps -A | cut -f \"$fields\"\n", True),
+            ("ps -A | uniq -f $skip\n", False), ("ps -A | tr -d $set\n", False),
+            ("ps -A | cat 2>&- /dev/null\n", False), ("ps -A | cat 2>&-\n", True), ("ps -A | cat 2>&1\n", True),
+            ("bash -o pipefail -c \"ps -A | sed '$script'\"\n", False),
+            ("bash -o pipefail -c \"ps -A | sed 's/a/b/'\"\n", True),
+            ("cat <<EOF\nps -A | sed '$script'\nEOF\n", False),
         ):
             with self.subTest(text=text):
                 res = shell(text)

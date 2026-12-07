@@ -30,12 +30,15 @@ where the command takes files):
   2. ``cat``, ``cut``, ``uniq`` and ``wc`` with no operand but ``-``, and ``tr``, which reads no
      file, each with only its allowlisted short options: ``cat -u``; ``cut -n -s`` and ``-b -c
      -d -f`` with their operand; ``tr -c -C -d -s``; ``uniq -c -d -i -u`` and ``-f -s -w`` with
-     their operand; ``wc -c -l -m -w``. A long option (``--help``, ``--files0-from=``) or any other
-     letter is refused.
+     their operand; ``wc -c -l -m -w``. A long option (``--help``, ``--files0-from=``), any other
+     letter, and any unquoted expansion or ``"$@"`` among the words (it may split into an operand)
+     are refused.
   3. ``sed`` whose argument words are literal, hold no ``q`` and no ``Q`` character at all (a
      ``q`` in a regex is refused with the command: the annotation admits it), whose options are
      only ``-n``, ``-E``, ``-r`` and ``-e`` with its script (no ``-f`` script file, no ``-l``,
-     ``-i`` or long option), and that give no file operand after the script.
+     ``-i`` or long option), that give no file operand after the script, and that hold no
+     unescaped ``$`` expansion or backtick when they stand in an unquoted heredoc or a
+     double-quoted string (form 1's expansion rule).
 
   Any other consumer -- ``head``, ``grep`` (``-q``, ``-m``, ``-l`` stop reading), ``sort -c``, a
   ``while read`` loop, a subshell, a function -- is refused, and so is a pipe the lexer cannot
@@ -54,15 +57,16 @@ is code once something runs it (#917's instance was in a heredoc), so every line
 comment (first non-blank ``#``) is searched, and the line before the word is read for its quotes,
 backslashes, ``$(``...``)`` (``\\$(`` too, a heredoc's spelling of it) and a ``#`` that starts a
 word (after an unescaped, unquoted blank or operator): a word in a trailing comment is no site,
-and a quote left open before ``ps`` on its line closes the pipe (a quote opened on an earlier line
-is not seen), unless it quotes the ``ps`` word alone (``"/bin/ps"``). Inside the quote that
+and a quote or backtick left open before ``ps`` on its line closes the pipe (one opened on an
+earlier line is not seen), unless a quote quotes the ``ps`` word alone (``"/bin/ps"``). Inside the quote that
 closes the pipe, the other quote character quotes only when it closes first (an ``sh -c`` string's
 program), and is a character otherwise (an apostrophe in prose). From the word the pipe is lexed
 as shell: blanks split words, quotes are removed (a quote may span lines), a ``\\``-newline is
 removed (joining the words around it), a newline after a ``|`` continues the pipe, ``$(...)``,
-``${...}``, ``<(...)`` and ``>(...)`` are one opaque expansion each, redirections and their
-targets are dropped (the fd 0 ones noted), and ``||``, ``&&``, ``;``, ``&``, ``)``, a backtick, a
-comment or a newline ends it. A heredoc opens (for the expansion rule of form 1) only at a ``<<``
+``${...}``, ``<(...)``, ``>(...)`` and a backtick substitution that opens in the pipe are one
+opaque expansion each, redirections and their targets are dropped (the fd 0 ones noted; ``>&-``
+has no target), and ``||``, ``&&``, ``;``, ``&``, ``)``, an enclosing backtick, a comment or a
+newline ends it. A heredoc opens (for the expansion rule of form 1) only at a ``<<``
 in code: not in a comment, nor in a quote left open before it on its line.
 
 Judged: every judged shell file, whether or not it sets pipefail itself (a sourced file runs
@@ -134,8 +138,8 @@ class Unreadable(Exception):
 
 def word_context(prefix: str) -> tuple[bool, str]:
     """Whether a word after ``prefix`` (its line before it) stands outside a comment, and the quote
-    left open before it on its line (empty for none)."""
-    stack: list[str] = []  # open contexts: "'", '"', "(" (a subshell or a $( ))
+    or backtick left open before it on its line (empty for none)."""
+    stack: list[str] = []  # open contexts: "'", '"', "`", "(" (a subshell or a $( ))
     i, n = 0, len(prefix)
     word_start = True  # after an unescaped, unquoted blank or operator (or the line's start)
     while i < n:
@@ -158,8 +162,15 @@ def word_context(prefix: str) -> tuple[bool, str]:
             elif opens_subst:
                 stack.append("(")
                 i += 1
+            elif ch == "`":
+                stack.append(ch)
         elif ch in "'\"":
             stack.append(ch)
+        elif ch == "`":
+            if top == "`":
+                stack.pop()
+            else:
+                stack.append(ch)
         elif opens_subst or ch == "(":
             stack.append("(")
             i += 1 if opens_subst else 0
@@ -169,7 +180,7 @@ def word_context(prefix: str) -> tuple[bool, str]:
             return False, ""
         i += 1
     top = stack[-1] if stack else ""
-    return True, top if top in ("'", '"') else ""
+    return True, top if top in ("'", '"', "`") else ""
 
 
 def _skip_opaque(text: str, i: int, open_ch: str, close_ch: str) -> int:
@@ -313,7 +324,18 @@ def read_pipeline(text: str, pos: int, enclose: str) -> list[Stage]:
                 bare = True  # "$@" and "${a[@]}" are as many words as there are elements
             i = j + 1
         elif ch == "`":
-            break
+            if enclose == "`":
+                break
+            j = i + 1  # it opens a substitution: one opaque word up to its closing backtick
+            while j < n and text[j] != "`":
+                j += 2 if text[j] == "\\" else 1
+            if j >= n:
+                raise Unreadable("a backtick that does not close")
+            begin()
+            assert buf is not None
+            buf.append(text[i : j + 1])
+            literal, bare = False, True
+            i = j + 1
         elif ch == "$" and nxt in "({":
             begin()
             assert buf is not None
@@ -353,9 +375,10 @@ def read_pipeline(text: str, pos: int, enclose: str) -> list[Stage]:
             i += 1
             while i < n and text[i] in "<>&":
                 i += 1
+            closes = i < n and text[i] == "-" and text[i - 1] == "&"
             if i < n and text[i] in "|-" and text[i - 1] in ">&":
                 i += 1
-            drop_next = True
+            drop_next = not closes  # `>&-` closes the fd: no target word follows
         elif ch in ";&)":
             break
         elif ch == "(":
@@ -639,9 +662,12 @@ def judge_awk(text: str, starts: list[int], args: list[Word], expands: bool) -> 
     return ""
 
 
-def judge_sed(args: list[Word]) -> str:
+def judge_sed(text: str, args: list[Word], expands: bool) -> str:
     if any(not w.literal for w in args):
         return "sed's arguments are not literal"
+    if expands and any(HEREDOC_EXPANSION.search(text[w.start : w.end]) for w in args):
+        return ("sed's arguments stand in an unquoted heredoc or a double-quoted string, whose $ or"
+                " backtick expands before sed reads them")
     why, letters, operands = _read_options("sed", args, "nEr", "e")
     if why:
         return why
@@ -679,8 +705,11 @@ def judge_stage(text: str, starts: list[int], stage: Stage, expands: bool) -> st
     if name in AWKS:
         return judge_awk(text, starts, args, expands)
     if name == "sed":
-        return judge_sed(args)
+        return judge_sed(text, args, expands)
     if name in FULL_READERS:
+        bare = next((w for w in args if w.bare), None)
+        if bare is not None:
+            return f"{name}'s word {shlex.quote(bare.text)} is an unquoted expansion, which may split into operands"
         flags, with_operand = FULL_READERS[name]
         why, _letters, operands = _read_options(name, args, flags, with_operand)
         if why or name == "tr":
@@ -754,7 +783,7 @@ def scan_shell(path: str, text: str) -> FileResult:
             if not is_code:
                 continue
             end = match.end()
-            if enclose and code[match.start() - 1 : match.start()] == enclose and code[end : end + 1] == enclose:
+            if enclose in ("'", '"') and code[match.start() - 1 : match.start()] == enclose == code[end : end + 1]:
                 # A quoted command word ("/bin/ps"), not a quoted script: its quote closes the word.
                 is_code, enclose = word_context(code[: match.start() - 1])
                 end += 1
