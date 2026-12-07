@@ -22,7 +22,7 @@ from typing import Any
 from unittest import mock
 
 from ludics import agy, cli, proc
-from ludics.fleetworker import boardstore, farside, gate, preflight, revision, takeover, tally, wave, wavedecide, wavedefaults, wavedrive, wavelaunch, waveloop, waveprep, wavereview, waveunprep, workers
+from ludics.fleetworker import boardstore, farside, farsideclose, gate, preflight, revision, takeover, tally, wave, wavedecide, wavedefaults, wavedrive, wavelaunch, waveloop, waveprep, wavereview, waveunprep, workers
 from ludics.fleetworker.boardstore import NO_BOARD_EXIT
 from ludics.fleetworker.supervision import confirms_line, converge_line, converge_note, listed_line
 from ludics.fleetworker.config import Config, load_config
@@ -146,17 +146,14 @@ def placed(*pairs: tuple[str, str]) -> list[dict[str, str]]:
     return [{"box": box, "path": path} for box, path in pairs]
 
 
-def placed_in(call: list[str]) -> list[dict[str, str]] | None:
-    """The placements one captured ``board set`` call records, decoded here (never by the production
-    emitter): its one ``placements=`` word's JSON, None when it has none; a ``farside=`` or a second
-    placements word fails the test."""
-    words = [w for w in call if w.startswith(("placements=", "replace_placements=", "farside="))]
-    assert len(words) <= 1 and not any(w.startswith("farside=") for w in words), call
-    if not words:
-        return None
-    key, _, value = words[0].partition("=")
-    assert key == "placements", call
-    return json.loads(value)
+def placed_in(call: list[str], key: str = "placements") -> list[dict[str, str]] | None:
+    """The placements one captured ``board set`` call adds (or, with ``key="unconfirmed_placements"``,
+    marks unconfirmed), decoded here (never by the production emitter): that word's JSON, None when
+    the call has none; a ``farside=``, a ``replace_placements=`` or a repeated word fails the test."""
+    assert not any(w.startswith(("farside=", "replace_placements=")) for w in call), call
+    words = [w for w in call if w.startswith(f"{key}=")]
+    assert len(words) <= 1, call
+    return json.loads(words[0].partition("=")[2]) if words else None
 
 
 def git(*args: str) -> str:
@@ -1789,6 +1786,8 @@ class MixedWave(WaveDirCase):
             self.assertFalse(any(w.startswith("exec_hosts=") for w in self.shim_calls[-1]), "launch leaves exec_hosts to prep and assign")
             self.assertEqual(placed_in(self.shim_calls[-1]), placed(("far", "/home/u/repo-worktrees/w1-42")),
                              "a leg whose reservation failed adds no placement")
+            self.assertEqual(placed_in(self.shim_calls[-1], "unconfirmed_placements"),
+                             placed(("gpu-box", "/home/u/repo-worktrees/w1-42-gpu")), "...and is named unconfirmed")
             self.assertEqual(self.manifest()["done"][-1], "launched far/w1-42", "the worker runs: the launch is recorded")
 
     def test_lease_loss_after_startup_records_the_worker(self) -> None:
@@ -1960,6 +1959,29 @@ class MixedWave(WaveDirCase):
                                                    ("far", "/actual/wt old")))
         self.assertEqual(row["fields"]["exec_hosts"], "far,gpu-box,rog")
         self.assertEqual((row["fields"]["worktree"], row["fields"]["state"]), ("/actual/wt old", "launched"))
+        self.assertEqual(row["unconfirmed"], placed(("gpu-box", "/home/u/repo-worktrees/w1-42-gpu")))
+        # ...through cleanup (boardstore's UNCONFIRMED): once the row is done, farside-close keeps every placement
+        # of the row and asks no box until the coordinator reconciles it; the reconciliation is replace_placements.
+        row["fields"]["state"] = "merged #7 at abc"
+        out = io.StringIO()
+        with mock.patch.object(farsideclose, "anchor_gate", return_value=0), \
+                mock.patch.object(farsideclose, "board_document", return_value={"tasks": [row]}), \
+                mock.patch.object(farsideclose, "listing", return_value=Done(0, "[]")), \
+                mock.patch.object(farsideclose, "run_on") as boxes, \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            rc = farsideclose.cmd_farside_close(dataclasses.replace(self.cfg, boxes="far gpu-box rog"), ["wv", "--task", "t42"])
+        self.assertEqual((rc, boxes.call_count), (3, 0), out.getvalue())
+        self.assertIn("FARSIDE KEPT unconfirmed=gpu-box:/home/u/repo-worktrees/w1-42-gpu (t42): launch could not confirm", out.getvalue())
+        self.assertIn("replace_placements=", out.getvalue())
+        reconciled = [("rog", "/extra"), ("far", "/actual/wt old")]
+        self.replay(root, ["board", "set", "wv", "t42", "replace_placements=" + json.dumps(placed(*reconciled))])
+        with open(os.path.join(root, "boards", "wv.json")) as f:
+            row = json.load(f)["tasks"][0]
+        self.assertNotIn("unconfirmed", row)
+        row["fields"]["state"] = "merged #7 at abc"
+        words = farsideclose.plan(dataclasses.replace(self.cfg, boxes="far gpu-box rog"), "wv",
+                                  farsideclose.rows_of({"tasks": [row]}), ["t42"], [])
+        self.assertEqual([(w.box, w.path, w.held) for w in words], [("rog", "/extra", ""), ("far", "/actual/wt old", "")])
         # The same launch on a row from before ludics#1558 keeps the old text: only a stated list retires it.
         path = os.path.join(root, "boards", "wv.json")
         with open(path) as f:

@@ -734,6 +734,20 @@ class Near(unittest.TestCase):
                 self.assertEqual(rc, 3)
                 self.assertIn("gave no verdict", said)
 
+    def test_a_row_with_unconfirmed_legs_is_kept_whole_and_no_box_is_asked(self) -> None:
+        """boardstore's UNCONFIRMED: launch could not confirm a leg's reservation, so the selected row's every
+        placement is KEPT before any box is asked, naming the reconciliation; another row goes on."""
+        row = self.row("t1", [("rog", "/h/a"), ("mac", "/h/b")])
+        row["unconfirmed"] = [{"box": "rog", "path": "/h/a"}]
+        rc, said, _, boxes = self.run_verb(["w", "--task", "t1"], self.board(row, self.row("t2", [("rog", "/h/c")])))
+        self.assertEqual((rc, boxes.call_count), (3, 0), said)
+        self.assertIn("FARSIDE KEPT unconfirmed=rog:/h/a (t1): launch could not confirm", said)
+        self.assertIn("FARSIDE KEPT rog:/h/a (t1): its row has legs launch could not confirm", said)
+        self.assertIn("FARSIDE KEPT mac:/h/b (t1): its row has legs launch could not confirm", said)
+        rc, said, _, boxes = self.run_verb(["w", "--task", "t2"], self.board(row, self.row("t2", [("rog", "/h/c")])),
+                                           far=[Done(0, "REMOVED\twhy\n")])
+        self.assertEqual((rc, boxes.call_count), (0, 1), said)
+
     def test_a_board_with_no_words_is_done(self) -> None:
         for row in (self.row(placed=[]), {"task": "t1", "fields": {"state": "merged", "farside": "none"}},
                     {"task": "t1", "fields": {"state": "merged", "farside": " none  "}}, {"task": "t1", "fields": {"state": "merged"}}):

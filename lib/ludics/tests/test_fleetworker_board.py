@@ -172,10 +172,12 @@ class Store(StoreCase):
                     self.assertEqual(rc, 1)
                     self.assertIn(why, err)
                     self.assertEqual(self.doc(), before, "a refused list writes nothing, not even the other pairs")
-        for pairs in ((("placements", "[]"), ("placements", "[]")), (("placements", "[]"), ("replace_placements", "[]"))):
+        for pairs in ((("placements", "[]"), ("placements", "[]")), (("placements", "[]"), ("replace_placements", "[]")),
+                      (("unconfirmed_placements", "[]"), ("replace_placements", "[]")),
+                      (("unconfirmed_placements", "[]"), ("unconfirmed_placements", "[]"))):
             with self.subTest(pairs=pairs):
                 rc, _, err = self.set("t1", *pairs)
-                self.assertEqual((rc, "at most one of placements and replace_placements" in err), (1, True))
+                self.assertEqual((rc, "replace_placements alone" in err), (1, True))
         for text in ("mac:/x", "none", ""):
             with self.subTest(text=text):
                 rc, _, err = self.set("t1", ("farside", text))
@@ -199,6 +201,35 @@ class Store(StoreCase):
         self.assertNotIn("farside", row["fields"])
         self.assertEqual(row["placements"], repaired, "the repair keeps the checkouts it names")
         self.assertEqual(boardstore.legacy_farside(row["fields"]), "")
+
+    def test_unconfirmed_placements_mark_a_row_until_a_stated_list_reconciles_it(self) -> None:
+        """THE PLACEMENTS' UNCONFIRMED: launch's ``unconfirmed_placements`` unions into the row's ``unconfirmed``
+        list beside its ``placements`` union, removing nothing; only ``replace_placements`` clears it."""
+        self.set("t1", ("worker", "wk"), ("placements", '[{"box": "gpu", "path": "/w/leg"}]'))
+        rc, out, _ = self.set("t1", ("state", "launched"), ("placements", '[{"box": "far", "path": "/w/wt"}]'),
+                              ("unconfirmed_placements", '[{"box": "gpu", "path": "/w/leg"}]'))
+        self.assertEqual((rc, out), (0, 'BOARD SET w: "t1" state placements unconfirmed_placements\n'))
+        row = self.doc()["tasks"][0]
+        self.assertEqual((row["placements"], row["unconfirmed"]),
+                         ([{"box": "gpu", "path": "/w/leg"}, {"box": "far", "path": "/w/wt"}], [{"box": "gpu", "path": "/w/leg"}]))
+        self.assertEqual(boardstore.unconfirmed_of(row), [("gpu", "/w/leg")])
+        self.assertEqual(self.call("placement", {"wave": "w", "worker": "wk", "host": "rog", "checkout": "/x"})[0], 0)
+        self.assertEqual(self.doc()["tasks"][0]["unconfirmed"], [{"box": "gpu", "path": "/w/leg"}], "a union keeps the mark")
+        self.assertEqual(self.set("t1", ("replace_placements", '[{"box": "far", "path": "/w/wt"}]'))[0], 0)
+        row = self.doc()["tasks"][0]
+        self.assertEqual((row["placements"], "unconfirmed" in row), ([{"box": "far", "path": "/w/wt"}], False))
+        self.assertEqual(board.placements_field([("gpu", "/w/leg")], "unconfirmed_placements"),
+                         'unconfirmed_placements=[{"box":"gpu","path":"/w/leg"}]')
+        with self.assertRaises(ValueError):
+            board.placements_field([("gpu", "/w/leg")], "farside")
+        path = os.path.join(self.root, "boards", "w.json")
+        with open(path, encoding="utf-8") as f:
+            doc = json.load(f)
+        doc["tasks"][0]["unconfirmed"] = [{"box": "gpu"}]
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(doc, f)
+        rc, _, err = self.set("t1", ("state", "x"))
+        self.assertEqual((rc, "is not a valid board" in err), (1, True))
 
     def test_an_old_farside_text_is_tested_for_presence_never_split(self) -> None:
         for fields, want in (({}, ""), ({"farside": "none"}, ""), ({"farside": "  none \t"}, ""), ({"farside": " "}, ""),

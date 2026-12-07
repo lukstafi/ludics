@@ -25,7 +25,9 @@ A row from before ludics#1558 (boardstore's ``legacy_farside``: a ``farside`` te
 ``none``) is UNCONVERTED, its text never split: a selected one is one KEPT line naming its text and
 the repair, and every placement it also holds is KEPT; and while any row that is not done is
 unconverted, selected or not, every placement on the board is KEPT, since what that row holds cannot
-be read for the gate below. A done unconverted row that is not selected stops nothing.
+be read for the gate below. A done unconverted row that is not selected stops nothing. A selected
+row with UNCONFIRMED legs (boardstore's header: launch could not confirm their reservations) is one
+KEPT line naming the reconciliation, and every placement it holds is KEPT, no box asked.
 
 THE GATES, in order; the first that fails keeps the worktree, and says why.
   - The row is done: its ``state`` is a done word (``takeover.DONE_STATES``). An unreadable or live
@@ -144,7 +146,7 @@ from typing import Any, cast
 
 from ludics import cli
 from ludics.fleetworker.board import place_key, row_placements
-from ludics.fleetworker.boardstore import legacy_farside, placements_of
+from ludics.fleetworker.boardstore import legacy_farside, placements_of, unconfirmed_of
 from ludics.fleetworker.config import Config, fetch_timeout_s
 from ludics.fleetworker.execution import field, jq_text, listing, recorded_checkout, records_of
 from ludics.fleetworker.identity import die
@@ -355,6 +357,7 @@ class Row:
     placements: list[tuple[str, str]]
     legacy: str  # boardstore.legacy_farside: "" for a converted row or one with nothing
     named: list[tuple[str, str]]  # board.row_placements: what the live-row gate protects for a row not done
+    unconfirmed: list[tuple[str, str]]  # boardstore.unconfirmed_of: legs launch could not confirm
 
 
 # WHAT IT READS (the header): characters a path may not hold, the far side's ``$(...)`` among them.
@@ -398,7 +401,8 @@ def rows_of(doc: dict[str, Any]) -> list[Row]:
         cell = cast(dict[str, Any], row)
         raw = cell.get("fields")
         fields = {str(k): str(v) for k, v in cast(dict[Any, Any], raw).items()} if isinstance(raw, dict) else {}
-        rows.append(Row(str(cell.get("task")), fields, placements_of(cell), legacy_farside(fields), row_placements(cell)))
+        rows.append(Row(str(cell.get("task")), fields, placements_of(cell), legacy_farside(fields), row_placements(cell),
+                        unconfirmed_of(cell)))
     return rows
 
 
@@ -458,6 +462,11 @@ REPAIR = ("record its worktrees with board set <wave> <task> 'replace_placements
           " then run again")
 
 
+RECONCILE = ("launch could not confirm these legs' reservations (boardstore's UNCONFIRMED): read the registry"
+             " (execution list) and the worker's assignments, then record the row's real worktrees with board set"
+             " <wave> <task> 'replace_placements=[...]', which clears the mark, and run again")
+
+
 def plan(cfg: Config, wave: str, rows: list[Row], chosen: list[str], records: list[dict[str, Any]]) -> list[Word]:
     """The chosen rows' placements, each with what the near side's gates found (THE GATES' first two,
     and WHAT IT READS' unconverted rows)."""
@@ -475,10 +484,15 @@ def plan(cfg: Config, wave: str, rows: list[Row], chosen: list[str], records: li
         if row.legacy:
             out.append(Word(row.task, f"farside={row.legacy}", "", "", (),
                             f"a farside field from before ludics#1558, which no verb reads: {REPAIR}"))
+        if row.unconfirmed:
+            listed = " ".join(f"{box}:{path}" for box, path in row.unconfirmed)
+            out.append(Word(row.task, f"unconfirmed={listed}", "", "", (), RECONCILE))
         for box, path in row.placements:
             named, why = judge(cfg, box, path)
             if not why and row.legacy:
                 why = f"its row also holds a farside field from before ludics#1558: {REPAIR}"
+            if not why and row.unconfirmed:
+                why = f"its row has legs launch could not confirm: {RECONCILE}"
             if not why and not row_done(fields):
                 why = f"the row's state is not a done word ({fields.get('state', fields.get('status', 'none'))})"
             if not why and place_key(cfg, box, path) in live:
