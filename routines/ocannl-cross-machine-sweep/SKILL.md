@@ -29,15 +29,9 @@ Wake-on-LAN path, so this routine never wakes it: its own RTC timer does, a few 
 routine fires (a `WakeSystem=true` systemd timer that `scripts/install-linux.sh` installs), or a
 person does. Its lane is therefore **gated**: the sweep asks `wake-lab.sh status
 tuf` itself, runs the unit only when that reaches tuf's Linux, and otherwise records the unit as
-`gate` — nothing tested, nothing failed, and nothing for this routine to repair. When the lane did
-reach tuf it ends by putting the box back to sleep (`wake-lab.sh sleep tuf`), so a timer-woken laptop
-does not stay up all day. tuf is NOT one of the five backends' gates: hip's gate stays minix, and
-tuf/hip is an additional unit reported on its own line.
-
-**TEMPORARILY, that sleep is disabled** (2026-09-26): once asleep, tuf stays down until a person
-wakes it. Step 2 hands the sweep a `wake-lab.sh` wrapper that refuses `sleep tuf`, so the lane's line
-reads `tuf: left awake, not a failure -- REFUSED: tuf kept awake …`. That is expected, not a finding.
-Remove the wrapper once tuf has a Wake-on-LAN path that a wake test has confirmed.
+`gate` — nothing tested, nothing failed, and nothing for this routine to repair. tuf is NOT one of
+the five backends' gates: hip's gate stays minix, and tuf/hip is an additional unit reported on its
+own line.
 
 ## 0. Check you are running the current prompt
 
@@ -242,12 +236,7 @@ Everything else about these boxes (WoL, waking from a full shutdown, `router-act
 `scripts/wake-lab-wsl.sh`; do not spend the run rediscovering this setup.
 
 Do not power the boxes back down afterwards — the user may want them for the day's work, and the
-next sweep can always wake them again. The one exception is tuf, and it is the sweep's, not
-yours: its lane ends with `wake-lab.sh sleep tuf` and says how that went on a summary line of its
-own — `tuf: put back to sleep`, or `tuf: left awake, not a failure -- … REFUSED …` (another run holds
-the box: a block inhibitor or a lab lock, named on the line), or `tuf: WARNING -- wake-lab.sh sleep
-tuf exited N: …`. Quote that line in the report; only the WARNING is worth a task chip. Do not sleep
-tuf yourself.
+next sweep can always wake them again.
 
 ## 2. Run the sweep
 
@@ -260,11 +249,6 @@ the three directories together from master:
     git -C ~/ocannl-staging fetch -q origin master
     rm -rf ~/.ocannl-sweep/tools ~/.ocannl-sweep/benchmarks ~/.ocannl-sweep/scripts
     git -C ~/ocannl-staging archive origin/master tools benchmarks scripts | tar -x -C ~/.ocannl-sweep
-    # TEMPORARY (see the top of this routine): every wake-lab.sh verb but `sleep tuf`.
-    printf '%s\n' '#!/bin/bash' \
-      'if [ "$1" = sleep ] && [ "$2" = tuf ]; then echo "REFUSED: tuf kept awake by the sweep routine until it has wired Wake-on-LAN"; exit 3; fi' \
-      'exec "$HOME/bin/wake-lab.sh" "$@"' > ~/.ocannl-sweep/wake-lab-tuf-awake.sh
-    chmod +x ~/.ocannl-sweep/wake-lab-tuf-awake.sh
 
 If a future master grows a dependency outside those three directories, the failure is an exit 2 during startup,
 where the shell's or interpreter's own error above the `sweep:` line can name the missing sibling
@@ -306,8 +290,8 @@ measurement box 'm4-max' has no sweep unit`, naming the declared box the typo le
 (so fix the local file, not the declaration).
 
 Then, if today is Sunday, run the weekly full check
-`OCANNL_TOOL_SWEEP_LOCAL_BOX=$box OCANNL_TOOL_SWEEP_WAKE_LAB=$HOME/.ocannl-sweep/wake-lab-tuf-awake.sh ~/.ocannl-sweep/tools/sweep.sh --slow --force`;
-otherwise `OCANNL_TOOL_SWEEP_LOCAL_BOX=$box OCANNL_TOOL_SWEEP_WAKE_LAB=$HOME/.ocannl-sweep/wake-lab-tuf-awake.sh ~/.ocannl-sweep/tools/sweep.sh`.
+`OCANNL_TOOL_SWEEP_LOCAL_BOX=$box ~/.ocannl-sweep/tools/sweep.sh --slow --force`;
+otherwise `OCANNL_TOOL_SWEEP_LOCAL_BOX=$box ~/.ocannl-sweep/tools/sweep.sh`.
 Only `--force` makes a unit record `pass` with `execution=forced` (every test action genuinely
 re-executes); a weekday run is incremental and records `incremental-pass`, which is evidence about
 the changed cone but does not refresh execution coverage. A `--slow` run gets a longer per-unit cap
