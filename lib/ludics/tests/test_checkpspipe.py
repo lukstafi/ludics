@@ -233,6 +233,11 @@ class Sites(unittest.TestCase):
             ("ps -A | cut -f *\n", False), ("ps -A | cut -f {1,input}\n", False), ("ps -A | cut -f 1\n", True),
             ("ps -A | awk '1 # c\\\n{exit}'\n", False), ("ps -A | awk '1 # c\\\nEND {exit}'\n", True),
             ("ps -A | cat 3<&0-\n", False), ("ps -A | cat 3<&0\n", True),
+            # Codex round 4 at 1c4acf26.
+            ("bash -o pipefail -c \"ps -A | tr '$set' a\"\n", False),
+            ("bash -o pipefail -c \"ps -A | tr 'a' b\"\n", True), ("cat <<EOF\nps -A | cut -f '$f'\nEOF\n", False),
+            ("ps -A | cat '2'>/dev/null\n", False), ("ps -A | cat \\2>/dev/null\n", False),
+            ("ps -A | cat 2>/dev/null\n", True),
         ):
             with self.subTest(text=text):
                 res = shell(text)

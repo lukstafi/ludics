@@ -8,8 +8,10 @@ that ``test-post-merge-cleanup.sh`` sources into its pipefail runner.
 RECOGNISED FORMS (CLOSED). A fail-closed allowlist: every ``ps`` pipe (below) in a judged file is a
 SITE, and it is refused unless every stage after ``ps`` is one of these consumers -- each reads
 its input to the end -- with no redirect that replaces its fd 0 (any redirect of an explicit fd
-0, and ``<``, ``<<``, ``<&`` and ``<>`` with none) and no file operand (only ``-``, the pipe,
-where the command takes files):
+0 -- an unquoted number, ``'2'>f`` being a word -- and ``<``, ``<<``, ``<&`` and ``<>`` with
+none, and a move ``N<&0-``), no file operand (only ``-``, the pipe, where the command takes
+files) and, in an unquoted heredoc's body or a double-quoted string, no unescaped ``$`` expansion
+or backtick in any word, since the enclosing shell expands those first:
 
   1. ``awk`` (``gawk``, ``mawk``, ``nawk``) whose options are only ``-v``/``-F`` (attached or with
      their operand, or ``--assign``/``--field-separator``) and ``--``, no word of them an unquoted
@@ -369,9 +371,9 @@ def read_pipeline(text: str, pos: int, enclose: str) -> list[Stage]:
             i = j
         elif ch in "<>" or (ch == "&" and nxt == ">"):
             fd = ""
-            if buf is not None and "".join(buf).isdigit():
-                fd = "".join(buf)
-                buf = None  # the redirect's file descriptor
+            if buf is not None and text[start:i].isdigit():
+                fd = text[start:i]
+                buf = None  # the redirect's file descriptor (unquoted digits only: '2'>f is a word)
             flush()
             if fd == "0" or (ch == "<" and not fd):
                 stages[-1].stdin_elsewhere = True  # <file, <&3, 0>&3, 0<>f: fd 0 is not the pipe
@@ -716,6 +718,12 @@ def judge_stage(text: str, starts: list[int], stage: Stage, expands: bool) -> st
     shown = shlex.quote(name)
     if stage.stdin_elsewhere:
         return f"{shown} has its input redirected away from the pipe"
+    if expands and name not in AWKS:
+        # Form 1's expansion rule for every consumer: the enclosing shell expands these first.
+        expanded = next((w for w in args if HEREDOC_EXPANSION.search(text[w.start : w.end])), None)
+        if expanded is not None:
+            return (f"{shown}'s word {shlex.quote(expanded.text)} stands in an unquoted heredoc or a"
+                    " double-quoted string, whose $ or backtick expands before the command runs")
     if name in AWKS:
         return judge_awk(text, starts, args, expands)
     if name == "sed":
