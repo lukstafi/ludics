@@ -563,9 +563,10 @@ jobs:
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.scripts == 'true') }}
     runs-on: ubuntu-latest
     # The fleet launcher job's other suites, its own job since ludics#974 so that no matrix row of
-    # the launcher repeats them: their p90s sum to 161s on ubuntu-26.04 (execution reservations
-    # 98s, the background-run waiter 61s), with ~16s of setup, x1.5, at THE CAPS' 5-minute floor.
-    timeout-minutes: 5
+    # the launcher repeats them. Whole-job p90 296s over the 16 green runs of 2026-12-07 (229-296s;
+    # four more were cancelled at the old 5-minute cap, 303-316s, every test passed), after
+    # #1613 and #1580 grew the execution suites: ceil(1.5 x 296 / 60) = 8, by THE CAPS.
+    timeout-minutes: 8
     steps:
       # The whole history and tmux, as the job these steps came from had them.
       - uses: actions/checkout@v4
