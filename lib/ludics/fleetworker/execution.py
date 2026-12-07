@@ -65,6 +65,31 @@ same lock); a box that does not answer, or answers anything but ``leg=unused``, 
 The caller's ``--verdict`` is not recorded: nothing ran. A retry of a hand-back that landed this way
 gets the landed payload back (THE RETRY RULE), with nothing read on the box.
 
+THE UNREACHED LEG (ludics#1530). A leg whose box did not answer exits 4 with no observed_sha, and
+its record stays ``launching``. ``conclude --unreached-leg <run-dir> --request <id> [--box <box>]``
+concludes it ``not-launched`` with nothing read on its execution host. Its boundary, a fail-closed
+allowlist, every clause required:
+  - the record passes ``registry.unreached_refusal``: ``launching``, not standing, holding no
+    ``observed_sha``, ``handle``, ``remote_checkout`` or ``log``, and never released (registry.py's
+    THE RELEASE) -- checked here and again by the registry under its lock when the payload, which
+    carries ``unreached_leg: true``, commits;
+  - the bg-run directory (trailing ``/`` dropped) is on ``--box``, else on exactly one box of
+    ``bg_run_boxes`` -- on two, or a box that does not answer, the refusal names this command with
+    ``--box`` -- and its ``request`` file names ``<id>``;
+  - bg-run reads it finished ``rc=4``, with a log and no runner sentinel;
+  - its ``unsent`` file (leg.py's THE RECEIPT) is a regular file holding exactly
+    ``v1 <id> <the record's execution host> <stage>`` and its newline, for a stage leg.py names.
+The receipt is the client's own word that this leg sent nothing that runs; the release check makes
+that the whole request's, whichever leg, box or retry sent a body. A leg of code before #1530 writes
+no receipt and marks no release, so its own report is never concluded this way; another such leg
+of the same request (a box still serving that code) is the boundary's residue, ended by refreshing
+the fleet. Nothing is matched against a process list or a worktree path. The log is
+``<box>:<run-dir>/log`` under the box's fleet name; a call that matches what landed (that log, from
+``--box`` or the box that was read) gets the landed payload back (THE RETRY RULE) with nothing read
+but the registry, and any other run, box or form meets a concluded record and is refused.
+``UNREACHED-LEG UNREACHABLE <box>`` (exit 4) is a run box that did not answer; any other failed
+clause is ``UNREACHED-LEG REFUSED`` (exit 1), naming it.
+
 THE CO-TENANT EVIDENCE (ludics-lite#566): a conclusion of a MEASUREMENT, in any of its forms,
 gets a summary of the GPU co-tenant record its ``execution hold --request`` left on the execution
 host (``cotenants.py``) appended to its evidence, read there by ``GPU_RECORD``. Nothing else is read,
@@ -137,13 +162,14 @@ from ludics.fleetworker.farside import FLEET_PYTHON
 from ludics.fleetworker.identity import check_identity, coordinator_id, die, my_token
 from ludics.fleetworker.lease import ASSIGN_STEP_ENV, LEASE_LOST_STATUS, lease_mutation
 from ludics.fleetworker.preflight import knob, refresh_box
-from ludics.fleetworker.registry import ASSIGN_ACTION_REQUIRED, ASSIGN_STATUS_ARG, PENDING_TTL
+from ludics.fleetworker.registry import ASSIGN_ACTION_REQUIRED, ASSIGN_STATUS_ARG, PENDING_TTL, unreached_refusal
 from ludics.fleetworker.transport import (
     BG_RUN_TAG,
     PAYLOAD_ON_FD,
     Done,
     bg_run_path,
     carried_bg_run,
+    check_box,
     emit_var,
     err,
     fleet_name,
@@ -218,6 +244,17 @@ def open_hold(cfg: Config, request: str, box: str) -> Done:
                           "evidence": "measurement hold drained; opening its budget"})
     script = prelude(cfg, cfg.anchor) + "shift 3\n" + registry_command(registry_source(), payload)
     args = ["EXECUTION", "x", "x", "hold-open", "holder", "x", PAYLOAD_ON_FD, cfg.boxes, cfg.slots]
+    return run_on(cfg, cfg.anchor, script, args, capture=True)
+
+
+def release_leg(cfg: Config, request: str, box: str) -> Done:
+    """THE RELEASE (registry.py, ludics#1530): ask the anchor, under its lock and without borrowing a
+    coordinator lease, to release a leg's body to its acknowledged far shell. Refused once the
+    request is concluded; stamps ``released_at`` once."""
+    payload = json.dumps({"request_id": request, "execution_host": box,
+                          "evidence": "a leg's far shell acknowledged its start; releasing its body"})
+    script = prelude(cfg, cfg.anchor) + "shift 3\n" + registry_command(registry_source(), payload)
+    args = ["EXECUTION", "x", "x", "release", "leg", "x", PAYLOAD_ON_FD, cfg.boxes, cfg.slots]
     return run_on(cfg, cfg.anchor, script, args, capture=True)
 
 
@@ -755,7 +792,8 @@ def read_bg_run(cfg: Config, run_dir: str, box: str, bgrun_path: str) -> dict[st
 
 
 def locate_bg_run(
-    cfg: Config, run_dir: str, boxes: Sequence[str], bgrun_path: str, request: str = "", *, require_unique: bool = False
+    cfg: Config, run_dir: str, boxes: Sequence[str], bgrun_path: str, request: str = "", *, require_unique: bool = False,
+    retry: str = "",
 ) -> tuple[str, dict[str, str], str] | Refusal:
     """The one box of ``boxes`` (``bg_run_boxes``') that holds the directory, its facts, and the
     other box that holds the same path, when THE RUN'S REQUEST settled it (else empty). Every box
@@ -789,9 +827,9 @@ def locate_bg_run(
         if require_unique:
             if not bound:
                 return Refusal(f"{diagnostic}; neither copy binds request {shown(request)}", 1)
-            return AmbiguousBgRun(f"{diagnostic}; choose the run's box with execution conclude --from-bg-run"
+            return AmbiguousBgRun(f"{diagnostic}; " + (retry or "choose the run's box with execution conclude --from-bg-run"
                                   f" {shown(run_dir)} --request {shown(request)} --box <box> --observed-from <checkout>,"
-                                  " then retry board close", 1)
+                                  " then retry board close"), 1)
         return Refusal(f"{diagnostic}; --box <box> names the one whose run it is; nothing concluded", 1)
     if not found:
         return Refusal(f"FROM-BG-RUN REFUSED: no run directory {run_dir} on {' or '.join(boxes)}", 1)
@@ -931,6 +969,118 @@ def unused_leg(cfg: Config, record: dict[str, Any], request: str, host: str, che
     found = f"no worktree {checkout} on {host}, and no leg ever opened its lock"
     err(f"STANDING LEG UNUSED {request}: {found}; concluded not-launched")
     return compact({"request_id": request, "verdict": "not-launched", "log": log, "evidence": f"{lead}{found}"})
+
+
+# Far side of THE UNREACHED LEG on the box that holds the run directory. Args: the directory, then the
+# receipt lines it may hold, one per stage. Prints one `unsent=` line: the 1-based index of the line
+# `<dir>/unsent` is byte for byte (its newline included), 0 when nothing is at the path, `!` for a
+# link or anything but a regular file, `?` for a file that is none of them.
+UNSENT = r"""f="$1/unsent"; shift
+if [ -L "$f" ] || { [ -e "$f" ] && [ ! -f "$f" ]; }; then printf 'unsent=!\n'; exit 0; fi
+[ -e "$f" ] || { printf 'unsent=0\n'; exit 0; }
+i=0
+for line in "$@"; do
+  i=$((i + 1))
+  if printf '%s\n' "$line" | cmp -s - "$f"; then printf 'unsent=%s\n' "$i"; exit 0; fi
+done
+printf 'unsent=?\n'
+"""
+UNREACHED_LEAD = "an unreached leg: "
+UNREACHED_USAGE = "execution conclude --unreached-leg <run-dir> --request <id> [--box <box>]"
+
+
+def conclude_unreached_leg(
+    cfg: Config, run_dir: str, request: str, record: dict[str, Any], host: str, named: str, bgrun_path: str
+) -> Conclusion:
+    """THE UNREACHED LEG (the header): the ``not-launched`` payload of a request no leg of which was
+    released, read off the bg-run directory of the leg that reported it, or the refusal naming the
+    clause that does not hold."""
+    from ludics.fleetworker.leg import RECEIPT_STAGES, RECEIPT_VERSION  # leg.py imports this module
+
+    def refused(why: str) -> Refusal:
+        return Refusal(f"UNREACHED-LEG REFUSED: {why}; nothing concluded", 1)
+
+    retry = (f"name the box that holds it: execution conclude --unreached-leg {shown(run_dir)}"
+             f" --request {shown(request)} --box <box>")
+    box = fleet_name(cfg, named) if named else ""
+    if named and not is_local(cfg, named):
+        check_box(cfg, named)  # a named box is the transport's even when nothing is read (a replay)
+    if box:
+        landed = retried(record, {"request_id": request, "verdict": "not-launched", "log": f"{box}:{run_dir}/log",
+                                  "unreached_leg": True})
+        if landed is not None:
+            return Payload(json.dumps(landed, separators=(",", ":"), ensure_ascii=False))
+    else:
+        # Unnamed: the box the landed log names, when it is one this call would read.
+        landed = retried(record, {"request_id": request, "verdict": "not-launched", "unreached_leg": True})
+        log = landed.get("log") if landed is not None else None
+        boxes = {fleet_name(cfg, b) for b in bg_run_boxes(cfg, record, host, "")}
+        if isinstance(log, str) and any(log == f"{b}:{run_dir}/log" for b in boxes):
+            assert landed is not None
+            return Payload(json.dumps(landed, separators=(",", ":"), ensure_ascii=False))
+    why = unreached_refusal(record)
+    if why:
+        return refused(why)
+    located = locate_bg_run(cfg, run_dir, bg_run_boxes(cfg, record, host, named), bgrun_path, request,
+                            require_unique=True, retry=retry)
+    if isinstance(located, Refusal):
+        if named or isinstance(located, AmbiguousBgRun):
+            return located
+        return Refusal(f"{located.text}; {retry}", located.rc)
+    where, facts, _ = located
+    box = fleet_name(cfg, where)
+    if facts["dir"] == "0":
+        return refused(f"no run directory {shown(run_dir)} on {box}")
+    if run_request(facts) != ("id", request):
+        return refused(f"{shown(run_dir)} on {box} has no request file naming {shown(request)} ({request_words(facts)})")
+    read = bg_run_verdict(facts, run_dir, box)
+    if isinstance(read, Refusal):
+        return read
+    if read.word is not bgrun.Word.RC or read.status != 4:
+        return refused(f"{shown(run_dir)} on {box} reads {facts['said']}, not rc=4")
+    if facts["sentinel"]:
+        return refused(f"{shown(run_dir)} on {box} carries a runner sentinel ({facts['sentinel']}): a runner ran")
+    lines = [f"{RECEIPT_VERSION} {request} {host} {stage}" for stage in RECEIPT_STAGES]
+    said = run_on(cfg, where, UNSENT, [run_dir, *lines], capture=True)
+    if said.unreachable:
+        return Refusal(f"UNREACHED-LEG UNREACHABLE {box}: its run directory cannot be read; nothing concluded", 4)
+    found = facts_of(substitution(said.out), "unsent")
+    if said.rc != 0 or not re.fullmatch(r"[1-9][0-9]*", found) or int(found) > len(lines):
+        what = {"0": "none", "!": "not a regular file", "?": "not this request's receipt for its host"}.get(found, "unreadable")
+        return refused(f"{shown(run_dir + '/unsent')} on {box} is {what}: no receipt that the leg sent {host} nothing that runs")
+    stage = RECEIPT_STAGES[int(found) - 1]
+    evidence = (f"{UNREACHED_LEAD}bg-run {run_dir} on {box}: rc=4, no runner sentinel, its leg's receipt says it sent"
+                f" {host} nothing that runs (stage {stage}); no leg of {request} was released (THE RELEASE)")
+    err(f"UNREACHED LEG {request}: nothing ran on {host}; concluded not-launched")
+    return Payload(json.dumps({"request_id": request, "verdict": "not-launched", "log": f"{box}:{run_dir}/log",
+                               "evidence": evidence, "unreached_leg": True}, separators=(",", ":"), ensure_ascii=False))
+
+
+def unreached_leg_payload(cfg: Config, args: list[str]) -> str:
+    run_dir = run_dir_arg(args, "--unreached-leg", "the box that holds it")
+    run_dir = run_dir.rstrip("/") or "/"
+    values = flag_values(args[3:], ("--request", "--box"), UNREACHED_USAGE)
+    request = values.get("--request", "")
+    if not request:
+        die("execution conclude --unreached-leg: --request <id> required")
+    bgrun = bg_run_path(cfg)
+    if not (_nonempty(bgrun) and os.access(bgrun, os.R_OK)):
+        die(f"execution conclude --unreached-leg: missing {bgrun}")
+    check_identity(cfg)
+    done = listing(cfg)
+    if done.unreachable:
+        cli.say(f"EXECUTION UNREACHABLE {cfg.anchor}: cannot read request {request}'s record")
+        raise cli.Exit(4)
+    if done.rc != 0:
+        cli.say(substitution(done.out))
+        cli.say("EXECUTION REFUSED: the anchor's registry could not be read")
+        raise cli.Exit(1)
+    record = record_of(records_of(done.out) or [], request)
+    host = "" if record is None else jq_text(field(record, "request", "execution_host"))
+    if not host or record is None:
+        cli.say(f"EXECUTION REFUSED: unknown request_id {request} (no execution host to name the leg's)")
+        raise cli.Exit(1)
+    return concluded(conclude_unreached_leg(cfg, run_dir, request, record, host, values.get("--box", ""), bgrun))
 
 
 def standing_run_clause(facts: dict[str, str], run_dir: str, host: str) -> tuple[str, str] | Refusal:
@@ -1320,6 +1470,7 @@ USAGE = (
     " run|reserve|dispatch|record|reconcile|rebind|conclude <json-file>, window [--no-gap] [--deadline <s>]"
     " [--wait-pending <s>] <box> <json-file>,"
     " conclude --from-run|--from-bg-run <run-dir> --request <id>, conclude --standing-handback --request <id> ...,"
+    " conclude --unreached-leg <run-dir> --request <id> [--box <box>],"
     " tip-run <json-file> [--tip <branch>] [--base <branch>] --checkout <dir> -- <command>, tip-run --wait <id>,"
     " assign <base.json> <requests file|-> [--request <id>]... [--message <file>] [--unstick <box> <name>] [--status <file>],"
     " or windows-witness <base.json> <message file|-> --site <site.json> --transcript <path> --script <file>"
@@ -1964,6 +2115,8 @@ def cmd_execution(cfg: Config, args: list[str]) -> int:
                 payload = from_bg_run_payload(cfg, args)
             elif mode == "--standing-handback":
                 payload = standing_handback_payload(cfg, args)
+            elif mode == "--unreached-leg":
+                payload = unreached_leg_payload(cfg, args)
             else:
                 payload = conclude_payload(cfg, args)
             payload = with_gpu_record(cfg, payload)

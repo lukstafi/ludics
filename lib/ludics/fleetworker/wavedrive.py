@@ -157,6 +157,8 @@ THE ANSWERS:
             ``--from-bg-run`` (a refused conclusion concludes nothing, so trying both reads is
             safe). The worker is resumed with one ``EXECUTION_CONCLUDED <id> <verdict>`` line per
             result. A line that cannot be read or concluded is attention, and the worker waits.
+            One shape is read otherwise: an integer ``exit`` 4 with ``observed_sha`` absent or null
+            (THE RECOVERY BOUNDARY below).
   review,   ``wave review ... --kind at-open|confirm`` as a ``bg-run.sh spawn`` under
   confirm   ``logs/drive-runs`` (a review takes minutes, and the driver serves the other workers
             meanwhile); the ledger keeps the run directory, and a later tick reads it with
@@ -197,9 +199,16 @@ waking NIC, as tuf) is attention naming a person; any other end is attention nam
 asleep again after its wake, in the same turn, is attention. Assign holds its whole call while any
 box sleeps (assign.py's THE HELD CALL), so a turn is assigned whole, once. Only exit statuses are
 read: assign's status file and the wake's rc, never their lines.
-THE RECOVERY BOUNDARY: this covers a leg not yet dispatched. A leg dispatched to a box that then
-does not answer (its ``EXECUTION LEG UNREACHABLE``, exit 4, a result with no observed_sha) is read as
-before, attention: whether its far side started is the coordinator's to find out and conclude.
+THE RECOVERY BOUNDARY: this covers a leg not yet dispatched, and one dispatched to a box that then did
+not answer (ludics#1530). Its result line, ``"exit":4`` with ``observed_sha`` absent or null, is
+concluded by ``execution conclude --unreached-leg <run> --request <id> --box <the worker's agent
+host>`` (execution.py's THE UNREACHED LEG: the leg's receipt that it sent nothing that runs, and THE
+RELEASE's registry check that no leg of the request was ever released, again under the lock at
+commit), and the worker is resumed with ``EXECUTION_CONCLUDED <id> not-launched`` and a line telling
+it to request again under a new id if it still needs the run -- only when the answer names that id
+and ``not-launched``. Any other answer is attention, quoting its last line: whether that leg's far
+side started is the coordinator's to find out and conclude. A result with an observed_sha, a string
+exit or another status is read as before, whatever its leg printed.
 
 THE CONFIRM, read off ``wave review``'s records of the PR that were posted (a record with no
 comment, a dry run's, is no review), the rounds ``--again`` set aside included (``<stem>.r<n>.json``:
@@ -1267,6 +1276,7 @@ class Driver:
 
     def conclude(self, worker: Worker, turn: int, message: str, what: Turn) -> None:
         lines: list[str] = []
+        unreached = False
         for raw in what.results:
             try:
                 data: Any = json.loads(raw)
@@ -1274,6 +1284,27 @@ class Driver:
                 data = None
             result = cast(dict[str, Any], data) if isinstance(data, dict) else {}
             request, where, sha = result.get("request_id"), result.get("run"), result.get("observed_sha")
+            status = result.get("exit")
+            if (isinstance(request, str) and request and isinstance(where, str) and where.startswith("/") and sha is None
+                    and type(status) is int and status == 4):
+                # THE RECOVERY BOUNDARY (see the header): a leg that ended unreachable, observing nothing.
+                done = self.call("execution", "conclude", "--unreached-leg", where, "--request", request,
+                                 "--box", worker.box, gated=True)
+                try:
+                    answer: Any = json.loads(done.out) if done.rc == 0 else None
+                except ValueError:
+                    answer = None
+                landed = cast(dict[str, Any], answer) if isinstance(answer, dict) else {}
+                if landed.get("request_id") != request or landed.get("verdict") != "not-launched":
+                    said = (substitution(done.out) or self.err.strip()).splitlines()
+                    return self.attention(worker, turn, "result", f"{request}'s leg ended unreachable (exit 4, no observed_sha),"
+                                          " and `execution conclude --unreached-leg` did not conclude it not-launched"
+                                          f" (exit {done.rc}: {said[-1] if said else 'no answer'}); whether its far side"
+                                          " started is the coordinator's to find out, then conclude it by hand; worker"
+                                          " was NOT resumed", message)
+                lines.append(f"EXECUTION_CONCLUDED {request} not-launched")
+                unreached = True
+                continue
             if not (isinstance(request, str) and request and isinstance(where, str) and where.startswith("/")
                     and isinstance(sha, str) and SHA40.fullmatch(sha)):
                 return self.attention(worker, turn, "result", "an EXECUTION_RESULT line names no request_id, absolute run and"
@@ -1298,7 +1329,9 @@ class Driver:
                                                               " do not rerun this completed command", message)
             lines.append(f"EXECUTION_CONCLUDED {request} {verdict}")
         out = self.turn_file(worker, turn, "concluded.md")
-        write_atomically(out, "\n".join(lines) + "\n\nContinue with your task.\n")
+        again = ("\n\nA not-launched request ran nothing: if you still need its run, send a new EXECUTION_REQUEST"
+                 " under a new request id." if unreached else "")
+        write_atomically(out, "\n".join(lines) + again + "\n\nContinue with your task.\n")
         self.resume(worker, turn, "result", out, "; ".join(lines))
 
     def review(self, worker: Worker, turn: int, what: Turn, *, replay: bool = False) -> None:

@@ -200,6 +200,20 @@ remain exact. Publication failure refuses a known window's hold before its comma
 deadline is inferred from local clocks, slot files, process output or arbitrary evidence text.
 The deadline bounds waiters only: it does not conclude a record or release any lock.
 
+THE RELEASE (ludics#1530). A leg sends its far shell the body that can take the worktree lock or run
+the runner only after that shell has acknowledged its start (leg.py's THE ACKNOWLEDGEMENT) and this
+registry has released it: the internal lease-free `release` action, as `hold-open` is, reads only
+{request_id, execution_host, evidence}, refuses a record that is concluded, reserved or another
+host's, and stamps `released_at` once on the anchor's clock (no history event: a standing record's
+many legs add nothing). Its other half is a conclusion payload's `unreached_leg: true` (only beside
+`not-launched`, never copied to the record; `execution conclude --unreached-leg`): it is refused,
+under the same lock, unless `unreached_refusal` passes -- the record `launching`, not standing,
+holding no `observed_sha`, `handle`, `remote_checkout` or `log`, and never released. So a release
+and that conclusion exclude each other for the whole request, whichever leg, box or retry asks. The
+boundary: a leg whose code predates this sends its body unreleased and marks nothing; the receipt
+that conclusion requires (execution.py's THE UNREACHED LEG) keeps such a leg's own report out, and
+a box still serving that code is refreshed at close-out. A plain `not-launched` is not checked.
+
 THE SNAPSHOT (ludics-lite#711). A window's opening publishes the measurement and then suspends the
 box's standing records, and its conclusion restores them and then concludes it: several files, one
 `os.replace` each (the order above covers a crash). A reader between two of them, or one whose own
@@ -892,6 +906,8 @@ def validate_record(data: Any, path: Path) -> Record:
             triage_boxes_ok(record["triage_boxes"], record["request"])
         except ValueError:
             refuse(f"invalid triage boxes: {path}")
+    if "released_at" in record and waiter_time(record["released_at"]) is None:
+        refuse(f"invalid released_at: {path}")
     if "tip_run" in record and record["tip_run"] is not True:
         refuse(f"invalid tip_run mark: {path}")
     if "slot_reservation" in record and (record["slot_reservation"] is not True or record["request"].get("standing") is not True):
@@ -1095,6 +1111,26 @@ def check_lane_lock(host: str, map_spec: str, anchor: str, lab: str) -> None:
         refuse(f"{host} is lab box {box}, whose lane lock {path} could not be probed ({exc}), so a sweep "
                f"lane there cannot be ruled out")
     LANE_LOCKS.append(descriptor)
+
+
+def unreached_refusal(record: Record) -> str:
+    """THE RELEASE's conclusion clauses (see the header): why ``record`` cannot be concluded
+    ``not-launched`` as an unreached leg's, or '' when it can. Read by ``execution conclude
+    --unreached-leg`` on the listing, and again here under the lock when that conclusion commits."""
+    identity = record.get("request_id")
+    state = record.get("state")
+    request = record.get("request")
+    if state != "launching":
+        return f"{identity} is {state}, not launching (dispatched, with nothing recorded since)"
+    if isinstance(request, dict) and cast(dict[str, Any], request).get("standing") is True:
+        return f"{identity} is a standing reservation, which its worker's hand-back concludes"
+    for key in ("observed_sha", "handle", "remote_checkout", "log"):
+        if key in record:
+            return f"{identity} records {key} {record[key]}: evidence of a run"
+    if "released_at" in record:
+        return (f"a leg of {identity} was released to its box at {record['released_at']}: its body was sent,"
+                " so a runner may have started")
+    return ""
 
 
 def lease_free(record: Record, compact: bool = False) -> Record:
@@ -1833,8 +1869,12 @@ def main(argv: list[str]) -> None:
         if record is None:
             refuse("unknown request_id")
         if set(data) - {"request_id", "state", "evidence", "observed_sha", "remote_checkout", "handle", "log", "verdict",
-                        "execution_host", "resolved_revision", "pinned_backend", "full_loop", "rebound_revision"}:
+                        "execution_host", "resolved_revision", "pinned_backend", "full_loop", "rebound_revision",
+                        "unreached_leg"}:
             refuse("unknown evidence fields")
+        if "unreached_leg" in data and (action != "conclude" or data["unreached_leg"] is not True
+                                        or data.get("verdict") != "not-launched"):
+            refuse("unreached_leg is true, and only beside a not-launched conclusion (THE RELEASE)")
         if "resolved_revision" in data and action != "dispatch":
             refuse("resolved_revision is only valid for dispatch")
         if ("rebound_revision" in data) != (action == "rebind"):
@@ -1843,8 +1883,8 @@ def main(argv: list[str]) -> None:
             nonempty(data, ["evidence"])
         # Evidence read on a named box binds to the box that was reserved: a run record at the
         # same path on another machine cannot conclude this assignment.
-        if action == "hold-open" and "execution_host" not in data:
-            refuse("hold-open requires execution_host")
+        if action in {"hold-open", "release"} and "execution_host" not in data:
+            refuse(f"{action} requires execution_host")
         if "execution_host" in data:
             nonempty(data, ["execution_host"])
             if data["execution_host"] != record["request"]["execution_host"]:
@@ -1874,7 +1914,7 @@ def main(argv: list[str]) -> None:
                 print(json.dumps(lease_free(record), indent=2))
                 return
             refuse("assignment already concluded")
-        if record["state"] == "suspended" and action != "conclude":
+        if record["state"] == "suspended" and action not in {"conclude", "release"}:
             refuse(f"{identity} is suspended by measurement window {record['suspended_by']}, which restores it "
                    f"when it concludes; conclude it only once its worker has handed back")
         if action == "dispatch":
@@ -1901,6 +1941,20 @@ def main(argv: list[str]) -> None:
             record["hold_opened_at"] = now
             record["hold_deadline_at"] = (clock + timedelta(seconds=record["deadline"])).isoformat()
             state = record["state"]
+        elif action == "release":
+            # THE RELEASE (see the header): lease-free, written once, no history event.
+            if set(data) != {"request_id", "evidence"}:
+                refuse("release takes request_id, execution_host and evidence only")
+            if record["state"] not in {"launching", "running", "uncertain", "suspended"}:
+                refuse(f"{identity} is {record['state']}, not dispatched: no leg of it is released")
+            if "released_at" not in record:
+                record["released_at"] = now
+                publish(directory, record)
+            else:
+                sync_directory(directory.parent)
+                sync_directory(directory)
+            print(json.dumps(lease_free(record), indent=2))
+            return
         elif action == "record":
             if record["state"] not in {"launching", "running", "uncertain"}:
                 refuse("record requires dispatch; use reconcile for recovered execution evidence")
@@ -1948,6 +2002,11 @@ def main(argv: list[str]) -> None:
                 record["rebound_revision"] = new
             state = record["state"]
         elif action == "conclude":
+            if "unreached_leg" in data:
+                # THE RELEASE's other half, under the same lock: nothing may have been released.
+                why = unreached_refusal(record)
+                if why:
+                    refuse(why)
             # Only these three fields may be inherited from a prior dispatch. The current
             # conclusion supplies its own evidence, verdict and log, checked together.
             inherited = {key: record.get(key) for key in ("observed_sha", "remote_checkout", "handle")}
