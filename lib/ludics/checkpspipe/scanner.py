@@ -12,9 +12,9 @@ its input to the end -- with no redirect that replaces its fd 0 (any redirect of
 none, and a move ``N<&0-``, fd numbers read by value), no file operand (only ``-``, the pipe,
 where the command takes files), a literal command word, and the word rules over EVERY word of
 the stage (the assignments and ``command``/``env``/``exec`` before the command, the command word,
-its arguments): no word that may split (an unquoted expansion, ``"$@"``, a pathname or brace
-pattern), and, in an unquoted heredoc's body or a double-quoted string, no ``$`` expansion or
-backtick in any word after an even run of
+its arguments, its redirect targets): no word that may split (an unquoted expansion, ``"$@"``, a
+pathname or brace pattern), and, in an unquoted heredoc's body or a double-quoted string, no ``$``
+expansion or backtick in any word after an even run of
 backslashes, since the enclosing shell expands those first. In an unquoted heredoc's body an
 escaped ``\\$`` or ``\\``` outside single quotes is live too, in the code the heredoc writes:
 its word counts as an expansion (unquoted, one that may split):
@@ -76,8 +76,9 @@ removed (joining the words around it), a newline after a ``|`` continues the pip
 ``${...}``, ``<(...)``, ``>(...)`` and a backtick substitution that opens in the pipe are one
 opaque expansion each, redirections and their targets are dropped (the fd 0 ones noted; ``>&-``
 has no target), and ``||``, ``&&``, ``;``, ``&``, ``)``, an enclosing backtick, a comment or a
-newline ends it. A heredoc opens (for the expansion rule of form 1) only at a ``<<``
-in code: not in a comment, nor in a quote left open before it on its line.
+newline ends it. A heredoc opens (for the expansion rule of form 1) at a ``<<`` in code: not in a
+comment, nor in a quote left open before it on its line. A ``<<`` in arithmetic
+(``$((1 << 2))``) reads as one too, which can only refuse more (the annotation's to admit).
 
 Judged: every judged shell file, whether or not it sets pipefail itself (a sourced file runs
 under its sourcer's pipefail, as #917's probe did), test suites included (#917's instance was in
