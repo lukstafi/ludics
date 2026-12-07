@@ -536,9 +536,8 @@ running the leg again or calling it never started. What the caller decides and r
   Its status is the leg's, unchanged, and the last line on stdout is `execution-leg: exit:
   <status>`. Without that line nothing ran to an end. `EXECUTION LEG UNREACHABLE <box>` (4) is a
   box that never answered or a connection that dropped, the runner perhaps started: look on the
-  box before running it again. When its line ends `nothing ran`, no body was sent:
-  `execution conclude --unreached-leg <run> --request <id> --box <run's box>` concludes it
-  `not-launched` (`execution.py`'s THE UNREACHED LEG; wave drive does this itself).
+  box before running it again. A line ending `nothing ran` sent no body, and wave drive
+  concludes it `not-launched` (THE UNREACHED LEG in `execution.py`).
 - **The backend pin.** A repository whose runner selects a GPU backend states how a command pins
   one, in `.github/fleet-leg`: OCANNL's are `pin-flag --expect-backend` and `pin-env
   OCANNL_BACKEND`. A leg that may hold the GPU (one that does not declare `--cpu`, a
