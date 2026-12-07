@@ -319,6 +319,11 @@ gh() {
     # The series scan's count read: the count and the head, derived from the rows the matching
     # commits read serves, so the two agree unless a case says otherwise.
     # The --wait's conflict preflight (ludics-lite#729), told by its interpolated projection.
+    # The cancel after a landing (#873) reads the head, its branch and repository, and the base
+    # repository's default branch: told by that last field, above the branch-tip read.
+    *default_branch*)
+      printf '%s\tclaude/topic\t%s\t%s\t%s\n' "${MERGED_HEAD:-$CURRENT_HEAD}" "${HEAD_REPO:-$REPO}" "$REPO" "$DEFAULT_BRANCH"
+      ;;
     # The branch-tip read, told by its head repository field, above every other head read.
     *'.head.repo.full_name'*)
       printf '%s\t%s\tclaude/topic\t%s\n' "$PR_OPEN_STATE" "$(fixture_head "$CURRENT_HEAD")" "${HEAD_REPO:-$REPO}"
@@ -725,7 +730,20 @@ gh() {
     gh_fixture_answer '{"workflow_runs":[{"id":130,"status":"in_progress","created_at":"2026-09-01T00:10:00Z"}]}'
     ;;
   # The recovery's re-read of one head run (#928): its status, conclusion and attempt as the story has it.
+  # The open PRs from the merged PR's head branch (#873): none besides it.
+  "api repos/$REPO/pulls?state=open&head="*)
+    gh_fixture_parse "$@"
+    gh_fixture_answer '[]'
+    ;;
   "api repos/$REPO/actions/runs/"[0-9]*)
+    # The cancel's re-read of one head run by id (#873), told by its head_branch field: the run as
+    # HEAD_RUNS lists it, at attempt 1.
+    case "$*" in *head_branch*)
+      gh_fixture_parse "$@"
+      gh_fixture_answer "$(jq -c --argjson id "${2##*/}" '.workflow_runs[] | select(.id == $id) | . + {run_attempt: 1}' <<<"$HEAD_RUNS")"
+      return 0
+      ;;
+    esac
     [ -n "$RUNNER_CASE" ] || bail "a run read with no RUNNER_CASE: $*"
     gh_fixture_parse "$@"
     case "$(runner_state)" in
@@ -3392,7 +3410,7 @@ test_a_run_cancelled_only_in_advisory_jobs_merges_unrerun() {
 moot_run() { # <id> <workflow id> <event> <head sha>
   jq -cn --argjson id "$1" --argjson wf "$2" --arg ev "$3" --arg sha "$4" \
     '{id: $id, workflow_id: $wf, event: $ev, name: ("ci-" + $ev), status: "in_progress", conclusion: null,
-      head_sha: $sha, head_branch: "claude/topic", head_repository: {full_name: "example/repo"},
+      head_sha: $sha, head_branch: "claude/topic", head_repository: {full_name: "example/repo"}, run_attempt: 1,
       pull_requests: [],
       created_at: "2026-09-01T00:00:00Z", check_suite_id: $wf}'
 }
