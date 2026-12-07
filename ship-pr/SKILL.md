@@ -702,21 +702,22 @@ just above its watermark: the window opened rounds b+1 to n, or none when n ≤ 
   or abuse, including adversarial inputs.
 - The finding invalidates the PR's central claim or its supporting evidence. Correct the claim
   or evidence before merging; fixing an underlying pre-existing defect can remain separate. A
-  minor discrepancy with the description normally calls for correcting the description, not
-  expanding the implementation. Do not relabel failure to deliver the agreed goal as a minor
-  discrepancy.
+  minor discrepancy with the description normally calls for correcting the description, and a
+  gap in a claim of completeness (fail-closed, exhaustive) for narrowing the claim;
+  neither calls for expanding the implementation. Do not relabel failure to deliver the agreed
+  goal as a minor discrepancy.
 - Build-relevant checks on the final head fail: the merge gate includes every non-advisory
   check, not just checks required by branch protection. That gate still applies independently
   of which change caused the failure, save a coordinated wave's owned base red (*The override*).
 
 Severity alone is insufficient: a high-priority pre-existing defect that the PR merely exposes
-gets a bug report with the appropriate urgency, not a merge block. Record it in the consolidated
-residual issue or link its existing report there, and explain the disposition in the thread.
+gets a bug report, not a merge block. Record it in the residual issue, or link its report there,
+and explain it in the thread.
 Other valid findings are deferred too, including silent defects and defects in machinery an earlier review round added,
-unless they meet the conditions above. This narrows issue-wave's silent-vs-loud policy after the
-first twelve rounds; being quiet or review-requested does not itself make a defect blocking.
+unless they meet the conditions above. This narrows issue-wave's silent-vs-loud policy after
+round twelve; being quiet or review-requested does not itself make a defect blocking.
 
-The findings that arrive past the threshold have a recognisable shape: their subject exists
+Findings past the threshold have a recognisable shape: their subject exists
 only because an earlier round asked for it — the lock added in round
 3, the rollback added in round 5 — and each spawns a successor. When one of those does block,
 removing the machinery is as good an answer as fixing it, and the one a loop never takes on its
@@ -724,7 +725,7 @@ own: a lock with three rounds of races is often better answered by no lock and a
 single-writer assumption; a rollback with a window, by no rollback and an idempotent retry.
 Simpler and correct beats elaborate and nearly correct, and a reviewer accepts the removal when
 the reply names the invariant that now carries the load. Blocking findings in the PR's own
-substance that keep arriving past the threshold are a different signal: the approach may need
+substance that keep arriving signal something else: the approach may need
 reconsidering — stop and raise it with the user.
 
 **Closing out** at either exit is the same act, and the record it leaves is what makes a merge
