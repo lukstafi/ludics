@@ -863,41 +863,42 @@ fixes for one red are a third red.
 
 ### Converge long reviews
 
-An automated reviewer keeps finding members of any open-ended
-artifact (a scanner, a property table) indefinitely, and a PR that writes tracker-mutating or
-multi-step procedures (`gh` sequences, wait loops, recovery paths) is such an artifact too, so
-the brief has it state its recovery or readiness boundary on its first push, and a finding past
-it is rebutted on it or deferred. The policy is the brief's, which the worker applies itself,
-since a note the coordinator sends lands only when a heartbeat is read (the shipped
-`templates/shared/landing.md`: from round 3 when round 1 had five or more findings, else from
-round 5; **silent vs loud**, a silent defect must-fix through round twelve and a loud one
-deferred to ONE follow-up issue; the review's own machinery the worker's to fix; from the
-thirteenth round with findings ship-pr's *When the loop ends*). What stays yours:
-- **Read the rounds on every heartbeat**, with `fleet-worker.sh prs <owner/repo> --wave <id>`
-  for EACH wave repository - the PR repository (`lukstafi/ocannl-staging` for an ahrefs/ocannl
-  wave), not the tracker. It lists each open PR's review and peer-confirm rounds, CI, head age,
-  a `CONVERGE` note on the PRs due, and a merge build running or queued in this box's slots
+An automated reviewer keeps finding members of any open-ended artifact (a scanner, a property
+table, a multi-step or recovery procedure), so the brief has it state its boundary on its first
+push, and a finding past it is rebutted or deferred. The policy is the brief's, applied by the
+worker itself, since your note lands only when a heartbeat is read (`templates/shared/landing.md`:
+from round 3 when round 1 had five or more findings, else from round 5; **silent vs loud**, a
+silent defect must-fix through round twelve and a loud one deferred to ONE follow-up issue; the
+review's own machinery the worker's to fix; from the thirteenth round with findings ship-pr's
+*When the loop ends*). What stays yours:
+- **Read the rounds on every heartbeat**, with `fleet-worker.sh prs <owner/repo> --wave <id>` for
+  EACH wave repository - the PR repository (`lukstafi/ocannl-staging` for an ahrefs/ocannl wave),
+  not the tracker. It lists each open PR's review and peer-confirm rounds, CI, head age, a
+  `CONVERGE` note on the PRs due, and a merge build running or queued in this box's slots
   (`lib/ludics/fleetworker/supervision.py`, `cmd_prs`). Its last line names every PR it printed,
-  so a PR named there with no line above was cut by the reader's `tail`. The heartbeat's
-  `converge` wake covers the wave file's repository; no other (a CI-monitor event, a
-  worker's notification) replaces the read, and a PR nobody read gets no note.
+  so one named there with no line above was cut by your `tail`. The heartbeat's `converge` wake
+  covers the wave file's repository; nothing else (a CI-monitor event, a worker's notification)
+  replaces the read. On `CONVERGE confirms due`, read the confirm thread, then steer (below) or
+  merge over the checkpoint. A native worker mid-turn notifies nobody, and once review rounds are
+  due a further rise alone does not wake `--until-attention`, so while it runs, heartbeat in
+  single ticks: each rise past twelve is a new event. Read its transcript's tail and send it
+  ship-pr's cap (only its *Blocking* conditions get fixed, and a gap in a completeness claim
+  narrows it, #1618).
 - **Pre-authorize merge-on-substance** when a reviewer approves only by finding nothing and the
-  last rounds are confined to review-requested machinery: CI green on the final head, every
-  thread answered with its classification, and a review-record paragraph in the PR body. Your
-  pre-authorization moves ship-pr's exits earlier, never later. Name *removal* explicitly -
-  delete the lock or rollback a round introduced rather than harden it a fourth time - because a
-  worker fixing "bugs against itself" does not take it on its own. A note names the move
-  (remove, narrow, rebut on the boundary, defer), never the check itself: you lack the code, and
-  on #1555 two prescribed checks drew the next rounds' blocking findings. Endorse a
-  worker's evidenced pushback or design.
+  last rounds are confined to review-requested machinery: CI green on the final head, every thread
+  answered with its classification, and a review-record paragraph in the PR body. Your
+  pre-authorization moves ship-pr's exits earlier, never later. Name *removal* explicitly (delete
+  what a round introduced rather than harden it a fourth time): a worker does not take it on its
+  own. A note names the move (remove, narrow, rebut on the boundary, defer), never the check
+  itself: you lack the code, and on #1555 two prescribed checks drew the next rounds' blocking
+  findings. Endorse a worker's evidenced pushback or design.
 - **One push per CI cycle** in late rounds: every push supersedes the ubuntu leg, so a fix only
-  x86 can confirm stays unconfirmed while pushes keep coming. CI builds the MERGE commit, so a
-  worker rebases before opening; before merging, a green head is not rebased (ship-pr's *How
-  stale the base has grown*). Where the ci workflow has NO concurrency group, pushes queue
-  serially behind runs for commits nobody will merge. The play: freeze pushes, cancel exactly
-  the runs for superseded intermediate commits, let the head's run through, then one batched
-  push carrying the held fixes. A worker told to freeze holds locally-verified commits unpushed
-  with their threads deliberately unresolved (resolving would claim work not visible on the PR).
+  x86 can confirm stays unconfirmed while pushes keep coming. Where the ci workflow has NO
+  concurrency group, pushes queue serially behind runs for commits nobody will merge. The play:
+  freeze pushes, cancel exactly the runs for superseded intermediate commits, let the head's run
+  through, then one batched push of the held fixes. A worker told to freeze holds
+  locally-verified commits unpushed with their threads unresolved (resolving would
+  claim unpushed work).
 
 ### Roll-forward merges and the integration loop
 
