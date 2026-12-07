@@ -493,24 +493,34 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.scripts == 'true') }}
     runs-on: ubuntu-latest
-    # A matrix since ludics#974; four contiguous ranges since #1177, cut at
-    # `unstick`, `codex workers` and `execution leg`. The three-way split's first
-    # job took 707/756/774s in #1177 runs 43738445260/43739962239/43741619779;
-    # 774s would need 20 minutes, so split it again rather than raising the cap.
-    # At these four cuts those runs' section totals were 411/286/428/579s,
-    # 444/304/423/600s and 452/311/425/587s. Setup/cleanup took at most 10s per
-    # job. THE CAPS for a moved range uses the sum of section p90s until measured:
-    # the unchanged last range's whole-job p90 is 608s; ceil(1.5 x 608 / 60) = 16.
-    # Retain the existing 19-minute cap for runner variance and suite growth.
+    # A matrix since ludics#974; six contiguous ranges since ludics#1616, cut at
+    # `unstick`, `board`, `execution leg`, `prs (the supervision read)` and `wave kit`.
+    # The four ranges of #1177 (cut at `unstick`, `codex workers`, `execution leg`) had
+    # grown: over 42-53 green runs per row of 2026-12-07 from 02:30Z, once `coordinator
+    # lease` fell from ~230s to ~95s (runs 47732626005 to 47774247720), the rows'
+    # whole-job p90s were 632/426/808/1120s: the last row (`execution leg` 340s,
+    # `execution slot` 330s, `wave kit` 331s) was cancelled at its 19 minutes in 12 of
+    # its 55 runs not superseded, and the third needed 21 by THE CAPS. THE CAPS over
+    # the same runs, setup p90 12s (max 18s): row 0 is the unchanged range, whole-job
+    # p90 632s, ceil(1.5 x 632 / 60) = 16. Rows 1-5 are moved ranges, the sum of their
+    # sections' p90s plus setup: `unstick`..`halt` 575s, ceil(1.5 x 587 / 60) = 15;
+    # `board`..`execution conclude --standing-handback` 637s, ceil(1.5 x 649 / 60) =
+    # 17; `execution leg` alone 340s, ceil(1.5 x 352 / 60) = 9; `prs (the supervision
+    # read)`..`execution slot` 32+6+32+3+330 = 403s, ceil(1.5 x 415 / 60) = 11; `wave
+    # kit`..`section watchdog` 389s, ceil(1.5 x 401 / 60) = 11. So the 19-minute cap
+    # stands. A five-row trial (`execution leg` through `execution slot` in one row,
+    # 743s, 5s under the rule's 748) ran that row at 771s of sections in run
+    # 47782353750, so `execution leg`, the section still growing, has a row of its own.
+    # Re-measure with each row's own runs.
     # job-index/job-total refuses a missing matrix row; new sections enter one range.
     # fail-fast off keeps a red row from cancelling another row's verdict.
     strategy:
       fail-fast: false
       matrix:
-        part: [0, 1, 2, 3]
+        part: [0, 1, 2, 3, 4, 5]
     timeout-minutes: 19
     env:
-      FLEET_WORKER_TEST_CUTS: unstick|codex workers|execution leg
+      FLEET_WORKER_TEST_CUTS: unstick|board|execution leg|prs (the supervision read)|wave kit
     steps:
       - uses: actions/checkout@v4
         with:
@@ -527,9 +537,17 @@ jobs:
         # here, `unstick`, took 207-240 s over ten runs (x1.5). 470 since ludics#955: on
         # ubuntu-26.04 `unstick` took 253-310 s over the 15 green runs, p90 308 s, x1.5, against
         # the old 360 (the next, `execution slot`, p90 264 s). That `unstick` is two sections since
-        # ludics#1439 (it reached 540 s on macOS); 470 stands.
+        # ludics#1439 (it reached 540 s on macOS). 510 since ludics#1616: over the runs measured
+        # above the slowest sections are `execution leg` (p90 340 s, max 345), `wave kit` (331)
+        # and `execution slot` (330), x1.5. What it names inside the cap is a hang inside a
+        # selected section (or the setup between two) at the measured start times: the last
+        # section of each row started by 555/521/540/12/84/373 s (p90, setup included), so a
+        # hang there is named by 1065 s, 75 s before the 1140. A hang after a row's last
+        # section, in the setup or the suite's exit cleanup, restarts the watchdog at that
+        # section's end (p90 633/587/649/352/415/401 s): rows 1 and 3-5 still name it inside
+        # the cap, but in rows 0 and 2 it can reach the cap first and be cancelled unnamed.
         env:
-          FLEET_WORKER_TEST_SECTION_TIMEOUT: 470
+          FLEET_WORKER_TEST_SECTION_TIMEOUT: 510
         run: issue-wave/scripts/test-fleet-worker.sh --shard "${{ strategy.job-index }}/${{ strategy.job-total }}"
 
   fleet-helpers:
