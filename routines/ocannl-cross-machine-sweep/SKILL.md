@@ -183,10 +183,14 @@ Read its last lines:
   `vmbus_sendpacket` refusals, which concurrency decides (`scripts/wake-lab-wsl.sh`'s header).
 - `wsl restart REFUSED on: <box>`: **another tool is using that box right now**, and the refusal
   names it — almost always another sweep that has not finished, or a `--hold` holder another session
-  left behind. Wait for it and run the wake command again; do **not** reach for `--force`, which is
-  for a holder that has demonstrably gone (a crashed run whose ssh is still orphaned), not for one
-  you are impatient with. If you wait, say in the report that the run started late and why. One
-  holder it can never name is this run's own: the command that prints this line took no locks.
+  left behind. If what it names is a `measurement` reservation (one that started after the registry
+  read at the top of this step), or it says the fleet's execution registry could not be read, apply
+  that registry rule instead: leave the box out and report it as measured, or report the failed read
+  and treat the box as measured. Otherwise wait for the holder, then run the wake command again for
+  the refused box alone (a box this run already holds stays in the holder list); do **not** reach
+  for `--force`, which is for a holder that has demonstrably gone (a crashed run whose ssh is still
+  orphaned), not for one you are impatient with. If you wait, say in the report that the run started
+  late and why.
 
 `~/bin/wake-lab.sh status` prints the per-box picture (router-active, reached OS, native Linux,
 `-lan`, `-win`, `-wsl`) if you need to say precisely what happened.
@@ -214,8 +218,12 @@ What a unit records when a box is busy:
 For WSL boxes, the retry budget is exactly one re-kick and one rerun. If the sweep records cuda,
 hip or multidev_cc as `skip (unreachable)` while `status` shows that box `win=UP`, the VM was up and
 vanished: run `~/bin/wake-lab.sh kick-wsl --hold <box>` once — **with `--hold`**, or the rerun runs
-an unheld VM that can die minutes in — then rerun the sweep once (reruns are incremental and cheap)
-and `~/bin/wake-lab.sh unhold <box>` when it finishes. If the rerun skips for `reserved by wake-lab
+an unheld VM that can die minutes in — and read its last lines as for the wake. Rerun the sweep
+once (reruns are incremental and cheap) only if it reports `wsl holder observed on <box>` for a
+holder this run owns, and `~/bin/wake-lab.sh unhold <box>` when it finishes. A `wsl HOLD FAILED`
+here is the same verdict as above (the `UNHELD` shape is the one this recovery can produce: do not
+rerun); a holder it reports as already running that this run did not start is another session's,
+so do not rerun into it or `unhold` it. If the rerun skips for `reserved by wake-lab
 --hold`, the ludics-lite#224 fix has regressed rather than the box being busy. If the unit still
 skips, report it as "woken but `-wsl` gone" (step 4 names this outcome) and do not kick or rerun
 again. For native Linux, inspect `os=` and `linux=` instead; a Windows boot or lost sshd cannot be
@@ -348,11 +356,13 @@ whether its holder was ended, its orphan cleaned up, or the box never answered:
   and how long the holder lived), treat that box's results as suspect, and do not call the run clean
   on the strength of green units. A box slept by hand or from Windows takes its holder with it, and
   this line is the only report of it.
-- **A box the release could not leave demonstrably free (exit 3)**: a holder survived both its
-  channel and a kill by pid, or the box never answered. That box needs a human, though the lane's
-  results are fine. On the "never answered" case, run `unhold` again once it is reachable and the
-  release finishes the job off the record it kept. Only an orphan the release reported it could
-  NOT end justifies `restart-wsl`, which is host-global and destroys every other session on the box.
+- **A box the release could not leave demonstrably free (exit 3, or under the exit 2 above)**: a
+  holder survived both its channel and a kill by pid, or contact with the box was lost. That box
+  needs a human; its lane's results are fine only if no `ANOMALY` line names the same box. After a
+  loss of contact, run `unhold` again once the box is reachable, and the release finishes the job
+  off the record it kept. Only a survivor the release confirmed (an orphan it reported it could NOT
+  end) justifies `restart-wsl`, which is host-global and destroys every other session on the box
+  (`scripts/wake-lab.sh`'s `unhold` comment states the exit precedence).
 
 Do the `unhold` before the retry budget's rerun too, or take the rerun's own `kick-wsl --hold` over
 the still-held box (it reuses a live holder rather than stacking a second one).
