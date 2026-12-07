@@ -820,7 +820,9 @@ wrong on old-format logs: `79fbceb8` went over a shard failing before or after a
 a legacy header pair; `e14aa935` went over a shard that reported none after shutdown output, and
 refused a startup banner and a PR fixing one of two shared failures; `0c0eb21e` went over a
 `--shard` run that passed before its process exited 1, and a record joined text written with no
-newline before it.
+newline before it; `a4b68d13` went over a `--shard` run that exited during discovery and
+`&&`-chained shards whose first exited 1 at shutdown: a merge log holding a run marker outside a
+closed `--all` run is now refused.
 
 ## Checking
 

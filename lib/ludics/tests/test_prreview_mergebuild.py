@@ -1664,8 +1664,7 @@ class BaseAlone(Repo):
         self.refused(
             [*self.shard_zero(added=True), f"Python shard 1/2: 3 modules, run {token}", *dead,
              f"run-python-tests.py: shard 1/2 failed (exit 1), run {token}", self.SUMMARY.format("148.2")],
-            "run-python-tests.py: unittest run <token> begins", "Fatal Python error: Aborted",
-            "run-python-tests.py: shard 1/2 failed (exit 1), run <token>", "Python shard 1/2: 3 modules, run <token>",
+            "run-python-tests.py: unittest run <token> begins",
         )
 
     def test_a_shard_that_dies_before_another_run_is_refused(self) -> None:
@@ -1675,7 +1674,7 @@ class BaseAlone(Repo):
         self.refused(
             [f"Python shard 0/2: 2 modules, run {token}", *dead, f"run-python-tests.py: shard 0/2 failed (exit 1), run {token}",
              *self.shard_one(), self.SUMMARY.format("148.2")],
-            "Fatal Python error: Aborted", "run-python-tests.py: shard 0/2 failed (exit 1), run <token>",
+            "run-python-tests.py: unittest run <token> begins",
         )
 
     def test_a_shard_failing_without_its_failing_test_is_refused(self) -> None:
@@ -1697,16 +1696,28 @@ class BaseAlone(Repo):
         merge = self.shard_zero(added=True)
         ends = next(at for at, line in enumerate(merge) if line.endswith(" ends: 1 failing"))
         merge[ends] = merge[ends].replace(" ends: 1 failing", " ends: 2 failing")
-        self.refused([*merge, *self.shard_one(), self.SUMMARY.format("148.2")], "A docstring the PR wrote. ... ok")
+        self.refused([*merge, *self.shard_one(), self.SUMMARY.format("148.2")],
+                     "run-python-tests.py: unittest run <token> begins", "run-python-tests.py: unittest run <token> ends: 2 failing")
 
-    def test_a_shard_run_alone_is_not_read(self) -> None:
-        """run-python-tests.py --shard prints no exit record, so its process can fail after a clean
-        report: the base fails test_shared, the merge's run passes and its process exits 1. Its
-        run is not read, and its lines compare literally."""
+    def test_a_run_no_all_shard_reported_is_refused(self) -> None:
+        """A run with no --all exit record is not read, and the merge's log holding one is refused:
+        run-python-tests.py --shard exits during discovery after its begin line, or shards chained
+        with && pass and one exits 1 at shutdown; every line of either is in the base's log."""
         report = ["Ran 2 tests in 0.412s", "", "FAILED (failures=1)"]
-        base = ["Python shard 0/6: 1 modules", *self.runner_run(report, [self.SHARED])]
-        merge = ["Python shard 0/6: 1 modules", *self.runner_run(["Ran 2 tests in 0.412s", "", "OK"], [])]
-        self.refused(merge, "run-python-tests.py: unittest run <token> ends: 0 failing", "OK", base=base)
+        base = ["", "Python shard 0/6: 1 modules", *self.runner_run(report, [self.SHARED])]
+        discovery = ["", "Python shard 0/6: 1 modules", "", self.runner_run([], [])[0]]
+        passing = ["Ran 1 test in 0.100s", "", "OK"]
+        chained = ["", "Python shard 0/2: 1 modules", *self.runner_run(passing, [])]
+        for case, merge, base_log in (
+            ("discovery", discovery, base),
+            ("chained", chained, [*chained[:2], *self.runner_run(passing, []), "", "Python shard 1/2: 1 modules",
+                                  *self.runner_run(report, [self.SHARED])]),
+        ):
+            with self.subTest(case=case):
+                out = self.refused(merge, "run-python-tests.py: unittest run <token> begins", base=base_log)
+                self.assertIn(f"not comparable: the merge's log holds {1 if case == 'discovery' else 2} unittest run"
+                              f" marker(s) outside a closed run of run-python-tests.py --all (Python runner reports), so a run's outcome was not read", out)
+                self.assertIn("no run-python-tests.py --all shard reported whole", out)
 
     def test_a_shard_header_outside_a_run_compares_literally(self) -> None:
         """No runner run, no mask: a header without its run's token compares as before #1536."""

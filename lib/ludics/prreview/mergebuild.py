@@ -385,22 +385,23 @@ are read for runs, in exactly these whole-line forms, ``<token>`` 16 lowercase h
 A run is read only when a shard header (below) names its token: only run-python-tests.py --all
 prints one, with the shard's failure line after the run, so a run with no exit record (a
 ``--modules`` or ``--shard`` invocation, whose process can fail after a clean report) is never
-read and its lines compare literally. A run closes only at the first begin or end line of its
-own token after its begin line, when
-that is an end line and exactly the ``<N>`` lines just above it are failing-test lines of that
-token and the line above those is not one. A closed run, begin to end, compares as its failing
-tests alone (``<KIND> <class> <id>``), counted, in a scope no literal line shares; nothing else
-in it is read: unittest's report and tracebacks, the ``--- <secs>s`` lines, whatever the tests
-print, and runs nested in it (another token). A run that does not close (the count does not
-match, the log ends or its token begins again first, the run died: the tests' watchdog exits 1
-and prints no end line) is no run: its lines compare as before, its markers with the token
-masked. A shard's two records name its run by token (run-python-tests.py prints them, outside
-the run) and are keyed by that run wherever they stand, so the tests' startup and shutdown
-output, which compares literally, does not move them:
+read, and a merge log holding one is refused (below). A run closes only at the first begin or end
+line of its own token after its begin line, when that is an end line and exactly the ``<N>`` lines
+just above it are failing-test lines of that token and the line above those is not one. A closed
+run, begin to end, compares as its failing tests alone (``<KIND> <class> <id>``), counted, in a
+scope no literal line shares; nothing else in it is read: unittest's report and tracebacks, the
+``--- <secs>s`` lines, whatever the tests print, and runs nested in it (another token). A run that
+does not close (the count does not match, the log ends or its token begins again first, the run
+died: the tests' watchdog exits 1 and prints no end line) is no run: its lines compare as before,
+its markers with the token masked. And when the merge's log holds any begin or end line outside a
+closed run (a run no shard header names, or one that did not close), the comparison refuses,
+override or not, naming them: that run's outcome was not read, and a process can fail after a clean
+report or before its first test. A shard's two records name its run by token (run-python-tests.py
+prints them, outside the run) and are keyed by that run wherever they stand, so the tests' startup
+and shutdown output, which compares literally, does not move them:
 
-* ``Python shard <i>/<n>: <M> modules, run <token>`` (``<n>`` with no leading zero) compares
-  with the token masked, and with
-  ``<M>`` masked too when a closed run of that token is in the log.
+* ``Python shard <i>/<n>: <M> modules, run <token>`` (``<n>`` with no leading zero) compares with
+  the token masked, and with ``<M>`` masked too when a closed run of that token is in the log.
 * ``run-python-tests.py: shard <i>/<n> failed (exit <status>), run <token>`` compares, when a
   closed run of that token is in the log, as one key per failing test of that run (shard,
   status and test), or as the one key "no failing test" when it named none; so each failing
@@ -410,14 +411,13 @@ output, which compares literally, does not move them:
 
 A header or failure line without ``, run <token>`` (a runner before #1536) is a literal line.
 
-The ``--all`` summary stays literal. The runner writes every one of these lines after a newline,
-so a record is read only as a whole line: text written with no newline before it stays a line
-of its own. A line after a closed run is never the detail line of a harness FAIL before it.
-The boundary: the identity is the test, its outcome
-and its exception's class, not the message, so the same test failing the same exception
-differently on both sides reads as the same failure, as a harness label does; the override's
-reason names it. A log with no closed run compares exactly as before #1536, and a run on one
-side only (a base before #1536) is a failing test the other lacks.
+The ``--all`` summary stays literal. The runner writes every one of these lines after a newline, so
+a record is read only as a whole line: text written with no newline before it stays a line of its
+own. A line after a closed run is never the detail line of a harness FAIL before it. The boundary:
+the identity is the test, its outcome and its exception's class, not the message, so the same test
+failing the same exception differently on both sides reads as the same failure, as a harness label
+does; the override's reason names it. A log with no closed run compares exactly as before #1536,
+and a run on one side only (a base before #1536) is a failing test the other lacks.
 
 Evidence on each side (#1382). An override names what it goes over, so a comparison needs
 something to compare on BOTH sides: each log must hold at least one nonblank line. When the merge
@@ -2132,6 +2132,9 @@ class _Runs:
         self.keys = keys  # indices into rest compared by these keys (any number), not as their lines
         self.failing = failing  # the closed runs' failing tests, counted
         self.closed = closed  # how many runs closed
+        # The run markers (begin and end lines) outside every closed run: a run no --all shard
+        # reported whole, whose outcome is not read (Python runner reports).
+        self.stray = [at for at, line in enumerate(rest) if _RUN_BEGINS.fullmatch(line) or _RUN_ENDS.fullmatch(line)]
 
     def key(self, at: int, line: str) -> tuple[tuple[str, str], ...]:
         keyed = self.keys.get(at)
@@ -2314,6 +2317,21 @@ def _against_base(
         # Python runner reports (module docstring): a closed unittest run is its failing-test lines.
         ours, base_runs = _runner_scopes(mine), _runner_scopes(theirs)
         mine, failing, runs = ours.rest, ours.failing, ours.closed
+        if ours.stray:
+            cli.say(
+                f"merge build {label}: {base_ref} alone FAILED (exit {base.status}) after {base.took}s, not comparable:"
+                f" the merge's log holds {len(ours.stray)} unittest run marker(s) outside a closed run of"
+                " run-python-tests.py --all (Python runner reports), so a run's outcome was not read"
+            )
+            for at in ours.stray[:NAMED_LINES]:
+                cli.say(f"  + {ours.key(at, mine[at])[0][1][:LINE_CHARS]}")
+            fail(
+                1, *plain,
+                "and it holds a unittest run that no run-python-tests.py --all shard reported whole (a direct",
+                "--shard or --modules run, or one that died), so whether its failure is the base's cannot be told.",
+                "Build through run-python-tests.py --all, push, and merge again"
+                + ("; --override goes over only a failure both builds show." if override else "."),
+            )
         if any(_FAILED_CHECK.fullmatch(line) for line in mine):
             missing = (
                 _failure_evidence(mine, ours) + failing - (_failure_evidence(base_runs.rest, base_runs) + base_runs.failing)
