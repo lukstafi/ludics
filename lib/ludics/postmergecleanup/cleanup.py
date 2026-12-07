@@ -377,7 +377,7 @@ class Cleanup:
             # status.showUntrackedFiles=no hides the file that tripped the gate (ludics#1480).
             fail(
                 "session worktree is dirty; commit or remove its changes before cleanup. run: "
-                f"git -C {q(self.session)} status --untracked-files=normal"
+                f"git -C {q(show(self.session))} status --untracked-files=normal"
             )
         if ignored:
             fail(
