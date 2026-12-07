@@ -599,6 +599,14 @@ class Rerun(unittest.TestCase):
         self.assertIn("`gh run cancel 101 --repo o/r` was refused at the gateway (gh: HTTP 502: Bad Gateway) and is"
                       " not resent", err)
 
+    def test_after_a_merge_a_run_named_twice_is_sent_one_cancel(self) -> None:
+        """A run id named twice (a paginated read that listed it twice) is judged once and sent at
+        most one cancel: a 502 on it ends that run, never a second send."""
+        gh = Gh(writes={"101": proc.Completed(1, "", "gh: HTTP 502: Bad Gateway")})
+        sent, _, err, asked = cancel_merged_with(gh, [("101", "1"), ("101", "1")], attempts=3)
+        self.assertEqual((sent, gh.sent(), asked), (0, [["run", "cancel", "101", "--repo", "o/r"]], ["101"]))
+        self.assertEqual(err.count("was refused at the gateway"), 1)
+
     def test_after_a_merge_the_quota_on_a_jobs_read_ends_the_cleanup(self) -> None:
         """(e) through GhSession and the real gate: GitHub's 429 on the first run's jobs read ends it,
         and the later released run has its jobs never read and is never cancelled."""

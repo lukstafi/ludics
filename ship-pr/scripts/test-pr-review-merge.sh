@@ -130,6 +130,7 @@ RUN_JOBS=""                            # nonempty = every run's jobs, as the fee
 # cancel after a landing (its re-read by id and its jobs read).
 HEAD_RUNS_AFTER_MERGE=""
 RUN_JOBS_AFTER_MERGE=""
+RUNNER_WRITE_GATEWAY=""                # nonempty = a run cancel or rerun of that run id gets a 502
 STATE_FAIL=""                          # nonempty = the merged-state read after the call does not answer
 MERGED_PROBE_FAIL=""                   # nonempty = a refused resend's `.merged` probe gets a 503
 DISABLE_AUTO_FAIL=""                   # nonempty = `pr merge --disable-auto` is refused
@@ -753,6 +754,10 @@ gh() {
     ;;
   "run cancel" | "run rerun")
     printf 'CALL %s\n' "$*" >>"$CALLS_FILE"
+    if [ -n "$RUNNER_WRITE_GATEWAY" ] && [ "${3:-}" = "$RUNNER_WRITE_GATEWAY" ]; then
+      echo "HTTP 502: Bad Gateway" >&2
+      return 1
+    fi
     if [ "$2" = "$RUNNER_WRITE_FAILS" ]; then
       echo "HTTP 403: Resource not accessible by integration" >&2
       return 1
@@ -882,6 +887,7 @@ reset() {
   RUN_JOBS=""
   HEAD_RUNS_AFTER_MERGE=""
   RUN_JOBS_AFTER_MERGE=""
+  RUNNER_WRITE_GATEWAY=""
   STATE_FAIL=""
   MERGED_PROBE_FAIL=""
   DISABLE_AUTO_FAIL=""
@@ -3458,6 +3464,21 @@ test_a_merge_cancels_the_runs_its_gate_released_alone() {
   assert_eq "$MERGE_RC" 0 "a merge over the unread signal lands ($MERGE_OUTPUT)"
   assert_not_contains "$MERGE_CALLS" "CALL run cancel" "and the run the gate held is not cancelled, green as its job now is"
   assert_not_contains "$MERGE_STDOUT" "after the merge" "nor read again"
+  reset
+  retune API_ATTEMPTS=3
+  HEAD_RUNS=$(head_runs "$(moot_run 100 1 pull_request head-sha)" "$(moot_run 100 1 pull_request head-sha)")
+  RUN_JOBS='{"jobs":['"$built,$advisory"']}'
+  RUNNER_WRITE_GATEWAY=100
+  run_merge
+  assert_eq "$MERGE_RC" 0 "a run the read listed twice merges as once ($MERGE_OUTPUT)"
+  assert_eq "$(grep -c '^CALL run cancel 100 ' <<<"$MERGE_CALLS")" 1 "and gets one cancel, a 502 on it no second ($MERGE_CALLS)"
+  assert_contains "$MERGE_STDERR" "was refused at the gateway" "the refusal is said"
+  reset
+  HEAD_RUNS=$(head_runs "$(moot_run 100 1 pull_request head-sha)" "$(jq -c '.run_attempt = 2' <<<"$(moot_run 100 1 pull_request head-sha)")")
+  RUN_JOBS='{"jobs":['"$built,$advisory"']}'
+  run_merge
+  assert_eq "$MERGE_RC" 0 "a run whose rows disagree merges ($MERGE_OUTPUT)"
+  assert_not_contains "$MERGE_CALLS" "CALL run cancel" "but is never cancelled: its rows disagree on the attempt"
 }
 
 # #1065: a flaky red job used to sit until someone hand-rolled a `gh run view` poll for the run to

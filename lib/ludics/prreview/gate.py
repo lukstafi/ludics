@@ -342,10 +342,12 @@ class Gate:
     # How the last failed ``build_checks`` or ``read_runs`` failed, for ``_unread``.
     read_failure: Unread = "unanswered"
     _round_runs: list[HeadRun] | None = None
-    # The runs the LAST round released for the PR (#873), as (head, run id, attempt): a
-    # ``pull_request`` run in flight that ``run_inflight_hold`` let go, whose ``pull_requests`` named
-    # this PR and no other at that read. ``merge`` cancels those once landed (rerun.py's AFTER A
-    # MERGE) and nothing else; a round that judged no run in flight leaves it empty.
+    # The runs the LAST round released for the PR (#873), as (head, run id, attempt), one entry per
+    # run id: a ``pull_request`` run in flight that ``run_inflight_hold`` let go, whose
+    # ``pull_requests`` named this PR and no other at that read -- by every row listing the id, an id
+    # whose rows disagree on event, attempt or PRs being left out. ``merge`` cancels those once
+    # landed (rerun.py's AFTER A MERGE) and nothing else; a round that judged no run in flight
+    # leaves it empty.
     released_runs: list[tuple[str, str, str]] = field(default_factory=lambda: list[tuple[str, str, str]]())
     # The round's run read as ``read_runs`` returned it, so the check fold's workflow lookup and
     # ``run_signal`` ask the API once a round.
@@ -970,7 +972,9 @@ class Gate:
         # by nothing.
         inflight = released = 0
         holds = superseded = ""
-        by_id = {r.rid: r for r in self._round_runs or []}
+        by_id: dict[str, list[HeadRun]] = {}
+        for head_run in self._round_runs or []:
+            by_id.setdefault(head_run.rid, []).append(head_run)
         for run in inflight_runs:
             rid, rsuite, rname, later = run.rid, run.suite, run.name, run.later
             jobs = self.run_jobs(rid)
@@ -985,12 +989,15 @@ class Gate:
             hold = self._inflight_hold(jobs, rsuite)
             if hold is None:
                 released += 1
-                head_run = by_id.get(rid)
-                # Positive association (#873): this PR named alone, at a readable attempt.
-                if (head_run is not None and head_run.event == "pull_request" and is_digits(head_run.attempt)
-                        and int(head_run.attempt) > 0 and is_digits(head_run.prs) and is_digits(pr)
-                        and int(head_run.prs) == int(pr)):
-                    self.released_runs.append((sha, rid, head_run.attempt))
+                # Positive association (#873): this PR named alone, at a readable attempt, by every
+                # row of the run read that lists the id (a paginated read can list a run twice), and
+                # one entry per id.
+                seen = {(r.event, r.attempt, r.prs) for r in by_id.get(rid, [])}
+                if len(seen) == 1 and rid not in {r for _, r, _ in self.released_runs}:
+                    event, attempt, prs = next(iter(seen))
+                    if (event == "pull_request" and is_digits(attempt) and int(attempt) > 0 and is_digits(prs)
+                            and is_digits(pr) and int(prs) == int(pr)):
+                        self.released_runs.append((sha, rid, attempt))
             else:
                 inflight += 1
                 holds += f"  held     workflow run {rid} ({shlex.quote(rname)}): {hold}\n"
