@@ -19,8 +19,10 @@ to `@@MAIN@@`.
 - Rebase onto `origin/@@MAIN@@` before opening (siblings are landing all day). After opening,
   rebase only for a conflict, when `watch` or `merge` reports `CONFLICTS`, before that round's
   fixes (ship-pr's *Monitor*); never just before a confirm: `merge` builds the merge commit itself
-  (ship-pr's *How stale the base has grown*). Sibling workers edit nearby files (your task section
-  names them); expect it.
+  (ship-pr's *How stale the base has grown*). A rebase of a branch already pushed (for a leg before
+  opening, or on `CONFLICTS` after) goes up as `git push --force-with-lease origin @@BR@@`: your own
+  branch only, never `--force`, `-f` or a `+` refspec. Sibling workers edit nearby files (your task
+  section names them); expect it.
 - **Which green counts.** Every run the project and task sections ask for before a push runs on the
   head you open, with one exception: a green on the pre-rebase head carries to the rebased head
   when neither `git diff --name-only --no-renames <the SHA it ran at> HEAD` nor `git diff
