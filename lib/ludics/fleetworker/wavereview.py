@@ -51,9 +51,11 @@ WHAT IT DOES, in this order:
    gemini or codex reviewer (read here for a claude reviewer too), so a line the base lowered after
    the fork is not quoted, and neither is a line the PR lowers or leaves. What it reads is the two
    revisions' register text by ``ceilings.ENTRY`` (``ceiling_raises``'s header): not whether the
-   raise was justified, which is the reviewer's to weigh, and no register at another path. A
-   register at the head that git cannot list or show refuses the review (exit 4), so a raise is
-   never dropped unread; a head without one adds nothing.
+   raise was justified, which is the reviewer's to weigh, and no register at another path. Paths
+   are looked up literally. A register or quoted file that git cannot list or show refuses the
+   review (exit 4), and one that is no regular file (a symbolic link) refuses it too (exit 1), so a
+   raise is never dropped unread; a head without a register adds nothing. A path that spells a
+   placeholder (``@@NAME@@``) is refused by the render, as any value carrying one is.
 7. The reviewer, headless, the prompt on its stdin (``reviewer_call``). Its final message is the
    review. READ-ONLY is enforced by the CLI, not only the prompt's word, in one of two forms:
 
@@ -800,14 +802,20 @@ def codex_context(cfg: Config, call: Call) -> Generator[None]:
 
 
 def at_rev(call: Call, rev: str, path: str) -> str | None:
-    """``path``'s text at ``rev`` in the checkout, None when the tree has no such entry; a listing
-    or a read git does not answer refuses (exit 4)."""
-    listed = git(call, "ls-tree", "--name-only", rev, "--", path)
+    """``path``'s text at ``rev`` in the checkout, the path read literally (no pathspec magic), None
+    when the tree has no such entry. A listing or a read git does not answer refuses (exit 4), and
+    so does an entry that is no regular file (a symbolic link's blob is its target's name, not the
+    text check-prompts reads through it), exit 1."""
+    listed = git(call, "--literal-pathspecs", "ls-tree", "-z", rev, "--", path)
     if listed.rc != 0:
         raise call.refused(f"{path} could not be listed at {rev[:12]} in {call.wave.checkout}"
                            f" ({listed.stderr.strip()[-200:]}); nothing reviewed", 4)
-    if not listed.stdout.strip():
+    if not listed.stdout:
         return None
+    mode = listed.stdout.split(" ", 1)[0]
+    if mode not in ("100644", "100755"):
+        raise call.refused(f"{path} is no regular file at {rev[:12]} (mode {mode}): the ceilings part reads"
+                           " regular files only; nothing reviewed")
     shown = git(call, "show", f"{rev}:{path}")
     if shown.rc != 0:
         raise call.refused(f"{path} could not be read at {rev[:12]} in {call.wave.checkout}"

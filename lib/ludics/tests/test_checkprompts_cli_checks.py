@@ -2045,6 +2045,15 @@ class CeilingsTest(Case):
                    "check-prompts: ' alpha/references/notes.md': a prompt file whose path opens with a blank")
         self.lacks("...and no register is printed", "alpha/SKILL.md", result)
 
+    # Local review: a register there but unreadable is refused, not regenerated without its header.
+    def test_the_register_at_size_refuses_an_unreadable_register(self) -> None:
+        os.remove(os.path.join(self.root, CEILINGS))
+        os.makedirs(os.path.join(self.root, CEILINGS))
+        result = run(CP, "--ceilings", self.root)
+        self.check("a directory at the register's path is refused", 1, result,
+                   f"check-prompts: '{CEILINGS}': is not a regular file that can be read")
+        self.lacks("...and no register is printed", "alpha/SKILL.md", result)
+
     def test_the_register_at_size_usage(self) -> None:
         for argv in (("--ceilings", self.root, self.root), ("--ceilings", "-x")):
             with self.subTest(argv=argv):

@@ -32,7 +32,8 @@ entry (its comment and blank lines) verbatim, then one ``<words> <path>`` line p
 ``PATTERNS`` order, each pattern's matches byte-sorted: the order this register was made in. A
 line over its file's ceiling today prints the file's size, a raise for the diff to show (and the
 review checkpoint to quote, ``ceiling_raises`` below). A path no register line could spell, or a
-file that cannot be read, is refused by name with exit 1. Every entry and comment line after the
+file that cannot be read, is refused by name with exit 1, and so is a register that exists and is
+no regular file that can be read (its header would be lost). Every entry and comment line after the
 first entry is dropped: the printed lines replace them.
 
 THE RAISES (``ceiling_raises``, read by the review checkpoint, ``fleetworker/wavereview.py``):
@@ -103,6 +104,8 @@ def prompt_files(tree: Tree) -> list[str]:
 def register_at_size(tree: Tree) -> tuple[list[str], list[str]]:
     """The header's THE REGISTER AT SIZE: the lines to print and the refusals, byte strings."""
     text = tree.read(CEILINGS) if tree.is_file(CEILINGS) else None
+    if text is None and os.path.lexists(tree.path(CEILINGS)):
+        return [], [f"'{CEILINGS}': is not a regular file that can be read, so its header cannot be kept"]
     lines: list[str] = []
     for line in records(text or ""):
         if not SKIPPED.fullmatch(line):

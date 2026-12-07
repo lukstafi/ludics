@@ -3459,6 +3459,33 @@ class Review(WaveDirCase):
         self.assertIn(f"{self.REGISTER} could not be read at {head[:12]}", out)
         self.assertEqual(prompt, "")
 
+    # Local review: a path is looked up literally (a leading `:` is no pathspec magic), and a
+    # symbolic link, whose blob is its target's name, refuses rather than reads as the register.
+    @unittest.skipIf(os.name == "nt", "a Windows file name cannot hold a colon")
+    def test_a_path_is_read_literally(self) -> None:
+        fork, base, _ = self.ceilings_history()
+        git("-C", os.path.join(self.dir, "repo"), "checkout", "-q", "-b", "colon", fork)
+        head = self.commit_files("a colon path", {
+            ":x/SKILL.md": "one two\n",
+            self.REGISTER: "# ceilings\n100 a/SKILL.md\n200 b/SKILL.md\n300 c/SKILL.md\n9 :x/SKILL.md\n"})
+        rc, out, err, prompt = self.ceilings_review(base, head)
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("- `:x/SKILL.md`: a new line at 9; 2 words at the head\n", prompt)
+
+    @unittest.skipIf(os.name == "nt", "a symbolic link here needs privileges")
+    def test_a_register_that_is_a_link_refuses_the_review(self) -> None:
+        fork, base, _ = self.ceilings_history()
+        repo = os.path.join(self.dir, "repo")
+        git("-C", repo, "checkout", "-q", "-b", "link", fork)
+        self.commit_files("the real register elsewhere", {"scripts/real.txt": "# ceilings\n999 a/SKILL.md\n"})
+        os.remove(os.path.join(repo, self.REGISTER))
+        os.symlink("real.txt", os.path.join(repo, self.REGISTER))
+        head = self.commit_files("the register a link", {})
+        rc, out, err, prompt = self.ceilings_review(base, head)
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn(f"{self.REGISTER} is no regular file at {head[:12]} (mode 120000)", out)
+        self.assertEqual(prompt, "")
+
 
 HEADINGS = ("## Who you are and where you work", "## Startup (first thing, before reading the issue)", "## The task",
             "## Running tests", "## Requests: anything beyond your standing reservations",
