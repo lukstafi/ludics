@@ -6,14 +6,16 @@
 # What it pins:
 #   - which boxes a bare run looks at: exactly those with an idle_sleep_after_of row, and a named
 #     box without one is reported and left alone;
-#   - the quiet clock: the first quiet run starts it, a run inside the period leaves it, a run past
-#     the period sleeps the box and clears it, an unparsable state file restarts it;
-#   - every busy signal restarts the clock and sleeps nothing: each status field off its quiet
-#     value (a `?` included), another live user session, a load over the bound, an unanswered
-#     probe, an endpoint row with no linux alias -- with the probe's own session, a closing one and
-#     non-user classes as the controls that are not counted;
+#   - the quiet clock: the first quiet run starts it, runs inside the period keep it, a run past
+#     the period sleeps the box and clears it, an unparsable or old one-value state file restarts
+#     it, and two runs further apart than the gap bound restart it rather than counting the gap;
+#   - every busy signal clears the clock and sleeps nothing: each status field off its quiet value
+#     (a `?` included), another live user session, a load over the bound, an unanswered probe, a
+#     probe past its deadline, a failed session listing, a session whose class does not read, an
+#     endpoint row with no linux alias -- with the probe's own session, a closing one and non-user
+#     classes as the controls that are not counted;
 #   - a box not up on native Linux is left alone and its clock cleared;
-#   - a sleep wake-lab refuses restarts the clock; --dry-run never sleeps;
+#   - a sleep wake-lab refuses clears the clock; --dry-run never sleeps;
 #   - the usage exits: no site file, a site file without idle_sleep_after_of, an unknown option.
 set -u
 {
@@ -57,18 +59,22 @@ case "$1" in
   *) exit 2 ;;
 esac
 FAKE
-# The fake ssh: FAKE_SSH_DOWN=1 answers nothing; otherwise the probe text runs here, its
-# /proc/loadavg read from $FAKE_LOADAVG and its loginctl the fake below.
+# The fake ssh: FAKE_SSH_DOWN=1 answers nothing, FAKE_SSH_HANG=1 never returns; otherwise the
+# probe text runs here, its /proc/loadavg read from $FAKE_LOADAVG and its loginctl the fake below.
 cat >"$tmp/bin/ssh" <<'SSH'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"$FAKE_SSH_CALLS"
 [ "${FAKE_SSH_DOWN:-0}" = 1 ] && exit 255
+[ "${FAKE_SSH_HANG:-0}" = 1 ] && exec sleep 30
 cmd=${*: -1}
 XDG_SESSION_ID=${FAKE_OWN_SESSION:-7} bash -c "${cmd//\/proc\/loadavg/$FAKE_LOADAVG}"
 SSH
-# The fake loginctl: FAKE_SESSIONS holds "id:class:state" words.
+# The fake loginctl: FAKE_SESSIONS holds "id:class:state" words; FAKE_LOGINCTL_FAIL=list fails the
+# listing, =class every Class query.
 cat >"$tmp/bin/loginctl" <<'LOGINCTL'
 #!/usr/bin/env bash
+[ "${FAKE_LOGINCTL_FAIL:-}" = list ] && [ "$1" = list-sessions ] && exit 1
+[ "${FAKE_LOGINCTL_FAIL:-}" = class ] && [ "${4:-}" = Class ] && exit 1
 case "$1" in
   list-sessions) for s in $FAKE_SESSIONS; do printf '%5s 1000 lukstafi - 1 user - no -\n' "${s%%:*}"; done ;;
   show-session)
@@ -96,7 +102,7 @@ run() {
   : >"$FAKE_CALLS"; : >"$FAKE_SSH_CALLS"
   out=$(env PATH="$tmp/bin:$PATH" WAKE_LAB_HOSTS="$tmp/hosts.sh" WAKE_LAB_IDLE_STATE="$state" \
     WAKE_LAB_IDLE_WAKE_LAB="$tmp/wake-lab.sh" FAKE_STATUS="$QUIET_STATUS" FAKE_SESSIONS="$BASE_SESSIONS" \
-    WAKE_LAB_IDLE_NOW="$T0" ${envs[@]+"${envs[@]}"} bash "$IDLE" "$@" 2>&1)
+    WAKE_LAB_IDLE_NOW="$T0" WAKE_LAB_IDLE_PROBE_CAP=2 ${envs[@]+"${envs[@]}"} bash "$IDLE" "$@" 2>&1)
   rc=$?
 }
 slept() { grep -qx 'sleep rog' "$FAKE_CALLS"; }
@@ -105,28 +111,38 @@ clock() { cat "$state/rog" 2>/dev/null; }
 # --- the quiet clock ---
 rm -rf "$state"
 run --
-[ "$rc" -eq 0 ] && contains "$out" 'rog: quiet; clock started, sleeps after 1800s' && [ "$(clock)" = "$T0" ] && ! slept \
+[ "$rc" -eq 0 ] && contains "$out" 'rog: quiet; clock started, sleeps after 1800s' && [ "$(clock)" = "$T0 $T0" ] && ! slept \
   && ok "a first quiet run starts the clock and sleeps nothing" || ko "first quiet run: rc=$rc clock=$(clock) -- $out"
 grep -q '^status rog$' "$FAKE_CALLS" && ! grep -q 'minix' "$FAKE_CALLS" \
   && ok "...looking only at the box with an idle_sleep_after_of row" || ko "a bare run asked: $(cat "$FAKE_CALLS")"
-run WAKE_LAB_IDLE_NOW=$((T0 + 1799)) --
-contains "$out" 'rog: quiet for 1799s of 1800s' && [ "$(clock)" = "$T0" ] && ! slept \
-  && ok "a quiet run inside the period leaves the clock and sleeps nothing" || ko "inside the period: $out"
+run WAKE_LAB_IDLE_NOW=$((T0 + 600)) --
+run WAKE_LAB_IDLE_NOW=$((T0 + 1200)) --
+contains "$out" 'rog: quiet for 1200s of 1800s' && [ "$(clock)" = "$T0 $((T0 + 1200))" ] && ! slept \
+  && ok "quiet runs inside the period keep the start and record the last look" || ko "inside the period: clock=$(clock) -- $out"
 run WAKE_LAB_IDLE_NOW=$((T0 + 1800)) --
 contains "$out" 'rog: quiet for 1800s; put to sleep (wake-lab.sh sleep rog)' && slept && [ ! -e "$state/rog" ] \
   && ok "a quiet run at the period's end sleeps the box and clears its clock" || ko "at the period's end: $out"
-printf 'garbage\n' >"$state/rog"
-run WAKE_LAB_IDLE_NOW=$((T0 + 5000)) --
-contains "$out" 'clock started' && [ "$(clock)" = "$((T0 + 5000))" ] && ! slept \
-  && ok "an unparsable state file restarts the clock rather than sleeping" || ko "garbage state: $out"
+printf '%s %s\n' "$T0" "$T0" >"$state/rog"
+run WAKE_LAB_IDLE_NOW=$((T0 + 1501)) --
+contains "$out" 'the last look was 1501s ago; clock restarted' && [ "$(clock)" = "$((T0 + 1501)) $((T0 + 1501))" ] && ! slept \
+  && ok "two runs further apart than the gap bound restart the clock" || ko "gap: clock=$(clock) -- $out"
+printf '%s %s\n' "$T0" "$((T0 + 1300))" >"$state/rog"
+run WAKE_LAB_IDLE_NOW=$((T0 + 2800)) --
+slept && ok "control: a gap at the bound still counts, and the period ends" || ko "gap at the bound: $out"
+for bad in garbage "$T0"; do
+  printf '%s\n' "$bad" >"$state/rog"
+  run WAKE_LAB_IDLE_NOW=$((T0 + 5000)) --
+  contains "$out" 'clock started' && [ "$(clock)" = "$((T0 + 5000)) $((T0 + 5000))" ] && ! slept \
+    && ok "a state file reading '$bad' restarts the clock rather than sleeping" || ko "state '$bad': $out"
+done
 
 # --- busy signals: each restarts the clock and sleeps nothing ---
 busy_case() { # busy_case <label> <expected text> [env assignments...]
   local label=$1 want=$2
   shift 2
-  printf '%s\n' "$T0" >"$state/rog"
-  run WAKE_LAB_IDLE_NOW=$((T0 + 9999)) "$@" --
-  if contains "$out" "rog: busy ($want" && [ "$(clock)" = "$((T0 + 9999))" ] && ! slept; then
+  printf '%s %s\n' "$T0" "$((T0 + 9000))" >"$state/rog"
+  run WAKE_LAB_IDLE_NOW=$((T0 + 9500)) "$@" --
+  if contains "$out" "rog: busy ($want" && [ ! -e "$state/rog" ] && ! slept; then
     ok "busy: $label"
   else
     ko "busy: $label -- clock=$(clock) slept=$(slept && echo yes || echo no) -- $out"
@@ -145,11 +161,14 @@ printf '0.05 2.50 0.12 1/700 4242\n' >"$tmp/loadavg-high"
 busy_case "a 5-minute load over the bound" "load 2.50 over 1.0" "FAKE_LOADAVG=$tmp/loadavg-high"
 busy_case "an unanswered probe" "probe over rog-nv-linux unanswered or unreadable" FAKE_SSH_DOWN=1
 busy_case "no linux alias on the endpoint row" "no linux alias on its endpoint-map row" FAKE_NO_ALIAS=1
+busy_case "a probe past its deadline" "probe over rog-nv-linux unanswered or unreadable" FAKE_SSH_HANG=1
+busy_case "a failed session listing" "probe over rog-nv-linux unanswered or unreadable" FAKE_LOGINCTL_FAIL=list
+busy_case "sessions whose class does not read" "4 other user session(s)" FAKE_LOGINCTL_FAIL=class
 # Controls: the probe's own session, a closing one, manager and greeter classes are not counted
 # (BASE_SESSIONS holds all four, and every quiet case above ran with it), and a load at the bound
 # is quiet.
 printf '0.05 1.00 0.12 1/700 4242\n' >"$tmp/loadavg-edge"
-printf '%s\n' "$T0" >"$state/rog"
+printf '%s %s\n' "$T0" "$T0" >"$state/rog"
 run WAKE_LAB_IDLE_NOW=$((T0 + 60)) FAKE_LOADAVG="$tmp/loadavg-edge" --
 contains "$out" 'rog: quiet for 60s' && ok "control: a load exactly at the bound is quiet" || ko "load at the bound: $out"
 grep -q 'rog-nv-linux' "$FAKE_SSH_CALLS" && ok "control: the probe goes to the box's linux alias" \
@@ -157,21 +176,21 @@ grep -q 'rog-nv-linux' "$FAKE_SSH_CALLS" && ok "control: the probe goes to the b
 
 # --- not up on native Linux ---
 for s in 'router-active=0  os=--  linux=--' 'router-active=1  os=windows  linux=--  win=UP' 'router-active=0  os=wsl  linux=--  wsl=UP'; do
-  printf '%s\n' "$T0" >"$state/rog"
+  printf '%s %s\n' "$T0" "$T0" >"$state/rog"
   run "FAKE_STATUS=$s" --
   contains "$out" 'rog: not up on native Linux' && [ ! -e "$state/rog" ] && ! slept && [ ! -s "$FAKE_SSH_CALLS" ] \
     && ok "not up on native Linux ($s): left alone, clock cleared, no probe" || ko "not up ($s): $out"
 done
 
 # --- the sleep's own outcome, and --dry-run ---
-printf '%s\n' "$T0" >"$state/rog"
+printf '%s %s\n' "$T0" "$((T0 + 3500))" >"$state/rog"
 run WAKE_LAB_IDLE_NOW=$((T0 + 4000)) FAKE_SLEEP_RC=1 --
-contains "$out" 'wake-lab.sh sleep rog exited 1: sleep REFUSED on rog by a block inhibitor; quiet clock restarted' \
-  && [ "$(clock)" = "$((T0 + 4000))" ] && [ "$rc" -eq 0 ] \
-  && ok "a refused sleep is reported and restarts the clock" || ko "refused sleep: rc=$rc -- $out"
-printf '%s\n' "$T0" >"$state/rog"
+contains "$out" 'wake-lab.sh sleep rog exited 1: sleep REFUSED on rog by a block inhibitor; quiet clock cleared' \
+  && [ ! -e "$state/rog" ] && [ "$rc" -eq 0 ] \
+  && ok "a refused sleep is reported and clears the clock" || ko "refused sleep: rc=$rc -- $out"
+printf '%s %s\n' "$T0" "$((T0 + 3500))" >"$state/rog"
 run WAKE_LAB_IDLE_NOW=$((T0 + 4000)) -- --dry-run
-contains "$out" 'would run: wake-lab.sh sleep rog (dry run)' && ! slept && [ "$(clock)" = "$T0" ] \
+contains "$out" 'would run: wake-lab.sh sleep rog (dry run)' && ! slept && [ "$(clock)" = "$T0 $((T0 + 4000))" ] \
   && ok "--dry-run says what it would do and sleeps nothing" || ko "dry run: $out"
 
 # --- named boxes and the site file ---

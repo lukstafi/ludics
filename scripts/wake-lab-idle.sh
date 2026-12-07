@@ -18,20 +18,24 @@
 # anything else -- an unread field, a `?`, an unanswered probe -- counts as busy:
 #   - its `wake-lab.sh status` line carries exactly os=linux, linux=UP, sleep-blocks=0,
 #     lane-lock=free, hold-lock=free and reservations=0;
-#   - a probe over its linux ssh alias (from `wake-lab.sh endpoint-map --roles`) answers, and
-#     reports no other logind session of class `user` that is not closing (a desktop login, another
-#     ssh session; the probe's own session is excluded) and a 5-minute load average at most
-#     WAKE_LAB_IDLE_LOAD_MAX (default 1.0).
-# A box not up on native Linux (asleep, off, booted into Windows, a macOS box) is left alone and its
-# clock cleared, so the next wake starts a full period. The clock is only read at each run: work
-# that starts and ends between two runs, and leaves the load average under the bound, is not seen.
+#   - a probe over its linux ssh alias (from `wake-lab.sh endpoint-map --roles`) answers within
+#     PROBE_CAP seconds, and reports no other logind session of class `user` that is not closing (a
+#     desktop login, another ssh session; the probe's own session is excluded; a session whose
+#     class or state cannot be read counts) and a 5-minute load average at most
+#     WAKE_LAB_IDLE_LOAD_MAX (default 1.0). A failed session listing fails the probe.
+# The quiet period is counted from the first quiet run, and a busy run clears it. A box not up on
+# native Linux (asleep, off, booted into Windows, a macOS box) is left alone and its clock cleared,
+# so the next wake starts a full period. Runs are samples: work that starts and ends between two
+# of them, leaving the load average under the bound, is not seen. Two runs further apart than
+# WAKE_LAB_IDLE_MAX_GAP seconds (default 1500, for runs every 600) restart the clock, so a
+# stretch nobody looked at -- the driving machine asleep or off -- never counts as quiet.
 #
 # State: one file per box under WAKE_LAB_IDLE_STATE (default ~/.local/state/wake-lab/idle), holding
-# the epoch second the box was last seen busy or first seen quiet. A file that does not parse
-# restarts the clock.
+# two epoch seconds: when the box was first seen quiet, and when it was last seen quiet. A file that
+# does not parse restarts the clock.
 #
 # Exit status: 0 every box was handled (a refused or failed sleep included: it is reported and the
-# clock restarted); 2 usage, or no site file / no idle_sleep_after_of in it.
+# clock cleared); 2 usage, or no site file / no idle_sleep_after_of in it.
 #
 # Install (the machine that runs wake-lab.sh; launchd's PATH lacks Homebrew, so give it one):
 #   a LaunchAgent running `/bin/bash <checkout>/scripts/wake-lab-idle.sh` with StartInterval 600,
@@ -44,6 +48,8 @@ WAKE_LAB=${WAKE_LAB_IDLE_WAKE_LAB:-$here/wake-lab.sh}
 HOSTS_FILE=${WAKE_LAB_HOSTS:-$HOME/.config/wake-lab/hosts.sh}
 STATE_DIR=${WAKE_LAB_IDLE_STATE:-$HOME/.local/state/wake-lab/idle}
 LOAD_MAX=${WAKE_LAB_IDLE_LOAD_MAX:-1.0}
+MAX_GAP=${WAKE_LAB_IDLE_MAX_GAP:-1500}
+PROBE_CAP=${WAKE_LAB_IDLE_PROBE_CAP:-30}
 NOW=${WAKE_LAB_IDLE_NOW:-$(date +%s)}
 
 usage() { sed -n '2,/^set -u$/{/^set -u$/d;s/^# \{0,1\}//;p;}' "$0"; }
@@ -76,16 +82,21 @@ fi
 
 mkdir -p "$STATE_DIR" || { echo "wake-lab-idle.sh: cannot create $STATE_DIR" >&2; exit 2; }
 
-stamp() { # stamp <box>: the box's clock starts now
-  printf '%s\n' "$NOW" >"$STATE_DIR/$1.tmp" && mv -f "$STATE_DIR/$1.tmp" "$STATE_DIR/$1"
+record() { # record <box> <first quiet> <last quiet>
+  printf '%s %s\n' "$2" "$3" >"$STATE_DIR/$1.tmp" && mv -f "$STATE_DIR/$1.tmp" "$STATE_DIR/$1"
 }
 
 # The probe run on the box itself: other live user sessions, and the 5-minute load average.
+# A failed listing prints nothing the caller accepts; a session whose class or state does not read
+# is counted, as a user session would be.
 PROBE='own=${XDG_SESSION_ID:-}; n=0
-for id in $(loginctl list-sessions --no-legend 2>/dev/null | awk "{print \$1}"); do
+ids=$(loginctl list-sessions --no-legend 2>/dev/null) || exit 1
+for id in $(printf "%s\n" "$ids" | awk "{print \$1}"); do
   [ "$id" = "$own" ] && continue
-  [ "$(loginctl show-session "$id" -p Class --value 2>/dev/null)" = user ] || continue
-  [ "$(loginctl show-session "$id" -p State --value 2>/dev/null)" = closing ] && continue
+  class=$(loginctl show-session "$id" -p Class --value 2>/dev/null) || { n=$((n + 1)); continue; }
+  [ "$class" = user ] || continue
+  state=$(loginctl show-session "$id" -p State --value 2>/dev/null) || { n=$((n + 1)); continue; }
+  [ "$state" = closing ] && continue
   n=$((n + 1))
 done
 printf "IDLE_PROBE load5=%s sessions=%s\n" "$(cut -d" " -f2 /proc/loadavg)" "$n"'
@@ -108,7 +119,10 @@ busy_reason() {
   alias=$("$WAKE_LAB" endpoint-map --roles 2>/dev/null |
     awk -v b="$box" '$1 == b { for (i = 2; i <= NF; i++) if ($i ~ /^linux=/) { sub(/^linux=/, "", $i); print $i; exit } }')
   [ -n "$alias" ] || { printf 'no linux alias on its endpoint-map row'; return 0; }
-  probe=$(ssh -o BatchMode=yes -o ConnectTimeout=8 -o ServerAliveInterval=5 -o ServerAliveCountMax=2 \
+  # A hard deadline: an sshd that answers and a probe that hangs would otherwise hold this run,
+  # and launchd starts no other while it lasts. The alarm survives the exec into ssh.
+  probe=$(perl -e 'alarm shift; exec @ARGV or exit 127' "$PROBE_CAP" \
+    ssh -o BatchMode=yes -o ConnectTimeout=8 -o ServerAliveInterval=5 -o ServerAliveCountMax=2 \
     "$alias" "$PROBE" 2>/dev/null </dev/null | grep -m1 '^IDLE_PROBE ')
   load=$(printf '%s' "$probe" | sed -n 's/.* load5=\([0-9.]*\) .*/\1/p')
   sessions=$(printf '%s' "$probe" | sed -n 's/.* sessions=\([0-9]*\)$/\1/p')
@@ -134,17 +148,24 @@ for box in "${boxes[@]}"; do
     continue
   fi
   if [ "$st" -eq 0 ]; then
-    stamp "$box"
-    say "$box: busy ($reason); quiet clock restarted"
+    rm -f "$STATE_DIR/$box"
+    say "$box: busy ($reason); quiet clock cleared"
     continue
   fi
-  since=$(cat "$STATE_DIR/$box" 2>/dev/null)
-  case "$since" in
-    ''|*[!0-9]*)
-      stamp "$box"
+  since="" last=""
+  read -r since last _ 2>/dev/null <"$STATE_DIR/$box"
+  case "$since:$last" in
+    *[!0-9:]*|:*|*:)
+      record "$box" "$NOW" "$NOW"
       say "$box: quiet; clock started, sleeps after ${quiet}s of quiet"
       continue ;;
   esac
+  if [ $((NOW - last)) -gt "$MAX_GAP" ]; then
+    record "$box" "$NOW" "$NOW"
+    say "$box: quiet, but the last look was $((NOW - last))s ago; clock restarted"
+    continue
+  fi
+  record "$box" "$since" "$NOW"
   age=$((NOW - since))
   if [ "$age" -lt "$quiet" ]; then
     say "$box: quiet for ${age}s of ${quiet}s"
@@ -159,8 +180,8 @@ for box in "${boxes[@]}"; do
     rm -f "$STATE_DIR/$box"
     say "$box: quiet for ${age}s; put to sleep (wake-lab.sh sleep $box)"
   else
-    stamp "$box"
-    say "$box: quiet for ${age}s, but wake-lab.sh sleep $box exited $rc: $(printf '%s\n' "$out" | grep -v '^[[:space:]]*$' | tail -1 | sed 's/^ *//'); quiet clock restarted"
+    rm -f "$STATE_DIR/$box"
+    say "$box: quiet for ${age}s, but wake-lab.sh sleep $box exited $rc: $(printf '%s\n' "$out" | grep -v '^[[:space:]]*$' | tail -1 | sed 's/^ *//'); quiet clock cleared"
   fi
 done
 exit 0
