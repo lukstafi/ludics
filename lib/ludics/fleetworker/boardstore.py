@@ -190,7 +190,9 @@ UNCONVERTED, whatever its ``placements`` holds (an assigned checkout may have jo
 readers refuse, keep or note it (each names how), and its repair is one ``set`` of
 ``replace_placements=[...]`` naming every worktree the row really has, from evidence (its
 ``worktree``, the prep manifest's legs, the registry's checkouts for its worker), which retires the
-text. Nothing else retires it: a union (prep, launch, assign) adds its pairs and leaves the text, so
+text. A pending CLI row (prepped by the old writer, not yet launched) is not repaired: its proposed
+legs are no one's until its launch or cancellation settles them, so it stays opaque until then and
+is reconciled after, from the registry and its assignments. Nothing else retires it: a union (prep, launch, assign) adds its pairs and leaves the text, so
 a row prepared before the change and launched after it stays unconverted until that repair.
 
 THE OWNER (ludics#1429). Several coordinators write boards at once, each under its own lease

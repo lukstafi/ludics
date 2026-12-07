@@ -870,7 +870,8 @@ def check_board(cfg: Config, prep: Prep) -> None:
                               f" far-side worktrees as farside={shlex.quote(old)}, from before ludics#1558, which no verb"
                               " reads; record them with board set " + shlex.join([prep.wave.wave, str(cast(dict[str, Any], row).get("task"))])
                               + " 'replace_placements=[{\"box\": ..., \"path\": ...}, ...]' from evidence (its worktree=, its prep manifest's"
-                              " legs, the registry's checkouts for its worker), then prep again; nothing made")
+                              " legs, the registry's checkouts for its worker), then prep again; do not repair a pending CLI row:"
+                              " reconcile it after its launch or cancel, from the registry and its assignments; nothing made")
             for box, path in row_placements(row):
                 if fleet_name(cfg, box) not in hosts:
                     continue  # another box's placement: read and compared only on its own box

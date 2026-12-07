@@ -2002,6 +2002,43 @@ class MixedWave(WaveDirCase):
                          (placed(("gpu-box", "/home/u/repo-worktrees/w1-46-gpu")), None),
                          "a native prep reserved its leg before the row: no hold")
 
+    def test_an_old_pending_cli_row_stays_opaque_through_a_refused_launch_and_cleanup(self) -> None:
+        """The cutover (review): a CLI row the pre-#1558 prep wrote and no launch has settled is not repaired;
+        it stays opaque. Its launch, the leg's reservation refused, adds the worker's worktree and keeps the
+        old text, and farside-close keeps the whole row: gpu-box, a box this task never acquired, is never asked."""
+        self.write("tasks/t47.md", "# Task @@T@@: @@ISSUE@@\n")
+        root = tempfile.mkdtemp(prefix="ludics-launch-legacy.")
+        self.addCleanup(shutil.rmtree, root)
+        old = "gpu-box:/home/u/repo-worktrees/w1-47-gpu"
+        with self.world():
+            self.shim_rc = {}
+            self.assertEqual(self.prep("t47", "--base", "main", "--profile", "sol", "--host", "far", "--legs", "gpu-box")[0], 0)
+            prepped = next(c for c in self.shim_calls if c[:2] == ["board", "set"] and "--new-row" in c and c[c.index("--new-row") + 2] == "t47")
+            self.replay(root, prepped)
+            path = os.path.join(root, "boards", "wv.json")
+            with open(path) as f:
+                doc = json.load(f)
+            legacy = doc["tasks"][0]  # as the old writer left it: the proposed leg in farside, nothing structured
+            legacy.pop("placements", None)
+            legacy.pop("unconfirmed", None)
+            legacy["fields"]["farside"] = old
+            with open(path, "w") as f:
+                json.dump(doc, f)
+            self.shim_calls.clear()
+            self.result = dict(worker="w1-47", host="far", session="sid", worktree="/home/u/repo-worktrees/w1-47")
+            self.shim_rc = {"execution run": 1}
+            self.assertEqual(self.start("t47")[0], 3)
+            launched = [c for c in self.shim_calls if c[:2] == ["board", "set"]]
+        self.shim_rc = {}
+        self.replay(root, *launched)
+        with open(os.path.join(root, "boards", "wv.json")) as f:
+            row = json.load(f)["tasks"][0]
+        self.assertEqual((row["fields"]["farside"], row["placements"]), (old, placed(("far", "/home/u/repo-worktrees/w1-47"))))
+        row["fields"]["state"] = "merged #7 at abc"
+        rc, out, asked = self.cleanup(row, "t47")
+        self.assertEqual((rc, asked), (3, []), out)
+        self.assertIn("a farside field from before ludics#1558", out)
+
     def test_launch_keeps_an_assignment_made_between_prep_and_launch(self) -> None:
         """ludics#1558 (review): launch's row write UNIONS its worktree and reserved legs into the row, so a
         checkout ``execution assign`` recorded after prep stays, with its host; a prepared leg whose
