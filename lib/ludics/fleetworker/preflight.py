@@ -522,10 +522,6 @@ def refresh_box(cfg: Config, box: str, *, to_stderr: bool = False) -> int:
         # keeps the dispatch's own status, and `refresh a b` goes on to b.
         say(f"REFRESH REFUSED {box}: {refused.message}")
         return 1
-    if done.refused:
-        say(f"REFRESH REFUSED {box}: ssh refused it before connecting ({done.refused}); its skills checkout was"
-            " not checked, and the box is not known to be asleep")
-        return 1
     if done.unreachable:
         say(f"REFRESH UNREACHABLE {box}: its skills checkout was not checked")
         return 4

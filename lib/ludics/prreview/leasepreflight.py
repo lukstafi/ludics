@@ -41,7 +41,7 @@ from ludics import cli, proc
 from ludics.fleetworker.config import Config, load_config, roster_words
 from ludics.fleetworker.farside import FLEET_PYTHON
 from ludics.fleetworker.preflight import knob
-from ludics.fleetworker.transport import UNREACHABLE, far_argv, fleet_name, ssh_refusal
+from ludics.fleetworker.transport import UNREACHABLE, far_argv, fleet_name
 from ludics.prreview.core import die, fail, parse_ref
 from ludics.prreview.mergebuild import fleet_worker_path
 
@@ -123,9 +123,7 @@ else:
     except OSError:
         print(json.dumps([accepted, endpoint, 255, ""]))
     else:
-        # ssh's 255 carries its last stderr line as the reply, for the coordinator to read (ludics#1528).
-        last = (done.stderr.strip().splitlines() or [""])[-1] if done.rc == 255 else done.stdout
-        print(json.dumps([accepted, endpoint, done.rc, last]))
+        print(json.dumps([accepted, endpoint, done.rc, done.stdout]))
 READER_PY
 """.encode()
 
@@ -333,8 +331,7 @@ def _probe_reader(cfg: Config, box: str, cross_timeout: int) -> ReaderProbe:
     except OSError:
         return ReaderProbe(False, "unreachable (could not start probe)", None)
     if done.rc == UNREACHABLE:
-        refused = ssh_refusal(done.stderr)
-        return ReaderProbe(False, f"ssh refused it before connecting ({refused})" if refused else f"unreachable (exit {done.rc})", None)
+        return ReaderProbe(False, f"unreachable (exit {done.rc})", None)
     if done.rc == 124:
         return ReaderProbe(True, f"reader probe timed out (exit {done.rc})", None)
     if done.rc:
@@ -346,8 +343,6 @@ def _probe_reader(cfg: Config, box: str, cross_timeout: int) -> ReaderProbe:
             return ReaderProbe(True, "unrecognized reader reply", None)
     reader = f"reader {'accepts' if accepted else 'rejects'} lease fleet"
     anchor = f"anchor {shlex.quote(endpoint)}"
-    if status == UNREACHABLE and (refused := ssh_refusal(reply)):
-        return ReaderProbe(True, f"{reader}, {anchor} refused by ssh before connecting ({refused})", None)
     if status in (UNREACHABLE, 124):
         return ReaderProbe(True, f"{reader}, {anchor} unreachable (exit {status})", None)
     if status == 2:
@@ -374,8 +369,6 @@ def _probe_merges(cfg: Config, box: str, cross_timeout: int) -> MergeScan:
         done = proc.run_tool(argv[0], argv[1:], stdin=_PROCESS_PROBE, timeout=cross_timeout)
     except OSError:
         return MergeScan(False, "process probe unreachable (could not start probe)")
-    if done.rc == UNREACHABLE and (refused := ssh_refusal(done.stderr)):
-        return MergeScan(False, f"process probe refused by ssh before connecting ({refused})")
     if done.rc in (UNREACHABLE, 124):
         return MergeScan(False, f"process probe unreachable (exit {done.rc})")
     if done.rc:

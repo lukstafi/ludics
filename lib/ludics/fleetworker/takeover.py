@@ -303,8 +303,6 @@ def brief_text(cfg: Config, keys: dict[str, str], fields: dict[str, str]) -> tup
         done = run_on(cfg, host, prelude(cfg, host) + READ_BRIEF, [keys["brief"]], capture=True)
     except BoxRefused as refused:  # each section says its own refusal, and the report goes on
         return None, refused.message
-    if done.refused:
-        return None, f"ssh refused {host} before connecting ({done.refused}) for the brief {keys['brief']}"
     if done.unreachable:
         return None, f"{host} did not answer for the brief {keys['brief']}"
     if done.rc != 0:
@@ -320,8 +318,6 @@ def worktree_lines(cfg: Config, keys: dict[str, str]) -> list[str]:
         done = run_on(cfg, host, prelude(cfg, host) + WORKTREE, [wt], capture=True)
     except BoxRefused as refused:
         return [f"- not read: {refused.message}"]
-    if done.refused:
-        return [f"- not read: ssh refused {host} before connecting ({done.refused})"]
     if done.unreachable:
         return [f"- {host} did not answer"]
     facts = dict(line.split("=", 1) for line in done.out.splitlines() if "=" in line)
@@ -462,8 +458,6 @@ def run_lines(cfg: Config, keys: dict[str, str]) -> list[str]:
         done = run_on(cfg, host, prelude(cfg, host) + RUNS_HEAD + carried + RUNS_TAIL, [keys["runs"]], capture=True)
     except BoxRefused as refused:
         return [f"- not read: {refused.message}"]
-    if done.refused:
-        return [f"- not read: ssh refused {host} before connecting ({done.refused})"]
     if done.unreachable:
         return [f"- {host} did not answer"]
     rows = [line.split("\t", 2) for line in done.out.splitlines() if "\t" in line]

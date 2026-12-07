@@ -387,40 +387,39 @@ esac
                 far_argv(cfg, word, [])
         self.assertEqual(far_argv(cfg, "far", [])[-2], "far")
 
-    def test_a_refresh_reports_a_refused_box_on_its_line_and_keeps_its_callers_status(self) -> None:
-        # A dispatch's best-effort refresh (execution_refresh) and `refresh a b` both go on past it.
+    def test_a_refresh_refuses_a_word_on_its_line_and_a_recognised_ssh_refusal_stays_unreachable(self) -> None:
+        # The decision on ludics#1528: a recognised refusal is information only; the verdict stays
+        # UNREACHABLE (exit 4). A word off the allowlist is the box-word refusal, on the box's line.
         from ludics.fleetworker import preflight
 
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            self.assertEqual(preflight.refresh_box(self.cfg, "unnamed"), 1)
+            self.assertEqual(preflight.refresh_box(self.cfg, "unnamed"), 4)
             self.assertEqual(preflight.refresh_box(self.cfg, "fra"), 1)
         self.assertEqual(out.getvalue().splitlines(), [
-            "REFRESH REFUSED unnamed: ssh refused it before connecting (ssh: Could not resolve hostname unnamed: nodename"
-            " nor servname provided, or not known); its skills checkout was not checked, and the box is not known to be asleep",
+            "REFRESH UNREACHABLE unnamed: its skills checkout was not checked",
             f"REFRESH REFUSED fra: {transport.box_refusal(self.cfg, 'fra')}",
         ])
 
-    def test_ssh_refusing_a_name_is_named_and_the_run_keeps_its_fail_safe_reading(self) -> None:
-        # Mid-operation (a reservation published, a message delivered) a caller's own 255 handling must
-        # still run, so the run stays unreachable; it carries ssh's line, and the transport names it.
+    def test_a_recognised_ssh_refusal_is_a_diagnostic_line_and_the_same_result_as_no_answer(self) -> None:
+        asleep, _ = self.far("asleep")
         for box, line in (("unnamed", "ssh: Could not resolve hostname unnamed: nodename nor servname provided, or not known"),
                           ("bad", "hostname contains invalid characters")):
             with self.subTest(box=box):
                 done, err = self.far(box)
-                self.assertEqual((done.rc, done.unreachable, done.refused), (255, True, line))
-                self.assertTrue(err.startswith(line), err)
-                self.assertTrue(err.endswith(f"SSH REFUSED {box} before connecting: {line}; the box was not reached,"
-                                             " and this is no sign that it is asleep or off the network\n"), err)
+                self.assertEqual(done, asleep)
+                self.assertEqual((done.rc, done.unreachable), (255, True))
+                self.assertEqual(err, f"{line}\nSSH REFUSED {box} before connecting: {line}; the box was not reached,"
+                                      " and this is no sign that it is asleep or off the network\n")
 
-    def test_a_box_that_does_not_answer_stays_unreachable_and_its_stderr_still_passes(self) -> None:
+    def test_a_box_that_does_not_answer_draws_no_diagnostic_and_its_stderr_still_passes(self) -> None:
         for box, line in (("asleep", "ssh: connect to host asleep port 22: Operation timed out\n"),
                           ("tempdns", "ssh: Could not resolve hostname tempdns: Temporary failure in name resolution\n")):
             with self.subTest(box=box):
                 done, err = self.far(box)
-                self.assertEqual((done.rc, done.unreachable, done.refused, err), (255, True, "", line))
+                self.assertEqual((done.rc, done.unreachable, err), (255, True, line))
         done, err = self.far("nested", "echo out; echo far-said >&2\n")
-        self.assertEqual((done.rc, done.out, done.refused, err), (255, "out\n", "", "far-said\nfar side: done\n"))
+        self.assertEqual((done.rc, done.out, err), (255, "out\n", "far-said\nfar side: done\n"))
         done, err = self.far("far", "echo out; echo far-said >&2; exit 3\n")
         self.assertEqual((done.rc, done.out, err), (3, "out\n", "far-said\n"))
 
@@ -443,22 +442,22 @@ esac
             os.dup2(saved, 2)
             os.close(saved)
             os.close(write_end)
-        self.assertEqual((done.rc, done.unreachable, done.refused),
-                         (255, True, "ssh: Could not resolve hostname unnamed: nodename nor servname provided, or not known"))
+        self.assertEqual(done, Done(255, ""))
 
     def test_a_process_ssh_leaves_holding_its_stderr_does_not_hold_the_run(self) -> None:
-        # The descendant outlives the run by far (30 s): the transport returns within its grace, and
-        # the refusal ssh wrote before it exited is read.
+        # The descendant outlives the run by far (30 s): the transport returns within its grace, with
+        # ssh's own result, and the refusal ssh wrote before it exited still draws its diagnostic.
         holder = os.path.join(self.root, "holder.pid")
         self.addCleanup(self.stop_holder, holder)
         started = time.monotonic()
         with mock.patch.dict(os.environ, {"HOLDER_PID": holder}):
-            done, _ = self.far("lingers")
+            done, err = self.far("lingers")
         took = time.monotonic() - started
         with open(holder) as f:
             os.kill(int(f.read()), 0)  # still alive when the transport returned
         self.assertLess(took, 8)
-        self.assertEqual(done.refused, "hostname contains invalid characters")
+        self.assertEqual((done.rc, done.unreachable), (255, True))
+        self.assertIn("SSH REFUSED lingers before connecting: hostname contains invalid characters", err)
 
     @staticmethod
     def stop_holder(path: str) -> None:
@@ -477,8 +476,9 @@ esac
     def test_board_takeover_says_each_sections_refusal_and_reads_the_next_host(self) -> None:
         from ludics.fleetworker import takeover
 
-        for host, said in (("unnamed", "- not read: ssh refused unnamed before connecting (ssh: Could not resolve hostname"),
-                           ("fra", "- not read: fra is no box of this fleet")):
+        # A word off the allowlist is that section's refusal; a recognised ssh refusal keeps the
+        # section's no-answer line (information only, the decision on ludics#1528); the next host is read.
+        for host, said in (("unnamed", "- unnamed did not answer"), ("fra", "- not read: fra is no box of this fleet")):
             with self.subTest(host=host):
                 lines = takeover.worktree_lines(self.cfg, {"worktree": "/nowhere/wt", "agent_host": host})
                 self.assertTrue(lines[0].startswith(said), lines)
@@ -487,7 +487,7 @@ esac
                 self.assertTrue(lines[0].startswith(said), lines)
                 text, why = takeover.brief_text(self.cfg, {"brief": "/nowhere/brief.md", "brief_host": host}, {"brief_host": host})
                 self.assertIsNone(text)
-                self.assertIn("before connecting" if host == "unnamed" else "is no box of this fleet", why)
+                self.assertIn("did not answer" if host == "unnamed" else "is no box of this fleet", why)
         lines = takeover.worktree_lines(self.cfg, {"worktree": "/nowhere/wt", "agent_host": "far"})
         self.assertFalse(lines[0].startswith("- not read"), lines)
         self.assertNotIn("did not answer", lines[0])

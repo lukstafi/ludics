@@ -23,7 +23,7 @@ import subprocess
 import sys
 import threading
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 from ludics import cli
 from ludics.fleetworker.config import REGISTRY_PIN, Config, anchor_name, in_roster, registry_pin
@@ -43,13 +43,10 @@ UNREACHABLE = 255
 
 @dataclass(frozen=True)
 class Done:
-    """A finished far-side run: its status, and its stdout when it was captured (else empty).
-    ``refused`` is ssh's own line when ssh refused the box before connecting (``ssh_refusal``); the
-    run is then still ``unreachable``, the fail-safe reading every caller already handles."""
+    """A finished far-side run: its status, and its stdout when it was captured (else empty)."""
 
     rc: int
     out: str
-    refused: str = field(default="", kw_only=True)  # keyword-only: subclasses add positional fields
 
     @property
     def unreachable(self) -> bool:
@@ -77,22 +74,20 @@ def fleet_name(cfg: Config, box: str) -> str:
 # (FLEET_LAB_HOST); the last two are names the configuration gives ssh, and need not be roster
 # entries. A remote word starting with `-` is never admitted, since ssh would read it as an option.
 # Any other word is refused by name (``BoxRefused``, exit 2) before anything connects, so nothing
-# has changed when it ends the verb. A verb with a stricter rule of its own (``preflight <box>``: a
-# roster box only) keeps it; the multi-box verbs (``refresh``, ``ls``) check every word first.
+# has changed when it ends the verb. A verb with a stricter rule of its own keeps it beside this one
+# (``preflight <box>`` and farside-close: a roster box or this box only); the multi-box verbs
+# (``refresh``, ``ls``) check every word first.
 #
-# And ssh's own refusals (``ssh_refusal``), a CLOSED list: a word that passes may still be a name
-# ssh refuses before it connects. Recognised, and only when ssh exits 255 with it as the LAST line of
-# its stderr: `hostname contains invalid characters`, and `ssh: Could not resolve hostname <h>: <why>`
-# for any <why> but a resolver's temporary failure. Everything else (any other line, a temporary
-# resolver failure, which waiting may lift) stays UNREACHABLE, the old fail-safe reading. A
-# recognised refusal does not end the verb: an ssh run can come in the middle of an operation that
-# has already changed fleet state (a reservation published, a message delivered), whose own
-# fail-safe handling of a 255 must still run. So the run stays ``unreachable`` (exit 4 where the
-# caller says so), carries ssh's line as ``Done.refused``, and the transport says what it was on
-# stderr, under the caller's own line: `SSH REFUSED <box> before connecting: ...`. A read-only verb
-# that has nothing to keep reports it as its own refusal instead (``refresh``: REFRESH REFUSED,
-# ``stream``, ``ls``, ``board takeover``'s sections). Not told apart: a far side that itself ends 255
-# right after printing such a line (a nested ssh of its own) reads as a refusal too.
+# And ssh's own refusals (``ssh_refusal``), a CLOSED list, as INFORMATION ONLY (the decision on
+# ludics#1528): a word that passes may still be a name ssh refuses before it connects. Recognised,
+# only when ssh exits 255 with it as the LAST line of its stderr: `hostname contains invalid
+# characters`, and `ssh: Could not resolve hostname <h>: <why>` for any <why> but a resolver's
+# temporary failure. For a recognised one the transport writes `SSH REFUSED <box> before connecting:
+# ...` on stderr, best-effort, beside the caller's own output, and nothing else: the run's result is
+# the same as for a box that did not answer (exit 255, ``unreachable``), so every caller's verdict
+# and recovery stay what they were, UNREACHABLE (exit 4). Telling the two apart in a verdict is a
+# follow-up. Not told apart either way: a far side that itself ends 255 right after printing such a
+# line (a nested ssh of its own) draws the line too.
 SSH_REFUSAL = re.compile(
     r"hostname contains invalid characters"
     r"|ssh: Could not resolve hostname [^:]*: (?!temporary failure in name resolution).*",
@@ -136,15 +131,15 @@ def ssh_refusal(stderr: str) -> str:
 
 
 def ssh_done(box: str, rc: int, out: str, stderr: str) -> Done:
-    """A finished ssh run for ``box`` as a Done: when ssh refused before connecting (exit 255 and one
-    of SSH_REFUSAL's lines last on its stderr), ``refused`` is that line and the transport's own
-    `SSH REFUSED` line goes to stderr."""
+    """A finished ssh run for ``box`` as a Done, unchanged by what its stderr said: when ssh refused
+    before connecting (exit 255 and one of SSH_REFUSAL's lines last on its stderr), the transport's
+    own `SSH REFUSED` line goes to stderr, best-effort, as information only."""
     why = ssh_refusal(stderr) if rc == UNREACHABLE else ""
     if why:
         line = (f"SSH REFUSED {shlex.quote(box)} before connecting: {why}; the box was not reached, and this is"
                 " no sign that it is asleep or off the network")
         _say_safely(lambda: err(line))
-    return Done(rc, out, refused=why)
+    return Done(rc, out)
 
 
 def _say_safely(say: Callable[[], object]) -> None:
@@ -378,11 +373,10 @@ _STDERR_GRACE = 2.0
 def run_ssh(box: str, argv: Sequence[str], *, stdin: bytes, capture: bool = False, stdout_to_stderr: bool = False) -> Done:
     """``run`` for an ssh ``argv`` to ``box``: its stderr passes to ours as it comes, chunk by chunk,
     through one thread that keeps its tail (ssh blocks, as before, while our stderr's reader does),
-    and an exit 255 that ssh's own refusal ended carries it as ``Done.refused`` (``ssh_done``).
-    THE TEE'S BOUNDARY: the tail is read when ssh has exited and the pipe has ended, or after
-    _STDERR_GRACE more; a line the thread has not reached by then (a reader of our stderr that
-    stalls past the grace, a process ssh left holding the pipe) is not read, and the run then keeps
-    the fail-safe UNREACHABLE reading."""
+    for ``ssh_done``'s diagnostic line. The result is ssh's status and stdout alone: no verdict
+    depends on the tail. THE TEE'S BOUNDARY: the tail is read when ssh has exited and the pipe has
+    ended, or after _STDERR_GRACE more; a line the thread has not reached by then (a reader of our
+    stderr that stalls past the grace, a process ssh left holding the pipe) draws no diagnostic."""
     _say_safely(sys.stdout.flush)
     _say_safely(sys.stderr.flush)
     out = subprocess.PIPE if capture else (sys.stderr.fileno() if stdout_to_stderr else None)

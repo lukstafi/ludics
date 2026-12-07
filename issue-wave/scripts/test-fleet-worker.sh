@@ -6704,15 +6704,15 @@ expect "a holder that outlasts the bound fails the refresh, whatever the caller'
 kill "$lockholder" 2>/dev/null; wait "$lockholder" 2>/dev/null; rm -rf "$repo/.git/fleet-checkout.lock"
 expect "a box that does not answer is unreachable (exit 4), not failed" 4 "^REFRESH UNREACHABLE other: its skills checkout was not checked" -- env FLEET_BOXES="testbox other" "$FW" refresh other
 # One box-word check, in the transport (ludics#1528): a word that names no box is a refusal by name
-# (exit 2) before any box is refreshed, and a name ssh refuses before connecting is that box's
-# REFRESH REFUSED line, never UNREACHABLE; the box above that does not answer is the control.
+# (exit 2) before any box is refreshed. A name ssh refuses before connecting is information only
+# (the decision on #1528): an SSH REFUSED line, and the no-answer verdict of the box above.
 expect "a word that names no box is refused by name, before any box is refreshed" 2 "'testbox other' is no box of this fleet .*a box and its options go as separate words; nothing was run" -- \
   env FLEET_BOXES="testbox other" "$FW" refresh testbox "testbox other"
 grep -q "REFRESH" <<<"$out" && ko "...yet a box was refreshed first: $out" || ok "...and no box was refreshed first"
-expect "a name ssh refuses before connecting is that box's refusal, not an unreachable box" 1 "^REFRESH REFUSED unnamed: ssh refused it before connecting (ssh: Could not resolve hostname unnamed: .*); its skills checkout was not checked" -- \
+expect "a name ssh refuses before connecting keeps the no-answer verdict (exit 4)" 4 "^REFRESH UNREACHABLE unnamed: its skills checkout was not checked" -- \
   env FLEET_BOXES="testbox other unnamed" SHIM_SSH_UNRESOLVED=unnamed "$FW" refresh unnamed other
-grep -q "UNREACHABLE unnamed" <<<"$out" && ko "...yet it still read as UNREACHABLE: $out" || ok "...and says nothing of UNREACHABLE for it"
-grep -q "^REFRESH UNREACHABLE other" <<<"$out" && ok "...and the next box is still asked" || ko "a refused box ended the refresh: $out"
+grep -q "^SSH REFUSED unnamed before connecting: ssh: Could not resolve hostname unnamed: " <<<"$out" && ok "...with the transport's SSH REFUSED line beside it" || ko "no SSH REFUSED line: $out"
+grep -q "^REFRESH UNREACHABLE other" <<<"$out" && ok "...and the next box is still asked" || ko "the refresh stopped at the refused box: $out"
 expect "several boxes: one line each, and a failure outranks an unreachable box" 1 "REFRESH UNREACHABLE other" -- env FLEET_BOXES="testbox other" SHIM_GIT_HANG_FETCH=1 FLEET_REFRESH_TIMEOUT=1 "$FW" refresh other testbox
 grep -q "^REFRESH FAILED testbox" <<<"$out" && ok "...with the failed box's own line" || ko "multi-box refresh lost a line: $out"
 expect "refresh needs a box" 2 "refresh: which box" -- "$FW" refresh

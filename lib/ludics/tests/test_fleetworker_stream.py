@@ -196,7 +196,7 @@ class Verb(unittest.TestCase):
         self.assertEqual((rc, recs), (4, []))
         self.assertEqual(errs.splitlines()[-1], "STREAM UNREACHABLE gone")
 
-    def test_a_word_that_names_no_box_or_one_ssh_refuses_is_a_refusal_not_unreachable(self) -> None:
+    def test_a_word_that_names_no_box_is_refused_and_an_ssh_refusal_stays_unreachable(self) -> None:
         # ludics#1528: the transport's one box-word check, and ssh's own refusal before connecting.
         # `gone` above (a roster box that does not answer) is the control: still UNREACHABLE, exit 4.
         for word in ("far w-1", "nowhere"):
@@ -205,12 +205,12 @@ class Verb(unittest.TestCase):
                 self.assertEqual((rc, recs), (2, []), errs)
                 self.assertIn(f"{shlex.quote(word)} is no box of this fleet (FLEET_BOXES: here far gone unnamed;", errs)
                 self.assertNotIn("UNREACHABLE", errs)
+        # A name ssh refuses before connecting: information only (the decision on ludics#1528), so the
+        # verdict stays the no-answer one, exit 4, with the transport's SSH REFUSED line beside it.
         rc, recs, errs = self.run_verb("unnamed", "w-1")
-        self.assertEqual((rc, recs), (2, []), errs)
-        self.assertIn("ssh: Could not resolve hostname unnamed: nodename nor servname provided, or not known\n", errs)
-        self.assertIn("STREAM REFUSED unnamed: ssh refused it before connecting (ssh: Could not resolve hostname unnamed:", errs)
+        self.assertEqual((rc, recs), (4, []), errs)
         self.assertIn("SSH REFUSED unnamed before connecting: ssh: Could not resolve hostname unnamed:", errs)
-        self.assertNotIn("UNREACHABLE", errs)
+        self.assertEqual(errs.splitlines()[-1], "STREAM UNREACHABLE unnamed")
 
     def test_after_dashes_every_word_is_a_name(self) -> None:
         self.put(self.here, "workers/-w/stream.jsonl", b"{}\n")
