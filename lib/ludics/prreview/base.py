@@ -1491,9 +1491,11 @@ def positional_target(words: Sequence[str], repo: str, repo_flag: bool) -> tuple
     - one: after ``--repo``, the branch, whatever it is called, even a slashed one or one that
       spells the repo: the fleet-worker gate's ``--repo <r> base <branch>``. Otherwise a slashed
       word is the repository, its default branch (``REPO=x/y base o/r`` reads o/r), and an
-      unslashed one is the branch. So under ``REPO=`` alone a lone slashed BRANCH reads as a
-      repository, a read of a repository that is not there, which fails loudly; name the
-      repository with ``--repo`` or beside the branch;
+      unslashed one is the branch. So under ``REPO=`` alone a lone slashed BRANCH is read as a
+      repository, and where a repository by that name exists the command returns ITS verdict
+      (a word spelling ``REPO=`` itself returns that repository's default branch's), with
+      nothing to say a branch was meant. The spelling for a slashed branch is
+      ``pr-review.sh --repo x/y base o/r``, or the repository beside it (``base x/y o/r``);
     - two: the first slashed word names the repository, by position alone, and the other word is
       the branch; two words with no slash are two branches, refused;
     - three or more: refused.
