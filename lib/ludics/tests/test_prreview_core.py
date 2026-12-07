@@ -53,7 +53,7 @@ class LoadConfig(unittest.TestCase):
     def test_defaults(self) -> None:
         c = core.load_config({})
         self.assertEqual(
-            c, Config("", "chatgpt-codex-connector", 12, 900, 4, 5)
+            c, Config("", "chatgpt-codex-connector", 6, 900, 4, 5)
         )
 
     def test_empty_is_unset_and_off_is_none(self) -> None:

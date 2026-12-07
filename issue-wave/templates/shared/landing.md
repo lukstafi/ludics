@@ -87,12 +87,12 @@ to `@@MAIN@@`.
 - Convergence (from round 3 if round 1 had five or more findings, else from round 5): classify
   findings as silent or loud.
   - A silent defect (a claim that cannot fail, a sweep deleting what it should not, an oracle an
-    accident satisfies) is must-fix through round twelve.
+    accident satisfies) is must-fix through round six.
   - A loud one (a false refusal on a valid-but-absent shape) defers to ONE follow-up issue proposed
     in your hand-back and named in the PR. A silent finding reachable only by code nobody has
     written defers too.
-  - Defects in machinery the review itself introduced are yours to fix through round 12.
-  - From the thirteenth round with findings, fix only blocking findings (ship-pr's *When the loop
+  - Defects in machinery the review itself introduced are yours to fix through round 6.
+  - From the seventh round with findings, fix only blocking findings (ship-pr's *When the loop
     ends*) and defer the rest to that one issue.
 
   Consider REMOVING a hardening the review introduced rather than hardening it a fourth time. When

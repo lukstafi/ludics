@@ -883,7 +883,7 @@ test_initialization_failure_is_its_own_state() {
   run_cmd_status
   assert_eq "$CMD_RC" 0 "a state that was READ is exit 0, whatever it says"
   assert_contains "$CMD_OUT" "reviewer FAILED at initialization" "cmd_status should print it"
-  assert_contains "$CMD_OUT" "review rounds with findings: 0 of 12" \
+  assert_contains "$CMD_OUT" "review rounds with findings: 0 of 6" \
     "an attempt that never ran is not a round with findings"
 }
 
@@ -1165,7 +1165,7 @@ test_the_missing_environment_is_a_failed_state() {
   assert_not_contains "$LINE" "review EXPECTED" "and it must not read as a round yet to start"
   run_cmd_status
   assert_eq "$CMD_RC" 0 "a state that was READ is exit 0"
-  assert_contains "$CMD_OUT" "review rounds with findings: 0 of 12" \
+  assert_contains "$CMD_OUT" "review rounds with findings: 0 of 6" \
     "an attempt that never ran is not a round with findings"
 }
 
@@ -2194,7 +2194,7 @@ test_a_failed_run_on_the_head_is_a_failed_state() {
   assert_not_contains "$LINE" "review EXPECTED" "the reading #633 had before"
   run_cmd_status
   assert_eq "$CMD_RC" 0 "a state that was READ is exit 0"
-  assert_contains "$CMD_OUT" "review rounds with findings: 1 of 12" "the failed run is not a round"
+  assert_contains "$CMD_OUT" "review rounds with findings: 1 of 6" "the failed run is not a round"
   # ludics-lite#462's row, 2026-09-29, read back from the summary's edit history (the app has since
   # rewritten it): the same shape, on a PR's opening round.
   COMMENTS_JSON="[$(failed_run_summary 1 '| 📝 **Code Review** | ⚠️ **Failed** <relative-time datetime="2026-09-29T17:40:02.163602Z">2026-09-29T17:40:02.163602Z</relative-time> | `1e14b13` | PR opened |')]"
