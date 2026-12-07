@@ -227,7 +227,7 @@ showing that red can cite them to merge over it - and dispatch one triage worker
 `wave prep <wave.json> <task> --triage "<triage reason>" [--triage-boxes <box,...>]` and started
 with `wave launch` (native: `gate --target-repo <owner/repo> --force --allow-red-base "<triage
 reason>" --triage-halt <the row's triage_halt>`, then the runtime's spawn tool; the only launch the
-halt admits): fix directly when the fix is straightforward, file an issue when it
+halt admits), or queued with `"triage": "<triage reason>"` to be cued: fix directly when the fix is straightforward, file an issue when it
 involves a trade-off with no clearly better option. The attribution and any bisect are that owner's,
 done once; one owner for the fix-forward. The owner's reservations carry `triage_reason`, one record
 per box the red reproduces on, its own agent host included when it iterates there, each with the
