@@ -55,7 +55,8 @@ SITE, and it is refused unless ALL of these hold:
   ``<<`` not followed by a plain or wholly quoted name, one after a ``#`` that starts a word (it may
   or may not be a comment), one on a line holding ``((``, or one on a
   line that starts inside a quote opened earlier, the quotes read with no heredoc body skipped, or
-  one on a line that ends in, or follows one that ends in, a backslash) makes
+  one on a line that ends in, or follows one that ends in, a backslash; or an expanding heredoc
+  whose body line ends in a backslash, which the shell joins to the next) makes
   every later ``ps`` word in its file refused. The reviewed escape is an annotation
   ``# ps-pipe-ok: <reason>`` on the site's line or in the run of whole-line comments directly
   above it, with no quote character after it on its line and a reason of a word of two letters or
@@ -68,14 +69,15 @@ one of ``;&|(){}``, a backtick, a quote or ``!``, and before a blank, ``;&|)``, 
 or the line's end -- in command position or not (``echo ps | head`` is a site, the annotation's to
 admit), with a ``|`` after it in its pipe, or whose pipe's end cannot be established. Every line
 but a whole-line comment (first non-blank ``#``, and neither in an expanding heredoc's body nor on
-a line that starts inside a quote, where a leading ``#`` is data and a substitution on it runs) is
-searched, heredoc bodies and quoted strings
+a line that starts inside a context still open -- a quote, ``$(``, ``(`` or ``${`` -- where a
+leading ``#`` is data and a substitution on it runs) is searched, an expanding heredoc's line whole
+(an annotation there is data too), heredoc bodies and quoted strings
 included (#917's instance was in a heredoc). A trailing comment is NOT told from code: a ``ps``
 word in one is a site like any other (telling them apart let a misread context -- ``${x:- #}``,
 ``$'\\' #'`` -- hide a real pipe). The line before the word is read for its quotes, backslashes and
 ``$(``...``)`` (an ANSI-C ``$'...'`` quote read with its backslash escapes, so ``\\'`` closes
 nothing): a quote or backtick left open before ``ps`` on its line closes the pipe, unless a
-quote quotes the ``ps`` word alone (``"/bin/ps"``). From the word the pipe is
+quote quotes the ``ps`` word alone (``"/bin/ps"``, ``$'ps'``). From the word the pipe is
 lexed as literal shell: blanks split words, quotes are removed (a quote may span lines; inside the
 quote that closes the pipe, the other quote character quotes only when it closes first), a
 newline after a ``|`` continues the pipe, redirect tokens from the closed list are set aside, and
@@ -736,21 +738,27 @@ def heredoc_lines(raw_lines: list[str], bodies: set[int] | None = None,
                 idx += 1
                 if (body.lstrip("\t") if strip else body) == word:
                     break
+                if expands and body.endswith("\\"):
+                    return expanding, idx - 1  # the shell joins this line to the next: the delimiter not read
                 bodies.add(idx - 1)
                 if expands:
                     expanding.add(idx - 1)
     return expanding, len(raw_lines)
 
 
-def quoted_line_starts(raw_lines: list[str], bodies: set[int]) -> set[int]:
+def quoted_line_starts(raw_lines: list[str], bodies: set[int]) -> tuple[set[int], set[int]]:
     """The indexes of the lines that start inside a quote opened on an earlier line: the file's
     code read left to right for quotes, backslashes, backquotes, ``$(`` and comments (as
-    word_context reads a line), heredoc bodies (``bodies``) skipped."""
+    word_context reads a line), heredoc bodies (``bodies``) skipped; and those that start inside
+    any context still open (a quote, ``$(``, ``(`` or ``${``), where a leading ``#`` is no comment."""
     inside: set[int] = set()
+    opened: set[int] = set()
     stack: list[str] = []
     for idx, line in enumerate(raw_lines):
         if any(q in stack for q in ("'", '"', "`", "$'")):
             inside.add(idx)
+        if stack:
+            opened.add(idx)
         if idx in bodies:
             continue
         i, n = 0, len(line)
@@ -800,7 +808,7 @@ def quoted_line_starts(raw_lines: list[str], bodies: set[int]) -> set[int]:
             elif ch == "#" and starts:
                 break
             i += 1
-    return inside
+    return inside, opened
 
 
 @dataclass
@@ -843,14 +851,16 @@ def scan_shell(path: str, text: str) -> FileResult:
     # Quote state and heredoc bodies depend on each other: a first reading of the quotes, with no
     # bodies skipped, makes a << on a line that starts inside a quote unestablished.
     bodies: set[int] = set()
-    expanding, unestablished = heredoc_lines(raw_lines, bodies, quoted_line_starts(raw_lines, set()))
-    continued = quoted_line_starts(raw_lines, bodies)
+    expanding, unestablished = heredoc_lines(raw_lines, bodies, quoted_line_starts(raw_lines, set())[0])
+    continued, opened = quoted_line_starts(raw_lines, bodies)
     lines: list[_Line] = []
     for idx, raw in enumerate(raw_lines):
         # In an expanding heredoc's body a leading # is data, and a substitution on it runs.
-        comment = raw.lstrip(" \t").startswith("#") and idx not in expanding and idx not in continued
+        comment = raw.lstrip(" \t").startswith("#") and idx not in expanding and idx not in opened
         ann = ANNOTATION_AT.search(raw)
-        lines.append(_Line(comment, ann.start() if ann else len(raw), ann.group(1) if ann else None))
+        # In an expanding heredoc's body an annotation is data too: the whole line is searched.
+        code_end = ann.start() if ann and idx not in expanding else len(raw)
+        lines.append(_Line(comment, code_end, ann.group(1) if ann else None))
 
     admitted = 0
     for idx, raw in enumerate(raw_lines):
@@ -863,9 +873,10 @@ def scan_shell(path: str, text: str) -> FileResult:
             if not is_code:
                 continue
             end = match.end()
-            if enclose in ("'", '"') and code[match.start() - 1 : match.start()] == enclose == code[end : end + 1]:
-                # A quoted command word ("/bin/ps"), not a quoted script: its quote closes the word.
-                is_code, enclose = word_context(code[: match.start() - 1], idx in expanding)
+            if enclose in ("'", '"', "$'") and code[match.start() - len(enclose) : match.start()] == enclose \
+                    and code[end : end + 1] == enclose[-1]:
+                # A quoted command word ("/bin/ps", $'ps'), not a quoted script: its quote closes the word.
+                is_code, enclose = word_context(code[: match.start() - len(enclose)], idx in expanding)
                 end += 1
             if idx >= unestablished:
                 why: str | None = (f"it follows a heredoc (line {unestablished + 1}) whose delimiter cannot be"

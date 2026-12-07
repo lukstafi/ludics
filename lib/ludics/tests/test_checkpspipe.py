@@ -330,6 +330,11 @@ class Sites(unittest.TestCase):
             ("HOME=--help; ps -A | tr ~ a\n", False), ("ps -A | sed -e ~\n", False), ("ps -A | tr '~' a\n", True),
             ("source /dev/stdin <<'Q' \\\n<<EOF\nq\nQ\nps -A | awk '$rule'\nEOF\n", False),
             ("source /dev/stdin <<'Q'\nps -A | awk '$1 == 1'\nQ\n", True),
+            # Codex round 17 at 6139bfa6: an ANSI-C-quoted ps word; a #-led line inside ${...}; a
+            # continued body line in an expanding heredoc.
+            ("$'ps' -A | head -n 1\n", False), ("$'ps' -A | tr a b\n", True),
+            ("unset x\n: ${x:-\n# $(ps -A | head -n 1)\n}\n", False),
+            ("source /dev/stdin <<EOF\n: \\\nEOF\nps -A | awk '$rule'\nEOF\n", False),
             # Codex round 16 at 5f82b28d: a #-led line inside a quote is no comment; an ANSI-C
             # $'...' string's \' is no closing quote.
             ("out=\"\n# $(ps -A | head -n 1)\n\"\n", False),
@@ -354,6 +359,13 @@ class Sites(unittest.TestCase):
             with self.subTest(text=text):
                 res = shell(text)
                 self.assertEqual((res.admitted, len(res.findings)), (1, 0) if ok else (0, 1), res.findings)
+
+    def test_an_expanding_heredoc_line_is_searched_past_its_annotation(self) -> None:
+        # Codex round 17: in an expanding heredoc an annotation is data, so the substitution after
+        # it is a second site and the one annotation admits neither.
+        res = shell("cat <<EOF\n$(ps -p 1 | head -n 1) # ps-pipe-ok: bounded probe $(ps -A | head -n 1)\nEOF\n")
+        self.assertEqual((res.admitted, res.annotated), (0, 0))
+        self.assertEqual(sum(f.message.startswith("refused ps pipe") for f in res.findings), 2)
 
     def test_unquoted_heredoc_bodies(self) -> None:
         lines = ["cat <<EOF", "a", "EOF", "cat <<'Q' <<R", "b", "Q", "c", "R", "x <<<w", "d", "cat <<-T", "\te", "\tT"]
