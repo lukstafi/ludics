@@ -932,6 +932,9 @@ EOF
 # coordinator's, which the coordinator's own environment cannot fake (it runs under scripts/py too).
 # `SHIM_SSH_ENV=<file>` is that box's own ~/.config/fleet/env.sh, sourced there as the ssh shell's
 # ~/.bashrc sources it: a box whose fleet configuration is not the coordinator's (ludics-lite#632).
+# `SHIM_SSH_MUTE=<host>` takes the connection, keeps every byte sent to it in SHIM_SSH_CAPTURE (its
+# remote command in `.argv`) until the sender closes it, and drops it, running nothing: the far
+# shell that could start after its leg gave up (ludics#1530).
 # Every shape first meets Linux's cap on one argv word (MAX_ARG_STRLEN, 128 KiB), which macOS does not
 # have: there execve of ssh fails E2BIG and run_on completes 127, so here too (ludics-lite#636).
 cat > "$TMP/bin/ssh" <<'SHIMEOF'
@@ -951,6 +954,10 @@ if [ -n "${SHIM_SSH_LOCAL:-}" ] && [ "$host" = "$SHIM_SSH_LOCAL" ]; then
     if (!$p) { POSIX::setsid(); exec { $ARGV[0] } @ARGV; exit 127 }
     waitpid($p, 0); exit($? & 127 ? 128 + ($? & 127) : $? >> 8)' bash -c "$*"
   exec bash -c "$*"
+fi
+if [ -n "${SHIM_SSH_MUTE:-}" ] && [ "$host" = "$SHIM_SSH_MUTE" ]; then
+  { cat > "$SHIM_SSH_CAPTURE"; printf '%s\n' "$*" > "$SHIM_SSH_CAPTURE.argv"; } <&0 > /dev/null 2>&1 &
+  exit 255
 fi
 # SHIM_SSH_UNRESOLVED=<host>: ssh refuses that name before connecting, as it does a name no resolver
 # knows (ludics#1528); any other host's far side here does not answer, as ssh's own timeout says.
@@ -6032,6 +6039,40 @@ expect "a leg over ssh passes the runner's words through the remote shell untouc
 grep -q "^EXECUTION LEG other: refreshed $lwt at $lb" <<<"$out" && ok "...on the reserved box" || ko "not run as other: $out"
 expect "a box that does not answer is UNREACHABLE (exit 4), not a runner's status" 4 "^EXECUTION LEG UNREACHABLE other: ssh failed or the connection dropped" -- \
   leg --request leg-o --rev claude/topic --checkout "$lco" --worktree "$lwt" -- tools/check.sh
+# ludics#1530, THE UNREACHED LEG. Two legs under leg-o's one dispatch: the first above was released and
+# ran; a second whose box never acknowledged leaves its receipt, and still cannot conclude the request.
+lunr=$(bash "$TMP/dispatcher/issue-wave/scripts/bg-run.sh" new "$TMP/leg runs") || ko "could not allocate a bg-run directory (setup)"
+bash "$TMP/dispatcher/issue-wave/scripts/bg-run.sh" start "$lunr" -- "${FWL[@]}" execution leg --request leg-o --rev claude/topic \
+  --checkout "$lco" --worktree "$lwt" -- tools/check.sh >/dev/null 2>&1
+[ "$(cat "$lunr/rc" 2>/dev/null)" = 4 ] && [ "$(cat "$lunr/unsent" 2>/dev/null)" = "v1 leg-o other ack" ] &&
+  ok "a leg whose box never acknowledged exits 4 and leaves its receipt" || ko "no exit 4 and receipt: $(ls -A "$lunr"; cat "$lunr/log")"
+expect "...but a request another leg was released for is not concluded off it" 1 \
+  "^UNREACHED-LEG REFUSED: a leg of leg-o was released to its box at .*: its body was sent, so a runner may have started; nothing concluded$" -- \
+  "${FWL[@]}" execution conclude --unreached-leg "$lunr" --request leg-o --box testbox
+# Its control: a request with a single leg, which no box acknowledged, is concluded -- and the far
+# shell that starts late, given every byte that leg sent, runs nothing.
+lreq leg-u other
+lmute="$TMP/leg-mute"; lmarks=$(marks)
+lub=$(bash "$TMP/dispatcher/issue-wave/scripts/bg-run.sh" new "$TMP/leg runs") || ko "could not allocate a bg-run directory (setup)"
+bash "$TMP/dispatcher/issue-wave/scripts/bg-run.sh" start "$lub" -- env SHIM_SSH_MUTE=other SHIM_SSH_CAPTURE="$lmute" \
+  "${FWL[@]}" execution leg --request leg-u --rev claude/topic --checkout "$lco" --worktree "$lwt" -- tools/check.sh >/dev/null 2>&1
+grep -q "^EXECUTION LEG UNREACHABLE other: ssh failed or the connection dropped before the far shell acknowledged its start; nothing that runs was sent to it, so nothing ran$" "$lub/log" &&
+  [ "$(cat "$lub/unsent" 2>/dev/null)" = "v1 leg-u other ack" ] && ok "a single leg no box acknowledged says nothing ran, with its receipt" ||
+  ko "no pre-release line and receipt: $(cat "$lub/log")"
+expect "...unnamed, the execution host that does not answer names the --box retry" 4 "--unreached-leg '$lub' --request leg-u --box <box>" -- \
+  "${FWL[@]}" execution conclude --unreached-leg "$lub" --request leg-u
+expect "...and from the box that holds the run it concludes not-launched" 0 '"verdict": "not-launched"' -- \
+  "${FWL[@]}" execution conclude --unreached-leg "$lub" --request leg-u --box testbox
+grep -Fq "\"log\": \"testbox:$lub/log\"" <<<"$out" && ok "...its log the run's on testbox" || ko "another log: $out"
+expect "...the identical retry gets the landed payload" 0 '"verdict": "not-launched"' -- \
+  "${FWL[@]}" execution conclude --unreached-leg "$lub/" --request leg-u --box testbox
+expect "...another run is refused" 1 "UNREACHED-LEG REFUSED: leg-u is concluded, not launching" -- \
+  "${FWL[@]}" execution conclude --unreached-leg "$lunr" --request leg-u --box testbox
+for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$lmute.argv" ] && break; sleep 0.2; done
+late=$(bash -c "$(cat "$lmute.argv")" < "$lmute" 2>&1)
+[ "$(grep -c '' "$lmute")" = 1 ] && grep -Eq '^execution-leg [0-9a-f]{16}: far: [0-9]+$' <<<"$late" && [ "$(grep -c '' <<<"$late")" = 1 ] &&
+  [ "$(marks)" = "$lmarks" ] && ok "...and the late far shell, given all it was sent, prints its pid and runs nothing" ||
+  ko "the late far shell got or ran more: $(cat "$lmute") -- $late"
 # ludics-lite#632: the box's own env.sh names another roster, anchor, registry and slot spec. The
 # leg's slot there runs under the coordinator's: its roster has the box, its spec four slots, and
 # its registry is the one the leg's own record is in. Read with the box's, the slot would refuse.

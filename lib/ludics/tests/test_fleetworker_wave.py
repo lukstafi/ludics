@@ -5603,6 +5603,77 @@ class Drive(DriveCase):
             self.message = f"{line}\n"
             self.assertIn("and the worker was NOT resumed (unstick exit 1", self.once()[1])
 
+    def test_an_unreachable_leg_that_observed_nothing_is_concluded_not_launched(self) -> None:
+        # THE RECOVERY BOUNDARY (ludics#1530): exit 4 with a null observed_sha goes to --unreached-leg,
+        # its run read on the worker's own box, and the worker is told to request again.
+        self.message = 'EXECUTION_RESULT {"request_id":"wv-t42-rog-1","run":"/runs/7","exit":4,"observed_sha":null}\n'
+        self.out["execution conclude --unreached-leg"] = '{"request_id": "wv-t42-rog-1", "verdict": "not-launched"}'
+        with self.world():
+            out = self.once()[1]
+            self.assertEqual(self.calls[1:], [
+                ["execution", "conclude", "--unreached-leg", "/runs/7", "--request", "wv-t42-rog-1", "--box", "far"],
+                ["unstick", "far", "w1-42", "--message", f"{self.wavedir}/msgs/t42.w1-42.0199-a.0.concluded.md"]])
+            self.assertIn("result answered: EXECUTION_CONCLUDED wv-t42-rog-1 not-launched", out)
+            with open(f"{self.wavedir}/msgs/t42.w1-42.0199-a.0.concluded.md") as f:
+                told = f.read()
+            self.assertTrue(told.startswith("EXECUTION_CONCLUDED wv-t42-rog-1 not-launched\n\nA not-launched request ran"
+                                            " nothing: if you still need its run, send a new EXECUTION_REQUEST"), told)
+            # The key absent reads as null; an answer naming another id or verdict, or a refusal, is attention.
+            for rc, answer in ((0, '{"request_id": "other", "verdict": "not-launched"}'),
+                               (0, '{"request_id": "wv-t42-rog-1", "verdict": "fail"}'),
+                               (1, "UNREACHED-LEG REFUSED: a leg of wv-t42-rog-1 was released to its box; nothing concluded")):
+                with self.subTest(answer=answer):
+                    self.resumes += 1
+                    self.message = 'EXECUTION_RESULT {"request_id":"wv-t42-rog-1","run":"/runs/7","exit":4}\n'
+                    self.rc["execution conclude --unreached-leg"] = rc
+                    self.out["execution conclude --unreached-leg"] = answer
+                    out = self.once()[1]
+                    self.assertIn("wv-t42-rog-1's leg ended unreachable (exit 4, no observed_sha), and `execution conclude"
+                                  " --unreached-leg` did not conclude it not-launched", out)
+                    if rc:
+                        self.assertIn("released to its box", out)
+                    self.assertNotIn("unstick", [c[0] for c in self.calls])
+
+    def test_only_an_integer_exit_4_with_no_observed_sha_is_read_as_unreached(self) -> None:
+        # A runner that really exited 4 reports its SHA and is concluded off its run, as before; a
+        # string exit, another status with a null SHA, and a malformed SHA keep today's readings.
+        self.out["execution conclude --from-run"] = '{"verdict": "fail"}'
+        with self.world():
+            self.message = f'EXECUTION_RESULT {{"request_id":"r","run":"/runs/7","exit":4,"observed_sha":"{A}"}}\n'
+            self.once()
+            self.assertEqual(self.calls[1][:3], ["execution", "conclude", "--from-run"])
+            for line in ('{"request_id":"r","run":"/runs/7","exit":"4","observed_sha":null}',
+                         '{"request_id":"r","run":"/runs/7","exit":1,"observed_sha":null}',
+                         '{"request_id":"r","run":"/runs/7","exit":4,"observed_sha":"abc"}',
+                         '{"request_id":"r","run":"runs/7","exit":4,"observed_sha":null}'):
+                with self.subTest(line=line):
+                    self.resumes += 1
+                    self.message = f"EXECUTION_RESULT {line}\n"
+                    self.assertIn("names no request_id, absolute run and 40-hex observed_sha", self.once()[1])
+                    self.assertNotIn("--unreached-leg", [w for c in self.calls for w in c])
+
+    def test_a_mixed_turn_concludes_up_to_its_first_refusal_and_resumes_nobody(self) -> None:
+        self.message = ('EXECUTION_RESULT {"request_id":"a","run":"/runs/7","exit":4,"observed_sha":null}\n'
+                        f'EXECUTION_RESULT {{"request_id":"b","run":"/runs/8","exit":0,"observed_sha":"{A}"}}\n')
+        self.out["execution conclude --unreached-leg"] = '{"request_id": "a", "verdict": "not-launched"}'
+        self.rc["execution conclude --from-run"] = 1
+        self.rc["execution conclude --from-bg-run"] = 1
+        with self.world():
+            out = self.once()[1]
+        self.assertEqual([c[:3] for c in self.calls[1:]], [["execution", "conclude", "--unreached-leg"],
+                                                          ["execution", "conclude", "--from-run"],
+                                                          ["execution", "conclude", "--from-bg-run"]])
+        self.assertIn("b could not be concluded off /runs/8", out)
+        self.assertNotIn("unstick", [c[0] for c in self.calls])
+
+    def test_an_unreached_conclusion_that_loses_the_lease_stops_the_driver(self) -> None:
+        self.message = 'EXECUTION_RESULT {"request_id":"x","run":"/runs/7","exit":4,"observed_sha":null}\n'
+        self.rc["execution conclude --unreached-leg"] = 6
+        with self.world():
+            rc, out = self.once()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("DRIVE STOPPED", out)
+
     def test_result_lease_loss_stops_at_conclusion_or_resume(self) -> None:
         self.message = f'EXECUTION_RESULT {{"request_id":"x","run":"/runs/7","observed_sha":"{A}"}}\n'
         self.out["execution conclude --from-run"] = '{"verdict":"pass"}'

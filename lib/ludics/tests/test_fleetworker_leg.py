@@ -7,13 +7,13 @@ import fcntl
 import io
 import json
 import os
+import select
 import shlex
 import shutil
 import signal
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 import unittest
 from pathlib import Path
@@ -85,10 +85,133 @@ class Stream(unittest.TestCase):
         self.assertEqual(self.run_far(script, local=True)[0], 0)
 
     def test_the_far_sides_pid_line_is_consumed(self) -> None:
-        # THE STOP (ludics-lite#767): kept by the leg, never output; another token's is output.
+        # THE STOP (ludics-lite#767): the stub's pid line is kept by the leg, never output; another
+        # token's is output, and so is a second line of this token's (the body's, a runner's).
         rc, out, _ = self.run_far("echo 'execution-leg t0k: far: 4242'\necho 'execution-leg f00: far: 1'\n"
                                   "echo 'execution-leg t0k: exit: 0'\n", local=True)
-        self.assertEqual((rc, out), (0, "execution-leg f00: far: 1\nexecution-leg: exit: 0\n"))
+        self.assertEqual((rc, out), (0, "execution-leg t0k: far: 4242\nexecution-leg f00: far: 1\nexecution-leg: exit: 0\n"))
+
+
+class Acknowledgement(unittest.TestCase):
+    """THE ACKNOWLEDGEMENT (ludics#1530): nothing but the stub reaches the far side before its pid line
+    is read and the anchor releases the body; a far shell that starts at any time after a give-up
+    reads the stub and ends."""
+
+    bash = shutil.which("bash") or "/bin/bash"
+
+    def setUp(self) -> None:
+        self.dir = os.path.realpath(tempfile.mkdtemp(prefix="ludics-ack."))
+        self.addCleanup(shutil.rmtree, self.dir, ignore_errors=True)
+        self.witness = os.path.join(self.dir, "witness")
+        self.capture = os.path.join(self.dir, "stdin")
+        self.body = f"touch {shlex.quote(self.witness)}\nprintf 'execution-leg t0k: exit: 0\\n'\n"
+        self.receipts: list[str] = []
+
+    def run_far(self, argv: list[str], *, release: Done = Done(0, ""), local: bool = False,
+                ack_wait: float = leg.ACK_WAIT) -> tuple[int, str, str]:
+        out, said, err = io.BytesIO(), io.StringIO(), io.StringIO()
+
+        class Out:
+            buffer = out
+
+            def write(self, text: str) -> int:
+                return said.write(text)
+
+            def flush(self) -> None:
+                pass
+
+        gate = leg.Gate(lambda: release, self.receipts.append)
+        with contextlib.redirect_stderr(err), mock.patch.object(leg.sys, "stdout", Out()):
+            rc = leg.stream(argv, self.body, "box", "t0k", local=local, gate=gate, ack_wait=ack_wait)
+        return rc, out.getvalue().decode(), said.getvalue() + err.getvalue()
+
+    def silent_far(self, then: str = "exit 255") -> list[str]:
+        # A transport that keeps every byte it is sent (until the leg closes its stdin) and never
+        # runs it: the far shell that has not started, or starts after the connection dropped. The
+        # background job reads the real stdin (`<&0`: without it, bash gives it /dev/null).
+        script = f'{{ cat > "$1"; : > "$1.done"; }} <&0 > /dev/null & {then}'
+        return [self.bash, "-c", script, "far", self.capture]
+
+    def captured(self) -> bytes:
+        for _ in range(100):
+            if os.path.exists(self.capture + ".done"):
+                break
+            time.sleep(0.05)
+        return Path(self.capture).read_bytes()
+
+    def late_shell(self, script: bytes) -> str:
+        done = subprocess.run([self.bash, "-s"], input=script, capture_output=True, timeout=60, check=True)
+        return done.stdout.decode()
+
+    def test_a_far_shell_that_never_acknowledged_gets_the_stub_and_runs_nothing(self) -> None:
+        rc, out, said = self.run_far(self.silent_far())
+        self.assertEqual(rc, 4)
+        self.assertIn("EXECUTION LEG UNREACHABLE box: ssh failed or the connection dropped before the far shell"
+                      " acknowledged its start; nothing that runs was sent to it, so nothing ran", said)
+        self.assertEqual((out, self.receipts), ("", ["ack"]))
+        sent = self.captured()
+        # The base (ludics#1530's negative control) sent the whole script here: the body ran late.
+        self.assertEqual(sent, leg.ack_stub("t0k").encode())
+        self.assertRegex(self.late_shell(sent), r"\Aexecution-leg t0k: far: [0-9]+\n\Z")
+        self.assertFalse(os.path.exists(self.witness), "a late far shell ran the body it was never sent")
+        # Positive control: the same late shell, given the body too, runs it -- the oracle can fail.
+        self.late_shell(sent + self.body.encode())
+        self.assertTrue(os.path.exists(self.witness))
+
+    def test_an_acknowledged_and_released_body_runs(self) -> None:
+        rc, out, said = self.run_far([self.bash, "-s"])
+        self.assertEqual((rc, out, self.receipts), (0, "execution-leg: exit: 0\n", []))
+        self.assertTrue(os.path.exists(self.witness), said)
+
+    def test_a_refused_release_sends_nothing_and_is_refused(self) -> None:
+        rc, out, said = self.run_far([self.bash, "-s"], release=Done(1, "EXECUTION REFUSED: assignment already concluded"))
+        self.assertEqual((rc, out, self.receipts), (1, "", []))
+        self.assertIn("EXECUTION LEG REFUSED: the anchor did not release the leg's body (EXECUTION REFUSED: assignment"
+                      " already concluded); nothing that runs was sent to the far shell, so nothing ran", said)
+        self.assertFalse(os.path.exists(self.witness))
+
+    def test_an_anchor_that_does_not_answer_the_release_sends_nothing(self) -> None:
+        rc, _, said = self.run_far([self.bash, "-s"], release=Done(UNREACHABLE, ""))
+        self.assertEqual((rc, self.receipts), (4, ["release"]))
+        self.assertIn("EXECUTION LEG UNREACHABLE box: the anchor did not answer the release of the leg's body;"
+                      " nothing that runs was sent to it, so nothing ran", said)
+        self.assertFalse(os.path.exists(self.witness))
+
+    def test_no_pid_line_within_the_wait_gives_the_body_up(self) -> None:
+        started = time.monotonic()
+        rc, _, said = self.run_far(self.silent_far("exec sleep 30"), ack_wait=1)
+        self.assertLess(time.monotonic() - started, 20)
+        self.assertEqual((rc, self.receipts), (4, ["ack"]))
+        self.assertIn("the far shell did not acknowledge its start within 1s; nothing that runs was sent", said)
+        self.assertEqual(self.captured(), leg.ack_stub("t0k").encode())
+
+    def test_a_banner_before_the_pid_line_passes_through_and_the_line_still_releases(self) -> None:
+        rc, out, _ = self.run_far([self.bash, "-c", "printf motd; exec bash -s"])
+        self.assertEqual((rc, out), (0, "motd\nexecution-leg: exit: 0\n"))
+        self.assertTrue(os.path.exists(self.witness))
+
+    def test_a_pid_line_split_across_reads_releases(self) -> None:
+        far = 'IFS= read -r _; printf "execution-leg t0k: f"; sleep 0.3; printf "ar: %s\\n" "$$"; exec bash -s'
+        rc, out, _ = self.run_far([self.bash, "-c", far])
+        self.assertEqual((rc, out), (0, "execution-leg: exit: 0\n"))
+        self.assertTrue(os.path.exists(self.witness))
+
+    def test_another_token_or_an_unfinished_line_releases_nothing(self) -> None:
+        for line in ("execution-leg f00: far: 12\\n", "execution-leg t0k: far: 12"):
+            with self.subTest(line=line):
+                self.receipts.clear()
+                with contextlib.suppress(FileNotFoundError):
+                    os.unlink(self.capture + ".done")
+                rc, _, said = self.run_far(self.silent_far(f"printf '{line}'; exit 255"))
+                self.assertEqual((rc, self.receipts), (4, ["ack"]), said)
+                self.assertEqual(self.captured(), leg.ack_stub("t0k").encode())
+                self.assertFalse(os.path.exists(self.witness))
+
+    def test_a_drop_after_the_release_may_have_started_the_runner_and_writes_no_receipt(self) -> None:
+        self.body = "exit 255\n"
+        rc, _, said = self.run_far([self.bash, "-s"])
+        self.assertEqual((rc, self.receipts), (4, []))
+        self.assertIn("before the leg reported; the runner may have started there", said)
 
 
 class Stop(unittest.TestCase):
@@ -97,7 +220,7 @@ class Stop(unittest.TestCase):
 
     bash = shutil.which("bash") or "/bin/bash"
 
-    def stream(self, script: str) -> tuple[int | None, list[str], str]:
+    def stream(self, script: str, argv: list[str] | None = None) -> tuple[int | None, list[str], str]:
         asked: list[str] = []
 
         def stop(pid: str) -> tuple[list[str], str]:
@@ -119,19 +242,44 @@ class Stop(unittest.TestCase):
         got: int | None = None
         with contextlib.redirect_stderr(err), mock.patch.object(leg.sys, "stdout", Out()):
             try:
-                leg.stream([self.bash, "-s"], script, "box", "t0k", local=True, stop=stop)
+                leg.stream(argv or [self.bash, "-s"], script, "box", "t0k", local=True, stop=stop)
             except leg.LegStopped as why:
                 got = why.signum
         self.assertEqual(signal.getsignal(signal.SIGTERM), before, "the leg's handler outlived the stream")
         return got, asked, said.getvalue() + err.getvalue()
 
-    def test_a_term_while_streaming_runs_the_far_stop_for_the_reported_pid(self) -> None:
-        got, asked, said = self.stream("echo 'execution-leg t0k: far: 4242'\nsleep 0.5\nkill -TERM $PPID\nsleep 2\n")
-        self.assertEqual((got, asked), (signal.SIGTERM, ["4242"]))
-        self.assertIn("EXECUTION LEG STOPPING box: SIGTERM; ending the far side (pid 4242)", said)
+    def spawned(self) -> tuple[list[Any], Any]:
+        real = subprocess.Popen
+        children: list[Any] = []
 
-    def test_a_signal_before_the_pid_came_is_said_and_stops_nothing(self) -> None:
-        got, asked, said = self.stream("sleep 0.5\nkill -INT $PPID\nsleep 2\n")
+        def popen(*args: Any, **kwargs: Any) -> Any:
+            child = real(*args, **kwargs)
+            children.append(child)
+            return child
+
+        return children, mock.patch.object(leg.subprocess, "Popen", popen)
+
+    def test_a_term_while_streaming_runs_the_far_stop_for_the_reported_pid(self) -> None:
+        children, popen = self.spawned()
+        with popen:
+            got, asked, said = self.stream("sleep 0.5\nkill -TERM $PPID\nsleep 2\n")
+        pid = str(children[0].pid)
+        self.assertEqual((got, asked), (signal.SIGTERM, [pid]))
+        self.assertIn(f"EXECUTION LEG STOPPING box: SIGTERM; ending the far side (pid {pid})", said)
+
+    def test_a_signal_before_the_pid_came_is_said_stops_nothing_and_sends_nothing(self) -> None:
+        # THE ACKNOWLEDGEMENT: a far side that has not acknowledged when the stop lands was sent the
+        # stub alone, and its stdin is closed, so it can never read the body.
+        with tempfile.TemporaryDirectory() as tmp:
+            capture = os.path.join(tmp, "stdin")
+            far = (f'{{ cat > {shlex.quote(capture)}; : > {shlex.quote(capture)}.done; }} <&0 > /dev/null &'
+                   ' sleep 0.5; kill -INT $PPID; sleep 2')
+            got, asked, said = self.stream("echo body ran\n", [self.bash, "-c", far])
+            for _ in range(100):
+                if os.path.exists(capture + ".done"):
+                    break
+                time.sleep(0.05)
+            self.assertEqual(Path(capture).read_bytes(), leg.ack_stub("t0k").encode())
         self.assertEqual((got, asked), (signal.SIGINT, []))
         self.assertIn("EXECUTION LEG STOPPED box: SIGINT before the far side reported its pid", said)
 
@@ -152,7 +300,7 @@ class Stop(unittest.TestCase):
 
     def test_a_signal_inside_popen_after_the_spawn_ends_the_unfed_child(self) -> None:
         # The child exists, Popen has not returned: the signal is noted, raised once the leg holds the
-        # child, before its script is fed, and the child is killed, never left to run the leg.
+        # child, before even the stub is written, and the child ends, never left to run the leg.
         real = subprocess.Popen
         spawned: list[Any] = []
 
@@ -162,29 +310,36 @@ class Stop(unittest.TestCase):
             os.kill(os.getpid(), signal.SIGTERM)
             return child
 
-        with mock.patch.object(leg.subprocess, "Popen", popen):
-            got, asked, _ = self.stream("echo 'execution-leg t0k: far: 4242'\nsleep 2\n")
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(leg.subprocess, "Popen", popen):
+            witness = os.path.join(tmp, "witness")
+            got, asked, _ = self.stream(f"touch {shlex.quote(witness)}\nsleep 2\n")
+            self.assertIn(spawned[0].wait(timeout=10), (0, -signal.SIGKILL))
+            self.assertFalse(os.path.exists(witness))
         self.assertEqual((got, asked), (signal.SIGTERM, []))
-        self.assertEqual(spawned[0].wait(timeout=10), -signal.SIGKILL)
 
-    def test_a_pid_line_still_in_the_pipe_is_read_before_the_stop(self) -> None:
-        # The far side has written its pid and gone on, but the leg has not read the line yet when
-        # the signal lands: the stop still names that pid, never kills the far shell alone.
-        real = threading.Thread
+    def test_a_pid_line_still_in_the_pipe_is_read_before_the_stop_and_releases_nothing(self) -> None:
+        # The far side has written its pid, but the leg has not read the line yet when the signal
+        # lands: the stop still names that pid, never kills the far shell alone -- and the read that
+        # finds it is the stop's, which never releases the body (THE ACKNOWLEDGEMENT).
+        real = select.select
         fired: list[bool] = []
 
-        class Thread(real):
-            def start(self) -> None:
-                super().start()
-                if not fired:
-                    fired.append(True)
-                    time.sleep(0.5)
-                    os.kill(os.getpid(), signal.SIGTERM)
+        def late(*args: Any) -> Any:
+            if not fired:
+                fired.append(True)
+                time.sleep(0.5)
+                os.kill(os.getpid(), signal.SIGTERM)
+            return real(*args)
 
-        with mock.patch.object(leg.threading, "Thread", Thread):
-            got, asked, said = self.stream("echo 'execution-leg t0k: far: 4242'\nsleep 2\n")
-        self.assertEqual((got, asked), (signal.SIGTERM, ["4242"]))
-        self.assertIn("ending the far side (pid 4242)", said)
+        children, popen = self.spawned()
+        with tempfile.TemporaryDirectory() as tmp, popen, mock.patch.object(leg.select, "select", late):
+            witness = os.path.join(tmp, "witness")
+            got, asked, said = self.stream(f"touch {shlex.quote(witness)}\nsleep 2\n")
+            children[0].wait(timeout=10)
+            self.assertFalse(os.path.exists(witness), "the stop's read released the body")
+        pid = str(children[0].pid)
+        self.assertEqual((got, asked), (signal.SIGTERM, [pid]))
+        self.assertIn(f"ending the far side (pid {pid})", said)
 
     def far_stop(self, pid: int, token: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run([self.bash, "-s", str(pid), token, "10"], input="BOX=box\n" + leg.STOP,
@@ -1292,6 +1447,17 @@ class RunRequest(unittest.TestCase):
                 return f.read()
         except FileNotFoundError:
             return None
+
+    def test_the_receipt_is_written_as_the_request_is_once_and_only_by_the_directorys_command(self) -> None:
+        # THE RECEIPT (ludics#1530): the same publication as the request's, under its own name.
+        self.cpid(os.getpid() + 1)
+        leg.publish_run_file({"BG_RUN_DIR": self.dir}, "unsent", "v1 req-1 rog ack\n", "the unsent receipt")
+        self.assertFalse(os.path.exists(os.path.join(self.dir, "unsent")), "a nested leg wrote its enclosing run's receipt")
+        self.cpid(os.getpid())
+        leg.publish_run_file({"BG_RUN_DIR": self.dir}, "unsent", "v1 req-1 rog ack\n", "the unsent receipt")
+        leg.publish_run_file({"BG_RUN_DIR": self.dir}, "unsent", "v1 req-1 rog release\n", "the unsent receipt")
+        self.assertEqual(Path(self.dir, "unsent").read_text(), "v1 req-1 rog ack\n")
+        self.assertEqual(sorted(os.listdir(self.dir)), ["cpid", "unsent"])
 
     def test_the_directorys_own_command_writes_it_once(self) -> None:
         self.cpid(os.getpid())

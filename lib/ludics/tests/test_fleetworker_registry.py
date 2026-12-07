@@ -557,6 +557,97 @@ class Binding(RegistryCase):
                       " the commit head-of:topic was resolved to at assignment", err)
 
 
+class Release(RegistryCase):
+    """THE RELEASE (ludics#1530): a leg's body is released once per record, never after a conclusion,
+    and an unreached-leg conclusion is refused, under the same lock, for a record that was released
+    or carries run evidence -- a plain not-launched is not."""
+
+    UNREACHED = {"verdict": "not-launched", "log": "mac-studio:/runs/7/log", "evidence": "an unreached leg: x",
+                 "unreached_leg": True}
+
+    def release(self, identity: str = "e", host: str = "mac") -> tuple[int, Any, str]:
+        return self.call("release", {"request_id": identity, "execution_host": host, "evidence": "acknowledged"})
+
+    def stored(self, identity: str = "e") -> dict[str, Any]:
+        with open(os.path.join(self.root, "executions", f"{identity}.json")) as f:
+            return json.load(f)
+
+    def test_a_release_is_stamped_once_with_no_history_event(self) -> None:
+        self.call("run", request("e"))
+        before = self.stored()["history"]
+        rc, rec, _ = self.release()
+        self.assertEqual(rc, 0)
+        stamped = rec["released_at"]
+        self.assertEqual((self.stored()["released_at"], self.stored()["history"]), (stamped, before))
+        self.assertEqual(self.release()[:2], (0, rec), "a second leg's release leaves the stamp as it was")
+        self.assertNotIn("lease_token", rec)
+
+    def test_a_release_is_refused_off_its_host_undispatched_or_concluded(self) -> None:
+        self.call("reserve", request("e"))
+        rc, _, err = self.release()
+        self.assertEqual(rc, 1)
+        self.assertIn("e is reserved, not dispatched: no leg of it is released", err)
+        self.call("dispatch", {"request_id": "e", "evidence": "go"})
+        self.assertEqual(self.release(host="rog")[0], 1)
+        rc, _, err = self.call("release", {"request_id": "e", "evidence": "acknowledged"})
+        self.assertEqual(rc, 1)
+        self.assertIn("release requires execution_host", err)
+        self.assertEqual(self.call("conclude", {"request_id": "e", **self.UNREACHED})[0], 0)
+        rc, _, err = self.release()
+        self.assertEqual(rc, 1)
+        self.assertIn("assignment already concluded", err)
+        self.assertNotIn("released_at", self.stored())
+
+    def test_an_unreached_leg_concludes_a_record_no_leg_was_released_for(self) -> None:
+        self.call("run", request("e"))
+        rc, rec, err = self.call("conclude", {"request_id": "e", **self.UNREACHED})
+        self.assertEqual((rc, rec["verdict"]), (0, "not-launched"), err)
+        self.assertNotIn("unreached_leg", rec)
+        self.assertEqual(self.call("conclude", {"request_id": "e", **self.UNREACHED})[0], 0, "the identical retry")
+        rc, _, err = self.call("conclude", {"request_id": "e", **self.UNREACHED, "log": "rog:/runs/8/log"})
+        self.assertEqual(rc, 1)
+        self.assertIn("assignment already concluded", err)
+
+    def test_run_evidence_landed_before_the_commit_refuses_it_and_stays(self) -> None:
+        # The near side read a clean record; then, before its payload commits, a leg was released,
+        # or a dispatch or record carried run evidence (a dispatch leaves it launching).
+        cases: list[tuple[str, list[tuple[str, dict[str, Any]]], str]] = [
+            ("released", [("release", {"execution_host": "mac", "evidence": "acknowledged"})], "was released to its box"),
+            ("handle", [("dispatch", {"evidence": "go", "handle": "h"})], "records handle h: evidence of a run"),
+            ("sha", [("dispatch", {"evidence": "go", "observed_sha": "a" * 40})], "records observed_sha"),
+            ("running", [("dispatch", {"evidence": "go"}), ("record", {"state": "running", "evidence": "seen"})],
+             "is running, not launching"),
+        ]
+        for identity, steps, why in cases:
+            with self.subTest(identity):
+                self.call("reserve" if steps[0][0] == "dispatch" else "run", request(identity))
+                for action, data in steps:
+                    self.assertEqual(self.call(action, {"request_id": identity, **data})[0], 0)
+                before = self.stored(identity)
+                rc, _, err = self.call("conclude", {"request_id": identity, **self.UNREACHED})
+                self.assertEqual(rc, 1)
+                self.assertIn(why, err)
+                self.assertEqual(self.stored(identity), before, "the intervening evidence stays, and no conclusion is written")
+                # Control: the plain not-launched, the coordinator's own word, is not checked.
+                plain = {k: v for k, v in self.UNREACHED.items() if k != "unreached_leg"}
+                self.assertEqual(self.call("conclude", {"request_id": identity, **plain})[0], 0)
+
+    def test_a_standing_record_and_a_misplaced_mark_are_refused(self) -> None:
+        self.call("run", request("s", standing=True))
+        rc, _, err = self.call("conclude", {"request_id": "s", **self.UNREACHED})
+        self.assertEqual(rc, 1)
+        self.assertIn("is a standing reservation", err)
+        self.call("run", request("e"))
+        for data in ({**self.UNREACHED, "unreached_leg": "yes"},
+                     {**self.UNREACHED, "verdict": "fail", "observed_sha": "a" * 40, "handle": "h", "remote_checkout": "/w"}):
+            rc, _, err = self.call("conclude", {"request_id": "e", **data})
+            self.assertEqual(rc, 1)
+            self.assertIn("unreached_leg is true, and only beside a not-launched conclusion", err)
+        rc, _, err = self.call("record", {"request_id": "e", "state": "running", "evidence": "x", "unreached_leg": True})
+        self.assertEqual(rc, 1)
+        self.assertIn("unreached_leg is true, and only beside", err)
+
+
 class Rebind(RegistryCase):
     """ludics#829: the coordinator rebinds a bound record to a rebased head it confirms."""
 
