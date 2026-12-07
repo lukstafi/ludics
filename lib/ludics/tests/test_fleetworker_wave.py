@@ -1640,9 +1640,10 @@ class MixedWave(WaveDirCase):
                                       "--status", launch[launch.index("--status") + 1],
                                       "--", "-m", "gpt-6.1-sol", "-c", "model_reasoning_effort=medium"])
             self.assertEqual(leg, ["execution", "run", f"{self.wavedir}/reserve/t42-gpu.json"])
-            self.assertEqual(board[:-1], ["board", "set", "wv", "t42", "worktree=/home/u/repo-worktrees/w1-42", "state=launched",
+            self.assertEqual(board[:-2], ["board", "set", "wv", "t42", "worktree=/home/u/repo-worktrees/w1-42", "state=launched",
                                           "standing=wv-t42-far-iterate wv-t42-gpu-box-iterate"])
-            self.assertEqual(placed_in(board), placed(("far", "/home/u/repo-worktrees/w1-42"), ("gpu-box", "/home/u/repo-worktrees/w1-42-gpu")))
+            self.assertEqual(placed_in(board), placed(("far", "/home/u/repo-worktrees/w1-42")))
+            self.assertEqual(placed_in(board, "confirmed_placements"), placed(("gpu-box", "/home/u/repo-worktrees/w1-42-gpu")))
             self.assertTrue(out.endswith("WAVE LAUNCH t42: launched far/w1-42 worktree /home/u/repo-worktrees/w1-42"
                                          " standing wv-t42-far-iterate wv-t42-gpu-box-iterate\n"), out)
             self.assertIn("LAUNCHED far/w1-42", out)
@@ -1786,8 +1787,7 @@ class MixedWave(WaveDirCase):
             self.assertFalse(any(w.startswith("exec_hosts=") for w in self.shim_calls[-1]), "launch leaves exec_hosts to prep and assign")
             self.assertEqual(placed_in(self.shim_calls[-1]), placed(("far", "/home/u/repo-worktrees/w1-42")),
                              "a leg whose reservation failed adds no placement")
-            self.assertEqual(placed_in(self.shim_calls[-1], "unconfirmed_placements"),
-                             placed(("gpu-box", "/home/u/repo-worktrees/w1-42-gpu")), "...and is named unconfirmed")
+            self.assertIsNone(placed_in(self.shim_calls[-1], "confirmed_placements"), "...and releases no hold")
             self.assertEqual(self.manifest()["done"][-1], "launched far/w1-42", "the worker runs: the launch is recorded")
 
     def test_lease_loss_after_startup_records_the_worker(self) -> None:
@@ -1920,7 +1920,8 @@ class MixedWave(WaveDirCase):
         self.assertEqual(rc, 0, out)
         self.assertNotIn("NOTE", out)
         self.assertIn("worktree=/actual/wt old", self.shim_calls[-1])
-        self.assertEqual(placed_in(self.shim_calls[-1]), placed(("far", "/actual/wt old"), ("gpu-box", "/home/u/repo-worktrees/w1-42-gpu")))
+        self.assertEqual(placed_in(self.shim_calls[-1]), placed(("far", "/actual/wt old")))
+        self.assertEqual(placed_in(self.shim_calls[-1], "confirmed_placements"), placed(("gpu-box", "/home/u/repo-worktrees/w1-42-gpu")))
         self.assertEqual(self.manifest()["done"][-1], "launched far/w1-42")
 
     def replay(self, root: str, *calls: list[str]) -> None:
@@ -1931,11 +1932,81 @@ class MixedWave(WaveDirCase):
             with contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(boardstore.run(["-", root, action, "coord", json.dumps(payload)]), 0, call)
 
+    def cleanup(self, row: dict[str, Any], task: str = "t42") -> tuple[int, str, list[str]]:
+        """farside-close --task <task> over one row, every box answering REMOVED: its status, its lines, the
+        boxes it asked."""
+        asked: list[str] = []
+
+        def far(_cfg: Config, box: str, *_rest: Any, **_kw: Any) -> Done:
+            asked.append(box)
+            return Done(0, "REMOVED\twhy\n")
+        out = io.StringIO()
+        with mock.patch.object(farsideclose, "anchor_gate", return_value=0), \
+                mock.patch.object(farsideclose, "board_document", return_value={"tasks": [row]}), \
+                mock.patch.object(farsideclose, "listing", return_value=Done(0, "[]")), \
+                mock.patch.object(farsideclose, "run_on", side_effect=far), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            rc = farsideclose.cmd_farside_close(dataclasses.replace(self.cfg, boxes="far gpu-box rog"), ["wv", "--task", task])
+        return rc, out.getvalue(), asked
+
+    def test_a_cli_tasks_proposed_leg_stays_held_until_its_launch_confirms_it(self) -> None:
+        """boardstore's UNCONFIRMED (review): a CLI prep holds its proposed legs, and only launch's row write
+        recording a leg's successful reservation releases it. Each path replayed through the real store and
+        then farside-close: a confirmed leg is asked; a refused leg, a row write that failed (the coordinator
+        applying the NOTE's fields), and a lost lease that skipped the write (the row then dropped by hand)
+        leave the hold, and gpu-box is never asked. A native prep, whose legs are reserved first, holds none."""
+        cases: list[tuple[str, str, dict[str, int], list[str]]] = [
+            ("t42", "confirmed", {}, []),
+            ("t43", "refused", {"execution run": 1}, []),
+            ("t44", "write failed", {"execution run": 1, "board set": 4},
+             ["worktree=/home/u/repo-worktrees/w1-44", "state=launched", "standing=wv-t44-far-iterate"]),
+            ("t45", "lease lost", {"execution run": 6}, ["state=dropped"]),
+        ]
+        for name in ("t44", "t45", "t46"):
+            self.write(f"tasks/{name}.md", "# Task @@T@@: @@ISSUE@@\n")
+        for task, label, rcs, by_hand in cases:
+            n = task[1:]
+            leg = ("gpu-box", f"/home/u/repo-worktrees/w1-{n}-gpu")
+            with self.subTest(label=label):
+                root = tempfile.mkdtemp(prefix="ludics-launch-hold.")
+                self.addCleanup(shutil.rmtree, root)
+                with self.world():
+                    self.shim_rc = {}
+                    self.assertEqual(self.prep(task, "--base", "main", "--profile", "sol", "--host", "far", "--legs", "gpu-box")[0], 0)
+                    prepped = next(c for c in self.shim_calls if c[:2] == ["board", "set"] and "--new-row" in c and c[c.index("--new-row") + 2] == task)
+                    self.assertEqual(placed_in(prepped, "unconfirmed_placements"), placed(leg))
+                    self.shim_calls.clear()
+                    self.result = dict(worker=f"w1-{n}", host="far", session="sid", worktree=f"/home/u/repo-worktrees/w1-{n}")
+                    self.shim_rc = dict(rcs)
+                    self.start(task)
+                    landed = self.shim_rc.get("board set", 0) == 0
+                    writes = [c for c in self.shim_calls if c[:2] == ["board", "set"] and landed]
+                self.replay(root, prepped, *writes, *([["board", "set", "wv", task, *by_hand]] if by_hand else []))
+                with open(os.path.join(root, "boards", "wv.json")) as f:
+                    row = json.load(f)["tasks"][0]
+                row["fields"]["state"] = "merged #7 at abc"
+                rc, out, asked = self.cleanup(row, task)
+                if label == "confirmed":
+                    self.assertNotIn("unconfirmed", row)
+                    self.assertEqual((rc, sorted(asked)), (0, ["far", "gpu-box"]), out)
+                else:
+                    self.assertEqual(row["unconfirmed"], placed(leg))
+                    self.assertEqual((rc, asked), (3, []), out)
+                    self.assertIn("no launch confirmed", out)
+        self.shim_rc = {}
+        with self.world():
+            self.shim_calls.clear()
+            self.assertEqual(self.prep("t46", "--base", "main", "--legs", "gpu-box")[0], 0)
+            prepped = next(c for c in self.shim_calls if c[:2] == ["board", "set"])
+        self.assertEqual((placed_in(prepped), placed_in(prepped, "unconfirmed_placements")),
+                         (placed(("gpu-box", "/home/u/repo-worktrees/w1-46-gpu")), None),
+                         "a native prep reserved its leg before the row: no hold")
+
     def test_launch_keeps_an_assignment_made_between_prep_and_launch(self) -> None:
         """ludics#1558 (review): launch's row write UNIONS its worktree and reserved legs into the row, so a
         checkout ``execution assign`` recorded after prep stays, with its host; a prepared leg whose
-        reservation failed adds nothing; and a row prepped before ludics#1558 keeps its old text for its
-        explicit repair. Replayed through the real store from the calls prep and launch made."""
+        reservation failed stays held UNCONFIRMED; and a row prepped before ludics#1558 keeps its old text for
+        its explicit repair. Replayed through the real store from the calls prep and launch made."""
         root = tempfile.mkdtemp(prefix="ludics-launch-store.")
         self.addCleanup(shutil.rmtree, root)
         with self.world():
@@ -1971,7 +2042,7 @@ class MixedWave(WaveDirCase):
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
             rc = farsideclose.cmd_farside_close(dataclasses.replace(self.cfg, boxes="far gpu-box rog"), ["wv", "--task", "t42"])
         self.assertEqual((rc, boxes.call_count), (3, 0), out.getvalue())
-        self.assertIn("FARSIDE KEPT unconfirmed=gpu-box:/home/u/repo-worktrees/w1-42-gpu (t42): launch could not confirm", out.getvalue())
+        self.assertIn("FARSIDE KEPT unconfirmed=gpu-box:/home/u/repo-worktrees/w1-42-gpu (t42): no launch confirmed", out.getvalue())
         self.assertIn("replace_placements=", out.getvalue())
         reconciled = [("rog", "/extra"), ("far", "/actual/wt old")]
         self.replay(root, ["board", "set", "wv", "t42", "replace_placements=" + json.dumps(placed(*reconciled))])
@@ -2040,7 +2111,8 @@ class MixedWave(WaveDirCase):
                                                               "--status", launch[launch.index("--status") + 1],
                                       "--", "-m", "gpt-6.1-sol", "-c", "model_reasoning_effort=medium"])
             self.assertEqual(leg, ["execution", "run", f"{self.wavedir}/reserve/t42-gpu.json"])
-            self.assertEqual(placed_in(board), placed(("far", "/home/u/repo-worktrees/w1-42"), ("gpu-box", "/home/u/repo-worktrees/w1-42-gpu")))
+            self.assertEqual(placed_in(board), placed(("far", "/home/u/repo-worktrees/w1-42")))
+            self.assertEqual(placed_in(board, "confirmed_placements"), placed(("gpu-box", "/home/u/repo-worktrees/w1-42-gpu")))
             self.assertEqual(self.far_calls, [["far", "/home/u/wave-scratch/wv/t42/runs"]])
 
     def test_launch_refuses_another_waves_manifest_one_with_no_record_and_one_with_no_base_branch(self) -> None:

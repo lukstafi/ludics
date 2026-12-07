@@ -47,7 +47,9 @@ that is not blank or ``none``), on any box: its worktrees cannot be read, so dis
 shown, and the refusal names the repair (one ``board set ... replace_placements=[...]`` from evidence).
 Paths are not ``realpath``-ed (most are another box's, and a symlink there cannot be read here).
 Prep writes its new row's placements, its legs' worktrees (``[]`` with none), through
-``board.placements_field``.
+``board.placements_field``: a native task's as plain placements (its standing legs are reserved
+before the row is written), a CLI task's held UNCONFIRMED (boardstore's header) until its launch
+confirms each leg's reservation.
 
 THE WORKER'S KIND AND HOST (a mixed wave). ``--profile <name>`` gives the task one of the wave
 file's ``profiles`` in place of the wave's own transport and kind, and ``--host <box>`` puts a CLI
@@ -1100,7 +1102,10 @@ def board_fields(prep: Prep, brief: str) -> list[str]:
     if prep.mode != "none":
         plan = f"{prep.wave.wave}-{prep.stem}"
         fields += [f"planning={prep.mode}", f"plan_dir={os.path.join(prep.state, 'plans', plan)}"]
-    fields.append(placements_field([(leg.box, prep.leg_worktree(leg)) for leg in prep.legs]))  # THE PLACEMENTS, [] for none
+    # THE PLACEMENTS ([] for none). A CLI task's legs are proposals until its launch reserves them: they
+    # go in held (boardstore's UNCONFIRMED); a native task's were reserved above, before this write.
+    legs = [(leg.box, prep.leg_worktree(leg)) for leg in prep.legs]
+    fields.append(placements_field(legs, "unconfirmed_placements" if prep.cli and legs else "placements"))
     return fields
 
 

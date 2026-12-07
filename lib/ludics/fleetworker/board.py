@@ -40,7 +40,8 @@ string to split. ``set`` takes the reserved pair ``placements=<JSON array>``, wh
 into the array (so no write erases one another writer recorded), or ``replace_placements=<JSON
 array>``, which states the whole array (``[]``: none) and retires a row's pre-#1558 ``farside``
 text; it refuses the old key ``farside``. ``placements_field`` is the one near-side emitter of the
-union, for ``wave prep`` and ``wave launch`` alike (and of launch's ``unconfirmed_placements``); a coordinator adding a worktree by hand writes
+union, for ``wave prep`` and ``wave launch`` alike (and of a CLI prep's ``unconfirmed_placements``
+hold and launch's ``confirmed_placements`` release, boardstore's UNCONFIRMED); a coordinator adding a worktree by hand writes
 the same pair, for example ``'placements=[{"box": "rog", "path": "/home/u/repo-worktrees/w-1-gpu"}]'``,
 and repairs or corrects a row with ``replace_placements``. ``place_key`` is the one comparison of
 two placements (prep's collision check and farside-close's live-row gate), and ``row_placements``
@@ -149,7 +150,8 @@ def row_placements(row: Any) -> list[tuple[str, str]]:
 
 def placements_field(pairs: list[tuple[str, str]], key: str = "placements") -> str:
     """THE PLACEMENTS' one emitter (the header): the ``<key>=<JSON array>`` pair a ``board set`` word
-    carries (``placements``, or launch's ``unconfirmed_placements``), each pair through the store's
+    carries (``placements``, a CLI prep's ``unconfirmed_placements`` or launch's
+    ``confirmed_placements``), each pair through the store's
     own constructor first (ValueError on a pair outside its shape)."""
     if key not in boardstore.PLACEMENT_PAIRS:
         raise ValueError(f"{key} is no reserved placements pair")

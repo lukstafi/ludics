@@ -741,9 +741,9 @@ class Near(unittest.TestCase):
         row["unconfirmed"] = [{"box": "rog", "path": "/h/a"}]
         rc, said, _, boxes = self.run_verb(["w", "--task", "t1"], self.board(row, self.row("t2", [("rog", "/h/c")])))
         self.assertEqual((rc, boxes.call_count), (3, 0), said)
-        self.assertIn("FARSIDE KEPT unconfirmed=rog:/h/a (t1): launch could not confirm", said)
-        self.assertIn("FARSIDE KEPT rog:/h/a (t1): its row has legs launch could not confirm", said)
-        self.assertIn("FARSIDE KEPT mac:/h/b (t1): its row has legs launch could not confirm", said)
+        self.assertIn("FARSIDE KEPT unconfirmed=rog:/h/a (t1): no launch confirmed", said)
+        self.assertIn("FARSIDE KEPT rog:/h/a (t1): its row has unconfirmed legs", said)
+        self.assertIn("FARSIDE KEPT mac:/h/b (t1): its row has unconfirmed legs", said)
         rc, said, _, boxes = self.run_verb(["w", "--task", "t2"], self.board(row, self.row("t2", [("rog", "/h/c")])),
                                            far=[Done(0, "REMOVED\twhy\n")])
         self.assertEqual((rc, boxes.call_count), (0, 1), said)

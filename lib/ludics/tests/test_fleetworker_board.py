@@ -174,7 +174,8 @@ class Store(StoreCase):
                     self.assertEqual(self.doc(), before, "a refused list writes nothing, not even the other pairs")
         for pairs in ((("placements", "[]"), ("placements", "[]")), (("placements", "[]"), ("replace_placements", "[]")),
                       (("unconfirmed_placements", "[]"), ("replace_placements", "[]")),
-                      (("unconfirmed_placements", "[]"), ("unconfirmed_placements", "[]"))):
+                      (("unconfirmed_placements", "[]"), ("unconfirmed_placements", "[]")),
+                      (("confirmed_placements", "[]"), ("replace_placements", "[]"))):
             with self.subTest(pairs=pairs):
                 rc, _, err = self.set("t1", *pairs)
                 self.assertEqual((rc, "replace_placements alone" in err), (1, True))
@@ -215,6 +216,17 @@ class Store(StoreCase):
         self.assertEqual(boardstore.unconfirmed_of(row), [("gpu", "/w/leg")])
         self.assertEqual(self.call("placement", {"wave": "w", "worker": "wk", "host": "rog", "checkout": "/x"})[0], 0)
         self.assertEqual(self.doc()["tasks"][0]["unconfirmed"], [{"box": "gpu", "path": "/w/leg"}], "a union keeps the mark")
+        # A confirmation releases exactly its pairs from the hold, in a write that also records them placed.
+        rc, out, _ = self.set("t1", ("confirmed_placements", '[{"box": "gpu", "path": "/w/leg/"}, {"box": "tuf", "path": "/w/t"}]'))
+        self.assertEqual((rc, self.doc()["tasks"][0]["unconfirmed"]), (0, [{"box": "gpu", "path": "/w/leg"}]),
+                         "another spelling releases nothing")
+        self.assertEqual(self.set("t1", ("confirmed_placements", '[{"box": "gpu", "path": "/w/leg"}]'))[0], 0)
+        row = self.doc()["tasks"][0]
+        self.assertNotIn("unconfirmed", row)
+        self.assertIn({"box": "tuf", "path": "/w/t"}, row["placements"])
+        self.assertEqual(self.set("t1", ("unconfirmed_placements", '[{"box": "new", "path": "/w/n"}]'))[0], 0)
+        self.assertEqual(self.doc()["tasks"][0]["unconfirmed"], [{"box": "new", "path": "/w/n"}], "a hold alone also places")
+        self.assertIn({"box": "new", "path": "/w/n"}, self.doc()["tasks"][0]["placements"])
         self.assertEqual(self.set("t1", ("replace_placements", '[{"box": "far", "path": "/w/wt"}]'))[0], 0)
         row = self.doc()["tasks"][0]
         self.assertEqual((row["placements"], "unconfirmed" in row), ([{"box": "far", "path": "/w/wt"}], False))

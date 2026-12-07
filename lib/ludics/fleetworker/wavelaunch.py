@@ -49,10 +49,11 @@ WHAT IT DOES, in this order:
    worker's own host/worktree plus each reserved leg UNIONED into what the row holds, every path
    exactly as recorded (a blank, a tab, a newline included: ludics#1558). A union, and no
    ``exec_hosts`` write, so a checkout ``execution assign`` recorded between prep and launch, and
-   its host, stay; a pre-#1558 ``farside`` text stays too, for its explicit repair. Prep's record
-   of a leg whose reservation was not confirmed (a nonzero ``execution run``) stays as well, and the
-   same write names it UNCONFIRMED (``unconfirmed_placements``): farside-close keeps the row until
-   the coordinator reconciles it against the registry with ``replace_placements``. The worker path
+   its host, stay; a pre-#1558 ``farside`` text stays too, for its explicit repair. Prep held each
+   proposed leg UNCONFIRMED (boardstore's header); this write releases exactly the reserved legs
+   (``confirmed_placements``). A leg not reserved, a row write that failed and a lost lease that
+   skipped it all leave the hold: farside-close keeps the row until the coordinator reconciles it
+   against the registry with ``replace_placements``. The worker path
    is read from the JSON result; its host is the prepared host passed to launch.
 7. The manifest records the launch.
 
@@ -354,12 +355,13 @@ def launched_locked(
     # THE PLACEMENTS (boardstore's header): the worker's actual worktree and each reserved leg's,
     # unioned into the row's list (an assignment since prep stays), exactly as recorded. Every pair has the shape already (the result's
     # check above, prep's legs); past step 4 nothing stops the verb, so a refusal is a NOTE all the same.
-    # A prepared leg whose reservation was not confirmed is named UNCONFIRMED (boardstore's header):
-    # farside-close keeps the row until the coordinator reconciles it.
-    unconfirmed = [(leg.box, leg.worktree) for leg in record.legs if leg not in reserved]
+    # Prep holds each proposed leg UNCONFIRMED (boardstore's header); only this write, recording the
+    # leg's successful reservation, releases it. A leg not reserved, or a write that never lands,
+    # leaves the hold, and farside-close keeps the row until the coordinator reconciles it.
+    confirmed = [(leg.box, leg.worktree) for leg in reserved]
     try:
-        placed = [placements_field([(record.host, worktree), *((leg.box, leg.worktree) for leg in reserved)]),
-                  *([placements_field(unconfirmed, "unconfirmed_placements")] if unconfirmed else [])]
+        placed = [placements_field([(record.host, worktree)]),
+                  *([placements_field(confirmed, "confirmed_placements")] if confirmed else [])]
     except ValueError as exc:
         placed = []
         notes.append(f"the row's placements are not recorded ({exc}); reconcile by hand")

@@ -31,12 +31,13 @@ as ``registry.py``'s header states it for the registry; any other word is the pa
         ``new_row`` is true, when it joins the table's end (#1114: a task typed wrong, ``2032`` for
         ``t2032``, made an empty second row each time); the refusal names the nearest task the
         board has. ``new_row`` on a task that has its row is no refusal, as ``create`` is none on
-        a board that exists. Three pairs are reserved, each a JSON array validated whole before
+        a board that exists. Four pairs are reserved, each a JSON array validated whole before
         anything is written (THE PLACEMENTS, below): ``placements`` UNIONS its pairs into the row's
-        placements, ``unconfirmed_placements`` UNIONS its pairs into the row's ``unconfirmed`` list
-        (launch's, beside its ``placements``), and ``replace_placements`` REPLACES the placements,
-        clears ``unconfirmed`` and removes the row's legacy ``farside`` field in the same write, named
-        alone. The key ``farside`` refuses: far-side worktrees are placements now (ludics#1558).
+        placements; ``unconfirmed_placements`` UNIONS its pairs into the placements and into the
+        row's ``unconfirmed`` hold (a CLI task's prep, for its proposed legs);
+        ``confirmed_placements`` UNIONS its pairs into the placements and RELEASES them from the hold
+        (launch, for each leg it reserved); ``replace_placements`` REPLACES the placements, clears the
+        hold and removes the row's legacy ``farside`` field in the same write, named alone. The key ``farside`` refuses: far-side worktrees are placements now (ludics#1558).
         A write of ``planner`` or ``planner_effort`` takes the existing paired row's
         ``plan_dir`` as a guard: give the same value in the write. Changing the directory
         or setting a mode other than ``paired`` or ``paired+critique`` clears the planner fields.
@@ -168,13 +169,18 @@ UNIONS, so no writer can erase a pair another recorded: ``set``'s ``placements=<
 and launch, between which an assignment may land) and ``placement`` (assign) alike. The one
 replacement is a deliberate statement of the whole list, ``set``'s ``replace_placements=<JSON
 array>`` (``[]``: none), a coordinator's repair or correction; nothing else removes a pair.
-UNCONFIRMED: a leg prep recorded whose reservation launch could not confirm (``execution run``
-exited nonzero: refused, or published with its answer lost) stays a placement, and launch also
-names it in the row's ``unconfirmed`` list (same shape, ``set``'s ``unconfirmed_placements=``). A
-row with an ``unconfirmed`` pair needs reconciliation: farside-close keeps its every placement
-before asking any box, naming the step (the coordinator reads the registry and the worker's
-assignments, then states the row's list with ``replace_placements=``, which clears the mark). No
-placement is ever encoded in a string again: those three pairs are the one text form, decoded here.
+UNCONFIRMED, a hold that only a confirmed reservation releases: a CLI task's prep records each
+proposed leg (whose standing reservation launch takes later) as a placement AND in the row's
+``unconfirmed`` list (same shape, ``set``'s ``unconfirmed_placements=``); launch releases a leg
+(``confirmed_placements=``) only in the row write that records that leg's successful reservation.
+So any launch that did not confirm a leg -- a refused or unanswered ``execution run``, a row write
+that failed, a lost lease that skipped it, a launch never run -- leaves the hold. A native task's
+prep reserves its legs before it writes the row (it stops otherwise), so it records them as plain
+placements. A row with an ``unconfirmed`` pair needs reconciliation: farside-close keeps its every
+placement before asking any box, naming the step (the coordinator reads the registry and the
+worker's assignments, then states the row's list with ``replace_placements=``, which clears the
+hold). No placement is ever encoded in a string again: those four pairs are the one text form,
+decoded here.
 
 How rows written before ludics#1558 read: their far-side worktrees were one ``farside`` field,
 whitespace-joined ``<box>:<path>`` words, which no verb splits any more. ``legacy_farside`` is the
@@ -567,7 +573,7 @@ def payload_word(word: str) -> str:
 # THE PLACEMENTS (the header): a path absolute as registry.py's THE CHECKOUT reads one.
 ABSOLUTE = re.compile(r"/|[A-Za-z]:[/\\]")
 PLACEMENT_KEYS = frozenset({"box", "path"})
-PLACEMENT_PAIRS = ("placements", "replace_placements", "unconfirmed_placements")  # set's reserved pairs (the header)
+PLACEMENT_PAIRS = ("placements", "replace_placements", "unconfirmed_placements", "confirmed_placements")  # (the header)
 
 
 def placement_ok(box: Any, path: Any) -> tuple[str, str]:
@@ -1002,6 +1008,7 @@ def main(argv: list[str]) -> None:
             named = [key for key, _ in pairs]
             placed: list[dict[str, str]] | None = None
             unconfirmed: list[dict[str, str]] = []
+            confirmed: list[dict[str, str]] = []
             replacing = False
             if action == "set":  # THE PLACEMENTS (the header): the reserved pairs, decoded and judged whole first
                 if "farside" in named:
@@ -1011,8 +1018,8 @@ def main(argv: list[str]) -> None:
                 given = [(key, value) for key, value in pairs if key in PLACEMENT_PAIRS]
                 given_keys = [key for key, _ in given]
                 if len(set(given_keys)) < len(given_keys) or ("replace_placements" in given_keys and len(given_keys) > 1):
-                    refuse("a set names placements and unconfirmed_placements at most once each, and replace_placements"
-                           " alone; nothing written")
+                    refuse("a set names placements, unconfirmed_placements and confirmed_placements at most once each,"
+                           " and replace_placements alone; nothing written")
                 for key, value in given:
                     try:
                         decoded: Any = json.loads(value)
@@ -1020,6 +1027,8 @@ def main(argv: list[str]) -> None:
                         refuse(f"{key} is not JSON ({exc}); nothing written")
                     if key == "unconfirmed_placements":
                         unconfirmed = placements_ok(decoded)
+                    elif key == "confirmed_placements":
+                        confirmed = placements_ok(decoded)
                     else:
                         placed = placements_ok(decoded)
                         replacing = key == "replace_placements"
@@ -1070,10 +1079,15 @@ def main(argv: list[str]) -> None:
                 row["placements"] = placed
                 row.pop("unconfirmed", None)  # THE PLACEMENTS: the list stated whole is the reconciliation
                 fields.pop("farside", None)  # ...and retires the old text
-            elif placed is not None:
-                row["placements"] = placements_ok([*cast(list[Any], row.get("placements", [])), *placed])
-            if unconfirmed:
-                row["unconfirmed"] = placements_ok([*cast(list[Any], row.get("unconfirmed", [])), *unconfirmed])
+            elif placed is not None or unconfirmed or confirmed:
+                row["placements"] = placements_ok([*cast(list[Any], row.get("placements", [])), *(placed or []),
+                                                   *unconfirmed, *confirmed])
+            if unconfirmed or confirmed:  # THE PLACEMENTS' UNCONFIRMED hold: held, then released by a confirmation
+                held = [e for e in placements_ok([*cast(list[Any], row.get("unconfirmed", [])), *unconfirmed]) if e not in confirmed]
+                if held:
+                    row["unconfirmed"] = held
+                else:
+                    row.pop("unconfirmed", None)
             if created:
                 for key in COUNTERS:
                     fields.setdefault(key, "0")  # THE COUNTERS START AT ZERO (the header)

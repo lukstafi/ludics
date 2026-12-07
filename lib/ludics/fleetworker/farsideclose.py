@@ -26,7 +26,7 @@ A row from before ludics#1558 (boardstore's ``legacy_farside``: a ``farside`` te
 the repair, and every placement it also holds is KEPT; and while any row that is not done is
 unconverted, selected or not, every placement on the board is KEPT, since what that row holds cannot
 be read for the gate below. A done unconverted row that is not selected stops nothing. A selected
-row with UNCONFIRMED legs (boardstore's header: launch could not confirm their reservations) is one
+row with UNCONFIRMED legs (boardstore's header: no launch confirmed their reservations) is one
 KEPT line naming the reconciliation, and every placement it holds is KEPT, no box asked.
 
 THE GATES, in order; the first that fails keeps the worktree, and says why.
@@ -357,7 +357,7 @@ class Row:
     placements: list[tuple[str, str]]
     legacy: str  # boardstore.legacy_farside: "" for a converted row or one with nothing
     named: list[tuple[str, str]]  # board.row_placements: what the live-row gate protects for a row not done
-    unconfirmed: list[tuple[str, str]]  # boardstore.unconfirmed_of: legs launch could not confirm
+    unconfirmed: list[tuple[str, str]]  # boardstore.unconfirmed_of: legs no launch has confirmed
 
 
 # WHAT IT READS (the header): characters a path may not hold, the far side's ``$(...)`` among them.
@@ -462,7 +462,7 @@ REPAIR = ("record its worktrees with board set <wave> <task> 'replace_placements
           " then run again")
 
 
-RECONCILE = ("launch could not confirm these legs' reservations (boardstore's UNCONFIRMED): read the registry"
+RECONCILE = ("no launch confirmed these legs' reservations (boardstore's UNCONFIRMED): read the registry"
              " (execution list) and the worker's assignments, then record the row's real worktrees with board set"
              " <wave> <task> 'replace_placements=[...]', which clears the mark, and run again")
 
@@ -492,7 +492,7 @@ def plan(cfg: Config, wave: str, rows: list[Row], chosen: list[str], records: li
             if not why and row.legacy:
                 why = f"its row also holds a farside field from before ludics#1558: {REPAIR}"
             if not why and row.unconfirmed:
-                why = f"its row has legs launch could not confirm: {RECONCILE}"
+                why = f"its row has unconfirmed legs: {RECONCILE}"
             if not why and not row_done(fields):
                 why = f"the row's state is not a done word ({fields.get('state', fields.get('status', 'none'))})"
             if not why and place_key(cfg, box, path) in live:
