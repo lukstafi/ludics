@@ -77,7 +77,8 @@ included (#917's instance was in a heredoc). A trailing comment is NOT told from
 word in one is a site like any other (telling them apart let a misread context -- ``${x:- #}``,
 ``$'\\' #'`` -- hide a real pipe). The line before the word is read for its quotes, backslashes and
 ``$(``...``)`` (an ANSI-C ``$'...'`` quote read with its backslash escapes, so ``\\'`` closes
-nothing): a quote or backtick left open before ``ps`` on its line closes the pipe, unless a
+nothing; a ``${`` inside double quotes makes the context unknown, and the word is then judged under
+every reading -- unquoted, double- and single-quoted -- and refused if any reading finds a site): a quote or backtick left open before ``ps`` on its line closes the pipe, unless a
 quote quotes the ``ps`` word alone (``"/bin/ps"``, ``$'ps'``). From the word the pipe is
 lexed as literal shell: blanks split words, quotes are removed (a quote may span lines; inside the
 quote that closes the pipe, the other quote character quotes only when it closes first), a
@@ -193,6 +194,8 @@ def word_context(prefix: str, heredoc: bool = False) -> tuple[bool, str]:
                 i += 1
             elif ch == "`":
                 stack.append(ch)
+            elif prefix[i : i + 2] == "${":
+                return True, "?"  # quoting inside a quoted ${...}: not read, so the context is unknown
         elif ch == "$" and prefix[i + 1 : i + 2] == "'":
             stack.append("$'")
             i += 1
@@ -864,7 +867,8 @@ def scan_shell(path: str, text: str) -> FileResult:
         # joined to no previous line by a backslash; only on a plain line is a leading # a comment
         # (elsewhere it is data, and what follows it runs). An annotation never shortens the
         # search: its line is searched whole, its own reason text included.
-        plain = idx not in expanding and idx not in opened and not (idx and raw_lines[idx - 1].endswith("\\"))
+        plain = (idx not in expanding and idx not in opened and idx < unestablished
+                 and not (idx and raw_lines[idx - 1].endswith("\\")))
         comment = plain and raw.lstrip(" \t").startswith("#")
         ann = ANNOTATION_AT.search(raw)
         lines.append(_Line(comment, ann.start() if ann else 0, ann.group(1) if ann else None))
@@ -885,8 +889,15 @@ def scan_shell(path: str, text: str) -> FileResult:
                 # A quoted command word ("/bin/ps", $'ps'), not a quoted script: its quote closes the word.
                 is_code, enclose = word_context(code[: match.start() - len(enclose)], idx in expanding)
                 end += 1
-            if idx >= unestablished:
-                why: str | None = (f"it follows a heredoc (line {unestablished + 1}) whose delimiter cannot be"
+            if enclose == "?":
+                # The quote context is unknown: a site under any reading of it is refused.
+                readings = [judge_site(text, starts, starts[idx] + match.start(), starts[idx] + end, e,
+                                       idx in expanding, idx in continued) for e in ("", '"', "'")]
+                why: str | None = None
+                if any(r is not None for r in readings):
+                    why = "a ${...} inside double quotes before it on its line makes its quote context unknown"
+            elif idx >= unestablished:
+                why = (f"it follows a heredoc (line {unestablished + 1}) whose delimiter cannot be"
                                    " established")
             else:
                 why = judge_site(text, starts, starts[idx] + match.start(), starts[idx] + end, enclose,

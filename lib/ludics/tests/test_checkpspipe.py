@@ -132,7 +132,7 @@ class Sites(unittest.TestCase):
 
     def test_which_ps_words_are_sites(self) -> None:
         for text, sites in (
-            ("ps -A >/dev/null\n", 0), ("x=$(ps -o stat= -p 1 >/dev/null 2>&1)\n", 0), ("ps -A | tr -d x\n", 1), ("x=$(ps -o pid= -p 1 | tr -d ' ')\n", 1),
+            ("ps -A >/dev/null\n", 0), ("x=$(ps -o stat= -p 1 >/dev/null 2>&1)\n", 0), (': "${x:-y}"; ps -A >/dev/null\n', 0), ("ps -A | tr -d x\n", 1), ("x=$(ps -o pid= -p 1 | tr -d ' ')\n", 1),
             ("/bin/ps -A | tr a b\n", 1), ("ps -A |\n  tr a b\n", 1),
             ("echo ps | tr a b\n", 1), ("ps2pdf x | tr a b\n", 0), ("$ps | tr a b\n", 0),
             ("# ps -A | head\n", 0), ("ps -A || head\n", 0), ("ps -A && head\n", 0), ("ps -A; head\n", 0),
@@ -330,6 +330,10 @@ class Sites(unittest.TestCase):
             ("HOME=--help; ps -A | tr ~ a\n", False), ("ps -A | sed -e ~\n", False), ("ps -A | tr '~' a\n", True),
             ("source /dev/stdin <<'Q' \\\n<<EOF\nq\nQ\nps -A | awk '$rule'\nEOF\n", False),
             ("source /dev/stdin <<'Q'\nps -A | awk '$1 == 1'\nQ\n", True),
+            # Codex round 20 at 495e8b7d: quoting inside a quoted ${...} (every reading is tried);
+            # a #-led line after an unestablished heredoc.
+            ("unset x; : \"${x:-'\"'}\"; ps '-A' | head -n 1\n", False),
+            ("cat <<123\n# $(ps -A | head -n 1)\n123\n", False),
             # Codex round 19 at 34954240: a heredoc opener on a #-led line inside ${...}.
             ("unset x\n: ${x:-\n#$(source /dev/stdin <<EOF\nps -A | awk '$rule'\nEOF\n)\n}\n", False),
             # Codex round 18 at 19622e7b: a #-led line joined to the line before by a backslash.
