@@ -67,7 +67,10 @@ SECTIONS=(
   "the real checkout under the README's install loops"
   "base gate"
   "coordinator lease"
-  "preflight"
+  "preflight (probes, reach, slots and box tools)"
+  "preflight (GitHub and git credentials)"
+  "preflight (CLI probes, served checkout and skill links)"
+  "preflight (tmux server environment)"
   "load"
   "launch / attach / status / log with a project repo and --repo/--branch"
   "failure verdicts"
@@ -1688,7 +1691,9 @@ expect "...leaving the other wave's lease" 1 "\[example/other\] (not you)" -- "$
   ko "left: $(ls -R "$ISSUE_WAVE_STATE/leases") $(cat "$ISSUE_WAVE_STATE/COORDINATOR" 2>/dev/null)"
 }
 
-section "preflight" && {
+# Since the split (ludics#1535, below) every preflight section has a name of its own, so each can
+# be selected alone; `preflight` selects all four.
+section "preflight (probes, reach, slots and box tools)" && {
 expect "clean main on origin passes (claude, live probe via shim)" 0 "PREFLIGHT OK" -- "$FW" preflight testbox
 expect "clean main passes for codex (live probe via shim)" 0 "PREFLIGHT OK" -- "$FW" preflight testbox --codex
 # ludics#539: the probe is a turn in a tmux session, with the worker's args, and says what it ran.
@@ -1822,6 +1827,13 @@ expect "a box with systemd-inhibit and the polkit grant adds nothing to the OK l
   env PATH="$TMP/pk-yes:$PATH" FLEET_SYSTEMD_INHIBIT=fleet-test-inhibit "$FW" preflight testbox --no-probe --no-cross
 expect "...and without the grant notes the unguarded sleep guard on the OK line" 0 "PREFLIGHT OK testbox skills=[0-9a-f]* (no polkit grant for the sleep guard (runs unguarded; see issue-wave/references/executions.md#the-os-level-sleep-guard))$" -- \
   env PATH="$TMP/pk-no:$TMP/pk-yes:$PATH" FLEET_SYSTEMD_INHIBIT=fleet-test-inhibit "$FW" preflight testbox --no-probe --no-cross
+}
+
+# Split from `preflight` (ludics#1535), as are the next two sections: the four, then one section,
+# took 495 s on GitHub's macOS runner against the 600 s section watchdog, at about 3 s a preflight
+# run with no single slow case, so it is cut along its subjects. This part is the GitHub API
+# credential, the fleet PAT file and the credential git returns for a worker's push.
+section "preflight (GitHub and git credentials)" && {
 # The repairs that differ by box are read from `other`, a second box the ssh shim maps here, so
 # they go through run_on's real ssh path; `testbox` is this suite's LOCAL box.
 FWO=(env FLEET_BOXES="testbox other" SHIM_SSH_LOCAL=other "$FW")
@@ -1947,6 +1959,11 @@ out=$(env SHIM_GH=down SHIM_GH_CRED=none "$FW" preflight testbox --no-probe --no
 grep -q 'shim-token' <<<"$out" && ko "the git credential reached the preflight's output -- $out" || ok "the git credential never reaches the output"
 out=$(env GH_TOKEN=ghp_dead "$FW" preflight testbox --native-claude --no-cross 2>&1)
 grep -q 'shim-token' <<<"$out" && ko "the git credential reached a passing preflight's output -- $out" || ok "...nor a passing one's"
+}
+
+# Split from `preflight` (ludics#1535): the CLI live probes and logins, the served tree's
+# cleanliness, the checkout against origin, and the deployed skill links.
+section "preflight (CLI probes, served checkout and skill links)" && {
 expect "a hanging live probe is bounded and refused" 1 "claude headless probe timed out after 2s" -- env SHIM_CLAUDE_HANG=1 FLEET_PROBE_TIMEOUT=2 "$FW" preflight testbox
 expect "the live probe runs the worker's own stream-json mode: a CLI without it is refused" 1 "claude cannot run headless: error: unknown option '--input-format'" -- env SHIM_CLAUDE_OLD=1 "$FW" preflight testbox
 expect "native preflight needs neither CLI login nor a model probe" 0 "PREFLIGHT OK" -- env SHIM_CODEX_LOGIN_DOWN=1 SHIM_CODEX_DOWN=1 SHIM_CLAUDE_DOWN=1 "$FW" preflight testbox --native-codex
@@ -2027,6 +2044,11 @@ expect "a real directory in place of the link refuses" 1 "skills/ship-pr -> miss
 rm -rf "$HOME/.claude/skills/ship-pr"; ln -sfn "$repo/wait-and-proceed" "$HOME/.claude/skills/ship-pr"
 expect "a link swapped to a sibling skill refuses" 1 "skills/ship-pr -> .*/wait-and-proceed (not " -- "$FW" preflight testbox --no-probe
 ln -sfn "$repo/ship-pr" "$HOME/.claude/skills/ship-pr"
+}
+
+# Split from `preflight` (ludics#1535): the stale tmux server environment and the GitHub probe run
+# inside that server, mostly against real tmux servers.
+section "preflight (tmux server environment)" && {
 # A stale tmux server environment (ludics-lite#327): a new session takes the server's
 # environment, so a server started before an env.sh/gpu.sh edit hands CLI workers the old values.
 # The shim plays the server; `fresh` pins the three GPU/OCaml variables of the far-side shell, the
