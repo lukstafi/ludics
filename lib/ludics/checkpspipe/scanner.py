@@ -52,7 +52,8 @@ SITE, and it is refused unless ALL of these hold:
   ``while read`` loop, a subshell, a function -- is refused, and so is a site whose pipe's end the
   scanner cannot establish (a quote that never closes, a ``$(`` or backquote substitution after
   ``ps``, a ``|`` with no command after it). A heredoc whose delimiter cannot be established (a
-  ``<<`` not followed by a plain or wholly quoted name, or one on a line holding ``((``) makes
+  ``<<`` not followed by a plain or wholly quoted name, one on a line holding ``((``, or one on a
+  line that starts inside a quote opened earlier, the quotes read with no heredoc body skipped) makes
   every later ``ps`` word in its file refused. The reviewed escape is an annotation
   ``# ps-pipe-ok: <reason>`` on the site's line or in the run of whole-line comments directly
   above it, with no quote character after it on its line and a reason of a word of two letters or
@@ -145,9 +146,10 @@ class Unreadable(Exception):
     pass
 
 
-def word_context(prefix: str) -> tuple[bool, str]:
+def word_context(prefix: str, heredoc: bool = False) -> tuple[bool, str]:
     """Whether a word after ``prefix`` (its line before it) stands outside a comment, and the quote
-    or backtick left open before it on its line (empty for none)."""
+    or backtick left open before it on its line (empty for none). ``heredoc``: the line is an
+    expanding heredoc's body, whose ``\\$(`` is a ``$(`` in the code the heredoc writes."""
     stack: list[str] = []  # open contexts: "'", '"', "`", "(" (a subshell or a $( ))
     i, n = 0, len(prefix)
     word_start = True  # after an unescaped, unquoted blank or operator (or the line's start)
@@ -156,8 +158,8 @@ def word_context(prefix: str) -> tuple[bool, str]:
         top = stack[-1] if stack else ""
         starts = word_start
         word_start = (not stack or stack[-1] == "(") and ch in " \t;&|()"
-        if ch == "\\" and prefix[i + 1 : i + 3] == "$(" and top != "'":
-            i += 1  # a heredoc's \$( is a $( once the heredoc runs
+        if heredoc and ch == "\\" and prefix[i + 1 : i + 3] == "$(" and top != "'":
+            i += 1
             ch = "$"
         opens_subst = ch == "$" and prefix[i + 1 : i + 2] == "("
         if top == "'":
@@ -662,7 +664,8 @@ HEREDOC_DELIMITER = re.compile(r"(-?)[ \t]*(?:'([A-Za-z_][A-Za-z0-9_]*)'|\"([A-Z
                                r"([A-Za-z_][A-Za-z0-9_]*))(?=[ \t;&|)<>]|$)")
 
 
-def heredoc_lines(raw_lines: list[str], bodies: set[int] | None = None) -> tuple[set[int], int]:
+def heredoc_lines(raw_lines: list[str], bodies: set[int] | None = None,
+                  quoted_starts: set[int] | None = None) -> tuple[set[int], int]:
     """(the indexes of the lines in the body of a heredoc whose delimiter is unquoted, so that its
     shell expands them; the index of the first line holding a ``<<`` whose delimiter cannot be
     established, or the number of lines when there is none). A ``<<`` counts only in code: not in a
@@ -677,6 +680,8 @@ def heredoc_lines(raw_lines: list[str], bodies: set[int] | None = None) -> tuple
         if not line.lstrip(" \t").startswith("#"):
             for m in HEREDOC_AT.finditer(line):
                 before = line[: m.start()]
+                if quoted_starts and idx - 1 in quoted_starts:
+                    return expanding, idx - 1  # its line starts inside a quote: not read
                 if word_context(before) != (True, ""):
                     continue  # in a comment or a quote: no heredoc opens here
                 d = HEREDOC_DELIMITER.match(line, m.end())
@@ -793,8 +798,10 @@ def scan_shell(path: str, text: str) -> FileResult:
         ann = ANNOTATION_AT.search(raw)
         lines.append(_Line(comment, ann.start() if ann else len(raw), ann.group(1) if ann else None))
 
+    # Quote state and heredoc bodies depend on each other: a first reading of the quotes, with no
+    # bodies skipped, makes a << on a line that starts inside a quote unestablished.
     bodies: set[int] = set()
-    expanding, unestablished = heredoc_lines(raw_lines, bodies)
+    expanding, unestablished = heredoc_lines(raw_lines, bodies, quoted_line_starts(raw_lines, set()))
     continued = quoted_line_starts(raw_lines, bodies)
     admitted = 0
     for idx, raw in enumerate(raw_lines):
@@ -803,13 +810,13 @@ def scan_shell(path: str, text: str) -> FileResult:
             continue
         code = raw[: line.code_end]
         for match in PS_WORD.finditer(code):
-            is_code, enclose = word_context(code[: match.start()])
+            is_code, enclose = word_context(code[: match.start()], idx in expanding)
             if not is_code:
                 continue
             end = match.end()
             if enclose in ("'", '"') and code[match.start() - 1 : match.start()] == enclose == code[end : end + 1]:
                 # A quoted command word ("/bin/ps"), not a quoted script: its quote closes the word.
-                is_code, enclose = word_context(code[: match.start() - 1])
+                is_code, enclose = word_context(code[: match.start() - 1], idx in expanding)
                 end += 1
             if idx >= unestablished:
                 why: str | None = (f"it follows a heredoc (line {unestablished + 1}) whose delimiter cannot be"

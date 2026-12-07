@@ -76,12 +76,18 @@ class WordContext(unittest.TestCase):
             ("sh -c '", (True, "'")), ('ssh h "', (True, '"')), ("echo 'a # b ", (True, "'")),
             ('echo "$(', (True, "")), ('echo "$(a) ', (True, '"')), ("echo \\' ", (True, "")),
             ('*"-e ', (True, '"')), ("grep -e 'a' ", (True, "")), ("${#x} ", (True, "")),
-            ('echo "\\$(', (True, "")), ("x=\\$(", (True, "")),
+            # Outside a heredoc an escaped \$( opens nothing (see heredoc_context below).
+            ('echo "\\$(', (True, '"')), ("x=\\$(", (True, "")),
             # Controls: a # that starts a word opens a comment, and no site stands in it.
             ("x # see ", (False, "")), ("x;# ", (False, "")), ("#", (False, "")),
         ):
             with self.subTest(prefix=prefix):
                 self.assertEqual(word_context(prefix), want)
+
+    def test_heredoc_context(self) -> None:
+        # In an expanding heredoc's body, \$( is a $( in the code the heredoc writes.
+        self.assertEqual(word_context('echo "\\$(', heredoc=True), (True, ""))
+        self.assertEqual(word_context('echo "\\$(', heredoc=False), (True, '"'))
 
 
 class Sites(unittest.TestCase):
@@ -317,6 +323,11 @@ class Sites(unittest.TestCase):
             ("ps -A | cat 2>&1</dev/null\n", False), ("ps -A | cat 2&>/dev/null\n", False),
             ("ps -A | cat &>/dev/null\n", False), ("ps -A | cat 2>&1\n", True),
             ("ps -A 2>/dev/null | cat >&2\n", True), ("x=$(ps -A 2>/dev/null | tr -d ' ')\n", True),
+            # Codex round 12 at 7d37a29d: a heredoc opened on a line that starts inside a quote;
+            # an escaped \$( outside a heredoc is no substitution, so its enclosing quote counts.
+            (": \"\ncontinued\"; source /dev/stdin <<EOF\nps -A | awk '$rule'\nEOF\n", False),
+            (": \"x\"; source /dev/stdin <<'EOF'\nps -A | awk '{ print }'\nEOF\n", True),
+            ("eval \"out=\\$(ps -A | awk '$rule')\"\n", False), ("out=$(ps -A | awk '{ print }')\n", True),
             # Codex round 11 at e1ce95ca: `>-` writes a file named -, whose target the - is.
             ("ps -A | cat >- /dev/null\n", False), ("ps -A | cat >-\n", False), ("ps -A | cat >|out\n", False),
         ):
