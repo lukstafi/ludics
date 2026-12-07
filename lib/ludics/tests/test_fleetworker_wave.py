@@ -24,7 +24,7 @@ from unittest import mock
 from ludics import agy, cli, proc
 from ludics.fleetworker import boardstore, farside, farsideclose, gate, preflight, revision, takeover, tally, wave, wavedecide, wavedefaults, wavedrive, wavelaunch, waveloop, waveprep, wavereview, waveunprep, workers
 from ludics.fleetworker.boardstore import NO_BOARD_EXIT
-from ludics.fleetworker.supervision import confirms_line, converge_line, converge_note, listed_line
+from ludics.fleetworker.supervision import cap_line, confirms_line, converge_line, converge_note, listed_line
 from ludics.fleetworker.config import Config, load_config
 from ludics.fleetworker.transport import UNREACHABLE, Done
 from ludics.fleetworker.wavebrief import Part, cmd_render, render
@@ -8264,6 +8264,29 @@ class Heartbeat(unittest.TestCase):
         kept = frozenset({"o/r#7/confirms", "o/r#9/confirms"})
         self.assertEqual(wave.next_converge(kept, [listed_line("o/r", ["9"]), "exit=0"]), frozenset({"o/r#9/confirms"}),
                          "a confirms key stays while its PR is listed, and leaves when it is not")
+
+    def test_each_round_past_the_cap_wakes_a_pr_already_due(self) -> None:
+        """ludics#1653: a PR's review-rounds key stays put as its rounds climb, so a native worker running
+        rounds past ship-pr's cap inside one turn woke nobody (t926, #1615). Each round past the cap is
+        its own key (``supervision.CAP_DUE``): crossing the cap wakes, and so does every rise after it."""
+        def read(*past: tuple[str, str]) -> list[str]:
+            lines = [cap_line("o/r", "6", list(past))] if past else []
+            return [*lines, converge_line("o/r", ["7", "9"]), listed_line("o/r", ["7", "9"]), "exit=1"]
+
+        def causes(prev: frozenset[str] | None, prs: list[str]) -> list[str]:
+            tick = wave.HeartbeatTick("s", 1, 0, {"prs": prs, "halted": ["exit=0"], "loops": [], "driver": [], "board rows": []},
+                                      [], [], [], [], {}, {}, [])
+            return wave.attention_causes(mock.Mock(loops={}), None, {}, {}, None, False, prev, tick)
+
+        kept = wave.converge_due(read())
+        self.assertEqual(causes(kept, read(("7", "7"))), ["converge (o/r#7/round7)"], "crossing the cap wakes")
+        kept = wave.next_converge(kept, read(("7", "7")))
+        self.assertEqual(causes(kept, read(("7", "7"))), [], "the same round again does not")
+        self.assertEqual(causes(kept, read(("7", "8"), ("9", "7"))), ["converge (o/r#7/round8; o/r#9/round7)"],
+                         "each rise past the cap wakes")
+        kept = wave.next_converge(kept, read(("7", "8"), ("9", "7")))
+        self.assertEqual(wave.next_converge(kept, [listed_line("o/r", ["9"]), "exit=0"]),
+                         frozenset({"o/r#9", "o/r#9/round7"}), "a round key leaves with its PR")
 
     def _run_heartbeat(
         self,

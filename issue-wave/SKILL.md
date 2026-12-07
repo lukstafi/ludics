@@ -879,11 +879,10 @@ review's own machinery the worker's to fix; from the seventh round with findings
   so one named there with no line above was cut by your `tail`. The heartbeat's `converge` wake
   covers the wave file's repository; nothing else (a CI-monitor event, a worker's notification)
   replaces the read. On `CONVERGE confirms due`, read the confirm thread, then steer (below) or
-  merge over the checkpoint. A native worker mid-turn notifies nobody, and once review rounds are
-  due a further rise alone does not wake `--until-attention`, so while it runs, heartbeat in
-  single ticks: each rise past six is a new event. Read its transcript's tail and send it
-  ship-pr's cap (only its *Blocking* conditions get fixed, and a gap in a completeness claim
-  narrows it, #1618).
+  merge over the checkpoint. A native worker mid-turn notifies nobody; on `CONVERGE past the
+  <T>-round cap` (each round past it wakes `--until-attention` anew), read its transcript's tail
+  and send it ship-pr's cap (only its *Blocking* conditions get fixed, and a gap in a
+  completeness claim narrows it, #1618).
 - **Pre-authorize merge-on-substance** when a reviewer approves only by finding nothing and the
   last rounds are confined to review-requested machinery: CI green on the final head, every thread
   answered with its classification, and a review-record paragraph in the PR body. Your

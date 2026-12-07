@@ -3,6 +3,7 @@ of them, so a reader's ``tail`` that cut the first PR line still names that PR (
 shows each PR's peer-confirm round beside its review rounds (ludics#1543)."""
 
 import contextlib
+import dataclasses
 import io
 import json
 import os
@@ -26,10 +27,10 @@ def pr(number: int, branch: str) -> dict[str, object]:
             "closingIssuesReferences": []}
 
 
-def trailer(n: int | str = 1, confirms: str = "0") -> Answer:
+def trailer(n: int | str = 1, confirms: str = "0", threshold: str = "off") -> Answer:
     """``pr-review.sh rounds``'s output: its confirm line, then its trailer (unchanged by ludics#1543)."""
     first = "unknown" if n == "unknown" else "0"
-    return Answer(stdout=f"review rounds with findings: {n}\nconfirms: n={confirms}\nrounds: n={n} threshold=off first={first}\n")
+    return Answer(stdout=f"review rounds with findings: {n}\nconfirms: n={confirms}\nrounds: n={n} threshold={threshold} first={first}\n")
 
 
 class PrsTally(unittest.TestCase):
@@ -172,6 +173,45 @@ class PrsTally(unittest.TestCase):
         self.assertEqual(supervision.prs_sets(lines)[0], frozenset({"o/r#7", "o/r#9", "o/r#9/confirms"}))
         base_due = re.compile(r"PRS (\S+): CONVERGE due:((?: #[0-9]+)+)")  # 23b880e2's _DUE_LINE
         self.assertEqual([line for line in lines if base_due.fullmatch(line)], ["PRS o/r: CONVERGE due: #7 #9"])
+
+    def test_each_round_past_ship_prs_cap_is_a_due_key_of_its_own(self) -> None:
+        """ludics#1653: a PR already due keeps its review-rounds key as its rounds climb, so a native
+        worker running rounds past the cap in one turn woke nobody (t926, #1615: rounds 14 to 21).
+        The cap is the rounds trailer's threshold, which ``prs`` no longer forces off; each round past
+        it is keyed ``<repo>#<n>/round<r>``, on a line of its own the base's grammar passes by."""
+        self.answer([pr(7, "claude/issue-7"), pr(9, "claude/issue-9"), pr(12, "claude/issue-12")],
+                    (7, trailer(6, threshold="6")), (9, trailer(7, threshold="6")), (12, trailer(9, threshold="off")))
+        rc, lines = self.prs()
+        self.assertEqual(rc, 1, lines)
+        self.assertNotIn("cap", lines[0], "at the cap is not past it")
+        self.assertTrue(lines[1].endswith(" -- CONVERGE: round 7 past ship-pr's 6-round cap:"
+                                          " read the worker's transcript tail and hold it to the cap"), lines)
+        self.assertNotIn("cap", lines[2], "no cap set, none to pass")
+        self.assertEqual(lines[-3:-1], ["PRS o/r: CONVERGE past the 6-round cap: #9/7", "PRS o/r: CONVERGE due: #7 #9 #12"])
+        self.assertEqual(supervision.prs_sets(lines)[0], frozenset({"o/r#7", "o/r#9", "o/r#12", "o/r#9/round7"}))
+        self.assertEqual(supervision.due_pr("o/r#9/round7"), "o/r#9")
+        self.assertEqual(supervision.due_pr("o/r#9"), "o/r#9")
+        base_due = re.compile(r"PRS (\S+): CONVERGE due:((?: #[0-9]+)+)")  # 23b880e2's _DUE_LINE
+        self.assertEqual([line for line in lines if base_due.fullmatch(line)], ["PRS o/r: CONVERGE due: #7 #9 #12"])
+        self.answer([pr(9, "claude/issue-9")], (9, trailer(8, threshold="6")))
+        self.assertEqual(supervision.prs_sets(self.prs()[1])[0], frozenset({"o/r#9", "o/r#9/round8"}),
+                         "the next round is a new key")
+
+    def test_the_rounds_read_passes_ship_prs_threshold_through(self) -> None:
+        """The cap is the helper's to resolve: ``prs`` sets no SHIP_PR_ROUND_THRESHOLD of its own."""
+        self.answer([pr(7, "claude/issue-7")])
+        wrapper = os.path.join(self.root, "ship-pr", "scripts", "pr-review.sh")
+        with open(wrapper, "w", encoding="utf-8") as f:
+            f.write('#!/bin/sh\nif [ "$1" = rounds ]; then\n'
+                    "  printf 'x\\nconfirms: n=0\\nrounds: n=5 threshold=%s first=0\\n' \"${SHIP_PR_ROUND_THRESHOLD-unset}\"; exit 0\nfi\n"
+                    f'exec "{os.path.join(self.helper.dir, "pr-review.sh")}" "$@"\n')
+        for env, shown in (({}, "unset"), ({"SHIP_PR_ROUND_THRESHOLD": "4"}, "4")):
+            with self.subTest(env=env):
+                self.cfg = dataclasses.replace(self.cfg, env={**self.cfg.env, **env})
+                rc, lines = self.prs()
+                self.assertEqual(rc, 4 if shown == "unset" else 1, lines)
+                if shown == "4":
+                    self.assertEqual(lines[-3], "PRS o/r: CONVERGE past the 4-round cap: #7/5")
 
     def test_a_count_the_helper_could_not_make_still_flags_a_read_confirm_round(self) -> None:
         """The confirm line stands apart from the trailer: a PR whose review rounds are unread (its

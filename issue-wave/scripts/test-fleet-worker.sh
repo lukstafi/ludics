@@ -513,7 +513,6 @@ if [ -n "${SHIM_PRS:-}" ]; then
   esac
   case "$1" in
     rounds)
-      [ "${SHIP_PR_ROUND_THRESHOLD:-}" = off ] || exit 2
       cl="confirms: n=0"; [ -f "$SHIM_PRS/rounds-${2##*#}" ] || cl="confirms: n=unknown"
       [ -f "$SHIM_PRS/confirms-${2##*#}" ] && cl=$(cat "$SHIM_PRS/confirms-${2##*#}")
       [ -f "$SHIM_PRS/rounds-${2##*#}" ] || { echo "review rounds: UNKNOWN — fixture; this is NOT 'no rounds yet', retry"; [ "$cl" = - ] || printf '%s\n' "$cl"; echo "rounds: n=unknown threshold=off first=unknown"; exit 3; }
@@ -6473,7 +6472,7 @@ grep -q "^o/r#7 rounds=2 confirms=0 ci=pending branch=unread head=[01]m claude/i
   ok "...and the line above it names the PR due, for the heartbeat's converge wake" || ko "the due line: $out"
 grep -q "^o/r#9 rounds=? confirms=? ci=absent branch=unread head=[01]m claude/issue-9: -$" <<<"$out" && ok "...an unread count reads as ?, never as 0, and an unread commit date leaves the age to the creation time" || ko "PR 9's line: $out"
 [ "$(grep -o '^o/r#[0-9]*' <<<"$out" | tr '\n' ' ')" = "o/r#7 o/r#9 o/r#12 " ] && ok "...in PR order" || ko "order: $out"
-grep -q "rounds o/r#12 threshold=off" "$P/calls" && grep -q "^retry --read pr list --repo o/r --state open .*isCrossRepository" "$P/calls" && ok "...through pr-review.sh, the repo spelled out in every read" || ko "calls: $(cat "$P/calls")"
+grep -q "rounds o/r#12 threshold=${SHIP_PR_ROUND_THRESHOLD:-unset}\$" "$P/calls" && grep -q "^retry --read pr list --repo o/r --state open .*isCrossRepository" "$P/calls" && ok "...through pr-review.sh, the repo spelled out in every read, ship-pr's round threshold passed through (ludics#1653)" || ko "calls: $(cat "$P/calls")"
 expect "--flag-at raises the flag; an unread count alone exits 4" 4 "o/r#9 rounds=?" -- "$FW" prs o/r --flag-at 7
 grep -q CONVERGE <<<"$out" && ko "a PR under --flag-at was flagged: $out" || ok "...and nothing is flagged under it"
 # ludics#1543: the peer-confirm round, read off pr-review.sh rounds' confirm line (it counts the PR's
@@ -6580,8 +6579,14 @@ probe '3\nrounds: n=4 threshold=off first=4\n' '0\ngreen -- 3 passed\nchecks: ve
 [ "$rc" -eq 0 ] && ! grep -q CONVERGE <<<"$out" && ok "...and a smaller one waits for round 5" || ko "small round 1 (exit $rc): $out"
 probe '3\nrounds: n=4 threshold=off first=unknown\n' '0\ngreen -- 3 passed\nchecks: verdict=green\n'
 [ "$rc" -eq 4 ] && grep -q "^o/r#9 rounds=4 confirms=0 ci=green " <<<"$out" && ! grep -q CONVERGE <<<"$out" && ok "...and an unread round 1 is exit 4, no flag" || ko "unread round 1 (exit $rc): $out"
-probe '3\nrounds: n=6 threshold=12 first=0\n' '0\ngreen -- 3 passed\nchecks: verdict=green\n'
-[ "$rc" -eq 4 ] && grep -q "^o/r#9 rounds=? " <<<"$out" && ok "a rounds trailer under a threshold prs did not ask for is not read" || ko "threshold mismatch (exit $rc): $out"
+# ludics#1653: the trailer's threshold is ship-pr's cap; each round past it is due on a line of its own.
+probe '3\nrounds: n=6 threshold=6 first=0\n' '0\ngreen -- 3 passed\nchecks: verdict=green\n'
+[ "$rc" -eq 1 ] && ! grep -q "cap" <<<"$out" && ok "a PR at ship-pr's cap is not past it" || ko "at the cap (exit $rc): $out"
+probe '3\nrounds: n=8 threshold=6 first=0\n' '0\ngreen -- 3 passed\nchecks: verdict=green\n'
+[ "$rc" -eq 1 ] && grep -q "^o/r#9 rounds=8 .* -- CONVERGE: round 8 past ship-pr's 6-round cap: " <<<"$out" &&
+  grep -qx "PRS o/r: CONVERGE past the 6-round cap: #9/8" <<<"$out" && ok "...one past it is named with its round" || ko "past the cap (exit $rc): $out"
+probe '3\nrounds: n=6 threshold=6x first=0\n' '0\ngreen -- 3 passed\nchecks: verdict=green\n'
+[ "$rc" -eq 4 ] && grep -q "^o/r#9 rounds=? " <<<"$out" && ok "a rounds trailer with a malformed threshold is not read" || ko "malformed threshold (exit $rc): $out"
 echo '{}' > "$P/list.json"
 expect "an open-PR list of another shape is REFUSED, exit 1" 1 "^PRS REFUSED: the open-PR list of o/r did not parse" -- "$FW" prs o/r
 rm "$P/list.json" "$P/list-full.json"
