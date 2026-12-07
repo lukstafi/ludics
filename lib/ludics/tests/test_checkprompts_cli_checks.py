@@ -1662,16 +1662,17 @@ class BriefTemplateTest(Case):
             brief_tree(R)
             write(os.path.join(R, C, "prompt.md"), "Audit @@ID@@ in @@REPO@@ at @@CHECKOUT@@ dir @@DIR@@ prefs @@DIRECTION@@.\n")
             write(os.path.join(R, C, "direction.md"), "# Standing preferences\n")
+            write(os.path.join(R, C, "scope.md"), "The saved assignment is the task.\n")
 
         ca_tree()
-        self.expect("the critique-audit parts pass", 0, BRIEF_OK.replace("14 parts", "16 parts"))
+        self.expect("the critique-audit parts pass", 0, BRIEF_OK.replace("14 parts", "17 parts"))
         cases: tuple[tuple[str, Callable[[], None], str], ...] = (
             ("missing prompt.md", lambda: os.remove(os.path.join(R, C, "prompt.md")),
              f"FAIL: {C}prompt.md: is missing, or no regular file: wave audit-critiques looks this shipped part up"),
             ("missing direction.md", lambda: os.remove(os.path.join(R, C, "direction.md")),
              f"FAIL: {C}direction.md: is missing, or no regular file: wave audit-critiques looks this shipped part up"),
             ("an extra file in templates/critique-audit", lambda: write(os.path.join(R, C, "extra.md"), "x\n"),
-             f"FAIL: {C}extra.md: is no part wave audit-critiques reads there (it reads prompt.md, direction.md)"),
+             f"FAIL: {C}extra.md: is no part wave audit-critiques reads there (it reads prompt.md, direction.md, scope.md)"),
             ("a brief placeholder in prompt.md", lambda: append(os.path.join(R, C, "prompt.md"), "@@WT@@\n"),
              f"FAIL: {C}prompt.md: {C}prompt.md:2: @@WT@@ is not rendered"),
             ("a placeholder in direction.md", lambda: append(os.path.join(R, C, "direction.md"), "@@REPO@@\n"),
