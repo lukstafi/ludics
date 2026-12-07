@@ -19,7 +19,9 @@ to `@@MAIN@@`.
 - Rebase onto `origin/@@MAIN@@` before opening (siblings are landing all day). After opening,
   rebase only for a conflict, when `watch` or `merge` reports `CONFLICTS`, before that round's
   fixes (ship-pr's *Monitor*); never just before a confirm: `merge` builds the merge commit itself
-  (ship-pr's *How stale the base has grown*). A rebase of a branch already pushed (for a leg before
+  (ship-pr's *How stale the base has grown*). The pre-open rebase comes before any pushed-SHA
+  leg, and `origin/@@MAIN@@` moving while that leg runs calls for no second rebase before
+  opening, for the same reason. A rebase of a branch already pushed (for a leg before
   opening, or on `CONFLICTS` after) goes up as `git push --force-with-lease=@@BR@@:<the SHA you last
   pushed> origin @@BR@@`: your own branch only, never `--force`, `-f`, a bare lease or a `+`
   refspec. Use this push only on your own `claude/w*` branch. Where you know
