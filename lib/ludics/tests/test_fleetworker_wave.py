@@ -3714,13 +3714,16 @@ class Review(WaveDirCase):
         os.symlink("../c/SKILL.md", os.path.join(repo, "a/SKILL.md"))
         os.symlink("../shared", os.path.join(repo, "a/references"))
         head = self.commit_files("links", {
-            self.REGISTER: "# ceilings\n120 a/SKILL.md\n200 b/SKILL.md\n300 c/SKILL.md\n4 a/references/guide.md\n"})
+            self.REGISTER: "# ceilings\n120 a/SKILL.md\n200 b/SKILL.md\n300 c/SKILL.md\n4 a/references/guide.md\n5 shared\n"})
         rc, out, err, prompt = self.ceilings_review(base, head)
         self.assertEqual(rc, 0, out + err)
         self.assertIn("- `a/SKILL.md`: 100 -> 120 (+20); its words not counted here: no regular file in the head's tree"
-                      " (mode 120000, a symbolic link)\n", prompt)
+                      " (mode 120000)\n", prompt)
         self.assertIn("- `a/references/guide.md`: a new line at 4; its words not counted here: no file at this path in the"
                       " head's tree (or one under a linked directory)\n", prompt)
+        # A stale line naming a directory is labelled by its git mode alone, never as a link (post-wave t1553).
+        self.assertIn("- `shared`: a new line at 5; its words not counted here: no regular file in the head's tree"
+                      " (mode 040000)\n", prompt)
 
 
 HEADINGS = ("## Who you are and where you work", "## Startup (first thing, before reading the issue)", "## The task",
