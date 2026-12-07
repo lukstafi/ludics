@@ -16,7 +16,7 @@ import unittest
 import unittest.mock
 from collections.abc import Callable
 
-from ludics.checkprompts import verdicts
+from ludics.checkprompts import ceilings, verdicts
 from ludics.checkprompts.bytes_view import records
 from ludics.tests import checkprompts_cli_harness as harness
 from ludics.tests import test_checkprompts_cli as cli
@@ -2037,13 +2037,19 @@ class CeilingsTest(Case):
         result = run(CP, "--ceilings", self.root)
         self.assertEqual((result.rc, result.out), (0, "".join(f"{n} {rel}\n" for rel, n in CEILING_COUNTS)))
 
+    # The refusal names the path as bash's printf %q writes it, so a line break in it stays on the
+    # refusal's one line (checkpoint review of #1605).
     @unittest.skipIf(WINDOWS, NO_NAMES)
     def test_the_register_at_size_refuses_an_unspellable_path(self) -> None:
-        write(os.path.join(self.root, " alpha", "references", "notes.md"), "one two three\n")
-        result = run(CP, "--ceilings", self.root)
-        self.check("a path no register line could spell is refused by name", 1, result,
-                   "check-prompts: ' alpha/references/notes.md': a prompt file whose path opens with a blank")
-        self.lacks("...and no register is printed", "alpha/SKILL.md", result)
+        for parts, quoted in (((" owner's", "references", "notes.md"), "\\ owner\\'s/references/notes.md"),
+                              (("alpha", "references", "two\nlines.md"), "$'alpha/references/two\\nlines.md'")):
+            with self.subTest(parts=parts):
+                ceilings_tree(self.root)
+                write(os.path.join(self.root, *parts), "one two three\n")
+                result = run(CP, "--ceilings", self.root)
+                self.assertEqual((result.rc, result.out),
+                                 (1, f"check-prompts: {quoted}: a prompt file whose path opens with a blank or holds a line"
+                                     " break has no register line; rename it\n"))
 
     # Local review: a register there but unreadable is refused, not regenerated without its header.
     def test_the_register_at_size_refuses_an_unreadable_register(self) -> None:
@@ -2051,7 +2057,7 @@ class CeilingsTest(Case):
         os.makedirs(os.path.join(self.root, CEILINGS))
         result = run(CP, "--ceilings", self.root)
         self.check("a directory at the register's path is refused", 1, result,
-                   f"check-prompts: '{CEILINGS}': is not a regular file that can be read")
+                   f"check-prompts: {CEILINGS}: is not a regular file that can be read")
         self.lacks("...and no register is printed", "alpha/SKILL.md", result)
 
     def test_the_register_at_size_usage(self) -> None:
@@ -2195,20 +2201,25 @@ class ThisCheckoutTest(Case):
     def test_this_checkouts_prompts_are_within_their_ceilings(self) -> None:
         self.expect("this checkout holds its prompts to word ceilings", 0, f"within its word ceiling in {CEILINGS}", CP)
 
-    # --ceilings over this checkout (#1553): the same files in the same order as the register, none
-    # above its line, and the register's header kept, so the printed file is the register at size.
+    # --ceilings over this checkout (#1553): the register's files, each at or under its ceiling, and
+    # its opening comment block kept. Both sides are read in the same byte view by the production
+    # grammar (ceilings.ceilings_of) and compared by path; the order is the fake tree's golden's.
     def test_this_checkouts_register_at_size(self) -> None:
         result = run(CP, "--ceilings")
         self.assertEqual(result.rc, 0, result.out)
-        register = records(read(os.path.join(SRC, CEILINGS)))
-        printed = records(result.out)
-        entry = re.compile(r"[ \t]*([0-9]+)[ \t]+(.*)")
-        held = [(m.group(2), int(m.group(1))) for m in map(entry.fullmatch, register) if m]
-        sized = [(m.group(2), int(m.group(1))) for m in map(entry.fullmatch, printed) if m]
-        self.assertEqual([rel for rel, _ in sized], [rel for rel, _ in held])
-        for (rel, have), (_, ceiling) in zip(sized, held):
-            self.assertLessEqual(have, ceiling, rel)
-        self.assertEqual(printed[:len(printed) - len(sized)], register[:len(register) - len(held)])
+        printed = result.out.encode("utf-8", "surrogateescape").decode("latin-1")
+        register = read(os.path.join(SRC, CEILINGS))
+        held, sized = ceilings.ceilings_of(register), ceilings.ceilings_of(printed)
+        self.assertEqual(sorted(sized), sorted(held))
+        for rel, have in sized.items():
+            self.assertLessEqual(have, held[rel], rel)
+
+        def opening(text: str) -> list[str]:
+            lines = records(text)
+            n = next((i for i, line in enumerate(lines) if not ceilings.SKIPPED.fullmatch(line)), len(lines))
+            return lines[:n]
+
+        self.assertEqual(opening(printed), opening(register))
 
 
 if __name__ == "__main__":

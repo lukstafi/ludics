@@ -53,8 +53,10 @@ WHAT IT DOES, in this order:
    revisions' register text by ``ceilings.ENTRY`` (``ceiling_raises``'s header): not whether the
    raise was justified, which is the reviewer's to weigh, and no register at another path. Paths
    are looked up literally. A register or quoted file that git cannot list or show refuses the
-   review (exit 4), and one that is no regular file (a symbolic link) refuses it too (exit 1), so a
-   raise is never dropped unread; a head without a register adds nothing. A path that spells a
+   review (exit 4), and so does a register that is no regular file (exit 1: a symbolic link's blob
+   would read as no lines), so a raise is never dropped unread; a head without a register adds
+   nothing. A raise is quoted whatever its file is at the head: a link, or a path git's tree lookup
+   does not reach (one under a linked directory), carries its delta with its count marked unread. A path that spells a
    placeholder (``@@NAME@@``) is refused by the render, as any value carrying one is.
 7. The reviewer, headless, the prompt on its stdin (``reviewer_call``). Its final message is the
    review. READ-ONLY is enforced by the CLI, not only the prompt's word, in one of two forms:
@@ -163,6 +165,7 @@ from ludics.fleetworker.waveprep import SHA40, TASK, TEMPLATES, subject
 from ludics.prreview.checkpoint import (
     ACCEPTANCES, LABEL_SUFFIX, UNREADABLE, Verdict, comment_id, headed, heading, parse_verdict,
 )
+from ludics.prreview.core import shell_quote
 
 KINDS = ("at-open", "confirm")
 SHIPPED = ("checkpoint.md", "ceilings.md", "clone.md", "codex.md", "issue.md", "source.md", "confirm.md", "measurement.md",
@@ -801,40 +804,63 @@ def codex_context(cfg: Config, call: Call) -> Generator[None]:
         call.fork = call.pr_file = call.issue_file = call.comments_file = ""
 
 
-def at_rev(call: Call, rev: str, path: str) -> str | None:
-    """``path``'s text at ``rev`` in the checkout, the path read literally (no pathspec magic), None
-    when the tree has no such entry. A listing or a read git does not answer refuses (exit 4), and
-    so does an entry that is no regular file (a symbolic link's blob is its target's name, not the
-    text check-prompts reads through it), exit 1."""
+REGULAR = ("100644", "100755")
+
+
+def mode_at(call: Call, rev: str, path: str) -> str:
+    """``path``'s entry mode at ``rev`` in the checkout, read literally (no pathspec magic), ``""``
+    when the tree has no such entry (a path through a linked directory included: git's tree lookup
+    does not follow links). A listing git does not answer refuses (exit 4)."""
     listed = git(call, "--literal-pathspecs", "ls-tree", "-z", rev, "--", path)
     if listed.rc != 0:
-        raise call.refused(f"{path} could not be listed at {rev[:12]} in {call.wave.checkout}"
+        raise call.refused(f"{shell_quote(path)} could not be listed at {rev[:12]} in {shell_quote(call.wave.checkout)}"
                            f" ({listed.stderr.strip()[-200:]}); nothing reviewed", 4)
-    if not listed.stdout:
-        return None
-    mode = listed.stdout.split(" ", 1)[0]
-    if mode not in ("100644", "100755"):
-        raise call.refused(f"{path} is no regular file at {rev[:12]} (mode {mode}): the ceilings part reads"
-                           " regular files only; nothing reviewed")
+    return listed.stdout.split(" ", 1)[0] if listed.stdout else ""
+
+
+def text_at(call: Call, rev: str, path: str) -> str:
+    """A regular file's text at ``rev``; a read git does not answer refuses (exit 4)."""
     shown = git(call, "show", f"{rev}:{path}")
     if shown.rc != 0:
-        raise call.refused(f"{path} could not be read at {rev[:12]} in {call.wave.checkout}"
+        raise call.refused(f"{shell_quote(path)} could not be read at {rev[:12]} in {shell_quote(call.wave.checkout)}"
                            f" ({shown.stderr.strip()[-200:]}); nothing reviewed", 4)
     return shown.stdout
 
 
+def register_at(call: Call, rev: str) -> str | None:
+    """The register's text at ``rev``, None when the tree has none. A register that is no regular
+    file refuses (exit 1): a symbolic link's blob is its target's name, which would read as a
+    register with no lines, and every raise would drop unread."""
+    mode = mode_at(call, rev, CEILINGS)
+    if not mode:
+        return None
+    if mode not in REGULAR:
+        raise call.refused(f"{CEILINGS} is no regular file at {rev[:12]} (mode {mode}): the ceilings part reads"
+                           " a regular register only; nothing reviewed")
+    return text_at(call, rev, CEILINGS)
+
+
+def size_at_head(call: Call, path: str) -> str:
+    """The annotation beside a quoted raise: the file's words at the head when git holds it there as
+    a regular file. Otherwise the delta still stands, with the count marked unavailable."""
+    mode = mode_at(call, call.sha, path)
+    if mode in REGULAR:
+        return f"{words(text_at(call, call.sha, path))} words at the head"
+    if mode:
+        return f"its words not counted here: no regular file in the head's tree (mode {mode}, a symbolic link)"
+    return "its words not counted here: no file at this path in the head's tree (or one under a linked directory)"
+
+
 def ceiling_lines(cfg: Config, call: Call) -> tuple[str, str]:
     """Step 6's RAISED CEILINGS: the fork point and one line per raise, or ``("", "")`` for none."""
-    head = at_rev(call, call.sha, CEILINGS)
+    head = register_at(call, call.sha)
     if head is None:
         return "", ""
     fork = call.fork or _pr_fork(cfg, call)[0]
     lines: list[str] = []
-    for up in ceiling_raises(at_rev(call, fork, CEILINGS) or "", head):
-        body = at_rev(call, call.sha, up.path)
-        size = "no such file at the head" if body is None else f"{words(body)} words at the head"
+    for up in ceiling_raises(register_at(call, fork) or "", head):
         step = f"a new line at {up.new}" if up.old is None else f"{up.old} -> {up.new} (+{up.new - up.old})"
-        lines.append(f"- `{up.path}`: {step}; {size}")
+        lines.append(f"- `{up.path}`: {step}; {size_at_head(call, up.path)}")
     return (fork, "\n".join(lines)) if lines else ("", "")
 
 

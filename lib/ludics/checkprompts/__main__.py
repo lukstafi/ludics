@@ -129,7 +129,7 @@ def run(argv: list[str]) -> int:
         case Ceilings(given):
             lines, refused = register_at_size(Tree(canonical(given or this_checkout())))
             for line in refused:
-                cli.note(PROG, u(line))
+                cli.note(PROG, line)
             if refused:
                 return 1
             for line in lines:

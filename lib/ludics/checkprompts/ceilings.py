@@ -32,7 +32,7 @@ entry (its comment and blank lines) verbatim, then one ``<words> <path>`` line p
 ``PATTERNS`` order, each pattern's matches byte-sorted: the order this register was made in. A
 line over its file's ceiling today prints the file's size, a raise for the diff to show (and the
 review checkpoint to quote, ``ceiling_raises`` below). A path no register line could spell, or a
-file that cannot be read, is refused by name with exit 1, and so is a register that exists and is
+file that cannot be read, is refused by name (as ``printf %q`` writes it) with exit 1, and so is a register that exists and is
 no regular file that can be read (its header would be lost). Every entry and comment line after the
 first entry is dropped: the printed lines replace them.
 
@@ -54,9 +54,10 @@ import os
 import re
 from dataclasses import dataclass
 
-from ludics.checkprompts.bytes_view import WS, WS_CLASS, records
+from ludics.checkprompts.bytes_view import WS, WS_CLASS, records, u
 from ludics.checkprompts.links import PROMPT_FILE_GLOBS
 from ludics.checkprompts.tree import Report, Tree
+from ludics.prreview.core import shell_quote
 
 CEILINGS = "scripts/prompt-word-ceilings.txt"
 PATTERNS = PROMPT_FILE_GLOBS
@@ -102,10 +103,11 @@ def prompt_files(tree: Tree) -> list[str]:
 
 
 def register_at_size(tree: Tree) -> tuple[list[str], list[str]]:
-    """The header's THE REGISTER AT SIZE: the lines to print and the refusals, byte strings."""
+    """The header's THE REGISTER AT SIZE: the lines to print (byte strings) and the refusals
+    (ordinary strings, each path as bash's ``printf %q`` writes it, so one refusal is one line)."""
     text = tree.read(CEILINGS) if tree.is_file(CEILINGS) else None
     if text is None and os.path.lexists(tree.path(CEILINGS)):
-        return [], [f"'{CEILINGS}': is not a regular file that can be read, so its header cannot be kept"]
+        return [], [f"{CEILINGS}: is not a regular file that can be read, so its header cannot be kept"]
     lines: list[str] = []
     for line in records(text or ""):
         if not SKIPPED.fullmatch(line):
@@ -115,9 +117,10 @@ def register_at_size(tree: Tree) -> tuple[list[str], list[str]]:
     for rel in prompt_files(tree):
         body = tree.read(rel)
         if rel[:1] in WS or "\n" in rel:
-            refused.append(f"'{rel}': a prompt file whose path opens with a blank or holds a line break has no register line; rename it")
+            refused.append(f"{shell_quote(u(rel))}: a prompt file whose path opens with a blank or holds a line break"
+                           " has no register line; rename it")
         elif body is None:
-            refused.append(f"'{rel}': cannot be read to count its words")
+            refused.append(f"{shell_quote(u(rel))}: cannot be read to count its words")
         else:
             lines.append(f"{words(body)} {rel}")
     return lines, refused

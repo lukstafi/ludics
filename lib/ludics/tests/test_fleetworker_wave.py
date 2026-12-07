@@ -3486,6 +3486,27 @@ class Review(WaveDirCase):
         self.assertIn(f"{self.REGISTER} is no regular file at {head[:12]} (mode 120000)", out)
         self.assertEqual(prompt, "")
 
+    # Checkpoint review of #1605: a raise of a prompt file the head holds as a link, or under a
+    # linked directory (both of which check-prompts reads through the link, and --ceilings
+    # writes), is still quoted with its delta; only its count is marked unread.
+    @unittest.skipIf(os.name == "nt", "a symbolic link here needs privileges")
+    def test_a_raise_through_a_link_is_quoted_with_its_count_unread(self) -> None:
+        fork, base, _ = self.ceilings_history()
+        repo = os.path.join(self.dir, "repo")
+        git("-C", repo, "checkout", "-q", "-b", "links", fork)
+        self.commit_files("a shared reference", {"shared/guide.md": "one two three four\n"})
+        os.remove(os.path.join(repo, "a/SKILL.md"))
+        os.symlink("../c/SKILL.md", os.path.join(repo, "a/SKILL.md"))
+        os.symlink("../shared", os.path.join(repo, "a/references"))
+        head = self.commit_files("links", {
+            self.REGISTER: "# ceilings\n120 a/SKILL.md\n200 b/SKILL.md\n300 c/SKILL.md\n4 a/references/guide.md\n"})
+        rc, out, err, prompt = self.ceilings_review(base, head)
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("- `a/SKILL.md`: 100 -> 120 (+20); its words not counted here: no regular file in the head's tree"
+                      " (mode 120000, a symbolic link)\n", prompt)
+        self.assertIn("- `a/references/guide.md`: a new line at 4; its words not counted here: no file at this path in the"
+                      " head's tree (or one under a linked directory)\n", prompt)
+
 
 HEADINGS = ("## Who you are and where you work", "## Startup (first thing, before reading the issue)", "## The task",
             "## Running tests", "## Requests: anything beyond your standing reservations",
