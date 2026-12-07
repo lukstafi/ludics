@@ -37,8 +37,10 @@ fleet-worker.sh execution slot [--wait <seconds>] [--wait-window[=<seconds>]] [-
 ```
 
 It holds one of the box's slots for exactly as long as the command runs, and returns the
-command's own status. A refusal is a line beginning `EXECUTION SLOT REFUSED` that says why: exit
-1, or 4 when the anchor's registry cannot be read. What the caller decides:
+command's own status. A waiting batch keeps its place (`slot.py`'s THE QUEUE). A refusal is a
+line beginning `EXECUTION SLOT REFUSED` that says why: exit 1, or 4 when the anchor's registry
+cannot be read. A busy one names each recorded holder, its liveness, age and `--deadline` left.
+What the caller decides:
 
 - **`--cpu` or not.** Every batch is a GPU batch unless it declares `--cpu` (a CPU backend such as
   OCANNL's cc, or a repository with no GPU work). A batch that forgot it only waits longer.
@@ -490,6 +492,8 @@ fleet-worker.sh execution leg --request <id> [--box <box>] --rev <sha|branch> \
   [--wait-window[=<s>]] [--deadline <s>] -- <runner command...>
 ```
 
+A correctness leg's slot `--wait` defaults to 3600 s, not the slot's 600.
+
 A refusal is `EXECUTION LEG REFUSED <box>: ...`, saying why. Most come before anything runs, but
 not all (a control patch that no longer applies after the main run), so read the reason before
 running the leg again or calling it never started. What the caller decides and reads:
@@ -719,7 +723,7 @@ The brief names the reservation id, the box's clone, a far-side worktree that is
 
 ```
 fleet-worker.sh execution leg --request <wave>-<issue>-<box>-iterate --rev <sha> \
-  --checkout <the box's clone> --worktree <far-side worktree> --wait-window -- <runner>
+  --checkout <the box's clone> --worktree <far-side worktree> --wait 3600 --wait-window -- <runner>
 ```
 
 A standing record carries no per-batch revision, so the `<sha>` in the command is what binds a
