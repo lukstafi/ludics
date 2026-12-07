@@ -192,8 +192,9 @@ test_the_readers_refuse_a_missing_or_malformed_pr() {
     assert_contains "$out" "PR must be a number or owner/name#number, got '$REPO#x'" "$sub names the argument"
     # From a directory that is no checkout: a bare number from a checkout's branch is resolved
     # against that checkout's own PR (#863), which here would be this repository's real PR 7.
+    # The lib's git ceiling at TMPDIR is what keeps git from finding a checkout above it (ludics#939).
     set +e
-    out=$(cd "$NOT_A_CHECKOUT" && GIT_CEILING_DIRECTORIES=$(dirname "$NOT_A_CHECKOUT") env -u REPO -u SHIP_PR_TEST_SOURCE_ONLY bash "$HELPER" "$sub" 7 2>&1)
+    out=$(cd "$NOT_A_CHECKOUT" && env -u REPO -u SHIP_PR_TEST_SOURCE_ONLY bash "$HELPER" "$sub" 7 2>&1)
     rc=$?
     set -e
     assert_eq "$rc" 2 "$sub with a bare number and no repository is refused"
