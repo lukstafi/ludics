@@ -14,6 +14,8 @@ from unittest import mock
 from collections.abc import Callable
 from types import FrameType
 
+# Run by path, the module still clears the caller's GIT_* through the package first (#1437, #1538).
+import ludics.tests  # pyright: ignore[reportUnusedImport]
 from ludics.fleetworker import group
 
 MARK = f"600.566{os.getpid()}"

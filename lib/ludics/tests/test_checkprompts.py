@@ -13,6 +13,8 @@ import sys
 import tempfile
 import unittest
 
+# Run by path, the module still clears the caller's GIT_* through the package first (#1437, #1538).
+import ludics.tests  # pyright: ignore[reportUnusedImport]
 from ludics.checkprompts import __main__ as entry
 from ludics.checkprompts.bytes_view import awk_records, lat, records, u
 from ludics.checkprompts.cleanup import invocation_options, lex

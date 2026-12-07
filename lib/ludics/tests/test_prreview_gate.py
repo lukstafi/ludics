@@ -19,6 +19,8 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Literal
 
+# Run by path, the module still clears the caller's GIT_* through the package first (#1437, #1538).
+import ludics.tests  # pyright: ignore[reportUnusedImport]
 from ludics import cli, proc
 from ludics.prreview import branchtip, checks, clock, closekw, shtext, workflow_yaml
 from ludics.prreview.core import Config, GhOk, GhSession, GhUnanswered, Json
