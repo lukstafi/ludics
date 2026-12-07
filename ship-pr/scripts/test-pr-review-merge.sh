@@ -531,6 +531,13 @@ gh() {
       gh_fixture_parse "$@"
       gh_fixture_answer "$(check_runs_answer "$reads")"
       ;;
+    # The merged head's pull_request runs, read once after the landing (#873): its own counter,
+    # so the gate's runs-read counts the gate's reads alone.
+    *"repos/$REPO/actions/runs?head_sha="*"&event=pull_request&"*)
+      fixture_call_count merged-runs >/dev/null || return 1
+      gh_fixture_parse "$@"
+      gh_fixture_answer "$(runs_answer)"
+      ;;
     *"repos/$REPO/actions/runs?head_sha="*)
       fixture_read_fails runs-read "$RUNS_READ_FAIL" && return 1
       gh_fixture_parse "$@"
@@ -3399,6 +3406,7 @@ test_a_merge_cancels_the_heads_moot_pull_request_run_alone() {
   assert_eq "$MERGE_RC" 0 "the runs in flight only on an advisory job hold nothing ($MERGE_OUTPUT)"
   assert_contains "$MERGE_CALLS" "--match-head-commit head-sha " "bound to the gated head"
   assert_eq "$(grep -c '^CALL run cancel' <<<"$MERGE_CALLS")" 1 "one cancel ($MERGE_CALLS)"
+  assert_eq "$(fixture_call_total merged-runs)" 1 "after one read of the merged head's pull_request runs"
   assert_eq "$(grep -A1 '^CALL pr merge' <<<"$MERGE_CALLS" | grep -c '^CALL run cancel 100 --repo example/repo$')" 1 \
     "the head's pull_request run is cancelled, after the merge call ($MERGE_CALLS)"
   assert_contains "$MERGE_STDOUT" "after the merge, $REPO#7: run 100 (ci-pull_request) of the merged head head-sha, in_progress only in advisory jobs, cancelled — gh run cancel 100 --repo $REPO" \
