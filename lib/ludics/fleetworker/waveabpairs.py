@@ -157,11 +157,6 @@ VERSION = 1
 BATCH_SIZE = 20
 MIN_PROFILE_SCRUB_LEN = 3
 
-# Shipped prompt template under issue-wave/templates/ab/ (checked by checkprompts/brieftemplate.py).
-AB_PART_NAMES: dict[str, frozenset[str]] = {
-    "judge.md": frozenset({"REPO", "CHECKOUT", "DIR", "PAIR"}),
-}
-
 # Form 3 (self-references, also applied to diffs) keeps symmetric word boundaries: reject
 # alphanumeric and identifier/fragment continuations (foo__#10, #101abc, #10_flag, proj#10_sec),
 # while still redacting inside Markdown underscore emphasis delimiters (_#10_, __proj#10__).
@@ -418,7 +413,10 @@ def dir_is_case_insensitive(existing_dir: str) -> bool:
         cur = parent
 
 
-def _key_is_inside_out(out_dir: str, key_path: str) -> bool:
+def is_inside(out_dir: str, key_path: str) -> bool:
+    """Whether ``key_path`` is ``out_dir`` or lies under it: by path with links resolved, by
+    filesystem identity of its existing ancestors, and casefolded on a case-insensitive volume
+    (``wave ab judge`` asks it too)."""
     out_real = os.path.realpath(out_dir)
     key_real = os.path.realpath(key_path)
     try:
@@ -459,7 +457,7 @@ def _key_is_inside_out(out_dir: str, key_path: str) -> bool:
 
 def validate_targets(out_dir: str, key_path: str) -> int | None:
     """Enforce key separation (exit 2) and non-overwrite (exit 1) before any read."""
-    if _key_is_inside_out(out_dir, key_path):
+    if is_inside(out_dir, key_path):
         die(f"wave ab-pairs: --key ({key_path}) must live outside --out ({out_dir})")
     if os.path.isdir(key_path):
         die(f"wave ab-pairs: --key ({key_path}) is a directory")
@@ -1336,7 +1334,7 @@ def cmd_ab_pairs(cfg: Config, args: list[str]) -> int:
         os.makedirs(out_parent, exist_ok=True)
         os.makedirs(key_parent, exist_ok=True)
         # Re-verify key separation now that both parents exist on the real filesystem.
-        if _key_is_inside_out(opts.out_dir, opts.key_path):
+        if is_inside(opts.out_dir, opts.key_path):
             die(f"wave ab-pairs: --key ({opts.key_path}) must live outside --out ({opts.out_dir})")
 
         stage_dir = tempfile.mkdtemp(prefix=".wave-ab-pairs-stage.", dir=out_parent)
@@ -1450,7 +1448,7 @@ def cmd_ab_pairs(cfg: Config, args: list[str]) -> int:
             stage_dir = None
 
         # Final filesystem-identity check in case --out was created with an alias of key_parent.
-        if _key_is_inside_out(out_abs, key_abs):
+        if is_inside(out_abs, key_abs):
             if out_existed:
                 for entry in reversed(moved_entries):
                     target = os.path.join(out_abs, entry)

@@ -8,7 +8,9 @@ not push or post anywhere, and do not run builds or tests.
 
 `[agent]` in the task files is a blinding redaction. It can replace the rest of an ordinary word or path
 (`con[agent]`, `foo_[agent]`, `lib/[agent]`): read that as the redaction, not as garbled text or an error in
-the work being judged.
+the work being judged. `[this-issue]`, `[this-pr]`, `[wave]` and `[task]` in the task files and diffs are
+redactions too: each stands for that task's own issue, its own pull request, the run it was done in and its
+task ID, so read them as references to the task at hand, not as broken links.
 
 Inputs (read all four in full):
 - @@DIR@@/A-task.md and @@DIR@@/A.diff : the task given for A, and A's final merged diff

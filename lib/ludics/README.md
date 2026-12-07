@@ -525,6 +525,11 @@ fleetworker/waveab.py
     issue-wave/scripts/test-fleet-worker.sh "wave kit"
     lib/ludics/tests/test_fleetworker_waveab.py
 
+fleetworker/waveabjudge.py
+    issue-wave/scripts/test-fleet-worker.sh "wave kit"
+    lib/ludics/tests/test_fleetworker_waveabjudge.py
+    lib/ludics/tests/test_checkprompts_cli_checks.py
+
 fleetworker/waveabpairs.py
     issue-wave/scripts/test-fleet-worker.sh "wave kit"
     lib/ludics/tests/test_fleetworker_waveabpairs.py

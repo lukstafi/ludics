@@ -18,8 +18,8 @@
 With the kit, the wave directory holds data only: no script is copied forward from the last
 wave. The contracts are the module headers in `lib/ludics/fleetworker/`: `wave.py` for the wave
 file and the heartbeat, `wavebrief.py`, `waveprep.py`, `wavelaunch.py`, `waveloop.py`,
-`wavereview.py`, `wavedrive.py`, `wavedecide.py`, `wavedefaults.py`, `waveab.py`, `waveabpairs.py`
-and `wavecritiques.py`. This page covers what a coordinator puts in the wave directory and when it calls each verb.
+`wavereview.py`, `wavedrive.py`, `wavedecide.py`, `wavedefaults.py`, `waveab.py`, `waveabpairs.py`,
+`waveabjudge.py` and `wavecritiques.py`. This page covers what a coordinator puts in the wave directory and when it calls each verb.
 
 ## The wave directory
 
