@@ -10,6 +10,87 @@ theirs, and it is load-bearing (the head is read AFTER the feeds; the comments B
 A state line was ``token|age|mergeability|detail``. Here it is ``State``; ``detail`` keeps the
 shell's string, with the leading ``|`` fields the ``failed``, ``nudged`` and ``unresolved`` tokens
 carry.
+
+HOW THE STATE IS READ (moved here from ship-pr's *Converge and merge*, ludics#1480, which keeps
+each state's meaning in brief and what to do on it):
+
+- The approval is the Codex app's 👍 on the PR, not a review state. A round WITH findings posts
+  ``COMMENTED`` reviews (one per inline comment, plus a summary) and no reaction; a clean round
+  posts no review, only the reaction. A 👍 carries no commit, and the app takes it down only when
+  it raises the 👀 for the next head, so it is matched to the head through the summary comment,
+  whose newest Code Review row names the commit the app last took up: a 👍 under a row naming
+  another commit is a previous head's, and the head reads ``expected`` (ludics-lite#418). Only
+  where no row is read does a clock stand in, and only as a clock can prove: a 👍 older than the
+  head's commit date cannot be about it.
+- A no-findings verdict comment from the reviewer ("Didn't find any major issues") stamped with
+  the head (its ``Reviewed commit:`` footer) approves the head without a 👍 or a Completed row.
+- The app does not always put the 👍 up (ludics-lite#439), so a clean round is also read off the
+  summary's newest Code Review row in exactly the ``✅ **Completed**`` shape, naming the head,
+  newer than the 👀, with the reviewer silent since that 👀 (a findings round submits its review
+  seconds before the row flips, hence "nothing since the 👀"); any other row shape, or no 👀 to
+  bound the round, reads as it did without the row. A row whose state record has
+  ``has_any_findings`` and ``has_unresolved_findings`` both null, with nothing from the reviewer
+  about the head (ludics#1387), gives no approval: that run ended without a verdict, and it goes
+  to the failed-run checks the Failed row does (the arms after them decide what it reads). A
+  clean round can leave neither 👍 nor 👀
+  (ludics-lite#702): then the summary's hidden ``<!-- codex-review-state:v1 {...} -->`` record
+  decides, read whole and fail-closed on any other shape. It approves when its ``code_review``
+  names the head's full SHA, is ``completed`` with ``has_unresolved_findings: false``, and agrees
+  with the Completed row, which dates it (the comment's edit time moves with any edit). Reviewer
+  activity after that time outranks it (a 👀, or the reviewer's last word), and so does any
+  finding about this head, whenever posted. Other people's ordinary comments do not; a review
+  request a ``watch`` holds pending (above its comment watermark, ``_after_nudge``) does.
+- A 👀 is a LEVEL the app does not reliably take back (#364: three 15-minute windows read
+  "reviewing" over a PR nothing was reading), so it counts as in flight only while newer than the
+  reviewer's last word, never judged against the head commit (#358: a 👀 raised just before a
+  push is a genuinely running round). Whether the reviewer has SEEN the head is a SHA equality on
+  each review's ``commit_id``, never a time comparison. A Running Code Review row on the head,
+  newer than the reviewer's last word and any 👀, is ``reviewing`` aged from the row
+  (ludics-lite#586); only the newest summary's newest row is read, so a Running row the reviewer
+  has written past holds no 👍 back (ludics-lite#752). A 👀 old enough to read stalled but older
+  than the head's arrival reads as the head's pickup (``reviewing``, aged from the arrival) while
+  the head is younger than the pickup margin (knobs.py), and ``stalled`` after it; a 👀 younger
+  than the stall threshold is ``reviewing`` either way.
+- ``unresolved`` (ludics-lite#289): any approval above (a 👍, a verdict, a Completed row or
+  record) over open review threads, whatever head they cite. On PR #277's round 6 the 👍 landed on
+  a base-merge commit above two findings the merge had not touched. ``status``, and ``watch`` when an approval ends its wait, read every thread (GraphQL,
+  paged to the end) before reporting the 👍; ``merge`` refuses while any is open, with no flag
+  past it. Whether the head changed a finding's lines is not checked: an outdated thread or a
+  human's counts. A thread read that fails is ``unknown``. The ``review threads:`` line
+  (ludics-lite#587) counts open threads by the head they were written on; one whose origin does
+  not read counts as an earlier head's, and ``UNREAD`` is never "none open". It costs one walk per
+  ``status`` and per ``watch`` exit, shared with the approval check.
+- ``failed``: the reviewer's own clone is behind (lukstafi/ocannl-staging#677: "Provided git ref
+  <sha> does not exist" for a ref the PR and ``git ls-remote`` both served, on two heads; the
+  third reviewed after one nudge). It ranks below the 👍 and below a 👀 raised after it, above
+  ``idle`` and ``expected``. A failure naming a replaced head, or a "Something went wrong" naming
+  no ref, is ``expected``. The connector's "To use Codex here, create an environment for this
+  repo" (ludics-lite#421) names no ref and is attributed by the clock: newer than both the head's
+  commit date and the PR's creation, neither unread nor in the future, else ``expected``. The
+  status line gives the nudge and then the new head in order, since no feed records a
+  reaction-only success reliably enough to say which is due. A failed attempt is not a round.
+- A run the app started and could not finish (ludics-lite#453): the newest row "⚠️ **Failed**" on
+  the head, with no review and no 👍, read fail-closed (only that row shape, only on the head, no
+  👍 on the PR, nothing from the reviewer inside the run, no request since the row). Once a
+  request stands on the head, a second Failed row reads ``reviewer's run FAILED AGAIN``. A
+  ``✅ **Completed**`` row whose Commit cell is "—" (state record ``commit_sha`` null,
+  ocannl-staging#1347, ludics-lite#787) is the same run: it counts only when newer than the head's
+  arrival with nothing from the reviewer about the head, unless the round closed WITH a verdict: a
+  "Didn't find any major issues" receipt naming no commit (ludics#815), the reviewer's newest
+  word, approves the head current at the request it answers -- the row's trigger, "Manual
+  request" or "PR opened" -- and no later head. ``_receipt_binding`` states the exact contract:
+  which request binds, every case that leaves the receipt unbound (``expected``), and its stated
+  residuals (a commit dated before the request but pushed after it; a delayed receipt for an
+  earlier round).
+- An empty ``COMMENTED`` review is no completed review unless its own inline-comments endpoint
+  holds findings (``feeds.substantive_reviews``), and so no round; another review's comments
+  cannot make it substantive, and an unread endpoint is ``unknown``. Plain unstamped setup
+  messages are not classified by their prose, with one verbatim exception: the connector's
+  environment reply posted INTO a review thread (ludics-lite#472) is not a finding.
+- ``CONFLICTS with the base (mergeable_state=dirty)`` rides on every state, and on ``idle``
+  replaces "the next move is yours" (ludics-lite#39: rounds 6-12 drew findings and no CI over
+  eight pushes after a sibling landed). While GitHub recomputes mergeability after a push
+  (``unknown``) the line says "not yet computed" beside the usual advice.
 """
 
 from datetime import datetime, timezone
