@@ -23,8 +23,10 @@ past wave's debris is removed only by a coordinator who has written it on a boar
 any other shape (a Windows ``C:/`` path included) is reported KEPT before its box is asked.
 A row from before ludics#1558 (boardstore's ``legacy_farside``: a ``farside`` text, not blank or
 ``none``) is UNCONVERTED, its text never split: a selected one is one KEPT line naming its text and
-the repair (for a ``pending`` row, none yet: reconcile it after its launch or cancel), and every
-placement it also holds is KEPT; and while any row that is not done is
+the recovery (``recovery_hint``, THE ONE RECOVERY HINT every hold and unconverted row reported here
+carries, whichever task owns it: a pending CLI row is left intact until its launch or cancel,
+any other row is reconciled now with ``replace_placements=``), and every placement it also holds is
+KEPT; and while any row that is not done is
 unconverted, selected or not, every placement on the board is KEPT, since what that row holds cannot
 be read for the gate below. A done unconverted row that is not selected stops nothing. A selected
 row with UNCONFIRMED legs (boardstore's header: no launch confirmed their reservations) is one
@@ -147,7 +149,7 @@ from typing import Any, cast
 
 from ludics import cli
 from ludics.fleetworker.board import place_key, row_placements
-from ludics.fleetworker.boardstore import legacy_farside, placements_of, unconfirmed_of
+from ludics.fleetworker.boardstore import cli_row, legacy_farside, placements_of, unconfirmed_of
 from ludics.fleetworker.config import Config, fetch_timeout_s, in_roster
 from ludics.fleetworker.execution import field, jq_text, listing, recorded_checkout, records_of
 from ludics.fleetworker.identity import die
@@ -464,23 +466,21 @@ def observations(cfg: Config, records: list[dict[str, Any]], wave: str, fields: 
                          and re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", sha)}))
 
 
-REPAIR = ("record its worktrees with board set <wave> <task> 'replace_placements=[{\"box\": ..., \"path\": ...}, ...]'"
-          " from evidence (its worktree=, its prep manifest's legs, the registry's checkouts for its worker),"
+# THE ONE RECOVERY HINT, for every hold or unconverted row this verb reports, whichever task owns it.
+REPAIR = ("record the row's actual checkouts, from the registry (execution list), its assignments, its worktree= and"
+          " its prep manifest's legs, with board set <wave> <task> 'replace_placements=[{\"box\": ..., \"path\": ...}, ...]',"
           " then run again")
-# boardstore's repair sentence: a pending CLI row's proposed legs are settled by its launch or cancel.
-PENDING = ("do not repair a pending CLI row; reconcile it after its launch or cancel, from the registry and its"
-           " assignments, then run again")
+PENDING_CLI = ("leave a pending CLI row intact until its launch or cancel; then reconcile actual checkouts from the"
+               " registry and assignments with replace_placements=")
 
 
-def repair_hint(fields: dict[str, str]) -> str:
-    """The repair an unconverted row's KEPT line names: none yet for a row still ``pending``."""
+def recovery_hint(fields: dict[str, str]) -> str:
+    """THE ONE RECOVERY HINT: a CLI row still ``pending`` (``boardstore.cli_row``) holds legs only its launch
+    or cancel settles, so it is left intact; any other row, a pending native one included (its prep
+    reserved its legs), is repaired now."""
     state = row_state(fields)
-    return PENDING if state is not None and state_word(state[1]) == "pending" else REPAIR
-
-
-RECONCILE = ("no launch confirmed these legs' reservations (boardstore's UNCONFIRMED): read the registry"
-             " (execution list) and the worker's assignments, then record the row's real worktrees with board set"
-             " <wave> <task> 'replace_placements=[...]', which clears the mark, and run again")
+    pending = state is not None and state_word(state[1]) == "pending"
+    return PENDING_CLI if pending and cli_row(fields) else REPAIR
 
 
 def plan(cfg: Config, wave: str, rows: list[Row], chosen: list[str], records: list[dict[str, Any]]) -> list[Word]:
@@ -491,7 +491,7 @@ def plan(cfg: Config, wave: str, rows: list[Row], chosen: list[str], records: li
     live_rows = [row for row in rows if not row_done(row.fields)]
     live = {place_key(cfg, box, path) for row in live_rows for box, path in row.named}
     unplaced = {fleet_name(cfg, box) for row in live_rows for box, path in row.named if dotted(path)}
-    opaque = [row.task for row in live_rows if row.legacy]
+    opaque = [row for row in live_rows if row.legacy]
     out: list[Word] = []
     for row in rows:
         if chosen and row.task not in chosen:
@@ -499,16 +499,17 @@ def plan(cfg: Config, wave: str, rows: list[Row], chosen: list[str], records: li
         fields = row.fields
         if row.legacy:
             out.append(Word(row.task, f"farside={row.legacy}", "", "", (),
-                            f"a farside field from before ludics#1558, which no verb reads: {repair_hint(fields)}"))
+                            f"a farside field from before ludics#1558, which no verb reads: {recovery_hint(fields)}"))
         if row.unconfirmed:
             listed = " ".join(f"{box}:{path}" for box, path in row.unconfirmed)
-            out.append(Word(row.task, f"unconfirmed={listed}", "", "", (), RECONCILE))
+            out.append(Word(row.task, f"unconfirmed={listed}", "", "", (),
+                            f"no launch confirmed these legs' reservations (boardstore's UNCONFIRMED): {recovery_hint(fields)}"))
         for box, path in row.placements:
             named, why = judge(cfg, box, path)
             if not why and row.legacy:
-                why = f"its row also holds a farside field from before ludics#1558: {repair_hint(fields)}"
+                why = f"its row also holds a farside field from before ludics#1558: {recovery_hint(fields)}"
             if not why and row.unconfirmed:
-                why = f"its row has unconfirmed legs: {RECONCILE}"
+                why = f"its row has unconfirmed legs: {recovery_hint(fields)}"
             if not why and not row_done(fields):
                 why = f"the row's state is not a done word ({fields.get('state', fields.get('status', 'none'))})"
             if not why and place_key(cfg, box, path) in live:
@@ -516,8 +517,8 @@ def plan(cfg: Config, wave: str, rows: list[Row], chosen: list[str], records: li
             if not why and named in unplaced:
                 why = f"a row that is not done names a path with .. on {named}, which cannot be compared lexically"
             if not why and opaque:
-                why = (f"task(s) {' '.join(shown(t) for t in opaque)}, not done, hold a farside field from before"
-                       " ludics#1558, which cannot be read for this gate: repair those rows, then run again")
+                why = ("rows not done hold a farside field from before ludics#1558, which cannot be read for this gate: "
+                       + "; ".join(f"{shown(o.task)}: {recovery_hint(o.fields)}" for o in opaque))
             if not why:
                 ids = outstanding(cfg, records, wave, fields, named, path)
                 if ids:

@@ -707,7 +707,8 @@ class Near(unittest.TestCase):
         self.assertIn("also holds a farside field", mixed[1].held)
         live = self.plan([self.row("t1"), self.row("t9", [], farside=old, state="reviewing")], chosen=["t1"])
         self.assertEqual(len(live), 1)
-        self.assertIn("t9, not done, hold a farside field from before ludics#1558", live[0].held)
+        self.assertIn("rows not done hold a farside field from before ludics#1558, which cannot be read for this gate: t9: ",
+                      live[0].held)
         done = self.plan([self.row("t1"), self.row("t9", [], farside=old)], chosen=["t1"])
         self.assertEqual([w.held for w in done], [""])
         for blank in ("none", "  none ", "", " "):
@@ -762,18 +763,36 @@ class Near(unittest.TestCase):
                                            far=[Done(0, "REMOVED\twhy\n")])
         self.assertEqual((rc, boxes.call_count), (0, 1), said)
 
-    def test_an_unconverted_rows_hint_names_the_repair_unless_the_row_is_still_pending(self) -> None:
-        """boardstore's repair sentence: a settled row is repaired with replace_placements; a pending row is not
-        repaired at all, but reconciled after its launch or cancel."""
-        for state, want, absent in (("merged #7", "replace_placements=", "do not repair a pending CLI row"),
-                                    ("pending", "do not repair a pending CLI row; reconcile it after its launch or cancel",
-                                     "replace_placements=")):
-            with self.subTest(state=state):
-                words = self.plan([self.row("t9", [("rog", "/h/w9")], farside="rog:/h/w9-gpu", state=state)])
+    def test_one_recovery_hint_leaves_a_pending_cli_row_intact_wherever_it_is_reported(self) -> None:
+        """THE ONE RECOVERY HINT: every hold or unconverted row farside-close reports names the same recovery,
+        whichever task owns it. A pending CLI row (its proposed legs settled only by its launch or cancel) is
+        left intact; a settled row, and a pending native one (its prep reserved its legs), are reconciled now."""
+        intact = "leave a pending CLI row intact until its launch or cancel"
+        now = "replace_placements=[{"
+        for fields, want, absent in (({"state": "merged #7"}, now, intact),
+                                     ({"state": "pending", "transport": "cli"}, intact, now),
+                                     ({"state": "pending"}, intact, now),  # transport absent: a CLI row (boardstore.cli_row)
+                                     ({"state": "pending", "transport": "subagent"}, now, intact)):
+            with self.subTest(fields=fields):
+                words = self.plan([self.row("t9", [("rog", "/h/w9")], farside="rog:/h/w9-gpu", **fields)])
                 self.assertEqual(len(words), 2)
                 for word in words:
                     self.assertIn(want, word.held)
                     self.assertNotIn(absent, word.held)
+        # Before launch, a current CLI prep's row: pending, its proposed leg held UNCONFIRMED.
+        prepped = self.row("t9", [("rog", "/h/w9-gpu")], state="pending", transport="cli")
+        prepped["unconfirmed"] = [{"box": "rog", "path": "/h/w9-gpu"}]
+        words = self.plan([prepped])
+        self.assertEqual([w.text for w in words], ["unconfirmed=rog:/h/w9-gpu", "rog:/h/w9-gpu"])
+        for word in words:
+            self.assertIn(intact, word.held)
+            self.assertNotIn(now, word.held)
+        # A finished sibling selected while an old pending CLI row stands: the hold names that row's recovery.
+        words = self.plan([self.row("t1", [("rog", "/h/w1")]), self.row("t9", [], farside="rog:/h/w9-gpu", state="pending", transport="cli")],
+                          chosen=["t1"])
+        self.assertEqual(len(words), 1)
+        self.assertIn(f"t9: {intact}", words[0].held)
+        self.assertNotIn(now, words[0].held)
 
     def test_a_board_with_no_words_is_done(self) -> None:
         for row in (self.row(placed=[]), {"task": "t1", "fields": {"state": "merged", "farside": "none"}},
