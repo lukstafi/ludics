@@ -388,7 +388,9 @@ base_call() {
 # slashed argument is the BRANCH, never a second repository (ludics-lite ffefd9a): read as the repo
 # it turned `base --repo owner/name claude/topic` into a 404 on repo "claude/topic".
 test_a_slashed_branch_is_the_branch_when_the_repo_is_named() {
-  local BRANCH=claude/topic
+  # REPO_FLAG is what main's --repo sets; REPO= in the environment alone reads a lone slashed word
+  # as the repository instead (#1526).
+  local BRANCH=claude/topic REPO_FLAG=1
   reset_fixture
   RUNS_1=$(runs_json 1 "$(jq -cn --arg c "$SHA_C" '[{conclusion:"success", head_sha:$c, id:6101}]')")
   run_base
@@ -507,6 +509,12 @@ test_the_command_line_refuses_what_it_cannot_mean() {
   run_base --integration-records
   assert_eq "$BASE_RC" 2 "--integration-records with no file is refused ($BASE_OUTPUT)"
   assert_contains "$BASE_OUTPUT" "base: --integration-records takes a file" "saying so"
+  # #1526: an owner/name that disagrees with --repo is refused, never read as a branch of its repo.
+  REPO_FLAG=1
+  base_call other/repo main
+  REPO_FLAG=
+  assert_eq "$BASE_RC" 2 "an explicit repo other than --repo's is refused ($BASE_OUTPUT)"
+  assert_contains "$BASE_OUTPUT" "base: other/repo names the repository and --repo names $REPO" "naming both"
   assert_eq "$(wc -l <"$REQUEST_LOG" | tr -d ' ')" 0 "and nothing was read"
 }
 

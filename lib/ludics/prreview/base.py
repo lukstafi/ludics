@@ -1478,9 +1478,57 @@ def advisory_red_refusal(path: str) -> str:
     return ""
 
 
-def parse_args(args: Sequence[str], repo: str, knobs: Knobs) -> Args:
-    """The shell's parse, in its case order: the first SLASHED argument is the repo unless one is
-    already named -- branches carry slashes too (``claude/...``)."""
+def positional_target(words: Sequence[str], repo: str, repo_flag: bool) -> tuple[str, str]:
+    """``(repo, branch)`` from ``base``'s words that are not options, ``[owner/name] [branch]`` in
+    either order (#1526). ``repo`` is the configured one ("" for none), and ``repo_flag`` says
+    whether it was given as ``--repo`` (an explicit target) or comes from ``REPO=`` in the
+    environment (a session default, which a word overrides, as ``run watch`` treats it).
+
+    A branch carries slashes too (``claude/...``, ludics-lite ffefd9a), so a slash alone does not
+    make a word the repository. BOUNDARY, by word count and position, and nothing else is read
+    into a word (no read asks GitHub which one a word is):
+    - none: the configured repo, the default branch;
+    - one: after ``--repo``, the branch, whatever it is called, even a slashed one or one that
+      spells the repo: the fleet-worker gate's ``--repo <r> base <branch>``. Otherwise a slashed
+      word is the repository, its default branch (``REPO=x/y base o/r`` reads o/r), and an
+      unslashed one is the branch. So under ``REPO=`` alone a lone slashed BRANCH is read as a
+      repository, and where a repository by that name exists the command returns ITS verdict
+      (a word spelling ``REPO=`` itself returns that repository's default branch's), with
+      nothing to say a branch was meant. The spelling for a slashed branch is
+      ``pr-review.sh --repo x/y base o/r``, or the repository beside it (``base x/y o/r``);
+    - two: the first slashed word names the repository, by position alone, and the other word is
+      the branch; two words with no slash are two branches, refused;
+    - three or more: refused.
+    A repository word that disagrees with ``--repo`` (compared case-blind, as GitHub names compare)
+    is refused before any read: the two are explicit targets, and reading either one would hand
+    back a verdict about a repository the other spelling did not mean. Against ``REPO=`` the word
+    wins: the caller named it in this command."""
+    if len(words) > 2:
+        die(f"base: takes at most [owner/name] [branch], got {len(words)} words:"
+            f" {' '.join(shell_quote(w) for w in words)}")
+    named = ""
+    branch = ""
+    if len(words) == 1:
+        word = words[0]
+        if "/" in word and not (repo and repo_flag):
+            named = word
+        else:
+            branch = word
+    elif len(words) == 2:
+        slashed = [k for k, w in enumerate(words) if "/" in w]
+        if not slashed:
+            die(f"base: {shell_quote(words[0])} and {shell_quote(words[1])} are two branches;"
+                " name one, with the repository as owner/name")
+        named, branch = words[slashed[0]], words[1 - slashed[0]]
+    if named and repo and repo_flag and named.casefold() != repo.casefold():
+        die(f"base: {shell_quote(named)} names the repository and --repo names {shell_quote(repo)},"
+            " two explicit targets that disagree; name the repo once.")
+    return (named or repo), branch
+
+
+def parse_args(args: Sequence[str], repo: str, knobs: Knobs, *, repo_flag: bool = True) -> Args:
+    """The shell's parse, in its case order, with the words that are not options read by
+    ``positional_target``. ``repo`` is ``--repo``'s, or ``REPO=``'s when ``repo_flag`` is false."""
     interim = False
     snapshot = False
     records = ""
@@ -1488,7 +1536,7 @@ def parse_args(args: Sequence[str], repo: str, knobs: Knobs) -> Args:
     last_green_red = ""
     greens = ""
     waited = False
-    branch = ""
+    words: list[str] = []
     wait_text = "0"
     i = 0
     while i < len(args):
@@ -1528,11 +1576,6 @@ def parse_args(args: Sequence[str], repo: str, knobs: Knobs) -> Args:
                 if not value:
                     die("base: --greens takes a file, or - for stdin")
                 greens = value
-        elif "/" in arg:
-            if not repo:
-                repo = arg
-            else:
-                branch = arg
         elif arg == "--wait":
             wait_text = str(knobs.checks_wait)
             waited = True
@@ -1542,8 +1585,9 @@ def parse_args(args: Sequence[str], repo: str, knobs: Knobs) -> Args:
         elif arg.startswith("-"):
             die(f"base: unknown option '{arg}'")
         else:
-            branch = arg
+            words.append(arg)
         i += 1
+    repo, branch = positional_target(words, repo, repo_flag)
     if not _DIGITS.fullmatch(wait_text):
         die(f"base: --wait takes seconds, got '{wait_text}'")
     if snapshot and int(wait_text) != 0:
@@ -1560,7 +1604,7 @@ def run(session: GhSession, args: list[str], *, clock: Clock | FuncClock | None 
         gate: GateRunner | None = None, env: Mapping[str, str] | None = None) -> int:
     environ = os.environ if env is None else env
     knobs = load_knobs(environ)
-    parsed = parse_args(args, session.config.repo, knobs)
+    parsed = parse_args(args, session.config.repo, knobs, repo_flag=session.config.repo_flag)
     if parsed.advisory_red and (why := advisory_red_refusal(parsed.advisory_red)):
         die(f"base: --advisory-red names the file base WRITES (the advisory reds it discounted, as a"
             f" JSON array), never the advisory list it reads; refusing {shell_quote(parsed.advisory_red)}:"

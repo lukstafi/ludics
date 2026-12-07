@@ -270,9 +270,16 @@ def runs(*items: dict[str, object]) -> str:
     return json.dumps({"workflow_runs": out})
 
 
-def config(repo: str = "o/r") -> Config:
+def config(repo: str = "o/r", repo_flag: bool = False) -> Config:
     return Config(repo=repo, reviewer="x", round_threshold=None, round_gap=0, api_attempts=1,
-                  api_backoff=0)
+                  api_backoff=0, repo_flag=repo_flag)
+
+
+def fork_of(answers: dict[str, Answer], branch: str) -> dict[str, Answer]:
+    """``answers`` (o/r's, branch main) as the fork x/y's answers for ``branch`` (#1526): the
+    wrong target, answering as well as the right one would."""
+    return {k.replace("repos/o/r", "repos/x/y").replace("commits/main", f"commits/{branch}")
+            .replace("branch=main", f"branch={branch}"): v for k, v in answers.items()}
 
 
 KNOBS = {"SHIP_PR_BASE_ABSENT_GRACE": "300", "SHIP_PR_CHECKS_INTERVAL": "60",
@@ -282,10 +289,11 @@ KNOBS = {"SHIP_PR_BASE_ABSENT_GRACE": "300", "SHIP_PR_CHECKS_INTERVAL": "60",
 def base_run(answers: dict[str, Answer], args: list[str], *, clock: FakeClock | None = None,
              gate: base.GateRunner | None = None,
              knobs: dict[str, str] | None = None,
-             state: str = "") -> tuple[int, str, str, Endpoints]:
+             state: str = "", repo: str = "o/r",
+             repo_flag: bool = False) -> tuple[int, str, str, Endpoints]:
     gh = Endpoints(answers)
     clock = clock or FakeClock()
-    session = GhSession(config(), run=gh, sleep=lambda _s: None,
+    session = GhSession(config(repo, repo_flag), run=gh, sleep=lambda _s: None,
                         budget=Budget(state, _AsClock(clock)) if state else None)
     out, err = io.StringIO(), io.StringIO()
     env = dict(KNOBS, **(knobs or {}))
@@ -392,6 +400,72 @@ class WaitLoop(unittest.TestCase):
         self.assertEqual(rc, 2)
         self.assertIn("cannot be combined", err)
         self.assertEqual(gh.asked, [])
+
+    def test_the_positional_words_name_repo_and_branch_by_count(self) -> None:
+        # #1526: (words, configured repo, from --repo?) -> (repo, branch). The first rows are the
+        # negative controls the fix must keep: with no repo configured the first slashed word is
+        # the repo, and a slashed branch after a named repo, or alone after --repo, is the branch.
+        for words, repo, flag, expected in (
+            ([], "", False, ("", "")),
+            (["o/r"], "", False, ("o/r", "")),
+            (["o/r", "main"], "", False, ("o/r", "main")),
+            (["main", "o/r"], "", False, ("o/r", "main")),
+            (["o/r", "claude/x"], "", False, ("o/r", "claude/x")),
+            (["main"], "o/r", True, ("o/r", "main")),
+            (["claude/x"], "o/r", True, ("o/r", "claude/x")),
+            (["o/r"], "o/r", True, ("o/r", "o/r")),
+            (["O/R", "main"], "o/r", True, ("O/R", "main")),
+            (["o/r", "claude/x"], "o/r", True, ("o/r", "claude/x")),
+            (["o/r", ""], "o/r", True, ("o/r", "")),
+            # REPO= in the environment is a default the command's own word overrides.
+            (["main"], "o/r", False, ("o/r", "main")),
+            (["x/y"], "o/r", False, ("x/y", "")),
+            (["x/y", "main"], "o/r", False, ("x/y", "main")),
+            (["main", "x/y"], "o/r", False, ("x/y", "main")),
+            (["x/y", "o/r"], "o/r", False, ("x/y", "o/r")),
+        ):
+            with self.subTest(words=words, repo=repo, flag=flag):
+                self.assertEqual(base.positional_target(words, repo, flag), expected)
+        for words, repo, flag, said in (
+            (["x/y", "main"], "o/r", True, "x/y names the repository and --repo names o/r"),
+            (["main", "x/y"], "o/r", True, "x/y names the repository and --repo names o/r"),
+            (["x/y", ""], "o/r", True, "x/y names the repository and --repo names o/r"),
+            # Position alone names the repo: --repo matching the second word does not swap them.
+            (["x/y", "o/r"], "o/r", True, "x/y names the repository and --repo names o/r"),
+            (["main", "dev"], "", False, "main and dev are two branches"),
+            (["o/r", "main", "dev"], "", False, "at most [owner/name] [branch], got 3 words"),
+        ):
+            with self.subTest(words=words, repo=repo, flag=flag), self.assertRaises(cli.Exit) as caught:
+                base.positional_target(words, repo, flag)
+            self.assertEqual(caught.exception.rc, 2)
+            self.assertIn(said, caught.exception.message)
+
+    def test_an_explicit_repo_is_never_read_as_a_branch_of_the_configured_one(self) -> None:
+        # #1526: under REPO=x/y, `base o/r main` read x/y's main. After --repo the disagreement is
+        # refused before any read; the configured repo named again beside a branch is that repo.
+        rc, out, err, gh = base_run({}, ["x/y", "main"], repo_flag=True)
+        self.assertEqual((rc, out), (2, ""))
+        self.assertIn("base: x/y names the repository and --repo names o/r", err)
+        self.assertEqual(gh.asked, [])
+        rc, out, _, gh = base_run(world(C, runs({"conclusion": "success", "head_sha": C})), ["o/r", "main"],
+                                  repo_flag=True)
+        self.assertEqual(rc, 0)
+        self.assertTrue(out.startswith(f"o/r main: green (tip {C[:8]})"), out)
+        self.assertIn("repos/o/r/commits/main", gh.asked)
+
+    def test_a_repo_word_overrides_repo_from_the_environment(self) -> None:
+        # #1526, the integration loop's `base o/r [--wait]` under an exported REPO=x/y: x/y answers
+        # green for a branch called o/r at tip C, o/r's main is green at tip B. The verdict is
+        # o/r's, and x/y is never read.
+        answers = dict(fork_of(world(C, runs({"conclusion": "success", "head_sha": C})), "o/r"),
+                       **world(B, runs({"conclusion": "success", "head_sha": B})),
+                       **{"repos/o/r": json.dumps({"default_branch": "main"})})
+        for args in (["o/r"], ["o/r", "main"], ["main", "o/r"]):
+            with self.subTest(args=args):
+                rc, out, err, gh = base_run(answers, args, repo="x/y")
+                self.assertEqual((rc, err), (0, ""), out)
+                self.assertTrue(out.startswith(f"o/r main: green (tip {B[:8]})"), out)
+                self.assertFalse([e for e in gh.asked if e.startswith("repos/x/y")], gh.asked)
 
     def test_the_absence_grace_settles_on_the_clock_and_not_before(self) -> None:
         answers = world(C, runs({"conclusion": "success", "head_sha": A}),
@@ -1746,6 +1820,20 @@ class LastGreen(unittest.TestCase):
         finally:
             os.unlink(f.name)
 
+    def test_greens_walk_the_named_repo_not_repo_from_the_environment(self) -> None:
+        # #1526, the attribution step's `base o/r --last-green <red> --greens <file>` under an
+        # exported REPO=x/y, a fork holding the same commits: the walk is o/r's, x/y is never read.
+        with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False) as f:
+            f.write(f"{P3}\n")
+        try:
+            answers = dict(chain_world(), **fork_of(chain_world(), "o/r"))
+            rc, out, err, gh = base_run(answers, ["o/r", "--last-green", R, "--greens", f.name], repo="x/y")
+            self.assertEqual((rc, err), (0, ""), out)
+            self.assertTrue(out.startswith(f"o/r: last green {P3}"), out)
+            self.assertFalse([e for e in gh.asked if e.startswith("repos/x/y")], gh.asked)
+        finally:
+            os.unlink(f.name)
+
     def test_no_candidate_is_four_with_nothing_read(self) -> None:
         for given in ("", "\n", f"{R}\n"):
             with self.subTest(given=given):
@@ -1786,13 +1874,14 @@ class EndToEnd(unittest.TestCase):
                         for endpoint, body in answers.items() if isinstance(body, str)),
                       otherwise=fake.Answer(rc=1, stderr="gh: no fixture (HTTP 404)\n"))
 
-    def run_cmd(self, entry: list[str], *args: str, stdin: str | None = None) -> subprocess.CompletedProcess[str]:
+    def run_cmd(self, entry: list[str], *args: str, stdin: str | None = None, repo: str = "o/r",
+                pre: Sequence[str] = ()) -> subprocess.CompletedProcess[str]:
         env = {k: v for k, v in os.environ.items()
-               if not k.startswith(("LUDICS_BRIDGE", "SHIP_PR_"))}
-        env.update({"PATH": self.dir + os.pathsep + env.get("PATH", ""), "REPO": "o/r",
+               if not k.startswith(("LUDICS_BRIDGE", "SHIP_PR_", "LUDICS_PR_"))}
+        env.update({"PATH": self.dir + os.pathsep + env.get("PATH", ""), "REPO": repo,
                     "SHIP_PR_API_ATTEMPTS": "1", "SHIP_PR_API_BACKOFF": "0",
                     "SHIP_PR_STATE_DIR": os.path.join(self.dir, "state")})
-        return subprocess.run([*entry, "base", *args], capture_output=True, text=True, env=env,
+        return subprocess.run([*entry, *pre, "base", *args], capture_output=True, text=True, env=env,
                               cwd=self.dir, check=False, input=stdin)
 
     def entries(self) -> list[list[str]]:
@@ -1805,6 +1894,28 @@ class EndToEnd(unittest.TestCase):
                 done = self.run_cmd(entry, "main")
                 self.assertEqual((done.returncode, done.stderr), (0, ""))
                 self.assertEqual(done.stdout.splitlines()[0], f"o/r main: green (tip {C[:8]})")
+
+    def test_a_repo_word_against_the_flag_and_the_environment_through_both_entries(self) -> None:
+        # #1526: each entry tells its own --repo from an exported REPO=, the shell's through the
+        # forward. Against --repo x/y the word o/r is refused; against REPO=x/y it is the repo.
+        answers = dict(fork_of(world(C, runs({"conclusion": "success", "head_sha": C})), "o/r"),
+                       **world(B, runs({"conclusion": "success", "head_sha": B})))
+        for entry in self.entries():
+            for pre in (["--repo", "x/y"], ["--repo=x/y"]):
+                with self.subTest(entry=entry[0], pre=pre):
+                    self.answer(answers)
+                    done = self.run_cmd(entry, "o/r", "main", repo="", pre=pre)
+                    self.assertEqual((done.returncode, done.stdout), (2, ""), done.stderr)
+                    self.assertIn("base: o/r names the repository and --repo names x/y", done.stderr)
+                    self.assertEqual(self.gh.calls(), [])
+                    # The gate's form: after --repo, a lone slashed word is the branch.
+                    done = self.run_cmd(entry, "o/r", repo="", pre=pre)
+                    self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                    self.assertTrue(done.stdout.startswith(f"x/y o/r: green (tip {C[:8]})"), done.stdout)
+            with self.subTest(entry=entry[0], pre="REPO=x/y"):
+                done = self.run_cmd(entry, "o/r", "main", repo="x/y")
+                self.assertEqual((done.returncode, done.stderr), (0, ""), done.stdout)
+                self.assertTrue(done.stdout.startswith(f"o/r main: green (tip {B[:8]})"), done.stdout)
 
     def test_last_green_through_both_entries(self) -> None:
         self.answer(chain_world())

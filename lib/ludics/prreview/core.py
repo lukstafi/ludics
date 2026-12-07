@@ -86,6 +86,9 @@ class Config:
     round_gap: int
     api_attempts: int
     api_backoff: int
+    # Whether ``repo`` came from ``--repo`` (either entry's) rather than ``REPO=`` in the
+    # environment: base reads a lone slashed word by it (#1526, base.positional_target).
+    repo_flag: bool = False
 
 
 def _env(env: Mapping[str, str], name: str, default: str) -> str:
@@ -120,6 +123,7 @@ def load_config(env: Mapping[str, str]) -> Config:
         die(f"SHIP_PR_API_BACKOFF must be a whole number of seconds, got '{backoff_text}'")
     return Config(
         repo=env.get("REPO", ""),
+        repo_flag=bool(env.get("REPO", "")) and env.get("LUDICS_PR_REPO_FLAG", "") == "1",
         reviewer=_env(env, "REVIEWER", "chatgpt-codex-connector"),
         round_threshold=threshold,
         round_gap=int(gap_text),
