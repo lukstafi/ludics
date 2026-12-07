@@ -18,7 +18,7 @@ SITE, and it is refused unless ALL of these hold:
     ``?``, ``[`` or ``{`` (a pathname or brace pattern), and no backslash-newline anywhere, quoted
     or not (no joining is modelled).
   - Every redirect in the pipeline, in any stage, is one whole token from the closed list
-    ``2>/dev/null``, ``2>&1`` and ``>&2`` (read raw from its word's start to a blank, ``|``, ``;``,
+    ``2>/dev/null``, ``>/dev/null``, ``2>&1`` and ``>&2`` (read raw from its word's start to a blank, ``|``, ``;``,
     ``(``, ``)`` or the line's end). None of them touches fd 0 or takes a target word; any other
     form -- ``<file``, ``>out``, ``&>``, another fd, a redirect glued to another -- is refused.
   - The site is not inside a quoted string (an ``sh -c`` string, or prose): neither one left open
@@ -72,9 +72,15 @@ trailing comment is no site, and a quote or backtick left open before ``ps`` on 
 the pipe, unless a quote quotes the ``ps`` word alone (``"/bin/ps"``). From the word the pipe is
 lexed as literal shell: blanks split words, quotes are removed (a quote may span lines; inside the
 quote that closes the pipe, the other quote character quotes only when it closes first), a
-``\\``-newline is removed only to find where the pipe ends (the site is then refused), a newline
-after a ``|`` continues the pipe, redirect tokens are set aside, and ``||``, ``&&``, ``;``, ``&``,
-``)``, an enclosing quote or backtick, a comment or a newline ends it.
+newline after a ``|`` continues the pipe, redirect tokens from the closed list are set aside, and
+``||``, ``&&``, ``;``, ``&``, ``)``, an enclosing quote or backtick, a comment or a newline ends it.
+
+THE INVARIANT: a ``ps`` word yields a verdict (admitted or refused) or a refusal, and "no site" only
+when the lexer read its pipeline to one of those ends and found no ``|`` after the ``ps``. Anything
+the lexer cannot consume -- a redirect token not on the closed list (``2>'ps;err'``, ``2>ps\\;err``),
+a backslash-newline (quoted or not), a ``$(`` or backquote substitution, a process substitution, a
+quote that does not close -- refuses the word at once, before the stage count is read, so no
+unread token can hide the ``|`` after it.
 
 Judged: every judged shell file, whether or not it sets pipefail itself (a sourced file runs
 under its sourcer's pipefail, as #917's probe did), test suites included (#917's instance was in
@@ -94,7 +100,7 @@ PS_WORD = re.compile(r"(?<![^ \t;&|(){}`'\"!])(?:[\w.+-]*/)*ps(?=[ \t;&|)`'\"]|$
 ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=[^ \t;&|()<>`'\"]*")
 # The only redirects a ps pipeline may carry, each one whole token: none touches fd 0, and none
 # takes a separate target word (what the tree writes; anything else takes the annotation).
-REDIRECTS = frozenset(("2>/dev/null", "2>&1", ">&2"))
+REDIRECTS = frozenset(("2>/dev/null", ">/dev/null", "2>&1", ">&2"))
 NOT_LITERAL = re.compile(r"[^\x00-\x7f]")
 
 ANNOTATION_AT = re.compile(r"(?:^|(?<=[ \t]))" + re.escape(ANNOTATION) + r"([^'\"`]*)$")
@@ -216,11 +222,12 @@ def _sq_end(text: str, i: int) -> int:
     return len(text) if j < 0 else j
 
 
-def read_pipeline(text: str, pos: int, enclose: str) -> tuple[list[Stage], int, str, str]:
+def read_pipeline(text: str, pos: int, enclose: str) -> tuple[list[Stage], int, str]:
     """The stages of the pipe whose ``ps`` word ends at ``pos`` (stage 0 holds ``ps``'s own
     arguments), the offset where the pipe ends, the first expansion outside single quotes (a ``$``
-    or backquote; empty when there is none), and the first redirect not on the closed list
-    (REDIRECTS; empty when there is none). Raises Unreadable when the end cannot be established."""
+    or backquote; empty when there is none). Raises Unreadable at the first thing it cannot consume
+    (a redirect not on the closed list, a backslash-newline, a substitution, a quote that does not
+    close): the pipe's end is then not established, so the ``ps`` word is a refused site."""
     stages: list[Stage] = [Stage()]
     n = len(text)
     i = pos
@@ -228,7 +235,6 @@ def read_pipeline(text: str, pos: int, enclose: str) -> tuple[list[Stage], int, 
     start = 0
     glob = False
     expansion = ""
-    bad_redirect = ""  # the first redirect token not on the closed list
 
     def begin() -> None:
         nonlocal buf, start, glob
@@ -254,10 +260,11 @@ def read_pipeline(text: str, pos: int, enclose: str) -> tuple[list[Stage], int, 
             flush()
             i += 1
         elif ch == "\\":
-            if nxt != "\n":  # a \-newline is removed, joining the words around it
-                add(nxt)
-                if nxt in "$`" and not expansion:
-                    expansion = nxt  # escaped or not: no literal `$` but single-quoted
+            if nxt == "\n":
+                raise Unreadable("a backslash-newline, which this scanner does not join")
+            add(nxt)
+            if nxt in "$`" and not expansion:
+                expansion = nxt  # escaped or not: no literal `$` but single-quoted
             i += 2
         elif ch == "\n":
             flush()
@@ -278,6 +285,8 @@ def read_pipeline(text: str, pos: int, enclose: str) -> tuple[list[Stage], int, 
                 continue
             if j < 0:
                 raise Unreadable("a single quote that does not close")
+            if "\\\n" in text[i + 1 : j]:
+                raise Unreadable("a backslash-newline, which this scanner does not join")
             add(text[i + 1 : j])
             i = j + 1
         elif ch == '"':
@@ -292,6 +301,8 @@ def read_pipeline(text: str, pos: int, enclose: str) -> tuple[list[Stage], int, 
                 raise Unreadable("a double quote holding a $( or backquote substitution")
             if j < 0:
                 raise Unreadable("a double quote that does not close")
+            if "\\\n" in text[i + 1 : j]:
+                raise Unreadable("a backslash-newline, which this scanner does not join")
             live = re.search(r"[$`]", text[i + 1 : j])  # escaped or not: no literal `$` but single-quoted
             if live and not expansion:
                 expansion = live.group(0)
@@ -324,8 +335,10 @@ def read_pipeline(text: str, pos: int, enclose: str) -> tuple[list[Stage], int, 
             while j < n and text[j] not in " \t\n|;()":
                 j += 1
             token = text[start if buf is not None else i : j]
-            if token not in REDIRECTS and not bad_redirect:
-                bad_redirect = token
+            if token not in REDIRECTS:
+                # Refused at once: a token this reader does not consume may hide where the pipe
+                # ends (`2>'ps;err' | ...`, `2>/dev/null\` + newline), so no "no site" is read past it.
+                raise Unreadable(f"the redirect {token!r} is not one of {' '.join(sorted(REDIRECTS))}")
             buf = None
             i = j
         elif ch in ";&)":
@@ -342,7 +355,7 @@ def read_pipeline(text: str, pos: int, enclose: str) -> tuple[list[Stage], int, 
     flush()
     if len(stages) > 1 and not stages[-1].words:
         raise Unreadable("a | with no command after it")
-    return stages, i, expansion, bad_redirect
+    return stages, i, expansion
 
 
 @dataclass(frozen=True)
@@ -764,7 +777,7 @@ def judge_site(text: str, starts: list[int], ps_start: int, ps_end: int, enclose
     """None when the ``ps`` word is no site (nothing piped after it); else empty when the site is
     admitted, or why it is refused."""
     try:
-        stages, end, expansion, bad_redirect = read_pipeline(text, ps_end, enclose)
+        stages, end, expansion = read_pipeline(text, ps_end, enclose)
     except Unreadable as exc:
         return f"the pipe's end cannot be established: {exc}"
     if len(stages) < 2:
@@ -773,12 +786,8 @@ def judge_site(text: str, starts: list[int], ps_start: int, ps_end: int, enclose
         return "it stands in the body of a heredoc whose shell expands it before running it"
     if enclose in ("'", '"') or continued:
         return "it stands in a quoted string (an sh -c string runs it after another expansion)"
-    if "\\\n" in text[ps_start:end]:
-        return "the pipeline holds a backslash-newline, which this scanner does not join"
     if expansion:
         return f"the pipeline is not literal (a {expansion} outside single quotes)"
-    if bad_redirect:
-        return f"the redirect {bad_redirect!r} is not one of {' '.join(sorted(REDIRECTS))}"
     found = NOT_LITERAL.search(text, ps_start, end)
     if found:
         return f"the pipeline is not literal ({found.group(0)!r})"

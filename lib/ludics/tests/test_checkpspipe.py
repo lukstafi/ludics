@@ -132,7 +132,7 @@ class Sites(unittest.TestCase):
 
     def test_which_ps_words_are_sites(self) -> None:
         for text, sites in (
-            ("ps -A >f\n", 0), ("ps -A | tr -d x\n", 1), ("x=$(ps -o pid= -p 1 | tr -d ' ')\n", 1),
+            ("ps -A >/dev/null\n", 0), ("x=$(ps -o stat= -p 1 >/dev/null 2>&1)\n", 0), ("ps -A | tr -d x\n", 1), ("x=$(ps -o pid= -p 1 | tr -d ' ')\n", 1),
             ("/bin/ps -A | tr a b\n", 1), ("ps -A |\n  tr a b\n", 1),
             ("echo ps | tr a b\n", 1), ("ps2pdf x | tr a b\n", 0), ("$ps | tr a b\n", 0),
             ("# ps -A | head\n", 0), ("ps -A || head\n", 0), ("ps -A && head\n", 0), ("ps -A; head\n", 0),
@@ -144,7 +144,7 @@ class Sites(unittest.TestCase):
         # The same words before an early stop: sites are refused, the non-sites still pass.
         for text, refused in (
             ("ps -A | head\n", True), ("/bin/ps -A | head\n", True), ("ps -A |\n  head\n", True),
-            ("ps -A \\\n  | head\n", True), ("ps -A \\\n  | tr a b\n", True), ("ps -A 2>&1 | head\n", True), ("sh -c 'ps -A | head'\n", True),
+            ("ps -A \\\n  | head\n", True), ("ps -A \\\n  | tr a b\n", True), ("ps -A >f\n", True), ("ps -A 2>&1 | head\n", True), ("sh -c 'ps -A | head'\n", True),
             ("case $1 in -*) ps -A | head ;; esac\n", True),
             ("echo ps | head\n", True), ("echo x # ps -A | head\n", False), ("r=$(printf x # ps -A | head -1\n)\n", False), ("$ps | head\n", False), ("grep -e 'ps -o args' f\n", False),
         ):
@@ -323,6 +323,10 @@ class Sites(unittest.TestCase):
             ("ps -A | cat 2>&1</dev/null\n", False), ("ps -A | cat 2&>/dev/null\n", False),
             ("ps -A | cat &>/dev/null\n", False), ("ps -A | cat 2>&1\n", True),
             ("ps -A 2>/dev/null | cat >&2\n", True), ("x=$(ps -A 2>/dev/null | tr -d ' ')\n", True),
+            # Third confirm at 31bfde21: a token the reader cannot consume refuses at once, so it
+            # cannot hide the | after it and turn the ps word into "no site".
+            ("ps -A 2>'ps;err' | awk '{exit}'\n", False), ("ps -A 2>ps\\;err | awk '{exit}'\n", False),
+            ("ps -A 2>/dev/null\\\n  | awk '{exit}'\n", False), ("ps -A 2>/dev/null | awk 'END {exit}'\n", True),
             # Codex round 12 at 7d37a29d: a heredoc opened on a line that starts inside a quote;
             # an escaped \$( outside a heredoc is no substitution, so its enclosing quote counts.
             (": \"\ncontinued\"; source /dev/stdin <<EOF\nps -A | awk '$rule'\nEOF\n", False),

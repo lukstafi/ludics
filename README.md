@@ -938,7 +938,7 @@ first match while `ps` is still writing kills `ps` with SIGPIPE once the process
 pipe buffer, and pipefail turns that into exit 141 (#917 fixed the one instance). Every `ps` word
 with a `|` after it is a site. It models no shell: a site passes only when its whole pipeline is
 literal (no `$` or backquote outside single quotes, no process substitution, no backslash-newline,
-no `-c` string or expanding heredoc, and no redirect but `2>/dev/null`, `2>&1` and `>&2`) and each
+no `-c` string or expanding heredoc, and no redirect but `2>/dev/null`, `>/dev/null`, `2>&1` and `>&2`) and each
 later stage reads all its input: an awk whose program has no `exit`
 or `nextfile` outside `END` and never mentions `ARGV`, `ARGC`, `SYMTAB`, `getline`, `close` or
 `@`, `cat`, `cut`, `tr`, `uniq`, `wc`, or a `sed` with no `q`. Anything else takes a
