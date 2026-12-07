@@ -204,11 +204,12 @@ class TestJudges(JudgeBase):
 
 
 class TestStaleOutput(JudgeBase):
-    def plant_earlier_run(self, family: str, pid: str) -> None:
+    def plant_earlier_run(self, family: str, pid: str, *, digest: str | None = None, saved: str = "") -> None:
         where = os.path.join(self.out, family, pid)
         os.makedirs(where)
-        for name, text in (("verdict.json", json.dumps(verdict(pid, "A"))), ("answer.txt", json.dumps(verdict(pid, "A"))),
-                           ("run.out", "earlier\n")):
+        pair = waveabjudge.Pair(pid, "o/p", os.path.join(self.pairs, pid))
+        for name, text in (("verdict.json", saved or json.dumps(verdict(pid, "A"))), ("answer.txt", json.dumps(verdict(pid, "A"))),
+                           ("run.out", "earlier\n"), ("inputs.sha256", waveabjudge.inputs_digest(pair) if digest is None else digest)):
             with open(os.path.join(where, name), "w", encoding="utf-8") as f:
                 f.write(text)
 
@@ -231,7 +232,7 @@ class TestStaleOutput(JudgeBase):
         rc, out, _ = self.run_judge("gemini", "--pair", "P01")
         self.assertEqual(rc, 3)
         self.assertIn("agy exited 1 (not signed in)", out)
-        self.assertEqual(sorted(os.listdir(where)), ["prompt.md", "run.err", "run.out"])
+        self.assertEqual(sorted(os.listdir(where)), ["inputs.sha256", "prompt.md", "run.err", "run.out"])
 
     def test_a_judged_pair_is_kept_unless_again(self) -> None:
         self.plant_earlier_run("codex", "P01")
@@ -241,6 +242,34 @@ class TestStaleOutput(JudgeBase):
         self.assertIn("P01: already judged", out)
         self.assertEqual(len(self.calls("codex")), 1, "only P02 is judged")
         self.assertIn("1 judged, 1 already judged, 0 without a verdict", out)
+
+    def test_a_saved_verdict_that_does_not_read_is_judged_again(self) -> None:
+        self.plant_earlier_run("codex", "P01", saved="")
+        with open(self.pair_out("codex", "P01", "verdict.json"), "w", encoding="utf-8") as f:
+            f.write("")
+        self.answer("codex", o=json.dumps(verdict("P01", "B")))
+        rc, out, err = self.run_judge("codex", "--pair", "P01")
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("P01: judged", out)
+        self.assertEqual(json.loads(self.read(self.pair_out("codex", "P01", "verdict.json")))["prefer"], "B")
+
+    def test_a_verdict_of_other_inputs_is_kept_and_not_counted(self) -> None:
+        self.plant_earlier_run("codex", "P01", digest="0" * 64)
+        rc, out, _ = self.run_judge("codex", "--pair", "P01")
+        self.assertEqual(rc, 3, out)
+        self.assertIn("holds a verdict of other inputs", out)
+        self.assertEqual(self.calls("codex"), [])
+        self.assertEqual(json.loads(self.read(self.pair_out("codex", "P01", "verdict.json")))["prefer"], "A")
+        self.answer("codex", o=json.dumps(verdict("P01", "tie")))
+        rc, out, err = self.run_judge("codex", "--pair", "P01", "--again")
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(json.loads(self.read(self.pair_out("codex", "P01", "verdict.json")))["prefer"], "tie")
+
+    def test_a_lone_surrogate_in_a_verdict_is_written_escaped(self) -> None:
+        self.answer("codex", o=json.dumps(verdict("P01")).replace('"Because."', '"\\ud800"'))
+        rc, out, err = self.run_judge("codex", "--pair", "P01")
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn('"why": "\\ud800"', self.read(self.pair_out("codex", "P01", "verdict.json")))
 
     def test_an_unreadable_answer_is_kept_and_is_no_verdict(self) -> None:
         self.answer("codex", o="I prefer A.\n" + json.dumps(verdict("P01")))
@@ -286,7 +315,18 @@ class TestRefusals(JudgeBase):
 
     def test_refused_before_any_judge(self) -> None:
         rc, _, err = self.run_judge("codex", out=os.path.join(self.pairs, "judges"))
-        self.assertEqual((rc, "lies inside --pairs" in err), (1, True), err)
+        self.assertEqual((rc, "overlaps --pairs" in err), (1, True), err)
+        linked = os.path.join(self.root, "linked")
+        os.makedirs(linked)
+        os.symlink(self.pairs, os.path.join(linked, "codex"))
+        rc, _, err = self.run_judge("codex", out=linked)
+        self.assertEqual((rc, "overlaps --pairs" in err), (1, True), err)
+        moved = os.path.join(self.root, "codex")
+        os.rename(self.pairs, moved)
+        self.pairs = moved
+        rc, _, err = self.run_judge("codex", out=self.root)
+        self.assertEqual((rc, "its codex directory overlaps --pairs" in err), (1, True), err)
+        self.assertEqual(sorted(os.listdir(os.path.join(moved, "P01"))), sorted(waveabjudge.PAIR_FILES))
         self.write_pairs({"P01": "o/p", "P02": "o/q"})
         rc, _, err = self.run_judge("codex")
         self.assertEqual((rc, "span o/p, o/q" in err), (1, True), err)

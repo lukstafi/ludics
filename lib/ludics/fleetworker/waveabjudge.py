@@ -53,15 +53,21 @@ JSON object (``NaN`` and ``Infinity`` refused) whose ``pair`` is the pair's ID a
 human reading's. Anything else is no verdict, the answer kept in ``answer.txt``.
 
 WHAT IT WRITES, AND THE STALE-OUTPUT BOUNDARY. Each pair's outputs go to ``<out>/<family>/<PAIR>/``:
-``prompt.md``, ``run.out`` and ``run.err`` (the judge's streams), ``answer.txt`` and, last and
-atomically, ``verdict.json`` (the verdict object), written only for a verdict. A pair whose
-directory holds ``verdict.json`` is judged and skipped, unless ``--again``. Any other pair's
-directory, ``--again``'s included, is removed whole before its judge starts, so no earlier run's
-prompt, stream, answer or verdict survives to be read as this run's; codex's ``-o`` goes to a fresh
-temporary directory, never under ``--out``. ``--out`` must lie outside ``--pairs``, which no judge
-output enters. One run per family directory at a time (a ``flock`` on ``<out>/<family>/.lock``,
+``inputs.sha256`` (the pair's four files' digest, ``inputs_digest``), ``prompt.md``, ``run.out``
+and ``run.err`` (the judge's streams), ``answer.txt`` and, last and atomically, ``verdict.json``
+(the verdict object, JSON-escaped), written only for a verdict. Unless ``--again``, a pair whose
+``verdict.json`` reads as a verdict for it (the check above) is skipped as judged when
+``inputs.sha256`` matches its files, and kept but counted without a verdict when it does not (a
+reused ``--out`` from another export, whose IDs also start at P01). Any other pair's directory,
+``--again``'s included, is removed whole before its judge starts, so no earlier run's prompt,
+stream, answer or verdict survives to be read as this run's; codex's ``-o`` goes to a fresh
+temporary directory, never under ``--out``. Neither ``--out`` nor ``<out>/<family>`` may overlap
+``--pairs`` (links resolved), so no judge output, and no clearing, reaches the pairs. One run per family directory at a time (a ``flock`` on ``<out>/<family>/.lock``,
 taken without waiting). What this does not stop: a judge that reads another family's verdicts or
-the key against the prompt's blind rules (ab-judging.md's blinding residual).
+the key against the prompt's blind rules (ab-judging.md's blinding residual), and a gemini judge's
+writes outside its clone (agy has no working sandbox, agy.py's header). A SIGTERM during a turn
+unwinds only once that judge exits: ``proc.run_tool`` kills a judge's process group on its
+timeout, not on its caller's signal.
 
 Exit: 0 every selected pair holds a verdict; 3 some do not (each named, with why); 1 refused, no
 judge run (a manifest, pair file, checkout, template or CLI missing, ``--out`` inside ``--pairs``,
@@ -70,6 +76,7 @@ or the family directory held); 2 usage.
 
 import contextlib
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -105,6 +112,7 @@ PREFER = ("A", "B", "tie")
 FENCE = re.compile(r"```(?:json)?[ \t]*\n(.*)\n```", re.DOTALL)
 TIMEOUT = 1800
 VERDICT = "verdict.json"
+INPUTS = "inputs.sha256"
 PARTIAL = 3
 
 
@@ -294,6 +302,7 @@ def judge(opts: Options, part: Part, pair: Pair, where: str, head: str) -> str:
     """One pair's judge into ``where``, made afresh: "" when it wrote a verdict, else why not."""
     try:
         fresh(where)
+        write_atomically(os.path.join(where, INPUTS), inputs_digest(pair) + "\n")
         with judge_place(opts, pair, head) as (checkout, pair_dir, answer):
             prompt = render([part], {"REPO": pair.repository, "CHECKOUT": checkout, "DIR": pair_dir, "PAIR": pair.id})
             if isinstance(prompt, list):
@@ -315,10 +324,39 @@ def judge(opts: Options, part: Part, pair: Pair, where: str, head: str) -> str:
             verdict, why = read_verdict(text, pair.id)
             if verdict is None:
                 return why
-            write_atomically(os.path.join(where, VERDICT), json.dumps(verdict, ensure_ascii=False, indent=2) + "\n")
+            write_atomically(os.path.join(where, VERDICT), json.dumps(verdict, indent=2) + "\n")
             return ""
-    except OSError as exc:
+    except (OSError, UnicodeError) as exc:
         return str(exc)
+
+
+def inputs_digest(pair: Pair) -> str:
+    """The SHA-256 of the pair's four files, names and lengths included: what its verdict judged."""
+    digest = hashlib.sha256()
+    for name in PAIR_FILES:
+        with open(os.path.join(pair.dir, name), "rb") as f:
+            data = f.read()
+        digest.update(f"{name}\0{len(data)}\0".encode())
+        digest.update(data)
+    return digest.hexdigest()
+
+
+def standing(where: str, pair: Pair) -> str:
+    """What ``where`` holds for ``pair``: ``judged`` (a verdict that reads, of these inputs),
+    ``other`` (a verdict that reads, of other or unrecorded inputs), or "" (no verdict to keep)."""
+    try:
+        with open(os.path.join(where, VERDICT), encoding="utf-8") as f:
+            saved = f.read()
+    except (OSError, UnicodeError):
+        return ""
+    if read_verdict(saved, pair.id)[0] is None:
+        return ""
+    try:
+        with open(os.path.join(where, INPUTS), encoding="utf-8") as f:
+            recorded = f.read().strip()
+    except (OSError, UnicodeError):
+        recorded = ""
+    return "judged" if recorded == inputs_digest(pair) else "other"
 
 
 def fresh(where: str) -> None:
@@ -360,8 +398,10 @@ def sigterm_exits() -> Generator[None]:
 
 def checked(opts: Options) -> tuple[list[Pair], Part, str]:
     """The pairs, the template and the gemini clone's revision, or Refused before any judge runs."""
-    if inside(opts.out, opts.pairs):
-        raise Refused(f"--out ({opts.out}) lies inside --pairs ({opts.pairs}); judge outputs stay out of the pairs")
+    family_dir = os.path.join(opts.out, opts.family)
+    if inside(opts.out, opts.pairs) or inside(family_dir, opts.pairs) or inside(opts.pairs, family_dir):
+        raise Refused(f"--out ({opts.out}) or its {opts.family} directory overlaps --pairs ({opts.pairs}), links"
+                      " resolved; judge outputs stay out of the pairs")
     if not os.path.isdir(opts.checkout):
         raise Refused(f"--checkout {opts.checkout} is no directory")
     pairs = selected_pairs(opts)
@@ -400,9 +440,15 @@ def cmd_ab_judge(_cfg: Config, args: list[str]) -> int:
             return 1
         for pair in pairs:
             where = os.path.join(family_dir, pair.id)
-            if not opts.again and os.path.isfile(os.path.join(where, VERDICT)):
+            state = "" if opts.again else standing(where, pair)
+            if state == "judged":
                 print(f"WAVE AB JUDGE {opts.family} {pair.id}: already judged ({where}/{VERDICT}); --again judges it anew")
                 kept += 1
+                continue
+            if state == "other":
+                print(f"WAVE AB JUDGE {opts.family} {pair.id}: NO VERDICT: {where} holds a verdict of other inputs"
+                      " (another export's pair?), kept; use another --out, or --again to replace it")
+                without.append(pair.id)
                 continue
             why = judge(opts, part, pair, where, head)
             if why:
