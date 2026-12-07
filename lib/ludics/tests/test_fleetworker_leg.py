@@ -120,7 +120,7 @@ class Acknowledgement(unittest.TestCase):
             def flush(self) -> None:
                 pass
 
-        gate = leg.Gate(lambda: release, self.receipts.append)
+        gate = leg.Gate(lambda _spawn: release, self.receipts.append)
         with contextlib.redirect_stderr(err), mock.patch.object(leg.sys, "stdout", Out()):
             rc = leg.stream(argv, self.body, "box", "t0k", local=local, gate=gate, ack_wait=ack_wait)
         return rc, out.getvalue().decode(), said.getvalue() + err.getvalue()
@@ -216,6 +216,23 @@ class Acknowledgement(unittest.TestCase):
         self.assertEqual(rc, 1, said)
         self.assertFalse(os.path.exists(self.witness))
 
+    def test_a_late_end_of_output_leaves_only_what_is_left_of_the_wait(self) -> None:
+        # Output ending at 0.9 s of a 1 s wait leaves the transport the rest, not a second more.
+        real = subprocess.Popen
+        waits: list[float | None] = []
+
+        class Popen(real):  # type: ignore[valid-type, misc]
+            def wait(self, timeout: float | None = None) -> int:
+                waits.append(timeout)
+                return super().wait(timeout)
+
+        with mock.patch.object(leg.subprocess, "Popen", Popen):
+            rc, _, _ = self.run_far([self.bash, "-c", "sleep 0.9; exec >&-; exec sleep 30"], ack_wait=1)
+        self.assertEqual(rc, 1)
+        self.assertIsNotNone(waits[0])
+        assert waits[0] is not None
+        self.assertLess(waits[0], 0.5)
+
     def test_a_banner_before_the_pid_line_passes_through_and_the_line_still_releases(self) -> None:
         rc, out, _ = self.run_far([self.bash, "-c", "printf motd; exec bash -s"])
         self.assertEqual((rc, out), (0, "motd\nexecution-leg: exit: 0\n"))
@@ -251,7 +268,7 @@ class Stop(unittest.TestCase):
 
     bash = shutil.which("bash") or "/bin/bash"
 
-    def stream(self, script: str, argv: list[str] | None = None) -> tuple[int | None, list[str], str]:
+    def stream(self, script: str, argv: list[str] | None = None, gate: Any = None) -> tuple[int | None, list[str], str]:
         asked: list[str] = []
 
         def stop(pid: str) -> tuple[list[str], str]:
@@ -273,7 +290,7 @@ class Stop(unittest.TestCase):
         got: int | None = None
         with contextlib.redirect_stderr(err), mock.patch.object(leg.sys, "stdout", Out()):
             try:
-                leg.stream(argv or [self.bash, "-s"], script, "box", "t0k", local=True, stop=stop)
+                leg.stream(argv or [self.bash, "-s"], script, "box", "t0k", local=True, stop=stop, gate=gate)
             except leg.LegStopped as why:
                 got = why.signum
         self.assertEqual(signal.getsignal(signal.SIGTERM), before, "the leg's handler outlived the stream")
@@ -347,6 +364,36 @@ class Stop(unittest.TestCase):
             self.assertIn(spawned[0].wait(timeout=10), (0, -signal.SIGKILL))
             self.assertFalse(os.path.exists(witness))
         self.assertEqual((got, asked), (signal.SIGTERM, []))
+
+    def test_a_signal_while_the_anchor_is_spawned_ends_its_session(self) -> None:
+        # The release's anchor call is spawned under the far spawn's own deferral: a TERM that lands
+        # in that instant is raised once the child is held, its session ended first, never left running.
+        real = subprocess.Popen
+        spawned: list[Any] = []
+
+        def popen(*args: Any, **kwargs: Any) -> Any:
+            child = real(*args, **kwargs)
+            spawned.append(child)
+            if len(spawned) == 2:
+                os.kill(os.getpid(), signal.SIGTERM)
+            return child
+
+        with tempfile.TemporaryDirectory() as tmp:
+            body, anchored = os.path.join(tmp, "body"), os.path.join(tmp, "anchored")
+
+            def far_argv(_cfg: object, _box: str, _args: object) -> list[str]:
+                return [self.bash, "-c", f"sleep 1; touch {shlex.quote(anchored)}"]
+
+            cfg = load_config("/nonexistent/issue-wave/scripts/fleet-worker.sh", {"FLEET_LOCAL_BOX": "agent"}, host="agent")
+            gate = leg.Gate(lambda spawn: execution.release_leg(cfg, "r", "box", 30.0, spawn=spawn), lambda _stage: None)
+            with mock.patch.object(leg.subprocess, "Popen", popen), mock.patch.object(execution, "far_argv", far_argv):
+                got, asked, _ = self.stream(f"touch {shlex.quote(body)}\n", gate=gate)
+            self.assertEqual(len(spawned), 3, "the far side, the anchor, the far stop")
+            self.assertIsNotNone(spawned[1].returncode, "the anchor's call was left running")
+            time.sleep(1.5)
+            self.assertFalse(os.path.exists(anchored), "the anchor's session outlived the stop")
+            self.assertFalse(os.path.exists(body), "the body was sent")
+        self.assertEqual((got, asked), (signal.SIGTERM, [str(spawned[0].pid)]))
 
     def test_a_pid_line_still_in_the_pipe_is_read_before_the_stop_and_releases_nothing(self) -> None:
         # The far side has written its pid, but the leg has not read the line yet when the signal

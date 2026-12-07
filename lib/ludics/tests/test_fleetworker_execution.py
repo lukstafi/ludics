@@ -582,14 +582,29 @@ class UnreachedLeg(unittest.TestCase):
             self.fail("the anchor's process outlived the stop")
 
     def test_a_local_box_with_no_fleet_name_names_no_log(self) -> None:
-        # Two unmapped machines would both write and replay `local:/runs/7/log`.
+        # Two unmapped machines would both write and replay `local:/runs/7/log`, named or not: a
+        # request whose agent_host is `local` (wave prep writes it) finds its run on `local` unnamed.
         self.cfg = load_config("/nonexistent/issue-wave/scripts/fleet-worker.sh",
                                {"FLEET_BOXES": "rog mac-studio", "FLEET_LOCAL_BOX": ""}, host="unmapped")
-        self.assertIn("--box local needs this box's fleet name", self.refusal("--box", "local", rc=2))
-        self.record = {**self.record, "state": "concluded", "history": [
-            *self.record["history"], {"action": "conclude", "data": {**self.LANDED, "log": "local:/runs/7/log"}}]}
-        self.assertIn("--box local needs this box's fleet name", self.refusal("--box", "local", rc=2))
-        self.assertEqual(self.reader.call_count, 0)
+        self.assertIn("--box local has no fleet name here", self.refusal("--box", "local", rc=2))
+        self.record["request"]["agent_host"] = "local"
+        self.bg["rog"] = Done(0, "dir=0")
+        self.assertIn("the run's box local has no fleet name here", self.refusal())
+        clean = self.record
+        self.record = {**clean, "state": "concluded", "history": [
+            *clean["history"], {"action": "conclude", "data": {**self.LANDED, "log": "local:/runs/7/log"}}]}
+        for args in (("--box", "local"), ()):
+            with self.subTest(args=args):
+                said = self.refusal(*args, rc=2 if args else 1)
+                self.assertNotIn('"verdict"', said, "another machine's local conclusion was replayed")
+        # Control: this box named, the same unnamed call composes and replays under its name.
+        self.cfg = load_config("/nonexistent/issue-wave/scripts/fleet-worker.sh", self.ENV, host="mac-studio")
+        self.record = clean
+        landed = json.loads(self.conclude()[0])
+        self.assertEqual(landed["log"], "mac-studio:/runs/7/log")
+        self.record = {**clean, "state": "concluded", "history": [*clean["history"], {"action": "conclude", "data": landed}]}
+        out, reader = self.conclude()
+        self.assertEqual((json.loads(out), reader.call_count), (landed, 0))
 
     def test_a_replay_matches_the_landed_log_and_box_and_reads_nothing(self) -> None:
         self.record = {**self.record, "state": "concluded",

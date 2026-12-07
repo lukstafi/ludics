@@ -252,7 +252,10 @@ def open_hold(cfg: Config, request: str, box: str) -> Done:
     return run_on(cfg, cfg.anchor, script, args, capture=True)
 
 
-def release_leg(cfg: Config, request: str, box: str, timeout: float) -> Done:
+type Spawn = Callable[..., "subprocess.Popen[bytes]"]  # a Popen, or a leg's stop-deferring one
+
+
+def release_leg(cfg: Config, request: str, box: str, timeout: float, *, spawn: Spawn = subprocess.Popen) -> Done:
     """THE RELEASE (registry.py, ludics#1530): ask the anchor, under its lock and without borrowing a
     coordinator lease, to release a leg's body to its acknowledged far shell. Refused once the
     request is concluded; stamps ``released_at`` once. An answer not in ``timeout`` seconds is the
@@ -267,7 +270,7 @@ def release_leg(cfg: Config, request: str, box: str, timeout: float) -> Done:
     try:
         # A session of its own, which this call ends whatever ends the call: the deadline, or a stop
         # raised in the leg's handler while it waits (THE STOP), which a group signal never reached.
-        child = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, start_new_session=True)
+        child = spawn(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, start_new_session=True)
     except OSError as exc:
         sys.stderr.write(f"{argv[0]}: {exc.strerror}\n")
         return Done(127, "")
@@ -1016,6 +1019,13 @@ done
 printf 'unsent=?\n'
 """
 UNREACHED_LEAD = "an unreached leg: "
+
+
+def log_box(cfg: Config, box: str) -> str:
+    """THE UNREACHED LEG's one test of a box the log may name: its fleet name, or '' when it has none
+    here (``local`` on a box with no FLEET_LOCAL_BOX names whichever box reads it)."""
+    name = fleet_name(cfg, box)
+    return "" if name == "local" else name
 UNREACHED_USAGE = "execution conclude --unreached-leg <run-dir> --request <id> [--box <box>]"
 
 
@@ -1032,26 +1042,17 @@ def conclude_unreached_leg(
 
     retry = (f"name the box that holds it: execution conclude --unreached-leg {shown(run_dir)}"
              f" --request {shown(request)} --box <box>")
-    box = fleet_name(cfg, named) if named else ""
     if named and not is_local(cfg, named):
         check_box(cfg, named)  # a named box is the transport's even when nothing is read (a replay)
-    if box == "local":
-        # The log names a box by its fleet name: `local` names whichever box reads it.
-        return Refusal("UNREACHED-LEG REFUSED: --box local needs this box's fleet name (FLEET_LOCAL_BOX); name the"
-                       " box itself; nothing concluded", 2)
-    if box:
-        landed = retried(record, {"request_id": request, "verdict": "not-launched", "log": f"{box}:{run_dir}/log",
-                                  "unreached_leg": True})
-        if landed is not None:
-            return Payload(json.dumps(landed, separators=(",", ":"), ensure_ascii=False))
-    else:
-        # Unnamed: the box the landed log names, when it is one this call would read.
-        landed = retried(record, {"request_id": request, "verdict": "not-launched", "unreached_leg": True})
-        log = landed.get("log") if landed is not None else None
-        boxes = {fleet_name(cfg, b) for b in bg_run_boxes(cfg, record, host, "")}
-        if isinstance(log, str) and any(log == f"{b}:{run_dir}/log" for b in boxes):
-            assert landed is not None
-            return Payload(json.dumps(landed, separators=(",", ":"), ensure_ascii=False))
+    if named and not log_box(cfg, named):
+        return Refusal(f"UNREACHED-LEG REFUSED: --box {shown(named)} has no fleet name here (FLEET_LOCAL_BOX), and the"
+                       " log names its box by one; name the box itself; nothing concluded", 2)
+    # THE RETRY RULE: a landed log on a box this call would read (the one named, else any it looks on).
+    boxes = [named] if named else list(bg_run_boxes(cfg, record, host, ""))
+    landed = retried(record, {"request_id": request, "verdict": "not-launched", "unreached_leg": True})
+    log = landed.get("log") if landed is not None else None
+    if landed is not None and any(b and log == f"{b}:{run_dir}/log" for b in (log_box(cfg, b) for b in boxes)):
+        return Payload(json.dumps(landed, separators=(",", ":"), ensure_ascii=False))
     why = unreached_refusal(record)
     if why:
         return refused(why)
@@ -1062,7 +1063,10 @@ def conclude_unreached_leg(
             return located
         return Refusal(f"{located.text}; {retry}", located.rc)
     where, facts, _ = located
-    box = fleet_name(cfg, where)
+    box = log_box(cfg, where)
+    if not box:
+        return refused(f"the run's box {shown(where)} has no fleet name here (FLEET_LOCAL_BOX), and the log names its"
+                       " box by one; name the box itself with --box")
     if facts["dir"] == "0":
         return refused(f"no run directory {shown(run_dir)} on {box}")
     if run_request(facts) != ("id", request):

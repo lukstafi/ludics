@@ -431,6 +431,7 @@ one born after the last look at the tree, and a tree whose far shell still runs 
 control's revert) are not in it.
 """
 
+import contextlib
 import os
 import re
 import secrets
@@ -444,7 +445,7 @@ import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from types import FrameType, MappingProxyType
-from typing import IO, Any, Literal, assert_never
+from typing import IO, Any, Literal, assert_never, cast
 
 from ludics import cli
 from ludics.fleetworker import execution, graces, revision, slot
@@ -1861,7 +1862,8 @@ def run_leg(cfg: Config, request: str, record: dict[str, Any], slot_flags: list[
 
     return stream(argv, script, box, token, local=is_local(cfg, box), stop=stop,
                   stop_wait=graces.seconds(graces.LEG, cfg.env),
-                  gate=Gate(lambda: execution.release_leg(cfg, request, host, ack_wait), unsent), ack_wait=ack_wait)
+                  gate=Gate(lambda spawn: execution.release_leg(cfg, request, host, ack_wait, spawn=spawn), unsent),
+                  ack_wait=ack_wait)
 
 
 def hold_in_worktree(cfg: Config, request: str, rev: str, checkout: str, worktree: str, deadline: int | None,
@@ -1938,11 +1940,12 @@ def end_far(box: str, far_pid: str | None, signum: int, stop: Callable[[str], tu
 @dataclass(frozen=True)
 class Gate:
     """THE ACKNOWLEDGEMENT's two hooks (see the header): ``release`` asks the anchor to release the
-    leg's body once its far shell has acknowledged (``execution.release_leg``: rc 0 released, an
+    leg's body once its far shell has acknowledged, starting its process with the spawn it is given
+    (the stream's, which defers a stop as the far side's own spawn does) (``execution.release_leg``: rc 0 released, an
     unreachable Done the anchor did not answer, any other a refusal, its text in ``out``), and
     ``unsent`` publishes the run's receipt for a stage at which nothing that runs was sent."""
 
-    release: Callable[[], Done]
+    release: Callable[[execution.Spawn], Done]
     unsent: Callable[[str], None]
 
 
@@ -2000,6 +2003,30 @@ def stream(argv: list[str], script: str, box: str, token: str, *, local: bool,
             noted = noted or signum
             return
         raise LegStopped(signum)
+
+    def acked() -> bool:
+        # Read through a call: ``line_out`` sets far_pid, which a checker would narrow to None here.
+        return far_pid is not None
+
+    def owned_spawn(argv: list[str], **kwargs: Any) -> "subprocess.Popen[bytes]":
+        # The release's anchor call, under the far spawn's own deferral: a stop that lands while it
+        # is spawned is raised once the child is held, its session ended first, never left running.
+        nonlocal spawning
+        spawning = True
+        try:
+            spawned = cast("subprocess.Popen[bytes]", subprocess.Popen(argv, **kwargs))
+        finally:
+            spawning = False
+        if noted:
+            with contextlib.suppress(OSError):
+                os.killpg(spawned.pid, signal.SIGKILL)
+            spawned.wait()
+            for pipe in (spawned.stdin, spawned.stdout):
+                if pipe is not None:
+                    with contextlib.suppress(OSError):
+                        pipe.close()
+            raise LegStopped(noted)
+        return spawned
 
     sys.stdout.flush()
     sys.stderr.flush()
@@ -2107,8 +2134,8 @@ def stream(argv: list[str], script: str, box: str, token: str, *, local: bool,
             if not chunk:
                 break
             take(chunk)
-            if far_pid is not None and not released and not unsent:
-                answer = gate.release() if gate is not None else Done(0, "")
+            if acked() and not released and not unsent:
+                answer = gate.release(owned_spawn) if gate is not None else Done(0, "")
                 if answer.rc == 0:
                     released = True
                     feeder = threading.Thread(target=feed, daemon=True)
@@ -2132,7 +2159,7 @@ def stream(argv: list[str], script: str, box: str, token: str, *, local: bool,
         else:
             # Nothing runs there, so the transport's end is bounded by what is left of the wait.
             try:
-                rc = child.wait(timeout=max(1.0, until - time.monotonic()))
+                rc = child.wait(timeout=max(0.0, until - time.monotonic()))
             except subprocess.TimeoutExpired:
                 child.kill()
                 rc = child.wait()
