@@ -880,7 +880,7 @@ done
 # marker's path, in a state directory that can be searched: the registry's ``absent``), `halt=1`
 # then the marker's text, or `halt=unread` (a state directory that cannot be searched, or a marker
 # there that cannot be read: a non-regular file, an unreadable file, a dangling or looping link).
-HALT_READ = lease.LEASES + lease.HALT_STATE + r"""standing_halt "$(lease_of "$1")" || { printf 'halt=unread\n'; exit 0; }
+HALT_READ = lease.LEASES + lease.HALT_STATE + r"""caller_halt "${1:-}" || { printf 'halt=unread\n'; exit 0; }
 if [ "$halt_present" = 0 ]; then printf 'halt=0\n'; exit 0; fi
 printf 'halt=1\n%s\n' "$halt_text"
 """
