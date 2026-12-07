@@ -102,8 +102,10 @@ Read the site file's `kind_of` for each GPU box, then wake each kind through its
     if [ ${#wsl_boxes[@]} -gt 0 ]; then
       wsl_out=$(~/bin/wake-lab.sh --wait --restart-wsl --hold "${wsl_boxes[@]}" 2>&1)
       printf '%s\n' "$wsl_out"
-      for box in "${wsl_boxes[@]}"; do
-        grep -Fq "wsl holder observed on $box (" <<<"$wsl_out" && printf '%s\n' "$box" >>"$held_file"
+      for box in "${wsl_boxes[@]}"; do  # the holder-file rule below
+        grep -Fq "wsl holder already running for $box " <<<"$wsl_out" && continue
+        grep -Fq -e "wsl holder observed on $box (" -e "'wake-lab.sh unhold $box'" <<<"$wsl_out" &&
+          printf '%s\n' "$box" >>"$held_file"
       done
     fi
     printf 'holder list: %s\n' "$held_file"
@@ -139,11 +141,13 @@ another session's `restart-wsl` is refused instead of destroying the VM under th
 takes each box's separate lane lock itself in step 2. `scripts/wake-lab.sh`'s header (the lock
 section) and `scripts/wake-lab-wsl.sh`'s (the holder) state both. What is yours:
 
-- **End the holders.** Nothing but `unhold` ends a holder deliberately, so step 2 runs it for every
-  box in the `holder list:` file printed above (only boxes whose holder acknowledged its token in
-  this run). Keep that path. Never `unhold` a box you did not hold: the record is per box and
-  machine-wide, and you would release another run's lane. Run the cleanup even when the sweep
-  failed; an empty holder list needs no `unhold` call.
+- **The holder file is the list of cleanups this run still owes** (keep the `holder list:` path).
+  A box goes on it when this run acquires a holder there (`wsl holder observed on <box>`, but not
+  over one `already running` that this run did not start) or keeps its own cleanup record (a line
+  asking for `wake-lab.sh unhold <box>`), and comes off once an `unhold` released it (its output
+  asks for no further `unhold`). The wake above and the re-kick below write it so; both cleanup
+  sites in step 2 release exactly what it lists, even when the sweep failed. Nothing but `unhold`
+  ends a holder, and never `unhold` a box not on it: the record is per box and machine-wide.
 - **An `unhold` that does not come back is the run's most urgent item.** Until it returns, the boxes
   stay held and locked; one denied by the permission classifier and then left waiting held both
   boxes for four hours. If an `unhold` is denied or does not return, say so in the run's report and
@@ -158,9 +162,8 @@ Read its last lines:
 
 - `did NOT wake: <box>` is **not** an error: that box's backends simply go uncovered today,
   surfacing through the staleness thresholds in step 4. Do not send the wake command again.
-- `wsl still down after 3 min` on a WSL box that woke means the machine is up but that box's
-  backends are untestable — say so explicitly in the report, since it is a different finding from a
-  box that never woke.
+- `wsl still down after 3 min` on a WSL box that woke: the machine is up but its backends are
+  untestable — say so, as a different finding from a box that never woke.
 - `no host table at ~/.config/wake-lab/hosts.sh`: nothing was woken and nothing will be. That file
   is this box's untracked site configuration for the script (the top-level README of ludics says how
   to install it); report the missing setup as the finding rather than the boxes as unreachable.
@@ -187,7 +190,7 @@ Read its last lines:
   read at the top of this step), or it says the fleet's execution registry could not be read, apply
   that registry rule instead: leave the box out and report it as measured, or report the failed read
   and treat the box as measured. Otherwise wait for the holder, then run the wake command again for
-  the refused box alone (a box this run already holds stays in the holder list); do **not** reach
+  the refused box alone (a box this run already holds stays in the holder file); do **not** reach
   for `--force`, which is for a holder that has demonstrably gone (a crashed run whose ssh is still
   orphaned), not for one you are impatient with. If you wait, say in the report that the run started
   late and why.
@@ -207,10 +210,8 @@ What a unit records when a box is busy:
   cause it. The header's `reservations:` line says whether the registry was consulted: `NOT
   CONSULTED` on this Mac is a setup finding for step 5, and a unit line `WARNING -- the fleet's
   execution registry could not be read` means that unit ran without the check.
-- The header's `lab locks:` line (whenever a remote unit is selected) is the startup check that the
-  sweep and `wake-lab.sh` agree on the lane-lock contract: `agree with ...` is its only verdict and
-  needs nothing; a contract or endpoint map the sweep cannot read refuses the run at startup with
-  exit 2 (step 2 says how to read it).
+- The header's `lab locks:` line checks that the sweep and `wake-lab.sh` agree on the lane-lock
+  contract: `agree with ...` needs nothing; a broken one is a startup exit 2 (step 2).
 - A `dxg` kernel window whose verdict is `vm-replaced` means the guest was destroyed and recreated
   while that unit ran: the result says nothing about the code, and the thing to investigate is who
   restarted the box. Step 3 says when such a unit is rerun.
@@ -218,24 +219,27 @@ What a unit records when a box is busy:
 For WSL boxes, the retry budget is exactly one re-kick and one rerun. If the sweep records cuda,
 hip or multidev_cc as `skip (unreachable)` while `status` shows that box `win=UP`, the VM was up and
 vanished: run `~/bin/wake-lab.sh kick-wsl --hold <box>` once — **with `--hold`**, or the rerun runs
-an unheld VM that can die minutes in — and read its last lines as for the wake. Every holder this
-run takes, on the wake or on this re-kick, goes into the holder list the moment its output shows it
-(a `wsl holder observed on <box>` line, or a line telling you to run `wake-lab.sh unhold <box>` for
-it), and step 2's cleanup releases it at teardown whether or not a rerun happens. Rerun the sweep
-once (reruns are incremental and cheap) only when the re-kick both reports `wsl holder observed on
-<box>` for a holder this run owns and `wsl up`; then run step 2's cleanup again when the rerun
-finishes. A `wsl HOLD FAILED` or `wsl still down` here means no rerun (the `UNHELD` shape is the one
-this recovery can produce); a holder it reports as already running that this run did not start is
-another session's, so do not rerun into it, list it or `unhold` it. If the rerun skips for `reserved by wake-lab
+an unheld VM that can die minutes in — read its last lines as for the wake, and record it in the
+holder file under the rule above:
+
+    out=$(~/bin/wake-lab.sh kick-wsl --hold "$box" 2>&1); printf '%s\n' "$out"
+    grep -Fxq "$box" "$held_file" || grep -Fq "wsl holder already running for $box " <<<"$out" ||
+      ! grep -Fq -e "wsl holder observed on $box (" -e "'wake-lab.sh unhold $box'" <<<"$out" ||
+      printf '%s\n' "$box" >>"$held_file"
+
+Rerun the sweep once (reruns are incremental and cheap) only when the re-kick reports both `wsl
+holder observed on <box>` for a holder this run owns and `wsl up`; step 2's cleanup runs again when
+it finishes, or at once when there is no rerun. A `wsl HOLD FAILED` or `wsl still down` means no
+rerun (the `UNHELD` shape is the one this recovery can produce), and a holder already running that
+this run did not start is another session's: do not rerun into it. If the rerun skips for `reserved by wake-lab
 --hold`, the ludics-lite#224 fix has regressed rather than the box being busy. If the unit still
 skips, report it as "woken but `-wsl` gone" (step 4 names this outcome) and do not kick or rerun
 again. For native Linux, inspect `os=` and `linux=` instead; a Windows boot or lost sshd cannot be
 repaired by `kick-wsl`.
 
-Everything else about these boxes — WoL over Ethernet only, waking from a full shutdown, and
-what `router-active=1` means — is recorded in the header comment of `scripts/wake-lab.sh` in
-ludics. WSL holder and Windows details are in `scripts/wake-lab-wsl.sh`. The installed
-`~/bin/wake-lab.sh` links to that core script; do not spend the run rediscovering this setup.
+Everything else about these boxes (WoL, waking from a full shutdown, `router-active=1`) is in
+`scripts/wake-lab.sh`'s header in ludics, which `~/bin/wake-lab.sh` links to, and the WSL holder's in
+`scripts/wake-lab-wsl.sh`; do not spend the run rediscovering this setup.
 
 Do not power the boxes back down afterwards — the user may want them for the day's work, and the
 next sweep can always wake them again. The one exception is tuf, and it is the sweep's, not
@@ -262,8 +266,7 @@ the three directories together from master:
       'exec "$HOME/bin/wake-lab.sh" "$@"' > ~/.ocannl-sweep/wake-lab-tuf-awake.sh
     chmod +x ~/.ocannl-sweep/wake-lab-tuf-awake.sh
 
-(`~/.ocannl-sweep` is also the script's state directory, and `tar -C` needs it to exist.) If a future
-master grows a dependency outside those three directories, the failure is an exit 2 during startup,
+If a future master grows a dependency outside those three directories, the failure is an exit 2 during startup,
 where the shell's or interpreter's own error above the `sweep:` line can name the missing sibling
 while the `sweep:` line itself names an unrelated cause, so read both. A missing
 `scripts/process-group.sh` is refused by name (`sweep: cannot read .../scripts/process-group.sh
@@ -282,14 +285,17 @@ in step 1 — the setup is the finding, nothing was swept, and it is notify-wort
     [ -n "$box" ] || { echo "no box ID at ~/.config/ocannl-sweep/local-box; nothing swept" >&2; exit 1; }
 
 If that fires, DO NOT launch the sweep (an empty ID dies with the same exit 2 as any other unusable
-environment, which the corrected relaunch below cannot fix). Release only step 1's recorded holders
-first — they are already running by then, nothing else ends them, and this path never reaches the
-cleanup below — and read its output as that cleanup says:
+environment, which the corrected relaunch below cannot fix). Release the holder file first, as the
+cleanup below does (this path never reaches it):
 
     # Restore held_file from the "holder list:" path printed in step 1 if using a new shell.
     held_boxes=()
     while IFS= read -r held_box; do [ -z "$held_box" ] || held_boxes+=("$held_box"); done < "$held_file"
-    [ ${#held_boxes[@]} -eq 0 ] || ~/bin/wake-lab.sh unhold "${held_boxes[@]}"
+    for held_box in "${held_boxes[@]}"; do  # the holder-file rule, step 1
+      out=$(~/bin/wake-lab.sh unhold "$held_box" 2>&1); printf 'unhold %s: exit %s\n%s\n' "$held_box" "$?" "$out"
+      grep -Fq "'wake-lab.sh unhold $held_box'" <<<"$out" ||
+        { grep -Fxv "$held_box" "$held_file" >"$held_file.new"; mv "$held_file.new" "$held_file"; }
+    done
 
 Then go straight to step 5 and report the missing
 site configuration as the finding, and notify in step 6. The same goes for any other exit from
@@ -338,19 +344,21 @@ skip-coverage report was written. Do not relaunch for it: an unwritable state di
 finding, and it is notify-worthy.
 
 When you leave this step — however that happens: the run finished, it died at startup, or one of
-the refusals above sent you to step 5 without launching anything — release only the holders
-recorded in step 1 (unless the earlier missing-box path already released them):
+the refusals above sent you to step 5 without launching anything — release what the holder file
+lists (step 1 states its rule):
 
     # Restore held_file from the "holder list:" path printed in step 1 if using a new shell.
     held_boxes=()
     while IFS= read -r held_box; do [ -z "$held_box" ] || held_boxes+=("$held_box"); done < "$held_file"
-    [ ${#held_boxes[@]} -eq 0 ] || ~/bin/wake-lab.sh unhold "${held_boxes[@]}"
+    for held_box in "${held_boxes[@]}"; do  # the holder-file rule, step 1
+      out=$(~/bin/wake-lab.sh unhold "$held_box" 2>&1); printf 'unhold %s: exit %s\n%s\n' "$held_box" "$?" "$out"
+      grep -Fq "'wake-lab.sh unhold $held_box'" <<<"$out" ||
+        { grep -Fxv "$held_box" "$held_file" >"$held_file.new"; mv "$held_file.new" "$held_file"; }
+    done
 
-A lane that is never unheld leaves a `wsl.exe` pinning the VM until the box reboots. Read
-`unhold`'s output before anything else, at either cleanup site (`scripts/wake-lab.sh`'s header
-states its exits). Read it per box: the exit status aggregates every box released, and 2 takes
-precedence over 3, so a box can need the exit-3 handling under an exit 2. Each box's lines say
-whether its holder was ended, its orphan cleaned up, or the box never answered:
+A lane never unheld leaves a `wsl.exe` pinning the VM until the box reboots. Read each box's
+`unhold` output before anything else (`scripts/wake-lab.sh`'s header states its exits; 2 takes
+precedence over 3, so a box can need the exit-3 handling under an exit 2):
 
 - **`ANOMALY: wsl holder on <box> had already exited` (exit 2)**: the lane LOST its holder (the box
   slept or rebooted under it, the network dropped, something killed it), and with it the lock that
