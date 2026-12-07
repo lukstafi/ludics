@@ -372,7 +372,13 @@ class Cleanup:
                 # A tracked change, an untracked file, or a rename's second NUL field.
                 changed = True
         if changed:
-            fail("session worktree is dirty; commit or remove its changes before cleanup")
+            # The next step names the session and the untracked mode the gate read with: plain
+            # `git status` from the primary checkout reads the wrong tree, and a
+            # status.showUntrackedFiles=no hides the file that tripped the gate (ludics#1480).
+            fail(
+                "session worktree is dirty; commit or remove its changes before cleanup. run: "
+                f"git -C {q(self.session)} status --untracked-files=normal"
+            )
         if ignored:
             fail(
                 "session worktree holds ignored data that cleanup would archive out of sight; "

@@ -901,13 +901,17 @@ test_other_topic_owner_refusal() {
 test_dirty_session_refusal() {
   setup_case dirty-session merge main-off
   echo dirty >"$CASE_SESSION/untracked"
-  if "$HELPER" "$CASE_MAIN" "$CASE_SESSION" topic >/dev/null 2>&1; then
+  local err="$CASE_ROOT/dirty.err"
+  if "$HELPER" "$CASE_MAIN" "$CASE_SESSION" topic >/dev/null 2>"$err"; then
     fail "dirty session was accepted for destructive cleanup"
   fi
+  # The refusal names the next step: the session's own status, untracked files included.
+  grep -F -- "run: git -C $(printf '%q' "$CASE_SESSION") status --untracked-files=normal" "$err" >/dev/null ||
+    fail "the dirty-session refusal did not name the session's status command: $(cat "$err")"
   assert_topic_preserved
   assert_eq "$(git -C "$CASE_SESSION" symbolic-ref --short HEAD)" topic \
     "dirty session must remain attached"
-  echo "PASS: dirty session is refused before cleanup"
+  echo "PASS: dirty session is refused before cleanup, naming the status to read"
 }
 
 test_ignored_session_refusal() {

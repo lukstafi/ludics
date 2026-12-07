@@ -1097,9 +1097,8 @@ What the helper refuses, and what is yours to do about it:
 **The session must be clean and carry no ignored local data**, since cleanup archives it by
 renaming it. Two classes are exempt, harness-owned `.claude/` and an ignored file byte-identical
 to the base checkout's copy, or an ignored directory every file beneath which is one (neither
-through a symlink). A dirty-worktree refusal (a tracked edit, an untracked file) names no paths:
-read the session's own status as the gate does, `git -C <session-worktree> status
---untracked-files=normal`. An ignored-data refusal names the ignored paths it tripped on. Deal with each, and
+through a symlink). A dirty-worktree refusal (a tracked edit, an untracked file) names the
+status command to read. An ignored-data refusal names the ignored paths it tripped on. Deal with each, and
 never `git stash` them: session worktrees share one stash stack with the primary checkout.
 
 **A build tree** holding anything but byte-identical copies of the base checkout's files is
