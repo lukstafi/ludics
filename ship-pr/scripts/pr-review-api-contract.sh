@@ -164,7 +164,11 @@ WRAPPER_CLAIMS=0
 # so that shape is the same exit 4 rather than three retries ending as transport (exit 3, which
 # the workflow does not report); its own timeout message is retried like a 5xx. Each ends the run
 # from inside a command substitution too: the caller's assignment fails, and the script runs
-# under errexit.
+# under errexit. One more answer is not transport: gh WITHHOLDING a plain-text body for the
+# terminal escape sequences in it (core.gh_withheld_escapes; the gate does not pass
+# --allow-escape-sequences, and re-sending is withheld again). Only the job-log read meets it — a
+# JSON body carries an escape as text — and it turns exit 6 into a claim; anywhere else 6 is an
+# early stop the EXIT trap names.
 api() {
   local attempt out
   case " $* " in
@@ -179,6 +183,10 @@ api() {
       return 0
     fi
     case "$out" in
+    *"the response contains terminal escape sequences; pass --allow-escape-sequences to output it anyway"*)
+      echo "pr-review-api-contract.sh: gh withheld the answer for its terminal escape sequences: gh api $* -> ${out##*$'\n'}" >&2
+      exit 6
+      ;;
     # The 4xx about the connection rather than the request: throttling, and a request timeout.
     *"HTTP 429"* | *"HTTP 408"* | *"HTTP 425"* | *"rate limit"* | *"Rate limit"*) ;; # retried, transport if it persists
     *"HTTP 401"* | *"HTTP 403"*)
@@ -663,6 +671,111 @@ else
        | all(.[]; (.check_suite.id | tostring) as $s | .name as $n | $m[0][$s] | index($n))' "$checks" --slurpfile m "$SCRATCH/suite_jobs.json"
   fi
 fi
+fi
+
+# --- a green job's check-run URL and its log head ------------------------------------------------
+section "a green job's check-run URL and its log head — images.py's NEW IMAGE read, and the job ids jobsteps.py and the cancellation notice take off the URL"
+# Diagnostics that go quiet by design when a shape is not theirs (ludics#975): images.py prints a
+# red job's NEW IMAGE line only when the check run's html_url is exactly
+# https://github.com/<R>/actions/runs/<run>/job/<job> and the job log's first LOG_BYTES bytes, read
+# under a Range header, hold an `Image:` line inside the `##[group]Runner Image` group; jobsteps.py
+# reads the job id off the same URL, and the cancellation notice in Gate.check searches it for the
+# same `/actions/runs/<run>/job/<job>` suffix (a superset of job_of_url's full match, so the claim
+# below speaks for all three). Every judgment is asked of the gate (images.job_of_url,
+# images.image_of_log, images.LOG_BYTES), never restated.
+# Boundary — what this reads, as a fail-closed allowlist; anything else is not read:
+#   - the sample: the newest completed `success` run of the `actions/runs` read above, any event
+#     (the base tip often has no check run at all: its suites run on pull requests); its head's
+#     check runs under filter=latest, build_checks's feed; of those, the lowest-id github-actions
+#     row concluded `success` in that run's own suite (check_suite.id is the run's check_suite_id);
+#   - that row's html_url, parsed by job_of_url, whose run must be the sampled run;
+#   - that job's log, one read under `Range: bytes=0-<LOG_BYTES - 1>` as images.py sends it,
+#     claimed to answer at most LOG_BYTES bytes, and parsed by image_of_log. The head reaches the
+#     parse without its last line (the command substitution strips the final newline, and
+#     image_of_log drops the text after the last one): stricter than the gate by at most one
+#     complete line, never a real log's Image line, which the header's later groups follow.
+#   Not read: any other run, job or attempt; the image's version lines; a red job's base run (the
+#   gate's pairing is its own logic, pinned by its unit tests). A self-hosted runner's log has no
+#   Runner Image group, so a repository whose newest green job ran self-hosted reads MOVED here
+#   (this one has none); a log past retention answers 410, exit 4; a head gh withholds for its
+#   escape sequences (api's exit 6) is the image claim's MOVED, since the gate's read is withheld
+#   the same way.
+green_claims="a green job's check-run URL and its log head's Runner Image"
+url_claim="a green Actions job's check-run html_url is https://github.com/<owner/name>/actions/runs/<run>/job/<job>, its run the one the check belongs to (images.job_of_url; jobsteps.py and the cancellation notice read the same ids off it)"
+green_run=""
+if is_list "$all_runs"; then
+  green_run=$(jq -c 'first(.[] | select(.status == "completed" and .conclusion == "success")) // empty' <<<"$all_runs")
+fi
+if ! is_list "$all_runs"; then
+  skip "$green_claims" "$UNUSABLE"
+elif [ -z "$green_run" ]; then
+  skip "$green_claims" "no success run among the latest $(jq length <<<"$all_runs")"
+else
+  g_id=$(jq -r '(.id // "") | tostring' <<<"$green_run")
+  g_sha=$(jq -r '(.head_sha // "") | tostring' <<<"$green_run")
+  g_suite=$(jq -r '(.check_suite_id // "") | tostring' <<<"$green_run")
+  if ! is_num "$g_id" || ! is_sha "$g_sha" || ! is_num "$g_suite"; then
+    skip "$green_claims" "the newest success run's row has no usable id, head_sha or check_suite_id (the runs-feed claims above pin those fields)"
+  else
+    g_checks=$(api "repos/$REPO/commits/$g_sha/check-runs?filter=latest&per_page=100" | pages check_runs)
+    # Its own wrapper claim: the sample's head need not be the tip pinned above.
+    pin "the green run's head's check-runs read is check_runs[] too" 'type == "array"' "$g_checks"
+    g_check=""
+    if is_list "$g_checks"; then
+      g_check=$(jq -c --argjson s "$g_suite" \
+        '[.[] | select(.app.slug == "github-actions" and .conclusion == "success" and .check_suite.id == $s)] | sort_by(.id) | first // empty' <<<"$g_checks")
+    fi
+    if ! is_list "$g_checks"; then
+      skip "$green_claims" "$UNUSABLE"
+    elif [ -z "$g_check" ]; then
+      skip "$green_claims" "run $g_id's suite has no github-actions check run concluded success on its head's filter=latest page (every job skipped, or a page of 100 others)"
+    else
+      # The row reaches the parser as JSON, so the URL is the one the gate reads, byte for byte
+      # (a command substitution would strip a trailing newline the gate's full match refuses).
+      g_ids=$(gate_py 'import json
+from ludics.prreview.images import job_of_url
+url = json.loads(sys.argv[2]).get("html_url")
+ids = job_of_url(sys.argv[1], url) if isinstance(url, str) else None
+print(" ".join(ids) if ids else "")' "$REPO" "$g_check")
+      pin "$url_claim (check run $(jq -r '.id' <<<"$g_check"), run $g_id)" \
+        '.run_and_job != null and .run_and_job[0] == $run' \
+        "$(jq -c --arg ids "$g_ids" '{html_url, run_and_job: (if $ids == "" then null else ($ids | split(" ")) end)}' <<<"$g_check")" \
+        --arg run "$g_id"
+      log_bytes=$(gate_py 'from ludics.prreview.images import LOG_BYTES; print(LOG_BYTES)')
+      range_claim="the job-log read under Range: bytes=0-$((log_bytes - 1)) answers at most $log_bytes bytes (images.py reads the head only: a whole log can be megabytes, and gh withholds one whose colour it reaches)"
+      image_claim="the log head's ##[group]Runner Image group holds an Image: line the gate parses (images.image_of_log, the NEW IMAGE line's read)"
+      if [ -z "$g_ids" ]; then
+        skip "the green job's log-head claims" "no job id to read the log of — see the MOVED above"
+      elif [ "${g_ids%% *}" != "$g_id" ]; then
+        skip "the green job's log-head claims" "the URL names run ${g_ids%% *}, not the sampled run, so its job may be another sample's — see the MOVED above"
+      else
+        g_job=${g_ids#* }
+        log_rc=0
+        g_log=$(api -H "Range: bytes=0-$((log_bytes - 1))" "repos/$REPO/actions/jobs/$g_job/logs") || log_rc=$?
+        case "$log_rc" in
+        0) ;;
+        6) g_log="" ;;
+        *) exit "$log_rc" ;;
+        esac
+        g_image=""
+        if [ "$log_rc" = 6 ]; then
+          skip "$range_claim" "gh withheld the answer — see the MOVED below"
+        else
+          # Counted as api's capture holds it, trailing newlines stripped: a read that ignored the
+          # Range answers a whole log, megabytes, not a byte or two past it.
+          pin "$range_claim" '.bytes <= $max' "{\"bytes\":$(printf '%s' "$g_log" | wc -c | tr -d ' ')}" --argjson max "$log_bytes"
+          g_image=$(printf '%s' "$g_log" | gate_py 'from ludics.prreview.images import image_of_log
+print(image_of_log(sys.stdin.buffer.read().decode("utf-8", "replace")) or "")')
+        fi
+        # The read shows the head's image lines, which a MOVED needs and the first 400 bytes of
+        # the head (the provisioner group) would not; the log reaches jq on stdin, never argv.
+        g_lines=$(printf '%s' "$g_log" | jq -Rsc '[split("\n")[] | select(test("Runner Image|Image:"))] | .[0:6]')
+        pin "$image_claim (job $g_job${g_image:+: $g_image})" '.withheld == false and .image != null' \
+          "$(jq -cn --arg image "$g_image" --argjson lines "$g_lines" --argjson withheld "$([ "$log_rc" = 6 ] && echo true || echo false)" \
+            '{withheld: $withheld, image: (if $image == "" then null else $image end), lines: $lines}')"
+      fi
+    fi
+  fi
 fi
 
 # --- pulls/<n> -----------------------------------------------------------------------------------

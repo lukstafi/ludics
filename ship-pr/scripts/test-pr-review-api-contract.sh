@@ -70,6 +70,13 @@ BOT="${REVIEWER}[bot]"
 GATE_PY="$SCRIPT_DIR/../../scripts/py"
 GATE_THREADS_QUERY=$("$GATE_PY" -c 'import sys; sys.stdout.reconfigure(newline="\n")
 from ludics.prreview.threads import THREADS_QUERY; print(THREADS_QUERY)')
+# The job-log read's Range header, from the gate's LOG_BYTES, and gh's withheld-answer refusal, the
+# gate's own text: the fixture answers that header alone, and refuses an escape with that line.
+GATE_LOG_BYTES=$("$GATE_PY" -c 'import sys; sys.stdout.reconfigure(newline="\n")
+from ludics.prreview.images import LOG_BYTES; print(LOG_BYTES)')
+GATE_LOG_RANGE="Range: bytes=0-$((GATE_LOG_BYTES - 1))"
+GATE_WITHHELD=$("$GATE_PY" -c 'import sys; sys.stdout.reconfigure(newline="\n")
+from ludics.prreview.core import _ESCAPE_REFUSAL; print(_ESCAPE_REFUSAL)')
 
 # --- the fixture gh and sleep -------------------------------------------------------------------
 # The endpoint's file name: `/?&=` mapped to `,@+~`, which the alphabet below excludes from an
@@ -80,9 +87,12 @@ fixture_key() { printf '%s' "$1" | tr '/?&=' ',@+~'; }
 cat >"$BIN/gh" <<'EOF'
 #!/usr/bin/env bash
 # The contract suite's fixture gh: `gh api [--paginate] [-H <the raw media type>] <endpoint>`
-# answered from $CONTRACT_FIXTURE_WORLD, one file per endpoint, and `gh api graphql` with the
-# reviewThreads query's fields, answered from the file of the virtual endpoint
-# `graphql?pr=<pr>&first=<page size>&after=<cursor, or ->`; nothing else.
+# answered from $CONTRACT_FIXTURE_WORLD, one file per endpoint, `gh api -H <the gate's log Range>
+# <endpoint>` answered with that range of the endpoint's `.log` file (the whole file under
+# CONTRACT_FIXTURE_RANGE_IGNORED=1), and withheld as gh 2.101 withholds it when the bytes served
+# hold an escape, and `gh api graphql` with the reviewThreads query's fields, answered from the
+# file of the virtual endpoint `graphql?pr=<pr>&first=<page size>&after=<cursor, or ->`; nothing
+# else.
 set -u
 printf '%s\n' "$*" >>"$CONTRACT_FIXTURE_CALLS"
 refuse() { printf 'gh: %s\n' "$1" >&2; exit 1; }
@@ -105,8 +115,11 @@ while [ $# -gt 0 ]; do
     shift
     ;;
   -H)
-    [ "${2:-}" = "Accept: application/vnd.github.raw" ] || refuse "a header the fixture does not model (HTTP 400): ${2:-}"
-    raw=.raw
+    case "${2:-}" in
+    "Accept: application/vnd.github.raw") raw=.raw ;;
+    "$CONTRACT_FIXTURE_RANGE") raw=.log ;;
+    *) refuse "a header the fixture does not model (HTTP 400): ${2:-}" ;;
+    esac
     shift
     ;;
   -*) refuse "an option the fixture does not model (HTTP 400): $1" ;;
@@ -141,6 +154,18 @@ if [ -z "$paginate" ] && [ -z "$raw" ] && [ "$(jq -s length <"$file" | tr -d '\r
   refuse "a multi-page answer to an unpaginated read (HTTP 400): $endpoint"
 fi
 printf '%s\n' "$endpoint$raw" >>"$CONTRACT_FIXTURE_ASKED"
+if [ "$raw" = .log ]; then
+  last=${CONTRACT_FIXTURE_RANGE##*-}
+  if [ "${CONTRACT_FIXTURE_RANGE_IGNORED:-}" = 1 ]; then
+    served=$(cat "$file"; printf .)
+  else
+    served=$(head -c "$((last + 1))" "$file"; printf .)
+  fi
+  served=${served%.}
+  case "$served" in *$'\033'*) printf '%s\n' "$CONTRACT_FIXTURE_WITHHELD" >&2; exit 1 ;; esac
+  printf '%s' "$served"
+  exit 0
+fi
 cat "$file"
 EOF
 # The backoff between retries, recorded instead of slept: three attempts would cost 15 seconds.
@@ -157,6 +182,7 @@ answer() { # <endpoint> <json>...: one page per argument
   printf '%s\n' "$@" >"$WORLD/$(fixture_key "$endpoint")"
 }
 answer_raw() { printf '%s' "$2" >"$WORLD/$(fixture_key "$1").raw"; }
+answer_log() { printf '%s' "$2" >"$WORLD/$(fixture_key "$1").log"; }
 unanswer() { rm -f "$WORLD/$(fixture_key "$1")"; }
 # doctor <endpoint> <jq filter>: rewrites a one-page answer, the response a case needs moved.
 doctor() {
@@ -179,10 +205,25 @@ wide_files() { # <from> <count>: one page of the wide commit's files, the 301st 
        | if . == 300 then {filename:"f300", status:"renamed", previous_filename:"old-f300"}
          else {filename:"f\(.)", status:"modified"} end]}'
 }
-check_run() { # <id> <name> <check suite id> <conclusion>
-  jq -cn --argjson id "$1" --arg n "$2" --argjson s "$3" --arg c "$4" \
-    '{id:$id, name:$n, status:"completed", conclusion:$c, html_url:"https://example/checks/\($id)",
+check_run() { # <id> <name> <check suite id> <conclusion> <run id>
+  jq -cn --argjson id "$1" --arg n "$2" --argjson s "$3" --arg c "$4" --arg r "$REPO" --argjson run "$5" \
+    '{id:$id, name:$n, status:"completed", conclusion:$c, html_url:"https://github.com/\($r)/actions/runs/\($run)/job/\($id)",
       app:{slug:"github-actions"}, check_suite:{id:$s}}'
+}
+
+# A hosted runner's job log as GitHub serves it: a BOM, timestamped lines, the setup header's
+# groups with `Image:` inside `##[group]Runner Image`, then step output well past the gate's 4 KiB
+# head, with colour (an escape gh withholds an answer for) only out there, as on a Windows job.
+runner_log() { # [padding lines ahead of the Runner Image group, pushing it out of the head]
+  local t='2026-09-30T10:00:06.1234567Z' i
+  printf '\357\273\277%s Current runner version: 2.338.2\n' "$t"
+  printf '%s %s\n' "$t" '##[group]Runner Image Provisioner' "$t" 'Hosted Compute Agent' "$t" '##[endgroup]' \
+    "$t" '##[group]Operating System' "$t" 'Ubuntu' "$t" '##[endgroup]'
+  for ((i = 0; i < ${1:-0}; i++)); do printf '%s header line %03d, ahead of the Runner Image group by one line more\n' "$t" "$i"; done
+  printf '%s %s\n' "$t" '##[group]Runner Image' "$t" 'Image: ubuntu-26.04' "$t" 'Version: 20260928.1.1' "$t" '##[endgroup]' \
+    "$t" '##[group]GITHUB_TOKEN Permissions' "$t" 'Actions: read' "$t" '##[endgroup]'
+  for ((i = 0; i < 80; i++)); do printf '%s step output line %03d, the bulk of a log that the Range keeps out\n' "$t" "$i"; done
+  printf '%s \033[36;1mcoloured step output\033[0m\n' "$t"
 }
 
 # The healthy world: every read the contract makes on a merge-merged anchor, answered in the shape
@@ -212,9 +253,11 @@ world_healthy() {
     '{"total_count":2,"jobs":[{"name":"test","status":"completed","conclusion":"failure","created_at":"2026-09-30T10:00:01Z","completed_at":"2026-09-30T10:02:00Z"}]}'
   answer "$R/actions/runs/202/jobs?per_page=100" '{"total_count":1,"jobs":[{"name":"test","status":"completed","conclusion":"success","created_at":"2026-09-30T10:00:06Z","completed_at":"2026-09-30T10:02:00Z"}]}'
   answer "$R/commits/$TIP/check-runs?filter=latest&per_page=100" \
-    "{\"total_count\":2,\"check_runs\":[$(check_run 502 test 402 success),$(check_run 501 test 401 failure)]}"
+    "{\"total_count\":2,\"check_runs\":[$(check_run 502 test 402 success 202),$(check_run 501 test 401 failure 201)]}"
   answer "$R/commits/$TIP/check-runs?filter=all&per_page=100" \
-    "{\"total_count\":3,\"check_runs\":[$(check_run 502 test 402 success),$(check_run 501 test 401 failure),$(check_run 500 test 401 cancelled)]}"
+    "{\"total_count\":3,\"check_runs\":[$(check_run 502 test 402 success 202),$(check_run 501 test 401 failure 201),$(check_run 500 test 401 cancelled 201)]}"
+  # The newest success run is 202, on the tip: its green check run 502's log.
+  answer_log "$R/actions/jobs/502/logs" "$(runner_log)"
 
   # The stale-base anchor #7, merge-merged behind a sibling. Its mergeability is the computed
   # shape GitHub serves for a merged PR since 2026-10-27 (ludics#818); the uncomputed one it served
@@ -305,11 +348,12 @@ run_contract() { # [VAR=value...]: extra environment for this run
   (
     unexport_functions
     exec env -u GITHUB_RUN_ID -u CONTRACT_OWN_HEAD -u CONTRACT_BASE -u GITHUB_REPOSITORY -u GITHUB_EVENT_NAME \
-      -u CONTRACT_SUMMARY_SAMPLE -u CONTRACT_TEST_SOURCE_ONLY -u CONTRACT_FIXTURE_FAIL \
+      -u CONTRACT_SUMMARY_SAMPLE -u CONTRACT_TEST_SOURCE_ONLY -u CONTRACT_FIXTURE_FAIL -u CONTRACT_FIXTURE_RANGE_IGNORED \
       PATH="$BIN:$PATH" TMPDIR="$tmp" REVIEWER="$REVIEWER" \
       CONTRACT_STALE_BASE_PR=7 CONTRACT_REVIEWED_PR=9 CONTRACT_THREADS_PR=9 CONTRACT_OPEN_PR=12 \
       CONTRACT_WIDE_COMMIT="$WIDE_REPO@$WIDE" CONTRACT_WIDE_COMMIT_FILES=301 \
       CONTRACT_FIXTURE_REPO="$REPO" CONTRACT_FIXTURE_THREADS_QUERY="$GATE_THREADS_QUERY" \
+      CONTRACT_FIXTURE_RANGE="$GATE_LOG_RANGE" CONTRACT_FIXTURE_WITHHELD="$GATE_WITHHELD" \
       CONTRACT_FIXTURE_WORLD="$WORLD" CONTRACT_FIXTURE_CALLS="$TEST_ROOT/calls" \
       CONTRACT_FIXTURE_ASKED="$TEST_ROOT/asked" CONTRACT_FIXTURE_SLEEPS="$TEST_ROOT/sleeps" "$@" \
       bash "$CONTRACT" "$REPO"
@@ -342,8 +386,9 @@ sourced() { # <script> [VAR=value...]
   SOURCED_RC=0
   SOURCED_OUT=$(
     unexport_functions
-    exec env -u CONTRACT_FIXTURE_FAIL PATH="$BIN:$PATH" TMPDIR="$tmp" CONTRACT_TEST_SOURCE_ONLY=1 \
+    exec env -u CONTRACT_FIXTURE_FAIL -u CONTRACT_FIXTURE_RANGE_IGNORED PATH="$BIN:$PATH" TMPDIR="$tmp" CONTRACT_TEST_SOURCE_ONLY=1 \
       CONTRACT_FIXTURE_REPO="$REPO" CONTRACT_FIXTURE_THREADS_QUERY="$GATE_THREADS_QUERY" \
+      CONTRACT_FIXTURE_RANGE="$GATE_LOG_RANGE" CONTRACT_FIXTURE_WITHHELD="$GATE_WITHHELD" \
       CONTRACT_FIXTURE_WORLD="$WORLD" CONTRACT_FIXTURE_CALLS="$TEST_ROOT/calls" \
       CONTRACT_FIXTURE_ASKED="$TEST_ROOT/asked" CONTRACT_FIXTURE_SLEEPS="$TEST_ROOT/sleeps" "$@" \
       bash -c 'source "$1" '"$REPO"'; eval "$2"' _ "$CONTRACT" "$script" 2>"$TEST_ROOT/err"
@@ -430,7 +475,8 @@ test_api_sorts_a_failed_read_by_its_status() {
     "HTTP 404|4|1|" \
     "HTTP 422|4|1|" \
     "Something went wrong while executing your query|3|3|5 10" \
-    '{"errors":[{"type":"NOT_FOUND"}]}|4|1|'; do
+    '{"errors":[{"type":"NOT_FOUND"}]}|4|1|' \
+    "$GATE_WITHHELD|6|1|"; do
     IFS='|' read -r fail want_rc want_calls want_sleeps <<<"$row"
     sourced 'api "repos/'"$REPO"'"' CONTRACT_FIXTURE_FAIL="$fail"
     assert_eq "$SOURCED_RC" "$want_rc" "a read failing with '$fail' should exit $want_rc ($SOURCED_ERR)"
@@ -529,6 +575,10 @@ ok    filter=latest is a subset of filter=all by id (it filters; it does not inv
 ok    every check run filter=all has that filter=latest lacks (1, with 0 created between the two reads set aside) is a superseded attempt: a newer row of the same suite and name is in filter=latest (no stale twin, and no uniqueness asked of same-named jobs)
 ok    every run row carries a numeric check_suite_id (the join to a check run's check_suite.id)
 ok    every github-actions check run of the tip's newest 10 runs is named after a job of ITS run (the advisory deny-list matches JOB names), on 2 check runs
+ok    the green run's head's check-runs read is check_runs[] too
+ok    a green Actions job's check-run html_url is https://github.com/<owner/name>/actions/runs/<run>/job/<job>, its run the one the check belongs to (images.job_of_url; jobsteps.py and the cancellation notice read the same ids off it) (check run 502, run 202)
+ok    the job-log read under Range: bytes=0-4095 answers at most 4096 bytes (images.py reads the head only: a whole log can be megabytes, and gh withholds one whose colour it reaches)
+ok    the log head's ##[group]Runner Image group holds an Image: line the gate parses (images.image_of_log, the NEW IMAGE line's read) (job 502: ubuntu-26.04)
 ok    the anchor PR #7 is merged, with a merge_commit_sha, a base.sha, a head.sha and a base.ref
 ok    a merged PR's mergeability never reads as a conflict: mergeable present, true or null, and mergeable_state in the vocabulary, not 'dirty' (what conflict_preflight, await_mergeable and status refuse on)
 ok    pulls/<n>/commits serves as many rows as the PR's .commits, oldest first, each with a sha and a string commit.message, the last one the PR's head (warn_series_close's shape)
@@ -759,6 +809,64 @@ test_a_doctored_response_moves_its_pin_and_only_it() {
   done
 }
 
+# The two shapes images.py's NEW IMAGE line, jobsteps.py and the cancellation notice rest on
+# (ludics#975), each moved on its own: the check run's job URL, and the log head's Runner Image
+# group within the gate's Range, which the fixture serves as GitHub does (the bytes asked for, or
+# the whole log when CONTRACT_FIXTURE_RANGE_IGNORED=1) and withholds as gh does when they hold an
+# escape. Each moves its pin alone and ends the run 1; a URL with no job in it skips the log reads.
+test_a_moved_job_url_or_log_head_moves_its_pin() {
+  local row kind arg env belief stated R="repos/$REPO" log
+  for row in \
+    "url^https://github.com/$REPO/actions/runs/202/jobs/502^^MOVED a green Actions job's check-run html_url^skip  the green job's log-head claims — no job id to read the log of" \
+    "url^https://github.com/$REPO/actions/runs/202/attempts/1/job/502^^MOVED a green Actions job's check-run html_url^skip  the green job's log-head claims" \
+    "url^https://github.com/other/repo/actions/runs/202/job/502^^MOVED a green Actions job's check-run html_url^skip  the green job's log-head claims" \
+    "url^https://github.com/$REPO/actions/runs/201/job/502^^MOVED a green Actions job's check-run html_url^skip  the green job's log-head claims — the URL names run 201, not the sampled run" \
+    "url^https://github.com/$REPO/actions/runs/202/job/502\\n^^MOVED a green Actions job's check-run html_url^skip  the green job's log-head claims — no job id" \
+    "log^image-line-renamed^^MOVED the log head's ##[group]Runner Image group^ok    the job-log read under Range" \
+    "log^group-renamed^^MOVED the log head's ##[group]Runner Image group^ok    the job-log read under Range" \
+    "log^image-name-malformed^^MOVED the log head's ##[group]Runner Image group^ok    the job-log read under Range" \
+    "log^group-past-the-head^^MOVED the log head's ##[group]Runner Image group^ok    the job-log read under Range" \
+    "log^colour-in-the-head^^MOVED the log head's ##[group]Runner Image group^skip  the job-log read under Range: bytes=0-4095 answers at most 4096 bytes (images.py reads the head only: a whole log can be megabytes, and gh withholds one whose colour it reaches) — gh withheld the answer" \
+    "log^healthy^CONTRACT_FIXTURE_RANGE_IGNORED=1^MOVED the log head's ##[group]Runner Image group^skip  the job-log read under Range" \
+    "log^no-colour^CONTRACT_FIXTURE_RANGE_IGNORED=1^MOVED the job-log read under Range^ok    the log head's ##[group]Runner Image group"; do
+    IFS='^' read -r kind arg env belief stated <<<"$row"
+    world_healthy
+    case "$kind" in
+    url) doctor "$R/commits/$TIP/check-runs?filter=latest&per_page=100" ".check_runs[0].html_url = \"$arg\"" ;;
+    log)
+      log=$(runner_log)
+      case "$arg" in
+      healthy) ;;
+      image-line-renamed) log=${log/Image: ubuntu-26.04/Image name: ubuntu-26.04} ;;
+      group-renamed) log=${log/Runner Image$'\n'/Runner image$'\n'} ;;
+      image-name-malformed) log=${log/Image: ubuntu-26.04/Image: ubuntu 26.04} ;;
+      group-past-the-head) log=$(runner_log 50) ;;
+      colour-in-the-head) log=${log/Ubuntu/$'\033'[1mUbuntu$'\033'[0m} ;;
+      no-colour) log=${log//$'\033'/} ;;
+      *) bail "no log variant $arg" ;;
+      esac
+      [ "$arg" = healthy ] || [ "$log" != "$(runner_log)" ] || bail "the log variant $arg changed nothing"
+      answer_log "$R/actions/jobs/502/logs" "$log"
+      ;;
+    esac
+    if [ -n "$env" ]; then run_contract "$env"; else run_contract; fi
+    assert_eq "$CONTRACT_RC" 1 "the $kind case $arg should end the run 1 ($CONTRACT_ERR)"
+    assert_contains "$(verdicts)" "$belief" "the $kind case $arg should move its pin"
+    assert_contains "$(verdicts)" "$stated" "the $kind case $arg should leave the other claims as stated"
+    assert_eq "$(verdicts | grep -c '^MOVED ' || true)" 1 "the $kind case $arg should move that pin alone"
+    assert_nothing_left "the $kind case $arg"
+  done
+  # The sample's own check-runs read carries its own wrapper claim: its head need not be the tip.
+  world_healthy
+  doctor "$R/commits/$TIP/check-runs?filter=latest&per_page=100" 'del(.check_runs)'
+  run_contract
+  assert_eq "$CONTRACT_RC" 1 "a sampled head's check-runs read without its wrapper should end the run 1 ($CONTRACT_ERR)"
+  assert_contains "$(verdicts)" "MOVED the green run's head's check-runs read is check_runs[] too" \
+    "the sample's read should make its own wrapper claim"
+  assert_contains "$(verdicts)" "skip  a green job's check-run URL and its log head's Runner Image — its input is not usable" \
+    "the claims on the sample should skip on the unusable list"
+}
+
 # A wrapper that moved is ONE MOVED, and the row-level claims on it skip with UNUSABLE instead of
 # crashing a jq under errexit or reading an empty list as "no rows". The jobs feed's moved wrapper
 # is on its second page, which only a `pages` that reads every page can see.
@@ -844,6 +952,7 @@ tests=(
   test_the_open_pr_anchor_keeps_the_open_pr_claims_made
   test_the_review_trigger_claim_is_the_gate_s_vocabulary
   test_a_doctored_response_moves_its_pin_and_only_it
+  test_a_moved_job_url_or_log_head_moves_its_pin
   test_a_moved_wrapper_is_one_moved_and_its_rows_skip
   test_an_unanswered_api_exits_3_and_leaves_nothing_behind
   test_a_gate_python_that_does_not_answer_exits_2

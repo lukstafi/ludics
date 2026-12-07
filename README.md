@@ -1640,7 +1640,13 @@ page of a small-page walk and the pages adding up to it, the node `id`, `isResol
 GitHub serves it whole today) (#389); and the commit-files paging `commit_files` rests on, on a
 353-file commit of lukstafi/ocannl since this repository has none wider than one page (the
 default page is 300 files, not the 30 the comments once said; `per_page=100` is honoured; the
-paginated read joins to the whole diff, past 300) (#177). A GraphQL query it rejects inside an
+paginated read joins to the whole diff, past 300) (#177); and the two shapes a diagnostic that
+goes quiet by design rests on — a green job's check-run `html_url` is
+`https://github.com/<R>/actions/runs/<run>/job/<job>` (the ids `images.py`'s `NEW IMAGE` line,
+`jobsteps.py` and the cancellation notice take off it), and that job's log, read under the gate's
+`Range` header, holds an `Image:` line inside its `##[group]Runner Image` group in the first 4 KiB,
+parsed by the gate's own `image_of_log`, with gh withholding that head for an escape a MOVED, not
+transport (#975). A GraphQL query it rejects inside an
 HTTP 200 is exit 4, like a REST 4xx. The verdict line names the per-workflow wrapper claims, the
 one part of the count that varies with nothing drifting, so two runs' totals compare.
 `.github/workflows/api-contract.yml` runs it daily, on demand, and on a pull request that
