@@ -313,13 +313,18 @@ checkmkdir/__main__.py checkmkdir/scanner.py
     scripts/test-preflight.sh
     lib/ludics/tests/test_checkmkdir.py
 
-checkprompts/__main__.py checkprompts/brieftemplate.py checkprompts/bytes_view.py checkprompts/ceilings.py
+checkprompts/__main__.py checkprompts/brieftemplate.py checkprompts/bytes_view.py
 checkprompts/cleanup.py
 checkprompts/drift.py checkprompts/frontmatter.py checkprompts/links.py checkprompts/readwhen.py checkprompts/registers.py
 checkprompts/roster.py checkprompts/sectionrefs.py checkprompts/slots.py checkprompts/suitemap.py checkprompts/tree.py
 checkprompts/verdicts.py
     lib/ludics/tests/test_checkprompts_cli.py
     lib/ludics/tests/test_checkprompts_cli_checks.py
+
+checkprompts/ceilings.py
+    lib/ludics/tests/test_checkprompts_cli.py
+    lib/ludics/tests/test_checkprompts_cli_checks.py
+    lib/ludics/tests/test_fleetworker_wave.py
 
 fleetworker/__main__.py fleetworker/config.py fleetworker/identity.py fleetworker/transport.py
     issue-wave/scripts/test-fleet-worker.sh

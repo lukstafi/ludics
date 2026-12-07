@@ -6,6 +6,7 @@ import base64
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -18,10 +19,12 @@ CHECKOUT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.pa
 SCRIPT = os.path.join(CHECKOUT, "issue-wave", "scripts", "fleet-worker.sh")
 
 # ssh -o K=V... HOST CMD: CMD runs here under HOST's fixture home, as the remote login shell would run
-# it; a HOST with no fixture home never answers (exit 255, as ssh does).
+# it; a HOST with no fixture home never answers (exit 255, as ssh does), and HOST `unnamed` is a name
+# ssh refuses before connecting (exit 255 too, ludics#1528).
 FAKE_SSH = """#!/bin/sh
 while [ "$1" = -o ]; do shift 2; done
 host=$1; shift
+[ "$host" != unnamed ] || { echo "ssh: Could not resolve hostname $host: nodename nor servname provided, or not known" >&2; exit 255; }
 [ -d "$FAKE_HOMES/$host" ] || { echo "ssh: connect to host $host port 22: Operation timed out" >&2; exit 255; }
 HOME="$FAKE_HOMES/$host" exec sh -c "$*"
 """
@@ -76,7 +79,7 @@ class Verb(unittest.TestCase):
         os.chmod(os.path.join(bin_dir, "ssh"), 0o755)
         self.env = {**os.environ, "PATH": bin_dir + os.pathsep + os.environ.get("PATH", ""), "FAKE_HOMES": self.homes,
                     "HOME": os.path.join(self.homes, "here"), "ISSUE_WAVE_STATE": "$HOME/.local/state/issue-wave",
-                    "FLEET_LOCAL_BOX": "here"}
+                    "FLEET_LOCAL_BOX": "here", "FLEET_BOXES": "here far gone unnamed"}
 
     def put(self, state: str, rel: str, data: bytes) -> str:
         path = os.path.join(state, rel)
@@ -192,6 +195,22 @@ class Verb(unittest.TestCase):
         rc, recs, errs = self.run_verb("gone", "w-1")
         self.assertEqual((rc, recs), (4, []))
         self.assertEqual(errs.splitlines()[-1], "STREAM UNREACHABLE gone")
+
+    def test_a_word_that_names_no_box_is_refused_and_an_ssh_refusal_stays_unreachable(self) -> None:
+        # ludics#1528: the transport's one box-word check, and ssh's own refusal before connecting.
+        # `gone` above (a roster box that does not answer) is the control: still UNREACHABLE, exit 4.
+        for word in ("far w-1", "nowhere"):
+            with self.subTest(word=word):
+                rc, recs, errs = self.run_verb(word, "w-1")
+                self.assertEqual((rc, recs), (2, []), errs)
+                self.assertIn(f"{shlex.quote(word)} is no box of this fleet (FLEET_BOXES: here far gone unnamed;", errs)
+                self.assertNotIn("UNREACHABLE", errs)
+        # A name ssh refuses before connecting is not classified (the decision on ludics#1528): the
+        # verdict stays the no-answer one, exit 4, with ssh's own message passed through above it.
+        rc, recs, errs = self.run_verb("unnamed", "w-1")
+        self.assertEqual((rc, recs), (4, []), errs)
+        self.assertIn("ssh: Could not resolve hostname unnamed: nodename nor servname provided, or not known\n", errs)
+        self.assertEqual(errs.splitlines()[-1], "STREAM UNREACHABLE unnamed")
 
     def test_after_dashes_every_word_is_a_name(self) -> None:
         self.put(self.here, "workers/-w/stream.jsonl", b"{}\n")

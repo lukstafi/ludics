@@ -147,13 +147,13 @@ from typing import Any, cast
 from ludics import cli
 from ludics.fleetworker.board import place_key, row_placements
 from ludics.fleetworker.boardstore import legacy_farside, placements_of, unconfirmed_of
-from ludics.fleetworker.config import Config, fetch_timeout_s
+from ludics.fleetworker.config import Config, fetch_timeout_s, in_roster
 from ludics.fleetworker.execution import field, jq_text, listing, recorded_checkout, records_of
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.lease import anchor_gate
 from ludics.fleetworker.leg import REMOTE, WORKTREE
 from ludics.fleetworker.takeover import DONE_STATES, board_document, phase_of
-from ludics.fleetworker.transport import err, fleet_name, is_local, prelude, run_on
+from ludics.fleetworker.transport import box_refusal, err, fleet_name, is_local, prelude, run_on
 from ludics.postmergecleanup.cleanup import ACTIVE_OPERATIONS
 
 USAGE = "farside-close <wave> [--task <task>]... [--regenerable <dir>]... [--remote <name>] [--dry-run]"
@@ -366,8 +366,14 @@ NOT_IN_PATH = frozenset({"Cc", "Zl", "Zp"})
 
 def judge(cfg: Config, box: str, path: str) -> tuple[str, str]:
     """(the box's fleet name, why): ``why`` is empty for a placement of WHAT IT READS (the header)."""
-    if box not in cfg.boxes.split() and not is_local(cfg, box):
-        return box, f"{shown(box)} is no box of this fleet"
+    # The transport's own validator (ludics#1528), then this verb's stricter rule: a cleanup reaches
+    # a roster box or this box only, never the anchor or lab host the transport also admits by an
+    # alias, which the live-row and reservation comparisons below would not recognise.
+    why = box_refusal(cfg, box)
+    if why:
+        return box, why
+    if not in_roster(cfg, box) and not is_local(cfg, box):
+        return box, f"{shown(box)} is no box of this fleet (a cleanup reaches FLEET_BOXES or this box only)"
     if any(unicodedata.category(c) in NOT_IN_PATH for c in path):
         return box, "a path holding a control or line-separator character, which the far side cannot be handed faithfully"
     parts = path.rstrip("/").split("/")[1:]

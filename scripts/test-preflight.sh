@@ -1416,6 +1416,144 @@ else
   ko "could not build the import-trigger controls' repository: these cases would prove nothing"
 fi
 
+# THE IMPORT PIN (#1540): each trigger's lib/ part against the static import closure of the code
+# its guard runs, read by scripts/guard-import-closure.py (whose header states what it reads and
+# what it does not). The behaviour cases above hold the hand-kept part; this holds the part a new
+# `from ludics... import` can make stale, which is how #1444 happened.
+closure_judge() { # closure_judge <root> <guard table>
+  printf '%s\n' "$2" | "$ROOT/scripts/py" "$ROOT/scripts/guard-import-closure.py" --root "$1"
+}
+live_table=$("$PF" guards)
+expect "every guard trigger matches the import closure of the lib/ code its guard runs" \
+  0 'PASS: prompt-checks-fixtures: ' -- closure_judge "$ROOT" "$live_table"
+expect "...the checker's guards included, whose closure is check-prompts' brief-template imports" \
+  0 'PASS: routines-fixtures: ' -- closure_judge "$ROOT" "$live_table"
+# The negative controls are the live table with one pathspec taken out, so each proves the pin
+# would have refused the table as it stood before its fix.
+drop_spec() { # drop_spec <guard> <pathspec>: the live table without that pathspec in that guard's trigger
+  awk -F'\t' -v g="$1" -v s="$2" 'BEGIN { OFS = "\t" }
+    $1 == g { n = split($3, w, " "); t = ""; for (i = 1; i <= n; i++) if (w[i] != s) t = t (t == "" ? "" : " ") w[i]; $3 = t }
+    { print }' <<<"$live_table"
+}
+t1444=$(drop_spec prompt-checks-fixtures lib/ludics/tests/test_checkprompts_cli.py)
+if [ "$t1444" != "$live_table" ]; then
+  expect "THE #1444 TABLE: the split prompt suite's trigger without the first half it imports is refused" \
+    1 'FAIL: prompt-checks-fixtures: lib/ludics/tests/test_checkprompts_cli.py, imported by lib/ludics/tests/test_checkprompts_cli_checks.py, is not matched by its trigger' \
+    -- closure_judge "$ROOT" "$t1444"
+else
+  ko "the #1444 control removed nothing: the split prompt guard's trigger no longer names test_checkprompts_cli.py as this file expects"
+fi
+t1540=$(drop_spec routines-fixtures 'lib/ludics/fleetworker/*')
+if [ "$t1540" != "$live_table" ]; then
+  expect "THE #1540 TABLE: a checker trigger without the wave modules the brief-template check imports is refused" \
+    1 'FAIL: routines-fixtures: lib/ludics/fleetworker/wavebrief.py, imported by lib/ludics/checkprompts/brieftemplate.py, is not matched by its trigger' \
+    -- closure_judge "$ROOT" "$t1540"
+else
+  ko "the #1540 control removed nothing: the routines guard's trigger no longer names lib/ludics/fleetworker/* as this file expects"
+fi
+# A trigger that keeps every checker module but the entry point check-prompts.sh runs: no module
+# imports __main__.py, so only the shim's `-m` word makes it a root (local review). The exclusion
+# is a pathspec of the row itself, so the rest of the package stays matched by the same glob.
+t_main=$(awk -F'\t' 'BEGIN { OFS = "\t" } $1 == "routines-fixtures" { $3 = $3 " :(exclude)lib/ludics/checkprompts/__main__.py" } { print }' <<<"$live_table")
+main_out=$(closure_judge "$ROOT" "$t_main" 2>&1)
+main_rc=$?
+main_fails=$(grep '^FAIL: routines-fixtures: ' <<<"$main_out")
+[ "$main_rc" -eq 1 ] && [ "$main_fails" = 'FAIL: routines-fixtures: lib/ludics/checkprompts/__main__.py, run by scripts/check-prompts.sh as -m ludics.checkprompts, is not matched by its trigger' ] \
+  && ok "...and so is one that matches every checker module but the entry point check-prompts.sh runs, that one alone" \
+  || ko "a trigger without the checker's entry point was not refused for exactly that file (rc=$main_rc) -- $main_out"
+# The grammar, on a scratch package. Each case's trigger names exactly the files it means to
+# cover, and expect_all reads the whole verdict, so an extra or a missing line fails the case.
+expect_all() { # expect_all <label> <rc> <whole output> -- <command...>
+  local label="$1" want_rc="$2" want="$3" out rc
+  shift 3
+  [ "$1" = -- ] && shift
+  out=$("$@" 2>&1)
+  rc=$?
+  if [ "$rc" -eq "$want_rc" ] && [ "$out" = "$want" ]; then
+    ok "$label"
+  else
+    ko "$label (rc=$rc want $want_rc; want exactly /$want/) -- $out"
+  fi
+}
+C="$TMP/closure"
+L="$C/lib/ludics"
+mkdir -p "$L/tests" "$L/pkg" "$L/tool"
+: >"$L/__init__.py"
+: >"$L/tests/__init__.py"
+: >"$L/pkg/__init__.py"
+printf 'X = 1\n' >"$L/pkg/c.py"
+printf 'from ludics.pkg import c\n' >"$L/pkg/__main__.py"
+printf 'import os\n\n\ndef helper() -> None:\n    from . import b\n' >"$L/tests/test_a.py"
+printf 'from ludics.pkg import c\n' >"$L/tests/b.py"
+printf 'from ludics.tests import bom, latin\n' >"$L/tests/test_enc.py"
+printf '\357\273\277X = 1\n' >"$L/tests/bom.py"
+printf '# -*- coding: latin-1 -*-\nX = "\351"\n' >"$L/tests/latin.py"
+printf 'X = 1\n' >"$L/tool.py"
+printf 'X = 1\n' >"$L/tool/__main__.py"
+printf '#!/usr/bin/env bash\nexec scripts/py -m ludics.pkg "$@"\n' >"$C/run.sh"
+printf '#!/usr/bin/env bash\nexec scripts/py -m ludics.tests "$@"\n' >"$C/run-tests.sh"
+printf '#!/usr/bin/env bash\nexec scripts/py -m ludics.tool "$@"\n' >"$C/tool.sh"
+INITS='lib/ludics/__init__.py lib/ludics/tests/__init__.py'
+row() { printf '%s\t%s\t%s' "$1" "$2" "$3"; }
+if git -C "$C" init -q >/dev/null 2>&1 && git -C "$C" add -A; then
+  expect_all "a planted function-local relative import the trigger does not match is refused, with what it brings in" 1 \
+"FAIL: g: lib/ludics/pkg/__init__.py, imported by lib/ludics/tests/b.py, is not matched by its trigger
+FAIL: g: lib/ludics/pkg/c.py, imported by lib/ludics/tests/b.py, is not matched by its trigger
+FAIL: g: lib/ludics/tests/b.py, imported by lib/ludics/tests/test_a.py, is not matched by its trigger" \
+    -- closure_judge "$C" "$(row g lib/ludics/tests/test_a.py "$INITS lib/ludics/tests/test_a.py")"
+  printf 'import os\n' >"$L/tests/test_a.py"
+  expect_all "...and with the import taken out, the same trigger passes" 0 \
+    'PASS: g: 3 files of its import closure, all matched by its trigger' \
+    -- closure_judge "$C" "$(row g lib/ludics/tests/test_a.py "$INITS lib/ludics/tests/test_a.py")"
+  printf 'import os\n\n\ndef helper() -> None:\n    from . import b\n' >"$L/tests/test_a.py"
+  expect_all "...and the package enclosing the guard's own module is part of the closure" 1 \
+    'FAIL: g: lib/ludics/tests/__init__.py, a package enclosing lib/ludics/tests/test_a.py, is not matched by its trigger' \
+    -- closure_judge "$C" "$(row g lib/ludics/tests/test_a.py 'lib/ludics/__init__.py lib/ludics/tests/test_a.py lib/ludics/tests/b.py lib/ludics/pkg/__init__.py lib/ludics/pkg/c.py')"
+  expect_all "a guard of no file trigger is left unjudged, as preflight leaves it to --guards all" 0 \
+    'PASS: g: 6 files of its import closure, all matched by its trigger' \
+    -- closure_judge "$C" "$(row g lib/ludics/tests/test_a.py "$INITS lib/ludics/tests/test_a.py lib/ludics/tests/b.py lib/ludics/pkg/__init__.py lib/ludics/pkg/c.py")
+$(row quiet lib/ludics/pkg/c.py '')"
+  # Untracked, and named only as the command, so no other case's trigger roots it.
+  printf 'import os\n\n\nfrom ludics.pkg import *\n' >"$L/tests/test_star.py"
+  expect_all "a star import from the package is refused as unsupported, naming its line" 2 \
+    'guard-import-closure: lib/ludics/tests/test_star.py:4: `from ludics.pkg import *` is unsupported: name the imports' \
+    -- closure_judge "$C" "$(row st lib/ludics/tests/test_star.py "$INITS lib/ludics/pkg/__init__.py")"
+  rm -f "$L/tests/test_star.py"
+  expect_all "a BOM and a coding declaration are read as Python reads them" 0 \
+    'PASS: en: 5 files of its import closure, all matched by its trigger' \
+    -- closure_judge "$C" "$(row en lib/ludics/tests/test_enc.py "$INITS lib/ludics/tests/test_enc.py lib/ludics/tests/bom.py lib/ludics/tests/latin.py")"
+  expect_all "a shim the trigger names makes the module it runs as \`-m\` a root, which no import reaches" 1 \
+    'FAIL: s: lib/ludics/pkg/__main__.py, run by run.sh as -m ludics.pkg, is not matched by its trigger' \
+    -- closure_judge "$C" "$(row s run.sh 'run.sh lib/ludics/__init__.py lib/ludics/pkg/__init__.py lib/ludics/pkg/c.py')"
+  mkdir -p "$L/pkg/__main__" && printf 'data\n' >"$L/pkg/__main__/fixture.txt"
+  expect_all "...with a plain __main__/ directory beside the file, which Python does not select, read the same" 1 \
+    'FAIL: s: lib/ludics/pkg/__main__.py, run by run.sh as -m ludics.pkg, is not matched by its trigger' \
+    -- closure_judge "$C" "$(row s run.sh 'run.sh lib/ludics/__init__.py lib/ludics/pkg/__init__.py lib/ludics/pkg/c.py')"
+  : >"$L/pkg/__main__/__init__.py"
+  expect "...while a __main__/ package, which shadows the file, is refused as unsupported" \
+    2 'run.sh: -m ludics.pkg is unsupported' \
+    -- closure_judge "$C" "$(row s run.sh 'run.sh lib/ludics/__init__.py lib/ludics/pkg/__init__.py lib/ludics/pkg/c.py')"
+  rm -rf "$L/pkg/__main__"
+  expect_all "...and any other \`-m\` target, here a module beside a namespace directory, is refused as unsupported" 2 \
+    'guard-import-closure: t: tool.sh: -m ludics.tool is unsupported: the only -m form read is -m ludics.<name>, a package with an __init__.py and a __main__.py file' \
+    -- closure_judge "$C" "$(row t tool.sh 'tool.sh lib/ludics/__init__.py lib/ludics/tool/__main__.py')"
+  expect "...and a package with no __main__.py, which Python cannot run, is a refusal" \
+    2 'run-tests.sh: -m ludics.tests is unsupported' \
+    -- closure_judge "$C" "$(row r run-tests.sh 'run-tests.sh')"
+  printf 'def scratch(:\n' >"$L/tool/scratch.py"
+  expect "an untracked module the trigger matches is no root, as preflight's scope holds no untracked file" \
+    0 'PASS: all: ' -- closure_judge "$C" "$(row all lib/ludics/tests/test_a.py 'lib/*')"
+  rm -f "$L/tool/scratch.py"
+  printf 'def broken(:\n' >"$L/pkg/c.py"
+  expect "a file of the closure that does not parse is a refusal, not a pass" \
+    2 'lib/ludics/pkg/c.py: cannot be read as Python' \
+    -- closure_judge "$C" "$(row g lib/ludics/tests/test_a.py "$INITS lib/ludics/tests/*")"
+  expect "...and so is a table line that is not three fields" \
+    2 'is not name<TAB>command<TAB>trigger' -- closure_judge "$C" 'g lib/ludics/tests/test_a.py'
+else
+  ko "could not build the import-pin scratch package: its grammar cases would prove nothing"
+fi
+
 if gtree guards_scope; then
   printf '# new\n' >"$T/ship-pr/notes.md"
   expect "an untracked Markdown file is not a change the push carries, so it triggers nothing" \

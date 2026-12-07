@@ -85,6 +85,7 @@ from ludics.fleetworker.identity import die
 from ludics.fleetworker.transport import (
     BG_RUN_TAG,
     PAYLOAD_ON_FD,
+    BoxRefused,
     bg_run_path,
     carried_bg_run,
     err,
@@ -309,7 +310,10 @@ def brief_text(cfg: Config, keys: dict[str, str], fields: dict[str, str]) -> tup
         return None, f"the row's brief_host is invalid, so {keys['brief']} is read nowhere"
     host = keys.get("brief_host") or fleet_name(cfg, "local")
     where = f"on {host}" if "brief_host" in keys else "on this box (the row names no brief_host)"
-    done = run_on(cfg, host, prelude(cfg, host) + READ_BRIEF, [keys["brief"]], capture=True)
+    try:
+        done = run_on(cfg, host, prelude(cfg, host) + READ_BRIEF, [keys["brief"]], capture=True)
+    except BoxRefused as refused:  # each section says its own refusal, and the report goes on
+        return None, refused.message
     if done.unreachable:
         return None, f"{host} did not answer for the brief {keys['brief']}"
     if done.rc != 0:
@@ -321,7 +325,10 @@ def worktree_lines(cfg: Config, keys: dict[str, str]) -> list[str]:
     if "worktree" not in keys or "agent_host" not in keys:
         return ["- not read: the row lacks a valid worktree or agent_host"]
     host, wt = keys["agent_host"], keys["worktree"]
-    done = run_on(cfg, host, prelude(cfg, host) + WORKTREE, [wt], capture=True)
+    try:
+        done = run_on(cfg, host, prelude(cfg, host) + WORKTREE, [wt], capture=True)
+    except BoxRefused as refused:
+        return [f"- not read: {refused.message}"]
     if done.unreachable:
         return [f"- {host} did not answer"]
     facts = dict(line.split("=", 1) for line in done.out.splitlines() if "=" in line)
@@ -458,7 +465,10 @@ def run_lines(cfg: Config, keys: dict[str, str]) -> list[str]:
         carried = carried_bg_run(bg)
     except OSError as exc:
         return [f"- not read: the coordinator's {bg} could not be read ({exc.strerror})"]
-    done = run_on(cfg, host, prelude(cfg, host) + RUNS_HEAD + carried + RUNS_TAIL, [keys["runs"]], capture=True)
+    try:
+        done = run_on(cfg, host, prelude(cfg, host) + RUNS_HEAD + carried + RUNS_TAIL, [keys["runs"]], capture=True)
+    except BoxRefused as refused:
+        return [f"- not read: {refused.message}"]
     if done.unreachable:
         return [f"- {host} did not answer"]
     rows = [line.split("\t", 2) for line in done.out.splitlines() if "\t" in line]

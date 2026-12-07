@@ -599,6 +599,20 @@ class Near(unittest.TestCase):
             with self.subTest(box=box, path=path):
                 self.assertEqual(farsideclose.judge(self.cfg, box, path), (named, ""))
 
+    def test_a_word_the_transport_or_the_cleanup_roster_refuses_is_kept_and_the_next_word_still_planned(self) -> None:
+        # ludics#1528: the transport's validator (a roster entry ssh would read as an option), then the
+        # cleanup's own roster/local rule: an anchor or lab host the transport admits by an alias is
+        # no cleanup target. Each is held here, so close_on_box never sees it.
+        self.cfg = load_config("/x/issue-wave/scripts/fleet-worker.sh",
+                               {"HOME": "/h", "FLEET_BOXES": "rog mac -bad", "FLEET_LOCAL_BOX": "mac",
+                                "FLEET_ANCHOR": "anchor-alias", "FLEET_LAB_HOST": "lab-alias", "FLEET_COORDINATOR": "c"},
+                               host="mac")
+        held = self.held([self.row(placed=[("-bad", "/wt/a"), ("anchor-alias", "/wt/b"), ("lab-alias", "/wt/c"), ("rog", "/wt/d")])])
+        self.assertIn("-bad is no box of this fleet (FLEET_BOXES:", held[0])
+        for why in held[1:3]:
+            self.assertIn("is no box of this fleet (a cleanup reaches FLEET_BOXES or this box only)", why)
+        self.assertEqual(held[3:], [""])
+
     def test_a_live_row_or_a_state_that_is_no_done_word_keeps_its_words(self) -> None:
         for state in ("reviewing", "launched", "whatever", ""):
             with self.subTest(state=state):

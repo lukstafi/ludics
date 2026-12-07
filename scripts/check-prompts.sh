@@ -9,6 +9,7 @@
 #
 # Usage: check-prompts.sh [root]   (root defaults to this checkout; exit 0 all pass, 1 otherwise)
 #        check-prompts.sh --one <dir>   (frontmatter only, for an installed task's directory)
+#        check-prompts.sh --ceilings [root]   (prints scripts/prompt-word-ceilings.txt at today's sizes)
 #
 # Ported to Python (ludics-lite#403): the checks live in lib/ludics/checkprompts/, whose modules
 # each state what they read and where their reading stops. This file is the entry point the skills,

@@ -2,8 +2,11 @@
 the registry pin a fleet-worker.sh started there checks (config.pin_refusal), and a shipped program's
 payload on its fd 3 (ludics-lite#636)."""
 
+import contextlib
+import io
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -14,9 +17,21 @@ from unittest import mock
 
 from ludics.fleetworker import board, boardstore, execution, leg, registry, tiprun
 from ludics.fleetworker.config import REGISTRY_PIN, Config, load_config, pin_refusal, registry_pin
-from ludics.fleetworker.transport import FORWARDED, PAYLOAD_ON_FD, Done, forwarded, prelude, run_on
+from ludics.fleetworker import transport
+from ludics.fleetworker.transport import (
+    FORWARDED,
+    PAYLOAD_ON_FD,
+    BoxRefused,
+    Done,
+    far_argv,
+    forwarded,
+    prelude,
+    put_file,
+    run_on,
+)
 
 SCRIPT = "/repo/issue-wave/scripts/fleet-worker.sh"
+BG_RUN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "issue-wave", "scripts", "bg-run.sh")
 # A box's own ~/.config/fleet/env.sh, every forwarded knob set to something else.
 BOX_ENV = {
     "FLEET_BOXES": "elsewhere",
@@ -287,6 +302,151 @@ class Pin(unittest.TestCase):
         for pin in ("", "not json", '["hub"]', '["hub", 1]', '{"a": "b"}', '["a", "b", "c"]'):
             refusal = pin_refusal(load_config(SCRIPT, {REGISTRY_PIN: pin}, host="h"))
             self.assertIn("an unreadable pin", refusal, pin)
+
+
+class BoxWord(unittest.TestCase):
+    """ludics#1528: the transport's one box-word check (a fail-closed allowlist: local, this box's own
+    name, a FLEET_BOXES word, the anchor, the lab host), and ssh's own refusal before connecting left
+    unclassified: the same result as a box that does not answer, ssh's message passed through (the
+    decision on ludics#1528). Every refusal has its control beside it."""
+
+    # ssh -o K=V... HOST CMD, as ssh answers each of these hosts: `far` runs CMD here; `unnamed` and
+    # `bad` are ssh's own refusals; `tempdns` is a resolver that may yet answer; any other host never
+    # answers. `nested` runs CMD, then ends 255 after a line that is not ssh's refusal.
+    FAKE_SSH = """#!/bin/sh
+while [ "$1" = -o ]; do shift 2; done
+host=$1; shift
+case $host in
+  far) exec sh -c "$*" ;;
+  unnamed) echo "ssh: Could not resolve hostname $host: nodename nor servname provided, or not known" >&2; exit 255 ;;
+  bad) printf 'hostname contains invalid characters\r\n' >&2; exit 255 ;;
+  tempdns) echo "ssh: Could not resolve hostname $host: Temporary failure in name resolution" >&2; exit 255 ;;
+  nested) sh -c "$*"; echo "far side: done" >&2; exit 255 ;;
+  *) echo "ssh: connect to host $host port 22: Operation timed out" >&2; exit 255 ;;
+esac
+"""
+
+    def setUp(self) -> None:
+        self.root = os.path.realpath(tempfile.mkdtemp(prefix="ludics-boxword-test."))
+        self.addCleanup(shutil.rmtree, self.root, True)
+        ssh = os.path.join(self.root, "ssh")
+        with open(ssh, "w") as f:
+            f.write(self.FAKE_SSH)
+        os.chmod(ssh, 0o755)
+        patcher = mock.patch.object(transport, "_ssh", return_value=ssh)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.cfg = coordinator(FLEET_BOXES="hub far asleep unnamed bad tempdns nested",
+                               FLEET_ANCHOR="anchor-alias", FLEET_LAB_HOST="lab-alias")
+
+    def far(self, box: str, script: str = "echo ran\n") -> tuple[Done, str]:
+        """run_on with fd 2 caught: the Done, and what reached our stderr."""
+        caught = os.path.join(self.root, "stderr")
+        saved = os.dup(2)
+        try:
+            with open(caught, "wb") as f:
+                os.dup2(f.fileno(), 2)
+            done = run_on(self.cfg, box, script, [], capture=True)
+        finally:
+            os.dup2(saved, 2)
+            os.close(saved)
+        with open(caught, encoding="utf-8") as f:
+            return done, f.read()
+
+    def test_a_word_off_the_allowlist_is_refused_by_name_and_nothing_starts(self) -> None:
+        for word, hint in (("fra", False), ("far --codex", True), ("-oProxyCommand=x", False), ("", False)):
+            with self.subTest(word=word), mock.patch.object(transport, "run") as ran, \
+                    mock.patch.object(transport.subprocess, "Popen") as started:
+                with self.assertRaises(BoxRefused) as refused:
+                    run_on(self.cfg, word, "echo ran\n", [])
+                self.assertEqual(refused.exception.rc, 2)
+                self.assertIn(f"{shlex.quote(word)} is no box of this fleet (FLEET_BOXES: hub far", refused.exception.message)
+                self.assertIn("anchor anchor-alias; lab host lab-alias", refused.exception.message)
+                self.assertEqual("a box and its options go as separate words" in refused.exception.message, hint)
+                with self.assertRaises(BoxRefused):
+                    far_argv(self.cfg, word, [])
+                with self.assertRaises(BoxRefused):
+                    put_file(self.cfg, word, __file__, "$HOME/x")
+                ran.assert_not_called()
+                started.assert_not_called()
+
+    def test_the_allowlist_reaches_local_its_own_name_the_roster_the_anchor_and_the_lab_host(self) -> None:
+        self.assertEqual(far_argv(self.cfg, "local", ["a"])[1:], ["-s", "--", "a"])
+        self.assertEqual(far_argv(self.cfg, "hub", ["a"])[1:], ["-s", "--", "a"])
+        for box in ("far", "asleep", "anchor-alias", "lab-alias"):
+            with self.subTest(box=box):
+                self.assertEqual(far_argv(self.cfg, box, ["a b"])[-2:], [box, "bash -s -- 'a b'"])
+
+    def test_an_option_shaped_word_is_refused_even_where_the_configuration_names_it(self) -> None:
+        cfg = coordinator(FLEET_BOXES="hub far -oProxyCommand=x", FLEET_ANCHOR="-oAnchor=x", FLEET_LAB_HOST="-oLab=x")
+        for word in ("-oProxyCommand=x", "-oAnchor=x", "-oLab=x"):
+            with self.subTest(word=word), self.assertRaises(BoxRefused):
+                far_argv(cfg, word, [])
+        self.assertEqual(far_argv(cfg, "far", [])[-2], "far")
+
+    def test_a_refresh_refuses_a_word_on_its_line_and_a_recognised_ssh_refusal_stays_unreachable(self) -> None:
+        # The decision on ludics#1528: a recognised refusal is information only; the verdict stays
+        # UNREACHABLE (exit 4). A word off the allowlist is the box-word refusal, on the box's line.
+        from ludics.fleetworker import preflight
+
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(preflight.refresh_box(self.cfg, "unnamed"), 4)
+            self.assertEqual(preflight.refresh_box(self.cfg, "fra"), 1)
+        self.assertEqual(out.getvalue().splitlines(), [
+            "REFRESH UNREACHABLE unnamed: its skills checkout was not checked",
+            f"REFRESH REFUSED fra: {transport.box_refusal(self.cfg, 'fra')}",
+        ])
+
+    def test_a_name_ssh_refuses_is_the_same_result_as_no_answer_with_sshs_own_message_passed_through(self) -> None:
+        # The decision on ludics#1528: no classification here. ssh's stderr reaches ours untouched.
+        asleep, _ = self.far("asleep")
+        for box, line in (("unnamed", "ssh: Could not resolve hostname unnamed: nodename nor servname provided, or not known"),
+                          ("bad", "hostname contains invalid characters")):
+            with self.subTest(box=box):
+                done, err = self.far(box)
+                self.assertEqual(done, asleep)
+                self.assertEqual((done.rc, done.unreachable), (255, True))
+                self.assertEqual(err.replace("\r", ""), line + "\n")
+
+    def test_a_box_that_does_not_answer_is_unreachable_and_its_stderr_still_passes(self) -> None:
+        for box, line in (("asleep", "ssh: connect to host asleep port 22: Operation timed out\n"),
+                          ("tempdns", "ssh: Could not resolve hostname tempdns: Temporary failure in name resolution\n")):
+            with self.subTest(box=box):
+                done, err = self.far(box)
+                self.assertEqual((done.rc, done.unreachable, err), (255, True, line))
+        done, err = self.far("nested", "echo out; echo far-said >&2\n")
+        self.assertEqual((done.rc, done.out, err), (255, "out\n", "far-said\nfar side: done\n"))
+        done, err = self.far("far", "echo out; echo far-said >&2; exit 3\n")
+        self.assertEqual((done.rc, done.out, err), (3, "out\n", "far-said\n"))
+
+    def test_put_file_refuses_the_box_before_it_opens_the_source(self) -> None:
+        missing = os.path.join(self.root, "no-such-source")
+        with self.assertRaises(BoxRefused):
+            put_file(self.cfg, "fra", missing, "$HOME/x")
+        with mock.patch("builtins.open") as opened, self.assertRaises(BoxRefused):
+            put_file(self.cfg, "fra", __file__, "$HOME/x")
+        opened.assert_not_called()
+
+    def test_board_takeover_says_each_sections_refusal_and_reads_the_next_host(self) -> None:
+        from ludics.fleetworker import takeover
+
+        # A word off the allowlist is that section's refusal; a recognised ssh refusal keeps the
+        # section's no-answer line (information only, the decision on ludics#1528); the next host is read.
+        for host, said in (("unnamed", "- unnamed did not answer"), ("fra", "- not read: fra is no box of this fleet")):
+            with self.subTest(host=host):
+                lines = takeover.worktree_lines(self.cfg, {"worktree": "/nowhere/wt", "agent_host": host})
+                self.assertTrue(lines[0].startswith(said), lines)
+                with mock.patch.object(takeover, "bg_run_path", return_value=BG_RUN):
+                    lines = takeover.run_lines(self.cfg, {"runs": "/nowhere/runs", "agent_host": host})
+                self.assertTrue(lines[0].startswith(said), lines)
+                text, why = takeover.brief_text(self.cfg, {"brief": "/nowhere/brief.md", "brief_host": host}, {"brief_host": host})
+                self.assertIsNone(text)
+                self.assertIn("did not answer" if host == "unnamed" else "is no box of this fleet", why)
+        lines = takeover.worktree_lines(self.cfg, {"worktree": "/nowhere/wt", "agent_host": "far"})
+        self.assertFalse(lines[0].startswith("- not read"), lines)
+        self.assertNotIn("did not answer", lines[0])
+
 
 
 class ShippedPayload(unittest.TestCase):
