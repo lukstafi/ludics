@@ -323,6 +323,12 @@ class Sites(unittest.TestCase):
             ("ps -A | cat 2>&1</dev/null\n", False), ("ps -A | cat 2&>/dev/null\n", False),
             ("ps -A | cat &>/dev/null\n", False), ("ps -A | cat 2>&1\n", True),
             ("ps -A 2>/dev/null | cat >&2\n", True), ("x=$(ps -A 2>/dev/null | tr -d ' ')\n", True),
+            # Codex round 14 at ca036d8f: a # inside ${...} opens no comment; an unquoted ~ expands;
+            # a heredoc opener on a continued command line is not established.
+            (": ${x:- #}; ps -A | head -1\n", False), (": ${x:-y}; ps -A | tr a b\n", True),
+            ("HOME=--help; ps -A | tr ~ a\n", False), ("ps -A | sed -e ~\n", False), ("ps -A | tr '~' a\n", True),
+            ("source /dev/stdin <<'Q' \\\n<<EOF\nq\nQ\nps -A | awk '$rule'\nEOF\n", False),
+            ("source /dev/stdin <<'Q'\nps -A | awk '$1 == 1'\nQ\n", True),
             # Third confirm at 31bfde21: a token the reader cannot consume refuses at once, so it
             # cannot hide the | after it and turn the ps word into "no site".
             ("ps -A 2>'ps;err' | awk '{exit}'\n", False), ("ps -A 2>ps\\;err | awk '{exit}'\n", False),

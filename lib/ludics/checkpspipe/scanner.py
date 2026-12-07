@@ -15,7 +15,7 @@ SITE, and it is refused unless ALL of these hold:
   - The whole pipeline is literal: from ``ps`` to the end of its last stage there is no ``$`` and
     no backquote outside single quotes (escaped or not: single-quoted text is the only literal
     ``$``, awk's ``$1``), no ``<(`` or ``>(``, no non-ASCII character, and no unquoted ``*``,
-    ``?``, ``[`` or ``{`` (a pathname or brace pattern), and no backslash-newline anywhere, quoted
+    ``?``, ``[``, ``{`` or ``~`` (a pathname, brace or tilde pattern), and no backslash-newline anywhere, quoted
     or not (no joining is modelled).
   - Every redirect in the pipeline, in any stage, is one whole token from the closed list
     ``2>/dev/null``, ``>/dev/null``, ``2>&1`` and ``>&2`` (read raw from its word's start to a blank, ``|``, ``;``,
@@ -53,7 +53,8 @@ SITE, and it is refused unless ALL of these hold:
   scanner cannot establish (a quote that never closes, a ``$(`` or backquote substitution after
   ``ps``, a ``|`` with no command after it). A heredoc whose delimiter cannot be established (a
   ``<<`` not followed by a plain or wholly quoted name, one on a line holding ``((``, or one on a
-  line that starts inside a quote opened earlier, the quotes read with no heredoc body skipped) makes
+  line that starts inside a quote opened earlier, the quotes read with no heredoc body skipped, or
+  one on a line that ends in, or follows one that ends in, a backslash) makes
   every later ``ps`` word in its file refused. The reviewed escape is an annotation
   ``# ps-pipe-ok: <reason>`` on the site's line or in the run of whole-line comments directly
   above it, with no quote character after it on its line and a reason of a word of two letters or
@@ -191,6 +192,11 @@ def word_context(prefix: str, heredoc: bool = False) -> tuple[bool, str]:
         elif opens_subst or ch == "(":
             stack.append("(")
             i += 1 if opens_subst else 0
+        elif ch == "$" and prefix[i + 1 : i + 2] == "{":
+            stack.append("{")  # a parameter expansion: a # in it is no comment
+            i += 1
+        elif ch == "}" and top == "{":
+            stack.pop()
         elif ch == ")" and top == "(":
             stack.pop()
         elif ch == "#" and starts:
@@ -349,7 +355,7 @@ def read_pipeline(text: str, pos: int, enclose: str) -> tuple[list[Stage], int, 
             i += 1
         else:
             add(ch)
-            if ch in "*?[{":
+            if ch in "*?[{~":
                 glob = True
             i += 1
     flush()
@@ -651,7 +657,7 @@ def judge_stage(text: str, starts: list[int], stage: Stage) -> str:
     words = stage.words
     pattern = next((w for w in words if w.glob), None)
     if pattern is not None:
-        return f"the word {pattern.text!r} is a pathname or brace pattern, which may become several words"
+        return f"the word {pattern.text!r} is a pathname, brace or tilde pattern, which the shell expands"
     k = 0
     while k < len(words) and (words[k].text in ("command", "env", "exec") or ASSIGNMENT.fullmatch(words[k].text)):
         k += 1
@@ -695,6 +701,8 @@ def heredoc_lines(raw_lines: list[str], bodies: set[int] | None = None,
                 before = line[: m.start()]
                 if quoted_starts and idx - 1 in quoted_starts:
                     return expanding, idx - 1  # its line starts inside a quote: not read
+                if line.endswith("\\") or (idx >= 2 and raw_lines[idx - 2].endswith("\\")):
+                    return expanding, idx - 1  # a command continued across lines: its redirects not read
                 if word_context(before) != (True, ""):
                     continue  # in a comment or a quote: no heredoc opens here
                 d = HEREDOC_DELIMITER.match(line, m.end())
@@ -756,6 +764,11 @@ def quoted_line_starts(raw_lines: list[str], bodies: set[int]) -> set[int]:
                     stack.append(ch)
             elif ch == "(":
                 stack.append("(")
+            elif line[i : i + 2] == "${":
+                stack.append("{")
+                i += 1
+            elif ch == "}" and top == "{":
+                stack.pop()
             elif ch == ")" and top == "(":
                 stack.pop()
             elif ch == "#" and starts:
