@@ -56,7 +56,8 @@ SITE, and it is refused unless ALL of these hold:
   or may not be a comment), one on a line holding ``((``, or one on a
   line that starts inside a quote opened earlier, the quotes read with no heredoc body skipped, or
   one on a line that ends in, or follows one that ends in, a backslash; or an expanding heredoc
-  whose body line ends in a backslash, which the shell joins to the next) makes
+  whose body line ends in a backslash, which the shell joins to the next; one in an unknown quote
+  context; or a ``<<`` inside any heredoc's body, a nested boundary not read) makes
   every later ``ps`` word in its file refused. The reviewed escape is an annotation
   ``# ps-pipe-ok: <reason>`` on the site's line or in the run of whole-line comments directly
   above it, with no quote character after it on its line and a reason of a word of two letters or
@@ -729,7 +730,10 @@ def heredoc_lines(raw_lines: list[str], bodies: set[int] | None = None,
                     # Perhaps in a trailing comment, perhaps not (``$'\\' #'``): either reading
                     # could hide a real opener, so the heredoc is not established.
                     return expanding, idx - 1
-                if word_context(before) != (True, ""):
+                context = word_context(before)[1]
+                if context == "?":
+                    return expanding, idx - 1  # an unknown quote context: the opener not read
+                if context:
                     continue  # in a quote: no heredoc opens here
                 d = HEREDOC_DELIMITER.match(line, m.end())
                 if d is None or "((" in before:
@@ -746,6 +750,8 @@ def heredoc_lines(raw_lines: list[str], bodies: set[int] | None = None,
                     break
                 if expands and body.endswith("\\"):
                     return expanding, idx - 1  # the shell joins this line to the next: the delimiter not read
+                if HEREDOC_AT.search(body):
+                    return expanding, idx - 1  # a heredoc inside a heredoc's body: its boundary not read
                 bodies.add(idx - 1)
                 if expands:
                     expanding.add(idx - 1)

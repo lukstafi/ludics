@@ -330,6 +330,11 @@ class Sites(unittest.TestCase):
             ("HOME=--help; ps -A | tr ~ a\n", False), ("ps -A | sed -e ~\n", False), ("ps -A | tr '~' a\n", True),
             ("source /dev/stdin <<'Q' \\\n<<EOF\nq\nQ\nps -A | awk '$rule'\nEOF\n", False),
             ("source /dev/stdin <<'Q'\nps -A | awk '$1 == 1'\nQ\n", True),
+            # Codex round 21 at c1bdc1b1: an opener in an unknown quote context; a heredoc inside a
+            # heredoc's body.
+            (": \"${x:-y}\"; source /dev/stdin <<EOF\nps -A | awk '$rule'\nEOF\n", False),
+            ("bash -o pipefail <<'OUTER'\nsource /dev/stdin <<INNER\nps -A | awk '$rule'\nINNER\nOUTER\n", False),
+            ("bash -o pipefail <<'OUTER'\nps -A | awk '$1 == 1'\nOUTER\n", True),
             # Codex round 20 at 495e8b7d: quoting inside a quoted ${...} (every reading is tried);
             # a #-led line after an unestablished heredoc.
             ("unset x; : \"${x:-'\"'}\"; ps '-A' | head -n 1\n", False),
