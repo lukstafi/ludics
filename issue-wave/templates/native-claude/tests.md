@@ -16,6 +16,9 @@ fit?" judgment to make:
 
 `--cpu` goes before the `--` for a batch that holds no GPU; drop it for one that does.
 `--wait 1800`: several workers share the box's slots, so wait for one instead of failing.
+A batch still queued for a slot says so in its log, and names your standing leg on another box
+when no run of yours holds it: a batch that need not run on this box may then go there instead
+(`bg-run.sh stop <dir>`, then the leg at a pushed SHA).
 `--wait-window` waits out a coordinator's measurement window on the box inside the batch: keep
 re-issuing the wait. The command after `--` is exec'd, so a shell builtin goes as `sh -c '...'`.
 **Never pipe a suite**, inside that `sh -c` or anywhere: `rc=` is then the pipe's last stage, and a

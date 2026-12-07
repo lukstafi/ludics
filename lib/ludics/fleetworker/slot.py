@@ -64,6 +64,9 @@ brief:
   included. The boundary: the reservation is read once, at the batch's start, as the measurement
   check is; a batch that already held the highest slot when the reservation was taken keeps it
   until it ends, and the loop's batch is refused meanwhile.
+- THE IDLE LEG (ludics#1544, ``idleleg.py``): a batch that starts to wait for a slot says, after the
+  wait's line, each standing leg of its own worker's on another box that no run beside its own
+  bg-run.sh directory holds, as a place it could run instead; the leg box's own slots are not read.
 - THE GUARD (ludics-lite#317): a logind ``block`` inhibitor on sleep:idle, held by a HELPER beside
   the command (systemd-inhibit closes the descriptors of the process it runs, SIGTERMs it, and
   rewrites its exit status, so it must never wrap the batch), alive for as long as anything in the
@@ -303,7 +306,7 @@ from ludics.fleetworker.config import (
     in_roster,
     short_hostname,
 )
-from ludics.fleetworker import cotenants, graces, group, holders
+from ludics.fleetworker import cotenants, graces, group, holders, idleleg
 # HOLDER_READ is re-exported for the tests; ``read_holder`` is called by its name here, so a test
 # patching ``slot.read_holder`` reaches the drain.
 from ludics.fleetworker.slotrecord import HOLDER_READ as HOLDER_READ, Holder, read_holder, record_holder
@@ -887,10 +890,12 @@ def waiting_holders(directory: str, order: Sequence[int]) -> str:
 
 def take_slot(box: str, directory: str, cap: int, tokens: int, cpu: bool, wait: int, inhibitor: Guard | None,
               command: Sequence[str], bound: int | None, waiting: "WaitingRecord | None" = None,
-              release: Callable[[], None] = lambda: None, reservation: "Reservation | None" = None) -> NoReturn:
+              release: Callable[[], None] = lambda: None, reservation: "Reservation | None" = None,
+              elsewhere: Callable[[], Sequence[str]] = lambda: ()) -> NoReturn:
     """Wait up to ``wait`` seconds for a slot (a GPU token unless ``cpu``), then run the command in it;
     from the first pass that finds none free, under a WaitingRecord (``waiting``, when the window
-    wait already keeps one)."""
+    wait already keeps one), having said where else the batch could run (``elsewhere``, THE IDLE
+    LEG)."""
     # The candidate slots, in the order this batch tries them (THE GPU TOKENS).
     order: Sequence[int]
     if not tokens:
@@ -952,6 +957,8 @@ def take_slot(box: str, directory: str, cap: int, tokens: int, cpu: bool, wait: 
         if not announced:
             errline(f"{SLOT_PREFIX} {box}: waiting up to {wait}s for an execution slot; "
                     f"{waiting_holders(directory, order)}")
+            for line in elsewhere():
+                errline(line)
             announced = True
         if waiting is None:
             waiting = WaitingRecord(directory, command, "slot", "cpu" if cpu else "gpu")
@@ -1806,8 +1813,10 @@ def cmd_slot(cfg: Config, args: list[str]) -> int:
         os.makedirs(directory, exist_ok=True)
     except OSError:
         die(f"execution slot: cannot create the slot directory {directory}")
+    read = records  # the read THE IDLE LEG judges, only once the batch waits
     take_slot(box, directory, cap, tokens, cpu, parsed.wait, inhibitor_path(cfg), command, parsed.deadline, waiting,
-              lambda: release_waiter(cfg, waiter), reservation)
+              lambda: release_waiter(cfg, waiter), reservation,
+              elsewhere=lambda: idleleg.lines(box, read, os.environ, os.path.join(cfg.here, "bg-run.sh")))
 
 
 def cmd_hold(cfg: Config, args: list[str]) -> int:

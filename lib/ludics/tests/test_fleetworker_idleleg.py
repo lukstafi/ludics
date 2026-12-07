@@ -1,0 +1,204 @@
+"""ludics.fleetworker.idleleg: THE IDLE LEG (ludics#1544). A batch that starts to wait for a slot names
+its worker's standing leg on another box when no run of the worker's holds it -- and names none when
+there is no such leg, when a run holds it, or when anything it reads is outside its allowlist."""
+
+import contextlib
+import fcntl
+import io
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+from typing import Any
+from unittest import mock
+
+from ludics import cli
+from ludics.fleetworker import idleleg, slot
+from ludics.fleetworker.config import load_config
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+BG_RUN = os.path.join(ROOT, "issue-wave", "scripts", "bg-run.sh")
+LEG = "w-t1-far-iterate"
+
+
+def record(request_id: str, host: str, checkout: str, *, state: str = "running", worker: str = "w-1",
+           wave: str = "w", kind: str = "correctness", standing: bool = True, agent: str = "home") -> dict[str, Any]:
+    request: dict[str, Any] = {"wave": wave, "worker": worker, "agent_host": agent, "execution_host": host,
+                               "kind": kind}
+    if standing:
+        request["standing"] = True
+    return {"request_id": request_id, "state": state, "checkout": checkout, "request": request}
+
+
+class IdleLeg(unittest.TestCase):
+    def setUp(self) -> None:
+        self.top = os.path.realpath(tempfile.mkdtemp(prefix="ludics-idleleg."))
+        self.addCleanup(shutil.rmtree, self.top)
+        self.worktree = os.path.join(self.top, "wt")
+        self.runs = os.path.join(self.top, "runs")
+        os.makedirs(os.path.join(self.worktree, "sub"))
+        os.makedirs(os.path.join(self.runs, "run-9"))
+        self.env = {"BG_RUN_DIR": os.path.join(self.runs, "run-9")}
+
+    def records(self, **leg: Any) -> list[dict[str, Any]]:
+        return [record("w-t1-home-iterate", "home", self.worktree), record(LEG, "far", "/far/wt", **leg)]
+
+    def run_dir(self, request: str = LEG) -> str:
+        """A run directory bg-run.sh allocates beside the batch's own, naming ``request``."""
+        made = subprocess.run([BG_RUN, "new", self.runs], capture_output=True, text=True, check=False)
+        self.assertEqual(made.returncode, 0, made.stderr)
+        path = made.stdout.strip()
+        with open(os.path.join(path, "request"), "w", encoding="utf-8") as f:
+            f.write(request + "\n")
+        return path
+
+    def lines(self, records: list[dict[str, Any]], env: dict[str, str] | None = None, cwd: str = "",
+              bg_run: str = BG_RUN) -> list[str]:
+        return idleleg.lines("home", records, self.env if env is None else env, bg_run, cwd or self.worktree)
+
+    def finished(self) -> None:
+        path = self.run_dir()
+        done = subprocess.run([BG_RUN, "start", path, "--", "true"], capture_output=True, check=False)
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_an_idle_leg_is_named_as_the_place_to_run(self) -> None:
+        self.finished()  # a leg that ran and finished leaves it idle
+        self.run_dir("another-request")
+        lines = self.lines(self.records())
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn(f"EXECUTION SLOT home: your standing leg {LEG} on far runs nothing now", lines[0])
+        self.assertIn(f"under {self.runs} names it", lines[0])
+        self.assertIn("can run there instead, as an `execution leg` at a pushed SHA", lines[0])
+        self.assertIn("far's own slots are not read from here", lines[0])
+        self.assertEqual(self.lines(self.records(), cwd=os.path.join(self.worktree, "sub")), lines,
+                         "a batch in a subdirectory of the worktree is the worker's too")
+
+    def test_no_standing_leg_names_nothing(self) -> None:
+        mine = record("w-t1-home-iterate", "home", self.worktree)
+        for records, why in (
+                ([mine], "no leg at all"),
+                ([mine, record(LEG, "far", "/far/wt", standing=False)], "a non-standing record is no leg"),
+                ([mine, record(LEG, "far", "/far/wt", kind="measurement")], "a measurement is no leg"),
+                ([mine, record(LEG, "far", "/far/wt", worker="w-2")], "another worker's leg"),
+                ([mine, record(LEG, "far", "/far/wt", wave="v")], "another wave's leg"),
+                ([mine, record(LEG, "far", "/far/wt", state="concluded")], "a concluded leg"),
+                ([mine, record(LEG, "far", "/far/wt", state="reserved")], "a leg never dispatched"),
+                ([mine, record(LEG, "far", "/far/wt", agent="far")], "another agent host's record"),
+                ([record("w-t1-home-iterate", "home", "/elsewhere"), record(LEG, "far", "/far/wt")],
+                 "the batch runs outside its record's checkout"),
+                ([record("w-t1-home-iterate", "home", self.worktree + "-other"), record(LEG, "far", "/far/wt")],
+                 "a sibling path sharing the prefix is not the checkout"),
+                ([record("w-t1-home-iterate", "home", "wt"), record(LEG, "far", "/far/wt")], "a relative checkout"),
+                ([record("w-t1-home-iterate", "home", "/a\0b"), record(LEG, "far", "/far/wt")], "a NUL in the checkout"),
+                ([record("w-t1-home-iterate", "home", self.worktree, agent="away"), record(LEG, "far", "/far/wt")],
+                 "this box is not the worker's agent host (a leg's own slot on its box)"),
+                ([mine, record("w-t2-home-iterate", "home", self.worktree, worker="w-2"), record(LEG, "far", "/far/wt")],
+                 "two workers claim the checkout"),
+        ):
+            with self.subTest(why=why):
+                self.assertEqual(self.lines(records), [])
+
+    def test_a_busy_leg_names_nothing(self) -> None:
+        spawned = subprocess.run([BG_RUN, "spawn", self.runs, "--", "sleep", "30"], capture_output=True, text=True,
+                                 check=False)
+        self.assertEqual(spawned.returncode, 0, spawned.stderr)
+        busy = spawned.stdout.strip()
+        self.addCleanup(subprocess.run, [BG_RUN, "stop", busy], capture_output=True, check=False)
+        with open(os.path.join(busy, "request"), "w", encoding="utf-8") as f:
+            f.write(LEG + "\n")  # as `execution leg` writes it, the run's own command
+        self.assertEqual(self.lines(self.records()), [], "a running leg is busy")
+        stopped = subprocess.run([BG_RUN, "stop", busy], capture_output=True, text=True, check=False)
+        self.assertEqual(stopped.returncode, 0, stopped.stdout + stopped.stderr)
+        self.assertEqual(len(self.lines(self.records())), 1, "once stopped, the leg is idle again")
+
+    def test_a_starting_or_unreadable_run_counts_as_busy(self) -> None:
+        starting = self.run_dir()  # no pid published: STARTING
+        self.assertEqual(self.lines(self.records()), [])
+        shutil.rmtree(starting)
+        self.finished()
+        broken = os.path.join(self.top, "bg-run.sh")
+        with open(broken, "w", encoding="utf-8") as f:
+            f.write("#!/bin/sh\necho 'something else'\nexit 0\n")
+        os.chmod(broken, 0o755)
+        self.assertEqual(self.lines(self.records(), bg_run=broken), [], "an answer that is no verdict")
+        self.assertEqual(self.lines(self.records(), bg_run=os.path.join(self.top, "missing")), [], "no bg-run.sh")
+
+    def test_a_request_file_off_the_allowlist_is_not_the_legs(self) -> None:
+        for name, content in (("hand-6", LEG), ("hand-7", LEG + "\nmore\n"), ("hand-8", " " + LEG + "\n")):
+            path = os.path.join(self.runs, name)
+            os.makedirs(path)
+            with open(os.path.join(path, "request"), "w", encoding="utf-8") as f:
+                f.write(content)
+        linked = os.path.join(self.runs, "hand-link")
+        os.makedirs(linked)
+        target = os.path.join(self.top, "request-target")
+        with open(target, "w", encoding="utf-8") as f:
+            f.write(LEG + "\n")
+        os.symlink(target, os.path.join(linked, "request"))
+        # None of them is read as the leg's run (each would read STARTING, busy), so the leg is idle.
+        self.assertEqual(len(self.lines(self.records())), 1)
+
+    def test_a_window_or_measurement_on_the_leg_box_names_nothing(self) -> None:
+        self.assertEqual(self.lines(self.records(state="suspended")), [])
+        measured = [*self.records(), record("m-1", "far", "/far/m", kind="measurement", standing=False, state="launching")]
+        self.assertEqual(self.lines(measured), [])
+        concluded = [*self.records(), record("m-1", "far", "/far/m", kind="measurement", standing=False, state="concluded")]
+        self.assertEqual(len(self.lines(concluded)), 1)
+
+    def test_without_its_run_directory_the_batch_cannot_tell(self) -> None:
+        for env in ({}, {"BG_RUN_DIR": ""}, {"BG_RUN_DIR": "runs/run-9"},
+                    {"BG_RUN_DIR": os.path.join(self.top, "missing", "run-1")}):
+            with self.subTest(env=env):
+                self.assertEqual(self.lines(self.records(), env=env), [])
+
+
+class SlotWait(unittest.TestCase):
+    """The line comes once, right after the wait's own, and only when the batch waits."""
+
+    def setUp(self) -> None:
+        self.dir = tempfile.mkdtemp(prefix="ludics-idleleg-slot.")
+        self.addCleanup(shutil.rmtree, self.dir)
+
+    def take(self, wait: int, elsewhere: mock.Mock) -> str:
+        err = io.StringIO()
+        with mock.patch.object(slot, "run_command", mock.Mock(side_effect=cli.Exit(0))), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err), self.assertRaises(cli.Exit):
+            slot.take_slot("testbox", self.dir, 1, 0, True, wait, None, ["make"], None, elsewhere=elsewhere)
+        return err.getvalue()
+
+    def test_said_after_the_wait_line_once(self) -> None:
+        descriptor = os.open(os.path.join(self.dir, "slot.1"), os.O_CREAT | os.O_RDWR, 0o644)
+        self.addCleanup(os.close, descriptor)
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        elsewhere = mock.Mock(return_value=["IDLE LEG LINE"])
+        err = self.take(2, elsewhere)
+        self.assertEqual(elsewhere.call_count, 1)
+        self.assertEqual(err.count("IDLE LEG LINE"), 1)
+        self.assertLess(err.index("waiting up to 2s for an execution slot"), err.index("IDLE LEG LINE"))
+
+    def test_not_judged_when_a_slot_is_free(self) -> None:
+        elsewhere = mock.Mock(return_value=["IDLE LEG LINE"])
+        self.assertNotIn("IDLE LEG LINE", self.take(2, elsewhere))
+        elsewhere.assert_not_called()
+
+    def test_cmd_slot_judges_its_own_registry_read(self) -> None:
+        cfg = load_config("/x/issue-wave/scripts/fleet-worker.sh",
+                          {"FLEET_LOCAL_BOX": "testbox", "FLEET_BOXES": "testbox", "FLEET_SLOT_STATE": self.dir},
+                          host="testbox")
+        read = [record("r", "testbox", "/wt")]
+        take = mock.Mock(side_effect=cli.Exit(0))
+        lines = mock.Mock(return_value=[])
+        with mock.patch.object(slot, "read_registry", return_value=read), mock.patch.object(slot, "registry_source"), \
+                mock.patch.object(slot, "take_slot", take), mock.patch.object(idleleg, "lines", lines), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(cli.Exit):
+                slot.cmd_slot(cfg, ["--cpu", "--", "make"])
+            lines.assert_not_called()  # judged only once the batch waits
+            take.call_args.kwargs["elsewhere"]()
+        self.assertEqual(lines.call_args.args[:2], ("testbox", read))
+        self.assertEqual(lines.call_args.args[3], "/x/issue-wave/scripts/bg-run.sh")
+
+
+if __name__ == "__main__":
+    unittest.main()
