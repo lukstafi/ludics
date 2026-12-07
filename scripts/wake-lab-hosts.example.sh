@@ -17,7 +17,8 @@
 # The box names must be the ones the script knows: rog, minix, tuf, macbook, elite -- each needs a row in the
 # endpoint map (ENDPOINT_MAP in wake-lab.sh), which holds the box's ssh aliases, so this file
 # never names one. Each function echoes the value(s) for a known box and returns 1 for anything
-# else; the first four are required, and wakes_from and boots_into, at the foot, are optional.
+# else; the first four are required, and wakes_from, boots_into and idle_sleep_after_of, at the foot,
+# are optional.
 # Sourced by a `set -u` script under bash 3.2: no associative arrays.
 
 # Every MAC of a box, Wi-Fi and Ethernet. wake() sends a magic packet to each — the Wi-Fi ones
@@ -86,4 +87,12 @@ wakes_from() { case "$1" in
 # takes no boot selection.
 boots_into() { case "$1" in
   minix) echo linux ;;
+  *) return 1 ;; esac; }
+
+# Optional, read by scripts/wake-lab-idle.sh alone: how many seconds a box must stay quiet (no
+# reservation, lock, sleep block, other user session or load) before that script puts it to sleep
+# with `wake-lab.sh sleep`. A box with no row is never put to sleep by it. rog idles at about
+# 30-37 W, the fleet's highest, so it is the one worth sleeping (measured 2026-12-07).
+idle_sleep_after_of() { case "$1" in
+  rog) echo 1800 ;;
   *) return 1 ;; esac; }

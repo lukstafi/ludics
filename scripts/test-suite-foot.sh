@@ -82,6 +82,7 @@ FLAT=(
   scripts/test-suite-foot.sh
   scripts/test-sync-routines.sh
   scripts/test-wake-lab.sh
+  scripts/test-wake-lab-idle.sh
   scripts/test-wake-lab-linux.sh
   wait-and-proceed/scripts/test-wait-for.sh
 )

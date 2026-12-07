@@ -490,6 +490,8 @@ jobs:
         run: scripts/test-wake-lab.sh
       - name: Exercise native Linux without the WSL adapter
         run: scripts/test-wake-lab-linux.sh
+      - name: Exercise the idle-sleep job
+        run: scripts/test-wake-lab-idle.sh
       - name: Exercise the Linux bootstrap's helpers
         run: python3 scripts/test-install-linux.py
       - name: Exercise the fleet ssh mesh helper

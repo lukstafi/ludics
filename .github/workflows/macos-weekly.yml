@@ -300,6 +300,9 @@ jobs:
       - name: wake-lab
         if: ${{ !cancelled() }}
         run: scripts/test-wake-lab.sh || { echo '::error title=macOS suite failed::test-wake-lab.sh'; exit 1; }
+      - name: wake-lab idle
+        if: ${{ !cancelled() }}
+        run: scripts/test-wake-lab-idle.sh || { echo '::error title=macOS suite failed::test-wake-lab-idle.sh'; exit 1; }
       - name: wake-lab linux
         if: ${{ !cancelled() }}
         run: scripts/test-wake-lab-linux.sh || { echo '::error title=macOS suite failed::test-wake-lab-linux.sh'; exit 1; }
