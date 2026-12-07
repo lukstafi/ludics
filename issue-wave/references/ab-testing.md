@@ -82,9 +82,8 @@ without guessing. `--json` prints the joined document, and `--no-github` skips t
 
 A reading of the code itself pairs PRs by area before any diff is read and takes a blind judge of
 each arm's family, since a judge of one family prefers its own (the 2026-11-20 retrospective).
-Export blinded, area-matched pairs with `fleet-worker.sh wave ab-pairs` (`waveabpairs.py`) and
-run each family's judge with `fleet-worker.sh wave ab judge` (`waveabjudge.py`), as
-[ab-judging.md](ab-judging.md) describes.
+Export blinded, area-matched pairs with `fleet-worker.sh wave ab-pairs` (`waveabpairs.py`),
+then judge them with `fleet-worker.sh wave ab judge` ([ab-judging.md](ab-judging.md)).
 
 ## The row's fields
 
