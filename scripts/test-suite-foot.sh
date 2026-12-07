@@ -3,15 +3,14 @@
 # case fails instead of passing. Each flat suite below is copied, `exit 0` planted after its EXIT
 # trap together with a PASS line, and the copy run: it must exit 1 and say why. And every tracked
 # `test-*.sh` under scripts/, */scripts/ and */hooks/ must be one this file knows: a flat suite
-# listed here, a suite that sources ship-pr/scripts/test-pr-review-lib.sh (whose runner the lib's
-# own cases hold to the same rule), or one of the three runners with cases of their own. A new
-# suite is refused until it is classified.
+# listed here, a suite that sources ship-pr/scripts/test-pr-review-lib.sh and ends in its run_tests
+# call (whose runner the lib's own cases hold to the same rule), or one of the three runners with
+# cases of their own. A new suite is refused until it is classified.
 #
-# Boundary: what it reads is the file list and, in each flat suite, the first line of the form
-# `trap '<body>' EXIT`, where it plants; the copy runs only the suite's lines above that plant. It
-# does not read where a suite sets SUITE_AT_FOOT, nor whether its cases are well written: a foot
-# set above the trap fails here, since the planted exit then reads as a pass; one set too early
-# below it is past this check.
+# Boundary: what it reads is the tracked file list, each other suite's source line and foot, and,
+# in each flat suite, the first line of the form `trap '<body>' EXIT`, where it plants; the copy
+# runs only the suite's lines above that plant. It does not read where a suite sets SUITE_AT_FOOT,
+# nor whether its cases are well written: a mark set too early in the body is past this check.
 #
 # Usage: test-suite-foot.sh   (exit 0 all pass, 1 otherwise)
 
@@ -34,6 +33,8 @@ TMP=$(CDPATH= cd "$TMP" && pwd -P) || exit 1
 # ludics#925: a 0 exit counts only from the foot. SUITE_AT_FOOT is set after the last case, so a
 # stray `exit 0` (a helper's, or a skip's) that leaves cases unrun fails here instead of passing.
 # Boundary: the shell's own exit, read in this trap; a subshell's early exit is its caller's to read.
+# Cleared first, so an exported SUITE_AT_FOOT cannot stand in for the foot.
+SUITE_AT_FOOT=""
 suite_foot() {
   [ "$1" -ne 0 ] || [ -n "${SUITE_AT_FOOT:-}" ] || {
     printf '%s\n' "FAIL: the suite exited 0 before its foot, so its cases did not all run (ludics#925)" >&2
@@ -86,17 +87,27 @@ is_one_of() {
   return 1
 }
 
+# lib_suite <file>: a suite over the pr-review library: it sources the library, and its foot is a
+# run_tests call (`-- "$@"` on the last line before `exit "$?"`), where a flat suite's is a tally.
+# The foot is what tells a library suite from a flat one whose fixture merely mentions the source.
+lib_suite() {
+  grep -Eq '^ *source "\$[A-Za-z_]+/test-pr-review-lib\.sh"$' "$1" &&
+    awk '$0 == "exit \"$?\"" { foot = prev } NF { prev = $0 } END { exit !(foot ~ /-- "\$@"$/) }' "$1"
+}
+
 # --- every tracked suite is classified ----------------------------------------------------------
+# The whole file list, matched here rather than by git pathspecs, which an exported
+# GIT_LITERAL_PATHSPECS or GIT_NOGLOB_PATHSPECS would read literally.
 tracked=()
-while IFS= read -r -d '' f; do tracked+=("$f"); done < <(
-  git -C "$ROOT" ls-files -z -- 'scripts/test-*.sh' '*/scripts/test-*.sh' '*/hooks/test-*.sh'
-)
+while IFS= read -r -d '' f; do
+  case "$f" in scripts/test-*.sh | */scripts/test-*.sh | */hooks/test-*.sh) tracked+=("$f") ;; esac
+done < <(git -C "$ROOT" ls-files -z)
 [ "${#tracked[@]}" -gt "${#FLAT[@]}" ] && ok "the checkout lists ${#tracked[@]} suites" ||
   ko "the checkout lists ${#tracked[@]} suites, fewer than the ${#FLAT[@]} flat ones named here"
 unknown=""
 for f in ${tracked[@]+"${tracked[@]}"}; do
   if is_one_of "$f" "${FLAT[@]}" || is_one_of "$f" "${OWN[@]}"; then continue; fi
-  grep -Eq '^ *source "\$[A-Za-z_]+/test-pr-review-lib\.sh"$' "$ROOT/$f" && continue
+  lib_suite "$ROOT/$f" && continue
   unknown="$unknown $(printf '%q' "$f")"
 done
 [ -z "$unknown" ] && ok "every tracked suite is a flat one named here, a pr-review library suite, or a runner of its own" ||
@@ -118,7 +129,7 @@ for f in "${FLAT[@]}"; do
     ko "$f: no \`trap '...' EXIT\` line to plant the early exit after"
     continue
   fi
-  bash "$copy" >"$TMP/$n/out" 2>&1 </dev/null
+  "$BASH" "$copy" >"$TMP/$n/out" 2>&1 </dev/null
   rc=$?
   out=$(cat "$TMP/$n/out")
   if [ "$rc" -eq 1 ] &&

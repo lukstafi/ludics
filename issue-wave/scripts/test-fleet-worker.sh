@@ -392,6 +392,23 @@ fi
 
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/fleet-worker-test.XXXXXX")
 TMP=$(cd "$TMP" && pwd -P)   # canonical: macOS mktemp answers under /var, which resolves to /private/var
+# kill-server leaves the socket file behind, so each run's own are removed by name (run_cleanup,
+# above, beside the watchdog that also calls it): never a prefix glob, since peer sessions run this
+# suite concurrently on the same box. FLEET_TMUX_SOCKET is the first of its names.
+# A 0 exit counts only from the foot (SUITE_AT_FOOT, ludics#925), in an unwatched run too: a stray
+# `exit 0` that leaves sections unrun fails instead of passing. Installed as soon as the scratch
+# tree exists, so the setup is covered. Boundary: this shell's own exit from here on; the lines
+# above run no section, and in a watched run the watchdog's foot check covers them too.
+SUITE_AT_FOOT=""
+cleanup() {
+  local rc=$?
+  run_cleanup "$$" "$TMP"
+  [ "$rc" -ne 0 ] || [ -n "$SUITE_AT_FOOT" ] || {
+    echo "FAIL: the suite exited 0 before its foot, so its sections did not all run" >&2
+    exit 1
+  }
+}
+trap cleanup EXIT
 [ -z "${TEST_FLEET_WORKER_WATCH:-}" ] || printf '%s\n' "$TMP" > "$TEST_FLEET_WORKER_WATCH/tmp"
 watch_now "the setup before the first section"
 export HOME="$TMP/home"
@@ -433,21 +450,6 @@ export FLEET_SYSTEMD_INHIBIT="fleet-test-no-systemd-inhibit" FLEET_CAFFEINATE="f
 # A scratch git identity, so worktree/commit steps work on a bare runner.
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
 
-# kill-server leaves the socket file behind, so each run's own are removed by name (run_cleanup,
-# above, beside the watchdog that also calls it): never a prefix glob, since peer sessions run this
-# suite concurrently on the same box. FLEET_TMUX_SOCKET is the first of its names.
-# A 0 exit counts only from the foot (SUITE_AT_FOOT, ludics#925), in an unwatched run too: a stray
-# `exit 0` that leaves sections unrun fails instead of passing. Boundary: this shell's own exit; a
-# subshell's early exit is its caller's to read.
-cleanup() {
-  local rc=$?
-  run_cleanup "$$" "$TMP"
-  [ "$rc" -ne 0 ] || [ -n "${SUITE_AT_FOOT:-}" ] || {
-    echo "FAIL: the suite exited 0 before its foot, so its sections did not all run" >&2
-    exit 1
-  }
-}
-trap cleanup EXIT
 
 # Copy the dispatcher beside a canned base helper: no live GitHub reads, and no
 # production bypass knob. The production helper's own suites pin its red diagnostics.
@@ -8684,20 +8686,22 @@ if grep -qxF -- "$plant" "$mir/issue-wave/scripts/test-fleet-worker.sh"; then
   [ -z "$left" ] && ok "...nor its scratch tree or the watchdog's" || ko "the stopped copy left in its TMPDIR: $left"
 else ko "could not plant the stall in the copy of the suite (setup)"; fi
 # ludics#925: a 0 exit counts only from the foot. A copy that says PASS and then leaves with
-# `exit 0` inside "usage" fails, watched (the watchdog passes the child's own failure through) or
-# not (the copy's cleanup trap); one that leaves during the setup, before that trap exists, fails
-# through the watchdog, which finds no foot mark.
-for at in 'section "usage" && {' 'watch_now "the setup before the first section"'; do
+# `exit 0` inside "usage", or during the setup, fails, watched (the watchdog passes the child's own
+# failure through) or not (the copy's cleanup trap). A watched child that leaves before that trap
+# exists fails through the watchdog, which finds no foot mark.
+for at in 'section "usage" && {' 'watch_now "the setup before the first section"' 'command -v jq >/dev/null 2>&1 || missing_tool jq'; do
   plant='echo "PASS: printed before the early exit"; exit 0'
+  case "$at" in command*) plant="[ -z \"\${TEST_FLEET_WORKER_WATCH:-}\" ] || { $plant; }" ;; esac
   PLANT="$plant" AT="$at" awk '{ print } $0 == ENVIRON["AT"] { print ENVIRON["PLANT"] }' "$HERE/test-fleet-worker.sh" \
     > "$mir/issue-wave/scripts/test-fleet-worker.sh"
   if [ "$(grep -cxF -- "$plant" "$mir/issue-wave/scripts/test-fleet-worker.sh")" = 1 ]; then
     for timeout in 600 off; do
-      [ "$timeout" = 600 ] || [ "$at" = 'section "usage" && {' ] || continue
+      case "$at" in command*) [ "$timeout" = 600 ] || continue ;; esac
       env -u TEST_FLEET_WORKER_WATCH PATH="$SUITE_PATH" TMPDIR="$wd/tmp" FLEET_WORKER_TEST_SECTION_TIMEOUT="$timeout" \
         "$BASH" "$mir/issue-wave/scripts/test-fleet-worker.sh" usage > "$wd/out" 2>&1 </dev/null; rc=$?
       out=$(cat "$wd/out")
-      who=suite; [ "$at" = 'section "usage" && {' ] || who=run
+      who=suite
+      case "$at" in command*) who=run ;; esac
       [ "$rc" -eq 1 ] && grep -qx "FAIL: the $who exited 0 before its foot, so its sections did not all run" <<<"$out" &&
         ok "an exit 0 after '$at' fails the run (timeout $timeout), exit 1" ||
         ko "an exit 0 after '$at' was not failed (timeout $timeout, rc=$rc) -- $out"
