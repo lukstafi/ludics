@@ -4,6 +4,7 @@
 import contextlib
 import fcntl
 import io
+import json
 import os
 import shlex
 import shutil
@@ -549,11 +550,18 @@ class Near(unittest.TestCase):
                                {"HOME": "/h", "FLEET_BOXES": "rog mac", "FLEET_LOCAL_BOX": "mac", "FLEET_ANCHOR": "mac",
                                 "FLEET_COORDINATOR": "c"}, host="mac")
 
-    def row(self, task: str = "t1", **fields: str) -> tuple[str, dict[str, str]]:
-        return task, {"state": "merged", "farside": "rog:/h/wts/w1", **fields}
+    def row(self, task: str = "t1", placed: list[tuple[str, str]] | None = None, **fields: str) -> dict[str, Any]:
+        """A row as the store serves it (boardstore's THE PLACEMENTS): its fields, its placements."""
+        pairs = [("rog", "/h/wts/w1")] if placed is None else placed
+        return {"task": task, "fields": {"state": "merged", **fields},
+                "placements": [{"box": box, "path": path} for box, path in pairs]}
 
-    def held(self, rows: list[tuple[str, dict[str, str]]], records: list[dict[str, Any]] | None = None) -> list[str]:
-        return [w.held for w in farsideclose.plan(self.cfg, "w", rows, [], records or [])]
+    def plan(self, rows: list[dict[str, Any]], records: list[dict[str, Any]] | None = None,
+             chosen: list[str] | None = None) -> list[farsideclose.Word]:
+        return farsideclose.plan(self.cfg, "w", farsideclose.rows_of({"tasks": rows}), chosen or [], records or [])
+
+    def held(self, rows: list[dict[str, Any]], records: list[dict[str, Any]] | None = None) -> list[str]:
+        return [w.held for w in self.plan(rows, records)]
 
     def test_observations_require_exact_identity_checkout_and_observed_object_id(self) -> None:
         sha = "a" * 40
@@ -561,7 +569,7 @@ class Near(unittest.TestCase):
         rec["observed_sha"] = sha
         row = self.row(worker="wk")
         def read(r: dict[str, Any]) -> tuple[str, ...]:
-            return farsideclose.plan(self.cfg, "w", [row], [], [r])[0].observed
+            return self.plan([row], [r])[0].observed
         self.assertEqual(read(rec), (sha,))
         for key, value in (("state", "running"), ("checkout", "/h/wts/w1/sub"),
                            ("checkout", "/h/wts/./w1"), ("observed_sha", "a" * 39),
@@ -571,18 +579,25 @@ class Near(unittest.TestCase):
         for key in ("worker", "wave", "execution_host"):
             self.assertEqual(read({**rec, "request": {**rec["request"], key: "other"}}), ())
         self.assertEqual(read({**rec, "observed_sha": None, "resolved_revision": sha}), ())
-        self.assertEqual(farsideclose.plan(self.cfg, "w", [self.row()], [], [rec])[0].observed, ())
+        self.assertEqual(self.plan([self.row()], [rec])[0].observed, ())
 
-    def test_only_a_word_of_the_grammar_reaches_a_box(self) -> None:
-        for word, why in (("nobox", "not <box>:<path>"), (":/x", "not <box>:<path>"), ("rog:", "not <box>:<path>"),
-                          ("elsewhere:/h/w", "no box of this fleet"), ("rog:relative/w", "not an absolute path"),
-                          ("rog:/", "not an absolute path"), ("rog:/h/../etc", "not an absolute path"),
-                          ("rog:/h/./w", "not an absolute path"), ("rog:~/w", "not an absolute path"),
-                          ("rog:/h//w", "not an absolute path")):
-            with self.subTest(word=word):
-                self.assertIn(why, farsideclose.parse_word(self.cfg, word)[2])
-        self.assertEqual(farsideclose.parse_word(self.cfg, "rog:/h/w:1"), ("rog", "/h/w:1", ""))
-        self.assertEqual(farsideclose.parse_word(self.cfg, "local:/h/w/"), ("mac", "/h/w/", ""))
+    def test_only_a_placement_of_the_grammar_reaches_a_box(self) -> None:
+        # WHAT IT READS: each pair whole. A blank, a ``:`` or a ``none`` in a path is a name like any
+        # other; a Windows path, a control or line-separator character (the far side's ``$(...)`` drops
+        # a trailing newline) and an unknown box are KEPT before the box is asked.
+        for box, path, why in (("elsewhere", "/h/w", "no box of this fleet"), ("none", "/h/w", "no box of this fleet"),
+                               ("rog", "relative/w", "not an absolute path"), ("rog", "/", "not an absolute path"),
+                               ("rog", "/h/../etc", "not an absolute path"), ("rog", "/h/./w", "not an absolute path"),
+                               ("rog", "~/w", "not an absolute path"), ("rog", "/h//w", "not an absolute path"),
+                               ("win", "C:/src/repo", "no box of this fleet"), ("rog", "C:/src/repo", "not an absolute path"),
+                               ("rog", "/h/w\n", "control or line-separator"), ("rog", "/h/tab\there", "control or line-separator"),
+                               ("rog", "/h/sep\u2028tail", "control or line-separator")):
+            with self.subTest(box=box, path=path):
+                self.assertIn(why, farsideclose.judge(self.cfg, box, path)[1])
+        for box, path, named in (("rog", "/h/w:1", "rog"), ("local", "/h/w/", "mac"), ("rog", "/h/team repo-worktrees/w1", "rog"),
+                                 ("rog", "/h/none", "rog")):
+            with self.subTest(box=box, path=path):
+                self.assertEqual(farsideclose.judge(self.cfg, box, path), (named, ""))
 
     def test_a_word_the_transport_or_the_cleanup_roster_refuses_is_kept_and_the_next_word_still_planned(self) -> None:
         # ludics#1528: the transport's validator (a roster entry ssh would read as an option), then the
@@ -592,7 +607,7 @@ class Near(unittest.TestCase):
                                {"HOME": "/h", "FLEET_BOXES": "rog mac -bad", "FLEET_LOCAL_BOX": "mac",
                                 "FLEET_ANCHOR": "anchor-alias", "FLEET_LAB_HOST": "lab-alias", "FLEET_COORDINATOR": "c"},
                                host="mac")
-        held = self.held([self.row(farside="-bad:/wt/a anchor-alias:/wt/b lab-alias:/wt/c rog:/wt/d")])
+        held = self.held([self.row(placed=[("-bad", "/wt/a"), ("anchor-alias", "/wt/b"), ("lab-alias", "/wt/c"), ("rog", "/wt/d")])])
         self.assertIn("-bad is no box of this fleet (FLEET_BOXES:", held[0])
         for why in held[1:3]:
             self.assertIn("is no box of this fleet (a cleanup reaches FLEET_BOXES or this box only)", why)
@@ -605,12 +620,57 @@ class Near(unittest.TestCase):
         self.assertEqual(self.held([self.row(state="merged; PR #1")]), [""])
 
     def test_a_word_a_not_done_row_also_names_is_kept(self) -> None:
-        got = self.held([self.row("t1"), self.row("t2", state="reviewing", farside="rog:/h/wts/w1 rog:/h/wts/w2")])
+        got = self.held([self.row("t1"), self.row("t2", [("rog", "/h/wts/w1"), ("rog", "/h/wts/w2")], state="reviewing")])
         self.assertEqual(got[0], "a row that is not done names it too")
-        got = self.held([self.row("t1"), self.row("t2", state="reviewing", farside="rog:/h/wts/w1/")])
+        got = self.held([self.row("t1"), self.row("t2", [("rog", "/h/wts/w1/")], state="reviewing")])
         self.assertEqual(got[0], "a row that is not done names it too")
-        got = self.held([self.row("t1", farside="local:/h/wts/w1"), self.row("t2", state="reviewing", farside="mac:/h/wts/w1")])
+        got = self.held([self.row("t1", [("local", "/h/wts/w1")]), self.row("t2", [("mac", "/h/wts/w1")], state="reviewing")])
         self.assertEqual(got[0], "a row that is not done names it too")
+        # A path with a blank is one placement: a live row naming only its first part protects nothing of it.
+        spaced = [("rog", "/h/team repo-worktrees/w1")]
+        self.assertEqual(self.held([self.row("t1", spaced), self.row("t2", [("rog", "/h/team")], state="reviewing")])[0], "")
+        self.assertEqual(self.held([self.row("t1", spaced), self.row("t2", spaced, state="reviewing")])[0],
+                         "a row that is not done names it too")
+
+    def test_a_live_row_protects_every_spelling_of_its_worktrees_and_its_own_worktree(self) -> None:
+        """The live-row gate reads what prep reads (board.row_placements: a row's agent_host with worktree,
+        and its placements) under prep's one key (board.place_key), so another spelling of one directory
+        a live row names -- a ``.``, a ``//``, a lexical ``..``, a leading ``//``, a case-only difference,
+        NFD -- keeps the merged row's worktree, under --task too, and the box is never asked."""
+        merged = self.row("t1", [("rog", "/srv/team wt")])
+        cafe = self.row("t1", [("rog", "/srv/caf\u00e9")])
+        for other, done in (
+                ({"task": "t2", "fields": {"state": "reviewing", "agent_host": "rog", "worktree": "/srv/team wt"}}, merged),
+                ({"task": "t2", "fields": {"state": "reviewing", "agent_host": "rog", "worktree": "/srv/./team wt"}}, merged),
+                (self.row("t2", [("rog", "/srv/./team wt")], state="reviewing"), merged),
+                (self.row("t2", [("rog", "/srv//team wt")], state="reviewing"), merged),
+                (self.row("t2", [("rog", "//srv/team wt")], state="reviewing"), merged),
+                (self.row("t2", [("rog", "/srv/Team WT/")], state="reviewing"), merged),
+                (self.row("t2", [("rog", "/srv/cafe\u0301")], state="reviewing"), cafe),
+                (self.row("t2", [("local", "/srv/sub/../../srv/team wt")], state="reviewing"),
+                 self.row("t1", [("mac", "/srv/team wt")]))):
+            with self.subTest(other=other):
+                self.assertIn(self.held([done, other])[0], ("a row that is not done names it too",
+                                                          "a row that is not done names a path with .. on mac, which cannot"
+                                                          " be compared lexically"))
+                rc, said, _, boxes = self.run_verb(["w", "--task", "t1"], self.board(done, other))
+                self.assertEqual((rc, boxes.call_count), (3, 0), said)
+        # A live path with a ``..`` that does not even resolve lexically to it keeps every worktree on its box,
+        # and only there.
+        dots = self.row("t2", [("rog", "/link/../elsewhere")], state="reviewing")
+        self.assertIn("names a path with .. on rog", self.held([merged, dots])[0])
+        self.assertEqual(self.held([self.row("t1", [("mac", "/srv/team wt")]), dots])[0], "")
+        # A backslash is a filename character in a POSIX path: no ``..`` component there, so nothing is held for
+        # it; in a drive-letter path it is a separator.
+        backslash = self.row("t2", [("rog", "/srv/build\\..\\cache")], state="reviewing")
+        self.assertEqual(self.held([merged, backslash])[0], "")
+        windows = self.row("t2", [("rog", "C:\\src\\..\\other")], state="reviewing")
+        self.assertIn("names a path with .. on rog", self.held([merged, windows])[0])
+        # A done row's own worktree protects nothing, and a merely similar path is no other spelling.
+        for other in (self.row("t2", [("rog", "/srv/team wt")]), self.row("t2", [("rog", "/srv/team wt2")], state="reviewing"),
+                      self.row("t2", [("mac", "/srv/team wt")], state="reviewing")):
+            with self.subTest(other=other):
+                self.assertEqual(self.held([merged, other])[0], "")
 
     def test_an_outstanding_record_keeps_it_by_each_way_it_can_refer_to_it(self) -> None:
         row = self.row(standing="s1", requests="r1", worker="wk")
@@ -621,7 +681,7 @@ class Near(unittest.TestCase):
                     record("x", worker="z", checkout="/h/other/../wts/w1")):
             with self.subTest(rec=rec):
                 self.assertIn("outstanding reservation", self.held([row], [rec])[0])
-        here = self.row(farside="local:/h/wts/w1", worker="wk")
+        here = self.row(placed=[("local", "/h/wts/w1")], worker="wk")
         for rec in (record("x", worker="z", host="mac", checkout="/h/wts/w1"), record("x", worker="z", host="local", checkout="/h/wts/w1")):
             with self.subTest(rec=rec):
                 self.assertIn("outstanding reservation", self.held([here], [rec])[0])
@@ -632,6 +692,28 @@ class Near(unittest.TestCase):
                     record("x", worker="z", checkout="/h/wts/w10"), record("x", worker="wk", wave="other")):
             with self.subTest(rec=rec):
                 self.assertEqual(self.held([row], [rec]), [""])
+
+    def test_a_row_from_before_the_placements_is_never_split_and_keeps_what_it_may_name(self) -> None:
+        """ludics#1558: an unconverted row (an old ``farside`` text, not blank or ``none``) is one KEPT entry
+        naming the repair; its own placements are kept with it; a live one keeps every placement on the board,
+        even another task's under --task; a done one that is not selected stops nothing."""
+        old = "rog:/h/team repo-worktrees/w9 rog:/h/wts/w8"
+        words = self.plan([self.row("t9", [], farside=old)])
+        self.assertEqual([(w.text, w.box, w.path) for w in words], [(f"farside={old}", "", "")])
+        self.assertIn("from before ludics#1558", words[0].held)
+        self.assertIn("replace_placements=", words[0].held)
+        mixed = self.plan([self.row("t9", [("rog", "/h/wts/w7")], farside=old)])
+        self.assertEqual([w.text for w in mixed], [f"farside={old}", "rog:/h/wts/w7"])
+        self.assertIn("also holds a farside field", mixed[1].held)
+        live = self.plan([self.row("t1"), self.row("t9", [], farside=old, state="reviewing")], chosen=["t1"])
+        self.assertEqual(len(live), 1)
+        self.assertIn("rows not done hold a farside field from before ludics#1558, which cannot be read for this gate: t9: ",
+                      live[0].held)
+        done = self.plan([self.row("t1"), self.row("t9", [], farside=old)], chosen=["t1"])
+        self.assertEqual([w.held for w in done], [""])
+        for blank in ("none", "  none ", "", " "):
+            with self.subTest(blank=blank):
+                self.assertEqual(self.held([self.row("t1"), self.row("t9", [], farside=blank, state="reviewing")]), [""])
 
     def run_verb(self, args: list[str], doc: Any, *, reg: Done | None = None, far: list[Done] | None = None,
                  gate: int = 0) -> tuple[int, str, mock.Mock, mock.Mock]:
@@ -645,11 +727,11 @@ class Near(unittest.TestCase):
             rc = farsideclose.cmd_farside_close(self.cfg, args)
         return rc, out.getvalue(), lease, boxes
 
-    def board(self, *rows: tuple[str, dict[str, str]]) -> dict[str, Any]:
-        return {"tasks": [{"task": task, "fields": fields} for task, fields in rows]}
+    def board(self, *rows: dict[str, Any]) -> dict[str, Any]:
+        return {"tasks": list(rows)}
 
     def test_the_status_says_whether_anything_stayed(self) -> None:
-        doc = self.board(self.row(farside="rog:/h/a rog:/h/b"))
+        doc = self.board(self.row(placed=[("rog", "/h/a"), ("rog", "/h/b")]))
         ok, gone, kept, trimmed = Done(0, "REMOVED\twhy\n"), Done(0, "GONE\twhy\n"), Done(0, "KEPT\twhy\n"), Done(0, "TRIMMED\twhy\n")
         self.assertEqual(self.run_verb(["w"], doc, far=[ok, gone])[0], 0)
         self.assertEqual(self.run_verb(["w"], doc, far=[ok, kept])[0], 3)
@@ -667,10 +749,84 @@ class Near(unittest.TestCase):
                 self.assertEqual(rc, 3)
                 self.assertIn("gave no verdict", said)
 
+    def test_a_row_with_unconfirmed_legs_is_kept_whole_and_no_box_is_asked(self) -> None:
+        """boardstore's UNCONFIRMED: launch could not confirm a leg's reservation, so the selected row's every
+        placement is KEPT before any box is asked, naming the reconciliation; another row goes on."""
+        row = self.row("t1", [("rog", "/h/a"), ("mac", "/h/b")])
+        row["unconfirmed"] = [{"box": "rog", "path": "/h/a"}]
+        rc, said, _, boxes = self.run_verb(["w", "--task", "t1"], self.board(row, self.row("t2", [("rog", "/h/c")])))
+        self.assertEqual((rc, boxes.call_count), (3, 0), said)
+        self.assertIn("FARSIDE KEPT unconfirmed=rog:/h/a (t1): no launch confirmed", said)
+        self.assertIn("FARSIDE KEPT rog:/h/a (t1): its row has unconfirmed legs", said)
+        self.assertIn("FARSIDE KEPT mac:/h/b (t1): its row has unconfirmed legs", said)
+        rc, said, _, boxes = self.run_verb(["w", "--task", "t2"], self.board(row, self.row("t2", [("rog", "/h/c")])),
+                                           far=[Done(0, "REMOVED\twhy\n")])
+        self.assertEqual((rc, boxes.call_count), (0, 1), said)
+
+    def test_one_recovery_hint_leaves_a_pending_cli_row_intact_wherever_it_is_reported(self) -> None:
+        """THE ONE RECOVERY HINT: every hold or unconverted row farside-close reports names the same recovery,
+        whichever task owns it. A pending CLI row (its proposed legs settled only by its launch or cancel) is
+        left intact; a settled row, and a pending native one (its prep reserved its legs), are reconciled now."""
+        intact = "leave a pending CLI row intact until its launch or cancel"
+        now = "replace_placements=[{"
+        for fields, want, absent in (({"state": "merged #7"}, now, intact),
+                                     ({"state": "pending", "transport": "cli"}, intact, now),
+                                     ({"state": "pending"}, intact, now),  # transport absent: a CLI row (boardstore.cli_row)
+                                     ({"state": "pending", "transport": "subagent"}, now, intact)):
+            with self.subTest(fields=fields):
+                words = self.plan([self.row("t9", [("rog", "/h/w9")], farside="rog:/h/w9-gpu", **fields)])
+                self.assertEqual(len(words), 2)
+                for word in words:
+                    self.assertIn(want, word.held)
+                    self.assertNotIn(absent, word.held)
+
+    def test_one_recovery_hint_before_launch_leaves_a_current_cli_preps_row_intact(self) -> None:
+        """Before launch, a current CLI prep's row: pending, its proposed leg held UNCONFIRMED."""
+        intact = "leave a pending CLI row intact until its launch or cancel"
+        now = "replace_placements=[{"
+        prepped = self.row("t9", [("rog", "/h/w9-gpu")], state="pending", transport="cli")
+        prepped["unconfirmed"] = [{"box": "rog", "path": "/h/w9-gpu"}]
+        words = self.plan([prepped])
+        self.assertEqual([w.text for w in words], ["unconfirmed=rog:/h/w9-gpu", "rog:/h/w9-gpu"])
+        for word in words:
+            self.assertIn(intact, word.held)
+            self.assertNotIn(now, word.held)
+
+    def test_one_recovery_hint_on_a_siblings_selection_names_an_old_pending_cli_rows_recovery(self) -> None:
+        """A finished sibling selected while an old pending CLI row stands: the hold names that row's recovery."""
+        intact = "leave a pending CLI row intact until its launch or cancel"
+        now = "replace_placements=[{"
+        words = self.plan([self.row("t1", [("rog", "/h/w1")]), self.row("t9", [], farside="rog:/h/w9-gpu", state="pending", transport="cli")],
+                          chosen=["t1"])
+        self.assertEqual(len(words), 1)
+        self.assertIn(f"t9: {intact}", words[0].held)
+        self.assertNotIn(now, words[0].held)
+
     def test_a_board_with_no_words_is_done(self) -> None:
-        rc, said, _, boxes = self.run_verb(["w"], self.board(self.row(farside="none")))
-        self.assertEqual((rc, boxes.call_count), (0, 0))
-        self.assertIn("no far-side worktrees", said)
+        for row in (self.row(placed=[]), {"task": "t1", "fields": {"state": "merged", "farside": "none"}},
+                    {"task": "t1", "fields": {"state": "merged", "farside": " none  "}}, {"task": "t1", "fields": {"state": "merged"}}):
+            with self.subTest(row=row):
+                rc, said, _, boxes = self.run_verb(["w"], self.board(row))
+                self.assertEqual((rc, boxes.call_count), (0, 0))
+                self.assertIn("no far-side worktrees", said)
+
+    def test_a_path_with_a_blank_reaches_its_box_whole_and_an_unreadable_one_never_does(self) -> None:
+        """ludics#1558: a placement travels as one argument, whatever blank it holds; one the far side
+        could not be handed faithfully, or an unconverted row, never reaches a box."""
+        spaced = "/h/team repo-worktrees/w1"
+        rc, said, _, boxes = self.run_verb(["w"], self.board(self.row(placed=[("rog", spaced)])), far=[Done(0, "REMOVED\twhy\n")])
+        self.assertEqual((rc, boxes.call_count), (0, 1))
+        self.assertEqual((boxes.call_args.args[1], boxes.call_args.args[3][0]), ("rog", spaced))
+        self.assertIn(f"FARSIDE REMOVED 'rog:{spaced}' (t1)", said)
+        for path in ("/h/new\nline", "/h/w\n", "/h/sep\u2028tail"):
+            with self.subTest(path=path):
+                rc, said, _, boxes = self.run_verb(["w"], self.board(self.row(placed=[("rog", path)])))
+                self.assertEqual((rc, boxes.call_count), (3, 0))
+                self.assertIn(f"FARSIDE KEPT {json.dumps('rog:' + path)} (t1): a path holding a control", said)
+                self.assertEqual(said.count("\n"), 2, said)  # the verdict line and the count: no path breaks a line
+        rc, said, _, boxes = self.run_verb(["w"], self.board({"task": "t1", "fields": {"state": "merged", "farside": "rog:/h/a b"}}))
+        self.assertEqual((rc, boxes.call_count), (3, 0))
+        self.assertIn("FARSIDE KEPT 'farside=rog:/h/a b' (t1): a farside field from before ludics#1558", said)
 
     def test_a_registry_that_cannot_be_read_touches_no_box(self) -> None:
         doc = self.board(self.row())
@@ -689,7 +845,7 @@ class Near(unittest.TestCase):
         self.assertEqual(boxes.call_args.args[3][3], "1")
 
     def test_task_narrows_the_rows_and_an_unknown_one_touches_no_box(self) -> None:
-        doc = self.board(self.row("t1", farside="rog:/h/a"), self.row("t2", farside="rog:/h/b"))
+        doc = self.board(self.row("t1", [("rog", "/h/a")]), self.row("t2", [("rog", "/h/b")]))
         rc, said, _, boxes = self.run_verb(["w", "--task", "t2"], doc, far=[Done(0, "REMOVED\twhy\n")])
         self.assertEqual((rc, boxes.call_count), (0, 1))
         self.assertIn("rog:/h/b", said)

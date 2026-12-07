@@ -30,25 +30,26 @@ task's with a letter; and a --source task takes no stage, since its task id name
 BOARD read refuses a task whose worker another task's row already names (``worker=``, compared
 case-folded): two tasks of one issue need a stage each but one. It also refuses a worktree of this
 task, its host's or a leg's, that another row records (``agent_host=`` with ``worktree=``, and each
-``farside=<box>:<path>`` word): one comparison of placements, whatever the legs are named or the
-wave file says now (it may have changed between two preps; the board keeps what each made). A
-placement's key is the box's fleet name (``transport.fleet_name``: ``local`` is this box) and the
-path NFC-normalized, its leading slashes collapsed to one, ``os.path.normpath``-ed and case-folded,
-one key for recorded and proposed paths alike (``place``), so a trailing ``/``, a ``//`` root or an
-NFD spelling a writer recorded (``execution assign`` keeps a checkout as given) compares equal to
-the same directory. What prep itself proposes it spells one way: it refuses a checkout (the host's
-or a leg's) that is not canonical (``canonical``: ``os.path.normpath`` leaves it as it is, no
-leading ``//``, Unicode NFC), and a leg worktree the board cannot keep as one ``farside=`` word
-(``boardstore.placement_word``: whitespace in it). A row's worktrees are read under the writers'
-contract (``placements``: ``worktree=`` whole, ``farside=none`` no leg, each other word
-``<box>:<path>``, a Windows ``win:C:/src`` too), and only a placement on one of this task's boxes
-is read at all, so an unrelated row never stops a prep. The one refusal on the board's side is a
-placement that cannot be recovered there: the colon-less tail of a path with a blank that the prep
-before ludics#1491 split. Paths are not ``realpath``-ed (most are another box's, and a symlink there
-cannot be read here). Past the boundary: a path with a blank that the older prep split into words
-that each read as ``<box>:<path>`` (``mac:/srv/team mac:/repo-worktrees/...``) is compared as those
-words. Only a board started under that prep and continued across the upgrade can hold one, since
-this prep refuses a leg checkout with a blank; no prep manifest is read to recover it.
+of the row's structured placements, boardstore's THE PLACEMENTS): one comparison of placements,
+whatever the legs are named or the wave file says now (it may have changed between two preps; the
+board keeps what each made). A placement's key is the box's fleet name (``transport.fleet_name``:
+``local`` is this box) and the path NFC-normalized, its leading slashes collapsed to one,
+``os.path.normpath``-ed and case-folded, one key for recorded and proposed paths alike
+(``board.place_key``, shared with farside-close's live-row gate), so a trailing ``/``, a ``//``
+root, a lexical ``..``, a case-only difference or an NFD spelling a writer recorded (``execution
+assign`` keeps a checkout as given) compares equal to the same directory. What prep itself proposes it spells one
+way: it refuses a checkout (the host's or a leg's) that is not canonical (``canonical``:
+``os.path.normpath`` leaves it as it is, no leading ``//``, Unicode NFC). Each placement is read as
+its writer recorded it, a pair (a blank, a Windows ``C:/src``, anything absolute), and only one on
+this task's boxes is compared at all, so an unrelated row never stops a prep. The one refusal on the
+board's side is a row from before ludics#1558 (boardstore's ``legacy_farside``: a ``farside`` text
+that is not blank or ``none``), on any box: its worktrees cannot be read, so disjointness cannot be
+shown, and the refusal names the repair (one ``board set ... replace_placements=[...]`` from evidence).
+Paths are not ``realpath``-ed (most are another box's, and a symlink there cannot be read here).
+Prep writes its new row's placements, its legs' worktrees (``[]`` with none), through
+``board.placements_field``: a native task's as plain placements (its standing legs are reserved
+before the row is written), a CLI task's held UNCONFIRMED (boardstore's header) until its launch
+confirms each leg's reservation.
 
 THE WORKER'S KIND AND HOST (a mixed wave). ``--profile <name>`` gives the task one of the wave
 file's ``profiles`` in place of the wave's own transport and kind, and ``--host <box>`` puts a CLI
@@ -255,7 +256,8 @@ from dataclasses import dataclass, field
 from typing import Any, cast
 
 from ludics import cli, proc
-from ludics.fleetworker.boardstore import NO_BOARD_EXIT, placement_word
+from ludics.fleetworker.board import place_key, placements_field, row_placements
+from ludics.fleetworker.boardstore import NO_BOARD_EXIT, legacy_farside
 from ludics.fleetworker.config import Config, in_roster
 from ludics.fleetworker.execution import gh_timeout, listing, records_of
 from ludics.fleetworker.identity import die
@@ -435,24 +437,6 @@ def task_lock(directory: str, task: str, verb: str) -> Generator[None]:
 
 
 REASSIGNMENT_REASON_PROBLEM = "needs a nonblank single line of printable text"
-
-
-def placements(fields: dict[str, Any]) -> list[tuple[str, str, str]]:
-    """THE STAGE (the header): a row's worktrees as ``(box, path, as recorded)``, read under the writers'
-    contract: ``agent_host=`` with ``worktree=`` (whole: a blank is allowed), and each ``farside=`` word
-    ``<box>:<path>`` (``none``: no leg). A word with no ``:`` is the tail of the word before it, a path
-    with a blank an older prep split, so it is that box's with no readable path."""
-    found: list[tuple[str, str, str]] = []
-    host, worktree = str(fields.get("agent_host", "")), str(fields.get("worktree", ""))
-    if host and worktree:
-        found.append((host, worktree, f"worktree={worktree}"))
-    box = ""
-    for word in [] if str(fields.get("farside", "")).strip() == "none" else str(fields.get("farside", "")).split():
-        named, colon, path = word.partition(":")
-        if colon:
-            box = named
-        found.append((box, path if colon else "", f"farside word {word}"))
-    return found
 
 
 def canonical(path: str) -> bool:
@@ -859,17 +843,9 @@ def check_board(cfg: Config, prep: Prep) -> None:
         if not canonical(path):  # THE STAGE (the header): placements compare as spelled, so they are spelled one way
             raise Stop(1, f"WAVE PREP REFUSED {prep.task}: the {what} {shlex.quote(path)} is not in canonical form"
                           " (os.path.normpath, no leading //, Unicode NFC); spell it so in the wave file; nothing made")
-    for leg in prep.legs:  # THE STAGE (the header): a leg's worktree is one ``farside=`` word, or the board cannot keep it
-        try:
-            placement_word(leg.box, prep.leg_worktree(leg))
-        except ValueError as exc:
-            raise Stop(1, f"WAVE PREP REFUSED {prep.task}: the {leg.box} leg's worktree {shlex.quote(prep.leg_worktree(leg))}: {exc};"
-                          " nothing made") from None
 
     def place(box: str, path: str) -> tuple[str, str]:
-        """THE STAGE's one comparison key, for recorded and proposed paths alike: the fleet name, and the
-        path NFC-normalized, its leading slashes collapsed to one, ``normpath``-ed and case-folded."""
-        return fleet_name(cfg, box), os.path.normpath(re.sub(r"\A/+", "/", unicodedata.normalize("NFC", path))).casefold()
+        return place_key(cfg, box, path)  # THE STAGE's one comparison key (board.place_key)
 
     if isinstance(doc, dict):
         # THE STAGE (the header): another task's worker or worktree is this one's too.
@@ -887,13 +863,18 @@ def check_board(cfg: Config, prep: Prep) -> None:
                 raise Stop(1, f"WAVE PREP REFUSED {prep.task}: worker {prep.worker} is task {other}'s on the board of"
                               f" {prep.wave.wave}, and so would be its branch and plan directory: give this task a --stage"
                               " (wave prep --stage, a queue entry's stage); nothing made")
-            for box, path, word in placements(got):
+            if old := legacy_farside(got):
+                # boardstore's THE PLACEMENTS: an unconverted row's worktrees cannot be read, so no
+                # disjointness can be shown against it.
+                raise Stop(1, f"WAVE PREP REFUSED {prep.task}: task {other}'s row on the board of {prep.wave.wave} records its"
+                              f" far-side worktrees as farside={shlex.quote(old)}, from before ludics#1558, which no verb"
+                              " reads; record them with board set " + shlex.join([prep.wave.wave, str(cast(dict[str, Any], row).get("task"))])
+                              + " 'replace_placements=[{\"box\": ..., \"path\": ...}, ...]' from evidence (its worktree=, its prep manifest's"
+                              " legs, the registry's checkouts for its worker), then prep again; do not repair a pending CLI row:"
+                              " reconcile it after its launch or cancel, from the registry and its assignments; nothing made")
+            for box, path in row_placements(row):
                 if fleet_name(cfg, box) not in hosts:
                     continue  # another box's placement: read and compared only on its own box
-                if not path:
-                    raise Stop(1, f"WAVE PREP REFUSED {prep.task}: task {other}'s row records {shlex.quote(word)} on {box},"
-                                  " the colon-less tail of a path with a blank, so its worktree there cannot be read"
-                                  " unambiguously (a row from before ludics#1491): fix that row; nothing made")
                 if place(box, path) in mine:
                     raise Stop(1, f"WAVE PREP REFUSED {prep.task}: the worktree {shlex.quote(path)} on {box} is task {other}'s"
                                   f" on the board of {prep.wave.wave}: give this task another --stage; nothing made")
@@ -1122,8 +1103,10 @@ def board_fields(prep: Prep, brief: str) -> list[str]:
     if prep.mode != "none":
         plan = f"{prep.wave.wave}-{prep.stem}"
         fields += [f"planning={prep.mode}", f"plan_dir={os.path.join(prep.state, 'plans', plan)}"]
-    if prep.legs:
-        fields.append("farside=" + " ".join(f"{leg.box}:{prep.leg_worktree(leg)}" for leg in prep.legs))
+    # THE PLACEMENTS ([] for none). A CLI task's legs are proposals until its launch reserves them: they
+    # go in held (boardstore's UNCONFIRMED); a native task's were reserved above, before this write.
+    legs = [(leg.box, prep.leg_worktree(leg)) for leg in prep.legs]
+    fields.append(placements_field(legs, "unconfirmed_placements" if prep.cli and legs else "placements"))
     return fields
 
 

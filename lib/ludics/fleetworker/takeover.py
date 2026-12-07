@@ -22,9 +22,13 @@ outside it prints ``invalid: <value> (<why>)`` and is not used, a key the row la
   pr          the PR number, once there is one
   runs        the bg-run parent of the worker's runs, absolute (or ``~/``) on agent_host
   standing    request ids, space-separated, or ``none``    requests the same, for its other requests
-  farside     far-side worktrees, ``<box>:<path>`` words (printed, not read)
   plan_dir    a paired plan's directory (printed, not read)
   state       the row's state: a STATE WORD first, then any text (ludics#810)
+
+Beside the keys, the row's far-side worktrees, its structured ``placements`` (boardstore's THE
+PLACEMENTS, ludics#1558), are printed one ``- placement: <box> <path>`` line each (``- placements:
+none`` for none or no member), each part JSON-quoted when it is not printable text; never read. A
+row's old ``farside`` text prints with the row's other keys, unread.
 
 THE STATE WORDS, the one vocabulary of a row's state (``board set`` warns on any other first word and
 on a ``status`` key; ``board check`` reads done-ness by them). A state's first word, compared
@@ -76,7 +80,7 @@ from typing import Any, cast
 
 from ludics import bgrun, cli, proc
 from ludics.fleetworker.config import Config
-from ludics.fleetworker.boardstore import NO_BOARD_EXIT
+from ludics.fleetworker.boardstore import NO_BOARD_EXIT, placements_of
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.transport import (
     BG_RUN_TAG,
@@ -177,7 +181,6 @@ KEYS: list[tuple[str, Callable[[str], str | None]]] = [
     ("runs", _by(PATH, "an absolute path")),
     ("standing", _ids),
     ("requests", _ids),
-    ("farside", _free),
     ("plan_dir", _free),
     ("state", _state),
 ]
@@ -266,6 +269,14 @@ def row_of(doc: dict[str, Any], task: str) -> dict[str, Any] | None:
         if isinstance(row, dict) and cast(dict[str, Any], row).get("task") == task:
             return cast(dict[str, Any], row)
     return None
+
+
+def placement_lines(row: dict[str, Any]) -> list[str]:
+    """The row's placements as printed (the header): one line each, never read back."""
+    def part(text: str) -> str:
+        return text if text.isprintable() else json.dumps(text)
+    placed = placements_of(row)
+    return [f"- placement: {part(box)} {part(path)}" for box, path in placed] or ["- placements: none"]
 
 
 def checked(fields: dict[str, str]) -> tuple[dict[str, str], list[str]]:
@@ -514,6 +525,7 @@ def cmd_takeover(cfg: Config, args: list[str]) -> int:
         "",
         "### Board keys",
         *key_lines,
+        *placement_lines(row),
         "",
         f"### Worktree ({keys.get('worktree', 'missing')})",
         *worktree_lines(cfg, keys),

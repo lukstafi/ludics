@@ -31,7 +31,13 @@ as ``registry.py``'s header states it for the registry; any other word is the pa
         ``new_row`` is true, when it joins the table's end (#1114: a task typed wrong, ``2032`` for
         ``t2032``, made an empty second row each time); the refusal names the nearest task the
         board has. ``new_row`` on a task that has its row is no refusal, as ``create`` is none on
-        a board that exists.
+        a board that exists. Four pairs are reserved, each a JSON array validated whole before
+        anything is written (THE PLACEMENTS, below): ``placements`` UNIONS its pairs into the row's
+        placements; ``unconfirmed_placements`` UNIONS its pairs into the placements and into the
+        row's ``unconfirmed`` hold (a CLI task's prep, for its proposed legs);
+        ``confirmed_placements`` UNIONS its pairs into the placements and RELEASES them from the hold
+        (launch, for each leg it reserved); ``replace_placements`` REPLACES the placements, clears the
+        hold and removes the row's legacy ``farside`` field in the same write, named alone. The key ``farside`` refuses: far-side worktrees are placements now (ludics#1558).
         A write of ``planner`` or ``planner_effort`` takes the existing paired row's
         ``plan_dir`` as a guard: give the same value in the write. Changing the directory
         or setting a mode other than ``paired`` or ``paired+critique`` clears the planner fields.
@@ -118,14 +124,13 @@ as ``registry.py``'s header states it for the registry; any other word is the pa
         ``done``. Exactly one match is counted. Zero or multiple matches print
         ``BOARD TALLY NOTE ...; nothing counted`` on stdout and exit 0.
   placement {"wave", "worker", "host", "checkout"}                internal to execution assign:
-        union the host and host:checkout into exec_hosts and farside on the unique worker row,
-        under the same lease lock as set. With the lease held, no board or no matching row is a no-op
-        (assign also
-        serves work without a wave board); ambiguous worker rows refuse. Existing words retain
-        their order, duplicates and the placeholder none disappear. exec_hosts accepts commas
-        or whitespace and is written comma-separated; farside is whitespace-separated, as
-        farside-close reads it. A new host/checkout containing whitespace, or a host containing
-        a colon, refuses before either field changes: it cannot fit one cleanup word.
+        union the host into exec_hosts and the pair (host, checkout) into THE PLACEMENTS of the
+        unique worker row, in one publish under the same lease lock as set. With the lease held, no
+        board or no matching row is a no-op (assign also serves work without a wave board);
+        ambiguous worker rows refuse. exec_hosts accepts commas or whitespace and is written
+        comma-separated, its existing words in order, duplicates and the placeholder none gone. A
+        pair outside THE PLACEMENTS' shape refuses before either changes. A row's legacy
+        ``farside`` field is left as it is: this adds one checkout, it does not state the row's list.
         No row or board is created.
   forget {"wave", "task", "worker", "state"[, "expected_fields"]} internal to ``wave unprep``
         (waveunprep.py): remove the task's row, a compare-and-delete under the same lease lock as
@@ -149,6 +154,46 @@ as ``registry.py``'s header states it for the registry; any other word is the pa
         module's stamp (``%Y-%m-%dT%H:%M:%SZ``). No ``boards`` directory is no boards; a root or a
         ``boards`` that is no directory refuses. It prints one line, ``{"boards": [<document>...],
         "refused": [...]}``, the boards in name order. The payload names no wave.
+
+THE PLACEMENTS (ludics#1558). A row's far-side worktrees are its ``placements`` member, beside
+``fields``: an ordered JSON array of ``{"box": <box>, "path": <path>}`` objects, each exact pair
+once, ``[]`` a known empty set. ``placements_ok`` is the one constructor, for ``validate``, ``set``
+and ``placement`` alike. It checks shape only, a fail-closed allowlist: an object with exactly
+those two keys, the box a nonblank string, the path valid UTF-8 text that is absolute as the
+registry's checkouts are (``/``, or a drive letter and ``/`` or ``\\``). Nothing else about the text
+is judged: a blank, a tab, a newline or a ``:`` is kept as written, since each producer (prep's legs,
+launch's result, a dispatched checkout) already accepted it. Whether a path can be removed is the
+reader's question (farside-close's allowlist), and how two spellings name one directory is
+``board.place_key``'s, the one comparison prep and farside-close share. Every ordinary write
+UNIONS, so no writer can erase a pair another recorded: ``set``'s ``placements=<JSON array>`` (prep
+and launch, between which an assignment may land) and ``placement`` (assign) alike. The one
+replacement is a deliberate statement of the whole list, ``set``'s ``replace_placements=<JSON
+array>`` (``[]``: none), a coordinator's repair or correction; nothing else removes a pair.
+UNCONFIRMED, a hold that only a confirmed reservation releases: a CLI task's prep records each
+proposed leg (whose standing reservation launch takes later) as a placement AND in the row's
+``unconfirmed`` list (same shape, ``set``'s ``unconfirmed_placements=``); launch releases a leg
+(``confirmed_placements=``) only in the row write that records that leg's successful reservation.
+So any launch that did not confirm a leg -- a refused or unanswered ``execution run``, a row write
+that failed, a lost lease that skipped it, a launch never run -- leaves the hold. A native task's
+prep reserves its legs before it writes the row (it stops otherwise), so it records them as plain
+placements. A row with an ``unconfirmed`` pair needs reconciliation: farside-close keeps its every
+placement before asking any box, naming the step (the coordinator reads the registry and the
+worker's assignments, then states the row's list with ``replace_placements=``, which clears the
+hold). No placement is ever encoded in a string again: those four pairs are the one text form,
+decoded here.
+
+How rows written before ludics#1558 read: their far-side worktrees were one ``farside`` field,
+whitespace-joined ``<box>:<path>`` words, which no verb splits any more. ``legacy_farside`` is the
+one test of it: the field's text, or "" when it is absent, blank or ``none`` (whitespace around it
+aside), a presence test and never a split. A row whose ``legacy_farside`` is not "" is
+UNCONVERTED, whatever its ``placements`` holds (an assigned checkout may have joined it): its
+readers refuse, keep or note it (each names how), and its repair is one ``set`` of
+``replace_placements=[...]`` naming every worktree the row really has, from evidence (its
+``worktree``, the prep manifest's legs, the registry's checkouts for its worker), which retires the
+text. A pending CLI row (prepped by the old writer, not yet launched) is not repaired: its proposed
+legs are no one's until its launch or cancellation settles them, so it stays opaque until then and
+is reconciled after, from the registry and its assignments. Nothing else retires it: a union (prep, launch, assign) adds its pairs and leaves the text, so
+a row prepared before the change and launched after it stays unconverted until that repair.
 
 THE OWNER (ludics#1429). Several coordinators write boards at once, each under its own lease
 (``lease.py``), so a board keeps the id of the lease that last wrote it, as ``lease``. A writer from
@@ -415,6 +460,9 @@ def validate(data: Any, wave: str, path: Path) -> Doc:
                 spawns_ok(row["spawns"])
             if "tallies" in row:
                 tallies_ok(row["tallies"])
+            for member in ("placements", "unconfirmed"):
+                if member in row:
+                    placements_ok(row[member])  # THE PLACEMENTS (the header)
         log: Any = doc.get("log")
         if not isinstance(log, list):
             refuse("log must be a list")
@@ -489,12 +537,16 @@ def render(doc: Doc) -> str:
         for key in cast(dict[str, str], row["fields"]):
             if key not in columns:
                 columns.append(key)
+    # THE PLACEMENTS (the header), shown as one ``box:path`` a line: a view, never read back.
+    placed = any("placements" in row for row in tasks)
     if tasks:
-        out.append("| " + " | ".join(["task", *columns]) + " |")
-        out.append("|" + " --- |" * (len(columns) + 1))
+        out.append("| " + " | ".join(["task", *columns, *(["placements"] if placed else [])]) + " |")
+        out.append("|" + " --- |" * (len(columns) + 1 + placed))
         for row in tasks:
             fields = cast(dict[str, str], row["fields"])
             cells = [cell(row["task"]), *(cell(fields.get(key, "")) for key in columns)]
+            if placed:
+                cells.append(cell("\n".join(f"{box}:{path}" for box, path in placements_of(row))))
             out.append("| " + " | ".join(cells) + " |")
     else:
         out.append("(no tasks)")
@@ -520,11 +572,62 @@ def payload_word(word: str) -> str:
     return text
 
 
-def placement_word(host: str, checkout: str) -> str:
-    """One cleanup word; never let split() reinterpret a path's prefix as another worktree."""
-    if not host or ":" in host or any(c.isspace() for c in host + checkout):
-        refuse("host/checkout cannot fit one whitespace-separated farside word")
-    return f"{host}:{checkout}"
+# THE PLACEMENTS (the header): a path absolute as registry.py's THE CHECKOUT reads one.
+ABSOLUTE = re.compile(r"/|[A-Za-z]:[/\\]")
+PLACEMENT_KEYS = frozenset({"box", "path"})
+PLACEMENT_PAIRS = ("placements", "replace_placements", "unconfirmed_placements", "confirmed_placements")  # (the header)
+
+
+def placement_ok(box: Any, path: Any) -> tuple[str, str]:
+    """THE PLACEMENTS' shape (the header) for one pair: a nonblank box, an absolute path."""
+    box = text_ok(box, "a placement's box")
+    path = text_ok(path, "a placement's path")
+    if not box.strip():
+        refuse("a placement's box must not be blank")
+    if not ABSOLUTE.match(path):
+        refuse(f"a placement's path must be absolute (POSIX, or a drive letter): {json.dumps(path, ensure_ascii=False)}")
+    return box, path
+
+
+def placements_ok(value: Any) -> list[dict[str, str]]:
+    """THE PLACEMENTS' one constructor (the header): the array as stored, each exact pair once, in
+    first-seen order; anything but a list of ``{"box", "path"}`` objects refuses."""
+    if not isinstance(value, list):
+        refuse("placements must be a JSON array of {\"box\", \"path\"} objects")
+    out: list[dict[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    for raw in cast(list[Any], value):
+        if not isinstance(raw, dict) or set(cast(dict[Any, Any], raw)) ^ PLACEMENT_KEYS:
+            refuse("a placement must be an object with exactly box and path")
+        entry = cast(dict[str, Any], raw)
+        pair = placement_ok(entry["box"], entry["path"])
+        if pair not in seen:
+            seen.add(pair)
+            out.append({"box": pair[0], "path": pair[1]})
+    return out
+
+
+def placements_of(row: Any) -> list[tuple[str, str]]:
+    """A row's placements as (box, path) pairs, for a near-side reader of ``show --json``: none for a
+    row without the member; a member outside the shape refuses (ValueError), as ``validate`` would."""
+    if not isinstance(row, dict) or "placements" not in row:
+        return []
+    return [(entry["box"], entry["path"]) for entry in placements_ok(cast(dict[str, Any], row)["placements"])]
+
+
+def unconfirmed_of(row: Any) -> list[tuple[str, str]]:
+    """THE PLACEMENTS' UNCONFIRMED pairs of a row (the header), none without the member."""
+    if not isinstance(row, dict) or "unconfirmed" not in row:
+        return []
+    return [(entry["box"], entry["path"]) for entry in placements_ok(cast(dict[str, Any], row)["unconfirmed"])]
+
+
+def legacy_farside(fields: Any) -> str:
+    """THE PLACEMENTS' test of a row from before ludics#1558 (the header): its ``farside`` text, or ""
+    when it is absent, blank or ``none``. Never split."""
+    text = cast(dict[str, Any], fields).get("farside", "") if isinstance(fields, dict) else ""
+    text = text if isinstance(text, str) else str(text)
+    return "" if text.strip() in ("", "none") else text
 
 
 STAMP = "%Y-%m-%dT%H:%M:%SZ"
@@ -840,13 +943,14 @@ def main(argv: list[str]) -> None:
         if not rows:
             print(f"BOARD PLACEMENT NOTE {wave}: no row for worker {json.dumps(worker)}; nothing written")
             return
-        cleanup_word = placement_word(host, checkout)
         row = rows[0]
+        # THE PLACEMENTS (the header): one pair unioned in through the one constructor, a legacy
+        # ``farside`` field left as it is.
+        placed = placements_ok([*cast(list[Any], row.get("placements", [])), {"box": host, "path": checkout}])
         fields = cast(dict[str, str], row["fields"])
-        for key, value, sep in (("exec_hosts", host, ","), ("farside", cleanup_word, " ")):
-            old = fields.get(key, "")
-            words = (old.replace(",", " ") if key == "exec_hosts" else old).split()
-            fields[key] = sep.join(dict.fromkeys([*(w for w in words if w != "none"), value]))
+        words = fields.get("exec_hosts", "").replace(",", " ").split()
+        fields["exec_hosts"] = ",".join(dict.fromkeys([*(w for w in words if w != "none"), host]))
+        row["placements"] = placed
         now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         assert doc is not None
         row["updated_at"] = doc["updated_at"] = now
@@ -903,6 +1007,34 @@ def main(argv: list[str]) -> None:
             pairs = spawn_fields(payload) if action == "spawned" else fields_ok(payload.get("fields"))
             if action == "set" and any(key == "launch_id" for key, _ in pairs):
                 refuse("launch_id is recorded by board spawned, not board set")
+            named = [key for key, _ in pairs]
+            placed: list[dict[str, str]] | None = None
+            unconfirmed: list[dict[str, str]] = []
+            confirmed: list[dict[str, str]] = []
+            replacing = False
+            if action == "set":  # THE PLACEMENTS (the header): the reserved pairs, decoded and judged whole first
+                if "farside" in named:
+                    refuse("far-side worktrees are the row's placements now (ludics#1558): write"
+                           " placements=[{\"box\": <box>, \"path\": <path>}, ...] to add, or replace_placements=[...]"
+                           " to state the whole list, not farside; nothing written")
+                given = [(key, value) for key, value in pairs if key in PLACEMENT_PAIRS]
+                given_keys = [key for key, _ in given]
+                if len(set(given_keys)) < len(given_keys) or ("replace_placements" in given_keys and len(given_keys) > 1):
+                    refuse("a set names placements, unconfirmed_placements and confirmed_placements at most once each,"
+                           " and replace_placements alone; nothing written")
+                for key, value in given:
+                    try:
+                        decoded: Any = json.loads(value)
+                    except json.JSONDecodeError as exc:
+                        refuse(f"{key} is not JSON ({exc}); nothing written")
+                    if key == "unconfirmed_placements":
+                        unconfirmed = placements_ok(decoded)
+                    elif key == "confirmed_placements":
+                        confirmed = placements_ok(decoded)
+                    else:
+                        placed = placements_ok(decoded)
+                        replacing = key == "replace_placements"
+                pairs = [(k, v) for k, v in pairs if k not in PLACEMENT_PAIRS]
             tasks = cast(list[Doc], doc["tasks"])
             row: Doc | None = next((entry for entry in tasks if entry["task"] == task), None)
             if row is None:
@@ -945,6 +1077,19 @@ def main(argv: list[str]) -> None:
                         fields.pop(key, None)
             for key, value in pairs:
                 fields[key] = value
+            if placed is not None and replacing:
+                row["placements"] = placed
+                row.pop("unconfirmed", None)  # THE PLACEMENTS: the list stated whole is the reconciliation
+                fields.pop("farside", None)  # ...and retires the old text
+            elif placed is not None or unconfirmed or confirmed:
+                row["placements"] = placements_ok([*cast(list[Any], row.get("placements", [])), *(placed or []),
+                                                   *unconfirmed, *confirmed])
+            if unconfirmed or confirmed:  # THE PLACEMENTS' UNCONFIRMED hold: held, then released by a confirmation
+                held = [e for e in placements_ok([*cast(list[Any], row.get("unconfirmed", [])), *unconfirmed]) if e not in confirmed]
+                if held:
+                    row["unconfirmed"] = held
+                else:
+                    row.pop("unconfirmed", None)
             if created:
                 for key in COUNTERS:
                     fields.setdefault(key, "0")  # THE COUNTERS START AT ZERO (the header)
@@ -958,7 +1103,7 @@ def main(argv: list[str]) -> None:
                 lid_note = f" launch_id={launch_id}" if launch_id is not None else ""
                 reason = f"board spawned agent={json.dumps(fields['agent'], ensure_ascii=False)}{lid_note}"
             else:
-                said = f"BOARD SET {wave}: {json.dumps(task)} " + " ".join(key for key, _ in pairs)
+                said = f"BOARD SET {wave}: {json.dumps(task)} " + " ".join(named)
                 reason = f"state={json.dumps(fields.get('state'), ensure_ascii=False)}"
             relaunching = False
             if before is not None and "launched_at" in before and (action == "spawned" or set_relaunched(before, fields, pairs)):

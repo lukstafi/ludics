@@ -113,7 +113,7 @@ other first word and on a `status` key, and writes both. The takeover keys are `
 `brief_host` (the durable brief's absolute path and box), `repository` (`owner/name`), `issue`
 (`owner/name#N`), `worker` (the registry's `request.worker`), `pr` (the number, once opened),
 `runs` (the worker's bg-run parent), `standing` and `requests` (request ids, space-separated, or
-`none`), `farside` (`<box>:<path>` far-side worktrees), `plan_dir` and `state`. Their grammars
+`none`), `placements` (far-side worktrees: boardstore.py), `plan_dir` and `state`. Their grammars
 and the state words are `lib/ludics/fleetworker/takeover.py`'s. The writers check the lease
 themselves; check it before interventions. Re-read with `board show` before retrying a failed or
 unacknowledged `board set`, `board note` or `board log` write. For `board spawned` with
@@ -180,7 +180,7 @@ each record's own checkout), logs the close and sets the row. After a partial cl
 it reads what stands and does only what is missing, and refuses before any write on a PR not merged
 or a row that disagrees with the registry. `lib/ludics/fleetworker/closeout.py` states its recovery
 boundary. Do it before removing a local native worktree, whose HEAD `conclude` reads; for a merged
-PR whose row names `farside` worktrees, `board close` runs `farside-close <wave> --task <task>`
+PR whose row has `placements`, `board close` runs `farside-close <wave> --task <task>`
 right after setting the row and turns any refusal into a `NOTE` for close-out's `farside-close`
 sweep (`--no-pr` removes nothing and keeps the `NOTE`). Any other task sets its
 row's `state` to its done word by hand, as its hand-back is verified. Before the board is

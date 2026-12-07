@@ -865,14 +865,13 @@ preparation reads a path while wave launch additionally checks result identity.
 `execution assign` calls the board store's internal `placement`
 operation under the lease lock, including for matching `ASSIGN ALREADY` records: a union keeps
 one copy of each host/checkout across partial writes and retries. It matches the base's worker
-to an existing row and creates neither rows nor boards. The manifest and row schema are unchanged;
-`exec_hosts` stays comma-separated and `farside` uses the existing whitespace-separated words.
+to an existing row and creates neither rows nor boards. `exec_hosts` stays comma-separated; the
+far-side worktrees are the row's structured `placements` since ludics#1558 (boardstore's THE PLACEMENTS).
 Unit cases in the wave, assign and board suites pin those paths and the recovery boundary.
 The new launch/assignment regressions fail on c0f3b07f (four selected tests, ten subtest failures)
-and pass with the fix; the mapped macOS sections passed 686 assertions. Local review identified
-whitespace paths as unsafe cleanup words: both writers now reject those words before publication,
-keeping valid placements and reporting reconciliation instead of publishing a path prefix.
-The two whitespace regression cases fail against the pre-guard commit 4c0158d7 and pass with it.
+and pass with the fix; the mapped macOS sections passed 686 assertions. Whitespace paths were then
+refused as unsafe cleanup words; since ludics#1558 a placement is a structured pair that keeps any
+path whole, and every ordinary write (prep, launch, assign) is a union, so none erases another's.
 A missing board-writer identity becomes an assignment NOTE rather than aborting the
 remaining requests. Board mutations share one lease-protocol helper.
 

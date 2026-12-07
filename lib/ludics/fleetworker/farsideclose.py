@@ -4,23 +4,42 @@
 
 Thirty-two far-side worktrees of one wave kept their ``_build`` on rog, about 300 GB, until a later
 wave's runs died on a disk with 17 MB free. Local worktrees had a close-out; far-side ones had a
-sentence. This verb is that close-out: it reads the ``farside`` key of each row of the wave's board
-(``<box>:<path>`` words, native-workers.md) and judges each word by the gates a local worktree gets,
-never asked to trust that a word is safe. It is the coordinator's: it needs the lease, unless
+sentence. This verb is that close-out: it reads the structured placements of each row of the wave's
+board (``(box, path)`` pairs, boardstore's THE PLACEMENTS, ludics#1558) and judges each by the gates
+a local worktree gets, never asked to trust that a placement is safe. A placement is called a word
+below, as the board once spelled it. It is the coordinator's: it needs the lease, unless
 ``--dry-run``, which runs every gate and removes nothing (it leaves only what the gates' fetch
 brought into the object store). A HALT does not stop it: a halt launches nothing new, and this frees.
 
-WHAT IT READS, a fail-closed allowlist. The ``farside`` key of a row of this board, each word
-``<box>:<path>``, the box a fleet box and the path absolute with no ``.``, ``..`` or empty component (a
-trailing ``/`` aside; ``none`` is no word), so one worktree has one lexical spelling for the row and
-registry gates to compare, the box by its fleet name (``local`` is this box's). It takes no path from anywhere else: not a directory listing of the box, not ``git
-worktree list``, so a worktree the board does not name is never touched, and a past wave's debris is
-removed only by a coordinator who has written it on a board. A word of any other shape is reported
-KEPT. A path holding a space cannot be written as a word; the key has no quoting.
+WHAT IT READS, a fail-closed allowlist. The ``placements`` of a row of this board, each pair taken
+whole (no string is split): the box a fleet box, the path absolute with no ``.``, ``..`` or empty
+component (a trailing ``/`` aside) and no control, line or paragraph separator character (Unicode
+Cc, Zl, Zp: the far side reads the path through ``$(...)``, which drops a trailing newline, so such a
+path could reach the box as another), so one worktree has one lexical spelling for the row and
+registry gates to compare, the box by its fleet name (``local`` is this box's). A blank in a path is
+fine: the path travels as one argument. It takes no path from anywhere else: not a directory listing
+of the box, not ``git worktree list``, so a worktree the board does not name is never touched, and a
+past wave's debris is removed only by a coordinator who has written it on a board. A placement of
+any other shape (a Windows ``C:/`` path included) is reported KEPT before its box is asked.
+A row from before ludics#1558 (boardstore's ``legacy_farside``: a ``farside`` text, not blank or
+``none``) is UNCONVERTED, its text never split: a selected one is one KEPT line naming its text and
+the recovery (``recovery_hint``, THE ONE RECOVERY HINT every hold and unconverted row reported here
+carries, whichever task owns it: a pending CLI row is left intact until its launch or cancel,
+any other row is reconciled now with ``replace_placements=``), and every placement it also holds is
+KEPT; and while any row that is not done is
+unconverted, selected or not, every placement on the board is KEPT, since what that row holds cannot
+be read for the gate below. A done unconverted row that is not selected stops nothing. A selected
+row with UNCONFIRMED legs (boardstore's header: no launch confirmed their reservations) is one
+KEPT line naming the reconciliation, and every placement it holds is KEPT, no box asked.
 
 THE GATES, in order; the first that fails keeps the worktree, and says why.
   - The row is done: its ``state`` is a done word (``takeover.DONE_STATES``). An unreadable or live
-    state keeps it. A worktree a not-done row also names is kept.
+    state keeps it. A worktree a not-done row also names is kept: its ``agent_host`` with
+    ``worktree`` or one of its placements (``board.row_placements``), compared by prep's one key
+    (``board.place_key``, whose closed list is ``board.py``'s THE KEY'S BOUNDARY), and a live path
+    holding a ``..`` component (split at ``/``; at ``/`` and ``\\`` for a drive-letter path) keeps
+    every worktree on its box. So is every worktree while a not-done
+    row is unconverted (WHAT IT READS).
   - No outstanding reservation refers to it: no record short of ``concluded`` is named by the row's
     ``standing`` or ``requests``, or carries the row's ``worker`` in this wave, or has this box as its
     execution host and a recorded checkout at or under the path. The registry is read once, first; a
@@ -118,21 +137,25 @@ does). It frees space on no box the board does not name,
 and says nothing of how much it freed.
 """
 
+import json
 import posixpath
 import re
 import secrets
 import shlex
+import unicodedata
 from collections import Counter
 from dataclasses import dataclass
 from typing import Any, cast
 
 from ludics import cli
+from ludics.fleetworker.board import place_key, row_placements
+from ludics.fleetworker.boardstore import cli_row, legacy_farside, placements_of, unconfirmed_of
 from ludics.fleetworker.config import Config, fetch_timeout_s, in_roster
 from ludics.fleetworker.execution import field, jq_text, listing, recorded_checkout, records_of
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.lease import anchor_gate
 from ludics.fleetworker.leg import REMOTE, WORKTREE
-from ludics.fleetworker.takeover import DONE_STATES, board_document, phase_of
+from ludics.fleetworker.takeover import DONE_STATES, board_document, phase_of, row_state, state_word
 from ludics.fleetworker.transport import box_refusal, err, fleet_name, is_local, prelude, run_on
 from ludics.postmergecleanup.cleanup import ACTIVE_OPERATIONS
 
@@ -318,57 +341,78 @@ verdict TRIMMED "$why; removed ${shown[*]}, kept the worktree"
 
 @dataclass(frozen=True)
 class Word:
-    """One ``farside`` word of one row, as written, and what the near side read of it."""
+    """One placement of one row (or an unconverted row's old text), and what the near side read of it."""
 
     task: str
-    text: str
+    text: str  # for the verdict line only (``shown``), never read back
     box: str
     path: str
     observed: tuple[str, ...]  # exact registry evidence, never revision intent
     held: str  # why the near side keeps it without asking the box; empty when it goes on
 
 
-def parse_word(cfg: Config, word: str) -> tuple[str, str, str]:
-    """(box, path, why): ``why`` is empty for a word of WHAT IT READS (the header)."""
-    box, sep, path = word.partition(":")
-    if not sep or not box or not path:
-        return box, path, "not <box>:<path>"
+@dataclass(frozen=True)
+class Row:
+    """One row of the board: its task, its fields, its placements (THE PLACEMENTS) and any old text."""
+
+    task: str
+    fields: dict[str, str]
+    placements: list[tuple[str, str]]
+    legacy: str  # boardstore.legacy_farside: "" for a converted row or one with nothing
+    named: list[tuple[str, str]]  # board.row_placements: what the live-row gate protects for a row not done
+    unconfirmed: list[tuple[str, str]]  # boardstore.unconfirmed_of: legs no launch has confirmed
+
+
+# WHAT IT READS (the header): characters a path may not hold, the far side's ``$(...)`` among them.
+NOT_IN_PATH = frozenset({"Cc", "Zl", "Zp"})
+
+
+def judge(cfg: Config, box: str, path: str) -> tuple[str, str]:
+    """(the box's fleet name, why): ``why`` is empty for a placement of WHAT IT READS (the header)."""
     # The transport's own validator (ludics#1528), then this verb's stricter rule: a cleanup reaches
     # a roster box or this box only, never the anchor or lab host the transport also admits by an
     # alias, which the live-row and reservation comparisons below would not recognise.
     why = box_refusal(cfg, box)
     if why:
-        return box, path, why
+        return box, why
     if not in_roster(cfg, box) and not is_local(cfg, box):
-        return box, path, f"{shlex.quote(box)} is no box of this fleet (a cleanup reaches FLEET_BOXES or this box only)"
+        return box, f"{shown(box)} is no box of this fleet (a cleanup reaches FLEET_BOXES or this box only)"
+    if any(unicodedata.category(c) in NOT_IN_PATH for c in path):
+        return box, "a path holding a control or line-separator character, which the far side cannot be handed faithfully"
     parts = path.rstrip("/").split("/")[1:]
     if not path.startswith("/") or not parts or any(part in ("", ".", "..") for part in parts):
-        return box, path, "not an absolute path to a directory, with no ., .. or empty component"
-    return fleet_name(cfg, box), path, ""
+        return box, "not an absolute path to a directory, with no ., .. or empty component"
+    return fleet_name(cfg, box), ""
 
 
-def same_word(cfg: Config, word: str) -> str:
-    """A word as the row gate compares it: the box's fleet name, no trailing ``/``."""
-    box, path, why = parse_word(cfg, word)
-    return word if why else f"{box}:{path.rstrip('/')}"
+def dotted(path: str) -> bool:
+    """A path with a ``..`` component, which no lexical key can place (a symlink may stand before it):
+    split at ``/`` alone for a POSIX path (a backslash is a filename character there), at ``/`` and
+    ``\\`` for a drive-letter one."""
+    return ".." in (re.split(r"[/\\]", path) if DRIVE.match(path) else path.split("/"))
 
 
-def rows_of(doc: dict[str, Any]) -> list[tuple[str, dict[str, str]]]:
-    """Each row of the board as (task, fields)."""
+DRIVE = re.compile(r"[A-Za-z]:[/\\]")
+
+
+def shown(text: str) -> str:
+    """Text for one verdict line: shell-quoted, or JSON-escaped when it holds what would break the line."""
+    return shlex.quote(text) if text.isprintable() else json.dumps(text)
+
+
+def rows_of(doc: dict[str, Any]) -> list[Row]:
+    """Each row of the board (THE PLACEMENTS: the store validated the document it served)."""
     tasks: Any = doc.get("tasks")
-    rows: list[tuple[str, dict[str, str]]] = []
+    rows: list[Row] = []
     for row in cast(list[Any], tasks) if isinstance(tasks, list) else []:
         if not isinstance(row, dict):
             continue
         cell = cast(dict[str, Any], row)
         raw = cell.get("fields")
         fields = {str(k): str(v) for k, v in cast(dict[Any, Any], raw).items()} if isinstance(raw, dict) else {}
-        rows.append((str(cell.get("task")), fields))
+        rows.append(Row(str(cell.get("task")), fields, placements_of(cell), legacy_farside(fields), row_placements(cell),
+                        unconfirmed_of(cell)))
     return rows
-
-
-def words_of(fields: dict[str, str]) -> list[str]:
-    return [w for w in fields.get("farside", "").split() if w != "none"]
 
 
 def row_done(fields: dict[str, str]) -> bool:
@@ -422,25 +466,64 @@ def observations(cfg: Config, records: list[dict[str, Any]], wave: str, fields: 
                          and re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", sha)}))
 
 
-def plan(cfg: Config, wave: str, rows: list[tuple[str, dict[str, str]]], chosen: list[str],
-         records: list[dict[str, Any]]) -> list[Word]:
-    """The chosen rows' words, each with what the near side's gates found (THE GATES' first two)."""
-    live = {same_word(cfg, word) for _, fields in rows if not row_done(fields) for word in words_of(fields)}
+# THE ONE RECOVERY HINT, for every hold or unconverted row this verb reports, whichever task owns it.
+REPAIR = ("record the row's actual checkouts, from the registry (execution list), its assignments, its worktree= and"
+          " its prep manifest's legs, with board set <wave> <task> 'replace_placements=[{\"box\": ..., \"path\": ...}, ...]',"
+          " then run again")
+PENDING_CLI = ("leave a pending CLI row intact until its launch or cancel; then reconcile actual checkouts from the"
+               " registry and assignments with replace_placements=")
+
+
+def recovery_hint(fields: dict[str, str]) -> str:
+    """THE ONE RECOVERY HINT: a CLI row still ``pending`` (``boardstore.cli_row``) holds legs only its launch
+    or cancel settles, so it is left intact; any other row, a pending native one included (its prep
+    reserved its legs), is repaired now."""
+    state = row_state(fields)
+    pending = state is not None and state_word(state[1]) == "pending"
+    return PENDING_CLI if pending and cli_row(fields) else REPAIR
+
+
+def plan(cfg: Config, wave: str, rows: list[Row], chosen: list[str], records: list[dict[str, Any]]) -> list[Word]:
+    """The chosen rows' placements, each with what the near side's gates found (THE GATES' first two,
+    and WHAT IT READS' unconverted rows)."""
+    # THE GATES' live-row gate: every worktree a row not done names (its own worktree and its
+    # placements), under prep's one comparison key, a live path with a ``..`` naming its whole box.
+    live_rows = [row for row in rows if not row_done(row.fields)]
+    live = {place_key(cfg, box, path) for row in live_rows for box, path in row.named}
+    unplaced = {fleet_name(cfg, box) for row in live_rows for box, path in row.named if dotted(path)}
+    opaque = [row for row in live_rows if row.legacy]
     out: list[Word] = []
-    for task, fields in rows:
-        if chosen and task not in chosen:
+    for row in rows:
+        if chosen and row.task not in chosen:
             continue
-        for word in words_of(fields):
-            box, path, why = parse_word(cfg, word)
+        fields = row.fields
+        if row.legacy:
+            out.append(Word(row.task, f"farside={row.legacy}", "", "", (),
+                            f"a farside field from before ludics#1558, which no verb reads: {recovery_hint(fields)}"))
+        if row.unconfirmed:
+            listed = " ".join(f"{box}:{path}" for box, path in row.unconfirmed)
+            out.append(Word(row.task, f"unconfirmed={listed}", "", "", (),
+                            f"no launch confirmed these legs' reservations (boardstore's UNCONFIRMED): {recovery_hint(fields)}"))
+        for box, path in row.placements:
+            named, why = judge(cfg, box, path)
+            if not why and row.legacy:
+                why = f"its row also holds a farside field from before ludics#1558: {recovery_hint(fields)}"
+            if not why and row.unconfirmed:
+                why = f"its row has unconfirmed legs: {recovery_hint(fields)}"
             if not why and not row_done(fields):
                 why = f"the row's state is not a done word ({fields.get('state', fields.get('status', 'none'))})"
-            if not why and same_word(cfg, word) in live:
+            if not why and place_key(cfg, box, path) in live:
                 why = "a row that is not done names it too"
+            if not why and named in unplaced:
+                why = f"a row that is not done names a path with .. on {named}, which cannot be compared lexically"
+            if not why and opaque:
+                why = ("rows not done hold a farside field from before ludics#1558, which cannot be read for this gate: "
+                       + "; ".join(f"{shown(o.task)}: {recovery_hint(o.fields)}" for o in opaque))
             if not why:
-                ids = outstanding(cfg, records, wave, fields, box, path)
+                ids = outstanding(cfg, records, wave, fields, named, path)
                 if ids:
                     why = f"outstanding reservation: {' '.join(ids)}"
-            out.append(Word(task, word, box, path, observations(cfg, records, wave, fields, box, path), why))
+            out.append(Word(row.task, f"{box}:{path}", named, path, observations(cfg, records, wave, fields, named, path), why))
     return out
 
 
@@ -523,7 +606,7 @@ def cmd_farside_close(cfg: Config, args: list[str]) -> int:
         err(f"FARSIDE CLOSE REFUSED {wave}: the registry could not be read; nothing removed")
         return 1
     rows = rows_of(doc)
-    unknown = [t for t in tasks if t not in [task for task, _ in rows]]
+    unknown = [t for t in tasks if t not in [row.task for row in rows]]
     if unknown:
         err(f"FARSIDE CLOSE REFUSED {wave}: no task {' '.join(shlex.quote(t) for t in unknown)} on the board; nothing removed")
         return 1
@@ -531,7 +614,7 @@ def cmd_farside_close(cfg: Config, args: list[str]) -> int:
     for word in plan(cfg, wave, rows, tasks, records):
         verdict, why = ("KEPT", word.held) if word.held else close_on_box(cfg, word, remote, fetch_timeout, dry, regenerable)
         tally[verdict] += 1
-        cli.say(f"FARSIDE {verdict} {shlex.quote(word.text)} ({shlex.quote(word.task)}): {why}")
+        cli.say(f"FARSIDE {verdict} {shown(word.text)} ({shlex.quote(word.task)}): {why}")
     counts = ", ".join(f"{n} {name.lower()}" for name, n in sorted(tally.items())) or "no far-side worktrees"
     cli.say(f"FARSIDE CLOSE {wave}: {counts}")
     if tally["UNREACHABLE"]:

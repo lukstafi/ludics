@@ -147,15 +147,17 @@ The probe says the host did not answer this box at this moment, nothing about it
 waking it is the caller's (wave drive wakes it once, wavedrive.py's THE ANSWERS).
 
 THE BOARD / RECOVERY BOUNDARY. For a selected block with an explicit checkout, a successful
-run/window, or ASSIGN ALREADY from the registry, unions execution_host:checkout into the unique
-row whose worker matches the base, and its host into exec_hosts. This internal board write holds
-its lease lock across read/union/write, preserves other placements, and is safe to retry after
-an interrupted write or dispatch. With the lease held, no board or no matching worker row is a
-noted no-op: assign
-also serves workers without boards. An ambiguous row or a failed write is a NOTE and exit 1;
-the assignment still prints, and the same call repairs the board via ALREADY without redispatch.
-The existing farside format cannot encode whitespace in a path or a colon in a host: such a
-placement refuses without changing either field; reconcile it by hand, never record its prefix.
+run/window, or ASSIGN ALREADY from the registry, unions the pair (execution_host, checkout) into
+the unique row whose worker matches the base, as one of its structured placements (boardstore's THE
+PLACEMENTS, ludics#1558), and its host into exec_hosts. This internal board write holds its lease
+lock across read/union/write, preserves other placements, and is safe to retry after an
+interrupted write or dispatch. With the lease held, no board or no matching worker row is a noted
+no-op: assign also serves workers without boards. An ambiguous row or a failed write is a NOTE and
+exit 1; the assignment still prints, and the same call repairs the board via ALREADY without
+redispatch. The pair is stored exactly as dispatch accepted it (a blank or a Windows ``C:/`` path
+included): the store judges only its shape, which every dispatched checkout already has, so a
+retry writes what the first call could not. A row from before ludics#1558 keeps its old
+``farside`` text beside the new pair, and reads unconverted until its repair.
 An ALREADY write also requires the registry's wave, worker, execution_host and checkout to match
 the base/block; a mismatched retry cannot register an unrelated cleanup path.
 Blocks without checkout and nonzero dispatch outcomes add nothing. Checkout is explicit data,

@@ -86,16 +86,30 @@ class Store(StoreCase):
         self.assertEqual(self.set("2032", ("state", "dropped"))[0], 0)
         self.assertEqual([row["task"] for row in self.doc()["tasks"]], ["t2032", "t2040", "2032"])
 
+    def legacy(self, task: str, text: str) -> None:
+        """A row from before ludics#1558: its ``farside`` text written as the old writers left it (the
+        store refuses the key now, so the file is edited as a past board would have been)."""
+        path = os.path.join(self.root, "boards", "w.json")
+        with open(path, encoding="utf-8") as f:
+            doc = json.load(f)
+        next(row for row in doc["tasks"] if row["task"] == task)["fields"]["farside"] = text
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(doc, f)
+
+    def placed(self, task: str = "t1") -> list[dict[str, str]]:
+        return next(row for row in self.doc()["tasks"] if row["task"] == task).get("placements")
+
     def test_placement_is_an_idempotent_union_and_missing_rows_are_not_created(self) -> None:
         payload = {"wave": "w", "worker": "wk", "host": "gpu", "checkout": "/leg"}
         self.assertEqual(self.call("placement", payload)[0], 0)
         self.assertFalse(os.path.exists(os.path.join(self.root, "boards")))
-        self.set("t1", ("worker", "wk"), ("exec_hosts", "mac,mac"), ("farside", "none"), ("state", "launched"))
+        self.set("t1", ("worker", "wk"), ("exec_hosts", "mac,mac"), ("placements", "[]"), ("state", "launched"))
         for _ in range(2):
             self.assertEqual(self.call("placement", payload)[0], 0)
-        fields = self.doc()["tasks"][0]["fields"]
-        self.assertEqual({k: v for k, v in fields.items() if k != "launched_at"},
-                         {"worker": "wk", "exec_hosts": "mac,gpu", "farside": "gpu:/leg", "state": "launched", **ZERO})
+        row = self.doc()["tasks"][0]
+        self.assertEqual({k: v for k, v in row["fields"].items() if k != "launched_at"},
+                         {"worker": "wk", "exec_hosts": "mac,gpu", "state": "launched", **ZERO})
+        self.assertEqual(row["placements"], [{"box": "gpu", "path": "/leg"}])
         before = self.doc()
         self.assertEqual(self.call("placement", {**payload, "worker": "absent"})[0], 0)
         self.assertEqual(self.doc(), before)
@@ -104,15 +118,172 @@ class Store(StoreCase):
         self.assertEqual(self.call("placement", payload)[0], 1)
         self.assertEqual(self.doc(), before, "an ambiguous identity writes nothing")
 
-    def test_placement_rejects_word_splitting_without_publishing_a_prefix(self) -> None:
-        self.set("t1", ("worker", "wk"), ("exec_hosts", "mac"), ("farside", "mac:/worker"))
+    def test_placement_keeps_each_pair_whole_and_refuses_only_a_shape(self) -> None:
+        """ludics#1558: a blank, a tab, a newline, a Unicode separator, a ``:`` in a box or a path and a
+        Windows path are kept exactly as dispatch accepted them; only a blank box or a relative path
+        refuses, and then neither exec_hosts nor the placements change."""
+        self.set("t1", ("worker", "wk"), ("exec_hosts", "mac"), ("placements", '[{"box": "mac", "path": "/worker"}]'))
+        kept = [("gpu", "/tmp/project old"), ("gpu", "/tmp/project\told"), ("gpu", "/tmp/new\nline"),
+                ("gpu", "/tmp/project\u2003old"), ("gpu", "/tmp/sep\u2028tail"), ("gpu:other", "/tmp/project"),
+                ("win", "C:/src/repo"), ("win", "C:\\src\\repo"), ("none", "/srv/none")]
+        for host, checkout in kept:
+            with self.subTest(host=host, checkout=checkout):
+                self.assertEqual(self.call("placement", {"wave": "w", "worker": "wk", "host": host, "checkout": checkout})[0], 0)
+        self.assertEqual(self.placed(), [{"box": "mac", "path": "/worker"}, *({"box": b, "path": p} for b, p in kept)])
         before = self.doc()
-        for host, checkout in (("gpu", "/tmp/project old"), ("gpu", "/tmp/project\told"),
-                               ("gpu", "/tmp/project\u2003old"), ("gpu:other", "/tmp/project")):
-            rc, _, err = self.call("placement", {"wave": "w", "worker": "wk", "host": host, "checkout": checkout})
-            self.assertEqual(rc, 1)
-            self.assertIn("cannot fit one", err)
-            self.assertEqual(self.doc(), before, "even a valid prefix must never reach the cleanup board")
+        for host, checkout, why in (("", "/x", "box must not be blank"), (" ", "/x", "box must not be blank"),
+                                    ("gpu", "relative/x", "must be absolute"), ("gpu", "~/x", "must be absolute"),
+                                    ("gpu", "", "must be absolute")):
+            with self.subTest(host=host, checkout=checkout):
+                rc, _, err = self.call("placement", {"wave": "w", "worker": "wk", "host": host, "checkout": checkout})
+                self.assertEqual(rc, 1)
+                self.assertIn(why, err)
+                self.assertEqual(self.doc(), before, "a refused pair changes neither exec_hosts nor the placements")
+
+    def test_set_unions_placements_and_replace_placements_states_them_whole(self) -> None:
+        """THE PLACEMENTS: ``placements=<JSON array>`` unions its pairs into the row's list (so prep's legs,
+        an assignment and launch's worktree all stay), each exact pair once in first-seen order;
+        ``replace_placements=<JSON array>`` states the whole list (``[]``: none) and retires an old
+        ``farside`` text; each is validated whole before anything is written; ``farside`` is refused."""
+        rc, out, _ = self.set("t1", ("worker", "wk"), ("placements", json.dumps(
+            [{"box": "mac", "path": "/a b"}, {"box": "mac", "path": "/a b"}, {"box": "mac", "path": "/a"}, {"box": "rog", "path": "/a"}])))
+        self.assertEqual(rc, 0)
+        self.assertEqual(out, 'BOARD SET w: "t1" worker placements\n')
+        self.assertEqual(self.placed(), [{"box": "mac", "path": "/a b"}, {"box": "mac", "path": "/a"}, {"box": "rog", "path": "/a"}])
+        self.assertNotIn("placements", self.doc()["tasks"][0]["fields"], "placements is no field")
+        self.assertEqual(self.call("placement", {"wave": "w", "worker": "wk", "host": "tuf", "checkout": "/assigned"})[0], 0)
+        self.assertEqual(self.set("t1", ("placements", '[{"box": "win", "path": "C:/src"}, {"box": "rog", "path": "/a"}]'))[0], 0,
+                         "placements alone is a set")
+        self.assertEqual(self.placed(), [{"box": "mac", "path": "/a b"}, {"box": "mac", "path": "/a"}, {"box": "rog", "path": "/a"},
+                                         {"box": "tuf", "path": "/assigned"}, {"box": "win", "path": "C:/src"}],
+                         "a union erases nothing another writer recorded")
+        self.assertEqual(self.set("t1", ("replace_placements", '[{"box": "win", "path": "C:/src"}]'))[0], 0)
+        self.assertEqual(self.placed(), [{"box": "win", "path": "C:/src"}])
+        self.assertEqual(self.set("t1", ("replace_placements", "[]"))[0], 0)
+        self.assertEqual(self.placed(), [], "replace_placements=[] records none")
+        before = self.doc()
+        for key in ("placements", "replace_placements"):
+            for value, why in (("not json", f"{key} is not JSON"), ('{"box": "a", "path": "/b"}', "JSON array"),
+                               ('[["a", "/b"]]', "exactly box and path"), ('[{"box": "a", "path": "/b", "x": 1}]', "exactly box and path"),
+                               ('[{"box": "a", "path": "rel"}]', "must be absolute"), ('[{"box": "", "path": "/b"}]', "must not be blank"),
+                               ('[{"box": 1, "path": "/b"}]', "must be a string")):
+                with self.subTest(key=key, value=value):
+                    rc, _, err = self.set("t1", ("state", "launched"), (key, value))
+                    self.assertEqual(rc, 1)
+                    self.assertIn(why, err)
+                    self.assertEqual(self.doc(), before, "a refused list writes nothing, not even the other pairs")
+        for pairs in ((("placements", "[]"), ("placements", "[]")), (("placements", "[]"), ("replace_placements", "[]")),
+                      (("unconfirmed_placements", "[]"), ("replace_placements", "[]")),
+                      (("unconfirmed_placements", "[]"), ("unconfirmed_placements", "[]")),
+                      (("confirmed_placements", "[]"), ("replace_placements", "[]"))):
+            with self.subTest(pairs=pairs):
+                rc, _, err = self.set("t1", *pairs)
+                self.assertEqual((rc, "replace_placements alone" in err), (1, True))
+        for text in ("mac:/x", "none", ""):
+            with self.subTest(text=text):
+                rc, _, err = self.set("t1", ("farside", text))
+                self.assertEqual(rc, 1)
+                self.assertIn("far-side worktrees are the row's placements now (ludics#1558)", err)
+        self.assertEqual(self.doc(), before)
+        # An old row: the placement action and a union keep its text beside the new pairs (launch on a row
+        # prepped before the change); only a stated whole list retires it.
+        self.set("t2", ("worker", "w2"), ("state", "pending"))
+        old = "rog:/h/team repo-worktrees/w2 rog:/h/wts/w2-gpu"
+        self.legacy("t2", old)
+        self.assertEqual(self.call("placement", {"wave": "w", "worker": "w2", "host": "mac", "checkout": "/h/x"})[0], 0)
+        self.assertEqual(self.set("t2", ("state", "launched"), ("placements", '[{"box": "rog", "path": "/h/w2"}]'))[0], 0)
+        row = self.doc()["tasks"][1]
+        self.assertEqual((row["fields"]["farside"], row["placements"]), (old, [{"box": "mac", "path": "/h/x"}, {"box": "rog", "path": "/h/w2"}]))
+        self.assertEqual(boardstore.legacy_farside(row["fields"]), old)
+        repaired = [{"box": "rog", "path": "/h/team repo-worktrees/w2"}, {"box": "rog", "path": "/h/wts/w2-gpu"},
+                    {"box": "mac", "path": "/h/x"}, {"box": "rog", "path": "/h/w2"}]
+        self.assertEqual(self.set("t2", ("replace_placements", json.dumps(repaired)))[0], 0)
+        row = self.doc()["tasks"][1]
+        self.assertNotIn("farside", row["fields"])
+        self.assertEqual(row["placements"], repaired, "the repair keeps the checkouts it names")
+        self.assertEqual(boardstore.legacy_farside(row["fields"]), "")
+
+    def test_unconfirmed_placements_mark_a_row_until_a_stated_list_reconciles_it(self) -> None:
+        """THE PLACEMENTS' UNCONFIRMED: launch's ``unconfirmed_placements`` unions into the row's ``unconfirmed``
+        list beside its ``placements`` union, removing nothing; only ``replace_placements`` clears it."""
+        self.set("t1", ("worker", "wk"), ("placements", '[{"box": "gpu", "path": "/w/leg"}]'))
+        rc, out, _ = self.set("t1", ("state", "launched"), ("placements", '[{"box": "far", "path": "/w/wt"}]'),
+                              ("unconfirmed_placements", '[{"box": "gpu", "path": "/w/leg"}]'))
+        self.assertEqual((rc, out), (0, 'BOARD SET w: "t1" state placements unconfirmed_placements\n'))
+        row = self.doc()["tasks"][0]
+        self.assertEqual((row["placements"], row["unconfirmed"]),
+                         ([{"box": "gpu", "path": "/w/leg"}, {"box": "far", "path": "/w/wt"}], [{"box": "gpu", "path": "/w/leg"}]))
+        self.assertEqual(boardstore.unconfirmed_of(row), [("gpu", "/w/leg")])
+        self.assertEqual(self.call("placement", {"wave": "w", "worker": "wk", "host": "rog", "checkout": "/x"})[0], 0)
+        self.assertEqual(self.doc()["tasks"][0]["unconfirmed"], [{"box": "gpu", "path": "/w/leg"}], "a union keeps the mark")
+        # A confirmation releases exactly its pairs from the hold, in a write that also records them placed.
+        rc, out, _ = self.set("t1", ("confirmed_placements", '[{"box": "gpu", "path": "/w/leg/"}, {"box": "tuf", "path": "/w/t"}]'))
+        self.assertEqual((rc, self.doc()["tasks"][0]["unconfirmed"]), (0, [{"box": "gpu", "path": "/w/leg"}]),
+                         "another spelling releases nothing")
+        self.assertEqual(self.set("t1", ("confirmed_placements", '[{"box": "gpu", "path": "/w/leg"}]'))[0], 0)
+        row = self.doc()["tasks"][0]
+        self.assertNotIn("unconfirmed", row)
+        self.assertIn({"box": "tuf", "path": "/w/t"}, row["placements"])
+        self.assertEqual(self.set("t1", ("unconfirmed_placements", '[{"box": "new", "path": "/w/n"}]'))[0], 0)
+        self.assertEqual(self.doc()["tasks"][0]["unconfirmed"], [{"box": "new", "path": "/w/n"}], "a hold alone also places")
+        self.assertIn({"box": "new", "path": "/w/n"}, self.doc()["tasks"][0]["placements"])
+        self.assertEqual(self.set("t1", ("replace_placements", '[{"box": "far", "path": "/w/wt"}]'))[0], 0)
+        row = self.doc()["tasks"][0]
+        self.assertEqual((row["placements"], "unconfirmed" in row), ([{"box": "far", "path": "/w/wt"}], False))
+        self.assertEqual(board.placements_field([("gpu", "/w/leg")], "unconfirmed_placements"),
+                         'unconfirmed_placements=[{"box":"gpu","path":"/w/leg"}]')
+        with self.assertRaises(ValueError):
+            board.placements_field([("gpu", "/w/leg")], "farside")
+        path = os.path.join(self.root, "boards", "w.json")
+        with open(path, encoding="utf-8") as f:
+            doc = json.load(f)
+        doc["tasks"][0]["unconfirmed"] = [{"box": "gpu"}]
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(doc, f)
+        rc, _, err = self.set("t1", ("state", "x"))
+        self.assertEqual((rc, "is not a valid board" in err), (1, True))
+
+    def test_an_old_farside_text_is_tested_for_presence_never_split(self) -> None:
+        for fields, want in (({}, ""), ({"farside": "none"}, ""), ({"farside": "  none \t"}, ""), ({"farside": " "}, ""),
+                             ({"farside": "rog:/a b"}, "rog:/a b"), ({"farside": "nonesuch"}, "nonesuch")):
+            with self.subTest(fields=fields):
+                self.assertEqual(boardstore.legacy_farside(fields), want)
+
+    def test_a_board_holding_a_malformed_placement_is_refused_never_overwritten(self) -> None:
+        self.set("t1", ("worker", "wk"))
+        path = os.path.join(self.root, "boards", "w.json")
+        with open(path, encoding="utf-8") as f:
+            doc = json.load(f)
+        for bad in ("rog:/x", [{"box": "rog"}], [{"box": "rog", "path": "x"}]):
+            with self.subTest(bad=bad):
+                doc["tasks"][0]["placements"] = bad
+                with open(path, "w", encoding="utf-8") as f:
+                    json.dump(doc, f)
+                rc, _, err = self.set("t1", ("state", "launched"))
+                self.assertEqual(rc, 1)
+                self.assertIn("is not a valid board", err)
+
+    def test_the_view_shows_each_placement_on_its_own_line(self) -> None:
+        self.set("t1", ("worker", "wk"), ("placements", '[{"box": "rog", "path": "/a b"}, {"box": "win", "path": "C:/x"}]'))
+        self.set("t2", ("worker", "w2"))
+        rc, out, _ = self.call("show", {"wave": "w"})
+        self.assertEqual(rc, 0)
+        self.assertIn("| task | worker | interventions | routine_answers | relaunches | placements |", out)
+        self.assertIn("| t1 | wk | 0 | 0 | 0 | rog:/a b<br>win:C:/x |", out)
+        self.assertIn("| t2 | w2 | 0 | 0 | 0 |  |", out)
+
+    def test_the_one_emitter_writes_the_pair_the_store_reads_back(self) -> None:
+        """board.placements_field: THE PLACEMENTS' one near-side emitter (prep and launch), its pairs through
+        the store's own constructor, so what it writes the store reads back as given."""
+        pairs = [("gpu-box", "/home/u/team repo-worktrees/w1-42-gpu"), ("win", "C:/src/repo"), ("gpu-box", "/home/u/team repo-worktrees/w1-42-gpu")]
+        word = board.placements_field(pairs)
+        self.assertEqual(board.placements_field([]), "placements=[]")
+        key, _, value = word.partition("=")
+        self.assertEqual(self.set("t1", ("worker", "wk"), (key, value))[0], 0)
+        self.assertEqual(self.placed(), [{"box": b, "path": p} for b, p in pairs[:2]])
+        for bad in ([("", "/x")], [("rog", "x")]):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                board.placements_field(bad)
 
     def test_forget_removes_only_the_named_workers_pending_row(self) -> None:
         payload = {"wave": "w", "task": "t2", "worker": "wk", "state": "pending"}
