@@ -218,12 +218,15 @@ What a unit records when a box is busy:
 For WSL boxes, the retry budget is exactly one re-kick and one rerun. If the sweep records cuda,
 hip or multidev_cc as `skip (unreachable)` while `status` shows that box `win=UP`, the VM was up and
 vanished: run `~/bin/wake-lab.sh kick-wsl --hold <box>` once — **with `--hold`**, or the rerun runs
-an unheld VM that can die minutes in — and read its last lines as for the wake. Rerun the sweep
-once (reruns are incremental and cheap) only if it reports `wsl holder observed on <box>` for a
-holder this run owns, and `~/bin/wake-lab.sh unhold <box>` when it finishes. A `wsl HOLD FAILED`
-here is the same verdict as above (the `UNHELD` shape is the one this recovery can produce: do not
-rerun); a holder it reports as already running that this run did not start is another session's,
-so do not rerun into it or `unhold` it. If the rerun skips for `reserved by wake-lab
+an unheld VM that can die minutes in — and read its last lines as for the wake. Every holder this
+run takes, on the wake or on this re-kick, goes into the holder list the moment its output shows it
+(a `wsl holder observed on <box>` line, or a line telling you to run `wake-lab.sh unhold <box>` for
+it), and step 2's cleanup releases it at teardown whether or not a rerun happens. Rerun the sweep
+once (reruns are incremental and cheap) only when the re-kick both reports `wsl holder observed on
+<box>` for a holder this run owns and `wsl up`; then run step 2's cleanup again when the rerun
+finishes. A `wsl HOLD FAILED` or `wsl still down` here means no rerun (the `UNHELD` shape is the one
+this recovery can produce); a holder it reports as already running that this run did not start is
+another session's, so do not rerun into it, list it or `unhold` it. If the rerun skips for `reserved by wake-lab
 --hold`, the ludics-lite#224 fix has regressed rather than the box being busy. If the unit still
 skips, report it as "woken but `-wsl` gone" (step 4 names this outcome) and do not kick or rerun
 again. For native Linux, inspect `os=` and `linux=` instead; a Windows boot or lost sshd cannot be
