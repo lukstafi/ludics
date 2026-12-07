@@ -3388,11 +3388,12 @@ test_a_run_cancelled_only_in_advisory_jobs_merges_unrerun() {
 # the gated head, merge cancels that head's pull_request run left going only on an advisory job
 # (the gate's own release), and leaves alone a push run, a schedule run and a run of another head
 # in flight beside it, and a run with a required job still running (here a merge over an unread
-# signal): the merge made only the first moot.
+# signal): the merge made only the first moot. The runs list no PR, as a merged PR's runs read.
 moot_run() { # <id> <workflow id> <event> <head sha>
   jq -cn --argjson id "$1" --argjson wf "$2" --arg ev "$3" --arg sha "$4" \
     '{id: $id, workflow_id: $wf, event: $ev, name: ("ci-" + $ev), status: "in_progress", conclusion: null,
-      head_sha: $sha, pull_requests: (if $ev == "pull_request" then [{number: 7}] else [] end),
+      head_sha: $sha, head_branch: "claude/topic", head_repository: {full_name: "example/repo"},
+      pull_requests: [],
       created_at: "2026-09-01T00:00:00Z", check_suite_id: $wf}'
 }
 test_a_merge_cancels_the_heads_moot_pull_request_run_alone() {

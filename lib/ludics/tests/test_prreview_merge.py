@@ -29,7 +29,7 @@ from ludics.prreview import merge as merge_mod, mergelease
 from ludics.prreview.budget import Budget
 from ludics.prreview.checkpoint import Post, comment_id, headed, heading, hold_of, parse_verdict, post_of
 from ludics.prreview.clock import FuncClock
-from ludics.prreview.core import Config, GhFailed, GhOk, GhSession, GhUnanswered
+from ludics.prreview.core import Config, GhFailed, GhOk, GhRefusedOwn, GhSession, GhUnanswered
 from ludics.prreview.drift import Drift
 from ludics.prreview.gate import load_gate_config
 from ludics.prreview.merge import Merge, Options
@@ -88,6 +88,33 @@ class RetryGates(unittest.TestCase):
         self.session = GhSession(Config(repo="o/r", reviewer="r", round_threshold=None, round_gap=0,
                                         api_attempts=1, api_backoff=0))
         self.merge = Merge(self.session, "o/r", "7", load_gate_config({}), FuncClock(), Options("7"))
+
+    def test_the_cancel_after_a_landing_never_changes_its_exit(self) -> None:
+        """#873: a confirmed landing is exit 0 whatever the cancel after it raises -- a gh that
+        refuses an argument (GhRefusedOwn, exit 2) included -- and the cancel is asked of the
+        merged head alone, never of a head the gate did not judge."""
+        landed = GhOk("merged=true state=MERGED\thead-sha")
+        for raised in (GhRefusedOwn("gh refused `run cancel`: unknown command"), cli.Exit(3, "a hold could not be read")):
+            err = io.StringIO()
+            with (
+                mock.patch.object(self.session, "retry", return_value=landed),
+                mock.patch.object(merge_mod, "cancel_merged", side_effect=raised) as cancel,
+                contextlib.redirect_stdout(io.StringIO()),
+                contextlib.redirect_stderr(err),
+            ):
+                rc = self.merge.confirm("head-sha")
+            with self.subTest(raised=raised.message):
+                self.assertEqual(rc, 0)
+                self.assertEqual(cancel.call_args.args[1:4], ("o/r", "7", "head-sha"))
+                self.assertIn(f"after the merge, the cancel of o/r#7's moot runs stopped: {raised.message}", err.getvalue())
+        with (
+            mock.patch.object(self.session, "retry", return_value=GhOk("merged=true state=MERGED\tlanded-sha")),
+            mock.patch.object(merge_mod, "cancel_merged") as cancel,
+            contextlib.redirect_stdout(io.StringIO()),
+            self.assertRaises(cli.Exit),
+        ):
+            self.merge.confirm("head-sha")
+        cancel.assert_not_called()
 
     def test_a_regate_before_the_first_write_does_not_probe_for_a_landing(self) -> None:
         refusal = cli.Exit(1, "a thread still needs resolution")
