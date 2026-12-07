@@ -1005,6 +1005,40 @@ test_a_sample_run_with_a_negative_id_moves_the_runs_row_claim() {
   moves_alone "every row of that read carries the fields the sample is selected and joined on" \
     "skip  $SAMPLE_CLAIMS — its input is not usable"
 }
+# A word is a scalar string equal to a vocabulary entry: an array holding one is not (jq's `index`
+# would find it as a subsequence); a sha is 40 characters, so a trailing LF a regex `$` passes is not.
+test_a_sample_run_with_an_array_status_moves_the_runs_row_claim() {
+  world_healthy
+  doctor "repos/$REPO/actions/runs?per_page=100" '.workflow_runs[0].status = ["completed"]'
+  moves_alone "every row of that read carries the fields the sample is selected and joined on" \
+    "skip  $SAMPLE_CLAIMS — its input is not usable"
+}
+test_a_sample_run_with_an_array_conclusion_moves_the_runs_row_claim() {
+  world_healthy
+  doctor "repos/$REPO/actions/runs?per_page=100" '.workflow_runs[0].conclusion = ["success"]'
+  moves_alone "every row of that read carries the fields the sample is selected and joined on" \
+    "skip  $SAMPLE_CLAIMS — its input is not usable"
+}
+test_a_sample_run_whose_head_sha_ends_in_a_newline_moves_the_runs_row_claim() {
+  world_healthy
+  doctor "repos/$REPO/actions/runs?per_page=100" '.workflow_runs[0].head_sha += "\n"'
+  moves_alone "every row of that read carries the fields the sample is selected and joined on" \
+    "skip  $SAMPLE_CLAIMS — its input is not usable"
+}
+test_a_sample_check_run_with_an_array_conclusion_moves_the_check_row_claim() {
+  world_healthy
+  doctor "repos/$REPO/commits/$HS/check-runs?filter=latest&per_page=100" '.check_runs[0].conclusion = ["success"]'
+  moves_alone "every check run on that head carries the fields the sample is selected on" \
+    "skip  $SAMPLE_CLAIMS — its input is not usable"
+}
+# A row that moved stops the section at its pin: no selector reads it (a string `app` would stop
+# jq in the selector, an exit the reporter misnames).
+test_a_sample_check_run_with_a_string_app_moves_the_check_row_claim() {
+  world_healthy
+  doctor "repos/$REPO/commits/$HS/check-runs?filter=latest&per_page=100" '.check_runs[0].app = "github-actions"'
+  moves_alone "every check run on that head carries the fields the sample is selected on" \
+    "skip  $SAMPLE_CLAIMS — its input is not usable"
+}
 test_a_sample_check_run_with_an_object_conclusion_moves_the_check_row_claim() {
   world_healthy
   doctor "repos/$REPO/commits/$HS/check-runs?filter=latest&per_page=100" '.check_runs[0].conclusion = {name: "success"}'
@@ -1141,6 +1175,11 @@ tests=(
   test_a_sample_run_with_a_negative_suite_id_moves_the_runs_row_claim
   test_a_sample_run_with_a_negative_id_moves_the_runs_row_claim
   test_a_sample_check_run_with_an_object_conclusion_moves_the_check_row_claim
+  test_a_sample_run_with_an_array_status_moves_the_runs_row_claim
+  test_a_sample_run_with_an_array_conclusion_moves_the_runs_row_claim
+  test_a_sample_run_whose_head_sha_ends_in_a_newline_moves_the_runs_row_claim
+  test_a_sample_check_run_with_an_array_conclusion_moves_the_check_row_claim
+  test_a_sample_check_run_with_a_string_app_moves_the_check_row_claim
   test_a_moved_wrapper_is_one_moved_and_its_rows_skip
   test_an_unanswered_api_exits_3_and_leaves_nothing_behind
   test_a_gate_python_that_does_not_answer_exits_2

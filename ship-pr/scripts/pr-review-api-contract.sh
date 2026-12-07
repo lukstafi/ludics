@@ -140,10 +140,15 @@ REVIEW_STATE_VOCAB='["APPROVED","CHANGES_REQUESTED","COMMENTED","DISMISSED","PEN
 APP='((.user.login // "") | startswith($rev))'
 ISO='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
 HEX40='^[0-9a-f]{40}$'
-# An id the shell's is_num accepts once jq prints it: a whole, non-negative number whose printed
-# form is digits alone (not 1e+20). The pins on a sample's ids and the extraction feeding is_num
-# both use it, so a value the guard would refuse is a MOVED there, never a bare skip.
-ID_OK='def id_ok: type == "number" and . >= 0 and . == floor and (tostring | test("^[0-9]+$"));'
+# The one set of predicates a sampled field passes (the job-URL and log-head section): a word is a
+# scalar string equal to one entry of an exact vocabulary (never jq's `index`, which finds an array
+# as a subsequence), or null where the API sends null; a sha is a string of length 40 in lowercase
+# hex (the length, since a regex `$` matches before a trailing LF); an id is a whole, non-negative
+# number whose printed form is digits alone, what the shell's is_num accepts once jq prints it.
+SAMPLE_DEFS='def word($v): type == "string" and (. as $x | any($v[]; . == $x));
+def word_or_null($v): . == null or word($v);
+def sha40: type == "string" and length == 40 and test("^[0-9a-f]+$");
+def id_ok: type == "number" and . >= 0 and . == floor and (tostring | test("^[0-9]+$"));'
 
 CLAIMS=0
 MOVED=0
@@ -701,11 +706,12 @@ section "a green job's check-run URL and its log head — images.py's NEW IMAGE 
 #     check runs under filter=latest, build_checks's feed; of those, the lowest-id github-actions
 #     row concluded `success` in that run's own suite (check_suite.id is the run's check_suite_id).
 #     Both reads carry claims on the fields that selection reads, so a field that moved there is a
-#     MOVED, not a skip. Sampling accepts only the contract's own vocabularies: a run's status in
-#     STATUS_VOCAB, a run's and a check run's conclusion null or in CONCLUSION_VOCAB, ids that
-#     ID_OK accepts (the predicate the shell guard after it agrees with, by construction), and a
-#     40-hex head_sha; any other value is a MOVED. A well-formed feed with no eligible row is the
-#     one skip;
+#     MOVED, not a skip. Sampled fields are scalar strings checked against exact vocabularies, through
+#     SAMPLE_DEFS alone: a run's status a word of STATUS_VOCAB, a run's and a check run's
+#     conclusion null or a word of CONCLUSION_VOCAB, a head_sha a 40-character lowercase-hex
+#     string, ids whole non-negative numbers, app.slug a string; any other value is a MOVED. Each
+#     feed's rows are pinned before any field is extracted or any selector runs, and a feed whose
+#     rows moved is read no further. A well-formed feed with no eligible row is the one skip;
 #   - that row's html_url, parsed by job_of_url, whose run must be the sampled run;
 #   - that job's log, one read under `Range: bytes=0-<LOG_BYTES - 1>` as images.py sends it,
 #     claimed to answer at most LOG_BYTES bytes, and its first LOG_BYTES bytes, whatever the read
@@ -729,38 +735,38 @@ pin "the actions/runs read the sample is drawn from is workflow_runs[]" 'type ==
 if ! is_list "$all_runs"; then
   skip "$green_claims" "$UNUSABLE"
 else
+# Each feed's rows are pinned first, and a feed whose rows moved is not read further: no field is
+# extracted and no selector runs on it, so a malformed feed has one outcome, its MOVED.
 moved_before=$MOVED
 pin "every row of that read carries the fields the sample is selected and joined on: a status in the known vocabulary, conclusion (present, null or in the vocabulary), an id and check_suite_id the sample's guard accepts, and a 40-hex head_sha" \
-  "$ID_OK all(.[]; (.status as \$s | $STATUS_VOCAB | index(\$s)) and has(\"conclusion\")
-             and (.conclusion == null or (.conclusion as \$c | $CONCLUSION_VOCAB | index(\$c)))
-             and (.id | id_ok) and (.check_suite_id | id_ok) and (.head_sha | type == \"string\" and test(\"$HEX40\")))" "$all_runs"
-green_run=$(jq -c 'first(.[] | select(.status == "completed" and .conclusion == "success")) // {}' <<<"$all_runs")
-g_id=$(jq -r "$ID_OK"' .id | if id_ok then tostring else "" end' <<<"$green_run")
-g_sha=$(jq -r '(.head_sha // "") | tostring' <<<"$green_run")
-g_suite=$(jq -r "$ID_OK"' .check_suite_id | if id_ok then tostring else "" end' <<<"$green_run")
-# A feed whose rows moved is not sampled at all: another row picked past the one that moved would
-# be a sample the contract never chose.
+  "$SAMPLE_DEFS all(.[]; type == \"object\" and (.status | word(\$st)) and has(\"conclusion\") and (.conclusion | word_or_null(\$cv))
+             and (.id | id_ok) and (.check_suite_id | id_ok) and (.head_sha | sha40))" \
+  "$all_runs" --argjson st "$STATUS_VOCAB" --argjson cv "$CONCLUSION_VOCAB"
 if [ "$MOVED" -ne "$moved_before" ]; then
   skip "$green_claims" "$UNUSABLE"
-elif [ "$green_run" = '{}' ]; then
-  skip "$green_claims" "no success run among the latest $(jq length <<<"$all_runs")"
-elif ! is_num "$g_id" || ! is_sha "$g_sha" || ! is_num "$g_suite"; then
-  skip "$green_claims" "$UNUSABLE"
 else
+green_run=$(jq -c 'first(.[] | select(.status == "completed" and .conclusion == "success")) // {}' <<<"$all_runs")
+if [ "$green_run" = '{}' ]; then
+  skip "$green_claims" "no success run among the latest $(jq length <<<"$all_runs")"
+else
+  g_id=$(jq -r '.id | tostring' <<<"$green_run")
+  g_sha=$(jq -r '.head_sha' <<<"$green_run")
+  g_suite=$(jq -r '.check_suite_id | tostring' <<<"$green_run")
   g_checks=$(api "repos/$REPO/commits/$g_sha/check-runs?filter=latest&per_page=100" | pages check_runs)
   pin "the green run's head's check-runs read is check_runs[] too" 'type == "array"' "$g_checks"
-  if ! is_list "$g_checks"; then
+  moved_before=$MOVED
+  if is_list "$g_checks"; then
+    pin "every check run on that head carries the fields the sample is selected on: an id and check_suite.id the guard accepts, a string app.slug, and conclusion (present, null or in the vocabulary)" \
+      "$SAMPLE_DEFS all(.[]; type == \"object\" and (.id | id_ok) and (.check_suite | type == \"object\" and (.id | id_ok))
+               and (.app | type == \"object\" and (.slug | type == \"string\")) and has(\"conclusion\") and (.conclusion | word_or_null(\$cv)))" \
+      "$g_checks" --argjson cv "$CONCLUSION_VOCAB"
+  fi
+  if ! is_list "$g_checks" || [ "$MOVED" -ne "$moved_before" ]; then
     skip "$green_claims" "$UNUSABLE"
   else
-  moved_before=$MOVED
-  pin "every check run on that head carries the fields the sample is selected on: an id and check_suite.id the guard accepts, a string app.slug, and conclusion (present, null or in the vocabulary)" \
-    "$ID_OK all(.[]; (.id | id_ok) and (.check_suite.id | id_ok) and (.app.slug | type == \"string\") and has(\"conclusion\")
-             and (.conclusion == null or (.conclusion as \$c | $CONCLUSION_VOCAB | index(\$c))))" "$g_checks"
   g_check=$(jq -c --argjson s "$g_suite" \
     '[.[] | select(.app.slug == "github-actions" and .conclusion == "success" and .check_suite.id == $s)] | sort_by(.id) | first // empty' <<<"$g_checks")
-  if [ "$MOVED" -ne "$moved_before" ]; then
-    skip "$green_claims" "$UNUSABLE"
-  elif [ -z "$g_check" ]; then
+  if [ -z "$g_check" ]; then
     skip "$green_claims" "run $g_id's suite has no github-actions check run concluded success on its head's filter=latest page (every job skipped, or a page of 100 others)"
   else
     # The row reaches the parser as JSON, so the URL is the one the gate reads, byte for byte
@@ -813,6 +819,7 @@ print(image_of_log(sys.stdin.buffer.read().decode("utf-8", "replace")) or "")' <
     fi
   fi
   fi
+fi
 fi
 fi
 
