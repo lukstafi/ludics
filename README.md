@@ -559,6 +559,7 @@ scripts/test-sync-routines.sh
 scripts/test-run-against-base.sh
 scripts/test-py.sh
 scripts/test-run-bash32.sh
+scripts/test-suite-foot.sh
 python3 scripts/test-python-shards.py
 ```
 
@@ -672,6 +673,17 @@ backslash on the line above does not join it to the next. Both were rebutted in 
 rounds apart. The boundary is the file and not the commands in it — the agent is told to RUN the
 commands in those indented blocks, one at a time, so a command malformed in itself is a real defect;
 what does not apply is the reproduction that needs bash to read the prose around it.
+
+**A suite passes only from its foot** (ludics#925, after #917's post-merge cleanup runner). An
+`exit 0` before the last case, or bash 3.2 ending a shell on an unbound variable under errexit with
+an EXIT trap (it keeps the previous command's status), used to read as a green run with cases unrun.
+So a flat suite sets `SUITE_AT_FOOT=1` just above its `[ "$fail" -eq 0 ]` and its EXIT trap calls
+`suite_foot`, which turns a 0 without it into a FAIL line and exit 1; test-pr-review-lib.sh's
+`run_tests` passes a case only once it returned and the suite only once its green count printed;
+and `test-fleet-worker.sh` marks its foot for the section watchdog, and fails a missing tmux or jq
+under `GITHUB_ACTIONS=true` instead of skipping. Unlike the four above, this one is held by a run:
+`scripts/test-suite-foot.sh` plants an early exit in a copy of every flat suite and requires the
+failure, and refuses a tracked `test-*.sh` it cannot classify.
 
 The Python shard runner (`scripts/run-python-tests.py`) reads its cuts from
 `scripts/python-test-cuts.txt` by default (overridable via `PYTHON_TEST_CUTS`; `--all` runs

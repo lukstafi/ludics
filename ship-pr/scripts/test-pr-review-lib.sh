@@ -79,6 +79,8 @@
 #                                       <case>...` on stderr and exits non-zero (#809), and a
 #                                       green one ends with `PASSED: m of m cases` on stdout,
 #                                       `, a SUBSET of <all>` added on a partial run (#989).
+#                                       A case's 0 counts only once it returned, and the
+#                                       suite's only once that line printed (ludics#925).
 #                                       SHIP_PR_TEST_SHARD=I/N runs part I of N contiguous
 #                                       parts instead, CI included (ludics#515)
 #   (the network guard)                 sourcing puts a refusing `gh` first on PATH and sets
@@ -211,7 +213,9 @@ LIB_GH_GUARD=$(CDPATH= cd "$LIB_GH_GUARD" && pwd -P) || {
   echo "$LIB_BASENAME: REFUSING to run: could not resolve the gh guard's directory under ${TMPDIR:-/tmp} (ludics#939)" >&2
   exit 2
 }
-trap 'rm -rf "$LIB_GH_GUARD"' EXIT
+# Until test_cleanup replaces it, an exit of 0 is one taken while this file is still being sourced,
+# before any case could run: never a green exit (ludics#925).
+trap 'lib_rc=$?; rm -rf "$LIB_GH_GUARD"; [ "$lib_rc" -ne 0 ] || { printf "%s\n" "FAILED: the suite exited 0 while $LIB_BASENAME was still being sourced, so no case ran (ludics#925)" >&2; exit 1; }' EXIT
 LIB_GH_GUARD_TRAP=$(trap -p EXIT)
 # A ':' splits a POSIX PATH entry and the ceiling, a ';' the native Windows PATH that Git Bash hands
 # a native child: either would split the guard's own directory out of the lookup.
@@ -379,6 +383,17 @@ state_detail() {
 TEST_CLEANUP=("$LIB_GH_GUARD")
 LIB_CHAINED_CASE=""
 LIB_UNRUN=0
+# ludics#925: a status of 0 counts only from a shell that reached its foot. In the suite's shell
+# that is run_tests' green count, and in an isolated case's subshell (LIB_IN_CASE) the case's
+# return. Under errexit with an EXIT trap set, which is every suite here and every case's
+# subshell, bash 3.2 ends a shell on an unbound variable or a failed `${var:?}` with the PREVIOUS
+# command's status (bash 5 exits 1), so a case or suite that died on one after a command that
+# succeeded exited 0 and read as a pass, as did an `exit 0` before the end. test_cleanup turns
+# such an exit into a failure. Boundary: it reads the shell's own exit and these two marks, nothing
+# else; a suite's lines after its last run_tests call, and a subshell inside a case that dies the
+# same way (the case reads that status as it reads any command's), are past it.
+LIB_AT_FOOT=""
+LIB_IN_CASE=""
 LIB_SELECTED_N=0
 LIB_FAILED=()
 # lib_finish_jobs <status>: the shell's own background jobs, ended before anything is removed.
@@ -399,8 +414,11 @@ lib_finish_jobs() {
 }
 
 test_cleanup() {
-  local rc=$? p
-  lib_finish_jobs "$rc" # first: no job outlives the case, or the guard (ludics#939)
+  local rc=$? p jobs_rc
+  # An early exit 0 is a failure, so its jobs are stopped as a failed case's are, not waited for.
+  jobs_rc=$rc
+  [ "$rc" -ne 0 ] || [ -n "$LIB_AT_FOOT" ] || jobs_rc=1
+  lib_finish_jobs "$jobs_rc" # first: no job outlives the case, or the guard (ludics#939)
   # bash 3.2 under `set -u` rejects "${TEST_CLEANUP[@]}" while it is empty.
   [ "${#TEST_CLEANUP[@]}" -eq 0 ] || for p in "${TEST_CLEANUP[@]}"; do rm -rf "$p"; done
   [ -z "$LIB_CHAINED_CASE" ] || {
@@ -409,6 +427,14 @@ test_cleanup() {
     printf '%s\n' "FAILED: ${#LIB_FAILED[@]} of $LIB_SELECTED_N cases:$(printf ' %s' "${LIB_FAILED[@]}") ($LIB_UNRUN not run)" >&2
     # A chained case that ended the run with `exit 0` still ended it: never a green exit.
     [ "$rc" -ne 0 ] || exit 1
+  }
+  [ "$rc" -ne 0 ] || [ -n "$LIB_AT_FOOT" ] || {
+    if [ -n "$LIB_IN_CASE" ]; then
+      printf '%s\n' "FAIL: case $LIB_IN_CASE exited 0 before it returned (an \`exit 0\`, or bash 3.2 ending the shell on an unbound variable or a failed \${var:?} with the previous command's status)" >&2
+    else
+      printf '%s\n' "FAILED: the suite exited 0 before run_tests printed its green count, so its cases did not all run (an \`exit 0\`, or bash 3.2 ending the shell on an unbound variable or a failed \${var:?} with the previous command's status)" >&2
+    fi
+    exit 1
   }
 }
 trap test_cleanup EXIT
@@ -1074,12 +1100,17 @@ lib_is_chained() { case "$CHAINED" in *" $1 "*) ;; *) return 1 ;; esac; }
 # not on the list it removes. Then errexit again, when the suite runs under it: run_tests turns it
 # off around the subshell so that a failed case does not end the suite, and the subshell inherits
 # that. The case's background jobs are ended by that trap (lib_finish_jobs), whatever the case's
-# status, and the status the subshell exits with stays the case's own.
+# status, and the status the subshell exits with stays the case's own, except that a 0 from a
+# case that never returned is a failure (LIB_AT_FOOT, ludics#925).
 lib_run_case() {
+  LIB_IN_CASE=$1 LIB_AT_FOOT=""
   TEST_CLEANUP=()
   trap test_cleanup EXIT
   [ -z "$2" ] || set -e
   "$1"
+  set -- "$?"
+  LIB_AT_FOOT=1
+  return "$1"
 }
 
 # The files whose functions are protected, one per line — pr-review.sh and this file to begin
@@ -1169,6 +1200,7 @@ check_shadows() {
 run_tests() {
   local test_name cases=() listed=() wanted=() selected=() missing="" undefined="" from
   local unchained="" errexit rc first_rc="" passed=0 partial="" shard shard_i shard_n lo hi
+  LIB_AT_FOOT=""
   check_shadows
   while [ $# -gt 0 ] && [ "$1" != -- ]; do
     cases+=("$1")
@@ -1302,6 +1334,7 @@ run_tests() {
   [ "${#wanted[@]}" -eq 0 ] || partial=", a SUBSET of ${#cases[@]}"
   [ -z "$shard" ] || partial=", SHARD $shard_i/$shard_n of ${#cases[@]}"
   echo "PASSED: $passed of ${#selected[@]} cases$partial"
+  LIB_AT_FOOT=1
 }
 
 # lib_shard_cut <k> <n> <case>...: where part k of n starts in the case list (part n's start is
@@ -1824,8 +1857,8 @@ test_a_child_s_gh_call_is_refused_and_fails_its_case() {
   # Cases that leave a job behind which calls gh later, after the case's shell has ended: by a
   # return, by `exit 0`, by a failed assertion, and in a chained case that fails. Each job waits up
   # to three seconds for a go-ahead, which only the control below gives. A case that passes is not
-  # over until its job is, so the call is the case's and is refused; a case that failed has its job
-  # killed, so the call never comes, the case after it is not blamed, and nothing reaches the
+  # over until its job is, so the call is the case's and is refused; a case that failed, the one
+  # that left with `exit 0` included (ludics#925), has its job killed, so the call never comes, the case after it is not blamed, and nothing reaches the
   # stand-in once the guard is gone. And the wait leaves a failed case's own status alone.
   # shellcheck disable=SC2016 # the job is the fixture suite's text, expanded there
   job='( i=0; while [ ! -e "$GH_GUARD_GO" ] && [ "$i" -lt 30 ]; do sleep 0.1; i=$((i + 1)); done; bash -c "gh api $1" ) >/dev/null 2>&1 &'
@@ -1839,8 +1872,8 @@ test_a_child_s_gh_call_is_refused_and_fails_its_case() {
   assert_eq "$CONTROL_RC" 1 "a gh call from a case's background job fails the case ($CONTROL_ERR)"
   assert_contains "$CONTROL_ERR" "FAIL: case test_late had a child process call gh" "naming the case that returned"
   assert_contains "$CONTROL_ERR" "  gh api returned" "and its late call"
-  assert_contains "$CONTROL_ERR" "FAIL: case test_late_exit had a child process call gh" "naming the case that exited 0"
-  assert_contains "$CONTROL_ERR" "  gh api exited" "and its late call"
+  assert_contains "$CONTROL_ERR" "FAIL: case test_late_exit exited 0 before it returned" "the case that exited 0 fails"
+  assert_not_contains "$CONTROL_ERR" "gh api exited" "and its job was stopped before its late call"
   printf '%s\n' '#!/usr/bin/env bash' 'set -euo pipefail' "source $(printf '%q' "$TEST_LIB_FILE")" 'unset GITHUB_ACTIONS' \
     "late_job() { $job }" \
     'test_late_fail() { late_job failed; assert_eq 1 2 "a failed assertion after the job"; }' \
@@ -1878,13 +1911,16 @@ export GIT_CEILING_DIRECTORIES="${LIB_GH_GUARD%/*}${GIT_CEILING_DIRECTORIES:+:$G
   assert_contains "$CONTROL_OUT" "PASS: test_child" "control: the case reports a pass"
   [ -s "$standin/reached" ] || bail "control: without the guard the child should reach the stand-in gh"
   assert_contains "$CONTROL_OUT" "found=yes" "control: without the ceiling the checkout above is found"
-  # The control for the background jobs: without their end, both cases pass, the suite ends and
-  # removes the guard, and the jobs, given their go-ahead, reach the stand-in.
+  # The control for the background jobs: without their end, the case that returned passes (the one
+  # that left with `exit 0` fails for that alone, ludics#925), the suite ends and removes the
+  # guard, and the jobs, given their go-ahead, reach the stand-in.
   rm -f "$standin/reached"
-  mutation_copy "$lib" '  lib_finish_jobs "$rc" # first' '  : # first'
+  mutation_copy "$lib" '  lib_finish_jobs "$jobs_rc" # first' '  : # first'
   { printf '%s\n' '#!/usr/bin/env bash' 'set -euo pipefail' "source $(printf '%q' "$lib")"; cat "$suite.late"; } >"$suite"
   GH_GUARD_GO="$root/go" PATH="$standin:$PATH" TMPDIR="$repo" control_run "$suite"
-  assert_eq "$CONTROL_RC" 0 "control: without the jobs' end both cases pass ($CONTROL_ERR)"
+  assert_eq "$CONTROL_RC" 1 "control: without the jobs' end only the early exit fails ($CONTROL_ERR)"
+  assert_contains "$CONTROL_OUT" "PASS: test_late" "control: the case that returned passes"
+  assert_contains "$CONTROL_ERR" "FAILED: 1 of 2 cases: test_late_exit" "control: and no gh call is blamed on either"
   : >"$root/go"
   for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
     [ "$(grep -c 'api' "$standin/reached" 2>/dev/null)" != 2 ] || break
@@ -2580,6 +2616,59 @@ test_a_green_run_ends_with_its_count() {
   assert_not_contains "$CONTROL_OUT$CONTROL_ERR" "PASSED:" "and a run a chained case ended prints none"
 }
 
+# A status of 0 from a shell that never reached its foot is a failure (ludics#925): a case that said
+# it passed and then left with `exit 0` (its holder job stopped at once rather than waited for), a
+# case that died on an unbound variable after a command that succeeded (bash 3.2 exits that shell
+# 0, bash 5 exits 1: either way the case fails), a suite that exited 0 before run_tests, one that
+# exited 0 while the library was still being sourced, and a chained case's `exit 0`. The cases after
+# a failed one still run, and the run prints no green count.
+test_a_case_or_suite_that_exits_0_early_fails() {
+  local root started
+  started=$SECONDS
+  isolation_suite \
+    'test_one() { :; }' \
+    'test_early() { sleep 60 & echo "PASS: said before leaving"; exit 0; }' \
+    'test_four() { :; }' \
+    'run_tests test_one test_early test_four -- "$@"'
+  assert_eq "$CONTROL_RC" 1 "a case that left with exit 0 fails the run ($CONTROL_ERR)"
+  assert_eq "$CONTROL_OUT" "PASS: test_one
+PASS: said before leaving
+PASS: test_four" "only the cases that returned pass, and the case after the early one still runs"
+  assert_contains "$CONTROL_ERR" "FAIL: case test_early exited 0 before it returned" "the early exit is named"
+  assert_contains "$CONTROL_ERR" "FAILED: 1 of 3 cases: test_early" "and tallied"
+  [ $((SECONDS - started)) -lt 30 ] ||
+    bail "the early exit's holder job was waited for ($((SECONDS - started))s), not stopped"
+  isolation_suite \
+    'test_unbound() { local one=(only); true; echo "${one[1]}"; }' \
+    'test_after() { :; }' \
+    'run_tests test_unbound test_after -- "$@"'
+  assert_eq "$CONTROL_RC" 1 "a case that died on an unbound variable fails, whichever bash ran it ($CONTROL_ERR)"
+  assert_contains "$CONTROL_ERR" "FAILED: 1 of 2 cases: test_unbound" "and the case after it still runs"
+  [ "$(bash -c 'printf %s "${BASH_VERSINFO[0]}"')" -ge 4 ] ||
+    assert_contains "$CONTROL_ERR" "FAIL: case test_unbound exited 0 before it returned" \
+      "under bash 3.2, as the early exit it is"
+  isolation_suite 'test_one() { :; }' 'exit 0' 'run_tests test_one -- "$@"'
+  assert_eq "$CONTROL_RC" 1 "a suite that exits 0 before run_tests fails ($CONTROL_ERR)"
+  assert_contains "$CONTROL_ERR" "FAILED: the suite exited 0 before run_tests printed its green count" \
+    "and says why"
+  # An exit 0 while the library is being sourced, straight after pr-review.sh: a copy of this file
+  # with the exit planted there, beside a copy of pr-review.sh.
+  TMPDIR=/tmp test_tmpdir root startup-exit
+  cp "$HELPER" "$root/"
+  mutation_copy "$root/$LIB_BASENAME" 'source "$HELPER"
+' 'source "$HELPER"
+echo "PASS: printed while the library was sourced"; exit 0
+'
+  control_in "$root"
+  assert_eq "$CONTROL_RC" 1 "a suite whose library exits 0 while it is sourced fails ($CONTROL_ERR)"
+  assert_contains "$CONTROL_ERR" "FAILED: the suite exited 0 while $LIB_BASENAME was still being sourced" \
+    "and says why"
+  isolation_suite 'test_one() { :; }' 'test_two() { exit 0; }' 'test_three() { :; }' 'chained test_two' \
+    'run_tests test_one test_two test_three -- "$@"'
+  assert_eq "$CONTROL_RC" 1 "a chained case's exit 0 ends the run red ($CONTROL_ERR)"
+  assert_not_contains "$CONTROL_OUT$CONTROL_ERR" "PASSED:" "and prints no green count"
+}
+
 # Nothing a case leaves in the shell reaches the next one: a variable, a retuned constant, a cwd.
 # And the directory a case asks of test_tmpdir is removed when the CASE ends — its registration
 # dies with the subshell, so without the subshell's own trap it would leak — while the suite's own
@@ -2945,6 +3034,13 @@ test_green_count_mutation_is_caught() {
     "a full run's last line is its count"
 }
 
+# The foot marks, dropped: a case's `exit 0` reads as a pass again (ludics#925).
+test_early_exit_mutation_is_caught() {
+  mutant test_a_case_or_suite_that_exits_0_early_fails \
+    '[ "$rc" -ne 0 ] || [ -n "$LIB_AT_FOOT" ] || {' '[ "$rc" -ne 0 ] || : || {' \
+    "a case that left with exit 0 fails the run"
+}
+
 # The route the whole file depends on: to SHOW a guard can fail you copy this file and pr-review.sh
 # into a scratch directory, revert the fix in the COPY, and run the copy — the tracked file is
 # never touched, so a session that dies between mutating and restoring leaves the repo clean. The
@@ -3056,6 +3152,7 @@ tests=(
   test_retune_is_undone_when_the_case_ends # must stay directly after the case above
   test_a_failed_case_does_not_end_the_run
   test_a_green_run_ends_with_its_count
+  test_a_case_or_suite_that_exits_0_early_fails
   test_a_case_leaves_nothing_in_the_shell
   test_a_chained_case_keeps_its_state_and_its_failure_stops_the_run
   test_retune_of_a_name_the_script_does_not_set_is_refused
@@ -3072,6 +3169,7 @@ tests=(
   test_tested_subshell_mutation_is_caught
   test_case_trap_mutation_is_caught
   test_green_count_mutation_is_caught
+  test_early_exit_mutation_is_caught
 )
 
 # Its constants are left moved for the case after it to judge what run_tests restored.

@@ -110,7 +110,18 @@ TMP=$(CDPATH= cd "$TMP" && pwd -P) || exit 1
 # Every background process a case starts is recorded here and killed on the way out, so a failed
 # case cannot leave a sleeper behind.
 BGPIDS=
-trap 'for p in $BGPIDS; do kill -9 "$p" 2>/dev/null; done; rm -rf "$TMP"' EXIT
+# ludics#925: a 0 exit counts only from the foot. SUITE_AT_FOOT is set after the last case, so a
+# stray `exit 0` (a helper's, or a skip's) that leaves cases unrun fails here instead of passing.
+# Boundary: the shell's own exit, read in this trap; a subshell's early exit is its caller's to read.
+# Cleared first, so an exported SUITE_AT_FOOT cannot stand in for the foot.
+SUITE_AT_FOOT=""
+suite_foot() {
+  [ "$1" -ne 0 ] || [ -n "${SUITE_AT_FOOT:-}" ] || {
+    printf '%s\n' "FAIL: the suite exited 0 before its foot, so its cases did not all run (ludics#925)" >&2
+    exit 1
+  }
+}
+trap 'suite_rc=$?; for p in $BGPIDS; do kill -9 "$p" 2>/dev/null; done; rm -rf "$TMP"; suite_foot "$suite_rc"' EXIT
 # From inside it, so the relative-directory cases below cannot touch the caller's tree.
 cd "$TMP" || exit 1
 
@@ -1050,6 +1061,7 @@ fi
 
 echo
 echo "$pass passed, $fail failed"
+SUITE_AT_FOOT=1
 [ "$fail" -eq 0 ]
 exit "$?"
 }

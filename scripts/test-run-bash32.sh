@@ -20,7 +20,18 @@ unset RUN_BASH32_BIN_DIR
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/test-run-bash32.XXXXXX") || exit 1
 # Resolved physically, like every root here, so PATH comparisons match physical paths (ludics-lite#208).
 TMP=$(CDPATH= cd "$TMP" && pwd -P) || exit 1
-trap 'rm -rf "$TMP"' EXIT
+# ludics#925: a 0 exit counts only from the foot. SUITE_AT_FOOT is set after the last case, so a
+# stray `exit 0` (a helper's, or a skip's) that leaves cases unrun fails here instead of passing.
+# Boundary: the shell's own exit, read in this trap; a subshell's early exit is its caller's to read.
+# Cleared first, so an exported SUITE_AT_FOOT cannot stand in for the foot.
+SUITE_AT_FOOT=""
+suite_foot() {
+  [ "$1" -ne 0 ] || [ -n "${SUITE_AT_FOOT:-}" ] || {
+    printf '%s\n' "FAIL: the suite exited 0 before its foot, so its cases did not all run (ludics#925)" >&2
+    exit 1
+  }
+}
+trap 'suite_rc=$?; rm -rf "$TMP"; suite_foot "$suite_rc"' EXIT
 
 pass=0
 fail=0
@@ -473,6 +484,7 @@ rc=$?
   || ko "symlink/.. RUN_BASH32_BIN_DIR: rc=$rc out='$out' want='$TMP/phys-root/real-bin/bash'"
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
+SUITE_AT_FOOT=1
 [ "$fail" -eq 0 ]
 exit "$?"
 }

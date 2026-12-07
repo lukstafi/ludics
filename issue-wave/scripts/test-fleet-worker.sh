@@ -245,8 +245,19 @@ section() {
   echo "--- $1"
 }
 
-command -v tmux >/dev/null 2>&1 || { echo "SKIP: tmux not installed"; exit 0; }
-command -v jq >/dev/null 2>&1 || { echo "SKIP: jq not installed"; exit 0; }
+# A host without tmux or jq runs nothing here, and says so. Under GITHUB_ACTIONS=true that is a
+# FAIL instead: a matrix shard on a runner that lost its tmux install would read green having run
+# nothing (ludics#925).
+missing_tool() {
+  if [ "${GITHUB_ACTIONS:-}" = true ]; then
+    echo "FAIL: $1 not installed under GITHUB_ACTIONS=true: a CI run that skips here runs nothing and would read green" >&2
+    exit 1
+  fi
+  echo "SKIP: $1 not installed"
+  exit 0
+}
+command -v tmux >/dev/null 2>&1 || missing_tool tmux
+command -v jq >/dev/null 2>&1 || missing_tool jq
 
 # --- section watchdog (ludics-lite#640) -------------------------------------------------------
 # A hang used to end in the CI job's own timeout, a cancel that named nothing: three heads of #633
@@ -367,14 +378,38 @@ if [ "$SECTION_TIMEOUT" -gt 0 ] && [ -z "${TEST_FLEET_WORKER_WATCH:-}" ]; then
   done
   wait "$child"
   rc=$?
+  # ludics#925: a 0 counts only from a run that reached its foot, which it marks in WATCH: an
+  # `exit 0` anywhere before it, the setup's included, left sections unrun.
+  if [ "$rc" -eq 0 ] && [ ! -e "$WATCH/foot" ]; then
+    echo "FAIL: the run exited 0 before its foot, so its sections did not all run"
+    rc=1
+  fi
   if group_alive "$child"; then
     echo "note: the run left processes in its process group; the section watchdog stopped them"
   fi
   watch_end "$rc"
 fi
 
-TMP=$(mktemp -d "${TMPDIR:-/tmp}/fleet-worker-test.XXXXXX")
-TMP=$(cd "$TMP" && pwd -P)   # canonical: macOS mktemp answers under /var, which resolves to /private/var
+# Each step checked: an empty TMP would resolve to the cwd, which the cleanup below removes.
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/fleet-worker-test.XXXXXX") || exit 1
+TMP=$(CDPATH= cd "$TMP" && pwd -P) || exit 1   # canonical: macOS mktemp answers under /var, which resolves to /private/var
+# kill-server leaves the socket file behind, so each run's own are removed by name (run_cleanup,
+# above, beside the watchdog that also calls it): never a prefix glob, since peer sessions run this
+# suite concurrently on the same box. FLEET_TMUX_SOCKET is the first of its names.
+# A 0 exit counts only from the foot (SUITE_AT_FOOT, ludics#925), in an unwatched run too: a stray
+# `exit 0` that leaves sections unrun fails instead of passing. Installed as soon as the scratch
+# tree exists, so the setup is covered. Boundary: this shell's own exit from here on; the lines
+# above run no section, and in a watched run the watchdog's foot check covers them too.
+SUITE_AT_FOOT=""
+cleanup() {
+  local rc=$?
+  run_cleanup "$$" "$TMP"
+  [ "$rc" -ne 0 ] || [ -n "$SUITE_AT_FOOT" ] || {
+    echo "FAIL: the suite exited 0 before its foot, so its sections did not all run" >&2
+    exit 1
+  }
+}
+trap cleanup EXIT
 [ -z "${TEST_FLEET_WORKER_WATCH:-}" ] || printf '%s\n' "$TMP" > "$TEST_FLEET_WORKER_WATCH/tmp"
 watch_now "the setup before the first section"
 export HOME="$TMP/home"
@@ -416,11 +451,6 @@ export FLEET_SYSTEMD_INHIBIT="fleet-test-no-systemd-inhibit" FLEET_CAFFEINATE="f
 # A scratch git identity, so worktree/commit steps work on a bare runner.
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
 
-# kill-server leaves the socket file behind, so each run's own are removed by name (run_cleanup,
-# above, beside the watchdog that also calls it): never a prefix glob, since peer sessions run this
-# suite concurrently on the same box. FLEET_TMUX_SOCKET is the first of its names.
-cleanup() { run_cleanup "$$" "$TMP"; }
-trap cleanup EXIT
 
 # Copy the dispatcher beside a canned base helper: no live GitHub reads, and no
 # production bypass knob. The production helper's own suites pin its red diagnostics.
@@ -8656,6 +8686,65 @@ if grep -qxF -- "$plant" "$mir/issue-wave/scripts/test-fleet-worker.sh"; then
   left=$(ls -A "$wd/tmp")
   [ -z "$left" ] && ok "...nor its scratch tree or the watchdog's" || ko "the stopped copy left in its TMPDIR: $left"
 else ko "could not plant the stall in the copy of the suite (setup)"; fi
+# ludics#925: a 0 exit counts only from the foot. A copy that says PASS and then leaves with
+# `exit 0` inside "usage", or during the setup, fails, watched (the watchdog passes the child's own
+# failure through) or not (the copy's cleanup trap). A watched child that leaves before that trap
+# exists fails through the watchdog, which finds no foot mark.
+for at in 'section "usage" && {' 'watch_now "the setup before the first section"' 'command -v jq >/dev/null 2>&1 || missing_tool jq'; do
+  plant='echo "PASS: printed before the early exit"; exit 0'
+  case "$at" in command*) plant="[ -z \"\${TEST_FLEET_WORKER_WATCH:-}\" ] || { $plant; }" ;; esac
+  PLANT="$plant" AT="$at" awk '{ print } $0 == ENVIRON["AT"] { print ENVIRON["PLANT"] }' "$HERE/test-fleet-worker.sh" \
+    > "$mir/issue-wave/scripts/test-fleet-worker.sh"
+  if [ "$(grep -cxF -- "$plant" "$mir/issue-wave/scripts/test-fleet-worker.sh")" = 1 ]; then
+    for timeout in 600 off; do
+      case "$at" in command*) [ "$timeout" = 600 ] || continue ;; esac
+      env -u TEST_FLEET_WORKER_WATCH PATH="$SUITE_PATH" TMPDIR="$wd/tmp" FLEET_WORKER_TEST_SECTION_TIMEOUT="$timeout" \
+        "$BASH" "$mir/issue-wave/scripts/test-fleet-worker.sh" usage > "$wd/out" 2>&1 </dev/null; rc=$?
+      out=$(cat "$wd/out")
+      who=suite
+      case "$at" in command*) who=run ;; esac
+      [ "$rc" -eq 1 ] && grep -qx "FAIL: the $who exited 0 before its foot, so its sections did not all run" <<<"$out" &&
+        ok "an exit 0 after '$at' fails the run (timeout $timeout), exit 1" ||
+        ko "an exit 0 after '$at' was not failed (timeout $timeout, rc=$rc) -- $out"
+    done
+  else ko "could not plant the early exit after '$at' in the copy of the suite (setup)"; fi
+done
+left=$(ls -A "$wd/tmp")
+[ -z "$left" ] && ok "...and the early exits left nothing in their TMPDIR" || ko "an early exit left in its TMPDIR: $left"
+# A scratch directory that cannot be made stops the run, exit 1, and removes nothing: an unchecked
+# mktemp left TMP empty, and the cleanup trap would have removed the directory the run started in.
+mkdir -p "$wd/cwd" && : > "$wd/cwd/keep"
+(cd "$wd/cwd" && env -u TEST_FLEET_WORKER_WATCH PATH="$SUITE_PATH" TMPDIR="$wd/absent" FLEET_WORKER_TEST_SECTION_TIMEOUT=off \
+  "$BASH" "$HERE/test-fleet-worker.sh" usage > "$wd/out" 2>&1 </dev/null); rc=$?
+[ "$rc" -eq 1 ] && [ -f "$wd/cwd/keep" ] && ok "a scratch tree that cannot be made stops the run, exit 1, and removes nothing" ||
+  ko "a failed mktemp: rc=$rc, keep $( [ -f "$wd/cwd/keep" ] && echo survived || echo REMOVED) -- $(cat "$wd/out")"
+# A host without tmux or jq skips the suite, except under GITHUB_ACTIONS=true, where a CI run that
+# skipped would read green having run nothing. Run through the suite's entry, on a PATH that is the
+# suite's own with that one tool left out (a directory of links to everything else on it).
+for tool in tmux jq; do
+  nt="$wd/no-$tool"
+  mkdir -p "$nt"
+  IFS=: read -r -a dirs <<<"$SUITE_PATH"
+  for d in "${dirs[@]}"; do
+    [ -d "$d" ] || continue
+    for x in "$d"/*; do
+      n=${x##*/}
+      [ "$n" != "$tool" ] && [ -x "$x" ] && [ ! -e "$nt/$n" ] && ln -s "$x" "$nt/$n"
+    done
+  done
+  for ci in true ""; do
+    env -u TEST_FLEET_WORKER_WATCH PATH="$nt" GITHUB_ACTIONS="$ci" FLEET_WORKER_TEST_SECTION_TIMEOUT=off \
+      "$BASH" "$HERE/test-fleet-worker.sh" usage > "$wd/out" 2>&1 </dev/null; rc=$?
+    out=$(cat "$wd/out")
+    if [ -n "$ci" ]; then
+      [ "$rc" -eq 1 ] && [ "$out" = "FAIL: $tool not installed under GITHUB_ACTIONS=true: a CI run that skips here runs nothing and would read green" ] &&
+        ok "no $tool under GITHUB_ACTIONS=true fails the run, exit 1" || ko "no $tool under CI: rc=$rc -- $out"
+    else
+      [ "$rc" -eq 0 ] && [ "$out" = "SKIP: $tool not installed" ] &&
+        ok "...and outside CI it is still a SKIP, exit 0" || ko "no $tool outside CI: rc=$rc -- $out"
+    fi
+  done
+done
 }
 
 section_left
@@ -8665,6 +8754,8 @@ if [ "$NAMED" -eq 1 ]; then
 else
   echo "$pass passed, $fail failed in ${SECONDS}s"
 fi
+SUITE_AT_FOOT=1
+[ -z "${TEST_FLEET_WORKER_WATCH:-}" ] || : >"$TEST_FLEET_WORKER_WATCH/foot"
 [ "$fail" -eq 0 ]
 exit "$?"
 }

@@ -5,7 +5,18 @@ set -u
 here=$(cd "$(dirname "$0")" && pwd)
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/wake-lab-linux.XXXXXX") || exit 1
 tmp=$(CDPATH= cd "$tmp" && pwd -P) || exit 1
-trap 'rm -rf "$tmp"' EXIT
+# ludics#925: a 0 exit counts only from the foot. SUITE_AT_FOOT is set after the last case, so a
+# stray `exit 0` (a helper's, or a skip's) that leaves cases unrun fails here instead of passing.
+# Boundary: the shell's own exit, read in this trap; a subshell's early exit is its caller's to read.
+# Cleared first, so an exported SUITE_AT_FOOT cannot stand in for the foot.
+SUITE_AT_FOOT=""
+suite_foot() {
+  [ "$1" -ne 0 ] || [ -n "${SUITE_AT_FOOT:-}" ] || {
+    printf '%s\n' "FAIL: the suite exited 0 before its foot, so its cases did not all run (ludics#925)" >&2
+    exit 1
+  }
+}
+trap 'suite_rc=$?; rm -rf "$tmp"; suite_foot "$suite_rc"' EXIT
 mkdir -p "$tmp/bin"
 cp "$here/wake-lab.sh" "$tmp/wake-lab.sh"
 cat >"$tmp/hosts.sh" <<'HOSTS'
@@ -914,6 +925,7 @@ chmod +x "$tmp/mac-bad/wake-lab.sh"
 out=$(WAKE_LAB_HOSTS="$tmp/absent.sh" "$tmp/mac-bad/wake-lab.sh" endpoint-map 2>&1); rc=$?
 check 'a mac endpoint beside another OS'"'"'s is refused' \
   'grep -q "macbook mac=macbook-pro linux=" "$tmp/mac-bad/wake-lab.sh" && [ "$rc" = 1 ] && [[ "$out" == *"a macOS endpoint (macbook-pro) beside another OS"* ]]'
+SUITE_AT_FOOT=1
 [ "$fail" -eq 0 ]
 exit "$?"
 }

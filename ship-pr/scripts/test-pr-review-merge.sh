@@ -1769,7 +1769,7 @@ test_an_absent_verdict_rereads_its_base_before_the_call() {
   assert_no_merge_call
 }
 
-test_an_absent_base_that_moves_during_gateway_backoff_refuses_the_resend() (
+test_an_absent_base_that_moves_during_gateway_backoff_refuses_the_resend() {
   reset
   retune API_ATTEMPTS=3
   NO_CHECKS=1
@@ -1781,7 +1781,7 @@ test_an_absent_base_that_moves_during_gateway_backoff_refuses_the_resend() (
   assert_contains "$MERGE_STDERR" "(base-sha -> moved-base), and its ABSENT verdict was read against the old base" \
     "both bases and the stale verdict are named"
   assert_eq "$(merge_calls)" 1 "only the first call reached the gateway"
-)
+}
 
 # ludics-lite#471: gh refusing the merge call's own flags is a gh/script version mismatch, exit 2
 # on the one call. With the caller's flags forwarded after `--`, the call is the caller's (review
@@ -2625,7 +2625,7 @@ test_a_refused_absent_retry_limit_confirms_a_concurrent_landing() {
   done
 }
 
-test_a_thread_opened_during_gateway_backoff_refuses_the_resend() (
+test_a_thread_opened_during_gateway_backoff_refuses_the_resend() {
   reset
   retune API_ATTEMPTS=3
   MERGE_GATEWAY_ONCE=1
@@ -2635,12 +2635,12 @@ test_a_thread_opened_during_gateway_backoff_refuses_the_resend() (
   assert_contains "$MERGE_STDERR" "1 review thread(s) still UNRESOLVED — 4095865442" "naming the thread"
   assert_eq "$(grep -c -x 'CALL reviewThreads' "$CALLS_FILE")" 2 "the resend re-reads threads"
   assert_eq "$(merge_calls)" 1 "only the first call reached the gateway"
-)
+}
 
 # The same refused resend when the `.merged` probe meets the outage behind the resend: a write's
 # gateway text can follow a landing (a forwarded --delete-branch's cleanup), so whether the PR
 # merged is unknown, exit 3, never 1's "not merged" and never the gate's bare "Re-run merge".
-test_a_refused_gateway_resend_with_an_unanswered_probe_is_unknown() (
+test_a_refused_gateway_resend_with_an_unanswered_probe_is_unknown() {
   reset
   retune API_ATTEMPTS=3
   MERGE_GATEWAY_ONCE=1
@@ -2653,9 +2653,9 @@ test_a_refused_gateway_resend_with_an_unanswered_probe_is_unknown() (
   assert_contains "$MERGE_STDERR" "Read the PR's state before re-running merge." "and to read the PR first"
   assert_eq "$(grep -c -x 'CALL merged-after-refusal' "$CALLS_FILE")" 3 "the probe was retried"
   assert_eq "$(merge_calls)" 1 "the write was not resent"
-)
+}
 
-test_a_clear_gateway_resend_repeats_the_attempt_reads_in_order() (
+test_a_clear_gateway_resend_repeats_the_attempt_reads_in_order() {
   local order pass
   reset
   retune API_ATTEMPTS=3
@@ -2673,7 +2673,7 @@ test_a_clear_gateway_resend_repeats_the_attempt_reads_in_order() (
     }
   ' "$CALLS_FILE")
   assert_eq "$order" "$(printf '%s\n%s' "$pass" "$pass")" "the first send and its resend read the same gates in order"
-)
+}
 
 test_an_unread_thread_connection_refuses_as_transport() {
   reset
@@ -2825,7 +2825,7 @@ test_an_override_posts_each_hold_it_goes_over() {
 
 # The Codex review of #1256: a gateway refusal of the merge call is resent inside the session's
 # retry, without coming back to the attempt loop, so the resend callback reads the checkpoint too.
-test_a_hold_posted_during_a_gateway_backoff_refuses_the_resend() (
+test_a_hold_posted_during_a_gateway_backoff_refuses_the_resend() {
   checkpoint_reset
   retune API_ATTEMPTS=3
   MERGE_GATEWAY_ONCE=1
@@ -2841,7 +2841,7 @@ test_a_hold_posted_during_a_gateway_backoff_refuses_the_resend() (
   run_merge
   assert_eq "$MERGE_RC" 0 "the resend lands ($MERGE_OUTPUT)"
   assert_eq "$(grep -c '^CALL pr merge' "$CALLS_FILE")" 2 "the refused call and its resend"
-)
+}
 
 test_an_unread_checkpoint_is_unknown_not_none() {
   reset
@@ -3614,7 +3614,7 @@ slept() { awk '{ s += $1 } END { print s + 0 }' "$TEST_ROOT/sleeps"; }
 # nothing to wait for through the grace, the gate reads the PR's mergeable_state: dirty ends the
 # wait as a conflict, which no --allow-no-verdict goes over; unknown, clean and an unread answer
 # keep the wait. On the test clock, so the grace and the pauses are logged rather than waited.
-test_a_jobless_wait_ends_on_a_conflict_and_only_on_one() (
+test_a_jobless_wait_ends_on_a_conflict_and_only_on_one() {
   local state
   export SHIP_PR_TEST_CLOCK="$TEST_ROOT/clock"
   date +%s >"$SHIP_PR_TEST_CLOCK"
@@ -3667,7 +3667,7 @@ test_a_jobless_wait_ends_on_a_conflict_and_only_on_one() (
   run_merge --wait=1200
   assert_eq "$MERGE_RC" 4 "a running check is waited for ($MERGE_OUTPUT)"
   assert_eq "$(fixture_call_total conflict-read)" 0 "with no conflict read"
-)
+}
 
 # A head GitHub cannot build has no run at all, which past the creation grace read ABSENT, "no
 # build check ran": the round that would say so asks first, wait or no.
@@ -3723,7 +3723,7 @@ test_a_never_started_run_does_not_hold_a_head_a_later_run_judged() {
 # ludics#1097: a cancelled run with no build check behind it holds the head until someone re-runs
 # it, and `checks --wait` held to its bound on it. It ends once that has lasted the grace, exit 4.
 # (`merge --wait` reruns such a run itself: test_a_cancelled_head_run_is_rerun_once.)
-test_a_checks_wait_ends_on_a_stopped_run_nothing_reruns() (
+test_a_checks_wait_ends_on_a_stopped_run_nothing_reruns() {
   export SHIP_PR_TEST_CLOCK="$TEST_ROOT/clock"
   date +%s >"$SHIP_PR_TEST_CLOCK"
   sleep() {
@@ -3741,12 +3741,12 @@ test_a_checks_wait_ends_on_a_stopped_run_nothing_reruns() (
   assert_eq "$(tail -n 1 <<<"$MERGE_STDOUT")" "checks: verdict=unjudged branch=current" "the trailer unchanged"
   assert_not_contains "$MERGE_STDOUT" "the wait is spent" "the bound is not what ended it"
   [ "$(slept)" -ge 300 ] && [ "$(slept)" -lt 1200 ] || bail "it ends once the grace has passed (slept $(slept) s)"
-)
+}
 
 # GitHub computes mergeability lazily: null (or unknown) is "not computed yet", read again a
 # bounded number of times and never read as clean or as conflicting. On the test clock, so the
 # pauses are logged rather than waited.
-test_an_uncomputed_mergeability_is_read_again_never_judged() (
+test_an_uncomputed_mergeability_is_read_again_never_judged() {
   export SHIP_PR_TEST_CLOCK="$TEST_ROOT/clock"
   date +%s >"$SHIP_PR_TEST_CLOCK"
   sleep() {
@@ -3789,7 +3789,7 @@ test_an_uncomputed_mergeability_is_read_again_never_judged() (
   assert_eq "$(fixture_call_total mergeability)" 3 "after the reads its ceiling holds"
   assert_eq "$(tr '\n' ' ' <"$TEST_ROOT/sleeps")" "5 5 " "and no pause past it"
   assert_contains "$MERGE_STDERR" "NOT YET COMPUTED after 3 read(s) within the wait" "it says how many"
-)
+}
 
 # An unread answer, or one in no shape the check knows, can only fail to refuse early: it is said,
 # never read as clean, and the merge call stays the judge.
@@ -3813,7 +3813,7 @@ test_an_unread_mergeability_neither_refuses_nor_clears() {
 # did not answer is one failed poll: the round is read again after a pause, and the wait ends with
 # 3 only once its budget is spent, or at once on a refusal no retry changes. Without --wait there
 # is no budget to ride anything out in. On the test clock, so the pauses are logged.
-test_a_wait_rides_out_failed_head_rereads() (
+test_a_wait_rides_out_failed_head_rereads() {
   export SHIP_PR_TEST_CLOCK="$TEST_ROOT/clock"
   date +%s >"$SHIP_PR_TEST_CLOCK"
   sleep() {
@@ -3859,13 +3859,13 @@ test_a_wait_rides_out_failed_head_rereads() (
   assert_eq "$(fixture_call_total head-reread)" 4 "after one read's attempts"
   assert_contains "$MERGE_STDERR" "with no wait left to read it again in" "and says so"
   assert_no_merge_call
-)
+}
 
 # ludics#808: the round's other reads ride out the same way. A check-run read, or a workflow-run read,
 # that did not answer is one failed poll: the round is read again, and only a wait spent with none
 # answering, or a refusal, is 3. A failed round reads the runs once (ludics#929: the advisory-workflow
 # lookup's failure is run_signal's too), its four attempts spent: eight failed calls are two rounds.
-test_a_wait_rides_out_failed_round_reads() (
+test_a_wait_rides_out_failed_round_reads() {
   export SHIP_PR_TEST_CLOCK="$TEST_ROOT/clock"
   date +%s >"$SHIP_PR_TEST_CLOCK"
   sleep() {
@@ -3920,7 +3920,7 @@ test_a_wait_rides_out_failed_round_reads() (
   assert_eq "$MERGE_RC" 3 "without --wait a failed workflow-run read is 3 at once ($MERGE_OUTPUT)"
   assert_contains "$MERGE_STDERR" "with no wait left to read it again in" "and says so"
   assert_no_merge_call
-)
+}
 
 # A base that moves during every call is retried twice and then refused, never looped on.
 test_a_base_that_moves_during_every_call_stops_after_three() {
@@ -4709,7 +4709,7 @@ test_a_base_modified_merge_response_refreshes_the_next_attempt() {
   assert_eq "$(merge_calls)" 2 "the rejected attempt and the refreshed attempt"
 }
 
-test_a_gateway_refusal_never_resends_a_stale_build() (
+test_a_gateway_refusal_never_resends_a_stale_build() {
   local state="$TEST_ROOT/gateway build state" kept original
   reset
   moving_build_fixture compatible
@@ -4728,9 +4728,9 @@ test_a_gateway_refusal_never_resends_a_stale_build() (
   assert_contains "$MERGE_STDERR" "$original" "the refusal names the retained build log"
   assert_not_contains "$MERGE_STDERR" "$kept/$BUILD_LATER/build/" "the live tip has no build log"
   assert_eq "$(merge_calls)" 1 "no write was resent"
-)
+}
 
-test_a_gateway_resend_confirms_a_pr_merged_meanwhile() (
+test_a_gateway_resend_confirms_a_pr_merged_meanwhile() {
   reset
   moving_build_fixture compatible
   retune API_ATTEMPTS=3
@@ -4743,9 +4743,9 @@ test_a_gateway_resend_confirms_a_pr_merged_meanwhile() (
   assert_eq "$MERGE_RC" 0 "the landed head matches the gated head ($MERGE_OUTPUT)"
   assert_contains "$MERGE_STDOUT" "$REPO#7 merged=true state=MERGED" "the landing was confirmed"
   assert_eq "$(merge_calls)" 1 "the write was not resent"
-)
+}
 
-test_a_refused_gateway_resend_confirms_a_pr_merged_meanwhile() (
+test_a_refused_gateway_resend_confirms_a_pr_merged_meanwhile() {
   reset
   moving_build_fixture compatible
   retune API_ATTEMPTS=3
@@ -4760,7 +4760,7 @@ test_a_refused_gateway_resend_confirms_a_pr_merged_meanwhile() (
   assert_contains "$MERGE_STDOUT" "$REPO#7 merged=true state=MERGED" "the landing was confirmed"
   assert_eq "$(grep -c -x 'CALL merge-build-refs' "$CALLS_FILE")" 1 "the thread stopped the resend before the ref read"
   assert_eq "$(merge_calls)" 1 "the write was not resent"
-)
+}
 
 test_a_failed_build_refresh_after_write_confirms_a_concurrent_landing() {
   local mode
