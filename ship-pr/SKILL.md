@@ -1082,12 +1082,28 @@ when the repository uses a different base:
   --base main
 ```
 
-A build tree is neither of the session gate's two exempt classes: it is not harness-owned
-`.claude/`, and it is build output, so never matching the base checkout's copy is the whole point
-of it. It therefore refused every OCaml worktree that had ever built — 92M on one sighting — and
-archiving it would be worse than refusing, since the sibling archive is the "out of sight" the
-gate exists to prevent and one would accumulate per landed PR. Name such a directory instead, and
-cleanup removes it rather than refusing over it:
+It proves the topic is an ancestor of `origin/<base>` before it touches the topic (only the
+`--regenerable` directories below go earlier), fast-forwards the local base, archives the session worktree into a sibling recovery directory, deletes the local
+branch, and attempts the remote branch's deletion last, only after the local deletion has been
+read back. Do not reconstruct its state machine in prose or replace the ancestry guard with
+`git branch -d`, which may test a configured upstream unrelated to the base. The order is in
+`lib/ludics/postmergecleanup/cleanup.py`'s header, and each gate's rules and history in that
+file's section comments (*the session gates*, *--regenerable*, *the base owner's locked
+handoff*, *the remote steps*); `test-post-merge-cleanup.sh` is its conformance suite (`--help`
+for how to run it, `--list` and exact case names to iterate on one).
+
+What the helper refuses, and what is yours to do about it:
+
+**The session must be clean and carry no ignored local data**, since cleanup archives it by
+renaming it. Two classes are exempt, harness-owned `.claude/` and an ignored file byte-identical
+to the base checkout's copy, or an ignored directory every file beneath which is one (neither
+through a symlink). A dirty-worktree refusal (a tracked edit, an untracked file) names the
+status command to read. An ignored-data refusal names the ignored paths it tripped on. Deal with each, and
+never `git stash` them: session worktrees share one stash stack with the primary checkout.
+
+**A build tree** holding anything but byte-identical copies of the base checkout's files is
+neither exempt class, so it blocks cleanup. `--regenerable` is the project's way to discard such a
+rebuildable directory: cleanup removes it rather than refusing over it:
 
 ```bash
 ~/.claude/skills/ship-pr/scripts/post-merge-cleanup.sh <main-checkout> <session-worktree> <branch> \
@@ -1095,140 +1111,24 @@ cleanup removes it rather than refusing over it:
 ```
 
 Which directories `--regenerable` names is the project's to say, in its AGENTS.md (OCANNL's
-names `_build`); `_opam` and `node_modules` are the same shape. The
-flag is repeatable and has no default, and the helper learns no build system from it — it names a
-class of paths, not a command to run inside a checkout it is about to judge. Each value must be
-ONE top-level directory of the SESSION worktree: a value carrying a separator — `/`, and `\` too,
-which is one under Git Bash — is refused rather than resolved, which is what keeps an absolute
-path, a nested path and every `..` out; `.` and `..` are refused by name; the worktree root must
-hold an entry spelled exactly that way, so a value a case-folding or Unicode-normalizing
-filesystem resolves to a *different* entry (`SRC` for `src`) is refused rather than removed, since
-Git's pathspecs are byte-exact and would report that alias as holding nothing tracked; a symbolic
-link is never followed, since `rm -rf` through one would remove a tree the worktree does not hold;
-and a tracked path is repository content whatever was typed. A name
-the worktree does not carry is a no-op, so the same command line works for a worktree that never
-built. The removal happens before either gate reads the worktree and therefore before the
-merge-ancestry proof: a cleanup that then refuses still leaves the named directories gone, which
-is exactly what the flag asserts about them. The base owner is never touched this way. Its build tree is
-ordinarily ignored data, which already passes its gate; an unignored one is refused there by name,
-and the remedy for that is an ignore rule rather than this helper deleting a tree in the operator's
-primary checkout to clean up an unrelated topic branch.
+names `_build`); `_opam` and `node_modules` are the same shape. The flag is repeatable and has no
+default; each value must be one untracked top-level directory of the session worktree, spelled
+exactly as the root holds it, never followed through a symlink, and a name the worktree does not
+carry is a no-op. The removal happens before either gate reads the worktree, so a cleanup that
+then refuses still leaves the named directories gone. The base owner is never touched this way.
 
-It fetches and proves the ordinary topic is an ancestor of `origin/<base>` before deleting
-anything, advances the local base according to which worktree owns it, detaches and unregisters
-the session worktree into a sibling recovery archive, rechecks ancestry against the updated local
-base, deletes the local branch independently of its configured upstream, and deletes the remote
-branch last: only once the local deletion has committed and been read back, so a cleanup that
-stops part-way leaves the public branch in place rather than gone beside a surviving local one. Its scratch-repository test
-covers an unchecked-out base, a base owned by the primary checkout, a base owned by another
-worktree, safe deletion while the primary checkout is off the base, an explicit `main` base, and
-refusal of an unmerged topic:
+**The base owner** (the checkout holding the base branch) must carry no tracked change. Its
+ignored and untracked data passes unless the fast-forward would overwrite it: on a path it
+changes, an ancestor of one, or inside a directory it replaces. The refusal names the
+shell-quoted path to clear; an ignore rule does not clear it.
 
-```bash
-~/.claude/skills/ship-pr/scripts/test-post-merge-cleanup.sh
-```
-
-Naming one or more cases exactly — as `--list` spells them — runs only those, which is how to
-iterate on a single failure; an unrecognized name is refused before any case runs.
-
-```bash
-~/.claude/skills/ship-pr/scripts/test-post-merge-cleanup.sh test_safe_topic_deletion
-```
-
-The cases are independent, so they run concurrently, one per processor by default (`-j N` or
-`SHIP_PR_TEST_JOBS` changes that; `-j 1` is serial): the full suite finishes in about a minute and
-a half on a 4-core CI runner, where the serial run took eight, and in well under a minute on a
-desktop. Each case's output is buffered and printed whole when it completes, so a failure report
-never interleaves with another case; passing cases print only their `PASS <case>:` line unless `-v` asks
-for everything. Failures do not stop the other cases — the closing `FAIL:` line names every case
-that failed. A case that cannot be expressed on the platform it runs on states that as a `SKIP
-<case>:` line naming the mechanism (under Git Bash: a control character in a file name, a
-directory held as a live process's working directory), and the closing line counts and names
-those cases, so a boundary is never read as a pass. Each case runs in its own process group under a deadline
-(`SHIP_PR_TEST_CASE_TIMEOUT`, five minutes by default): a case still running at its deadline is
-killed as a group and reported with its log, so one stalled case cannot hold a CI job to the
-job's own timeout, which one did for six hours. The runner tests itself as well, from patched
-scratch copies — refused arguments, `--help` with an inherited pid list, the deadline, and an
-in-place rewrite of both scripts while a case runs, which the brace group each script is wrapped
-in makes harmless (the negative control strips it and must resume at the rewritten offset).
-
-A squash or rebase merge does not preserve ancestry. After independently confirming that merge,
-make the exception explicit and leave its reason in the transcript:
+**A squash or rebase merge** does not preserve ancestry. After independently confirming that
+merge, make the exception explicit and leave its reason in the transcript:
 
 ```bash
 ~/.claude/skills/ship-pr/scripts/post-merge-cleanup.sh <main-checkout> <session-worktree> <branch> \
   --force-integrated "GitHub reports the PR squash-merged at <sha>"
 ```
-
-Every path the helper reads back from Git is classified before it is joined to the checkout it
-came from: a leading slash, and a Windows drive root (`C:/Users/...`), count as already rooted.
-Git for Windows reports a path it read from a `.git` file's gitdir line, from `core.worktree` or
-from `--git-common-dir` in that native form even under Git Bash, whose own other outputs are
-`/c/...`, and joining one to the checkout refused a clean, merged session with a path that cannot
-exist anywhere. Its interactive `update-ref --stdin` transactions reach Git through an
-anonymous pipe and a regular response file rather than a pair of FIFOs, for the same platform: a
-native Git for Windows reads nothing from an MSYS2 FIFO and exits 0 having done nothing.
-
-The helper requires Git's transactional `update-ref` symbolic-ref commands, a Python 3.12 or newer
-(it runs through `scripts/py` since ludics-lite#403), the exact session-worktree root, a clean and unlocked session, and one shared
-fetch/push endpoint for `origin`. The session must also carry no ignored local data, since cleanup
-archives the session by renaming it: two classes are exempt because archiving them loses nothing —
-harness-owned state under a top-level `.claude/` directory, which the agent harness writes into
-every worktree it opens and whose lock may belong to another live session, and an ignored regular
-file byte-identical to the base checkout's copy — or an ignored directory, which Git reports as one
-entry with nothing inside it shown, every file beneath which is such a copy. Neither exemption follows a symbolic link — at
-the leaf or at any component of either side's path, so a base checkout reaching the path through a
-symlinked ancestor holds no copy of it — and a path the base checkout does not have is never
-exempt. The gate reads the status NUL-delimited, so a name Git would quote is judged as itself, and
-shell-quotes each refused path on the way out, so a pathname cannot forge a diagnostic line. A refusal names the ignored paths it tripped on, and suggests no stash: session
-worktrees share one stash stack with the primary checkout. It treats an already absent topic as a safe retry state and
-refuses an unreadable ref, a symbolic local/tracking ref, or a remote tip newer than the local
-branch; an absent remote topic sends no deletion, while present remote and local deletions carry
-exact-OID leases. It also fetches the selected base
-explicitly, independent of the remote's configured fetch map, and proves the local ref can
-fast-forward before any remote deletion. A clean worktree keeps the base continuously reserved
-while the named ref is conditionally updated and its tree refreshed; when no worktree owns it, the
-helper creates a temporary owner for that same critical section. The remote topic is observed
-before any topic mutation and deleted last, leased on that observed OID, so every earlier refusal
-leaves it untouched; a fresh base read precedes the first topic deletion and follows the remote one. A changed base is
-fetched by its exact advertised OID and accepted only if it descends from the validated base;
-local and tracking base refs retain their already prepared tip. If that verification fails or
-the base becomes unreadable, the remote topic is restored before refusal. The
-validated tip also remains reachable under a direct `refs/ship-pr/recovery/` ref because no finite
-remote read can rule out a later base rollback; a divergent remote-tracking tip is retained
-separately under `refs/ship-pr/tracking-recovery/` before pruning. The base-owner refresh uses a non-destructive porcelain
-fast-forward through a helper-only reservation and a conditional named-ref update. A checked-out
-base owner must contain no tracked change. Its IGNORED and UNTRACKED data passes: the primary
-checkout owns the base on the standard layout and carries build caches, ignored config, the
-harness's `.claude/` and the maintainer's own notes and drafts, and either class is at risk only on
-a path the fast-forward changes or an ancestor of one. The changed-path collision scan refuses an
-untracked or ignored file, link or directory there before any ref moves, and the locked refresh's
-`checkout --no-overwrite-ignore` refuses either class besides. The refusal names the shell-quoted
-path to go clear, and the two rechecks after the locked refresh use the same tracked-change
-scanner, so data that passed the preflight cannot come back as data the owner "gained" once the
-fast-forward has already landed. After the update the owner is prepared
-at the new tree and reattached with a detached-HEAD compare-and-swap before the reservation is
-removed. The helper probes that compare-and-swap capability before any branch mutation and refuses
-older Git versions cleanly. The helper also checks untracked and ignored descendants when a directory is
-replaced, refuses a topic owned by any other worktree, and transfers
-topic ownership to a temporary reservation through local ref deletion, and removes matching
-remote-tracking and only the standard keys from repository-local upstream configuration. Included, global,
-per-worktree, and custom branch configuration is inherited policy and is deliberately not edited.
-Rather than recursively deleting a directory that can receive a last-moment ignored write, it
-refuses initialized submodules and session-local worktree refs before mutation, preallocates sibling archives before ref mutation,
-reserves the session-recovery ref namespace, atomically renames the session into one without
-directory-nesting semantics,
-retains the archived session's final HEAD under `refs/ship-pr/session-recovery/`, and unregisters
-the now-missing worktree while holding the linked-worktree HEAD and pseudoref locks. Objects named
-by session pseudorefs or its HEAD reflog, plus the final index tree, are retained beneath the
-reserved `refs/ship-pr/session-recovery/` namespace; resolve-undo blobs receive direct recovery
-refs, and per-worktree configuration is copied into the archive. Remote-tracking reflog objects are
-retained under the topic recovery namespace before pruning, as are local-topic reflog objects before
-branch deletion; both sides of every retained reflog entry are covered. Late files or links at the vacated path are moved to the second archive
-before unregistering is retried. Do not reconstruct its state
-machine in prose or
-replace the ancestry guard with `git branch -d`: `-d` may test a configured upstream unrelated to
-the base, making deletion either tautological or a false refusal after the worktree is already gone.
 
 If the harness blocks the merge itself, that is a permission gate, not a failure: explain what you
 were doing, give the command, and let the user decide. Never work around it.
@@ -1244,10 +1144,10 @@ so do not treat one as a post-merge verdict.
 
 Close the tracked issue out in two commands, comment first — never as one `gh issue close
 --comment`. A PR body with the closing keyword prescribed in *Open* normally closes the issue
-at merge time, and `gh issue close N --repo O/R --comment "…"` on an
-issue that is already closed prints `! Issue … is already closed`, posts NOTHING, and exits 0:
-the summary is lost silently, with the close-out reading as done (ludics-lite#70 and #76 both,
-2026-09-10). So post the summary unconditionally, then close only if the merge did not:
+at merge time, and `gh issue close N --repo O/R --comment "…"` on an issue that is already closed
+prints `! Issue … is already closed`, posts NOTHING, and exits 0: the summary is lost silently,
+with the close-out reading as done. So post the summary unconditionally, then close only if the
+merge did not:
 
 ```bash
 gh issue comment N --repo O/R --body-file <summary-file>

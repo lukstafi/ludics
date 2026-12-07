@@ -901,13 +901,17 @@ test_other_topic_owner_refusal() {
 test_dirty_session_refusal() {
   setup_case dirty-session merge main-off
   echo dirty >"$CASE_SESSION/untracked"
-  if "$HELPER" "$CASE_MAIN" "$CASE_SESSION" topic >/dev/null 2>&1; then
+  local err="$CASE_ROOT/dirty.err"
+  if "$HELPER" "$CASE_MAIN" "$CASE_SESSION" topic >/dev/null 2>"$err"; then
     fail "dirty session was accepted for destructive cleanup"
   fi
+  # The refusal names the next step: the session's own status, untracked files included.
+  grep -F -- "run: git -C $(printf '%q' "$CASE_SESSION") status --untracked-files=normal" "$err" >/dev/null ||
+    fail "the dirty-session refusal did not name the session's status command: $(cat "$err")"
   assert_topic_preserved
   assert_eq "$(git -C "$CASE_SESSION" symbolic-ref --short HEAD)" topic \
     "dirty session must remain attached"
-  echo "PASS: dirty session is refused before cleanup"
+  echo "PASS: dirty session is refused before cleanup, naming the status to read"
 }
 
 test_ignored_session_refusal() {
@@ -6191,6 +6195,11 @@ or SHIP_PR_TEST_JOBS; default: the number of online processors). Each case's
 output is buffered and printed whole when it completes, so a failure report is
 never interleaved with another case; passing cases print only their PASS lines
 unless -v/--verbose asks for their full output. -j 1 runs the cases serially.
+A failure does not stop the other cases: the closing FAIL line names every case
+that failed. A leg its platform cannot express prints a SKIP line naming the
+mechanism (one case can print SKIP and still PASS); the closing line counts and
+names the passing cases that printed at least one SKIP, so a boundary never
+reads as a plain pass. A case that printed SKIP and failed is among the failures.
 
 Each case has a deadline: SHIP_PR_TEST_CASE_TIMEOUT seconds (default 300; 0 or
 off disables it). A case still running at its deadline has its process group
