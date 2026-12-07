@@ -571,6 +571,8 @@ ok    the workflow_id in the path is the workflow every row belongs to (the per-
 ok    the event= filter filters: every row is a push run
 ok    the branch= filter filters: every row's head_branch is main
 ok    the page comes back newest-first (created_at non-increasing over its 2 rows), so per_page=10 is the newest ten
+ok    the repository-wide actions/runs?per_page=100 read is workflow_runs[]
+ok    every row of the repository-wide actions/runs read carries the fields its selectors read (the red run's jobs, the green job's sample): a status in the known vocabulary, conclusion (present, null or in the vocabulary), an id and check_suite_id the guard accepts, and a 40-hex head_sha
 ok    the feed is jobs[] (run 201, the latest red run: failure)
 ok    jobs[] rows carry a non-empty name (run_red_is_advisory_only skips a row with none) and conclusion (present, null while unfinished)
 ok    job conclusions are in the same vocabulary as run conclusions
@@ -586,8 +588,6 @@ ok    filter=latest is a subset of filter=all by id (it filters; it does not inv
 ok    every check run filter=all has that filter=latest lacks (1, with 0 created between the two reads set aside) is a superseded attempt: a newer row of the same suite and name is in filter=latest (no stale twin, and no uniqueness asked of same-named jobs)
 ok    every run row carries a numeric check_suite_id (the join to a check run's check_suite.id)
 ok    every github-actions check run of the tip's newest 10 runs is named after a job of ITS run (the advisory deny-list matches JOB names), on 2 check runs
-ok    the actions/runs read the sample is drawn from is workflow_runs[]
-ok    every row of that read carries the fields the sample is selected and joined on: a status in the known vocabulary, conclusion (present, null or in the vocabulary), an id and check_suite_id the sample's guard accepts, and a 40-hex head_sha
 ok    the green run's head's check-runs read is check_runs[] too
 ok    every check run on that head carries the fields the sample is selected on: an id and check_suite.id the guard accepts, a string app.slug, and conclusion (present, null or in the vocabulary)
 ok    a green Actions job's check-run html_url is https://github.com/<owner/name>/actions/runs/<run>/job/<job>, its run the one the check belongs to (images.job_of_url; jobsteps.py and the cancellation notice read the same ids off it) (check run 503, run 203)
@@ -859,6 +859,8 @@ URL_CLAIM="a green Actions job's check-run html_url"
 IMAGE_CLAIM="the log head's ##[group]Runner Image group"
 RANGE_CLAIM="the job-log read under Range"
 SAMPLE_CLAIMS="a green job's check-run URL and its log head's Runner Image"
+RUNS_WRAPPER_CLAIM="the repository-wide actions/runs?per_page=100 read is workflow_runs[]"
+RUNS_ROW_CLAIM="every row of the repository-wide actions/runs read carries the fields its selectors read"
 sample_url() { # <the sample check run's html_url, as a jq string body>
   world_healthy
   doctor "repos/$REPO/commits/$HS/check-runs?filter=latest&per_page=100" ".check_runs[0].html_url = \"$1\""
@@ -951,13 +953,13 @@ test_an_ignored_range_does_not_let_an_image_past_the_head_pass() {
 test_a_sample_runs_feed_without_its_wrapper_moves_its_claim() {
   world_healthy
   doctor "repos/$REPO/actions/runs?per_page=100" 'del(.workflow_runs)'
-  moves_alone "the actions/runs read the sample is drawn from is workflow_runs[]" \
+  moves_alone "$RUNS_WRAPPER_CLAIM" \
     "skip  $SAMPLE_CLAIMS — its input is not usable"
 }
 test_a_sample_run_without_its_suite_id_moves_the_runs_row_claim() {
   world_healthy
   doctor "repos/$REPO/actions/runs?per_page=100" '.workflow_runs[0] |= del(.check_suite_id)'
-  moves_alone "every row of that read carries the fields the sample is selected and joined on" \
+  moves_alone "$RUNS_ROW_CLAIM" \
     "skip  $SAMPLE_CLAIMS — its input is not usable"
 }
 test_a_sample_head_s_check_runs_without_their_wrapper_move_its_claim() {
@@ -984,25 +986,25 @@ test_a_sample_check_run_without_its_app_slug_moves_the_check_row_claim() {
 test_a_sample_run_with_a_surprise_status_moves_the_runs_row_claim() {
   world_healthy
   doctor "repos/$REPO/actions/runs?per_page=100" '.workflow_runs[0].status = "surprise"'
-  moves_alone "every row of that read carries the fields the sample is selected and joined on" \
+  moves_alone "$RUNS_ROW_CLAIM" \
     "skip  $SAMPLE_CLAIMS — its input is not usable"
 }
 test_a_sample_run_with_an_object_conclusion_moves_the_runs_row_claim() {
   world_healthy
   doctor "repos/$REPO/actions/runs?per_page=100" '.workflow_runs[0].conclusion = {name: "success"}'
-  moves_alone "every row of that read carries the fields the sample is selected and joined on" \
+  moves_alone "$RUNS_ROW_CLAIM" \
     "skip  $SAMPLE_CLAIMS — its input is not usable"
 }
 test_a_sample_run_with_a_negative_suite_id_moves_the_runs_row_claim() {
   world_healthy
   doctor "repos/$REPO/actions/runs?per_page=100" '.workflow_runs[0].check_suite_id = -1'
-  moves_alone "every row of that read carries the fields the sample is selected and joined on" \
+  moves_alone "$RUNS_ROW_CLAIM" \
     "skip  $SAMPLE_CLAIMS — its input is not usable"
 }
 test_a_sample_run_with_a_negative_id_moves_the_runs_row_claim() {
   world_healthy
   doctor "repos/$REPO/actions/runs?per_page=100" '.workflow_runs[0].id = -1'
-  moves_alone "every row of that read carries the fields the sample is selected and joined on" \
+  moves_alone "$RUNS_ROW_CLAIM" \
     "skip  $SAMPLE_CLAIMS — its input is not usable"
 }
 # A word is a scalar string equal to a vocabulary entry: an array holding one is not (jq's `index`
@@ -1010,19 +1012,19 @@ test_a_sample_run_with_a_negative_id_moves_the_runs_row_claim() {
 test_a_sample_run_with_an_array_status_moves_the_runs_row_claim() {
   world_healthy
   doctor "repos/$REPO/actions/runs?per_page=100" '.workflow_runs[0].status = ["completed"]'
-  moves_alone "every row of that read carries the fields the sample is selected and joined on" \
+  moves_alone "$RUNS_ROW_CLAIM" \
     "skip  $SAMPLE_CLAIMS — its input is not usable"
 }
 test_a_sample_run_with_an_array_conclusion_moves_the_runs_row_claim() {
   world_healthy
   doctor "repos/$REPO/actions/runs?per_page=100" '.workflow_runs[0].conclusion = ["success"]'
-  moves_alone "every row of that read carries the fields the sample is selected and joined on" \
+  moves_alone "$RUNS_ROW_CLAIM" \
     "skip  $SAMPLE_CLAIMS — its input is not usable"
 }
 test_a_sample_run_whose_head_sha_ends_in_a_newline_moves_the_runs_row_claim() {
   world_healthy
   doctor "repos/$REPO/actions/runs?per_page=100" '.workflow_runs[0].head_sha += "\n"'
-  moves_alone "every row of that read carries the fields the sample is selected and joined on" \
+  moves_alone "$RUNS_ROW_CLAIM" \
     "skip  $SAMPLE_CLAIMS — its input is not usable"
 }
 test_a_sample_check_run_with_an_array_conclusion_moves_the_check_row_claim() {
@@ -1038,6 +1040,25 @@ test_a_sample_check_run_with_a_string_app_moves_the_check_row_claim() {
   doctor "repos/$REPO/commits/$HS/check-runs?filter=latest&per_page=100" '.check_runs[0].app = "github-actions"'
   moves_alone "every check run on that head carries the fields the sample is selected on" \
     "skip  $SAMPLE_CLAIMS — its input is not usable"
+}
+# The repository-wide runs feed is validated once, at its first read, before either selector reads
+# it or a request is built on it: a sha with a character outside the alphabet (a 39-digit sha plus
+# an LF, on a row nobody samples), a row that is not an object, and an id that is a string each
+# move its row claim, and neither the red run's jobs nor the sample is read.
+test_a_runs_row_sha_with_a_newline_inside_its_40_moves_the_runs_row_claim() {
+  world_healthy
+  doctor "repos/$REPO/actions/runs?per_page=100" '.workflow_runs[-1].head_sha |= (.[0:39] + "\n")'
+  moves_alone "$RUNS_ROW_CLAIM" "skip  $SAMPLE_CLAIMS — its input is not usable"
+}
+test_a_runs_row_that_is_not_an_object_moves_the_runs_row_claim() {
+  world_healthy
+  doctor "repos/$REPO/actions/runs?per_page=100" '.workflow_runs[0] = "bad"'
+  moves_alone "$RUNS_ROW_CLAIM" "skip  a red run's jobs name the red job — its input is not usable"
+}
+test_a_red_run_with_a_string_id_moves_the_runs_row_claim_before_its_jobs_are_read() {
+  world_healthy
+  doctor "repos/$REPO/actions/runs?per_page=100" '.workflow_runs[2].id = "999"'
+  moves_alone "$RUNS_ROW_CLAIM" "skip  a red run's jobs name the red job — its input is not usable"
 }
 test_a_sample_check_run_with_an_object_conclusion_moves_the_check_row_claim() {
   world_healthy
@@ -1180,6 +1201,9 @@ tests=(
   test_a_sample_run_whose_head_sha_ends_in_a_newline_moves_the_runs_row_claim
   test_a_sample_check_run_with_an_array_conclusion_moves_the_check_row_claim
   test_a_sample_check_run_with_a_string_app_moves_the_check_row_claim
+  test_a_runs_row_sha_with_a_newline_inside_its_40_moves_the_runs_row_claim
+  test_a_runs_row_that_is_not_an_object_moves_the_runs_row_claim
+  test_a_red_run_with_a_string_id_moves_the_runs_row_claim_before_its_jobs_are_read
   test_a_moved_wrapper_is_one_moved_and_its_rows_skip
   test_an_unanswered_api_exits_3_and_leaves_nothing_behind
   test_a_gate_python_that_does_not_answer_exits_2

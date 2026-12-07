@@ -142,12 +142,12 @@ ISO='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
 HEX40='^[0-9a-f]{40}$'
 # The one set of predicates a sampled field passes (the job-URL and log-head section): a word is a
 # scalar string equal to one entry of an exact vocabulary (never jq's `index`, which finds an array
-# as a subsequence), or null where the API sends null; a sha is a string of length 40 in lowercase
-# hex (the length, since a regex `$` matches before a trailing LF); an id is a whole, non-negative
+# as a subsequence), or null where the API sends null; a sha is a string of length 40 with no
+# character outside lowercase hex (never an anchored match: `$` matches before a trailing LF); an id is a whole, non-negative
 # number whose printed form is digits alone, what the shell's is_num accepts once jq prints it.
 SAMPLE_DEFS='def word($v): type == "string" and (. as $x | any($v[]; . == $x));
 def word_or_null($v): . == null or word($v);
-def sha40: type == "string" and length == 40 and test("^[0-9a-f]+$");
+def sha40: type == "string" and length == 40 and (test("[^0-9a-f]") | not);
 def id_ok: type == "number" and . >= 0 and . == floor and (tostring | test("^[0-9]+$"));'
 
 CLAIMS=0
@@ -294,6 +294,28 @@ skip() { # <belief> <why>
 
 section() { printf '\n== %s\n' "$*"; }
 
+# The repository-wide runs feed, actions/runs?per_page=100: read ONCE, wherever it is first needed
+# (the order claim when the tip has fewer than two runs, else the red run's jobs), and validated
+# there, its wrapper and then every row through SAMPLE_DEFS, before anything is extracted from it or
+# requested on it. ALL_RUNS_OK is set only when both hold; every consumer reads it, and a feed that
+# moved is used by none of them (their claims skip behind its MOVED).
+ALL_RUNS_READ=""
+ALL_RUNS_OK=""
+read_all_runs() {
+  local before
+  [ -z "$ALL_RUNS_READ" ] || return 0
+  ALL_RUNS_READ=1
+  all_runs=$(api "repos/$REPO/actions/runs?per_page=100" | pages workflow_runs)
+  pin "the repository-wide actions/runs?per_page=100 read is workflow_runs[]" 'type == "array"' "$all_runs"
+  is_list "$all_runs" || return 0
+  before=$MOVED
+  pin "every row of the repository-wide actions/runs read carries the fields its selectors read (the red run's jobs, the green job's sample): a status in the known vocabulary, conclusion (present, null or in the vocabulary), an id and check_suite_id the guard accepts, and a 40-hex head_sha" \
+    "$SAMPLE_DEFS all(.[]; type == \"object\" and (.status | word(\$st)) and has(\"conclusion\") and (.conclusion | word_or_null(\$cv))
+               and (.id | id_ok) and (.check_suite_id | id_ok) and (.head_sha | sha40))" \
+    "$all_runs" --argjson st "$STATUS_VOCAB" --argjson cv "$CONCLUSION_VOCAB"
+  [ "$MOVED" -ne "$before" ] || ALL_RUNS_OK=1
+}
+
 # The fixture suite (test-pr-review-api-contract.sh) loads everything above — the helpers, the
 # scratch directory and the EXIT trap that removes it — without the reads below: sourced with
 # CONTRACT_TEST_SOURCE_ONLY=1, this file ends here (ludics-lite#91). pr-review.sh's own
@@ -382,9 +404,8 @@ if [ "$(jq length <<<"$runs")" -ge 2 ]; then
   # run_attempt bumped) — but it is an observation now, not a hazard.
   echo "      created_at ties on the tip: $(jq '[group_by(.created_at)[] | select(length > 1)] | length' <<<"$runs") group(s); same workflow-and-event inside one tie: $(jq '[group_by(.created_at)[] | select(length > 1) | group_by([.workflow_id, .event])[] | select(length > 1)] | length' <<<"$runs")"
 else
-  all_runs=$(api "repos/$REPO/actions/runs?per_page=100" | pages workflow_runs)
-  pin "actions/runs is workflow_runs[] here too" 'type == "array"' "$all_runs"
-  if is_list "$all_runs" && [ "$(jq length <<<"$all_runs")" -ge 2 ]; then
+  read_all_runs
+  if [ -n "$ALL_RUNS_OK" ] && [ "$(jq length <<<"$all_runs")" -ge 2 ]; then
     pin "actions/runs comes back newest-first (created_at non-increasing, over the latest $(jq length <<<"$all_runs") runs)" \
       '[.[].created_at] | . == (sort | reverse)' "$all_runs"
   else
@@ -544,11 +565,11 @@ fi
 
 # --- actions/runs/<id>/jobs ---------------------------------------------------------------------
 section "actions/runs/<id>/jobs — run_jobs' feed (run_red_is_advisory_only, run_inflight_is_advisory_only)"
-all_runs="${all_runs:-$(api "repos/$REPO/actions/runs?per_page=100" | pages workflow_runs)}"
+read_all_runs
 # The sample is the latest run of ANY conclusion conclusion_class calls red, since the advisory
 # read runs for each of them, not only for `failure`.
 red_run=""
-if is_list "$all_runs"; then
+if [ -n "$ALL_RUNS_OK" ]; then
   red_run=$(jq -r '[.[] | select(.status == "completed" and (.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "startup_failure"))][0].id // empty' <<<"$all_runs")
 fi
 if is_num "$red_run"; then
@@ -577,7 +598,7 @@ if is_num "$red_run"; then
   # that projection, which is the direction the contract exists to show.
   pin "a red run's jobs carry the red: at least one job concluded failure, timed_out or startup_failure, or no jobs at all (the startup_failure shape)" \
     'length == 0 or any(.[]; .conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "startup_failure")' "$jobs"
-elif is_list "$all_runs"; then
+elif [ -n "$ALL_RUNS_OK" ]; then
   skip "a red run's jobs name the red job" "no failure, timed_out or startup_failure run among the latest $(jq length <<<"$all_runs")"
 else
   skip "a red run's jobs name the red job" "$UNUSABLE"
@@ -710,7 +731,9 @@ section "a green job's check-run URL and its log head — images.py's NEW IMAGE 
 #     SAMPLE_DEFS alone: a run's status a word of STATUS_VOCAB, a run's and a check run's
 #     conclusion null or a word of CONCLUSION_VOCAB, a head_sha a 40-character lowercase-hex
 #     string, ids whole non-negative numbers, app.slug a string; any other value is a MOVED. Each
-#     feed's rows are pinned before any field is extracted or any selector runs, and a feed whose
+#     feed is validated once, at its first read and before any use (the repository-wide runs feed
+#     in read_all_runs, which the red run's jobs read too): its rows are pinned before any field
+#     is extracted, any selector runs or any request is built on them, and a feed whose
 #     rows moved is read no further. A well-formed feed with no eligible row is the one skip;
 #   - that row's html_url, parsed by job_of_url, whose run must be the sampled run;
 #   - that job's log, one read under `Range: bytes=0-<LOG_BYTES - 1>` as images.py sends it,
@@ -728,21 +751,12 @@ section "a green job's check-run URL and its log head — images.py's NEW IMAGE 
 green_claims="a green job's check-run URL and its log head's Runner Image"
 url_claim="a green Actions job's check-run html_url is https://github.com/<owner/name>/actions/runs/<run>/job/<job>, its run the one the check belongs to (images.job_of_url; jobsteps.py and the cancellation notice read the same ids off it)"
 # The responses the sample is drawn from carry their own claims on the fields it is selected and
-# joined on, since the earlier sections' claims are about other reads (the tip's): a field that
-# moved there would otherwise turn the claims below into a skip. A well-formed feed with nothing
-# eligible in it is the one skip.
-pin "the actions/runs read the sample is drawn from is workflow_runs[]" 'type == "array"' "$all_runs"
-if ! is_list "$all_runs"; then
-  skip "$green_claims" "$UNUSABLE"
-else
-# Each feed's rows are pinned first, and a feed whose rows moved is not read further: no field is
-# extracted and no selector runs on it, so a malformed feed has one outcome, its MOVED.
-moved_before=$MOVED
-pin "every row of that read carries the fields the sample is selected and joined on: a status in the known vocabulary, conclusion (present, null or in the vocabulary), an id and check_suite_id the sample's guard accepts, and a 40-hex head_sha" \
-  "$SAMPLE_DEFS all(.[]; type == \"object\" and (.status | word(\$st)) and has(\"conclusion\") and (.conclusion | word_or_null(\$cv))
-             and (.id | id_ok) and (.check_suite_id | id_ok) and (.head_sha | sha40))" \
-  "$all_runs" --argjson st "$STATUS_VOCAB" --argjson cv "$CONCLUSION_VOCAB"
-if [ "$MOVED" -ne "$moved_before" ]; then
+# joined on, since the earlier sections' claims are about other reads (the tip's): the runs feed
+# at its first read (read_all_runs), the sampled head's check runs below. A field that moved there
+# is a MOVED and the claims below skip behind it; a well-formed feed with nothing eligible in it
+# is the one plain skip.
+read_all_runs
+if [ -z "$ALL_RUNS_OK" ]; then
   skip "$green_claims" "$UNUSABLE"
 else
 green_run=$(jq -c 'first(.[] | select(.status == "completed" and .conclusion == "success")) // {}' <<<"$all_runs")
@@ -819,7 +833,6 @@ print(image_of_log(sys.stdin.buffer.read().decode("utf-8", "replace")) or "")' <
     fi
   fi
   fi
-fi
 fi
 fi
 
