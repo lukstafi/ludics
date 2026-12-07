@@ -19,6 +19,7 @@ set -u
 {
 here=$(cd "$(dirname "$0")" && pwd)
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/wake-lab-idle.XXXXXX") || exit 1
+tmp=$(CDPATH= cd "$tmp" && pwd -P) || exit 1
 SUITE_AT_FOOT=""
 suite_foot() {
   [ "$1" -ne 0 ] || [ -n "${SUITE_AT_FOOT:-}" ] || {

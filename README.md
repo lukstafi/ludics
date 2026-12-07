@@ -545,6 +545,7 @@ ship-pr/scripts/test-pr-review-retry.sh
 ship-pr/scripts/test-pr-review-budget.sh
 ship-pr/scripts/test-pr-review-api-contract.sh
 scripts/test-wake-lab.sh
+scripts/test-wake-lab-idle.sh
 scripts/test-wake-lab-linux.sh
 scripts/py -m unittest -v ludics.tests.test_fleetworker_winwitness_staging.StagedScripts.test_staging_line_endings_on_the_first_checkout
 scripts/py -m unittest ludics.tests.test_checkprompts_cli
@@ -1012,6 +1013,14 @@ which the supervisor stops (TERM, then KILL five seconds later) before removing 
 run left, its tmux servers and scratch tree. A hang then names its section instead of running on to
 the CI job's timeout (ludics-lite#640). The `section watchdog` section proves it on a copy of the
 suite with a planted stall.
+
+`wake-lab-idle.sh`, run every ten minutes by a launchd agent on the machine that drives
+`wake-lab.sh`, puts a native-Linux box to sleep once it has stayed quiet for the seconds its site
+row `idle_sleep_after_of` gives (rog alone: it idles at about 30-37 W, the others at 10 W or less).
+Quiet is a fail-closed allowlist read from `wake-lab.sh status` and a probe on the box (no
+reservation, lock, sleep block, other user session or load); the sleep is `wake-lab.sh sleep`, with
+its refusals. `test-wake-lab-idle.sh` pins the quiet clock and every busy signal against a fake
+`wake-lab.sh` and a fake ssh that runs the script's own probe under a fake `loginctl`.
 
 `test-wake-lab-linux.sh` exercises native Ubuntu status, wake and power handling with the WSL
 adapter absent, including the lab-lock columns (a held lock, a free one with a stale line, and no
