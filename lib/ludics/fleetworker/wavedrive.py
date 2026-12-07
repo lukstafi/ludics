@@ -227,7 +227,8 @@ THE QUEUE, ``<wave dir>/queue.json``, is the launches the coordinator decided an
 
     {"capacity": {"<box>": <n>, ...},
      "tasks": [{"task", "profile", "host"[, "legs": [<box>, ...]][, "mode"][, "after": [<task>, ...]]
-                [, "issue" | "source"][, "tier"][, "acceptance"][, "reassignment_reason"][, "stage"]}, ...]}
+                [, "issue" | "source"][, "tier"][, "acceptance"][, "reassignment_reason"][, "stage"]
+                [, "triage"[, "triage_boxes": [<box>, ...]]]}, ...]}
 
 A fail-closed allowlist, read each tick (the coordinator may add tasks while the driver runs): any
 other key, a task named twice, a profile that is no profile of the wave file, a CLI entry's host with
@@ -235,7 +236,9 @@ no ``capacity``, a ``tier`` that is no tier of ``wave prep --tier`` (waveprep.py
 an ``acceptance`` that is no value of ``wave prep --acceptance`` (or ``measurement`` when the wave
 file names no reviewer for the task's worker kind),
 a ``reassignment_reason`` that is no nonblank single line of printable text, a ``stage`` that is no
-``wave prep --stage`` (waveprep.py's THE STAGE: one stage of an issue several tasks share), an
+``wave prep --stage`` (waveprep.py's THE STAGE: one stage of an issue several tasks share), a
+``triage`` that is no nonblank single line of printable text, a ``triage_boxes`` that is no nonempty
+list of distinct box names or stands without a ``triage``, an
 ``after`` that is no task id, or one that names the task itself or a task
 queued LATER (the file's order is the launch order, so no two queued tasks can wait on each other)
 refuses the whole file, said once as ``DRIVE QUEUE REFUSED`` and launching nothing until it reads.
@@ -255,7 +258,8 @@ launch. With no file the driver launches nothing.
 A NATIVE ENTRY is one whose worker is not a CLI worker: it names a profile whose ``transport`` is not
 ``cli``, or it names no profile and the wave file's own ``transport`` is not ``cli`` (a wave whose
 native workers are its default worker has no native profile to name). It takes ``task`` and
-optionally ``profile``, ``after``, ``tier``, ``acceptance`` and ``stage``, and no other key: the driver prepares nothing for it, so
+optionally ``profile``, ``after``, ``tier``, ``acceptance``, ``stage``, ``triage`` and ``triage_boxes``, and no other key: the
+driver prepares nothing for it, so
 prep's flags are the coordinator's (its cue names ``--tier``, ``--acceptance`` and ``--stage`` as the entry has them). The driver never refreshes, prepares, un-prepares or launches
 it and counts it against no capacity; when it is due (as below, but for the capacity, the backoff
 and the prepared record: no row or a ``pending`` one, every ``after`` row landed, not halted, THE
@@ -271,7 +275,8 @@ it, one a tick (THE GATE and the halt are read once a tick, for the cues and the
             task's row ``merged`` or ``done``; fewer CLI rows of this wave holding a slot on its
             host (``slots_held``: any kind, past ``pending`` and not done) than the host's
             capacity; no final ``launch`` line in the ledger; launches not halted (``halted``,
-            read once a tick: a halt is waited out, silently); THE GATE open
+            read once a tick: a halt is waited out, silently, and the scan goes on past an entry
+            it holds, to A TRIAGE ENTRY's cue); THE GATE open
   started   with no row, ``refresh <agent host>`` (THE REFRESH), then ``wave prep <task> --base
             <origin/MAIN, fetched now> --profile ... [--host] [--legs] [--mode] [--issue|--source]
             [--tier] [--reassignment-reason]``
@@ -284,6 +289,22 @@ A PAIRED LAUNCH, of an entry whose ``mode`` is not ``none``, is told once its la
 non-final attention line, ``launched <mode> at <sha>: start its peer planner on that sha``. The
 notice gives the coordinator the board target flags for ``peer-plan.sh start``. Both plans must
 read one tree, so the coordinator starts the planner on that sha.
+A TRIAGE ENTRY (ludics#1552), CLI or native, carries ``triage`` (the triage reason) and optionally
+``triage_boxes``: the owner the coordinator means to appoint for the standing halt's triage
+(waveprep.py's THE TRIAGE OWNER). The driver only CUES it, and never prepares or launches it (the
+coordinator's decision on #1552: the automated path's race surface was not worth one hand launch a
+halt): when its ``after`` tasks merged and ``halted`` reads a standing halt with an id -- the line
+``HALTED[ fleet-wide] <stamp> id=<generation> ...``, the generation as the anchor's own sed reads
+it -- it is one final attention line naming the task, the halt's id, its reason and its boxes, and
+nothing more (the same text for a task prepared or not): the coordinator prepares and launches it by hand (``wave prep --triage``, then ``wave
+launch`` or the gate and the spawn). Its capacity, the gate and any prepared record are not read
+for it. With no halt, or a halt with no id read (a legacy marker, ``HALTED: cannot read``), it
+waits, told once per reason (in memory, non-final); one waiting on ``after`` tasks with no row or
+queue entry is told it is cued when they merge if a halt with an id still stands. Every other entry is held by any halt
+(``halted`` exit 1) and skipped, never ending the scan, so an entry above a triage entry does not
+hold up its cue; a ``halted`` that did not answer ends the scan as before. BOUNDARY: the cue names
+what the queue and ``halted`` say; the driver checks neither that the reason names the red nor
+that no other owner exists.
 THE REFRESH: ``wave prep`` runs from the agent host's served skills checkout, and the project part
 it renders is read at the fetched tip, so a checkout one merge behind can lack a built-in that part
 names (a ``WAVE PREP REFUSED`` wave-20261113b-ludics saw). ``refresh`` brings it to its origin, or
@@ -488,8 +509,12 @@ LANDED = ("merged", "done")  # the row states of an ``after`` task that let its 
 # verb's refusal as stdout's last line, or the base gate's, which it writes to stderr.
 PRESTART = re.compile(r"^(?:LAUNCH REFUSED |BASE REFUSED: ).*$", re.M)
 QUEUE_KEYS, QUEUED_REQUIRED = ("capacity", "tasks"), ("task", "profile", "host")
-QUEUED_OPTIONAL = ("legs", "mode", "after", "issue", "source", "tier", "acceptance", "reassignment_reason", "stage")
-NATIVE_KEYS = ("profile", "after", "tier", "acceptance", "stage")  # a native entry's keys beside ``task`` (A NATIVE ENTRY, the header)
+QUEUED_OPTIONAL = ("legs", "mode", "after", "issue", "source", "tier", "acceptance", "reassignment_reason", "stage", "triage",
+                   "triage_boxes")
+NATIVE_KEYS = ("profile", "after", "tier", "acceptance", "stage", "triage", "triage_boxes")  # beside ``task`` (A NATIVE ENTRY, the header)
+# ``halted``'s line for a standing halt with an id (A TRIAGE ENTRY, the header): the marker's first line is
+# ``<stamp> id=<generation> <reason>``, read as the anchor's own sed reads it; any other line names no generation.
+HALT_LINE = re.compile(r"HALTED(?: fleet-wide)? \S+ id=([^ \n]+) ")
 CUED = "cued"  # a native entry's ledger status once its cue was told: never told again, and no launch decision
 
 
@@ -508,6 +533,8 @@ class Queued:
     reassignment_reason: str = ""
     acceptance: str = ""  # wave prep's --acceptance (waveprep.py's THE ACCEPTANCE); "" when absent
     stage: str = ""  # wave prep's --stage (waveprep.py's THE STAGE); "" when absent
+    triage: str = ""  # A TRIAGE ENTRY (the header): the triage reason; "" for every other entry
+    triage_boxes: tuple[str, ...] = ()  # ...and the boxes its triage names
 
 
 def launch_attempt_id(wave_name: str, task: str, attempt: int) -> str:
@@ -566,12 +593,12 @@ def read_queue(wave: Wave) -> tuple[dict[str, int], list[Queued]] | str | None:
                         " nothing for it, so prep's flags are yours when you launch it")
         elif set(item) - set(QUEUED_REQUIRED) - set(QUEUED_OPTIONAL) or any(key not in item for key in QUEUED_REQUIRED):
             return f"{what} takes {', '.join(QUEUED_REQUIRED)} and optionally {', '.join(QUEUED_OPTIONAL)}"
-        lists = {key: item.get(key, []) for key in ("legs", "after")}
+        lists = {key: item.get(key, []) for key in ("legs", "after", "triage_boxes")}
         texts = {key: item.get(key, "") for key in ("task", "profile", "host", "mode", "issue", "source", "tier", "acceptance",
-                                                    "reassignment_reason", "stage")}
+                                                    "reassignment_reason", "stage", "triage")}
         if not all(isinstance(v, str) for v in texts.values()) or not all(
                 isinstance(v, list) and all(isinstance(x, str) and x for x in cast(list[Any], v)) for v in lists.values()):
-            return f"{what}: its values are text, and legs and after lists of text"
+            return f"{what}: its values are text, and legs, after and triage_boxes lists of text"
         if not TASK.fullmatch(texts["task"]) or any(q.task == texts["task"] for q in tasks):
             return f"{what} is no task id ({TASK.pattern}), or is queued twice"
         chosen = wave.profiles.get(texts["profile"])
@@ -596,6 +623,12 @@ def read_queue(wave: Wave) -> tuple[dict[str, int], list[Queued]] | str | None:
             return f"{what}: stage {problem}"
         if "reassignment_reason" in item and not valid_reassignment_reason(texts["reassignment_reason"]):
             return f"{what}: reassignment_reason {REASSIGNMENT_REASON_PROBLEM}"
+        if "triage" in item and not valid_reassignment_reason(texts["triage"]):
+            return f"{what}: triage (the triage reason wave prep --triage takes) {REASSIGNMENT_REASON_PROBLEM}"
+        boxes = cast(list[str], lists["triage_boxes"])
+        if "triage_boxes" in item and ("triage" not in item or not boxes or len(set(boxes)) != len(boxes)
+                                       or not all(WORD.fullmatch(box) for box in boxes)):
+            return f"{what}: triage_boxes is a nonempty list of distinct box names, beside a triage reason only"
         if any(not TASK.fullmatch(dep) for dep in cast(list[str], lists["after"])):
             return f"{what}: after takes task ids ({TASK.pattern})"
         later.update(cast(list[str], lists["after"]))
@@ -604,7 +637,7 @@ def read_queue(wave: Wave) -> tuple[dict[str, int], list[Queued]] | str | None:
                     " order, so a task's queued prerequisites are above it")
         tasks.append(Queued(texts["task"], texts["profile"], texts["host"], tuple(cast(list[str], lists["legs"])), texts["mode"],
                             tuple(cast(list[str], lists["after"])), texts["issue"], texts["source"], native, texts["tier"],
-                            texts["reassignment_reason"], texts["acceptance"], texts["stage"]))
+                            texts["reassignment_reason"], texts["acceptance"], texts["stage"], texts["triage"], tuple(boxes)))
     return capacity, tasks
 
 
@@ -840,6 +873,7 @@ class Driver:
         self.queue_refusal = ""  # the queue's refusal last said, so it is said once
         self.queue_missing: dict[str, tuple[str, ...]] = {}  # each task's missing prerequisites last told
         self.stage_told: dict[str, str] = {}  # each prepared task's stage difference last told (THE QUEUE, the header)
+        self.triage_told: dict[str, str] = {}  # each triage entry's wait last told (A TRIAGE ENTRY, the header)
         self.drifts: dict[str, str] = {}  # THE DRIVER'S CONFIG: each drifted task's difference
         self.drift_told: set[str] = set()  # ...and the differences told, each once whatever the tasks it holds
         self.gate_refusal, self.gate_next = "", 0.0  # THE GATE's refusal last told, and when it is read again
@@ -1496,11 +1530,20 @@ class Driver:
             if entry.get("holds") and state_word(rows.get(task, {}).get("state", "pending")) == "pending":
                 live[str(entry["holds"])] = live.get(str(entry["holds"]), 0) + 1
         admitted: bool | None = None  # launches not halted and THE GATE open, read once a tick and only when wanted
+        halt: tuple[int, str] | None = None  # ``halted``'s exit and a standing halt's generation (A TRIAGE ENTRY), once a tick
+
+        def halt_read() -> tuple[int, str]:
+            nonlocal halt
+            if halt is None:
+                done = self.call("halted")
+                found = HALT_LINE.match(done.out) if done.rc == 1 else None
+                halt = (done.rc, found.group(1) if found else "")
+            return halt
 
         def admits(slot: Worker) -> bool:
             nonlocal admitted
             if admitted is None:
-                admitted = self.call("halted").rc == 0 and self.gate_open(slot)
+                admitted = halt_read()[0] == 0 and self.gate_open(slot)
             return admitted
 
         for queued in tasks:
@@ -1526,10 +1569,34 @@ class Driver:
                 self.queue_missing.pop(queued.task, None)
             if any(word not in LANDED and dep not in missing for dep, word in states.items()):
                 continue
+            if queued.triage:
+                # A TRIAGE ENTRY (the header): under a halt with an id, one final cue; never prepared or launched here.
+                if missing and self.queue_missing.get(queued.task) == missing:
+                    continue
+                standing, generation = halt_read()
+                if standing not in (0, 1):
+                    return  # a halt that did not answer is the next tick's, for every task
+                if not generation:
+                    why = ("no halt stands" if standing == 0
+                           else "the standing halt has no id (a legacy marker, or one halted could not read), so no triage can name it")
+                    if self.triage_told.get(queued.task) != why:
+                        self.tell(slot, LAUNCH, f"the queued triage entry waits: {why}; it is cued as the triage owner under a halt"
+                                               " with an id (take it off the queue if its triage is over)")
+                        self.triage_told[queued.task] = why
+                    continue
+                if missing:
+                    self.tell_missing(slot, queued, missing)
+                    continue
+                boxes = f", its triage boxes {','.join(queued.triage_boxes)}" if queued.triage_boxes else ""
+                self.attention(slot, LAUNCH, "launch", f"{queued.task} is due as the triage owner of halt {generation}: its triage reason"
+                                                       f" {queued.triage!r}{boxes}")
+                continue  # a cue starts nothing, so it takes no tick's launch
             if queued.native:
                 # A NATIVE ENTRY (the header): cued once when due, and never prepared, launched or counted.
                 if missing and self.queue_missing.get(queued.task) == missing:
                     continue
+                if halt_read()[0] == 1:
+                    continue  # A TRIAGE ENTRY (the header): a halt holds this entry, not the scan
                 if not admits(slot):
                     return  # a halt, a closed gate or an unreachable anchor is the next tick's, for every task
                 if missing:
@@ -1579,12 +1646,14 @@ class Driver:
                 continue  # already told: do not spend another potentially blocking gate read on it
             if row is None and self.drifted(slot, queued):
                 continue  # THE DRIVER'S CONFIG (the header): nothing is prepared, and the next task may start
+            if halt_read()[0] == 1:
+                continue  # A TRIAGE ENTRY (the header): a halt holds this entry, not the scan
             if admits(slot):
                 if missing:
                     self.tell_missing(slot, queued, missing)
                     continue  # a missing prerequisite must not hold up another due task
                 self.start(queued, slot, row, record, last)
-            return  # one launch a tick, and a halt, a closed gate or an unreachable anchor is the next tick's
+            return  # one launch a tick, and a closed gate or an unreachable anchor (or halt) is the next tick's
 
     def drifted(self, slot: Worker, queued: Queued) -> bool:
         """THE DRIVER'S CONFIG (the header): the wave file differs from this driver's copy, told once per difference."""
@@ -1611,10 +1680,12 @@ class Driver:
             self.drift_told.add(drift)
 
     def tell_missing(self, slot: Worker, queued: Queued, missing: tuple[str, ...]) -> None:
-        """The missing-prerequisite notice (THE QUEUE, the header), told once per unchanged list: one text for both kinds."""
-        which, then = ("queued native task", "it is cued") if queued.native else ("queued task", "this task will still start")
+        """The missing-prerequisite notice (THE QUEUE, the header), told once per unchanged list: one text for every kind."""
+        which, then = (("queued triage task", "it is cued when they merge, if a halt with an id still stands") if queued.triage
+                       else ("queued native task", "it is cued when they merge") if queued.native
+                       else ("queued task", "this task will still start when they merge"))
         self.tell(slot, LAUNCH, f"the {which} waits only on after tasks with no row or queue entry: {', '.join(missing)};"
-                               f" check their names, or launch them when ready; {then} when they merge")
+                               f" check their names, or launch them when ready; {then}")
         self.queue_missing[queued.task] = missing
 
     def prepared(self, task: str) -> Record | None:
