@@ -179,8 +179,15 @@ prep reserves its legs before it writes the row (it stops otherwise), so it reco
 placements. A row with an ``unconfirmed`` pair needs reconciliation: farside-close keeps its every
 placement before asking any box, naming the step (the coordinator reads the registry and the
 worker's assignments, then states the row's list with ``replace_placements=``, which clears the
-hold). No placement is ever encoded in a string again: those four pairs are the one text form,
-decoded here.
+hold). The view writes each pair as one entry led by a status word, ``held`` (the hold names it) or
+``placed``, and ``board takeover`` prints the hold as ``- unconfirmed:`` lines, each part through
+``placement_part``. The boundary of that display: the status word is decided by the code and
+precedes the data, the entries' separator (`` <br>``, a blank first) is the code's too, and
+``placement_part`` keeps each value inside its one entry. How a markdown renderer draws the data
+after the word is out of scope -- trimmed blanks, escapes, entities, links (a link title spanning
+entries included), code spans -- since board values are written by the coordinator and prep, not
+by untrusted input, and no writer of theirs builds markdown into a path. No placement is ever encoded in a string again: those four
+pairs are the one text form, decoded here.
 
 How rows written before ludics#1558 read: their far-side worktrees were one ``farside`` field,
 whitespace-joined ``<box>:<path>`` words, which no verb splits any more. ``legacy_farside`` is the
@@ -524,6 +531,17 @@ def lines(text: str) -> str:
     return "".join("\ufffd" if c != "\t" and unicodedata.category(c) == "Cc" else c for c in one)
 
 
+def placement_part(text: str) -> str:
+    """One box or path of THE PLACEMENTS as shown (the view and ``board takeover``): the text as stored
+    when it is printable, holds no ``<`` or ``|`` and does not start with ``"``; otherwise JSON-quoted,
+    ASCII-only and ``<`` as ``\\u003c``, so a value stays inside its one entry (no line break, no
+    ``<br>``, no cell split) and never passes for another value's quoted form. A fail-closed allowlist
+    for the raw form. Which entry is held is the status word's, never this text's (the header)."""
+    if text.isprintable() and not text.startswith('"') and "<" not in text and "|" not in text:
+        return text
+    return json.dumps(text).replace("<", "\\u003c")
+
+
 def render(doc: Doc) -> str:
     out = [f"# Board: {doc['wave']}", ""]
     notes = cast(dict[str, str], doc["notes"])
@@ -537,8 +555,12 @@ def render(doc: Doc) -> str:
         for key in cast(dict[str, str], row["fields"]):
             if key not in columns:
                 columns.append(key)
-    # THE PLACEMENTS (the header), shown as one ``box:path`` a line: a view, never read back.
-    placed = any("placements" in row for row in tasks)
+    # THE PLACEMENTS (the header), one ``<status> <box>:<path>`` entry a line, the status word written by
+    # this code before any data: ``held`` for a pair the UNCONFIRMED hold names (one held but not placed
+    # is shown too), ``placed`` for any other; each part through ``placement_part``. The entries are
+    # joined by `` <br>``, a blank first, so no value's last character (a Windows path's ``\``) can
+    # escape the separator. A view, never read back.
+    placed = any("placements" in row or "unconfirmed" in row for row in tasks)
     if tasks:
         out.append("| " + " | ".join(["task", *columns, *(["placements"] if placed else [])]) + " |")
         out.append("|" + " --- |" * (len(columns) + 1 + placed))
@@ -546,7 +568,11 @@ def render(doc: Doc) -> str:
             fields = cast(dict[str, str], row["fields"])
             cells = [cell(row["task"]), *(cell(fields.get(key, "")) for key in columns)]
             if placed:
-                cells.append(cell("\n".join(f"{box}:{path}" for box, path in placements_of(row))))
+                held = unconfirmed_of(row)
+                pairs = placements_of(row)
+                shown = [*pairs, *(pair for pair in held if pair not in pairs)]
+                cells.append(cell(" \n".join(("held " if (box, path) in held else "placed ")
+                                             + f"{placement_part(box)}:{placement_part(path)}" for box, path in shown)))
             out.append("| " + " | ".join(cells) + " |")
     else:
         out.append("(no tasks)")

@@ -851,7 +851,7 @@ def size_at_head(call: Call, path: str) -> str:
     if mode in REGULAR:
         return f"{words(text_at(call, call.sha, path))} words at the head"
     if mode:
-        return f"its words not counted here: no regular file in the head's tree (mode {mode}, a symbolic link)"
+        return f"its words not counted here: no regular file in the head's tree (mode {mode})"
     return "its words not counted here: no file at this path in the head's tree (or one under a linked directory)"
 
 

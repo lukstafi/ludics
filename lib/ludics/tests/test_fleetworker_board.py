@@ -269,8 +269,71 @@ class Store(StoreCase):
         rc, out, _ = self.call("show", {"wave": "w"})
         self.assertEqual(rc, 0)
         self.assertIn("| task | worker | interventions | routine_answers | relaunches | placements |", out)
-        self.assertIn("| t1 | wk | 0 | 0 | 0 | rog:/a b<br>win:C:/x |", out)
+        self.assertIn("| t1 | wk | 0 | 0 | 0 | placed rog:/a b <br>placed win:C:/x |", out)
         self.assertIn("| t2 | w2 | 0 | 0 | 0 |  |", out)
+
+    def test_the_view_leads_each_pair_with_its_status_word(self) -> None:
+        """THE PLACEMENTS' UNCONFIRMED in the view (post-wave t1558): each pair is one entry led by the status
+        word the code writes, ``held`` for a pair the hold names and ``placed`` for any other (a released one
+        included), and a pair held but not placed (a hand-edited board) is shown, not hidden."""
+        self.set("t1", ("worker", "wk"), ("placements", '[{"box": "far", "path": "/w/wt"}]'),
+                 ("unconfirmed_placements", '[{"box": "gpu", "path": "/w/leg"}, {"box": "tuf", "path": "/w/t"}]'))
+        self.assertEqual(self.set("t1", ("confirmed_placements", '[{"box": "tuf", "path": "/w/t"}]'))[0], 0)
+        rc, out, _ = self.call("show", {"wave": "w"})
+        self.assertEqual(rc, 0)
+        self.assertIn("| t1 | wk | 0 | 0 | 0 | placed far:/w/wt <br>held gpu:/w/leg <br>placed tuf:/w/t |", out)
+        path = os.path.join(self.root, "boards", "w.json")
+        with open(path, encoding="utf-8") as f:
+            doc = json.load(f)
+        doc["tasks"][0].pop("placements")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(doc, f)
+        rc, out, _ = self.call("show", {"wave": "w"})
+        self.assertEqual(rc, 0)
+        self.assertIn("| task | worker | interventions | routine_answers | relaunches | placements |", out)
+        self.assertIn("| t1 | wk | 0 | 0 | 0 | held gpu:/w/leg |", out)
+
+    def test_no_confirmed_placement_is_led_by_held(self) -> None:
+        """Checkpoint reviews of #1654: which entry is held is the status word's, written by the code before
+        any data, so no confirmed box or path can change it: a box that is or mimics a mark, a markdown
+        escape, an entity, an empty link or a blank lead. ``placement_part`` keeps each value inside its one
+        entry (a line break or a ``<br>`` in it quoted), so it cannot open an entry of its own either. How a
+        markdown renderer draws the data after the word is out of scope (boardstore's header)."""
+        self.set("held", ("worker", "w0"), ("unconfirmed_placements", '[{"box": "gpu", "path": "/w/leg"}]'))
+        boxes = ["(unconfirmed) gpu", " (unconfirmed) gpu", "\\(unconfirmed) gpu", "&#40;unconfirmed) gpu",
+                 "[]()(unconfirmed) gpu", '"(unconfirmed) gpu"', "held gpu", " held gpu"]
+        forged = {f"box{n}": [{"box": box, "path": "/w/leg"}] for n, box in enumerate(boxes)}
+        forged["newline"] = [{"box": "far", "path": "/w/a\nheld gpu:/w/leg"}]
+        forged["br"] = [{"box": "far", "path": "/w/a<br>held gpu:/w/leg"}]
+        for task, pairs in forged.items():
+            self.assertEqual(self.set(task, ("worker", "w0"), ("placements", json.dumps(pairs)))[0], 0)
+        rc, out, _ = self.call("show", {"wave": "w"})
+        self.assertEqual(rc, 0)
+        cells = {line.split(" | ")[0][2:]: line.removesuffix(" |").rsplit(" | ", 1)[1] for line in out.splitlines() if line.startswith("| ")}
+        self.assertEqual(cells["held"].split(" <br>"), ["held gpu:/w/leg"])
+        self.assertEqual(cells["newline"], 'placed far:"/w/a\\nheld gpu:/w/leg"')
+        self.assertEqual(cells["br"], 'placed far:"/w/a\\u003cbr>held gpu:/w/leg"')
+        self.assertEqual(cells["box5"], 'placed "\\"(unconfirmed) gpu\\"":/w/leg')
+        for task in forged:
+            with self.subTest(task=task):
+                entries = cells[task].split(" <br>")
+                self.assertEqual(len(entries), 1, "a value stays inside its one entry")
+                self.assertEqual(entries[0].split(" ", 1)[0], "placed")
+
+    def test_a_trailing_backslash_never_escapes_the_next_entrys_separator(self) -> None:
+        """Confirm checkpoint of #1654: a Windows path ending in ``\\`` before a held pair. The separator is
+        `` <br>``, a blank first, so the backslash escapes nothing of it: the next entry still leads with its
+        own status word, and releasing it turns that word from ``held`` to ``placed``."""
+        self.set("t1", ("worker", "wk"), ("placements", json.dumps([{"box": "win", "path": "C:\\work\\"}])),
+                 ("unconfirmed_placements", '[{"box": "gpu", "path": "/w/leg"}]'))
+        rc, out, _ = self.call("show", {"wave": "w"})
+        self.assertEqual(rc, 0)
+        self.assertIn("| t1 | wk | 0 | 0 | 0 | placed win:C:\\work\\ <br>held gpu:/w/leg |", out)
+        self.assertNotIn("\\<br>", out, "no backslash stands right before a separator")
+        self.assertEqual(self.set("t1", ("confirmed_placements", '[{"box": "gpu", "path": "/w/leg"}]'))[0], 0)
+        rc, out, _ = self.call("show", {"wave": "w"})
+        self.assertEqual(rc, 0)
+        self.assertIn("| t1 | wk | 0 | 0 | 0 | placed win:C:\\work\\ <br>placed gpu:/w/leg |", out)
 
     def test_the_one_emitter_writes_the_pair_the_store_reads_back(self) -> None:
         """board.placements_field: THE PLACEMENTS' one near-side emitter (prep and launch), its pairs through

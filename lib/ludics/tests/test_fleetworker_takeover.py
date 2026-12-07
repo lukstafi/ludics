@@ -18,7 +18,7 @@ from unittest import mock
 # Run by path, the module still clears the caller's GIT_* through the package first (#1437).
 import ludics.tests  # pyright: ignore[reportUnusedImport]
 from ludics import cli, proc
-from ludics.fleetworker import boardstore, registry, takeover
+from ludics.fleetworker import boardstore, farsideclose, registry, takeover
 from ludics.fleetworker.config import load_config
 
 CHECKOUT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
@@ -173,12 +173,35 @@ class Takeover(unittest.TestCase):
         for key in ("pr", "runs", "worker", "brief_host", "requests"):
             self.assertIn(f"- {key}: missing\n", out)
         self.assertIn("- placements: none\n", out)  # no placements member: none recorded, nothing guessed
+        self.assertNotIn("- unconfirmed:", out)
+        self.assertNotIn("- the hold:", out)
         self.assertIn("on this box (the row names no brief_host)", out)
         self.assertIn("- not read: the row lacks a valid runs or agent_host", out)
         self.assertIn("- not looked up by worker: the row lacks a valid worker key", out)
         # With no pr, a lookup by branch is made, and printed as one -- never as the row's.
         self.assertIn("- pr: missing; a lookup by head claude/w-7 lists:\n  - #43 OPEN", out)
         self.assertEqual(self.gh[0][:5], ["pr", "list", "--repo", "o/r", "--head"])
+
+    def test_the_unconfirmed_hold_is_named_after_the_placements(self) -> None:
+        """A row's UNCONFIRMED hold (boardstore's THE PLACEMENTS, post-wave t1558): one line per held pair
+        after the placements, then one line carrying farside-close's one recovery hint, since a coordinator
+        who adopts the wave has to reconcile it before farside-close releases anything -- and a pending CLI
+        row, whose proposed legs only its launch or cancel settles, is left intact."""
+        for transport, state, hint in (("native", "reviewing round 2", farsideclose.REPAIR),
+                                       ("cli", "pending", farsideclose.PENDING_CLI)):
+            with self.subTest(transport=transport, state=state):
+                self.board("t7", **self.full(placements='[{"box": "far", "path": "/w/wt"}]', transport=transport, state=state))
+                payload = {"wave": "w", "task": "t7", "fields": [["unconfirmed_placements", json.dumps(
+                    [{"box": "gpu", "path": "/w/leg"}, {"box": "gpu", "path": "/w/new\nline"}])]]}
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(boardstore.run(["-", self.root, "set", "coord", json.dumps(payload)]), 0)
+                rc, out, err = self.takeover()
+                self.assertEqual(rc, 0, err)
+                self.assertIn("- placement: far /w/wt\n- placement: gpu /w/leg\n- placement: gpu \"/w/new\\nline\"\n"
+                              "- unconfirmed: gpu /w/leg\n- unconfirmed: gpu \"/w/new\\nline\"\n"
+                              "- the hold: farside-close keeps every placement of this row until it is reconciled: "
+                              + hint + "\n", out)
+                os.remove(os.path.join(self.root, "boards", "w.json"))
 
     def test_a_value_outside_its_grammar_is_invalid_and_unused(self) -> None:
         self.board("t7", **self.full(pr="#42", repository="o", worktree="rel/wt", standing="", state="spawned",
