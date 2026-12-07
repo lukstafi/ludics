@@ -333,8 +333,8 @@ def read_pipeline(text: str, pos: int, enclose: str) -> tuple[list[Stage], int, 
             while i < n and text[i] in "<>&":
                 i += 1
             closes = i < n and text[i] == "-" and text[i - 1] == "&"
-            if i < n and text[i] in "|-" and text[i - 1] in ">&":
-                i += 1
+            if i < n and (text[i] == "|" and text[i - 1] == ">" or closes):
+                i += 1  # `>|` clobbers; `&-` closes (`>-` is a file named -)
             drop_next = not closes  # `>&-` closes the fd: no target word follows
             dup_target = text[i - 1] == "&"
         elif ch in ";&)":

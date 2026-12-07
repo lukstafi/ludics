@@ -308,6 +308,8 @@ class Sites(unittest.TestCase):
             ("bash -o pipefail -c \"\nps -A | awk '$rule'\n\"\n", False),
             ("echo \"one\ntwo\"\nps -A | awk '{ print }'\n", True),
             ("ps -A | cat >*\n", False), ("ps -A | cat >out\n", True),
+            # Codex round 11 at e1ce95ca: `>-` writes a file named -, whose target the - is.
+            ("ps -A | cat >- /dev/null\n", False), ("ps -A | cat >-\n", True), ("ps -A | cat >|out\n", True),
         ):
             with self.subTest(text=text):
                 res = shell(text)
