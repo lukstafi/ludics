@@ -51,6 +51,10 @@ brief:
   new window keeps its gap only while someone waits; and a batch waiting here, for a window or for a
   free slot, keeps a ``waiting.<pid>`` record in the slot directory, flocked for as long as it
   waits, which ``--holders`` lists (``WaitingRecord``).
+- THE QUEUE (ludics#1620): a batch waiting for a slot keeps its place: its waiting record carries
+  when it joined, and a free slot goes to the earliest live waiter that takes it, never to a batch
+  that arrived later. A refusal names each holder's pid, whether it still runs, its age and its
+  --deadline left (THE REFUSAL'S HOLDERS), so a stale holder shows.
 - THE RESERVED SLOT (ludics#1187): while the anchor's registry holds an outstanding slot
   reservation on this box (registry.py, THE SLOT RESERVATION: the cc integration loop's), its
   highest slot is the loop's. A batch that names that record, ``--reserved <id>``, takes that slot
@@ -296,7 +300,7 @@ import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Literal, NamedTuple, NoReturn, assert_never
+from typing import Any, Literal, NamedTuple, NoReturn, assert_never, cast
 
 from ludics import cli
 from ludics.fleetworker.config import (
@@ -307,7 +311,7 @@ from ludics.fleetworker.config import (
     in_roster,
     short_hostname,
 )
-from ludics.fleetworker import cotenants, graces, group, holders, idleleg
+from ludics.fleetworker import cotenants, graces, group, holders, idleleg, slotrecord
 # HOLDER_READ is re-exported for the tests; ``read_holder`` is called by its name here, so a test
 # patching ``slot.read_holder`` reaches the drain.
 from ludics.fleetworker.slotrecord import HOLDER_READ as HOLDER_READ, Holder, read_holder, record_holder
@@ -501,14 +505,17 @@ def holder_line(box: str, request: str, index: int, holder: Holder | None, now: 
         return lead + ("its holder left no record of its command or --deadline (a batch started by a fleet-worker"
                        " older than ludics-lite#668, or one whose record could not be written), so nothing says"
                        " when it ends")
+    return lead + (f"recorded holder pid {holder.pid}, slot taken {span(now - holder.started)} ago,"
+                   f" {cap_text(holder, clock)}; for: {printable(shlex.join(holder.command))}")
+
+
+def cap_text(holder: Holder, clock: float) -> str:
+    """What a holder record says of its --deadline, against this box's ``time.monotonic()``."""
     if holder.deadline is None:
-        cap = "no --deadline recorded"
-    else:
-        # Before its command starts the deadline has not begun to count: all of it is ahead.
-        left = holder.deadline if holder.expires is None else holder.expires - clock
-        cap = f"recorded --deadline {holder.deadline}s, about {span(left)} left"
-    return lead + (f"recorded holder pid {holder.pid}, slot taken {span(now - holder.started)} ago, {cap};"
-                   f" for: {printable(shlex.join(holder.command))}")
+        return "no --deadline recorded"
+    # Before its command starts the deadline has not begun to count: all of it is ahead.
+    left = holder.deadline if holder.expires is None else holder.expires - clock
+    return f"recorded --deadline {holder.deadline}s, about {span(left)} left"
 
 
 def confirmation_line(box: str, request: str, index: int, confirmation: holders.Confirmation) -> str:
@@ -889,6 +896,90 @@ def waiting_holders(directory: str, order: Sequence[int]) -> str:
     return printable("; ".join(named)) if named else "holder identity unavailable (no live recorded holder)"
 
 
+HOLDER_COMMAND = 200  # characters of a holder's command a refusal quotes
+
+
+def holder_ages(directory: str, order: Sequence[int]) -> str:
+    """THE REFUSAL'S HOLDERS (ludics#1620): for each slot of ``order`` held now, its holder record's
+    pid, whether that pid still runs here, how long ago the slot was taken and what its --deadline
+    leaves, so a refused batch shows a stale holder (a day-old leg, a pid gone while its tree keeps
+    the lock) without a second look. As recorded, the drain's way (THE HOLDER RECORD): ``alive`` is
+    a signal-0 test of the recorded pid, not the confirmation ``--holders`` reads."""
+    now, clock = time.time(), time.monotonic()
+    named: list[str] = []
+    for index in order:
+        path = os.path.join(directory, f"slot.{index}")
+        if _is_held(path) is not True:
+            continue
+        holder = read_holder(path)
+        if holder is None:
+            named.append(f"slot {index}: held, its holder left no record")
+            continue
+        try:
+            os.kill(holder.pid, 0)
+            state = "alive"
+        except ProcessLookupError:
+            state = "gone: a stale record, or a tree that kept the lock"
+        except PermissionError:
+            state = "another user's"
+        command = printable(shlex.join(holder.command))
+        if len(command) > HOLDER_COMMAND:
+            command = command[: HOLDER_COMMAND - 3] + "..."
+        named.append(f"slot {index}: pid {holder.pid} ({state}), taken {span(now - holder.started)} ago,"
+                     f" {cap_text(holder, clock)}, for: {command}")
+    return "holders: " + ("; ".join(named) if named else "none named")
+
+
+# THE QUEUE (ludics#1620). The slot wait was a scramble: every waiter polled each second, so a batch
+# arriving as a slot freed took it ahead of one that had waited 50 minutes, and on a wave's shared
+# leg box four legs at a time kept refusing the rest. Now a waiter keeps its place: from the pass it
+# starts to wait for a slot, its waiting record (``WaitingRecord``) carries ``queued`` (the epoch
+# second it joined), ``order`` (the slots it takes) and ``polled`` (its latest pass), and a free slot
+# is taken only by a batch no live waiter ahead of it would take: earlier ``queued``, ties by pid, a
+# batch not yet waiting being behind every waiter. What it reads, a fail-closed allowlist: a record
+# whose flock is held now (``holders.waiting_files``), in phase ``slot``, whose ``queued`` and
+# ``polled`` are finite numbers, ``polled`` within QUEUE_STALE seconds (a waiter stopped, not dead,
+# keeps its flock and stops polling), and whose ``order`` is a list of slot indices; any other record
+# (an older fleet-worker's, one caught mid-rewrite) holds no place, and its batch scrambles as before.
+# Only slots both want are deferred, so a GPU batch queued for a token never holds back a CPU batch
+# from a slot past the tokens. A refused waiter's place goes with its record: the remedy is a wait
+# sized for the box (``execution leg``'s LEG_SLOT_WAIT), not a re-queue.
+QUEUE_STALE = 30
+
+
+def queued_ahead(directory: str, mine: tuple[float, int] | None) -> list[set[int]]:
+    """The slot sets of the live waiters ahead of this batch (THE QUEUE); ``mine`` is this batch's
+    ``(queued, pid)``, None before it waits."""
+    now = time.time()
+    ahead: list[set[int]] = []
+    for pid, path in holders.waiting_files(directory):
+        if pid == os.getpid():
+            continue
+        record = slotrecord.read_object(path)
+        if record is None or record.get("phase") != "slot":
+            continue
+        queued, polled, order = record.get("queued"), record.get("polled"), record.get("order")
+        if not (finite(queued) and finite(polled) and isinstance(order, list)):
+            continue
+        indices = cast(list[Any], order)
+        if not all(isinstance(i, int) and not isinstance(i, bool) for i in indices):
+            continue
+        if now - float(polled) > QUEUE_STALE:
+            continue
+        if mine is None or (float(queued), pid) < mine:
+            ahead.append(set(cast(list[int], indices)))
+    return ahead
+
+
+def finite(value: object) -> bool:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:  # a JSON integer past a float's range
+        return False
+
+
 def take_slot(box: str, directory: str, cap: int, tokens: int, cpu: bool, wait: int, inhibitor: Guard | None,
               command: Sequence[str], bound: int | None, waiting: "WaitingRecord | None" = None,
               release: Callable[[], None] = lambda: None, reservation: "Reservation | None" = None) -> NoReturn:
@@ -908,8 +999,13 @@ def take_slot(box: str, directory: str, cap: int, tokens: int, cpu: bool, wait: 
         order = [reservation.index] if reservation.mine else [i for i in order if i != reservation.index]
     deadline = time.monotonic() + wait
     announced = False
+    mine: tuple[float, int] | None = None  # THE QUEUE: this batch's place, once it waits
     while True:
+        ahead = queued_ahead(directory, mine)
+        deferred = set[int]().union(*ahead)
         for index in order:
+            if index in deferred:
+                continue  # a waiter ahead takes it (THE QUEUE)
             descriptor = os.open(os.path.join(directory, f"slot.{index}"), os.O_CREAT | os.O_RDWR, 0o644)
             try:
                 fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -941,17 +1037,21 @@ def take_slot(box: str, directory: str, cap: int, tokens: int, cpu: bool, wait: 
             if waiting is not None:
                 waiting.done()
             release()
+            # THE REFUSAL'S HOLDERS, and the waiters ahead that kept this batch from a free slot.
+            tail = f"; {holder_ages(directory, order)}"
+            if ahead:
+                tail += f"; {len(ahead)} waiting batch(es) ahead of this one in the slot queue"
             if reservation is not None and reservation.mine:
                 cli.say(f"{SLOT_PREFIX} REFUSED {box}: slot {reservation.index} of {cap}, reserved by {reservation.holder},"
-                        f" busy after {wait}s")
+                        f" busy after {wait}s{tail}")
             elif reservation is not None and not (tokens and not cpu):
                 cli.say(f"{SLOT_PREFIX} REFUSED {box}: all {cap - 1} run-time correctness slots busy after {wait}s"
-                        f" (slot {reservation.index} of {cap} is reserved for the integration loop by {reservation.holder})")
+                        f" (slot {reservation.index} of {cap} is reserved for the integration loop by {reservation.holder}){tail}")
             elif tokens and not cpu:
                 cli.say(f"{SLOT_PREFIX} REFUSED {box}: all {tokens} GPU tokens (slots 1-{tokens} of {cap}) busy"
-                        f" after {wait}s; a batch that holds no GPU declares --cpu")
+                        f" after {wait}s; a batch that holds no GPU declares --cpu{tail}")
             else:
-                cli.say(f"{SLOT_PREFIX} REFUSED {box}: all {cap} run-time correctness slots busy after {wait}s")
+                cli.say(f"{SLOT_PREFIX} REFUSED {box}: all {cap} run-time correctness slots busy after {wait}s{tail}")
             raise cli.Exit(1)
         if not announced:
             errline(f"{SLOT_PREFIX} {box}: waiting up to {wait}s for an execution slot; "
@@ -962,6 +1062,7 @@ def take_slot(box: str, directory: str, cap: int, tokens: int, cpu: bool, wait: 
             waiting = WaitingRecord(directory, command, "slot", "cpu" if cpu else "gpu")
         else:
             waiting.phase("slot")
+        mine = waiting.queue(order)
         time.sleep(1)
 
 
@@ -1427,8 +1528,8 @@ def waiter_id(cfg: Config) -> str:
 class WaitingRecord:
     """THE WAITING RECORD (ludics-lite#719): ``<slot directory>/waiting.<pid>``, one JSON object
     (``pid``, ``command``, ``argv``, ``since``, ``phase`` -- ``window`` while it waits out a
-    measurement, ``slot`` while it waits for a free slot -- and ``kind``, the slot it asks for),
-    flocked by this process for as long as it waits. ``command`` is text for a person, the words
+    measurement, ``slot`` while it waits for a free slot -- and ``kind``, the slot it asks for; in
+    phase ``slot``, THE QUEUE's ``queued``, ``order`` and ``polled`` too), flocked by this process for as long as it waits. ``command`` is text for a person, the words
     joined with no quoting and cut to 300 characters; ``argv`` is those words whole, for a reader
     that has to tell them apart (``holders.waiting_records``: a merge build's PR is its last word).
     ``slot --holders`` lists a record only while its flock is held,
@@ -1444,6 +1545,7 @@ class WaitingRecord:
                                        "argv": list(command),
                                        "since": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "kind": kind}
         self.descriptor: int | None = None
+        self.written = 0  # bytes of the record's text in the file (``write``)
         try:
             os.makedirs(directory, exist_ok=True)
             for name in os.listdir(directory):
@@ -1471,12 +1573,30 @@ class WaitingRecord:
         if self.descriptor is None or phase == self.fields.get("phase"):
             return
         self.fields["phase"] = phase
+        self.write()
+
+    def queue(self, order: Sequence[int]) -> tuple[float, int] | None:
+        """THE QUEUE: this waiter's place (joined at its first call, kept after), its slots, and this
+        pass's ``polled``; the place, or None when no record could be written (it then holds none)."""
+        now = time.time()
+        self.fields.setdefault("queued", now)
+        self.fields["order"] = list(order)
+        self.fields["polled"] = now
+        self.write()
+        return (float(self.fields["queued"]), os.getpid()) if self.descriptor is not None else None
+
+    def write(self) -> None:
+        if self.descriptor is None:
+            return
         # ASCII-escaped, as the holder record is: an argument's undecodable bytes reach Python as lone
         # surrogates, which a UTF-8 encode would refuse.
+        # One pwrite over the old text, never a truncate first: a reader of THE QUEUE then never finds
+        # the record empty between the two, and blanks pad a shorter text (JSON ignores them).
         text = json.dumps(self.fields, separators=(",", ":")).encode("ascii")
+        text = text.ljust(self.written - 1) + b"\n"
         with contextlib.suppress(OSError):
-            os.ftruncate(self.descriptor, 0)
-            os.pwrite(self.descriptor, text + b"\n", 0)
+            os.pwrite(self.descriptor, text, 0)
+            self.written = len(text)
 
     def done(self) -> None:
         if self.descriptor is None:

@@ -27,7 +27,8 @@ THE RESERVATION. ``--request`` names a dispatched record (``launching``, ``runni
 ``uncertain``; a standing iteration record counts), read from the anchor's registry, which needs no
 coordinator identity. The box is the record's execution host (``--box``, when given, must be it);
 a correctness record runs the runner under ``execution slot`` on that box (``--cpu``/``--gpu``,
-``--wait``, ``--wait-window``, ``--deadline`` passed to it), a measurement under ``execution hold
+``--wait``, ``--wait-window``, ``--deadline`` passed to it; ``--wait`` defaults to LEG_SLOT_WAIT, an
+hour, not the slot's 600 s: ludics#1620), a measurement under ``execution hold
 --request <id>`` (``--deadline`` alone). When the registry binds the record to one commit
 (``registry.bound_commit``: a non-standing ``head-of:<branch>`` request's ``resolved_revision``, or a
 non-standing request whose ``requested_revision`` is exactly one commit, ludics-lite#634), ``--rev``
@@ -538,6 +539,10 @@ REMOTE = re.compile(r"[A-Za-z0-9._-]+")
 SECONDS = re.compile(r"[1-9][0-9]*")
 WHOLE = re.compile(r"[0-9]+")
 RUN_BOUND = "86400"  # each run's --deadline when the leg names none: a day, a bound only to reap with
+# A correctness leg's slot --wait when it names none (ludics#1620): a standing-leg box is shared by a
+# wave's legs, each some 25 minutes, so the slot's own 600 s default refused legs that would have
+# run in their turn (the slot's queue keeps that turn, slot.py's THE QUEUE).
+LEG_SLOT_WAIT = "3600"
 HELD_BACK = 64  # bytes of an unfinished line kept back for the status line; it is never longer than 45
 
 # A HINT FOR A PATH FROM ANOTHER BOX'S HOME (ludics-lite#669), appended to the far side's refusals of
@@ -1804,7 +1809,8 @@ def run_leg(cfg: Config, request: str, record: dict[str, Any], slot_flags: list[
     if kind == "measurement":
         wrap = ["execution", "hold", "--request", request, *slot_flags]
     else:
-        wrap = ["execution", "slot", *slot_flags]
+        wait = [] if "--wait" in slot_flags else ["--wait", LEG_SLOT_WAIT]
+        wrap = ["execution", "slot", *wait, *slot_flags]
     nest = ["--deadline", deadline, *[flag for flag in slot_flags if flag in ("--cpu", "--gpu")]]
     # The registry's binding (ludics-lite#634): the commit it would accept as this record's
     # observed_sha, so the leg runs nothing the registry would refuse to record.

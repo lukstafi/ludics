@@ -637,6 +637,26 @@ class RecordCheckout(unittest.TestCase):
                 streamed.assert_called_once()
 
 
+class LegSlotWait(unittest.TestCase):
+    """A correctness leg's slot --wait defaults to LEG_SLOT_WAIT, not the slot's 600 s (ludics#1620)."""
+
+    def wrap(self, flags: list[str]) -> list[str]:
+        cfg = load_config("/x/issue-wave/scripts/fleet-worker.sh", {"FLEET_LOCAL_BOX": "agent", "FLEET_BOXES": "agent testbox"},
+                          host="agent")
+        streamed = mock.Mock(return_value=0)
+        with mock.patch.object(leg, "stream", streamed), mock.patch.object(leg, "far_argv", lambda _c, _b, words: words), \
+                contextlib.redirect_stdout(io.StringIO()):
+            leg.run_leg(cfg, "it", standing(state="launching"), flags, ["tools/check.sh"], "testbox", "/h/co", "/h/wt",
+                        "origin", "main", "", "300")
+        argv: list[str] = streamed.call_args.args[0]
+        at = argv.index("execution")
+        return argv[at : at + int(argv[at - 1])]
+
+    def test_no_wait_given_waits_an_hour_and_a_given_one_stands(self) -> None:
+        self.assertEqual(self.wrap(["--wait-window"]), ["execution", "slot", "--wait", leg.LEG_SLOT_WAIT, "--wait-window"])
+        self.assertEqual(self.wrap(["--wait", "60", "--cpu"]), ["execution", "slot", "--wait", "60", "--cpu"])
+
+
 class BackendPin(unittest.TestCase):
     """THE BACKEND PIN (ludics-lite#766): .github/fleet-leg's grammar, and which argv pins."""
 
