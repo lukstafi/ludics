@@ -779,7 +779,11 @@ class Near(unittest.TestCase):
                 for word in words:
                     self.assertIn(want, word.held)
                     self.assertNotIn(absent, word.held)
-        # Before launch, a current CLI prep's row: pending, its proposed leg held UNCONFIRMED.
+
+    def test_one_recovery_hint_before_launch_leaves_a_current_cli_preps_row_intact(self) -> None:
+        """Before launch, a current CLI prep's row: pending, its proposed leg held UNCONFIRMED."""
+        intact = "leave a pending CLI row intact until its launch or cancel"
+        now = "replace_placements=[{"
         prepped = self.row("t9", [("rog", "/h/w9-gpu")], state="pending", transport="cli")
         prepped["unconfirmed"] = [{"box": "rog", "path": "/h/w9-gpu"}]
         words = self.plan([prepped])
@@ -787,7 +791,11 @@ class Near(unittest.TestCase):
         for word in words:
             self.assertIn(intact, word.held)
             self.assertNotIn(now, word.held)
-        # A finished sibling selected while an old pending CLI row stands: the hold names that row's recovery.
+
+    def test_one_recovery_hint_on_a_siblings_selection_names_an_old_pending_cli_rows_recovery(self) -> None:
+        """A finished sibling selected while an old pending CLI row stands: the hold names that row's recovery."""
+        intact = "leave a pending CLI row intact until its launch or cancel"
+        now = "replace_placements=[{"
         words = self.plan([self.row("t1", [("rog", "/h/w1")]), self.row("t9", [], farside="rog:/h/w9-gpu", state="pending", transport="cli")],
                           chosen=["t1"])
         self.assertEqual(len(words), 1)
