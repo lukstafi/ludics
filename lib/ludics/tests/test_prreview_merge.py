@@ -145,6 +145,8 @@ class RetryGates(unittest.TestCase):
             mock.patch.object(merge, "judge", side_effect=settle_gate),
             mock.patch.object(merge, "drift", return_value=Drift(0, "main", judged_head, "b1" * 20)),
             mock.patch.object(merge_mod, "merge_build", return_value=build),
+            # The landing's own subject; the cancel after it (#873) is test_prreview_rerun.py's.
+            mock.patch.object(merge_mod, "cancel_merged", return_value=0),
             contextlib.redirect_stdout(out),
             contextlib.redirect_stderr(err),
         ):
