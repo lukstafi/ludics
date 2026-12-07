@@ -185,6 +185,20 @@ class Acknowledgement(unittest.TestCase):
         self.assertIn("the far shell did not acknowledge its start within 1s; nothing that runs was sent", said)
         self.assertEqual(self.captured(), leg.ack_stub("t0k").encode())
 
+    def test_the_wait_is_bounded_even_when_a_stray_process_holds_the_pipe(self) -> None:
+        # A process the far login started before the stub keeps stdout open past the client's kill:
+        # the give-up does not wait for its EOF.
+        pids = os.path.join(self.dir, "stray")
+        far = f'sleep 30 2>/dev/null & echo $! > {shlex.quote(pids)}; exec sleep 30'
+        started = time.monotonic()
+        try:
+            rc, _, _ = self.run_far([self.bash, "-c", far], ack_wait=1)
+        finally:
+            with contextlib.suppress(OSError, ValueError):
+                os.kill(int(Path(pids).read_text()), signal.SIGKILL)
+        self.assertLess(time.monotonic() - started, 15)
+        self.assertEqual((rc, self.receipts), (4, ["ack"]))
+
     def test_a_banner_before_the_pid_line_passes_through_and_the_line_still_releases(self) -> None:
         rc, out, _ = self.run_far([self.bash, "-c", "printf motd; exec bash -s"])
         self.assertEqual((rc, out), (0, "motd\nexecution-leg: exit: 0\n"))

@@ -70,9 +70,9 @@ its record stays ``launching``. ``conclude --unreached-leg <run-dir> --request <
 concludes it ``not-launched`` with nothing read on its execution host. Its boundary, a fail-closed
 allowlist, every clause required:
   - the record passes ``registry.unreached_refusal``: ``launching``, not standing, holding no
-    ``observed_sha``, ``handle``, ``remote_checkout`` or ``log``, and never released (registry.py's
-    THE RELEASE) -- checked here and again by the registry under its lock when the payload, which
-    carries ``unreached_leg: true``, commits;
+    ``observed_sha``, ``handle``, ``remote_checkout``, ``log`` or opened measurement hold, and never
+    released (registry.py's THE RELEASE) -- checked here and again by the registry under its lock
+    when the payload, which carries ``unreached_leg: true``, commits;
   - the bg-run directory (trailing ``/`` dropped) is on ``--box``, else on exactly one box of
     ``bg_run_boxes`` -- on two, or a box that does not answer, the refusal names this command with
     ``--box`` -- and its ``request`` file names ``<id>``;
@@ -83,7 +83,7 @@ The receipt is the client's own word that this leg sent nothing that runs; the r
 that the whole request's, whichever leg, box or retry sent a body. A leg of code before #1530 writes
 no receipt and marks no release, so its own report is never concluded this way; another such leg
 of the same request (a box still serving that code) is the boundary's residue, ended by refreshing
-the fleet. Nothing is matched against a process list or a worktree path. The log is
+the fleet, and so is a run started on the execution host with no leg (THE RELEASE). Nothing is matched against a process list or a worktree path. The log is
 ``<box>:<run-dir>/log`` under the box's fleet name; a call that matches what landed (that log, from
 ``--box`` or the box that was read) gets the landed payload back (THE RETRY RULE) with nothing read
 but the registry, and any other run, box or form meets a concluded record and is refused.
@@ -166,6 +166,7 @@ from ludics.fleetworker.registry import ASSIGN_ACTION_REQUIRED, ASSIGN_STATUS_AR
 from ludics.fleetworker.transport import (
     BG_RUN_TAG,
     PAYLOAD_ON_FD,
+    UNREACHABLE,
     Done,
     bg_run_path,
     carried_bg_run,
@@ -247,15 +248,19 @@ def open_hold(cfg: Config, request: str, box: str) -> Done:
     return run_on(cfg, cfg.anchor, script, args, capture=True)
 
 
-def release_leg(cfg: Config, request: str, box: str) -> Done:
+def release_leg(cfg: Config, request: str, box: str, timeout: float) -> Done:
     """THE RELEASE (registry.py, ludics#1530): ask the anchor, under its lock and without borrowing a
     coordinator lease, to release a leg's body to its acknowledged far shell. Refused once the
-    request is concluded; stamps ``released_at`` once."""
+    request is concluded; stamps ``released_at`` once. An answer not in ``timeout`` seconds is the
+    anchor's that did not answer (the leg sends nothing: a stamp that did land refuses the conclusion)."""
     payload = json.dumps({"request_id": request, "execution_host": box,
                           "evidence": "a leg's far shell acknowledged its start; releasing its body"})
     script = prelude(cfg, cfg.anchor) + "shift 3\n" + registry_command(registry_source(), payload)
     args = ["EXECUTION", "x", "x", "release", "leg", "x", PAYLOAD_ON_FD, cfg.boxes, cfg.slots]
-    return run_on(cfg, cfg.anchor, script, args, capture=True)
+    argv = far_argv(cfg, cfg.anchor, args)
+    done = proc.run_tool(argv[0], argv[1:], stdin=script.encode("utf-8", "surrogateescape"), timeout=timeout)
+    sys.stderr.write(done.stderr)
+    return Done(UNREACHABLE if done.rc == 124 else done.rc, done.stdout)
 
 
 def pending_windows(cfg: Config) -> Done:
@@ -1051,7 +1056,6 @@ def conclude_unreached_leg(
     stage = RECEIPT_STAGES[int(found) - 1]
     evidence = (f"{UNREACHED_LEAD}bg-run {run_dir} on {box}: rc=4, no runner sentinel, its leg's receipt says it sent"
                 f" {host} nothing that runs (stage {stage}); no leg of {request} was released (THE RELEASE)")
-    err(f"UNREACHED LEG {request}: nothing ran on {host}; concluded not-launched")
     return Payload(json.dumps({"request_id": request, "verdict": "not-launched", "log": f"{box}:{run_dir}/log",
                                "evidence": evidence, "unreached_leg": True}, separators=(",", ":"), ensure_ascii=False))
 

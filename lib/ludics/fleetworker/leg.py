@@ -1857,9 +1857,11 @@ def run_leg(cfg: Config, request: str, record: dict[str, Any], slot_flags: list[
     def stop(far_pid: str) -> tuple[list[str], str]:
         return far_argv(cfg, box, [far_pid, token, str(graces.seconds(graces.FAR_SHELL, cfg.env))]), prelude(cfg, box) + STOP
 
+    ack_wait = ack_wait_s(cfg)  # THE ACKNOWLEDGEMENT's bound, and the release's
+
     return stream(argv, script, box, token, local=is_local(cfg, box), stop=stop,
                   stop_wait=graces.seconds(graces.LEG, cfg.env),
-                  gate=Gate(lambda: execution.release_leg(cfg, request, host), unsent), ack_wait=ack_wait_s(cfg))
+                  gate=Gate(lambda: execution.release_leg(cfg, request, host, ack_wait), unsent), ack_wait=ack_wait)
 
 
 def hold_in_worktree(cfg: Config, request: str, rev: str, checkout: str, worktree: str, deadline: int | None,
@@ -2096,10 +2098,11 @@ def stream(argv: list[str], script: str, box: str, token: str, *, local: bool,
             if not released and not unsent:
                 left = until - time.monotonic()
                 if left <= 0 or not select.select([fd], [], [], left)[0]:
-                    # No acknowledgement in time: the body stays here, and the transport goes.
+                    # No acknowledgement in time: the body stays here, and the transport goes, with
+                    # no further read (a process the far login left holding the pipe never ends it).
                     unsent = hold_back(stdin, "ack-wait")
                     child.kill()
-                    continue
+                    break
             chunk = os.read(fd, 65536)
             if not chunk:
                 break
@@ -2110,11 +2113,15 @@ def stream(argv: list[str], script: str, box: str, token: str, *, local: bool,
                     released = True
                     feeder = threading.Thread(target=feed, daemon=True)
                     feeder.start()
-                elif answer.unreachable:
+                    continue
+                if answer.unreachable:
                     unsent = hold_back(stdin, "release")
                 else:
                     refusal = substitution(answer.out)
                     unsent = hold_back(stdin, "refused")
+                # The far shell holds the stub alone and has nothing more to say: the transport goes.
+                child.kill()
+                break
         if pending:
             line_out(pending)
             out.flush()

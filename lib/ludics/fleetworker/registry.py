@@ -208,11 +208,14 @@ host's, and stamps `released_at` once on the anchor's clock (no history event: a
 many legs add nothing). Its other half is a conclusion payload's `unreached_leg: true` (only beside
 `not-launched`, never copied to the record; `execution conclude --unreached-leg`): it is refused,
 under the same lock, unless `unreached_refusal` passes -- the record `launching`, not standing,
-holding no `observed_sha`, `handle`, `remote_checkout` or `log`, and never released. So a release
-and that conclusion exclude each other for the whole request, whichever leg, box or retry asks. The
-boundary: a leg whose code predates this sends its body unreleased and marks nothing; the receipt
-that conclusion requires (execution.py's THE UNREACHED LEG) keeps such a leg's own report out, and
-a box still serving that code is refreshed at close-out. A plain `not-launched` is not checked.
+holding no `observed_sha`, `handle`, `remote_checkout` or `log`, no opened measurement hold
+(`hold_opened_at`), and never released. So a release and that conclusion exclude each other for the
+whole request, whichever leg, box or retry asks. The boundary: only a leg releases. A leg whose code
+predates this sends its body unreleased and marks nothing; the receipt that conclusion requires
+(execution.py's THE UNREACHED LEG) keeps such a leg's own report out, and a box still serving that
+code is refreshed at close-out. A run started on the execution host itself, with no leg (an
+`execution slot`, or an `execution hold` that opens no window), marks nothing either. A plain
+`not-launched` is not checked.
 
 THE SNAPSHOT (ludics-lite#711). A window's opening publishes the measurement and then suspends the
 box's standing records, and its conclusion restores them and then concludes it: several files, one
@@ -1127,6 +1130,8 @@ def unreached_refusal(record: Record) -> str:
     for key in ("observed_sha", "handle", "remote_checkout", "log"):
         if key in record:
             return f"{identity} records {key} {record[key]}: evidence of a run"
+    if record.get("hold_opened_at") is not None:
+        return f"{identity}'s measurement hold opened at {record['hold_opened_at']}: its runner may run"
     if "released_at" in record:
         return (f"a leg of {identity} was released to its box at {record['released_at']}: its body was sent,"
                 " so a runner may have started")

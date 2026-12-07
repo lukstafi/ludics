@@ -518,6 +518,7 @@ class UnreachedLeg(unittest.TestCase):
             ({"handle": "h"}, "records handle h"),
             ({"state": "running"}, "is running, not launching"),
             ({"request": {**self.record["request"], "standing": True}}, "is a standing reservation"),
+            ({"hold_opened_at": "2026-12-07T00:00:00+00:00"}, "'s measurement hold opened at"),
         ]
         clean = dict(self.record)
         for extra, why in cases:
@@ -525,8 +526,19 @@ class UnreachedLeg(unittest.TestCase):
                 self.record = {**clean, **extra}
                 run_on = mock.Mock(side_effect=self.run_on)
                 with mock.patch.object(execution, "run_on", run_on):
-                    self.assertIn(f"UNREACHED-LEG REFUSED: leg-1 {why}" if "released" not in why else why,
-                                  self.refusal("--box", "mac-studio"))
+                    self.assertIn(f"UNREACHED-LEG REFUSED: leg-1{'' if why.startswith(chr(39)) else ' '}{why}"
+                                  if "released" not in why else why, self.refusal("--box", "mac-studio"))
+        self.record = {**clean, "hold_opened_at": None}
+        self.assertEqual(json.loads(self.conclude("--box", "mac-studio")[0])["verdict"], "not-launched",
+                         "a window whose hold has not opened ran nothing")
+
+    def test_a_release_the_anchor_does_not_answer_in_time_is_unanswered(self) -> None:
+        for rc, want in ((124, UNREACHABLE), (0, 0), (1, 1)):
+            with mock.patch.object(proc, "run_tool", return_value=proc.Completed(rc, "out", "")) as run_tool, \
+                    contextlib.redirect_stderr(io.StringIO()):
+                done = execution.release_leg(self.cfg, "leg-1", "rog", 7.0)
+            self.assertEqual((done.rc, done.out), (want, "out"))
+            self.assertEqual(run_tool.call_args.kwargs["timeout"], 7.0)
 
     def test_a_replay_matches_the_landed_log_and_box_and_reads_nothing(self) -> None:
         self.record = {**self.record, "state": "concluded",
