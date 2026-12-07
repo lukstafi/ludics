@@ -28,18 +28,25 @@ in it imports. A static closure cannot tell which branch a suite reaches, so a l
 for every guard whose roots hold it: the routines guard owes check-prompts' brief-template imports
 though its fixtures never load that check, the price of a pin that cannot skip a reachable one.
 
-BOUNDARY: what this reads, and nothing else --
-  - `import ludics...` and `from ludics... import X` statements, absolute or relative, anywhere in
-    a file's syntax tree (a function-local import, such as check-prompts' lazy brief-template
-    import, counts: it runs when its branch does); `X` counts as a module when lib/ holds one by
-    that name, and the module and each package above it resolve to the file lib/ holds for them;
-  - the `-m ludics...` words of the shims named above, read as text, with no shell parsing;
-  - names outside the `ludics` package (the standard library: the rewrite imports nothing else).
-It does NOT read: a dynamic import (importlib, `__import__`; lib/ has none today), a script one
-shim runs through another, a `-m` in anything but a tracked `*.sh` the trigger matches, or a
-non-Python input (a SKILL.md, a live script a suite reads) -- those stay the table's hand-kept
-part, which scripts/test-preflight.sh's behaviour cases hold. A file that does not parse is a
-refusal (exit 2), not a pass.
+BOUNDARY: a closed list. The import forms it follows, at any depth of a file's syntax tree (a
+function-local import, such as check-prompts' lazy brief-template import, counts: it runs when
+its branch does), and no others --
+  - `import ludics[.x...]`, which brings in the named module and each package above it;
+  - `from ludics[.x...] import N, ...`, which brings in the module, the packages above it, and each
+    `N` that lib/ holds as a module (otherwise `N` is a name, not a file);
+  - the same `from` form written relative (`from . import N`, `from ..x import N`), resolved from
+    the importing file's package;
+  - `from <package> import *`, which brings in every module directly inside the package, since
+    its `__all__` may name any of them (an over-read: `__all__` is not evaluated);
+  - the `-m ludics...` words of the shims named above, read as text, with no shell parsing, and
+    resolved as `python -m` resolves them.
+Every other form is out of scope, and a closure it would add is not seen: a dynamic import
+(importlib.import_module, `__import__`, runpy, exec -- test_bash_fragments.py imports discovered
+modules this way), a name outside the `ludics` package, a script one shim runs through another, a
+`-m` anywhere but a tracked `*.sh` the trigger matches, and every non-Python input (a SKILL.md, a
+live script a suite reads). Those stay the table's hand-kept part, which
+scripts/test-preflight.sh's behaviour cases hold. A file that does not parse is a refusal (exit
+2), not a pass.
 
 MATCHING is git's: the trigger's pathspecs go to `git ls-files` in DIR (which must be a git work
 tree), with the pathspec-mode variables unset as preflight.sh unsets them, so a `*` crosses `/`
@@ -47,8 +54,8 @@ here exactly as it does when preflight decides a guard is due.
 
 Exit 0 when every closure is covered, printing one line per judged guard; 1 naming each uncovered
 file, its guard and how it came in (its importer, or its root's reason); 2 on a usage error, a
-table line that is not three fields, a file that does not parse, a shim's `-m` module lib/ does
-not hold, or a DIR git cannot list.
+table line that is not three fields, a file that does not parse, a shim's `-m` that lib/ holds no
+module for or that names a package without a __main__.py, or a DIR git cannot list.
 """
 
 import argparse
@@ -137,13 +144,15 @@ class Closure:
         if path in self.parsed:
             return self.parsed[path]
         try:
-            with open(os.path.join(self.root, path), encoding="utf-8") as f:
+            # Bytes, so Python's own source-encoding rules apply (a BOM, a coding declaration).
+            with open(os.path.join(self.root, path), "rb") as f:
                 tree = ast.parse(f.read(), path)
         except (OSError, SyntaxError, ValueError) as e:
             raise Refusal(f"{path}: cannot be read as Python: {e}") from e
         # The package a relative import starts from: a module's parent, or an __init__'s own.
         package = list(PurePosixPath(path).relative_to("lib").with_suffix("").parts)[:-1]
         names: set[str] = set()
+        starred: set[str] = set()
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 names.update(alias.name for alias in node.names)
@@ -158,20 +167,48 @@ class Closure:
                     module = node.module or ""
                 names.add(module)
                 names.update(f"{module}.{alias.name}" for alias in node.names if alias.name != "*")
+                if any(alias.name == "*" for alias in node.names):
+                    starred.add(module)
         files: set[str] = set()
         for name in names:
             if name == "ludics" or name.startswith("ludics."):
                 files.update(self.with_packages(name))
+        for name in starred:
+            if name == "ludics" or name.startswith("ludics."):
+                files.update(self.children(name))
         files.discard(path)
         self.parsed[path] = files
         return files
 
-    def entry_file(self, dotted: str) -> str | None:
-        """The file `python -m <dotted>` runs: a package's __main__.py, or the module itself."""
-        main = "lib/" + dotted.replace(".", "/") + "/__main__.py"
+    def children(self, dotted: str) -> list[str]:
+        """Every module directly inside package `dotted` (none when it is a module): what a
+        `from <package> import *` may import, since its __all__ can name any of them."""
+        base = "lib/" + dotted.replace(".", "/")
+        if not os.path.isfile(os.path.join(self.root, base, "__init__.py")):
+            return []
+        found: list[str] = []
+        for name in sorted(os.listdir(os.path.join(self.root, base))):
+            if name.endswith(".py") and name not in ("__init__.py", "__main__.py"):
+                found.append(f"{base}/{name}")
+            elif os.path.isfile(os.path.join(self.root, base, name, "__init__.py")):
+                found.append(f"{base}/{name}/__init__.py")
+        return found
+
+    def entry_file(self, dotted: str) -> str:
+        """The file `python -m <dotted>` runs, resolved as the import system resolves `dotted`:
+        a regular package (its __init__.py) before a module, then a namespace directory. A package
+        runs its __main__.py and is refused without one, since Python cannot run it either."""
+        base = "lib/" + dotted.replace(".", "/")
+        main = base + "/__main__.py"
+        if os.path.isfile(os.path.join(self.root, base, "__init__.py")):
+            if os.path.isfile(os.path.join(self.root, main)):
+                return main
+            raise Refusal(f"-m {dotted} names a package with no __main__.py: Python cannot run it")
+        if os.path.isfile(os.path.join(self.root, base + ".py")):
+            return base + ".py"
         if os.path.isfile(os.path.join(self.root, main)):
             return main
-        return self.module_file(dotted)
+        raise Refusal(f"-m {dotted} names no module lib/ holds")
 
     def of(self, roots: list[tuple[str, str]]) -> dict[str, str]:
         """Every file of the closure, mapped to how it came in: its root's reason, or its importer."""
@@ -209,9 +246,10 @@ def judge(root: str, guards: list[Guard]) -> tuple[list[str], list[str]]:
         on_disk = [p for p in tracked if os.path.isfile(os.path.join(root, p))]
         for script in (p for p in on_disk if p.endswith(".sh")):
             for module in entry_modules(root, script):
-                entry = closure.entry_file(module)
-                if entry is None:
-                    raise Refusal(f"{guard.name}: {script} runs -m {module}, which lib/ does not hold")
+                try:
+                    entry = closure.entry_file(module)
+                except Refusal as e:
+                    raise Refusal(f"{guard.name}: {script}: {e}") from e
                 roots.append((entry, f"run by {script} as -m {module}"))
         roots.extend((p, "named by the trigger") for p in on_disk if p.startswith("lib/") and p.endswith(".py"))
         if not roots:
