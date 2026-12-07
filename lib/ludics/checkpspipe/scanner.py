@@ -70,8 +70,9 @@ or the line's end -- in command position or not (``echo ps | head`` is a site, t
 admit), with a ``|`` after it in its pipe, or whose pipe's end cannot be established. Every line
 but a whole-line comment is searched, and only on a PLAIN line -- one that starts in no open
 context (a quote, ``$(``, ``(`` or ``${``), is in no expanding heredoc's body, and follows no line
-ending in a backslash -- is a leading ``#`` a comment and an annotation's text left unsearched;
-elsewhere both are data, a substitution after them runs, and the whole line is searched, heredoc bodies and quoted strings
+ending in a backslash -- is a leading ``#`` a comment (elsewhere it is data, and a substitution
+after it runs; a heredoc opener on such a line counts too); an annotation never shortens the search,
+its line being searched whole, heredoc bodies and quoted strings
 included (#917's instance was in a heredoc). A trailing comment is NOT told from code: a ``ps``
 word in one is a site like any other (telling them apart let a misread context -- ``${x:- #}``,
 ``$'\\' #'`` -- hide a real pipe). The line before the word is read for its quotes, backslashes and
@@ -699,7 +700,8 @@ HEREDOC_DELIMITER = re.compile(r"(-?)[ \t]*(?:'([A-Za-z_][A-Za-z0-9_]*)'|\"([A-Z
 
 
 def heredoc_lines(raw_lines: list[str], bodies: set[int] | None = None,
-                  quoted_starts: set[int] | None = None) -> tuple[set[int], int]:
+                  quoted_starts: set[int] | None = None, opened_starts: set[int] | None = None
+                  ) -> tuple[set[int], int]:
     """(the indexes of the lines in the body of a heredoc whose delimiter is unquoted, so that its
     shell expands them; the index of the first line holding a ``<<`` whose delimiter cannot be
     established, or the number of lines when there is none). A ``<<`` in a quote left open before it
@@ -712,7 +714,8 @@ def heredoc_lines(raw_lines: list[str], bodies: set[int] | None = None,
     while idx < len(raw_lines):
         line = raw_lines[idx]
         idx += 1
-        if not line.lstrip(" \t").startswith("#"):
+        joined = idx >= 2 and raw_lines[idx - 2].endswith("\\")
+        if not line.lstrip(" \t").startswith("#") or joined or (opened_starts and idx - 1 in opened_starts):
             for m in HEREDOC_AT.finditer(line):
                 before = line[: m.start()]
                 if quoted_starts and idx - 1 in quoted_starts:
@@ -814,7 +817,7 @@ def quoted_line_starts(raw_lines: list[str], bodies: set[int]) -> tuple[set[int]
 @dataclass
 class _Line:
     comment: bool  # a whole-line comment
-    code_end: int  # where an annotation on this line starts (its length when none)
+    ann_start: int  # where an annotation on this line starts
     annotation: str | None  # the annotation's reason text, when the line holds one
     refused: list[Finding] = field(default_factory=lambda: [])
 
@@ -851,26 +854,27 @@ def scan_shell(path: str, text: str) -> FileResult:
     # Quote state and heredoc bodies depend on each other: a first reading of the quotes, with no
     # bodies skipped, makes a << on a line that starts inside a quote unestablished.
     bodies: set[int] = set()
-    expanding, unestablished = heredoc_lines(raw_lines, bodies, quoted_line_starts(raw_lines, set())[0])
+    first_quoted, first_opened = quoted_line_starts(raw_lines, set())
+    expanding, unestablished = heredoc_lines(raw_lines, bodies, first_quoted, first_opened)
     continued, opened = quoted_line_starts(raw_lines, bodies)
     lines: list[_Line] = []
     for idx, raw in enumerate(raw_lines):
         # In an expanding heredoc's body a leading # is data, and a substitution on it runs.
         # A line is plain when it starts in no open context, in no expanding heredoc's body, and
         # joined to no previous line by a backslash; only on a plain line is a leading # a comment
-        # and an annotation's text unsearched (elsewhere both are data, and what follows runs).
+        # (elsewhere it is data, and what follows it runs). An annotation never shortens the
+        # search: its line is searched whole, its own reason text included.
         plain = idx not in expanding and idx not in opened and not (idx and raw_lines[idx - 1].endswith("\\"))
         comment = plain and raw.lstrip(" \t").startswith("#")
         ann = ANNOTATION_AT.search(raw)
-        code_end = ann.start() if ann and plain else len(raw)
-        lines.append(_Line(comment, code_end, ann.group(1) if ann else None))
+        lines.append(_Line(comment, ann.start() if ann else 0, ann.group(1) if ann else None))
 
     admitted = 0
     for idx, raw in enumerate(raw_lines):
         line = lines[idx]
         if line.comment:
             continue
-        code = raw[: line.code_end]
+        code = raw
         for match in PS_WORD.finditer(code):
             is_code, enclose = word_context(code[: match.start()], idx in expanding)
             if not is_code:
@@ -919,7 +923,7 @@ def scan_shell(path: str, text: str) -> FileResult:
     for a in sorted(governs):
         if a in used:
             continue
-        col = lines[a].code_end + 1
+        col = lines[a].ann_start + 1
         if not REASON.search(lines[a].annotation or ""):
             findings.append(Finding(path, a + 1, col, f"refused annotation: {ANNOTATION} gives no reason"))
         else:

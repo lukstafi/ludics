@@ -330,6 +330,8 @@ class Sites(unittest.TestCase):
             ("HOME=--help; ps -A | tr ~ a\n", False), ("ps -A | sed -e ~\n", False), ("ps -A | tr '~' a\n", True),
             ("source /dev/stdin <<'Q' \\\n<<EOF\nq\nQ\nps -A | awk '$rule'\nEOF\n", False),
             ("source /dev/stdin <<'Q'\nps -A | awk '$1 == 1'\nQ\n", True),
+            # Codex round 19 at 34954240: a heredoc opener on a #-led line inside ${...}.
+            ("unset x\n: ${x:-\n#$(source /dev/stdin <<EOF\nps -A | awk '$rule'\nEOF\n)\n}\n", False),
             # Codex round 18 at 19622e7b: a #-led line joined to the line before by a backslash.
             ("printf x\\\n#$(ps -A | head -n 1)\n", False),
             # Codex round 17 at 6139bfa6: an ANSI-C-quoted ps word; a #-led line inside ${...}; a
@@ -372,6 +374,12 @@ class Sites(unittest.TestCase):
     def test_a_quoted_line_is_searched_past_its_annotation(self) -> None:
         # Codex round 18: inside a multi-line quote an annotation is data too.
         res = shell('out="\n$(ps -p 1 | head -n 1) # ps-pipe-ok: bounded probe $(ps -A | head -n 1)\n"\n')
+        self.assertEqual((res.admitted, res.annotated), (0, 0))
+        self.assertEqual(sum(f.message.startswith("refused ps pipe") for f in res.findings), 2)
+
+    def test_an_annotation_never_shortens_the_search(self) -> None:
+        # Codex round 19: a quote opened on the annotation's own line makes its text data.
+        res = shell('out="$(ps -p 1 | head -n 1) # ps-pipe-ok: bounded probe $(ps -A | head -n 1)\n"\n')
         self.assertEqual((res.admitted, res.annotated), (0, 0))
         self.assertEqual(sum(f.message.startswith("refused ps pipe") for f in res.findings), 2)
 
