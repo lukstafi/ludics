@@ -392,7 +392,17 @@ label, and a row for the project's decisions ledger, where it stands `unreviewed
 maintainer has read it ([coordinator-kit.md](references/coordinator-kit.md#when-to-call-each-verb),
 step 10).
 
-**Planning mode, per issue.** Every D3 gets `paired+critique` and an issue on the D2/D3 border gets
+Most waves should have an empty tier 3. If every question keeps landing in tier 3, the
+triage is wrong, not the backlog.
+
+The wave summary names the wave mode (*Wave mode*): regular, with its starting worker count, unless
+the user asked for a sprint, whose summary names its agent count, which workers run as CLI
+workers on their home boxes, and its integration box. It also names the cc integration loop's home
+box and its standby, and says workers on the home box get one slot fewer (a four-slot box: 3 of 4).
+
+### Planning mode, per issue
+
+Every D3 gets `paired+critique` and an issue on the D2/D3 border gets
 `paired`. A second model plans the issue read-only next to the worker, whatever the worker's model,
 and the worker reconciles the two plans before it codes
 ([paired-planning.md](references/paired-planning.md)); in `paired+critique` the worker hands the
@@ -404,14 +414,6 @@ D1 and plain D2 issues get neither. List the mode per issue in the wave summary,
 veto-able like tier 2. Under a Claude or Antigravity (Neon) coordinator a Codex worker's issue
 pairs like any other. Under a Codex coordinator, pairing a Codex worker is a tier-3 question, and
 the issue plans alone unless the user confirms.
-
-Most waves should have an empty tier 3. If every question keeps landing in tier 3, the
-triage is wrong, not the backlog.
-
-The wave summary names the wave mode (*Wave mode*): regular, with its starting worker count, unless
-the user asked for a sprint, whose summary names its agent count, which workers run as CLI
-workers on their home boxes, and its integration box. It also names the cc integration loop's home
-box and its standby, and says workers on the home box get one slot fewer (a four-slot box: 3 of 4).
 
 ## Launch
 
@@ -749,7 +751,7 @@ one, once). An attention turn is final for the driver: answer it by hand, or, wh
 wait for an execution, task merge, measurement window or signal, queue it with `fleet-worker.sh
 wave deliver` rather than a coordinator-side resume helper, so the driver supersedes a reply that
 an `EXECUTION_REBIND` or state change made stale. The worker's next turn is the driver's again.
-Where a bullet below names `attach`, `status`, `log` or `unstick`, it is speaking of CLI workers;
+A subsection below naming `attach`, `status`, `log` or `unstick` speaks of CLI workers;
 native and app workers are observed and controlled through the tools in your coordinator's file,
 never through those commands.
 
@@ -757,220 +759,255 @@ What the driver leaves to you while it runs: starting it and the heartbeat as ba
 (one driver per wave: a second refuses on its lock), re-arming the heartbeat each tick, reading
 each merge off GitHub (a closed row is the driver's report, not your verification), launching the
 native tasks it cues (*Launch*), and stopping it (*Close out*).
-- **Stay alive, but design for dying.** A Claude Desktop coordinator is paused by the app about
-  fifteen minutes after its last main-conversation activity, and a background waiter held
-  inside a native worker does NOT hold the pause. While workers are working and the user may be
-  away, keep a coordinator-side heartbeat whose wake is a command the harness tracks, not a timer:
-  a background shell command whose exit re-invokes the coordinator, past the pause too. That is
-  Claude Code's `run_in_background` on `fleet-worker.sh wave heartbeat <wave.json>
-  --until-attention`, which exits only when a tick has something for you to act on, or after
-  `--max-quiet` of unchanged ticks. It prints the wake cause, then the full read
-  ([coordinator-kit.md](references/coordinator-kit.md#when-to-call-each-verb), step 6, and
-  `lib/ludics/fleetworker/wave.py`'s header list what ends it and what it prints). Re-arm it after
-  handling a wake. A /loop or ScheduleWakeup tick is a fallback at most: in desktop waves they fire
-  hours late or never. After ANY interruption - pause, restart, dropped remote-control connection,
-  a box that slept through the night - reconcile from the board, the agent listing and the PRs,
-  never from memory: an idle native worker is still there to resume, and a CLI worker kept running
-  detached ([cli-claude.md](references/cli-claude.md#supervising) has the CLI recovery). A
-  worker that itself died is replaced with `fleet-worker.sh board takeover <wave> <task>` as its
-  brief ([native-workers.md](references/native-workers.md#supervision-recovery-and-evidence)); a
-  finisher per stranded branch remains the backstop: it re-verifies from scratch and signs for
-  the inherited commits.
-- **Verify externally, not by worker self-report.** `gh pr list/view`, issue states, and for
-  CLI workers the `fleet-worker.sh status` stall test ([cli-claude.md](references/cli-claude.md#supervising)).
-  Include the machine: `uptime` low while many `dune` processes sit at 0% CPU on mac-studio
-  means the test exes are parked in XProtect's dlopen queue, not working - `ps -o
-  pid,etime,pcpu,comm -p $(pgrep -P <dune pid>)` then `sample <exe pid> 1` (over ssh for a
-  remote box, minus `sample`). A worker saying "waiting on the watch" while the PR feed already
-  has the next review round is the known strand - point it at the feed. Before trusting any
-  resumed agent's claim about its own background children, find the process by its own
-  arguments - `pgrep -fl '[p]r-review.sh watch <owner>/<repo>#<pr>( |$)'` - not by cwd; after
-  a harness restart those claims are unreliable in both directions, while its commits are durable.
-- **The main checkout is read, never moved.** A project's main checkout (`~/ocannl-staging`,
-  this repository's `~/ludics`) is shared: the user and peer sessions work in it, and
-  `~/ludics` serves every box its skills. Read the tree through `git -C <main> show
-  origin/<base>:<path>`, `git -C <main> grep <pattern> origin/<base>`, or a scratch worktree
-  added `--detach` at `origin/<base>` and removed after, and never run what moves its HEAD,
-  index or working tree there (`checkout`, `switch`, `reset`, `merge`, `rebase`, `stash`); the
-  fast-forwards the preflight and ship-pr prescribe are its only moves. This is the one statement
-  of the rule; every brief names the main checkout's path and carries it for the worker. Only
-  `~/ludics` has a guard, the *Skill-freshness preflight* at every launch on the agent box (a
-  native wave's is the coordinator's own); a project's main checkout has none.
-- **A returned turn means the turn ended, and nothing more.** This is the one statement of the
-  rule; the coordinator files say only what the signal is on each runtime. A returned turn is
-  not a verdict on a run and not a merge: a "finished" notification can arrive with the worker's
-  run still going, which is why every brief requires blocking on each run before yielding. Read it
-  by the worker's final message: an `EXECUTION_REQUEST` or `EXECUTION_RESULT` is a handoff, a
-  ship-pr hand-back report is completion, and anything else is read against the PR feed and the
-  agent listing before it is called a stall. A turn you answer yourself takes the driver's verbs:
-  on a request, `fleet-worker.sh execution assign <base.json> <message file>` reserves and
-  dispatches every block and prints the `EXECUTION_ASSIGNED` text only for a step that exited 0,
-  and the SAME worker is resumed with that text, never a second writer; on a result, `execution
-  conclude --from-run <run-dir> --request <id> --sha <sha>` (`--from-bg-run <dir>` for a run
-  blocked under `bg-run.sh`) reads the verdict off the record and refuses an unfinished run
-  ([executions.md](references/executions.md#reserve-launch-observe-conclude)); then resume
-  implementation or review. Formats and the per-transport sides, the CLI resume by `--unstick`
-  included:
-  [native Claude](references/native-claude.md#worker-channel),
-  [native Codex](references/native-codex.md#worker-channel),
-  [native Antigravity](references/native-antigravity.md#worker-channel),
-  [CLI](references/executions.md#cli-reservation-handoff).
-- **Intervene through the transport's own controls; escalation is two failed interventions.**
-  The rule that survives every transport is one writer per branch: a resume beside a live
-  process is two, and a takeover or finisher starts only after the old writer is proven
-  stopped - a message, an interruption request or a missing listing is not that proof. CLI
-  unstick, capacity errors and finishers are script-fenced in
-  [cli-claude.md](references/cli-claude.md#intervening); app workers follow
-  [separate-codex.md](references/separate-codex.md#supervision-and-intervention) or
-  [app-claude.md](references/app-claude.md#intervention-and-close-out). A desktop
-  Auto-fix event on a worker's PR is log-only:
-  [native-claude.md](references/native-claude.md#auto-fix-events-on-worker-prs).
-- **Babysit through `pr-review.sh`, not hand-rolled `gh`.** When the coordinator ends up
-  shepherding a PR itself - a takeover after failed unsticks, a finisher's branch, a stranded
-  PR inherited from a dead session - drive the review loop with the ship-pr skill's
-  `~/.claude/skills/ship-pr/scripts/pr-review.sh` (`poll`, `watch`, `status`, `checks`,
-  `merge`, `reply`, `resolve`, `comment`, `retry`). It encodes the traps ship-pr documents:
-  the retry on GitHub's 5xxs, the pagination long review rounds walk into, exit codes that tell
-  "the fact does not hold" (1) from "the API never answered" (3). The same applies to one-off
-  supervision reads: `pr-review.sh retry --read <gh args...>` beats an ad-hoc retry loop.
-- **Before a coordinator fix-forward, check for a rival fix in flight.** Before fixing a red
-  directly, scan the open PRs (and recent pushes to open branches, and the CI-red triage
-  routine's `ci-fix/*` branches and claiming issues on ahrefs/ocannl) for one already
-  addressing it; if found, either let it land or coordinate in its thread - two uncoordinated
-  fixes for one red are a third red.
-- **Converge long reviews.** An automated reviewer keeps finding members of any open-ended
-  artifact (a scanner, a property table) indefinitely, and a PR that writes tracker-mutating or
-  multi-step procedures (`gh` sequences, wait loops, recovery paths) is such an artifact too, so
-  the brief has it state its recovery or readiness boundary on its first push, and a finding past
-  it is rebutted on it or deferred. The policy is the brief's, which the worker applies itself,
-  since a note the coordinator sends lands only when a heartbeat is read (the shipped
-  `templates/shared/landing.md`: from round 3 when round 1 had five or more findings, else from
-  round 5; **silent vs loud**, a silent defect must-fix through round twelve and a loud one
-  deferred to ONE follow-up issue; the review's own machinery the worker's to fix; from the
-  thirteenth round with findings ship-pr's *When the loop ends*). What stays yours:
-  - **Read the rounds on every heartbeat**, with `fleet-worker.sh prs <owner/repo> --wave <id>`
-    for EACH wave repository - the PR repository (`lukstafi/ocannl-staging` for an ahrefs/ocannl
-    wave), not the tracker. It lists each open PR's review and peer-confirm rounds, CI, head age,
-    a `CONVERGE` note on the PRs due, and a merge build running or queued in this box's slots
-    (`lib/ludics/fleetworker/supervision.py`, `cmd_prs`). Its last line names every PR it printed,
-    so a PR named there with no line above was cut by the reader's `tail`. The heartbeat's
-    `converge` wake covers the wave file's repository; no other (a CI-monitor event, a
-    worker's notification) replaces the read, and a PR nobody read gets no note.
-  - **Pre-authorize merge-on-substance** when a reviewer approves only by finding nothing and the
-    last rounds are confined to review-requested machinery: CI green on the final head, every
-    thread answered with its classification, and a review-record paragraph in the PR body. Your
-    pre-authorization moves ship-pr's exits earlier, never later. Name *removal* explicitly -
-    delete the lock or rollback a round introduced rather than harden it a fourth time - because a
-    worker fixing "bugs against itself" does not take it on its own. A note names the move
-    (remove, narrow, rebut on the boundary, defer), never the check itself: you lack the code, and
-    on #1555 two prescribed checks drew the next rounds' blocking findings. Endorse a
-    worker's evidenced pushback or design.
-  - **One push per CI cycle** in late rounds: every push supersedes the ubuntu leg, so a fix only
-    x86 can confirm stays unconfirmed while pushes keep coming. CI builds the MERGE commit, so a
-    worker rebases before opening; before merging, a green head is not rebased (ship-pr's *How
-    stale the base has grown*). Where the ci workflow has NO concurrency group, pushes queue
-    serially behind runs for commits nobody will merge. The play: freeze pushes, cancel exactly
-    the runs for superseded intermediate commits, let the head's run through, then one batched
-    push carrying the held fixes. A worker told to freeze holds locally-verified commits unpushed
-    with their threads deliberately unresolved (resolving would claim work not visible on the PR).
-- **Roll-forward merges and the integration loop.** The merge gate is ship-pr's (*How stale the
-  base has grown*): a merge waits on a build verdict for the PR's own head, never on the base's
-  tip. The complement is the coordinator's **integration loop**, whose value is a verdict that
-  keeps pace with the merges: the merged repository's full suite at the merged tip, as a local run
-  that `fleet-worker.sh wave loop <wave.json> <name>` drives (OCANNL's cc loop, and the GPU loops
-  beside it) or, where CI already is the fullest suite, as the tip's own CI run awaited with
-  `pr-review.sh base owner/repo --wait`. Two of its rules hold before any red:
-  - **It runs at the merged tip, never once per merge**: when an integration run finishes, the
-    next one runs at the current tip, and its verdict covers every merge since the last one as a
-    span.
-  - **On a red at the tip, halt launches at once** (`fleet-worker.sh halt "<red at <sha>, rerun
-    pending>"`). Merges are not frozen. Two reds skip the halt, and the reference says which: one
-    that a later merge already fixed, checked before the halt, and one that gates nothing.
 
-  The rest is [integration-loop.md](references/integration-loop.md), read when it applies:
-  - **writing a wave file's `loops`**: the local run's box and reservation, the cc loop's reserved
-    slot and standby, the GPU loops' boxes, priority and command;
-  - **a `base --wait` that did not judge the current tip** (it settled on an older commit's run,
-    or the tip has only a `cancelled` run): [*Roll-forward merges and the integration
-    loop*](references/integration-loop.md#roll-forward-merges-and-the-integration-loop), for what
-    the loop's verdict must be about and the rerun, before the merged span counts as judged;
-  - **a `LOOP RED`, or a red CI run at the tip**: [*On a red at the
-    tip*](references/integration-loop.md#on-a-red-at-the-tip), from the later-merge check through
-    the rerun, attribution, bisect and the fix-forward under the halt;
-  - **a regression**: [*On a regression, stop the
-    world*](references/integration-loop.md#on-a-regression-stop-the-world), the notice to the
-    running workers, the one triage owner, and what `resume-launches` waits for;
-  - **close-out**: the reserved slot's `wave loop <wave.json> <name> --release`, and a GPU backend
-    left uncovered, which goes in the wave summary.
-- **A pause is not a halt.** When the user pauses the wave (a token budget about to run out),
-  a halt would refuse the workers' own reservations. Message each worker instead, through its
-  transport's channel: commit, push what has passed its tests, start no run, stop its own review
-  watch and merge wait (a merge wait left running merges with nobody there to close out) - a
-  `bg-run.sh spawn` run with `bg-run.sh stop <dir>` ([Blocking on a
-  run](references/native-claude.md#blocking-on-a-run)), a harness task or a managed command
-  session through that runtime's own stop - and end
-  the turn with a status block - head, PR state, runs in flight, next step. On resume, read each
-  PR's state from GitHub before handing a worker its next step, as after any interruption: a
-  merge call already under way when its wait was stopped can still land.
-- **Merge gates under a saturated runner queue.** GitHub's macOS runners serialize; a 20-PR
-  day queues master runs about two hours deep. `merge --wait` refuses without a verdict (see
-  ship-pr): brief workers to background it and let it hold, raising `SHIP_PR_CHECKS_WAIT` past the
-  observed backlog rather than reaching for `--allow-no-verdict`, and whoever does merge unread
-  owns re-checking the master run it produces. The worker's `watch` and `merge --wait` are a PR's
-  only observers. The coordinator reads their reports, plus one plain `checks` at most, and never
-  arms its own: a second observer is refused, and one observer per issue is what keeps the wave
-  inside the API quota (ship-pr's *polling budget*, which also holds every session on a quota
-  refusal).
-- **Re-check for a rival PR before each queued launch.** Per-box waves no longer race each
-  other, but user-driven sessions, the CI-red triage routine (`ci-fix/*`), and a previous
-  wave's stragglers still open PRs, and the pre-wave `gh pr list` goes stale within hours.
-  `wave prep`, the driver's included, refuses on an open PR on the task branch or with a closing
-  keyword or link for the issue, so the search of open PRs for the issue's topic stays yours -
-  before you queue a task, and again right before a launch prepped earlier. On a hit,
-  rebrief the worker to *adopt* the existing PR (take over the branch, answer its review,
-  coordinate in PR comments if the original session resumes - merge ownership goes to
-  whichever session is actively driving, settled explicitly in the PR thread, never raced)
-  instead of opening a competitor. An adoption also splits the hand-back: check the other
-  session's filings for overlap, and a follow-up it claimed ("I will file X") is theirs -
-  record it as a close-out gate, don't duplicate it.
-- **Stacked launches.** When a gated item depends on a sibling PR that is approved but waiting
-  on CI, launch it off the sibling's branch (`--base origin/claude/<sibling>`), have it
-  implement there, and open its PR only after the sibling merges and it has rebased - the
-  implementation overlaps the CI wait instead of idling behind it.
-- **GPU execution runs where the GPU is.** The agent host and the execution host are recorded
-  separately; a native worker on mac-studio can drive a reserved leg on a GPU box over ssh with
-  the project's verifier at a pushed revision. Every fleet correctness or measurement run,
-  host-local CLI work and coordinator integration included, needs a reservation first
-  (*Execution ownership* below). Timing experiments also inspect external activity and wait
-  when it compromises the measurement. When repeated hardware iteration argues for an agent on
-  that box, the placement options are in [native-workers.md](references/native-workers.md).
-- **Experiment-only items** (the user says "measurement only, don't recommend") get a brief
-  variant: no fix direction, implemented or recommended; no standing reservation, which would
-  refuse the item's own exclusive measurement on its box, so every run, correctness batches
-  included, goes through a request; no ship-pr landing - the deliverable is an issue comment a
-  later session can act on, the issue stays open, and a hand-back linking that comment is
-  completion (the row closes with `board close --no-pr`, which the driver also runs for a
-  hand-back naming its runs and no PR: `lib/ludics/fleetworker/closeout.py`'s header). A harness
-  PR, if the item needs one, lands through ship-pr, and its review finds real instrument defects
-  (a device readback inside the timed region) - worth its rounds; cap it with the convergence
-  policy after, not before.
-- **Gate later waves** on the merges and out-of-scope closures they wait for, and rebrief
-  each next-wave worker with what its predecessors landed (new helpers, reshaped goldens,
-  fresh conventions) so it builds on them instead of colliding. Running workers get the same
-  news: when a merge changes a type, signature or format that open sibling PRs use (`gh pr
-  diff` names it), comment on each of them (`pr-review.sh comment`) with the change and the
-  merge SHA, before their CI finds it. A merge that adds a scan (a scanner, a lint, a text
-  guard) is the same news, and a comment after it comes too late: each open sibling is green on
-  its own base, and the scan refuses it only on master. So the brief of a task that adds a scan
-  says: before merging, run it on every open wave PR's head merged with the scan's branch, and
-  name each hit to that sibling, so the two land in an order that leaves master green. The check
-  is `fleet-worker.sh sibling-scan <owner/repo> --wave <id> -- <scan command>`, run from the scan
-  branch's worktree under `execution slot` like any batch; `lib/ludics/fleetworker/siblingscan.py`'s
-  header states what it does and refuses. Exit 0 is every head clean, 1 names each `SIBLING-SCAN
-  HIT` to tell its sibling, and 4 is a check that did not reach every head: never merge on it as
-  clean. A worker briefed without the check gets it from the coordinator before its merge.
-- **Relay milestones** to the user as they land - merged PRs with one-line substance, not
-  worker-status noise.
+### Stay alive, but design for dying
+
+A Claude Desktop coordinator is paused by the app about fifteen minutes after its last
+main-conversation activity, and a background waiter held inside a native worker does NOT hold the
+pause. While workers are working and the user may be away, keep a coordinator-side heartbeat whose
+wake is a command the harness tracks, not a timer: a background shell command whose exit re-invokes
+the coordinator, past the pause too. That is Claude Code's `run_in_background` on `fleet-worker.sh
+wave heartbeat <wave.json> --until-attention`, which exits only when a tick has something for you to
+act on, or after `--max-quiet` of unchanged ticks. It prints the wake cause, then the full read
+([coordinator-kit.md](references/coordinator-kit.md#when-to-call-each-verb), step 6, and
+`lib/ludics/fleetworker/wave.py`'s header list what ends it and what it prints). Re-arm it after
+handling a wake. A /loop or ScheduleWakeup tick is a fallback at most: in desktop waves they fire
+hours late or never. After ANY interruption - pause, restart, dropped remote-control connection, a
+box that slept through the night - reconcile from the board, the agent listing and the PRs, never
+from memory: an idle native worker is still there to resume, and a CLI worker kept running detached
+([cli-claude.md](references/cli-claude.md#supervising) has the CLI recovery). A worker that itself
+died is replaced with `fleet-worker.sh board takeover <wave> <task>` as its brief
+([native-workers.md](references/native-workers.md#supervision-recovery-and-evidence)); a finisher
+per stranded branch remains the backstop: it re-verifies from scratch and signs for the inherited
+commits.
+
+### Verify externally, not by worker self-report
+
+`gh pr list/view`, issue states, and for CLI workers the `fleet-worker.sh status` stall test
+([cli-claude.md](references/cli-claude.md#supervising)). Include the machine: `uptime` low while
+many `dune` processes sit at 0% CPU on mac-studio means the test exes are parked in XProtect's
+dlopen queue, not working - `ps -o pid,etime,pcpu,comm -p $(pgrep -P <dune pid>)` then `sample <exe
+pid> 1` (over ssh for a remote box, minus `sample`). A worker saying "waiting on the watch" while
+the PR feed already has the next review round is the known strand - point it at the feed. Before
+trusting any resumed agent's claim about its own background children, find the process by its own
+arguments - `pgrep -fl '[p]r-review.sh watch <owner>/<repo>#<pr>( |$)'` - not by cwd; after a
+harness restart those claims are unreliable in both directions, while its commits are durable.
+
+### The main checkout is read, never moved
+
+A project's main checkout (`~/ocannl-staging`, this repository's `~/ludics`) is shared: the user and
+peer sessions work in it, and `~/ludics` serves every box its skills. Read the tree through `git
+-C <main> show origin/<base>:<path>`, `git -C <main> grep <pattern> origin/<base>`, or a scratch
+worktree added `--detach` at `origin/<base>` and removed after, and never run what moves its HEAD,
+index or working tree there (`checkout`, `switch`, `reset`, `merge`, `rebase`, `stash`); the
+fast-forwards the preflight and ship-pr prescribe are its only moves. This is the one statement of
+the rule; every brief names the main checkout's path and carries it for the worker. Only `~/ludics`
+has a guard, the *Skill-freshness preflight* at every launch on the agent box (a native wave's is
+the coordinator's own); a project's main checkout has none.
+
+### A returned turn means the turn ended, and nothing more
+
+This is the one statement of the rule; the coordinator files say only what the signal is on each
+runtime. A returned turn is not a verdict on a run and not a merge: a "finished" notification can
+arrive with the worker's run still going, which is why every brief requires blocking on each run
+before yielding. Read it by the worker's final message: an `EXECUTION_REQUEST` or `EXECUTION_RESULT`
+is a handoff, a ship-pr hand-back report is completion, and anything else is read against the PR
+feed and the agent listing before it is called a stall. A turn you answer yourself takes the
+driver's verbs: on a request, `fleet-worker.sh execution assign <base.json> <message file>` reserves
+and dispatches every block and prints the `EXECUTION_ASSIGNED` text only for a step that exited 0,
+and the SAME worker is resumed with that text, never a second writer; on a result, `execution
+conclude --from-run <run-dir> --request <id> --sha <sha>` (`--from-bg-run <dir>` for a run blocked
+under `bg-run.sh`) reads the verdict off the record and refuses an unfinished run
+([executions.md](references/executions.md#reserve-launch-observe-conclude)); then resume
+implementation or review. Formats and the per-transport sides, the CLI resume by `--unstick`
+included: [native Claude](references/native-claude.md#worker-channel), [native
+Codex](references/native-codex.md#worker-channel), [native
+Antigravity](references/native-antigravity.md#worker-channel),
+[CLI](references/executions.md#cli-reservation-handoff).
+
+### Intervene through the transport's own controls; escalation is two failed interventions
+
+The rule that survives every transport is one writer per branch: a resume beside a live process is
+two, and a takeover or finisher starts only after the old writer is proven stopped - a message, an
+interruption request or a missing listing is not that proof. CLI unstick, capacity errors and
+finishers are script-fenced in [cli-claude.md](references/cli-claude.md#intervening); app workers
+follow [separate-codex.md](references/separate-codex.md#supervision-and-intervention) or
+[app-claude.md](references/app-claude.md#intervention-and-close-out). A desktop Auto-fix event on a
+worker's PR is log-only:
+[native-claude.md](references/native-claude.md#auto-fix-events-on-worker-prs).
+
+### Babysit through `pr-review.sh`, not hand-rolled `gh`
+
+When the coordinator ends up shepherding a PR itself - a takeover after failed unsticks, a
+finisher's branch, a stranded PR inherited from a dead session - drive the review loop with the
+ship-pr skill's `~/.claude/skills/ship-pr/scripts/pr-review.sh` (`poll`, `watch`, `status`,
+`checks`, `merge`, `reply`, `resolve`, `comment`, `retry`). It encodes the traps ship-pr documents:
+the retry on GitHub's 5xxs, the pagination long review rounds walk into, exit codes that tell "the
+fact does not hold" (1) from "the API never answered" (3). The same applies to one-off supervision
+reads: `pr-review.sh retry --read <gh args...>` beats an ad-hoc retry loop.
+
+### Before a coordinator fix-forward, check for a rival fix in flight
+
+Before fixing a red directly, scan the open PRs (and recent pushes to open branches, and the CI-red
+triage routine's `ci-fix/*` branches and claiming issues on ahrefs/ocannl) for one already
+addressing it; if found, either let it land or coordinate in its thread - two uncoordinated fixes
+for one red are a third red.
+
+### Converge long reviews
+
+An automated reviewer keeps finding members of any open-ended artifact (a scanner, a property table)
+indefinitely, and a PR that writes tracker-mutating or multi-step procedures (`gh` sequences, wait
+loops, recovery paths) is such an artifact too, so the brief has it state its recovery or readiness
+boundary on its first push, and a finding past it is rebutted on it or deferred. The policy is the
+brief's, which the worker applies itself, since a note the coordinator sends lands only when a
+heartbeat is read (the shipped `templates/shared/landing.md`: from round 3 when round 1 had five or
+more findings, else from round 5; **silent vs loud**, a silent defect must-fix through round twelve
+and a loud one deferred to ONE follow-up issue; the review's own machinery the worker's to fix; from
+the thirteenth round with findings ship-pr's *When the loop ends*). What stays yours:
+- **Read the rounds on every heartbeat**, with `fleet-worker.sh prs <owner/repo> --wave <id>`
+  for EACH wave repository - the PR repository (`lukstafi/ocannl-staging` for an ahrefs/ocannl
+  wave), not the tracker. It lists each open PR's review and peer-confirm rounds, CI, head age,
+  a `CONVERGE` note on the PRs due, and a merge build running or queued in this box's slots
+  (`lib/ludics/fleetworker/supervision.py`, `cmd_prs`). Its last line names every PR it printed,
+  so a PR named there with no line above was cut by the reader's `tail`. The heartbeat's
+  `converge` wake covers the wave file's repository; no other (a CI-monitor event, a
+  worker's notification) replaces the read, and a PR nobody read gets no note.
+- **Pre-authorize merge-on-substance** when a reviewer approves only by finding nothing and the
+  last rounds are confined to review-requested machinery: CI green on the final head, every
+  thread answered with its classification, and a review-record paragraph in the PR body. Your
+  pre-authorization moves ship-pr's exits earlier, never later. Name *removal* explicitly -
+  delete the lock or rollback a round introduced rather than harden it a fourth time - because a
+  worker fixing "bugs against itself" does not take it on its own. A note names the move
+  (remove, narrow, rebut on the boundary, defer), never the check itself: you lack the code, and
+  on #1555 two prescribed checks drew the next rounds' blocking findings. Endorse a
+  worker's evidenced pushback or design.
+- **One push per CI cycle** in late rounds: every push supersedes the ubuntu leg, so a fix only
+  x86 can confirm stays unconfirmed while pushes keep coming. CI builds the MERGE commit, so a
+  worker rebases before opening; before merging, a green head is not rebased (ship-pr's *How
+  stale the base has grown*). Where the ci workflow has NO concurrency group, pushes queue
+  serially behind runs for commits nobody will merge. The play: freeze pushes, cancel exactly
+  the runs for superseded intermediate commits, let the head's run through, then one batched
+  push carrying the held fixes. A worker told to freeze holds locally-verified commits unpushed
+  with their threads deliberately unresolved (resolving would claim work not visible on the PR).
+
+### Roll-forward merges and the integration loop
+
+The merge gate is ship-pr's (*How stale the base has grown*): a merge waits on a build verdict for
+the PR's own head, never on the base's tip. The complement is the coordinator's **integration
+loop**, whose value is a verdict that keeps pace with the merges: the merged repository's full suite
+at the merged tip, as a local run that `fleet-worker.sh wave loop <wave.json> <name>` drives
+(OCANNL's cc loop, and the GPU loops beside it) or, where CI already is the fullest suite, as the
+tip's own CI run awaited with `pr-review.sh base owner/repo --wait`. Two of its rules hold before
+any red:
+- **It runs at the merged tip, never once per merge**: when an integration run finishes, the
+  next one runs at the current tip, and its verdict covers every merge since the last one as a
+  span.
+- **On a red at the tip, halt launches at once** (`fleet-worker.sh halt "<red at <sha>, rerun
+  pending>"`). Merges are not frozen. Two reds skip the halt, and the reference says which: one
+  that a later merge already fixed, checked before the halt, and one that gates nothing.
+
+The rest is [integration-loop.md](references/integration-loop.md), read when it applies:
+- **writing a wave file's `loops`**: the local run's box and reservation, the cc loop's reserved
+  slot and standby, the GPU loops' boxes, priority and command;
+- **a `base --wait` that did not judge the current tip** (it settled on an older commit's run,
+  or the tip has only a `cancelled` run): [*Roll-forward merges and the integration
+  loop*](references/integration-loop.md#roll-forward-merges-and-the-integration-loop), for what
+  the loop's verdict must be about and the rerun, before the merged span counts as judged;
+- **a `LOOP RED`, or a red CI run at the tip**: [*On a red at the
+  tip*](references/integration-loop.md#on-a-red-at-the-tip), from the later-merge check through
+  the rerun, attribution, bisect and the fix-forward under the halt;
+- **a regression**: [*On a regression, stop the
+  world*](references/integration-loop.md#on-a-regression-stop-the-world), the notice to the
+  running workers, the one triage owner, and what `resume-launches` waits for;
+- **close-out**: the reserved slot's `wave loop <wave.json> <name> --release`, and a GPU backend
+  left uncovered, which goes in the wave summary.
+
+### A pause is not a halt
+
+When the user pauses the wave (a token budget about to run out), a halt would refuse the workers'
+own reservations. Message each worker instead, through its transport's channel: commit, push what
+has passed its tests, start no run, stop its own review watch and merge wait (a merge wait left
+running merges with nobody there to close out) - a `bg-run.sh spawn` run with `bg-run.sh stop <dir>`
+([Blocking on a run](references/native-claude.md#blocking-on-a-run)), a harness task or a managed
+command session through that runtime's own stop - and end the turn with a status block - head, PR
+state, runs in flight, next step. On resume, read each PR's state from GitHub before handing a
+worker its next step, as after any interruption: a merge call already under way when its wait was
+stopped can still land.
+
+### Merge gates under a saturated runner queue
+
+GitHub's macOS runners serialize; a 20-PR day queues master runs about two hours deep. `merge
+--wait` refuses without a verdict (see ship-pr): brief workers to background it and let it hold,
+raising `SHIP_PR_CHECKS_WAIT` past the observed backlog rather than reaching for
+`--allow-no-verdict`, and whoever does merge unread owns re-checking the master run it produces. The
+worker's `watch` and `merge --wait` are a PR's only observers. The coordinator reads their reports,
+plus one plain `checks` at most, and never arms its own: a second observer is refused, and one
+observer per issue is what keeps the wave inside the API quota (ship-pr's *polling budget*, which
+also holds every session on a quota refusal).
+
+### Re-check for a rival PR before each queued launch
+
+Per-box waves no longer race each other, but user-driven sessions, the CI-red triage routine
+(`ci-fix/*`), and a previous wave's stragglers still open PRs, and the pre-wave `gh pr list` goes
+stale within hours. `wave prep`, the driver's included, refuses on an open PR on the task branch or
+with a closing keyword or link for the issue, so the search of open PRs for the issue's topic stays
+yours - before you queue a task, and again right before a launch prepped earlier. On a hit, rebrief
+the worker to *adopt* the existing PR (take over the branch, answer its review, coordinate in PR
+comments if the original session resumes - merge ownership goes to whichever session is actively
+driving, settled explicitly in the PR thread, never raced) instead of opening a competitor. An
+adoption also splits the hand-back: check the other session's filings for overlap, and a follow-up
+it claimed ("I will file X") is theirs - record it as a close-out gate, don't duplicate it.
+
+### Stacked launches
+
+When a gated item depends on a sibling PR that is approved but waiting on CI, launch it off the
+sibling's branch (`--base origin/claude/<sibling>`), have it implement there, and open its PR only
+after the sibling merges and it has rebased - the implementation overlaps the CI wait instead of
+idling behind it.
+
+### GPU execution runs where the GPU is
+
+The agent host and the execution host are recorded separately; a native worker on mac-studio can
+drive a reserved leg on a GPU box over ssh with the project's verifier at a pushed revision. Every
+fleet correctness or measurement run, host-local CLI work and coordinator integration included,
+needs a reservation first (*Execution ownership* below). Timing experiments also inspect external
+activity and wait when it compromises the measurement. When repeated hardware iteration argues for
+an agent on that box, the placement options are in
+[native-workers.md](references/native-workers.md).
+
+### Experiment-only items
+
+Experiment-only items (the user says "measurement only, don't recommend") get a brief variant: no
+fix direction, implemented or recommended; no standing reservation, which would refuse the item's
+own exclusive measurement on its box, so every run, correctness batches included, goes through a
+request; no ship-pr landing - the deliverable is an issue comment a later session can act on, the
+issue stays open, and a hand-back linking that comment is completion (the row closes with `board
+close --no-pr`, which the driver also runs for a hand-back naming its runs and no PR:
+`lib/ludics/fleetworker/closeout.py`'s header). A harness PR, if the item needs one, lands through
+ship-pr, and its review finds real instrument defects (a device readback inside the timed region) -
+worth its rounds; cap it with the convergence policy after, not before.
+
+### Gate later waves
+
+Gate them on the merges and out-of-scope closures they wait for, and rebrief each next-wave
+worker with what its predecessors landed (new helpers, reshaped goldens, fresh conventions) so it
+builds on them instead of colliding. Running workers get the same news: when a merge changes a type,
+signature or format that open sibling PRs use (`gh pr diff` names it), comment on each of them
+(`pr-review.sh comment`) with the change and the merge SHA, before their CI finds it. A merge that
+adds a scan (a scanner, a lint, a text guard) is the same news, and a comment after it comes too
+late: each open sibling is green on its own base, and the scan refuses it only on master. So the
+brief of a task that adds a scan says: before merging, run it on every open wave PR's head merged
+with the scan's branch, and name each hit to that sibling, so the two land in an order that leaves
+master green. The check is `fleet-worker.sh sibling-scan <owner/repo> --wave <id> -- <scan
+command>`, run from the scan branch's worktree under `execution slot` like any batch;
+`lib/ludics/fleetworker/siblingscan.py`'s header states what it does and refuses. Exit 0 is every
+head clean, 1 names each `SIBLING-SCAN HIT` to tell its sibling, and 4 is a check that did not reach
+every head: never merge on it as clean. A worker briefed without the check gets it from the
+coordinator before its merge.
+
+### Relay milestones
+
+To the user, as they land: merged PRs with one-line substance, not worker-status noise.
 
 ## Close out
 
