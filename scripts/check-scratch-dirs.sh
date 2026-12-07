@@ -151,11 +151,16 @@ git_kind() {
   local d b=${1##*/}
   case "$1" in */*) d=${1%/*} ;; *) d=. ;; esac
   d=$(CDPATH= cd -- "${d:-/}" 2>/dev/null && pwd -P) || return 0
-  case "$d/$b" in
-  */ludics/tests/*/*) ;;
-  */ludics/tests/*.py) echo unit ;;
-  */test-*.sh) echo sh ;;
-  */test-*.py) echo py ;;
+  # The unit rule asks the IMMEDIATE parent only: an ancestor named ludics/tests (a TMPDIR inside
+  # the checkout, say) decides nothing for the files below it (confirm review).
+  case "$d" in
+  */ludics/tests)
+    case "$b" in *.py) echo unit && return 0 ;; esac
+    ;;
+  esac
+  case "$b" in
+  test-*.sh) echo sh ;;
+  test-*.py) echo py ;;
   esac
 }
 

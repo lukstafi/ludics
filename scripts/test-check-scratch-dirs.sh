@@ -1593,6 +1593,24 @@ EOF
 expect "a Python test named through ludics/tests/.. is judged as the Python test it is" 1 \
   "this test runs git" -- "$CS" "$TMP/git/spell/ludics/tests/../../test-spell.py"
 
+# An ANCESTOR named ludics/tests decides nothing: with TMPDIR inside the checkout, this suite's
+# own scratch files sit below lib/ludics/tests, and a test file there must still get its rule
+# (confirm review: such a shell test reached only the mktemp rule, a Python one a usage error).
+gprobe anc/ludics/tests/fixtures test-anc.sh <<'EOF'
+git init -q "$TMPDIR/repo"
+EOF
+expect "a shell test below an ancestor named ludics/tests is still a shell test" 1 \
+  "test-anc.sh:1: this test runs git" -- "$CS" "$TMP/git/anc/ludics/tests/fixtures/test-anc.sh"
+gprobe anc/ludics/tests/fixtures test-anc.py <<'EOF'
+import subprocess
+subprocess.run(["git", "init", "-q", "repo"], check=True)
+EOF
+expect "a Python test below an ancestor named ludics/tests is still a Python test" 1 \
+  "test-anc.py:2: this test runs git" -- "$CS" "$TMP/git/anc/ludics/tests/fixtures/test-anc.py"
+expect "...and the whole suite's probes, under a TMPDIR inside lib/ludics/tests, keep their rules" 1 \
+  "test-bare.sh:2: this test runs git" -- \
+  env TMPDIR="$TMP/git/anc/ludics/tests" bash -c 'mkdir -p "$TMPDIR/x" && cp "$1" "$TMPDIR/x/test-bare.sh" && "$2" "$TMPDIR/x/test-bare.sh"' _ "$TMP/git/sh_bare/test-bare.sh" "$CS"
+
 gprobe py_none helper.py <<'EOF'
 import subprocess
 EOF
