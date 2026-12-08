@@ -411,7 +411,9 @@ unfinished run:
 
 - `fleet-worker.sh execution conclude --from-run <run-dir> --request <id> --sha <sha> [--box
   <execution host>] [--evidence <text>]`, for a run through OCANNL's `tools/test-run.sh` (or any
-  runner leaving `exit`, `log`, `wt` and `cmd` under a run directory). The directory is read on
+  runner leaving `exit`, `log`, `wt` and `cmd` under a run directory), or under `execution hold
+  --record <dir>`, whose record carries the command's own exit, so a benchmark needs no hand-written
+  payload (124 is its `--deadline`'s timeout). The directory is read on
   the reservation's execution host. A run whose record names another head than `--sha`, or
   uncommitted edits at launch, is refused: a run over uncommitted edits is evidence for no
   commit, so conclude one deliberately with a JSON payload whose evidence says so. A record that

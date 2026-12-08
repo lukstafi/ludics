@@ -3841,6 +3841,61 @@ src_refused "a head file of two lines is a malformed record, not a fact" src-two
 src_refused "a truncated head is a malformed record, not another revision" src-short-head "FROM-RUN REFUSED: .*/head holds '${ran%??????}', not one commit ID"
 expect "a record launched clean at the reported revision concludes, and says so" 0 "launched at $ran on a clean tree" -- run_conclude run-src-clean "$runs/src-clean"
 grep -Fq "\"observed_sha\": \"$ran\"" <<<"$out" && grep -Fq '"verdict": "pass"' <<<"$out" && ok "...as a pass at the recorded revision" || ko "clean record: $out"
+# ludics#870, THE RUN RECORD: `execution hold --record <dir>` leaves the record --from-run reads, so a
+# run under a hold concludes off its command's own status with no hand-written payload. Its checkout
+# commits a runner whose `status` would say "still running": a hold's record (`held`) never asks it.
+# The harness prints a nested failure sentinel on purpose and exits 0 (#870's 11-17 comment): its
+# record concludes pass, its transcript kept whole in the record's log.
+hwt="$TMP/hold-wt"; hruns="$TMP/hold runs"; mkdir -p "$hruns"
+git clone -q "$TMP/proj.git" "$hwt" && mkdir -p "$hwt/tools"
+printf '#!/bin/sh\nexit 3\n' > "$hwt/tools/test-run.sh"; chmod +x "$hwt/tools/test-run.sh"
+git -C "$hwt" add tools/test-run.sh && git -C "$hwt" commit -q -m 'a runner that says still running'
+hran=$(git -C "$hwt" rev-parse HEAD)
+printf '%s\n' 'echo "bench: 12.5 ms/iter"' 'echo "harness: exit: 1" >&2' 'exit "${1:-0}"' > "$TMP/hold-harness.sh"
+held() { # <record name> [hold flags...] -- <command...>: run it under a hold from the clean checkout
+  local d="$hruns/$1"; shift
+  sh -c 'cd "$1" && shift && exec "$@"' x "$hwt" "${FWX[@]}" execution hold --record "$d" "$@"
+}
+hold_conclude() { # <id> <record name>: reserve <id> and conclude it off the record, at the hold's head
+  "${FWX[@]}" execution run "$(reqjson "$1")" >/dev/null && "${FWX[@]}" execution conclude --from-run "$hruns/$2" --request "$1" --sha "$hran"
+}
+expect "a hold runs its command and returns its status, saying where its record is" 0 "output goes to '$hruns/h-pass/log'" -- \
+  held h-pass -- bash "$TMP/hold-harness.sh" 0
+expect "a hold's record concludes with --from-run, no hand-written JSON: a nested sentinel and exit 0 is a pass" 0 '"verdict": "pass"' -- \
+  hold_conclude run-hold-pass h-pass
+for want in "execution hold record $hruns/h-pass on testbox: exit 0 published" "launched at $hran on a clean tree" \
+            "\"remote_checkout\": \"$hwt\"" "\"log\": \"$hruns/h-pass/log\"" "\"observed_sha\": \"$hran\""; do
+  grep -Fq -- "$want" <<<"$out" && ok "...recorded $want" || ko "missing $want in $out"
+done
+[ "$(cat "$hruns/h-pass/log")" = $'bench: 12.5 ms/iter\nharness: exit: 1' ] && ok "...and the record's log is the command's transcript, whole" ||
+  ko "the hold's log is not the command's output: $(cat "$hruns/h-pass/log")"
+expect "a failing command's hold returns its status" 3 "" -- held h-fail -- bash "$TMP/hold-harness.sh" 3
+expect "...and its record concludes as fail" 0 '"verdict": "fail"' -- hold_conclude run-hold-fail h-fail
+expect "a hold its --deadline ends returns 124" 124 "deadline 1s reached" -- held h-late --deadline 1 -- sleep 30
+expect "...and its record concludes as timeout" 0 '"verdict": "timeout"' -- hold_conclude run-hold-late h-late
+# A command that leaves a background child: its leader's exit is published, but its process group
+# still runs (no --deadline ends it), so the record is not finished until the group is gone.
+expect "a hold whose command leaves a child running returns the leader's status" 0 "" -- held h-bg -- sh -c 'sleep 60 & exit 0'
+setup_step "could not reserve run-hold-bg (setup)" "${FWX[@]}" execution run "$(reqjson run-hold-bg)"
+expect "...and its record is refused while that child runs" 1 "the hold of .*h-bg' still runs: its wrapper or its command's process group" -- \
+  "${FWX[@]}" execution conclude --from-run "$hruns/h-bg" --request run-hold-bg --sha "$hran"
+kill -- "-$(cat "$hruns/h-bg/pgid")" 2>/dev/null
+for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 -- "-$(cat "$hruns/h-bg/pgid")" 2>/dev/null || break; sleep 0.2; done
+expect "...and concludes once the group is gone" 0 '"verdict": "pass"' -- \
+  "${FWX[@]}" execution conclude --from-run "$hruns/h-bg" --request run-hold-bg --sha "$hran"
+# Unfinished: the held command concludes its own record while it runs -- no exit yet, refused.
+setup_step "could not reserve run-hold-open (setup)" "${FWX[@]}" execution run "$(reqjson run-hold-open)"
+expect "an unfinished hold's record is refused" 1 "" -- \
+  held h-open -- "${FWX[@]}" execution conclude --from-run "$hruns/h-open" --request run-hold-open --sha "$hran"
+grep -q "FROM-RUN REFUSED: .*h-open' has no exit (the run is unfinished" "$hruns/h-open/log" && ok "...with no exit to read while it ran" ||
+  ko "a running hold's record was not refused: $(cat "$hruns/h-open/log")"
+"$FW" execution list | jq -e '[.[] | select(.request_id == "run-hold-open") | .state] == ["launching"]' >/dev/null &&
+  ok "...and left the assignment dispatched" || ko "the refusal of a running hold's record changed it"
+fixture_done run-hold-open
+expect "a record directory a hold already claimed is refused, nothing started" 2 "is not empty" -- held h-pass -- false
+expect "a record inside the hold's checkout is refused, nothing started" 2 "inside the work tree" -- \
+  sh -c 'cd "$1" && shift && exec "$@"' x "$hwt" "${FWX[@]}" execution hold --record "$hwt/r" -- false
+[ ! -e "$hwt/r" ] && ok "...leaving no directory in it" || ko "a refused record left $hwt/r"
 # ludics-lite#634: a non-standing request for exactly one commit is concluded only at that commit;
 # a standing one is not bound. $moved is a commit the checkout holds, so only the binding refuses.
 pinreq() { # <id> <true|false: standing> -> a reservation of exactly $ran

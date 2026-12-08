@@ -317,7 +317,7 @@ class Readers(unittest.TestCase):
 class Composition(unittest.TestCase):
     def test_assignment_names_the_form_per_kind_and_leaves_legs_wrapped_once(self) -> None:
         for kind, form in (("correctness", "execution slot --wait-window --cpu -- <command>"),
-                           ("measurement", "execution hold --request a -- <command>")):
+                           ("measurement", "execution hold --request a --record <a new run directory, EXECUTION_RESULT's run> -- <command>")):
             with self.subTest(kind=kind):
                 text = assign.assignment_text(block("a", kind=kind), "true", SHA)
                 self.assertIn(form, text)

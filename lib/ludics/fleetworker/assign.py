@@ -599,7 +599,8 @@ def assignment_text(block: dict[str, Any], command: str, revision: str) -> str:
     else:
         wrapper = ("execution slot --wait-window --cpu -- <command> (use --gpu instead of --cpu for a GPU batch)"
                    if block["kind"] == "correctness"
-                   else f"execution hold --request {shlex.quote(block['request_id'])} -- <command>")
+                   else f"execution hold --request {shlex.quote(block['request_id'])} --record <a new run directory,"
+                        " EXECUTION_RESULT's run> -- <command>")
         form = ("run it as: an execution leg command runs as written; for a bare batch on "
                 f"{shlex.quote(block['execution_host'])}, {wrapper}")
     return "\n".join((

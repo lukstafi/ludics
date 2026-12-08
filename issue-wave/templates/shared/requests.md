@@ -50,7 +50,8 @@ clone>-worktrees/@@WORKER@@ -- <command>` as a long run (*Blocking rule*). The f
 the far-side clone is served to every session there and stays clean on its main branch. Spell
 far-side paths absolutely (an unquoted `~` expands to YOUR home). A measurement is timing only: the
 build, the fixtures and a dry run go first under your standing reservation. A measurement on
-`@@HOST@@` is `fleet-worker.sh execution hold --request <id> -- <runner>` as a long run;
+`@@HOST@@` is `fleet-worker.sh execution hold --request <id> --record <a new directory under your
+runs parent> -- <runner>` as a long run;
 on another box an `execution leg` whose only timing or slot option is `--deadline <s>`.
 An assigned correctness command on `@@HOST@@` runs as
 `fleet-worker.sh execution slot --wait-window --cpu -- <command>` (use `--gpu` for a GPU batch).
@@ -86,7 +87,8 @@ You will be resumed with one of:
   conclusion also reads the last runner sentinel in that log: a harness with intentionally red
   nested tests needs its own final `harness: exit: <status>` line as well as its returned status.
   The coordinator must include that in the assigned harness; wrapping alone does not override
-  nested failure sentinels. Automatic authoritative harness receipts remain a follow-up.
+  nested failure sentinels. An assigned `execution hold --record <dir>` is an authoritative
+  receipt: name `<dir>` as `run`, whose `exit` is the command's own status, never a sentinel.
   Alternatively, when the assigned command itself is the project's test runner, name the record
   returned by `tools/test-run.sh paths run last`. `run` below is that record's absolute directory,
   never the `runs/` parent, a plain log directory or a nested run with a different verdict.
