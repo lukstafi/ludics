@@ -166,6 +166,21 @@ class NoPR(Refusing):
     def test_a_failed_run_closes_with_fail(self) -> None:
         self.assert_run_closes("1", "fail")
 
+    def test_a_hold_record_of_another_request_closes_nothing(self) -> None:
+        """#870: a hold's record names the request it ran under; the board close reads the same
+        binding as --from-run, so another request's measurement cannot close this standing one."""
+        self.run_over = {"held": "1", "runner": "none", "outcome": "exited", "hrequest": "measurement-other"}
+        with self.assertRaises(cli.Exit) as caught:
+            self.close("/run")
+        self.assertEqual(caught.exception.rc, 1)
+        self.assertIn("records the hold's request measurement-other, not a", self.last_out)
+        self.assertEqual([c for c in self.calls if c[:2] == ["execution", "conclude"]], [])
+        self.assertNotEqual(self.doc["tasks"][0]["fields"].get("state"), "done, no PR")
+
+    def test_a_hold_record_of_this_request_closes_with_its_outcome(self) -> None:
+        self.run_over = {"held": "1", "runner": "none", "outcome": "exited", "hrequest": "a"}
+        self.assert_run_closes("0", "pass")
+
     def test_standing_runs_record_dirty_edits_and_a_changed_revision(self) -> None:
         self.run_over = {"dirty": "2", "launched": "b" * 40, "rel": "ancestor"}
         self.assert_run_closes("1", "fail")

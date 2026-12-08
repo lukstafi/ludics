@@ -562,7 +562,7 @@ REL = {
 }
 RUN_KEYS = ("exit", "wt", "gone", "runner", "alive", "pair", "dirty", "rel", "whead", "known", "held", "outcome", "hrequest")
 # How a hold's command ended (holdrecord.py's ``outcome``), a fail-closed allowlist.
-HOLD_OUTCOME = re.compile(r"exited|deadline|(signal|interrupted) [A-Z][A-Z0-9]*")
+HOLD_OUTCOME = re.compile(r"exited|deadline|(signal|interrupted) ([A-Z][A-Z0-9]*|[1-9][0-9]*)")
 RUN_FILES = ("exit", "log", "wt", "cmd")
 
 
@@ -1178,10 +1178,12 @@ def unreached_leg_payload(cfg: Config, args: list[str]) -> str:
     return concluded(conclude_unreached_leg(cfg, run_dir, request, record, host, values.get("--box", ""), bgrun))
 
 
-def standing_run_clause(facts: dict[str, str], run_dir: str, host: str) -> tuple[str, str] | Refusal:
+def standing_run_clause(facts: dict[str, str], run_dir: str, host: str, request: str) -> tuple[str, str] | Refusal:
     """A standing hand-back's run record: its verdict, and the evidence clause that records what
-    ``from_run_refusal`` would have refused it for. ``run_unfinished``'s refusals stand."""
-    unfinished = run_unfinished(facts, run_dir, host)
+    ``from_run_refusal`` would have refused it for. ``run_unfinished``'s refusals stand, and so does
+    a held record's binding to another request (``held_request_refusal``): every reader of a run
+    record for ``request`` -- this hand-back and closeout's no-PR close -- goes through here."""
+    unfinished = run_unfinished(facts, run_dir, host) or held_request_refusal(facts, run_dir, request)
     if unfinished is not None:
         return unfinished
     code, dirty = facts["exit"], facts["dirty"]
@@ -1996,7 +1998,7 @@ def standing_handback_payload(cfg: Config, args: list[str]) -> str:
         facts = read_run(cfg, host, run_dir, head, observed_from)
         if isinstance(facts, Refusal):
             return concluded(facts)
-        read = held_request_refusal(facts, run_dir, request) or standing_run_clause(facts, run_dir, host)
+        read = standing_run_clause(facts, run_dir, host, request)
         if isinstance(read, Refusal):
             return concluded(read)
         if verdict and verdict != read[0]:

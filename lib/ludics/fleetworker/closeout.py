@@ -327,7 +327,7 @@ def no_pr_payloads(cfg: Config, wave: str, task: str, records: list[dict[str, An
                 f"run checkout {shlex.quote(facts.get('wt', ''))} is not recorded checkout {shlex.quote(checkout)}", 1)
             payload: ex.Conclusion = why
             if not isinstance(facts, ex.Refusal) and ex.same_checkout(facts.get("wt", ""), checkout):
-                clause = ex.standing_run_clause(facts, directory, host)
+                clause = ex.standing_run_clause(facts, directory, host, request)
                 if isinstance(clause, ex.Refusal):
                     why = clause
                 else:

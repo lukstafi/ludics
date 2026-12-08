@@ -200,6 +200,8 @@ class Ended(Scratch):
         self.assertEqual(self.run_under(group.Killed(9)), ("signal KILL\n", "137\n", 99))
         self.assertEqual(self.run_under(group.Interrupted(15)), ("interrupted TERM\n", "143\n", 99))
         self.assertEqual(self.run_under(group.Interrupted(14)), ("interrupted ALRM\n", "142\n", 99))
+        # A signal Python's enum names none of (Linux's intermediate real-time ones) by its number.
+        self.assertEqual(self.run_under(group.Killed(35)), ("signal 35\n", "163\n", 99))
 
     def test_a_group_still_running_publishes_no_exit(self) -> None:
         self.assertEqual(self.run_under(group.Exited(0), running=True), ("", "", 0))

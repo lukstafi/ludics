@@ -866,9 +866,9 @@ def run_command(prefix: str, box: str, command: Sequence[str], inhibitor: Guard 
             case group.Expired():
                 record.ended(pgid[0], 124, "deadline")
             case group.Killed(signum=signum):
-                record.ended(pgid[0], 128 + signum, "signal " + signal.Signals(signum).name.removeprefix("SIG"))
+                record.ended(pgid[0], 128 + signum, f"signal {signal_word(signum)}")
             case group.Interrupted(signum=signum):
-                record.ended(pgid[0], 128 + signum, "interrupted " + signal.Signals(signum).name.removeprefix("SIG"))
+                record.ended(pgid[0], 128 + signum, f"interrupted {signal_word(signum)}")
             case _:
                 assert_never(outcome)
     match outcome:
@@ -880,6 +880,15 @@ def run_command(prefix: str, box: str, command: Sequence[str], inhibitor: Guard 
             group.die_of(signum)
         case _:
             assert_never(outcome)
+
+
+def signal_word(signum: int) -> str:
+    """A signal as a hold's ``outcome`` names it: its name without ``SIG``, or its number where
+    Python names none (Linux's intermediate real-time signals)."""
+    try:
+        return signal.Signals(signum).name.removeprefix("SIG")
+    except ValueError:
+        return str(signum)
 
 
 def exec_command(prefix: str, box: str, command: Sequence[str]) -> NoReturn:
