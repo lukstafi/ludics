@@ -786,8 +786,8 @@ a file and run `fleet-worker.sh execution assign <base.json> <message file> --wa
 and dispatches each block, and only when some step exited 0 does it write the continuation, the
 channel's `EXECUTION_ASSIGNED <request_id>` for each assigned block, to the `--message` file and
 send it to the worker with `unstick`.
-`ASSIGN ASLEEP` (exit 1, nothing reserved) is a box that did not answer ssh even after `--wake`
-woke it once (ludics#1664): its line says what is left; then run the same call again.
+On `ASSIGN ASLEEP` (exit 1, nothing reserved), follow the box's diagnostic and run the same call
+again.
 Start a new tracked `attach` waiter and record the unstick/runner evidence on the board.
 
 Dispatch preceding the unstick is a point-in-time gate just as it precedes an ssh runner call.
