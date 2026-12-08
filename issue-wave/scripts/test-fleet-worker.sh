@@ -5500,18 +5500,47 @@ expect "a second leg still held out past its --wait is refused at that bound" 1 
 grep -q "waiting up to 2s for it" <<<"$out" && ok "...having said it waited" || ko "no wait line: $out"
 expect "...and with --wait 0 at once, as before" 1 "another leg is using it (lock [^)]*); wait for it" -- \
   leg --request leg-a --rev "$la" --checkout "$lco" --worktree "$lwt" --wait 0 -- tools/check.sh
-leg --request leg-a --rev "$la" --checkout "$lco" --worktree "$lwt" -- tools/check.sh > "$TMP/leg-second.out" 2>&1 &
+leg --request leg-a --rev "$la" --checkout "$lco" --worktree "$lwt" --control "$TMP/break.patch" -- tools/check.sh > "$TMP/leg-second.out" 2>&1 &
 second=$!
 for _ in $(seq 100); do grep -q "waiting up to" "$TMP/leg-second.out" && break; sleep 0.2; done
 grep -q "another leg is using it (lock .*); waiting up to 3600s for it" "$TMP/leg-second.out" &&
   ok "a second leg with no --wait waits for the first, up to the leg's slot wait" || ko "no wait: $(cat "$TMP/leg-second.out")"
+# Its staged control patch is claimed before the wait, so no other leg's sweep takes it meanwhile.
+lstaged=$(ls -t "$ISSUE_WAVE_STATE/leg-control/" | head -n 1)
+"$HERE/../../scripts/py" -c 'import fcntl, sys
+try:
+    fcntl.flock(open(sys.argv[1]), fcntl.LOCK_EX | fcntl.LOCK_NB)
+except BlockingIOError:
+    sys.exit(3)' "$ISSUE_WAVE_STATE/leg-control/$lstaged"; lclaim=$?
+[ "$lclaim" = 3 ] && ok "...its staged patch claimed while it waits" || ko "the waiting leg's patch $lstaged is unclaimed (exit $lclaim)"
 touch "$TMP/leg-go"; wait "$first"; first_rc=$?
 [ "$first_rc" = 0 ] && grep -q "observed_sha=$lb" "$TMP/leg-first.out" && ok "...the first leg ran at its own commit" ||
   ko "the first leg: rc=$first_rc -- $(cat "$TMP/leg-first.out")"
 wait "$second"; second_rc=$?
 [ "$second_rc" = 0 ] && grep -q "the other leg is done; this leg takes the worktree" "$TMP/leg-second.out" &&
+  grep -q "control failed as required" "$TMP/leg-second.out" &&
   [ "$(tail -n 1 "$TMP/leg-second.out")" = "execution-leg: exit: 0" ] && [ "$(git -C "$lwt" rev-parse HEAD)" = "$la" ] &&
-  ok "...and once it is done the waiting leg takes it and runs" || ko "the second leg: rc=$second_rc -- $(cat "$TMP/leg-second.out")"
+  ok "...and once it is done the waiting leg takes it and runs, its control too" || ko "the second leg: rc=$second_rc -- $(cat "$TMP/leg-second.out")"
+# A worktree removed under the lock a leg waited for (farside-close holds it to remove one) is
+# never made again by that leg: it refuses.
+llock=$(sed -n 's/.*another leg is using it (lock \(.*\)); waiting up to.*/\1/p' "$TMP/leg-second.out" | head -n 1)
+rm -f "$TMP/close-held" "$TMP/close-done"
+"$HERE/../../scripts/py" -c 'import fcntl, os, sys, time
+held = open(sys.argv[1], "a")
+fcntl.flock(held, fcntl.LOCK_EX)
+open(sys.argv[2], "w").close()
+while not os.path.exists(sys.argv[3]):
+    time.sleep(0.1)' "$llock" "$TMP/close-held" "$TMP/close-done" &
+lcloser=$!
+for _ in $(seq 100); do [ -e "$TMP/close-held" ] && break; sleep 0.2; done
+leg --request leg-a --rev "$la" --checkout "$lco" --worktree "$lwt" -- tools/check.sh > "$TMP/leg-third.out" 2>&1 &
+third=$!
+for _ in $(seq 100); do grep -q "waiting up to" "$TMP/leg-third.out" && break; sleep 0.2; done
+git -C "$lco" worktree remove --force "$lwt"
+touch "$TMP/close-done"; wait "$lcloser"; wait "$third"; third_rc=$?
+[ "$third_rc" = 1 ] && grep -q "was removed while this leg waited for its lock" "$TMP/leg-third.out" && [ ! -e "$lwt" ] &&
+  ok "a worktree removed while a leg waited for its lock is refused, not made again" || ko "the third leg: rc=$third_rc -- $(cat "$TMP/leg-third.out")"
+expect "...and a later leg makes it afresh" 0 "execution-leg: exit: 0" -- leg --request leg-a --rev "$la" --checkout "$lco" --worktree "$lwt" -- tools/check.sh
 # The fetch is bounded by FLEET_FETCH_TIMEOUT: a remote that accepts and then stalls. Its shell
 # forks the sleep (dash does even for `sh -c 'sleep 20'`, as on the CI runner), which outlives the
 # bound; it must not hold the worktree's lock, so the next case runs at once.

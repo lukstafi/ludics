@@ -86,7 +86,9 @@ THE WORKTREE WAIT (ludics#1662). A second leg there waits for the lock as a batc
 saying so once (``another leg is using it ...; waiting up to <s>s``), rather than being refused and
 relaunched by hand: for at most the leg's slot wait (``--wait``, else LEG_SLOT_WAIT; a measurement,
 which takes no ``--wait``, LEG_SLOT_WAIT), polling the lock each second (``leg_flock <s>``), and is
-refused at that bound as it was at once before (``--wait 0`` still refuses at once). Its boundary:
+refused at that bound as it was at once before (``--wait 0`` still refuses at once); no try is made
+past the bound. A worktree that was there when the wait began and is gone when the lock comes (a
+``farside-close`` held it to remove it) refuses the leg rather than being made again. Its boundary:
 a poll, not a queue, so two legs waiting on one worktree take it in no promised order; the bound is
 not carried into the slot's own wait that follows (two waits, each under it, as THE WINDOW WAIT's
 are); a poller whose far shell is gone (a stop, a dropped connection) gives up at its next poll
@@ -411,7 +413,8 @@ SWEEP. The stop reads ``ps`` on the box (Linux, macOS, WSL).
 THE SWEEP (ludics#715). A leg's staged files (the control patch, the ``--file``) are copied to the box
 before its far shell starts, so one whose ssh or bash cannot start leaves them there, and a stop or a
 kill in the far side's setup leaves them and its ``refs/fleet-leg/<pid>``; nothing reads them and
-they hold no lock. So each far shell, once it holds its worktree's lock, CLAIMS its own staged files
+they hold no lock. So each far shell, before it takes its worktree's lock (which THE WORKTREE WAIT may wait an hour
+for), CLAIMS its own staged files
 -- a shared flock on a descriptor of its own, which every process it starts inherits, the slot or
 hold wrapper included, as the worktree's lock is (a claim it finds already swept refuses the leg,
 nothing run) -- and then sweeps: it removes each staged file of ``$STATE/leg-control`` and
@@ -812,8 +815,8 @@ sweep_staged() {
 #     before the worktree exists and one after it name the same lock.
 #   leg_lock_file <canon's output>, leg_flock [<seconds>]: the lock's file, and a flock on descriptor 9
 #     (exit 3: held; the caller opens the descriptor, so a refusal can name a failed open). With
-#     seconds, it polls each second for up to that long (THE WORKTREE WAIT), giving up early when its
-#     parent shell is gone; without, it tries once. A flock belongs to the open file, so it holds until
+#     seconds, it polls each second for up to that long (THE WORKTREE WAIT), with no try past it,
+#     giving up early when its parent shell is gone; without, it tries once. A flock belongs to the open file, so it holds until
 #     the last process that inherited it has exited. Taken by scripts/py (Python >= 3.12, which
 #     `execution slot` needs on the box anyway), since macOS has no flock(1).
 WORKTREE = r"""common() { (cd "$1" 2>/dev/null && d=$(git rev-parse --git-common-dir 2>/dev/null) && cd "$d" 2>/dev/null && pwd -P); }
@@ -829,14 +832,18 @@ leg_lock_file() { printf '%s' "$STATE/leg-locks/$(printf '%s' "$1" | cksum | tr 
 leg_flock() {
   "$SKILLS_REPO/scripts/py" -c 'import fcntl, os, sys, time
 parent, end = os.getppid(), time.monotonic() + (int(sys.argv[1]) if len(sys.argv) > 1 else 0)
-while True:
+def take():
     try:
         fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        break
     except BlockingIOError:
-        if time.monotonic() >= end or os.getppid() != parent:
-            sys.exit(3)
-        time.sleep(1)' "$@" </dev/null
+        return False
+    return True
+while not take():
+    if time.monotonic() >= end or os.getppid() != parent:
+        sys.exit(3)
+    time.sleep(max(0, min(1, end - time.monotonic())))
+    if time.monotonic() >= end:
+        sys.exit(3)' "$@" </dev/null
 }
 """
 
@@ -995,21 +1002,10 @@ if [ "$min_free" != 0 ]; then
 fi
 }
 [ -z "$min_free" ] || check_floor
-mkdir -p "$STATE/leg-locks" || refuse "cannot create $STATE/leg-locks on $BOX"
-wlock=$(leg_lock_file "$wkey")
-exec 9>>"$wlock" || refuse "cannot open the worktree lock $wlock on $BOX"
-leg_flock; lrc=$?
-# THE WORKTREE WAIT (see the header): held, it waits as a batch waits for a slot, up to the bound.
-if [ "$lrc" -eq 3 ] && [ "$lock_wait" -gt 0 ]; then
-  say "--worktree $wt: another leg is using it (lock $wlock); waiting up to ${lock_wait}s for it"
-  leg_flock "$lock_wait"; lrc=$?
-  [ "$lrc" -ne 0 ] || say "--worktree $wt: the other leg is done; this leg takes the worktree"
-  [ "$lrc" -ne 3 ] || refuse "--worktree $wt: another leg is using it (lock $wlock), still after ${lock_wait}s; wait for it, or name another worktree"
-fi
-[ "$lrc" -ne 3 ] || refuse "--worktree $wt: another leg is using it (lock $wlock); wait for it, or name another worktree"
-[ "$lrc" -eq 0 ] || refuse "cannot lock --worktree $wt ($SKILLS_REPO/scripts/py exit $lrc, above)"
 # THE SWEEP (see the header): this leg's own staged files claimed, on descriptors every process
 # started from here inherits, as the worktree's lock is; then what earlier legs left is removed.
+# Claimed before the worktree's lock, which THE WORKTREE WAIT may wait an hour for: a file waiting
+# unclaimed past STAGED_GRACE would be another leg's to sweep.
 own=()
 if [ -n "$patch" ]; then exec 7<"$patch" || refuse "the control patch did not arrive at $patch"; own+=(7 "$patch"); fi
 if [ -n "$lfile" ]; then exec 6<"$lfile" || refuse "the --file did not arrive at $lfile"; own+=(6 "$lfile"); fi
@@ -1017,6 +1013,24 @@ swept=$(sweep_staged "$co" ${own[@]+"${own[@]}"}); src=$?
 [ "$src" -ne 3 ] || refuse "this leg's staged files were swept as stale before it claimed them (they waited over ${STAGED_GRACE}s for the leg to start); nothing ran"
 [ "$src" -eq 0 ] || refuse "cannot claim this leg's staged files or sweep stale ones ($SKILLS_REPO/scripts/py exit $src, above); nothing ran"
 [ -z "$swept" ] || say "swept what earlier legs left (ludics#715): $(printf '%s' "$swept" | tr '\n' ' ')"
+mkdir -p "$STATE/leg-locks" || refuse "cannot create $STATE/leg-locks on $BOX"
+wlock=$(leg_lock_file "$wkey")
+exec 9>>"$wlock" || refuse "cannot open the worktree lock $wlock on $BOX"
+leg_flock; lrc=$?
+# THE WORKTREE WAIT (see the header): held, it waits as a batch waits for a slot, up to the bound.
+if [ "$lrc" -eq 3 ] && [ "$lock_wait" -gt 0 ]; then
+  had=0; [ ! -d "$wkey" ] || had=1
+  say "--worktree $wt: another leg is using it (lock $wlock); waiting up to ${lock_wait}s for it"
+  leg_flock "$lock_wait"; lrc=$?
+  # The holder was farside-close, say, which takes this lock to remove the worktree: a leg never
+  # makes again a worktree removed under the lock it waited for.
+  [ "$lrc" -ne 0 ] || [ "$had" = 0 ] || [ -d "$wkey" ] ||
+    refuse "--worktree $wt was removed while this leg waited for its lock (farside-close, say); nothing ran: name a worktree of a wave still open"
+  [ "$lrc" -ne 0 ] || say "--worktree $wt: the other leg is done; this leg takes the worktree"
+  [ "$lrc" -ne 3 ] || refuse "--worktree $wt: another leg is using it (lock $wlock), still after ${lock_wait}s; wait for it, or name another worktree"
+fi
+[ "$lrc" -ne 3 ] || refuse "--worktree $wt: another leg is using it (lock $wlock); wait for it, or name another worktree"
+[ "$lrc" -eq 0 ] || refuse "cannot lock --worktree $wt ($SKILLS_REPO/scripts/py exit $lrc, above)"
 # The commit, into a private ref of the checkout (never FETCH_HEAD: see the module header).
 case "$rev" in *[!0-9a-f]*) sha_like=0 ;; *) case ${#rev} in 40|64) sha_like=1 ;; *) sha_like=0 ;; esac ;; esac
 if [ "$sha_like" = 1 ] && git -C "$co" cat-file -e "$rev^{commit}" 2>/dev/null; then
