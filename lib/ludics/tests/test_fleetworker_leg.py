@@ -14,6 +14,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -640,7 +641,8 @@ class RecordCheckout(unittest.TestCase):
 class LegSlotWait(unittest.TestCase):
     """A correctness leg's slot --wait defaults to LEG_SLOT_WAIT, not the slot's 600 s (ludics#1620)."""
 
-    def wrap(self, flags: list[str]) -> list[str]:
+    def far(self, flags: list[str], record: dict[str, Any] | None = None) -> tuple[list[str], str]:
+        """The wrapper's words, and THE WORKTREE WAIT's bound (the word before the wrapper's count)."""
         cfg = load_config("/x/issue-wave/scripts/fleet-worker.sh", {"FLEET_LOCAL_BOX": "agent", "FLEET_BOXES": "agent testbox"},
                           host="agent")
         streamed = mock.Mock(return_value=0)
@@ -650,15 +652,100 @@ class LegSlotWait(unittest.TestCase):
 
         with mock.patch.object(leg, "stream", streamed), mock.patch.object(leg, "far_argv", far_argv), \
                 contextlib.redirect_stdout(io.StringIO()):
-            leg.run_leg(cfg, "it", standing(state="launching"), flags, ["tools/check.sh"], "testbox", "/h/co", "/h/wt",
-                        "origin", "main", "", "300")
+            leg.run_leg(cfg, "it", record or standing(state="launching"), flags, ["tools/check.sh"], "testbox", "/h/co",
+                        "/h/wt", "origin", "main", "", "300")
         argv: list[str] = streamed.call_args.args[0]
         at = argv.index("execution")
-        return argv[at : at + int(argv[at - 1])]
+        return argv[at : at + int(argv[at - 1])], argv[at - 2]
+
+    def wrap(self, flags: list[str]) -> list[str]:
+        return self.far(flags)[0]
 
     def test_no_wait_given_waits_an_hour_and_a_given_one_stands(self) -> None:
         self.assertEqual(self.wrap(["--wait-window"]), ["execution", "slot", "--wait", leg.LEG_SLOT_WAIT, "--wait-window"])
         self.assertEqual(self.wrap(["--wait", "60", "--cpu"]), ["execution", "slot", "--wait", "60", "--cpu"])
+
+    def test_the_worktree_wait_is_the_slots_own_bound(self) -> None:
+        # THE WORKTREE WAIT (ludics#1662): the far side waits for a held worktree as long as for a slot.
+        self.assertEqual(self.far(["--wait-window"])[1], leg.LEG_SLOT_WAIT)
+        self.assertEqual(self.far(["--wait", "60", "--cpu"])[1], "60")
+        self.assertEqual(self.far(["--wait", "0"])[1], "0", "--wait 0 refuses a held worktree at once")
+        measured = {**standing(state="launching"), "request": {**standing()["request"], "kind": "measurement"}}
+        self.assertEqual(self.far(["--deadline", "60"], measured), (["execution", "hold", "--request", "it"], leg.LEG_SLOT_WAIT))
+
+
+class WorktreeWait(unittest.TestCase):
+    """THE WORKTREE WAIT (ludics#1662): ``leg_flock <s>`` on a lock another process holds, run as the
+    far side runs it (descriptor 9 opened by the caller's shell). The far side's lines around it,
+    and a second leg waiting out a first, are the shell suite's."""
+
+    root = Path(leg.__file__).resolve().parents[3]
+
+    def setUp(self) -> None:
+        made = tempfile.TemporaryDirectory()
+        self.addCleanup(made.cleanup)
+        self.lock = os.path.join(made.name, "lock")
+        self.holder = open(self.lock, "w")
+        self.addCleanup(self.holder.close)
+        fcntl.flock(self.holder, fcntl.LOCK_EX)
+
+    def script(self, call: str) -> str:
+        return f"SKILLS_REPO={shlex.quote(str(self.root))}\n" + leg.WORKTREE + f'exec 9>>"$1"; shift\n{call}\n'
+
+    def flock(self, *bound: str) -> tuple[int, float]:
+        began = time.monotonic()
+        done = subprocess.run(["bash", "-c", self.script('leg_flock "$@"'), "x", self.lock, *bound],
+                              capture_output=True, text=True, check=False)
+        self.assertEqual(done.stderr, "")
+        return done.returncode, time.monotonic() - began
+
+    def test_a_lock_held_past_the_bound_is_still_refused_at_it(self) -> None:
+        # The negative control: the wait is bounded, and past its bound a held worktree refuses as before.
+        rc, took = self.flock("2")
+        self.assertEqual(rc, 3)
+        self.assertGreaterEqual(took, 2)
+        self.assertEqual(self.flock()[0], 3, "no bound: one try, as farside-close takes it")
+        self.assertEqual(self.flock("0")[0], 3)
+
+    def test_a_lock_freed_within_the_bound_is_taken(self) -> None:
+        def release() -> None:
+            time.sleep(1.5)
+            fcntl.flock(self.holder, fcntl.LOCK_UN)
+
+        freer = threading.Thread(target=release)
+        freer.start()
+        try:
+            rc, took = self.flock("60")
+        finally:
+            freer.join()
+        self.assertEqual(rc, 0)
+        self.assertLess(took, 30)
+
+    def test_a_poller_whose_shell_is_gone_gives_up(self) -> None:
+        shell = subprocess.Popen(["bash", "-c", self.script('leg_flock 60'), "x", self.lock])
+        self.addCleanup(lambda: shell.poll() is not None or shell.kill())
+        poller = None
+        for _ in range(100):
+            # The poller once scripts/py has exec'd Python (its parent read then is the shell's pid).
+            kids = subprocess.run(["ps", "-A", "-ww", "-o", "pid=,ppid=,args="], capture_output=True, text=True,
+                                  check=True).stdout
+            poller = next((int(words[0]) for words in (line.split(None, 2) for line in kids.splitlines())
+                           if len(words) == 3 and int(words[1]) == shell.pid and "scripts/py" not in words[2]
+                           and "python" in words[2].lower()), None)
+            if poller is not None:
+                break
+            time.sleep(0.1)
+        assert poller is not None, "the poller never started"
+        time.sleep(0.5)  # past Python's start, where the poller reads its parent
+        shell.kill()
+        shell.wait()
+        for _ in range(100):
+            if subprocess.run(["ps", "-p", str(poller)], capture_output=True, check=False).returncode != 0:
+                break
+            time.sleep(0.1)
+        else:
+            os.kill(poller, signal.SIGKILL)
+            self.fail("the poller outlived its shell by 10 s")
 
 
 class BackendPin(unittest.TestCase):
@@ -1331,11 +1418,11 @@ HINT = ": a ~ expanded by the caller's shell? spell far-side paths absolutely, o
 
 def leg_args(co: str, wt: str, *, remote: str = "origin", rev: str = "main", want: str = "", pname: str = "",
              request: str = "req", fetch_timeout: str = "5", token: str = "t0k", fname: str = "", no_config: str = "0",
-             min_free: str = "0", base: str = "", wrap: tuple[str, ...] = (), nest: tuple[str, ...] = (),
+             min_free: str = "0", base: str = "", lock_wait: str = "0", wrap: tuple[str, ...] = (), nest: tuple[str, ...] = (),
              runner: tuple[str, ...] = ("true",)) -> list[str]:
     """The far side's positional arguments, in ``leg.LEG``'s order (the list ``run_leg`` sends), with
     a test's defaults: the next argument it takes is added here, not in every test that runs it."""
-    return [co, wt, remote, rev, want, pname, request, fetch_timeout, token, fname, no_config, min_free, base,
+    return [co, wt, remote, rev, want, pname, request, fetch_timeout, token, fname, no_config, min_free, base, lock_wait,
             str(len(wrap)), *wrap, str(len(nest)), *nest, *runner]
 
 

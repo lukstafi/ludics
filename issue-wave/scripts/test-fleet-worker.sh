@@ -5488,18 +5488,30 @@ expect "a control patch the run made impossible to revert fails the leg, whateve
   sh -c 'if [ -e broken ]; then echo changed > broken; exit 3; fi; exit 0'
 [ "$(last_line)" = "execution-leg: exit: 1" ] && ok "...its sentinel 1" || ko "last line: $(last_line)"
 rm -f "$lwt/broken"
-# One leg at a time per worktree: a second is refused while the first runs, never queued.
+# One leg at a time per worktree (THE WORKTREE WAIT, ludics#1662): a second waits for the first as
+# for a slot, up to its --wait, and past that bound is refused, as it was at once before.
 rm -f "$TMP/leg-started" "$TMP/leg-go"
 leg --request leg-a --rev claude/topic --checkout "$lco" --worktree "$lwt" -- \
   sh -c 'touch "$1"; while [ ! -e "$2" ]; do sleep 0.2; done' x "$TMP/leg-started" "$TMP/leg-go" > "$TMP/leg-first.out" 2>&1 &
 first=$!
 for _ in $(seq 100); do [ -e "$TMP/leg-started" ] && break; sleep 0.2; done
-expect "a second leg in a worktree another leg is running in is refused" 1 "another leg is using it" -- \
-  leg --request leg-a --rev "$la" --checkout "$lco" --worktree "$lwt/" -- tools/check.sh
+expect "a second leg still held out past its --wait is refused at that bound" 1 "another leg is using it (lock .*), still after 2s" -- \
+  leg --request leg-a --rev "$la" --checkout "$lco" --worktree "$lwt/" --wait 2 -- tools/check.sh
+grep -q "waiting up to 2s for it" <<<"$out" && ok "...having said it waited" || ko "no wait line: $out"
+expect "...and with --wait 0 at once, as before" 1 "another leg is using it (lock [^)]*); wait for it" -- \
+  leg --request leg-a --rev "$la" --checkout "$lco" --worktree "$lwt" --wait 0 -- tools/check.sh
+leg --request leg-a --rev "$la" --checkout "$lco" --worktree "$lwt" -- tools/check.sh > "$TMP/leg-second.out" 2>&1 &
+second=$!
+for _ in $(seq 100); do grep -q "waiting up to" "$TMP/leg-second.out" && break; sleep 0.2; done
+grep -q "another leg is using it (lock .*); waiting up to 3600s for it" "$TMP/leg-second.out" &&
+  ok "a second leg with no --wait waits for the first, up to the leg's slot wait" || ko "no wait: $(cat "$TMP/leg-second.out")"
 touch "$TMP/leg-go"; wait "$first"; first_rc=$?
-[ "$first_rc" = 0 ] && [ "$(git -C "$lwt" rev-parse HEAD)" = "$lb" ] && ok "...the first leg's worktree left at its commit" ||
-  ko "the first leg: rc=$first_rc head=$(git -C "$lwt" rev-parse HEAD) -- $(cat "$TMP/leg-first.out")"
-expect "...and once it is done the next leg takes it" 0 "execution-leg: exit: 0" -- leg --request leg-a --rev "$la" --checkout "$lco" --worktree "$lwt" -- tools/check.sh
+[ "$first_rc" = 0 ] && grep -q "observed_sha=$lb" "$TMP/leg-first.out" && ok "...the first leg ran at its own commit" ||
+  ko "the first leg: rc=$first_rc -- $(cat "$TMP/leg-first.out")"
+wait "$second"; second_rc=$?
+[ "$second_rc" = 0 ] && grep -q "the other leg is done; this leg takes the worktree" "$TMP/leg-second.out" &&
+  [ "$(tail -n 1 "$TMP/leg-second.out")" = "execution-leg: exit: 0" ] && [ "$(git -C "$lwt" rev-parse HEAD)" = "$la" ] &&
+  ok "...and once it is done the waiting leg takes it and runs" || ko "the second leg: rc=$second_rc -- $(cat "$TMP/leg-second.out")"
 # The fetch is bounded by FLEET_FETCH_TIMEOUT: a remote that accepts and then stalls. Its shell
 # forks the sleep (dash does even for `sh -c 'sleep 20'`, as on the CI runner), which outlives the
 # bound; it must not hold the worktree's lock, so the next case runs at once.
