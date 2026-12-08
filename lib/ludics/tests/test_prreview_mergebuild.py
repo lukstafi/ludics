@@ -221,14 +221,14 @@ class GrammarFloor(unittest.TestCase):
     AboveGrammar, read no further; a met floor reads the file as before."""
 
     def test_an_older_reader_stops_at_the_floor_before_a_new_directive(self) -> None:
-        for text, line in (("requires-grammar 2\ncommand make\nstop-grace 30\n", 1),
+        for text, line in ((f"requires-grammar {grammar.VERSION + 1}\ncommand make\nstop-grace 30\n", 1),
                            ("# c\n\nrequires-grammar 999\nstop-grace 30\n", 3)):
             with self.subTest(text=text):
                 result, err = parsed_any(text)
                 self.assertEqual(result, mergebuild.AboveGrammar(int(text.split("requires-grammar ")[1].split()[0]), line))
                 self.assertEqual(err, "", "the floor is judged before any directive")
-        why = mergebuild.floor_refusal(mergebuild.AboveGrammar(2, 1), "o/r's .github/ship-pr-merge-build")
-        self.assertIn("requires ship-pr-merge-build grammar 2 (line 1), and this pr-review reads grammar 1:"
+        why = mergebuild.floor_refusal(mergebuild.AboveGrammar(99, 1), "o/r's .github/ship-pr-merge-build")
+        self.assertIn(f"requires ship-pr-merge-build grammar 99 (line 1), and this pr-review reads grammar {grammar.VERSION}:"
                       " refresh this box's skills checkout (fleet-worker.sh refresh <box>", why)
 
     def test_a_met_floor_reads_the_file_as_before(self) -> None:
@@ -237,7 +237,7 @@ class GrammarFloor(unittest.TestCase):
         self.assertEqual(err, "")
         config, err = parsed("requires-grammar 1\ncommand make\ninput *.ml\nstop-grace 30\n")
         self.assertIsNone(config, "a met floor is no licence for a line this reader cannot read")
-        self.assertIn("(this reader reads grammar 1), a # comment or a blank line: stop-grace 30", err)
+        self.assertIn(f"(this reader reads grammar {grammar.VERSION}), a # comment or a blank line: stop-grace 30", err)
 
     def test_a_newer_reader_accepts_its_directive_under_the_floor_and_asks_for_it_without(self) -> None:
         # The next directive's PR, simulated: `comments` as grammar 2's, read by a grammar-2 reader.
@@ -2472,7 +2472,7 @@ class DryRun(Repo):
         done = self.dry("--base", "origin/main", "--head", head, "--config", cfg)
         self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
         self.assertIn(f"merge-build: {cfg} requires ship-pr-merge-build grammar 99 (line 1), and this pr-review reads"
-                      " grammar 1: refresh this box's skills checkout", done.stderr)
+                      f" grammar {grammar.VERSION}: refresh this box's skills checkout", done.stderr)
         self.assertNotIn("stop-grace", done.stderr)
         self.assertNotIn("PASSED", done.stdout)
 

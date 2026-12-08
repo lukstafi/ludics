@@ -5388,8 +5388,9 @@ test_an_unusable_merge_build_never_merges() {
   MERGE_BUILD_CONFIG=$'# later\nrequires-grammar 99\ncommand sh ./api.sh\nstop-grace 30'
   FLEET_LOCAL_BOX=not-a-fleet-box run_merge
   assert_eq "$MERGE_RC" 2 "a config requiring a later grammar refuses ($MERGE_OUTPUT)"
-  assert_contains "$MERGE_STDERR" "requires ship-pr-merge-build grammar 99 (line 2), and this pr-review reads grammar 1: refresh this box's skills checkout" \
-    "naming the floor, this reader's grammar and the refresh"
+  assert_contains "$MERGE_STDERR" "requires ship-pr-merge-build grammar 99 (line 2), and this pr-review reads grammar" \
+    "naming the floor and this reader's grammar"
+  assert_contains "$MERGE_STDERR" ": refresh this box's skills checkout (fleet-worker.sh refresh <box>" "and the refresh"
   assert_not_contains "$MERGE_STDERR" "stop-grace" "and not the line past the floor"
   assert_not_contains "$MERGE_STDERR" "fix the file" "nor telling the project to fix a file it wrote right"
   assert_no_merge_call

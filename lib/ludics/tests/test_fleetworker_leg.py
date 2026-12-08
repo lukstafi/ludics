@@ -814,7 +814,7 @@ class BackendPin(unittest.TestCase):
         self.assertEqual(why, ".github/fleet-leg line 2 is not one the fleet reads (slot-plan q): pin-flag <option>,"
                               " pin-env <NAME>, one slot-plan <path in the worktree>, one run-report <path in the worktree>,"
                               " one owed-record <path in the worktree>, one fail-lines <shell command>, one min-free-gib <GiB>,"
-                              " requires-grammar <N> as the first of them (this reader reads grammar 1), a # comment or a blank line")
+                              f" requires-grammar <N> as the first of them (this reader reads grammar {grammar.VERSION}), a # comment or a blank line")
 
 
 class GrammarFloor(unittest.TestCase):
@@ -832,17 +832,19 @@ class GrammarFloor(unittest.TestCase):
         return done.returncode, done.stdout
 
     def test_the_pin_renders_this_checkouts_version_and_table(self) -> None:
-        self.assertEqual(grammar.VERSION, 1)
-        self.assertTrue(leg.PIN.startswith(f"FLEET_LEG_GRAMMAR={grammar.VERSION} FLEET_LEG_SINCE=''\n"), leg.PIN[:80])
+        since = " ".join(f"{d}={v}" for d, v in sorted(grammar.FLEET_LEG_SINCE.items()))
+        self.assertTrue(leg.PIN.startswith(f"FLEET_LEG_GRAMMAR={grammar.VERSION} FLEET_LEG_SINCE='{since}'\n"), leg.PIN[:80])
+        self.assertTrue(all(1 < v <= grammar.VERSION for v in [*grammar.FLEET_LEG_SINCE.values(), *grammar.MERGE_BUILD_SINCE.values()]))
 
     def test_an_older_reader_refuses_a_new_directive_on_the_floor(self) -> None:
-        for text in ["requires-grammar 2\nstop-grace 30\n", "# c\n\nrequires-grammar 999\nstop-grace 30\npin-flag --x\n"]:
+        later = grammar.VERSION + 1  # the live reader is the older one
+        for text in [f"requires-grammar {later}\nstop-grace 30\n", "# c\n\nrequires-grammar 999\nstop-grace 30\npin-flag --x\n"]:
             for gpu in ["0", "1"]:
                 with self.subTest(text=text, gpu=gpu):
                     rc, why = self.pin(text, gpu)
                     self.assertEqual(rc, 1)
-                    self.assertRegex(why, r"^\.github/fleet-leg requires grammar (2|999) \(line [13]\), and the skills checkout"
-                                          r" that sent this leg or run reads fleet-leg grammar 1: refresh it \(fleet-worker\.sh refresh")
+                    self.assertRegex(why, rf"^\.github/fleet-leg requires grammar ({later}|999) \(line [13]\), and the skills checkout"
+                                          rf" that sent this leg or run reads fleet-leg grammar {grammar.VERSION}: refresh it \(fleet-worker\.sh refresh")
                     self.assertNotIn("stop-grace", why)
 
     def test_a_met_floor_reads_the_file_as_before(self) -> None:

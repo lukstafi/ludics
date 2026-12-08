@@ -5640,7 +5640,7 @@ expect "...and so does one holding a NUL byte, which a shell variable would drop
 # both versions and the refresh, never on the directive this caller cannot read; a met floor runs.
 n=$(marks); was=$(git -C "$lwt" rev-parse HEAD)
 expect "a .github/fleet-leg requiring a later grammar is refused on its floor, even a --cpu leg" 1 \
-  "EXECUTION LEG REFUSED testbox: .github/fleet-leg requires grammar 99 (line 2), and the skills checkout that sent this leg or run reads fleet-leg grammar 1: refresh it (fleet-worker.sh refresh <its box>; .* (.github/fleet-leg at [0-9a-f]*); nothing ran$" -- \
+  "EXECUTION LEG REFUSED testbox: .github/fleet-leg requires grammar 99 (line 2), and the skills checkout that sent this leg or run reads fleet-leg grammar [1-9][0-9]*: refresh it (fleet-worker.sh refresh <its box>; .* (.github/fleet-leg at [0-9a-f]*); nothing ran$" -- \
   leg --request leg-a --rev floorpin --checkout "$lco" --worktree "$lwt" --cpu -- tools/check.sh
 [ "$(marks)" = "$n" ] && [ "$(git -C "$lwt" rev-parse HEAD)" = "$was" ] && ok "...the worktree not moved, the runner not run" || ko "the floored leg moved the worktree or ran"
 expect "...and a floor this caller meets reads the file as before" 0 "runner argv: \\[--expect-backend\\] \\[cc\\]" -- \
