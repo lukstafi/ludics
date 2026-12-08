@@ -207,12 +207,13 @@ class OneMachine(unittest.TestCase):
         cfg = cast(Config, types.SimpleNamespace(anchor="anchor", lease_loss_status=1, skills_repository=SKILLS,
                                                  hostname_map=self.map))
 
-        def run_on(_cfg: object, _box: str, script: str, args: list[str], capture: bool = False) -> Done:
+        def run_on(_cfg: object, _box: str, script: str, args: list[str], capture: bool = False,
+                   stdout_to_stderr: bool = False) -> Done:
             done = subprocess.run(["/bin/bash", "-c", script, "bash", *args], capture_output=True, text=True, check=False,
                                   env={**os.environ, "ANCHOR_STATE": self.tmp.name, "BOX": "anchor"})
             self.assertEqual(done.stderr, "")
             if not capture:
-                sys.stdout.write(done.stdout)
+                (sys.stderr if stdout_to_stderr else sys.stdout).write(done.stdout)
             return Done(done.returncode, done.stdout if capture else "")
 
         with (mock.patch.object(lease, "run_on", side_effect=run_on), mock.patch.object(lease, "prelude", return_value=""),

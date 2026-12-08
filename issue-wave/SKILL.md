@@ -184,9 +184,9 @@ loop.
 **Another live wave shares more than boxes.** When its set holds this skills repository, its merges
 change your scripts and skill text at each box's next preflight fast-forward, as they already do
 to workers. And `wake-lab.sh`'s restarts, suspends and Windows boots refuse over its measurements
-and lab locks as over yours: never `--force` past a record that is not your wave's. If either
-lease holds the skills repository, the launch gate refuses same-machine coordinators and warns
-across machines.
+and lab locks as over yours: never `--force` past a record that is not your wave's. When either
+lease holds this repository, the launch gate refuses same-machine coordinators and warns across
+machines.
 
 ## Wave mode: regular or sprint
 
