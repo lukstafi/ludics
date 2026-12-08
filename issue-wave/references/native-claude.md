@@ -211,10 +211,10 @@ and a release through five PRs on 2026-09-15 with no stranded worker.
    assigned together, each on its own outcome (step 3), so a resumed worker holds every assignment
    its message names, runs them, and owes one result line for each; a block not assigned stays
    queued for a later assignment.
-3. **Assign.** The coordinator saves the worker's final message to a file and runs
-   `fleet-worker.sh execution assign <base.json> <message file> [--request <id>]... [--deadline
-   <seconds>]` (lib/ludics/fleetworker/assign.py, ludics#869). `base.json` is its completion of
-   every block: `wave`, `worker`, `transport` (`"subagent"`; the registry's refusal names the
+3. **Assign.** The coordinator saves the worker's final message and runs
+   `fleet-worker.sh execution assign <base.json> <message file> --wake [--request <id>]... [--deadline
+   <seconds>]` (lib/ludics/fleetworker/assign.py, ludics#869; wake may take minutes). `base.json`
+   is its completion of every block: `wave`, `worker`, `transport` (`"subagent"`; the registry's refusal names the
    accepted values), `agent_host`, `repository`, and `issue` and `purpose`. Each block is reserved
    and dispatched with `execution run`, a measurement with `execution window --deadline <seconds>
    <box>`, setting the deadline as [executions.md](executions.md#exclusivity-and-the-run-time-slots)
@@ -224,7 +224,7 @@ and a release through five PRs on 2026-09-15 with no stranded worker.
    `resolved_revision`, never the branch. Its stderr has one `ASSIGN ASSIGNED|REFUSED|ALREADY|UNKNOWN
    <id>` line per block. The coordinator resumes the worker by its agent ID (the runtime's
    continue-an-agent form: SendMessage to the agent's name or ID, never a fresh Agent call) with
-   that stdout, when it is not empty. For a block refused, hold the worker idle ([Idle
+   that stdout, when not empty. For a block refused, hold the worker idle ([Idle
    workers](#idle-workers)) and run the same call again later: a block already assigned answers
    `ALREADY` and is neither dispatched nor printed again. Or answer `EXECUTION_REFUSED <reason>`
    so the worker keeps implementing. An `UNKNOWN` is reconciled, never retried blind.

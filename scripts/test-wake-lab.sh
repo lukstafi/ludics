@@ -3086,15 +3086,26 @@ ip_of() { case "$1" in rog) echo 10.0.0.1 ;; tuf) echo 10.0.0.3 ;; *) return 1 ;
 kind_of() { case "$1" in rog|tuf) echo linux ;; *) return 1 ;; esac; }
 EOF
 started=$SECONDS
+: > "$CURL_LOG"
 out=$(env WAKE_LAB_HOSTS="$TMP/manual.sh" WAKE_LAB_WAIT_SECONDS=60 "$WL" --wait --wsl tuf-amd-linux 2>&1); rc=$?
 elapsed=$((SECONDS - started))
 [ "$rc" -eq 3 ] && grep -q '^NEEDS A PERSON: tuf has no waking NIC' <<<"$out" \
   && ok "a wait on a box with no waking NIC that does not answer exits 3, NEEDS A PERSON" \
   || ko "a manual-wake box: rc=$rc -- $out"
 [ "$elapsed" -lt 50 ] && ok "...at once, skipping the boot wait (${elapsed}s)" || ko "the manual-wake wait ran ${elapsed}s"
+# The waking-NIC test sends nothing (ludics#1664: assign --wake's exit 3 says a person, and no packet
+# went out): no router WoL request and no direct magic packet, for any of tuf's MACs.
+! grep -q 'WakeOnLANByMACAddress' "$CURL_LOG" && ! grep -q '^magic ' "$CURL_LOG" \
+  && ok "...sending no router wake request and no direct packet" || ko "a manual-wake box was sent a wake: $(cat "$CURL_LOG")"
+: > "$CURL_LOG"
 out=$(env WAKE_LAB_HOSTS="$TMP/manual.sh" WAKE_LAB_WAIT_SECONDS=1 "$WL" --wait rog tuf 2>&1); rc=$?
 [ "$rc" -eq 1 ] && grep -q 'did NOT wake: rog' <<<"$out" && ! grep -q '^NEEDS A PERSON' <<<"$out" \
   && ok "...but beside a wakeable box that did not wake it stays exit 1" || ko "a mixed failed wake: rc=$rc -- $out"
+# The positive control: the same senders record rog's wake, and still nothing for tuf.
+grep -q 'WakeOnLANByMACAddress.*aa:bb:cc:00:00:01' "$CURL_LOG" && grep -q '^magic aa:bb:cc:00:00:01$' "$CURL_LOG" \
+  && ! grep -q 'WakeOnLANByMACAddress.*aa:bb:cc:00:00:05' "$CURL_LOG" && ! grep -q '^magic aa:bb:cc:00:00:05$' "$CURL_LOG" \
+  && ok "...where the wakeable box is sent its wake and the manual one still nothing" \
+  || ko "the mixed wake's sends: $(cat "$CURL_LOG")"
 
 # --- the two commands that need no site data --------------------------------------------------
 # --help and --list are what you reach for on a box where the table has yet to be installed, so

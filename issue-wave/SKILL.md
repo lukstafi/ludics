@@ -817,7 +817,7 @@ run still going, which is why every brief requires blocking on each run before y
 by the worker's final message: an `EXECUTION_REQUEST` or `EXECUTION_RESULT` is a handoff, a
 ship-pr hand-back report is completion, and anything else is read against the PR feed and the
 agent listing before it is called a stall. A turn you answer yourself takes the driver's verbs:
-on a request, `fleet-worker.sh execution assign <base.json> <message file>` reserves and
+on a request, `fleet-worker.sh execution assign <base.json> <message file> --wake` reserves and
 dispatches every block and prints the `EXECUTION_ASSIGNED` text only for a step that exited 0,
 and the SAME worker is resumed with that text, never a second writer; on a result, `execution
 conclude --from-run <run-dir> --request <id> --sha <sha>` (`--from-bg-run <dir>` for a run

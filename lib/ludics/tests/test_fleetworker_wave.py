@@ -22,7 +22,7 @@ from typing import Any
 from unittest import mock
 
 from ludics import agy, cli, proc
-from ludics.fleetworker import boardstore, farside, farsideclose, gate, preflight, revision, takeover, tally, wave, wavedecide, wavedefaults, wavedrive, wavelaunch, waveloop, waveprep, wavereview, waveunprep, workers
+from ludics.fleetworker import assign, boardstore, farside, farsideclose, gate, preflight, revision, takeover, tally, wave, wavedecide, wavedefaults, wavedrive, wavelaunch, waveloop, waveprep, wavereview, waveunprep, workers
 from ludics.fleetworker.boardstore import NO_BOARD_EXIT
 from ludics.fleetworker.supervision import cap_line, confirms_line, converge_line, converge_note, listed_line
 from ludics.fleetworker.config import Config, load_config
@@ -5623,10 +5623,10 @@ class Drive(DriveCase):
             self.assertEqual(len(wakes), 1)
             self.assertEqual(wakes[0][2:4], [f"{self.wavedir}/logs/drive-runs", "--"])
             script = f"{self.wavedir}/logs/drive-runs/wake.sh"
-            self.assertEqual(wakes[0][4:], wavedrive.wake_argv(self.cfg, "rog-nv-linux", script,
-                                                               wavedrive.wake_anchor(self.cfg, "rog-nv-linux")))
+            self.assertEqual(wakes[0][4:], assign.wake_argv(self.cfg, "rog-nv-linux", script,
+                                                               assign.wake_anchor(self.cfg, "rog-nv-linux")))
             with open(script) as f:
-                self.assertTrue(f.read().endswith(wavedrive.WAKE_FAR))
+                self.assertTrue(f.read().endswith(assign.WAKE_FAR))
             # The boot wait runs on in its own bg-run: a tick collects it, reading nothing else.
             self.rc["bg-run.sh wait"], self.out["bg-run.sh wait"] = 3, "RUNNING after 1 s of --within 1\n"
             self.assertEqual((self.once()[1], self.calls), ("", [["bg-run.sh", "wait", self.runs, "--within", "1"]]))
@@ -5645,23 +5645,23 @@ class Drive(DriveCase):
     def test_the_wake_runs_on_the_lab_host_from_its_served_checkout(self) -> None:
         here = load_config(SCRIPT, {"HOME": "/nowhere", "FLEET_LOCAL_BOX": "mac-studio", "FLEET_LAB_HOST": "mac-studio",
                                     "FLEET_ANCHOR": "local"})
-        self.assertEqual(wavedrive.wake_anchor(here, "elite-nv-wsl"), "mac-studio", "the anchor as a fleet name, never local")
-        argv = wavedrive.wake_argv(here, "elite-nv-wsl", "/w/wake.sh", "mac-studio")
+        self.assertEqual(assign.wake_anchor(here, "elite-nv-wsl"), "mac-studio", "the anchor as a fleet name, never local")
+        argv = assign.wake_argv(here, "elite-nv-wsl", "/w/wake.sh", "mac-studio")
         self.assertEqual(argv[:5], ["/bin/sh", "-c", 'f=$1; shift; exec "$@" < "$f"', "sh", "/w/wake.sh"])
         self.assertEqual(argv[-2:], ["elite-nv-wsl", "mac-studio"])
         unnamed = load_config(SCRIPT, {"HOME": "/nowhere", "FLEET_LOCAL_BOX": "", "FLEET_LAB_HOST": "mac-studio",
                                        "FLEET_ANCHOR": "local"})
-        with self.assertRaises(wavedrive.Unforwardable):
-            wavedrive.wake_anchor(unnamed, "rog-nv-linux")
+        with self.assertRaises(assign.Unforwardable):
+            assign.wake_anchor(unnamed, "rog-nv-linux")
         self.assertNotIn("ssh", os.path.basename(argv[5]))
         away = load_config(SCRIPT, {"HOME": "/nowhere", "FLEET_LOCAL_BOX": "macbook-pro", "FLEET_LAB_HOST": "mac-studio"})
-        argv = wavedrive.wake_argv(away, "tuf-amd-linux", "/w/wake.sh", wavedrive.wake_anchor(away, "tuf-amd-linux"))
+        argv = assign.wake_argv(away, "tuf-amd-linux", "/w/wake.sh", assign.wake_anchor(away, "tuf-amd-linux"))
         self.assertEqual(os.path.basename(argv[5]), "ssh")
         self.assertIn("mac-studio", argv)
         self.assertEqual(argv[-1], "bash -s -- tuf-amd-linux mac-studio")
         # The far side runs the served checkout's wake-lab (the prelude's SKILLS_REPO), never a fixed path.
-        self.assertIn('"$SKILLS_REPO/scripts/wake-lab.sh" --wait --wsl "$1"', wavedrive.WAKE_FAR)
-        self.assertIn('WAKE_LAB_ANCHOR="$2"', wavedrive.WAKE_FAR)
+        self.assertIn('"$SKILLS_REPO/scripts/wake-lab.sh" --wait --wsl "$1"', assign.WAKE_FAR)
+        self.assertIn('WAKE_LAB_ANCHOR="$2"', assign.WAKE_FAR)
 
     def test_a_coordinator_with_no_fleet_name_never_wakes_with_a_local_anchor(self) -> None:
         self.cfg = load_config(SCRIPT, {**dict(self.cfg.env), "FLEET_ANCHOR": "local", "FLEET_LOCAL_BOX": ""})
@@ -5677,12 +5677,12 @@ class Drive(DriveCase):
     def test_a_wake_target_must_be_one_box_of_the_endpoint_map(self) -> None:
         rows = "rog rog-nv-linux rog-nv-win\ntuf tuf-amd-linux\nall x\ntwice a\nagain a\n"
         with mock.patch("ludics.fleetworker.execution.endpoint_map", return_value=rows):
-            self.assertEqual(wavedrive.wake_refusal(self.cfg, "rog-nv-linux"), "")
+            self.assertEqual(assign.wake_refusal(self.cfg, "rog-nv-linux"), "")
             for box in ("all", "-oProxyCommand=x", "a", "nowhere", "a b"):
                 with self.subTest(box=box):
-                    self.assertNotEqual(wavedrive.wake_refusal(self.cfg, box), "")
+                    self.assertNotEqual(assign.wake_refusal(self.cfg, box), "")
         with mock.patch("ludics.fleetworker.execution.endpoint_map", return_value=None):
-            self.assertIn("cannot be read", wavedrive.wake_refusal(self.cfg, "rog-nv-linux"))
+            self.assertIn("cannot be read", assign.wake_refusal(self.cfg, "rog-nv-linux"))
         self.message = "EXECUTION_REQUEST\n{}\nEND_EXECUTION_REQUEST\n"
         self.rc["execution assign"], self.assign_status = 1, {"asleep": ["all"]}
         with self.world():

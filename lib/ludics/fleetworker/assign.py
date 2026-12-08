@@ -6,7 +6,7 @@ a window the registry had REFUSED, since nothing tied the message to the step's 
 those steps, in that order, with the message printed only for a request whose step exited 0:
 
     execution assign <base.json> <requests file|-> [--request <id>]... [--no-gap] [--deadline <s>]
-                     [--message <file>] [--unstick <box> <name>] [--status <file>]
+                     [--wake] [--message <file>] [--unstick <box> <name>] [--status <file>]
 
 It composes the existing ``execution run`` and ``execution window`` calls, each a fleet-worker.sh
 of this checkout invoked as the coordinator invokes it, so every check they make (the lease, the
@@ -84,6 +84,9 @@ block, in file order, then has one outcome, said in one line on stderr:
   answering, so its step was not asked: nothing reserved (a ``reserved`` record stays so), nothing
   printed. A retryable refusal (exit 1); the box joins THE STATUS's ``asleep``. Wake it and the same
   call is its retry.
+- ``ASSIGN NOT READY <id> <box>: ...``: with ``--wake`` only (THE WAKE ON THE HAND PATH): its host,
+  asleep at the first probe, answers now though its wake failed, or the probe after the wakes did not
+  ask it; held as ASLEEP is (exit 1).
 - ``ASSIGN HELD <id>: ...``: THE HELD CALL (ludics#1475): while any block's host is ASLEEP, every other
   block the call would ask is held, nothing asked (exit 1), so a worker is never resumed with part
   of its turn and left waiting on the rest; ALREADY blocks are answered as always.
@@ -144,7 +147,41 @@ Not probed: this box itself, a host outside the roster (FLEET_BOXES: the registr
 nothing off the roster reaches ssh or a wake), and a block the registry already holds past
 ``reserved`` (ALREADY). ``--`` ends ssh's options before the host.
 The probe says the host did not answer this box at this moment, nothing about its power state:
-waking it is the caller's (wave drive wakes it once, wavedrive.py's THE ANSWERS).
+waking it is the caller's (wave drive wakes it once, wavedrive.py's THE ANSWERS), or ``--wake``'s.
+
+THE WAKE ON THE HAND PATH (ludics#1664). Without ``--wake`` nothing below happens. With it, once THE
+PROBE has found every ASLEEP host of the call, and before any step is asked (so no registry lock and
+no board lock is held: those are taken inside the steps and the placement writes, all later), each
+ASLEEP host is woken once, in block order, by THE WAKE ROUTINE (below), the driver's own. First, once:
+FLEET_BOXES must name one entry per physical box (the registry's ``check_one_entry_per_box``, which a
+listing does not ask), else nothing is woken (two aliases would wake one box twice). Before each wake,
+the anchor gate's lease check (``lease_held``): ``LEASE_LOST_STATUS``, a session that holds no lease
+with every lease read, is ``ASSIGN LEASE LOST`` naming the host not woken, nothing more woken or asked;
+any other nonzero exit (an unreadable lease, an unreachable anchor) leaves that host unwoken. The
+wake's output goes to stderr (stdout stays the message). Its outcome, by exit status alone:
+  - 0: ``ASSIGN WOKE <box>``; the wake's word admits nothing;
+  - 3, wake-lab's NEEDS A PERSON (the waking-NIC test: the box has no waking NIC in the site file, as
+    tuf, so nothing was sent to it): the box stays ASLEEP, its line saying a person must wake it;
+  - a routine that refuses the box: it stays ASLEEP, its line naming the cause, nothing sent;
+  - any other exit (the wake ran and wake-lab did not call the box ready: its anchor leg, its WSL):
+    it stays ASLEEP, and is UNREADY for the rest of the call.
+When at least one wake exited 0, admission runs again, once: the registry is read afresh (the wake
+took minutes; an unreadable one is exit 4, nothing asked) and every host is probed again. That
+probe's observation stands, and it alone admits, but a host the first probe found ASLEEP is admitted
+only by its ``up``: one it leaves unprobed (no ssh client, a credential refusal) is ``ASSIGN NOT
+READY <id> <box>: ...`` with that reason (exit 1, nothing asked), held as an ASLEEP one is, and so is
+an UNREADY host that answers it, as the driver assigns it no more either. A host still ASLEEP is not woken again in this call; its line gives the wake's
+outcome. The rest is THE HELD CALL as without ``--wake``. A call killed during a wake has asked
+nothing. The wake is bounded by wake-lab's own waits, not here: a coordinator gives the call the
+minutes a boot takes.
+
+THE WAKE ROUTINE (ludics#1475's, wave drive's and ``--wake``'s one routine, ``wake_plan``): the target
+must be one word of exactly one row of this checkout's endpoint map (``wake-lab.sh endpoint-map``),
+plain, never ``all``, so no roster name can widen a wake to the lab; then ``wake-lab.sh --wait --wsl
+<box>`` runs on FLEET_LAB_HOST from its served checkout (the prelude's SKILLS_REPO), through the
+transport (a local bash, or ssh), under WAKE_LAB_ANCHOR=<the anchor's fleet name> (``local`` is the
+coordinator's FLEET_LOCAL_BOX; a coordinator with none refuses, nothing sent). Wave drive spawns it
+under ``bg-run.sh`` and reads its exit on a later tick; ``--wake`` runs it in the foreground.
 
 THE BOARD / RECOVERY BOUNDARY. For a selected block with an explicit checkout, a successful
 run/window, or ASSIGN ALREADY from the registry, unions the pair (execution_host, checkout) into
@@ -186,7 +223,7 @@ of this call and no line of its stderr, where the steps' relayed lines sit besid
   lease_lost  which call found the lease lost (``the run of <id>``, ``the placement of <id>``, ``the
               unstick of <box>/<name>``), the first one; empty when none did
   asleep      the execution hosts THE PROBE found not answering (``ASSIGN ASLEEP``), each once, in
-              block order; empty when none
+              block order; empty when none (with ``--wake``, the last admission's)
 
 The boundary: the file says what assign observed of its own calls; it reads no step's output for
 the tally (a step's echoed ``BOARD TALLY WARNING`` is not the unstick's), and its lease answer is the
@@ -221,13 +258,14 @@ from ludics.fleetworker import execution, leg
 from ludics.fleetworker.board import record_placement
 from ludics.fleetworker.config import Config, in_roster
 from ludics.fleetworker.identity import die
-from ludics.fleetworker.lease import LEASE_LOST_STATUS
-from ludics.fleetworker.registry import ASSIGN_ACTION_REQUIRED
+from ludics.fleetworker.lease import LEASE_LOST_STATUS, anchor_gate
+from ludics.fleetworker.registry import ASSIGN_ACTION_REQUIRED, check_one_entry_per_box
 from ludics.fleetworker.tally import said_lines
-from ludics.fleetworker.transport import Done, err, is_local
+from ludics.fleetworker.transport import (BoxRefused, Done, Unforwardable, err, far_argv, fleet_box_of, is_local, prelude,
+                                          run_on)
 
 USAGE = ("execution assign <base.json> <requests file|-> [--request <id>]... [--no-gap] [--deadline <seconds>]"
-         " [--message <file>] [--unstick <box> <name>] [--status <file>]")
+         " [--wake] [--message <file>] [--unstick <box> <name>] [--status <file>]")
 BASE_REQUIRED = ("wave", "worker", "transport", "agent_host", "repository")
 BASE_TRIAGE = ("triage_reason", "triage_boxes", "triage_halt")  # THE TRIAGE BASE (the header)
 BASE_BESIDE = ("triage_boxes", "triage_halt")  # beside the request, as THE CHECKOUT is (registry.py)
@@ -283,13 +321,14 @@ class AssignArgs:
     message: str = ""
     unstick: tuple[str, str] | None = None
     status: str = ""
+    wake: bool = False
 
 
 def parse(args: list[str]) -> AssignArgs:
     """The command line, flags anywhere after ``assign``; a usage death (exit 2) otherwise."""
     positional: list[str] = []
     only: list[str] = []
-    no_gap = False
+    no_gap = wake = False
     deadline = message = status = ""
     unstick: tuple[str, str] | None = None
     i = 0
@@ -318,6 +357,9 @@ def parse(args: list[str]) -> AssignArgs:
         elif arg == "--no-gap":
             no_gap = True
             i += 1
+        elif arg == "--wake":
+            wake = True
+            i += 1
         elif arg.startswith("--"):
             die(USAGE)
         else:
@@ -329,7 +371,7 @@ def parse(args: list[str]) -> AssignArgs:
         die("execution assign: --unstick sends the --message file; name one, where the text is kept for a resend")
     if status and os.path.realpath(status) in {os.path.realpath(p) for p in (message, *positional) if p and p != "-"}:
         die("execution assign: --status names a file of its own, never the --message file, the base or the requests")
-    return AssignArgs(positional[0], positional[1], list(dict.fromkeys(only)), no_gap, deadline, message, unstick, status)
+    return AssignArgs(positional[0], positional[1], list(dict.fromkeys(only)), no_gap, deadline, message, unstick, status, wake)
 
 
 def read_text(path: str, what: str) -> str:
@@ -745,6 +787,96 @@ def probe(cfg: Config, box: str) -> tuple[str, str]:
 Probe = Callable[[Config, str], tuple[str, str]]
 
 
+# THE WAKE ROUTINE (the header; wave drive's and --wake's). Its far side, on the lab host after its prelude (which sets SKILLS_REPO, the served checkout as
+# FLEET_SKILLS_REPO names it there). Args: the box, the anchor as a fleet name.
+WAKE_FAR = 'exec env WAKE_LAB_ANCHOR="$2" "$SKILLS_REPO/scripts/wake-lab.sh" --wait --wsl "$1"\n'
+PLAIN_BOX = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+
+
+WAKE_NEEDS_A_PERSON = 3  # wake-lab.sh --wait's exit when only boxes with no waking NIC are left down
+
+
+def wake_refusal(cfg: Config, box: str) -> str:
+    """Why THE WAKE ROUTINE must not wake ``box``, or "": it must be one word of exactly one row of this
+    checkout's endpoint map (``wake-lab.sh endpoint-map``) -- never ``all``, an option, or a name
+    wake-lab would read as anything but that one box."""
+    if not PLAIN_BOX.fullmatch(box) or box == "all":
+        return f"{box!r} is no plain box name wake-lab takes as one box"
+    rows = execution.endpoint_map(cfg)
+    if rows is None:
+        return "this checkout's endpoint map cannot be read"
+    found = [row for row in rows.splitlines() if box in row.split()]
+    if len(found) != 1:
+        return f"{box} is on {len(found)} rows of the endpoint map, not one"
+    return ""
+
+
+def wake_anchor(cfg: Config, box: str) -> str:
+    """The anchor as the woken box reaches it (the transport's ``fleet_box_of`` rule: ``local`` is the
+    coordinator's fleet name); raises Unforwardable when the coordinator has none."""
+    return fleet_box_of(cfg, box, "FLEET_ANCHOR", cfg.anchor)
+
+
+def wake_argv(cfg: Config, box: str, script: str, anchor: str) -> list[str]:
+    """THE WAKE ROUTINE (the header), as wave drive spawns it: ``wake-lab.sh --wait --wsl <box>`` on the lab host (FLEET_LAB_HOST), the
+    far script ``script`` (its prelude and WAKE_FAR) fed to the transport's own command on stdin."""
+    return ["/bin/sh", "-c", 'f=$1; shift; exec "$@" < "$f"', "sh", script, *far_argv(cfg, cfg.lab_host, [box, anchor])]
+
+
+def wake_plan(cfg: Config, box: str) -> tuple[str, str, str]:
+    """THE WAKE ROUTINE's checks before anything is sent: ``(refusal, anchor, far script)``, the refusal
+    "" and the other two set when ``box`` may be woken, else the refusal alone."""
+    refused = wake_refusal(cfg, box)
+    if refused:
+        return refused, "", ""
+    try:
+        return "", wake_anchor(cfg, box), prelude(cfg, cfg.lab_host) + WAKE_FAR
+    except Unforwardable as why:
+        return str(why), "", ""
+
+
+def wake(cfg: Config, box: str) -> tuple[int | None, str]:
+    """THE WAKE ON THE HAND PATH (the header): THE WAKE ROUTINE in the foreground, its stdout on our stderr
+    (stdout is the message alone): ``(its exit, "")``, or ``(None, why)`` when it refused the box and
+    sent nothing."""
+    refused, anchor, script = wake_plan(cfg, box)
+    if refused:
+        return None, refused
+    try:
+        return run_on(cfg, cfg.lab_host, script, [box, anchor], stdout_to_stderr=True).rc, ""
+    except BoxRefused as exc:
+        return None, exc.message
+
+
+Wake = Callable[[Config, str], tuple[int | None, str]]
+
+
+def lease_held(cfg: Config) -> int:
+    """THE WAKE ON THE HAND PATH's lease check: the anchor gate's lease check alone (lease.py's ``anchor_gate``,
+    forced past the halt, any repository), its lines on stderr: 0 this session holds a lease,
+    ``LEASE_LOST_STATUS`` it holds none (every lease was read), 1 a lease could not be read, 4 the anchor
+    did not answer; 2 no coordinator identity (its refusal said)."""
+    try:
+        return anchor_gate(cfg, "ASSIGN WAKE", "lease check", True, lost=LEASE_LOST_STATUS, to_stderr=True)
+    except cli.Exit as exc:
+        err(f"execution assign: {exc.message}")
+        return exc.rc
+
+
+def roster_split(cfg: Config) -> str:
+    """Why no wake may be sent in this call, or "": FLEET_BOXES names two aliases of one physical box (the
+    registry's one-entry-per-box rule, ``check_one_entry_per_box``, asked here before the first wake, since a
+    listing passes such a roster), or the endpoint map that rule reads cannot be read."""
+    rows = execution.endpoint_map(cfg)
+    if rows is None:
+        return "this checkout's endpoint map cannot be read"
+    try:
+        check_one_entry_per_box(cfg.boxes.split(), rows)
+    except ValueError as exc:
+        return str(exc)
+    return ""
+
+
 @dataclass
 class Status:
     """THE STATUS (the header): this call's outcome as ``--status`` writes it."""
@@ -796,8 +928,11 @@ def write_status(path: str, rc: int, status: Status) -> None:
                 pass
 
 
-def cmd_assign(cfg: Config, args: list[str], *, call: Step = step, resend: Unstick = unstick, reach: Probe | None = None) -> int:
+def cmd_assign(cfg: Config, args: list[str], *, call: Step = step, resend: Unstick = unstick, reach: Probe | None = None,
+               rouse: Wake | None = None) -> int:
     ask = reach or probe  # read at call time, so a test patches the module's probe
+    rise = rouse or wake  # ... and its wake
+    hold = lease_held  # ... and its lease check
     parsed = parse(args)
     status = Status("not-asked" if parsed.unstick is None else "nothing-assigned")
 
@@ -840,14 +975,83 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step = step, resend: Unsti
     selected = [block for block in blocks if not parsed.only or block["request_id"] in parsed.only]
     base_fields = cast(dict[str, Any], base)
 
-    done = execution.listing(cfg)
-    records = execution.records_of(done.out) if done.rc == 0 and not done.unreachable else None
+    def admission() -> tuple[list[dict[str, Any]] | None, dict[str, tuple[str, str]]]:
+        """The registry read, then THE PROBE: each roster host a block to be asked names, once; ``status.asleep``
+        is this admission's. None for an unreadable registry (said), nothing probed."""
+        done = execution.listing(cfg)
+        records = execution.records_of(done.out) if done.rc == 0 and not done.unreachable else None
+        reached: dict[str, tuple[str, str]] = {}
+        status.asleep = []
+        if records is None:
+            # stdout is the message alone: nothing on it may read as an assignment.
+            if done.out:
+                err(done.out.rstrip("\n"))
+            err(f"ASSIGN UNKNOWN: the registry on {cfg.anchor} could not be read; nothing asked")
+            return None, reached
+        for block in selected:
+            box, record = block["execution_host"], execution.record_of(records, block["request_id"])
+            asked = record is None or record.get("state") == "reserved"
+            if asked and not is_local(cfg, box) and in_roster(cfg, box) and box not in reached:
+                reached[box] = ask(cfg, box)
+                if reached[box][0] == "asleep":
+                    status.asleep.append(box)
+        return records, reached
+
+    # THE PROBE, before anything is asked. While any host sleeps the whole call is held (THE HELD CALL),
+    # so a worker is never resumed with part of a turn.
+    records, reached = admission()
     if records is None:
-        # stdout is the message alone: nothing on it may read as an assignment.
-        if done.out:
-            err(done.out.rstrip("\n"))
-        err(f"ASSIGN UNKNOWN: the registry on {cfg.anchor} could not be read; nothing asked")
         return finish(4)
+    # THE WAKE ON THE HAND PATH (--wake): each asleep host woken once, before any step (no lock held), then
+    # admission once more when a wake exited 0. ``woke`` is each asleep host's outcome, for its ASLEEP line;
+    # ``rose`` the hosts whose wake exited 0; ``unready`` those whose wake ran and did not end 0 or 3, held
+    # in this call whatever the second probe says (wake-lab did not call them ready).
+    woke: dict[str, str] = {}
+    rose: set[str] = set()
+    unready: dict[str, str] = {}
+    if parsed.wake and status.asleep:
+        split = roster_split(cfg)
+        for box in status.asleep:
+            if split:
+                woke[box] = f"it is not woken ({split}):"
+                continue
+            held = hold(cfg)
+            if held == LEASE_LOST_STATUS:
+                status.lost(f"the lease check before waking {execution.shown(box)}")
+                err(f"ASSIGN LEASE LOST: the lease check before waking {execution.shown(box)} found this session holds"
+                    f" no lease (above); {execution.shown(box)} is not woken, and nothing is asked")
+                return finish(LEASE_LOST_STATUS)
+            if held != 0:
+                woke[box] = f"it is not woken: the lease check exited {held} (above), so whether this session holds one is unknown;"
+                continue
+            err(f"ASSIGN WAKING {execution.shown(box)}: it does not answer ssh; waking it once"
+                f" (wake-lab.sh --wait --wsl on {execution.shown(cfg.lab_host)}), nothing asked meanwhile")
+            rc, refused = rise(cfg, box)
+            if rc == 0:
+                err(f"ASSIGN WOKE {execution.shown(box)}: its wake exited 0; admission runs again")
+                rose.add(box)
+                woke[box] = "its wake this call exited 0, and it still does not answer: check the box (wake-lab.sh status), then"
+            elif rc == WAKE_NEEDS_A_PERSON:
+                woke[box] = ("a person must wake it by hand: it has no waking NIC (wake-lab NEEDS A PERSON, manual wake);"
+                             " ask the user to wake it, then")
+            elif rc is None:
+                woke[box] = f"it is not woken ({refused}): wake it by hand, then"
+            else:
+                woke[box] = f"its wake this call did not bring it up (wake-lab exit {rc}, above): wake it by hand, then"
+                unready[box] = f"its wake this call ended wake-lab exit {rc} (above), so its readiness (the anchor leg, WSL) is unconfirmed"
+        if rose:
+            records, reached = admission()
+            if records is None:
+                return finish(4)
+            # The second probe's observation stands, but only its "up" clears a host the first probe found
+            # asleep: an unprobed one is not known to answer; and a host whose wake failed is held all the same.
+            for box in woke:
+                word, said = reached.get(box, ("", ""))
+                if word == "unprobed":
+                    reached[box] = ("unready", f"the probe after the wakes did not ask it ({said}), and before them it did"
+                                               f" not answer; {unready.get(box, 'nothing since says it answers')}")
+                elif word == "up" and box in unready:
+                    reached[box] = ("unready", f"it answers ssh now, but {unready[box]}")
 
     def placement(block: dict[str, Any], record: dict[str, Any] | None = None) -> bool:
         if "checkout" not in block:
@@ -875,17 +1079,6 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step = step, resend: Unsti
                 " retry this assign call to repair the row without dispatching again")
         return rc == 0
 
-    # THE PROBE, before anything is asked: each roster host a block to be asked names, once. While any
-    # sleeps the whole call is held (THE HELD CALL), so a worker is never resumed with part of a turn.
-    reached: dict[str, tuple[str, str]] = {}
-    for block in selected:
-        box, record = block["execution_host"], execution.record_of(records, block["request_id"])
-        asked = record is None or record.get("state") == "reserved"
-        if asked and not is_local(cfg, box) and in_roster(cfg, box) and box not in reached:
-            reached[box] = ask(cfg, box)
-            if reached[box][0] == "asleep":
-                status.asleep.append(box)
-
     reconcile_on_io_error = False
     try:
         texts: list[str] = []
@@ -908,13 +1101,21 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step = step, resend: Unsti
                 continue
             answered, why = reached.get(box, ("up", ""))
             if answered == "asleep":
+                how = woke.get(box, f"wake it (wake-lab.sh --wait {execution.shown(box)}; a box with no waking NIC"
+                                    " needs a person) and")
                 err(f"ASSIGN ASLEEP {shown_id} {execution.shown(box)}: it does not answer ssh from here ({why});"
-                    f" nothing asked: wake it (wake-lab.sh --wait {execution.shown(box)}; a box with no waking NIC"
-                    " needs a person) and assign again")
+                    f" nothing asked: {how} assign again")
                 refusal_status = refusal_status or 1
                 continue
-            if status.asleep:
-                err(f"ASSIGN HELD {shown_id}: held with this call's asleep box(es) {' '.join(map(execution.shown, status.asleep))};"
+            if answered == "unready":
+                err(f"ASSIGN NOT READY {shown_id} {execution.shown(box)}: {why}; nothing asked:"
+                    " check it (wake-lab.sh status) and assign again")
+                refusal_status = refusal_status or 1
+                continue
+            holding = [b for b, (word, _) in reached.items() if word in ("asleep", "unready")]
+            if holding:
+                which = "asleep or unready" if any(reached[b][0] == "unready" for b in holding) else "asleep"
+                err(f"ASSIGN HELD {shown_id}: held with this call's {which} box(es) {' '.join(map(execution.shown, holding))};"
                     " nothing asked: the same call assigns it once they answer")
                 refusal_status = refusal_status or 1
                 continue

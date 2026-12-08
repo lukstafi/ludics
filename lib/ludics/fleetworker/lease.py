@@ -587,10 +587,11 @@ def anchor_facts(cfg: Config) -> AnchorFacts | None:
     return parse_anchor_facts(done.out)
 
 
-def _anchor(cfg: Config, script: str, args: list[str], unreachable_line: str) -> int:
-    done = run_on(cfg, cfg.anchor, prelude(cfg, cfg.anchor) + script, args)
+def _anchor(cfg: Config, script: str, args: list[str], unreachable_line: str, *, to_stderr: bool = False) -> int:
+    """The far script's exit on the anchor; ``to_stderr`` puts what it says on stderr (a caller whose stdout is data)."""
+    done = run_on(cfg, cfg.anchor, prelude(cfg, cfg.anchor) + script, args, stdout_to_stderr=to_stderr)
     if done.unreachable:
-        cli.say(unreachable_line)
+        (err if to_stderr else cli.say)(unreachable_line)
         return 4
     return done.rc
 
@@ -609,12 +610,13 @@ def _gate_repo(verb: str, label: str, repo: str) -> str | None:
 
 
 def anchor_gate(cfg: Config, verb: str, label: str, force: bool, lost: int | None = None, repo: str = "",
-                triage_halt: str = "", strict: bool = False) -> int:
+                triage_halt: str = "", strict: bool = False, *, to_stderr: bool = False) -> int:
     """0 proceed, 1 refused (its line printed: a halt, ``repo`` outside the caller's lease, or a
     non-empty ``repo`` that is not an owner/repo, refused before the anchor is asked), the
     requested loss status (THE LOST LEASE STATUS) for a caller that holds no lease, 4 the anchor did
     not answer. A ``triage_halt`` (with ``force`` false) admits past a standing halt of that
-    generation only (registry.py's THE APPOINTED TRIAGE), and with ``strict`` only while it stands."""
+    generation only (registry.py's THE APPOINTED TRIAGE), and with ``strict`` only while it stands.
+    ``to_stderr``: the far side's lines go to stderr (assign's ``--wake``, whose stdout is the message)."""
     check_identity(cfg)
     word = _gate_repo(verb, label, repo)
     if word is None:
@@ -625,6 +627,7 @@ def anchor_gate(cfg: Config, verb: str, label: str, force: bool, lost: int | Non
         [verb, label, "1" if force else "0", my_token(cfg), str(cfg.lease_loss_status if lost is None else lost),
          word, triage_halt, "1" if strict else "0"],
         f"{verb} REFUSED {label}: anchor {cfg.anchor} unreachable (lease and halt live there)",
+        to_stderr=to_stderr,
     )
 
 

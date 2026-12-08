@@ -780,14 +780,14 @@ The coordinator observes the tracked `attach` exit, reads the turn's final messa
 `fleet-worker.sh log <agent-box> <worker> --last-result`, which prints it whole, and confirms
 through `status` that the turn has ended: a Claude worker `IDLE`, a Codex exec exited.
 Queue the request until the execution host is available. Then save the turn's final message to
-a file and run `fleet-worker.sh execution assign <base.json> <message file> --message <file>
+a file and run `fleet-worker.sh execution assign <base.json> <message file> --wake --message <file>
 --unstick <agent-box> <worker>`, its base naming `transport: "cli"` and the actual `agent_host`
 ([native-claude.md](native-claude.md#worker-channel), step 3, says what it reads). It reserves
 and dispatches each block, and only when some step exited 0 does it write the continuation, the
 channel's `EXECUTION_ASSIGNED <request_id>` for each assigned block, to the `--message` file and
 send it to the worker with `unstick`.
-`ASSIGN ASLEEP` (exit 1, nothing reserved) is a box that did not answer ssh: wake it and run the
-same call again.
+On `ASSIGN ASLEEP` (exit 1, nothing reserved), follow the box's diagnostic and run the same call
+again.
 Start a new tracked `attach` waiter and record the unstick/runner evidence on the board.
 
 Dispatch preceding the unstick is a point-in-time gate just as it precedes an ssh runner call.

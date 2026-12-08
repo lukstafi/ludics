@@ -1497,7 +1497,7 @@ USAGE = (
     " conclude --from-run|--from-bg-run <run-dir> --request <id>, conclude --standing-handback --request <id> ...,"
     " conclude --unreached-leg <run-dir> --request <id> [--box <box>],"
     " tip-run <json-file> [--tip <branch>] [--base <branch>] --checkout <dir> -- <command>, tip-run --wait <id>,"
-    " assign <base.json> <requests file|-> [--request <id>]... [--message <file>] [--unstick <box> <name>] [--status <file>],"
+    " assign <base.json> <requests file|-> [--request <id>]... [--wake] [--message <file>] [--unstick <box> <name>] [--status <file>],"
     " or windows-witness <base.json> <message file|-> --site <site.json> --transcript <path> --script <file>"
 )
 CONCLUDE_USAGE = "execution conclude <json-file> [--observed-from <checkout>]"
