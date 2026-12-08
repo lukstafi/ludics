@@ -11,8 +11,8 @@ wave-20261206-ludics decision on ludics#1544). It takes nothing.
 THE ANSWER IS ADVICE, and that is its boundary: "appears idle from its recorded runs", never a
 claim that the far worktree is free. The worker decides whether to move a batch (the
 brief's *Running tests* says which batches may move at all), and a wrong "idle" costs one leg that
-waits for a slot on the leg box, or for the far worktree's lock (leg.py's THE WORKTREE WAIT: one leg
-at a time holds a worktree, a second waits for it as for a slot). So it is fail-closed where it reads, and
+waits for a slot on the leg box, or that the far worktree's lock refuses at once (leg.py: one leg at
+a time holds a worktree, a second is refused, never queued). So it is fail-closed where it reads, and
 does not chase every way a leg could hold its box unseen; those are listed below.
 
 WHAT IT READS, a fail-closed allowlist; anything outside it names no leg:

@@ -527,7 +527,7 @@ running the leg again or calling it never started. What the caller decides and r
   is `WARNING: no base fetched` and the leg runs, so pass `--base` where the runner diffs against
   a base), and prints
   `EXECUTION LEG <box>: created|refreshed <worktree> at <sha> ...; observed_sha=<sha>` before
-  the runner starts. One leg at a time holds a worktree; a second waits up to its `--wait`.
+  the runner starts. One leg at a time holds a worktree: a second there is refused, not queued.
   After the run it warns when the runner moved HEAD or left changed or untracked paths
   (`WARNING: <worktree> has N uncommitted path(s) after the run`), which the next leg there
   refuses: clean them, and ask whether the runner wrote what it should only have read (an

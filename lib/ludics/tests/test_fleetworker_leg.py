@@ -23,7 +23,7 @@ from unittest import mock
 # Run by path, the module still clears the caller's GIT_* through the package first (#1437).
 import ludics.tests  # pyright: ignore[reportUnusedImport]
 from ludics import cli
-from ludics.fleetworker import execution, farside, leg, registry, slot
+from ludics.fleetworker import execution, farside, leg, slot
 from ludics.fleetworker.config import load_config
 from ludics.fleetworker.transport import UNREACHABLE, Done
 
@@ -640,8 +640,7 @@ class RecordCheckout(unittest.TestCase):
 class LegSlotWait(unittest.TestCase):
     """A correctness leg's slot --wait defaults to LEG_SLOT_WAIT, not the slot's 600 s (ludics#1620)."""
 
-    def far(self, flags: list[str], record: dict[str, Any] | None = None) -> tuple[list[str], str]:
-        """The wrapper's words, and THE WORKTREE WAIT's bound (the word before the wrapper's count)."""
+    def wrap(self, flags: list[str]) -> list[str]:
         cfg = load_config("/x/issue-wave/scripts/fleet-worker.sh", {"FLEET_LOCAL_BOX": "agent", "FLEET_BOXES": "agent testbox"},
                           host="agent")
         streamed = mock.Mock(return_value=0)
@@ -651,135 +650,15 @@ class LegSlotWait(unittest.TestCase):
 
         with mock.patch.object(leg, "stream", streamed), mock.patch.object(leg, "far_argv", far_argv), \
                 contextlib.redirect_stdout(io.StringIO()):
-            leg.run_leg(cfg, "it", record or standing(state="launching"), flags, ["tools/check.sh"], "testbox", "/h/co",
-                        "/h/wt", "origin", "main", "", "300")
+            leg.run_leg(cfg, "it", standing(state="launching"), flags, ["tools/check.sh"], "testbox", "/h/co", "/h/wt",
+                        "origin", "main", "", "300")
         argv: list[str] = streamed.call_args.args[0]
         at = argv.index("execution")
-        return argv[at : at + int(argv[at - 1])], argv[at - 2]
-
-    def wrap(self, flags: list[str]) -> list[str]:
-        return self.far(flags)[0]
+        return argv[at : at + int(argv[at - 1])]
 
     def test_no_wait_given_waits_an_hour_and_a_given_one_stands(self) -> None:
         self.assertEqual(self.wrap(["--wait-window"]), ["execution", "slot", "--wait", leg.LEG_SLOT_WAIT, "--wait-window"])
         self.assertEqual(self.wrap(["--wait", "60", "--cpu"]), ["execution", "slot", "--wait", "60", "--cpu"])
-
-    def test_the_worktree_wait_is_the_slots_own_bound(self) -> None:
-        # THE WORKTREE WAIT (ludics#1662): the far side waits for a held worktree as long as for a slot.
-        self.assertEqual(self.far(["--wait-window"])[1], leg.LEG_SLOT_WAIT)
-        self.assertEqual(self.far(["--wait", "60", "--cpu"])[1], "60")
-        self.assertEqual(self.far(["--wait", "0"])[1], "0", "--wait 0 refuses a held worktree at once")
-        measured = {**standing(state="launching"), "request": {**standing()["request"], "kind": "measurement"}}
-        # A measurement does not wait: the holder may be a correctness leg waiting out its window.
-        self.assertEqual(self.far(["--deadline", "60"], measured), (["execution", "hold", "--request", "it"], "0"))
-
-
-class WorktreeWait(unittest.TestCase):
-    """THE WORKTREE WAIT (ludics#1662): ``leg_flock <s> <line>`` on a lock another process holds, run
-    as the far side runs it (descriptor 9 opened by the caller's shell). The far side's refusals and
-    rechecks around it, and a second leg waiting out a first, are the shell suite's."""
-
-    root = Path(leg.__file__).resolve().parents[3]
-
-    def setUp(self) -> None:
-        made = tempfile.TemporaryDirectory()
-        self.addCleanup(made.cleanup)
-        self.lock = os.path.join(made.name, "lock")
-        self.holder = open(self.lock, "w")
-        self.addCleanup(self.holder.close)
-        fcntl.flock(self.holder, fcntl.LOCK_EX)
-
-    def script(self) -> str:
-        return f"SKILLS_REPO={shlex.quote(str(self.root))}\n" + leg.WORKTREE + 'exec 9>>"$1"; shift\nleg_flock "$@"\n'
-
-    def start(self, *args: str) -> "subprocess.Popen[str]":
-        waiter = subprocess.Popen(["bash", "-c", self.script(), "x", self.lock, *args], stderr=subprocess.PIPE, text=True)
-        self.addCleanup(lambda: waiter.stderr.close() if waiter.stderr else None)
-        return waiter
-
-    def flock(self, *args: str) -> tuple[int, float, str]:
-        began = time.monotonic()
-        done = subprocess.run(["bash", "-c", self.script(), "x", self.lock, *args], capture_output=True, text=True, check=False)
-        return done.returncode, time.monotonic() - began, done.stderr
-
-    def test_a_lock_held_past_the_bound_is_refused_at_it(self) -> None:
-        # The negative control: the wait is bounded, and past its bound a held worktree refuses as before.
-        rc, took, said = self.flock("2", "waiting")
-        self.assertEqual((rc, said), (3, "waiting\n"))
-        self.assertGreaterEqual(took, 2)
-        self.assertLess(took, 12, "refused near its bound, not long after")
-        self.assertEqual(self.flock()[:1], (3,), "no bound: one try, as farside-close takes it")
-        self.assertEqual(self.flock("0", "waiting")[::2], (3, ""), "--wait 0: one try, and no wait said")
-
-    def test_a_free_lock_is_taken_at_once(self) -> None:
-        fcntl.flock(self.holder, fcntl.LOCK_UN)
-        self.assertEqual(self.flock("5", "waiting")[::2], (0, ""))
-
-    def test_a_lock_freed_within_a_one_second_wait_is_taken_on_release(self) -> None:
-        # The wait wakes on the release, not at a poll: a lock freed in the bound's last interval is taken.
-        waiter = self.start("1", "waiting")
-        assert waiter.stderr is not None
-        self.assertEqual(waiter.stderr.readline(), "waiting\n")  # past the first, contended try
-        time.sleep(0.6)
-        fcntl.flock(self.holder, fcntl.LOCK_UN)
-        self.assertEqual(waiter.wait(timeout=10), 10, "taken after waiting")
-
-    def test_a_waiter_whose_shell_is_gone_gives_up(self) -> None:
-        waiter = self.start("60", "waiting")
-        assert waiter.stderr is not None
-        self.assertEqual(waiter.stderr.readline(), "waiting\n")
-        # Its Python (scripts/py execs it) is the shell's child; the shell is killed under it.
-        kids = subprocess.run(["ps", "-A", "-o", "pid=,ppid="], capture_output=True, text=True, check=True).stdout
-        python = [int(pid) for pid, ppid in (line.split() for line in kids.splitlines()) if int(ppid) == waiter.pid]
-        self.assertEqual(len(python), 1, kids)
-        # Cleanup never signals a saved pid: the lock's release ends a waiter still there.
-        self.addCleanup(fcntl.flock, self.holder, fcntl.LOCK_UN)
-        waiter.kill()
-        waiter.wait()
-        self.assertTrue(Stop.gone(python[0]), "the waiter outlived its shell by five seconds")
-
-
-class Recheck(unittest.TestCase):
-    """THE WORKTREE WAIT's recheck: RECHECK_PY over a listing, and its ``bound`` held to
-    ``registry.bound_commit``, which it restates for a far side that cannot import it."""
-
-    A, B = "a" * 40, "b" * 40
-
-    def check(self, records: object, want: str, request: str = "it") -> tuple[int, str]:
-        done = subprocess.run([sys.executable, "-c", leg.RECHECK_PY, request, want], input=json.dumps(records),
-                              capture_output=True, text=True, check=False)
-        return done.returncode, done.stdout.strip()
-
-    def record(self, state: str = "running", **fields: Any) -> dict[str, Any]:
-        request: dict[str, Any] = {"execution_host": "testbox", "kind": "correctness", "worker": "w", "issue": "o/r#1"}
-        request.update(fields.pop("request", {}))
-        return {"request_id": "it", "state": state, "request": request, **fields}
-
-    def test_bound_reads_as_registry_bound_commit(self) -> None:
-        cases = [self.record(), self.record(request={"requested_revision": self.A}),
-                 self.record(request={"requested_revision": "head-of:b"}, resolved_revision=self.B),
-                 self.record(request={"requested_revision": self.A}, rebound_revision=self.B),
-                 self.record(request={"requested_revision": self.A, "standing": True}, resolved_revision=self.B),
-                 {"request_id": "it", "state": "running", "resolved_revision": self.A},
-                 {"request_id": "it", "state": "running", "rebound_revision": self.A},
-                 self.record(request={"requested_revision": "A" * 40})]
-        for record in cases:
-            with self.subTest(record=record):
-                want = registry.bound_commit(record) or ""
-                self.assertEqual(self.check([record], want), (0, ""))
-                self.assertEqual(self.check([record], "c" * 40)[0], 3)
-
-    def test_a_record_no_longer_dispatched_or_rebound_or_gone_is_refused(self) -> None:
-        for state in leg.DISPATCHED:
-            self.assertEqual(self.check([self.record(state)], ""), (0, ""))
-        for state in ("suspended", "concluded", "reserved"):
-            rc, why = self.check([self.record(state)], "")
-            self.assertEqual(rc, 3)
-            self.assertIn(f"its record is {state}, no longer dispatched", why)
-        rebound = self.record(request={"requested_revision": self.A}, rebound_revision=self.B)
-        self.assertEqual(self.check([rebound], self.A), (3, f"its record is now bound to {self.B}, not {self.A}"))
-        self.assertEqual(self.check([self.record()], "", request="other"), (3, "its record is gone from the registry"))
-        self.assertEqual(self.check({"not": "a list"}, "")[0], 2)
 
 
 class BackendPin(unittest.TestCase):
@@ -1452,11 +1331,11 @@ HINT = ": a ~ expanded by the caller's shell? spell far-side paths absolutely, o
 
 def leg_args(co: str, wt: str, *, remote: str = "origin", rev: str = "main", want: str = "", pname: str = "",
              request: str = "req", fetch_timeout: str = "5", token: str = "t0k", fname: str = "", no_config: str = "0",
-             min_free: str = "0", base: str = "", lock_wait: str = "0", wrap: tuple[str, ...] = (), nest: tuple[str, ...] = (),
+             min_free: str = "0", base: str = "", wrap: tuple[str, ...] = (), nest: tuple[str, ...] = (),
              runner: tuple[str, ...] = ("true",)) -> list[str]:
     """The far side's positional arguments, in ``leg.LEG``'s order (the list ``run_leg`` sends), with
     a test's defaults: the next argument it takes is added here, not in every test that runs it."""
-    return [co, wt, remote, rev, want, pname, request, fetch_timeout, token, fname, no_config, min_free, base, lock_wait,
+    return [co, wt, remote, rev, want, pname, request, fetch_timeout, token, fname, no_config, min_free, base,
             str(len(wrap)), *wrap, str(len(nest)), *nest, *runner]
 
 
