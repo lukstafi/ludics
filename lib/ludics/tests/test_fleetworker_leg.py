@@ -22,7 +22,7 @@ from unittest import mock
 
 # Run by path, the module still clears the caller's GIT_* through the package first (#1437).
 import ludics.tests  # pyright: ignore[reportUnusedImport]
-from ludics import cli
+from ludics import cli, grammar
 from ludics.fleetworker import execution, farside, leg, slot
 from ludics.fleetworker.config import load_config
 from ludics.fleetworker.transport import UNREACHABLE, Done
@@ -813,8 +813,89 @@ class BackendPin(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertEqual(why, ".github/fleet-leg line 2 is not one the fleet reads (slot-plan q): pin-flag <option>,"
                               " pin-env <NAME>, one slot-plan <path in the worktree>, one run-report <path in the worktree>,"
-                              " one owed-record <path in the worktree>, one fail-lines <shell command>, one min-free-gib <GiB>, a # comment"
-                              " or a blank line")
+                              " one owed-record <path in the worktree>, one fail-lines <shell command>, one min-free-gib <GiB>,"
+                              " requires-grammar <N> as the first of them (this reader reads grammar 1), a # comment or a blank line")
+
+
+class GrammarFloor(unittest.TestCase):
+    """THE GRAMMAR FLOOR (grammar.py, ludics#936) in .github/fleet-leg: a file requiring a grammar
+    above the sending checkout's is refused on that floor, never on a line the reader cannot read."""
+
+    bash = shutil.which("bash") or "/bin/bash"
+    # A reader one version on, for which min-free-gib is grammar 2's directive: the shape of the
+    # next directive's PR, rendered over this checkout's PIN as grammar.py's tables would render it.
+    NEXT = "FLEET_LEG_GRAMMAR=2 FLEET_LEG_SINCE='min-free-gib=2'\n"
+
+    def pin(self, text: str, gpu: str = "0", reader: str = "") -> tuple[int, str]:
+        done = subprocess.run([self.bash, "-c", leg.PIN + reader + 'backend_pin "$@"', "x", text, gpu, "tools/t.sh"],
+                              capture_output=True, text=True)
+        return done.returncode, done.stdout
+
+    def test_the_pin_renders_this_checkouts_version_and_table(self) -> None:
+        self.assertEqual(grammar.VERSION, 1)
+        self.assertTrue(leg.PIN.startswith(f"FLEET_LEG_GRAMMAR={grammar.VERSION} FLEET_LEG_SINCE=''\n"), leg.PIN[:80])
+
+    def test_an_older_reader_refuses_a_new_directive_on_the_floor(self) -> None:
+        for text in ["requires-grammar 2\nstop-grace 30\n", "# c\n\nrequires-grammar 999\nstop-grace 30\npin-flag --x\n"]:
+            for gpu in ["0", "1"]:
+                with self.subTest(text=text, gpu=gpu):
+                    rc, why = self.pin(text, gpu)
+                    self.assertEqual(rc, 1)
+                    self.assertRegex(why, r"^\.github/fleet-leg requires grammar (2|999) \(line [13]\), and the skills checkout"
+                                          r" that sent this leg or run reads fleet-leg grammar 1: refresh it \(fleet-worker\.sh refresh")
+                    self.assertNotIn("stop-grace", why)
+
+    def test_a_met_floor_reads_the_file_as_before(self) -> None:
+        self.assertEqual(self.pin("requires-grammar 1\npin-flag --x\nmin-free-gib 30\n", "1"),
+                         (1, self.pin("pin-flag --x\nmin-free-gib 30\n", "1")[1]))
+        done = subprocess.run([self.bash, "-c", leg.PIN + 'pin_grammar "$1" && printf "[%s][%s]" "$pin_owed" "$pin_floor"',
+                               "x", "# c\nrequires-grammar 1\nowed-record tools/o.sh\nmin-free-gib 30\n"],
+                              capture_output=True, text=True)
+        self.assertEqual((done.returncode, done.stdout), (0, "[tools/o.sh][30]"))
+        # A met floor is no licence: a line this reader cannot read still refuses, as without one.
+        rc, why = self.pin("requires-grammar 1\nstop-grace 30\n")
+        self.assertEqual(rc, 1)
+        self.assertTrue(why.startswith(".github/fleet-leg line 2 is not one the fleet reads (stop-grace 30)"), why)
+
+    def test_a_newer_reader_accepts_its_directive_under_the_floor_and_asks_for_it_without(self) -> None:
+        self.assertEqual(self.pin("requires-grammar 2\nmin-free-gib 30\n", reader=self.NEXT), (0, ""))
+        for text in ["min-free-gib 30\n", "requires-grammar 1\nmin-free-gib 30\n"]:
+            with self.subTest(text=text):
+                rc, why = self.pin(text, reader=self.NEXT)
+                self.assertEqual(rc, 1)
+                self.assertIn("uses min-free-gib, which fleet-leg grammar 2 introduced, but the file requires grammar 1:"
+                              " open it with requires-grammar 2", why)
+        rc, why = self.pin("requires-grammar 3\nmin-free-gib 30\n", reader=self.NEXT)
+        self.assertEqual(rc, 1)
+        self.assertIn("reads fleet-leg grammar 2: refresh it", why)
+
+    def refresh_grammar(self, repo: str) -> str:
+        start = farside.REFRESH.index("grammar=unversioned")
+        script = 'repo="$1"\n' + farside.REFRESH[start:farside.REFRESH.index('\nif [ "$before"', start)] + '\nprintf %s "$grammar"'
+        return subprocess.run([self.bash, "-c", script, "x", repo], capture_output=True, text=True, check=True).stdout
+
+    def test_refresh_reports_the_boxs_own_version(self) -> None:
+        here = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(grammar.__file__))))
+        self.assertEqual(self.refresh_grammar(here), str(grammar.VERSION))
+        with tempfile.TemporaryDirectory(prefix="ludics-grammar.") as tmp:
+            self.assertEqual(self.refresh_grammar(tmp), "unversioned")
+            os.makedirs(os.path.join(tmp, "lib", "ludics"))
+            for body in ["", "VERSION = 01\n", "VERSION = x\n", "VERSION = 1\nVERSION = 2\n"]:
+                with self.subTest(body=body):
+                    with open(os.path.join(tmp, "lib", "ludics", "grammar.py"), "w", encoding="utf-8") as handle:
+                        handle.write(body)
+                    self.assertEqual(self.refresh_grammar(tmp), "unavailable")
+
+    def test_a_malformed_late_or_repeated_floor_is_refused(self) -> None:
+        for text in ["requires-grammar", "requires-grammar 0", "requires-grammar 01", "requires-grammar -1",
+                     "requires-grammar +1", "requires-grammar 1000", "requires-grammar 99999999999999999999",
+                     "requires-grammar x", "requires-grammar 1 2", "requires-grammar 1 # c",
+                     "requires-grammar 1\nrequires-grammar 1", "pin-flag --x\nrequires-grammar 1",
+                     "pin-flag --x\nrequires-grammar 99"]:
+            with self.subTest(text=text):
+                rc, why = self.pin(text)
+                self.assertEqual(rc, 1)
+                self.assertRegex(why, r"^\.github/fleet-leg line [12] is not a grammar floor the fleet reads \(requires-grammar")
 
 
 RUNS_SCRIPT = leg.LEG.split("<<'FLEET_LEG_RUNS'", 1)[1].split("\n", 1)[1].split("\nFLEET_LEG_RUNS\n", 1)[0]

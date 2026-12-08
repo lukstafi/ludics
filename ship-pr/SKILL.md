@@ -929,7 +929,9 @@ statuses, and where each attempt's logs are kept (`log_dir` in its receipt). Wha
   has its reader. A reader older than `trigger always` refuses the config with exit 2 on a merge
   whose two sides both changed something, but reads no config on one where a side changed
   nothing, so it lands that merge UNBUILT (#936). A reader that has `trigger always` but not
-  `lease fleet` reads the config on every merge and refuses the unknown line with exit 2. `trigger always` makes the build the repository's merge gate; such a repository
+  `lease fleet` reads the config on every merge and refuses the unknown line with exit 2. A config
+  using a directive added after grammar 1 opens with `requires-grammar <N>`. A reader below N then
+  refuses on that floor, naming the refresh (`lib/ludics/grammar.py`, #936). `trigger always` makes the build the repository's merge gate; such a repository
   may move to a schedule the `pull_request` jobs that command covers, and keeps per PR the jobs it
   does not (another platform, a clean-room install). `lease fleet` goes only alongside `trigger
   always`. Before enabling it (it serializes the final checks and merge calls across boxes; `merge.py`'s MERGE LEASE), drain any

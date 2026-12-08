@@ -5614,7 +5614,12 @@ git -C "$lsrc" checkout -q -b pinned claude/topic && mkdir -p "$lsrc/.github" &&
   git -C "$lsrc" checkout -q -b badpin claude/topic && mkdir -p "$lsrc/.github" && printf 'pin-flagg --expect-backend\n' > "$lsrc/.github/fleet-leg" &&
   git -C "$lsrc" add .github && git -C "$lsrc" commit -q -m badpin &&
   git -C "$lsrc" checkout -q -b nulpin claude/topic && mkdir -p "$lsrc/.github" && printf '\000\n' > "$lsrc/.github/fleet-leg" &&
-  git -C "$lsrc" add .github && git -C "$lsrc" commit -q -m nulpin && git -C "$lsrc" push -q "$lremote" pinned badpin nulpin &&
+  git -C "$lsrc" add .github && git -C "$lsrc" commit -q -m nulpin &&
+  git -C "$lsrc" checkout -q -b floorpin claude/topic && printf '# a later grammar\nrequires-grammar 99\nstop-grace 30\n' > "$lsrc/.github/fleet-leg" &&
+  git -C "$lsrc" add .github && git -C "$lsrc" commit -q -m floorpin &&
+  git -C "$lsrc" checkout -q -b floorok claude/topic && printf 'requires-grammar 1\npin-flag --expect-backend\n' > "$lsrc/.github/fleet-leg" &&
+  git -C "$lsrc" add .github && git -C "$lsrc" commit -q -m floorok &&
+  git -C "$lsrc" push -q "$lremote" pinned badpin nulpin floorpin floorok &&
   git -C "$lsrc" checkout -q main || ko "could not build the pin fixture (setup)"
 n=$(marks); was=$(git -C "$lwt" rev-parse HEAD)
 expect "a GPU leg whose runner pins no backend is refused, naming the pins the repository asks for" 1 \
@@ -5631,6 +5636,15 @@ expect "a .github/fleet-leg line the leg cannot read refuses even a --cpu leg" 1
   leg --request leg-a --rev badpin --checkout "$lco" --worktree "$lwt" --cpu -- tools/check.sh
 expect "...and so does one holding a NUL byte, which a shell variable would drop" 1 "EXECUTION LEG REFUSED testbox: .github/fleet-leg at [0-9a-f]* holds NUL bytes, which the fleet does not read; nothing ran$" -- \
   leg --request leg-a --rev nulpin --checkout "$lco" --worktree "$lwt" -- tools/check.sh
+# ludics#936, THE GRAMMAR FLOOR: a file requiring a later grammar is refused on that floor, naming
+# both versions and the refresh, never on the directive this caller cannot read; a met floor runs.
+n=$(marks); was=$(git -C "$lwt" rev-parse HEAD)
+expect "a .github/fleet-leg requiring a later grammar is refused on its floor, even a --cpu leg" 1 \
+  "EXECUTION LEG REFUSED testbox: .github/fleet-leg requires grammar 99 (line 2), and the skills checkout that sent this leg or run reads fleet-leg grammar 1: refresh it (fleet-worker.sh refresh <its box>; .* (.github/fleet-leg at [0-9a-f]*); nothing ran$" -- \
+  leg --request leg-a --rev floorpin --checkout "$lco" --worktree "$lwt" --cpu -- tools/check.sh
+[ "$(marks)" = "$n" ] && [ "$(git -C "$lwt" rev-parse HEAD)" = "$was" ] && ok "...the worktree not moved, the runner not run" || ko "the floored leg moved the worktree or ran"
+expect "...and a floor this caller meets reads the file as before" 0 "runner argv: \\[--expect-backend\\] \\[cc\\]" -- \
+  leg --request leg-a --rev floorok --checkout "$lco" --worktree "$lwt" -- tools/check.sh --expect-backend cc
 # ludics#864: the forms the pin gate refused in wave-20261102, each now passing or refused naming
 # the form that passes. A shell composite carries its pin as a leading env pin, never inside -c.
 expect "a GPU leg whose runner is a bash -c composite is refused, naming the leading env pin and --file" 1 \
@@ -6754,7 +6768,7 @@ rreq() { # <id> [execution host] -> a reservation payload, on `other` unless nam
 }
 FWR=(env FLEET_BOXES="testbox other" SHIM_SSH_LOCAL=other "$FW")
 cur=$(git -C "$repo" rev-parse HEAD)
-expect "a current checkout reports already current" 0 "^REFRESH OK testbox skills=${cur:0:9} (already current)$" -- "$FW" refresh testbox
+expect "a current checkout reports already current" 0 "^REFRESH OK testbox skills=${cur:0:9} grammar=[0-9a-z]* (already current)$" -- "$FW" refresh testbox
 printf '__pycache__\n*.tmp\n' > "$TMP/refresh-excludes"
 git -C "$repo" config core.excludesFile "$TMP/refresh-excludes"
 cache="$repo/__pycache__"; nested_cache="$repo/ship-pr/__pycache__"
@@ -6787,7 +6801,7 @@ expect "refresh still refuses an ignored file outside a bytecode cache" 1 "1 loc
 [ -f "$repo/note.tmp" ] && ok "...leaving the ignored file" || ko "refresh removed the ignored file"
 rm "$repo/note.tmp"
 upstream stale-1
-expect "a stale checkout is fast-forwarded, and says from where" 0 "^REFRESH OK testbox skills=[0-9a-f]* (fast-forwarded from ${cur:0:9})$" -- "$FW" refresh testbox
+expect "a stale checkout is fast-forwarded, and says from where" 0 "^REFRESH OK testbox skills=[0-9a-f]* grammar=[0-9a-z]* (fast-forwarded from ${cur:0:9})$" -- "$FW" refresh testbox
 [ "$(git -C "$repo" rev-parse HEAD)" = "$(git -C "$TMP/refresh-up" rev-parse HEAD)" ] && ok "...to origin/main" || ko "refresh did not bring the checkout to origin/main"
 upstream stale-2; cur=$(git -C "$repo" rev-parse HEAD)
 echo local-fix >> "$repo/issue-wave/SKILL.md"
@@ -6807,7 +6821,7 @@ hold_checkout_lock() { # <seconds>: a live holder of the checkout's lock, as tak
 }
 upstream stale-lock; cur=$(git -C "$repo" rev-parse HEAD)
 hold_checkout_lock 3
-expect "a refresh waits out a holder that finishes, then checks the checkout itself" 0 "^REFRESH OK testbox skills=[0-9a-f]* (fast-forwarded from ${cur:0:9})$" -- \
+expect "a refresh waits out a holder that finishes, then checks the checkout itself" 0 "^REFRESH OK testbox skills=[0-9a-f]* grammar=[0-9a-z]* (fast-forwarded from ${cur:0:9})$" -- \
   env ISSUE_WAVE_STATE="$TMP/sweep-state" FLEET_REFRESH_TIMEOUT=15 "$FW" refresh testbox
 wait "$lockholder" 2>/dev/null
 hold_checkout_lock 60
@@ -6836,14 +6850,14 @@ mkdir "$cache"; touch "$cache/run.pyc"
 [ "$rc" -eq 0 ] && jq -e '.state == "launching"' "$TMP/rf-a.out" >/dev/null && ok "a cross-box execution run dispatches, with only the record on stdout" || ko "cross-box run: rc=$rc $(cat "$TMP/rf-a.out" "$TMP/rf-a.err")"
 grep -qxF "REMOVED $(printf '%q' "$cache") (ignored bytecode cache)" "$TMP/rf-a.err" && [ ! -e "$cache" ] \
   && ok "...and reports the removed cache on stderr" || ko "cross-box run did not remove the cache: $(cat "$TMP/rf-a.err")"
-grep -q "^REFRESH OK other skills=[0-9a-f]* (fast-forwarded from ${cur:0:9})$" "$TMP/rf-a.err" && ok "...and fast-forwards the execution host's skills checkout, reported on stderr" || ko "cross-box run did not refresh: $(cat "$TMP/rf-a.err")"
+grep -q "^REFRESH OK other skills=[0-9a-f]* grammar=[0-9a-z]* (fast-forwarded from ${cur:0:9})$" "$TMP/rf-a.err" && ok "...and fast-forwards the execution host's skills checkout, reported on stderr" || ko "cross-box run did not refresh: $(cat "$TMP/rf-a.err")"
 if [ -d "$cache" ]; then rm "$cache/run.pyc"; rmdir "$cache"; fi
 git -C "$repo" config --unset core.excludesFile
 fixture_done rf-a
 expect "a refused dispatch never touches the execution host" 1 "already dispatched" -- "${FWR[@]}" execution run "$(rreq rf-a)"
 grep -q REFRESH <<<"$out" && ko "a refused run refreshed the box: $out" || ok "...(no refresh line)"
 upstream stale-4; cur=$(git -C "$repo" rev-parse HEAD)
-expect "a run on the anchor and local box refreshes it too (no launch need have preflighted it)" 0 "REFRESH OK testbox skills=[0-9a-f]* (fast-forwarded from ${cur:0:9})" -- "${FWR[@]}" execution run "$(rreq rf-b testbox)"
+expect "a run on the anchor and local box refreshes it too (no launch need have preflighted it)" 0 "REFRESH OK testbox skills=[0-9a-f]* grammar=[0-9a-z]* (fast-forwarded from ${cur:0:9})" -- "${FWR[@]}" execution run "$(rreq rf-b testbox)"
 upstream stale-4b; cur=$(git -C "$repo" rev-parse HEAD)
 fixture_done rf-b
 echo local-fix >> "$repo/issue-wave/SKILL.md"
@@ -6858,7 +6872,7 @@ git -C "$repo" checkout -q -- issue-wave/SKILL.md; fixture_done rf-c
 # The reserve + dispatch pair refreshes at the dispatch, which is where the box is about to be used.
 "${FWR[@]}" execution reserve "$(rreq rf-d)" 2>&1 | grep -q REFRESH && ko "a bare reserve refreshed the box" || ok "a bare reserve does not refresh"
 jq -n '{request_id:"rf-d", evidence:"fixture dispatch"}' > "$TMP/refresh-rf-d-dispatch.json"
-expect "...its dispatch does" 0 "REFRESH OK other skills=[0-9a-f]* (fast-forwarded from ${cur:0:9})" -- "${FWR[@]}" execution dispatch "$TMP/refresh-rf-d-dispatch.json"
+expect "...its dispatch does" 0 "REFRESH OK other skills=[0-9a-f]* grammar=[0-9a-z]* (fast-forwarded from ${cur:0:9})" -- "${FWR[@]}" execution dispatch "$TMP/refresh-rf-d-dispatch.json"
 fixture_done rf-d
 # The refresh runs after the registry's lock is released: a fetch that hangs on the execution host
 # must not keep other coordinator mutations out. While it hangs, a mutation with no lock wait at

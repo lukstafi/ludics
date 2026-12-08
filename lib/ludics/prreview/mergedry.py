@@ -47,12 +47,14 @@ from ludics.prreview.drift import Drift
 from ludics.prreview.gate import load_gate_config
 from ludics.prreview.mergebuild import (
     CONFIG_FILE,
+    AboveGrammar,
     BuildConfig,
     build_reason,
     clone_of,
     comment_candidates,
     dry_build,
     first_line,
+    floor_refusal,
     parse_config,
     read_config,
     run_git,
@@ -195,7 +197,10 @@ def run(session: GhSession, args: list[str]) -> int:
                 text = handle.read()
         except OSError as exc:
             die(f"merge-build: --config {config_file} could not be read ({exc.strerror}).")
-        config = parse_config(text, config_file)
+        parsed = parse_config(text, config_file)
+        if isinstance(parsed, AboveGrammar):
+            die(f"merge-build: {floor_refusal(parsed, config_file)}")
+        config = parsed
         if config is None:
             die(f"merge-build: {config_file} is not a merge-build config (above).")
         source = config_file

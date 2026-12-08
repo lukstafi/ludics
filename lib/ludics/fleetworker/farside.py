@@ -1236,8 +1236,15 @@ if [ -n "$refuse" ]; then
   printf '%s\n' "REFRESH FAILED $BOX: ${refuse#; } -- never reset; repair it by hand, then run fleet-worker.sh preflight $BOX"
   exit 1
 fi
-if [ "$before" = "$head" ]; then echo "REFRESH OK $BOX skills=$(echo "$head" | cut -c1-9) (already current)"
-else echo "REFRESH OK $BOX skills=$(echo "$head" | cut -c1-9) (fast-forwarded from $(echo "$before" | cut -c1-9))"; fi
+# THE GRAMMAR FLOOR (grammar.py, ludics#936): the config grammar this checkout reads, from its own
+# file -- unversioned without one (a checkout from before the floor), unavailable when it names none.
+grammar=unversioned
+if [ -e "$repo/lib/ludics/grammar.py" ]; then
+  grammar=$(sed -n 's/^VERSION = \([1-9][0-9]*\)$/\1/p' "$repo/lib/ludics/grammar.py" 2>/dev/null)
+  case "$grammar" in ''|*[!0-9]*) grammar=unavailable ;; esac
+fi
+if [ "$before" = "$head" ]; then echo "REFRESH OK $BOX skills=$(echo "$head" | cut -c1-9) grammar=$grammar (already current)"
+else echo "REFRESH OK $BOX skills=$(echo "$head" | cut -c1-9) grammar=$grammar (fast-forwarded from $(echo "$before" | cut -c1-9))"; fi
 """
 
 

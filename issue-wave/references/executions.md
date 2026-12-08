@@ -584,6 +584,12 @@ running the leg again or calling it never started. What the caller decides and r
   below; any other line refuses the leg, and a caller whose skills checkout predates a directive
   refuses it too, so a project adds one once its callers have it. Each hook's contract is in
   `leg.py`'s header, under the name given here.
+  - **The grammar floor** (`lib/ludics/grammar.py`, #936; `.github/ship-pr-merge-build` shares
+    it). Each checkout reads one grammar version, and `fleet-worker.sh refresh <box>` prints it
+    (`grammar=<n>`). A directive added after grammar 1 states the version that introduced it. A
+    file using one opens with `requires-grammar <N>`, and an older caller refuses on that floor,
+    naming both versions and the refresh, not on the line. Unknown lines are never skipped: a
+    dropped directive would change what runs. The floor works once every box reports grammar 1.
   - `slot-plan <path>` (THE SLOT PLAN): lets a correctness leg that declares neither `--cpu` nor
     `--gpu` take its slot `--cpu` when the project can tell its runs hold no GPU.
   - `run-report <path>` (THE RUN REPORT): after each run that started, the leg prints the
