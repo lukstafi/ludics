@@ -148,6 +148,9 @@ class Register(unittest.TestCase):
             ("````flake-signature\nx\n````\n", "is not the opener"),
             ("~~~flake-signature\nx\n~~~\n", "is not the opener"),
             ("```flake-signature extra\nx\n```\n", "is not the opener"),
+            # A second opener left inside an open block, indented or not, is no ERE.
+            ("```flake-signature\nx\n  ```flake-signature\n```\n", "is fence-like, not an ERE"),
+            ("```flake-signature\nx\n~~~\n```\n", "is fence-like, not an ERE"),
         ]:
             with self.subTest(body=body):
                 patterns, reason = advisoryreds.parse_register(body)
@@ -176,23 +179,37 @@ class Register(unittest.TestCase):
         self.assertEqual(advisoryreds.parse_register("see `flake-signature` blocks"), ([], advisoryreds.NO_BLOCK))
 
     def test_eres_grep_refuses_or_that_match_everything(self) -> None:
-        self.assertIn("matches an empty line", advisoryreds.refuse_patterns(["fine", "x*"]))
-        self.assertIn("refuses", advisoryreds.refuse_patterns(["a{1"]))
+        self.assertIn("matches an empty line", advisoryreds.refuse_patterns(["fine", "x*"]) or "")
+        self.assertIn("refuses", advisoryreds.refuse_patterns(["(unclosed"]) or "")
         self.assertEqual(advisoryreds.refuse_patterns(["tee: timeout", "^FAIL: case"]), "")
 
 
 class FailingLine(unittest.TestCase):
     def test_first_line_opening_with_a_failure_word(self) -> None:
         lines = advisoryreds.strip_log(WEEKLY_LOG)
-        self.assertEqual(advisoryreds.first_failing_line(lines), "FAIL: capturing the suite's output failed (tee: timeout)")
+        first = "first failing line"
+        self.assertEqual(advisoryreds.first_failing_line(lines), (first, "FAIL: capturing the suite's output failed (tee: timeout)"))
         self.assertEqual(advisoryreds.first_failing_line(advisoryreds.strip_log(CANCELLED_LOG)),
-                         "##[error]The operation was canceled.")
+                         (first, "##[error]The operation was canceled."))
+
+    def test_the_runner_exit_gives_way_to_the_last_output_before_it(self) -> None:
+        last = "last output before the step's exit"
+        for said in ["pr-review-api-contract.sh: 1 belief(s) the fixtures encode no longer hold on o/r — see MOVED above",
+                     "pr-review-api-contract.sh: the API refused the read (the token or the workflow's permissions,"
+                     " not a moved belief): gh api x -> HTTP 403"]:
+            log = "\n".join(["MOVED a belief", "      filter: .x", said, "",
+                             "##[error]Process completed with exit code 1.", "##[group]Post job cleanup"])
+            with self.subTest(said=said):
+                self.assertEqual(advisoryreds.first_failing_line(advisoryreds.strip_log(log)), (last, said))
+        # A word that opens a line before the runner's exit still wins.
+        self.assertEqual(advisoryreds.first_failing_line(["FAIL: x", "y", "##[error]Process completed with exit code 1."]),
+                         ("first failing line", "FAIL: x"))
 
     def test_only_an_opening_word_counts(self) -> None:
         for line in ["the FAIL: is quoted", "FAILURES were none", "ERRORS: 0", "nothing ok"]:
             self.assertIsNone(advisoryreds.first_failing_line([line]), line)
         for line in ["FAILED golden_x", "ERROR: test_x (m.C)", "not ok 3 - y", "FAIL"]:
-            self.assertEqual(advisoryreds.first_failing_line(["fine", line]), line)
+            self.assertEqual(advisoryreds.first_failing_line(["fine", line]), ("first failing line", line))
 
 
 class Report(unittest.TestCase):
@@ -221,7 +238,8 @@ class Report(unittest.TestCase):
         # Only off-push events are asked for, on the branch, newest completed.
         asked = [c for c in gh.calls if "/runs?branch=" in " ".join(c)]
         self.assertEqual(len(asked), 6)
-        self.assertTrue(all("status=completed&per_page=1" in " ".join(c) for c in asked))
+        self.assertTrue(all("status=completed&per_page=" in " ".join(c) for c in asked))
+        self.assertTrue(all("per_page=1" in " ".join(c) for c in asked if "event=schedule" in " ".join(c)))
         self.assertFalse(any("event=push" in " ".join(c) for c in gh.calls))
 
     def test_one_log_read_per_red_job_however_many_signatures(self) -> None:
@@ -362,6 +380,66 @@ class Report(unittest.TestCase):
         self.assertEqual(rc, 3)
         self.assertIn("not posted: its comments could not be read", out)
         self.assertEqual(gh.posts, [])
+
+    def test_every_dispatch_at_the_newest_ones_commit_is_judged(self) -> None:
+        gh = Gh()
+        older = "fedcba9876543210fedcba9876543210fedcba98"
+        gh.runs[("12", "workflow_dispatch")] = "\n".join([
+            run_row(303, "success", "2026-12-08T10:00:00Z", "workflow_dispatch"),
+            run_row(302, "failure", "2026-12-08T09:00:00Z", "workflow_dispatch"),
+            run_row(301, "failure", "2026-12-07T09:00:00Z", "workflow_dispatch").replace(SHA, older),
+        ])
+        gh.jobs["302"] = job(3021, "test-pr-review-watch.sh (windows)", "failure")
+        gh.logs["3021"] = proc.Completed(0, "2026-12-08T09:01:00Z FAIL: watch ends\n", "")
+        rc, out, _err = advisory(gh, "o/r", "main")
+        self.assertEqual(rc, 1)
+        self.assertIn("GREEN .github/workflows/windows-git-bash.yml run 303", out)
+        self.assertIn("RED .github/workflows/windows-git-bash.yml run 302 attempt 1 (workflow_dispatch", out)
+        self.assertIn("  first failing line: 'FAIL: watch ends'", out)
+        self.assertEqual(gh.reads("actions/runs/302/attempts/1/jobs?"), 1)
+        self.assertEqual(gh.reads("actions/jobs/3021/logs"), 1)
+        self.assertNotIn("run 301", out)  # an older commit's dispatch is not read
+        self.assertEqual(gh.reads("actions/runs/301/"), 0)
+        asked = [" ".join(c) for c in gh.calls if "event=workflow_dispatch" in " ".join(c)]
+        self.assertTrue(asked and all("per_page=20" in c for c in asked))
+
+    def test_a_second_opener_inside_a_block_refuses_the_issue_and_posts_nothing(self) -> None:
+        gh = Gh()
+        gh.issues = issue(479, "```flake-signature\ntee: timeout\n  ```flake-signature\n```\n")
+        rc, out, _err = advisory(gh, "o/r", "main", "--post")
+        self.assertEqual(rc, 1)
+        self.assertIn("SIGNATURE REFUSED #479: line 3 of the ```flake-signature block is fence-like", out)
+        self.assertEqual(gh.posts, [])
+
+    def test_grep_giving_no_answer_is_unread_never_unmatched_or_refused(self) -> None:
+        real = proc.run_tool
+
+        def failing_grep(when: str, rc: int):
+            def run(name: str, args: Sequence[str], **kw: object) -> proc.Completed:
+                if name == "grep" and args[0] == when and "case test_runner_reaps" in args:
+                    return proc.Completed(rc, "", "")
+                return real(name, args, **kw)  # pyright: ignore[reportArgumentType]
+            return run
+
+        for rc in (127, -9):
+            with self.subTest(stage="register", rc=rc), mock.patch.object(advisoryreds.proc, "run_tool", failing_grep("-Eq", rc)):
+                gh = Gh()
+                code, out, _err = advisory(gh, "o/r", "main", "--post")
+                self.assertEqual(code, 3, out)
+                self.assertIn("UNREAD the signature register (grep did not answer on #479's EREs)", out)
+                self.assertNotIn("SIGNATURE REFUSED", out)
+                self.assertNotIn("UNMATCHED", out)
+                self.assertEqual(gh.posts, [])
+            with self.subTest(stage="match", rc=rc), mock.patch.object(advisoryreds.proc, "run_tool", failing_grep("-E", rc)):
+                gh = Gh()
+                gh.issues = issue(479, block("case test_runner_reaps")) + "\n" + issue(480, block("tee: timeout"))
+                code, out, _err = advisory(gh, "o/r", "main", "--post")
+                self.assertEqual(code, 3, out)
+                self.assertIn("  UNREAD: grep did not answer on 1 of 2 EREs; the match is incomplete", out)
+                # The confirmed sighting still posts; the cancelled job, which matched nothing
+                # grep answered, is not called new.
+                self.assertEqual([n for n, _b in gh.posts], ["480"])
+                self.assertNotIn("UNMATCHED", out)
 
     def test_usage(self) -> None:
         for args in [(), ("o/r",), ("junk", "main"), ("o/r", "-x"), ("o/r", "main", "--post", "--post"),

@@ -13,9 +13,12 @@ references/integration-loop.md), so a red is named the day it lands and a known 
 its issue by the run that sees it.
 
 WHAT IT READS, a fail-closed allowlist. (1) The repository's ``active`` workflows. (2) For each, its
-newest ``completed`` run on ``<branch>`` of event ``schedule``, and apart from it its newest of
-event ``workflow_dispatch`` (one read each): the runs ``base`` does not fold. Each is judged on its
-own, so a dispatch that ran one suite green cannot hide the nightly's red in another. Another
+newest ``completed`` run on ``<branch>`` of event ``schedule``, and apart from it, of its newest
+twenty completed ``workflow_dispatch`` runs there, every one at the newest one's commit (one read
+each): the runs ``base`` does not fold. Each run is judged on its own, so a dispatch that ran one
+suite green (``windows-git-bash.yml`` takes a ``suite`` input) hides neither the nightly's red nor
+another dispatch's red at that commit. A dispatch at an older commit, or past those twenty, is not
+read. Another
 event (``push``, ``pull_request``, ``workflow_run``), another branch, a run still in flight and an
 earlier run are not read; a workflow with no such run adds nothing. (3) For a run whose conclusion
 is not ``success``, ``skipped`` or ``neutral``: the jobs of the attempt the run read named (the
@@ -31,8 +34,11 @@ THE FAILING LINE. A log line is read with its runner timestamp (``2026-12-08T03:
 off and terminal controls removed (rerun.py's JOB-LOG SANITIZER BOUNDARY). The first failing line is
 the first that OPENS with ``FAIL``, ``FAILED`` or ``ERROR`` as a word (this repository's suites'
 ``FAIL:``, unittest's ``FAIL:``/``ERROR:``), ``not ok`` (TAP) or ``##[error]`` (GitHub's own
-annotation, which is where a step's exit or a cancel shows). A line that only contains one of them
-is not read; a log with no such line says so.
+annotation, which is where a step's exit or a cancel shows). When that line is the runner's own
+``##[error]Process completed with exit code <n>.``, the step printed no such word, so the last
+output line before it (not blank, not a ``##[`` runner line) is reported instead, named as that:
+a script's own last diagnostic (``pr-review-api-contract.sh``'s count of MOVED beliefs, or its
+refused read). A line that only contains one of the words is not read; a log with none says so.
 
 THE SIGNATURE REGISTER, a fail-closed allowlist. An OPEN issue (not a pull request) of the
 repository registers signatures in its BODY -- never a comment -- with one fenced form:
@@ -47,8 +53,8 @@ between is one ERE, matched by ``grep -E`` (as the advisory list is, ere.py) aga
 lines read as above. An issue registers nothing, and is reported as ``SIGNATURE REFUSED``, when:
 its author's association is not ``OWNER``, ``MEMBER`` or ``COLLABORATOR`` (anyone may open an issue
 on a public repository; only those may edit its body); a block is not closed, is empty or holds a
-blank line; a fence-like line (opening with three or more backticks or tildes, any indent) names
-``flake-signature`` but is not the opener; grep refuses an ERE; or an ERE matches an empty line,
+blank line or a fence-like line (opening with three or more backticks or tildes, any indent); a
+fence-like line outside a block names ``flake-signature`` but is not the opener; grep refuses an ERE; or an ERE matches an empty line,
 which would match every log. Not read: a closed issue, a comment, any prose, an inline
 ``flake-signature`` mention, and what another fence holds -- any other fence-like line opens one,
 running to the next line of only its character at least as long (or the body's end), so an
@@ -65,7 +71,10 @@ first line is that marker, so a sighting is posted once per job attempt however 
 quote of the marker elsewhere does not count). Two calls racing on one issue can both post: one
 integration loop runs per repository. Without ``--post`` nothing is written and the line says what
 would be. A red job no signature matches is ``UNMATCHED``: new, an owner to find. A job whose log
-could not be read is ``UNREAD`` (exit 3), never ``UNMATCHED``: no signature was asked of it.
+could not be read is ``UNREAD`` (exit 3), never ``UNMATCHED``: no signature was asked of it. So is
+one where grep gave no answer (a status other than 0 or 1: missing, killed) for an ERE: the sightings
+that did match still post. grep giving no answer while the register's EREs are checked leaves the
+register unread, never an issue refused.
 
 OUTPUT: ``GREEN`` or ``RED`` per run read; per red job a ``RED`` line, its first failing line, its
 ``SIGHTING`` or ``UNMATCHED`` lines; ``UNREAD`` for a read that failed and ``SIGNATURE REFUSED`` per
@@ -96,6 +105,8 @@ OPENER = "```flake-signature"
 CLOSER = "```"
 NO_BLOCK = f"no {OPENER} block"
 MATCH_LINES = 5
+# The dispatch runs read at once; those at the newest one's commit are judged (WHAT IT READS).
+DISPATCH_PAGE = 20
 # At most this many matched EREs are quoted in one sighting, each cut to LINE_CAP with its
 # MATCH_LINES lines, so a comment stays far below GitHub's 65536-character limit.
 MAX_QUOTED = 20
@@ -103,6 +114,7 @@ LINE_CAP = 300
 
 _STAMP = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?Z ?", re.MULTILINE)
 _FAILING = re.compile(r"(?:(?:FAILED|FAIL|ERROR|not ok)(?![A-Za-z0-9_])|##\[error\])")
+_RUNNER_EXIT = re.compile(r"##\[error\]Process completed with exit code [0-9]+\.?")
 _FENCE_LIKE = re.compile(r"^[ \t]*(`{3,}|~{3,})")
 _SHA = re.compile(r"[0-9a-f]{40}")
 _ID = re.compile(r"[1-9][0-9]*")
@@ -171,13 +183,23 @@ def strip_log(text: str) -> list[str]:
     return records(_STAMP.sub("", sanitize_log(text)), keep_blank=True)
 
 
-def first_failing_line(lines: list[str]) -> str | None:
-    """THE FAILING LINE: the first line that opens with one of the allowlisted failure words."""
-    return next((line for line in lines if _FAILING.match(line)), None)
+def first_failing_line(lines: list[str]) -> tuple[str, str] | None:
+    """THE FAILING LINE: what to call it and the line -- the first line that opens with one of the
+    allowlisted failure words, or, when that is the runner's own exit annotation, the last output
+    line before it."""
+    for k, line in enumerate(lines):
+        if not _FAILING.match(line):
+            continue
+        if _RUNNER_EXIT.fullmatch(line):
+            before = next((b for b in reversed(lines[:k]) if b.strip() and not b.startswith("##[")), None)
+            if before is not None:
+                return "last output before the step's exit", before
+        return "first failing line", line
+    return None
 
 
 def _grep_lines(pattern: str, text: str) -> list[str] | None:
-    """The lines of ``text`` grep -E matches with ``pattern``; None when grep fails (status 2)."""
+    """The lines of ``text`` grep -E matches with ``pattern``; None when grep did not answer 0 or 1."""
     done = proc.run_tool("grep", ["-E", "--", pattern], stdin=text.encode("utf-8", "surrogateescape"))
     if done.rc == 1:
         return []
@@ -215,6 +237,8 @@ def parse_register(body: str) -> tuple[list[str], str]:
             for k, pattern in enumerate(block):
                 if not pattern.strip():
                     return [], f"line {i + 2 + k} of the {OPENER} block is blank; one ERE per line"
+                if _FENCE_LIKE.match(pattern):
+                    return [], f"line {i + 2 + k} of the {OPENER} block is fence-like, not an ERE"
             patterns.extend(block)
             i = j + 1
             continue
@@ -235,15 +259,18 @@ def parse_register(body: str) -> tuple[list[str], str]:
     return patterns, ""
 
 
-def refuse_patterns(patterns: list[str]) -> str:
-    """Why grep's reading of the EREs refuses the issue, or "": grep refuses one, or one matches an
-    empty line (and so every log)."""
+def refuse_patterns(patterns: list[str]) -> str | None:
+    """Why grep's reading of the EREs refuses the issue, or "": grep refuses one (its status 2), or
+    one matches an empty line (and so every log). None when grep did not answer (any other status:
+    missing, killed), which says nothing about the issue."""
     for pattern in patterns:
         done = proc.run_tool("grep", ["-Eq", "--", pattern], stdin=b"\n")
         if done.rc == 0:
             return f"the ERE {shlex.quote(pattern)} matches an empty line, so every log"
-        if done.rc != 1:
+        if done.rc == 2:
             return f"grep -E refuses the ERE {shlex.quote(pattern)}"
+        if done.rc != 1:
+            return None
     return ""
 
 
@@ -291,23 +318,26 @@ class Reader:
             rows.append((fields[0], fields[1]))
         return rows
 
-    def newest_run(self, wid: str, path: str, event: str) -> tuple[bool, Run | None]:
-        """Whether the read answered, and the workflow's newest completed run of ``event`` on the
-        branch (None for none)."""
+    def newest_runs(self, wid: str, path: str, event: str) -> list[Run] | None:
+        """The workflow's runs of ``event`` on the branch this judges (WHAT IT READS), newest
+        first; None when the read failed or answered a row it cannot read."""
+        page = 1 if event == "schedule" else DISPATCH_PAGE
         out = self.read([
             f"repos/{self.repo}/actions/workflows/{wid}/runs?branch={encode_ref(self.branch)}"
-            f"&event={event}&status=completed&per_page=1",
+            f"&event={event}&status=completed&per_page={page}",
             "--jq", RUN_JQ,
         ])
         if out is None:
-            return False, None
-        for line in records(out)[:1]:
+            return None
+        runs: list[Run] = []
+        for line in records(out)[:page]:
             fields = line.split("\t")
             if (len(fields) != 7 or not _ID.fullmatch(fields[0]) or not _ID.fullmatch(fields[1])
                     or not _WORD.fullmatch(fields[2]) or not _SHA.fullmatch(fields[3])):
-                return False, None
-            return True, Run(path, *fields)
-        return True, None
+                return None
+            runs.append(Run(path, *fields))
+        # A dispatch may run one suite: every dispatch at the newest one's commit is judged.
+        return [run for run in runs if run.sha == runs[0].sha]
 
     def jobs(self, run: Run) -> list[Job] | None:
         out = self.read(["--paginate", f"repos/{self.repo}/actions/runs/{run.rid}/attempts/{run.attempt}/jobs?per_page=100",
@@ -352,7 +382,11 @@ class Reader:
                 patterns, why = [], (f"its author's association is {shlex.quote(str(who))},"
                                      " not OWNER, MEMBER or COLLABORATOR")
             if patterns:
-                why = refuse_patterns(patterns)
+                checked = refuse_patterns(patterns)
+                if checked is None:
+                    self.unread(f"the signature register (grep did not answer on #{number}'s EREs)")
+                    return None
+                why = checked
             if why:
                 # A body that names flake-signature in prose alone registers nothing, silently.
                 if why != NO_BLOCK:
@@ -430,20 +464,27 @@ class Reader:
             return
         lines = strip_log(log.stdout)
         failing = first_failing_line(lines)
-        cli.say("  first failing line: " + (shlex.quote(failing[:LINE_CAP]) if failing is not None
-                                            else "none opens with FAIL, FAILED, ERROR, not ok or ##[error]"))
+        cli.say(f"  {failing[0]}: {shlex.quote(failing[1][:LINE_CAP])}" if failing is not None
+                else "  first failing line: none opens with FAIL, FAILED, ERROR, not ok or ##[error]")
         signatures = self.register()
         if signatures is None:
             cli.say("  not matched: the signature register was not read")
             return
         text = "\n".join(lines) + "\n"
         by_issue: dict[int, list[tuple[str, list[str]]]] = {}
+        unanswered = 0
         for signature in signatures:
             hit = _grep_lines(signature.pattern, text)
             if hit is None:
-                cli.note(PROG, f"grep failed on #{signature.issue}'s ERE {shlex.quote(signature.pattern)}; read as no match")
+                unanswered += 1
             elif hit:
                 by_issue.setdefault(signature.issue, []).append((signature.pattern, hit))
+        if unanswered:
+            # An ERE grep did not answer may have matched: never UNMATCHED; what did match still posts.
+            self.tally.unread += 1
+            cli.say(f"  UNREAD: grep did not answer on {unanswered} of {len(signatures)} EREs; the match is incomplete")
+        if not by_issue and unanswered:
+            return
         if not by_issue:
             self.tally.unmatched += 1
             cli.say("  UNMATCHED: no registered flake signature matches; give it an owner")
@@ -460,10 +501,11 @@ class Reader:
         runs = 0
         for wid, path in workflows:
             for event in EVENTS:
-                answered, newest = self.newest_run(wid, path, event)
-                if not answered:
+                found = self.newest_runs(wid, path, event)
+                if found is None:
                     self.unread(f"{shlex.quote(path)}'s {event} runs on {shlex.quote(self.branch)}")
-                elif newest is not None:
+                    continue
+                for newest in found:
                     runs += 1
                     self.judge(newest)
         return self.finish(runs)

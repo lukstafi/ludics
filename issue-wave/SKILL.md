@@ -909,7 +909,10 @@ tip. The complement is the coordinator's **integration loop**, whose value is a 
 keeps pace with the merges: the merged repository's full suite at the merged tip, as a local run
 that `fleet-worker.sh wave loop <wave.json> <name>` drives (OCANNL's cc loop, and the GPU loops
 beside it) or, where CI already is the fullest suite, as the tip's own CI run awaited with
-`pr-review.sh base owner/repo --wait`. Two of its rules hold before any red:
+`pr-review.sh base owner/repo --wait`. Beside each verdict, green too, it runs `pr-review.sh
+advisory-reds owner/repo <branch> --post`
+([integration-loop.md](references/integration-loop.md#roll-forward-merges-and-the-integration-loop)).
+Two of its rules hold before any red:
 - **It runs at the merged tip, never once per merge**: when an integration run finishes, the
   next one runs at the current tip, and its verdict covers every merge since the last one as a
   span.

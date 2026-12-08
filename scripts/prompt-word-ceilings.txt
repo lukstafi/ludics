@@ -23,7 +23,7 @@
 419 issue-wave/references/cli-codex.md
 5200 issue-wave/references/coordinator-kit.md
 10706 issue-wave/references/executions.md
-3490 issue-wave/references/integration-loop.md
+3502 issue-wave/references/integration-loop.md
 466 issue-wave/references/linux-boxes.md
 767 issue-wave/references/native-antigravity.md
 4078 issue-wave/references/native-claude.md
