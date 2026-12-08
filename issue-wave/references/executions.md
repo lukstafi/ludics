@@ -585,7 +585,8 @@ running the leg again or calling it never started. What the caller decides and r
   name given here.
   - **The grammar floor** (`lib/ludics/grammar.py`, #936; also `.github/ship-pr-merge-build`): a
     directive newer than grammar 1 needs the file to open with `requires-grammar <N>`. An older
-    caller refuses on that floor, naming `refresh`, whose line shows `grammar=<n>`.
+    caller refuses on that floor, naming `refresh`, whose line shows `grammar=<n>`. Write the
+    header only once every caller shows `grammar=1` or later: an earlier one refuses the header.
   - `slot-plan <path>` (THE SLOT PLAN): lets a correctness leg that declares neither `--cpu` nor
     `--gpu` take its slot `--cpu` when the project can tell its runs hold no GPU.
   - `run-report <path>` (THE RUN REPORT): after each run that started, the leg prints the
