@@ -24,11 +24,11 @@ import ludics.tests  # pyright: ignore[reportUnusedImport]
 from ludics import cli
 from ludics.fleetworker import assign, boardstore, execution, leg as legverb
 from ludics.fleetworker.assign import (StepResult, assigned_revision, base_problem, block_problem, cmd_assign, fleet_worker_word,
-                                       leg_command, lease_held as real_lease_held, parse, payload_of, probe as real_probe,
+                                       leg_command, lease_held as real_lease_held, parse, roster_split as real_roster_split, payload_of, probe as real_probe,
                                        read_blocks)
 from ludics.fleetworker.config import Config, load_config
 from ludics.fleetworker.registry import ASSIGN_ACTION_REQUIRED
-from ludics.fleetworker.transport import Done
+from ludics.fleetworker.transport import UNREACHABLE, Done
 
 SHA = "b" * 40
 SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "issue-wave", "scripts", "fleet-worker.sh")
@@ -59,6 +59,10 @@ def setUpModule() -> None:
     held = mock.patch.object(assign, "lease_held", return_value=0)
     held.start()
     unittest.addModuleCleanup(held.stop)
+    # ... and its roster check reads no real endpoint map: one entry per box unless a case says otherwise.
+    split = mock.patch.object(assign, "roster_split", return_value="")
+    split.start()
+    unittest.addModuleCleanup(split.stop)
 
 
 class Readers(unittest.TestCase):
@@ -525,7 +529,7 @@ from unittest.mock import patch
 from ludics import cli
 from ludics.fleetworker import assign, execution
 from ludics.fleetworker.config import load_config
-from ludics.fleetworker.transport import Done
+from ludics.fleetworker.transport import UNREACHABLE, Done
 
 reader, writer = os.pipe()
 os.close(reader)
@@ -887,13 +891,14 @@ sys.exit(rc)
     def test_wake_is_once_a_call_and_a_manual_wake_box_goes_to_a_person(self) -> None:
         """ludics#1664: a host still asleep after its wake is not woken again; wake-lab's NEEDS A PERSON (3,
         no waking NIC: nothing sent) admits nothing and says a person must wake it; a refused routine or a
-        failed wake keeps the box ASLEEP with its cause, even when it answers ssh at the second probe
-        (wake-lab did not call it ready); every other block is held, nothing asked."""
+        failed wake keeps the box ASLEEP with its cause; a failed wake's box that answers the second probe is
+        NOT READY (wake-lab did not call it ready), the probe's observation kept; every other block is held,
+        nothing asked."""
         self.cfg = load_config(SCRIPT, {"HOME": "/nowhere", "FLEET_BOXES": "mac rog tuf minix elite", "FLEET_LOCAL_BOX": "mac"})
         requests = self.write("r.txt", message(block("a"), block("t", host="tuf"), block("m", host="minix"),
                                                block("e", host="elite"), block("u")))
         status = os.path.join(self.dir, "status.json")
-        reach, rouse = self.sleepers({"rog": ["asleep", "asleep"], "tuf": ["asleep", "up"], "minix": ["asleep", "asleep"],
+        reach, rouse = self.sleepers({"rog": ["asleep", "asleep"], "tuf": ["asleep", "asleep"], "minix": ["asleep", "asleep"],
                                       "elite": ["asleep", "up"]},
                                      {"rog": (0, ""), "tuf": (3, ""), "minix": (None, "minix is on 0 rows of the endpoint map, not one"),
                                       "elite": (1, "")})
@@ -911,12 +916,23 @@ sys.exit(rc)
                       " wake); ask the user to wake it, then assign again", err)
         self.assertIn("nothing asked: it is not woken (minix is on 0 rows of the endpoint map, not one): wake it by hand, then"
                       " assign again", err)
-        self.assertIn("ASSIGN ASLEEP e elite: ", err)
-        self.assertIn("nothing asked: its wake this call did not bring it up (wake-lab exit 1, above): wake it by hand, then"
+        self.assertIn("ASSIGN NOT READY e elite: it answers ssh now, but its wake this call ended wake-lab exit 1 (above), so"
+                      " its readiness (the anchor leg, WSL) is unconfirmed; nothing asked: check it (wake-lab.sh status) and"
                       " assign again", err)
+        self.assertNotIn("ASSIGN ASLEEP e", err, "the second probe's observation stands")
         self.assertNotIn("ASSIGN WOKE tuf", err)
         self.assertIn("ASSIGN ASLEEP u rog: ", err)
-        self.assertEqual(self.status(status)["asleep"], ["rog", "tuf", "minix", "elite"])
+        self.assertEqual(self.status(status)["asleep"], ["rog", "tuf", "minix"], "the last probe's: elite answered it")
+        # A failed wake's box first ASLEEP, then answering: still NOT READY, the rest held with it.
+        self.events.clear()
+        requests = self.write("e.txt", message(block("a"), block("e", host="elite")))
+        reach, rouse = self.sleepers({"rog": ["asleep"], "elite": ["asleep", "up"]}, {"rog": (0, ""), "elite": (1, "")})
+        with mock.patch.object(assign, "probe", side_effect=reach), mock.patch.object(assign, "wake", side_effect=rouse):
+            rc, out, err = self.assign([self.base, requests, "--wake", "--status", status], {"a": StepResult(0, "{}")})
+        self.assertEqual((rc, out, self.calls), (1, "", []))
+        self.assertIn("ASSIGN HELD a: held with this call's asleep or unready box(es) elite; nothing asked", err)
+        self.assertIn("ASSIGN NOT READY e elite: ", err)
+        self.assertEqual(self.status(status)["asleep"], [])
         # A manual-wake box alone: no wake exited 0, so the registry is not read and no host probed again.
         self.events.clear()
         requests = self.write("t.txt", message(block("t", host="tuf")))
@@ -926,35 +942,88 @@ sys.exit(rc)
         self.assertEqual((rc, self.events), (1, ["listing", "probe tuf", "wake tuf"]))
         self.assertIn("a person must wake it by hand: it has no waking NIC", err)
 
+    def test_a_manual_wake_box_a_person_woke_meanwhile_is_admitted(self) -> None:
+        """ludics#1664: wake-lab sent nothing to a box with no waking NIC (3), so when it answers the second
+        probe (a person woke it) that observation admits it, as it would without --wake."""
+        self.cfg = load_config(SCRIPT, {"HOME": "/nowhere", "FLEET_BOXES": "mac rog tuf", "FLEET_LOCAL_BOX": "mac"})
+        requests = self.write("r.txt", message(block("a"), block("t", host="tuf")))
+        reach, rouse = self.sleepers({"rog": ["asleep"], "tuf": ["asleep", "up"]}, {"rog": (0, ""), "tuf": (3, "")})
+        with mock.patch.object(assign, "probe", side_effect=reach), mock.patch.object(assign, "wake", side_effect=rouse):
+            rc, _, err = self.assign([self.base, requests, "--wake"], {"a": StepResult(0, "{}"), "t": StepResult(0, "{}")})
+        self.assertEqual(rc, 0, err)
+        self.assertEqual([c[-1] for c in self.calls], ["a", "t"])
+
+    def test_two_aliases_of_one_box_wake_nothing(self) -> None:
+        """ludics#1664: a roster naming two aliases of one physical box (which a listing passes) wakes
+        nothing: each alias would wake the one box again. The registry's own rule, asked before any wake."""
+        self.cfg = load_config(SCRIPT, {"HOME": "/nowhere", "FLEET_BOXES": "mac rog-nv-linux rog-nv-wsl", "FLEET_LOCAL_BOX": "mac"})
+        requests = self.write("r.txt", message(block("a", host="rog-nv-linux"), block("b", host="rog-nv-wsl")))
+        reach, rouse = self.sleepers({"rog-nv-linux": ["asleep"], "rog-nv-wsl": ["asleep"]}, {})
+        held = mock.Mock(return_value=0)
+        with (mock.patch.object(assign, "probe", side_effect=reach), mock.patch.object(assign, "wake", side_effect=rouse),
+              mock.patch.object(assign, "lease_held", held), mock.patch.object(assign, "roster_split", real_roster_split),
+              mock.patch.object(execution, "endpoint_map", return_value="rog rog-nv-linux rog-nv-wsl rog-nv-win\n")):
+            rc, out, err = self.assign([self.base, requests, "--wake"], {})
+        self.assertEqual((rc, out, self.calls, held.call_count), (1, "", [], 0))
+        self.assertEqual([e for e in self.events if e.startswith("wake ")], [], "no wake sent")
+        self.assertIn("ASSIGN ASLEEP a rog-nv-linux: ", err)
+        self.assertIn("nothing asked: it is not woken (FLEET_BOXES lists rog-nv-linux and rog-nv-wsl, two aliases of the one box"
+                      " rog: ", err)
+        # One entry per box: the same rule passes, and an unreadable map refuses.
+        one = load_config(SCRIPT, {"HOME": "/nowhere", "FLEET_BOXES": "mac rog-nv-linux tuf"})
+        with mock.patch.object(execution, "endpoint_map", return_value="rog rog-nv-linux rog-nv-wsl\n"):
+            self.assertEqual(real_roster_split(one), "")
+        with mock.patch.object(execution, "endpoint_map", return_value=None):
+            self.assertIn("cannot be read", real_roster_split(one))
+
     def test_wake_reads_the_lease_first_as_the_driver_does(self) -> None:
-        """ludics#1664: a session that holds no lease (coordinator exit 1 or 3) wakes nothing and asks nothing,
-        exit 6; an unreadable lease leaves the host unwoken and ASLEEP."""
-        self.cfg = load_config(SCRIPT, {"HOME": "/nowhere", "FLEET_BOXES": "mac rog", "FLEET_LOCAL_BOX": "mac"})
-        requests = self.write("r.txt", message(block("a")))
+        """ludics#1664: the anchor gate's distinct lost-lease status (every lease read, none this session's)
+        is exit 6, the host not woken, nothing more woken or asked; an unreadable lease or an unreachable
+        anchor (1, 4) leaves the host unwoken and ASLEEP, with no lease loss claimed."""
+        self.cfg = load_config(SCRIPT, {"HOME": "/nowhere", "FLEET_BOXES": "mac rog minix", "FLEET_LOCAL_BOX": "mac"})
+        requests = self.write("r.txt", message(block("a"), block("m", host="minix")))
         status = os.path.join(self.dir, "status.json")
-        for lost in (1, 3):
-            with self.subTest(coordinator=lost):
+        reach, rouse = self.sleepers({"rog": ["asleep"], "minix": ["asleep"]}, {"rog": (0, ""), "minix": (0, "")})
+        with (mock.patch.object(assign, "probe", side_effect=reach), mock.patch.object(assign, "wake", side_effect=rouse),
+              mock.patch.object(assign, "lease_held", side_effect=[0, assign.LEASE_LOST_STATUS])):
+            rc, out, err = self.assign([self.base, requests, "--wake", "--status", status], {})
+        self.assertEqual((rc, out, self.calls), (6, "", []))
+        self.assertEqual(self.events, ["listing", "probe rog", "probe minix", "wake rog"])
+        self.assertIn("ASSIGN WOKE rog", err)
+        self.assertIn("ASSIGN LEASE LOST: the lease check before waking minix found this session holds no lease (above); minix"
+                      " is not woken, and nothing is asked", err)
+        self.assertEqual(self.status(status)["lease_lost"], "the lease check before waking minix")
+        for unknown in (1, 4):
+            with self.subTest(gate=unknown):
                 self.events.clear()
                 reach, rouse = self.sleepers({"rog": ["asleep"]}, {"rog": (0, "")})
+                one = self.write("one.txt", message(block("a")))
                 with (mock.patch.object(assign, "probe", side_effect=reach), mock.patch.object(assign, "wake", side_effect=rouse),
-                      mock.patch.object(assign, "lease_held", return_value=lost)):
-                    rc, out, err = self.assign([self.base, requests, "--wake", "--status", status], {})
-                self.assertEqual((rc, out, self.events), (6, "", ["listing", "probe rog"]))
-                self.assertIn(f"ASSIGN LEASE LOST: coordinator exit {lost} before waking rog (above): this session holds no lease;"
-                              " nothing woken, nothing asked", err)
-                self.assertEqual(self.status(status)["lease_lost"], "the lease check before waking rog")
-        self.events.clear()
-        reach, rouse = self.sleepers({"rog": ["asleep"]}, {"rog": (0, "")})
-        with (mock.patch.object(assign, "probe", side_effect=reach), mock.patch.object(assign, "wake", side_effect=rouse),
-              mock.patch.object(assign, "lease_held", return_value=4)):
-            rc, out, err = self.assign([self.base, requests, "--wake"], {})
-        self.assertEqual((rc, out, self.events), (1, "", ["listing", "probe rog"]))
-        self.assertIn("nothing asked: it is not woken: the lease could not be read (coordinator exit 4, above); assign again", err)
-        # The check is this checkout's fleet-worker.sh coordinator, its stdout kept off the message.
-        with mock.patch.object(assign, "run", return_value=Done(3, "")) as ran:
-            self.assertEqual(real_lease_held(self.cfg), 3)
-        self.assertEqual(ran.call_args.args[0], [os.path.join(self.cfg.here, "fleet-worker.sh"), "coordinator"])
+                      mock.patch.object(assign, "lease_held", return_value=unknown)):
+                    rc, out, err = self.assign([self.base, one, "--wake", "--status", status], {})
+                self.assertEqual((rc, out, self.events), (1, "", ["listing", "probe rog"]))
+                self.assertIn(f"nothing asked: it is not woken: the lease check exited {unknown} (above), so whether this session"
+                              " holds one is unknown; assign again", err)
+                self.assertEqual(self.status(status)["lease_lost"], "")
+        # The check is the anchor gate's lease check, forced past the halt, its lines kept off the message.
+        with mock.patch.object(assign, "anchor_gate", return_value=assign.LEASE_LOST_STATUS) as gate:
+            self.assertEqual(real_lease_held(self.cfg), assign.LEASE_LOST_STATUS)
+        self.assertEqual(gate.call_args.args[1:4], ("ASSIGN WAKE", "lease check", True))
+        self.assertEqual(gate.call_args.kwargs, {"lost": assign.LEASE_LOST_STATUS, "to_stderr": True})
+        with mock.patch.object(assign, "anchor_gate", side_effect=cli.Exit(2, "no coordinator identity")):
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(real_lease_held(self.cfg), 2)
+        # to_stderr: the anchor's lines, and its unreachable line, on stderr.
+        from ludics.fleetworker import lease
+        cfg = load_config(SCRIPT, {"HOME": "/nowhere", "FLEET_COORDINATOR": "fixture"})
+        said, out = io.StringIO(), io.StringIO()
+        with (mock.patch.object(lease, "run_on", return_value=Done(UNREACHABLE, "")) as ran,
+              mock.patch.object(lease, "my_token", return_value="t"),
+              contextlib.redirect_stderr(said), contextlib.redirect_stdout(out)):
+            self.assertEqual(lease.anchor_gate(cfg, "ASSIGN WAKE", "lease check", True, lost=6, to_stderr=True), 4)
         self.assertEqual(ran.call_args.kwargs, {"stdout_to_stderr": True})
+        self.assertEqual(out.getvalue(), "")
+        self.assertIn("ASSIGN WAKE REFUSED lease check: anchor", said.getvalue())
 
     def test_without_wake_nothing_is_woken_and_an_unreadable_second_registry_asks_nothing(self) -> None:
         self.cfg = load_config(SCRIPT, {"HOME": "/nowhere", "FLEET_BOXES": "mac rog", "FLEET_LOCAL_BOX": "mac"})
