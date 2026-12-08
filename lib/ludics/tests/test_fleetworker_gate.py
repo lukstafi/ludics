@@ -232,8 +232,9 @@ class OneMachine(unittest.TestCase):
         # The skills repository second in the caller's set, the target its first; then the roles reversed.
         for mine_repos, peer_repos, who in ((("o/r", SKILLS), ("x/y",), "your set holds"),
                                             (("o/r",), (SKILLS,), "its set holds"),
+                                            (("o/r",), ("x/y", "Lukstafi/Ludics"), "its set holds"),
                                             (("o/r", SKILLS), ("x/y", SKILLS), "both sets hold")):
-            with self.subTest(who=who):
+            with self.subTest(who=who, peer=peer_repos):
                 shutil.rmtree(os.path.join(self.tmp.name, "leases"), ignore_errors=True)
                 self.plant("m", f"{STUDIO}/session-1", *mine_repos)
                 self.plant("p", f"{STUDIO.lower()}/session-2", *peer_repos)

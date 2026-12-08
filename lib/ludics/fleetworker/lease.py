@@ -687,7 +687,9 @@ def one_machine(mine_id: str, live: list[Held], unread: list[str], skills: str,
     for other in live:
         if other.id == mine_id:
             continue
-        ours, theirs = skills in mine.repos, skills in other.repos
+        # Compared lower-cased, as GitHub compares them: the grammar admits any case in a lease.
+        ours = skills in (repo.lower() for repo in mine.repos)
+        theirs = skills in (repo.lower() for repo in other.repos)
         if not (ours or theirs):
             continue
         who = "both sets hold" if ours and theirs else "your set holds" if ours else "its set holds"
