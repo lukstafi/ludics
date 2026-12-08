@@ -11,7 +11,9 @@ import io
 import types
 import os
 import re
+import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from typing import cast
@@ -176,6 +178,166 @@ class GateRepository(unittest.TestCase):
             anchor.assert_not_called()
 
 
+STUDIO, MACBOOK = "Lukaszs-Mac-Studio", "Lukaszs-MacBook-Pro"
+SKILLS = "lukstafi/ludics"
+
+
+class OneMachine(unittest.TestCase):
+    """lease.py's THE ONE-MACHINE RULE (ludics#1562), end to end through ANCHOR_GATE's far side on
+    real lease files in a temporary anchor state: same machine and either set holding the skills
+    repository refuses, naming the other lease and its holder; distinct machines warn on stderr and
+    admit; neither set holding it is silent; a lone lease is silent."""
+
+    MAP = "*mac-studio*=mac-studio *macbook-pro*=macbook-pro studio-a*=studio studio-b=studio"
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory(prefix="ludics-one-machine.")
+        self.addCleanup(self.tmp.cleanup)
+        self.map = self.MAP
+        lease._NOTED.clear()  # pyright: ignore[reportPrivateUsage]
+
+    def plant(self, lease_id: str, host: str, *repos: str) -> None:
+        os.makedirs(os.path.join(self.tmp.name, "leases", lease_id), exist_ok=True)
+        with open(os.path.join(self.tmp.name, "leases", lease_id, "lease"), "w", encoding="utf-8") as f:
+            f.write(f"host={host}\ntoken=tok-{lease_id}\nsince=2026-12-08T00:00:00Z\n")
+            f.write("".join(f"repo={repo}\n" for repo in repos))
+
+    def gate(self, mine: str = "m", repo: str = "", force: bool = False, triage_halt: str = "",
+             cotenancy: bool = True) -> tuple[int, str, str]:
+        cfg = cast(Config, types.SimpleNamespace(anchor="anchor", lease_loss_status=1, skills_repository=SKILLS,
+                                                 hostname_map=self.map))
+
+        def run_on(_cfg: object, _box: str, script: str, args: list[str], capture: bool = False) -> Done:
+            done = subprocess.run(["/bin/bash", "-c", script, "bash", *args], capture_output=True, text=True, check=False,
+                                  env={**os.environ, "ANCHOR_STATE": self.tmp.name, "BOX": "anchor"})
+            self.assertEqual(done.stderr, "")
+            if not capture:
+                sys.stdout.write(done.stdout)
+            return Done(done.returncode, done.stdout if capture else "")
+
+        with (mock.patch.object(lease, "run_on", side_effect=run_on), mock.patch.object(lease, "prelude", return_value=""),
+              mock.patch.object(lease, "my_token", return_value=f"tok-{mine}"),
+              mock.patch.object(lease, "check_identity", return_value="me"),
+              contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as said):
+            rc = lease.anchor_gate(cfg, "GATE", "native-worker", force, repo=repo, triage_halt=triage_halt,
+                                   cotenancy=cotenancy)
+        return rc, out.getvalue(), said.getvalue()
+
+    def test_a_lone_lease_passes_silently(self) -> None:
+        self.plant("m", f"{STUDIO}/session-1", "o/r", SKILLS)
+        self.assertEqual(self.gate(repo="o/r"), (0, "", ""))
+        self.assertEqual(self.gate(repo=SKILLS), (0, "", ""))
+
+    def test_same_machine_refuses_whichever_set_holds_it(self) -> None:
+        # The skills repository second in the caller's set, the target its first; then the roles reversed.
+        for mine_repos, peer_repos, who in ((("o/r", SKILLS), ("x/y",), "your set holds"),
+                                            (("o/r",), (SKILLS,), "its set holds"),
+                                            (("o/r", SKILLS), ("x/y", SKILLS), "both sets hold")):
+            with self.subTest(who=who):
+                shutil.rmtree(os.path.join(self.tmp.name, "leases"), ignore_errors=True)
+                self.plant("m", f"{STUDIO}/session-1", *mine_repos)
+                self.plant("p", f"{STUDIO.lower()}/session-2", *peer_repos)
+                rc, out, said = self.gate(repo="o/r")
+                self.assertEqual((rc, said), (1, ""))
+                self.assertRegex(out, rf"\AGATE REFUSED native-worker: lease p of {STUDIO.lower()}/session-2 since"
+                                      rf" 2026-12-08T00:00:00Z \[[^]]*\] is held on mac-studio, this coordinator's"
+                                      rf" machine too, and {who} the skills repository {SKILLS} -- [^\n]*\n\Z")
+
+    def test_distinct_machines_warn_from_either_side_and_admit(self) -> None:
+        self.plant("m", f"{STUDIO}/session-1", SKILLS)
+        self.plant("p", f"{MACBOOK}/session-2", "ahrefs/ocannl")
+        for mine, other, there, here in (("m", "p", "macbook-pro", "mac-studio"), ("p", "m", "mac-studio", "macbook-pro")):
+            target = SKILLS if mine == "m" else "ahrefs/ocannl"
+            with self.subTest(mine=mine):
+                rc, out, said = self.gate(mine=mine, repo=target)
+                self.assertEqual((rc, out), (0, ""))
+                self.assertRegex(said, rf"\AGATE NOTE native-worker: lease {other} of [^ ]+/session-[12] since [^\n]* is"
+                                       rf" held on {there}, another machine than this coordinator's \({here}\), and"
+                                       rf" [^\n]* -- allowed across machines \(ludics#1562\)\n\Z")
+                self.assertEqual(self.gate(mine=mine, repo=target), (0, "", ""),
+                                 "a second read in one process repeats no identical NOTE")
+
+    def test_neither_set_holding_it_is_silent(self) -> None:
+        self.plant("m", f"{STUDIO}/session-1", "o/r")
+        self.plant("p", f"{STUDIO}/session-2", "lukstafi/ludics-lite", "x/lukstafi", "ludics/lukstafi")
+        self.assertEqual(self.gate(), (0, "", ""))
+
+    def test_a_remote_peer_read_first_cannot_mask_a_local_one(self) -> None:
+        self.plant("m", f"{STUDIO}/session-1", SKILLS)
+        self.plant("a-remote", f"{MACBOOK}/session-2", "x/y")
+        self.plant("z-local", f"{STUDIO}/session-3", "q/r")
+        rc, out, said = self.gate(repo=SKILLS)
+        self.assertEqual((rc, said), (1, ""), "a refusal says no NOTE")
+        self.assertRegex(out, r"\AGATE REFUSED native-worker: lease z-local of [^\n]*this coordinator's machine too[^\n]*\n\Z")
+
+    def test_hostname_aliases_join_through_the_map_only(self) -> None:
+        self.plant("m", "Studio-A1/session-1", SKILLS)
+        self.plant("p", "STUDIO-B/session-2", "x/y")
+        rc, out, _ = self.gate()
+        self.assertEqual(rc, 1)
+        self.assertIn("is held on studio, this coordinator's machine too", out)
+        self.map = ""  # control: with no map entry to join them they are two machines
+        rc, out, said = self.gate()
+        self.assertEqual((rc, out), (0, ""))
+        self.assertIn("is held on studio-b, another machine than this coordinator's (studio-a1)", said)
+
+    def test_no_force_or_triage_pin_lifts_it(self) -> None:
+        self.plant("m", f"{STUDIO}/session-1", SKILLS)
+        self.plant("p", f"{STUDIO}/session-2", "x/y")
+        self.assertEqual(self.gate(force=True)[0], 1)
+        with open(os.path.join(self.tmp.name, "leases", "m", "HALT"), "w", encoding="utf-8") as f:
+            f.write("2026-12-08T00:00:00Z id=h1 red\n")
+        rc, out, _ = self.gate(triage_halt="h1")
+        self.assertEqual(rc, 1)
+        self.assertIn("lease p of", out)
+        os.remove(os.path.join(self.tmp.name, "leases", "p", "lease"))
+        self.assertEqual(self.gate(triage_halt="h1"), (0, "", ""), "the pin's own admission, the peer released")
+        rc, out, _ = self.gate()
+        self.assertEqual((rc, "launches halted" in out), (1, True), "the halt's own refusal passes through")
+
+    def test_what_cannot_be_read_refuses(self) -> None:
+        self.plant("m", f"{STUDIO}/session-1", "o/r")
+        os.makedirs(os.path.join(self.tmp.name, "leases", "broken"))
+        with open(os.path.join(self.tmp.name, "leases", "broken", "lease"), "w", encoding="utf-8") as f:
+            f.write("not a lease\n")
+        rc, out, _ = self.gate()
+        self.assertEqual(rc, 1)
+        self.assertRegex(out, r"\AGATE REFUSED native-worker: lease entry 'broken' on the anchor cannot be read, [^\n]*"
+                              r"\(fail-closed\)[^\n]*\n\Z")
+        shutil.rmtree(os.path.join(self.tmp.name, "leases", "broken"))
+        self.plant("p", "/session-2", SKILLS)
+        rc, out, _ = self.gate()
+        self.assertEqual(rc, 1)
+        self.assertIn("lease p of /session-2 since", out)
+        self.assertIn("names no machine", out)
+
+    def test_the_lifecycle_gate_and_a_malformed_knob(self) -> None:
+        self.plant("m", f"{STUDIO}/session-1", SKILLS)
+        self.plant("p", f"{STUDIO}/session-2", "x/y")
+        self.assertEqual(self.gate(cotenancy=False), (0, "", ""), "the lifecycle verbs' gate reads no one-machine rule")
+        for knob in ("ludics", "a/b/c", "o/r;x"):
+            cfg = cast(Config, types.SimpleNamespace(anchor="anchor", lease_loss_status=1, skills_repository=knob,
+                                                     hostname_map=""))
+            with (self.subTest(knob=knob), mock.patch.object(lease, "run_on") as never,
+                  mock.patch.object(lease, "check_identity", return_value="me"),
+                  mock.patch.object(lease, "my_token", return_value="tok-m"),
+                  contextlib.redirect_stdout(io.StringIO()) as out):
+                self.assertEqual(lease.anchor_gate(cfg, "LAUNCH", "box/w", False, cotenancy=True), 1)
+                never.assert_not_called()
+                self.assertIn("FLEET_SKILLS_REPOSITORY", out.getvalue())
+
+    def test_the_block_reads_fail_closed(self) -> None:
+        good = "MINE\tm\nlive\tm\th/s\tnow\to/r\nunread\t\nEND\n"
+        self.assertEqual(lease.parse_cotenancy(good), ("m", [lease.Held("m", "h/s", "now", ("o/r",))], [""]))
+        for bad in ("", "END\n", "MINE\tm\n", "MINE\tm\nEND", "MINE\t\nEND\n", "MINE\tm\nstray\nEND\n",
+                    "MINE\tm\nlive\tm\th\tnow\nEND\n", "MINE\tm\nlive\t\th\tnow\to/r\nEND\n",
+                    "MINE\tm\nunread\ta\tb\nEND\n", "GATE REFUSED x\nMINE\tm\nEND\n"):
+            with self.subTest(bad=bad):
+                self.assertIsNone(lease.parse_cotenancy(bad))
+        refused, warned = lease.one_machine("gone", [], [], SKILLS, "")
+        self.assertEqual((len(refused), warned), (1, []), "the caller's own lease missing from the read refuses")
+
+
 class TriageGateWait(unittest.TestCase):
     """gate --triage-halt: a red base admitted on the triage's override is admitted only while the
     pinned halt still stands at the final read, though it was lifted while the gate waited."""
@@ -207,7 +369,8 @@ class TriageGateHaltLift(unittest.TestCase):
             halt = {"standing": True}
 
             def anchor(_cfg: object, _verb: str, _label: str, force: bool, lost: object = None, repo: str = "",
-                       triage_halt: str = "", strict: bool = False) -> int:
+                       triage_halt: str = "", strict: bool = False, cotenancy: bool = False) -> int:
+                del cotenancy  # THE ONE-MACHINE RULE is OneMachine's
                 # lease.py's ANCHOR_GATE, for a pinned caller: its own halt admits; none admits unless strict.
                 return 1 if not force and not halt["standing"] and triage_halt and strict else 0
 

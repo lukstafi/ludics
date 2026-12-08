@@ -33,6 +33,20 @@ are dropped. A file off the grammar is no lease to anyone: it reads as UNREAD, i
 ownership unknown, and every reader that must know it refuses -- never "held by nobody", never
 "launches open". ``lease_parse`` in LEASES is the grammar's one reader; a new spelling is a change
 to it, never a reader's own leniency.
+
+THE ONE-MACHINE RULE (ludics#1562, the maintainer's decision there): ``~/ludics`` serves every box
+its skills, so a wave on the skills repository (FLEET_SKILLS_REPOSITORY, lukstafi/ludics) changes
+the scripts under any coordinator beside it. The launch gate -- ``gate`` and ``launch``, and so
+``wave launch`` and the driver; ``anchor_gate(cotenancy=True)`` -- refuses while the caller's lease
+and another live lease are held on the same machine and either set holds that repository, and
+warns only (stderr, exit unchanged) when they are on distinct machines. A lease's machine is its
+recorded ``host=`` up to the first ``/`` (claim writes ``<hostname -s>/<coordinator id>``), mapped
+to a fleet box by the coordinator's FLEET_HOSTNAME_MAP, else that host part lower-cased; both
+sides are read from the leases, never from the caller's live hostname. Fail-closed: an entry that
+cannot be read, or a relevant lease naming no machine, refuses. Boundary: it reads the gate's own
+lease scan and nothing else (no plan, board or registry); it applies to the launch verbs only, not
+to the lifecycle of a launched wave (deliver, unstick, close ...); a hand merge holds no lease and
+is not covered.
 """
 
 import os
@@ -41,7 +55,7 @@ from dataclasses import dataclass
 
 from ludics import cli
 from ludics.fleetworker import identity
-from ludics.fleetworker.config import Config, short_hostname
+from ludics.fleetworker.config import Config, detect_local_box, short_hostname
 from ludics.fleetworker.identity import check_identity, die, my_token
 from ludics.fleetworker.revision import REPOSITORY
 from ludics.fleetworker.transport import err, prelude, run_on
@@ -224,8 +238,10 @@ caller_halt() {
 # (registry.py's THE APPOINTED TRIAGE: the generation a triage owner was appointed under) admits past
 # a standing halt of that generation only; no force lifts the halt for it. ``strict`` (1) also
 # refuses when no halt stands: a launch admitted on that halt's red-base override starts under it or
-# not at all.
-ANCHOR_GATE = LEASES + HALT_STATE + r"""verb="$1" label="$2" force="$3" token="$4" lost="${5:-1}" repo="${6:-}" pin="${7:-}" strict="${8:-0}"
+# not at all. ``cotenancy`` (1) prints, on every path that admits, THE ONE-MACHINE RULE's block:
+# ``MINE<tab><the caller's lease id>``, THE LEASE FACTS verbatim, ``END`` -- read by ``anchor_gate``.
+ANCHOR_GATE = LEASES + HALT_STATE + r"""verb="$1" label="$2" force="$3" token="$4" lost="${5:-1}" repo="${6:-}" pin="${7:-}" strict="${8:-0}" cotenancy="${9:-0}"
+cotenancy_facts() { [ "$cotenancy" != 1 ] || printf 'MINE\t%s\n%sEND\n' "${mine##*/}" "$lease_facts_out"; }
 caller_lease "$token" || { printf '%s\n' "$verb REFUSED $label: cannot read every lease under $leases on $BOX, so whether you still hold one is unknown"; exit 1; }
 mine=$lease_mine
 if [ -z "$mine" ]; then
@@ -247,7 +263,7 @@ if [ "$force" != 1 ]; then
   if [ "$halt_present" = 1 ]; then
     if [ -n "$pin" ]; then
       generation=$(printf '%s\n' "$halt_text" | sed -n '1s/^[^ ]* id=\([^ ]*\) .*$/\1/p')
-      [ "$generation" = "$pin" ] && exit 0
+      if [ "$generation" = "$pin" ]; then cotenancy_facts; exit 0; fi
       printf '%s\n' "$verb REFUSED $label: launches halted$halt_scope, and the triage was appointed under halt $pin, not this one -- $halt_text"; exit 1
     fi
     printf '%s\n' "$verb REFUSED $label: launches halted$halt_scope -- $halt_text"; exit 1
@@ -256,6 +272,7 @@ if [ "$force" != 1 ]; then
     printf '%s\n' "$verb REFUSED $label: the triage's halt $pin no longer stands, and this was admitted on its red-base override"; exit 1
   fi
 fi
+cotenancy_facts
 """
 
 # Far side after ``ANCHOR_GATE`` (forced: the lease and repository checks only): the standing halt a
@@ -609,26 +626,138 @@ def _gate_repo(verb: str, label: str, repo: str) -> str | None:
     return None
 
 
+@dataclass(frozen=True)
+class Held:
+    """One live lease of THE LEASE FACTS: its id, holder (``host=``), since and set."""
+
+    id: str
+    host: str
+    since: str
+    repos: tuple[str, ...]
+
+    def line(self) -> str:
+        """``lease <id> of <host> since <since> [<set>]``: LEASES' ``lease_line``, with the id."""
+        return f"lease {self.id} of {self.host} since {self.since} [{' '.join(self.repos)}]"
+
+
+def parse_cotenancy(out: str) -> tuple[str, list[Held], list[str]] | None:
+    """ANCHOR_GATE's cotenancy block, fail-closed: ``(the caller's lease id, every live lease, the
+    unread entries' ids)``, or None for anything off it -- no ``MINE`` line first, no ``END`` last,
+    a line that is neither ``live`` with its four fields nor ``unread`` with its one."""
+    lines = out.split("\n")
+    if len(lines) < 3 or lines[-1] != "" or lines[-2] != "END" or not lines[0].startswith("MINE\t"):
+        return None
+    mine = lines[0].removeprefix("MINE\t")
+    live: list[Held] = []
+    unread: list[str] = []
+    for line in lines[1:-2]:
+        fields = line.split("\t")
+        if fields[0] == "live" and len(fields) >= 5 and fields[1] and all(fields[4:]):
+            live.append(Held(fields[1], fields[2], fields[3], tuple(fields[4:])))
+        elif fields[0] == "unread" and len(fields) == 2:
+            unread.append(fields[1])
+        else:
+            return None
+    return (mine, live, unread) if mine and "\t" not in mine else None
+
+
+def machine_of(host: str, hostname_map: str) -> str:
+    """A lease holder's machine (THE ONE-MACHINE RULE): its host up to the first ``/``, as the
+    hostname map's box, else lower-cased; "" when the host names none."""
+    name = host.split("/", 1)[0]
+    return (detect_local_box(hostname_map, name) or name.lower()) if name else ""
+
+
+def one_machine(mine_id: str, live: list[Held], unread: list[str], skills: str,
+                hostname_map: str) -> tuple[list[str], list[str]]:
+    """THE ONE-MACHINE RULE over one read of the leases, ``skills`` lower-cased: ``(refusals,
+    warnings)``, each a reason (the words after ``<VERB> REFUSED|NOTE <label>: ``). Every peer is
+    judged before any verdict, so a remote peer read first cannot mask a local one."""
+    refusals: list[str] = []
+    warnings: list[str] = []
+    rule = f"one coordinator per machine while either lease holds the skills repository {skills} (ludics#1562)"
+    for entry in unread:
+        refusals.append(f"lease entry {entry!r} on the anchor cannot be read, so whether its coordinator shares this"
+                        f" machine is unknown (fail-closed) -- {rule}; launches refuse until that entry is repaired"
+                        " or removed")
+    mine = next((held for held in live if held.id == mine_id), None)
+    if mine is None:
+        return [*refusals, f"your lease {mine_id!r} is not among the leases the anchor read -- {rule}"], []
+    here = machine_of(mine.host, hostname_map)
+    for other in live:
+        if other.id == mine_id:
+            continue
+        ours, theirs = skills in mine.repos, skills in other.repos
+        if not (ours or theirs):
+            continue
+        who = "both sets hold" if ours and theirs else "your set holds" if ours else "its set holds"
+        there = machine_of(other.host, hostname_map)
+        if not here or not there:
+            nameless = f"your {mine.line()}" if not here else other.line()
+            refusals.append(f"{nameless} names no machine, so whether {other.line() if not here else 'it'} shares"
+                            f" this coordinator's machine is unknown (fail-closed), and {who} the skills repository"
+                            f" {skills} -- {rule}")
+        elif here == there:
+            refusals.append(f"{other.line()} is held on {there}, this coordinator's machine too, and {who} the skills"
+                            f" repository {skills} -- {rule}: run one of the two from another machine, or wait for"
+                            " that lease's release")
+        else:
+            warnings.append(f"{other.line()} is held on {there}, another machine than this coordinator's ({here}), and"
+                            f" {who} the skills repository {skills} -- allowed across machines (ludics#1562)")
+    return refusals, warnings
+
+
+_NOTED: set[str] = set()  # the one-machine warnings this process has said: once per identical line
+
+
 def anchor_gate(cfg: Config, verb: str, label: str, force: bool, lost: int | None = None, repo: str = "",
-                triage_halt: str = "", strict: bool = False, *, to_stderr: bool = False) -> int:
+                triage_halt: str = "", strict: bool = False, cotenancy: bool = False, *, to_stderr: bool = False) -> int:
     """0 proceed, 1 refused (its line printed: a halt, ``repo`` outside the caller's lease, or a
     non-empty ``repo`` that is not an owner/repo, refused before the anchor is asked), the
     requested loss status (THE LOST LEASE STATUS) for a caller that holds no lease, 4 the anchor did
     not answer. A ``triage_halt`` (with ``force`` false) admits past a standing halt of that
     generation only (registry.py's THE APPOINTED TRIAGE), and with ``strict`` only while it stands.
-    ``to_stderr``: the far side's lines go to stderr (assign's ``--wake``, whose stdout is the message)."""
+    ``to_stderr``: the far side's lines go to stderr (assign's ``--wake``, whose stdout is the message).
+    ``cotenancy`` (the launch verbs) also applies THE ONE-MACHINE RULE, which no ``force`` lifts."""
     check_identity(cfg)
     word = _gate_repo(verb, label, repo)
     if word is None:
         return 1
-    return _anchor(
-        cfg,
-        ANCHOR_GATE,
-        [verb, label, "1" if force else "0", my_token(cfg), str(cfg.lease_loss_status if lost is None else lost),
-         word, triage_halt, "1" if strict else "0"],
-        f"{verb} REFUSED {label}: anchor {cfg.anchor} unreachable (lease and halt live there)",
-        to_stderr=to_stderr,
-    )
+    args = [verb, label, "1" if force else "0", my_token(cfg), str(cfg.lease_loss_status if lost is None else lost),
+            word, triage_halt, "1" if strict else "0"]
+    unreachable = f"{verb} REFUSED {label}: anchor {cfg.anchor} unreachable (lease and halt live there)"
+    if not cotenancy:
+        return _anchor(cfg, ANCHOR_GATE, args, unreachable, to_stderr=to_stderr)
+    say = err if to_stderr else cli.say
+    skills = cfg.skills_repository
+    if not REPOSITORY.fullmatch(skills):
+        say(f"{verb} REFUSED {label}: FLEET_SKILLS_REPOSITORY {skills!r} is not an owner/repo, so no lease can be"
+                " told to hold the skills repository")
+        return 1
+    done = run_on(cfg, cfg.anchor, prelude(cfg, cfg.anchor) + ANCHOR_GATE, [*args, "1"], capture=True)
+    if done.unreachable:
+        say(unreachable)
+        return 4
+    if done.rc != 0:
+        if done.out.rstrip("\n"):
+            say(done.out.rstrip("\n"))
+        return done.rc
+    read = parse_cotenancy(done.out)
+    if read is None:
+        say(f"{verb} REFUSED {label}: the anchor's answer is not the lease facts the one-machine rule reads"
+                " (ludics#1562)")
+        return 1
+    refusals, warnings = one_machine(*read, skills.lower(), cfg.hostname_map)
+    for reason in refusals:
+        say(f"{verb} REFUSED {label}: {reason}")
+    if refusals:
+        return 1
+    for reason in warnings:
+        line = f"{verb} NOTE {label}: {reason}"
+        if line not in _NOTED:
+            _NOTED.add(line)
+            err(line)
+    return 0
 
 
 def triage_gate(cfg: Config, verb: str, label: str, repo: str = "") -> tuple[int, str]:

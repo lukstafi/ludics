@@ -303,7 +303,7 @@ def cmd_launch(cfg: Config, args: list[str]) -> int:
                     f"launch: --repo takes the path of a checkout on {box}, not a GitHub owner/name like {repo};"
                     " the GitHub repository goes in --target-repo"
                 )
-    rc = anchor_gate(cfg, "LAUNCH", label, halt_force, repo=target, triage_halt=triage_halt)
+    rc = anchor_gate(cfg, "LAUNCH", label, halt_force, repo=target, triage_halt=triage_halt, cotenancy=True)
     if rc != 0:
         return finish(rc, "pre-start")
     # Worktree creation names its base already. An explicit CI branch is needed for non-origin refs
@@ -356,7 +356,7 @@ def cmd_launch(cfg: Config, args: list[str]) -> int:
         base = pinned
     # The preflight and fetch may take minutes; a halt or adoption during that window must
     # still fence this launch, so the gate is read again right before anything is written.
-    rc = anchor_gate(cfg, "LAUNCH", label, halt_force, repo=target, triage_halt=triage_halt, strict=strict)
+    rc = anchor_gate(cfg, "LAUNCH", label, halt_force, repo=target, triage_halt=triage_halt, strict=strict, cotenancy=True)
     if rc != 0:
         return finish(rc, "pre-start")
     # A claude worker's session id, and the uuid the brief's input line carries (its replay
@@ -422,7 +422,7 @@ def cmd_launch(cfg: Config, args: list[str]) -> int:
             return finish(rc, "pre-start" if rc == LEASE_LOST_STATUS else "uncertain")
         # A halt/adoption while reserving still fences startup. No start was attempted here,
         # so conclude not-launched; a failed conclusion must be reported as unknown.
-        rc = anchor_gate(cfg, "LAUNCH", label, halt_force, repo=target, triage_halt=triage_halt, strict=strict)
+        rc = anchor_gate(cfg, "LAUNCH", label, halt_force, repo=target, triage_halt=triage_halt, strict=strict, cotenancy=True)
         if rc != 0:
             run_on(cfg, box, prelude(cfg, box) + farside.LAUNCH_DROP_BRIEF, [f"{name}-{when}.md"])
             if rc == LEASE_LOST_STATUS:
