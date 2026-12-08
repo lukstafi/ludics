@@ -212,8 +212,9 @@ and a release through five PRs on 2026-09-15 with no stranded worker.
    its message names, runs them, and owes one result line for each; a block not assigned stays
    queued for a later assignment.
 3. **Assign.** The coordinator saves the worker's final message to a file and runs
-   `fleet-worker.sh execution assign <base.json> <message file> [--request <id>]... [--deadline
-   <seconds>]` (lib/ludics/fleetworker/assign.py, ludics#869). `base.json` is its completion of
+   `fleet-worker.sh execution assign <base.json> <message file> --wake [--request <id>]... [--deadline
+   <seconds>]` (lib/ludics/fleetworker/assign.py, ludics#869; `--wake` first wakes a sleeping box
+   once, which can take minutes, ludics#1664). `base.json` is its completion of
    every block: `wave`, `worker`, `transport` (`"subagent"`; the registry's refusal names the
    accepted values), `agent_host`, `repository`, and `issue` and `purpose`. Each block is reserved
    and dispatched with `execution run`, a measurement with `execution window --deadline <seconds>

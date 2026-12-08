@@ -394,6 +394,7 @@ class Outcomes(unittest.TestCase):
         self.placement_rc = 0
         self.calls: list[list[str]] = []
         self.unsticks: list[tuple[str, str, str]] = []
+        self.events: list[str] = []  # the order of listings, probes, wakes, steps and placements (THE WAKE ON THE HAND PATH)
 
     def write(self, name: str, text: str) -> str:
         path = os.path.join(self.dir, name)
@@ -402,9 +403,11 @@ class Outcomes(unittest.TestCase):
         return path
 
     def assign(self, args: list[str], answers: dict[str, StepResult], records: Sequence[dict[str, Any]] = (),
-               unstick_rc: int = 0, unstick_err: str = "", step_err: str = "") -> tuple[int, str, str]:
+               unstick_rc: int = 0, unstick_err: str = "", step_err: str = "",
+               listings: Sequence[Done] = ()) -> tuple[int, str, str]:
         def call(_cfg: Config, verb: Sequence[str], payload: dict[str, Any]) -> StepResult:
             self.calls.append([*verb, payload["request_id"]])
+            self.events.append(f"step {payload['request_id']}")
             sys.stderr.write(step_err)  # what step() relays of a child's stderr
             return answers[payload["request_id"]]
 
@@ -414,15 +417,22 @@ class Outcomes(unittest.TestCase):
 
         def placement(_cfg: Config, wave: str, worker: str, host: str, checkout: str) -> int:
             self.placements.append((wave, worker, host, checkout))
+            self.events.append(f"placement {host}")
             if self.placement_rc:
                 return self.placement_rc
             with contextlib.redirect_stdout(io.StringIO()):
                 return boardstore.run(["-", self.dir, "placement", "coord", json.dumps(
                     {"wave": wave, "worker": worker, "host": host, "checkout": checkout})])
 
+        read = list(listings)
+
+        def listing(_cfg: Config) -> Done:
+            self.events.append("listing")
+            return read.pop(0) if read else Done(0, json.dumps(list(records)))
+
         out, err = io.StringIO(), io.StringIO()
         with (mock.patch.object(assign, "record_placement", side_effect=placement),
-              mock.patch.object(execution, "listing", return_value=Done(0, json.dumps(list(records)))),
+              mock.patch.object(execution, "listing", side_effect=listing),
               contextlib.redirect_stdout(out), contextlib.redirect_stderr(err)):
             rc = cmd_assign(self.cfg, args, call=call, resend=resend)
         return rc, out.getvalue(), err.getvalue()
@@ -828,6 +838,125 @@ sys.exit(rc)
         self.assertEqual(asked, ["tuf"], "this box (FLEET_LOCAL_BOX) and a host off the roster are never probed")
         self.assertIn("ASSIGN NOTE b: tuf was not probed (no non-interactive ssh to it from here", err)
         self.assertIn("EXECUTION_ASSIGNED b", out)
+
+    def sleepers(self, asleep: dict[str, list[str]], wakes: dict[str, tuple[int | None, str]]) -> tuple[Any, Any]:
+        """A probe that answers each box's listed words in turn (then "up") and a wake that answers each
+        box's outcome, both recorded in ``self.events``; the wake fails a case that asks it after a step."""
+        def reach(_cfg: Config, box: str) -> tuple[str, str]:
+            self.events.append(f"probe {box}")
+            words = asleep.get(box, [])
+            word = words.pop(0) if words else "up"
+            return (word, "ssh: connect to host port 22: Operation timed out") if word == "asleep" else (word, "")
+
+        def rouse(_cfg: Config, box: str) -> tuple[int | None, str]:
+            self.assertFalse([e for e in self.events if e.startswith(("step ", "placement "))],
+                             "the wake runs before any step or placement: outside every lock assign's calls take")
+            self.events.append(f"wake {box}")
+            return wakes[box]
+
+        return reach, rouse
+
+    def test_wake_wakes_each_asleep_host_once_outside_any_lock_then_admits_again(self) -> None:
+        """ludics#1664: --wake runs THE WAKE ROUTINE for each ASLEEP host once, before any step, then
+        reads the registry and probes again; that probe admits, and the whole turn is assigned. An ALREADY
+        block first in the file is placed (under the board's lease lock) only after the wake."""
+        self.cfg = load_config(SCRIPT, {"HOME": "/nowhere", "FLEET_BOXES": "mac rog minix", "FLEET_LOCAL_BOX": "mac"})
+        requests = self.write("r.txt", message(block("z", checkout="/w/z"), block("a"), block("b", checkout="/w/b"),
+                                               block("c", host="minix")))
+        records = [{"request_id": "z", "state": "launching", "checkout": "/w/z", "request": {**BASE, "execution_host": "rog"}}]
+        status = os.path.join(self.dir, "status.json")
+        reach, rouse = self.sleepers({"rog": ["asleep"]}, {"rog": (0, "")})
+        with mock.patch.object(assign, "probe", side_effect=reach), mock.patch.object(assign, "wake", side_effect=rouse):
+            rc, out, err = self.assign([self.base, requests, "--wake", "--status", status],
+                                       {"a": StepResult(0, "{}"), "b": StepResult(0, "{}"), "c": StepResult(0, "{}")}, records=records)
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(self.events, ["listing", "probe rog", "probe minix", "wake rog", "listing", "probe rog", "probe minix",
+                                       "placement rog", "step a", "step b", "placement rog", "step c"])
+        self.assertIn("ASSIGN WAKING rog: it does not answer ssh; waking it once (wake-lab.sh --wait --wsl on mac-studio)", err)
+        self.assertIn("ASSIGN WOKE rog: its wake exited 0; admission runs again", err)
+        self.assertNotIn("ASSIGN ASLEEP", err)
+        self.assertEqual([c[-1] for c in self.calls], ["a", "b", "c"])
+        self.assertIn("EXECUTION_ASSIGNED a\n", out)
+        self.assertEqual(self.status(status)["asleep"], [], "the status is the last admission's")
+
+    def test_wake_is_once_a_call_and_a_manual_wake_box_goes_to_a_person(self) -> None:
+        """ludics#1664: a host still asleep after its wake is not woken again; wake-lab's NEEDS A PERSON (3,
+        no waking NIC: nothing sent) admits nothing and says a person must wake it; a refused routine or a
+        failed wake keeps the box ASLEEP with its cause; every other block is held, nothing asked."""
+        self.cfg = load_config(SCRIPT, {"HOME": "/nowhere", "FLEET_BOXES": "mac rog tuf minix elite", "FLEET_LOCAL_BOX": "mac"})
+        requests = self.write("r.txt", message(block("a"), block("t", host="tuf"), block("m", host="minix"),
+                                               block("e", host="elite"), block("u")))
+        status = os.path.join(self.dir, "status.json")
+        reach, rouse = self.sleepers({"rog": ["asleep", "asleep"], "tuf": ["asleep", "asleep"], "minix": ["asleep", "asleep"],
+                                      "elite": ["asleep", "asleep"]},
+                                     {"rog": (0, ""), "tuf": (3, ""), "minix": (None, "minix is on 0 rows of the endpoint map, not one"),
+                                      "elite": (1, "")})
+        with mock.patch.object(assign, "probe", side_effect=reach), mock.patch.object(assign, "wake", side_effect=rouse):
+            rc, out, err = self.assign([self.base, requests, "--wake", "--status", status], {})
+        self.assertEqual((rc, out, self.calls), (1, "", []), "nothing asked while a host sleeps")
+        self.assertEqual([e for e in self.events if e.startswith("wake ")], ["wake rog", "wake tuf", "wake minix", "wake elite"],
+                         "each asleep host woken once, in block order")
+        self.assertEqual(self.events.count("listing"), 2, "one admission again, once")
+        self.assertIn("ASSIGN ASLEEP a rog: it does not answer ssh from here (ssh: connect to host port 22: Operation timed out);"
+                      " nothing asked: its wake this call exited 0, and it still does not answer: check the box"
+                      " (wake-lab.sh status), then assign again", err)
+        self.assertIn("ASSIGN ASLEEP t tuf: it does not answer ssh from here (ssh: connect to host port 22: Operation timed out);"
+                      " nothing asked: a person must wake it by hand: it has no waking NIC (wake-lab NEEDS A PERSON, manual"
+                      " wake); ask the user to wake it, then assign again", err)
+        self.assertIn("nothing asked: it is not woken (minix is on 0 rows of the endpoint map, not one): wake it by hand, then"
+                      " assign again", err)
+        self.assertIn("ASSIGN ASLEEP e elite: ", err)
+        self.assertIn("nothing asked: its wake this call did not bring it up (wake-lab exit 1, above): wake it by hand, then"
+                      " assign again", err)
+        self.assertNotIn("ASSIGN WOKE tuf", err)
+        self.assertIn("ASSIGN ASLEEP u rog: ", err)
+        self.assertEqual(self.status(status)["asleep"], ["rog", "tuf", "minix", "elite"])
+        # A manual-wake box alone: no wake exited 0, so the registry is not read and no host probed again.
+        self.events.clear()
+        requests = self.write("t.txt", message(block("t", host="tuf")))
+        reach, rouse = self.sleepers({"tuf": ["asleep"]}, {"tuf": (3, "")})
+        with mock.patch.object(assign, "probe", side_effect=reach), mock.patch.object(assign, "wake", side_effect=rouse):
+            rc, _, err = self.assign([self.base, requests, "--wake"], {})
+        self.assertEqual((rc, self.events), (1, ["listing", "probe tuf", "wake tuf"]))
+        self.assertIn("a person must wake it by hand: it has no waking NIC", err)
+
+    def test_without_wake_nothing_is_woken_and_an_unreadable_second_registry_asks_nothing(self) -> None:
+        self.cfg = load_config(SCRIPT, {"HOME": "/nowhere", "FLEET_BOXES": "mac rog", "FLEET_LOCAL_BOX": "mac"})
+        requests = self.write("r.txt", message(block("a")))
+        reach, rouse = self.sleepers({"rog": ["asleep"]}, {})
+        with mock.patch.object(assign, "probe", side_effect=reach), mock.patch.object(assign, "wake", side_effect=rouse):
+            rc, out, err = self.assign([self.base, requests], {})
+        self.assertEqual((rc, out, self.events), (1, "", ["listing", "probe rog"]))
+        self.assertIn("nothing asked: wake it (wake-lab.sh --wait rog; a box with no waking NIC needs a person) and assign again", err)
+        self.assertNotIn("ASSIGN WAKING", err)
+        self.events.clear()
+        reach, rouse = self.sleepers({"rog": ["asleep"]}, {"rog": (0, "")})
+        with mock.patch.object(assign, "probe", side_effect=reach), mock.patch.object(assign, "wake", side_effect=rouse):
+            rc, out, err = self.assign([self.base, requests, "--wake"], {"a": StepResult(0, "{}")},
+                                       listings=[Done(0, "[]"), Done(1, "EXECUTION REFUSED: busy")])
+        self.assertEqual((rc, out, self.calls), (4, "", []))
+        self.assertEqual(self.events, ["listing", "probe rog", "wake rog", "listing"])
+        self.assertIn("ASSIGN UNKNOWN: the registry on", err)
+
+    def test_the_wake_is_the_drivers_routine_run_in_the_foreground(self) -> None:
+        """assign.wake runs wave drive's routine (wake_plan): wake-lab.sh --wait --wsl on FLEET_LAB_HOST, the
+        anchor as a fleet name, its stdout on stderr; a box the routine refuses sends nothing."""
+        cfg = load_config(SCRIPT, {"HOME": "/nowhere", "FLEET_LOCAL_BOX": "mac-studio", "FLEET_LAB_HOST": "mac-studio",
+                                   "FLEET_ANCHOR": "local"})
+        rows = "rog rog-nv-linux rog-nv-win\ntuf tuf-amd-linux\n"
+        with (mock.patch.object(execution, "endpoint_map", return_value=rows),
+              mock.patch.object(assign, "run_on", return_value=Done(3, "")) as ran):
+            self.assertEqual(assign.wake(cfg, "tuf-amd-linux"), (3, ""))
+            (_, box, script, args), kwargs = ran.call_args
+            self.assertEqual((box, args, kwargs), ("mac-studio", ["tuf-amd-linux", "mac-studio"], {"stdout_to_stderr": True}))
+            self.assertTrue(script.endswith(assign.WAKE_FAR))
+            self.assertEqual(assign.wake_plan(cfg, "tuf-amd-linux"), ("", "mac-studio", script), "the driver's plan")
+            ran.reset_mock()
+            refused, why = assign.wake(cfg, "all")
+            self.assertEqual((refused, ran.call_count), (None, 0))
+            self.assertIn("no plain box name", why)
+            ran.side_effect = assign.BoxRefused("fixture: not a box the transport reaches")
+            self.assertEqual(assign.wake(cfg, "rog-nv-linux"), (None, "fixture: not a box the transport reaches"))
 
     def test_the_probe_reads_ssh_exit_and_the_two_credential_refusals_alone(self) -> None:
         cfg = load_config(SCRIPT, {"HOME": "/nowhere", "FLEET_CROSS_TIMEOUT": "3"})

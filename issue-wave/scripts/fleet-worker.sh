@@ -250,13 +250,14 @@
 #                          # 0; with --tip also TIP-RUN TIP <branch> <sha> moved|current), TIP-RUN
 #                          # RUNNING ... (exit 3: re-issue) (lib/ludics/fleetworker/tiprun.py)
 #   fleet-worker.sh execution assign <base.json> <requests file|-> [--request <id>]... [--no-gap]
-#                          [--deadline <seconds>] [--message <file>] [--unstick <box> <name>] [--status <file>]
+#                          [--deadline <seconds>] [--wake] [--message <file>] [--unstick <box> <name>] [--status <file>]
 #                          # a worker's EXECUTION_REQUEST blocks, completed by the base's fields and
 #                          # each `execution run` (a measurement: `window <box>`); stdout is the
 #                          # EXECUTION_ASSIGNED text, printed only for a step that exited 0, a
 #                          # request's `runner` wrapped into the `execution leg` form; one ASSIGN
 #                          # ASSIGNED|REFUSED|ALREADY|ASLEEP|UNKNOWN line per request on stderr (ASLEEP: its
-#                          # box did not answer ssh, nothing asked; ludics#1475); --unstick
+#                          # box did not answer ssh, nothing asked; ludics#1475; --wake wakes it
+#                          # once, outside any lock, and admits again; ludics#1664); --unstick
 #                          # sends the --message file to a CLI worker; --status writes its outcome as
 #                          # JSON; exit 6 a lost lease (lib/ludics/fleetworker/assign.py)
 #   fleet-worker.sh execution windows-witness <base.json> <message file|-> --site <site.json> --transcript <path> --script <file>

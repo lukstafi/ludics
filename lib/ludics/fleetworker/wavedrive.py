@@ -181,7 +181,8 @@ THE ANSWERS:
             So is a merge that THE CONFIRM does not cover: the coordinator is told, and then the
             row closes (in that order: a closed row is served no more).
 
-THE WAKE (ludics#1475). A box assign found asleep is woken once a turn. Its target must be one word
+THE WAKE (ludics#1475; assign.py's THE WAKE ROUTINE, which ``execution assign --wake`` runs too). A box
+assign found asleep is woken once a turn. Its target must be one word
 of exactly one row of this checkout's endpoint map (``wake-lab.sh endpoint-map``), plain, never
 ``all``: anything else is attention, nothing sent, so no roster name can widen a wake to the lab.
 Then ``coordinator`` must say this session holds a lease (exit 1 or 3: the driver stops, its lease
@@ -423,7 +424,8 @@ from dataclasses import dataclass, replace
 from typing import Any, cast
 
 from ludics import bgrun, cli
-from ludics.fleetworker.assign import ACTION_REQUIRED_LINE, CLOSE as REQUEST_CLOSE, OPEN as REQUEST_OPEN
+from ludics.fleetworker.assign import (ACTION_REQUIRED_LINE, CLOSE as REQUEST_CLOSE, OPEN as REQUEST_OPEN, WAKE_NEEDS_A_PERSON,
+                                       wake_argv, wake_plan)
 from ludics.fleetworker.boardstore import LAUNCH_ID
 from ludics.fleetworker.config import Config
 from ludics.fleetworker.identity import die
@@ -431,7 +433,7 @@ from ludics.fleetworker.lease import LEASE_LOST_STATUS
 from ludics.fleetworker.registry import ASSIGN_ACTION_REQUIRED
 from ludics.fleetworker.takeover import DONE_STATES, board_document, state_word
 from ludics.fleetworker.tally import said, suffix
-from ludics.fleetworker.transport import Done, Unforwardable, far_argv, fleet_box_of, prelude, substitution
+from ludics.fleetworker.transport import Done, substitution
 from ludics.fleetworker.wave import USAGE, WORD, Wave, acquire_startup_lock, load_wave, parse_wave, shim, utc_now
 from ludics.fleetworker.wavebrief import write_atomically
 from ludics.fleetworker.wavelaunch import Record, read_manifest, read_wave_launch_status
@@ -470,7 +472,6 @@ ATTACH_WAIT = 60.0  # attach answers at once for an exited worker; one that star
 RETRY, TRIES = 300, 6
 FINAL = ("answered", "attention")
 WAKING = "waking"  # THE WAKE's ledger status: not final
-WAKE_NEEDS_A_PERSON = 3  # wake-lab.sh --wait's exit when only boxes with no waking NIC are left down
 OPEN_REVIEW = ("reviewing", "review-interrupted")
 RETURNED = re.compile(r"(EXITED\([0-9]+\)|IDLE)")
 GONE = ("ORPHANED", "VANISHED", "UNKNOWN")  # states that are no returned turn and will not become one
@@ -684,41 +685,6 @@ def assign_status(path: str, rc: int) -> dict[str, Any] | None:
             or not isinstance(lost, str) or "\n" in lost):
         return None
     return status
-
-
-# THE WAKE's far side, on the lab host after its prelude (which sets SKILLS_REPO, the served checkout as
-# FLEET_SKILLS_REPO names it there). Args: the box, the anchor as a fleet name.
-WAKE_FAR = 'exec env WAKE_LAB_ANCHOR="$2" "$SKILLS_REPO/scripts/wake-lab.sh" --wait --wsl "$1"\n'
-PLAIN_BOX = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
-
-
-def wake_refusal(cfg: Config, box: str) -> str:
-    """Why THE WAKE must not wake ``box``, or "": it must be one word of exactly one row of this
-    checkout's endpoint map (``wake-lab.sh endpoint-map``) -- never ``all``, an option, or a name
-    wake-lab would read as anything but that one box."""
-    if not PLAIN_BOX.fullmatch(box) or box == "all":
-        return f"{box!r} is no plain box name wake-lab takes as one box"
-    from ludics.fleetworker.execution import endpoint_map
-
-    rows = endpoint_map(cfg)
-    if rows is None:
-        return "this checkout's endpoint map cannot be read"
-    found = [row for row in rows.splitlines() if box in row.split()]
-    if len(found) != 1:
-        return f"{box} is on {len(found)} rows of the endpoint map, not one"
-    return ""
-
-
-def wake_anchor(cfg: Config, box: str) -> str:
-    """The anchor as the woken box reaches it (the transport's ``fleet_box_of`` rule: ``local`` is the
-    coordinator's fleet name); raises Unforwardable when the coordinator has none."""
-    return fleet_box_of(cfg, box, "FLEET_ANCHOR", cfg.anchor)
-
-
-def wake_argv(cfg: Config, box: str, script: str, anchor: str) -> list[str]:
-    """THE WAKE (the header): ``wake-lab.sh --wait --wsl <box>`` on the lab host (FLEET_LAB_HOST), the
-    far script ``script`` (its prelude and WAKE_FAR) fed to the transport's own command on stdin."""
-    return ["/bin/sh", "-c", 'f=$1; shift; exec "$@" < "$f"', "sh", script, *far_argv(cfg, cfg.lab_host, [box, anchor])]
 
 
 @dataclass(frozen=True)
@@ -1223,13 +1189,7 @@ class Driver:
     def wake(self, worker: Worker, turn: int, box: str, tries: int, message: str) -> None:
         """THE WAKE: the lease confirmed, then the intent recorded, so a box is woken at most once a turn
         across restarts, and never by a driver whose lease another coordinator holds now."""
-        refused, anchor, script_text = wake_refusal(self.cfg, box), "", ""
-        if not refused:
-            try:
-                anchor = wake_anchor(self.cfg, box)
-                script_text = prelude(self.cfg, self.cfg.lab_host) + WAKE_FAR
-            except Unforwardable as why:
-                refused = str(why)
+        refused, anchor, script_text = wake_plan(self.cfg, box)
         if refused:
             return self.attention(worker, turn, "request", f"{box} does not answer ssh, and is not woken: {refused}; wake it"
                                   " by hand, then assign the turn's request", message)

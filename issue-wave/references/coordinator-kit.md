@@ -282,7 +282,7 @@ driver hands you as an attention line.
 4. **Each worker's EXECUTION_REQUEST** is answered with one call:
 
    ```
-   fleet-worker.sh execution assign <wave>/reserve/<task>-base.json <saved final message>
+   fleet-worker.sh execution assign <wave>/reserve/<task>-base.json <saved final message> --wake
    ```
 
    For a request handed to the coordinator by wave drive, use the request file named in its attention line.
