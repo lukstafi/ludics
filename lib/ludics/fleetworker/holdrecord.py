@@ -8,9 +8,11 @@ The record, file by file, in the order it is written:
 
 - ``held``: written by the claim (``claim``), exclusively: ``execution hold``, the record's kind.
   FROM_RUN asks no checkout runner (``tools/test-run.sh status``) of a held record -- that runner
-  knows its own runs only -- and reads its ``exit`` 124 (the hold's ``--deadline``) as a timeout,
-  where test-run.sh's is 142.
-- ``pid``: the wrapper's pid, alive while the hold waits and runs.
+  knows its own runs only -- and probes no process: a held record is finished exactly when it has
+  its ``exit`` (below), and its verdict is read off its ``outcome``, never its status alone.
+- ``pid``: the wrapper's pid, for the reader of the record; nothing judges by it.
+- ``request``: with ``--request <id>``, that id: ``--from-run`` refuses to conclude another request
+  off this record. A bare hold writes none, and concludes any.
 - ``dirty`` then ``head``: the launch-time source, as test-run.sh records it (dirty first, so both
   or neither): ``git status --porcelain=v1 --untracked-files=normal`` and HEAD of the directory the
   hold runs in, written last before the command starts, when that directory is in a work tree and
@@ -19,12 +21,16 @@ The record, file by file, in the order it is written:
 - ``cmd``: the command, shell-quoted; ``wt``: the top of that work tree, else the directory itself.
 - ``log``: the command's stdout and stderr, and nothing else: the hold's own lines stay on its
   stderr, so the transcript is the command's alone.
-- ``pgid``: once the command has started, its process group, which FROM_RUN reads as still
-  running while any member lives: without ``--deadline`` the hold leaves a command's background
-  children running past its leader, and a record whose group still runs is not finished.
-- ``exit``: LAST, once the command has ended: its status, 124 when its ``--deadline`` ended it,
-  128+N when signal N did or when the wrapper was signalled. Written under a temporary name and
-  renamed, so a reader sees a whole status or none.
+- ``outcome``, once the command has ended: one line, how it ended -- ``exited`` (its own status),
+  ``deadline`` (its ``--deadline`` ended it), ``signal <NAME>`` (a signal it did not get from the
+  wrapper killed it) or ``interrupted <NAME>`` (the wrapper was signalled, and ended it). A status
+  alone cannot tell ``exit 124`` from a deadline, nor ``exit 143`` from a SIGTERM.
+- ``exit``: LAST: the shell status (124 at the deadline, 128+N for signal N), written under a
+  temporary name and renamed, so a reader sees a whole status or none. It is published only once
+  no process of the command's group runs: the hold ends what is left of the group when its leader
+  exits (as ``--deadline`` does), and where a member it could not end still runs (zombies aside),
+  it publishes no exit and says so -- the record then reads unfinished, never a pass beside a live
+  child.
 
 Its boundary, fail-closed: the claim takes only an absolute path whose directory is absent (made
 here) or empty, and refuses one inside the hold's work tree that git does not ignore (its files
@@ -41,6 +47,7 @@ import sys
 from collections.abc import Sequence
 
 from ludics import cli
+from ludics.fleetworker import group
 
 KIND = "execution hold"
 
@@ -76,6 +83,22 @@ def _inside(path: str, top: str) -> bool:
     return real == root or real.startswith(root.rstrip(os.sep) + os.sep)
 
 
+def group_running(pgid: int) -> bool:
+    """Whether a process of group ``pgid`` still runs: ``group.group_alive`` (a member this user may
+    not signal counts), then ``ps``, where a zombie -- exited, unreaped under a non-reaping init --
+    does not. Where ps cannot list the groups, the kill probe stands."""
+    if not group.group_alive(pgid):
+        return False
+    try:
+        listed = subprocess.run(["ps", "-A", "-o", "pgid=", "-o", "stat="], capture_output=True, text=True, check=False)
+    except OSError:
+        return True
+    rows = [row.split() for row in listed.stdout.splitlines()]
+    if listed.returncode != 0 or not rows:
+        return True
+    return any(len(row) >= 2 and row[0] == str(pgid) and not row[1].startswith(("Z", "X")) for row in rows)
+
+
 def _write(path: str, text: str) -> None:
     with open(path, "w", encoding="utf-8") as handle:
         handle.write(text)
@@ -91,7 +114,7 @@ class RunRecord:
         return os.path.join(self.directory, name)
 
     @classmethod
-    def claim(cls, directory: str, label: str) -> "RunRecord":
+    def claim(cls, directory: str, label: str, request: str = "") -> "RunRecord":
         """Take ``directory`` for this hold's record, or refuse (exit 2, nothing started)."""
         quoted = shlex.quote(directory)
 
@@ -129,6 +152,8 @@ class RunRecord:
             with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
                 handle.write(KIND + "\n")
             _write(record.path("pid"), f"{os.getpid()}\n")
+            if request:
+                _write(record.path("request"), request + "\n")
         except OSError as exc:
             raise refuse(f"cannot write its record: {exc}")
         return record
@@ -158,8 +183,8 @@ class RunRecord:
         sys.stderr.flush()
 
     def source(self, top: str, env: dict[str, str]) -> None:
-        """``dirty`` then ``head``, when HEAD reads the same before and after the status, in up to
-        three attempts; else neither (a checkout committing under the launch is one no launch fact
+        """``dirty`` then ``head``, when all three reads succeed and HEAD reads the same before and
+        after the status, in up to three attempts; else neither (a checkout committing under the launch is one no launch fact
         describes), said here, and refused by ``--from-run``."""
         for _ in range(3):
             before = _git(["rev-parse", "--verify", "--quiet", "HEAD"], top, env)
@@ -167,7 +192,7 @@ class RunRecord:
                           {**env, "GIT_OPTIONAL_LOCKS": "0"})
             after = _git(["rev-parse", "--verify", "--quiet", "HEAD"], top, env)
             if not (before and status and after and before.returncode == status.returncode == after.returncode == 0):
-                break
+                continue
             head = before.stdout.strip()
             if head and head == after.stdout.strip() and all(c in "0123456789abcdef" for c in head):
                 _write(self.path("dirty"), status.stdout)
@@ -176,19 +201,16 @@ class RunRecord:
         self.say(f"{self.label}: WARNING: no launch source recorded (git could not read {shlex.quote(top)}'s HEAD"
                  " and status alike), so conclude --from-run refuses this record")
 
-    def started(self, pgid: int) -> None:
-        """The command's process group, once it runs; a failure is a WARNING (the group's members
-        then go unread, the wrapper's pid still is)."""
-        try:
-            _write(self.path("pgid"), f"{pgid}\n")
-        except OSError as exc:
-            self.say(f"{self.label}: WARNING: the run record {shlex.quote(self.directory)} has no pgid, so a"
-                     f" background child of the command outlives no check of it: {exc}")
-
-    def ended(self, code: int) -> None:
-        """Publish the command's status, LAST; a failure here is a WARNING, never a changed verdict."""
+    def ended(self, pgid: int, code: int, outcome: str) -> None:
+        """Publish how the command ended, then its status, LAST -- once no process of its group
+        runs; a failure here is a WARNING, never a changed verdict."""
+        if group_running(pgid):
+            self.say(f"{self.label}: WARNING: the command's process group {pgid} still runs after it was ended, so the"
+                     f" run record {shlex.quote(self.directory)} gets no exit, and conclude --from-run refuses it")
+            return
         partial = self.path("exit.tmp")
         try:
+            _write(self.path("outcome"), outcome + "\n")
             _write(partial, f"{code}\n")
             os.replace(partial, self.path("exit"))
         except OSError as exc:

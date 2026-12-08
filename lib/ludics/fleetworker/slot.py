@@ -841,8 +841,6 @@ def run_command(prefix: str, box: str, command: Sequence[str], inhibitor: Guard 
 
     def started(leader: int) -> None:
         pgid.append(leader)
-        if record is not None:
-            record.started(leader)
         if on_start is not None:
             on_start()
         if recorder is not None:
@@ -851,7 +849,8 @@ def run_command(prefix: str, box: str, command: Sequence[str], inhibitor: Guard 
     # THE GRACES (graces.py): a nested --deadline batch is the rung inside its enclosing wrapper's.
     grace = graces.seconds(graces.NESTED if nested else graces.WRAPPER, os.environ)
     try:
-        outcome = group.run(command, deadline, f"{prefix} {box}", errline, grace=grace, started=started, output=output)
+        outcome = group.run(command, deadline, f"{prefix} {box}", errline, grace=grace, started=started, output=output,
+                              reap=record is not None)
     except OSError as exc:
         # A script whose interpreter is missing passes the lookup above and fails here.
         refuse_unrunnable(prefix, box, command, exc)
@@ -860,14 +859,16 @@ def run_command(prefix: str, box: str, command: Sequence[str], inhibitor: Guard 
             os.close(output)
     if recorder is not None and pgid:
         recorder.closed(pgid[0])
-    if record is not None:
+    if record is not None and pgid:
         match outcome:
             case group.Exited(code=code):
-                record.ended(code)
+                record.ended(pgid[0], code, "exited")
             case group.Expired():
-                record.ended(124)
-            case group.Killed(signum=signum) | group.Interrupted(signum=signum):
-                record.ended(128 + signum)
+                record.ended(pgid[0], 124, "deadline")
+            case group.Killed(signum=signum):
+                record.ended(pgid[0], 128 + signum, "signal " + signal.Signals(signum).name.removeprefix("SIG"))
+            case group.Interrupted(signum=signum):
+                record.ended(pgid[0], 128 + signum, "interrupted " + signal.Signals(signum).name.removeprefix("SIG"))
             case _:
                 assert_never(outcome)
     match outcome:
@@ -2112,6 +2113,6 @@ def cmd_hold(cfg: Config, args: list[str]) -> int:
         repeat = HOLDER_REPEAT
     repeat = max(repeat, 0.1) if math.isfinite(repeat) else HOLDER_REPEAT
     # THE RUN RECORD is claimed last, past every refusal, so a refused hold leaves no record behind.
-    record = RunRecord.claim(record_dir, f"{HOLD_PREFIX} {box}") if record_dir else None
+    record = RunRecord.claim(record_dir, f"{HOLD_PREFIX} {box}", request) if record_dir else None
     hold(box, inhibitor_path(cfg), why, hold_lock, marker, cap, command, deadline, repeat, opened=opened,
          record=record)

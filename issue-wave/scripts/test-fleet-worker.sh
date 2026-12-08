@@ -3863,7 +3863,7 @@ expect "a hold runs its command and returns its status, saying where its record 
   held h-pass -- bash "$TMP/hold-harness.sh" 0
 expect "a hold's record concludes with --from-run, no hand-written JSON: a nested sentinel and exit 0 is a pass" 0 '"verdict": "pass"' -- \
   hold_conclude run-hold-pass h-pass
-for want in "execution hold record $hruns/h-pass on testbox: exit 0 published" "launched at $hran on a clean tree" \
+for want in "execution hold record $hruns/h-pass on testbox: exit 0 (exited) published" "launched at $hran on a clean tree" \
             "\"remote_checkout\": \"$hwt\"" "\"log\": \"$hruns/h-pass/log\"" "\"observed_sha\": \"$hran\""; do
   grep -Fq -- "$want" <<<"$out" && ok "...recorded $want" || ko "missing $want in $out"
 done
@@ -3873,16 +3873,41 @@ expect "a failing command's hold returns its status" 3 "" -- held h-fail -- bash
 expect "...and its record concludes as fail" 0 '"verdict": "fail"' -- hold_conclude run-hold-fail h-fail
 expect "a hold its --deadline ends returns 124" 124 "deadline 1s reached" -- held h-late --deadline 1 -- sleep 30
 expect "...and its record concludes as timeout" 0 '"verdict": "timeout"' -- hold_conclude run-hold-late h-late
-# A command that leaves a background child: its leader's exit is published, but its process group
-# still runs (no --deadline ends it), so the record is not finished until the group is gone.
-expect "a hold whose command leaves a child running returns the leader's status" 0 "" -- held h-bg -- sh -c 'sleep 60 & exit 0'
-setup_step "could not reserve run-hold-bg (setup)" "${FWX[@]}" execution run "$(reqjson run-hold-bg)"
-expect "...and its record is refused while that child runs" 1 "the hold of .*h-bg' still runs: its wrapper or its command's process group" -- \
-  "${FWX[@]}" execution conclude --from-run "$hruns/h-bg" --request run-hold-bg --sha "$hran"
-kill -- "-$(cat "$hruns/h-bg/pgid")" 2>/dev/null
-for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 -- "-$(cat "$hruns/h-bg/pgid")" 2>/dev/null || break; sleep 0.2; done
-expect "...and concludes once the group is gone" 0 '"verdict": "pass"' -- \
-  "${FWX[@]}" execution conclude --from-run "$hruns/h-bg" --request run-hold-bg --sha "$hran"
+# A status alone is no outcome: the command's own `exit 124` is a failure, not a deadline.
+expect "a command's own exit 124 under a hold returns 124" 124 "" -- held h-own124 -- sh -c 'exit 124'
+expect "...and its record concludes as fail, its outcome read" 0 '"verdict": "fail"' -- hold_conclude run-hold-own124 h-own124
+grep -Fq "exit 124 (exited) published" <<<"$out" && ok "...naming how it ended" || ko "the outcome is not in the evidence: $out"
+# A command that leaves a background child: the hold ends what is left of its group when the leader
+# exits, so a published exit means no process of the command remains.
+expect "a hold ends the background child its command leaves" 0 "still runs: ending it (--record)" -- held h-bg -- sh -c 'sleep 61.7 & exit 0'
+if pgrep -f 'sleep 61.7' >/dev/null 2>&1; then ko "the hold's background child outlived the published exit"; pkill -f 'sleep 61.7'
+else ok "...so no process of it remains beside the published exit"; fi
+expect "...and its record concludes as pass" 0 '"verdict": "pass"' -- hold_conclude run-hold-bg h-bg
+# The assignment's own recipe for a measurement: `execution hold --request <id> --record <dir>`.
+# The record names the request it ran under, and concludes that request alone.
+mreqjson() { # <id> -> a measurement reservation payload file on testbox
+  jq -n --arg id "$1" '{request_id:$id, wave:"w", worker:$id, transport:"subagent", issue:"o/r#870", purpose:"fixture",
+    agent_host:"testbox", execution_host:"testbox", repository:"o/r", requested_revision:"origin/master", kind:"measurement"}' > "$TMP/$1.json"
+  printf '%s' "$TMP/$1.json"
+}
+mheld() { # <id> <record name> <harness status>: dispatch the measurement <id> and run it as assigned
+  "${FWX[@]}" execution run "$(mreqjson "$1")" >/dev/null &&
+    sh -c 'cd "$1" && shift && exec "$@"' x "$hwt" "${FWX[@]}" execution hold --request "$1" --record "$hruns/$2" -- bash "$TMP/hold-harness.sh" "$3"
+}
+expect "an assigned measurement runs under hold --request --record, its nested sentinel and exit 0" 0 "measurement run-hold-m held" -- mheld run-hold-m h-m 0
+[ "$(cat "$hruns/h-m/request")" = run-hold-m ] && ok "...its record naming the request" || ko "the record names no request: $(ls "$hruns/h-m")"
+expect "...and its own request concludes pass off it, no hand-written JSON" 0 '"verdict": "pass"' -- \
+  "${FWX[@]}" execution conclude --from-run "$hruns/h-m" --request run-hold-m --sha "$hran"
+# Reserved once the measurement has freed the box: another request read off that record.
+setup_step "could not reserve run-hold-other (setup)" "${FWX[@]}" execution run "$(reqjson run-hold-other)"
+expect "...another request is refused off that record" 1 "records the hold's request run-hold-m, not run-hold-other" -- \
+  "${FWX[@]}" execution conclude --from-run "$hruns/h-m" --request run-hold-other --sha "$hran"
+"$FW" execution list | jq -e '[.[] | select(.request_id == "run-hold-other") | .state] == ["launching"]' >/dev/null &&
+  ok "...and left that request dispatched" || ko "a record of run-hold-m concluded run-hold-other"
+fixture_done run-hold-other
+expect "an assigned measurement that genuinely fails returns its status" 3 "" -- mheld run-hold-mf h-mf 3
+expect "...and concludes fail" 0 '"verdict": "fail"' -- \
+  "${FWX[@]}" execution conclude --from-run "$hruns/h-mf" --request run-hold-mf --sha "$hran"
 # Unfinished: the held command concludes its own record while it runs -- no exit yet, refused.
 setup_step "could not reserve run-hold-open (setup)" "${FWX[@]}" execution run "$(reqjson run-hold-open)"
 expect "an unfinished hold's record is refused" 1 "" -- \

@@ -120,7 +120,8 @@ class Conclusions(unittest.TestCase):
 def run_text(**over: str) -> str:
     """FROM_RUN's output for a finished record launched clean at ``"b" * 40``, ``over`` replacing facts."""
     base = {"exit": "0", "wt": "/w t", "gone": "0", "runner": "0", "alive": "", "pair": "both", "dirty": "0",
-            "rel": "same", "whead": "b" * 40, "known": "1", "held": "0", "launched": "b" * 40}
+            "rel": "same", "whead": "b" * 40, "known": "1", "held": "0", "outcome": "",
+            "hrequest": "", "launched": "b" * 40}
     base.update(over)
     return "dir=1\n" + "\n".join(f"{k}={v}" for k, v in base.items())
 
@@ -750,7 +751,8 @@ class RunFacts(unittest.TestCase):
             self.assertIsNone(execution.run_facts(text), text)
         for over in ({"gone": "2"}, {"runner": "x"}, {"alive": "1 2"}, {"pair": "odd"}, {"dirty": "-1"},
                      {"rel": "near"}, {"known": "yes"}, {"rel": ""}, {"pair": "none"}, {"launched": "B" * 40},
-                     {"held": "yes"}, {"held": ""}, {"held": "1", "runner": "0"}):
+                     {"held": "yes"}, {"held": ""}, {"held": "1", "runner": "0"}, {"outcome": "exited"},
+                     {"hrequest": "r"}, {"held": "1", "runner": "none", "alive": "42", "outcome": "exited"}):
             self.assertIsNone(execution.run_facts(run_text(**over)), over)
 
     def test_launched_is_last_and_whole_so_a_head_file_injects_no_fact(self) -> None:
@@ -782,7 +784,9 @@ class FromRunForms(unittest.TestCase):
         (run_record(launched="b" * 39, rel="same"), "/r/head holds '" + "b" * 39 + "', not one commit ID"),
         (run_record(launched="not-a-sha", rel=""), "/r/head holds 'not-a-sha', not one commit ID"),
         (run_record(held="irregular", runner="none"), "/r/held is not a regular file: a malformed record"),
-        (run_record(held="1", runner="none", alive="42"), "the hold of /r still runs: its wrapper or its command's process group 42"),
+        (run_record(held="1", runner="none"), "/r/outcome holds '', not how a hold's command ended"),
+        (run_record(held="1", runner="none", outcome="exited 0"), "/r/outcome holds 'exited 0', not how"),
+        (run_record(held="1", runner="none", outcome="exited", hrequest="-x"), "/r/request holds '-x', not a request id"),
     )
 
     def test_both_forms_refuse_a_record_with_no_verdict_or_a_malformed_one(self) -> None:
@@ -831,32 +835,56 @@ class FromRunForms(unittest.TestCase):
 
 
 class HoldRecordForms(unittest.TestCase):
-    """#870: an ``execution hold --record`` record (``held``) concludes off its own exit status, its
-    --deadline's 124 a timeout, test-run.sh's 142 not; and its evidence names the hold."""
+    """#870: an ``execution hold --record`` record (``held``) concludes off how its command ended
+    (``outcome``), never its status alone, and its evidence names the hold; it concludes the
+    request it ran under alone."""
 
     SHA = "b" * 40
 
-    def conclude(self, **over: str) -> dict[str, Any]:
-        cfg = load_config("/nonexistent/issue-wave/scripts/fleet-worker.sh", {}, host="testbox")
-        text = run_text(held="1", runner="none", **over) + "\n"
-        with mock.patch.object(execution, "run_on", return_value=execution.Done(0, text)):
-            done = execution.conclude_from_run(cfg, "/runs/h-1", "req", "testbox", self.SHA, "")
-        assert isinstance(done, Payload), done
-        return json.loads(done.json)
+    @staticmethod
+    def held(**over: str) -> dict[str, str]:
+        return run_record(**{"held": "1", "runner": "none", "outcome": "exited", **over})
 
-    def test_a_hold_record_concludes_on_its_exit_with_hold_vocabulary(self) -> None:
-        for code, verdict in (("0", "pass"), ("1", "fail"), ("124", "timeout"), ("142", "fail"), ("143", "cancelled")):
-            with self.subTest(code=code):
-                data = self.conclude(exit=code)
+    def conclude(self, request: str = "req", **over: str) -> execution.Conclusion:
+        cfg = load_config("/nonexistent/issue-wave/scripts/fleet-worker.sh", {}, host="testbox")
+        text = run_text(**{"held": "1", "runner": "none", "outcome": "exited", **over}) + "\n"
+        with mock.patch.object(execution, "run_on", return_value=execution.Done(0, text)):
+            return execution.conclude_from_run(cfg, "/runs/h-1", request, "testbox", self.SHA, "")
+
+    def test_a_hold_record_concludes_on_how_its_command_ended(self) -> None:
+        # The pairs that share a status are told apart by the outcome.
+        for code, outcome, verdict in (
+            ("0", "exited", "pass"), ("1", "exited", "fail"),
+            ("124", "exited", "fail"), ("124", "deadline", "timeout"),
+            ("143", "exited", "fail"), ("143", "signal TERM", "cancelled"), ("143", "interrupted TERM", "cancelled"),
+            ("139", "signal SEGV", "fail"), ("142", "interrupted ALRM", "timeout"), ("142", "exited", "fail"),
+        ):
+            with self.subTest(code=code, outcome=outcome):
+                done = self.conclude(exit=code, outcome=outcome)
+                assert isinstance(done, Payload), done
+                data = json.loads(done.json)
                 self.assertEqual((data["verdict"], data["handle"], data["log"]), (verdict, "test-run:h-1", "/runs/h-1/log"))
-                self.assertTrue(data["evidence"].startswith(f"execution hold record /runs/h-1 on testbox: exit {code}"),
-                                data["evidence"])
-        # A test-run.sh record keeps its own: 142 the cap, 124 a failure.
-        self.assertEqual(execution.record_kind(run_record(exit="142")), ("test-run.sh record", ("142",)))
-        self.assertEqual(execution.record_kind(run_record(held="1", runner="none")), ("execution hold record", ("124",)))
+                self.assertTrue(data["evidence"].startswith(
+                    f"execution hold record /runs/h-1 on testbox: exit {code} ({outcome}) published"), data["evidence"])
+                read = execution.standing_run_clause(self.held(exit=code, outcome=outcome), "/runs/h-1", "testbox")
+                assert not isinstance(read, Refusal), read
+                self.assertEqual(read[0], verdict)
+        # A test-run.sh record keeps its own vocabulary: 142 the cap, 124 a failure.
+        self.assertEqual(execution.record_verdict(run_record(exit="142")), ("test-run.sh record", "timeout"))
+        self.assertEqual(execution.record_verdict(run_record(exit="124")), ("test-run.sh record", "fail"))
+
+    def test_a_hold_record_concludes_the_request_it_ran_under_alone(self) -> None:
+        done = self.conclude(request="req-b", hrequest="req-a")
+        assert isinstance(done, Refusal), done
+        self.assertIn("/runs/h-1/request records the hold's request req-a, not req-b", done.text)
+        self.assertIsInstance(self.conclude(request="req-a", hrequest="req-a"), Payload)
+        self.assertIsInstance(self.conclude(request="req-b"), Payload)  # a bare hold's names none
+        refused = execution.held_request_refusal(self.held(hrequest="req-a"), "/r", "req-b")
+        assert refused is not None
+        self.assertIn("this run is evidence for req-a", refused.text)
 
     def test_a_hold_record_without_its_launch_source_is_evidence_for_no_commit(self) -> None:
-        facts = run_record(held="1", runner="none", pair="none", rel="", launched="")
+        facts = self.held(pair="none", rel="", launched="")
         refused = execution.from_run_refusal(facts, "/r", "box", self.SHA)
         assert refused is not None
         self.assertIn("/r is an execution hold record without head and dirty", refused.text)
@@ -866,12 +894,6 @@ class HoldRecordForms(unittest.TestCase):
         read = execution.standing_run_clause(facts, "/r", "box")
         assert not isinstance(read, Refusal), read
         self.assertIn("its record naming no launch revision", read[1])
-
-    def test_a_standing_hand_back_reads_a_hold_record_alike(self) -> None:
-        read = execution.standing_run_clause(run_record(held="1", runner="none", exit="124"), "/runs/h-1", "testbox")
-        assert not isinstance(read, Refusal), read
-        self.assertEqual(read[0], "timeout")
-        self.assertIn("last batch: execution hold record /runs/h-1 on testbox, exit 124 (timeout)", read[1])
 
 
 class StandingHandback(unittest.TestCase):

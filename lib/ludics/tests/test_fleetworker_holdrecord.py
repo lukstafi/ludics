@@ -54,9 +54,12 @@ class Claim(Scratch):
         os.mkdir(empty)
         for directory in (os.path.join(self.tmp, "fresh"), empty):
             RunRecord.claim(directory, "EXECUTION HOLD box")
-            self.assertEqual(sorted(os.listdir(directory)), ["held", "pid"])
+            self.assertEqual(sorted(os.listdir(directory)), ["held", "pid"])  # a bare hold names no request
             self.assertEqual(self.read(directory, "held"), "execution hold\n")
             self.assertEqual(self.read(directory, "pid"), f"{os.getpid()}\n")
+        named = os.path.join(self.tmp, "named")
+        RunRecord.claim(named, "EXECUTION HOLD box", "m-1")
+        self.assertEqual(self.read(named, "request"), "m-1\n")
 
     def test_the_claim_refuses_what_could_hold_another_record_or_read_as_dirty(self) -> None:
         repo = self.checkout()
@@ -112,14 +115,17 @@ class Launch(Scratch):
         self.assertEqual(sorted(os.listdir(record.directory)), ["cmd", "held", "log", "pid", "wt"])
         self.assertEqual(self.read(record.directory, "wt"), plain + "\n")
 
-    def test_an_unreadable_launch_source_records_neither_and_says_so(self) -> None:
+    def launch_with_status_failing(self, failures: int) -> tuple[RunRecord, int, str]:
+        """Launch in a clean checkout whose first ``failures`` `git status` reads fail."""
         repo = self.checkout()
         os.chdir(repo)
         record = RunRecord.claim(os.path.join(self.tmp, "r"), "EXECUTION HOLD box")
         real = subprocess.run
+        left = [failures]
 
         def failing_status(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
-            if argv[:2] == ["git", "status"]:
+            if argv[:2] == ["git", "status"] and left[0] > 0:
+                left[0] -= 1
                 return subprocess.CompletedProcess(argv, 128, "", "fatal: index locked")
             return real(argv, **kwargs)  # type: ignore[call-overload]
 
@@ -127,10 +133,21 @@ class Launch(Scratch):
         with mock.patch("ludics.fleetworker.holdrecord.subprocess.run", side_effect=failing_status) as ran, \
                 contextlib.redirect_stderr(err):
             os.close(record.launch(["true"]))
-        self.assertEqual(sum(call.args[0][:2] == ["git", "status"] for call in ran.call_args_list), 1)
+        return record, sum(call.args[0][:2] == ["git", "status"] for call in ran.call_args_list), err.getvalue()
+
+    def test_a_failed_launch_source_read_is_retried(self) -> None:
+        record, reads, said = self.launch_with_status_failing(1)
+        self.assertEqual(reads, 2)
+        self.assertEqual(self.read(record.directory, "dirty"), "")
+        self.assertIn("head", os.listdir(record.directory))
+        self.assertNotIn("no launch source recorded", said)
+
+    def test_an_unreadable_launch_source_records_neither_and_says_so(self) -> None:
+        record, reads, said = self.launch_with_status_failing(3)
+        self.assertEqual(reads, 3)
         self.assertNotIn("head", os.listdir(record.directory))
         self.assertNotIn("dirty", os.listdir(record.directory))
-        self.assertIn("no launch source recorded", err.getvalue())
+        self.assertIn("no launch source recorded", said)
 
     def test_an_unwritable_record_refuses_before_the_command_starts(self) -> None:
         os.chdir(self.tmp)
@@ -142,10 +159,11 @@ class Launch(Scratch):
 
 
 class Ended(Scratch):
-    """``run_command`` publishes the command's status LAST: its own, 124 at its --deadline, 128+N
-    for a signal; and a command that cannot be started publishes none."""
+    """``run_command`` publishes how the command ended, then its status LAST: its own, 124 at its
+    --deadline, 128+N for a signal; it asks the group to be reaped, publishes nothing while a
+    member still runs, and a command that cannot be started publishes nothing."""
 
-    def run_under(self, outcome: group.Outcome) -> tuple[str, int]:
+    def run_under(self, outcome: group.Outcome, running: bool = False) -> tuple[str, str, int]:
         os.chdir(self.tmp)
         directory = os.path.join(self.tmp, f"r-{type(outcome).__name__}-{len(os.listdir(self.tmp))}")
         record = RunRecord.claim(directory, "EXECUTION HOLD box")
@@ -159,20 +177,43 @@ class Ended(Scratch):
             started(4242)
             return outcome
 
+        err = io.StringIO()
         with mock.patch.object(slot.group, "run", side_effect=run), mock.patch.object(slot.group, "die_of",
                                                                                     side_effect=cli.Exit(99)), \
-                self.assertRaises(cli.Exit) as raised, contextlib.redirect_stderr(io.StringIO()):
+                mock.patch("ludics.fleetworker.holdrecord.group_running", return_value=running) as probed, \
+                self.assertRaises(cli.Exit) as raised, contextlib.redirect_stderr(err):
             slot.run_command(slot.HOLD_PREFIX, "box", ["true"], None, "", None, record=record)
         self.assertIsInstance(seen.get("output"), int)
-        self.assertEqual(self.read(directory, "pgid"), "4242\n")
-        return self.read(directory, "exit"), raised.exception.rc
+        self.assertIs(seen.get("reap"), True)
+        probed.assert_called_once_with(4242)
+        if running:
+            self.assertIn("still runs after it was ended", err.getvalue())
+            self.assertNotIn("exit", os.listdir(directory))
+            return "", "", raised.exception.rc
+        return self.read(directory, "outcome"), self.read(directory, "exit"), raised.exception.rc
 
-    def test_each_outcome_publishes_its_status(self) -> None:
-        self.assertEqual(self.run_under(group.Exited(0)), ("0\n", 0))
-        self.assertEqual(self.run_under(group.Exited(3)), ("3\n", 3))
-        self.assertEqual(self.run_under(group.Expired()), ("124\n", 124))
-        self.assertEqual(self.run_under(group.Killed(9)), ("137\n", 99))
-        self.assertEqual(self.run_under(group.Interrupted(15)), ("143\n", 99))
+    def test_each_outcome_publishes_how_it_ended_and_its_status(self) -> None:
+        self.assertEqual(self.run_under(group.Exited(0)), ("exited\n", "0\n", 0))
+        self.assertEqual(self.run_under(group.Exited(124)), ("exited\n", "124\n", 124))
+        self.assertEqual(self.run_under(group.Expired()), ("deadline\n", "124\n", 124))
+        self.assertEqual(self.run_under(group.Exited(143)), ("exited\n", "143\n", 143))
+        self.assertEqual(self.run_under(group.Killed(9)), ("signal KILL\n", "137\n", 99))
+        self.assertEqual(self.run_under(group.Interrupted(15)), ("interrupted TERM\n", "143\n", 99))
+        self.assertEqual(self.run_under(group.Interrupted(14)), ("interrupted ALRM\n", "142\n", 99))
+
+    def test_a_group_still_running_publishes_no_exit(self) -> None:
+        self.assertEqual(self.run_under(group.Exited(0), running=True), ("", "", 0))
+
+    def test_the_group_probe_skips_zombies_and_counts_what_it_cannot_list(self) -> None:
+        from ludics.fleetworker import holdrecord
+
+        with mock.patch.object(holdrecord.group, "group_alive", return_value=False):
+            self.assertFalse(holdrecord.group_running(77))
+        for out, rc, want in ((" 77 Z\n 78 S\n", 0, False), (" 77 Z\n 77 S+\n", 0, True), ("", 1, True)):
+            with self.subTest(out=out), mock.patch.object(holdrecord.group, "group_alive", return_value=True), \
+                    mock.patch.object(holdrecord.subprocess, "run",
+                                      return_value=subprocess.CompletedProcess(["ps"], rc, out, "")):
+                self.assertIs(holdrecord.group_running(77), want)
 
     def test_a_command_that_cannot_start_publishes_no_exit(self) -> None:
         os.chdir(self.tmp)
