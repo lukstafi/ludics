@@ -663,9 +663,10 @@ def parse_cotenancy(out: str) -> tuple[str, list[Held], list[str]] | None:
 
 def machine_of(host: str, hostname_map: str) -> str:
     """A lease holder's machine (THE ONE-MACHINE RULE): its host up to the first ``/``, as the
-    hostname map's box, else lower-cased; "" when the host names none."""
+    hostname map's box, else that host part; lower-cased either way, so a map entry naming a box in
+    another case still meets the box's own hostname; "" when the host names none."""
     name = host.split("/", 1)[0]
-    return (detect_local_box(hostname_map, name) or name.lower()) if name else ""
+    return (detect_local_box(hostname_map, name) or name).lower() if name else ""
 
 
 def one_machine(mine_id: str, live: list[Held], unread: list[str], skills: str,
