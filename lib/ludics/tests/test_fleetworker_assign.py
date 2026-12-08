@@ -24,7 +24,8 @@ import ludics.tests  # pyright: ignore[reportUnusedImport]
 from ludics import cli
 from ludics.fleetworker import assign, boardstore, execution, leg as legverb
 from ludics.fleetworker.assign import (StepResult, assigned_revision, base_problem, block_problem, cmd_assign, fleet_worker_word,
-                                       leg_command, parse, payload_of, probe as real_probe, read_blocks)
+                                       leg_command, lease_held as real_lease_held, parse, payload_of, probe as real_probe,
+                                       read_blocks)
 from ludics.fleetworker.config import Config, load_config
 from ludics.fleetworker.registry import ASSIGN_ACTION_REQUIRED
 from ludics.fleetworker.transport import Done
@@ -54,6 +55,10 @@ def setUpModule() -> None:
     patcher = mock.patch.object(assign, "probe", return_value=("up", ""))
     patcher.start()
     unittest.addModuleCleanup(patcher.stop)
+    # ... and --wake's lease check reads no real lease: this session holds it unless a case says otherwise.
+    held = mock.patch.object(assign, "lease_held", return_value=0)
+    held.start()
+    unittest.addModuleCleanup(held.stop)
 
 
 class Readers(unittest.TestCase):
@@ -882,13 +887,14 @@ sys.exit(rc)
     def test_wake_is_once_a_call_and_a_manual_wake_box_goes_to_a_person(self) -> None:
         """ludics#1664: a host still asleep after its wake is not woken again; wake-lab's NEEDS A PERSON (3,
         no waking NIC: nothing sent) admits nothing and says a person must wake it; a refused routine or a
-        failed wake keeps the box ASLEEP with its cause; every other block is held, nothing asked."""
+        failed wake keeps the box ASLEEP with its cause, even when it answers ssh at the second probe
+        (wake-lab did not call it ready); every other block is held, nothing asked."""
         self.cfg = load_config(SCRIPT, {"HOME": "/nowhere", "FLEET_BOXES": "mac rog tuf minix elite", "FLEET_LOCAL_BOX": "mac"})
         requests = self.write("r.txt", message(block("a"), block("t", host="tuf"), block("m", host="minix"),
                                                block("e", host="elite"), block("u")))
         status = os.path.join(self.dir, "status.json")
-        reach, rouse = self.sleepers({"rog": ["asleep", "asleep"], "tuf": ["asleep", "asleep"], "minix": ["asleep", "asleep"],
-                                      "elite": ["asleep", "asleep"]},
+        reach, rouse = self.sleepers({"rog": ["asleep", "asleep"], "tuf": ["asleep", "up"], "minix": ["asleep", "asleep"],
+                                      "elite": ["asleep", "up"]},
                                      {"rog": (0, ""), "tuf": (3, ""), "minix": (None, "minix is on 0 rows of the endpoint map, not one"),
                                       "elite": (1, "")})
         with mock.patch.object(assign, "probe", side_effect=reach), mock.patch.object(assign, "wake", side_effect=rouse):
@@ -919,6 +925,36 @@ sys.exit(rc)
             rc, _, err = self.assign([self.base, requests, "--wake"], {})
         self.assertEqual((rc, self.events), (1, ["listing", "probe tuf", "wake tuf"]))
         self.assertIn("a person must wake it by hand: it has no waking NIC", err)
+
+    def test_wake_reads_the_lease_first_as_the_driver_does(self) -> None:
+        """ludics#1664: a session that holds no lease (coordinator exit 1 or 3) wakes nothing and asks nothing,
+        exit 6; an unreadable lease leaves the host unwoken and ASLEEP."""
+        self.cfg = load_config(SCRIPT, {"HOME": "/nowhere", "FLEET_BOXES": "mac rog", "FLEET_LOCAL_BOX": "mac"})
+        requests = self.write("r.txt", message(block("a")))
+        status = os.path.join(self.dir, "status.json")
+        for lost in (1, 3):
+            with self.subTest(coordinator=lost):
+                self.events.clear()
+                reach, rouse = self.sleepers({"rog": ["asleep"]}, {"rog": (0, "")})
+                with (mock.patch.object(assign, "probe", side_effect=reach), mock.patch.object(assign, "wake", side_effect=rouse),
+                      mock.patch.object(assign, "lease_held", return_value=lost)):
+                    rc, out, err = self.assign([self.base, requests, "--wake", "--status", status], {})
+                self.assertEqual((rc, out, self.events), (6, "", ["listing", "probe rog"]))
+                self.assertIn(f"ASSIGN LEASE LOST: coordinator exit {lost} before waking rog (above): this session holds no lease;"
+                              " nothing woken, nothing asked", err)
+                self.assertEqual(self.status(status)["lease_lost"], "the lease check before waking rog")
+        self.events.clear()
+        reach, rouse = self.sleepers({"rog": ["asleep"]}, {"rog": (0, "")})
+        with (mock.patch.object(assign, "probe", side_effect=reach), mock.patch.object(assign, "wake", side_effect=rouse),
+              mock.patch.object(assign, "lease_held", return_value=4)):
+            rc, out, err = self.assign([self.base, requests, "--wake"], {})
+        self.assertEqual((rc, out, self.events), (1, "", ["listing", "probe rog"]))
+        self.assertIn("nothing asked: it is not woken: the lease could not be read (coordinator exit 4, above); assign again", err)
+        # The check is this checkout's fleet-worker.sh coordinator, its stdout kept off the message.
+        with mock.patch.object(assign, "run", return_value=Done(3, "")) as ran:
+            self.assertEqual(real_lease_held(self.cfg), 3)
+        self.assertEqual(ran.call_args.args[0], [os.path.join(self.cfg.here, "fleet-worker.sh"), "coordinator"])
+        self.assertEqual(ran.call_args.kwargs, {"stdout_to_stderr": True})
 
     def test_without_wake_nothing_is_woken_and_an_unreadable_second_registry_asks_nothing(self) -> None:
         self.cfg = load_config(SCRIPT, {"HOME": "/nowhere", "FLEET_BOXES": "mac rog", "FLEET_LOCAL_BOX": "mac"})

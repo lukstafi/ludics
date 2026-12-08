@@ -149,19 +149,23 @@ waking it is the caller's (wave drive wakes it once, wavedrive.py's THE ANSWERS)
 THE WAKE ON THE HAND PATH (ludics#1664). Without ``--wake`` nothing below happens. With it, once THE
 PROBE has found every ASLEEP host of the call, and before any step is asked (so no registry lock and
 no board lock is held: those are taken inside the steps and the placement writes, all later), each
-ASLEEP host is woken once, in block order, by THE WAKE ROUTINE (below), the driver's own. The wake's
-output goes to stderr (stdout stays the message). Its outcome, by exit status alone:
+ASLEEP host is woken once, in block order, by THE WAKE ROUTINE (below), the driver's own. Before each
+wake, as the driver does, ``fleet-worker.sh coordinator`` must say this session holds a lease: exit 1
+or 3 is ``ASSIGN LEASE LOST``, nothing woken or asked (exit ``LEASE_LOST_STATUS``); another nonzero
+exit leaves that host unwoken. The wake's output goes to stderr (stdout stays the message). Its
+outcome, by exit status alone:
   - 0: ``ASSIGN WOKE <box>``; the wake's word admits nothing;
   - 3, wake-lab's NEEDS A PERSON (the waking-NIC test: the box has no waking NIC in the site file, as
     tuf, so nothing was sent to it): the box stays ASLEEP, its line saying a person must wake it;
   - any other exit, or a routine that refuses the box: it stays ASLEEP, its line naming the cause.
 When at least one wake exited 0, admission runs again, once: the registry is read afresh (the wake
-took minutes; an unreadable one is exit 4, nothing asked) and every host is probed again. That
-probe alone admits; a host still ASLEEP then is not woken again in this call. A woken host is
-reported ASLEEP in its block's line with the wake's outcome; the rest is THE HELD CALL as without
-``--wake``. A call killed during a wake has asked nothing. The wake is bounded by wake-lab's own
-waits, not here: a coordinator gives the call the minutes a boot takes. No lease is read before
-the wake: a wake changes no record, and the steps after it are lease-gated as always.
+took minutes; an unreadable one is exit 4, nothing asked) and every host is probed again. Only a
+host whose wake exited 0 can be admitted by that probe; one whose wake did not exit 0 stays ASLEEP
+in this call whatever it answers (wake-lab did not call it ready: its anchor leg, its WSL), as the
+driver assigns it no more either, and a host still ASLEEP is not woken again in this call. A woken
+host is reported ASLEEP in its block's line with the wake's outcome; the rest is THE HELD CALL as
+without ``--wake``. A call killed during a wake has asked nothing. The wake is bounded by
+wake-lab's own waits, not here: a coordinator gives the call the minutes a boot takes.
 
 THE WAKE ROUTINE (ludics#1475's, wave drive's and ``--wake``'s one routine, ``wake_plan``): the target
 must be one word of exactly one row of this checkout's endpoint map (``wake-lab.sh endpoint-map``),
@@ -249,7 +253,8 @@ from ludics.fleetworker.identity import die
 from ludics.fleetworker.lease import LEASE_LOST_STATUS
 from ludics.fleetworker.registry import ASSIGN_ACTION_REQUIRED
 from ludics.fleetworker.tally import said_lines
-from ludics.fleetworker.transport import BoxRefused, Done, Unforwardable, err, far_argv, fleet_box_of, is_local, prelude, run_on
+from ludics.fleetworker.transport import (BoxRefused, Done, Unforwardable, err, far_argv, fleet_box_of, is_local, prelude, run,
+                                          run_on)
 
 USAGE = ("execution assign <base.json> <requests file|-> [--request <id>]... [--no-gap] [--deadline <seconds>]"
          " [--wake] [--message <file>] [--unstick <box> <name>] [--status <file>]")
@@ -838,6 +843,12 @@ def wake(cfg: Config, box: str) -> tuple[int | None, str]:
 Wake = Callable[[Config, str], tuple[int | None, str]]
 
 
+def lease_held(cfg: Config) -> int:
+    """This checkout's ``fleet-worker.sh coordinator``, its stdout on our stderr: its exit, 0 when this session
+    holds the lease, 1 or 3 when it holds none (wave drive's reading before its wake)."""
+    return run([os.path.join(cfg.here, os.path.basename(cfg.script)), "coordinator"], stdout_to_stderr=True).rc
+
+
 @dataclass
 class Status:
     """THE STATUS (the header): this call's outcome as ``--status`` writes it."""
@@ -893,6 +904,7 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step = step, resend: Unsti
                rouse: Wake | None = None) -> int:
     ask = reach or probe  # read at call time, so a test patches the module's probe
     rise = rouse or wake  # ... and its wake
+    hold = lease_held  # ... and its lease check
     parsed = parse(args)
     status = Status("not-asked" if parsed.unstick is None else "nothing-assigned")
 
@@ -963,17 +975,28 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step = step, resend: Unsti
     if records is None:
         return finish(4)
     # THE WAKE ON THE HAND PATH (--wake): each asleep host woken once, before any step (no lock held), then
-    # admission once more when a wake exited 0. ``woke`` is each woken host's outcome, for its ASLEEP line.
+    # admission once more when a wake exited 0. ``woke`` is each woken host's outcome, for its ASLEEP line;
+    # ``rose`` the hosts whose wake exited 0, the only ones the second admission may admit.
     woke: dict[str, str] = {}
+    rose: set[str] = set()
     if parsed.wake and status.asleep:
-        again = False
+        first = dict(reached)
         for box in status.asleep:
+            held = hold(cfg)
+            if held in (1, 3):
+                status.lost(f"the lease check before waking {execution.shown(box)}")
+                err(f"ASSIGN LEASE LOST: coordinator exit {held} before waking {execution.shown(box)} (above): this session"
+                    " holds no lease; nothing woken, nothing asked")
+                return finish(LEASE_LOST_STATUS)
+            if held != 0:
+                woke[box] = f"it is not woken: the lease could not be read (coordinator exit {held}, above);"
+                continue
             err(f"ASSIGN WAKING {execution.shown(box)}: it does not answer ssh; waking it once"
                 f" (wake-lab.sh --wait --wsl on {execution.shown(cfg.lab_host)}), nothing asked meanwhile")
             rc, refused = rise(cfg, box)
             if rc == 0:
                 err(f"ASSIGN WOKE {execution.shown(box)}: its wake exited 0; admission runs again")
-                again = True
+                rose.add(box)
                 woke[box] = "its wake this call exited 0, and it still does not answer: check the box (wake-lab.sh status), then"
             elif rc == WAKE_NEEDS_A_PERSON:
                 woke[box] = ("a person must wake it by hand: it has no waking NIC (wake-lab NEEDS A PERSON, manual wake);"
@@ -982,10 +1005,16 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step = step, resend: Unsti
                 woke[box] = f"it is not woken ({refused}): wake it by hand, then"
             else:
                 woke[box] = f"its wake this call did not bring it up (wake-lab exit {rc}, above): wake it by hand, then"
-        if again:
+        if rose:
             records, reached = admission()
             if records is None:
                 return finish(4)
+            # A host whose wake did not exit 0 stays asleep in this call, whatever it answers now: wake-lab
+            # did not call it ready (its anchor leg, its WSL), as wave drive does not assign it either.
+            for box in woke.keys() - rose:
+                if box in reached:
+                    reached[box] = first[box]
+            status.asleep = [box for box, (answered, _) in reached.items() if answered == "asleep"]
 
     def placement(block: dict[str, Any], record: dict[str, Any] | None = None) -> bool:
         if "checkout" not in block:
