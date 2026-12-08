@@ -8477,7 +8477,7 @@ class Heartbeat(unittest.TestCase):
         with (mock.patch.object(wave, "run", side_effect=run_fn),
               rows_patch,
               mock.patch.object(wave, "clock", side_effect=lambda: now[0]),
-              mock.patch.object(wave, "wall", side_effect=lambda: 1700000000.0 + now[0]),
+              mock.patch.object(wave, "wall", side_effect=lambda: 1700000000.0 + now[0], create=True),
               mock.patch.object(wave, "sleep", side_effect=on_sleep or advance),
               mock.patch.object(wave, "utc_now", side_effect=fake_utc)):
             return captured(wave.cmd_heartbeat, cfg, args)

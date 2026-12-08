@@ -321,10 +321,8 @@ driver hands you as an attention line.
    in `wave.py`'s header (*UNTIL-ATTENTION MODE*)
    - a new attention line, a loop reaching `RED` or `UNKNOWN` or its driver stopping, a halt
    appearing or changing its reason, a board row reaching a done state (not a native or app
-   worker's), a PR newly due for convergence, a native worker gone quiet (`quiet worker`: no run of
-   its own in flight and its runs, tip and PR line unchanged for `--worker-quiet`, default 30 min,
-   once per quiet spell; a worker waiting on your answer to its hand-back reads quiet too), or the
-   handoff driver stopping - or after `--max-quiet <seconds>` (default 4 h, 14400 s) of unchanged ticks. Each exit
+   worker's), a PR newly due for convergence, a native worker quiet for `--worker-quiet`
+   (30 min; one awaiting your answer too), or the handoff driver stopping - or after `--max-quiet <seconds>` (default 4 h, 14400 s) of unchanged ticks. Each exit
    prints `HEARTBEAT wake <wave>: <causes>` first, then the full read (`prs` whole, `halted`, each
    loop's last line, the driver's lines, and its time last). Plain `fleet-worker.sh wave heartbeat
    <wave.json>` stays one tick: a tick that reads as the last full read (the board's rows, the PR
