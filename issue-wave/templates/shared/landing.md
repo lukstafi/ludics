@@ -40,7 +40,7 @@ to `@@MAIN@@`.
   every file, so it runs
   again, and so does a measurement; a path you are unsure of is an input. The PR body names each
   green that carried: its run directory or batch log, the SHA it ran at, both bases, the first
-  diff's path list when that SHA was never pushed, and why neither diff lists its inputs.
+  diff's path list, and why neither diff lists its inputs.
 - PR body: what and why, the verification you ran with its evidence (run directories, and each
   leg's box), the decisions you made, and a `Closes @@ISSUE_REPO@@#<N>` line for each issue this PR
   fully resolves, ON ITS OWN LINE, never inside a sentence (GitHub binds a closing keyword to every

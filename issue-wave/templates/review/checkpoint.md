@@ -42,9 +42,8 @@ A green that ran before a rebase counts for the head when the PR body records it
 brief's *Which green counts* asks (its run directory or log, a clean tree at the SHA it ran at,
 both bases, and why no diff lists its inputs) and neither `git diff --name-only --no-renames <that
 SHA> @@SHA@@` nor the same diff between the two bases lists one of the run's inputs. Run both
-diffs; when the checkout lacks the pre-rebase SHA (a rebase before the first push), the first
-diff's path list the record gives stands in for it (never the PR's commit list, which a rebase
-rewrites). Block a carried green only when a diff lists one of its inputs (a path the run may read
+diffs; when the checkout lacks the run's SHA, the first diff's path list the record gives stands
+in for it (never the PR's commit list, which a rebase rewrites). Block a carried green only when a diff lists one of its inputs (a path the run may read
 counts), the record lacks one of its parts, or the brief says that run never carries (a
 repository-wide guard, a measurement). Predating the rebase alone is no finding.
 
