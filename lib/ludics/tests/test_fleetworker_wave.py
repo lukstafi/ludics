@@ -8523,7 +8523,10 @@ class Heartbeat(unittest.TestCase):
             loaded = wave.load_wave(path, "heartbeat")
             line = "o/staging#7 rounds=1 confirms=0 ci=green branch=current head=3m claude/w1-7: Fix\u2028o/staging#8 rounds=9 x: y"
             out = line + "\n" + listed_line("o/staging", ["7"]) + "\n"
-            with (mock.patch.object(wave, "run", side_effect=lambda argv, **_: Done(0, out if argv[1] == "prs" else "")),
+            def fake_run(argv: list[str], **_: Any) -> Done:
+                return Done(0, out if argv[1] == "prs" else "")
+
+            with (mock.patch.object(wave, "run", side_effect=fake_run),
                   mock.patch.object(wave, "board_rows", return_value=[])):
                 tick = wave.take_tick(cfg, loaded)
             self.assertEqual(wave.row_pr_line(tick.parts["prs"], "o/staging", {"pr": "8"}), (True, None),
