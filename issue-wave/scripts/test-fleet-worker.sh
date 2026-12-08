@@ -5615,9 +5615,9 @@ git -C "$lsrc" checkout -q -b pinned claude/topic && mkdir -p "$lsrc/.github" &&
   git -C "$lsrc" add .github && git -C "$lsrc" commit -q -m badpin &&
   git -C "$lsrc" checkout -q -b nulpin claude/topic && mkdir -p "$lsrc/.github" && printf '\000\n' > "$lsrc/.github/fleet-leg" &&
   git -C "$lsrc" add .github && git -C "$lsrc" commit -q -m nulpin &&
-  git -C "$lsrc" checkout -q -b floorpin claude/topic && printf '# a later grammar\nrequires-grammar 99\nstop-grace 30\n' > "$lsrc/.github/fleet-leg" &&
+  git -C "$lsrc" checkout -q -b floorpin claude/topic && mkdir -p "$lsrc/.github" && printf '# a later grammar\nrequires-grammar 99\nstop-grace 30\n' > "$lsrc/.github/fleet-leg" &&
   git -C "$lsrc" add .github && git -C "$lsrc" commit -q -m floorpin &&
-  git -C "$lsrc" checkout -q -b floorok claude/topic && printf 'requires-grammar 1\npin-flag --expect-backend\n' > "$lsrc/.github/fleet-leg" &&
+  git -C "$lsrc" checkout -q -b floorok claude/topic && mkdir -p "$lsrc/.github" && printf 'requires-grammar 1\npin-flag --expect-backend\n' > "$lsrc/.github/fleet-leg" &&
   git -C "$lsrc" add .github && git -C "$lsrc" commit -q -m floorok &&
   git -C "$lsrc" push -q "$lremote" pinned badpin nulpin floorpin floorok &&
   git -C "$lsrc" checkout -q main || ko "could not build the pin fixture (setup)"
