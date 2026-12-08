@@ -28,7 +28,8 @@ The record, file by file, in the order it is written:
 - ``exit``: LAST: the shell status (124 at the deadline, 128+N for signal N), written under a
   temporary name and renamed, so a reader sees a whole status or none. It is published only once
   no process of the command's group runs: the hold ends what is left of the group when its leader
-  exits (as ``--deadline`` does), and where a member it could not end still runs (zombies aside),
+  exits (as ``--deadline`` does), and where a member it could not end still runs (zombies aside)
+  after a bounded settle (``SETTLE``, for a member SIGKILLed a moment ago still tearing down),
   it publishes no exit and says so -- the record then reads unfinished, never a pass beside a live
   child.
 
@@ -44,11 +45,13 @@ import os
 import shlex
 import subprocess
 import sys
+import time
 from collections.abc import Sequence
 
 from ludics import cli
 
 KIND = "execution hold"
+SETTLE = 5.0  # seconds a just-killed group gets to finish exiting before the exit is withheld
 
 
 def _git(args: Sequence[str], cwd: str, env: dict[str, str]) -> subprocess.CompletedProcess[str] | None:
@@ -208,6 +211,11 @@ class RunRecord:
     def ended(self, pgid: int, code: int, outcome: str) -> None:
         """Publish how the command ended, then its status, LAST -- once no process of its group
         runs; a failure here is a WARNING, never a changed verdict."""
+        # A member SIGKILLed a moment ago may still be tearing down: a bounded settle, then a
+        # member still there is one the hold could not end.
+        settle = time.monotonic() + SETTLE
+        while group_running(pgid) and time.monotonic() < settle:
+            time.sleep(0.05)
         if group_running(pgid):
             self.say(f"{self.label}: WARNING: the command's process group {pgid} still runs after it was ended, so the"
                      f" run record {shlex.quote(self.directory)} gets no exit, and conclude --from-run refuses it")

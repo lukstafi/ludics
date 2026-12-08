@@ -185,7 +185,7 @@ class Ended(Scratch):
             slot.run_command(slot.HOLD_PREFIX, "box", ["true"], None, "", None, record=record)
         self.assertIsInstance(seen.get("output"), int)
         self.assertIs(seen.get("reap"), True)
-        probed.assert_called_once_with(4242)
+        probed.assert_called_with(4242)
         if running:
             self.assertIn("still runs after it was ended", err.getvalue())
             self.assertNotIn("exit", os.listdir(directory))
@@ -204,7 +204,15 @@ class Ended(Scratch):
         self.assertEqual(self.run_under(group.Killed(35)), ("signal 35\n", "163\n", 99))
 
     def test_a_group_still_running_publishes_no_exit(self) -> None:
-        self.assertEqual(self.run_under(group.Exited(0), running=True), ("", "", 0))
+        with mock.patch("ludics.fleetworker.holdrecord.SETTLE", 0.2):
+            self.assertEqual(self.run_under(group.Exited(0), running=True), ("", "", 0))
+
+    def test_a_group_that_finishes_exiting_within_the_settle_publishes(self) -> None:
+        os.chdir(self.tmp)
+        record = RunRecord.claim(os.path.join(self.tmp, "r"), "EXECUTION HOLD box")
+        with mock.patch("ludics.fleetworker.holdrecord.group_running", side_effect=[True, True, False, False]):
+            record.ended(4242, 0, "exited")
+        self.assertEqual(self.read(record.directory, "exit"), "0\n")
 
     def test_the_group_probe_skips_zombies_and_counts_what_it_cannot_list(self) -> None:
         from ludics.fleetworker import holdrecord
