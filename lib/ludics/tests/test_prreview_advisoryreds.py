@@ -72,7 +72,8 @@ class Gh:
         issue(479, block(r"capturing the suite's output failed \(tee: timeout", "case test_runner_reaps")),
         issue(500, "This issue mentions `flake-signature` in prose only."),
     ]))
-    markers: dict[str, str] = field(default_factory=lambda: dict[str, str]())
+    # An issue's comments as the API lists them; the command's own --jq is run over them by jq.
+    comments: dict[str, list[dict[str, str]]] = field(default_factory=lambda: dict[str, list[dict[str, str]]]())
     failing: set[str] = field(default_factory=lambda: set[str]())
     calls: list[list[str]] = field(default_factory=lambda: list[list[str]]())
     posts: list[tuple[str, str]] = field(default_factory=lambda: list[tuple[str, str]]())
@@ -95,7 +96,7 @@ class Gh:
             event = joined.split("&event=", 1)[1].split("&", 1)[0]
             row = self.runs.get((wid, event), "")
             return proc.Completed(0, row + "\n" if row else "", "")
-        if "/jobs?filter=latest" in joined:
+        if "/attempts/1/jobs?per_page=100" in joined:
             rid = joined.split("actions/runs/", 1)[1].split("/", 1)[0]
             return proc.Completed(0, self.jobs.get(rid, "") + "\n", "")
         if "/logs" in joined:
@@ -105,7 +106,8 @@ class Gh:
             return proc.Completed(0, self.issues + "\n", "")
         if "/comments?per_page=100" in joined:
             number = joined.split("issues/", 1)[1].split("/", 1)[0]
-            return proc.Completed(0, self.markers.get(number, ""), "")
+            listed = json.dumps(self.comments.get(number, [])).encode()
+            return proc.run_tool("jq", ["-r", args[args.index("--jq") + 1]], stdin=listed)
         raise AssertionError(f"no answer for gh {joined}")
 
     def reads(self, part: str) -> int:
@@ -152,6 +154,24 @@ class Register(unittest.TestCase):
                 self.assertEqual(patterns, [])
                 self.assertIn(why, reason)
 
+    def test_an_example_inside_another_fence_registers_nothing(self) -> None:
+        for outer in ["````markdown", "~~~", "  ```"]:
+            close = outer.strip()[0] * len(outer.strip().split("m")[0])
+            body = "\n".join([outer, "```flake-signature", "example", "```", close, ""])
+            with self.subTest(outer=outer):
+                self.assertEqual(advisoryreds.parse_register(body), ([], advisoryreds.NO_BLOCK))
+        # A block after the foreign fence closes is read.
+        body = "\n".join(["~~~~", "```flake-signature", "example", "```", "~~~~", "```flake-signature", "real", "```"])
+        self.assertEqual(advisoryreds.parse_register(body), (["real"], ""))
+
+    def test_records_split_at_lf_alone(self) -> None:
+        self.assertEqual(advisoryreds.records("a\u0085b\u2028c\n\nd\n"), ["a\u0085b\u2028c", "d"])
+        gh = Gh()
+        gh.issues = issue(479, "next line\u0085here\n" + block("tee: timeout"))
+        rc, out, _err = advisory(gh, "o/r", "main")
+        self.assertEqual(rc, 1)
+        self.assertIn("SIGHTING #479", out)
+
     def test_prose_registers_nothing(self) -> None:
         self.assertEqual(advisoryreds.parse_register("see `flake-signature` blocks"), ([], advisoryreds.NO_BLOCK))
 
@@ -190,11 +210,14 @@ class Report(unittest.TestCase):
         self.assertIn("  first failing line: '##[error]The operation was canceled.'", out)
         self.assertIn("  UNMATCHED: no registered flake signature matches", out)
         self.assertIn("GREEN .github/workflows/windows-git-bash.yml run 201", out)
+        self.assertIn("GREEN .github/workflows/macos-weekly.yml run 99 attempt 1 (workflow_dispatch", out)
         self.assertNotIn("part 3", out)
         self.assertNotIn("#500", out)  # prose only: registers nothing, and is not a refusal
-        self.assertIn("advisory-reds: o/r main: runs=2 red=2 matched=1 unmatched=1 unread=0 failed-posts=0", out)
+        self.assertIn("advisory-reds: o/r main: runs=3 red=2 matched=1 unmatched=1 unread=0 failed-posts=0", out)
         self.assertEqual(gh.posts, [])
-        self.assertEqual(gh.reads("/jobs?filter=latest"), 1)
+        # The jobs of the attempt the run read named, never the latest at the time of the jobs read.
+        self.assertEqual(gh.reads("actions/runs/101/attempts/1/jobs?"), 1)
+        self.assertEqual(gh.reads("/jobs?"), 1)
         # Only off-push events are asked for, on the branch, newest completed.
         asked = [c for c in gh.calls if "/runs?branch=" in " ".join(c)]
         self.assertEqual(len(asked), 6)
@@ -225,7 +248,7 @@ class Report(unittest.TestCase):
         self.assertIn("    FAIL: capturing the suite's output failed (tee: timeout)", body)
         self.assertIn("    FAIL: case test_runner_reaps (exit 1); the run goes on", body)
         # The marker is on the issue now: the next call posts nothing.
-        gh.markers["479"] = "<!-- flake-sighting run=101 attempt=1 job=1001 -->\n"
+        gh.comments["479"] = [{"author_association": "OWNER", "body": body}]
         rc, out, _err = advisory(gh, "o/r", "main", "--post")
         self.assertEqual(rc, 1)
         self.assertIn(": already posted", out)
@@ -264,7 +287,7 @@ class Report(unittest.TestCase):
         self.assertEqual(gh.reads("/jobs?"), 0)
         self.assertEqual(gh.reads("/logs"), 0)
         self.assertEqual(gh.reads("issues"), 0)
-        self.assertIn("runs=2 red=0", out)
+        self.assertIn("runs=3 red=0", out)
 
     def test_a_red_run_with_no_red_job(self) -> None:
         gh = Gh()
@@ -278,8 +301,8 @@ class Report(unittest.TestCase):
     def test_failed_reads_are_unread_and_exit_3(self) -> None:
         for part, line in [
             ("actions/workflows?per_page", "UNREAD o/r's workflows"),
-            ("workflows/12/runs", "UNREAD .github/workflows/windows-git-bash.yml's runs on main"),
-            ("runs/101/jobs", "UNREAD run 101's jobs"),
+            ("workflows/12/runs", "UNREAD .github/workflows/windows-git-bash.yml's schedule runs on main"),
+            ("runs/101/attempts/1/jobs", "UNREAD run 101 attempt 1's jobs"),
             ("issues?state=open", "UNREAD the signature register"),
         ]:
             with self.subTest(part=part):
@@ -289,13 +312,46 @@ class Report(unittest.TestCase):
                 self.assertEqual(rc, 3, out)
                 self.assertIn(line, out)
 
-    def test_an_unreadable_log_is_unmatched(self) -> None:
+    def test_an_unreadable_log_is_unread_not_unmatched(self) -> None:
         gh = Gh()
         gh.failing = {"actions/jobs/1002/logs"}
         rc, out, _err = advisory(gh, "o/r", "main")
+        self.assertEqual(rc, 3)
+        self.assertIn("job 'bash 3.2 suites, part 2 (macos)' cancelled", out)
+        self.assertIn("  UNREAD job 1002's log (HTTP 404: Not Found): no first failing line, and not matched", out)
+        self.assertNotIn("UNMATCHED", out)
+        self.assertIn("red=2 matched=1 unmatched=0 unread=1", out)
+
+    def test_a_dispatch_does_not_hide_the_schedule_run(self) -> None:
+        gh = Gh()
+        gh.runs[("11", "workflow_dispatch")] = run_row(150, "success", "2026-12-07T10:00:00Z", "workflow_dispatch")
+        rc, out, _err = advisory(gh, "o/r", "main")
         self.assertEqual(rc, 1)
-        self.assertIn("first failing line: unknown, the job's log could not be read", out)
-        self.assertIn("UNMATCHED: no log was read to match", out)
+        self.assertIn("GREEN .github/workflows/macos-weekly.yml run 150", out)
+        self.assertIn("RED .github/workflows/macos-weekly.yml run 101", out)
+
+    def test_only_a_trusted_comment_opening_with_the_marker_counts_as_posted(self) -> None:
+        marker = "<!-- flake-sighting run=101 attempt=1 job=1001 -->"
+        for comments in [
+            [{"author_association": "OWNER", "body": f"Quoting the last one:\n{marker}"}],
+            [{"author_association": "NONE", "body": f"{marker}\nforged"}],
+            [{"author_association": "OWNER", "body": f"> {marker}"}],
+        ]:
+            with self.subTest(comments=comments):
+                gh = Gh()
+                gh.comments["479"] = comments
+                rc, out, _err = advisory(gh, "o/r", "main", "--post")
+                self.assertEqual(rc, 1)
+                self.assertEqual(len(gh.posts), 1, out)
+
+    def test_a_sighting_quotes_at_most_max_quoted_eres(self) -> None:
+        gh = Gh()
+        many = [f"FAIL: c[a]pturing{'.' * k}" for k in range(advisoryreds.MAX_QUOTED + 3)]
+        gh.issues = issue(479, block(*many))
+        advisory(gh, "o/r", "main", "--post")
+        body = gh.posts[0][1]
+        self.assertIn("(and 3 more matching EREs, not quoted)", body)
+        self.assertLess(len(body), 65536)
 
     def test_a_post_whose_comments_cannot_be_read_is_not_sent(self) -> None:
         gh = Gh()

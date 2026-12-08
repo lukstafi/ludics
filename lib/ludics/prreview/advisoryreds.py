@@ -13,12 +13,14 @@ references/integration-loop.md), so a red is named the day it lands and a known 
 its issue by the run that sees it.
 
 WHAT IT READS, a fail-closed allowlist. (1) The repository's ``active`` workflows. (2) For each, its
-newest ``completed`` run on ``<branch>`` of event ``schedule`` and of event ``workflow_dispatch``
-(one read per event), the newer of the two by creation time: the runs ``base`` does not fold.
-Another event (``push``, ``pull_request``, ``workflow_run``), another branch, a run still in flight
-and an earlier run are not read; a workflow with no such run adds nothing. (3) For a run whose
-conclusion is not ``success``, ``skipped`` or ``neutral``: its latest attempt's jobs, and every job
-concluded ``failure``, ``timed_out`` or ``cancelled`` is red. A red run with no red job (a
+newest ``completed`` run on ``<branch>`` of event ``schedule``, and apart from it its newest of
+event ``workflow_dispatch`` (one read each): the runs ``base`` does not fold. Each is judged on its
+own, so a dispatch that ran one suite green cannot hide the nightly's red in another. Another
+event (``push``, ``pull_request``, ``workflow_run``), another branch, a run still in flight and an
+earlier run are not read; a workflow with no such run adds nothing. (3) For a run whose conclusion
+is not ``success``, ``skipped`` or ``neutral``: the jobs of the attempt the run read named (the
+attempt's own endpoint, so a re-run started meanwhile cannot swap them), and every job concluded
+``failure``, ``timed_out`` or ``cancelled`` is red. A red run with no red job (a
 ``startup_failure``) is reported as a red of the run. (4) For each red job, its log, ONCE, however
 many signatures there are: the API cost is one log per red job, never one per signature. (5) The
 signature register (below), read once, and only when a red job was found. Nothing is cached
@@ -45,20 +47,25 @@ between is one ERE, matched by ``grep -E`` (as the advisory list is, ere.py) aga
 lines read as above. An issue registers nothing, and is reported as ``SIGNATURE REFUSED``, when:
 its author's association is not ``OWNER``, ``MEMBER`` or ``COLLABORATOR`` (anyone may open an issue
 on a public repository; only those may edit its body); a block is not closed, is empty or holds a
-blank line; a fence-like line (opening with three backticks or tildes, any indent) names
+blank line; a fence-like line (opening with three or more backticks or tildes, any indent) names
 ``flake-signature`` but is not the opener; grep refuses an ERE; or an ERE matches an empty line,
-which would match every log. Not read: a closed issue, a comment, any prose, another fence (a
-tilde fence, an indented or longer one), and an inline ``flake-signature`` mention. One issue may
-hold several blocks; every line of every block is its signature.
+which would match every log. Not read: a closed issue, a comment, any prose, an inline
+``flake-signature`` mention, and what another fence holds -- any other fence-like line opens one,
+running to the next line of only its character at least as long (or the body's end), so an
+example of this grammar inside a longer or tilde fence registers nothing. One issue may hold
+several blocks; every line of every block is its signature.
 
 THE SIGHTING. A red job whose log matches an issue's signature is a sighting on that issue: one
 ``SIGHTING`` line per issue, however many of its EREs match. With ``--post`` a comment goes on the
-issue: the run, the job, the EREs that matched and up to five matching lines of each, in a fence,
-with ``@`` defanged so no log text notifies anyone. It opens with the marker ``<!-- flake-sighting
-run=<id> attempt=<n> job=<id> -->``, and the issue's comments are read for that marker first, so a
-sighting is posted once per job attempt however often this runs. Without ``--post`` nothing is
-written and the line says what would be. A red job no signature matches is ``UNMATCHED``: new, an
-owner to find. A job whose log could not be read is matched by nothing and reported so.
+issue: the run, the job, the EREs that matched (at most twenty quoted, each cut to 300 characters)
+and up to five matching lines of each, in a fence, with ``@`` defanged so no log text notifies
+anyone. Its first line is the marker ``<!-- flake-sighting run=<id> attempt=<n> job=<id> -->``, and
+the issue's comments are read first for a comment by an OWNER, MEMBER or COLLABORATOR whose whole
+first line is that marker, so a sighting is posted once per job attempt however often this runs (a
+quote of the marker elsewhere does not count). Two calls racing on one issue can both post: one
+integration loop runs per repository. Without ``--post`` nothing is written and the line says what
+would be. A red job no signature matches is ``UNMATCHED``: new, an owner to find. A job whose log
+could not be read is ``UNREAD`` (exit 3), never ``UNMATCHED``: no signature was asked of it.
 
 OUTPUT: ``GREEN`` or ``RED`` per run read; per red job a ``RED`` line, its first failing line, its
 ``SIGHTING`` or ``UNMATCHED`` lines; ``UNREAD`` for a read that failed and ``SIGNATURE REFUSED`` per
@@ -89,11 +96,14 @@ OPENER = "```flake-signature"
 CLOSER = "```"
 NO_BLOCK = f"no {OPENER} block"
 MATCH_LINES = 5
+# At most this many matched EREs are quoted in one sighting, each cut to LINE_CAP with its
+# MATCH_LINES lines, so a comment stays far below GitHub's 65536-character limit.
+MAX_QUOTED = 20
 LINE_CAP = 300
 
 _STAMP = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?Z ?", re.MULTILINE)
 _FAILING = re.compile(r"(?:(?:FAILED|FAIL|ERROR|not ok)(?![A-Za-z0-9_])|##\[error\])")
-_FENCE_LIKE = re.compile(r"^[ \t]*(?:```|~~~)")
+_FENCE_LIKE = re.compile(r"^[ \t]*(`{3,}|~{3,})")
 _SHA = re.compile(r"[0-9a-f]{40}")
 _ID = re.compile(r"[1-9][0-9]*")
 _WORD = re.compile(r"[a-z_]+")
@@ -109,7 +119,11 @@ ISSUES_JQ = (
     '.[] | select(.pull_request == null) | select((.body // "") | contains("flake-signature"))'
     ' | {number, author_association, body: (.body // "")} | @json'
 )
-MARKERS_JQ = '.[] | (.body // "") | scan("<!-- flake-sighting run=[0-9]+ attempt=[0-9]+ job=[0-9]+ -->")'
+MARKERS_JQ = (
+    '.[] | select(.author_association == "OWNER" or .author_association == "MEMBER"'
+    ' or .author_association == "COLLABORATOR") | (.body // "") | split("\\n")[0]'
+    ' | select(test("^<!-- flake-sighting run=[0-9]+ attempt=[0-9]+ job=[0-9]+ -->$"))'
+)
 
 
 @dataclass(frozen=True)
@@ -154,7 +168,7 @@ class Tally:
 
 def strip_log(text: str) -> list[str]:
     """The log's lines as matched and searched: sanitized, each runner timestamp taken off."""
-    return _STAMP.sub("", sanitize_log(text)).splitlines()
+    return records(_STAMP.sub("", sanitize_log(text)), keep_blank=True)
 
 
 def first_failing_line(lines: list[str]) -> str | None:
@@ -169,7 +183,16 @@ def _grep_lines(pattern: str, text: str) -> list[str] | None:
         return []
     if done.rc != 0:
         return None
-    return done.stdout.splitlines()
+    return records(done.stdout, keep_blank=True)
+
+
+def records(text: str, *, keep_blank: bool = False) -> list[str]:
+    """``text``'s lines split at LF alone, as grep and jq's line output split them (``splitlines``
+    would also split at U+0085, U+2028 and others a JSON string or a log line can hold)."""
+    lines = text.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    return lines if keep_blank else [line for line in lines if line]
 
 
 def parse_register(body: str) -> tuple[list[str], str]:
@@ -195,9 +218,18 @@ def parse_register(body: str) -> tuple[list[str], str]:
             patterns.extend(block)
             i = j + 1
             continue
-        if _FENCE_LIKE.match(line) and "flake-signature" in line:
+        fence = _FENCE_LIKE.match(line)
+        if fence and "flake-signature" in line:
             return [], f"line {i + 1} names flake-signature but is not the opener, exactly {OPENER} at the line's start"
         i += 1
+        if fence:
+            # Another fence: what it holds is literal (an example of this grammar among it), to its
+            # closing line, a run of the same character at least as long, or the body's end.
+            run = fence.group(1)
+            closing = re.compile(rf"[ \t]*{re.escape(run[0])}{{{len(run)},}}[ \t]*")
+            while i < len(lines) and not closing.fullmatch(lines[i]):
+                i += 1
+            i += 1
     if not patterns:
         return [], NO_BLOCK
     return patterns, ""
@@ -234,6 +266,8 @@ class Reader:
         self.post = post
         self.tally = Tally()
         self.signatures: list[Signature] | None = None
+        # A failed register read is not retried within the call: every red job reads "not matched".
+        self.register_unread = False
         self.markers: dict[int, set[str] | None] = {}
 
     def unread(self, what: str) -> None:
@@ -250,43 +284,39 @@ class Reader:
         if out is None:
             return None
         rows: list[tuple[str, str]] = []
-        for line in out.splitlines():
+        for line in records(out):
             fields = line.split("\t")
             if len(fields) != 2 or not _ID.fullmatch(fields[0]) or not fields[1]:
                 return None
             rows.append((fields[0], fields[1]))
         return rows
 
-    def newest_run(self, wid: str, path: str) -> tuple[bool, Run | None]:
-        """Whether the reads answered, and the workflow's newest completed off-push run on the
+    def newest_run(self, wid: str, path: str, event: str) -> tuple[bool, Run | None]:
+        """Whether the read answered, and the workflow's newest completed run of ``event`` on the
         branch (None for none)."""
-        best: Run | None = None
-        for event in EVENTS:
-            out = self.read([
-                f"repos/{self.repo}/actions/workflows/{wid}/runs?branch={encode_ref(self.branch)}"
-                f"&event={event}&status=completed&per_page=1",
-                "--jq", RUN_JQ,
-            ])
-            if out is None:
+        out = self.read([
+            f"repos/{self.repo}/actions/workflows/{wid}/runs?branch={encode_ref(self.branch)}"
+            f"&event={event}&status=completed&per_page=1",
+            "--jq", RUN_JQ,
+        ])
+        if out is None:
+            return False, None
+        for line in records(out)[:1]:
+            fields = line.split("\t")
+            if (len(fields) != 7 or not _ID.fullmatch(fields[0]) or not _ID.fullmatch(fields[1])
+                    or not _WORD.fullmatch(fields[2]) or not _SHA.fullmatch(fields[3])):
                 return False, None
-            for line in out.splitlines()[:1]:
-                fields = line.split("\t")
-                if (len(fields) != 7 or not _ID.fullmatch(fields[0]) or not _ID.fullmatch(fields[1])
-                        or not _WORD.fullmatch(fields[2]) or not _SHA.fullmatch(fields[3])):
-                    return False, None
-                found = Run(path, *fields)
-                if best is None or found.created > best.created:
-                    best = found
-        return True, best
+            return True, Run(path, *fields)
+        return True, None
 
     def jobs(self, run: Run) -> list[Job] | None:
-        out = self.read(["--paginate", f"repos/{self.repo}/actions/runs/{run.rid}/jobs?filter=latest&per_page=100",
+        out = self.read(["--paginate", f"repos/{self.repo}/actions/runs/{run.rid}/attempts/{run.attempt}/jobs?per_page=100",
                          "--jq", JOBS_JQ])
         if out is None:
             return None
         jobs: list[Job] = []
         try:
-            for line in out.splitlines():
+            for line in records(out):
                 value = cast(dict[str, object], json.loads(line))
                 jid = value.get("id")
                 if not isinstance(jid, int):
@@ -299,14 +329,15 @@ class Reader:
 
     def register(self) -> list[Signature] | None:
         """The signature register, read once (THE SIGNATURE REGISTER); None when unread."""
-        if self.signatures is not None:
+        if self.signatures is not None or self.register_unread:
             return self.signatures
+        self.register_unread = True
         out = self.read(["--paginate", f"repos/{self.repo}/issues?state=open&per_page=100", "--jq", ISSUES_JQ])
         if out is None:
             self.unread("the signature register (the repository's open issues)")
             return None
         signatures: list[Signature] = []
-        for line in out.splitlines():
+        for line in records(out):
             try:
                 value = cast(dict[str, object], json.loads(line))
             except ValueError:
@@ -328,13 +359,13 @@ class Reader:
                     self.tally.refused.append(f"SIGNATURE REFUSED #{number}: {why}")
                 continue
             signatures.extend(Signature(number, pattern) for pattern in patterns)
-        self.signatures = signatures
+        self.signatures, self.register_unread = signatures, False
         return signatures
 
     def posted(self, issue: int) -> set[str] | None:
         if issue not in self.markers:
             out = self.read(["--paginate", f"repos/{self.repo}/issues/{issue}/comments?per_page=100", "--jq", MARKERS_JQ])
-            self.markers[issue] = None if out is None else set(out.splitlines())
+            self.markers[issue] = None if out is None else set(records(out))
         return self.markers[issue]
 
     def sighting(self, run: Run, job: Job, issue: int, hits: list[tuple[str, list[str]]]) -> None:
@@ -353,9 +384,11 @@ class Reader:
             cli.say(f"{head} already posted")
             return
         quoted = "\n".join(
-            f"{pattern}\n" + "\n".join(f"    {line[:LINE_CAP]}" for line in lines[:MATCH_LINES])
-            for pattern, lines in hits
+            f"{pattern[:LINE_CAP]}\n" + "\n".join(f"    {line[:LINE_CAP]}" for line in lines[:MATCH_LINES])
+            for pattern, lines in hits[:MAX_QUOTED]
         )
+        if len(hits) > MAX_QUOTED:
+            quoted += f"\n(and {len(hits) - MAX_QUOTED} more matching EREs, not quoted)"
         fence = fence_for(quoted)
         body = defang("\n".join([
             marker,
@@ -392,9 +425,8 @@ class Reader:
         cli.say(f"RED {run.label()}: job {shlex.quote(job.name)} {job.conclusion} {job.url}")
         log = read_job_log(self.session, self.repo, job.jid)
         if not isinstance(log, GhOk):
-            cli.say(f"  first failing line: unknown, the job's log could not be read ({self.session.err_line()})")
-            self.tally.unmatched += 1
-            cli.say("  UNMATCHED: no log was read to match; give it an owner")
+            self.tally.unread += 1
+            cli.say(f"  UNREAD job {job.jid}'s log ({self.session.err_line()}): no first failing line, and not matched")
             return
         lines = strip_log(log.stdout)
         failing = first_failing_line(lines)
@@ -427,29 +459,31 @@ class Reader:
             return self.finish(0)
         runs = 0
         for wid, path in workflows:
-            answered, newest = self.newest_run(wid, path)
-            if not answered:
-                self.unread(f"{shlex.quote(path)}'s runs on {shlex.quote(self.branch)}")
-                continue
-            if newest is None:
-                continue
-            runs += 1
-            if newest.conclusion in GREEN_RUN:
-                cli.say(f"GREEN {newest.label()}")
-                continue
-            jobs = self.jobs(newest)
-            if jobs is None:
-                self.unread(f"run {newest.rid}'s jobs")
-                continue
-            red = [job for job in jobs if job.conclusion in RED_JOB]
-            if not red:
-                self.tally.red += 1
-                self.tally.unmatched += 1
-                cli.say(f"RED {newest.label()}: the run concluded {newest.conclusion} with no red job {newest.url}")
-                cli.say("  UNMATCHED: no job log to match; give it an owner")
-            for job in red:
-                self.red_job(newest, job)
+            for event in EVENTS:
+                answered, newest = self.newest_run(wid, path, event)
+                if not answered:
+                    self.unread(f"{shlex.quote(path)}'s {event} runs on {shlex.quote(self.branch)}")
+                elif newest is not None:
+                    runs += 1
+                    self.judge(newest)
         return self.finish(runs)
+
+    def judge(self, newest: Run) -> None:
+        if newest.conclusion in GREEN_RUN:
+            cli.say(f"GREEN {newest.label()}")
+            return
+        jobs = self.jobs(newest)
+        if jobs is None:
+            self.unread(f"run {newest.rid} attempt {newest.attempt}'s jobs")
+            return
+        red = [job for job in jobs if job.conclusion in RED_JOB]
+        if not red:
+            self.tally.red += 1
+            self.tally.unmatched += 1
+            cli.say(f"RED {newest.label()}: the run concluded {newest.conclusion} with no red job {newest.url}")
+            cli.say("  UNMATCHED: no job log to match; give it an owner")
+        for job in red:
+            self.red_job(newest, job)
 
     def finish(self, runs: int) -> int:
         for line in self.tally.refused:
