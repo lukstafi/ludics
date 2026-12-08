@@ -16,9 +16,10 @@ Read the change since the reviewed head, `git -C @@CHECKOUT@@ diff @@REVIEWED_SH
 the whole PR again. Report a new blocking finding only where that change introduced one (or, on a
 measurement-accepted task, where the measurement evidence for `@@SHA@@` is missing, stale, or fails
 the measurement rubric). For each earlier blocking finding (if any) say RESOLVED, REBUTTED (the
-rebuttal holds) or UNRESOLVED, with the evidence. A green the PR body records as carried across a
-rebase since the reviewed head is judged by the carry rule above, not by its age, and blocks when
-that rule fails even where the change since the reviewed head is empty.
+rebuttal holds) or UNRESOLVED, with the evidence. After a rebase since the reviewed head, every
+run the brief requires must be evidenced on `@@SHA@@`, by a fresh run or a carry the rule above
+accepts (a guard or measurement only by a fresh run); a run evidenced only on an older head blocks,
+even where the change since the reviewed head is empty.
 
 This is confirm round @@CONFIRM_ROUND@@ of this PR; the earlier confirms are in the PR feed, headed
 `### Review checkpoint (confirm)` or `### Review checkpoint (confirm, measurement)`. An area is the
