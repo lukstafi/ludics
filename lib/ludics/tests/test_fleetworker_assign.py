@@ -855,7 +855,9 @@ sys.exit(rc)
             self.events.append(f"probe {box}")
             words = asleep.get(box, [])
             word = words.pop(0) if words else "up"
-            return (word, "ssh: connect to host port 22: Operation timed out") if word == "asleep" else (word, "")
+            said = {"asleep": "ssh: connect to host port 22: Operation timed out",
+                    "unprobed": "ssh could not be started here: No such file or directory"}
+            return word, said.get(word, "")
 
         def rouse(_cfg: Config, box: str) -> tuple[int | None, str]:
             self.assertFalse([e for e in self.events if e.startswith(("step ", "placement "))],
@@ -952,6 +954,27 @@ sys.exit(rc)
             rc, _, err = self.assign([self.base, requests, "--wake"], {"a": StepResult(0, "{}"), "t": StepResult(0, "{}")})
         self.assertEqual(rc, 0, err)
         self.assertEqual([c[-1] for c in self.calls], ["a", "t"])
+
+    def test_after_the_wakes_only_an_up_probe_clears_an_asleep_host(self) -> None:
+        """ludics#1664: a second probe that leaves a host unprobed (ssh could not start, a credential refusal)
+        clears neither a failed wake nor a person-needed one: NOT READY with the probe's reason, the turn
+        held, nothing dispatched."""
+        self.cfg = load_config(SCRIPT, {"HOME": "/nowhere", "FLEET_BOXES": "mac rog tuf elite", "FLEET_LOCAL_BOX": "mac"})
+        cases = {"elite": (1, "its wake this call ended wake-lab exit 1 (above)"),
+                 "tuf": (3, "nothing since says it answers")}
+        for host, (wake_rc, tail) in cases.items():
+            with self.subTest(host=host):
+                self.events.clear()
+                requests = self.write(f"{host}.txt", message(block("a"), block("x", host=host)))
+                reach, rouse = self.sleepers({"rog": ["asleep"], host: ["asleep", "unprobed"]}, {"rog": (0, ""), host: (wake_rc, "")})
+                with mock.patch.object(assign, "probe", side_effect=reach), mock.patch.object(assign, "wake", side_effect=rouse):
+                    rc, out, err = self.assign([self.base, requests, "--wake"], {"a": StepResult(0, "{}"), "x": StepResult(0, "{}")})
+                self.assertEqual((rc, out, self.calls), (1, "", []), "zero dispatches")
+                self.assertIn(f"ASSIGN NOT READY x {host}: the probe after the wakes did not ask it (ssh could not be started here: No"
+                              " such file or directory), and before them it did"
+                              f" not answer; {tail}", err)
+                self.assertIn(f"ASSIGN HELD a: held with this call's asleep or unready box(es) {host}; nothing asked", err)
+                self.assertNotIn("it answers ssh now", err)
 
     def test_two_aliases_of_one_box_wake_nothing(self) -> None:
         """ludics#1664: a roster naming two aliases of one physical box (which a listing passes) wakes

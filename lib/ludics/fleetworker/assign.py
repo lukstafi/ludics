@@ -84,8 +84,9 @@ block, in file order, then has one outcome, said in one line on stderr:
   answering, so its step was not asked: nothing reserved (a ``reserved`` record stays so), nothing
   printed. A retryable refusal (exit 1); the box joins THE STATUS's ``asleep``. Wake it and the same
   call is its retry.
-- ``ASSIGN NOT READY <id> <box>: ...``: with ``--wake`` only (THE WAKE ON THE HAND PATH): its host
-  answers now, but its wake failed; held as ASLEEP is (exit 1).
+- ``ASSIGN NOT READY <id> <box>: ...``: with ``--wake`` only (THE WAKE ON THE HAND PATH): its host,
+  asleep at the first probe, answers now though its wake failed, or the probe after the wakes did not
+  ask it; held as ASLEEP is (exit 1).
 - ``ASSIGN HELD <id>: ...``: THE HELD CALL (ludics#1475): while any block's host is ASLEEP, every other
   block the call would ask is held, nothing asked (exit 1), so a worker is never resumed with part
   of its turn and left waiting on the rest; ALREADY blocks are answered as always.
@@ -166,9 +167,10 @@ wake's output goes to stderr (stdout stays the message). Its outcome, by exit st
     it stays ASLEEP, and is UNREADY for the rest of the call.
 When at least one wake exited 0, admission runs again, once: the registry is read afresh (the wake
 took minutes; an unreadable one is exit 4, nothing asked) and every host is probed again. That
-probe's observation stands, and it alone admits, but an UNREADY host that answers it is ``ASSIGN NOT
-READY <id> <box>: ...`` (exit 1, nothing asked), held as an ASLEEP one is, as the driver assigns it
-no more either. A host still ASLEEP is not woken again in this call; its line gives the wake's
+probe's observation stands, and it alone admits, but a host the first probe found ASLEEP is admitted
+only by its ``up``: one it leaves unprobed (no ssh client, a credential refusal) is ``ASSIGN NOT
+READY <id> <box>: ...`` with that reason (exit 1, nothing asked), held as an ASLEEP one is, and so is
+an UNREADY host that answers it, as the driver assigns it no more either. A host still ASLEEP is not woken again in this call; its line gives the wake's
 outcome. The rest is THE HELD CALL as without ``--wake``. A call killed during a wake has asked
 nothing. The wake is bounded by wake-lab's own waits, not here: a coordinator gives the call the
 minutes a boot takes.
@@ -1041,10 +1043,15 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step = step, resend: Unsti
             records, reached = admission()
             if records is None:
                 return finish(4)
-            # The second probe's observation stands; a host whose wake failed is held all the same.
-            for box, why in unready.items():
-                if reached.get(box, ("", ""))[0] not in ("", "asleep"):
-                    reached[box] = ("unready", why)
+            # The second probe's observation stands, but only its "up" clears a host the first probe found
+            # asleep: an unprobed one is not known to answer; and a host whose wake failed is held all the same.
+            for box in woke:
+                word, said = reached.get(box, ("", ""))
+                if word == "unprobed":
+                    reached[box] = ("unready", f"the probe after the wakes did not ask it ({said}), and before them it did"
+                                               f" not answer; {unready.get(box, 'nothing since says it answers')}")
+                elif word == "up" and box in unready:
+                    reached[box] = ("unready", f"it answers ssh now, but {unready[box]}")
 
     def placement(block: dict[str, Any], record: dict[str, Any] | None = None) -> bool:
         if "checkout" not in block:
@@ -1101,7 +1108,7 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step = step, resend: Unsti
                 refusal_status = refusal_status or 1
                 continue
             if answered == "unready":
-                err(f"ASSIGN NOT READY {shown_id} {execution.shown(box)}: it answers ssh now, but {why}; nothing asked:"
+                err(f"ASSIGN NOT READY {shown_id} {execution.shown(box)}: {why}; nothing asked:"
                     " check it (wake-lab.sh status) and assign again")
                 refusal_status = refusal_status or 1
                 continue
