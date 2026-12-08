@@ -182,7 +182,7 @@ STEPS=(
 # prreview, peerplan, postmergecleanup and the modules they import), loaded whenever the judged
 # tree carries waveprep.py, as BriefTemplateTest's trees do (#1540). The lib/ part of every trigger is pinned to
 # its import closure by scripts/guard-import-closure.py, which scripts/test-preflight.sh runs.
-CHECKER='scripts/check-prompts.sh scripts/py lib/ludics/__init__.py lib/ludics/cli.py lib/ludics/proc.py lib/ludics/winargs.py lib/ludics/checkprompts/* lib/ludics/fleetworker/* lib/ludics/prreview/* lib/ludics/peerplan/* lib/ludics/postmergecleanup/* lib/ludics/agy.py lib/ludics/bgrun.py lib/ludics/claude.py lib/ludics/fs.py'
+CHECKER='scripts/check-prompts.sh scripts/py lib/ludics/__init__.py lib/ludics/cli.py lib/ludics/proc.py lib/ludics/winargs.py lib/ludics/checkprompts/* lib/ludics/fleetworker/* lib/ludics/prreview/* lib/ludics/peerplan/* lib/ludics/postmergecleanup/* lib/ludics/agy.py lib/ludics/bgrun.py lib/ludics/claude.py lib/ludics/fs.py lib/ludics/grammar.py'
 GUARDS=(
   "prompt-fixtures:lib/ludics/tests/test_checkprompts_cli.py:*.md lib/ludics/tests/test_checkprompts_cli.py lib/ludics/tests/checkprompts_cli_harness.py lib/ludics/tests/__init__.py $CHECKER issue-wave/scripts/fleet-worker.sh scripts/sync-routines.sh ship-pr/scripts/post-merge-cleanup.sh"
   "prompt-checks-fixtures:lib/ludics/tests/test_checkprompts_cli_checks.py:*.md scripts/prompt-word-ceilings.txt lib/ludics/tests/test_checkprompts_cli_checks.py lib/ludics/tests/test_checkprompts_cli.py lib/ludics/tests/checkprompts_cli_harness.py lib/ludics/tests/__init__.py $CHECKER issue-wave/scripts/fleet-worker.sh scripts/sync-routines.sh ship-pr/scripts/post-merge-cleanup.sh"

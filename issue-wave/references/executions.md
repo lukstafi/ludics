@@ -581,15 +581,11 @@ running the leg again or calling it never started. What the caller decides and r
   build`). Spell `{file}` as its own word: `--targets-file={file}` is passed as given. A
   diagnostic script shipped this way uses the box's standard tools (`grep`, not `rg`).
 - **What a project adds in `.github/fleet-leg`.** Beside the pins, at most one each of the lines
-  below; any other line refuses the leg, and a caller whose skills checkout predates a directive
-  refuses it too, so a project adds one once its callers have it. Each hook's contract is in
-  `leg.py`'s header, under the name given here.
-  - **The grammar floor** (`lib/ludics/grammar.py`, #936; `.github/ship-pr-merge-build` shares
-    it). Each checkout reads one grammar version, and `fleet-worker.sh refresh <box>` prints it
-    (`grammar=<n>`). A directive added after grammar 1 states the version that introduced it. A
-    file using one opens with `requires-grammar <N>`, and an older caller refuses on that floor,
-    naming both versions and the refresh, not on the line. Unknown lines are never skipped: a
-    dropped directive would change what runs. The floor works once every box reports grammar 1.
+  below; any other line refuses the leg. Each hook's contract is in `leg.py`'s header, under the
+  name given here.
+  - **The grammar floor** (`lib/ludics/grammar.py`, #936; also `.github/ship-pr-merge-build`): a
+    directive newer than grammar 1 needs the file to open with `requires-grammar <N>`. An older
+    caller refuses on that floor, naming `refresh`, whose line shows `grammar=<n>`.
   - `slot-plan <path>` (THE SLOT PLAN): lets a correctness leg that declares neither `--cpu` nor
     `--gpu` take its slot `--cpu` when the project can tell its runs hold no GPU.
   - `run-report <path>` (THE RUN REPORT): after each run that started, the leg prints the
