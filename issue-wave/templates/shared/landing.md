@@ -36,10 +36,11 @@ to `@@MAIN@@`.
   --name-only --no-renames <old base> <new base>` lists any of that run's inputs. Only a run on a
   clean tree at that SHA carries; one with uncommitted edits carries nothing. A run's inputs are
   the files it reads: a unit-test run's package and runner, a suite's own file and the scripts and
-  modules it drives. A repository-wide guard (a lint, a prompt check) reads every file, so it runs
+  modules it drives. A repository-wide guard (a lint, a prompt check, a suite that runs one) reads
+  every file, so it runs
   again, and so does a measurement; a path you are unsure of is an input. The PR body names each
-  green that carried: its run directory or batch log, the SHA it ran at, both bases, and why
-  neither diff lists its inputs.
+  green that carried: its run directory or batch log, the SHA it ran at, both bases, the first
+  diff's path list, and why neither diff lists its inputs.
 - PR body: what and why, the verification you ran with its evidence (run directories, and each
   leg's box), the decisions you made, and a `Closes @@ISSUE_REPO@@#<N>` line for each issue this PR
   fully resolves, ON ITS OWN LINE, never inside a sentence (GitHub binds a closing keyword to every
