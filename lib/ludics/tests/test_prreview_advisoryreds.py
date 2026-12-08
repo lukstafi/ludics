@@ -351,6 +351,8 @@ class Report(unittest.TestCase):
         advisory(gh, "o/r", "main", "--post")
         body = gh.posts[0][1]
         self.assertIn("(and 3 more matching EREs, not quoted)", body)
+        quoted = [line for line in body.split("\n") if line.startswith("FAIL: c[a]pturing")]
+        self.assertEqual(len(quoted), advisoryreds.MAX_QUOTED)
         self.assertLess(len(body), 65536)
 
     def test_a_post_whose_comments_cannot_be_read_is_not_sent(self) -> None:
