@@ -370,7 +370,7 @@ class TriageGateHaltLift(unittest.TestCase):
 
             def anchor(_cfg: object, _verb: str, _label: str, force: bool, lost: object = None, repo: str = "",
                        triage_halt: str = "", strict: bool = False, cotenancy: bool = False) -> int:
-                del cotenancy  # THE ONE-MACHINE RULE is OneMachine's
+                self.assertTrue(cotenancy, "every gate read applies THE ONE-MACHINE RULE (lease.py)")
                 # lease.py's ANCHOR_GATE, for a pinned caller: its own halt admits; none admits unless strict.
                 return 1 if not force and not halt["standing"] and triage_halt and strict else 0
 
