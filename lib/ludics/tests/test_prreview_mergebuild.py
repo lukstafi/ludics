@@ -28,17 +28,23 @@ from unittest import mock
 
 # Run by path, the module still clears the caller's GIT_* through the package first (#1437).
 import ludics.tests  # pyright: ignore[reportUnusedImport]
-from ludics import cli, proc
+from ludics import cli, grammar, proc
 from ludics.prreview import buildhistory, drift, mergebuild
 from ludics.prreview.core import Json
-from ludics.prreview.mergebuild import BuildConfig, build_inputs, build_reason, parse_config
+from ludics.prreview.mergebuild import AboveGrammar, BuildConfig, build_inputs, build_reason, parse_config
 
 
-def parsed(text: str) -> tuple[BuildConfig | None, str]:
+def parsed_any(text: str) -> tuple[BuildConfig | AboveGrammar | None, str]:
     err = io.StringIO()
     with contextlib.redirect_stderr(err):
         result = parse_config(text, "the config")
     return result, err.getvalue()
+
+
+def parsed(text: str) -> tuple[BuildConfig | None, str]:
+    result, err = parsed_any(text)
+    assert not isinstance(result, AboveGrammar), result
+    return result, err
 
 
 class SlotRunner(unittest.TestCase):
@@ -208,6 +214,53 @@ class Grammar(unittest.TestCase):
                 config, err = parsed(text)
                 self.assertIsNone(config)
                 self.assertIn(named, err)
+
+
+class GrammarFloor(unittest.TestCase):
+    """THE GRAMMAR FLOOR (grammar.py, #936): a config requiring a grammar above this checkout's is
+    AboveGrammar, read no further; a met floor reads the file as before."""
+
+    def test_an_older_reader_stops_at_the_floor_before_a_new_directive(self) -> None:
+        for text, line in ((f"requires-grammar {grammar.VERSION + 1}\ncommand make\nstop-grace 30\n", 1),
+                           ("# c\n\nrequires-grammar 999\nstop-grace 30\n", 3)):
+            with self.subTest(text=text):
+                result, err = parsed_any(text)
+                self.assertEqual(result, mergebuild.AboveGrammar(int(text.split("requires-grammar ")[1].split()[0]), line))
+                self.assertEqual(err, "", "the floor is judged before any directive")
+        why = mergebuild.floor_refusal(mergebuild.AboveGrammar(99, 1), "o/r's .github/ship-pr-merge-build")
+        self.assertIn(f"requires ship-pr-merge-build grammar 99 (line 1), and this pr-review reads grammar {grammar.VERSION}:"
+                      " refresh this box's skills checkout (fleet-worker.sh refresh <box>", why)
+
+    def test_a_met_floor_reads_the_file_as_before(self) -> None:
+        config, err = parsed("# c\nrequires-grammar 1\ncommand make\ninput *.ml\ncomments *.mli\n")
+        self.assertEqual(config, BuildConfig("make", ("*.ml",), comments=("*.mli",)))
+        self.assertEqual(err, "")
+        config, err = parsed("requires-grammar 1\ncommand make\ninput *.ml\nstop-grace 30\n")
+        self.assertIsNone(config, "a met floor is no licence for a line this reader cannot read")
+        self.assertIn(f"(this reader reads grammar {grammar.VERSION}), a # comment or a blank line: stop-grace 30", err)
+
+    def test_a_newer_reader_accepts_its_directive_under_the_floor_and_asks_for_it_without(self) -> None:
+        # The next directive's PR, simulated: `comments` as grammar 2's, read by a grammar-2 reader.
+        with mock.patch.object(grammar, "VERSION", 2), mock.patch.dict(grammar.MERGE_BUILD_SINCE, {"comments": 2}):
+            config, err = parsed("requires-grammar 2\ncommand make\ninput *.ml\ncomments *.mli\n")
+            self.assertEqual(config and config.comments, ("*.mli",), err)
+            for text in ("command make\ninput *.ml\ncomments *.mli\n", "requires-grammar 1\ncommand make\ninput *.ml\ncomments *.mli\n"):
+                with self.subTest(text=text):
+                    config, err = parsed(text)
+                    self.assertIsNone(config)
+                    self.assertIn("uses `comments`, which ship-pr-merge-build grammar 2 introduced, but the file", err)
+                    self.assertIn("open it with `requires-grammar 2`", err)
+            self.assertEqual(parsed_any("requires-grammar 3\ncommand make\n")[0], mergebuild.AboveGrammar(3, 1))
+
+    def test_a_malformed_late_or_repeated_floor_is_refused(self) -> None:
+        for text in ("requires-grammar\n", "requires-grammar 0\n", "requires-grammar 01\n", "requires-grammar -1\n",
+                     "requires-grammar 1000\n", "requires-grammar 99999999999999999999\n", "requires-grammar x\n",
+                     "requires-grammar 1 2\n", "requires-grammar 1\nrequires-grammar 1\n",
+                     "command make\nrequires-grammar 1\n", "command make\nrequires-grammar 99\n"):
+            with self.subTest(text=text):
+                config, err = parsed_any(text + "command make\ninput *.ml\n")
+                self.assertIsNone(config)
+                self.assertIn("is not a grammar floor pr-review reads", err)
 
 
 class Inputs(unittest.TestCase):
@@ -2411,6 +2464,17 @@ class DryRun(Repo):
 
     def fetched(self) -> None:
         git(self.clone, "fetch", "-q", "origin", "refs/pull/7/head:refs/remotes/origin/pr7", "main:refs/remotes/origin/main")
+
+    def test_a_config_above_this_grammar_is_refused_on_its_floor(self) -> None:
+        head, _ = self.sides("hook", "seam() { :; }")
+        self.fetched()
+        cfg = self.config("requires-grammar 99\ncommand true\ninput *.sh\nstop-grace 30\n")
+        done = self.dry("--base", "origin/main", "--head", head, "--config", cfg)
+        self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+        self.assertIn(f"merge-build: {cfg} requires ship-pr-merge-build grammar 99 (line 1), and this pr-review reads"
+                      f" grammar {grammar.VERSION}: refresh this box's skills checkout", done.stderr)
+        self.assertNotIn("stop-grace", done.stderr)
+        self.assertNotIn("PASSED", done.stdout)
 
     def test_a_clash_is_refused_and_a_compatible_pair_passes(self) -> None:
         head, tip = self.sides("hook", "seam() { :; }")

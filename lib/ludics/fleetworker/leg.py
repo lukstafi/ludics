@@ -195,7 +195,11 @@ grammar, a fail-closed allowlist: blank lines, ``#`` comment lines, and
   - ``run-report <path>``, at most one: THE RUN REPORT below;
   - ``owed-record <path>``, at most one: THE OWED RECORD below;
   - ``fail-lines <shell command>``, at most one, the rest of the line (no CR): THE FAILING LINES below;
-  - ``min-free-gib <GiB>``, at most one, decimal digits only: THE FREE-SPACE FLOOR above.
+  - ``min-free-gib <GiB>``, at most one, decimal digits only: THE FREE-SPACE FLOOR above;
+  - ``requires-grammar <N>``, at most one, the first line that is not blank or a comment: THE
+    GRAMMAR FLOOR (grammar.py, ludics#936). A file requiring a grammar above the sending
+    checkout's version is refused before any other line is read, naming both versions and the
+    refresh, and a directive newer than the file's floor is refused asking for the header.
 Any other line refuses the leg, naming it: a file the fleet cannot read is never ignored. A leg that
 may hold the GPU -- one that does not declare ``--cpu``, the slot's own fail-closed definition, so a
 measurement's too -- whose repository's file names a pin and whose argv satisfies none is refused
@@ -451,7 +455,7 @@ from dataclasses import dataclass
 from types import FrameType, MappingProxyType
 from typing import IO, Any, Literal, assert_never, cast
 
-from ludics import cli
+from ludics import cli, grammar
 from ludics.fleetworker import execution, graces, revision, slot
 from ludics.fleetworker.config import Config, fetch_timeout_s
 from ludics.fleetworker.identity import die
@@ -581,7 +585,11 @@ NOT_HOME = r"""not_home() {
 # pin_owed (its owed-record path, or empty), pin_fail (its fail-lines command, or empty),
 # and pin_any (a pin the argv satisfies) and pin_other (the first one naming another backend
 # than pin_target, as `<how>`).
-PIN = r"""fleet_leg_read() {
+# THE GRAMMAR FLOOR (grammar.py, ludics#936): FLEET_LEG_GRAMMAR is this reader's version and
+# FLEET_LEG_SINCE its `<directive>=<version>` words for directives after grammar 1, rendered from
+# grammar.py into the script, so the version that judges a file is the sending checkout's.
+PIN = f"""FLEET_LEG_GRAMMAR={grammar.VERSION} FLEET_LEG_SINCE='{" ".join(f"{d}={v}" for d, v in sorted(grammar.FLEET_LEG_SINCE.items()))}'
+""" + r"""fleet_leg_read() {
   local co="$1" sha="$2" text
   [ "$(git -C "$co" cat-file -t "$sha:.github/fleet-leg" 2>/dev/null)" = blob ] || return 2
   text=$(git -C "$co" cat-file blob "$sha:.github/fleet-leg") || { printf '%s' "cannot read .github/fleet-leg at $sha in $co (above)"; return 1; }
@@ -590,7 +598,7 @@ PIN = r"""fleet_leg_read() {
   printf '%s' "$text"
 }
 pin_grammar() {
-  local text="$1" raw d w extra good n=0 sp cr previous
+  local text="$1" raw d w extra good n=0 sp cr previous need="" first=1 since s
   sp=" $(printf '\t')" cr=$(printf '\r')
   pin_flags="" pin_envs="" pin_asks="" pin_plan="" pin_report="" pin_owed="" pin_floor="" pin_fail=""
   while IFS= read -r raw || [ -n "$raw" ]; do
@@ -598,6 +606,22 @@ pin_grammar() {
     d="" w="" extra=""
     read -r d w extra <<<"$raw"
     case "$d" in ''|'#'*) continue ;; esac
+    # THE GRAMMAR FLOOR: only as the first line that is not blank or a comment, so it is judged
+    # before any directive this reader may not know.
+    if [ "$d" = requires-grammar ]; then
+      case "$w" in [1-9]|[1-9][0-9]|[1-9][0-9][0-9]) good=1 ;; *) good="" ;; esac
+      if [ -z "$first" ] || [ -z "$good" ] || [ -n "$extra" ]; then
+        printf '%s' ".github/fleet-leg line $n is not a grammar floor the fleet reads ($d${w:+ $w}${extra:+ $extra}): requires-grammar <N>, N from 1 to 999 with no leading zero, once, as the file's first line that is not blank or a # comment"
+        return 1
+      fi
+      if [ "$w" -gt "$FLEET_LEG_GRAMMAR" ]; then
+        printf '%s' ".github/fleet-leg requires grammar $w (line $n), and the skills checkout that sent this leg or run reads fleet-leg grammar $FLEET_LEG_GRAMMAR: refresh it (fleet-worker.sh refresh <its box>; a caller in a separate worktree updates that worktree or runs from a current checkout) and send it again"
+        return 1
+      fi
+      need=$w first=""
+      continue
+    fi
+    first=""
     good=""
     case "$d" in
       pin-flag) case "$w" in -*[!A-Za-z0-9_.-]*|-|--) ;; -*) good=1 ;; esac ;;
@@ -618,7 +642,13 @@ pin_grammar() {
       fail-lines) case "$raw" in *"$cr"*) ;; *) [ -n "$w" ] && [ -z "$pin_fail" ] && good=1 extra="" ;; esac ;;
     esac
     if [ -z "$good" ] || [ -n "$extra" ]; then
-      printf '%s' ".github/fleet-leg line $n is not one the fleet reads ($d${w:+ $w}${extra:+ $extra}): pin-flag <option>, pin-env <NAME>, one slot-plan <path in the worktree>, one run-report <path in the worktree>, one owed-record <path in the worktree>, one fail-lines <shell command>, one min-free-gib <GiB>, a # comment or a blank line"
+      printf '%s' ".github/fleet-leg line $n is not one the fleet reads ($d${w:+ $w}${extra:+ $extra}): pin-flag <option>, pin-env <NAME>, one slot-plan <path in the worktree>, one run-report <path in the worktree>, one owed-record <path in the worktree>, one fail-lines <shell command>, one min-free-gib <GiB>, requires-grammar <N> as the first of them (this reader reads grammar $FLEET_LEG_GRAMMAR), a # comment or a blank line"
+      return 1
+    fi
+    since=1
+    for s in $FLEET_LEG_SINCE; do [ "${s%%=*}" != "$d" ] || since=${s#*=}; done
+    if [ "$since" -gt "${need:-1}" ]; then
+      printf '%s' ".github/fleet-leg line $n uses $d, which fleet-leg grammar $since introduced, but the file requires grammar ${need:-1}: open it with requires-grammar $since, so a checkout older than that refuses on the floor rather than on this line"
       return 1
     fi
     case "$d" in

@@ -35,6 +35,11 @@ naming it:
     plan <shell command>       at most one: THE PLAN (#1218), run before the slot is taken
     plan-timeout <seconds>     at most one, 1 to 86400 (default 300): the plan's bound; refused
                                without a `plan` line
+    requires-grammar <N>       at most one, the first line that is not blank or a comment: THE
+                               GRAMMAR FLOOR (grammar.py, #936). A floor above this checkout's
+                               version refuses with exit 2 before any other line is read, naming
+                               both versions and the refresh; a directive newer than the file's
+                               floor refuses, asking for the header
 
 BASE FRESHNESS (#1241). A passing build or one accepted over a failure shared with the base
 admits only the candidate it built. Before each merge attempt, one GraphQL response binds the
@@ -453,7 +458,7 @@ from types import FrameType
 from typing import Literal, NoReturn, assert_never
 from uuid import uuid4
 
-from ludics import cli, fs, proc
+from ludics import cli, fs, grammar, proc
 from ludics.prreview import buildhistory, commentonly
 from ludics.prreview.branchtip import FULL_SHA
 from ludics.prreview.clock import Clock
@@ -485,6 +490,7 @@ BASE_SHA_VAR = "SHIP_PR_MERGE_BASE_SHA"  # THE COMMAND'S CONTRACT: the merge com
 HEAD_SHA_VAR = "SHIP_PR_MERGE_HEAD_SHA"  # and its second
 
 _LINE = re.compile(r"([a-z]+(?:-[a-z]+)*)(?:[ \t]+(.*))?")
+_FLOOR = re.compile(r"[1-9][0-9]{0,%d}" % (grammar.MAX_DIGITS - 1))  # THE GRAMMAR FLOOR's N
 _SHA = re.compile(r"[0-9a-f]{40}([0-9a-f]{24})?")
 # Run by `sh -c`: a marker that the command is starting (its mtime is where the build's own time
 # starts, a slot's and a window's waits left behind), the command, its output to the log, and its
@@ -521,6 +527,23 @@ class BuildConfig:
     fleet_lease: bool = False
 
 
+@dataclass(frozen=True)
+class AboveGrammar:
+    """A config whose ``requires-grammar`` line (``line``) needs a grammar above this checkout's."""
+
+    need: int
+    line: int
+
+
+def floor_refusal(found: AboveGrammar, where: str) -> str:
+    """What a merge says of a config requiring a grammar this checkout does not read."""
+    return (
+        f"{where} requires ship-pr-merge-build grammar {found.need} (line {found.line}), and this pr-review"
+        f" reads grammar {grammar.VERSION}: refresh this box's skills checkout (fleet-worker.sh refresh <box>;"
+        " from a separate worktree, update it or run from a current checkout) and run it again."
+    )
+
+
 def build_of(command: Sequence[str]) -> str | None:
     """The ``owner/name#n`` a slot's holder record names as the PR whose merge build holds the slot,
     or None: a command of ``_run``'s exact shape, and nothing else (a dry run names no PR)."""
@@ -529,9 +552,10 @@ def build_of(command: Sequence[str]) -> str | None:
     return command[7] if _BUILD_OF.fullmatch(command[7]) else None
 
 
-def parse_config(text: str, where: str) -> BuildConfig | None:
-    """The config's lines (the module docstring's grammar), or None -- having said why -- for a
-    file that is not one."""
+def parse_config(text: str, where: str) -> BuildConfig | AboveGrammar | None:
+    """The config's lines (the module docstring's grammar), AboveGrammar for one requiring a
+    grammar this checkout does not read (nothing past its header read), or None -- having said
+    why -- for a file that is not one."""
     command: str | None = None
     inputs: list[str] = []
     comments: list[str] = []
@@ -541,13 +565,36 @@ def parse_config(text: str, where: str) -> BuildConfig | None:
     plan_timeout: int | None = None
     recheck: str | None = None
     fleet_lease = False
-    for raw in text.split("\n"):
+    need: int | None = None
+    first = True
+    for n, raw in enumerate(text.split("\n"), 1):
         line = (raw[:-1] if raw.endswith("\r") else raw).strip(" \t")
         if not line or line.startswith("#"):
             continue
         m = _LINE.fullmatch(line)
         key = m.group(1) if m else ""
         value = (m.group(2) or "").strip(" \t") if m else ""
+        # THE GRAMMAR FLOOR, judged before any line this reader may not know.
+        if key == grammar.HEADER:
+            if not first or not _FLOOR.fullmatch(value):
+                warn(
+                    f"{where}'s line {n} is not a grammar floor pr-review reads: `requires-grammar <N>`, N from 1",
+                    f"to 999 with no leading zero, once, as the file's first line that is not blank or a # comment: {line}",
+                )
+                return None
+            if int(value) > grammar.VERSION:
+                return AboveGrammar(int(value), n)
+            need, first = int(value), False
+            continue
+        first = False
+        since = grammar.MERGE_BUILD_SINCE.get(key, 1)
+        if since > (need or 1):
+            warn(
+                f"{where}'s line {n} uses `{key}`, which ship-pr-merge-build grammar {since} introduced, but the file",
+                f"requires grammar {need or 1}: open it with `requires-grammar {since}`, so a checkout older than that",
+                "refuses on the floor rather than on this line.",
+            )
+            return None
         if key == "command" and value:
             if command is not None:
                 warn(f"{where} names a second command line; a merge build runs one command: {line}")
@@ -602,7 +649,8 @@ def parse_config(text: str, where: str) -> BuildConfig | None:
             warn(
                 f"{where} holds a line that is none of `command <shell command>`, `recheck <shell command>`, `input <glob>`,",
                 f"`comments <glob>`, `timeout <seconds>`, `trigger same-input|any-input|always`, `plan <shell command>`,",
-                f"`plan-timeout <seconds>`, `lease fleet`, a # comment or a blank line: {line}",
+                f"`plan-timeout <seconds>`, `lease fleet`, `requires-grammar <N>` as the first of them (this reader reads",
+                f"grammar {grammar.VERSION}), a # comment or a blank line: {line}",
             )
             return None
     if command is None or (not inputs and trigger != "always"):
@@ -707,6 +755,8 @@ def read_config(session: GhSession, repo: str, cap: int, stop: str = "NOT mergin
     match result:
         case GhOk(stdout=body):
             parsed = parse_config(body, where)
+            if isinstance(parsed, AboveGrammar):
+                fail(2, f"{stop}: {floor_refusal(parsed, where)}")
             if parsed is None:
                 fail(2, f"{stop}: {where} is not a merge-build config (above); fix the file on the default branch.")
             return parsed

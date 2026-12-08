@@ -43,6 +43,9 @@ lib/ludics/cli.py                shared by every entry point: Exit, main (the ca
 lib/ludics/proc.py               run_tool, the shell bridge, and Git Bash's PATH lookup and quoting
 lib/ludics/winargs.py            that quoting, loadable under any python3 (cache-misses.py's shim)
 lib/ludics/bgrun.py              bg-run.sh wait's verdict line: parse, its one reader
+lib/ludics/grammar.py            THE GRAMMAR FLOOR (#936): the config grammar version this checkout
+                                 reads (.github/fleet-leg, .github/ship-pr-merge-build), and when
+                                 each later directive was added
 lib/ludics/cachemisses.py        cache-misses.py's two readers (Claude subagent transcripts, --agy
                                  streams), the script itself a forward through scripts/py (#1550)
 lib/ludics/agy.py                one headless agy (Gemini) turn in a disposable clone: argv, message,
@@ -298,6 +301,12 @@ winargs.py
     lib/ludics/tests/test_proc.py
     lib/ludics/tests/test_postmergecleanup.py
 
+grammar.py
+    issue-wave/scripts/test-fleet-worker.sh "execution leg" tip-run refresh
+    ship-pr/scripts/test-pr-review-merge.sh
+    lib/ludics/tests/test_fleetworker_leg.py
+    lib/ludics/tests/test_prreview_mergebuild.py
+
 bgrun.py
     issue-wave/scripts/test-fleet-worker.sh "conclude --from-bg-run" tip-run board
     lib/ludics/tests/test_bgrun.py
@@ -351,6 +360,10 @@ fleetworker/farside.py
     lib/ludics/tests/test_bash_fragments.py
     lib/ludics/tests/test_fleetworker_wave.py
     scripts/test-py.sh
+
+fleetworker/farside.py:REFRESH
+    issue-wave/scripts/test-fleet-worker.sh refresh "execution run and conclude --from-run" "execution tip-run"
+    lib/ludics/tests/test_fleetworker_leg.py
 
 fleetworker/farside.py:GHPROBE fleetworker/farside.py:ghprobe fleetworker/farside.py:PREFLIGHT
 fleetworker/farside.py:LAUNCH_EXISTS fleetworker/farside.py:LAUNCH_FETCH fleetworker/farside.py:LAUNCH_WORKTREE
