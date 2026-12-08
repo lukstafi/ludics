@@ -8429,8 +8429,10 @@ class Heartbeat(unittest.TestCase):
             now = [0.0]
 
             def keep_t1_busy(dt: float) -> None:
+                before = now[0]
                 now[0] += dt
-                self._commit(rows["t1"]["worktree"], rows["t1"]["branch"])
+                if int(now[0] // 600) != int(before // 600):  # once per tick, not per nap poll
+                    self._commit(rows["t1"]["worktree"], rows["t1"]["branch"])
 
             rc, out, _ = self._run_heartbeat(cfg, [path, "--sleep", "600", "--until-attention", "--max-quiet", "7200"],
                                              now=now, prs_or_run=self.NO_PRS, rows=self._board(rows), on_sleep=keep_t1_busy)
@@ -8438,6 +8440,41 @@ class Heartbeat(unittest.TestCase):
             first = out.split("\n")[0]
             self.assertRegex(first, r"^HEARTBEAT wake wv: quiet worker \(t2 30m since ")
             self.assertNotIn("; t1 ", first, "a sibling's moves neither wake nor delay t2")
+
+    def test_a_rearmed_heartbeat_checks_an_overdue_worker_first_and_an_unread_board_does_not_spin(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "wave.json")
+            with open(path, "w") as f:
+                json.dump(wave_data(d, loops={}), f)
+            cfg = load_config(SCRIPT, {"HOME": d})
+            board = self._board(self._quiet_fixture(d, "t1"))
+            now = [0.0]
+            rc, out, _ = self._run_heartbeat(cfg, [path, "--sleep", "600", "--until-attention", "--max-quiet", "1200"],
+                                             now=now, prs_or_run=self.NO_PRS, rows=board)
+            self.assertEqual((rc, out.split("\n")[0]), (0, "HEARTBEAT wake wv: quiet 1200s (max-quiet 1200s)"))
+            # A gap past t1's deadline (first seen at 600, so due at 2400): the re-armed heartbeat's first
+            # tick comes at once, not a sleep later.
+            now[0] = 2400.0
+            rc, out, _ = self._run_heartbeat(cfg, [path, "--sleep", "600", "--until-attention", "--max-quiet", "7200"],
+                                             now=now, prs_or_run=self.NO_PRS, rows=board)
+            self.assertEqual((rc, now[0]), (0, 2400.0))
+            self.assertRegex(out.split("\n")[0], r"^HEARTBEAT wake wv: quiet worker \(t1 30m since ")
+            # A board that stops reading at the deadline judges nobody, and the ticks keep their sleep.
+            with open(os.path.join(d, "logs", "heartbeat.quiet")) as f:
+                self.assertTrue(json.load(f)["rows"]["t1"]["woke"])
+            os.remove(os.path.join(d, "logs", "heartbeat.quiet"))
+            now[0], seen = 0.0, []
+
+            def read_until_1200(*_: Any) -> list[Any] | None:
+                seen.append(now[0])
+                self.assertLess(len(seen), 50, "the loop spins")
+                return board if now[0] <= 1200 else None
+
+            rc, out, _ = self._run_heartbeat(cfg, [path, "--sleep", "600", "--until-attention", "--max-quiet", "3600"],
+                                             now=now, prs_or_run=self.NO_PRS, rows=read_until_1200)
+            self.assertEqual(rc, 0)
+            self.assertEqual(seen, [600.0, 1200.0, 1800.0, 2400.0, 3000.0, 3600.0])
+            self.assertEqual(out.split("\n")[0], "HEARTBEAT wake wv: quiet 3600s (max-quiet 3600s)")
 
     def test_a_quiet_workers_pr_line_is_its_own_and_an_unfinished_read_is_none(self) -> None:
         line = "o/r#7 rounds=1 confirms=0 ci=green branch=current claude/w1-7: Fix it"
@@ -8448,6 +8485,10 @@ class Heartbeat(unittest.TestCase):
         self.assertEqual(wave.row_pr_line(done, "o/r", {"branch": "claude/w1-8"}), (True, None), "no PR yet is a valid read")
         self.assertEqual(wave.row_pr_line([line, "exit=4"], "o/r", {"pr": "7"}), (False, None), "a read cut before its last line")
         self.assertEqual(wave.row_pr_line(None, "o/r", {"pr": "7"}), (False, None))
+        cut = ["PRS INCOMPLETE o/r: the list reached its cap of 2 open PRs (FLEET_PRS_LIMIT), so PRs past it are not shown",
+               line, forged, listed_line("o/r", ["7", "9"]), "exit=4"]
+        self.assertEqual(wave.row_pr_line(cut, "o/r", {"pr": "7"}), (True, line))
+        self.assertEqual(wave.row_pr_line(cut, "o/r", {"pr": "8"}), (False, None), "a PR past the cap is unknown, not absent")
 
     def _run_heartbeat(
         self,

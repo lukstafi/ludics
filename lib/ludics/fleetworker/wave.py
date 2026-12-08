@@ -1166,7 +1166,8 @@ def row_pr_line(prs: Any, repository: str, fields: dict[str, str]) -> tuple[bool
     """``(read, line)``: the row's line(s) in ``parts['prs']`` (the steady ones), by its ``pr`` key's
     ``<repo>#<n> `` prefix, or with none by its branch ending the text before the line's first
     ``": "`` (a ref name holds no ``:``, so no title forges it); None for no line. ``read`` is False
-    when the read did not finish (no closing listed line), so no line is known."""
+    when the read did not finish (no closing listed line), or when the row has no line in a list cut
+    at its cap (``PRS INCOMPLETE``), so no line is known."""
     sets = converge_sets(prs)
     if sets is None or sets[1] is None:
         return False, None
@@ -1176,6 +1177,8 @@ def row_pr_line(prs: Any, repository: str, fields: dict[str, str]) -> tuple[bool
         hit = [line for line in lines if line.startswith(f"{repository}#{pr} ")]
     else:
         hit = [line for line in lines if branch and line.partition(": ")[0].endswith(f" {branch}")]
+    if not hit and any(line.startswith("PRS INCOMPLETE ") for line in cast(list[str], prs)):
+        return False, None
     return True, "\n".join(hit) if hit else None
 
 
@@ -1680,7 +1683,10 @@ def cmd_heartbeat(cfg: Config, args: list[str]) -> int:
     quiet_since = clock()
     quiet_deadline = quiet_since + quiet_bound
     clocks = load_quiet(quiet_path(wave))
-    worker_due: float | None = None  # the nearest quiet-worker deadline, on the wall clock
+    # The nearest quiet-worker deadline on the wall clock, from the saved clocks too, so a re-arm
+    # checks an overdue worker at its first tick; None while the board does not read.
+    worker_due: float | None = min((entry["since"] + worker_bound for entry in clocks.values() if not entry["woke"]),
+                                   default=None)
     while True:
         remaining = quiet_deadline - clock()
         wait = min(float(sleep_seconds), max(0.0, remaining))
@@ -1704,6 +1710,8 @@ def cmd_heartbeat(cfg: Config, args: list[str]) -> int:
             save_quiet(quiet_path(wave), clocks)
             if quiet_cause is not None:
                 causes.append(quiet_cause)
+        else:
+            worker_due = None  # an unread board judges no row: its deadlines would only spin the loop
         snapshot_changed = tick.rows is not None and (saved_parts is None or saved_parts != tick.parts)
         moved = tick.rows is not None and (snapshot_changed or prev_loop_running != tick.loop_running)
         now = clock()
