@@ -17,8 +17,9 @@ newest ``completed`` run on ``<branch>`` of event ``schedule``, and apart from i
 twenty completed ``workflow_dispatch`` runs there, every one at the newest one's commit (one read
 each): the runs ``base`` does not fold. Each run is judged on its own, so a dispatch that ran one
 suite green (``windows-git-bash.yml`` takes a ``suite`` input) hides neither the nightly's red nor
-another dispatch's red at that commit. A dispatch at an older commit, or past those twenty, is not
-read. Another
+another dispatch's red at that commit. A dispatch at an older commit is not read. THE DISPATCH
+BOUND: the read is one page of twenty; when all twenty are at the newest one's commit, more may lie
+past them, and the report says so as ``UNREAD`` (exit 3) rather than paging on. Another
 event (``push``, ``pull_request``, ``workflow_run``), another branch, a run still in flight and an
 earlier run are not read; a workflow with no such run adds nothing. (3) For a run whose conclusion
 is not ``success``, ``skipped`` or ``neutral``: the jobs of the attempt the run read named (the
@@ -34,11 +35,15 @@ THE FAILING LINE. A log line is read with its runner timestamp (``2026-12-08T03:
 off and terminal controls removed (rerun.py's JOB-LOG SANITIZER BOUNDARY). The first failing line is
 the first that OPENS with ``FAIL``, ``FAILED`` or ``ERROR`` as a word (this repository's suites'
 ``FAIL:``, unittest's ``FAIL:``/``ERROR:``), ``not ok`` (TAP) or ``##[error]`` (GitHub's own
-annotation, which is where a step's exit or a cancel shows). When that line is the runner's own
-``##[error]Process completed with exit code <n>.``, the step printed no such word, so the last
-output line before it (not blank, not a ``##[`` runner line) is reported instead, named as that:
-a script's own last diagnostic (``pr-review-api-contract.sh``'s count of MOVED beliefs, or its
-refused read). A line that only contains one of the words is not read; a log with none says so.
+annotation, which is where a step's exit or a cancel shows). Beside it, when the log holds the
+runner's own ``##[error]Process completed with exit code <n>.``, the last output line before that
+(not blank, not a ``##[`` runner line) is reported too, labelled ``last output before the step's
+exit``, when it is another line: where a step printed none of the words (``pr-review-api-contract.sh``,
+``base``'s red report), that is the script's own last word. Both are pointers to the job, whose URL
+the report carries; a producer's own diagnostic shape (the contract's ``MOVED <belief>``, ``base``'s
+verdict line) is not recognized: past this boundary, a producer that wants its line named prints
+it through a ``::error::`` annotation. A line that only contains one of the words is not read; a
+log with none says so.
 
 THE SIGNATURE REGISTER, a fail-closed allowlist. An OPEN issue (not a pull request) of the
 repository registers signatures in its BODY -- never a comment -- with one fenced form:
@@ -183,19 +188,21 @@ def strip_log(text: str) -> list[str]:
     return records(_STAMP.sub("", sanitize_log(text)), keep_blank=True)
 
 
-def first_failing_line(lines: list[str]) -> tuple[str, str] | None:
-    """THE FAILING LINE: what to call it and the line -- the first line that opens with one of the
-    allowlisted failure words, or, when that is the runner's own exit annotation, the last output
-    line before it."""
-    for k, line in enumerate(lines):
-        if not _FAILING.match(line):
-            continue
-        if _RUNNER_EXIT.fullmatch(line):
-            before = next((b for b in reversed(lines[:k]) if b.strip() and not b.startswith("##[")), None)
-            if before is not None:
-                return "last output before the step's exit", before
-        return "first failing line", line
-    return None
+def failing_lines(lines: list[str]) -> list[tuple[str, str]]:
+    """THE FAILING LINE: each line reported, labelled -- the first line that opens with one of the
+    allowlisted failure words, and the last output line before the runner's first exit annotation
+    when there is one and it is another line. Empty when no line opens with a word."""
+    found: list[tuple[str, str]] = []
+    first = next((line for line in lines if _FAILING.match(line)), None)
+    if first is None:
+        return found
+    found.append(("first failing line", first))
+    exit_at = next((k for k, line in enumerate(lines) if _RUNNER_EXIT.fullmatch(line)), None)
+    if exit_at is not None:
+        before = next((b for b in reversed(lines[:exit_at]) if b.strip() and not b.startswith("##[")), None)
+        if before is not None and before != first:
+            found.append(("last output before the step's exit", before))
+    return found
 
 
 def _grep_lines(pattern: str, text: str) -> list[str] | None:
@@ -336,8 +343,13 @@ class Reader:
                     or not _WORD.fullmatch(fields[2]) or not _SHA.fullmatch(fields[3])):
                 return None
             runs.append(Run(path, *fields))
-        # A dispatch may run one suite: every dispatch at the newest one's commit is judged.
-        return [run for run in runs if run.sha == runs[0].sha]
+        # A dispatch may run one suite: every dispatch at the newest one's commit is judged, and a
+        # full page at that commit may have more past it (THE DISPATCH BOUND).
+        judged = [run for run in runs if run.sha == runs[0].sha]
+        if event == "workflow_dispatch" and len(judged) == DISPATCH_PAGE:
+            self.unread(f"{shlex.quote(path)}'s workflow_dispatch runs past the {DISPATCH_PAGE} read, all at"
+                        f" {runs[0].sha[:12]}: a red among them would be unreported (the dispatch bound)")
+        return judged
 
     def jobs(self, run: Run) -> list[Job] | None:
         out = self.read(["--paginate", f"repos/{self.repo}/actions/runs/{run.rid}/attempts/{run.attempt}/jobs?per_page=100",
@@ -463,9 +475,11 @@ class Reader:
             cli.say(f"  UNREAD job {job.jid}'s log ({self.session.err_line()}): no first failing line, and not matched")
             return
         lines = strip_log(log.stdout)
-        failing = first_failing_line(lines)
-        cli.say(f"  {failing[0]}: {shlex.quote(failing[1][:LINE_CAP])}" if failing is not None
-                else "  first failing line: none opens with FAIL, FAILED, ERROR, not ok or ##[error]")
+        failing = failing_lines(lines)
+        for label, line in failing:
+            cli.say(f"  {label}: {shlex.quote(line[:LINE_CAP])}")
+        if not failing:
+            cli.say("  first failing line: none opens with FAIL, FAILED, ERROR, not ok or ##[error]")
         signatures = self.register()
         if signatures is None:
             cli.say("  not matched: the signature register was not read")

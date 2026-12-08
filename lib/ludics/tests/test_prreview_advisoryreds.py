@@ -185,31 +185,39 @@ class Register(unittest.TestCase):
 
 
 class FailingLine(unittest.TestCase):
+    FIRST = "first failing line"
+    LAST = "last output before the step's exit"
+    EXIT = "##[error]Process completed with exit code 1."
+
     def test_first_line_opening_with_a_failure_word(self) -> None:
         lines = advisoryreds.strip_log(WEEKLY_LOG)
-        first = "first failing line"
-        self.assertEqual(advisoryreds.first_failing_line(lines), (first, "FAIL: capturing the suite's output failed (tee: timeout)"))
-        self.assertEqual(advisoryreds.first_failing_line(advisoryreds.strip_log(CANCELLED_LOG)),
-                         (first, "##[error]The operation was canceled."))
+        self.assertEqual(advisoryreds.failing_lines(lines),
+                         [(self.FIRST, "FAIL: capturing the suite's output failed (tee: timeout)")])
+        self.assertEqual(advisoryreds.failing_lines(advisoryreds.strip_log(CANCELLED_LOG)),
+                         [(self.FIRST, "##[error]The operation was canceled.")])
 
-    def test_the_runner_exit_gives_way_to_the_last_output_before_it(self) -> None:
-        last = "last output before the step's exit"
+    def test_the_runner_exit_is_kept_beside_the_last_output_before_it(self) -> None:
         for said in ["pr-review-api-contract.sh: 1 belief(s) the fixtures encode no longer hold on o/r — see MOVED above",
                      "pr-review-api-contract.sh: the API refused the read (the token or the workflow's permissions,"
-                     " not a moved belief): gh api x -> HTTP 403"]:
-            log = "\n".join(["MOVED a belief", "      filter: .x", said, "",
-                             "##[error]Process completed with exit code 1.", "##[group]Post job cleanup"])
+                     " not a moved belief): gh api x -> HTTP 403",
+                     "!!! spend the session bisecting someone else's break."]:
+            log = "\n".join(["MOVED a belief", "      filter: .x", said, "", self.EXIT, "##[group]Post job cleanup"])
             with self.subTest(said=said):
-                self.assertEqual(advisoryreds.first_failing_line(advisoryreds.strip_log(log)), (last, said))
-        # A word that opens a line before the runner's exit still wins.
-        self.assertEqual(advisoryreds.first_failing_line(["FAIL: x", "y", "##[error]Process completed with exit code 1."]),
-                         ("first failing line", "FAIL: x"))
+                # Neither line is the producer's own diagnostic (MOVED, base's verdict): past the
+                # stated boundary; the runner's exit annotation is never dropped.
+                self.assertEqual(advisoryreds.failing_lines(advisoryreds.strip_log(log)),
+                                 [(self.FIRST, self.EXIT), (self.LAST, said)])
+        # A word that opens a line earlier is the first failing line; the last output is beside it.
+        self.assertEqual(advisoryreds.failing_lines(["FAIL: x", "y", self.EXIT]),
+                         [(self.FIRST, "FAIL: x"), (self.LAST, "y")])
+        # The same line is named once.
+        self.assertEqual(advisoryreds.failing_lines(["FAIL: x", self.EXIT]), [(self.FIRST, "FAIL: x")])
 
     def test_only_an_opening_word_counts(self) -> None:
         for line in ["the FAIL: is quoted", "FAILURES were none", "ERRORS: 0", "nothing ok"]:
-            self.assertIsNone(advisoryreds.first_failing_line([line]), line)
+            self.assertEqual(advisoryreds.failing_lines([line]), [], line)
         for line in ["FAILED golden_x", "ERROR: test_x (m.C)", "not ok 3 - y", "FAIL"]:
-            self.assertEqual(advisoryreds.first_failing_line(["fine", line]), ("first failing line", line))
+            self.assertEqual(advisoryreds.failing_lines(["fine", line]), [(self.FIRST, line)])
 
 
 class Report(unittest.TestCase):
@@ -402,6 +410,22 @@ class Report(unittest.TestCase):
         self.assertEqual(gh.reads("actions/runs/301/"), 0)
         asked = [" ".join(c) for c in gh.calls if "event=workflow_dispatch" in " ".join(c)]
         self.assertTrue(asked and all("per_page=20" in c for c in asked))
+
+    def test_a_full_page_of_dispatches_at_one_commit_is_bounded_and_said(self) -> None:
+        gh = Gh()
+        gh.runs[("12", "workflow_dispatch")] = "\n".join(
+            run_row(400 + k, "success", f"2026-12-08T10:{59 - k:02d}:00Z", "workflow_dispatch")
+            for k in range(advisoryreds.DISPATCH_PAGE))
+        rc, out, _err = advisory(gh, "o/r", "main")
+        self.assertEqual(rc, 3, out)
+        self.assertIn("UNREAD .github/workflows/windows-git-bash.yml's workflow_dispatch runs past the 20 read,"
+                      " all at 0123456789ab: a red among them would be unreported (the dispatch bound)", out)
+        self.assertEqual(out.count("GREEN .github/workflows/windows-git-bash.yml run 4"), advisoryreds.DISPATCH_PAGE)
+        # One short of the page: nothing can lie past it at that commit, and nothing is said.
+        gh.runs[("12", "workflow_dispatch")] = gh.runs[("12", "workflow_dispatch")].rsplit("\n", 1)[0]
+        rc, out, _err = advisory(gh, "o/r", "main")
+        self.assertEqual(rc, 1, out)
+        self.assertNotIn("dispatch bound", out)
 
     def test_a_second_opener_inside_a_block_refuses_the_issue_and_posts_nothing(self) -> None:
         gh = Gh()
