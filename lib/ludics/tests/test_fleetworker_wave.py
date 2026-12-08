@@ -8463,7 +8463,8 @@ class Heartbeat(unittest.TestCase):
             with open(os.path.join(d, "logs", "heartbeat.quiet")) as f:
                 self.assertTrue(json.load(f)["rows"]["t1"]["woke"])
             os.remove(os.path.join(d, "logs", "heartbeat.quiet"))
-            now[0], seen = 0.0, []
+            now[0] = 0.0
+            seen: list[float] = []
 
             def read_until_1200(*_: Any) -> list[Any] | None:
                 seen.append(now[0])
