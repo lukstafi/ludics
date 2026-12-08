@@ -82,19 +82,32 @@ path, held by every process the leg starts, the runner's wrapper included, so it
 shell that dies first), since a worktree moved under a running leg would make it test another
 commit than the one it reports.
 
-THE WORKTREE WAIT (ludics#1662). A second leg there waits for the lock as a batch waits for a slot,
-saying so once (``another leg is using it ...; waiting up to <s>s``), rather than being refused and
-relaunched by hand: for at most the leg's slot wait (``--wait``, else LEG_SLOT_WAIT; a measurement,
-which takes no ``--wait``, LEG_SLOT_WAIT), polling the lock each second (``leg_flock <s>``), and is
-refused at that bound as it was at once before (``--wait 0`` still refuses at once); no try is made
-past the bound. A worktree that was there when the wait began and is gone when the lock comes (a
-``farside-close`` held it to remove it) refuses the leg rather than being made again. Its boundary:
-a poll, not a queue, so two legs waiting on one worktree take it in no promised order; the bound is
-not carried into the slot's own wait that follows (two waits, each under it, as THE WINDOW WAIT's
-are); a poller whose far shell is gone (a stop, a dropped connection) gives up at its next poll
-(at the bound where a ``py`` launcher, not the shell, is its parent, or the shell was gone before
-Python started), holding no lock while it polls.
-``farside-close`` takes the same lock without waiting.
+THE WORKTREE WAIT (ludics#1662). A second correctness leg there waits for the lock as a batch waits
+for a slot, rather than being refused and relaunched by hand. ``leg_flock <s> <line>`` tries once;
+held, it says the line (``another leg is using it ...; waiting up to <s>s``) and blocks in flock(2)
+until the lock is released, which wakes it at once, for at most ``<s>`` from that first contended try
+(one clock, in one process), checking each second that the deadline has not passed and its far shell
+is still its parent. The bound is the leg's slot wait (``--wait``, else LEG_SLOT_WAIT); past it the leg
+is refused as it was at once before, and ``--wait 0`` still refuses at once. A measurement leg does not
+wait: a correctness leg holding the worktree may itself be waiting out that measurement's window
+(``--wait-window``), so the two would wait on each other to their bounds. A lock taken after waiting
+is RECHECKED before anything moves, since the caller read the registry before the wait:
+- the request's record is re-read (``fleet-worker.sh execution list`` on the box, under
+  FLEET_FETCH_TIMEOUT) and must still be dispatched (DISPATCHED) and bound to the commit it was
+  (RECHECK_PY, ``registry.bound_commit``'s reading); a record suspended by a window, concluded, gone
+  or rebound refuses the leg, which releases the worktree (it never waits out a window holding it);
+  a registry it cannot read refuses it too;
+- a worktree ``farside-close`` removed while it waited refuses it rather than being made again:
+  ``farside-close`` appends ``farside-close removed <path>`` to the lock's file before it releases
+  the lock, and a leg that waited and finds that line and no worktree refuses; a leg that goes on
+  empties the file, so the line speaks only of the close-out it waited behind.
+Its boundary: a wait, not a queue, so two legs waiting on one worktree take it in no promised order;
+the bound is not carried into the slot's own wait that follows (two waits, each under it, as THE
+WINDOW WAIT's are), and the recheck is of the worktree wait only: a record that changes during that
+slot wait is the slot's to meet, as before this wait existed. A waiter whose far shell is gone (a
+stop, a dropped connection) gives up within a second (at the bound where a ``py`` launcher, not the
+shell, is its parent), holding no lock while it waits. ``farside-close`` takes the lock without
+waiting.
 
 THE BASE (ludics#1042). A leg's worktree on macbook-pro computed its reach against a stale
 ``origin/master``: the project's ``affected`` counted 65 changed paths where the real diff had 4, and
@@ -813,13 +826,46 @@ sweep_staged() {
 #     status, never an empty (clean) answer.
 #   canon <path>: the nearest existing ancestor's physical path, then the rest as given, so a leg
 #     before the worktree exists and one after it name the same lock.
-#   leg_lock_file <canon's output>, leg_flock [<seconds>]: the lock's file, and a flock on descriptor 9
-#     (exit 3: held; the caller opens the descriptor, so a refusal can name a failed open). With
-#     seconds, it polls each second for up to that long (THE WORKTREE WAIT), with no try past it,
-#     giving up early when its parent shell is gone; without, it tries once. A flock belongs to the open file, so it holds until
+#   leg_lock_file <canon's output>, leg_flock [<seconds> [<line>]]: the lock's file, and a flock on
+#     descriptor 9 (exit 3: held; the caller opens the descriptor, so a refusal can name a failed
+#     open). Without seconds it tries once (exit 0 taken); with them, held at the first try, it says
+#     <line> on stderr and waits (THE WORKTREE WAIT): exit 10 when it took the lock after waiting, 3 at
+#     the bound or when its parent shell is gone. A flock belongs to the open file, so it holds until
 #     the last process that inherited it has exited. Taken by scripts/py (Python >= 3.12, which
 #     `execution slot` needs on the box anyway), since macOS has no flock(1).
-WORKTREE = r"""common() { (cd "$1" 2>/dev/null && d=$(git rev-parse --git-common-dir 2>/dev/null) && cd "$d" 2>/dev/null && pwd -P); }
+LEG_FLOCK_PY = r"""import fcntl, os, signal, sys, time
+bound = int(sys.argv[1]) if len(sys.argv) > 1 else 0
+try:
+    fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    sys.exit(0)
+except BlockingIOError:
+    if bound <= 0:
+        sys.exit(3)
+end, parent, armed = time.monotonic() + bound, os.getppid(), [True]
+if len(sys.argv) > 2:
+    print(sys.argv[2], file=sys.stderr, flush=True)
+class Over(Exception):
+    pass
+def tick(signum, frame):
+    if not armed[0]:
+        return
+    left = end - time.monotonic()
+    if left <= 0 or os.getppid() != parent:
+        armed[0] = False
+        raise Over
+    signal.setitimer(signal.ITIMER_REAL, min(1.0, left))
+signal.signal(signal.SIGALRM, tick)
+signal.setitimer(signal.ITIMER_REAL, min(1.0, bound))
+try:
+    fcntl.flock(9, fcntl.LOCK_EX)
+    armed[0] = False
+    took = 10
+except Over:
+    took = 3
+signal.setitimer(signal.ITIMER_REAL, 0)
+sys.exit(took)
+"""
+WORKTREE = f"LEG_FLOCK_PY={shlex.quote(LEG_FLOCK_PY)}\n" + r"""common() { (cd "$1" 2>/dev/null && d=$(git rev-parse --git-common-dir 2>/dev/null) && cd "$d" 2>/dev/null && pwd -P); }
 gitdir() { (cd "$1" 2>/dev/null && d=$(git rev-parse --git-dir 2>/dev/null) && cd "$d" 2>/dev/null && pwd -P); }
 dirt() { git -C "$1" status --porcelain --untracked-files=all --ignore-submodules=none 2>/dev/null; }
 canon() {
@@ -830,20 +876,7 @@ canon() {
 }
 leg_lock_file() { printf '%s' "$STATE/leg-locks/$(printf '%s' "$1" | cksum | tr ' ' -)"; }
 leg_flock() {
-  "$SKILLS_REPO/scripts/py" -c 'import fcntl, os, sys, time
-parent, end = os.getppid(), time.monotonic() + (int(sys.argv[1]) if len(sys.argv) > 1 else 0)
-def take():
-    try:
-        fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        return False
-    return True
-while not take():
-    if time.monotonic() >= end or os.getppid() != parent:
-        sys.exit(3)
-    time.sleep(max(0, min(1, end - time.monotonic())))
-    if time.monotonic() >= end:
-        sys.exit(3)' "$@" </dev/null
+  "$SKILLS_REPO/scripts/py" -c "$LEG_FLOCK_PY" "$@" </dev/null
 }
 """
 
@@ -941,6 +974,47 @@ BASE = r"""refresh_base() {
 }
 """
 
+# THE WORKTREE WAIT's recheck (see the header). Args: the request, the commit run_leg bound it to (or
+# empty); the registry's listing on stdin. Exit 0 when the record is still dispatched and bound as it
+# was; 3, with the reason on stdout, when it is not; 2 when the listing is no registry. ``bound`` is
+# ``registry.bound_commit``'s reading, which test_fleetworker_leg holds it to.
+RECHECK_PY = r"""import json, re, sys
+request, want = sys.argv[1], sys.argv[2]
+DISPATCHED = """ + repr(DISPATCHED) + r"""
+OBJECT_ID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+def bound(record):
+    request = record.get("request")
+    request = request if isinstance(request, dict) else None
+    if request is not None and request.get("standing") is True:
+        return None
+    for value in (record.get("resolved_revision"), None if request is None else record.get("rebound_revision"),
+                  None if request is None else request.get("requested_revision")):
+        if isinstance(value, str) and OBJECT_ID.fullmatch(value):
+            return value
+    return None
+try:
+    records = json.load(sys.stdin)
+except ValueError:
+    print("the registry listing is not JSON")
+    sys.exit(2)
+if not isinstance(records, list):
+    print("the registry listing is not a list of records")
+    sys.exit(2)
+record = next((r for r in records if isinstance(r, dict) and r.get("request_id") == request), None)
+if record is None:
+    print("its record is gone from the registry")
+    sys.exit(3)
+state = record.get("state")
+if state not in DISPATCHED:
+    print(f"its record is {state}, no longer dispatched ({', '.join(DISPATCHED)})")
+    sys.exit(3)
+now = bound(record) or ""
+if now != want:
+    print(f"its record is now bound to {now or 'no commit'}, not {want or 'no commit'}")
+    sys.exit(3)
+"""
+RECHECK = f"RECHECK_PY={shlex.quote(RECHECK_PY)}\n"
+
 # The far side, after the prelude. Args: checkout, worktree, remote, rev, want (the assigned commit or
 # empty), patch name (in $STATE/leg-control, or empty), request id, the fetch's bound in seconds
 # (FLEET_FETCH_TIMEOUT), the status token (see the header), the shipped --file's name (in
@@ -949,7 +1023,7 @@ BASE = r"""refresh_base() {
 # seconds (0: refuse a held worktree at once), the wrapper's word count and words
 # (fleet-worker.sh's own verb and flags, ending before its `--`), each run's nested-slot flags'
 # count and words, then the runner's argv.
-LEG = NOT_HOME + PIN + SWEEP + WORKTREE + FLOOR + BASE + r"""co=$(expand_tilde "$1") wt=$(expand_tilde "$2") remote="$3" rev="$4" want="$5" pname="$6" request="$7" fetch_timeout="$8" token="$9" fname="${10}" no_config="${11}" min_free="${12}" base="${13}" lock_wait="${14}" nwrap="${15}"
+LEG = NOT_HOME + PIN + SWEEP + WORKTREE + FLOOR + BASE + RECHECK + r"""co=$(expand_tilde "$1") wt=$(expand_tilde "$2") remote="$3" rev="$4" want="$5" pname="$6" request="$7" fetch_timeout="$8" token="$9" fname="${10}" no_config="${11}" min_free="${12}" base="${13}" lock_wait="${14}" nwrap="${15}"
 # THE STOP's pid line came first, in the stub (``ack_stub``): this body is sent only once it was read.
 # A nested leg must never tag a runner with its enclosing leg's identity.
 unset FLEET_LEG_RUN_RECORD FLEET_LEG_RECEIPT_LINK FLEET_LEG_RECEIPT_DIR
@@ -1016,21 +1090,28 @@ swept=$(sweep_staged "$co" ${own[@]+"${own[@]}"}); src=$?
 mkdir -p "$STATE/leg-locks" || refuse "cannot create $STATE/leg-locks on $BOX"
 wlock=$(leg_lock_file "$wkey")
 exec 9>>"$wlock" || refuse "cannot open the worktree lock $wlock on $BOX"
-leg_flock; lrc=$?
-# THE WORKTREE WAIT (see the header): held, it waits as a batch waits for a slot, up to the bound.
-if [ "$lrc" -eq 3 ] && [ "$lock_wait" -gt 0 ]; then
-  had=0; [ ! -d "$wkey" ] || had=1
-  say "--worktree $wt: another leg is using it (lock $wlock); waiting up to ${lock_wait}s for it"
-  leg_flock "$lock_wait"; lrc=$?
-  # The holder was farside-close, say, which takes this lock to remove the worktree: a leg never
-  # makes again a worktree removed under the lock it waited for.
-  [ "$lrc" -ne 0 ] || [ "$had" = 0 ] || [ -d "$wkey" ] ||
-    refuse "--worktree $wt was removed while this leg waited for its lock (farside-close, say); nothing ran: name a worktree of a wave still open"
-  [ "$lrc" -ne 0 ] || say "--worktree $wt: the other leg is done; this leg takes the worktree"
-  [ "$lrc" -ne 3 ] || refuse "--worktree $wt: another leg is using it (lock $wlock), still after ${lock_wait}s; wait for it, or name another worktree"
+# THE WORKTREE WAIT (see the header): held, a correctness leg waits as a batch waits for a slot,
+# up to the bound, and a lock it waited for is rechecked before anything moves.
+leg_flock "$lock_wait" "EXECUTION LEG $BOX: --worktree $wt: another leg is using it (lock $wlock); waiting up to ${lock_wait}s for it"; lrc=$?
+if [ "$lrc" -eq 10 ]; then
+  if grep -q '^farside-close removed ' "$wlock" 2>/dev/null && [ ! -d "$wkey" ]; then
+    refuse "--worktree $wt was removed by farside-close while this leg waited for its lock; nothing ran: name a worktree of a wave still open"
+  fi
+  # Off the worktree lock's descriptor and the claims', as the fetch below is: a transport process
+  # the read leaves behind must not hold them.
+  listing=$( exec 9>&- 7<&- 6<&-; bounded "$fetch_timeout" "$fw" execution list ); xrc=$?
+  [ "$xrc" -eq 0 ] || refuse "cannot re-read $request's record after waiting for the worktree (fleet-worker.sh execution list exit $xrc); nothing ran"
+  why=$(printf '%s' "$listing" | "$SKILLS_REPO/scripts/py" -c "$RECHECK_PY" "$request" "$want"); crc=$?
+  [ "$crc" -eq 0 ] || refuse "$request changed while this leg waited for the worktree: ${why:-RECHECK exit $crc}; nothing ran: relaunch the leg on the record as it stands"
+  say "--worktree $wt: the other leg is done, and $request is still dispatched; this leg takes the worktree"
+  lrc=0
+elif [ "$lrc" -eq 3 ] && [ "$lock_wait" -gt 0 ]; then
+  refuse "--worktree $wt: another leg is using it (lock $wlock), still after ${lock_wait}s; wait for it, or name another worktree"
 fi
 [ "$lrc" -ne 3 ] || refuse "--worktree $wt: another leg is using it (lock $wlock); wait for it, or name another worktree"
 [ "$lrc" -eq 0 ] || refuse "cannot lock --worktree $wt ($SKILLS_REPO/scripts/py exit $lrc, above)"
+# A close-out's line speaks only of the close-out a leg waited behind (THE WORKTREE WAIT).
+[ ! -s "$wlock" ] || : > "$wlock"
 # The commit, into a private ref of the checkout (never FETCH_HEAD: see the module header).
 case "$rev" in *[!0-9a-f]*) sha_like=0 ;; *) case ${#rev} in 40|64) sha_like=1 ;; *) sha_like=0 ;; esac ;; esac
 if [ "$sha_like" = 1 ] && git -C "$co" cat-file -e "$rev^{commit}" 2>/dev/null; then
@@ -1854,7 +1935,7 @@ def run_leg(cfg: Config, request: str, record: dict[str, Any], slot_flags: list[
         slot_flags = slot_flags[:at] + slot_flags[at + 2 :]
     if kind == "measurement":
         wrap = ["execution", "hold", "--request", request, *slot_flags]
-        lock_wait = LEG_SLOT_WAIT
+        lock_wait = "0"  # THE WORKTREE WAIT (see the header): a measurement does not wait
     else:
         wait = [] if "--wait" in slot_flags else ["--wait", LEG_SLOT_WAIT]
         wrap = ["execution", "slot", *wait, *slot_flags]

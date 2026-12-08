@@ -14,7 +14,6 @@ import signal
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 import unittest
 from pathlib import Path
@@ -24,7 +23,7 @@ from unittest import mock
 # Run by path, the module still clears the caller's GIT_* through the package first (#1437).
 import ludics.tests  # pyright: ignore[reportUnusedImport]
 from ludics import cli
-from ludics.fleetworker import execution, farside, leg, slot
+from ludics.fleetworker import execution, farside, leg, registry, slot
 from ludics.fleetworker.config import load_config
 from ludics.fleetworker.transport import UNREACHABLE, Done
 
@@ -671,13 +670,14 @@ class LegSlotWait(unittest.TestCase):
         self.assertEqual(self.far(["--wait", "60", "--cpu"])[1], "60")
         self.assertEqual(self.far(["--wait", "0"])[1], "0", "--wait 0 refuses a held worktree at once")
         measured = {**standing(state="launching"), "request": {**standing()["request"], "kind": "measurement"}}
-        self.assertEqual(self.far(["--deadline", "60"], measured), (["execution", "hold", "--request", "it"], leg.LEG_SLOT_WAIT))
+        # A measurement does not wait: the holder may be a correctness leg waiting out its window.
+        self.assertEqual(self.far(["--deadline", "60"], measured), (["execution", "hold", "--request", "it"], "0"))
 
 
 class WorktreeWait(unittest.TestCase):
-    """THE WORKTREE WAIT (ludics#1662): ``leg_flock <s>`` on a lock another process holds, run as the
-    far side runs it (descriptor 9 opened by the caller's shell). The far side's lines around it,
-    and a second leg waiting out a first, are the shell suite's."""
+    """THE WORKTREE WAIT (ludics#1662): ``leg_flock <s> <line>`` on a lock another process holds, run
+    as the far side runs it (descriptor 9 opened by the caller's shell). The far side's refusals and
+    rechecks around it, and a second leg waiting out a first, are the shell suite's."""
 
     root = Path(leg.__file__).resolve().parents[3]
 
@@ -689,63 +689,97 @@ class WorktreeWait(unittest.TestCase):
         self.addCleanup(self.holder.close)
         fcntl.flock(self.holder, fcntl.LOCK_EX)
 
-    def script(self, call: str) -> str:
-        return f"SKILLS_REPO={shlex.quote(str(self.root))}\n" + leg.WORKTREE + f'exec 9>>"$1"; shift\n{call}\n'
+    def script(self) -> str:
+        return f"SKILLS_REPO={shlex.quote(str(self.root))}\n" + leg.WORKTREE + 'exec 9>>"$1"; shift\nleg_flock "$@"\n'
 
-    def flock(self, *bound: str) -> tuple[int, float]:
+    def start(self, *args: str) -> "subprocess.Popen[str]":
+        waiter = subprocess.Popen(["bash", "-c", self.script(), "x", self.lock, *args], stderr=subprocess.PIPE, text=True)
+        self.addCleanup(lambda: waiter.stderr.close() if waiter.stderr else None)
+        return waiter
+
+    def flock(self, *args: str) -> tuple[int, float, str]:
         began = time.monotonic()
-        done = subprocess.run(["bash", "-c", self.script('leg_flock "$@"'), "x", self.lock, *bound],
-                              capture_output=True, text=True, check=False)
-        self.assertEqual(done.stderr, "")
-        return done.returncode, time.monotonic() - began
+        done = subprocess.run(["bash", "-c", self.script(), "x", self.lock, *args], capture_output=True, text=True, check=False)
+        return done.returncode, time.monotonic() - began, done.stderr
 
-    def test_a_lock_held_past_the_bound_is_still_refused_at_it(self) -> None:
+    def test_a_lock_held_past_the_bound_is_refused_at_it(self) -> None:
         # The negative control: the wait is bounded, and past its bound a held worktree refuses as before.
-        rc, took = self.flock("2")
-        self.assertEqual(rc, 3)
+        rc, took, said = self.flock("2", "waiting")
+        self.assertEqual((rc, said), (3, "waiting\n"))
         self.assertGreaterEqual(took, 2)
-        self.assertEqual(self.flock()[0], 3, "no bound: one try, as farside-close takes it")
-        self.assertEqual(self.flock("0")[0], 3)
+        self.assertLess(took, 12, "refused near its bound, not long after")
+        self.assertEqual(self.flock()[:1], (3,), "no bound: one try, as farside-close takes it")
+        self.assertEqual(self.flock("0", "waiting")[::2], (3, ""), "--wait 0: one try, and no wait said")
 
-    def test_a_lock_freed_within_the_bound_is_taken(self) -> None:
-        def release() -> None:
-            time.sleep(1.5)
-            fcntl.flock(self.holder, fcntl.LOCK_UN)
+    def test_a_free_lock_is_taken_at_once(self) -> None:
+        fcntl.flock(self.holder, fcntl.LOCK_UN)
+        self.assertEqual(self.flock("5", "waiting")[::2], (0, ""))
 
-        freer = threading.Thread(target=release)
-        freer.start()
-        try:
-            rc, took = self.flock("60")
-        finally:
-            freer.join()
-        self.assertEqual(rc, 0)
-        self.assertLess(took, 30)
+    def test_a_lock_freed_within_a_one_second_wait_is_taken_on_release(self) -> None:
+        # The wait wakes on the release, not at a poll: a lock freed in the bound's last interval is taken.
+        waiter = self.start("1", "waiting")
+        assert waiter.stderr is not None
+        self.assertEqual(waiter.stderr.readline(), "waiting\n")  # past the first, contended try
+        time.sleep(0.6)
+        fcntl.flock(self.holder, fcntl.LOCK_UN)
+        self.assertEqual(waiter.wait(timeout=10), 10, "taken after waiting")
 
-    def test_a_poller_whose_shell_is_gone_gives_up(self) -> None:
-        shell = subprocess.Popen(["bash", "-c", self.script('leg_flock 60'), "x", self.lock])
-        self.addCleanup(lambda: shell.poll() is not None or shell.kill())
-        poller = None
-        for _ in range(100):
-            # The poller once scripts/py has exec'd Python (its parent read then is the shell's pid).
-            kids = subprocess.run(["ps", "-A", "-ww", "-o", "pid=,ppid=,args="], capture_output=True, text=True,
-                                  check=True).stdout
-            poller = next((int(words[0]) for words in (line.split(None, 2) for line in kids.splitlines())
-                           if len(words) == 3 and int(words[1]) == shell.pid and "scripts/py" not in words[2]
-                           and "python" in words[2].lower()), None)
-            if poller is not None:
-                break
-            time.sleep(0.1)
-        assert poller is not None, "the poller never started"
-        time.sleep(0.5)  # past Python's start, where the poller reads its parent
-        shell.kill()
-        shell.wait()
-        for _ in range(100):
-            if subprocess.run(["ps", "-p", str(poller)], capture_output=True, check=False).returncode != 0:
-                break
-            time.sleep(0.1)
-        else:
-            os.kill(poller, signal.SIGKILL)
-            self.fail("the poller outlived its shell by 10 s")
+    def test_a_waiter_whose_shell_is_gone_gives_up(self) -> None:
+        waiter = self.start("60", "waiting")
+        assert waiter.stderr is not None
+        self.assertEqual(waiter.stderr.readline(), "waiting\n")
+        # Its Python (scripts/py execs it) is the shell's child; the shell is killed under it.
+        kids = subprocess.run(["ps", "-A", "-o", "pid=,ppid="], capture_output=True, text=True, check=True).stdout
+        python = [int(pid) for pid, ppid in (line.split() for line in kids.splitlines()) if int(ppid) == waiter.pid]
+        self.assertEqual(len(python), 1, kids)
+        # Cleanup never signals a saved pid: the lock's release ends a waiter still there.
+        self.addCleanup(fcntl.flock, self.holder, fcntl.LOCK_UN)
+        waiter.kill()
+        waiter.wait()
+        self.assertTrue(Stop.gone(python[0]), "the waiter outlived its shell by five seconds")
+
+
+class Recheck(unittest.TestCase):
+    """THE WORKTREE WAIT's recheck: RECHECK_PY over a listing, and its ``bound`` held to
+    ``registry.bound_commit``, which it restates for a far side that cannot import it."""
+
+    A, B = "a" * 40, "b" * 40
+
+    def check(self, records: object, want: str, request: str = "it") -> tuple[int, str]:
+        done = subprocess.run([sys.executable, "-c", leg.RECHECK_PY, request, want], input=json.dumps(records),
+                              capture_output=True, text=True, check=False)
+        return done.returncode, done.stdout.strip()
+
+    def record(self, state: str = "running", **fields: Any) -> dict[str, Any]:
+        request: dict[str, Any] = {"execution_host": "testbox", "kind": "correctness", "worker": "w", "issue": "o/r#1"}
+        request.update(fields.pop("request", {}))
+        return {"request_id": "it", "state": state, "request": request, **fields}
+
+    def test_bound_reads_as_registry_bound_commit(self) -> None:
+        cases = [self.record(), self.record(request={"requested_revision": self.A}),
+                 self.record(request={"requested_revision": "head-of:b"}, resolved_revision=self.B),
+                 self.record(request={"requested_revision": self.A}, rebound_revision=self.B),
+                 self.record(request={"requested_revision": self.A, "standing": True}, resolved_revision=self.B),
+                 {"request_id": "it", "state": "running", "resolved_revision": self.A},
+                 {"request_id": "it", "state": "running", "rebound_revision": self.A},
+                 self.record(request={"requested_revision": "A" * 40})]
+        for record in cases:
+            with self.subTest(record=record):
+                want = registry.bound_commit(record) or ""
+                self.assertEqual(self.check([record], want), (0, ""))
+                self.assertEqual(self.check([record], "c" * 40)[0], 3)
+
+    def test_a_record_no_longer_dispatched_or_rebound_or_gone_is_refused(self) -> None:
+        for state in leg.DISPATCHED:
+            self.assertEqual(self.check([self.record(state)], ""), (0, ""))
+        for state in ("suspended", "concluded", "reserved"):
+            rc, why = self.check([self.record(state)], "")
+            self.assertEqual(rc, 3)
+            self.assertIn(f"its record is {state}, no longer dispatched", why)
+        rebound = self.record(request={"requested_revision": self.A}, rebound_revision=self.B)
+        self.assertEqual(self.check([rebound], self.A), (3, f"its record is now bound to {self.B}, not {self.A}"))
+        self.assertEqual(self.check([self.record()], "", request="other"), (3, "its record is gone from the registry"))
+        self.assertEqual(self.check({"not": "a list"}, "")[0], 2)
 
 
 class BackendPin(unittest.TestCase):

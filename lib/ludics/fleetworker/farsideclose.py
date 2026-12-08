@@ -48,7 +48,8 @@ THE GATES, in order; the first that fails keeps the worktree, and says why.
     a git repository, never a main checkout.
   - No leg holds it: the leg's own worktree lock (``leg.WORKTREE``), taken without waiting and held
     through the removal, so a leg that started before this cannot be removed from under, and one that
-    starts during it is refused as ``another leg is using it``. A runner that outlived its far shell
+    starts during it waits (leg.py's THE WORKTREE WAIT) and then refuses: a removal appends
+    ``farside-close removed <path>`` to the lock's file before the lock is released. A runner that outlived its far shell
     still holds that lock.
   - The tree is clean: nothing changed, staged or untracked, submodules included (``leg``'s ``dirt``).
   - Nothing a clean status does not show, which is post-merge-cleanup.sh's gate for the same removal:
@@ -222,7 +223,8 @@ top=$(cd "$wt" && git rev-parse --show-toplevel 2>/dev/null)
 [ -n "$top" ] && [ "$(cd "$top" && pwd -P)" = "$(cd "$wt" && pwd -P)" ] || kept "not the top of a worktree"
 [ "$(gitdir "$wt")" != "$found" ] || kept "the repository's main checkout; only a linked worktree is removed"
 cdir=$found
-# The leg's own lock (leg.WORKTREE), held to the end of this shell: a leg is refused while it holds.
+# The leg's own lock (leg.WORKTREE), held to the end of this shell: a leg waits while it holds (and a
+# removal says so in the lock's file, below), or is refused at once with --wait 0.
 wkey=$(canon "$wt") || kept "cannot resolve the path"
 mkdir -p "$STATE/leg-locks" || kept "cannot create $STATE/leg-locks"
 wlock=$(leg_lock_file "$wkey")
@@ -324,6 +326,9 @@ fi
 if [ -n "$proof" ]; then
   [ "$dry" != 1 ] || verdict WOULD-REMOVE "clean, and $proof"
   why=$(git --git-dir="$cdir" worktree remove "$wt" 2>&1 </dev/null) || kept "git worktree remove failed: $(printf '%s\n' "$why" | head -n 1)"
+  # Said in the lock's file before the lock is released, for a leg waiting behind it (leg.py's THE
+  # WORKTREE WAIT), which then refuses rather than make the worktree again.
+  printf 'farside-close removed %s\n' "$wt" >&9 2>/dev/null
   verdict REMOVED "$proof"
 fi
 if [ "$frc" -eq 0 ]; then why="HEAD $head is on no branch of $remote"; else why="cannot ask $remote about HEAD $head (git fetch exit $frc)"; fi

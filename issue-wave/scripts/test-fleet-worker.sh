@@ -5517,30 +5517,51 @@ touch "$TMP/leg-go"; wait "$first"; first_rc=$?
 [ "$first_rc" = 0 ] && grep -q "observed_sha=$lb" "$TMP/leg-first.out" && ok "...the first leg ran at its own commit" ||
   ko "the first leg: rc=$first_rc -- $(cat "$TMP/leg-first.out")"
 wait "$second"; second_rc=$?
-[ "$second_rc" = 0 ] && grep -q "the other leg is done; this leg takes the worktree" "$TMP/leg-second.out" &&
+[ "$second_rc" = 0 ] && grep -q "the other leg is done, and leg-a is still dispatched; this leg takes the worktree" "$TMP/leg-second.out" &&
   grep -q "control failed as required" "$TMP/leg-second.out" &&
   [ "$(tail -n 1 "$TMP/leg-second.out")" = "execution-leg: exit: 0" ] && [ "$(git -C "$lwt" rev-parse HEAD)" = "$la" ] &&
   ok "...and once it is done the waiting leg takes it and runs, its control too" || ko "the second leg: rc=$second_rc -- $(cat "$TMP/leg-second.out")"
-# A worktree removed under the lock a leg waited for (farside-close holds it to remove one) is
-# never made again by that leg: it refuses.
+# A worktree farside-close removed under the lock a leg waited for is never made again by that leg,
+# whatever the order: here the close-out has removed it and marked the lock's file before the leg
+# even arrives, still holding the lock, so the leg never saw the worktree.
 llock=$(sed -n 's/.*another leg is using it (lock \(.*\)); waiting up to.*/\1/p' "$TMP/leg-second.out" | head -n 1)
 rm -f "$TMP/close-held" "$TMP/close-done"
-"$HERE/../../scripts/py" -c 'import fcntl, os, sys, time
+"$HERE/../../scripts/py" -c 'import fcntl, os, subprocess, sys, time
 held = open(sys.argv[1], "a")
 fcntl.flock(held, fcntl.LOCK_EX)
+subprocess.run(["git", "-C", sys.argv[4], "worktree", "remove", "--force", sys.argv[5]], check=True)
+held.write("farside-close removed " + sys.argv[5] + "\n")
+held.flush()
 open(sys.argv[2], "w").close()
 while not os.path.exists(sys.argv[3]):
-    time.sleep(0.1)' "$llock" "$TMP/close-held" "$TMP/close-done" &
+    time.sleep(0.1)' "$llock" "$TMP/close-held" "$TMP/close-done" "$lco" "$lwt" &
 lcloser=$!
 for _ in $(seq 100); do [ -e "$TMP/close-held" ] && break; sleep 0.2; done
 leg --request leg-a --rev "$la" --checkout "$lco" --worktree "$lwt" -- tools/check.sh > "$TMP/leg-third.out" 2>&1 &
 third=$!
 for _ in $(seq 100); do grep -q "waiting up to" "$TMP/leg-third.out" && break; sleep 0.2; done
-git -C "$lco" worktree remove --force "$lwt"
 touch "$TMP/close-done"; wait "$lcloser"; wait "$third"; third_rc=$?
-[ "$third_rc" = 1 ] && grep -q "was removed while this leg waited for its lock" "$TMP/leg-third.out" && [ ! -e "$lwt" ] &&
-  ok "a worktree removed while a leg waited for its lock is refused, not made again" || ko "the third leg: rc=$third_rc -- $(cat "$TMP/leg-third.out")"
-expect "...and a later leg makes it afresh" 0 "execution-leg: exit: 0" -- leg --request leg-a --rev "$la" --checkout "$lco" --worktree "$lwt" -- tools/check.sh
+[ "$third_rc" = 1 ] && grep -q "was removed by farside-close while this leg waited for its lock" "$TMP/leg-third.out" && [ ! -e "$lwt" ] &&
+  ok "a worktree farside-close removed while a leg waited for its lock is refused, not made again" || ko "the third leg: rc=$third_rc -- $(cat "$TMP/leg-third.out")"
+expect "...and a later leg, which did not wait, makes it afresh" 0 "execution-leg: exit: 0" -- leg --request leg-a --rev "$la" --checkout "$lco" --worktree "$lwt" -- tools/check.sh
+[ ! -s "$llock" ] && ok "...emptying the close-out's line from the lock's file" || ko "the lock's file still says: $(cat "$llock")"
+# A record that changes while its leg waits is rechecked once the lock comes: concluded, it refuses
+# and releases the worktree, nothing run.
+lreq leg-rc
+rm -f "$TMP/leg-started" "$TMP/leg-go"
+leg --request leg-a --rev "$la" --checkout "$lco" --worktree "$lwt" -- \
+  sh -c 'touch "$1"; while [ ! -e "$2" ]; do sleep 0.2; done' x "$TMP/leg-started" "$TMP/leg-go" > "$TMP/leg-first.out" 2>&1 &
+first=$!
+for _ in $(seq 100); do [ -e "$TMP/leg-started" ] && break; sleep 0.2; done
+n=$(marks)
+leg --request leg-rc --rev "$la" --checkout "$lco" --worktree "$lwt" -- tools/check.sh > "$TMP/leg-rc.out" 2>&1 &
+lrc_leg=$!
+for _ in $(seq 100); do grep -q "waiting up to" "$TMP/leg-rc.out" && break; sleep 0.2; done
+fixture_done leg-rc
+touch "$TMP/leg-go"; wait "$first"; wait "$lrc_leg"; rc_rc=$?
+[ "$rc_rc" = 1 ] && grep -q "leg-rc changed while this leg waited for the worktree: its record is concluded, no longer dispatched" "$TMP/leg-rc.out" &&
+  [ "$(marks)" = "$n" ] && ok "a leg whose record was concluded while it waited is refused at the recheck, its runner not run" ||
+  ko "the rechecked leg: rc=$rc_rc marks $(marks) (from $n) -- $(cat "$TMP/leg-rc.out")"
 # The fetch is bounded by FLEET_FETCH_TIMEOUT: a remote that accepts and then stalls. Its shell
 # forks the sleep (dash does even for `sh -c 'sleep 20'`, as on the CI runner), which outlives the
 # bound; it must not hold the worktree's lock, so the next case runs at once.
