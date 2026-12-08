@@ -8330,7 +8330,7 @@ class Heartbeat(unittest.TestCase):
             with open(path, "w") as f:
                 json.dump(wave_data(d, loops={}), f)
             cfg = load_config(SCRIPT, {"HOME": d})
-            rows = self._quiet_fixture(d, "t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8")
+            rows = self._quiet_fixture(d, "t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8", "t9", "u1")
             rows["t2"]["state"] = "pending"
             rows["t3"]["state"] = "blocked on the user"
             rows["t4"]["transport"] = "cli"
@@ -8338,20 +8338,26 @@ class Heartbeat(unittest.TestCase):
             del rows["t6"]["runs"]
             rows["t7"]["runs"] = os.path.join(d, "no-such", "runs")
             rows["t8"].update(transport="app", state="reviewing")
+            del rows["t9"]["state"]
+            rows["t9"]["status"] = "launched"  # a legacy row: board check reads its status
+            rows["u1"]["status"] = "launched"
+            rows["u1"]["state"] = "blocked"  # state wins over status
             board = self._board(rows)
             now = [0.0]
             args = [path, "--sleep", "600", "--until-attention", "--max-quiet", "7200"]
             rc, out, err = self._run_heartbeat(cfg, args, now=now, prs_or_run=self.NO_PRS, rows=board)
-            self.assertEqual((rc, now[0]), (0, 2400.0), out + err)
-            stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(1700000600))
+            self.assertEqual((rc, now[0]), (0, 1800.0), out + err)
+            stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(1700000000))
             first = out.split("\n")[0]
             self.assertTrue(first.startswith(f"HEARTBEAT wake wv: quiet worker (t1 30m since {stamp}: no run in flight under "
                                              f"{shlex.quote(rows['t1']['runs'])}; runs, tip "), first)
             self.assertIn(", no PR line unchanged; t8 30m since ", first)
-            self.assertNotRegex(first, r"\bt[2-7] ", "pending, blocked, CLI, another host's, no runs and an unread runs do not wake")
+            self.assertIn("; t9 30m since ", first, "a status-only live row is judged")
+            self.assertNotRegex(first, r"\b(t[2-7]|u1) ",
+                                "pending, blocked, CLI, another host's, no runs, an unread runs and a blocked state over a live status do not wake")
             with open(os.path.join(d, "logs", "heartbeat.quiet")) as f:
                 saved = json.load(f)["rows"]
-            self.assertEqual(sorted(saved), ["t1", "t8"])
+            self.assertEqual(sorted(saved), ["t1", "t8", "t9"])
             self.assertTrue(saved["t1"]["woke"])
             # Re-armed: the spell already woke, so only the stall bound ends it.
             rc, out, _ = self._run_heartbeat(cfg, [path, "--sleep", "600", "--until-attention", "--max-quiet", "3600"],
@@ -8373,11 +8379,21 @@ class Heartbeat(unittest.TestCase):
             try:
                 self.assertEqual(os.path.basename(run_dir), "run-2", "an older finished run sits beside it")
                 now = [0.0]
-                rc, out, _ = self._run_heartbeat(cfg, [path, "--sleep", "600", "--until-attention", "--max-quiet", "3600"],
-                                                 now=now, prs_or_run=self.NO_PRS, rows=self._board(rows))
+                prs_reads: list[float] = []
+
+                def counted(argv: list[str], **_: Any) -> Done:
+                    if argv[1] == "prs":
+                        prs_reads.append(now[0])
+                        return Done(0, self.NO_PRS)
+                    return Done(0, "launches open\n")
+
+                rc, out, _ = self._run_heartbeat(cfg, [path, "--sleep", "1200", "--until-attention", "--max-quiet", "3600",
+                                                       "--worker-quiet", "60"], now=now, prs_or_run=counted, rows=self._board(rows))
                 self.assertEqual(rc, 0)
                 self.assertEqual(out.split("\n")[0], "HEARTBEAT wake wv: quiet 3600s (max-quiet 3600s)",
                                  "a RUNNING record is progress, however long its log stays silent")
+                self.assertEqual(prs_reads, [0.0, 1200.0, 2400.0, 3600.0],
+                                 "a row with a run in flight sets no deadline: the bound shorter than a tick adds no read")
             finally:
                 subprocess.run([bg_run, "stop", run_dir], capture_output=True, check=False)
             verdict = subprocess.run([bg_run, "wait", run_dir, "--within", "30"], capture_output=True, text=True, check=False)
@@ -8431,12 +8447,12 @@ class Heartbeat(unittest.TestCase):
             def keep_t1_busy(dt: float) -> None:
                 before = now[0]
                 now[0] += dt
-                if int(now[0] // 600) != int(before // 600):  # once per tick, not per nap poll
+                if int(now[0] // 300) != int(before // 300):  # a few times per tick, not per nap poll
                     self._commit(rows["t1"]["worktree"], rows["t1"]["branch"])
 
-            rc, out, _ = self._run_heartbeat(cfg, [path, "--sleep", "600", "--until-attention", "--max-quiet", "7200"],
+            rc, out, _ = self._run_heartbeat(cfg, [path, "--sleep", "1200", "--until-attention", "--max-quiet", "7200"],
                                              now=now, prs_or_run=self.NO_PRS, rows=self._board(rows), on_sleep=keep_t1_busy)
-            self.assertEqual((rc, now[0]), (0, 2400.0))
+            self.assertEqual((rc, now[0]), (0, 1800.0), "timed from the cold-start read, whatever the sleep")
             first = out.split("\n")[0]
             self.assertRegex(first, r"^HEARTBEAT wake wv: quiet worker \(t2 30m since ")
             self.assertNotIn("; t1 ", first, "a sibling's moves neither wake nor delay t2")
@@ -8452,12 +8468,12 @@ class Heartbeat(unittest.TestCase):
             rc, out, _ = self._run_heartbeat(cfg, [path, "--sleep", "600", "--until-attention", "--max-quiet", "1200"],
                                              now=now, prs_or_run=self.NO_PRS, rows=board)
             self.assertEqual((rc, out.split("\n")[0]), (0, "HEARTBEAT wake wv: quiet 1200s (max-quiet 1200s)"))
-            # A gap past t1's deadline (first seen at 600, so due at 2400): the re-armed heartbeat's first
-            # tick comes at once, not a sleep later.
-            now[0] = 2400.0
+            # A gap to t1's deadline (first read at the cold-start baseline, so due at 1800): the re-armed
+            # heartbeat's first tick comes at once, not a sleep later.
+            now[0] = 1800.0
             rc, out, _ = self._run_heartbeat(cfg, [path, "--sleep", "600", "--until-attention", "--max-quiet", "7200"],
                                              now=now, prs_or_run=self.NO_PRS, rows=board)
-            self.assertEqual((rc, now[0]), (0, 2400.0))
+            self.assertEqual((rc, now[0]), (0, 1800.0))
             self.assertRegex(out.split("\n")[0], r"^HEARTBEAT wake wv: quiet worker \(t1 30m since ")
             # A board that stops reading at the deadline judges nobody, and the ticks keep their sleep.
             with open(os.path.join(d, "logs", "heartbeat.quiet")) as f:
@@ -8477,13 +8493,53 @@ class Heartbeat(unittest.TestCase):
             self.assertEqual(seen, [600.0, 1200.0, 1800.0, 2400.0, 3000.0, 3600.0])
             self.assertEqual(out.split("\n")[0], "HEARTBEAT wake wv: quiet 3600s (max-quiet 3600s)")
 
+    def test_a_wall_clock_that_runs_back_within_a_spell_restarts_it(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "wave.json")
+            with open(path, "w") as f:
+                json.dump(wave_data(d, loops={}), f)
+            cfg = load_config(SCRIPT, {"HOME": d})
+            board = self._board(self._quiet_fixture(d, "t1"))
+            now, offset = [0.0], [0.0]
+
+            def set_back(dt: float) -> None:
+                before = now[0]
+                now[0] += dt
+                if before < 1500 <= now[0]:
+                    offset[0] = -900.0  # read at wall 1200, then at wall 900: behind the last read, past the spell's start
+
+            rc, out, _ = self._run_heartbeat(cfg, [path, "--sleep", "600", "--until-attention", "--max-quiet", "7200"],
+                                             now=now, prs_or_run=self.NO_PRS, rows=board, on_sleep=set_back, wall_offset=offset)
+            self.assertEqual((rc, now[0]), (0, 3600.0), out)
+            stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(1700000900))
+            self.assertTrue(out.startswith(f"HEARTBEAT wake wv: quiet worker (t1 30m since {stamp}: "), out)
+
+    def test_a_pr_title_holding_a_line_separator_forges_no_pr_line(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "wave.json")
+            with open(path, "w") as f:
+                json.dump(wave_data(d, loops={}), f)
+            cfg = load_config(SCRIPT, {"HOME": d})
+            loaded = wave.load_wave(path, "heartbeat")
+            line = "o/staging#7 rounds=1 confirms=0 ci=green branch=current head=3m claude/w1-7: Fix\u2028o/staging#8 rounds=9 x: y"
+            out = line + "\n" + listed_line("o/staging", ["7"]) + "\n"
+            with (mock.patch.object(wave, "run", side_effect=lambda argv, **_: Done(0, out if argv[1] == "prs" else "")),
+                  mock.patch.object(wave, "board_rows", return_value=[])):
+                tick = wave.take_tick(cfg, loaded)
+            self.assertEqual(wave.row_pr_line(tick.parts["prs"], "o/staging", {"pr": "8"}), (True, None),
+                             "the title's tail is no line of its own")
+            self.assertEqual(wave.row_pr_line(tick.parts["prs"], "o/staging", {"pr": "7"}),
+                             (True, line.replace(" head=3m", "")))
+            self.assertIn(line, tick.read)
+
     def test_a_quiet_workers_pr_line_is_its_own_and_an_unfinished_read_is_none(self) -> None:
         line = "o/r#7 rounds=1 confirms=0 ci=green branch=current claude/w1-7: Fix it"
         forged = "o/r#9 rounds=1 confirms=0 ci=green branch=current other: about claude/w1-7: no"
         done = [line, forged, listed_line("o/r", ["7", "9"]), "exit=0"]
         self.assertEqual(wave.row_pr_line(done, "o/r", {"pr": "7", "branch": "x"}), (True, line))
-        self.assertEqual(wave.row_pr_line(done, "o/r", {"branch": "claude/w1-7"}), (True, line), "a title does not match")
-        self.assertEqual(wave.row_pr_line(done, "o/r", {"branch": "claude/w1-8"}), (True, None), "no PR yet is a valid read")
+        self.assertEqual(wave.row_pr_line(done, "o/r", {"branch": "claude/w1-7"}), (True, None),
+                         "never by branch: a printed line drops whether its PR is a fork's")
+        self.assertEqual(wave.row_pr_line(done, "o/r", {"pr": "8"}), (True, None), "no line for its PR is a valid read")
         self.assertEqual(wave.row_pr_line([line, "exit=4"], "o/r", {"pr": "7"}), (False, None), "a read cut before its last line")
         self.assertEqual(wave.row_pr_line(None, "o/r", {"pr": "7"}), (False, None))
         cut = ["PRS INCOMPLETE o/r: the list reached its cap of 2 open PRs (FLEET_PRS_LIMIT), so PRs past it are not shown",
@@ -8500,6 +8556,7 @@ class Heartbeat(unittest.TestCase):
         prs_or_run: str | Callable[..., Done],
         rows: Any,
         on_sleep: Callable[[float], None] | None = None,
+        wall_offset: list[float] | None = None,
     ) -> tuple[int, str, str]:
         def fake_utc() -> str:
             return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(1700000000 + int(now[0])))
@@ -8519,7 +8576,8 @@ class Heartbeat(unittest.TestCase):
         with (mock.patch.object(wave, "run", side_effect=run_fn),
               rows_patch,
               mock.patch.object(wave, "clock", side_effect=lambda: now[0]),
-              mock.patch.object(wave, "wall", side_effect=lambda: 1700000000.0 + now[0], create=True),
+              mock.patch.object(wave, "wall", side_effect=lambda: 1700000000.0 + now[0] + (wall_offset[0] if wall_offset else 0.0),
+                                create=True),
               mock.patch.object(wave, "sleep", side_effect=on_sleep or advance),
               mock.patch.object(wave, "utc_now", side_effect=fake_utc)):
             return captured(wave.cmd_heartbeat, cfg, args)
