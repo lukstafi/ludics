@@ -28,7 +28,9 @@ switch there breaks every wave launch.
   ranges. Before every push that touches `lib/`, locally run both `npx --yes pyright@1.1.414`
   (from the checkout root) and `scripts/py scripts/run-python-tests.py --all`,
   slot-wrapped (runs each CI shard from `scripts/python-test-cuts.txt` in its own process under
-  the 600 s per-process watchdog; `--shard I/N` runs one shard). The shell suites drive the shims end to end: run the ones your
+  the 600 s per-process watchdog; `--shard I/N` runs one shard). For *Which green counts*, `--all`
+  is a repository-wide guard: its `ThisCheckoutTest` runs `check-prompts.sh` over the whole
+  checkout, so an `--all` green never carries across a rebase. The shell suites drive the shims end to end: run the ones your
   change reaches. New behaviour gets unit cases in `lib/ludics/tests/` and, where the issue names a
   suite case, a case in the matching shell or Python suite.
 - Which suites a `lib/ludics` change reaches: `lib/ludics/README.md`, *Which suites drive each
