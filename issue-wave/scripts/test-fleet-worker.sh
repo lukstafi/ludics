@@ -6808,6 +6808,7 @@ mkdir -p "$TMP/refresh-up/lib/ludics" && printf '"""fixture"""\n\nVERSION = 7\n'
   git -C "$TMP/refresh-up" push -q origin main || ko "could not version the scratch origin's grammar (setup)"
 expect "a stale checkout is fast-forwarded, and says from where, with the grammar it now reads" 0 "^REFRESH OK testbox skills=[0-9a-f]* grammar=7 (fast-forwarded from ${cur:0:9})$" -- "$FW" refresh testbox
 [ "$(git -C "$repo" rev-parse HEAD)" = "$(git -C "$TMP/refresh-up" rev-parse HEAD)" ] && ok "...to origin/main" || ko "refresh did not bring the checkout to origin/main"
+expect "...and a second refresh of that versioned checkout reports its grammar, already current" 0 "^REFRESH OK testbox skills=$(git -C "$repo" rev-parse HEAD | cut -c1-9) grammar=7 (already current)$" -- "$FW" refresh testbox
 upstream stale-2; cur=$(git -C "$repo" rev-parse HEAD)
 echo local-fix >> "$repo/issue-wave/SKILL.md"
 expect "a divergent checkout is reported, not refreshed" 1 "^REFRESH FAILED testbox: 1 local change(s) in the served tree" -- "$FW" refresh testbox
