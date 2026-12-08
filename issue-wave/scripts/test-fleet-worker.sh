@@ -3879,9 +3879,14 @@ expect "...and its record concludes as fail, its outcome read" 0 '"verdict": "fa
 grep -Fq "exit 124 (exited) published" <<<"$out" && ok "...naming how it ended" || ko "the outcome is not in the evidence: $out"
 # A command that leaves a background child: the hold ends what is left of its group when the leader
 # exits, so a published exit means no process of the command remains.
-expect "a hold ends the background child its command leaves" 0 "still runs: ending it (--record)" -- held h-bg -- sh -c 'sleep 61.7 & exit 0'
-if pgrep -f 'sleep 61.7' >/dev/null 2>&1; then ko "the hold's background child outlived the published exit"; pkill -f 'sleep 61.7'
-else ok "...so no process of it remains beside the published exit"; fi
+expect "a hold ends the background child its command leaves" 0 "still runs: ending it (--record)" -- \
+  held h-bg -- sh -c 'sleep 60 & printf "%s\n" "$!" > "$1"; exit 0' x "$TMP/h-bg.child"
+bgchild=$(cat "$TMP/h-bg.child" 2>/dev/null)
+case $bgchild in
+  ''|*[!0-9]*) ko "the background child's pid was not recorded: '$bgchild'" ;;
+  *) if proc_alive "$bgchild"; then ko "the hold's background child $bgchild outlived the published exit"; kill "$bgchild" 2>/dev/null
+     else ok "...so no process of it remains beside the published exit"; fi ;;
+esac
 expect "...and its record concludes as pass" 0 '"verdict": "pass"' -- hold_conclude run-hold-bg h-bg
 # The assignment's own recipe for a measurement: `execution hold --request <id> --record <dir>`.
 # The record names the request it ran under, and concludes that request alone.
@@ -3900,6 +3905,14 @@ expect "...and its own request concludes pass off it, no hand-written JSON" 0 '"
   "${FWX[@]}" execution conclude --from-run "$hruns/h-m" --request run-hold-m --sha "$hran"
 # Reserved once the measurement has freed the box: another request read off that record.
 setup_step "could not reserve run-hold-other (setup)" "${FWX[@]}" execution run "$(reqjson run-hold-other)"
+# A binding that cannot be read is no binding to skip: an unreadable request file refuses too.
+chmod 000 "$hruns/h-m/request"
+if [ -r "$hruns/h-m/request" ]; then ok "(an unreadable request file cannot be made here: this user reads mode 000)"
+else
+  expect "...a record whose request file cannot be read is refused for another request" 1 "h-m/request' cannot be read" -- \
+    "${FWX[@]}" execution conclude --from-run "$hruns/h-m" --request run-hold-other --sha "$hran"
+fi
+chmod 644 "$hruns/h-m/request"
 expect "...another request is refused off that record" 1 "records the hold's request run-hold-m, not run-hold-other" -- \
   "${FWX[@]}" execution conclude --from-run "$hruns/h-m" --request run-hold-other --sha "$hran"
 "$FW" execution list | jq -e '[.[] | select(.request_id == "run-hold-other") | .state] == ["launching"]' >/dev/null &&
@@ -3908,6 +3921,32 @@ fixture_done run-hold-other
 expect "an assigned measurement that genuinely fails returns its status" 3 "" -- mheld run-hold-mf h-mf 3
 expect "...and concludes fail" 0 '"verdict": "fail"' -- \
   "${FWX[@]}" execution conclude --from-run "$hruns/h-mf" --request run-hold-mf --sha "$hran"
+# The assignment's recipe for a plain correctness harness (#870's 11-17 case): its slot admits it,
+# and a bare hold inside the slot keeps its receipt.
+cheld() { # <id> <record name> <command...>: dispatch the correctness <id> and run it as assigned
+  local id="$1" d="$hruns/$2"; shift 2
+  "${FWX[@]}" execution run "$(reqjson "$id")" >/dev/null &&
+    sh -c 'cd "$1" && shift && exec "$@"' x "$hwt" "${FWX[@]}" execution slot --wait-window --cpu -- \
+      "${FWX[@]}" execution hold --record "$d" -- "$@"
+}
+expect "an assigned correctness harness runs in its slot under a bare hold --record, nested sentinel and exit 0" 0 "" -- \
+  cheld run-hold-c0 h-c0 bash "$TMP/hold-harness.sh" 0
+expect "...and concludes pass off the hold's record" 0 '"verdict": "pass"' -- \
+  "${FWX[@]}" execution conclude --from-run "$hruns/h-c0" --request run-hold-c0 --sha "$hran"
+expect "an assigned correctness harness that genuinely fails returns its status" 3 "" -- cheld run-hold-c3 h-c3 bash "$TMP/hold-harness.sh" 3
+expect "...and concludes fail" 0 '"verdict": "fail"' -- \
+  "${FWX[@]}" execution conclude --from-run "$hruns/h-c3" --request run-hold-c3 --sha "$hran"
+# When the assigned command is the project's runner, its own record is the run: a capped runner's
+# 142 is its cap (timeout) there, while the hold around it saw a command exit 142 (fail).
+printf '%s\n' 'd="$1"; mkdir -p "$d" && printf "build @scans\n" > "$d/cmd" && printf "%s\n" "$2" > "$d/wt" &&' \
+  '  printf "exit: 142\n" > "$d/log" && printf "142\n" > "$d/exit"; exit 142' > "$TMP/capped-runner.sh"
+expect "a capped project runner under the recipe returns its cap status" 142 "" -- \
+  cheld run-hold-cap h-cap bash "$TMP/capped-runner.sh" "$runs/cap-runner" "$wt"
+expect "...and its own record, the run, concludes timeout" 0 '"verdict": "timeout"' -- \
+  "${FWX[@]}" execution conclude --from-run "$runs/cap-runner" --request run-hold-cap --sha "$ran"
+setup_step "could not reserve run-hold-cap-outer (setup)" "${FWX[@]}" execution run "$(reqjson run-hold-cap-outer)"
+expect "...where the hold's record around it would read fail" 0 '"verdict": "fail"' -- \
+  "${FWX[@]}" execution conclude --from-run "$hruns/h-cap" --request run-hold-cap-outer --sha "$hran"
 # Unfinished: the held command concludes its own record while it runs -- no exit yet, refused.
 setup_step "could not reserve run-hold-open (setup)" "${FWX[@]}" execution run "$(reqjson run-hold-open)"
 expect "an unfinished hold's record is refused" 1 "" -- \

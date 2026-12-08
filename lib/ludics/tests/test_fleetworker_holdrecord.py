@@ -209,13 +209,20 @@ class Ended(Scratch):
     def test_the_group_probe_skips_zombies_and_counts_what_it_cannot_list(self) -> None:
         from ludics.fleetworker import holdrecord
 
-        with mock.patch.object(holdrecord.group, "group_alive", return_value=False):
+        with mock.patch.object(holdrecord.os, "killpg", side_effect=ProcessLookupError):
             self.assertFalse(holdrecord.group_running(77))
         for out, rc, want in ((" 77 Z\n 78 S\n", 0, False), (" 77 Z\n 77 S+\n", 0, True), ("", 1, True)):
-            with self.subTest(out=out), mock.patch.object(holdrecord.group, "group_alive", return_value=True), \
+            with self.subTest(out=out), mock.patch.object(holdrecord.os, "killpg", return_value=None), \
                     mock.patch.object(holdrecord.subprocess, "run",
                                       return_value=subprocess.CompletedProcess(["ps"], rc, out, "")):
                 self.assertIs(holdrecord.group_running(77), want)
+        # EPERM: a member it may not signal, which a successful listing may omit (hidepid), is
+        # never proof the group is gone -- the listing is not even asked.
+        with mock.patch.object(holdrecord.os, "killpg", side_effect=PermissionError), \
+                mock.patch.object(holdrecord.subprocess, "run",
+                                  return_value=subprocess.CompletedProcess(["ps"], 0, " 78 S\n 79 R\n", "")) as listed:
+            self.assertTrue(holdrecord.group_running(77))
+        listed.assert_not_called()
 
     def test_a_command_that_cannot_start_publishes_no_exit(self) -> None:
         os.chdir(self.tmp)

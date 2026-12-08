@@ -47,7 +47,6 @@ import sys
 from collections.abc import Sequence
 
 from ludics import cli
-from ludics.fleetworker import group
 
 KIND = "execution hold"
 
@@ -84,11 +83,16 @@ def _inside(path: str, top: str) -> bool:
 
 
 def group_running(pgid: int) -> bool:
-    """Whether a process of group ``pgid`` still runs: ``group.group_alive`` (a member this user may
-    not signal counts), then ``ps``, where a zombie -- exited, unreaped under a non-reaping init --
-    does not. Where ps cannot list the groups, the kill probe stands."""
-    if not group.group_alive(pgid):
+    """Whether a process of group ``pgid`` may still run, fail-closed: no when the kill probe finds
+    no such group; yes when it may not signal a member (EPERM: a listing may hide that member, as
+    Linux's hidepid does, so nothing proves the group gone); else ``ps``, where a zombie -- exited,
+    unreaped under a non-reaping init -- does not count. Where ps cannot list, the probe stands."""
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
         return False
+    except PermissionError:
+        return True
     try:
         listed = subprocess.run(["ps", "-A", "-o", "pgid=", "-o", "stat="], capture_output=True, text=True, check=False)
     except OSError:

@@ -351,7 +351,9 @@ def record_of(records: list[dict[str, Any]], request: str) -> dict[str, Any] | N
 #   held     1 when `held` is a regular file (THE RUN RECORD of `execution hold --record`,
 #            holdrecord.py), 0 when nothing is there, irregular for anything else;
 #   outcome  for a held record, the first line of `outcome` (how its command ended), else empty;
-#   hrequest for a held record, the first line of `request` (the hold's --request), else empty;
+#   hrequest for a held record, the first line of `request` (the hold's --request); `!` when
+#            something is there that cannot be read as one non-empty line of a regular file (a failed
+#            read binds the record to no request it can be checked against: refused); else empty;
 #   launched LAST, `head`'s whole content as `$(cat)` reads it, newlines and all.
 # Every value but `launched` is one line by construction (`head -n1`, a count, a word, an ID).
 FROM_RUN = r"""dir="$1" sha="$2" co="$3"
@@ -373,7 +375,12 @@ fi
 outcome= hrequest=
 if [ "$held" = 1 ]; then
   [ -f "$dir/outcome" ] && outcome=$(head -n1 "$dir/outcome")
-  [ -f "$dir/request" ] && hrequest=$(head -n1 "$dir/request")
+  if [ -e "$dir/request" ] || [ -L "$dir/request" ]; then
+    hrequest='!'
+    if [ -f "$dir/request" ] && [ ! -L "$dir/request" ] && line=$(head -n1 "$dir/request") && [ -n "$line" ]; then
+      hrequest=$line
+    fi
+  fi
 fi
 [ -n "$co" ] || co=$wt
 rhead= n=0 rel=
@@ -662,6 +669,8 @@ def run_unfinished(facts: dict[str, str], run_dir: str, box: str) -> Refusal | N
         why = f"{shown(run_dir + '/held')} is not a regular file: a malformed record"
     elif facts["held"] == "1" and not HOLD_OUTCOME.fullmatch(facts["outcome"]):
         why = f"{shown(run_dir + '/outcome')} holds '{facts['outcome']}', not how a hold's command ended: a malformed record"
+    elif facts["held"] == "1" and facts["hrequest"] == "!":
+        why = f"{shown(run_dir + '/request')} cannot be read: the request the hold ran under is unknown"
     elif facts["held"] == "1" and facts["hrequest"] and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", facts["hrequest"]):
         why = f"{shown(run_dir + '/request')} holds '{facts['hrequest']}', not a request id: a malformed record"
     elif facts["runner"] not in ("none", "0"):

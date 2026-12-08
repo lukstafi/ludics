@@ -87,8 +87,9 @@ You will be resumed with one of:
   conclusion also reads the last runner sentinel in that log: a harness with intentionally red
   nested tests needs its own final `harness: exit: <status>` line as well as its returned status.
   The coordinator must include that in the assigned harness; wrapping alone does not override
-  nested failure sentinels. An assigned `execution hold --record <dir>` is an authoritative
-  receipt: name `<dir>` as `run`, whose `exit` is the command's own status, never a sentinel.
+  nested failure sentinels. An assigned plain harness or benchmark runs as `fleet-worker.sh
+  execution hold --record <new dir> -- <command>` inside its slot (a measurement: its hold's own
+  `--record`); name that directory as `run`, whose verdict is the command's own, never a sentinel.
   Alternatively, when the assigned command itself is the project's test runner, name the record
   returned by `tools/test-run.sh paths run last`. `run` below is that record's absolute directory,
   never the `runs/` parent, a plain log directory or a nested run with a different verdict.

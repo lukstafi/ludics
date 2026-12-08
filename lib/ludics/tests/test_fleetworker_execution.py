@@ -788,6 +788,7 @@ class FromRunForms(unittest.TestCase):
         (run_record(held="1", runner="none", outcome="exited 0"), "/r/outcome holds 'exited 0', not how"),
         (run_record(held="1", runner="none", outcome="signal 035"), "/r/outcome holds 'signal 035', not how"),
         (run_record(held="1", runner="none", outcome="exited", hrequest="-x"), "/r/request holds '-x', not a request id"),
+        (run_record(held="1", runner="none", outcome="exited", hrequest="!"), "/r/request cannot be read"),
     )
 
     def test_both_forms_refuse_a_record_with_no_verdict_or_a_malformed_one(self) -> None:
