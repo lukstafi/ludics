@@ -13,7 +13,7 @@ loop orphaning its run. The kit is those four, project-neutral, so a wave direct
   wave unprep <wave.json> <task>                                                           waveunprep.py
   wave loop <wave.json> <name> [--resume-after <request id> |                              waveloop.py
             --rerun <red id> -- <command> | --release]
-  wave heartbeat <wave.json> [--sleep <seconds>] [--until-attention] [--max-quiet <seconds>] here
+  wave heartbeat <wave.json> [--sleep <seconds>] [--until-attention] [--max-quiet <seconds>] [--worker-quiet <seconds>] here
   wave drive <wave.json> [--poll <seconds>] [--once]                                       wavedrive.py
   wave turn <wave.json> <task>                                                             wavedrive.py
   wave deliver <wave.json> (<task> --turn <n> --message <file> <cond>... | --list | --ready <id> | --cancel <id>)  wavedeliver.py
@@ -169,8 +169,8 @@ UNTIL-ATTENTION MODE (ludics#1312). ``wave heartbeat <wave.json> --until-attenti
 (its sleep, then its reads) and exits 0 only when a tick meets one of this closed list of exit
 conditions or reaches the stall bound ``--max-quiet <seconds>`` (positive whole seconds; default
 ``HEARTBEAT_MAX_QUIET``, 14400 s / 4 h). Plain ``wave heartbeat`` stays one tick by default;
-``--max-quiet`` requires ``--until-attention``, and ``--until-attention`` requires a positive
-``--sleep``. Only until-attention probes loop locks. A plain tick carries forward the last sampled
+``--max-quiet`` and ``--worker-quiet`` require ``--until-attention``, and ``--until-attention``
+requires a positive ``--sleep``. Only until-attention probes loop locks. A plain tick carries forward the last sampled
 loop state. When ``logs/heartbeat.last`` exists, the first until-attention tick compares against it
 and recognizes a loop held before the first sleep or at the last sample. When no saved read exists
 and no unread attention record is pending, a silent baseline read is taken before the first sleep without
@@ -217,6 +217,35 @@ Closed list of exit conditions (fail-closed):
                   source in ``alert_state``, as it does a halt. At least once: a re-armed heartbeat
                   starts from the saved read's due line alone, so a PR whose rounds that read
                   could not count may wake once more
+  quiet worker    a native worker gone quiet mid-turn (ludics#1561: a worker on a permission prompt
+                  nobody saw ends no turn, so no other cause wakes for it), printed
+                  ``quiet worker (<task> <m>m since <UTC>: no run in flight under <runs>; runs, tip
+                  <sha12>, PR #<n> line|no PR line unchanged)``, 5 tasks + ``+N more``. Boundary, a
+                  fail-closed allowlist. A row is judged only when its ``transport`` is in
+                  ``OWN_CLOSE``, its state word is in ``QUIET_STATES`` (the live words but
+                  ``pending``, no worker yet, and ``blocked``, a declared wait), its ``agent_host``
+                  is the wave's, so its paths are this box's, and these reads all answer: ``runs``
+                  (absolute or ``~/``), the parent itself and the entries of each ``run-<N>`` in it,
+                  one level, by mtime alone (nothing followed, no content read), and each such run
+                  without a published ``rc`` asked ``bg-run.sh wait <dir> --within 0`` (this
+                  fleet-worker.sh's, at most ``QUIET_PROBES`` per row); ``git --no-optional-locks
+                  rev-parse refs/heads/<branch>`` in ``worktree``; and its line in this tick's
+                  ``prs`` read (the steady line, by its ``pr`` key or else its branch; no line is a
+                  valid read, a read with no closing listed line is none), so the cause adds no
+                  GitHub call. Nothing else is read: no transcript, no process list, no agent
+                  listing (one runtime's). A row not judged neither wakes nor moves its clock. Its
+                  MARK is the runs mtime, the tip, the PR line and the row's ``agent``; a mark that
+                  changed, or a run RUNNING (or answering no verdict), restarts its clock, and a row
+                  whose mark has stood for ``--worker-quiet <seconds>`` (positive whole seconds;
+                  default ``HEARTBEAT_WORKER_QUIET``, 1800 s) wakes ONCE; it wakes again only after
+                  its mark moves and stands again. STARTING, DIED and STOPPED are not in flight (a
+                  run's directory moved the mark when it was made). The clocks live in
+                  ``logs/heartbeat.quiet`` (versioned JSON, ``{task: {mark, since, woke}}``, wall
+                  seconds), kept across re-arms and gaps, so a gap can wake at once; a clock that
+                  ran backwards restarts. Each sleep is capped to the nearest unwoken deadline,
+                  with marks read at ticks. What it costs: a worker that handed back and waits on
+                  the coordinator (a plan, a request) reads quiet too, once per spell; ``blocked``
+                  on its row keeps it out
   driver stopped  ``logs/drive.lock`` went from held (``HEARTBEAT drive: running``) to not held or absent
   max-quiet       no compared part (THE NO-CHANGE LINE's allowlist) and no loop lock state changed
                   for at least ``--max-quiet`` seconds (each sleep is capped to the remaining budget);
@@ -269,7 +298,7 @@ USAGE = (
     " [--acceptance measurement] [--reassignment-reason <reason>] [--triage <reason> [--triage-boxes <box,...>]] [--stage <s>] | wave launch <wave.json> <task> [--status <file>] [--launch-id <id>] | "
     "wave unprep <wave.json> <task> | "
     "wave loop <wave.json> <name> [--resume-after <request id> | --rerun <red id> -- <command> | --release] | "
-    "wave heartbeat <wave.json> [--sleep <seconds>] [--until-attention] [--max-quiet <seconds>] | "
+    "wave heartbeat <wave.json> [--sleep <seconds>] [--until-attention] [--max-quiet <seconds>] [--worker-quiet <seconds>] | "
     "wave drive <wave.json> [--poll <seconds>] [--once] | wave turn <wave.json> <task> | "
     "wave deliver <wave.json> (<task> --turn <n> [--session <sid>] --message <file> (--after-execution <id> | --after-task <task>"
     " | --when-no-measurement <box> | --when-ready)... [--for-request <id>[=<sha>]]... | --list [--task <task>] [--all]"
@@ -853,8 +882,10 @@ def utc_now() -> str:
 ATTENTION_POLL = 5
 HEARTBEAT_SLEEP = 1200  # THE SLEEP (the header)
 HEARTBEAT_MAX_QUIET = 14400  # 4 h default stall bound for --until-attention (ludics#1312)
+HEARTBEAT_WORKER_QUIET = 1800  # default --worker-quiet bound (UNTIL-ATTENTION MODE, quiet worker; ludics#1561)
 sleep: Callable[[float], None] = time.sleep  # the tests' seam, as waveloop's
 clock: Callable[[], float] = time.monotonic  # the quiet bound and nap's clock, the tests' seam too
+wall: Callable[[], float] = time.time  # a quiet worker's clock, kept across re-arms; the tests' seam too
 
 
 def attention_state(wave: Wave) -> tuple[str, str, int, int]:
@@ -1072,6 +1103,168 @@ def next_converge(previous: frozenset[str] | None, prs: Any) -> frozenset[str] |
     if previous is None:
         return due
     return due | (previous if listed is None else frozenset(key for key in previous if due_pr(key) in listed))
+
+
+# A QUIET WORKER (UNTIL-ATTENTION MODE, quiet worker; ludics#1561): the reads, the mark and the clock.
+QUIET_STATES = ("launched", "implementing", "measuring", "reviewing", "merging", "reconciling")
+QUIET_STATE = 1  # the version of ``logs/heartbeat.quiet``: another one is no saved clock
+QUIET_PROBES = 16  # bg-run.sh waits per row per tick; a row with more runs lacking an rc is not judged
+QUIET_PROBE_TIMEOUT = 20.0
+_RUN_DIR = re.compile(r"run-[0-9]+")
+_TIP = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+_PR_KEY = re.compile(r"[1-9][0-9]*")
+
+
+def runs_liveness(bg_run: str, runs: str) -> tuple[int, bool] | None:
+    """``(newest mtime_ns, a run in flight)`` for a worker's ``runs`` parent: the parent itself and
+    the entries of each ``run-<N>`` in it, one level, nothing followed and nothing read; each run
+    with no published ``rc`` asked ``bg-run.sh wait <dir> --within 0``, RUNNING or no verdict being
+    in flight. None when the parent does not read or more than ``QUIET_PROBES`` runs would be asked."""
+    from ludics import bgrun
+    from ludics.fleetworker.idleleg import asked, published_rc
+
+    pending: list[str] = []
+    try:
+        newest = os.stat(runs).st_mtime_ns
+        with os.scandir(runs) as entries:
+            for entry in entries:
+                if not (_RUN_DIR.fullmatch(entry.name) and entry.is_dir(follow_symlinks=False)):
+                    continue
+                newest = max(newest, entry.stat(follow_symlinks=False).st_mtime_ns)
+                with os.scandir(entry.path) as inner:
+                    for item in inner:
+                        newest = max(newest, item.stat(follow_symlinks=False).st_mtime_ns)
+                if published_rc(entry.path) is None:
+                    pending.append(entry.path)
+    except OSError:
+        return None
+    if len(pending) > QUIET_PROBES:
+        return None
+    for path in sorted(pending):
+        verdict = asked(bg_run, path, QUIET_PROBE_TIMEOUT)
+        if verdict is None or verdict.word is bgrun.Word.RUNNING:
+            return newest, True
+    return newest, False
+
+
+def branch_tip(worktree: str, branch: str) -> str | None:
+    """The commit ``refs/heads/<branch>`` names in ``worktree`` (no optional locks), or None."""
+    import subprocess
+
+    try:
+        done = subprocess.run(
+            ["git", "--no-optional-locks", "-C", os.path.expanduser(worktree), "rev-parse", "--verify", "--quiet",
+             f"refs/heads/{branch}^{{commit}}"],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace", timeout=30, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    sha = done.stdout.strip()
+    return sha if done.returncode == 0 and _TIP.fullmatch(sha) else None
+
+
+def row_pr_line(prs: Any, repository: str, fields: dict[str, str]) -> tuple[bool, str | None]:
+    """``(read, line)``: the row's line(s) in ``parts['prs']`` (the steady ones), by its ``pr`` key's
+    ``<repo>#<n> `` prefix, or with none by its branch ending the text before the line's first
+    ``": "`` (a ref name holds no ``:``, so no title forges it); None for no line. ``read`` is False
+    when the read did not finish (no closing listed line), so no line is known."""
+    sets = converge_sets(prs)
+    if sets is None or sets[1] is None:
+        return False, None
+    lines = [line for line in cast(list[str], prs) if line.startswith(f"{repository}#")]
+    pr, branch = fields.get("pr", ""), fields.get("branch", "")
+    if _PR_KEY.fullmatch(pr):
+        hit = [line for line in lines if line.startswith(f"{repository}#{pr} ")]
+    else:
+        hit = [line for line in lines if branch and line.partition(": ")[0].endswith(f" {branch}")]
+    return True, "\n".join(hit) if hit else None
+
+
+def quiet_path(wave: Wave) -> str:
+    return os.path.join(wave.directory, "logs", "heartbeat.quiet")
+
+
+def load_quiet(path: str) -> dict[str, dict[str, Any]]:
+    """The saved clocks (``{task: {mark, since, woke}}``); a missing, torn or other-version file, or
+    an entry of another shape, is none."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            data: Any = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict) or cast(dict[str, Any], data).get("v") != QUIET_STATE:
+        return {}
+    rows: Any = cast(dict[str, Any], data).get("rows")
+    if not isinstance(rows, dict):
+        return {}
+    out: dict[str, dict[str, Any]] = {}
+    for task, raw in cast(dict[Any, Any], rows).items():
+        if not isinstance(task, str) or not isinstance(raw, dict):
+            continue
+        entry = cast(dict[str, Any], raw)
+        since = entry.get("since")
+        if (isinstance(entry.get("mark"), dict) and isinstance(since, (int, float)) and not isinstance(since, bool)
+                and isinstance(entry.get("woke"), bool)):
+            out[task] = {"mark": entry["mark"], "since": float(since), "woke": entry["woke"]}
+    return out
+
+
+def save_quiet(path: str, rows: dict[str, dict[str, Any]]) -> None:
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    write_atomically(path, json.dumps({"v": QUIET_STATE, "rows": rows}, ensure_ascii=False, sort_keys=True) + "\n")
+
+
+def quiet_workers(
+    cfg: Config, wave: Wave, tick: "HeartbeatTick", saved: dict[str, dict[str, Any]], bound: int, now: float,
+) -> tuple[str | None, dict[str, dict[str, Any]], float | None]:
+    """UNTIL-ATTENTION MODE's ``quiet worker`` cause over the tick's board rows: the cause (or None),
+    the clocks to save, and the nearest wall-clock deadline of a judged row not yet woken."""
+    from ludics.fleetworker.takeover import BRANCH, state_word
+    from ludics.fleetworker.transport import bg_run_path
+
+    rows = decode_board_rows(tick.rows)
+    if rows is None:
+        return None, saved, None
+    bg_run = bg_run_path(cfg)
+    clocks: dict[str, dict[str, Any]] = {}
+    woke: list[str] = []
+    nearest: float | None = None
+    for task in sorted(rows):
+        fields = rows[task]
+        runs = os.path.expanduser(fields.get("runs", ""))
+        worktree, branch = fields.get("worktree", ""), fields.get("branch", "")
+        if (fields.get("transport") not in OWN_CLOSE or state_word(fields.get("state", "")) not in QUIET_STATES
+                or fields.get("agent_host") != wave.agent_host or not os.path.isabs(runs)):
+            continue
+        prev = saved.get(task)
+        live = runs_liveness(bg_run, runs)
+        tip = branch_tip(worktree, branch) if worktree and BRANCH.fullmatch(branch) else None
+        pr_read, pr_line = row_pr_line(tick.parts.get("prs"), wave.repository, fields)
+        if live is None or tip is None or not pr_read:
+            if prev is not None:
+                clocks[task] = prev  # not judged: no wake, the clock kept
+            continue
+        mark: dict[str, Any] = {"runs": live[0], "tip": tip, "pr": pr_line, "agent": fields.get("agent")}
+        if prev is None or prev["mark"] != mark or live[1] or now < prev["since"]:
+            entry: dict[str, Any] = {"mark": mark, "since": now, "woke": False}
+        else:
+            entry = dict(prev)
+        if not entry["woke"]:
+            if now - entry["since"] >= bound:
+                entry["woke"] = True
+                since = cast(float, entry["since"])
+                number = re.match(r"\S+#([0-9]+) ", pr_line) if pr_line else None
+                pr_said = f"PR #{number.group(1)} line" if number else "no PR line"
+                stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(since))
+                woke.append(f"{_quote_task(task)} {int(now - since) // 60}m since {stamp}: no run in flight under"
+                            f" {shlex.quote(runs)}; runs, tip {tip[:12]}, {pr_said} unchanged")
+            else:
+                deadline = cast(float, entry["since"]) + bound
+                nearest = deadline if nearest is None else min(nearest, deadline)
+        clocks[task] = entry
+    if not woke:
+        return None, clocks, nearest
+    shown = woke[:5] + ([f"+{len(woke) - 5} more"] if len(woke) > 5 else [])
+    return f"quiet worker ({'; '.join(shown)})", clocks, nearest
 
 
 def loop_alert(name: str, line: str | None) -> str | None:
@@ -1353,6 +1546,7 @@ def cmd_heartbeat(cfg: Config, args: list[str]) -> int:
     seconds: int | None = None
     until_attention = False
     max_quiet: int | None = None
+    worker_quiet: int | None = None
     rest = args[1:]
     while rest:
         opt = rest[0]
@@ -1368,14 +1562,22 @@ def cmd_heartbeat(cfg: Config, args: list[str]) -> int:
             if max_quiet is not None or len(rest) < 2 or (val := _whole_seconds(rest[1])) is None or val <= 0:
                 die(f"wave heartbeat: --max-quiet takes one <positive whole seconds>; usage: {USAGE}")
             max_quiet, rest = val, rest[2:]
+        elif opt == "--worker-quiet":
+            if worker_quiet is not None or len(rest) < 2 or (val := _whole_seconds(rest[1])) is None or val <= 0:
+                die(f"wave heartbeat: --worker-quiet takes one <positive whole seconds>; usage: {USAGE}")
+            worker_quiet, rest = val, rest[2:]
         else:
-            die(f"wave heartbeat: takes --sleep <whole seconds>, --until-attention and --max-quiet <positive whole seconds>; usage: {USAGE}")
+            die(f"wave heartbeat: takes --sleep <whole seconds>, --until-attention, --max-quiet <positive whole seconds> and"
+                f" --worker-quiet <positive whole seconds>; usage: {USAGE}")
     if max_quiet is not None and not until_attention:
         die(f"wave heartbeat: --max-quiet requires --until-attention; usage: {USAGE}")
+    if worker_quiet is not None and not until_attention:
+        die(f"wave heartbeat: --worker-quiet requires --until-attention; usage: {USAGE}")
     sleep_seconds = HEARTBEAT_SLEEP if seconds is None else seconds
     if until_attention and sleep_seconds <= 0:
         die(f"wave heartbeat: --until-attention requires a positive --sleep; usage: {USAGE}")
     quiet_bound = HEARTBEAT_MAX_QUIET if max_quiet is None else max_quiet
+    worker_bound = HEARTBEAT_WORKER_QUIET if worker_quiet is None else worker_quiet
 
     wave = load_wave(args[0], "heartbeat")
     state = os.path.join(wave.directory, "logs", "heartbeat.last")
@@ -1477,9 +1679,13 @@ def cmd_heartbeat(cfg: Config, args: list[str]) -> int:
 
     quiet_since = clock()
     quiet_deadline = quiet_since + quiet_bound
+    clocks = load_quiet(quiet_path(wave))
+    worker_due: float | None = None  # the nearest quiet-worker deadline, on the wall clock
     while True:
         remaining = quiet_deadline - clock()
         wait = min(float(sleep_seconds), max(0.0, remaining))
+        if worker_due is not None:
+            wait = min(wait, max(0.0, worker_due - wall()))
         if wait > 0:
             nap(wave, wait)
         tick = take_tick(cfg, wave, probe_loop_locks=True)
@@ -1493,6 +1699,11 @@ def cmd_heartbeat(cfg: Config, args: list[str]) -> int:
             prev_converge,
             tick,
         )
+        if tick.rows is not None:
+            quiet_cause, clocks, worker_due = quiet_workers(cfg, wave, tick, clocks, worker_bound, wall())
+            save_quiet(quiet_path(wave), clocks)
+            if quiet_cause is not None:
+                causes.append(quiet_cause)
         snapshot_changed = tick.rows is not None and (saved_parts is None or saved_parts != tick.parts)
         moved = tick.rows is not None and (snapshot_changed or prev_loop_running != tick.loop_running)
         now = clock()

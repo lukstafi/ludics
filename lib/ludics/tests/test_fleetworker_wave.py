@@ -8290,6 +8290,165 @@ class Heartbeat(unittest.TestCase):
         self.assertEqual(wave.next_converge(kept, [listed_line("o/r", ["9"]), "exit=0"]),
                          frozenset({"o/r#9", "o/r#9/round7"}), "a round key leaves with its PR")
 
+    # --- quiet worker (UNTIL-ATTENTION MODE; ludics#1561) ---------------------------------------------
+    NO_PRS = "PRS o/staging: no open PRs closing or referencing an issue of wave wv, or on a branch of its workers\n"
+
+    def _quiet_fixture(self, d: str, *tasks: str) -> dict[str, dict[str, str]]:
+        """A git checkout with one branch per task, and per task a ``runs`` parent holding one finished run."""
+        repo = os.path.join(d, "repo")
+        env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+        subprocess.run(["git", "init", "-q", "-b", "main", repo], check=True, env=env)
+        subprocess.run(["git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "base"],
+                       check=True, env=env)
+        out: dict[str, dict[str, str]] = {}
+        for task in tasks:
+            subprocess.run(["git", "-C", repo, "branch", f"claude/w1-{task}"], check=True, env=env)
+            runs = os.path.join(d, "scratch", task, "runs")
+            os.makedirs(os.path.join(runs, "run-1"))
+            for name, body in (("log", "done\n"), ("rc", "0\n")):
+                with open(os.path.join(runs, "run-1", name), "w") as f:
+                    f.write(body)
+            out[task] = {"transport": "subagent", "state": "implementing", "agent_host": "mac", "runs": runs,
+                         "worktree": repo, "branch": f"claude/w1-{task}", "agent": f"agent-{task}"}
+        return out
+
+    @staticmethod
+    def _board(fields: dict[str, dict[str, str]]) -> list[Any]:
+        return sorted([task, sorted([k, v] for k, v in row.items())] for task, row in fields.items())
+
+    def _commit(self, repo: str, branch: str) -> None:
+        env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+        tree = subprocess.run(["git", "-C", repo, "rev-parse", f"{branch}^{{tree}}"], check=True, env=env,
+                              capture_output=True, text=True).stdout.strip()
+        sha = subprocess.run(["git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit-tree", tree, "-p", branch,
+                              "-m", "move"], check=True, env=env, capture_output=True, text=True).stdout.strip()
+        subprocess.run(["git", "-C", repo, "update-ref", f"refs/heads/{branch}", sha], check=True, env=env)
+
+    def test_until_attention_wakes_once_for_a_quiet_native_worker(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "wave.json")
+            with open(path, "w") as f:
+                json.dump(wave_data(d, loops={}), f)
+            cfg = load_config(SCRIPT, {"HOME": d})
+            rows = self._quiet_fixture(d, "t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8")
+            rows["t2"]["state"] = "pending"
+            rows["t3"]["state"] = "blocked on the user"
+            rows["t4"]["transport"] = "cli"
+            rows["t5"]["agent_host"] = "rog"
+            del rows["t6"]["runs"]
+            rows["t7"]["runs"] = os.path.join(d, "no-such", "runs")
+            rows["t8"].update(transport="app", state="reviewing")
+            board = self._board(rows)
+            now = [0.0]
+            args = [path, "--sleep", "600", "--until-attention", "--max-quiet", "7200"]
+            rc, out, err = self._run_heartbeat(cfg, args, now=now, prs_or_run=self.NO_PRS, rows=board)
+            self.assertEqual((rc, now[0]), (0, 2400.0), out + err)
+            stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(1700000600))
+            first = out.split("\n")[0]
+            self.assertTrue(first.startswith(f"HEARTBEAT wake wv: quiet worker (t1 30m since {stamp}: no run in flight under "
+                                             f"{shlex.quote(rows['t1']['runs'])}; runs, tip "), first)
+            self.assertIn(", no PR line unchanged; t8 30m since ", first)
+            self.assertNotRegex(first, r"\bt[2-7] ", "pending, blocked, CLI, another host's, no runs and an unread runs do not wake")
+            with open(os.path.join(d, "logs", "heartbeat.quiet")) as f:
+                saved = json.load(f)["rows"]
+            self.assertEqual(sorted(saved), ["t1", "t8"])
+            self.assertTrue(saved["t1"]["woke"])
+            # Re-armed: the spell already woke, so only the stall bound ends it.
+            rc, out, _ = self._run_heartbeat(cfg, [path, "--sleep", "600", "--until-attention", "--max-quiet", "3600"],
+                                             now=now, prs_or_run=self.NO_PRS, rows=board)
+            self.assertEqual(rc, 0)
+            self.assertEqual(out.split("\n")[0], "HEARTBEAT wake wv: quiet 3600s (max-quiet 3600s)")
+
+    def test_a_quiet_worker_with_a_run_in_flight_does_not_wake(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "wave.json")
+            with open(path, "w") as f:
+                json.dump(wave_data(d, loops={}), f)
+            cfg = load_config(SCRIPT, {"HOME": d})
+            rows = self._quiet_fixture(d, "t1")
+            runs = rows["t1"]["runs"]
+            bg_run = os.path.join(os.path.dirname(SCRIPT), "bg-run.sh")
+            run_dir = subprocess.run([bg_run, "spawn", runs, "--", "sleep", "600"], check=True, capture_output=True,
+                                     text=True).stdout.strip()
+            try:
+                self.assertEqual(os.path.basename(run_dir), "run-2", "an older finished run sits beside it")
+                now = [0.0]
+                rc, out, _ = self._run_heartbeat(cfg, [path, "--sleep", "600", "--until-attention", "--max-quiet", "3600"],
+                                                 now=now, prs_or_run=self.NO_PRS, rows=self._board(rows))
+                self.assertEqual(rc, 0)
+                self.assertEqual(out.split("\n")[0], "HEARTBEAT wake wv: quiet 3600s (max-quiet 3600s)",
+                                 "a RUNNING record is progress, however long its log stays silent")
+            finally:
+                subprocess.run([bg_run, "stop", run_dir], capture_output=True, check=False)
+            verdict = subprocess.run([bg_run, "wait", run_dir, "--within", "30"], capture_output=True, text=True, check=False)
+            self.assertTrue(verdict.stdout.startswith("STOPPED"), verdict.stdout)
+            # The run over, the clock starts at the first tick that reads it, and the row wakes a bound later.
+            now[0] = 0.0
+            rc, out, _ = self._run_heartbeat(cfg, [path, "--sleep", "600", "--until-attention", "--max-quiet", "7200"],
+                                             now=now, prs_or_run=self.NO_PRS, rows=self._board(rows))
+            self.assertEqual((rc, now[0]), (0, 2400.0))
+            self.assertRegex(out.split("\n")[0], r"^HEARTBEAT wake wv: quiet worker \(t1 30m since ")
+
+    def test_a_quiet_worker_whose_tip_or_runs_moved_restarts_its_clock(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "wave.json")
+            with open(path, "w") as f:
+                json.dump(wave_data(d, loops={}), f)
+            cfg = load_config(SCRIPT, {"HOME": d})
+            rows = self._quiet_fixture(d, "t1", "t2")
+            now = [0.0]
+            moved: list[str] = []
+
+            def move_at_1500(dt: float) -> None:
+                now[0] += dt
+                if not moved and now[0] >= 1500:
+                    moved.append("tip")
+                    self._commit(rows["t1"]["worktree"], rows["t1"]["branch"])  # an unpushed commit counts
+                    log = os.path.join(rows["t2"]["runs"], "run-1", "log")
+                    with open(log, "a") as f:
+                        f.write("late line\n")
+                    st = os.stat(log)
+                    os.utime(log, ns=(st.st_atime_ns, st.st_mtime_ns + 10**9))
+
+            rc, out, _ = self._run_heartbeat(cfg, [path, "--sleep", "600", "--until-attention", "--max-quiet", "7200"],
+                                             now=now, prs_or_run=self.NO_PRS, rows=self._board(rows), on_sleep=move_at_1500)
+            # Seen at 600; moved in the sleep before 1800, so the 2400 deadline passes in silence.
+            self.assertEqual((rc, now[0]), (0, 3600.0), out)
+            stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(1700001800))
+            first = out.split("\n")[0]
+            self.assertTrue(first.startswith(f"HEARTBEAT wake wv: quiet worker (t1 30m since {stamp}: "), first)
+            self.assertIn(f"; t2 30m since {stamp}: ", first, "a log append moves its own row")
+
+    def test_a_sibling_moving_leaves_a_quiet_worker_due(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "wave.json")
+            with open(path, "w") as f:
+                json.dump(wave_data(d, loops={}), f)
+            cfg = load_config(SCRIPT, {"HOME": d})
+            rows = self._quiet_fixture(d, "t1", "t2")
+            now = [0.0]
+
+            def keep_t1_busy(dt: float) -> None:
+                now[0] += dt
+                self._commit(rows["t1"]["worktree"], rows["t1"]["branch"])
+
+            rc, out, _ = self._run_heartbeat(cfg, [path, "--sleep", "600", "--until-attention", "--max-quiet", "7200"],
+                                             now=now, prs_or_run=self.NO_PRS, rows=self._board(rows), on_sleep=keep_t1_busy)
+            self.assertEqual((rc, now[0]), (0, 2400.0))
+            first = out.split("\n")[0]
+            self.assertRegex(first, r"^HEARTBEAT wake wv: quiet worker \(t2 30m since ")
+            self.assertNotIn("; t1 ", first, "a sibling's moves neither wake nor delay t2")
+
+    def test_a_quiet_workers_pr_line_is_its_own_and_an_unfinished_read_is_none(self) -> None:
+        line = "o/r#7 rounds=1 confirms=0 ci=green branch=current claude/w1-7: Fix it"
+        forged = "o/r#9 rounds=1 confirms=0 ci=green branch=current other: about claude/w1-7: no"
+        done = [line, forged, listed_line("o/r", ["7", "9"]), "exit=0"]
+        self.assertEqual(wave.row_pr_line(done, "o/r", {"pr": "7", "branch": "x"}), (True, line))
+        self.assertEqual(wave.row_pr_line(done, "o/r", {"branch": "claude/w1-7"}), (True, line), "a title does not match")
+        self.assertEqual(wave.row_pr_line(done, "o/r", {"branch": "claude/w1-8"}), (True, None), "no PR yet is a valid read")
+        self.assertEqual(wave.row_pr_line([line, "exit=4"], "o/r", {"pr": "7"}), (False, None), "a read cut before its last line")
+        self.assertEqual(wave.row_pr_line(None, "o/r", {"pr": "7"}), (False, None))
+
     def _run_heartbeat(
         self,
         cfg: Config,
@@ -8318,6 +8477,7 @@ class Heartbeat(unittest.TestCase):
         with (mock.patch.object(wave, "run", side_effect=run_fn),
               rows_patch,
               mock.patch.object(wave, "clock", side_effect=lambda: now[0]),
+              mock.patch.object(wave, "wall", side_effect=lambda: 1700000000.0 + now[0]),
               mock.patch.object(wave, "sleep", side_effect=on_sleep or advance),
               mock.patch.object(wave, "utc_now", side_effect=fake_utc)):
             return captured(wave.cmd_heartbeat, cfg, args)
@@ -8854,6 +9014,9 @@ class Heartbeat(unittest.TestCase):
                 ([path, "--until-attention", "--sleep", "0"], "--until-attention requires a positive --sleep"),
                 ([path, "--until-attention", "--max-quiet", "0"], "--max-quiet takes one"),
                 ([path, "--until-attention", "--max-quiet", "abc"], "--max-quiet takes one"),
+                ([path, "--worker-quiet", "60"], "--worker-quiet requires --until-attention"),
+                ([path, "--until-attention", "--worker-quiet", "0"], "--worker-quiet takes one"),
+                ([path, "--until-attention", "--worker-quiet", "60", "--worker-quiet", "60"], "--worker-quiet takes one"),
                 ([path, "--until-attention", "--until-attention"], "--until-attention given twice"),
                 ([path, "--unknown"], "takes --sleep"),
             ):
