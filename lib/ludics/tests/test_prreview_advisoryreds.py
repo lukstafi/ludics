@@ -1,0 +1,318 @@
+"""Units of ``pr-review.sh advisory-reds`` (#920, prreview/advisoryreds.py) through an in-process gh:
+which runs it reads, the red jobs it names with their first failing line, the signature register's
+grammar, one log read per red job however many signatures, and the sighting posted once.
+"""
+
+import contextlib
+import io
+import json
+import os
+import tempfile
+import unittest
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from unittest import mock
+
+# Run by path, the module still clears the caller's GIT_* through the package first (#1437, #1538).
+import ludics.tests  # pyright: ignore[reportUnusedImport]
+from ludics import cli, proc
+from ludics.prreview import advisoryreds
+from ludics.prreview.core import Config, GhSession
+
+SHA = "0123456789abcdef0123456789abcdef01234567"
+WEEKLY_LOG = (
+    "2026-12-06T04:40:00.1234567Z ##[group]Run issue-wave/scripts/test-bg-run.sh\n"
+    "2026-12-06T04:40:01.0000000Z ok 1 - the runner starts\n"
+    "2026-12-06T04:40:02.0000000Z FAIL: capturing the suite's output failed (tee: timeout)\n"
+    "2026-12-06T04:40:03.0000000Z FAIL: case test_runner_reaps (exit 1); the run goes on\n"
+    "2026-12-06T04:40:04.0000000Z ##[error]test-bg-run.sh\n"
+)
+CANCELLED_LOG = "2026-12-06T05:00:00.0000000Z ##[error]The operation was canceled.\n"
+
+
+def run_row(rid: int, conclusion: str, created: str, event: str = "schedule") -> str:
+    return "\t".join([str(rid), "1", conclusion, SHA, created, event, f"https://github.com/o/r/actions/runs/{rid}"])
+
+
+def job(jid: int, name: str, conclusion: str) -> str:
+    return json.dumps({"id": jid, "name": name, "conclusion": conclusion,
+                       "html_url": f"https://github.com/o/r/actions/runs/1/job/{jid}"})
+
+
+def issue(number: int, body: str, who: str = "OWNER") -> str:
+    return json.dumps({"number": number, "author_association": who, "body": body})
+
+
+def block(*patterns: str) -> str:
+    return "\n".join(["Holder line flake.", "", "```flake-signature", *patterns, "```", ""])
+
+
+@dataclass
+class Gh:
+    """Answers by path: workflows, each workflow's newest run per event, a run's jobs, a job's log,
+    the open issues, an issue's comment markers, and the sighting POST."""
+
+    workflows: str = "11\t.github/workflows/macos-weekly.yml\n12\t.github/workflows/windows-git-bash.yml\n13\t.github/workflows/skill-scripts.yml"
+    runs: dict[tuple[str, str], str] = field(default_factory=lambda: {
+        ("11", "schedule"): run_row(101, "failure", "2026-12-06T04:37:00Z"),
+        ("11", "workflow_dispatch"): run_row(99, "success", "2026-12-01T10:00:00Z", "workflow_dispatch"),
+        ("12", "schedule"): run_row(201, "success", "2026-12-08T03:11:00Z"),
+    })
+    jobs: dict[str, str] = field(default_factory=lambda: {
+        "101": "\n".join([job(1001, "bash 3.2 suites, part 1 (macos)", "failure"),
+                          job(1002, "bash 3.2 suites, part 2 (macos)", "cancelled"),
+                          job(1003, "bash 3.2 suites, part 3 (macos)", "success"),
+                          job(1004, "report a red weekly run", "skipped")]),
+    })
+    logs: dict[str, proc.Completed] = field(default_factory=lambda: {
+        "1001": proc.Completed(0, WEEKLY_LOG, ""),
+        "1002": proc.Completed(0, CANCELLED_LOG, ""),
+    })
+    issues: str = field(default_factory=lambda: "\n".join([
+        issue(479, block(r"capturing the suite's output failed \(tee: timeout", "case test_runner_reaps")),
+        issue(500, "This issue mentions `flake-signature` in prose only."),
+    ]))
+    markers: dict[str, str] = field(default_factory=lambda: dict[str, str]())
+    failing: set[str] = field(default_factory=lambda: set[str]())
+    calls: list[list[str]] = field(default_factory=lambda: list[list[str]]())
+    posts: list[tuple[str, str]] = field(default_factory=lambda: list[tuple[str, str]]())
+
+    def __call__(self, name: str, args: Sequence[str]) -> proc.Completed:
+        self.calls.append(list(args))
+        joined = " ".join(args)
+        for part in self.failing:
+            if part in joined:
+                return proc.Completed(1, "", "HTTP 404: Not Found\n")
+        if "-X POST" in joined:
+            number = joined.split("issues/", 1)[1].split("/", 1)[0]
+            body = next(a for a in args if a.startswith("body="))[len("body="):]
+            self.posts.append((number, body))
+            return proc.Completed(0, f"HTTP/2.0 201 Created\r\n\r\nhttps://github.com/o/r/issues/{number}#issuecomment-9\n", "")
+        if "actions/workflows?per_page=100" in joined:
+            return proc.Completed(0, self.workflows + "\n", "")
+        if "/runs?branch=main&event=" in joined:
+            wid = joined.split("actions/workflows/", 1)[1].split("/", 1)[0]
+            event = joined.split("&event=", 1)[1].split("&", 1)[0]
+            row = self.runs.get((wid, event), "")
+            return proc.Completed(0, row + "\n" if row else "", "")
+        if "/jobs?filter=latest" in joined:
+            rid = joined.split("actions/runs/", 1)[1].split("/", 1)[0]
+            return proc.Completed(0, self.jobs.get(rid, "") + "\n", "")
+        if "/logs" in joined:
+            jid = joined.split("actions/jobs/", 1)[1].split("/", 1)[0]
+            return self.logs[jid]
+        if "issues?state=open" in joined:
+            return proc.Completed(0, self.issues + "\n", "")
+        if "/comments?per_page=100" in joined:
+            number = joined.split("issues/", 1)[1].split("/", 1)[0]
+            return proc.Completed(0, self.markers.get(number, ""), "")
+        raise AssertionError(f"no answer for gh {joined}")
+
+    def reads(self, part: str) -> int:
+        return sum(1 for call in self.calls if part in " ".join(call))
+
+
+def advisory(gh: Gh, *args: str) -> tuple[int, str, str]:
+    with tempfile.TemporaryDirectory() as state:
+        env = {k: v for k, v in os.environ.items() if k != "LUDICS_PR_BUDGET_DIR"}
+        env["SHIP_PR_STATE_DIR"] = state
+        with mock.patch.dict(os.environ, env, clear=True):
+            config = Config(repo="o/r", reviewer="r", round_threshold=None, round_gap=0, api_attempts=1, api_backoff=0)
+            session = GhSession(config, run=gh, sleep=lambda _s: None)
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                try:
+                    rc = advisoryreds.run(session, list(args))
+                except cli.Exit as exc:
+                    rc = exc.rc
+                    err.write(exc.message + "\n")
+            return rc, out.getvalue(), err.getvalue()
+
+
+class Register(unittest.TestCase):
+    def test_one_block_of_eres(self) -> None:
+        self.assertEqual(advisoryreds.parse_register(block("a+b", "c")), (["a+b", "c"], ""))
+
+    def test_several_blocks_and_crlf(self) -> None:
+        body = (block("one") + "\n" + block("two")).replace("\n", "\r\n")
+        self.assertEqual(advisoryreds.parse_register(body), (["one", "two"], ""))
+
+    def test_refusals(self) -> None:
+        for body, why in [
+            ("```flake-signature\nx\n", "is not closed"),
+            ("```flake-signature\n```\n", "holds no ERE"),
+            ("```flake-signature\nx\n\ny\n```\n", "is blank"),
+            ("  ```flake-signature\nx\n```\n", "is not the opener"),
+            ("````flake-signature\nx\n````\n", "is not the opener"),
+            ("~~~flake-signature\nx\n~~~\n", "is not the opener"),
+            ("```flake-signature extra\nx\n```\n", "is not the opener"),
+        ]:
+            with self.subTest(body=body):
+                patterns, reason = advisoryreds.parse_register(body)
+                self.assertEqual(patterns, [])
+                self.assertIn(why, reason)
+
+    def test_prose_registers_nothing(self) -> None:
+        self.assertEqual(advisoryreds.parse_register("see `flake-signature` blocks"), ([], advisoryreds.NO_BLOCK))
+
+    def test_eres_grep_refuses_or_that_match_everything(self) -> None:
+        self.assertIn("matches an empty line", advisoryreds.refuse_patterns(["fine", "x*"]))
+        self.assertIn("refuses", advisoryreds.refuse_patterns(["a{1"]))
+        self.assertEqual(advisoryreds.refuse_patterns(["tee: timeout", "^FAIL: case"]), "")
+
+
+class FailingLine(unittest.TestCase):
+    def test_first_line_opening_with_a_failure_word(self) -> None:
+        lines = advisoryreds.strip_log(WEEKLY_LOG)
+        self.assertEqual(advisoryreds.first_failing_line(lines), "FAIL: capturing the suite's output failed (tee: timeout)")
+        self.assertEqual(advisoryreds.first_failing_line(advisoryreds.strip_log(CANCELLED_LOG)),
+                         "##[error]The operation was canceled.")
+
+    def test_only_an_opening_word_counts(self) -> None:
+        for line in ["the FAIL: is quoted", "FAILURES were none", "ERRORS: 0", "nothing ok"]:
+            self.assertIsNone(advisoryreds.first_failing_line([line]), line)
+        for line in ["FAILED golden_x", "ERROR: test_x (m.C)", "not ok 3 - y", "FAIL"]:
+            self.assertEqual(advisoryreds.first_failing_line(["fine", line]), line)
+
+
+class Report(unittest.TestCase):
+    def test_red_jobs_named_matched_and_unmatched_dry_run(self) -> None:
+        gh = Gh()
+        rc, out, err = advisory(gh, "o/r", "main")
+        self.assertEqual(rc, 1, out + err)
+        # The schedule run is newer than the dispatch run, and only the red one's jobs are read.
+        self.assertIn("RED .github/workflows/macos-weekly.yml run 101 attempt 1 (schedule 2026-12-06T04:37:00Z)"
+                      " at 0123456789ab: job 'bash 3.2 suites, part 1 (macos)' failure", out)
+        self.assertIn("  first failing line: 'FAIL: capturing the suite'\"'\"'s output failed (tee: timeout)'", out)
+        self.assertIn("  SIGHTING #479 (", out)
+        self.assertIn(": to post (with --post)", out)
+        self.assertIn("job 'bash 3.2 suites, part 2 (macos)' cancelled", out)
+        self.assertIn("  first failing line: '##[error]The operation was canceled.'", out)
+        self.assertIn("  UNMATCHED: no registered flake signature matches", out)
+        self.assertIn("GREEN .github/workflows/windows-git-bash.yml run 201", out)
+        self.assertNotIn("part 3", out)
+        self.assertNotIn("#500", out)  # prose only: registers nothing, and is not a refusal
+        self.assertIn("advisory-reds: o/r main: runs=2 red=2 matched=1 unmatched=1 unread=0 failed-posts=0", out)
+        self.assertEqual(gh.posts, [])
+        self.assertEqual(gh.reads("/jobs?filter=latest"), 1)
+        # Only off-push events are asked for, on the branch, newest completed.
+        asked = [c for c in gh.calls if "/runs?branch=" in " ".join(c)]
+        self.assertEqual(len(asked), 6)
+        self.assertTrue(all("status=completed&per_page=1" in " ".join(c) for c in asked))
+        self.assertFalse(any("event=push" in " ".join(c) for c in gh.calls))
+
+    def test_one_log_read_per_red_job_however_many_signatures(self) -> None:
+        gh = Gh()
+        many = "\n".join(issue(600 + k, block(f"never matches {k}", f"nor this {k}")) for k in range(8))
+        gh.issues = gh.issues + "\n" + many
+        rc, _out, _err = advisory(gh, "o/r", "main")
+        self.assertEqual(rc, 1)
+        self.assertEqual(gh.reads("actions/jobs/1001/logs"), 1)
+        self.assertEqual(gh.reads("actions/jobs/1002/logs"), 1)
+        self.assertEqual(gh.reads("issues?state=open"), 1)
+
+    def test_post_comments_once_per_job_attempt(self) -> None:
+        gh = Gh()
+        rc, out, _err = advisory(gh, "o/r", "main", "--post")
+        self.assertEqual(rc, 1)
+        self.assertIn("  SIGHTING #479 (", out)
+        self.assertIn(" posted https://github.com/o/r/issues/479#issuecomment-9", out)
+        self.assertEqual(len(gh.posts), 1)
+        number, body = gh.posts[0]
+        self.assertEqual(number, "479")
+        self.assertTrue(body.startswith("<!-- flake-sighting run=101 attempt=1 job=1001 -->\n"))
+        self.assertIn("https://github.com/o/r/actions/runs/1/job/1001", body)
+        self.assertIn("    FAIL: capturing the suite's output failed (tee: timeout)", body)
+        self.assertIn("    FAIL: case test_runner_reaps (exit 1); the run goes on", body)
+        # The marker is on the issue now: the next call posts nothing.
+        gh.markers["479"] = "<!-- flake-sighting run=101 attempt=1 job=1001 -->\n"
+        rc, out, _err = advisory(gh, "o/r", "main", "--post")
+        self.assertEqual(rc, 1)
+        self.assertIn(": already posted", out)
+        self.assertEqual(len(gh.posts), 1)
+
+    def test_posted_text_mentions_no_one(self) -> None:
+        gh = Gh()
+        gh.logs["1001"] = proc.Completed(0, WEEKLY_LOG + "2026-12-06T04:40:05Z FAIL: @codex review ```x```\n", "")
+        gh.issues = issue(479, block("codex review"))
+        advisory(gh, "o/r", "main", "--post")
+        body = gh.posts[0][1]
+        self.assertNotIn("@codex", body)
+        self.assertIn("@⁠codex review", body)
+        self.assertIn("\n````text\n", body)  # a fence longer than the log's own backticks
+
+    def test_untrusted_or_malformed_issues_register_nothing(self) -> None:
+        gh = Gh()
+        gh.issues = "\n".join([
+            issue(479, block("tee: timeout"), who="NONE"),
+            issue(480, "```flake-signature\nx*\n```\n"),
+            issue(481, "```flake-signature\ncase test_runner_reaps\n"),
+        ])
+        rc, out, _err = advisory(gh, "o/r", "main")
+        self.assertEqual(rc, 1)
+        self.assertIn("SIGNATURE REFUSED #479: its author's association is NONE", out)
+        self.assertIn("SIGNATURE REFUSED #480: the ERE 'x*' matches an empty line", out)
+        self.assertIn("SIGNATURE REFUSED #481: the ```flake-signature block opened at line 1 is not closed", out)
+        self.assertNotIn("SIGHTING", out)
+        self.assertEqual(out.count("UNMATCHED"), 2)
+
+    def test_all_green_reads_no_jobs_logs_or_issues(self) -> None:
+        gh = Gh()
+        gh.runs[("11", "schedule")] = run_row(101, "success", "2026-12-06T04:37:00Z")
+        rc, out, _err = advisory(gh, "o/r", "main")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(gh.reads("/jobs?"), 0)
+        self.assertEqual(gh.reads("/logs"), 0)
+        self.assertEqual(gh.reads("issues"), 0)
+        self.assertIn("runs=2 red=0", out)
+
+    def test_a_red_run_with_no_red_job(self) -> None:
+        gh = Gh()
+        gh.runs[("11", "schedule")] = run_row(101, "startup_failure", "2026-12-06T04:37:00Z")
+        gh.jobs["101"] = ""
+        rc, out, _err = advisory(gh, "o/r", "main")
+        self.assertEqual(rc, 1)
+        self.assertIn("the run concluded startup_failure with no red job", out)
+        self.assertIn("UNMATCHED", out)
+
+    def test_failed_reads_are_unread_and_exit_3(self) -> None:
+        for part, line in [
+            ("actions/workflows?per_page", "UNREAD o/r's workflows"),
+            ("workflows/12/runs", "UNREAD .github/workflows/windows-git-bash.yml's runs on main"),
+            ("runs/101/jobs", "UNREAD run 101's jobs"),
+            ("issues?state=open", "UNREAD the signature register"),
+        ]:
+            with self.subTest(part=part):
+                gh = Gh()
+                gh.failing = {part}
+                rc, out, _err = advisory(gh, "o/r", "main")
+                self.assertEqual(rc, 3, out)
+                self.assertIn(line, out)
+
+    def test_an_unreadable_log_is_unmatched(self) -> None:
+        gh = Gh()
+        gh.failing = {"actions/jobs/1002/logs"}
+        rc, out, _err = advisory(gh, "o/r", "main")
+        self.assertEqual(rc, 1)
+        self.assertIn("first failing line: unknown, the job's log could not be read", out)
+        self.assertIn("UNMATCHED: no log was read to match", out)
+
+    def test_a_post_whose_comments_cannot_be_read_is_not_sent(self) -> None:
+        gh = Gh()
+        gh.failing = {"issues/479/comments?per_page"}
+        rc, out, _err = advisory(gh, "o/r", "main", "--post")
+        self.assertEqual(rc, 3)
+        self.assertIn("not posted: its comments could not be read", out)
+        self.assertEqual(gh.posts, [])
+
+    def test_usage(self) -> None:
+        for args in [(), ("o/r",), ("junk", "main"), ("o/r", "-x"), ("o/r", "main", "--post", "--post"),
+                     ("o/r", "main", "extra")]:
+            with self.subTest(args=args):
+                rc, _out, err = advisory(Gh(), *args)
+                self.assertEqual(rc, 2)
+                self.assertIn("advisory-reds", err)
+
+
+if __name__ == "__main__":
+    unittest.main()
