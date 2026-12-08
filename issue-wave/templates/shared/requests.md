@@ -38,7 +38,9 @@ repair instructions; an attention handoff is not authorization to run or retry t
 For a cross-box leg you may give `"runner":"<runner-executable> <runner-args>","clone":"<the box's checkout>"`
 in place of `"command"`. Give the executable and arguments as an array or one line of shell words.
 Use `"leg_options":["--reads-no-config"]` for a runner that reads no project configuration, or
-`"leg_options":["--cpu","--deadline","120"]` for a bounded CPU correctness leg. Assignment places
+`"leg_options":["--deadline","120"]` for a bounded correctness leg. Add `"--cpu"` only for a
+runner that holds no GPU: a full suite on a GPU box may hold one, and the project's runner then
+refuses the leg (lukstafi/ocannl-staging#2531). Assignment places
 those words before the leg's `--` and defaults to `--wait-window` for correctness.
 Keep `"checkout"` for the far-side worktree and `"clone"` for its Git checkout. Use a full
 `"command"` for shell syntax such as redirection or to pass a runner's own literal

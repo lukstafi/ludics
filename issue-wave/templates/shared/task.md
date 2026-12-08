@@ -21,6 +21,9 @@ says otherwise, with the evidence.
   preferably as a fail-closed allowlist. A PR that writes a multi-step or recovery procedure states
   its recovery/readiness boundary on its first push too. A finding past a stated boundary is
   rebutted on it or deferred, not fixed.
+- Where your task names findings whose record lists the tests that pin them (an audit table's
+  "Pinned by" column, say), run those tests by default, slow ones included: a reach tool's list
+  need not flag them, and the review checkpoint checks them (lukstafi/ocannl-staging#2543).
 - Evidence goes in the PR body, the issue's comments and the project's agent notes, never a report
   file the task did not ask for.
 
