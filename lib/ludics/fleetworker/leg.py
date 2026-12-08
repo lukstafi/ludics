@@ -92,7 +92,8 @@ is refused as it was at once before, and ``--wait 0`` still refuses at once. A m
 wait: a correctness leg holding the worktree may itself be waiting out that measurement's window
 (``--wait-window``), so the two would wait on each other to their bounds. A lock taken after waiting
 is RECHECKED before anything moves, since the caller read the registry before the wait:
-- the request's record is re-read (``fleet-worker.sh execution list`` on the box, under
+- the request's record is re-read (``fleet-worker.sh execution list`` on the box, through
+  ``fleet_worker`` so the caller's forwarded anchor settings name the registry, under
   FLEET_FETCH_TIMEOUT) and must still be dispatched (DISPATCHED) and bound to the commit it was
   (RECHECK_PY, ``registry.bound_commit``'s reading); a record suspended by a window, concluded, gone
   or rebound refuses the leg, which releases the worktree (it never waits out a window holding it);
@@ -1098,8 +1099,11 @@ if [ "$lrc" -eq 10 ]; then
     refuse "--worktree $wt was removed by farside-close while this leg waited for its lock; nothing ran: name a worktree of a wave still open"
   fi
   # Off the worktree lock's descriptor and the claims', as the fetch below is: a transport process
-  # the read leaves behind must not hold them.
-  listing=$( exec 9>&- 7<&- 6<&-; bounded "$fetch_timeout" "$fw" execution list ); xrc=$?
+  # the read leaves behind must not hold them. Through fleet_worker, as the wrapper is, so the read
+  # is of the registry that authorized the leg (the caller's anchor settings, forwarded), and with
+  # its stderr dropped, since `bounded` folds a command's stderr into the listing.
+  list_registry() { fleet_worker "$fw" execution list 2>/dev/null; }
+  listing=$( exec 9>&- 7<&- 6<&-; bounded "$fetch_timeout" list_registry ); xrc=$?
   [ "$xrc" -eq 0 ] || refuse "cannot re-read $request's record after waiting for the worktree (fleet-worker.sh execution list exit $xrc); nothing ran"
   why=$(printf '%s' "$listing" | "$SKILLS_REPO/scripts/py" -c "$RECHECK_PY" "$request" "$want"); crc=$?
   [ "$crc" -eq 0 ] || refuse "$request changed while this leg waited for the worktree: ${why:-RECHECK exit $crc}; nothing ran: relaunch the leg on the record as it stands"
