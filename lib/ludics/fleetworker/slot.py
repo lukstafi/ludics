@@ -75,8 +75,8 @@ brief:
 - THE OWN MEASUREMENT (#875): ``slot --own-checkout <dir>`` names the checkout a batch is its
   worker's from (a merge build passes its clone, prreview/mergebuild.py). The worker is the one the
   registry binds to that checkout: an outstanding STANDING record on this box whose ``checkout`` is
-  ``<dir>``, compared as THE CHECKOUT compares (execution.py: byte-equal once trailing separators
-  are dropped, no symlink resolved), names its ``wave`` and ``worker``. A measurement outstanding on
+  ``<dir>``, compared as THE CHECKOUT compares (execution.py's ``same_checkout``), names its ``wave``
+  and ``worker`` -- exactly one distinct pair, or the checkout proves no owner. A measurement outstanding on
   this box whose request names that same wave and worker is that worker's own, and concludes only
   once it reports its EXECUTION_RESULT, so a batch of its waiting for it waits for itself: the batch
   is refused, exit 5, the command never run, saying to conclude it first. It is asked at admission,
@@ -84,8 +84,10 @@ brief:
   slot (a window opened since, whose hold drains the box). The boundary, fail-closed toward today's
   wait: ownership is the registry's own wave-and-worker binding, never a revision or the
   measurement's checkout; no standing record at ``<dir>`` (another spelling, a merge run from
-  elsewhere, a worker with no standing reservation), a measurement naming another worker, or a read
-  that fails leaves the batch waiting exactly as without the flag.
+  elsewhere, a worker with no standing reservation), two workers' standing records at it, a
+  measurement naming another worker, or a read that fails leaves the batch waiting exactly as
+  without the flag. The free-slot wait's read gets what is left of ``--wait`` (the timed read), and
+  the deadline is checked before every slot acquisition, so the ask never stretches the wait.
 - THE GUARD (ludics-lite#317): a logind ``block`` inhibitor on sleep:idle, held by a HELPER beside
   the command (systemd-inhibit closes the descriptors of the process it runs, SIGTERMs it, and
   rewrites its exit status, so it must never wrap the batch), alive for as long as anything in the
@@ -330,7 +332,7 @@ from ludics.fleetworker import cotenants, graces, group, holders, idleleg, slotr
 # HOLDER_READ is re-exported for the tests; ``read_holder`` is called by its name here, so a test
 # patching ``slot.read_holder`` reaches the drain.
 from ludics.fleetworker.slotrecord import HOLDER_READ as HOLDER_READ, Holder, read_holder, record_holder
-from ludics.fleetworker.execution import field, jq_text, listing, open_hold, records_of, registry_source
+from ludics.fleetworker.execution import field, jq_text, listing, open_hold, records_of, registry_source, same_checkout
 from ludics.fleetworker.holdrecord import RunRecord
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.transport import substitution
@@ -1049,11 +1051,12 @@ def finite(value: object) -> bool:
 def take_slot(box: str, directory: str, cap: int, tokens: int, cpu: bool, wait: int, inhibitor: Guard | None,
               command: Sequence[str], bound: int | None, waiting: "WaitingRecord | None" = None,
               release: Callable[[], None] = lambda: None, reservation: "Reservation | None" = None,
-              owed: Callable[[], str | None] | None = None) -> NoReturn:
+              owed: Callable[[float], str | None] | None = None) -> NoReturn:
     """Wait up to ``wait`` seconds for a slot (a GPU token unless ``cpu``), then run the command in it;
     from the first pass that finds none free, under a WaitingRecord (``waiting``, when the window
     wait already keeps one). ``owed`` (THE OWN MEASUREMENT) is asked every ``OWN_POLL`` seconds of
-    that wait: a line it returns refuses the batch, exit ``OWN_STATUS``."""
+    that wait, given what is left of it: a line it returns refuses the batch, exit ``OWN_STATUS``;
+    the deadline is checked before every acquisition, so a late answer never starts the command."""
     # The candidate slots, in the order this batch tries them (THE GPU TOKENS).
     order: Sequence[int]
     if not tokens:
@@ -1069,7 +1072,34 @@ def take_slot(box: str, directory: str, cap: int, tokens: int, cpu: bool, wait: 
     announced = False
     mine: tuple[float, int] | None = None  # THE QUEUE: this batch's place, once it waits
     asked = time.monotonic()  # THE OWN MEASUREMENT: the admission read was the first ask
+    tried = False  # a pass has found no free slot: from then on the deadline comes before an acquisition
+    ahead: list[tuple[float, int, list[int]]] = []
+
+    def out_of_time(ahead: list[tuple[float, int, list[int]]]) -> NoReturn:
+        if waiting is not None:
+            waiting.done()
+        release()
+        # THE REFUSAL'S HOLDERS, and the waiters ahead that kept this batch from a free slot.
+        tail = f"; {holder_ages(directory, order)}"
+        if ahead:
+            tail += f"; {len(ahead)} waiting batch(es) ahead of this one in the slot queue"
+        if reservation is not None and reservation.mine:
+            cli.say(f"{SLOT_PREFIX} REFUSED {box}: slot {reservation.index} of {cap}, reserved by {reservation.holder},"
+                    f" busy after {wait}s{tail}")
+        elif reservation is not None and not (tokens and not cpu):
+            cli.say(f"{SLOT_PREFIX} REFUSED {box}: all {cap - 1} run-time correctness slots busy after {wait}s"
+                    f" (slot {reservation.index} of {cap} is reserved for the integration loop by {reservation.holder}){tail}")
+        elif tokens and not cpu:
+            cli.say(f"{SLOT_PREFIX} REFUSED {box}: all {tokens} GPU tokens (slots 1-{tokens} of {cap}) busy"
+                    f" after {wait}s; a batch that holds no GPU declares --cpu{tail}")
+        else:
+            cli.say(f"{SLOT_PREFIX} REFUSED {box}: all {cap} run-time correctness slots busy after {wait}s{tail}")
+        raise cli.Exit(1)
+
     while True:
+        if tried and time.monotonic() >= deadline:
+            out_of_time(ahead)
+        tried = True
         ahead = queued_ahead(directory, mine)
         deferred = held_back(directory, ahead)
         for index in order:
@@ -1102,34 +1132,16 @@ def take_slot(box: str, directory: str, cap: int, tokens: int, cpu: bool, wait: 
             os.environ["FLEET_SLOT_HELD"] = f"{box} {index} {cap} {'gpu' if not tokens or index <= tokens else 'cpu'}"
             run_command(SLOT_PREFIX, box, command, inhibitor, f"{box} {held}: {' '.join(command)}", bound,
                         on_start=counting)
-        if time.monotonic() >= deadline:
-            if waiting is not None:
-                waiting.done()
-            release()
-            # THE REFUSAL'S HOLDERS, and the waiters ahead that kept this batch from a free slot.
-            tail = f"; {holder_ages(directory, order)}"
-            if ahead:
-                tail += f"; {len(ahead)} waiting batch(es) ahead of this one in the slot queue"
-            if reservation is not None and reservation.mine:
-                cli.say(f"{SLOT_PREFIX} REFUSED {box}: slot {reservation.index} of {cap}, reserved by {reservation.holder},"
-                        f" busy after {wait}s{tail}")
-            elif reservation is not None and not (tokens and not cpu):
-                cli.say(f"{SLOT_PREFIX} REFUSED {box}: all {cap - 1} run-time correctness slots busy after {wait}s"
-                        f" (slot {reservation.index} of {cap} is reserved for the integration loop by {reservation.holder}){tail}")
-            elif tokens and not cpu:
-                cli.say(f"{SLOT_PREFIX} REFUSED {box}: all {tokens} GPU tokens (slots 1-{tokens} of {cap}) busy"
-                        f" after {wait}s; a batch that holds no GPU declares --cpu{tail}")
-            else:
-                cli.say(f"{SLOT_PREFIX} REFUSED {box}: all {cap} run-time correctness slots busy after {wait}s{tail}")
-            raise cli.Exit(1)
-        if owed is not None and time.monotonic() - asked >= OWN_POLL:
+        if owed is not None and time.monotonic() - asked >= OWN_POLL and (left := deadline - time.monotonic()) > 0:
             asked = time.monotonic()
-            if (line := owed()) is not None:
+            if (line := owed(left)) is not None:
                 if waiting is not None:
                     waiting.done()
                 release()
                 cli.say(line)
                 raise cli.Exit(OWN_STATUS)
+        if time.monotonic() >= deadline:
+            out_of_time(ahead)
         if not announced:
             errline(f"{SLOT_PREFIX} {box}: waiting up to {wait}s for an execution slot; "
                     f"{waiting_holders(directory, order)}")
@@ -1898,20 +1910,15 @@ def idle_leg_query(cfg: Config, box: str, parent: str) -> int:
     return 0
 
 
-def bare_checkout(path: str) -> str:
-    """THE CHECKOUT's spelling rule (execution.py, registry.py): trailing ``/`` or ``\\`` dropped, no
-    symlink resolved and no case folded."""
-    return path.rstrip("/\\") or path[:1]
-
-
 def own_measurement(records: list[dict[str, Any]], box: str, checkout: str) -> str | None:
     """THE OWN MEASUREMENT: the refusal line when a measurement outstanding on ``box`` is owed by the
     worker whose standing reservation the registry binds to ``checkout``, else None (the header)."""
     mine = {(field(r, "request", "wave"), field(r, "request", "worker")) for r in records
             if r.get("state") != "concluded" and field(r, "request", "standing") is True
             and field(r, "request", "execution_host") == box  # a checkout is a path on its own host
-            and isinstance(r.get("checkout"), str) and bare_checkout(r["checkout"]) == bare_checkout(checkout)}
-    mine = {owner for owner in mine if all(isinstance(part, str) and part for part in owner)}
+            and isinstance(r.get("checkout"), str) and same_checkout(r["checkout"], checkout)}
+    if len(mine) != 1 or not all(isinstance(part, str) and part for part in next(iter(mine))):
+        return None  # no owner, or two workers at one checkout (as idleleg.legs requires): proves none
     for record in measurement_records(records, box):
         owner = (field(record, "request", "wave"), field(record, "request", "worker"))
         if owner in mine:
@@ -2106,10 +2113,11 @@ def cmd_slot(cfg: Config, args: list[str]) -> int:
         os.makedirs(directory, exist_ok=True)
     except OSError:
         die(f"execution slot: cannot create the slot directory {directory}")
-    def owed_now() -> str | None:
+    def owed_now(budget: float) -> str | None:
         # THE OWN MEASUREMENT while queued for a free slot: a window of the worker's own whose hold
-        # drains the box would keep this batch waiting for itself. An unread registry says nothing.
-        read = read_registry(cfg, box)
+        # drains the box would keep this batch waiting for itself. The read gets what is left of the
+        # wait (the timed read); an unread registry, a late one included, says nothing.
+        read = read_registry(cfg, box, timeout=budget)
         return None if isinstance(read, Unread) else own_measurement(read, box, own)
 
     take_slot(box, directory, cap, tokens, cpu, parsed.wait, inhibitor_path(cfg), command, parsed.deadline, waiting,

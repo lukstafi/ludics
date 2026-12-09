@@ -1353,6 +1353,8 @@ class OwnMeasurement(unittest.TestCase):
         self.assertIn("OWN MEASUREMENT m-1 is owed by w1 of wv, the worker whose standing reservation is checkout /wt/a",
                       slot.own_measurement([mine, owed("m-1")], "testbox", "/wt/a") or "")
         self.assertIsNotNone(slot.own_measurement([mine, owed("m-1")], "testbox", "/wt/a/"), "a trailing separator")
+        self.assertIsNotNone(slot.own_measurement([mine, standing("s1b", "/wt/a/"), owed("m-1")], "testbox", "/wt/a"),
+                             "two standing records of one worker at one checkout are one owner")
         self.assertIsNotNone(slot.own_measurement([standing("s1", "/wt/a", state="suspended"), owed("m-1")], "testbox", "/wt/a"),
                              "a window suspends its worker's standing record: still the binding")
         for records, checkout, why in (
@@ -1361,6 +1363,8 @@ class OwnMeasurement(unittest.TestCase):
                 ([mine, owed("m-1")], "/wt/b", "no standing record at this checkout"),
                 ([standing("s1", "/wt/a", box="other"), owed("m-1")], "/wt/a",
                  "the same path on another host is another checkout (round 2's Codex finding)"),
+                ([mine, standing("s2", "/wt/a", worker="w2"), owed("m-1")], "/wt/a",
+                 "two workers' standing records at one checkout prove no owner (round 3)"),
                 ([standing("s1", "/wt/a", state="concluded"), owed("m-1")], "/wt/a", "a concluded standing record"),
                 ([standing("s1", "/wt/a", worker=""), owed("m-1", worker="")], "/wt/a", "no worker recorded"),
                 ([mine, owed("m-1", box="other")], "/wt/a", "a measurement on another box"),
@@ -1417,6 +1421,43 @@ class OwnMeasurement(unittest.TestCase):
                               await_measurements=mock.Mock(return_value=1))
         self.assertEqual(rc, 1, "without the flag the wait is today's")
 
+    def deadline_case(self, late_and_freed: bool) -> tuple[cli.Exit, list[float], mock.Mock]:
+        """take_slot with --wait 16 on a fake clock, the slot held: the ask at 15 s gets the 1 s left,
+        and its answer comes after the deadline (missing, or late with the slot freed meanwhile)."""
+        clock = [1000.0]
+        descriptor = os.open(os.path.join(self.dir, "slot.1"), os.O_CREAT | os.O_RDWR, 0o644)
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        budgets: list[float] = []
+
+        def sleep(seconds: float) -> None:
+            clock[0] += seconds
+
+        def ask(budget: float) -> str | None:
+            budgets.append(budget)
+            clock[0] += budget if not late_and_freed else budget + 9  # no answer in the budget; or a late one
+            if late_and_freed:
+                os.close(descriptor)  # the holder releases the slot meanwhile
+            return None
+
+        ran = mock.Mock(side_effect=AssertionError("the command started past the wait's deadline"))
+        try:
+            with mock.patch.object(slot.time, "monotonic", lambda: clock[0]), mock.patch.object(slot.time, "sleep", sleep), \
+                    mock.patch.object(slot, "run_command", ran), contextlib.redirect_stdout(io.StringIO()), \
+                    contextlib.redirect_stderr(io.StringIO()), self.assertRaises(cli.Exit) as caught:
+                slot.take_slot("testbox", self.dir, 1, 0, True, 16, None, ["make"], None, owed=ask)
+        finally:
+            if not late_and_freed:
+                os.close(descriptor)
+        return caught.exception, budgets, ran
+
+    def test_the_free_slot_asks_budget_is_what_is_left_and_the_deadline_comes_first(self) -> None:
+        for late_and_freed in (False, True):
+            with self.subTest(late_and_freed=late_and_freed):
+                refused, budgets, ran = self.deadline_case(late_and_freed)
+                self.assertEqual(refused.rc, 1, "refused at the deadline, as a busy box is")
+                self.assertEqual(budgets, [1.0], "one ask, given the 1 s left of the 16 s wait")
+                ran.assert_not_called()
+
     def test_a_window_of_its_own_that_opens_while_it_waits_for_a_free_slot_refuses_it(self) -> None:
         # The admission read found the box free; every slot is held (a drain); the next ask finds it.
         descriptor = os.open(os.path.join(self.dir, "slot.1"), os.O_CREAT | os.O_RDWR, 0o644)
@@ -1424,7 +1465,7 @@ class OwnMeasurement(unittest.TestCase):
         fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
         asked: list[int] = []
 
-        def owed_now() -> str | None:
+        def owed_now(_budget: float) -> str | None:
             asked.append(1)
             return None if len(asked) < 2 else "EXECUTION SLOT REFUSED testbox: OWN MEASUREMENT m-1 (fixture)"
 
@@ -1435,7 +1476,14 @@ class OwnMeasurement(unittest.TestCase):
         self.assertEqual(caught.exception.rc, slot.OWN_STATUS)
         self.assertEqual(len(asked), 2)
         self.assertIn("OWN MEASUREMENT m-1", out.getvalue())
-        # cmd_slot hands take_slot the ask only with the flag.
+        # cmd_slot hands take_slot the ask only with the flag, and the ask reads with the budget it is given.
+        read = mock.Mock(return_value=[standing("s1", "/wt/a")])
+        take = mock.Mock(side_effect=cli.Exit(0))
+        with self.assertRaises(cli.Exit):
+            self.run_slot(["--own-checkout", "/wt/a", "--", "make"], read, take_slot=take)
+        with mock.patch.object(slot, "read_registry", read):
+            self.assertIsNone(take.call_args.kwargs["owed"](7.5))
+        self.assertEqual(read.call_args.kwargs.get("timeout"), 7.5)
         take = mock.Mock(side_effect=cli.Exit(0))
         for flags, given in ((["--own-checkout", "/wt/a"], True), ([], False)):
             with self.subTest(flags=flags), self.assertRaises(cli.Exit):

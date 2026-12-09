@@ -7153,7 +7153,16 @@ expect "...and leaves the box's correctness slot free for an ordinary reservatio
 expect "...which does fill it: the next ordinary reservation is refused" 1 "correctness slots 1/1 on testbox" -- "${FWS[@]}" execution run "$(slotreq slot-ordinary-2 correctness)"
 expect "...while another standing record is still admitted" 0 '"standing": true' -- "${FWS[@]}" execution run "$(slotreq slot-iterate-2 correctness true)"
 expect "a batch still takes a run-time slot beside them" 0 "slot 1 of 1" -- "${FWS[@]}" execution slot --wait 0 -- echo beside-standing
-fixture_done slot-iterate; fixture_done slot-iterate-2; fixture_done slot-ordinary
+# THE OWN MEASUREMENT (#875): slot-iterate and slot-iterate-2 both stand at /wt/fixture, so the checkout
+# proves no owner: a batch from it waits for slot-iterate's window as before, never told it is its own.
+fixture_done slot-ordinary
+jq '.worker = "slot-iterate"' "$(slotreq slot-amb measurement)" > "$TMP/slot-amb.json"
+setup_step "could not open the window (setup)" "${FWS[@]}" execution window --no-gap testbox "$TMP/slot-amb.json"
+expect "a checkout two standing workers share proves no owner: its batch waits as before" 1 "measurement slot-amb still holds testbox after 1s (--wait-window)" -- \
+  env FLEET_SLOT_WINDOW_POLL=1 "${FWS[@]}" execution slot --wait-window=1 --own-checkout /wt/fixture -- echo amb-ran
+grep -q "OWN MEASUREMENT" <<<"$out" && ko "an ambiguous checkout was told the window is its own: $out" || ok "...never told the window is its own"
+fixture_done slot-amb
+fixture_done slot-iterate; fixture_done slot-iterate-2
 # The cap is the BOX's, so the slot files must not hang off ISSUE_WAVE_STATE, which is each
 # coordinator's own directory: two workers on one host under different coordinators would each
 # take slot 1 and the cap would bound nothing (PR #166 review, round 1).
