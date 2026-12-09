@@ -1421,9 +1421,11 @@ class OwnMeasurement(unittest.TestCase):
                               await_measurements=mock.Mock(return_value=1))
         self.assertEqual(rc, 1, "without the flag the wait is today's")
 
-    def deadline_case(self, late_and_freed: bool) -> tuple[cli.Exit, list[float], mock.Mock]:
-        """take_slot with --wait 16 on a fake clock, the slot held: the ask at 15 s gets the 1 s left,
-        and its answer comes after the deadline (missing, or late with the slot freed meanwhile)."""
+    def deadline_case(self, answer: str) -> tuple[cli.Exit, list[float], mock.Mock]:
+        """take_slot with --wait 16 on a fake clock, the slot held: the ask at 15 s gets the 1 s left.
+        ``answer``: ``missing`` (no answer in it), ``late`` (one 9 s past it, the slot freed meanwhile) or
+        ``near`` (one within it, the slot freed, and the wait's one-second pause crossing the deadline)."""
+        late_and_freed = answer != "missing"
         clock = [1000.0]
         descriptor = os.open(os.path.join(self.dir, "slot.1"), os.O_CREAT | os.O_RDWR, 0o644)
         fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -1434,7 +1436,7 @@ class OwnMeasurement(unittest.TestCase):
 
         def ask(budget: float) -> str | None:
             budgets.append(budget)
-            clock[0] += budget if not late_and_freed else budget + 9  # no answer in the budget; or a late one
+            clock[0] += {"missing": budget, "late": budget + 9, "near": budget / 2}[answer]
             if late_and_freed:
                 os.close(descriptor)  # the holder releases the slot meanwhile
             return None
@@ -1451,9 +1453,9 @@ class OwnMeasurement(unittest.TestCase):
         return caught.exception, budgets, ran
 
     def test_the_free_slot_asks_budget_is_what_is_left_and_the_deadline_comes_first(self) -> None:
-        for late_and_freed in (False, True):
-            with self.subTest(late_and_freed=late_and_freed):
-                refused, budgets, ran = self.deadline_case(late_and_freed)
+        for answer in ("missing", "late", "near"):
+            with self.subTest(answer=answer):
+                refused, budgets, ran = self.deadline_case(answer)
                 self.assertEqual(refused.rc, 1, "refused at the deadline, as a busy box is")
                 self.assertEqual(budgets, [1.0], "one ask, given the 1 s left of the 16 s wait")
                 ran.assert_not_called()
