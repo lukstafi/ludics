@@ -45,11 +45,12 @@ array of launches, each the argument list one ``launch`` takes (``["<box>", "<na
 and checked before anything is asked of a box or the anchor: its box word, the base read's own
 usage checks (``--target-repo``, the base branch), and RECOGNISED FORMS (closed), a fail-closed
 allowlist: a worker name is ``[A-Za-z0-9._-]`` (``valid_name``) and no two are equal
-ASCII-lowercased; a ``--status`` or ``--result-file`` is written into an existing directory, its
-supplied basename ``[A-Za-z0-9._-]`` and no symbolic link (anything else refuses), and no output
-equals another ASCII-lowercased within its directory's identity, or is the same existing file
-(dev, inode) as another output or as any input (the batch file, a brief, a payload)
-(``output_keys``, ``file_identity``). BOUNDARY, what is read once for the batch and
+ASCII-lowercased; a ``--status`` or ``--result-file`` has no ``..``, is written into an existing
+directory, resolved once and given to its writers so resolved, its supplied basename
+``[A-Za-z0-9._-]`` and no symbolic link (anything else refuses), and no output equals another
+ASCII-lowercased within its directory's identity, or is the same existing file (dev, inode) as
+another output or as any input (the batch file, a brief, a payload) (``resolve_output``,
+``file_identity``). BOUNDARY, what is read once for the batch and
 what stays each launch's:
   - once: the first lease-and-halt read; the preflight per box (by fleet name), probe mode, probe
     CLI args and ``--no-cross`` (``preflight_key``); the fetch per box, checkout and ``--base``;
@@ -649,30 +650,36 @@ def file_identity(path: str) -> set[tuple[Any, ...]]:
     return {("file", st.st_dev, st.st_ino)}
 
 
-def output_keys(path: str) -> set[tuple[Any, ...]]:
-    """What a batch's ``--status`` or ``--result-file`` names, compared fail-closed (THE BATCH's
-    RECOGNISED FORMS), every check before anything is asked of a box or the anchor: its directory
-    must already exist (a launch's own staging could otherwise create it under another spelling),
-    and is compared by its identity (dev, inode), reached as the writers reach it (the path as
-    given, a ``..`` after a symbolic link traversed, never collapsed); its basename, as supplied and never resolved,
-    must be ``[A-Za-z0-9._-]+`` (not ``.`` or ``..``) and is compared ASCII-lowercased (a fresh
-    ``W.json`` and ``w.json`` are one file on a case-insensitive volume; on a case-sensitive one
-    the refusal is merely conservative); and a final component that is a symbolic link refuses
-    (the status writer replaces the link itself, not what it points at). An existing file adds
-    its identity, so a hard link to another output or an input is the same file."""
-    # Split as given, never normalized: ``link/../x`` is traversed through the link, as the writers do.
+def resolve_output(path: str) -> tuple[str, set[tuple[Any, ...]]]:
+    """A batch's ``--status`` or ``--result-file`` resolved once, and what it names, compared
+    fail-closed (THE BATCH's RECOGNISED FORMS), every check before anything is asked of a box or the
+    anchor. Returns ``(destination, keys)``; the destination is what every writer of that file is
+    given, so the check and the write name one place.
+      - No ``..`` component in the path as supplied (a writer that collapses it lexically and a
+        filesystem that traverses it through a link would name two places).
+      - Its directory must already exist (a launch's own staging could otherwise create it under
+        another spelling). It is resolved once (``realpath``) and compared by identity (dev, inode).
+      - Its basename, as supplied, must be ``[A-Za-z0-9._-]+`` (not ``.``), compared
+        ASCII-lowercased (a fresh ``W.json`` and ``w.json`` are one file on a case-insensitive
+        volume; on a case-sensitive one the refusal is merely conservative).
+      - A destination that is a symbolic link refuses (the status writer replaces the link itself).
+      - An existing file adds its identity, so a hard link to another output or an input is the
+        same file."""
+    if ".." in path.split(os.sep):
+        die(f"launch: --batch takes no '..' in a --status or --result-file path: {shlex.quote(path)}")
     parent, base = os.path.split(path)
-    parent = parent or "."
-    if not OUTPUT_NAME.fullmatch(base) or base in (".", ".."):
+    if not OUTPUT_NAME.fullmatch(base) or base == ".":
         die(f"launch: --batch takes --status and --result-file names of [A-Za-z0-9._-] only, not {shlex.quote(base)}")
+    directory = os.path.realpath(parent or ".")
     try:
-        where = os.stat(parent)
+        where = os.stat(directory)
     except OSError:
         where = None
     if where is None or not stat.S_ISDIR(where.st_mode):
-        die(f"launch: --batch writes --status and --result-file only into an existing directory, not {shlex.quote(parent)}")
+        die(f"launch: --batch writes --status and --result-file only into an existing directory, not {shlex.quote(parent or '.')}")
+    destination = os.path.join(directory, base)
     try:
-        st = os.lstat(path)
+        st = os.lstat(destination)
     except OSError:
         st = None
     if st is not None and stat.S_ISLNK(st.st_mode):
@@ -680,7 +687,7 @@ def output_keys(path: str) -> set[tuple[Any, ...]]:
     keys: set[tuple[Any, ...]] = {("name", ("dir", where.st_dev, where.st_ino), base.lower())}
     if st is not None:
         keys.add(("file", st.st_dev, st.st_ino))
-    return keys
+    return destination, keys
 
 
 def batch_exit(rcs: list[int], outcomes: list[str]) -> int:
@@ -713,7 +720,15 @@ def cmd_launch_batch(cfg: Config, args: list[str]) -> int:
     if len({spec.gate_key for spec in specs}) != 1:
         die("launch: --batch reads one base gate for all its launches, so they share --target-repo, --base-branch"
             " (or the branch --base names)")
-    own = [output_keys(p) for spec in specs for p in (spec.status_file, spec.result_file) if p]
+    own: list[set[tuple[Any, ...]]] = []
+    for spec in specs:
+        # Each output resolved once; that destination is the one every writer of it is given.
+        if spec.status_file:
+            spec.status_file, keys = resolve_output(spec.status_file)
+            own.append(keys)
+        if spec.result_file:
+            spec.result_file, keys = resolve_output(spec.result_file)
+            own.append(keys)
     # The inputs exist (each was read), so an output naming one resolves to its identity.
     read_only = file_identity(path).union(*(file_identity(p) for spec in specs for p in (spec.brief, spec.standing) if p))
     if any(a & b for i, a in enumerate(own) for b in own[i + 1 :]) or any(keys & read_only for keys in own):

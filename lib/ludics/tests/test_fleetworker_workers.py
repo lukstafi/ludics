@@ -598,6 +598,17 @@ class LaunchBatch(unittest.TestCase):
         self.assertEqual(self.events, ["fetch"], "nothing of any launch started")
         self.assertEqual([self.outcome(n) for n in ("w1", "w2")], [(1, "pre-start")] * 2)
 
+    def test_a_refused_batch_writes_each_status_at_its_resolved_destination(self) -> None:
+        """An output under a symbolically linked directory (link -> b/c) is resolved once, and the
+        status writer is given that destination: the refused batch's pre-start record is in b/c."""
+        through_link = [*self.spec("w1")[:-2], "--status", os.path.join(self.dirlink, "w1.json")]
+        rc, out, _, _, base_check, _ = self.launch(["--batch", self.batch(through_link, self.spec("w2"))], admit, preflight_rc=1)
+        self.assertEqual((rc, base_check.call_count), (1, 0))
+        self.assertIn("LAUNCH BATCH REFUSED", out)
+        with open(os.path.join(self.dir, "b", "c", "w1.json"), encoding="utf-8") as f:
+            self.assertEqual(json.load(f), {"exit": 1, "host": "box", "worker": "w1", "outcome": "pre-start"})
+        self.assertEqual(self.outcome("w2"), (1, "pre-start"))
+
     def test_a_refused_preflight_or_two_bases_refuse_the_batch_before_the_gate(self) -> None:
         rc, out, _, _, base_check, _ = self.launch(["--batch", self.batch(self.spec("w1"), self.spec("w2"))],
                                                    admit, preflight_rc=1)
@@ -648,13 +659,13 @@ class LaunchBatch(unittest.TestCase):
             self.assertEqual(caught.exception.rc, 2)
             self.assertIn("names of [A-Za-z0-9._-] only", str(caught.exception))
             self.assertEqual((self.events, self.contacts), ([], []))
-        # A directory is reached as the writers reach it: link/.. is b (link -> b/c), never the
-        # lexical parent of link, so link/../out.json and b/out.json are one file.
+        # No '..' in an output path: a writer collapsing it lexically and the filesystem traversing it
+        # through a link (link -> b/c) would name two places.
         with self.assertRaises(cli.Exit) as caught:
-            self.launch(["--batch", self.batch(self.spec("w1", "--result-file", os.path.join(self.dir, "b", "out.json")),
+            self.launch(["--batch", self.batch(self.spec("w1"),
                                                self.spec("w2", "--result-file", os.path.join(self.dirlink, "..", "out.json")))],
                         admit)
-        self.assertIn("its own --status and --result-file", str(caught.exception))
+        self.assertIn("no '..' in a --status or --result-file path", str(caught.exception))
         self.assertEqual((self.events, self.contacts), ([], []))
         for content in ("", "{}", "[]", '[["local"], "w"]', "[[1]]", '[["local", "w\\u0000"]]'):
             Path(os.path.join(self.dir, "batch.json")).write_text(content, encoding="utf-8")
