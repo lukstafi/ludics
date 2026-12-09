@@ -40,9 +40,9 @@ runner's own ``##[error]Process completed with exit code <n>.``, the last output
 (not blank, not a ``##[`` runner line) is reported too, labelled ``last output before the step's
 exit``, when it is another line: where a step printed none of the words (``pr-review-api-contract.sh``,
 ``base``'s red report), that is the script's own last word. Both are pointers to the job, whose URL
-the report carries; a producer's own diagnostic shape (the contract's ``MOVED <belief>``, ``base``'s
-verdict line) is not recognized: past this boundary, a producer that wants its line named prints
-it through a ``::error::`` annotation. A line that only contains one of the words is not read; a
+the report carries; a producer's own diagnostic shape is not recognized: a producer that wants its
+line named prints it through a ``::error::`` annotation, as ``pr-review-api-contract.sh`` does
+for each MOVED belief and ``base-watch-reusable.yml`` for a red verdict. A line that only contains one of the words is not read; a
 log with none says so.
 
 THE SIGNATURE REGISTER, a fail-closed allowlist. An OPEN issue (not a pull request) of the

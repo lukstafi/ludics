@@ -220,6 +220,21 @@ class FailingLine(unittest.TestCase):
         # The same line is named once.
         self.assertEqual(advisoryreds.failing_lines(["FAIL: x", self.EXIT]), [(self.FIRST, "FAIL: x")])
 
+    def test_the_producers_annotations_name_their_failure(self) -> None:
+        # pr-review-api-contract.sh and base-watch-reusable.yml print their failure as ::error::
+        # on a runner (#920), which the log carries as ##[error]: the reader names it first.
+        contract = "\n".join(["ok    a belief that holds", "MOVED the runs list carries head_sha",
+                              "      filter: .x", "##[error]MOVED the runs list carries head_sha",
+                              "pr-review-api-contract.sh: 1 belief(s) the fixtures encode no longer hold on o/r — see MOVED above",
+                              self.EXIT])
+        self.assertEqual(advisoryreds.failing_lines(advisoryreds.strip_log(contract))[0],
+                         (self.FIRST, "##[error]MOVED the runs list carries head_sha"))
+        base = "\n".join(["!!! o/r main is RED — 2 workflow(s) failed on the tip you are about to branch from",
+                          "##[error]o/r main is RED — 2 workflow(s) failed on the tip you are about to branch from",
+                          "!!! spend the session bisecting someone else's break.", self.EXIT])
+        self.assertEqual(advisoryreds.failing_lines(advisoryreds.strip_log(base))[0],
+                         (self.FIRST, "##[error]o/r main is RED — 2 workflow(s) failed on the tip you are about to branch from"))
+
     def test_only_an_opening_word_counts(self) -> None:
         for line in ["the FAIL: is quoted", "FAILURES were none", "ERRORS: 0", "nothing ok"]:
             self.assertEqual(advisoryreds.failing_lines([line]), [], line)
