@@ -9,7 +9,7 @@
 # file's size on #1479's base. `scripts/check-prompts.sh --ceilings` prints this file with every
 # line at its file's size today; write it to another file and move that over this one.
 974 after-merge/SKILL.md
-13449 issue-wave/SKILL.md
+13462 issue-wave/SKILL.md
 14435 ship-pr/SKILL.md
 730 wait-and-proceed/SKILL.md
 2751 routines/daily-issue-planning/SKILL.md
@@ -23,7 +23,7 @@
 419 issue-wave/references/cli-codex.md
 5200 issue-wave/references/coordinator-kit.md
 10706 issue-wave/references/executions.md
-3428 issue-wave/references/integration-loop.md
+3502 issue-wave/references/integration-loop.md
 466 issue-wave/references/linux-boxes.md
 767 issue-wave/references/native-antigravity.md
 4078 issue-wave/references/native-claude.md

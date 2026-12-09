@@ -271,6 +271,14 @@ pin() {
     MOVED=$((MOVED + 1))
     printf 'MOVED %s\n      filter: %s\n      read:   %s\n' "$belief" "$filter" \
       "$(jq -c . <<<"$json" 2>/dev/null | cut -c1-400)"
+    # On a GitHub runner the moved belief is an error annotation too, so a reader of the job's
+    # log (`pr-review.sh advisory-reds`, #920) names it rather than the runner's generic exit;
+    # % and line breaks escaped as a workflow command's data requires.
+    if [ -n "${GITHUB_ACTIONS:-}" ]; then
+      local data="${belief//'%'/%25}"
+      data="${data//$'\r'/%0D}"
+      printf '::error::MOVED %s\n' "${data//$'\n'/%0A}"
+    fi
   fi
 }
 

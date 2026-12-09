@@ -166,7 +166,7 @@ from ludics.prreview.budget import budget_dir, pause, sleep_for_poll
 from ludics.prreview.clock import clock_from_env
 from ludics.prreview.checkruns import conclusion_class, newest_first_lines
 from ludics.prreview.core import (
-    GhFailed, GhOk, GhRefusedOwn, GhSession, GhUnanswered, api_rejection, die, fail, parse_ref, pr_arg, warn,
+    GhFailed, GhOk, GhRefusedOwn, GhResult, GhSession, GhUnanswered, api_rejection, die, fail, parse_ref, pr_arg, warn,
 )
 from ludics.prreview.knobs import INTMAX, checks_timing, is_digits
 from ludics.prreview.runners import cancel_advice, cancel_args, gh_text, rerun_args
@@ -549,15 +549,7 @@ def recovery_read(session: GhSession, args: list[str]) -> int:
         job = next((j for j in jobs if str(j.get("id")) == jid), None)
         if job is None or job.get("status") != "completed" or conclusion_class(str(job.get("conclusion"))) != "red":
             fail(1, f"rerun: job {jid} is not a completed failed job of run {rid}")
-        read = ["api", f"repos/{repo}/actions/jobs/{jid}/logs"]
-        try:
-            log = session.retry("read", [*read, ESCAPES_FLAG])
-        except GhRefusedOwn:
-            # A gh before 2.101 knows no such flag, and withholds no log either (core.py's
-            # _ESCAPE_REFUSAL); its refusal sent nothing, so the plain read is the one call.
-            if session.err_line() != f"unknown flag: {ESCAPES_FLAG}":
-                raise
-            log = session.retry("read", read)
+        log = read_job_log(session, repo, jid)
         if not isinstance(log, GhOk):
             _unread(session, f"job {jid}'s log")
         lines = int(extra[1]) if len(extra) > 1 else 80
@@ -571,6 +563,19 @@ def recovery_read(session: GhSession, args: list[str]) -> int:
             cli.say(f"job {job.get('id')} {shlex.quote(str(job.get('name')))} "
                     f"{job.get('status')}/{job.get('conclusion')}")
     return 0
+
+
+def read_job_log(session: GhSession, repo: str, jid: str) -> GhResult:
+    """One budgeted read of a job's full log, escapes kept (THE JOB LOG); advisoryreds.py's too."""
+    read = ["api", f"repos/{repo}/actions/jobs/{jid}/logs"]
+    try:
+        return session.retry("read", [*read, ESCAPES_FLAG])
+    except GhRefusedOwn:
+        # A gh before 2.101 knows no such flag, and withholds no log either (core.py's
+        # _ESCAPE_REFUSAL); its refusal sent nothing, so the plain read is the one call.
+        if session.err_line() != f"unknown flag: {ESCAPES_FLAG}":
+            raise
+        return session.retry("read", read)
 
 
 def sanitize_log(text: str) -> str:

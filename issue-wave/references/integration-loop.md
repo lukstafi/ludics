@@ -38,6 +38,12 @@ said in SKILL.md's *Base gate*. Two pushes racing into a workflow's concurrency 
 tip with only a `cancelled` run; `base --wait` reads that as no verdict, never green, and names
 the `rerun tip` that puts the tip back in line.
 
+**The advisory reds beside the verdict.** `base` reads push runs only. With each verdict, run
+`pr-review.sh advisory-reds <owner/repo> <branch> --post` as a long run, green verdict or red,
+and carry each `RED` line with the indented lines under it into the loop's report: a red matching
+an open flake issue's signature is posted there as a sighting, an `UNMATCHED` one gets an owner,
+and an `UNREAD` (exit 3) is read again. These gate nothing.
+
 ### The cc loop owns a slot of a pinned home box and yields only to measurement
 
 Give the cc loop's entry in the wave file `"reserve_slot": true` (with `"cpu": true`), its `box` the

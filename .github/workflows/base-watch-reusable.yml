@@ -92,6 +92,14 @@ jobs:
           rc=$?
           set -e
           cat "$out"
+          # A red verdict is an error annotation too, the report's own RED line, so a reader of
+          # this job's log (`pr-review.sh advisory-reds`, #920) names it rather than the runner's
+          # generic exit. Unattended runs only: a pull request's red base exits 0 below.
+          if [ "$rc" = 1 ] && [ "$GITHUB_EVENT_NAME" != pull_request ]; then
+            red=$(grep -m1 '^!!! .* is RED — ' "$out")
+            red=${red#'!!! '}
+            [ -z "$red" ] || printf '::error::%s\n' "${red//'%'/%25}"
+          fi
           echo "rc=$rc" >>"$GITHUB_OUTPUT"
           # A random delimiter, because the value is the script's own output: a fixed one appearing
           # in a workflow name would let a report line close the heredoc and write further outputs.

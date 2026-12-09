@@ -118,5 +118,56 @@ class Reporters(unittest.TestCase):
                 self.assertTrue(rejected, f"{name}: empty-exit mutation escaped")
 
 
+def read_step(text):
+    """base-watch-reusable's read step (id: base): its one literal run block, fail closed."""
+    steps = re.findall(r"^        id: base\n(?:        (?!run:).*\n)*        run: \|\n((?:          .*\n|\n)+)", text, re.M)
+    assert len(steps) == 1, "expected exactly one literal run block for the read step"
+    return "\n".join(line[10:] for line in steps[0].splitlines()) + "\n"
+
+
+RED_REPORT = """!!! fixture/repository main is RED — 2 workflow(s) failed on the tip you are about to branch from
+  skill scripts  red at 0123abcd
+!!! Branching off a red base makes every later 'is this my change?' question expensive.
+!!! spend the session bisecting someone else's break.
+"""
+
+
+def run_read(shell, rc, event):
+    """The read step's shell over a stand-in pr-review.sh printing RED_REPORT and exiting rc."""
+    with tempfile.TemporaryDirectory(prefix="read-probe-") as tmp:
+        root = Path(tmp)
+        script = root / "ship-pr" / "scripts" / "pr-review.sh"
+        script.parent.mkdir(parents=True)
+        script.write_text(f"#!/bin/sh\ncat <<'EOF'\n{RED_REPORT}EOF\nexit {rc}\n")
+        script.chmod(0o755)
+        env = dict(os.environ, RUNNER_TEMP=tmp, GITHUB_OUTPUT=str(root / "out"), GITHUB_EVENT_NAME=event,
+                   GITHUB_REPOSITORY="fixture/repository", BRANCH="main", GH_TOKEN="fixture-only")
+        done = subprocess.run(["bash", "-e", "-c", shell], env=env, cwd=tmp, capture_output=True,
+                              text=True, timeout=10)
+        return done.returncode, [line for line in done.stdout.splitlines() if line.startswith("::error::")]
+
+
+class ReadAnnotation(unittest.TestCase):
+    """#920: an unattended red read names its RED line as an error annotation, the report's own."""
+
+    def test_a_red_read_is_annotated_with_the_report_s_red_line(self):
+        shell = read_step((ROOT / ".github/workflows/base-watch-reusable.yml").read_text())
+        for event in ("schedule", "workflow_run", "workflow_dispatch"):
+            with self.subTest(event=event):
+                rc, errors = run_read(shell, 1, event)
+                self.assertEqual(rc, 1)
+                self.assertEqual(errors, ["::error::fixture/repository main is RED — 2 workflow(s) failed"
+                                          " on the tip you are about to branch from"])
+        # A green read, and a pull request's red (which exits 0), carry no annotation.
+        self.assertEqual(run_read(shell, 0, "schedule"), (0, []))
+        self.assertEqual(run_read(shell, 1, "pull_request"), (0, []))
+
+    def test_the_annotation_is_the_report_s_line_not_a_rederived_one(self):
+        shell = read_step((ROOT / ".github/workflows/base-watch-reusable.yml").read_text())
+        changed = shell.replace("grep -m1 '^!!! .* is RED — ' \"$out\"", "echo 'some red'")
+        self.assertNotEqual(changed, shell)
+        self.assertNotEqual(run_read(changed, 1, "schedule")[1], run_read(shell, 1, "schedule")[1])
+
+
 if __name__ == "__main__":
     unittest.main()

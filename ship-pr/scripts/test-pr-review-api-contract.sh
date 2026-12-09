@@ -358,7 +358,7 @@ run_contract() { # [VAR=value...]: extra environment for this run
   CONTRACT_RC=0
   (
     unexport_functions
-    exec env -u GITHUB_RUN_ID -u CONTRACT_OWN_HEAD -u CONTRACT_BASE -u GITHUB_REPOSITORY -u GITHUB_EVENT_NAME \
+    exec env -u GITHUB_ACTIONS -u GITHUB_RUN_ID -u CONTRACT_OWN_HEAD -u CONTRACT_BASE -u GITHUB_REPOSITORY -u GITHUB_EVENT_NAME \
       -u CONTRACT_SUMMARY_SAMPLE -u CONTRACT_TEST_SOURCE_ONLY -u CONTRACT_FIXTURE_FAIL -u CONTRACT_FIXTURE_RANGE_IGNORED \
       -u CONTRACT_FIXTURE_FAIL_LINE -u CONTRACT_FIXTURE_FAIL_STDOUT \
       PATH="$BIN:$PATH" TMPDIR="$tmp" REVIEWER="$REVIEWER" \
@@ -398,7 +398,7 @@ sourced() { # <script> [VAR=value...]
   SOURCED_RC=0
   SOURCED_OUT=$(
     unexport_functions
-    exec env -u CONTRACT_FIXTURE_FAIL -u CONTRACT_FIXTURE_RANGE_IGNORED -u CONTRACT_FIXTURE_FAIL_LINE -u CONTRACT_FIXTURE_FAIL_STDOUT PATH="$BIN:$PATH" TMPDIR="$tmp" CONTRACT_TEST_SOURCE_ONLY=1 \
+    exec env -u GITHUB_ACTIONS -u CONTRACT_FIXTURE_FAIL -u CONTRACT_FIXTURE_RANGE_IGNORED -u CONTRACT_FIXTURE_FAIL_LINE -u CONTRACT_FIXTURE_FAIL_STDOUT PATH="$BIN:$PATH" TMPDIR="$tmp" CONTRACT_TEST_SOURCE_ONLY=1 \
       CONTRACT_FIXTURE_REPO="$REPO" CONTRACT_FIXTURE_THREADS_QUERY="$GATE_THREADS_QUERY" \
       CONTRACT_FIXTURE_RANGE="$GATE_LOG_RANGE" CONTRACT_FIXTURE_WITHHELD="$GATE_WITHHELD" \
       CONTRACT_FIXTURE_WORLD="$WORLD" CONTRACT_FIXTURE_CALLS="$TEST_ROOT/calls" \
@@ -453,6 +453,19 @@ test_pin_and_skip_count_and_report() {
   assert_contains "$SOURCED_OUT" "MOVED a filter that yields false on no input" "a pin on empty input should be a MOVED"
   assert_contains "$SOURCED_OUT" "skip  unpinned — no anchor" "a skip should print its reason"
   assert_contains "$SOURCED_OUT" "claims=5 moved=3 skipped=1" "pin and skip should count what they printed"
+  assert_not_contains "$SOURCED_OUT" "::error::" "off a GitHub runner a MOVED should print no annotation"
+}
+
+# On a GitHub runner each MOVED is also an error annotation naming the belief, so a reader of the
+# job's log (pr-review.sh advisory-reds, #920) names it, not the runner's generic exit.
+test_pin_annotates_a_moved_belief_on_a_runner() {
+  sourced '
+    pin "holds" ".a == 1" "{\"a\":1}"
+    pin "moved at 100% of rows" ".a == 1" "{\"a\":2}"' GITHUB_ACTIONS=true
+  assert_eq "$SOURCED_RC" 0 "the pin probes should run ($SOURCED_ERR)"
+  assert_contains "$SOURCED_OUT" $'MOVED moved at 100% of rows\n      filter: .a == 1\n      read:   {"a":2}\n::error::MOVED moved at 100%25 of rows' \
+    "a MOVED on a runner should be followed by its annotation, % escaped"
+  assert_eq "$(grep -c '^::error::' <<<"$SOURCED_OUT")" 1 "a pin that holds should print no annotation"
 }
 
 test_is_list_and_the_read_guards() {
@@ -1160,6 +1173,7 @@ tests=(
   test_sourcing_stops_before_the_first_read
   test_pages_joins_every_page_and_nulls_a_moved_wrapper
   test_pin_and_skip_count_and_report
+  test_pin_annotates_a_moved_belief_on_a_runner
   test_is_list_and_the_read_guards
   test_api_sorts_a_failed_read_by_its_status
   test_the_instant_def_answers_as_the_gate_s_instant

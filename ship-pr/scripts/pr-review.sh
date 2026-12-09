@@ -210,6 +210,14 @@
 #                                          # the same for the branch tip's runs, a run of the tip
 #                                          # only, never a cancel: what `base` names for a tip
 #                                          # left with only a cancelled run (#1489)
+#   pr-review.sh advisory-reds <owner/name> <branch> [--post]
+#                                          # the red jobs of the branch's newest schedule and
+#                                          # workflow_dispatch run of each workflow (runs `base`
+#                                          # never reads), each with its first failing line,
+#                                          # matched against the ```flake-signature EREs open
+#                                          # issues register; --post comments a sighting on the
+#                                          # issue, once per job attempt. Exit 1 on a red, 3 on a
+#                                          # failed read or post (see prreview/advisoryreds.py)
 #   pr-review.sh merge <pr> [--override "<why this red is unrelated>"] [--wait]
 #                           [--rerun-failed-once] [--allow-no-verdict] [--require-green]
 #                           [--over-checkpoint "<why>"] [-C <clone>]
@@ -709,6 +717,7 @@ cmd_status() { py_forward call status "$@"; }
 cmd_rounds() { py_forward call rounds "$@"; }
 cmd_checks() { py_forward call checks "$@"; }
 cmd_rerun() { py_forward call rerun "$@"; }
+cmd_advisory_reds() { py_forward call advisory-reds "$@"; }
 cmd_merge() { py_forward call merge "$@"; }
 cmd_merge_build() { py_forward call merge-build "$@"; }
 cmd_lease_preflight() { py_forward call lease-preflight "$@"; }
@@ -860,7 +869,7 @@ main() {
   --repo=*) REPO="${1#--repo=}" && REPO_FLAG=1 && shift ;;
   esac
   case "${1:-}" in
-  poll | watch | status | rounds | checks | rerun | merge | merge-build | lease-preflight | base | reply | resolve | comment | body | retry | local-review)
+  poll | watch | status | rounds | checks | rerun | advisory-reds | merge | merge-build | lease-preflight | base | reply | resolve | comment | body | retry | local-review)
     py_usage "$@"
     py_forward exec "$@"
     ;;
