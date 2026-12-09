@@ -160,6 +160,11 @@ no deadline for the whole command. The slot names each measurement it waits for 
 coordinator, worker and issue) the moment it finds it: the wrapper's two streams are this
 process's stderr, not captured, so those lines reach the caller as said, not after the wait.
 The build's deadline and status file decide the verdict, as below.
+The slot also takes ``--own-checkout <the clone>`` (#875; fleetworker/slot.py's THE OWN
+MEASUREMENT): a measurement on this box that the registry binds to the worker whose standing
+reservation is this clone concludes only once that worker reports its EXECUTION_RESULT, so the slot
+refuses the build (exit 5, nothing run) rather than wait for itself, and merge ends with exit 4,
+saying to conclude it first. Any other measurement is waited for as before.
 
 THE CONFIG NOTE (ludics-lite#730). The config is the DEFAULT BRANCH's copy, so a PR that adds or
 changes it is never judged by its own copy (#738 added the file and printed no merge-build line at
@@ -475,6 +480,7 @@ SLOT_WAIT = 1800  # seconds a slot is waited for, and the least a measurement ho
 FETCH_TIMEOUT = 600
 GIT_TIMEOUT = 300
 PROBE_TIMEOUT = 60
+OWN_STATUS = 5  # `execution slot --own-checkout`'s refusal, the command never run (fleetworker/slot.py)
 SHOWN_HEAD = 100  # a long build log is shown as its first and last lines
 SHOWN_TAIL = 100
 SHOWN_BYTES = 64 * 1024  # at most this much is read from each end of a long log
@@ -1316,6 +1322,7 @@ class _Subject:
     repo: str
     prior_override_base: str | None = None
     disjoint_from: str | None = None
+    clone: str = ""  # the clone the build borrows from, once found (THE WINDOW WAIT's --own-checkout)
 
 
 def _build(
@@ -1374,6 +1381,7 @@ def _build_in_scratch(
             if root is None:
                 fail(2, f"{stop}: {where} is not inside a git checkout.")
             remote = ""
+        subject = replace(subject, clone=root)
         shallow = _git([*quiet, "rev-parse", "--is-shallow-repository"], root)
         if shallow.stdout.strip() != "false":
             fail(
@@ -1888,8 +1896,9 @@ def _run(
         # THE WINDOW WAIT: its bound read now, after the setup, from what is left of the ceiling.
         window = window_bound(ceiling)
         where_run = f"in a run-time slot (a measurement on this box waited for up to {window}s)"
+        own = ["--own-checkout", subject.clone] if subject.clone else []
         wrapped = ["bash", runner, "execution", "slot", "--cpu", "--wait", str(SLOT_WAIT),
-                   f"--wait-window={window}", "--deadline", str(config.timeout), "--", *wrapped]
+                   f"--wait-window={window}", *own, "--deadline", str(config.timeout), "--", *wrapped]
         bound += SLOT_WAIT + window + 120
     else:
         where_run = "bare (this box has no run-time slots)"
@@ -1913,6 +1922,15 @@ def _run(
     timed_out = done.rc == 124
     rc_text = _status_text(status)
     ran_for = _ran_for(status, rc_text != "")
+    if runner and subject.clone and ran_for is None and done.rc == OWN_STATUS:
+        # THE WINDOW WAIT: the slot refused, its line above, because the measurement holding the box
+        # is this clone's worker's own; the command never ran, so there is nothing to record.
+        fail(
+            4,
+            f"{subject.stop}: the measurement holding this box is your own (the slot's OWN MEASUREMENT line",
+            "above), and the merge build would wait for it while it waits for you: conclude your",
+            "EXECUTION_RESULT first (report the run's result line and end the turn), then re-run merge.",
+        )
     earlier = buildhistory.read(subject.repo, config.command)
     outcome: buildhistory.Recorded
     if ran_for is None:

@@ -1405,6 +1405,42 @@ exec "$@"
 """
 
 
+class OwnMeasurement(Repo):
+    """THE WINDOW WAIT's own-measurement refusal (#875): the slot gets ``--own-checkout <the clone>``,
+    and its exit 5 (nothing run) ends the merge with exit 4, "conclude your EXECUTION_RESULT first"."""
+
+    def runner(self, refusal: int) -> str:
+        """A fake fleet-worker.sh slot: records its words, then refuses with ``refusal`` (nothing run)."""
+        d = shlex.quote(self.dir)
+        path = Path(self.dir) / "fake-own.sh"
+        path.write_text(
+            f'printf "%s\\n" "$@" > {d}/argv\n'
+            'echo "EXECUTION SLOT REFUSED box: OWN MEASUREMENT m-1 is owed by w1 of wv (fixture)"\n'
+            f"exit {refusal}\n"
+        )
+        return str(path)
+
+    def test_the_slot_refusing_the_clones_own_measurement_ends_merge_conclude_first(self) -> None:
+        head, _ = self.sides("keep", "seam() { :; }")
+        with mock.patch.object(mergebuild, "_slot_runner", return_value=self.runner(mergebuild.OWN_STATUS)):
+            rc, out = self.build(head, "true")
+        self.assertEqual(rc, 4, out)  # the slot's own line is forwarded to the caller's stderr, uncaptured here
+        self.assertIn("NOT merging owner/repo#7: the measurement holding this box is your own", out)
+        self.assertIn("conclude your", out)
+        argv = Path(self.dir, "argv").read_text().split("\n")
+        self.assertEqual(argv[argv.index("--own-checkout") + 1], self.clone)
+        self.assertLess(argv.index("--own-checkout"), argv.index("--"))
+
+    def test_any_other_refusal_is_the_no_verdict_it_was(self) -> None:
+        head, _ = self.sides("keep", "seam() { :; }")
+        with mock.patch.object(mergebuild, "_slot_runner", return_value=self.runner(1)):
+            rc, out = self.build(head, "true")
+        self.assertEqual(rc, 3, out)
+        self.assertIn("could not run (the wrapper exited 1 before the command did", out)
+        self.assertNotIn("is your own", out)
+        self.assertNotIn("conclude your", out)
+
+
 class Forwarded(Repo):
     """The slot's lines reach the caller while it waits, not after (#764)."""
 

@@ -7853,6 +7853,18 @@ expect "concluding the measurement restores the standing reservation" 0 "EXECUTI
   "${FWS[@]}" execution conclude "$(jq -n '{request_id:"win-measure", verdict:"not-launched", log:"/dev/null", evidence:"fixture: nothing ran"}' > "$TMP/win-done.json"; printf '%s' "$TMP/win-done.json")"
 expect "...and a batch is admitted again" 0 "slot 1 of 1 held for: echo after-window" -- "${FWS[@]}" execution slot --wait 0 -- echo after-window
 fixture_done win-iterate
+# THE OWN MEASUREMENT (#875): a window owed by the worker whose standing reservation is the batch's
+# --own-checkout refuses it at once (exit 5), never waited for; one from another checkout waits as before.
+setup_step "could not take the standing reservation (setup)" "${FWS[@]}" execution run "$(slotreq own-iterate correctness true)"
+jq '.worker = "own-iterate"' "$(slotreq own-measure measurement)" > "$TMP/own-measure.json"
+setup_step "could not open the window (setup)" "${FWS[@]}" execution window --no-gap testbox "$TMP/own-measure.json"
+expect "a batch whose worker owes the window is refused at once, saying to conclude it first" 5 "OWN MEASUREMENT own-measure is owed by own-iterate of w, .*conclude your EXECUTION_RESULT first" -- \
+  "${FWS[@]}" execution slot --wait-window=60 --own-checkout /wt/fixture -- echo own-ran
+grep -q "^own-ran$" <<<"$out" && ko "the owed batch ran: $out" || ok "...running nothing"
+expect "...while one from another checkout waits for it as before" 1 "measurement own-measure still holds testbox after 1s (--wait-window)" -- \
+  env FLEET_SLOT_WINDOW_POLL=1 "${FWS[@]}" execution slot --wait-window=1 --own-checkout /wt/other -- echo other-ran
+fixture_done own-measure
+fixture_done own-iterate
 # THE WINDOW WAIT (ludics-lite#557): `slot --wait-window` waits out a measurement on this box rather
 # than refusing, then queues for a slot as --wait says; a measurement on another box never blocks
 # it. `execution list --host` selects one box's records, an alias selecting its roster entry's.
