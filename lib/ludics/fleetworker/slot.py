@@ -74,14 +74,14 @@ brief:
   queued here. The wait's line points at it in one fixed sentence; no lookup runs in the wait.
 - THE OWN MEASUREMENT (#875): ``slot --own-checkout <dir>`` names the checkout a batch is its
   worker's from (a merge build passes its clone, prreview/mergebuild.py). The worker is the one the
-  registry binds to that checkout: an outstanding STANDING record whose ``checkout`` is ``<dir>``,
-  compared as THE CHECKOUT compares (execution.py: byte-equal once trailing separators are dropped,
-  no symlink resolved), names its ``wave`` and ``worker``. A measurement outstanding on this box
-  whose request names that same wave and worker is that worker's own, and concludes only once it
-  reports its EXECUTION_RESULT, so a batch of its waiting for it waits for itself: the batch is
-  refused, exit 5, the command never run, saying to conclude it first. It is asked at admission, on
-  every read of a ``--wait-window`` wait, and every ``OWN_POLL`` seconds of a wait for a free slot
-  (a window opened since, whose hold drains the box). The boundary, fail-closed toward today's
+  registry binds to that checkout: an outstanding STANDING record on this box whose ``checkout`` is
+  ``<dir>``, compared as THE CHECKOUT compares (execution.py: byte-equal once trailing separators
+  are dropped, no symlink resolved), names its ``wave`` and ``worker``. A measurement outstanding on
+  this box whose request names that same wave and worker is that worker's own, and concludes only
+  once it reports its EXECUTION_RESULT, so a batch of its waiting for it waits for itself: the batch
+  is refused, exit 5, the command never run, saying to conclude it first. It is asked at admission,
+  on every read of a ``--wait-window`` wait, and every ``OWN_POLL`` seconds of a wait for a free
+  slot (a window opened since, whose hold drains the box). The boundary, fail-closed toward today's
   wait: ownership is the registry's own wave-and-worker binding, never a revision or the
   measurement's checkout; no standing record at ``<dir>`` (another spelling, a merge run from
   elsewhere, a worker with no standing reservation), a measurement naming another worker, or a read
@@ -1909,6 +1909,7 @@ def own_measurement(records: list[dict[str, Any]], box: str, checkout: str) -> s
     worker whose standing reservation the registry binds to ``checkout``, else None (the header)."""
     mine = {(field(r, "request", "wave"), field(r, "request", "worker")) for r in records
             if r.get("state") != "concluded" and field(r, "request", "standing") is True
+            and field(r, "request", "execution_host") == box  # a checkout is a path on its own host
             and isinstance(r.get("checkout"), str) and bare_checkout(r["checkout"]) == bare_checkout(checkout)}
     mine = {owner for owner in mine if all(isinstance(part, str) and part for part in owner)}
     for record in measurement_records(records, box):

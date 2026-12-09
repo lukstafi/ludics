@@ -1322,10 +1322,11 @@ class ReservedSlot(unittest.TestCase):
         self.assertEqual(take.call_args.args[-1], slot.Reservation(4, "w-cc-slot-testbox-1", False))
 
 
-def standing(identity: str, checkout: str, worker: str = "w1", wave: str = "wv", state: str = "launching") -> dict[str, Any]:
+def standing(identity: str, checkout: str, worker: str = "w1", wave: str = "wv", state: str = "launching",
+             box: str = "testbox") -> dict[str, Any]:
     """A worker's standing record: the registry's binding of its wave and worker to its checkout."""
     return {"request_id": identity, "state": state, "checkout": checkout,
-            "request": {"execution_host": "testbox", "kind": "correctness", "standing": True, "wave": wave,
+            "request": {"execution_host": box, "kind": "correctness", "standing": True, "wave": wave,
                         "worker": worker}}
 
 
@@ -1358,6 +1359,8 @@ class OwnMeasurement(unittest.TestCase):
                 ([mine, owed("m-1", worker="w2")], "/wt/a", "another worker's, whatever it measures"),
                 ([mine, owed("m-1", wave="other")], "/wt/a", "the same worker name in another wave"),
                 ([mine, owed("m-1")], "/wt/b", "no standing record at this checkout"),
+                ([standing("s1", "/wt/a", box="other"), owed("m-1")], "/wt/a",
+                 "the same path on another host is another checkout (round 2's Codex finding)"),
                 ([standing("s1", "/wt/a", state="concluded"), owed("m-1")], "/wt/a", "a concluded standing record"),
                 ([standing("s1", "/wt/a", worker=""), owed("m-1", worker="")], "/wt/a", "no worker recorded"),
                 ([mine, owed("m-1", box="other")], "/wt/a", "a measurement on another box"),
