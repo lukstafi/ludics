@@ -502,6 +502,9 @@ class LaunchBatch(unittest.TestCase):
         os.makedirs(os.path.join(self.dir, "b", "c"))
         self.dirlink = os.path.join(self.dir, "link")  # link/.. is b, as the filesystem traverses it
         os.symlink(os.path.join(self.dir, "b", "c"), self.dirlink)
+        os.makedirs(os.path.join(self.dir, "reports"))
+        self.stale = os.path.join(self.dir, "latest")
+        os.symlink(os.path.join(self.dir, "gone-worktree", "..", "reports"), self.stale)
         self.events: list[str] = []
         self.contacts: list[str] = []  # the anchor and the preflight, asked
 
@@ -640,6 +643,9 @@ class LaunchBatch(unittest.TestCase):
             # final symbolic link the status writer would replace rather than follow.
             ([*self.spec("w2"), "--result-file", os.path.join(self.dir, "INCOMING", "w2.json")], "only into an existing directory"),
             ([*self.spec("w2")[:-2], "--status", self.symlink], "no symbolic link"),
+            # A stale worktree link (latest -> <removed worktree>/../reports): realpath would skip the
+            # missing component and land in reports; the supplied spelling does not stat.
+            ([*self.spec("w2")[:-2], "--status", os.path.join(self.stale, "w2.json")], "only into an existing directory"),
             ([*self.spec("w2"), "--result-file", self.status("w1")], "its own --status and --result-file"),
             ([*self.spec("w2"), "--result-file", os.path.join(self.dir, "batch.json")], "the batch file"),
         )

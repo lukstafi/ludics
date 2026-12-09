@@ -657,8 +657,9 @@ def resolve_output(path: str) -> tuple[str, set[tuple[Any, ...]]]:
     given, so the check and the write name one place.
       - No ``..`` component in the path as supplied (a writer that collapses it lexically and a
         filesystem that traverses it through a link would name two places).
-      - Its directory must already exist (a launch's own staging could otherwise create it under
-        another spelling). It is resolved once (``realpath``) and compared by identity (dev, inode).
+      - Its directory, as supplied, must stat as an existing directory (a launch's own staging could
+        otherwise create it under another spelling; a dangling link or a link loop refuses), and is
+        compared by that identity (dev, inode); only then is it resolved once (``realpath``).
       - Its basename, as supplied, must be ``[A-Za-z0-9._-]+`` (not ``.``), compared
         ASCII-lowercased (a fresh ``W.json`` and ``w.json`` are one file on a case-insensitive
         volume; on a case-sensitive one the refusal is merely conservative).
@@ -670,14 +671,15 @@ def resolve_output(path: str) -> tuple[str, set[tuple[Any, ...]]]:
     parent, base = os.path.split(path)
     if not OUTPUT_NAME.fullmatch(base) or base == ".":
         die(f"launch: --batch takes --status and --result-file names of [A-Za-z0-9._-] only, not {shlex.quote(base)}")
-    directory = os.path.realpath(parent or ".")
+    # The supplied spelling is traversed first, as the kernel traverses it (a dangling link, a link
+    # loop refuse); only then is the destination resolved, once, for both writers.
     try:
-        where = os.stat(directory)
+        where = os.stat(parent or ".")
     except OSError:
         where = None
     if where is None or not stat.S_ISDIR(where.st_mode):
         die(f"launch: --batch writes --status and --result-file only into an existing directory, not {shlex.quote(parent or '.')}")
-    destination = os.path.join(directory, base)
+    destination = os.path.join(os.path.realpath(parent or "."), base)
     try:
         st = os.lstat(destination)
     except OSError:
