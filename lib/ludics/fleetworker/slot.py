@@ -87,7 +87,8 @@ brief:
   elsewhere, a worker with no standing reservation), two workers' standing records at it, a
   measurement naming another worker, or a read that fails leaves the batch waiting exactly as
   without the flag. The free-slot wait's read gets what is left of ``--wait`` (the timed read), and
-  the deadline is checked before every slot acquisition, so the ask never stretches the wait.
+  such a wait checks its deadline before every slot acquisition, so the ask never stretches it; a
+  wait without the flag keeps its last flock attempt, as before.
 - THE GUARD (ludics-lite#317): a logind ``block`` inhibitor on sleep:idle, held by a HELPER beside
   the command (systemd-inhibit closes the descriptors of the process it runs, SIGTERMs it, and
   rewrites its exit status, so it must never wrap the batch), alive for as long as anything in the
@@ -1072,7 +1073,7 @@ def take_slot(box: str, directory: str, cap: int, tokens: int, cpu: bool, wait: 
     announced = False
     mine: tuple[float, int] | None = None  # THE QUEUE: this batch's place, once it waits
     asked = time.monotonic()  # THE OWN MEASUREMENT: the admission read was the first ask
-    tried = False  # a pass has found no free slot: from then on the deadline comes before an acquisition
+    tried = False  # an ownership-aware wait (``owed``) past its first pass: the deadline comes before an acquisition
     ahead: list[tuple[float, int, list[int]]] = []
 
     def out_of_time(ahead: list[tuple[float, int, list[int]]]) -> NoReturn:
@@ -1097,7 +1098,8 @@ def take_slot(box: str, directory: str, cap: int, tokens: int, cpu: bool, wait: 
         raise cli.Exit(1)
 
     while True:
-        if tried and time.monotonic() >= deadline:
+        if owed is not None and tried and time.monotonic() >= deadline:
+            # Only beside THE OWN MEASUREMENT's ask: an ordinary wait keeps its last flock attempt.
             out_of_time(ahead)
         tried = True
         ahead = queued_ahead(directory, mine)

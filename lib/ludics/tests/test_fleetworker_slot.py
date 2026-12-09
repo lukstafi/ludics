@@ -1460,6 +1460,32 @@ class OwnMeasurement(unittest.TestCase):
                 self.assertEqual(budgets, [1.0], "one ask, given the 1 s left of the 16 s wait")
                 ran.assert_not_called()
 
+    def test_a_wait_without_the_flag_keeps_its_last_flock_attempt(self) -> None:
+        # Round 4: the pre-acquisition cutoff is the ownership-aware wait's alone. A slot freed during
+        # the pause that crosses an ordinary --wait's deadline is still taken by the attempt after it.
+        clock = [1000.0]
+        descriptor = os.open(os.path.join(self.dir, "slot.1"), os.O_CREAT | os.O_RDWR, 0o644)
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        freed: list[int] = []
+
+        def sleep(seconds: float) -> None:
+            clock[0] += seconds
+            if not freed:
+                os.close(descriptor)  # the holder ends during the pause
+                freed.append(1)
+
+        ran = mock.Mock(side_effect=cli.Exit(0))
+        try:
+            with mock.patch.object(slot.time, "monotonic", lambda: clock[0]), mock.patch.object(slot.time, "sleep", sleep), \
+                    mock.patch.object(slot, "run_command", ran), contextlib.redirect_stdout(io.StringIO()), \
+                    contextlib.redirect_stderr(io.StringIO()), self.assertRaises(cli.Exit) as caught:
+                slot.take_slot("testbox", self.dir, 1, 0, True, 1, None, ["make"], None)
+        finally:
+            if not freed:
+                os.close(descriptor)
+        self.assertEqual(caught.exception.rc, 0, "the command ran in the freed slot")
+        ran.assert_called_once()
+
     def test_a_window_of_its_own_that_opens_while_it_waits_for_a_free_slot_refuses_it(self) -> None:
         # The admission read found the box free; every slot is held (a drain); the next ask finds it.
         descriptor = os.open(os.path.join(self.dir, "slot.1"), os.O_CREAT | os.O_RDWR, 0o644)
