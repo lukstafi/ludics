@@ -236,10 +236,10 @@ and a release through five PRs on 2026-09-15 with no stranded worker.
    ([executions.md](executions.md#reserve-launch-observe-conclude)): under `bg-run.sh spawn <parent> -- fleet-worker.sh execution hold --request <request_id> --record <new dir> -- <command>`, the
    OS-level sleep guard alone, inside which a runner's own `execution slot` runs instead of
    being refused. The hold first drains the box's running batches and keeps its slots until
-   the command's tree ends. The worker blocks on either kind to completion within the turn with `bg-run.sh wait <dir>`, and ends that turn with one fixed line,
-   so the coordinator concludes without grepping run ids out of prose. Its `run` is the project
-   runner's own record when the assigned command is that runner, read once `rc=` prints (OCANNL:
-   `tools/test-run.sh paths run last`), else the hold's `--record` directory:
+   the command's tree ends. The worker blocks on either kind within the turn with `bg-run.sh wait <dir>`, and ends that turn with one fixed line,
+   whose `run` is the receipt produced: the project runner's own record when the assigned command is that runner
+   (OCANNL: `tools/test-run.sh paths run last`, read once `rc=` prints), the hold's `--record`
+   directory when the hold ran, else `<dir>` (a direct shell leg, a refusal before launch):
 
    ```
    EXECUTION_RESULT {"request_id":"<id>","run":"<absolute run directory>","exit":0,"observed_sha":"<full 40-hex SHA that ran (git rev-parse HEAD)>"}

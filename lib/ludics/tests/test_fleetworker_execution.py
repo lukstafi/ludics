@@ -788,7 +788,8 @@ class FromRunForms(unittest.TestCase):
         (run_record(held="1", runner="none", outcome="exited 0"), "/r/outcome holds 'exited 0', not how"),
         (run_record(held="1", runner="none", outcome="signal 035"), "/r/outcome holds 'signal 035', not how"),
         (run_record(held="1", runner="none", outcome="exited", hrequest="-x"), "/r/request holds '-x', not a request id"),
-        (run_record(held="1", runner="none", outcome="exited", hrequest="!"), "/r/request cannot be read"),
+        (run_record(held="1", runner="none", outcome="exited", hrequest="!"), "/r/request is absent or cannot be read"),
+        (run_record(held="1", runner="none", outcome="exited", hrequest=""), "/r/request holds '', not a request id"),
     )
 
     def test_both_forms_refuse_a_record_with_no_verdict_or_a_malformed_one(self) -> None:
@@ -845,11 +846,11 @@ class HoldRecordForms(unittest.TestCase):
 
     @staticmethod
     def held(**over: str) -> dict[str, str]:
-        return run_record(**{"held": "1", "runner": "none", "outcome": "exited", **over})
+        return run_record(**{"held": "1", "runner": "none", "outcome": "exited", "hrequest": "-", **over})
 
     def conclude(self, request: str = "req", **over: str) -> execution.Conclusion:
         cfg = load_config("/nonexistent/issue-wave/scripts/fleet-worker.sh", {}, host="testbox")
-        text = run_text(**{"held": "1", "runner": "none", "outcome": "exited", **over}) + "\n"
+        text = run_text(**{"held": "1", "runner": "none", "outcome": "exited", "hrequest": "-", **over}) + "\n"
         with mock.patch.object(execution, "run_on", return_value=execution.Done(0, text)):
             return execution.conclude_from_run(cfg, "/runs/h-1", request, "testbox", self.SHA, "")
 
@@ -881,7 +882,10 @@ class HoldRecordForms(unittest.TestCase):
         assert isinstance(done, Refusal), done
         self.assertIn("/runs/h-1/request records the hold's request req-a, not req-b", done.text)
         self.assertIsInstance(self.conclude(request="req-a", hrequest="req-a"), Payload)
-        self.assertIsInstance(self.conclude(request="req-b"), Payload)  # a bare hold's names none
+        self.assertIsInstance(self.conclude(request="req-b"), Payload)  # a bare hold's binding is "-"
+        unread = self.conclude(request="req-b", hrequest="!")  # absent or unreadable: never unbound
+        assert isinstance(unread, Refusal), unread
+        self.assertIn("/runs/h-1/request is absent or cannot be read", unread.text)
         refused = execution.held_request_refusal(self.held(hrequest="req-a"), "/r", "req-b")
         assert refused is not None
         self.assertIn("this run is evidence for req-a", refused.text)

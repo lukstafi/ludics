@@ -89,7 +89,8 @@ You will be resumed with one of:
   The coordinator must include that in the assigned harness; wrapping alone does not override
   nested failure sentinels. An assigned plain harness or benchmark runs as `fleet-worker.sh
   execution hold --record <new dir> -- <command>` inside its slot (a measurement: its hold's own
-  `--record`); name that directory as `run`, whose verdict is the command's own, never a sentinel.
+  `--record`); name that directory as `run` when the hold ran (else the bg-run one), whose verdict
+  is the command's own, never a sentinel.
   Alternatively, when the assigned command itself is the project's test runner, name the record
   returned by `tools/test-run.sh paths run last`. `run` below is that record's absolute directory,
   never the `runs/` parent, a plain log directory or a nested run with a different verdict.

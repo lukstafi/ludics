@@ -54,7 +54,8 @@ class Claim(Scratch):
         os.mkdir(empty)
         for directory in (os.path.join(self.tmp, "fresh"), empty):
             RunRecord.claim(directory, "EXECUTION HOLD box")
-            self.assertEqual(sorted(os.listdir(directory)), ["held", "pid"])  # a bare hold names no request
+            self.assertEqual(sorted(os.listdir(directory)), ["held", "pid", "request"])
+            self.assertEqual(self.read(directory, "request"), "-\n")  # a bare hold's binding
             self.assertEqual(self.read(directory, "held"), "execution hold\n")
             self.assertEqual(self.read(directory, "pid"), f"{os.getpid()}\n")
         named = os.path.join(self.tmp, "named")
@@ -112,7 +113,7 @@ class Launch(Scratch):
         with mock.patch.dict(os.environ, {"GIT_CEILING_DIRECTORIES": self.tmp}):
             record = RunRecord.claim(os.path.join(self.tmp, "r"), "EXECUTION HOLD box")
             os.close(record.launch(["true"]))
-        self.assertEqual(sorted(os.listdir(record.directory)), ["cmd", "held", "log", "pid", "wt"])
+        self.assertEqual(sorted(os.listdir(record.directory)), ["cmd", "held", "log", "pid", "request", "wt"])
         self.assertEqual(self.read(record.directory, "wt"), plain + "\n")
 
     def launch_with_status_failing(self, failures: int) -> tuple[RunRecord, int, str]:

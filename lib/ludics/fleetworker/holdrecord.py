@@ -11,8 +11,10 @@ The record, file by file, in the order it is written:
   knows its own runs only -- and probes no process: a held record is finished exactly when it has
   its ``exit`` (below), and its verdict is read off its ``outcome``, never its status alone.
 - ``pid``: the wrapper's pid, for the reader of the record; nothing judges by it.
-- ``request``: with ``--request <id>``, that id: ``--from-run`` refuses to conclude another request
-  off this record. A bare hold writes none, and concludes any.
+- ``request``: every hold's binding, written by the claim: with ``--request <id>``, that id, and
+  ``--from-run`` refuses to conclude another request off this record; a bare hold's is ``-``
+  (``BARE``, which no request id spells), and concludes any. A reader accepts only a successful
+  read of it: absent or unreadable refuses, so no failed lookup reads as unbound.
 - ``dirty`` then ``head``: the launch-time source, as test-run.sh records it (dirty first, so both
   or neither): ``git status --porcelain=v1 --untracked-files=normal`` and HEAD of the directory the
   hold runs in, written last before the command starts, when that directory is in a work tree and
@@ -31,7 +33,11 @@ The record, file by file, in the order it is written:
   exits (as ``--deadline`` does), and where a member it could not end still runs (zombies aside)
   after a bounded settle (``SETTLE``, for a member SIGKILLed a moment ago still tearing down),
   it publishes no exit and says so -- the record then reads unfinished, never a pass beside a live
-  child.
+  child. THE PROCESS-VISIBILITY BOUNDARY: "no process runs" is as far as ``kill(pgid, 0)`` and
+  ``ps`` can see as the hold's own user. A ``/proc`` mounted with ``hidepid`` (a listing that omits
+  other users' processes) beside a zombie that keeps the group probe succeeding is outside it; the
+  fleet's Linux boxes mount ``/proc`` without ``hidepid`` (minix-amd-linux and tuf-amd-linux:
+  ``rw,nosuid,nodev,noexec,relatime``, 2026-12-09).
 
 Its boundary, fail-closed: the claim takes only an absolute path whose directory is absent (made
 here) or empty, and refuses one inside the hold's work tree that git does not ignore (its files
@@ -51,6 +57,7 @@ from collections.abc import Sequence
 from ludics import cli
 
 KIND = "execution hold"
+BARE = "-"  # a bare hold's request binding: no request id spells it
 SETTLE = 5.0  # seconds a just-killed group gets to finish exiting before the exit is withheld
 
 
@@ -159,8 +166,7 @@ class RunRecord:
             with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
                 handle.write(KIND + "\n")
             _write(record.path("pid"), f"{os.getpid()}\n")
-            if request:
-                _write(record.path("request"), request + "\n")
+            _write(record.path("request"), (request or BARE) + "\n")
         except OSError as exc:
             raise refuse(f"cannot write its record: {exc}")
         return record

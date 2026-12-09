@@ -351,9 +351,9 @@ def record_of(records: list[dict[str, Any]], request: str) -> dict[str, Any] | N
 #   held     1 when `held` is a regular file (THE RUN RECORD of `execution hold --record`,
 #            holdrecord.py), 0 when nothing is there, irregular for anything else;
 #   outcome  for a held record, the first line of `outcome` (how its command ended), else empty;
-#   hrequest for a held record, the first line of `request` (the hold's --request); `!` when
-#            something is there that cannot be read as one non-empty line of a regular file (a failed
-#            read binds the record to no request it can be checked against: refused); else empty;
+#   hrequest for a held record, the first line of `request` (the hold's --request, `-` for a bare
+#            hold), read successfully as one non-empty line of a regular file; else `!` -- absent
+#            and unreadable alike, so no failed lookup reads as unbound (refused); empty unheld;
 #   launched LAST, `head`'s whole content as `$(cat)` reads it, newlines and all.
 # Every value but `launched` is one line by construction (`head -n1`, a count, a word, an ID).
 FROM_RUN = r"""dir="$1" sha="$2" co="$3"
@@ -375,11 +375,9 @@ fi
 outcome= hrequest=
 if [ "$held" = 1 ]; then
   [ -f "$dir/outcome" ] && outcome=$(head -n1 "$dir/outcome")
-  if [ -e "$dir/request" ] || [ -L "$dir/request" ]; then
-    hrequest='!'
-    if [ -f "$dir/request" ] && [ ! -L "$dir/request" ] && line=$(head -n1 "$dir/request") && [ -n "$line" ]; then
-      hrequest=$line
-    fi
+  hrequest='!'
+  if [ -f "$dir/request" ] && [ ! -L "$dir/request" ] && line=$(head -n1 "$dir/request") && [ -n "$line" ]; then
+    hrequest=$line
   fi
 fi
 [ -n "$co" ] || co=$wt
@@ -643,10 +641,11 @@ def record_verdict(facts: dict[str, str]) -> tuple[str, str]:
 
 
 def held_request_refusal(facts: dict[str, str], run_dir: str, request: str) -> Refusal | None:
-    """A hold's record names the request it ran under (``hrequest``) when it had one: it concludes
-    that request alone. A bare hold's names none, and concludes any."""
+    """A hold's record names the request it ran under (``hrequest``): it concludes that request
+    alone. A bare hold's binding is ``-``, and concludes any; ``run_unfinished`` refuses one that
+    could not be read."""
     named = facts.get("hrequest", "")
-    if named and named != request:
+    if named and named != "-" and named != request:
         return Refusal(f"FROM-RUN REFUSED: {shown(run_dir + '/request')} records the hold's request {named}, not {request}:"
                        f" this run is evidence for {named}", 1)
     return None
@@ -670,8 +669,9 @@ def run_unfinished(facts: dict[str, str], run_dir: str, box: str) -> Refusal | N
     elif facts["held"] == "1" and not HOLD_OUTCOME.fullmatch(facts["outcome"]):
         why = f"{shown(run_dir + '/outcome')} holds '{facts['outcome']}', not how a hold's command ended: a malformed record"
     elif facts["held"] == "1" and facts["hrequest"] == "!":
-        why = f"{shown(run_dir + '/request')} cannot be read: the request the hold ran under is unknown"
-    elif facts["held"] == "1" and facts["hrequest"] and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", facts["hrequest"]):
+        why = (f"{shown(run_dir + '/request')} is absent or cannot be read: the request the hold ran under is"
+               " unknown (every hold writes its binding)")
+    elif facts["held"] == "1" and not re.fullmatch(r"-|[A-Za-z0-9][A-Za-z0-9._-]*", facts["hrequest"]):
         why = f"{shown(run_dir + '/request')} holds '{facts['hrequest']}', not a request id: a malformed record"
     elif facts["runner"] not in ("none", "0"):
         why = f"tools/test-run.sh status {shown(run_dir)} exit {facts['runner']}: not a finished run"

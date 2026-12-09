@@ -3905,14 +3905,15 @@ expect "...and its own request concludes pass off it, no hand-written JSON" 0 '"
   "${FWX[@]}" execution conclude --from-run "$hruns/h-m" --request run-hold-m --sha "$hran"
 # Reserved once the measurement has freed the box: another request read off that record.
 setup_step "could not reserve run-hold-other (setup)" "${FWX[@]}" execution run "$(reqjson run-hold-other)"
-# A binding that cannot be read is no binding to skip: an unreadable request file refuses too.
-chmod 000 "$hruns/h-m/request"
-if [ -r "$hruns/h-m/request" ]; then ok "(an unreadable request file cannot be made here: this user reads mode 000)"
-else
-  expect "...a record whose request file cannot be read is refused for another request" 1 "h-m/request' cannot be read" -- \
-    "${FWX[@]}" execution conclude --from-run "$hruns/h-m" --request run-hold-other --sha "$hran"
-fi
-chmod 644 "$hruns/h-m/request"
+# Every hold writes its binding (a bare one `-`), so a binding that cannot be read -- absent, as a
+# failed lookup reads, or unreadable -- is no binding to skip: refused.
+mv "$hruns/h-m/request" "$TMP/h-m.request"
+expect "...a record whose request binding is absent (a failed lookup) is refused for another request" 1 \
+  "h-m/request' is absent or cannot be read" -- \
+  "${FWX[@]}" execution conclude --from-run "$hruns/h-m" --request run-hold-other --sha "$hran"
+mv "$TMP/h-m.request" "$hruns/h-m/request"
+[ "$(cat "$hruns/h-pass/request")" = - ] && ok "...and a bare hold's record binds the reserved '-'" ||
+  ko "a bare hold wrote no binding: $(ls "$hruns/h-pass")"
 expect "...another request is refused off that record" 1 "records the hold's request run-hold-m, not run-hold-other" -- \
   "${FWX[@]}" execution conclude --from-run "$hruns/h-m" --request run-hold-other --sha "$hran"
 "$FW" execution list | jq -e '[.[] | select(.request_id == "run-hold-other") | .state] == ["launching"]' >/dev/null &&
