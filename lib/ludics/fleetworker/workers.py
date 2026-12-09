@@ -653,13 +653,16 @@ def output_keys(path: str) -> set[tuple[Any, ...]]:
     """What a batch's ``--status`` or ``--result-file`` names, compared fail-closed (THE BATCH's
     RECOGNISED FORMS), every check before anything is asked of a box or the anchor: its directory
     must already exist (a launch's own staging could otherwise create it under another spelling),
-    and is compared by its identity (dev, inode); its basename, as supplied and never resolved,
+    and is compared by its identity (dev, inode), reached as the writers reach it (the path as
+    given, a ``..`` after a symbolic link traversed, never collapsed); its basename, as supplied and never resolved,
     must be ``[A-Za-z0-9._-]+`` (not ``.`` or ``..``) and is compared ASCII-lowercased (a fresh
     ``W.json`` and ``w.json`` are one file on a case-insensitive volume; on a case-sensitive one
     the refusal is merely conservative); and a final component that is a symbolic link refuses
     (the status writer replaces the link itself, not what it points at). An existing file adds
     its identity, so a hard link to another output or an input is the same file."""
-    parent, base = os.path.split(os.path.abspath(path))
+    # Split as given, never normalized: ``link/../x`` is traversed through the link, as the writers do.
+    parent, base = os.path.split(path)
+    parent = parent or "."
     if not OUTPUT_NAME.fullmatch(base) or base in (".", ".."):
         die(f"launch: --batch takes --status and --result-file names of [A-Za-z0-9._-] only, not {shlex.quote(base)}")
     try:

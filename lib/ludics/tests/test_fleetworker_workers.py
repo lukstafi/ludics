@@ -499,6 +499,9 @@ class LaunchBatch(unittest.TestCase):
         os.link(self.brief, self.link)
         self.symlink = os.path.join(self.dir, "plain.json")  # an ASCII name, a link to a fresh one
         os.symlink(os.path.join(self.dir, "target.json"), self.symlink)
+        os.makedirs(os.path.join(self.dir, "b", "c"))
+        self.dirlink = os.path.join(self.dir, "link")  # link/.. is b, as the filesystem traverses it
+        os.symlink(os.path.join(self.dir, "b", "c"), self.dirlink)
         self.events: list[str] = []
         self.contacts: list[str] = []  # the anchor and the preflight, asked
 
@@ -645,6 +648,14 @@ class LaunchBatch(unittest.TestCase):
             self.assertEqual(caught.exception.rc, 2)
             self.assertIn("names of [A-Za-z0-9._-] only", str(caught.exception))
             self.assertEqual((self.events, self.contacts), ([], []))
+        # A directory is reached as the writers reach it: link/.. is b (link -> b/c), never the
+        # lexical parent of link, so link/../out.json and b/out.json are one file.
+        with self.assertRaises(cli.Exit) as caught:
+            self.launch(["--batch", self.batch(self.spec("w1", "--result-file", os.path.join(self.dir, "b", "out.json")),
+                                               self.spec("w2", "--result-file", os.path.join(self.dirlink, "..", "out.json")))],
+                        admit)
+        self.assertIn("its own --status and --result-file", str(caught.exception))
+        self.assertEqual((self.events, self.contacts), ([], []))
         for content in ("", "{}", "[]", '[["local"], "w"]', "[[1]]", '[["local", "w\\u0000"]]'):
             Path(os.path.join(self.dir, "batch.json")).write_text(content, encoding="utf-8")
             with self.subTest(content=content), self.assertRaises(cli.Exit) as caught:
