@@ -916,6 +916,8 @@ statuses, and where each attempt's logs are kept (`log_dir` in its receipt). Wha
   overridable: record or waive what it names, then merge again.
 - **An overrun** (exit 4) says whether a re-run will likely repeat it; when it says so, raise
   `timeout` on the default branch instead of re-running (`prreview/buildhistory.py`).
+- **Your own measurement window** (exit 4, "conclude your EXECUTION_RESULT first"): the build
+  would wait for a window only your result concludes. Report the result, then merge again.
 - **Running elsewhere:** `pr-review.sh merge -C <clone> owner/name#<n>` names the clone the build
   uses, for a `merge` started outside it (a `bg-run.sh spawn`); the PR is still named by
   `owner/name#<n>`, never by the clone. The default branch's copy of the config judges every PR, so

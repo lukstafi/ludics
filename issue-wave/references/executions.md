@@ -177,6 +177,11 @@ moment between them starve the box's correctness work, a worker's merge build in
   concluding its window frees nothing while its hold holds the slots. A hung one is stopped and
   concluded `timeout`, and its request queues again behind a gap.
 
+**Your own window and your merge.** A merge build's slot names its clone (`--own-checkout`). A
+measurement owed by the worker whose standing reservation is that checkout refuses the build, and
+`merge` exits 4: conclude your `EXECUTION_RESULT` first. Any other measurement is waited for as
+before (#875).
+
 How the slots, the tokens, the markers, the window's registry transitions and the waiters work,
 and the `FLEET_*` knobs, are in `fleet-worker.sh`'s header and the module headers under
 `lib/ludics/fleetworker/`: `slot.py`, `holders.py`, `slotrecord.py`, `cotenants.py`, `registry.py`
