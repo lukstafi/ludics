@@ -94,8 +94,15 @@ class Gh:
         if "/runs?branch=main&event=" in joined:
             wid = joined.split("actions/workflows/", 1)[1].split("/", 1)[0]
             event = joined.split("&event=", 1)[1].split("&", 1)[0]
-            row = self.runs.get((wid, event), "")
-            return proc.Completed(0, row + "\n" if row else "", "")
+            rows = [r for r in self.runs.get((wid, event), "").split("\n") if r]
+            if "&head_sha=" in joined:
+                # GitHub filters by commit; gh --paginate follows every page of 100, a plain read gets one.
+                sha = joined.split("&head_sha=", 1)[1].split("&", 1)[0]
+                rows = [r for r in rows if r.split("\t")[3] == sha]
+                rows = rows if "--paginate" in args else rows[:100]
+            elif "&per_page=1 " in joined:
+                rows = rows[:1]
+            return proc.Completed(0, "".join(r + "\n" for r in rows), "")
         if "/attempts/1/jobs?per_page=100" in joined:
             rid = joined.split("actions/runs/", 1)[1].split("/", 1)[0]
             return proc.Completed(0, self.jobs.get(rid, "") + "\n", "")
@@ -245,9 +252,12 @@ class Report(unittest.TestCase):
         self.assertEqual(gh.reads("/jobs?"), 1)
         # Only off-push events are asked for, on the branch, newest completed.
         asked = [c for c in gh.calls if "/runs?branch=" in " ".join(c)]
-        self.assertEqual(len(asked), 6)
-        self.assertTrue(all("status=completed&per_page=" in " ".join(c) for c in asked))
-        self.assertTrue(all("per_page=1" in " ".join(c) for c in asked if "event=schedule" in " ".join(c)))
+        # Three workflows, two events each, and one by-commit read for the one dispatch found.
+        self.assertEqual(len(asked), 7)
+        self.assertTrue(all("status=completed&" in " ".join(c) for c in asked))
+        self.assertEqual(sum("&head_sha=" in " ".join(c) for c in asked), 1)
+        self.assertTrue(all(" ".join(c).endswith("status=completed&per_page=1 --jq " + advisoryreds.RUN_JQ)
+                            for c in asked if "&head_sha=" not in " ".join(c)))
         self.assertFalse(any("event=push" in " ".join(c) for c in gh.calls))
 
     def test_one_log_read_per_red_job_however_many_signatures(self) -> None:
@@ -408,24 +418,40 @@ class Report(unittest.TestCase):
         self.assertEqual(gh.reads("actions/jobs/3021/logs"), 1)
         self.assertNotIn("run 301", out)  # an older commit's dispatch is not read
         self.assertEqual(gh.reads("actions/runs/301/"), 0)
-        asked = [" ".join(c) for c in gh.calls if "event=workflow_dispatch" in " ".join(c)]
-        self.assertTrue(asked and all("per_page=20" in c for c in asked))
+        by_commit = [c for c in gh.calls if "workflows/12/runs" in " ".join(c) and "head_sha=" in " ".join(c)]
+        self.assertEqual(len(by_commit), 1)
+        self.assertIn("--paginate", by_commit[0])
+        self.assertIn(f"&head_sha={SHA}&per_page=100", " ".join(by_commit[0]))
 
-    def test_a_full_page_of_dispatches_at_one_commit_is_bounded_and_said(self) -> None:
+    def test_a_red_dispatch_on_a_later_page_is_read_once_and_sighted(self) -> None:
         gh = Gh()
-        gh.runs[("12", "workflow_dispatch")] = "\n".join(
-            run_row(400 + k, "success", f"2026-12-08T10:{59 - k:02d}:00Z", "workflow_dispatch")
-            for k in range(advisoryreds.DISPATCH_PAGE))
-        rc, out, _err = advisory(gh, "o/r", "main")
-        self.assertEqual(rc, 3, out)
-        self.assertIn("UNREAD .github/workflows/windows-git-bash.yml's workflow_dispatch runs past the 20 read,"
-                      " all at 0123456789ab: a red among them would be unreported (the dispatch bound)", out)
-        self.assertEqual(out.count("GREEN .github/workflows/windows-git-bash.yml run 4"), advisoryreds.DISPATCH_PAGE)
-        # One short of the page: nothing can lie past it at that commit, and nothing is said.
-        gh.runs[("12", "workflow_dispatch")] = gh.runs[("12", "workflow_dispatch")].rsplit("\n", 1)[0]
-        rc, out, _err = advisory(gh, "o/r", "main")
+        greens = [run_row(500 + k, "success", f"2026-12-08T{10 + k // 60:02d}:{k % 60:02d}:00Z", "workflow_dispatch")
+                  for k in range(120)]
+        greens.reverse()  # newest first, as GitHub lists them
+        # The only red sits past the first page of 100, behind other commits' dispatches too (a reset).
+        other = run_row(499, "failure", "2026-12-08T09:59:00Z", "workflow_dispatch").replace(
+            SHA, "fedcba9876543210fedcba9876543210fedcba98")
+        red = run_row(498, "failure", "2026-12-08T09:58:00Z", "workflow_dispatch")
+        gh.runs[("12", "workflow_dispatch")] = "\n".join([*greens, other, red])
+        gh.jobs["498"] = job(4981, "test-pr-review-watch.sh (windows)", "failure")
+        gh.logs["4981"] = proc.Completed(0, "2026-12-08T09:58:30Z FAIL: capturing the suite's output failed (tee: timeout)\n", "")
+        rc, out, _err = advisory(gh, "o/r", "main", "--post")
         self.assertEqual(rc, 1, out)
-        self.assertNotIn("dispatch bound", out)
+        self.assertIn("RED .github/workflows/windows-git-bash.yml run 498", out)
+        self.assertNotIn("run 499", out)
+        self.assertEqual(gh.reads("actions/jobs/4981/logs"), 1)
+        self.assertEqual([n for n, b in gh.posts if "job=4981" in b], ["479"])
+
+    def test_an_exactly_full_final_page_of_green_dispatches_is_green(self) -> None:
+        gh = Gh()
+        gh.runs[("11", "schedule")] = run_row(101, "success", "2026-12-06T04:37:00Z")
+        gh.runs[("12", "workflow_dispatch")] = "\n".join(
+            run_row(600 + k, "success", f"2026-12-08T10:{k % 60:02d}:{k // 60:02d}Z", "workflow_dispatch")
+            for k in range(100))
+        rc, out, _err = advisory(gh, "o/r", "main")
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("UNREAD", out)
+        self.assertEqual(out.count("GREEN .github/workflows/windows-git-bash.yml run 6"), 100)
 
     def test_a_second_opener_inside_a_block_refuses_the_issue_and_posts_nothing(self) -> None:
         gh = Gh()

@@ -13,13 +13,13 @@ references/integration-loop.md), so a red is named the day it lands and a known 
 its issue by the run that sees it.
 
 WHAT IT READS, a fail-closed allowlist. (1) The repository's ``active`` workflows. (2) For each, its
-newest ``completed`` run on ``<branch>`` of event ``schedule``, and apart from it, of its newest
-twenty completed ``workflow_dispatch`` runs there, every one at the newest one's commit (one read
-each): the runs ``base`` does not fold. Each run is judged on its own, so a dispatch that ran one
+newest ``completed`` run on ``<branch>`` of event ``schedule`` (one read), and apart from it every
+completed ``workflow_dispatch`` run there at the newest one's commit (one read for the newest, then
+one read filtered by its ``head_sha``, following every page GitHub links): the runs ``base`` does
+not fold. Each run is judged on its own, so a dispatch that ran one
 suite green (``windows-git-bash.yml`` takes a ``suite`` input) hides neither the nightly's red nor
-another dispatch's red at that commit. A dispatch at an older commit is not read. THE DISPATCH
-BOUND: the read is one page of twenty; when all twenty are at the newest one's commit, more may lie
-past them, and the report says so as ``UNREAD`` (exit 3) rather than paging on. Another
+another dispatch's red at that commit, however many dispatches ran there or wherever the branch
+went between them. A dispatch at an older commit is not read. Another
 event (``push``, ``pull_request``, ``workflow_run``), another branch, a run still in flight and an
 earlier run are not read; a workflow with no such run adds nothing. (3) For a run whose conclusion
 is not ``success``, ``skipped`` or ``neutral``: the jobs of the attempt the run read named (the
@@ -110,8 +110,6 @@ OPENER = "```flake-signature"
 CLOSER = "```"
 NO_BLOCK = f"no {OPENER} block"
 MATCH_LINES = 5
-# The dispatch runs read at once; those at the newest one's commit are judged (WHAT IT READS).
-DISPATCH_PAGE = 20
 # At most this many matched EREs are quoted in one sighting, each cut to LINE_CAP with its
 # MATCH_LINES lines, so a comment stays far below GitHub's 65536-character limit.
 MAX_QUOTED = 20
@@ -327,29 +325,29 @@ class Reader:
 
     def newest_runs(self, wid: str, path: str, event: str) -> list[Run] | None:
         """The workflow's runs of ``event`` on the branch this judges (WHAT IT READS), newest
-        first; None when the read failed or answered a row it cannot read."""
-        page = 1 if event == "schedule" else DISPATCH_PAGE
-        out = self.read([
-            f"repos/{self.repo}/actions/workflows/{wid}/runs?branch={encode_ref(self.branch)}"
-            f"&event={event}&status=completed&per_page={page}",
-            "--jq", RUN_JQ,
-        ])
+        first; None when a read failed or answered a row it cannot read."""
+        query = (f"repos/{self.repo}/actions/workflows/{wid}/runs?branch={encode_ref(self.branch)}"
+                 f"&event={event}&status=completed")
+        newest = self.runs_of(path, f"{query}&per_page=1", paginate=False)
+        if not newest or event == "schedule":
+            return newest
+        # A dispatch may run one suite: every completed dispatch at the newest one's commit, read
+        # by that commit through every page GitHub links.
+        return self.runs_of(path, f"{query}&head_sha={newest[0].sha}&per_page=100", paginate=True)
+
+    def runs_of(self, path: str, url: str, *, paginate: bool) -> list[Run] | None:
+        """The runs one read lists (with ``paginate``, every page GitHub links), or None."""
+        out = self.read([*(["--paginate"] if paginate else []), url, "--jq", RUN_JQ])
         if out is None:
             return None
         runs: list[Run] = []
-        for line in records(out)[:page]:
+        for line in records(out):
             fields = line.split("\t")
             if (len(fields) != 7 or not _ID.fullmatch(fields[0]) or not _ID.fullmatch(fields[1])
                     or not _WORD.fullmatch(fields[2]) or not _SHA.fullmatch(fields[3])):
                 return None
             runs.append(Run(path, *fields))
-        # A dispatch may run one suite: every dispatch at the newest one's commit is judged, and a
-        # full page at that commit may have more past it (THE DISPATCH BOUND).
-        judged = [run for run in runs if run.sha == runs[0].sha]
-        if event == "workflow_dispatch" and len(judged) == DISPATCH_PAGE:
-            self.unread(f"{shlex.quote(path)}'s workflow_dispatch runs past the {DISPATCH_PAGE} read, all at"
-                        f" {runs[0].sha[:12]}: a red among them would be unreported (the dispatch bound)")
-        return judged
+        return runs if paginate else runs[:1]
 
     def jobs(self, run: Run) -> list[Job] | None:
         out = self.read(["--paginate", f"repos/{self.repo}/actions/runs/{run.rid}/attempts/{run.attempt}/jobs?per_page=100",
