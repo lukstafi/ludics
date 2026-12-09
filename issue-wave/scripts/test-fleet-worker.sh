@@ -1463,6 +1463,35 @@ expect "a halt recorded during a --wait read ends the wait at once" 1 "GATE REFU
 "$FW" resume-launches >/dev/null
 expect "gate --wait refuses a malformed deadline" 2 "gate: --wait takes a whole number of seconds" -- "$FW" gate --target-repo example/project --wait 0
 expect "gate refuses a malformed re-read interval" 2 "FLEET_GATE_REREAD_INTERVAL must be" -- env FLEET_GATE_REREAD_INTERVAL=soon "$FW" gate --target-repo example/project
+# THE ONE-MACHINE RULE (lease.py, ludics#1562): a second coordinator's lease on this same machine
+# whose set holds the skills repository refuses `gate` and `launch`, naming that lease and its
+# holder; its release lets the next gate pass. One on another machine (a planted lease: claim
+# records this box's hostname) warns on stderr and admits. Neither set holding it is silent.
+expect "a lone lease passes the gate with no one-machine message" 0 "BASE GREEN" -- "$FW" gate --target-repo example/project --base-branch topic
+grep -q "NOTE\|lease .* of " <<<"$out" && ko "a lone lease drew a one-machine line: $out" || ok "...and says nothing of other leases"
+env FLEET_COORDINATOR=peer-same "$FW" claim --repos lukstafi/ludics >/dev/null || ko "could not claim the peer's lease (setup)"
+same_host=$(sed -n 's/^host=//p' "$(lease_dir lukstafi/ludics)/lease")
+expect "a same-machine lease on the skills repository refuses the gate, naming it and its holder" 1 \
+  "^GATE REFUSED native-worker: lease [^ ]* of $same_host since [^ ]* \[lukstafi/ludics\] is held on [^,]*, this coordinator's machine too, and its set holds the skills repository lukstafi/ludics" -- \
+  "$FW" gate --target-repo example/project --base-branch topic
+expect "...and refuses a launch" 1 "LAUNCH REFUSED testbox/one-machine: lease [^ ]* of $same_host" -- \
+  "$FW" launch testbox one-machine --target-repo example/project --kind claude --brief "$brief" --repo "$proj" --branch claude/one-machine
+[ ! -e "$ISSUE_WAVE_STATE/workers/one-machine" ] && [ ! -e "$proj-worktrees/one-machine" ] && ok "...which wrote no worker or checkout" || ko "the refused launch wrote worker state"
+expect "...as it refuses the peer, from its side" 1 "GATE REFUSED native-worker: lease [^ ]* of [^ ]*/test-coordinator since [^ ]* \[example/project\] is held on [^,]*, this coordinator's machine too, and your set holds" -- \
+  env FLEET_COORDINATOR=peer-same "$FW" gate --target-repo lukstafi/ludics --base-branch topic
+env FLEET_COORDINATOR=peer-same "$FW" release >/dev/null || ko "could not release the peer's lease (setup)"
+expect "the peer's release lets the next gate pass" 0 "BASE GREEN" -- "$FW" gate --target-repo example/project --base-branch topic
+env FLEET_COORDINATOR=peer-plain "$FW" claim --repos example/other >/dev/null || ko "could not claim the plain peer's lease (setup)"
+expect "a same-machine lease with neither set holding the skills repository is silent" 0 "BASE GREEN" -- "$FW" gate --target-repo example/project --base-branch topic
+grep -q "NOTE\|REFUSED" <<<"$out" && ko "neither set holds it, yet: $out" || ok "...no one-machine line"
+env FLEET_COORDINATOR=peer-plain "$FW" release >/dev/null || ko "could not release the plain peer's lease (setup)"
+far="$ISSUE_WAVE_STATE/leases/far-peer"; mkdir -p "$far"
+printf 'host=elsewhere-box/session-far\ntoken=far-token\nsince=2026-12-08T00:00:00Z\nrepo=lukstafi/ludics\n' > "$far/lease"
+expect "a lease on another machine warns, naming it, and admits" 0 \
+  "^GATE NOTE native-worker: lease far-peer of elsewhere-box/session-far since 2026-12-08T00:00:00Z \[lukstafi/ludics\] is held on elsewhere-box, another machine" -- \
+  "$FW" gate --target-repo example/project --base-branch topic
+grep -q "BASE GREEN" <<<"$out" && ok "...through to the base read" || ko "the warned gate did not reach its base read: $out"
+rm -rf "${far:?}"
 "$FW" release >/dev/null
 }
 

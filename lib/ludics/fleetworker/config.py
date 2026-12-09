@@ -43,6 +43,7 @@ DEFAULT_HOSTNAME_MAP = (
 )
 DEFAULT_SLOTS = "mac-studio=6 rog-nv-linux=4 minix-amd-linux=4 tuf-amd-linux=3 macbook-pro=4"
 GPU_TOKENS_DEFAULT = "rog-nv-linux=2"
+DEFAULT_SKILLS_REPOSITORY = "lukstafi/ludics"  # FLEET_SKILLS_REPOSITORY: lease.py's THE ONE-MACHINE RULE
 
 
 def _or_default(env: Mapping[str, str], name: str, default: str) -> str:
@@ -103,6 +104,7 @@ class Config:
     slots: str
     gpu_tokens: str
     skills_repo: str
+    skills_repository: str
     state: str
     slot_state: str
     inhibit: str
@@ -161,6 +163,7 @@ def load_config(script: str, env: Mapping[str, str], host: str | None = None) ->
             env, "FLEET_BOX_GPU_TOKENS", GPU_TOKENS_DEFAULT if default_roster else ""
         ),
         skills_repo=_or_default(env, "FLEET_SKILLS_REPO", "$HOME/ludics"),
+        skills_repository=_or_default(env, "FLEET_SKILLS_REPOSITORY", DEFAULT_SKILLS_REPOSITORY),
         state=state,
         slot_state=_or_default(env, "FLEET_SLOT_STATE", "$HOME/.local/state/fleet-execution-slots"),
         inhibit=_or_default(env, "FLEET_SYSTEMD_INHIBIT", "systemd-inhibit"),

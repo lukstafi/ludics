@@ -483,6 +483,8 @@
 #     one that declares `execution slot --cpu`, so a GPU batch whose caller forgot to say so is
 #     still counted. `preflight` prints the tokens beside the slots wherever they are fewer.
 #   FLEET_SKILLS_REPO: skills checkout on each box; ~/ludics.
+#   FLEET_SKILLS_REPOSITORY: the skills checkout's GitHub owner/repo, which `gate` and `launch` keep to
+#     one coordinator per machine (THE ONE-MACHINE RULE in lib/ludics/fleetworker/lease.py); lukstafi/ludics.
 #   ISSUE_WAVE_STATE: local worker-state directory; ~/.local/state/issue-wave.
 #   FLEET_SLOT_STATE: where `execution slot` keeps a box's run-time slot locks;
 #     ~/.local/state/fleet-execution-slots. Deliberately NOT under ISSUE_WAVE_STATE, which is

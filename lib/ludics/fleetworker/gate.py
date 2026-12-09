@@ -494,7 +494,7 @@ def cmd_gate(cfg: Config, args: list[str]) -> int:
     if not re.fullmatch(r"[0-9]{1,6}", interval):
         die(f"gate: {REREAD} must be a whole number of seconds")
     pause = int(interval)
-    rc = anchor_gate(cfg, "GATE", "native-worker", halt_force, repo=target, triage_halt=triage_halt)
+    rc = anchor_gate(cfg, "GATE", "native-worker", halt_force, repo=target, triage_halt=triage_halt, cotenancy=True)
     if rc != 0:
         return rc
     if triage_halt:
@@ -509,7 +509,7 @@ def cmd_gate(cfg: Config, args: list[str]) -> int:
         if not (wait and read.pending):
             return 4 if no_wait and read.pending else 1
         # The halt and the lease before every pause (THE WAIT): a halt never waits out a deadline.
-        rc = anchor_gate(cfg, "GATE", "native-worker", halt_force, repo=target, triage_halt=triage_halt)
+        rc = anchor_gate(cfg, "GATE", "native-worker", halt_force, repo=target, triage_halt=triage_halt, cotenancy=True)
         if rc != 0:
             return rc
         # No re-read starts at or past the deadline: not one the pause would put there, and not one
@@ -529,4 +529,4 @@ def cmd_gate(cfg: Config, args: list[str]) -> int:
             return 1
     # A red base admitted on the triage's override is admitted only under that halt, still standing.
     return anchor_gate(cfg, "GATE", "native-worker", halt_force, repo=target, triage_halt=triage_halt,
-                       strict=read.overridden)
+                       strict=read.overridden, cotenancy=True)
