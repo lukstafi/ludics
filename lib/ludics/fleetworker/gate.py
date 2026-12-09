@@ -61,6 +61,10 @@ pause, so a late wake refuses too -- and a read under way at it runs to its own 
 deadline. Expiry is a refusal, exit 1, whose line names the last read's reason: the checker's
 verdict line (the first line of its report that begins with the target), or the gate's own
 refusal line when it has none.
+``launch --wait`` and ``launch --batch <file> --wait`` run the same loop (``read_until``) over the
+launch's snapshot reads against its fetched base, its deadline counted from its first base read
+and the launch's lease-and-halt read as the fence (workers.py's THE BATCH); a tip that moves past
+that base during the wait is a refusal, not a wait.
 """
 
 import json
@@ -71,6 +75,7 @@ import sys
 import tempfile
 import time
 import urllib.parse
+from collections.abc import Callable
 from typing import Any, NamedTuple, cast
 
 from ludics import cli
@@ -403,7 +408,17 @@ def base_read(cfg: Config, target: str, branch: str, force: bool, reason: str, e
     if overridden:
         err(f"BASE TRIAGE OVERRIDE: {where}: {reason}")
         rc = 0
+    def moved(tip: str) -> str:
+        # Each value interpolated once: a branch may hold braces (``release-{candidate}``).
+        return f"BASE REFUSED: {target} {branch} moved or differs from fetched base {expected} (now {tip}); dispatch blocked"
+
     if rc != 0:
+        if rc == 4 and expected:
+            # A NO VERDICT on a tip past the launch's fetched base is no wait (gate.py's header): no
+            # later verdict is for the base it fetched. A tip that cannot be read leaves it pending.
+            tip = base_checker_read(cfg, [helper, "--repo", target, "retry", "--read", "api", f"repos/{target}/commits/{uri(branch)}", "--jq", ".sha"])
+            if tip is not None and re.fullmatch(r"[0-9a-f]{40}", tip) and tip != expected:
+                return _refused(moved(tip))
         # Exit 4 is the checker's NO VERDICT, the one exit a later read may turn (THE WAIT).
         return _refused(
             f"BASE REFUSED: {where} (base checker exit {rc}); dispatch blocked",
@@ -417,7 +432,7 @@ def base_read(cfg: Config, target: str, branch: str, force: bool, reason: str, e
         if not re.fullmatch(r"[0-9a-f]{40}", tip):
             return _refused("BASE REFUSED: invalid target tip")
         if tip != expected:
-            return _refused(f"BASE REFUSED: {target} {branch} moved or differs from fetched base {expected} (now {tip}); dispatch blocked")
+            return _refused(moved(tip))
     for job, sha in admitted:
         err(f"ADVISORY-RED: {shlex.quote(job)} at {sha}; launching")
     return Read(0, overridden=overridden)
@@ -440,6 +455,50 @@ def base_check(cfg: Config, target: str, branch: str, force: bool, reason: str, 
 GATE_USAGE = ("gate: expected --target-repo <owner/repo> [--base-branch <branch>] [--wait <seconds> | --no-wait]"
               " [--force [--allow-red-base <reason> [--triage-halt <halt id>]]]")
 REREAD = "FLEET_GATE_REREAD_INTERVAL"
+
+
+def reread_pause(cfg: Config, verb: str) -> int:
+    """THE WAIT's pause between reads: ``FLEET_GATE_REREAD_INTERVAL`` seconds, default the checker's
+    poll interval; anything but a whole number is the ``verb``'s usage error (2)."""
+    interval = cfg.env.get(REREAD) or str(BASE_POLL_INTERVAL)
+    if not re.fullmatch(r"[0-9]{1,6}", interval):
+        die(f"{verb}: {REREAD} must be a whole number of seconds")
+    return int(interval)
+
+
+def read_until(read_once: Callable[[], Read], fence: Callable[[], int], wait: int, pause: int, started: float,
+               verb: str, label: str, where: str) -> Read:
+    """THE WAIT's loop, ``gate``'s and ``launch``'s (workers.py's THE BATCH): ``read_once`` until a
+    read passes, or refuses with no ``wait`` or outside the BOUNDARY allowlist (that read returned
+    whole), the ``fence`` (the halt and the lease, read before every pause) refuses (``Read(<its
+    exit>)``), or THE DEADLINE, ``wait`` seconds from ``started``, leaves no re-read to start
+    (``Read(1)``, its line naming the last read's reason). Its lines open with ``verb`` and
+    ``label`` (``GATE WAIT native-worker``)."""
+    reads = 0
+    while True:
+        read = read_once()
+        reads += 1
+        if read.rc == 0 or not (wait and read.pending):
+            return read
+        # The halt and the lease before every pause (THE WAIT): a halt never waits out a deadline.
+        rc = fence()
+        if rc != 0:
+            return Read(rc)
+        # No re-read starts at or past the deadline: not one the pause would put there, and not one
+        # a late wake from the pause would (review round 1), so the clock is read on both sides.
+        left = started + wait - time.monotonic()
+        if left > pause:
+            err(
+                f"{verb} WAIT {label}: {where}: read {reads} refused for now ({read.why}); reading again"
+                f" in {pause}s, {left:.0f}s of --wait {wait} left"
+            )
+            time.sleep(pause)
+        if left <= pause or time.monotonic() >= started + wait:
+            err(
+                f"{verb} REFUSED {label}: {where}: --wait {wait}s ran out after {reads} read(s);"
+                f" the last refused: {read.why}"
+            )
+            return Read(1)
 
 
 def cmd_gate(cfg: Config, args: list[str]) -> int:
@@ -490,43 +549,19 @@ def cmd_gate(cfg: Config, args: list[str]) -> int:
     # A triage owner's halt gates admit only the halt it was appointed under, and its red base only
     # while that halt stands (registry.py's THE APPOINTED TRIAGE); --force lifts no other halt.
     halt_force = force and not triage_halt
-    interval = cfg.env.get(REREAD) or str(BASE_POLL_INTERVAL)
-    if not re.fullmatch(r"[0-9]{1,6}", interval):
-        die(f"gate: {REREAD} must be a whole number of seconds")
-    pause = int(interval)
+    pause = reread_pause(cfg, "gate")
     rc = anchor_gate(cfg, "GATE", "native-worker", halt_force, repo=target, triage_halt=triage_halt, cotenancy=True)
     if rc != 0:
         return rc
     if triage_halt:
         reason = pinned_red_reason(cfg, "GATE", "native-worker", triage_halt, reason)
-    where = f"{target} {branch or 'default branch'}"
-    reads = 0
-    while True:
-        read = base_read(cfg, target, branch, force, reason, no_wait=no_wait)
-        reads += 1
-        if read.rc == 0:
-            break
-        if not (wait and read.pending):
-            return 4 if no_wait and read.pending else 1
-        # The halt and the lease before every pause (THE WAIT): a halt never waits out a deadline.
-        rc = anchor_gate(cfg, "GATE", "native-worker", halt_force, repo=target, triage_halt=triage_halt, cotenancy=True)
-        if rc != 0:
-            return rc
-        # No re-read starts at or past the deadline: not one the pause would put there, and not one
-        # a late wake from the pause would (review round 1), so the clock is read on both sides.
-        left = started + wait - time.monotonic()
-        if left > pause:
-            err(
-                f"GATE WAIT native-worker: {where}: read {reads} refused for now ({read.why}); reading again"
-                f" in {pause}s, {left:.0f}s of --wait {wait} left"
-            )
-            time.sleep(pause)
-        if left <= pause or time.monotonic() >= started + wait:
-            err(
-                f"GATE REFUSED native-worker: {where}: --wait {wait}s ran out after {reads} read(s);"
-                f" the last refused: {read.why}"
-            )
-            return 1
+    read = read_until(
+        lambda: base_read(cfg, target, branch, force, reason, no_wait=no_wait),
+        lambda: anchor_gate(cfg, "GATE", "native-worker", halt_force, repo=target, triage_halt=triage_halt, cotenancy=True),
+        wait, pause, started, "GATE", "native-worker", f"{target} {branch or 'default branch'}",
+    )
+    if read.rc != 0:
+        return 4 if no_wait and read.pending else read.rc
     # A red base admitted on the triage's override is admitted only under that halt, still standing.
     return anchor_gate(cfg, "GATE", "native-worker", halt_force, repo=target, triage_halt=triage_halt,
                        strict=read.overridden, cotenancy=True)

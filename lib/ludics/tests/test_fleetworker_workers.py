@@ -475,6 +475,240 @@ class StandingLaunch(unittest.TestCase):
             self.assertIsNone(workers.read_launch_status(good_path, 6, "box", "w"))
 
 
+def admit(*_args: object) -> gate.Read:
+    return gate.Read(0)
+
+
+def refuse(*_args: object) -> gate.Read:
+    return gate.Read(1)
+
+
+class LaunchBatch(unittest.TestCase):
+    """workers.py's THE BATCH (#872): one lease read, one preflight per box, one fetch per base and
+    one base-gate read for N launches, or one refusal for the whole batch."""
+
+    SHA = "a" * 40
+
+    def setUp(self) -> None:
+        self.cfg = load_config(SCRIPT, {"FLEET_LOCAL_BOX": "box", "FLEET_GATE_REREAD_INTERVAL": "0"}, host="box")
+        self.dir = tempfile.mkdtemp(prefix="batch-test.")
+        self.addCleanup(shutil.rmtree, self.dir)
+        self.brief = os.path.join(self.dir, "brief.md")
+        Path(self.brief).write_text("the brief\n", encoding="utf-8")
+        self.link = os.path.join(self.dir, "brief-link.md")  # a hard link to the brief: another name, the same file
+        os.link(self.brief, self.link)
+        self.symlink = os.path.join(self.dir, "plain.json")  # an ASCII name, a link to a fresh one
+        os.symlink(os.path.join(self.dir, "target.json"), self.symlink)
+        self.events: list[str] = []
+        self.contacts: list[str] = []  # the anchor and the preflight, asked
+
+    def spec(self, name: str, *extra: str, box: str = "local") -> list[str]:
+        return [box, name, "--target-repo", "o/r", "--kind", "claude", "--brief", self.brief,
+                "--repo", "/repo", "--branch", f"claude/{name}", "--base", "origin/main",
+                "--status", self.status(name), *extra]
+
+    def status(self, name: str) -> str:
+        return os.path.join(self.dir, f"{name}.status.json")
+
+    def batch(self, *specs: list[str]) -> str:
+        path = os.path.join(self.dir, "batch.json")
+        Path(path).write_text(json.dumps(list(specs)), encoding="utf-8")
+        return path
+
+    def far(self, pins: dict[str, str] | None = None) -> Any:
+        def run(*args: object, **kwargs: object) -> Done:
+            script, words = str(args[2]), cast(list[str], args[3])
+            if script.endswith(farside.LAUNCH_FETCH):
+                self.events.append("fetch")
+                return Done(0, (pins or {}).get(words[1], self.SHA) + "\n")
+            self.assertTrue(script.endswith(farside.LAUNCH), "the start, past the gate")
+            self.events.append(f"start {words[0]}")
+            return Done(0, "")
+        return run
+
+    def launch(self, args: list[str], base: Any, pins: dict[str, str] | None = None,
+               preflight_rc: int = 0) -> tuple[int, str, str, Any, Any, Any]:
+        out, said = io.StringIO(), io.StringIO()
+        def anchor_gate(*_args: object, **_kwargs: object) -> int:
+            self.contacts.append("anchor")
+            return 0
+
+        def run_preflight(*_args: object, **_kwargs: object) -> Done:
+            self.contacts.append("preflight")
+            return Done(preflight_rc, "PREFLIGHT OK skills=x")
+
+        with (patch.object(workers, "anchor_gate", side_effect=anchor_gate) as anchor,
+              patch.object(workers, "base_check", side_effect=base) as base_check,
+              patch.object(workers, "run_preflight", side_effect=run_preflight) as preflight,
+              patch.object(workers, "run_on", side_effect=self.far(pins)),
+              patch.object(workers, "put_file", return_value=Done(0, "")),
+              contextlib.redirect_stdout(out), contextlib.redirect_stderr(said)):
+            rc = workers.cmd_launch(self.cfg, args)
+        return rc, out.getvalue(), said.getvalue(), anchor, base_check, preflight
+
+    def outcome(self, name: str) -> tuple[int, str]:
+        with open(self.status(name), encoding="utf-8") as f:
+            status = json.load(f)
+        return status["exit"], status["outcome"]
+
+    def test_n_launches_take_one_lease_read_one_preflight_one_fetch_and_one_gate_read(self) -> None:
+        names = ("w1", "w2", "w3")
+        # ``local`` and the local box's own name are one box: one preflight and one fetch for both.
+        boxes = ("local", "box", "local")
+        rc, _, said, anchor, base_check, preflight = self.launch(
+            ["--batch", self.batch(*(self.spec(n, box=b) for n, b in zip(names, boxes)))], admit)
+        self.assertEqual(rc, 0)
+        self.assertEqual(base_check.call_count, 1, "one base-gate read for the batch")
+        self.assertEqual(base_check.call_args.args[1:3], ("o/r", "main"))
+        self.assertEqual(base_check.call_args.args[5], self.SHA, "read against the one commit the fetch pinned")
+        self.assertEqual(preflight.call_count, 1, "one preflight for the box")
+        self.assertEqual(self.events, ["fetch", *(f"start {n}" for n in names)])
+        # One lease-and-halt read for the batch, then each launch's own fence before its writes.
+        self.assertEqual(anchor.call_count, 1 + len(names))
+        self.assertTrue(anchor.call_args_list[0].args[2].startswith("batch[local/w1 box/w2 local/w3]"))
+        self.assertIn("LAUNCH BATCH batch[local/w1 box/w2 local/w3]: 3 of 3 started on one base verdict", said)
+        for name in names:
+            self.assertEqual(self.outcome(name), (0, "started"))
+        # The contrast: the same launches one by one read the gate and the preflight once each.
+        self.events.clear()
+        reads = preflights = 0
+        for name in names:
+            rc, _, _, _, base_check, preflight = self.launch(self.spec(name), admit)
+            self.assertEqual(rc, 0)
+            reads, preflights = reads + base_check.call_count, preflights + preflight.call_count
+        self.assertEqual((reads, preflights), (3, 3))
+
+    def test_a_refused_gate_refuses_the_batch_once_and_starts_nothing(self) -> None:
+        """Through the real base read (gate.base_read over a checker that reads red at the tip)."""
+        checkout = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
+        self.cfg = load_config(os.path.join(checkout, "issue-wave", "scripts", "fleet-worker.sh"), {"FLEET_LOCAL_BOX": "box"},
+                               host="box")
+        with (patch.object(gate, "integration_records", return_value=""),
+              patch.object(gate, "checker_read", return_value=(1, None, "o/r main: red at the tip")) as checker):
+            rc, out, said, _, _, _ = self.launch(["--batch", self.batch(self.spec("w1"), self.spec("w2"))], gate.base_check)
+        self.assertEqual(rc, 1)
+        checker.assert_called_once()
+        self.assertEqual(said.count("BASE REFUSED"), 1, said)
+        self.assertEqual(out.count("LAUNCH BATCH REFUSED"), 1, out)
+        self.assertIn("LAUNCH BATCH REFUSED batch[local/w1 local/w2]: nothing launched (exit 1)", out)
+        self.assertNotIn("LAUNCH REFUSED", out)
+        self.assertEqual(self.events, ["fetch"], "nothing of any launch started")
+        self.assertEqual([self.outcome(n) for n in ("w1", "w2")], [(1, "pre-start")] * 2)
+
+    def test_a_refused_preflight_or_two_bases_refuse_the_batch_before_the_gate(self) -> None:
+        rc, out, _, _, base_check, _ = self.launch(["--batch", self.batch(self.spec("w1"), self.spec("w2"))],
+                                                   admit, preflight_rc=1)
+        self.assertEqual((rc, base_check.call_count, self.events), (1, 0, []))
+        self.assertEqual(out.count("LAUNCH BATCH REFUSED"), 1)
+        self.assertEqual([self.outcome(n) for n in ("w1", "w2")], [(1, "pre-start")] * 2)
+        rc, out, _, _, base_check, _ = self.launch(
+            ["--batch", self.batch(self.spec("w1"), self.spec("w2", "--base", "origin/next", "--base-branch", "main"))],
+            admit, pins={"origin/next": "b" * 40})
+        self.assertEqual((rc, base_check.call_count), (1, 0))
+        self.assertIn("resolve to different commits", out)
+        self.assertEqual(self.events, ["fetch", "fetch"])
+
+    def test_a_batch_that_one_verdict_cannot_judge_is_a_usage_error_before_anything_is_read(self) -> None:
+        shared = "share --target-repo, --base-branch"
+        cases = (  # the second launch, and the refusal's words
+            (self.spec("w2", "--target-repo", "o/other"), shared),
+            (self.spec("w2", "--base-branch", "next"), shared),
+            (self.spec("W1"), "names one worker twice"),
+            (self.spec("w1", box="box"), "names one worker twice"),
+            (self.spec("w2", "--wait", "60"), "in a batch --wait is the batch's"),
+            (self.spec("w2", "--force"), "launches alone, never in a batch"),
+            (self.spec("w2", "--allow-red-base", "red"), "launches alone, never in a batch"),
+            ([w for w in self.spec("w2") if w not in ("--target-repo", "o/r")], "--target-repo <owner/repo> required"),
+            ([*self.spec("w2"), "--base-branch", "-x"], "invalid --base-branch"),
+            ([*self.spec("w2")[:-2], "--status", self.status("W1")], "its own --status and --result-file"),
+            ([*self.spec("w2"), "--result-file", self.link], "its own --status and --result-file"),
+            # A missing directory a launch's own staging could create under another spelling, and a
+            # final symbolic link the status writer would replace rather than follow.
+            ([*self.spec("w2"), "--result-file", os.path.join(self.dir, "INCOMING", "w2.json")], "only into an existing directory"),
+            ([*self.spec("w2")[:-2], "--status", self.symlink], "no symbolic link"),
+            ([*self.spec("w2"), "--result-file", self.status("w1")], "its own --status and --result-file"),
+            ([*self.spec("w2"), "--result-file", os.path.join(self.dir, "batch.json")], "the batch file"),
+        )
+        for second, words in cases:
+            with self.subTest(words=words, second=second[-4:]), self.assertRaises(cli.Exit) as caught:
+                self.launch(["--batch", self.batch(self.spec("w1"), second)], admit)
+            self.assertEqual(caught.exception.rc, 2)
+            self.assertIn(words, str(caught.exception))
+            self.assertEqual((self.events, self.contacts), ([], []), "nothing asked of a box or the anchor")
+        # RECOGNISED FORMS (closed): an output basename outside [A-Za-z0-9._-] is refused at the
+        # charset, so no Unicode spelling pair (NFC/NFD, or a case and normalization pair such as
+        # U+0390 against U+03AA U+0301, one file on case-insensitive APFS) is ever compared.
+        for first, second in (("caf\u00e9.json", "cafe\u0301.json"), ("\u0390.json", "\u03aa\u0301.json")):
+            with self.subTest(first=first), self.assertRaises(cli.Exit) as caught:
+                self.launch(["--batch", self.batch(self.spec("w1", "--result-file", os.path.join(self.dir, first)),
+                                                   self.spec("w2", "--result-file", os.path.join(self.dir, second)))], admit)
+            self.assertEqual(caught.exception.rc, 2)
+            self.assertIn("names of [A-Za-z0-9._-] only", str(caught.exception))
+            self.assertEqual((self.events, self.contacts), ([], []))
+        for content in ("", "{}", "[]", '[["local"], "w"]', "[[1]]", '[["local", "w\\u0000"]]'):
+            Path(os.path.join(self.dir, "batch.json")).write_text(content, encoding="utf-8")
+            with self.subTest(content=content), self.assertRaises(cli.Exit) as caught:
+                self.launch(["--batch", os.path.join(self.dir, "batch.json")], admit)
+            self.assertEqual(caught.exception.rc, 2)
+            self.assertIn("launch: --batch", str(caught.exception))
+        # A later launch's box the transport will not reach is refused before the anchor is asked.
+        with self.assertRaises(cli.Exit) as caught:
+            self.launch(["--batch", self.batch(self.spec("w1"), ["no-such-box", *self.spec("w2")[1:]])], admit)
+        self.assertEqual(caught.exception.rc, 2)
+        self.assertIn("is no box of this fleet", str(caught.exception))
+        self.assertEqual((self.events, self.contacts), ([], []))
+
+    def test_wait_rereads_a_pending_refusal_and_not_another(self) -> None:
+        pending = gate.Read(1, pending=True, why="o/r main: NO VERDICT")
+        for wait, reads, want in (([], [pending], 1), (["--wait", "600"], [pending, gate.Read(0)], 0),
+                                  (["--wait", "600"], [gate.Read(1, why="red"), gate.Read(0)], 1)):
+            self.events.clear()
+            with self.subTest(wait=wait, reads=reads):
+                rc, _, said, anchor, base_check, _ = self.launch(self.spec("w1", *wait), reads)
+                self.assertEqual(rc, want)
+                self.assertEqual(base_check.call_count, 2 if want == 0 else 1)
+                if want == 0:
+                    self.assertIn("LAUNCH WAIT local/w1: o/r main: read 1 refused for now (o/r main: NO VERDICT)", said)
+                    self.assertEqual(anchor.call_count, 3, "the first gate, the fence before the pause, the last fence")
+        self.events.clear()
+        rc, _, _, _, base_check, _ = self.launch(["--batch", self.batch(self.spec("w1"), self.spec("w2")), "--wait", "600"],
+                                                 [pending, gate.Read(0)])
+        self.assertEqual((rc, base_check.call_count), (0, 2))
+        self.assertEqual(self.events, ["fetch", "start w1", "start w2"])
+
+    def test_a_wait_ends_at_a_no_verdict_on_a_tip_past_the_fetched_base(self) -> None:
+        """Through the real base read: a NO VERDICT whose tip is the fetched base is waited out; one on
+        a tip that moved past it is refused at once (no later verdict is for that base)."""
+        checkout = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
+        self.cfg = load_config(os.path.join(checkout, "issue-wave", "scripts", "fleet-worker.sh"),
+                               {"FLEET_LOCAL_BOX": "box", "FLEET_GATE_REREAD_INTERVAL": "0"}, host="box")
+        no_verdict, green = (4, None, "o/r main: NO VERDICT"), (0, "[]", "o/r main: GREEN")
+        cases = ((self.SHA, "main", [no_verdict, green], 0, 2), ("b" * 40, "main", [no_verdict, green], 1, 1),
+                 # A branch may hold braces: the refusal names it literally, after a green or a NO VERDICT.
+                 ("b" * 40, "release-{candidate}", [green], 1, 1), ("b" * 40, "release-{candidate}", [no_verdict], 1, 1))
+        for tip, branch, reads, want, count in cases:
+            self.events.clear()
+            with (self.subTest(tip=tip, branch=branch, first=reads[0][0]),
+                  patch.object(gate, "integration_records", return_value=""),
+                  patch.object(gate, "checker_read", side_effect=reads) as checker,
+                  patch.object(gate, "base_checker_read", return_value=tip)):
+                rc, _, said, _, _, _ = self.launch(self.spec("w1", "--wait", "600", "--base", f"origin/{branch}"), gate.base_check)
+                self.assertEqual((rc, checker.call_count), (want, count))
+                if want:
+                    self.assertIn(f"o/r {branch} moved or differs from fetched base {self.SHA} (now {tip})", said)
+                    self.assertEqual(self.events, ["fetch"])
+
+    def test_an_admitted_batch_exits_unknown_first_then_the_first_refusal(self) -> None:
+        self.assertEqual(workers.batch_exit([0, 0], ["started", "started"]), 0)
+        self.assertEqual(workers.batch_exit([0, 1, 6], ["started", "pre-start", "reserved"]), 1)
+        self.assertEqual(workers.batch_exit([1, 4, 0], ["pre-start", "uncertain", "started"]), 4)
+        # An exit 1 whose start is not proven (the far side failed after run.sh may have started)
+        # is unknown by its recorded outcome.
+        self.assertEqual(workers.batch_exit([0, 1], ["started", "uncertain"]), 4)
+        # Both fences ran before anything started: a known outcome, so the first refusal stands.
+        self.assertEqual(workers.batch_exit([1, 4], ["pre-start", "pre-start"]), 1)
+
+
 class UnstickTally(unittest.TestCase):
     """ludics#1214: an unstick that exited 0 counts its turn on the row (tally.py), and only then."""
 

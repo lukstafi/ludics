@@ -104,7 +104,7 @@
 #                          [--standing <reserve.json>] [--result-file <local path>] [--status <local path>]
 #                          (--cwd <dir> | --repo <checkout-dir> --branch <branch> [--base <ref>])
 #                          [--base-branch <branch>] [--force --allow-red-base <reason> [--triage-halt <halt id>]]
-#                          [--replace] [--no-cross] [-- <extra CLI args>]
+#                          [--replace] [--no-cross] [--wait <seconds>] [-- <extra CLI args>]
 #                          # --triage-halt (wave launch's, for a triage owner) keeps the halt gates,
 #                          # admitting only the halt the owner was appointed under; the args are kept in the record (cli-args) and every resume reuses
 #                          # them; meta records the model and effort they resolve to (model=,
@@ -114,6 +114,11 @@
 #                          # human output uses stderr on this opt-in path. Use a fresh result file.
 #                          # A --replace that replaced a record counts one relaunches on the
 #                          # worker's board row, on stderr (ludics#1236, tally.py)
+#                          # --wait re-reads the base gate as `gate --wait` does
+#   fleet-worker.sh launch --batch <file> [--wait <seconds>]   # several launches, one JSON array of
+#                          # launch argument lists, on one lease read, one preflight per box and
+#                          # one base-gate read, or all refused with one LAUNCH BATCH REFUSED line;
+#                          # each launch keeps its own fence, start and --status (#872, workers.py THE BATCH)
 #   fleet-worker.sh attach <box> <name> [--interval <sec>]
 #   fleet-worker.sh status <box> <name>
 #   fleet-worker.sh status --json [--since <hours>]   # observers' read, no lease: each lease's host, since,

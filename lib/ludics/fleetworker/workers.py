@@ -37,19 +37,52 @@ one triage worker). ``launch`` records that repository in the worker's meta (``t
 ``unstick`` and ``close`` read it back first, so only the lease holding it may intervene in the
 worker (ludics#1459); a record from before the field is admitted by any lease. A box that does
 not answer is ``<VERB> UNREACHABLE ...``, exit 4, never a verdict about the worker.
+
+THE BATCH (#872). ``launch --batch <file> [--wait <seconds>]`` launches several workers on one base
+verdict: twelve sequential launches each paid the preflight and the gate read. The file is one JSON
+array of launches, each the argument list one ``launch`` takes (``["<box>", "<name>", <option>...,
+"--", <CLI arg>...]``), read fail-closed (``read_batch``), and every launch parsed (``parse_spec``)
+and checked before anything is asked of a box or the anchor: its box word, the base read's own
+usage checks (``--target-repo``, the base branch), and RECOGNISED FORMS (closed), a fail-closed
+allowlist: a worker name is ``[A-Za-z0-9._-]`` (``valid_name``) and no two are equal
+ASCII-lowercased; a ``--status`` or ``--result-file`` is written into an existing directory, its
+supplied basename ``[A-Za-z0-9._-]`` and no symbolic link (anything else refuses), and no output
+equals another ASCII-lowercased within its directory's identity, or is the same existing file
+(dev, inode) as another output or as any input (the batch file, a brief, a payload)
+(``output_keys``, ``file_identity``). BOUNDARY, what is read once for the batch and
+what stays each launch's:
+  - once: the first lease-and-halt read; the preflight per box (by fleet name), probe mode, probe
+    CLI args and ``--no-cross`` (``preflight_key``); the fetch per box, checkout and ``--base``;
+    and the base gate, one read (re-read under ``--wait``, gate.py's THE WAIT) against the one
+    commit the fetches resolved. So the launches share what that verdict is read for
+    (``Spec.gate_key``): ``--target-repo`` and the base branch; and their fetched bases resolve to
+    one commit. A batch that differs in the first is a usage error before anything is read; one
+    that differs in the second is refused before the gate is read.
+  - each launch's: the last lease-and-halt fence before anything is written, the preparation, the
+    brief, the standing reservation, the start, its ``--status`` and ``--result-file``, and its
+    outcome. A launch refused there leaves the others to start.
+Until the gate admits the batch nothing of any launch has started, so a refusal up to and including
+it refuses the batch whole: one ``LAUNCH BATCH REFUSED <label>: nothing launched (exit <n>)`` line
+after the refusal's own, and every launch's ``--status`` ``pre-start`` with that exit. A forced
+launch (``--force``, ``--allow-red-base``: the one triage worker, its red base and its halt)
+launches alone. Exit, once admitted: 0 every launch started; 4 when any launch's recorded outcome
+is ``uncertain``; else the first launch's refusal. A ``LAUNCH BATCH`` line on stderr counts what
+started and names each launch that did not.
 """
 
 import json
 import os
 import re
 import shlex
+import stat
 import time
+from dataclasses import dataclass
 from typing import Any, cast
 
 from ludics import cli
 from ludics.fleetworker import farside, tally, tiprun
 from ludics.fleetworker.config import Config, fetch_timeout_s, short_hostname
-from ludics.fleetworker.gate import base_check
+from ludics.fleetworker.gate import Read, base_check, read_until, reread_pause, target_or_die
 from ludics.fleetworker.identity import die, gen_uuid
 from ludics.fleetworker.lease import LEASE_LOST_STATUS, anchor_gate, lost_status, pinned_red_reason
 from ludics.fleetworker.preflight import knob, run_preflight, siblings_of
@@ -175,14 +208,73 @@ def standing_request(path: str, box: str, target: str) -> dict[str, Any]:
     return request
 
 
-def cmd_launch(cfg: Config, args: list[str]) -> int:
+@dataclass
+class Spec:
+    """One launch's command line, read and checked whole: every usage error dies (2) before anything
+    is asked of a box or the anchor. ``pinned`` is the base commit the fetch resolved, once made."""
+
+    box: str
+    name: str
+    kind: str
+    brief: str
+    cwd: str
+    repo: str
+    branch: str
+    target: str
+    base_branch: str
+    base: str
+    reason: str
+    standing: str
+    result_file: str
+    status_file: str
+    triage_halt: str  # --triage-halt (waveprep.py's THE TRIAGE OWNER): the halt the owner was appointed under
+    force: bool
+    replace: bool
+    no_cross: bool
+    wait: int
+    extra: list[str]
+    host: str
+    fetch_timeout: str
+    request: dict[str, Any] | None
+    pinned: str = ""
+    outcome: str = ""  # the LAUNCH_OUTCOMES word its finish recorded
+
+    @property
+    def label(self) -> str:
+        return f"{self.box}/{self.name}"
+
+    @property
+    def halt_force(self) -> bool:
+        # A triage owner's --force admits its red base; its halt gates admit only the halt it was
+        # appointed under (registry.py's THE APPOINTED TRIAGE), so no other halt is lifted for it.
+        return self.force and not self.triage_halt
+
+    @property
+    def gate_key(self) -> tuple[str, str]:
+        """What one base-gate verdict is read for (THE BATCH): the repository and the branch."""
+        return (self.target, self.base_branch)
+
+    def finish(self, rc: int, outcome: str) -> int:
+        self.outcome = outcome
+        if self.status_file:
+            write_launch_status(self.status_file, rc, self.host, self.name, outcome)
+        return rc
+
+
+WAIT_VALUE = re.compile(r"[1-9][0-9]{0,6}")
+
+
+def parse_spec(cfg: Config, args: list[str], *, batch: bool = False) -> Spec:
+    """One ``launch``'s arguments, ``<box> <name> [options] [-- <CLI args>]``; in a batch (THE BATCH)
+    ``--wait`` is the batch's and a forced launch (the one triage worker) launches alone."""
     box, name = _box_and_name(args, "launch")
     if not valid_name(name):
         die("launch: name must be [A-Za-z0-9._-]+ and not start with a dot")
     kind = brief = cwd = repo = branch = target = base_branch = reason = standing = result_file = status_file = ""
-    triage_halt = ""  # --triage-halt (waveprep.py's THE TRIAGE OWNER): the halt the owner was appointed under
+    triage_halt = ""
     base = cfg.env.get("FLEET_BASE_REF") or "origin/master"
     force = replace = no_cross = False
+    wait = 0
     extra: list[str] = []
     rest = args[2:]
     i = 0
@@ -242,6 +334,13 @@ def cmd_launch(cfg: Config, args: list[str]) -> int:
                 if not triage_halt.strip():
                     die("launch: --triage-halt <the halt's id> required")
                 i += 1
+            case "--wait":
+                if batch:
+                    die("launch: in a batch --wait is the batch's: launch --batch <file> --wait <seconds>")
+                if not WAIT_VALUE.fullmatch(_value(rest, i)):
+                    die("launch: --wait takes a whole number of seconds, 1 to 9999999")
+                wait = int(rest[i + 1])
+                i += 1
             case "--force":
                 force = True
             case "--replace":
@@ -256,9 +355,8 @@ def cmd_launch(cfg: Config, args: list[str]) -> int:
         i += 1
     if triage_halt and not (force and reason and standing):
         die("launch: --triage-halt is a triage owner's, with --force --allow-red-base <reason> and its --standing payload")
-    # A triage owner's --force admits its red base; its halt gates admit only the halt it was
-    # appointed under (registry.py's THE APPOINTED TRIAGE), so no other halt is lifted for it.
-    halt_force = force and not triage_halt
+    if batch and (force or reason):
+        die("launch: --force and --allow-red-base admit the one triage worker, which launches alone, never in a batch")
     if kind not in ("claude", "codex", "gemini"):
         die("launch: --kind claude|codex|gemini")
     if kind == "gemini" and any(a in ("--conversation", "--continue", "-c") or a.startswith("--conversation=") for a in extra):
@@ -272,6 +370,8 @@ def cmd_launch(cfg: Config, args: list[str]) -> int:
         die("launch: --brief <readable file>")
     if status_file and os.path.realpath(status_file) in {os.path.realpath(p) for p in (result_file, brief, standing) if p}:
         die("launch: --status names a file of its own, never --result-file, --brief or --standing")
+    if wait:
+        reread_pause(cfg, "launch")
     fetch_timeout = fetch_timeout_s(cfg)
     host = fleet_name(cfg, box)
     request = standing_request(standing, host, target) if standing else None
@@ -281,79 +381,132 @@ def cmd_launch(cfg: Config, args: list[str]) -> int:
         # the payload must be this owner's appointment: prep's, as wave launch passes it.
         die("launch: --triage-halt needs a --standing payload of this worker's appointment: its worker, triage_reason and"
             " triage_halt the launch's name, --allow-red-base reason and --triage-halt")
-    label = f"{box}/{name}"
-
-    def finish(rc: int, outcome: str) -> int:
-        if status_file:
-            write_launch_status(status_file, rc, host, name, outcome)
-        return rc
-
-    if not cwd:
-        if not repo or not branch:
-            die("launch: --cwd <dir>, or --repo <dir> --branch <branch>")
-        # --repo is a checkout path on the box while --target-repo is owner/repo, and the two are
-        # easily swapped. An existing path is a path whatever its shape (asked of the box, where it
-        # resolves); only a missing one shaped like owner/name is refused, before the lease is read.
-        if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9._-]+", repo):
-            done = run_on(cfg, box, prelude(cfg, box) + farside.LAUNCH_EXISTS, [repo])
-            if done.unreachable:
-                return finish(_unreachable(f"LAUNCH UNREACHABLE {box}"), "pre-start")
-            if done.rc != 0:
-                die(
-                    f"launch: --repo takes the path of a checkout on {box}, not a GitHub owner/name like {repo};"
-                    " the GitHub repository goes in --target-repo"
-                )
-    rc = anchor_gate(cfg, "LAUNCH", label, halt_force, repo=target, triage_halt=triage_halt, cotenancy=True)
-    if rc != 0:
-        return finish(rc, "pre-start")
+    if not cwd and (not repo or not branch):
+        die("launch: --cwd <dir>, or --repo <dir> --branch <branch>")
     # Worktree creation names its base already. An explicit CI branch is needed for non-origin refs
     # (tags, SHAs, or another remote); an existing cwd uses the repository's default branch.
     if not cwd and not base_branch:
         if not base.startswith("origin/"):
             die("launch: --base-branch required for a non-origin --base")
         base_branch = base[len("origin/") :]
-    # The Codex probe runs with the worker's own args, so a model this box's codex cannot serve is
-    # refused now rather than found as a worker that died at launch (ludics#539). --no-cross skips
-    # the sibling reach probes, for a wave with no cross-box legs: each sleeping sibling costs one
-    # FLEET_CROSS_TIMEOUT, serially, on every launch.
-    cross = "" if no_cross else siblings_of(cfg, box)
-    mode = {"codex": "1", "gemini": "gemini"}.get(kind, "0")
-    done = run_preflight(cfg, box, mode, "1", cross, capture=True, cli_args=extra if mode != "0" else [])
+    return Spec(box, name, kind, brief, cwd, repo, branch, target, base_branch, base, reason, standing, result_file,
+                status_file, triage_halt, force, replace, no_cross, wait, extra, host, fetch_timeout, request)
+
+
+def repo_is_a_path(cfg: Config, spec: Spec) -> int | None:
+    """--repo is a checkout path on the box while --target-repo is owner/repo, and the two are easily
+    swapped. An existing path is a path whatever its shape (asked of the box, where it resolves); only
+    a missing one shaped like owner/name is refused (dies), before the lease is read. 4 the box did
+    not answer, None to go on."""
+    if spec.cwd or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9._-]+", spec.repo):
+        return None
+    done = run_on(cfg, spec.box, prelude(cfg, spec.box) + farside.LAUNCH_EXISTS, [spec.repo])
     if done.unreachable:
-        return finish(_unreachable(f"LAUNCH UNREACHABLE {box}"), "pre-start")
+        return _unreachable(f"LAUNCH UNREACHABLE {spec.box}")
+    if done.rc != 0:
+        die(
+            f"launch: --repo takes the path of a checkout on {spec.box}, not a GitHub owner/name like {spec.repo};"
+            " the GitHub repository goes in --target-repo"
+        )
+    return None
+
+
+def preflight_key(spec: Spec) -> tuple[str, str, tuple[str, ...], bool]:
+    """What one preflight answers for (THE BATCH): the box by its fleet name (``local`` and the
+    local box's own name are one box), the probe's mode, the CLI args the probe runs with (a codex
+    or gemini probe's only), and whether the sibling reach probes run."""
+    mode = {"codex": "1", "gemini": "gemini"}.get(spec.kind, "0")
+    return (spec.host, mode, tuple(spec.extra) if mode != "0" else (), spec.no_cross)
+
+
+def launch_preflight(cfg: Config, spec: Spec, label: str) -> int | None:
+    """The box's preflight in front of a launch: None it passed, else the exit to refuse with (its line said).
+
+    The Codex probe runs with the worker's own args, so a model this box's codex cannot serve is
+    refused now rather than found as a worker that died at launch (ludics#539). --no-cross skips the
+    sibling reach probes, for a wave with no cross-box legs: each sleeping sibling costs one
+    FLEET_CROSS_TIMEOUT, serially, on every preflight."""
+    box = spec.box
+    _, mode, cli_args, no_cross = preflight_key(spec)
+    cross = "" if no_cross else siblings_of(cfg, box)
+    done = run_preflight(cfg, box, mode, "1", cross, capture=True, cli_args=list(cli_args))
+    if done.unreachable:
+        return _unreachable(f"LAUNCH UNREACHABLE {box}")
     pf = substitution(done.out)
     if done.rc != 0:
         cli.say(f"LAUNCH REFUSED {label}: {pf}")
-        return finish(1, "pre-start")
+        return 1
     # A passing preflight can still carry a note the coordinator must see before briefing a
     # cross-box leg: a sibling that did not answer. Said on stderr, so the LAUNCHED line stays the
     # one thing on stdout.
     if "cross-box unreachable" in pf or "GitHub unreachable" in pf:
         err(f"preflight note for {label}: {preflight_note(pf)}")
-    pinned = ""
-    if not cwd:
-        # Fetch before reading CI, and carry an immutable object into worktree add.
-        done = run_on(
-            cfg, box, prelude(cfg, box) + farside.LAUNCH_FETCH, [repo, base, fetch_timeout],
-            capture=True,
-        )
-        if done.unreachable:
-            return finish(_unreachable(f"LAUNCH UNREACHABLE {box}"), "pre-start")
-        if done.rc != 0:
-            return finish(done.rc, "pre-start")
-        pinned = substitution(done.out)
-        if not _SHA.fullmatch(pinned):
-            die("launch: could not resolve base commit")
-    if triage_halt:  # the red base is admitted only while the owner's halt stands (waveprep.py's THE TRIAGE OWNER)
-        reason = pinned_red_reason(cfg, "LAUNCH", label, triage_halt, reason)
-    read = base_check(cfg, target, base_branch, force, reason, pinned)
-    rc = read.rc
-    # A launch admitted on that override starts only under that halt: the gates below are strict.
-    strict = bool(triage_halt) and read.overridden
+    return None
+
+
+def fetch_base(cfg: Config, spec: Spec) -> tuple[int | None, str]:
+    """Fetch before reading CI, and carry an immutable object into worktree add: ``(None, <sha>)``,
+    or the exit to refuse with."""
+    done = run_on(cfg, spec.box, prelude(cfg, spec.box) + farside.LAUNCH_FETCH, [spec.repo, spec.base, spec.fetch_timeout],
+                  capture=True)
+    if done.unreachable:
+        return _unreachable(f"LAUNCH UNREACHABLE {spec.box}"), ""
+    if done.rc != 0:
+        return done.rc, ""
+    pinned = substitution(done.out)
+    if not _SHA.fullmatch(pinned):
+        die("launch: could not resolve base commit")
+    return None, pinned
+
+
+def read_base(cfg: Config, specs: list[Spec], label: str, reason: str) -> Read:
+    """The base gate, read once for ``specs`` (one launch, or THE BATCH's, all of one ``gate_key``):
+    against the commit their fetch pinned, re-read under ``--wait`` (gate.py's THE WAIT, the launch's
+    lease and halt as its fence)."""
+    head = specs[0]
+    where = f"{head.target} {head.base_branch or 'default branch'}"
+    expected = next((spec.pinned for spec in specs if spec.pinned), "")
+    return read_until(
+        lambda: base_check(cfg, head.target, head.base_branch, head.force, reason, expected),
+        lambda: anchor_gate(cfg, "LAUNCH", label, head.halt_force, repo=head.target, triage_halt=head.triage_halt, cotenancy=True),
+        head.wait, reread_pause(cfg, "launch") if head.wait else 0, time.monotonic(), "LAUNCH", label, where,
+    )
+
+
+def cmd_launch(cfg: Config, args: list[str]) -> int:
+    if args[:1] == ["--batch"]:
+        return cmd_launch_batch(cfg, args[1:])
+    spec = parse_spec(cfg, args)
+    rc = repo_is_a_path(cfg, spec)
+    if rc is not None:
+        return spec.finish(rc, "pre-start")
+    rc = anchor_gate(cfg, "LAUNCH", spec.label, spec.halt_force, repo=spec.target, triage_halt=spec.triage_halt, cotenancy=True)
     if rc != 0:
-        return finish(rc, "pre-start")
-    if pinned:
-        base = pinned
+        return spec.finish(rc, "pre-start")
+    rc = launch_preflight(cfg, spec, spec.label)
+    if rc is not None:
+        return spec.finish(rc, "pre-start")
+    if not spec.cwd:
+        rc, spec.pinned = fetch_base(cfg, spec)
+        if rc is not None:
+            return spec.finish(rc, "pre-start")
+    reason = spec.reason
+    if spec.triage_halt:  # the red base is admitted only while the owner's halt stands (waveprep.py's THE TRIAGE OWNER)
+        reason = pinned_red_reason(cfg, "LAUNCH", spec.label, spec.triage_halt, reason)
+    read = read_base(cfg, [spec], spec.label, reason)
+    if read.rc != 0:
+        return spec.finish(read.rc, "pre-start")
+    # A launch admitted on that override starts only under that halt: the gates below are strict.
+    return start(cfg, spec, bool(spec.triage_halt) and read.overridden)
+
+
+def start(cfg: Config, spec: Spec, strict: bool) -> int:
+    """Past the base gate: the last fence, the preparation, the brief's staging, the standing
+    reservation and the far side's start, each refusal concluded as LAUNCH_OUTCOMES says."""
+    box, name, label, kind, request, result_file = spec.box, spec.name, spec.label, spec.kind, spec.request, spec.result_file
+    finish, halt_force, target, triage_halt = spec.finish, spec.halt_force, spec.target, spec.triage_halt
+    cwd, repo, branch, replace, host, extra = spec.cwd, spec.repo, spec.branch, spec.replace, spec.host, spec.extra
+    base, fetch_timeout = spec.pinned or spec.base, spec.fetch_timeout
     # The preflight and fetch may take minutes; a halt or adoption during that window must
     # still fence this launch, so the gate is read again right before anything is written.
     rc = anchor_gate(cfg, "LAUNCH", label, halt_force, repo=target, triage_halt=triage_halt, strict=strict, cotenancy=True)
@@ -402,7 +555,7 @@ def cmd_launch(cfg: Config, args: list[str]) -> int:
         # Revalidation must not call a worktree this preparation made an existing reuse.
         script = prefix + "launch_revalidation=1\n{\n" + farside.LAUNCH_STANDING_WORKTREE + "} >&2\n" + check + farside.LAUNCH_STANDING_START
     # Stage before admission: failure here cannot leave a dispatched reservation behind.
-    done = put_file(cfg, box, brief, f"{cfg.state}/incoming/{name}-{when}.md")
+    done = put_file(cfg, box, spec.brief, f"{cfg.state}/incoming/{name}-{when}.md")
     if done.unreachable:
         return finish(_unreachable(f"LAUNCH UNREACHABLE {box}"), "pre-start")
     if done.rc != 0:
@@ -459,6 +612,160 @@ def cmd_launch(cfg: Config, args: list[str]) -> int:
         # on stderr, never this launch's exit.
         tally.after_replace(cfg, box, name, when)
     return finish(done.rc, "started" if done.rc == 0 else "uncertain")
+
+
+BATCH_USAGE = ("launch --batch <file> [--wait <seconds>]: <file> one JSON array of launches, each the argument list"
+               " one launch takes: [\"<box>\", \"<name>\", <option>..., \"--\", <CLI arg>...]")
+
+
+def read_batch(path: str) -> list[list[str]]:
+    """THE BATCH's file, read fail-closed: one JSON array of one or more arrays, each of strings."""
+    try:
+        with open(path, encoding="utf-8") as source:
+            data: Any = json.load(source)
+    except (OSError, ValueError):
+        die(f"launch: --batch {shlex.quote(path)} must be a readable JSON file; usage: {BATCH_USAGE}")
+    if not isinstance(data, list) or not data:
+        die(f"launch: --batch {shlex.quote(path)} holds no launches; usage: {BATCH_USAGE}")
+    launches: list[list[str]] = []
+    for entry in cast(list[Any], data):
+        if not isinstance(entry, list) or not all(isinstance(word, str) and "\0" not in word for word in cast(list[Any], entry)):
+            die(f"launch: --batch {shlex.quote(path)}: every launch is an array of strings, none holding a NUL"
+                f" (no process takes one as an argument); usage: {BATCH_USAGE}")
+        launches.append(cast(list[str], entry))
+    return launches
+
+
+OUTPUT_NAME = re.compile(r"[A-Za-z0-9._-]+")
+
+
+def file_identity(path: str) -> set[tuple[Any, ...]]:
+    """The file a path names, when it exists: ``{(dev, inode)}``, so a hard link or any other
+    alias of it is the same file; ``set()`` when nothing is there."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return set()
+    return {("file", st.st_dev, st.st_ino)}
+
+
+def output_keys(path: str) -> set[tuple[Any, ...]]:
+    """What a batch's ``--status`` or ``--result-file`` names, compared fail-closed (THE BATCH's
+    RECOGNISED FORMS), every check before anything is asked of a box or the anchor: its directory
+    must already exist (a launch's own staging could otherwise create it under another spelling),
+    and is compared by its identity (dev, inode); its basename, as supplied and never resolved,
+    must be ``[A-Za-z0-9._-]+`` (not ``.`` or ``..``) and is compared ASCII-lowercased (a fresh
+    ``W.json`` and ``w.json`` are one file on a case-insensitive volume; on a case-sensitive one
+    the refusal is merely conservative); and a final component that is a symbolic link refuses
+    (the status writer replaces the link itself, not what it points at). An existing file adds
+    its identity, so a hard link to another output or an input is the same file."""
+    parent, base = os.path.split(os.path.abspath(path))
+    if not OUTPUT_NAME.fullmatch(base) or base in (".", ".."):
+        die(f"launch: --batch takes --status and --result-file names of [A-Za-z0-9._-] only, not {shlex.quote(base)}")
+    try:
+        where = os.stat(parent)
+    except OSError:
+        where = None
+    if where is None or not stat.S_ISDIR(where.st_mode):
+        die(f"launch: --batch writes --status and --result-file only into an existing directory, not {shlex.quote(parent)}")
+    try:
+        st = os.lstat(path)
+    except OSError:
+        st = None
+    if st is not None and stat.S_ISLNK(st.st_mode):
+        die(f"launch: --batch takes no symbolic link as --status or --result-file: {shlex.quote(path)}")
+    keys: set[tuple[Any, ...]] = {("name", ("dir", where.st_dev, where.st_ino), base.lower())}
+    if st is not None:
+        keys.add(("file", st.st_dev, st.st_ino))
+    return keys
+
+
+def batch_exit(rcs: list[int], outcomes: list[str]) -> int:
+    """THE BATCH's exit once its gate admitted it: 0 every launch started; 4 when any launch's
+    outcome is unknown, by the outcome its status records, whatever its exit (its reconciliation
+    comes first); else the first launch's refusal, whatever exit a later one had (an unreachable
+    anchor at a fence before anything started is a known outcome)."""
+    return 4 if "uncertain" in outcomes else next((rc for rc in rcs if rc != 0), 0)
+
+
+def cmd_launch_batch(cfg: Config, args: list[str]) -> int:
+    """``launch --batch <file> [--wait <seconds>]``: THE BATCH (the module's header)."""
+    if not args or args[0].startswith("-"):
+        die(f"launch: --batch <file> required; usage: {BATCH_USAGE}")
+    path, rest, wait = args[0], args[1:], 0
+    if rest[:1] == ["--wait"] and len(rest) == 2 and WAIT_VALUE.fullmatch(rest[1]):
+        wait = int(rest[1])
+    elif rest:
+        die(f"launch: --batch takes its file and --wait <seconds> alone; usage: {BATCH_USAGE}")
+    specs = [parse_spec(cfg, launch, batch=True) for launch in read_batch(path)]
+    for spec in specs:
+        # The base read's own usage checks, made before anything is asked: one read stands for all.
+        target_or_die(spec.target)
+        if spec.base_branch.startswith("-") or "\n" in spec.base_branch:
+            die("base gate: invalid --base-branch")
+    # A worker's record directory is named by its name ([A-Za-z0-9._-], valid_name), which a
+    # case-insensitive volume folds: compared ASCII-lowercased.
+    if len({(spec.host, spec.name.lower()) for spec in specs}) != len(specs):
+        die("launch: --batch names one worker twice (worker names compared without case)")
+    if len({spec.gate_key for spec in specs}) != 1:
+        die("launch: --batch reads one base gate for all its launches, so they share --target-repo, --base-branch"
+            " (or the branch --base names)")
+    own = [output_keys(p) for spec in specs for p in (spec.status_file, spec.result_file) if p]
+    # The inputs exist (each was read), so an output naming one resolves to its identity.
+    read_only = file_identity(path).union(*(file_identity(p) for spec in specs for p in (spec.brief, spec.standing) if p))
+    if any(a & b for i, a in enumerate(own) for b in own[i + 1 :]) or any(keys & read_only for keys in own):
+        die("launch: --batch gives each launch its own --status and --result-file, never another's file, the batch file,"
+            " any brief or any --standing")
+    for spec in specs:
+        check_box(cfg, spec.box)  # every box word before any box or the anchor is asked
+    if wait:
+        reread_pause(cfg, "launch")
+        for spec in specs:
+            spec.wait = wait
+    label = "batch[" + " ".join(spec.label for spec in specs) + "]"
+
+    def refuse(rc: int) -> int:
+        # One line for the batch, every launch's status the same: nothing of any launch started.
+        cli.say(f"LAUNCH BATCH REFUSED {label}: nothing launched (exit {rc})")
+        for spec in specs:
+            spec.finish(rc, "pre-start")
+        return rc
+
+    for spec in specs:
+        rc = repo_is_a_path(cfg, spec)
+        if rc is not None:
+            return refuse(rc)
+    head = specs[0]
+    rc = anchor_gate(cfg, "LAUNCH", label, False, repo=head.target, cotenancy=True)
+    if rc != 0:
+        return refuse(rc)
+    checked: set[tuple[str, str, tuple[str, ...], bool]] = set()
+    for spec in specs:
+        if preflight_key(spec) not in checked:
+            checked.add(preflight_key(spec))
+            rc = launch_preflight(cfg, spec, label)
+            if rc is not None:
+                return refuse(rc)
+    fetched: dict[tuple[str, str, str], str] = {}
+    for spec in [spec for spec in specs if not spec.cwd]:
+        key = (spec.host, spec.repo, spec.base)
+        if key not in fetched:
+            rc, fetched[key] = fetch_base(cfg, spec)
+            if rc is not None:
+                return refuse(rc)
+        spec.pinned = fetched[key]
+    pins = sorted({spec.pinned for spec in specs if spec.pinned})
+    if len(pins) > 1:
+        cli.say(f"LAUNCH REFUSED {label}: its launches' bases resolve to different commits ({' '.join(pins)});"
+                " one base-gate verdict judges one tip: batch the launches of each base apart")
+        return refuse(1)
+    read = read_base(cfg, specs, label, "")
+    if read.rc != 0:
+        return refuse(read.rc)
+    rcs = [start(cfg, spec, False) for spec in specs]
+    err(f"LAUNCH BATCH {label}: {rcs.count(0)} of {len(specs)} started on one base verdict"
+        + "".join(f"; {spec.label} exit {rc}" for spec, rc in zip(specs, rcs) if rc != 0))
+    return batch_exit(rcs, [spec.outcome for spec in specs])
 
 
 # --- attach, status, log -------------------------------------------------------------------------
