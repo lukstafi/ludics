@@ -230,16 +230,16 @@ and a release through five PRs on 2026-09-15 with no stranded worker.
    so the worker keeps implementing. An `UNKNOWN` is reconciled, never retried blind.
 4. **Result.** The resumed worker runs only the assigned command, in the form of [Blocking on a
    run](#blocking-on-a-run). Correctness uses
-   `fleet-worker.sh execution slot --bg <parent> --wait 1800 --wait-window -- <command>`, which is what bounds the box's
-   concurrent load, and an assigned leg goes under `bg-run.sh spawn <parent> --`. An exclusively reserved measurement runs the bounded project runner directly,
-   without `execution slot`, as [executions.md](executions.md#reserve-launch-observe-conclude)
-   specifies: under `bg-run.sh spawn <parent> -- fleet-worker.sh execution hold --request <request_id> -- <command>`, the
+   `fleet-worker.sh execution slot --bg <parent> --wait 1800 --wait-window -- <command>` (a plain harness or benchmark as
+   `<command>` = `fleet-worker.sh execution hold --record <new dir> -- <it>`), which bounds the box's
+   load, and an assigned leg goes under `bg-run.sh spawn <parent> --`. An exclusively reserved measurement runs without `execution slot`
+   ([executions.md](executions.md#reserve-launch-observe-conclude)): under `bg-run.sh spawn <parent> -- fleet-worker.sh execution hold --request <request_id> --record <new dir> -- <command>`, the
    OS-level sleep guard alone, inside which a runner's own `execution slot` runs instead of
-   being refused. The hold first waits for any batch still running on the box (`waits for the
-   batch in slot <n> to end`) and keeps the box's slots until the command's tree ends. The worker blocks on either kind to completion within the turn with `bg-run.sh wait <dir>`, and ends that turn with one fixed line,
-   so the coordinator concludes without grepping run ids out of prose. Its `run` is the project
-   runner's record directory where the runner keeps one, read as soon as `rc=` prints (OCANNL:
-   `tools/test-run.sh paths run last`), and otherwise that `<dir>`:
+   being refused. The hold first drains the box's running batches and keeps its slots until
+   the command's tree ends. The worker blocks on either kind within the turn with `bg-run.sh wait <dir>`, and ends that turn with one fixed line,
+   whose `run` is the receipt produced: the project runner's own record when the assigned command is that runner
+   (OCANNL: `tools/test-run.sh paths run last`, read once `rc=` prints), the hold's `--record`
+   directory when the hold ran, else `<dir>` (a direct shell leg, a refusal before launch):
 
    ```
    EXECUTION_RESULT {"request_id":"<id>","run":"<absolute run directory>","exit":0,"observed_sha":"<full 40-hex SHA that ran (git rev-parse HEAD)>"}

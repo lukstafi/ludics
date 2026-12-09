@@ -639,11 +639,14 @@ def assignment_text(block: dict[str, Any], command: str, revision: str) -> str:
     if "runner" in block:
         form = "run it as: the command above already uses execution leg, which chooses slot or hold from the record's kind"
     else:
-        wrapper = ("execution slot --wait-window --cpu -- <command> (use --gpu instead of --cpu for a GPU batch)"
+        record = "--record <a new run directory, EXECUTION_RESULT's run>"
+        wrapper = ("execution slot --wait-window --cpu -- <command> (use --gpu instead of --cpu for a GPU batch), a plain"
+                   f" harness or benchmark as <command> = fleet-worker.sh execution hold {record} -- <it>"
                    if block["kind"] == "correctness"
-                   else f"execution hold --request {shlex.quote(block['request_id'])} -- <command>")
+                   else f"execution hold --request {shlex.quote(block['request_id'])} {record} -- <command>")
         form = ("run it as: an execution leg command runs as written; for a bare batch on "
-                f"{shlex.quote(block['execution_host'])}, {wrapper}")
+                f"{shlex.quote(block['execution_host'])}, {wrapper}; when <command> is the project's test runner, its own"
+                " record is the run")
     return "\n".join((
         f"EXECUTION_ASSIGNED {block['request_id']}",
         f"command: {command}",

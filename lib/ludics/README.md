@@ -107,6 +107,8 @@ prreview/workflow_yaml.py  the narrow workflow-YAML readers and the glob transla
 ```
 fleetworker/slotrecord.py  THE HOLDER RECORD: Holder, record_holder, read_holder and its boundary
                            (slot.py's drain names a holder from it; holders.py's listing confirms it)
+fleetworker/holdrecord.py  THE RUN RECORD: `execution hold --record <dir>`'s RunRecord, the files
+                           `conclude --from-run` reads (execution.py's FROM_RUN), and its boundary
 ```
 
 A script other than `pr-review.sh` gets a sibling package, `lib/ludics/<script>/`, run as
@@ -518,6 +520,10 @@ fleetworker/closeout.py
 fleetworker/slot.py fleetworker/holders.py fleetworker/group.py fleetworker/slotrecord.py
 fleetworker/graces.py fleetworker/leg.py fleetworker/idleleg.py
     issue-wave/scripts/test-fleet-worker.sh "execution slot" "execution leg" tip-run
+
+fleetworker/holdrecord.py
+    issue-wave/scripts/test-fleet-worker.sh "execution run and conclude --from-run"
+    lib/ludics/tests/test_fleetworker_holdrecord.py
 
 fleetworker/farsideclose.py
     issue-wave/scripts/test-fleet-worker.sh "execution leg"

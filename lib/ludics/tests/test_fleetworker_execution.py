@@ -120,7 +120,8 @@ class Conclusions(unittest.TestCase):
 def run_text(**over: str) -> str:
     """FROM_RUN's output for a finished record launched clean at ``"b" * 40``, ``over`` replacing facts."""
     base = {"exit": "0", "wt": "/w t", "gone": "0", "runner": "0", "alive": "", "pair": "both", "dirty": "0",
-            "rel": "same", "whead": "b" * 40, "known": "1", "launched": "b" * 40}
+            "rel": "same", "whead": "b" * 40, "known": "1", "held": "0", "outcome": "",
+            "hrequest": "", "launched": "b" * 40}
     base.update(over)
     return "dir=1\n" + "\n".join(f"{k}={v}" for k, v in base.items())
 
@@ -749,7 +750,9 @@ class RunFacts(unittest.TestCase):
                      full.replace("exit=0\nwt", "wt=/w t\nexit=0\nwt"), "junk\n" + full):
             self.assertIsNone(execution.run_facts(text), text)
         for over in ({"gone": "2"}, {"runner": "x"}, {"alive": "1 2"}, {"pair": "odd"}, {"dirty": "-1"},
-                     {"rel": "near"}, {"known": "yes"}, {"rel": ""}, {"pair": "none"}, {"launched": "B" * 40}):
+                     {"rel": "near"}, {"known": "yes"}, {"rel": ""}, {"pair": "none"}, {"launched": "B" * 40},
+                     {"held": "yes"}, {"held": ""}, {"held": "1", "runner": "0"}, {"outcome": "exited"},
+                     {"hrequest": "r"}, {"held": "1", "runner": "none", "alive": "42", "outcome": "exited"}):
             self.assertIsNone(execution.run_facts(run_text(**over)), over)
 
     def test_launched_is_last_and_whole_so_a_head_file_injects_no_fact(self) -> None:
@@ -780,12 +783,19 @@ class FromRunForms(unittest.TestCase):
         (run_record(pair="dirty", rel="", launched=""), "/r has a dirty but no head"),
         (run_record(launched="b" * 39, rel="same"), "/r/head holds '" + "b" * 39 + "', not one commit ID"),
         (run_record(launched="not-a-sha", rel=""), "/r/head holds 'not-a-sha', not one commit ID"),
+        (run_record(held="irregular", runner="none"), "/r/held is not a regular file: a malformed record"),
+        (run_record(held="1", runner="none"), "/r/outcome holds '', not how a hold's command ended"),
+        (run_record(held="1", runner="none", outcome="exited 0"), "/r/outcome holds 'exited 0', not how"),
+        (run_record(held="1", runner="none", outcome="signal 035"), "/r/outcome holds 'signal 035', not how"),
+        (run_record(held="1", runner="none", outcome="exited", hrequest="-x"), "/r/request holds '-x', not a request id"),
+        (run_record(held="1", runner="none", outcome="exited", hrequest="!"), "/r/request is absent or cannot be read"),
+        (run_record(held="1", runner="none", outcome="exited", hrequest=""), "/r/request holds '', not a request id"),
     )
 
     def test_both_forms_refuse_a_record_with_no_verdict_or_a_malformed_one(self) -> None:
         for facts, want in self.UNFINISHED:
             for refused in (execution.from_run_refusal(facts, "/r", "box", self.SHA),
-                            execution.standing_run_clause(facts, "/r", "box")):
+                            execution.standing_run_clause(facts, "/r", "box", "req")):
                 assert isinstance(refused, Refusal), (facts, refused)
                 self.assertEqual(refused.rc, 1)
                 self.assertTrue(refused.text.startswith("FROM-RUN REFUSED: "), refused.text)
@@ -804,7 +814,7 @@ class FromRunForms(unittest.TestCase):
             refused = execution.from_run_refusal(run_record(**over), "/r", "box", self.SHA)
             assert refused is not None, over
             self.assertIn(want, refused.text)
-            self.assertNotIsInstance(execution.standing_run_clause(run_record(**over), "/r", "box"), Refusal)
+            self.assertNotIsInstance(execution.standing_run_clause(run_record(**over), "/r", "box", "req"), Refusal)
         self.assertIsNone(execution.from_run_refusal(run_record(), "/r", "box", self.SHA))
         self.assertIsNone(execution.from_run_refusal(run_record(pair="none", rel="", launched=""), "/r", "box", self.SHA))
 
@@ -827,6 +837,75 @@ class FromRunForms(unittest.TestCase):
             self.assertIn("FROM-RUN REFUSED: unreadable record facts from testbox", refused.text)
 
 
+class HoldRecordForms(unittest.TestCase):
+    """#870: an ``execution hold --record`` record (``held``) concludes off how its command ended
+    (``outcome``), never its status alone, and its evidence names the hold; it concludes the
+    request it ran under alone."""
+
+    SHA = "b" * 40
+
+    @staticmethod
+    def held(**over: str) -> dict[str, str]:
+        return run_record(**{"held": "1", "runner": "none", "outcome": "exited", "hrequest": "-", **over})
+
+    def conclude(self, request: str = "req", **over: str) -> execution.Conclusion:
+        cfg = load_config("/nonexistent/issue-wave/scripts/fleet-worker.sh", {}, host="testbox")
+        text = run_text(**{"held": "1", "runner": "none", "outcome": "exited", "hrequest": "-", **over}) + "\n"
+        with mock.patch.object(execution, "run_on", return_value=execution.Done(0, text)):
+            return execution.conclude_from_run(cfg, "/runs/h-1", request, "testbox", self.SHA, "")
+
+    def test_a_hold_record_concludes_on_how_its_command_ended(self) -> None:
+        # The pairs that share a status are told apart by the outcome.
+        for code, outcome, verdict in (
+            ("0", "exited", "pass"), ("1", "exited", "fail"),
+            ("124", "exited", "fail"), ("124", "deadline", "timeout"),
+            ("143", "exited", "fail"), ("143", "signal TERM", "cancelled"), ("143", "interrupted TERM", "cancelled"),
+            ("139", "signal SEGV", "fail"), ("142", "interrupted ALRM", "timeout"), ("142", "exited", "fail"),
+            ("163", "signal 35", "fail"), ("163", "interrupted 35", "cancelled"),
+        ):
+            with self.subTest(code=code, outcome=outcome):
+                done = self.conclude(exit=code, outcome=outcome)
+                assert isinstance(done, Payload), done
+                data = json.loads(done.json)
+                self.assertEqual((data["verdict"], data["handle"], data["log"]), (verdict, "test-run:h-1", "/runs/h-1/log"))
+                self.assertTrue(data["evidence"].startswith(
+                    f"execution hold record /runs/h-1 on testbox: exit {code} ({outcome}) published"), data["evidence"])
+                read = execution.standing_run_clause(self.held(exit=code, outcome=outcome), "/runs/h-1", "testbox", "req")
+                assert not isinstance(read, Refusal), read
+                self.assertEqual(read[0], verdict)
+        # A test-run.sh record keeps its own vocabulary: 142 the cap, 124 a failure.
+        self.assertEqual(execution.record_verdict(run_record(exit="142")), ("test-run.sh record", "timeout"))
+        self.assertEqual(execution.record_verdict(run_record(exit="124")), ("test-run.sh record", "fail"))
+
+    def test_a_hold_record_concludes_the_request_it_ran_under_alone(self) -> None:
+        done = self.conclude(request="req-b", hrequest="req-a")
+        assert isinstance(done, Refusal), done
+        self.assertIn("/runs/h-1/request records the hold's request req-a, not req-b", done.text)
+        self.assertIsInstance(self.conclude(request="req-a", hrequest="req-a"), Payload)
+        self.assertIsInstance(self.conclude(request="req-b"), Payload)  # a bare hold's binding is "-"
+        unread = self.conclude(request="req-b", hrequest="!")  # absent or unreadable: never unbound
+        assert isinstance(unread, Refusal), unread
+        self.assertIn("/runs/h-1/request is absent or cannot be read", unread.text)
+        refused = execution.held_request_refusal(self.held(hrequest="req-a"), "/r", "req-b")
+        assert refused is not None
+        self.assertIn("this run is evidence for req-a", refused.text)
+        standing = execution.standing_run_clause(self.held(hrequest="req-a"), "/r", "box", "req-b")
+        assert isinstance(standing, Refusal), standing
+        self.assertIn("/r/request records the hold's request req-a, not req-b", standing.text)
+
+    def test_a_hold_record_without_its_launch_source_is_evidence_for_no_commit(self) -> None:
+        facts = self.held(pair="none", rel="", launched="")
+        refused = execution.from_run_refusal(facts, "/r", "box", self.SHA)
+        assert refused is not None
+        self.assertIn("/r is an execution hold record without head and dirty", refused.text)
+        # A test-run.sh record without them is an older runner's, concluded on the reported --sha.
+        self.assertIsNone(execution.from_run_refusal(run_record(pair="none", rel="", launched=""), "/r", "box", self.SHA))
+        # The standing hand-back records the absence rather than refusing it, as for any record.
+        read = execution.standing_run_clause(facts, "/r", "box", "req")
+        assert not isinstance(read, Refusal), read
+        self.assertIn("its record naming no launch revision", read[1])
+
+
 class StandingHandback(unittest.TestCase):
     """``conclude --standing-handback`` (#605 item 3): what --from-run refuses becomes evidence."""
 
@@ -837,7 +916,7 @@ class StandingHandback(unittest.TestCase):
         return run_record(**over)
 
     def clause(self, **over: str) -> tuple[str, str]:
-        read = execution.standing_run_clause(self.facts(**over), self.RUN, "testbox")
+        read = execution.standing_run_clause(self.facts(**over), self.RUN, "testbox", "req")
         assert not isinstance(read, Refusal), read
         return read
 
@@ -862,7 +941,7 @@ class StandingHandback(unittest.TestCase):
 
     def test_a_malformed_record_is_refused(self) -> None:
         for over in ({"exit": ""}, {"exit": "x"}, {"wt": ""}, {"launched": "b" * 39}, {"launched": "b" * 41}):
-            read = execution.standing_run_clause(self.facts(**over), self.RUN, "testbox")
+            read = execution.standing_run_clause(self.facts(**over), self.RUN, "testbox", "req")
             self.assertIsInstance(read, Refusal, over)
 
     def test_the_payload_without_a_run_carries_the_hand_backs_verdict(self) -> None:

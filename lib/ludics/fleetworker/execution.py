@@ -14,7 +14,8 @@ are its own header's.
 ``ludics.fleetworker.slot``.
 
 The far sides of ``conclude --from-run``, ``--from-bg-run`` and ``--standing-handback`` run on the
-box that holds the run, and read its record with the tools that wrote it. A test-run.sh record has
+box that holds the run, and read its record with the tools that wrote it. A test-run.sh record (or
+an ``execution hold --record`` one, holdrecord.py's THE RUN RECORD: the same files and a ``held``) has
 one far side for both forms that read it, ``FROM_RUN``, which prints its facts and refuses nothing:
 each form's refusals are Python's (ludics-lite#657). A bg-run.sh directory's far side,
 ``FROM_BG_RUN_HEAD``/``_TAIL``, is the same: it prints bg-run.sh wait's exit and line and the log's
@@ -340,12 +341,19 @@ def record_of(records: list[dict[str, Any]], request: str) -> dict[str, Any] | N
 #   exit     the first line of `exit`; wt the first line of `wt`; gone 1 when that is no directory;
 #   runner   the exit status of `tools/test-run.sh status <dir>`, the project's authority on
 #            "published and no process remains" (0; 3 still running, 1 died), or `none` when the
-#            worktree is gone or has no runner; alive the supervisor pid when, with no runner, it
-#            is still alive;
+#            worktree is gone or has no runner, or the record is an `execution hold`'s (`held`);
+#            alive the supervisor pid when, with no runner, it is still alive (never for a held
+#            record: the hold publishes its exit only once no process of its command runs);
 #   pair     none, both, head (no dirty), dirty (no head), or irregular (either not a regular file);
 #   dirty    the count of lines `dirty` lists; rel same|ancestor|outside, the launch head against
 #            the commit, read in the checkout (only for a head of hex digits alone);
 #   whead    the worktree's HEAD now; known 1 when the checkout contains the commit;
+#   held     1 when `held` is a regular file (THE RUN RECORD of `execution hold --record`,
+#            holdrecord.py), 0 when nothing is there, irregular for anything else;
+#   outcome  for a held record, the first line of `outcome` (how its command ended), else empty;
+#   hrequest for a held record, the first line of `request` (the hold's --request, `-` for a bare
+#            hold), read successfully as one non-empty line of a regular file; else `!` -- absent
+#            and unreadable alike, so no failed lookup reads as unbound (refused); empty unheld;
 #   launched LAST, `head`'s whole content as `$(cat)` reads it, newlines and all.
 # Every value but `launched` is one line by construction (`head -n1`, a count, a word, an ID).
 FROM_RUN = r"""dir="$1" sha="$2" co="$3"
@@ -355,11 +363,22 @@ for f in exit log wt cmd; do
   [ -f "$dir/$f" ] || { printf 'missing=%s\n' "$f"; exit 0; }
 done
 code=$(head -n1 "$dir/exit"); wt=$(head -n1 "$dir/wt"); gone=1; [ -d "$wt" ] && gone=0
+held=0
+if [ -L "$dir/held" ] || { [ -e "$dir/held" ] && [ ! -f "$dir/held" ]; }; then held=irregular
+elif [ -e "$dir/held" ]; then held=1; fi
 runner=none alive=
-if [ "$gone" = 0 ] && [ -x "$wt/tools/test-run.sh" ]; then
+if [ "$held" = 0 ] && [ "$gone" = 0 ] && [ -x "$wt/tools/test-run.sh" ]; then
   (cd "$wt" && tools/test-run.sh status "$dir" >/dev/null 2>&1); runner=$?
-elif [ -s "$dir/pid" ] && kill -0 "$(head -n1 "$dir/pid")" 2>/dev/null; then
+elif [ "$held" = 0 ] && [ -s "$dir/pid" ] && kill -0 "$(head -n1 "$dir/pid")" 2>/dev/null; then
   alive=$(head -n1 "$dir/pid")
+fi
+outcome= hrequest=
+if [ "$held" = 1 ]; then
+  [ -f "$dir/outcome" ] && outcome=$(head -n1 "$dir/outcome")
+  hrequest='!'
+  if [ -f "$dir/request" ] && [ ! -L "$dir/request" ] && line=$(head -n1 "$dir/request") && [ -n "$line" ]; then
+    hrequest=$line
+  fi
 fi
 [ -n "$co" ] || co=$wt
 rhead= n=0 rel=
@@ -382,8 +401,9 @@ elif [ -e "$dir/dirty" ]; then pair=dirty
 else pair=none; fi
 whead=; [ "$gone" = 0 ] && whead=$(git -C "$wt" rev-parse --verify -q 'HEAD^{commit}' 2>/dev/null)
 known=0; git -C "$co" cat-file -e "$sha^{commit}" 2>/dev/null && known=1
-printf 'exit=%s\nwt=%s\ngone=%s\nrunner=%s\nalive=%s\npair=%s\ndirty=%s\nrel=%s\nwhead=%s\nknown=%s\n' \
-  "$code" "$wt" "$gone" "$runner" "$alive" "$pair" "$n" "$rel" "$whead" "$known"
+printf 'exit=%s\nwt=%s\ngone=%s\nrunner=%s\nalive=%s\npair=%s\ndirty=%s\nrel=%s\nwhead=%s\nknown=%s\nheld=%s\n' \
+  "$code" "$wt" "$gone" "$runner" "$alive" "$pair" "$n" "$rel" "$whead" "$known" "$held"
+printf 'outcome=%s\nhrequest=%s\n' "$outcome" "$hrequest"
 printf 'launched=%s\n' "$rhead"
 """
 
@@ -545,7 +565,9 @@ REL = {
     "ancestor": ", an ancestor of observed_sha",
     "outside": ", which is not in observed_sha's history (rewritten by a rebase, or never pushed)",
 }
-RUN_KEYS = ("exit", "wt", "gone", "runner", "alive", "pair", "dirty", "rel", "whead", "known")
+RUN_KEYS = ("exit", "wt", "gone", "runner", "alive", "pair", "dirty", "rel", "whead", "known", "held", "outcome", "hrequest")
+# How a hold's command ended (holdrecord.py's ``outcome``), a fail-closed allowlist.
+HOLD_OUTCOME = re.compile(r"exited|deadline|(signal|interrupted) ([A-Z][A-Z0-9]*|[1-9][0-9]*)")
 RUN_FILES = ("exit", "log", "wt", "cmd")
 
 
@@ -571,6 +593,9 @@ def run_facts(text: str) -> dict[str, str] | None:
     if not (facts["gone"] in ("0", "1") and re.fullmatch(r"none|[0-9]+", facts["runner"])
             and re.fullmatch(r"[0-9]*", facts["alive"]) and re.fullmatch(r"[0-9]+", facts["dirty"])
             and facts["pair"] in ("none", "both", "head", "dirty", "irregular") and facts["known"] in ("0", "1")
+            and facts["held"] in ("0", "1", "irregular")
+            and (facts["held"] == "1" or facts["outcome"] == facts["hrequest"] == "")
+            and (facts["held"] == "0" or (facts["runner"] == "none" and facts["alive"] == ""))
             and (facts["rel"] in REL if placed else facts["rel"] == "")):  # fmt: skip
         return None
     return facts
@@ -589,6 +614,43 @@ def read_run(cfg: Config, box: str, run_dir: str, sha: str, checkout: str = "") 
     return facts
 
 
+# A signal that kills a command on purpose: whoever sent it cancelled the run.
+CANCELLING = ("HUP", "INT", "KILL", "TERM")
+
+
+def record_verdict(facts: dict[str, str]) -> tuple[str, str]:
+    """What wrote a finished --from-run record, as its evidence names it, and its verdict. A
+    test-run.sh record's is its exit status in that runner's vocabulary (142 its cap); a hold's is
+    its ``outcome`` (THE RUN RECORD, holdrecord.py), since a status alone cannot tell a command's
+    own ``exit 124`` from its deadline: exited is pass at 0 and fail otherwise, deadline a timeout,
+    a signal the wrapper did not send cancelled when it is one that cancels and fail otherwise, and
+    a signalled wrapper cancelled -- a timeout when the signal was an alarm."""
+    code = facts["exit"]
+    if facts["held"] != "1":
+        return "test-run.sh record", run_verdict(code, timeout_codes=("142",))
+    how, _, name = facts["outcome"].partition(" ")
+    if how == "exited":
+        verdict = "pass" if code == "0" else "fail"
+    elif how == "deadline":
+        verdict = "timeout"
+    elif how == "signal":
+        verdict = "cancelled" if name in CANCELLING else "fail"
+    else:
+        verdict = "timeout" if name == "ALRM" else "cancelled"
+    return "execution hold record", verdict
+
+
+def held_request_refusal(facts: dict[str, str], run_dir: str, request: str) -> Refusal | None:
+    """A hold's record names the request it ran under (``hrequest``): it concludes that request
+    alone. A bare hold's binding is ``-``, and concludes any; ``run_unfinished`` refuses one that
+    could not be read."""
+    named = facts.get("hrequest", "")
+    if named and named != "-" and named != request:
+        return Refusal(f"FROM-RUN REFUSED: {shown(run_dir + '/request')} records the hold's request {named}, not {request}:"
+                       f" this run is evidence for {named}", 1)
+    return None
+
+
 def run_unfinished(facts: dict[str, str], run_dir: str, box: str) -> Refusal | None:
     """What every form refuses of a test-run.sh record: no verdict to read yet (no directory, a
     record file missing, an exit that is no status, a run still going) or a malformed record."""
@@ -596,12 +658,21 @@ def run_unfinished(facts: dict[str, str], run_dir: str, box: str) -> Refusal | N
     if facts["dir"] == "0":
         why = f"no run directory {shown(run_dir)} on {box}"
     elif "missing" in facts:
-        why = (f"{shown(run_dir)} has no {facts['missing']} (the run is unfinished, died without a verdict, or is not"
-               " a test-run.sh record)")
+        why = (f"{shown(run_dir)} has no {facts['missing']} (the run is unfinished, died without a verdict, or is"
+               " neither a test-run.sh record nor an `execution hold --record` one)")
     elif not re.fullmatch(r"[0-9]+", facts["exit"]):
         why = f"{shown(run_dir + '/exit')} holds '{facts['exit']}', not a status"
     elif not facts["wt"]:
         why = f"{shown(run_dir + '/wt')} names no worktree: a malformed record"
+    elif facts["held"] == "irregular":
+        why = f"{shown(run_dir + '/held')} is not a regular file: a malformed record"
+    elif facts["held"] == "1" and not HOLD_OUTCOME.fullmatch(facts["outcome"]):
+        why = f"{shown(run_dir + '/outcome')} holds '{facts['outcome']}', not how a hold's command ended: a malformed record"
+    elif facts["held"] == "1" and facts["hrequest"] == "!":
+        why = (f"{shown(run_dir + '/request')} is absent or cannot be read: the request the hold ran under is"
+               " unknown (every hold writes its binding)")
+    elif facts["held"] == "1" and not re.fullmatch(r"-|[A-Za-z0-9][A-Za-z0-9._-]*", facts["hrequest"]):
+        why = f"{shown(run_dir + '/request')} holds '{facts['hrequest']}', not a request id: a malformed record"
     elif facts["runner"] not in ("none", "0"):
         why = f"tools/test-run.sh status {shown(run_dir)} exit {facts['runner']}: not a finished run"
     elif facts["alive"]:
@@ -630,6 +701,11 @@ def from_run_refusal(facts: dict[str, str], run_dir: str, box: str, sha: str) ->
     wt, launched, n = facts["wt"], facts["launched"], facts["dirty"]
     if facts["gone"] == "1":
         why = f"recorded worktree {shown(wt)} is gone"
+    elif facts["held"] == "1" and facts["pair"] == "none":
+        # A hold writes both whenever it can read them: their absence is a failed read, not an
+        # older runner, so the record is no evidence for the reported commit (holdrecord.py).
+        why = (f"{shown(run_dir)} is an execution hold record without head and dirty: the hold could not read"
+               " its launch source, so it is evidence for no commit; conclude it with a JSON payload whose evidence says so")
     elif facts["pair"] == "both" and launched != sha:
         why = (f"{shown(run_dir + '/head')} records {launched} as the revision launched, but the reported revision is {sha}:"
                f" this run is evidence for {launched}, not {sha}")
@@ -652,17 +728,19 @@ def conclude_from_run(cfg: Config, run_dir: str, request: str, box: str, sha: st
     facts = read_run(cfg, box, run_dir, sha)
     if isinstance(facts, Refusal):
         return facts
-    refused = from_run_refusal(facts, run_dir, box, sha)
+    refused = from_run_refusal(facts, run_dir, box, sha) or held_request_refusal(facts, run_dir, request)
     if refused is not None:
         return refused
     code, wt, head, record = facts["exit"], facts["wt"], facts["whead"], facts["pair"]
     if not SHA40.fullmatch(head):
         return Refusal(f"FROM-RUN REFUSED: unreadable HEAD {head!r} of {shown(wt)} from {box}", 1)
     # test-run.sh's exit vocabulary: 142 the cap, 129/130/137/143 a signal; every other nonzero
-    # (dune's own 1, a refused invocation, 126/127 toolchain) is a failed run.
-    verdict = run_verdict(code, timeout_codes=("142",))
+    # (dune's own 1, a refused invocation, 126/127 toolchain) is a failed run. A hold's is its
+    # outcome (``record_verdict``).
+    kind, verdict = record_verdict(facts)
     if not evidence:
-        evidence = f"test-run.sh record {run_dir} on {box}: exit {code} published, no process remains"
+        ended = f" ({facts['outcome']})" if facts["held"] == "1" else ""
+        evidence = f"{kind} {run_dir} on {box}: exit {code}{ended} published, no process remains"
     if record == "both":
         evidence += f"; launched at {sha} on a clean tree (the record's head and dirty)"
     else:
@@ -679,6 +757,7 @@ def conclude_from_run(cfg: Config, run_dir: str, request: str, box: str, sha: st
                 "evidence": evidence,
                 "observed_sha": sha,
                 "remote_checkout": wt,
+                # The --from-run form's handle, a hold's record too: closeout's replay keys on it.
                 "handle": "test-run:" + basename(run_dir),
                 "log": run_dir + "/log",
                 "verdict": verdict,
@@ -1108,15 +1187,17 @@ def unreached_leg_payload(cfg: Config, args: list[str]) -> str:
     return concluded(conclude_unreached_leg(cfg, run_dir, request, record, host, values.get("--box", ""), bgrun))
 
 
-def standing_run_clause(facts: dict[str, str], run_dir: str, host: str) -> tuple[str, str] | Refusal:
+def standing_run_clause(facts: dict[str, str], run_dir: str, host: str, request: str) -> tuple[str, str] | Refusal:
     """A standing hand-back's run record: its verdict, and the evidence clause that records what
-    ``from_run_refusal`` would have refused it for. ``run_unfinished``'s refusals stand."""
-    unfinished = run_unfinished(facts, run_dir, host)
+    ``from_run_refusal`` would have refused it for. ``run_unfinished``'s refusals stand, and so does
+    a held record's binding to another request (``held_request_refusal``): every reader of a run
+    record for ``request`` -- this hand-back and closeout's no-PR close -- goes through here."""
+    unfinished = run_unfinished(facts, run_dir, host) or held_request_refusal(facts, run_dir, request)
     if unfinished is not None:
         return unfinished
     code, dirty = facts["exit"], facts["dirty"]
-    verdict = run_verdict(code, timeout_codes=("142",))
-    clause = f"last batch: test-run.sh record {run_dir} on {host}, exit {code} ({verdict})"
+    kind, verdict = record_verdict(facts)
+    clause = f"last batch: {kind} {run_dir} on {host}, exit {code} ({verdict})"
     if facts["pair"] == "both":
         clause += f", launched at {facts['launched']}{REL[facts['rel']]}"
         clause += f" over {dirty} uncommitted path(s) its dirty lists" if dirty != "0" else " on a clean tree"
@@ -1926,7 +2007,7 @@ def standing_handback_payload(cfg: Config, args: list[str]) -> str:
         facts = read_run(cfg, host, run_dir, head, observed_from)
         if isinstance(facts, Refusal):
             return concluded(facts)
-        read = standing_run_clause(facts, run_dir, host)
+        read = standing_run_clause(facts, run_dir, host, request)
         if isinstance(read, Refusal):
             return concluded(read)
         if verdict and verdict != read[0]:

@@ -316,6 +316,7 @@ from ludics.fleetworker import cotenants, graces, group, holders, idleleg, slotr
 # patching ``slot.read_holder`` reaches the drain.
 from ludics.fleetworker.slotrecord import HOLDER_READ as HOLDER_READ, Holder, read_holder, record_holder
 from ludics.fleetworker.execution import field, jq_text, listing, open_hold, records_of, registry_source
+from ludics.fleetworker.holdrecord import RunRecord
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.transport import substitution
 
@@ -797,7 +798,8 @@ def start_guard(box: str, guard: Guard, why: str) -> None:
 
 def run_command(prefix: str, box: str, command: Sequence[str], inhibitor: Guard | None, why: str,
                 deadline: int | None, nested: bool = False,
-                recorder: "Recorder | None" = None, on_start: Callable[[], None] | None = None) -> NoReturn:
+                recorder: "Recorder | None" = None, on_start: Callable[[], None] | None = None,
+                record: RunRecord | None = None) -> NoReturn:
     """Run the command: resolved before the guard (a command that cannot be found takes no
     inhibitor), the guard beside it when there is one, then the command as the leader of a process
     group of its own, which a deadline or a signal to this wrapper ends (THE GROUP, ``group.py``).
@@ -814,12 +816,14 @@ def run_command(prefix: str, box: str, command: Sequence[str], inhibitor: Guard 
     has ended, however it ended, before this wrapper exits or dies: a command that cannot be
     started records nothing, and the deadline counts from the command's start as before.
     ``on_start`` (THE HOLDER RECORD) is called first, once the command has started, the moment its
-    deadline starts to count."""
+    deadline starts to count. ``record`` (THE RUN RECORD, ``holdrecord.py``: a hold's ``--record``)
+    takes the command's output and, once it has ended, its status."""
     if shutil.which(command[0]) is None:
         refuse_unrunnable(prefix, box, command, "no such executable")
     if prefix == SLOT_PREFIX and unguarded_pipeline(command):
         errline(f"{SLOT_PREFIX} WARNING {box}: shell pipeline without recognised pipefail; "
                 "the last stage can hide a failed batch; never pipe a suite")
+    assert record is None or not nested, "a run record is a hold's, and a hold's command is never exec'd"
     if not (nested and deadline is None):
         group.default_sigchld()  # the guard's helper and the group are this process's to wait for
     if inhibitor:
@@ -831,6 +835,9 @@ def run_command(prefix: str, box: str, command: Sequence[str], inhibitor: Guard 
     pgid: list[int] = []
     if recorder is not None:
         recorder.prepare()
+    # Last before the spawn, so the launch source is the tree the command starts on; a record that
+    # cannot be written refuses the hold with nothing started (the guard ends with this wrapper).
+    output = record.launch(command) if record is not None else None
 
     def started(leader: int) -> None:
         pgid.append(leader)
@@ -842,12 +849,28 @@ def run_command(prefix: str, box: str, command: Sequence[str], inhibitor: Guard 
     # THE GRACES (graces.py): a nested --deadline batch is the rung inside its enclosing wrapper's.
     grace = graces.seconds(graces.NESTED if nested else graces.WRAPPER, os.environ)
     try:
-        outcome = group.run(command, deadline, f"{prefix} {box}", errline, grace=grace, started=started)
+        outcome = group.run(command, deadline, f"{prefix} {box}", errline, grace=grace, started=started, output=output,
+                              reap=record is not None)
     except OSError as exc:
         # A script whose interpreter is missing passes the lookup above and fails here.
         refuse_unrunnable(prefix, box, command, exc)
+    finally:
+        if output is not None:
+            os.close(output)
     if recorder is not None and pgid:
         recorder.closed(pgid[0])
+    if record is not None and pgid:
+        match outcome:
+            case group.Exited(code=code):
+                record.ended(pgid[0], code, "exited")
+            case group.Expired():
+                record.ended(pgid[0], 124, "deadline")
+            case group.Killed(signum=signum):
+                record.ended(pgid[0], 128 + signum, f"signal {signal_word(signum)}")
+            case group.Interrupted(signum=signum):
+                record.ended(pgid[0], 128 + signum, f"interrupted {signal_word(signum)}")
+            case _:
+                assert_never(outcome)
     match outcome:
         case group.Exited(code=code):
             raise cli.Exit(code)
@@ -857,6 +880,15 @@ def run_command(prefix: str, box: str, command: Sequence[str], inhibitor: Guard 
             group.die_of(signum)
         case _:
             assert_never(outcome)
+
+
+def signal_word(signum: int) -> str:
+    """A signal as a hold's ``outcome`` names it: its name without ``SIG``, or its number where
+    Python names none (Linux's intermediate real-time signals)."""
+    try:
+        return signal.Signals(signum).name.removeprefix("SIG")
+    except ValueError:
+        return str(signum)
 
 
 def exec_command(prefix: str, box: str, command: Sequence[str]) -> NoReturn:
@@ -1087,9 +1119,10 @@ def take_slot(box: str, directory: str, cap: int, tokens: int, cpu: bool, wait: 
 
 def hold(box: str, inhibitor: Guard | None, why: str, hold_lock: str, marker: str, cap: int,
          command: Sequence[str], deadline: int | None, repeat: float = HOLDER_REPEAT,
-         opened: Callable[[], None] | None = None) -> NoReturn:
+         opened: Callable[[], None] | None = None, record: RunRecord | None = None) -> NoReturn:
     """``execution hold``: with a measurement (``hold_lock``), THE DRAIN and the marker's shared lock
-    first, then the command under the guard, THE CO-TENANTS recorded before and after it."""
+    first, then the command under the guard, THE CO-TENANTS recorded before and after it, and THE
+    RUN RECORD (``record``) written around it."""
     recorder: Recorder | None = None
     nested = False
     taken: list[tuple[int, float]] = []  # THE HOLDER RECORD: each slot drained, and when
@@ -1144,7 +1177,7 @@ def hold(box: str, inhibitor: Guard | None, why: str, hold_lock: str, marker: st
         recorder = Recorder(box, request, directory, os.getpgrp() if nested else None)
     if opened is not None and not nested:
         opened()
-    run_command(HOLD_PREFIX, box, command, inhibitor, why, deadline, recorder=recorder, on_start=counting)
+    run_command(HOLD_PREFIX, box, command, inhibitor, why, deadline, recorder=recorder, on_start=counting, record=record)
 
 
 class Recorder:
@@ -1223,7 +1256,7 @@ WINDOW_PROGRESS = 60  # seconds between the lines that say a waiting batch is st
 HOLD_USAGE = (
     "execution hold [--why <text>] [--request <id> [--worktree <dir> --rev <sha|branch> [--checkout <dir>]"
     " [--reads-no-config]]]"
-    " [--deadline <seconds>] -- <command> [args...]"
+    " [--deadline <seconds>] [--record <dir>] -- <command> [args...]"
 )
 
 
@@ -1987,7 +2020,7 @@ def cmd_slot(cfg: Config, args: list[str]) -> int:
 
 
 def cmd_hold(cfg: Config, args: list[str]) -> int:
-    why, request = "", ""
+    why, request, record_dir = "", "", ""
     deadline: int | None = None
     command: list[str] = []
     place: dict[str, str] = {}  # --worktree, --rev, --checkout (THE WORKTREE, leg.hold_in_worktree)
@@ -2015,6 +2048,11 @@ def cmd_hold(cfg: Config, args: list[str]) -> int:
         elif arg == "--deadline":
             deadline = parse_deadline("hold", args, i)
             i += 1
+        elif arg == "--record":
+            if i + 1 >= len(args) or not args[i + 1]:
+                die("execution hold: expected a directory for --record")
+            record_dir = args[i + 1]
+            i += 1
         elif arg == "--":
             command = args[i + 1 :]
             break
@@ -2035,6 +2073,9 @@ def cmd_hold(cfg: Config, args: list[str]) -> int:
                 f" of this box made or moved to that commit ({HOLD_USAGE})")
         if why:
             die("execution hold: --why does not go with --worktree, which runs the hold as a leg on this box")
+        if record_dir:
+            die("execution hold: --record does not go with --worktree, which runs the hold as a leg on this box,"
+                " whose record is the leg's")
         from ludics.fleetworker import leg
 
         return leg.hold_in_worktree(cfg, request, place["--rev"], place.get("--checkout", ""), place["--worktree"],
@@ -2080,4 +2121,7 @@ def cmd_hold(cfg: Config, args: list[str]) -> int:
     except ValueError:
         repeat = HOLDER_REPEAT
     repeat = max(repeat, 0.1) if math.isfinite(repeat) else HOLDER_REPEAT
-    hold(box, inhibitor_path(cfg), why, hold_lock, marker, cap, command, deadline, repeat, opened=opened)
+    # THE RUN RECORD is claimed last, past every refusal, so a refused hold leaves no record behind.
+    record = RunRecord.claim(record_dir, f"{HOLD_PREFIX} {box}", request) if record_dir else None
+    hold(box, inhibitor_path(cfg), why, hold_lock, marker, cap, command, deadline, repeat, opened=opened,
+         record=record)

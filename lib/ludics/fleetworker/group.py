@@ -243,12 +243,15 @@ def _await_exit(pid: int, timeout: float) -> None:
 
 def run(command: Sequence[str], deadline: int | None, label: str,
         say: Callable[[str], None], grace: float = GRACE,
-        started: Callable[[int], None] | None = None) -> Outcome:
+        started: Callable[[int], None] | None = None, output: int | None = None, reap: bool = False) -> Outcome:
     """Run ``command`` as a session leader, wait for it under the deadline and the forwarded
     signals, and say (through ``say``, prefixed with ``label``) whenever this wrapper ended the
     group. ``started`` is told the group's id once the command runs (a measurement's hold leaves
-    that group out of its GPU co-tenants, ``cotenants.py``). Raises OSError when the command cannot
-    be started (nothing is left running then)."""
+    that group out of its GPU co-tenants, ``cotenants.py``). ``output``, when given, is a descriptor
+    to be the command's stdout and stderr (a hold's run record, ``holdrecord.py``); else it inherits
+    this wrapper's. ``reap`` ends what is left of the group once its leader has exited, as a
+    deadline does (a hold's run record: its published exit means no process of the command remains).
+    Raises OSError when the command cannot be started (nothing is left running then)."""
     received: list[int] = []  # every forwarded signal taken, in order
     armed = [False]  # whether the handler raises (only while the leader is waited for)
 
@@ -275,7 +278,8 @@ def run(command: Sequence[str], deadline: int | None, label: str,
         try:
             # restore_signals puts back SIGPIPE and SIGXFSZ, which Python ignores and an exec
             # would otherwise pass on: `yes | head -n1` must die of SIGPIPE under the wrapper.
-            leader = subprocess.Popen(list(command), close_fds=False, start_new_session=True, restore_signals=True)
+            leader = subprocess.Popen(list(command), close_fds=False, start_new_session=True, restore_signals=True,
+                                      stdout=output, stderr=output)
         except BaseException:
             _tell(guardian, b"D")
             raise
@@ -312,8 +316,9 @@ def run(command: Sequence[str], deadline: int | None, label: str,
         if outcome is None:
             code = leader.wait()  # reaped already: its status
             outcome = Killed(-code) if code < 0 else Exited(code)
-            if deadline and group_alive(pgid):
-                say(f"{label}: the command ended, and its process group {pgid} still runs: ending it (--deadline)")
+            if (deadline or reap) and group_alive(pgid):
+                why = "--deadline" if deadline else "--record"
+                say(f"{label}: the command ended, and its process group {pgid} still runs: ending it ({why})")
                 end_group(pgid, grace, None)
         # Every signal the handler took while armed ended the wait above, so one recorded beyond
         # that came while the group was being ended. The wrapper was signalled all the same, and

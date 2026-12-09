@@ -410,12 +410,12 @@ and reserve the new head under a new id.
 unfinished run:
 
 - `fleet-worker.sh execution conclude --from-run <run-dir> --request <id> --sha <sha> [--box
-  <execution host>] [--evidence <text>]`, for a run through OCANNL's `tools/test-run.sh` (or any
-  runner leaving `exit`, `log`, `wt` and `cmd` under a run directory). The directory is read on
+  <execution host>] [--evidence <text>]`, for a record of OCANNL's `tools/test-run.sh` or
+  `execution hold --record <dir>` (any runner leaving `exit`, `log`, `wt` and `cmd`), read on
   the reservation's execution host. A run whose record names another head than `--sha`, or
   uncommitted edits at launch, is refused: a run over uncommitted edits is evidence for no
   commit, so conclude one deliberately with a JSON payload whose evidence says so. A record that
-  names neither (an older runner) concludes on `--sha` as given and says so in the evidence: it
+  names neither (an older runner; a hold's is refused) concludes on `--sha` as given and says so in the evidence: it
   is no proof the commit ran clean.
 - `fleet-worker.sh execution conclude --from-bg-run <run-dir> --request <id> --sha <sha> [--box
   <box>] [--checkout <text>] [--evidence <text>]`, for a run blocked under `bg-run.sh` (a leg, a
