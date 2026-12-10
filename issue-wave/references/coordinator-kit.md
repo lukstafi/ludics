@@ -287,6 +287,9 @@ driver hands you as an attention line.
    ```
 
    For a request handed to the coordinator by wave drive, use the request file named in its attention line.
+   Its stdout alone is a native worker's message; stderr carries the steps' records. A CLI
+   worker's call adds `--message <file> --unstick <agent-box> <worker>`, the resume itself:
+   `--wake` wakes an asleep execution host, never the worker (ludics#1696).
 
 5. **Each loop:**
 
