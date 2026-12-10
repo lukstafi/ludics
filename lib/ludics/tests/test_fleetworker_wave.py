@@ -3568,6 +3568,41 @@ class Review(WaveDirCase):
         self.assertIn(["issue", "view", "1910", "--repo", "o/up", "--json", "comments"], asked)
         self.assertIn("on o/up#1910 headed `## Scope decision (wv, p8)`", self.read(self.stem() + ".prompt.md"))
 
+    def test_a_codex_reviewer_of_a_source_task_gets_the_source_issues_comments(self) -> None:
+        """The checkpoint's finding on #1717: a network-less codex reviewer weighs a source task's scope decision against a
+        maintainer's decision on the source issue, so it gets that issue's snapshot as well as the quoted decision."""
+        with open(self.path) as f:
+            data = json.load(f)
+        data["review"] = {"kind": "codex", "model": "gpt-6.2-astra", "label": "GPT-6.2 Astra"}
+        with open(self.path, "w") as f:
+            json.dump(data, f)
+        os.makedirs(os.path.join(self.wavedir, "briefs"))
+        self.write("briefs/brief-p8.md", "## The task\n")
+        comments = [{"authorAssociation": "OWNER", "createdAt": "2026-12-10T00:00:00Z", "url": "https://x/1",
+                     "body": "## Scope decision (wv, p8)\n\nThe reader only."},
+                    {"authorAssociation": "OWNER", "createdAt": "2026-12-10T01:00:00Z", "url": "https://x/2",
+                     "body": "## Decision update (maintainer, via the wave coordinator)\n\nMAINTAINER-RESTORES the writer for p8."}]
+        issue = {"number": 1910, "title": "Source", "body": "SOURCE-BODY", "comments": comments}
+        said = f"### Review checkpoint (at-open): head {self.base[:8]}\n\nVERDICT: clean\n"
+        with (FakeTool("gh") as gh, FakeTool("codex") as codex, mock.patch.object(wavereview, "anchor_gate", return_value=0),
+              mock.patch.object(wavereview, "run", side_effect=self.helper_run)):
+            gh.route((When(prefix=("pr", "view", "7"), has=("state,headRefOid",)),
+                      Answer(stdout=json.dumps({"state": "OPEN", "headRefOid": self.base}))),
+                     (When(prefix=("pr", "view", "7")), Answer(stdout=json.dumps({"title": "t", "body": "b", "headRefOid": self.base,
+                                                                               "baseRefOid": self.base, "comments": [], "reviews": []}))),
+                     (When(prefix=("issue", "view", "1910")), Answer(stdout=json.dumps(issue))))
+            codex.route((When(has=("gpt-6.2-astra", "read-only")), Answer(file_flag="-o", file_text=said)))
+            rc, out, err = self.review("--source", "1910", "--dry-run", task="p8")
+        self.assertEqual(rc, 0, out + err)
+        prompt = self.read(self.stem() + ".prompt.md")
+        snapshot = self.stem() + ".issue.json"
+        self.assertIn(f"- Source issue o/up#1910 body and comments (its body is not the task's specification; a maintainer's"
+                      f" decision in its comments binds): `{snapshot}`", prompt)
+        self.assertIn("MAINTAINER-RESTORES", self.read(snapshot))
+        self.assertIn("The reader only.", prompt)
+        self.assertIn("never\nahead of a maintainer's decision on o/up#1910", prompt)
+        self.assertNotIn("SOURCE-BODY", prompt)
+
     def test_confirm_offers_only_the_current_prs_inline_comment_read(self) -> None:
         with self.world():
             self.assertEqual(self.review()[0], 0)
@@ -5005,6 +5040,47 @@ class Decide(WaveDirCase):
             rc, out, _ = self.decide("## Scope decision (wv, t42)\n\nx\n", "--task", "t42", call="t42's call")
             self.assertEqual((rc, len(self.shim_calls)), (1, 2), out)
             self.assertIn("t42's review reads the scope decisions on o/up#42, the issue its prep recorded, not #2154", out)
+
+    def test_scope_decisions_are_mid_wave_and_keyed_by_task_through_the_ledger(self) -> None:
+        """The checkpoint's findings on #1717: a tier-2 scope heading posts nothing; a recommendation does not stand for the
+        scope decision that adopts it; a call re-issued after a later decision is posted again while a retry is not; and the
+        maintainer's answer for one task answers that task's row only."""
+        defer, restore = "defer the GPU witness", "restore the GPU witness"
+        with self.world():
+            rc, out, _ = self.decide("## Scope decision (wv, t42)\n\nx\n", "--task", "t42", tier="2", call=defer)
+            self.assertEqual((rc, self.shim_calls), (1, []), out)
+            self.assertIn("a scope decision is the coordinator's mid-wave call, not tier 2", out)
+            self.assertEqual(self.decide("## Recommendation (wv)\n\nDefer it.\n", "--task", "t42", tier="2", call=defer)[0], 0)
+            outs: list[str] = []
+            for text, call, posts in (("## Scope decision (wv, t42)\n\nDeferred.\n", defer, 2),
+                                      ("## Scope decision (wv, t42)\n\nRestored.\n", restore, 3),
+                                      ("## Scope decision (wv, t42)\n\nDeferred again.\n", defer, 4),
+                                      ("## Scope decision (wv, t42)\n\nDeferred again.\n", defer, 4),
+                                      ("## Scope decision (wv, t43)\n\nDeferred.\n", defer, 5)):
+                rc, out, _ = self.decide(text, "--task", text.split(", ")[1][:3], call=call)
+                self.assertEqual((rc, len(self.shim_calls)), (0, posts), text + out)
+                outs.append(out)
+            self.assertIn("already recorded", outs[3])
+            self.assertEqual([(e["task"], e["call"], e.get("scope", False)) for e in self.records()],
+                             [("t42", defer, False), ("t42", defer, True), ("t42", restore, True), ("t42", defer, True),
+                              ("t43", defer, True)])
+            rc, out, _ = self.decide("## Scope decision (wv, t42)\n\nx\n", "--task", "t42", call="a third call")
+            self.assertIn("a decision that widens the scope again reaches it through a fresh at-open review only", out)
+            heading = "## Decision update (maintainer, via the wave coordinator)"
+            self.shim_calls.clear()
+            self.assertEqual(self.decide(f"{heading}\n\nYes for t43.\n", "--task", "t43", tier="3", call=defer)[0], 0)
+            self.assertEqual(self.decide(f"{heading}\n\nYes for t43.\n", "--task", "t43", tier="3", call=defer)[0], 0)
+            self.assertEqual(len(self.shim_calls), 1, "a retry of the maintainer's answer is not posted twice")
+        _, out, _ = captured(wavedecide.cmd_decisions, self.cfg, [self.path])
+        rows = [r.split(" | ")[2:4] for r in out.splitlines()[2:]]
+        self.assertIn([defer, "maintainer"], rows)
+        self.assertEqual(rows.count([defer, "coordinator of wv (Claude Fable 5.2)"]), 3, "t43's answer leaves t42's rows standing")
+        with self.world():
+            self.assertEqual(self.decide(f"{heading}\n\nYes for t42.\n", "--task", "t42", tier="3", call=defer)[0], 0)
+            self.assertEqual(len(self.shim_calls), 2, "the maintainer's answer for another task is posted")
+        _, out, _ = captured(wavedecide.cmd_decisions, self.cfg, [self.path])
+        rows = [r.split(" | ")[2:4] for r in out.splitlines()[2:]]
+        self.assertEqual(rows.count([defer, "coordinator of wv (Claude Fable 5.2)"]), 0)
 
     def test_a_post_that_fails_records_nothing_and_a_missing_label_is_a_note(self) -> None:
         with self.world(label_rc=1):

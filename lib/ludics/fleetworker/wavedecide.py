@@ -20,19 +20,25 @@ WHAT ``decide`` DOES, in this order:
      3         the maintainer's answer, posted on their behalf
    A tier-3 body starts ``## Decision update (maintainer, via the wave coordinator)``. A body of any
    other tier that starts with ``## Decision`` is refused: it would read as the maintainer's.
-   A SCOPE DECISION (ludics#1693), a narrowing of one task's assignment, starts with exactly the
-   line ``scope_heading`` gives, ``## Scope decision (<wave>, <task>)``, with ``--task`` naming that
-   task: ``wave review`` quotes such comments to the task's reviewer as part of the assignment
-   (wavereview.py, step 6), and reads no other spelling, so a body whose first line is a heading
-   starting ``Scope decision`` (any case) in any other form is refused rather than posted unread.
-   So is one that spells a placeholder (``@@NAME@@``), which the review's render refuses, and one
-   on another issue than the task's prep record names (its launch record's issue, or a source
-   task's source issue), which the review never reads. Step 2 keys a scope decision by its task
-   too: two tasks of one issue may take the same call.
+   A SCOPE DECISION (ludics#1693), the coordinator's narrowing of one task's assignment, is a
+   ``mid-wave`` call (a tier-2 recommendation is veto-able, and the review would read it as
+   binding) whose body starts with exactly the line ``scope_heading`` gives, ``## Scope decision
+   (<wave>, <task>)``, with ``--task`` naming that task: ``wave review`` quotes such comments to the
+   task's reviewer as part of the assignment (wavereview.py, step 6), and reads no other spelling,
+   so a body whose first line is a heading starting ``Scope decision`` (any case) in any other form
+   or tier is refused rather than posted unread or misread. So is one that spells a placeholder
+   (``@@NAME@@``), which the review's render refuses, and one on another issue than the task's prep
+   record names (its launch record's issue, or a source task's source issue), which the review
+   never reads. A posted one prints a NOTE: a decision that widens the scope again reaches the
+   reviewer through a fresh at-open review only, since a confirm judges the change since its head.
 2. A record of this issue and call BY THE SAME AUTHORITY (the maintainer for tier 3, the wave for
-   the other two) in ``<wave dir>/decisions.jsonl`` is the decision already made: it is printed
-   again, and nothing is posted twice. The maintainer's answer to a call the wave recorded is
-   another decision, in the wave's own words or not: it is posted and recorded.
+   the other two) and FOR THE SAME TASK (two records' tasks agree when equal or when either names
+   none) in ``<wave dir>/decisions.jsonl`` is the decision already made: it is printed again, and
+   nothing is posted twice. A scope decision is matched against its task's newest scope record
+   only (the record says ``"scope": true``), so a retry is not posted twice while a call re-issued
+   after a later decision for that task is posted again; a record of another kind never stands
+   for one. The maintainer's answer to a call the wave recorded is another decision, in the wave's
+   own words or not: it is posted and recorded.
    ONE CALL AT A TIME per wave: steps 2 to 6 run under an exclusive ``flock`` on
    ``<wave dir>/decisions.lock``, WAITED for, so a retry that overlaps the first call's post reads
    the record that call wrote instead of an empty ledger. The wait is bounded by the holder's own
@@ -46,11 +52,13 @@ WHAT ``decide`` DOES, in this order:
    label is a ``NOTE``, not a refusal: the record is what the ledger reads.
 6. The record, appended to ``decisions.jsonl``: when, the issue, the tier, the task, the call, who
    decided (``maintainer``, or ``coordinator of <wave> (<model>)``), the comment's URL, and the
-   status a ledger row starts with: ``ok`` for the maintainer's own, ``unreviewed`` for the wave's.
+   status a ledger row starts with: ``ok`` for the maintainer's own, ``unreviewed`` for the wave's;
+   and ``"scope": true`` for a scope decision.
 
 ``decisions`` prints the wave's records as the rows of the project's ledger, newest first:
 ``| date | issue | the call | who decided | comment | status |``, under that header. A wave's own
-record that the maintainer's record of the same issue and call answers is not printed: the
+record that the maintainer's record of the same issue, call and task (step 2's agreement) answers
+is not printed: the
 maintainer's row is the decision, and the wave's would stay ``unreviewed`` beside it. The coordinator
 adds them to the project's ledger file in ONE close-out commit per wave, so the ledger is no file
 every worker appends to. Which file that is, and its review, are the project's.
@@ -108,6 +116,12 @@ def records_of(wave: Wave) -> list[dict[str, Any]]:
     return out
 
 
+def same_task(entry: dict[str, Any], task: str) -> bool:
+    """Step 2's agreement of tasks: equal, or either names none."""
+    theirs = str(entry.get("task") or "")
+    return not theirs or not task or theirs == task
+
+
 def maintainers(entry: dict[str, Any]) -> bool:
     """The record is the maintainer's own decision, not the wave's."""
     return entry.get("tier") == "3"
@@ -152,7 +166,7 @@ def cmd_decide(cfg: Config, args: list[str]) -> int:
                               " wave's own (a recommendation, the coordinator's decision)")
     scope = bool(re.match(r"#+\s*scope decision", first, re.IGNORECASE))
     if scope:
-        why = scope_refusal(wave, task, first, body, args[1].lstrip("#"))
+        why = scope_refusal(wave, tier, task, first, body, args[1].lstrip("#"))
         if why:
             return refused(issue, why)
     with open(os.path.join(wave.directory, "decisions.lock"), "a", encoding="utf-8") as lock:
@@ -160,8 +174,10 @@ def cmd_decide(cfg: Config, args: list[str]) -> int:
         return decided(cfg, wave, issue, tier, call, by, task, opts["--body-file"], opts["--posted"], scope)
 
 
-def scope_refusal(wave: Wave, task: str, first: str, body: str, number: str) -> str:
+def scope_refusal(wave: Wave, tier: str, task: str, first: str, body: str, number: str) -> str:
     """Why a scope decision's body would never reach its task's reviewer (the header, step 1), or ""."""
+    if tier != "mid-wave":
+        return f"a scope decision is the coordinator's mid-wave call, not tier {tier}: the review reads it as binding scope"
     if not task or first != scope_heading(wave.wave, task):
         return (f"a scope decision starts with exactly the line {scope_heading(wave.wave, task or '<task>')!r}, with --task"
                 f" naming that task, not {first[:80]!r}: wave review reads that heading only")
@@ -183,9 +199,10 @@ def scope_refusal(wave: Wave, task: str, first: str, body: str, number: str) -> 
 def decided(cfg: Config, wave: Wave, issue: str, tier: str, call: str, by: str, task: str, body_file: str, url: str,
             scope: bool = False) -> int:
     """Steps 2 to 6, under the wave's decisions lock."""
-    for entry in records_of(wave):
-        if entry.get("issue") == issue and entry.get("call") == call and maintainers(entry) == (tier == "3") \
-                and (not scope or entry.get("task") == task):
+    prior = [e for e in records_of(wave) if e.get("issue") == issue and maintainers(e) == (tier == "3") and same_task(e, task)
+             and bool(e.get("scope")) == scope]
+    for entry in prior[-1:] if scope else prior:
+        if entry.get("call") == call:
             cli.say(f"WAVE DECIDE {issue}: already recorded ({entry.get('url')}); nothing posted")
             return 0
     gated = anchor_gate(cfg, "WAVE DECIDE", issue, True)
@@ -208,12 +225,16 @@ def decided(cfg: Config, wave: Wave, issue: str, tier: str, call: str, by: str, 
         cli.say(f"WAVE DECIDE NOTE {issue}: the label {LABEL} was not added (gh exit {labelled.rc}: {labelled.stderr.strip()[-160:]})")
     entry = {"at": utc_now(), "issue": issue, "tier": tier, "task": task, "call": call,
              "who": "maintainer" if tier == "3" else f"coordinator of {wave.wave} ({by})", "url": url,
-             "status": "ok" if tier == "3" else "unreviewed"}
+             "status": "ok" if tier == "3" else "unreviewed", **({"scope": True} if scope else {})}
     with open(ledger_path(wave), "a", encoding="utf-8") as f:
         f.write(json.dumps(entry, ensure_ascii=False) + "\n")
         f.flush()
         os.fsync(f.fileno())
     cli.say(f"WAVE DECIDE {issue}: tier {tier} recorded as {entry['status']}: {call} ({url})")
+    if scope:
+        cli.say(f"WAVE DECIDE NOTE {issue}: {task}'s reviewer reads this at its next review; a decision that widens the scope again"
+                " reaches it through a fresh at-open review only (wave review ... --kind at-open, with --again on a head already"
+                " reviewed), since a confirm judges the change since its reviewed head")
     return 0
 
 
@@ -227,8 +248,9 @@ def cmd_decisions(cfg: Config, args: list[str]) -> int:
         die(f"wave decisions: name the wave file; usage: {USAGE}")
     wave = load_wave(args[0], "decisions")
     every = records_of(wave)
-    answered = {(e.get("issue"), e.get("call")) for e in every if maintainers(e)}
-    kept = [e for e in every if maintainers(e) or (e.get("issue"), e.get("call")) not in answered]
+    answers = [e for e in every if maintainers(e)]
+    kept = [e for e in every if maintainers(e) or not any(a.get("issue") == e.get("issue") and a.get("call") == e.get("call")
+                                                           and same_task(a, str(e.get("task") or "")) for a in answers)]
     # Newest first; records of one second keep the file's order, its last line the newest.
     records = [e for _, _, e in sorted(((str(e.get("at", "")), n, e) for n, e in enumerate(kept)), key=lambda t: t[:2], reverse=True)]
     if not records:

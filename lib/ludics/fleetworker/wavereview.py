@@ -50,8 +50,10 @@ WHAT IT DOES, in this order:
    fail-closed allowlist: a comment counts only when its first non-blank line, stripped (``wave
    decide``'s reading), is that exact line for this wave and task, its author's association is
    OWNER, MEMBER or COLLABORATOR (anyone may comment on a public issue; those roles can edit the
-   issue the reviewer judges against anyway). A decision is withdrawn by a later one, which the
-   reviewer weighs at a confirm too, not by hiding it: a hidden comment is still quoted. Not read:
+   issue the reviewer judges against anyway). A decision is withdrawn by a later one, not by hiding
+   it: a hidden comment is still quoted. A later decision that widens the scope again is weighed by
+   a fresh at-open review: a confirm judges the change since its reviewed head, and an ordinary
+   confirm after a non-blocking at-open runs no reviewer (step 5). Not read:
    other headings or spellings, another task's or wave's decisions, the comment's prose, the
    decisions ledger, and comments on any other issue or on the PR. A read that does not answer refuses the review (exit 4), so a decision is
    never dropped unread; a body that spells a placeholder (``@@NAME@@``) is refused by the render.
@@ -86,8 +88,9 @@ WHAT IT DOES, in this order:
      (``git show --output=<file>``), and anything ``gh`` reads with the fleet's token.
    - ``codex``: ``codex exec --json -m <model> -c model_reasoning_effort=<effort> -s read-only -C
      <checkout> --ephemeral -o <answer> -``. Codex's ``read-only`` sandbox enforces no writes and no
-     network, so this verb pre-fetches the PR metadata, issue JSON (for issue tasks), and inline PR
-     comments (for confirms) into local snapshot files beside the prompt, and names the PR's fork
+     network, so this verb pre-fetches the PR metadata, the issue's JSON (a source task's source
+     issue, whose comments a scope decision is weighed against), and inline PR comments (for
+     confirms) into local snapshot files beside the prompt, and names the PR's fork
      point ``@@FORK@@`` via the shipped ``codex.md`` part so the reviewer reads the exact diff with
      ``git -C <checkout> diff <fork> <sha>`` and never calls ``gh``.
    - ``gemini`` (Antigravity's ``agy``): A CLONE (``ludics.agy``'s header says why agy's own
@@ -797,13 +800,13 @@ def codex_context(cfg: Config, call: Call) -> Generator[None]:
     pr_file = call.stem + ".pr.json"
     write_atomically(pr_file, pr_json)
     issue_file = ""
-    if call.issue_ref:
+    if call.number:  # the task's issue, or a source task's source issue (its comments may hold binding decisions)
         issue = proc.run_tool(
             "gh", ["issue", "view", call.number, "--repo", call.wave.issue_repository,
                    "--json", "number,title,body,comments"], timeout=timeout,
         )
         if issue.rc != 0 or not issue.stdout.strip():
-            raise call.refused(f"the issue {call.issue_ref} could not be read (gh exit {issue.rc}); nothing reviewed", 4)
+            raise call.refused(f"the issue {call.issue_ref or call.source_ref} could not be read (gh exit {issue.rc}); nothing reviewed", 4)
         issue_file = call.stem + ".issue.json"
         write_atomically(issue_file, issue.stdout)
     comments_file = ""
@@ -927,8 +930,11 @@ def prompt_of(cfg: Config, call: Call, earlier: dict[str, Any] | None) -> str:
         values |= {"CHECKOUT": call.clone, "FORK": call.fork}
     if codex:
         ctx_lines: list[str] = []
-        if call.issue_file:
+        if call.issue_file and call.issue_ref:
             ctx_lines.append(f"- Issue {call.issue_ref} body and comments: `{call.issue_file}`")
+        elif call.issue_file:
+            ctx_lines.append(f"- Source issue {call.source_ref} body and comments (its body is not the task's specification;"
+                             f" a maintainer's decision in its comments binds): `{call.issue_file}`")
         if call.comments_file:
             ctx_lines.append(f"- PR inline review comments (including resolved threads): `{call.comments_file}`")
         values |= {"FORK": call.fork, "PR_FILE": call.pr_file, "CONTEXT_FILES": "\n".join(ctx_lines)}
