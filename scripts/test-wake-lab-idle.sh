@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # Exercises wake-lab-idle.sh against a fake wake-lab.sh and a fake ssh -- no lab box is reached.
 # The fake ssh runs the script's OWN probe text under a fake loginctl, with /proc/loadavg replaced
-# by a fixture, so the session and load reading is the real one.
+# by a fixture, so the session and load reading is the real one. The Windows probe is PowerShell
+# over CIM, which no CI runner here can run: a fake powershell answers a fixture line in its
+# place, with the CR a Windows box ends lines with, and only checks that the script's probe text
+# reached its stdin. What that text reads on a real box is checked by hand on elite.
 #
 # What it pins:
 #   - which boxes a bare run looks at: exactly those with an idle_sleep_after_of row, and a named
@@ -16,6 +19,13 @@
 #     classes as the controls that are not counted;
 #   - a box not up on native Linux is left alone and its clock cleared;
 #   - a sleep wake-lab refuses clears the clock; --dry-run never sleeps;
+#   - a WSL box (kind_of says wsl): the same clock ending in `down` and never `sleep`; the probe
+#     over its lan alias, or its win alias when lan is not up; every busy signal -- each status
+#     field off its quiet value, no Windows alias up or none on the endpoint row, a logged-in
+#     user, another ssh connection, a running guest, a load over the bound, each probe field
+#     reading `?` or missing, an unanswered probe and one past its deadline; left alone when not
+#     up on Windows; a refused `down` clears the clock; and a site file with no kind_of reads
+#     every box as native Linux;
 #   - the usage exits: no site file, a site file without idle_sleep_after_of, an unknown option.
 set -u
 {
@@ -39,10 +49,17 @@ contains() { case "$1" in *"$2"*) return 0 ;; *) return 1 ;; esac; }
 IDLE=$here/wake-lab-idle.sh
 mkdir -p "$tmp/bin"
 cat >"$tmp/hosts.sh" <<'HOSTS'
+kind_of() { case "$1" in rog|minix) echo linux ;; elite) echo wsl ;; *) return 1 ;; esac; }
 idle_sleep_after_of() { case "$1" in rog) echo 1800 ;; bad) echo soon ;; *) return 1 ;; esac; }
 HOSTS
+# The WSL cases' site file: elite alone has a row, so their bare runs look at nothing else.
+cat >"$tmp/hosts-wsl.sh" <<'HOSTS'
+kind_of() { case "$1" in rog|minix) echo linux ;; elite) echo wsl ;; *) return 1 ;; esac; }
+idle_sleep_after_of() { case "$1" in elite) echo 1800 ;; *) return 1 ;; esac; }
+HOSTS
 # The fake wake-lab: `status` prints FAKE_STATUS as the box's line, `endpoint-map` the rows below
-# (FAKE_NO_ALIAS drops rog's linux alias), `sleep` exits FAKE_SLEEP_RC. Every call is logged.
+# (FAKE_NO_ALIAS drops rog's linux alias and elite's lan alias), `sleep` exits FAKE_SLEEP_RC and
+# `down` FAKE_DOWN_RC. Every call is logged.
 cat >"$tmp/wake-lab.sh" <<'FAKE'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"$FAKE_CALLS"
@@ -52,10 +69,13 @@ case "$1" in
     if [ "${2:-}" = --roles ]; then
       if [ -n "${FAKE_NO_ALIAS:-}" ]; then echo 'rog win=rog-nv-win'; else echo 'rog linux=rog-nv-linux win=rog-nv-win'; fi
       echo 'minix linux=minix-amd-linux'
+      if [ -n "${FAKE_NO_ALIAS:-}" ]; then echo 'elite win=elite-nv-win wsl=elite-nv-wsl'
+      else echo 'elite win=elite-nv-win wsl=elite-nv-wsl lan=elite-lan'; fi
     else
-      echo 'rog rog-nv-linux rog-nv-win'; echo 'minix minix-amd-linux'
+      echo 'rog rog-nv-linux rog-nv-win'; echo 'minix minix-amd-linux'; echo 'elite elite-nv-win elite-nv-wsl elite-lan'
     fi ;;
   sleep) echo "  sleep REFUSED on $2 by a block inhibitor"; exit "${FAKE_SLEEP_RC:-0}" ;;
+  down) echo "  down REFUSED on $2: its hold lock is held"; exit "${FAKE_DOWN_RC:-0}" ;;
   *) exit 2 ;;
 esac
 FAKE
@@ -85,11 +105,18 @@ case "$1" in
     done ;;
 esac
 LOGINCTL
-chmod +x "$tmp/wake-lab.sh" "$tmp/bin/ssh" "$tmp/bin/loginctl"
+# The fake powershell, reached through the fake ssh: it keeps the stdin it was fed and answers
+# FAKE_WIN_PROBE (default: a quiet box) as a Windows box would, CR before the newline.
+cat >"$tmp/bin/powershell" <<'POWERSHELL'
+#!/usr/bin/env bash
+cat >"$FAKE_PS_STDIN"
+printf '%s\r\n' 'some banner a profile printed' "${FAKE_WIN_PROBE-IDLE_PROBE load=0.34 users=0 ssh=0 guests=0}"
+POWERSHELL
+chmod +x "$tmp/wake-lab.sh" "$tmp/bin/ssh" "$tmp/bin/loginctl" "$tmp/bin/powershell"
 
 QUIET_STATUS='router-active=0  os=linux  linux=UP  sleep-blocks=0  lane-lock=free  hold-lock=free  reservations=0'
 state=$tmp/state
-export FAKE_CALLS=$tmp/calls FAKE_SSH_CALLS=$tmp/ssh-calls FAKE_LOADAVG=$tmp/loadavg
+export FAKE_CALLS=$tmp/calls FAKE_SSH_CALLS=$tmp/ssh-calls FAKE_LOADAVG=$tmp/loadavg FAKE_PS_STDIN=$tmp/ps-stdin
 printf '0.05 0.10 0.12 1/700 4242\n' >"$FAKE_LOADAVG"
 BASE_SESSIONS='7:user:active 1:manager-early:active 8:manager:active 9:user:closing c1:greeter:active'
 T0=1800000000
@@ -192,6 +219,91 @@ printf '%s %s\n' "$T0" "$((T0 + 3500))" >"$state/rog"
 run WAKE_LAB_IDLE_NOW=$((T0 + 4000)) -- --dry-run
 contains "$out" 'would run: wake-lab.sh sleep rog (dry run)' && ! slept && [ "$(clock)" = "$T0 $((T0 + 4000))" ] \
   && ok "--dry-run says what it would do and sleeps nothing" || ko "dry run: $out"
+
+# --- a WSL box: the same clock, a Windows probe, and `down` ---
+WIN_QUIET='router-active=1  lan=UP  win=UP  wsl=--  os=windows  lane-lock=free  hold-lock=free  reservations=0'
+wrun() { # wrun [env assignments...] -- [args...]: run, under the WSL site file and a quiet Windows status
+  local envs=()
+  while [ "$#" -gt 0 ] && [ "$1" != -- ]; do envs+=("$1"); shift; done
+  [ "${1:-}" = -- ] && shift
+  : >"$FAKE_PS_STDIN"
+  run WAKE_LAB_HOSTS="$tmp/hosts-wsl.sh" "FAKE_STATUS=$WIN_QUIET" ${envs[@]+"${envs[@]}"} -- "$@"
+}
+downed() { grep -qx 'down elite' "$FAKE_CALLS"; }
+wclock() { cat "$state/elite" 2>/dev/null; }
+rm -rf "$state"
+wrun --
+[ "$rc" -eq 0 ] && contains "$out" 'elite: quiet; clock started, goes down after 1800s' && [ "$(wclock)" = "$T0 $T0" ] && ! downed \
+  && ok "WSL box: a first quiet run starts the clock and powers nothing down" || ko "WSL first quiet run: rc=$rc clock=$(wclock) -- $out"
+grep -q 'elite-lan powershell -NoProfile -NonInteractive -Command -$' "$FAKE_SSH_CALLS" && ! grep -q 'elite-nv-' "$FAKE_SSH_CALLS" \
+  && grep -q 'IDLE_PROBE load=\$l users=\$u ssh=\$s guests=\$g' "$FAKE_PS_STDIN" \
+  && ok "...its probe text fed to powershell over the lan alias alone" || ko "WSL probe: ssh=$(cat "$FAKE_SSH_CALLS") stdin=$(wc -c <"$FAKE_PS_STDIN")"
+wrun WAKE_LAB_IDLE_NOW=$((T0 + 600)) "FAKE_STATUS=$(printf '%s' "$WIN_QUIET" | sed 's/lan=UP/lan=--/')" --
+contains "$out" 'elite: quiet for 600s of 1800s' && grep -q 'elite-nv-win powershell' "$FAKE_SSH_CALLS" && ! grep -q 'elite-lan' "$FAKE_SSH_CALLS" \
+  && ok "WSL box: with lan not up the probe goes over the win alias" || ko "WSL win alias: $out -- $(cat "$FAKE_SSH_CALLS")"
+wrun WAKE_LAB_IDLE_NOW=$((T0 + 1200)) "FAKE_STATUS=$(printf '%s' "$WIN_QUIET" | sed 's/wsl=--  os=windows/wsl=UP  os=wsl/')" --
+contains "$out" 'elite: quiet for 1200s of 1800s' \
+  && ok "WSL box: os=wsl is read too, and the probe's guest count decides" || ko "WSL os=wsl: $out"
+wrun WAKE_LAB_IDLE_NOW=$((T0 + 1800)) -- --dry-run
+contains "$out" 'would run: wake-lab.sh down elite (dry run)' && ! downed && [ "$(wclock)" = "$T0 $((T0 + 1800))" ] \
+  && ok "WSL box: --dry-run names down and powers nothing down" || ko "WSL dry run: $out"
+wrun WAKE_LAB_IDLE_NOW=$((T0 + 1800)) --
+contains "$out" 'elite: quiet for 1800s; powered down (wake-lab.sh down elite)' && downed && ! grep -q '^sleep' "$FAKE_CALLS" && [ ! -e "$state/elite" ] \
+  && ok "WSL box: a quiet run at the period's end asks down, never sleep, and clears the clock" || ko "WSL period's end: $out -- $(cat "$FAKE_CALLS")"
+printf '%s %s\n' "$T0" "$((T0 + 3500))" >"$state/elite"
+wrun WAKE_LAB_IDLE_NOW=$((T0 + 4000)) FAKE_DOWN_RC=1 --
+contains "$out" 'wake-lab.sh down elite exited 1: down REFUSED on elite: its hold lock is held; quiet clock cleared' \
+  && [ ! -e "$state/elite" ] && [ "$rc" -eq 0 ] \
+  && ok "WSL box: a refused down is reported and clears the clock" || ko "WSL refused down: rc=$rc -- $out"
+wbusy_case() { # wbusy_case <label> <expected text> [env assignments...]
+  local label=$1 want=$2
+  shift 2
+  printf '%s %s\n' "$T0" "$((T0 + 9000))" >"$state/elite"
+  wrun WAKE_LAB_IDLE_NOW=$((T0 + 9500)) "$@" --
+  if contains "$out" "elite: busy ($want" && [ ! -e "$state/elite" ] && ! downed; then
+    ok "WSL busy: $label"
+  else
+    ko "WSL busy: $label -- clock=$(wclock) downed=$(downed && echo yes || echo no) -- $out"
+  fi
+}
+for f in lane-lock=held hold-lock=held hold-lock=? reservations=2 reservations=?; do
+  key=${f%%=*}
+  wbusy_case "status $f" "status: $f" "FAKE_STATUS=$(printf '%s' "$WIN_QUIET" | sed "s/$key=[^ ]*/$f/")"
+done
+wbusy_case "status with no hold-lock field" "status: no hold-lock field" \
+  "FAKE_STATUS=router-active=1  lan=UP  win=UP  wsl=--  os=windows  lane-lock=free  reservations=0"
+wbusy_case "a guest that answers with neither Windows alias up" "status: neither lan=UP nor win=UP" \
+  "FAKE_STATUS=router-active=1  lan=--  win=--  wsl=UP  os=wsl  lane-lock=free  hold-lock=free  reservations=0"
+wbusy_case "no lan alias on the endpoint row" "no lan alias on its endpoint-map row" FAKE_NO_ALIAS=1
+wbusy_case "a logged-in user" "1 logged-in user(s)" "FAKE_WIN_PROBE=IDLE_PROBE load=0.10 users=1 ssh=0 guests=0"
+wbusy_case "another ssh connection" "2 other ssh connection(s)" "FAKE_WIN_PROBE=IDLE_PROBE load=0.10 users=0 ssh=2 guests=0"
+wbusy_case "a running WSL guest" "1 running WSL guest(s)" "FAKE_WIN_PROBE=IDLE_PROBE load=0.10 users=0 ssh=0 guests=1"
+wbusy_case "a load over the bound" "load 1.50 over 1.0" "FAKE_WIN_PROBE=IDLE_PROBE load=1.50 users=0 ssh=0 guests=0"
+for f in load users ssh guests; do
+  wbusy_case "a probe whose $f reads ?" "probe over elite-lan unanswered or unreadable" \
+    "FAKE_WIN_PROBE=$(printf 'IDLE_PROBE load=0.10 users=0 ssh=0 guests=0' | sed "s/$f=[^ ]*/$f=?/")"
+done
+wbusy_case "a probe line missing a field" "probe over elite-lan unanswered or unreadable" "FAKE_WIN_PROBE=IDLE_PROBE load=0.10 users=0 guests=0"
+wbusy_case "a probe that prints no line of its own" "probe over elite-lan unanswered or unreadable" "FAKE_WIN_PROBE=quser : not recognized"
+wbusy_case "an unanswered probe" "probe over elite-lan unanswered or unreadable" FAKE_SSH_DOWN=1
+wbusy_case "a probe past its deadline" "probe over elite-lan unanswered or unreadable" FAKE_SSH_HANG=1
+printf '%s %s\n' "$T0" "$T0" >"$state/elite"
+wrun WAKE_LAB_IDLE_NOW=$((T0 + 60)) "FAKE_WIN_PROBE=IDLE_PROBE load=1.00 users=0 ssh=0 guests=0" --
+contains "$out" 'elite: quiet for 60s' && ok "WSL control: a load exactly at the bound is quiet" || ko "WSL load at the bound: $out"
+for s in 'router-active=0  lan=--  win=--  wsl=--  os=--  lane-lock=free  hold-lock=free  reservations=0' \
+  'router-active=1  lan=--  win=--  wsl=--  linux=UP  os=linux  lane-lock=free  hold-lock=free  reservations=0'; do
+  printf '%s %s\n' "$T0" "$T0" >"$state/elite"
+  wrun "FAKE_STATUS=$s" --
+  contains "$out" 'elite: not up on Windows' && [ ! -e "$state/elite" ] && ! downed && [ ! -s "$FAKE_SSH_CALLS" ] \
+    && ok "WSL box not up on Windows ($(printf '%s' "$s" | tr ' ' '\n' | grep '^os=')): left alone, clock cleared, no probe" || ko "WSL not up ($s): $out"
+done
+# A site file with no kind_of reads every box as native Linux: a quiet Linux status still sleeps
+# it, and a Windows status leaves it alone rather than powering it down.
+printf 'idle_sleep_after_of() { case "$1" in elite) echo 1800 ;; *) return 1 ;; esac; }\n' >"$tmp/hosts-nokind.sh"
+rm -f "$state/elite"
+run WAKE_LAB_HOSTS="$tmp/hosts-nokind.sh" "FAKE_STATUS=$WIN_QUIET" --
+contains "$out" 'elite: not up on native Linux' && ! downed && [ ! -s "$FAKE_SSH_CALLS" ] \
+  && ok "no kind_of in the site file: a box up on Windows is left alone" || ko "no kind_of: $out"
 
 # --- named boxes and the site file ---
 run -- minix
