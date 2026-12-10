@@ -792,18 +792,19 @@ over an unresolved review thread, a head that is not its branch's tip, or a head
 **The hatches are for facts you have established, never for a slow day.** `--allow-no-verdict`
 merges unread. It is acceptable only when the verdict could tell you nothing you have not
 established yourself: a doc-only diff, or a shell-only one whose script you ran locally on the
-**exact rebased tree** you are merging (a rebase is a new tree). It is not for a slow queue, a
-cancelled run, or a waiter that died. `--override` is for a red that is not this PR's (*The
+**exact rebased tree** you are merging, or in a no-verdict window the user grants (in a wave, the
+coordinator's alone: issue-wave's *Merge gates under a saturated runner queue*). It is not for a
+slow queue, a cancelled run, or a waiter that died. `--override` is for a red not this PR's (*The
 override*). `--require-green` is the opposite hatch, for the close-out merges of *When the loop
 ends*: it also refuses a head on which no build ran green, which the ordinary gate merges when no
 build comes (`paths-ignore`, or no workflow).
 
 **The harness can kill a backgrounded `merge --wait` well before its ceiling** (seen at about
-40 min; `bg-run.sh wait` reads that kill as `DIED`). Re-read the merge state over REST (`gh pr view
+40 min; `bg-run.sh wait` reads it as `DIED`). Re-read the merge state over REST (`gh pr view
 --json state,mergedAt,headRefOid`) and re-arm the wait. Never conclude that the merge failed.
 
 **A red you judge a flake** gets one retry: `merge --wait --rerun-failed-once` reruns the failed
-jobs once and merges a green rerun. A red again is the ordinary refusal.
+jobs and merges a green rerun. A red again is the ordinary refusal.
 
 **A look at the head's runs, a re-run by hand and a job's log go through `rerun`**, never through
 a `gh run` loop of your own, which passes no polling budget:
@@ -956,9 +957,9 @@ opened is finished work like any other: land it through this skill.
 
 ### The override
 
-The gate has two escape hatches, for two different facts. `--allow-no-verdict` (above) is for a
-verdict that has not arrived; `--override` is for one that has arrived and is red. They do not
-substitute for each other: a red is never "no verdict", and a queue is never "an unrelated red".
+`--allow-no-verdict` (above) is for a verdict that has not arrived; `--override` is for one that
+has arrived and is red. Neither substitutes for the other: a red is never "no verdict", and a
+queue is never "an unrelated red".
 
 ```bash
 ~/.claude/skills/ship-pr/scripts/pr-review.sh merge <owner>/<repo>#<pr> \
