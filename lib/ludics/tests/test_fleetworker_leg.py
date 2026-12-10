@@ -1842,8 +1842,10 @@ class WorktreeWait(unittest.TestCase):
                                    "f = open(sys.argv[1], 'a'); fcntl.flock(f, fcntl.LOCK_EX); print('held', flush=True)\n"
                                    "time.sleep(float(sys.argv[2]))", str(self.lock), str(seconds)], stdout=subprocess.PIPE)
         assert holder.stdout is not None
-        self.assertEqual(holder.stdout.readline(), b"held\n")
+        self.addCleanup(holder.stdout.close)
+        self.addCleanup(holder.wait)
         self.addCleanup(holder.kill)
+        self.assertEqual(holder.stdout.readline(), b"held\n")
         return holder
 
     def shell(self, bound: str, *, after: str = "", stderr: Any = subprocess.PIPE,
