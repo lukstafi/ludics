@@ -2546,12 +2546,13 @@ unlock_outside() { kill "$locker" 2>/dev/null; wait "$locker" 2>/dev/null; }
 # lock_inside <file>: a pane of the worker's own session holds it ($locker_pane).
 lock_inside() {
   rm -f "$TMP/locked"
-  locker_pane=$(tmux -L "$FLEET_TMUX_SOCKET" split-window -d -P -F '#{pane_id}' -t =iw-wslot \
+  locker_pane=$(tmux -L "$FLEET_TMUX_SOCKET" split-window -d -P -F '#{pane_id}' -t =iw-wslot: \
     "$(printf '%q ' "$HERE/../../scripts/py" "$TMP/locker.py" "$1" "$TMP/locked")")
   locked_by "$1"
 }
 unlock_inside() {
-  tmux -L "$FLEET_TMUX_SOCKET" kill-pane -t "$locker_pane"
+  # Never a bare kill-pane: with no pane named it ends the worker's own.
+  [ -n "$locker_pane" ] && tmux -L "$FLEET_TMUX_SOCKET" kill-pane -t "$locker_pane"
   for _ in $(seq 50); do "$HERE/../../scripts/py" -c 'import fcntl, os, sys
 d = os.open(sys.argv[1], os.O_RDONLY); fcntl.flock(d, fcntl.LOCK_EX | fcntl.LOCK_NB)' "$1" 2>/dev/null && return 0; sleep 0.1; done
   ko "the in-session lock on $1 was not released"

@@ -452,7 +452,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Generator, Mapping
 from dataclasses import dataclass
 from types import FrameType, MappingProxyType
 from typing import IO, Any, Literal, assert_never, cast
@@ -1824,7 +1824,7 @@ LEG_RECORD = "leg."  # THE LEG RECORD's name prefix, before the leg's pid
 
 
 @contextlib.contextmanager
-def leg_record(cfg: Config, request: str, slot_flags: list[str]) -> Iterator[None]:
+def leg_record(cfg: Config, request: str, slot_flags: list[str]) -> Generator[None]:
     """THE LEG RECORD (ludics#1668; farside.py's _TREE_SLOT reads it): for a leg given ``--deadline``,
     ``<slot directory of this box>/leg.<pid>``, one JSON object ``{pid, request, deadline}``, flocked
     by this process from the leg's start to its end, whatever ends it (the kernel drops the lock of
