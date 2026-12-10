@@ -1336,9 +1336,15 @@ win_dest() { # win_dest <box> — the first Windows alias that answers, empty if
 # `SetSuspendState` can drop the connection mid-command. A drop is provisional success only
 # after Windows echoed the start marker: a dual-boot box may have no Windows SSH endpoint at all.
 # Keep the command attached to this session; a detached child dies with it.
+# The command goes once, over the first Windows alias that answers (win_dest: lan, then win), the
+# routes status and the down confirmation already read: a box up on its lan alias alone, its
+# Tailscale route down, is parked like any other (ludics#1703). When neither answers a probe it
+# goes over win as before, and that attempt's own failure is the report.
 wsl_power_action() { # power_action <verb> <box>
-  local verb=$1 name=$2 ts cmd output action_rc
+  local verb=$1 name=$2 ts dest cmd output action_rc
   ts=$(endpoint_of "$name" win) || { echo "unknown machine: $name" >&2; return 1; }
+  dest=$(win_dest "$name")
+  [ -z "$dest" ] || ts=$dest
   case "$verb" in
     sleep)     cmd='rundll32.exe powrprof.dll,SetSuspendState 0,1,0' ;;
     hibernate) cmd='shutdown /h' ;;
