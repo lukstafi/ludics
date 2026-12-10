@@ -7559,33 +7559,27 @@ class DrivePaired(DriveCase):
                 self.assertEqual(tally.classify(text)[0], "routine_answers")
                 self.assertEqual(self.ledger()[-1], (0, "plan", "attention"))
 
-    def test_a_peer_run_past_the_wait_is_stopped_and_handed_up(self) -> None:
+    def test_a_peer_run_past_the_wait_is_expired_and_handed_up(self) -> None:
         self.rows = [row("t42", planning="paired+critique", plan_dir=self.plans)]
         with self.world():
             self.once()
             self.clock += wavedrive.PLAN_WAIT - 1
             self.assertEqual((self.once()[1], [c[1] for c in self.calls]), ("", ["wait"]), "not before 30 minutes")
             self.clock += 1
-            self.stop_rc = 1  # NOT RUNNING: it ended as it was stopped
+            self.stop_rc = 2  # a refused stop (a --managed run): its answer is not read
             self.once()
-            self.assertEqual(([c[1] for c in self.calls], self.attention()), (["stop", "wait", "stop"], []),
-                             "the deadline's stop, then the turn's: NOT RUNNING leaves the verdict to the next tick")
-            self.stop_rc = 0
-            self.once()
-            self.assertEqual(self.peer(), [["bg-run.sh", "stop"]])
-            self.assertIn(f"the peer planner's run {self.plan_run} still ran 30m after the PLAN_READY, and was stopped",
-                          self.attention()[-1])
+            self.assertEqual(self.peer(), [["bg-run.sh", "stop"]], "the mark, then one stop")
+            self.assertEqual(self.ledger()[-2:], [(0, "plan", "expired"), (0, "plan", "attention")])
+            self.assertIn(f"the peer planner's run {self.plan_run} was not relayed within 30m of the PLAN_READY and is expired", self.attention()[-1])
             self.assertNotIn("clean it", self.attention()[-1], "the critic still needs the worktree")
             with open(self.attention_file()) as f:
                 self.assertIn("PEER_PLAN_UNAVAILABLE", f.read())
-            # The coordinator resumed it by hand; the critic times out the same way, from its own PLAN_READY.
+            # The coordinator resumed it by hand; the critic expires the same way, from its own PLAN_READY.
             self.resumes, self.message = 1, self.RECONCILED
             self.once()
             self.clock += wavedrive.PLAN_WAIT
-            self.stop_rc = 2
             self.once()
-            self.assertIn(f"the critic's run {self.critique_run} still ran 30m after the PLAN_READY, and was NOT stopped (bg-run.sh"
-                          " stop exit 2: NOT RUNNING: rc=0): stop it by hand", self.attention()[-1])
+            self.assertIn(f"the critic's run {self.critique_run} was not relayed within 30m of the PLAN_READY and is expired", self.attention()[-1])
             with open(self.attention_file()) as f:
                 self.assertIn("PEER_CRITIQUE_UNAVAILABLE", f.read())
             self.assertEqual(self.sent(), [])
@@ -7609,7 +7603,9 @@ class DrivePaired(DriveCase):
         self.assertEqual(self.sent(), [])
 
     def test_the_peer_deadline_holds_while_the_worker_runs_or_is_gone(self) -> None:
-        """A run past the wait is stopped whatever the worker's state, and no late plan is ever relayed."""
+        """One outcome per recorded run: expired at the wait whatever the worker's state, the stop's answer
+        unread, and nothing from it relayed, whatever it does after (a refused stop, a run finishing late)."""
+        self.stop_rc = 2  # refused: the run goes on
         with self.world():
             self.once()
             self.state = "RUNNING"  # a turn of its own, begun after the PLAN_READY
@@ -7618,24 +7614,30 @@ class DrivePaired(DriveCase):
             self.assertEqual(self.peer(), [])
             self.clock += 1
             self.once()
-            self.assertEqual(self.peer(), [["bg-run.sh", "stop"]], "stopped at the deadline, the worker still running")
-            self.mark("peer-plan.md", "A plan the stopped run left.\n")
+            self.assertEqual(self.peer(), [["bg-run.sh", "stop"]], "expired at the deadline, the worker still running")
+            self.once()
+            self.assertEqual(self.peer(), [], "marked once: the mark is on the ledger, not in a process")
+            self.finish(self.plan_run, "peer-plan.md", "A plan finished after the wait.\n")  # rc=0, past the deadline
             self.state = "EXITED(0)"
             self.once()
-        self.assertIn("still ran 30m after the PLAN_READY, and was stopped", self.attention()[-1])
+        self.assertIn(f"the peer planner's run {self.plan_run} was not relayed within 30m of the PLAN_READY and is expired", self.attention()[-1])
         self.assertEqual(self.sent(), [], "no late plan relayed")
-        self.session, self.state = "0199-b", "EXITED(0)"
+        # A worker gone, and one replaced under another name: their recorded runs expire all the same.
         for name in ("claude-plan.md", "claude-plan.from"):
             os.remove(os.path.join(self.plans, name))
+        self.session, self.state, self.stop_rc = "0199-b", "EXITED(0)", 0
         self.verdicts[self.plan_run] = "RUNNING"
         with self.world():
             self.once()
             self.state = "ORPHANED"
             self.once()
             self.assertIn("is still open", self.attention()[-1])
+            self.rows = [row("t42", worker="w2-42", planning="paired", plan_dir=self.plans)]  # the replacement
+            self.state = "RUNNING"
             self.clock += wavedrive.PLAN_WAIT
             self.once()
-        self.assertEqual(self.peer(), [["bg-run.sh", "stop"]], "a gone worker's open run is stopped at its deadline too")
+        self.assertEqual(self.peer(), [["bg-run.sh", "stop"]], "the predecessor's open run is expired, its worker served no more")
+        self.assertEqual(self.ledger()[-1], (0, "plan", "expired"))
 
     def test_a_first_plan_with_no_provenance_for_this_turn_is_never_overwritten(self) -> None:
         self.mark("claude-plan.md", "The first plan, saved by a save cut before its record.\n")
@@ -7684,13 +7686,13 @@ class DrivePaired(DriveCase):
         self.assertIn("a peer plan relay may have been sent before the driver stopped", self.attention()[-1])
         self.assertEqual([c[0] for c in self.calls if c[0] == "unstick"], [], "never a second relay")
 
-    def test_a_run_still_starting_at_the_wait_is_a_failed_launch(self) -> None:
+    def test_a_run_still_starting_at_the_wait_is_expired(self) -> None:
         self.verdicts[self.plan_run] = "STARTING"
         with self.world():
             self.once()
             self.clock += wavedrive.PLAN_WAIT
             self.once()
-        self.assertIn("still read STARTING 30m after the PLAN_READY (its launch failed: no pid)", self.attention()[-1])
+        self.assertIn(f"was not relayed within 30m of the PLAN_READY and is expired: `bg-run.sh stop` was sent, and its answer not read", self.attention()[-1])
         self.assertIn("so clean it after the resume", self.attention()[-1], "paired: that ended its planning")
         self.assertEqual(self.peer(), [["bg-run.sh", "stop"]], "the deadline's stop, which a run with no pid answers NOT RUNNING")
 

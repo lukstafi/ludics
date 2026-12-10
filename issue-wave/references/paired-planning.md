@@ -43,8 +43,9 @@ and critic also read prep's task part (`peer-plan.sh`'s THE ASSIGNED SCOPE).
 
 **Under `wave drive`, a CLI worker's steps 1-4 and 6 are the driver's** (`wavedrive.py`'s PAIRED
 PLANNING). It hands you, the worker waiting: step 5, an unpairable `PLAN_READY`, a `save-plan` or
-`critique` refusal, and a failed planner or critic, or one stopped at 30 minutes (its
-`*_UNAVAILABLE` message ready in `msgs/`). A native worker's planning is all yours.
+`critique` refusal, and a failed planner or critic, or one expired at 30 minutes (its
+`*_UNAVAILABLE` message left in `msgs/`). For a `cli-gemini` worker the driver starts the
+planner at launch, and every later step is yours. Native planning is all yours.
 
 1. **At launch**: post any decision comments first, because the planner reads the issue only
    once, here. Both planners must read one tree, so resolve the base to one SHA after a fetch
@@ -98,11 +99,11 @@ PLANNING). It hands you, the worker waiting: step 5, an unpairable `PLAN_READY`,
    `PEER_PLAN <plan-dir>/peer-plan.md`, and reads it in full, keeping the plans out of the
    coordinator's context. A run that ends other than `rc=0` is
    not retried: resume with `PEER_PLAN_UNAVAILABLE <the verdict and the run's log tail>`. In
-   `paired` mode the worker then reconciles, posts the plan and implements; the planning is done.
-   In `paired+critique` the worker hands its plan back all the same (step 4), and the critique
+   `paired` mode the worker then reconciles, posts the plan and implements.
+   In `paired+critique` the worker hands its plan back (step 4), and the critique
    still runs on it.
-   A planner that is still running 30 minutes after `PLAN_READY` is stopped and counts as
-   unavailable. Stop a spawned run with `bg-run.sh stop <run>`. A `--managed` run shares the
+   A planner still running 30 minutes after `PLAN_READY` is stopped and unavailable. Stop a
+   spawned run with `bg-run.sh stop <run>`. A `--managed` run shares the
    managed session's process group, which `stop` refuses, so end that session through the runtime
    by the session ID it kept.
 4. **For `paired+critique`, on the second `PLAN_READY`** (the reconciled plan, which the worker
