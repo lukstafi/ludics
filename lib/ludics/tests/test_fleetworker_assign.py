@@ -22,12 +22,12 @@ from unittest import mock
 # Run by path, the module still clears the caller's GIT_* through the package first (#1437, #1538).
 import ludics.tests  # pyright: ignore[reportUnusedImport]
 from ludics import cli
-from ludics.fleetworker import assign, boardstore, execution, leg as legverb
+from ludics.fleetworker import assign, boardstore, execution, leg as legverb, placement
 from ludics.fleetworker.assign import (StepResult, assigned_revision, base_problem, block_problem, cmd_assign, fleet_worker_word,
                                        leg_command, lease_held as real_lease_held, parse, roster_split as real_roster_split, payload_of, probe as real_probe,
                                        read_blocks)
 from ludics.fleetworker.config import Config, load_config
-from ludics.fleetworker.registry import ASSIGN_ACTION_REQUIRED
+from ludics.fleetworker.registry import ASSIGN_ACTION_REQUIRED, ASSIGN_CAPACITY
 from ludics.fleetworker.transport import UNREACHABLE, Done
 
 SHA = "b" * 40
@@ -417,7 +417,10 @@ class Composition(unittest.TestCase):
         self.assertEqual(assigned_revision("", block("a")), SHA)
 
 
-class Outcomes(unittest.TestCase):
+class AssignHarness(unittest.TestCase):
+    """``cmd_assign`` against fakes: the steps (``answers`` by request id), the board (written through the
+    real board store), the listing and the unstick."""
+
     def setUp(self) -> None:
         self.dir = tempfile.mkdtemp()
         self.addCleanup(lambda: [os.unlink(os.path.join(self.dir, f)) for f in os.listdir(self.dir)] and None)
@@ -426,6 +429,7 @@ class Outcomes(unittest.TestCase):
         self.placements: list[tuple[str, str, str, str]] = []
         self.placement_rc = 0
         self.calls: list[list[str]] = []
+        self.payloads: list[dict[str, Any]] = []
         self.unsticks: list[tuple[str, str, str]] = []
         self.events: list[str] = []  # the order of listings, probes, wakes, steps and placements (THE WAKE ON THE HAND PATH)
 
@@ -439,6 +443,7 @@ class Outcomes(unittest.TestCase):
                unstick_rc: int = 0, unstick_err: str = "", step_err: str = "",
                listings: Sequence[Done] = ()) -> tuple[int, str, str]:
         def call(_cfg: Config, verb: Sequence[str], payload: dict[str, Any]) -> StepResult:
+            self.payloads.append(payload)
             self.calls.append([*verb, payload["request_id"]])
             self.events.append(f"step {payload['request_id']}")
             sys.stderr.write(step_err)  # what step() relays of a child's stderr
@@ -469,6 +474,29 @@ class Outcomes(unittest.TestCase):
               contextlib.redirect_stdout(out), contextlib.redirect_stderr(err)):
             rc = cmd_assign(self.cfg, args, call=call, resend=resend)
         return rc, out.getvalue(), err.getvalue()
+
+
+    def sleepers(self, asleep: dict[str, list[str]], wakes: dict[str, tuple[int | None, str]]) -> tuple[Any, Any]:
+        """A probe that answers each box's listed words in turn (then "up") and a wake that answers each
+        box's outcome, both recorded in ``self.events``; the wake fails a case that asks it after a step."""
+        def reach(_cfg: Config, box: str) -> tuple[str, str]:
+            self.events.append(f"probe {box}")
+            words = asleep.get(box, [])
+            word = words.pop(0) if words else "up"
+            said = {"asleep": "ssh: connect to host port 22: Operation timed out",
+                    "unprobed": "ssh could not be started here: No such file or directory"}
+            return word, said.get(word, "")
+
+        def rouse(_cfg: Config, box: str) -> tuple[int | None, str]:
+            self.assertFalse([e for e in self.events if e.startswith(("step ", "placement "))],
+                             "the wake runs before any step or placement: outside every lock assign's calls take")
+            self.events.append(f"wake {box}")
+            return wakes[box]
+
+        return reach, rouse
+
+
+class Outcomes(AssignHarness):
 
     def test_one_refused_among_two_leaves_the_other_assigned(self) -> None:
         requests = self.write("r.txt", message(block("a"), block("m", host="tuf", kind="measurement")))
@@ -887,25 +915,6 @@ sys.exit(rc)
         self.assertIn("ASSIGN NOTE b: tuf was not probed (no non-interactive ssh to it from here", err)
         self.assertIn("EXECUTION_ASSIGNED b", out)
 
-    def sleepers(self, asleep: dict[str, list[str]], wakes: dict[str, tuple[int | None, str]]) -> tuple[Any, Any]:
-        """A probe that answers each box's listed words in turn (then "up") and a wake that answers each
-        box's outcome, both recorded in ``self.events``; the wake fails a case that asks it after a step."""
-        def reach(_cfg: Config, box: str) -> tuple[str, str]:
-            self.events.append(f"probe {box}")
-            words = asleep.get(box, [])
-            word = words.pop(0) if words else "up"
-            said = {"asleep": "ssh: connect to host port 22: Operation timed out",
-                    "unprobed": "ssh could not be started here: No such file or directory"}
-            return word, said.get(word, "")
-
-        def rouse(_cfg: Config, box: str) -> tuple[int | None, str]:
-            self.assertFalse([e for e in self.events if e.startswith(("step ", "placement "))],
-                             "the wake runs before any step or placement: outside every lock assign's calls take")
-            self.events.append(f"wake {box}")
-            return wakes[box]
-
-        return reach, rouse
-
     def test_wake_wakes_each_asleep_host_once_outside_any_lock_then_admits_again(self) -> None:
         """ludics#1664: --wake runs THE WAKE ROUTINE for each ASLEEP host once, before any step, then
         reads the registry and probes again; that probe admits, and the whole turn is assigned. An ALREADY
@@ -1265,6 +1274,320 @@ sys.exit(rc)
             rc = cmd_assign(self.cfg, [self.base, requests], call=call)
         self.assertEqual((rc, out.getvalue()), (4, ""), "stdout is the message alone")
         self.assertIn("EXECUTION REFUSED: busy\nASSIGN UNKNOWN: the registry", said.getvalue())
+
+
+ROSTER = "mac rog minix tuf"  # THE PLACEMENT's fixture roster, in this order
+WORKER = "w-1694"
+
+
+def wave_file(places: dict[str, Any], **top: Any) -> dict[str, Any]:
+    return {"wave": "w", "repository": "o/r", "checkout": "/srv/mac/r", "worker_prefix": "w", "agent_host": "mac",
+            "transport": "subagent", "kind": "claude", "standing_purpose": "standing", "vars": {"MAIN": "main"},
+            "places": places, **top}
+
+
+PLACES = {"mac": {"needs": ["metal"]}, "rog": {"needs": ["cc", "cuda"], "checkout": "/srv/rog/r"},
+          "minix": {"needs": ["cc"], "checkout": "/srv/minix/r"}, "tuf": {"needs": ["cc"], "checkout": "/srv/tuf/r"}}
+
+
+def owed(request_id: str = "a", host: str | None = "tuf", **fields: Any) -> dict[str, Any]:
+    """A correctness runner that names a need (and its box, unless ``host`` is None)."""
+    out = block(request_id, host or "", runner=["tools/test-run.sh", "run", "runtest"], **{"needs": "cc", **fields})
+    if host is None:
+        del out["execution_host"]
+    else:
+        out.setdefault("clone", f"/srv/{host}/r")
+        out.setdefault("checkout", f"/srv/{host}/r-worktrees/{WORKER}")
+    return out
+
+
+class Placement(AssignHarness):
+    """THE PLACEMENT (ludics#1694): a correctness runner that names a need is placed, inside one call, on
+    the first eligible box that takes it -- its own first when it names one -- and a measurement never moves."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.cfg = load_config(SCRIPT, {"HOME": "/nowhere", "FLEET_BOXES": ROSTER})
+        self.base = self.write("base.json", json.dumps({**BASE, "worker": WORKER}))
+        self.wave = self.write("wave.json", json.dumps(wave_file(PLACES)))
+        self.order = placement.Order({"cc": ["rog", "minix", "tuf"]}, source="fixture order")
+        ordered = mock.patch.object(placement, "project_order", side_effect=lambda *_: self.order)  # pyright: ignore[reportUnknownLambdaType]
+        ordered.start()
+        self.addCleanup(ordered.stop)
+
+    def place(self, *blocks: dict[str, Any], answers: dict[str, StepResult], records: Sequence[dict[str, Any]] = (),
+              extra: Sequence[str] = ()) -> tuple[int, str, str]:
+        requests = self.write("r.txt", message(*blocks))
+        return self.assign([self.base, requests, "--wave", self.wave, *extra], answers, records)
+
+    def test_a_full_named_box_moves_to_the_next_eligible_box_in_one_call(self) -> None:
+        """Done when (ludics#1694): refused on a full box, assigned to a second box with a free slot and the
+        need, the board and the message naming that box; an ineligible box (mac: metal only) is never asked."""
+        full = StepResult(ASSIGN_CAPACITY, "")
+        rc, out, err = self.place(owed("a"), answers={"a": full, "a.on-rog": full, "a.on-minix": StepResult(0, "{}")})
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(self.calls, [["execution", "run", "a"], ["execution", "run", "a.on-rog"],
+                                      ["execution", "run", "a.on-minix"]])
+        moved = self.payloads[-1]
+        self.assertEqual((moved["execution_host"], moved["placed_for"], moved["checkout"]),
+                         ("minix", "a", f"/srv/minix/r-placed/{WORKER}-1"))
+        self.assertNotIn("placed_for", self.payloads[0])
+        self.assertIn("EXECUTION_ASSIGNED a.on-minix\n", out)
+        self.assertIn(f"--request a.on-minix --rev {SHA} --checkout /srv/minix/r --worktree /srv/minix/r-placed/{WORKER}-1"
+                      " --wait-window -- tools/test-run.sh run runtest", out)
+        self.assertIn("placed: minix (request a; full: tuf rog)", out)
+        self.assertIn(f"ASSIGN ASSIGNED a.on-minix correctness minix {SHA}", err)
+        self.assertEqual(self.placements, [("w", WORKER, "minix", f"/srv/minix/r-placed/{WORKER}-1")])
+        self.assertNotIn("/srv/tuf", out.split("EXECUTION_ASSIGNED", 1)[1], "the named box's paths never reach the alternate")
+
+    def test_a_named_box_with_a_free_slot_keeps_its_request(self) -> None:
+        rc, out, _ = self.place(owed("a"), answers={"a": StepResult(0, "{}")})
+        self.assertEqual((rc, self.calls), (0, [["execution", "run", "a"]]))
+        self.assertNotIn("placed:", out)
+        self.assertNotIn("placed_for", self.payloads[0])
+
+    def test_a_box_less_request_takes_the_project_orders_first_free_box(self) -> None:
+        """Done when, widened: two free eligible boxes and no box named, so the project's order decides."""
+        self.order = placement.Order({"cc": ["minix", "rog"]}, source="fixture order")
+        rc, out, _ = self.place(owed("a", host=None), answers={"a.on-minix": StepResult(0, "{}"), "a.on-rog": StepResult(0, "{}")})
+        self.assertEqual((rc, self.calls), (0, [["execution", "run", "a.on-minix"]]))
+        self.assertIn("placed: minix (request a; the first box of need cc's order)", out)
+        self.order = placement.Order(source="no file")  # no order: the roster's
+        self.calls.clear()
+        rc, _, _ = self.place(owed("b", host=None), answers={"b.on-rog": StepResult(0, "{}")})
+        self.assertEqual((rc, self.calls), (0, [["execution", "run", "b.on-rog"]]))
+
+    def test_a_measurement_is_asked_on_its_box_alone(self) -> None:
+        """Done when (ludics#1694): a measurement refused on its box is retried there, never moved."""
+        measured = block("m", host="tuf", kind="measurement", runner="bench", clone="/srv/tuf/r", checkout="/srv/tuf/w")
+        rc, out, err = self.place(measured, answers={"m": StepResult(1, "")})
+        self.assertEqual((rc, out), (1, ""))
+        self.assertEqual(self.calls, [["execution", "window", "tuf", "m"]])
+        self.assertIn("needs is for a correctness request", block_problem({**measured, "needs": "cc"}) or "")
+        self.assertNotIn("ASSIGN FULL", err)
+
+    def test_a_request_with_no_need_is_never_moved(self) -> None:
+        plain = {k: v for k, v in owed("a").items() if k != "needs"}
+        rc, _, err = self.place(plain, answers={"a": StepResult(ASSIGN_CAPACITY, "")})
+        self.assertEqual((rc, self.calls), (1, [["execution", "run", "a"]]))
+        self.assertIn("ASSIGN REFUSED a: the run exited 1", err)
+
+    def test_every_box_full_is_a_retryable_refusal(self) -> None:
+        full = StepResult(ASSIGN_CAPACITY, "")
+        rc, out, err = self.place(owed("a"), answers={"a": full, "a.on-rog": full, "a.on-minix": full})
+        self.assertEqual((rc, out), (1, ""))
+        self.assertIn("ASSIGN REFUSED a: no box took it (full: tuf rog minix)", err)
+        self.assertEqual(self.placements, [])
+
+    def test_any_other_refusal_ends_the_placement(self) -> None:
+        for answer, rc in ((StepResult(1, ""), 1), (StepResult(ASSIGN_ACTION_REQUIRED, "", "bad revision"), 5),
+                           (StepResult(4, ""), 4), (StepResult(6, ""), 6)):
+            with self.subTest(rc=answer.rc):
+                self.calls.clear()
+                got, out, _ = self.place(owed("a"), answers={"a": answer})
+                self.assertEqual((got, out, self.calls), (rc, "", [["execution", "run", "a"]]))
+
+    def test_an_asleep_alternate_is_skipped_never_woken_and_holds_nothing(self) -> None:
+        def reach(_cfg: Config, box: str) -> tuple[str, str]:
+            return ("asleep", "no answer") if box == "rog" else ("up", "")
+
+        with mock.patch.object(assign, "probe", side_effect=reach):
+            rc, out, err = self.place(owed("a"), block("b", host="tuf"),
+                                      answers={"a": StepResult(ASSIGN_CAPACITY, ""), "a.on-minix": StepResult(0, "{}"),
+                                               "b": StepResult(0, "{}")})
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(self.calls, [["execution", "run", "a"], ["execution", "run", "a.on-minix"], ["execution", "run", "b"]])
+        self.assertIn("ASSIGN NOTE a: rog is skipped", err)
+        self.assertIn("placed: minix (request a; full: tuf; skipped: rog)", out)
+
+    def test_two_placed_blocks_on_one_box_take_two_worktrees(self) -> None:
+        full = StepResult(ASSIGN_CAPACITY, "")
+        busy = {"request_id": "old", "state": "running", "checkout": f"/srv/rog/r-placed/{WORKER}-1",
+                "request": {"execution_host": "rog"}}
+        rc, _, err = self.place(owed("a"), owed("b"), records=[busy],
+                                answers={"a": full, "b": full, "a.on-rog": StepResult(0, "{}"), "b.on-rog": StepResult(0, "{}")})
+        self.assertEqual(rc, 0, err)
+        self.assertEqual([p["checkout"] for p in self.payloads if "placed_for" in p],
+                         [f"/srv/rog/r-placed/{WORKER}-2", f"/srv/rog/r-placed/{WORKER}-3"])
+
+    def test_a_triage_base_places_within_its_boxes(self) -> None:
+        self.base = self.write("base.json", json.dumps({**BASE, "worker": WORKER, **TRIAGE, "triage_boxes": ["tuf", "minix"]}))
+        rc, _, _ = self.place(owed("a"), answers={"a": StepResult(ASSIGN_CAPACITY, ""), "a.on-minix": StepResult(0, "{}")})
+        self.assertEqual((rc, self.calls), (0, [["execution", "run", "a"], ["execution", "run", "a.on-minix"]]))
+
+    def test_a_replay_answers_already_from_the_placed_record_and_asks_no_box(self) -> None:
+        """A driver that died after a move: the home is free again, the run concluded or not, its box on the
+        roster or not -- the record placed for the request answers it, and nothing is dispatched twice."""
+        for state, host in (("launching", "minix"), ("concluded", "minix"), ("concluded", "gone")):
+            with self.subTest(state=state, host=host):
+                self.calls.clear()
+                self.placements.clear()
+                record = {"request_id": f"a.on-{host}", "state": state, "placed_for": "a",
+                          "checkout": f"/srv/{host}/r-placed/{WORKER}-1",
+                          "request": {**payload_of({**BASE, "worker": WORKER}, owed("a")), "request_id": f"a.on-{host}",
+                                      "execution_host": host}}
+                rc, out, err = self.place(owed("a"), records=[record], answers={"a": StepResult(0, "{}")})
+                self.assertEqual((rc, out, self.calls), (0, "", []), err)
+                self.assertIn(f"ASSIGN ALREADY a.on-{host}", err)
+                self.assertEqual(self.placements, [("w", WORKER, host, f"/srv/{host}/r-placed/{WORKER}-1")])
+
+    def test_a_placed_record_of_another_request_is_refused_loud(self) -> None:
+        theirs: dict[str, Any] = {**payload_of({**BASE, "worker": "someone-else"}, owed("a")), "request_id": "a.on-minix",
+                                  "execution_host": "minix"}
+        other: dict[str, Any] = {"request_id": "a.on-minix", "state": "concluded", "placed_for": "a", "checkout": "/x",
+                                 "request": theirs}
+        for state in ("concluded", "reserved"):
+            with self.subTest(state=state):
+                rc, _, err = self.place(owed("a"), records=[{**other, "state": state}], answers={})
+                self.assertEqual((rc, self.calls), (5, []))
+                self.assertIn("request id a collides with an existing record; resend under a fresh request id", err)
+                self.assertNotIn("a.on-minix", err, "no advice names another worker's record")
+        mine: dict[str, Any] = {**other, "request": {**theirs, "worker": WORKER}}
+        rc, _, err = self.place(owed("a.on-minix"), records=[mine], answers={})
+        self.assertEqual((rc, self.calls), (5, []))
+        self.assertIn("request id a.on-minix collides with an existing record; resend under a fresh request id", err)
+        self.assertNotIn("placed for", err, "the generic refusal names no other record or its placed_for")
+
+    def test_a_box_less_request_that_cannot_be_placed_asks_nothing(self) -> None:
+        requests = self.write("r.txt", message(owed("a", host=None), block("b")))
+        rc, _, err = self.assign([self.base, requests], {"b": StepResult(0, "{}")})
+        self.assertEqual((rc, self.calls), (5, []))
+        self.assertIn("assign it with --wave", err)
+        for order, said in ((placement.Order(problem="line 2 is not need"), "cannot be ranked: line 2 is not need"),):
+            self.order = order
+            rc, _, err = self.place(owed("a", host=None), block("b"), answers={"b": StepResult(0, "{}")})
+            self.assertEqual((rc, self.calls), (5, []))
+            self.assertIn(said, err)
+        self.order = placement.Order()
+        rc, _, err = self.place(owed("a", host=None, needs="hip"), answers={})
+        self.assertEqual(rc, 5)
+        self.assertIn("no box of the wave's places on the roster serves need hip", err)
+
+    def test_a_named_request_is_not_moved_when_the_order_cannot_be_read(self) -> None:
+        self.order = placement.Order(problem="NUL byte")
+        rc, _, err = self.place(owed("a"), answers={"a": StepResult(ASSIGN_CAPACITY, "")})
+        self.assertEqual((rc, self.calls), (1, [["execution", "run", "a"]]))
+        self.assertIn("ASSIGN NOTE a: it is not placed on another box if its own is full (NUL byte)", err)
+
+    def test_a_slash_form_worker_keeps_its_identity_and_gets_a_path_word(self) -> None:
+        self.base = self.write("base.json", json.dumps({**BASE, "worker": "/root/w869"}))
+        measured = block("m", host="tuf", kind="measurement", command="bench")
+        rc, _, err = self.place(measured, owed("a", host=None),
+                                answers={"m": StepResult(0, "{}"), "a.on-rog": StepResult(0, "{}")})
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(self.calls, [["execution", "window", "tuf", "m"], ["execution", "run", "a.on-rog"]])
+        self.assertEqual((self.payloads[1]["worker"], self.payloads[1]["checkout"]), ("/root/w869", "/srv/rog/r-placed/root-w869-1"))
+        self.assertEqual(self.placements[-1], ("w", "/root/w869", "rog", "/srv/rog/r-placed/root-w869-1"))
+
+    def test_a_named_box_the_wave_places_for_another_need_is_refused(self) -> None:
+        """mac is placed for metal only: a cuda request naming it is refused before anything is asked, even
+        with mac's slot free; a box the wave does not place at all stays the worker's choice."""
+        rc, _, err = self.place(owed("a", host="mac", needs="cuda"), block("b"), answers={"a": StepResult(0, "{}")})
+        self.assertEqual((rc, self.calls), (5, []))
+        self.assertIn("it names mac and need cuda, and the wave places mac for metal only", err)
+        self.wave = self.write("wave.json", json.dumps(wave_file({k: v for k, v in PLACES.items() if k != "mac"})))
+        rc, _, _ = self.place(owed("a", host="mac", needs="cuda"), answers={"a": StepResult(0, "{}")})
+        self.assertEqual((rc, self.calls), (0, [["execution", "run", "a"]]))
+
+    def test_a_reserved_placed_record_is_never_redispatched_by_a_replay(self) -> None:
+        """A placed record reconciled back to reserved: the request it answered is not stored, so a replay --
+        the same one, one with another need its dual-backend box also runs (rog: cc and cuda), or a command
+        in its place -- is action required, nothing dispatched."""
+        record = {"request_id": "a.on-rog", "state": "reserved", "placed_for": "a",
+                  "checkout": f"/srv/rog/r-placed/{WORKER}-1",
+                  "request": {**payload_of({**BASE, "worker": WORKER}, owed("a")), "request_id": "a.on-rog",
+                              "execution_host": "rog"}}
+        command = {k: v for k, v in owed("a").items() if k not in ("runner", "needs", "clone")}
+        command["command"] = "tools/other.sh"
+        for sent in (owed("a"), owed("a", needs="cuda"), command):
+            with self.subTest(sent=sent.get("needs", "command")):
+                self.calls.clear()
+                rc, out, err = self.place(sent, records=[record], answers={"a.on-rog": StepResult(0, "{}"), "a": StepResult(0, "{}")})
+                self.assertEqual((rc, out, self.calls), (5, "", []))
+                self.assertIn("request id a collides with an existing record; resend under a fresh request id", err)
+                self.assertNotIn("a.on-rog", err)
+
+    def test_a_replay_under_another_revision_is_a_collision_in_every_state(self) -> None:
+        """This worker reuses id `a` for another SHA after `a.on-rog` was placed for the first: launching,
+        concluded or reserved, it is the one generic refusal, nothing asked and no record named."""
+        record: dict[str, Any] = {"request_id": "a.on-rog", "placed_for": "a", "checkout": f"/srv/rog/r-placed/{WORKER}-1",
+                                  "request": {**payload_of({**BASE, "worker": WORKER}, owed("a")), "request_id": "a.on-rog",
+                                              "execution_host": "rog"}}
+        for state in ("launching", "concluded", "reserved"):
+            with self.subTest(state=state):
+                self.calls.clear()
+                rc, out, err = self.place(owed("a", requested_revision="c" * 40), records=[{**record, "state": state}],
+                                          answers={"a": StepResult(0, "{}"), "a.on-rog": StepResult(0, "{}")})
+                self.assertEqual((rc, out, self.calls), (5, "", []))
+                self.assertIn("request id a collides with an existing record; resend under a fresh request id", err)
+                self.assertNotIn("a.on-rog", err)
+                self.assertNotIn("not-launched", err)
+
+    def test_a_box_less_request_is_never_answered_by_a_direct_match(self) -> None:
+        """Another worker's named `a` is launching: a box-less `a` is a collision, never ALREADY (it was never
+        assigned), whether its need has a box or not; this worker's own direct `a` does not answer it either."""
+        theirs: dict[str, Any] = {"request_id": "a", "state": "launching", "checkout": "/srv/rog/x",
+                                  "request": {**payload_of({**BASE, "worker": "someone-else"}, owed("a", host="rog")),
+                                              "execution_host": "rog"}}
+        for need, said in (("cc", "collides with an existing record; resend under a fresh request id"), ("hip", "no box of the wave's places")):
+            with self.subTest(need=need):
+                rc, out, err = self.place(owed("a", host=None, needs=need), records=[theirs], answers={})
+                self.assertEqual((rc, out, self.calls, self.placements), (5, "", [], []))
+                self.assertIn(said, err)
+        mine: dict[str, Any] = {**theirs, "request": {**theirs["request"], "worker": WORKER}}
+        rc, _, err = self.place(owed("a", host=None), records=[mine], answers={})
+        self.assertEqual((rc, self.calls), (5, []))
+        self.assertIn("request id a collides with an existing record; resend under a fresh request id", err)
+
+    def test_after_a_wake_the_checks_run_again_and_nothing_is_placed(self) -> None:
+        """The first listing shows this worker's cc run on rog dispatched (ALREADY, exempt); the wake of tuf
+        re-reads it reserved, and rog now runs cuda only: the refreshed check refuses, nothing asked."""
+        self.cfg = load_config(SCRIPT, {"HOME": "/nowhere", "FLEET_BOXES": ROSTER, "FLEET_LOCAL_BOX": "mac"})
+        self.wave = self.write("wave.json", json.dumps(wave_file({**PLACES, "rog": {"needs": ["cuda"], "checkout": "/srv/rog/r"}})))
+        dispatched: dict[str, Any] = {"request_id": "a", "state": "launching", "checkout": f"/srv/rog/r-worktrees/{WORKER}",
+                                      "request": {**payload_of({**BASE, "worker": WORKER}, owed("a", host="rog")), "execution_host": "rog"}}
+        listings = [Done(0, json.dumps([dispatched])), Done(0, json.dumps([{**dispatched, "state": "reserved"}]))]
+        reach, rouse = self.sleepers({"tuf": ["asleep"]}, {"tuf": (0, "")})
+        requests = self.write("r.txt", message(owed("a", host="rog"), block("b", host="tuf")))
+        with mock.patch.object(assign, "probe", side_effect=reach), mock.patch.object(assign, "wake", side_effect=rouse):
+            rc, out, err = self.assign([self.base, requests, "--wave", self.wave, "--wake"], {"a": StepResult(0, "{}"),
+                                       "b": StepResult(0, "{}")}, listings=listings)
+        self.assertEqual((rc, out, self.calls), (5, "", []), err)
+        self.assertIn("it names rog and need cc, and the wave places rog for cuda only", err)
+        # A box-less block in a woken call waits for the next one; a named one keeps its box, never moved.
+        reach, rouse = self.sleepers({"tuf": ["asleep"]}, {"tuf": (0, "")})
+        requests = self.write("r.txt", message(owed("c", host=None), owed("d", host="minix"), block("b", host="tuf")))
+        self.wave = self.write("wave.json", json.dumps(wave_file(PLACES)))
+        with mock.patch.object(assign, "probe", side_effect=reach), mock.patch.object(assign, "wake", side_effect=rouse):
+            rc, out, err = self.assign([self.base, requests, "--wave", self.wave, "--wake"],
+                                       {"d": StepResult(ASSIGN_CAPACITY, ""), "b": StepResult(0, "{}")})
+        self.assertEqual(rc, 1, err)
+        self.assertEqual(self.calls, [["execution", "run", "d"], ["execution", "run", "b"]])
+        self.assertIn("ASSIGN REFUSED c: no box took it (a wake this call re-read the listing, so the next call places it)", err)
+
+    def test_a_dispatched_named_run_is_already_whatever_the_wave_says_now(self) -> None:
+        """The board write failed after a home dispatch; the coordinator then narrows rog to cuda. The retry
+        repairs the board from the registry's record and asks no box."""
+        dispatched = {"request_id": "a", "state": "launching", "checkout": f"/srv/rog/r-worktrees/{WORKER}",
+                      "request": {**payload_of({**BASE, "worker": WORKER}, owed("a", host="rog")), "execution_host": "rog"}}
+        self.wave = self.write("wave.json", json.dumps(wave_file({**PLACES, "rog": {"needs": ["cuda"], "checkout": "/srv/rog/r"}})))
+        rc, out, err = self.place(owed("a", host="rog"), records=[dispatched], answers={})
+        self.assertEqual((rc, out, self.calls), (0, "", []), err)
+        self.assertIn("ASSIGN ALREADY a", err)
+        self.assertEqual(self.placements, [("w", WORKER, "rog", f"/srv/rog/r-worktrees/{WORKER}")])
+
+    def test_the_wave_is_never_an_output(self) -> None:
+        requests = self.write("r.txt", message(owed("a")))
+        for flag in ("--status", "--message"):
+            with self.subTest(flag=flag), self.assertRaises(cli.Exit) as caught:
+                parse([self.base, requests, "--wave", self.wave, flag, self.wave])
+            self.assertIn("--wave is read, never written", caught.exception.message)
+
+    def test_the_wave_must_be_the_bases(self) -> None:
+        self.wave = self.write("wave.json", json.dumps(wave_file(PLACES, repository="o/other")))
+        with self.assertRaises(cli.Exit) as caught:
+            self.place(owed("a"), answers={})
+        self.assertEqual(caught.exception.rc, 2)
 
 
 class Wiring(unittest.TestCase):

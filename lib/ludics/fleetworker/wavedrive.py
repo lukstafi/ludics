@@ -98,8 +98,11 @@ marker (an ``EXECUTION_REQUEST`` example) that is no request.
 THE ANSWERS:
   windows   attention immediately, once per returned turn, naming the saved request. The
             coordinator follows executions.md, Bounded native Windows verification.
-  request   ``execution assign <reserve/<task>-base.json> <message> --message <file> --unstick <box>
-            <worker> --status <file>``: it reserves, dispatches and resumes in one call, and its
+  request   ``execution assign <reserve/<task>-base.json> <message> --wave <wave.json> --message <file>
+            --unstick <box> <worker> --status <file>``: it reserves, dispatches and resumes in one call
+            (``--wave`` gives assign THE PLACEMENT's facts, assign.py: a correctness runner that names a
+            need is placed on another eligible box when its own is full, or from the first when it names
+            none, inside this one call, so a move is never a partial turn), and its
             input omits the excluded blocks above, retaining every line inside a live request
             block for JSON validation. The saved final remains whole, and assignment attention
             names the file that assign actually read. Its
@@ -1278,7 +1281,8 @@ class Driver:
         except OSError:
             stale = True
         done = self.call("execution", "assign", self.path("reserve", f"{worker.task}-base.json"), message,
-                         "--message", out, "--unstick", worker.box, worker.name, "--status", status_file)
+                         "--wave", self.wave.path, "--message", out, "--unstick", worker.box, worker.name,
+                         "--status", status_file)
         status = None if stale else assign_status(status_file, done.rc)
         if done.rc == LEASE_LOST_STATUS:
             where = status["lease_lost"] if status is not None and status["lease_lost"] else "one of its calls"

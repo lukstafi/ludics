@@ -1362,6 +1362,153 @@ class SlotReservation(RegistryCase):
         self.assertEqual(self.run_("leg-1")[0], 1, "an ordinary reservation is refused as before")
 
 
+class CapacityRefusal(RegistryCase):
+    """THE CAPACITY REFUSAL (ludics#1694): the three refusals a request may be placed past exit 7 under
+    --assignment-status alone, their text unchanged; every other refusal keeps its status."""
+
+    def test_each_capacity_site_is_seven_for_assign_and_one_for_everyone_else(self) -> None:
+        def full_slots() -> None:
+            self.assertEqual(self.call("run", request("held"))[0], 0)
+
+        def reserved_slot() -> None:
+            reservation = request("w-cc-slot-mac-1", worker="coordinator", transport="coordinator", standing=True)
+            self.assertEqual(self.call("run", {**reservation, "slot_reservation": True}, slots="mac=2")[0], 0)
+            self.assertEqual(self.call("run", request("held"), slots="mac=2")[0], 0)
+
+        def measuring() -> None:
+            self.assertEqual(self.call("run", request("m", kind="measurement"))[0], 0)
+
+        for plant, slots, said in ((full_slots, "", "correctness slots 1/1 on mac taken"),
+                                   (reserved_slot, "mac=2", "correctness slots 1/1 on mac taken; one more is reserved"),
+                                   (measuring, "", "a measurement holds mac exclusively")):
+            with self.subTest(said=said):
+                self.tearDown()
+                self.setUp()
+                plant()
+                alone, _, err = self.call("run", request("next"), slots=slots)
+                assigned, out, assign_err = self.call("run", request("next"), slots=slots, assignment=True)
+                self.assertEqual((alone, assigned, out), (1, 7, None))
+                self.assertEqual(assign_err, err)
+                self.assertIn(said, err)
+
+    def test_a_measurements_own_refusal_and_other_refusals_keep_their_status(self) -> None:
+        self.assertEqual(self.call("run", request("held"))[0], 0)
+        rc, _, err = self.call("run", request("m", kind="measurement"), assignment=True)
+        self.assertEqual(rc, 1, "a measurement's box is its result: never placed")
+        self.assertIn("measurement needs mac to itself", err)
+        self.assertEqual(self.call("run", request("bad", kind="other"), assignment=True)[0], 5)
+
+
+class PlacedRequest(RegistryCase):
+    """THE PLACED REQUEST (ludics#1694): ``placed_for`` beside the request, fixed, and one record per
+    request in every state, however the callers raced."""
+
+    BOXES = "mac rog"
+
+    def placed(self, identity: str, original: object, **extra: object) -> tuple[int, Any, str]:
+        return self.call("run", {**request(identity, worker="w-1", **extra), "placed_for": original}, boxes=self.BOXES)
+
+    def test_it_is_kept_beside_the_request_and_fixed(self) -> None:
+        payload = {**request("a.on-rog", worker="w-1", execution_host="rog"), "placed_for": "a"}
+        rc, record, err = self.call("reserve", payload, boxes=self.BOXES)
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(record["placed_for"], "a")
+        self.assertNotIn("placed_for", record["request"], "beside the request, never in it")
+        rc, _, err = self.call("run", request("a.on-rog", worker="w-1", execution_host="rog"), boxes=self.BOXES)
+        self.assertEqual(rc, 1)
+        self.assertIn("request_id already names a different placed_for", err)
+        self.assertEqual(self.call("reserve", payload, boxes=self.BOXES)[0], 0, "the same again is a retry")
+        for assignment, status in ((False, 1), (True, 5)):
+            rc, _, err = self.call("run", payload, boxes=self.BOXES, assignment=assignment)
+            self.assertEqual(rc, status, "a reserved placed run is never dispatched, a stale caller's listing notwithstanding")
+            self.assertIn("a.on-rog is a run placed for a and is reserved, not dispatched", err)
+
+    def test_its_shape(self) -> None:
+        cases: tuple[tuple[str, dict[str, object], str], ...] = (("-x", {}, "placed_for must be the request id"),
+                                     ("A.ON-ROG", {}, "so it is another request id"),
+                                     ("a", {"kind": "measurement"}, "only a non-standing correctness reservation"),
+                                     ("a", {"standing": True}, "only a non-standing correctness reservation"))
+        for original, extra, why in cases:
+            with self.subTest(why=why):
+                rc, _, err = self.placed("a.on-rog", original, execution_host="rog", **extra)
+                self.assertEqual(rc, 1)
+                self.assertIn(why, err)
+        rc, _, err = self.call("window", {"box": "mac", "request": request("w", kind="measurement"), "placed_for": "x"})
+        self.assertNotEqual(rc, 0)
+
+    def test_one_request_is_dispatched_once_in_any_state(self) -> None:
+        # The original first: its placed run on another box is refused, as AssignmentInput (5 for assign).
+        self.assertEqual(self.call("run", request("a", worker="w-1"), boxes=self.BOXES)[0], 0)
+        rc, _, err = self.placed("a.on-rog", "a", execution_host="rog")
+        self.assertEqual(rc, 1)
+        self.assertIn("a already answers or names request a (state launching)", err)
+        self.assertEqual(self.call("run", {**request("b.on-rog", worker="w-1", execution_host="rog"), "placed_for": "b"},
+                                   boxes=self.BOXES, assignment=True)[0], 0)
+        # ... and the placed run first: the original, and a second placement, are refused, even concluded.
+        concluded = {"request_id": "b.on-rog", "verdict": "not-launched", "log": "l", "evidence": "never launched"}
+        self.assertEqual(self.call("conclude", concluded, boxes=self.BOXES)[0], 0)
+        for payload in (request("b", worker="w-1"), {**request("b.on-mac", worker="w-1"), "placed_for": "B"}):
+            with self.subTest(request_id=payload["request_id"]):
+                rc, _, err = self.call("run", payload, boxes=self.BOXES, assignment=True)
+                self.assertEqual(rc, 5)
+                self.assertIn("b.on-rog already answers or names request", err)
+        # The other insertion order: a worker's own `d.on-rog` placed on mac first, then `d` placed on rog.
+        roomy = "mac=4 rog=4"
+        self.assertEqual(self.call("run", {**request("d.on-rog.on-mac", worker="w-1"), "placed_for": "d.on-rog"},
+                                   boxes=self.BOXES, slots=roomy)[0], 0)
+        rc, _, err = self.call("run", {**request("d.on-rog", worker="w-1", execution_host="rog"), "placed_for": "d"},
+                               boxes=self.BOXES, slots=roomy)
+        self.assertEqual(rc, 1)
+        self.assertIn("d.on-rog.on-mac already answers or names request d", err)
+        # A placed record's own id is no request another placement answers (a call placing `c` and `c.on-rog`).
+        self.assertEqual(self.placed("c.on-rog", "c", execution_host="rog")[0], 0)
+        rc, _, err = self.placed("c.on-rog.on-mac", "c.on-rog")
+        self.assertEqual(rc, 1)
+        self.assertIn("c.on-rog already answers or names request c.on-rog", err)
+
+    def test_two_placements_never_share_an_outstanding_worktree(self) -> None:
+        self.assertEqual(self.call("run", {**request("a.on-rog", worker="w-1", execution_host="rog", checkout="/r-placed/w-1-1"),
+                                           "placed_for": "a"}, boxes=self.BOXES, slots="rog=2")[0], 0)
+        rc, _, err = self.call("run", {**request("b.on-rog", worker="w-1", execution_host="rog", checkout="/r-placed/w-1-1"),
+                                       "placed_for": "b"}, boxes=self.BOXES, slots="rog=2")
+        self.assertEqual(rc, 1)
+        self.assertIn("a.on-rog holds the checkout /r-placed/w-1-1 on rog", err)
+        concluded = {"request_id": "a.on-rog", "verdict": "not-launched", "log": "l", "evidence": "never launched"}
+        self.assertEqual(self.call("conclude", concluded, boxes=self.BOXES)[0], 0)
+        self.assertEqual(self.call("run", {**request("b.on-rog", worker="w-1", execution_host="rog", checkout="/r-placed/w-1-1"),
+                                           "placed_for": "b"}, boxes=self.BOXES, slots="rog=2")[0], 0, "a concluded run's is reused")
+
+    def test_a_live_placed_worktree_is_held_whichever_came_second_and_however_spelled(self) -> None:
+        slots = "rog=4"
+        self.assertEqual(self.call("run", request("plain", worker="w-1", execution_host="rog", checkout="/r-placed/w-1/"),
+                                   boxes=self.BOXES, slots=slots)[0], 0)
+        rc, _, err = self.call("run", {**request("a.on-rog", worker="w-1", execution_host="rog", checkout="/R-placed/w-1"),
+                                       "placed_for": "a"}, boxes=self.BOXES, slots=slots)
+        self.assertEqual(rc, 1)
+        self.assertIn("plain holds the checkout /r-placed/w-1/ on rog", err)
+        self.assertEqual(self.call("run", {**request("b.on-rog", worker="w-1", execution_host="rog", checkout="/r-placed/w-2"),
+                                           "placed_for": "b"}, boxes=self.BOXES, slots=slots)[0], 0)
+        rc, _, err = self.call("run", request("late", worker="w-1", execution_host="rog", checkout="/r-placed/./w-2"),
+                               boxes=self.BOXES, slots=slots)
+        self.assertEqual(rc, 1, "a plain request arriving second is refused a live placed worktree too")
+        self.assertIn("b.on-rog holds the checkout /r-placed/w-2 on rog", err)
+        self.assertEqual(self.call("run", request("other", worker="w-1", execution_host="rog", checkout="/r-placed/w-1/"),
+                                   boxes=self.BOXES, slots=slots)[0], 0, "two plain records keep today's rule")
+        # A `//` root is the same directory on POSIX: held in both arrival orders.
+        self.assertEqual(self.call("run", request("root2", worker="w-1", execution_host="rog", checkout="//r-placed/w-3"),
+                                   boxes=self.BOXES, slots="rog=6")[0], 0)
+        rc, _, err = self.call("run", {**request("c.on-rog", worker="w-1", execution_host="rog", checkout="/r-placed/w-3"),
+                                       "placed_for": "c"}, boxes=self.BOXES, slots="rog=6")
+        self.assertEqual(rc, 1)
+        self.assertIn("root2 holds the checkout //r-placed/w-3 on rog", err)
+        self.assertEqual(self.call("run", {**request("d.on-rog", worker="w-1", execution_host="rog", checkout="/r-placed/w-4"),
+                                           "placed_for": "d"}, boxes=self.BOXES, slots="rog=6")[0], 0)
+        rc, _, err = self.call("run", request("root4", worker="w-1", execution_host="rog", checkout="///r-placed/w-4"),
+                               boxes=self.BOXES, slots="rog=6")
+        self.assertEqual(rc, 1)
+        self.assertIn("d.on-rog holds the checkout /r-placed/w-4 on rog", err)
+
+
 class PendingWindow(RegistryCase):
     """THE PENDING WINDOW (ludics#1187): a window non-standing correctness records keep from opening is
     answered pending with a mark, renewed by a retry and removed when it opens."""

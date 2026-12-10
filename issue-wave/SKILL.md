@@ -271,7 +271,7 @@ sprint, settled five more rules (ludics#867):
   workers' cc runs on rog-nv-linux held both CUDA tokens for 30+ minutes, and a two-test CUDA leg
   was refused after 600 s, ahrefs/ocannl#1794). At this site those CPU-only boxes are
   tuf-amd-linux, macbook-pro, and minix-amd-linux while its GPU is idle, less the integration box
-  below.
+  below; a request that names a need is [placed among them](references/coordinator-kit.md#owed-runs-placed-by-need).
 - **One box for the integration loop alone.** Where the project's integration loop is a local run
   ([integration-loop.md](references/integration-loop.md#roll-forward-merges-and-the-integration-loop)),
   the sprint reserves that loop's box for it: no worker is
@@ -817,7 +817,7 @@ run still going, which is why every brief requires blocking on each run before y
 by the worker's final message: an `EXECUTION_REQUEST` or `EXECUTION_RESULT` is a handoff, a
 ship-pr hand-back report is completion, and anything else is read against the PR feed and the
 agent listing before it is called a stall. A turn you answer yourself takes the driver's verbs:
-on a request, `fleet-worker.sh execution assign <base.json> <message file> --wake` (a CLI
+on a request, `fleet-worker.sh execution assign <base.json> <message file> --wake --wave <wave.json>` (a CLI
 worker's adds `--message <file> --unstick <agent-box> <worker>`) reserves and dispatches every
 block, prints the `EXECUTION_ASSIGNED` text only for a step exiting 0, and the SAME worker is
 resumed with it, never a second writer; on a result, `execution

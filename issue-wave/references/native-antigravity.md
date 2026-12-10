@@ -51,7 +51,7 @@ they reply or call `send_message`: do not poll them in a loop.
   `shared/planning-*.md`) and waits without calling more tools.
 - **Coordinator answers.** Run the same kit verbs the driver uses:
   - `EXECUTION_REQUEST`: save the worker's message to a file under the wave directory, run
-    `fleet-worker.sh execution assign <wave>/reserve/<task>-base.json <message file> --wake`, and send the
+    `fleet-worker.sh execution assign <wave>/reserve/<task>-base.json <message file> --wake --wave <wave>/wave.json`, and send the
     resulting `EXECUTION_ASSIGNED` text back via `send_message(Recipient=<conversationId>, ...)`.
   - `EXECUTION_RESULT`: run `fleet-worker.sh execution conclude --from-run <run> --request <id>
     --sha <sha>` (or `--from-bg-run`), then `send_message` with `EXECUTION_CONCLUDED <id> <verdict>`.

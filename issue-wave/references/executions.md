@@ -788,7 +788,7 @@ The coordinator observes the tracked `attach` exit, reads the turn's final messa
 `fleet-worker.sh log <agent-box> <worker> --last-result`, which prints it whole, and confirms
 through `status` that the turn has ended: a Claude worker `IDLE`, a Codex exec exited.
 Queue the request until the execution host is available. Then save the turn's final message to
-a file and run `fleet-worker.sh execution assign <base.json> <message file> --wake --message <file>
+a file and run `fleet-worker.sh execution assign <base.json> <message file> --wake --wave <wave.json> --message <file>
 --unstick <agent-box> <worker>`, its base naming `transport: "cli"` and the actual `agent_host`
 ([native-claude.md](native-claude.md#worker-channel), step 3, says what it reads). It reserves
 and dispatches each block, and only when some step exited 0 does it write the continuation, the

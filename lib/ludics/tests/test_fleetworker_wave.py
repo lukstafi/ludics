@@ -17,12 +17,12 @@ import tempfile
 import threading
 import time
 import unittest
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Generator, Sequence
 from typing import Any
 from unittest import mock
 
 from ludics import agy, cli, proc
-from ludics.fleetworker import assign, boardstore, farside, farsideclose, gate, preflight, revision, takeover, tally, tiprun, wave, wavedecide, wavedefaults, wavedrive, wavelaunch, waveloop, waveprep, wavereview, waveunprep, workers
+from ludics.fleetworker import assign, boardstore, execution, farside, farsideclose, gate, placement, preflight, registry, revision, takeover, tally, tiprun, wave, wavedecide, wavedefaults, wavedrive, wavelaunch, waveloop, waveprep, wavereview, waveunprep, workers
 from ludics.fleetworker.boardstore import NO_BOARD_EXIT
 from ludics.fleetworker.supervision import cap_line, confirms_line, converge_line, converge_note, listed_line
 from ludics.fleetworker.config import Config, load_config
@@ -5694,7 +5694,7 @@ class Drive(DriveCase):
             self.assertEqual(rc, 0, out)
             msg = f"{self.wavedir}/msgs/t42.w1-42.0199-a.0.md"
             self.assertEqual(self.calls, [["log", "far", "w1-42", "--last-result"],
-                                          ["execution", "assign", f"{self.wavedir}/reserve/t42-base.json", msg, "--message",
+                                          ["execution", "assign", f"{self.wavedir}/reserve/t42-base.json", msg, "--wave", self.path, "--message",
                                            f"{self.wavedir}/msgs/t42.w1-42.0199-a.0.assigned.md", "--unstick", "far", "w1-42",
                                            "--status", f"{self.wavedir}/msgs/t42.w1-42.0199-a.0.assign-status.json"]])
             with open(msg) as f:
@@ -7156,6 +7156,214 @@ class DriveStall(DriveCase):
                 wave.parse_wave(self.path, wave_data(self.dir, cli_stall_seconds=bad))
 
 
+class Places(WaveDirCase):
+    """THE PLACEMENT's facts (ludics#1694): the wave file's ``places`` and the project's
+    ``.github/fleet-placement`` at origin/<MAIN>."""
+
+    def test_places_resolve_each_boxs_one_clone(self) -> None:
+        good = wave_data("/tmp/x")
+        parsed = wave.parse_wave("/tmp/x/wave.json", {**good, "places": {
+            "gpu-box": {"needs": ["cc", "cuda"]}, "mac": {"needs": ["cc"]},
+            "minix": {"needs": ["cc"], "checkout": "/srv/m/"}, "rog": {"needs": ["cc"], "checkout": "/tmp/x/repo"}}})
+        self.assertEqual({box: (p.needs, p.checkout) for box, p in parsed.places.items()},
+                         {"gpu-box": (("cc", "cuda"), "/home/u/repo"), "mac": (("cc",), "/tmp/x/repo"),
+                          "minix": (("cc",), "/srv/m"), "rog": (("cc",), "/tmp/x/repo")})
+        cases: list[tuple[dict[str, Any], str]] = [({"minix": {"needs": ["cc"]}}, "places.minix.checkout is required"),
+                             ({"gpu-box": {"needs": ["cc"], "checkout": "/other"}}, "names two clones for gpu-box"),
+                             ({"mac": {"needs": ["cc"], "checkout": "/other"}}, "names two clones for mac"),
+                             ({"minix": {"needs": [], "checkout": "/m"}}, "non-empty list of need names"),
+                             ({"minix": {"needs": ["c c"], "checkout": "/m"}}, "non-empty list of need names"),
+                             ({"minix": {"needs": ["cc", "cc"], "checkout": "/m"}}, "names a need twice"),
+                             ({"minix": {"needs": ["cc"], "checkout": "/m", "order": 1}}, "unknown key(s) order"),
+                             ({"minix": {"needs": ["cc"], "checkout": "/srv/./m"}}, "is not spelled canonically"),
+                             ({"minix": {"needs": ["cc"], "checkout": "//srv/m"}}, "is not spelled canonically")]
+        for places, word in cases:
+            with self.subTest(word):
+                with self.assertRaises(ValueError) as caught:
+                    wave.parse_wave("/tmp/x/wave.json", {**good, "places": places})
+                self.assertIn(word, str(caught.exception))
+
+    def commit(self, text: str | None, *, push: bool = True, mode: str = "file") -> None:
+        repo = os.path.join(self.dir, "repo")
+        target = os.path.join(repo, ".github", "fleet-placement")
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        if mode == "link":
+            os.symlink("elsewhere", target)
+        else:
+            with open(target, "w", newline="") as f:
+                f.write(text or "")
+        git("-C", repo, "add", "-A")
+        git("-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "order")
+        if push:
+            git("-C", repo, "push", "-q", "origin", "main")
+
+    def order(self) -> placement.Order:
+        return placement.project_order(os.path.join(self.dir, "repo"), "main")
+
+    def test_the_project_order_is_read_at_origin_main_alone(self) -> None:
+        absent = self.order()
+        self.assertEqual((absent.needs, absent.problem), ({}, ""))
+        self.assertIn("no .github/fleet-placement at origin/main", absent.source)
+        self.commit("# OCANNL's full cc suite: tuf last\n\n  need cc-full rog minix mac-studio tuf\nneed cuda rog\n")
+        self.assertEqual(self.order().needs, {"cc-full": ["rog", "minix", "mac-studio", "tuf"], "cuda": ["rog"]})
+        self.commit("need cc-full tuf rog\n", push=False)  # a branch's edit: never read
+        self.assertEqual(self.order().needs["cc-full"], ["rog", "minix", "mac-studio", "tuf"])
+        self.assertIn("name no MAIN", placement.project_order(os.path.join(self.dir, "repo"), "").problem)
+
+    def test_a_malformed_order_is_a_problem_never_an_absent_file(self) -> None:
+        for text, word in (("need cc\n", "line 1 is not `need <name> <box>...`"),
+                           ("prefer cc rog\n", "line 1 is not"),
+                           ("need cc rog # tuf last\n", "line 1 is not"),
+                           ("need cc rog\nneed cc tuf\n", "line 2 names need cc a second time"),
+                           ("need cc rog rog\n", "names a box twice"),
+                           ("need cc rog\r\n", "a NUL or CR byte"),
+                           ("\u00a0\n", "line 1 is not"), ("need\u00a0cc rog\n", "line 1 is not")):
+            with self.subTest(text=text):
+                got = placement.parse_order(text, "the file")
+                self.assertEqual(got.needs, {})
+                self.assertIn(word, got.problem)
+        self.commit(None, mode="link")
+        self.assertIn("is no regular file (mode 120000", self.order().problem)
+
+    def test_a_placed_worktree_index_skips_every_spelling_of_a_held_one(self) -> None:
+        held = [{"state": "running", "checkout": "/srv/r-placed/root-w869-1/", "request": {"execution_host": "rog"}},
+                {"state": "launching", "checkout": "/SRV/r-placed/root-w869-2", "request": {"execution_host": "rog"}},
+                {"state": "concluded", "checkout": "/srv/r-placed/root-w869-3", "request": {"execution_host": "rog"}},
+                {"state": "running", "checkout": "/srv/r-placed/root-w869-3", "request": {"execution_host": "tuf"}}]
+        self.assertEqual(placement.worktree_index(held, "rog", "/srv/r", "/root/w869", []), 3)
+        self.assertEqual(placement.placed_worktree("/srv/r/", "/root/w869", 3), "/srv/r-placed/root-w869-3")
+
+    def test_candidates_rank_the_eligible_boxes_by_the_order_then_the_roster(self) -> None:
+        places = {"mac": ("metal",), "rog": ("cc", "cuda"), "minix": ("cc",), "tuf": ("cc",), "off": ("cc",)}
+        order = placement.Order({"cc": ["tuf", "off", "elsewhere", "minix"]})
+        roster = ["mac", "rog", "minix", "tuf"]
+        self.assertEqual(placement.candidates("cc", places, order, roster), ["tuf", "minix", "rog"])
+        self.assertEqual(placement.candidates("cc", places, placement.Order(), roster), ["rog", "minix", "tuf"])
+        self.assertEqual(placement.candidates("cc", places, order, roster, skip=["tuf"], within=["tuf", "rog"]), ["rog"])
+        self.assertEqual(placement.candidates("hip", places, order, roster), [])
+
+
+class DrivePlacement(DriveCase):
+    """THE PLACEMENT through the driver (ludics#1694): its fake ``execution assign`` runs the real
+    ``cmd_assign``, so one tick shows what the worker, the board and the registry are told."""
+
+    ROSTER = "mac rog minix tuf"
+
+    def setUp(self) -> None:
+        super().setUp()
+        repo = os.path.join(self.dir, "repo")
+        os.makedirs(os.path.join(repo, ".github"))
+        with open(os.path.join(repo, ".github", "fleet-placement"), "w") as f:
+            f.write("need cc minix rog tuf\n")  # the project ranks minix before rog, against the roster
+        git("-C", repo, "add", "-A")
+        git("-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "order")
+        git("-C", repo, "push", "-q", "origin", "main")
+        with open(self.path, "w") as f:
+            json.dump(wave_data(self.dir, vars={"COORD": "session-1", "MAIN": "main"}, places={
+                "mac": {"needs": ["metal"]}, "rog": {"needs": ["cc"], "checkout": "/srv/rog/r"},
+                "minix": {"needs": ["cc"], "checkout": "/srv/minix/r"}, "tuf": {"needs": ["cc"], "checkout": "/srv/tuf/r"}}), f)
+        os.makedirs(os.path.join(self.wavedir, "reserve"), exist_ok=True)
+        with open(os.path.join(self.wavedir, "reserve", "t42-base.json"), "w") as f:
+            json.dump({"wave": "wv", "worker": "w1-42", "transport": "cli", "agent_host": "far", "repository": "o/staging",
+                       "issue": "o/up#42"}, f)
+        self.assign_cfg = load_config(SCRIPT, {"HOME": self.dir, "FLEET_BOXES": self.ROSTER})
+        self.answers: dict[str, list[tuple[int, str]]] = {}
+        self.payloads: list[dict[str, Any]] = []
+        self.placements: list[tuple[str, str, str, str]] = []
+        self.boards = os.path.join(self.dir, "board-store")
+        with contextlib.redirect_stdout(io.StringIO()):
+            boardstore.main(["-", self.boards, "set", "coord", json.dumps({"wave": "wv", "create": True, "new_row": True,
+                             "task": "t42", "fields": [["worker", "w1-42"], ["exec_hosts", "far"]]})])
+
+    def board_row(self) -> dict[str, Any]:
+        with open(os.path.join(self.boards, "boards", "wv.json")) as f:
+            return json.load(f)["tasks"][0]
+
+    def step(self, _cfg: Config, verb: Sequence[str], payload: dict[str, Any]) -> assign.StepResult:
+        self.payloads.append({**payload, "verb": verb[1]})
+        rc, out = self.answers[payload["request_id"]].pop(0)
+        return assign.StepResult(rc, out)
+
+    def execute(self, argv: list[str], timeout: float | None = None) -> tuple[int, str, str]:
+        args = list(argv[1:])
+        if args[:2] != ["execution", "assign"]:
+            return super().execute(argv, timeout)
+        self.calls.append(args)
+
+        def place(_cfg: Config, wave_name: str, worker: str, host: str, checkout: str) -> int:
+            self.placements.append((wave_name, worker, host, checkout))
+            with contextlib.redirect_stdout(io.StringIO()):  # the shipped store, as assign's own write reaches it
+                return boardstore.run(["-", self.boards, "placement", "coord", json.dumps(
+                    {"wave": wave_name, "worker": worker, "host": host, "checkout": checkout})])
+
+        with (mock.patch.object(execution, "listing", return_value=Done(0, "[]")),
+              mock.patch.object(assign, "record_placement", side_effect=place),
+              mock.patch.object(assign, "probe", return_value=("up", ""))):
+            return captured(lambda: assign.cmd_assign(self.assign_cfg, args[2:], call=self.step, resend=self.resend))
+
+    @staticmethod
+    def resend(_cfg: Config, _box: str, _name: str, _file: str) -> Done:
+        return Done(0, "")
+
+    def request(self, **fields: Any) -> str:
+        block = {"request_id": "a", "execution_host": "tuf", "kind": "correctness", "requested_revision": "head-of:claude/w1-42",
+                 "purpose": "owed full cc run", "runner": ["tools/test-run.sh", "run", "runtest"], "needs": "cc",
+                 "clone": "/srv/tuf/r", "checkout": "/srv/tuf/r-worktrees/w1-42", **fields}
+        block = {key: value for key, value in block.items() if value is not None}  # None: the field left out
+        return f"Owed run.\nEXECUTION_REQUEST\n{json.dumps(block)}\nEND_EXECUTION_REQUEST\n"
+
+    def test_a_full_box_is_placed_in_the_same_tick_and_its_result_concluded_by_the_placed_id(self) -> None:
+        """Done when (ludics#1694), on the driver's fakes: one tick, one assignment, the board and the message
+        naming the second box; then the worker's result for the placed id is concluded as any is."""
+        self.message = self.request()
+        self.answers = {"a": [(registry.ASSIGN_CAPACITY, "")], "a.on-minix": [(registry.ASSIGN_CAPACITY, "")],
+                        "a.on-rog": [(0, json.dumps({"resolved_revision": C}))]}
+        with self.world():
+            rc, out = self.once()
+            self.assertEqual(rc, 0, out)
+            self.assertEqual([c[:2] for c in self.calls], [["log", "far"], ["execution", "assign"]])
+            self.assertIn("--wave", self.calls[1])
+            with open(f"{self.wavedir}/msgs/t42.w1-42.0199-a.0.assigned.md") as f:
+                sent = f.read()
+            self.assertIn("EXECUTION_ASSIGNED a.on-rog\n", sent)
+            self.assertIn(f"--request a.on-rog --rev {C} --checkout /srv/rog/r --worktree /srv/rog/r-placed/w1-42-1", sent)
+            self.assertIn("placed: rog (request a; full: tuf minix)", sent)
+            row = self.board_row()
+            self.assertEqual((row["placements"], row["fields"]["exec_hosts"]),
+                             ([{"box": "rog", "path": "/srv/rog/r-placed/w1-42-1"}], "far,rog"), "persisted, the row's own")
+            self.assertEqual([(p["request_id"], p["execution_host"], p.get("placed_for")) for p in self.payloads],
+                             [("a", "tuf", None), ("a.on-minix", "minix", "a"), ("a.on-rog", "rog", "a")])
+            self.assertIn("DRIVE t42 turn 0: request answered", out)
+            self.resumes = 1
+            self.message = 'Passed.\nEXECUTION_RESULT {"request_id":"a.on-rog","run":"/runs/7","exit":0,"observed_sha":"' + C + '"}\n'
+            self.out["execution conclude --from-run"] = '{"request_id": "a.on-rog", "verdict": "pass"}'
+            self.assertEqual(self.once()[0], 0)
+            self.assertIn(["execution", "conclude", "--from-run", "/runs/7", "--request", "a.on-rog", "--sha", C], self.calls)
+        self.assertEqual(self.ledger(), [(0, "request", "answered"), (1, "result", "answered")])
+
+    def test_a_measurement_refused_on_its_box_is_retried_there_and_never_moved(self) -> None:
+        """Done when (ludics#1694): a free eligible box beside it changes nothing for a measurement."""
+        self.message = self.request(kind="measurement", needs=None)
+        self.answers = {"a": [(1, ""), (1, "")]}
+        with self.world():
+            self.assertEqual(self.once()[0], 0)
+            self.clock += wavedrive.RETRY + 1
+            self.assertEqual(self.once()[0], 0)
+        self.assertEqual([(p["request_id"], p["execution_host"], p["verb"]) for p in self.payloads],
+                         [("a", "tuf", "window"), ("a", "tuf", "window")])
+        self.assertEqual(self.placements, [])
+        self.assertEqual(self.ledger(), [(0, "request", "retry"), (0, "request", "retry")])
+
+    def test_a_box_less_request_is_placed_in_the_projects_order(self) -> None:
+        """Done when, widened: two free eligible boxes, and the project's order (minix first) beats the roster's (rog)."""
+        self.message = self.request(execution_host=None, clone=None, checkout=None)
+        self.answers = {"a.on-minix": [(0, json.dumps({"resolved_revision": C}))], "a.on-rog": [(0, json.dumps({"resolved_revision": C}))]}
+        with self.world():
+            self.assertEqual(self.once()[0], 0)
+        self.assertEqual([p["request_id"] for p in self.payloads], ["a.on-minix"])
+        self.assertEqual(self.board_row()["placements"], [{"box": "minix", "path": "/srv/minix/r-placed/w1-42-1"}])
+
+
 class DriveClaude(DriveCase):
     """wave drive and a Claude CLI worker: one process, many turns, each named by its results= count."""
 
@@ -7178,7 +7386,7 @@ class DriveClaude(DriveCase):
             self.assertEqual(rc, 0, out)
             self.assertEqual(self.calls, [["log", "far", "w1-42", "--last-result"],
                                           ["execution", "assign", f"{self.wavedir}/reserve/t42-base.json", f"{self.wavedir}/msgs/t42.w1-42.0199-a.1.md",
-                                           "--message", f"{self.wavedir}/msgs/t42.w1-42.0199-a.1.assigned.md", "--unstick", "far", "w1-42",
+                                           "--wave", self.path, "--message", f"{self.wavedir}/msgs/t42.w1-42.0199-a.1.assigned.md", "--unstick", "far", "w1-42",
                                            "--status", f"{self.wavedir}/msgs/t42.w1-42.0199-a.1.assign-status.json"]])
             self.assertIn("DRIVE t42 turn 1: request answered", out)
             self.assertEqual(self.status_reads, 2, "the status is read again around the message")
