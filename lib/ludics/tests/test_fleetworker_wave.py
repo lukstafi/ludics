@@ -3502,8 +3502,8 @@ class Review(WaveDirCase):
 
     def scoped(self, *comments: dict[str, Any]) -> None:
         """The task's issue answers with these comments to the scope-decision read."""
-        self.scope = Answer(stdout=json.dumps({"comments": [{"authorAssociation": "OWNER", "isMinimized": False,
-                                                            "createdAt": "2026-12-09T05:03:37Z", "url": "https://x/c", **c}
+        self.scope = Answer(stdout=json.dumps({"comments": [{"authorAssociation": "OWNER", "createdAt": "2026-12-09T05:03:37Z",
+                                                            "url": "https://x/c", **c}
                                                            for c in comments]}))
 
     def test_scope_decisions_on_the_issue_are_quoted_as_part_of_the_assignment_at_open_and_at_confirm(self) -> None:
@@ -3520,7 +3520,6 @@ class Review(WaveDirCase):
                     {"body": "## Scope decision (wv, t42)\n\nNOT-TRUSTED", "authorAssociation": "NONE"},
                     {"body": "## Scope decision (wv, t43)\n\nOTHER-TASK"},
                     {"body": "## Scope decision (wv2, t42)\n\nOTHER-WAVE"},
-                    {"body": "## Scope decision (wv, t42)\n\nWITHDRAWN", "isMinimized": True},
                     {"body": "## Scope decision (wv, t42) and more\n\nOTHER-SPELLING"},
                     {"body": "A note.\n## Scope decision (wv, t42)\n\nNOT-FIRST"},
                     {"body": later, "authorAssociation": "COLLABORATOR", "createdAt": "2026-12-10T01:00:00Z", "url": "https://x/2"})
@@ -3539,7 +3538,7 @@ class Review(WaveDirCase):
                               "Posted 2026-12-10T01:00:00Z at https://x/2:\n\n## Scope decision (wv, t42)  \nItem 3 is left out too;"
                               " FIRST-STANDS.\n\nThey are part of the assignment", prompt)
                 self.assertIn("is REBUTTED by that decision", prompt)
-                for left_out in ("NOT-TRUSTED", "OTHER-TASK", "OTHER-WAVE", "WITHDRAWN", "OTHER-SPELLING", "NOT-FIRST"):
+                for left_out in ("NOT-TRUSTED", "OTHER-TASK", "OTHER-WAVE", "OTHER-SPELLING", "NOT-FIRST"):
                     self.assertNotIn(left_out, prompt)
                 self.assertNotIn("@@", prompt)
                 with open(self.stem(kind) + ".prompt.md", encoding="utf-8", newline="") as f:
@@ -4984,10 +4983,28 @@ class Decide(WaveDirCase):
                 rc, out, _ = self.decide(text, *args, call="item 4 is out")
                 self.assertEqual((rc, self.shim_calls), (1, []), text)
                 self.assertIn(f"a scope decision starts with exactly the line {heading if args else '## Scope decision (wv, <task>)'!r}", out)
+            rc, out, _ = self.decide(f"{heading}\n\nThe `@@BRIEF@@` part is out.\n", "--task", "t2154", call="item 4 is out")
+            self.assertEqual((rc, self.shim_calls), (1, []))
+            self.assertIn("refuses the placeholder @@BRIEF@@", out)
             rc, out, _ = self.decide(f"\n{heading}\n\nItem 4 is out.\n", "--task", "t2154", call="item 4 is out")
             self.assertEqual(rc, 0, out)
             self.assertEqual(len(self.shim_calls), 1)
             self.assertEqual(self.records()[0]["task"], "t2154")
+            # Step 2 keys a scope decision by its task: a second task of the issue takes the same call.
+            rc, out, _ = self.decide("## Scope decision (wv, p9)\n\nItem 4 is out.\n", "--task", "p9", call="item 4 is out")
+            self.assertEqual((rc, len(self.shim_calls), [e["task"] for e in self.records()]), (0, 2, ["t2154", "p9"]), out)
+            rc, out, _ = self.decide(f"{heading}\n\nAgain.\n", "--task", "t2154", call="item 4 is out")
+            self.assertEqual((rc, len(self.shim_calls)), (0, 2), out)
+            self.assertIn("already recorded", out)
+        # A prepared task's scope decision goes on the issue its review reads.
+        path, task, opts = waveprep.parse([self.path, "t42", "--base", self.base])
+        prep = waveprep.build(self.cfg, path, task, opts)
+        waveprep.brief_text(prep)
+        waveprep.record(prep, waveprep.READY)
+        with self.world():
+            rc, out, _ = self.decide("## Scope decision (wv, t42)\n\nx\n", "--task", "t42", call="t42's call")
+            self.assertEqual((rc, len(self.shim_calls)), (1, 2), out)
+            self.assertIn("t42's review reads the scope decisions on o/up#42, the issue its prep recorded, not #2154", out)
 
     def test_a_post_that_fails_records_nothing_and_a_missing_label_is_a_note(self) -> None:
         with self.world(label_rc=1):

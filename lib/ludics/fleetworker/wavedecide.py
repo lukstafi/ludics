@@ -25,6 +25,10 @@ WHAT ``decide`` DOES, in this order:
    task: ``wave review`` quotes such comments to the task's reviewer as part of the assignment
    (wavereview.py, step 6), and reads no other spelling, so a body whose first line is a heading
    starting ``Scope decision`` (any case) in any other form is refused rather than posted unread.
+   So is one that spells a placeholder (``@@NAME@@``), which the review's render refuses, and one
+   on another issue than the task's prep record names (its launch record's issue, or a source
+   task's source issue), which the review never reads. Step 2 keys a scope decision by its task
+   too: two tasks of one issue may take the same call.
 2. A record of this issue and call BY THE SAME AUTHORITY (the maintainer for tier 3, the wave for
    the other two) in ``<wave dir>/decisions.jsonl`` is the decision already made: it is printed
    again, and nothing is posted twice. The maintainer's answer to a call the wave recorded is
@@ -69,6 +73,8 @@ from ludics.fleetworker.identity import die
 from ludics.fleetworker.lease import anchor_gate
 from ludics.fleetworker.transport import run, substitution
 from ludics.fleetworker.wave import REVIEW_NAME, USAGE, Wave, load_wave, utc_now
+from ludics.fleetworker.wavebrief import PLACEHOLDER
+from ludics.fleetworker.wavelaunch import record_of
 from ludics.fleetworker.waveprep import TASK
 
 TIERS = ("2", "mid-wave", "3")
@@ -144,18 +150,42 @@ def cmd_decide(cfg: Config, args: list[str]) -> int:
     if tier != "3" and re.match(r"#+\s*Decision\b", first):
         return refused(issue, f"a tier-{tier} body starts {first[:60]!r}, which reads as the maintainer's decision; head it as the"
                               " wave's own (a recommendation, the coordinator's decision)")
-    if re.match(r"#+\s*scope decision", first, re.IGNORECASE) and (not task or first != scope_heading(wave.wave, task)):
-        return refused(issue, f"a scope decision starts with exactly the line {scope_heading(wave.wave, task or '<task>')!r},"
-                              f" with --task naming that task, not {first[:80]!r}: wave review reads that heading only")
+    scope = bool(re.match(r"#+\s*scope decision", first, re.IGNORECASE))
+    if scope:
+        why = scope_refusal(wave, task, first, body, args[1].lstrip("#"))
+        if why:
+            return refused(issue, why)
     with open(os.path.join(wave.directory, "decisions.lock"), "a", encoding="utf-8") as lock:
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
-        return decided(cfg, wave, issue, tier, call, by, task, opts["--body-file"], opts["--posted"])
+        return decided(cfg, wave, issue, tier, call, by, task, opts["--body-file"], opts["--posted"], scope)
 
 
-def decided(cfg: Config, wave: Wave, issue: str, tier: str, call: str, by: str, task: str, body_file: str, url: str) -> int:
+def scope_refusal(wave: Wave, task: str, first: str, body: str, number: str) -> str:
+    """Why a scope decision's body would never reach its task's reviewer (the header, step 1), or ""."""
+    if not task or first != scope_heading(wave.wave, task):
+        return (f"a scope decision starts with exactly the line {scope_heading(wave.wave, task or '<task>')!r}, with --task"
+                f" naming that task, not {first[:80]!r}: wave review reads that heading only")
+    found = PLACEHOLDER.search(body)
+    if found:
+        return f"a scope decision is quoted into the review's rendered prompt, which refuses the placeholder {found.group(0)}: write it otherwise"
+    try:
+        with open(os.path.join(wave.directory, "prep", f"{task}.json"), encoding="utf-8") as f:
+            manifest: Any = json.load(f)
+    except (OSError, ValueError):
+        return ""
+    launch = record_of(cast(dict[str, Any], manifest).get("launch")) if isinstance(manifest, dict) else None
+    if launch is not None and launch.number != number:
+        return (f"{task}'s review reads the scope decisions on {wave.issue_repository}#{launch.number}, the issue its prep"
+                f" recorded, not #{number}")
+    return ""
+
+
+def decided(cfg: Config, wave: Wave, issue: str, tier: str, call: str, by: str, task: str, body_file: str, url: str,
+            scope: bool = False) -> int:
     """Steps 2 to 6, under the wave's decisions lock."""
     for entry in records_of(wave):
-        if entry.get("issue") == issue and entry.get("call") == call and maintainers(entry) == (tier == "3"):
+        if entry.get("issue") == issue and entry.get("call") == call and maintainers(entry) == (tier == "3") \
+                and (not scope or entry.get("task") == task):
             cli.say(f"WAVE DECIDE {issue}: already recorded ({entry.get('url')}); nothing posted")
             return 0
     gated = anchor_gate(cfg, "WAVE DECIDE", issue, True)

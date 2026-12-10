@@ -49,10 +49,11 @@ WHAT IT DOES, in this order:
    the task section, which tells the reviewer they are part of the assignment. Its boundary, a
    fail-closed allowlist: a comment counts only when its first non-blank line, stripped (``wave
    decide``'s reading), is that exact line for this wave and task, its author's association is
-   OWNER, MEMBER or COLLABORATOR (anyone may comment on a public issue), and GitHub does not show it
-   minimized (hiding a comment withdraws a decision). Not read: other headings or spellings, another
-   task's or wave's decisions, the comment's prose, the decisions ledger, and comments on any other
-   issue or on the PR. A read that does not answer refuses the review (exit 4), so a decision is
+   OWNER, MEMBER or COLLABORATOR (anyone may comment on a public issue; those roles can edit the
+   issue the reviewer judges against anyway). A decision is withdrawn by a later one, which the
+   reviewer weighs at a confirm too, not by hiding it: a hidden comment is still quoted. Not read:
+   other headings or spellings, another task's or wave's decisions, the comment's prose, the
+   decisions ledger, and comments on any other issue or on the PR. A read that does not answer refuses the review (exit 4), so a decision is
    never dropped unread; a body that spells a placeholder (``@@NAME@@``) is refused by the render.
    A confirm's part names its round on the PR (``confirm_round``: 1 + the PR's earlier confirms,
    ``--again`` rounds and ambiguous posts included): the reviewer judges which share an area (ludics#1447).
@@ -905,7 +906,7 @@ def scope_decisions(cfg: Config, call: Call) -> str:
     for raw in cast(list[Any], listed):
         comment = cast(dict[str, Any], raw) if isinstance(raw, dict) else {}
         body = comment.get("body")
-        if not isinstance(body, str) or comment.get("authorAssociation") not in TRUSTED or comment.get("isMinimized") is True:
+        if not isinstance(body, str) or comment.get("authorAssociation") not in TRUSTED:
             continue
         first = next((line.strip() for line in body.splitlines() if line.strip()), "")
         if first == wanted:
