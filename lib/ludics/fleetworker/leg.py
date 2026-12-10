@@ -902,7 +902,7 @@ sweep_staged() {
 # this process exits) and reported as held.
 LEG_FLOCK_PY = r"""import fcntl, os, signal, sys, time
 # The deadline is taken before the first try, so a helper descheduled after it cannot start a fresh
-# one; the shell it waits for is the pid it is given (the far shell's $$), alive or not, never
+# one; the shell it waits for is the pid it is given (the far shell's own), alive or not, never
 # whichever process adopted it.
 end = time.monotonic() + (int(sys.argv[1]) if len(sys.argv) > 1 else 0)
 first, parent = os.getppid(), int(sys.argv[3]) if len(sys.argv) > 3 else os.getppid()
