@@ -818,14 +818,14 @@ run still going, which is why every brief requires blocking on each run before y
 by the worker's final message: an `EXECUTION_REQUEST` or `EXECUTION_RESULT` is a handoff, a
 ship-pr hand-back report is completion, and anything else is read against the PR feed and the
 agent listing before it is called a stall. A turn you answer yourself takes the driver's verbs:
-on a request, `fleet-worker.sh execution assign <base.json> <message file> --wake` reserves and
-dispatches every block and prints the `EXECUTION_ASSIGNED` text only for a step that exited 0,
-and the SAME worker is resumed with that text, never a second writer; on a result, `execution
+on a request, `fleet-worker.sh execution assign <base.json> <message file> --wake` (a CLI
+worker's adds `--message <file> --unstick <agent-box> <worker>`) reserves and dispatches every
+block, prints the `EXECUTION_ASSIGNED` text only for a step exiting 0, and the SAME worker is
+resumed with it, never a second writer; on a result, `execution
 conclude --from-run <run-dir> --request <id> --sha <sha>` (`--from-bg-run <dir>` for a run
 blocked under `bg-run.sh`) reads the verdict off the record and refuses an unfinished run
 ([executions.md](references/executions.md#reserve-launch-observe-conclude)); then resume
-implementation or review. Formats and the per-transport sides, the CLI resume by `--unstick`
-included:
+implementation or review. Formats and the per-transport sides:
 [native Claude](references/native-claude.md#worker-channel),
 [native Codex](references/native-codex.md#worker-channel),
 [native Antigravity](references/native-antigravity.md#worker-channel),
