@@ -5043,10 +5043,10 @@ class Decide(WaveDirCase):
             self.assertEqual((rc, len(self.shim_calls)), (1, 3), out)
             self.assertIn("t42's review reads the scope decisions on o/up#42, the issue its prep recorded, not #2154", out)
 
-    def test_scope_decisions_are_mid_wave_never_deduplicated_and_answered_per_task(self) -> None:
+    def test_scope_decisions_are_mid_wave_posted_every_time_and_a_recovered_url_is_recorded_once(self) -> None:
         """The checkpoint's findings on #1717: a tier-2 scope heading posts nothing; every scope decision is posted, since the
-        issue's comments (a hand-posted one included) and not the ledger say which is the newest; and the maintainer's answer to
-        a call the wave recorded for tasks names its task, and answers that task's row only."""
+        issue's comments (a hand-posted one included) and not the ledger say which is the newest; and replaying the recovery of
+        an ambiguous post (--posted <url>) records that comment once."""
         defer, restore = "defer the GPU witness", "restore the GPU witness"
         with self.world():
             rc, out, _ = self.decide("## Scope decision (wv, t42)\n\nx\n", "--task", "t42", tier="2", call=defer)
@@ -5056,32 +5056,18 @@ class Decide(WaveDirCase):
             for text, call, posts in (("## Scope decision (wv, t42)\n\nDeferred.\n", defer, 2),
                                       ("## Scope decision (wv, t42)\n\nRestored.\n", restore, 3),
                                       ("## Scope decision (wv, t42)\n\nDeferred again.\n", defer, 4),
-                                      ("## Scope decision (wv, t42)\n\nDeferred again.\n", defer, 5),
-                                      ("## Scope decision (wv, t43)\n\nDeferred.\n", defer, 6)):
-                rc, out, _ = self.decide(text, "--task", text.split(", ")[1][:3], call=call)
+                                      ("## Scope decision (wv, t42)\n\nDeferred again.\n", defer, 5)):
+                rc, out, _ = self.decide(text, "--task", "t42", call=call)
                 self.assertEqual((rc, len(self.shim_calls)), (0, posts), text + out)
                 self.assertIn("a decision that widens the scope again reaches it through a fresh at-open review only", out)
-            self.assertEqual([(e["task"], e["call"], e.get("scope", False)) for e in self.records()],
-                             [("t42", defer, False), ("t42", defer, True), ("t42", restore, True), ("t42", defer, True),
-                              ("t42", defer, True), ("t43", defer, True)])
-            heading = "## Decision update (maintainer, via the wave coordinator)"
-            self.shim_calls.clear()
-            rc, out, _ = self.decide(f"{heading}\n\nApproved for t42 only.\n", tier="3", call=defer)
-            self.assertEqual((rc, self.shim_calls), (1, []), out)
-            self.assertIn("the wave recorded this call for t42, t43: name the task the answer is for (--task)", out)
-            self.assertEqual(self.decide(f"{heading}\n\nYes for t43.\n", "--task", "t43", tier="3", call=defer)[0], 0)
-            self.assertEqual(self.decide(f"{heading}\n\nYes for t43.\n", "--task", "t43", tier="3", call=defer)[0], 0)
-            self.assertEqual(len(self.shim_calls), 1, "a retry of the maintainer's answer is not posted twice")
-        _, out, _ = captured(wavedecide.cmd_decisions, self.cfg, [self.path])
-        rows = [r.split(" | ")[2:4] for r in out.splitlines()[2:]]
-        self.assertIn([defer, "maintainer"], rows)
-        self.assertEqual(rows.count([defer, "coordinator of wv (Claude Fable 5.2)"]), 4, "t43's answer leaves t42's rows standing")
-        with self.world():
-            self.assertEqual(self.decide(f"{heading}\n\nYes for t42.\n", "--task", "t42", tier="3", call=defer)[0], 0)
-            self.assertEqual(len(self.shim_calls), 2, "the maintainer's answer for another task is posted")
-        _, out, _ = captured(wavedecide.cmd_decisions, self.cfg, [self.path])
-        rows = [r.split(" | ")[2:4] for r in out.splitlines()[2:]]
-        self.assertEqual(rows.count([defer, "coordinator of wv (Claude Fable 5.2)"]), 0)
+            self.assertEqual([e["call"] for e in self.records()], [defer] * 2 + [restore] + [defer] * 2)
+            recovered = "https://github.com/o/up/issues/2154#issuecomment-99"
+            for _ in range(2):
+                rc, out, _ = self.decide("## Scope decision (wv, t42)\n\nRecovered.\n", "--task", "t42", "--posted", recovered,
+                                         call=restore)
+                self.assertEqual((rc, len(self.shim_calls)), (0, 5), out)
+            self.assertIn("already recorded", out)
+            self.assertEqual([e["url"] for e in self.records()].count(recovered), 1, "a replayed recovery records nothing twice")
 
     def test_a_post_that_fails_records_nothing_and_a_missing_label_is_a_note(self) -> None:
         with self.world(label_rc=1):

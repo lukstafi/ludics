@@ -33,14 +33,12 @@ WHAT ``decide`` DOES, in this order:
    reviewer through a fresh at-open review only, since a confirm judges the change since its head.
 2. A record of this issue and call BY THE SAME AUTHORITY (the maintainer for tier 3, the wave for
    the other two) in ``<wave dir>/decisions.jsonl`` is the decision already made: it is printed
-   again, and nothing is posted twice. The tasks must agree too: for the wave's own records, when
-   equal or when either names none; for the maintainer's, exactly. A maintainer's answer to a call
-   the wave recorded for a task names that task (``--task``), and is refused without it, so an
-   answer is never read as one for every task of the call. The maintainer's answer to a call the
-   wave recorded is another decision, in the wave's own words or not: it is posted and recorded.
-   A SCOPE DECISION is never deduplicated (its record says ``"scope": true``): the issue's comments,
-   not the ledger, are what the review reads, and only a post makes a call the newest there, so a
-   repeated call is posted again. A retry after an ambiguous post takes ``--posted <url>``.
+   again, and nothing is posted twice. The maintainer's answer to a call the wave recorded is
+   another decision, in the wave's own words or not: it is posted and recorded.
+   A SCOPE DECISION is not matched by its call: the issue's comments, not the ledger, are what the
+   review reads, and only a post makes a call the newest there, so a repeated call is posted again.
+   What any call matches first is its ``--posted <url>``: a record of that URL is the recovery
+   already made, so replaying a recovery records nothing twice.
    ONE CALL AT A TIME per wave: steps 2 to 6 run under an exclusive ``flock`` on
    ``<wave dir>/decisions.lock``, WAITED for, so a retry that overlaps the first call's post reads
    the record that call wrote instead of an empty ledger. The wait is bounded by the holder's own
@@ -54,13 +52,11 @@ WHAT ``decide`` DOES, in this order:
    label is a ``NOTE``, not a refusal: the record is what the ledger reads.
 6. The record, appended to ``decisions.jsonl``: when, the issue, the tier, the task, the call, who
    decided (``maintainer``, or ``coordinator of <wave> (<model>)``), the comment's URL, and the
-   status a ledger row starts with: ``ok`` for the maintainer's own, ``unreviewed`` for the wave's;
-   and ``"scope": true`` for a scope decision.
+   status a ledger row starts with: ``ok`` for the maintainer's own, ``unreviewed`` for the wave's.
 
 ``decisions`` prints the wave's records as the rows of the project's ledger, newest first:
 ``| date | issue | the call | who decided | comment | status |``, under that header. A wave's own
-record that the maintainer's record of the same issue, call and task (the same task exactly)
-answers is not printed: the
+record that the maintainer's record of the same issue and call answers is not printed: the
 maintainer's row is the decision, and the wave's would stay ``unreviewed`` beside it. The coordinator
 adds them to the project's ledger file in ONE close-out commit per wave, so the ledger is no file
 every worker appends to. Which file that is, and its review, are the project's.
@@ -116,12 +112,6 @@ def records_of(wave: Wave) -> list[dict[str, Any]]:
     except FileNotFoundError:
         pass
     return out
-
-
-def same_task(entry: dict[str, Any], task: str) -> bool:
-    """Step 2's agreement of tasks: equal, or either names none."""
-    theirs = str(entry.get("task") or "")
-    return not theirs or not task or theirs == task
 
 
 def maintainers(entry: dict[str, Any]) -> bool:
@@ -201,14 +191,9 @@ def scope_refusal(wave: Wave, tier: str, task: str, first: str, body: str, numbe
 def decided(cfg: Config, wave: Wave, issue: str, tier: str, call: str, by: str, task: str, body_file: str, url: str,
             scope: bool = False) -> int:
     """Steps 2 to 6, under the wave's decisions lock."""
-    every = [e for e in records_of(wave) if e.get("issue") == issue and e.get("call") == call]
-    if tier == "3" and not task:
-        tasks = sorted({str(e.get("task")) for e in every if not maintainers(e) and e.get("task")})
-        if tasks:
-            return refused(issue, f"the wave recorded this call for {', '.join(tasks)}: name the task the answer is for (--task)")
-    for entry in [] if scope else every:
-        if maintainers(entry) == (tier == "3") and not entry.get("scope") \
-                and (str(entry.get("task") or "") == task if tier == "3" else same_task(entry, task)):
+    for entry in records_of(wave):
+        if (url and entry.get("url") == url) or (not scope and entry.get("issue") == issue and entry.get("call") == call
+                                                 and maintainers(entry) == (tier == "3")):
             cli.say(f"WAVE DECIDE {issue}: already recorded ({entry.get('url')}); nothing posted")
             return 0
     gated = anchor_gate(cfg, "WAVE DECIDE", issue, True)
@@ -231,7 +216,7 @@ def decided(cfg: Config, wave: Wave, issue: str, tier: str, call: str, by: str, 
         cli.say(f"WAVE DECIDE NOTE {issue}: the label {LABEL} was not added (gh exit {labelled.rc}: {labelled.stderr.strip()[-160:]})")
     entry = {"at": utc_now(), "issue": issue, "tier": tier, "task": task, "call": call,
              "who": "maintainer" if tier == "3" else f"coordinator of {wave.wave} ({by})", "url": url,
-             "status": "ok" if tier == "3" else "unreviewed", **({"scope": True} if scope else {})}
+             "status": "ok" if tier == "3" else "unreviewed"}
     with open(ledger_path(wave), "a", encoding="utf-8") as f:
         f.write(json.dumps(entry, ensure_ascii=False) + "\n")
         f.flush()
@@ -254,9 +239,8 @@ def cmd_decisions(cfg: Config, args: list[str]) -> int:
         die(f"wave decisions: name the wave file; usage: {USAGE}")
     wave = load_wave(args[0], "decisions")
     every = records_of(wave)
-    answers = [e for e in every if maintainers(e)]
-    kept = [e for e in every if maintainers(e) or not any(a.get("issue") == e.get("issue") and a.get("call") == e.get("call")
-                                                           and str(a.get("task") or "") == str(e.get("task") or "") for a in answers)]
+    answered = {(e.get("issue"), e.get("call")) for e in every if maintainers(e)}
+    kept = [e for e in every if maintainers(e) or (e.get("issue"), e.get("call")) not in answered]
     # Newest first; records of one second keep the file's order, its last line the newest.
     records = [e for _, _, e in sorted(((str(e.get("at", "")), n, e) for n, e in enumerate(kept)), key=lambda t: t[:2], reverse=True)]
     if not records:
