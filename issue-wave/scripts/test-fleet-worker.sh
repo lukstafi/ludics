@@ -8325,6 +8325,27 @@ fixture_done t61-other-1
 fixture_done wkv-t61-testbox-iterate
 "${FWK[@]}" board set wkv t61 state=dropped >/dev/null
 "${FWK[@]}" resume-launches >/dev/null || ko "could not resume launches (setup)"
+# ludics#1690: wave launch of several tasks goes through one launch --batch: one base-gate read for
+# them all, and a batch the gate refuses leaves every manifest at ready (wavelaunch.py's THE BATCH).
+printf '# Task @@T@@\n' > "$K/tasks/t97.md"; printf '# Task @@T@@\n' > "$K/tasks/t98.md"
+for t in t97 t98; do
+  "${FWK[@]}" wave prep "$K/wave.json" "$t" --base master --profile sol >/dev/null || ko "could not prep $t (setup)"
+done
+base_reads() { grep -c -- ' base master --wait=' "$BASE_CALL_LOG"; }
+: > "$BASE_CALL_LOG"
+expect "a batch the gate refuses launches none of its tasks" 1 "^WAVE LAUNCH BATCH t97 t98: 0 of 2 launched through one launch --batch; t97 exit 1 (pre-start); t98 exit 1 (pre-start)$" -- \
+  env SHIM_BASE_RC=1 "${FWK[@]}" wave launch "$K/wave.json" t97 t98
+[ "$(base_reads)" = 1 ] && [ "$(jq -r '.done[-1]' "$K/prep/t97.json") $(jq -r '.done[-1]' "$K/prep/t98.json")" = "ready ready" ] &&
+  ok "...on one gate read, every manifest left ready" || ko "reads $(base_reads), manifests $(jq -r '.done[-1]' "$K/prep/t97.json" "$K/prep/t98.json" | tr '\n' ' ')"
+: > "$BASE_CALL_LOG"
+expect "wave launch starts two tasks through one launch --batch" 0 "^WAVE LAUNCH BATCH t97 t98: 2 of 2 launched through one launch --batch; t97 exit 0 (started); t98 exit 0 (started)$" -- \
+  "${FWK[@]}" wave launch "$K/wave.json" t97 t98
+grep -q "^LAUNCH BATCH batch\[testbox/wk-97 testbox/wk-98\]: 2 of 2 started on one base verdict" <<<"$out" &&
+  [ "$(base_reads)" = 1 ] && ok "...on one base-gate read for both" || ko "base reads: $(base_reads): $(cat "$BASE_CALL_LOG"); output: $out"
+got=$("${FWK[@]}" board show wkv --json | jq -r '[.tasks[] | select(.task == "t97" or .task == "t98") | "\(.task)=\(.fields.state)"] | join(" ")')
+[ "$got" = "t97=launched t98=launched" ] && [ "$(jq -r '.done[-1]' "$K/prep/t98.json")" = "launched testbox/wk-98" ] &&
+  ok "...each task's row and manifest its own" || ko "rows: $got"
+for t in 97 98; do settle "wk-$t"; fixture_done "wkv-t$t-testbox-iterate"; "${FWK[@]}" board set wkv "t$t" state=dropped >/dev/null; done
 # wave drive: a CLI worker's returned turns answered without the coordinator. The fake codex says
 # what $K/say holds as each turn's final message: a review request, then the hand-back. The review
 # runs for real under bg-run.sh (the fake claude, the canned comment), and board close closes the task.

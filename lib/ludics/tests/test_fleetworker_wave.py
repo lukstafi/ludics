@@ -1240,8 +1240,15 @@ class MixedWave(WaveDirCase):
         self.launch_status: dict[str, Any] | None = None
         self.far_calls: list[list[str]] = []
         self.far_state = Done(0, "worktree=absent\n")
+        # wavelaunch.py's THE BATCH: per worker, the (exit, outcome) its launch's --status records, or
+        # None for no status file; the batch's own exit; each batch file's launches.
+        self.batch_said: dict[str, tuple[int, str] | None] = {}
+        self.batch_rc = 0
+        self.batches: list[list[list[str]]] = []
 
     def launch_run(self, argv: list[str], **_: Any) -> Done:
+        if argv[1:3] == ["launch", "--batch"]:
+            return self.batch_run(argv)
         self.shim_calls.append(argv[1:])
         if argv[1] == "launch" and self.result is not None and "--result-file" in argv:
             with open(argv[argv.index("--result-file") + 1], "w") as output:
@@ -1250,6 +1257,23 @@ class MixedWave(WaveDirCase):
             with open(argv[argv.index("--status") + 1], "w") as output:
                 json.dump(self.launch_status, output)
         return self.launch if argv[1] == "launch" else Done(self.shim_rc.get(" ".join(argv[1:3]), 0), "")
+
+    def batch_run(self, argv: list[str]) -> Done:
+        """A ``launch --batch`` (workers.py's THE BATCH): each launch's status and result as ``batch_said`` says."""
+        self.shim_calls.append(argv[1:])
+        with open(argv[3], encoding="utf-8") as f:
+            entries: list[list[str]] = json.load(f)
+        self.batches.append(entries)
+        for entry in entries:
+            host, worker = entry[0], entry[1]
+            said = self.batch_said.get(worker, (0, "started"))
+            if said is not None:
+                with open(entry[entry.index("--status") + 1], "w") as output:
+                    json.dump({"exit": said[0], "host": host, "worker": worker, "outcome": said[1]}, output)
+            if said == (0, "started"):
+                with open(entry[entry.index("--result-file") + 1], "w") as output:
+                    json.dump(dict(worker=worker, host=host, session="sid", worktree=f"/home/u/repo-worktrees/{worker}"), output)
+        return Done(self.batch_rc, f"LAUNCH BATCH batch[{' '.join(f'{e[0]}/{e[1]}' for e in entries)}]\n")
 
     def far_run(self, _cfg: Any, box: str, script: str, args: list[str], **_: Any) -> Done:
         if "worktree=" in script:  # wave launch's read of the worktree path on the host
@@ -2224,6 +2248,129 @@ class MixedWave(WaveDirCase):
         rc, _, err = captured(wavelaunch.cmd_launch, self.cfg, [self.path])
         self.assertEqual(rc, 2)
         self.assertIn("name the wave file and the task", err)
+
+    def prep_both(self) -> None:
+        """wavelaunch.py's THE BATCH (ludics#1690): two CLI tasks prepared on one base, each with a leg."""
+        self.write("tasks/t44.md", "# Task @@T@@: @@ISSUE@@\n")
+        for task in ("t42", "t44"):
+            rc, out, err = self.prep(task, "--issue", task[1:], "--base", "main", "--profile", "sol", "--host", "far", "--legs", "gpu-box")
+            self.assertEqual(rc, 0, out + err)
+        self.shim_calls.clear()
+        self.far_calls.clear()
+
+    def test_several_tasks_launch_through_one_batch_and_each_runs_its_own_steps(self) -> None:
+        with self.world():
+            self.prep_both()
+            rc, out, err = self.start("t42", "t44")
+            self.assertEqual(rc, 0, out + err)
+            self.assertEqual([c[:2] for c in self.shim_calls],
+                             [["launch", "--batch"], ["execution", "run"], ["board", "set"], ["execution", "run"], ["board", "set"]],
+                             "one launch for both, then each task's leg and row")
+            (entries,) = self.batches
+            self.assertEqual([e[:2] for e in entries], [["far", "w1-42"], ["far", "w1-44"]])
+            for task, entry in zip(("t42", "t44"), entries):
+                self.assertEqual(entry[entry.index("--standing") + 1], f"{self.wavedir}/reserve/{task}.json")
+                self.assertEqual(entry[entry.index("--base") + 1], self.base)
+                self.assertEqual(entry[entry.index("--"):], ["--", "-m", "gpt-6.1-sol", "-c", "model_reasoning_effort=medium"])
+            self.assertEqual(len({e[e.index("--status") + 1] for e in entries} | {e[e.index("--result-file") + 1] for e in entries}), 4,
+                             "each launch its own status and result")
+            self.assertEqual(self.far_calls, [["far", "/home/u/wave-scratch/wv/t42/runs"], ["far", "/home/u/wave-scratch/wv/t44/runs"]])
+            for task in ("t42", "t44"):
+                self.assertEqual(self.manifest(task)["done"][-1], f"launched far/w1-{task[1:]}")
+                self.assertIn(f"WAVE LAUNCH {task}: launched far/w1-{task[1:]} worktree /home/u/repo-worktrees/w1-{task[1:]}", out)
+            self.assertTrue(out.endswith("WAVE LAUNCH BATCH t42 t44: 2 of 2 launched through one launch --batch;"
+                                         " t42 exit 0 (started); t44 exit 0 (started)\n"), out)
+            self.shim_calls.clear()
+            rc, out, _ = self.start("t42", "t44")
+            self.assertEqual((rc, self.shim_calls), (1, []), out)
+            self.assertIn("WAVE LAUNCH BATCH REFUSED t42 t44: nothing launched (exit 1)", out)
+
+    def test_a_refused_batch_leaves_every_manifest_ready(self) -> None:
+        with self.world():
+            self.prep_both()
+            self.batch_rc = 1
+            self.batch_said = {"w1-42": (1, "pre-start"), "w1-44": (1, "pre-start")}
+            rc, out, _ = self.start("t42", "t44")
+            self.assertEqual(rc, 1, out)
+            self.assertEqual([c[:2] for c in self.shim_calls], [["launch", "--batch"]], "no leg, no row")
+            self.assertEqual([self.manifest(t)["done"][-1] for t in ("t42", "t44")], ["ready", "ready"])
+            self.assertTrue(out.endswith("0 of 2 launched through one launch --batch; t42 exit 1 (pre-start); t44 exit 1 (pre-start)\n"), out)
+            # The re-run is the retry.
+            self.batch_rc, self.batch_said = 0, {}
+            self.assertEqual(self.start("t42", "t44")[0], 0)
+
+    def test_each_task_reads_its_own_status_and_an_unproven_one_is_unknown(self) -> None:
+        with self.world():
+            self.prep_both()
+            self.batch_rc = 4
+            for said, want in ((None, "launch --batch exit 4 left no readable status of far/w1-44"),
+                               ((4, "uncertain"), "t44 exit 4 (uncertain)"),
+                               ((0, "pre-start"), "t44 exit 0 (pre-start)")):
+                with self.subTest(said=said):
+                    for task in ("t42", "t44"):
+                        manifest = self.manifest(task)
+                        manifest["done"] = [s for s in manifest["done"] if not s.startswith("launched ")]
+                        with open(os.path.join(self.wavedir, "prep", f"{task}.json"), "w") as f:
+                            json.dump(manifest, f)
+                    self.batch_said = {"w1-44": said}
+                    self.shim_calls.clear()
+                    rc, out, _ = self.start("t42", "t44")
+                    self.assertEqual(rc, 4 if said != (0, "pre-start") else 0, out)
+                    self.assertIn(want, out)
+                    self.assertEqual(self.manifest("t42")["done"][-1], "launched far/w1-42", "the started task runs its steps")
+                    self.assertEqual(self.manifest("t44")["done"][-1], "ready", "the other's manifest stays")
+                    self.assertEqual([c[3] for c in self.shim_calls if c[:2] == ["board", "set"]], ["t42"])
+
+    def test_a_lease_lost_in_one_task_ends_every_later_anchor_write(self) -> None:
+        with self.world():
+            self.prep_both()
+            self.shim_rc = {"board set": 6}
+            rc, out, _ = self.start("t42", "t44")
+            self.assertEqual(rc, 6, out)
+            self.assertEqual([c[:2] for c in self.shim_calls], [["launch", "--batch"], ["execution", "run"], ["board", "set"]])
+            self.assertIn("WAVE LAUNCH NOTE t44: the lease was lost after startup", out)
+            self.assertEqual([self.manifest(t)["done"][-1] for t in ("t42", "t44")], ["launched far/w1-42", "launched far/w1-44"])
+
+    def test_what_one_batch_cannot_launch_refuses_every_task_before_anything_is_asked(self) -> None:
+        with self.world(), mock.patch.object(waveprep, "triage_gate", return_value=(0, "h1")):
+            self.prep_both()
+            self.write("tasks/t45.md", "# Task @@T@@: @@ISSUE@@\n")
+            self.assertEqual(self.prep("t45", "--issue", "45", "--base", "main", "--profile", "sol", "--host", "far",
+                                       "--triage", "owner of red abc")[0], 0)
+            self.write("tasks/t46.md", "# Task @@T@@: @@ISSUE@@\n")
+            self.shim_calls.clear()
+            for tasks, why in ((["t42", "t45"], "WAVE LAUNCH REFUSED t45: a triage owner launches alone"),
+                               (["t42", "t46"], "WAVE LAUNCH REFUSED t46: no prep manifest"),
+                               (["t46", "t42"], "WAVE LAUNCH REFUSED t46: no prep manifest")):
+                with self.subTest(tasks=tasks):
+                    self.far_calls.clear()
+                    rc, out, _ = self.start(*tasks)
+                    self.assertEqual((rc, self.shim_calls, self.far_calls), (1, [], []), out)
+                    self.assertIn(why, out)
+                    self.assertIn(f"WAVE LAUNCH BATCH REFUSED {' '.join(tasks)}: nothing launched (exit 1)", out)
+            manifest = self.manifest("t44")
+            manifest["launch"]["base"] = "b" * 40
+            with open(os.path.join(self.wavedir, "prep", "t44.json"), "w") as f:
+                json.dump(manifest, f)
+            rc, out, _ = self.start("t42", "t44")
+            self.assertEqual((rc, self.shim_calls, self.far_calls), (1, [], []), out)
+            self.assertIn(f"these tasks were prepared on 2 bases (t42={self.base}, t44={'b' * 40})", out)
+            with open(os.path.join(self.wavedir, "prep", "t44.lock"), "a") as held:
+                fcntl.flock(held.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                rc, out, _ = self.start("t42", "t44")
+                self.assertEqual((rc, self.shim_calls), (1, []), out)
+                self.assertIn("WAVE LAUNCH REFUSED t44: another wave prep, launch or unprep of the task holds", out)
+            self.assertEqual([self.manifest(t)["done"][-1] for t in ("t42", "t44", "t45")], ["ready"] * 3)
+
+    def test_several_tasks_take_no_status_and_no_task_twice(self) -> None:
+        for args, why in ((["t42", "t44", "--status", os.path.join(self.dir, "s.json")], "--status and --launch-id are one task's"),
+                          (["t42", "t44", "--launch-id", "wv-t42-1"], "--status and --launch-id are one task's"),
+                          (["t42", "T42"], "names one task twice"),
+                          (["t42", "../t44"], "a task is [A-Za-z][A-Za-z0-9-]*")):
+            with self.subTest(args=args):
+                rc, _, err = self.start(*args)
+                self.assertEqual(rc, 2)
+                self.assertIn(why, err)
 
 
 class Unprep(MixedWave):

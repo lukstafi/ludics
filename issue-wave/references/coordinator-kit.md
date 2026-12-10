@@ -262,8 +262,8 @@ driver hands you as an attention line.
    Under a halt it admits only the triage owner's, `--triage "<reason>" [--triage-boxes <box,...>]`
    (executions.md, *Adoption and halt*).
 
-   A CLI task (*A mixed wave*) is then started with `fleet-worker.sh wave launch <wave.json>
-   <task>`, which runs the launch gate itself, in place of step 3's spawn.
+   CLI tasks (*A mixed wave*) start with `fleet-worker.sh wave launch <wave.json> <task>...`
+   in place of step 3's spawn: one gate read for tasks prepared on one base.
 
    A CLI task prepared and not launched before the main branch moved, or whose prep failed part
    way, is taken back with `fleet-worker.sh wave unprep <wave.json> <task>`, then prepared again
