@@ -3593,12 +3593,15 @@ class Review(WaveDirCase):
                      (When(prefix=("issue", "view", "1910")), Answer(stdout=json.dumps(issue))))
             codex.route((When(has=("gpt-6.2-astra", "read-only")), Answer(file_flag="-o", file_text=said)))
             rc, out, err = self.review("--source", "1910", "--dry-run", task="p8")
+            asked = gh.calls()
         self.assertEqual(rc, 0, out + err)
         prompt = self.read(self.stem() + ".prompt.md")
         snapshot = self.stem() + ".issue.json"
         self.assertIn(f"- Source issue o/up#1910 body and comments (its body is not the task's specification; a maintainer's"
                       f" decision in its comments binds): `{snapshot}`", prompt)
         self.assertIn("MAINTAINER-RESTORES", self.read(snapshot))
+        self.assertEqual([c[:3] for c in asked if c[:2] == ["issue", "view"]], [["issue", "view", "1910"]],
+                         "the quoted decisions come from the snapshot the reviewer gets: one read of the issue")
         self.assertIn("The reader only.", prompt)
         self.assertIn("never\nahead of a maintainer's decision on o/up#1910", prompt)
         self.assertNotIn("SOURCE-BODY", prompt)
@@ -3730,7 +3733,7 @@ class Review(WaveDirCase):
                       Answer(stdout=json.dumps({"title": "t", "body": "b", "headRefOid": head, "baseRefOid": base,
                                                 "comments": [], "reviews": []}))),
                      (When(prefix=("pr", "view")), Answer(stdout=json.dumps({"state": "OPEN", "headRefOid": head}))),
-                     NO_SCOPE, (When(prefix=("issue", "view")), Answer(stdout=json.dumps({"number": 42}))))
+                     NO_SCOPE, (When(prefix=("issue", "view")), Answer(stdout=json.dumps({"number": 42, "comments": []}))))
             said = REVIEW_TEXT.format(sha8=head[:8], verdict="VERDICT: clean")
             reviewer.script(Answer(stdout=json.dumps({"type": "result", "is_error": False, "result": said}) if kind == "claude"
                                    else json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": said}})))
@@ -5029,8 +5032,7 @@ class Decide(WaveDirCase):
             rc, out, _ = self.decide("## Scope decision (wv, p9)\n\nItem 4 is out.\n", "--task", "p9", call="item 4 is out")
             self.assertEqual((rc, len(self.shim_calls), [e["task"] for e in self.records()]), (0, 2, ["t2154", "p9"]), out)
             rc, out, _ = self.decide(f"{heading}\n\nAgain.\n", "--task", "t2154", call="item 4 is out")
-            self.assertEqual((rc, len(self.shim_calls)), (0, 2), out)
-            self.assertIn("already recorded", out)
+            self.assertEqual((rc, len(self.shim_calls)), (0, 3), "a scope decision is never deduplicated: " + out)
         # A prepared task's scope decision goes on the issue its review reads.
         path, task, opts = waveprep.parse([self.path, "t42", "--base", self.base])
         prep = waveprep.build(self.cfg, path, task, opts)
@@ -5038,43 +5040,42 @@ class Decide(WaveDirCase):
         waveprep.record(prep, waveprep.READY)
         with self.world():
             rc, out, _ = self.decide("## Scope decision (wv, t42)\n\nx\n", "--task", "t42", call="t42's call")
-            self.assertEqual((rc, len(self.shim_calls)), (1, 2), out)
+            self.assertEqual((rc, len(self.shim_calls)), (1, 3), out)
             self.assertIn("t42's review reads the scope decisions on o/up#42, the issue its prep recorded, not #2154", out)
 
-    def test_scope_decisions_are_mid_wave_and_keyed_by_task_through_the_ledger(self) -> None:
-        """The checkpoint's findings on #1717: a tier-2 scope heading posts nothing; a recommendation does not stand for the
-        scope decision that adopts it; a call re-issued after a later decision is posted again while a retry is not; and the
-        maintainer's answer for one task answers that task's row only."""
+    def test_scope_decisions_are_mid_wave_never_deduplicated_and_answered_per_task(self) -> None:
+        """The checkpoint's findings on #1717: a tier-2 scope heading posts nothing; every scope decision is posted, since the
+        issue's comments (a hand-posted one included) and not the ledger say which is the newest; and the maintainer's answer to
+        a call the wave recorded for tasks names its task, and answers that task's row only."""
         defer, restore = "defer the GPU witness", "restore the GPU witness"
         with self.world():
             rc, out, _ = self.decide("## Scope decision (wv, t42)\n\nx\n", "--task", "t42", tier="2", call=defer)
             self.assertEqual((rc, self.shim_calls), (1, []), out)
             self.assertIn("a scope decision is the coordinator's mid-wave call, not tier 2", out)
             self.assertEqual(self.decide("## Recommendation (wv)\n\nDefer it.\n", "--task", "t42", tier="2", call=defer)[0], 0)
-            outs: list[str] = []
             for text, call, posts in (("## Scope decision (wv, t42)\n\nDeferred.\n", defer, 2),
                                       ("## Scope decision (wv, t42)\n\nRestored.\n", restore, 3),
                                       ("## Scope decision (wv, t42)\n\nDeferred again.\n", defer, 4),
-                                      ("## Scope decision (wv, t42)\n\nDeferred again.\n", defer, 4),
-                                      ("## Scope decision (wv, t43)\n\nDeferred.\n", defer, 5)):
+                                      ("## Scope decision (wv, t42)\n\nDeferred again.\n", defer, 5),
+                                      ("## Scope decision (wv, t43)\n\nDeferred.\n", defer, 6)):
                 rc, out, _ = self.decide(text, "--task", text.split(", ")[1][:3], call=call)
                 self.assertEqual((rc, len(self.shim_calls)), (0, posts), text + out)
-                outs.append(out)
-            self.assertIn("already recorded", outs[3])
+                self.assertIn("a decision that widens the scope again reaches it through a fresh at-open review only", out)
             self.assertEqual([(e["task"], e["call"], e.get("scope", False)) for e in self.records()],
                              [("t42", defer, False), ("t42", defer, True), ("t42", restore, True), ("t42", defer, True),
-                              ("t43", defer, True)])
-            rc, out, _ = self.decide("## Scope decision (wv, t42)\n\nx\n", "--task", "t42", call="a third call")
-            self.assertIn("a decision that widens the scope again reaches it through a fresh at-open review only", out)
+                              ("t42", defer, True), ("t43", defer, True)])
             heading = "## Decision update (maintainer, via the wave coordinator)"
             self.shim_calls.clear()
+            rc, out, _ = self.decide(f"{heading}\n\nApproved for t42 only.\n", tier="3", call=defer)
+            self.assertEqual((rc, self.shim_calls), (1, []), out)
+            self.assertIn("the wave recorded this call for t42, t43: name the task the answer is for (--task)", out)
             self.assertEqual(self.decide(f"{heading}\n\nYes for t43.\n", "--task", "t43", tier="3", call=defer)[0], 0)
             self.assertEqual(self.decide(f"{heading}\n\nYes for t43.\n", "--task", "t43", tier="3", call=defer)[0], 0)
             self.assertEqual(len(self.shim_calls), 1, "a retry of the maintainer's answer is not posted twice")
         _, out, _ = captured(wavedecide.cmd_decisions, self.cfg, [self.path])
         rows = [r.split(" | ")[2:4] for r in out.splitlines()[2:]]
         self.assertIn([defer, "maintainer"], rows)
-        self.assertEqual(rows.count([defer, "coordinator of wv (Claude Fable 5.2)"]), 3, "t43's answer leaves t42's rows standing")
+        self.assertEqual(rows.count([defer, "coordinator of wv (Claude Fable 5.2)"]), 4, "t43's answer leaves t42's rows standing")
         with self.world():
             self.assertEqual(self.decide(f"{heading}\n\nYes for t42.\n", "--task", "t42", tier="3", call=defer)[0], 0)
             self.assertEqual(len(self.shim_calls), 2, "the maintainer's answer for another task is posted")

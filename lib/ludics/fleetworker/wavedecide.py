@@ -32,13 +32,15 @@ WHAT ``decide`` DOES, in this order:
    never reads. A posted one prints a NOTE: a decision that widens the scope again reaches the
    reviewer through a fresh at-open review only, since a confirm judges the change since its head.
 2. A record of this issue and call BY THE SAME AUTHORITY (the maintainer for tier 3, the wave for
-   the other two) and FOR THE SAME TASK (two records' tasks agree when equal or when either names
-   none) in ``<wave dir>/decisions.jsonl`` is the decision already made: it is printed again, and
-   nothing is posted twice. A scope decision is matched against its task's newest scope record
-   only (the record says ``"scope": true``), so a retry is not posted twice while a call re-issued
-   after a later decision for that task is posted again; a record of another kind never stands
-   for one. The maintainer's answer to a call the wave recorded is another decision, in the wave's
-   own words or not: it is posted and recorded.
+   the other two) in ``<wave dir>/decisions.jsonl`` is the decision already made: it is printed
+   again, and nothing is posted twice. The tasks must agree too: for the wave's own records, when
+   equal or when either names none; for the maintainer's, exactly. A maintainer's answer to a call
+   the wave recorded for a task names that task (``--task``), and is refused without it, so an
+   answer is never read as one for every task of the call. The maintainer's answer to a call the
+   wave recorded is another decision, in the wave's own words or not: it is posted and recorded.
+   A SCOPE DECISION is never deduplicated (its record says ``"scope": true``): the issue's comments,
+   not the ledger, are what the review reads, and only a post makes a call the newest there, so a
+   repeated call is posted again. A retry after an ambiguous post takes ``--posted <url>``.
    ONE CALL AT A TIME per wave: steps 2 to 6 run under an exclusive ``flock`` on
    ``<wave dir>/decisions.lock``, WAITED for, so a retry that overlaps the first call's post reads
    the record that call wrote instead of an empty ledger. The wait is bounded by the holder's own
@@ -57,8 +59,8 @@ WHAT ``decide`` DOES, in this order:
 
 ``decisions`` prints the wave's records as the rows of the project's ledger, newest first:
 ``| date | issue | the call | who decided | comment | status |``, under that header. A wave's own
-record that the maintainer's record of the same issue, call and task (step 2's agreement) answers
-is not printed: the
+record that the maintainer's record of the same issue, call and task (the same task exactly)
+answers is not printed: the
 maintainer's row is the decision, and the wave's would stay ``unreviewed`` beside it. The coordinator
 adds them to the project's ledger file in ONE close-out commit per wave, so the ledger is no file
 every worker appends to. Which file that is, and its review, are the project's.
@@ -199,10 +201,14 @@ def scope_refusal(wave: Wave, tier: str, task: str, first: str, body: str, numbe
 def decided(cfg: Config, wave: Wave, issue: str, tier: str, call: str, by: str, task: str, body_file: str, url: str,
             scope: bool = False) -> int:
     """Steps 2 to 6, under the wave's decisions lock."""
-    prior = [e for e in records_of(wave) if e.get("issue") == issue and maintainers(e) == (tier == "3") and same_task(e, task)
-             and bool(e.get("scope")) == scope]
-    for entry in prior[-1:] if scope else prior:
-        if entry.get("call") == call:
+    every = [e for e in records_of(wave) if e.get("issue") == issue and e.get("call") == call]
+    if tier == "3" and not task:
+        tasks = sorted({str(e.get("task")) for e in every if not maintainers(e) and e.get("task")})
+        if tasks:
+            return refused(issue, f"the wave recorded this call for {', '.join(tasks)}: name the task the answer is for (--task)")
+    for entry in [] if scope else every:
+        if maintainers(entry) == (tier == "3") and not entry.get("scope") \
+                and (str(entry.get("task") or "") == task if tier == "3" else same_task(entry, task)):
             cli.say(f"WAVE DECIDE {issue}: already recorded ({entry.get('url')}); nothing posted")
             return 0
     gated = anchor_gate(cfg, "WAVE DECIDE", issue, True)
@@ -250,7 +256,7 @@ def cmd_decisions(cfg: Config, args: list[str]) -> int:
     every = records_of(wave)
     answers = [e for e in every if maintainers(e)]
     kept = [e for e in every if maintainers(e) or not any(a.get("issue") == e.get("issue") and a.get("call") == e.get("call")
-                                                           and same_task(a, str(e.get("task") or "")) for a in answers)]
+                                                           and str(a.get("task") or "") == str(e.get("task") or "") for a in answers)]
     # Newest first; records of one second keep the file's order, its last line the newest.
     records = [e for _, _, e in sorted(((str(e.get("at", "")), n, e) for n, e in enumerate(kept)), key=lambda t: t[:2], reverse=True)]
     if not records:

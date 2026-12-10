@@ -44,7 +44,8 @@ WHAT IT DOES, in this order:
    SCOPE DECISIONS (ludics#1693): the coordinator narrows a task mid-wave in a comment on the task's
    issue (a source task's: its source issue) whose first line is ``wavedecide.scope_heading``,
    ``## Scope decision (<wave>, <task>)``, as ``wave decide`` posts it. ``scope_decisions`` reads
-   the issue's comments (``gh issue view --json comments``) at every reviewer run and quotes each
+   the issue's comments (``gh issue view --json comments``, or a codex reviewer's issue snapshot,
+   so the quoted decisions and the offline copy are one read) at every reviewer run and quotes each
    such comment whole (its line ends made LF), oldest first, in the shipped ``scope.md`` part after
    the task section, which tells the reviewer they are part of the assignment. Its boundary, a
    fail-closed allowlist: a comment counts only when its first non-blank line, stripped (``wave
@@ -894,15 +895,23 @@ def scope_decisions(cfg: Config, call: Call) -> str:
     from ludics.fleetworker.execution import gh_timeout
 
     issue = f"{call.wave.issue_repository}#{call.number}"
-    read = proc.run_tool("gh", ["issue", "view", call.number, "--repo", call.wave.issue_repository, "--json", "comments"],
-                         timeout=gh_timeout(cfg))
+    if call.issue_file:  # a codex reviewer's snapshot: the decisions quoted are the ones its offline copy holds
+        try:
+            with open(call.issue_file, encoding="utf-8") as f:
+                text, rc = f.read(), 0
+        except OSError:
+            text, rc = "", 1
+    else:
+        read = proc.run_tool("gh", ["issue", "view", call.number, "--repo", call.wave.issue_repository, "--json", "comments"],
+                             timeout=gh_timeout(cfg))
+        text, rc = read.stdout, read.rc
     try:
-        data: Any = json.loads(read.stdout) if read.rc == 0 else None
+        data: Any = json.loads(text) if rc == 0 else None
     except ValueError:
         data = None
     listed: Any = cast(dict[str, Any], data).get("comments") if isinstance(data, dict) else None
     if not isinstance(listed, list):
-        raise call.refused(f"the comments of {issue} could not be read for its scope decisions (gh exit {read.rc});"
+        raise call.refused(f"the comments of {issue} could not be read for its scope decisions (gh exit {rc});"
                            " nothing reviewed", 4)
     wanted = scope_heading(call.wave.wave, call.task)
     quoted: list[str] = []
