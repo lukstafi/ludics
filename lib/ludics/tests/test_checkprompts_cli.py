@@ -809,8 +809,7 @@ class SlotCountTest(Case):
             1,
             f"README.md: spells the mac-studio slot count '{s.stale}'",
         )
-        # The skill states the count only in *Site configuration*'s table, which its slot prose
-        # points at: the table's own `mac-studio=<n>` is held.
+        # The skill's case exercises the table entry *Scope and sequencing* points to.
         slots_tree(R)
         rewrite(R, "issue-wave/SKILL.md", pattern=f"mac-studio={s.want}", repl=f"mac-studio={s.other}")
         self.expect(
