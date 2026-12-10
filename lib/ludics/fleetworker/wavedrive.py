@@ -190,7 +190,7 @@ prep wrote them, pair the task; peer-plan's own records in the plan directory (`
 ``critique-run``, ``peer-plan.md``, ``critique.md``) say what ran, so a planner the coordinator
 started by hand pairs too. Read: those, bg-run verdicts, and a refusal's first line. Not read: the
 plans' text (relayed verbatim), a transcript (the turn's saved final message is the plan's source).
-  launch    a queued entry whose ``mode`` is not ``none``: once ``wave launch`` exits 0, the row is
+  launch    a paired launch (A PAIRED LAUNCH, below): once ``wave launch`` exits 0, the row is
             read again (a task prepared this tick is in no earlier read) and ``peer-plan.sh start
             <plan_dir> --issue <issue or source> --checkout <the wave's checkout> --base <the launched
             base> --wave-file <wave.json> --task <task>`` runs, before the launch's ``answered`` line.
@@ -202,9 +202,12 @@ plans' text (relayed verbatim), a transcript (the turn's saved final message is 
   first     a turn's PLAN_READY with no earlier ``plan`` line of stage ``first`` for its worker and
             session: ``save-plan <plan_dir> --from-file <the saved message>`` (a whole replace, so
             a re-read saves again), then a non-final ``planning`` line keeping ``plan-run``'s run
-            and the time read. A refused save records stage ``first-refused``, so the worker's next
-            PLAN_READY (a resend) is its first again. The envelope with a coordinator handoff
-            (``PLAN_ESCALATION``) outside it is no plan turn: attention.
+            and the time read. THE STAGE advances only on a plan the driver saved: a refusal, a
+            missing ``plan-run``, or a ``claude-plan.from`` naming another source than this turn's
+            message (a first plan saved by hand, which this turn may not overwrite) records
+            ``<stage>-held``, so the worker's next PLAN_READY is read as the same stage. An envelope
+            with any marker or coordinator handoff outside it (``PLAN_ESCALATION``, a review request)
+            is no plan turn: attention.
   second    ``paired+critique`` only, with stage ``first`` on record and no ``reconciled``:
             ``save-plan ... --reconciled`` and ``critique <plan_dir> --plan
             <plan_dir>/reconciled-plan.md --wave-file <wave.json>``, then a non-final
@@ -213,8 +216,11 @@ plans' text (relayed verbatim), a transcript (the turn's saved final message is 
   collect   ``bg-run.sh wait <run> --within 1``, each tick: RUNNING or STARTING waits, and past
             ``PLAN_WAIT`` (30 minutes) after the PLAN_READY the run is stopped (``bg-run.sh stop``;
             NOT RUNNING leaves its verdict to the next tick). ``rc=0`` with the output written
-            relays it: ``PEER_PLAN`` or ``PEER_CRITIQUE``, a blank line, the file verbatim (a CLI
-            worker may be on another box, so never a path), through ``unstick``, after a non-final
+            relays it: ``PEER_PLAN`` or ``PEER_CRITIQUE``, a blank line, the file read once with its
+            line endings kept (a CLI worker may be on another box, so never a path; one that does
+            not read is attention), through ``unstick`` under ``--expect-session``,
+            ``--expect-resumes`` and, for a Claude worker, ``--expect-results`` of the tick's
+            reading (a replacement, or a turn begun since, refuses it: attention), after a non-final
             ``relaying`` line: a turn re-read on it is attention, never a second relay. STARTING
             still at the wait is a launch that failed, attention without a stop. At the last stage
             (the plan in ``paired``, the critique in ``paired+critique``) ``peer-plan.sh clean``
@@ -229,6 +235,11 @@ ready in ``msgs/`` and named, with the clean (step 6) when that ends the plannin
 attention (the coordinator answered it by hand) is critiqued all the same: ``critique`` reads the
 planning run's verdict itself. A Claude worker that begins a turn of its own while its relay
 waits is A REVIEW OUTRUN's: the planning and critiquing lines are open runs as a review is.
+BOUNDARY: a peer run is read only when its worker's turn is read. A worker that began a turn of
+its own runs past the wait unread until that turn returns (the outrun reads it then, the wait
+already passed), and a worker gone (``ORPHANED``, ``VANISHED``) is state attention, which names the
+open run. A Gemini worker's PLAN_READY is attention (unpaired): agy's step selection
+(farside.LOG_LAST_RESULT, ludics.agy) keeps no earlier step's coordinator handoff.
 
 THE WAKE (ludics#1475; assign.py's THE WAKE ROUTINE, which ``execution assign --wake`` runs too). A box
 assign found asleep is woken once a turn. Its target must be one word
@@ -389,8 +400,10 @@ it, one a tick (THE GATE and the halt are read once a tick, for the cues and the
             Stale re-prep carries the manifest's approval across a restart by recording it in the ledger before unprep.
             It checks the wave, issue or source, effective profile, host and reason against the pending row and queue.
             Unprep compares the approved board fields when removing the row. Prep rechecks its resolved configuration.
-A PAIRED LAUNCH, of an entry whose ``mode`` is not ``none``, starts its peer planner on the
-launched sha once the launch answers (PAIRED PLANNING, above): both plans read one tree.
+A PAIRED LAUNCH starts its peer planner on the launched sha once the launch answers (PAIRED
+PLANNING, above): both plans read one tree. It is paired by the entry's ``mode`` when this tick
+prepared it, and by the pending row's ``planning`` when it was prepared before (the brief launched
+is the row's).
 A TRIAGE ENTRY (ludics#1552), CLI or native, carries ``triage`` (the triage reason) and optionally
 ``triage_boxes``: the owner the coordinator means to appoint for the standing halt's triage
 (waveprep.py's THE TRIAGE OWNER). The driver only CUES it, and never prepares or launches it (the
@@ -619,6 +632,16 @@ def append_line(path: str, record: dict[str, Any]) -> None:
 
 def nonempty(path: str) -> bool:
     return os.path.isfile(path) and os.path.getsize(path) > 0
+
+
+def saved_from(origin: str) -> str:
+    """The message file ``save-plan --from-file`` recorded in ``claude-plan.from``, "" for any other record."""
+    try:
+        data: Any = json.loads(read_text(origin))
+    except ValueError:
+        return ""
+    found: Any = cast(dict[str, Any], data).get("file") if isinstance(data, dict) else None
+    return found if isinstance(found, str) else ""
 
 
 def read_text(path: str) -> str:
@@ -863,10 +886,12 @@ def classify(message: str) -> Turn:
     if "PLAN_READY" in lines and "END_PLAN_READY" in lines[lines.index("PLAN_READY"):]:
         opened = lines.index("PLAN_READY")
         closed = opened + lines[opened:].index("END_PLAN_READY")
-        handoff = [line.split()[0] for line in lines[:opened] + lines[closed + 1:] if line.startswith(COORDINATOR_TOKENS)]
+        handoff = [line.split()[0] for line in lines[:opened] + lines[closed + 1:]
+                   if line.startswith((*MARKER_TOKENS, *COORDINATOR_TOKENS, REQUEST_CLOSE))]
         if handoff:
-            # PLAN_ESCALATION beside a plan is the user's question, whatever plan it carries.
-            return Turn("other", f"a PLAN_READY plan beside a coordinator handoff ({handoff[0]})")
+            # A marker beside a plan (PLAN_ESCALATION: the user's question; a request, a review) is one
+            # the relay would drop: the turn is the coordinator's, whatever plan it carries.
+            return Turn("other", f"a PLAN_READY plan beside another marker ({handoff[0]})")
         return Turn("plan")
     found: list[Turn] = []
     if "WINDOWS_WITNESS_REQUEST" in lines:
@@ -995,6 +1020,7 @@ class Driver:
         self.stall_path = self.path("logs", "drive.stall")
         self.stalls: dict[str, dict[str, Any]] = {}  # A STALL's clocks, loaded each round
         self.listed: tuple[list[dict[str, Any]] | None] | None = None  # A STALL's registry read, once a round
+        self.relay_guard: list[str] = []  # the --expect-* guards of the worker reading this tick (PAIRED PLANNING)
 
     def path(self, *parts: str) -> str:
         return os.path.join(self.wave.directory, *parts)
@@ -1104,6 +1130,12 @@ class Driver:
         if state == WORKING or turn is None:
             return  # a running turn, or a Claude status line with no readable results=: next tick
         worker = replace(worker, session=session)
+        # PAIRED PLANNING's relay is sent only to the session and count this reading saw (unstick's
+        # --expect-* guards, as wave deliver's): a replacement or a turn begun since refuses it.
+        counted = read.group(3) if read is not None else ""
+        self.relay_guard = [*(["--expect-session", session] if session else []),
+                            *(["--expect-resumes", counted] if counted and counted.isdigit() else []),
+                            *(["--expect-results", str(turn)] if worker.count == "results" else [])]
         last = self.last(worker, turn)
         earlier = self.open_review(worker, turn)
         if earlier is not None and RETURNED.fullmatch(state) and (state != "IDLE" or self.replied(read)):
@@ -1135,7 +1167,9 @@ class Driver:
         if last is not None and last.get("status") in FINAL:
             return
         if state in GONE:
-            return self.attention(worker, turn, "state", f"the worker is {state} on {worker.box}, no returned turn")
+            peer = (f"; its peer run {last.get('run')} is still open: stop it (`bg-run.sh stop`) or relay it by hand"
+                    if last is not None and last.get("status") in OPEN_PLAN else "")
+            return self.attention(worker, turn, "state", f"the worker is {state} on {worker.box}, no returned turn{peer}")
         if not RETURNED.fullmatch(state):
             return  # a status line that is no state's (a transient failure): read again next tick
         if worker.count == "results" and state == "IDLE" and not self.replied(read):
@@ -1319,8 +1353,8 @@ class Driver:
             return None
         return read_log
 
-    def resume(self, worker: Worker, turn: int, kind: str, message: str, text: str, **more: Any) -> bool:
-        done = self.call("unstick", worker.box, worker.name, "--message", message, gated=True)
+    def resume(self, worker: Worker, turn: int, kind: str, message: str, text: str, guard: Sequence[str] = (), **more: Any) -> bool:
+        done = self.call("unstick", worker.box, worker.name, *guard, "--message", message, gated=True)
         if done.rc != 0:
             self.attention(worker, turn, kind, f"{text}, and the worker was NOT resumed (unstick exit {done.rc}:"
                                                f" {substitution(done.out)[-200:]}); resume it with {message}", message)
@@ -1599,7 +1633,7 @@ class Driver:
         refused = [line for line in substitution(err).splitlines() if line.strip()] or said
         return rc, said[-1] if said else "", (refused[0] if refused else f"exit {rc}")[:300]
 
-    def start_planner(self, slot: Worker, queued: Queued, base: str) -> str:
+    def start_planner(self, slot: Worker, queued: Queued, mode: str, base: str) -> str:
         """A paired launch's step 1: the peer planner started on the launched base, from the row prep
         wrote (a task prepared this tick is in no earlier board read). What the launch line adds."""
         hand = (f"start it by hand on {base} with --wave-file {shlex.quote(self.wave.path)} --task {shlex.quote(queued.task)}"
@@ -1620,7 +1654,7 @@ class Driver:
             if rc == 0 and run.startswith("/"):
                 return f"; its peer planner started on {base[:12]} in {run}"
             why = f"peer-plan.sh start exit {rc}: {refused}"
-        self.tell(slot, LAUNCH, f"launched {queued.mode} at {base}, and its peer planner did not start: {why}; {hand}")
+        self.tell(slot, LAUNCH, f"launched {mode} at {base}, and its peer planner did not start: {why}; {hand}")
         return f"; its peer planner did not start ({why[:200]})"
 
     def plan(self, worker: Worker, turn: int, message: str) -> None:
@@ -1632,16 +1666,27 @@ class Driver:
                   and e.get("count", "resumes") == worker.count and e.get("kind") == "plan"
                   and type(e.get("turn")) is int and 0 <= e["turn"] < turn}
         stage = "first" if "first" not in stages else "reconciled" if mode == "paired+critique" and "reconciled" not in stages else ""
-        unpaired = ""
-        if mode not in PAIRED or not os.path.isabs(d):
+        unpaired, held = "", ""  # held: the stage a PLAN_READY is read as again (THE STAGE, the header)
+        origin = os.path.join(d, "claude-plan.from") if os.path.isabs(d) else ""
+        if worker.fields.get("kind") == "gemini":
+            # agy's step selection (farside.LOG_LAST_RESULT, agy.result) keeps no coordinator handoff of an
+            # earlier step, so a Gemini worker's plan could hide one: its planning stays the coordinator's.
+            unpaired = "a Gemini worker's plans are relayed by hand (agy's step selection can drop an earlier step's handoff)"
+        elif mode not in PAIRED or not os.path.isabs(d):
             unpaired = f"the board pairs no planning for the task (planning={mode!r}, plan_dir={d!r})"
         elif not stage:
             unpaired = f"one more PLAN_READY than {mode} takes (an earlier turn's was read)"
         elif stage == "first" and not nonempty(os.path.join(d, "plan-run")):
-            unpaired = f"no peer planner run is recorded in {d} (plan-run)"
+            unpaired, held = f"no peer planner run is recorded in {d} (plan-run)", stage
+        elif stage == "first" and nonempty(origin) and saved_from(origin) != os.path.realpath(message):
+            # A first plan saved from elsewhere (by hand, or by a driver before this one) is no plan this
+            # turn may overwrite: whether this PLAN_READY is a resend or the reconciled plan is unknown.
+            unpaired, held = f"{d} already holds a first plan saved from {saved_from(origin) or 'a transcript'}", stage
         if unpaired:
+            again = f"; a PLAN_READY it sends next is read as its {held} plan again" if held else ""
             return self.attention(worker, turn, "plan", f"a PLAN_READY the driver cannot pair: {unpaired}; it is yours"
-                                                        " (paired-planning.md, Coordinator)", message, stage=stage or "past")
+                                                        f" (paired-planning.md, Coordinator){again}", message,
+                                  stage=f"{held}-held" if held else "past" if not stage else "unpaired")
         marker = os.path.join(d, "plan-run" if stage == "first" else "critique-run")
         steps = ([("save-plan", "--from-file", message)] if stage == "first" else [] if nonempty(marker) else
                  # A critique started by a driver that stopped before its line is adopted, never started twice.
@@ -1650,12 +1695,11 @@ class Driver:
         for verb, *args in steps:
             rc, _, refused = self.peer_plan(verb, d, *args)
             if rc != 0:
-                # A refused save advances no stage: the worker's next PLAN_READY is read as this one again.
+                # A refusal advances no stage: the worker's next PLAN_READY is read as this one again.
                 return self.attention(worker, turn, "plan", f"peer-plan.sh {verb} refused (exit {rc}): {refused}; the worker waits"
                                                             f" for {'PEER_PLAN' if stage == 'first' else 'PEER_CRITIQUE'}, and it is"
                                                             " yours (paired-planning.md, Coordinator); a PLAN_READY it sends"
-                                                            f" next is read as its {stage} plan again", message,
-                                      stage=stage if verb == "critique" else f"{stage}-refused")
+                                                            f" next is read as its {stage} plan again", message, stage=f"{stage}-held")
         run = read_text(marker).strip()
         if not run.startswith("/"):
             return self.attention(worker, turn, "plan", f"{marker} names no run to wait on; the worker waits, and it is yours",
@@ -1690,8 +1734,16 @@ class Driver:
         output = os.path.join(d, "critique.md" if critic else "peer-plan.md")
         if verdict is not None and verdict.word is bgrun.Word.RC and verdict.status == 0 and nonempty(output):
             word = "PEER_CRITIQUE" if critic else "PEER_PLAN"
+            try:
+                # Read once, its line endings kept: the relay is the file as the run wrote it.
+                with open(output, encoding="utf-8", errors="surrogateescape", newline="") as f:
+                    payload = f.read()
+            except OSError:
+                payload = ""
+            if not payload.strip():
+                return self.unavailable(worker, turn, last, f"ended rc=0, and its {os.path.basename(output)} did not read")
             relay = self.turn_file(worker, turn, "critique.md" if critic else "peer-plan.md")
-            write_atomically(relay, f"{word}\n\n{read_text(output)}")
+            write_atomically(relay, f"{word}\n\n{payload}")
             cleaned = ""
             if critic or worker.fields.get("planning") == "paired":
                 # Step 6 before the last resume: nothing reads the worktree after the last run, and clean is
@@ -1705,7 +1757,7 @@ class Driver:
             # The relay is on record before it is sent (as a re-prompt is): a driver stopped inside the
             # unstick leaves ``relaying``, which is attention, never a second relay or an open run.
             self.note(worker, turn, "plan", RELAYING, f"{word} from {output} being sent{cleaned}", stage=stage)
-            self.resume(worker, turn, "plan", relay, f"{word} relayed from {output}{cleaned}", stage=stage)
+            self.resume(worker, turn, "plan", relay, f"{word} relayed from {output}{cleaned}", self.relay_guard, stage=stage)
             return
         ended = verdict.line.strip() if verdict is not None else (line or f"bg-run.sh wait exit {rc}")
         if verdict is not None and verdict.word is bgrun.Word.RC and verdict.status == 0:
@@ -2238,8 +2290,9 @@ class Driver:
         if done.rc == 0:
             # PAIRED PLANNING (the header): the planner reads the tree the worker launched from. A driver
             # stopped before it started leaves none, and the worker's PLAN_READY is then unpaired attention.
-            planner = (self.start_planner(slot, queued, record.base if record is not None else sha.strip())
-                       if queued.mode and queued.mode != "none" else "")
+            # A task prepared before this tick launches the brief its row records, whatever the entry says.
+            mode = row.get("planning", "") if row is not None else queued.mode
+            planner = self.start_planner(slot, queued, mode, record.base if record is not None else sha.strip()) if mode in PAIRED else ""
             return self.note(slot, LAUNCH, "launch", "answered", said + planner, launch_id=launch_id)
         gate = PRESTART.search(said) or PRESTART.search(self.err)
         if done.rc == 1 and gate:

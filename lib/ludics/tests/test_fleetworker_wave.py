@@ -5436,9 +5436,13 @@ class Markers(unittest.TestCase):
     def test_a_plan_envelope_is_a_plan_turn_whatever_markers_it_quotes(self) -> None:
         # A plan's Verification may quote a marker: the envelope is read first (PAIRED PLANNING).
         for message in ("Plan below.\nPLAN_READY\n## Verification\nEXECUTION_REQUEST\n{}\nEND_EXECUTION_REQUEST\nEND_PLAN_READY",
-                        f"PLAN_READY\nEXECUTION_RESULT {{}}\nEND_PLAN_READY\nREVIEW_REQUEST 7 {A}"):
+                        f"PLAN_READY\nEXECUTION_RESULT {{}}\nREVIEW_REQUEST 7 {A}\nEND_PLAN_READY\nThat is the plan."):
             self.assertEqual(wavedrive.classify(message).kind, "plan", message)
         self.assertEqual(wavedrive.classify("PLAN_READY\nno end\n").kind, "other", "an unterminated envelope is no plan")
+        # A marker outside the envelope (agy's concatenated steps: a plan, then a review request) is never dropped.
+        for outside in (f"REVIEW_REQUEST 7 {A}", "HANDBACK t42", "EXECUTION_REQUEST\n{}\nEND_EXECUTION_REQUEST", "PLAN_ESCALATION A or B?"):
+            got = wavedrive.classify(f"PLAN_READY\n> REVIEW_REQUEST 8 {A}\nEND_PLAN_READY\n{outside}")
+            self.assertEqual((got.kind, got.why.startswith("a PLAN_READY plan beside another marker")), ("other", True), outside)
 
     def test_farside_gemini_marker_guard_matches_wavedrive(self) -> None:
         from ludics.fleetworker import farside
@@ -7352,8 +7356,11 @@ class DrivePaired(DriveCase):
             if self.rc.get(f"peer-plan.sh {verb}", 0):
                 return self.rc[f"peer-plan.sh {verb}"], "", self.refusal
             if verb == "save-plan":
-                with open(args[args.index("--from-file") + 1]) as f:
+                source = args[args.index("--from-file") + 1]
+                with open(source) as f:
                     self.mark("reconciled-plan.md" if "--reconciled" in args else "claude-plan.md", f.read())
+                if "--reconciled" not in args:
+                    self.mark("claude-plan.from", json.dumps({"file": os.path.realpath(source), "sha256": "0" * 64}) + "\n")
             elif verb == "critique":
                 self.mark("critique-run", self.critique_run + "\n")
                 return 0, self.critique_run + "\n", ""
@@ -7373,7 +7380,7 @@ class DrivePaired(DriveCase):
         out: list[str] = []
         for c in self.calls:
             if c[0] == "unstick":
-                with open(c[-1]) as f:
+                with open(c[-1], newline="") as f:
                     out.append(f.read())
         return out
 
@@ -7396,8 +7403,9 @@ class DrivePaired(DriveCase):
             self.assertEqual(self.calls, [["bg-run.sh", "wait", self.plan_run, "--within", "1"]], "a later tick only reads the run")
             self.finish(self.plan_run, "peer-plan.md", "## Peer plan\nUse `B`.\n")
             _, out = self.once()
-            self.assertEqual(self.peer(), [["peer-plan.sh", "clean"], ["unstick", "far", "--message", self.calls[-1][-1]]],
-                             "paired: the planning is cleaned at its last stage, before the relay")
+            self.assertEqual(self.peer(), [["peer-plan.sh", "clean"], ["unstick", "far", "--expect-session", "0199-a", "--expect-resumes", "0",
+                                                                       "--message", self.calls[-1][-1]]],
+                             "paired: cleaned at its last stage, before the relay, which goes to the session and count read")
             self.assertEqual(self.sent(), ["PEER_PLAN\n\n## Peer plan\nUse `B`.\n"], "the peer plan verbatim, never a path")
             self.assertEqual(tally.classify(self.sent()[0])[0], "routine_answers", "a routine answer, counted by the unstick")
             self.assertEqual(self.ledger()[-1], (0, "plan", "answered"))
@@ -7456,7 +7464,8 @@ class DrivePaired(DriveCase):
             self.assertEqual(self.peer(), [])
         for fields, why in (({}, "the board pairs no planning for the task (planning='', plan_dir='')"),
                             ({"planning": "paired", "plan_dir": "rel/dir"}, "plan_dir='rel/dir'"),
-                            ({"planning": "paired", "plan_dir": os.path.join(self.dir, "elsewhere")}, "no peer planner run is recorded")):
+                            ({"planning": "paired", "plan_dir": os.path.join(self.dir, "elsewhere")}, "no peer planner run is recorded"),
+                            ({"planning": "paired", "plan_dir": self.plans, "kind": "gemini"}, "a Gemini worker's plans are relayed by hand")):
             with self.subTest(fields=fields):
                 self.rows = [row("t42", **fields)]
                 self.session = f"0199-{len(why)}"  # a new session: a first plan again
@@ -7465,6 +7474,29 @@ class DrivePaired(DriveCase):
                 self.assertIn("a PLAN_READY the driver cannot pair: ", self.attention()[-1])
                 self.assertIn(why, self.attention()[-1])
                 self.assertEqual(self.peer(), [], "nothing saved, nothing sent")
+
+    def test_a_stage_advances_only_on_a_plan_the_driver_saved(self) -> None:
+        """A PLAN_READY with no planner run, or over a first plan saved from elsewhere, holds its stage."""
+        self.rows = [row("t42", planning="paired+critique", plan_dir=self.plans)]
+        os.remove(os.path.join(self.plans, "plan-run"))
+        with self.world():
+            self.once()
+            self.assertIn("no peer planner run is recorded", self.attention()[-1])
+            self.assertIn("a PLAN_READY it sends next is read as its first plan again", self.attention()[-1])
+            # The coordinator started the planner by hand and asked for the plan again: the first, again.
+            self.mark("plan-run", self.plan_run + "\n")
+            self.finish(self.plan_run, "peer-plan.md", "Peer.\n")
+            self.resumes = 1
+            self.once()
+            self.assertEqual(self.peer()[0], ["peer-plan.sh", "save-plan", "--from-file", self.msg(1)])
+            self.assertEqual(self.sent(), ["PEER_PLAN\n\nPeer.\n"])
+        # A first plan saved by hand (no ledger line of this driver's) is not overwritten by the next PLAN_READY.
+        self.session = "0199-b"
+        self.mark("claude-plan.from", json.dumps({"file": "/elsewhere/plan.md", "sha256": "0" * 64}) + "\n")
+        with self.world():
+            self.once()
+        self.assertIn(f"{self.plans} already holds a first plan saved from /elsewhere/plan.md", self.attention()[-1])
+        self.assertEqual(self.peer(), [], "nothing saved over it, nothing sent")
 
     def test_a_refused_save_or_critique_is_attention_quoting_its_first_line(self) -> None:
         self.rows = [row("t42", planning="paired+critique", plan_dir=self.plans)]
@@ -7491,13 +7523,19 @@ class DrivePaired(DriveCase):
             self.assertIn("peer-plan.sh critique refused (exit 1): peer-plan.sh: the plan does not read here; the worker waits for"
                           " PEER_CRITIQUE", self.attention()[-1])
             self.assertEqual(self.sent(), [])
+            # The coordinator cleared what refused (a live planner, stopped) and asked again: reconciled, again.
+            del self.rc["peer-plan.sh critique"]
+            self.resumes = 3
+            self.once()
+            self.assertEqual([c[1] for c in self.peer()], ["save-plan", "critique"])
+            self.assertEqual(self.ledger()[-1], (3, "plan", "critiquing"))
 
     def test_a_peer_run_that_gave_no_plan_is_attention_with_the_unavailable_message_ready(self) -> None:
         for verdict, output, said in (("rc=1", False, "ended rc=1"), ("DIED", False, "ended DIED"), ("STOPPED", False, "ended STOPPED"),
                                       ("rc=0", False, "ended rc=0 with no peer-plan.md"), ("rc=1", True, "ended rc=1")):
             with self.subTest(verdict=verdict, output=output):
                 self.session = f"0199-{verdict}-{output}"
-                for name in ("peer-plan.md",):
+                for name in ("peer-plan.md", "claude-plan.from"):
                     if os.path.exists(os.path.join(self.plans, name)):
                         os.remove(os.path.join(self.plans, name))
                 if output:
@@ -7551,6 +7589,27 @@ class DrivePaired(DriveCase):
         with open(os.path.join(self.wavedir, "logs", "attention.jsonl")) as f:
             return json.loads(f.readlines()[-1])["file"]
 
+    def test_the_relay_is_the_file_byte_for_byte_and_an_empty_one_is_attention(self) -> None:
+        self.finish(self.plan_run, "peer-plan.md", "A\r\nB `c`\r\n")
+        with self.world():
+            self.once()
+        self.assertEqual(self.sent(), ["PEER_PLAN\n\nA\r\nB `c`\r\n"], "line endings as the run wrote them")
+        self.session = "0199-b"
+        self.finish(self.plan_run, "peer-plan.md", "\n\n")
+        os.remove(os.path.join(self.plans, "claude-plan.from"))
+        with self.world():
+            self.once()
+        self.assertIn("ended rc=0, and its peer-plan.md did not read", self.attention()[-1])
+        self.assertEqual(self.sent(), [])
+
+    def test_a_worker_gone_with_its_peer_run_open_names_the_run(self) -> None:
+        with self.world():
+            self.once()
+            self.state = "ORPHANED"
+            self.once()
+        self.assertIn(f"the worker is ORPHANED on far, no returned turn; its peer run {self.plan_run} is still open",
+                      self.attention()[-1])
+
     def test_a_refused_clean_is_told_and_the_relay_still_sent(self) -> None:
         self.finish(self.plan_run, "peer-plan.md", "Peer.\n")
         self.rc["peer-plan.sh clean"] = 1
@@ -7568,7 +7627,7 @@ class DrivePaired(DriveCase):
                 with self.world():
                     self.once()
                 self.assertEqual((self.peer(), self.ledger()[-1]), ([], (0, "turn", "attention")))
-        self.assertIn("a PLAN_READY plan beside a coordinator handoff (PLAN_ESCALATION)", self.attention()[-1])
+        self.assertIn("a PLAN_READY plan beside another marker (PLAN_ESCALATION)", self.attention()[-1])
 
     def test_a_relay_the_driver_stopped_inside_is_never_sent_again(self) -> None:
         self.finish(self.plan_run, "peer-plan.md", "Peer.\n")
@@ -7621,7 +7680,7 @@ class DrivePaired(DriveCase):
             driver = wavedrive.Driver(self.cfg, wave.load_wave(self.path, "drive"))
             queued = wavedrive.Queued("t42", "sol", "far", (), "paired+critique", (), "", "")
             self.calls.clear()
-            captured(lambda: driver.start_planner(wavedrive.Worker("t42", "", "far", {}), queued, B))
+            captured(lambda: driver.start_planner(wavedrive.Worker("t42", "", "far", {}), queued, "paired+critique", B))
             calls += self.calls
         verbs: set[str] = set()
         for call in (c for c in calls if c[0] == "peer-plan.sh"):
@@ -7694,6 +7753,25 @@ class Queue(DriveCase):
             self.rows = [row("t50"), row("t51", agent_host="mac")]
             self.state = "RUNNING"
             self.assertEqual((self.once()[1], self.launched()), ("", []), "a task with a row is not started again")
+
+    def test_a_prepared_task_is_paired_by_its_row_not_the_entry(self) -> None:
+        """A task wave prep made paired before it was queued launches its paired brief: the row's planning decides."""
+        plans = os.path.join(self.dir, "state", "plans", "wv-50")
+        self.out["peer-plan.sh start"] = f"{plans}/runs/run-1\n"
+        for planning, entry, started in (("paired", {}, True), ("", {"mode": "paired"}, False)):
+            with self.subTest(planning=planning, entry=entry):
+                self.queue({"task": "t50", "profile": "sol", "host": "far", **entry})
+                self.manifest("t50", "far", B)
+                for name in ("drive.jsonl", "attention.jsonl"):
+                    if os.path.exists(os.path.join(self.wavedir, "logs", name)):
+                        os.remove(os.path.join(self.wavedir, "logs", name))
+                fields = {"planning": planning, "plan_dir": plans} if planning else {}
+                self.rows = [row("t50", state="pending", **fields)]
+                self.after_launch = [row("t50", **fields)]
+                with self.world():
+                    self.once()
+                self.assertEqual([c[:2] for c in self.calls if c[:2] == ["wave", "launch"]], [["wave", "launch"]])
+                self.assertEqual(any(c[:2] == ["peer-plan.sh", "start"] for c in self.calls), started)
 
     def test_a_planner_that_does_not_start_is_told_and_the_launch_stands(self) -> None:
         """PAIRED PLANNING: the worker launched, so its launch is answered whatever the planner's start says."""
