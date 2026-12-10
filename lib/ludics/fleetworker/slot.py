@@ -336,6 +336,7 @@ from ludics.fleetworker.slotrecord import HOLDER_READ as HOLDER_READ, Holder, re
 from ludics.fleetworker.execution import field, jq_text, listing, open_hold, records_of, registry_source, same_checkout
 from ludics.fleetworker.holdrecord import RunRecord
 from ludics.fleetworker.identity import die
+from ludics.fleetworker.registry import holder_facts, one_line
 from ludics.fleetworker.transport import substitution
 
 HOLD_WAIT = 30  # seconds for systemd-inhibit to answer HELD or refuse; it answers at once
@@ -1052,12 +1053,20 @@ def finite(value: object) -> bool:
 def take_slot(box: str, directory: str, cap: int, tokens: int, cpu: bool, wait: int, inhibitor: Guard | None,
               command: Sequence[str], bound: int | None, waiting: "WaitingRecord | None" = None,
               release: Callable[[], None] = lambda: None, reservation: "Reservation | None" = None,
-              owed: Callable[[float], str | None] | None = None) -> NoReturn:
+              owed: Callable[[float], str | None] | None = None,
+              measuring: Callable[[], str] | None = None) -> NoReturn:
     """Wait up to ``wait`` seconds for a slot (a GPU token unless ``cpu``), then run the command in it;
     from the first pass that finds none free, under a WaitingRecord (``waiting``, when the window
     wait already keeps one). ``owed`` (THE OWN MEASUREMENT) is asked every ``OWN_POLL`` seconds of
     that wait, given what is left of it: a line it returns refuses the batch, exit ``OWN_STATUS``;
-    the deadline is checked before every acquisition, so a late answer never starts the command."""
+    the deadline is checked before every acquisition, so a late answer never starts the command.
+    ``measuring`` (THE HOLDER'S FACTS, registry.py, ludics#1698) is asked once, at a timeout, after
+    the wait, and its answer ends the refusal; an empty answer leaves the line as it was. THE
+    BOUNDARY: it names the measurements outstanding on the box at the registry read made after the
+    wait (``outstanding_at_timeout``), and says so; it does not say which of them, if any, holds a
+    slot this batch tried -- the holders clause before it names what holds the slots. No slot is
+    taken past the wait's bound, but the read can delay the refusal by up to its own bound
+    (``WINDOW_OPEN_CHECK``) when the anchor is slow."""
     # The candidate slots, in the order this batch tries them (THE GPU TOKENS).
     order: Sequence[int]
     if not tokens:
@@ -1084,6 +1093,8 @@ def take_slot(box: str, directory: str, cap: int, tokens: int, cpu: bool, wait: 
         tail = f"; {holder_ages(directory, order)}"
         if ahead:
             tail += f"; {len(ahead)} waiting batch(es) ahead of this one in the slot queue"
+        if measuring is not None:
+            tail += measuring()
         if reservation is not None and reservation.mine:
             cli.say(f"{SLOT_PREFIX} REFUSED {box}: slot {reservation.index} of {cap}, reserved by {reservation.holder},"
                     f" busy after {wait}s{tail}")
@@ -1510,10 +1521,11 @@ def describe_measurement(box: str, record: dict[str, Any], prefix: str = SLOT_PR
     if "request" not in record:
         return (f"{prefix} {box}: {what} {jq_text(record.get('request_id'))} holds {box} (its record is not in"
                 " this read of the registry)")
-    owner = jq_text(record.get("coordinator"))
-    worker = jq_text(field(record, "request", "worker"))
+    # Free text one line (registry.py's one_line): a line break would split the line before its facts.
+    owner = one_line(jq_text(record.get("coordinator")))
+    worker = one_line(jq_text(field(record, "request", "worker")))
     # A request without an issue (ludics-lite#664: a post-wave task, an integration run) is named by its purpose.
-    issue = jq_text(field(record, "request", "issue") or field(record, "request", "purpose"))
+    issue = one_line(jq_text(field(record, "request", "issue") or field(record, "request", "purpose")))
     since = jq_text(record.get("created_at"))
     due = deadline_of(record)
     end = "no expected end is recorded" if due is None else f"due to conclude by {jq_text(record.get('deadline_at'))}"
@@ -1521,6 +1533,22 @@ def describe_measurement(box: str, record: dict[str, Any], prefix: str = SLOT_PR
         f"{prefix} {box}: {what} {jq_text(record.get('request_id'))} holds {box} (coordinator {owner};"
         f" {worker} for {issue}; reserved {since}; {end})"
     )
+
+
+def facts_line(box: str, record: dict[str, Any], prefix: str = SLOT_PREFIX) -> str:
+    """THE HOLDER'S FACTS (registry.py, ludics#1698) in a wait, on a line of their own: built only
+    from the registry record's fields (escaped by ``holder_facts``), never spliced into a line that
+    carries a command or other free text. A holder known only by its id (``execution leg``'s
+    suspending window, absent from a read) says that id and nothing inferred."""
+    if "request" not in record:
+        return f"{prefix} {box}: window facts: {one_line(jq_text(record.get('request_id')))}: no recorded window facts"
+    return f"{prefix} {box}: window facts: {holder_facts(record)}"
+
+
+def facts_of(records: list[dict[str, Any]]) -> str:
+    """THE HOLDER'S FACTS (registry.py, ludics#1698) of each measurement a refusal names, as clauses
+    of their own after its words: empty for none."""
+    return "".join(f"; {holder_facts(record)}" for record in records)
 
 
 def deadline_of(record: dict[str, Any]) -> datetime | None:
@@ -1756,6 +1784,8 @@ def await_measurements(cfg: Config, box: str, records: list[dict[str, Any]], bou
     named: set[str] = set()
     unread: Unread | None = None
     late_holding: list[dict[str, Any]] | Ended | None = None
+    # When ``records`` and ``late_holding`` were read: a refusal's countdown is aged from its read.
+    read_at = late_at = start
 
     def refresh_openings(holding: list[dict[str, Any]]) -> bool:
         changed = [r for r in holding if jq_text(r.get("request_id")) in pending and r.get("hold_opened_at") is not None]
@@ -1789,6 +1819,7 @@ def await_measurements(cfg: Config, box: str, records: list[dict[str, Any]], bou
             if identity not in named:
                 named.add(identity)
                 errline(describe_measurement(box, record, voice.prefix))
+                errline(facts_line(box, record, voice.prefix))
                 errline(f"{voice.prefix} {box}: waiting up to {shown}s ({said}) for it to conclude, then for a"
                         f" slot, for: {' '.join(command)}")
         now = time.monotonic()
@@ -1805,10 +1836,10 @@ def await_measurements(cfg: Config, box: str, records: list[dict[str, Any]], bou
                     final_holding = holding_in(final)
                     if (not isinstance(final_holding, Ended) and refresh_openings(final_holding)
                             and time.monotonic() < deadline):
-                        records = final
+                        records, read_at = final, time.monotonic()
                         late_holding = None
                         continue
-                    at_cutoff = final_holding
+                    at_cutoff, late_holding, late_at = final_holding, final_holding, time.monotonic()
             if unread is not None:
                 for line in unread.lines:
                     cli.say(line)
@@ -1818,12 +1849,18 @@ def await_measurements(cfg: Config, box: str, records: list[dict[str, Any]], bou
             else:
                 ids = ", ".join(jq_text(r.get("request_id")) for r in at_cutoff)
                 reason = f"measurement {ids} still holds {box}"
-            cli.say(f"{voice.prefix} REFUSED {box}: {reason} after {shown}s ({said}); {voice.refused}")
+            spent = time.monotonic() - (read_at if late_holding is None else late_at)
+            facts = "" if isinstance(at_cutoff, Ended) else facts_of(aged([r for r in at_cutoff if "request" in r], spent))
+            cli.say(f"{voice.prefix} REFUSED {box}: {reason} after {shown}s ({said}); {voice.refused}{facts}")
             return 1
         if now >= progress:
             ids = ", ".join(jq_text(r.get("request_id")) for r in holding)
             errline(f"{voice.prefix} {box}: still waiting for measurement {ids}"
                     f" ({int(now - start)}s of {shown}s, {said})")
+            # THE HOLDER'S FACTS off the current read, aged from it, each on its own line: a hold
+            # that opened since the first line moved the deadline, and this is where the wait says so.
+            for record in aged(holding, now - read_at):
+                errline(facts_line(box, record, voice.prefix))
             progress += WINDOW_PROGRESS
         if not beat:
             time.sleep(min(poll, deadline - now))
@@ -1840,9 +1877,9 @@ def await_measurements(cfg: Config, box: str, records: list[dict[str, Any]], bou
                 observed = holding_in(read)
                 if (pending and not isinstance(observed, Ended) and refresh_openings(observed)
                         and time.monotonic() < deadline):
-                    records, unread = read, None
+                    records, unread, read_at = read, None, time.monotonic()
                     continue
-                late_holding = observed
+                late_holding, late_at = observed, time.monotonic()
             unread = read if isinstance(read, Unread) else None
             continue
         if isinstance(read, Unread):
@@ -1852,7 +1889,16 @@ def await_measurements(cfg: Config, box: str, records: list[dict[str, Any]], bou
             errline(f"{voice.prefix} {box}: the registry could not be read while waiting"
                     f" ({' '.join(line for line in read.lines if line)}); asking again")
             continue
-        records, unread = read, None
+        records, unread, read_at = read, None, time.monotonic()
+
+
+def aged(records: list[dict[str, Any]], seconds: float) -> list[dict[str, Any]]:
+    """THE HOLDER'S FACTS at a wait's bound: each record's ``deadline_left`` less the whole seconds
+    since the read that gave it, so a refusal said after that read does not count from it (the
+    local review's round 1). Elapsed time on this monotonic clock, never a comparison of clocks."""
+    spent = math.floor(max(0.0, seconds))
+    return [r | {"deadline_left": max(0, r["deadline_left"] - spent)} if type(r.get("deadline_left")) is int else r
+            for r in records]
 
 
 def check_graces(verb: str, cfg: Config) -> None:
@@ -1888,8 +1934,9 @@ def reserved_slot(box: str, cap: int, tokens: int, cpu: bool, records: list[dict
         return Refused(f"{SLOT_PREFIX} REFUSED {box}: --reserved names {named}, which is no outstanding slot reservation"
                        f" on {box} ({ids or 'none is'}{' holds it' if ids else ''}); nothing ran")
     if mine.get("state") == "suspended":
+        window = [r for r in records if r.get("request_id") == mine.get("suspended_by")]
         return Refused(f"{SLOT_PREFIX} REFUSED {box}: the slot reservation {named} is suspended by"
-                       f" {mine.get('suspended_by')}, a measurement window holding {box}; nothing ran")
+                       f" {mine.get('suspended_by')}, a measurement window holding {box}; nothing ran{facts_of(window)}")
     if tokens and not cpu:
         return Refused(f"{SLOT_PREFIX} REFUSED {box}: slot {cap}, the reserved one, is no GPU token of {box}"
                        f" ({tokens} of {cap}): a reserved batch declares --cpu")
@@ -1925,9 +1972,10 @@ def own_measurement(records: list[dict[str, Any]], box: str, checkout: str) -> s
         owner = (field(record, "request", "wave"), field(record, "request", "worker"))
         if owner in mine:
             return (f"{SLOT_PREFIX} REFUSED {box}: OWN MEASUREMENT {jq_text(record.get('request_id'))} is owed by"
-                    f" {jq_text(owner[1])} of {jq_text(owner[0])}, the worker whose standing reservation is checkout"
-                    f" {shlex.quote(checkout)}; it concludes only once that worker reports its EXECUTION_RESULT, so"
-                    " this batch would wait for itself: conclude your EXECUTION_RESULT first, then retry; no slot taken")
+                    f" {one_line(jq_text(owner[1]))} of {one_line(jq_text(owner[0]))}, the worker whose standing"
+                    f" reservation is checkout {one_line(shlex.quote(checkout))}; it concludes only once that worker"
+                    " reports its EXECUTION_RESULT, so this batch would wait for itself: conclude your EXECUTION_RESULT first, then retry; no slot taken"
+                    + facts_of([record]))
     return None
 
 
@@ -2095,6 +2143,7 @@ def cmd_slot(cfg: Config, args: list[str]) -> int:
             " exclusively; standing reservations here are suspended until it concludes, so retry this batch"
             " then (no request needed), or wrap it in `execution slot --wait-window`, which waits for that;"
             " only a batch inside its own `execution hold --request <id>` runs there"
+            + facts_of(measurement_records(records, box))
         )
         return 1
     if measuring:
@@ -2102,6 +2151,7 @@ def cmd_slot(cfg: Config, args: list[str]) -> int:
             f"{SLOT_PREFIX} REFUSED {box}: a measurement holds the box exclusively ({measuring}); only a batch"
             " inside its own `execution hold --request <id>` runs there"
             + ("" if marker_measure or parsed.window_wait is not None else ", and `--wait-window` waits for it")
+            + facts_of(measurement_records(records, box))
         )
         return 1
     reservation = reserved_slot(box, cap, tokens, cpu, records, parsed.reserved)
@@ -2122,8 +2172,28 @@ def cmd_slot(cfg: Config, args: list[str]) -> int:
         read = read_registry(cfg, box, timeout=budget)
         return None if isinstance(read, Unread) else own_measurement(read, box, own)
 
+    def measuring_now() -> str:
+        # THE HOLDER'S FACTS at the slot wait's timeout (take_slot's ``measuring``). One bounded
+        # read; an unread registry says nothing.
+        read = read_registry(cfg, box, timeout=WINDOW_OPEN_CHECK)
+        return "" if isinstance(read, Unread) else outstanding_at_timeout(read, box)
+
+    # The marker as it stands now: a stale one inherited from a finished hold was cleared above.
+    inside = bool(os.environ.get("FLEET_MEASUREMENT_HELD"))
     take_slot(box, directory, cap, tokens, cpu, parsed.wait, inhibitor_path(cfg), command, parsed.deadline, waiting,
-              lambda: release_waiter(cfg, waiter), reservation, owed=owed_now if own else None)
+              lambda: release_waiter(cfg, waiter), reservation, owed=owed_now if own else None,
+              measuring=None if inside else measuring_now)
+
+
+def outstanding_at_timeout(records: list[dict[str, Any]], box: str) -> str:
+    """THE HOLDER'S FACTS at a slot wait's timeout: the measurements outstanding on ``box`` in the
+    registry read made after the wait, as one clause worded as exactly that -- what that read
+    found, never when it began or which hold took which slot (THE BOUNDARY in take_slot's
+    docstring); empty for none."""
+    held = measurement_records(records, box)
+    if not held:
+        return ""
+    return f"; outstanding on {box} at the registry read after the wait: " + "; ".join(holder_facts(r) for r in held)
 
 
 def cmd_hold(cfg: Config, args: list[str]) -> int:

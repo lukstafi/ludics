@@ -3638,7 +3638,8 @@ tok=$(sed -n 's/^token=//p' "$(lease_dir example/project)/lease")
   [ "$(jq -c '.leases | map([keys, .repositories, .halt])' <<<"$out")" = '[[["halt","host","repositories","since"],["example/project"],null]]' ] &&
   ok "...with the lease's host, since and repositories, and its token nowhere" || ko "status --json leases: $(jq -c .leases <<<"$out")"
 expect "...and --since takes positive hours" 2 "status --json: --since takes a positive number of hours" -- "$FW" status --json --since 0
-expect "status <box> <name> is the CLI worker's read, as before" 2 "status: <box> <name> required" -- "$FW" status testbox
+expect "status <box> <name> is the CLI worker's read, as before" 2 "status: <box> <name> required" -- "$FW" status
+expect "...and status <box> alone names a box of the roster (THE BOX'S WINDOW, #1698)" 2 "status: nosuchbox is not a FLEET_BOXES entry" -- "$FW" status nosuchbox
 # #1123: use the real conclude CLI and registry, so a JSON string mistaken for a payload-file
 # argument cannot pass a mock writer. Both verdicts finish the row; a retry writes nothing.
 FNP=(env FLEET_BOXES="testbox other" "$FW")
@@ -6525,7 +6526,7 @@ expect "a leg of a standing record a window suspended is refused at once without
 expect "...and with --wait-window on the wrong box, refused before any wait" 1 "leg-s is reserved on testbox, not other" -- \
   leg --request leg-s --box other --rev claude/topic --checkout "$lco" --worktree "$lwt" --wait-window=60 -- tools/check.sh
 expect "a window that outlasts the leg's --wait-window bound refuses it there, naming the window" 1 \
-  "^EXECUTION LEG REFUSED testbox: measurement leg-w1 still holds testbox after 1s (--wait-window); nothing ran$" -- \
+  "^EXECUTION LEG REFUSED testbox: measurement leg-w1 still holds testbox after 1s (--wait-window); nothing ran; measurement window leg-w1 of wave w, task leg-w1, with no deadline recorded$" -- \
   env FLEET_SLOT_WINDOW_POLL=1 "${FWL[@]}" execution leg --request leg-s --rev claude/topic --checkout "$lco" --worktree "$lwt" --wait-window=1 -- tools/check.sh
 grep -q "^EXECUTION LEG testbox: measurement window leg-w1 holds testbox (coordinator " <<<"$out" && ok "...having named the window and its owner" || ko "the bounded leg never named the window: $out"
 [ "$(marks)" = "$n" ] && ok "...none of them ran the runner" || ko "a leg ran its runner during the window"
@@ -8016,7 +8017,10 @@ dbd="$TMP/slot-dl/run-1"
 if held "$dbd/log" "waiting up to 7[12][0-9][0-9]s (--wait-window, to measurement dl-long's deadline [^ ]*) for it to conclude, then for a slot, for: echo after-the-long-window$"; then
   ok "...which waits to the window's own deadline, past the hour (#737)"
   grep -q "measurement window dl-long holds testbox (.*; due to conclude by [^ ]*)$" "$dbd/log" &&
-    ok "...naming when the window is due" || ko "the waiting batch did not name the window's deadline: $(cat "$dbd/log")"
+    grep -q "^EXECUTION SLOT testbox: window facts: measurement window dl-long of wave w, task dl-long, due by [^ ]* (in 1[12][0-9] min)$" "$dbd/log" &&
+    ok "...naming when the window is due, and its wave, task and deadline on a line of their own (THE HOLDER'S FACTS, #1698)" || ko "the waiting batch did not name the window's deadline: $(cat "$dbd/log")"
+  expect "status <box> names the window holding the box, with its wave, task and deadline (#1698)" 0 \
+    "^STATUS testbox: held by measurement window dl-long of wave [^ ]*, task dl-long, due by [^ ]* (in 1[12][0-9] min)$" -- "${FWS[@]}" status testbox
   fixture_done dl-long
   expect "...and once the window concludes the waiting batch takes a slot and runs (rc=0)" 0 "rc=0" -- "$BGR" wait "$dbd" --within 30
   grep -q "^after-the-long-window$" "$dbd/log" && ok "...with its output in the run's log" || ko "the waited batch's log: $(cat "$dbd/log")"
@@ -8025,11 +8029,11 @@ bgkill "$dbd"
 setup_step "could not open the window (setup)" "${FWS[@]}" execution window --no-gap --deadline 2 testbox "$(slotreq dl-short measurement)"
 setup_step "could not publish the drained hold opening (setup)" "${FWS[@]}" execution hold --request dl-short -- true
 expect "a bare --wait-window batch behind a window still open at its deadline is refused at it, naming it" 1 \
-  "^EXECUTION SLOT REFUSED testbox: measurement dl-short still holds testbox after [0-2]s (--wait-window, to measurement dl-short's deadline [^ ]*); no slot taken$" -- \
+  "^EXECUTION SLOT REFUSED testbox: measurement dl-short still holds testbox after [0-2]s (--wait-window, to measurement dl-short's deadline [^ ]*); no slot taken; measurement window dl-short of wave w, task dl-short, due by [^ ]* ([^)]*)$" -- \
   env FLEET_SLOT_WINDOW_POLL=1 "${FWS[@]}" execution slot --wait-window -- echo past-the-deadline
 grep -q "^past-the-deadline$" <<<"$out" && ko "the batch ran beside the window: $out" || ok "...running nothing"
 expect "...while an explicit --wait-window=<seconds> keeps its own bound" 1 \
-  "^EXECUTION SLOT REFUSED testbox: measurement dl-short still holds testbox after 1s (--wait-window); no slot taken$" -- \
+  "^EXECUTION SLOT REFUSED testbox: measurement dl-short still holds testbox after 1s (--wait-window); no slot taken; measurement window dl-short of wave w, task dl-short, due by [^ ]* ([^)]*)$" -- \
   env FLEET_SLOT_WINDOW_POLL=1 "${FWS[@]}" execution slot --wait-window=1 -- echo explicit
 fixture_done dl-short
 setup_step "could not open the window (setup)" "${FWS[@]}" execution window --no-gap testbox "$(slotreq dl-none measurement)"

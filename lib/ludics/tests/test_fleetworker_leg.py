@@ -1266,7 +1266,7 @@ def standing(state: str = "suspended", by: str = "w1") -> dict[str, Any]:
 def window(identity: str, state: str = "launching") -> dict[str, Any]:
     return {"request_id": identity, "coordinator": "coord", "state": state, "window": True,
             "created_at": "2026-10-18T00:00:00+00:00",
-            "request": {"execution_host": "testbox", "kind": "measurement", "worker": "m", "issue": "o/r#2"}}
+            "request": {"execution_host": "testbox", "kind": "measurement", "wave": "mw", "worker": "m", "issue": "o/r#2"}}
 
 
 class WindowWait(unittest.TestCase):
@@ -1288,8 +1288,9 @@ class WindowWait(unittest.TestCase):
     def test_without_wait_window_it_is_refused_at_once_naming_the_window(self) -> None:
         result, out, _, reads = self.wait([], ["--cpu"])
         self.assertEqual((result, reads), (1, 0))
+        # THE HOLDER'S FACTS (registry.py, ludics#1698): the window's wave, task and deadline, after the words.
         self.assertEqual(out, "EXECUTION LEG REFUSED: it is suspended by measurement window w1; run the leg once that"
-                              " window concludes, or give it --wait-window, which waits for it\n")
+                              " window concludes, or give it --wait-window, which waits for it; measurement window w1 of wave mw, task m, with no deadline recorded\n")
 
     def test_a_window_that_closes_inside_the_bound_lets_the_leg_run(self) -> None:
         restored = [standing("launching"), window("w1", "concluded")]
@@ -1316,7 +1317,7 @@ class WindowWait(unittest.TestCase):
         result, out, err, reads = self.wait([[standing(), window("w1")]], ["--wait-window=0"])
         self.assertEqual((result, reads), (1, 0))
         self.assertEqual(out, "EXECUTION LEG REFUSED testbox: measurement w1 still holds testbox after 0s"
-                              " (--wait-window); nothing ran\n")
+                              " (--wait-window); nothing ran; measurement window w1 of wave mw, task m, with no deadline recorded\n")
         self.assertIn("measurement window w1 holds testbox", err)
 
     def test_a_read_torn_by_the_conclusion_is_waited_past(self) -> None:
@@ -1334,7 +1335,7 @@ class WindowWait(unittest.TestCase):
         result, out, _, _ = self.wait([stuck] * 10000, ["--wait-window=1"])
         self.assertEqual(result, 1)
         self.assertEqual(out, "EXECUTION LEG REFUSED testbox: measurement w1 still holds testbox after 1s"
-                              " (--wait-window); nothing ran\n")
+                              " (--wait-window); nothing ran; measurement window w1 of wave mw, task m, with no deadline recorded\n")
 
     def test_a_suspending_window_absent_from_a_read_is_waited_for_by_its_id(self) -> None:
         # The opening's torn read: the record already suspended, the window not yet listed.
@@ -1345,7 +1346,9 @@ class WindowWait(unittest.TestCase):
         assert isinstance(result, dict)
         self.assertEqual((result["state"], out, reads), ("launching", "", 3))
         self.assertIn("EXECUTION LEG testbox: measurement window w2 holds testbox (its record is not in this read of"
-                      " the registry)", err)
+                      " the registry)\nEXECUTION LEG testbox: window facts: w2: no recorded window facts\n"
+                      "EXECUTION LEG testbox: waiting up to 30s (--wait-window) for it to conclude, then for a slot, for:"
+                      " tools/check.sh\n", err)
 
     def test_a_suspension_the_registry_never_ends_is_refused_at_the_bound_naming_its_window(self) -> None:
         orphan = [standing(by="w9"), window("w1", "concluded")]

@@ -451,7 +451,29 @@ anyone will ask again; the retry is its coordinator's (`execution window --wait-
 again each poll until the window opens or its bound runs out: execution.py's THE PENDING WAIT;
 `wave drive`'s RETRY; or by hand), and a mark nobody renews holds a loop back for PENDING_TTL
 seconds at most. Only that capacity refusal writes one: a halt, a lane lock, a gap answer and any
-other refusal write none.
+other refusal write none. A mark also carries its request's `wave` and the window's `deadline` (null
+without one), for THE HOLDER'S FACTS; a mark written before them reads as naming neither.
+
+THE HOLDER'S FACTS (ludics#1698). A coordinator refused behind another wave's measurement could not
+choose between waiting and moving the work: nothing said whose it was or when it would end. So every
+refusal or wait line caused by an outstanding measurement, a window or not, adds one clause of its
+own after the words it already had (`holder_facts`): `<measurement|measurement window> <id> of wave
+<wave>, task <worker>, due by <time> (in <n> min | past due)`, and, while the record's
+`hold_opened_at` is null, `; its hold has not opened yet, and its budget starts when it does`. The
+time is the effective deadline the listing projects (`hold_deadline_at`, else `deadline_at`), and the
+minutes are counted on the anchor's clock: here from the action's own `now`, on the near side from a
+listing's `deadline_left`, so no near-side clock is compared with the anchor's; a listing with no
+`deadline_left` gives the time without the minutes, and a record with no deadline says
+`with no deadline recorded`. A pending window (THE PENDING WINDOW) has no deadline yet, so its
+clause (`pending_facts`) says so and gives the budget the mark carries and the minutes until its
+mark lapses. "Due by" is the budget's end, not a promise: a window may conclude early, and nothing
+here concludes a late one. A request's wave and worker are free text, so the clause writes each
+control or line-separating character as its `\\uXXXX` escape (`one_line`): a refusal stays one line
+for a reader that keeps one (the loop's). The readers are this module's capacity, window and
+suspension refusals, a `run` of a suspended record among them (so `execution assign`'s refused
+block, which relays them), `execution slot`'s wait, progress, refusal and slot-timeout lines,
+tip-run's yields and its relay of this module's refusal (so the integration loop's `NOT STARTED`
+line), and `fleet-worker.sh status <box>`.
 
 THE BACKEND MARK (after ludics-lite#793). `pinned_backend` is a top-level record field saying that
 the run's starter checked its command pins that backend: `execution tip-run` writes it on the
@@ -1240,21 +1262,24 @@ def check_capacity(data: Record, records: dict[str, Record], canonical_hosts: se
         return None
     owners = owner_list(outstanding)
     measuring = [r for r in outstanding if r["request"]["kind"] == "measurement"]
+    # THE HOLDER'S FACTS (see the header): the measurement's own clause, after the words above it.
+    now = datetime.now(timezone.utc)
+    facts = "".join(f"; {holder_facts(r, now)}" for r in measuring)
     if window:
         opened = [r["request_id"] for r in measuring if r.get("window")]
         if opened:
-            refuse(f"measurement window {opened[0]} is already open on {host}; open the next one when it concludes")
+            refuse(f"measurement window {opened[0]} is already open on {host}; open the next one when it concludes{facts}")
         refuse(f"box owned by {owners} (a measurement window suspends only standing reservations, "
-               f"and needs {host} otherwise to itself)")
+               f"and needs {host} otherwise to itself){facts}")
     if kind == "measurement":
         hint = ("; every one is standing, which `fleet-worker.sh execution window` suspends for the measurement"
                 if all(r["request"].get("standing") for r in outstanding) else "")
-        refuse(f"box owned by {owners} (measurement needs {host} to itself{hint})")
+        refuse(f"box owned by {owners} (measurement needs {host} to itself{hint}){facts}")
     if measuring:
         windows = [r["request_id"] for r in measuring if r.get("window")]
         if windows and data.get("standing"):
             return windows[0]
-        refuse(f"box owned by {owners} (a measurement holds {host} exclusively)")
+        refuse(f"box owned by {owners} (a measurement holds {host} exclusively){facts}")
     # Standing iteration records hold nothing at run time, so they neither fill a slot nor can
     # be refused for want of one; they remain outstanding for measurement exclusivity above.
     if data.get("standing"):
@@ -1279,8 +1304,66 @@ def check_capacity(data: Record, records: dict[str, Record], canonical_hosts: se
 
 def owner_list(records: list[Record]) -> str:
     """The records a refusal names, each as its worker, request and coordinator."""
-    return ", ".join(f"{r['request']['worker']} request={r['request_id']} coordinator={r['coordinator']}"
+    return ", ".join(f"{one_line(r['request']['worker'])} request={r['request_id']} coordinator={r['coordinator']}"
                      for r in records)
+
+
+LINE_BREAKING = re.compile("[\x00-\x1f\x7f-\x9f\u2028\u2029]")
+
+
+def one_line(value: Any) -> str:
+    """A request's free text (its wave, its worker) as one line of a refusal: every control or
+    line-separating character written as its ``\\uXXXX`` escape, so no payload splits the line a
+    reader keeps (waveloop's `NOT STARTED` line; THE HOLDER'S FACTS)."""
+    return LINE_BREAKING.sub(lambda found: f"\\u{ord(found.group()):04x}", str(value))
+
+
+def holder_facts(record: Record, now: datetime | None = None) -> str:
+    """THE HOLDER'S FACTS (see the header): one clause naming a measurement's wave, task and
+    deadline. ``now`` is this anchor's clock; without it the minutes are the listing's
+    ``deadline_left``, and absent that they are not given. Read defensively: a near-side caller
+    hands it a record off a listing."""
+    request = as_object(record.get("request")) or {}
+    what = "measurement window" if record.get("window") is True else "measurement"
+    owner = (f"{what} {one_line(record.get('request_id'))} of wave {one_line(request.get('wave'))},"
+             f" task {one_line(request.get('worker'))}")
+    at = record.get("hold_deadline_at") or record.get("deadline_at")
+    when: datetime | None = None
+    if isinstance(at, str):
+        with contextlib.suppress(ValueError):
+            when = datetime.fromisoformat(at)
+    if when is None or when.tzinfo is None:
+        due = "with no deadline recorded"
+    else:
+        left = record.get("deadline_left")
+        seconds = time_left(cast(str, at), now) if now is not None else left if type(left) is int else None
+        due = f"due by {at}" + ("" if seconds is None else " (past due)" if seconds <= 0
+                                else f" (in {math.ceil(seconds / 60)} min)")
+    opened = ("; its hold has not opened yet, and its budget starts when it does"
+              if "hold_opened_at" in record and record["hold_opened_at"] is None else "")
+    return f"{owner}, {due}{opened}"
+
+
+def suspended_refusal(record: Record, records: dict[str, Record]) -> str:
+    """Why a suspended record takes no `run`, dispatch, record or reconcile, with its window's facts
+    (THE HOLDER'S FACTS) when that window is in ``records``."""
+    holder = records.get(str(record["suspended_by"]))
+    return (f"{record['request_id']} is suspended by measurement window {record['suspended_by']}, which restores it "
+            f"when it concludes; conclude it only once its worker has handed back"
+            + (f"; {holder_facts(holder, datetime.now(timezone.utc))}" if holder is not None else ""))
+
+
+def pending_facts(mark: Record) -> str:
+    """THE HOLDER'S FACTS for a pending window's mark (see the header): it has no deadline yet."""
+    budget = mark.get("deadline")
+    lapse = mark.get("expires_left")
+    return (f"pending window {one_line(mark.get('id'))} of wave {one_line(mark.get('wave'))},"
+            f" task {one_line(mark.get('worker'))}, not open yet,"
+            " so no deadline runs; "
+            + (f"once its hold opens it is due within {math.ceil(budget / 60)} min" if type(budget) is int and budget > 0
+               else "it records no budget")
+            + (f"; its mark lapses in {math.ceil(lapse / 60)} min unless it is asked again"
+               if type(lapse) is int and lapse > 0 else ""))
 
 
 def slot_holders(outstanding: list[Record], counted: list[Record], reserved: Record | None) -> str:
@@ -1376,13 +1459,16 @@ def sweep_pending(directory: Path, now: datetime) -> None:
                 path.unlink()
 
 
-def mark_pending(directory: Path, request: Record, identity: str, blockers: list[str], now: datetime) -> NoReturn:
-    """THE PENDING WINDOW's mark, written whole, then its answer (exit 3)."""
+def mark_pending(directory: Path, request: Record, identity: str, blockers: list[str], now: datetime,
+                 deadline: int | None = None) -> NoReturn:
+    """THE PENDING WINDOW's mark, written whole, then its answer (exit 3). ``deadline`` is the window's
+    budget, which the mark carries for THE HOLDER'S FACTS."""
     directory.mkdir(parents=True, exist_ok=True)
     sweep_pending(directory, now)
     host = request["execution_host"]
     expires = now + timedelta(seconds=PENDING_TTL)
-    mark = {"box": host, "id": identity, "worker": request["worker"], "seen": now.isoformat(), "expires": expires.isoformat()}
+    mark = {"box": host, "id": identity, "worker": request["worker"], "wave": request["wave"], "deadline": deadline,
+            "seen": now.isoformat(), "expires": expires.isoformat()}
     fd, temporary = tempfile.mkstemp(prefix=".pending-", dir=directory)
     try:
         with os.fdopen(fd, "w") as stream:
@@ -1877,6 +1963,10 @@ def main(argv: list[str]) -> None:
             else:
                 # A repeated `run` never repeats a launch: the connection that dropped after the
                 # first one may have started the runner. Only a still-reserved own record proceeds.
+                if record["state"] == "suspended":
+                    # Never dispatched, if suspended from `reserved`: the window restores it, and its
+                    # facts say when (THE HOLDER'S FACTS), as the suspension refusal below does.
+                    refuse(suspended_refusal(record, records))
                 if record["state"] != "reserved":
                     refuse(f"assignment already dispatched (state {record['state']}); reconcile, never run twice")
                 if record["lease_token"] != token:
@@ -1919,7 +2009,7 @@ def main(argv: list[str]) -> None:
                     refuse("launches halted; ordinary reservations refused (only the named triage_reason reservation"
                            " and an execution tip-run loop run are admitted)")
             if blockers:
-                mark_pending(Path(root) / "pending-windows", request, identity, blockers, clock)
+                mark_pending(Path(root) / "pending-windows", request, identity, blockers, clock, window_deadline)
             if action == "window":
                 # Last of the admission checks: a gap answer is retried, and only a window every
                 # other check admits may wait for one.
@@ -2034,8 +2124,7 @@ def main(argv: list[str]) -> None:
                 return
             refuse("assignment already concluded")
         if record["state"] == "suspended" and action not in {"conclude", "release"}:
-            refuse(f"{identity} is suspended by measurement window {record['suspended_by']}, which restores it "
-                   f"when it concludes; conclude it only once its worker has handed back")
+            refuse(suspended_refusal(record, records))
         if action == "dispatch":
             if record["state"] != "reserved":
                 refuse("dispatch requires reserved state; reconcile an uncertain launch")

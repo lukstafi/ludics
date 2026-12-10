@@ -121,6 +121,8 @@
 #                          # each launch keeps its own fence, start and --status (#872, workers.py THE BATCH)
 #   fleet-worker.sh attach <box> <name> [--interval <sec>]
 #   fleet-worker.sh status <box> <name>
+#   fleet-worker.sh status <box>   # what keeps correctness work off the box: each measurement there and each
+#                          # pending window, with its wave, task and deadline (status.py, THE BOX'S WINDOW; #1698)
 #   fleet-worker.sh status --json [--since <hours>]   # observers' read, no lease: each lease's host, since,
 #                          # repositories and halt (never a token), the fleet-wide halt, every board's tasks with a derived phase,
 #                          # active executions; one versioned JSON document (lib/ludics/fleetworker/status.py)

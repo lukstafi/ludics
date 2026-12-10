@@ -8,6 +8,23 @@ owned here: a closed document, and a row's phase as Ludics derives it (``takeove
 ``status`` with any other first argument is a CLI worker's stall read, ``status <box> <name>``
 (``workers.cmd_status``), unchanged: a box name never starts with ``-``, so ``--json`` names this form.
 
+THE BOX'S WINDOW (ludics#1698). ``status <box>``, the box alone, says what keeps correctness work off
+it: one line per outstanding measurement on the box, ``STATUS <box>: held by <facts>``, and one per
+live pending-window mark naming it, ``STATUS <box>: <facts>`` (registry.py, THE HOLDER'S FACTS: the
+window's wave, task and deadline, the same clause every refusal behind it adds), or ``STATUS <box>:
+no measurement holds <box>, and no window is pending there``. Exit 0 said; 1 a registry or
+pending-window read that failed or did not parse (said, with what was read); 2 usage (a box not in
+FLEET_BOXES); 4 the anchor did not answer (``STATUS UNREACHABLE <anchor>``). It reads the registry's
+``pending-windows`` and then its ``list`` (active, compact), lease-free, and nothing else; a mark it
+cannot read counts on every box, as tip-run counts it. Two reads, not one snapshot, in that order: a
+window's opening publishes its record before it removes its mark, so a window pending or open
+across the call is seen by one read or the other, and a readable mark on the box whose window the
+later read lists as a measurement window on the box is said only as the open window (an
+unreadable mark, and a mark beside an ordinary measurement of the same id, are always said: the
+registry holds both). A record matches the box by its exact name
+(``slot.measurement_records``, the selector ``execution slot`` and tip-run refuse on; ``execution
+list --host`` is the read that folds aliases).
+
 THE DOCUMENT, version 2 (this header is the one statement of it; version 1 had one ``coordinator``,
 before a lease was a set of repositories, ludics#1429). One JSON object on stdout:
 
@@ -76,8 +93,10 @@ from ludics import cli
 from ludics.fleetworker import lease
 from ludics.fleetworker.board import store_command
 from ludics.fleetworker.boardstore import COUNTERS, PLANNER_KEYS, STAMP
-from ludics.fleetworker.config import Config
-from ludics.fleetworker.execution import listing, records_of
+from ludics.fleetworker.config import Config, in_roster
+from ludics.fleetworker.execution import listing, pending_windows, records_of
+from ludics.fleetworker.registry import holder_facts, pending_facts
+from ludics.fleetworker.slot import measurement_records
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.takeover import phase_of, row_state, state_word
 from ludics.fleetworker.transport import PAYLOAD_ON_FD, err, prelude, run_on
@@ -236,3 +255,49 @@ def cmd_status_json(cfg: Config, args: list[str]) -> int:
     }
     cli.say(json.dumps(document, ensure_ascii=False))
     return 3 if errors else 0
+
+
+def cmd_status_box(cfg: Config, args: list[str]) -> int:
+    """THE BOX'S WINDOW (see the header): ``status <box>``."""
+    box = args[0]
+    if not in_roster(cfg, box):
+        die(f"status: {box} is not a FLEET_BOXES entry ({cfg.boxes}); status <box> [<name>]")
+    # The marks first (see the header): an opening publishes its record before it removes its mark.
+    marked = pending_windows(cfg)
+    if marked.unreachable:
+        err(f"STATUS UNREACHABLE {cfg.anchor}")
+        return 4
+    done = listing(cfg, options={"active": True, "compact": True})
+    if done.unreachable:
+        err(f"STATUS UNREACHABLE {cfg.anchor}")
+        return 4
+    records = records_of(done.out) if done.rc == 0 else None
+    try:
+        decoded: Any = json.loads(marked.out) if marked.rc == 0 else None
+    except ValueError:
+        decoded = None
+    marks = (cast(list[dict[str, Any]], decoded) if isinstance(decoded, list)
+             and all(isinstance(m, dict) for m in cast(list[Any], decoded)) else None)
+    lines: list[str] = []
+    held = measurement_records(records or [], box)
+    lines += [f"STATUS {box}: held by {holder_facts(r)}" for r in held]
+    # A window that opened between the two reads is said once, as open (see the header): only a
+    # readable mark whose own id the later read lists as a measurement on this box.
+    opened = {str(r.get("request_id")).lower() for r in held if r.get("window") is True}
+    if marks is not None:
+        for mark in marks:
+            if not mark.get("unreadable") and mark.get("box") == box and str(mark.get("id")).lower() in opened:
+                continue
+            if mark.get("unreadable"):
+                lines.append(f"STATUS {box}: pending-window mark {mark.get('id')} is unreadable, so a window may wait"
+                             f" for {box}")
+            elif mark.get("box") == box:
+                lines.append(f"STATUS {box}: {pending_facts(mark)}")
+    if records is None:
+        lines.append(f"STATUS {box}: the anchor's registry could not be read (exit {done.rc}), so what holds {box} is unknown")
+    if marks is None:
+        lines.append(f"STATUS {box}: the anchor's pending windows could not be read (exit {marked.rc}), so whether a"
+                     f" window waits for {box} is unknown")
+    for line in lines or [f"STATUS {box}: no measurement holds {box}, and no window is pending there"]:
+        cli.say(line)
+    return 1 if records is None or marks is None else 0

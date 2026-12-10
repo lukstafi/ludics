@@ -116,9 +116,12 @@ def run_verb(cfg: Config, verb: str, rest: list[str]) -> int:
         case "attach":
             return workers.cmd_attach(cfg, rest)
         case "status":
-            # `status --json` is the observers' read (status.py); any other first word is a box.
+            # `status --json` is the observers' read (status.py); any other first word is a box,
+            # alone its window line (status.py, THE BOX'S WINDOW), with a name a CLI worker's stall read.
             if rest[:1] == ["--json"]:
                 return status.cmd_status_json(cfg, rest)
+            if len(rest) == 1 and not rest[0].startswith("-"):
+                return status.cmd_status_box(cfg, rest)
             return workers.cmd_status(cfg, rest)
         case "log":
             return workers.cmd_log(cfg, rest)

@@ -55,7 +55,9 @@ bound; a stopped driver leaves its run running, and the next driver resumes it:
   2. At the last judged commit: wait ``poll`` seconds. Past it: ``execution tip-run <payload> --tip
      <branch> --id-prefix <wave>-<name> --checkout <dir> [--cpu] [--full-loop] -- <command>``.
      ``TIP-RUN STARTED`` (exit 0): wait. ``NOT STARTED`` (exit 1, the box busy or the tip unread
-     there): a note and a ``poll``. Anything else: ``LOOP UNKNOWN``, exit 4 (2 on its usage).
+     there): a note and a ``poll``; the note is tip-run's line whole, so a yield to a measurement or
+     a pending window names its wave, task and deadline (registry.py, THE HOLDER'S FACTS, ludics#1698).
+     Anything else: ``LOOP UNKNOWN``, exit 4 (2 on its usage).
   3. The wait: ``execution tip-run --wait <id>``, re-issued while it exits 3 (RUNNING). Exit 0's
      ``TIP-RUN CONCLUDED <id> <verdict> <box> <sha> <dir>``: ``pass`` makes the sha the last judged
      and goes to step 1 at once; ``fail`` or ``timeout`` is ``LOOP RED``, exit 1; ``cancelled`` is
