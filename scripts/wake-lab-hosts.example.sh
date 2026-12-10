@@ -91,8 +91,11 @@ boots_into() { case "$1" in
 
 # Optional, read by scripts/wake-lab-idle.sh alone: how many seconds a box must stay quiet (no
 # reservation, lock, sleep block, other user session or load) before that script puts it to sleep
-# with `wake-lab.sh sleep`. A box with no row is never put to sleep by it. rog idles at about
-# 30-37 W, the fleet's highest, so it is the one worth sleeping (measured 2026-12-07).
+# with `wake-lab.sh sleep` -- or, for a box whose kind_of is wsl, powers it down with
+# `wake-lab.sh down` once Windows shows no logged-in user, other ssh connection, running WSL guest
+# or load. A box with no row is never parked by it. rog idles at about 30-37 W and elite at about
+# 27 W in its chips alone, the fleet's two highest, so they are the ones worth parking (measured
+# 2026-12-07 and 2026-12-10).
 idle_sleep_after_of() { case "$1" in
-  rog) echo 1800 ;;
+  rog|elite) echo 1800 ;;
   *) return 1 ;; esac; }

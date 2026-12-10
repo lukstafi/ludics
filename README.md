@@ -1015,12 +1015,15 @@ the CI job's timeout (ludics-lite#640). The `section watchdog` section proves it
 suite with a planted stall.
 
 `wake-lab-idle.sh`, run every ten minutes by a launchd agent on the machine that drives
-`wake-lab.sh`, puts a native-Linux box to sleep once it has stayed quiet for the seconds its site
-row `idle_sleep_after_of` gives (rog alone: it idles at about 30-37 W, the others at 10 W or less).
-Quiet is a fail-closed allowlist read from `wake-lab.sh status` and a probe on the box (no
-reservation, lock, sleep block, other user session or load); the sleep is `wake-lab.sh sleep`, with
-its refusals. `test-wake-lab-idle.sh` pins the quiet clock and every busy signal against a fake
-`wake-lab.sh` and a fake ssh that runs the script's own probe under a fake `loginctl`.
+`wake-lab.sh`, parks a box once it has stayed quiet for the seconds its site row
+`idle_sleep_after_of` gives: a native-Linux box is put to sleep, and a Windows + WSL box is powered
+down, the one state such a box is sure to wake from. Quiet is a fail-closed allowlist read from
+`wake-lab.sh status` and a probe on the box: no reservation or lock, and on Linux no sleep block,
+other user session or load, on Windows no logged-in user, other ssh connection, running WSL guest
+or load. The action is `wake-lab.sh sleep` or `wake-lab.sh down`, with its refusals.
+`test-wake-lab-idle.sh` pins the quiet clock and every busy signal against a fake `wake-lab.sh` and
+a fake ssh that runs the script's own Linux probe under a fake `loginctl`; the Windows probe is
+PowerShell no runner here can run, so a fake answers in its place.
 
 `test-wake-lab-linux.sh` exercises native Ubuntu status, wake and power handling with the WSL
 adapter absent, including the lab-lock columns (a held lock, a free one with a stale line, and no
