@@ -60,7 +60,7 @@ prompts mid-wave.
 - **Task chips:** the default **post-wave coordination loop** needs no chip spawner. In the
   explicit spawn-chips mode, use Antigravity's built-in `conversations` skill to create persistent
   local conversations for each chip (or report chip candidates if unavailable).
-- **Close-out:** report `cache-misses.py --agy --wave <wave>` for the Gemini arm (SKILL.md,
+- **Close-out:** report `cache-misses.py --agy --wave <wave>` for the Gemini workers (SKILL.md,
   *Close out*); its default mode reads Claude Code transcripts only, so skip that one.
 
 ## Paths

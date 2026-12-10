@@ -1,9 +1,8 @@
 # A/B waves: two worker profiles compared
 
 Read this for a wave whose wave file has a `split`, or when the user asks for a comparison of
-workers or for load balancing between them. A wave with one kind of worker needs none of it. The
-split the site runs when the user leaves workers open is in
-[`worker-defaults.json`](../worker-defaults.json).
+workers or for load balancing between them. The site's defaults declare none: a split comes on the
+user's word alone, and its arms replace the tier rule (SKILL.md, *Launch*).
 
 ## The split
 

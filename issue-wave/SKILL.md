@@ -434,11 +434,12 @@ override applied: put it in `wave.json`, drop what the user's choices replace, a
 task's profile in the wave summary, where the user can veto it. Its keys:
 
 - **Profiles** (`profiles`, beside the wave's own `transport` and `kind`): the kinds of worker the
-  wave runs. A CLI profile's worker runs on its issue's home box (the sprint's *Native or CLI by
+  wave runs. The site's follow the tier: `light` up to D2, `strong` from D2/D3 (or its `-native`
+  alias). A CLI profile's worker runs on its issue's home box (the sprint's *Native or CLI by
   home box* rule places Claude workers), and the handoff driver answers its routine turns
   ([coordinator-kit.md](references/coordinator-kit.md#a-mixed-wave)).
-- **Split** (`split`): two profiles compared as an A/B, each issue assigned by its number and never
-  for fit. Read [ab-testing.md](references/ab-testing.md) before scoping such a wave.
+- **Split** (`split`): the user's choice alone, an A/B of two profiles with each issue assigned by
+  its number, never by tier or fit: [ab-testing.md](references/ab-testing.md).
 - **Review** (`review`): the reviewer whose checkpoint every PR of the wave gets.
 - **Planning** (`planning`): the paired planner and critic (*Planning mode, per issue*).
 
@@ -717,17 +718,15 @@ transport when a task reaches those paths.
 
 ### Codex model choice
 
-A Codex worker's model and reasoning effort are its profile's, at every tier (the site's are in
-`worker-defaults.json`, *Launch*), and a native one is spawned with that pair. Keep D1/D2/D3 as implementation-difficulty
-labels. Assess semantic coupling, verification risk (low: local deterministic acceptance; medium:
-timing-sensitive claims or extensive negative controls; high: platform semantics, GPU searches or
+A Codex worker's model and reasoning effort are its profile's, which the tier picks (*Launch*), and
+a native one is spawned with that pair. Assess semantic coupling, verification risk (low: local
+deterministic acceptance; medium: timing-sensitive claims or extensive negative controls; high: platform semantics, GPU searches or
 expanding language-feature combinations) and delivery overhead (shared files, dependencies, slow CI
 or likely repeated reviews) separately. They shape the brief, the verification plan and the
 planning mode, not the model, and high verification risk calls for a concrete verification plan. If
 the first substantial review exposes interacting semantics or expanding scope, reassess toward D3
 and clarify contract boundaries before another incremental fix cycle. The worker keeps its model
-through the task. Codex workers own implementation through `ship-pr` and merge, with explicit
-briefs, test evidence, CI gates and coordinator escalation.
+through the task.
 
 The IDs are the ones `~/.codex/models_cache.json` lists on the worker's box: read them there when a
 profile's may have moved. A box whose codex predates them is refused at `preflight`, since its

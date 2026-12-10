@@ -2,10 +2,9 @@
   "claude": {
     "transport": "subagent",
     "kind": "claude",
-    "split": {"by": "issue-number", "odd": "sol", "even": "neon"},
     "profiles": {
-      "sol": {"transport": "cli", "kind": "codex", "model": "gpt-6.2-sol", "effort": "high"},
-      "neon": {"transport": "cli", "kind": "gemini", "model": "gemini-4-neon-high"}
+      "light": {"transport": "cli", "kind": "codex", "model": "gpt-6.2-sol", "effort": "high"},
+      "strong": {"transport": "cli", "kind": "codex", "model": "gpt-6.2-astra", "effort": "high"}
     },
     "review": {"kind": "claude", "model": "opus", "label": "Claude Opus 5.5"},
     "planning": {
@@ -16,11 +15,10 @@
   "gemini": {
     "transport": "subagent",
     "kind": "gemini",
-    "split": {"by": "issue-number", "odd": "sol", "even": "neon"},
     "profiles": {
-      "sol": {"transport": "cli", "kind": "codex", "model": "gpt-6.2-sol", "effort": "high"},
-      "neon": {"transport": "cli", "kind": "gemini", "model": "gemini-4-neon-high"},
-      "neon-native": {"transport": "subagent", "kind": "gemini", "model": "gemini-4-neon-high"}
+      "light": {"transport": "cli", "kind": "gemini", "model": "gemini-4-neon-high"},
+      "light-native": {"transport": "subagent", "kind": "gemini", "model": "gemini-4-neon-high"},
+      "strong": {"transport": "cli", "kind": "codex", "model": "gpt-6.2-astra", "effort": "high"}
     },
     "review": {
       "by_kind": {
@@ -39,15 +37,16 @@
     "transport": "subagent",
     "kind": "codex",
     "profiles": {
-      "sol": {"transport": "cli", "kind": "codex", "model": "gpt-6.2-sol", "effort": "high"},
-      "sol-native": {"transport": "subagent", "kind": "codex", "model": "gpt-6.2-sol", "effort": "high"}
+      "light": {"transport": "cli", "kind": "codex", "model": "gpt-6.2-sol", "effort": "high"},
+      "light-native": {"transport": "subagent", "kind": "codex", "model": "gpt-6.2-sol", "effort": "high"},
+      "strong": {"transport": "cli", "kind": "codex", "model": "gpt-6.2-astra", "effort": "high"},
+      "strong-native": {"transport": "subagent", "kind": "codex", "model": "gpt-6.2-astra", "effort": "high"}
     }
   },
   "projects": {
     "ludics": {
       "claude": {
         "profiles": null,
-        "split": null,
         "review": {"kind": "codex", "model": "gpt-6.2-astra", "effort": "high", "label": "GPT-6.2 Astra"},
         "planning": {
           "planner": {"model": "gpt-6.2-astra", "effort": "high"},

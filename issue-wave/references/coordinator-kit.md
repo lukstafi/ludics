@@ -131,8 +131,8 @@ open, and on stderr whether a project's override applied (`wavedefaults.py`). It
 [`worker-defaults.json`](../worker-defaults.json): a fragment per kind, in the wave file's own keys
 and grammar, and under `projects` a core project's override of a kind's fragment (the core is the
 name in the wave id). A key the override names replaces the fragment's value whole, and `null`
-removes the key: this repository's waves run the wave's own native Claude worker, with no profiles
-and no split. A standing preference for one project goes there; one wave's choice goes in that
+removes the key: this repository's waves run the wave's own native Claude worker, with no profiles.
+A standing preference for one project goes there; one wave's choice goes in that
 wave's file.
 
 ## A mixed wave
@@ -142,7 +142,6 @@ runs another kind of worker names each kind as a profile, and each other box a C
 as a host:
 
 ```json
-"split": {"by": "issue-number", "odd": "sol", "even": "neon"},
 "profiles": {"sol": {"transport": "cli", "kind": "codex", "model": "gpt-6.2-sol", "effort": "high"},
              "neon": {"transport": "cli", "kind": "gemini", "model": "gemini-4-neon-high"}},
 "hosts": {"rog-nv-linux": {"checkout": "/home/lukstafi/ocannl-staging", "scratch": "/home/lukstafi/wave-scratch"}}
@@ -198,7 +197,7 @@ for a Codex worker's PR, a Codex one for a Gemini worker's) and cross-family pai
 
 A project that ships its own review part adds it to the fragment's `review`
 (`"project_part": ".github/review-checkpoint.md"`). A Neon-only wave, the user's explicit choice,
-is the same fragment without its `split`, its `sol` profile and the `codex` entries of both
+is the same fragment without its `strong` profile and the `codex` entries of both
 `by_kind` maps, which `preflight --planner` would otherwise probe: the `gemini` entries are then
 the wave's one reviewer, planner and critic.
 

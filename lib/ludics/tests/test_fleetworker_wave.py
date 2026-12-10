@@ -1138,9 +1138,13 @@ class WorkerDefaults(unittest.TestCase):
         site, _ = wavedefaults.resolve(data, "claude", "no-such-project")
         self.assertEqual(site, wavedefaults.resolve(data, "claude")[0], "a project with no override gets the site's fragment")
         ludics, overridden = wavedefaults.resolve(data, "claude", "ludics")
-        self.assertEqual(overridden, ["profiles", "split", "review", "planning"])
-        self.assertTrue({"profiles", "split"} <= set(site) and not {"profiles", "split"} & set(ludics),
-                        "this repository's waves run the wave's own native worker, with no A/B")
+        self.assertEqual(overridden, ["profiles", "review", "planning"])
+        self.assertTrue("profiles" in site and "profiles" not in ludics, "this repository's waves run the wave's own native worker")
+        for kind in wave.KINDS:
+            with self.subTest(kind=kind):
+                fragment, _ = wavedefaults.resolve(data, kind)
+                self.assertNotIn("split", fragment, "an A/B split is the user's choice, never a default")
+                self.assertTrue({"light", "strong"} <= set(fragment["profiles"]), "the site's workers follow the tier")
 
     def test_an_override_replaces_a_key_whole_and_null_removes_it(self) -> None:
         data = wavedefaults.parse_defaults(self.with_projects({"p": {"claude": {
