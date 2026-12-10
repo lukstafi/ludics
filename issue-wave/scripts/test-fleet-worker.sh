@@ -3673,7 +3673,7 @@ expect "...and with --cancelled it closes" 0 'done, no PR; 1 standing concluded 
 jq -e --arg id "$npid" --arg co "$npwt" --arg head "$nphead" \
   'any(.[]; .request_id == $id and .state == "concluded" and .verdict == "cancelled" and .remote_checkout == $co
      and .observed_sha == $head and .handle == "standing-handback:\($id)" and .log == "none: no run record named"
-     and (.evidence | contains("verdict cancelled as board close --cancelled reports it")))' \
+     and (.history[-1].data.evidence | contains("verdict cancelled as board close --cancelled reports it")))' \
   "$TMP/np-records.json" >/dev/null && ok "...the real registry concludes it cancelled off its checkout" || ko "no-run no-PR record not concluded cancelled"
 expect "...and a retry is a no-op" 0 'already closed$' -- "${FNP[@]}" board close npw "$npid" --no-pr --cancelled
 # #1355: a leg's execution host has the checkout; its agent host has the bg-run.
