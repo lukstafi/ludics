@@ -218,11 +218,12 @@ no unconcluded record and no other placement of this call holds there, by the re
 ``placed: <box> (request <id>; <why>)``, and ``ASSIGN PLACED`` and ``ASSIGN ASSIGNED`` name the
 box; the board placement is the placed box's. A replay looks first, before any probe, for the
 record placed for each request id, whatever its state and its box: past ``reserved`` it is
-``ALREADY`` (its board placement repaired), still ``reserved`` it is dispatched where it was placed --
-only for a runner that names a need the wave places that box for -- and one whose wave, worker, kind,
-revision or purpose differ from the request's is action required (exit 5), as is a request whose own id
-names a record placed for another. A request that names a box the wave places, but not for its need,
-contradicts itself: action required before anything is asked. A named box the wave does not place
+``ALREADY`` (its board placement repaired); one still ``reserved`` (its dispatch reconciled back), or
+one whose wave, worker, kind, revision or purpose differ from the request's, is action required (exit
+5) and never dispatched by a replay (the request it answered is not stored, so it cannot be compared
+whole), as is a request whose own id names a record placed for another. A request that names a box the wave places, but not for its need,
+contradicts itself: action required before anything is asked (unless the registry already holds it:
+then it is ``ALREADY``, whatever the wave says now). A named box the wave does not place
 at all keeps today's meaning: the worker's choice, asked first. Never placed: a
 measurement (``needs`` on one is refused: its box is part of its result), a ``command`` block, a
 block with no ``needs``. A block that names no box and cannot be placed (no ``--wave``, an order
@@ -1061,19 +1062,14 @@ def answering(records: list[dict[str, Any]], request_id: str) -> dict[str, Any] 
     return next((r for r in records if isinstance(r.get("placed_for"), str) and r["placed_for"].casefold() == want), None)
 
 
-def placed_problem(record: dict[str, Any], block: dict[str, Any], base: dict[str, Any], facts: "Facts | None") -> str:
-    """Why the record placed for ``block`` is not this request's (its owner or its request differ; and, for a
-    ``reserved`` one this call would dispatch, the block is no runner whose need the record's box runs by the
-    wave), or ''."""
+def placed_problem(record: dict[str, Any], block: dict[str, Any], base: dict[str, Any]) -> str:
+    """Why the record placed for ``block`` does not answer it as ``ALREADY`` (its owner or its request differ, or
+    it is still ``reserved``: a replay never dispatches a placed record), or ''."""
     there = execution.field(record, "request", "execution_host")
-    redispatched = record.get("state") == "reserved"
-    if redispatched and ("needs" not in block or "runner" not in block):
-        return (f"{execution.jq_text(record.get('request_id'))} is placed for it on {execution.jq_text(there)}, and only a"
-                " runner that names a need is placed: send it as it was, or under a new request id")
-    if redispatched and (facts is None or block["needs"] not in facts.needs.get(str(there), ())):
-        return (f"{execution.jq_text(record.get('request_id'))} is placed for it on {execution.jq_text(there)}, which"
-                f" {'this call cannot check (no --wave)' if facts is None else 'the wave does not place'} for need"
-                f" {block['needs']}; reconcile it before assigning again")
+    if record.get("state") == "reserved":
+        # Its need is the request's no longer, perhaps: the request is not stored, so a replay never redispatches.
+        return (f"{execution.jq_text(record.get('request_id'))} is placed for it on {execution.jq_text(there)} and is still"
+                " reserved: conclude it (not-launched) and send the request under a new id")
     for key, want in (("wave", base["wave"]), ("worker", base["worker"]), ("kind", block["kind"]),
                       ("requested_revision", block["requested_revision"]), ("purpose", block["purpose"])):
         if execution.field(record, "request", key) != want:
@@ -1176,8 +1172,9 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step = step, resend: Unsti
     # (no --wave, an unreadable order, no eligible box) is action required, and holds the whole call.
     unplaced: list[str] = []
     for block in selected:
-        if answering(records, block["request_id"]) is not None or "needs" not in block:
-            continue
+        if "needs" not in block or answering(records, block["request_id"]) is not None or (
+                (own := execution.record_of(records, block["request_id"])) is not None and own.get("state") != "reserved"):
+            continue  # an answered request is ALREADY, its board repaired whatever the wave says now
         if "execution_host" in block:
             # A named box the wave places, but not for this need, contradicts the request: never dispatched there.
             home, need = block["execution_host"], block["needs"]
@@ -1310,7 +1307,7 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step = step, resend: Unsti
             # THE PLACED REQUEST: a run an earlier call placed for this request answers it, wherever it is.
             placed = answering(records, request_id)
             if placed is not None:
-                problem = placed_problem(placed, block, base_fields, facts)
+                problem = placed_problem(placed, block, base_fields)
                 if problem:
                     err(f"ASSIGN REFUSED {shown_id}: {problem}; nothing asked")
                     action_required.append(f"{shown_id}: {problem}")
@@ -1363,8 +1360,8 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step = step, resend: Unsti
                 *(["--deadline", parsed.deadline] if parsed.deadline else []), block["execution_host"]]
             # THE PLACEMENT: the boxes this block is asked on, in order -- its own (or the one an earlier call
             # placed it on), then, for a need, every other eligible box, each asked only after a capacity refusal.
-            movable = placed is None and "needs" in block and facts is not None and not facts.order.problem
-            boxes = [home] if placed is None and home is not None else [block["execution_host"]] if placed is not None else []
+            movable = "needs" in block and facts is not None and not facts.order.problem
+            boxes = [home] if home is not None else []
             if movable:
                 boxes += placement.candidates(block["needs"], needs_of, order, cfg.boxes.split(),
                                               skip=[home] if home else [], within=within)
@@ -1372,24 +1369,14 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step = step, resend: Unsti
             asked = block
             full: list[str] = []
             skipped: list[str] = []
-            stopped = False
             for box in boxes:
-                if placed is None and box == home:
+                if box == home:
                     asked = block
                 else:
-                    if placed is None:
-                        clone: str = clones.get(box, "")
-                        index = placement.worktree_index(records, box, clone, base_fields["worker"], taken.get(box, []))
-                        asked = moved(block, box, clone, placement.placed_worktree(clone, base_fields["worker"], index),
-                                      placement.placed_id(request_id, box))
-                    elif not block.get("clone"):
-                        why = (f"{block['request_id']} was placed on {execution.shown(box)} by an earlier call, and this"
-                               " call's --wave names no clone there to dispatch it from")
-                        err(f"ASSIGN REFUSED {shown_id}: {why}; nothing asked")
-                        action_required.append(f"{shown_id}: {why}")
-                        refusal_status = ASSIGN_ACTION_REQUIRED
-                        stopped = True
-                        break
+                    clone: str = clones.get(box, "")
+                    index = placement.worktree_index(records, box, clone, base_fields["worker"], taken.get(box, []))
+                    asked = moved(block, box, clone, placement.placed_worktree(clone, base_fields["worker"], index),
+                                  placement.placed_id(request_id, box))
                     if not is_local(cfg, box):
                         if box not in probed:
                             probed[box] = reached.get(box) or ask(cfg, box)
@@ -1413,10 +1400,9 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step = step, resend: Unsti
             tried = "; ".join(([f"full: {' '.join(map(execution.shown, full))}"] if full else [])
                               + ([f"skipped: {' '.join(map(execution.shown, skipped))}"] if skipped else []))
             if answer is None:
-                if not stopped:
-                    err(f"ASSIGN REFUSED {shown_id}: no box took it ({tried or 'no box to ask'}); nothing assigned:"
-                        " the same call asks again")
-                    refusal_status = refusal_status or 1
+                err(f"ASSIGN REFUSED {shown_id}: no box took it ({tried or 'no box to ask'}); nothing assigned:"
+                    " the same call asks again")
+                refusal_status = refusal_status or 1
                 continue
             box = asked["execution_host"]
             if answer.rc == 4 or answer.unreachable:
@@ -1455,8 +1441,7 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step = step, resend: Unsti
             command = asked["command"] if "command" in asked else leg_command(fw, asked, revision)
             where = ""
             if "placed_for" in asked:
-                reason = ("an earlier call placed it there" if placed is not None
-                          else tried or f"the first box of need {block['needs']}'s order")
+                reason = tried or f"the first box of need {block['needs']}'s order"
                 where = f"{box} (request {request_id}; {reason})"
                 err(f"ASSIGN PLACED {asked['request_id']} {box}: for request {request_id}; {reason}")
             texts.append(assignment_text(asked, command, revision, where))

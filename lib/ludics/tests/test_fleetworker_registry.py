@@ -1492,6 +1492,19 @@ class PlacedRequest(RegistryCase):
         self.assertIn("b.on-rog holds the checkout /r-placed/w-2 on rog", err)
         self.assertEqual(self.call("run", request("other", worker="w-1", execution_host="rog", checkout="/r-placed/w-1/"),
                                    boxes=self.BOXES, slots=slots)[0], 0, "two plain records keep today's rule")
+        # A `//` root is the same directory on POSIX: held in both arrival orders.
+        self.assertEqual(self.call("run", request("root2", worker="w-1", execution_host="rog", checkout="//r-placed/w-3"),
+                                   boxes=self.BOXES, slots="rog=6")[0], 0)
+        rc, _, err = self.call("run", {**request("c.on-rog", worker="w-1", execution_host="rog", checkout="/r-placed/w-3"),
+                                       "placed_for": "c"}, boxes=self.BOXES, slots="rog=6")
+        self.assertEqual(rc, 1)
+        self.assertIn("root2 holds the checkout //r-placed/w-3 on rog", err)
+        self.assertEqual(self.call("run", {**request("d.on-rog", worker="w-1", execution_host="rog", checkout="/r-placed/w-4"),
+                                           "placed_for": "d"}, boxes=self.BOXES, slots="rog=6")[0], 0)
+        rc, _, err = self.call("run", request("root4", worker="w-1", execution_host="rog", checkout="///r-placed/w-4"),
+                               boxes=self.BOXES, slots="rog=6")
+        self.assertEqual(rc, 1)
+        self.assertIn("d.on-rog holds the checkout /r-placed/w-4 on rog", err)
 
 
 class PendingWindow(RegistryCase):

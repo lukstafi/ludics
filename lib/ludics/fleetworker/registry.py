@@ -891,9 +891,11 @@ def logical_identity(record: Record) -> str:
 
 
 def checkout_key(path: str) -> str:
-    """THE PLACED REQUEST's one spelling of a checkout for comparing two: normalized (no ., .., repeated or
-    trailing /), NFC and casefolded (a case-insensitive filesystem holds one tree under both spellings)."""
-    return unicodedata.normalize("NFC", os.path.normpath(path)).casefold()
+    """THE PLACED REQUEST's one spelling of a checkout for comparing two, board.py's ``place_key`` rule (this
+    module ships alone, so it is restated, not imported): NFC, leading slashes collapsed to one (POSIX keeps
+    a ``//`` root apart, the filesystem does not), normalized (no ., .., repeated or trailing /) and
+    casefolded (a case-insensitive filesystem holds one tree under both spellings)."""
+    return os.path.normpath(re.sub(r"\A/+", "/", unicodedata.normalize("NFC", path))).casefold()
 
 
 def check_placed_unique(identity: str, placed_for: str | None, records: dict[str, Record], host: str,

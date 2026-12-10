@@ -1430,15 +1430,6 @@ class Placement(AssignHarness):
                 self.assertIn(f"ASSIGN ALREADY a.on-{host}", err)
                 self.assertEqual(self.placements, [("w", WORKER, host, f"/srv/{host}/r-placed/{WORKER}-1")])
 
-    def test_a_reserved_placed_record_is_dispatched_where_it_was_placed(self) -> None:
-        record = {"request_id": "a.on-minix", "state": "reserved", "placed_for": "a",
-                  "checkout": f"/srv/minix/r-placed/{WORKER}-1",
-                  "request": {**payload_of({**BASE, "worker": WORKER}, owed("a")), "request_id": "a.on-minix",
-                              "execution_host": "minix"}}
-        rc, out, _ = self.place(owed("a"), records=[record], answers={"a.on-minix": StepResult(0, "{}")})
-        self.assertEqual((rc, self.calls), (0, [["execution", "run", "a.on-minix"]]))
-        self.assertIn("placed: minix (request a; an earlier call placed it there)", out)
-
     def test_a_placed_record_of_another_request_is_refused_loud(self) -> None:
         theirs: dict[str, Any] = {**payload_of({**BASE, "worker": "someone-else"}, owed("a")), "request_id": "a.on-minix",
                                   "execution_host": "minix"}
@@ -1493,21 +1484,33 @@ class Placement(AssignHarness):
         rc, _, _ = self.place(owed("a", host="mac", needs="cuda"), answers={"a": StepResult(0, "{}")})
         self.assertEqual((rc, self.calls), (0, [["execution", "run", "a"]]))
 
-    def test_a_reserved_placed_record_is_redispatched_only_for_the_same_kind_of_request(self) -> None:
-        record = {"request_id": "a.on-minix", "state": "reserved", "placed_for": "a",
-                  "checkout": f"/srv/minix/r-placed/{WORKER}-1",
-                  "request": {**payload_of({**BASE, "worker": WORKER}, owed("a")), "request_id": "a.on-minix",
-                              "execution_host": "minix"}}
-        changed = {k: v for k, v in owed("a", needs="cuda").items()}
+    def test_a_reserved_placed_record_is_never_redispatched_by_a_replay(self) -> None:
+        """A placed record reconciled back to reserved: the request it answered is not stored, so a replay --
+        the same one, one with another need its dual-backend box also runs (rog: cc and cuda), or a command
+        in its place -- is action required, nothing dispatched."""
+        record = {"request_id": "a.on-rog", "state": "reserved", "placed_for": "a",
+                  "checkout": f"/srv/rog/r-placed/{WORKER}-1",
+                  "request": {**payload_of({**BASE, "worker": WORKER}, owed("a")), "request_id": "a.on-rog",
+                              "execution_host": "rog"}}
         command = {k: v for k, v in owed("a").items() if k not in ("runner", "needs", "clone")}
         command["command"] = "tools/other.sh"
-        for sent, said in ((changed, "which the wave does not place for need cuda"),
-                           (command, "only a runner that names a need is placed")):
-            with self.subTest(said=said):
+        for sent in (owed("a"), owed("a", needs="cuda"), command):
+            with self.subTest(sent=sent.get("needs", "command")):
                 self.calls.clear()
-                rc, out, err = self.place(sent, records=[record], answers={"a.on-minix": StepResult(0, "{}")})
+                rc, out, err = self.place(sent, records=[record], answers={"a.on-rog": StepResult(0, "{}"), "a": StepResult(0, "{}")})
                 self.assertEqual((rc, out, self.calls), (5, "", []))
-                self.assertIn(said, err)
+                self.assertIn("a.on-rog is placed for it on rog and is still reserved", err)
+
+    def test_a_dispatched_named_run_is_already_whatever_the_wave_says_now(self) -> None:
+        """The board write failed after a home dispatch; the coordinator then narrows rog to cuda. The retry
+        repairs the board from the registry's record and asks no box."""
+        dispatched = {"request_id": "a", "state": "launching", "checkout": f"/srv/rog/r-worktrees/{WORKER}",
+                      "request": {**payload_of({**BASE, "worker": WORKER}, owed("a", host="rog")), "execution_host": "rog"}}
+        self.wave = self.write("wave.json", json.dumps(wave_file({**PLACES, "rog": {"needs": ["cuda"], "checkout": "/srv/rog/r"}})))
+        rc, out, err = self.place(owed("a", host="rog"), records=[dispatched], answers={})
+        self.assertEqual((rc, out, self.calls), (0, "", []), err)
+        self.assertIn("ASSIGN ALREADY a", err)
+        self.assertEqual(self.placements, [("w", WORKER, "rog", f"/srv/rog/r-worktrees/{WORKER}")])
 
     def test_the_wave_is_never_an_output(self) -> None:
         requests = self.write("r.txt", message(owed("a")))
