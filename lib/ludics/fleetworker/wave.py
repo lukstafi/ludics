@@ -10,6 +10,7 @@ loop orphaning its run. The kit is those four, project-neutral, so a wave direct
             [--issue <N> | --source <N>] [--mode none|paired|paired+critique] [--legs <box,...>] [--allow-rival <pr>]...
             [--profile <name>] [--host <box>] [--tier D1|D1/D2|D2|D2/D3|D3] [--acceptance measurement]
   wave launch <wave.json> <task> [--status <file>] [--launch-id <id>]                      wavelaunch.py
+  wave launch <wave.json> <task> <task>...                                                 wavelaunch.py
   wave unprep <wave.json> <task>                                                           waveunprep.py
   wave loop <wave.json> <name> [--resume-after <request id> |                              waveloop.py
             --rerun <red id> -- <command> | --release]
@@ -299,7 +300,7 @@ USAGE = (
     "wave render [--set NAME=VALUE]... [--set-file NAME=<path>]... [--out <file>] <part>... | "
     "wave prep <wave.json> <task> --base <base-or-stacked-rev> [--issue <N> | --source <N>] [--mode none|paired|paired+critique]"
     " [--legs <box,...>] [--allow-rival <pr>]... [--profile <name>] [--host <box>] [--tier D1|D1/D2|D2|D2/D3|D3]"
-    " [--acceptance measurement] [--reassignment-reason <reason>] [--triage <reason> [--triage-boxes <box,...>]] [--stage <s>] | wave launch <wave.json> <task> [--status <file>] [--launch-id <id>] | "
+    " [--acceptance measurement] [--reassignment-reason <reason>] [--triage <reason> [--triage-boxes <box,...>]] [--stage <s>] | wave launch <wave.json> <task> [--status <file>] [--launch-id <id>] | wave launch <wave.json> <task> <task>... | "
     "wave unprep <wave.json> <task> | "
     "wave loop <wave.json> <name> [--resume-after <request id> | --rerun <red id> -- <command> | --release] | "
     "wave heartbeat <wave.json> [--sleep <seconds>] [--until-attention] [--max-quiet <seconds>] [--worker-quiet <seconds>] | "

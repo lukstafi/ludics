@@ -350,6 +350,10 @@
 #                          # model and effort, its legs' reservations and the row; exit 3 when it
 #                          # launched with a NOTE to reconcile; --status records the outcome JSON
 #                          # (pre-start/not-started/reserved/started/uncertain) bound to --launch-id (wavelaunch.py)
+#   fleet-worker.sh wave launch <wave.json> <task> <task>...   # several prepared CLI workers through one
+#                          # launch --batch: one base-gate read, one initial lease read, one preflight
+#                          # per box and probe configuration; a refused batch leaves every manifest
+#                          # ready (wavelaunch.py's THE BATCH)
 #   fleet-worker.sh wave unprep <wave.json> <task>   # take a prepared, never-launched CLI task back
 #                          # (its row, files and manifest, by what the manifest names), so it is
 #                          # prepared again under its own id; refuses a native task, a launch on
