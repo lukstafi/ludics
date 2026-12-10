@@ -3429,7 +3429,7 @@ section "board" && {
 # board travel through the command line, the far side's bash -s and the shipped store unchanged.
 need_lease
 hostile='a|b (c) #d /e `f` $(touch "$TMP/pwned") '"'q'"' "dq" s/x/y/g \ & <br>'
-expect "a writer refuses a wave with no board" 1 "^BOARD REFUSED: no board for wave bw on the anchor (start it with set or note --create)$" -- \
+expect "a writer refuses a wave with no board" 1 "^BOARD REFUSED: no board for wave bw on the anchor (start it with set or note --create; no write starts one without it, so a misspelt wave name starts no second board)$" -- \
   "$FW" board set bw "ll#1" state=x
 expect "log never starts a board" 1 "^BOARD REFUSED: no board for wave bw on the anchor" -- "$FW" board log bw x
 expect "...and takes no --create" 2 "board log: takes no --create" -- "$FW" board log --create bw x
@@ -3654,6 +3654,27 @@ expect "no-PR close trims trailing spaces on --run" 0 'done, no PR; 1 standing c
 jq -e --arg id "$npid" --arg co "$npwt" \
   'any(.[]; .request_id == $id and .state == "concluded" and .verdict == "pass" and .remote_checkout == $co)' \
   "$TMP/np-records.json" >/dev/null && ok "...the real registry concludes pass with the trimmed path" || ko "trailing-space no-PR record not concluded pass"
+# #1697: a task cancelled before anything ran under it has no run to cite. The close refuses, naming
+# itself with --cancelled; with it the real registry concludes the record cancelled, and a retry is a no-op.
+npid="np-cancelled"
+jq -n --arg id "$npid" --arg co "$npwt" --arg rev "$nphead" \
+  '{request_id:$id, wave:"npw", worker:$id, transport:"subagent", issue:"o/r#1697", purpose:"no PR no run fixture",
+    agent_host:"testbox", execution_host:"testbox", repository:"o/r", requested_revision:$rev,
+    kind:"correctness", standing:true, checkout:$co}' > "$TMP/np-request.json"
+setup_step "could not reserve no-run no-PR record (setup)" "${FNP[@]}" execution run "$TMP/np-request.json"
+setup_step "could not create no-run no-PR row (setup)" "${FNP[@]}" board set --new-row npw "$npid" \
+  repository=o/r "worker=$npid" "standing=$npid" state=implementing
+expect "no-PR close with no run to cite refuses, naming the close with --cancelled" 1 \
+  "standing record(s) $npid need their own --run; if nothing is left to run under any of them, this concludes every one cancelled: fleet-worker.sh board close npw $npid --no-pr --cancelled; nothing closed" -- \
+  "${FNP[@]}" board close npw "$npid" --no-pr
+expect "...and with --cancelled it closes" 0 'done, no PR; 1 standing concluded (1 cancelled: no run cited), 0 already; row set$' -- \
+  "${FNP[@]}" board close npw "$npid" --no-pr --cancelled
+"${FNP[@]}" execution list > "$TMP/np-records.json"
+jq -e --arg id "$npid" --arg co "$npwt" --arg head "$nphead" \
+  'any(.[]; .request_id == $id and .state == "concluded" and .verdict == "cancelled" and .remote_checkout == $co
+     and .observed_sha == $head and .handle == "standing-handback:\($id)")' \
+  "$TMP/np-records.json" >/dev/null && ok "...the real registry concludes it cancelled off its checkout" || ko "no-run no-PR record not concluded cancelled"
+expect "...and a retry is a no-op" 0 'already closed$' -- "${FNP[@]}" board close npw "$npid" --no-pr --cancelled
 # #1355: a leg's execution host has the checkout; its agent host has the bg-run.
 # The ssh stand-in shares our filesystem. Hide just the run directory on the execution host.
 cat > "$TMP/np-leg-env" <<'EOF'

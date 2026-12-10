@@ -217,7 +217,10 @@ a wave is ``[A-Za-z0-9][A-Za-z0-9._-]*`` (it names a file); a key is ``[A-Za-z][
 task is nonempty text with no control character (Unicode category Cc) and no line or paragraph
 separator (Zl, Zp), not starting with ``-``; a value or a log line is any text that is valid UTF-8,
 newlines included. ``set`` or ``note`` on a wave with no board refuses unless ``create`` is true;
-``create`` on an existing board is no refusal, so a retried first write is safe. ``log`` refuses a
+``create`` on an existing board is no refusal, so a retried first write is safe. The flag is
+deliberate (ludics#1697): a wave's name is a file's, so a write that started a board on its own
+would turn a misspelt name into a second board, where the refusal names it. The skill's first board
+write is spelled with it. ``log`` refuses a
 wave with no board.
 
 "No board" is a fact, not a sentence (#1047's follow-up): ``show`` of a wave with no board refuses
@@ -1023,7 +1026,8 @@ def main(argv: list[str]) -> None:
     now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     if doc is None:
         if action not in ("set", "note") or payload.get("create") is not True:
-            refuse(f"no board for wave {wave} on the anchor (start it with set or note --create)")
+            refuse(f"no board for wave {wave} on the anchor (start it with set or note --create;"
+                   " no write starts one without it, so a misspelt wave name starts no second board)")
         doc = cast(Doc, {"board": 1, "wave": wave, "created_at": now, "created_by": coordinator,
                          "updated_at": now, "notes": {}, "tasks": [], "log": []})
         own(doc)

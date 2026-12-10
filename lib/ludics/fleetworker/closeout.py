@@ -1,4 +1,4 @@
-"""``board close <wave> <task> [--pr <n> | --no-pr [--run <absolute-dir>]...]`` (#982, #1123):
+"""``board close <wave> <task> [--pr <n> | --no-pr [--run <absolute-dir>]... [--cancelled]]`` (#982, #1123):
 one verb for a task's close-out once its hand-back is verified (also --agent and --evidence).
 
 wave-20261105-ocannl's coordinator typed the same recipe about 50 times: verify the merge, ``execution
@@ -66,6 +66,18 @@ of one commit. An unmatched open record requires its own run unless THE UNUSED L
 proves it never launched. ``standing=none`` needs no run. The row becomes ``done, no PR``; a row
 already naming a PR or merge refuses this form. No verdict comes from hand-back prose.
 
+NO RUN TO CITE (#1697). A task that ends with no PR and no run, one cancelled before anything ran
+under it, has an open standing record that nothing above concludes. ``--cancelled`` (with
+``--no-pr`` only) concludes each such record ``cancelled``: the payload ``execution conclude
+--standing-handback --verdict cancelled`` composes, its observed_sha read as HEAD of the record's
+checkout on its execution host in the read phase, so a checkout gone refuses before any write
+(conclude that record by hand, with its evidence, and re-run). It reaches only a record no
+``--run`` matched and THE UNUSED LEG did not prove unlaunched: a cited run still gives its own
+verdict, and a leg never used is still ``not-launched``. The verdict is the coordinator's word,
+which the flag is, never inferred from a run's absence; so without the flag the refusal stays, and
+names this very close with ``--cancelled`` appended, for the coordinator to run once they have
+decided.
+
 THE RECOVERY BOUNDARY. A re-run after a partial close is the recovery: every step reads what stands
 and does only what is missing, so a close interrupted anywhere -- between two conclusions, after a
 write whose answer was lost (a board write that fails may or may not have landed) -- ends the same
@@ -113,7 +125,8 @@ from ludics.fleetworker.lease import mutation_failure_status
 from ludics.fleetworker.takeover import KEYS, board_document, gh_json, row_of
 from ludics.fleetworker.transport import substitution
 
-USAGE = "board close <wave> <task> [--pr <n> | --no-pr [--run <absolute-dir>]...] [--agent <id>] [--evidence <text>]"
+USAGE = ("board close <wave> <task> [--pr <n> | --no-pr [--run <absolute-dir>]... [--cancelled]] [--agent <id>]"
+         " [--evidence <text>]")
 OID = re.compile(r"[0-9a-f]{40}([0-9a-f]{24})?")
 PR_FIELDS = "number,state,mergeCommit,headRefName"
 
@@ -135,8 +148,8 @@ def parsed(args: list[str]) -> tuple[str, str, dict[str, str]]:
     flags: dict[str, str] = {}
     runs: list[str] = []
     while rest:
-        if rest[0] == "--no-pr":
-            flags["no-pr"] = "true"
+        if rest[0] in ("--no-pr", "--cancelled"):
+            flags[rest[0][2:]] = "true"
             rest = rest[1:]
             continue
         if rest[0] == "--run" and len(rest) >= 2 and rest[1].startswith("/"):
@@ -151,6 +164,8 @@ def parsed(args: list[str]) -> tuple[str, str, dict[str, str]]:
         die(f"board close: --pr takes a PR number ({USAGE})")
     if ("no-pr" in flags and "pr" in flags) or (runs and "no-pr" not in flags):
         die(f"board close: --run requires --no-pr, which excludes --pr ({USAGE})")
+    if "cancelled" in flags and "no-pr" not in flags:
+        die(f"board close: --cancelled requires --no-pr ({USAGE})")
     if runs:
         flags["runs"] = json.dumps(runs)
     return wave, task, flags
@@ -288,9 +303,14 @@ def never_ran(out: str) -> bool:
     return isinstance(record, dict) and cast(dict[str, Any], record).get("verdict") == "not-launched"
 
 
+CANCELLED_BY = "board close --cancelled"
+
+
 def no_pr_payloads(cfg: Config, wave: str, task: str, records: list[dict[str, Any]], ids: list[str],
-                   runs: list[str], evidence: str) -> dict[str, str]:
-    """Read every source before writing. A bg-run's request file binds it to the standing record."""
+                   runs: list[str], evidence: str, *, cancelled: bool = False, retry: str = "") -> dict[str, str]:
+    """Read every source before writing. A bg-run's request file binds it to the standing record.
+    A record left with no run is the module's NO RUN TO CITE: ``cancelled`` concludes it so, else
+    the refusal names ``retry``, the close to run with ``--cancelled``."""
     matched: dict[str, str] = {}
     for directory in runs:
         candidates: list[tuple[str, str]] = []
@@ -361,6 +381,7 @@ def no_pr_payloads(cfg: Config, wave: str, task: str, records: list[dict[str, An
         if request in matched:
             raise refused(wave, task, f"multiple runs name standing record {shlex.quote(request)}; nothing closed")
         matched[request] = serialized
+    uncited: list[str] = []
     for request in ids:
         record = record_of(records, request)
         assert record is not None
@@ -368,10 +389,56 @@ def no_pr_payloads(cfg: Config, wave: str, task: str, records: list[dict[str, An
             continue
         unused = ex.unused_leg(cfg, record, request, str(field(record, "request", "execution_host") or ""),
                                 recorded_checkout(record), evidence)
-        if unused is None:
-            raise refused(wave, task, f"standing record {shlex.quote(request)} needs its own --run; nothing closed")
-        matched[request] = unused
+        if unused is not None:
+            matched[request] = unused
+            continue
+        uncited.append(request)
+    if uncited and not cancelled:
+        named = " ".join(shlex.quote(request) for request in uncited)
+        remedy = (f"; if nothing is left to run under any of them, this concludes every one cancelled: {retry}"
+                  if retry else "")
+        raise refused(wave, task, f"standing record(s) {named} need their own --run{remedy}; nothing closed")
+    for request in uncited:
+        record = record_of(records, request)
+        assert record is not None
+        host, checkout = str(field(record, "request", "execution_host") or ""), recorded_checkout(record)
+        if not host:
+            raise refused(wave, task, f"standing record {shlex.quote(request)} records no execution host:"
+                                      " conclude it by hand, then re-run; nothing closed")
+        head = ex.observed_sha_of(cfg, record, host, checkout)
+        if isinstance(head, ex.Refusal):
+            raise refused(wave, task, f"standing record {shlex.quote(request)}: {' '.join(head.text.splitlines())};"
+                                      " conclude it by hand, then re-run; nothing closed", 4 if head.rc == 4 else 1)
+        matched[request] = ex.standing_handback(request, host, checkout, head, evidence, "cancelled", None,
+                                                stated_by=CANCELLED_BY)
     return matched
+
+
+ANSI_C = {"\\": "\\\\", "'": "\\'", "\n": "\\n", "\t": "\\t", "\r": "\\r"}
+
+
+def one_line(words: list[str]) -> str:
+    """``shlex.join`` on one line: a word with a character that is not printable (a newline in
+    ``--evidence``) is ANSI-C quoted, ``$'...'``, so the refusal stays one line and the command its
+    words. Another such character is its UTF-8 bytes, ``\\xHH`` each, which Bash 3.2 reads too."""
+    def bytes_of(c: str) -> str:
+        return "".join(f"\\x{b:02x}" for b in c.encode("utf-8", "surrogateescape"))
+
+    def quoted(word: str) -> str:
+        if word.isprintable():
+            return shlex.quote(word)
+        return "$'" + "".join(ANSI_C.get(c) or (c if c.isprintable() else bytes_of(c)) for c in word) + "'"
+    return " ".join(quoted(word) for word in words)
+
+
+def no_run_cited(request: str, payload: str) -> bool:
+    """Whether a no-PR conclusion is NO RUN TO CITE's: the hand-back handle, which no run reading
+    composes."""
+    try:
+        data: Any = json.loads(payload)
+    except ValueError:
+        return False
+    return isinstance(data, dict) and cast(dict[str, Any], data).get("handle") == ex.handback_handle(request, "")[0]
 
 
 EXITED = re.compile(r"EXITED\([0-9]+\)")
@@ -459,10 +526,14 @@ def cmd_close(cfg: Config, args: list[str]) -> int:
     todo, others = to_conclude(wave, task, records, ids, repo, fields.get("worker", ""))
     agent = flags.get("agent") or fields.get("agent", "")
     outcome = "done, no PR" if no_pr else f"{repo}#{pr} merged at {sha}"
+    cancelled = "cancelled" in flags
     evidence = outcome + ("; verdict from run records" if no_pr else ", read from GitHub")
+    evidence += ", else cancelled with no run to cite (--cancelled)" if cancelled else ""
     evidence += f"; hand-back of {agent}" if agent else ""
     evidence += f"; {flags['evidence']}" if flags.get("evidence") else ""
-    payloads = no_pr_payloads(cfg, wave, task, records, ids, json.loads(flags.get("runs", "[]")), evidence) if no_pr else {}
+    retry = one_line(["fleet-worker.sh", "board", "close", *args, "--cancelled"])
+    payloads = no_pr_payloads(cfg, wave, task, records, ids, json.loads(flags.get("runs", "[]")), evidence,
+                              cancelled=cancelled, retry=retry) if no_pr else {}
     landed: list[str] = []
 
     def stopped(what: str, rc: int, said: str) -> cli.Exit:
@@ -498,6 +569,8 @@ def cmd_close(cfg: Config, args: list[str]) -> int:
             raise stopped("board set", rc, said)
     wrote = landed or not logged or changed
     idle = f" ({len(unused)} never used: not-launched)" if unused else ""
+    uncited = [request for request in landed if no_pr and no_run_cited(request, payloads[request])]
+    idle += f" ({len(uncited)} cancelled: no run cited)" if uncited else ""
     tail = (f"{len(landed)} standing concluded{idle}, {len(ids) - len(todo)} already; row {'set' if changed else 'as it was'}"
             if wrote else "already closed")
     note = f"; NOTE still open: {' '.join(others)}" if others else ""

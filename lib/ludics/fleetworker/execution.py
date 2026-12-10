@@ -1237,15 +1237,16 @@ def recorded_handback(
 
 def standing_handback(
     request: str, host: str, checkout: str, head: str, evidence: str, verdict: str, run: tuple[str, str] | None,
-    unchecked: str = "",
+    unchecked: str = "", stated_by: str = "the worker's hand-back",
 ) -> str:
     """The payload of ``conclude --standing-handback``: ``run`` is the record's directory and
-    evidence clause, or None when the hand-back's own verdict stands alone; ``unchecked`` is THE
-    CHECKOUT's note for a record naming none."""
+    evidence clause, or None when the verdict stands alone, as ``stated_by`` reports it (board
+    close's ``--cancelled`` names itself, ludics#1697); ``unchecked`` is THE CHECKOUT's note for a
+    record naming none."""
     evidence = handback_lead(evidence, checkout, host, unchecked)
     handle, log = handback_handle(request, run[0] if run else "")
     if run is None:
-        evidence += f"; verdict {verdict} as the worker's hand-back reports it, no run record named"
+        evidence += f"; verdict {verdict} as {stated_by} reports it, no run record named"
     else:
         evidence += "; " + run[1]
     data = {"request_id": request, "evidence": evidence, "observed_sha": head, "remote_checkout": checkout,
