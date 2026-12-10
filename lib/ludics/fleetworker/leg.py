@@ -905,8 +905,12 @@ LEG_FLOCK_PY = r"""import fcntl, os, signal, sys, time
 # one; the shell it waits for is the pid it is given (the far shell's $$), alive or not, never
 # whichever process adopted it.
 end = time.monotonic() + (int(sys.argv[1]) if len(sys.argv) > 1 else 0)
-parent = int(sys.argv[3]) if len(sys.argv) > 3 else os.getppid()
+first, parent = os.getppid(), int(sys.argv[3]) if len(sys.argv) > 3 else os.getppid()
 def gone():
+    # Reparented (its shell ended, reaped or not), or the shell it was given no longer exists (one
+    # that ended before this process first asked who its parent is).
+    if os.getppid() != first:
+        return True
     try:
         os.kill(parent, 0)
     except ProcessLookupError:
@@ -1184,13 +1188,14 @@ shift 10
 exec "$@"
 """
 # judge_apart <judge's file> <its eight args>: the far shell's own run of the judge (a wrapper that never
-# started its gate), through the caller's forwarded settings as fleet_worker runs a command, holding
-# none of the leg's descriptors (the worktree's lock, the staged files' claims), exec'd down to the
-# judge itself, so the pid ``$!`` names is the one a stop ends.
+# started its gate), through the caller's forwarded settings as fleet_worker runs a command. ONLY IN THE
+# BACKGROUND (``judge_apart ... &``): it closes, in the subshell it runs in, the leg's descriptors (the
+# worktree's lock, the staged files' claims), and execs down to the judge itself, so the pid ``$!``
+# names is the judge a stop ends, and nothing of it holds the worktree.
 JUDGE_APART = r"""judge_apart() {
-  ( exec 9>&- 7<&- 6<&-
-    [ -z "$FLEET_FORWARD_REFUSED" ] || { printf '%s\n' "fleet-worker.sh not started on $BOX: $FLEET_FORWARD_REFUSED" >&2; exit 2; }
-    exec env ${FLEET_FORWARD[@]+"${FLEET_FORWARD[@]}"} "$SKILLS_REPO/scripts/py" "$@" ) </dev/null
+  exec 9>&- 7<&- 6<&- </dev/null
+  [ -z "${FLEET_FORWARD_REFUSED:-}" ] || { printf '%s\n' "fleet-worker.sh not started on $BOX: $FLEET_FORWARD_REFUSED" >&2; exit 2; }
+  exec env ${FLEET_FORWARD[@]+"${FLEET_FORWARD[@]}"} "$SKILLS_REPO/scripts/py" "$@"
 }
 """
 GATE = f"GATE_PY={shlex.quote(GATE_PY)}\nGATE_SH={shlex.quote(GATE_SH)}\n" + JUDGE_APART
@@ -1218,7 +1223,7 @@ while [ "$nwrap" -gt 0 ]; do wrap+=("$1"); shift; nwrap=$((nwrap - 1)); done
 # leg queues for a slot refuses the slot there (THE OWN MEASUREMENT, slot.py), never waits behind it
 # holding the worktree; the gate's fallback then yields. Only where the box's slot reads the flag
 # (ludics#875), and only for an absolute --worktree, which is how a record spells its checkout.
-if [ "${wrap[2]}" = slot ] && case "$wgiven" in /*) true ;; *) false ;; esac &&
+if [ "${wrap[2]:-}" = slot ] && case "$wgiven" in /*) true ;; *) false ;; esac &&
   grep -q -e '--own-checkout' "$SKILLS_REPO/lib/ludics/fleetworker/slot.py" 2>/dev/null; then
   wrap+=(--own-checkout "$wgiven")
 fi
