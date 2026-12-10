@@ -741,7 +741,12 @@ def cmd_tip_run(cfg: Config, args: list[str]) -> int:
         if rc == 4:
             cli.say(f"TIP-RUN UNKNOWN {request_id}: the reservation's outcome is unknown (above); reconcile it")
         else:
-            cli.say(f"TIP-RUN NOT STARTED {request_id}: the reservation was refused (above)")
+            # THE HOLDER'S FACTS (registry.py, ludics#1698): a measurement reserved since the read
+            # above refused it there, on stderr; read again, so the line the loop keeps names it too.
+            again = listing(cfg)
+            later = records_of(again.out) if again.rc == 0 else None
+            cli.say(f"TIP-RUN NOT STARTED {request_id}: the reservation was refused (above)"
+                    f"{measurement_facts(later or [], box)}")
         return rc
     # THE YIELD, AGAIN (step 2): the read above is not atomic with the reservation, so a leg or a
     # second loop run reserved in between is looked for once ours is published. Of two that race,

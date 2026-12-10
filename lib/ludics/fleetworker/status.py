@@ -15,8 +15,12 @@ window's wave, task and deadline, the same clause every refusal behind it adds),
 no measurement holds <box>, and no window is pending there``. Exit 0 said; 1 a registry or
 pending-window read that failed or did not parse (said, with what was read); 2 usage (a box not in
 FLEET_BOXES); 4 the anchor did not answer (``STATUS UNREACHABLE <anchor>``). It reads the registry's
-``list`` (active, compact) and its ``pending-windows``, lease-free, and nothing else; a mark it cannot
-read counts on every box, as tip-run counts it.
+``pending-windows`` and then its ``list`` (active, compact), lease-free, and nothing else; a mark it
+cannot read counts on every box, as tip-run counts it. Two reads, not one snapshot, in that order: a
+window's opening publishes its record before it removes its mark, so a window pending or open
+across the call is seen by one read or the other. A record matches the box by its exact name, as
+``execution slot`` and tip-run match the records they refuse on (``execution list --host`` is the
+read that folds aliases).
 
 THE DOCUMENT, version 2 (this header is the one statement of it; version 1 had one ``coordinator``,
 before a lease was a set of repositories, ludics#1429). One JSON object on stdout:
@@ -254,15 +258,16 @@ def cmd_status_box(cfg: Config, args: list[str]) -> int:
     box = args[0]
     if not in_roster(cfg, box):
         die(f"status: {box} is not a FLEET_BOXES entry ({cfg.boxes}); status <box> [<name>]")
+    # The marks first (see the header): an opening publishes its record before it removes its mark.
+    marked = pending_windows(cfg)
+    if marked.unreachable:
+        err(f"STATUS UNREACHABLE {cfg.anchor}")
+        return 4
     done = listing(cfg, options={"active": True, "compact": True})
     if done.unreachable:
         err(f"STATUS UNREACHABLE {cfg.anchor}")
         return 4
     records = records_of(done.out) if done.rc == 0 else None
-    marked = pending_windows(cfg)
-    if marked.unreachable:
-        err(f"STATUS UNREACHABLE {cfg.anchor}")
-        return 4
     try:
         decoded: Any = json.loads(marked.out) if marked.rc == 0 else None
     except ValueError:

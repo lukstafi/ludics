@@ -730,6 +730,23 @@ class BoxWindow(Anchor):
                               r" once its hold opens it is due within 10 min; its mark lapses in (30|29) min unless it is"
                               r" asked again\n\Z")
 
+    def test_the_marks_are_read_before_the_records(self) -> None:
+        # An opening publishes its record before it removes its mark (the local review's round 1).
+        order: list[str] = []
+
+        def marks(_cfg: object) -> Done:
+            order.append("marks")
+            return Done(0, "[]")
+
+        def records(_cfg: object, *_args: object, **_kwargs: object) -> Done:
+            order.append("records")
+            return Done(0, "[]")
+
+        with mock.patch.object(status, "pending_windows", side_effect=marks), \
+                mock.patch.object(status, "listing", side_effect=records):
+            self.assertEqual(self.box()[0], 0)
+        self.assertEqual(order, ["marks", "records"])
+
     def test_a_box_off_the_roster_is_usage_and_an_unread_registry_is_said(self) -> None:
         rc, out = self.box("rog")
         self.assertEqual(rc, 2)

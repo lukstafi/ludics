@@ -298,7 +298,7 @@ class ReservedRun(unittest.TestCase):
     RID = "w-cc-7"
 
     def go(self, before: list[dict[str, Any]], pending: str = "[]", after: list[dict[str, Any]] | None = None,
-           reserved: str = "w-cc-slot-macbook-pro-1", pending_rc: int = 0,
+           reserved: str = "w-cc-slot-macbook-pro-1", pending_rc: int = 0, run_rc: int = 0,
            ) -> tuple[int, str, list[list[str]], list[str], list[dict[str, Any]]]:
         cfg = load_config("/nonexistent/issue-wave/scripts/fleet-worker.sh", {}, host="h")
         calls: list[list[str]] = []
@@ -312,7 +312,7 @@ class ReservedRun(unittest.TestCase):
         def worker(_cfg: object, args: list[str], body: dict[str, Any] | None = None, *, verb: str = "TIP-RUN") -> int:
             calls.append(args)
             bodies.append(body or {})
-            return 0
+            return run_rc if args[:2] == ["execution", "run"] else 0
 
         def on_box(_cfg: object, _box: str, _script: str, args: list[str], capture: bool = False) -> Done:
             far_args.extend(args)
@@ -375,6 +375,12 @@ class ReservedRun(unittest.TestCase):
         rc, out, _, _, _ = self.go([window], reserved="")
         self.assertIn("measure-1 (running) outstanding; a loop run yields to it; measurement window measure-1 of wave"
                       " other-wave, task t9, due by ", out)
+        # A window reserved between the read and the reservation (the local review): the registry's
+        # refusal is on stderr, and the line the loop keeps names the window from a read after it.
+        rc, out, calls, _, _ = self.go([reservation()], after=[reservation(), window], run_rc=1)
+        self.assertEqual((rc, [c[:2] for c in calls]), (1, [["execution", "run"]]))
+        self.assertIn("TIP-RUN NOT STARTED w-cc-7: the reservation was refused (above); measurement window measure-1 of"
+                      " wave other-wave, task t9, due by 2026-12-10T17:00:00+00:00 (in 42 min)", out)
 
     def test_a_pending_window_blocks_the_next_start(self) -> None:
         mark = {"box": self.BOX, "id": "measure-2", "worker": "t9", "expires_left": 900}

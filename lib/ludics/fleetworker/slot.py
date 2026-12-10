@@ -1762,6 +1762,8 @@ def await_measurements(cfg: Config, box: str, records: list[dict[str, Any]], bou
     named: set[str] = set()
     unread: Unread | None = None
     late_holding: list[dict[str, Any]] | Ended | None = None
+    # When ``records`` and ``late_holding`` were read: a refusal's countdown is aged from its read.
+    read_at = late_at = start
 
     def refresh_openings(holding: list[dict[str, Any]]) -> bool:
         changed = [r for r in holding if jq_text(r.get("request_id")) in pending and r.get("hold_opened_at") is not None]
@@ -1811,10 +1813,10 @@ def await_measurements(cfg: Config, box: str, records: list[dict[str, Any]], bou
                     final_holding = holding_in(final)
                     if (not isinstance(final_holding, Ended) and refresh_openings(final_holding)
                             and time.monotonic() < deadline):
-                        records = final
+                        records, read_at = final, time.monotonic()
                         late_holding = None
                         continue
-                    at_cutoff = final_holding
+                    at_cutoff, late_holding, late_at = final_holding, final_holding, time.monotonic()
             if unread is not None:
                 for line in unread.lines:
                     cli.say(line)
@@ -1824,7 +1826,8 @@ def await_measurements(cfg: Config, box: str, records: list[dict[str, Any]], bou
             else:
                 ids = ", ".join(jq_text(r.get("request_id")) for r in at_cutoff)
                 reason = f"measurement {ids} still holds {box}"
-            facts = "" if isinstance(at_cutoff, Ended) else facts_of([r for r in at_cutoff if "request" in r])
+            spent = time.monotonic() - (read_at if late_holding is None else late_at)
+            facts = "" if isinstance(at_cutoff, Ended) else facts_of(aged([r for r in at_cutoff if "request" in r], spent))
             cli.say(f"{voice.prefix} REFUSED {box}: {reason} after {shown}s ({said}); {voice.refused}{facts}")
             return 1
         if now >= progress:
@@ -1847,9 +1850,9 @@ def await_measurements(cfg: Config, box: str, records: list[dict[str, Any]], bou
                 observed = holding_in(read)
                 if (pending and not isinstance(observed, Ended) and refresh_openings(observed)
                         and time.monotonic() < deadline):
-                    records, unread = read, None
+                    records, unread, read_at = read, None, time.monotonic()
                     continue
-                late_holding = observed
+                late_holding, late_at = observed, time.monotonic()
             unread = read if isinstance(read, Unread) else None
             continue
         if isinstance(read, Unread):
@@ -1859,7 +1862,16 @@ def await_measurements(cfg: Config, box: str, records: list[dict[str, Any]], bou
             errline(f"{voice.prefix} {box}: the registry could not be read while waiting"
                     f" ({' '.join(line for line in read.lines if line)}); asking again")
             continue
-        records, unread = read, None
+        records, unread, read_at = read, None, time.monotonic()
+
+
+def aged(records: list[dict[str, Any]], seconds: float) -> list[dict[str, Any]]:
+    """THE HOLDER'S FACTS at a wait's bound: each record's ``deadline_left`` less the whole seconds
+    since the read that gave it, so a refusal said after that read does not count from it (the
+    local review's round 1). Elapsed time on this monotonic clock, never a comparison of clocks."""
+    spent = math.floor(max(0.0, seconds))
+    return [r | {"deadline_left": max(0, r["deadline_left"] - spent)} if type(r.get("deadline_left")) is int else r
+            for r in records]
 
 
 def check_graces(verb: str, cfg: Config) -> None:
@@ -1935,7 +1947,8 @@ def own_measurement(records: list[dict[str, Any]], box: str, checkout: str) -> s
             return (f"{SLOT_PREFIX} REFUSED {box}: OWN MEASUREMENT {jq_text(record.get('request_id'))} is owed by"
                     f" {jq_text(owner[1])} of {jq_text(owner[0])}, the worker whose standing reservation is checkout"
                     f" {shlex.quote(checkout)}; it concludes only once that worker reports its EXECUTION_RESULT, so"
-                    " this batch would wait for itself: conclude your EXECUTION_RESULT first, then retry; no slot taken")
+                    " this batch would wait for itself: conclude your EXECUTION_RESULT first, then retry; no slot taken"
+                    + facts_of([record]))
     return None
 
 

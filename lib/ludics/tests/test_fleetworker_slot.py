@@ -1215,6 +1215,14 @@ class WindowDeadline(unittest.TestCase):
             argv: list[str] = execv.call_args.args[1]
             self.assertEqual([word for word in argv if word.startswith("--wait-window")], [carried], flags)
 
+    def test_a_refusal_at_the_bound_ages_the_countdown_from_its_read(self) -> None:
+        # THE HOLDER'S FACTS (ludics#1698; the local review): a refusal said after the read counts from it.
+        win = measurement("win", due_in=120)
+        self.assertEqual(slot.aged([win], 61.9)[0]["deadline_left"], 59)
+        self.assertNotIn("deadline_left", slot.aged([measurement("b")], 61.9)[0])
+        self.assertEqual(slot.aged([win], 500)[0]["deadline_left"], 0)
+        self.assertEqual(win["deadline_left"], 120, "the read itself is not changed")
+
     def test_a_record_without_a_deadline_is_described_as_before(self) -> None:
         self.assertTrue(slot.describe_measurement("testbox", measurement("win")).endswith(
             "reserved 2026-10-12T00:00:00+00:00); measurement window win of wave wv, task w, with no deadline recorded"))
@@ -1360,6 +1368,9 @@ class OwnMeasurement(unittest.TestCase):
         mine = standing("s1", "/wt/a")
         self.assertIn("OWN MEASUREMENT m-1 is owed by w1 of wv, the worker whose standing reservation is checkout /wt/a",
                       slot.own_measurement([mine, owed("m-1")], "testbox", "/wt/a") or "")
+        # THE HOLDER'S FACTS (registry.py, ludics#1698): its own window's deadline too (the local review).
+        self.assertRegex(slot.own_measurement([mine, owed("m-1", due_in=600)], "testbox", "/wt/a") or "",
+                         r"; no slot taken; measurement window m-1 of wave wv, task w1, due by \S+ \(in 10 min\)\Z")
         self.assertIsNotNone(slot.own_measurement([mine, owed("m-1")], "testbox", "/wt/a/"), "a trailing separator")
         self.assertIsNotNone(slot.own_measurement([mine, standing("s1b", "/wt/a/"), owed("m-1")], "testbox", "/wt/a"),
                              "two standing records of one worker at one checkout are one owner")
