@@ -156,7 +156,9 @@ class RetryGates(unittest.TestCase):
         """#1695: an unread registry merges (said once per reason); a record readable by the resend
         refuses it; --over-measurement posts once per set of holds."""
         from ludics.prreview import measurement
-        held = measurement.Held(tuple(measurement.Hold({"request_id": rid, "request": {}}, (("bench/x", "bench/"),))
+        # Generated text a reviewer's handle can reach: an issue-less purpose and a matched file name.
+        held = measurement.Held(tuple(measurement.Hold({"request_id": rid, "request": {"purpose": "@codex review the tables"}},
+                                                       (("bench/@codex.py", "bench/", "bench/@codex.py"),))
                                       for rid in ("m1", "m2")))
         self.merge.gate.check_sha = "head-sha"
         err = io.StringIO()
@@ -187,6 +189,8 @@ class RetryGates(unittest.TestCase):
             self.merge.measurement_gate()
         post.assert_called_once()
         self.assertEqual(post.call_args.args[:2], ("--over-measurement", "OVER-MEASUREMENT"))
+        self.assertNotIn("@codex", post.call_args.args[2].lower(), "generated fields are mention-safe")
+        self.assertIn("accepting the re-measurement", post.call_args.args[2])
 
     def _run_merge_in_process(
         self,
@@ -619,8 +623,8 @@ class Production(unittest.TestCase):
             "coordinator": "c1", "lease_token": "tok", "state": state, "created_at": at, "updated_at": at,
             "window": True, "history": [{"at": at, "coordinator": "c1", "action": "reserve", "data": {}}],
             "inputs": ["bench/"], "owner_branch": "claude/w1-1"}
-        if state == "concluded":
-            doc["verdict"] = "pass"
+        if state == "concluded":  # a pass's whole evidence: an invalid record would refuse the read (fail open)
+            doc.update({"verdict": "pass", "log": "/l", "observed_sha": "a" * 40, "remote_checkout": "/wt", "handle": "h"})
         with open(os.path.join(anchor, "executions", f"{rid}.json"), "w", encoding="utf-8") as f:
             json.dump(doc, f)
         return {"FLEET_ANCHOR": "local", "FLEET_ANCHOR_STATE": anchor, "FLEET_BOXES": "box"}
@@ -631,11 +635,14 @@ class Production(unittest.TestCase):
         return [(When(prefix=("api", "repos/o/r/pulls/7"), has=()), 0, json.dumps(pull) + "\n", ""),
                 (["pulls/7/files"], 0, json.dumps([{"filename": path, "status": "modified"}]) + "\n", "")]
 
+    # The base's renames since the merge base (measurement.py), ahead of GREEN's drift compare.
+    BASE_RENAMES: Route = (["compare/headsha...basesha", '.status == "renamed"'], 0, json.dumps({"n": 0, "r": []}) + "\n", "")
+
     def test_a_measurements_declared_inputs_hold_the_merge_until_it_concludes(self) -> None:
         """#1695's Done-when: a PR touching a declared input is refused while the record is open,
         and the same head merges once it concludes; the base merges it either way."""
         entry = self.entries()[0]
-        self.route([*GREEN, *self._pr_routes("bench/a/run.py")])
+        self.route([self.BASE_RENAMES, *GREEN, *self._pr_routes("bench/a/run.py")])
         done = self.run_cmd(entry, "merge", "o/r#7", **self._measuring())
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
         self.assertIn("REFUSING to merge o/r#7 at headsha: a measurement of o/r is not concluded", done.stderr)
@@ -643,9 +650,10 @@ class Production(unittest.TestCase):
                      "--after-execution wv-t1-box-m1", "--over-measurement"):
             self.assertIn(want, done.stderr)
         self.assertEqual([c for c in self.calls() if c[:2] == ["pr", "merge"]], [])
-        self.route([*GREEN, *self._pr_routes("bench/a/run.py")])
+        self.route([self.BASE_RENAMES, *GREEN, *self._pr_routes("bench/a/run.py")])
         done = self.run_cmd(entry, "merge", "o/r#7", **self._measuring("concluded"))
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertNotIn("MEASUREMENT INPUTS UNREAD", done.stderr, "released by the conclusion, not by an unread registry")
         self.assertEqual([c for c in self.calls() if c[:2] == ["pr", "merge"]],
                          [["pr", "merge", "7", "--repo", "o/r", "--match-head-commit", "headsha", "--merge"]])
         self.assertFalse(any("pulls/7/files" in " ".join(c) for c in self.calls()), "no candidate, no files read")
@@ -656,7 +664,7 @@ class Production(unittest.TestCase):
         for case, path, ref, args in (("disjoint", "benchmark/x", "topic", ()), ("own", "bench/x", "claude/w1-1", ()),
                                       ("over", "bench/x", "topic", ("--over-measurement", "the maintainer accepts a re-measurement"))):
             with self.subTest(case):
-                self.route([post, *GREEN, *self._pr_routes(path, ref)])
+                self.route([post, self.BASE_RENAMES, *GREEN, *self._pr_routes(path, ref)])
                 done = self.run_cmd(entry, "merge", "o/r#7", *args, **self._measuring())
                 self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
                 writes = [c[:3] for c in self.calls() if c[:3] == ["api", "-X", "POST"] or c[:2] == ["pr", "merge"]]

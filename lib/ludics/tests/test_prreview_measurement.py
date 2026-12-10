@@ -43,7 +43,7 @@ class Session:
     """A GhSession's ``retry`` by the path it asks: each path's answers in order, the last repeating."""
 
     def __init__(self, answers: dict[str, Sequence[GhResult]]) -> None:
-        self.answers = {k: list(v) for k, v in answers.items()}
+        self.answers = {COMPARE: [ok({"n": 0, "r": []})], **{k: list(v) for k, v in answers.items()}}
         self.asked: list[str] = []
 
     def retry(self, mode: str, args: Sequence[str], **_: Any) -> GhResult:
@@ -62,6 +62,7 @@ def ok(doc: Any) -> GhOk:
 
 FILES = "repos/o/r/pulls/7/files?per_page=100"
 PULL = "repos/o/r/pulls/7"
+COMPARE = f"repos/o/r/compare/{HEAD}...{'b' * 40}"  # the base's changes, bound to pr()'s base SHA
 
 
 def files(*rows: dict[str, str]) -> GhOk:
@@ -92,9 +93,9 @@ class Candidates(unittest.TestCase):
         self.assertFalse(m.matches("tools/evaluate.py", "evaluate.py"))
         self.assertFalse(m.matches("Bench/x", "bench/"))
 
-    def test_hits_read_both_names_of_a_rename(self) -> None:
+    def test_hits_read_both_names_of_a_rename_and_name_the_one_that_matched(self) -> None:
         rows = [("docs/x",), ("moved/out.py", "bench/old.py")]
-        self.assertEqual(m.hits(rows, ["bench/"]), (("moved/out.py", "bench/"),))
+        self.assertEqual(m.hits(rows, ["bench/"]), (("bench/old.py", "bench/", "moved/out.py"),))
         self.assertEqual(m.hits(rows, ["nothing/"]), ())
 
     def test_the_own_pr_is_its_branch_in_the_requests_repository(self) -> None:
@@ -128,17 +129,28 @@ class Gate(unittest.TestCase):
             {"filename": "docs/a"}, {"filename": "README.md"}, {"filename": "bench/run.py", "status": "removed"})]}))
         self.assertIsInstance(held, m.Held)
         assert isinstance(held, m.Held)
-        self.assertEqual(held.holds[0].hits, (("bench/run.py", "bench/"),), "a match on page two, a deletion")
+        self.assertEqual(held.holds[0].hits, (("bench/run.py", "bench/", "bench/run.py"),), "a match on page two, a deletion")
         clear = self.outcome([rec], Session({PULL: [ok(pr(changed=1))], FILES: [files({"filename": "docs/a"})]}))
         self.assertEqual(clear, m.Clear())
 
     def test_a_base_side_rename_counts_the_new_name(self) -> None:
-        """The base renamed tools/run.py to bench/run.py: the PR's edit of tools/run.py lands there."""
-        session = Session({PULL: [ok(pr())], FILES: [files({"filename": "tools/run.py"})]})
-        with mock.patch.object(m, "read_records", return_value=[record(inputs=["bench/"])]):
-            out = m.gate(session, "o/r", "7", HEAD, env={}, renamed={"tools/run.py": ["bench/run.py"]})  # type: ignore[arg-type]
+        """The base renamed tools/run.py to bench/run.py: the PR's edit of tools/run.py lands there.
+        The rename is read against the base SHA both PR reads agree on."""
+        session = Session({PULL: [ok(pr())], FILES: [files({"filename": "tools/run.py"})],
+                           COMPARE: [ok({"n": 1, "r": [["tools/run.py", "bench/run.py"]]})]})
+        out = self.outcome([record(inputs=["bench/"])], session)
         assert isinstance(out, m.Held)
-        self.assertEqual(out.holds[0].hits, (("tools/run.py", "bench/"),))
+        self.assertEqual(out.holds[0].hits, (("bench/run.py", "bench/", "tools/run.py"),))
+        self.assertIn("bench/run.py (bench/; the PR's tools/run.py)", m.said(out.holds[0]))
+        self.assertIn(COMPARE, session.asked)
+
+    def test_the_listing_cap_admits_a_whole_list_and_refuses_past_it(self) -> None:
+        rec = [record(inputs=["bench/"])]
+        docs = [{"filename": f"docs/{i}.md"} for i in range(m.FILES_CAP)]
+        self.assertEqual(self.outcome(rec, Session({PULL: [ok(pr(changed=m.FILES_CAP))], FILES: [files(*docs)]})), m.Clear())
+        touched = [*docs[:-1], {"filename": "bench/x"}]
+        self.assertIsInstance(self.outcome(rec, Session({PULL: [ok(pr(changed=m.FILES_CAP))], FILES: [files(*touched)]})), m.Held)
+        self.assertIsInstance(self.outcome(rec, Session({PULL: [ok(pr(changed=m.FILES_CAP + 1))]})), m.Unknown)
 
     def test_the_own_pr_passes_only_its_own_record(self) -> None:
         mine, theirs = record("mine", inputs=["bench/"]), record("theirs", inputs=["bench/"], owner="claude/w1-9")
@@ -160,11 +172,14 @@ class Gate(unittest.TestCase):
             "renames are one row each": Session({PULL: [ok(pr(changed=2))],
                                                  FILES: [files({"filename": "docs/a", "previous_filename": "docs/b"})]}),
             "not the gated head": Session({PULL: [ok(pr(head="3" * 40))]}),
-            "over the listing cap": Session({PULL: [ok(pr(changed=m.FILES_CAP))]}),
+            "over the listing cap": Session({PULL: [ok(pr(changed=m.FILES_CAP + 1))]}),
             "files unread": Session({PULL: [ok(pr())], FILES: [GhFailed()]}),
             "files unparsed": Session({PULL: [ok(pr())], FILES: [GhOk("[{")]}),
             "a row names no file": Session({PULL: [ok(pr())], FILES: [GhOk(json.dumps([{"status": "added"}]))]}),
             "pr unread": Session({PULL: [GhFailed()]}),
+            "base compare capped": Session({PULL: [ok(pr())], FILES: [files({"filename": "docs/a"})],
+                                            COMPARE: [ok({"n": m.COMPARE_CAP, "r": []})]}),
+            "base compare unread": Session({PULL: [ok(pr())], FILES: [files({"filename": "docs/a"})], COMPARE: [GhFailed()]}),
         }
         for name, session in cases.items():
             with self.subTest(name):
@@ -174,7 +189,7 @@ class Gate(unittest.TestCase):
 class Wording(unittest.TestCase):
     def test_a_hold_names_the_record_its_owner_and_its_deadline(self) -> None:
         hold = m.Hold(record(inputs=["bench/"], deadline_at="2026-12-10T13:00:00+00:00", deadline_left=0),
-                      (("bench/run.py", "bench/"),))
+                      (("bench/run.py", "bench/", "bench/run.py"),))
         text = m.said(hold)
         for want in ("measurement window wv-t1-m", "wave wv", "worker w1-1 for o/r#1", "on box", "running",
                      "due to conclude by 2026-12-10T13:00:00+00:00 (overdue)", "bench/run.py (bench/)"):
@@ -183,6 +198,19 @@ class Wording(unittest.TestCase):
 
 
 class Reader(unittest.TestCase):
+    def test_a_fleet_box_with_a_malformed_setting_says_so(self) -> None:
+        """Eligibility is read before validation: a fleet box's bad FLEET_ANCHOR_STATE is said, not silence."""
+        env = {"FLEET_LOCAL_BOX": "box", "FLEET_BOXES": "box", "FLEET_ANCHOR_STATE": "relative/state",
+               "HOME": os.environ.get("HOME", "/")}
+        out = m.read_records(env)
+        assert isinstance(out, m.NotRead)
+        self.assertIn("the fleet configuration was refused", out.why)
+        self.assertFalse(m.on_the_fleet({"FLEET_LOCAL_BOX": "other", "FLEET_BOXES": "box"}))
+        self.assertTrue(m.on_the_fleet({"FLEET_LOCAL_BOX": "other", "FLEET_ANCHOR": "box"}))
+
+    def test_generated_text_is_mention_safe(self) -> None:
+        self.assertNotIn("@codex", m.unmentioned("docs/@codex.md for @Codex review"))
+
     def test_an_anchor_the_transport_refuses_is_not_read(self) -> None:
         env = {"FLEET_ANCHOR": "-oProxyCommand=x", "FLEET_LOCAL_BOX": "not-a-fleet-box", "HOME": os.environ.get("HOME", "/")}
         with mock.patch.object(m.proc, "run_tool") as run:

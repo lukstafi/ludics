@@ -828,7 +828,6 @@ class Merge:
         self.over_measurement_noted = False
         self.measurement_unread: set[str] = set()
         self.measurement_owned: set[str] = set()
-        self.measured_renames: dict[str, list[str]] = {}  # the base drift's renames, read in run()
 
     def drift(self) -> Drift:
         return read_base_drift(self.session, self.repo, self.num, self.config.stale_base)
@@ -1375,7 +1374,7 @@ class Merge:
         goes over; files that could not be established beside such a measurement are 3; a registry
         that could not be read is said, once per reason, and merges (fail open)."""
         repo, pr, head, why = self.repo, self.num, self.gate.check_sha, self.opts.over_measurement
-        outcome = measurement.gate(self.session, repo, pr, head, renamed=self.measured_renames)
+        outcome = measurement.gate(self.session, repo, pr, head)
         match outcome:
             case measurement.NotRead(why=unread):
                 if unread and unread not in self.measurement_unread:
@@ -1414,7 +1413,8 @@ class Merge:
         if self.over_measurement_posted == key:
             return
         body = (f"Merging at head {head[:8]} over a measurement's declared inputs (`merge --over-measurement`): {why}"
-                f"\n\nThe measurement this goes over, to be measured again: {said}.{MARKER}")
+                f"\n\nThe measurement this goes over, to be measured again: {measurement.unmentioned(said)}.{MARKER}")
+        mention_refusal("merge", body)  # the reason was checked at parse; this is the whole body's
         cli.say(f"OVER-MEASUREMENT: merging {repo}#{pr} over a measurement's inputs — {why}")
         self.post_override("--over-measurement", "OVER-MEASUREMENT", body)
         self.over_measurement_posted = key
@@ -1747,7 +1747,6 @@ class Merge:
         judged_head = self.gate.check_sha
         ceiling = self.ceiling()
         drift = self.drift()
-        self.measured_renames = drift.renamed
         # The would-be merge commit's build, where the repository asks for one (mergebuild.py,
         # ludics-lite#611): after the drift read it is decided on, before the merge call.
         # Under --override it may go over a failure the base alone shares (mergebuild.py's THE

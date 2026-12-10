@@ -22,26 +22,30 @@ WHAT IS READ -- the boundary, a fail-closed allowlist:
   - with a candidate only: the PR (``pulls/<n>``) before and after its files
     (``pulls/<n>/files``, every page). The head SHA, which must be the gated head, the base ref,
     SHA and repository must be the same in both reads, and the files' row count must be the PR's
-    ``changed_files`` (counted before a rename's old name is added), which must be under GitHub's
-    3000-file listing cap. A PR's OWN candidate is dropped: its ``owner_branch`` (the branch the
+    ``changed_files`` (counted before a rename's old name is added), which must be at most GitHub's
+    3000-file listing cap. Between the two, the base's own changes since the merge base
+    (``compare/<head>...<base SHA>``, bound to the base SHA both PR reads agree on): its renames, to
+    count where the merge carries the PR's edits; a list at GitHub's 300-file compare cap may be cut,
+    which is UNKNOWN. A PR's OWN candidate is dropped: its ``owner_branch`` (the branch the
     measuring task's PR ships, the coordinator's word, from ``wave prep``'s assign base) is the PR's
     head ref, and the PR's head and base repositories are the request's. No other identity counts:
     not a commit the PR contains (a PR stacked on the measuring branch contains it), not an issue.
   - a path matches a pattern when ``fnmatch.fnmatchcase`` matches the WHOLE repository-relative
     path (``*`` crossing ``/``, mergebuild.py's BUILD INPUTS grammar), a pattern ending in ``/``
     being that directory's every path (``bench/`` is ``bench/*``, never ``benchmark/x``). Every row
-    counts, a deletion and both names of a rename included, and every name the merge's base-drift
-    read says a rename on either side gave it (drift.py's ``renamed``: the base renaming a file
-    the PR edits carries the edit to the new name). That read is empty where drift.py could not
-    pair the renames (its overlap UNKNOWN): there a base-side rename is not seen.
+    counts, a deletion and both names of a PR-side rename included, and the new name a base-side
+    rename gave a PR path (the merge carries the PR's edit of ``tools/run.py`` to the base's
+    ``bench/run.py``). A hold names the path that matched, with the PR's own name beside it when
+    a rename made them differ.
 
-THE OUTCOMES. ``NotRead``: no fleet here (silent), or the registry could not be read -- a config
-refusal, a pin refusal, a nonzero exit (ssh's 255, the bound's 124), an answer that is not a JSON
+THE OUTCOMES. ``NotRead``: no fleet here (silent: no FLEET_ANCHOR, and this box's name -- as
+FLEET_LOCAL_BOX or the hostname map gives it -- is not in FLEET_BOXES, decided before any other
+setting is validated), or the registry could not be read -- a config refusal, a pin refusal, a nonzero exit (ssh's 255, the bound's 124), an answer that is not a JSON
 array of objects; the merge goes on, saying so (FAIL OPEN: this protects a measurement, not the
 default branch). ``Clear``: no candidate, or none this PR touches. ``Held``: a candidate whose
 inputs the PR changes; merge refuses (exit 1) unless ``--over-measurement``. ``Unknown``: a
-candidate stands and the PR's files could not be established (unread, unparsed, cut, moved during
-the read); merge refuses with exit 3 -- unknown is never disjoint (FAIL CLOSED).
+candidate stands and the PR's files or the base's renames could not be established (unread,
+unparsed, cut, moved during the read); merge refuses with exit 3 -- unknown is never disjoint (FAIL CLOSED).
 
 NOT COVERED: web merges and direct pushes; a window opening between the last read and GitHub's
 write; a PR merged after the record concludes but before the measuring PR merges; a record with no
@@ -57,13 +61,15 @@ from dataclasses import dataclass
 from typing import Any, cast
 
 from ludics import cli, proc
-from ludics.fleetworker.config import Config, in_roster, load_config, pin_refusal
+from ludics.fleetworker.config import (DEFAULT_BOXES, DEFAULT_HOSTNAME_MAP, Config, detect_local_box, load_config,
+                                       pin_refusal, short_hostname)
 from ludics.fleetworker.transport import PAYLOAD_ON_FD, REGISTRY_PY, far_argv, prelude, registry_command
 from ludics.prreview.core import GhFailed, GhOk, GhSession, GhUnanswered, ListOk, ListUnparsed, api_list
 from ludics.prreview.mergebuild import fleet_worker_path
 
 TIMEOUT = 20
 FILES_CAP = 3000  # GitHub lists at most this many of a PR's files
+COMPARE_CAP = 300  # a compare's file list stops here: a list this long may be cut
 _SHOWN = 5
 
 
@@ -83,10 +89,11 @@ class Clear:
 
 @dataclass(frozen=True)
 class Hold:
-    """One candidate the PR changes: its record, and the PR's paths each with the pattern it matched."""
+    """One candidate the PR changes: its record, and per path the merge changes that matched, ``(the
+    matching path, the pattern, the PR's own name for it)`` -- the last differs only by a rename."""
 
     record: dict[str, Any]
-    hits: tuple[tuple[str, str], ...]
+    hits: tuple[tuple[str, str, str], ...]
 
 
 @dataclass(frozen=True)
@@ -106,16 +113,25 @@ def _text(value: Any) -> str:
     return value if isinstance(value, str) else json.dumps(value)
 
 
+def on_the_fleet(env: Mapping[str, str]) -> bool:
+    """Whether this caller reads the registry (THE OUTCOMES): it names FLEET_ANCHOR, or its box is a
+    FLEET_BOXES entry -- read as load_config reads them, before any other setting is validated, so a
+    malformed one is said, never taken for an off-fleet caller."""
+    if env.get("FLEET_ANCHOR"):
+        return True
+    box = env["FLEET_LOCAL_BOX"] if "FLEET_LOCAL_BOX" in env else detect_local_box(
+        env.get("FLEET_HOSTNAME_MAP") or DEFAULT_HOSTNAME_MAP, short_hostname())
+    return bool(box) and box in (env.get("FLEET_BOXES") or DEFAULT_BOXES).split()
+
+
 def fleet_config(env: Mapping[str, str]) -> Config | NotRead:
     """The fleet configuration when this caller is to read the registry (WHAT IS READ), else why not."""
+    if not on_the_fleet(env):
+        return NotRead("")
     try:
         cfg = load_config(str(fleet_worker_path()), env)
     except cli.Exit as exc:
-        if not env.get("FLEET_ANCHOR"):
-            return NotRead("")
         return NotRead(f"the fleet configuration was refused ({exc.message})")
-    if not env.get("FLEET_ANCHOR") and not (cfg.local_box and in_roster(cfg, cfg.local_box)):
-        return NotRead("")
     if why := pin_refusal(cfg):
         return NotRead(why)
     return cfg
@@ -177,14 +193,15 @@ def matches(name: str, pattern: str) -> bool:
     return fnmatch.fnmatchcase(name, pattern + "*" if pattern.endswith("/") else pattern)
 
 
-def hits(rows: list[tuple[str, ...]], inputs: list[Any]) -> tuple[tuple[str, str], ...]:
-    """Each PR file (by any of its names) with the first declared pattern it matches."""
-    found: list[tuple[str, str]] = []
+def hits(rows: list[tuple[str, ...]], inputs: list[Any]) -> tuple[tuple[str, str, str], ...]:
+    """Each PR file (by any of its names, the PR's own first) with the name and the first declared
+    pattern that matched: ``(matched name, pattern, the PR's name)``."""
+    found: list[tuple[str, str, str]] = []
     patterns = [p for p in inputs if isinstance(p, str) and p]
     for names in rows:
-        pattern = next((p for p in patterns for n in names if matches(n, p)), None)
-        if pattern is not None:
-            found.append((names[0], pattern))
+        hit = next(((n, p) for n in names for p in patterns if matches(n, p)), None)
+        if hit is not None:
+            found.append((hit[0], hit[1], names[0]))
     return tuple(found)
 
 
@@ -244,11 +261,38 @@ def _read_rows(session: GhSession, repo: str, num: str) -> list[tuple[str, ...]]
             return f"the PR's files could not be read ({session.err_line() or 'no answer'})"
 
 
-def gate(session: GhSession, repo: str, num: str, head: str, env: Mapping[str, str] | None = None,
-         renamed: Mapping[str, list[str]] | None = None) -> Outcome:
-    """THE OUTCOMES (see the module docstring) for ``repo#num`` at the gated ``head``. ``renamed``
-    is the base drift's rename map (drift.py's ``Drift.renamed``): a PR path a base-side rename
-    moved counts by its new name too, since the merge carries the PR's edit there."""
+def _read_base_renames(session: GhSession, repo: str, head: str, base_sha: str) -> dict[str, str] | str:
+    """The base's renames since the merge base, old name to new (WHAT IS READ), or why unknown."""
+    result = session.retry("read", ["api", f"repos/{repo}/compare/{head}...{base_sha}", "--jq",
+                                    '{n: (.files | length), r: [.files[] | select(.status == "renamed")'
+                                    ' | [.previous_filename, .filename]]}'])
+    match result:
+        case GhOk(stdout=out):
+            try:
+                decoded: Any = json.loads(out)
+            except ValueError:
+                return "the base's compare did not parse"
+        case GhUnanswered() | GhFailed():
+            return f"the base's changes could not be read ({session.err_line() or 'no answer'})"
+        case _:
+            return "the base's changes could not be read"
+    doc = cast(dict[str, Any], decoded) if isinstance(decoded, dict) else {}
+    count, pairs = doc.get("n"), doc.get("r")
+    if not isinstance(count, int) or isinstance(count, bool) or not isinstance(pairs, list):
+        return "the base's compare is not a file list"
+    if count >= COMPARE_CAP:
+        return f"the base changed {count} files since the merge base, where GitHub's compare may cut its list"
+    moved: dict[str, str] = {}
+    for pair in cast(list[Any], pairs):
+        old, new = (cast(list[Any], pair) + [None, None])[:2] if isinstance(pair, list) else (None, None)
+        if not (isinstance(old, str) and old and isinstance(new, str) and new):
+            return "a rename in the base's compare names no file"
+        moved[old] = new
+    return moved
+
+
+def gate(session: GhSession, repo: str, num: str, head: str, env: Mapping[str, str] | None = None) -> Outcome:
+    """THE OUTCOMES (see the module docstring) for ``repo#num`` at the gated ``head``."""
     records = read_records(os.environ if env is None else env)
     if isinstance(records, NotRead):
         return records
@@ -268,11 +312,17 @@ def gate(session: GhSession, repo: str, num: str, head: str, env: Mapping[str, s
     count = before.get("changed_files")
     if not isinstance(count, int) or isinstance(count, bool) or count < 0:
         return Unknown("the PR's read gives no changed_files count")
-    if count >= FILES_CAP:
+    if count > FILES_CAP:
         return Unknown(f"the PR changes {count} files, and GitHub lists at most {FILES_CAP}")
     rows = _read_rows(session, repo, num)
     if isinstance(rows, str):
         return Unknown(rows)
+    base_sha = cast(dict[str, Any], before.get("base") or {}).get("sha")
+    if not isinstance(base_sha, str) or not base_sha:
+        return Unknown("the PR's read names no base SHA")
+    moved = _read_base_renames(session, repo, head, base_sha)
+    if isinstance(moved, str):
+        return Unknown(moved)
     after = _read_pr(session, repo, num)
     if isinstance(after, str):
         return Unknown(after)
@@ -280,8 +330,7 @@ def gate(session: GhSession, repo: str, num: str, head: str, env: Mapping[str, s
         return Unknown("the PR's head, base or file count moved while its files were read")
     if len(rows) != count:
         return Unknown(f"GitHub listed {len(rows)} of the PR's {count} changed files")
-    moved = renamed or {}
-    rows = [(*names, *(other for n in names for other in moved.get(n, []) if other not in names)) for names in rows]
+    rows = [(*names, *(moved[n] for n in names if n in moved and moved[n] not in names)) for names in rows]
     held = tuple(Hold(r, found) for r in standing if (found := hits(rows, cast(list[Any], r["inputs"]))))
     return Held(held) if held else Clear(owned)
 
@@ -301,10 +350,20 @@ def describe(record: dict[str, Any]) -> str:
 
 
 def said(hold: Hold) -> str:
-    """A hold as one clause: the record, then the PR's paths and the patterns they matched."""
-    shown = ", ".join(f"{shlex.quote(path)} ({shlex.quote(pattern)})" for path, pattern in hold.hits[:_SHOWN])
+    """A hold as one clause: the record, then the paths that matched with their patterns (and the
+    PR's own name for one a rename moved)."""
+    shown = ", ".join(f"{shlex.quote(path)} ({shlex.quote(pattern)}"
+                      + (f"; the PR's {shlex.quote(own)}" if own != path else "") + ")"
+                      for path, pattern, own in hold.hits[:_SHOWN])
     more = f" and {len(hold.hits) - _SHOWN} more" if len(hold.hits) > _SHOWN else ""
     return f"{describe(hold.record)} declares inputs this PR changes: {shown}{more}"
+
+
+def unmentioned(text: str) -> str:
+    """Generated text made mention-safe for a posted body: a word joiner after every ``@``, so no
+    file name, purpose or id read from GitHub or the registry can summon a reviewer (reply.py's
+    ``mention_refusal``, which the posted body still passes)."""
+    return text.replace("@", "@\u2060")
 
 
 def describe_id(record: dict[str, Any]) -> str:
