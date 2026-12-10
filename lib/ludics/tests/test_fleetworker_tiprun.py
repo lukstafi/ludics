@@ -230,7 +230,8 @@ class Race(unittest.TestCase):
             def listing(_cfg: object) -> Done:
                 return Done(0, next(reads))
 
-            def worker(_cfg: object, args: list[str], body: dict[str, Any] | None = None, *, verb: str = "TIP-RUN") -> int:
+            def worker(_cfg: object, args: list[str], body: dict[str, Any] | None = None, *, verb: str = "TIP-RUN",
+                   refusal: list[str] | None = None) -> int:
                 calls.append((args, body))
                 return 0
 
@@ -262,7 +263,8 @@ class Race(unittest.TestCase):
             def listing(_cfg: object) -> Done:
                 return Done(0, json.dumps([outstanding("w-gpu-rog-1")]) if calls else "[]")
 
-            def worker(_cfg: object, args: list[str], body: dict[str, Any] | None = None, *, verb: str = "TIP-RUN") -> int:
+            def worker(_cfg: object, args: list[str], body: dict[str, Any] | None = None, *, verb: str = "TIP-RUN",
+                   refusal: list[str] | None = None) -> int:
                 calls.append((args, body))
                 return 0
 
@@ -298,7 +300,7 @@ class ReservedRun(unittest.TestCase):
     RID = "w-cc-7"
 
     def go(self, before: list[dict[str, Any]], pending: str = "[]", after: list[dict[str, Any]] | None = None,
-           reserved: str = "w-cc-slot-macbook-pro-1", pending_rc: int = 0, run_rc: int = 0,
+           reserved: str = "w-cc-slot-macbook-pro-1", pending_rc: int = 0, run_rc: int = 0, said: str = "",
            ) -> tuple[int, str, list[list[str]], list[str], list[dict[str, Any]]]:
         cfg = load_config("/nonexistent/issue-wave/scripts/fleet-worker.sh", {}, host="h")
         calls: list[list[str]] = []
@@ -309,9 +311,12 @@ class ReservedRun(unittest.TestCase):
         def listing(_cfg: object) -> Done:
             return Done(0, json.dumps(before if not calls else (after if after is not None else [*before, mine])))
 
-        def worker(_cfg: object, args: list[str], body: dict[str, Any] | None = None, *, verb: str = "TIP-RUN") -> int:
+        def worker(_cfg: object, args: list[str], body: dict[str, Any] | None = None, *, verb: str = "TIP-RUN",
+                   refusal: list[str] | None = None) -> int:
             calls.append(args)
             bodies.append(body or {})
+            if refusal is not None and said and args[:2] == ["execution", "run"]:
+                refusal.append(said)  # the registry's EXECUTION REFUSED text, as relayed() reads it
             return run_rc if args[:2] == ["execution", "run"] else 0
 
         def on_box(_cfg: object, _box: str, _script: str, args: list[str], capture: bool = False) -> Done:
@@ -375,12 +380,31 @@ class ReservedRun(unittest.TestCase):
         rc, out, _, _, _ = self.go([window], reserved="")
         self.assertIn("measure-1 (running) outstanding; a loop run yields to it; measurement window measure-1 of wave"
                       " other-wave, task t9, due by ", out)
-        # A window reserved between the read and the reservation (the local review): the registry's
-        # refusal is on stderr, and the line the loop keeps names the window from a read after it.
-        rc, out, calls, _, _ = self.go([reservation()], after=[reservation(), window], run_rc=1)
-        self.assertEqual((rc, [c[:2] for c in calls]), (1, [["execution", "run"]]))
-        self.assertIn("TIP-RUN NOT STARTED w-cc-7: the reservation was refused (above); measurement window measure-1 of"
-                      " wave other-wave, task t9, due by 2026-12-10T17:00:00+00:00 (in 42 min)", out)
+        # A window reserved between the read and the reservation (the local review, the checkpoint):
+        # the line the loop keeps is the registry's own refusal, naming the window it refused for,
+        # whatever the registry holds by the time tip-run could read it again.
+        refused = ("box owned by ... (a measurement holds macbook-pro exclusively); measurement window measure-1 of"
+                   " wave other-wave, task t9, due by 2026-12-10T17:00:00+00:00 (in 42 min)")
+        later = {**window, "request_id": "measure-2"}
+        for after in ([reservation()], [reservation(), later]):
+            with self.subTest(after=len(after)):
+                rc, out, calls, _, _ = self.go([reservation()], after=after, run_rc=1, said=refused)
+                self.assertEqual((rc, [c[:2] for c in calls]), (1, [["execution", "run"]]))
+                self.assertIn(f"TIP-RUN NOT STARTED w-cc-7: the reservation was refused (above): {refused}\n", out)
+                self.assertNotIn("measure-2", out)
+        rc, out, _, _, _ = self.go([reservation()], run_rc=1)
+        self.assertIn("TIP-RUN NOT STARTED w-cc-7: the reservation was refused (above)\n", out, "no refusal line, no clause")
+
+    def test_relayed_keeps_the_registrys_refusal_and_passes_its_stderr_on(self) -> None:
+        refusal: list[str] = []
+        err = io.StringIO()
+        script = ("echo record; printf 'EXECUTION REFUSED: box owned by x; measurement window m of wave w, task t\\n' >&2;"
+                  " echo note >&2; exit 1")
+        with mock.patch.object(tiprun.sys, "stderr", err):
+            rc = tiprun.relayed(["sh", "-c", script], refusal)
+        self.assertEqual((rc, refusal), (1, ["box owned by x; measurement window m of wave w, task t"]))
+        self.assertEqual(err.getvalue(), "record\nEXECUTION REFUSED: box owned by x; measurement window m of wave w, task t\n"
+                                         "note\n", "both streams passed on, stdout first")
 
     def test_a_pending_window_blocks_the_next_start(self) -> None:
         mark = {"box": self.BOX, "id": "measure-2", "worker": "t9", "expires_left": 900}
@@ -444,7 +468,8 @@ class GpuPendingWindow(unittest.TestCase):
         def listing(_cfg: object) -> Done:
             return Done(0, json.dumps(before if not calls else [*before, mine]))
 
-        def worker(_cfg: object, args: list[str], body: dict[str, Any] | None = None, *, verb: str = "TIP-RUN") -> int:
+        def worker(_cfg: object, args: list[str], body: dict[str, Any] | None = None, *, verb: str = "TIP-RUN",
+                   refusal: list[str] | None = None) -> int:
             calls.append(args)
             return 0
 
@@ -515,7 +540,8 @@ class Tip(unittest.TestCase):
         cfg = load_config(SCRIPT, {}, host="h")
         calls: list[tuple[list[str], dict[str, Any] | None]] = []
 
-        def worker(_cfg: object, args: list[str], body: dict[str, Any] | None = None, *, verb: str = "TIP-RUN") -> int:
+        def worker(_cfg: object, args: list[str], body: dict[str, Any] | None = None, *, verb: str = "TIP-RUN",
+                   refusal: list[str] | None = None) -> int:
             calls.append((args, body))
             return 1  # refused: the test stops at the reservation
 
@@ -554,7 +580,8 @@ class Allocate(unittest.TestCase):
         cfg = load_config(SCRIPT, {}, host="h")
         calls: list[tuple[list[str], dict[str, Any] | None]] = []
 
-        def worker(_cfg: object, args: list[str], body: dict[str, Any] | None = None, *, verb: str = "TIP-RUN") -> int:
+        def worker(_cfg: object, args: list[str], body: dict[str, Any] | None = None, *, verb: str = "TIP-RUN",
+                   refusal: list[str] | None = None) -> int:
             calls.append((args, body))
             return 1  # refused: the test stops at the reservation
 
@@ -606,7 +633,8 @@ class Starting(unittest.TestCase):
         def listing(_cfg: object) -> Done:
             return Done(0, json.dumps([outstanding(req["request_id"])]) if calls else "[]")
 
-        def worker(_cfg: object, args: list[str], body: dict[str, Any] | None = None, *, verb: str = "TIP-RUN") -> int:
+        def worker(_cfg: object, args: list[str], body: dict[str, Any] | None = None, *, verb: str = "TIP-RUN",
+                   refusal: list[str] | None = None) -> int:
             calls.append((args, body))
             return 0
 
@@ -974,7 +1002,8 @@ class Wait(unittest.TestCase):
             assert far is not None, "the box was read"
             return far
 
-        def worker(_cfg: object, argv: list[str], body: dict[str, Any] | None = None, *, verb: str = "TIP-RUN") -> int:
+        def worker(_cfg: object, argv: list[str], body: dict[str, Any] | None = None, *, verb: str = "TIP-RUN",
+                   refusal: list[str] | None = None) -> int:
             worker_calls.append(argv)
             return conclude_rc
 

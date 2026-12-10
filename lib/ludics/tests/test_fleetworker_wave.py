@@ -4968,6 +4968,18 @@ class ReservedLoop(unittest.TestCase):
                       " is suspended by m-1, a measurement window holding rog; measurement window m-1 of wave other-wave,"
                       " task t9, due by 2026-12-10T17:00:00+00:00 (in 42 min); nothing reserved", out)
 
+    def test_a_line_breaking_wave_name_keeps_the_loops_line_whole(self) -> None:
+        # The review checkpoint: the registry's one_line escape, read back through the loop's reader.
+        from ludics.fleetworker import registry
+        window = {"request_id": "m-1", "window": True, "deadline_at": "2026-12-10T17:00:00+00:00", "deadline_left": 2520,
+                  "request": {"execution_host": "rog", "kind": "measurement", "wave": "release\ncandidate", "worker": "t9"}}
+        self.records = [rec(1, "concluded", "pass", B), slot_rec()]
+        self.answers = [Done(1, f"TIP-RUN NOT STARTED wv-cc-2: the reservation was refused (above): box owned by x;"
+                                f" {registry.holder_facts(window)}\n")]
+        rc, out = self.drive([A], [0], 1)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("of wave release\\u000acandidate, task t9, due by 2026-12-10T17:00:00+00:00 (in 42 min)\n", out)
+
     def test_failover_after_the_threshold_and_return_on_the_first_home_start(self) -> None:
         self.records = [rec(1, "concluded", "pass", B), slot_rec()]
         self.answers = [Done(1, "TIP-RUN NOT STARTED wv-cc-2: measurement window m-1 holds rog\n"),

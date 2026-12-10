@@ -18,9 +18,10 @@ FLEET_BOXES); 4 the anchor did not answer (``STATUS UNREACHABLE <anchor>``). It 
 ``pending-windows`` and then its ``list`` (active, compact), lease-free, and nothing else; a mark it
 cannot read counts on every box, as tip-run counts it. Two reads, not one snapshot, in that order: a
 window's opening publishes its record before it removes its mark, so a window pending or open
-across the call is seen by one read or the other. A record matches the box by its exact name, as
-``execution slot`` and tip-run match the records they refuse on (``execution list --host`` is the
-read that folds aliases).
+across the call is seen by one read or the other, and a mark whose window the later read lists
+open is said only as the open window. A record matches the box by its exact name
+(``slot.measurement_records``, the selector ``execution slot`` and tip-run refuse on; ``execution
+list --host`` is the read that folds aliases).
 
 THE DOCUMENT, version 2 (this header is the one statement of it; version 1 had one ``coordinator``,
 before a lease was a set of repositories, ludics#1429). One JSON object on stdout:
@@ -91,8 +92,9 @@ from ludics.fleetworker import lease
 from ludics.fleetworker.board import store_command
 from ludics.fleetworker.boardstore import COUNTERS, PLANNER_KEYS, STAMP
 from ludics.fleetworker.config import Config, in_roster
-from ludics.fleetworker.execution import field, listing, pending_windows, records_of
+from ludics.fleetworker.execution import listing, pending_windows, records_of
 from ludics.fleetworker.registry import holder_facts, pending_facts
+from ludics.fleetworker.slot import measurement_records
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.takeover import phase_of, row_state, state_word
 from ludics.fleetworker.transport import PAYLOAD_ON_FD, err, prelude, run_on
@@ -275,12 +277,14 @@ def cmd_status_box(cfg: Config, args: list[str]) -> int:
     marks = (cast(list[dict[str, Any]], decoded) if isinstance(decoded, list)
              and all(isinstance(m, dict) for m in cast(list[Any], decoded)) else None)
     lines: list[str] = []
-    if records is not None:
-        lines += [f"STATUS {box}: held by {holder_facts(r)}" for r in records
-                  if r.get("state") != "concluded" and field(r, "request", "execution_host") == box
-                  and field(r, "request", "kind") == "measurement"]
+    held = measurement_records(records or [], box)
+    lines += [f"STATUS {box}: held by {holder_facts(r)}" for r in held]
+    # A window that opened between the two reads is said once, as open (see the header).
+    opened = {str(r.get("request_id")).lower() for r in records or [] if r.get("state") != "concluded"}
     if marks is not None:
         for mark in marks:
+            if str(mark.get("id")).lower() in opened:
+                continue
             if mark.get("unreadable"):
                 lines.append(f"STATUS {box}: pending-window mark {mark.get('id')} is unreadable, so a window may wait"
                              f" for {box}")

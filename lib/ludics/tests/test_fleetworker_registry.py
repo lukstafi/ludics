@@ -2368,8 +2368,8 @@ class HolderFacts(RegistryCase):
     """THE HOLDER'S FACTS (ludics#1698): a refusal behind a measurement names its wave, task and deadline."""
 
     def window(self, extra: dict[str, object] | None = None, **request_extra: object) -> tuple[int, Any, str]:
-        payload = {"box": "mac", "request": request("m-1", kind="measurement", wave="other-wave", worker="t9",
-                                                    **request_extra), **(extra or {})}
+        fields: dict[str, object] = {"kind": "measurement", "wave": "other-wave", "worker": "t9", **request_extra}
+        payload = {"box": "mac", "request": request("m-1", **fields), **(extra or {})}
         return self.call("window", payload, slots="mac=4")
 
     def test_a_correctness_block_behind_another_waves_window_names_its_wave_task_and_deadline(self) -> None:
@@ -2416,6 +2416,30 @@ class HolderFacts(RegistryCase):
         self.assertEqual(rc, 1)
         self.assertIn("s is suspended by measurement window m-1, which restores it when it concludes; conclude it only"
                       " once its worker has handed back; measurement window m-1 of wave other-wave, task t9, due by ", err)
+
+    def test_a_reserved_record_a_window_suspended_is_refused_run_by_its_windows_facts(self) -> None:
+        # The review checkpoint: reserve -> window -> run said "already dispatched", which it never was.
+        self.assertEqual(self.call("reserve", request("s", standing=True))[0], 0)
+        self.assertEqual(self.window({"deadline": 600})[0], 0)
+        rc, _, err = self.call("run", request("s", standing=True))
+        self.assertEqual(rc, 1)
+        self.assertNotIn("already dispatched", err)
+        self.assertIn("s is suspended by measurement window m-1, which restores it when it concludes; conclude it only"
+                      " once its worker has handed back; measurement window m-1 of wave other-wave, task t9, due by ", err)
+
+    def test_owner_text_never_splits_the_line(self) -> None:
+        # The review checkpoint: a wave or worker holding a line break is one line, escaped.
+        record = {"request_id": "m", "request": {"wave": "release\ncandidate", "worker": "t\u20289"}}
+        self.assertEqual(registry.holder_facts(record),
+                         "measurement m of wave release\\u000acandidate, task t\\u20289, with no deadline recorded")
+        self.assertEqual(registry.pending_facts({"id": "p", "wave": "a\rb", "worker": "w"}),
+                         "pending window p of wave a\\u000db, task w, not open yet, so no deadline runs; it records no budget")
+        self.assertEqual(self.window({"deadline": 600}, wave="release\ncandidate")[0], 0)
+        rc, _, err = self.call("run", request("leg-1"), slots="mac=4")
+        self.assertEqual(rc, 1)
+        self.assertEqual([line for line in err.splitlines() if line.startswith("EXECUTION REFUSED")], err.splitlines(),
+                         "one refusal line")
+        self.assertIn("of wave release\\u000acandidate, task t9, due by ", err)
 
     def test_a_pending_mark_carries_its_wave_and_budget(self) -> None:
         self.assertEqual(self.call("run", request("run-1"), slots="mac=4")[0], 0)

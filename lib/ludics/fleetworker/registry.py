@@ -467,10 +467,13 @@ listing's `deadline_left`, so no near-side clock is compared with the anchor's; 
 `with no deadline recorded`. A pending window (THE PENDING WINDOW) has no deadline yet, so its
 clause (`pending_facts`) says so and gives the budget the mark carries and the minutes until its
 mark lapses. "Due by" is the budget's end, not a promise: a window may conclude early, and nothing
-here concludes a late one. The readers are this module's capacity, window and suspension refusals
-(so `execution assign`'s refused block, which relays them), `execution slot`'s wait and refusal
-lines, tip-run's yields (so the integration loop's `NOT STARTED` line), and `fleet-worker.sh status
-<box>`.
+here concludes a late one. A request's wave and worker are free text, so the clause writes each
+control or line-separating character as its `\\uXXXX` escape (`one_line`): a refusal stays one line
+for a reader that keeps one (the loop's). The readers are this module's capacity, window and
+suspension refusals, a `run` of a suspended record among them (so `execution assign`'s refused
+block, which relays them), `execution slot`'s wait, progress, refusal and slot-timeout lines,
+tip-run's yields and its relay of this module's refusal (so the integration loop's `NOT STARTED`
+line), and `fleet-worker.sh status <box>`.
 
 THE BACKEND MARK (after ludics-lite#793). `pinned_backend` is a top-level record field saying that
 the run's starter checked its command pins that backend: `execution tip-run` writes it on the
@@ -1301,8 +1304,18 @@ def check_capacity(data: Record, records: dict[str, Record], canonical_hosts: se
 
 def owner_list(records: list[Record]) -> str:
     """The records a refusal names, each as its worker, request and coordinator."""
-    return ", ".join(f"{r['request']['worker']} request={r['request_id']} coordinator={r['coordinator']}"
+    return ", ".join(f"{one_line(r['request']['worker'])} request={r['request_id']} coordinator={r['coordinator']}"
                      for r in records)
+
+
+LINE_BREAKING = re.compile("[\x00-\x1f\x7f-\x9f\u2028\u2029]")
+
+
+def one_line(value: Any) -> str:
+    """A request's free text (its wave, its worker) as one line of a refusal: every control or
+    line-separating character written as its ``\\uXXXX`` escape, so no payload splits the line a
+    reader keeps (waveloop's `NOT STARTED` line; THE HOLDER'S FACTS)."""
+    return LINE_BREAKING.sub(lambda found: f"\\u{ord(found.group()):04x}", str(value))
 
 
 def holder_facts(record: Record, now: datetime | None = None) -> str:
@@ -1312,7 +1325,8 @@ def holder_facts(record: Record, now: datetime | None = None) -> str:
     hands it a record off a listing."""
     request = as_object(record.get("request")) or {}
     what = "measurement window" if record.get("window") is True else "measurement"
-    owner = f"{what} {record.get('request_id')} of wave {request.get('wave')}, task {request.get('worker')}"
+    owner = (f"{what} {one_line(record.get('request_id'))} of wave {one_line(request.get('wave'))},"
+             f" task {one_line(request.get('worker'))}")
     at = record.get("hold_deadline_at") or record.get("deadline_at")
     when: datetime | None = None
     if isinstance(at, str):
@@ -1330,11 +1344,21 @@ def holder_facts(record: Record, now: datetime | None = None) -> str:
     return f"{owner}, {due}{opened}"
 
 
+def suspended_refusal(record: Record, records: dict[str, Record]) -> str:
+    """Why a suspended record takes no `run`, dispatch, record or reconcile, with its window's facts
+    (THE HOLDER'S FACTS) when that window is in ``records``."""
+    holder = records.get(str(record["suspended_by"]))
+    return (f"{record['request_id']} is suspended by measurement window {record['suspended_by']}, which restores it "
+            f"when it concludes; conclude it only once its worker has handed back"
+            + (f"; {holder_facts(holder, datetime.now(timezone.utc))}" if holder is not None else ""))
+
+
 def pending_facts(mark: Record) -> str:
     """THE HOLDER'S FACTS for a pending window's mark (see the header): it has no deadline yet."""
     budget = mark.get("deadline")
     lapse = mark.get("expires_left")
-    return (f"pending window {mark.get('id')} of wave {mark.get('wave')}, task {mark.get('worker')}, not open yet,"
+    return (f"pending window {one_line(mark.get('id'))} of wave {one_line(mark.get('wave'))},"
+            f" task {one_line(mark.get('worker'))}, not open yet,"
             " so no deadline runs; "
             + (f"once its hold opens it is due within {math.ceil(budget / 60)} min" if type(budget) is int and budget > 0
                else "it records no budget")
@@ -1939,6 +1963,10 @@ def main(argv: list[str]) -> None:
             else:
                 # A repeated `run` never repeats a launch: the connection that dropped after the
                 # first one may have started the runner. Only a still-reserved own record proceeds.
+                if record["state"] == "suspended":
+                    # Never dispatched, if suspended from `reserved`: the window restores it, and its
+                    # facts say when (THE HOLDER'S FACTS), as the suspension refusal below does.
+                    refuse(suspended_refusal(record, records))
                 if record["state"] != "reserved":
                     refuse(f"assignment already dispatched (state {record['state']}); reconcile, never run twice")
                 if record["lease_token"] != token:
@@ -2096,10 +2124,7 @@ def main(argv: list[str]) -> None:
                 return
             refuse("assignment already concluded")
         if record["state"] == "suspended" and action not in {"conclude", "release"}:
-            holder = records.get(str(record["suspended_by"]))
-            refuse(f"{identity} is suspended by measurement window {record['suspended_by']}, which restores it "
-                   f"when it concludes; conclude it only once its worker has handed back"
-                   + (f"; {holder_facts(holder, datetime.now(timezone.utc))}" if holder is not None else ""))
+            refuse(suspended_refusal(record, records))
         if action == "dispatch":
             if record["state"] != "reserved":
                 refuse("dispatch requires reserved state; reconcile an uncertain launch")

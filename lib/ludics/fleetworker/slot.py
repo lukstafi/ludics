@@ -1053,12 +1053,16 @@ def finite(value: object) -> bool:
 def take_slot(box: str, directory: str, cap: int, tokens: int, cpu: bool, wait: int, inhibitor: Guard | None,
               command: Sequence[str], bound: int | None, waiting: "WaitingRecord | None" = None,
               release: Callable[[], None] = lambda: None, reservation: "Reservation | None" = None,
-              owed: Callable[[float], str | None] | None = None) -> NoReturn:
+              owed: Callable[[float], str | None] | None = None,
+              measuring: Callable[[], str] | None = None) -> NoReturn:
     """Wait up to ``wait`` seconds for a slot (a GPU token unless ``cpu``), then run the command in it;
     from the first pass that finds none free, under a WaitingRecord (``waiting``, when the window
     wait already keeps one). ``owed`` (THE OWN MEASUREMENT) is asked every ``OWN_POLL`` seconds of
     that wait, given what is left of it: a line it returns refuses the batch, exit ``OWN_STATUS``;
-    the deadline is checked before every acquisition, so a late answer never starts the command."""
+    the deadline is checked before every acquisition, so a late answer never starts the command.
+    ``measuring`` (THE HOLDER'S FACTS, registry.py, ludics#1698) is asked once, at a timeout, after
+    the wait: a measurement reserved while this batch queued drains the box's slots, and its clause
+    ends the refusal; the wait's bound is not moved, and an empty answer leaves the line as it was."""
     # The candidate slots, in the order this batch tries them (THE GPU TOKENS).
     order: Sequence[int]
     if not tokens:
@@ -1085,6 +1089,8 @@ def take_slot(box: str, directory: str, cap: int, tokens: int, cpu: bool, wait: 
         tail = f"; {holder_ages(directory, order)}"
         if ahead:
             tail += f"; {len(ahead)} waiting batch(es) ahead of this one in the slot queue"
+        if measuring is not None:
+            tail += measuring()
         if reservation is not None and reservation.mine:
             cli.say(f"{SLOT_PREFIX} REFUSED {box}: slot {reservation.index} of {cap}, reserved by {reservation.holder},"
                     f" busy after {wait}s{tail}")
@@ -1516,10 +1522,12 @@ def describe_measurement(box: str, record: dict[str, Any], prefix: str = SLOT_PR
     # A request without an issue (ludics-lite#664: a post-wave task, an integration run) is named by its purpose.
     issue = jq_text(field(record, "request", "issue") or field(record, "request", "purpose"))
     since = jq_text(record.get("created_at"))
+    due = deadline_of(record)
+    end = "no expected end is recorded" if due is None else f"due to conclude by {jq_text(record.get('deadline_at'))}"
     # THE HOLDER'S FACTS (registry.py, ludics#1698): its wave, task and deadline, as every refusal says them.
     return (
         f"{prefix} {box}: {what} {jq_text(record.get('request_id'))} holds {box} (coordinator {owner};"
-        f" {worker} for {issue}; reserved {since}); {holder_facts(record)}"
+        f" {worker} for {issue}; reserved {since}; {end}); {holder_facts(record)}"
     )
 
 
@@ -1832,8 +1840,11 @@ def await_measurements(cfg: Config, box: str, records: list[dict[str, Any]], bou
             return 1
         if now >= progress:
             ids = ", ".join(jq_text(r.get("request_id")) for r in holding)
+            # THE HOLDER'S FACTS off the current read, aged from it: a hold that opened since the
+            # first line moved the deadline, and this line is where the wait says so.
             errline(f"{voice.prefix} {box}: still waiting for measurement {ids}"
-                    f" ({int(now - start)}s of {shown}s, {said})")
+                    f" ({int(now - start)}s of {shown}s, {said})"
+                    f"{facts_of(aged([r for r in holding if 'request' in r], now - read_at))}")
             progress += WINDOW_PROGRESS
         if not beat:
             time.sleep(min(poll, deadline - now))
@@ -2145,8 +2156,15 @@ def cmd_slot(cfg: Config, args: list[str]) -> int:
         read = read_registry(cfg, box, timeout=budget)
         return None if isinstance(read, Unread) else own_measurement(read, box, own)
 
+    def measuring_now() -> str:
+        # THE HOLDER'S FACTS at the slot wait's timeout: a measurement reserved while this batch
+        # queued, whose hold drains the slots. One bounded read; an unread registry says nothing.
+        read = read_registry(cfg, box, timeout=WINDOW_OPEN_CHECK)
+        return "" if isinstance(read, Unread) else facts_of(measurement_records(read, box))
+
     take_slot(box, directory, cap, tokens, cpu, parsed.wait, inhibitor_path(cfg), command, parsed.deadline, waiting,
-              lambda: release_waiter(cfg, waiter), reservation, owed=owed_now if own else None)
+              lambda: release_waiter(cfg, waiter), reservation, owed=owed_now if own else None,
+              measuring=None if marker_measure else measuring_now)
 
 
 def cmd_hold(cfg: Config, args: list[str]) -> int:

@@ -263,6 +263,7 @@ import os
 import re
 import shlex
 import subprocess
+import sys
 import tempfile
 from dataclasses import dataclass
 from typing import Any, cast
@@ -275,6 +276,7 @@ from ludics.fleetworker.identity import die, my_token
 from ludics.fleetworker.leg import BASE, FLOOR, PIN, min_free_gib
 from ludics.fleetworker.preflight import refresh_box
 from ludics.fleetworker.registry import halt_generation, halt_reason, holder_facts, pending_facts, ref_name_ok
+from ludics.fleetworker.slot import measurement_records
 from ludics.fleetworker.transport import (
     BG_RUN_TAG,
     bg_run_path,
@@ -582,11 +584,10 @@ def yielding_to(records: list[dict[str, Any]], box: str, request_id: str) -> lis
 
 
 def measurement_facts(records: list[dict[str, Any]], box: str) -> str:
-    """THE HOLDER'S FACTS (registry.py, ludics#1698) of each measurement outstanding on ``box``, as
-    clauses of their own after a refusal's words: empty for none."""
-    return "".join(f"; {holder_facts(r)}" for r in records
-                   if r.get("state") != "concluded" and field(r, "request", "execution_host") == box
-                   and field(r, "request", "kind") == "measurement")
+    """THE HOLDER'S FACTS (registry.py, ludics#1698) of each measurement outstanding on ``box``
+    (``slot.measurement_records``, the slot's own selector), as clauses of their own after a
+    refusal's words: empty for none."""
+    return "".join(f"; {holder_facts(r)}" for r in measurement_records(records, box))
 
 
 def reserved_refusal(records: list[dict[str, Any]], box: str, request_id: str, checkout: str, reserved: str) -> str | None:
@@ -640,8 +641,12 @@ def far_facts(text: str) -> dict[str, str]:
     return facts
 
 
-def fleet_worker(cfg: Config, args: list[str], payload: dict[str, Any] | None = None, *, verb: str = "TIP-RUN") -> int:
-    """Run this fleet-worker.sh with ``args`` (and a payload file appended), its stdout on stderr."""
+def fleet_worker(cfg: Config, args: list[str], payload: dict[str, Any] | None = None, *, verb: str = "TIP-RUN",
+                 refusal: list[str] | None = None) -> int:
+    """Run this fleet-worker.sh with ``args`` (and a payload file appended), its stdout on stderr.
+    With ``refusal``, its stderr is read whole and then relayed, and each ``EXECUTION REFUSED: ``
+    line's text is added to the list: the registry's own words at the instant it refused (THE
+    HOLDER'S FACTS, registry.py, ludics#1698)."""
     path = ""
     try:
         if payload is not None:
@@ -649,6 +654,8 @@ def fleet_worker(cfg: Config, args: list[str], payload: dict[str, Any] | None = 
             with os.fdopen(descriptor, "w", encoding="utf-8") as f:
                 f.write(json.dumps(payload, separators=(",", ":"), ensure_ascii=False) + "\n")
             args = [*args, path]
+        if refusal is not None:
+            return relayed(cfg.shim_command(*args), refusal)
         return run(cfg.shim_command(*args), stdout_to_stderr=True).rc
     except OSError as exc:
         err(f"{verb}: cannot stage a payload: {exc.strerror}")
@@ -659,6 +666,27 @@ def fleet_worker(cfg: Config, args: list[str], payload: dict[str, Any] | None = 
                 os.unlink(path)
             except OSError:
                 pass
+
+
+REFUSED_PREFIX = "EXECUTION REFUSED: "
+
+
+def relayed(argv: list[str], refusal: list[str]) -> int:
+    """``fleet_worker``'s ``refusal`` form: the command's stdout and then its stderr, each read whole,
+    on stderr (stdout there as ever), and its refusal lines' texts added to ``refusal``. A command
+    that cannot be started completes 127, as ``transport.run``'s does."""
+    sys.stdout.flush()
+    sys.stderr.flush()
+    try:
+        done = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
+    except OSError as exc:
+        err(f"{argv[0]}: {exc.strerror}")
+        return 127
+    text = done.stderr.decode("utf-8", "replace")
+    sys.stderr.write(done.stdout.decode("utf-8", "replace") + text)
+    sys.stderr.flush()
+    refusal.extend(line[len(REFUSED_PREFIX):] for line in text.splitlines() if line.startswith(REFUSED_PREFIX))
+    return done.returncode
 
 
 def not_started(cfg: Config, request_id: str, why: str, log: str, *, verb: str = "TIP-RUN") -> int:
@@ -735,18 +763,19 @@ def cmd_tip_run(cfg: Config, args: list[str]) -> int:
     # The request is staged anew, marked beside it as this verb's (registry.py, THE LOOP RUN UNDER A
     # HALT: a halt admits it, the verdict the halt waits for), with the revision and id resolved above.
     # THE RESERVED RUN: a run in the reserved slot names it beside the request (registry.py, THE SLOT RESERVATION).
+    refused: list[str] = []
     rc = fleet_worker(cfg, ["execution", "run"], {**fields, "tip_run": True,
-                                                   **({"reserved_by": parsed.reserved} if parsed.reserved else {})})
+                                                   **({"reserved_by": parsed.reserved} if parsed.reserved else {})},
+                      refusal=refused)
     if rc != 0:
         if rc == 4:
             cli.say(f"TIP-RUN UNKNOWN {request_id}: the reservation's outcome is unknown (above); reconcile it")
         else:
-            # THE HOLDER'S FACTS (registry.py, ludics#1698): a measurement reserved since the read
-            # above refused it there, on stderr; read again, so the line the loop keeps names it too.
-            again = listing(cfg)
-            later = records_of(again.out) if again.rc == 0 else None
-            cli.say(f"TIP-RUN NOT STARTED {request_id}: the reservation was refused (above)"
-                    f"{measurement_facts(later or [], box)}")
+            # THE HOLDER'S FACTS (registry.py, ludics#1698): the registry's refusal, as it said it
+            # when it refused (a measurement reserved since the read above names itself there), on
+            # the line the loop keeps; its owner text is one line (registry.py's one_line).
+            said = f": {refused[-1]}" if refused else ""
+            cli.say(f"TIP-RUN NOT STARTED {request_id}: the reservation was refused (above){said}")
         return rc
     # THE YIELD, AGAIN (step 2): the read above is not atomic with the reservation, so a leg or a
     # second loop run reserved in between is looked for once ours is published. Of two that race,

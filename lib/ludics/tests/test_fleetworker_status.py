@@ -730,6 +730,16 @@ class BoxWindow(Anchor):
                               r" once its hold opens it is due within 10 min; its mark lapses in (30|29) min unless it is"
                               r" asked again\n\Z")
 
+    def test_a_window_that_opened_between_the_reads_is_said_once_as_open(self) -> None:
+        # The review checkpoint: the mark read first, then the window opened and its record listed.
+        mark = {"box": "local", "id": "m-1", "worker": "t9", "wave": "ow", "deadline": 600, "expires_left": 1700}
+        record = {"request_id": "m-1", "state": "launching", "window": True,
+                  "request": {"execution_host": "local", "kind": "measurement", "wave": "ow", "worker": "t9"}}
+        with mock.patch.object(status, "pending_windows", return_value=Done(0, json.dumps([mark]))), \
+                mock.patch.object(status, "listing", return_value=Done(0, json.dumps([record]))):
+            self.assertEqual(self.box(), (0, "STATUS local: held by measurement window m-1 of wave ow, task t9, with no"
+                                             " deadline recorded\n"))
+
     def test_the_marks_are_read_before_the_records(self) -> None:
         # An opening publishes its record before it removes its mark (the local review's round 1).
         order: list[str] = []

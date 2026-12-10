@@ -7991,7 +7991,7 @@ expect "a bare --wait-window batch returns its run directory at once behind a wi
 dbd="$TMP/slot-dl/run-1"
 if held "$dbd/log" "waiting up to 7[12][0-9][0-9]s (--wait-window, to measurement dl-long's deadline [^ ]*) for it to conclude, then for a slot, for: echo after-the-long-window$"; then
   ok "...which waits to the window's own deadline, past the hour (#737)"
-  grep -q "measurement window dl-long holds testbox (.*; reserved [^ ]*); measurement window dl-long of wave [^ ]*, task dl-long, due by [^ ]* (in 1[12][0-9] min)$" "$dbd/log" &&
+  grep -q "measurement window dl-long holds testbox (.*; due to conclude by [^ ]*); measurement window dl-long of wave [^ ]*, task dl-long, due by [^ ]* (in 1[12][0-9] min)$" "$dbd/log" &&
     ok "...naming its wave, task and when the window is due (THE HOLDER'S FACTS, #1698)" || ko "the waiting batch did not name the window's deadline: $(cat "$dbd/log")"
   expect "status <box> names the window holding the box, with its wave, task and deadline (#1698)" 0 \
     "^STATUS testbox: held by measurement window dl-long of wave [^ ]*, task dl-long, due by [^ ]* (in 1[12][0-9] min)$" -- "${FWS[@]}" status testbox
