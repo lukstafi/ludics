@@ -6803,6 +6803,315 @@ class Drive(DriveCase):
             self.assertEqual(rc, 2)
             self.assertIn(why, err)
 
+class DriveStall(DriveCase):
+    """wave drive's A STALL (ludics#1668): a RUNNING worker whose stream and worktree stood still past
+    cli_stall_seconds is one attention line, said once per stall, unless a wait explains it."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        with open(self.path, "w") as f:
+            json.dump(wave_data(self.dir, cli_stall_seconds=2700), f)  # every case's bound: 45 min
+        self.rows = [row("t42", kind="gemini")]
+        self.state = wavedrive.WORKING
+        self.events, self.head, self.age, self.dirty = 40, "abc1234", "8 hours ago", 2
+        self.last_event = 0.0  # the far side's quiet is the fake clock since this
+        self.claude = False
+        self.listings = 0
+        self.records()
+
+    def status_line(self, state: str = "", results: int | str | None = None) -> str:
+        if (state or self.state) != wavedrive.WORKING:
+            return super().status_line(state, results)
+        quiet = int(self.clock - self.last_event)
+        tree = f"head={self.head} {self.age} dirty={self.dirty} branch=gemini/w1-42"
+        if self.claude:
+            return (f"RUNNING far/w1-42 kind=claude session={self.session} stream: {self.events} events, {quiet}s quiet,"
+                    f" last=assistant:tool_use | turn=working background_tasks=0 unread=0 | {tree} | resumes=0 results=3"
+                    f" stderr=0B\n")
+        return (f"RUNNING far/w1-42 kind=gemini session={self.session} stream: {self.events} events, {quiet}s quiet,"
+                f" last=step_update:tool:ACTIVE | {tree} | resumes={self.resumes} stderr=0B\n")
+
+    def listing(self, _cfg: Any, waiter: Any, options: Any, *, timeout: float | None = None) -> Done:
+        """execution.listing, as the driver's A STALL calls it: bounded, active and compact."""
+        self.assertIsNone(waiter)
+        self.assertEqual((options, timeout), ({"active": True, "compact": True}, wavedrive.REGISTRY_WAIT))
+        self.listings += 1
+        return Done(self.rc.get("execution list", 0), self.out.get("execution list", ""))
+
+    def poll(self, at: float) -> str:
+        self.clock = at
+        self.listings = 0
+        with self.world(), mock.patch.object(wavedrive, "listing", side_effect=self.listing):
+            return self.once()[1]
+
+    def stalls(self) -> list[str]:
+        return [why for why in self.attention() if why.startswith("RUNNING and stalled")]
+
+    def registry_reads(self) -> int:
+        return self.listings
+
+    def records(self, *records: dict[str, Any]) -> None:
+        self.out["execution list"] = json.dumps(list(records))
+
+    def test_told_once_at_the_bound_and_never_again_while_it_stands(self) -> None:
+        self.poll(30000.0)  # the first read starts the clock, however old the stream's quiet already is
+        self.poll(30000.0 + 2699)
+        self.assertEqual(self.stalls(), [])
+        self.assertEqual(self.registry_reads(), 0, "no registry read for a worker not yet due")
+        out = self.poll(30000.0 + 2700)
+        [said] = self.stalls()
+        self.assertIn("DRIVE ATTENTION t42 turn 0 session=0199-a: RUNNING and stalled on far", out)
+        self.assertIn("stream quiet 545m (last=step_update:tool:ACTIVE), head abc1234 with 2 dirty path(s)", said)
+        self.assertIn("for 45m; no open execution request", said)
+        self.assertIn("`fleet-worker.sh status far w1-42`", said)
+        self.assertEqual(self.registry_reads(), 1)
+        self.assertEqual(self.status_reads, 3, "one status read a poll, and nothing more")
+        for at in (30000.0 + 2730, 30000.0 + 9000, 30000.0 + 90000):
+            self.poll(at)  # each poll a new driver: the told stall is kept in logs/drive.stall
+        self.assertEqual(len(self.stalls()), 1)
+        self.assertFalse(os.path.exists(os.path.join(self.wavedir, "logs", "drive.jsonl")),
+                         "the stall is no ledger line: the turn is not made final")
+
+    def test_a_stream_that_spoke_within_the_bound_is_not_told(self) -> None:
+        self.last_event = 29000.0
+        self.poll(30000.0)
+        self.last_event = 34000.0  # a stream that moved with no new event counted (a rewritten line): its quiet alone
+        self.poll(35000.0)
+        self.poll(34000.0 + 2699)
+        self.assertEqual(self.stalls(), [], "the mark stood past the bound, the stream's quiet did not")
+        self.poll(34000.0 + 2700)
+        self.assertEqual(len(self.stalls()), 1)
+
+    def test_each_kind_of_movement_rearms_it_for_a_whole_new_bound(self) -> None:
+        def stall_again(move: Callable[[], None], start: float) -> float:
+            before = len(self.stalls())
+            move()
+            self.poll(start)
+            self.poll(start + 2699)
+            self.assertEqual(len(self.stalls()), before, "a move earns a whole new bound")
+            self.poll(start + 2700)
+            self.assertEqual(len(self.stalls()), before + 1)
+            return start + 3000
+
+        self.poll(10000.0)
+        self.poll(10000.0 + 2700)
+        at = 10000.0 + 3000
+
+        def event() -> None:
+            self.events += 1
+            self.last_event = at - 1
+
+        def commit() -> None:
+            self.head = "def5678"
+
+        def edit() -> None:
+            self.dirty = 3
+
+        def turn() -> None:
+            self.resumes = 1
+
+        for move in (event, commit, edit, turn):
+            with self.subTest(move=move.__name__):
+                at = stall_again(move, at)
+
+    def test_a_head_age_moving_alone_keeps_the_deadline(self) -> None:
+        self.poll(10000.0)
+        self.age = "9 hours ago"
+        self.poll(10000.0 + 2000)
+        self.poll(10000.0 + 2700)
+        self.assertEqual(len(self.stalls()), 1)
+
+    def test_a_claude_line_with_its_channel_fields_is_judged(self) -> None:
+        self.rows = [row("t42", kind="claude")]
+        self.claude = True
+        self.poll(10000.0)
+        self.poll(10000.0 + 2700)
+        [said] = self.stalls()
+        self.assertIn("last=assistant:tool_use", said)
+        self.assertIn("turn 3", self.attention_turns()[0])
+
+    def attention_turns(self) -> list[str]:
+        with open(os.path.join(self.wavedir, "logs", "attention.jsonl")) as f:
+            return [f"turn {json.loads(line)['turn']}" for line in f]
+
+    def fresh(self) -> None:
+        """A new world in this wave directory: no clock, no attention line, no scripted answer."""
+        for name in ("drive.stall", "attention.jsonl", "drive.jsonl"):
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(os.path.join(self.wavedir, "logs", name))
+        self.out.clear()
+        self.rc.clear()
+        self.records()
+        self.last_event = 0.0
+
+    def test_unreadable_readings_are_not_judged(self) -> None:
+        self.clock = 20000.0
+        good = self.status_line()  # 20000s quiet, a mark that will stand
+        for broken in ("? events", "?s quiet", "head=?", "dirty=?", ""):
+            with self.subTest(broken=broken or "the readable twin"):
+                self.fresh()
+                self.out["status"] = good.replace({"? events": "40 events", "?s quiet": "20000s quiet", "head=?": "head=abc1234",
+                                                   "dirty=?": "dirty=2", "": ""}[broken], broken)
+                self.poll(10000.0)
+                self.poll(10000.0 + 9999)
+                self.assertEqual(len(self.stalls()), 0 if broken else 1)
+
+    def test_a_long_slot_wait_or_batch_in_one_call_is_told(self) -> None:
+        # THE BOUNDARY: the box's slots are not read, nor a `slot=` word an earlier far side printed;
+        # a worker quiet past the bound in one call is told.
+        self.clock = 12700.0
+        self.out["status"] = self.status_line().replace(" stderr=0B", " stderr=0B slot=held")
+        self.poll(10000.0)
+        self.poll(12700.0)
+        self.assertEqual(len(self.stalls()), 1)
+
+    def suspended(self) -> None:
+        self.records({"request": {"wave": "wv", "worker": "w1-42"}, "state": "suspended", "suspended_by": "m1"})
+
+    def test_a_driver_restarted_across_a_registry_wait_starts_afresh(self) -> None:
+        self.suspended()
+        self.poll(10000.0)
+        self.poll(12700.0)  # due, the window explains it: saved with the wait in flight
+        self.records()
+        self.poll(12700.0 + 20000)  # the next driver's first read, the window long concluded
+        self.assertEqual(self.stalls(), [], "a gap across an explained wait is no stall")
+        self.poll(12700.0 + 20000 + 2700)
+        self.assertEqual(len(self.stalls()), 1)
+
+    def test_a_told_stall_is_not_rearmed_by_an_exemption_coming_and_going(self) -> None:
+        self.poll(10000.0)
+        self.poll(10000.0 + 2700)
+        self.suspended()
+        self.poll(10000.0 + 9000)
+        self.records()
+        self.poll(10000.0 + 9030)
+        self.poll(10000.0 + 20000)
+        self.assertEqual(len(self.stalls()), 1)
+
+    def test_a_wall_clock_that_ran_back_does_not_rearm_a_told_stall(self) -> None:
+        self.poll(10000.0)
+        self.poll(10000.0 + 2700)
+        self.poll(9000.0)  # the coordinator's clock stepped back: the clock restarts, still told
+        self.poll(9000.0 + 9000)
+        self.assertEqual(len(self.stalls()), 1)
+
+    def test_the_registry_exempts_its_own_window_or_live_deadline_only(self) -> None:
+        mine = {"wave": "wv", "worker": "w1-42"}
+        cases = {
+            "suspended by a window": ({"request": mine, "state": "suspended", "suspended_by": "m1"}, False),
+            "a deadline left": ({"request": mine, "state": "running", "deadline_left": 600}, False),
+            "the deadline passed": ({"request": mine, "state": "running", "deadline_left": 0}, True),
+            "a standing reservation": ({"request": {**mine, "standing": True}, "state": "running"}, True),
+            "another wave's worker of that name": ({"request": {"wave": "wv2", "worker": "w1-42"}, "state": "suspended"}, True),
+            "a concluded record": ({"request": mine, "state": "concluded", "deadline_left": 600}, True),
+        }
+        for name, (record, told) in cases.items():
+            with self.subTest(case=name):
+                self.fresh()
+                self.records(record)
+                self.poll(10000.0)
+                self.poll(10000.0 + 2700)
+                self.assertEqual(len(self.stalls()), 1 if told else 0)
+                if not told:
+                    self.records()  # the wait ended: a whole bound from the first clear read
+                    self.poll(10000.0 + 2730)
+                    self.poll(10000.0 + 2730 + 2699)
+                    self.assertEqual(self.stalls(), [])
+                    self.poll(10000.0 + 2730 + 2700)
+                    self.assertEqual(len(self.stalls()), 1)
+
+    def test_a_registry_wait_is_read_each_poll_and_its_end_starts_the_interval(self) -> None:
+        self.records({"request": {"wave": "wv", "worker": "w1-42"}, "state": "suspended", "suspended_by": "m1"})
+        self.poll(10000.0)
+        self.poll(12700.0)  # due: the window explains it
+        at = 12730.0
+        while at < 15380.0:
+            self.poll(at)
+            self.assertEqual(self.registry_reads(), 1, "a registry wait is read again each poll while it lasts")
+            at += 30.0
+        self.records()  # the window concluded at 15380, a minute before the old clock would fire
+        self.poll(15380.0)
+        self.poll(15400.0)
+        self.poll(15380.0 + 2699)
+        self.assertEqual(self.stalls(), [], "a minute of unexplained quiet is no 45-minute stall")
+        self.poll(15380.0 + 2700)
+        self.assertEqual(len(self.stalls()), 1)
+
+    def test_an_unread_registry_is_said_never_a_silence(self) -> None:
+        for rc in (4, 124):  # unreachable, or answering ssh and hanging past REGISTRY_WAIT
+            with self.subTest(rc=rc):
+                self.fresh()
+                self.rc["execution list"] = rc
+                self.poll(10000.0)
+                self.poll(10000.0 + 2700)
+                [said] = self.stalls()
+                self.assertIn("the registry did not answer, so a window or a request's deadline is unchecked", said)
+
+    def test_a_status_that_did_not_read_keeps_the_clock(self) -> None:
+        self.poll(10000.0)
+        self.rc["status"], self.out["status"] = 127, ""  # the subprocess did not start: no state at all
+        self.poll(11000.0)
+        del self.rc["status"], self.out["status"]
+        self.poll(12700.0)
+        self.assertEqual(len(self.stalls()), 1, "the observation did not start over")
+        self.rc["status"], self.out["status"] = 127, ""
+        self.poll(12730.0)
+        del self.rc["status"], self.out["status"]
+        self.poll(20000.0)
+        self.assertEqual(len(self.stalls()), 1, "a told stall stays told across an unread poll")
+
+    def test_a_driver_stopped_between_the_line_and_the_saved_clock_does_not_tell_again(self) -> None:
+        self.poll(10000.0)
+        clock = os.path.join(self.wavedir, "logs", "drive.stall")
+        with open(clock, encoding="utf-8") as f:
+            before = f.read()
+        self.poll(12700.0)
+        self.assertEqual(len(self.stalls()), 1)
+        with open(clock, "w", encoding="utf-8") as f:
+            f.write(before)  # the line written, the clock as it stood before the stop
+        self.poll(12730.0)
+        self.poll(20000.0)
+        self.assertEqual(len(self.stalls()), 1)
+
+    def test_a_mark_that_moved_and_came_back_is_a_new_stall(self) -> None:
+        self.poll(10000.0)
+        self.poll(12700.0)
+        self.assertEqual(len(self.stalls()), 1)
+        self.dirty = 3  # a scratch file made...
+        self.poll(12730.0)
+        self.dirty = 2  # ...and removed: the first stall's mark again, a new interval
+        self.poll(12760.0)
+        self.poll(12760.0 + 2699)
+        self.assertEqual(len(self.stalls()), 1)
+        self.poll(12760.0 + 2700)
+        self.assertEqual(len(self.stalls()), 2, "an earlier stall's line on the same mark does not silence this one")
+
+    def test_the_told_turn_is_still_answered_when_it_returns(self) -> None:
+        self.poll(10000.0)
+        self.poll(10000.0 + 2700)
+        self.assertEqual(len(self.stalls()), 1)
+        self.state = "EXITED(0)"
+        self.message = "EXECUTION_REQUEST\n{}\nEND_EXECUTION_REQUEST\n"
+        self.out["execution assign"] = "EXECUTION_ASSIGNED x\ncommand: true\n"
+        self.assertIn("request answered", self.poll(10000.0 + 2730))
+        with open(os.path.join(self.wavedir, "logs", "drive.stall")) as f:
+            self.assertEqual(json.load(f)["rows"], {}, "a turn that is not running drops its clock")
+
+    def test_cli_stall_seconds_sets_the_bound_and_is_validated(self) -> None:
+        with open(self.path, "w") as f:
+            json.dump(wave_data(self.dir, cli_stall_seconds=900), f)
+        self.poll(10000.0)
+        self.last_event = 10000.0
+        self.poll(10000.0 + 899)
+        self.assertEqual(self.stalls(), [])
+        self.poll(10000.0 + 900)
+        self.assertEqual(len(self.stalls()), 1)
+        self.assertEqual(wave.parse_wave(self.path, wave_data(self.dir)).cli_stall, 3600, "the default: an hour")
+        for bad in (0, -5, True, 899.5, "900", 600, 899):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "cli_stall_seconds must be a whole number of seconds, at least 900"):
+                wave.parse_wave(self.path, wave_data(self.dir, cli_stall_seconds=bad))
+
+
 class DriveClaude(DriveCase):
     """wave drive and a Claude CLI worker: one process, many turns, each named by its results= count."""
 

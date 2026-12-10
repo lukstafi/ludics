@@ -2538,6 +2538,31 @@ printf 'SILENT\n' > "$TMP/silent.md"
 "$FW" launch testbox wsil --target-repo example/project --kind claude --brief "$TMP/silent.md" --cwd "$proj" >/dev/null
 expect "exit 0 with no terminal event is FAILED, not DONE" 1 "FAILED testbox/wsil exit=0 no terminal event" -- "$FW" attach testbox wsil --interval 1
 printf 'SLEEP 30\n' > "$TMP/slow.md"
+# status's unreadable sources (ludics#1668): a worker working in a repository of its own, which the
+# cases below break, read once it has gone (status reads the same fields in any state).
+git init -q "$TMP/wslot-repo" && git -C "$TMP/wslot-repo" -c user.name=t -c user.email=t@t commit -q --allow-empty -m init
+"$FW" launch testbox wslot --target-repo example/project --kind claude --brief "$TMP/slow.md" --cwd "$TMP/wslot-repo" >/dev/null; sleep 1
+tmux -L "$FLEET_TMUX_SOCKET" kill-session -t iw-wslot
+# Unreadable sources read `?`, never a value (the driver judges none of them).
+# The stream moved aside, so grep fails whatever the user (a mode-000 file reads under UID 0).
+mv "$ISSUE_WAVE_STATE/workers/wslot/stream.jsonl" "$TMP/wslot-stream"
+expect "status says ? events and ?s quiet for a stream it cannot read, not 0 and the epoch" 0 " stream: ? events, ?s quiet," -- "$FW" status testbox wslot
+mv "$TMP/wslot-stream" "$ISSUE_WAVE_STATE/workers/wslot/stream.jsonl"
+printf 'garbage' > "$TMP/wslot-repo/.git/index"
+expect "...dirty=? for a git status that fails, not a clean tree" 0 " dirty=? branch=" -- "$FW" status testbox wslot
+rm -f "$TMP/wslot-repo/.git/index"
+born=$(git -C "$TMP/wslot-repo" symbolic-ref HEAD)
+git -C "$TMP/wslot-repo" symbolic-ref HEAD refs/heads/unborn
+expect "...head=? for a tip that does not read, not an empty hash" 0 " | head=? " -- "$FW" status testbox wslot
+git -C "$TMP/wslot-repo" symbolic-ref HEAD "$born"
+# A signed tip under log.showSignature: the signature's lines stay out of the one status line.
+ssh-keygen -q -t ed25519 -N '' -f "$TMP/wslot-sign" </dev/null >/dev/null 2>&1 &&
+  git -C "$TMP/wslot-repo" -c gpg.format=ssh -c user.signingkey="$TMP/wslot-sign.pub" -c user.name=t -c user.email=t@t \
+    commit -q -S --allow-empty -m signed && git -C "$TMP/wslot-repo" config log.showSignature true ||
+  ko "could not sign the fixture's tip (setup)"
+out=$("$FW" status testbox wslot 2>/dev/null)
+[ "$(grep -c . <<<"$out")" = 1 ] && grep -q " | head=[0-9a-f]\{4,\} " <<<"$out" &&
+  ok "...and a signed tip under log.showSignature is one status line with its hash" || ko "signed tip status -- $out"
 "$FW" launch testbox wv --target-repo example/project --kind claude --brief "$TMP/slow.md" --cwd "$proj" >/dev/null
 sleep 1; tmux -L "$FLEET_TMUX_SOCKET" kill-session -t iw-wv
 expect "a killed session with no exit record is VANISHED, exit 3" 3 "VANISHED testbox/wv" -- "$FW" attach testbox wv --interval 1

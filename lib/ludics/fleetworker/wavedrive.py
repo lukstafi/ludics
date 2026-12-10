@@ -32,7 +32,7 @@ so a restarted driver answers nothing twice. ONE DRIVER per wave: an exclusive `
 ``logs/drive.lock``, taken without waiting; ``wave turn`` takes it too, so it refuses while a
 driver runs.
 
-EACH TICK, for each worker: ``status`` on its box. ``RUNNING`` is left alone. ``EXITED`` (and, for
+EACH TICK, for each worker: ``status`` on its box. ``RUNNING`` is read for A STALL alone (below). ``EXITED`` (and, for
 a Claude worker, ``IDLE``: its process up and its turn ended) with no final ledger line is a
 returned turn, and THE TURN'S OWN MESSAGE is read before anything is answered: ``attach`` (which
 returns at once for a process that has exited or is idle) must say ``DONE``, its verdict for a turn
@@ -232,6 +232,51 @@ never leaves a final turn nobody was told of. The driver goes on serving the oth
 prints the new attention lines and returns early when one arrives, so it stays the coordinator's
 one wake source. An attention turn is final: the coordinator answers it by hand, and the worker's
 next turn is a new turn.
+
+A STALL (ludics#1668): a worker RUNNING in one tool call ends no turn, so nothing above would ever
+tell of it (wave-20261207-invargent: seven hours in one unbounded run, found by luck). Each tick's
+``status`` line of a RUNNING worker is read further, a fail-closed allowlist: the stream's event
+count and quiet seconds (``stream: <n> events, <s>s quiet, last=<event>``), the worktree's head hash,
+dirty count and branch (``| head=<hex> <age> dirty=<n> branch=<b> |``, the age dropped: it moves
+while the head stands still). A line
+whose stream or worktree reading does not read (``? events``, ``?s quiet``, ``head=?``, ``dirty=?``,
+a cwd that is no repository), or with no readable turn count, is not judged and moves no clock. Its
+MARK is the session, the turn count, the event count, the head, the dirty count and the branch; the
+clock is the ``quiet worker`` cause's (wave.py, ``clock_step``), kept in ``logs/drive.stall`` in
+that cause's file format, keyed by task and worker, so a restarted driver or a ``--once`` run keeps
+it. A worker read in a returned or gone state drops it; a status that did not read (no state this
+driver names) keeps it; a task this driver no longer serves is pruned. The worker is told, ONCE,
+when its mark has stood across this driver's reads for ``cli_stall_seconds`` (the wave file; at
+least 900, default 3600) AND the far side's own quiet is at least that: a ``DRIVE ATTENTION`` line
+through ``tell`` alone, with no ledger line, so the turn stays the driver's to answer when it
+returns. Only a moved mark (an event, a commit, a dirty change, a new turn or session) re-arms it.
+STALL ONCE: the attention record carries the stall's identity (``stall``: the key, the interval's
+``since`` and the mark), and before telling, the driver looks for it there, so one stopped between
+the line and the saved clock does not tell it again on its restart; a mark that moved and came back
+(a scratch file made and removed) starts a new interval, a new ``since``, and is told anew. Its
+boundary: a driver stopped in that window whose successor then restarts the interval without
+movement (an explained wait begun and ended, a wall clock run back) may tell the unchanged stall
+once more -- one duplicate line, never a silence.
+
+EXPLAINED WAITS hold the clock off, as a native run in flight does, and neither they nor a wall
+clock that ran back re-arm a stall already told. They are the registry's alone: in one bounded
+``execution list --active --compact`` a round (``listing`` with ``REGISTRY_WAIT``, its timeout an
+unread registry), a record naming exactly this wave and this worker that a window holds
+``suspended``, or one whose listing projects a ``deadline_left`` above 0 (an open request with a
+deadline; at 0 it explains nothing more). It is read for a worker otherwise due, and on every read
+after an explained wait, so a registry wait is read each poll while it lasts. A standing
+reservation, which a worker holds its whole life, explains nothing. The first read after an
+explained wait that finds none starts the interval afresh, a driver restarted across the wait
+included. A registry that does not answer suppresses nothing: the line says the window and deadline
+exemptions went unchecked. Not read: the transcript, CPU use, the box's slots, a leg's far side,
+run directories. The dirty count counts paths, not bytes: a call rewriting one already-dirty file
+reads as still. THE BOUNDARY, failing toward the line: a worker quiet past the bound inside one
+long call -- a slot wait, a batch, a leg on another box with or without ``--deadline`` -- is told.
+That costs one attention line. The default (an hour: wave.py's ``CLI_STALL``) covers a 30-minute
+slot queue (``execution slot --wait 1800``) plus an ordinary batch of about 20 minutes; a window
+wait before the queue, or an approved longer run, can cross it and then draws that one line (the
+wave's recorded decision), where an exemption that outlived its bound, or credited the worker with
+another's slot, would hide the stall this exists for.
 
 THE QUEUE, ``<wave dir>/queue.json``, is the launches the coordinator decided and left to the driver:
 
@@ -434,7 +479,9 @@ from ludics.fleetworker.registry import ASSIGN_ACTION_REQUIRED
 from ludics.fleetworker.takeover import DONE_STATES, board_document, state_word
 from ludics.fleetworker.tally import said, suffix
 from ludics.fleetworker.transport import Done, substitution
-from ludics.fleetworker.wave import USAGE, WORD, Wave, acquire_startup_lock, load_wave, parse_wave, shim, utc_now
+from ludics.fleetworker.execution import field, listing, records_of
+from ludics.fleetworker.wave import (USAGE, WORD, Wave, acquire_startup_lock, clock_step, load_quiet, load_wave, parse_wave, save_quiet,
+                                     shim, utc_now)
 from ludics.fleetworker.wavebrief import write_atomically
 from ludics.fleetworker.wavelaunch import Record, read_manifest, read_wave_launch_status
 from ludics.fleetworker.waveprep import (
@@ -480,6 +527,10 @@ STATUS = re.compile(r"(\S+) \S+/\S+ .*?\bsession=(\S*) .*\bresumes=([0-9]*)(?: r
 # A stream worker's turn state, listed background tasks and messages not yet echoed (farside.STATUS).
 CHANNEL = re.compile(r"\| turn=(\S+) background_tasks=(\S+) unread=([0-9]+) \|")
 SERVED = ("codex", "claude", "gemini")
+# A STALL (the header): the status line's stream and worktree fields (farside.STATUS).
+STREAM = re.compile(r" stream: ([0-9]+) events, ([0-9]+)s quiet, last=(\S*)")
+WORKTREE = re.compile(r" \| head=([0-9a-f]{4,}) [^|]*?\bdirty=([0-9]+) branch=(\S*) \|")
+REGISTRY_WAIT = 60.0  # A STALL's registry read: an anchor that answers ssh and hangs is unread past this
 ASK = re.compile(r"(REVIEW|CONFIRM)_REQUEST #?([1-9][0-9]*) ([0-9a-f]{40})")
 RESULT = re.compile(r"EXECUTION_RESULT (\{.*\})")
 # Canonical line-leading marker tokens of THE MARKERS; farside.LOG_LAST_RESULT pins the same tuple.
@@ -809,6 +860,18 @@ def workers_of(doc: dict[str, Any]) -> list[Worker]:
     return out
 
 
+def stall_key(worker: Worker) -> str:
+    """A STALL's clock key: the task and its worker (the session is in the mark)."""
+    return f"{worker.task} {worker.name}"
+
+
+def record_waits(record: dict[str, Any]) -> bool:
+    """A STALL's registry exemptions: a record a window suspends, or an open one with a deadline still
+    left (the listing is ``--active``; a concluded record explains nothing whatever it carries)."""
+    left = record.get("deadline_left")
+    return record.get("state") == "suspended" or (record.get("state") != "concluded" and type(left) is int and left > 0)
+
+
 def slots_held(doc: dict[str, Any]) -> dict[str, int]:
     """THE QUEUE's capacity count: for each host, the wave's CLI rows that hold a slot there. That is
     every CLI row of ANY kind that is not ``pending`` and not done, whether or not this driver answers
@@ -856,6 +919,9 @@ class Driver:
         self.gate_pending_since = 0.0
         self.gate_pending_told = False
         self.deliver_refusals: dict[str, tuple[int, int, str]] = {}  # corrupt deliveries/*.json told once per signature
+        self.stall_path = self.path("logs", "drive.stall")
+        self.stalls: dict[str, dict[str, Any]] = {}  # A STALL's clocks, loaded each round
+        self.listed: tuple[list[dict[str, Any]] | None] | None = None  # A STALL's registry read, once a round
 
     def path(self, *parts: str) -> str:
         return os.path.join(self.wave.directory, *parts)
@@ -903,12 +969,14 @@ class Driver:
         self.tell(worker, turn, why, file)
         self.note(worker, turn, kind, "attention", why, file=file, **more)
 
-    def tell(self, worker: Worker, turn: int, why: str, file: str = "") -> None:
+    def tell(self, worker: Worker, turn: int, why: str, file: str = "", stall: str = "") -> None:
         """The attention line itself, with no ledger entry: what must reach the coordinator before a
-        step that would stop this turn from being read again (a resume, a close)."""
+        step that would stop this turn from being read again (a resume, a close). ``stall``: A
+        STALL's identity, kept on the record (STALL ONCE)."""
         extra = {"session": worker.session} if worker.session else {}
         append_line(self.path("logs", "attention.jsonl"),
-                    {"at": utc_now(), "task": worker.task, "turn": turn, **extra, "why": why, "file": file})
+                    {"at": utc_now(), "task": worker.task, "turn": turn, **extra, "why": why, "file": file,
+                     **({"stall": stall} if stall else {})})
         sid = f" session={worker.session}" if worker.session else ""
         self.say(f"DRIVE ATTENTION {worker.task} {label(turn)}{sid}: {why}" + (f" ({file})" if file else ""))
 
@@ -956,6 +1024,10 @@ class Driver:
         if got is None:
             return  # the box did not answer: next tick
         state, session, turn, read = got
+        if RETURNED.fullmatch(state) or state in GONE:
+            self.stalls.pop(stall_key(worker), None)  # A STALL: a turn that ended or is gone starts no stall
+        elif turn is not None and read is not None:
+            self.stall(worker, session, turn, read.string.rstrip("\n"))
         if state == WORKING or turn is None:
             return  # a running turn, or a Claude status line with no readable results=: next tick
         worker = replace(worker, session=session)
@@ -1043,6 +1115,92 @@ class Driver:
 
     def open_review(self, worker: Worker, turn: int) -> dict[str, Any] | None:
         return open_review_in(self.ledger, worker, turn)
+
+    # --- A STALL (the header) ---------------------------------------------------------------------
+
+    def stall(self, worker: Worker, session: str, turn: int, line: str) -> None:
+        """A RUNNING worker's status line read for A STALL: its clock moved, and the coordinator told
+        once when the stream and the worktree stood still past the bound with no wait explaining it."""
+        stream, tree = STREAM.search(line), WORKTREE.search(line)
+        if stream is None or tree is None:
+            return  # not judged: an unreadable quiet time or worktree, and the clock kept
+        key, at, bound = stall_key(worker), now(), self.wave.cli_stall
+        mark: dict[str, Any] = {"session": session, "count": turn, "events": int(stream.group(1)),
+                                "head": tree.group(1), "dirty": int(tree.group(2)), "branch": tree.group(3)}
+        prev = self.stalls.get(key)
+
+        def step(flight: bool) -> dict[str, Any]:
+            # An explained wait holds the clock off (the quiet worker's run in flight), and a wall
+            # clock that ran back restarts it; neither re-arms a stall already told on this mark:
+            # only movement does.
+            entry = clock_step(prev, mark, flight, at)
+            if prev is not None and prev["mark"] == mark and prev["woke"]:
+                entry["woke"] = True
+            self.stalls[key] = entry
+            return entry
+
+        def waits(owned: list[dict[str, Any]] | None) -> bool:
+            return owned is not None and any(record_waits(r) for r in owned)
+
+        if prev is not None and prev["flight"]:
+            # The read after an explained wait: the registry is read again (a window or a deadline
+            # that still holds keeps the clock off), and the first clear read starts the interval.
+            if waits(self.owned_records(worker)):
+                step(True)
+            else:
+                step(False)["since"] = at
+            return
+        entry = step(False)
+        quiet, since = int(stream.group(2)), float(entry["since"])
+        if entry["woke"] or quiet < bound or at - since < bound:
+            return
+        owned = self.owned_records(worker)
+        if waits(owned):
+            step(True)
+            return
+        identity = f"{key} since={since!r} {json.dumps(mark, sort_keys=True)}"  # this interval's, not the mark's alone
+        if not self.told_stall(worker, identity):
+            # STALL ONCE: the record carries the stall's identity, so a driver stopped between this
+            # line and the saved clock finds it on its restart and does not tell it again.
+            registry_said = ("no open execution request of its with a deadline left and no window suspending it"
+                             if owned is not None else "the registry did not answer, so a window or a request's deadline is unchecked")
+            self.tell(replace(worker, session=session), turn,
+                      f"RUNNING and stalled on {worker.box}: stream quiet {quiet // 60}m (last={stream.group(3)}), head"
+                      f" {tree.group(1)} with {tree.group(2)} dirty path(s) and its events unchanged across this driver's"
+                      f" reads for {int(at - since) // 60}m; {registry_said}: read `fleet-worker.sh status"
+                      f" {shlex.quote(worker.box)} {shlex.quote(worker.name)}` and its process tree; a long batch or"
+                      " slot wait in one call is told too (said once per stall)",
+                      stall=identity)
+        entry["woke"] = True
+        save_quiet(self.stall_path, self.stalls)
+
+    def told_stall(self, worker: Worker, identity: str) -> bool:
+        """Whether ``logs/attention.jsonl`` already holds this stall's line (STALL ONCE)."""
+        try:
+            with open(self.path("logs", "attention.jsonl"), encoding="utf-8") as f:
+                for line in f:
+                    try:
+                        record: Any = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(record, dict) and cast(dict[str, Any], record).get("task") == worker.task \
+                            and cast(dict[str, Any], record).get("stall") == identity:
+                        return True
+        except FileNotFoundError:
+            pass
+        return False
+
+    def owned_records(self, worker: Worker) -> list[dict[str, Any]] | None:
+        """The worker's outstanding execution records, this wave's and its name's exactly, from one
+        ``execution list --active --compact`` a round (``listing``'s bounded read, whose timeout
+        reaps its whole process group), read only when it decides; None unread."""
+        if self.listed is None:
+            done = listing(self.cfg, None, {"active": True, "compact": True}, timeout=REGISTRY_WAIT)
+            self.listed = (records_of(done.out) if done.rc == 0 else None,)
+        records = self.listed[0]
+        if records is None:
+            return None
+        return [r for r in records if field(r, "request", "wave") == self.wave.wave and field(r, "request", "worker") == worker.name]
 
     def delivered_at(self, worker: Worker, turn: int) -> bool:
         """True when a deferred delivery answered this Claude turn and no later state-attention reported it."""
@@ -1884,6 +2042,7 @@ class Driver:
             cli.say(f"DRIVE STOPPED {self.wave.wave}: its board cannot be read (above)")
             return 1
         self.load()
+        self.stalls, self.listed = load_quiet(self.stall_path), None
         workers = workers_of(doc)
         if only and not any(w.task == only for w in workers):
             from ludics.fleetworker import wavedeliver
@@ -1893,9 +2052,15 @@ class Driver:
                 return 0
             cli.say(f"DRIVE REFUSED {self.wave.wave}: {only} is no live CLI worker's task on the board")
             return 1
+        before = dict(self.stalls)
         for worker in workers:
             if not only or worker.task == only:
                 self.tick(worker)
+        if not only:
+            served = {stall_key(w) for w in workers}
+            self.stalls = {key: entry for key, entry in self.stalls.items() if key in served}
+        if self.stalls != before:
+            save_quiet(self.stall_path, self.stalls)
         self.deliveries(doc, only=only)
         if not only:
             self.launches(doc)

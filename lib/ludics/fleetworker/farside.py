@@ -1639,20 +1639,29 @@ stream_unread() {
 """
 
 
-# `status`. Arg: name.
+# `status`. Arg: name. The event count, the quiet time, the head and the dirty count print `?` when
+# their source does not read (an unreadable stream file, a tip that does not resolve, a failing
+# `git status`): never 0 events, 0 seconds since the epoch, an empty hash or a clean tree
+# (ludics#1668; wave drive's A STALL judges none of them).
 STATUS = _CLAUDE_STREAM_READERS + r"""name="$1"; d="$WORKERS/$name"
 [ -f "$d/meta" ] || { echo "UNKNOWN $BOX/$name: never launched here"; exit 3; }
 kind=$(meta_get "$d" kind); cwd=$(meta_get "$d" cwd)
 state=$(state_of "$name")
-quiet=$(( $(now) - $(mtime "$d/stream.jsonl") ))
+m=$(mtime "$d/stream.jsonl"); if [ "$m" = 0 ]; then quiet='?'; else quiet=$(( $(now) - m )); fi
 case "$kind" in
   claude) last=$(tail -n 1 "$d/stream.jsonl" 2>/dev/null | jq -Rr 'fromjson? | .type + (if .type=="assistant" then ":" + ([.message.content[]? | .type] | join(",")) else "" end)' 2>/dev/null) ;;
   codex)  last=$(tail -n 1 "$d/stream.jsonl" 2>/dev/null | jq -Rr 'fromjson? | .type + (if .item then ":" + .item.type else "" end)' 2>/dev/null) ;;
   gemini) last=$(tail -n 1 "$d/stream.jsonl" 2>/dev/null | jq -Rr 'fromjson? | .event + (if .step_update then ":" + (.step_update.step_type // "") + ":" + (.step_update.state // "") elif .result then ":" + (.result.status // "") else "" end)' 2>/dev/null) ;;
 esac
-events=$(grep -c . "$d/stream.jsonl" 2>/dev/null); events=${events:-0}
+# An unreadable stream is `?` events, never 0 (grep exits 1 for none found, 2 when it cannot read).
+events=$(grep -c . "$d/stream.jsonl" 2>/dev/null); [ "$?" -le 1 ] && [ -n "$events" ] || events='?'
 if git -C "$cwd" rev-parse --git-dir >/dev/null 2>&1; then
-  wt="head=$(git -C "$cwd" log -1 --format='%h %cr' 2>/dev/null) dirty=$(git -C "$cwd" status --porcelain 2>/dev/null | grep -c .) branch=$(git -C "$cwd" rev-parse --abbrev-ref HEAD 2>/dev/null)"
+  if porcelain=$(git -C "$cwd" status --porcelain 2>/dev/null); then dirty=$(grep -c . <<< "$porcelain"); else dirty='?'; fi
+  # The tip by a checked one-line read (`?` when it does not read), its age apart, with no signature
+  # lines a log.showSignature config would add (ludics#1668).
+  tip=$(git -C "$cwd" rev-parse --verify --quiet --short HEAD 2>/dev/null) && [ -n "$tip" ] || tip='?'
+  age=$(git -C "$cwd" -c log.showSignature=false log -1 --format='%cr' 2>/dev/null | head -n 1)
+  wt="head=$tip $age dirty=$dirty branch=$(git -C "$cwd" rev-parse --abbrev-ref HEAD 2>/dev/null)"
 else
   wt="cwd not a git repo (or gone)"
 fi
