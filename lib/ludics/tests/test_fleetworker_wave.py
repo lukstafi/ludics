@@ -7368,6 +7368,10 @@ class DrivePaired(DriveCase):
         if tool == "bg-run.sh" and args[0] in ("wait", "stop") and args[1] in self.verdicts:
             self.calls.append([tool, *args])
             if args[0] == "stop":
+                if self.verdicts[args[1]] == "STARTING":
+                    return 1, "NOT RUNNING: STARTING\n", ""  # bg-run.sh stop leaves a run with no pid alone
+                if self.stop_rc == 0:
+                    self.verdicts[args[1]] = "STOPPED"
                 return self.stop_rc, "STOPPED x\n" if self.stop_rc == 0 else "NOT RUNNING: rc=0\n", ""
             line = self.verdicts[args[1]]
             return self.WAIT_EXIT["rc=" if line.startswith("rc=") else line], line + "\n", ""
@@ -7535,7 +7539,7 @@ class DrivePaired(DriveCase):
                                       ("rc=0", False, "ended rc=0 with no peer-plan.md"), ("rc=1", True, "ended rc=1")):
             with self.subTest(verdict=verdict, output=output):
                 self.session = f"0199-{verdict}-{output}"
-                for name in ("peer-plan.md", "claude-plan.from"):
+                for name in ("peer-plan.md", "claude-plan.md", "claude-plan.from"):
                     if os.path.exists(os.path.join(self.plans, name)):
                         os.remove(os.path.join(self.plans, name))
                 if output:
@@ -7564,7 +7568,8 @@ class DrivePaired(DriveCase):
             self.clock += 1
             self.stop_rc = 1  # NOT RUNNING: it ended as it was stopped
             self.once()
-            self.assertEqual(([c[1] for c in self.calls], self.attention()), (["wait", "stop"], []), "its verdict is the next tick's")
+            self.assertEqual(([c[1] for c in self.calls], self.attention()), (["stop", "wait", "stop"], []),
+                             "the deadline's stop, then the turn's: NOT RUNNING leaves the verdict to the next tick")
             self.stop_rc = 0
             self.once()
             self.assertEqual(self.peer(), [["bg-run.sh", "stop"]])
@@ -7596,11 +7601,50 @@ class DrivePaired(DriveCase):
         self.assertEqual(self.sent(), ["PEER_PLAN\n\nA\r\nB `c`\r\n"], "line endings as the run wrote them")
         self.session = "0199-b"
         self.finish(self.plan_run, "peer-plan.md", "\n\n")
-        os.remove(os.path.join(self.plans, "claude-plan.from"))
+        for name in ("claude-plan.md", "claude-plan.from"):
+            os.remove(os.path.join(self.plans, name))
         with self.world():
             self.once()
         self.assertIn("ended rc=0, and its peer-plan.md did not read", self.attention()[-1])
         self.assertEqual(self.sent(), [])
+
+    def test_the_peer_deadline_holds_while_the_worker_runs_or_is_gone(self) -> None:
+        """A run past the wait is stopped whatever the worker's state, and no late plan is ever relayed."""
+        with self.world():
+            self.once()
+            self.state = "RUNNING"  # a turn of its own, begun after the PLAN_READY
+            self.clock += wavedrive.PLAN_WAIT - 1
+            self.once()
+            self.assertEqual(self.peer(), [])
+            self.clock += 1
+            self.once()
+            self.assertEqual(self.peer(), [["bg-run.sh", "stop"]], "stopped at the deadline, the worker still running")
+            self.mark("peer-plan.md", "A plan the stopped run left.\n")
+            self.state = "EXITED(0)"
+            self.once()
+        self.assertIn("still ran 30m after the PLAN_READY, and was stopped", self.attention()[-1])
+        self.assertEqual(self.sent(), [], "no late plan relayed")
+        self.session, self.state = "0199-b", "EXITED(0)"
+        for name in ("claude-plan.md", "claude-plan.from"):
+            os.remove(os.path.join(self.plans, name))
+        self.verdicts[self.plan_run] = "RUNNING"
+        with self.world():
+            self.once()
+            self.state = "ORPHANED"
+            self.once()
+            self.assertIn("is still open", self.attention()[-1])
+            self.clock += wavedrive.PLAN_WAIT
+            self.once()
+        self.assertEqual(self.peer(), [["bg-run.sh", "stop"]], "a gone worker's open run is stopped at its deadline too")
+
+    def test_a_first_plan_with_no_provenance_for_this_turn_is_never_overwritten(self) -> None:
+        self.mark("claude-plan.md", "The first plan, saved by a save cut before its record.\n")
+        with self.world():
+            self.once()
+        self.assertIn("already holds a first plan saved from a source claude-plan.from does not name", self.attention()[-1])
+        self.assertEqual(self.peer(), [])
+        with open(os.path.join(self.plans, "claude-plan.md")) as f:
+            self.assertEqual(f.read(), "The first plan, saved by a save cut before its record.\n")
 
     def test_a_worker_gone_with_its_peer_run_open_names_the_run(self) -> None:
         with self.world():
@@ -7648,7 +7692,7 @@ class DrivePaired(DriveCase):
             self.once()
         self.assertIn("still read STARTING 30m after the PLAN_READY (its launch failed: no pid)", self.attention()[-1])
         self.assertIn("so clean it after the resume", self.attention()[-1], "paired: that ended its planning")
-        self.assertEqual(self.peer(), [], "nothing to stop")
+        self.assertEqual(self.peer(), [["bg-run.sh", "stop"]], "the deadline's stop, which a run with no pid answers NOT RUNNING")
 
     def test_a_pending_relay_is_an_open_run_for_an_outrun_and_for_deliver(self) -> None:
         worker = wavedrive.Worker("t42", "w1-42", "far", {}, session="s", count="results")
