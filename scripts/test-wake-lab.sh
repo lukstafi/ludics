@@ -229,10 +229,10 @@ EOF
 # fault from one that outlives it.
 cat > "$TMP/bin/ssh" <<'EOF'
 #!/usr/bin/env bash
-dest=""; cmd=""
+dest=""; cmd=""; accept_new=0
 while [ $# -gt 0 ]; do
   case "$1" in
-    -o) shift ;;
+    -o) [ "${2:-}" = StrictHostKeyChecking=accept-new ] && accept_new=1; shift ;;
     -*) ;;
     *) if [ -z "$dest" ]; then dest="$1"; else cmd="$cmd $1"; fi ;;
   esac
@@ -240,6 +240,9 @@ while [ $# -gt 0 ]; do
 done
 line=$(printf '%s ::%s' "$dest" "$cmd")
 printf '%s\n' "$line" >> "$SSH_LOG"
+# $SSH_UNKNOWN_KEY names a destination whose host key this machine never enrolled: it answers
+# only a call that passes accept-new, and refuses every other before any command runs.
+[ -n "${SSH_UNKNOWN_KEY:-}" ] && [ "$dest" = "$SSH_UNKNOWN_KEY" ] && [ "$accept_new" != 1 ] && exit 255
 # $LOCK_PROBE names a lock file to test AT THE MOMENT each remote command is issued, which is the
 # only way to observe from outside whether a reservation really spans what it claims to. A
 # restarter that merely probed the lock leaves it free by the time the shutdown lands; a power
@@ -2352,6 +2355,36 @@ out=$(env WAKE_LAB_HOSTS="$TMP/hosts.sh" WAKE_LAB_DOWN_WAIT_SECONDS=0 \
 [ "$rc" -eq 1 ] && grep -q 'Windows power command did not start' <<<"$out" && ! grep -q 'confirming' <<<"$out" \
   && ok "...while a line that only contains the marker is still not the marker" \
   || ko "the marker match accepted a line that is not the marker (rc=$rc) -- $out"
+# The power command goes over the first Windows alias that answers, lan before win, as status and
+# the down confirmation read them (#1703): a box whose Tailscale route is down is still parked.
+: > "$SSH_LOG"
+out=$(env WAKE_LAB_HOSTS="$TMP/hosts.sh" WAKE_LAB_DOWN_WAIT_SECONDS=0 \
+    SSH_UP="rog-lan" "$WL" hibernate rog 2>&1 8>&-); rc=$?
+grep -q 'rog-lan .*WAKE_LAB_POWER_STARTED& shutdown /h' "$SSH_LOG" && ! grep -q 'rog-nv-win .*shutdown' "$SSH_LOG" \
+  && grep -q 'confirming' <<<"$out" && ! grep -q 'did not start' <<<"$out" \
+  && ok "a box up on its lan alias alone takes the power command over lan (rc=$rc)" \
+  || ko "a box with win down and lan up was not sent its power command over lan (rc=$rc) -- $out $(cat "$SSH_LOG")"
+: > "$SSH_LOG"
+out=$(env WAKE_LAB_HOSTS="$TMP/hosts.sh" WAKE_LAB_DOWN_WAIT_SECONDS=0 \
+    SSH_UP="rog-lan rog-nv-win" "$WL" hibernate rog 2>&1 8>&-); rc=$?
+[ "$(grep -c 'WAKE_LAB_POWER_STARTED& shutdown /h' "$SSH_LOG")" -eq 1 ] && grep -q 'rog-lan .*shutdown /h' "$SSH_LOG" \
+  && ok "...and with both routes up it goes once, over lan (rc=$rc)" \
+  || ko "the power command did not go exactly once over lan with both routes up (rc=$rc) -- $out $(cat "$SSH_LOG")"
+: > "$SSH_LOG"
+out=$(env WAKE_LAB_HOSTS="$TMP/hosts.sh" WAKE_LAB_DOWN_WAIT_SECONDS=0 \
+    SSH_UP="rog-nv-linux" "$WL" hibernate rog 2>&1 8>&-); rc=$?
+[ "$rc" -eq 1 ] && [ "$(grep -c 'WAKE_LAB_POWER_STARTED& shutdown /h' "$SSH_LOG")" -eq 1 ] \
+  && grep -q 'rog-nv-win .*shutdown /h' "$SSH_LOG" && grep -q 'Windows power command did not start' <<<"$out" \
+  && ok "...and with neither answering it is tried once over win, whose failure is the report (rc=$rc)" \
+  || ko "a box with no Windows route answering was not tried once over win (rc=$rc) -- $out $(cat "$SSH_LOG")"
+# The route is chosen under the operator's host-key policy: a lan address whose key was never
+# enrolled answers status's accept-new probe, and is still not where a power command goes.
+: > "$SSH_LOG"
+out=$(env WAKE_LAB_HOSTS="$TMP/hosts.sh" WAKE_LAB_DOWN_WAIT_SECONDS=0 \
+    SSH_UP="rog-lan rog-nv-win" SSH_UNKNOWN_KEY=rog-lan "$WL" hibernate rog 2>&1 8>&-); rc=$?
+grep -q 'rog-nv-win .*WAKE_LAB_POWER_STARTED& shutdown /h' "$SSH_LOG" && ! grep -q 'rog-lan .*shutdown' "$SSH_LOG" \
+  && ok "a lan alias with a host key never enrolled is passed over for win (rc=$rc)" \
+  || ko "a power command went to a lan address whose host key was never enrolled (rc=$rc) -- $out $(cat "$SSH_LOG")"
 out=$(env WAKE_LAB_HOSTS="$TMP/hosts.sh" WAKE_LAB_DOWN_WAIT_SECONDS=0 \
     SSH_UP="rog-lan rog-nv-win" SSH_POWER_FAIL=1 "$WL" hibernate rog 2>&1 8>&-); rc=$?
 [ "$rc" -eq 1 ] && grep -q 'hibernate FAILED on rog (command exited 2)' <<<"$out" \
@@ -2373,9 +2406,11 @@ out=$(env WAKE_LAB_HOSTS="$TMP/hosts.sh" WAKE_LAB_LOCK_DIR="$LOCKS" WAKE_LAB_DOW
 grep -q 'shutdown /h' "$SSH_LOG" \
   && ok "a free box is hibernated (rc=$rc)" \
   || ko "the power action never went out (rc=$rc) -- $out $(cat "$SSH_LOG")"
-# More than one reading (so the confirmation really did probe after the power command), and not
-# one of them free.
-[ "$(grep -c '^lock ' "$SSH_LOG")" -gt 1 ] && ! grep -q '^lock FREE' "$SSH_LOG" \
+# A reading taken by a probe AFTER the power command (so the confirmation really did probe; the
+# route probe before the command is a reading too, and must not stand in for it), and not one of
+# them free.
+awk '/ ::.*shutdown \/h/ { sent = 1; next } sent && /^lock HELD during exit 0/ { after = 1 } END { exit !after }' "$SSH_LOG" \
+  && ! grep -q '^lock FREE' "$SSH_LOG" \
   && ok "...and stays reserved through the confirmation, not just the command" \
   || ko "the reservation was released before the box was down: $(grep '^lock ' "$SSH_LOG")"
 

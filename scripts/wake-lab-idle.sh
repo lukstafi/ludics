@@ -28,10 +28,11 @@
 #     class or state cannot be read counts) and a 5-minute load average at most
 #     WAKE_LAB_IDLE_LOAD_MAX (default 1.0). A failed session listing fails the probe.
 # A WSL box:
-#   - its status line carries exactly os=windows, win=UP, lane-lock=free, hold-lock=free and
-#     reservations=0. os=wsl is busy: a guest answered. win is the alias `wake-lab.sh down` goes
-#     through, so a box up on its lan alias alone is busy too: the down would not reach it;
-#   - a PowerShell probe over its win ssh alias, on a connection of its own, answers within
+#   - its status line carries exactly os=windows, lan=UP or win=UP, lane-lock=free,
+#     hold-lock=free and reservations=0. os=wsl is busy: a guest answered;
+#   - a PowerShell probe over a Windows ssh alias that is up (lan before win, the order
+#     `wake-lab.sh down` picks its own route in; win is tried when lan is up and prints no probe
+#     line), on a connection of its own, answers within
 #     PROBE_CAP seconds, and reports at most WAKE_LAB_IDLE_LOAD_MAX busy logical processors over
 #     its 10-second sample (the host's counter includes a guest's work), and then, read after the
 #     sample: no logged-in user (a console or remote-desktop session, a disconnected one
@@ -183,15 +184,26 @@ over_load() { awk -v l="$1" -v m="$LOAD_MAX" 'BEGIN { exit !(l + 0 > m + 0) }'; 
 # busy_reason <box> <kind>: prints why the box is busy and returns 0, returns 1 when it is quiet,
 # and returns 2 (printing its status fields) when it is not up on the OS its kind is read on.
 busy_reason() {
-  local box=$1 kind=$2 line alias probe load sessions users conns guests
+  local box=$1 kind=$2 line r up="" tried="" alias probe="" load sessions users conns guests
   line=$("$WAKE_LAB" status "$box" 2>/dev/null | awk -v b="$box" '$1 == b { $1 = ""; print; exit }')
   line=$(printf '%s' "$line" | tr -s ' ' ' ' | sed 's/^ //')
   if [ "$kind" = wsl ]; then
     case " $line " in *" os=windows "*|*" os=wsl "*) ;; *) printf '%s' "${line:-status said nothing about it}"; return 2 ;; esac
-    off_field "$line" os=windows win=UP lane-lock=free hold-lock=free reservations=0 && return 0
-    alias=$(alias_of "$box" win)
-    [ -n "$alias" ] || { printf 'no win alias on its endpoint-map row'; return 0; }
-    probe=$(probe_line "$alias" 'powershell -NoProfile -NonInteractive -Command -' <<<"$WIN_PROBE")
+    off_field "$line" os=windows lane-lock=free hold-lock=free reservations=0 && return 0
+    # The first route that is up and prints a probe line is the reading; a route that prints
+    # none (a connection that fails after status saw it up) hands over to the next.
+    for r in lan win; do
+      case " $line " in *" $r=UP "*) ;; *) continue ;; esac
+      up="$up $r"
+      alias=$(alias_of "$box" "$r")
+      [ -n "$alias" ] || continue
+      tried="$tried $alias"
+      probe=$(probe_line "$alias" 'powershell -NoProfile -NonInteractive -Command -' <<<"$WIN_PROBE")
+      [ -z "$probe" ] || break
+    done
+    [ -n "$up" ] || { printf 'status: neither lan=UP nor win=UP'; return 0; }
+    [ -n "$tried" ] || { printf 'no%s alias on its endpoint-map row' "$(printf '%s' "$up" | sed 's/ lan win/ lan or win/')"; return 0; }
+    alias=$(printf '%s' "${tried# }" | sed 's/ / or /')
     load=$(printf '%s' "$probe" | sed -n 's/.* load=\([0-9][0-9.]*\) .*/\1/p')
     users=$(printf '%s' "$probe" | sed -n 's/.* users=\([0-9][0-9]*\) .*/\1/p')
     conns=$(printf '%s' "$probe" | sed -n 's/.* ssh=\([0-9][0-9]*\) .*/\1/p')
