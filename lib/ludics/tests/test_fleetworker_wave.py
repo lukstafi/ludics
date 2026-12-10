@@ -6433,6 +6433,8 @@ class DriveStall(DriveCase):
 
     def setUp(self) -> None:
         super().setUp()
+        with open(self.path, "w") as f:
+            json.dump(wave_data(self.dir, cli_stall_seconds=2700), f)  # every case's bound: 45 min
         self.rows = [row("t42", kind="gemini")]
         self.state = wavedrive.WORKING
         self.events, self.head, self.age, self.dirty = 40, "abc1234", "8 hours ago", 2
@@ -6728,7 +6730,7 @@ class DriveStall(DriveCase):
         self.assertEqual(self.stalls(), [])
         self.poll(10000.0 + 900)
         self.assertEqual(len(self.stalls()), 1)
-        self.assertEqual(wave.parse_wave(self.path, wave_data(self.dir)).cli_stall, 2700)
+        self.assertEqual(wave.parse_wave(self.path, wave_data(self.dir)).cli_stall, 3600, "the default: an hour")
         for bad in (0, -5, True, 899.5, "900", 600, 899):
             with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "cli_stall_seconds must be a whole number of seconds, at least 900"):
                 wave.parse_wave(self.path, wave_data(self.dir, cli_stall_seconds=bad))

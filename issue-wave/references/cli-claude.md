@@ -157,7 +157,7 @@ with the wait to run in the foreground.
   on every box. The machine-level checks of SKILL.md's *Verify externally* apply
   on top.
 - **`wave drive` runs that test each poll** (wavedrive.py, *A STALL*): one `DRIVE ATTENTION` line
-  per stall, past `cli_stall_seconds` (the wave file; default 45 min, at least 15), held off while
+  per stall, past `cli_stall_seconds` (the wave file; default 60 min, at least 15), held off while
   a window suspends its record or its request has time left; a long batch in one call is told too. The dirty count
   counts paths, not bytes. With no driver, compare two `status` reads.
 - **Nothing is stranded by a coordinator interruption; the wave just went unobserved.**

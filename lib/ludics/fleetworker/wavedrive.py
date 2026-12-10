@@ -247,7 +247,7 @@ that cause's file format, keyed by task and worker, so a restarted driver or a `
 it. A worker read in a returned or gone state drops it; a status that did not read (no state this
 driver names) keeps it; a task this driver no longer serves is pruned. The worker is told, ONCE,
 when its mark has stood across this driver's reads for ``cli_stall_seconds`` (the wave file; at
-least 900, default 2700) AND the far side's own quiet is at least that: a ``DRIVE ATTENTION`` line
+least 900, default 3600) AND the far side's own quiet is at least that: a ``DRIVE ATTENTION`` line
 through ``tell`` alone, with no ledger line, so the turn stays the driver's to answer when it
 returns. Only a moved mark (an event, a commit, a dirty change, a new turn or session) re-arms it.
 STALL ONCE: the attention record carries the stall's identity (``stall``: the key, the interval's
@@ -272,9 +272,10 @@ exemptions went unchecked. Not read: the transcript, CPU use, the box's slots, a
 run directories. The dirty count counts paths, not bytes: a call rewriting one already-dirty file
 reads as still. THE BOUNDARY, failing toward the line: a worker quiet past the bound inside one
 long call -- a slot wait, a batch, a leg on another box with or without ``--deadline`` -- is told.
-That costs one attention line, and is rare at the default (briefs keep a batch under about 20
-minutes and bound every slot wait), where an exemption that outlived its bound, or credited the
-worker with another's slot, would hide the stall this exists for.
+That costs one attention line, and at the default (an hour: wave.py's ``CLI_STALL``) is said only
+for a call past the longest foreground batch a brief documents, an ``execution slot --wait 1800``
+queue then a run kept under about 20 minutes, where an exemption that outlived its bound, or
+credited the worker with another's slot, would hide the stall this exists for.
 
 THE QUEUE, ``<wave dir>/queue.json``, is the launches the coordinator decided and left to the driver:
 

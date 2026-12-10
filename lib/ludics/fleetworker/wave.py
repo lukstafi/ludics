@@ -112,7 +112,7 @@ missing, or a value of the wrong shape is a usage refusal (exit 2) before anythi
                     ``planner`` and ``critic`` are ``{model[, effort]}`` objects; optional
                     ``by_kind`` maps worker kind (``claude``/``codex``/``gemini``) to
                     ``{[planner][, critic]}`` overrides.
-  cli_stall_seconds whole seconds a RUNNING CLI worker's stream and     default: 2700
+  cli_stall_seconds whole seconds a RUNNING CLI worker's stream and     default: 3600
                     worktree must stand still before ``wave drive`` says it stalled
                     (wavedrive.py, A STALL), at least 900 (``CLI_STALL_MIN``: past the longest
                     foreground wait a worker blocks in); no per-task override, where a stall hides
@@ -344,7 +344,10 @@ BUILTIN = frozenset({"WAVE", "T", "N", "ISSUE", "SOURCE", "REPO", "ISSUE_REPO", 
 TOP_REQUIRED = ("wave", "repository", "checkout", "worker_prefix", "agent_host", "transport", "kind", "standing_purpose")
 TOP_OPTIONAL = ("issue_repository", "vars", "legs", "loops", "project_part", "review", "planning", "profiles", "hosts", "split",
                 "cli_stall_seconds")
-CLI_STALL = 2700  # the default ``cli_stall_seconds``: wavedrive.py's A STALL bound, 45 min (ludics#1668)
+# The default ``cli_stall_seconds``: wavedrive.py's A STALL bound, an hour (ludics#1668), past the
+# longest foreground batch a brief documents (an ``execution slot --wait 1800`` queue, then a run kept
+# under about 20 minutes), so such a batch draws no line; one longer is told.
+CLI_STALL = 3600
 # Its floor: past the longest foreground wait a worker's brief makes it block in (Claude's Bash cap,
 # 600 s; a ``bg-run.sh wait`` of up to 540 s), each ending in a stream event.
 CLI_STALL_MIN = 900
