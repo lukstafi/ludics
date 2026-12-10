@@ -184,9 +184,33 @@ class Registry(RegistryCase):
         self.assertEqual(self.call("run", request("a"))[0], 0)
         rc, _, err = self.call("run", request("b"))
         self.assertEqual(rc, 1)
-        self.assertIn("EXECUTION REFUSED: box owned by a request=a coordinator=owner (correctness slots 1/1 on mac taken)", err)
+        self.assertEqual(err, "EXECUTION REFUSED: correctness slots 1/1 on mac taken; held by a request=a coordinator=owner\n")
         self.assertEqual(self.call("run", request("c", standing=True))[0], 0)
         self.assertEqual(self.call("run", request("b"), slots="mac=2")[0], 0)
+
+    def test_a_full_boxs_refusal_names_its_slot_holders_and_counts_the_standing_records(self) -> None:
+        # ludics#1706: a standing record holds no slot, so naming it among the holders misleads.
+        for identity in ("iter-1", "a", "iter-2", "b", "iter-3"):
+            extra = {"standing": True} if identity.startswith("iter") else {}
+            self.assertEqual(self.call("run", request(identity, **extra), slots="mac=2")[0], 0)
+        rc, _, err = self.call("run", request("c"), slots="mac=2")
+        self.assertEqual(rc, 1)
+        self.assertEqual(err, "EXECUTION REFUSED: correctness slots 2/2 on mac taken; held by a request=a"
+                              " coordinator=owner, b request=b coordinator=owner; 3 standing records hold no slot\n")
+        self.assertEqual(self.call("conclude", dict(request_id="iter-1", verdict="not-launched", log="l",
+                                                   evidence="hand-back"))[0], 0)
+        self.assertEqual(self.call("conclude", dict(request_id="iter-2", verdict="not-launched", log="l",
+                                                   evidence="hand-back"))[0], 0)
+        self.assertTrue(self.call("run", request("c"), slots="mac=2")[2].endswith("; 1 standing record holds no slot\n"))
+
+    def test_a_measurement_refusal_still_names_every_outstanding_record(self) -> None:
+        # Every outstanding record, standing or not, keeps a measurement off the box.
+        self.assertEqual(self.call("run", request("iter-1", standing=True))[0], 0)
+        self.assertEqual(self.call("run", request("a"))[0], 0)
+        rc, _, err = self.call("reserve", request("m", kind="measurement"))
+        self.assertEqual(rc, 1)
+        self.assertIn("box owned by a request=a coordinator=owner, iter-1 request=iter-1 coordinator=owner"
+                      " (measurement needs mac to itself)", err)
 
     def test_a_refusal_is_one_line_on_stderr_and_exit_1(self) -> None:
         rc, out, err = self.call("reserve", request("bad", kind="other"))
@@ -1217,7 +1241,22 @@ class SlotReservation(RegistryCase):
         rc, record, err = self.run_("w-cc-1", tip_run=True, reserved_by="w-cc-slot-mac-1")
         self.assertEqual(rc, 0, err)
         self.assertEqual(record["reserved_by"], "w-cc-slot-mac-1", "kept beside the request")
+        # ludics#1706: the reason first, then only the records it counted (not the loop's run in the
+        # reserved slot), then the standing ones but the reservation as a count.
+        self.assertEqual(self.run_("iter-1", standing=True)[0], 0)
+        rc, _, err = self.run_("leg-4")
+        self.assertEqual(err, "EXECUTION REFUSED: correctness slots 3/3 on mac taken; one more is reserved for the"
+                              " integration loop by w-cc-slot-mac-1; held by leg-1 request=leg-1 coordinator=owner,"
+                              " leg-2 request=leg-2 coordinator=owner, leg-3 request=leg-3 coordinator=owner;"
+                              " 1 standing record holds no slot\n")
         self.assertEqual(self.run_("w-gpu-1", tip_run=True)[0], 1, "a loop run in an ordinary slot is counted as ever")
+
+    def test_a_cap_the_reservation_fills_names_no_holder(self) -> None:
+        # The local review's finding: a spec lowered under a standing reservation leaves 0/0, held by nobody.
+        self.assertEqual(self.reserve()[0], 0)
+        _, _, err = self.call("run", request("leg-1"), boxes=self.BOXES, slots="mac=1")
+        self.assertEqual(err, "EXECUTION REFUSED: correctness slots 0/0 on mac taken; one more is reserved for the"
+                              " integration loop by w-cc-slot-mac-1\n")
 
     def test_a_gpu_loops_run_counts_against_the_workers_slots(self) -> None:
         # The at-open review's finding: a tip-run without reserved_by takes an ordinary slot at run time.

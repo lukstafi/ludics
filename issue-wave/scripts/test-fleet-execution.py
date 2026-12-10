@@ -134,7 +134,7 @@ with tempfile.TemporaryDirectory(prefix='fleet-execution-') as temporary:
             change('reserve', competitors[identity])
             return identity
         except AssertionError as exc:
-            assert 'box owned by' in str(exc), exc
+            assert 'correctness slots 1/1 on rog taken' in str(exc), exc
             return None
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
         winners = [name for name in pool.map(contend, ['worker-rog', 'integration-rog']) if name]
@@ -390,7 +390,7 @@ with tempfile.TemporaryDirectory(prefix='fleet-slots-') as temporary:
     # Three correctness slots on mac: the third fits, the fourth is refused naming the owners.
     change('run', request('run-3'))
     out = change('run', request('run-4'), expected=1)
-    assert 'box owned by' in out and 'correctness slots 3/3 on mac' in out, out
+    assert 'correctness slots 3/3 on mac taken; held by ' in out and 'run-4' not in out, out
     assert 'run-4' not in records()
     # A standing iteration record (ludics-lite#160) is ownership and evidence, not a running
     # batch: it is admitted past a full box and never fills a slot itself. The slots are taken
@@ -398,7 +398,8 @@ with tempfile.TemporaryDirectory(prefix='fleet-slots-') as temporary:
     change('run', {**request('iterate-4'), 'standing': True, 'checkout': '/wt/iterate-4'})
     assert records()['iterate-4']['request']['standing'] is True
     out = change('run', request('run-4b'), expected=1)
-    assert 'correctness slots 3/3 on mac' in out, out
+    assert 'correctness slots 3/3 on mac taken; held by ' in out and 'iterate-4' not in out, out
+    assert out.rstrip().endswith('; 1 standing record holds no slot'), out
     assert 'run-4b' not in records()
     change('run', {**request('iterate-5'), 'standing': True, 'checkout': '/wt/iterate-5'})
     # It names its worker's checkout (ludics-lite#731), kept beside the request, never in it.
@@ -437,7 +438,7 @@ with tempfile.TemporaryDirectory(prefix='fleet-slots-') as temporary:
     # rog has one slot: the second correctness request is refused as before.
     change('reserve', request('check-rog', 'rog'))
     out = change('reserve', request('check-rog-2', 'rog'), expected=1)
-    assert 'box owned by' in out and 'correctness slots 1/1 on rog' in out, out
+    assert 'correctness slots 1/1 on rog taken; held by ' in out, out
     # An unnamed box has one slot; a malformed spec or one naming a box outside the roster is refused.
     change('reserve', request('lone-rog', 'rog'), expected=1)
     out = change('reserve', request('spec-bad', 'minix'), expected=1, FLEET_BOX_CORRECTNESS_SLOTS='mac=x')

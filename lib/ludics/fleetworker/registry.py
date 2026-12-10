@@ -36,7 +36,9 @@ A correctness request may carry `"standing": true` (ludics-lite#160): a standing
 record is the ownership/evidence record of a worker's whole life, taken at launch and concluded
 at hand-back, so it consumes no slot -- the slots are taken at run time by
 `fleet-worker.sh execution slot`, around each batch. It is still outstanding for every other
-purpose, so a measurement keeps the box to itself.
+purpose, so a measurement keeps the box to itself. A full box's slot-count refusal therefore says
+what it counted (ludics#1706): the count first, then the records that fill the slots, then the
+standing ones as a count, never as holders.
 
 One roster entry per physical box (ludics-lite#395). Ownership is keyed by the exact
 FLEET_BOXES entry, so a roster naming two aliases of one box (`rog-nv-linux` and `rog-nv-wsl`)
@@ -1166,8 +1168,7 @@ def check_capacity(data: Record, records: dict[str, Record], canonical_hosts: se
         outstanding = [r for r in outstanding if not r["request"].get("standing")]
     if not outstanding:
         return None
-    owners = ", ".join(f"{r['request']['worker']} request={r['request_id']} coordinator={r['coordinator']}"
-                       for r in outstanding)
+    owners = owner_list(outstanding)
     measuring = [r for r in outstanding if r["request"]["kind"] == "measurement"]
     if window:
         opened = [r["request_id"] for r in measuring if r.get("window")]
@@ -1198,12 +1199,29 @@ def check_capacity(data: Record, records: dict[str, Record], canonical_hosts: se
         mine = reserved["request_id"].lower()
         counted = [r for r in counted if str(r.get("reserved_by", "")).lower() != mine]
         if len(counted) >= cap - 1:
-            refuse(f"box owned by {owners} (correctness slots {len(counted)}/{cap - 1} on {host} taken; one more"
-                   f" is reserved for the integration loop by {reserved['request_id']})")
+            refuse(f"correctness slots {len(counted)}/{cap - 1} on {host} taken; one more is reserved for the"
+                   f" integration loop by {reserved['request_id']}{slot_holders(outstanding, counted, reserved)}")
         return None
     if len(counted) >= cap:
-        refuse(f"box owned by {owners} (correctness slots {len(counted)}/{cap} on {host} taken)")
+        refuse(f"correctness slots {len(counted)}/{cap} on {host} taken{slot_holders(outstanding, counted, None)}")
     return None
+
+
+def owner_list(records: list[Record]) -> str:
+    """The records a refusal names, each as its worker, request and coordinator."""
+    return ", ".join(f"{r['request']['worker']} request={r['request_id']} coordinator={r['coordinator']}"
+                     for r in records)
+
+
+def slot_holders(outstanding: list[Record], counted: list[Record], reserved: Record | None) -> str:
+    """A slot-count refusal's tail (ludics#1706): the records it counted, named, then the standing
+    ones as a count, since a standing record holds no slot and concluding one frees none. The slot
+    reservation is no such record (its clause names it), nor is the loop run it admits."""
+    standing = [r for r in outstanding if r["request"].get("standing") and r is not reserved]
+    tail = f"; held by {owner_list(counted)}" if counted else ""  # none when the reservation is the whole cap
+    if standing:
+        tail += f"; {len(standing)} standing record{'s hold' if len(standing) != 1 else ' holds'} no slot"
+    return tail
 
 
 def suspend(record: Record, window: str, now: str, coordinator: str) -> None:
