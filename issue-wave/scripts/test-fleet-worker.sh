@@ -89,6 +89,7 @@ SECTIONS=(
   "execution windows-witness"
   "execution conclude --standing-handback"
   "execution leg"
+  "execution leg (windows, floor, close-out)"
   "execution leg (yield)"
   "prs (the supervision read)"
   "sibling-scan (a new scan on the open sibling heads)"
@@ -6582,6 +6583,14 @@ lreq leg-hc
 expect "execution hold --worktree refuses a correctness request, whose worktree run is a leg" 1 "leg-hc is a correctness request, not a measurement: .execution hold --worktree. runs a measurement's command" -- \
   "${FWL[@]}" execution hold --request leg-hc --worktree "$hwt" --rev "$la" --checkout "$lco" -- true
 fixture_done leg-hc
+unset LEG_MARK
+}
+
+section "execution leg (windows, floor, close-out)" && {
+# The `execution leg` cases from its window wait on, split from it to keep each under the section
+# watchdog once every leg made one more registry read (ludics#1662's gate).
+need_lease
+leg_fixtures
 # THE WINDOW WAIT (ludics-lite#666): a standing record a measurement window suspended is refused
 # at once without --wait-window; with it the leg waits in the slot's own wait, on this side, for
 # its record's box, under the one bound, and runs once nothing holds the box.
