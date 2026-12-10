@@ -183,6 +183,10 @@ unset lib_predefined
 export SHIP_PR_TEST_SOURCE_ONLY=1
 export SHIP_PR_API_ATTEMPTS=1
 export SHIP_PR_API_BACKOFF=0
+# No fixture merges from a fleet box unless it says so: merge's MEASUREMENT INPUTS
+# (prreview/measurement.py) then read no developer's execution registry.
+export FLEET_LOCAL_BOX=not-a-fleet-box
+unset FLEET_ANCHOR
 # --- the network guard: no child of a suite reaches the real gh (ludics#939) -------------------
 # A suite's fixture `gh` is a shell FUNCTION. The suite's own shell and the forward's bridge call
 # it; a child process does not inherit it -- `bash "$HELPER" rounds 7`, `env -i ... bash

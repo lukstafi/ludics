@@ -1,0 +1,213 @@
+"""measurement.py, merge's MEASUREMENT INPUTS (ludics#1695): which records are candidates, what a
+pattern matches, whose PR is a measurement's own, and the outcomes of the gate over a stubbed
+GitHub -- the PR read before and after its files, so a move during the read is UNKNOWN, never clear.
+The end-to-end refusal and release through ``pr-review.sh merge`` and a real local registry are
+test_prreview_merge.py's ``Production``."""
+
+import json
+import os
+import unittest
+from collections.abc import Sequence
+from typing import Any
+from unittest import mock
+
+import ludics.tests  # pyright: ignore[reportUnusedImport]
+from ludics.prreview import measurement as m
+from ludics.prreview.core import GhFailed, GhOk, GhResult
+
+HEAD = "1" * 40
+
+
+def record(rid: str = "wv-t1-m", *, repo: str = "o/r", state: str = "running", kind: str = "measurement",
+           inputs: list[str] | None = None, owner: str | None = "claude/w1-1", **extra: Any) -> dict[str, Any]:
+    out: dict[str, Any] = {
+        "request_id": rid, "state": state, "coordinator": "c1", "window": True,
+        "request": {"request_id": rid, "wave": "wv", "worker": "w1-1", "kind": kind, "repository": repo,
+                    "execution_host": "box", "issue": "o/r#1", "purpose": "tables"},
+        **extra,
+    }
+    if inputs is not None:
+        out["inputs"] = inputs
+    if owner is not None:
+        out["owner_branch"] = owner
+    return out
+
+
+def pr(*, head: str = HEAD, ref: str = "topic", head_repo: str = "o/r", base_repo: str = "o/r", base_ref: str = "main",
+       base_sha: str = "b" * 40, changed: int = 1) -> dict[str, Any]:
+    return {"head": {"sha": head, "ref": ref, "repo": {"full_name": head_repo}},
+            "base": {"ref": base_ref, "sha": base_sha, "repo": {"full_name": base_repo}}, "changed_files": changed}
+
+
+class Session:
+    """A GhSession's ``retry`` by the path it asks: each path's answers in order, the last repeating."""
+
+    def __init__(self, answers: dict[str, Sequence[GhResult]]) -> None:
+        self.answers = {k: list(v) for k, v in answers.items()}
+        self.asked: list[str] = []
+
+    def retry(self, mode: str, args: Sequence[str], **_: Any) -> GhResult:
+        path = next(a for a in args if a.startswith("repos/"))
+        self.asked.append(path)
+        queue = self.answers[path]
+        return queue.pop(0) if len(queue) > 1 else queue[0]
+
+    def err_line(self) -> str:
+        return "gh: boom"
+
+
+def ok(doc: Any) -> GhOk:
+    return GhOk(json.dumps(doc))
+
+
+FILES = "repos/o/r/pulls/7/files?per_page=100"
+PULL = "repos/o/r/pulls/7"
+
+
+def files(*rows: dict[str, str]) -> GhOk:
+    return GhOk("".join(json.dumps(list(rows[i:i + 2])) for i in range(0, len(rows), 2)))  # two rows a page
+
+
+class Candidates(unittest.TestCase):
+    def test_only_unconcluded_measurements_of_this_repository_with_inputs(self) -> None:
+        keep = record("keep", inputs=["bench/"])
+        records = [
+            keep,
+            record("concluded", state="concluded", inputs=["bench/"]),
+            record("correctness", kind="correctness", inputs=["bench/"]),
+            record("no-inputs"),
+            record("empty", inputs=[]),
+            record("elsewhere", repo="o/other", inputs=["bench/"]),
+        ]
+        self.assertEqual(m.candidates(records, "O/R"), [keep])
+        for state in ("reserved", "launching", "running", "uncertain", "suspended"):
+            self.assertEqual(len(m.candidates([record(state=state, inputs=["x"])], "o/r")), 1, state)
+
+    def test_a_pattern_matches_the_whole_path_and_a_slash_is_a_directory(self) -> None:
+        self.assertTrue(m.matches("bench/a/x.ml", "bench/"))
+        self.assertFalse(m.matches("benchmark/x.ml", "bench/"))
+        self.assertFalse(m.matches("src/bench/x", "bench/"))
+        self.assertTrue(m.matches("src/a/b.ml", "src/*.ml"))
+        self.assertTrue(m.matches("evaluate.py", "evaluate.py"))
+        self.assertFalse(m.matches("tools/evaluate.py", "evaluate.py"))
+        self.assertFalse(m.matches("Bench/x", "bench/"))
+
+    def test_hits_read_both_names_of_a_rename(self) -> None:
+        rows = [("docs/x",), ("moved/out.py", "bench/old.py")]
+        self.assertEqual(m.hits(rows, ["bench/"]), (("moved/out.py", "bench/"),))
+        self.assertEqual(m.hits(rows, ["nothing/"]), ())
+
+    def test_the_own_pr_is_its_branch_in_the_requests_repository(self) -> None:
+        mine = record(inputs=["bench/"])
+        self.assertTrue(m.owns(mine, pr(ref="claude/w1-1", head_repo="O/R")))
+        self.assertFalse(m.owns(mine, pr(ref="claude/w1-1", head_repo="fork/r")), "a fork's same-named branch")
+        self.assertFalse(m.owns(mine, pr(ref="claude/w1-1", base_repo="o/other")))
+        self.assertFalse(m.owns(mine, pr(ref="claude/w1-2")), "a sibling, stacked or not")
+        self.assertFalse(m.owns(record(inputs=["bench/"], owner=None), pr(ref="claude/w1-1")), "no owner, no own PR")
+
+
+class Gate(unittest.TestCase):
+    def outcome(self, records: list[dict[str, Any]] | m.NotRead, session: Session) -> m.Outcome:
+        with mock.patch.object(m, "read_records", return_value=records):
+            return m.gate(session, "o/r", "7", HEAD, env={})  # type: ignore[arg-type]
+
+    def test_no_candidate_reads_nothing_from_github(self) -> None:
+        for records in ([], [record(inputs=None)], [record(state="concluded", inputs=["bench/"])]):
+            session = Session({})
+            self.assertEqual(self.outcome(records, session), m.Clear())
+            self.assertEqual(session.asked, [])
+
+    def test_unread_registry_is_said_and_never_a_hold(self) -> None:
+        session = Session({})
+        self.assertEqual(self.outcome(m.NotRead("anchor down"), session), m.NotRead("anchor down"))
+        self.assertEqual(session.asked, [])
+
+    def test_a_touched_input_holds_and_an_untouched_one_does_not(self) -> None:
+        rec = record(inputs=["bench/"])
+        held = self.outcome([rec], Session({PULL: [ok(pr(changed=3))], FILES: [files(
+            {"filename": "docs/a"}, {"filename": "README.md"}, {"filename": "bench/run.py", "status": "removed"})]}))
+        self.assertIsInstance(held, m.Held)
+        assert isinstance(held, m.Held)
+        self.assertEqual(held.holds[0].hits, (("bench/run.py", "bench/"),), "a match on page two, a deletion")
+        clear = self.outcome([rec], Session({PULL: [ok(pr(changed=1))], FILES: [files({"filename": "docs/a"})]}))
+        self.assertEqual(clear, m.Clear())
+
+    def test_a_base_side_rename_counts_the_new_name(self) -> None:
+        """The base renamed tools/run.py to bench/run.py: the PR's edit of tools/run.py lands there."""
+        session = Session({PULL: [ok(pr())], FILES: [files({"filename": "tools/run.py"})]})
+        with mock.patch.object(m, "read_records", return_value=[record(inputs=["bench/"])]):
+            out = m.gate(session, "o/r", "7", HEAD, env={}, renamed={"tools/run.py": ["bench/run.py"]})  # type: ignore[arg-type]
+        assert isinstance(out, m.Held)
+        self.assertEqual(out.holds[0].hits, (("tools/run.py", "bench/"),))
+
+    def test_the_own_pr_passes_only_its_own_record(self) -> None:
+        mine, theirs = record("mine", inputs=["bench/"]), record("theirs", inputs=["bench/"], owner="claude/w1-9")
+        session = Session({PULL: [ok(pr(ref="claude/w1-1"))], FILES: [files({"filename": "bench/x"})]})
+        out = self.outcome([mine, theirs], session)
+        assert isinstance(out, m.Held)
+        self.assertEqual([h.record["request_id"] for h in out.holds], ["theirs"])
+        session = Session({PULL: [ok(pr(ref="claude/w1-1"))]})
+        self.assertEqual(self.outcome([mine], session), m.Clear(("mine",)))
+        self.assertEqual(session.asked, [PULL], "the own PR reads no files")
+
+    def test_a_move_or_a_short_list_during_the_read_is_unknown(self) -> None:
+        rec = [record(inputs=["bench/"])]
+        cases: dict[str, Session] = {
+            "head moved": Session({PULL: [ok(pr()), ok(pr(head="2" * 40))], FILES: [files({"filename": "docs/a"})]}),
+            "retargeted, same count": Session({PULL: [ok(pr()), ok(pr(base_ref="release"))], FILES: [files({"filename": "docs/a"})]}),
+            "base moved": Session({PULL: [ok(pr()), ok(pr(base_sha="c" * 40))], FILES: [files({"filename": "docs/a"})]}),
+            "short list": Session({PULL: [ok(pr(changed=2))], FILES: [files({"filename": "docs/a"})]}),
+            "renames are one row each": Session({PULL: [ok(pr(changed=2))],
+                                                 FILES: [files({"filename": "docs/a", "previous_filename": "docs/b"})]}),
+            "not the gated head": Session({PULL: [ok(pr(head="3" * 40))]}),
+            "over the listing cap": Session({PULL: [ok(pr(changed=m.FILES_CAP))]}),
+            "files unread": Session({PULL: [ok(pr())], FILES: [GhFailed()]}),
+            "files unparsed": Session({PULL: [ok(pr())], FILES: [GhOk("[{")]}),
+            "a row names no file": Session({PULL: [ok(pr())], FILES: [GhOk(json.dumps([{"status": "added"}]))]}),
+            "pr unread": Session({PULL: [GhFailed()]}),
+        }
+        for name, session in cases.items():
+            with self.subTest(name):
+                self.assertIsInstance(self.outcome(rec, session), m.Unknown)
+
+
+class Wording(unittest.TestCase):
+    def test_a_hold_names_the_record_its_owner_and_its_deadline(self) -> None:
+        hold = m.Hold(record(inputs=["bench/"], deadline_at="2026-12-10T13:00:00+00:00", deadline_left=0),
+                      (("bench/run.py", "bench/"),))
+        text = m.said(hold)
+        for want in ("measurement window wv-t1-m", "wave wv", "worker w1-1 for o/r#1", "on box", "running",
+                     "due to conclude by 2026-12-10T13:00:00+00:00 (overdue)", "bench/run.py (bench/)"):
+            self.assertIn(want, text)
+        self.assertIn("no deadline recorded", m.describe(record(inputs=["x"])))
+
+
+class Reader(unittest.TestCase):
+    def test_an_anchor_the_transport_refuses_is_not_read(self) -> None:
+        env = {"FLEET_ANCHOR": "-oProxyCommand=x", "FLEET_LOCAL_BOX": "not-a-fleet-box", "HOME": os.environ.get("HOME", "/")}
+        with mock.patch.object(m.proc, "run_tool") as run:
+            out = m.read_records(env)
+            run.assert_not_called()
+        assert isinstance(out, m.NotRead)
+        self.assertIn("refused by the transport", out.why)
+
+    def test_no_fleet_box_and_no_anchor_reads_nothing(self) -> None:
+        with mock.patch.object(m.proc, "run_tool") as run:
+            self.assertEqual(m.read_records({"FLEET_LOCAL_BOX": "not-a-fleet-box", "HOME": os.environ.get("HOME", "/")}),
+                             m.NotRead(""))
+            run.assert_not_called()
+
+    def test_an_unreachable_anchor_is_not_read_and_says_why(self) -> None:
+        env = {"FLEET_ANCHOR": "far", "FLEET_LOCAL_BOX": "not-a-fleet-box", "HOME": os.environ.get("HOME", "/")}
+        for rc, said in ((255, "was not reached"), (124, "did not answer"), (1, "answered exit 1")):
+            with self.subTest(rc=rc), mock.patch.object(m.proc, "run_tool",
+                                                         return_value=m.proc.Completed(rc, "", "ssh: no route\n")):
+                out = m.read_records(env)
+                assert isinstance(out, m.NotRead)
+                self.assertIn(said, out.why)
+        with mock.patch.object(m.proc, "run_tool", return_value=m.proc.Completed(0, "{}", "")):
+            self.assertIsInstance(m.read_records(env), m.NotRead)
+
+
+if __name__ == "__main__":
+    unittest.main()

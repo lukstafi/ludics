@@ -79,6 +79,7 @@ prreview/poll.py           cmd_poll (poll, and every watch round)
 prreview/threads.py        the review-threads walk and the open-thread gate (resolve, status, merge)
 prreview/branchtip.py      whether a PR's head is its branch's tip (status, watch, merge; #960)
 prreview/checkpoint.py     the review checkpoint's posted form (wave review writes it) and its hold on merge (#1242)
+prreview/measurement.py    merge's MEASUREMENT INPUTS: an unconcluded measurement's declared inputs hold a PR (#1695)
 prreview/drift.py          warn_base_drift (merge, watch), and read_base_drift's Drift for the merge build
 prreview/commentonly.py    whether a change is to comments only (the merge build's comments lines, #861)
 prreview/mergebuild.py     merge's build of the would-be merge commit (.github/ship-pr-merge-build, #611) and its plan (#1218)
@@ -725,6 +726,10 @@ prreview/mergebuild.py prreview/commentonly.py prreview/mergedry.py prreview/bui
 prreview/mergelease.py fleetworker/mergelease.py
     ship-pr/scripts/test-pr-review-merge.sh
     lib/ludics/tests/test_prreview_mergelease.py
+
+prreview/measurement.py
+    lib/ludics/tests/test_prreview_measurement.py
+    lib/ludics/tests/test_prreview_merge.py
 
 prreview/leasepreflight.py
     lib/ludics/tests/test_prreview_mergelease.py

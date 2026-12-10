@@ -152,6 +152,42 @@ class RetryGates(unittest.TestCase):
                 else:
                     self.assertIn("Read the PR's state before re-running merge.", caught.exception.message)
 
+    def test_measurement_inputs_are_read_afresh_before_every_attempt_and_resend(self) -> None:
+        """#1695: an unread registry merges (said once per reason); a record readable by the resend
+        refuses it; --over-measurement posts once per set of holds."""
+        from ludics.prreview import measurement
+        held = measurement.Held(tuple(measurement.Hold({"request_id": rid, "request": {}}, (("bench/x", "bench/"),))
+                                      for rid in ("m1", "m2")))
+        self.merge.gate.check_sha = "head-sha"
+        err = io.StringIO()
+        with (
+            mock.patch.object(self.merge.multi, "warn"), mock.patch.object(self.merge.series, "warn"),
+            mock.patch.object(merge_mod, "merge_threads_gate"), mock.patch.object(self.merge, "checkpoint_gate"),
+            mock.patch.object(self.merge, "branch_tip_gate"),
+            mock.patch.object(measurement, "gate", side_effect=[measurement.NotRead("anchor down"),
+                                                                measurement.NotRead("anchor down"), held]) as gate,
+            contextlib.redirect_stderr(err),
+        ):
+            self.assertEqual(self.merge.pre_merge_reads(None, None, resend=False), (True, None))
+            self.assertEqual(self.merge.pre_merge_reads(None, None, resend=True), (True, None))
+            with self.assertRaises(cli.Exit) as caught:
+                self.merge.pre_merge_reads(None, None, resend=True)
+        self.assertEqual(gate.call_count, 3)
+        self.assertEqual(caught.exception.rc, 1)
+        self.assertIn("REFUSING to merge o/r#7", caught.exception.message)
+        self.assertIn("--after-execution m1 --after-execution m2`", caught.exception.message, "one flag per id")
+        self.assertEqual(err.getvalue().count("MEASUREMENT INPUTS UNREAD: anchor down"), 1)
+        self.merge.opts.over_measurement = "accepting the re-measurement"
+        with (
+            mock.patch.object(measurement, "gate", return_value=held),
+            mock.patch.object(self.merge, "post_override") as post,
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            self.merge.measurement_gate()
+            self.merge.measurement_gate()
+        post.assert_called_once()
+        self.assertEqual(post.call_args.args[:2], ("--over-measurement", "OVER-MEASUREMENT"))
+
     def _run_merge_in_process(
         self,
         merge: Merge,
@@ -472,8 +508,10 @@ class Production(unittest.TestCase):
         return self.gh.calls()
 
     def run_cmd(self, entry: list[str], *args: str, cwd: str | None = None, **env: str) -> subprocess.CompletedProcess[str]:
-        environ = {k: v for k, v in os.environ.items() if not k.startswith(("SHIP_PR_", "LUDICS_"))}
+        # No fleet unless a case names one: merge's MEASUREMENT INPUTS read no developer's registry.
+        environ = {k: v for k, v in os.environ.items() if not k.startswith(("SHIP_PR_", "LUDICS_", "FLEET_"))}
         environ.update({"PATH": self.dir + os.pathsep + os.environ.get("PATH", ""), "REPO": "",
+                        "FLEET_LOCAL_BOX": "not-a-fleet-box",
                         "SHIP_PR_API_ATTEMPTS": "1", "SHIP_PR_API_BACKOFF": "0",
                         "SHIP_PR_STATE_DIR": os.path.join(self.dir, "state"), **env})
         return subprocess.run([*entry, *args], capture_output=True, text=True, env=environ, cwd=cwd or self.dir, check=False)
@@ -566,6 +604,73 @@ class Production(unittest.TestCase):
                 self.route([(["issues/7/comments?per_page=100"], 0, cleared + "\n", ""), *hexed])
                 done = self.run_cmd(entry, "merge", "o/r#7")
                 self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+    def _measuring(self, state: str = "running") -> dict[str, str]:
+        """A local anchor holding one stored measurement record of o/r declaring ``bench/`` (written
+        as a record, not admitted: the base's registry reads it too, the negative control's ground)."""
+        anchor = os.path.join(self.dir, "anchor")
+        os.makedirs(os.path.join(anchor, "executions"), exist_ok=True)
+        at = "2026-12-10T10:00:00+00:00"
+        rid = "wv-t1-box-m1"
+        doc: dict[str, object] = {"request_id": rid, "request": {
+            "request_id": rid, "wave": "wv", "worker": "w1-1", "transport": "subagent", "purpose": "tables",
+            "agent_host": "box", "execution_host": "box", "repository": "o/r", "kind": "measurement",
+            "requested_revision": "a" * 40, "issue": "o/r#1"},
+            "coordinator": "c1", "lease_token": "tok", "state": state, "created_at": at, "updated_at": at,
+            "window": True, "history": [{"at": at, "coordinator": "c1", "action": "reserve", "data": {}}],
+            "inputs": ["bench/"], "owner_branch": "claude/w1-1"}
+        if state == "concluded":
+            doc["verdict"] = "pass"
+        with open(os.path.join(anchor, "executions", f"{rid}.json"), "w", encoding="utf-8") as f:
+            json.dump(doc, f)
+        return {"FLEET_ANCHOR": "local", "FLEET_ANCHOR_STATE": anchor, "FLEET_BOXES": "box"}
+
+    def _pr_routes(self, path: str, ref: str = "topic") -> list[Route]:
+        pull = {"head": {"sha": "headsha", "ref": ref, "repo": {"full_name": "o/r"}},
+                "base": {"ref": "main", "sha": "basesha", "repo": {"full_name": "o/r"}}, "changed_files": 1}
+        return [(When(prefix=("api", "repos/o/r/pulls/7"), has=()), 0, json.dumps(pull) + "\n", ""),
+                (["pulls/7/files"], 0, json.dumps([{"filename": path, "status": "modified"}]) + "\n", "")]
+
+    def test_a_measurements_declared_inputs_hold_the_merge_until_it_concludes(self) -> None:
+        """#1695's Done-when: a PR touching a declared input is refused while the record is open,
+        and the same head merges once it concludes; the base merges it either way."""
+        entry = self.entries()[0]
+        self.route([*GREEN, *self._pr_routes("bench/a/run.py")])
+        done = self.run_cmd(entry, "merge", "o/r#7", **self._measuring())
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn("REFUSING to merge o/r#7 at headsha: a measurement of o/r is not concluded", done.stderr)
+        for want in ("measurement window wv-t1-box-m1", "wave wv", "worker w1-1 for o/r#1", "bench/a/run.py (bench/)",
+                     "--after-execution wv-t1-box-m1", "--over-measurement"):
+            self.assertIn(want, done.stderr)
+        self.assertEqual([c for c in self.calls() if c[:2] == ["pr", "merge"]], [])
+        self.route([*GREEN, *self._pr_routes("bench/a/run.py")])
+        done = self.run_cmd(entry, "merge", "o/r#7", **self._measuring("concluded"))
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual([c for c in self.calls() if c[:2] == ["pr", "merge"]],
+                         [["pr", "merge", "7", "--repo", "o/r", "--match-head-commit", "headsha", "--merge"]])
+        self.assertFalse(any("pulls/7/files" in " ".join(c) for c in self.calls()), "no candidate, no files read")
+
+    def test_a_pr_beside_an_open_measurement_merges_when_it_is_disjoint_or_its_own(self) -> None:
+        entry = self.entries()[0]
+        post = (When(prefix=("api", "-X", "POST")), 0, "https://github.com/o/r/pull/7#issuecomment-11\n", "")
+        for case, path, ref, args in (("disjoint", "benchmark/x", "topic", ()), ("own", "bench/x", "claude/w1-1", ()),
+                                      ("over", "bench/x", "topic", ("--over-measurement", "the maintainer accepts a re-measurement"))):
+            with self.subTest(case):
+                self.route([post, *GREEN, *self._pr_routes(path, ref)])
+                done = self.run_cmd(entry, "merge", "o/r#7", *args, **self._measuring())
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                writes = [c[:3] for c in self.calls() if c[:3] == ["api", "-X", "POST"] or c[:2] == ["pr", "merge"]]
+                self.assertEqual(writes, [["api", "-X", "POST"], ["pr", "merge", "7"]] if case == "over" else [["pr", "merge", "7"]])
+                if case == "over":
+                    body = [a for c in self.calls() if c[:3] == ["api", "-X", "POST"] for a in c if a.startswith("body=")][0]
+                    self.assertIn("the maintainer accepts a re-measurement", body)
+                    self.assertIn("wv-t1-box-m1", body)
+
+    def test_an_unreachable_registry_is_said_and_merges(self) -> None:
+        self.route(GREEN)
+        done = self.run_cmd(self.entries()[0], "merge", "o/r#7", FLEET_ANCHOR="no-such-anchor.invalid", FLEET_BOXES="box")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("MEASUREMENT INPUTS UNREAD: the registry on no-such-anchor.invalid", done.stderr)
 
     def _tip_answers(self, rc: int, out: str, err: str = "") -> list[Route]:
         """GREEN with the refs read answering otherwise."""

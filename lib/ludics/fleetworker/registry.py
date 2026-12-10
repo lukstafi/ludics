@@ -302,6 +302,21 @@ any record, reconcile or conclude payload rewrites. What reads it is fleet-worke
 (`execution.observed_sha_of`, and `execution leg`, whose `--worktree` must be it: ludics-lite#749);
 this module only records it.
 
+THE MEASUREMENT'S INPUTS (ludics#1695). A measurement's reserve, run or window payload may carry,
+beside the request as THE CHECKOUT is, `inputs`: the repository paths whose change on the base would
+make the measurement describe a tree that is no longer the base (`inputs_ok`'s grammar: a JSON list
+of 1 to 64 distinct patterns, each matched whole against a repository-relative path by
+`fnmatch.fnmatchcase`, `*` crossing `/`, a trailing `/` naming every path below that directory; no
+leading `/`, no `..` component, no control character). With it may ride `owner_branch`, the branch
+of the PR the measuring task itself ships (`execution assign` copies it from the base's `branch`):
+that one PR is the measurement's own. Both are refused on a correctness request, `owner_branch`
+without `inputs`, and both are fixed for the record's life, a retry naming others refused. What
+reads them is `pr-review.sh merge` (prreview/measurement.py): while the record is not concluded, a
+PR to the request's repository that changes a declared input is refused, unless it is the owner's.
+This module only records them. A copy from before this field refuses a payload carrying it (it
+copies an unknown payload key into the request and validates it as new) and ignores it on a
+stored record, as every copy ignores a top-level field.
+
 THE STORED REQUEST (ludics#806). The request-field allowlist (REQUEST_FIELDS, OPTIONAL_FIELDS) is
 strict on a NEW request only: a reserve, run or window payload, retries included, and so `execution
 tip-run`, which reserves through `run`. A field it does not name is refused there. A STORED record's
@@ -643,6 +658,50 @@ def checkout_ok(value: Any) -> str:
     return value
 
 
+INPUTS_MAX = 64
+INPUT_MAX_CHARS = 200
+
+
+def inputs_problem(value: Any) -> str | None:
+    """THE MEASUREMENT'S INPUTS' grammar (see the header): None when ``value`` is one, else why not.
+    Shared with ``execution assign``, which refuses a worker's block before the registry is asked."""
+    if not isinstance(value, list) or not value:
+        return "inputs must be a nonempty JSON list of path patterns"
+    patterns = cast(list[Any], value)
+    if len(patterns) > INPUTS_MAX:
+        return f"inputs names {len(patterns)} patterns; at most {INPUTS_MAX}"
+    seen: set[str] = set()
+    for pattern in patterns:
+        if not isinstance(pattern, str) or not pattern or len(pattern) > INPUT_MAX_CHARS:
+            return f"input {json.dumps(pattern)} must be a pattern of 1 to {INPUT_MAX_CHARS} characters"
+        if any(ord(c) < 32 or ord(c) == 127 for c in pattern):
+            return f"input {json.dumps(pattern)} holds a control character"
+        if pattern.startswith("/") or ".." in pattern.split("/"):
+            return f"input {json.dumps(pattern)} must be relative to the repository root, with no .. component"
+        if pattern in seen:
+            return f"input {json.dumps(pattern)} is named twice"
+        seen.add(pattern)
+    return None
+
+
+def inputs_ok(value: Any, request: Record) -> list[str]:
+    """THE MEASUREMENT'S INPUTS (see the header), on a measurement only."""
+    if request["kind"] != "measurement":
+        refuse("inputs are a measurement's: a correctness request declares none")
+    if (problem := inputs_problem(value)) is not None:
+        refuse(problem)
+    return cast(list[str], value)
+
+
+def owner_branch_ok(value: Any, inputs: list[str] | None) -> str:
+    """THE MEASUREMENT'S INPUTS' owner: one branch name, beside declared inputs only."""
+    if inputs is None:
+        refuse("owner_branch names the PR that may change a measurement's inputs: it needs inputs")
+    if not isinstance(value, str) or not ref_name_ok(value):
+        refuse(f"owner_branch {json.dumps(value)} must be one branch name")
+    return value
+
+
 BACKEND = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
 LOOP_PURPOSE = re.compile(r"GPU integration loop, ([A-Za-z0-9][A-Za-z0-9_.-]*):")   # tiprun.py's
 
@@ -911,6 +970,13 @@ def validate_record(data: Any, path: Path) -> Record:
             triage_boxes_ok(record["triage_boxes"], record["request"])
         except ValueError:
             refuse(f"invalid triage boxes: {path}")
+    if "inputs" in record or "owner_branch" in record:
+        try:
+            stored = inputs_ok(record["inputs"], record["request"]) if "inputs" in record else None
+            if "owner_branch" in record:
+                owner_branch_ok(record["owner_branch"], stored)
+        except ValueError:
+            refuse(f"invalid measurement inputs: {path}")
     if "released_at" in record and waiter_time(record["released_at"]) is None:
         refuse(f"invalid released_at: {path}")
     if "tip_run" in record and record["tip_run"] is not True:
@@ -1686,8 +1752,12 @@ def main(argv: list[str]) -> None:
         # THE SLOT RESERVATION's mark rides beside the request as well (see the header).
         slot_reservation: bool | None = data.get("slot_reservation")
         reserved_by: str | None = data.get("reserved_by")
+        # THE MEASUREMENT'S INPUTS and their owner ride beside the request too (see the header).
+        inputs: list[str] | None = data.get("inputs")
+        owner_branch: str | None = data.get("owner_branch")
         request = {k: v for k, v in data.items()
-                   if k not in {"checkout", "triage_boxes", "triage_halt", "tip_run", "slot_reservation", "reserved_by"}}
+                   if k not in {"checkout", "triage_boxes", "triage_halt", "tip_run", "slot_reservation", "reserved_by",
+                                "inputs", "owner_branch"}}
         # THE APPOINTED TRIAGE (see the header): resolved before any check reads the request.
         appointed_away = False
         if "triage_halt" in data:
@@ -1731,6 +1801,10 @@ def main(argv: list[str]) -> None:
         if "reserved_by" in data:
             reserved_by = reserved_by_ok(reserved_by, tip_run)
             check_reserved_by(reserved_by, records, request["execution_host"])
+        if "inputs" in data:
+            inputs = inputs_ok(inputs, request)
+        if "owner_branch" in data:
+            owner_branch = owner_branch_ok(owner_branch, inputs)
         if "triage_boxes" in data and not appointed_away:
             triage_boxes = triage_boxes_ok(triage_boxes, request)
             for box in triage_boxes:
@@ -1756,6 +1830,10 @@ def main(argv: list[str]) -> None:
             if record.get("reserved_by") != reserved_by:
                 raise AssignmentInput(f"request_id already names a different reserved_by ({json.dumps(record.get('reserved_by'))});"
                                       f" a record's reserved_by is fixed when it is taken")
+            for key, value in (("inputs", inputs), ("owner_branch", owner_branch)):
+                if record.get(key) != value:
+                    raise AssignmentInput(f"request_id already names another {key} ({json.dumps(record.get(key))});"
+                                          f" a measurement's {key} is fixed when it is taken")
             if action == "reserve":
                 sync_directory(directory.parent)
                 sync_directory(directory)
@@ -1851,8 +1929,13 @@ def main(argv: list[str]) -> None:
                 record["slot_reservation"] = True
             if reserved_by is not None:
                 record["reserved_by"] = reserved_by
+            if inputs is not None:
+                record["inputs"] = inputs
+            if owner_branch is not None:
+                record["owner_branch"] = owner_branch
             beside = {k: v for k, v in (("checkout", checkout), ("triage_boxes", triage_boxes), ("tip_run", tip_run),
-                                        ("slot_reservation", slot_reservation), ("reserved_by", reserved_by)) if v is not None}
+                                        ("slot_reservation", slot_reservation), ("reserved_by", reserved_by),
+                                        ("inputs", inputs), ("owner_branch", owner_branch)) if v is not None}
             events.append(("reserve", {**request, **beside}))
         if dispatch:
             under_halt = check_halt_dispatch(record, halt_identity, halt_text)

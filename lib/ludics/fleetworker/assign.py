@@ -34,6 +34,11 @@ the registry is asked, so a malformed request reserves nothing, and neither do i
   reservation (registry.py's THE APPOINTED TRIAGE): a triage under the halt the owner was appointed
   under, an ordinary request with no halt, a refusal under any other. ``execution windows-witness``
   reads the same base, so its reservation carries them the same way.
+- THE MEASUREMENT'S OWNER (ludics#1695): the base may give ``branch`` (one branch name), the branch
+  the task's PR ships, as ``wave prep`` writes it. It is never a request field: it rides beside a
+  measurement block's ``inputs`` as the record's ``owner_branch`` (registry.py's THE MEASUREMENT'S
+  INPUTS), so the one PR ``pr-review.sh merge`` lets change them is the coordinator's word, never
+  the worker's. A block declaring no inputs carries no owner.
 - the requests file (``-``: stdin): the worker's final message as written, of which only the blocks
   are read -- a line that is, stripped of blanks, ``EXECUTION_REQUEST``, then everything up to a line
   that is, stripped, ``END_EXECUTION_REQUEST``, which must be one JSON object of BLOCK_FIELDS only.
@@ -42,7 +47,8 @@ the registry is asked, so a malformed request reserves nothing, and neither do i
   and ``purpose`` (nonempty strings), and exactly one of ``command`` (a string, sent as written) or
   ``runner`` (a string, or an array of strings, the box-relative runner command of a leg).
   Optional: ``checkout`` (absolute; kept beside the request as the record's, THE CHECKOUT),
-  ``log`` (a string, ``-`` when absent), and, with ``runner``,
+  ``inputs`` on a measurement only (``registry.inputs_problem``'s list of path patterns, kept beside
+  the request: registry.py's THE MEASUREMENT'S INPUTS), ``log`` (a string, ``-`` when absent), and, with ``runner``,
   ``clone`` (the leg's ``--checkout``) and ``leg_options`` (see THE RUNNER). An unterminated block, a block in a block,
   no block, two blocks with one ``request_id``, and a ``--request`` naming no block are refused.
 - THE RUNNER (quirk 9): a block with ``runner`` is assigned as the leg form, ``<this fleet-worker.sh>
@@ -97,7 +103,10 @@ block, in file order, then has one outcome, said in one line on stderr:
 - ``ASSIGN ALREADY <id>: ...``: the registry already holds the request past ``reserved`` (an earlier
   call dispatched it, or it is concluded), so it is not asked again and nothing is printed: a
   ``run`` would refuse it, and an assignment printed twice is two runs. A still-``reserved`` record is
-  dispatched by ``run`` like a new one.
+  dispatched by ``run`` like a new one. When the block's ``inputs`` (with the base's owner) differ
+  from the record's, ``ASSIGN INPUTS DIFFER <id>: ...`` precedes it and the call exits
+  ``ASSIGN_ACTION_REQUIRED`` (no retry changes a fixed field): only the record's inputs are
+  protected, whatever a replay declares.
 - ``ASSIGN UNKNOWN <id>: ...``: the step exited 4 (the anchor did not answer), output could not be
   collected after the child started, or the step exited 0 with a record this verb cannot read the
   revision off. Reconcile it before retrying. If stderr fails while reporting this unknown step
@@ -259,7 +268,7 @@ from ludics.fleetworker.board import record_placement
 from ludics.fleetworker.config import Config, in_roster
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.lease import LEASE_LOST_STATUS, anchor_gate
-from ludics.fleetworker.registry import ASSIGN_ACTION_REQUIRED, check_one_entry_per_box
+from ludics.fleetworker.registry import ASSIGN_ACTION_REQUIRED, check_one_entry_per_box, inputs_problem, ref_name_ok
 from ludics.fleetworker.tally import said_lines
 from ludics.fleetworker.transport import (BoxRefused, Done, Unforwardable, err, far_argv, fleet_box_of, is_local, prelude,
                                           run_on)
@@ -269,9 +278,10 @@ USAGE = ("execution assign <base.json> <requests file|-> [--request <id>]... [--
 BASE_REQUIRED = ("wave", "worker", "transport", "agent_host", "repository")
 BASE_TRIAGE = ("triage_reason", "triage_boxes", "triage_halt")  # THE TRIAGE BASE (the header)
 BASE_BESIDE = ("triage_boxes", "triage_halt")  # beside the request, as THE CHECKOUT is (registry.py)
-BASE_FIELDS = frozenset((*BASE_REQUIRED, "issue", "purpose", *BASE_TRIAGE))
+BASE_OWNER = ("branch",)  # THE MEASUREMENT'S OWNER (the header): beside a measurement's inputs, never in a request
+BASE_FIELDS = frozenset((*BASE_REQUIRED, "issue", "purpose", *BASE_TRIAGE, *BASE_OWNER))
 BLOCK_REQUIRED = ("request_id", "execution_host", "kind", "requested_revision", "purpose")
-BLOCK_FIELDS = frozenset((*BLOCK_REQUIRED, "checkout", "command", "runner", "clone", "leg_options", "log"))
+BLOCK_FIELDS = frozenset((*BLOCK_REQUIRED, "checkout", "command", "runner", "clone", "leg_options", "log", "inputs"))
 OPEN, CLOSE = "EXECUTION_REQUEST", "END_EXECUTION_REQUEST"
 OBJECT_ID = re.compile(r"[0-9a-f]{40}")
 HEAD_OF = "head-of:"
@@ -398,6 +408,8 @@ def base_problem(base: Any) -> str | None:
     for key in ("issue", "purpose", "triage_reason", "triage_halt"):
         if key in fields and not (isinstance(fields[key], str) and fields[key].strip()):
             return f"the base's {key} must be a nonempty string"
+    if "branch" in fields and not (isinstance(fields["branch"], str) and ref_name_ok(fields["branch"])):
+        return "the base's branch must be one branch name: the branch the task's PR ships"
     given = [key for key in BASE_TRIAGE if key in fields]
     if given and len(given) != len(BASE_TRIAGE):
         return f"the base gives {', '.join(BASE_TRIAGE)} together or none of them (THE TRIAGE BASE), not only {', '.join(given)}"
@@ -412,7 +424,8 @@ def base_problem(base: Any) -> str | None:
 
 def base_request(base: dict[str, Any]) -> dict[str, Any]:
     """The base's request fields: all but its purpose and THE TRIAGE BASE's beside fields."""
-    return {key: base[key] for key in sorted(BASE_FIELDS) if key in base and key != "purpose" and key not in BASE_BESIDE}
+    return {key: base[key] for key in sorted(BASE_FIELDS)
+            if key in base and key != "purpose" and key not in BASE_BESIDE and key not in BASE_OWNER}
 
 
 def base_beside(base: dict[str, Any]) -> dict[str, Any]:
@@ -560,6 +573,11 @@ def block_problem(block: Any) -> str | None:
         return "log must be a nonempty string"
     if "checkout" in fields and not is_absolute(fields["checkout"]):
         return "checkout must be an absolute path on the execution host"
+    if "inputs" in fields:
+        if fields["kind"] != "measurement":
+            return "inputs are a measurement's (the paths whose change would invalidate it): a correctness block declares none"
+        if (problem := inputs_problem(fields["inputs"])) is not None:
+            return problem
     if ("command" in fields) == ("runner" in fields):
         return "must give exactly one of command (sent as written) or runner (wrapped into the leg form)"
     if "command" in fields:
@@ -619,7 +637,16 @@ def payload_of(base: dict[str, Any], block: dict[str, Any]) -> dict[str, Any]:
                                **base_beside(base)}
     if "checkout" in block:
         payload["checkout"] = block["checkout"]
+    payload.update(measured_inputs(base, block))
     return payload
+
+
+def measured_inputs(base: dict[str, Any], block: dict[str, Any]) -> dict[str, Any]:
+    """THE MEASUREMENT'S OWNER (see the header): a measurement's declared ``inputs``, and with them
+    the base's ``branch`` as the record's ``owner_branch``; nothing for a block declaring none."""
+    if "inputs" not in block:
+        return {}
+    return {"inputs": block["inputs"], **({"owner_branch": base["branch"]} if "branch" in base else {})}
 
 
 def assigned_revision(stdout: str, block: dict[str, Any]) -> str | None:
@@ -1099,6 +1126,15 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step = step, resend: Unsti
             if record is not None and record.get("state") != "reserved":
                 if not placement(block, record):
                     refusal_status = refusal_status or 1
+                stored = {key: record[key] for key in ("inputs", "owner_branch") if key in record}
+                if (asked := measured_inputs(base_fields, block)) != stored:
+                    # A replay naming other inputs must not read as their protection (THE MEASUREMENT'S OWNER).
+                    err(f"ASSIGN INPUTS DIFFER {shown_id}: the registry's record declares"
+                        f" {json.dumps(stored) if stored else 'no inputs'}, and this request"
+                        f" {json.dumps(asked) if asked else 'none'}; a record's inputs are fixed when it is"
+                        " taken, and only the record's are protected")
+                    action_required.append(f"{shown_id}: the dispatched record's inputs are fixed; ask the worker which it measures")
+                    refusal_status = ASSIGN_ACTION_REQUIRED  # no retry changes a fixed field
                 err(f"ASSIGN ALREADY {request_id}: the registry holds it {execution.jq_text(record.get('state'))};"
                     " an earlier call dispatched it, so it is not asked or assigned again")
                 continue

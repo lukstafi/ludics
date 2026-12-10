@@ -1,5 +1,6 @@
 """``pr-review.sh merge <pr> [-C <clone>] [--override <reason>] [--wait[=s]] [--rerun-failed-once]
-[--allow-no-verdict] [--require-green] [--over-checkpoint <reason>] [-- <gh pr merge args...>]``: read the build signal, then merge the head it was
+[--allow-no-verdict] [--require-green] [--over-checkpoint <reason>] [--over-measurement <reason>]
+[-- <gh pr merge args...>]``: read the build signal, then merge the head it was
 read for. ``-C`` names the clone the merge build uses (mergebuild.py), read first of all. Every
 option may also stand before ``<pr>`` (``merge -C <clone> <pr>``, as ``git -C`` is written), up to a
 ``--``.
@@ -19,7 +20,9 @@ review round:
   repository's merge lease when configured; then before
   EVERY attempt and gateway resend: the body again, the commit series, the open review threads,
   the merge queue, an ABSENT verdict's base (ludics-lite#523), the review checkpoint's hold on the
-  gated head — including head-bound measurement checkpoints (#1412) — with ``--over-checkpoint``'s one post (checkpoint.py, #1242), then the lease's ownership
+  gated head — including head-bound measurement checkpoints (#1412) — with ``--over-checkpoint``'s one post (checkpoint.py, #1242),
+  the MEASUREMENT INPUTS of every unconcluded measurement record of the repository, read afresh
+  from the fleet's registry (measurement.py, #1695), with ``--over-measurement``'s one post, then the lease's ownership
   and the head branch tip (read with the current base when a local build ran, #1241);
   then what the merge goes over (an override's
   waived red, a merge-build failure the base alone shares, an unread signal), announced once, after every refusal before the first call has
@@ -70,7 +73,8 @@ before a gateway resend still refuses, as does movement of an ABSENT verdict's b
 The interval between the last read and GitHub's write remains the integration loop's to catch.
 
 Exit: 0 merged at the gated head; 1 refused (red, a moved head, a head that is not the branch's, a
-real conflict, an open thread, a review checkpoint that holds it, a deferred merge) or merged at a head the gate did not judge;
+real conflict, an open thread, a review checkpoint that holds it, a measurement's declared inputs it
+changes, a deferred merge) or merged at a head the gate did not judge;
 2 usage; 3 something that decides it could not be read (the branch tip at the last read before the
 call included) -- under ``--wait``, a read of the gate's
 that did not answer (the head's, the check runs', the workflow runs') is read again after a pause
@@ -130,6 +134,7 @@ from ludics.prreview.mergebuild import (
     BuildVerdict, Ceiling, clone_of, clone_preflight, merge_build, refresh_build, retained_build_logs,
 )
 from ludics.prreview.mergelease import MergeLease
+from ludics.prreview import measurement
 from ludics.prreview.runners import (
     HeadRun,
     Idle,
@@ -153,7 +158,8 @@ from ludics.prreview.threads import merge_threads_gate
 
 USAGE = (
     "usage: merge <pr> [-C <clone>] [--override <reason>] [--wait[=seconds]] [--rerun-failed-once]"
-    " [--allow-no-verdict] [--require-green] [--over-checkpoint <reason>] [-- <gh pr merge args...>]"
+    " [--allow-no-verdict] [--require-green] [--over-checkpoint <reason>] [--over-measurement <reason>]"
+    " [-- <gh pr merge args...>]"
 )
 
 _SPACE = " \t\n\r\f\v"
@@ -175,6 +181,9 @@ class Options:
     # ``--over-checkpoint <reason>`` (#1242): merge over the review checkpoint's hold, the reason
     # posted on the PR just before the merge call (checkpoint.py).
     over_checkpoint: str = ""
+    # ``--over-measurement <reason>`` (#1695): merge over the declared inputs of an unconcluded
+    # measurement, accepting its re-measurement, the reason posted on the PR (measurement.py).
+    over_measurement: str = ""
     # ``-C <dir>``: the clone the merge build uses (mergebuild.py, ludics-lite#730); None is the
     # working directory. It never names the repository, which comes from the PR argument (#92).
     checkout: str | None = None
@@ -200,6 +209,12 @@ def parse(args: list[str], config: GateConfig) -> Options:
             opts.over_checkpoint = rest[1]
             rest = rest[2:]
             continue
+        if arg == "--over-measurement":
+            if len(rest) < 2 or not rest[1]:
+                die("merge: --over-measurement needs a reason: why this PR merges over a measurement's inputs")
+            opts.over_measurement = rest[1]
+            rest = rest[2:]
+            continue
         if arg == "-C":
             if len(rest) < 2 or not rest[1]:
                 die("merge: -C needs a directory, a clone of the PR's repository for the merge build")
@@ -210,6 +225,8 @@ def parse(args: list[str], config: GateConfig) -> Options:
             opts.override = arg[len("--override=") :]
         elif arg.startswith("--over-checkpoint="):
             opts.over_checkpoint = arg[len("--over-checkpoint=") :]
+        elif arg.startswith("--over-measurement="):
+            opts.over_measurement = arg[len("--over-measurement=") :]
         elif arg == "--wait":
             opts.wait_for = config.checks_wait
         elif arg.startswith("--wait="):
@@ -280,6 +297,13 @@ def parse(args: list[str], config: GateConfig) -> Options:
         )
     if opts.over_checkpoint:
         mention_refusal("merge", opts.over_checkpoint)
+    if opts.over_measurement and not any(_REASON.search(line) for line in opts.over_measurement.split("\n")):
+        die(
+            f"merge: --over-measurement takes a REASON in words, not '{opts.over_measurement}'. Say why this PR",
+            "merges over a measurement's declared inputs, accepting its re-measurement; the reason is posted on the PR.",
+        )
+    if opts.over_measurement:
+        mention_refusal("merge", opts.over_measurement)
     return opts
 
 
@@ -798,6 +822,13 @@ class Merge:
         # one posted is posted too, so no attempt goes over a hold unrecorded.
         self.over_checkpoint_posted: str | None = None
         self.over_checkpoint_noted = False
+        # measurement_gate's: the holds --over-measurement's reason was last posted for, whether its
+        # no-hold note was said, and the unread notes already said (one each, the read is per attempt).
+        self.over_measurement_posted: frozenset[str] | None = None
+        self.over_measurement_noted = False
+        self.measurement_unread: set[str] = set()
+        self.measurement_owned: set[str] = set()
+        self.measured_renames: dict[str, list[str]] = {}  # the base drift's renames, read in run()
 
     def drift(self) -> Drift:
         return read_base_drift(self.session, self.repo, self.num, self.config.stale_base)
@@ -1311,6 +1342,13 @@ class Merge:
             return
         body = f"Merging at head {head[:8]} over the review checkpoint (`merge --over-checkpoint`): {why}\n\nThe hold it goes over: {hold}.{MARKER}"
         cli.say(f"OVER-CHECKPOINT: merging {repo}#{pr} over its review checkpoint — {why}")
+        self.post_override("--over-checkpoint", "OVER-CHECKPOINT", body)
+        self.over_checkpoint_posted = hold
+
+    def post_override(self, flag: str, label: str, body: str) -> None:
+        """Post an override's reason on the PR before the merge goes over what it overrides: posted,
+        or the merge ends (a gateway's refusal 3, a rejection 1, an ambiguous answer 3)."""
+        repo, pr = self.repo, self.num
         result = self.session.retry(
             "write",
             ["api", "-X", "POST", f"repos/{repo}/issues/{pr}/comments", "-f", f"body={body}", "--jq", ".html_url"],
@@ -1318,18 +1356,68 @@ class Merge:
         )
         match result:
             case GhOk(stdout=url):
-                self.over_checkpoint_posted = hold
-                cli.say(f"OVER-CHECKPOINT: the reason is posted: {url}")
+                cli.say(f"{label}: the reason is posted: {url}")
             case GhUnanswered():
-                fail(3, f"NOT merged: --over-checkpoint's reason could not be posted on {repo}#{pr}, refused at the",
+                fail(3, f"NOT merged: {flag}'s reason could not be posted on {repo}#{pr}, refused at the",
                      f"gateway ({self.session.err_line()}); nothing was posted. Retry.")
             case GhFailed():
                 if api_rejection(self.session.err_line()):
-                    fail(1, f"NOT merged: --over-checkpoint's reason was REJECTED on {repo}#{pr}: {self.session.err_line()}.")
-                fail(3, f"NOT merged: posting --over-checkpoint's reason on {repo}#{pr} failed AMBIGUOUSLY",
+                    fail(1, f"NOT merged: {flag}'s reason was REJECTED on {repo}#{pr}: {self.session.err_line()}.")
+                fail(3, f"NOT merged: posting {flag}'s reason on {repo}#{pr} failed AMBIGUOUSLY",
                      f"({self.session.err_line()}); it may have landed. Read the PR before re-running merge.")
             case _:
                 assert_never(result)
+
+    def measurement_gate(self) -> None:
+        """The MEASUREMENT INPUTS (measurement.py, #1695), read afresh before every attempt and resend,
+        after the review checkpoint: a PR changing an unconcluded measurement's declared inputs is
+        refused, exit 1, unless --over-measurement, whose reason is posted once per set of holds it
+        goes over; files that could not be established beside such a measurement are 3; a registry
+        that could not be read is said, once per reason, and merges (fail open)."""
+        repo, pr, head, why = self.repo, self.num, self.gate.check_sha, self.opts.over_measurement
+        outcome = measurement.gate(self.session, repo, pr, head, renamed=self.measured_renames)
+        match outcome:
+            case measurement.NotRead(why=unread):
+                if unread and unread not in self.measurement_unread:
+                    self.measurement_unread.add(unread)
+                    warn(f"MEASUREMENT INPUTS UNREAD: {unread}; {repo}#{pr} is not checked against a measurement's inputs")
+                return
+            case measurement.Unknown(why=unknown):
+                fail(3, f"NOT merging {repo}#{pr} at {head[:8]}: an unconcluded measurement of {repo} declares inputs,",
+                     f"and the PR's changed files could not be established: {unknown}. Re-run merge.")
+            case measurement.Clear(owned=owned):
+                for rid in owned:
+                    if rid not in self.measurement_owned:
+                        self.measurement_owned.add(rid)
+                        warn(f"{repo}#{pr} is the own PR of measurement {rid}: its declared inputs do not hold it")
+                if why and not self.over_measurement_noted:
+                    warn(f"--over-measurement: no measurement's inputs hold {repo}#{pr} at {head[:8]}; nothing is posted")
+                    self.over_measurement_noted = True
+                return
+            case measurement.Held(holds=holds):
+                pass
+            case _:
+                assert_never(outcome)
+        said = "; ".join(measurement.said(h) for h in holds)
+        if not why:
+            ids = " ".join(f"--after-execution {shlex.quote(measurement.describe_id(h.record))}" for h in holds)
+            fail(
+                1,
+                f"REFUSING to merge {repo}#{pr} at {head[:8]}: a measurement of {repo} is not concluded, and this PR",
+                f"changes what it measures — {said}. Merging now would make it describe a tree that is no longer",
+                "the base. Merge again once that record concludes (`fleet-worker.sh execution list --active`",
+                "lists it), or ask its coordinator: a wave worker ends its turn reporting this refusal, and a",
+                f"driver resumes it with `wave deliver ... {ids}`. Only to merge on purpose,",
+                "accepting the re-measurement: --over-measurement '<why>', which posts the reason on the PR.",
+            )
+        key = frozenset(measurement.describe_id(h.record) for h in holds)
+        if self.over_measurement_posted == key:
+            return
+        body = (f"Merging at head {head[:8]} over a measurement's declared inputs (`merge --over-measurement`): {why}"
+                f"\n\nThe measurement this goes over, to be measured again: {said}.{MARKER}")
+        cli.say(f"OVER-MEASUREMENT: merging {repo}#{pr} over a measurement's inputs — {why}")
+        self.post_override("--over-measurement", "OVER-MEASUREMENT", body)
+        self.over_measurement_posted = key
 
     def pre_merge_reads(
         self, build: BuildVerdict | None, lease: MergeLease | None, *, resend: bool,
@@ -1347,6 +1435,7 @@ class Merge:
         if self.gate.verdict == "absent" and not self.absent_base_holds(resend=resend):
             return False, None
         self.checkpoint_gate()
+        self.measurement_gate()
         if build is None:
             self.branch_tip_gate(last=True)
             return True, None
@@ -1658,6 +1747,7 @@ class Merge:
         judged_head = self.gate.check_sha
         ceiling = self.ceiling()
         drift = self.drift()
+        self.measured_renames = drift.renamed
         # The would-be merge commit's build, where the repository asks for one (mergebuild.py,
         # ludics-lite#611): after the drift read it is decided on, before the merge call.
         # Under --override it may go over a failure the base alone shares (mergebuild.py's THE

@@ -25,7 +25,7 @@ from dataclasses import dataclass
 
 from ludics import cli
 from ludics.fleetworker.config import REGISTRY_PIN, Config, anchor_name, in_roster, registry_pin
-from ludics.fleetworker.farside import HELPERS
+from ludics.fleetworker.farside import FLEET_PYTHON, HELPERS
 
 SSH_OPTS = [
     "-o", "BatchMode=yes",
@@ -264,6 +264,26 @@ def shipped_python(find_python: str, source: str, tag: str, payload: str) -> str
         + source
         + f"\n{tag}\n"
     )
+
+
+# The far side's interpreter for the execution registry: the first that reports >= 3.12, in
+# scripts/py's order (farside.FLEET_PYTHON, which the preflight's probe of a box shares). Here, not
+# in execution.py, so a reader that must not import registry.py (its fcntl: pr-review.sh merge's
+# MEASUREMENT INPUTS on Git Bash) composes the same far side.
+FIND_PYTHON = (
+    FLEET_PYTHON
+    + 'py=$(fleet_python) || { echo "EXECUTION REFUSED: no Python >= 3.12 on $BOX to run the execution registry'
+    + " (scripts/py's probe; install one, or name it in LUDICS_PY_CANDIDATES)\" >&2; exit 1; }\n"
+)
+
+# The execution registry's program, read as text and shipped to the anchor (never imported here).
+REGISTRY_PY = os.path.join(os.path.dirname(os.path.abspath(__file__)), "registry.py")
+
+
+def registry_command(source: str, payload: str) -> str:
+    """The far side's last lines: the registry's source as the program, its argv after it, and the
+    payload on its fd 3 (``shipped_python``; the argv's payload word is PAYLOAD_ON_FD)."""
+    return shipped_python(FIND_PYTHON, source, "FLEET_EXECUTION_PY", payload)
 
 
 # THE CARRIED BG-RUN.SH. A far side that reads a bg-run directory runs the coordinator's own
