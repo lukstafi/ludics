@@ -15,8 +15,8 @@ Argv: <state root> <action> <coordinator> <lease token> <json payload> <FLEET_BO
       [<FLEET_BOX_CORRECTNESS_SLOTS> [<endpoint map> [<anchor> <lab host> [--assignment-status]]]]
 
 `--assignment-status` (ASSIGN_STATUS_ARG, the eleventh word) comes only from assign's internal
-`run` and `window` calls: an AssignmentInput refusal then exits ASSIGN_ACTION_REQUIRED (5), not 1
-(`outcome`). test-fleet-worker.sh's `execution assign` section drives it end to end (its
+`run` and `window` calls: an AssignmentInput refusal then exits ASSIGN_ACTION_REQUIRED (5), not 1,
+and THE CAPACITY REFUSAL exits ASSIGN_CAPACITY (7), not 1 (`outcome`). test-fleet-worker.sh's `execution assign` section drives it end to end (its
 `as-unreservable` fixture).
 
 The payload (ludics-lite#636): the word `-` says it is on file descriptor 3, where fleet-worker puts
@@ -430,6 +430,32 @@ suspends a reservation as it does any standing record. The boundary: the registr
 shape, its box and its one-per-box rule; that the holder is a loop, and which batch may take the
 slot, are `wave loop`'s and `execution slot`'s.
 
+THE CAPACITY REFUSAL (ludics#1694). Three of `check_capacity`'s refusals say only that the box cannot
+take one more non-standing correctness run now: its correctness slots are taken (`correctness slots
+N/M on <box> taken`, the reserved-slot form included) or a measurement holds it (`a measurement
+holds <box> exclusively`). They raise `CapacityRefusal`, their text unchanged; every other caller
+still reads exit 1 and the same `EXECUTION REFUSED:` line, and under `--assignment-status` alone
+the exit is ASSIGN_CAPACITY (7), which is how `execution assign` tells a request it may place on
+another box (assign.py, THE PLACEMENT) from every other refusal, without reading the text. A
+measurement's own refusal (`measurement needs <box> to itself`) and a window's are not among them:
+a measurement's box is part of its result.
+
+THE PLACED REQUEST (ludics#1694). A correctness run `execution assign` placed on another box than the
+worker named is a new request id (`<original>.on-<box>`) whose `reserve` or `run` payload carries
+`"placed_for": "<original id>"` BESIDE the request (as THE CHECKOUT is, and for its reason); the
+record keeps it as a top-level `placed_for`, fixed for the record's life (a retry carries the same
+value or is refused). Its shape: a request id other than the record's own, beside a non-standing
+correctness request. A record's logical identity is its `placed_for`, or else its own id
+(casefolded), and the one rule, checked under the snapshot lock for every NEW reservation: no other
+record, in any state, concluded included, has the same logical identity or is named by it (a placed
+record's own id is no request id another may answer), else refused as AssignmentInput naming the
+record. A new placed run's checkout, besides, is no outstanding record's on its box (two placements
+racing for one worktree: the second is refused, not left to the leg's worktree lock). So one worker request is dispatched once, on one
+box: a placed run is refused while the original id has a record, the original id is refused while
+a placed run answers it, and two placements of one request on two boxes refuse each other, however
+the callers raced. The boundary: the registry checks the shape and the uniqueness; which box was
+chosen, and why, are assign's.
+
 THE PENDING WINDOW (ludics#1187). A new window whose box holds outstanding non-standing correctness
 records (a loop run, a worker's leg) cannot open, and once a loop runs back to back it would never
 find the gap between its runs. (A window behind another measurement is refused as before: one
@@ -534,7 +560,13 @@ def refuse(message: str) -> NoReturn:
     raise ValueError(message)
 
 
+class CapacityRefusal(ValueError):
+    """THE CAPACITY REFUSAL: a correctness request refused only because its box has no free correctness
+    slot now, or a measurement holds the box; the same request may fit another box."""
+
+
 ASSIGN_ACTION_REQUIRED = 5
+ASSIGN_CAPACITY = 7
 ASSIGN_STATUS_ARG = "--assignment-status"
 
 
@@ -837,6 +869,40 @@ def reserved_by_ok(value: Any, tip_run: bool | None) -> str:
     return value
 
 
+def placed_for_ok(value: Any, action: str, request: Record) -> str:
+    """THE PLACED REQUEST's ``placed_for`` (see the header), by its shape: another request id, beside a
+    non-standing correctness request, on ``reserve`` or ``run``."""
+    if not (isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", value)):
+        refuse("placed_for must be the request id the worker wrote")
+    if value.casefold() == request["request_id"].casefold():
+        refuse("placed_for names the request a placed run was moved from, so it is another request id")
+    if action not in ("reserve", "run"):
+        refuse("placed_for marks a placed correctness run, made by execution reserve or run only")
+    if request["kind"] != "correctness" or request.get("standing"):
+        refuse("only a non-standing correctness reservation can be a placed run (a measurement's box is its result)")
+    return value
+
+
+def logical_identity(record: Record) -> str:
+    """THE PLACED REQUEST: the request a record answers, its ``placed_for`` or else its own id, casefolded."""
+    return str(record.get("placed_for") or record["request_id"]).casefold()
+
+
+def check_placed_unique(identity: str, placed_for: str | None, records: dict[str, Record], host: str,
+                        checkout: str | None) -> None:
+    """THE PLACED REQUEST's rules for a NEW record: it answers a request no other record answers or is
+    named by, and a placed run's checkout is no other outstanding record's on its box."""
+    wanted = (placed_for or identity).casefold()
+    for other in records.values():
+        if other["request_id"] != identity and wanted in (logical_identity(other), other["request_id"].casefold()):
+            raise AssignmentInput(f"{other['request_id']} already answers or names request {placed_for or identity}"
+                                  f" (state {other['state']}); one request is dispatched once, on one box")
+        if (placed_for is not None and checkout is not None and other["state"] != "concluded"
+                and other["request"]["execution_host"] == host and other.get("checkout") == checkout):
+            raise AssignmentInput(f"{other['request_id']} holds the checkout {checkout} on {host}; a placed run takes a"
+                                  " worktree no outstanding record holds")
+
+
 def check_slot_reservation(request: Record, records: dict[str, Record], slots_spec: str,
                            canonical_hosts: set[str]) -> None:
     """A NEW slot reservation's box (see the header): at least two slots, and none reserved there yet."""
@@ -1005,6 +1071,11 @@ def validate_record(data: Any, path: Path) -> Record:
                 owner_branch_ok(record["owner_branch"], stored)
         except ValueError:
             refuse(f"invalid measurement inputs: {path}")
+    if "placed_for" in record:
+        try:
+            placed_for_ok(record["placed_for"], "run", record["request"])
+        except ValueError:
+            refuse(f"invalid placed_for: {path}")
     if "released_at" in record and waiter_time(record["released_at"]) is None:
         refuse(f"invalid released_at: {path}")
     if "tip_run" in record and record["tip_run"] is not True:
@@ -1279,7 +1350,7 @@ def check_capacity(data: Record, records: dict[str, Record], canonical_hosts: se
         windows = [r["request_id"] for r in measuring if r.get("window")]
         if windows and data.get("standing"):
             return windows[0]
-        refuse(f"box owned by {owners} (a measurement holds {host} exclusively){facts}")
+        raise CapacityRefusal(f"box owned by {owners} (a measurement holds {host} exclusively){facts}")
     # Standing iteration records hold nothing at run time, so they neither fill a slot nor can
     # be refused for want of one; they remain outstanding for measurement exclusivity above.
     if data.get("standing"):
@@ -1294,11 +1365,11 @@ def check_capacity(data: Record, records: dict[str, Record], canonical_hosts: se
         mine = reserved["request_id"].lower()
         counted = [r for r in counted if str(r.get("reserved_by", "")).lower() != mine]
         if len(counted) >= cap - 1:
-            refuse(f"correctness slots {len(counted)}/{cap - 1} on {host} taken; one more is reserved for the"
-                   f" integration loop by {reserved['request_id']}{slot_holders(outstanding, counted, reserved)}")
+            raise CapacityRefusal(f"correctness slots {len(counted)}/{cap - 1} on {host} taken; one more is reserved for"
+                                  f" the integration loop by {reserved['request_id']}{slot_holders(outstanding, counted, reserved)}")
         return None
     if len(counted) >= cap:
-        refuse(f"correctness slots {len(counted)}/{cap} on {host} taken{slot_holders(outstanding, counted, None)}")
+        raise CapacityRefusal(f"correctness slots {len(counted)}/{cap} on {host} taken{slot_holders(outstanding, counted, None)}")
     return None
 
 
@@ -1863,9 +1934,11 @@ def main(argv: list[str]) -> None:
         # THE MEASUREMENT'S INPUTS and their owner ride beside the request too (see the header).
         inputs: list[str] | None = data.get("inputs")
         owner_branch: str | None = data.get("owner_branch")
+        # THE PLACED REQUEST's original id rides beside the request too (see the header).
+        placed_for: str | None = data.get("placed_for")
         request = {k: v for k, v in data.items()
                    if k not in {"checkout", "triage_boxes", "triage_halt", "tip_run", "slot_reservation", "reserved_by",
-                                "inputs", "owner_branch"}}
+                                "inputs", "owner_branch", "placed_for"}}
         # THE APPOINTED TRIAGE (see the header): resolved before any check reads the request.
         appointed_away = False
         if "triage_halt" in data:
@@ -1913,6 +1986,11 @@ def main(argv: list[str]) -> None:
             inputs = inputs_ok(inputs, request)
         if "owner_branch" in data:
             owner_branch = owner_branch_ok(owner_branch, inputs)
+        if "placed_for" in data:
+            try:
+                placed_for = placed_for_ok(placed_for, action, request)
+            except ValueError as exc:
+                raise AssignmentInput(str(exc)) from exc
         if "triage_boxes" in data and not appointed_away:
             triage_boxes = triage_boxes_ok(triage_boxes, request)
             for box in triage_boxes:
@@ -1942,6 +2020,9 @@ def main(argv: list[str]) -> None:
                 if record.get(key) != value:
                     raise AssignmentInput(f"request_id already names another {key} ({json.dumps(record.get(key))});"
                                           f" a measurement's {key} is fixed when it is taken")
+            if record.get("placed_for") != placed_for:
+                raise AssignmentInput(f"request_id already names a different placed_for ({json.dumps(record.get('placed_for'))});"
+                                      f" a placed run's original request is fixed when it is taken")
             if action == "reserve":
                 sync_directory(directory.parent)
                 sync_directory(directory)
@@ -1979,6 +2060,8 @@ def main(argv: list[str]) -> None:
                 check_issue(request)
             except ValueError as exc:
                 raise AssignmentInput(str(exc)) from exc
+            # THE PLACED REQUEST (see the header): one request is dispatched once, on one box.
+            check_placed_unique(identity, placed_for, records, request["execution_host"], checkout)
             if request.get("integration") and (facts := lease_facts()) is not None:
                 held = cast(list[str], facts[cast(str, my_lease())])[2:]
                 if request["repository"].lower() not in held:
@@ -2045,9 +2128,12 @@ def main(argv: list[str]) -> None:
                 record["inputs"] = inputs
             if owner_branch is not None:
                 record["owner_branch"] = owner_branch
+            if placed_for is not None:
+                record["placed_for"] = placed_for
             beside = {k: v for k, v in (("checkout", checkout), ("triage_boxes", triage_boxes), ("tip_run", tip_run),
                                         ("slot_reservation", slot_reservation), ("reserved_by", reserved_by),
-                                        ("inputs", inputs), ("owner_branch", owner_branch)) if v is not None}
+                                        ("inputs", inputs), ("owner_branch", owner_branch), ("placed_for", placed_for))
+                      if v is not None}
             events.append(("reserve", {**request, **beside}))
         if dispatch:
             under_halt = check_halt_dispatch(record, halt_identity, halt_text)
@@ -2320,6 +2406,8 @@ def outcome(argv: list[str]) -> int:
         print(f"EXECUTION REFUSED: {exc}", file=sys.stderr)
         if isinstance(exc, AssignmentInput) and argv[11:] == [ASSIGN_STATUS_ARG]:
             return ASSIGN_ACTION_REQUIRED
+        if isinstance(exc, CapacityRefusal) and argv[11:] == [ASSIGN_STATUS_ARG]:
+            return ASSIGN_CAPACITY
         return 1
     return 0
 

@@ -6,7 +6,7 @@ a window the registry had REFUSED, since nothing tied the message to the step's 
 those steps, in that order, with the message printed only for a request whose step exited 0:
 
     execution assign <base.json> <requests file|-> [--request <id>]... [--no-gap] [--deadline <s>]
-                     [--wake] [--message <file>] [--unstick <box> <name>] [--status <file>]
+                     [--wake] [--wave <wave.json>] [--message <file>] [--unstick <box> <name>] [--status <file>]
 
 It composes the existing ``execution run`` and ``execution window`` calls, each a fleet-worker.sh
 of this checkout invoked as the coordinator invokes it, so every check they make (the lease, the
@@ -48,7 +48,9 @@ the registry is asked, so a malformed request reserves nothing, and neither do i
   ``runner`` (a string, or an array of strings, the box-relative runner command of a leg).
   Optional: ``checkout`` (absolute; kept beside the request as the record's, THE CHECKOUT),
   ``inputs`` on a measurement only (``registry.inputs_problem``'s list of path patterns, kept beside
-  the request: registry.py's THE MEASUREMENT'S INPUTS), ``log`` (a string, ``-`` when absent), and, with ``runner``,
+  the request: registry.py's THE MEASUREMENT'S INPUTS), ``log`` (a string, ``-`` when absent), ``needs`` (THE PLACEMENT, below: one plain word, on a
+  correctness ``runner`` block only; with it ``execution_host`` may be left out, and then ``clone``
+  and ``checkout`` must be too), and, with ``runner``,
   ``clone`` (the leg's ``--checkout``) and ``leg_options`` (see THE RUNNER). An unterminated block, a block in a block,
   no block, two blocks with one ``request_id``, and a ``--request`` naming no block are refused.
 - THE RUNNER (quirk 9): a block with ``runner`` is assigned as the leg form, ``<this fleet-worker.sh>
@@ -192,6 +194,41 @@ transport (a local bash, or ssh), under WAKE_LAB_ANCHOR=<the anchor's fleet name
 coordinator's FLEET_LOCAL_BOX; a coordinator with none refuses, nothing sent). Wave drive spawns it
 under ``bg-run.sh`` and reads its exit on a later tick; ``--wake`` runs it in the foreground.
 
+THE PLACEMENT (ludics#1694). A worker's owed correctness run used to name one box, and a full box
+held it for the driver's six retries while other boxes sat idle. A correctness ``runner`` block
+that names a need (``"needs": "<run class>"``) is placed instead, inside this one call, so a move is
+never a partial turn: with ``--wave <wave.json>``, which must be the base's wave and repository,
+assign reads THE PLACEMENT's facts (placement.py: the wave's ``places``, each eligible box's needs and
+clone, and the project's ``.github/fleet-placement`` order at ``origin/<MAIN>``) and asks ``run`` box
+by box, in order: the block's own ``execution_host`` first when it names one (today's meaning: its
+probe, hold and wake as above), then every other box the wave places the need on (within the
+base's ``triage_boxes`` when it has them), ranked by the project's order and then the roster. It
+moves on only when ``run`` exits ASSIGN_CAPACITY (7, registry.py's THE CAPACITY REFUSAL: no free
+correctness slot there now, or a measurement holds the box), which a refused ``run`` writes
+nothing for; any other outcome is the block's, as for any block. Every box full is ``ASSIGN
+REFUSED`` (exit 1, the driver's retry). An alternate is probed when it is reached, once per call,
+and asked only when it answers (or is this box): one that does not is skipped with an ``ASSIGN
+NOTE``, never woken, never in THE STATUS's ``asleep`` and never a hold. On another box than its own
+the block is asked as ``<id>.on-<box>`` with ``placed_for: <id>`` beside the request (registry.py,
+THE PLACED REQUEST, which refuses a second record answering one request, in any state, however the
+callers raced), the box's clone from the wave, and the worktree ``<clone>-placed/<worker>-<k>``
+(``k`` the lowest no unconcluded record and no other placement of this call holds there: beside
+``<clone>-worktrees/``, never in it, so never a worker's or a leg's own). Its assignment says
+``placed: <box> (request <id>; <why>)``, and ``ASSIGN PLACED`` and ``ASSIGN ASSIGNED`` name the
+box; the board placement is the placed box's. A replay looks first, before any probe, for the
+record placed for each request id, whatever its state and its box: past ``reserved`` it is
+``ALREADY`` (its board placement repaired), still ``reserved`` it is dispatched where it was placed,
+and one whose wave, worker, kind, revision or purpose differ from the request's is action required
+(exit 5), as is a request whose own id names a record placed for another. Never placed: a
+measurement (``needs`` on one is refused: its box is part of its result), a ``command`` block, a
+block with no ``needs``. A block that names no box and cannot be placed (no ``--wave``, an order
+that cannot be read, no eligible box on the roster) is action required before anything is asked
+or woken, the whole call held; a block that names its box is then not moved (an ``ASSIGN NOTE``
+says why). The boundary: placement reads the wave file, the order's blob, the listing, each box's
+probe word and each step's exit status, never a refusal's text; that the leg can fetch the commit
+and prepare the worktree on the box is the leg's own check, and a probe says only that the box
+answers this one.
+
 THE BOARD / RECOVERY BOUNDARY. For a selected block with an explicit checkout, a successful
 run/window, or ASSIGN ALREADY from the registry, unions the pair (execution_host, checkout) into
 the unique row whose worker matches the base, as one of its structured placements (boardstore's THE
@@ -251,7 +288,8 @@ renamed over it); one that cannot be written is a ``ASSIGN STATUS NOTE`` line, a
 unchanged.
 
 Exit: 0 every selected request ASSIGNED or ALREADY (and the unstick, if asked, landed); 1 one or
-more REFUSED, ASLEEP or BOARD NOTE failures that can be retried, none UNKNOWN; 2 usage, nothing asked;
+more REFUSED, ASLEEP or BOARD NOTE failures that can be retried (a block no box took among them),
+none UNKNOWN; 2 usage, nothing asked;
 4 one or more UNKNOWN, a registry that could not be read first, or an unstick that did not land;
 5 one or more refusals need action before retry and none are UNKNOWN; ``LEASE_LOST_STATUS`` (6) a
 step, a placement write or the unstick found the lease not this coordinator's, which wins over every
@@ -273,25 +311,26 @@ from dataclasses import dataclass, field
 from typing import Any, TextIO, assert_never, cast
 
 from ludics import cli, proc
-from ludics.fleetworker import execution, leg
+from ludics.fleetworker import execution, leg, placement
 from ludics.fleetworker.board import record_placement
 from ludics.fleetworker.config import Config, in_roster
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.lease import LEASE_LOST_STATUS, anchor_gate
-from ludics.fleetworker.registry import ASSIGN_ACTION_REQUIRED, check_one_entry_per_box, inputs_problem, ref_name_ok
+from ludics.fleetworker.registry import ASSIGN_ACTION_REQUIRED, ASSIGN_CAPACITY, check_one_entry_per_box, inputs_problem, ref_name_ok
 from ludics.fleetworker.tally import said_lines
+from ludics.fleetworker.wave import load_wave
 from ludics.fleetworker.transport import (BoxRefused, Done, Unforwardable, err, far_argv, fleet_box_of, is_local, prelude,
                                           run_on)
 
 USAGE = ("execution assign <base.json> <requests file|-> [--request <id>]... [--no-gap] [--deadline <seconds>]"
-         " [--wake] [--message <file>] [--unstick <box> <name>] [--status <file>]")
+         " [--wake] [--wave <wave.json>] [--message <file>] [--unstick <box> <name>] [--status <file>]")
 BASE_REQUIRED = ("wave", "worker", "transport", "agent_host", "repository")
 BASE_TRIAGE = ("triage_reason", "triage_boxes", "triage_halt")  # THE TRIAGE BASE (the header)
 BASE_BESIDE = ("triage_boxes", "triage_halt")  # beside the request, as THE CHECKOUT is (registry.py)
 BASE_OWNER = ("branch",)  # THE MEASUREMENT'S OWNER (the header): beside a measurement's inputs, never in a request
 BASE_FIELDS = frozenset((*BASE_REQUIRED, "issue", "purpose", *BASE_TRIAGE, *BASE_OWNER))
 BLOCK_REQUIRED = ("request_id", "execution_host", "kind", "requested_revision", "purpose")
-BLOCK_FIELDS = frozenset((*BLOCK_REQUIRED, "checkout", "command", "runner", "clone", "leg_options", "log", "inputs"))
+BLOCK_FIELDS = frozenset((*BLOCK_REQUIRED, "checkout", "command", "runner", "clone", "leg_options", "log", "inputs", "needs"))
 OPEN, CLOSE = "EXECUTION_REQUEST", "END_EXECUTION_REQUEST"
 OBJECT_ID = re.compile(r"[0-9a-f]{40}")
 HEAD_OF = "head-of:"
@@ -342,6 +381,7 @@ class AssignArgs:
     unstick: tuple[str, str] | None = None
     status: str = ""
     wake: bool = False
+    wave: str = ""
 
 
 def parse(args: list[str]) -> AssignArgs:
@@ -349,12 +389,12 @@ def parse(args: list[str]) -> AssignArgs:
     positional: list[str] = []
     only: list[str] = []
     no_gap = wake = False
-    deadline = message = status = ""
+    deadline = message = status = wave = ""
     unstick: tuple[str, str] | None = None
     i = 0
     while i < len(args):
         arg = args[i]
-        if arg in ("--request", "--deadline", "--message", "--status"):
+        if arg in ("--request", "--deadline", "--message", "--status", "--wave"):
             if i + 1 >= len(args) or not args[i + 1]:
                 die(f"execution assign: expected a value for {arg} ({USAGE})")
             value = args[i + 1]
@@ -366,6 +406,8 @@ def parse(args: list[str]) -> AssignArgs:
                 deadline = value
             elif arg == "--status":
                 status = value
+            elif arg == "--wave":
+                wave = value
             else:
                 message = value
             i += 2
@@ -391,7 +433,10 @@ def parse(args: list[str]) -> AssignArgs:
         die("execution assign: --unstick sends the --message file; name one, where the text is kept for a resend")
     if status and os.path.realpath(status) in {os.path.realpath(p) for p in (message, *positional) if p and p != "-"}:
         die("execution assign: --status names a file of its own, never the --message file, the base or the requests")
-    return AssignArgs(positional[0], positional[1], list(dict.fromkeys(only)), no_gap, deadline, message, unstick, status, wake)
+    if wave and os.path.realpath(wave) in {os.path.realpath(p) for p in (message, status) if p}:
+        die("execution assign: --wave is read, never written: name another --message or --status file")
+    return AssignArgs(positional[0], positional[1], list(dict.fromkeys(only)), no_gap, deadline, message, unstick, status, wake,
+                      wave)
 
 
 def read_text(path: str, what: str) -> str:
@@ -574,7 +619,19 @@ def block_problem(block: Any) -> str | None:
     unknown = sorted(set(fields) - BLOCK_FIELDS)
     if unknown:
         return f"names {', '.join(unknown)}; a request block takes only {', '.join(sorted(BLOCK_FIELDS))}"
+    if "needs" in fields:
+        # THE PLACEMENT (the header): a need moves a correctness runner, and leaves a box-less one to it.
+        if not (isinstance(fields["needs"], str) and placement.NEED.fullmatch(fields["needs"])):
+            return f"needs must be one need name, a plain word ({placement.NEED.pattern})"
+        if fields.get("kind") != "correctness":
+            return "needs is for a correctness request: a measurement's box is part of its result, so it names its box"
+        if "runner" not in fields:
+            return "needs places a runner (the leg form, which assign composes for the box it chooses); a command is sent as written"
+        if "execution_host" not in fields and ("clone" in fields or "checkout" in fields):
+            return "a request that names no execution_host leaves clone and checkout to the placement"
     for key in BLOCK_REQUIRED:
+        if key == "execution_host" and "needs" in fields and key not in fields:
+            continue
         if not (isinstance(fields.get(key), str) and fields[key].strip()):
             return f"must give {key}, a nonempty string"
     if fields["kind"] not in ("correctness", "measurement"):
@@ -604,7 +661,7 @@ def block_problem(block: Any) -> str | None:
             or (words and all(isinstance(word, str) and word for word in words))):
         return "runner must be a nonempty string or a nonempty array of nonempty strings"
     for key, flag in (("clone", "--checkout"), ("checkout", "--worktree")):
-        if not is_absolute(fields.get(key)):
+        if "execution_host" in fields and not is_absolute(fields.get(key)):
             return f"a runner needs {key}, absolute on the execution host: the leg's {flag}"
     revision = fields["requested_revision"]
     if not (OBJECT_ID.fullmatch(revision) or revision.startswith(HEAD_OF)):
@@ -648,6 +705,8 @@ def payload_of(base: dict[str, Any], block: dict[str, Any]) -> dict[str, Any]:
     if "checkout" in block:
         payload["checkout"] = block["checkout"]
     payload.update(measured_inputs(base, block))
+    if "placed_for" in block:
+        payload["placed_for"] = block["placed_for"]  # registry.py, THE PLACED REQUEST
     return payload
 
 
@@ -672,7 +731,7 @@ def assigned_revision(stdout: str, block: dict[str, Any]) -> str | None:
     return resolved if isinstance(resolved, str) and OBJECT_ID.fullmatch(resolved) else None
 
 
-def assignment_text(block: dict[str, Any], command: str, revision: str) -> str:
+def assignment_text(block: dict[str, Any], command: str, revision: str, placed: str = "") -> str:
     if "runner" in block:
         form = "run it as: the command above already uses execution leg, which chooses slot or hold from the record's kind"
     else:
@@ -691,6 +750,7 @@ def assignment_text(block: dict[str, Any], command: str, revision: str) -> str:
         f"revision: {revision}",
         f"checkout: {block.get('checkout', '-')}",
         f"log: {block.get('log', '-')}",
+        *([f"placed: {placed}"] if placed else []),
     ))
 
 
@@ -968,6 +1028,54 @@ def write_status(path: str, rc: int, status: Status) -> None:
                 pass
 
 
+@dataclass(frozen=True)
+class Facts:
+    """THE PLACEMENT's facts for one call: each eligible box's needs and clone (the wave's ``places``), the
+    project's order (read only when a block names a need), and the triage's boxes, when the base has them."""
+    needs: dict[str, tuple[str, ...]]
+    clones: dict[str, str]
+    order: placement.Order
+    within: list[str] | None
+
+
+def load_facts(path: str, base: dict[str, Any], ordered: bool) -> Facts:
+    """The ``--wave`` file, which must be the base's wave and repository (a usage death otherwise)."""
+    wave = load_wave(path, "assign --wave")
+    for key, value in (("wave", wave.wave), ("repository", wave.repository)):
+        if base[key] != value:
+            die(f"execution assign: --wave {execution.shown(path)} is {key} {value}, but the base's is {base[key]}")
+    if not placement.NEED.fullmatch(base["worker"]):
+        die(f"execution assign: --wave places runs in worktrees named by the worker, and the base's worker"
+            f" {execution.shown(base['worker'])} is no plain word")
+    order = placement.project_order(wave.checkout, wave.vars.get("MAIN", "")) if ordered else placement.Order()
+    within = cast(list[str], base["triage_boxes"]) if "triage_boxes" in base else None
+    return Facts({box: place.needs for box, place in wave.places.items()},
+                 {box: place.checkout for box, place in wave.places.items()}, order, within)
+
+
+def answering(records: list[dict[str, Any]], request_id: str) -> dict[str, Any] | None:
+    """THE PLACED REQUEST's lookup: the record placed for ``request_id`` (its ``placed_for``), whatever its
+    state and its box, the roster's present entries or not."""
+    want = request_id.casefold()
+    return next((r for r in records if isinstance(r.get("placed_for"), str) and r["placed_for"].casefold() == want), None)
+
+
+def placed_problem(record: dict[str, Any], block: dict[str, Any], base: dict[str, Any]) -> str:
+    """Why the record placed for ``block`` is not this request's (its owner or its request differ), or ''."""
+    for key, want in (("wave", base["wave"]), ("worker", base["worker"]), ("kind", block["kind"]),
+                      ("requested_revision", block["requested_revision"]), ("purpose", block["purpose"])):
+        if execution.field(record, "request", key) != want:
+            return (f"{execution.jq_text(record.get('request_id'))} is placed for it, but its {key} differs from this"
+                    " request's; reconcile it before assigning again")
+    return ""
+
+
+def moved(block: dict[str, Any], box: str, clone: str, checkout: str, request_id: str) -> dict[str, Any]:
+    """The block as placed on ``box``: its id, host, clone and worktree there, and the id it answers."""
+    return {**block, "request_id": request_id, "execution_host": box, "clone": clone, "checkout": checkout,
+            "placed_for": block["request_id"]}
+
+
 def cmd_assign(cfg: Config, args: list[str], *, call: Step = step, resend: Unstick = unstick, reach: Probe | None = None,
                rouse: Wake | None = None) -> int:
     ask = reach or probe  # read at call time, so a test patches the module's probe
@@ -1020,6 +1128,8 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step = step, resend: Unsti
         die(f"execution assign: --request {', '.join(missing)} names no block; nothing assigned")
     selected = [block for block in blocks if not parsed.only or block["request_id"] in parsed.only]
     base_fields = cast(dict[str, Any], base)
+    # THE PLACEMENT's facts: the wave's places and, when a block names a need, the project's order.
+    facts: Facts | None = load_facts(parsed.wave, base_fields, any("needs" in block for block in selected)) if parsed.wave else None
 
     def admission() -> tuple[list[dict[str, Any]] | None, dict[str, tuple[str, str]]]:
         """The registry read, then THE PROBE: each roster host a block to be asked names, once; ``status.asleep``
@@ -1035,6 +1145,8 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step = step, resend: Unsti
             err(f"ASSIGN UNKNOWN: the registry on {cfg.anchor} could not be read; nothing asked")
             return None, reached
         for block in selected:
+            if "execution_host" not in block or answering(records, block["request_id"]) is not None:
+                continue  # THE PLACEMENT probes its boxes as it reaches them
             box, record = block["execution_host"], execution.record_of(records, block["request_id"])
             asked = record is None or record.get("state") == "reserved"
             if asked and not is_local(cfg, box) and in_roster(cfg, box) and box not in reached:
@@ -1048,6 +1160,26 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step = step, resend: Unsti
     records, reached = admission()
     if records is None:
         return finish(4)
+    # THE PLACEMENT, before anything is asked or woken: a request that names no box and cannot be placed
+    # (no --wave, an unreadable order, no eligible box) is action required, and holds the whole call.
+    unplaced: list[str] = []
+    for block in selected:
+        if "execution_host" in block or answering(records, block["request_id"]) is not None:
+            continue
+        need, shown_id = block["needs"], execution.shown(block["request_id"])
+        why = ("a request that names no box is placed from its wave's facts: assign it with --wave <wave.json>"
+               if facts is None else f"its need {need} cannot be ranked: {facts.order.problem}" if facts.order.problem
+               else "" if placement.candidates(need, facts.needs, facts.order, cfg.boxes.split(), within=facts.within)
+               else f"no box of the wave's places on the roster serves need {need}")
+        if why:
+            err(f"ASSIGN REFUSED {shown_id}: {why}; nothing asked")
+            unplaced.append(f"{shown_id}: {why}")
+    if unplaced:
+        return finish(ASSIGN_ACTION_REQUIRED, ACTION_REQUIRED_LINE + "; ".join(unplaced))
+    for block in selected:
+        if "needs" in block and "execution_host" in block and (facts is None or facts.order.problem):
+            err(f"ASSIGN NOTE {execution.shown(block['request_id'])}: it is not placed on another box if its own is full"
+                f" ({'no --wave' if facts is None else facts.order.problem})")
     # THE WAKE ON THE HAND PATH (--wake): each asleep host woken once, before any step (no lock held), then
     # admission once more when a wake exited 0. ``woke`` is each asleep host's outcome, for its ASLEEP line;
     # ``rose`` the hosts whose wake exited 0; ``unready`` those whose wake ran and did not end 0 or 3, held
@@ -1099,7 +1231,7 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step = step, resend: Unsti
                 elif word == "up" and box in unready:
                     reached[box] = ("unready", f"it answers ssh now, but {unready[box]}")
 
-    def placement(block: dict[str, Any], record: dict[str, Any] | None = None) -> bool:
+    def placement_write(block: dict[str, Any], record: dict[str, Any] | None = None) -> bool:
         if "checkout" not in block:
             return True
         if record is not None and (
@@ -1131,16 +1263,44 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step = step, resend: Unsti
         action_required: list[str] = []
         refusal_status = 0
         unknown = False
+        # THE PLACEMENT's facts, read once for the loop (none without --wave).
+        needs_of: dict[str, tuple[str, ...]] = facts.needs if facts is not None else {}
+        clones: dict[str, str] = facts.clones if facts is not None else {}
+        order: placement.Order = facts.order if facts is not None else placement.Order()
+        within: list[str] | None = facts.within if facts is not None else None
+        taken: dict[str, list[str]] = {}  # THE PLACEMENT: the worktrees this call placed a run in, per box
+        probed: dict[str, tuple[str, str]] = {}  # ... and its alternates' probes, never a hold
         for block in selected:
-            request_id, kind, box = block["request_id"], block["kind"], block["execution_host"]
+            request_id, kind = block["request_id"], block["kind"]
+            home: str | None = block.get("execution_host")
             shown_id = execution.shown(request_id) if request_id.isprintable() else ascii(request_id)
             if status.lease_lost:
                 # Every later call would be refused under the lease lock too: a lost lease ends the asking.
                 err(f"ASSIGN SKIPPED {shown_id}: the lease was lost ({status.lease_lost}); nothing asked")
                 continue
             record = execution.record_of(records, request_id)
+            if record is not None and isinstance(record.get("placed_for"), str):
+                why = (f"it names {execution.jq_text(record.get('request_id'))}, a run placed for request"
+                       f" {execution.jq_text(record['placed_for'])}: write the request under a new id")
+                err(f"ASSIGN REFUSED {shown_id}: {why}; nothing asked")
+                action_required.append(f"{shown_id}: {why}")
+                refusal_status = ASSIGN_ACTION_REQUIRED
+                continue
+            # THE PLACED REQUEST: a run an earlier call placed for this request answers it, wherever it is.
+            placed = answering(records, request_id)
+            if placed is not None:
+                problem = placed_problem(placed, block, base_fields)
+                if problem:
+                    err(f"ASSIGN REFUSED {shown_id}: {problem}; nothing asked")
+                    action_required.append(f"{shown_id}: {problem}")
+                    refusal_status = ASSIGN_ACTION_REQUIRED
+                    continue
+                there = str(execution.field(placed, "request", "execution_host"))
+                block = moved(block, there, clones.get(there, ""),
+                              execution.recorded_checkout(placed), str(placed["request_id"]))
+                record = placed
             if record is not None and record.get("state") != "reserved":
-                if not placement(block, record):
+                if not placement_write(block, record):
                     refusal_status = refusal_status or 1
                 stored = {key: record[key] for key in ("inputs", "owner_branch") if key in record}
                 if (asked := measured_inputs(base_fields, block)) != stored:
@@ -1151,22 +1311,23 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step = step, resend: Unsti
                         " taken, and only the record's are protected")
                     action_required.append(f"{shown_id}: the dispatched record's inputs are fixed; ask the worker which it measures")
                     refusal_status = ASSIGN_ACTION_REQUIRED  # no retry changes a fixed field
-                err(f"ASSIGN ALREADY {request_id}: the registry holds it {execution.jq_text(record.get('state'))};"
+                err(f"ASSIGN ALREADY {block['request_id']}: the registry holds it {execution.jq_text(record.get('state'))};"
                     " an earlier call dispatched it, so it is not asked or assigned again")
                 continue
-            answered, why = reached.get(box, ("up", ""))
-            if answered == "asleep":
-                how = woke.get(box, f"wake it (wake-lab.sh --wait {execution.shown(box)}; a box with no waking NIC"
-                                    " needs a person) and")
-                err(f"ASSIGN ASLEEP {shown_id} {execution.shown(box)}: it does not answer ssh from here ({why});"
-                    f" nothing asked: {how} assign again")
-                refusal_status = refusal_status or 1
-                continue
-            if answered == "unready":
-                err(f"ASSIGN NOT READY {shown_id} {execution.shown(box)}: {why}; nothing asked:"
-                    " check it (wake-lab.sh status) and assign again")
-                refusal_status = refusal_status or 1
-                continue
+            if placed is None and home is not None:
+                answered, why = reached.get(home, ("up", ""))
+                if answered == "asleep":
+                    how = woke.get(home, f"wake it (wake-lab.sh --wait {execution.shown(home)}; a box with no waking NIC"
+                                         " needs a person) and")
+                    err(f"ASSIGN ASLEEP {shown_id} {execution.shown(home)}: it does not answer ssh from here ({why});"
+                        f" nothing asked: {how} assign again")
+                    refusal_status = refusal_status or 1
+                    continue
+                if answered == "unready":
+                    err(f"ASSIGN NOT READY {shown_id} {execution.shown(home)}: {why}; nothing asked:"
+                        " check it (wake-lab.sh status) and assign again")
+                    refusal_status = refusal_status or 1
+                    continue
             holding = [b for b, (word, _) in reached.items() if word in ("asleep", "unready")]
             if holding:
                 which = "asleep or unready" if any(reached[b][0] == "unready" for b in holding) else "asleep"
@@ -1174,12 +1335,69 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step = step, resend: Unsti
                     " nothing asked: the same call assigns it once they answer")
                 refusal_status = refusal_status or 1
                 continue
-            if answered == "unprobed":
-                err(f"ASSIGN NOTE {shown_id}: {execution.shown(box)} was not probed ({why}); asked as before")
+            if placed is None and home is not None and reached.get(home, ("up", ""))[0] == "unprobed":
+                err(f"ASSIGN NOTE {shown_id}: {execution.shown(home)} was not probed ({reached[home][1]}); asked as before")
             verb = ["execution", "run"] if kind == "correctness" else [
                 "execution", "window", *(["--no-gap"] if parsed.no_gap else []),
-                *(["--deadline", parsed.deadline] if parsed.deadline else []), box]
-            answer = call(cfg, verb, payload_of(base_fields, block))
+                *(["--deadline", parsed.deadline] if parsed.deadline else []), block["execution_host"]]
+            # THE PLACEMENT: the boxes this block is asked on, in order -- its own (or the one an earlier call
+            # placed it on), then, for a need, every other eligible box, each asked only after a capacity refusal.
+            movable = placed is None and "needs" in block and facts is not None and not facts.order.problem
+            boxes = [home] if placed is None and home is not None else [block["execution_host"]] if placed is not None else []
+            if movable:
+                boxes += placement.candidates(block["needs"], needs_of, order, cfg.boxes.split(),
+                                              skip=[home] if home else [], within=within)
+            answer: StepResult | None = None
+            asked = block
+            full: list[str] = []
+            skipped: list[str] = []
+            stopped = False
+            for box in boxes:
+                if placed is None and box == home:
+                    asked = block
+                else:
+                    if placed is None:
+                        clone: str = clones.get(box, "")
+                        index = placement.worktree_index(records, box, clone, base_fields["worker"], taken.get(box, []))
+                        asked = moved(block, box, clone, placement.placed_worktree(clone, base_fields["worker"], index),
+                                      placement.placed_id(request_id, box))
+                    elif not block.get("clone"):
+                        why = (f"{block['request_id']} was placed on {execution.shown(box)} by an earlier call, and this"
+                               " call's --wave names no clone there to dispatch it from")
+                        err(f"ASSIGN REFUSED {shown_id}: {why}; nothing asked")
+                        action_required.append(f"{shown_id}: {why}")
+                        refusal_status = ASSIGN_ACTION_REQUIRED
+                        stopped = True
+                        break
+                    if not is_local(cfg, box):
+                        if box not in probed:
+                            probed[box] = reached.get(box) or ask(cfg, box)
+                        word, said = probed[box]
+                        if word != "up":
+                            err(f"ASSIGN NOTE {shown_id}: {execution.shown(box)} is skipped: it is no answering box here"
+                                f" ({word}{': ' + said if said else ''}), and an alternate is never woken")
+                            skipped.append(box)
+                            continue
+                answer = call(cfg, verb, payload_of(base_fields, asked))
+                if answer.rc == ASSIGN_CAPACITY and movable:
+                    err(f"ASSIGN FULL {shown_id} {execution.shown(box)}: no correctness slot is free there now, or a"
+                        " measurement holds it (above); asking the next box")
+                    full.append(box)
+                    answer = None
+                    continue
+                if answer.rc == ASSIGN_CAPACITY:
+                    # A block that is not placed reads the capacity refusal as every other caller does: exit 1.
+                    answer = StepResult(1, answer.out, answer.diagnostic)
+                break
+            tried = "; ".join(([f"full: {' '.join(map(execution.shown, full))}"] if full else [])
+                              + ([f"skipped: {' '.join(map(execution.shown, skipped))}"] if skipped else []))
+            if answer is None:
+                if not stopped:
+                    err(f"ASSIGN REFUSED {shown_id}: no box took it ({tried or 'no box to ask'}); nothing assigned:"
+                        " the same call asks again")
+                    refusal_status = refusal_status or 1
+                continue
+            box = asked["execution_host"]
             if answer.rc == 4 or answer.unreachable:
                 detail = answer.diagnostic or "above"
                 reconcile_on_io_error = True
@@ -1203,17 +1421,25 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step = step, resend: Unsti
                     refusal_status = refusal_status or 1
                 continue
             reconcile_on_io_error = True
-            if not placement(block):
+            if "placed_for" in asked:
+                taken.setdefault(box, []).append(asked["checkout"])
+            if not placement_write(asked):
                 refusal_status = refusal_status or 1
-            revision = assigned_revision(answer.out, block)
+            revision = assigned_revision(answer.out, asked)
             if revision is None:
-                err(f"ASSIGN UNKNOWN {request_id}: dispatched, but no resolved_revision could be read off its record (above);"
+                err(f"ASSIGN UNKNOWN {asked['request_id']}: dispatched, but no resolved_revision could be read off its record (above);"
                     " reconcile it, and assign its resolved_revision by hand")
                 unknown = True
                 continue
-            command = block["command"] if "command" in block else leg_command(fw, block, revision)
-            texts.append(assignment_text(block, command, revision))
-            err(f"ASSIGN ASSIGNED {request_id} {kind} {box} {revision}")
+            command = asked["command"] if "command" in asked else leg_command(fw, asked, revision)
+            where = ""
+            if "placed_for" in asked:
+                reason = ("an earlier call placed it there" if placed is not None
+                          else tried or f"the first box of need {block['needs']}'s order")
+                where = f"{box} (request {request_id}; {reason})"
+                err(f"ASSIGN PLACED {asked['request_id']} {box}: for request {request_id}; {reason}")
+            texts.append(assignment_text(asked, command, revision, where))
+            err(f"ASSIGN ASSIGNED {asked['request_id']} {kind} {box} {revision}")
         if texts:
             texts.append(f"Run only the {len(texts)} assignment{'s' if len(texts) > 1 else ''} above, and end your turn with"
                          " one EXECUTION_RESULT line for each.")

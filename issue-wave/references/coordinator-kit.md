@@ -135,6 +135,19 @@ removes the key: this repository's waves run the wave's own native Claude worker
 A standing preference for one project goes there; one wave's choice goes in that
 wave's file.
 
+## Owed runs placed by need
+
+A worker's long correctness run may name a need (a run class, such as `cc-full`) instead of a
+box. `execution assign --wave` places it on the first box with a free slot that the wave file's
+`places` allows for that need, ranked by the project's `.github/fleet-placement`
+(`need <name> <box>...` at `origin/<MAIN>`), then by the roster; a run that names its box moves only
+when that box is full (assign.py, THE PLACEMENT). A box's clone is the one `hosts`, `legs` or the
+agent host's `checkout` names; a box none of them names gives its own:
+
+```json
+"places": {"minix-amd-linux": {"needs": ["cc-full"]}, "macbook-pro": {"needs": ["cc-full"], "checkout": "/Users/lukstafi/ocannl-staging"}}
+```
+
 ## A mixed wave
 
 A wave file's `transport`, `kind` and `agent_host` describe its default worker. A wave that also
@@ -284,7 +297,7 @@ driver hands you as an attention line.
    [CLI form](executions.md#cli-reservation-handoff):
 
    ```
-   fleet-worker.sh execution assign <wave>/reserve/<task>-base.json <saved final message> --wake
+   fleet-worker.sh execution assign <wave>/reserve/<task>-base.json <saved final message> --wake --wave <wave>/wave.json
    ```
 
    A request wave drive hands over: its attention line names the file.

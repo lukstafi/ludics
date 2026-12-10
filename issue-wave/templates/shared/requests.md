@@ -86,6 +86,17 @@ merely containing `{file}` is not replaced. `--file` and the `{file}` word must 
 The copy lives outside the worktree and is removed when the leg ends. For a measurement with a
 deadline, append `"--deadline","<seconds>"` to the array. Wait for assignment before running it.
 
+### A correctness run placed by need
+
+Where the project part names a need (a run class such as `cc-full`) for a long correctness run,
+ask for the need rather than a box: give `"needs":"<need>"` with a `runner`, leave out
+`execution_host`, `clone` and `checkout`, and name the request `@@WAVE@@-@@T@@-<need>-<k>`.
+Assignment places it on the first box the wave allows for that need, in the project's order, that
+has a free slot. Giving `execution_host`, `clone` and `checkout` as well asks your box first; the
+run moves only when that box has no free slot. A measurement always names its box. A placed run is
+assigned under its own id, `<your id>.on-<box>`, with a `placed:` line naming the box: use that
+assigned id in `EXECUTION_RESULT` and `EXECUTION_REBIND`.
+
 You will be resumed with one of:
 
 - `EXECUTION_ASSIGNED <request_id>` with the exact command and revision: run only that, at that

@@ -98,7 +98,14 @@ missing, or a value of the wrong shape is a usage refusal (exit 2) before anythi
                     lives on a box that is not the agent host: the box's clone of the repository
                     (its worktree goes under ``<checkout>-worktrees/``) and the directory its
                     scratch goes under (``<scratch>/<wave>/<task>``), both absolute there
-  review            {kind, model[, effort][, label][, project_part][, timeout][, by_kind]}: default: none
+  places            {<box>: {needs[, checkout]}}: THE PLACEMENT's eligible  default: {}
+                    boxes (placement.py; ``execution assign --wave``): the needs (run classes,
+                    plain words, the project's names: ``cc-full``) the box may run for a request
+                    that names one, and its clone -- the one ``hosts``, ``legs`` or, for the agent
+                    host, ``checkout`` already names, which ``checkout`` here may only repeat; a
+                    box none of them names gives its own. A placed run's worktree goes under
+                    ``<clone>-placed/``
+  review          {kind, model[, effort][, label][, project_part][, timeout][, by_kind]}: default: none
                     the review checkpoint's reviewer (wavereview.py): ``kind`` the CLI that runs
                     it (``claude``, ``codex``, or ``gemini`` for Antigravity's ``agy``), ``model``
                     its model (an agy model's slug carries its effort: ``gemini-4-neon-high``),
@@ -299,6 +306,7 @@ import os
 import re
 import shlex
 import time
+import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Literal, cast
@@ -346,7 +354,7 @@ BUILTIN = frozenset({"WAVE", "T", "N", "ISSUE", "SOURCE", "REPO", "ISSUE_REPO", 
                      "LEGLINES", "LEG", "LEG_ID", "LEG_WT", "LEG_CHECKOUT"})
 TOP_REQUIRED = ("wave", "repository", "checkout", "worker_prefix", "agent_host", "transport", "kind", "standing_purpose")
 TOP_OPTIONAL = ("issue_repository", "vars", "legs", "loops", "project_part", "review", "planning", "profiles", "hosts", "split",
-                "cli_stall_seconds")
+                "cli_stall_seconds", "places")
 # The default ``cli_stall_seconds``: wavedrive.py's A STALL bound, an hour (ludics#1668). It covers a
 # 30-minute slot queue (``execution slot --wait 1800``) plus an ordinary batch of about 20 minutes, so
 # such a batch draws no line. A window wait before the queue (``--wait-window``), or an approved
@@ -365,6 +373,7 @@ PROFILE_REQUIRED, PROFILE_OPTIONAL = ("transport", "kind"), ("model", "effort", 
 PROFILE_TRANSPORTS = ("subagent", "cli")
 KINDS = ("claude", "codex", "gemini")
 HOST_REQUIRED = ("checkout", "scratch")
+PLACE_REQUIRED, PLACE_OPTIONAL = ("needs",), ("checkout",)
 REVIEW_REQUIRED, REVIEW_OPTIONAL = ("kind", "model"), ("effort", "label", "project_part", "timeout")
 REVIEW_TOP_KEYS = (*REVIEW_REQUIRED, *REVIEW_OPTIONAL, "by_kind")
 REVIEW_KINDS = ("claude", "gemini", "codex")
@@ -425,6 +434,13 @@ class Host:
     box: str
     checkout: str
     scratch: str
+
+
+@dataclass(frozen=True)
+class Place:
+    box: str
+    needs: tuple[str, ...]
+    checkout: str  # the box's clone: its own, or the one hosts, legs or the agent host's checkout names
 
 
 @dataclass(frozen=True)
@@ -501,6 +517,7 @@ class Wave:
     split: str = ""  # "" or ISSUE_NUMBER_SPLIT
     split_arms: dict[str, str] = field(default_factory=lambda: {})  # parity -> profile name; {} for the text form
     cli_stall: int = CLI_STALL  # ``cli_stall_seconds`` (wavedrive.py, A STALL)
+    places: dict[str, Place] = field(default_factory=lambda: {})  # THE PLACEMENT's eligible boxes (placement.py)
 
     def has_review(self) -> bool:
         return self.review is not None or bool(self.reviews_by_kind)
@@ -714,6 +731,42 @@ def parse_split(top: dict[str, Any], profiles: dict[str, Profile]) -> tuple[str,
     return by, arms
 
 
+def parse_places(value: Any, hosts: dict[str, Host], legs: dict[str, Leg], agent_host: str, checkout: str) -> dict[str, Place]:
+    """The wave file's ``places`` (THE PLACEMENT, placement.py): each box's needs, and its clone resolved
+    through the one rule -- the clone ``hosts``, ``legs`` or the agent host's ``checkout`` names, which a
+    ``checkout`` of its own may only repeat; a box none of them names must give its own."""
+    places: dict[str, Place] = {}
+    for box, entry in objects(value, "places").items():
+        what = f"places.{box}"
+        problem = keys_problem(entry, what, PLACE_REQUIRED, PLACE_OPTIONAL)
+        if problem:
+            raise ValueError(problem)
+        needs: Any = entry["needs"]
+        if not (isinstance(needs, list) and needs and all(isinstance(n, str) and WORD.fullmatch(n) for n in cast(list[Any], needs))):
+            raise ValueError(f"{what}.needs must be a non-empty list of need names ({WORD.pattern})")
+        named = cast(list[str], needs)
+        if len(set(named)) != len(named):
+            raise ValueError(f"{what}.needs names a need twice")
+        known = {where: clone for where, clone in (
+            (f"hosts.{box}.checkout", hosts[box].checkout if box in hosts else ""),
+            (f"legs.{box}.checkout", legs[box].checkout if box in legs else ""),
+            ("checkout (the agent host's)", checkout if box == agent_host else "")) if clone}
+        own = absolute(entry, "checkout", what) if "checkout" in entry else ""
+        clones: set[str] = set(known.values()) | ({own} if own else set[str]())
+        if len(clones) > 1:
+            said = "; ".join(f"{where} {json.dumps(clone)}" for where, clone in
+                             [*known.items(), *([(f"{what}.checkout", own)] if own else [])])
+            raise ValueError(f"{what}: the wave file names two clones for {box} ({said}): one box has one served clone")
+        if not clones:
+            raise ValueError(f"{what}.checkout is required: no hosts, legs or agent host entry names {box}'s clone")
+        clone = clones.pop()
+        if os.path.normpath(clone) != clone or clone.startswith("//") or unicodedata.normalize("NFC", clone) != clone:
+            # A placed worktree's path is the board's placement, which close-out reads in this one spelling.
+            raise ValueError(f"{what}: {box}'s clone {json.dumps(clone)} is not spelled canonically (no ., .. or //, NFC)")
+        places[box] = Place(box, tuple(named), clone)
+    return places
+
+
 def top_transport(value: str, what: str) -> str:
     # The wave's own transport is a worker's: a misspelt one would make every unprofiled task native.
     if value not in WORKER_TRANSPORTS:
@@ -823,14 +876,16 @@ def parse_wave(path: str, data: Any) -> Wave:
     review, reviews_by_kind = parse_review(top["review"]) if "review" in top else (None, {})
     planning = parse_planning(top["planning"]) if "planning" in top else None
     repository = text(top, "repository", w, REPOSITORY)
+    agent_host, checkout = text(top, "agent_host", w, WORD), absolute(top, "checkout", w)
+    places = parse_places(top.get("places", {}), hosts, legs, agent_host, checkout)
     return Wave(
         path=path,
         directory=os.path.dirname(path),
         wave=text(top, "wave", w, WORD),
         repository=repository,
-        checkout=absolute(top, "checkout", w),
+        checkout=checkout,
         worker_prefix=text(top, "worker_prefix", w, WORD),
-        agent_host=text(top, "agent_host", w, WORD),
+        agent_host=agent_host,
         transport=top_transport(text(top, "transport", w, WORD), w),
         kind=kind,
         standing_purpose=text(top, "standing_purpose", w),
@@ -847,6 +902,7 @@ def parse_wave(path: str, data: Any) -> Wave:
         split=split,
         split_arms=split_arms,
         cli_stall=stall_seconds(top),
+        places=places,
     )
 
 
