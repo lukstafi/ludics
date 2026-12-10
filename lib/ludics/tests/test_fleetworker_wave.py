@@ -2305,21 +2305,46 @@ class MixedWave(WaveDirCase):
             self.batch_rc = 4
             for said, want in ((None, "launch --batch exit 4 left no readable status of far/w1-44"),
                                ((4, "uncertain"), "t44 exit 4 (uncertain)"),
-                               ((0, "pre-start"), "t44 exit 0 (pre-start)")):
+                               ((0, "pre-start"), "WAVE LAUNCH UNKNOWN t44: its launch status pairs exit 0 with pre-start"),
+                               ((1, "started"), "WAVE LAUNCH UNKNOWN t44: its launch status pairs exit 1 with started"),
+                               ((1, "pre-start"), "t44 exit 1 (pre-start)")):
                 with self.subTest(said=said):
                     for task in ("t42", "t44"):
-                        manifest = self.manifest(task)
-                        manifest["done"] = [s for s in manifest["done"] if not s.startswith("launched ")]
-                        with open(os.path.join(self.wavedir, "prep", f"{task}.json"), "w") as f:
-                            json.dump(manifest, f)
+                        self.manifest_back(task)
                     self.batch_said = {"w1-44": said}
                     self.shim_calls.clear()
                     rc, out, _ = self.start("t42", "t44")
-                    self.assertEqual(rc, 4 if said != (0, "pre-start") else 0, out)
+                    self.assertEqual(rc, 1 if said == (1, "pre-start") else 4, out)
                     self.assertIn(want, out)
                     self.assertEqual(self.manifest("t42")["done"][-1], "launched far/w1-42", "the started task runs its steps")
                     self.assertEqual(self.manifest("t44")["done"][-1], "ready", "the other's manifest stays")
                     self.assertEqual([c[3] for c in self.shim_calls if c[:2] == ["board", "set"]], ["t42"])
+
+    def test_an_exit_2_after_a_launch_wrote_its_status_is_that_launchs_and_a_bare_one_is_usage(self) -> None:
+        with self.world():
+            self.prep_both()
+            # A far-side preparation's exit 2 is that launch's own (workers.start), and launch --batch
+            # may exit with it while the other launch started: the started task's steps still run.
+            self.batch_rc, self.batch_said = 2, {"w1-44": (2, "pre-start")}
+            rc, out, _ = self.start("t42", "t44")
+            self.assertEqual(rc, 2, out)
+            self.assertEqual([self.manifest(t)["done"][-1] for t in ("t42", "t44")], ["launched far/w1-42", "ready"])
+            self.assertIn("1 of 2 launched through one launch --batch; t42 exit 0 (started); t44 exit 2 (pre-start)", out)
+            # A usage refusal writes no status: the call's own exit 2, nothing recorded.
+            self.batch_said = {"w1-44": None}
+            self.manifest_back("t42")
+            self.batch_said["w1-42"] = None
+            self.shim_calls.clear()
+            rc, out, _ = self.start("t42", "t44")
+            self.assertEqual((rc, [c[:2] for c in self.shim_calls]), (2, [["launch", "--batch"]]), out)
+            self.assertNotIn("WAVE LAUNCH BATCH", out)
+
+    def manifest_back(self, task: str) -> None:
+        """The manifest as prep left it: its launch record taken off, so the task launches again."""
+        manifest = self.manifest(task)
+        manifest["done"] = [s for s in manifest["done"] if not s.startswith("launched ")]
+        with open(os.path.join(self.wavedir, "prep", f"{task}.json"), "w") as f:
+            json.dump(manifest, f)
 
     def test_a_lease_lost_in_one_task_ends_every_later_anchor_write(self) -> None:
         with self.world():

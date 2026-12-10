@@ -96,8 +96,11 @@ where one call per task paid each of those per worker. In this order:
      ``--status`` and ``--result-file``. Each task's own status, read fail-closed at the exit it
      records (``child_status``), decides that task: ``started`` at exit 0 runs its steps 5-7 off
      its result file; any other status is that task's exit and outcome, its manifest left at
-     ``ready``; no readable status after a batch that did not exit 0 is ``WAVE LAUNCH UNKNOWN``,
-     exit 4. A batch with exit 0 is one whose every launch started (``batch_exit``).
+     ``ready``; no readable status after a batch that did not exit 0, or a status pairing
+     ``started`` with a nonzero exit or exit 0 with another outcome, is ``WAVE LAUNCH UNKNOWN``,
+     exit 4. A batch with exit 0 is one whose every launch started (``batch_exit``); an exit 2
+     with no status written is the batch's usage refusal, the call's exit 2, and one after a
+     launch wrote its status is that launch's own (a far-side preparation's exit 2).
 A refusal in a-c, or a batch the gate refused (every launch ``pre-start``), started nothing and
 leaves every manifest at ``ready``: a re-run is the retry. A lease lost in one task's steps 5-7
 ends the anchor writes of every later task (each still records its launch in its manifest). The
@@ -540,8 +543,8 @@ def launched_batch_locked(cfg: Config, wave: Wave, tasks: list[Task], label: str
             json.dump([launch_words(wave, task, *where) for task, where in zip(tasks, paths)], f)
         started = run([*cfg.shim_command(), "launch", "--batch", batch], capture=True)
         cli.emit(substitution(started.out))
-        if started.rc == 2:
-            return 2
+        if started.rc == 2 and not any(os.path.lexists(status) for _, status in paths):
+            return 2  # its usage refusal, before any launch wrote a status; an exit 2 after one is a launch's own
         for task, (result_path, status_path) in zip(tasks, paths):
             record = task.record
             child = child_status(status_path, record)
@@ -550,7 +553,12 @@ def launched_batch_locked(cfg: Config, wave: Wave, tasks: list[Task], label: str
                 cli.say(f"WAVE LAUNCH UNKNOWN {task.name}: launch --batch exit {started.rc} left no readable status of"
                         f" {record.host}/{record.worker}; read status {record.host} {record.worker} and execution list before retrying")
                 rc, outcome = 4, "uncertain"
-            elif child is not None and (child["exit"] != 0 or child["outcome"] != "started"):
+            elif child is not None and (child["exit"] == 0) != (child["outcome"] == "started"):
+                # launch records ``started`` at exit 0 and only there: any other pairing proves nothing.
+                cli.say(f"WAVE LAUNCH UNKNOWN {task.name}: its launch status pairs exit {child['exit']} with"
+                        f" {child['outcome']}; read status {record.host} {record.worker} and execution list before retrying")
+                rc, outcome = 4, "uncertain"
+            elif child is not None and child["outcome"] != "started":
                 rc, outcome = int(child["exit"]), str(child["outcome"])
             else:
                 worktree = started_worktree(result_path, record)
