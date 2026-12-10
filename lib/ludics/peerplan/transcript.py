@@ -51,14 +51,15 @@ again in its report (t1447), and a resumed worker can do the same with its recon
 Where an unread marker sits (#1644): when no allowlisted block holds a marker line, the refusal
 names the shapes on the last line whose ``assistant`` record holds one anywhere else, so the next
 change to Claude Code's format is a one-line diagnosis, not a worker task (#1532). Each shape is
-the record (an API-error one, or one whose ``message.role`` is not ``assistant``, says so), the
-content item's type and tool name, and the field's path within it, or the field's path within the
-record outside ``message.content``'s items. The scan reads, as a closed list: records with
-``type`` ``"assistant"``, every string anywhere in them, tested with the marker rule above. It
-reads no other record type: those carry what the worker read (the brief, tool results, request
-copies, attachments) and quote markers as a matter of course, so a report moved out of
-``assistant`` records entirely gets the plain refusal. The scan reads no plan: the refusal stands,
-and the allowlist above stays closed.
+the record (an API-error one, or one whose ``message.role`` is missing or not ``assistant``, says
+so), the content item's type and tool name, and the field's path within it, or the field's path
+within the record outside ``message.content``'s items. A name is never printed whole: a string
+that is not a plain word is quoted and cut at 40 characters, any other value is its JSON type. The
+scan reads, as a closed list: records with ``type`` ``"assistant"``, every string anywhere in
+them, tested with the marker rule above. It reads no other record type: those carry what the
+worker read (the brief, tool results, request copies, attachments) and quote markers as a matter
+of course, so a report moved out of ``assistant`` records entirely gets the plain refusal. The
+scan reads no plan: the refusal stands, and the allowlist above stays closed.
 """
 
 import json
@@ -241,8 +242,10 @@ def _record_shapes(fields: dict[str, object]) -> Iterator[str]:
     record = "assistant API-error record" if fields.get("isApiErrorMessage") is True else "assistant record"
     message = fields.get("message")
     body = cast(dict[str, object], message) if isinstance(message, dict) else {}
-    if "role" in body and body.get("role") != "assistant":
-        record += f" with message.role {json.dumps(body.get('role'))}"
+    if body and "role" not in body:
+        record += " with no message.role"
+    elif body and body.get("role") != "assistant":
+        record += f" with message.role {_name(body.get('role'))}"
     for key, value in fields.items():
         if key != "message" or not body:
             yield from (f"{record}, field {path}" for path in _marker_paths(value, _word(key)))
@@ -257,7 +260,7 @@ def _record_shapes(fields: dict[str, object]) -> Iterator[str]:
                     continue
                 block = cast(dict[str, object], item)
                 name = block.get("name")
-                shape = f"{record}, {_word(block.get('type'))} item" + (f" {json.dumps(name)}" if isinstance(name, str) else "")
+                shape = f"{record}, {_word(block.get('type'))} item" + (f" {_name(name)}" if isinstance(name, str) else "")
                 yield from (f"{shape}, field {path}" for path in _marker_paths(block, ""))
 
 
@@ -275,5 +278,15 @@ def _marker_paths(value: object, path: str) -> Iterator[str]:
 
 
 def _word(value: object) -> str:
-    """A key or item type as a diagnostic names it: bare when an identifier, else JSON-quoted."""
-    return value if isinstance(value, str) and value.isidentifier() else json.dumps(value)
+    """A key or item type as a diagnostic names it: bare when an identifier, else as ``_name``."""
+    return value if isinstance(value, str) and value.isidentifier() else _name(value)
+
+
+def _name(value: object) -> str:
+    """A transcript value as a diagnostic names it, never whole: a string JSON-quoted and cut at 40
+    characters, anything else its JSON type, so a plan held in one never reaches the
+    refusal whole."""
+    if isinstance(value, str):
+        return json.dumps(value if len(value) <= 40 else value[:40] + "...")
+    kinds = ((bool, "boolean"), (int, "number"), (float, "number"), (dict, "object"), (list, "array"))
+    return next((f"({kind})" for cls, kind in kinds if isinstance(value, cls)), "(null)")
