@@ -2175,7 +2175,7 @@ class Yield(unittest.TestCase):
         registered = [call.args[1]["id"] for call in listings.call_args_list]
         self.assertEqual(len(set(registered)), 3, registered)
         # Each release names an id no later registration has.
-        for at, call in enumerate(released.call_args_list):
+        for call in released.call_args_list:
             if call.args[1] is not None:
                 later = registered[registered.index(call.args[1]["id"]) + 1:]
                 self.assertNotIn(call.args[1]["id"], later)
