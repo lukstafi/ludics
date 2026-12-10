@@ -1,6 +1,6 @@
 ---
 name: issue-wave
-description: Run a delegation wave over the issue backlog with one coordinator per set of repositories, on a fleet several waves share - read the daily sequencing plan, propose a scope of D1-D3 issues (a D3 with paired planning) with a box per issue from the plan's placement table, launch one worker per issue in its own worktree using native workers (the runtime's own subagents) or CLI workers, each shipping via ship-pr, and supervise the wave to full merge. Use when asked to burn down issues, run a wave, or work the backlog. Preserve user choices of provider/model and transport.
+description: Run a delegation wave over the issue backlog with one coordinator per set of repositories, on a fleet several waves share - read the daily sequencing plan, propose a scope of D1-D3 issues (a D3 with paired planning) with a box per issue from the plan's placement table, launch one worker per issue in its own worktree using native workers (the runtime's own subagents) or CLI workers, each shipping via ship-pr, and supervise the wave to full merge. Use when asked to burn down issues, run a wave, or work the backlog.
 ---
 
 # Issue wave

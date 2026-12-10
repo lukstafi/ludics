@@ -10,7 +10,7 @@ cap (180 s today), so a foreground `execution slot -- <batch>` holds nothing. Th
 fit?" judgment to make:
 
     # foreground; prints <dir> at once
-    cd "@@WT@@" && ~/.claude/skills/issue-wave/scripts/fleet-worker.sh execution slot --bg "@@SCR@@/runs" --cpu --wait 1800 --wait-window -- <batch>
+    cd "@@WT@@" && ~/.claude/skills/issue-wave/scripts/fleet-worker.sh execution slot --bg "@@SCR@@/runs" --cpu --wait 1800 --wait-window --own-checkout "@@WT@@" -- <batch>
     # foreground, Bash timeout 600000, re-issued until it prints rc= (spell the printed <dir> out)
     ~/.claude/skills/issue-wave/scripts/bg-run.sh wait <dir>
 
@@ -25,7 +25,10 @@ then `bg-run.sh wait <dir>`. Relaunch it as the leg at that SHA only when both r
 `NOT RUNNING: rc=...` it finished, so use that result; on anything else leave it where it is. Any
 other batch, including one that gates uncommitted edits, stays here.
 `--wait-window` waits out a coordinator's measurement window on the box inside the batch: keep
-re-issuing the wait. The command after `--` is exec'd, so a shell builtin goes as `sh -c '...'`.
+re-issuing the wait.
+`--own-checkout` refuses the batch at once (`OWN MEASUREMENT`, exit 5) when that window is
+your own measurement: run it and send its `EXECUTION_RESULT` first.
+The command after `--` is exec'd, so a shell builtin goes as `sh -c '...'`.
 **Never pipe a suite**, inside that `sh -c` or anywhere: `rc=` is then the pipe's last stage, and a
 failed suite reads green (ludics#989). Steps that belong together go joined with `&&`, as a script
 under `set -eo pipefail` that pipes nothing, or as one batch each; read `<dir>/log` with `tail` or

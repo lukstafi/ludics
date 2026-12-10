@@ -24,12 +24,14 @@ Run every batch through the box's run-time slot lock, one batch per run, from th
 spelling the project section gives, in the foreground of `run_command`, with its whole output going
 to a log you read afterwards:
 
-    cd "@@WT@@" && ~/.claude/skills/issue-wave/scripts/fleet-worker.sh execution slot --cpu --wait 1800 --wait-window -- <batch> > "@@SCR@@/runs/<label>.log" 2>&1; echo "exit=$?"
+    cd "@@WT@@" && ~/.claude/skills/issue-wave/scripts/fleet-worker.sh execution slot --cpu --wait 1800 --wait-window --own-checkout "@@WT@@" -- <batch> > "@@SCR@@/runs/<label>.log" 2>&1; echo "exit=$?"
     tail -n 30 "@@SCR@@/runs/<label>.log"
 
 `--cpu` goes before the `--` for a batch that holds no GPU; drop it for one that does.
 `--wait 1800`: several workers share the box's slots, so wait for one instead of failing.
-`--wait-window` waits out a coordinator's measurement window on the box inside the batch. The
+`--wait-window` waits out a coordinator's measurement window on the box inside the batch.
+`--own-checkout` refuses the batch at once (`OWN MEASUREMENT`, exit 5) when that window is
+your own measurement: run it and send its `EXECUTION_RESULT` first. The
 command after `--` is exec'd, so a shell builtin goes as `sh -c '...'`. The `exit=` line is the
 batch's own status. **Never pipe a suite**, inside that `sh -c` or anywhere: the status is then the
 pipe's last stage, and a failed suite reads green (ludics#989). Steps that belong together go
