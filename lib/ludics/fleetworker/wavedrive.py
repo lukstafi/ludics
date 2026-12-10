@@ -272,10 +272,11 @@ exemptions went unchecked. Not read: the transcript, CPU use, the box's slots, a
 run directories. The dirty count counts paths, not bytes: a call rewriting one already-dirty file
 reads as still. THE BOUNDARY, failing toward the line: a worker quiet past the bound inside one
 long call -- a slot wait, a batch, a leg on another box with or without ``--deadline`` -- is told.
-That costs one attention line, and at the default (an hour: wave.py's ``CLI_STALL``) is said only
-for a call past the longest foreground batch a brief documents, an ``execution slot --wait 1800``
-queue then a run kept under about 20 minutes, where an exemption that outlived its bound, or
-credited the worker with another's slot, would hide the stall this exists for.
+That costs one attention line. The default (an hour: wave.py's ``CLI_STALL``) covers a 30-minute
+slot queue (``execution slot --wait 1800``) plus an ordinary batch of about 20 minutes; a window
+wait before the queue, or an approved longer run, can cross it and then draws that one line (the
+wave's recorded decision), where an exemption that outlived its bound, or credited the worker with
+another's slot, would hide the stall this exists for.
 
 THE QUEUE, ``<wave dir>/queue.json``, is the launches the coordinator decided and left to the driver:
 

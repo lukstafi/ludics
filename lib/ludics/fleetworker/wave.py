@@ -344,9 +344,10 @@ BUILTIN = frozenset({"WAVE", "T", "N", "ISSUE", "SOURCE", "REPO", "ISSUE_REPO", 
 TOP_REQUIRED = ("wave", "repository", "checkout", "worker_prefix", "agent_host", "transport", "kind", "standing_purpose")
 TOP_OPTIONAL = ("issue_repository", "vars", "legs", "loops", "project_part", "review", "planning", "profiles", "hosts", "split",
                 "cli_stall_seconds")
-# The default ``cli_stall_seconds``: wavedrive.py's A STALL bound, an hour (ludics#1668), past the
-# longest foreground batch a brief documents (an ``execution slot --wait 1800`` queue, then a run kept
-# under about 20 minutes), so such a batch draws no line; one longer is told.
+# The default ``cli_stall_seconds``: wavedrive.py's A STALL bound, an hour (ludics#1668). It covers a
+# 30-minute slot queue (``execution slot --wait 1800``) plus an ordinary batch of about 20 minutes, so
+# such a batch draws no line. A window wait before the queue (``--wait-window``), or an approved
+# longer run, can cross it, and then draws one attention line (the wave's recorded decision).
 CLI_STALL = 3600
 # Its floor: past the longest foreground wait a worker's brief makes it block in (Claude's Bash cap,
 # 600 s; a ``bg-run.sh wait`` of up to 540 s), each ending in a stream event.
