@@ -192,7 +192,7 @@ machines.
 
 A wave runs in one of two modes, independent of the chip mode and of transport. **Regular mode is
 the default** (the maintainer's decision, 2026-10-23); **productivity sprint mode** runs only on
-the user's explicit word. Record it when the board is created, `fleet-worker.sh board note <wave>
+the user's explicit word. Record it when creating the board, `fleet-worker.sh board note --create <wave>
 wave_mode=regular` (or `sprint`), name it in the decision gate's wave summary, and keep it through
 recovery and every post-wave, as the chip mode is kept.
 

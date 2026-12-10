@@ -6,6 +6,7 @@ import contextlib
 import io
 import json
 import os
+import subprocess
 import unittest
 from typing import Any
 from unittest import mock
@@ -76,6 +77,12 @@ class TheRecords(Refusing):
         self.assertEqual(closeout.to_conclude("w", "t", records, ["x"], "o/r", "w1"), ([("x", "/wt")], ["leg"]))
 
 
+def shell_words(line: str) -> list[str]:
+    """The words Bash reads ``line`` as, each printed NUL-terminated."""
+    done = subprocess.run(["bash", "-c", f"printf '%s\\0' {line}"], capture_output=True, check=True)
+    return done.stdout.decode("utf-8", "surrogateescape").split("\0")[:-1]
+
+
 class NoPR(Refusing):
     def setUp(self) -> None:
         self.records = [record("a")]
@@ -89,6 +96,7 @@ class NoPR(Refusing):
         self.valid_runs: set[str] = {"/run"}
         self.seen_runs: list[str] = []
         self.last_out = ""
+        self.head: str | ex.Refusal = OID
 
     def read_run(self, _cfg: Any, _host: str, directory: str, _head: str) -> dict[str, str]:
         self.seen_runs.append(directory)
@@ -119,18 +127,19 @@ class NoPR(Refusing):
     def unused(self, _cfg: Any, _record: Any, request: str, *_args: Any) -> str | None:
         return json.dumps({"request_id": request, "verdict": "not-launched"}) if request == "unused" else None
 
-    def close(self, *runs: str) -> int:
+    def close(self, *runs: str, cancelled: bool = False, extra: tuple[str, ...] = ()) -> int:
         out = io.StringIO()
         with (mock.patch.object(closeout, "board_document", return_value=self.doc),
               mock.patch.object(closeout, "listing", side_effect=self.listed),
               mock.patch.object(closeout, "stepped", side_effect=self.write),
-              mock.patch.object(ex, "observed_sha_of", return_value=OID),
+              mock.patch.object(ex, "observed_sha_of", return_value=self.head),
               mock.patch.object(ex, "read_run", side_effect=self.read_run),
               mock.patch.object(ex, "read_bg_run", return_value={"dir": "0"}),
               mock.patch.object(ex, "unused_leg", side_effect=self.unused),
               contextlib.redirect_stdout(out)):
             try:
-                return closeout.cmd_close(CFG, ["w", "t", "--no-pr", *[a for r in runs for a in ("--run", r)]])
+                return closeout.cmd_close(CFG, ["w", "t", "--no-pr", *[a for r in runs for a in ("--run", r)],
+                                                *extra, *(["--cancelled"] if cancelled else [])])
             finally:
                 self.last_out = out.getvalue()
 
@@ -302,6 +311,78 @@ class NoPR(Refusing):
         self.assertEqual(self.close(), 0)
         self.assertEqual([c[:2] for c in self.calls], [["board", "log"], ["board", "set"]])
 
+    def test_no_run_to_cite_refuses_naming_the_close_with_cancelled(self) -> None:
+        """#1697: an open standing record no run is cited for refuses, before any write, and the
+        refusal is this close with --cancelled appended, ready to run once the coordinator decides."""
+        with self.assertRaises(cli.Exit) as caught:
+            self.close()
+        self.assertEqual(caught.exception.rc, 1)
+        self.assertIn("standing record(s) a need their own --run: give --run <dir> for each one a batch ran under;"
+                      " only if no batch ran under any of them, this concludes every one cancelled:"
+                      " fleet-worker.sh board close w t --no-pr --cancelled; nothing closed", self.last_out)
+        self.assertEqual(self.calls, [])
+        self.assertNotEqual(self.records[0]["state"], "concluded")
+
+    def test_the_refusal_names_every_record_the_retry_would_cancel_and_stays_one_line(self) -> None:
+        """The local review: --cancelled reaches every uncited record, so the refusal names each,
+        not the first; and an --evidence with a newline keeps the retry on the refusal's one line."""
+        for identity, host in (("unused", "otherbox"), ("c", "box"), ("d", "box")):
+            other = record(identity, checkout="/" + identity)
+            other["request"]["execution_host"] = host
+            self.records.append(other)
+        self.doc["tasks"][0]["fields"]["standing"] = "a unused c d"
+        with self.assertRaises(cli.Exit):
+            self.close("/run", extra=("--evidence", "two\nlines"))
+        self.assertEqual(len(self.last_out.splitlines()), 1, self.last_out)
+        self.assertIn("standing record(s) c d need their own --run: give --run <dir> for each one a batch ran under;"
+                      " only if no batch ran under any of them", self.last_out)
+        line = self.last_out.split("concludes every one cancelled: ", 1)[1].removesuffix("; nothing closed\n")
+        self.assertEqual(shell_words(line), ["fleet-worker.sh", "board", "close", "w", "t", "--no-pr", "--run", "/run",
+                                             "--evidence", "two\nlines", "--cancelled"])
+        self.assertEqual(self.calls, [])
+
+    def test_one_line_is_one_line_bash_reads_back_word_for_word(self) -> None:
+        words = ["a b", "x\ny'z\\", "\x01\u2028ok", "$(touch x)", ""]
+        line = closeout.one_line(words)
+        self.assertEqual(len(line.splitlines()), 1, line)
+        self.assertEqual(shell_words(line), words)
+
+    def test_cancelled_concludes_a_record_with_no_run_to_cite_and_a_rerun_writes_nothing(self) -> None:
+        self.assertEqual(self.close(cancelled=True), 0)
+        data = self.records[0]
+        self.assertEqual((data["state"], data["verdict"], data["observed_sha"], data["remote_checkout"], data["handle"],
+                          data["log"]), ("concluded", "cancelled", OID, "/wt", "standing-handback:a", "none: no run record named"))
+        self.assertNotIn("hand-back's", data["log"])
+        self.assertIn("else cancelled with no run to cite (--cancelled)", data["evidence"])
+        self.assertIn("verdict cancelled as board close --cancelled reports it, no run record named", data["evidence"])
+        self.assertEqual(self.doc["tasks"][0]["fields"]["state"], "done, no PR")
+        self.assertIn("1 standing concluded (1 cancelled: no run cited), 0 already; row set", self.last_out)
+        self.calls.clear()
+        self.assertEqual(self.close(cancelled=True), 0)
+        self.assertEqual(self.calls, [])
+        self.assertIn("already closed", self.last_out)
+
+    def test_cancelled_leaves_a_cited_run_and_an_unused_leg_their_own_verdicts(self) -> None:
+        for identity, host, checkout in (("unused", "otherbox", "/other"), ("c", "box", "/c")):
+            other = record(identity, checkout=checkout)
+            other["request"]["execution_host"] = host
+            self.records.append(other)
+        self.doc["tasks"][0]["fields"]["standing"] = "a unused c"
+        self.code = "1"
+        self.assertEqual(self.close("/run", cancelled=True), 0)
+        self.assertEqual([r["verdict"] for r in self.records], ["fail", "not-launched", "cancelled"])
+        self.assertIn("3 standing concluded (1 never used: not-launched) (1 cancelled: no run cited)", self.last_out)
+
+    def test_cancelled_refuses_before_writing_when_the_checkout_cannot_be_read(self) -> None:
+        for refusal in (ex.Refusal("OBSERVED-FROM REFUSED: no checkout /wt on box", 1), ex.Refusal("unreachable", 4)):
+            self.setUp()
+            self.head = refusal
+            with self.subTest(rc=refusal.rc), self.assertRaises(cli.Exit) as caught:
+                self.close(cancelled=True)
+            self.assertEqual(caught.exception.rc, refusal.rc)
+            self.assertIn(f"standing record a: {refusal.text}; conclude it by hand, then re-run; nothing closed", self.last_out)
+            self.assertEqual(self.calls, [])
+
     def test_partial_close_resumes_and_finished_close_writes_nothing(self) -> None:
         self.stop = "log"
         with self.assertRaises(cli.Exit):
@@ -361,7 +442,9 @@ class TheFlags(unittest.TestCase):
     def test_no_pr_flags_are_explicit_and_runs_repeat(self) -> None:
         self.assertEqual(closeout.parsed(["w", "t", "--no-pr", "--run", "/a", "--run", "/b"]),
                          ("w", "t", {"no-pr": "true", "runs": '["/a", "/b"]'}))
-        for args in (["--no-pr", "--pr", "7"], ["--run", "/a"], ["--no-pr", "--run", "relative"]):
+        self.assertEqual(closeout.parsed(["w", "t", "--no-pr", "--cancelled"]), ("w", "t", {"no-pr": "true", "cancelled": "true"}))
+        for args in (["--no-pr", "--pr", "7"], ["--run", "/a"], ["--no-pr", "--run", "relative"], ["--cancelled"],
+                     ["--pr", "7", "--cancelled"]):
             with self.subTest(args=args), contextlib.redirect_stderr(io.StringIO()):
                 with self.assertRaises((cli.Exit, SystemExit)):
                     closeout.parsed(["w", "t", *args])

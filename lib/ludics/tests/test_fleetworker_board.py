@@ -60,7 +60,8 @@ class Store(StoreCase):
     def test_a_writer_refuses_an_unknown_wave_unless_create(self) -> None:
         rc, out, err = self.set("t", ("k", "v"), create=False)
         self.assertEqual((rc, out), (1, ""))
-        self.assertEqual(err, "BOARD REFUSED: no board for wave w on the anchor (start it with set or note --create)\n")
+        self.assertEqual(err, "BOARD REFUSED: no board for wave w on the anchor (start it with set or note --create;"
+                         " no write starts one without it, so a misspelt wave name starts no second board)\n")
         self.assertFalse(os.path.exists(os.path.join(self.root, "boards")))
         self.assertEqual(self.set("t", ("k", "v"))[0], 0)
         self.assertEqual(self.set("t", ("k", "w"))[0], 0, "create on an existing board is no refusal")
@@ -482,7 +483,8 @@ class Store(StoreCase):
             self.assertEqual(rc, 1, payload)
             self.assertIn(why, err)
         self.assertEqual(self.call("log", {"wave": "w", "text": "x"})[2],
-                         "BOARD REFUSED: no board for wave w on the anchor (start it with set or note --create)\n")
+                         "BOARD REFUSED: no board for wave w on the anchor (start it with set or note --create;"
+                         " no write starts one without it, so a misspelt wave name starts no second board)\n")
         self.assertEqual(self.call("log", {"wave": "w", "create": True, "text": "x"})[0], 1, "log never starts a board")
         self.assertFalse(os.path.exists(os.path.join(self.root, "boards")), "no refusal wrote anything")
 
