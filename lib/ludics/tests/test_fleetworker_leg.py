@@ -1885,11 +1885,17 @@ class WorktreeWait(unittest.TestCase):
         self.assertLess(time.monotonic() - start, 10)
 
     def test_a_release_inside_the_bound_is_taken_on_release(self) -> None:
-        self.hold(0.5)
+        # Released once the helper has said it waits, so it is the waiting path whatever its startup.
+        holder = self.hold(60)
+        shell = self.shell("20")
+        assert shell.stderr is not None
+        self.assertEqual(shell.stderr.readline(), b"waiting for it\n")
         start = time.monotonic()
-        out, _ = self.shell("20").communicate(timeout=30)
+        holder.kill()
+        holder.wait()
+        out, _ = shell.communicate(timeout=30)
         self.assertEqual(out, b"rc=10\n")
-        self.assertLess(time.monotonic() - start, 8)
+        self.assertLess(time.monotonic() - start, 5)
 
     def test_a_stalled_output_pipe_cannot_carry_the_wait_past_its_bound(self) -> None:
         # The confirm checkpoint's finding 1 on #1672: the waiting line's write blocks on a full pipe
@@ -1905,8 +1911,17 @@ class WorktreeWait(unittest.TestCase):
         except BlockingIOError:
             pass
         os.set_blocking(write_end, True)
-        self.hold(0.3)
-        shell = self.shell("1", after="sleep 4\n", stderr=write_end)
+        # The holder goes well after the helper has started (its waiting line cannot be read: it is
+        # the write that stalls) and well before the bound.
+        holder = self.hold(60)
+        shell = self.shell("4", after="sleep 7\n", stderr=write_end)
+        for _ in range(100):
+            if subprocess.run(["pgrep", "-P", str(shell.pid)], capture_output=True).returncode == 0:
+                break
+            time.sleep(0.05)
+        time.sleep(2)
+        holder.kill()
+        holder.wait()
         os.close(write_end)
         assert shell.stdout is not None
         ready, _, _ = select.select([shell.stdout], [], [], 15)
