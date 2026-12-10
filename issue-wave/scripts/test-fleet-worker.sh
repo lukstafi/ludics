@@ -1032,6 +1032,13 @@ fi
 if [ "$1 $2" = "api graphql" ] && [[ "$*" == *closedByPullRequestsReferences* ]] && [ -n "${SHIM_GH_PR_LIST:-}" ]; then
   printf '%s\n' '[]'; exit 0
 fi
+# `issue view <n> --repo <r> --json comments`, wave review's scope-decision read (ludics#1693): the
+# file SHIM_GH_ISSUE_COMMENTS names, or with none set an issue with no comments.
+if [ "$#" -eq 7 ] && [ "$1 $2 $4 $6 $7" = "issue view --repo --json comments" ]; then
+  [ "${SHIM_GH:-}" != down ] || { printf 'error connecting to api.github.com\n' >&2; exit 1; }
+  if [ -n "${SHIM_GH_ISSUE_COMMENTS:-}" ]; then cat "$SHIM_GH_ISSUE_COMMENTS"; else printf '%s\n' '{"comments":[]}'; fi
+  exit 0
+fi
 # `pr view`: the file SHIM_GH_PR_VIEW names (board close, #982).
 if [ "$1 $2" = "pr view" ]; then
   [ "${SHIM_GH:-}" != down ] || { printf 'error connecting to api.github.com\n' >&2; exit 1; }
@@ -8290,6 +8297,7 @@ grep -q "example/project#12, head \`$pbase\`" "$K/review-stdin" && grep -q "^The
 grep -Fxq 'Verification is cc only. Live GPU evidence is out of scope.' "$K/review-stdin" &&
   grep -Fq 'Omit blocking findings based solely on requirements the task' "$K/review-stdin" &&
   ok "...and the reviewer judges the scoped-out GPU witness outside the assignment" || ko "the at-open prompt omits the assigned scope"
+! grep -q 'Scope decision' "$K/review-stdin" && ok "...and an issue with no scope decision adds no scope part" || ko "a scope part with no decision"
 grep -q "^REVIEW_POSTED 12 $pbase$" "$K/reviews/12-at-open-${pbase:0:12}.message.md" && grep -q 'CONFIRM_REQUEST 12 <head sha>' "$K/reviews/12-at-open-${pbase:0:12}.message.md" &&
   ok "...and the worker's message asks for the confirm" || ko "message: $(cat "$K/reviews/12-at-open-${pbase:0:12}.message.md" 2>&1)"
 printf '%s\n' '[{"id":100,"body":"A finding."},{"id":101,"in_reply_to_id":100,"body":"The run record includes the control witness."}]' > "$K/inline-replies.json"
@@ -8299,8 +8307,14 @@ expect "confirm can clear a finding rebutted only in an inline reply" 0 "verdict
 grep -Fxq 'REBUTTED: The run record includes the control witness.' "$K/reviews/12-confirm-${pbase:0:12}.md" &&
   ok "...the confirm received the worker's inline reply" || ko "the confirm omitted the rebuttal"
 rm -f "$K/reviews/12-at-open-${pbase:0:12}.json"
+# ludics#1693: a scope decision the coordinator posted on the task's issue reaches the reviewer.
+jq -n '{comments: [{authorAssociation: "OWNER", isMinimized: false, createdAt: "2026-12-10T00:00:00Z", url: "https://x/1",
+  body: "## Scope decision (wkv, t77)\n\nThe GPU witness is left out."}]}' > "$K/issue-comments.json"
 expect "...and a review that ends on no verdict line is unreadable, taken as blocking" 0 "verdict=unreadable blocking=0 suggestions=0 decision=unreadable" -- \
-  env REVIEW_SAYS=$'Mostly suggestions.\n\nVERDICT: blocking (1 blocking, 2 suggestions), I think' "${FWR[@]}" wave review "$K/wave.json" t77 12 "$pbase" --kind at-open --dry-run
+  env SHIM_GH_ISSUE_COMMENTS="$K/issue-comments.json" REVIEW_SAYS=$'Mostly suggestions.\n\nVERDICT: blocking (1 blocking, 2 suggestions), I think' \
+  "${FWR[@]}" wave review "$K/wave.json" t77 12 "$pbase" --kind at-open --dry-run
+grep -Fxq 'The GPU witness is left out.' "$K/review-stdin" && grep -Fq 'on example/project#77 headed `## Scope decision (wkv, t77)`' "$K/review-stdin" &&
+  ok "...the reviewer read the task's scope decision as part of the assignment" || ko "the scope decision did not reach the reviewer"
 jq -n --arg h "$(printf 'c%.0s' $(seq 40))" '{state:"OPEN", headRefOid:$h}' > "$K/pr-view.json"
 expect "a real review needs the PR's head to be the one asked at" 1 "^WAVE REVIEW REFUSED t78: example/project#13 at-open at ${pbase:0:8}: the PR's head is $(printf 'c%.0s' $(seq 40)), not $pbase" -- \
   env REVIEW_SAYS=x "${FWR[@]}" wave review "$K/wave.json" t78 13 "$pbase" --kind at-open

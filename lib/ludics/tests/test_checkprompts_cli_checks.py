@@ -1604,14 +1604,16 @@ class BriefTemplateTest(Case):
                                ("ceilings.md", "Raised since @@FORK@@:\n@@CEILING_RAISES@@\n"),
                                ("codex.md", "In a read-only sandbox of @@REPO@@ at @@FORK@@ (@@PR_FILE@@, @@CONTEXT_FILES@@).\n"),
                                ("issue.md", "For @@ISSUE@@.\n"),
-                               ("source.md", "From @@SOURCE@@, see `@@BRIEF@@`.\n"), ("confirm.md", "After @@REVIEWED_SHA@@.\n"),
+                               ("source.md", "From @@SOURCE@@, see `@@BRIEF@@`.\n"),
+                               ("scope.md", "Decided on @@SCOPE_ISSUE@@ under `@@SCOPE_HEADING@@`:\n@@SCOPE_DECISIONS@@\n"),
+                               ("confirm.md", "After @@REVIEWED_SHA@@.\n"),
                                ("measurement.md", "Verify @@SHA@@.\n"),
                                ("verdict.md", "End on the verdict (@@KIND@@).\n")):
                 write(os.path.join(R, V, part), text)
             write(os.path.join(R, ".github", "review-checkpoint.md"), "## This project\n\nRead `lib/ludics/README.md` at @@MAIN@@.\n")
 
         review_tree()
-        self.expect("the review parts and the project's review part pass", 0, BRIEF_OK.replace("14 parts", "24 parts"))
+        self.expect("the review parts and the project's review part pass", 0, BRIEF_OK.replace("14 parts", "25 parts"))
         cases: tuple[tuple[str, Callable[[], None], str], ...] = (
             ("a missing review part", lambda: os.remove(os.path.join(R, V, "confirm.md")),
              f"FAIL: {V}confirm.md: is missing, or no regular file: wave review looks this shipped part up"),
