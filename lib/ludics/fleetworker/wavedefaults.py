@@ -2,8 +2,8 @@
 
 ``issue-wave/worker-defaults.json`` says which workers, reviewer, planner and critic a wave runs
 when the user leaves them open (issue-wave SKILL.md, *Launch*). A project can differ from the site:
-this repository's waves run native Claude workers with no A/B split, where the site's Claude
-coordinator splits every wave between two CLI profiles. Applying such a difference by hand to a
+this repository's waves run native Claude workers, where the site's Claude coordinator sends
+each task to one of two CLI profiles by its tier. Applying such a difference by hand to a
 copied fragment is a merge a coordinator can get wrong in silence, so this verb is the file's one
 reader:
 
