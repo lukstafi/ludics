@@ -449,8 +449,9 @@ correctness request. A record's logical identity is its `placed_for`, or else it
 (casefolded), and the one rule, checked under the snapshot lock for every NEW reservation: no other
 record, in any state, concluded included, has the same logical identity or is named by it (a placed
 record's own id is no request id another may answer), else refused as AssignmentInput naming the
-record. A new placed run's checkout, besides, is no outstanding record's on its box (two placements
-racing for one worktree: the second is refused, not left to the leg's worktree lock). So one worker request is dispatched once, on one
+record; its own id is likewise no id another record has or answers. A placed run's checkout, besides,
+is no other outstanding record's on its box, whichever arrived second, compared by `checkout_key`
+(normalized, NFC, casefolded): a race for one worktree is refused, not left to the leg's lock. So one worker request is dispatched once, on one
 box: a placed run is refused while the original id has a record, the original id is refused while
 a placed run answers it, and two placements of one request on two boxes refuse each other, however
 the callers raced. The boundary: the registry checks the shape and the uniqueness; which box was
@@ -547,6 +548,7 @@ import re
 import sys
 import tempfile
 import time
+import unicodedata
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, NoReturn, cast
@@ -888,19 +890,31 @@ def logical_identity(record: Record) -> str:
     return str(record.get("placed_for") or record["request_id"]).casefold()
 
 
+def checkout_key(path: str) -> str:
+    """THE PLACED REQUEST's one spelling of a checkout for comparing two: normalized (no ., .., repeated or
+    trailing /), NFC and casefolded (a case-insensitive filesystem holds one tree under both spellings)."""
+    return unicodedata.normalize("NFC", os.path.normpath(path)).casefold()
+
+
 def check_placed_unique(identity: str, placed_for: str | None, records: dict[str, Record], host: str,
                         checkout: str | None) -> None:
-    """THE PLACED REQUEST's rules for a NEW record: it answers a request no other record answers or is
-    named by, and a placed run's checkout is no other outstanding record's on its box."""
-    wanted = (placed_for or identity).casefold()
+    """THE PLACED REQUEST's rules for a NEW record: none of its two ids (its own, the one it answers) is
+    either id of another record, and a placed run's checkout is no other outstanding record's on its box,
+    whichever of the two came second."""
+    mine = {identity.casefold(), (placed_for or identity).casefold()}
+    key = checkout_key(checkout) if checkout is not None else None
     for other in records.values():
-        if other["request_id"] != identity and wanted in (logical_identity(other), other["request_id"].casefold()):
+        if other["request_id"] == identity:
+            continue
+        if mine & {logical_identity(other), other["request_id"].casefold()}:
             raise AssignmentInput(f"{other['request_id']} already answers or names request {placed_for or identity}"
                                   f" (state {other['state']}); one request is dispatched once, on one box")
-        if (placed_for is not None and checkout is not None and other["state"] != "concluded"
-                and other["request"]["execution_host"] == host and other.get("checkout") == checkout):
-            raise AssignmentInput(f"{other['request_id']} holds the checkout {checkout} on {host}; a placed run takes a"
-                                  " worktree no outstanding record holds")
+        held = other.get("checkout")
+        if (key is not None and isinstance(held, str) and (placed_for is not None or other.get("placed_for"))
+                and other["state"] != "concluded" and other["request"]["execution_host"] == host
+                and checkout_key(held) == key):
+            raise AssignmentInput(f"{other['request_id']} holds the checkout {held} on {host}; a placed run's worktree"
+                                  " is no other outstanding record's")
 
 
 def check_slot_reservation(request: Record, records: dict[str, Record], slots_spec: str,

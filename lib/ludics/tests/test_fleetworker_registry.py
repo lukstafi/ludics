@@ -1450,6 +1450,14 @@ class PlacedRequest(RegistryCase):
                 rc, _, err = self.call("run", payload, boxes=self.BOXES, assignment=True)
                 self.assertEqual(rc, 5)
                 self.assertIn("b.on-rog already answers or names request", err)
+        # The other insertion order: a worker's own `d.on-rog` placed on mac first, then `d` placed on rog.
+        roomy = "mac=4 rog=4"
+        self.assertEqual(self.call("run", {**request("d.on-rog.on-mac", worker="w-1"), "placed_for": "d.on-rog"},
+                                   boxes=self.BOXES, slots=roomy)[0], 0)
+        rc, _, err = self.call("run", {**request("d.on-rog", worker="w-1", execution_host="rog"), "placed_for": "d"},
+                               boxes=self.BOXES, slots=roomy)
+        self.assertEqual(rc, 1)
+        self.assertIn("d.on-rog.on-mac already answers or names request d", err)
         # A placed record's own id is no request another placement answers (a call placing `c` and `c.on-rog`).
         self.assertEqual(self.placed("c.on-rog", "c", execution_host="rog")[0], 0)
         rc, _, err = self.placed("c.on-rog.on-mac", "c.on-rog")
@@ -1467,6 +1475,23 @@ class PlacedRequest(RegistryCase):
         self.assertEqual(self.call("conclude", concluded, boxes=self.BOXES)[0], 0)
         self.assertEqual(self.call("run", {**request("b.on-rog", worker="w-1", execution_host="rog", checkout="/r-placed/w-1-1"),
                                            "placed_for": "b"}, boxes=self.BOXES, slots="rog=2")[0], 0, "a concluded run's is reused")
+
+    def test_a_live_placed_worktree_is_held_whichever_came_second_and_however_spelled(self) -> None:
+        slots = "rog=4"
+        self.assertEqual(self.call("run", request("plain", worker="w-1", execution_host="rog", checkout="/r-placed/w-1/"),
+                                   boxes=self.BOXES, slots=slots)[0], 0)
+        rc, _, err = self.call("run", {**request("a.on-rog", worker="w-1", execution_host="rog", checkout="/R-placed/w-1"),
+                                       "placed_for": "a"}, boxes=self.BOXES, slots=slots)
+        self.assertEqual(rc, 1)
+        self.assertIn("plain holds the checkout /r-placed/w-1/ on rog", err)
+        self.assertEqual(self.call("run", {**request("b.on-rog", worker="w-1", execution_host="rog", checkout="/r-placed/w-2"),
+                                           "placed_for": "b"}, boxes=self.BOXES, slots=slots)[0], 0)
+        rc, _, err = self.call("run", request("late", worker="w-1", execution_host="rog", checkout="/r-placed/./w-2"),
+                               boxes=self.BOXES, slots=slots)
+        self.assertEqual(rc, 1, "a plain request arriving second is refused a live placed worktree too")
+        self.assertIn("b.on-rog holds the checkout /r-placed/w-2 on rog", err)
+        self.assertEqual(self.call("run", request("other", worker="w-1", execution_host="rog", checkout="/r-placed/w-1/"),
+                                   boxes=self.BOXES, slots=slots)[0], 0, "two plain records keep today's rule")
 
 
 class PendingWindow(RegistryCase):

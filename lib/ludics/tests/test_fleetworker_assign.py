@@ -1473,6 +1473,42 @@ class Placement(AssignHarness):
         self.assertEqual((rc, self.calls), (1, [["execution", "run", "a"]]))
         self.assertIn("ASSIGN NOTE a: it is not placed on another box if its own is full (NUL byte)", err)
 
+    def test_a_slash_form_worker_keeps_its_identity_and_gets_a_path_word(self) -> None:
+        self.base = self.write("base.json", json.dumps({**BASE, "worker": "/root/w869"}))
+        measured = block("m", host="tuf", kind="measurement", command="bench")
+        rc, _, err = self.place(measured, owed("a", host=None),
+                                answers={"m": StepResult(0, "{}"), "a.on-rog": StepResult(0, "{}")})
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(self.calls, [["execution", "window", "tuf", "m"], ["execution", "run", "a.on-rog"]])
+        self.assertEqual((self.payloads[1]["worker"], self.payloads[1]["checkout"]), ("/root/w869", "/srv/rog/r-placed/root-w869-1"))
+        self.assertEqual(self.placements[-1], ("w", "/root/w869", "rog", "/srv/rog/r-placed/root-w869-1"))
+
+    def test_a_named_box_the_wave_places_for_another_need_is_refused(self) -> None:
+        """mac is placed for metal only: a cuda request naming it is refused before anything is asked, even
+        with mac's slot free; a box the wave does not place at all stays the worker's choice."""
+        rc, _, err = self.place(owed("a", host="mac", needs="cuda"), block("b"), answers={"a": StepResult(0, "{}")})
+        self.assertEqual((rc, self.calls), (5, []))
+        self.assertIn("it names mac and need cuda, and the wave places mac for metal only", err)
+        self.wave = self.write("wave.json", json.dumps(wave_file({k: v for k, v in PLACES.items() if k != "mac"})))
+        rc, _, _ = self.place(owed("a", host="mac", needs="cuda"), answers={"a": StepResult(0, "{}")})
+        self.assertEqual((rc, self.calls), (0, [["execution", "run", "a"]]))
+
+    def test_a_reserved_placed_record_is_redispatched_only_for_the_same_kind_of_request(self) -> None:
+        record = {"request_id": "a.on-minix", "state": "reserved", "placed_for": "a",
+                  "checkout": f"/srv/minix/r-placed/{WORKER}-1",
+                  "request": {**payload_of({**BASE, "worker": WORKER}, owed("a")), "request_id": "a.on-minix",
+                              "execution_host": "minix"}}
+        changed = {k: v for k, v in owed("a", needs="cuda").items()}
+        command = {k: v for k, v in owed("a").items() if k not in ("runner", "needs", "clone")}
+        command["command"] = "tools/other.sh"
+        for sent, said in ((changed, "which the wave does not place for need cuda"),
+                           (command, "only a runner that names a need is placed")):
+            with self.subTest(said=said):
+                self.calls.clear()
+                rc, out, err = self.place(sent, records=[record], answers={"a.on-minix": StepResult(0, "{}")})
+                self.assertEqual((rc, out, self.calls), (5, "", []))
+                self.assertIn(said, err)
+
     def test_the_wave_is_never_an_output(self) -> None:
         requests = self.write("r.txt", message(owed("a")))
         for flag in ("--status", "--message"):

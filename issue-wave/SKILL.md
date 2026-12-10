@@ -271,8 +271,7 @@ sprint, settled five more rules (ludics#867):
   workers' cc runs on rog-nv-linux held both CUDA tokens for 30+ minutes, and a two-test CUDA leg
   was refused after 600 s, ahrefs/ocannl#1794). At this site those CPU-only boxes are
   tuf-amd-linux, macbook-pro, and minix-amd-linux while its GPU is idle, less the integration box
-  below. A request that names a need is placed among them
-  ([coordinator-kit.md](references/coordinator-kit.md#owed-runs-placed-by-need)).
+  below; a request that names a need is [placed among them](references/coordinator-kit.md#owed-runs-placed-by-need).
 - **One box for the integration loop alone.** Where the project's integration loop is a local run
   ([integration-loop.md](references/integration-loop.md#roll-forward-merges-and-the-integration-loop)),
   the sprint reserves that loop's box for it: no worker is

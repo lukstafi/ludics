@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 from typing import Any, cast
 
 from ludics import proc
+from ludics.fleetworker.registry import checkout_key
 
 PLACEMENT_FILE = ".github/fleet-placement"
 NEED = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
@@ -50,7 +51,7 @@ def parse_order(text: str, source: str) -> Order:
         line = raw.strip(" \t")
         if not line or line.startswith("#"):
             continue
-        words = line.split()
+        words = [word for word in re.split(r"[ \t]+", line) if word]  # the separators the header names, no other
         if words[0] != "need" or len(words) < 3 or not all(NEED.fullmatch(word) for word in words[1:]):
             return Order(problem=f"{source} line {n} is not `need <name> <box>...` of plain words", source=source)
         if words[1] in needs:
@@ -109,22 +110,29 @@ def placed_id(original: str, box: str) -> str:
     return f"{original}{PLACED_MARK}{box}"
 
 
+def worker_word(worker: str) -> str:
+    """The worker's name as one path component: a native worker's ``/root/issue123`` is ``root-issue123``
+    (every character outside ``[A-Za-z0-9._-]`` a ``-``, leading ones and dots dropped). Two workers whose
+    words meet share the index sequence, and the registry refuses a worktree an outstanding record holds."""
+    return re.sub(r"[^A-Za-z0-9._-]+", "-", worker).lstrip("-.") or "worker"
+
+
 def placed_worktree(clone: str, worker: str, index: int) -> str:
     """A placed run's far-side worktree: beside the clone's ``-worktrees`` directory, never in it, so it is
     no worktree wave prep makes (a worker's, a leg's, a staged worker's)."""
-    return f"{clone.rstrip('/')}-placed/{worker}-{index}"
+    return f"{clone.rstrip('/')}-placed/{worker_word(worker)}-{index}"
 
 
 def worktree_index(records: Iterable[Mapping[str, Any]], box: str, clone: str, worker: str, taken: Iterable[str]) -> int:
     """The lowest index whose worktree on ``box`` no unconcluded record and no other placement of this
     call (``taken``) holds: a concluded run's worktree is reused, two live ones never share one."""
-    busy = set(taken)
+    busy = {checkout_key(path) for path in taken}
     for record in records:
         request: Any = record.get("request")
         host: Any = cast(dict[str, Any], request).get("execution_host") if isinstance(request, dict) else None
         if record.get("state") != "concluded" and host == box and isinstance(record.get("checkout"), str):
-            busy.add(record["checkout"])
+            busy.add(checkout_key(record["checkout"]))
     index = 1
-    while placed_worktree(clone, worker, index) in busy:
+    while checkout_key(placed_worktree(clone, worker, index)) in busy:
         index += 1
     return index
