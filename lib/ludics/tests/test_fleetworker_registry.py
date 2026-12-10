@@ -2364,5 +2364,81 @@ class NotAbsent(RegistryCase):
         self.assertEqual(out["gap"]["waiting"], [f"{waiters} (unreadable)"])
 
 
+class HolderFacts(RegistryCase):
+    """THE HOLDER'S FACTS (ludics#1698): a refusal behind a measurement names its wave, task and deadline."""
+
+    def window(self, extra: dict[str, object] | None = None, **request_extra: object) -> tuple[int, Any, str]:
+        payload = {"box": "mac", "request": request("m-1", kind="measurement", wave="other-wave", worker="t9",
+                                                    **request_extra), **(extra or {})}
+        return self.call("window", payload, slots="mac=4")
+
+    def test_a_correctness_block_behind_another_waves_window_names_its_wave_task_and_deadline(self) -> None:
+        rc, opened, err = self.window({"deadline": 3600})
+        self.assertEqual(rc, 0, err)
+        rc, _, err = self.call("run", request("leg-1", wave="w"), slots="mac=4")
+        self.assertEqual(rc, 1)
+        # The words it had come first, unchanged (t1694 may read them); the facts are a clause of their own.
+        self.assertIn("(a measurement holds mac exclusively); measurement window m-1 of wave other-wave, task t9,"
+                      f" due by {opened['hold_deadline_at']} (in ", err)
+        # Not opened yet: the provisional bound is the start allowance plus the budget, from the anchor's clock.
+        minutes = (registry.WINDOW_START_WAIT + 3600) // 60
+        self.assertRegex(err, rf"\(in ({minutes}|{minutes - 1}) min\); its hold has not opened yet, and its budget"
+                              r" starts when it does\n")
+        with mock.patch.object(registry, "datetime", wraps=datetime) as clock:
+            at = datetime.fromisoformat(opened["created_at"]) + timedelta(minutes=5)
+            clock.now.return_value = at
+            rc, held, err = self.call("hold-open", {"request_id": "m-1", "execution_host": "mac", "evidence": "drained"})
+            self.assertEqual(rc, 0, err)
+            clock.now.return_value = at + timedelta(minutes=18, seconds=30)
+            rc, _, err = self.call("run", request("leg-1", wave="w"), slots="mac=4")
+        self.assertEqual(rc, 1)
+        self.assertIn(f"task t9, due by {held['hold_deadline_at']} (in 42 min)\n", err)
+        self.assertNotIn("has not opened", err)
+        with mock.patch.object(registry, "datetime", wraps=datetime) as clock:
+            clock.now.return_value = at + timedelta(hours=2)
+            err = self.call("run", request("leg-1", wave="w"), slots="mac=4")[2]
+        self.assertIn(f"due by {held['hold_deadline_at']} (past due)\n", err)
+
+    def test_a_measurement_with_no_deadline_and_a_second_window_say_so(self) -> None:
+        self.assertEqual(self.window()[0], 0)
+        rc, _, err = self.call("run", request("leg-1"), slots="mac=4")
+        self.assertEqual(rc, 1)
+        self.assertIn("exclusively); measurement window m-1 of wave other-wave, task t9, with no deadline recorded\n", err)
+        rc, _, err = self.call("window", {"box": "mac", "request": request("m-2", kind="measurement")}, slots="mac=4")
+        self.assertEqual(rc, 1)
+        self.assertIn("measurement window m-1 is already open on mac; open the next one when it concludes;"
+                      " measurement window m-1 of wave other-wave, task t9", err)
+
+    def test_a_suspended_record_names_its_windows_facts(self) -> None:
+        self.assertEqual(self.call("run", request("s", standing=True))[0], 0)
+        self.assertEqual(self.window({"deadline": 600})[0], 0)
+        rc, _, err = self.call("record", {"request_id": "s", "state": "running", "evidence": "unit"})
+        self.assertEqual(rc, 1)
+        self.assertIn("s is suspended by measurement window m-1, which restores it when it concludes; conclude it only"
+                      " once its worker has handed back; measurement window m-1 of wave other-wave, task t9, due by ", err)
+
+    def test_a_pending_mark_carries_its_wave_and_budget(self) -> None:
+        self.assertEqual(self.call("run", request("run-1"), slots="mac=4")[0], 0)
+        self.assertEqual(self.window({"deadline": 5400})[0], 3)
+        marks = self.call("pending-windows", {})[1]
+        self.assertEqual([(m["wave"], m["worker"], m["deadline"]) for m in marks], [("other-wave", "t9", 5400)])
+        self.assertRegex(registry.pending_facts(marks[0]),
+                         r"\Apending window m-1 of wave other-wave, task t9, not open yet, so no deadline runs; once its"
+                         r" hold opens it is due within 90 min; its mark lapses in (30|29) min unless it is asked again\Z")
+        # A mark written before the facts names neither (THE HOLDER'S FACTS).
+        self.assertEqual(registry.pending_facts({"id": "old", "worker": "t1", "expires_left": 0}),
+                         "pending window old of wave None, task t1, not open yet, so no deadline runs; it records no budget")
+
+    def test_a_listing_record_reads_its_minutes_off_deadline_left_and_compares_no_clock(self) -> None:
+        listed = {"request_id": "m", "window": True, "request": {"wave": "x", "worker": "t2"},
+                  "deadline_at": "2026-12-10T17:00:00+00:00", "deadline_left": 61, "hold_opened_at": "2026-12-10T16:00:00+00:00"}
+        self.assertEqual(registry.holder_facts(listed),
+                         "measurement window m of wave x, task t2, due by 2026-12-10T17:00:00+00:00 (in 2 min)")
+        self.assertEqual(registry.holder_facts({k: v for k, v in listed.items() if k != "deadline_left"}),
+                         "measurement window m of wave x, task t2, due by 2026-12-10T17:00:00+00:00")
+        self.assertEqual(registry.holder_facts({"request_id": "n", "deadline_at": "soon"}),
+                         "measurement n of wave None, task None, with no deadline recorded")
+
+
 if __name__ == "__main__":
     unittest.main()

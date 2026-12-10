@@ -22,7 +22,7 @@ from typing import Any
 from unittest import mock
 
 from ludics import agy, cli, proc
-from ludics.fleetworker import assign, boardstore, farside, farsideclose, gate, preflight, revision, takeover, tally, wave, wavedecide, wavedefaults, wavedrive, wavelaunch, waveloop, waveprep, wavereview, waveunprep, workers
+from ludics.fleetworker import assign, boardstore, farside, farsideclose, gate, preflight, revision, takeover, tally, tiprun, wave, wavedecide, wavedefaults, wavedrive, wavelaunch, waveloop, waveprep, wavereview, waveunprep, workers
 from ludics.fleetworker.boardstore import NO_BOARD_EXIT
 from ludics.fleetworker.supervision import cap_line, confirms_line, converge_line, converge_note, listed_line
 from ludics.fleetworker.config import Config, load_config
@@ -4952,6 +4952,21 @@ class ReservedLoop(unittest.TestCase):
         rc, out = self.drive([A], [0], 1)
         self.assertEqual([c[:2] for c in self.calls if c[:2] == ["execution", "run"]], [])
         self.assertIn("RESERVED wv-cc-slot-rog-1 on rog (outstanding, kept)", out)
+
+    def test_the_loops_refusal_line_carries_the_windows_facts(self) -> None:
+        # THE HOLDER'S FACTS (registry.py, ludics#1698): tip-run's own yield, whole on the loop's line.
+        window = {"request_id": "m-1", "state": "running", "window": True, "hold_opened_at": "2026-12-10T16:00:00+00:00",
+                  "request": {"execution_host": "rog", "kind": "measurement", "wave": "other-wave", "worker": "t9"},
+                  "deadline_at": "2026-12-10T17:00:00+00:00", "deadline_left": 2520}
+        why = tiprun.reserved_refusal([{**slot_rec(), "state": "suspended", "suspended_by": "m-1"}, window], "rog",
+                                      "wv-cc-2", "/home/u/integ", "wv-cc-slot-rog-1")
+        self.records = [rec(1, "concluded", "pass", B), slot_rec()]
+        self.answers = [Done(1, f"TIP-RUN NOT STARTED wv-cc-2: {why}; nothing reserved\n")]
+        rc, out = self.drive([A], [0], 1)
+        self.assertEqual(rc, 0, out)
+        self.assertIn(f"NOT STARTED at {A} on rog: TIP-RUN NOT STARTED wv-cc-2: its slot reservation wv-cc-slot-rog-1"
+                      " is suspended by m-1, a measurement window holding rog; measurement window m-1 of wave other-wave,"
+                      " task t9, due by 2026-12-10T17:00:00+00:00 (in 42 min); nothing reserved", out)
 
     def test_failover_after_the_threshold_and_return_on_the_first_home_start(self) -> None:
         self.records = [rec(1, "concluded", "pass", B), slot_rec()]

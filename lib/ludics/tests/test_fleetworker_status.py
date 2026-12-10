@@ -680,6 +680,65 @@ class CommandLine(unittest.TestCase):
             entry.run_verb(cfg, "status", ["rog", "w1"])
         observed.assert_called_once_with(cfg, ["--json", "--since", "2"])
         worker.assert_called_once_with(cfg, ["rog", "w1"])
+        # The box alone is THE BOX'S WINDOW (ludics#1698); no word is still the worker read's usage.
+        with mock.patch.object(status, "cmd_status_box", return_value=0) as box, \
+                mock.patch("ludics.fleetworker.workers.cmd_status", return_value=0) as worker:
+            entry.run_verb(cfg, "status", ["rog"])
+            entry.run_verb(cfg, "status", [])
+        box.assert_called_once_with(cfg, ["rog"])
+        worker.assert_called_once_with(cfg, [])
+
+
+class BoxWindow(Anchor):
+    """THE BOX'S WINDOW (ludics#1698): ``status <box>`` names what holds the box, through the real registry."""
+
+    def box(self, name: str = "local") -> tuple[int, str]:
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            try:
+                rc = status.cmd_status_box(self.cfg, [name])
+            except cli.Exit as exc:
+                return exc.rc, exc.message
+        return rc, out.getvalue()
+
+    def registry(self, action: str, payload: object) -> int:
+        from ludics.tests.test_fleetworker_registry import registry_call
+        rc, _, err = registry_call(self.root, action, payload, boxes="local", slots="local=4")
+        self.assertIn(rc, (0, 3), err)
+        return rc
+
+    def request(self, identity: str, **extra: object) -> dict[str, object]:
+        from ludics.tests.test_fleetworker_registry import request
+        return request(identity, agent_host="local", execution_host="local", **extra)
+
+    def test_a_free_box_an_open_window_and_a_pending_one(self) -> None:
+        self.assertEqual(self.box(), (0, "STATUS local: no measurement holds local, and no window is pending there\n"))
+        self.registry("window", {"box": "local", "request": self.request("m-1", kind="measurement", wave="ow", worker="t9"),
+                                 "deadline": 3600})
+        rc, out = self.box()
+        self.assertEqual(rc, 0, out)
+        self.assertRegex(out, r"\ASTATUS local: held by measurement window m-1 of wave ow, task t9, due by \S+"
+                              r" \(in (120|119) min\); its hold has not opened yet, and its budget starts when it does\n\Z")
+        self.registry("conclude", {"request_id": "m-1", "verdict": "not-launched", "log": "-", "evidence": "unit"})
+        self.registry("run", self.request("run-1"))
+        self.assertEqual(self.registry("window", {"box": "local", "request": self.request("m-2", kind="measurement",
+                                                                                           wave="ow", worker="t8"),
+                                                  "deadline": 600}), 3)
+        rc, out = self.box()
+        self.assertEqual(rc, 0, out)
+        self.assertRegex(out, r"\ASTATUS local: pending window m-2 of wave ow, task t8, not open yet, so no deadline runs;"
+                              r" once its hold opens it is due within 10 min; its mark lapses in (30|29) min unless it is"
+                              r" asked again\n\Z")
+
+    def test_a_box_off_the_roster_is_usage_and_an_unread_registry_is_said(self) -> None:
+        rc, out = self.box("rog")
+        self.assertEqual(rc, 2)
+        self.assertIn("status: rog is not a FLEET_BOXES entry", out)
+        with mock.patch.object(status, "listing", return_value=Done(1, "")), \
+                mock.patch.object(status, "pending_windows", return_value=Done(0, "[]")):
+            rc, out = self.box()
+        self.assertEqual((rc, out), (1, "STATUS local: the anchor's registry could not be read (exit 1), so what holds"
+                                        " local is unknown\n"))
 
 
 if __name__ == "__main__":

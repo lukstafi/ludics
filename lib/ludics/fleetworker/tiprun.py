@@ -86,7 +86,9 @@ is ``TIP-RUN NOT STARTED`` (exit 1), concluded as any. The far side passes ``--r
 still ``--wait 0``: a slot held by a batch that took it before the reservation stood refuses the
 run, and the loop tries again at its next start. A running run is never stopped by any of this. A
 run without ``--reserved`` -- a GPU loop's -- yields as step 2 says (non-standing records and live
-pending-window marks).
+pending-window marks). A yield to a measurement or a pending window ends with that window's wave,
+task and deadline (registry.py, THE HOLDER'S FACTS, ludics#1698), so the loop's ``NOT STARTED`` line
+carries them.
 
 Started, the record is moved to ``running`` with the revision, checkout, handle and log; not
 started, anything reserved is concluded ``not-launched`` with the reason as evidence, so a box the
@@ -272,7 +274,7 @@ from ludics.fleetworker.execution import field, gh_timeout, listing, pending_win
 from ludics.fleetworker.identity import die, my_token
 from ludics.fleetworker.leg import BASE, FLOOR, PIN, min_free_gib
 from ludics.fleetworker.preflight import refresh_box
-from ludics.fleetworker.registry import halt_generation, halt_reason, ref_name_ok
+from ludics.fleetworker.registry import halt_generation, halt_reason, holder_facts, pending_facts, ref_name_ok
 from ludics.fleetworker.transport import (
     BG_RUN_TAG,
     bg_run_path,
@@ -579,6 +581,14 @@ def yielding_to(records: list[dict[str, Any]], box: str, request_id: str) -> lis
     ]
 
 
+def measurement_facts(records: list[dict[str, Any]], box: str) -> str:
+    """THE HOLDER'S FACTS (registry.py, ludics#1698) of each measurement outstanding on ``box``, as
+    clauses of their own after a refusal's words: empty for none."""
+    return "".join(f"; {holder_facts(r)}" for r in records
+                   if r.get("state") != "concluded" and field(r, "request", "execution_host") == box
+                   and field(r, "request", "kind") == "measurement")
+
+
 def reserved_refusal(records: list[dict[str, Any]], box: str, request_id: str, checkout: str, reserved: str) -> str | None:
     """THE RESERVED RUN's step 2 off one registry read: why the run does not start, or None."""
     holder = next((r for r in records if str(r.get("request_id")).lower() == reserved.lower()), None)
@@ -586,7 +596,8 @@ def reserved_refusal(records: list[dict[str, Any]], box: str, request_id: str, c
             or field(holder, "request", "execution_host") != box):
         return f"{reserved} is no outstanding slot reservation on {box} (THE RESERVED RUN)"
     if holder.get("state") == "suspended":
-        return f"its slot reservation {reserved} is suspended by {holder.get('suspended_by')}, a measurement window holding {box}"
+        return (f"its slot reservation {reserved} is suspended by {holder.get('suspended_by')}, a measurement window"
+                f" holding {box}{measurement_facts(records, box)}")
     busy = [f"{r.get('request_id')} ({r.get('state')})" for r in records
             if r.get("state") != "concluded" and field(r, "request", "execution_host") == box
             and r.get("request_id") != request_id
@@ -595,7 +606,7 @@ def reserved_refusal(records: list[dict[str, Any]], box: str, request_id: str, c
                                                    or same_checkout(str(r.get("remote_checkout") or ""), checkout))))]
     if busy:
         return (f"{box} has {', '.join(busy)} outstanding; a reserved loop run yields to a measurement and to another"
-                f" loop run in {checkout} or still starting")
+                f" loop run in {checkout} or still starting{measurement_facts(records, box)}")
     return None
 
 
@@ -613,8 +624,9 @@ def pending_on(cfg: Config, box: str) -> str | None:
     named = [f"{m.get('id')}" + (" (unreadable)" if m.get("unreadable") else f" ({m.get('worker')}, {m.get('expires_left')}s left)")
              for m in marks if m.get("unreadable") or m.get("box") == box]
     if named:
+        facts = "".join(f"; {pending_facts(m)}" for m in marks if not m.get("unreadable") and m.get("box") == box)
         return (f"pending window {', '.join(named)} waits for {box}; a loop run starts no new run before it opens"
-                " (registry.py, THE PENDING WINDOW)")
+                f" (registry.py, THE PENDING WINDOW){facts}")
     return None
 
 
@@ -714,7 +726,7 @@ def cmd_tip_run(cfg: Config, args: list[str]) -> int:
         why = reserved_refusal(records, box, request_id, parsed.checkout, parsed.reserved) or pending_on(cfg, box)
     else:
         busy = yielding_to(records, box, request_id)
-        why = (f"{box} has {', '.join(busy)} outstanding; a loop run yields to it" if busy
+        why = (f"{box} has {', '.join(busy)} outstanding; a loop run yields to it{measurement_facts(records, box)}" if busy
                else pending_on(cfg, box))
     if why:
         cli.say(f"TIP-RUN NOT STARTED {request_id}: {why}; nothing reserved")
@@ -746,7 +758,8 @@ def cmd_tip_run(cfg: Config, args: list[str]) -> int:
     else:
         busy = yielding_to(records, box, request_id)
         if busy:
-            return not_started(cfg, request_id, f"{box} has {', '.join(busy)} outstanding, reserved beside this run; a loop run yields to it", nothing)
+            return not_started(cfg, request_id, f"{box} has {', '.join(busy)} outstanding, reserved beside this run; a loop run"
+                                                f" yields to it{measurement_facts(records, box)}", nothing)
 
     # The box's own fleet-worker.sh runs the slot, so it must be the one `execution run` just tried
     # to bring current: that refresh reports and never fails the dispatch, so it is asked again

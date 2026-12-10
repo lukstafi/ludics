@@ -360,11 +360,32 @@ class ReservedRun(unittest.TestCase):
                 self.assertEqual((rc, calls), (1, []))
                 self.assertIn("measure-1", out)
 
+    def test_a_held_window_names_its_wave_task_and_deadline(self) -> None:
+        # THE HOLDER'S FACTS (registry.py, ludics#1698): the loop's NOT STARTED line carries them.
+        window = {**outstanding("measure-1", "running", self.BOX, kind="measurement", wave="other-wave", worker="t9"),
+                  "window": True, "deadline_at": "2026-12-10T17:00:00+00:00", "deadline_left": 2520,
+                  "hold_opened_at": None}
+        for held in ([reservation(), window], [reservation(state="suspended", suspended_by="measure-1"), window]):
+            with self.subTest(held=held[0]["state"]):
+                rc, out, calls, _, _ = self.go(held)
+                self.assertEqual((rc, calls), (1, []))
+                self.assertRegex(out, r"TIP-RUN NOT STARTED w-cc-7: .*; measurement window measure-1 of wave other-wave,"
+                                      r" task t9, due by 2026-12-10T17:00:00\+00:00 \(in 42 min\); its hold has not"
+                                      r" opened yet, and its budget starts when it does; nothing reserved\n")
+        rc, out, _, _, _ = self.go([window], reserved="")
+        self.assertIn("measure-1 (running) outstanding; a loop run yields to it; measurement window measure-1 of wave"
+                      " other-wave, task t9, due by ", out)
+
     def test_a_pending_window_blocks_the_next_start(self) -> None:
         mark = {"box": self.BOX, "id": "measure-2", "worker": "t9", "expires_left": 900}
         rc, out, calls, _, _ = self.go(self.busy_box(), pending=json.dumps([mark]))
         self.assertEqual((rc, calls), (1, []))
         self.assertIn("pending window measure-2 (t9, 900s left) waits for macbook-pro", out)
+        # THE HOLDER'S FACTS (ludics#1698): the mark's wave and budget, after the words above.
+        rc, out, _, _, _ = self.go(self.busy_box(), pending=json.dumps([{**mark, "wave": "other-wave", "deadline": 3600}]))
+        self.assertIn("(registry.py, THE PENDING WINDOW); pending window measure-2 of wave other-wave, task t9, not open"
+                      " yet, so no deadline runs; once its hold opens it is due within 60 min; its mark lapses in 15 min"
+                      " unless it is asked again; nothing reserved", out)
         elsewhere = {**mark, "box": "tuf-amd-linux"}
         self.assertEqual(self.go(self.busy_box(), pending=json.dumps([elsewhere]))[0], 0, "another box's window")
 
@@ -445,7 +466,9 @@ class GpuPendingWindow(unittest.TestCase):
         self.assertEqual((rc, calls), (1, []))
         read_pending.assert_called_once()
         self.assertIn("TIP-RUN NOT STARTED w-gpu-rog-7: pending window measure-9 (t2429, 900s left) waits for rog-nv-linux;"
-                      " a loop run starts no new run before it opens (registry.py, THE PENDING WINDOW); nothing reserved", out)
+                      " a loop run starts no new run before it opens (registry.py, THE PENDING WINDOW); pending window"
+                      " measure-9 of wave None, task t2429, not open yet, so no deadline runs; it records no budget; its"
+                      " mark lapses in 15 min unless it is asked again; nothing reserved", out)
 
     def test_a_gpu_loop_starts_with_no_live_pending_mark_or_one_on_another_box(self) -> None:
         elsewhere = {"box": "minix-amd-linux", "id": "measure-9", "worker": "t2429", "expires_left": 900}

@@ -336,6 +336,7 @@ from ludics.fleetworker.slotrecord import HOLDER_READ as HOLDER_READ, Holder, re
 from ludics.fleetworker.execution import field, jq_text, listing, open_hold, records_of, registry_source, same_checkout
 from ludics.fleetworker.holdrecord import RunRecord
 from ludics.fleetworker.identity import die
+from ludics.fleetworker.registry import holder_facts
 from ludics.fleetworker.transport import substitution
 
 HOLD_WAIT = 30  # seconds for systemd-inhibit to answer HELD or refuse; it answers at once
@@ -1515,12 +1516,17 @@ def describe_measurement(box: str, record: dict[str, Any], prefix: str = SLOT_PR
     # A request without an issue (ludics-lite#664: a post-wave task, an integration run) is named by its purpose.
     issue = jq_text(field(record, "request", "issue") or field(record, "request", "purpose"))
     since = jq_text(record.get("created_at"))
-    due = deadline_of(record)
-    end = "no expected end is recorded" if due is None else f"due to conclude by {jq_text(record.get('deadline_at'))}"
+    # THE HOLDER'S FACTS (registry.py, ludics#1698): its wave, task and deadline, as every refusal says them.
     return (
         f"{prefix} {box}: {what} {jq_text(record.get('request_id'))} holds {box} (coordinator {owner};"
-        f" {worker} for {issue}; reserved {since}; {end})"
+        f" {worker} for {issue}; reserved {since}); {holder_facts(record)}"
     )
+
+
+def facts_of(records: list[dict[str, Any]]) -> str:
+    """THE HOLDER'S FACTS (registry.py, ludics#1698) of each measurement a refusal names, as clauses
+    of their own after its words: empty for none."""
+    return "".join(f"; {holder_facts(record)}" for record in records)
 
 
 def deadline_of(record: dict[str, Any]) -> datetime | None:
@@ -1818,7 +1824,8 @@ def await_measurements(cfg: Config, box: str, records: list[dict[str, Any]], bou
             else:
                 ids = ", ".join(jq_text(r.get("request_id")) for r in at_cutoff)
                 reason = f"measurement {ids} still holds {box}"
-            cli.say(f"{voice.prefix} REFUSED {box}: {reason} after {shown}s ({said}); {voice.refused}")
+            facts = "" if isinstance(at_cutoff, Ended) else facts_of([r for r in at_cutoff if "request" in r])
+            cli.say(f"{voice.prefix} REFUSED {box}: {reason} after {shown}s ({said}); {voice.refused}{facts}")
             return 1
         if now >= progress:
             ids = ", ".join(jq_text(r.get("request_id")) for r in holding)
@@ -1888,8 +1895,9 @@ def reserved_slot(box: str, cap: int, tokens: int, cpu: bool, records: list[dict
         return Refused(f"{SLOT_PREFIX} REFUSED {box}: --reserved names {named}, which is no outstanding slot reservation"
                        f" on {box} ({ids or 'none is'}{' holds it' if ids else ''}); nothing ran")
     if mine.get("state") == "suspended":
+        window = [r for r in records if r.get("request_id") == mine.get("suspended_by")]
         return Refused(f"{SLOT_PREFIX} REFUSED {box}: the slot reservation {named} is suspended by"
-                       f" {mine.get('suspended_by')}, a measurement window holding {box}; nothing ran")
+                       f" {mine.get('suspended_by')}, a measurement window holding {box}; nothing ran{facts_of(window)}")
     if tokens and not cpu:
         return Refused(f"{SLOT_PREFIX} REFUSED {box}: slot {cap}, the reserved one, is no GPU token of {box}"
                        f" ({tokens} of {cap}): a reserved batch declares --cpu")
@@ -2095,6 +2103,7 @@ def cmd_slot(cfg: Config, args: list[str]) -> int:
             " exclusively; standing reservations here are suspended until it concludes, so retry this batch"
             " then (no request needed), or wrap it in `execution slot --wait-window`, which waits for that;"
             " only a batch inside its own `execution hold --request <id>` runs there"
+            + facts_of(measurement_records(records, box))
         )
         return 1
     if measuring:
@@ -2102,6 +2111,7 @@ def cmd_slot(cfg: Config, args: list[str]) -> int:
             f"{SLOT_PREFIX} REFUSED {box}: a measurement holds the box exclusively ({measuring}); only a batch"
             " inside its own `execution hold --request <id>` runs there"
             + ("" if marker_measure or parsed.window_wait is not None else ", and `--wait-window` waits for it")
+            + facts_of(measurement_records(records, box))
         )
         return 1
     reservation = reserved_slot(box, cap, tokens, cpu, records, parsed.reserved)

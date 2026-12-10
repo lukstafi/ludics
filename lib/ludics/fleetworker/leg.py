@@ -460,7 +460,7 @@ from ludics.fleetworker import execution, graces, revision, slot
 from ludics.fleetworker.config import Config, fetch_timeout_s
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.preflight import knob
-from ludics.fleetworker.registry import bound_commit, ref_name_ok
+from ludics.fleetworker.registry import bound_commit, holder_facts, ref_name_ok
 from ludics.fleetworker.transport import UNREACHABLE, Done, fleet_name, far_argv, is_local, prelude, put_file, substitution
 
 USAGE = (
@@ -1566,8 +1566,10 @@ def await_window(cfg: Config, request: str, record: dict[str, Any], records: lis
     window = execution.jq_text(record.get("suspended_by"))
     bound = window_bound(slot_flags)
     if bound is None:
+        # THE HOLDER'S FACTS (registry.py, ludics#1698): the window's wave, task and deadline.
+        facts = "".join(f"; {holder_facts(r)}" for r in records if r.get("request_id") == window and "request" in r)
         return refused(f"{request} is suspended by measurement window {window}; run the leg once that window"
-                       " concludes, or give it --wait-window, which waits for it")
+                       f" concludes, or give it --wait-window, which waits for it{facts}")
     host = execution.jq_text(execution.field(record, "request", "execution_host"))
 
     def holders(read: list[dict[str, Any]]) -> list[dict[str, Any]] | slot.Ended:

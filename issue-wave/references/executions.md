@@ -127,8 +127,9 @@ else. While the window is being opened and while it is open:
 - **A second window** on the box is refused, naming the open one: one measurement per window. A
   retried `window` with the same payload never dispatches twice.
 
-`execution list --active --compact --host <box>` is the read for "is a window open on this box":
-it shows a suspended reservation by its state and its `suspended_by`.
+`fleet-worker.sh status <box>` is the read for "is a window open on this box": each measurement or
+pending window there, with its wave, task and deadline, as refusals behind it name them;
+`execution list --active --compact --host <box>` shows suspended reservations.
 
 **The drain.** `execution hold --request <id>` takes every slot of the box before its runner
 starts, so no batch runs beside the measurement however it was admitted: a batch already running
