@@ -20,7 +20,8 @@
 #   - a box not up on native Linux is left alone and its clock cleared;
 #   - a sleep wake-lab refuses clears the clock; --dry-run never sleeps;
 #   - a WSL box (kind_of says wsl): the same clock ending in `down` and never `sleep`; the probe
-#     over its lan alias, or its win alias when lan is not up, on an unshared connection; every
+#     over its lan alias, or its win alias when lan is not up, has no alias or prints no probe
+#     line, on an unshared connection; every
 #     busy signal -- each status field off its quiet value (a guest that answers, neither Windows
 #     alias up), no alias on the endpoint row for the route that is up, a logged-in user, another
 #     ssh connection, a running guest, a load over the bound, each probe field reading `?` or
@@ -80,12 +81,14 @@ case "$1" in
   *) exit 2 ;;
 esac
 FAKE
-# The fake ssh: FAKE_SSH_DOWN=1 answers nothing, FAKE_SSH_HANG=1 never returns; otherwise the
+# The fake ssh: FAKE_SSH_DOWN=1 answers nothing (FAKE_SSH_DOWN_ALIAS: on that alias alone),
+# FAKE_SSH_HANG=1 never returns; otherwise the
 # probe text runs here, its /proc/loadavg read from $FAKE_LOADAVG and its loginctl the fake below.
 cat >"$tmp/bin/ssh" <<'SSH'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"$FAKE_SSH_CALLS"
 [ "${FAKE_SSH_DOWN:-0}" = 1 ] && exit 255
+case " $* " in *" ${FAKE_SSH_DOWN_ALIAS:-no such alias} "*) exit 255 ;; esac
 [ "${FAKE_SSH_HANG:-0}" = 1 ] && exec sleep 30
 cmd=${*: -1}
 XDG_SESSION_ID=${FAKE_OWN_SESSION:-7} bash -c "${cmd//\/proc\/loadavg/$FAKE_LOADAVG}"
@@ -278,7 +281,8 @@ wbusy_case "a guest that answers" "status: os=wsl" \
   "FAKE_STATUS=$(printf '%s' "$WIN_QUIET" | sed 's/wsl=--  os=windows/wsl=UP  os=wsl/')"
 wbusy_case "neither Windows alias up" "status: neither lan=UP nor win=UP" \
   "FAKE_STATUS=$(printf '%s' "$WIN_QUIET" | sed 's/lan=UP/lan=--/; s/win=UP/win=--/')"
-wbusy_case "no lan alias on the endpoint row" "no lan alias on its endpoint-map row" FAKE_NO_ALIAS=1
+wbusy_case "no alias on the endpoint row for the one route that is up" "no lan alias on its endpoint-map row" \
+  FAKE_NO_ALIAS=1 "FAKE_STATUS=$(printf '%s' "$WIN_QUIET" | sed 's/win=UP/win=--/')"
 wbusy_case "a logged-in user" "1 logged-in user(s)" "FAKE_WIN_PROBE=IDLE_PROBE load=0.10 users=1 ssh=0 guests=0"
 wbusy_case "another ssh connection" "2 other ssh connection(s)" "FAKE_WIN_PROBE=IDLE_PROBE load=0.10 users=0 ssh=2 guests=0"
 wbusy_case "a running WSL guest" "1 running WSL guest(s)" "FAKE_WIN_PROBE=IDLE_PROBE load=0.10 users=0 ssh=0 guests=1"
@@ -288,9 +292,24 @@ for f in load users ssh guests; do
     "FAKE_WIN_PROBE=$(printf 'IDLE_PROBE load=0.10 users=0 ssh=0 guests=0' | sed "s/$f=[^ ]*/$f=?/")"
 done
 wbusy_case "a probe line missing a field" "probe over elite-lan unanswered or unreadable" "FAKE_WIN_PROBE=IDLE_PROBE load=0.10 users=0 guests=0"
-wbusy_case "a probe that prints no line of its own" "probe over elite-lan unanswered or unreadable" "FAKE_WIN_PROBE=quser : not recognized"
-wbusy_case "an unanswered probe" "probe over elite-lan unanswered or unreadable" FAKE_SSH_DOWN=1
-wbusy_case "a probe past its deadline" "probe over elite-lan unanswered or unreadable" FAKE_SSH_HANG=1
+wbusy_case "a probe that prints no line of its own on either route" "probe over elite-lan or elite-nv-win unanswered or unreadable" "FAKE_WIN_PROBE=quser : not recognized"
+wbusy_case "a probe unanswered on both routes" "probe over elite-lan or elite-nv-win unanswered or unreadable" FAKE_SSH_DOWN=1
+wbusy_case "a probe past its deadline on both routes" "probe over elite-lan or elite-nv-win unanswered or unreadable" FAKE_SSH_HANG=1
+wbusy_case "an unanswered probe on the one route that is up" "probe over elite-lan unanswered or unreadable" \
+  FAKE_SSH_DOWN=1 "FAKE_STATUS=$(printf '%s' "$WIN_QUIET" | sed 's/win=UP/win=--/')"
+# A route that status saw up and that prints no probe line hands over to the next one; a line
+# that was read is the reading, and is not asked for again over the other route.
+printf '%s %s\n' "$T0" "$T0" >"$state/elite"
+wrun WAKE_LAB_IDLE_NOW=$((T0 + 60)) FAKE_SSH_DOWN_ALIAS=elite-lan --
+contains "$out" 'elite: quiet for 60s' && grep -q 'elite-lan powershell' "$FAKE_SSH_CALLS" && grep -q 'elite-nv-win powershell' "$FAKE_SSH_CALLS" \
+  && ok "WSL box: a lan connection that fails hands the probe to win" || ko "WSL lan fails, win answers: $out -- $(cat "$FAKE_SSH_CALLS")"
+printf '%s %s\n' "$T0" "$T0" >"$state/elite"
+wrun WAKE_LAB_IDLE_NOW=$((T0 + 60)) FAKE_NO_ALIAS=1 --
+contains "$out" 'elite: quiet for 60s' && grep -q 'elite-nv-win powershell' "$FAKE_SSH_CALLS" \
+  && ok "WSL box: with no lan alias on the row the probe goes over win" || ko "WSL no lan alias: $out -- $(cat "$FAKE_SSH_CALLS")"
+wrun WAKE_LAB_IDLE_NOW=$((T0 + 120)) "FAKE_WIN_PROBE=IDLE_PROBE load=0.10 users=? ssh=0 guests=0" --
+contains "$out" 'elite: busy (probe over elite-lan unanswered or unreadable' && [ "$(grep -c powershell "$FAKE_SSH_CALLS")" -eq 1 ] \
+  && ok "WSL box: a probe line with a ? is the reading, not retried over win" || ko "WSL unreadable line: $out -- $(cat "$FAKE_SSH_CALLS")"
 printf '%s %s\n' "$T0" "$T0" >"$state/elite"
 wrun WAKE_LAB_IDLE_NOW=$((T0 + 60)) "FAKE_WIN_PROBE=IDLE_PROBE load=1.00 users=0 ssh=0 guests=0" --
 contains "$out" 'elite: quiet for 60s' && ok "WSL control: a load exactly at the bound is quiet" || ko "WSL load at the bound: $out"

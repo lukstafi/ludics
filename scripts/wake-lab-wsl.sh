@@ -1336,14 +1336,27 @@ win_dest() { # win_dest <box> — the first Windows alias that answers, empty if
 # `SetSuspendState` can drop the connection mid-command. A drop is provisional success only
 # after Windows echoed the start marker: a dual-boot box may have no Windows SSH endpoint at all.
 # Keep the command attached to this session; a detached child dies with it.
-# The command goes once, over the first Windows alias that answers (win_dest: lan, then win), the
-# routes status and the down confirmation already read: a box up on its lan alias alone, its
-# Tailscale route down, is parked like any other (ludics#1703). When neither answers a probe it
-# goes over win as before, and that attempt's own failure is the report.
+# The command goes once, over the first Windows alias that answers (lan, then win), the routes
+# status and the down confirmation already read: a box up on its lan alias alone, its Tailscale
+# route down, is parked like any other (ludics#1703). When neither answers it goes over win as
+# before, and that attempt's own failure is the report.
+# The route is chosen by power_dest, not win_dest: ssh_probe accepts a host key it has never seen
+# (accept-new), which suits a liveness read and not the choice of where a shutdown goes. A lan
+# alias is a bare address, and one this machine never enrolled may be another box's by now, so
+# this probe runs under the operator's own host-key policy, as the power command itself does.
+power_dest() { # power_dest <box> — the first Windows alias that answers an unenrolling probe
+  local d
+  for d in $(endpoint_of "$1" lan) $(endpoint_of "$1" win); do
+    [ -n "$d" ] || continue
+    capped "$PROBE_CAP" ssh -o BatchMode=yes -o ConnectTimeout=5 "$d" 'exit 0' >/dev/null 2>&1 &&
+      { echo "$d"; return 0; }
+  done
+  echo ""
+}
 wsl_power_action() { # power_action <verb> <box>
   local verb=$1 name=$2 ts dest cmd output action_rc
   ts=$(endpoint_of "$name" win) || { echo "unknown machine: $name" >&2; return 1; }
-  dest=$(win_dest "$name")
+  dest=$(power_dest "$name")
   [ -z "$dest" ] || ts=$dest
   case "$verb" in
     sleep)     cmd='rundll32.exe powrprof.dll,SetSuspendState 0,1,0' ;;
