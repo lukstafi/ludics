@@ -35,9 +35,9 @@ STATE-CHANGE AND SUPERSESSION RULES (closed allowlist; fail closed):
     exited), with non-empty ``session``, numeric ``resumes``, and ``turn == --turn``;
   - ``logs/drive.jsonl`` holds ``status == "attention"`` as the last entry for
     ``(task, worker, session, turn, count)``, no newer worker turn ``> --turn``, and no earlier
-    open Claude review (``OPEN_REVIEW``); if multiple sessions of ``<task>`` appear at ``--turn`` in
-    ``logs/drive.jsonl`` (e.g. a same-name replacement before enqueue), ``--session <sid>`` is
-    required to disambiguate;
+    open Claude review or peer plan relay (``wavedrive.OPEN_RUNS``); if multiple sessions of
+    ``<task>`` appear at ``--turn`` in ``logs/drive.jsonl`` (e.g. a same-name replacement before
+    enqueue), ``--session <sid>`` is required to disambiguate;
   - no other ``pending`` or ``delivering`` delivery exists for ``<task>``;
   - each ``--for-request <id>[=<sha>]`` exists in the registry, belongs to this ``wave`` and
     ``worker``, is not ``concluded``, binds a commit (``registry.bound_commit`` non-None, 40- or
@@ -729,8 +729,8 @@ def cmd_deliver(cfg: Config, args: list[str]) -> int:
     if open_rev is not None:
         return _refuse(
             task,
-            f"an earlier review on turn {open_rev.get('turn')} of {worker.box}/{worker.name} is still running"
-            " and owns the next reply; wait for that review to finish",
+            f"an earlier review or peer plan relay on turn {open_rev.get('turn')} of {worker.box}/{worker.name} is still running"
+            " and owns the next reply; wait for it to finish",
         )
     ledger_count = len(_task_ledger(ledger, task))
 

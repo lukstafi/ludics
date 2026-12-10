@@ -408,9 +408,8 @@ Every D3 gets `paired+critique` and an issue on the D2/D3 border gets
 and the worker reconciles the two plans before it codes
 ([paired-planning.md](references/paired-planning.md)); in `paired+critique` the worker hands the
 reconciled plan back first, and a critic reads it in a fresh read-only session. The planner and
-critic are the wave file's `planning` (*Launch*), which `peer-plan.sh start --wave-file <wave.json>
---task <task>`, `peer-plan.sh critique` and `preflight --planner <wave.json>` read for each task's
-kind with no `--model` overrides; a wave file that names none gets `peer-plan.sh`'s built-in pair.
+critic are the wave file's `planning` (*Launch*), read per task kind by `peer-plan.sh --wave-file`
+and `preflight --planner`, else `peer-plan.sh`'s built-in pair.
 D1 and plain D2 issues get neither. List the mode per issue in the wave summary, where it is
 veto-able like tier 2. Under a Claude or Antigravity (Neon) coordinator a Codex worker's issue
 pairs like any other. Under a Codex coordinator, pairing a Codex worker is a tier-3 question, and
@@ -472,7 +471,8 @@ branch). The verbs do the rest, on one of three routes
   <wave.json>`. Each tick the driver reads the launch gate, prepares the first due task at the main
   branch's tip as fetched then (so a dependent starts from the base its prerequisite merged into),
   and launches it. A prep that refuses, or a launch that ended in doubt, is an attention line, and
-  that task is then yours.
+  that task is then yours. Post a paired entry's decisions before queueing it: its planner reads the
+  issue at launch.
 - **A CLI task you launch yourself**: `fleet-worker.sh wave prep <wave.json> <task> --base <sha>
   --profile <name> --tier <tier> [--acceptance measurement] [--host <box>]`, then `wave launch <wave.json> <task>`, which runs `launch` (the
   box's preflight, the base gate, the worktree and the standing reservation in one fenced step)

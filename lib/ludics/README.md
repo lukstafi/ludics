@@ -1129,6 +1129,13 @@ dispatch inheritance and the not-launched exception. The new Drive and registry 
 
 Agent notes (wave-20261125-ludics, t1345): Driver startup retries busy non-blocking flocks for 50 ms. Plain heartbeat carries forward any saved loop liveness sample. Until-attention checks loops last seen stopped before its first sleep. The wave fixtures hold the real shared probe across startup and verify that the original code refuses both verbs.
 
+Agent notes (wave-20261210-ludics, t1669): `wavedrive.py`'s PAIRED PLANNING runs
+paired-planning.md's steps 1-4 and 6 for a CLI worker through the `peer-plan.sh` verbs and reads
+peer-plan's own records (`plan-run`, `critique-run`, the outputs), so a hand-started planner pairs
+too. A plan's stage is the ledger's (`kind` `plan`, `stage` first/reconciled, per worker session).
+The `DrivePaired` fakes leave each verb's files as peer-plan would; their flag check reads
+`peerplan.plan.USAGE`, so a verb whose flags change fails there, not only on a live wave.
+
 Agent notes (wave-20261125-ludics, t1357): `wavedrive.py`'s THE MARKERS defines the fenced and
 quoted forms excluded from the driver. The Gemini re-prompt spends one attempt per worker session
 before unstick. An interrupted attempt on the same returned turn goes to coordinator attention.

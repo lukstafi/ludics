@@ -642,7 +642,7 @@ class WaveDeliver(DeliverCase):
             # Enqueue refuses while turn 0 review is still open.
             rc, out, _ = self.deliver("t42", "--turn", "1", "--message", self.msg_path, "--when-ready")
             self.assertEqual(rc, 1)
-            self.assertIn("earlier review on turn 0", out)
+            self.assertIn("earlier review or peer plan relay on turn 0", out)
 
             # Even if a ready delivery record for turn 1 exists on disk, the driver MUST hold it while review runs.
             ddir = os.path.join(self.wavedir, "deliveries")
