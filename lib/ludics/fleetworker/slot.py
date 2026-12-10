@@ -1740,7 +1740,7 @@ class WaitingRecord:
 def await_measurements(cfg: Config, box: str, records: list[dict[str, Any]], bound: WindowBound,
                        command: Sequence[str], voice: Voice = SLOT_VOICE,
                        holders: Callable[[list[dict[str, Any]]], list[dict[str, Any]] | Ended] | None = None,
-                       registered: bool = False, waiter: dict[str, Any] | None = None) -> list[dict[str, Any]] | int:
+                       registered: bool = False) -> list[dict[str, Any]] | int:
     """``--wait-window`` (ludics-lite#557): block until no measurement is outstanding on ``box``,
     re-reading the registry every ``FLEET_SLOT_WINDOW_POLL`` seconds (15), for at most ``bound``
     seconds -- or, for a bare ``--wait-window`` (``BY_DEADLINE``), until ``window_cutoff`` -- the
@@ -1757,9 +1757,7 @@ def await_measurements(cfg: Config, box: str, records: list[dict[str, Any]], bou
     # box. ``registered`` says the read that found the box held already did (the caller's, made with
     # ``waiter_of``); otherwise the first read here is at once, so a window opened before the first
     # poll would be due sees this waiter too.
-    # ``waiter``, when given, is the caller's own registration (``execution leg``'s, one per wait: THE
-    # YIELD in leg.py), so the heartbeat its reads keep is the one its caller releases.
-    waiter = waiter_of(cfg, command, box=box) if waiter is None else waiter
+    waiter = waiter_of(cfg, command, box=box)
     beat = not registered
     start = time.monotonic()
     # The bound in whole seconds, said as it is: never read back off the monotonic clock, where

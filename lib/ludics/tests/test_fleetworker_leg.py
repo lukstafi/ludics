@@ -11,6 +11,7 @@ import select
 import shlex
 import shutil
 import signal
+import struct
 import subprocess
 import sys
 import tempfile
@@ -54,15 +55,6 @@ class Stream(unittest.TestCase):
     def test_the_sentinel_is_the_status_and_every_line_passes_through(self) -> None:
         rc, out, _ = self.run_far("echo one\nprintf 'execution-leg t0k: exit: 125\\n'\nexit 0\n", local=False)
         self.assertEqual((rc, out), (125, "one\nexecution-leg: exit: 125\n"))
-
-    def test_a_held_line_under_the_token_is_held_and_never_output(self) -> None:
-        # THE YIELD (ludics#1662): consumed as the status is; another token's is a runner's output.
-        rc, out, _ = self.run_far("printf 'execution-leg t0k: held\\n'; exit 0\n", local=True)
-        self.assertEqual((rc, out), (leg.HELD, ""))
-        rc, out, _ = self.run_far("printf 'execution-leg f00: held\\n'; exit 0\n", local=True)
-        self.assertEqual((rc, out), (0, "execution-leg f00: held\n"))
-        rc, _, _ = self.run_far("printf 'execution-leg t0k: held\\n'; printf 'execution-leg t0k: exit: 2\\n'; exit 0\n", local=True)
-        self.assertEqual(rc, 2)
 
     def test_a_sentinel_after_output_with_no_newline_gets_a_line_of_its_own(self) -> None:
         rc, out, _ = self.run_far("printf partial; printf 'execution-leg t0k: exit: 255\\n'; exit 255\n", local=False)
@@ -1294,7 +1286,7 @@ class WindowWait(unittest.TestCase):
         reader = mock.Mock(side_effect=reads)
         with mock.patch.object(slot, "read_registry", reader), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            result = leg.await_window(cfg, "it", records[0], records, leg.window_bound(flags), ["tools/check.sh"])
+            result = leg.await_window(cfg, "it", records[0], records, flags, ["tools/check.sh"])
         return result, out.getvalue(), err.getvalue(), reader.call_count
 
     def test_without_wait_window_it_is_refused_at_once_naming_the_window(self) -> None:
@@ -1429,13 +1421,13 @@ HINT = ": a ~ expanded by the caller's shell? spell far-side paths absolutely, o
 
 def leg_args(co: str, wt: str, *, remote: str = "origin", rev: str = "main", want: str = "", pname: str = "",
              request: str = "req", fetch_timeout: str = "5", token: str = "t0k", fname: str = "", no_config: str = "0",
-             min_free: str = "0", base: str = "", lock_wait: str = "0", yields: str = "0", rerun: str = "0",
+             min_free: str = "0", base: str = "", lock_wait: str = "0",
              kind: str = "correctness", host: str = "box", wrap: tuple[str, ...] = (), nest: tuple[str, ...] = (),
              runner: tuple[str, ...] = ("true",)) -> list[str]:
     """The far side's positional arguments, in ``leg.LEG``'s order (the list ``run_leg`` sends), with
     a test's defaults: the next argument it takes is added here, not in every test that runs it."""
     return [co, wt, remote, rev, want, pname, request, fetch_timeout, token, fname, no_config, min_free, base,
-            lock_wait, yields, rerun, kind, host, wt, str(len(wrap)), *wrap, str(len(nest)), *nest, *runner]
+            lock_wait, kind, host, wt, str(len(wrap)), *wrap, str(len(nest)), *nest, *runner]
 
 
 class ForeignHome(unittest.TestCase):
@@ -1854,10 +1846,11 @@ class WorktreeWait(unittest.TestCase):
         self.addCleanup(holder.kill)
         return holder
 
-    def shell(self, bound: str, *, after: str = "", stderr: Any = subprocess.PIPE) -> "subprocess.Popen[bytes]":
+    def shell(self, bound: str, *, after: str = "", stderr: Any = subprocess.PIPE,
+              line: str = "waiting for it") -> "subprocess.Popen[bytes]":
         # The far shell's own use: fd 9 opened on the lock, the helper, its status on stdout.
         script = (f"LEG_FLOCK_PY={shlex.quote(leg.LEG_FLOCK_PY)}\nSKILLS_REPO={shlex.quote(str(ROOT))}\n"
-                  + leg.WORKTREE + f'exec 9>>"$1"\nleg_flock {bound} "waiting for it"; echo "rc=$?"\n' + after)
+                  + leg.WORKTREE + f'exec 9>>"$1"\nleg_flock {bound} {shlex.quote(line)}; echo "rc=$?"\n' + after)
         return subprocess.Popen(["bash", "-c", script, "x", str(self.lock)], stdout=subprocess.PIPE, stderr=stderr)
 
     def probe(self) -> bool:
@@ -1903,6 +1896,12 @@ class WorktreeWait(unittest.TestCase):
         # helper may not report a contended acquisition after it. Its shell keeps fd 9 (the open
         # file, and so the lock) for seconds after the helper exits: a lock taken late must be
         # released by the helper itself.
+        # Synchronized on the contended write itself (finding 8 on #1720): the pipe is filled, a little
+        # of it read back, and the helper's waiting line is longer than any pipe holds, so its write
+        # (only ever made once the lock was found held) fills that room and stalls; the room filling
+        # is the signal to release the holder.
+        import termios
+
         read_end, write_end = os.pipe()
         os.set_blocking(write_end, False)
         try:
@@ -1911,15 +1910,20 @@ class WorktreeWait(unittest.TestCase):
         except BlockingIOError:
             pass
         os.set_blocking(write_end, True)
-        # The holder goes well after the helper has started (its waiting line cannot be read: it is
-        # the write that stalls) and well before the bound.
+        os.read(read_end, 1024)
+
+        def queued() -> int:
+            return struct.unpack("i", fcntl.ioctl(read_end, termios.FIONREAD, b"\0\0\0\0"))[0]
+
+        room = queued()
         holder = self.hold(60)
-        shell = self.shell("4", after="sleep 7\n", stderr=write_end)
-        for _ in range(100):
-            if subprocess.run(["pgrep", "-P", str(shell.pid)], capture_output=True).returncode == 0:
+        shell = self.shell("4", after="sleep 7\n", stderr=write_end, line="w" * (1 << 18))
+        for _ in range(300):
+            if queued() > room:
                 break
             time.sleep(0.05)
-        time.sleep(2)
+        else:
+            self.fail("the helper never wrote its waiting line")
         holder.kill()
         holder.wait()
         os.close(write_end)
@@ -2020,8 +2024,8 @@ class Gate(unittest.TestCase):
     def test_both_listings_of_a_window_hold_a_correctness_leg(self) -> None:
         # A window published beside the record it has not yet suspended, and a suspension whose
         # window this read does not list (the confirm checkpoint's finding 2 on #1672).
-        self.assertEqual(gate([running(), window("w1")]), "held measurement w1 is outstanding on testbox")
-        self.assertEqual(gate([standing()]), "held it is suspended by measurement window w1")
+        self.assertTrue(gate([running(), window("w1")]).startswith("held measurement w1 is outstanding on testbox"))
+        self.assertTrue(gate([standing()]).startswith("held it is suspended by measurement window w1"))
         # A measurement on another box is not this one's.
         other = window("w2")
         other["request"]["execution_host"] = "rog"
@@ -2073,163 +2077,33 @@ class Gate(unittest.TestCase):
 
 
 class JudgeOwnsItsRead(unittest.TestCase):
-    """THE GATE's judge ends its read with itself, and the far shell's own run of it holds none of
-    the leg's descriptors (the at-open checkpoint's finding 5 on #1720)."""
+    """THE GATE's judge reads in its own process group, so the reap of its wrapper's command group (a
+    stop, a slot's deadline: group.py's kill of the command's group) ends a stalled read with it (the
+    at-open checkpoint's finding 5 on #1720)."""
 
-    def setUp(self) -> None:
-        self.tmp = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
-
-    def alive(self, pid: int) -> bool:
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            return False
-        return True
-
-    def test_a_stopped_judge_ends_its_stalled_read(self) -> None:
-        fw = self.tmp / "fw"
-        fw.write_text(f'#!/bin/sh\necho $$ > {shlex.quote(str(self.tmp / "reader"))}\nexec sleep 60\n')
-        fw.chmod(0o755)
-        judge = subprocess.Popen([PY, "-c", leg.GATE_PY, str(self.tmp / "verdict"), str(fw), "it", "", "testbox",
-                                  "correctness", "/h/wt", "120"])
-        for _ in range(100):
-            if (self.tmp / "reader").exists() and (self.tmp / "reader").read_text().strip():
-                break
-            time.sleep(0.1)
-        reader = int((self.tmp / "reader").read_text())
-        judge.send_signal(signal.SIGTERM)
-        self.assertEqual(judge.wait(timeout=30), 128 + signal.SIGTERM)
-        for _ in range(50):
-            if not self.alive(reader):
-                break
-            time.sleep(0.1)
-        self.assertFalse(self.alive(reader), "the judge's read outlived it")
-
-    def test_the_far_shells_own_judge_holds_no_worktree_lock(self) -> None:
-        lock = self.tmp / "lock"
-        lock.touch()
-        prog = self.tmp / "judge.py"
-        prog.write_text(f"import time\nopen({str(self.tmp / 'started')!r}, 'w').close()\ntime.sleep(30)\n")
-        script = (f"SKILLS_REPO={shlex.quote(str(ROOT))}\nBOX=box\n" + leg.JUDGE_APART
-                  + f'exec 9>>"$1"\n{shlex.quote(PY)} -c "import fcntl; fcntl.flock(9, fcntl.LOCK_EX)"\n'
-                  + f'judge_apart {shlex.quote(str(prog))} &\necho $!\nwait\n')
-        shell = subprocess.Popen(["bash", "-c", script, "x", str(lock)], stdout=subprocess.PIPE)
-        assert shell.stdout is not None
-        judge = int(shell.stdout.readline())
-        self.addCleanup(lambda: os.kill(judge, signal.SIGKILL) if self.alive(judge) else None)
-        for _ in range(100):
-            if (self.tmp / "started").exists():
-                break
-            time.sleep(0.1)
-        shell.kill()  # the far shell gone, as a stop's kill leaves it
-        shell.wait()
-        self.assertTrue(self.alive(judge))
-        with open(lock, "a") as file:
-            fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)  # raises if the judge held the lock
-
-
-def fresh_waiter(*_args: object, **_where: object) -> dict[str, Any]:
-    return {"id": "never-sent"}
-
-
-class Yield(unittest.TestCase):
-    """THE YIELD (ludics#1662): a far side that ended HELD is waited for here, then run again."""
-
-    def leg(self, results: list[int], reads: list[Any], flags: list[str]) -> tuple[int, mock.Mock, mock.Mock, str]:
-        cfg = load_config("/x/issue-wave/scripts/fleet-worker.sh",
-                          {"FLEET_LOCAL_BOX": "testbox", "FLEET_SLOT_WINDOW_POLL": "0.01"}, host="testbox")
-        first = json.dumps([running(), window("w0", "concluded")])
-        listings = [Done(0, first), *[Done(0, json.dumps(read)) for read in reads]]
-        out = io.StringIO()
-        with mock.patch.object(execution, "listing", mock.Mock(side_effect=listings)), \
-                mock.patch.object(slot, "read_registry", mock.Mock(side_effect=reads[1:] + [reads[-1]] * 50)), \
-                mock.patch.object(slot, "waiter_of", mock.Mock(side_effect=fresh_waiter)), \
-                mock.patch.object(slot, "release_waiter") as released, \
-                mock.patch.object(leg, "run_leg", mock.Mock(side_effect=results)) as ran, \
-                contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
-            rc = leg.leg_command(cfg, ["--request", "it", "--rev", "main", "--checkout", "/c", "--worktree", "/w",
-                                       *flags, "--", "tools/check.sh"])
-        return rc, ran, released, out.getvalue()
-
-    def test_a_yield_waits_for_the_window_and_runs_the_leg_again(self) -> None:
-        held, free = [running(), window("w1")], [running(), window("w1", "concluded")]
-        rc, ran, released, _ = self.leg([leg.HELD, 0], [held, free], ["--wait-window=30"])
-        self.assertEqual((rc, ran.call_count), (0, 2))
-        self.assertEqual([call.kwargs["rerun"] for call in ran.call_args_list], [False, True])
-        # Every heartbeat it took is released: none is left to hold a window off.
-        taken = [call.args[1] for call in released.call_args_list if call.args[1] is not None]
-        self.assertEqual(len({id(w) for w in taken}), len(taken))
-        self.assertGreaterEqual(len(taken), 1)
-
-    def test_a_record_concluded_while_it_yielded_is_refused(self) -> None:
-        # The wait ends on the read (ludics#710), and the leg is judged on it: run_leg refuses a
-        # record not dispatched before anything reaches the box (RecordCheckout's and the shell
-        # suite's cases); here it is the record handed on.
-        rc, ran, _, _ = self.leg([leg.HELD, 1], [[running(state="concluded")]], ["--wait-window=30"])
-        self.assertEqual((rc, ran.call_count), (1, 2))
-        self.assertEqual(ran.call_args_list[1].args[2]["state"], "concluded")
-        rc, ran, _, out = self.leg([leg.HELD], [[window("w1")]], ["--wait-window=30"])
-        self.assertEqual((rc, ran.call_count), (1, 1))
-        self.assertIn("unknown request_id it after its leg yielded", out)
-
-    def test_a_live_registration_is_kept_and_a_released_one_never_reused(self) -> None:
-        held, free = [running(), window("w1")], [running(), window("w1", "concluded")]
-        cfg = load_config("/x/issue-wave/scripts/fleet-worker.sh",
-                          {"FLEET_LOCAL_BOX": "testbox", "FLEET_SLOT_WINDOW_POLL": "0.01"}, host="testbox")
-        listings = mock.Mock(side_effect=[Done(0, json.dumps([running()])), Done(0, json.dumps(held)),
-                                          Done(0, json.dumps(held))])
-        with mock.patch.object(execution, "listing", listings), \
-                mock.patch.object(slot, "read_registry", mock.Mock(side_effect=[free] * 10)), \
-                mock.patch.object(slot, "release_waiter") as releases, \
-                mock.patch.object(leg, "run_leg", mock.Mock(side_effect=[leg.HELD, leg.HELD, 0])), \
-                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-            rc = leg.leg_command(cfg, ["--request", "it", "--rev", "main", "--checkout", "/c", "--worktree", "/w",
-                                       "--wait-window=30", "--", "tools/check.sh"])
-        self.assertEqual(rc, 0)
-        registered = [call.args[1]["id"] for call in listings.call_args_list]
-        released = [call.args[1]["id"] for call in releases.call_args_list if call.args[1] is not None]
-        # The first registration, released before the leg first ran, is never registered again; the
-        # one the first yield took is kept through the second (no release before it is renewed, when
-        # a window opened between the two would find nobody waiting), and released once, at the end.
-        self.assertNotEqual(registered[0], registered[1])
-        self.assertEqual(registered[1], registered[2])
-        self.assertEqual(released, [registered[0], registered[1]])
-
-    def test_a_read_after_a_yield_that_comes_back_past_the_budget_admits_nothing(self) -> None:
-        cfg = load_config("/x/issue-wave/scripts/fleet-worker.sh",
-                          {"FLEET_LOCAL_BOX": "testbox", "FLEET_SLOT_WINDOW_POLL": "0.01"}, host="testbox")
-        free = json.dumps([running(), window("w1", "concluded")])
-
-        def slow(*_args: object, **kwargs: Any) -> Done:
-            if "timeout" in kwargs:
-                time.sleep(1.2)  # an anchor slower than the budget left
-            return Done(0, free)
-
-        out = io.StringIO()
-        with mock.patch.object(execution, "listing", mock.Mock(side_effect=slow)) as listed, \
-                mock.patch.object(slot, "release_waiter"), \
-                mock.patch.object(leg, "run_leg", mock.Mock(side_effect=[leg.HELD, 0])) as ran, \
-                contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
-            rc = leg.leg_command(cfg, ["--request", "it", "--rev", "main", "--checkout", "/c", "--worktree", "/w",
-                                       "--wait-window=1", "--", "tools/check.sh"])
-        self.assertEqual((rc, ran.call_count), (1, 1))
-        self.assertAlmostEqual(listed.call_args_list[1].kwargs["timeout"], 1, delta=0.5)
-        self.assertIn("read past its --wait-window budget of 1s", out.getvalue())
-
-    def test_the_window_budget_is_shared_by_every_round(self) -> None:
-        budget = leg.Budget(30)
-        budget.spent = 28.5
-        seen: list[Any] = []
-        budget.wait(lambda left: seen.append(left) or 0)
-        self.assertEqual(seen, [1])  # what is left, never rounded up past it
-        budget.spent = 45
-        budget.wait(lambda left: seen.append(left) or 0)
-        self.assertEqual(seen[-1], 0)
-        bare = leg.Budget(slot.BY_DEADLINE)
-        bare.spent = 10_000
-        bare.wait(lambda left: seen.append(left) or 0)
-        self.assertEqual(seen[-1], slot.BY_DEADLINE)
+    def test_a_killed_judges_group_takes_its_stalled_read(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            reader = Path(tmp, "reader")
+            fw = Path(tmp, "fw")
+            fw.write_text(f'#!/bin/sh\necho $$ > {shlex.quote(str(reader))}\nexec sleep 60\n')
+            fw.chmod(0o755)
+            judge = subprocess.Popen([PY, "-c", leg.GATE_PY, str(Path(tmp, "verdict")), str(fw), "it", "", "testbox",
+                                      "correctness", "/h/wt", "120"], start_new_session=True)
+            for _ in range(100):
+                if reader.exists() and reader.read_text().strip():
+                    break
+                time.sleep(0.1)
+            pid = int(reader.read_text())
+            os.killpg(judge.pid, signal.SIGKILL)  # the group, as the slot's reap kills its command's
+            judge.wait(timeout=30)
+            for _ in range(50):
+                try:
+                    os.kill(pid, 0)
+                except ProcessLookupError:
+                    break
+                time.sleep(0.1)
+            else:
+                self.fail("the judge's read outlived its group")
 
 
 if __name__ == "__main__":

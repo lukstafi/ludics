@@ -46,10 +46,8 @@ window, file by file, and an opening publishes the window and then suspends, so 
 the window concluded, or not yet listed, beside the record still suspended. A suspension the
 registry never ends (which its conclusion rules out) is therefore waited out to the bound like a
 window. Then the record is judged as above, and the leg goes on to the box: a window opened after
-this wait (the next of a coordinator's back-to-back windows) is met by its gate there, and the leg
-yields and waits for it here again (THE YIELD), the time of every wait taken off a numeric bound;
-the setup between them (the copy, the ssh, the fetch) is not, as no clock on either side measures it
-for the other. The far slot waits for no window (THE YIELD).
+this wait (the next of a coordinator's back-to-back windows) refuses the leg there (THE WINDOW AT
+THE BOX), and the worker runs it again once that window concludes.
 
 Its boundary: a bounded, best-effort wait that re-reads the registry. It ends at once when the
 record is gone or concluded (a worker handing back mid-window), without the wait's line that the
@@ -89,8 +87,8 @@ the wait past the bound, and a lock taken past it is released and refused (the c
 finding 1 on #1672). The bound is a correctness leg's slot ``--wait`` (else LEG_SLOT_WAIT), and a
 measurement's LEG_SLOT_WAIT (``execution hold --worktree`` takes no ``--wait``); ``--wait 0`` refuses
 at once, as before. A waiter whose far shell is gone (a stop, a dropped connection) gives up within a
-second. The leg claims its staged files (THE SWEEP) before it waits. A lock taken after waiting, or by a
-leg run again after its yield (THE YIELD), REFUSES a ``--worktree`` that no longer exists: a close-out
+second. The leg claims its staged files (THE SWEEP) before it waits. A lock taken after waiting
+REFUSES a ``--worktree`` that no longer exists: a close-out
 removed it (``farside-close``, of any revision, marked or not), or the leg ahead never made it; only a
 leg that did not wait makes a worktree. Its boundary: a wait, not a queue, so waiters take the
 worktree in no promised order; its bound and the slot's are two waits, each under it.
@@ -109,42 +107,26 @@ caller bound it to (``registry.bound_commit``'s reading; a standing record binds
 correctness record, not ``suspended`` and with no measurement outstanding on its host -- both, since
 an opening publishes the window before it suspends, and a conclusion restores before it concludes. A
 measurement's own record ignores the box's measurements. ``changed`` and ``unread`` refuse the leg,
-nothing ran (a rebind names the new commit); ``held`` yields it (THE YIELD) under ``--wait-window``,
-and refuses it otherwise. A wrapper that refused before its command (a window's refusal at admission,
-say) is judged once more by the same program, and only a ``held`` answer is acted on then. Its
-boundary: one read, at that point; a change after it is the run's, as for any batch that started,
+nothing ran (a rebind names the new commit), and so does ``held``, naming the measurement and its
+holder's facts (registry.py's THE HOLDER'S FACTS, ludics#1698, where the box's checkout has them). A
+wrapper that refused before its command keeps its own refusal. Its read runs in the judge's process
+group, so the slot's or hold's reap of its command's group -- at a stop, at a deadline -- ends it with
+the judge. Its boundary: one read, at that point; a change after it is the run's, as for any batch that started,
 and the main run and the control then run in that slot with no wait between. It reads no worktree
 (the setup verified it under the same lock, still held). The judge is shipped in the leg's script,
 so a box whose skills checkout predates it runs it; its readings of the registry are restated, and
 the unit suite holds them to the package's.
 
-THE YIELD (ludics#1662). A correctness leg's far slot is never given ``--wait-window``: it would wait
-out a window holding the worktree, which a measurement in that worktree needs (the confirm
-checkpoint's finding 2 on #1672). Instead a gate that finds the box held ends the far side HELD -- a
-line under the leg's token, consumed as its status is, after the far shell released its slot and its
-worktree by ending -- and the caller waits (THE WINDOW WAIT, as a registered waiter) and runs the leg
-again from the start: the worktree's lock taken again, the worktree checked out and verified again,
-and the gate again. Nothing yields once the runner has started. A numeric ``--wait-window=<s>`` is
-the budget of all the leg's window waits together, the read of the record after a yield included (an
-answer past it is refused, never an admission); a bare one waits each window to its own deadline.
-Each yield's wait registers its heartbeat under an id of its own, so an earlier one's release, sent in
-the background, cannot remove it. A measurement never yields. While the leg QUEUES for a slot on the
-box (the window opened after its admission), the slot is told the leg's worktree (``--own-checkout``,
-where the box's slot reads it): the measurement that needs that worktree is its own worker's (a record
-names its worker's worktree, THE RECORD'S CHECKOUT), and the slot refuses a batch behind its own
-worker's measurement while it waits (slot.py's THE OWN MEASUREMENT), so the gate's fallback yields
-the worktree even to a measurement whose hold has already drained the box. Another worker's window
-needs no worktree of this leg's: the leg keeps its place and meets it at its gate. The judge holds
-none of the leg's descriptors, and a stop or a slot's deadline ends its read with it. THE YIELD's
-boundary: the yield while queued rests on the slot's ownership reading -- one standing worker at the
-worktree, the measurement that worker's, a box whose slot reads ``--own-checkout`` -- so a
-measurement that needs this worktree but is not provably its worker's (another worker's request
-naming it, two workers at one checkout, an older box) still waits for the queued leg; both waits are
-bounded, and the one that reaches its bound is refused naming what held it, nothing run. A numeric
-budget is counted in whole seconds, the remainder floored, so a wait with less than a second left
-ends at once: the least budget that waits at all is the time a yield takes plus a second. A judge
-killed outright (SIGKILL, never its TERM) leaves its read to end on its own, holding nothing of the
-leg's.
+THE WINDOW AT THE BOX (ludics#1662). A correctness leg's far slot is never given ``--wait-window``:
+it would wait out a window holding the worktree, which a measurement in that worktree needs (the
+confirm checkpoint's finding 2 on #1672). A window found on the box -- by the slot's admission, or by
+the gate after the slot's queue -- refuses the leg, nothing ran, the slot's refusal and the gate's
+naming the window (THE HOLDER'S FACTS), and the worker runs the leg again once the window concludes,
+as for a leg refused at once before. ``--wait-window`` is the caller's wait for a record already
+suspended when the leg starts (THE WINDOW WAIT). Its boundary: no leg waits out a window that opens
+once it has left the caller; a leg queued for a slot when a window opens keeps its worktree until it
+gets a slot and its gate refuses it, so a measurement needing that worktree waits for it (bounded,
+LEG_SLOT_WAIT) or for the slot wait's own bound.
 
 THE BASE (ludics#1042). A leg's worktree on macbook-pro computed its reach against a stale
 ``origin/master``: the project's ``affected`` counted 65 changed paths where the real diff had 4, and
@@ -612,10 +594,6 @@ RUN_BOUND = "86400"  # each run's --deadline when the leg names none: a day, a b
 # wave's legs, each some 25 minutes, so the slot's own 600 s default refused legs that would have
 # run in their turn (the slot's queue keeps that turn, slot.py's THE QUEUE).
 LEG_SLOT_WAIT = "3600"
-# THE YIELD (see the header): what ``stream`` returns for a far side that ended HELD, its gate having
-# found the box held by a measurement before the runner: never an exit status (they end at 255), and
-# never returned by ``leg_command``, which waits for the window and runs the leg again.
-HELD = 256
 HELD_BACK = 64  # bytes of an unfinished line kept back for the status line; it is never longer than 45
 
 # A HINT FOR A PATH FROM ANOTHER BOX'S HOME (ludics-lite#669), appended to the far side's refusals of
@@ -1100,6 +1078,15 @@ def bound(record):
         if isinstance(value, str) and OBJECT_ID.fullmatch(value):
             return value
     return None
+try:  # THE HOLDER'S FACTS (registry.py, ludics#1698), where the box's checkout has them
+    from ludics.fleetworker.registry import holder_facts
+except Exception:
+    holder_facts = None
+def facts(records):
+    try:
+        return "".join(f"; {holder_facts(r)}" for r in records) if holder_facts else ""
+    except Exception:
+        return ""
 def measurements(records, box):
     return [r for r in records if isinstance(r, dict) and r.get("state") != "concluded"
             and obj(r.get("request")).get("execution_host") == box
@@ -1126,50 +1113,28 @@ def judge(records):
                            else f"it is now bound to no commit, not {want}")
     if kind != "measurement":
         if state == "suspended":
-            return "held", f"it is suspended by measurement window {record.get('suspended_by')}"
+            by = [r for r in records if isinstance(r, dict) and r.get("request_id") == record.get("suspended_by")]
+            return "held", f"it is suspended by measurement window {record.get('suspended_by')}{facts(by)}"
         held = measurements(records, host)
         if held:
-            return "held", f"measurement {', '.join(str(r.get('request_id')) for r in held)} is outstanding on {host}"
+            return "held", f"measurement {', '.join(str(r.get('request_id')) for r in held)} is outstanding on {host}{facts(held)}"
     if state not in DISPATCHED:
         return "changed", f"its record is {state}, not dispatched"
     return "go", ""
-reading, state = [], {"starting": False, "ended": 0}
-def finish(signum):
-    # A stop, or the slot's deadline: the read, in a session of its own, is ended with the judge.
-    for child in reading:
-        try:
-            os.killpg(child.pid, signal.SIGKILL)
-        except OSError:
-            pass
-    os._exit(128 + signum)
-def ended(signum, frame):
-    if state["starting"]:
-        state["ended"] = signum  # the read being started is owned first, then ended
-        return
-    finish(signum)
-for each in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
-    signal.signal(each, ended)
 def read():
-    state["starting"] = True
+    # In the judge's own process group (no session of its own), so the slot's or hold's reap of its
+    # command's group, a stop's included, ends the read with the judge; at the bound the read is
+    # killed, and what it started is the group's, reaped when the wrapper's command ends.
     try:
         child = subprocess.Popen([fw, "execution", "list"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                 stderr=subprocess.PIPE, start_new_session=True)
+                                 stderr=subprocess.PIPE)
     except OSError as exc:
         return None, f"cannot run {fw}: {exc.strerror}"
-    else:
-        reading.append(child)
-    finally:
-        state["starting"] = False
-        if state["ended"]:
-            finish(state["ended"])
     try:
         out, err = child.communicate(timeout=int(timeout))
     except subprocess.TimeoutExpired:
-        try:
-            os.killpg(child.pid, signal.SIGKILL)
-        except OSError:
-            pass
-        child.communicate()
+        child.kill()
+        child.wait()
         return None, f"execution list did not answer in {timeout}s (FLEET_FETCH_TIMEOUT)"
     if child.returncode != 0:
         last = [line for line in err.decode("utf-8", "replace").splitlines() if line.strip()]
@@ -1185,7 +1150,7 @@ with open(verdict, "w", encoding="utf-8") as file:
 sys.exit(0 if word == "go" else 3)
 """
 # THE GATE's wrapper command: the judge, then, on go only, the file of lines it is given (the main
-# run's `observed_sha=` line, said only by the attempt that runs: THE YIELD) on stderr, and the command
+# run's `observed_sha=` line, said only once the gate let the run go) on stderr, and the command
 # after its `--`, exec'd (so the slot or hold still holds it, and the worktree's lock with it). Files
 # beside the leg's scratch files, so the slot's "held for" line names them rather than quoting them
 # (a quoted `observed_sha=` there would be read as the leg's own). Args: scripts/py, the judge's file,
@@ -1196,46 +1161,25 @@ GATE_SH = r"""py="$1" prog="$2"; shift 2
 shift 10
 exec "$@"
 """
-# judge_apart <judge's file> <its eight args>: the far shell's own run of the judge (a wrapper that never
-# started its gate), through the caller's forwarded settings as fleet_worker runs a command. ONLY IN THE
-# BACKGROUND (``judge_apart ... &``): it closes, in the subshell it runs in, the leg's descriptors (the
-# worktree's lock, the staged files' claims), and execs down to the judge itself, so the pid ``$!``
-# names is the judge a stop ends, and nothing of it holds the worktree.
-JUDGE_APART = r"""judge_apart() {
-  exec 9>&- 7<&- 6<&- </dev/null
-  [ -z "${FLEET_FORWARD_REFUSED:-}" ] || { printf '%s\n' "fleet-worker.sh not started on $BOX: $FLEET_FORWARD_REFUSED" >&2; exit 2; }
-  exec env ${FLEET_FORWARD[@]+"${FLEET_FORWARD[@]}"} "$SKILLS_REPO/scripts/py" "$@"
-}
-"""
-GATE = f"GATE_PY={shlex.quote(GATE_PY)}\nGATE_SH={shlex.quote(GATE_SH)}\n" + JUDGE_APART
+GATE = f"GATE_PY={shlex.quote(GATE_PY)}\nGATE_SH={shlex.quote(GATE_SH)}\n"
 
 # The far side, after the prelude. Args: checkout, worktree, remote, rev, want (the assigned commit or
 # empty), patch name (in $STATE/leg-control, or empty), request id, the fetch's bound in seconds
 # (FLEET_FETCH_TIMEOUT), the status token (see the header), the shipped --file's name (in
 # $STATE/leg-files, or empty), the --reads-no-config declaration (0|1), the free-space floor in GiB
 # (FLEET_LEG_MIN_FREE_GIB, 0 for none), the --base branch (or empty), THE WORKTREE WAIT's bound in
-# seconds (0: refuse a held worktree at once), THE GATE's inputs (the yield, 0|1: a held gate ends the
-# leg HELD for the caller's window wait; the rerun, 0|1: a leg after such a yield; the record's kind;
-# its host's fleet name; the --worktree as the caller gave it), the wrapper's word count and words
+# seconds (0: refuse a held worktree at once), THE GATE's inputs (the record's kind; its host's fleet
+# name; the --worktree as the caller gave it), the wrapper's word count and words
 # (fleet-worker.sh's own verb and flags, ending before its `--`), each run's nested-slot flags'
 # count and words, then the runner's argv.
-LEG = NOT_HOME + PIN + SWEEP + WORKTREE + FLOOR + BASE + GATE + r"""co=$(expand_tilde "$1") wt=$(expand_tilde "$2") remote="$3" rev="$4" want="$5" pname="$6" request="$7" fetch_timeout="$8" token="$9" fname="${10}" no_config="${11}" min_free="${12}" base="${13}" lock_wait="${14}" yield="${15}" rerun="${16}" rkind="${17}" host="${18}" wgiven="${19}" nwrap="${20}"
+LEG = NOT_HOME + PIN + SWEEP + WORKTREE + FLOOR + BASE + GATE + r"""co=$(expand_tilde "$1") wt=$(expand_tilde "$2") remote="$3" rev="$4" want="$5" pname="$6" request="$7" fetch_timeout="$8" token="$9" fname="${10}" no_config="${11}" min_free="${12}" base="${13}" lock_wait="${14}" rkind="${15}" host="${16}" wgiven="${17}" nwrap="${18}"
 # THE STOP's pid line came first, in the stub (``ack_stub``): this body is sent only once it was read.
 # A nested leg must never tag a runner with its enclosing leg's identity.
 unset FLEET_LEG_RUN_RECORD FLEET_LEG_RECEIPT_LINK FLEET_LEG_RECEIPT_DIR
-shift 20
+shift 18
 fw="$SKILLS_REPO/issue-wave/scripts/fleet-worker.sh"
 wrap=("$fw")
 while [ "$nwrap" -gt 0 ]; do wrap+=("$1"); shift; nwrap=$((nwrap - 1)); done
-# THE YIELD (see the header): a correctness leg's slot is told its worktree (--own-checkout), so a
-# measurement of its own worker -- the one measurement that needs this worktree -- opened while the
-# leg queues for a slot refuses the slot there (THE OWN MEASUREMENT, slot.py), never waits behind it
-# holding the worktree; the gate's fallback then yields. Only where the box's slot reads the flag
-# (ludics#875), and only for an absolute --worktree, which is how a record spells its checkout.
-if [ "${wrap[2]:-}" = slot ] && case "$wgiven" in /*) true ;; *) false ;; esac &&
-  grep -q -e '--own-checkout' "$SKILLS_REPO/lib/ludics/fleetworker/slot.py" 2>/dev/null; then
-  wrap+=(--own-checkout "$wgiven")
-fi
 nnest="$1"; shift; nest=()
 while [ "$nnest" -gt 0 ]; do nest+=("$1"); shift; nnest=$((nnest - 1)); done
 patch=""; [ -z "$pname" ] || patch="$STATE/leg-control/$pname"
@@ -1297,19 +1241,18 @@ mkdir -p "$STATE/leg-locks" || refuse "cannot create $STATE/leg-locks on $BOX"
 wlock=$(leg_lock_file "$wkey")
 exec 9>>"$wlock" || refuse "cannot open the worktree lock $wlock on $BOX"
 # THE WORKTREE WAIT (see the header): held, the leg waits for it up to its bound, as a batch waits
-# for a slot; a worktree gone once it is taken after waiting (or after this leg's own yield) refuses.
+# for a slot; a worktree gone once it is taken after waiting refuses.
 leg_flock "$lock_wait" "EXECUTION LEG $BOX: --worktree $wt: another leg is using it (lock $wlock); waiting up to ${lock_wait}s for it" "$$"; lrc=$?
 if [ "$lrc" -eq 3 ] && [ "$lock_wait" -gt 0 ]; then
   refuse "--worktree $wt: another leg is using it (lock $wlock), still after ${lock_wait}s; wait for it, or name another worktree"
 fi
 [ "$lrc" -ne 3 ] || refuse "--worktree $wt: another leg is using it (lock $wlock); wait for it, or name another worktree"
 [ "$lrc" -eq 0 ] || [ "$lrc" -eq 10 ] || refuse "cannot lock --worktree $wt ($SKILLS_REPO/scripts/py exit $lrc, above)"
-if [ "$lrc" -eq 10 ] || [ "$rerun" = 1 ]; then
+if [ "$lrc" -eq 10 ]; then
   if [ ! -e "$wt" ] && [ ! -L "$wt" ]; then
-    if [ "$rerun" = 1 ]; then why="this leg made it before it yielded to a measurement"; else why="the leg ahead of this one held its lock"; fi
-    refuse "--worktree $wt is gone, though $why: a close-out (farside-close) removed it, or the leg ahead never made it; nothing ran, and a leg that waited makes no worktree: run the leg again if its wave is still open"
+    refuse "--worktree $wt is gone, though the leg ahead of this one held its lock: a close-out (farside-close) removed it, or the leg ahead never made it; nothing ran, and a leg that waited makes no worktree: run the leg again if its wave is still open"
   fi
-  [ "$lrc" -ne 10 ] || say "--worktree $wt: the other leg is done; this leg takes it"
+  say "--worktree $wt: the other leg is done; this leg takes it"
 fi
 # The commit, into a private ref of the checkout (never FETCH_HEAD: see the module header).
 case "$rev" in *[!0-9a-f]*) sha_like=0 ;; *) case ${#rev} in 40|64) sha_like=1 ;; *) sha_like=0 ;; esac ;; esac
@@ -1394,7 +1337,7 @@ if [ -n "$lfile" ]; then
   for a in "$@"; do if [ "$a" = '{file}' ]; then words+=("$lfile"); else words+=("$a"); fi; done
   set -- "${words[@]}"
 fi
-# Said by the gate of the run that runs (THE YIELD): an attempt that yields names no observed_sha.
+# Said by the gate once the record still stands (THE GATE): a leg its gate refuses names no observed_sha.
 observed="EXECUTION LEG $BOX: $made $wt at $sha ($rev, $how) for request $request; observed_sha=$head"
 [ -z "$lfile" ] || say "--file shipped as $lfile, the runner's {file}"
 # THE SLOT PLAN (see the header): a correctness leg that names neither --cpu nor --gpu, in a project
@@ -1408,39 +1351,19 @@ gated=$(mktemp "${TMPDIR:-/tmp}/fleet-leg-gate.XXXXXX") || refuse "cannot create
 { printf '%s' "$GATE_PY" >"$gated.py" && printf '%s' "$GATE_SH" >"$gated.sh" && printf '%s\n' "$observed" >"$gated.say"; } ||
   refuse "cannot write a scratch file on $BOX"
 gate=(bash "$gated.sh" "$SKILLS_REPO/scripts/py" "$gated.py" "$gated" "$fw" "$request" "$want" "$host" "$rkind" "$wgiven" "$fetch_timeout")
-# gate_after <what> [apart]: after a wrapper, its gate's verdict: go goes on (exit 0); changed and
-# unread refuse; held ends the leg HELD (THE YIELD) or refuses. With ``apart`` (the main wrapper only,
-# whose refusal ends the leg either way), a wrapper that never ran its gate (it refused before its
-# command, a window's refusal among them) is judged here, and only a held verdict -- a measurement on
-# the box -- is acted on then (exit 3 otherwise: the wrapper's own refusal stands). That read is made
-# after this shell has let go of the worktree's lock and its staged files' claims, so however long
-# it takes, or whatever stops it, nothing of the leg is held meanwhile. A slot plan's wrapper that
-# never ran its gate is not judged: the leg goes on, and the main wrapper meets the same box.
+# gate_after <what>: after a wrapper, its gate's verdict, when the gate ran: go goes on (exit 0);
+# changed, unread and held refuse, nothing ran -- held naming the measurement that holds the box, as
+# the slot's own refusal does (THE WINDOW AT THE BOX). A wrapper that refused before its gate keeps
+# its own refusal (exit 3 here).
 gate_after() {
   local what="$1" verdict word why
   verdict=$(cat "$gated" 2>/dev/null)
-  if [ -z "$verdict" ]; then
-    [ "${2:-}" = apart ] || return 3
-    exec 9>&- 7<&- 6<&-
-    # In the background, waited for: a stop's TERM (trapped here) ends the wait at once, and the
-    # judge is ended with it (its TERM ends its read).
-    judge_apart "$gated.py" "$gated" "$fw" "$request" "$want" "$host" "$rkind" "$wgiven" "$fetch_timeout" &
-    judge=$!
-    [ -n "$stop_asked" ] || wait "$judge"
-    if [ -n "$stop_asked" ]; then kill "$judge" 2>/dev/null; wait "$judge" 2>/dev/null; : >"$gated"; return 3; fi
-    verdict=$(cat "$gated" 2>/dev/null)
-    case "$verdict" in held*) ;; *) : >"$gated"; return 3 ;; esac
-  fi
   : >"$gated"
+  [ -n "$verdict" ] || return 3
   word=${verdict%% *} why=${verdict#"$word"}; why=${why# }
   case "$word" in
     go) return 0 ;;
-    held)
-      if [ "$yield" = 1 ]; then
-        say "the box is held before $what: $why; this leg yields the worktree and its slot, and waits for that (--wait-window)"
-        cleanup; printf 'execution-leg %s: held\n' "$token"; exit 0
-      fi
-      refuse "$request cannot run before $what: $why; nothing ran: run the leg once that concludes, or give it --wait-window, which waits for it" ;;
+    held) refuse "$request cannot run before $what: $why; nothing ran: run the leg again once that concludes" ;;
     changed) refuse "$request changed before $what: $why; nothing ran" ;;
     *) refuse "cannot re-read $request's record before $what: ${why:-no verdict}; nothing ran" ;;
   esac
@@ -1644,8 +1567,6 @@ if [ -z "$main" ]; then
     say "the runner was ended before it returned (wrapper exit $wrc)"
     finish "$wrc"
   fi
-  # A wrapper that refused before its gate: judged once, apart (gate_after), the worktree let go.
-  [ -n "$stop_asked" ] || gate_after "the runner" apart
   printf 'EXECUTION LEG REFUSED %s: the runner never started: %s exit %s (above)\n' "$BOX" "${wrap[*]}" "$wrc" >&2
   cleanup; exit "$wrc"
 fi
@@ -1900,11 +1821,11 @@ def window_bound(slot_flags: list[str]) -> slot.WindowBound | None:
 
 
 def await_window(cfg: Config, request: str, record: dict[str, Any], records: list[dict[str, Any]],
-                 bound: slot.WindowBound | None, runner: list[str],
-                 waiter: dict[str, Any] | None = None) -> dict[str, Any] | int:
-    """THE WINDOW WAIT (see the header) for a ``suspended`` record, or one whose leg yielded (THE
-    YIELD): the record read again once no measurement holds its box; or the refusal's status."""
-    window = execution.jq_text(record.get("suspended_by")) or "(none: a measurement on its box)"
+                 slot_flags: list[str], runner: list[str]) -> dict[str, Any] | int:
+    """THE WINDOW WAIT (see the header) for a ``suspended`` record: the record read again once no
+    measurement holds its box; or the refusal's status."""
+    window = execution.jq_text(record.get("suspended_by"))
+    bound = window_bound(slot_flags)
     if bound is None:
         # THE HOLDER'S FACTS (registry.py, ludics#1698): the window's wave, task and deadline.
         facts = "".join(f"; {holder_facts(r)}" for r in records if r.get("request_id") == window and "request" in r)
@@ -1926,8 +1847,7 @@ def await_window(cfg: Config, request: str, record: dict[str, Any], records: lis
         by = execution.jq_text(own.get("suspended_by"))
         return [execution.record_of(read, by) or {"request_id": by, "window": True}]
 
-    waited = slot.await_measurements(cfg, host, records, bound, runner, LEG_VOICE, holders, registered=True,
-                                     waiter=waiter)
+    waited = slot.await_measurements(cfg, host, records, bound, runner, LEG_VOICE, holders, registered=True)
     if isinstance(waited, int):
         return waited
     again = execution.record_of(waited, request)
@@ -2131,106 +2051,29 @@ def leg_command(cfg: Config, args: list[str], *, hold: bool = False) -> int:
     if fleet_name(cfg, box) != host:
         slot.release_waiter(cfg, waiter)
         return refused(f"{request} is reserved on {host}, not {box}")
-    bound = window_bound(slot_flags)
-    budget = Budget(bound)
-    waited_once = False
-    rerun = False
-    rounds = 0
-    try:
-        while True:
-            if execution.jq_text(record.get("state")) == "suspended" or rerun:
-                held: dict[str, Any] = record
-                listed: list[dict[str, Any]] = records
-                beat = waiter
-                waited = budget.wait(lambda left: await_window(cfg, request, held, listed, left, runner, beat))
-                if isinstance(waited, int):
-                    return waited
-                record = waited
-                waited_once = True
-            elif not waited_once:
-                # No wait: the heartbeat is released now. After a wait it is kept through the setup
-                # before the slot on the box, and released when the leg ends, whatever ends it: a
-                # heartbeat left to expire would make a window opened just after a short leg wait out
-                # the gap for nobody.
-                slot.release_waiter(cfg, waiter)
-                waiter = None
-            done = run_leg(cfg, request, record, slot_flags, runner, box, checkout, worktree, remote, rev, control,
-                           fetch_timeout, hold=hold, shipped=shipped, no_config=no_config, base=base, rerun=rerun)
-            if done != HELD:
-                return done
-            # THE YIELD (see the header): the far side released the worktree and its slot; the
-            # record is read again, as a waiter, and its box waited for before the leg runs again.
-            rerun = True
-            rounds += 1
-            # A live registration is kept, never released and taken again (a window opened between
-            # the two would find nobody waiting); one released earlier is replaced under an id of its
-            # own, since its release is sent in the background and under the same id it could land
-            # after the new registration and remove it.
-            if waiter is None:
-                waiter = {**slot.waiter_of(cfg, runner, request=request), "id": f"{slot.waiter_id(cfg)}-y{rounds}"}
-            # This read is part of the window wait, so it is charged to the budget, and an answer that
-            # comes back past it is no admission.
-            left = budget.left()
-            if left is not None and left <= 0:
-                return refused(f"{request}'s leg yielded to a measurement with its --wait-window budget of"
-                               f" {budget.bound}s spent; nothing ran")
-            start = time.monotonic()
-            again = execution.listing(cfg, waiter) if left is None else execution.listing(cfg, waiter, timeout=left)
-            budget.spent += time.monotonic() - start
-            if budget.over():
-                return refused(f"{request}'s record was read past its --wait-window budget of {budget.bound}s after"
-                               " its leg yielded to a measurement; nothing ran")
-            if again.unreachable:
-                cli.say(f"EXECUTION LEG UNREACHABLE {cfg.anchor}: cannot read request {request}'s record after it"
-                        " yielded to a measurement; nothing ran")
-                return 4
-            read = execution.records_of(again.out) if again.rc == 0 else None
-            if read is None:
-                cli.emit(substitution(again.out))
-                return refused(f"the anchor's registry could not be read after {request}'s leg yielded to a"
-                               " measurement; nothing ran")
-            records = read
-            found = execution.record_of(records, request)
-            if found is None:
-                return refused(f"unknown request_id {request} after its leg yielded to a measurement; nothing ran")
-            record = found
-    finally:
-        slot.release_waiter(cfg, waiter)
-
-
-@dataclass
-class Budget:
-    """THE YIELD's window budget (see the header): a numeric ``--wait-window=<s>`` bounds the leg's
-    window waits together, the time each took taken off the next; a bare one (``slot.BY_DEADLINE``)
-    is each window's own deadline, every time."""
-
-    bound: slot.WindowBound | None
-    spent: float = 0.0
-
-    def left(self) -> float | None:
-        """What is left of a numeric budget, in seconds; None for a bare one."""
-        return self.bound - self.spent if isinstance(self.bound, int) else None
-
-    def over(self) -> bool:
-        return isinstance(self.bound, int) and self.spent >= self.bound
-
-    def wait(self, waiting: Callable[[slot.WindowBound | None], dict[str, Any] | int]) -> dict[str, Any] | int:
-        bound = self.bound
-        if isinstance(bound, int):
-            bound = max(0, int(bound - self.spent))  # what is left, never rounded up past it
-        start = time.monotonic()
+    if execution.jq_text(record.get("state")) == "suspended":
+        waited = await_window(cfg, request, record, records, slot_flags, runner)
+        if isinstance(waited, int):
+            slot.release_waiter(cfg, waiter)
+            return waited
+        record = waited
         try:
-            return waiting(bound)
+            # Kept through the setup before the slot on the box, and released when the leg ends,
+            # whatever ends it: a heartbeat left to expire would make a window opened just after a
+            # short leg wait out the gap for nobody.
+            return run_leg(cfg, request, record, slot_flags, runner, box, checkout, worktree, remote, rev, control,
+                           fetch_timeout, hold=hold, shipped=shipped, no_config=no_config, base=base)
         finally:
-            self.spent += time.monotonic() - start
+            slot.release_waiter(cfg, waiter)
+    slot.release_waiter(cfg, waiter)
+    return run_leg(cfg, request, record, slot_flags, runner, box, checkout, worktree, remote, rev, control,
+                   fetch_timeout, hold=hold, shipped=shipped, no_config=no_config, base=base)
 
 
 def run_leg(cfg: Config, request: str, record: dict[str, Any], slot_flags: list[str], runner: list[str], box: str, checkout: str, worktree: str, remote: str, rev: str, control: str,
-            fetch_timeout: str, *, hold: bool = False, shipped: str = "", no_config: bool = False, base: str = "",
-            rerun: bool = False) -> int:
+            fetch_timeout: str, *, hold: bool = False, shipped: str = "", no_config: bool = False, base: str = "") -> int:
     """The leg on its dispatched record: refuse what the registry would not record, then run it on
-    ``box`` (the far side's slot or hold around it) and stream its result: HELD when its gate found
-    the box held and the leg waits for windows (THE YIELD); ``rerun`` after such a yield."""
+    ``box`` (the far side's slot or hold around it) and stream its result."""
     state = execution.jq_text(record.get("state"))
     if state not in DISPATCHED:
         return refused(f"{request} is {state}, not dispatched (launching, running or uncertain); nothing ran")
@@ -2259,12 +2102,10 @@ def run_leg(cfg: Config, request: str, record: dict[str, Any], slot_flags: list[
     if kind == "measurement":
         wrap = ["execution", "hold", "--request", request, *slot_flags]
         lock_wait = LEG_SLOT_WAIT  # THE WORKTREE WAIT (see the header): a measurement's, which has no --wait
-        yields = False
     else:
         wait = [] if "--wait" in slot_flags else ["--wait", LEG_SLOT_WAIT]
-        # THE YIELD (see the header): the far slot never waits out a window, holding the worktree;
-        # the leg's gate yields, and the window is waited for here (``leg_command``).
-        yields = window_bound(slot_flags) is not None
+        # THE WINDOW AT THE BOX (see the header): the far slot never waits out a window, which it
+        # would do holding the worktree; it refuses, and so does the gate.
         flags = [*wait, *[flag for flag in slot_flags if flag != "--wait-window" and not flag.startswith("--wait-window=")]]
         wrap = ["execution", "slot", *flags]
         lock_wait = flags[flags.index("--wait") + 1]  # THE WORKTREE WAIT: the slot's own bound
@@ -2316,7 +2157,7 @@ def run_leg(cfg: Config, request: str, record: dict[str, Any], slot_flags: list[
     argv = far_argv(
         cfg, box,
         [checkout, worktree, remote, rev, want, pname, request, fetch_timeout, token, fname, "1" if no_config else "0",
-         min_free_gib(cfg), base, lock_wait, "1" if yields else "0", "1" if rerun else "0", kind, host, worktree,
+         min_free_gib(cfg), base, lock_wait, kind, host, worktree,
          str(len(wrap)), *wrap,
          str(len(nest)), *nest, *runner],
     )
@@ -2437,24 +2278,16 @@ def stream(argv: list[str], script: str, box: str, token: str, *, local: bool,
     # banner the far login printed with no newline before it does not hide it.
     reported = re.compile(rb"execution-leg " + re.escape(token.encode()) + rb": exit: ([0-9]{1,3})\r?\n?\Z")
     far = re.compile(rb"execution-leg " + re.escape(token.encode()) + rb": far: ([0-9]+)\r?\n\Z")
-    # THE YIELD (see the header): the far side's held line, under this token, consumed as the status is.
-    yielded = re.compile(rb"execution-leg " + re.escape(token.encode()) + rb": held\r?\n?\Z")
     sentinel: int | None = None
-    held = False
     far_pid: str | None = None
     out = sys.stdout.buffer
 
     def line_out(line: bytes) -> None:
-        nonlocal sentinel, far_pid, held
+        nonlocal sentinel, far_pid
         if far_pid is None and (pid := far.search(line)):
             far_pid = pid.group(1).decode()
             if pid.start() > 0:
                 out.write(line[: pid.start()] + b"\n")
-            return
-        if sentinel is None and (mark := yielded.search(line)):
-            held = True
-            if mark.start() > 0:
-                out.write(line[: mark.start()] + b"\n")
             return
         found = reported.search(line)
         if found:
@@ -2689,8 +2522,6 @@ def stream(argv: list[str], script: str, box: str, token: str, *, local: bool,
         out.write(b"execution-leg: exit: %d\n" % sentinel)
         out.flush()
         return sentinel
-    if held and rc == 0:
-        return HELD
     if unsent == "refused":
         return refused(f"the anchor did not release the leg's body ({refusal or 'no reason given'});"
                        " nothing that runs was sent to the far shell, so nothing ran")

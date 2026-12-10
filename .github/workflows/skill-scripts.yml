@@ -521,7 +521,7 @@ jobs:
     # 743s, 5s under the rule's 748) ran that row at 771s of sections in run
     # 47782353750, so `execution leg`, the section still growing, has a row of its own.
     # Re-measure with each row's own runs. `execution leg (windows, floor, close-out)` and
-    # `execution leg (yield)` (ludics#1662), split from `execution leg` at its 510s watchdog
+    # `execution leg (gate)` (ludics#1662), split from `execution leg` at its 510s watchdog
     # once every leg made one more registry read, share that row.
     # job-index/job-total refuses a missing matrix row; new sections enter one range.
     # fail-fast off keeps a red row from cancelling another row's verdict.

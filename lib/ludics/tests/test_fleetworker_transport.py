@@ -136,8 +136,6 @@ class FleetWorker(unittest.TestCase):
         # The leg's slot or hold (its nested slots inherit from it) and tip-run's slot --bg: the two
         # far sides that start a fleet-worker.sh (the shell suite drives the leg's over ssh).
         self.assertIn('fleet_worker "${wrap[@]}" -- "${gate[@]}" "$gated.say" -- bash "$results.sh"', leg.LEG)
-        self.assertIn('exec env ${FLEET_FORWARD[@]+"${FLEET_FORWARD[@]}"} "$SKILLS_REPO/scripts/py" "$@"', leg.LEG)
-        self.assertIn('judge_apart "$gated.py"', leg.LEG)
         self.assertIn('dir=$(fleet_worker "$fw" execution slot --bg', tiprun.FAR)
 
 
