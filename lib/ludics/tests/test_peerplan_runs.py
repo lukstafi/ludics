@@ -481,21 +481,45 @@ class SavePlan(unittest.TestCase):
         self.refused(done, "no PLAN_READY block in the worker's messages; a marker line sits in a shape this reader"
                            " does not read, on line 4: assistant record, tool_use item \"SubagentHandback\", field"
                            " input.report; assistant record, field wireToolInputs.toolu_h.report\n")
-        # A text item the record's own shape keeps unread says why: an API error, a role not the assistant's.
-        done = self.save(assistant(text(moved), isApiErrorMessage=True), assistant(text("no marker"), mid="msg_2"))
-        self.refused(done, "on line 1: assistant API-error record, text item, field text\n")
-        done = self.save({"type": "assistant", "message": {"role": "user", "content": [text(moved)]}})
-        self.refused(done, 'on line 1: assistant record with message.role "user", text item, field text\n')
-        done = self.save({"type": "assistant", "message": {"content": [text(moved)]}})
-        self.refused(done, "on line 1: assistant record with no message.role, text item, field text\n")
-        # Metadata is named by shape: a structured item type or role never prints the plan it holds.
-        done = self.save({"type": "assistant", "message": {"role": {"r": moved}, "content": [
-            {"type": {"t": moved}, "body": moved}, {"type": "tool_use", "name": "x" * 50, "input": {"a-b": moved}}]}})
-        self.refused(done, "on line 1: assistant record with message.role (object), field message.role.r;"
-                           " assistant record with message.role (object), (object) item, field type.t;"
-                           " assistant record with message.role (object), (object) item, field body;"
-                           f' assistant record with message.role (object), tool_use item "{"x" * 40}...", field input."a-b"\n')
-        self.assertNotIn("moved", done.stderr)
+
+    def test_a_refusal_names_why_and_where_a_marker_sits_unread(self) -> None:
+        """#1644: the shape named says why the reader skipped it, and never echoes what it holds;
+        one subtest per shape, so each fails on its own without the scan."""
+        moved = "PLAN_READY\nmoved\nEND_PLAN_READY"
+        wire: dict[str, object] = {"wireToolInputs": {"toolu_h": {"report": moved}}}
+        cases: list[tuple[str, list[dict[str, object]], str]] = [
+            ("an API error", [assistant(text(moved), isApiErrorMessage=True), assistant(text("no marker"), mid="msg_2")],
+             "on line 1: assistant API-error record, text item, field text\n"),
+            ("another role", [{"type": "assistant", "message": {"role": "user", "content": [text(moved)]}}],
+             'on line 1: assistant record with message.role "user", text item, field text\n'),
+            ("no role", [{"type": "assistant", "message": {"content": [text(moved)]}}],
+             "on line 1: assistant record with no message.role, text item, field text\n"),
+            ("an empty message", [{"type": "assistant", "message": {}, **wire}],
+             "on line 1: assistant record with no message.role, field wireToolInputs.toolu_h.report\n"),
+            ("no message", [{"type": "assistant", **wire}],
+             "on line 1: assistant record with no message.role, field wireToolInputs.toolu_h.report\n"),
+            ("a string message", [{"type": "assistant", "message": moved}],
+             "on line 1: assistant record with no message.role, field message\n"),
+            # Metadata is named by shape: a structured item type or role never prints the plan it holds.
+            ("structured metadata", [{"type": "assistant", "message": {"role": {"r": moved}, "content": [
+                {"type": {"t": moved}, "body": moved}, {"type": "tool_use", "name": "x" * 50, "input": {"a-b": moved}}]}}],
+             "on line 1: assistant record with message.role (object), field message.role.r;"
+             " assistant record with message.role (object), (object) item, field type.t;"
+             " assistant record with message.role (object), (object) item, field body;"
+             f' assistant record with message.role (object), tool_use item "{"x" * 40}...", field input."a-b"\n'),
+            # A key holding a marker is named as a key of its field, and never echoed.
+            ("a marker key", [assistant({"type": "tool_use", "id": "t", "name": "TaskUpdate", "input": {"metadata": {
+                "PLAN_READY": True, "PLAN_READY\nmoved": {"x": moved}}}})],
+             'on line 1: assistant record, tool_use item "TaskUpdate", a key of field input.metadata;'
+             ' assistant record, tool_use item "TaskUpdate", field input.metadata.(a marker key).x\n'),
+            ("a marker key of the record", [{"PLAN_READY\nmoved": 1, **assistant(text("no marker"))}],
+             "on line 1: assistant record, a key of the record\n"),
+        ]
+        for name, records, why in cases:
+            with self.subTest(name):
+                done = self.save(*records)
+                self.refused(done, why)
+                self.assertNotIn("moved", done.stderr)
 
     def test_an_unterminated_block_is_refused(self) -> None:
         done = self.save(
