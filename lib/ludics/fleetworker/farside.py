@@ -1651,7 +1651,7 @@ stream_unread() {
 # held files. A held file a tree process has open says:
 #   held     a `slot.<n>`: the tree runs a batch in a slot (its wrapper keeps the lock's descriptor);
 #   leg      a `leg.<pid>`: the tree runs an `execution leg` given --deadline (leg.py's THE LEG
-#            RECORD, held for the leg's whole life, every phase of which its own bounds end);
+#            RECORD, held around the leg's run, every phase of which its own bound ends);
 #   waiting  a `waiting.<pid>`: the tree waits for a slot, or out a measurement window;
 # in that order, else `?` when the panes, the process table, Python, a held file's openers or its
 # lock test did not read, else `none`. Not read: the records' text, the measurement lock, the

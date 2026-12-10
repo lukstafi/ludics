@@ -1761,11 +1761,8 @@ def leg_command(cfg: Config, args: list[str], *, hold: bool = False) -> int:
     if file_problem:
         die(f"execution leg: {file_problem}")
 
-    # THE LEG RECORD (ludics#1668): a leg bounded by its own --deadline says so on this box for its
-    # whole life, so `status` does not read the worker blocked in it as stalled.
-    with leg_record(cfg, request, slot_flags):
-        return reserved_leg(cfg, values, slot_flags, runner, no_config, request, rev, checkout, worktree, remote, base,
-                            control, shipped, hold=hold)
+    return reserved_leg(cfg, values, slot_flags, runner, no_config, request, rev, checkout, worktree, remote, base,
+                        control, shipped, hold=hold)
 
 
 def reserved_leg(cfg: Config, values: dict[str, str], slot_flags: list[str], runner: list[str], no_config: bool,
@@ -1811,13 +1808,15 @@ def reserved_leg(cfg: Config, values: dict[str, str], slot_flags: list[str], run
             # Kept through the setup before the slot on the box, and released when the leg ends,
             # whatever ends it: a heartbeat left to expire would make a window opened just after a
             # short leg wait out the gap for nobody.
-            return run_leg(cfg, request, record, slot_flags, runner, box, checkout, worktree, remote, rev, control,
-                           fetch_timeout, hold=hold, shipped=shipped, no_config=no_config, base=base)
+            with leg_record(cfg, request, slot_flags):  # THE LEG RECORD: the run, not the reads before it
+                return run_leg(cfg, request, record, slot_flags, runner, box, checkout, worktree, remote, rev, control,
+                               fetch_timeout, hold=hold, shipped=shipped, no_config=no_config, base=base)
         finally:
             slot.release_waiter(cfg, waiter)
     slot.release_waiter(cfg, waiter)
-    return run_leg(cfg, request, record, slot_flags, runner, box, checkout, worktree, remote, rev, control,
-                   fetch_timeout, hold=hold, shipped=shipped, no_config=no_config, base=base)
+    with leg_record(cfg, request, slot_flags):  # THE LEG RECORD: the run, not the reads before it
+        return run_leg(cfg, request, record, slot_flags, runner, box, checkout, worktree, remote, rev, control,
+                       fetch_timeout, hold=hold, shipped=shipped, no_config=no_config, base=base)
 
 
 LEG_RECORD = "leg."  # THE LEG RECORD's name prefix, before the leg's pid
@@ -1827,11 +1826,12 @@ LEG_RECORD = "leg."  # THE LEG RECORD's name prefix, before the leg's pid
 def leg_record(cfg: Config, request: str, slot_flags: list[str]) -> Generator[None]:
     """THE LEG RECORD (ludics#1668; farside.py's _TREE_SLOT reads it): for a leg given ``--deadline``,
     ``<slot directory of this box>/leg.<pid>``, one JSON object ``{pid, request, deadline}``, flocked
-    by this process from the leg's start to its end, whatever ends it (the kernel drops the lock of
-    a leg that dies). Every phase of such a leg is bounded by its own bound -- the window and slot
-    waits by theirs, each run and the control by the deadline -- so while the lock is held, the
-    worker whose process tree holds it is blocked in a bounded call. A leg with no --deadline (a day
-    per run) writes none. Fail-open: a record that cannot be written is none, and the worker reads
+    by this process around ``run_leg`` alone, whatever ends it (the kernel drops the lock of a leg
+    that dies): the registry read and the window wait before it are outside, since that read has no
+    bound of its own. Inside, each phase has one -- the fetch FLEET_FETCH_TIMEOUT, the far slot wait
+    --wait, each run and the control the deadline -- so while the lock is held, the worker whose
+    process tree holds it is blocked in a bounded call. A leg with no --deadline (a day per run)
+    writes none. Fail-open: a record that cannot be written is none, and the worker reads
     as any other; a record a dead leg left (its lock free) is removed by the next leg here."""
     if "--deadline" not in slot_flags or not cfg.local_box:
         yield
