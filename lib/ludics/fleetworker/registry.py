@@ -466,7 +466,11 @@ is sound because only `execution tip-run` wrote the mark, and the one targeted f
 this field on the refusal above makes a missing `full_loop` mean an old record, never a new writer
 that forgot it. The boundary, and nothing else: as the mark is, the coverage is its writer's
 statement; a pre-#1158 tip-run started by hand with a narrowed command (against the GPU loop's
-documented "same `tip-run` and pinned command") reads as full, as it read before.
+documented "same `tip-run` and pinned command") reads as full, as it read before. The cc loop's
+coverage is not this field: its records carry `"integration": true`, which its start sets and `wave
+loop --rerun` drops, so that mark alone says a cc-loop run was the loop's full command -- what the
+base gate selects on, and what the loop's statement (loopstatement.py, ludics#1705) takes its
+judged tip from.
 """
 import contextlib
 import fcntl

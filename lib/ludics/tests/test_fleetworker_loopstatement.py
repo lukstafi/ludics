@@ -1,0 +1,572 @@
+"""ludics.fleetworker.loopstatement and the ``wave loop`` driver's statement (ludics#1705).
+
+GitHub is a fake ``gh api`` that applies the three calls a write makes (a commit's tree, a new
+commit, a ref updated or created) and the red span's commit reads to a local git repository with
+git's own plumbing; every statement is then read back the way a project's tool reads it, with
+nothing but git against that repository (``ls-remote``, ``fetch``, ``cat-file``)."""
+
+import json
+import os
+import re
+import subprocess
+import tempfile
+import unittest
+from typing import Any
+from unittest import mock
+
+from ludics import proc
+from ludics.fleetworker import loopstatement, revision, waveloop
+from ludics.fleetworker.config import load_config
+from ludics.fleetworker.loopstatement import HEARTBEAT, Event, Statement
+from ludics.fleetworker.transport import Done
+from ludics.tests.test_fleetworker_wave import SCRIPT, captured, wave_data
+
+REPO = "o/staging"
+REF = "refs/integration-loop/cc/master"
+T0 = 1_796_900_000.0  # the driver's wall clock at the start of each case
+GIT_ENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t",
+           "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}
+
+
+def git(cwd: str, *args: str, stdin: str | None = None) -> str:
+    done = subprocess.run(["git", *args], cwd=cwd, input=stdin, capture_output=True, text=True,
+                          env={**os.environ, **GIT_ENV}, check=True)
+    return done.stdout.strip()
+
+
+class FakeGitHub:
+    """``gh api`` over a local repository: the calls ``Publisher.publish`` and ``red_span`` make."""
+
+    def __init__(self, origin: str) -> None:
+        self.origin = origin
+        self.calls: list[list[str]] = []
+        self.fail: str = ""  # an endpoint word to fail ("commits" POST, "refs"), as GitHub refusing it
+        self.unreadable: set[str] = set()  # commits whose read fails
+
+    def __call__(self, args: list[str], timeout: float) -> proc.Completed:
+        self.calls.append(args)
+        method = args[1] if args[0] == "-X" else "GET"
+        rest = args[2:] if args[0] == "-X" else args
+        path = rest[0]
+        flagged = [rest[i + 1] for i in range(1, len(rest) - 1) if rest[i] in ("-f", "-F")]
+        fields = dict(f.split("=", 1) for f in flagged)
+        prefix = f"repos/{REPO}/git/"
+        assert path.startswith(prefix), path
+        what = path[len(prefix):]
+        if method == "GET" and what.startswith("commits/"):
+            sha = what.split("/", 1)[1]
+            if sha in self.unreadable:
+                return proc.Completed(1, "", "gh: Server Error (HTTP 502)")
+            query = rest[rest.index("-q") + 1]
+            if query == ".tree.sha":
+                return proc.Completed(0, git(self.origin, "rev-parse", f"{sha}^{{tree}}") + "\n", "")
+            parents = git(self.origin, "log", "-1", "--format=%P", sha).split()
+            subject = git(self.origin, "log", "-1", "--format=%s", sha)
+            return proc.Completed(0, f"{parents[0] if parents else ''}\t{subject}\n", "")
+        if method == "POST" and what == "commits":
+            if self.fail == "commits":
+                return proc.Completed(1, "", "gh: Validation Failed (HTTP 422)")
+            sha = git(self.origin, "commit-tree", fields["tree"], "-p", fields["parents[]"], stdin=fields["message"])
+            return proc.Completed(0, sha + "\n", "")
+        if method == "PATCH" and what.startswith("refs/"):
+            if self.fail == "refs":
+                return proc.Completed(1, "", "gh: Server Error (HTTP 500)")
+            ref = what
+            if not git(self.origin, "for-each-ref", "--format=%(refname)", ref):
+                return proc.Completed(1, "", "gh: Reference does not exist (HTTP 422)")
+            git(self.origin, "update-ref", ref, fields["sha"])
+            return proc.Completed(0, "{}", "")
+        if method == "POST" and what == "refs":
+            git(self.origin, "update-ref", fields["ref"], fields["sha"])
+            return proc.Completed(0, "{}", "")
+        raise AssertionError(f"unexpected gh api call {args}")
+
+    def writes(self) -> int:
+        return sum(1 for c in self.calls if c[:2] == ["-X", "POST"] and c[2].endswith("/git/commits"))
+
+
+def read_statement(origin: str, scratch: str) -> tuple[Statement | str, str] | None:
+    """A project's reader: git alone against the repository. (statement or why not, parent) or None."""
+    listed = git(scratch, "ls-remote", origin, REF)
+    if not listed:
+        return None
+    git(scratch, "fetch", "-q", origin, REF)
+    raw = git(scratch, "cat-file", "commit", "FETCH_HEAD")
+    head, _, message = raw.partition("\n\n")
+    parents = [l.split()[1] for l in head.split("\n") if l.startswith("parent ")]
+    return loopstatement.parse(message), parents[0] if len(parents) == 1 else ""
+
+
+def run_rec(n: int, state: str, verdict: str | None = None, sha: str = "", *, integration: bool = True,
+            box: str = "rog", ran: str = "2026-12-10T10:00:00+00:00", concluded: str = "2026-12-10T10:30:00.123456+00:00",
+            rid: str = "") -> dict[str, Any]:
+    r: dict[str, Any] = {"request_id": rid or f"wv-cc-{n}", "state": state, "observed_sha": sha, "updated_at": concluded,
+                         "request": {"execution_host": box, "repository": REPO, "transport": "coordinator",
+                                     "kind": "correctness", **({"integration": True} if integration else {})},
+                         "handle": f"bg-run:{box}:/runs/{n}",
+                         "history": [{"at": "2026-12-10T09:59:00+00:00", "action": "run", "data": {}},
+                                     {"at": ran, "action": "record", "data": {"state": "running"}}]}
+    if verdict:
+        r["verdict"] = verdict
+    return r
+
+
+class Case(unittest.TestCase):
+    """A repository with a first-parent history, a fake GitHub over it, and the driver around it."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = self.tmp.name
+        self.origin = os.path.join(self.dir, "origin")
+        self.scratch = os.path.join(self.dir, "reader")
+        for d in (self.origin, self.scratch):
+            os.makedirs(d)
+            git(d, "init", "-q")
+        # root - G - M1 (merges side S) - M2 - R: the chain a red at R walks.
+        self.sha: dict[str, str] = {}
+        for name in ("root", "G"):
+            git(self.origin, "commit", "-q", "--allow-empty", "-m", f"{name} landed")
+            self.sha[name] = git(self.origin, "rev-parse", "HEAD")
+        git(self.origin, "checkout", "-q", "-b", "side")
+        git(self.origin, "commit", "-q", "--allow-empty", "-m", "side work")
+        self.sha["S"] = git(self.origin, "rev-parse", "HEAD")
+        git(self.origin, "checkout", "-q", "-")
+        git(self.origin, "merge", "-q", "--no-ff", "-m", "Merge pull request #11 from o/side", "side")
+        self.sha["M1"] = git(self.origin, "rev-parse", "HEAD")
+        for name in ("M2", "R"):
+            git(self.origin, "commit", "-q", "--allow-empty", "-m", f"{name} landed")
+            self.sha[name] = git(self.origin, "rev-parse", "HEAD")
+        self.gh = FakeGitHub(self.origin)
+        self.path = os.path.join(self.dir, "wave.json")
+        self.entry: dict[str, Any] = {"backend": "cc"}
+        self.cfg = load_config(SCRIPT, {"HOME": self.dir})
+        self.calls: list[list[str]] = []
+        self.answers: list[Done] = []
+        self.records: list[dict[str, Any]] = []
+        self.now = T0
+        self.tip = self.sha["G"]
+        self.on_sleep: Any = None
+        self.on_wait: Any = None
+        self.snapshots: list[tuple[Statement | str, str] | None] = []
+        self.listing_failures = 0  # registry reads that fail before the next one answers
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def write_wave(self, **loop: Any) -> None:
+        data = wave_data(self.dir)
+        data["loops"]["cc"].update(self.entry, **loop)
+        with open(self.path, "w") as f:
+            json.dump(data, f)
+
+    def read(self) -> tuple[Statement | str, str] | None:
+        return read_statement(self.origin, self.scratch)
+
+    def statement(self) -> Statement:
+        got = self.read()
+        assert got is not None, "no statement ref"
+        self.assertIsInstance(got[0], Statement, got[0])
+        assert isinstance(got[0], Statement)
+        return got[0]
+
+    def fake_run(self, argv: list[str], **_: Any) -> Done:
+        args = argv[1:]
+        self.calls.append(args)
+        if args[:2] == ["execution", "run"]:
+            return Done(0, "{}")
+        if args[:2] == ["execution", "conclude"]:
+            return Done(0, "{}")
+        if args[:3] == ["execution", "tip-run", "--wait"] and self.on_wait:
+            self.on_wait()
+        done = self.answers.pop(0)
+        for line in done.out.split("\n"):
+            started = waveloop.STARTED.fullmatch(line)
+            if started:
+                n = int(started.group(1).rsplit("-", 1)[1])
+                self.records.append(run_rec(n, "running", sha=started.group(3), box=started.group(2), rid=started.group(1)))
+            ended = waveloop.CONCLUDED.fullmatch(line)
+            if ended:
+                self.records = [{**r, "state": "concluded", "verdict": ended.group(2)} if r["request_id"] == ended.group(1) else r
+                                for r in self.records]
+        return done
+
+    def drive(self, *extra: str, sleeps: int = 1) -> tuple[int, str]:
+        slept: list[float] = []
+
+        def sleep(seconds: float) -> None:
+            slept.append(seconds)
+            if self.on_sleep:
+                self.on_sleep()
+            if len(slept) >= sleeps:
+                open(os.path.join(self.dir, "loops.stop"), "w").close()
+
+        def listed(_cfg: object, *_: object, **__: object) -> Done:
+            if self.listing_failures:
+                self.listing_failures -= 1
+                return Done(1, "")
+            return Done(0, json.dumps(self.records))
+
+        def head(*_args: object) -> str:
+            return self.tip
+
+        stop = os.path.join(self.dir, "loops.stop")
+        if os.path.exists(stop):
+            os.unlink(stop)
+        with (mock.patch.object(waveloop, "listing", side_effect=listed),
+              mock.patch.object(waveloop, "run", side_effect=self.fake_run),
+              mock.patch.object(revision, "branch_head", side_effect=head),
+              mock.patch.object(waveloop, "sleep", side_effect=sleep),
+              mock.patch.object(waveloop, "wall", side_effect=lambda: self.now),
+              mock.patch.object(loopstatement, "gh_api", side_effect=self.gh)):
+            rc, out, err = captured(waveloop.cmd_loop, self.cfg, [self.path, "cc", *extra])
+        return rc, out + err
+
+    def starts(self) -> list[list[str]]:
+        return [c for c in self.calls if c[:2] == ["execution", "tip-run"] and c[2] != "--wait"]
+
+    def pass_at(self, name: str, n: int) -> None:
+        """One full-loop pass at ``name``: the driver starts it, it passes, the driver idles."""
+        self.tip = self.sha[name]
+        self.answers += [Done(0, f"TIP-RUN STARTED wv-cc-{n} rog {self.tip} /runs/{n}\n"),
+                         Done(0, f"TIP-RUN CONCLUDED wv-cc-{n} pass rog {self.tip} /runs/{n}\n")]
+
+
+class Statement_(Case):
+    """Done when (ludics#1705): a pass names tip, backend and time to a repository-only reader; a
+    stop says no loop is live."""
+
+    def test_after_a_pass_a_reader_with_only_the_repository_names_tip_backend_and_time(self) -> None:
+        self.write_wave()
+        self.pass_at("G", 1)
+        self.on_sleep = lambda: self.snapshots.append(self.read())  # while the loop idles at the judged tip
+        rc, out = self.drive()
+        self.assertEqual(rc, 0, out)
+        self.assertIn("--pin-backend", self.starts()[0])
+        self.assertEqual(self.starts()[0][self.starts()[0].index("--pin-backend") + 1], "cc")
+        got = self.snapshots[0]
+        assert got is not None
+        st, parent = got
+        assert isinstance(st, Statement), st
+        self.assertEqual((st.repository, st.branch, st.backend, st.state), (REPO, "master", "cc", "live"))
+        self.assertEqual(st.judged, Event(self.sha["G"], "2026-12-10T10:30:00Z", "wv-cc-1", "rog", "pass"))
+        self.assertEqual(st.started, Event(self.sha["G"], "2026-12-10T10:00:00Z", "wv-cc-1", "rog"))
+        self.assertEqual(st.command, "tools/run all")
+        self.assertEqual(parent, self.sha["G"], "the statement's commit stands on the judged tip")
+        self.assertIsNone(loopstatement.live(st, REPO, "master", "cc", T0 + 60, parent))
+        # Done when: after the loop stops, the same read says there is no live loop.
+        after = self.statement()
+        self.assertEqual((after.state, after.why), ("stopped", "stop-file"))
+        self.assertEqual(after.judged, st.judged, "a stop keeps the last judgment readable")
+        self.assertIn("the loop stopped", loopstatement.live(after, REPO, "master", "cc", T0 + 60, self.sha["G"]) or "")
+        self.assertTrue(out.rstrip("\n").split("\n")[-1].endswith("LOOP cc STOPPED (stop file)"), "the terminal line stays last")
+
+    def test_a_driver_killed_outright_leaves_a_live_statement_that_expires_at_its_bound(self) -> None:
+        self.write_wave()
+        self.pass_at("G", 1)
+        self.on_sleep = lambda: self.snapshots.append(self.read())
+        self.drive()
+        got = self.snapshots[0]
+        assert got is not None
+        st, parent = got
+        assert isinstance(st, Statement), st
+        bound = loopstatement.VALID_FACTOR * HEARTBEAT + 5  # the wave file's poll
+        self.assertEqual(loopstatement.seconds_of(st.valid_until) - loopstatement.seconds_of(st.written), bound)
+        self.assertIsNone(loopstatement.live(st, REPO, "master", "cc", T0 + bound - 1, parent))
+        self.assertIn("stale", loopstatement.live(st, REPO, "master", "cc", T0 + bound, parent) or "")
+
+    def test_every_terminal_end_withdraws_the_statement_first(self) -> None:
+        for answer, word, why in ((Done(0, "TIP-RUN CONCLUDED wv-cc-1 cancelled rog {sha} /runs/1\n"), "CANCELLED", "cancelled"),
+                                  (Done(9, "boom\n"), "UNKNOWN", "unknown")):
+            with self.subTest(word=word):
+                self.setUp()
+                self.write_wave()
+                self.tip = self.sha["G"]
+                self.answers = [Done(0, f"TIP-RUN STARTED wv-cc-1 rog {self.tip} /runs/1\n"),
+                                Done(answer.rc, answer.out.format(sha=self.tip))]
+                rc, out = self.drive()
+                self.assertNotEqual(rc, 0, out)
+                st = self.statement()
+                self.assertEqual((st.state, st.why), ("stopped", why))
+                self.assertIn(f"LOOP cc {word}", out.rstrip("\n").split("\n")[-1])
+
+    def test_release_withdraws_it_too(self) -> None:
+        self.write_wave()
+        self.records = [run_rec(1, "concluded", "pass", self.sha["G"])]
+        rc, out = self.drive("--release")
+        self.assertEqual(rc, 0, out)
+        st = self.statement()
+        self.assertEqual((st.state, st.why, st.judged and st.judged.sha), ("stopped", "release", self.sha["G"]))
+
+    def test_a_record_without_the_coverage_mark_is_never_the_judged_tip(self) -> None:
+        self.write_wave()
+        self.records = [run_rec(1, "concluded", "pass", self.sha["G"]),
+                        run_rec(2, "concluded", "pass", self.sha["M1"], integration=False)]
+        self.tip = self.sha["R"]
+        self.answers = [Done(0, f"TIP-RUN STARTED wv-cc-3 rog {self.sha['R']} /runs/3\n"),
+                        Done(0, f"TIP-RUN CONCLUDED wv-cc-3 cancelled rog {self.sha['R']} /runs/3\n")]
+        self.drive()
+        st = self.statement()
+        self.assertEqual(st.judged and st.judged.record, "wv-cc-1", "an unmarked pass and a cancel judge nothing")
+        self.assertEqual(st.started and st.started.record, "wv-cc-3")
+
+    def test_a_loop_naming_no_backend_publishes_nothing_and_passes_no_pin(self) -> None:
+        self.entry = {}
+        self.write_wave()
+        self.pass_at("G", 1)
+        rc, out = self.drive()
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.gh.calls, [])
+        self.assertNotIn("--pin-backend", self.starts()[0])
+
+    def test_a_failed_write_is_a_note_and_the_loop_goes_on(self) -> None:
+        self.write_wave()
+        self.gh.fail = "commits"
+        self.pass_at("G", 1)
+        rc, out = self.drive()
+        self.assertEqual(rc, 0, out)
+        self.assertIn("NOTE statement not published (live): the statement commit could not be created", out)
+        self.assertEqual(len(self.starts()), 1)
+        self.assertIn("PASS wv-cc-1", out)
+        self.assertTrue(out.rstrip("\n").split("\n")[-1].endswith("LOOP cc STOPPED (stop file)"))
+        self.assertIsNone(self.read())
+
+
+class Heartbeat(Case):
+    """THE BOUND: renewed across a long run, never while starts are refused."""
+
+    def test_a_long_run_renews_the_statement_each_heartbeat(self) -> None:
+        self.write_wave()
+        self.tip = self.sha["G"]
+        n_running = 5
+        self.answers = [Done(0, f"TIP-RUN STARTED wv-cc-1 rog {self.tip} /runs/1\n")]
+        self.answers += [Done(3, "TIP-RUN RUNNING wv-cc-1 rog /runs/1: RUNNING\n")] * n_running
+        self.answers += [Done(0, f"TIP-RUN CONCLUDED wv-cc-1 pass rog {self.tip} /runs/1\n")]
+        written: list[float] = []
+
+        def wait_tick() -> None:
+            written.append(self.gh.writes())
+            self.now += 480  # each --wait holds its bound
+        self.on_wait = wait_tick
+        self.drive()
+        # writes: startup, started, then a renewal at each refresh 600 s after the last; then the pass.
+        # wall at each wait: 0, 480, 960 (renewed: 960 >= 600), 1440, 1920 (renewed), 2400.
+        self.assertEqual(written, [2, 2, 3, 3, 4, 4], "renewed after HEARTBEAT, not before")
+        self.assertEqual(self.gh.writes(), 6, "the pass, then the stop")
+
+    def test_refused_starts_renew_nothing(self) -> None:
+        self.write_wave()
+        self.records = [run_rec(1, "concluded", "pass", self.sha["G"])]
+        self.tip = self.sha["M1"]
+        self.answers = [Done(1, "TIP-RUN NOT STARTED wv-cc-2: busy\n")] * 4
+
+        def tick() -> None:
+            self.now += HEARTBEAT
+        self.on_sleep = tick
+        self.drive(sleeps=4)
+        self.assertEqual(self.gh.writes(), 2, "the startup write and the stop, no renewal across 4 refused starts")
+        self.assertEqual(self.statement().state, "stopped")
+
+
+class Rerun(Case):
+    """Done when: a targeted ``wave loop --rerun`` pass never updates the statement."""
+
+    def test_a_rerun_leaves_the_statement_object_as_it_was(self) -> None:
+        self.write_wave()
+        self.pass_at("G", 1)
+        self.drive()  # a real full-loop statement first, so the check cannot pass on no ref
+        before = git(self.scratch, "ls-remote", self.origin, REF)
+        self.assertTrue(before)
+        self.records.append(run_rec(2, "concluded", "fail", self.sha["R"]))
+        calls = len(self.gh.calls)
+        for answer in (Done(0, f"TIP-RUN STARTED wv-cc-rerun-1 rog {self.sha['R']} /runs/9\n"),
+                       Done(1, "TIP-RUN NOT STARTED wv-cc-rerun-1: busy\n")):
+            with self.subTest(answer=answer.out):
+                self.answers = [answer]
+                rc, out = self.drive("--rerun", "wv-cc-2", "--", "tools/run", "all")
+                self.assertEqual(rc, answer.rc, out)
+                self.assertNotIn("--pin-backend", self.starts()[-1])
+        self.assertEqual(len(self.gh.calls), calls, "a rerun makes no statement call")
+        self.assertEqual(git(self.scratch, "ls-remote", self.origin, REF), before, "the same object")
+
+    def test_a_rerun_ending_unknown_writes_nothing_even_once_the_registry_answers(self) -> None:
+        self.write_wave()
+        self.records = [run_rec(1, "concluded", "fail", self.sha["R"])]
+        self.listing_failures = 1  # the rerun's own read fails, ending it UNKNOWN; the next would answer
+        rc, out = self.drive("--rerun", "wv-cc-1", "--", "tools/run", "all")
+        self.assertEqual(rc, 4, out)
+        self.assertIn("UNKNOWN", out)
+        self.assertEqual(self.gh.calls, [], "the end of a rerun withdraws nothing and writes nothing")
+
+
+class RedSpan(Case):
+    """Done when: a red full-loop tip's report lists the merges since the last green."""
+
+    def red_at_r(self) -> tuple[int, list[str]]:
+        self.tip = self.sha["R"]
+        self.answers = [Done(0, f"TIP-RUN STARTED wv-cc-2 rog {self.tip} /runs/2\n"),
+                        Done(0, f"TIP-RUN CONCLUDED wv-cc-2 fail rog {self.tip} /runs/2\n")]
+        rc, out = self.drive()
+        return rc, out.rstrip("\n").split("\n")
+
+    def span(self, lines: list[str], rid: str = "wv-cc-2") -> list[str]:
+        return [re.sub(r"^\S+ LOOP cc ", "", l) for l in lines if f"RED SPAN {rid}:" in l]
+
+    def test_a_fresh_red_lists_the_landings_since_the_last_green_oldest_first(self) -> None:
+        self.write_wave()
+        self.records = [run_rec(1, "concluded", "pass", self.sha["G"])]
+        rc, lines = self.red_at_r()
+        self.assertEqual(rc, 1)
+        s = self.sha
+        self.assertEqual(self.span(lines), [
+            f"RED SPAN wv-cc-2: last green {s['G']} (wv-cc-1); 3 merge(s) since, oldest first:",
+            f"RED SPAN wv-cc-2: {s['M1']} 'Merge pull request #11 from o/side'",
+            f"RED SPAN wv-cc-2: {s['M2']} 'M2 landed'",
+            f"RED SPAN wv-cc-2: {s['R']} 'R landed'"])
+        self.assertIn("LOOP cc RED wv-cc-2 (fail at", lines[-1], "the terminal line stays last")
+        st = self.statement()
+        self.assertEqual((st.state, st.why, st.judged and st.judged.verdict, st.green), ("stopped", "red", "fail", (s["G"], "wv-cc-1")))
+
+    def test_the_nearest_green_on_the_chain_wins_and_a_side_parent_or_a_rerun_is_none(self) -> None:
+        self.write_wave()
+        other = run_rec(7, "concluded", "pass", self.sha["M1"], rid="wv0-cc-7")  # another wave's integration pass
+        side = run_rec(8, "concluded", "pass", self.sha["S"], rid="wv0-cc-8")  # green, but off the first-parent chain
+        rerun = run_rec(1, "concluded", "pass", self.sha["M2"], integration=False, rid="wv-cc-rerun-1")  # a targeted pass
+        self.records = [run_rec(1, "concluded", "pass", self.sha["G"]), other, side, rerun]
+        _, lines = self.red_at_r()
+        self.assertEqual(self.span(lines)[0], f"RED SPAN wv-cc-2: last green {self.sha['M1']} (wv0-cc-7); 2 merge(s) since, oldest first:")
+
+    def test_a_red_at_a_green_sha_says_it_may_be_a_flake(self) -> None:
+        self.write_wave()
+        self.records = [run_rec(1, "concluded", "pass", self.sha["G"]), run_rec(9, "concluded", "pass", self.sha["R"], rid="wv0-cc-9")]
+        _, lines = self.red_at_r()
+        self.assertIn("NOTE " + self.sha["R"] + " was also judged green by a pass: the red may be a flake", "\n".join(self.span(lines)))
+
+    def test_an_unread_commit_or_no_green_says_the_span_is_incomplete(self) -> None:
+        self.write_wave()
+        self.gh.unreadable = {self.sha["M2"]}
+        self.records = [run_rec(1, "concluded", "pass", self.sha["G"])]
+        _, lines = self.red_at_r()
+        self.assertEqual(self.span(lines)[0], f"RED SPAN wv-cc-2: the span is incomplete: the commit {self.sha['M2'][:12]}"
+                                              " could not be read (gh: Server Error (HTTP 502)); the 1 commit(s) read, oldest first:")
+        self.setUp()
+        self.write_wave()
+        _, lines = self.red_at_r()
+        self.assertIn("the chain reached its root commit with no green", self.span(lines)[0])
+        with mock.patch.object(loopstatement, "WALK_BOUND", 2):
+            self.setUp()
+            self.write_wave()
+            self.records = [run_rec(1, "concluded", "pass", self.sha["G"])]
+            _, lines = self.red_at_r()
+        self.assertIn("no green within 2 first-parent commits", self.span(lines)[0])
+
+    def test_a_recorded_red_at_recovery_reports_the_same_span(self) -> None:
+        self.write_wave()
+        self.records = [run_rec(1, "concluded", "pass", self.sha["G"]), run_rec(2, "concluded", "timeout", self.sha["R"])]
+        rc, out = self.drive()
+        lines = out.rstrip("\n").split("\n")
+        self.assertEqual(rc, 1)
+        self.assertEqual(len(self.span(lines)), 4)
+        self.assertIn("LOOP cc RED wv-cc-2 (recorded, timeout", lines[-1])
+        self.assertEqual(self.statement().green, (self.sha["G"], "wv-cc-1"))
+
+
+class Failover(Case):
+    """Home and standby publish one ref; only the box words change."""
+
+    def test_the_standby_and_the_return_write_the_same_ref(self) -> None:
+        self.write_wave(reserve_slot=True, standby={"box": "tuf", "checkout": "/home/u/standby"}, failover_after=600)
+        self.cfg = load_config(SCRIPT, {"HOME": self.dir, "FLEET_BOXES": "rog tuf", "FLEET_BOX_CORRECTNESS_SLOTS": "rog=4 tuf=3"})
+        self.records = [run_rec(1, "concluded", "pass", self.sha["G"])]
+        self.tip = self.sha["M1"]
+        clocks = iter([0.0, 700.0, 700.0, 700.0, 700.0, 700.0])
+        self.answers = [Done(1, "TIP-RUN NOT STARTED wv-cc-2: busy\n"),
+                        Done(1, "TIP-RUN NOT STARTED wv-cc-2: busy\n"),
+                        Done(0, f"TIP-RUN STARTED wv-cc-2 tuf {self.tip} /runs/2\n"),
+                        Done(0, f"TIP-RUN CONCLUDED wv-cc-2 pass tuf {self.tip} /runs/2\n")]
+        self.on_sleep = lambda: self.snapshots.append(self.read())
+        with mock.patch.object(waveloop, "clock", side_effect=lambda: next(clocks)):
+            rc, out = self.drive(sleeps=3)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("FAILOVER to tuf", out)
+        got = self.snapshots[-1]
+        assert got is not None and isinstance(got[0], Statement)
+        self.assertEqual((got[0].judged and got[0].judged.box, got[0].state), ("tuf", "live"))
+        refs = git(self.scratch, "ls-remote", self.origin, "refs/integration-loop/*").split("\n")
+        self.assertEqual([r.split("\t")[1] for r in refs], [REF], "one ref, wherever the loop ran")
+
+
+class Format(unittest.TestCase):
+    """THE FORMAT, read fail-closed, and THE BOUND's reader."""
+
+    def statement(self, **more: Any) -> Statement:
+        base: dict[str, Any] = dict(repository=REPO, branch="master", backend="cc", wave="wv", loop="cc",
+                                    command="env OCANNL_BACKEND=cc tools/test-run.sh run build @runtest @train",
+                                    state="live", written="2026-12-10T10:00:00Z", valid_until="2026-12-10T10:30:00Z",
+                                    judged=Event("a" * 40, "2026-12-10T09:59:00Z", "wv-cc-3", "rog", "pass"),
+                                    started=Event("b" * 40, "2026-12-10T10:00:00Z", "wv-cc-4", "tuf"))
+        base.update(more)
+        return Statement(**base)
+
+    def test_render_and_parse_round_trip(self) -> None:
+        for st in (self.statement(), self.statement(state="stopped", valid_until="", why="red",
+                                                     judged=Event("a" * 40, "2026-12-10T09:59:00Z", "x", "rog", "fail"),
+                                                     green=("c" * 40, "wv-cc-1")),
+                   self.statement(judged=None, started=None)):
+            with self.subTest(st=st):
+                self.assertEqual(loopstatement.parse(loopstatement.render(st)), st)
+
+    def test_parse_fails_closed(self) -> None:
+        good = loopstatement.render(self.statement())
+        state = next(l for l in good.split("\n") if " state " in l)
+        for bad, why in ((good + state + "\n", "not exactly one"),
+                         (good + "integration-loop: v1 maybe x=y\n", "unknown line kind"),
+                         (good.replace(" coverage=full", " coverage=part"), "malformed loop"),
+                         (good.replace("state live", "state alive"), "malformed state"),
+                         (good.replace("valid-until=2026-12-10T10:30:00Z", "valid-until=soon"), "valid-until"),
+                         (good.replace("verdict=pass", "verdict=cancelled"), "judged nothing"),
+                         (good.replace("a" * 40, "a" * 39), "malformed judged"),
+                         (good.replace(state, ""), "not exactly one")):
+            with self.subTest(why=why):
+                self.assertIn(why, str(loopstatement.parse(bad)))
+
+    def test_live_holds_every_check_of_the_allowlist(self) -> None:
+        st = self.statement()
+        now = loopstatement.seconds_of("2026-12-10T10:10:00Z")
+        self.assertIsNone(loopstatement.live(st, "O/Staging", "master", "cc", now, "a" * 40))
+        for args, why in (((REPO, "master", "hip", now, "a" * 40), "another loop's"),
+                          ((REPO, "main", "cc", now, "a" * 40), "another loop's"),
+                          ((REPO, "master", "cc", now - 3600, "a" * 40), "ahead of this clock"),
+                          ((REPO, "master", "cc", now + 1200, "a" * 40), "stale"),
+                          ((REPO, "master", "cc", now, "b" * 40), "does not stand on the judged tip")):
+            with self.subTest(why=why):
+                self.assertIn(why, loopstatement.live(st, *args) or "")
+        self.assertIn("stopped", loopstatement.live(self.statement(state="stopped", why="unknown"), REPO, "master", "cc", now, "a" * 40) or "")
+
+
+class WaveEntry(unittest.TestCase):
+    def test_backend_is_refused_off_the_integration_loop_or_in_a_bad_shape(self) -> None:
+        from ludics.fleetworker import wave
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "wave.json")
+            for loop, why in (({"backend": "cc", "integration": False}, "needs integration: true"),
+                              ({"backend": "c c"}, "must be a backend name"),
+                              ({"backend": "cc.lock"}, "must be a backend name"),
+                              ({"backend": "cc", "tip": "ma..ster"}, "a branch name a ref can carry"),
+                              ({"backend": "cc", "command": ["tools/run", "a\nb"]}, "carry no line break")):
+                with self.subTest(why=why):
+                    data = wave_data(d)
+                    data["loops"]["cc"].update(loop)
+                    with open(path, "w") as f:
+                        json.dump(data, f)
+                    with self.assertRaises(Exception) as raised:
+                        wave.load_wave(path, "loop")
+                    self.assertIn(why, str(raised.exception))
+            data = wave_data(d)
+            data["loops"]["cc"]["backend"] = "cc"
+            with open(path, "w") as f:
+                json.dump(data, f)
+            self.assertEqual(wave.load_wave(path, "loop").loops["cc"].backend, "cc")
+
+
+if __name__ == "__main__":
+    unittest.main()

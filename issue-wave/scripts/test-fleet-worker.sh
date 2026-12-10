@@ -4361,9 +4361,15 @@ expect "a GPU-loop run whose command pins no backend is refused" 1 "^TIP-RUN NOT
 [ "$(state_of w-gpu-testbox-1)" = "concluded not-launched" ] && ok "...concluding what it reserved not-launched" || ko "w-gpu-testbox-1: $(state_of w-gpu-testbox-1)"
 expect "...and so is one pinning another backend" 1 "^TIP-RUN NOT STARTED w-gpu-testbox-3: this run is the cuda backend's, but its command pins another (OCANNL_BACKEND=hip) (.github/fleet-leg at $pinned)$" -- \
   "${FWT[@]}" execution tip-run "$(loopreq w-gpu-testbox-3 "$pinned" cuda)" --checkout "$tco" -- env OCANNL_BACKEND=hip sh -c 'echo never'
-expect "...and one at a commit whose project states no pin" 1 "^TIP-RUN NOT STARTED tip-k: this run is the cuda backend's (its purpose), but $tip has no .github/fleet-leg" -- \
+expect "...and one at a commit whose project states no pin" 1 "^TIP-RUN NOT STARTED tip-k: this run is the cuda backend's (its purpose or --pin-backend), but $tip has no .github/fleet-leg" -- \
   "${FWT[@]}" execution tip-run "$(loopreq tip-k "$tip" cuda)" --checkout "$tco" -- env OCANNL_BACKEND=cuda sh -c 'echo never'
 [ "$(git -C "$tco" rev-parse HEAD)" != "$pinned" ] && ok "...each before the checkout moved to the commit" || ko "the checkout moved to $pinned"
+# THE PINNED CC LOOP (ludics#1705): a cc-loop run, whose purpose names no backend, is checked the same
+# way on the box under --pin-backend, and its record is never marked.
+expect "a cc-loop run under --pin-backend whose command pins another backend is refused" 1 "^TIP-RUN NOT STARTED tip-pcc: this run is the cc backend's, but its command pins another (OCANNL_BACKEND=hip) (.github/fleet-leg at $pinned)$" -- \
+  "${FWT[@]}" execution tip-run "$(tipreq tip-pcc "$pinned" '{"purpose":"o/r cc integration loop: fixture"}')" --checkout "$tco" --pin-backend cc -- env OCANNL_BACKEND=hip sh -c 'echo never'
+[ "$(state_of tip-pcc)" = "concluded not-launched" ] && [ "$("$FW" execution list | jq -r '.[] | select(.request_id == "tip-pcc") | has("pinned_backend")')" = false ] &&
+  ok "...concluded not-launched and unmarked" || ko "tip-pcc: $(state_of tip-pcc)"
 jq 'del(.request_id)' "$(loopreq w-gpu-testbox-x "$pinned" cuda)" > "$TMP/tip-alloc.json"
 expect "--id-prefix allocates one past the highest id held, and a pinned GPU-loop run starts" 0 "^TIP-RUN STARTED w-gpu-testbox-4 testbox $pinned /" -- \
   "${FWT[@]}" execution tip-run "$TMP/tip-alloc.json" --checkout "$tco" --id-prefix w-gpu-testbox --full-loop -- env OCANNL_BACKEND=cuda sh -c 'echo "backend $OCANNL_BACKEND"; echo "exit: 0"'

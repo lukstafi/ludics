@@ -532,6 +532,7 @@ fleetworker/farsideclose.py
 
 fleetworker/tiprun.py
     issue-wave/scripts/test-fleet-worker.sh "launch /" tip-run
+    lib/ludics/tests/test_fleetworker_tiprun.py
 
 fleetworker/assign.py
     issue-wave/scripts/test-fleet-worker.sh "execution assign" board "execution windows-witness" "execution leg"
@@ -553,6 +554,10 @@ fleetworker/wave.py fleetworker/wavebrief.py fleetworker/waveprep.py fleetworker
     lib/ludics/tests/test_fleetworker_wavecritiques.py
     lib/ludics/tests/test_checkprompts_cli.py
     lib/ludics/tests/test_checkprompts_cli_checks.py
+
+fleetworker/loopstatement.py
+    issue-wave/scripts/test-fleet-worker.sh "wave kit"
+    lib/ludics/tests/test_fleetworker_loopstatement.py
 
 fleetworker/waveab.py
     issue-wave/scripts/test-fleet-worker.sh "wave kit"
