@@ -28,16 +28,18 @@
 #     class or state cannot be read counts) and a 5-minute load average at most
 #     WAKE_LAB_IDLE_LOAD_MAX (default 1.0). A failed session listing fails the probe.
 # A WSL box:
-#   - its status line carries exactly os=windows or os=wsl, lan=UP or win=UP, lane-lock=free,
-#     hold-lock=free and reservations=0;
-#   - a PowerShell probe over that Windows ssh alias (lan before win) answers within PROBE_CAP
-#     seconds, and reports no logged-in user (`quser`: a console or remote-desktop session, a
-#     disconnected one included), no ssh connection to the box's sshd beside the probe's own, no
-#     running WSL guest (`wsl.exe -l --running`), and at most WAKE_LAB_IDLE_LOAD_MAX busy logical
-#     processors over the probe's 10-second sample (the host's counter includes a guest's work).
-#     A reading that failed is a `?` in the probe's line. Windows has no inhibitor to refuse a
-#     shutdown and `down` closes programs unasked, so a running guest is busy whatever it is doing:
-#     a fleet run keeps the hold lock, and a guest nothing is attached to stops within a minute.
+#   - its status line carries exactly os=windows, win=UP, lane-lock=free, hold-lock=free and
+#     reservations=0. os=wsl is busy: a guest answered. win is the alias `wake-lab.sh down` goes
+#     through, so a box up on its lan alias alone is busy too: the down would not reach it;
+#   - a PowerShell probe over its win ssh alias, on a connection of its own, answers within
+#     PROBE_CAP seconds, and reports at most WAKE_LAB_IDLE_LOAD_MAX busy logical processors over
+#     its 10-second sample (the host's counter includes a guest's work), and then, read after the
+#     sample: no logged-in user (a console or remote-desktop session, a disconnected one
+#     included), no ssh connection to the box's sshd beside the probe's own, and no running WSL
+#     guest (`wsl.exe -l --running`, and any vmmem process, which is host-wide). A reading that
+#     failed is a `?` in the probe's line. Windows has no inhibitor to refuse a shutdown and `down`
+#     closes programs unasked, so a running guest is busy whatever it is doing: a fleet run keeps
+#     the hold lock, and a guest nothing is attached to stops within a minute.
 # The quiet period is counted from the first quiet run, and a busy run clears it. A box not up on
 # the OS its kind is read on (asleep, off, a Linux box booted into Windows, a macOS box) is left
 # alone and its clock cleared, so the next wake starts a full period. Runs are samples: work that
@@ -118,21 +120,30 @@ done
 printf "IDLE_PROBE load5=%s sessions=%s\n" "$(cut -d" " -f2 /proc/loadavg)" "$n"'
 
 # The Windows probe, PowerShell read from stdin (`powershell -Command -`), so every statement is
-# one line. Each field stays `?` unless its own reading succeeded: quser exits 1 and prints
-# nothing when nobody is logged in, and exits 0 under a header line when somebody is; the ssh
-# count must find the probe's own connection; wsl.exe must exit 0; the two processor readings must
-# be a later one after an earlier one. The load is busy time as a share of the sample, times the
-# logical processors, so it reads like a load average.
+# one line. Each field stays `?` unless its own reading succeeded:
+#   load    the two processor readings must be a later one after an earlier one. It is busy time
+#           as a share of the sample, times the logical processors, so it reads like a load average;
+#   users   quser exits 0 under a header line when somebody is logged in. Its exit 1 with no
+#           output is nobody, or a query that failed, so nobody is read from the process list
+#           instead: no session holds a shell (explorer, sihost), in a listing that found the
+#           probe's own process;
+#   ssh     the count must find the probe's own connection;
+#   guests  wsl.exe must exit 0 and the process list must have found the probe; the larger of the
+#           distributions it lists, which are this account's, and the vmmem processes, anyone's.
+# The sample comes first, so the other three are read as late as the probe can read them.
 IFS= read -r -d '' WIN_PROBE <<'PS'
-$global:LASTEXITCODE = -1; $q = @(quser.exe 2>$null); $qrc = $LASTEXITCODE
-$u = "?"; if ($qrc -eq 1 -and $q.Count -eq 0) { $u = 0 } elseif ($qrc -eq 0 -and $q.Count -ge 2) { $u = $q.Count - 1 }
-$ids = @(Get-Process sshd* -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
-$s = "?"; try { $n = @(Get-NetTCPConnection -State Established -ErrorAction Stop | Where-Object { $ids -contains $_.OwningProcess }).Count; if ($n -ge 1) { $s = $n - 1 } } catch { }
-$env:WSL_UTF8 = "1"; $global:LASTEXITCODE = -1; $w = @(wsl.exe -l --running -q 2>$null); $wrc = $LASTEXITCODE
-$g = "?"; if ($wrc -eq 0) { $g = @($w | Where-Object { ($_ -replace "`0", "").Trim() }).Count }
 $c = "Win32_PerfRawData_Counters_ProcessorInformation"; $f = "Name='_Total'"
 $a = Get-CimInstance $c -Filter $f -ErrorAction SilentlyContinue; Start-Sleep -Seconds 10; $b = Get-CimInstance $c -Filter $f -ErrorAction SilentlyContinue
 $l = "?"; if ($a -and $b -and $b.Timestamp_Sys100NS -gt $a.Timestamp_Sys100NS) { $x = (1 - ($b.PercentProcessorTime - $a.PercentProcessorTime) / ($b.Timestamp_Sys100NS - $a.Timestamp_Sys100NS)) * [Environment]::ProcessorCount; if ($x -lt 0) { $x = 0 }; $l = $x.ToString("0.00", [cultureinfo]::InvariantCulture) }
+$p = @(Get-Process -ErrorAction SilentlyContinue); $seen = @($p | Where-Object { $_.Id -eq $PID }).Count -eq 1
+$shells = @($p | Where-Object { $_.ProcessName -eq "explorer" -or $_.ProcessName -eq "sihost" } | ForEach-Object { $_.SessionId } | Sort-Object -Unique).Count
+$global:LASTEXITCODE = -1; $q = @(quser.exe 2>$null); $qrc = $LASTEXITCODE
+$u = "?"; if ($seen -and $qrc -eq 0 -and $q.Count -ge 2) { $u = [Math]::Max($q.Count - 1, $shells) } elseif ($seen -and $qrc -eq 1 -and $q.Count -eq 0) { $u = $shells }
+$ids = @($p | Where-Object { $_.ProcessName -like "sshd*" } | ForEach-Object { $_.Id })
+$s = "?"; try { $n = @(Get-NetTCPConnection -State Established -ErrorAction Stop | Where-Object { $ids -contains $_.OwningProcess }).Count; if ($n -ge 1) { $s = $n - 1 } } catch { }
+$env:WSL_UTF8 = "1"; $global:LASTEXITCODE = -1; $w = @(wsl.exe -l --running -q 2>$null); $wrc = $LASTEXITCODE
+$vms = @($p | Where-Object { $_.ProcessName -like "vmmem*" }).Count
+$g = "?"; if ($seen -and $wrc -eq 0) { $g = [Math]::Max(@($w | Where-Object { ($_ -replace "`0", "").Trim() }).Count, $vms) }
 "IDLE_PROBE load=$l users=$u ssh=$s guests=$g"
 PS
 
@@ -143,10 +154,12 @@ alias_of() { # alias_of <box> <role> -- the box's ssh alias for that endpoint ro
 
 # probe_line <alias> <remote command> -- the IDLE_PROBE line the box prints; stdin is the caller's.
 # A hard deadline: an sshd that answers and a probe that hangs would otherwise hold this run,
-# and launchd starts no other while it lasts. The alarm survives the exec into ssh.
+# and launchd starts no other while it lasts. The alarm survives the exec into ssh. The probe
+# never shares a multiplexed connection (ControlPath=none): the Windows probe counts the other
+# connections to the box, and a shell riding the one it came in on would not be one of them.
 probe_line() {
   perl -e 'alarm shift; exec @ARGV or exit 127' "$PROBE_CAP" \
-    ssh -o BatchMode=yes -o ConnectTimeout=8 -o ServerAliveInterval=5 -o ServerAliveCountMax=2 \
+    ssh -o BatchMode=yes -o ControlPath=none -o ConnectTimeout=8 -o ServerAliveInterval=5 -o ServerAliveCountMax=2 \
     "$1" "$2" 2>/dev/null | tr -d '\r' | grep -m1 '^IDLE_PROBE '
 }
 
@@ -170,18 +183,14 @@ over_load() { awk -v l="$1" -v m="$LOAD_MAX" 'BEGIN { exit !(l + 0 > m + 0) }'; 
 # busy_reason <box> <kind>: prints why the box is busy and returns 0, returns 1 when it is quiet,
 # and returns 2 (printing its status fields) when it is not up on the OS its kind is read on.
 busy_reason() {
-  local box=$1 kind=$2 line role="" r alias probe load sessions users conns guests
+  local box=$1 kind=$2 line alias probe load sessions users conns guests
   line=$("$WAKE_LAB" status "$box" 2>/dev/null | awk -v b="$box" '$1 == b { $1 = ""; print; exit }')
   line=$(printf '%s' "$line" | tr -s ' ' ' ' | sed 's/^ //')
   if [ "$kind" = wsl ]; then
     case " $line " in *" os=windows "*|*" os=wsl "*) ;; *) printf '%s' "${line:-status said nothing about it}"; return 2 ;; esac
-    off_field "$line" lane-lock=free hold-lock=free reservations=0 && return 0
-    for r in lan win; do
-      case " $line " in *" $r=UP "*) role=$r; break ;; esac
-    done
-    [ -n "$role" ] || { printf 'status: neither lan=UP nor win=UP'; return 0; }
-    alias=$(alias_of "$box" "$role")
-    [ -n "$alias" ] || { printf 'no %s alias on its endpoint-map row' "$role"; return 0; }
+    off_field "$line" os=windows win=UP lane-lock=free hold-lock=free reservations=0 && return 0
+    alias=$(alias_of "$box" win)
+    [ -n "$alias" ] || { printf 'no win alias on its endpoint-map row'; return 0; }
     probe=$(probe_line "$alias" 'powershell -NoProfile -NonInteractive -Command -' <<<"$WIN_PROBE")
     load=$(printf '%s' "$probe" | sed -n 's/.* load=\([0-9][0-9.]*\) .*/\1/p')
     users=$(printf '%s' "$probe" | sed -n 's/.* users=\([0-9][0-9]*\) .*/\1/p')
