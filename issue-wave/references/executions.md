@@ -512,8 +512,8 @@ running the leg again or calling it never started. What the caller decides and r
   correctness record's runs go under `execution slot` on that box; a measurement's under
   `execution hold --request <id>`, which takes `--deadline` alone. A record a [measurement
   window](#exclusivity-and-the-run-time-slots) holds is refused, naming it, unless the leg has
-  `--wait-window[=<s>]`: then it waits on the caller's box, at most that bound in all. The record
-  is read again after the leg's last wait on the box: a change refuses it.
+  `--wait-window[=<s>]`: then it waits on the caller's box for at most that bound. A window met
+  on the box refuses the leg, as does a change the record shows after the leg's last wait there.
 - **The runner request form.** Give `runner` (an argv array or one line of shell words), `clone`
   (the box's Git checkout) and `checkout` (the far-side worktree), with a full pushed SHA or
   `head-of:<branch>`. Leg options go in the `leg_options` array, each option and its value as
