@@ -105,6 +105,7 @@ to `@@MAIN@@`.
   queue is deep, raise `SHIP_PR_CHECKS_WAIT` and keep waiting inside the turn. Do not use
   `--allow-no-verdict`, even on a user's grant relayed to you: in a no-verdict window the
   coordinator performs that merge. When it asks, stop your merge wait and end your turn with a
-  status block (PR, head SHA); it resumes you with the merge SHA for *After the merge*.
+  status block (PR, head SHA). It resumes you with the merge SHA for *After the merge*, or, the
+  PR unmerged, to re-arm your merge wait.
 - **Your verification ends at your own merge.** Do not watch the main branch's later CI; that is
   the coordinator's integration loop. At most, read the run for your own merge commit once.
