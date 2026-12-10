@@ -1884,7 +1884,8 @@ def window_bound(slot_flags: list[str]) -> slot.WindowBound | None:
 
 
 def await_window(cfg: Config, request: str, record: dict[str, Any], records: list[dict[str, Any]],
-                 bound: slot.WindowBound | None, runner: list[str]) -> dict[str, Any] | int:
+                 bound: slot.WindowBound | None, runner: list[str],
+                 waiter: dict[str, Any] | None = None) -> dict[str, Any] | int:
     """THE WINDOW WAIT (see the header) for a ``suspended`` record, or one whose leg yielded (THE
     YIELD): the record read again once no measurement holds its box; or the refusal's status."""
     window = execution.jq_text(record.get("suspended_by")) or "(none: a measurement on its box)"
@@ -1909,7 +1910,8 @@ def await_window(cfg: Config, request: str, record: dict[str, Any], records: lis
         by = execution.jq_text(own.get("suspended_by"))
         return [execution.record_of(read, by) or {"request_id": by, "window": True}]
 
-    waited = slot.await_measurements(cfg, host, records, bound, runner, LEG_VOICE, holders, registered=True)
+    waited = slot.await_measurements(cfg, host, records, bound, runner, LEG_VOICE, holders, registered=True,
+                                     waiter=waiter)
     if isinstance(waited, int):
         return waited
     again = execution.record_of(waited, request)
@@ -2123,7 +2125,8 @@ def leg_command(cfg: Config, args: list[str], *, hold: bool = False) -> int:
             if execution.jq_text(record.get("state")) == "suspended" or rerun:
                 held: dict[str, Any] = record
                 listed: list[dict[str, Any]] = records
-                waited = budget.wait(lambda left: await_window(cfg, request, held, listed, left, runner))
+                beat = waiter
+                waited = budget.wait(lambda left: await_window(cfg, request, held, listed, left, runner, beat))
                 if isinstance(waited, int):
                     return waited
                 record = waited
