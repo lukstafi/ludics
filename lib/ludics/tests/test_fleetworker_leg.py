@@ -1927,10 +1927,12 @@ class WorktreeWait(unittest.TestCase):
         self.assertEqual(shell.stderr.readline(), b"waiting for it\n")
         found = subprocess.run(["pgrep", "-P", str(shell.pid)], capture_output=True, text=True, check=True)
         helper = int(found.stdout.split()[0])
+        # Stopped, then the holder gone before the bound: the kernel hands the waiter the lock while it
+        # cannot run, and it runs again only past the bound, its tick pending.
         os.kill(helper, signal.SIGSTOP)
-        time.sleep(1.5)
         holder.kill()
         holder.wait()
+        time.sleep(1.5)
         os.kill(helper, signal.SIGCONT)
         self.assertEqual(shell.stdout.readline(), b"rc=3\n")
         self.assertTrue(self.probe(), "the helper kept a late lock")
