@@ -1642,32 +1642,42 @@ stream_unread() {
 # `status`'s slot field (ludics#1668; wavedrive.py, A STALL): whether a RUNNING worker's own process
 # tree holds or awaits one of this box's run-time slots, so the driver can tell a stall from a
 # batch the worker waits on. What it reads, a fail-closed allowlist: the pane pids of the worker's
-# tmux session, one `ps -A -o pid= -o ppid=` (the tree is those panes and their descendants, by
-# parent pid), and in each box directory under FLEET_SLOT_STATE (default
-# ~/.local/state/fleet-execution-slots, as `execution slot` resolves it) the `slot.<n>` holder
-# records' `pid` (slotrecord.py: the process that took the slot, which runs or execs the batch) and
-# the `waiting.<pid>` records' names. `held` when a holder record's pid is in the tree, else
-# `waiting` when a waiting record's is (a slot queue, or a --wait-window wait for a measurement),
-# else `none`; `?` when the panes or the process table do not read. Not read: flocks (a stale record
-# names a pid that is no longer in any tree), the measurement lock, the registry, a batch the
+# tmux session, one `ps -A -o pid= -o ppid= -o etime=` (the tree is those panes and their
+# descendants, by parent pid, each with its start, now less its elapsed time), and in each box
+# directory under FLEET_SLOT_STATE (default ~/.local/state/fleet-execution-slots; a leading literal
+# `$HOME/` expanded here, as `execution slot` expands it) the `slot.<n>` holder records' `pid` and
+# `started` (slotrecord.py: the process that took the slot, which runs or execs the batch) and the
+# `waiting.<pid>` records' names and mtimes. A record counts when its pid is in the tree AND that
+# process started no later than the record was written (`started`, or the waiting file's mtime,
+# within 5 s): a record its holder left behind names a pid a later process may reuse, and that
+# process started after it. `held` when a holder record counts, else `waiting` when a waiting record
+# does (a slot queue, or a --wait-window wait for a measurement), else `none`; `?` when the panes or
+# the process table do not read. Not read: flocks, the measurement lock, the registry, a batch the
 # worker detached from its tree (bg-run.sh's spawn: the worker then blocks in short waits, so its
 # stream is not quiet), CPU usage.
 _TREE_SLOT = r"""tree_slot() {
-  local panes table tree f pid found=none dir="${FLEET_SLOT_STATE:-$HOME/.local/state/fleet-execution-slots}"
+  local panes table tree f pid at born dir="${FLEET_SLOT_STATE:-$HOME/.local/state/fleet-execution-slots}" found=none
+  case "$dir" in '$HOME/'*) dir="$HOME/${dir#'$HOME/'}" ;; esac
   panes=$(tm list-panes -s -t "=$(sess "$1")" -F '#{pane_pid}' 2>/dev/null) && [ -n "$panes" ] || { printf '?'; return; }
-  table=$(ps -A -o pid= -o ppid= 2>/dev/null) && [ -n "$table" ] || { printf '?'; return; }
-  tree=$(awk -v roots="$panes" 'BEGIN { n = split(roots, r, "\n"); for (i = 1; i <= n; i++) if (r[i] != "") t[r[i]] = 1 }
-    { p[NR] = $1; q[NR] = $2 }
+  table=$(ps -A -o pid= -o ppid= -o etime= 2>/dev/null) && [ -n "$table" ] || { printf '?'; return; }
+  tree=$(awk -v roots="$panes" -v now="$(now)" '
+    function secs(e,   d, n, a, s) { d = 0; if (index(e, "-")) { d = substr(e, 1, index(e, "-") - 1); e = substr(e, index(e, "-") + 1) }
+                                     n = split(e, a, ":"); s = a[n] + 60 * a[n - 1]; if (n == 3) s += 3600 * a[1]; return s + 86400 * d }
+    BEGIN { n = split(roots, r, "\n"); for (i = 1; i <= n; i++) if (r[i] != "") t[r[i]] = 1 }
+    { p[NR] = $1; q[NR] = $2; born[$1] = now - secs($3) }
     END { do { grew = 0; for (i = 1; i <= NR; i++) if (!(p[i] in t) && (q[i] in t)) { t[p[i]] = 1; grew = 1 } } while (grew)
-          for (k in t) print k }' <<< "$table")
+          for (k in t) if (k in born) print k, born[k] }' <<< "$table")
+  # born_by <pid> <epoch>: the tree holds pid, and it started no later than epoch (+5 s).
+  born_by() { born=$(awk -v p="$1" '$1 == p { print $2 }' <<< "$tree"); [ -n "$born" ] && [ -n "$2" ] && [ "$born" -le $(( $2 + 5 )) ]; }
   for f in "$dir"/*/slot.*; do
     [ -f "$f" ] || continue
-    pid=$(head -c 65536 "$f" 2>/dev/null | jq -r 'if type == "object" and (.pid | type) == "number" then .pid else empty end' 2>/dev/null)
-    [ -n "$pid" ] && grep -qxF -- "$pid" <<< "$tree" && { printf held; return; }
+    read -r pid at <<< "$(head -c 65536 "$f" 2>/dev/null | jq -r 'if type == "object" and (.pid | type) == "number" and (.started | type) == "number"
+      then "\(.pid) \(.started | floor)" else empty end' 2>/dev/null)"
+    [ -n "$pid" ] && born_by "$pid" "$at" && { printf held; return; }
   done
   for f in "$dir"/*/waiting.*; do
     [ -f "$f" ] || continue
-    grep -qxF -- "${f##*/waiting.}" <<< "$tree" && found=waiting
+    at=$(mtime "$f"); [ "$at" != 0 ] && born_by "${f##*/waiting.}" "$at" && found=waiting
   done
   printf '%s' "$found"
 }
@@ -1687,7 +1697,8 @@ case "$kind" in
   codex)  last=$(tail -n 1 "$d/stream.jsonl" 2>/dev/null | jq -Rr 'fromjson? | .type + (if .item then ":" + .item.type else "" end)' 2>/dev/null) ;;
   gemini) last=$(tail -n 1 "$d/stream.jsonl" 2>/dev/null | jq -Rr 'fromjson? | .event + (if .step_update then ":" + (.step_update.step_type // "") + ":" + (.step_update.state // "") elif .result then ":" + (.result.status // "") else "" end)' 2>/dev/null) ;;
 esac
-events=$(grep -c . "$d/stream.jsonl" 2>/dev/null); events=${events:-0}
+# An unreadable stream is `?` events, never 0 (grep exits 1 for none found, 2 when it cannot read).
+events=$(grep -c . "$d/stream.jsonl" 2>/dev/null); [ "$?" -le 1 ] && [ -n "$events" ] || events='?'
 if git -C "$cwd" rev-parse --git-dir >/dev/null 2>&1; then
   if porcelain=$(git -C "$cwd" status --porcelain 2>/dev/null); then dirty=$(grep -c . <<< "$porcelain"); else dirty='?'; fi
   wt="head=$(git -C "$cwd" log -1 --format='%h %cr' 2>/dev/null) dirty=$dirty branch=$(git -C "$cwd" rev-parse --abbrev-ref HEAD 2>/dev/null)"

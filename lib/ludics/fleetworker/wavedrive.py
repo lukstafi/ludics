@@ -238,9 +238,9 @@ tell of it (wave-20261207-invargent: seven hours in one unbounded run, found by 
 ``status`` line of a RUNNING worker is read further, a fail-closed allowlist: the stream's event
 count and quiet seconds (``stream: <n> events, <s>s quiet, last=<event>``), the worktree's head hash,
 dirty count and branch (``| head=<h> <age> dirty=<n> branch=<b> |``, the age dropped: it moves while
-the head stands still), and the trailing ``slot=`` field (farside.py's _TREE_SLOT). A line any of the
-first two does not read (``?s quiet``, ``dirty=?``, a cwd that is no repository), or with no
-readable turn count, is not judged and moves no clock. Its MARK is the session, the turn count, the
+the head stands still), and the trailing ``slot=`` field (farside.py's _TREE_SLOT). A line whose stream
+or worktree reading does not read (``? events``, ``?s quiet``, ``dirty=?``, a cwd that is no
+repository), or with no readable turn count, is not judged and moves no clock. Its MARK is the session, the turn count, the
 event count, the head, the dirty count and the branch; the clock is the ``quiet worker`` cause's
 (wave.py, ``clock_step``), kept in ``logs/drive.stall`` in that cause's file format, keyed by task and
 worker, so a restarted driver or a ``--once`` run keeps it, a turn that is not RUNNING drops it, and
@@ -249,12 +249,13 @@ across this driver's reads for ``cli_stall_seconds`` (the wave file; default 270
 own quiet is at least that: a ``DRIVE ATTENTION`` line through ``tell`` alone, with no ledger line, so
 the turn stays the driver's to answer when it returns. Only a moved mark (an event, a commit, a
 dirty change, a new turn or session) re-arms it. EXPLAINED WAITS hold the clock off, as a native
-run in flight does, without re-arming a stall already told: ``slot=held`` or ``slot=waiting`` (the
+run in flight does, and a wall clock that ran back restarts it, neither re-arming a stall already told: ``slot=held`` or ``slot=waiting`` (the
 worker's own process tree holds one of its box's slots, or waits for one or for a measurement
 window), and, read only for a worker otherwise due, one ``execution list --active --compact`` a
 round whose records name exactly this wave and this worker: one ``suspended`` (by a window), or one
 whose listing projects a ``deadline_left`` above 0 (an open request with a deadline; at 0 it
-explains nothing more). A standing reservation, which a worker holds its whole life, explains
+explains nothing more). That read is bounded (``REGISTRY_WAIT``), and its timeout is an unread
+registry. A standing reservation, which a worker holds its whole life, explains
 nothing. A registry that does not answer suppresses nothing: the line says the window and
 deadline exemptions went unchecked, as ``slot=?`` says the tree went unread. Not read: the
 transcript, CPU use, a leg's far side, run directories. The dirty count counts paths, not bytes: a
@@ -515,6 +516,7 @@ STREAM = re.compile(r" stream: ([0-9]+) events, ([0-9]+)s quiet, last=(\S*)")
 WORKTREE = re.compile(r" \| head=(\S*) [^|]*?\bdirty=([0-9]+) branch=(\S*) \|")
 SLOT_FIELD = re.compile(r" slot=(\S+)$")
 SLOT_WAITS = ("held", "waiting")  # the slot field's words that exempt (farside._TREE_SLOT)
+REGISTRY_WAIT = 60.0  # A STALL's registry read: an anchor that answers ssh and hangs is unread past this
 ASK = re.compile(r"(REVIEW|CONFIRM)_REQUEST #?([1-9][0-9]*) ([0-9a-f]{40})")
 RESULT = re.compile(r"EXECUTION_RESULT (\{.*\})")
 # Canonical line-leading marker tokens of THE MARKERS; farside.LOG_LAST_RESULT pins the same tuple.
@@ -1113,24 +1115,27 @@ class Driver:
                                 "head": tree.group(1), "dirty": int(tree.group(2)), "branch": tree.group(3)}
         prev = self.stalls.get(key)
 
-        def held_off() -> None:
-            # An explained wait holds the clock off (the quiet worker's run in flight); it does not
-            # re-arm a stall already told on this mark: only movement does.
-            entry = clock_step(prev, mark, True, at)
+        def step(flight: bool) -> dict[str, Any]:
+            # An explained wait holds the clock off (the quiet worker's run in flight), and a wall
+            # clock that ran back restarts it; neither re-arms a stall already told on this mark:
+            # only movement does.
+            entry = clock_step(prev, mark, flight, at)
             if prev is not None and prev["mark"] == mark and prev["woke"]:
                 entry["woke"] = True
             self.stalls[key] = entry
+            return entry
 
         if held in SLOT_WAITS:
-            return held_off()
-        entry = clock_step(prev, mark, False, at)
-        self.stalls[key] = entry
+            step(True)
+            return
+        entry = step(False)
         quiet, since = int(stream.group(2)), float(entry["since"])
         if entry["woke"] or quiet < bound or at - since < bound:
             return
         owned = self.owned_records(worker)
         if owned is not None and any(record_waits(r) for r in owned):
-            return held_off()
+            step(True)
+            return
         slot_said = ("no slot held or awaited in its process tree" if held == "none"
                      else f"its process tree did not read (slot={held}), so a slot it holds is unchecked")
         registry_said = ("no open execution request of its with a deadline left and no window suspending it" if owned is not None
@@ -1147,7 +1152,7 @@ class Driver:
         """The worker's outstanding execution records, this wave's and its name's exactly, from one
         ``execution list --active --compact`` a round, read only when a worker is due; None unread."""
         if self.listed is None:
-            done = self.call("execution", "list", "--active", "--compact")
+            done = self.call("execution", "list", "--active", "--compact", timeout=REGISTRY_WAIT)
             self.listed = (records_of(done.out) if done.rc == 0 else None,)
         records = self.listed[0]
         if records is None:

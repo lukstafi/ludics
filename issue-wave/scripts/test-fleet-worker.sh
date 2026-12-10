@@ -2535,10 +2535,12 @@ slots="$HOME/.local/state/fleet-execution-slots/testbox"; mkdir -p "$slots"
 pane=$(tmux -L "$FLEET_TMUX_SOCKET" list-panes -s -t =iw-wslot -F '#{pane_pid}' | head -n 1)
 child=$(pgrep -P "$pane" | head -n 1)  # a descendant, so the tree walk is what finds it
 [ -n "$child" ] && ok "the fixture worker's pane has a child process" || ko "no child under pane $pane"
-printf '{"pid": 1, "command": ["x"], "started": 1, "deadline": null}\n' > "$slots/slot.1"
-expect "status of a RUNNING worker whose tree holds no slot says slot=none (another tree's holder is not its)" 0 \
-  "^RUNNING testbox/wslot .* slot=none$" -- "$FW" status testbox wslot
+printf '{"pid": 1, "command": ["x"], "started": %s, "deadline": null}\n' "$(date +%s)" > "$slots/slot.1"
+# A record left behind before the tree's process started names a reused pid, not a holder.
 printf '{"pid": %s, "command": ["x"], "started": 1, "deadline": null}\n' "${child:-$pane}" > "$slots/slot.0"
+expect "status of a RUNNING worker whose tree holds no slot says slot=none (another tree's holder, a stale record)" 0 \
+  "^RUNNING testbox/wslot .* slot=none$" -- "$FW" status testbox wslot
+printf '{"pid": %s, "command": ["x"], "started": %s, "deadline": null}\n' "${child:-$pane}" "$(date +%s)" > "$slots/slot.0"
 expect "...one whose tree took a slot says slot=held" 0 "^RUNNING testbox/wslot .* slot=held$" -- "$FW" status testbox wslot
 rm -f "$slots/slot.0"; : > "$slots/waiting.$pane"
 expect "...one whose tree waits for a slot or a window says slot=waiting" 0 "^RUNNING testbox/wslot .* slot=waiting$" -- "$FW" status testbox wslot

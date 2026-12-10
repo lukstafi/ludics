@@ -6553,6 +6553,7 @@ class DriveStall(DriveCase):
             with contextlib.suppress(FileNotFoundError):
                 os.remove(os.path.join(self.wavedir, "logs", name))
         self.out.clear()
+        self.rc.clear()
         self.records()
         self.slot, self.last_event = "none", 0.0
 
@@ -6594,6 +6595,13 @@ class DriveStall(DriveCase):
         self.poll(10000.0 + 9000)
         self.assertEqual(len(self.stalls()), 1)
 
+    def test_a_wall_clock_that_ran_back_does_not_rearm_a_told_stall(self) -> None:
+        self.poll(10000.0)
+        self.poll(10000.0 + 2700)
+        self.poll(9000.0)  # the coordinator's clock stepped back: the clock restarts, still told
+        self.poll(9000.0 + 9000)
+        self.assertEqual(len(self.stalls()), 1)
+
     def test_the_registry_exempts_its_own_window_or_live_deadline_only(self) -> None:
         mine = {"wave": "wv", "worker": "w1-42"}
         cases = {
@@ -6620,13 +6628,16 @@ class DriveStall(DriveCase):
                     self.assertEqual(len(self.stalls()), 1)
 
     def test_an_unread_registry_or_tree_is_said_never_a_silence(self) -> None:
-        self.rc["execution list"] = 4
-        self.slot = "?"
-        self.poll(10000.0)
-        self.poll(10000.0 + 2700)
-        [said] = self.stalls()
-        self.assertIn("its process tree did not read (slot=?), so a slot it holds is unchecked", said)
-        self.assertIn("the registry did not answer, so a window or a request's deadline is unchecked", said)
+        for rc in (4, 124):  # unreachable, or answering ssh and hanging past REGISTRY_WAIT
+            with self.subTest(rc=rc):
+                self.fresh()
+                self.rc["execution list"] = rc
+                self.slot = "?"
+                self.poll(10000.0)
+                self.poll(10000.0 + 2700)
+                [said] = self.stalls()
+                self.assertIn("its process tree did not read (slot=?), so a slot it holds is unchecked", said)
+                self.assertIn("the registry did not answer, so a window or a request's deadline is unchecked", said)
 
     def test_the_told_turn_is_still_answered_when_it_returns(self) -> None:
         self.poll(10000.0)
