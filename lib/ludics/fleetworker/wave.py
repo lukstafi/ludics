@@ -112,6 +112,9 @@ missing, or a value of the wrong shape is a usage refusal (exit 2) before anythi
                     ``planner`` and ``critic`` are ``{model[, effort]}`` objects; optional
                     ``by_kind`` maps worker kind (``claude``/``codex``/``gemini``) to
                     ``{[planner][, critic]}`` overrides.
+  cli_stall_seconds whole seconds a RUNNING CLI worker's stream and     default: 2700
+                    worktree must stand still before ``wave drive`` says it stalled
+                    (wavedrive.py, A STALL); no per-task override, which is where a stall hides
 
 ``wave heartbeat`` is one tick, re-armed by the coordinator (issue-wave SKILL.md, the heartbeat):
 it sleeps, then prints, in order and nothing piped, ``prs <repository> --wave <wave>`` whole and
@@ -255,6 +258,14 @@ Closed list of exit conditions (fail-closed):
                   for at least ``--max-quiet`` seconds (each sleep is capped to the remaining budget);
                   any non-exit change resets the quiet timer; an unread board does not reset it
 
+A CLI WORKER STALLED IN ONE TOOL CALL needs no cause of its own (ludics#1668). ``wave drive`` reads
+every CLI worker's ``status`` each poll, on whatever box it runs, and says a RUNNING one whose stream
+and worktree stood still past ``cli_stall_seconds`` as a driver attention record (wavedrive.py, A
+STALL), which ``attention`` above already ends the wait on. ``quiet worker`` stays the native rows'
+(``OWN_CLOSE``): its reads are this box's paths and a native worker's run records, and it has no
+stream or dirty count to read for a CLI row, so widening it would be a second detector that sees
+less, on one box only. The two share one clock step (``clock_step``).
+
 A non-exit tick prints nothing to stdout (capturing board-read diagnostics such as
 ``BOARD UNREACHABLE`` so they do not leak on quiet ticks) and still updates ``logs/heartbeat.last``:
 when the board reads, unchanged ticks keep ``at`` and ``read`` from the last complete snapshot
@@ -330,7 +341,9 @@ BUILTIN = frozenset({"WAVE", "T", "N", "ISSUE", "SOURCE", "REPO", "ISSUE_REPO", 
                      "BASE", "BASE_ORIGIN", "SCR", "SCR_PARENT", "WORKER", "HOST", "MODE", "ACCEPTANCE", "PROJECT",
                      "LEGLINES", "LEG", "LEG_ID", "LEG_WT", "LEG_CHECKOUT"})
 TOP_REQUIRED = ("wave", "repository", "checkout", "worker_prefix", "agent_host", "transport", "kind", "standing_purpose")
-TOP_OPTIONAL = ("issue_repository", "vars", "legs", "loops", "project_part", "review", "planning", "profiles", "hosts", "split")
+TOP_OPTIONAL = ("issue_repository", "vars", "legs", "loops", "project_part", "review", "planning", "profiles", "hosts", "split",
+                "cli_stall_seconds")
+CLI_STALL = 2700  # the default ``cli_stall_seconds``: wavedrive.py's A STALL bound, 45 min (ludics#1668)
 ISSUE_NUMBER_SPLIT = "issue-number"
 SPLIT_REQUIRED = ("by", "odd", "even")
 PARITIES = ("odd", "even")
@@ -474,6 +487,7 @@ class Wave:
     hosts: dict[str, Host] = field(default_factory=lambda: {})
     split: str = ""  # "" or ISSUE_NUMBER_SPLIT
     split_arms: dict[str, str] = field(default_factory=lambda: {})  # parity -> profile name; {} for the text form
+    cli_stall: int = CLI_STALL  # ``cli_stall_seconds`` (wavedrive.py, A STALL)
 
     def has_review(self) -> bool:
         return self.review is not None or bool(self.reviews_by_kind)
@@ -808,7 +822,16 @@ def parse_wave(path: str, data: Any) -> Wave:
         hosts=hosts,
         split=split,
         split_arms=split_arms,
+        cli_stall=stall_seconds(top),
     )
+
+
+def stall_seconds(top: dict[str, Any]) -> int:
+    """``cli_stall_seconds``: positive whole seconds, ``CLI_STALL`` when absent."""
+    value: Any = top.get("cli_stall_seconds", CLI_STALL)
+    if not (isinstance(value, int) and not isinstance(value, bool) and value > 0):
+        raise ValueError("the wave file.cli_stall_seconds must be a positive whole number of seconds")
+    return value
 
 
 def load_wave(path: str, verb: str) -> Wave:
@@ -1231,6 +1254,16 @@ def save_quiet(path: str, rows: dict[str, dict[str, Any]]) -> None:
     write_atomically(path, json.dumps({"v": QUIET_STATE, "rows": rows}, ensure_ascii=False, sort_keys=True) + "\n")
 
 
+def clock_step(prev: dict[str, Any] | None, mark: dict[str, Any], flight: bool, now: float) -> dict[str, Any]:
+    """One read of a quiet clock (``{mark, since, seen, woke, flight}``, wall seconds), shared by the
+    ``quiet worker`` cause and the driver's A STALL (wavedrive.py): a mark that moved, a wait in
+    flight, or a wall clock behind the last read starts the clock again, unwoken; else it keeps
+    running from its ``since``."""
+    if prev is None or prev["mark"] != mark or flight or now < prev["seen"]:
+        return {"mark": mark, "since": now, "seen": now, "woke": False, "flight": flight}
+    return {**prev, "seen": now, "flight": False}
+
+
 def quiet_workers(
     cfg: Config, wave: Wave, tick: "HeartbeatTick", saved: dict[str, dict[str, Any]], bound: int, now: float,
     *, wake: bool = True,
@@ -1265,10 +1298,7 @@ def quiet_workers(
                 clocks[task] = prev  # not judged: no wake, the clock kept
             continue
         mark: dict[str, Any] = {"runs": live[0], "tip": tip, "pr": pr_line, "agent": fields.get("agent")}
-        if prev is None or prev["mark"] != mark or live[1] or now < prev["seen"]:  # moved, in flight, or the clock ran back
-            entry: dict[str, Any] = {"mark": mark, "since": now, "seen": now, "woke": False, "flight": live[1]}
-        else:
-            entry = {**prev, "seen": now, "flight": False}
+        entry = clock_step(prev, mark, live[1], now)
         if not entry["woke"] and not entry["flight"]:
             if wake and now - entry["since"] >= bound:
                 entry["woke"] = True

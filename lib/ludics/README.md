@@ -384,7 +384,7 @@ fleetworker/farside.py:_CLAUDE_STREAM_READERS
     issue-wave/scripts/test-fleet-worker.sh "launch /" "failure verdicts" unstick "codex workers" "gemini workers" usage
     lib/ludics/tests/test_bash_fragments.py
 
-fleetworker/farside.py:STATUS
+fleetworker/farside.py:STATUS fleetworker/farside.py:_TREE_SLOT
     issue-wave/scripts/test-fleet-worker.sh "launch /" "failure verdicts" unstick "codex workers" "gemini workers" usage
     lib/ludics/tests/test_bash_fragments.py
 

@@ -2528,6 +2528,23 @@ printf 'SILENT\n' > "$TMP/silent.md"
 "$FW" launch testbox wsil --target-repo example/project --kind claude --brief "$TMP/silent.md" --cwd "$proj" >/dev/null
 expect "exit 0 with no terminal event is FAILED, not DONE" 1 "FAILED testbox/wsil exit=0 no terminal event" -- "$FW" attach testbox wsil --interval 1
 printf 'SLEEP 30\n' > "$TMP/slow.md"
+# status's slot= (ludics#1668, farside._TREE_SLOT): whether a RUNNING worker's own process tree
+# holds or awaits one of the box's slots, read off the slot directory's holder and waiting records.
+"$FW" launch testbox wslot --target-repo example/project --kind claude --brief "$TMP/slow.md" --cwd "$proj" >/dev/null; sleep 1
+slots="$HOME/.local/state/fleet-execution-slots/testbox"; mkdir -p "$slots"
+pane=$(tmux -L "$FLEET_TMUX_SOCKET" list-panes -s -t =iw-wslot -F '#{pane_pid}' | head -n 1)
+child=$(pgrep -P "$pane" | head -n 1)  # a descendant, so the tree walk is what finds it
+[ -n "$child" ] && ok "the fixture worker's pane has a child process" || ko "no child under pane $pane"
+printf '{"pid": 1, "command": ["x"], "started": 1, "deadline": null}\n' > "$slots/slot.1"
+expect "status of a RUNNING worker whose tree holds no slot says slot=none (another tree's holder is not its)" 0 \
+  "^RUNNING testbox/wslot .* slot=none$" -- "$FW" status testbox wslot
+printf '{"pid": %s, "command": ["x"], "started": 1, "deadline": null}\n' "${child:-$pane}" > "$slots/slot.0"
+expect "...one whose tree took a slot says slot=held" 0 "^RUNNING testbox/wslot .* slot=held$" -- "$FW" status testbox wslot
+rm -f "$slots/slot.0"; : > "$slots/waiting.$pane"
+expect "...one whose tree waits for a slot or a window says slot=waiting" 0 "^RUNNING testbox/wslot .* slot=waiting$" -- "$FW" status testbox wslot
+rm -f "$slots/waiting.$pane" "$slots/slot.1"
+tmux -L "$FLEET_TMUX_SOCKET" kill-session -t iw-wslot
+expect "...and a worker that is not RUNNING reads no tree: slot=-" 0 " slot=-$" -- "$FW" status testbox wslot
 "$FW" launch testbox wv --target-repo example/project --kind claude --brief "$TMP/slow.md" --cwd "$proj" >/dev/null
 sleep 1; tmux -L "$FLEET_TMUX_SOCKET" kill-session -t iw-wv
 expect "a killed session with no exit record is VANISHED, exit 3" 3 "VANISHED testbox/wv" -- "$FW" attach testbox wv --interval 1

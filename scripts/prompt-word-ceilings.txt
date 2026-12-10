@@ -19,7 +19,7 @@
 1111 issue-wave/references/ab-testing.md
 1627 issue-wave/references/app-claude.md
 552 issue-wave/references/cli-antigravity.md
-2821 issue-wave/references/cli-claude.md
+2892 issue-wave/references/cli-claude.md
 419 issue-wave/references/cli-codex.md
 5199 issue-wave/references/coordinator-kit.md
 10749 issue-wave/references/executions.md

@@ -1639,12 +1639,49 @@ stream_unread() {
 """
 
 
-# `status`. Arg: name.
-STATUS = _CLAUDE_STREAM_READERS + r"""name="$1"; d="$WORKERS/$name"
+# `status`'s slot field (ludics#1668; wavedrive.py, A STALL): whether a RUNNING worker's own process
+# tree holds or awaits one of this box's run-time slots, so the driver can tell a stall from a
+# batch the worker waits on. What it reads, a fail-closed allowlist: the pane pids of the worker's
+# tmux session, one `ps -A -o pid= -o ppid=` (the tree is those panes and their descendants, by
+# parent pid), and in each box directory under FLEET_SLOT_STATE (default
+# ~/.local/state/fleet-execution-slots, as `execution slot` resolves it) the `slot.<n>` holder
+# records' `pid` (slotrecord.py: the process that took the slot, which runs or execs the batch) and
+# the `waiting.<pid>` records' names. `held` when a holder record's pid is in the tree, else
+# `waiting` when a waiting record's is (a slot queue, or a --wait-window wait for a measurement),
+# else `none`; `?` when the panes or the process table do not read. Not read: flocks (a stale record
+# names a pid that is no longer in any tree), the measurement lock, the registry, a batch the
+# worker detached from its tree (bg-run.sh's spawn: the worker then blocks in short waits, so its
+# stream is not quiet), CPU usage.
+_TREE_SLOT = r"""tree_slot() {
+  local panes table tree f pid found=none dir="${FLEET_SLOT_STATE:-$HOME/.local/state/fleet-execution-slots}"
+  panes=$(tm list-panes -s -t "=$(sess "$1")" -F '#{pane_pid}' 2>/dev/null) && [ -n "$panes" ] || { printf '?'; return; }
+  table=$(ps -A -o pid= -o ppid= 2>/dev/null) && [ -n "$table" ] || { printf '?'; return; }
+  tree=$(awk -v roots="$panes" 'BEGIN { n = split(roots, r, "\n"); for (i = 1; i <= n; i++) if (r[i] != "") t[r[i]] = 1 }
+    { p[NR] = $1; q[NR] = $2 }
+    END { do { grew = 0; for (i = 1; i <= NR; i++) if (!(p[i] in t) && (q[i] in t)) { t[p[i]] = 1; grew = 1 } } while (grew)
+          for (k in t) print k }' <<< "$table")
+  for f in "$dir"/*/slot.*; do
+    [ -f "$f" ] || continue
+    pid=$(head -c 65536 "$f" 2>/dev/null | jq -r 'if type == "object" and (.pid | type) == "number" then .pid else empty end' 2>/dev/null)
+    [ -n "$pid" ] && grep -qxF -- "$pid" <<< "$tree" && { printf held; return; }
+  done
+  for f in "$dir"/*/waiting.*; do
+    [ -f "$f" ] || continue
+    grep -qxF -- "${f##*/waiting.}" <<< "$tree" && found=waiting
+  done
+  printf '%s' "$found"
+}
+"""
+
+
+# `status`. Arg: name. The quiet time and the dirty count print `?` when their source does not read
+# (an unreadable stream file, a failing `git status`): never 0 seconds since the epoch, never a
+# clean tree (ludics#1668).
+STATUS = _CLAUDE_STREAM_READERS + _TREE_SLOT + r"""name="$1"; d="$WORKERS/$name"
 [ -f "$d/meta" ] || { echo "UNKNOWN $BOX/$name: never launched here"; exit 3; }
 kind=$(meta_get "$d" kind); cwd=$(meta_get "$d" cwd)
 state=$(state_of "$name")
-quiet=$(( $(now) - $(mtime "$d/stream.jsonl") ))
+m=$(mtime "$d/stream.jsonl"); if [ "$m" = 0 ]; then quiet='?'; else quiet=$(( $(now) - m )); fi
 case "$kind" in
   claude) last=$(tail -n 1 "$d/stream.jsonl" 2>/dev/null | jq -Rr 'fromjson? | .type + (if .type=="assistant" then ":" + ([.message.content[]? | .type] | join(",")) else "" end)' 2>/dev/null) ;;
   codex)  last=$(tail -n 1 "$d/stream.jsonl" 2>/dev/null | jq -Rr 'fromjson? | .type + (if .item then ":" + .item.type else "" end)' 2>/dev/null) ;;
@@ -1652,7 +1689,8 @@ case "$kind" in
 esac
 events=$(grep -c . "$d/stream.jsonl" 2>/dev/null); events=${events:-0}
 if git -C "$cwd" rev-parse --git-dir >/dev/null 2>&1; then
-  wt="head=$(git -C "$cwd" log -1 --format='%h %cr' 2>/dev/null) dirty=$(git -C "$cwd" status --porcelain 2>/dev/null | grep -c .) branch=$(git -C "$cwd" rev-parse --abbrev-ref HEAD 2>/dev/null)"
+  if porcelain=$(git -C "$cwd" status --porcelain 2>/dev/null); then dirty=$(grep -c . <<< "$porcelain"); else dirty='?'; fi
+  wt="head=$(git -C "$cwd" log -1 --format='%h %cr' 2>/dev/null) dirty=$dirty branch=$(git -C "$cwd" rev-parse --abbrev-ref HEAD 2>/dev/null)"
 else
   wt="cwd not a git repo (or gone)"
 fi
@@ -1674,7 +1712,9 @@ if [ "$kind" = claude ]; then
   n=$(claude_results "$d")
   results=" results=$n"
 fi
-echo "$state $BOX/$name kind=$kind session=$(session_of "$d") stream: ${events} events, ${quiet}s quiet, last=${last:-none}$chan | $wt | resumes=$(meta_get "$d" resumes)$results stderr=$(wc -c < "$d/stderr.log" 2>/dev/null | tr -d ' ')B"
+# The slot field last, read for a running turn only (state_of's alive and not IDLE; `-` otherwise): see _TREE_SLOT.
+slot=-; if [ "$state" != IDLE ] && alive "$name"; then slot=$(tree_slot "$name"); fi
+echo "$state $BOX/$name kind=$kind session=$(session_of "$d") stream: ${events} events, ${quiet}s quiet, last=${last:-none}$chan | $wt | resumes=$(meta_get "$d" resumes)$results stderr=$(wc -c < "$d/stderr.log" 2>/dev/null | tr -d ' ')B slot=$slot"
 """
 
 
