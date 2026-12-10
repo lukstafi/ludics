@@ -15,7 +15,8 @@ from typing import Any
 from unittest import mock
 
 from ludics import proc
-from ludics.fleetworker import loopstatement, revision, tiprun, waveloop
+from ludics.fleetworker import loopstatement, revision, tiprun, wave, waveloop
+from ludics.tests import test_fleetworker_tiprun as tt
 from ludics.fleetworker.config import load_config
 from ludics.fleetworker.loopstatement import HEARTBEAT, Event, Statement
 from ludics.fleetworker.transport import Done
@@ -23,8 +24,8 @@ from ludics.tests.test_fleetworker_wave import SCRIPT, captured, wave_data
 
 REPO = "o/staging"
 REF = "refs/integration-loop/cc/master"
-RAN = (tiprun.ran_prefix(["tools/run", "all"]) + "rog, at <sha> in a clean checkout; base origin/master"
-       + tiprun.pin_checked("cc"))  # a started run's evidence, as tip-run writes it for the loop
+RAN = (tiprun.ran_prefix(["tools/run", "all"]) + "rog, at <sha> in a clean checkout" + tiprun.tip_words("master")
+       + "; base origin/master" + tiprun.pin_checked("cc"))  # a started run's evidence, as tip-run writes it for the loop
 T0 = 1_796_900_000.0  # the driver's wall clock at the start of each case
 GIT_ENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t",
            "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}
@@ -44,6 +45,8 @@ class FakeGitHub:
         self.calls: list[list[str]] = []
         self.fail: str = ""  # an endpoint word to fail ("commits" POST, "refs"), as GitHub refusing it
         self.unreadable: set[str] = set()  # commits whose read fails
+        self.clock: Any = None  # the driver's wall clock, read at each statement commit
+        self.written: list[float] = []  # that clock at each statement commit
 
     def __call__(self, args: list[str], timeout: float) -> proc.Completed:
         self.calls.append(args)
@@ -55,6 +58,9 @@ class FakeGitHub:
         prefix = f"repos/{REPO}/git/"
         assert path.startswith(prefix), path
         what = path[len(prefix):]
+        if method == "GET" and what.startswith("ref/"):
+            sha = git(self.origin, "for-each-ref", "--format=%(objectname)", "refs/" + what[len("ref/"):])
+            return proc.Completed(0, sha + "\n", "") if sha else proc.Completed(1, "", "gh: Not Found (HTTP 404)")
         if method == "GET" and what.startswith("commits/"):
             sha = what.split("/", 1)[1]
             if sha in self.unreadable:
@@ -62,6 +68,8 @@ class FakeGitHub:
             query = rest[rest.index("-q") + 1]
             if query == ".tree.sha":
                 return proc.Completed(0, git(self.origin, "rev-parse", f"{sha}^{{tree}}") + "\n", "")
+            if query == ".message":
+                return proc.Completed(0, git(self.origin, "cat-file", "commit", sha).partition("\n\n")[2] + "\n", "")
             parents = git(self.origin, "log", "-1", "--format=%P", sha).split()
             subject = git(self.origin, "log", "-1", "--format=%s", sha)
             return proc.Completed(0, f"{parents[0] if parents else ''}\t{subject}\n", "")
@@ -69,6 +77,8 @@ class FakeGitHub:
             if self.fail == "commits":
                 return proc.Completed(1, "", "gh: Validation Failed (HTTP 422)")
             sha = git(self.origin, "commit-tree", fields["tree"], "-p", fields["parents[]"], stdin=fields["message"])
+            if self.clock:
+                self.written.append(self.clock())
             return proc.Completed(0, sha + "\n", "")
         if method == "PATCH" and what.startswith("refs/"):
             if self.fail == "refs":
@@ -103,7 +113,7 @@ def run_rec(n: int, state: str, verdict: str | None = None, sha: str = "", *, in
             box: str = "rog", ran: str = "2026-12-10T10:00:00+00:00", concluded: str = "2026-12-10T10:30:00.123456+00:00",
             rid: str = "", evidence: str | None = None) -> dict[str, Any]:
     r: dict[str, Any] = {"request_id": rid or f"wv-cc-{n}", "state": state, "observed_sha": sha, "updated_at": concluded,
-                         "request": {"execution_host": box, "repository": REPO, "transport": "coordinator",
+                         "request": {"execution_host": box, "repository": REPO, "transport": "coordinator", "wave": "wv",
                                      "kind": "correctness", **({"integration": True} if integration else {})},
                          "handle": f"bg-run:{box}:/runs/{n}",
                          "history": [{"at": "2026-12-10T09:59:00+00:00", "action": "run", "data": {}},
@@ -140,6 +150,7 @@ class Case(unittest.TestCase):
             git(self.origin, "commit", "-q", "--allow-empty", "-m", f"{name} landed")
             self.sha[name] = git(self.origin, "rev-parse", "HEAD")
         self.gh = FakeGitHub(self.origin)
+        self.gh.clock = lambda: self.now
         self.path = os.path.join(self.dir, "wave.json")
         self.entry: dict[str, Any] = {"backend": "cc"}
         self.cfg = load_config(SCRIPT, {"HOME": self.dir})
@@ -151,6 +162,7 @@ class Case(unittest.TestCase):
         self.on_sleep: Any = None
         self.on_wait: Any = None
         self.snapshots: list[tuple[Statement | str, str] | None] = []
+        self.heads: Any = None  # tip reads, when a case scripts them; else self.tip
         self.listing_failures = 0  # registry reads that fail before the next one answers
 
     def tearDown(self) -> None:
@@ -180,7 +192,7 @@ class Case(unittest.TestCase):
         if args[:2] == ["execution", "conclude"]:
             return Done(0, "{}")
         if args[:3] == ["execution", "tip-run", "--wait"] and self.on_wait:
-            self.on_wait()
+            self.on_wait(args)
         done = self.answers.pop(0)
         for line in done.out.split("\n"):
             started = waveloop.STARTED.fullmatch(line)
@@ -199,7 +211,7 @@ class Case(unittest.TestCase):
         def sleep(seconds: float) -> None:
             slept.append(seconds)
             if self.on_sleep:
-                self.on_sleep()
+                self.on_sleep(seconds)
             if len(slept) >= sleeps:
                 open(os.path.join(self.dir, "loops.stop"), "w").close()
 
@@ -209,8 +221,8 @@ class Case(unittest.TestCase):
                 return Done(1, "")
             return Done(0, json.dumps(self.records))
 
-        def head(*_args: object) -> str:
-            return self.tip
+        def head(*_args: object) -> Any:
+            return next(self.heads) if self.heads is not None else self.tip
 
         stop = os.path.join(self.dir, "loops.stop")
         if os.path.exists(stop):
@@ -241,7 +253,9 @@ class Statement_(Case):
     def test_after_a_pass_a_reader_with_only_the_repository_names_tip_backend_and_time(self) -> None:
         self.write_wave()
         self.pass_at("G", 1)
-        self.on_sleep = lambda: self.snapshots.append(self.read())  # while the loop idles at the judged tip
+        def on_sleep(*_: Any) -> None:
+            self.snapshots.append(self.read())  # while the loop idles at the judged tip
+        self.on_sleep = on_sleep
         rc, out = self.drive()
         self.assertEqual(rc, 0, out)
         self.assertIn("--pin-backend", self.starts()[0])
@@ -266,7 +280,9 @@ class Statement_(Case):
     def test_a_driver_killed_outright_leaves_a_live_statement_that_expires_at_its_bound(self) -> None:
         self.write_wave()
         self.pass_at("G", 1)
-        self.on_sleep = lambda: self.snapshots.append(self.read())
+        def on_sleep(*_: Any) -> None:
+            self.snapshots.append(self.read())
+        self.on_sleep = on_sleep
         self.drive()
         got = self.snapshots[0]
         assert got is not None
@@ -325,11 +341,39 @@ class Statement_(Case):
         st = self.statement()
         self.assertEqual((st.judged and st.judged.record, st.started and st.started.record), ("wv-cc-1", "wv-cc-1"))
 
+    def test_a_run_of_another_branch_wave_or_repository_is_never_credited(self) -> None:
+        self.write_wave()
+        branch = run_rec(2, "concluded", "pass", self.sha["M1"], evidence=RAN.replace(tiprun.tip_words("master"), tiprun.tip_words("main")))
+        wave = run_rec(3, "concluded", "pass", self.sha["M2"])
+        wave["request"]["wave"] = "night"  # wave night, loop build-cc: its ids are wv-cc-<n> too, as night-build-cc-<n> collide
+        fork = run_rec(4, "concluded", "pass", self.sha["R"])
+        fork["request"]["repository"] = "fork/staging"
+        self.records = [run_rec(1, "concluded", "pass", self.sha["G"]), branch, wave, fork]
+        self.tip = self.sha["R"]  # judged by the recovery's own rule: the loop idles, and publishes
+        self.drive()
+        st = self.statement()
+        self.assertEqual((st.judged and st.judged.record, st.started and st.started.record), ("wv-cc-1", "wv-cc-1"))
+
+    def test_a_release_after_a_killed_driver_withdraws_on_the_refs_facts_with_the_registry_down(self) -> None:
+        self.write_wave()
+        self.pass_at("G", 1)
+        live: list[str] = []
+        def on_sleep(*_: Any) -> None:
+            live.append(git(self.scratch, "ls-remote", self.origin, REF))
+        self.on_sleep = on_sleep
+        self.drive()
+        git(self.origin, "update-ref", REF, live[0].split()[0])  # killed: no stop was written
+        self.listing_failures = 99
+        rc, out = self.drive("--release")  # a new driver process: it published nothing itself
+        self.assertEqual(rc, 4, out)
+        st = self.statement()
+        self.assertEqual((st.state, st.judged and st.judged.record), ("stopped", "wv-cc-1"))
+
     def test_a_stop_with_the_registry_unread_withdraws_on_the_last_published_facts(self) -> None:
         self.write_wave()
         self.pass_at("G", 1)
 
-        def registry_down() -> None:
+        def registry_down(*_: Any) -> None:
             self.listing_failures = 99
         self.on_sleep = registry_down
         rc, out = self.drive()
@@ -365,34 +409,60 @@ class Heartbeat(Case):
     def test_a_long_run_renews_the_statement_each_heartbeat(self) -> None:
         self.write_wave()
         self.tip = self.sha["G"]
-        n_running = 5
         self.answers = [Done(0, f"TIP-RUN STARTED wv-cc-1 rog {self.tip} /runs/1\n")]
-        self.answers += [Done(3, "TIP-RUN RUNNING wv-cc-1 rog /runs/1: RUNNING\n")] * n_running
+        self.answers += [Done(3, "TIP-RUN RUNNING wv-cc-1 rog /runs/1: RUNNING\n")] * 7
         self.answers += [Done(0, f"TIP-RUN CONCLUDED wv-cc-1 pass rog {self.tip} /runs/1\n")]
-        written: list[float] = []
+        withins: list[int] = []
 
-        def wait_tick() -> None:
-            written.append(self.gh.writes())
-            self.now += 480  # each --wait holds its bound
+        def wait_tick(args: list[str]) -> None:
+            within = int(args[args.index("--within") + 1]) if "--within" in args else tiprun.WITHIN
+            withins.append(within)
+            self.now += within  # each --wait holds its bound
         self.on_wait = wait_tick
         self.drive()
-        # writes: startup, started, then a renewal at each refresh 600 s after the last; then the pass.
-        # wall at each wait: 0, 480, 960 (renewed: 960 >= 600), 1440, 1920 (renewed), 2400.
-        self.assertEqual(written, [2, 2, 3, 3, 4, 4], "renewed after HEARTBEAT, not before")
-        self.assertEqual(self.gh.writes(), 6, "the pass, then the stop")
+        # No write before the start; then the start's, a renewal every HEARTBEAT, the pass's, the stop's.
+        self.assertEqual(withins, [480, 120] * 4, "each wait is cut to the next heartbeat")
+        renewals = self.gh.written[:-1]  # the last is the stop
+        self.assertEqual([b - a for a, b in zip(renewals, renewals[1:])], [HEARTBEAT] * 4)
 
-    def test_refused_starts_renew_nothing(self) -> None:
-        self.write_wave()
-        self.records = [run_rec(1, "concluded", "pass", self.sha["G"])]
-        self.tip = self.sha["M1"]
-        self.answers = [Done(1, "TIP-RUN NOT STARTED wv-cc-2: busy\n")] * 4
+    def test_an_idle_loop_renews_each_heartbeat_whatever_its_poll(self) -> None:
+        self.write_wave(poll=900)
+        self.pass_at("G", 1)
+        naps: list[float] = []
 
-        def tick() -> None:
-            self.now += HEARTBEAT
-        self.on_sleep = tick
+        def nap(seconds: float) -> None:
+            naps.append(seconds)
+            self.now += seconds
+        self.on_sleep = nap
         self.drive(sleeps=4)
-        self.assertEqual(self.gh.writes(), 2, "the startup write and the stop, no renewal across 4 refused starts")
-        self.assertEqual(self.statement().state, "stopped")
+        self.assertEqual(naps, [HEARTBEAT] * 4, "a 900 s poll is cut to the heartbeat")
+        renewals = self.gh.written[1:-1]  # after the start's write; the last is the stop
+        self.assertEqual([b - a for a, b in zip(renewals, renewals[1:])], [HEARTBEAT] * 3)
+
+    def test_an_expired_statement_stays_expired_through_refusals_unread_tips_and_a_restart(self) -> None:
+        self.write_wave()
+        self.pass_at("G", 1)
+        live: list[str] = []
+        def on_sleep(*_: Any) -> None:
+            live.append(git(self.scratch, "ls-remote", self.origin, REF))
+        self.on_sleep = on_sleep
+        self.drive()
+        git(self.origin, "update-ref", REF, live[0].split()[0])  # the driver was killed: its live statement stands
+        self.now += 10 * HEARTBEAT  # and has expired
+        self.tip = self.sha["M1"]
+        seen: list[str] = []
+
+        def poll(*_: Any) -> None:
+            seen.append(git(self.scratch, "ls-remote", self.origin, REF))
+            self.now += HEARTBEAT
+        self.on_sleep = poll
+        for _ in range(2):  # a restart during the same refusal streak
+            self.answers = [Done(1, "TIP-RUN NOT STARTED wv-cc-2: a measurement holds rog\n")] * 3
+            self.heads = iter([("unread", 4), self.tip, self.tip, self.tip])
+            self.drive(sleeps=4)
+            self.assertEqual(seen, [live[0]] * len(seen), "no write renewed the expired statement")
+            git(self.origin, "update-ref", REF, live[0].split()[0])
+            seen.clear()
 
 
 class Rerun(Case):
@@ -437,7 +507,7 @@ class RedSpan(Case):
         return rc, out.rstrip("\n").split("\n")
 
     def span(self, lines: list[str], rid: str = "wv-cc-2") -> list[str]:
-        return [re.sub(r"^\S+ LOOP cc ", "", l) for l in lines if f"RED SPAN {rid}:" in l]
+        return [re.sub(r"^\S+ LOOP cc ", "", l) for l in lines if f"SPAN {rid}:" in l]
 
     def test_a_fresh_red_lists_the_landings_since_the_last_green_oldest_first(self) -> None:
         self.write_wave()
@@ -446,10 +516,10 @@ class RedSpan(Case):
         self.assertEqual(rc, 1)
         s = self.sha
         self.assertEqual(self.span(lines), [
-            f"RED SPAN wv-cc-2: last green {s['G']} (wv-cc-1); 3 merge(s) since, oldest first:",
-            f"RED SPAN wv-cc-2: {s['M1']} 'Merge pull request #11 from o/side'",
-            f"RED SPAN wv-cc-2: {s['M2']} 'M2 landed'",
-            f"RED SPAN wv-cc-2: {s['R']} 'R landed'"])
+            f"SPAN wv-cc-2: last green {s['G']} (wv-cc-1); 3 merge(s) since, oldest first:",
+            f"SPAN wv-cc-2: {s['M1']} 'Merge pull request #11 from o/side'",
+            f"SPAN wv-cc-2: {s['M2']} 'M2 landed'",
+            f"SPAN wv-cc-2: {s['R']} 'R landed'"])
         self.assertIn("LOOP cc RED wv-cc-2 (fail at", lines[-1], "the terminal line stays last")
         st = self.statement()
         self.assertEqual((st.state, st.why, st.judged and st.judged.verdict, st.green), ("stopped", "red", "fail", (s["G"], "wv-cc-1")))
@@ -461,7 +531,7 @@ class RedSpan(Case):
         rerun = run_rec(1, "concluded", "pass", self.sha["M2"], integration=False, rid="wv-cc-rerun-1")  # a targeted pass
         self.records = [run_rec(1, "concluded", "pass", self.sha["G"]), other, side, rerun]
         _, lines = self.red_at_r()
-        self.assertEqual(self.span(lines)[0], f"RED SPAN wv-cc-2: last green {self.sha['M1']} (wv0-cc-7); 2 merge(s) since, oldest first:")
+        self.assertEqual(self.span(lines)[0], f"SPAN wv-cc-2: last green {self.sha['M1']} (wv0-cc-7); 2 merge(s) since, oldest first:")
 
     def test_a_red_at_a_green_sha_says_it_may_be_a_flake(self) -> None:
         self.write_wave()
@@ -474,7 +544,7 @@ class RedSpan(Case):
         self.gh.unreadable = {self.sha["M2"]}
         self.records = [run_rec(1, "concluded", "pass", self.sha["G"])]
         _, lines = self.red_at_r()
-        self.assertEqual(self.span(lines)[0], f"RED SPAN wv-cc-2: the span is incomplete: the commit {self.sha['M2'][:12]}"
+        self.assertEqual(self.span(lines)[0], f"SPAN wv-cc-2: the span is incomplete: the commit {self.sha['M2'][:12]}"
                                               " could not be read (gh: Server Error (HTTP 502)); the 1 commit(s) read, oldest first:")
         self.setUp()
         self.write_wave()
@@ -495,6 +565,37 @@ class RedSpan(Case):
             _, lines = self.red_at_r()
         self.assertIn(f"the walk ran out of its {loopstatement.SPAN_DEADLINE} s; the 1 commit(s) read", self.span(lines)[0])
         self.assertIn("LOOP cc RED wv-cc-2", lines[-1])
+
+    def test_a_release_keeps_the_green_an_earlier_driver_reported(self) -> None:
+        self.write_wave()
+        self.records = [run_rec(1, "concluded", "pass", self.sha["G"])]
+        self.red_at_r()
+        self.assertEqual(self.statement().green, (self.sha["G"], "wv-cc-1"))
+        rc, out = self.drive("--release")  # a new driver, a healthy registry
+        self.assertEqual(rc, 0, out)
+        st = self.statement()
+        self.assertEqual((st.why, st.green), ("release", (self.sha["G"], "wv-cc-1")))
+
+    def test_span_lines_never_read_as_the_terminal_red(self) -> None:
+        self.write_wave()
+        self.records = [run_rec(1, "concluded", "pass", self.sha["G"])]
+        _, lines = self.red_at_r()
+        spans = [l for l in lines if " SPAN wv-cc-2:" in l]
+        self.assertTrue(spans)
+        self.assertEqual([wave.loop_alert("cc", l) for l in spans], [None] * len(spans))
+        self.assertEqual(wave.loop_alert("cc", lines[-1]), "RED")
+
+    def test_a_recorded_red_reads_the_span_off_the_snapshot_that_found_it(self) -> None:
+        self.write_wave()
+        self.records = [run_rec(1, "concluded", "pass", self.sha["G"]), run_rec(2, "concluded", "fail", self.sha["R"])]
+        reads = iter([Done(0, json.dumps(self.records))] * 2 + [Done(1, "")] * 20)  # the reservations' and recovery's reads, then none
+        def listed(*_a: Any, **_k: Any) -> Done:
+            return next(reads)
+        with mock.patch.object(waveloop, "listing", side_effect=listed):
+            rc, out = self.drive()
+        lines = out.rstrip("\n").split("\n")
+        self.assertEqual(rc, 1)
+        self.assertEqual(self.span(lines)[0], f"SPAN wv-cc-2: last green {self.sha['G']} (wv-cc-1); 3 merge(s) since, oldest first:")
 
     def test_a_recorded_red_at_recovery_reports_the_same_span(self) -> None:
         self.write_wave()
@@ -519,17 +620,53 @@ class Failover(Case):
         self.answers = [Done(1, "TIP-RUN NOT STARTED wv-cc-2: busy\n"),
                         Done(1, "TIP-RUN NOT STARTED wv-cc-2: busy\n"),
                         Done(0, f"TIP-RUN STARTED wv-cc-2 tuf {self.tip} /runs/2\n"),
-                        Done(0, f"TIP-RUN CONCLUDED wv-cc-2 pass tuf {self.tip} /runs/2\n")]
-        self.on_sleep = lambda: self.snapshots.append(self.read())
+                        Done(0, f"TIP-RUN CONCLUDED wv-cc-2 pass tuf {self.tip} /runs/2\n"),
+                        Done(0, f"TIP-RUN STARTED wv-cc-3 rog {self.sha['M2']} /runs/3\n"),
+                        Done(0, f"TIP-RUN CONCLUDED wv-cc-3 pass rog {self.sha['M2']} /runs/3\n")]
+
+        def snap(*_: Any) -> None:
+            got = self.read()
+            self.snapshots.append(got)
+            if got and isinstance(got[0], Statement) and got[0].judged and got[0].judged.box == "tuf":
+                self.tip = self.sha["M2"]  # the next tip, once the standby judged M1: the home box takes it
+        self.on_sleep = snap
         with mock.patch.object(waveloop, "clock", side_effect=lambda: next(clocks)):
             rc, out = self.drive(sleeps=3)
         self.assertEqual(rc, 0, out)
         self.assertIn("FAILOVER to tuf", out)
-        got = self.snapshots[-1]
-        assert got is not None and isinstance(got[0], Statement)
-        self.assertEqual((got[0].judged and got[0].judged.box, got[0].state), ("tuf", "live"))
+        self.assertIn("RETURNED to rog", out)
+        judged = [(g[0].judged.box, g[0].judged.sha, g[0].state) for g in self.snapshots[1:]
+                  if g and isinstance(g[0], Statement) and g[0].judged]
+        self.assertEqual(judged, [("tuf", self.sha["M1"], "live"), ("rog", self.sha["M2"], "live")])
         refs = git(self.scratch, "ls-remote", self.origin, "refs/integration-loop/*").split("\n")
         self.assertEqual([r.split("\t")[1] for r in refs], [REF], "one ref, wherever the loop ran")
+
+
+class WriterEvidence(tt.Starting):
+    """The statement credits the running record ``tip-run`` itself writes for a ``--pin-backend``
+    start: its evidence, not one made up here, carries the command, the branch and the pin."""
+
+    def test_the_writers_own_running_record_is_credited(self) -> None:
+        req = tt.request(request_id="wv-cc-1", purpose="cc integration loop: tip", integration=True, wave="wv", repository=REPO)
+        del req["requested_revision"]
+        rc, calls, _ = self.start(req, "dir=/s/run-1\nslot=held\n", flags=["--tip", "master", "--pin-backend", "cc"])
+        self.assertEqual(rc, 0, self.start_stderr)
+        running = calls[1][1] or {}
+        record = {"request_id": "wv-cc-1", "state": "concluded", "verdict": "pass", "observed_sha": running["observed_sha"],
+                  "updated_at": "2026-12-10T10:30:00+00:00", "request": req,
+                  "history": [{"at": "2026-12-10T10:00:00+00:00", "action": "record", "data": running}]}
+        with tempfile.TemporaryDirectory() as d:
+            data = wave_data(d, repository=REPO)
+            data["loops"]["cc"].update(backend="cc", command=["env", "OCANNL_BACKEND=hip", "true"])
+            path = os.path.join(d, "wave.json")
+            with open(path, "w") as f:
+                json.dump(data, f)
+            w = wave.load_wave(path, "loop")
+            with open(os.devnull, "w") as log:
+                driver = waveloop.Driver(load_config(SCRIPT, {"HOME": d}), w, w.loops["cc"], log)
+                judged, started = driver.facts([record])
+        self.assertEqual((judged and judged.record, judged and judged.verdict, started and started.at),
+                         ("wv-cc-1", "pass", "2026-12-10T10:00:00Z"))
 
 
 class Format(unittest.TestCase):
@@ -584,7 +721,6 @@ class Format(unittest.TestCase):
 
 class WaveEntry(unittest.TestCase):
     def test_backend_is_refused_off_the_integration_loop_or_in_a_bad_shape(self) -> None:
-        from ludics.fleetworker import wave
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "wave.json")
             for loop, why in (({"backend": "cc", "integration": False}, "needs integration: true"),

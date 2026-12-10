@@ -40,22 +40,28 @@ WHO WRITES, AND FROM WHAT. Only ``wave loop`` of a loop entry naming ``backend``
 command pins that backend by the project's ``.github/fleet-leg`` (tiprun.py, THE PINNED CC LOOP).
 ``judged`` is taken only from the loop's own ``<wave>-<name>-<n>`` records concluded ``pass``,
 ``fail`` or ``timeout`` that carry ``"integration": true`` -- the cc loop's coverage mark: its start
-sets it and ``wave loop --rerun`` drops it (registry.py, THE LOOP'S COVERAGE) -- and whose running
-evidence says they ran the loop's command as the entry names it now, its pin of the entry's backend
-checked (tiprun.py's ``ran_prefix`` and ``pin_checked``); ``started`` from those records too. So a
-run from before the entry named the backend, or of a command the entry has since changed, is
-neither: the statement never credits a run with a command or pin it did not have. A rerun is another
-code path with other ids and never writes the statement; nor does a ``not-launched`` or ``cancelled``
-record, which judged nothing. It writes ``live``: after THE RECOVERY, after each start, after each
-conclusion, and as a heartbeat; ``stopped``: before each terminal line (a stop file, a red, a
-cancel, an unknown outcome) and at ``wave loop --release``.
+sets it and ``wave loop --rerun`` drops it (registry.py, THE LOOP'S COVERAGE) -- whose request names
+the wave and the repository, and whose running evidence says they ran the loop's command as the entry
+names it now, at the tip of the entry's branch, its pin of the entry's backend checked (tiprun.py's
+``ran_prefix``, ``tip_words`` and ``pin_checked``); ``started`` from those records too. So a run
+from before the entry named the backend, of a command or branch the entry has since changed, or of
+another wave whose ids collide with this loop's, is neither: the statement never credits a run with
+a command, branch, pin or repository it did not have. A rerun is another code path with other ids
+and never writes the statement; nor does a ``not-launched`` or ``cancelled`` record, which judged
+nothing. It writes ``live`` only where the loop covers the tip: after each start, after each
+conclusion, and as a heartbeat (THE BOUND); ``stopped``: before each terminal line (a stop file, a
+red, a cancel, a refusal, an unknown outcome) and at ``wave loop --release``. A stop or a red that
+finds no facts of its own keeps the ref's: with the registry unread a stop withdraws on the
+statement's facts, and a red judgment keeps the ``green`` an earlier driver reported for it.
 
-THE BOUND (the writer's promise, and what a reader accepts as live). While the driver is waiting on
-a run or idle at a judged tip, it writes ``live`` again whenever HEARTBEAT seconds have passed since
-its last write, checked at every step: each poll, and each ``tip-run --wait`` re-issue (at most
-tiprun.py's WITHIN, 480 s), so across a run of 80 minutes or more it keeps writing. It does NOT
-renew while its starts are refused or the tip is unread: coverage is never renewed while no box runs
-the suite. Each ``live`` carries ``valid-until`` = written + 3 x HEARTBEAT + the loop's poll. A
+THE BOUND (the writer's promise, and what a reader accepts as live). The driver renews ``live``
+only while it covers the tip: waiting on a run it started (or recovered), or idle at the tip it just
+read and its last run judged. Then it writes again once HEARTBEAT seconds have passed since its last
+write, and it cuts its idle poll and each ``tip-run --wait``'s ``--within`` to that deadline (30 s
+at least), so the gap between writes is HEARTBEAT plus one call's overhead (a ``--wait``'s ssh and
+registry reads, a tip read), across a run of 80 minutes or more. It writes nothing at a restart
+before a start or an idle tip, nor while its starts are refused or the tip is unread: coverage is
+never renewed while no box runs the suite, and an expired statement stays expired. Each ``live`` carries ``valid-until`` = written + 3 x HEARTBEAT + the loop's poll. A
 reader takes the loop as LIVE only when all hold, a fail-closed allowlist: the ref is there and
 fetched; every ``integration-loop: v1`` line parses, with one ``loop`` and one ``state``; the
 ``loop`` line's repository, branch and backend are the reader's own; ``state live``; ``written`` is
@@ -74,17 +80,18 @@ loop's course (a ``NOTE`` in its log, retried at the next step): a reader then f
 expiring, which is the rule without a loop. Two drivers of one backend and branch in one
 repository at once (two waves) overwrite each other's statement; one wave runs one cc loop. A
 failover to the loop's standby changes only the ``box`` words: home and standby write the same ref.
-A stop that finds the registry unread still withdraws, on the facts the driver last published.
 
 THE RED SPAN. On a red (``fail``, ``timeout``), fresh or recorded at THE RECOVERY, the driver lists
-in its log, before the ``LOOP RED`` line, the commits on the red tip's first-parent chain from just
+in its log, on ``SPAN <id>:`` lines before the ``LOOP RED`` line (never ``RED`` first: ``wave
+heartbeat`` wakes on ``LOOP <name> RED``), the commits on the red tip's first-parent chain from just
 above the last green through the red tip, oldest first: the merges that landed since the last
 green, whatever their parent count. The last green is the nearest commit strictly below the red on
 that chain that a pass among the base gate's own candidates judged (gate.py's ``loop_records``,
 ``execution integration-records --verdict pass``'s rows), read through GitHub's ``git/commits`` as
 ``pr-review.sh base --last-green`` reads it, at most WALK_BOUND commits deep and SPAN_DEADLINE
-seconds long, so a slow GitHub never holds back the terminal line the coordinator acts on. A read that fails, a
-chain with no green within the bounds, and a red SHA that a pass also judged (the red may be a flake:
+seconds long (a fresh red's registry read is bounded the same), so a slow GitHub or anchor never
+holds back the terminal line the coordinator acts on. A recorded red's span reads the registry
+snapshot that found it. A read that fails, a chain with no green within the bounds, and a red SHA that a pass also judged (the red may be a flake:
 no merge lies between) each say so on a line of their own, never a guessed range. The span is the
 starting point of *On a red at the tip*'s attribution, not the attribution.
 """
@@ -290,6 +297,17 @@ class Publisher:
     ref: str
     timeout: float
     trees: dict[str, str]
+
+    def read(self) -> Statement | str | None:
+        """The statement the ref names now: None when there is no ref, else it or why it is none."""
+        done = gh_api([f"repos/{self.repository}/git/{self.ref.replace('refs/', 'ref/', 1)}", "-q", ".object.sha"], self.timeout)
+        if done.rc != 0:
+            return None if "HTTP 404" in done.stderr else f"the ref could not be read ({_said(done)})"
+        commit = done.stdout.strip()
+        done = gh_api([f"repos/{self.repository}/git/commits/{commit}", "-q", ".message"], self.timeout)
+        if done.rc != 0:
+            return f"the statement commit could not be read ({_said(done)})"
+        return parse(done.stdout)
 
     def publish(self, parent: str, message: str) -> str | None:
         """None once the ref names a new statement commit on ``parent``, else why not."""

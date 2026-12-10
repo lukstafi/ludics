@@ -116,7 +116,7 @@ its writer's points and THE BOUND a reader holds it to. The driver is its one wr
 passes ``--pin-backend <backend>`` to tip-run (tiprun.py, THE PINNED CC LOOP); every write reads the
 loop's records off the registry for its facts; a write that fails is a ``NOTE`` and changes nothing
 else; ``stopped`` is written before each terminal line and at ``--release``; ``--rerun`` never
-writes. On a red, fresh or recorded at THE RECOVERY, ``RED SPAN <id>:`` lines before the terminal
+writes. On a red, fresh or recorded at THE RECOVERY, ``SPAN <id>:`` lines before the terminal
 line list the merges since the last green (loopstatement.py, THE RED SPAN).
 
 A RED is the coordinator's: the driver never halts launches. Issue-wave's
@@ -148,7 +148,7 @@ from ludics.fleetworker.config import Config, SpecError, box_correctness_slots
 from ludics.fleetworker.execution import field, gh_timeout, listing, records_of
 from ludics.fleetworker.loopstatement import HEARTBEAT, VALID_FACTOR, Event, Publisher, Statement
 from ludics.fleetworker.identity import die
-from ludics.fleetworker.tiprun import LOOP as GPU_LOOP, next_id, pin_checked, ran_prefix, started_run
+from ludics.fleetworker.tiprun import LOOP as GPU_LOOP, WITHIN, next_id, pin_checked, ran_prefix, started_run, tip_words
 from ludics.fleetworker.transport import Done, run
 from ludics.fleetworker.wave import USAGE, Loop, Wave, acquire_startup_lock, load_wave, loop_lock, loop_log, shim
 from ludics.fleetworker.wavebrief import write_atomically
@@ -179,14 +179,14 @@ class Driver:
     home_slot: str = ""  # THE RESERVED SLOT: the home box's reservation id
     standby_slot: str = ""  # the standby's, while failed over
     down_since: float | None = None  # the failover streak's start (clock)
-    # THE STATEMENT (loopstatement.py): the last live write (wall), whether one is owed, whether the
-    # driver may renew it now (not while starts are refused or the tip is unread), the red span's green.
+    # THE STATEMENT (loopstatement.py): the last live write (wall), whether one is owed, the red span's
+    # green, and the registry snapshot THE RECOVERY read.
     written_at: float | None = None
     owed: bool = True
-    renewable: bool = False
     green: tuple[str, str, str] | None = None  # (red sha, green sha, green's record id)
     publisher: Publisher | None = None
     published: tuple[Event | None, Event | None] | None = None  # the facts of the last write that landed
+    snapshot: list[dict[str, Any]] | None = None  # the registry as mine() last read it
     publishes: bool = True  # False for --rerun, which never writes the statement, whatever ends it
 
     @property
@@ -226,6 +226,7 @@ class Driver:
         records = records_of(listed.out) if listed.rc == 0 else None
         if records is None:
             raise self.end(4, f"UNKNOWN: the anchor's registry could not be read (exit {listed.rc}); nothing started")
+        self.snapshot = records
         return self.numbered(records)
 
     def numbered(self, records: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -249,13 +250,15 @@ class Driver:
         started: Event | None = None
         for r in self.numbered(records):
             sha, rid, box = r.get("observed_sha"), str(r.get("request_id")), str(field(r, "request", "execution_host"))
-            if not (isinstance(sha, str) and SHA40.fullmatch(sha)):
-                continue
+            repo = field(r, "request", "repository")
+            if not (isinstance(sha, str) and SHA40.fullmatch(sha) and field(r, "request", "wave") == self.wave.wave
+                    and isinstance(repo, str) and repo.lower() == self.wave.repository.lower()):
+                continue  # another wave's or repository's run under a colliding id
             ran, evidence = running_at(r)
             at = loopstatement.utc_of(ran)
             if not (isinstance(evidence, str) and evidence.startswith(ran_prefix(self.loop.command))
-                    and pin_checked(self.loop.backend) in evidence):
-                continue  # not a run of this command with this backend's pin checked (WHO WRITES)
+                    and tip_words(self.loop.tip) in evidence and pin_checked(self.loop.backend) in evidence):
+                continue  # not a run of this command at this branch's tip with this backend's pin checked (WHO WRITES)
             if at is not None:
                 started = Event(sha, at, rid, box)
             concluded_at = loopstatement.utc_of(r.get("updated_at"))
@@ -268,15 +271,32 @@ class Driver:
         """Publish the statement; a failure is a NOTE and owes the write again (never fatal)."""
         if not (self.loop.backend and self.publishes):
             return
+        if self.publisher is None:
+            self.publisher = Publisher(self.wave.repository, loopstatement.ref_name(self.loop.backend, self.loop.tip),
+                                       gh_timeout(self.cfg), {})
         listed = listing(self.cfg)
         records = records_of(listed.out) if listed.rc == 0 else None
-        if records is None and not (state == "stopped" and self.published):
-            self.owed = True
-            self.say(f"NOTE statement not published ({state}): the anchor's registry could not be read (exit {listed.rc})")
-            return
-        # A stop with the registry unread still withdraws, on the facts the last write published.
-        judged, started = self.facts(records) if records is not None else (self.published or (None, None))
+        before: Statement | None = None
+        if records is None:
+            # A stop with the registry unread still withdraws, on the facts this driver last published,
+            # else on those the ref holds now (a driver before this one wrote them).
+            before = None if self.published or state != "stopped" else self.previous()
+            if self.published is None and before is None:
+                self.owed = True
+                self.say(f"NOTE statement not published ({state}): the anchor's registry could not be read (exit {listed.rc})")
+                return
+        if records is not None:
+            judged, started = self.facts(records)
+        elif self.published is not None:
+            judged, started = self.published
+        else:
+            judged, started = (before.judged, before.started) if before else (None, None)
         green = self.green[1:] if self.green and judged and judged.verdict != "pass" and judged.sha == self.green[0] else None
+        if green is None and judged and judged.verdict != "pass":
+            # The span a driver before this one reported, kept while its red is still the judgment.
+            before = before or self.previous()
+            if before and before.green and before.judged and (before.judged.sha, before.judged.record) == (judged.sha, judged.record):
+                green = before.green
         now = wall()
         st = Statement(self.wave.repository, self.loop.tip, self.loop.backend, self.wave.wave, self.loop.name,
                        loopstatement.command_line(self.loop.command), state, loopstatement.utc(now),
@@ -290,9 +310,6 @@ class Driver:
                 self.say(f"NOTE statement not published ({state}): nothing judged or started, and the tip is unread ({tip[0]})")
                 return
             parent = tip
-        if self.publisher is None:
-            self.publisher = Publisher(self.wave.repository, loopstatement.ref_name(self.loop.backend, self.loop.tip),
-                                       gh_timeout(self.cfg), {})
         failed = self.publisher.publish(parent, loopstatement.render(st))
         if failed:
             self.owed = True
@@ -302,18 +319,35 @@ class Driver:
         self.published = (judged, started)
         self.written_at = now if state == "live" else None
 
+    def previous(self) -> Statement | None:
+        """The statement the ref holds now, when it is this loop's (repository, branch, backend)."""
+        if self.publisher is None:
+            return None
+        found = self.publisher.read()
+        if not isinstance(found, Statement):
+            return None
+        if (found.repository.lower(), found.branch, found.backend) != (self.wave.repository.lower(), self.loop.tip, self.loop.backend):
+            return None
+        return found
+
     def refresh(self) -> None:
-        """THE BOUND: write ``live`` when one is owed or HEARTBEAT has passed, while renewable."""
-        if (self.loop.backend and self.renewable
-                and (self.owed or self.written_at is None or wall() - self.written_at >= HEARTBEAT)):
+        """THE BOUND: write ``live`` when one is owed or HEARTBEAT has passed. Called only where the
+        loop covers the tip: idle at a judged tip it just read, or waiting on a run it started."""
+        if self.loop.backend and (self.owed or self.written_at is None or wall() - self.written_at >= HEARTBEAT):
             self.write("live")
+
+    def until_heartbeat(self, bound: float) -> float:
+        """``bound`` cut to the next heartbeat (THE BOUND's cadence), never under a second."""
+        if not self.loop.backend or self.written_at is None:
+            return bound
+        return max(1.0, min(bound, HEARTBEAT - (wall() - self.written_at)))
 
     def report_span(self, rid: str, red: str, records: list[dict[str, Any]]) -> None:
         """THE RED SPAN, said before the red's terminal line."""
         greens = {str(r.get("observed_sha")) for r in gate.loop_records(records, self.wave.repository)
                   if r.get("verdict") == "pass"}
         span = loopstatement.red_span(self.wave.repository, red, greens, gh_timeout(self.cfg))
-        head = f"RED SPAN {rid}:"
+        head = f"SPAN {rid}:"  # never RED first: wave heartbeat's alert reads LOOP <name> RED as the verdict
         if span.red_was_green:
             self.say(f"{head} NOTE {red} was also judged green by a pass: the red may be a flake, no merge lies between")
         if span.green:
@@ -428,10 +462,7 @@ class Driver:
                 word = "CANCELLED" if verdict == "cancelled" else "RED"
                 red = latest[-1].get("observed_sha")
                 if word == "RED" and self.loop.backend and isinstance(red, str) and SHA40.fullmatch(red):
-                    listed = listing(self.cfg)
-                    records = records_of(listed.out) if listed.rc == 0 else None
-                    if records is not None:
-                        self.report_span(rid, red, records)
+                    self.report_span(rid, red, self.snapshot or [])  # the read that found the red
                 raise self.end(1, f"{word} {rid} (recorded, {verdict} at {latest[-1].get('observed_sha')}): triage it"
                                   f" (references/integration-loop.md, *On a red at the tip*), then restart with --resume-after {rid}")
             self.say(f"RESUME past {rid} ({verdict}), as --resume-after names it")
@@ -505,25 +536,24 @@ class Driver:
                 found = STARTED.fullmatch(line)
                 if found:
                     self.say(f"STARTED {found.group(1)} on {found.group(2)} at {found.group(3)}")
-                    self.renewable = True
                     self.write("live")
                     return found.group(1)
             raise self.end(4, f"UNKNOWN: tip-run exited 0 with no TIP-RUN STARTED line: {done.out.strip()[-300:]!r}")
         if done.rc == 1:
             said = next((l for l in lines if l.startswith("TIP-RUN NOT STARTED ")), done.out.strip()[-300:])
-            self.say(f"NOT STARTED at {tip} on {box}: {said}")
-            self.renewable = False  # THE BOUND: a refused start renews no statement
+            self.say(f"NOT STARTED at {tip} on {box}: {said}")  # THE BOUND: a refused start renews nothing
             return None
         raise self.end(2 if done.rc == 2 else 4, f"UNKNOWN: tip-run exited {done.rc}: {done.out.strip()[-300:]!r}")
 
     def wait(self, request_id: str) -> bool:
         """True when the run passed; False after a not-launched end; End otherwise."""
-        self.renewable = True
         while True:
             if self.stopped():
                 raise self.end(0, f"STOPPED (stop file), {request_id} left running: a restart resumes it")
             self.refresh()
-            done = self.fleet("execution", "tip-run", "--wait", request_id)
+            within = int(self.until_heartbeat(WITHIN))
+            done = self.fleet("execution", "tip-run", "--wait", request_id,
+                              *(["--within", str(max(30, within))] if within < WITHIN else []))
             if done.rc == 3:
                 continue
             found = next((m for l in done.out.split("\n") if (m := CONCLUDED.fullmatch(l)) and m.group(1) == request_id), None)
@@ -537,10 +567,10 @@ class Driver:
                 return True
             if verdict in ("fail", "timeout"):
                 if self.loop.backend and SHA40.fullmatch(sha):
-                    listed = listing(self.cfg)
+                    listed = listing(self.cfg, timeout=loopstatement.SPAN_DEADLINE)
                     records = records_of(listed.out) if listed.rc == 0 else None
                     if records is None:
-                        self.say(f"RED SPAN {request_id}: the span is unknown: the anchor's registry could not be read"
+                        self.say(f"SPAN {request_id}: the span is unknown: the anchor's registry could not be read"
                                  f" (exit {listed.rc})")
                     else:
                         self.report_span(request_id, sha, records)
@@ -567,11 +597,9 @@ class Driver:
                     self.standby_slot = str(spare[0]["request_id"])
                     self.say(f"RESUME failed over to {self.loop.standby.box} ({self.standby_slot} outstanding)")
             pending = self.recover(resume_after)
-            self.renewable = True
             while True:
                 if self.stopped():
                     raise self.end(0, "STOPPED (stop file)")
-                self.refresh()
                 if pending is not None:
                     if not self.wait(pending):
                         sleep(self.loop.poll)
@@ -579,15 +607,14 @@ class Driver:
                     continue
                 tip = revision.branch_head(self.wave.repository, self.loop.tip, gh_timeout(self.cfg))
                 if not isinstance(tip, str):
-                    self.say(f"NOTE the tip of {self.loop.tip} is unread ({tip[0]}); polling")
-                    self.renewable = False  # THE BOUND: an unread tip renews no statement
+                    self.say(f"NOTE the tip of {self.loop.tip} is unread ({tip[0]}); polling")  # renews nothing
                     sleep(self.loop.poll)
                     continue
                 if tip == self.last:
-                    self.renewable = True
                     if not self.standby_slot:
                         self.down_since = None  # only consecutive refusals of a start make a streak
-                    sleep(self.loop.poll)
+                    self.refresh()  # THE BOUND: idle at the tip it judged, the loop covers it
+                    sleep(self.until_heartbeat(self.loop.poll))
                     continue
                 pending = self.start(tip)
                 if pending is None:

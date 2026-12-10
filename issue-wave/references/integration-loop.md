@@ -110,7 +110,7 @@ not a regression to re-prove. Without such a merge, in order:
    new run passes. A red CI attempt, or one failure of the three, is a regression: the rest of
    stop-the-world (below) follows, and the next two steps are its owner's.
 2. **Attribute** by the failing job (`pr-review.sh base` names it, and `red since` where its
-   streak starts; a cc loop naming a `backend` lists it in `RED SPAN` lines) against `git log
+   streak starts; a cc loop naming a `backend` lists it in `SPAN` lines) against `git log
    --first-parent <last green>..<red tip>`. The last green is the
    nearest commit below the red tip on its first-parent chain that a green judged, never just the
    newest green: a merge that lands during the rerun and goes green descends from the red tip, so

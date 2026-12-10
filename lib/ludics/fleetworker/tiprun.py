@@ -531,6 +531,11 @@ def ran_prefix(command: list[str]) -> str:
     return f"tip-run: {shlex.join(command)} under execution slot --bg on "
 
 
+def tip_words(branch: str) -> str:
+    """The words of a started run's evidence that say ``--tip`` read its commit off ``branch``."""
+    return f" (the tip of {branch} on GitHub when the run started)"
+
+
 def pin_checked(backend: str) -> str:
     """THE PINNED CC LOOP's words in a started run's evidence: the far side checked this pin."""
     return f"; the command's pin of backend {backend} checked on the box (--pin-backend)"
@@ -775,7 +780,7 @@ def cmd_tip_run(cfg: Config, args: list[str]) -> int:
         return 4
     running = {"request_id": request_id, "state": "running",
                "evidence": f"{ran_prefix(parsed.command)}{box}, at {sha} in a clean checkout"
-                           + (f" (the tip of {parsed.tip} on GitHub when the run started)" if parsed.tip else "")
+                           + (tip_words(parsed.tip) if parsed.tip else "")
                            + (f"; base {facts['base']}" if facts.get("base") else "")
                            + (pin_checked(parsed.pin_backend) if parsed.pin_backend and not backend else ""),
                "observed_sha": sha, "remote_checkout": parsed.checkout,
