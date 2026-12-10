@@ -809,12 +809,13 @@ class SlotCountTest(Case):
             1,
             f"README.md: spells the mac-studio slot count '{s.stale}'",
         )
+        # The skill's case exercises the table entry *Scope and sequencing* points to.
         slots_tree(R)
-        count_word(R, "issue-wave/SKILL.md", to=s.stale)
+        rewrite(R, "issue-wave/SKILL.md", pattern=f"mac-studio={s.want}", repl=f"mac-studio={s.other}")
         self.expect(
-            "a rewritten count word is refused in the skill",
+            "a rewritten count in the skill's table is refused",
             1,
-            f"SKILL.md: spells the mac-studio slot count '{s.stale}'",
+            f"SKILL.md: states 'mac-studio={s.other}'",
         )
         # A file nobody listed: the scan holds whatever states the count, which is what keeps a list
         # from going stale behind a new quotation of the number.
@@ -838,11 +839,11 @@ class SlotCountTest(Case):
     # `thirteen` state a number no spelling is checked against.
     def test_numeral_phrases(self) -> None:
         R, s = self.root, self.s
-        count_word(R, "issue-wave/SKILL.md", to=s.stale_hyphen)
+        count_word(R, "README.md", to=s.stale_hyphen)
         self.expect(
             "a compound numeral is read whole, not by its suffix",
             1,
-            f"SKILL.md: spells the mac-studio slot count '{s.stale_hyphen}'",
+            f"README.md: spells the mac-studio slot count '{s.stale_hyphen}'",
         )
         prefix = s.stale_hyphen.split("-")[0]
         slots_tree(R)
@@ -870,7 +871,7 @@ class SlotCountTest(Case):
         # A word carrying punctuation ends the phrase rather than joining it: the `one.` closing a
         # sentence is not part of the `Six` opening the next.
         slots_tree(R)
-        count_word(R, "issue-wave/SKILL.md", to=f"the WSL boxes have one. {s.word.capitalize()}")
+        count_word(R, "README.md", to=f"the WSL boxes have one. {s.word.capitalize()}")
         self.expect("a numeral across a sentence boundary does not join the phrase", 0, self.AGREE)
 
     # ...and the justification shape stays scoped to slot prose: an ordinary sentence of that shape

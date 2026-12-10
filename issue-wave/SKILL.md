@@ -315,11 +315,10 @@ text, lukstafi/ocannl-staging#1398). GPU
 boxes serialize per box for measurement work (the plan's Parallelism section orders each box's
 queue). Three limits are separate and none bounds another: agent capacity (the runtime's), the
 execution registry (a measurement reservation is exclusive on its box), and the correctness
-slots a box's batches share at run time (six on mac-studio, and as measured on the native GPU
-boxes four on rog-nv-linux, of which two may hold its GPU, four on minix-amd-linux and three on
-tuf-amd-linux; one on any box the spec does not name, which includes WSL's measured dxg limit;
-ludics-lite#157, #160, #316, #344, #391) - a count `execution slot` takes around each batch, so a worker's standing reservation
-never gates another worker's start ([executions.md](references/executions.md)).
+slots a box's batches share at run time (per box, and how many may hold its GPU, in
+*Site configuration*'s table; ludics-lite#157, #160, #316, #344, #391) - a count `execution slot` takes
+around each batch, so a worker's standing reservation never gates another worker's start
+([executions.md](references/executions.md)).
 
 A box that is asleep or unreachable is a placement fact, not a blocker: wake it (all but
 `tuf-amd-linux`, which only a person can wake: see Inputs) through
