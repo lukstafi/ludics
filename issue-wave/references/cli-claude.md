@@ -151,8 +151,8 @@ with the wait to run in the foreground.
   time, the last event type, and the worktree's head age and dirty count; for a Claude worker
   also its turn state, its listed background tasks, how many messages it has not echoed
   yet (`unread`), and `results=`, the turns its stream has ended since the launch (the handoff
-  driver's name for each turn of the one process), and last `slot=`: `held`, `leg` or `waiting` when a
-  `RUNNING` worker's tree holds a slot, runs a leg within its `--deadline`, or awaits a slot. A `RUNNING` worker is silent between
+  driver's name for each turn of the one process), and last `slot=`: `held` or `waiting` when a
+  `RUNNING` worker's tree holds or awaits a slot. A `RUNNING` worker is silent between
   events and has no yield signal, so the test is **stream quiet AND worktree unmoved over a
   wall-clock window** (a long test run is quiet on both; a review round is not), read the same way
   on every box. The machine-level checks of SKILL.md's *Verify externally* apply

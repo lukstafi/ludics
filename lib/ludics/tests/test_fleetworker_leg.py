@@ -23,7 +23,7 @@ from unittest import mock
 # Run by path, the module still clears the caller's GIT_* through the package first (#1437).
 import ludics.tests  # pyright: ignore[reportUnusedImport]
 from ludics import cli, grammar
-from ludics.fleetworker import execution, farside, holders, leg, slot
+from ludics.fleetworker import execution, farside, leg, slot
 from ludics.fleetworker.config import load_config
 from ludics.fleetworker.transport import UNREACHABLE, Done
 
@@ -1420,70 +1420,6 @@ def leg_args(co: str, wt: str, *, remote: str = "origin", rev: str = "main", wan
     a test's defaults: the next argument it takes is added here, not in every test that runs it."""
     return [co, wt, remote, rev, want, pname, request, fetch_timeout, token, fname, no_config, min_free, base,
             str(len(wrap)), *wrap, str(len(nest)), *nest, *runner]
-
-
-class LegRecord(unittest.TestCase):
-    """THE LEG RECORD (ludics#1668): a leg given --deadline holds ``leg.<pid>`` in this box's slot
-    directory around its run alone -- never across the registry read before it, which has no bound
-    of its own -- and a leg with none writes nothing; farside's _TREE_SLOT reads it as ``slot=leg``."""
-
-    def leg(self, d: str, deadline: list[str], listed: Done) -> tuple[int, list[tuple[bool, bool | str, dict[str, Any] | None]]]:
-        cfg = load_config("/x/issue-wave/scripts/fleet-worker.sh",
-                          {"FLEET_LOCAL_BOX": "testbox", "FLEET_SLOT_STATE": d}, host="testbox")
-        path = os.path.join(d, "testbox", f"leg.{os.getpid()}")
-        seen: list[tuple[bool, bool | str, dict[str, Any] | None]] = []
-
-        def look() -> None:
-            record = None
-            if os.path.exists(path):
-                with open(path, encoding="utf-8") as f:
-                    record = json.load(f)
-            seen.append((os.path.exists(path), holders.held_now(path) if os.path.exists(path) else False, record))
-
-        def listing(*_: Any, **__: Any) -> Done:
-            look()  # the registry read: outside the record
-            return listed
-
-        def run(*_: Any, **__: Any) -> int:
-            look()
-            return 0
-
-        with mock.patch.object(execution, "listing", side_effect=listing), mock.patch.object(leg, "run_leg", side_effect=run), \
-                mock.patch.object(slot, "release_waiter"), contextlib.redirect_stdout(io.StringIO()):
-            rc = leg.leg_command(cfg, ["--request", "it", "--rev", "main", "--checkout", "/c", "--worktree", "/w", *deadline,
-                                       "--", "tools/check.sh"])
-        self.assertFalse(os.path.exists(path), "no record left when the leg ends")
-        return rc, seen
-
-    def test_held_around_the_run_with_a_deadline_and_absent_without(self) -> None:
-        listed = Done(0, json.dumps([standing("running")]))
-        with tempfile.TemporaryDirectory() as d:
-            stale = os.path.join(d, "testbox", "leg.1")
-            os.makedirs(os.path.dirname(stale))
-            with open(stale, "w", encoding="utf-8") as f:
-                f.write("{}")  # a dead leg's: its lock free
-            rc, seen = self.leg(d, ["--deadline", "7200"], listed)
-            self.assertEqual(rc, 0)
-            self.assertEqual(seen, [(False, False, None), (True, True, {"pid": os.getpid(), "request": "it", "deadline": "7200"})],
-                             "the registry read is outside the record, the run inside it")
-            self.assertFalse(os.path.exists(stale), "a dead leg's record is removed by the next leg")
-            self.assertEqual(self.leg(d, [], listed), (0, [(False, False, None)] * 2), "a leg with no --deadline writes none")
-
-    def test_a_registry_read_that_never_ends_holds_no_record(self) -> None:
-        with tempfile.TemporaryDirectory() as d:
-            rc, seen = self.leg(d, ["--deadline", "60"], Done(UNREACHABLE, ""))
-            self.assertEqual((rc, seen), (4, [(False, False, None)]))
-
-    def test_the_record_is_dropped_however_the_run_ends(self) -> None:
-        with tempfile.TemporaryDirectory() as d:
-            cfg = load_config("/x/issue-wave/scripts/fleet-worker.sh",
-                              {"FLEET_LOCAL_BOX": "testbox", "FLEET_SLOT_STATE": d}, host="testbox")
-            with mock.patch.object(execution, "listing", return_value=Done(0, json.dumps([standing("running")]))), \
-                    mock.patch.object(leg, "run_leg", side_effect=leg.LegStopped(15)), mock.patch.object(slot, "release_waiter"), \
-                    self.assertRaises(leg.LegStopped):
-                leg.leg_command(cfg, ["--request", "it", "--rev", "main", "--checkout", "/c", "--worktree", "/w",
-                                      "--deadline", "60", "--", "true"])
-            self.assertEqual(os.listdir(os.path.join(d, "testbox")), [])
 
 
 class ForeignHome(unittest.TestCase):

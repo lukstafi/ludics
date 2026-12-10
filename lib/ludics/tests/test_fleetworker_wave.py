@@ -6580,7 +6580,7 @@ class DriveStall(DriveCase):
                 self.assertEqual(len(self.stalls()), 0 if broken else 1)
 
     def test_a_slot_held_or_awaited_by_its_tree_holds_the_clock_off(self) -> None:
-        for word in ("held", "leg", "waiting"):
+        for word in ("held", "waiting"):
             with self.subTest(slot=word):
                 self.fresh()
                 self.slot = word
@@ -6816,15 +6816,22 @@ class TreeSlot(unittest.TestCase):
     def test_each_kind_and_their_order(self) -> None:
         self.lock_here(self.write("waiting.7"))
         self.assertEqual(self.read(), "waiting")
-        self.lock_here(self.write("leg.8", json.dumps({"pid": 8, "request": "r", "deadline": "7200"})))
-        self.assertEqual(self.read(), "leg", "a leg given --deadline, however long it has run")
+        self.lock_here(self.write("leg.8"))
+        self.assertEqual(self.read(), "waiting", "no leg record is read: a leg is not exempt")
         self.lock_here(self.write("slot.1", "not even json"))
-        self.assertEqual(self.read(), "held", "held before leg before waiting; the record's text is never read")
+        self.assertEqual(self.read(), "held", "held before waiting; the record's text is never read")
 
     def test_another_trees_files_are_not_its_own(self) -> None:
-        for name in ("slot.2", "leg.9", "waiting.10"):
+        for name in ("slot.2", "waiting.10"):
             self.lock_elsewhere(self.write(name))
         self.assertEqual(self.read(), "none")
+
+    def test_a_tree_that_only_reads_a_slot_another_holds_is_unknown_never_held(self) -> None:
+        slot = self.write("slot.3", json.dumps({"pid": os.getpid()}))
+        self.lock_elsewhere(slot)
+        reader = os.open(slot, os.O_RDONLY)  # a `tail -f` of the holder record: open, no lock
+        self.held.append(reader)
+        self.assertEqual(self.read(), "?", "ownership not pinned to the tree reads ?, which tells")
 
     def test_no_tree_or_no_process_table_is_unknown(self) -> None:
         self.assertEqual(self.read(panes=("x",)), "?")

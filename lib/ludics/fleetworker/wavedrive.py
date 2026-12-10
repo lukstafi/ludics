@@ -253,13 +253,16 @@ returns. Only a moved mark (an event, a commit, a dirty change, a new turn or se
 STALL ONCE: the attention record carries the stall's identity (``stall``: the key, the interval's
 ``since`` and the mark), and before telling, the driver looks for it there, so one stopped between
 the line and the saved clock does not tell it again on its restart; a mark that moved and came back
-(a scratch file made and removed) starts a new interval, a new ``since``, and is told anew.
+(a scratch file made and removed) starts a new interval, a new ``since``, and is told anew. Its
+boundary: a driver stopped in that window whose successor then restarts the interval without
+movement (an explained wait begun and ended, a wall clock run back) may tell the unchanged stall
+once more -- one duplicate line, never a silence.
 
 EXPLAINED WAITS hold the clock off, as a native run in flight does, and neither they nor a wall
 clock that ran back re-arm a stall already told:
-  - ``slot=held``, ``slot=leg`` or ``slot=waiting``: the worker's own process tree holds a slot of
-    its box, runs a leg with a ``--deadline`` it has not outlived, or waits for a slot or for a
-    measurement window (farside.py's _TREE_SLOT says what each reads);
+  - ``slot=held`` or ``slot=waiting``: the worker's own process tree, unambiguously by the kernel's
+    word, holds a slot of its box or waits for one or out a measurement window (farside.py's
+    _TREE_SLOT; an ownership it cannot pin to the tree reads ``?``, which tells);
   - in one bounded ``execution list --active --compact`` a round (``listing`` with ``REGISTRY_WAIT``,
     its timeout an unread registry), a record naming exactly this wave and this worker that a
     window holds ``suspended``, or one whose listing projects a ``deadline_left`` above 0 (an open
@@ -270,8 +273,9 @@ The first read after an explained wait that finds none starts the interval afres
 restarted across the wait included. A registry that does not answer suppresses nothing: the line
 says the window and deadline exemptions went unchecked, as ``slot=?`` says the tree went unread.
 Not read: the transcript, CPU use, a leg's far side, run directories. The dirty count counts paths,
-not bytes: a call rewriting one already-dirty file reads as still. A leg on another box with no
-deadline is not exempt: that long a quiet in one foreground call is the unbounded run this catches.
+not bytes: a call rewriting one already-dirty file reads as still. A leg on another box is not
+exempt, with or without a ``--deadline``: a worker quiet past the bound in one is told, which costs
+one line, where an exemption that outlived its bound would hide the stall this exists for.
 
 THE QUEUE, ``<wave dir>/queue.json``, is the launches the coordinator decided and left to the driver:
 
@@ -526,7 +530,7 @@ SERVED = ("codex", "claude", "gemini")
 STREAM = re.compile(r" stream: ([0-9]+) events, ([0-9]+)s quiet, last=(\S*)")
 WORKTREE = re.compile(r" \| head=([0-9a-f]{4,}) [^|]*?\bdirty=([0-9]+) branch=(\S*) \|")
 SLOT_FIELD = re.compile(r" slot=(\S+)$")
-SLOT_WAITS = ("held", "leg", "waiting")  # the slot field's words that exempt (farside._TREE_SLOT)
+SLOT_WAITS = ("held", "waiting")  # the slot field's words that exempt (farside._TREE_SLOT)
 REGISTRY_WAIT = 60.0  # A STALL's registry read: an anchor that answers ssh and hangs is unread past this
 ASK = re.compile(r"(REVIEW|CONFIRM)_REQUEST #?([1-9][0-9]*) ([0-9a-f]{40})")
 RESULT = re.compile(r"EXECUTION_RESULT (\{.*\})")

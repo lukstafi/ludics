@@ -440,8 +440,6 @@ control's revert) are not in it.
 """
 
 import contextlib
-import fcntl
-import json
 import os
 import re
 import secrets
@@ -452,13 +450,13 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable, Generator, Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from types import FrameType, MappingProxyType
 from typing import IO, Any, Literal, assert_never, cast
 
 from ludics import cli, grammar
-from ludics.fleetworker import execution, graces, holders, revision, slot
+from ludics.fleetworker import execution, graces, revision, slot
 from ludics.fleetworker.config import Config, fetch_timeout_s
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.preflight import knob
@@ -1761,14 +1759,6 @@ def leg_command(cfg: Config, args: list[str], *, hold: bool = False) -> int:
     if file_problem:
         die(f"execution leg: {file_problem}")
 
-    return reserved_leg(cfg, values, slot_flags, runner, no_config, request, rev, checkout, worktree, remote, base,
-                        control, shipped, hold=hold)
-
-
-def reserved_leg(cfg: Config, values: dict[str, str], slot_flags: list[str], runner: list[str], no_config: bool,
-                 request: str, rev: str, checkout: str, worktree: str, remote: str, base: str, control: str,
-                 shipped: str, *, hold: bool) -> int:
-    """leg_command past its usage checks: the reservation read, the window, the run."""
     fetch_timeout = fetch_timeout_s(cfg)
     min_free_gib(cfg)  # a usage error before the reservation is read; run_leg passes it on
     ack_wait_s(cfg)  # so is this one
@@ -1808,59 +1798,13 @@ def reserved_leg(cfg: Config, values: dict[str, str], slot_flags: list[str], run
             # Kept through the setup before the slot on the box, and released when the leg ends,
             # whatever ends it: a heartbeat left to expire would make a window opened just after a
             # short leg wait out the gap for nobody.
-            with leg_record(cfg, request, slot_flags):  # THE LEG RECORD: the run, not the reads before it
-                return run_leg(cfg, request, record, slot_flags, runner, box, checkout, worktree, remote, rev, control,
-                               fetch_timeout, hold=hold, shipped=shipped, no_config=no_config, base=base)
+            return run_leg(cfg, request, record, slot_flags, runner, box, checkout, worktree, remote, rev, control,
+                           fetch_timeout, hold=hold, shipped=shipped, no_config=no_config, base=base)
         finally:
             slot.release_waiter(cfg, waiter)
     slot.release_waiter(cfg, waiter)
-    with leg_record(cfg, request, slot_flags):  # THE LEG RECORD: the run, not the reads before it
-        return run_leg(cfg, request, record, slot_flags, runner, box, checkout, worktree, remote, rev, control,
-                       fetch_timeout, hold=hold, shipped=shipped, no_config=no_config, base=base)
-
-
-LEG_RECORD = "leg."  # THE LEG RECORD's name prefix, before the leg's pid
-
-
-@contextlib.contextmanager
-def leg_record(cfg: Config, request: str, slot_flags: list[str]) -> Generator[None]:
-    """THE LEG RECORD (ludics#1668; farside.py's _TREE_SLOT reads it): for a leg given ``--deadline``,
-    ``<slot directory of this box>/leg.<pid>``, one JSON object ``{pid, request, deadline}``, flocked
-    by this process around ``run_leg`` alone, whatever ends it (the kernel drops the lock of a leg
-    that dies): the registry read and the window wait before it are outside, since that read has no
-    bound of its own. Inside, each phase has one -- the fetch FLEET_FETCH_TIMEOUT, the far slot wait
-    --wait, each run and the control the deadline -- so while the lock is held, the worker whose
-    process tree holds it is blocked in a bounded call. A leg with no --deadline (a day per run)
-    writes none. Fail-open: a record that cannot be written is none, and the worker reads
-    as any other; a record a dead leg left (its lock free) is removed by the next leg here."""
-    if "--deadline" not in slot_flags or not cfg.local_box:
-        yield
-        return
-    directory = os.path.join(cfg.path(cfg.slot_state), cfg.local_box)
-    path = os.path.join(directory, f"{LEG_RECORD}{os.getpid()}")
-    descriptor: int | None = None
-    try:
-        os.makedirs(directory, exist_ok=True)
-        for name in os.listdir(directory):
-            stale = os.path.join(directory, name)
-            if name.startswith(LEG_RECORD) and stale != path and holders.held_now(stale) is False:
-                with contextlib.suppress(OSError):
-                    os.unlink(stale)
-        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
-        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        deadline = slot_flags[slot_flags.index("--deadline") + 1]
-        os.write(descriptor, (json.dumps({"pid": os.getpid(), "request": request, "deadline": deadline}) + "\n").encode())
-    except OSError:
-        if descriptor is not None:
-            os.close(descriptor)
-            descriptor = None
-    try:
-        yield
-    finally:
-        if descriptor is not None:
-            with contextlib.suppress(OSError):
-                os.unlink(path)
-            os.close(descriptor)
+    return run_leg(cfg, request, record, slot_flags, runner, box, checkout, worktree, remote, rev, control,
+                   fetch_timeout, hold=hold, shipped=shipped, no_config=no_config, base=base)
 
 
 def run_leg(cfg: Config, request: str, record: dict[str, Any], slot_flags: list[str], runner: list[str], box: str, checkout: str, worktree: str, remote: str, rev: str, control: str,
