@@ -4,7 +4,8 @@
     "kind": "claude",
     "profiles": {
       "light": {"transport": "cli", "kind": "codex", "model": "gpt-6.2-sol", "effort": "high"},
-      "strong": {"transport": "cli", "kind": "codex", "model": "gpt-6.2-astra", "effort": "high"}
+      "strong": {"transport": "cli", "kind": "codex", "model": "gpt-6.2-astra", "effort": "high",
+                 "critic": {"model": "opus", "effort": "high"}}
     },
     "review": {"kind": "claude", "model": "opus", "label": "Claude Opus 5.5"},
     "planning": {
@@ -18,7 +19,8 @@
     "profiles": {
       "light": {"transport": "cli", "kind": "gemini", "model": "gemini-4-neon-high"},
       "light-native": {"transport": "subagent", "kind": "gemini", "model": "gemini-4-neon-high"},
-      "strong": {"transport": "cli", "kind": "codex", "model": "gpt-6.2-astra", "effort": "high"}
+      "strong": {"transport": "cli", "kind": "codex", "model": "gpt-6.2-astra", "effort": "high",
+                 "critic": {"model": "gpt-6.2-sol", "effort": "high"}}
     },
     "review": {
       "by_kind": {
@@ -39,8 +41,10 @@
     "profiles": {
       "light": {"transport": "cli", "kind": "codex", "model": "gpt-6.2-sol", "effort": "high"},
       "light-native": {"transport": "subagent", "kind": "codex", "model": "gpt-6.2-sol", "effort": "high"},
-      "strong": {"transport": "cli", "kind": "codex", "model": "gpt-6.2-astra", "effort": "high"},
-      "strong-native": {"transport": "subagent", "kind": "codex", "model": "gpt-6.2-astra", "effort": "high"}
+      "strong": {"transport": "cli", "kind": "codex", "model": "gpt-6.2-astra", "effort": "high",
+                 "critic": {"model": "opus", "effort": "high"}},
+      "strong-native": {"transport": "subagent", "kind": "codex", "model": "gpt-6.2-astra", "effort": "high",
+                        "critic": {"model": "opus", "effort": "high"}}
     }
   },
   "projects": {

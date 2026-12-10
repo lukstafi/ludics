@@ -10,7 +10,7 @@ user's word alone, and its arms replace the tier rule (SKILL.md, *Launch*).
 "split": {"by": "issue-number", "odd": "sol", "even": "neon"}
 ```
 
-`odd` and `even` each name one of the wave file's `profiles`: the two arms. Every issue, of every
+`odd` and `even` each name one of the wave file's `profiles`, declared there first: the two arms. Every issue, of every
 tier, goes to the arm of its issue number's parity. A post-wave task takes its source issue's arm,
 and post-wave batching groups tasks by area within each arm. Name each task's tier and arm in the
 wave summary, and give `wave prep` the tier (`--tier`, or the queue entry's `tier`), since the

@@ -245,8 +245,10 @@ driver hands you as an attention line.
 2. **Per task:**
 
    ```
-   fleet-worker.sh wave prep <wave.json> <task> --base <sha> --tier <tier> [--mode ...] [--legs ...]
+   fleet-worker.sh wave prep <wave.json> <task> --base <sha> --tier <tier> [--profile <name>] [--mode ...] [--legs ...]
    ```
+
+   `--profile` is the profile the tier picks (SKILL.md, *Launch*).
 
    `--tier` is the plan's difficulty tier for the task (`D1`, `D1/D2`, `D2`, `D2/D3` or `D3`),
    written to the row as `tier=` so model comparisons read it there and not from the task part.
