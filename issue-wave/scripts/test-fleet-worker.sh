@@ -5011,7 +5011,7 @@ jq '.transport = "cli" | .worker = "w1696"' "$(as_base subagent)" > "$TMP/as-bas
 cli_req=$(as_msg cli "$(as_block as-cli other correctness "$asha" '{"command":"tools/test-run.sh run cli"}')")
 printf 'Coordinator note\n' > "$TMP/as-cli-note.md"
 as_run "$TMP/as-base-cli.json" "$cli_req" --wake --message "$TMP/as-cli-note.md"
-[ "$rc" -eq 2 ] && [ -z "$msg" ] && grep -q 'execution assign: the base names a CLI worker (transport cli; .*--unstick <agent-box> <worker> resumes with the assignments; --wake wakes an asleep execution host, never the worker; nothing asked' <<<"$said" &&
+[ "$rc" -eq 2 ] && [ -z "$msg" ] && grep -q 'execution assign: the base names a CLI worker (transport cli; .*--unstick <agent-box> <worker> resumes with the assignments (assign writes that file: name a new one, never a note of yours); --wake wakes an asleep execution host, never the worker; nothing asked' <<<"$said" &&
   [ -z "$(state_as as-cli)" ] && [ "$(cat "$TMP/as-cli-note.md")" = "Coordinator note" ] &&
   ok "a CLI worker's assignment without --unstick asks nothing, its --message file untouched" || ko "a CLI base without --unstick (rc=$rc): $msg -- $said"
 setup_step "could not launch the gemini worker (setup)" "$FW" launch testbox w1696 --target-repo example/project --kind gemini --brief "$brief" --cwd "$proj" --no-cross
@@ -5035,11 +5035,12 @@ said=$(cat "$TMP/as-said")
   grep -q '^RESUMED testbox/w1696 kind=gemini ' <<<"$said" && [ "$msg" = "$(cat "$TMP/as-cli.md")" ] &&
   ok "assign --wake wakes the CLI worker's asleep box and resumes the gemini worker with its --message file" ||
   ko "assign --wake --unstick of a gemini worker (rc=$rc): $msg -- $said"
+# The agy input file whole, compared as JSON values (no shell substitution trims a newline off it):
+# one stream-json user line whose content is the --message file byte for byte.
 heard=""; for f in "$ISSUE_WAVE_STATE/workers/w1696/messages/"*.jsonl; do heard=$f; done
-heard=$(jq -r '.message.content' "$heard" 2>&1)
-[ "$heard" = "$(cat "$TMP/as-cli.md")" ] && [ "$(head -n 1 <<<"$heard")" = "EXECUTION_ASSIGNED as-cli" ] &&
-  ! grep -q '"request_id"\|^ASSIGN \|^REFRESH \|^BOARD ' <<<"$heard" &&
-  ok "...its next turn the EXECUTION_ASSIGNED text and nothing else" || ko "the gemini worker heard: $heard"
+[ "$(head -n 1 "$TMP/as-cli.md")" = "EXECUTION_ASSIGNED as-cli" ] && ! grep -q '"request_id"\|^ASSIGN \|^REFRESH \|^BOARD ' "$TMP/as-cli.md" &&
+  [ -n "$heard" ] && jq -se --rawfile expected "$TMP/as-cli.md" '. == [{event: "user", message: {content: $expected}}]' "$heard" >/dev/null &&
+  ok "...its next turn the EXECUTION_ASSIGNED text and nothing else" || ko "the gemini worker heard: $(cat "$heard" 2>&1)"
 expect "...which the worker's turn answers" 0 "DONE testbox/w1696 exit=0 result status=SUCCESS .*gemini did: EXECUTION_ASSIGNED as-cli" -- \
   "$FW" attach testbox w1696 --interval 1
 "$FW" close testbox w1696 >/dev/null 2>&1
