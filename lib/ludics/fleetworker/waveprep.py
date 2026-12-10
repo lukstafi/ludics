@@ -197,8 +197,8 @@ IN ORDER, every read before any write:
      first, ``<wave>-<task>-<agent_host>-iterate`` on the worktree; then each leg's
      ``<wave>-<task>-<box>-iterate`` on its far-side worktree, each with its own execution host),
      the brief (``briefs/brief-<task>.md``) and the assign base (``reserve/<task>-base.json``,
-     ``execution assign``'s base: wave, worker, transport, agent_host, repository, and issue for an
-     issue task; a --source task's records and base name no issue), then the
+     ``execution assign``'s base: wave, worker, transport, agent_host, repository, the task's branch
+     (assign.py's THE MEASUREMENT'S OWNER), and issue for an issue task; a --source task's records and base name no issue), then the
      board row with ``state=pending`` (``tier=`` with --tier; and, with a --mode, ``plan_dir=$ISSUE_WAVE_STATE/plans/<wave>-<N>``,
      ``<wave>-<task>`` for a --source task, so two tasks of one source never share one; ``<wave>-<N>-<stage>`` with --stage). Each step's exit is read, never piped away, and recorded in
      the manifest once it is confirmed.
@@ -1147,7 +1147,9 @@ def write(cfg: Config, prep: Prep, brief: str, payloads: list[tuple[str, dict[st
     brief_path = prep.path("briefs", f"brief-{prep.task}.md")
     base_path = prep.path("reserve", f"{prep.task}-base.json")
     base = {"wave": prep.wave.wave, "worker": prep.worker, "transport": prep.transport,
-            "agent_host": prep.host, "repository": prep.wave.repository}
+            "agent_host": prep.host, "repository": prep.wave.repository,
+            # THE MEASUREMENT'S OWNER (assign.py): the one PR a measurement's declared inputs admit.
+            "branch": prep.branch}
     if prep.issue_ref:
         base["issue"] = prep.issue_ref
     base.update(prep.triage_fields())

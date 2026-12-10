@@ -1,0 +1,370 @@
+"""Merge's MEASUREMENT INPUTS gate (ludics#1695): a PR is not merged while it changes the declared
+inputs of a measurement whose record is not concluded.
+
+An exclusive measurement window protects its box, not what it measures: a PR merged mid-measurement
+that changes the measured code leaves the measurement describing a tree that is no longer the base
+(the InvarGenT wave re-measured for 3 1/2 hours). A measuring request declares its ``inputs``,
+path patterns kept on its execution-registry record (registry.py's THE MEASUREMENT'S INPUTS), and
+``merge`` reads them before every attempt and every resend (merge.py's ``measurement_gate``).
+
+WHAT IS READ -- the boundary, a fail-closed allowlist:
+  - the anchor's registry, by its lease-free ``list`` action (active records, compact), shipped
+    from this checkout's ``registry.py`` as TEXT -- never imported, its ``fcntl`` would end a merge
+    on Git Bash before this gate could fail open. Only when the caller is a fleet box (its
+    FLEET_LOCAL_BOX, or the hostname map's box, is in FLEET_BOXES) or names FLEET_ANCHOR itself:
+    any other caller reads nothing, and merges as before (the default anchor would send every
+    merge on every machine to ssh). Bounded by ``TIMEOUT`` seconds, read afresh on every call.
+  - of its records, the CANDIDATES: ``request.kind`` ``measurement``, ``state`` not ``concluded``
+    (a window or not, reserved, running, uncertain, suspended: only a conclusion, of any verdict,
+    releases the inputs; a deadline past is said, and releases nothing), a nonempty top-level
+    ``inputs`` list, and ``request.repository`` equal to the PR's repository, letter case aside.
+    Nothing else is a candidate: no pending-window mark, no correctness record, no other repository.
+  - with a candidate only: the PR (``pulls/<n>``) before and after its files
+    (``pulls/<n>/files``, every page). The head SHA, which must be the gated head, the base ref,
+    SHA and repository must be the same in both reads, and the files' row count must be the PR's
+    ``changed_files`` (counted before a rename's old name is added), which must be at most GitHub's
+    3000-file listing cap. Between the two, the base's own changes since the merge base
+    (``compare/<head>...<base SHA>``, bound to the base SHA both PR reads agree on): its renames, to
+    count where the merge carries the PR's edits; a list at GitHub's 300-file compare cap may be cut,
+    which is UNKNOWN. A PR's OWN candidate is dropped: its ``owner_branch`` (the branch the
+    measuring task's PR ships, the coordinator's word, from ``wave prep``'s assign base) is the PR's
+    head ref, and the PR's head and base repositories are the request's. No other identity counts:
+    not a commit the PR contains (a PR stacked on the measuring branch contains it), not an issue.
+  - a path matches a pattern when ``fnmatch.fnmatchcase`` matches the WHOLE repository-relative
+    path (``*`` crossing ``/``, mergebuild.py's BUILD INPUTS grammar), a pattern ending in ``/``
+    being that directory's every path (``bench/`` is ``bench/*``, never ``benchmark/x``). Every row
+    counts, a deletion and both names of a PR-side rename included, and the new name a base-side
+    rename gave a PR path (the merge carries the PR's edit of ``tools/run.py`` to the base's
+    ``bench/run.py``). A hold names the path that matched, with the PR's own name beside it when
+    a rename made them differ.
+
+THE OUTCOMES. ``NotRead``: no fleet here (silent: no FLEET_ANCHOR, and this box's name -- as
+FLEET_LOCAL_BOX or the hostname map gives it -- is not in FLEET_BOXES, decided before any other
+setting is validated), or the registry could not be read -- a config refusal, a pin refusal, a nonzero exit (ssh's 255, the bound's 124), an answer that is not a JSON
+array of objects; the merge goes on, saying so (FAIL OPEN: this protects a measurement, not the
+default branch). ``Clear``: no candidate, or none this PR touches. ``Held``: a candidate whose
+inputs the PR changes; merge refuses (exit 1) unless ``--over-measurement``. ``Unknown``: a
+candidate stands and the PR's files or the base's renames could not be established (unread,
+unparsed, cut, moved during the read); merge refuses with exit 3 -- unknown is never disjoint (FAIL CLOSED).
+
+NOT COVERED: web merges and direct pushes; a window opening between the last read and GitHub's
+write; a PR merged after the record concludes but before the measuring PR merges; a record with no
+``owner_branch`` (a coordinator's hand payload), whose own PR goes over it with ``--over-measurement``.
+"""
+
+import fnmatch
+import json
+import os
+import shlex
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import Any, cast
+
+from ludics import cli, proc
+from ludics.fleetworker.config import (DEFAULT_BOXES, DEFAULT_HOSTNAME_MAP, Config, detect_local_box, load_config,
+                                       pin_refusal, short_hostname)
+from ludics.fleetworker.transport import PAYLOAD_ON_FD, REGISTRY_PY, far_argv, prelude, registry_command
+from ludics.prreview.core import GhFailed, GhOk, GhSession, GhUnanswered, ListOk, ListUnparsed, api_list
+from ludics.prreview.mergebuild import fleet_worker_path
+
+TIMEOUT = 20
+FILES_CAP = 3000  # GitHub lists at most this many of a PR's files
+COMPARE_CAP = 300  # a compare's file list stops here: a list this long may be cut
+_SHOWN = 5
+
+
+@dataclass(frozen=True)
+class NotRead:
+    """No registry was read: ``why`` is empty when this caller is no fleet box (nothing to say)."""
+
+    why: str
+
+
+@dataclass(frozen=True)
+class Clear:
+    """No candidate stands against the PR; ``owned`` the request ids it was let through as its own."""
+
+    owned: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class Hold:
+    """One candidate the PR changes: its record, and per path the merge changes that matched, ``(the
+    matching path, the pattern, the PR's own name for it)`` -- the last differs only by a rename."""
+
+    record: dict[str, Any]
+    hits: tuple[tuple[str, str, str], ...]
+
+
+@dataclass(frozen=True)
+class Held:
+    holds: tuple[Hold, ...]
+
+
+@dataclass(frozen=True)
+class Unknown:
+    why: str
+
+
+type Outcome = NotRead | Clear | Held | Unknown
+
+
+def _text(value: Any) -> str:
+    return value if isinstance(value, str) else json.dumps(value)
+
+
+def on_the_fleet(env: Mapping[str, str]) -> bool:
+    """Whether this caller reads the registry (THE OUTCOMES): it names FLEET_ANCHOR, or its box is a
+    FLEET_BOXES entry -- read as load_config reads them, before any other setting is validated, so a
+    malformed one is said, never taken for an off-fleet caller."""
+    if env.get("FLEET_ANCHOR"):
+        return True
+    box = env["FLEET_LOCAL_BOX"] if "FLEET_LOCAL_BOX" in env else detect_local_box(
+        env.get("FLEET_HOSTNAME_MAP") or DEFAULT_HOSTNAME_MAP, short_hostname())
+    return bool(box) and box in (env.get("FLEET_BOXES") or DEFAULT_BOXES).split()
+
+
+def fleet_config(env: Mapping[str, str]) -> Config | NotRead:
+    """The fleet configuration when this caller is to read the registry (WHAT IS READ), else why not."""
+    if not on_the_fleet(env):
+        return NotRead("")
+    try:
+        cfg = load_config(str(fleet_worker_path()), env)
+    except cli.Exit as exc:
+        return NotRead(f"the fleet configuration was refused ({exc.message})")
+    if why := pin_refusal(cfg):
+        return NotRead(why)
+    return cfg
+
+
+def read_records(env: Mapping[str, str]) -> list[dict[str, Any]] | NotRead:
+    """The anchor's active records (compact), or why they were not read."""
+    cfg = fleet_config(env)
+    if isinstance(cfg, NotRead):
+        return cfg
+    anchor = shlex.quote(cfg.anchor)
+    try:
+        with open(REGISTRY_PY, encoding="utf-8") as f:
+            source = f.read()
+    except OSError as exc:
+        return NotRead(f"this checkout's registry program could not be read ({exc.strerror})")
+    payload = json.dumps({"active": True, "compact": True}, separators=(",", ":"))
+    try:
+        script = prelude(cfg, cfg.anchor) + "shift 3\n" + registry_command(source, payload)
+        argv = far_argv(cfg, cfg.anchor, ["EXECUTION", "x", "x", "list", "x", "x", PAYLOAD_ON_FD, cfg.boxes, cfg.slots])
+    except cli.Exit as exc:  # the transport's BoxRefused: an anchor word it will not hand ssh
+        return NotRead(f"the anchor {anchor} was refused by the transport ({exc.message})")
+    try:
+        done = proc.run_tool(argv[0], argv[1:], stdin=script.encode("utf-8", "surrogateescape"), timeout=TIMEOUT)
+    except OSError as exc:
+        return NotRead(f"the registry on {anchor} could not be asked ({exc.strerror})")
+    if done.rc != 0:
+        last = next((line for line in reversed(done.stderr.splitlines()) if line.strip()), "")
+        how = (f"did not answer in {TIMEOUT}s" if done.rc == 124 else
+               "was not reached (ssh exit 255)" if done.rc == 255 else f"answered exit {done.rc}")
+        return NotRead(f"the registry on {anchor} {how}{f': {last.strip()}' if last else ''}")
+    try:
+        decoded: Any = json.loads(done.stdout)
+    except ValueError:
+        decoded = None
+    if not isinstance(decoded, list) or not all(isinstance(r, dict) for r in cast(list[Any], decoded)):
+        return NotRead(f"the registry on {anchor} answered something that is not a JSON array of records")
+    return cast(list[dict[str, Any]], decoded)
+
+
+def candidates(records: list[dict[str, Any]], repo: str) -> list[dict[str, Any]]:
+    """The records whose inputs a PR to ``repo`` must not change (WHAT IS READ)."""
+    out: list[dict[str, Any]] = []
+    for record in records:
+        request = record.get("request")
+        if not isinstance(request, dict):
+            continue
+        fields = cast(dict[str, Any], request)
+        inputs = record.get("inputs")
+        if (fields.get("kind") == "measurement" and record.get("state") != "concluded"
+                and isinstance(inputs, list) and inputs
+                and isinstance(fields.get("repository"), str) and fields["repository"].lower() == repo.lower()):
+            out.append(record)
+    return out
+
+
+def matches(name: str, pattern: str) -> bool:
+    """One path against one declared pattern (WHAT IS READ: the whole path, a trailing ``/`` a directory)."""
+    return fnmatch.fnmatchcase(name, pattern + "*" if pattern.endswith("/") else pattern)
+
+
+def hits(rows: list[tuple[str, ...]], inputs: list[Any]) -> tuple[tuple[str, str, str], ...]:
+    """Each PR file (by any of its names, the PR's own first) with the name and the first declared
+    pattern that matched: ``(matched name, pattern, the PR's name)``."""
+    found: list[tuple[str, str, str]] = []
+    patterns = [p for p in inputs if isinstance(p, str) and p]
+    for names in rows:
+        hit = next(((n, p) for n in names for p in patterns if matches(n, p)), None)
+        if hit is not None:
+            found.append((hit[0], hit[1], names[0]))
+    return tuple(found)
+
+
+def owns(record: dict[str, Any], pr: dict[str, Any]) -> bool:
+    """Is the PR the measuring task's own (WHAT IS READ): its head ref the record's ``owner_branch``,
+    its head and base repositories the request's."""
+    branch = record.get("owner_branch")
+    request = cast(dict[str, Any], record.get("request") or {})
+    repo = request.get("repository")
+    if not (isinstance(branch, str) and branch and isinstance(repo, str)):
+        return False
+    head = cast(dict[str, Any], pr.get("head") or {})
+    base = cast(dict[str, Any], pr.get("base") or {})
+    head_repo = cast(dict[str, Any], head.get("repo") or {}).get("full_name")
+    base_repo = cast(dict[str, Any], base.get("repo") or {}).get("full_name")
+    return (head.get("ref") == branch and isinstance(head_repo, str) and head_repo.lower() == repo.lower()
+            and isinstance(base_repo, str) and base_repo.lower() == repo.lower())
+
+
+def _identity(pr: dict[str, Any]) -> tuple[Any, ...]:
+    head = cast(dict[str, Any], pr.get("head") or {})
+    base = cast(dict[str, Any], pr.get("base") or {})
+    return (head.get("sha"), base.get("ref"), base.get("sha"), cast(dict[str, Any], base.get("repo") or {}).get("full_name"),
+            pr.get("changed_files"))
+
+
+def _read_pr(session: GhSession, repo: str, num: str) -> dict[str, Any] | str:
+    result = session.retry("read", ["api", f"repos/{repo}/pulls/{num}"])
+    match result:
+        case GhOk(stdout=out):
+            try:
+                decoded: Any = json.loads(out)
+            except ValueError:
+                return "the PR's read did not parse"
+            return cast(dict[str, Any], decoded) if isinstance(decoded, dict) else "the PR's read is not an object"
+        case GhUnanswered() | GhFailed():
+            return f"the PR could not be read ({session.err_line() or 'no answer'})"
+        case _:
+            return "the PR could not be read"
+
+
+def _read_rows(session: GhSession, repo: str, num: str) -> list[tuple[str, ...]] | str:
+    result = api_list(session, f"pulls/{num}/files?per_page=100", repo)
+    match result:
+        case ListOk(items=items):
+            rows: list[tuple[str, ...]] = []
+            for item in items:
+                name = item.get("filename") if isinstance(item, dict) else None
+                if not isinstance(name, str) or not name:
+                    return "a row of the PR's files names no file"
+                previous = cast(dict[str, Any], item).get("previous_filename")
+                rows.append((name, previous) if isinstance(previous, str) and previous else (name,))
+            return rows
+        case ListUnparsed():
+            return "the PR's files did not parse"
+        case GhUnanswered() | GhFailed():
+            return f"the PR's files could not be read ({session.err_line() or 'no answer'})"
+
+
+def _read_base_renames(session: GhSession, repo: str, head: str, base_sha: str) -> dict[str, str] | str:
+    """The base's renames since the merge base, old name to new (WHAT IS READ), or why unknown."""
+    result = session.retry("read", ["api", f"repos/{repo}/compare/{head}...{base_sha}", "--jq",
+                                    '{n: (.files | length), r: [.files[] | select(.status == "renamed")'
+                                    ' | [.previous_filename, .filename]]}'])
+    match result:
+        case GhOk(stdout=out):
+            try:
+                decoded: Any = json.loads(out)
+            except ValueError:
+                return "the base's compare did not parse"
+        case GhUnanswered() | GhFailed():
+            return f"the base's changes could not be read ({session.err_line() or 'no answer'})"
+        case _:
+            return "the base's changes could not be read"
+    doc = cast(dict[str, Any], decoded) if isinstance(decoded, dict) else {}
+    count, pairs = doc.get("n"), doc.get("r")
+    if not isinstance(count, int) or isinstance(count, bool) or not isinstance(pairs, list):
+        return "the base's compare is not a file list"
+    if count >= COMPARE_CAP:
+        return f"the base changed {count} files since the merge base, where GitHub's compare may cut its list"
+    moved: dict[str, str] = {}
+    for pair in cast(list[Any], pairs):
+        old, new = (cast(list[Any], pair) + [None, None])[:2] if isinstance(pair, list) else (None, None)
+        if not (isinstance(old, str) and old and isinstance(new, str) and new):
+            return "a rename in the base's compare names no file"
+        moved[old] = new
+    return moved
+
+
+def gate(session: GhSession, repo: str, num: str, head: str, env: Mapping[str, str] | None = None) -> Outcome:
+    """THE OUTCOMES (see the module docstring) for ``repo#num`` at the gated ``head``."""
+    records = read_records(os.environ if env is None else env)
+    if isinstance(records, NotRead):
+        return records
+    standing = candidates(records, repo)
+    if not standing:
+        return Clear()
+    before = _read_pr(session, repo, num)
+    if isinstance(before, str):
+        return Unknown(before)
+    owned = tuple(_text(r.get("request_id")) for r in standing if owns(r, before))
+    standing = [r for r in standing if not owns(r, before)]
+    if not standing:
+        return Clear(owned)
+    pr_head = cast(dict[str, Any], before.get("head") or {}).get("sha")
+    if pr_head != head:
+        return Unknown(f"the PR's head is {_text(pr_head)}, not the gated {head}")
+    count = before.get("changed_files")
+    if not isinstance(count, int) or isinstance(count, bool) or count < 0:
+        return Unknown("the PR's read gives no changed_files count")
+    if count > FILES_CAP:
+        return Unknown(f"the PR changes {count} files, and GitHub lists at most {FILES_CAP}")
+    rows = _read_rows(session, repo, num)
+    if isinstance(rows, str):
+        return Unknown(rows)
+    base_sha = cast(dict[str, Any], before.get("base") or {}).get("sha")
+    if not isinstance(base_sha, str) or not base_sha:
+        return Unknown("the PR's read names no base SHA")
+    moved = _read_base_renames(session, repo, head, base_sha)
+    if isinstance(moved, str):
+        return Unknown(moved)
+    after = _read_pr(session, repo, num)
+    if isinstance(after, str):
+        return Unknown(after)
+    if _identity(after) != _identity(before):
+        return Unknown("the PR's head, base or file count moved while its files were read")
+    if len(rows) != count:
+        return Unknown(f"GitHub listed {len(rows)} of the PR's {count} changed files")
+    rows = [(*names, *(moved[n] for n in names if n in moved and moved[n] not in names)) for names in rows]
+    held = tuple(Hold(r, found) for r in standing if (found := hits(rows, cast(list[Any], r["inputs"]))))
+    return Held(held) if held else Clear(owned)
+
+
+def describe(record: dict[str, Any]) -> str:
+    """One record as a refusal names it: what, whose, where, and when it is due."""
+    request = cast(dict[str, Any], record.get("request") or {})
+    what = "measurement window" if record.get("window") is True else "measurement"
+    for_what = _text(request.get("issue") or request.get("purpose") or "?")
+    due = record.get("deadline_at")
+    left = record.get("deadline_left")
+    end = ("no deadline recorded" if not isinstance(due, str) else
+           f"due to conclude by {due}" + (" (overdue)" if isinstance(left, (int, float)) and not isinstance(left, bool) and left <= 0 else ""))
+    return (f"{what} {_text(record.get('request_id'))} (wave {_text(request.get('wave'))}, worker"
+            f" {_text(request.get('worker'))} for {for_what}; on {_text(request.get('execution_host'))};"
+            f" {_text(record.get('state'))}; {end})")
+
+
+def said(hold: Hold) -> str:
+    """A hold as one clause: the record, then the paths that matched with their patterns (and the
+    PR's own name for one a rename moved)."""
+    shown = ", ".join(f"{shlex.quote(path)} ({shlex.quote(pattern)}"
+                      + (f"; the PR's {shlex.quote(own)}" if own != path else "") + ")"
+                      for path, pattern, own in hold.hits[:_SHOWN])
+    more = f" and {len(hold.hits) - _SHOWN} more" if len(hold.hits) > _SHOWN else ""
+    return f"{describe(hold.record)} declares inputs this PR changes: {shown}{more}"
+
+
+def unmentioned(text: str) -> str:
+    """Generated text made mention-safe for a posted body: a word joiner after every ``@``, so no
+    file name, purpose or id read from GitHub or the registry can summon a reviewer (reply.py's
+    ``mention_refusal``, which the posted body still passes)."""
+    return text.replace("@", "@\u2060")
+
+
+def describe_id(record: dict[str, Any]) -> str:
+    return _text(record.get("request_id"))

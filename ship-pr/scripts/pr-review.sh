@@ -220,7 +220,7 @@
 #                                          # failed read or post (see prreview/advisoryreds.py)
 #   pr-review.sh merge <pr> [--override "<why this red is unrelated>"] [--wait]
 #                           [--rerun-failed-once] [--allow-no-verdict] [--require-green]
-#                           [--over-checkpoint "<why>"] [-C <clone>]
+#                           [--over-checkpoint "<why>"] [--over-measurement "<why>"] [-C <clone>]
 #                                          # (the options may also stand before <pr>, as in
 #                                          # `merge -C <clone> <pr>`)
 #                                          # checks, then merge; refuses on an open review thread
@@ -236,6 +236,10 @@
 #                                          # clears the head; --over-checkpoint posts its
 #                                          # reason on the PR and goes over the hold (#1242;
 #                                          # see prreview/checkpoint.py).
+#                                          # On a fleet box, an unconcluded measurement whose
+#                                          # declared inputs the PR changes holds it (1) until
+#                                          # it concludes; --over-measurement posts its reason
+#                                          # and goes over it (#1695; prreview/measurement.py).
 #                                          # --override waives exactly the reds of the gate's
 #                                          # FIRST read (by check suite and name), never a check
 #                                          # with no verdict yet: that one is waited for under

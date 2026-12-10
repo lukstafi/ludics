@@ -17,6 +17,13 @@ nothing after the last (do not start the run):
 Use the full commit SHA for a head whose branch has not been pushed. The commit itself must
 already be visible to GitHub. Use `head-of:@@BR@@` only once that branch exists on GitHub.
 
+A measurement also declares its inputs: add `"inputs":["<path pattern>",...]`, the paths whose
+change on the base would make your numbers describe a tree that is no longer the base (`bench/`, a
+directory and everything below it; `src/*.ml`, `*` crossing `/`; `tools/evaluate.py`, one file).
+Until the coordinator concludes the measurement, `pr-review.sh merge` refuses any other PR to this
+repository that changes one of them; your own PR on @@BR@@ is not held. A retry of the request
+repeats the same list.
+
 For a native Windows witness, use this separate block instead of an `EXECUTION_REQUEST` for a
 `-win` host. Name `elite-nv-wsl` and `elite-nv-win`: `elite` boots Windows alone, so nothing
 reboots; a dual-boot box's Linux fleet name works too, at the cost of rebooting it out of Linux.

@@ -4,7 +4,7 @@
 ``conclude --standing-handback``, a standing reservation's conclusion at its worker's hand-back.
 
 The registry itself is ``ludics.fleetworker.registry``: its SOURCE travels to the anchor and runs
-there from stdin under a Python >= 3.12 the far side finds (``FIND_PYTHON``), inside the lease
+there from stdin under a Python >= 3.12 the far side finds (``transport.FIND_PYTHON``), inside the lease
 lock for every action but ``list``; its argv is ``root action coordinator token - boxes
 [slots map anchor lab]``, the ``-`` saying the JSON payload is on its fd 3, inside the far-side
 script, never one argv word (ludics-lite#636; ``transport.shipped_python``). The rules it enforces
@@ -161,7 +161,6 @@ from typing import Any, assert_never, cast
 from ludics import bgrun, cli, proc
 from ludics.fleetworker import cotenants, revision
 from ludics.fleetworker.config import Config, in_roster
-from ludics.fleetworker.farside import FLEET_PYTHON
 from ludics.fleetworker.identity import check_identity, coordinator_id, die, my_token
 from ludics.fleetworker.lease import ASSIGN_STEP_ENV, LEASE_LOST_STATUS, lease_mutation
 from ludics.fleetworker.preflight import knob, refresh_box
@@ -180,28 +179,13 @@ from ludics.fleetworker.transport import (
     far_argv,
     is_local,
     prelude,
+    registry_command,
     run,
     run_on,
-    shipped_python,
     substitution,
 )
 
 REGISTRY = os.path.join(os.path.dirname(os.path.abspath(__file__)), "registry.py")
-
-# The far side's interpreter: the first that reports >= 3.12, in scripts/py's order
-# (farside.FLEET_PYTHON, which the preflight's probe of a box shares).
-FIND_PYTHON = (
-    FLEET_PYTHON
-    + 'py=$(fleet_python) || { echo "EXECUTION REFUSED: no Python >= 3.12 on $BOX to run the execution registry'
-    + " (scripts/py's probe; install one, or name it in LUDICS_PY_CANDIDATES)\" >&2; exit 1; }\n"
-)
-
-
-def registry_command(source: str, payload: str) -> str:
-    """The far side's last lines: the registry's source as the program, its argv after it, and the
-    payload on its fd 3 (``transport.shipped_python``; the argv's payload word is PAYLOAD_ON_FD)."""
-    return shipped_python(FIND_PYTHON, source, "FLEET_EXECUTION_PY", payload)
-
 
 def registry_source() -> str:
     """The registry's source, or a usage refusal when the checkout has none."""

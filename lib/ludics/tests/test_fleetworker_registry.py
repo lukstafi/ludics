@@ -869,6 +869,66 @@ class Checkout(RegistryCase):
         self.assertIn("unknown evidence fields", err)
 
 
+class MeasurementInputs(RegistryCase):
+    """ludics#1695: THE MEASUREMENT'S INPUTS -- beside a measurement's request, fixed for the record's
+    life, listed compact for ``pr-review.sh merge``."""
+
+    def window(self, identity: str = "m", **extra: object) -> tuple[int, Any, str]:
+        payload = request(identity, kind="measurement")
+        return self.call("window", {"box": "mac", "request": {**payload, **extra}})
+
+    def test_a_windows_inputs_and_owner_are_top_level_and_listed_compact(self) -> None:
+        rc, rec, err = self.window(inputs=["bench/", "src/*.ml"], owner_branch="claude/w1-1")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual((rec["inputs"], rec["owner_branch"]), (["bench/", "src/*.ml"], "claude/w1-1"))
+        self.assertFalse({"inputs", "owner_branch"} & set(rec["request"]), "never request fields")
+        self.assertEqual(rec["history"][0]["data"]["inputs"], ["bench/", "src/*.ml"])
+        rc, listed, _ = self.call("list", {"active": True, "compact": True})
+        self.assertEqual((rc, listed[0]["inputs"], listed[0]["owner_branch"]), (0, ["bench/", "src/*.ml"], "claude/w1-1"))
+
+    def test_bad_inputs_and_a_correctness_request_are_refused(self) -> None:
+        for bad, said in (([], "nonempty JSON list"), ("bench/", "nonempty JSON list"), ([""], "1 to 200"),
+                          (["/abs"], "relative to the repository root"), (["a/../b"], "no .. component"),
+                          (["a", "a"], "named twice"), (["x\ny"], "control character"), ([7], "1 to 200"),
+                          ([f"p{i}" for i in range(65)], "at most 64")):
+            with self.subTest(bad=bad):
+                rc, _, err = self.window("b", inputs=bad)
+                self.assertEqual(rc, 1)
+                self.assertIn(said, err)
+        rc, _, err = self.call("run", request("c", inputs=["bench/"]), slots="mac=9")
+        self.assertEqual(rc, 1)
+        self.assertIn("a correctness request declares none", err)
+        rc, _, err = self.window("o", owner_branch="claude/w1-1")
+        self.assertEqual(rc, 1)
+        self.assertIn("owner_branch names the PR that may change a measurement's inputs: it needs inputs", err)
+        rc, _, err = self.window("o2", inputs=["x"], owner_branch="bad..branch")
+        self.assertEqual(rc, 1)
+        self.assertIn("must be one branch name", err)
+        self.assertEqual(self.call("list", {})[1], [])
+
+    def test_a_retry_names_the_same_inputs_or_is_refused(self) -> None:
+        self.assertEqual(self.window(inputs=["bench/"])[0], 0)
+        self.assertEqual(self.window(inputs=["bench/"])[0], 0, "the identical retry")
+        rc, _, err = self.window(inputs=["bench/", "src/"])
+        self.assertEqual(rc, 1)
+        self.assertIn('request_id already names another inputs (["bench/"])', err)
+        rc, _, err = self.window(inputs=["bench/"], owner_branch="claude/w1-1")
+        self.assertEqual(rc, 1)
+        self.assertIn("request_id already names another owner_branch (null)", err)
+
+    def test_malformed_stored_inputs_refuse_the_ledger(self) -> None:
+        self.assertEqual(self.window(inputs=["bench/"])[0], 0)
+        path = os.path.join(self.root, "executions", "m.json")
+        with open(path) as f:
+            data = json.load(f)
+        data["inputs"] = ["/abs"]
+        with open(path, "w") as f:
+            json.dump(data, f)
+        rc, _, err = self.call("list", {})
+        self.assertEqual(rc, 1)
+        self.assertIn("invalid measurement inputs", err)
+
+
 class StoredRequest(RegistryCase):
     """ludics#806: THE STORED REQUEST -- the request allowlist is strict on a new request, open on a
     stored one, so a ledger a newer copy wrote still serves an older copy."""

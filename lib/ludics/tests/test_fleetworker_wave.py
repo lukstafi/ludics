@@ -467,7 +467,7 @@ class Prep(WaveDirCase):
         self.assertTrue(brief.endswith("Plan first (paired+critique).\n"))
         with open(os.path.join(self.wavedir, "reserve", "t42-base.json")) as f:
             self.assertEqual(json.load(f), {"wave": "wv", "worker": "w1-42", "transport": "subagent", "agent_host": "mac",
-                                            "repository": "o/staging", "issue": "o/up#42"})
+                                            "repository": "o/staging", "branch": "claude/w1-42", "issue": "o/up#42"})
         self.assertTrue(os.path.isdir(os.path.join(self.wavedir, "scratch", "t42", "runs")))
 
     def test_a_triage_owner_is_prepared_under_its_halt(self) -> None:
@@ -1539,7 +1539,7 @@ class MixedWave(WaveDirCase):
         self.assertEqual((leg["agent_host"], leg["execution_host"], leg["checkout"]), ("far", "gpu-box", "/home/u/repo-worktrees/w1-42-gpu"))
         with open(os.path.join(self.wavedir, "reserve", "t42-base.json")) as f:
             self.assertEqual(json.load(f), {"wave": "wv", "worker": "w1-42", "transport": "cli", "agent_host": "far",
-                                            "repository": "o/staging", "issue": "o/up#42"})
+                                            "repository": "o/staging", "branch": "codex/w1-42", "issue": "o/up#42"})
         board = self.shim_calls[0]
         for want in ("transport=cli", "kind=codex", "agent_host=far", "exec_hosts=far,gpu-box", "brief_host=mac", "model=gpt-6.1-sol/medium",
                      "tier=D1/D2", "worktree=/home/u/repo-worktrees/w1-42", "runs=/home/u/wave-scratch/wv/t42/runs", "state=pending"):

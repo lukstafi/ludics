@@ -387,6 +387,27 @@ class Composition(unittest.TestCase):
                 fields: dict[str, Any] = {key: value}
                 self.assertIsNotNone(block_problem(block("a", **fields)))
 
+    def test_a_measurements_inputs_ride_beside_the_request_with_the_bases_branch(self) -> None:
+        """ludics#1695: THE MEASUREMENT'S OWNER -- the base's branch rides beside declared inputs only."""
+        owned = {**BASE, "branch": "claude/w1-1"}
+        got = payload_of(owned, block("m", kind="measurement", command="x", inputs=["bench/"]))
+        self.assertEqual((got["inputs"], got["owner_branch"]), (["bench/"], "claude/w1-1"))
+        self.assertNotIn("branch", got, "the base's branch is never a request field")
+        plain = payload_of(owned, block("m", kind="measurement", command="x"))
+        self.assertFalse({"inputs", "owner_branch", "branch"} & set(plain), "no inputs, no owner")
+        self.assertNotIn("owner_branch", payload_of(BASE, block("m", kind="measurement", command="x", inputs=["bench/"])))
+        self.assertIsNone(base_problem(owned))
+        self.assertIn("one branch name", base_problem({**BASE, "branch": "a..b"}) or "")
+
+    def test_a_block_declares_inputs_only_for_a_measurement_and_in_their_grammar(self) -> None:
+        self.assertIsNone(block_problem(block("m", kind="measurement", inputs=["bench/", "src/*.ml"])))
+        self.assertIn("a correctness block declares none", block_problem(block("c", inputs=["bench/"])) or "")
+        for bad in ([], "bench/", ["/abs"], ["a/../b"], ["a", "a"]):
+            with self.subTest(bad=bad):
+                self.assertIsNotNone(block_problem(block("m", kind="measurement", inputs=bad)))
+        self.assertIn("owner_branch", block_problem(block("m", kind="measurement", owner_branch="x")) or "",
+                      "a block names no owner: that is the coordinator's base")
+
     def test_a_head_of_revision_is_read_off_the_record(self) -> None:
         moved = "c" * 40
         head = block("a", requested_revision="head-of:claude/x")
@@ -733,6 +754,21 @@ sys.exit(rc)
         self.assertEqual((rc, out), (1, ""))
         self.assertFalse(os.path.exists(msg), "a call that assigns nothing writes no message")
         self.assertEqual(self.unsticks, [], "and unsticks nothing")
+
+    def test_already_with_other_inputs_says_so_and_refuses(self) -> None:
+        """ludics#1695: a replay declaring other inputs than the dispatched record's never reads as
+        their protection."""
+        requests = self.write("r.txt", message(block("m", kind="measurement", inputs=["bench/", "src/"])))
+        record = {"request_id": "m", "state": "launching", "inputs": ["bench/"],
+                  "request": {**BASE, "execution_host": "rog", "kind": "measurement"}}
+        rc, out, err = self.assign([self.base, requests], {}, [record])
+        self.assertEqual((rc, out), (ASSIGN_ACTION_REQUIRED, ""))
+        self.assertIn('ASSIGN INPUTS DIFFER m: the registry\'s record declares {"inputs": ["bench/"]}', err)
+        self.assertIn("ASSIGN ALREADY m", err)
+        self.assertEqual(self.calls, [])
+        same = self.write("s.txt", message(block("m", kind="measurement", inputs=["bench/"])))
+        rc, _, err = self.assign([self.base, same], {}, [record])
+        self.assertNotIn("ASSIGN INPUTS DIFFER", err)
 
     def test_a_retry_assigns_nothing_twice(self) -> None:
         requests = self.write("r.txt", message(block("a"), block("b", host="tuf")))
