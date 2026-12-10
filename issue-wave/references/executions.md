@@ -509,12 +509,11 @@ running the leg again or calling it never started. What the caller decides and r
   another worker's worktree. A non-standing record bound to one commit refuses a `--rev` that
   comes to another; after a rebase, the coordinator's [`execution
   rebind`](#reserve-launch-observe-conclude) moves that commit to the new head first. A
-  correctness record's runs go under `execution slot` on that box, with the slot flags given
-  here; a measurement's under `execution hold --request <id>`, which takes `--deadline` alone. A
-  standing record a [measurement window](#exclusivity-and-the-run-time-slots) has suspended is
-  refused at once, naming the window, unless the leg has `--wait-window[=<s>]`: then it waits on
-  the caller's box for at most that bound, and the slot on the far box waits again for a window
-  opened in between.
+  correctness record's runs go under `execution slot` on that box; a measurement's under
+  `execution hold --request <id>`, which takes `--deadline` alone. A record a [measurement
+  window](#exclusivity-and-the-run-time-slots) holds is refused, naming it, unless the leg has
+  `--wait-window[=<s>]`: then it waits on the caller's box, at most that bound in all. The record
+  is read again after the leg's last wait on the box: a change refuses it.
 - **The runner request form.** Give `runner` (an argv array or one line of shell words), `clone`
   (the box's Git checkout) and `checkout` (the far-side worktree), with a full pushed SHA or
   `head-of:<branch>`. Leg options go in the `leg_options` array, each option and its value as
@@ -532,7 +531,7 @@ running the leg again or calling it never started. What the caller decides and r
   is `WARNING: no base fetched` and the leg runs, so pass `--base` where the runner diffs against
   a base), and prints
   `EXECUTION LEG <box>: created|refreshed <worktree> at <sha> ...; observed_sha=<sha>` before
-  the runner starts. One leg at a time holds a worktree: a second there is refused, not queued.
+  the runner starts. One leg at a time holds a worktree: a second waits, up to `--wait`.
   After the run it warns when the runner moved HEAD or left changed or untracked paths
   (`WARNING: <worktree> has N uncommitted path(s) after the run`), which the next leg there
   refuses: clean them, and ask whether the runner wrote what it should only have read (an

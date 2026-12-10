@@ -48,8 +48,8 @@ THE GATES, in order; the first that fails keeps the worktree, and says why.
     a git repository, never a main checkout.
   - No leg holds it: the leg's own worktree lock (``leg.WORKTREE``), taken without waiting and held
     through the removal, so a leg that started before this cannot be removed from under, and one that
-    starts during it is refused as ``another leg is using it``. A runner that outlived its far shell
-    still holds that lock.
+    starts during it waits for it (leg.py's THE WORKTREE WAIT) and then refuses the worktree it finds
+    gone. A runner that outlived its far shell still holds that lock.
   - The tree is clean: nothing changed, staged or untracked, submodules included (``leg``'s ``dirt``).
   - Nothing a clean status does not show, which is post-merge-cleanup.sh's gate for the same removal:
     no Git operation under way (its list, ``cleanup.ACTIVE_OPERATIONS``, or an ``index.lock``), whose
