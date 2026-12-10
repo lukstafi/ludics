@@ -163,7 +163,8 @@ class Case(unittest.TestCase):
         self.on_wait: Any = None
         self.snapshots: list[tuple[Statement | str, str] | None] = []
         self.heads: Any = None  # tip reads, when a case scripts them; else self.tip
-        self.listing_failures = 0  # registry reads that fail before the next one answers
+        self.listing_failures = 0
+        self.reads_left: int | None = None  # registry reads that answer before every later one fails  # registry reads that fail before the next one answers
 
     def tearDown(self) -> None:
         self.tmp.cleanup()
@@ -219,6 +220,10 @@ class Case(unittest.TestCase):
             if self.listing_failures:
                 self.listing_failures -= 1
                 return Done(1, "")
+            if self.reads_left is not None:
+                if self.reads_left <= 0:
+                    return Done(1, "")  # the anchor stops answering
+                self.reads_left -= 1
             return Done(0, json.dumps(self.records))
 
         def head(*_args: object) -> Any:
@@ -588,11 +593,8 @@ class RedSpan(Case):
     def test_a_recorded_red_reads_the_span_off_the_snapshot_that_found_it(self) -> None:
         self.write_wave()
         self.records = [run_rec(1, "concluded", "pass", self.sha["G"]), run_rec(2, "concluded", "fail", self.sha["R"])]
-        reads = iter([Done(0, json.dumps(self.records))] * 2 + [Done(1, "")] * 20)  # the reservations' and recovery's reads, then none
-        def listed(*_a: Any, **_k: Any) -> Done:
-            return next(reads)
-        with mock.patch.object(waveloop, "listing", side_effect=listed):
-            rc, out = self.drive()
+        self.reads_left = 2  # the reservations' and the recovery's reads answer; no later one does
+        rc, out = self.drive()
         lines = out.rstrip("\n").split("\n")
         self.assertEqual(rc, 1)
         self.assertEqual(self.span(lines)[0], f"SPAN wv-cc-2: last green {self.sha['G']} (wv-cc-1); 3 merge(s) since, oldest first:")
