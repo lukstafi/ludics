@@ -346,7 +346,7 @@ TOP_OPTIONAL = ("issue_repository", "vars", "legs", "loops", "project_part", "re
                 "cli_stall_seconds")
 CLI_STALL = 2700  # the default ``cli_stall_seconds``: wavedrive.py's A STALL bound, 45 min (ludics#1668)
 # Its floor: past the longest foreground wait a worker's brief makes it block in (Claude's Bash cap,
-# 600 s; a ``bg-run.sh wait`` of up to 540 s), whose detached batch is outside its tree.
+# 600 s; a ``bg-run.sh wait`` of up to 540 s), each ending in a stream event.
 CLI_STALL_MIN = 900
 ISSUE_NUMBER_SPLIT = "issue-number"
 SPLIT_REQUIRED = ("by", "odd", "even")

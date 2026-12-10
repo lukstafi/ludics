@@ -1639,179 +1639,11 @@ stream_unread() {
 """
 
 
-# `status`'s slot field (ludics#1668; wavedrive.py, A STALL): whether a RUNNING worker's own process
-# tree holds or awaits one of its box's slots, so the driver can tell a stall from a batch. The tree
-# is the worker's tmux pane pids and their descendants, by parent pid, from one `ps -A -o pid= -o
-# ppid=`. What it reads beside it, a fail-closed allowlist, in each directory under FLEET_SLOT_STATE
-# (default ~/.local/state/fleet-execution-slots; a leading literal `$HOME/` expanded here, as
-# `execution slot` expands it): the `slot.<n>` and `waiting.<pid>` files whose flock is held NOW
-# (holders.py's held_now test), and, for those, the kernel's word on who holds them, never a
-# record's text (a record can name an earlier taker during a handoff, or a pid reused since). A held
-# file counts as the worker's only when that is UNAMBIGUOUS:
-#   - Linux: /proc/locks names the flock's owner, and that pid is in the tree;
-#   - elsewhere: `lsof -F pn` names the processes that have the file open, at least one is in the
-#     tree and none is outside it (the holder is among them, so it is in the tree).
-# Then a `slot.<n>` says `held` and a `waiting.<pid>` (a slot queue, a --wait-window wait) says
-# `waiting`. AMBIGUOUS -- a tree process has a held file open but the owner cannot be pinned to the
-# tree (another process holds it while the tree only reads it, a `tail -f` say; an owner /proc/locks
-# does not name; openers both inside and outside the tree) -- reads `?`, as do panes, a process
-# table, Python, a lock test or an `lsof` that did not read: the driver then tells, failing toward
-# the line, never toward `held`. A file no tree process has open is another worker's. Not read:
-# the records' text, leg processes (a leg on another box is not exempt, whatever its --deadline),
-# the measurement lock, the registry, a batch the worker detached from its tree (bg-run.sh's spawn:
-# the worker then blocks in waits far shorter than the wave file's cli_stall_seconds floor, so its
-# stream is not quiet), CPU use. The lock test takes a free file's lock for an instant, as
-# `execution slot --holders` does.
-TREE_SLOT_PY = """import fcntl, os, re, subprocess, sys
-
-root, panes = sys.argv[1], sys.argv[2:]
-KINDS = (("held", re.compile(r"slot[.][0-9]+")), ("waiting", re.compile(r"waiting[.][0-9]+")))
-ME = os.getpid()
-
-
-def unknown():
-    print("?")
-    sys.exit(0)
-
-
-try:
-    table = subprocess.run(["ps", "-A", "-o", "pid=", "-o", "ppid="], capture_output=True, text=True,
-                           errors="replace", timeout=20, check=True).stdout
-    rows = [tuple(int(w) for w in line.split()) for line in table.splitlines() if len(line.split()) == 2]
-except (OSError, ValueError, subprocess.SubprocessError):
-    unknown()
-tree = {int(p) for p in panes if p.isdigit()}
-if not tree or not rows:
-    unknown()
-grew = True
-while grew:
-    grew = False
-    for pid, parent in rows:
-        if pid not in tree and parent in tree:
-            tree.add(pid)
-            grew = True
-
-
-def locked(path):
-    try:
-        descriptor = os.open(path, os.O_RDONLY)
-    except OSError:
-        return None
-    try:
-        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        return True
-    finally:
-        os.close(descriptor)
-    return False
-
-
-held = {}  # (st_dev, st_ino) -> (kind, path), each held file
-doubt = False
-for box in sorted(os.listdir(root)) if os.path.isdir(root) else []:
-    directory = os.path.join(root, box)
-    if not os.path.isdir(directory):
-        continue
-    for name in sorted(os.listdir(directory)):
-        kind = next((k for k, pattern in KINDS if pattern.fullmatch(name)), None)
-        if kind is None:
-            continue
-        path = os.path.join(directory, name)
-        state = locked(path)
-        if state is None:
-            doubt = True
-        elif state:
-            try:
-                st = os.stat(path)
-            except OSError:
-                doubt = True
-                continue
-            held[(st.st_dev, st.st_ino)] = (kind, path)
-
-
-def linux():
-    owners = {}  # inode -> the flock owners /proc/locks names (pid 0: outside this namespace)
-    with open("/proc/locks", encoding="utf-8") as f:
-        for line in f:
-            words = line.split()
-            if "->" in words or len(words) < 6 or words[1] != "FLOCK":
-                continue
-            device_inode = words[5].split(":")
-            if len(device_inode) == 3 and device_inode[2].isdigit() and words[4].isdigit():
-                owners.setdefault(int(device_inode[2]), set()).add(int(words[4]))
-    kinds, unsure = set(), False
-    opened = set()  # held files a tree process has open, where readable
-    for pid in tree:
-        try:
-            fds = os.listdir(f"/proc/{pid}/fd")
-        except FileNotFoundError:
-            continue
-        except OSError:
-            unsure = True  # another user's process in the tree: its descriptors unread
-            continue
-        for fd in fds:
-            try:
-                st = os.stat(f"/proc/{pid}/fd/{fd}")
-            except OSError:
-                continue
-            if (st.st_dev, st.st_ino) in held:
-                opened.add((st.st_dev, st.st_ino))
-    for key, (kind, _) in held.items():
-        if owners.get(key[1], set()) & tree:
-            kinds.add(kind)
-        elif key in opened:  # the tree has it open, its owner unnamed or outside the tree
-            unsure = True
-    return kinds, unsure
-
-
-def elsewhere():
-    done = subprocess.run(["lsof", "-w", "-F", "pn", "--", *sorted(path for _, path in held.values())],
-                          capture_output=True, text=True, errors="replace", timeout=30, check=False)
-    if done.returncode not in (0, 1):  # 1: some file no process has open (its holder just ended)
-        raise OSError("lsof")
-    openers = {}
-    pid = None
-    for line in done.stdout.splitlines():
-        if line.startswith("p"):
-            pid = int(line[1:])
-        elif line.startswith("n") and pid is not None and pid != ME:
-            try:
-                st = os.stat(line[1:])
-            except OSError:
-                continue
-            openers.setdefault((st.st_dev, st.st_ino), set()).add(pid)
-    kinds, unsure = set(), False
-    for key, (kind, _) in held.items():
-        pids = openers.get(key, set())
-        if pids & tree and not pids - tree:
-            kinds.add(kind)
-        elif pids & tree:
-            unsure = True
-    return kinds, unsure
-
-
-try:
-    kinds, unsure = (linux() if os.path.isfile("/proc/locks") else elsewhere()) if held else (set(), False)
-except (OSError, ValueError, subprocess.SubprocessError):
-    kinds, unsure = set(), True
-print(next((k for k in ("held", "waiting") if k in kinds), "?" if doubt or unsure else "none"))
-"""
-_TREE_SLOT = FLEET_PYTHON + r"""tree_slot() {
-  local panes py dir="${FLEET_SLOT_STATE:-$HOME/.local/state/fleet-execution-slots}"
-  case "$dir" in '$HOME/'*) dir="$HOME/${dir#'$HOME/'}" ;; esac
-  panes=$(tm list-panes -s -t "=$(sess "$1")" -F '#{pane_pid}' 2>/dev/null) && [ -n "$panes" ] || { printf '?'; return; }
-  py=$(fleet_python) || { printf '?'; return; }
-  # shellcheck disable=SC2086 # the pane pids, one word each
-  "$py" - "$dir" $panes 2>/dev/null <<'TREE_SLOT_PY' | head -n 1 | grep -E '^(held|waiting|none|[?])$' || printf '?'
-""" + TREE_SLOT_PY + r"""TREE_SLOT_PY
-}
-"""
-
-
-# `status`. Arg: name. The quiet time and the dirty count print `?` when their source does not read
-# (an unreadable stream file, a failing `git status`): never 0 seconds since the epoch, never a
-# clean tree (ludics#1668).
-STATUS = _CLAUDE_STREAM_READERS + _TREE_SLOT + r"""name="$1"; d="$WORKERS/$name"
+# `status`. Arg: name. The event count, the quiet time, the head and the dirty count print `?` when
+# their source does not read (an unreadable stream file, a tip that does not resolve, a failing
+# `git status`): never 0 events, 0 seconds since the epoch, an empty hash or a clean tree
+# (ludics#1668; wave drive's A STALL judges none of them).
+STATUS = _CLAUDE_STREAM_READERS + r"""name="$1"; d="$WORKERS/$name"
 [ -f "$d/meta" ] || { echo "UNKNOWN $BOX/$name: never launched here"; exit 3; }
 kind=$(meta_get "$d" kind); cwd=$(meta_get "$d" cwd)
 state=$(state_of "$name")
@@ -1851,9 +1683,7 @@ if [ "$kind" = claude ]; then
   n=$(claude_results "$d")
   results=" results=$n"
 fi
-# The slot field last, read for a running turn only (state_of's alive and not IDLE; `-` otherwise): see _TREE_SLOT.
-slot=-; if [ "$state" != IDLE ] && alive "$name"; then slot=$(tree_slot "$name"); fi
-echo "$state $BOX/$name kind=$kind session=$(session_of "$d") stream: ${events} events, ${quiet}s quiet, last=${last:-none}$chan | $wt | resumes=$(meta_get "$d" resumes)$results stderr=$(wc -c < "$d/stderr.log" 2>/dev/null | tr -d ' ')B slot=$slot"
+echo "$state $BOX/$name kind=$kind session=$(session_of "$d") stream: ${events} events, ${quiet}s quiet, last=${last:-none}$chan | $wt | resumes=$(meta_get "$d" resumes)$results stderr=$(wc -c < "$d/stderr.log" 2>/dev/null | tr -d ' ')B"
 """
 
 

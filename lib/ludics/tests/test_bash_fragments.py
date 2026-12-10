@@ -45,9 +45,7 @@ EXTRA_MODULES = ("ludics.prreview.mergebuild", "ludics.prreview.mergelease")
 # Run as `sh -c`, so held to sh's grammar (dash on Ubuntu), not bash's.
 SH = frozenset({"ludics.prreview.mergebuild._WRAPPER", "ludics.prreview.mergebuild._PLAN_WRAPPER"})
 # Constants with a `$` that are not shell: GraphQL queries the supervision read sends.
-NOT_SHELL = frozenset({"ludics.fleetworker.supervision.XREF_QUERY", "ludics.fleetworker.supervision.CLOSING_QUERY",
-                       # farside's slot read: a Python program in a quoted heredoc (TREE_SLOT_PY)
-                       "ludics.fleetworker.farside._TREE_SLOT <<TREE_SLOT_PY", "ludics.fleetworker.farside.STATUS <<TREE_SLOT_PY"})
+NOT_SHELL = frozenset({"ludics.fleetworker.supervision.XREF_QUERY", "ludics.fleetworker.supervision.CLOSING_QUERY"})
 BASHES = tuple(dict.fromkeys(s for s in ("bash", "/bin/bash") if shutil.which(s) or os.path.exists(s)))
 HEREDOC = re.compile(r"<<-?[ \t]*(['\"])([A-Za-z_][A-Za-z0-9_]*)\1[^\n]*\n(.*?)\n[ \t]*\2[ \t]*$", re.M | re.S)
 

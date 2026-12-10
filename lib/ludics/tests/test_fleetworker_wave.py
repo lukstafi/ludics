@@ -13,7 +13,6 @@ import shutil
 import shlex
 import signal
 import subprocess
-import sys
 import tempfile
 import threading
 import time
@@ -6436,7 +6435,7 @@ class DriveStall(DriveCase):
         super().setUp()
         self.rows = [row("t42", kind="gemini")]
         self.state = wavedrive.WORKING
-        self.events, self.head, self.age, self.dirty, self.slot = 40, "abc1234", "8 hours ago", 2, "none"
+        self.events, self.head, self.age, self.dirty = 40, "abc1234", "8 hours ago", 2
         self.last_event = 0.0  # the far side's quiet is the fake clock since this
         self.claude = False
         self.listings = 0
@@ -6450,9 +6449,9 @@ class DriveStall(DriveCase):
         if self.claude:
             return (f"RUNNING far/w1-42 kind=claude session={self.session} stream: {self.events} events, {quiet}s quiet,"
                     f" last=assistant:tool_use | turn=working background_tasks=0 unread=0 | {tree} | resumes=0 results=3"
-                    f" stderr=0B slot={self.slot}\n")
+                    f" stderr=0B\n")
         return (f"RUNNING far/w1-42 kind=gemini session={self.session} stream: {self.events} events, {quiet}s quiet,"
-                f" last=step_update:tool:ACTIVE | {tree} | resumes={self.resumes} stderr=0B slot={self.slot}\n")
+                f" last=step_update:tool:ACTIVE | {tree} | resumes={self.resumes} stderr=0B\n")
 
     def listing(self, _cfg: Any, waiter: Any, options: Any, *, timeout: float | None = None) -> Done:
         """execution.listing, as the driver's A STALL calls it: bounded, active and compact."""
@@ -6485,7 +6484,7 @@ class DriveStall(DriveCase):
         [said] = self.stalls()
         self.assertIn("DRIVE ATTENTION t42 turn 0 session=0199-a: RUNNING and stalled on far", out)
         self.assertIn("stream quiet 545m (last=step_update:tool:ACTIVE), head abc1234 with 2 dirty path(s)", said)
-        self.assertIn("for 45m; no slot held or awaited in its process tree; no open execution request", said)
+        self.assertIn("for 45m; no open execution request", said)
         self.assertIn("`fleet-worker.sh status far w1-42`", said)
         self.assertEqual(self.registry_reads(), 1)
         self.assertEqual(self.status_reads, 3, "one status read a poll, and nothing more")
@@ -6565,7 +6564,7 @@ class DriveStall(DriveCase):
         self.out.clear()
         self.rc.clear()
         self.records()
-        self.slot, self.last_event = "none", 0.0
+        self.last_event = 0.0
 
     def test_unreadable_readings_are_not_judged(self) -> None:
         self.clock = 20000.0
@@ -6579,39 +6578,36 @@ class DriveStall(DriveCase):
                 self.poll(10000.0 + 9999)
                 self.assertEqual(len(self.stalls()), 0 if broken else 1)
 
-    def test_a_slot_held_or_awaited_by_its_tree_holds_the_clock_off(self) -> None:
-        for word in ("held", "waiting"):
-            with self.subTest(slot=word):
-                self.fresh()
-                self.slot = word
-                self.poll(10000.0)
-                self.poll(10000.0 + 9000)
-                self.assertEqual(self.stalls(), [])
-                self.assertEqual(self.registry_reads(), 0)
-                self.slot = "none"  # the wait ended with nothing moved: a whole bound from the first clear read
-                self.poll(10000.0 + 9030)
-                self.poll(10000.0 + 9030 + 2699)
-                self.assertEqual(self.stalls(), [])
-                self.poll(10000.0 + 9030 + 2700)
-                self.assertEqual(len(self.stalls()), 1)
+    def test_a_long_slot_wait_or_batch_in_one_call_is_told(self) -> None:
+        # THE BOUNDARY: the box's slots are not read, nor a `slot=` word an earlier far side printed;
+        # a worker quiet past the bound in one call is told.
+        self.clock = 12700.0
+        self.out["status"] = self.status_line().replace(" stderr=0B", " stderr=0B slot=held")
+        self.poll(10000.0)
+        self.poll(12700.0)
+        self.assertEqual(len(self.stalls()), 1)
 
-    def test_a_driver_restarted_across_a_slot_wait_starts_afresh(self) -> None:
-        self.slot = "held"
-        self.poll(10000.0)  # saved with the wait in flight
-        self.slot = "none"
-        self.poll(10000.0 + 20000)  # the next driver's first read, the wait long over
+    def suspended(self) -> None:
+        self.records({"request": {"wave": "wv", "worker": "w1-42"}, "state": "suspended", "suspended_by": "m1"})
+
+    def test_a_driver_restarted_across_a_registry_wait_starts_afresh(self) -> None:
+        self.suspended()
+        self.poll(10000.0)
+        self.poll(12700.0)  # due, the window explains it: saved with the wait in flight
+        self.records()
+        self.poll(12700.0 + 20000)  # the next driver's first read, the window long concluded
         self.assertEqual(self.stalls(), [], "a gap across an explained wait is no stall")
-        self.poll(10000.0 + 20000 + 2700)
+        self.poll(12700.0 + 20000 + 2700)
         self.assertEqual(len(self.stalls()), 1)
 
     def test_a_told_stall_is_not_rearmed_by_an_exemption_coming_and_going(self) -> None:
         self.poll(10000.0)
         self.poll(10000.0 + 2700)
-        self.slot = "held"
-        self.poll(10000.0 + 2730)
-        self.slot = "none"
-        self.poll(10000.0 + 2760)
+        self.suspended()
         self.poll(10000.0 + 9000)
+        self.records()
+        self.poll(10000.0 + 9030)
+        self.poll(10000.0 + 20000)
         self.assertEqual(len(self.stalls()), 1)
 
     def test_a_wall_clock_that_ran_back_does_not_rearm_a_told_stall(self) -> None:
@@ -6663,16 +6659,14 @@ class DriveStall(DriveCase):
         self.poll(15380.0 + 2700)
         self.assertEqual(len(self.stalls()), 1)
 
-    def test_an_unread_registry_or_tree_is_said_never_a_silence(self) -> None:
+    def test_an_unread_registry_is_said_never_a_silence(self) -> None:
         for rc in (4, 124):  # unreachable, or answering ssh and hanging past REGISTRY_WAIT
             with self.subTest(rc=rc):
                 self.fresh()
                 self.rc["execution list"] = rc
-                self.slot = "?"
                 self.poll(10000.0)
                 self.poll(10000.0 + 2700)
                 [said] = self.stalls()
-                self.assertIn("its process tree did not read (slot=?), so a slot it holds is unchecked", said)
                 self.assertIn("the registry did not answer, so a window or a request's deadline is unchecked", said)
 
     def test_a_status_that_did_not_read_keeps_the_clock(self) -> None:
@@ -6738,104 +6732,6 @@ class DriveStall(DriveCase):
         for bad in (0, -5, True, 899.5, "900", 600, 899):
             with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "cli_stall_seconds must be a whole number of seconds, at least 900"):
                 wave.parse_wave(self.path, wave_data(self.dir, cli_stall_seconds=bad))
-
-
-class TreeSlot(unittest.TestCase):
-    """farside.TREE_SLOT_PY, status's slot= read (ludics#1668): a slot, leg or waiting file counts when
-    its flock is held and a process of the worker's tree has it open (the kernel's word, never the
-    record's text); anything it cannot read is ``?``. The tree here is this test process."""
-
-    def setUp(self) -> None:
-        self.tmp = tempfile.TemporaryDirectory()
-        self.root = os.path.join(self.tmp.name, "slots")
-        self.box = os.path.join(self.root, "testbox")
-        os.makedirs(self.box)
-        self.bin = os.path.join(self.tmp.name, "bin")
-        os.makedirs(self.bin)
-        me = os.getpid()
-        # The tree: this process (the pane) and a child; another process outside it, whose argv words
-        # name a leg with a deadline (a `git log -S` say): words are never read.
-        self.ps = f"{me} 1\n{me + 100000} {me}\n{me + 200000} 1\n"
-        self.held: list[int] = []
-        self.others: list[subprocess.Popen[str]] = []
-        self.addCleanup(self.release)
-        self.addCleanup(self.tmp.cleanup)
-
-    def release(self) -> None:
-        for descriptor in self.held:
-            os.close(descriptor)
-        self.held.clear()
-        for other in self.others:
-            other.kill()
-            other.wait()
-        self.others.clear()
-
-    def write(self, name: str, text: str = "{}") -> str:
-        path = os.path.join(self.box, name)
-        with open(path, "w", encoding="utf-8") as f:
-            f.write(text)
-        return path
-
-    def lock_here(self, path: str) -> None:
-        """This process (the tree) takes the file's lock and keeps it open, as a slot's wrapper does."""
-        descriptor = os.open(path, os.O_RDONLY)
-        fcntl.flock(descriptor, fcntl.LOCK_EX)
-        self.held.append(descriptor)
-
-    def lock_elsewhere(self, path: str) -> None:
-        """A process outside the tree takes the file's lock: another worker's batch."""
-        other = subprocess.Popen([sys.executable, "-c", "import fcntl, os, sys, time\n"
-                                  "d = os.open(sys.argv[1], os.O_RDONLY); fcntl.flock(d, fcntl.LOCK_EX); print('locked', flush=True)\n"
-                                  "time.sleep(60)", path], stdout=subprocess.PIPE, text=True)
-        self.others.append(other)
-        self.assertEqual(other.stdout.readline().strip() if other.stdout else "", "locked")
-
-    def read(self, panes: tuple[str, ...] = (), ps_rc: int = 0) -> str:
-        table = os.path.join(self.tmp.name, "ps.out")
-        with open(table, "w", encoding="utf-8") as f:
-            f.write(self.ps)
-        fake = os.path.join(self.bin, "ps")
-        with open(fake, "w", encoding="utf-8") as f:
-            f.write(f"#!/bin/sh\ncat {shlex.quote(table)}\nexit {ps_rc}\n")
-        os.chmod(fake, 0o755)
-        done = subprocess.run([sys.executable, "-", self.root, *(panes or (str(os.getpid()),))], input=farside.TREE_SLOT_PY,
-                              capture_output=True, text=True, env={**os.environ, "PATH": f"{self.bin}:{os.environ['PATH']}"},
-                              check=True)
-        return done.stdout.strip()
-
-    def test_a_file_counts_only_while_locked_and_open_in_the_tree(self) -> None:
-        slot = self.write("slot.0", json.dumps({"pid": os.getpid(), "command": ["x"], "started": 1, "deadline": None}))
-        self.assertEqual(self.read(), "none", "a record naming the tree's pid, its lock free (a taker gone), holds nothing")
-        self.lock_elsewhere(slot)
-        self.assertEqual(self.read(), "none", "the handoff: the record names the tree, another process holds the lock")
-        self.release()
-        self.write("slot.0", json.dumps({"pid": 1, "command": ["x"], "started": 1, "deadline": None}))
-        self.lock_here(slot)
-        self.assertEqual(self.read(), "held", "the record names another pid, the tree holds the lock: the kernel's word wins")
-
-    def test_each_kind_and_their_order(self) -> None:
-        self.lock_here(self.write("waiting.7"))
-        self.assertEqual(self.read(), "waiting")
-        self.lock_here(self.write("leg.8"))
-        self.assertEqual(self.read(), "waiting", "no leg record is read: a leg is not exempt")
-        self.lock_here(self.write("slot.1", "not even json"))
-        self.assertEqual(self.read(), "held", "held before waiting; the record's text is never read")
-
-    def test_another_trees_files_are_not_its_own(self) -> None:
-        for name in ("slot.2", "waiting.10"):
-            self.lock_elsewhere(self.write(name))
-        self.assertEqual(self.read(), "none")
-
-    def test_a_tree_that_only_reads_a_slot_another_holds_is_unknown_never_held(self) -> None:
-        slot = self.write("slot.3", json.dumps({"pid": os.getpid()}))
-        self.lock_elsewhere(slot)
-        reader = os.open(slot, os.O_RDONLY)  # a `tail -f` of the holder record: open, no lock
-        self.held.append(reader)
-        self.assertEqual(self.read(), "?", "ownership not pinned to the tree reads ?, which tells")
-
-    def test_no_tree_or_no_process_table_is_unknown(self) -> None:
-        self.assertEqual(self.read(panes=("x",)), "?")
-        self.assertEqual(self.read(ps_rc=1), "?")
 
 
 class DriveClaude(DriveCase):

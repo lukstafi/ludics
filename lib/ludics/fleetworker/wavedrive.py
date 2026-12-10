@@ -238,7 +238,7 @@ tell of it (wave-20261207-invargent: seven hours in one unbounded run, found by 
 ``status`` line of a RUNNING worker is read further, a fail-closed allowlist: the stream's event
 count and quiet seconds (``stream: <n> events, <s>s quiet, last=<event>``), the worktree's head hash,
 dirty count and branch (``| head=<hex> <age> dirty=<n> branch=<b> |``, the age dropped: it moves
-while the head stands still), and the trailing ``slot=`` field (farside.py's _TREE_SLOT). A line
+while the head stands still). A line
 whose stream or worktree reading does not read (``? events``, ``?s quiet``, ``head=?``, ``dirty=?``,
 a cwd that is no repository), or with no readable turn count, is not judged and moves no clock. Its
 MARK is the session, the turn count, the event count, the head, the dirty count and the branch; the
@@ -259,23 +259,22 @@ movement (an explained wait begun and ended, a wall clock run back) may tell the
 once more -- one duplicate line, never a silence.
 
 EXPLAINED WAITS hold the clock off, as a native run in flight does, and neither they nor a wall
-clock that ran back re-arm a stall already told:
-  - ``slot=held`` or ``slot=waiting``: the worker's own process tree, unambiguously by the kernel's
-    word, holds a slot of its box or waits for one or out a measurement window (farside.py's
-    _TREE_SLOT; an ownership it cannot pin to the tree reads ``?``, which tells);
-  - in one bounded ``execution list --active --compact`` a round (``listing`` with ``REGISTRY_WAIT``,
-    its timeout an unread registry), a record naming exactly this wave and this worker that a
-    window holds ``suspended``, or one whose listing projects a ``deadline_left`` above 0 (an open
-    request with a deadline; at 0 it explains nothing more). It is read for a worker otherwise
-    due, and on every read after an explained wait, so a registry wait is read each poll while it
-    lasts. A standing reservation, which a worker holds its whole life, explains nothing.
-The first read after an explained wait that finds none starts the interval afresh, a driver
-restarted across the wait included. A registry that does not answer suppresses nothing: the line
-says the window and deadline exemptions went unchecked, as ``slot=?`` says the tree went unread.
-Not read: the transcript, CPU use, a leg's far side, run directories. The dirty count counts paths,
-not bytes: a call rewriting one already-dirty file reads as still. A leg on another box is not
-exempt, with or without a ``--deadline``: a worker quiet past the bound in one is told, which costs
-one line, where an exemption that outlived its bound would hide the stall this exists for.
+clock that ran back re-arm a stall already told. They are the registry's alone: in one bounded
+``execution list --active --compact`` a round (``listing`` with ``REGISTRY_WAIT``, its timeout an
+unread registry), a record naming exactly this wave and this worker that a window holds
+``suspended``, or one whose listing projects a ``deadline_left`` above 0 (an open request with a
+deadline; at 0 it explains nothing more). It is read for a worker otherwise due, and on every read
+after an explained wait, so a registry wait is read each poll while it lasts. A standing
+reservation, which a worker holds its whole life, explains nothing. The first read after an
+explained wait that finds none starts the interval afresh, a driver restarted across the wait
+included. A registry that does not answer suppresses nothing: the line says the window and deadline
+exemptions went unchecked. Not read: the transcript, CPU use, the box's slots, a leg's far side,
+run directories. The dirty count counts paths, not bytes: a call rewriting one already-dirty file
+reads as still. THE BOUNDARY, failing toward the line: a worker quiet past the bound inside one
+long call -- a slot wait, a batch, a leg on another box with or without ``--deadline`` -- is told.
+That costs one attention line, and is rare at the default (briefs keep a batch under about 20
+minutes and bound every slot wait), where an exemption that outlived its bound, or credited the
+worker with another's slot, would hide the stall this exists for.
 
 THE QUEUE, ``<wave dir>/queue.json``, is the launches the coordinator decided and left to the driver:
 
@@ -526,11 +525,9 @@ STATUS = re.compile(r"(\S+) \S+/\S+ .*?\bsession=(\S*) .*\bresumes=([0-9]*)(?: r
 # A stream worker's turn state, listed background tasks and messages not yet echoed (farside.STATUS).
 CHANNEL = re.compile(r"\| turn=(\S+) background_tasks=(\S+) unread=([0-9]+) \|")
 SERVED = ("codex", "claude", "gemini")
-# A STALL (the header): the status line's stream, worktree and slot fields (farside.STATUS).
+# A STALL (the header): the status line's stream and worktree fields (farside.STATUS).
 STREAM = re.compile(r" stream: ([0-9]+) events, ([0-9]+)s quiet, last=(\S*)")
 WORKTREE = re.compile(r" \| head=([0-9a-f]{4,}) [^|]*?\bdirty=([0-9]+) branch=(\S*) \|")
-SLOT_FIELD = re.compile(r" slot=(\S+)$")
-SLOT_WAITS = ("held", "waiting")  # the slot field's words that exempt (farside._TREE_SLOT)
 REGISTRY_WAIT = 60.0  # A STALL's registry read: an anchor that answers ssh and hangs is unread past this
 ASK = re.compile(r"(REVIEW|CONFIRM)_REQUEST #?([1-9][0-9]*) ([0-9a-f]{40})")
 RESULT = re.compile(r"EXECUTION_RESULT (\{.*\})")
@@ -1125,8 +1122,6 @@ class Driver:
         stream, tree = STREAM.search(line), WORKTREE.search(line)
         if stream is None or tree is None:
             return  # not judged: an unreadable quiet time or worktree, and the clock kept
-        slot = SLOT_FIELD.search(line)
-        held = slot.group(1) if slot else "?"
         key, at, bound = stall_key(worker), now(), self.wave.cli_stall
         mark: dict[str, Any] = {"session": session, "count": turn, "events": int(stream.group(1)),
                                 "head": tree.group(1), "dirty": int(tree.group(2)), "branch": tree.group(3)}
@@ -1145,9 +1140,6 @@ class Driver:
         def waits(owned: list[dict[str, Any]] | None) -> bool:
             return owned is not None and any(record_waits(r) for r in owned)
 
-        if held in SLOT_WAITS:
-            step(True)
-            return
         if prev is not None and prev["flight"]:
             # The read after an explained wait: the registry is read again (a window or a deadline
             # that still holds keeps the clock off), and the first clear read starts the interval.
@@ -1168,15 +1160,14 @@ class Driver:
         if not self.told_stall(worker, identity):
             # STALL ONCE: the record carries the stall's identity, so a driver stopped between this
             # line and the saved clock finds it on its restart and does not tell it again.
-            slot_said = ("no slot held or awaited in its process tree" if held == "none"
-                         else f"its process tree did not read (slot={held}), so a slot it holds is unchecked")
             registry_said = ("no open execution request of its with a deadline left and no window suspending it"
                              if owned is not None else "the registry did not answer, so a window or a request's deadline is unchecked")
             self.tell(replace(worker, session=session), turn,
                       f"RUNNING and stalled on {worker.box}: stream quiet {quiet // 60}m (last={stream.group(3)}), head"
                       f" {tree.group(1)} with {tree.group(2)} dirty path(s) and its events unchanged across this driver's"
-                      f" reads for {int(at - since) // 60}m; {slot_said}; {registry_said}: read `fleet-worker.sh status"
-                      f" {shlex.quote(worker.box)} {shlex.quote(worker.name)}` and its process tree (said once per stall)",
+                      f" reads for {int(at - since) // 60}m; {registry_said}: read `fleet-worker.sh status"
+                      f" {shlex.quote(worker.box)} {shlex.quote(worker.name)}` and its process tree; a long batch or"
+                      " slot wait in one call is told too (said once per stall)",
                       stall=identity)
         entry["woke"] = True
         save_quiet(self.stall_path, self.stalls)
