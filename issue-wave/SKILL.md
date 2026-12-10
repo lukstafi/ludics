@@ -951,14 +951,14 @@ merge call already under way when its wait was stopped can still land.
 ### Merge gates under a saturated runner queue
 
 GitHub's macOS runners serialize; a 20-PR
-day queues master runs about two hours deep. `merge --wait` refuses without a verdict (see
-ship-pr). A no-verdict window the user grants (a CI outage) is yours alone: a worker rightly
-refuses relayed consent (ludics#559). Have each worker whose PR waits only on its build stop its
-merge wait and hand back, merge that PR yourself, re-check the master run it produces, resume the
-worker with the outcome, and stop when the window ends. The coordinator reads the worker's `watch`
-and `merge --wait` reports, plus one plain `checks` at most, and never arms an observer of its
-own: a second one is refused, and one per PR keeps the wave inside the API quota (ship-pr's
-*polling budget*).
+day queues master runs about two hours deep. `merge --wait` refuses without a verdict. A
+no-verdict window the user grants (a CI outage) is yours alone, as workers refuse relayed consent
+(ludics#559). For each PR the grant covers that waits only on its build, have its worker stop its
+merge wait and hand back, run `merge --allow-no-verdict` under `timeout` set to the window's
+remainder (none left: skip it), read the PR's state, resume the worker with it, and re-check each
+merge's master run. The coordinator reads the worker's `watch` and `merge --wait` reports, plus
+one plain `checks` at most, and never arms its own observer: one per PR keeps the wave inside the
+API quota (ship-pr's *polling budget*).
 
 ### Re-check for a rival PR before each queued launch
 
@@ -978,7 +978,7 @@ record it as a close-out gate, don't duplicate it.
 
 When a gated item depends on a sibling PR that is approved but waiting
 on CI, launch it off the sibling's branch (`--base origin/claude/<sibling>`), have it
-implement there, and open its PR only after the sibling merges and it has rebased - so the
+implement there, and open its PR once the sibling merges and it has rebased - so the
 work overlaps the CI wait.
 
 ### GPU execution runs where the GPU is
