@@ -1899,7 +1899,7 @@ class WorktreeWait(unittest.TestCase):
         # file, and so the lock) for seconds after the helper exits: a lock taken late must be
         # released by the helper itself.
         # Synchronized on the contended write itself (finding 8 on #1720): the pipe is filled, a little
-        # of it read back, and the helper's waiting line is longer than any pipe holds, so its write
+        # of it (two pages) read back, and the helper's waiting line is longer than any pipe holds, so its write
         # (only ever made once the lock was found held) fills that room and stalls; the room filling
         # is the signal to release the holder.
         import termios
@@ -1912,7 +1912,9 @@ class WorktreeWait(unittest.TestCase):
         except BlockingIOError:
             pass
         os.set_blocking(write_end, True)
-        os.read(read_end, 1024)
+        freed = 0
+        while freed < 8192:  # whole pages: Linux frees a pipe's room a page at a time
+            freed += len(os.read(read_end, 8192 - freed))
 
         def queued() -> int:
             return struct.unpack("i", fcntl.ioctl(read_end, termios.FIONREAD, b"\0\0\0\0"))[0]
