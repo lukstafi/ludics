@@ -89,6 +89,7 @@ SECTIONS=(
   "execution windows-witness"
   "execution conclude --standing-handback"
   "execution leg"
+  "execution leg (yield)"
   "prs (the supervision read)"
   "sibling-scan (a new scan on the open sibling heads)"
   "refresh (execution-only boxes)"
@@ -5567,8 +5568,12 @@ jq -n --arg sha "$(git -C "$cwt" rev-parse HEAD)" --arg wt "$cwt" '{request_id:"
 "${FWC[@]}" execution conclude "$TMP/c-plain-done.json" >/dev/null || ko "could not conclude c-plain (cleanup)"
 }
 
-section "execution leg" && {
-need_lease
+# The `execution leg` sections' fixtures (any section runs on its own, so each calls this; the
+# second call in one run only names the mark file again, the fixtures already made).
+leg_fixtures() {
+export LEG_MARK="$TMP/leg-ran"
+[ -z "${LEG_FIXTURES:-}" ] || return 0
+LEG_FIXTURES=1
 # ludics-lite#558: one reserved run of a project's runner on a box, at an exact commit, in a worktree
 # the leg makes or moves there; the fake remote is a bare repository, the box this one (and, once,
 # "other" through the ssh shim). The project's runner prints what it was given and under what, and
@@ -5619,6 +5624,19 @@ lreq() { # <id> [host] [kind] [revision] -> run it, print the payload path
 leg() { "${FWL[@]}" execution leg "$@"; }
 marks() { grep -c '' "$LEG_MARK"; }
 last_line() { tail -n 1 <<<"$out"; }
+legwin() { # <id> -> open a measurement window on testbox under that id
+  jq -n --arg id "$1" '{request_id:$id, wave:"w", worker:$id, transport:"subagent", issue:"o/r#666", purpose:"leg window fixture",
+    agent_host:"testbox", execution_host:"testbox", repository:"o/r", requested_revision:"origin/main", kind:"measurement"}' > "$TMP/$1.json"
+  setup_step "could not open window $1 (setup)" "${FWL[@]}" execution window --no-gap testbox "$TMP/$1.json"
+}
+leg_said() { # <pattern>: wait up to 40 s for the waiting leg's output to show it
+  local i; for i in $(seq 200); do grep -q "$1" "$TMP/leg-ww.out" 2>/dev/null && return 0; sleep 0.2; done; return 1
+}
+}
+
+section "execution leg" && {
+need_lease
+leg_fixtures
 lreq leg-a
 expect "a leg needs --rev" 2 "execution leg: --rev required" -- leg --request leg-a --checkout "$lco" --worktree "$lwt" -- tools/check.sh
 expect "a leg needs a runner command" 2 "execution leg --request <id>" -- leg --request leg-a --rev main --checkout "$lco" --worktree "$lwt"
@@ -6567,11 +6585,6 @@ fixture_done leg-hc
 # THE WINDOW WAIT (ludics-lite#666): a standing record a measurement window suspended is refused
 # at once without --wait-window; with it the leg waits in the slot's own wait, on this side, for
 # its record's box, under the one bound, and runs once nothing holds the box.
-legwin() { # <id> -> open a measurement window on testbox under that id
-  jq -n --arg id "$1" '{request_id:$id, wave:"w", worker:$id, transport:"subagent", issue:"o/r#666", purpose:"leg window fixture",
-    agent_host:"testbox", execution_host:"testbox", repository:"o/r", requested_revision:"origin/main", kind:"measurement"}' > "$TMP/$1.json"
-  setup_step "could not open window $1 (setup)" "${FWL[@]}" execution window --no-gap testbox "$TMP/$1.json"
-}
 jq -n --arg wt "$lwt" '{request_id:"leg-s", wave:"w", worker:"leg-s", transport:"subagent", issue:"o/r#666", purpose:"leg fixture", agent_host:"testbox",
   execution_host:"testbox", repository:"o/r", requested_revision:"origin/main", kind:"correctness", standing:true, checkout:$wt}' > "$TMP/leg-s.json"
 setup_step "could not take the standing reservation leg-s (setup)" "${FWL[@]}" execution run "$TMP/leg-s.json"
@@ -6592,9 +6605,6 @@ grep -q "^EXECUTION LEG testbox: measurement window leg-w1 holds testbox (coordi
 # the second window, never the gap (a leg admitted in a gap would be any batch's case: the slot on
 # the box and the window's drain see to it). The windows open with --no-gap: the gap a window waits
 # out by default (ludics-lite#667) would let the leg through, which is the slot section's case.
-leg_said() { # <pattern>: wait up to 40 s for the waiting leg's output to show it
-  local i; for i in $(seq 200); do grep -q "$1" "$TMP/leg-ww.out" 2>/dev/null && return 0; sleep 0.2; done; return 1
-}
 # The bounded legs above, refused, released their heartbeats; this leg's is the one read below.
 env FLEET_SLOT_WINDOW_POLL=5 "${FWL[@]}" execution leg --request leg-s --rev claude/topic --checkout "$lco" --worktree "$lwt" \
   --wait-window=120 -- tools/check.sh > "$TMP/leg-ww.out" 2>&1 &
@@ -6625,166 +6635,6 @@ else
   ko "the leg never said it waits for the window: $(cat "$TMP/leg-ww.out")"; kill "$lww" 2>/dev/null; wait "$lww" 2>/dev/null; fixture_done leg-w1
 fi
 fixture_done leg-s
-# THE YIELD (ludics#1662): a window that opens while a leg waits for its worktree is met by its gate
-# on the box; the leg gives the worktree and its slot back and waits here, so the measurement can
-# take that same worktree (the confirm checkpoint's finding 2 on #1672), then runs once it concludes.
-ywt="$TMP/leg wts/y 1"
-jq -n --arg wt "$ywt" '{request_id:"leg-y", wave:"w", worker:"leg-y", transport:"subagent", issue:"o/r#1662", purpose:"leg fixture", agent_host:"testbox",
-  execution_host:"testbox", repository:"o/r", requested_revision:"origin/main", kind:"correctness", standing:true, checkout:$wt}' > "$TMP/leg-y.json"
-setup_step "could not take the standing reservation leg-y (setup)" "${FWL[@]}" execution run "$TMP/leg-y.json"
-# The leg ahead is the same standing record's: a window opens only beside standing records.
-rm -f "$TMP/leg-started" "$TMP/leg-go"
-leg --request leg-y --rev "$la" --checkout "$lco" --worktree "$ywt" -- \
-  sh -c 'touch "$1"; while [ ! -e "$2" ]; do sleep 0.2; done' x "$TMP/leg-started" "$TMP/leg-go" > "$TMP/leg-first.out" 2>&1 &
-first=$!
-for _ in $(seq 100); do [ -e "$TMP/leg-started" ] && break; sleep 0.2; done
-n=$(marks)
-env FLEET_SLOT_WINDOW_POLL=1 "${FWL[@]}" execution leg --request leg-y --rev "$lb" --checkout "$lco" --worktree "$ywt" \
-  --wait-window=120 -- tools/check.sh > "$TMP/leg-ww.out" 2>&1 &
-lww=$!
-if leg_said "another leg is using it (lock .*); waiting up to 3600s for it$"; then
-  legwin leg-wy
-  touch "$TMP/leg-go"; wait "$first" || ko "the first leg failed: $(cat "$TMP/leg-first.out")"
-  if leg_said "this leg yields the worktree and its slot, and waits for that (--wait-window)$"; then
-    ok "a leg whose box a window took while it waited for its worktree yields at its gate"
-    leg_said "^EXECUTION LEG testbox: waiting up to [0-9]*s (--wait-window) for it to conclude" &&
-      ok "...and waits for the window here" || ko "the yielded leg did not wait here: $(cat "$TMP/leg-ww.out")"
-    expect "...while the window's measurement takes that same worktree, at once" 0 "^runner hold: testbox leg-wy$" -- \
-      "${FWL[@]}" execution hold --request leg-wy --worktree "$ywt" --rev "$la" --checkout "$lco" -- tools/check.sh
-    kill -0 "$lww" 2>/dev/null && [ "$(marks)" = $((n + 1)) ] && ok "...the leg still waiting, its runner not run" ||
-      ko "the yielded leg ran or ended during the window: $(cat "$TMP/leg-ww.out")"
-    fixture_done leg-wy
-    wait "$lww"; lwwrc=$?
-    [ "$lwwrc" = 0 ] && [ "$(tail -n 1 "$TMP/leg-ww.out")" = "execution-leg: exit: 0" ] && [ "$(marks)" = $((n + 2)) ] &&
-      [ "$(tail -n 1 "$LEG_MARK")" = "$lb" ] && [ "$(grep -c 'observed_sha=' "$TMP/leg-ww.out")" = 1 ] &&
-      ok "...and once it concludes the leg runs again, once, at its commit, naming one observed_sha" ||
-      ko "the yielded leg: rc=$lwwrc runs $(marks) (from $n) -- $(cat "$TMP/leg-ww.out")"
-    for wi in $(seq 40); do grep -l '"command": *"tools/check.sh"' "$ISSUE_WAVE_STATE"/waiters/*.json >/dev/null 2>&1 || break; sleep 0.25; done
-    grep -l '"command": *"tools/check.sh"' "$ISSUE_WAVE_STATE"/waiters/*.json >/dev/null 2>&1 &&
-      ko "the yielded leg's heartbeat is still on the anchor: $(cat "$ISSUE_WAVE_STATE"/waiters/*.json)" || ok "...its heartbeats all released"
-  else
-    ko "the leg never yielded: $(cat "$TMP/leg-ww.out")"; kill "$lww" 2>/dev/null; wait "$lww" 2>/dev/null; fixture_done leg-wy
-  fi
-else
-  ko "the leg never waited for its worktree: $(cat "$TMP/leg-ww.out")"; kill "$lww" 2>/dev/null; touch "$TMP/leg-go"; wait "$first" "$lww" 2>/dev/null
-fi
-fixture_done leg-y
-# Without --wait-window the same leg is refused by its gate, naming the window, the runner not run.
-jq '.request_id = "leg-y2" | .worker = "leg-y2"' "$TMP/leg-y.json" > "$TMP/leg-y2.json"
-setup_step "could not take the standing reservation leg-y2 (setup)" "${FWL[@]}" execution run "$TMP/leg-y2.json"
-rm -f "$TMP/leg-started" "$TMP/leg-go"
-leg --request leg-y2 --rev "$la" --checkout "$lco" --worktree "$ywt" -- \
-  sh -c 'touch "$1"; while [ ! -e "$2" ]; do sleep 0.2; done' x "$TMP/leg-started" "$TMP/leg-go" > "$TMP/leg-first.out" 2>&1 &
-first=$!
-for _ in $(seq 100); do [ -e "$TMP/leg-started" ] && break; sleep 0.2; done
-n=$(marks)
-"${FWL[@]}" execution leg --request leg-y2 --rev "$lb" --checkout "$lco" --worktree "$ywt" -- tools/check.sh > "$TMP/leg-ww.out" 2>&1 &
-lww=$!
-if leg_said "another leg is using it (lock .*); waiting up to 3600s for it$"; then
-  legwin leg-wy2
-  touch "$TMP/leg-go"; wait "$first" || ko "the first leg failed: $(cat "$TMP/leg-first.out")"
-  wait "$lww"; lwwrc=$?
-  [ "$lwwrc" = 1 ] && grep -Eq "^EXECUTION LEG REFUSED testbox: leg-y2 cannot run before the runner: (it is suspended by measurement window leg-wy2|measurement leg-wy2 is outstanding on testbox); nothing ran: run the leg once that concludes, or give it --wait-window" "$TMP/leg-ww.out" &&
-    [ "$(marks)" = "$n" ] && ok "...and without --wait-window it is refused at its gate, naming the window, nothing run" ||
-    ko "the held leg without --wait-window: rc=$lwwrc runs $(marks) (from $n) -- $(cat "$TMP/leg-ww.out")"
-else
-  ko "the second leg never waited for its worktree: $(cat "$TMP/leg-ww.out")"; kill "$lww" 2>/dev/null; touch "$TMP/leg-go"; wait "$first" "$lww" 2>/dev/null
-fi
-fixture_done leg-wy2; fixture_done leg-y2
-# A window that opens between the slot plan's wrapper and the main one (the at-open checkpoint's
-# finding 1 on #1720): the plan's answer is never taken for the record's kind, so the main slot's
-# refusal is judged held, and the leg yields and runs once the window concludes.
-git -C "$lsrc" checkout -q -b planned-pause planned && cat >> "$lsrc/tools/plan.sh" <<'PLAN' &&
-case $last in */pause) touch "$last/plan-ran"; while [ ! -e "$last/plan-go" ]; do sleep 0.2; done; printf 'cpu\n' ;; esac
-PLAN
-  git -C "$lsrc" commit -qam "plan pauses" && git -C "$lsrc" push -q "$lremote" planned-pause && git -C "$lsrc" checkout -q main ||
-  ko "could not build the pausing slot-plan fixture (setup)"
-jq '.request_id = "leg-y3" | .worker = "leg-y3"' "$TMP/leg-y.json" > "$TMP/leg-y3.json"
-setup_step "could not take the standing reservation leg-y3 (setup)" "${FWL[@]}" execution run "$TMP/leg-y3.json"
-mkdir -p "$TMP/pause" && rm -f "$TMP/pause/plan-ran" "$TMP/pause/plan-go"
-n=$(marks)
-env FLEET_SLOT_WINDOW_POLL=1 "${FWL[@]}" execution leg --request leg-y3 --rev planned-pause --checkout "$lco" --worktree "$ywt" \
-  --wait-window=120 -- env LEG_BACKEND=cc tools/check.sh "$TMP/pause" > "$TMP/leg-ww.out" 2>&1 &
-lww=$!
-for _ in $(seq 150); do [ -e "$TMP/pause/plan-ran" ] && break; sleep 0.2; done
-legwin leg-wy3
-touch "$TMP/pause/plan-go"
-if leg_said "this leg yields the worktree and its slot, and waits for that (--wait-window)$"; then
-  ok "a window opened between the slot plan and the main slot yields the leg, its plan's answer not its kind"
-  fixture_done leg-wy3
-  wait "$lww"; lwwrc=$?
-  [ "$lwwrc" = 0 ] && [ "$(marks)" = $((n + 1)) ] && ok "...and the leg runs once the window concludes" ||
-    ko "the leg after the plan's window: rc=$lwwrc runs $(marks) (from $n) -- $(cat "$TMP/leg-ww.out")"
-else
-  ko "the leg did not yield after its plan: $(cat "$TMP/leg-ww.out")"; kill "$lww" 2>/dev/null; wait "$lww" 2>/dev/null; fixture_done leg-wy3
-fi
-fixture_done leg-y3
-# A measurement hold whose drain is done, its command a hold of the same measurement in the worktree a
-# standing leg queued for a slot holds (finding 2 on #1720): the queued leg's slot refuses it behind its
-# own worker's measurement (--own-checkout), the leg yields the worktree, the inner hold runs in it,
-# and the leg runs once the measurement concludes.
-jq '.request_id = "leg-y4" | .worker = "leg-y4"' "$TMP/leg-y.json" > "$TMP/leg-y4.json"
-setup_step "could not take the standing reservation leg-y4 (setup)" "${FWL[@]}" execution run "$TMP/leg-y4.json"
-rm -f "$TMP"/leg-full-*
-fill=()
-for i in 1 2 3 4; do
-  "${FWL[@]}" execution slot --cpu --wait 60 -- sh -c 'touch "$1"; while [ ! -e "$2" ]; do sleep 0.2; done' x "$TMP/leg-full-$i" "$TMP/leg-full-go" >/dev/null 2>&1 &
-  fill+=($!)
-done
-for _ in $(seq 100); do [ "$(ls "$TMP"/leg-full-[1-4] 2>/dev/null | grep -c '')" = 4 ] && break; sleep 0.2; done
-n=$(marks)
-env FLEET_SLOT_WINDOW_POLL=1 "${FWL[@]}" execution leg --request leg-y4 --rev "$lb" --checkout "$lco" --worktree "$ywt" \
-  --wait-window=300 -- tools/check.sh > "$TMP/leg-ww.out" 2>&1 &
-lww=$!
-leg_said "waiting up to 3600s for an execution slot" || ko "the standing leg did not queue for a slot (setup): $(cat "$TMP/leg-ww.out")"
-jq -n '{request_id:"leg-wy4", wave:"w", worker:"leg-y4", transport:"subagent", issue:"o/r#1720", purpose:"its own measurement",
-  agent_host:"testbox", execution_host:"testbox", repository:"o/r", requested_revision:"origin/main", kind:"measurement"}' > "$TMP/leg-wy4.json"
-setup_step "could not open window leg-wy4 (setup)" "${FWL[@]}" execution window --no-gap testbox "$TMP/leg-wy4.json"
-"${FWL[@]}" execution hold --request leg-wy4 -- \
-  "${FWL[@]}" execution hold --request leg-wy4 --worktree "$ywt" --rev "$la" --checkout "$lco" -- tools/check.sh > "$TMP/leg-wy4.out" 2>&1 &
-lhold=$!
-touch "$TMP/leg-full-go"; wait "${fill[@]}"
-for _ in $(seq 300); do kill -0 "$lhold" 2>/dev/null || break; sleep 0.2; done
-if ! kill -0 "$lhold" 2>/dev/null; then
-  wait "$lhold"; lholdrc=$?
-  [ "$lholdrc" = 0 ] && grep -q "^runner hold: testbox leg-wy4$" "$TMP/leg-wy4.out" && [ "$(marks)" = $((n + 1)) ] &&
-    grep -q "this leg yields the worktree and its slot" "$TMP/leg-ww.out" && kill -0 "$lww" 2>/dev/null &&
-    ok "...and a drained hold's own measurement in that worktree runs while the queued leg yields it" ||
-    ko "the nested hold: rc=$lholdrc runs $(marks) (from $n) -- $(cat "$TMP/leg-wy4.out") -- leg: $(cat "$TMP/leg-ww.out")"
-else
-  ko "the nested hold never ended (the queued leg kept the worktree): $(cat "$TMP/leg-wy4.out") -- leg: $(cat "$TMP/leg-ww.out")"
-  kill "$lhold" 2>/dev/null; wait "$lhold" 2>/dev/null
-fi
-fixture_done leg-wy4
-wait "$lww"; lwwrc=$?
-[ "$lwwrc" = 0 ] && [ "$(tail -n 1 "$LEG_MARK")" = "$lb" ] && ok "...and the leg runs once its measurement concludes" ||
-  ko "the leg after its own measurement: rc=$lwwrc -- $(cat "$TMP/leg-ww.out")"
-fixture_done leg-y4
-# THE GATE after the slot's own wait (ludics#1620): a record rebound while its leg queues for a slot is
-# refused there, nothing run, rather than running the commit the registry no longer holds it to.
-lreq leg-rb testbox correctness "$la"
-rm -f "$TMP"/leg-full-*
-fill=()
-for i in 1 2 3 4; do
-  "${FWL[@]}" execution slot --cpu --wait 60 -- sh -c 'touch "$1"; while [ ! -e "$2" ]; do sleep 0.2; done' x "$TMP/leg-full-$i" "$TMP/leg-full-go" >/dev/null 2>&1 &
-  fill+=($!)
-done
-for _ in $(seq 100); do [ "$(ls "$TMP"/leg-full-[1-4] 2>/dev/null | grep -c '')" = 4 ] && break; sleep 0.2; done
-n=$(marks)
-leg --request leg-rb --rev "$la" --checkout "$lco" --worktree "$lwt" -- tools/check.sh > "$TMP/leg-rb.out" 2>&1 &
-lrb=$!
-for _ in $(seq 150); do grep -q "waiting up to 3600s for an execution slot" "$TMP/leg-rb.out" 2>/dev/null && break; sleep 0.2; done
-grep -q "waiting up to 3600s for an execution slot" "$TMP/leg-rb.out" && ok "a leg queues for a slot on a full box (setup)" ||
-  ko "the leg did not queue for a slot: $(cat "$TMP/leg-rb.out")"
-jq -n --arg sha "$lb" '{request_id:"leg-rb", evidence:"rebased; the worker reported its new head", rebound_revision:$sha}' > "$TMP/leg-rb-rebind.json"
-setup_step "could not rebind leg-rb (setup)" "${FWL[@]}" execution rebind "$TMP/leg-rb-rebind.json"
-touch "$TMP/leg-full-go"; wait "${fill[@]}"
-wait "$lrb"; lrbrc=$?
-[ "$lrbrc" = 1 ] && grep -q "^EXECUTION LEG REFUSED testbox: leg-rb changed before the runner: it was rebound to $lb, not $la: run the leg with --rev $lb; nothing ran$" "$TMP/leg-rb.out" &&
-  [ "$(marks)" = "$n" ] && ! grep -q "execution-leg: exit:" "$TMP/leg-rb.out" &&
-  ok "...and a rebind while it queued refuses it at its gate, after the slot's wait, nothing run" ||
-  ko "the rebound leg: rc=$lrbrc runs $(marks) (from $n) -- $(cat "$TMP/leg-rb.out")"
-fixture_done leg-rb
 # ludics-lite#796: under a halt, the triage owner holds one record on each box its triage names, and
 # its legs run on each; nobody else gets a record to run a leg under.
 trq() { # <id> <host> <worker> <boxes JSON> [triage reason] -> a payload path
@@ -6932,6 +6782,180 @@ expect "a placement with a blank reaches the box as one path" 3 "^FARSIDE KEPT '
 expect "the old farside key is refused, naming the placements" 1 "far-side worktrees are the row's placements now (ludics#1558)" -- \
   "$FW" board set fcw t4 "farside=testbox:$TMP/fcwts/n"
 expect "a wave with no board is refused" 1 "no board" -- "${FWC[@]}" no-such-wave
+unset LEG_MARK
+}
+
+section "execution leg (yield)" && {
+# ludics#1662: a leg whose box a measurement holds once its waits are over yields its worktree and
+# slot, waits on the caller's side, and runs again; split from `execution leg` to keep each under
+# the section watchdog.
+need_lease
+leg_fixtures
+# THE YIELD (ludics#1662): a window that opens while a leg waits for its worktree is met by its gate
+# on the box; the leg gives the worktree and its slot back and waits here, so the measurement can
+# take that same worktree (the confirm checkpoint's finding 2 on #1672), then runs once it concludes.
+ywt="$TMP/leg wts/y 1"
+jq -n --arg wt "$ywt" '{request_id:"leg-y", wave:"w", worker:"leg-y", transport:"subagent", issue:"o/r#1662", purpose:"leg fixture", agent_host:"testbox",
+  execution_host:"testbox", repository:"o/r", requested_revision:"origin/main", kind:"correctness", standing:true, checkout:$wt}' > "$TMP/leg-y.json"
+setup_step "could not take the standing reservation leg-y (setup)" "${FWL[@]}" execution run "$TMP/leg-y.json"
+# The leg ahead is the same standing record's: a window opens only beside standing records.
+rm -f "$TMP/leg-started" "$TMP/leg-go"
+leg --request leg-y --rev "$la" --checkout "$lco" --worktree "$ywt" -- \
+  sh -c 'touch "$1"; while [ ! -e "$2" ]; do sleep 0.2; done' x "$TMP/leg-started" "$TMP/leg-go" > "$TMP/leg-first.out" 2>&1 &
+first=$!
+for _ in $(seq 100); do [ -e "$TMP/leg-started" ] && break; sleep 0.2; done
+n=$(marks)
+env FLEET_SLOT_WINDOW_POLL=1 "${FWL[@]}" execution leg --request leg-y --rev "$lb" --checkout "$lco" --worktree "$ywt" \
+  --wait-window=120 -- tools/check.sh > "$TMP/leg-ww.out" 2>&1 &
+lww=$!
+if leg_said "another leg is using it (lock .*); waiting up to 3600s for it$"; then
+  legwin leg-wy
+  touch "$TMP/leg-go"; wait "$first" || ko "the first leg failed: $(cat "$TMP/leg-first.out")"
+  if leg_said "this leg yields the worktree and its slot, and waits for that (--wait-window)$"; then
+    ok "a leg whose box a window took while it waited for its worktree yields at its gate"
+    leg_said "^EXECUTION LEG testbox: waiting up to [0-9]*s (--wait-window) for it to conclude" &&
+      ok "...and waits for the window here" || ko "the yielded leg did not wait here: $(cat "$TMP/leg-ww.out")"
+    expect "...while the window's measurement takes that same worktree, at once" 0 "^runner hold: testbox leg-wy$" -- \
+      "${FWL[@]}" execution hold --request leg-wy --worktree "$ywt" --rev "$la" --checkout "$lco" -- tools/check.sh
+    kill -0 "$lww" 2>/dev/null && [ "$(marks)" = $((n + 1)) ] && ok "...the leg still waiting, its runner not run" ||
+      ko "the yielded leg ran or ended during the window: $(cat "$TMP/leg-ww.out")"
+    fixture_done leg-wy
+    wait "$lww"; lwwrc=$?
+    [ "$lwwrc" = 0 ] && [ "$(tail -n 1 "$TMP/leg-ww.out")" = "execution-leg: exit: 0" ] && [ "$(marks)" = $((n + 2)) ] &&
+      [ "$(tail -n 1 "$LEG_MARK")" = "$lb" ] && [ "$(grep -c 'observed_sha=' "$TMP/leg-ww.out")" = 1 ] &&
+      ok "...and once it concludes the leg runs again, once, at its commit, naming one observed_sha" ||
+      ko "the yielded leg: rc=$lwwrc runs $(marks) (from $n) -- $(cat "$TMP/leg-ww.out")"
+    for wi in $(seq 40); do grep -l '"command": *"tools/check.sh"' "$ISSUE_WAVE_STATE"/waiters/*.json >/dev/null 2>&1 || break; sleep 0.25; done
+    grep -l '"command": *"tools/check.sh"' "$ISSUE_WAVE_STATE"/waiters/*.json >/dev/null 2>&1 &&
+      ko "the yielded leg's heartbeat is still on the anchor: $(cat "$ISSUE_WAVE_STATE"/waiters/*.json)" || ok "...its heartbeats all released"
+  else
+    ko "the leg never yielded: $(cat "$TMP/leg-ww.out")"; kill "$lww" 2>/dev/null; wait "$lww" 2>/dev/null; fixture_done leg-wy
+  fi
+else
+  ko "the leg never waited for its worktree: $(cat "$TMP/leg-ww.out")"; kill "$lww" 2>/dev/null; touch "$TMP/leg-go"; wait "$first" "$lww" 2>/dev/null
+fi
+fixture_done leg-y
+# Without --wait-window the same leg is refused by its gate, naming the window, the runner not run.
+jq '.request_id = "leg-y2" | .worker = "leg-y2"' "$TMP/leg-y.json" > "$TMP/leg-y2.json"
+setup_step "could not take the standing reservation leg-y2 (setup)" "${FWL[@]}" execution run "$TMP/leg-y2.json"
+rm -f "$TMP/leg-started" "$TMP/leg-go"
+leg --request leg-y2 --rev "$la" --checkout "$lco" --worktree "$ywt" -- \
+  sh -c 'touch "$1"; while [ ! -e "$2" ]; do sleep 0.2; done' x "$TMP/leg-started" "$TMP/leg-go" > "$TMP/leg-first.out" 2>&1 &
+first=$!
+for _ in $(seq 100); do [ -e "$TMP/leg-started" ] && break; sleep 0.2; done
+n=$(marks)
+"${FWL[@]}" execution leg --request leg-y2 --rev "$lb" --checkout "$lco" --worktree "$ywt" -- tools/check.sh > "$TMP/leg-ww.out" 2>&1 &
+lww=$!
+if leg_said "another leg is using it (lock .*); waiting up to 3600s for it$"; then
+  legwin leg-wy2
+  touch "$TMP/leg-go"; wait "$first" || ko "the first leg failed: $(cat "$TMP/leg-first.out")"
+  wait "$lww"; lwwrc=$?
+  [ "$lwwrc" = 1 ] && grep -Eq "^EXECUTION LEG REFUSED testbox: leg-y2 cannot run before the runner: (it is suspended by measurement window leg-wy2|measurement leg-wy2 is outstanding on testbox); nothing ran: run the leg once that concludes, or give it --wait-window" "$TMP/leg-ww.out" &&
+    [ "$(marks)" = "$n" ] && ok "...and without --wait-window it is refused at its gate, naming the window, nothing run" ||
+    ko "the held leg without --wait-window: rc=$lwwrc runs $(marks) (from $n) -- $(cat "$TMP/leg-ww.out")"
+else
+  ko "the second leg never waited for its worktree: $(cat "$TMP/leg-ww.out")"; kill "$lww" 2>/dev/null; touch "$TMP/leg-go"; wait "$first" "$lww" 2>/dev/null
+fi
+fixture_done leg-wy2; fixture_done leg-y2
+# A window that opens between the slot plan's wrapper and the main one (the at-open checkpoint's
+# finding 1 on #1720): the plan's answer is never taken for the record's kind, so the main slot's
+# refusal is judged held, and the leg yields and runs once the window concludes.
+git -C "$lsrc" checkout -q -b planned-pause main && mkdir -p "$lsrc/.github" && printf 'slot-plan tools/plan.sh\n' > "$lsrc/.github/fleet-leg" &&
+  cat > "$lsrc/tools/plan.sh" <<'PLAN' &&
+#!/usr/bin/env bash
+for a in "$@"; do last=$a; done
+case $last in */pause) touch "$last/plan-ran"; while [ ! -e "$last/plan-go" ]; do sleep 0.2; done ;; esac
+printf 'cpu\n'
+PLAN
+  chmod +x "$lsrc/tools/plan.sh" && git -C "$lsrc" add -A && git -C "$lsrc" commit -qm "plan pauses" &&
+  git -C "$lsrc" push -q "$lremote" planned-pause && git -C "$lsrc" checkout -q main ||
+  ko "could not build the pausing slot-plan fixture (setup)"
+jq '.request_id = "leg-y3" | .worker = "leg-y3"' "$TMP/leg-y.json" > "$TMP/leg-y3.json"
+setup_step "could not take the standing reservation leg-y3 (setup)" "${FWL[@]}" execution run "$TMP/leg-y3.json"
+mkdir -p "$TMP/pause" && rm -f "$TMP/pause/plan-ran" "$TMP/pause/plan-go"
+n=$(marks)
+env FLEET_SLOT_WINDOW_POLL=1 "${FWL[@]}" execution leg --request leg-y3 --rev planned-pause --checkout "$lco" --worktree "$ywt" \
+  --wait-window=120 -- tools/check.sh "$TMP/pause" > "$TMP/leg-ww.out" 2>&1 &
+lww=$!
+for _ in $(seq 150); do [ -e "$TMP/pause/plan-ran" ] && break; sleep 0.2; done
+legwin leg-wy3
+touch "$TMP/pause/plan-go"
+if leg_said "this leg yields the worktree and its slot, and waits for that (--wait-window)$"; then
+  ok "a window opened between the slot plan and the main slot yields the leg, its plan's answer not its kind"
+  fixture_done leg-wy3
+  wait "$lww"; lwwrc=$?
+  [ "$lwwrc" = 0 ] && [ "$(marks)" = $((n + 1)) ] && ok "...and the leg runs once the window concludes" ||
+    ko "the leg after the plan's window: rc=$lwwrc runs $(marks) (from $n) -- $(cat "$TMP/leg-ww.out")"
+else
+  ko "the leg did not yield after its plan: $(cat "$TMP/leg-ww.out")"; kill "$lww" 2>/dev/null; wait "$lww" 2>/dev/null; fixture_done leg-wy3
+fi
+fixture_done leg-y3
+# A measurement hold whose drain is done, its command a hold of the same measurement in the worktree a
+# standing leg queued for a slot holds (finding 2 on #1720): the queued leg's slot refuses it behind its
+# own worker's measurement (--own-checkout), the leg yields the worktree, the inner hold runs in it,
+# and the leg runs once the measurement concludes.
+jq '.request_id = "leg-y4" | .worker = "leg-y4"' "$TMP/leg-y.json" > "$TMP/leg-y4.json"
+setup_step "could not take the standing reservation leg-y4 (setup)" "${FWL[@]}" execution run "$TMP/leg-y4.json"
+rm -f "$TMP"/leg-full-*
+fill=()
+for i in 1 2 3 4; do
+  "${FWL[@]}" execution slot --cpu --wait 60 -- sh -c 'touch "$1"; while [ ! -e "$2" ]; do sleep 0.2; done' x "$TMP/leg-full-$i" "$TMP/leg-full-go" >/dev/null 2>&1 &
+  fill+=($!)
+done
+for _ in $(seq 100); do [ "$(ls "$TMP"/leg-full-[1-4] 2>/dev/null | grep -c '')" = 4 ] && break; sleep 0.2; done
+n=$(marks)
+env FLEET_SLOT_WINDOW_POLL=1 "${FWL[@]}" execution leg --request leg-y4 --rev "$lb" --checkout "$lco" --worktree "$ywt" \
+  --wait-window=300 -- tools/check.sh > "$TMP/leg-ww.out" 2>&1 &
+lww=$!
+leg_said "waiting up to 3600s for an execution slot" || ko "the standing leg did not queue for a slot (setup): $(cat "$TMP/leg-ww.out")"
+jq -n '{request_id:"leg-wy4", wave:"w", worker:"leg-y4", transport:"subagent", issue:"o/r#1720", purpose:"its own measurement",
+  agent_host:"testbox", execution_host:"testbox", repository:"o/r", requested_revision:"origin/main", kind:"measurement"}' > "$TMP/leg-wy4.json"
+setup_step "could not open window leg-wy4 (setup)" "${FWL[@]}" execution window --no-gap testbox "$TMP/leg-wy4.json"
+"${FWL[@]}" execution hold --request leg-wy4 -- \
+  "${FWL[@]}" execution hold --request leg-wy4 --worktree "$ywt" --rev "$la" --checkout "$lco" -- tools/check.sh > "$TMP/leg-wy4.out" 2>&1 &
+lhold=$!
+touch "$TMP/leg-full-go"; wait "${fill[@]}"
+for _ in $(seq 300); do kill -0 "$lhold" 2>/dev/null || break; sleep 0.2; done
+if ! kill -0 "$lhold" 2>/dev/null; then
+  wait "$lhold"; lholdrc=$?
+  [ "$lholdrc" = 0 ] && grep -q "^runner hold: testbox leg-wy4$" "$TMP/leg-wy4.out" && [ "$(marks)" = $((n + 1)) ] &&
+    grep -q "this leg yields the worktree and its slot" "$TMP/leg-ww.out" && kill -0 "$lww" 2>/dev/null &&
+    ok "...and a drained hold's own measurement in that worktree runs while the queued leg yields it" ||
+    ko "the nested hold: rc=$lholdrc runs $(marks) (from $n) -- $(cat "$TMP/leg-wy4.out") -- leg: $(cat "$TMP/leg-ww.out")"
+else
+  ko "the nested hold never ended (the queued leg kept the worktree): $(cat "$TMP/leg-wy4.out") -- leg: $(cat "$TMP/leg-ww.out")"
+  kill "$lhold" 2>/dev/null; wait "$lhold" 2>/dev/null
+fi
+fixture_done leg-wy4
+wait "$lww"; lwwrc=$?
+[ "$lwwrc" = 0 ] && [ "$(tail -n 1 "$LEG_MARK")" = "$lb" ] && ok "...and the leg runs once its measurement concludes" ||
+  ko "the leg after its own measurement: rc=$lwwrc -- $(cat "$TMP/leg-ww.out")"
+fixture_done leg-y4
+# THE GATE after the slot's own wait (ludics#1620): a record rebound while its leg queues for a slot is
+# refused there, nothing run, rather than running the commit the registry no longer holds it to.
+lreq leg-rb testbox correctness "$la"
+rm -f "$TMP"/leg-full-*
+fill=()
+for i in 1 2 3 4; do
+  "${FWL[@]}" execution slot --cpu --wait 60 -- sh -c 'touch "$1"; while [ ! -e "$2" ]; do sleep 0.2; done' x "$TMP/leg-full-$i" "$TMP/leg-full-go" >/dev/null 2>&1 &
+  fill+=($!)
+done
+for _ in $(seq 100); do [ "$(ls "$TMP"/leg-full-[1-4] 2>/dev/null | grep -c '')" = 4 ] && break; sleep 0.2; done
+n=$(marks)
+leg --request leg-rb --rev "$la" --checkout "$lco" --worktree "$lwt" -- tools/check.sh > "$TMP/leg-rb.out" 2>&1 &
+lrb=$!
+for _ in $(seq 150); do grep -q "waiting up to 3600s for an execution slot" "$TMP/leg-rb.out" 2>/dev/null && break; sleep 0.2; done
+grep -q "waiting up to 3600s for an execution slot" "$TMP/leg-rb.out" && ok "a leg queues for a slot on a full box (setup)" ||
+  ko "the leg did not queue for a slot: $(cat "$TMP/leg-rb.out")"
+jq -n --arg sha "$lb" '{request_id:"leg-rb", evidence:"rebased; the worker reported its new head", rebound_revision:$sha}' > "$TMP/leg-rb-rebind.json"
+setup_step "could not rebind leg-rb (setup)" "${FWL[@]}" execution rebind "$TMP/leg-rb-rebind.json"
+touch "$TMP/leg-full-go"; wait "${fill[@]}"
+wait "$lrb"; lrbrc=$?
+[ "$lrbrc" = 1 ] && grep -q "^EXECUTION LEG REFUSED testbox: leg-rb changed before the runner: it was rebound to $lb, not $la: run the leg with --rev $lb; nothing ran$" "$TMP/leg-rb.out" &&
+  [ "$(marks)" = "$n" ] && ! grep -q "execution-leg: exit:" "$TMP/leg-rb.out" &&
+  ok "...and a rebind while it queued refuses it at its gate, after the slot's wait, nothing run" ||
+  ko "the rebound leg: rc=$lrbrc runs $(marks) (from $n) -- $(cat "$TMP/leg-rb.out")"
+fixture_done leg-rb
 unset LEG_MARK
 }
 
