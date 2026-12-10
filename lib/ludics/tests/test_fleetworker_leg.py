@@ -1919,7 +1919,7 @@ class WorktreeWait(unittest.TestCase):
 
         room = queued()
         holder = self.hold(60)
-        shell = self.shell("4", after="sleep 7\n", stderr=write_end, line="w" * (1 << 18))
+        shell = self.shell("4", after="sleep 7\n", stderr=write_end, line="w" * 100_000)  # past a pipe (64 KiB), under one argv word (128 KiB)
         for _ in range(300):
             if queued() > room:
                 break
