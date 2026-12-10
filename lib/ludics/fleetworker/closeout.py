@@ -74,9 +74,10 @@ checkout on its execution host in the read phase, so a checkout gone refuses bef
 (conclude that record by hand, with its evidence, and re-run). It reaches only a record no
 ``--run`` matched and THE UNUSED LEG did not prove unlaunched: a cited run still gives its own
 verdict, and a leg never used is still ``not-launched``. The verdict is the coordinator's word,
-which the flag is, never inferred from a run's absence; so without the flag the refusal stays, and
-names this very close with ``--cancelled`` appended, for the coordinator to run once they have
-decided.
+which the flag is, never inferred from a run's absence; so without the flag the refusal stays: it
+names every such record, asks for a ``--run`` for each one a batch ran under (a finished batch is no
+cancellation), and names this very close with ``--cancelled`` appended, for when no batch ran under
+any of them.
 
 THE RECOVERY BOUNDARY. A re-run after a partial close is the recovery: every step reads what stands
 and does only what is missing, so a close interrupted anywhere -- between two conclusions, after a
@@ -124,6 +125,7 @@ from ludics.fleetworker.identity import die
 from ludics.fleetworker.lease import mutation_failure_status
 from ludics.fleetworker.takeover import KEYS, board_document, gh_json, row_of
 from ludics.fleetworker.transport import substitution
+from ludics.postmergecleanup.shellquote import bash_q
 
 USAGE = ("board close <wave> <task> [--pr <n> | --no-pr [--run <absolute-dir>]... [--cancelled]] [--agent <id>]"
          " [--evidence <text>]")
@@ -395,9 +397,10 @@ def no_pr_payloads(cfg: Config, wave: str, task: str, records: list[dict[str, An
         uncited.append(request)
     if uncited and not cancelled:
         named = " ".join(shlex.quote(request) for request in uncited)
-        remedy = (f"; if nothing is left to run under any of them, this concludes every one cancelled: {retry}"
+        remedy = (f"; only if no batch ran under any of them, this concludes every one cancelled: {retry}"
                   if retry else "")
-        raise refused(wave, task, f"standing record(s) {named} need their own --run{remedy}; nothing closed")
+        raise refused(wave, task, f"standing record(s) {named} need their own --run: give --run <dir> for each one a"
+                                  f" batch ran under{remedy}; nothing closed")
     for request in uncited:
         record = record_of(records, request)
         assert record is not None
@@ -414,21 +417,10 @@ def no_pr_payloads(cfg: Config, wave: str, task: str, records: list[dict[str, An
     return matched
 
 
-ANSI_C = {"\\": "\\\\", "'": "\\'", "\n": "\\n", "\t": "\\t", "\r": "\\r"}
-
-
 def one_line(words: list[str]) -> str:
-    """``shlex.join`` on one line: a word with a character that is not printable (a newline in
-    ``--evidence``) is ANSI-C quoted, ``$'...'``, so the refusal stays one line and the command its
-    words. Another such character is its UTF-8 bytes, ``\\xHH`` each, which Bash 3.2 reads too."""
-    def bytes_of(c: str) -> str:
-        return "".join(f"\\x{b:02x}" for b in c.encode("utf-8", "surrogateescape"))
-
-    def quoted(word: str) -> str:
-        if word.isprintable():
-            return shlex.quote(word)
-        return "$'" + "".join(ANSI_C.get(c) or (c if c.isprintable() else bytes_of(c)) for c in word) + "'"
-    return " ".join(quoted(word) for word in words)
+    """The words as one shell line: ``printf '%q'``'s quoting (``shellquote.bash_q``), which puts a
+    newline in ``--evidence`` in ``$'...'``, so the refusal stays one line."""
+    return " ".join(bash_q(word) for word in words)
 
 
 def no_run_cited(request: str, payload: str) -> bool:

@@ -6,6 +6,7 @@ import contextlib
 import io
 import json
 import os
+import subprocess
 import unittest
 from typing import Any
 from unittest import mock
@@ -74,6 +75,12 @@ class TheRecords(Refusing):
     def test_any_other_open_request_is_named_never_concluded(self) -> None:
         records = [record("x"), record("leg", standing=False), record("old", standing=False, state="concluded")]
         self.assertEqual(closeout.to_conclude("w", "t", records, ["x"], "o/r", "w1"), ([("x", "/wt")], ["leg"]))
+
+
+def shell_words(line: str) -> list[str]:
+    """The words Bash reads ``line`` as, each printed NUL-terminated."""
+    done = subprocess.run(["bash", "-c", f"printf '%s\\0' {line}"], capture_output=True, check=True)
+    return done.stdout.decode("utf-8", "surrogateescape").split("\0")[:-1]
 
 
 class NoPR(Refusing):
@@ -310,9 +317,9 @@ class NoPR(Refusing):
         with self.assertRaises(cli.Exit) as caught:
             self.close()
         self.assertEqual(caught.exception.rc, 1)
-        self.assertIn("standing record(s) a need their own --run; if nothing is left to run under any of them, this"
-                      " concludes every one cancelled: fleet-worker.sh board close w t --no-pr --cancelled; nothing closed",
-                      self.last_out)
+        self.assertIn("standing record(s) a need their own --run: give --run <dir> for each one a batch ran under;"
+                      " only if no batch ran under any of them, this concludes every one cancelled:"
+                      " fleet-worker.sh board close w t --no-pr --cancelled; nothing closed", self.last_out)
         self.assertEqual(self.calls, [])
         self.assertNotEqual(self.records[0]["state"], "concluded")
 
@@ -327,20 +334,25 @@ class NoPR(Refusing):
         with self.assertRaises(cli.Exit):
             self.close("/run", extra=("--evidence", "two\nlines"))
         self.assertEqual(len(self.last_out.splitlines()), 1, self.last_out)
-        self.assertIn("standing record(s) c d need their own --run", self.last_out)
-        self.assertIn("board close w t --no-pr --run /run --evidence $'two\\nlines' --cancelled; nothing closed",
-                      self.last_out)
+        self.assertIn("standing record(s) c d need their own --run: give --run <dir> for each one a batch ran under;"
+                      " only if no batch ran under any of them", self.last_out)
+        line = self.last_out.split("concludes every one cancelled: ", 1)[1].removesuffix("; nothing closed\n")
+        self.assertEqual(shell_words(line), ["fleet-worker.sh", "board", "close", "w", "t", "--no-pr", "--run", "/run",
+                                             "--evidence", "two\nlines", "--cancelled"])
         self.assertEqual(self.calls, [])
 
-    def test_one_line_quotes_as_shlex_and_escapes_what_is_not_printable(self) -> None:
-        self.assertEqual(closeout.one_line(["a b", "c"]), "'a b' c")
-        self.assertEqual(closeout.one_line(["x\ny'z\\", "\x01\u2028"]), "$'x\\ny\\'z\\\\' $'\\x01\\xe2\\x80\\xa8'")
+    def test_one_line_is_one_line_bash_reads_back_word_for_word(self) -> None:
+        words = ["a b", "x\ny'z\\", "\x01\u2028ok", "$(touch x)", ""]
+        line = closeout.one_line(words)
+        self.assertEqual(len(line.splitlines()), 1, line)
+        self.assertEqual(shell_words(line), words)
 
     def test_cancelled_concludes_a_record_with_no_run_to_cite_and_a_rerun_writes_nothing(self) -> None:
         self.assertEqual(self.close(cancelled=True), 0)
         data = self.records[0]
-        self.assertEqual((data["state"], data["verdict"], data["observed_sha"], data["remote_checkout"], data["handle"]),
-                         ("concluded", "cancelled", OID, "/wt", "standing-handback:a"))
+        self.assertEqual((data["state"], data["verdict"], data["observed_sha"], data["remote_checkout"], data["handle"],
+                          data["log"]), ("concluded", "cancelled", OID, "/wt", "standing-handback:a", "none: no run record named"))
+        self.assertNotIn("hand-back's", data["log"])
         self.assertIn("else cancelled with no run to cite (--cancelled)", data["evidence"])
         self.assertIn("verdict cancelled as board close --cancelled reports it, no run record named", data["evidence"])
         self.assertEqual(self.doc["tasks"][0]["fields"]["state"], "done, no PR")

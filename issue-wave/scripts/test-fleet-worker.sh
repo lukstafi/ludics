@@ -3665,14 +3665,15 @@ setup_step "could not reserve no-run no-PR record (setup)" "${FNP[@]}" execution
 setup_step "could not create no-run no-PR row (setup)" "${FNP[@]}" board set --new-row npw "$npid" \
   repository=o/r "worker=$npid" "standing=$npid" state=implementing
 expect "no-PR close with no run to cite refuses, naming the close with --cancelled" 1 \
-  "standing record(s) $npid need their own --run; if nothing is left to run under any of them, this concludes every one cancelled: fleet-worker.sh board close npw $npid --no-pr --cancelled; nothing closed" -- \
+  "standing record(s) $npid need their own --run: give --run <dir> for each one a batch ran under; only if no batch ran under any of them, this concludes every one cancelled: fleet-worker.sh board close npw $npid --no-pr --cancelled; nothing closed" -- \
   "${FNP[@]}" board close npw "$npid" --no-pr
 expect "...and with --cancelled it closes" 0 'done, no PR; 1 standing concluded (1 cancelled: no run cited), 0 already; row set$' -- \
   "${FNP[@]}" board close npw "$npid" --no-pr --cancelled
 "${FNP[@]}" execution list > "$TMP/np-records.json"
 jq -e --arg id "$npid" --arg co "$npwt" --arg head "$nphead" \
   'any(.[]; .request_id == $id and .state == "concluded" and .verdict == "cancelled" and .remote_checkout == $co
-     and .observed_sha == $head and .handle == "standing-handback:\($id)")' \
+     and .observed_sha == $head and .handle == "standing-handback:\($id)" and .log == "none: no run record named"
+     and (.evidence | contains("verdict cancelled as board close --cancelled reports it")))' \
   "$TMP/np-records.json" >/dev/null && ok "...the real registry concludes it cancelled off its checkout" || ko "no-run no-PR record not concluded cancelled"
 expect "...and a retry is a no-op" 0 'already closed$' -- "${FNP[@]}" board close npw "$npid" --no-pr --cancelled
 # #1355: a leg's execution host has the checkout; its agent host has the bg-run.
