@@ -568,7 +568,8 @@ class Starting(unittest.TestCase):
     """A run started with a far side's canned answer; the reservation and the record are mocks."""
 
     def start(self, req: dict[str, Any], far: str, env: dict[str, str] | None = None,
-              flags: list[str] | None = None) -> tuple[int, list[tuple[list[str], dict[str, Any] | None]], list[str]]:
+              flags: list[str] | None = None,
+              command: list[str] | None = None) -> tuple[int, list[tuple[list[str], dict[str, Any] | None]], list[str]]:
         cfg = load_config("/nonexistent/issue-wave/scripts/fleet-worker.sh", env or {}, host="h")
         calls: list[tuple[list[str], dict[str, Any] | None]] = []
         far_args: list[str] = []
@@ -595,7 +596,8 @@ class Starting(unittest.TestCase):
                     mock.patch.object(tiprun, "run_on", side_effect=on_box), \
                     mock.patch.object(tiprun.revision, "branch_head", return_value=SHA), \
                     contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
-                rc = tiprun.cmd_tip_run(cfg, [payload, *(flags or []), "--checkout", "/co", "--", "env", "OCANNL_BACKEND=hip", "true"])
+                rc = tiprun.cmd_tip_run(cfg, [payload, *(flags or []), "--checkout", "/co", "--",
+                                              *(command or ["env", "OCANNL_BACKEND=hip", "true"])])
         self.start_stderr = err.getvalue()
         return rc, calls, far_args
 
@@ -654,6 +656,38 @@ class Mark(Starting):
         self.assertEqual(far[6], "", "nothing is checked")
         self.assertNotIn("pinned_backend", calls[1][1] or {})
         self.assertNotIn("full_loop", calls[1][1] or {})
+
+    def test_pin_backend_checks_a_cc_loop_runs_pin_and_marks_nothing(self) -> None:
+        # THE PINNED CC LOOP (ludics#1705): the far side checks the pin; the record stays unmarked.
+        rc, calls, far = self.start(request(purpose="integration loop, cc: tip", integration=True), "dir=/s/run-1\nslot=held\n",
+                                    flags=["--pin-backend", "cc"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(far[6], "cc", "the far side checks the named backend's pin")
+        self.assertNotIn("pinned_backend", calls[1][1] or {})
+        self.assertNotIn("full_loop", calls[1][1] or {})
+        rc, calls, _ = self.start(request(purpose="integration loop, cc: tip", integration=True),
+                                  "TIP-RUN REFUSED: this run is the cc backend's, but its command pins no backend\n",
+                                  flags=["--pin-backend", "cc"])
+        self.assertEqual(rc, 1, "a command that does not pin it starts nothing")
+        self.assertEqual((calls[-1][1] or {}).get("verdict"), "not-launched")
+
+    def test_pin_backend_on_a_gpu_purpose_names_the_purposes_own_backend(self) -> None:
+        rc, calls, far = self.start(request(purpose="GPU integration loop, hip: tip"), "dir=/s/run-1\nslot=held\n",
+                                    flags=["--pin-backend", "hip"])
+        self.assertEqual((rc, far[6], (calls[1][1] or {}).get("pinned_backend")), (0, "hip", "hip"))
+        cfg = load_config("/nonexistent/issue-wave/scripts/fleet-worker.sh", {}, host="h")
+        with tempfile.TemporaryDirectory() as tmp:
+            payload = os.path.join(tmp, "req.json")
+            with open(payload, "w", encoding="utf-8") as f:
+                json.dump(request(purpose="GPU integration loop, hip: tip"), f)
+            with mock.patch.object(tiprun, "listing", side_effect=AssertionError("the anchor was asked")), \
+                    self.assertRaises(cli.Exit) as raised:
+                tiprun.cmd_tip_run(cfg, [payload, "--pin-backend", "cuda", "--checkout", "/co", "--", "true"])
+        self.assertEqual(raised.exception.rc, 2)
+        self.assertIn("--pin-backend cuda is not the backend this request's purpose names (hip)", str(raised.exception))
+        for bad in ([], ["-x"], [".cc"]):
+            with self.subTest(bad=bad), self.assertRaises(cli.Exit):
+                tiprun.parse(["p.json", "--pin-backend", *bad, "--checkout", "/co", "--", "true"])
 
     def test_a_run_refused_on_its_pin_is_concluded_unmarked(self) -> None:
         rc, calls, _ = self.start(request(purpose="GPU integration loop, hip: tip"),

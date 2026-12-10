@@ -127,6 +127,16 @@ for ``wave loop --rerun``. The command is never compared with anything to decide
 request whose purpose names no backend is a usage refusal (exit 2), before GitHub or the anchor is
 asked: there is no mark for it to qualify.
 
+THE PINNED CC LOOP (ludics#1705). ``--pin-backend <backend>`` asks the same check of a run whose
+purpose names no backend -- the cc integration loop, whose statement (loopstatement.py) names the
+backend its passes ran: the far side refuses the run, concluded ``not-launched``, unless the
+command pins ``<backend>`` by the project's ``.github/fleet-leg`` at the commit, exactly as above.
+It marks no field: ``pinned_backend`` and ``full_loop`` stay the GPU loop's (registry.py, THE
+BACKEND MARK ties the mark to the purpose). The running record's evidence, which begins with the
+command as run (``ran_prefix``), ends with ``pin_checked``'s words, and the loop's statement takes
+only a run whose evidence names its loop's command and backend so (loopstatement.py, WHO WRITES). On a GPU-loop purpose the flag must name the purpose's own backend (a usage refusal
+otherwise, before GitHub or the anchor is asked); it then adds nothing.
+
 THE FREE-SPACE FLOOR (ludics#991): ``execution leg``'s (leg.py, THE FREE-SPACE FLOOR; one program,
 ``FLOOR_PY``, and one knob, FLEET_LEG_MIN_FREE_GIB, read where the verb runs and carried to the box as
 an argument; a value that is no whole number is a usage refusal before GitHub or the anchor is asked,
@@ -276,6 +286,7 @@ from ludics.fleetworker.transport import (
 
 USAGE = (
     "execution tip-run <json-file> [--tip <branch>] [--base <branch>] --checkout <dir> [--id-prefix <prefix>] [--runs <dir>] [--cpu] [--full-loop]"
+    " [--pin-backend <backend>]"
     " [--reserved <id>] -- <command> [args...],"
     " or tip-run --wait <id> [--within <s>] [--tip <branch>]"
 )
@@ -283,6 +294,7 @@ SHA40 = re.compile(r"[0-9a-f]{40}")
 IDENTITY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")  # the registry's request_id grammar
 LOOP = "GPU integration loop"
 LOOP_PURPOSE = re.compile(r"GPU integration loop, ([A-Za-z0-9][A-Za-z0-9_.-]*):")
+BACKEND = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
 SETTLE = 60  # seconds the far side waits for the slot's answer; `--wait 0` answers in about one registry read
 WITHIN = 480  # --wait's default bound on the box: under the 600 s tool cap with the calls around it
 HANDLE = re.compile(r"bg-run:([^:]+):(/.*)", re.DOTALL)
@@ -293,7 +305,7 @@ HALT_TEST = re.compile(r"(?<![^\s(,;])test=([A-Za-z0-9_@./+-]+)")
 # Far side, on the execution host, read by `bash -s` from stdin: so every child that could read
 # stdin is given /dev/null, or it would eat the rest of this script. Args: checkout, sha, runs parent (empty: $STATE/tip-runs), the
 # fleet-worker.sh to run there (empty: the box's skills checkout's), cpu|gpu, the settle bound, the
-# backend a GPU-loop purpose names (empty: none, nothing checked), the free-space floor in GiB
+# backend a GPU-loop purpose or --pin-backend names (empty: none, nothing checked), the free-space floor in GiB
 # (FLEET_LEG_MIN_FREE_GIB, 0 for none), the base branch (empty: origin/HEAD's) and the flag it came
 # from, the fetch bound in seconds (FLEET_FETCH_TIMEOUT), the slot reservation (empty: none), then the command. Prints `base=` (THE BASE's words), `dir=` and `slot=held|ended|unsettled`
 # (and `said=` for ended), or one TIP-RUN REFUSED line, exit 1, when nothing was started.
@@ -345,7 +357,7 @@ if [ -z "$min_free" ]; then
   check_floor
 fi
 if [ -n "$backend" ]; then
-  [ "$prc" -ne 2 ] || refuse "this run is the $backend backend's (its purpose), but $sha has no .github/fleet-leg, so whether its command selects $backend cannot be checked: the project states how its runner pins a backend there (pin-env <NAME>, pin-flag <option>)"
+  [ "$prc" -ne 2 ] || refuse "this run is the $backend backend's (its purpose or --pin-backend), but $sha has no .github/fleet-leg, so whether its command selects $backend cannot be checked: the project states how its runner pins a backend there (pin-env <NAME>, pin-flag <option>)"
   [ "$prc" -eq 0 ] || refuse "$pins"
   why=$(backend_pin_to "$pins" "$backend" "$@") || refuse "$why (.github/fleet-leg at $sha)"
 fi
@@ -386,6 +398,7 @@ class TipRunArgs:
     base: str = ""
     full_loop: bool = False  # THE BACKEND PIN's coverage: the caller ran the loop's full command
     reserved: str = ""  # THE RESERVED RUN: the slot reservation the run takes its slot under
+    pin_backend: str = ""  # THE PINNED CC LOOP: the backend the command must pin, on a purpose naming none
 
 
 @dataclass(frozen=True)
@@ -417,7 +430,7 @@ def parse_wait(args: list[str]) -> WaitArgs:
 
 
 def parse(args: list[str]) -> TipRunArgs:
-    payload, checkout, runs, cpu, tip, id_prefix, base, full_loop, reserved = "", "", "", False, "", "", "", False, ""
+    payload, checkout, runs, cpu, tip, id_prefix, base, full_loop, reserved, pin = "", "", "", False, "", "", "", False, "", ""
     i = 0
     while i < len(args):
         arg = args[i]
@@ -434,6 +447,12 @@ def parse(args: list[str]) -> TipRunArgs:
             if i + 1 >= len(args) or not IDENTITY.fullmatch(args[i + 1]):
                 die("execution tip-run: --id-prefix takes a request id's leading part ([A-Za-z0-9][A-Za-z0-9._-]*), e.g. <wave>-gpu-<box>")
             id_prefix = args[i + 1]
+            i += 2
+            continue
+        if arg == "--pin-backend":
+            if i + 1 >= len(args) or not BACKEND.fullmatch(args[i + 1]):
+                die("execution tip-run: --pin-backend takes a backend name ([A-Za-z0-9][A-Za-z0-9_.-]*)")
+            pin = args[i + 1]
             i += 2
             continue
         if arg == "--reserved":
@@ -467,7 +486,7 @@ def parse(args: list[str]) -> TipRunArgs:
             named = base or tip
             if named and not (ref_name_ok(named) and revision.git_branch_ok(named)):
                 die(f"execution tip-run: {'--base' if base else '--tip'} names the base, so it must be a branch name of origin, not {named!r}")
-            return TipRunArgs(payload, checkout, runs, cpu, command, tip, id_prefix, base, full_loop, reserved)
+            return TipRunArgs(payload, checkout, runs, cpu, command, tip, id_prefix, base, full_loop, reserved, pin)
         elif not payload and not arg.startswith("-"):
             payload = arg
         else:
@@ -505,6 +524,28 @@ def request_problem(request: Any, tip: bool = False, allocate: bool = False) -> 
     if not (isinstance(named, str) and SHA40.fullmatch(named)):
         return "requested_revision must be exactly one full 40-hex commit SHA, the revision the run checks out, or --tip <branch>"
     return None
+
+
+def ran_prefix(command: list[str]) -> str:
+    """The start of a started run's evidence: the command as run, then its box follows."""
+    return f"tip-run: {shlex.join(command)} under execution slot --bg on "
+
+
+def ran_head(command: list[str], box: str, sha: str, tip: str = "") -> str:
+    """The head of a started run's evidence: the command as run, its box and commit, and, under
+    ``--tip``, the branch whose tip that commit was. Fixed words at a fixed position, so a reader
+    matches it as a prefix and no argv word can stand in for the branch (loopstatement.py)."""
+    return f"{ran_prefix(command)}{box}, at {sha} in a clean checkout" + (tip_words(tip) if tip else "")
+
+
+def tip_words(branch: str) -> str:
+    """The words of a started run's evidence that say ``--tip`` read its commit off ``branch``."""
+    return f" (the tip of {branch} on GitHub when the run started)"
+
+
+def pin_checked(backend: str) -> str:
+    """THE PINNED CC LOOP's words in a started run's evidence: the far side checked this pin."""
+    return f"; the command's pin of backend {backend} checked on the box (--pin-backend)"
 
 
 def loop_backend(fields: dict[str, Any]) -> str:
@@ -635,6 +676,10 @@ def cmd_tip_run(cfg: Config, args: list[str]) -> int:
     if parsed.full_loop and not loop_backend(cast(dict[str, Any], request)):
         die(f"execution tip-run: --full-loop says a GPU-loop run is the loop's full command, so it takes a purpose"
             f" beginning '{LOOP}, <backend>:' (THE BACKEND PIN), and this request's names no backend")
+    named_backend = loop_backend(cast(dict[str, Any], request))
+    if parsed.pin_backend and named_backend and parsed.pin_backend != named_backend:
+        die(f"execution tip-run: --pin-backend {parsed.pin_backend} is not the backend this request's purpose names"
+            f" ({named_backend}); THE PINNED CC LOOP's flag names the purpose's own backend or stands alone")
     min_free = min_free_gib(cfg)
     fetch_timeout = fetch_timeout_s(cfg)
     fields = cast(dict[str, Any], request)
@@ -710,9 +755,10 @@ def cmd_tip_run(cfg: Config, args: list[str]) -> int:
         return not_started(cfg, request_id, f"the skills checkout on {box} was not refreshed (above), so its fleet-worker.sh may be stale", nothing)
     fw = os.path.join(cfg.here, os.path.basename(cfg.script)) if is_local(cfg, box) else ""
     kind = "cpu" if parsed.cpu else "gpu"
-    backend = loop_backend(fields)
+    backend = loop_backend(fields)  # a GPU loop's: the far side checks it and the record is marked
+    checked = backend or parsed.pin_backend  # THE PINNED CC LOOP: checked, never marked
     base, base_how = (parsed.base, "--base") if parsed.base else (parsed.tip, "--tip") if parsed.tip else ("", "")
-    far = [parsed.checkout, sha, parsed.runs, fw, kind, str(SETTLE), backend, min_free, base, base_how, fetch_timeout,
+    far = [parsed.checkout, sha, parsed.runs, fw, kind, str(SETTLE), checked, min_free, base, base_how, fetch_timeout,
            parsed.reserved, *parsed.command]
     done = run_on(cfg, box, prelude(cfg, box) + FAR, far, capture=True)
     text = done.out.rstrip("\n")
@@ -740,9 +786,9 @@ def cmd_tip_run(cfg: Config, args: list[str]) -> int:
                 " read its log, then record or conclude the reservation")
         return 4
     running = {"request_id": request_id, "state": "running",
-               "evidence": f"tip-run: {shlex.join(parsed.command)} under execution slot --bg on {box}, at {sha} in a clean checkout"
-                           + (f" (the tip of {parsed.tip} on GitHub when the run started)" if parsed.tip else "")
-                           + (f"; base {facts['base']}" if facts.get("base") else ""),
+               "evidence": ran_head(parsed.command, box, sha, parsed.tip)
+                           + (f"; base {facts['base']}" if facts.get("base") else "")
+                           + (pin_checked(parsed.pin_backend) if parsed.pin_backend and not backend else ""),
                "observed_sha": sha, "remote_checkout": parsed.checkout,
                "handle": f"bg-run:{box}:{run_dir}", "log": f"{box}:{run_dir}/log"}
     if backend:

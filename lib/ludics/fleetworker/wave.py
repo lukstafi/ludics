@@ -75,10 +75,12 @@ missing, or a value of the wrong shape is a usage refusal (exit 2) before anythi
                     file is ``reserve/<task>-<suffix>.json``
   loops             {<name>: {box, purpose, checkout, tip, command    default: {}
                     [, cpu][, integration][, poll][, reserve_slot][, standby {box, checkout}]
-                    [, failover_after]}}: an integration loop (waveloop.py; the last three are
-                    THE RESERVED SLOT's: ``reserve_slot`` needs ``cpu``, ``standby`` needs
-                    ``reserve_slot`` and another box, ``failover_after`` -- whole seconds, default
-                    1800 -- needs ``standby``)
+                    [, failover_after][, backend]}}: an integration loop (waveloop.py;
+                    ``reserve_slot``, ``standby`` and ``failover_after`` are THE RESERVED SLOT's:
+                    ``reserve_slot`` needs ``cpu``, ``standby`` needs ``reserve_slot`` and another
+                    box, ``failover_after`` -- whole seconds, default 1800 -- needs ``standby``;
+                    ``backend``, a backend name its command pins, needs ``integration`` and makes
+                    the loop publish its statement, loopstatement.py)
   split             {by, odd, even}: an A/B split of the wave's tasks  default: none
                     (waveprep.py, THE ISSUE-NUMBER SPLIT, whose NOTE it enables): ``by`` is
                     "issue-number", ``odd`` and ``even`` each name one of ``profiles``, the arm
@@ -292,7 +294,7 @@ from typing import Any, Literal, cast
 from ludics import cli
 from ludics.fleetworker.config import Config
 from ludics.fleetworker.identity import die
-from ludics.fleetworker.registry import WORKER_TRANSPORTS
+from ludics.fleetworker.registry import WORKER_TRANSPORTS, ref_name_ok
 from ludics.fleetworker.transport import run
 from ludics.fleetworker.wavebrief import NAME, cmd_render, write_atomically
 
@@ -351,7 +353,8 @@ PLANNING_MODEL_REQUIRED, PLANNING_MODEL_OPTIONAL = ("model",), ("effort",)
 REVIEW_NAME = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9 ._+/-]*[A-Za-z0-9._+/-])?")
 LEG_REQUIRED, LEG_OPTIONAL = ("checkout", "suffix", "purpose"), ("vars",)
 LOOP_REQUIRED = ("box", "purpose", "checkout", "tip", "command")
-LOOP_OPTIONAL = ("cpu", "integration", "poll", "reserve_slot", "standby", "failover_after")
+LOOP_OPTIONAL = ("cpu", "integration", "poll", "reserve_slot", "standby", "failover_after", "backend")
+LOOP_BACKEND = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")  # one ref component of the statement's name (loopstatement.py)
 FAILOVER_AFTER = 1800  # a loop's failover_after default: longer than about one cc tip run (ludics#1187)
 
 
@@ -378,6 +381,7 @@ class Loop:
     reserve_slot: bool = False  # THE RESERVED SLOT (waveloop.py): the loop owns one slot of its box
     standby: "Standby | None" = None  # the one box and checkout it fails over to
     failover_after: int = FAILOVER_AFTER  # seconds of home refusals before it does
+    backend: str = ""  # THE STATEMENT (loopstatement.py): the backend the loop's command pins; "" publishes none
 
 
 @dataclass(frozen=True)
@@ -780,9 +784,20 @@ def parse_wave(path: str, data: Any) -> Wave:
             raise ValueError(f"{what}.failover_after needs a standby")
         if not (isinstance(failover, int) and not isinstance(failover, bool) and failover > 0):
             raise ValueError(f"{what}.failover_after must be a positive whole number of seconds")
+        backend: Any = entry.get("backend", "")
+        if "backend" in entry:
+            if not (isinstance(backend, str) and LOOP_BACKEND.fullmatch(backend)):
+                raise ValueError(f"{what}.backend must be a backend name ([A-Za-z0-9][A-Za-z0-9_-]*)")
+            if entry.get("integration") is not True:
+                raise ValueError(f"{what}.backend needs integration: true (only the integration loop publishes a statement,"
+                                 " loopstatement.py)")
+            if not ref_name_ok(str(entry.get("tip", ""))):
+                raise ValueError(f"{what}.tip must be a branch name a ref can carry, as the statement's ref names it")
+            if any("\n" in word or "\r" in word for word in cast(list[str], command)):
+                raise ValueError(f"{what}.command words carry no line break: the statement holds the command on one line")
         loops[name] = Loop(name, box, text(entry, "purpose", what), absolute(entry, "checkout", what),
                            text(entry, "tip", what), list(cast(list[str], command)), bool(entry.get("cpu", False)),
-                           bool(entry.get("integration", False)), poll, reserve, standby, failover)
+                           bool(entry.get("integration", False)), poll, reserve, standby, failover, str(backend))
     review, reviews_by_kind = parse_review(top["review"]) if "review" in top else (None, {})
     planning = parse_planning(top["planning"]) if "planning" in top else None
     repository = text(top, "repository", w, REPOSITORY)
