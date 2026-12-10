@@ -925,7 +925,8 @@ exec "$REAL_TMUX" "\$@"
 EOF
 # ssh: the preflight's cross-box reach probe (ludics-lite#57) -- the one ssh shape these tests
 # answer, `ssh <opts> <host> exit 0`. `SHIM_SSH_DENY=<host>` answers a missing credential,
-# `SHIM_SSH_DOWN=<host>` a box that does not answer; every other probed host is reachable. Any
+# `SHIM_SSH_DOWN=<host>` a box that does not answer (`SHIM_SSH_DOWN_FILE=<file>`: the host the file
+# names, while it exists, so a stand-in wake can bring it up); every other probed host is reachable. Any
 # other invocation (run_on's `bash -s` to a box the tests never map as local) is unresolvable, as
 # it would be for real: nothing in these tests reaches a real box. The one exception is
 # `SHIM_SSH_LOCAL=<host>`, which runs whatever reaches that host here, as its remote shell would:
@@ -969,6 +970,8 @@ fi
 [ "$host" = "${SHIM_SSH_SLURP:-}" ] && cat > /dev/null
 [ "$host" = "${SHIM_SSH_DENY:-}" ] && { echo "$host: Permission denied (publickey)." >&2; exit 255; }
 [ "$host" = "${SHIM_SSH_DOWN:-}" ] && { echo "ssh: connect to host $host port 22: Connection timed out" >&2; exit 255; }
+[ -n "${SHIM_SSH_DOWN_FILE:-}" ] && [ -f "$SHIM_SSH_DOWN_FILE" ] && [ "$host" = "$(cat "$SHIM_SSH_DOWN_FILE")" ] &&
+  { echo "ssh: connect to host $host port 22: Connection timed out" >&2; exit 255; }
 exit 0
 SHIMEOF
 # gh: the preflight's GitHub credential call (ludics-lite#360), `gh api user -q .login`, in the
@@ -4999,6 +5002,49 @@ as_run "$TMP/as-base-triage.json" "$(as_msg after "$(as_block as-after other cor
 got=$("$FW" execution list | jq -r '.[] | select(.request_id == "as-after") | "\(.request.triage_reason // "none") \(.halt_identity // "none")"')
 [ "$rc" -eq 0 ] && [ "$got" = "none none" ] && ok "...and after the lift the owner's assignments are ordinary ones" || ko "after the lift (rc=$rc): $got -- $said"
 fixture_done as-after
+# ludics#1696: a CLI worker's request answered by hand. A coordinator read --wake as resuming a
+# Gemini (agy) worker, then captured a call's `> file 2>&1` and resumed the worker with the steps'
+# records. A base naming a CLI worker without --unstick asks nothing; with it, the asleep box is woken
+# (a stand-in wake-lab.sh that prints a record-shaped line on its stdout), and the worker's next turn
+# is the assignment text alone.
+jq '.transport = "cli" | .worker = "w1696"' "$(as_base subagent)" > "$TMP/as-base-cli.json"
+cli_req=$(as_msg cli "$(as_block as-cli other correctness "$asha" '{"command":"tools/test-run.sh run cli"}')")
+printf 'Coordinator note\n' > "$TMP/as-cli-note.md"
+as_run "$TMP/as-base-cli.json" "$cli_req" --wake --message "$TMP/as-cli-note.md"
+[ "$rc" -eq 2 ] && [ -z "$msg" ] && grep -q 'execution assign: the base names a CLI worker (transport cli; .*--unstick <agent-box> <worker> resumes with the assignments (assign writes that file: name a new one, never a note of yours); --wake wakes an asleep execution host, never the worker; nothing asked' <<<"$said" &&
+  [ -z "$(state_as as-cli)" ] && [ "$(cat "$TMP/as-cli-note.md")" = "Coordinator note" ] &&
+  ok "a CLI worker's assignment without --unstick asks nothing, its --message file untouched" || ko "a CLI base without --unstick (rc=$rc): $msg -- $said"
+setup_step "could not launch the gemini worker (setup)" "$FW" launch testbox w1696 --target-repo example/project --kind gemini --brief "$brief" --cwd "$proj" --no-cross
+"$FW" attach testbox w1696 --interval 1 >/dev/null 2>&1
+cp -R "$TMP/dispatcher" "$TMP/as-wake"
+cat > "$TMP/as-wake/scripts/wake-lab.sh" <<'WAKEEOF'
+#!/usr/bin/env bash
+case "$1" in
+  endpoint-map) printf '%s\n' testbox 'other other-wsl' ;;
+  --wait) printf '{"request_id": "wake-noise", "state": "up"}\n'; echo "woke ${*: -1}" >&2; rm -f "$AS_DOWN" ;;
+  *) exit 2 ;;
+esac
+WAKEEOF
+chmod +x "$TMP/as-wake/scripts/wake-lab.sh"
+printf 'other\n' > "$TMP/as-down"
+msg=$(env AS_DOWN="$TMP/as-down" SHIM_SSH_DOWN_FILE="$TMP/as-down" FLEET_LAB_HOST=testbox FLEET_SKILLS_REPO="$TMP/as-wake" \
+  FLEET_BOXES="testbox other" FLEET_BOX_CORRECTNESS_SLOTS="testbox=4 other=2" "$TMP/as-wake/issue-wave/scripts/fleet-worker.sh" \
+  execution assign "$TMP/as-base-cli.json" "$cli_req" --wake --message "$TMP/as-cli.md" --unstick testbox w1696 2>"$TMP/as-said"); rc=$?
+said=$(cat "$TMP/as-said")
+[ "$rc" -eq 0 ] && grep -q '^ASSIGN WOKE other: its wake exited 0' <<<"$said" && grep -q '"wake-noise"' <<<"$said" &&
+  grep -q '^RESUMED testbox/w1696 kind=gemini ' <<<"$said" && [ "$msg" = "$(cat "$TMP/as-cli.md")" ] &&
+  ok "assign --wake wakes the CLI worker's asleep box and resumes the gemini worker with its --message file" ||
+  ko "assign --wake --unstick of a gemini worker (rc=$rc): $msg -- $said"
+# The agy input file whole, compared as JSON values (no shell substitution trims a newline off it):
+# one stream-json user line whose content is the --message file byte for byte.
+heard=""; for f in "$ISSUE_WAVE_STATE/workers/w1696/messages/"*.jsonl; do heard=$f; done
+[ "$(head -n 1 "$TMP/as-cli.md")" = "EXECUTION_ASSIGNED as-cli" ] && ! grep -q '"request_id"\|^ASSIGN \|^REFRESH \|^BOARD ' "$TMP/as-cli.md" &&
+  [ -n "$heard" ] && jq -se --rawfile expected "$TMP/as-cli.md" '. == [{event: "user", message: {content: $expected}}]' "$heard" >/dev/null &&
+  ok "...its next turn the EXECUTION_ASSIGNED text and nothing else" || ko "the gemini worker heard: $(cat "$heard" 2>&1)"
+expect "...which the worker's turn answers" 0 "DONE testbox/w1696 exit=0 result status=SUCCESS .*gemini did: EXECUTION_ASSIGNED as-cli" -- \
+  "$FW" attach testbox w1696 --interval 1
+"$FW" close testbox w1696 >/dev/null 2>&1
+fixture_done as-cli
 }
 
 section "execution windows-witness" && {
@@ -8309,7 +8355,7 @@ got=$("${FWK[@]}" board show wkv --json | jq -r '.tasks[] | select(.task == "t61
 expect "wave launch starts the triage owner under the halt" 0 "^WAVE LAUNCH t61: launched testbox/wk-61 " -- "${FWK[@]}" wave launch "$K/wave.json" t61
 got=$("${FWK[@]}" execution list | jq -r '.[] | select(.request_id == "wkv-t61-testbox-iterate") | "\(.halt_identity) \(.triage_boxes | join(","))"')
 [ "$got" = "$thid other,testbox" ] && ok "...its standing record the halt's triage" || ko "record: $got"
-settle wk-61
+"${FWK[@]}" attach testbox wk-61 --interval 1 >/dev/null 2>&1
 treq=$(jq -c -n --arg rev "$pbase" '{request_id:"t61-other-1", execution_host:"other", kind:"correctness", requested_revision:$rev,
   purpose:"the owner leg", command:"true"}')
 printf '    EXECUTION_REQUEST\n%s\n    END_EXECUTION_REQUEST\n' "$treq" > "$K/t61-request.md"
@@ -8317,7 +8363,8 @@ printf '    EXECUTION_REQUEST\n%s\n    END_EXECUTION_REQUEST\n' "$(jq -c '.reque
 expect "another worker's assignment is still refused" 1 "launches halted; ordinary reservations refused" -- \
   "${FWK[@]}" execution assign "$K/reserve/t77-base.json" "$K/t77-request.md"
 expect "the owner's assignment from its prepared base is admitted" 0 "^EXECUTION_ASSIGNED t61-other-1$" -- \
-  "${FWK[@]}" execution assign "$K/reserve/t61-base.json" "$K/t61-request.md"
+  "${FWK[@]}" execution assign "$K/reserve/t61-base.json" "$K/t61-request.md" --message "$K/t61-assigned.md" --unstick testbox wk-61
+settle wk-61
 got=$("${FWK[@]}" execution list | jq -r '.[] | select(.request_id == "t61-other-1") | .halt_identity')
 [ "$got" = "$thid" ] && ok "...as the same halt's triage" || ko "assignment record: $got"
 "${FWK[@]}" halted >/dev/null; [ $? -eq 1 ] && [ "$(halt_id)" = "$thid" ] && ok "...the halt still standing, the same generation" || ko "the halt moved: $(halt_id)"

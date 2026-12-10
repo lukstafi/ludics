@@ -280,13 +280,14 @@ driver hands you as an attention line.
    `[A-Za-z0-9._-]` in task names such as `ll#1`, with `<n>` chosen before spawning and reused on
    every retry of that attempt) — so a lost acknowledgement can be retried safely. The board stamps
    `launched_at` on the first spawn, as it does for `wave launch`.
-4. **Each worker's EXECUTION_REQUEST** is answered with one call:
+4. **Each worker's EXECUTION_REQUEST** is answered with one call, a CLI worker's in the
+   [CLI form](executions.md#cli-reservation-handoff):
 
    ```
    fleet-worker.sh execution assign <wave>/reserve/<task>-base.json <saved final message> --wake
    ```
 
-   For a request handed to the coordinator by wave drive, use the request file named in its attention line.
+   A request wave drive hands over: its attention line names the file.
 
 5. **Each loop:**
 

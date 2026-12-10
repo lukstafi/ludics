@@ -208,6 +208,16 @@ worker; it requires ``--message``) then runs ``fleet-worker.sh unstick <box> <na
 once, only when something was assigned and the lease was not lost; a failed unstick leaves the
 records dispatched and is said with the command that resends the file (exit 4): never assign again.
 
+THE CLI WORKER'S RESUME (ludics#1696). A base whose ``transport`` is ``cli`` names a detached CLI
+worker, which no message reaches but an ``unstick``, so such a call without ``--unstick`` is usage
+(exit 2), nothing asked or reserved. In wave-20261209-ocannl a coordinator answered a Gemini (agy)
+worker's request with ``--wake --message <its own note>`` (read as resuming the worker; it wakes an
+execution host, and ``--message`` is written, so the note was replaced), then without either flag
+captured ``> file 2>&1``: the steps' records, relayed on stderr, went into the text it resumed the
+worker with. Every other transport's message stays the caller's to send, from stdout alone. The
+refusal guards only the call without ``--unstick``: with it, ``--message`` is still written over
+before the unstick sends it, so it names a file of its own, never the coordinator's note.
+
 THE STATUS (ludics#1234). ``--status <file>`` writes one JSON object to the file as assign's last
 act, whatever its exit but usage (2, nothing asked, no file written), so a caller reads the outcome
 of this call and no line of its stderr, where the steps' relayed lines sit beside assign's own:
@@ -956,6 +966,12 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step = step, resend: Unsti
     problem = base_problem(base)
     if problem:
         die(f"execution assign: {problem} ({execution.shown(parsed.base)})")
+    if base["transport"] == "cli" and parsed.unstick is None:
+        # THE CLI WORKER'S RESUME (the header): a call that cannot resume the worker asks nothing.
+        die(f"execution assign: the base names a CLI worker (transport cli; {execution.shown(parsed.base)}), which only"
+            " --message <file> --unstick <agent-box> <worker> resumes with the assignments (assign writes that file:"
+            " name a new one, never a note of yours); --wake wakes an asleep execution host, never the worker;"
+            " nothing asked")
     read = read_blocks(read_text(parsed.requests, "the requests"))
     if isinstance(read, str):
         die(f"execution assign: {read} in {execution.shown(parsed.requests)}")

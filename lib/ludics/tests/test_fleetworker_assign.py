@@ -893,6 +893,36 @@ sys.exit(rc)
         self.assertIn("EXECUTION_ASSIGNED a\n", out)
         self.assertEqual(self.status(status)["asleep"], [], "the status is the last admission's")
 
+    def test_a_cli_workers_call_without_unstick_asks_nothing(self) -> None:
+        """ludics#1696, THE CLI WORKER'S RESUME: a base naming a CLI worker without --unstick is usage (exit 2),
+        --wake and --message included, with the registry not read, no host probed or woken, no step asked, and
+        the --message file untouched; with --unstick the worker is resumed with that file, the assignments alone."""
+        self.cfg = load_config(SCRIPT, {"HOME": "/nowhere", "FLEET_BOXES": "mac rog", "FLEET_LOCAL_BOX": "mac"})
+        cli_base = self.write("cli-base.json", json.dumps({**BASE, "transport": "cli"}))
+        requests = self.write("r.txt", message(block("a")))
+        note = self.write("note.md", "Coordinator note\n")
+        reach, rouse = self.sleepers({"rog": ["asleep", "up"]}, {"rog": (0, "")})
+        for extra in ([], ["--wake"], ["--message", note], ["--wake", "--message", note]):
+            with (self.subTest(extra=extra), mock.patch.object(assign, "probe", side_effect=reach),
+                  mock.patch.object(assign, "wake", side_effect=rouse), self.assertRaises(cli.Exit) as caught):
+                self.assign([cli_base, requests, *extra], {"a": StepResult(0, "{}")})
+            self.assertEqual(caught.exception.rc, 2)
+        self.assertEqual((self.events, self.calls, self.unsticks), ([], [], []), "nothing read, probed, woken or asked")
+        with open(note, encoding="utf-8") as f:
+            self.assertEqual(f.read(), "Coordinator note\n", "the --message file is not written")
+        msg = os.path.join(self.dir, "assigned.md")
+        with mock.patch.object(assign, "probe", side_effect=reach), mock.patch.object(assign, "wake", side_effect=rouse):
+            rc, out, err = self.assign([cli_base, requests, "--wake", "--message", msg, "--unstick", "mac", "w"],
+                                       {"a": StepResult(0, '{"request_id": "a", "state": "launching"}')})
+        self.assertEqual(rc, 0, err)
+        self.assertIn("ASSIGN WOKE rog", err)
+        self.assertEqual(self.unsticks, [("mac", "w", msg)])
+        with open(msg, encoding="utf-8") as f:
+            sent = f.read()
+        self.assertEqual(sent, out)
+        self.assertTrue(sent.startswith("EXECUTION_ASSIGNED a\n"), sent)
+        self.assertNotIn('"request_id"', sent, "the step's record stays on stderr")
+
     def test_wake_is_once_a_call_and_a_manual_wake_box_goes_to_a_person(self) -> None:
         """ludics#1664: a host still asleep after its wake is not woken again; wake-lab's NEEDS A PERSON (3,
         no waking NIC: nothing sent) admits nothing and says a person must wake it; a refused routine or a
