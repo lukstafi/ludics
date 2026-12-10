@@ -85,25 +85,30 @@ including on a post-start lease loss (exit 6). A write failure prints a ``WAVE L
 on stderr and leaves the exit status unchanged.
 
 THE BATCH (ludics#1690). Several tasks launch through ONE ``launch --batch`` (workers.py's THE
-BATCH): one lease-and-halt read, one preflight per box and one base-gate read for all of them,
-where one call per task paid each of those per worker. In this order:
+BATCH): one base-gate read, one initial lease-and-halt read, and one preflight per distinct box and
+probe configuration (``workers.preflight_key``: a Claude and a Codex worker on one box, or two Codex
+workers with different model or effort, are two) for all of them, where one call per task paid
+each per worker. Each launch still fences the lease and halt again before it writes. In this order:
   a. Every task's lock, in the order named; any held lock refuses the call.
   b. Every manifest (step 1), then the batch's own refusals from the records alone: a triage
      owner launches alone (``launch --batch`` admits no ``--force``), and the tasks share the
      repository, the base branch and prep's base SHA (one verdict judges one tip).
   c. Every task's steps 2 and 3.
   d. One ``launch --batch <file>`` whose entries are step 4's arguments, each with its own fresh
-     ``--status`` and ``--result-file``. Each task's own status, read fail-closed at the exit it
-     records (``child_status``), decides that task: ``started`` at exit 0 runs its steps 5-7 off
-     its result file; any other status is that task's exit and outcome, its manifest left at
-     ``ready``; no readable status after a batch that did not exit 0, or a status pairing
-     ``started`` with a nonzero exit or exit 0 with another outcome, is ``WAVE LAUNCH UNKNOWN``,
-     exit 4. A batch with exit 0 is one whose every launch started (``batch_exit``); an exit 2
-     with no status written is the batch's usage refusal, the call's exit 2, and one after a
-     launch wrote its status is that launch's own (a far-side preparation's exit 2).
+     ``--status`` and ``--result-file``. Every task's evidence is read before any task's steps
+     5-7. Its own status, read fail-closed at the exit it records (``child_status``), decides it:
+     ``started`` at exit 0 runs its steps 5-7 off its result file; any other status is that
+     task's exit and outcome, its manifest left at ``ready``; a status pairing ``started`` with a
+     nonzero exit, or exit 0 with another outcome, is ``WAVE LAUNCH UNKNOWN``, exit 4. With no
+     readable status, a valid result file proves the start (launch writes it only then); with
+     neither, after a batch that did not exit 0, the task is ``WAVE LAUNCH UNKNOWN``, exit 4. The
+     batch's own exit is never read as its usage refusal: a launch's exit 2 (a far-side
+     preparation's) is the batch's exit too, and a status write can fail. A lease any launch
+     reports lost (exit 6), or the batch's exit 6, fences every task's anchor writes.
 A refusal in a-c, or a batch the gate refused (every launch ``pre-start``), started nothing and
-leaves every manifest at ``ready``: a re-run is the retry. A lease lost in one task's steps 5-7
-ends the anchor writes of every later task (each still records its launch in its manifest). The
+leaves every manifest at ``ready``: a re-run is the retry. A lease lost in the batch or in one
+task's steps 5-7 ends the anchor writes of every task after it (each still records its launch in
+its manifest). The
 last line is ``WAVE LAUNCH BATCH <tasks>: <n> of <N> launched through one launch --batch; <task>
 exit <rc> (<outcome>)...``, or ``WAVE LAUNCH BATCH REFUSED <tasks>: nothing launched (exit <n>)``
 for a refusal in a-c. ``--status`` and ``--launch-id`` are one task's (the driver's) and a usage
@@ -531,10 +536,8 @@ def launched_batch(cfg: Config, path: str, names: list[str]) -> int:
 
 
 def launched_batch_locked(cfg: Config, wave: Wave, tasks: list[Task], label: str) -> int:
-    rcs: list[int] = []
-    outcomes: list[str] = []
-    said: list[str] = []
-    lease_lost = False
+    ends: list[tuple[int, str] | None] = []  # each task's (exit, outcome), or None: started, steps 5-7 to run
+    worktrees: list[str] = []
     with tempfile.TemporaryDirectory(prefix="ludics-launch-") as result_dir:
         paths = [(os.path.join(result_dir, f"result-{i}.json"), os.path.join(result_dir, f"status-{i}.json"))
                  for i in range(len(tasks))]
@@ -543,34 +546,47 @@ def launched_batch_locked(cfg: Config, wave: Wave, tasks: list[Task], label: str
             json.dump([launch_words(wave, task, *where) for task, where in zip(tasks, paths)], f)
         started = run([*cfg.shim_command(), "launch", "--batch", batch], capture=True)
         cli.emit(substitution(started.out))
-        if started.rc == 2 and not any(os.path.lexists(status) for _, status in paths):
-            return 2  # its usage refusal, before any launch wrote a status; an exit 2 after one is a launch's own
+        # Every task's evidence is read before any task's steps 5-7, so a lease the batch reports
+        # lost (any launch's exit 6, or the batch's) fences the first anchor write as well as the
+        # last. The batch's own exit is never read as a usage refusal: a launch's exit 2 (a far-side
+        # preparation's) is the batch's too, and a status write can fail; each task is decided by
+        # its own evidence, and one with none after a batch that did not exit 0 is unknown.
+        lease_lost = started.rc == LEASE_LOST_STATUS
         for task, (result_path, status_path) in zip(tasks, paths):
             record = task.record
             child = child_status(status_path, record)
-            if child is None and started.rc != 0:
-                # Not proven either way: a batch that ended unsuccessfully with no record of this launch.
-                cli.say(f"WAVE LAUNCH UNKNOWN {task.name}: launch --batch exit {started.rc} left no readable status of"
-                        f" {record.host}/{record.worker}; read status {record.host} {record.worker} and execution list before retrying")
-                rc, outcome = 4, "uncertain"
-            elif child is not None and (child["exit"] == 0) != (child["outcome"] == "started"):
+            worktree = started_worktree(result_path, record)
+            if child is not None and child["exit"] == LEASE_LOST_STATUS:
+                lease_lost = True
+            if child is not None and (child["exit"] == 0) != (child["outcome"] == "started"):
                 # launch records ``started`` at exit 0 and only there: any other pairing proves nothing.
                 cli.say(f"WAVE LAUNCH UNKNOWN {task.name}: its launch status pairs exit {child['exit']} with"
                         f" {child['outcome']}; read status {record.host} {record.worker} and execution list before retrying")
-                rc, outcome = 4, "uncertain"
+                end: tuple[int, str] | None = (4, "uncertain")
             elif child is not None and child["outcome"] != "started":
-                rc, outcome = int(child["exit"]), str(child["outcome"])
+                end = (int(child["exit"]), str(child["outcome"]))
+            elif worktree is not None:
+                end = None  # its status says started, or its result alone proves the start (written only then)
+            elif child is not None or started.rc == 0:
+                unknown_result(task)
+                end = (4, "uncertain")
             else:
-                worktree = started_worktree(result_path, record)
-                if worktree is None:
-                    unknown_result(task)
-                    rc, outcome = 4, "uncertain"
-                else:
-                    rc, lease_lost = after_start(cfg, wave, task, worktree, lease_lost)
-                    outcome = "started"
-            rcs.append(rc)
-            outcomes.append(outcome)
-            said.append(f"{task.name} exit {rc} ({outcome})")
+                cli.say(f"WAVE LAUNCH UNKNOWN {task.name}: launch --batch exit {started.rc} left no readable status or"
+                        f" result of {record.host}/{record.worker}; read status {record.host} {record.worker} and"
+                        " execution list before retrying")
+                end = (4, "uncertain")
+            ends.append(end)
+            worktrees.append(worktree or "")
+    rcs: list[int] = []
+    outcomes: list[str] = []
+    said: list[str] = []
+    for task, end, worktree in zip(tasks, ends, worktrees):
+        if end is None:
+            rc, lease_lost = after_start(cfg, wave, task, worktree, lease_lost)
+            end = (rc, "started")
+        rcs.append(end[0])
+        outcomes.append(end[1])
+        said.append(f"{task.name} exit {end[0]} ({end[1]})")
     count = outcomes.count("started")
     cli.say(f"WAVE LAUNCH BATCH {label}: {count} of {len(tasks)} launched through one launch --batch; {'; '.join(said)}")
     return batch_exit(rcs, outcomes)

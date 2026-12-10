@@ -1244,6 +1244,8 @@ class MixedWave(WaveDirCase):
         # None for no status file; the batch's own exit; each batch file's launches.
         self.batch_said: dict[str, tuple[int, str] | None] = {}
         self.batch_rc = 0
+        # Per worker, whether its --result-file is written (default: when its status says started).
+        self.batch_result: dict[str, bool] = {}
         self.batches: list[list[list[str]]] = []
 
     def launch_run(self, argv: list[str], **_: Any) -> Done:
@@ -1270,7 +1272,7 @@ class MixedWave(WaveDirCase):
             if said is not None:
                 with open(entry[entry.index("--status") + 1], "w") as output:
                     json.dump({"exit": said[0], "host": host, "worker": worker, "outcome": said[1]}, output)
-            if said == (0, "started"):
+            if self.batch_result.get(worker, said == (0, "started")):
                 with open(entry[entry.index("--result-file") + 1], "w") as output:
                     json.dump(dict(worker=worker, host=host, session="sid", worktree=f"/home/u/repo-worktrees/{worker}"), output)
         return Done(self.batch_rc, f"LAUNCH BATCH batch[{' '.join(f'{e[0]}/{e[1]}' for e in entries)}]\n")
@@ -2303,7 +2305,7 @@ class MixedWave(WaveDirCase):
         with self.world():
             self.prep_both()
             self.batch_rc = 4
-            for said, want in ((None, "launch --batch exit 4 left no readable status of far/w1-44"),
+            for said, want in ((None, "launch --batch exit 4 left no readable status or result of far/w1-44"),
                                ((4, "uncertain"), "t44 exit 4 (uncertain)"),
                                ((0, "pre-start"), "WAVE LAUNCH UNKNOWN t44: its launch status pairs exit 0 with pre-start"),
                                ((1, "started"), "WAVE LAUNCH UNKNOWN t44: its launch status pairs exit 1 with started"),
@@ -2320,25 +2322,53 @@ class MixedWave(WaveDirCase):
                     self.assertEqual(self.manifest("t44")["done"][-1], "ready", "the other's manifest stays")
                     self.assertEqual([c[3] for c in self.shim_calls if c[:2] == ["board", "set"]], ["t42"])
 
-    def test_an_exit_2_after_a_launch_wrote_its_status_is_that_launchs_and_a_bare_one_is_usage(self) -> None:
+    def test_an_exit_2_is_each_launchs_own_and_a_proven_start_is_kept(self) -> None:
+        """A far-side preparation's exit 2 is that launch's own (workers.start), and launch --batch may
+        exit with it: the batch's exit 2 is never read as its usage refusal."""
         with self.world():
             self.prep_both()
-            # A far-side preparation's exit 2 is that launch's own (workers.start), and launch --batch
-            # may exit with it while the other launch started: the started task's steps still run.
             self.batch_rc = 2
             self.batch_said = {"w1-44": (2, "pre-start")}
             rc, out, _ = self.start("t42", "t44")
             self.assertEqual(rc, 2, out)
             self.assertEqual([self.manifest(t)["done"][-1] for t in ("t42", "t44")], ["launched far/w1-42", "ready"])
             self.assertIn("1 of 2 launched through one launch --batch; t42 exit 0 (started); t44 exit 2 (pre-start)", out)
-            # A usage refusal writes no status: the call's own exit 2, nothing recorded.
-            self.batch_said = {"w1-44": None}
+            # Every status write failed: t42's result alone proves its start, and t44, with neither, is unknown.
             self.manifest_back("t42")
-            self.batch_said["w1-42"] = None
+            self.batch_said = {"w1-42": None, "w1-44": None}
+            self.batch_result = {"w1-42": True}
+            rc, out, _ = self.start("t42", "t44")
+            self.assertEqual(rc, 4, out)
+            self.assertEqual([self.manifest(t)["done"][-1] for t in ("t42", "t44")], ["launched far/w1-42", "ready"])
+            self.assertIn("WAVE LAUNCH UNKNOWN t44: launch --batch exit 2 left no readable status or result of far/w1-44", out)
+            self.assertIn("t42 exit 0 (started); t44 exit 4 (uncertain)", out)
+            # Neither task left any evidence (t42's preparation exit 2, t44 reserved then lost the
+            # lease, both status writes failed): both unknown, nothing written for either.
+            self.manifest_back("t42")
+            self.batch_result = {}
             self.shim_calls.clear()
             rc, out, _ = self.start("t42", "t44")
-            self.assertEqual((rc, [c[:2] for c in self.shim_calls]), (2, [["launch", "--batch"]]), out)
-            self.assertNotIn("WAVE LAUNCH BATCH", out)
+            self.assertEqual((rc, [c[:2] for c in self.shim_calls]), (4, [["launch", "--batch"]]), out)
+            self.assertEqual([self.manifest(t)["done"][-1] for t in ("t42", "t44")], ["ready", "ready"])
+            self.assertIn("0 of 2 launched through one launch --batch; t42 exit 4 (uncertain); t44 exit 4 (uncertain)", out)
+
+    def test_a_lease_the_batch_reports_lost_fences_the_first_tasks_anchor_writes(self) -> None:
+        """t42 starts first; t44 then loses the lease at launch's fence (pre-start) or after its
+        reservation (reserved). t42's steps 5-7 make no anchor write; its manifest records the start."""
+        with self.world():
+            self.prep_both()
+            for outcome in ("pre-start", "reserved"):
+                with self.subTest(outcome=outcome):
+                    self.manifest_back("t42")
+                    self.batch_rc = 6
+                    self.batch_said = {"w1-44": (6, outcome)}
+                    self.shim_calls.clear()
+                    rc, out, _ = self.start("t42", "t44")
+                    self.assertEqual(rc, 6, out)
+                    self.assertEqual([c[:2] for c in self.shim_calls], [["launch", "--batch"]], "no execution run, no board set")
+                    self.assertEqual([self.manifest(t)["done"][-1] for t in ("t42", "t44")], ["launched far/w1-42", "ready"])
+                    self.assertIn("WAVE LAUNCH NOTE t42: the lease was lost after startup", out)
+                    self.assertIn(f"t42 exit 6 (started); t44 exit 6 ({outcome})", out)
 
     def manifest_back(self, task: str) -> None:
         """The manifest as prep left it: its launch record taken off, so the task launches again."""
