@@ -531,6 +531,13 @@ def ran_prefix(command: list[str]) -> str:
     return f"tip-run: {shlex.join(command)} under execution slot --bg on "
 
 
+def ran_head(command: list[str], box: str, sha: str, tip: str = "") -> str:
+    """The head of a started run's evidence: the command as run, its box and commit, and, under
+    ``--tip``, the branch whose tip that commit was. Fixed words at a fixed position, so a reader
+    matches it as a prefix and no argv word can stand in for the branch (loopstatement.py)."""
+    return f"{ran_prefix(command)}{box}, at {sha} in a clean checkout" + (tip_words(tip) if tip else "")
+
+
 def tip_words(branch: str) -> str:
     """The words of a started run's evidence that say ``--tip`` read its commit off ``branch``."""
     return f" (the tip of {branch} on GitHub when the run started)"
@@ -779,8 +786,7 @@ def cmd_tip_run(cfg: Config, args: list[str]) -> int:
                 " read its log, then record or conclude the reservation")
         return 4
     running = {"request_id": request_id, "state": "running",
-               "evidence": f"{ran_prefix(parsed.command)}{box}, at {sha} in a clean checkout"
-                           + (tip_words(parsed.tip) if parsed.tip else "")
+               "evidence": ran_head(parsed.command, box, sha, parsed.tip)
                            + (f"; base {facts['base']}" if facts.get("base") else "")
                            + (pin_checked(parsed.pin_backend) if parsed.pin_backend and not backend else ""),
                "observed_sha": sha, "remote_checkout": parsed.checkout,

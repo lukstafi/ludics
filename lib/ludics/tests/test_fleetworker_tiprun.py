@@ -568,7 +568,8 @@ class Starting(unittest.TestCase):
     """A run started with a far side's canned answer; the reservation and the record are mocks."""
 
     def start(self, req: dict[str, Any], far: str, env: dict[str, str] | None = None,
-              flags: list[str] | None = None) -> tuple[int, list[tuple[list[str], dict[str, Any] | None]], list[str]]:
+              flags: list[str] | None = None,
+              command: list[str] | None = None) -> tuple[int, list[tuple[list[str], dict[str, Any] | None]], list[str]]:
         cfg = load_config("/nonexistent/issue-wave/scripts/fleet-worker.sh", env or {}, host="h")
         calls: list[tuple[list[str], dict[str, Any] | None]] = []
         far_args: list[str] = []
@@ -595,7 +596,8 @@ class Starting(unittest.TestCase):
                     mock.patch.object(tiprun, "run_on", side_effect=on_box), \
                     mock.patch.object(tiprun.revision, "branch_head", return_value=SHA), \
                     contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
-                rc = tiprun.cmd_tip_run(cfg, [payload, *(flags or []), "--checkout", "/co", "--", "env", "OCANNL_BACKEND=hip", "true"])
+                rc = tiprun.cmd_tip_run(cfg, [payload, *(flags or []), "--checkout", "/co", "--",
+                                              *(command or ["env", "OCANNL_BACKEND=hip", "true"])])
         self.start_stderr = err.getvalue()
         return rc, calls, far_args
 

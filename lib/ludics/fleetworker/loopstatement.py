@@ -41,9 +41,13 @@ command pins that backend by the project's ``.github/fleet-leg`` (tiprun.py, THE
 ``judged`` is taken only from the loop's own ``<wave>-<name>-<n>`` records concluded ``pass``,
 ``fail`` or ``timeout`` that carry ``"integration": true`` -- the cc loop's coverage mark: its start
 sets it and ``wave loop --rerun`` drops it (registry.py, THE LOOP'S COVERAGE) -- whose request names
-the wave and the repository, and whose running evidence says they ran the loop's command as the entry
-names it now, at the tip of the entry's branch, its pin of the entry's backend checked (tiprun.py's
-``ran_prefix``, ``tip_words`` and ``pin_checked``); ``started`` from those records too. So a run
+the wave and the repository, and whose running evidence begins with the words tip-run writes for the
+loop's command as the entry names it now, at the run's box and commit, at the tip of the entry's
+branch (tiprun.py's ``ran_head``: fixed words at a fixed position, so no argv word can stand in for
+the branch), and ends with its pin of the entry's backend checked (``pin_checked``); ``started``
+from those records too. The driver itself holds the same line: such a run alone makes a tip judged
+at THE RECOVERY, and a recovered run outside it is waited on without renewing anything and its pass
+judges nothing, so the tip runs again as the entry stands. So a run
 from before the entry named the backend, of a command or branch the entry has since changed, or of
 another wave whose ids collide with this loop's, is neither: the statement never credits a run with
 a command, branch, pin or repository it did not have. A rerun is another code path with other ids
@@ -51,15 +55,20 @@ and never writes the statement; nor does a ``not-launched`` or ``cancelled`` rec
 nothing. It writes ``live`` only where the loop covers the tip: after each start, after each
 conclusion, and as a heartbeat (THE BOUND); ``stopped``: before each terminal line (a stop file, a
 red, a cancel, a refusal, an unknown outcome) and at ``wave loop --release``. A stop or a red that
-finds no facts of its own keeps the ref's: with the registry unread a stop withdraws on the
-statement's facts, and a red judgment keeps the ``green`` an earlier driver reported for it.
+finds no facts of its own keeps the ref's: with the registry unread, a stop by a driver that has
+published nothing withdraws the ref's statement as it stands (its producer, command and events,
+relabelled to nothing), and a red judgment keeps the ``green`` an earlier driver reported for it.
+A read of the ref that fails where its facts are needed leaves the ref as it is, never overwritten
+with less; and a ``live`` write never stands on cached facts: with the registry unread it is not
+made.
 
 THE BOUND (the writer's promise, and what a reader accepts as live). The driver renews ``live``
 only while it covers the tip: waiting on a run it started (or recovered), or idle at the tip it just
 read and its last run judged. Then it writes again once HEARTBEAT seconds have passed since its last
-write, and it cuts its idle poll and each ``tip-run --wait``'s ``--within`` to that deadline (30 s
-at least), so the gap between writes is HEARTBEAT plus one call's overhead (a ``--wait``'s ssh and
-registry reads, a tip read), across a run of 80 minutes or more. It writes nothing at a restart
+write, and it cuts its idle poll and each ``tip-run --wait``'s ``--within`` to that deadline
+(rounded up to whole seconds), so the gap between writes is HEARTBEAT plus one call's overhead (a
+``--wait``'s ssh and registry reads, a tip read) and under a second of rounding, across a run of 80
+minutes or more. It writes nothing at a restart
 before a start or an idle tip, nor while its starts are refused or the tip is unread: coverage is
 never renewed while no box runs the suite, and an expired statement stays expired. Each ``live`` carries ``valid-until`` = written + 3 x HEARTBEAT + the loop's poll. A
 reader takes the loop as LIVE only when all hold, a fail-closed allowlist: the ref is there and
@@ -301,7 +310,8 @@ class Publisher:
     trees: dict[str, str]
 
     def read(self) -> Statement | str | None:
-        """The statement the ref names now: None when there is no ref, else it or why it is none."""
+        """The statement the ref names now; None when there is no ref or it holds no statement (one
+        that does not parse); else why it could not be read -- a failure, never an absence."""
         done = gh_api([f"repos/{self.repository}/git/{self.ref.replace('refs/', 'ref/', 1)}", "-q", ".object.sha"], self.timeout)
         if done.rc != 0:
             return None if "HTTP 404" in done.stderr else f"the ref could not be read ({_said(done)})"
@@ -309,7 +319,8 @@ class Publisher:
         done = gh_api([f"repos/{self.repository}/git/commits/{commit}", "-q", ".message"], self.timeout)
         if done.rc != 0:
             return f"the statement commit could not be read ({_said(done)})"
-        return parse(done.stdout)
+        found = parse(done.stdout)
+        return found if isinstance(found, Statement) else None
 
     def publish(self, parent: str, message: str) -> str | None:
         """None once the ref names a new statement commit on ``parent``, else why not."""
