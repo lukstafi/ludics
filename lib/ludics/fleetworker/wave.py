@@ -114,7 +114,8 @@ missing, or a value of the wrong shape is a usage refusal (exit 2) before anythi
                     ``{[planner][, critic]}`` overrides.
   cli_stall_seconds whole seconds a RUNNING CLI worker's stream and     default: 2700
                     worktree must stand still before ``wave drive`` says it stalled
-                    (wavedrive.py, A STALL); no per-task override, which is where a stall hides
+                    (wavedrive.py, A STALL), at least 900 (``CLI_STALL_MIN``: past the longest
+                    foreground wait a worker blocks in); no per-task override, where a stall hides
 
 ``wave heartbeat`` is one tick, re-armed by the coordinator (issue-wave SKILL.md, the heartbeat):
 it sleeps, then prints, in order and nothing piped, ``prs <repository> --wave <wave>`` whole and
@@ -344,6 +345,9 @@ TOP_REQUIRED = ("wave", "repository", "checkout", "worker_prefix", "agent_host",
 TOP_OPTIONAL = ("issue_repository", "vars", "legs", "loops", "project_part", "review", "planning", "profiles", "hosts", "split",
                 "cli_stall_seconds")
 CLI_STALL = 2700  # the default ``cli_stall_seconds``: wavedrive.py's A STALL bound, 45 min (ludics#1668)
+# Its floor: past the longest foreground wait a worker's brief makes it block in (Claude's Bash cap,
+# 600 s; a ``bg-run.sh wait`` of up to 540 s), whose detached batch is outside its tree.
+CLI_STALL_MIN = 900
 ISSUE_NUMBER_SPLIT = "issue-number"
 SPLIT_REQUIRED = ("by", "odd", "even")
 PARITIES = ("odd", "even")
@@ -827,10 +831,11 @@ def parse_wave(path: str, data: Any) -> Wave:
 
 
 def stall_seconds(top: dict[str, Any]) -> int:
-    """``cli_stall_seconds``: positive whole seconds, ``CLI_STALL`` when absent."""
+    """``cli_stall_seconds``: whole seconds, at least ``CLI_STALL_MIN``, ``CLI_STALL`` when absent."""
     value: Any = top.get("cli_stall_seconds", CLI_STALL)
-    if not (isinstance(value, int) and not isinstance(value, bool) and value > 0):
-        raise ValueError("the wave file.cli_stall_seconds must be a positive whole number of seconds")
+    if not (isinstance(value, int) and not isinstance(value, bool) and value >= CLI_STALL_MIN):
+        raise ValueError(f"the wave file.cli_stall_seconds must be a whole number of seconds, at least {CLI_STALL_MIN}"
+                         " (past the longest foreground wait a worker blocks in)")
     return value
 
 

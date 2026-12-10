@@ -13,6 +13,7 @@ import shutil
 import shlex
 import signal
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -6438,6 +6439,7 @@ class DriveStall(DriveCase):
         self.events, self.head, self.age, self.dirty, self.slot = 40, "abc1234", "8 hours ago", 2, "none"
         self.last_event = 0.0  # the far side's quiet is the fake clock since this
         self.claude = False
+        self.listings = 0
         self.records()
 
     def status_line(self, state: str = "", results: int | str | None = None) -> str:
@@ -6452,16 +6454,24 @@ class DriveStall(DriveCase):
         return (f"RUNNING far/w1-42 kind=gemini session={self.session} stream: {self.events} events, {quiet}s quiet,"
                 f" last=step_update:tool:ACTIVE | {tree} | resumes={self.resumes} stderr=0B slot={self.slot}\n")
 
+    def listing(self, _cfg: Any, waiter: Any, options: Any, *, timeout: float | None = None) -> Done:
+        """execution.listing, as the driver's A STALL calls it: bounded, active and compact."""
+        self.assertIsNone(waiter)
+        self.assertEqual((options, timeout), ({"active": True, "compact": True}, wavedrive.REGISTRY_WAIT))
+        self.listings += 1
+        return Done(self.rc.get("execution list", 0), self.out.get("execution list", ""))
+
     def poll(self, at: float) -> str:
         self.clock = at
-        with self.world():
+        self.listings = 0
+        with self.world(), mock.patch.object(wavedrive, "listing", side_effect=self.listing):
             return self.once()[1]
 
     def stalls(self) -> list[str]:
         return [why for why in self.attention() if why.startswith("RUNNING and stalled")]
 
     def registry_reads(self) -> int:
-        return sum(1 for c in self.calls if c[:2] == ["execution", "list"])
+        return self.listings
 
     def records(self, *records: dict[str, Any]) -> None:
         self.out["execution list"] = json.dumps(list(records))
@@ -6560,17 +6570,17 @@ class DriveStall(DriveCase):
     def test_unreadable_readings_are_not_judged(self) -> None:
         self.clock = 20000.0
         good = self.status_line()  # 20000s quiet, a mark that will stand
-        for broken in ("?s quiet", "dirty=?", ""):
+        for broken in ("? events", "?s quiet", "head=?", "dirty=?", ""):
             with self.subTest(broken=broken or "the readable twin"):
                 self.fresh()
-                self.out["status"] = (good.replace("20000s quiet", "?s quiet") if broken == "?s quiet"
-                                      else good.replace("dirty=2", "dirty=?") if broken else good)
+                self.out["status"] = good.replace({"? events": "40 events", "?s quiet": "20000s quiet", "head=?": "head=abc1234",
+                                                   "dirty=?": "dirty=2", "": ""}[broken], broken)
                 self.poll(10000.0)
                 self.poll(10000.0 + 9999)
                 self.assertEqual(len(self.stalls()), 0 if broken else 1)
 
     def test_a_slot_held_or_awaited_by_its_tree_holds_the_clock_off(self) -> None:
-        for word in ("held", "waiting"):
+        for word in ("held", "leg", "waiting"):
             with self.subTest(slot=word):
                 self.fresh()
                 self.slot = word
@@ -6578,12 +6588,21 @@ class DriveStall(DriveCase):
                 self.poll(10000.0 + 9000)
                 self.assertEqual(self.stalls(), [])
                 self.assertEqual(self.registry_reads(), 0)
-                self.slot = "none"  # the wait ended with nothing moved: a whole bound from its last read
+                self.slot = "none"  # the wait ended with nothing moved: a whole bound from the first clear read
                 self.poll(10000.0 + 9030)
-                self.poll(10000.0 + 9000 + 2699)
+                self.poll(10000.0 + 9030 + 2699)
                 self.assertEqual(self.stalls(), [])
-                self.poll(10000.0 + 9000 + 2700)
+                self.poll(10000.0 + 9030 + 2700)
                 self.assertEqual(len(self.stalls()), 1)
+
+    def test_a_driver_restarted_across_a_slot_wait_starts_afresh(self) -> None:
+        self.slot = "held"
+        self.poll(10000.0)  # saved with the wait in flight
+        self.slot = "none"
+        self.poll(10000.0 + 20000)  # the next driver's first read, the wait long over
+        self.assertEqual(self.stalls(), [], "a gap across an explained wait is no stall")
+        self.poll(10000.0 + 20000 + 2700)
+        self.assertEqual(len(self.stalls()), 1)
 
     def test_a_told_stall_is_not_rearmed_by_an_exemption_coming_and_going(self) -> None:
         self.poll(10000.0)
@@ -6620,12 +6639,29 @@ class DriveStall(DriveCase):
                 self.poll(10000.0 + 2700)
                 self.assertEqual(len(self.stalls()), 1 if told else 0)
                 if not told:
-                    self.records()  # the wait ended: a whole bound from its last read
+                    self.records()  # the wait ended: a whole bound from the first clear read
                     self.poll(10000.0 + 2730)
-                    self.poll(10000.0 + 2700 + 2699)
+                    self.poll(10000.0 + 2730 + 2699)
                     self.assertEqual(self.stalls(), [])
-                    self.poll(10000.0 + 2700 + 2700)
+                    self.poll(10000.0 + 2730 + 2700)
                     self.assertEqual(len(self.stalls()), 1)
+
+    def test_a_registry_wait_is_read_each_poll_and_its_end_starts_the_interval(self) -> None:
+        self.records({"request": {"wave": "wv", "worker": "w1-42"}, "state": "suspended", "suspended_by": "m1"})
+        self.poll(10000.0)
+        self.poll(12700.0)  # due: the window explains it
+        at = 12730.0
+        while at < 15380.0:
+            self.poll(at)
+            self.assertEqual(self.registry_reads(), 1, "a registry wait is read again each poll while it lasts")
+            at += 30.0
+        self.records()  # the window concluded at 15380, a minute before the old clock would fire
+        self.poll(15380.0)
+        self.poll(15400.0)
+        self.poll(15380.0 + 2699)
+        self.assertEqual(self.stalls(), [], "a minute of unexplained quiet is no 45-minute stall")
+        self.poll(15380.0 + 2700)
+        self.assertEqual(len(self.stalls()), 1)
 
     def test_an_unread_registry_or_tree_is_said_never_a_silence(self) -> None:
         for rc in (4, 124):  # unreachable, or answering ssh and hanging past REGISTRY_WAIT
@@ -6638,6 +6674,32 @@ class DriveStall(DriveCase):
                 [said] = self.stalls()
                 self.assertIn("its process tree did not read (slot=?), so a slot it holds is unchecked", said)
                 self.assertIn("the registry did not answer, so a window or a request's deadline is unchecked", said)
+
+    def test_a_status_that_did_not_read_keeps_the_clock(self) -> None:
+        self.poll(10000.0)
+        self.rc["status"], self.out["status"] = 127, ""  # the subprocess did not start: no state at all
+        self.poll(11000.0)
+        del self.rc["status"], self.out["status"]
+        self.poll(12700.0)
+        self.assertEqual(len(self.stalls()), 1, "the observation did not start over")
+        self.rc["status"], self.out["status"] = 127, ""
+        self.poll(12730.0)
+        del self.rc["status"], self.out["status"]
+        self.poll(20000.0)
+        self.assertEqual(len(self.stalls()), 1, "a told stall stays told across an unread poll")
+
+    def test_a_driver_stopped_between_the_line_and_the_saved_clock_does_not_tell_again(self) -> None:
+        self.poll(10000.0)
+        clock = os.path.join(self.wavedir, "logs", "drive.stall")
+        with open(clock, encoding="utf-8") as f:
+            before = f.read()
+        self.poll(12700.0)
+        self.assertEqual(len(self.stalls()), 1)
+        with open(clock, "w", encoding="utf-8") as f:
+            f.write(before)  # the line written, the clock as it stood before the stop
+        self.poll(12730.0)
+        self.poll(20000.0)
+        self.assertEqual(len(self.stalls()), 1)
 
     def test_the_told_turn_is_still_answered_when_it_returns(self) -> None:
         self.poll(10000.0)
@@ -6652,17 +6714,103 @@ class DriveStall(DriveCase):
 
     def test_cli_stall_seconds_sets_the_bound_and_is_validated(self) -> None:
         with open(self.path, "w") as f:
-            json.dump(wave_data(self.dir, cli_stall_seconds=600), f)
+            json.dump(wave_data(self.dir, cli_stall_seconds=900), f)
         self.poll(10000.0)
         self.last_event = 10000.0
-        self.poll(10000.0 + 599)
+        self.poll(10000.0 + 899)
         self.assertEqual(self.stalls(), [])
-        self.poll(10000.0 + 600)
+        self.poll(10000.0 + 900)
         self.assertEqual(len(self.stalls()), 1)
         self.assertEqual(wave.parse_wave(self.path, wave_data(self.dir)).cli_stall, 2700)
-        for bad in (0, -5, True, 1.5, "600"):
-            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "cli_stall_seconds must be a positive whole"):
+        for bad in (0, -5, True, 899.5, "900", 600, 899):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "cli_stall_seconds must be a whole number of seconds, at least 900"):
                 wave.parse_wave(self.path, wave_data(self.dir, cli_stall_seconds=bad))
+
+
+class TreeSlot(unittest.TestCase):
+    """farside.TREE_SLOT_PY, status's slot= read (ludics#1668): a record counts only while its lock is
+    held, a leg only within its --deadline, and anything it cannot attribute is ``?``."""
+
+    PS = ("  100     1 05:00:00 bash run.sh\n"
+          "  101   100 04:00:00 claude -p\n"
+          "  102   101    01:00:00 /bin/bash fleet-worker.sh execution leg --request r --deadline 7200 -- sh -c 'run all'\n"
+          "  200     1 1-00:00:00 other\n")
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = os.path.join(self.tmp.name, "slots")
+        self.box = os.path.join(self.root, "testbox")
+        os.makedirs(self.box)
+        self.bin = os.path.join(self.tmp.name, "bin")
+        os.makedirs(self.bin)
+        self.ps = self.PS.replace("--deadline 7200", "")  # no leg unless a case says so
+        self.held: list[int] = []
+        self.addCleanup(self.release)
+        self.addCleanup(self.tmp.cleanup)
+
+    def release(self) -> None:
+        for descriptor in self.held:
+            os.close(descriptor)
+        self.held.clear()
+
+    def record(self, name: str, text: str, lock: bool) -> None:
+        path = os.path.join(self.box, name)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+        if lock:  # a holder of its own, as the slot's wrapper or a waiter keeps it
+            descriptor = os.open(path, os.O_RDONLY)
+            fcntl.flock(descriptor, fcntl.LOCK_EX)
+            self.held.append(descriptor)
+
+    def read(self, *panes: str, ps_rc: int = 0) -> str:
+        table = os.path.join(self.tmp.name, "ps.out")
+        with open(table, "w", encoding="utf-8") as f:
+            f.write(self.ps)
+        fake = os.path.join(self.bin, "ps")
+        with open(fake, "w", encoding="utf-8") as f:
+            f.write(f"#!/bin/sh\ncat {shlex.quote(table)}\nexit {ps_rc}\n")
+        os.chmod(fake, 0o755)
+        done = subprocess.run([sys.executable, "-", self.root, *(panes or ("100",))], input=farside.TREE_SLOT_PY,
+                              capture_output=True, text=True, env={**os.environ, "PATH": f"{self.bin}:{os.environ['PATH']}"},
+                              check=True)
+        return done.stdout.strip()
+
+    def test_a_record_counts_only_while_its_lock_is_held(self) -> None:
+        self.record("slot.0", json.dumps({"pid": 101, "command": ["x"], "started": 1, "deadline": None}), lock=False)
+        self.record("waiting.101", "{}", lock=False)
+        self.assertEqual(self.read(), "none", "a holder or waiter that has gone (an exited child, a reused pid) holds nothing")
+        self.release()
+        self.record("waiting.101", "{}", lock=True)
+        self.assertEqual(self.read(), "waiting")
+        self.record("slot.0", json.dumps({"pid": 101, "command": ["x"], "started": 1, "deadline": None}), lock=True)
+        self.assertEqual(self.read(), "held", "held before waiting")
+
+    def test_another_trees_holder_is_not_its_own(self) -> None:
+        self.record("slot.1", json.dumps({"pid": 200, "command": ["x"], "started": 1, "deadline": None}), lock=True)
+        self.record("waiting.200", "{}", lock=True)
+        self.assertEqual(self.read(), "none")
+
+    def test_a_record_read_whole_however_long(self) -> None:
+        self.record("slot.0", json.dumps({"pid": 101, "command": ["x" * 80000], "started": 1, "deadline": None}), lock=True)
+        self.assertEqual(self.read(), "held")
+
+    def test_a_held_slot_it_cannot_attribute_is_unknown(self) -> None:
+        self.record("slot.0", "{not json", lock=True)
+        self.assertEqual(self.read(), "?")
+
+    def test_a_leg_counts_only_within_its_deadline_and_only_its_own_option(self) -> None:
+        self.ps = self.PS
+        self.assertEqual(self.read(), "leg")
+        self.ps = self.PS.replace("01:00:00", "02:01:01")  # 7261 s: past 7200 + LEG_GRACE
+        self.assertEqual(self.read(), "none")
+        self.ps = self.PS.replace("--deadline 7200 -- sh -c", "-- sh -c --deadline 7200")  # the command's word, not the leg's
+        self.assertEqual(self.read(), "none")
+        self.ps = self.PS.replace("  102   101", "  102   200")  # another tree's leg
+        self.assertEqual(self.read(), "none")
+
+    def test_no_tree_or_no_process_table_is_unknown(self) -> None:
+        self.assertEqual(self.read("x"), "?")
+        self.assertEqual(self.read(ps_rc=1), "?")
 
 
 class DriveClaude(DriveCase):

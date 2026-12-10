@@ -1640,46 +1640,135 @@ stream_unread() {
 
 
 # `status`'s slot field (ludics#1668; wavedrive.py, A STALL): whether a RUNNING worker's own process
-# tree holds or awaits one of this box's run-time slots, so the driver can tell a stall from a
-# batch the worker waits on. What it reads, a fail-closed allowlist: the pane pids of the worker's
-# tmux session, one `ps -A -o pid= -o ppid= -o etime=` (the tree is those panes and their
-# descendants, by parent pid, each with its start, now less its elapsed time), and in each box
-# directory under FLEET_SLOT_STATE (default ~/.local/state/fleet-execution-slots; a leading literal
-# `$HOME/` expanded here, as `execution slot` expands it) the `slot.<n>` holder records' `pid` and
-# `started` (slotrecord.py: the process that took the slot, which runs or execs the batch) and the
-# `waiting.<pid>` records' names and mtimes. A record counts when its pid is in the tree AND that
-# process started no later than the record was written (`started`, or the waiting file's mtime,
-# within 5 s): a record its holder left behind names a pid a later process may reuse, and that
-# process started after it. `held` when a holder record counts, else `waiting` when a waiting record
-# does (a slot queue, or a --wait-window wait for a measurement), else `none`; `?` when the panes or
-# the process table do not read. Not read: flocks, the measurement lock, the registry, a batch the
-# worker detached from its tree (bg-run.sh's spawn: the worker then blocks in short waits, so its
-# stream is not quiet), CPU usage.
-_TREE_SLOT = r"""tree_slot() {
-  local panes table tree f pid at born dir="${FLEET_SLOT_STATE:-$HOME/.local/state/fleet-execution-slots}" found=none
+# tree is waiting on something bounded, so the driver can tell a stall from a batch. The tree is the
+# worker's tmux pane pids and their descendants, by parent pid, from one `ps -A -ww -o pid= -o ppid=
+# -o etime= -o args=`. What it reads beside it, a fail-closed allowlist, in each box directory under
+# FLEET_SLOT_STATE (default ~/.local/state/fleet-execution-slots; a leading literal `$HOME/`
+# expanded here, as `execution slot` expands it):
+#   held     a `slot.<n>` file whose flock is held NOW (holders.py's held_now test: a non-blocking
+#            exclusive lock on a new read-only descriptor fails) and whose holder record, read
+#            whole as JSON (slotrecord.py), names a `pid` in the tree;
+#   leg      a process in the tree whose argv holds `execution leg` and, before its `--`, a
+#            `--deadline <n>`, that has run no longer than n + LEG_GRACE seconds: an explicitly
+#            bounded leg on another box (assign's leg_options), whose slot is on that box;
+#   waiting  a `waiting.<pid>` file whose flock is held now, its pid in the tree (a slot queue, or a
+#            --wait-window wait for a measurement);
+# in that order, else `?` when the panes, the process table or Python did not read, or a held slot
+# file's holder could not be attributed (its record unreadable), else `none`. A record whose lock is
+# free names nobody, whatever pid it holds (a holder or waiter that has gone, a pid reused since).
+# Not read: the lock table, the measurement lock, the registry, a batch the worker detached from
+# its tree (bg-run.sh's spawn: the worker then blocks in waits far shorter than the wave file's
+# cli_stall_seconds floor, so its stream is not quiet), CPU usage. The check takes a free slot's lock
+# for an instant, as `execution slot --holders` does. Boundary: a held slot file whose record names
+# an earlier taker (a taker that wrote none) is read as that earlier taker's.
+LEG_GRACE = 60
+TREE_SLOT_PY = """import fcntl, json, os, re, subprocess, sys
+
+root, panes = sys.argv[1], sys.argv[2:]
+
+
+def secs(elapsed):
+    days, _, rest = elapsed.rpartition("-")
+    total = 0
+    for part in rest.split(":"):
+        total = total * 60 + int(part)
+    return total + 86400 * (int(days) if days else 0)
+
+
+try:
+    table = subprocess.run(["ps", "-A", "-ww", "-o", "pid=", "-o", "ppid=", "-o", "etime=", "-o", "args="],
+                           capture_output=True, text=True, errors="replace", timeout=20, check=True).stdout
+    rows = []
+    for line in table.splitlines():
+        words = line.split(None, 3)
+        if len(words) >= 3 and words[0].isdigit() and words[1].isdigit():
+            rows.append((int(words[0]), int(words[1]), secs(words[2]), words[3] if len(words) > 3 else ""))
+except (OSError, ValueError, subprocess.SubprocessError):
+    print("?")
+    sys.exit(0)
+tree = {int(p) for p in panes if p.isdigit()}
+if not tree:
+    print("?")
+    sys.exit(0)
+grew = True
+while grew:
+    grew = False
+    for pid, parent, _, _ in rows:
+        if pid not in tree and parent in tree:
+            tree.add(pid)
+            grew = True
+
+
+def locked(path):
+    try:
+        descriptor = os.open(path, os.O_RDONLY)
+    except OSError:
+        return None
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return True
+    finally:
+        os.close(descriptor)
+    return False
+
+
+def leg_left(args, ran):
+    words = args.split()
+    for i in range(len(words) - 1):
+        if words[i] == "execution" and words[i + 1] == "leg":
+            rest = words[i + 2:]
+            rest = rest[:rest.index("--")] if "--" in rest else rest
+            for j in range(len(rest) - 1):
+                if rest[j] == "--deadline" and rest[j + 1].isdigit():
+                    return ran <= int(rest[j + 1]) + LEG_GRACE
+    return False
+
+
+found = set()
+for pid, _, ran, args in rows:
+    if pid in tree and leg_left(args, ran):
+        found.add("leg")
+boxes = sorted(os.listdir(root)) if os.path.isdir(root) else []
+for box in boxes:
+    directory = os.path.join(root, box)
+    if not os.path.isdir(directory):
+        continue
+    for name in sorted(os.listdir(directory)):
+        slot, waiter = re.fullmatch(r"slot[.][0-9]+", name), re.fullmatch(r"waiting[.]([0-9]+)", name)
+        if not (slot or waiter):
+            continue
+        path = os.path.join(directory, name)
+        held = locked(path)
+        if held is False:
+            continue
+        if held is None:
+            found.add("?")
+            continue
+        if waiter:
+            if int(waiter.group(1)) in tree:
+                found.add("waiting")
+            continue
+        try:
+            with open(path, encoding="utf-8") as f:
+                record = json.load(f)
+        except (OSError, ValueError, RecursionError):
+            record = None
+        pid = record.get("pid") if isinstance(record, dict) else None
+        if type(pid) is not int:
+            found.add("?")
+        elif pid in tree:
+            found.add("held")
+print(next((word for word in ("held", "leg", "waiting", "?") if word in found), "none"))
+""".replace("LEG_GRACE", str(LEG_GRACE))
+_TREE_SLOT = FLEET_PYTHON + r"""tree_slot() {
+  local panes py dir="${FLEET_SLOT_STATE:-$HOME/.local/state/fleet-execution-slots}"
   case "$dir" in '$HOME/'*) dir="$HOME/${dir#'$HOME/'}" ;; esac
   panes=$(tm list-panes -s -t "=$(sess "$1")" -F '#{pane_pid}' 2>/dev/null) && [ -n "$panes" ] || { printf '?'; return; }
-  table=$(ps -A -o pid= -o ppid= -o etime= 2>/dev/null) && [ -n "$table" ] || { printf '?'; return; }
-  tree=$(awk -v roots="$panes" -v now="$(now)" '
-    function secs(e,   d, n, a, s) { d = 0; if (index(e, "-")) { d = substr(e, 1, index(e, "-") - 1); e = substr(e, index(e, "-") + 1) }
-                                     n = split(e, a, ":"); s = a[n] + 60 * a[n - 1]; if (n == 3) s += 3600 * a[1]; return s + 86400 * d }
-    BEGIN { n = split(roots, r, "\n"); for (i = 1; i <= n; i++) if (r[i] != "") t[r[i]] = 1 }
-    { p[NR] = $1; q[NR] = $2; born[$1] = now - secs($3) }
-    END { do { grew = 0; for (i = 1; i <= NR; i++) if (!(p[i] in t) && (q[i] in t)) { t[p[i]] = 1; grew = 1 } } while (grew)
-          for (k in t) if (k in born) print k, born[k] }' <<< "$table")
-  # born_by <pid> <epoch>: the tree holds pid, and it started no later than epoch (+5 s).
-  born_by() { born=$(awk -v p="$1" '$1 == p { print $2 }' <<< "$tree"); [ -n "$born" ] && [ -n "$2" ] && [ "$born" -le $(( $2 + 5 )) ]; }
-  for f in "$dir"/*/slot.*; do
-    [ -f "$f" ] || continue
-    read -r pid at <<< "$(head -c 65536 "$f" 2>/dev/null | jq -r 'if type == "object" and (.pid | type) == "number" and (.started | type) == "number"
-      then "\(.pid) \(.started | floor)" else empty end' 2>/dev/null)"
-    [ -n "$pid" ] && born_by "$pid" "$at" && { printf held; return; }
-  done
-  for f in "$dir"/*/waiting.*; do
-    [ -f "$f" ] || continue
-    at=$(mtime "$f"); [ "$at" != 0 ] && born_by "${f##*/waiting.}" "$at" && found=waiting
-  done
-  printf '%s' "$found"
+  py=$(fleet_python) || { printf '?'; return; }
+  # shellcheck disable=SC2086 # the pane pids, one word each
+  "$py" - "$dir" $panes 2>/dev/null <<'TREE_SLOT_PY' | head -n 1 | grep -E '^(held|leg|waiting|none|[?])$' || printf '?'
+""" + TREE_SLOT_PY + r"""TREE_SLOT_PY
 }
 """
 
@@ -1701,7 +1790,11 @@ esac
 events=$(grep -c . "$d/stream.jsonl" 2>/dev/null); [ "$?" -le 1 ] && [ -n "$events" ] || events='?'
 if git -C "$cwd" rev-parse --git-dir >/dev/null 2>&1; then
   if porcelain=$(git -C "$cwd" status --porcelain 2>/dev/null); then dirty=$(grep -c . <<< "$porcelain"); else dirty='?'; fi
-  wt="head=$(git -C "$cwd" log -1 --format='%h %cr' 2>/dev/null) dirty=$dirty branch=$(git -C "$cwd" rev-parse --abbrev-ref HEAD 2>/dev/null)"
+  # The tip by a checked one-line read (`?` when it does not read), its age apart, with no signature
+  # lines a log.showSignature config would add (ludics#1668).
+  tip=$(git -C "$cwd" rev-parse --verify --quiet --short HEAD 2>/dev/null) && [ -n "$tip" ] || tip='?'
+  age=$(git -C "$cwd" -c log.showSignature=false log -1 --format='%cr' 2>/dev/null | head -n 1)
+  wt="head=$tip $age dirty=$dirty branch=$(git -C "$cwd" rev-parse --abbrev-ref HEAD 2>/dev/null)"
 else
   wt="cwd not a git repo (or gone)"
 fi

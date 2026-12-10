@@ -151,16 +151,16 @@ with the wait to run in the foreground.
   time, the last event type, and the worktree's head age and dirty count; for a Claude worker
   also its turn state, its listed background tasks, how many messages it has not echoed
   yet (`unread`), and `results=`, the turns its stream has ended since the launch (the handoff
-  driver's name for each turn of the one process), and last `slot=`: `held` or `waiting` when a
-  `RUNNING` worker's own process tree holds or awaits a slot. A `RUNNING` worker is silent between
+  driver's name for each turn of the one process), and last `slot=`: `held`, `leg` or `waiting` when a
+  `RUNNING` worker's tree holds a slot, runs a leg within its `--deadline`, or awaits a slot. A `RUNNING` worker is silent between
   events and has no yield signal, so the test is **stream quiet AND worktree unmoved over a
-  wall-clock window** (a long test run is quiet on both for its duration; a review round is not),
-  read the same way on every box. The machine-level checks of SKILL.md's *Verify externally* apply
+  wall-clock window** (a long test run is quiet on both; a review round is not), read the same way
+  on every box. The machine-level checks of SKILL.md's *Verify externally* apply
   on top.
 - **`wave drive` runs that test each poll** (wavedrive.py, *A STALL*): one `DRIVE ATTENTION` line
-  per stall, past `cli_stall_seconds` (the wave file; default 45 min), held off by a slot its tree
-  holds or awaits, a window suspending its record, or its request's deadline. The dirty count
-  counts paths, not bytes. With no driver, take two `status` reads a window apart.
+  per stall, past `cli_stall_seconds` (the wave file; default 45 min, at least 15), held off by
+  those three, a window suspending its record, or its request's deadline. The dirty count
+  counts paths, not bytes. With no driver, compare two `status` reads.
 - **Nothing is stranded by a coordinator interruption; the wave just went unobserved.**
   Detached workers keep running on their boxes, so after any interruption the recovery is
   `fleet-worker.sh ls` across the fleet, then `attach` again per running worker and
