@@ -6517,7 +6517,7 @@ leg_said() { # <pattern>: wait up to 40 s for the waiting leg's output to show i
 env FLEET_SLOT_WINDOW_POLL=5 "${FWL[@]}" execution leg --request leg-s --rev claude/topic --checkout "$lco" --worktree "$lwt" \
   --wait-window=120 -- tools/check.sh > "$TMP/leg-ww.out" 2>&1 &
 lww=$!
-if leg_said "^EXECUTION LEG testbox: waiting up to 120s (--wait-window) for it to conclude, then for a slot, for: tools/check.sh; measurement window [^ ]* of wave w, task [^ ]*, with no deadline recorded$"; then
+if leg_said "^EXECUTION LEG testbox: waiting up to 120s (--wait-window) for it to conclude, then for a slot, for: tools/check.sh$"; then
   ok "a leg given --wait-window waits for the window that suspended its standing record"
   # THE WAITERS (ludics-lite#719): its first read, the one that found its record suspended, named
   # the request, and the anchor resolved the box from it.
@@ -7989,10 +7989,11 @@ setup_step "could not publish the drained hold opening (setup)" "${FWS[@]}" exec
 expect "a bare --wait-window batch returns its run directory at once behind a window due in two hours" 0 "^$TMP/slot-dl/run-1$" -- \
   env FLEET_SLOT_WINDOW_POLL=1 "${FWS[@]}" execution slot --bg "$TMP/slot-dl" --wait-window --wait 0 -- echo after-the-long-window
 dbd="$TMP/slot-dl/run-1"
-if held "$dbd/log" "waiting up to 7[12][0-9][0-9]s (--wait-window, to measurement dl-long's deadline [^ ]*) for it to conclude, then for a slot, for: echo after-the-long-window; measurement window dl-long of wave w, task dl-long, due by [^ ]* (in 1[12][0-9] min)$"; then
+if held "$dbd/log" "waiting up to 7[12][0-9][0-9]s (--wait-window, to measurement dl-long's deadline [^ ]*) for it to conclude, then for a slot, for: echo after-the-long-window$"; then
   ok "...which waits to the window's own deadline, past the hour (#737)"
-  grep -q "measurement window dl-long holds testbox (.*; due to conclude by [^ ]*); measurement window dl-long of wave [^ ]*, task dl-long, due by [^ ]* (in 1[12][0-9] min)$" "$dbd/log" &&
-    ok "...naming its wave, task and when the window is due (THE HOLDER'S FACTS, #1698)" || ko "the waiting batch did not name the window's deadline: $(cat "$dbd/log")"
+  grep -q "measurement window dl-long holds testbox (.*; due to conclude by [^ ]*)$" "$dbd/log" &&
+    grep -q "^EXECUTION SLOT testbox: window facts: measurement window dl-long of wave w, task dl-long, due by [^ ]* (in 1[12][0-9] min)$" "$dbd/log" &&
+    ok "...naming when the window is due, and its wave, task and deadline on a line of their own (THE HOLDER'S FACTS, #1698)" || ko "the waiting batch did not name the window's deadline: $(cat "$dbd/log")"
   expect "status <box> names the window holding the box, with its wave, task and deadline (#1698)" 0 \
     "^STATUS testbox: held by measurement window dl-long of wave [^ ]*, task dl-long, due by [^ ]* (in 1[12][0-9] min)$" -- "${FWS[@]}" status testbox
   fixture_done dl-long
@@ -8013,7 +8014,7 @@ fixture_done dl-short
 setup_step "could not open the window (setup)" "${FWS[@]}" execution window --no-gap testbox "$(slotreq dl-none measurement)"
 env FLEET_SLOT_WINDOW_POLL=1 "${FWS[@]}" execution slot --bg "$TMP/slot-dn" --wait-window --wait 0 -- echo after-no-deadline >/dev/null
 dnd="$TMP/slot-dn/run-1"
-held "$dnd/log" "waiting up to 3600s (--wait-window) for it to conclude, then for a slot, for: echo after-no-deadline; measurement window dl-none of wave w, task dl-none, with no deadline recorded$" &&
+held "$dnd/log" "waiting up to 3600s (--wait-window) for it to conclude, then for a slot, for: echo after-no-deadline$" &&
   ok "a bare --wait-window behind a window that records no deadline waits the hour, as before"
 fixture_done dl-none
 expect "...and runs once it concludes (rc=0)" 0 "rc=0" -- "$BGR" wait "$dnd" --within 30

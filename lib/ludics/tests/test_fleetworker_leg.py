@@ -1346,7 +1346,9 @@ class WindowWait(unittest.TestCase):
         assert isinstance(result, dict)
         self.assertEqual((result["state"], out, reads), ("launching", "", 3))
         self.assertIn("EXECUTION LEG testbox: measurement window w2 holds testbox (its record is not in this read of"
-                      " the registry)", err)
+                      " the registry)\nEXECUTION LEG testbox: window facts: w2: no recorded window facts\n"
+                      "EXECUTION LEG testbox: waiting up to 30s (--wait-window) for it to conclude, then for a slot, for:"
+                      " tools/check.sh\n", err)
 
     def test_a_suspension_the_registry_never_ends_is_refused_at_the_bound_naming_its_window(self) -> None:
         orphan = [standing(by="w9"), window("w1", "concluded")]

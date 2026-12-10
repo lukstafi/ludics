@@ -698,12 +698,13 @@ class Queue(unittest.TestCase):
             slot.take_slot("testbox", self.dir, cap, 0, True, wait, None, ["make"], None)
         return caught.exception.rc, out.getvalue(), err.getvalue()
 
-    def test_a_timeout_names_the_measurements_outstanding_when_it_gave_up_and_nothing_else(self) -> None:
+    def test_a_timeout_names_the_measurements_outstanding_at_the_read_after_it_and_nothing_else(self) -> None:
         # THE HOLDER'S FACTS at a slot wait's timeout (ludics#1698; the review checkpoint's
-        # boundary): the registry read made when the wait gave up, worded as exactly that.
+        # boundary): what the registry read made after the wait found, worded as exactly that.
         self.hold(1, ["make", "other-batch"], None)
         window = owed("m-1", worker="t9", wave="ow", due_in=300)
-        for read, said in (([window], "; outstanding on testbox when the wait gave up: measurement window m-1 of wave ow,"
+        for read, said in (([window], "; outstanding on testbox at the registry read after the wait: measurement window"
+                                      " m-1 of wave ow,"
                                       " task t9, due by "),
                            ([measurement("elsewhere", box="otherbox")], "")):
             with self.subTest(said=said):
@@ -817,8 +818,8 @@ class WindowWait(unittest.TestCase):
         self.assertIn("no measurement holds testbox after", err)
 
     def test_a_progress_line_names_the_deadline_a_hold_opening_moved(self) -> None:
-        # THE HOLDER'S FACTS (ludics#1698; the review checkpoint): the first line keeps its old
-        # clauses and adds the provisional facts; a progress line after the hold opened says the new deadline.
+        # THE HOLDER'S FACTS (ludics#1698; the review checkpoint): the wait's lines keep main's wording,
+        # and the facts follow each on a line of their own; after the hold opened, the new deadline.
         provisional = {**measurement("win", due_in=7200), "hold_opened_at": None}
         opened = {**measurement("win", due_in=600), "hold_opened_at": "2026-12-10T16:00:00+00:00"}
         concluded = [measurement("win", state="concluded")]
@@ -826,10 +827,14 @@ class WindowWait(unittest.TestCase):
             result, _, err = self.wait([provisional], [[provisional], [opened], [opened], [opened], [opened]] + [concluded],
                                        bound=600)
         self.assertEqual(result, concluded)
-        self.assertRegex(err, r"reserved 2026-10-12T00:00:00\+00:00; due to conclude by \S+\); measurement window win of"
-                              r" wave wv, task w, due by \S+ \(in 120 min\); its hold has not opened yet")
-        self.assertRegex(err, r"still waiting for measurement win \(\d+s of 600s, --wait-window\); measurement window win"
-                              r" of wave wv, task w, due by \S+ \(in 10 min\)\n")
+        self.assertRegex(err, r"reserved 2026-10-12T00:00:00\+00:00; due to conclude by \S+\)\n"
+                              r"EXECUTION SLOT testbox: window facts: measurement window win of wave wv, task w, due by \S+"
+                              r" \(in 120 min\); its hold has not opened yet, and its budget starts when it does\n"
+                              r"EXECUTION SLOT testbox: waiting up to 600s \(--wait-window\) for it to conclude, then for a"
+                              r" slot, for: echo x\n")
+        self.assertRegex(err, r"still waiting for measurement win \(\d+s of 600s, --wait-window\)\n"
+                              r"EXECUTION SLOT testbox: window facts: measurement window win of wave wv, task w, due by \S+"
+                              r" \(in 10 min\)\n")
 
     def ended(self, first: list[dict[str, Any]], reads: list[Any], bound: slot.WindowBound = 30
               ) -> tuple[object, str, str]:
@@ -1084,8 +1089,8 @@ class WindowDeadline(unittest.TestCase):
         self.assertRegex(err, r"waiting up to 7200s \(--wait-window, to measurement win's deadline \S+\)"
                               r" for it to conclude, then for a slot, for: echo x")
         # THE HOLDER'S FACTS (registry.py, ludics#1698): its wave, task and deadline, minutes by the listing.
-        self.assertRegex(err, r"reserved 2026-10-12T00:00:00\+00:00; due to conclude by \S+\); measurement window win of"
-                              r" wave wv, task w, due by \S+ \(in 120 min\)\n")
+        self.assertRegex(err, r"reserved 2026-10-12T00:00:00\+00:00; due to conclude by \S+\)\nEXECUTION SLOT testbox:"
+                              r" window facts: measurement window win of wave wv, task w, due by \S+ \(in 120 min\)\n")
 
     def test_a_bare_wait_is_refused_at_the_deadline_naming_it(self) -> None:
         window = measurement("win", due_in=1)
@@ -1269,14 +1274,18 @@ class WindowDeadline(unittest.TestCase):
         self.assertEqual(win["deadline_left"], 120, "the read itself is not changed")
 
     def test_free_text_in_the_wait_line_never_splits_it(self) -> None:
-        # The confirm checkpoint: the describe line's own clauses are one line, as the facts are.
+        # The confirm checkpoints: the describe line's own clauses are one line, and the facts are a
+        # line of their own built from the record's escaped fields; an id-only holder infers nothing.
         record = measurement("win")
         record["request"] |= {"worker": "t\n9", "issue": None, "purpose": "phase\n2", "wave": "release\ncandidate"}
         line = slot.describe_measurement("testbox", record)
         self.assertNotIn("\n", line)
-        self.assertIn("(coordinator coord; t\\u000a9 for phase\\u000a2; reserved 2026-10-12T00:00:00+00:00;"
-                      " no expected end is recorded); measurement window win of wave release\\u000acandidate,"
-                      " task t\\u000a9, with no deadline recorded", line)
+        self.assertTrue(line.endswith("(coordinator coord; t\\u000a9 for phase\\u000a2; reserved 2026-10-12T00:00:00+00:00;"
+                                      " no expected end is recorded)"), line)
+        self.assertEqual(slot.facts_line("testbox", record), "EXECUTION SLOT testbox: window facts: measurement window win"
+                         " of wave release\\u000acandidate, task t\\u000a9, with no deadline recorded")
+        self.assertEqual(slot.facts_line("testbox", {"request_id": "w\n2", "window": True}, "EXECUTION LEG"),
+                         "EXECUTION LEG testbox: window facts: w\\u000a2: no recorded window facts")
         mine = standing("s1", "/wt/a\nb", wave="release\ncandidate")
         own = slot.own_measurement([mine, owed("m-1", wave="release\ncandidate")], "testbox", "/wt/a\nb") or ""
         self.assertNotIn("\n", own)
@@ -1284,8 +1293,7 @@ class WindowDeadline(unittest.TestCase):
                       " '/wt/a\\u000ab';", own)
 
     def test_a_record_without_a_deadline_is_described_as_before(self) -> None:
-        self.assertTrue(slot.describe_measurement("testbox", measurement("win")).endswith(
-            "no expected end is recorded); measurement window win of wave wv, task w, with no deadline recorded"))
+        self.assertTrue(slot.describe_measurement("testbox", measurement("win")).endswith("no expected end is recorded)"))
 
 
 def reservation_record(request_id: str = "w-cc-slot-testbox-1", state: str = "launching",

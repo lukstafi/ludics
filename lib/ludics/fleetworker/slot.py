@@ -1062,8 +1062,8 @@ def take_slot(box: str, directory: str, cap: int, tokens: int, cpu: bool, wait: 
     the deadline is checked before every acquisition, so a late answer never starts the command.
     ``measuring`` (THE HOLDER'S FACTS, registry.py, ludics#1698) is asked once, at a timeout, after
     the wait, and its answer ends the refusal; an empty answer leaves the line as it was. THE
-    BOUNDARY: it names the measurements outstanding on the box when the wait gave up (one registry
-    read, ``outstanding_at_timeout``), and says so; it does not say which of them, if any, holds a
+    BOUNDARY: it names the measurements outstanding on the box at the registry read made after the
+    wait (``outstanding_at_timeout``), and says so; it does not say which of them, if any, holds a
     slot this batch tried -- the holders clause before it names what holds the slots. No slot is
     taken past the wait's bound, but the read can delay the refusal by up to its own bound
     (``WINDOW_OPEN_CHECK``) when the anchor is slow."""
@@ -1529,11 +1529,20 @@ def describe_measurement(box: str, record: dict[str, Any], prefix: str = SLOT_PR
     since = jq_text(record.get("created_at"))
     due = deadline_of(record)
     end = "no expected end is recorded" if due is None else f"due to conclude by {jq_text(record.get('deadline_at'))}"
-    # THE HOLDER'S FACTS (registry.py, ludics#1698): its wave, task and deadline, as every refusal says them.
     return (
         f"{prefix} {box}: {what} {jq_text(record.get('request_id'))} holds {box} (coordinator {owner};"
-        f" {worker} for {issue}; reserved {since}; {end}); {holder_facts(record)}"
+        f" {worker} for {issue}; reserved {since}; {end})"
     )
+
+
+def facts_line(box: str, record: dict[str, Any], prefix: str = SLOT_PREFIX) -> str:
+    """THE HOLDER'S FACTS (registry.py, ludics#1698) in a wait, on a line of their own: built only
+    from the registry record's fields (escaped by ``holder_facts``), never spliced into a line that
+    carries a command or other free text. A holder known only by its id (``execution leg``'s
+    suspending window, absent from a read) says that id and nothing inferred."""
+    if "request" not in record:
+        return f"{prefix} {box}: window facts: {one_line(jq_text(record.get('request_id')))}: no recorded window facts"
+    return f"{prefix} {box}: window facts: {holder_facts(record)}"
 
 
 def facts_of(records: list[dict[str, Any]]) -> str:
@@ -1810,8 +1819,9 @@ def await_measurements(cfg: Config, box: str, records: list[dict[str, Any]], bou
             if identity not in named:
                 named.add(identity)
                 errline(describe_measurement(box, record, voice.prefix))
+                errline(facts_line(box, record, voice.prefix))
                 errline(f"{voice.prefix} {box}: waiting up to {shown}s ({said}) for it to conclude, then for a"
-                        f" slot, for: {' '.join(command)}; {holder_facts(record)}")
+                        f" slot, for: {' '.join(command)}")
         now = time.monotonic()
         if now >= deadline:
             at_cutoff = holding if late_holding is None else late_holding
@@ -1845,11 +1855,12 @@ def await_measurements(cfg: Config, box: str, records: list[dict[str, Any]], bou
             return 1
         if now >= progress:
             ids = ", ".join(jq_text(r.get("request_id")) for r in holding)
-            # THE HOLDER'S FACTS off the current read, aged from it: a hold that opened since the
-            # first line moved the deadline, and this line is where the wait says so.
             errline(f"{voice.prefix} {box}: still waiting for measurement {ids}"
-                    f" ({int(now - start)}s of {shown}s, {said})"
-                    f"{facts_of(aged([r for r in holding if 'request' in r], now - read_at))}")
+                    f" ({int(now - start)}s of {shown}s, {said})")
+            # THE HOLDER'S FACTS off the current read, aged from it, each on its own line: a hold
+            # that opened since the first line moved the deadline, and this is where the wait says so.
+            for record in aged(holding, now - read_at):
+                errline(facts_line(box, record, voice.prefix))
             progress += WINDOW_PROGRESS
         if not beat:
             time.sleep(min(poll, deadline - now))
@@ -2175,14 +2186,14 @@ def cmd_slot(cfg: Config, args: list[str]) -> int:
 
 
 def outstanding_at_timeout(records: list[dict[str, Any]], box: str) -> str:
-    """THE HOLDER'S FACTS at a slot wait's timeout: the measurements outstanding on ``box`` in a
-    registry read made when the wait gave up, as one clause worded as exactly that -- what was
-    outstanding then, never which hold took which slot (THE BOUNDARY in take_slot's docstring);
-    empty for none."""
+    """THE HOLDER'S FACTS at a slot wait's timeout: the measurements outstanding on ``box`` in the
+    registry read made after the wait, as one clause worded as exactly that -- what that read
+    found, never when it began or which hold took which slot (THE BOUNDARY in take_slot's
+    docstring); empty for none."""
     held = measurement_records(records, box)
     if not held:
         return ""
-    return f"; outstanding on {box} when the wait gave up: " + "; ".join(holder_facts(r) for r in held)
+    return f"; outstanding on {box} at the registry read after the wait: " + "; ".join(holder_facts(r) for r in held)
 
 
 def cmd_hold(cfg: Config, args: list[str]) -> int:
