@@ -47,9 +47,22 @@ since it is not the worker's last word.
 Which block is a reconciled plan: one with a resume between it and the first plan's block. Block
 order alone does not tell, since a worker's one turn can carry its first plan twice, as text and
 again in its report (t1447), and a resumed worker can do the same with its reconciled plan.
+
+Where an unread marker sits (#1644): when no allowlisted block holds a marker line, the refusal
+names the shapes on the last line whose ``assistant`` record holds one anywhere else, so the next
+change to Claude Code's format is a one-line diagnosis, not a worker task (#1532). Each shape is
+the record (an API-error one, or one whose ``message.role`` is not ``assistant``, says so), the
+content item's type and tool name, and the field's path within it, or the field's path within the
+record outside ``message.content``'s items. The scan reads, as a closed list: records with
+``type`` ``"assistant"``, every string anywhere in them, tested with the marker rule above. It
+reads no other record type: those carry what the worker read (the brief, tool results, request
+copies, attachments) and quote markers as a matter of course, so a report moved out of
+``assistant`` records entirely gets the plain refusal. The scan reads no plan: the refusal stands,
+and the allowlist above stays closed.
 """
 
 import json
+from collections.abc import Iterator, Sequence
 from typing import NamedTuple, cast
 
 OPEN = "PLAN_READY"
@@ -187,18 +200,80 @@ def _extract_from_lines(decisive: list[str]) -> str:
     return text + "\n"
 
 
-def decisive(blocks: list[Block]) -> tuple[int, str]:
+def decisive(blocks: list[Block], lines: Sequence[str]) -> tuple[int, str]:
     """The decisive block's position among ``blocks`` (a later handoff in the same transcript has
-    a larger one) and its plan."""
+    a larger one) and its plan. ``lines`` are the transcript's that ``blocks`` were read from: a
+    refusal for want of a marker names where one sits unread (the module docstring)."""
     position = -1
     for index, block in enumerate(blocks):
         if any(marker(line) for line in block.text.split("\n")):
             position = index
     if position < 0:
-        raise Refused(f"no {OPEN} block in the worker's messages")
+        raise Refused(f"no {OPEN} block in the worker's messages{unread_marker(lines)}")
     return position, _extract_from_lines(blocks[position].text.split("\n"))
 
 
 def last_plan_block(lines: list[str]) -> tuple[int, str]:
     """``decisive`` over a transcript's lines."""
-    return decisive(text_blocks(lines))
+    return decisive(text_blocks(lines), lines)
+
+
+def unread_marker(lines: Sequence[str]) -> str:
+    """The refusal's tail naming the shapes of the last ``assistant`` record that holds a marker
+    line, with its line number, or "" when none does (the module docstring). Called only when no
+    allowlisted block holds one, so every shape it finds is one the reader skips."""
+    at, shapes = 0, list[str]()
+    for number, line in enumerate(lines, 1):
+        try:
+            record: object = json.loads(line) if line.strip() else None
+        except ValueError:
+            continue
+        if isinstance(record, dict) and cast(dict[str, object], record).get("type") == "assistant":
+            found = list(dict.fromkeys(_record_shapes(cast(dict[str, object], record))))
+            if found:
+                at, shapes = number, found
+    if not shapes:
+        return ""
+    return f"; a marker line sits in a shape this reader does not read, on line {at}: " + "; ".join(shapes)
+
+
+def _record_shapes(fields: dict[str, object]) -> Iterator[str]:
+    record = "assistant API-error record" if fields.get("isApiErrorMessage") is True else "assistant record"
+    message = fields.get("message")
+    body = cast(dict[str, object], message) if isinstance(message, dict) else {}
+    if "role" in body and body.get("role") != "assistant":
+        record += f" with message.role {json.dumps(body.get('role'))}"
+    for key, value in fields.items():
+        if key != "message" or not body:
+            yield from (f"{record}, field {path}" for path in _marker_paths(value, _word(key)))
+            continue
+        for part, inner in body.items():
+            if part != "content" or not isinstance(inner, list):
+                yield from (f"{record}, field {path}" for path in _marker_paths(inner, f"message.{_word(part)}"))
+                continue
+            for item in cast(list[object], inner):
+                if not isinstance(item, dict):
+                    yield from (f"{record}, field {path}" for path in _marker_paths(item, "message.content[]"))
+                    continue
+                block = cast(dict[str, object], item)
+                name = block.get("name")
+                shape = f"{record}, {_word(block.get('type'))} item" + (f" {json.dumps(name)}" if isinstance(name, str) else "")
+                yield from (f"{shape}, field {path}" for path in _marker_paths(block, ""))
+
+
+def _marker_paths(value: object, path: str) -> Iterator[str]:
+    """The paths below ``value`` (``a.b[].c``) of the strings holding a marker line."""
+    if isinstance(value, str):
+        if any(marker(line) for line in value.split("\n")):
+            yield path or "(the item itself)"
+    elif isinstance(value, dict):
+        for key, inner in cast(dict[str, object], value).items():
+            yield from _marker_paths(inner, f"{path}.{_word(key)}" if path else _word(key))
+    elif isinstance(value, list):
+        for inner in cast(list[object], value):
+            yield from _marker_paths(inner, f"{path}[]")
+
+
+def _word(value: object) -> str:
+    """A key or item type as a diagnostic names it: bare when an identifier, else JSON-quoted."""
+    return value if isinstance(value, str) and value.isidentifier() else json.dumps(value)

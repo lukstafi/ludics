@@ -681,8 +681,9 @@ def save_plan(args: Sequence[str]) -> int:
     blocks: list[transcript.Block] = []
     try:
         if has_transcript:
-            blocks = transcript.text_blocks(raw_text.split("\n"))
-            position, plan = transcript.decisive(blocks)
+            lines = raw_text.split("\n")
+            blocks = transcript.text_blocks(lines)
+            position, plan = transcript.decisive(blocks, lines)
         else:
             plan = transcript.extract_plan(raw_text)
     except transcript.Refused as err:

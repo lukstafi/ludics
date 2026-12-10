@@ -465,7 +465,27 @@ class SavePlan(unittest.TestCase):
         self.assertEqual(sorted(os.listdir(self.dir)), ["claude-plan.from", "claude-plan.md", "meta.json"])
 
     def test_no_block_is_refused(self) -> None:
-        self.refused(self.save(BRIEF, assistant(text("I have a question first."))), "no PLAN_READY block")
+        done = self.save(BRIEF, assistant(text("I have a question first.")))
+        self.refused(done, "no PLAN_READY block")
+        # The brief quotes the markers, but only assistant records are scanned for an unread one.
+        self.assertTrue(done.stderr.endswith(": no PLAN_READY block in the worker's messages\n"), done.stderr)
+
+    def test_a_refusal_names_where_an_unread_marker_sits(self) -> None:
+        """#1644: with no allowlisted shape holding a marker, the refusal names the last assistant
+        line's shapes that do, as a format change would leave them (here the report moved from
+        ``input.message`` to ``input.report``), and still saves nothing from them."""
+        moved = "PLAN_READY\nmoved\nEND_PLAN_READY"
+        call: dict[str, object] = {"type": "tool_use", "id": "toolu_h", "name": "SubagentHandback", "input": {"report": moved}}
+        done = self.save(BRIEF, assistant({"type": "thinking", "thinking": moved}), assistant(text("Handing back.")),
+                         assistant(call, wireToolInputs={"toolu_h": {"report": moved}}), tool_result(moved))
+        self.refused(done, "no PLAN_READY block in the worker's messages; a marker line sits in a shape this reader"
+                           " does not read, on line 4: assistant record, tool_use item \"SubagentHandback\", field"
+                           " input.report; assistant record, field wireToolInputs.toolu_h.report\n")
+        # The marker of an API-error record's text and of a string content are named the same way.
+        done = self.save(assistant(text(moved), isApiErrorMessage=True), assistant(text("no marker"), mid="msg_2"))
+        self.refused(done, "on line 1: assistant API-error record, text item, field text\n")
+        done = self.save({"type": "assistant", "message": {"role": "user", "content": [text(moved)]}})
+        self.refused(done, 'on line 1: assistant record with message.role "user", text item, field text\n')
 
     def test_an_unterminated_block_is_refused(self) -> None:
         done = self.save(
@@ -498,7 +518,9 @@ class SavePlan(unittest.TestCase):
             assistant(text(quoted), isApiErrorMessage=True),
             {"type": "assistant", "message": {"role": "assistant", "content": quoted}},
         ]
-        self.refused(self.save(*others), "no PLAN_READY block")
+        # The refusal names the last assistant line's unread shape; the user records after it are not scanned.
+        self.refused(self.save(*others), "no PLAN_READY block in the worker's messages; a marker line sits in a shape"
+                                         " this reader does not read, on line 16: assistant record, field message.content\n")
         done = self.save(assistant(text("PLAN_READY\nmine\nEND_PLAN_READY")), *others)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(self.saved(), "mine\n")
