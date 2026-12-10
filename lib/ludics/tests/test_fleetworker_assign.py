@@ -1440,12 +1440,13 @@ class Placement(AssignHarness):
             with self.subTest(state=state):
                 rc, _, err = self.place(owed("a"), records=[{**other, "state": state}], answers={})
                 self.assertEqual((rc, self.calls), (5, []))
-                self.assertIn("the registry holds a record of another wave, worker or request under this request id", err)
+                self.assertIn("request id a collides with an existing record; resend under a fresh request id", err)
                 self.assertNotIn("a.on-minix", err, "no advice names another worker's record")
         mine: dict[str, Any] = {**other, "request": {**theirs, "worker": WORKER}}
         rc, _, err = self.place(owed("a.on-minix"), records=[mine], answers={})
         self.assertEqual((rc, self.calls), (5, []))
-        self.assertIn("a run placed for request a: write the request under a new id", err)
+        self.assertIn("request id a.on-minix collides with an existing record; resend under a fresh request id", err)
+        self.assertNotIn("placed for", err, "the generic refusal names no other record or its placed_for")
 
     def test_a_box_less_request_that_cannot_be_placed_asks_nothing(self) -> None:
         requests = self.write("r.txt", message(owed("a", host=None), block("b")))
@@ -1503,7 +1504,24 @@ class Placement(AssignHarness):
                 self.calls.clear()
                 rc, out, err = self.place(sent, records=[record], answers={"a.on-rog": StepResult(0, "{}"), "a": StepResult(0, "{}")})
                 self.assertEqual((rc, out, self.calls), (5, "", []))
-                self.assertIn("a.on-rog is placed for it on rog and is still reserved", err)
+                self.assertIn("request id a collides with an existing record; resend under a fresh request id", err)
+                self.assertNotIn("a.on-rog", err)
+
+    def test_a_replay_under_another_revision_is_a_collision_in_every_state(self) -> None:
+        """This worker reuses id `a` for another SHA after `a.on-rog` was placed for the first: launching,
+        concluded or reserved, it is the one generic refusal, nothing asked and no record named."""
+        record: dict[str, Any] = {"request_id": "a.on-rog", "placed_for": "a", "checkout": f"/srv/rog/r-placed/{WORKER}-1",
+                                  "request": {**payload_of({**BASE, "worker": WORKER}, owed("a")), "request_id": "a.on-rog",
+                                              "execution_host": "rog"}}
+        for state in ("launching", "concluded", "reserved"):
+            with self.subTest(state=state):
+                self.calls.clear()
+                rc, out, err = self.place(owed("a", requested_revision="c" * 40), records=[{**record, "state": state}],
+                                          answers={"a": StepResult(0, "{}"), "a.on-rog": StepResult(0, "{}")})
+                self.assertEqual((rc, out, self.calls), (5, "", []))
+                self.assertIn("request id a collides with an existing record; resend under a fresh request id", err)
+                self.assertNotIn("a.on-rog", err)
+                self.assertNotIn("not-launched", err)
 
     def test_a_box_less_request_is_never_answered_by_a_direct_match(self) -> None:
         """Another worker's named `a` is launching: a box-less `a` is a collision, never ALREADY (it was never
@@ -1511,7 +1529,7 @@ class Placement(AssignHarness):
         theirs: dict[str, Any] = {"request_id": "a", "state": "launching", "checkout": "/srv/rog/x",
                                   "request": {**payload_of({**BASE, "worker": "someone-else"}, owed("a", host="rog")),
                                               "execution_host": "rog"}}
-        for need, said in (("cc", "another wave, worker or request"), ("hip", "no box of the wave's places")):
+        for need, said in (("cc", "collides with an existing record; resend under a fresh request id"), ("hip", "no box of the wave's places")):
             with self.subTest(need=need):
                 rc, out, err = self.place(owed("a", host=None, needs=need), records=[theirs], answers={})
                 self.assertEqual((rc, out, self.calls, self.placements), (5, "", [], []))
@@ -1519,7 +1537,7 @@ class Placement(AssignHarness):
         mine: dict[str, Any] = {**theirs, "request": {**theirs["request"], "worker": WORKER}}
         rc, _, err = self.place(owed("a", host=None), records=[mine], answers={})
         self.assertEqual((rc, self.calls), (5, []))
-        self.assertIn("a request that names no box is answered only by a run placed for it", err)
+        self.assertIn("request id a collides with an existing record; resend under a fresh request id", err)
 
     def test_after_a_wake_the_checks_run_again_and_nothing_is_placed(self) -> None:
         """The first listing shows this worker's cc run on rog dispatched (ALREADY, exempt); the wake of tuf

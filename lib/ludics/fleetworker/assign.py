@@ -217,15 +217,14 @@ no unconcluded record and no other placement of this call holds there, by the re
 ``checkout_key``: beside ``<clone>-worktrees/``, never in it, so never a worker's or a leg's own). Its assignment says
 ``placed: <box> (request <id>; <why>)``, and ``ASSIGN PLACED`` and ``ASSIGN ASSIGNED`` name the
 box; the board placement is the placed box's. A replay looks first, before any probe, for the
-record placed for each request id, whatever its state and its box: past ``reserved`` it is
-``ALREADY`` (its board placement repaired); one still ``reserved`` (its dispatch reconciled back), or
-one whose wave, worker, kind, revision or purpose differ from the request's, is action required (exit
-5) and never dispatched by a replay (the request it answered is not stored, so it cannot be compared
-whole; the registry refuses it under its lock too), as is a request whose own id names a record
-placed for another. Every replay match first passes the owner check (``owned``): a record counts only
-when its request names this wave and this worker and, placed, was placed for this request id; any other
-match under the id of a block that names a need is a collision, action required, and no advice names
-the other record. A box-less request is answered only by a record placed for it. After a ``--wake``
+record placed for each request id, whatever its state and its box. Only an exact replay (``answers``:
+this wave's and this worker's record, placed for this very id, of the request's kind, revision and
+purpose, and for a placed record past ``reserved``) counts: it is ``ALREADY``, its board placement
+repaired. Any other match under the id -- a placed record that does not answer exactly, a reserved
+placed record (never dispatched again; the registry refuses it under its lock too), a request whose
+own id is a placed record's, any non-exact direct match of a block that names a need, a direct match
+of a box-less one -- is one generic refusal, action required (exit 5): ``request id <id> collides
+with an existing record; resend under a fresh request id``, naming no other record. After a ``--wake``
 re-reads the listing, its checks run again and the call places nothing: a named block keeps its box,
 a box-less one is refused for now (exit 1) and placed by the next call. A request that names a box the wave places, but not for its need,
 contradicts itself: action required before anything is asked (unless the registry already holds it:
@@ -1069,28 +1068,20 @@ def answering(records: list[dict[str, Any]], request_id: str) -> dict[str, Any] 
 
 
 def owned(record: dict[str, Any], block: dict[str, Any], base: dict[str, Any]) -> bool:
-    """THE PLACEMENT's owner check, before any replay match counts: the record's request names this wave and
-    this worker, and a placed record was placed for this very request id."""
+    """THE PLACEMENT's owner check: the record's request names this wave and this worker, and a placed record
+    was placed for this very request id."""
     placed_for = record.get("placed_for")
     return (execution.field(record, "request", "wave") == base["wave"]
             and execution.field(record, "request", "worker") == base["worker"]
             and (placed_for is None or (isinstance(placed_for, str) and placed_for.casefold() == block["request_id"].casefold())))
 
 
-def placed_problem(record: dict[str, Any], block: dict[str, Any], base: dict[str, Any]) -> str:
-    """Why the record placed for ``block`` does not answer it as ``ALREADY`` (its owner or its request differ, or
-    it is still ``reserved``: a replay never dispatches a placed record), or ''."""
-    there = execution.field(record, "request", "execution_host")
-    if record.get("state") == "reserved":
-        # Its need is the request's no longer, perhaps: the request is not stored, so a replay never redispatches.
-        return (f"{execution.jq_text(record.get('request_id'))} is placed for it on {execution.jq_text(there)} and is still"
-                " reserved: conclude it (not-launched) and send the request under a new id")
-    for key, want in (("wave", base["wave"]), ("worker", base["worker"]), ("kind", block["kind"]),
-                      ("requested_revision", block["requested_revision"]), ("purpose", block["purpose"])):
-        if execution.field(record, "request", key) != want:
-            return (f"{execution.jq_text(record.get('request_id'))} is placed for it, but its {key} differs from this"
-                    " request's; reconcile it before assigning again")
-    return ""
+def answers(record: dict[str, Any], block: dict[str, Any], base: dict[str, Any]) -> bool:
+    """THE PLACEMENT's exact replay: the owner check, the request's kind, revision and purpose, and for a placed
+    record a state past ``reserved`` (a placed run is never dispatched again). Anything else is a collision."""
+    return (owned(record, block, base)
+            and all(execution.field(record, "request", key) == block[key] for key in ("kind", "requested_revision", "purpose"))
+            and not (record.get("placed_for") is not None and record.get("state") == "reserved"))
 
 
 def moved(block: dict[str, Any], box: str, clone: str, checkout: str, request_id: str) -> dict[str, Any]:
@@ -1326,31 +1317,19 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step = step, resend: Unsti
                 err(f"ASSIGN SKIPPED {shown_id}: the lease was lost ({status.lease_lost}); nothing asked")
                 continue
             record = execution.record_of(records, request_id)
-            if record is not None and isinstance(record.get("placed_for"), str):
-                why = (f"it names {execution.jq_text(record.get('request_id'))}, a run placed for request"
-                       f" {execution.jq_text(record['placed_for'])}: write the request under a new id")
+            # THE PLACEMENT's one collision rule: a match counts only as an exact replay (``answers``); any other
+            # match under this id is refused with one generic line that names no other record.
+            placed = answering(records, request_id)
+            if ((record is not None and isinstance(record.get("placed_for"), str))
+                    or (record is not None and "needs" in block and "execution_host" not in block)
+                    or any(found is not None and not answers(found, block, base_fields)
+                           for found in ((placed, record) if "needs" in block else (placed,)))):
+                why = f"request id {shown_id} collides with an existing record; resend under a fresh request id"
                 err(f"ASSIGN REFUSED {shown_id}: {why}; nothing asked")
                 action_required.append(f"{shown_id}: {why}")
                 refusal_status = ASSIGN_ACTION_REQUIRED
                 continue
-            # THE PLACEMENT's owner check first: a match counts only as this worker's own record of this request.
-            placed = answering(records, request_id)
-            foreign = ("needs" in block or placed is not None) and any(
-                found is not None and not owned(found, block, base_fields) for found in (placed, record))
-            if foreign or (record is not None and "needs" in block and "execution_host" not in block):
-                why = ("the registry holds a record of another wave, worker or request under this request id"
-                       if foreign else "a request that names no box is answered only by a run placed for it")
-                err(f"ASSIGN REFUSED {shown_id}: {why}; nothing asked: send it under a new request id")
-                action_required.append(f"{shown_id}: {why}")
-                refusal_status = ASSIGN_ACTION_REQUIRED
-                continue
             if placed is not None:
-                problem = placed_problem(placed, block, base_fields)
-                if problem:
-                    err(f"ASSIGN REFUSED {shown_id}: {problem}; nothing asked")
-                    action_required.append(f"{shown_id}: {problem}")
-                    refusal_status = ASSIGN_ACTION_REQUIRED
-                    continue
                 there = str(execution.field(placed, "request", "execution_host"))
                 block = moved(block, there, clones.get(there, ""),
                               execution.recorded_checkout(placed), str(placed["request_id"]))
