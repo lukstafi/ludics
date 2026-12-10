@@ -336,7 +336,7 @@ from ludics.fleetworker.slotrecord import HOLDER_READ as HOLDER_READ, Holder, re
 from ludics.fleetworker.execution import field, jq_text, listing, open_hold, records_of, registry_source, same_checkout
 from ludics.fleetworker.holdrecord import RunRecord
 from ludics.fleetworker.identity import die
-from ludics.fleetworker.registry import holder_facts
+from ludics.fleetworker.registry import holder_facts, one_line
 from ludics.fleetworker.transport import substitution
 
 HOLD_WAIT = 30  # seconds for systemd-inhibit to answer HELD or refuse; it answers at once
@@ -1061,8 +1061,12 @@ def take_slot(box: str, directory: str, cap: int, tokens: int, cpu: bool, wait: 
     that wait, given what is left of it: a line it returns refuses the batch, exit ``OWN_STATUS``;
     the deadline is checked before every acquisition, so a late answer never starts the command.
     ``measuring`` (THE HOLDER'S FACTS, registry.py, ludics#1698) is asked once, at a timeout, after
-    the wait: a measurement reserved while this batch queued drains the box's slots, and its clause
-    ends the refusal; the wait's bound is not moved, and an empty answer leaves the line as it was."""
+    the wait, and its answer ends the refusal; an empty answer leaves the line as it was. THE
+    BOUNDARY: it names the measurements outstanding on the box when the wait gave up (one registry
+    read, ``outstanding_at_timeout``), and says so; it does not say which of them, if any, holds a
+    slot this batch tried -- the holders clause before it names what holds the slots. No slot is
+    taken past the wait's bound, but the read can delay the refusal by up to its own bound
+    (``WINDOW_OPEN_CHECK``) when the anchor is slow."""
     # The candidate slots, in the order this batch tries them (THE GPU TOKENS).
     order: Sequence[int]
     if not tokens:
@@ -1517,10 +1521,11 @@ def describe_measurement(box: str, record: dict[str, Any], prefix: str = SLOT_PR
     if "request" not in record:
         return (f"{prefix} {box}: {what} {jq_text(record.get('request_id'))} holds {box} (its record is not in"
                 " this read of the registry)")
-    owner = jq_text(record.get("coordinator"))
-    worker = jq_text(field(record, "request", "worker"))
+    # Free text one line (registry.py's one_line): a line break would split the line before its facts.
+    owner = one_line(jq_text(record.get("coordinator")))
+    worker = one_line(jq_text(field(record, "request", "worker")))
     # A request without an issue (ludics-lite#664: a post-wave task, an integration run) is named by its purpose.
-    issue = jq_text(field(record, "request", "issue") or field(record, "request", "purpose"))
+    issue = one_line(jq_text(field(record, "request", "issue") or field(record, "request", "purpose")))
     since = jq_text(record.get("created_at"))
     due = deadline_of(record)
     end = "no expected end is recorded" if due is None else f"due to conclude by {jq_text(record.get('deadline_at'))}"
@@ -1806,7 +1811,7 @@ def await_measurements(cfg: Config, box: str, records: list[dict[str, Any]], bou
                 named.add(identity)
                 errline(describe_measurement(box, record, voice.prefix))
                 errline(f"{voice.prefix} {box}: waiting up to {shown}s ({said}) for it to conclude, then for a"
-                        f" slot, for: {' '.join(command)}")
+                        f" slot, for: {' '.join(command)}; {holder_facts(record)}")
         now = time.monotonic()
         if now >= deadline:
             at_cutoff = holding if late_holding is None else late_holding
@@ -1956,9 +1961,9 @@ def own_measurement(records: list[dict[str, Any]], box: str, checkout: str) -> s
         owner = (field(record, "request", "wave"), field(record, "request", "worker"))
         if owner in mine:
             return (f"{SLOT_PREFIX} REFUSED {box}: OWN MEASUREMENT {jq_text(record.get('request_id'))} is owed by"
-                    f" {jq_text(owner[1])} of {jq_text(owner[0])}, the worker whose standing reservation is checkout"
-                    f" {shlex.quote(checkout)}; it concludes only once that worker reports its EXECUTION_RESULT, so"
-                    " this batch would wait for itself: conclude your EXECUTION_RESULT first, then retry; no slot taken"
+                    f" {one_line(jq_text(owner[1]))} of {one_line(jq_text(owner[0]))}, the worker whose standing"
+                    f" reservation is checkout {one_line(shlex.quote(checkout))}; it concludes only once that worker"
+                    " reports its EXECUTION_RESULT, so this batch would wait for itself: conclude your EXECUTION_RESULT first, then retry; no slot taken"
                     + facts_of([record]))
     return None
 
@@ -2157,14 +2162,27 @@ def cmd_slot(cfg: Config, args: list[str]) -> int:
         return None if isinstance(read, Unread) else own_measurement(read, box, own)
 
     def measuring_now() -> str:
-        # THE HOLDER'S FACTS at the slot wait's timeout: a measurement reserved while this batch
-        # queued, whose hold drains the slots. One bounded read; an unread registry says nothing.
+        # THE HOLDER'S FACTS at the slot wait's timeout (take_slot's ``measuring``). One bounded
+        # read; an unread registry says nothing.
         read = read_registry(cfg, box, timeout=WINDOW_OPEN_CHECK)
-        return "" if isinstance(read, Unread) else facts_of(measurement_records(read, box))
+        return "" if isinstance(read, Unread) else outstanding_at_timeout(read, box)
 
+    # The marker as it stands now: a stale one inherited from a finished hold was cleared above.
+    inside = bool(os.environ.get("FLEET_MEASUREMENT_HELD"))
     take_slot(box, directory, cap, tokens, cpu, parsed.wait, inhibitor_path(cfg), command, parsed.deadline, waiting,
               lambda: release_waiter(cfg, waiter), reservation, owed=owed_now if own else None,
-              measuring=None if marker_measure else measuring_now)
+              measuring=None if inside else measuring_now)
+
+
+def outstanding_at_timeout(records: list[dict[str, Any]], box: str) -> str:
+    """THE HOLDER'S FACTS at a slot wait's timeout: the measurements outstanding on ``box`` in a
+    registry read made when the wait gave up, as one clause worded as exactly that -- what was
+    outstanding then, never which hold took which slot (THE BOUNDARY in take_slot's docstring);
+    empty for none."""
+    held = measurement_records(records, box)
+    if not held:
+        return ""
+    return f"; outstanding on {box} when the wait gave up: " + "; ".join(holder_facts(r) for r in held)
 
 
 def cmd_hold(cfg: Config, args: list[str]) -> int:

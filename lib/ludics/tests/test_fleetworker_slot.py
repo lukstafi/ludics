@@ -5,7 +5,6 @@ import contextlib
 import fcntl
 import io
 import os
-import re
 import json
 import shutil
 import subprocess
@@ -699,20 +698,35 @@ class Queue(unittest.TestCase):
             slot.take_slot("testbox", self.dir, cap, 0, True, wait, None, ["make"], None)
         return caught.exception.rc, out.getvalue(), err.getvalue()
 
-    def test_a_timeout_behind_a_measurements_drain_names_it_and_an_ordinary_holder_keeps_its_line(self) -> None:
-        # THE HOLDER'S FACTS at a slot wait's timeout (ludics#1698; the review checkpoint).
-        self.hold(1, ["fleet-worker.sh", "execution", "hold", "--request", "m-1", "--", "bench"], None)
-        for facts in ("; measurement window m-1 of wave ow, task t9, due by X (in 5 min)", ""):
-            with self.subTest(facts=facts):
+    def test_a_timeout_names_the_measurements_outstanding_when_it_gave_up_and_nothing_else(self) -> None:
+        # THE HOLDER'S FACTS at a slot wait's timeout (ludics#1698; the review checkpoint's
+        # boundary): the registry read made when the wait gave up, worded as exactly that.
+        self.hold(1, ["make", "other-batch"], None)
+        window = owed("m-1", worker="t9", wave="ow", due_in=300)
+        for read, said in (([window], "; outstanding on testbox when the wait gave up: measurement window m-1 of wave ow,"
+                                      " task t9, due by "),
+                           ([measurement("elsewhere", box="otherbox")], "")):
+            with self.subTest(said=said):
                 out, asked = io.StringIO(), list[int]()
+
+                def measuring(read: list[dict[str, Any]] = read) -> str:
+                    asked.append(1)
+                    return slot.outstanding_at_timeout(read, "testbox")
+
                 with mock.patch.object(slot, "run_command", mock.Mock(side_effect=cli.Exit(0))), \
                         contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()), \
                         self.assertRaises(cli.Exit) as caught:
-                    slot.take_slot("testbox", self.dir, 1, 0, True, 0, None, ["make"], None,
-                                   measuring=lambda: asked.append(1) or facts)
+                    slot.take_slot("testbox", self.dir, 1, 0, True, 0, None, ["make"], None, measuring=measuring)
                 self.assertEqual((caught.exception.rc, len(asked)), (1, 1))
-                self.assertRegex(out.getvalue(), r"\AEXECUTION SLOT REFUSED testbox: all 1 run-time correctness slots busy"
-                                                 r" after 0s; holders: slot 1: [^\n]*" + re.escape(facts) + r"\n\Z")
+                line = out.getvalue()
+                self.assertRegex(line, r"\AEXECUTION SLOT REFUSED testbox: all 1 run-time correctness slots busy after 0s;"
+                                       r" holders: slot 1: recorded holder pid \d+ [^\n]*, for: make other-batch")
+                if said:
+                    self.assertIn("for: make other-batch" + said, line)
+                    self.assertRegex(line, r"\(in 5 min\)\n\Z")
+                else:
+                    self.assertTrue(line.endswith("for: make other-batch\n"), line)
+                    self.assertNotIn("measurement", line)
 
     def test_a_free_slot_goes_to_the_waiter_ahead_not_to_a_newcomer(self) -> None:
         self.waiter(999999, [1], time.monotonic() - 60)
@@ -1253,6 +1267,21 @@ class WindowDeadline(unittest.TestCase):
         self.assertNotIn("deadline_left", slot.aged([measurement("b")], 61.9)[0])
         self.assertEqual(slot.aged([win], 500)[0]["deadline_left"], 0)
         self.assertEqual(win["deadline_left"], 120, "the read itself is not changed")
+
+    def test_free_text_in_the_wait_line_never_splits_it(self) -> None:
+        # The confirm checkpoint: the describe line's own clauses are one line, as the facts are.
+        record = measurement("win")
+        record["request"] |= {"worker": "t\n9", "issue": None, "purpose": "phase\n2", "wave": "release\ncandidate"}
+        line = slot.describe_measurement("testbox", record)
+        self.assertNotIn("\n", line)
+        self.assertIn("(coordinator coord; t\\u000a9 for phase\\u000a2; reserved 2026-10-12T00:00:00+00:00;"
+                      " no expected end is recorded); measurement window win of wave release\\u000acandidate,"
+                      " task t\\u000a9, with no deadline recorded", line)
+        mine = standing("s1", "/wt/a\nb", wave="release\ncandidate")
+        own = slot.own_measurement([mine, owed("m-1", wave="release\ncandidate")], "testbox", "/wt/a\nb") or ""
+        self.assertNotIn("\n", own)
+        self.assertIn("is owed by w1 of release\\u000acandidate, the worker whose standing reservation is checkout"
+                      " '/wt/a\\u000ab';", own)
 
     def test_a_record_without_a_deadline_is_described_as_before(self) -> None:
         self.assertTrue(slot.describe_measurement("testbox", measurement("win")).endswith(

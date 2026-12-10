@@ -275,7 +275,7 @@ from ludics.fleetworker.execution import field, gh_timeout, listing, pending_win
 from ludics.fleetworker.identity import die, my_token
 from ludics.fleetworker.leg import BASE, FLOOR, PIN, min_free_gib
 from ludics.fleetworker.preflight import refresh_box
-from ludics.fleetworker.registry import halt_generation, halt_reason, holder_facts, pending_facts, ref_name_ok
+from ludics.fleetworker.registry import halt_generation, halt_reason, holder_facts, one_line, pending_facts, ref_name_ok
 from ludics.fleetworker.slot import measurement_records
 from ludics.fleetworker.transport import (
     BG_RUN_TAG,
@@ -622,7 +622,8 @@ def pending_on(cfg: Config, box: str) -> str | None:
         return (f"the anchor's pending windows could not be read (exit {done.rc}), so whether a window waits for {box}"
                 " is unknown; a loop run never outruns one")
     marks = cast(list[dict[str, Any]], decoded)
-    named = [f"{m.get('id')}" + (" (unreadable)" if m.get("unreadable") else f" ({m.get('worker')}, {m.get('expires_left')}s left)")
+    named = [one_line(m.get("id")) + (" (unreadable)" if m.get("unreadable")
+                                      else f" ({one_line(m.get('worker'))}, {m.get('expires_left')}s left)")
              for m in marks if m.get("unreadable") or m.get("box") == box]
     if named:
         facts = "".join(f"; {pending_facts(m)}" for m in marks if not m.get("unreadable") and m.get("box") == box)

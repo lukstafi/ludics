@@ -740,6 +740,21 @@ class BoxWindow(Anchor):
             self.assertEqual(self.box(), (0, "STATUS local: held by measurement window m-1 of wave ow, task t9, with no"
                                              " deadline recorded\n"))
 
+    def test_a_mark_is_hidden_only_by_its_own_window_open_on_the_box(self) -> None:
+        # The confirm checkpoint: a correctness request sharing the mark's id on another box hides
+        # nothing, and an unreadable mark is always said, whatever its file is named.
+        mark = {"box": "local", "id": "m", "worker": "t9", "wave": "ow", "deadline": 600, "expires_left": 1700}
+        elsewhere = {"request_id": "m", "state": "launching",
+                     "request": {"execution_host": "other", "kind": "correctness", "wave": "ow", "worker": "t9"}}
+        unreadable = {"id": "m", "unreadable": True}
+        with mock.patch.object(status, "pending_windows", return_value=Done(0, json.dumps([mark, unreadable]))), \
+                mock.patch.object(status, "listing", return_value=Done(0, json.dumps([elsewhere]))):
+            self.assertEqual(self.box(), (0, "STATUS local: pending window m of wave ow, task t9, not open yet, so no"
+                                             " deadline runs; once its hold opens it is due within 10 min; its mark"
+                                             " lapses in 29 min unless it is asked again\n"
+                                             "STATUS local: pending-window mark m is unreadable, so a window may wait"
+                                             " for local\n"))
+
     def test_the_marks_are_read_before_the_records(self) -> None:
         # An opening publishes its record before it removes its mark (the local review's round 1).
         order: list[str] = []

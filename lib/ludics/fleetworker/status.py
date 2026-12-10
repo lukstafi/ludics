@@ -18,8 +18,9 @@ FLEET_BOXES); 4 the anchor did not answer (``STATUS UNREACHABLE <anchor>``). It 
 ``pending-windows`` and then its ``list`` (active, compact), lease-free, and nothing else; a mark it
 cannot read counts on every box, as tip-run counts it. Two reads, not one snapshot, in that order: a
 window's opening publishes its record before it removes its mark, so a window pending or open
-across the call is seen by one read or the other, and a mark whose window the later read lists
-open is said only as the open window. A record matches the box by its exact name
+across the call is seen by one read or the other, and a readable mark on the box whose window the
+later read lists as a measurement on the box is said only as the open window (an unreadable mark
+is always said). A record matches the box by its exact name
 (``slot.measurement_records``, the selector ``execution slot`` and tip-run refuse on; ``execution
 list --host`` is the read that folds aliases).
 
@@ -279,11 +280,12 @@ def cmd_status_box(cfg: Config, args: list[str]) -> int:
     lines: list[str] = []
     held = measurement_records(records or [], box)
     lines += [f"STATUS {box}: held by {holder_facts(r)}" for r in held]
-    # A window that opened between the two reads is said once, as open (see the header).
-    opened = {str(r.get("request_id")).lower() for r in records or [] if r.get("state") != "concluded"}
+    # A window that opened between the two reads is said once, as open (see the header): only a
+    # readable mark whose own id the later read lists as a measurement on this box.
+    opened = {str(r.get("request_id")).lower() for r in held}
     if marks is not None:
         for mark in marks:
-            if str(mark.get("id")).lower() in opened:
+            if not mark.get("unreadable") and mark.get("box") == box and str(mark.get("id")).lower() in opened:
                 continue
             if mark.get("unreadable"):
                 lines.append(f"STATUS {box}: pending-window mark {mark.get('id')} is unreadable, so a window may wait"

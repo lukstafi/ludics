@@ -4980,6 +4980,23 @@ class ReservedLoop(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertIn("of wave release\\u000acandidate, task t9, due by 2026-12-10T17:00:00+00:00 (in 42 min)\n", out)
 
+    def test_a_real_pending_mark_with_a_line_break_reaches_the_loops_line_whole(self) -> None:
+        # The confirm checkpoint: a mark as the registry lists it, through tip-run's pending_on and
+        # the loop's reader, the complete line asserted.
+        mark = {"box": "rog", "id": "m-2", "worker": "t\n9", "wave": "release\ncandidate", "deadline": 600,
+                "seen": "2026-12-10T16:00:00+00:00", "expires": "2026-12-10T16:30:00+00:00", "expires_left": 1700}
+        with mock.patch.object(tiprun, "pending_windows", return_value=Done(0, json.dumps([mark]))):
+            why = tiprun.pending_on(self.cfg, "rog")
+        self.records = [rec(1, "concluded", "pass", B), slot_rec()]
+        self.answers = [Done(1, f"TIP-RUN NOT STARTED wv-cc-2: {why}; nothing reserved\n")]
+        rc, out = self.drive([A], [0], 1)
+        self.assertEqual(rc, 0, out)
+        self.assertIn(f"NOT STARTED at {A} on rog: TIP-RUN NOT STARTED wv-cc-2: pending window m-2 (t\\u000a9, 1700s left)"
+                      " waits for rog; a loop run starts no new run before it opens (registry.py, THE PENDING WINDOW);"
+                      " pending window m-2 of wave release\\u000acandidate, task t\\u000a9, not open yet, so no deadline"
+                      " runs; once its hold opens it is due within 10 min; its mark lapses in 29 min unless it is asked"
+                      " again; nothing reserved\n", out)
+
     def test_failover_after_the_threshold_and_return_on_the_first_home_start(self) -> None:
         self.records = [rec(1, "concluded", "pass", B), slot_rec()]
         self.answers = [Done(1, "TIP-RUN NOT STARTED wv-cc-2: measurement window m-1 holds rog\n"),
