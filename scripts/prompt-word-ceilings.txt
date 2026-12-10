@@ -9,8 +9,8 @@
 # file's size on #1479's base. `scripts/check-prompts.sh --ceilings` prints this file with every
 # line at its file's size today; write it to another file and move that over this one.
 974 after-merge/SKILL.md
-13450 issue-wave/SKILL.md
-14463 ship-pr/SKILL.md
+13443 issue-wave/SKILL.md
+14460 ship-pr/SKILL.md
 730 wait-and-proceed/SKILL.md
 2751 routines/daily-issue-planning/SKILL.md
 2321 routines/ocannl-ci-red-triage/SKILL.md
