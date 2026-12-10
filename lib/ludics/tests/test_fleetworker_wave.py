@@ -2325,7 +2325,8 @@ class MixedWave(WaveDirCase):
             self.prep_both()
             # A far-side preparation's exit 2 is that launch's own (workers.start), and launch --batch
             # may exit with it while the other launch started: the started task's steps still run.
-            self.batch_rc, self.batch_said = 2, {"w1-44": (2, "pre-start")}
+            self.batch_rc = 2
+            self.batch_said = {"w1-44": (2, "pre-start")}
             rc, out, _ = self.start("t42", "t44")
             self.assertEqual(rc, 2, out)
             self.assertEqual([self.manifest(t)["done"][-1] for t in ("t42", "t44")], ["launched far/w1-42", "ready"])
