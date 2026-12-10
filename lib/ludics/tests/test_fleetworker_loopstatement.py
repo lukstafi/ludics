@@ -164,6 +164,7 @@ class Case(unittest.TestCase):
         self.snapshots: list[tuple[Statement | str, str] | None] = []
         self.heads: Any = None  # tip reads, when a case scripts them; else self.tip
         self.listing_failures = 0
+        self.stalled = False  # the anchor answers no registry read: only a bounded one returns
         self.reads_left: int | None = None  # registry reads that answer before every later one fails  # registry reads that fail before the next one answers
 
     def tearDown(self) -> None:
@@ -216,7 +217,11 @@ class Case(unittest.TestCase):
             if len(slept) >= sleeps:
                 open(os.path.join(self.dir, "loops.stop"), "w").close()
 
-        def listed(_cfg: object, *_: object, **__: object) -> Done:
+        def listed(_cfg: object, *_: object, **kw: object) -> Done:
+            if self.stalled and kw.get("timeout") is None:
+                raise AssertionError("an unbounded registry read on a stalled anchor never returns")
+            if self.stalled:
+                return Done(124, "")  # the bound expired
             if self.listing_failures:
                 self.listing_failures -= 1
                 return Done(1, "")
@@ -386,6 +391,19 @@ class Statement_(Case):
         st = self.statement()
         self.assertEqual((st.state, st.judged and st.judged.record), ("stopped", "wv-cc-1"))
 
+    def test_a_stalled_anchor_never_holds_the_terminal_line(self) -> None:
+        self.write_wave()
+        self.pass_at("G", 1)
+
+        def stall(*_: Any) -> None:
+            self.stalled = True
+        self.on_sleep = stall
+        rc, out = self.drive()
+        self.assertEqual(rc, 0, out)
+        self.assertTrue(out.rstrip("\n").split("\n")[-1].endswith("LOOP cc STOPPED (stop file)"))
+        st = self.statement()
+        self.assertEqual((st.state, st.judged and st.judged.record), ("stopped", "wv-cc-1"), "withdrawn on the facts it had")
+
     def test_a_loop_naming_no_backend_publishes_nothing_and_passes_no_pin(self) -> None:
         self.entry = {}
         self.write_wave()
@@ -443,6 +461,24 @@ class Heartbeat(Case):
         self.assertEqual(naps, [HEARTBEAT] * 4, "a 900 s poll is cut to the heartbeat")
         renewals = self.gh.written[1:-1]  # after the start's write; the last is the stop
         self.assertEqual([b - a for a, b in zip(renewals, renewals[1:])], [HEARTBEAT] * 3)
+
+    def test_a_failing_write_is_retried_once_a_poll_never_in_a_busy_loop(self) -> None:
+        self.write_wave(poll=300)
+        self.pass_at("G", 1)
+        naps: list[float] = []
+
+        def nap(seconds: float) -> None:
+            naps.append(seconds)
+            self.now += seconds
+            self.gh.fail = "refs"  # GitHub refuses every write from here on
+        self.on_sleep = nap
+        rc, out = self.drive(sleeps=6)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(naps, [300.0] * 6, "a refused renewal waits a poll, not a second")
+        attempts = sum(1 for c in self.gh.calls if c[:2] == ["-X", "PATCH"])
+        # The start's and the pass's writes; then, due at 600 s, one attempt per poll (600, 900, 1200,
+        # 1500 s); then the stop's.
+        self.assertEqual(attempts, 2 + 4 + 1, "one renewal attempt per poll once due, never more")
 
     def test_an_expired_statement_stays_expired_through_refusals_unread_tips_and_a_restart(self) -> None:
         self.write_wave()

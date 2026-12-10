@@ -161,6 +161,7 @@ CONCLUDED = re.compile(r"TIP-RUN CONCLUDED (\S+) (\S+) (\S+) (\S+) (\S.*)")  # a
 sleep: Callable[[float], None] = time.sleep  # the tests' seam
 clock: Callable[[], float] = time.monotonic  # the failover streak's clock, the tests' seam too
 wall: Callable[[], float] = time.time  # THE STATEMENT's clock (written, valid-until, the heartbeat)
+STATEMENT_READ = 60  # seconds a statement write's registry read may take (a stalled anchor: the facts it has)
 
 
 class End(Exception):
@@ -187,6 +188,7 @@ class Driver:
     publisher: Publisher | None = None
     published: tuple[Event | None, Event | None] | None = None  # the facts of the last write that landed
     snapshot: list[dict[str, Any]] | None = None  # the registry as mine() last read it
+    retry_at: float = 0.0  # a failed write is retried no sooner than one poll later (wall)
     publishes: bool = True  # False for --rerun, which never writes the statement, whatever ends it
 
     @property
@@ -268,13 +270,21 @@ class Driver:
         return judged, started
 
     def write(self, state: str, why: str = "") -> None:
-        """Publish the statement; a failure is a NOTE and owes the write again (never fatal)."""
+        """Publish the statement; a failure is a NOTE and owes the write again, one poll later (never
+        fatal, and never a busy retry: a persistent refusal costs one attempt per poll)."""
+        if self.publish_statement(state, why):
+            self.retry_at = 0.0
+        else:
+            self.retry_at = wall() + self.loop.poll
+
+    def publish_statement(self, state: str, why: str) -> bool:
+        """``write``'s body: True when nothing failed (nothing to write counts)."""
         if not (self.loop.backend and self.publishes):
-            return
+            return True
         if self.publisher is None:
             self.publisher = Publisher(self.wave.repository, loopstatement.ref_name(self.loop.backend, self.loop.tip),
                                        gh_timeout(self.cfg), {})
-        listed = listing(self.cfg)
+        listed = listing(self.cfg, timeout=STATEMENT_READ)  # bounded: a stalled anchor never holds a terminal line
         records = records_of(listed.out) if listed.rc == 0 else None
         before: Statement | None = None
         if records is None:
@@ -284,7 +294,7 @@ class Driver:
             if self.published is None and before is None:
                 self.owed = True
                 self.say(f"NOTE statement not published ({state}): the anchor's registry could not be read (exit {listed.rc})")
-                return
+                return False
         if records is not None:
             judged, started = self.facts(records)
         elif self.published is not None:
@@ -308,16 +318,17 @@ class Driver:
             if not isinstance(tip, str):
                 self.owed = True
                 self.say(f"NOTE statement not published ({state}): nothing judged or started, and the tip is unread ({tip[0]})")
-                return
+                return False
             parent = tip
         failed = self.publisher.publish(parent, loopstatement.render(st))
         if failed:
             self.owed = True
             self.say(f"NOTE statement not published ({state}): {failed}")
-            return
+            return False
         self.owed = False
         self.published = (judged, started)
         self.written_at = now if state == "live" else None
+        return True
 
     def previous(self) -> Statement | None:
         """The statement the ref holds now, when it is this loop's (repository, branch, backend)."""
@@ -330,17 +341,25 @@ class Driver:
             return None
         return found
 
+    def due(self) -> float | None:
+        """When the next ``live`` write is due (wall), or None when none is: HEARTBEAT after the last
+        write, at once when one is owed, and never sooner than a failed write's retry."""
+        if not self.loop.backend:
+            return None
+        due = wall() if self.owed or self.written_at is None else self.written_at + HEARTBEAT
+        return max(due, self.retry_at)
+
     def refresh(self) -> None:
-        """THE BOUND: write ``live`` when one is owed or HEARTBEAT has passed. Called only where the
-        loop covers the tip: idle at a judged tip it just read, or waiting on a run it started."""
-        if self.loop.backend and (self.owed or self.written_at is None or wall() - self.written_at >= HEARTBEAT):
+        """THE BOUND: write ``live`` when one is due. Called only where the loop covers the tip: idle
+        at a judged tip it just read, or waiting on a run it started."""
+        due = self.due()
+        if due is not None and wall() >= due:
             self.write("live")
 
     def until_heartbeat(self, bound: float) -> float:
-        """``bound`` cut to the next heartbeat (THE BOUND's cadence), never under a second."""
-        if not self.loop.backend or self.written_at is None:
-            return bound
-        return max(1.0, min(bound, HEARTBEAT - (wall() - self.written_at)))
+        """``bound`` cut to the next due write (THE BOUND's cadence), never under a second."""
+        due = self.due()
+        return bound if due is None else max(1.0, min(bound, due - wall()))
 
     def report_span(self, rid: str, red: str, records: list[dict[str, Any]]) -> None:
         """THE RED SPAN, said before the red's terminal line."""

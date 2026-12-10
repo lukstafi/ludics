@@ -76,7 +76,9 @@ command pins the backend. It does not say the driver is alive now, only that it 
 again before ``valid-until``: a driver killed outright (no stop written) is read as live until then,
 at most 3 x HEARTBEAT + poll. Nor does it say that the command covers what the project needs:
 ``cmd`` is printed so the project checks that by its own rule. A failed write never changes the
-loop's course (a ``NOTE`` in its log, retried at the next step): a reader then finds the statement
+loop's course (a ``NOTE`` in its log, retried no sooner than one poll later, so a refusal never
+turns into a busy retry), nor holds it: its registry read is bounded (waveloop.py's STATEMENT_READ)
+and each GitHub call by FLEET_GH_TIMEOUT: a reader then finds the statement
 expiring, which is the rule without a loop. Two drivers of one backend and branch in one
 repository at once (two waves) overwrite each other's statement; one wave runs one cc loop. A
 failover to the loop's standby changes only the ``box`` words: home and standby write the same ref.
