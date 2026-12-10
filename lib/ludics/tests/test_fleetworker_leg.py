@@ -23,7 +23,7 @@ from unittest import mock
 # Run by path, the module still clears the caller's GIT_* through the package first (#1437).
 import ludics.tests  # pyright: ignore[reportUnusedImport]
 from ludics import cli, grammar
-from ludics.fleetworker import execution, farside, leg, slot
+from ludics.fleetworker import execution, farside, holders, leg, slot
 from ludics.fleetworker.config import load_config
 from ludics.fleetworker.transport import UNREACHABLE, Done
 
@@ -1420,6 +1420,49 @@ def leg_args(co: str, wt: str, *, remote: str = "origin", rev: str = "main", wan
     a test's defaults: the next argument it takes is added here, not in every test that runs it."""
     return [co, wt, remote, rev, want, pname, request, fetch_timeout, token, fname, no_config, min_free, base,
             str(len(wrap)), *wrap, str(len(nest)), *nest, *runner]
+
+
+class LegRecord(unittest.TestCase):
+    """THE LEG RECORD (ludics#1668): a leg given --deadline holds ``leg.<pid>`` in this box's slot
+    directory for its whole life -- the reservation read, any window wait, every run -- and a leg with
+    none writes nothing; farside's _TREE_SLOT reads it as ``slot=leg``."""
+
+    def test_held_for_the_whole_leg_with_a_deadline_and_absent_without(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            cfg = load_config("/x/issue-wave/scripts/fleet-worker.sh",
+                              {"FLEET_LOCAL_BOX": "agent", "FLEET_SLOT_STATE": d}, host="agent")
+            path = os.path.join(d, "agent", f"leg.{os.getpid()}")
+            seen: list[tuple[bool, bool | str, dict[str, Any] | None]] = []
+
+            def inside(*_: Any, **__: Any) -> int:
+                record = None
+                if os.path.exists(path):
+                    with open(path, encoding="utf-8") as f:
+                        record = json.load(f)
+                seen.append((os.path.exists(path), holders.held_now(path) if os.path.exists(path) else False, record))
+                return 0
+
+            stale = os.path.join(d, "agent", "leg.1")
+            os.makedirs(os.path.dirname(stale))
+            with open(stale, "w", encoding="utf-8") as f:
+                f.write("{}")  # a dead leg's: its lock free
+            args = ["--request", "it", "--rev", "main", "--checkout", "/c", "--worktree", "/w"]
+            with mock.patch.object(leg, "reserved_leg", side_effect=inside):
+                self.assertEqual(leg.leg_command(cfg, [*args, "--deadline", "7200", "--", "tools/check.sh"]), 0)
+                self.assertEqual(seen.pop(), (True, True, {"pid": os.getpid(), "request": "it", "deadline": "7200"}))
+                self.assertFalse(os.path.exists(path), "removed when the leg ends")
+                self.assertFalse(os.path.exists(stale), "a dead leg's record is removed by the next leg")
+                self.assertEqual(leg.leg_command(cfg, [*args, "--", "tools/check.sh"]), 0)
+                self.assertEqual(seen.pop(), (False, False, None), "a leg with no --deadline (a day a run) writes none")
+
+    def test_the_record_is_dropped_however_the_leg_ends(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            cfg = load_config("/x/issue-wave/scripts/fleet-worker.sh",
+                              {"FLEET_LOCAL_BOX": "agent", "FLEET_SLOT_STATE": d}, host="agent")
+            with mock.patch.object(leg, "reserved_leg", side_effect=leg.LegStopped(15)), self.assertRaises(leg.LegStopped):
+                leg.leg_command(cfg, ["--request", "it", "--rev", "main", "--checkout", "/c", "--worktree", "/w",
+                                      "--deadline", "60", "--", "true"])
+            self.assertEqual(os.listdir(os.path.join(d, "agent")), [])
 
 
 class ForeignHome(unittest.TestCase):

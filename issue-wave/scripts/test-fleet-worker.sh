@@ -2529,48 +2529,75 @@ printf 'SILENT\n' > "$TMP/silent.md"
 expect "exit 0 with no terminal event is FAILED, not DONE" 1 "FAILED testbox/wsil exit=0 no terminal event" -- "$FW" attach testbox wsil --interval 1
 printf 'SLEEP 30\n' > "$TMP/slow.md"
 # status's slot= (ludics#1668, farside._TREE_SLOT): whether a RUNNING worker's own process tree
-# holds or awaits one of the box's slots: a holder or waiting record counts only while its flock is
-# held, here by a process of the fixture's (the slot's wrapper keeps it in life). The worker works
-# in a repository of its own, which the unreadable-source cases below break.
+# holds a slot, a leg record or a waiting record: a file counts when its flock is held and a process
+# of the tree has it open, never by what the record says. A pane split into the worker's session is
+# in its tree; a process started here is not. The worker works in a repository of its own, which
+# the unreadable-source cases below break.
 git init -q "$TMP/wslot-repo" && git -C "$TMP/wslot-repo" -c user.name=t -c user.email=t@t commit -q --allow-empty -m init
 "$FW" launch testbox wslot --target-repo example/project --kind claude --brief "$TMP/slow.md" --cwd "$TMP/wslot-repo" >/dev/null; sleep 1
 slots="$HOME/.local/state/fleet-execution-slots/testbox"; mkdir -p "$slots"
 pane=$(tmux -L "$FLEET_TMUX_SOCKET" list-panes -s -t =iw-wslot -F '#{pane_pid}' | head -n 1)
-child=$(pgrep -P "$pane" | head -n 1)  # a descendant, so the tree walk is what finds it
-[ -n "$child" ] && ok "the fixture worker's pane has a child process" || ko "no child under pane $pane"
-# lock_file <file>: a process of the fixture's holds the file's flock until killed; its pid in $locker.
-lock_file() {
+printf '%s\n' 'import fcntl, os, sys, time' \
+  'd = os.open(sys.argv[1], os.O_RDONLY); fcntl.flock(d, fcntl.LOCK_EX); open(sys.argv[2], "w").close(); time.sleep(300)' > "$TMP/locker.py"
+locked_by() { for _ in $(seq 50); do [ -e "$TMP/locked" ] && return 0; sleep 0.1; done; ko "the fixture's lock on $1 was not taken"; }
+# lock_outside <file>: a process outside the worker's tree holds the file's flock ($locker).
+lock_outside() { rm -f "$TMP/locked"; "$HERE/../../scripts/py" "$TMP/locker.py" "$1" "$TMP/locked" & locker=$!; locked_by "$1"; }
+unlock_outside() { kill "$locker" 2>/dev/null; wait "$locker" 2>/dev/null; }
+# lock_inside <file>: a pane of the worker's own session holds it ($locker_pane).
+lock_inside() {
   rm -f "$TMP/locked"
-  "$HERE/../../scripts/py" -c 'import fcntl, os, sys, time
-d = os.open(sys.argv[1], os.O_RDONLY); fcntl.flock(d, fcntl.LOCK_EX); open(sys.argv[2], "w").close(); time.sleep(300)' "$1" "$TMP/locked" &
-  locker=$!
-  for _ in $(seq 50); do [ -e "$TMP/locked" ] && return 0; sleep 0.1; done
-  ko "the fixture's lock on $1 was not taken"
+  locker_pane=$(tmux -L "$FLEET_TMUX_SOCKET" split-window -d -P -F '#{pane_id}' -t =iw-wslot \
+    "$(printf '%q ' "$HERE/../../scripts/py" "$TMP/locker.py" "$1" "$TMP/locked")")
+  locked_by "$1"
 }
-unlock_file() { kill "$locker" 2>/dev/null; wait "$locker" 2>/dev/null; }
-printf '{"pid": %s, "command": ["x"], "started": 1, "deadline": null}\n' "${child:-$pane}" > "$slots/slot.0"
-expect "status of a RUNNING worker whose tree holds no slot says slot=none (a record naming its pid, its lock free)" 0 \
+unlock_inside() {
+  tmux -L "$FLEET_TMUX_SOCKET" kill-pane -t "$locker_pane"
+  for _ in $(seq 50); do "$HERE/../../scripts/py" -c 'import fcntl, os, sys
+d = os.open(sys.argv[1], os.O_RDONLY); fcntl.flock(d, fcntl.LOCK_EX | fcntl.LOCK_NB)' "$1" 2>/dev/null && return 0; sleep 0.1; done
+  ko "the in-session lock on $1 was not released"
+}
+printf '{"pid": %s, "command": ["x"], "started": 1, "deadline": null}\n' "$pane" > "$slots/slot.0"
+expect "status of a RUNNING worker whose tree holds no slot says slot=none (a record naming its pane, no lock)" 0 \
   "^RUNNING testbox/wslot .* slot=none$" -- "$FW" status testbox wslot
-lock_file "$slots/slot.0"
-expect "...one whose tree holds a slot, the lock taken, says slot=held" 0 "^RUNNING testbox/wslot .* slot=held$" -- "$FW" status testbox wslot
+lock_outside "$slots/slot.0"
+expect "...the handoff: the record names its pane, another process holds the lock: slot=none" 0 \
+  "^RUNNING testbox/wslot .* slot=none$" -- "$FW" status testbox wslot
+unlock_outside
+lock_inside "$slots/slot.0"
+expect "...its own session holding the lock says slot=held" 0 "^RUNNING testbox/wslot .* slot=held$" -- "$FW" status testbox wslot
 expect "...and a literal \$HOME/ in FLEET_SLOT_STATE is that directory, as execution slot reads it" 0 "^RUNNING testbox/wslot .* slot=held$" -- \
   env FLEET_SLOT_STATE='$HOME/.local/state/fleet-execution-slots' "$FW" status testbox wslot
-unlock_file
+unlock_inside "$slots/slot.0"
 expect "...the same record with its lock released says slot=none" 0 "^RUNNING testbox/wslot .* slot=none$" -- "$FW" status testbox wslot
-rm -f "$slots/slot.0"; : > "$slots/waiting.$pane"; lock_file "$slots/waiting.$pane"
+: > "$slots/leg.123"; lock_inside "$slots/leg.123"
+expect "...a leg record its tree holds (a leg given --deadline) says slot=leg" 0 "^RUNNING testbox/wslot .* slot=leg$" -- "$FW" status testbox wslot
+unlock_inside "$slots/leg.123"
+: > "$slots/waiting.123"; lock_inside "$slots/waiting.123"
 expect "...one whose tree waits for a slot or a window says slot=waiting" 0 "^RUNNING testbox/wslot .* slot=waiting$" -- "$FW" status testbox wslot
-unlock_file; rm -f "$slots/waiting.$pane" "$TMP/locked"
+unlock_inside "$slots/waiting.123"
+rm -f "$slots/slot.0" "$slots/leg.123" "$slots/waiting.123" "$TMP/locked" "$TMP/locker.py"
 tmux -L "$FLEET_TMUX_SOCKET" kill-session -t iw-wslot
 expect "...and a worker that is not RUNNING reads no tree: slot=-" 0 " slot=-$" -- "$FW" status testbox wslot
 # Unreadable sources read `?`, never a value (the driver judges none of them).
-chmod 000 "$ISSUE_WAVE_STATE/workers/wslot/stream.jsonl"
-expect "status says ? events for a stream it cannot read, not 0" 0 " stream: ? events, " -- "$FW" status testbox wslot
-chmod 644 "$ISSUE_WAVE_STATE/workers/wslot/stream.jsonl"
+# The stream moved aside, so grep fails whatever the user (a mode-000 file reads under UID 0).
+mv "$ISSUE_WAVE_STATE/workers/wslot/stream.jsonl" "$TMP/wslot-stream"
+expect "status says ? events and ?s quiet for a stream it cannot read, not 0 and the epoch" 0 " stream: ? events, ?s quiet," -- "$FW" status testbox wslot
+mv "$TMP/wslot-stream" "$ISSUE_WAVE_STATE/workers/wslot/stream.jsonl"
 printf 'garbage' > "$TMP/wslot-repo/.git/index"
 expect "...dirty=? for a git status that fails, not a clean tree" 0 " dirty=? branch=" -- "$FW" status testbox wslot
 rm -f "$TMP/wslot-repo/.git/index"
+born=$(git -C "$TMP/wslot-repo" symbolic-ref HEAD)
 git -C "$TMP/wslot-repo" symbolic-ref HEAD refs/heads/unborn
 expect "...head=? for a tip that does not read, not an empty hash" 0 " | head=? " -- "$FW" status testbox wslot
+git -C "$TMP/wslot-repo" symbolic-ref HEAD "$born"
+# A signed tip under log.showSignature: the signature's lines stay out of the one status line.
+ssh-keygen -q -t ed25519 -N '' -f "$TMP/wslot-sign" </dev/null >/dev/null 2>&1 &&
+  git -C "$TMP/wslot-repo" -c gpg.format=ssh -c user.signingkey="$TMP/wslot-sign.pub" -c user.name=t -c user.email=t@t \
+    commit -q -S --allow-empty -m signed && git -C "$TMP/wslot-repo" config log.showSignature true ||
+  ko "could not sign the fixture's tip (setup)"
+out=$("$FW" status testbox wslot 2>/dev/null)
+[ "$(grep -c . <<<"$out")" = 1 ] && grep -q " | head=[0-9a-f]\{4,\} " <<<"$out" &&
+  ok "...and a signed tip under log.showSignature is one status line with its hash" || ko "signed tip status -- $out"
 "$FW" launch testbox wv --target-repo example/project --kind claude --brief "$TMP/slow.md" --cwd "$proj" >/dev/null
 sleep 1; tmux -L "$FLEET_TMUX_SOCKET" kill-session -t iw-wv
 expect "a killed session with no exit record is VANISHED, exit 3" 3 "VANISHED testbox/wv" -- "$FW" attach testbox wv --interval 1

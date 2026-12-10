@@ -1640,60 +1640,49 @@ stream_unread() {
 
 
 # `status`'s slot field (ludics#1668; wavedrive.py, A STALL): whether a RUNNING worker's own process
-# tree is waiting on something bounded, so the driver can tell a stall from a batch. The tree is the
-# worker's tmux pane pids and their descendants, by parent pid, from one `ps -A -ww -o pid= -o ppid=
-# -o etime= -o args=`. What it reads beside it, a fail-closed allowlist, in each box directory under
-# FLEET_SLOT_STATE (default ~/.local/state/fleet-execution-slots; a leading literal `$HOME/`
-# expanded here, as `execution slot` expands it):
-#   held     a `slot.<n>` file whose flock is held NOW (holders.py's held_now test: a non-blocking
-#            exclusive lock on a new read-only descriptor fails) and whose holder record, read
-#            whole as JSON (slotrecord.py), names a `pid` in the tree;
-#   leg      a process in the tree whose argv holds `execution leg` and, before its `--`, a
-#            `--deadline <n>`, that has run no longer than n + LEG_GRACE seconds: an explicitly
-#            bounded leg on another box (assign's leg_options), whose slot is on that box;
-#   waiting  a `waiting.<pid>` file whose flock is held now, its pid in the tree (a slot queue, or a
-#            --wait-window wait for a measurement);
-# in that order, else `?` when the panes, the process table or Python did not read, or a held slot
-# file's holder could not be attributed (its record unreadable), else `none`. A record whose lock is
-# free names nobody, whatever pid it holds (a holder or waiter that has gone, a pid reused since).
-# Not read: the lock table, the measurement lock, the registry, a batch the worker detached from
-# its tree (bg-run.sh's spawn: the worker then blocks in waits far shorter than the wave file's
-# cli_stall_seconds floor, so its stream is not quiet), CPU usage. The check takes a free slot's lock
-# for an instant, as `execution slot --holders` does. Boundary: a held slot file whose record names
-# an earlier taker (a taker that wrote none) is read as that earlier taker's.
-LEG_GRACE = 60
-TREE_SLOT_PY = """import fcntl, json, os, re, subprocess, sys
+# tree is blocked in something bounded, so the driver can tell a stall from a batch. The tree is the
+# worker's tmux pane pids and their descendants, by parent pid, from one `ps -A -o pid= -o ppid=`.
+# What it reads beside it, a fail-closed allowlist, in each directory under FLEET_SLOT_STATE
+# (default ~/.local/state/fleet-execution-slots; a leading literal `$HOME/` expanded here, as
+# `execution slot` expands it): the `slot.<n>`, `waiting.<pid>` and `leg.<pid>` files whose flock is
+# held NOW (holders.py's held_now test), and, for those, which processes have them open: the
+# kernel's word, never a record's text (a record can name an earlier taker during a handoff, or a pid
+# reused since) -- on Linux each tree process's /proc/<pid>/fd, elsewhere one `lsof -F pn` of the
+# held files. A held file a tree process has open says:
+#   held     a `slot.<n>`: the tree runs a batch in a slot (its wrapper keeps the lock's descriptor);
+#   leg      a `leg.<pid>`: the tree runs an `execution leg` given --deadline (leg.py's THE LEG
+#            RECORD, held for the leg's whole life, every phase of which its own bounds end);
+#   waiting  a `waiting.<pid>`: the tree waits for a slot, or out a measurement window;
+# in that order, else `?` when the panes, the process table, Python, a held file's openers or its
+# lock test did not read, else `none`. Not read: the records' text, the measurement lock, the
+# registry, a batch the worker detached from its tree (bg-run.sh's spawn: the worker then blocks in
+# waits far shorter than the wave file's cli_stall_seconds floor, so its stream is not quiet), CPU
+# use. The lock test takes a free file's lock for an instant, as `execution slot --holders` does.
+TREE_SLOT_PY = """import fcntl, os, re, subprocess, sys
 
 root, panes = sys.argv[1], sys.argv[2:]
+KINDS = (("held", re.compile(r"slot[.][0-9]+")), ("leg", re.compile(r"leg[.][0-9]+")),
+         ("waiting", re.compile(r"waiting[.][0-9]+")))
 
 
-def secs(elapsed):
-    days, _, rest = elapsed.rpartition("-")
-    total = 0
-    for part in rest.split(":"):
-        total = total * 60 + int(part)
-    return total + 86400 * (int(days) if days else 0)
+def unknown():
+    print("?")
+    sys.exit(0)
 
 
 try:
-    table = subprocess.run(["ps", "-A", "-ww", "-o", "pid=", "-o", "ppid=", "-o", "etime=", "-o", "args="],
-                           capture_output=True, text=True, errors="replace", timeout=20, check=True).stdout
-    rows = []
-    for line in table.splitlines():
-        words = line.split(None, 3)
-        if len(words) >= 3 and words[0].isdigit() and words[1].isdigit():
-            rows.append((int(words[0]), int(words[1]), secs(words[2]), words[3] if len(words) > 3 else ""))
+    table = subprocess.run(["ps", "-A", "-o", "pid=", "-o", "ppid="], capture_output=True, text=True,
+                           errors="replace", timeout=20, check=True).stdout
+    rows = [tuple(int(w) for w in line.split()) for line in table.splitlines() if len(line.split()) == 2]
 except (OSError, ValueError, subprocess.SubprocessError):
-    print("?")
-    sys.exit(0)
+    unknown()
 tree = {int(p) for p in panes if p.isdigit()}
-if not tree:
-    print("?")
-    sys.exit(0)
+if not tree or not rows:
+    unknown()
 grew = True
 while grew:
     grew = False
-    for pid, parent, _, _ in rows:
+    for pid, parent in rows:
         if pid not in tree and parent in tree:
             tree.add(pid)
             grew = True
@@ -1713,54 +1702,69 @@ def locked(path):
     return False
 
 
-def leg_left(args, ran):
-    words = args.split()
-    for i in range(len(words) - 1):
-        if words[i] == "execution" and words[i + 1] == "leg":
-            rest = words[i + 2:]
-            rest = rest[:rest.index("--")] if "--" in rest else rest
-            for j in range(len(rest) - 1):
-                if rest[j] == "--deadline" and rest[j + 1].isdigit():
-                    return ran <= int(rest[j + 1]) + LEG_GRACE
-    return False
-
-
-found = set()
-for pid, _, ran, args in rows:
-    if pid in tree and leg_left(args, ran):
-        found.add("leg")
-boxes = sorted(os.listdir(root)) if os.path.isdir(root) else []
-for box in boxes:
+held = {}  # (st_dev, st_ino) -> kind, for each held file
+doubt = False
+for box in sorted(os.listdir(root)) if os.path.isdir(root) else []:
     directory = os.path.join(root, box)
     if not os.path.isdir(directory):
         continue
     for name in sorted(os.listdir(directory)):
-        slot, waiter = re.fullmatch(r"slot[.][0-9]+", name), re.fullmatch(r"waiting[.]([0-9]+)", name)
-        if not (slot or waiter):
+        kind = next((k for k, pattern in KINDS if pattern.fullmatch(name)), None)
+        if kind is None:
             continue
         path = os.path.join(directory, name)
-        held = locked(path)
-        if held is False:
-            continue
-        if held is None:
-            found.add("?")
-            continue
-        if waiter:
-            if int(waiter.group(1)) in tree:
-                found.add("waiting")
-            continue
-        try:
-            with open(path, encoding="utf-8") as f:
-                record = json.load(f)
-        except (OSError, ValueError, RecursionError):
-            record = None
-        pid = record.get("pid") if isinstance(record, dict) else None
-        if type(pid) is not int:
-            found.add("?")
-        elif pid in tree:
-            found.add("held")
-print(next((word for word in ("held", "leg", "waiting", "?") if word in found), "none"))
-""".replace("LEG_GRACE", str(LEG_GRACE))
+        state = locked(path)
+        if state is None:
+            doubt = True
+        elif state:
+            try:
+                st = os.stat(path)
+            except OSError:
+                doubt = True
+                continue
+            held[(st.st_dev, st.st_ino)] = (kind, path)
+
+
+def opened_by_tree():
+    found = set()
+    if os.path.isdir("/proc/self/fd"):
+        for pid in tree:
+            try:
+                fds = os.listdir(f"/proc/{pid}/fd")
+            except FileNotFoundError:
+                continue
+            for fd in fds:
+                try:
+                    st = os.stat(f"/proc/{pid}/fd/{fd}")
+                except OSError:
+                    continue
+                if (st.st_dev, st.st_ino) in held:
+                    found.add(held[(st.st_dev, st.st_ino)][0])
+        return found
+    done = subprocess.run(["lsof", "-w", "-F", "pn", "--", *sorted(path for _, path in held.values())],
+                          capture_output=True, text=True, errors="replace", timeout=30, check=False)
+    if done.returncode not in (0, 1):  # 1: some file no process has open (its holder just ended)
+        raise OSError("lsof")
+    pid = None
+    for line in done.stdout.splitlines():
+        if line.startswith("p"):
+            pid = int(line[1:])
+        elif line.startswith("n") and pid in tree:
+            try:
+                st = os.stat(line[1:])
+            except OSError:
+                continue
+            if (st.st_dev, st.st_ino) in held:
+                found.add(held[(st.st_dev, st.st_ino)][0])
+    return found
+
+
+try:
+    kinds = opened_by_tree() if held else set()
+except (OSError, ValueError, subprocess.SubprocessError):
+    kinds, doubt = set(), True
+print(next((k for k in ("held", "leg", "waiting") if k in kinds), "?" if doubt else "none"))
+"""
 _TREE_SLOT = FLEET_PYTHON + r"""tree_slot() {
   local panes py dir="${FLEET_SLOT_STATE:-$HOME/.local/state/fleet-execution-slots}"
   case "$dir" in '$HOME/'*) dir="$HOME/${dir#'$HOME/'}" ;; esac

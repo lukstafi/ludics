@@ -250,9 +250,10 @@ when its mark has stood across this driver's reads for ``cli_stall_seconds`` (th
 least 900, default 2700) AND the far side's own quiet is at least that: a ``DRIVE ATTENTION`` line
 through ``tell`` alone, with no ledger line, so the turn stays the driver's to answer when it
 returns. Only a moved mark (an event, a commit, a dirty change, a new turn or session) re-arms it.
-STALL ONCE: the attention record carries the stall's identity (``stall``: the key and the mark), and
-before telling, the driver looks for it there, so one stopped between the line and the saved clock
-does not tell it again on its restart.
+STALL ONCE: the attention record carries the stall's identity (``stall``: the key, the interval's
+``since`` and the mark), and before telling, the driver looks for it there, so one stopped between
+the line and the saved clock does not tell it again on its restart; a mark that moved and came back
+(a scratch file made and removed) starts a new interval, a new ``since``, and is told anew.
 
 EXPLAINED WAITS hold the clock off, as a native run in flight does, and neither they nor a wall
 clock that ran back re-arm a stall already told:
@@ -1159,7 +1160,7 @@ class Driver:
         if waits(owned):
             step(True)
             return
-        identity = f"{key} {json.dumps(mark, sort_keys=True)}"
+        identity = f"{key} since={since!r} {json.dumps(mark, sort_keys=True)}"  # this interval's, not the mark's alone
         if not self.told_stall(worker, identity):
             # STALL ONCE: the record carries the stall's identity, so a driver stopped between this
             # line and the saved clock finds it on its restart and does not tell it again.

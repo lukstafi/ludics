@@ -6701,6 +6701,19 @@ class DriveStall(DriveCase):
         self.poll(20000.0)
         self.assertEqual(len(self.stalls()), 1)
 
+    def test_a_mark_that_moved_and_came_back_is_a_new_stall(self) -> None:
+        self.poll(10000.0)
+        self.poll(12700.0)
+        self.assertEqual(len(self.stalls()), 1)
+        self.dirty = 3  # a scratch file made...
+        self.poll(12730.0)
+        self.dirty = 2  # ...and removed: the first stall's mark again, a new interval
+        self.poll(12760.0)
+        self.poll(12760.0 + 2699)
+        self.assertEqual(len(self.stalls()), 1)
+        self.poll(12760.0 + 2700)
+        self.assertEqual(len(self.stalls()), 2, "an earlier stall's line on the same mark does not silence this one")
+
     def test_the_told_turn_is_still_answered_when_it_returns(self) -> None:
         self.poll(10000.0)
         self.poll(10000.0 + 2700)
@@ -6728,13 +6741,9 @@ class DriveStall(DriveCase):
 
 
 class TreeSlot(unittest.TestCase):
-    """farside.TREE_SLOT_PY, status's slot= read (ludics#1668): a record counts only while its lock is
-    held, a leg only within its --deadline, and anything it cannot attribute is ``?``."""
-
-    PS = ("  100     1 05:00:00 bash run.sh\n"
-          "  101   100 04:00:00 claude -p\n"
-          "  102   101    01:00:00 /bin/bash fleet-worker.sh execution leg --request r --deadline 7200 -- sh -c 'run all'\n"
-          "  200     1 1-00:00:00 other\n")
+    """farside.TREE_SLOT_PY, status's slot= read (ludics#1668): a slot, leg or waiting file counts when
+    its flock is held and a process of the worker's tree has it open (the kernel's word, never the
+    record's text); anything it cannot read is ``?``. The tree here is this test process."""
 
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
@@ -6743,8 +6752,12 @@ class TreeSlot(unittest.TestCase):
         os.makedirs(self.box)
         self.bin = os.path.join(self.tmp.name, "bin")
         os.makedirs(self.bin)
-        self.ps = self.PS.replace("--deadline 7200", "")  # no leg unless a case says so
+        me = os.getpid()
+        # The tree: this process (the pane) and a child; another process outside it, whose argv words
+        # name a leg with a deadline (a `git log -S` say): words are never read.
+        self.ps = f"{me} 1\n{me + 100000} {me}\n{me + 200000} 1\n"
         self.held: list[int] = []
+        self.others: list[subprocess.Popen[str]] = []
         self.addCleanup(self.release)
         self.addCleanup(self.tmp.cleanup)
 
@@ -6752,17 +6765,32 @@ class TreeSlot(unittest.TestCase):
         for descriptor in self.held:
             os.close(descriptor)
         self.held.clear()
+        for other in self.others:
+            other.kill()
+            other.wait()
+        self.others.clear()
 
-    def record(self, name: str, text: str, lock: bool) -> None:
+    def write(self, name: str, text: str = "{}") -> str:
         path = os.path.join(self.box, name)
         with open(path, "w", encoding="utf-8") as f:
             f.write(text)
-        if lock:  # a holder of its own, as the slot's wrapper or a waiter keeps it
-            descriptor = os.open(path, os.O_RDONLY)
-            fcntl.flock(descriptor, fcntl.LOCK_EX)
-            self.held.append(descriptor)
+        return path
 
-    def read(self, *panes: str, ps_rc: int = 0) -> str:
+    def lock_here(self, path: str) -> None:
+        """This process (the tree) takes the file's lock and keeps it open, as a slot's wrapper does."""
+        descriptor = os.open(path, os.O_RDONLY)
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        self.held.append(descriptor)
+
+    def lock_elsewhere(self, path: str) -> None:
+        """A process outside the tree takes the file's lock: another worker's batch."""
+        other = subprocess.Popen([sys.executable, "-c", "import fcntl, os, sys, time\n"
+                                  "d = os.open(sys.argv[1], os.O_RDONLY); fcntl.flock(d, fcntl.LOCK_EX); print('locked', flush=True)\n"
+                                  "time.sleep(60)", path], stdout=subprocess.PIPE, text=True)
+        self.others.append(other)
+        self.assertEqual(other.stdout.readline().strip() if other.stdout else "", "locked")
+
+    def read(self, panes: tuple[str, ...] = (), ps_rc: int = 0) -> str:
         table = os.path.join(self.tmp.name, "ps.out")
         with open(table, "w", encoding="utf-8") as f:
             f.write(self.ps)
@@ -6770,46 +6798,36 @@ class TreeSlot(unittest.TestCase):
         with open(fake, "w", encoding="utf-8") as f:
             f.write(f"#!/bin/sh\ncat {shlex.quote(table)}\nexit {ps_rc}\n")
         os.chmod(fake, 0o755)
-        done = subprocess.run([sys.executable, "-", self.root, *(panes or ("100",))], input=farside.TREE_SLOT_PY,
+        done = subprocess.run([sys.executable, "-", self.root, *(panes or (str(os.getpid()),))], input=farside.TREE_SLOT_PY,
                               capture_output=True, text=True, env={**os.environ, "PATH": f"{self.bin}:{os.environ['PATH']}"},
                               check=True)
         return done.stdout.strip()
 
-    def test_a_record_counts_only_while_its_lock_is_held(self) -> None:
-        self.record("slot.0", json.dumps({"pid": 101, "command": ["x"], "started": 1, "deadline": None}), lock=False)
-        self.record("waiting.101", "{}", lock=False)
-        self.assertEqual(self.read(), "none", "a holder or waiter that has gone (an exited child, a reused pid) holds nothing")
+    def test_a_file_counts_only_while_locked_and_open_in_the_tree(self) -> None:
+        slot = self.write("slot.0", json.dumps({"pid": os.getpid(), "command": ["x"], "started": 1, "deadline": None}))
+        self.assertEqual(self.read(), "none", "a record naming the tree's pid, its lock free (a taker gone), holds nothing")
+        self.lock_elsewhere(slot)
+        self.assertEqual(self.read(), "none", "the handoff: the record names the tree, another process holds the lock")
         self.release()
-        self.record("waiting.101", "{}", lock=True)
+        self.write("slot.0", json.dumps({"pid": 1, "command": ["x"], "started": 1, "deadline": None}))
+        self.lock_here(slot)
+        self.assertEqual(self.read(), "held", "the record names another pid, the tree holds the lock: the kernel's word wins")
+
+    def test_each_kind_and_their_order(self) -> None:
+        self.lock_here(self.write("waiting.7"))
         self.assertEqual(self.read(), "waiting")
-        self.record("slot.0", json.dumps({"pid": 101, "command": ["x"], "started": 1, "deadline": None}), lock=True)
-        self.assertEqual(self.read(), "held", "held before waiting")
+        self.lock_here(self.write("leg.8", json.dumps({"pid": 8, "request": "r", "deadline": "7200"})))
+        self.assertEqual(self.read(), "leg", "a leg given --deadline, however long it has run")
+        self.lock_here(self.write("slot.1", "not even json"))
+        self.assertEqual(self.read(), "held", "held before leg before waiting; the record's text is never read")
 
-    def test_another_trees_holder_is_not_its_own(self) -> None:
-        self.record("slot.1", json.dumps({"pid": 200, "command": ["x"], "started": 1, "deadline": None}), lock=True)
-        self.record("waiting.200", "{}", lock=True)
-        self.assertEqual(self.read(), "none")
-
-    def test_a_record_read_whole_however_long(self) -> None:
-        self.record("slot.0", json.dumps({"pid": 101, "command": ["x" * 80000], "started": 1, "deadline": None}), lock=True)
-        self.assertEqual(self.read(), "held")
-
-    def test_a_held_slot_it_cannot_attribute_is_unknown(self) -> None:
-        self.record("slot.0", "{not json", lock=True)
-        self.assertEqual(self.read(), "?")
-
-    def test_a_leg_counts_only_within_its_deadline_and_only_its_own_option(self) -> None:
-        self.ps = self.PS
-        self.assertEqual(self.read(), "leg")
-        self.ps = self.PS.replace("01:00:00", "02:01:01")  # 7261 s: past 7200 + LEG_GRACE
-        self.assertEqual(self.read(), "none")
-        self.ps = self.PS.replace("--deadline 7200 -- sh -c", "-- sh -c --deadline 7200")  # the command's word, not the leg's
-        self.assertEqual(self.read(), "none")
-        self.ps = self.PS.replace("  102   101", "  102   200")  # another tree's leg
+    def test_another_trees_files_are_not_its_own(self) -> None:
+        for name in ("slot.2", "leg.9", "waiting.10"):
+            self.lock_elsewhere(self.write(name))
         self.assertEqual(self.read(), "none")
 
     def test_no_tree_or_no_process_table_is_unknown(self) -> None:
-        self.assertEqual(self.read("x"), "?")
+        self.assertEqual(self.read(panes=("x",)), "?")
         self.assertEqual(self.read(ps_rc=1), "?")
 
 
