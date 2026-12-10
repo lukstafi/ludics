@@ -40,7 +40,11 @@ WHO WRITES, AND FROM WHAT. Only ``wave loop`` of a loop entry naming ``backend``
 command pins that backend by the project's ``.github/fleet-leg`` (tiprun.py, THE PINNED CC LOOP).
 ``judged`` is taken only from the loop's own ``<wave>-<name>-<n>`` records concluded ``pass``,
 ``fail`` or ``timeout`` that carry ``"integration": true`` -- the cc loop's coverage mark: its start
-sets it and ``wave loop --rerun`` drops it (registry.py, THE LOOP'S COVERAGE). A rerun is another
+sets it and ``wave loop --rerun`` drops it (registry.py, THE LOOP'S COVERAGE) -- and whose running
+evidence says they ran the loop's command as the entry names it now, its pin of the entry's backend
+checked (tiprun.py's ``ran_prefix`` and ``pin_checked``); ``started`` from those records too. So a
+run from before the entry named the backend, or of a command the entry has since changed, is
+neither: the statement never credits a run with a command or pin it did not have. A rerun is another
 code path with other ids and never writes the statement; nor does a ``not-launched`` or ``cancelled``
 record, which judged nothing. It writes ``live``: after THE RECOVERY, after each start, after each
 conclusion, and as a heartbeat; ``stopped``: before each terminal line (a stop file, a red, a
@@ -70,6 +74,7 @@ loop's course (a ``NOTE`` in its log, retried at the next step): a reader then f
 expiring, which is the rule without a loop. Two drivers of one backend and branch in one
 repository at once (two waves) overwrite each other's statement; one wave runs one cc loop. A
 failover to the loop's standby changes only the ``box`` words: home and standby write the same ref.
+A stop that finds the registry unread still withdraws, on the facts the driver last published.
 
 THE RED SPAN. On a red (``fail``, ``timeout``), fresh or recorded at THE RECOVERY, the driver lists
 in its log, before the ``LOOP RED`` line, the commits on the red tip's first-parent chain from just
@@ -77,8 +82,9 @@ above the last green through the red tip, oldest first: the merges that landed s
 green, whatever their parent count. The last green is the nearest commit strictly below the red on
 that chain that a pass among the base gate's own candidates judged (gate.py's ``loop_records``,
 ``execution integration-records --verdict pass``'s rows), read through GitHub's ``git/commits`` as
-``pr-review.sh base --last-green`` reads it, at most WALK_BOUND commits deep. A read that fails, a
-chain with no green within the bound, and a red SHA that a pass also judged (the red may be a flake:
+``pr-review.sh base --last-green`` reads it, at most WALK_BOUND commits deep and SPAN_DEADLINE
+seconds long, so a slow GitHub never holds back the terminal line the coordinator acts on. A read that fails, a
+chain with no green within the bounds, and a red SHA that a pass also judged (the red may be a flake:
 no merge lies between) each say so on a line of their own, never a guessed range. The span is the
 starting point of *On a red at the tip*'s attribution, not the attribution.
 """
@@ -94,9 +100,11 @@ from typing import Any
 
 from ludics import proc
 
+clock: Callable[[], float] = time.monotonic  # THE RED SPAN's deadline clock (the tests' seam)
 HEARTBEAT = 600  # seconds between the driver's live writes (THE BOUND)
 VALID_FACTOR = 3  # valid-until = written + VALID_FACTOR * HEARTBEAT + poll
 WALK_BOUND = 100  # first-parent commits THE RED SPAN reads at most
+SPAN_DEADLINE = 120  # seconds THE RED SPAN's walk takes at most, so the red's terminal line is not held
 LINE = "integration-loop: v1 "
 SHA40 = re.compile(r"[0-9a-f]{40}")
 UTC = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
@@ -128,6 +136,17 @@ def utc_of(stamp: Any) -> str | None:
 
 def seconds_of(stamp: str) -> float:
     return datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp()
+
+
+def is_utc(stamp: str) -> bool:
+    """THE FORMAT's UTC, a real date and time (``2026-02-30T...`` is not)."""
+    if not UTC.fullmatch(stamp):
+        return False
+    try:
+        seconds_of(stamp)
+    except ValueError:
+        return False
+    return True
 
 
 @dataclass(frozen=True)
@@ -208,9 +227,9 @@ def parse(message: str) -> Statement | str:
         return "a malformed loop line"
     word, _, rest = found["state"][0].partition(" ")
     state = _words(rest, ("written", "valid-until") if word == "live" else ("written", "why"))
-    if word not in ("live", "stopped") or state is None or not UTC.fullmatch(state["written"]):
+    if word not in ("live", "stopped") or state is None or not is_utc(state["written"]):
         return "a malformed state line"
-    if word == "live" and not UTC.fullmatch(state["valid-until"]):
+    if word == "live" and not is_utc(state["valid-until"]):
         return "a malformed valid-until"
     if word == "stopped" and state["why"] not in STOP_WHY:
         return "an unknown stop reason"
@@ -218,7 +237,7 @@ def parse(message: str) -> Statement | str:
     for kind, keys in (("judged", ("sha", "verdict", "at", "record", "box")), ("started", ("sha", "at", "record", "box"))):
         if kind in found:
             got = _words(found[kind][0], keys)
-            if got is None or not SHA40.fullmatch(got["sha"]) or not UTC.fullmatch(got["at"]):
+            if got is None or not SHA40.fullmatch(got["sha"]) or not is_utc(got["at"]):
                 return f"a malformed {kind} line"
             if kind == "judged" and got["verdict"] not in JUDGED:
                 return "a judged verdict that judged nothing"
@@ -316,9 +335,13 @@ def red_span(repository: str, red: str, greens: set[str], timeout: float,
     read = read or gh_api
     chain: list[tuple[str, str]] = []
     cur = red
+    deadline = clock() + SPAN_DEADLINE
     while True:
+        left = deadline - clock()
+        if left <= 0:
+            return Span("", chain[::-1], f"the walk ran out of its {SPAN_DEADLINE} s", red in greens)
         done = read([f"repos/{repository}/git/commits/{cur}", "-q",
-                     '[(.parents[0].sha // ""), (.message | split("\\n")[0])] | @tsv'], timeout)
+                     '[(.parents[0].sha // ""), (.message | split("\\n")[0])] | @tsv'], min(timeout, left))
         first, sep, subject = done.stdout.rstrip("\n").partition("\t")
         if done.rc != 0 or not sep or not (first == "" or SHA40.fullmatch(first)):
             return Span("", chain[::-1], f"the commit {cur[:12]} could not be read ({_said(done)})", red in greens)

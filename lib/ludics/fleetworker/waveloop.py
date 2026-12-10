@@ -148,7 +148,7 @@ from ludics.fleetworker.config import Config, SpecError, box_correctness_slots
 from ludics.fleetworker.execution import field, gh_timeout, listing, records_of
 from ludics.fleetworker.loopstatement import HEARTBEAT, VALID_FACTOR, Event, Publisher, Statement
 from ludics.fleetworker.identity import die
-from ludics.fleetworker.tiprun import LOOP as GPU_LOOP, next_id, started_run
+from ludics.fleetworker.tiprun import LOOP as GPU_LOOP, next_id, pin_checked, ran_prefix, started_run
 from ludics.fleetworker.transport import Done, run
 from ludics.fleetworker.wave import USAGE, Loop, Wave, acquire_startup_lock, load_wave, loop_lock, loop_log, shim
 from ludics.fleetworker.wavebrief import write_atomically
@@ -186,6 +186,7 @@ class Driver:
     renewable: bool = False
     green: tuple[str, str, str] | None = None  # (red sha, green sha, green's record id)
     publisher: Publisher | None = None
+    published: tuple[Event | None, Event | None] | None = None  # the facts of the last write that landed
     publishes: bool = True  # False for --rerun, which never writes the statement, whatever ends it
 
     @property
@@ -250,7 +251,11 @@ class Driver:
             sha, rid, box = r.get("observed_sha"), str(r.get("request_id")), str(field(r, "request", "execution_host"))
             if not (isinstance(sha, str) and SHA40.fullmatch(sha)):
                 continue
-            at = loopstatement.utc_of(running_at(r))
+            ran, evidence = running_at(r)
+            at = loopstatement.utc_of(ran)
+            if not (isinstance(evidence, str) and evidence.startswith(ran_prefix(self.loop.command))
+                    and pin_checked(self.loop.backend) in evidence):
+                continue  # not a run of this command with this backend's pin checked (WHO WRITES)
             if at is not None:
                 started = Event(sha, at, rid, box)
             concluded_at = loopstatement.utc_of(r.get("updated_at"))
@@ -265,11 +270,12 @@ class Driver:
             return
         listed = listing(self.cfg)
         records = records_of(listed.out) if listed.rc == 0 else None
-        if records is None:
+        if records is None and not (state == "stopped" and self.published):
             self.owed = True
             self.say(f"NOTE statement not published ({state}): the anchor's registry could not be read (exit {listed.rc})")
             return
-        judged, started = self.facts(records)
+        # A stop with the registry unread still withdraws, on the facts the last write published.
+        judged, started = self.facts(records) if records is not None else (self.published or (None, None))
         green = self.green[1:] if self.green and judged and judged.verdict != "pass" and judged.sha == self.green[0] else None
         now = wall()
         st = Statement(self.wave.repository, self.loop.tip, self.loop.backend, self.wave.wave, self.loop.name,
@@ -293,6 +299,7 @@ class Driver:
             self.say(f"NOTE statement not published ({state}): {failed}")
             return
         self.owed = False
+        self.published = (judged, started)
         self.written_at = now if state == "live" else None
 
     def refresh(self) -> None:
@@ -589,14 +596,15 @@ class Driver:
             return end.rc
 
 
-def running_at(record: dict[str, Any]) -> Any:
-    """When the record moved to ``running`` (its history's first such event), or None."""
+def running_at(record: dict[str, Any]) -> tuple[Any, Any]:
+    """When the record moved to ``running`` (its history's first such event) and that event's
+    evidence, or (None, None)."""
     history: Any = record.get("history")
     for event in cast(list[Any], history) if isinstance(history, list) else []:
         data: Any = cast(dict[str, Any], event).get("data") if isinstance(event, dict) else None
         if isinstance(data, dict) and cast(dict[str, Any], data).get("state") == "running":
-            return cast(dict[str, Any], event).get("at")
-    return None
+            return cast(dict[str, Any], event).get("at"), cast(dict[str, Any], data).get("evidence")
+    return None, None
 
 
 def payload_of(wave: Wave, loop: Loop) -> dict[str, Any]:

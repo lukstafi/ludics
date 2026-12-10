@@ -131,9 +131,10 @@ THE PINNED CC LOOP (ludics#1705). ``--pin-backend <backend>`` asks the same chec
 purpose names no backend -- the cc integration loop, whose statement (loopstatement.py) names the
 backend its passes ran: the far side refuses the run, concluded ``not-launched``, unless the
 command pins ``<backend>`` by the project's ``.github/fleet-leg`` at the commit, exactly as above.
-It marks nothing: ``pinned_backend`` and ``full_loop`` stay the GPU loop's (registry.py, THE
-BACKEND MARK ties the mark to the purpose), so the check is the start's, and only a run that passed
-it starts. On a GPU-loop purpose the flag must name the purpose's own backend (a usage refusal
+It marks no field: ``pinned_backend`` and ``full_loop`` stay the GPU loop's (registry.py, THE
+BACKEND MARK ties the mark to the purpose). The running record's evidence, which begins with the
+command as run (``ran_prefix``), ends with ``pin_checked``'s words, and the loop's statement takes
+only a run whose evidence names its loop's command and backend so (loopstatement.py, WHO WRITES). On a GPU-loop purpose the flag must name the purpose's own backend (a usage refusal
 otherwise, before GitHub or the anchor is asked); it then adds nothing.
 
 THE FREE-SPACE FLOOR (ludics#991): ``execution leg``'s (leg.py, THE FREE-SPACE FLOOR; one program,
@@ -525,6 +526,16 @@ def request_problem(request: Any, tip: bool = False, allocate: bool = False) -> 
     return None
 
 
+def ran_prefix(command: list[str]) -> str:
+    """The start of a started run's evidence: the command as run, then its box follows."""
+    return f"tip-run: {shlex.join(command)} under execution slot --bg on "
+
+
+def pin_checked(backend: str) -> str:
+    """THE PINNED CC LOOP's words in a started run's evidence: the far side checked this pin."""
+    return f"; the command's pin of backend {backend} checked on the box (--pin-backend)"
+
+
 def loop_backend(fields: dict[str, Any]) -> str:
     """The backend a GPU-loop request's purpose names (``GPU integration loop, <backend>:``), or ""
     for any other request (request_problem refuses a malformed one)."""
@@ -763,9 +774,10 @@ def cmd_tip_run(cfg: Config, args: list[str]) -> int:
                 " read its log, then record or conclude the reservation")
         return 4
     running = {"request_id": request_id, "state": "running",
-               "evidence": f"tip-run: {shlex.join(parsed.command)} under execution slot --bg on {box}, at {sha} in a clean checkout"
+               "evidence": f"{ran_prefix(parsed.command)}{box}, at {sha} in a clean checkout"
                            + (f" (the tip of {parsed.tip} on GitHub when the run started)" if parsed.tip else "")
-                           + (f"; base {facts['base']}" if facts.get("base") else ""),
+                           + (f"; base {facts['base']}" if facts.get("base") else "")
+                           + (pin_checked(parsed.pin_backend) if parsed.pin_backend and not backend else ""),
                "observed_sha": sha, "remote_checkout": parsed.checkout,
                "handle": f"bg-run:{box}:{run_dir}", "log": f"{box}:{run_dir}/log"}
     if backend:

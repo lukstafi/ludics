@@ -15,7 +15,7 @@ from typing import Any
 from unittest import mock
 
 from ludics import proc
-from ludics.fleetworker import loopstatement, revision, waveloop
+from ludics.fleetworker import loopstatement, revision, tiprun, waveloop
 from ludics.fleetworker.config import load_config
 from ludics.fleetworker.loopstatement import HEARTBEAT, Event, Statement
 from ludics.fleetworker.transport import Done
@@ -23,6 +23,8 @@ from ludics.tests.test_fleetworker_wave import SCRIPT, captured, wave_data
 
 REPO = "o/staging"
 REF = "refs/integration-loop/cc/master"
+RAN = (tiprun.ran_prefix(["tools/run", "all"]) + "rog, at <sha> in a clean checkout; base origin/master"
+       + tiprun.pin_checked("cc"))  # a started run's evidence, as tip-run writes it for the loop
 T0 = 1_796_900_000.0  # the driver's wall clock at the start of each case
 GIT_ENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t",
            "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}
@@ -99,13 +101,14 @@ def read_statement(origin: str, scratch: str) -> tuple[Statement | str, str] | N
 
 def run_rec(n: int, state: str, verdict: str | None = None, sha: str = "", *, integration: bool = True,
             box: str = "rog", ran: str = "2026-12-10T10:00:00+00:00", concluded: str = "2026-12-10T10:30:00.123456+00:00",
-            rid: str = "") -> dict[str, Any]:
+            rid: str = "", evidence: str | None = None) -> dict[str, Any]:
     r: dict[str, Any] = {"request_id": rid or f"wv-cc-{n}", "state": state, "observed_sha": sha, "updated_at": concluded,
                          "request": {"execution_host": box, "repository": REPO, "transport": "coordinator",
                                      "kind": "correctness", **({"integration": True} if integration else {})},
                          "handle": f"bg-run:{box}:/runs/{n}",
                          "history": [{"at": "2026-12-10T09:59:00+00:00", "action": "run", "data": {}},
-                                     {"at": ran, "action": "record", "data": {"state": "running"}}]}
+                                     {"at": ran, "action": "record", "data": {"state": "running", "evidence": RAN
+                                      if evidence is None else evidence}}]}
     if verdict:
         r["verdict"] = verdict
     return r
@@ -309,6 +312,31 @@ class Statement_(Case):
         self.assertEqual(st.judged and st.judged.record, "wv-cc-1", "an unmarked pass and a cancel judge nothing")
         self.assertEqual(st.started and st.started.record, "wv-cc-3")
 
+    def test_a_run_of_another_command_or_without_the_pin_is_never_credited(self) -> None:
+        # Runs from before the entry named the backend, or of a command it has since changed.
+        unpinned = RAN.replace(tiprun.pin_checked("cc"), "")
+        other = RAN.replace(tiprun.ran_prefix(["tools/run", "all"]), tiprun.ran_prefix(["tools/run", "some"]))
+        self.write_wave()
+        self.records = [run_rec(1, "concluded", "pass", self.sha["G"]),
+                        run_rec(2, "concluded", "pass", self.sha["M1"], evidence=unpinned),
+                        run_rec(3, "concluded", "pass", self.sha["M2"], evidence=other)]
+        self.tip = self.sha["M2"]  # judged by the recovery's own rule: the loop idles, and publishes
+        self.drive()
+        st = self.statement()
+        self.assertEqual((st.judged and st.judged.record, st.started and st.started.record), ("wv-cc-1", "wv-cc-1"))
+
+    def test_a_stop_with_the_registry_unread_withdraws_on_the_last_published_facts(self) -> None:
+        self.write_wave()
+        self.pass_at("G", 1)
+
+        def registry_down() -> None:
+            self.listing_failures = 99
+        self.on_sleep = registry_down
+        rc, out = self.drive()
+        self.assertEqual(rc, 0, out)
+        st = self.statement()
+        self.assertEqual((st.state, st.judged and st.judged.record), ("stopped", "wv-cc-1"))
+
     def test_a_loop_naming_no_backend_publishes_nothing_and_passes_no_pin(self) -> None:
         self.entry = {}
         self.write_wave()
@@ -459,6 +487,15 @@ class RedSpan(Case):
             _, lines = self.red_at_r()
         self.assertIn("no green within 2 first-parent commits", self.span(lines)[0])
 
+    def test_the_walk_stops_at_its_deadline(self) -> None:
+        self.write_wave()
+        self.records = [run_rec(1, "concluded", "pass", self.sha["G"])]
+        ticks = iter([0.0, 1.0, 1.0 + loopstatement.SPAN_DEADLINE])
+        with mock.patch.object(loopstatement, "clock", side_effect=lambda: next(ticks)):
+            _, lines = self.red_at_r()
+        self.assertIn(f"the walk ran out of its {loopstatement.SPAN_DEADLINE} s; the 1 commit(s) read", self.span(lines)[0])
+        self.assertIn("LOOP cc RED wv-cc-2", lines[-1])
+
     def test_a_recorded_red_at_recovery_reports_the_same_span(self) -> None:
         self.write_wave()
         self.records = [run_rec(1, "concluded", "pass", self.sha["G"]), run_rec(2, "concluded", "timeout", self.sha["R"])]
@@ -525,7 +562,9 @@ class Format(unittest.TestCase):
                          (good.replace("valid-until=2026-12-10T10:30:00Z", "valid-until=soon"), "valid-until"),
                          (good.replace("verdict=pass", "verdict=cancelled"), "judged nothing"),
                          (good.replace("a" * 40, "a" * 39), "malformed judged"),
-                         (good.replace(state, ""), "not exactly one")):
+                         (good.replace(state, ""), "not exactly one"),
+                         (good.replace("written=2026-12-10T10:00:00Z", "written=2026-02-30T10:00:00Z"), "malformed state"),
+                         (good.replace("at=2026-12-10T09:59:00Z", "at=2026-12-10T25:00:00Z"), "malformed judged")):
             with self.subTest(why=why):
                 self.assertIn(why, str(loopstatement.parse(bad)))
 
