@@ -261,14 +261,13 @@ class Driver:
             if at is not None:
                 started = Event(sha, at, rid, box)
             concluded_at = loopstatement.utc_of(r.get("updated_at"))
-            if (r.get("state") == "concluded" and r.get("verdict") in JUDGED and concluded_at is not None
-                    and field(r, "request", "integration") is True):
+            if r.get("state") == "concluded" and r.get("verdict") in JUDGED and concluded_at is not None:
                 judged = Event(sha, concluded_at, rid, box, str(r.get("verdict")))
         return judged, started
 
     def eligible(self, r: dict[str, Any]) -> bool:
         """A run the statement may credit (loopstatement.py, WHO WRITES): of this wave and repository,
-        its running evidence beginning with the words tip-run writes for the entry's command, at its
+        carrying the coverage mark ``"integration": true``, its running evidence beginning with the words tip-run writes for the entry's command, at its
         box and SHA, at the tip of the entry's branch (``ran_head``, a fixed position no argv word can
         reach), and ending with the entry's backend pin checked."""
         sha, box, repo = r.get("observed_sha"), field(r, "request", "execution_host"), field(r, "request", "repository")
@@ -276,6 +275,8 @@ class Driver:
                 and field(r, "request", "wave") == self.wave.wave
                 and isinstance(repo, str) and repo.lower() == self.wave.repository.lower()):
             return False  # another wave's or repository's run under a colliding id
+        if field(r, "request", "integration") is not True:
+            return False  # no coverage mark: a targeted run under the loop's ids (registry.py, THE LOOP'S COVERAGE)
         evidence = running_at(r)[1]
         return (isinstance(evidence, str) and evidence.startswith(ran_head(self.loop.command, box, sha, self.loop.tip))
                 and evidence.endswith(pin_checked(self.loop.backend)))

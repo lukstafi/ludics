@@ -430,6 +430,52 @@ class Statement_(Case):
         self.assertEqual(len(self.starts()), 3, "the tip is run again, not taken as judged")
         self.assertTrue(seen[2], "the matching start writes")
 
+    def test_an_unmarked_pass_at_the_tip_judges_nothing_and_renews_nothing(self) -> None:
+        self.write_wave()
+        self.records = [run_rec(1, "concluded", "pass", self.sha["G"]),
+                        run_rec(2, "concluded", "pass", self.sha["M1"], integration=False)]  # a targeted run, loop ids
+        self.tip = self.sha["M1"]
+        self.answers = [Done(1, "TIP-RUN NOT STARTED wv-cc-3: busy\n"),
+                        Done(0, f"TIP-RUN STARTED wv-cc-3 rog {self.tip} /runs/3\n"),
+                        Done(3, "TIP-RUN RUNNING wv-cc-3 rog /runs/3: RUNNING\n")]
+        seen: list[str] = []
+
+        def look(*_: Any) -> None:
+            seen.append(git(self.scratch, "ls-remote", self.origin, REF))
+
+        def look_and_stop(*_: Any) -> None:
+            look()
+            open(os.path.join(self.dir, "loops.stop"), "w").close()
+        self.on_sleep = look
+        self.on_wait = look_and_stop
+        self.drive(sleeps=2)
+        self.assertEqual(seen[0], "", "no write before the first marked start")
+        self.assertEqual(len(self.starts()), 2, "the tip the unmarked pass reached runs again")
+        self.assertTrue(seen[1], "the marked start writes")
+        st = self.statement()
+        self.assertEqual(st.started and st.started.record, "wv-cc-3")
+
+    def test_a_recovered_unmarked_run_renews_nothing_and_judges_nothing(self) -> None:
+        self.write_wave()
+        self.records = [run_rec(1, "concluded", "pass", self.sha["G"]),
+                        run_rec(2, "running", sha=self.sha["M1"], integration=False)]
+        self.tip = self.sha["M1"]
+        seen: list[str] = []
+
+        def look(*_: Any) -> None:
+            seen.append(git(self.scratch, "ls-remote", self.origin, REF))
+        self.on_wait = look
+        self.answers = [Done(3, "TIP-RUN RUNNING wv-cc-2 rog /runs/2: RUNNING\n"),
+                        Done(0, f"TIP-RUN CONCLUDED wv-cc-2 pass rog {self.tip} /runs/2\n"),
+                        Done(0, f"TIP-RUN STARTED wv-cc-3 rog {self.tip} /runs/3\n"),
+                        Done(0, f"TIP-RUN CONCLUDED wv-cc-3 pass rog {self.tip} /runs/3\n")]
+        rc, out = self.drive()
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(seen[:2], ["", ""], "no write while the unmarked run is waited on")
+        self.assertEqual(len(self.starts()), 1, "its pass judges nothing: the marked run at the tip starts")
+        st = self.statement()
+        self.assertEqual((st.judged and st.judged.record, st.started and st.started.record), ("wv-cc-3", "wv-cc-3"))
+
     def test_a_recovered_run_of_an_older_command_renews_nothing_and_judges_nothing(self) -> None:
         self.write_wave()
         old = run_rec(1, "running", sha=self.sha["G"], evidence=ran(self.sha["G"], command=("tools/run", "old")))
