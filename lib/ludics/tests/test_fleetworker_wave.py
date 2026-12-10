@@ -7409,7 +7409,7 @@ class DrivePaired(DriveCase):
         with self.world():
             self.once()
         self.assertEqual([c[1] for c in self.peer()], ["save-plan", "clean", "far"])
-        self.assertEqual(self.ledger(), [(0, "plan", "planning"), (0, "plan", "answered")])
+        self.assertEqual(self.ledger(), [(0, "plan", "planning"), (0, "plan", "relaying"), (0, "plan", "answered")])
 
     def test_paired_critique_relays_the_plan_then_critiques_the_reconciled_one(self) -> None:
         self.rows = [row("t42", planning="paired+critique", plan_dir=self.plans)]
@@ -7476,11 +7476,16 @@ class DrivePaired(DriveCase):
             self.assertNotIn("second line", self.attention()[-1])
             self.assertEqual(self.ledger(), [(0, "plan", "attention")])
             self.assertEqual(self.sent(), [])
-            # The coordinator answered it by hand; the reconciled plan is still critiqued, by the driver.
+            self.assertIn("a PLAN_READY it sends next is read as its first plan again", self.attention()[-1])
+            # The coordinator asked for a resend: a refused save advances no stage.
             del self.rc["peer-plan.sh save-plan"]
-            self.mark("claude-plan.md", "first\n")
+            self.finish(self.plan_run, "peer-plan.md", "Peer.\n")
+            self.resumes = 1
+            self.once()
+            self.assertEqual(self.peer()[0], ["peer-plan.sh", "save-plan", "--from-file", self.msg(1)], "its first plan again")
+            self.assertEqual(self.sent(), ["PEER_PLAN\n\nPeer.\n"])
             self.rc["peer-plan.sh critique"] = 1
-            self.resumes, self.message = 1, self.RECONCILED
+            self.resumes, self.message = 2, self.RECONCILED
             self.once()
             self.assertEqual([c[1] for c in self.peer()], ["save-plan", "critique"])
             self.assertIn("peer-plan.sh critique refused (exit 1): peer-plan.sh: the plan does not read here; the worker waits for"
@@ -7502,6 +7507,7 @@ class DrivePaired(DriveCase):
                     self.once()
                 why = self.attention()[-1]
                 self.assertIn(f"the peer planner's run {self.plan_run} {said}; the worker waits", why)
+                self.assertIn(f"`peer-plan.sh clean {self.plans}`, step 6", why, "paired: the failed planner ends the planning")
                 self.assertEqual(self.sent(), [], "no relay: the run's verdict decides, never the file")
                 ready = why.split("--message ")[1].split("`")[0]
                 with open(ready) as f:
@@ -7526,6 +7532,7 @@ class DrivePaired(DriveCase):
             self.assertEqual(self.peer(), [["bg-run.sh", "stop"]])
             self.assertIn(f"the peer planner's run {self.plan_run} still ran 30m after the PLAN_READY, and was stopped",
                           self.attention()[-1])
+            self.assertNotIn("clean it", self.attention()[-1], "the critic still needs the worktree")
             with open(self.attention_file()) as f:
                 self.assertIn("PEER_PLAN_UNAVAILABLE", f.read())
             # The coordinator resumed it by hand; the critic times out the same way, from its own PLAN_READY.
@@ -7554,10 +7561,35 @@ class DrivePaired(DriveCase):
         self.assertEqual(self.ledger()[-1], (0, "plan", "answered"))
 
     def test_plan_escalation_stays_the_coordinators(self) -> None:
-        self.message = "PLAN_ESCALATION\nWhich of A or B?\n"
+        for message in ("PLAN_ESCALATION\nWhich of A or B?\n", self.PLAN + "\nPLAN_ESCALATION\nWhich of A or B?\n"):
+            with self.subTest(message=message):
+                self.session = f"0199-{len(message)}"
+                self.message = message
+                with self.world():
+                    self.once()
+                self.assertEqual((self.peer(), self.ledger()[-1]), ([], (0, "turn", "attention")))
+        self.assertIn("a PLAN_READY plan beside a coordinator handoff (PLAN_ESCALATION)", self.attention()[-1])
+
+    def test_a_relay_the_driver_stopped_inside_is_never_sent_again(self) -> None:
+        self.finish(self.plan_run, "peer-plan.md", "Peer.\n")
+        self.rc["unstick"] = 6  # the lease lost inside the unstick: whether it landed is unknown
+        with self.world():
+            self.assertEqual(self.once()[0], 1)
+            self.assertEqual(self.ledger()[-1], (0, "plan", "relaying"))
+            self.rc["unstick"] = 0
+            self.once()
+        self.assertIn("a peer plan relay may have been sent before the driver stopped", self.attention()[-1])
+        self.assertEqual([c[0] for c in self.calls if c[0] == "unstick"], [], "never a second relay")
+
+    def test_a_run_still_starting_at_the_wait_is_a_failed_launch(self) -> None:
+        self.verdicts[self.plan_run] = "STARTING"
         with self.world():
             self.once()
-        self.assertEqual((self.peer(), self.ledger()), ([], [(0, "turn", "attention")]))
+            self.clock += wavedrive.PLAN_WAIT
+            self.once()
+        self.assertIn("still read STARTING 30m after the PLAN_READY (its launch failed: no pid)", self.attention()[-1])
+        self.assertIn("so clean it after the resume", self.attention()[-1], "paired: that ended its planning")
+        self.assertEqual(self.peer(), [], "nothing to stop")
 
     def test_a_pending_relay_is_an_open_run_for_an_outrun_and_for_deliver(self) -> None:
         worker = wavedrive.Worker("t42", "w1-42", "far", {}, session="s", count="results")
