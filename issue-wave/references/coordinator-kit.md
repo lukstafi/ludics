@@ -286,10 +286,8 @@ driver hands you as an attention line.
    fleet-worker.sh execution assign <wave>/reserve/<task>-base.json <saved final message> --wake
    ```
 
-   For a request handed to the coordinator by wave drive, use the request file named in its attention line.
-   Its stdout alone is a native worker's message; stderr carries the steps' records. A CLI
-   worker's call adds `--message <file> --unstick <agent-box> <worker>`, the resume itself:
-   `--wake` wakes an asleep execution host, never the worker (ludics#1696).
+   A request wave drive hands over: its attention line names the file. A CLI worker takes the
+   [CLI form](executions.md#cli-reservation-handoff).
 
 5. **Each loop:**
 
