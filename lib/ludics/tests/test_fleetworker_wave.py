@@ -7368,7 +7368,7 @@ class DrivePaired(DriveCase):
         if tool == "bg-run.sh" and args[0] in ("wait", "stop") and args[1] in self.verdicts:
             self.calls.append([tool, *args])
             if args[0] == "stop":
-                if self.verdicts[args[1]] == "STARTING":
+                if self.verdicts[args[1]].startswith("STARTING"):
                     return 1, "NOT RUNNING: STARTING\n", ""  # bg-run.sh stop leaves a run with no pid alone
                 if self.stop_rc == 0:
                     self.verdicts[args[1]] = "STOPPED"
