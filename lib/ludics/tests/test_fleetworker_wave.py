@@ -2557,6 +2557,8 @@ class Verdict(unittest.TestCase):
 
 REVIEW_TEXT = "### Review checkpoint (at-open): head {sha8}\n\n**A claim that cannot fail** (blocking), `a.ml:3`: ...\n\n{verdict}"
 COMMENT = "https://github.com/o/staging/pull/7#issuecomment-1"
+# The scope-decision read every reviewer run makes (wavereview.py's SCOPE DECISIONS), answered with none.
+NO_SCOPE = (When(prefix=("issue", "view"), has=("comments",)), Answer(stdout=json.dumps({"comments": []})))
 
 
 class Review(WaveDirCase):
@@ -2566,6 +2568,7 @@ class Review(WaveDirCase):
             json.dump(wave_data(self.dir, vars={"COORD": "session-1", "MAIN": "main"},
                                 review={"kind": "claude", "model": "opus", "label": "Claude Opus 5.5"}), f)
         self.comment_rc = 0
+        self.scope = Answer(stdout=json.dumps({"comments": []}))
 
     def helper_run(self, argv: list[str], **_: Any) -> Done:
         """The verb's two outside writes: pr-review.sh comment (its stdout the URL) and board set."""
@@ -2581,7 +2584,8 @@ class Review(WaveDirCase):
         with (FakeTool("gh") as gh, FakeTool("claude") as claude,
               mock.patch.object(wavereview, "anchor_gate", return_value=gate) as gated,
               mock.patch.object(wavereview, "run", side_effect=self.helper_run)):
-            gh.route((When(prefix=("pr", "view")), Answer(stdout=json.dumps({"state": state, "headRefOid": head or self.base}))))
+            gh.route((When(prefix=("issue", "view"), has=("comments",)), self.scope),
+                     (When(prefix=("pr", "view")), Answer(stdout=json.dumps({"state": state, "headRefOid": head or self.base}))))
             claude.script(reviewer or Answer(stdout=json.dumps({"type": "result", "is_error": False, "result": said})))
             self.claude = claude
             yield gh, gated
@@ -2630,8 +2634,10 @@ class Review(WaveDirCase):
         self.assertEqual(out, f"WAVE REVIEW t42: o/staging#7 at-open at {self.base[:8]}: verdict=blocking blocking=1 suggestions=2"
                               f" decision=confirm comment={COMMENT} message={self.stem()}.message.md\n")
         gated.assert_called_once_with(self.cfg, "WAVE REVIEW", "t42", True)
-        self.assertEqual(asked, [["pr", "view", "7", "--repo", "o/staging", "--json", "state,headRefOid"]] * 2,
-                         "the PR is read before the reviewer runs and again before its review is posted")
+        view = ["pr", "view", "7", "--repo", "o/staging", "--json", "state,headRefOid"]
+        self.assertEqual(asked, [view, ["issue", "view", "42", "--repo", "o/up", "--json", "comments"], view],
+                         "the PR is read before the reviewer runs and again before its review is posted, the issue's scope decisions"
+                         " as the prompt is rendered")
         self.assertEqual(len(ran), 1)
         self.assertEqual(ran[0][:9], ["-p", "--model", "opus", "--output-format", "json", "--no-session-persistence",
                                       "--strict-mcp-config", "--settings", '{"disableAllHooks":true}'])
@@ -2721,7 +2727,7 @@ class Review(WaveDirCase):
             self.assertFalse(os.path.exists(self.stem() + ".message.md"), "no message tells a worker of a review nobody can read")
             self.comment_rc = 0
             rc, out, _ = self.review()
-            self.assertEqual((rc, len(self.claude.calls()), len(gh.calls())), (0, 1, 3), out)
+            self.assertEqual((rc, len(self.claude.calls()), len(gh.calls())), (0, 1, 4), out)
             self.assertIn(f"decision=confirm comment={COMMENT}", out)
 
     def test_a_recorded_review_is_not_posted_on_a_pr_that_moved_or_closed(self) -> None:
@@ -3494,6 +3500,75 @@ class Review(WaveDirCase):
         self.assertNotIn("This edit came after prep.", prompt)
         self.assertNotIn("@@", prompt)
 
+    def scoped(self, *comments: dict[str, Any]) -> None:
+        """The task's issue answers with these comments to the scope-decision read."""
+        self.scope = Answer(stdout=json.dumps({"comments": [{"authorAssociation": "OWNER", "isMinimized": False,
+                                                            "createdAt": "2026-12-09T05:03:37Z", "url": "https://x/c", **c}
+                                                           for c in comments]}))
+
+    def test_scope_decisions_on_the_issue_are_quoted_as_part_of_the_assignment_at_open_and_at_confirm(self) -> None:
+        """ludics#1693: a narrowing the coordinator posted under ``## Scope decision (<wave>, <task>)`` reaches both prompts, after
+        the task section, oldest first; every other comment stays out (wavereview.py's SCOPE DECISIONS boundary)."""
+        self.write("tasks/t42.md", "# Task @@T@@\n\nShip items 1 to 4 of @@ISSUE@@.\n")
+        path, task, opts = waveprep.parse([self.path, "t42", "--base", self.base])
+        prep = waveprep.build(self.cfg, path, task, opts)
+        waveprep.brief_text(prep)
+        waveprep.record(prep, waveprep.READY)
+        first = "## Scope decision (wv, t42)\n\nItem 4 is left out of the PR.\n\n(Posted by the wave coordinator, M)"
+        later = "\n\n  ## Scope decision (wv, t42)  \r\nItem 3 is left out too; FIRST-STANDS.\n"
+        self.scoped({"body": first, "url": "https://x/1"},
+                    {"body": "## Scope decision (wv, t42)\n\nNOT-TRUSTED", "authorAssociation": "NONE"},
+                    {"body": "## Scope decision (wv, t43)\n\nOTHER-TASK"},
+                    {"body": "## Scope decision (wv2, t42)\n\nOTHER-WAVE"},
+                    {"body": "## Scope decision (wv, t42)\n\nWITHDRAWN", "isMinimized": True},
+                    {"body": "## Scope decision (wv, t42) and more\n\nOTHER-SPELLING"},
+                    {"body": "A note.\n## Scope decision (wv, t42)\n\nNOT-FIRST"},
+                    {"body": later, "authorAssociation": "COLLABORATOR", "createdAt": "2026-12-10T01:00:00Z", "url": "https://x/2"})
+        with self.world():
+            self.assertEqual(self.review()[0], 0)
+            rc, out, err = self.review(kind="confirm")
+        self.assertEqual(rc, 0, out + err)
+        for kind in ("at-open", "confirm"):
+            prompt = self.read(self.stem(kind) + ".prompt.md")
+            with self.subTest(kind):
+                scope = prompt.index("## Scope decisions\n")
+                self.assertLess(prompt.index("## Assigned scope\n\n# Task t42\n\nShip items 1 to 4 of o/up#42."), scope)
+                self.assertLess(scope, prompt.index("## Your answer"))
+                self.assertIn("in these comments\non o/up#42 headed `## Scope decision (wv, t42)`", prompt)
+                self.assertIn(f"Posted 2026-12-09T05:03:37Z at https://x/1:\n\n{first}\n\n---\n\n"
+                              "Posted 2026-12-10T01:00:00Z at https://x/2:\n\n## Scope decision (wv, t42)  \nItem 3 is left out too;"
+                              " FIRST-STANDS.\n\nThey are part of the assignment", prompt)
+                self.assertIn("is REBUTTED by that decision", prompt)
+                for left_out in ("NOT-TRUSTED", "OTHER-TASK", "OTHER-WAVE", "WITHDRAWN", "OTHER-SPELLING", "NOT-FIRST"):
+                    self.assertNotIn(left_out, prompt)
+                self.assertNotIn("@@", prompt)
+                with open(self.stem(kind) + ".prompt.md", encoding="utf-8", newline="") as f:
+                    self.assertNotIn("\r", f.read(), "a quoted decision's line ends are LF")
+
+    def test_no_scope_decision_adds_no_part_and_an_unread_issue_reviews_nothing(self) -> None:
+        self.scoped({"body": "## Scope decision (wv, t43)\n\nx"})
+        with self.world():
+            self.assertEqual(self.review("--dry-run")[0], 0)
+        self.assertNotIn("Scope decision", self.read(self.stem() + ".prompt.md"))
+        shutil.rmtree(os.path.join(self.wavedir, "reviews"))
+        for answer in (Answer(rc=1, stderr="HTTP 502"), Answer(stdout="{}"), Answer(stdout="not json")):
+            self.scope = answer
+            with self.subTest(answer=answer), self.world():
+                rc, out, _ = self.review()
+                self.assertEqual((rc, self.claude.calls(), self.shim_calls), (4, [], []), out)
+                self.assertIn("the comments of o/up#42 could not be read for its scope decisions", out)
+
+    def test_a_source_tasks_scope_decisions_are_read_on_its_source_issue(self) -> None:
+        os.makedirs(os.path.join(self.wavedir, "briefs"))
+        self.write("briefs/brief-p8.md", "## The task\n")
+        self.scoped({"body": "## Scope decision (wv, p8)\n\nOnly the reader."})
+        with self.world() as (gh, _):
+            rc, out, _ = self.review("--source", "1910", task="p8")
+            asked = gh.calls()
+        self.assertEqual(rc, 0, out)
+        self.assertIn(["issue", "view", "1910", "--repo", "o/up", "--json", "comments"], asked)
+        self.assertIn("on o/up#1910 headed `## Scope decision (wv, p8)`", self.read(self.stem() + ".prompt.md"))
+
     def test_confirm_offers_only_the_current_prs_inline_comment_read(self) -> None:
         with self.world():
             self.assertEqual(self.review()[0], 0)
@@ -3621,7 +3696,7 @@ class Review(WaveDirCase):
                       Answer(stdout=json.dumps({"title": "t", "body": "b", "headRefOid": head, "baseRefOid": base,
                                                 "comments": [], "reviews": []}))),
                      (When(prefix=("pr", "view")), Answer(stdout=json.dumps({"state": "OPEN", "headRefOid": head}))),
-                     (When(prefix=("issue", "view")), Answer(stdout=json.dumps({"number": 42}))))
+                     NO_SCOPE, (When(prefix=("issue", "view")), Answer(stdout=json.dumps({"number": 42}))))
             said = REVIEW_TEXT.format(sha8=head[:8], verdict="VERDICT: clean")
             reviewer.script(Answer(stdout=json.dumps({"type": "result", "is_error": False, "result": said}) if kind == "claude"
                                    else json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": said}})))
@@ -3927,7 +4002,7 @@ class GeminiReview(WaveDirCase):
               mock.patch.object(wavereview, "anchor_gate", return_value=0),
               mock.patch.object(wavereview, "run", side_effect=self.helper_run)):
             gh.route((When(prefix=("pr", "view"), has=("baseRefOid",)), Answer(stdout=json.dumps({"baseRefOid": self.base}))),
-                     (When(prefix=("pr", "view")), Answer(stdout=json.dumps({"state": "OPEN", "headRefOid": head}))))
+                     (When(prefix=("pr", "view")), Answer(stdout=json.dumps({"state": "OPEN", "headRefOid": head}))), NO_SCOPE)
             agy.script(answer)
             self.agy = agy
             yield gh
@@ -4122,6 +4197,7 @@ class GeminiReview(WaveDirCase):
                  Answer(stdout=json.dumps({"state": "OPEN", "headRefOid": self.head}))),
                 (When(prefix=("pr", "view", "8"), has=("baseRefOid",)),
                  Answer(stdout=json.dumps({"baseRefOid": self.base}))),
+                NO_SCOPE,
             )
             codex.route((When(has=("gpt-6.2-astra", "read-only", "model_reasoning_effort=high")),
                          Answer(file_flag="-o", file_text=self.said("VERDICT: clean"))))
@@ -4895,6 +4971,23 @@ class Decide(WaveDirCase):
                 self.assertEqual((rc, self.shim_calls), (1, []), text)
                 self.assertIn(why, out)
             self.assertEqual(len(self.records()), 1)
+
+    def test_a_scope_decision_is_headed_for_its_wave_and_task_as_wave_review_reads_it(self) -> None:
+        """ludics#1693: wave review reads ``## Scope decision (<wave>, <task>)`` only, so another spelling is refused, not posted
+        for no reviewer to read."""
+        heading = wavedecide.scope_heading("wv", "t2154")
+        self.assertEqual(heading, "## Scope decision (wv, t2154)")
+        with self.world():
+            for text, args in (("## Scope decision (wv, t2154)\n\nx\n", ()), ("## Scope decision (wv, t9)\n\nx\n", ("--task", "t2154")),
+                               ("## Scope decision (wave-x, t2154)\n", ("--task", "t2154")), ("## Scope decisions (wv, t2154)\n", ("--task", "t2154")),
+                               ("### scope Decision\n", ("--task", "t2154")), (f"{heading} extra\n", ("--task", "t2154"))):
+                rc, out, _ = self.decide(text, *args, call="item 4 is out")
+                self.assertEqual((rc, self.shim_calls), (1, []), text)
+                self.assertIn(f"a scope decision starts with exactly the line {heading if args else '## Scope decision (wv, <task>)'!r}", out)
+            rc, out, _ = self.decide(f"\n{heading}\n\nItem 4 is out.\n", "--task", "t2154", call="item 4 is out")
+            self.assertEqual(rc, 0, out)
+            self.assertEqual(len(self.shim_calls), 1)
+            self.assertEqual(self.records()[0]["task"], "t2154")
 
     def test_a_post_that_fails_records_nothing_and_a_missing_label_is_a_note(self) -> None:
         with self.world(label_rc=1):
@@ -6317,7 +6410,7 @@ class Drive(DriveCase):
             said = REVIEW_TEXT.format(sha8=head[:8], verdict=verdict)
             with (FakeTool("gh") as gh, FakeTool("claude") as cl,
                   mock.patch.object(wavereview, "anchor_gate", return_value=0)):
-                gh.route((When(prefix=("pr", "view")), Answer(stdout=json.dumps({"state": "OPEN", "headRefOid": head}))))
+                gh.route((When(prefix=("pr", "view")), Answer(stdout=json.dumps({"state": "OPEN", "headRefOid": head}))), NO_SCOPE)
                 cl.script(Answer(stdout=json.dumps({"type": "result", "is_error": False, "result": said})))
 
                 def helper_run(argv: list[str], **_: Any) -> Done:

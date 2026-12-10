@@ -347,8 +347,8 @@ driver hands you as an attention line.
    <file>` (native Claude) or `--from-file <file>` (native Antigravity / CLI), and add
    `--reconciled` for a `paired+critique` worker's second `PLAN_READY`, the plan the critique reads
    ([paired-planning.md](paired-planning.md)).
-8. **The review checkpoint.** A wave whose file names a reviewer (either one default reviewer or
-   cross-family `by_kind` entries mapped by worker kind) has a second model read each worker's PR:
+8. **The review checkpoint.** A wave whose file names a reviewer (one default reviewer, or
+   cross-family `by_kind` entries by worker kind) has a second model read each worker's PR:
 
    ```json
    "review": {"kind": "claude", "model": "opus", "label": "Claude Opus 5.5",
@@ -359,10 +359,8 @@ driver hands you as an attention line.
    `.github/review-checkpoint.md`; this repository has none), and a wave file without the key
    reviews with the shipped parts alone.
 
-   `"kind": "codex"` runs `codex exec -s read-only` (with optional `"effort"`, default `"high"`):
-   because Codex's `read-only` sandbox disables network access, `wave review` pre-fetches PR
-   metadata, issue JSON, and (for confirms) inline PR comments into local snapshot files beside the
-   prompt and passes `codex.md` with the PR's fork SHA so the reviewer reads the exact diff locally.
+   `"kind": "codex"` runs `codex exec -s read-only` (optional `"effort"`, default `"high"`), with no
+   network: `wave review` snapshots its GitHub reads (`wavereview.py`'s header).
 
    `"kind": "gemini"` runs Antigravity's `agy` instead, the model an agy slug that carries its
    effort (`agy models` lists them): `{"kind": "gemini", "model": "gemini-4-neon-high", "label":
@@ -524,6 +522,9 @@ driver hands you as an attention line.
     project's decisions ledger: add them to that file in one commit. A wave's own decision starts
     `unreviewed` there, and the maintainer's `ok`. When the maintainer answers a call the wave
     recorded, record the answer with `--tier 3` and the same `--call`: its row replaces the wave's.
+    Post a task's scope narrowing this way too (`--tier mid-wave --task <task>`, the body headed
+    `## Scope decision (<wave>, <task>)`), not only as a message: its review checkpoints quote it as
+    part of the assignment.
 11. **Close-out worktrees.** Whenever `board close` verifies a task's PR merged (whether called by
     the driver or by you), it removes the row's `placements` through `farside-close <wave>
     --task <task>`, reading the project's `.github/fleet-regenerable` from `origin/<main>` and

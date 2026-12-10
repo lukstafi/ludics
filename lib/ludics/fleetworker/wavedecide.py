@@ -20,6 +20,11 @@ WHAT ``decide`` DOES, in this order:
      3         the maintainer's answer, posted on their behalf
    A tier-3 body starts ``## Decision update (maintainer, via the wave coordinator)``. A body of any
    other tier that starts with ``## Decision`` is refused: it would read as the maintainer's.
+   A SCOPE DECISION (ludics#1693), a narrowing of one task's assignment, starts with exactly the
+   line ``scope_heading`` gives, ``## Scope decision (<wave>, <task>)``, with ``--task`` naming that
+   task: ``wave review`` quotes such comments to the task's reviewer as part of the assignment
+   (wavereview.py, step 6), and reads no other spelling, so a body whose first line is a heading
+   starting ``Scope decision`` (any case) in any other form is refused rather than posted unread.
 2. A record of this issue and call BY THE SAME AUTHORITY (the maintainer for tier 3, the wave for
    the other two) in ``<wave dir>/decisions.jsonl`` is the decision already made: it is printed
    again, and nothing is posted twice. The maintainer's answer to a call the wave recorded is
@@ -70,6 +75,11 @@ TIERS = ("2", "mid-wave", "3")
 MAINTAINER_HEADING = "## Decision update (maintainer, via the wave coordinator)"
 LABEL = "design-joint"
 HEADER = "| date | issue | the call | who decided | comment | status |\n| --- | --- | --- | --- | --- | --- |"
+
+
+def scope_heading(wave: str, task: str) -> str:
+    """A scope decision's first line (the header, step 1), the one ``wave review`` reads."""
+    return f"## Scope decision ({wave}, {task})"
 
 
 def ledger_path(wave: Wave) -> str:
@@ -134,6 +144,9 @@ def cmd_decide(cfg: Config, args: list[str]) -> int:
     if tier != "3" and re.match(r"#+\s*Decision\b", first):
         return refused(issue, f"a tier-{tier} body starts {first[:60]!r}, which reads as the maintainer's decision; head it as the"
                               " wave's own (a recommendation, the coordinator's decision)")
+    if re.match(r"#+\s*scope decision", first, re.IGNORECASE) and (not task or first != scope_heading(wave.wave, task)):
+        return refused(issue, f"a scope decision starts with exactly the line {scope_heading(wave.wave, task or '<task>')!r},"
+                              f" with --task naming that task, not {first[:80]!r}: wave review reads that heading only")
     with open(os.path.join(wave.directory, "decisions.lock"), "a", encoding="utf-8") as lock:
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
         return decided(cfg, wave, issue, tier, call, by, task, opts["--body-file"], opts["--posted"])

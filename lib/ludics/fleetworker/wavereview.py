@@ -41,6 +41,19 @@ WHAT IT DOES, in this order:
    reviewer's instructions). The prep manifest's rendered task section is included whole beside
    the issue or source. This reads that named field as prose and never searches Markdown for
    headings or scope keywords. For older or manual tasks, the reviewer can read the worker brief.
+   SCOPE DECISIONS (ludics#1693): the coordinator narrows a task mid-wave in a comment on the task's
+   issue (a source task's: its source issue) whose first line is ``wavedecide.scope_heading``,
+   ``## Scope decision (<wave>, <task>)``, as ``wave decide`` posts it. ``scope_decisions`` reads
+   the issue's comments (``gh issue view --json comments``) at every reviewer run and quotes each
+   such comment whole (its line ends made LF), oldest first, in the shipped ``scope.md`` part after
+   the task section, which tells the reviewer they are part of the assignment. Its boundary, a
+   fail-closed allowlist: a comment counts only when its first non-blank line, stripped (``wave
+   decide``'s reading), is that exact line for this wave and task, its author's association is
+   OWNER, MEMBER or COLLABORATOR (anyone may comment on a public issue), and GitHub does not show it
+   minimized (hiding a comment withdraws a decision). Not read: other headings or spellings, another
+   task's or wave's decisions, the comment's prose, the decisions ledger, and comments on any other
+   issue or on the PR. A read that does not answer refuses the review (exit 4), so a decision is
+   never dropped unread; a body that spells a placeholder (``@@NAME@@``) is refused by the render.
    A confirm's part names its round on the PR (``confirm_round``: 1 + the PR's earlier confirms,
    ``--again`` rounds and ambiguous posts included): the reviewer judges which share an area (ludics#1447).
    RAISED CEILINGS (ludics#1553): when the head holds check-prompts's word-ceiling register
@@ -160,16 +173,18 @@ from ludics.fleetworker.takeover import gh_json
 from ludics.fleetworker.transport import run, substitution
 from ludics.fleetworker.wave import USAGE, Review, Wave, load_wave, utc_now
 from ludics.fleetworker.wavebrief import Part, render, write_atomically
+from ludics.fleetworker.wavedecide import scope_heading
 from ludics.fleetworker.wavelaunch import Record, record_of
 from ludics.fleetworker.waveprep import SHA40, TASK, TEMPLATES, subject
+from ludics.prreview.advisoryreds import TRUSTED
 from ludics.prreview.checkpoint import (
     ACCEPTANCES, LABEL_SUFFIX, UNREADABLE, Verdict, comment_id, headed, heading, parse_verdict,
 )
 from ludics.prreview.core import shell_quote
 
 KINDS = ("at-open", "confirm")
-SHIPPED = ("checkpoint.md", "ceilings.md", "clone.md", "codex.md", "issue.md", "source.md", "confirm.md", "measurement.md",
-           "verdict.md")
+SHIPPED = ("checkpoint.md", "ceilings.md", "clone.md", "codex.md", "issue.md", "source.md", "scope.md", "confirm.md",
+           "measurement.md", "verdict.md")
 # The NAMEs each shipped part may use (checkprompts/brieftemplate.py renders each with exactly these).
 COMMON_NAMES = frozenset({"WAVE", "KIND", "REPO", "PR", "SHA", "SHA8", "CHECKOUT", "MAIN"})
 PART_NAMES: dict[str, frozenset[str]] = {
@@ -179,6 +194,7 @@ PART_NAMES: dict[str, frozenset[str]] = {
     "codex.md": COMMON_NAMES | {"FORK", "PR_FILE", "CONTEXT_FILES"},
     "issue.md": COMMON_NAMES | {"ISSUE", "ISSUE_N", "ISSUE_REPO"},
     "source.md": COMMON_NAMES | {"SOURCE", "BRIEF"},
+    "scope.md": COMMON_NAMES | {"SCOPE_HEADING", "SCOPE_ISSUE", "SCOPE_DECISIONS"},
     "confirm.md": COMMON_NAMES | {"REVIEWED_SHA", "REVIEW_FILE", "INLINE_COMMENTS", "CONFIRM_SUMMARY", "CONFIRM_ROUND"},
     "measurement.md": COMMON_NAMES,
     "verdict.md": COMMON_NAMES | {"HEADING"},
@@ -868,6 +884,36 @@ def ceiling_lines(cfg: Config, call: Call) -> tuple[str, str]:
     return (fork, "\n".join(lines)) if lines else ("", "")
 
 
+def scope_decisions(cfg: Config, call: Call) -> str:
+    """Step 6's SCOPE DECISIONS: each counted comment on the task's issue, quoted whole and oldest
+    first, or ``""`` for none."""
+    from ludics.fleetworker.execution import gh_timeout
+
+    issue = f"{call.wave.issue_repository}#{call.number}"
+    read = proc.run_tool("gh", ["issue", "view", call.number, "--repo", call.wave.issue_repository, "--json", "comments"],
+                         timeout=gh_timeout(cfg))
+    try:
+        data: Any = json.loads(read.stdout) if read.rc == 0 else None
+    except ValueError:
+        data = None
+    listed: Any = cast(dict[str, Any], data).get("comments") if isinstance(data, dict) else None
+    if not isinstance(listed, list):
+        raise call.refused(f"the comments of {issue} could not be read for its scope decisions (gh exit {read.rc});"
+                           " nothing reviewed", 4)
+    wanted = scope_heading(call.wave.wave, call.task)
+    quoted: list[str] = []
+    for raw in cast(list[Any], listed):
+        comment = cast(dict[str, Any], raw) if isinstance(raw, dict) else {}
+        body = comment.get("body")
+        if not isinstance(body, str) or comment.get("authorAssociation") not in TRUSTED or comment.get("isMinimized") is True:
+            continue
+        first = next((line.strip() for line in body.splitlines() if line.strip()), "")
+        if first == wanted:
+            text = "\n".join(body.strip().splitlines())
+            quoted.append(f"Posted {comment.get('createdAt', '')} at {comment.get('url', '')}:\n\n{text}")
+    return "\n\n---\n\n".join(quoted)
+
+
 def prompt_of(cfg: Config, call: Call, earlier: dict[str, Any] | None) -> str:
     """Step 6: the rendered prompt."""
     brief = call.path("briefs", f"brief-{call.task}.md")
@@ -902,6 +948,11 @@ def prompt_of(cfg: Config, call: Call, earlier: dict[str, Any] | None) -> str:
         parts.append(read_part(call, "source.md"))
     if call.task_section:
         parts.append(Part("recorded task section", "## Assigned scope\n\n" + call.task_section))
+    decisions = scope_decisions(cfg, call)
+    if decisions:
+        values |= {"SCOPE_HEADING": scope_heading(call.wave.wave, call.task),
+                   "SCOPE_ISSUE": f"{call.wave.issue_repository}#{call.number}", "SCOPE_DECISIONS": decisions}
+        parts.append(read_part(call, "scope.md"))
     project = project_part(call)
     if project is not None:
         parts.append(project)
