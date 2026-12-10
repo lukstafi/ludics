@@ -135,7 +135,16 @@ names its worker's worktree, THE RECORD'S CHECKOUT), and the slot refuses a batc
 worker's measurement while it waits (slot.py's THE OWN MEASUREMENT), so the gate's fallback yields
 the worktree even to a measurement whose hold has already drained the box. Another worker's window
 needs no worktree of this leg's: the leg keeps its place and meets it at its gate. The judge holds
-none of the leg's descriptors, and a stop or a slot's deadline ends its read with it.
+none of the leg's descriptors, and a stop or a slot's deadline ends its read with it. THE YIELD's
+boundary: the yield while queued rests on the slot's ownership reading -- one standing worker at the
+worktree, the measurement that worker's, a box whose slot reads ``--own-checkout`` -- so a
+measurement that needs this worktree but is not provably its worker's (another worker's request
+naming it, two workers at one checkout, an older box) still waits for the queued leg; both waits are
+bounded, and the one that reaches its bound is refused naming what held it, nothing run. A numeric
+budget is counted in whole seconds, the remainder floored, so a wait with less than a second left
+ends at once: the least budget that waits at all is the time a yield takes plus a second. A judge
+killed outright (SIGKILL, never its TERM) leaves its read to end on its own, holding nothing of the
+leg's.
 
 THE BASE (ludics#1042). A leg's worktree on macbook-pro computed its reach against a stale
 ``origin/master``: the project's ``affected`` counted 65 changed paths where the real diff had 4, and
@@ -1399,20 +1408,25 @@ gated=$(mktemp "${TMPDIR:-/tmp}/fleet-leg-gate.XXXXXX") || refuse "cannot create
 { printf '%s' "$GATE_PY" >"$gated.py" && printf '%s' "$GATE_SH" >"$gated.sh" && printf '%s\n' "$observed" >"$gated.say"; } ||
   refuse "cannot write a scratch file on $BOX"
 gate=(bash "$gated.sh" "$SKILLS_REPO/scripts/py" "$gated.py" "$gated" "$fw" "$request" "$want" "$host" "$rkind" "$wgiven" "$fetch_timeout")
-# gate_after <what>: after a wrapper, its gate's verdict: go goes on (exit 0); changed and unread
-# refuse; held ends the leg HELD (THE YIELD) or refuses. A wrapper that never ran its gate (it refused
-# before its command, a window's refusal among them) is judged here, and only a held verdict -- a
-# measurement on the box -- is acted on then (exit 3 otherwise: the wrapper's own refusal stands).
+# gate_after <what> [apart]: after a wrapper, its gate's verdict: go goes on (exit 0); changed and
+# unread refuse; held ends the leg HELD (THE YIELD) or refuses. With ``apart`` (the main wrapper only,
+# whose refusal ends the leg either way), a wrapper that never ran its gate (it refused before its
+# command, a window's refusal among them) is judged here, and only a held verdict -- a measurement on
+# the box -- is acted on then (exit 3 otherwise: the wrapper's own refusal stands). That read is made
+# after this shell has let go of the worktree's lock and its staged files' claims, so however long
+# it takes, or whatever stops it, nothing of the leg is held meanwhile. A slot plan's wrapper that
+# never ran its gate is not judged: the leg goes on, and the main wrapper meets the same box.
 gate_after() {
   local what="$1" verdict word why
   verdict=$(cat "$gated" 2>/dev/null)
   if [ -z "$verdict" ]; then
-    # In the background, waited for: a stop's TERM (trapped here) ends the wait at once, not after
-    # the read's bound, and the judge is ended with it (its TERM ends its read); it holds none of the
-    # leg's descriptors (judge_apart), so the worktree is free whatever becomes of it.
+    [ "${2:-}" = apart ] || return 3
+    exec 9>&- 7<&- 6<&-
+    # In the background, waited for: a stop's TERM (trapped here) ends the wait at once, and the
+    # judge is ended with it (its TERM ends its read).
     judge_apart "$gated.py" "$gated" "$fw" "$request" "$want" "$host" "$rkind" "$wgiven" "$fetch_timeout" &
     judge=$!
-    wait "$judge"
+    [ -n "$stop_asked" ] || wait "$judge"
     if [ -n "$stop_asked" ]; then kill "$judge" 2>/dev/null; wait "$judge" 2>/dev/null; : >"$gated"; return 3; fi
     verdict=$(cat "$gated" 2>/dev/null)
     case "$verdict" in held*) ;; *) : >"$gated"; return 3 ;; esac
@@ -1611,8 +1625,8 @@ trap 'stop_asked=1' TERM INT HUP
 fleet_worker "${wrap[@]}" -- "${gate[@]}" "$gated.say" -- bash "$results.sh" "$wt" "$patch" "$results" "$BOX" "$fw" "$head" "$pin_report" "$pin_fail" "$pin_owed" "$request" "$run_record" "$receipt_link" "${#nest[@]}" "${nest[@]}" "$@" </dev/null; wrc=$?
 trap '' PIPE
 [ -z "$stop_asked" ] || say "stopped (a signal from the leg's stop, or its group's): the wrapper exit $wrc"
-# THE GATE's verdict, unless the wrapper was stopped: a stop is said as it was.
-[ -n "$stop_asked" ] || grep -qx started "$results" || gate_after "the runner"
+# THE GATE's verdict, when the gate ran and the wrapper was not stopped (a stop is said as it was).
+[ -n "$stop_asked" ] || grep -qx started "$results" || [ ! -s "$gated" ] || gate_after "the runner"
 fact() { sed -n "s/^$1=//p" "$results" | head -n1; }
 main=$(fact main)
 now=$(git -C "$wt" rev-parse --verify -q 'HEAD^{commit}' 2>/dev/null)
@@ -1630,6 +1644,8 @@ if [ -z "$main" ]; then
     say "the runner was ended before it returned (wrapper exit $wrc)"
     finish "$wrc"
   fi
+  # A wrapper that refused before its gate: judged once, apart (gate_after), the worktree let go.
+  [ -n "$stop_asked" ] || gate_after "the runner" apart
   printf 'EXECUTION LEG REFUSED %s: the runner never started: %s exit %s (above)\n' "$BOX" "${wrap[*]}" "$wrc" >&2
   cleanup; exit "$wrc"
 fi
@@ -2146,10 +2162,12 @@ def leg_command(cfg: Config, args: list[str], *, hold: bool = False) -> int:
             # record is read again, as a waiter, and its box waited for before the leg runs again.
             rerun = True
             rounds += 1
-            # A registration of its own: an earlier one's release is sent in the background, and under
-            # the same id it could land after this registration and remove it.
-            slot.release_waiter(cfg, waiter)
-            waiter = {**slot.waiter_of(cfg, runner, request=request), "id": f"{slot.waiter_id(cfg)}-y{rounds}"}
+            # A live registration is kept, never released and taken again (a window opened between
+            # the two would find nobody waiting); one released earlier is replaced under an id of its
+            # own, since its release is sent in the background and under the same id it could land
+            # after the new registration and remove it.
+            if waiter is None:
+                waiter = {**slot.waiter_of(cfg, runner, request=request), "id": f"{slot.waiter_id(cfg)}-y{rounds}"}
             # This read is part of the window wait, so it is charged to the budget, and an answer that
             # comes back past it is no admission.
             left = budget.left()

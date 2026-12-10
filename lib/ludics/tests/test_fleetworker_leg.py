@@ -2158,7 +2158,7 @@ class Yield(unittest.TestCase):
         self.assertEqual((rc, ran.call_count), (1, 1))
         self.assertIn("unknown request_id it after its leg yielded", out)
 
-    def test_each_registration_has_an_id_no_earlier_release_can_remove(self) -> None:
+    def test_a_live_registration_is_kept_and_a_released_one_never_reused(self) -> None:
         held, free = [running(), window("w1")], [running(), window("w1", "concluded")]
         cfg = load_config("/x/issue-wave/scripts/fleet-worker.sh",
                           {"FLEET_LOCAL_BOX": "testbox", "FLEET_SLOT_WINDOW_POLL": "0.01"}, host="testbox")
@@ -2166,19 +2166,20 @@ class Yield(unittest.TestCase):
                                           Done(0, json.dumps(held))])
         with mock.patch.object(execution, "listing", listings), \
                 mock.patch.object(slot, "read_registry", mock.Mock(side_effect=[free] * 10)), \
-                mock.patch.object(slot, "release_waiter") as released, \
+                mock.patch.object(slot, "release_waiter") as releases, \
                 mock.patch.object(leg, "run_leg", mock.Mock(side_effect=[leg.HELD, leg.HELD, 0])), \
                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             rc = leg.leg_command(cfg, ["--request", "it", "--rev", "main", "--checkout", "/c", "--worktree", "/w",
                                        "--wait-window=30", "--", "tools/check.sh"])
         self.assertEqual(rc, 0)
         registered = [call.args[1]["id"] for call in listings.call_args_list]
-        self.assertEqual(len(set(registered)), 3, registered)
-        # Each release names an id no later registration has.
-        for call in released.call_args_list:
-            if call.args[1] is not None:
-                later = registered[registered.index(call.args[1]["id"]) + 1:]
-                self.assertNotIn(call.args[1]["id"], later)
+        released = [call.args[1]["id"] for call in releases.call_args_list if call.args[1] is not None]
+        # The first registration, released before the leg first ran, is never registered again; the
+        # one the first yield took is kept through the second (no release before it is renewed, when
+        # a window opened between the two would find nobody waiting), and released once, at the end.
+        self.assertNotEqual(registered[0], registered[1])
+        self.assertEqual(registered[1], registered[2])
+        self.assertEqual(released, [registered[0], registered[1]])
 
     def test_a_read_after_a_yield_that_comes_back_past_the_budget_admits_nothing(self) -> None:
         cfg = load_config("/x/issue-wave/scripts/fleet-worker.sh",
