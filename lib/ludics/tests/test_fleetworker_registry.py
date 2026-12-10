@@ -1418,8 +1418,10 @@ class PlacedRequest(RegistryCase):
         self.assertEqual(rc, 1)
         self.assertIn("request_id already names a different placed_for", err)
         self.assertEqual(self.call("reserve", payload, boxes=self.BOXES)[0], 0, "the same again is a retry")
-        rc, record, err = self.call("run", payload, boxes=self.BOXES)
-        self.assertEqual((rc, record["state"], record["placed_for"]), (0, "launching", "a"), "a reserved one is dispatched")
+        for assignment, status in ((False, 1), (True, 5)):
+            rc, _, err = self.call("run", payload, boxes=self.BOXES, assignment=assignment)
+            self.assertEqual(rc, status, "a reserved placed run is never dispatched, a stale caller's listing notwithstanding")
+            self.assertIn("a.on-rog is a run placed for a and is reserved, not dispatched", err)
 
     def test_its_shape(self) -> None:
         cases: tuple[tuple[str, dict[str, object], str], ...] = (("-x", {}, "placed_for must be the request id"),

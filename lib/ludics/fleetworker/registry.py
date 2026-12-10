@@ -451,7 +451,9 @@ record, in any state, concluded included, has the same logical identity or is na
 record's own id is no request id another may answer), else refused as AssignmentInput naming the
 record; its own id is likewise no id another record has or answers. A placed run's checkout, besides,
 is no other outstanding record's on its box, whichever arrived second, compared by `checkout_key`
-(normalized, NFC, casefolded): a race for one worktree is refused, not left to the leg's lock. So one worker request is dispatched once, on one
+(normalized, NFC, casefolded): a race for one worktree is refused, not left to the leg's lock. A
+placed record back at `reserved` (its dispatch reconciled) is never dispatched again by `run`:
+refused as AssignmentInput, under the lock, since the request it answered is not stored. So one worker request is dispatched once, on one
 box: a placed run is refused while the original id has a record, the original id is refused while
 a placed run answers it, and two placements of one request on two boxes refuse each other, however
 the callers raced. The boundary: the registry checks the shape and the uniqueness; which box was
@@ -2066,6 +2068,10 @@ def main(argv: list[str]) -> None:
                     refuse(suspended_refusal(record, records))
                 if record["state"] != "reserved":
                     refuse(f"assignment already dispatched (state {record['state']}); reconcile, never run twice")
+                if record.get("placed_for") is not None:
+                    # THE PLACED REQUEST: a placed run back at reserved answers a request the registry does not store.
+                    raise AssignmentInput(f"{identity} is a run placed for {record['placed_for']} and is reserved, not"
+                                          " dispatched: a placed run is never dispatched again; conclude it not-launched")
                 if record["lease_token"] != token:
                     raise AssignmentInput("adopted assignment must be reconciled before dispatch")
                 # The dispatch step, rechecked: a reservation can wait hours for its launch.

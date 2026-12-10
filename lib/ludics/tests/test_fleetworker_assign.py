@@ -476,6 +476,26 @@ class AssignHarness(unittest.TestCase):
         return rc, out.getvalue(), err.getvalue()
 
 
+    def sleepers(self, asleep: dict[str, list[str]], wakes: dict[str, tuple[int | None, str]]) -> tuple[Any, Any]:
+        """A probe that answers each box's listed words in turn (then "up") and a wake that answers each
+        box's outcome, both recorded in ``self.events``; the wake fails a case that asks it after a step."""
+        def reach(_cfg: Config, box: str) -> tuple[str, str]:
+            self.events.append(f"probe {box}")
+            words = asleep.get(box, [])
+            word = words.pop(0) if words else "up"
+            said = {"asleep": "ssh: connect to host port 22: Operation timed out",
+                    "unprobed": "ssh could not be started here: No such file or directory"}
+            return word, said.get(word, "")
+
+        def rouse(_cfg: Config, box: str) -> tuple[int | None, str]:
+            self.assertFalse([e for e in self.events if e.startswith(("step ", "placement "))],
+                             "the wake runs before any step or placement: outside every lock assign's calls take")
+            self.events.append(f"wake {box}")
+            return wakes[box]
+
+        return reach, rouse
+
+
 class Outcomes(AssignHarness):
 
     def test_one_refused_among_two_leaves_the_other_assigned(self) -> None:
@@ -894,25 +914,6 @@ sys.exit(rc)
         self.assertEqual(asked, ["tuf"], "this box (FLEET_LOCAL_BOX) and a host off the roster are never probed")
         self.assertIn("ASSIGN NOTE b: tuf was not probed (no non-interactive ssh to it from here", err)
         self.assertIn("EXECUTION_ASSIGNED b", out)
-
-    def sleepers(self, asleep: dict[str, list[str]], wakes: dict[str, tuple[int | None, str]]) -> tuple[Any, Any]:
-        """A probe that answers each box's listed words in turn (then "up") and a wake that answers each
-        box's outcome, both recorded in ``self.events``; the wake fails a case that asks it after a step."""
-        def reach(_cfg: Config, box: str) -> tuple[str, str]:
-            self.events.append(f"probe {box}")
-            words = asleep.get(box, [])
-            word = words.pop(0) if words else "up"
-            said = {"asleep": "ssh: connect to host port 22: Operation timed out",
-                    "unprobed": "ssh could not be started here: No such file or directory"}
-            return word, said.get(word, "")
-
-        def rouse(_cfg: Config, box: str) -> tuple[int | None, str]:
-            self.assertFalse([e for e in self.events if e.startswith(("step ", "placement "))],
-                             "the wake runs before any step or placement: outside every lock assign's calls take")
-            self.events.append(f"wake {box}")
-            return wakes[box]
-
-        return reach, rouse
 
     def test_wake_wakes_each_asleep_host_once_outside_any_lock_then_admits_again(self) -> None:
         """ludics#1664: --wake runs THE WAKE ROUTINE for each ASLEEP host once, before any step, then
@@ -1435,9 +1436,12 @@ class Placement(AssignHarness):
                                   "execution_host": "minix"}
         other: dict[str, Any] = {"request_id": "a.on-minix", "state": "concluded", "placed_for": "a", "checkout": "/x",
                                  "request": theirs}
-        rc, _, err = self.place(owed("a"), records=[other], answers={})
-        self.assertEqual((rc, self.calls), (5, []))
-        self.assertIn("its worker differs", err)
+        for state in ("concluded", "reserved"):
+            with self.subTest(state=state):
+                rc, _, err = self.place(owed("a"), records=[{**other, "state": state}], answers={})
+                self.assertEqual((rc, self.calls), (5, []))
+                self.assertIn("the registry holds a record of another wave, worker or request under this request id", err)
+                self.assertNotIn("a.on-minix", err, "no advice names another worker's record")
         mine: dict[str, Any] = {**other, "request": {**theirs, "worker": WORKER}}
         rc, _, err = self.place(owed("a.on-minix"), records=[mine], answers={})
         self.assertEqual((rc, self.calls), (5, []))
@@ -1500,6 +1504,48 @@ class Placement(AssignHarness):
                 rc, out, err = self.place(sent, records=[record], answers={"a.on-rog": StepResult(0, "{}"), "a": StepResult(0, "{}")})
                 self.assertEqual((rc, out, self.calls), (5, "", []))
                 self.assertIn("a.on-rog is placed for it on rog and is still reserved", err)
+
+    def test_a_box_less_request_is_never_answered_by_a_direct_match(self) -> None:
+        """Another worker's named `a` is launching: a box-less `a` is a collision, never ALREADY (it was never
+        assigned), whether its need has a box or not; this worker's own direct `a` does not answer it either."""
+        theirs: dict[str, Any] = {"request_id": "a", "state": "launching", "checkout": "/srv/rog/x",
+                                  "request": {**payload_of({**BASE, "worker": "someone-else"}, owed("a", host="rog")),
+                                              "execution_host": "rog"}}
+        for need, said in (("cc", "another wave, worker or request"), ("hip", "no box of the wave's places")):
+            with self.subTest(need=need):
+                rc, out, err = self.place(owed("a", host=None, needs=need), records=[theirs], answers={})
+                self.assertEqual((rc, out, self.calls, self.placements), (5, "", [], []))
+                self.assertIn(said, err)
+        mine: dict[str, Any] = {**theirs, "request": {**theirs["request"], "worker": WORKER}}
+        rc, _, err = self.place(owed("a", host=None), records=[mine], answers={})
+        self.assertEqual((rc, self.calls), (5, []))
+        self.assertIn("a request that names no box is answered only by a run placed for it", err)
+
+    def test_after_a_wake_the_checks_run_again_and_nothing_is_placed(self) -> None:
+        """The first listing shows this worker's cc run on rog dispatched (ALREADY, exempt); the wake of tuf
+        re-reads it reserved, and rog now runs cuda only: the refreshed check refuses, nothing asked."""
+        self.cfg = load_config(SCRIPT, {"HOME": "/nowhere", "FLEET_BOXES": ROSTER, "FLEET_LOCAL_BOX": "mac"})
+        self.wave = self.write("wave.json", json.dumps(wave_file({**PLACES, "rog": {"needs": ["cuda"], "checkout": "/srv/rog/r"}})))
+        dispatched: dict[str, Any] = {"request_id": "a", "state": "launching", "checkout": f"/srv/rog/r-worktrees/{WORKER}",
+                                      "request": {**payload_of({**BASE, "worker": WORKER}, owed("a", host="rog")), "execution_host": "rog"}}
+        listings = [Done(0, json.dumps([dispatched])), Done(0, json.dumps([{**dispatched, "state": "reserved"}]))]
+        reach, rouse = self.sleepers({"tuf": ["asleep"]}, {"tuf": (0, "")})
+        requests = self.write("r.txt", message(owed("a", host="rog"), block("b", host="tuf")))
+        with mock.patch.object(assign, "probe", side_effect=reach), mock.patch.object(assign, "wake", side_effect=rouse):
+            rc, out, err = self.assign([self.base, requests, "--wave", self.wave, "--wake"], {"a": StepResult(0, "{}"),
+                                       "b": StepResult(0, "{}")}, listings=listings)
+        self.assertEqual((rc, out, self.calls), (5, "", []), err)
+        self.assertIn("it names rog and need cc, and the wave places rog for cuda only", err)
+        # A box-less block in a woken call waits for the next one; a named one keeps its box, never moved.
+        reach, rouse = self.sleepers({"tuf": ["asleep"]}, {"tuf": (0, "")})
+        requests = self.write("r.txt", message(owed("c", host=None), owed("d", host="minix"), block("b", host="tuf")))
+        self.wave = self.write("wave.json", json.dumps(wave_file(PLACES)))
+        with mock.patch.object(assign, "probe", side_effect=reach), mock.patch.object(assign, "wake", side_effect=rouse):
+            rc, out, err = self.assign([self.base, requests, "--wave", self.wave, "--wake"],
+                                       {"d": StepResult(ASSIGN_CAPACITY, ""), "b": StepResult(0, "{}")})
+        self.assertEqual(rc, 1, err)
+        self.assertEqual(self.calls, [["execution", "run", "d"], ["execution", "run", "b"]])
+        self.assertIn("ASSIGN REFUSED c: no box took it (a wake this call re-read the listing, so the next call places it)", err)
 
     def test_a_dispatched_named_run_is_already_whatever_the_wave_says_now(self) -> None:
         """The board write failed after a home dispatch; the coordinator then narrows rog to cuda. The retry

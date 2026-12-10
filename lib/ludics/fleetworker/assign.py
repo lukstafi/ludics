@@ -221,7 +221,13 @@ record placed for each request id, whatever its state and its box: past ``reserv
 ``ALREADY`` (its board placement repaired); one still ``reserved`` (its dispatch reconciled back), or
 one whose wave, worker, kind, revision or purpose differ from the request's, is action required (exit
 5) and never dispatched by a replay (the request it answered is not stored, so it cannot be compared
-whole), as is a request whose own id names a record placed for another. A request that names a box the wave places, but not for its need,
+whole; the registry refuses it under its lock too), as is a request whose own id names a record
+placed for another. Every replay match first passes the owner check (``owned``): a record counts only
+when its request names this wave and this worker and, placed, was placed for this request id; any other
+match under the id of a block that names a need is a collision, action required, and no advice names
+the other record. A box-less request is answered only by a record placed for it. After a ``--wake``
+re-reads the listing, its checks run again and the call places nothing: a named block keeps its box,
+a box-less one is refused for now (exit 1) and placed by the next call. A request that names a box the wave places, but not for its need,
 contradicts itself: action required before anything is asked (unless the registry already holds it:
 then it is ``ALREADY``, whatever the wave says now). A named box the wave does not place
 at all keeps today's meaning: the worker's choice, asked first. Never placed: a
@@ -1062,6 +1068,15 @@ def answering(records: list[dict[str, Any]], request_id: str) -> dict[str, Any] 
     return next((r for r in records if isinstance(r.get("placed_for"), str) and r["placed_for"].casefold() == want), None)
 
 
+def owned(record: dict[str, Any], block: dict[str, Any], base: dict[str, Any]) -> bool:
+    """THE PLACEMENT's owner check, before any replay match counts: the record's request names this wave and
+    this worker, and a placed record was placed for this very request id."""
+    placed_for = record.get("placed_for")
+    return (execution.field(record, "request", "wave") == base["wave"]
+            and execution.field(record, "request", "worker") == base["worker"]
+            and (placed_for is None or (isinstance(placed_for, str) and placed_for.casefold() == block["request_id"].casefold())))
+
+
 def placed_problem(record: dict[str, Any], block: dict[str, Any], base: dict[str, Any]) -> str:
     """Why the record placed for ``block`` does not answer it as ``ALREADY`` (its owner or its request differ, or
     it is still ``reserved``: a replay never dispatches a placed record), or ''."""
@@ -1169,29 +1184,36 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step = step, resend: Unsti
     if records is None:
         return finish(4)
     # THE PLACEMENT, before anything is asked or woken: a request that names no box and cannot be placed
-    # (no --wave, an unreadable order, no eligible box) is action required, and holds the whole call.
-    unplaced: list[str] = []
-    for block in selected:
-        if "needs" not in block or answering(records, block["request_id"]) is not None or (
-                (own := execution.record_of(records, block["request_id"])) is not None and own.get("state") != "reserved"):
-            continue  # an answered request is ALREADY, its board repaired whatever the wave says now
-        if "execution_host" in block:
-            # A named box the wave places, but not for this need, contradicts the request: never dispatched there.
-            home, need = block["execution_host"], block["needs"]
-            if facts is not None and home in facts.needs and need not in facts.needs[home]:
+    # (no --wave, an unreadable order, no eligible box), or that names a box the wave places for other needs,
+    # is action required, and holds the whole call. Run again on the listing a wake refreshes.
+    def unplaceable(listed: list[dict[str, Any]]) -> list[str]:
+        refused: list[str] = []
+        for block in selected:
+            if "needs" not in block or answering(listed, block["request_id"]) is not None:
+                continue  # a placed record answers it: the block loop's owner check and replay rules
+            own = execution.record_of(listed, block["request_id"])
+            if (own is not None and own.get("state") != "reserved" and "execution_host" in block
+                    and owned(own, block, base_fields)):
+                continue  # this worker's dispatched home run is ALREADY, its board repaired whatever the wave says now
+            shown_id = execution.shown(block["request_id"])
+            need = block["needs"]
+            if "execution_host" in block:
+                # A named box the wave places, but not for this need, contradicts the request: never dispatched there.
+                home = block["execution_host"]
                 why = (f"it names {home} and need {need}, and the wave places {home} for"
-                       f" {' '.join(facts.needs[home])} only: name a box that runs {need}, or none")
-                err(f"ASSIGN REFUSED {execution.shown(block['request_id'])}: {why}; nothing asked")
-                unplaced.append(f"{execution.shown(block['request_id'])}: {why}")
-            continue
-        need, shown_id = block["needs"], execution.shown(block["request_id"])
-        why = ("a request that names no box is placed from its wave's facts: assign it with --wave <wave.json>"
-               if facts is None else f"its need {need} cannot be ranked: {facts.order.problem}" if facts.order.problem
-               else "" if placement.candidates(need, facts.needs, facts.order, cfg.boxes.split(), within=facts.within)
-               else f"no box of the wave's places on the roster serves need {need}")
-        if why:
-            err(f"ASSIGN REFUSED {shown_id}: {why}; nothing asked")
-            unplaced.append(f"{shown_id}: {why}")
+                       f" {' '.join(facts.needs[home])} only: name a box that runs {need}, or none"
+                       if facts is not None and home in facts.needs and need not in facts.needs[home] else "")
+            else:
+                why = ("a request that names no box is placed from its wave's facts: assign it with --wave <wave.json>"
+                       if facts is None else f"its need {need} cannot be ranked: {facts.order.problem}" if facts.order.problem
+                       else "" if placement.candidates(need, facts.needs, facts.order, cfg.boxes.split(), within=facts.within)
+                       else f"no box of the wave's places on the roster serves need {need}")
+            if why:
+                err(f"ASSIGN REFUSED {shown_id}: {why}; nothing asked")
+                refused.append(f"{shown_id}: {why}")
+        return refused
+
+    unplaced = unplaceable(records)
     if unplaced:
         return finish(ASSIGN_ACTION_REQUIRED, ACTION_REQUIRED_LINE + "; ".join(unplaced))
     for block in selected:
@@ -1204,6 +1226,7 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step = step, resend: Unsti
     # in this call whatever the second probe says (wake-lab did not call them ready).
     woke: dict[str, str] = {}
     rose: set[str] = set()
+    refreshed = False  # THE PLACEMENT: a wake re-read the listing, so this call places nothing
     unready: dict[str, str] = {}
     if parsed.wake and status.asleep:
         split = roster_split(cfg)
@@ -1239,6 +1262,12 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step = step, resend: Unsti
             records, reached = admission()
             if records is None:
                 return finish(4)
+            # THE PLACEMENT after a wake: the listing changed under the first checks, so they run again, and this
+            # call places nothing (each named block keeps its box; a box-less one waits for the next call).
+            refreshed = True
+            unplaced = unplaceable(records)
+            if unplaced:
+                return finish(ASSIGN_ACTION_REQUIRED, ACTION_REQUIRED_LINE + "; ".join(unplaced))
             # The second probe's observation stands, but only its "up" clears a host the first probe found
             # asleep: an unprobed one is not known to answer; and a host whose wake failed is held all the same.
             for box in woke:
@@ -1304,8 +1333,17 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step = step, resend: Unsti
                 action_required.append(f"{shown_id}: {why}")
                 refusal_status = ASSIGN_ACTION_REQUIRED
                 continue
-            # THE PLACED REQUEST: a run an earlier call placed for this request answers it, wherever it is.
+            # THE PLACEMENT's owner check first: a match counts only as this worker's own record of this request.
             placed = answering(records, request_id)
+            foreign = ("needs" in block or placed is not None) and any(
+                found is not None and not owned(found, block, base_fields) for found in (placed, record))
+            if foreign or (record is not None and "needs" in block and "execution_host" not in block):
+                why = ("the registry holds a record of another wave, worker or request under this request id"
+                       if foreign else "a request that names no box is answered only by a run placed for it")
+                err(f"ASSIGN REFUSED {shown_id}: {why}; nothing asked: send it under a new request id")
+                action_required.append(f"{shown_id}: {why}")
+                refusal_status = ASSIGN_ACTION_REQUIRED
+                continue
             if placed is not None:
                 problem = placed_problem(placed, block, base_fields)
                 if problem:
@@ -1360,7 +1398,7 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step = step, resend: Unsti
                 *(["--deadline", parsed.deadline] if parsed.deadline else []), block["execution_host"]]
             # THE PLACEMENT: the boxes this block is asked on, in order -- its own (or the one an earlier call
             # placed it on), then, for a need, every other eligible box, each asked only after a capacity refusal.
-            movable = "needs" in block and facts is not None and not facts.order.problem
+            movable = "needs" in block and facts is not None and not facts.order.problem and not refreshed
             boxes = [home] if home is not None else []
             if movable:
                 boxes += placement.candidates(block["needs"], needs_of, order, cfg.boxes.split(),
@@ -1400,7 +1438,7 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step = step, resend: Unsti
             tried = "; ".join(([f"full: {' '.join(map(execution.shown, full))}"] if full else [])
                               + ([f"skipped: {' '.join(map(execution.shown, skipped))}"] if skipped else []))
             if answer is None:
-                err(f"ASSIGN REFUSED {shown_id}: no box took it ({tried or 'no box to ask'}); nothing assigned:"
+                err(f"ASSIGN REFUSED {shown_id}: no box took it ({tried or ('a wake this call re-read the listing, so the next call places it' if refreshed else 'no box to ask')}); nothing assigned:"
                     " the same call asks again")
                 refusal_status = refusal_status or 1
                 continue
