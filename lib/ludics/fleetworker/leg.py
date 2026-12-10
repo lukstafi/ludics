@@ -82,9 +82,9 @@ than the one it reports. A second waits for it (THE WORKTREE WAIT).
 
 THE WORKTREE WAIT (ludics#1662). Three workers of one wave relaunched by hand legs refused as
 ``another leg is using it``. So a leg whose worktree's lock is held waits for it, as a batch waits for
-a slot: ``leg_flock <bound> <line>`` (LEG_FLOCK_PY) says the line once and blocks in flock(2), which a
-release wakes at once, for at most the bound from its first contended try -- one monotonic clock,
-whose tick is armed before the line is written, so an output pipe that stalls the write cannot carry
+a slot: ``leg_flock <bound> <line> <pid>`` (LEG_FLOCK_PY) says the line once and blocks in flock(2),
+which a release wakes at once, for at most the bound from before its first try -- one monotonic
+clock, whose tick is armed before the line is written, so an output pipe that stalls the write cannot carry
 the wait past the bound, and a lock taken past it is released and refused (the confirm checkpoint's
 finding 1 on #1672). The bound is a correctness leg's slot ``--wait`` (else LEG_SLOT_WAIT), and a
 measurement's LEG_SLOT_WAIT (``execution hold --worktree`` takes no ``--wait``); ``--wait 0`` refuses
@@ -125,8 +125,17 @@ line under the leg's token, consumed as its status is, after the far shell relea
 worktree by ending -- and the caller waits (THE WINDOW WAIT, as a registered waiter) and runs the leg
 again from the start: the worktree's lock taken again, the worktree checked out and verified again,
 and the gate again. Nothing yields once the runner has started. A numeric ``--wait-window=<s>`` is
-the budget of all the leg's window waits together; a bare one waits each window to its own deadline.
-A measurement never yields.
+the budget of all the leg's window waits together, the read of the record after a yield included (an
+answer past it is refused, never an admission); a bare one waits each window to its own deadline.
+Each yield's wait registers its heartbeat under an id of its own, so an earlier one's release, sent in
+the background, cannot remove it. A measurement never yields. While the leg QUEUES for a slot on the
+box (the window opened after its admission), the slot is told the leg's worktree (``--own-checkout``,
+where the box's slot reads it): the measurement that needs that worktree is its own worker's (a record
+names its worker's worktree, THE RECORD'S CHECKOUT), and the slot refuses a batch behind its own
+worker's measurement while it waits (slot.py's THE OWN MEASUREMENT), so the gate's fallback yields
+the worktree even to a measurement whose hold has already drained the box. Another worker's window
+needs no worktree of this leg's: the leg keeps its place and meets it at its gate. The judge holds
+none of the leg's descriptors, and a stop or a slot's deadline ends its read with it.
 
 THE BASE (ludics#1042). A leg's worktree on macbook-pro computed its reach against a stale
 ``origin/master``: the project's ``affected`` counted 65 changed paths where the real diff had 4, and
@@ -879,11 +888,11 @@ sweep_staged() {
 #     status, never an empty (clean) answer.
 #   canon <path>: the nearest existing ancestor's physical path, then the rest as given, so a leg
 #     before the worktree exists and one after it name the same lock.
-#   leg_lock_file <canon's output>, leg_flock [<seconds> [<line>]]: the lock's file, and a flock on
+#   leg_lock_file <canon's output>, leg_flock [<seconds> [<line> [<pid>]]]: the lock's file, and a flock on
 #     descriptor 9 (the caller opens the descriptor, so a refusal can name a failed open). Without
 #     seconds, or with 0, it tries once: exit 0 taken, 3 held. With them, held at the first try, it
 #     waits (THE WORKTREE WAIT, LEG_FLOCK_PY): exit 10 taken after waiting, 3 at the bound or once
-#     its parent shell is gone. A flock belongs to the open file, so it holds until the last process
+#     the shell whose pid it is given (its parent's, without one) is gone. A flock belongs to the open file, so it holds until the last process
 #     that inherited it has exited. Taken by scripts/py (Python >= 3.12, which `execution slot` needs
 #     on the box anyway), since macOS has no flock(1).
 # LEG_FLOCK_PY: THE WORKTREE WAIT's helper. One monotonic deadline from the first contended try; the
@@ -892,30 +901,41 @@ sweep_staged() {
 # released (LOCK_UN: the far shell's own descriptor keeps the open file, and with it the lock, after
 # this process exits) and reported as held.
 LEG_FLOCK_PY = r"""import fcntl, os, signal, sys, time
-bound = int(sys.argv[1]) if len(sys.argv) > 1 else 0
-try:
-    fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    sys.exit(0)
-except BlockingIOError:
-    if bound <= 0:
-        sys.exit(3)
-end, parent = time.monotonic() + bound, os.getppid()
-class Over(Exception):
-    pass
-def tick(signum, frame):
-    left = end - time.monotonic()
-    if left <= 0 or os.getppid() != parent:
-        raise Over
-    signal.setitimer(signal.ITIMER_REAL, min(1.0, left))
+# The deadline is taken before the first try, so a helper descheduled after it cannot start a fresh
+# one; the shell it waits for is the pid it is given (the far shell's $$), alive or not, never
+# whichever process adopted it.
+end = time.monotonic() + (int(sys.argv[1]) if len(sys.argv) > 1 else 0)
+parent = int(sys.argv[3]) if len(sys.argv) > 3 else os.getppid()
+def gone():
+    try:
+        os.kill(parent, 0)
+    except ProcessLookupError:
+        return True
+    except PermissionError:
+        pass
+    return False
 def release():
     try:
         fcntl.flock(9, fcntl.LOCK_UN)
     except OSError:
         pass
+try:
+    fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    sys.exit(0)
+except BlockingIOError:
+    if end - time.monotonic() <= 0:
+        sys.exit(3)
+class Over(Exception):
+    pass
+def tick(signum, frame):
+    left = end - time.monotonic()
+    if left <= 0 or gone():
+        raise Over
+    signal.setitimer(signal.ITIMER_REAL, min(1.0, left))
 signal.signal(signal.SIGALRM, tick)
 signal.setitimer(signal.ITIMER_REAL, max(0.001, min(1.0, end - time.monotonic())))
 try:
-    if len(sys.argv) > 2:
+    if len(sys.argv) > 2 and sys.argv[2]:
         sys.stderr.write(sys.argv[2] + "\n")
         sys.stderr.flush()
     fcntl.flock(9, fcntl.LOCK_EX)
@@ -924,7 +944,7 @@ except Over:
     signal.setitimer(signal.ITIMER_REAL, 0)
     release()
     os._exit(3)
-if time.monotonic() > end or os.getppid() != parent:
+if time.monotonic() > end or gone():
     release()
     os._exit(3)
 os._exit(10)
@@ -1100,12 +1120,35 @@ def judge(records):
     if state not in DISPATCHED:
         return "changed", f"its record is {state}, not dispatched"
     return "go", ""
+reading, state = [], {"starting": False, "ended": 0}
+def finish(signum):
+    # A stop, or the slot's deadline: the read, in a session of its own, is ended with the judge.
+    for child in reading:
+        try:
+            os.killpg(child.pid, signal.SIGKILL)
+        except OSError:
+            pass
+    os._exit(128 + signum)
+def ended(signum, frame):
+    if state["starting"]:
+        state["ended"] = signum  # the read being started is owned first, then ended
+        return
+    finish(signum)
+for each in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+    signal.signal(each, ended)
 def read():
+    state["starting"] = True
     try:
         child = subprocess.Popen([fw, "execution", "list"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                  stderr=subprocess.PIPE, start_new_session=True)
     except OSError as exc:
         return None, f"cannot run {fw}: {exc.strerror}"
+    else:
+        reading.append(child)
+    finally:
+        state["starting"] = False
+        if state["ended"]:
+            finish(state["ended"])
     try:
         out, err = child.communicate(timeout=int(timeout))
     except subprocess.TimeoutExpired:
@@ -1135,12 +1178,22 @@ sys.exit(0 if word == "go" else 3)
 # (a quoted `observed_sha=` there would be read as the leg's own). Args: scripts/py, the judge's file,
 # the judge's eight args, the lines' file (or empty), `--`, the command.
 GATE_SH = r"""py="$1" prog="$2"; shift 2
-"$py" "$prog" "$1" "$2" "$3" "$4" "$5" "$6" "$7" "$8" </dev/null || exit 3
+( exec 9>&- 7<&- 6<&-; exec "$py" "$prog" "$1" "$2" "$3" "$4" "$5" "$6" "$7" "$8" ) </dev/null || exit 3
 [ -z "$9" ] || cat "$9" >&2
 shift 10
 exec "$@"
 """
-GATE = f"GATE_PY={shlex.quote(GATE_PY)}\nGATE_SH={shlex.quote(GATE_SH)}\n"
+# judge_apart <judge's file> <its eight args>: the far shell's own run of the judge (a wrapper that never
+# started its gate), through the caller's forwarded settings as fleet_worker runs a command, holding
+# none of the leg's descriptors (the worktree's lock, the staged files' claims), exec'd down to the
+# judge itself, so the pid ``$!`` names is the one a stop ends.
+JUDGE_APART = r"""judge_apart() {
+  ( exec 9>&- 7<&- 6<&-
+    [ -z "$FLEET_FORWARD_REFUSED" ] || { printf '%s\n' "fleet-worker.sh not started on $BOX: $FLEET_FORWARD_REFUSED" >&2; exit 2; }
+    exec env ${FLEET_FORWARD[@]+"${FLEET_FORWARD[@]}"} "$SKILLS_REPO/scripts/py" "$@" ) </dev/null
+}
+"""
+GATE = f"GATE_PY={shlex.quote(GATE_PY)}\nGATE_SH={shlex.quote(GATE_SH)}\n" + JUDGE_APART
 
 # The far side, after the prelude. Args: checkout, worktree, remote, rev, want (the assigned commit or
 # empty), patch name (in $STATE/leg-control, or empty), request id, the fetch's bound in seconds
@@ -1152,7 +1205,7 @@ GATE = f"GATE_PY={shlex.quote(GATE_PY)}\nGATE_SH={shlex.quote(GATE_SH)}\n"
 # its host's fleet name; the --worktree as the caller gave it), the wrapper's word count and words
 # (fleet-worker.sh's own verb and flags, ending before its `--`), each run's nested-slot flags'
 # count and words, then the runner's argv.
-LEG = NOT_HOME + PIN + SWEEP + WORKTREE + FLOOR + BASE + GATE + r"""co=$(expand_tilde "$1") wt=$(expand_tilde "$2") remote="$3" rev="$4" want="$5" pname="$6" request="$7" fetch_timeout="$8" token="$9" fname="${10}" no_config="${11}" min_free="${12}" base="${13}" lock_wait="${14}" yield="${15}" rerun="${16}" kind="${17}" host="${18}" wgiven="${19}" nwrap="${20}"
+LEG = NOT_HOME + PIN + SWEEP + WORKTREE + FLOOR + BASE + GATE + r"""co=$(expand_tilde "$1") wt=$(expand_tilde "$2") remote="$3" rev="$4" want="$5" pname="$6" request="$7" fetch_timeout="$8" token="$9" fname="${10}" no_config="${11}" min_free="${12}" base="${13}" lock_wait="${14}" yield="${15}" rerun="${16}" rkind="${17}" host="${18}" wgiven="${19}" nwrap="${20}"
 # THE STOP's pid line came first, in the stub (``ack_stub``): this body is sent only once it was read.
 # A nested leg must never tag a runner with its enclosing leg's identity.
 unset FLEET_LEG_RUN_RECORD FLEET_LEG_RECEIPT_LINK FLEET_LEG_RECEIPT_DIR
@@ -1160,6 +1213,15 @@ shift 20
 fw="$SKILLS_REPO/issue-wave/scripts/fleet-worker.sh"
 wrap=("$fw")
 while [ "$nwrap" -gt 0 ]; do wrap+=("$1"); shift; nwrap=$((nwrap - 1)); done
+# THE YIELD (see the header): a correctness leg's slot is told its worktree (--own-checkout), so a
+# measurement of its own worker -- the one measurement that needs this worktree -- opened while the
+# leg queues for a slot refuses the slot there (THE OWN MEASUREMENT, slot.py), never waits behind it
+# holding the worktree; the gate's fallback then yields. Only where the box's slot reads the flag
+# (ludics#875), and only for an absolute --worktree, which is how a record spells its checkout.
+if [ "${wrap[2]}" = slot ] && case "$wgiven" in /*) true ;; *) false ;; esac &&
+  grep -q -e '--own-checkout' "$SKILLS_REPO/lib/ludics/fleetworker/slot.py" 2>/dev/null; then
+  wrap+=(--own-checkout "$wgiven")
+fi
 nnest="$1"; shift; nest=()
 while [ "$nnest" -gt 0 ]; do nest+=("$1"); shift; nnest=$((nnest - 1)); done
 patch=""; [ -z "$pname" ] || patch="$STATE/leg-control/$pname"
@@ -1222,7 +1284,7 @@ wlock=$(leg_lock_file "$wkey")
 exec 9>>"$wlock" || refuse "cannot open the worktree lock $wlock on $BOX"
 # THE WORKTREE WAIT (see the header): held, the leg waits for it up to its bound, as a batch waits
 # for a slot; a worktree gone once it is taken after waiting (or after this leg's own yield) refuses.
-leg_flock "$lock_wait" "EXECUTION LEG $BOX: --worktree $wt: another leg is using it (lock $wlock); waiting up to ${lock_wait}s for it"; lrc=$?
+leg_flock "$lock_wait" "EXECUTION LEG $BOX: --worktree $wt: another leg is using it (lock $wlock); waiting up to ${lock_wait}s for it" "$$"; lrc=$?
 if [ "$lrc" -eq 3 ] && [ "$lock_wait" -gt 0 ]; then
   refuse "--worktree $wt: another leg is using it (lock $wlock), still after ${lock_wait}s; wait for it, or name another worktree"
 fi
@@ -1331,7 +1393,7 @@ observed="EXECUTION LEG $BOX: $made $wt at $sha ($rev, $how) for request $reques
 gated=$(mktemp "${TMPDIR:-/tmp}/fleet-leg-gate.XXXXXX") || refuse "cannot create a scratch file on $BOX"
 { printf '%s' "$GATE_PY" >"$gated.py" && printf '%s' "$GATE_SH" >"$gated.sh" && printf '%s\n' "$observed" >"$gated.say"; } ||
   refuse "cannot write a scratch file on $BOX"
-gate=(bash "$gated.sh" "$SKILLS_REPO/scripts/py" "$gated.py" "$gated" "$fw" "$request" "$want" "$host" "$kind" "$wgiven" "$fetch_timeout")
+gate=(bash "$gated.sh" "$SKILLS_REPO/scripts/py" "$gated.py" "$gated" "$fw" "$request" "$want" "$host" "$rkind" "$wgiven" "$fetch_timeout")
 # gate_after <what>: after a wrapper, its gate's verdict: go goes on (exit 0); changed and unread
 # refuse; held ends the leg HELD (THE YIELD) or refuses. A wrapper that never ran its gate (it refused
 # before its command, a window's refusal among them) is judged here, and only a held verdict -- a
@@ -1341,8 +1403,9 @@ gate_after() {
   verdict=$(cat "$gated" 2>/dev/null)
   if [ -z "$verdict" ]; then
     # In the background, waited for: a stop's TERM (trapped here) ends the wait at once, not after
-    # the read's bound, and the judge is ended with it.
-    fleet_worker "$SKILLS_REPO/scripts/py" "$gated.py" "$gated" "$fw" "$request" "$want" "$host" "$kind" "$wgiven" "$fetch_timeout" </dev/null &
+    # the read's bound, and the judge is ended with it (its TERM ends its read); it holds none of the
+    # leg's descriptors (judge_apart), so the worktree is free whatever becomes of it.
+    judge_apart "$gated.py" "$gated" "$fw" "$request" "$want" "$host" "$rkind" "$wgiven" "$fetch_timeout" &
     judge=$!
     wait "$judge"
     if [ -n "$stop_asked" ]; then kill "$judge" 2>/dev/null; wait "$judge" 2>/dev/null; : >"$gated"; return 3; fi
@@ -1373,13 +1436,13 @@ if [ -n "$pin_plan" ] && [ "${wrap[2]}" = slot ] && case " ${nest[*]} " in *" --
     cd "$wt" || refuse "cannot enter $wt for the slot plan"
     fleet_worker "${wrap[@]}" --cpu "${nest[0]}" "${nest[1]}" -- "${gate[@]}" "" -- "./$pin_plan" "$@" </dev/null >"$planned"; plrc=$?
     cd "$here" || cd / || refuse "cannot leave $wt after the slot plan"
-    plan_ran=1
+    # Still under the stop's trap, so a stop during the gate's fallback read ends that read.
+    [ -n "$stop_asked" ] || gate_after "the slot plan"
   else
-    printf 'no executable %s in %s\n' "$pin_plan" "$wt" >&2; plrc=127 plan_ran=""
+    printf 'no executable %s in %s\n' "$pin_plan" "$wt" >&2; plrc=127
   fi
   trap - TERM INT HUP
   [ -z "$stop_asked" ] || refuse "stopped during the slot plan (exit $plrc); nothing ran"
-  [ -z "$plan_ran" ] || gate_after "the slot plan"
   cat "$planned" >&2
   kind=$(sed '/^[[:space:]]*$/d' "$planned" | tail -n 1)
   rm -f "$planned"; planned=""
@@ -2049,6 +2112,7 @@ def leg_command(cfg: Config, args: list[str], *, hold: bool = False) -> int:
     budget = Budget(bound)
     waited_once = False
     rerun = False
+    rounds = 0
     try:
         while True:
             if execution.jq_text(record.get("state")) == "suspended" or rerun:
@@ -2073,11 +2137,23 @@ def leg_command(cfg: Config, args: list[str], *, hold: bool = False) -> int:
             # THE YIELD (see the header): the far side released the worktree and its slot; the
             # record is read again, as a waiter, and its box waited for before the leg runs again.
             rerun = True
-            # The heartbeat the leg holds is kept, never released and taken again: a release is sent
-            # in the background, under the same id, and could land after the new registration.
-            if waiter is None:
-                waiter = slot.waiter_of(cfg, runner, request=request)
-            again = execution.listing(cfg, waiter)
+            rounds += 1
+            # A registration of its own: an earlier one's release is sent in the background, and under
+            # the same id it could land after this registration and remove it.
+            slot.release_waiter(cfg, waiter)
+            waiter = {**slot.waiter_of(cfg, runner, request=request), "id": f"{slot.waiter_id(cfg)}-y{rounds}"}
+            # This read is part of the window wait, so it is charged to the budget, and an answer that
+            # comes back past it is no admission.
+            left = budget.left()
+            if left is not None and left <= 0:
+                return refused(f"{request}'s leg yielded to a measurement with its --wait-window budget of"
+                               f" {budget.bound}s spent; nothing ran")
+            start = time.monotonic()
+            again = execution.listing(cfg, waiter) if left is None else execution.listing(cfg, waiter, timeout=left)
+            budget.spent += time.monotonic() - start
+            if budget.over():
+                return refused(f"{request}'s record was read past its --wait-window budget of {budget.bound}s after"
+                               " its leg yielded to a measurement; nothing ran")
             if again.unreachable:
                 cli.say(f"EXECUTION LEG UNREACHABLE {cfg.anchor}: cannot read request {request}'s record after it"
                         " yielded to a measurement; nothing ran")
@@ -2104,6 +2180,13 @@ class Budget:
 
     bound: slot.WindowBound | None
     spent: float = 0.0
+
+    def left(self) -> float | None:
+        """What is left of a numeric budget, in seconds; None for a bare one."""
+        return self.bound - self.spent if isinstance(self.bound, int) else None
+
+    def over(self) -> bool:
+        return isinstance(self.bound, int) and self.spent >= self.bound
 
     def wait(self, waiting: Callable[[slot.WindowBound | None], dict[str, Any] | int]) -> dict[str, Any] | int:
         bound = self.bound

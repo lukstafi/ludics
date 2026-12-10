@@ -1917,6 +1917,37 @@ class WorktreeWait(unittest.TestCase):
         shell.communicate(timeout=30)
         self.assertEqual(line, b"rc=3\n")
 
+    def test_a_late_acquisition_is_released_and_refused_with_the_shells_fd_still_open(self) -> None:
+        # The helper held up past its bound (stopped here, as a descheduled one is), the holder gone
+        # meanwhile: whatever it takes on waking, it reports held and leaves the lock free, though its
+        # shell's fd 9 -- the open file the lock belongs to -- is still open.
+        holder = self.hold(60)
+        shell = self.shell("1", after="sleep 6\n")
+        assert shell.stdout is not None and shell.stderr is not None
+        self.assertEqual(shell.stderr.readline(), b"waiting for it\n")
+        found = subprocess.run(["pgrep", "-P", str(shell.pid)], capture_output=True, text=True, check=True)
+        helper = int(found.stdout.split()[0])
+        os.kill(helper, signal.SIGSTOP)
+        time.sleep(1.5)
+        holder.kill()
+        holder.wait()
+        os.kill(helper, signal.SIGCONT)
+        self.assertEqual(shell.stdout.readline(), b"rc=3\n")
+        self.assertTrue(self.probe(), "the helper kept a late lock")
+        shell.communicate(timeout=30)
+
+    def test_the_shell_it_waits_for_is_the_pid_it_is_given(self) -> None:
+        # A pid that is gone ends the wait within a second, whoever the helper's parent is.
+        self.hold(60)
+        gone = subprocess.Popen(["true"])
+        gone.wait()
+        script = (f"SKILLS_REPO={shlex.quote(str(ROOT))}\n" + leg.WORKTREE
+                  + f'exec 9>>"$1"\nleg_flock 60 "" {gone.pid}; echo "rc=$?"\n')
+        start = time.monotonic()
+        done = subprocess.run(["bash", "-c", script, "x", str(self.lock)], capture_output=True, timeout=30)
+        self.assertEqual(done.stdout, b"rc=3\n")
+        self.assertLess(time.monotonic() - start, 10)
+
     def test_a_waiter_whose_shell_is_gone_gives_up(self) -> None:
         self.hold(60)
         # The far shell killed (a stop, a dropped connection) while its helper waits in the foreground.
@@ -2024,8 +2055,65 @@ class Gate(unittest.TestCase):
         self.assertEqual(gate([running()], status=4), "unread execution list exit 4: chatter")
 
 
+class JudgeOwnsItsRead(unittest.TestCase):
+    """THE GATE's judge ends its read with itself, and the far shell's own run of it holds none of
+    the leg's descriptors (the at-open checkpoint's finding 5 on #1720)."""
+
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+
+    def alive(self, pid: int) -> bool:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        return True
+
+    def test_a_stopped_judge_ends_its_stalled_read(self) -> None:
+        fw = self.tmp / "fw"
+        fw.write_text(f'#!/bin/sh\necho $$ > {shlex.quote(str(self.tmp / "reader"))}\nexec sleep 60\n')
+        fw.chmod(0o755)
+        judge = subprocess.Popen([PY, "-c", leg.GATE_PY, str(self.tmp / "verdict"), str(fw), "it", "", "testbox",
+                                  "correctness", "/h/wt", "120"])
+        for _ in range(100):
+            if (self.tmp / "reader").exists() and (self.tmp / "reader").read_text().strip():
+                break
+            time.sleep(0.1)
+        reader = int((self.tmp / "reader").read_text())
+        judge.send_signal(signal.SIGTERM)
+        self.assertEqual(judge.wait(timeout=30), 128 + signal.SIGTERM)
+        for _ in range(50):
+            if not self.alive(reader):
+                break
+            time.sleep(0.1)
+        self.assertFalse(self.alive(reader), "the judge's read outlived it")
+
+    def test_the_far_shells_own_judge_holds_no_worktree_lock(self) -> None:
+        lock = self.tmp / "lock"
+        lock.touch()
+        prog = self.tmp / "judge.py"
+        prog.write_text(f"import time\nopen({str(self.tmp / 'started')!r}, 'w').close()\ntime.sleep(30)\n")
+        script = (f"SKILLS_REPO={shlex.quote(str(ROOT))}\nBOX=box\n" + leg.JUDGE_APART
+                  + f'exec 9>>"$1"\n{shlex.quote(PY)} -c "import fcntl; fcntl.flock(9, fcntl.LOCK_EX)"\n'
+                  + f'judge_apart {shlex.quote(str(prog))} &\necho $!\nwait\n')
+        shell = subprocess.Popen(["bash", "-c", script, "x", str(lock)], stdout=subprocess.PIPE)
+        assert shell.stdout is not None
+        judge = int(shell.stdout.readline())
+        self.addCleanup(lambda: os.kill(judge, signal.SIGKILL) if self.alive(judge) else None)
+        for _ in range(100):
+            if (self.tmp / "started").exists():
+                break
+            time.sleep(0.1)
+        shell.kill()  # the far shell gone, as a stop's kill leaves it
+        shell.wait()
+        self.assertTrue(self.alive(judge))
+        with open(lock, "a") as file:
+            fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)  # raises if the judge held the lock
+
+
 def fresh_waiter(*_args: object, **_where: object) -> dict[str, Any]:
-    return {"id": object()}
+    return {"id": "never-sent"}
 
 
 class Yield(unittest.TestCase):
@@ -2067,6 +2155,49 @@ class Yield(unittest.TestCase):
         rc, ran, _, out = self.leg([leg.HELD], [[window("w1")]], ["--wait-window=30"])
         self.assertEqual((rc, ran.call_count), (1, 1))
         self.assertIn("unknown request_id it after its leg yielded", out)
+
+    def test_each_registration_has_an_id_no_earlier_release_can_remove(self) -> None:
+        held, free = [running(), window("w1")], [running(), window("w1", "concluded")]
+        cfg = load_config("/x/issue-wave/scripts/fleet-worker.sh",
+                          {"FLEET_LOCAL_BOX": "testbox", "FLEET_SLOT_WINDOW_POLL": "0.01"}, host="testbox")
+        listings = mock.Mock(side_effect=[Done(0, json.dumps([running()])), Done(0, json.dumps(held)),
+                                          Done(0, json.dumps(held))])
+        with mock.patch.object(execution, "listing", listings), \
+                mock.patch.object(slot, "read_registry", mock.Mock(side_effect=[free] * 10)), \
+                mock.patch.object(slot, "release_waiter") as released, \
+                mock.patch.object(leg, "run_leg", mock.Mock(side_effect=[leg.HELD, leg.HELD, 0])), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            rc = leg.leg_command(cfg, ["--request", "it", "--rev", "main", "--checkout", "/c", "--worktree", "/w",
+                                       "--wait-window=30", "--", "tools/check.sh"])
+        self.assertEqual(rc, 0)
+        registered = [call.args[1]["id"] for call in listings.call_args_list]
+        self.assertEqual(len(set(registered)), 3, registered)
+        # Each release names an id no later registration has.
+        for at, call in enumerate(released.call_args_list):
+            if call.args[1] is not None:
+                later = registered[registered.index(call.args[1]["id"]) + 1:]
+                self.assertNotIn(call.args[1]["id"], later)
+
+    def test_a_read_after_a_yield_that_comes_back_past_the_budget_admits_nothing(self) -> None:
+        cfg = load_config("/x/issue-wave/scripts/fleet-worker.sh",
+                          {"FLEET_LOCAL_BOX": "testbox", "FLEET_SLOT_WINDOW_POLL": "0.01"}, host="testbox")
+        free = json.dumps([running(), window("w1", "concluded")])
+
+        def slow(*_args: object, **kwargs: Any) -> Done:
+            if "timeout" in kwargs:
+                time.sleep(1.2)  # an anchor slower than the budget left
+            return Done(0, free)
+
+        out = io.StringIO()
+        with mock.patch.object(execution, "listing", mock.Mock(side_effect=slow)) as listed, \
+                mock.patch.object(slot, "release_waiter"), \
+                mock.patch.object(leg, "run_leg", mock.Mock(side_effect=[leg.HELD, 0])) as ran, \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            rc = leg.leg_command(cfg, ["--request", "it", "--rev", "main", "--checkout", "/c", "--worktree", "/w",
+                                       "--wait-window=1", "--", "tools/check.sh"])
+        self.assertEqual((rc, ran.call_count), (1, 1))
+        self.assertAlmostEqual(listed.call_args_list[1].kwargs["timeout"], 1, delta=0.5)
+        self.assertIn("read past its --wait-window budget of 1s", out.getvalue())
 
     def test_the_window_budget_is_shared_by_every_round(self) -> None:
         budget = leg.Budget(30)
