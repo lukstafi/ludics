@@ -952,18 +952,17 @@ merge call already under way when its wait was stopped can still land.
 
 GitHub's macOS runners serialize; a 20-PR
 day queues master runs about two hours deep. `merge --wait` refuses without a verdict (see
-ship-pr): brief workers to background it and let it hold, raising `SHIP_PR_CHECKS_WAIT` past the
-observed backlog rather than reaching for `--allow-no-verdict`, and whoever does merge unread
-owns re-checking the master run it produces. The worker's `watch` and `merge --wait` are a PR's
-only observers. The coordinator reads their reports, plus one plain `checks` at most, and never
-arms its own: a second observer is refused, and one observer per issue is what keeps the wave
-inside the API quota (ship-pr's *polling budget*, which also holds every session on a quota
-refusal).
+ship-pr). A no-verdict window the user grants (a CI outage)
+is yours alone: a worker rightly refuses relayed consent (ludics#559). Have each worker whose PR
+waits only on its build stop its merge wait and hand back, merge that PR yourself, re-check the
+master run it produces, resume the worker with the merge SHA, and stop when the window ends. The
+coordinator reads the worker's `watch` and `merge --wait` reports, plus one plain `checks` at
+most, and never arms an observer of its own: a second one is refused, and one per PR keeps the
+wave inside the API quota (ship-pr's *polling budget*).
 
 ### Re-check for a rival PR before each queued launch
 
-Per-box waves no longer race each
-other, but user-driven sessions, the CI-red triage routine (`ci-fix/*`), and a previous
+User-driven sessions, the CI-red triage routine (`ci-fix/*`), and a previous
 wave's stragglers still open PRs, and the pre-wave `gh pr list` goes stale within hours.
 `wave prep`, the driver's included, refuses on an open PR on the task branch or with a closing
 keyword or link for the issue, so the search of open PRs for the issue's topic stays yours -
@@ -979,8 +978,8 @@ record it as a close-out gate, don't duplicate it.
 
 When a gated item depends on a sibling PR that is approved but waiting
 on CI, launch it off the sibling's branch (`--base origin/claude/<sibling>`), have it
-implement there, and open its PR only after the sibling merges and it has rebased - the
-implementation overlaps the CI wait instead of idling behind it.
+implement there, and open its PR only after the sibling merges and it has rebased - so the
+work overlaps the CI wait.
 
 ### GPU execution runs where the GPU is
 
