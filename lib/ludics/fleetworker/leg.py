@@ -110,8 +110,8 @@ measurement's own record ignores the box's measurements. ``changed`` and ``unrea
 nothing ran (a rebind names the new commit), and so does ``held``, naming the measurement and its
 holder's facts (registry.py's THE HOLDER'S FACTS, ludics#1698, where the box's checkout has them). A
 wrapper that refused before its command keeps its own refusal. Its read runs in the judge's process
-group, so the slot's or hold's reap of its command's group -- at a stop, at a deadline -- ends it with
-the judge. Its boundary: one read, at that point; a change after it is the run's, as for any batch that started,
+group, so the slot's or hold's kill of its command's group -- at a stop, at a deadline -- ends it with
+the judge, and at its own bound the judge kills the reader's whole process tree. Its boundary: one read, at that point; a change after it is the run's, as for any batch that started,
 and the main run and the control then run in that slot with no wait between. It reads no worktree
 (the setup verified it under the same lock, still held). The judge is shipped in the leg's script,
 so a box whose skills checkout predates it runs it; its readings of the registry are restated, and
@@ -1121,10 +1121,28 @@ def judge(records):
     if state not in DISPATCHED:
         return "changed", f"its record is {state}, not dispatched"
     return "go", ""
+def tree(root):
+    # The reader and every process under it, from one ``ps`` listing (Linux, macOS, WSL).
+    try:
+        out = subprocess.run(["ps", "-A", "-o", "pid=,ppid="], capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return [root]
+    kids = {}
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
+            kids.setdefault(int(parts[1]), []).append(int(parts[0]))
+    found, todo = [], [root]
+    while todo:
+        pid = todo.pop()
+        found.append(pid)
+        todo.extend(kids.get(pid, []))
+    return found
 def read():
-    # In the judge's own process group (no session of its own), so the slot's or hold's reap of its
-    # command's group, a stop's included, ends the read with the judge; at the bound the read is
-    # killed, and what it started is the group's, reaped when the wrapper's command ends.
+    # In the judge's own process group (no session of its own), so the slot's or hold's kill of its
+    # command's group, a stop's included, ends the read with the judge; at the bound the judge kills
+    # the reader's whole tree (its transport included) itself, since a wrapper with no deadline
+    # reaps no group of a command that ended.
     try:
         child = subprocess.Popen([fw, "execution", "list"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                  stderr=subprocess.PIPE)
@@ -1133,7 +1151,11 @@ def read():
     try:
         out, err = child.communicate(timeout=int(timeout))
     except subprocess.TimeoutExpired:
-        child.kill()
+        for pid in tree(child.pid):
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
         child.wait()
         return None, f"execution list did not answer in {timeout}s (FLEET_FETCH_TIMEOUT)"
     if child.returncode != 0:

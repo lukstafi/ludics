@@ -2101,13 +2101,41 @@ class JudgeOwnsItsRead(unittest.TestCase):
             os.killpg(judge.pid, signal.SIGKILL)  # the group, as the slot's reap kills its command's
             judge.wait(timeout=30)
             for _ in range(50):
-                try:
-                    os.kill(pid, 0)
-                except ProcessLookupError:
+                if not running_pid(pid):
                     break
                 time.sleep(0.1)
             else:
                 self.fail("the judge's read outlived its group")
+
+    def test_a_read_past_its_bound_is_ended_with_everything_it_started(self) -> None:
+        # The reader's transport (here, a child it forks) goes with it at the judge's bound.
+        with tempfile.TemporaryDirectory() as tmp:
+            kid = Path(tmp, "kid")
+            fw = Path(tmp, "fw")
+            fw.write_text(f'#!/bin/sh\nsleep 60 &\necho $! > {shlex.quote(str(kid))}\nwait\n')
+            fw.chmod(0o755)
+            verdict = Path(tmp, "verdict")
+            done = subprocess.run([PY, "-c", leg.GATE_PY, str(verdict), str(fw), "it", "", "testbox", "correctness",
+                                   "/h/wt", "1"], capture_output=True, timeout=60)
+            self.assertEqual(done.returncode, 3)
+            self.assertTrue(verdict.read_text().startswith("unread execution list did not answer in 1s"))
+            pid = int(kid.read_text())
+            for _ in range(50):
+                if not running_pid(pid):
+                    break
+                time.sleep(0.1)
+            else:
+                self.fail("the reader's child outlived the judge's bound")
+
+
+def running_pid(pid: int) -> bool:
+    """A process that exists and is no zombie: a container's PID 1 may never reap an orphan."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+    return bool(state) and not state.startswith("Z")
 
 
 if __name__ == "__main__":
