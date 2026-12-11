@@ -18,7 +18,7 @@ import threading
 import time
 import unittest
 from collections.abc import Callable, Generator
-from typing import Any
+from typing import Any, cast
 from unittest import mock
 
 from ludics import agy, cli, proc
@@ -7404,7 +7404,8 @@ class DrivePaired(DriveCase):
                 self.assertEqual(f.read(), self.PLAN, "the saved final message is what save-plan reads")
             self.assertEqual((self.attention(), self.sent()), ([], []), "a planner still running is the next tick's")
             self.assertEqual(self.once()[1], "")
-            self.assertEqual(self.calls, [["bg-run.sh", "wait", self.plan_run, "--within", "1"]], "a later tick only reads the run")
+            self.assertEqual(self.calls, [["bg-run.sh", "wait", self.plan_run, "--within", "1"]] * 2,
+                             "a later tick only reads the run: the sweep's read, then the turn's")
             self.finish(self.plan_run, "peer-plan.md", "## Peer plan\nUse `B`.\n")
             _, out = self.once()
             self.assertEqual(self.peer(), [["peer-plan.sh", "clean"], ["unstick", "far", "--expect-session", "0199-a", "--expect-resumes", "0",
@@ -7435,7 +7436,7 @@ class DrivePaired(DriveCase):
                 ["peer-plan.sh", "save-plan", "--from-file", self.msg(1), "--reconciled"],
                 ["peer-plan.sh", "critique", "--plan", os.path.join(self.plans, "reconciled-plan.md"), "--wave-file", self.path]])
             self.assertEqual(self.ledger()[-1], (1, "plan", "critiquing"))
-            self.assertEqual((self.once()[1], [c[1] for c in self.calls]), ("", ["wait"]), "a running critic is waited on")
+            self.assertEqual((self.once()[1], [c[1] for c in self.calls]), ("", ["wait", "wait"]), "a running critic is waited on")
             self.finish(self.critique_run, "critique.md", "One error: C.\n")
             self.once()
             self.assertEqual([c[1] for c in self.peer()], ["clean", "far"])
@@ -7564,7 +7565,7 @@ class DrivePaired(DriveCase):
         with self.world():
             self.once()
             self.clock += wavedrive.PLAN_WAIT - 1
-            self.assertEqual((self.once()[1], [c[1] for c in self.calls]), ("", ["wait"]), "not before 30 minutes")
+            self.assertEqual((self.once()[1], [c[1] for c in self.calls]), ("", ["wait", "wait"]), "not before 30 minutes")
             self.clock += 1
             self.stop_rc = 2  # a refused stop (a --managed run): its answer is not read
             self.once()
@@ -7641,20 +7642,35 @@ class DrivePaired(DriveCase):
         self.assertIn(f"the peer run {self.plan_run} of t42 is still running 30m after its PLAN_READY", self.attention()[-1])
         self.assertIn(f"stop {self.plan_run}`", self.attention()[-1], "the coordinator holds the run and its stop command")
 
-    def test_a_replaced_workers_ended_run_is_reported_by_the_sweep(self) -> None:
-        """No turn will read a predecessor's run: the sweep tells its end, once, inside the wait too."""
-        with self.world():
-            self.once()
-            self.rows = [row("t42", worker="w2-42", planning="paired", plan_dir=self.plans)]
-            self.state = "RUNNING"
-            self.verdicts[self.plan_run] = "rc=1"
-            self.once()
-            self.assertIn(f"the peer run {self.plan_run} of t42 ended rc=1 for w1-42, which the board no longer names (w2-42)",
-                          self.attention()[-1])
-            self.assertEqual(self.ledger()[-1], (0, "plan", "attention"))
-            told = len(self.attention())
-            self.once()
-            self.assertEqual(len(self.attention()), told, "told once")
+    def test_a_failed_run_no_turn_will_read_is_reported_once_by_the_sweep(self) -> None:
+        """The sweep reports a terminal failure against its recorded turn, whatever worker could take a relay: a
+        same-name replacement (a new session), another name, or a dropped row. Once, across rounds."""
+        for name, change in (("same name, new session", {"session": "0199-z"}),
+                             ("another name", {"rows": [row("t42", worker="w2-42", planning="paired", plan_dir=self.plans)]}),
+                             ("dropped row", {"rows": [row("t42", state="dropped", planning="paired", plan_dir=self.plans)]})):
+            with self.subTest(name=name):
+                for f in ("drive.jsonl", "attention.jsonl"):
+                    if os.path.exists(os.path.join(self.wavedir, "logs", f)):
+                        os.remove(os.path.join(self.wavedir, "logs", f))
+                for f in ("claude-plan.md", "claude-plan.from"):
+                    if os.path.exists(os.path.join(self.plans, f)):
+                        os.remove(os.path.join(self.plans, f))
+                self.session, self.state, self.resumes = "0199-a", "EXITED(0)", 0
+                self.rows = [row("t42", planning="paired", plan_dir=self.plans)]
+                self.verdicts[self.plan_run] = "RUNNING"
+                with self.world():
+                    self.once()
+                    self.assertEqual(self.ledger(), [(0, "plan", "planning")])
+                    self.session = str(change.get("session", self.session))
+                    self.rows = cast(list[dict[str, Any]], change.get("rows", self.rows))
+                    self.state = "RUNNING"  # the replacement works; nothing of its turns reads the old run
+                    self.verdicts[self.plan_run] = "rc=1"
+                    self.once()
+                    self.once()
+                told = [why for why in self.attention() if self.plan_run in why]
+                self.assertEqual(len(told), 1, told)
+                self.assertIn(f"the peer planner's run {self.plan_run} ended rc=1", told[0])
+                self.assertEqual(self.sent(), [])
 
     def test_a_driver_stopped_between_the_record_and_the_stop_leaves_the_coordinator_the_run(self) -> None:
         with self.world():
@@ -7766,7 +7782,7 @@ class DrivePaired(DriveCase):
             self.once()
             self.clock += wavedrive.PLAN_WAIT
             self.once()
-        self.assertIn(f"was not relayed within 30m of the PLAN_READY and is expired: `bg-run.sh stop` was sent, and its answer not read", self.attention()[-1])
+        self.assertIn(f"was not relayed within 30m of the PLAN_READY and is expired: the coordinator was told, with its stop command", self.attention()[-1])
         self.assertIn("so clean it after the resume", self.attention()[-1], "paired: that ended its planning")
         self.assertEqual(self.peer(), [["bg-run.sh", "stop"]], "the deadline's stop, which a run with no pid answers NOT RUNNING")
 
