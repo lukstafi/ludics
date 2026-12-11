@@ -7686,6 +7686,23 @@ class DrivePaired(DriveCase):
         self.assertIn("a peer plan relay may have been sent before the driver stopped", self.attention()[-1])
         self.assertEqual([c[0] for c in self.calls if c[0] == "unstick"], [], "never a second relay")
 
+    def test_a_run_finished_inside_the_wait_is_relayed_not_expired(self) -> None:
+        """Step 3's deadline stops a planner STILL running: one that finished at minute 29 while its worker ran a
+        turn of its own is relayed when the worker returns at minute 31, never expired."""
+        with self.world():
+            self.once()
+            self.state = "RUNNING"
+            self.clock += wavedrive.PLAN_WAIT - 60
+            self.finish(self.plan_run, "peer-plan.md", "On time.\n")
+            self.once()
+            self.clock += 120
+            self.once()
+            self.assertEqual(self.peer(), [], "no stop: the run had finished")
+            self.state = "EXITED(0)"
+            self.once()
+        self.assertEqual(self.sent(), ["PEER_PLAN\n\nOn time.\n"])
+        self.assertNotIn("expired", [status for _, kind, status in self.ledger() if kind == "plan"])
+
     def test_wave_turn_expires_only_its_own_tasks_runs(self) -> None:
         """`wave turn <wave.json> t42` is a one-worker command: the deadline sweep touches no other task's run."""
         other = os.path.join(self.plans, "runs", "run-9")

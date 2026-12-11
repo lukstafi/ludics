@@ -236,13 +236,14 @@ waits is A REVIEW OUTRUN's: the planning and critiquing lines are open runs as a
 THE PEER DEADLINE, one outcome per recorded run, read once a round before any worker's turn
 (``wave turn``'s round: its task's runs alone): every peer run in the ledger whose turn's last ``plan`` line is ``planning`` or ``critiquing`` (any
 task, worker, session or turn: a predecessor replaced under another name too) and whose PLAN_READY
-was read ``PLAN_WAIT`` ago gets a non-final ``expired`` line on that turn first, then a ``bg-run.sh
-stop`` whose answer is not read. A turn read on an ``expired`` line is attention, whatever the run
+was read ``PLAN_WAIT`` ago and that is still running (one ``bg-run.sh wait --within 1`` reads
+RUNNING or STARTING: paired-planning.md step 3's "still running 30 minutes after PLAN_READY") gets
+a non-final ``expired`` line on that turn first, then a ``bg-run.sh stop`` whose answer is not
+read; a run that finished, whatever its end, is not expired and is collected on its turn. A turn read on an ``expired`` line is attention, whatever the run
 did or does after (a refused stop, a run with no pid, one that finished a tick late): no plan
 from it is ever relayed, and the line names the run to check. BOUNDARY: the deadline is decided
-when a round reads it, so a run finishing between the last read inside the wait and the first
-after it is expired (one poll's margin, failing toward attention), and an expired turn read
-later is told as expired, never as still running.
+when a round reads it: a run still running then is expired even if it would finish a moment
+later, and an expired turn read later is told as expired, never as still running.
 A first plan already in the plan directory whose ``claude-plan.from`` does not name this turn's
 message (saved by hand, by an earlier driver, or a save cut before its record) is never
 overwritten: attention, the stage held.
@@ -1726,8 +1727,9 @@ class Driver:
     def expire_peer_runs(self, only: str = "") -> None:
         """THE PEER DEADLINE: every open peer run in the ledger (a turn whose last ``plan`` line is
         ``planning`` or ``critiquing``: any task, worker, session or turn, served this tick or not) whose
-        PLAN_READY is PLAN_WAIT old gets an ``expired`` line on that turn FIRST, then a ``bg-run.sh
-        stop`` whose answer is not read. The mark is the one outcome: a turn read on it is attention,
+        PLAN_READY is PLAN_WAIT old and that is STILL RUNNING (one ``bg-run.sh wait --within 1`` reads
+        RUNNING or STARTING) gets an ``expired`` line on that turn FIRST, then a ``bg-run.sh stop`` whose
+        answer is not read. A run that finished, whatever its end, is left to its turn's collect. The mark is the one outcome: a turn read on it is attention,
         whatever the run did or does after, and it is never marked twice. ``only`` (``wave turn``'s
         task) keeps the sweep to that task: a one-worker command touches no other task's run."""
         last: dict[tuple[Any, ...], dict[str, Any]] = {}
@@ -1739,6 +1741,10 @@ class Driver:
                 owner = Worker(str(e.get("task")), str(e.get("worker")), "", {}, session=str(e.get("session", "")),
                                count=str(e.get("count", "resumes")))
                 run = str(e.get("run", ""))
+                rc, out, _ = execute([os.path.join(self.cfg.here, "bg-run.sh"), "wait", run, "--within", "1"])
+                verdict = bgrun.parse(substitution(out).splitlines()[-1] if out.strip() else "", rc)
+                if verdict is None or verdict.word not in (bgrun.Word.RUNNING, bgrun.Word.STARTING):
+                    continue  # paired-planning.md step 3: only a planner STILL running at the wait is stopped
                 self.note(owner, e["turn"], "plan", EXPIRED, f"the peer run {run} not relayed {int(PLAN_WAIT) // 60}m after its"
                                                               " PLAN_READY: stopped, and never relayed", run=run, stage=e.get("stage", ""),
                           plan_dir=e.get("plan_dir", ""), since=e.get("since", 0))
