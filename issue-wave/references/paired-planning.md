@@ -44,8 +44,7 @@ and critic also read prep's task part (`peer-plan.sh`'s THE ASSIGNED SCOPE).
 **Under `wave drive`, a CLI worker's steps 1-4 and 6 are the driver's** (`wavedrive.py`'s PAIRED
 PLANNING). It hands you, the worker waiting: step 5, an unpairable `PLAN_READY`, a `save-plan` or
 `critique` refusal, and a failed planner or critic, or one expired at 30 minutes (its
-`*_UNAVAILABLE` message left in `msgs/`). For a `cli-gemini` worker the driver starts the
-planner at launch, and every later step is yours. Native planning is all yours.
+`*_UNAVAILABLE` message left in `msgs/`). Native planning is all yours.
 
 1. **At launch**: post any decision comments first, because the planner reads the issue only
    once, here. Both planners must read one tree, so resolve the base to one SHA after a fetch
