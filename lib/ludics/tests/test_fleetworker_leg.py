@@ -1854,6 +1854,14 @@ class WorktreeWait(unittest.TestCase):
                   + leg.WORKTREE + f'exec 9>>"$1"\nleg_flock {bound} {shlex.quote(line)}; echo "rc=$?"\n' + after)
         return subprocess.Popen(["bash", "-c", script, "x", str(self.lock)], stdout=subprocess.PIPE, stderr=stderr)
 
+    def signal_pipe(self) -> tuple[int, int]:
+        # A pipe for the helper to signal on, its write end never fd 9 (the lock's, which the fixture's
+        # `exec 9>>` would take over) nor any low descriptor the shell uses.
+        read_end, write_end = os.pipe()
+        high = fcntl.fcntl(write_end, fcntl.F_DUPFD, 20)
+        os.close(write_end)
+        return read_end, high
+
     def probe(self) -> bool:
         # An independent try at the lock: True when it is free.
         with open(self.lock, "a") as file:
@@ -1909,7 +1917,7 @@ class WorktreeWait(unittest.TestCase):
             except BlockingIOError:
                 pass
         os.set_blocking(write_end, True)
-        told_r, told_w = os.pipe()
+        told_r, told_w = self.signal_pipe()
         tell = ("import os, sys\n"
                 "class Told:\n"
                 "    def __init__(self, stream):\n"
@@ -1928,9 +1936,9 @@ class WorktreeWait(unittest.TestCase):
                                  stderr=write_end, pass_fds=(told_w,))
         os.close(told_w)
         told, _, _ = select.select([told_r], [], [], 30)
+        signalled = os.read(told_r, 1) if told else b""
         os.close(told_r)
-        if not told:
-            self.fail("the helper never came to write its waiting line")
+        self.assertEqual(signalled, b"!", "the helper never came to write its waiting line")  # EOF is no write
         holder.kill()
         holder.wait()
         os.close(write_end)
@@ -1944,23 +1952,32 @@ class WorktreeWait(unittest.TestCase):
         self.assertEqual(line, b"rc=3\n")
 
     def test_a_late_acquisition_is_released_and_refused_with_the_shells_fd_still_open(self) -> None:
-        # The helper held up past its bound (stopped here, as a descheduled one is), the holder gone
-        # meanwhile: whatever it takes on waking, it reports held and leaves the lock free, though its
-        # shell's fd 9 -- the open file the lock belongs to -- is still open.
+        # Synchronized right after the blocking flock succeeds (finding 2 on b0a6578f): the helper's
+        # fcntl is wrapped, in the test only, so that once its wait's LOCK_EX returns -- the lock held,
+        # its shell's fd 9 open -- it signals a separate pipe and is held there past the deadline.
+        # Whatever ends it then must leave the lock free while the shell still holds fd 9.
+        told_r, told_w = self.signal_pipe()
+        held_past = ("import fcntl, os, time\n"
+                     "_flock = fcntl.flock\n"
+                     "def flock(fd, op):\n"
+                     "    _flock(fd, op)\n"
+                     "    if op == fcntl.LOCK_EX:\n"
+                     f"        os.write({told_w}, b'!')\n"
+                     "        time.sleep(5)\n"
+                     "fcntl.flock = flock\n")
         holder = self.hold(60)
-        shell = self.shell("1", after="sleep 6\n")
+        script = (f"SKILLS_REPO={shlex.quote(str(ROOT))}\n" + leg.WORKTREE
+                  + f"LEG_FLOCK_PY={shlex.quote(held_past + leg.LEG_FLOCK_PY)}\n"
+                  + 'exec 9>>"$1"\nleg_flock 2 "waiting for it" "$$"; echo "rc=$?"\nsleep 6\n')
+        shell = subprocess.Popen(["bash", "-c", script, "x", str(self.lock)], stdout=subprocess.PIPE,
+                                 stderr=subprocess.PIPE, pass_fds=(told_w,))
+        os.close(told_w)
         assert shell.stdout is not None and shell.stderr is not None
         self.assertEqual(shell.stderr.readline(), b"waiting for it\n")
-        found = subprocess.run(["pgrep", "-P", str(shell.pid)], capture_output=True, text=True, check=True)
-        helper = int(found.stdout.split()[0])
-        time.sleep(0.5)  # the waiting line comes just before the blocking flock: let the helper reach it
-        # Stopped, then the holder gone before the bound: the kernel hands the waiter the lock while it
-        # cannot run, and it runs again only past the bound, its tick pending.
-        os.kill(helper, signal.SIGSTOP)
         holder.kill()
         holder.wait()
-        time.sleep(1.5)
-        os.kill(helper, signal.SIGCONT)
+        self.assertEqual(os.read(told_r, 1), b"!", "the helper never took the lock after waiting")
+        os.close(told_r)
         self.assertEqual(shell.stdout.readline(), b"rc=3\n")
         self.assertTrue(self.probe(), "the helper kept a late lock")
         shell.communicate(timeout=30)
