@@ -3644,6 +3644,7 @@ expect "status <box> <name> is the CLI worker's read, as before" 2 "status: <box
 expect "...and status <box> alone names a box of the roster (THE BOX'S WINDOW, #1698)" 2 "status: nosuchbox is not a FLEET_BOXES entry" -- "$FW" status nosuchbox
 # #1123: use the real conclude CLI and registry, so a JSON string mistaken for a payload-file
 # argument cannot pass a mock writer. Both verdicts finish the row; a retry writes nothing.
+# In an `execution list` record a conclusion's evidence is .history[-1].data.evidence, never a top-level .evidence.
 FNP=(env FLEET_BOXES="testbox other" "$FW")
 npwt="$TMP/no-pr close wt"; git clone -q "$TMP/proj.git" "$npwt"
 nphead=$(git -C "$npwt" rev-parse HEAD)
