@@ -617,12 +617,15 @@ WORKTREE = re.compile(r" \| head=([0-9a-f]{4,}) [^|]*?\bdirty=([0-9]+) branch=(\
 REGISTRY_WAIT = 60.0  # A STALL's registry read: an anchor that answers ssh and hangs is unread past this
 ASK = re.compile(r"(REVIEW|CONFIRM)_REQUEST #?([1-9][0-9]*) ([0-9a-f]{40})")
 RESULT = re.compile(r"EXECUTION_RESULT (\{.*\})")
-# Canonical line-leading marker tokens of THE MARKERS; farside.LOG_LAST_RESULT pins the same tuple.
+# Canonical line-leading marker tokens of THE MARKERS.
 MARKER_TOKENS = (
     "PLAN_READY", "END_PLAN_READY", "WINDOWS_WITNESS_REQUEST",
     REQUEST_OPEN, "EXECUTION_RESULT", "REVIEW_REQUEST", "CONFIRM_REQUEST", "HANDBACK",
 )
 COORDINATOR_TOKENS = ("NEEDS_DESIGN", "PLAN_ESCALATION", "PENDING", "EXECUTION_REBIND")
+# Every line-leading token a turn hands off with, the driver's or the coordinator's: what classify
+# reads beside a plan and what farside.LOG_LAST_RESULT's gemini prefix guard keeps (pinned, #1735).
+HANDOFF_TOKENS = (*MARKER_TOKENS, *COORDINATOR_TOKENS, REQUEST_CLOSE)
 MARKER_FENCE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)")
 MARKER_QUOTE = re.compile(r" {0,3}>")
 PULL = re.compile(r"/pull/([1-9][0-9]*)")
@@ -904,7 +907,7 @@ def classify(message: str) -> Turn:
         opened = lines.index("PLAN_READY")
         closed = opened + lines[opened:].index("END_PLAN_READY")
         handoff = [line.split()[0] for line in lines[:opened] + lines[closed + 1:]
-                   if line.startswith((*MARKER_TOKENS, *COORDINATOR_TOKENS, REQUEST_CLOSE))]
+                   if line.startswith(HANDOFF_TOKENS)]
         if handoff:
             # A marker beside a plan (PLAN_ESCALATION: the user's question; a request, a review) is one
             # the relay would drop: the turn is the coordinator's, whatever plan it carries.
@@ -947,7 +950,7 @@ def classify(message: str) -> Turn:
     if found:
         return Turn("other", "a final message with more than one marker: " + ", ".join(t.kind for t in found))
     return Turn("other", f"no marker this driver answers; the last line starts {original[-1].split()[0][:40]!r}",
-                markerless=not any(line.startswith((*MARKER_TOKENS, *COORDINATOR_TOKENS, REQUEST_CLOSE)) for line in lines))
+                markerless=not any(line.startswith(HANDOFF_TOKENS) for line in lines))
 
 
 def rows_of(doc: dict[str, Any]) -> list[tuple[str, dict[str, str]]]:
