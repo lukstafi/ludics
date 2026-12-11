@@ -7686,6 +7686,27 @@ class DrivePaired(DriveCase):
         self.assertIn("a peer plan relay may have been sent before the driver stopped", self.attention()[-1])
         self.assertEqual([c[0] for c in self.calls if c[0] == "unstick"], [], "never a second relay")
 
+    def test_wave_turn_expires_only_its_own_tasks_runs(self) -> None:
+        """`wave turn <wave.json> t42` is a one-worker command: the deadline sweep touches no other task's run."""
+        other = os.path.join(self.plans, "runs", "run-9")
+        self.verdicts[other] = "RUNNING"
+        self.rows = [row("t42", planning="paired", plan_dir=self.plans), row("t43", planning="paired", plan_dir=self.plans)]
+        os.makedirs(os.path.join(self.wavedir, "logs"), exist_ok=True)
+        with open(os.path.join(self.wavedir, "logs", "drive.jsonl"), "w") as f:
+            for task, worker, run in (("t42", "w1-42", self.plan_run), ("t43", "w1-43", other)):
+                f.write(json.dumps({"task": task, "worker": worker, "session": "s-old", "turn": 0, "kind": "plan", "status": "planning",
+                                    "run": run, "stage": "first", "plan_dir": self.plans, "since": 0}) + "\n")
+        self.clock = wavedrive.PLAN_WAIT
+        with self.world():
+            self.calls.clear()
+            captured(wavedrive.cmd_turn, self.cfg, [self.path, "t42"])
+        self.assertEqual([c[2] for c in self.calls if c[:2] == ["bg-run.sh", "stop"]], [self.plan_run], "t42's run alone")
+        with open(os.path.join(self.wavedir, "logs", "drive.jsonl")) as f:
+            self.assertEqual([e["task"] for e in map(json.loads, f) if e["status"] == "expired"], ["t42"])
+        with self.world():
+            self.once()  # wave drive sweeps the whole wave
+        self.assertEqual([c[2] for c in self.calls if c[:2] == ["bg-run.sh", "stop"]], [other])
+
     def test_a_run_still_starting_at_the_wait_is_expired(self) -> None:
         self.verdicts[self.plan_run] = "STARTING"
         with self.world():

@@ -233,8 +233,8 @@ ready in ``msgs/`` and named, with the clean (step 6) when that ends the plannin
 attention (the coordinator answered it by hand) is critiqued all the same: ``critique`` reads the
 planning run's verdict itself. A Claude worker that begins a turn of its own while its relay
 waits is A REVIEW OUTRUN's: the planning and critiquing lines are open runs as a review is.
-THE PEER DEADLINE, one outcome per recorded run, read once a round before any worker's turn:
-every peer run in the ledger whose turn's last ``plan`` line is ``planning`` or ``critiquing`` (any
+THE PEER DEADLINE, one outcome per recorded run, read once a round before any worker's turn
+(``wave turn``'s round: its task's runs alone): every peer run in the ledger whose turn's last ``plan`` line is ``planning`` or ``critiquing`` (any
 task, worker, session or turn: a predecessor replaced under another name too) and whose PLAN_READY
 was read ``PLAN_WAIT`` ago gets a non-final ``expired`` line on that turn first, then a ``bg-run.sh
 stop`` whose answer is not read. A turn read on an ``expired`` line is attention, whatever the run
@@ -1723,15 +1723,16 @@ class Driver:
                   plan_dir=d, since=now())
         self.collect_plan(worker, turn, self.ledger[-1])
 
-    def expire_peer_runs(self) -> None:
+    def expire_peer_runs(self, only: str = "") -> None:
         """THE PEER DEADLINE: every open peer run in the ledger (a turn whose last ``plan`` line is
         ``planning`` or ``critiquing``: any task, worker, session or turn, served this tick or not) whose
         PLAN_READY is PLAN_WAIT old gets an ``expired`` line on that turn FIRST, then a ``bg-run.sh
         stop`` whose answer is not read. The mark is the one outcome: a turn read on it is attention,
-        whatever the run did or does after, and it is never marked twice."""
+        whatever the run did or does after, and it is never marked twice. ``only`` (``wave turn``'s
+        task) keeps the sweep to that task: a one-worker command touches no other task's run."""
         last: dict[tuple[Any, ...], dict[str, Any]] = {}
         for e in self.ledger:
-            if e.get("kind") == "plan":
+            if e.get("kind") == "plan" and (not only or e.get("task") == only):
                 last[(e.get("task"), e.get("worker"), e.get("session"), e.get("count", "resumes"), e.get("turn"))] = e
         for e in last.values():
             if e.get("status") in (PLANNING, CRITIQUING) and type(e.get("turn")) is int and now() - float(e.get("since", 0)) >= PLAN_WAIT:
@@ -2355,7 +2356,7 @@ class Driver:
             cli.say(f"DRIVE REFUSED {self.wave.wave}: {only} is no live CLI worker's task on the board")
             return 1
         before = dict(self.stalls)
-        self.expire_peer_runs()  # THE PEER DEADLINE (the header): every recorded peer run, served or not
+        self.expire_peer_runs(only)  # THE PEER DEADLINE (the header): every recorded peer run, served or not
         for worker in workers:
             if not only or worker.task == only:
                 self.tick(worker)
