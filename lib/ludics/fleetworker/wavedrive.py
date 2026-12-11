@@ -233,17 +233,19 @@ ready in ``msgs/`` and named, with the clean (step 6) when that ends the plannin
 attention (the coordinator answered it by hand) is critiqued all the same: ``critique`` reads the
 planning run's verdict itself. A Claude worker that begins a turn of its own while its relay
 waits is A REVIEW OUTRUN's: the planning and critiquing lines are open runs as a review is.
-THE PEER DEADLINE, one outcome per recorded run, read once a round before any worker's turn
-(``wave turn``'s round: its task's runs alone): every peer run in the ledger whose turn's last ``plan`` line is ``planning`` or ``critiquing`` (any
-task, worker, session or turn: a predecessor replaced under another name too) and whose PLAN_READY
-was read ``PLAN_WAIT`` ago and that is still running (one ``bg-run.sh wait --within 1`` reads
-RUNNING or STARTING: paired-planning.md step 3's "still running 30 minutes after PLAN_READY") gets
-a non-final ``expired`` line on that turn first, then a ``bg-run.sh stop`` whose answer is not
-read; a run that finished, whatever its end, is not expired and is collected on its turn. A turn read on an ``expired`` line is attention, whatever the run
-did or does after (a refused stop, a run with no pid, one that finished a tick late): no plan
-from it is ever relayed, and the line names the run to check. BOUNDARY: the deadline is decided
-when a round reads it: a run still running then is expired even if it would finish a moment
-later, and an expired turn read later is told as expired, never as still running.
+THE PEER DEADLINE: the sweep reports, the turn only relays. Once a round, before any worker's
+turn (``wave turn``'s round: its task's runs alone), every peer run in the ledger whose turn's last
+``plan`` line is ``planning`` or ``critiquing`` (any task, worker, session or turn) is read once
+(``bg-run.sh wait --within 1``) when due: ``PLAN_WAIT`` after its PLAN_READY, or its worker no
+longer the row's. Still running past the wait (RUNNING or STARTING: paired-planning.md step 3's
+"still running 30 minutes after PLAN_READY"): the coordinator is told FIRST (the task, the run and
+the ``bg-run.sh stop`` command), then a non-final ``expired`` line is written, then a best-effort
+stop whose answer is not read; a driver stopped anywhere in between has left the coordinator
+holding the run, and a turn read on ``expired`` is attention, never a relay. Ended with its worker
+replaced (any end: no turn will read it): attention naming the run and its end. Anything else, a
+finished run of a served worker included, is collected on its turn. BOUNDARY: the deadline is
+decided when a round reads it: a run still running then is expired even if it would finish a
+moment later.
 A first plan already in the plan directory whose ``claude-plan.from`` does not name this turn's
 message (saved by hand, by an earlier driver, or a save cut before its record) is never
 overwritten: attention, the stage held.
@@ -1724,31 +1726,49 @@ class Driver:
                   plan_dir=d, since=now())
         self.collect_plan(worker, turn, self.ledger[-1])
 
-    def expire_peer_runs(self, only: str = "") -> None:
-        """THE PEER DEADLINE: every open peer run in the ledger (a turn whose last ``plan`` line is
-        ``planning`` or ``critiquing``: any task, worker, session or turn, served this tick or not) whose
-        PLAN_READY is PLAN_WAIT old and that is STILL RUNNING (one ``bg-run.sh wait --within 1`` reads
-        RUNNING or STARTING) gets an ``expired`` line on that turn FIRST, then a ``bg-run.sh stop`` whose
-        answer is not read. A run that finished, whatever its end, is left to its turn's collect. The mark is the one outcome: a turn read on it is attention,
-        whatever the run did or does after, and it is never marked twice. ``only`` (``wave turn``'s
-        task) keeps the sweep to that task: a one-worker command touches no other task's run."""
+    def expire_peer_runs(self, current: dict[str, str], only: str = "") -> None:
+        """THE PEER DEADLINE: the sweep reports, the turn only relays. Every open peer run in the ledger
+        (a turn whose last ``plan`` line is ``planning`` or ``critiquing``: any task, worker, session or
+        turn) is read once (``bg-run.sh wait --within 1``) when it is due: past PLAN_WAIT after its
+        PLAN_READY, or its worker no longer the row's (``current``: each task's ``worker``). Still
+        running past the wait: the coordinator is told FIRST (the task, the run, the stop command),
+        then the ``expired`` line, then a best-effort ``bg-run.sh stop`` whose answer is not read, so a
+        driver stopped anywhere in between has left the coordinator holding the run. Ended, its worker
+        replaced: attention naming the run and its end (no turn will read it). Anything else waits for
+        its turn. ``only`` (``wave turn``'s task) keeps the sweep to that task."""
         last: dict[tuple[Any, ...], dict[str, Any]] = {}
         for e in self.ledger:
             if e.get("kind") == "plan" and (not only or e.get("task") == only):
                 last[(e.get("task"), e.get("worker"), e.get("session"), e.get("count", "resumes"), e.get("turn"))] = e
+        stop = os.path.join(self.cfg.here, "bg-run.sh")
         for e in last.values():
-            if e.get("status") in (PLANNING, CRITIQUING) and type(e.get("turn")) is int and now() - float(e.get("since", 0)) >= PLAN_WAIT:
-                owner = Worker(str(e.get("task")), str(e.get("worker")), "", {}, session=str(e.get("session", "")),
-                               count=str(e.get("count", "resumes")))
-                run = str(e.get("run", ""))
-                rc, out, _ = execute([os.path.join(self.cfg.here, "bg-run.sh"), "wait", run, "--within", "1"])
-                verdict = bgrun.parse(substitution(out).splitlines()[-1] if out.strip() else "", rc)
-                if verdict is None or verdict.word not in (bgrun.Word.RUNNING, bgrun.Word.STARTING):
-                    continue  # paired-planning.md step 3: only a planner STILL running at the wait is stopped
-                self.note(owner, e["turn"], "plan", EXPIRED, f"the peer run {run} not relayed {int(PLAN_WAIT) // 60}m after its"
-                                                              " PLAN_READY: stopped, and never relayed", run=run, stage=e.get("stage", ""),
+            if e.get("status") not in (PLANNING, CRITIQUING) or type(e.get("turn")) is not int:
+                continue
+            task, name = str(e.get("task")), str(e.get("worker"))
+            late, replaced = now() - float(e.get("since", 0)) >= PLAN_WAIT, current.get(task) != name
+            if not late and not replaced:
+                continue
+            owner = Worker(task, name, "", {}, session=str(e.get("session", "")), count=str(e.get("count", "resumes")))
+            run = str(e.get("run", ""))
+            rc, out, _ = execute([stop, "wait", run, "--within", "1"])
+            verdict = bgrun.parse(substitution(out).splitlines()[-1] if out.strip() else "", rc)
+            if verdict is None:
+                continue  # unread: the next round's
+            if verdict.word in (bgrun.Word.RUNNING, bgrun.Word.STARTING):
+                if not late:
+                    continue
+                # paired-planning.md step 3: a planner STILL running 30 minutes after PLAN_READY is stopped.
+                self.tell(owner, e["turn"], f"the peer run {run} of {task} is still running {int(PLAN_WAIT) // 60}m after its"
+                                            " PLAN_READY: expired, so nothing from it is relayed, and being stopped; check it"
+                                            f" and stop it if it runs on: `{shlex.quote(stop)} stop {shlex.quote(run)}`")
+                self.note(owner, e["turn"], "plan", EXPIRED, f"the peer run {run} expired {int(PLAN_WAIT) // 60}m after its"
+                                                              " PLAN_READY", run=run, stage=e.get("stage", ""),
                           plan_dir=e.get("plan_dir", ""), since=e.get("since", 0))
-                execute([os.path.join(self.cfg.here, "bg-run.sh"), "stop", run])
+                execute([stop, "stop", run])
+            elif replaced:
+                self.attention(owner, e["turn"], "plan", f"the peer run {run} of {task} ended {verdict.line.strip()} for {name},"
+                                                         f" which the board no longer names ({current.get(task) or 'no row'}): no"
+                                                         " turn will read it, and its planning is yours", stage=e.get("stage", ""))
 
     def collect_plan(self, worker: Worker, turn: int, last: dict[str, Any]) -> None:
         """A peer run read without waiting: still going is the next tick's until PLAN_WAIT, a plan is
@@ -2362,7 +2382,8 @@ class Driver:
             cli.say(f"DRIVE REFUSED {self.wave.wave}: {only} is no live CLI worker's task on the board")
             return 1
         before = dict(self.stalls)
-        self.expire_peer_runs(only)  # THE PEER DEADLINE (the header): every recorded peer run, served or not
+        # THE PEER DEADLINE (the header): every recorded peer run, served or not.
+        self.expire_peer_runs({task: fields.get("worker", "") for task, fields in rows_of(doc)}, only)
         for worker in workers:
             if not only or worker.task == only:
                 self.tick(worker)

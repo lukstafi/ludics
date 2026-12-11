@@ -7638,6 +7638,42 @@ class DrivePaired(DriveCase):
             self.once()
         self.assertEqual(self.peer(), [["bg-run.sh", "stop"]], "the predecessor's open run is expired, its worker served no more")
         self.assertEqual(self.ledger()[-1], (0, "plan", "expired"))
+        self.assertIn(f"the peer run {self.plan_run} of t42 is still running 30m after its PLAN_READY", self.attention()[-1])
+        self.assertIn(f"stop {self.plan_run}`", self.attention()[-1], "the coordinator holds the run and its stop command")
+
+    def test_a_replaced_workers_ended_run_is_reported_by_the_sweep(self) -> None:
+        """No turn will read a predecessor's run: the sweep tells its end, once, inside the wait too."""
+        with self.world():
+            self.once()
+            self.rows = [row("t42", worker="w2-42", planning="paired", plan_dir=self.plans)]
+            self.state = "RUNNING"
+            self.verdicts[self.plan_run] = "rc=1"
+            self.once()
+            self.assertIn(f"the peer run {self.plan_run} of t42 ended rc=1 for w1-42, which the board no longer names (w2-42)",
+                          self.attention()[-1])
+            self.assertEqual(self.ledger()[-1], (0, "plan", "attention"))
+            told = len(self.attention())
+            self.once()
+            self.assertEqual(len(self.attention()), told, "told once")
+
+    def test_a_driver_stopped_between_the_record_and_the_stop_leaves_the_coordinator_the_run(self) -> None:
+        with self.world():
+            self.once()
+            self.clock += wavedrive.PLAN_WAIT
+            real = self.execute
+
+            def dies_at_stop(argv: list[str], timeout: float | None = None) -> tuple[int, str, str]:
+                if os.path.basename(argv[0]) == "bg-run.sh" and argv[1] == "stop":
+                    raise KeyboardInterrupt  # the driver stopped before its stop ran
+                return real(argv, timeout)
+            with mock.patch.object(wavedrive, "execute", side_effect=dies_at_stop):
+                with self.assertRaises(KeyboardInterrupt):
+                    self.once()
+            self.assertEqual(self.ledger()[-1], (0, "plan", "expired"))
+            self.assertIn(f"stop {self.plan_run}`", self.attention()[-1], "told before the record and the stop")
+            self.once()  # the restarted driver: the turn reads expired, and the run is the coordinator's
+        self.assertIn("is expired", self.attention()[-1])
+        self.assertEqual(self.sent(), [])
 
     def test_a_first_plan_with_no_provenance_for_this_turn_is_never_overwritten(self) -> None:
         self.mark("claude-plan.md", "The first plan, saved by a save cut before its record.\n")
