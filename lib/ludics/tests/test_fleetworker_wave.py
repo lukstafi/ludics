@@ -18,7 +18,7 @@ import threading
 import time
 import unittest
 from collections.abc import Callable, Generator
-from typing import Any, cast
+from typing import Any
 from unittest import mock
 
 from ludics import agy, cli, proc
@@ -7645,9 +7645,10 @@ class DrivePaired(DriveCase):
     def test_a_failed_run_no_turn_will_read_is_reported_once_by_the_sweep(self) -> None:
         """The sweep reports a terminal failure against its recorded turn, whatever worker could take a relay: a
         same-name replacement (a new session), another name, or a dropped row. Once, across rounds."""
-        for name, change in (("same name, new session", {"session": "0199-z"}),
-                             ("another name", {"rows": [row("t42", worker="w2-42", planning="paired", plan_dir=self.plans)]}),
-                             ("dropped row", {"rows": [row("t42", state="dropped", planning="paired", plan_dir=self.plans)]})):
+        paired = {"planning": "paired", "plan_dir": self.plans}
+        for name, session, after in (("same name, new session", "0199-z", [row("t42", **paired)]),
+                                     ("another name", "0199-a", [row("t42", worker="w2-42", **paired)]),
+                                     ("dropped row", "0199-a", [row("t42", state="dropped", **paired)])):
             with self.subTest(name=name):
                 for f in ("drive.jsonl", "attention.jsonl"):
                     if os.path.exists(os.path.join(self.wavedir, "logs", f)):
@@ -7661,8 +7662,7 @@ class DrivePaired(DriveCase):
                 with self.world():
                     self.once()
                     self.assertEqual(self.ledger(), [(0, "plan", "planning")])
-                    self.session = str(change.get("session", self.session))
-                    self.rows = cast(list[dict[str, Any]], change.get("rows", self.rows))
+                    self.session, self.rows = session, after
                     self.state = "RUNNING"  # the replacement works; nothing of its turns reads the old run
                     self.verdicts[self.plan_run] = "rc=1"
                     self.once()
