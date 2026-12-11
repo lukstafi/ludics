@@ -6829,6 +6829,35 @@ else
   ko "the leg never waited for its worktree: $(cat "$TMP/leg-ww.out")"; kill "$lww" 2>/dev/null; touch "$TMP/leg-go"; wait "$first" "$lww" 2>/dev/null
 fi
 fixture_done leg-wy; fixture_done leg-y
+# A leg with a slot plan, the window opened while it waits for its worktree: the plan's slot refuses
+# at its admission, before its gate, and that refuses the leg -- never a fall back to the default
+# slot, which a window concluded meanwhile would admit.
+git -C "$lsrc" checkout -q -b planned-gate main && mkdir -p "$lsrc/.github" && printf 'slot-plan tools/plan.sh\n' > "$lsrc/.github/fleet-leg" &&
+  printf '#!/bin/sh\nprintf "cpu\\n"\n' > "$lsrc/tools/plan.sh" && chmod +x "$lsrc/tools/plan.sh" &&
+  git -C "$lsrc" add -A && git -C "$lsrc" commit -qm "a slot plan" && git -C "$lsrc" push -q "$lremote" planned-gate &&
+  git -C "$lsrc" checkout -q main || ko "could not build the slot-plan fixture (setup)"
+jq '.request_id = "leg-y3" | .worker = "leg-y3"' "$TMP/leg-y.json" > "$TMP/leg-y3.json"
+setup_step "could not take the standing reservation leg-y3 (setup)" "${FWL[@]}" execution run "$TMP/leg-y3.json"
+rm -f "$TMP/leg-started" "$TMP/leg-go"
+leg --request leg-y3 --rev "$la" --checkout "$lco" --worktree "$ywt" -- \
+  sh -c 'touch "$1"; while [ ! -e "$2" ]; do sleep 0.2; done' x "$TMP/leg-started" "$TMP/leg-go" > "$TMP/leg-first.out" 2>&1 &
+first=$!
+for _ in $(seq 100); do [ -e "$TMP/leg-started" ] && break; sleep 0.2; done
+n=$(marks)
+"${FWL[@]}" execution leg --request leg-y3 --rev planned-gate --checkout "$lco" --worktree "$ywt" -- tools/check.sh > "$TMP/leg-ww.out" 2>&1 &
+lww=$!
+if leg_said "another leg is using it (lock .*); waiting up to 3600s for it$"; then
+  legwin leg-wy3
+  touch "$TMP/leg-go"; wait "$first" || ko "the first leg failed: $(cat "$TMP/leg-first.out")"
+  wait "$lww"; lwwrc=$?
+  [ "$lwwrc" = 1 ] && grep -q "^EXECUTION LEG REFUSED testbox: the slot plan's slot never let its gate pass" "$TMP/leg-ww.out" &&
+    ! grep -q "named no kind" "$TMP/leg-ww.out" && [ "$(marks)" = "$n" ] &&
+    ok "a slot plan's slot refused before its gate refuses the leg, the main slot never asked" ||
+    ko "the planned leg behind a window: rc=$lwwrc runs $(marks) (from $n) -- $(cat "$TMP/leg-ww.out")"
+else
+  ko "the planned leg never waited for its worktree: $(cat "$TMP/leg-ww.out")"; kill "$lww" 2>/dev/null; touch "$TMP/leg-go"; wait "$first" "$lww" 2>/dev/null
+fi
+fixture_done leg-wy3; fixture_done leg-y3
 # A window that opens while the leg queues for a slot on a full box: its gate, after the queue,
 # refuses it, naming the window, nothing run.
 jq '.request_id = "leg-y2" | .worker = "leg-y2"' "$TMP/leg-y.json" > "$TMP/leg-y2.json"

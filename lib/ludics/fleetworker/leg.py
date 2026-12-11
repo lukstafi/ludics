@@ -87,7 +87,9 @@ the wait past the bound, and a lock taken past it is released and refused (the c
 finding 1 on #1672). The bound is a correctness leg's slot ``--wait`` (else LEG_SLOT_WAIT), and a
 measurement's LEG_SLOT_WAIT (``execution hold --worktree`` takes no ``--wait``); ``--wait 0`` refuses
 at once, as before. A waiter whose far shell is gone (a stop, a dropped connection) gives up within a
-second. The leg claims its staged files (THE SWEEP) before it waits. A lock taken after waiting
+second -- read once its interpreter is up, so a shell killed while ``scripts/py`` still selects one
+leaves a waiter that waits out its bound and is then refused, nothing ran (bounded, never a wrong
+result). The leg claims its staged files (THE SWEEP) before it waits. A lock taken after waiting
 REFUSES a ``--worktree`` that no longer exists: a close-out
 removed it (``farside-close``, of any revision, marked or not), or the leg ahead never made it; only a
 leg that did not wait makes a worktree. Its boundary: a wait, not a queue, so waiters take the
@@ -111,7 +113,9 @@ nothing ran (a rebind names the new commit), and so does ``held``, naming the me
 holder's facts (registry.py's THE HOLDER'S FACTS, ludics#1698, where the box's checkout has them). A
 wrapper that refused before its command keeps its own refusal. Its read runs in the judge's process
 group, so the slot's or hold's kill of its command's group -- at a stop, at a deadline -- ends it with
-the judge, and at its own bound the judge kills the reader's whole process tree. Its boundary: one read, at that point; a change after it is the run's, as for any batch that started,
+the judge, and at its own bound the judge kills the reader's whole process tree -- best effort, on one
+``ps`` snapshot: a transport the reader starts after it may outlive the bound until its own ssh
+timeout, holding nothing of the leg's. Its boundary: one read, at that point; a change after it is the run's, as for any batch that started,
 and the main run and the control then run in that slot with no wait between. It reads no worktree
 (the setup verified it under the same lock, still held). The judge is shipped in the leg's script,
 so a box whose skills checkout predates it runs it; its readings of the registry are restated, and
@@ -1400,8 +1404,12 @@ if [ -n "$pin_plan" ] && [ "${wrap[2]}" = slot ] && case " ${nest[*]} " in *" --
     cd "$wt" || refuse "cannot enter $wt for the slot plan"
     fleet_worker "${wrap[@]}" --cpu "${nest[0]}" "${nest[1]}" -- "${gate[@]}" "" -- "./$pin_plan" "$@" </dev/null >"$planned"; plrc=$?
     cd "$here" || cd / || refuse "cannot leave $wt after the slot plan"
-    # Still under the stop's trap, so a stop during the gate's fallback read ends that read.
-    [ -n "$stop_asked" ] || gate_after "the slot plan"
+    # Only the plan's gate's go lets the leg go on: a plan's slot that refused before its gate (a
+    # window at its admission, say) or a gate that left no verdict refuses the leg, whatever the
+    # main slot's admission would say later.
+    if [ -z "$stop_asked" ]; then
+      gate_after "the slot plan" || refuse "the slot plan's slot never let its gate pass (exit $plrc, above); nothing ran"
+    fi
   else
     printf 'no executable %s in %s\n' "$pin_plan" "$wt" >&2; plrc=127
   fi

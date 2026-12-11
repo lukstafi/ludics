@@ -11,7 +11,6 @@ import select
 import shlex
 import shutil
 import signal
-import struct
 import subprocess
 import sys
 import tempfile
@@ -1898,36 +1897,40 @@ class WorktreeWait(unittest.TestCase):
         # helper may not report a contended acquisition after it. Its shell keeps fd 9 (the open
         # file, and so the lock) for seconds after the helper exits: a lock taken late must be
         # released by the helper itself.
-        # Synchronized on the contended write itself (finding 8 on #1720): the pipe is filled, a little
-        # of it (two pages) read back, and the helper's waiting line is longer than any pipe holds, so its write
-        # (only ever made once the lock was found held) fills that room and stalls; the room filling
-        # is the signal to release the holder.
-        import termios
-
+        # Synchronized on the contended write itself (findings 8 and 4 on #1720): the helper's stderr is
+        # wrapped so that it signals a separate pipe right before each write, and that write -- made
+        # only once the lock was found held -- goes to a pipe filled until not one more byte fits.
         read_end, write_end = os.pipe()
         os.set_blocking(write_end, False)
-        try:
-            while True:
-                os.write(write_end, b"x" * 4096)
-        except BlockingIOError:
-            pass
+        for chunk in (4096, 1):
+            try:
+                while True:
+                    os.write(write_end, b"x" * chunk)
+            except BlockingIOError:
+                pass
         os.set_blocking(write_end, True)
-        freed = 0
-        while freed < 8192:  # whole pages: Linux frees a pipe's room a page at a time
-            freed += len(os.read(read_end, 8192 - freed))
-
-        def queued() -> int:
-            return struct.unpack("i", fcntl.ioctl(read_end, termios.FIONREAD, b"\0\0\0\0"))[0]
-
-        room = queued()
+        told_r, told_w = os.pipe()
+        tell = ("import os, sys\n"
+                "class Told:\n"
+                "    def __init__(self, stream):\n"
+                "        self.stream = stream\n"
+                "    def write(self, text):\n"
+                f"        os.write({told_w}, b'!')\n"
+                "        return self.stream.write(text)\n"
+                "    def flush(self):\n"
+                "        return self.stream.flush()\n"
+                "sys.stderr = Told(sys.stderr)\n")
         holder = self.hold(60)
-        shell = self.shell("4", after="sleep 7\n", stderr=write_end, line="w" * 100_000)  # past a pipe (64 KiB), under one argv word (128 KiB)
-        for _ in range(300):
-            if queued() > room:
-                break
-            time.sleep(0.05)
-        else:
-            self.fail("the helper never wrote its waiting line")
+        script = (f"SKILLS_REPO={shlex.quote(str(ROOT))}\n" + leg.WORKTREE
+                  + f"LEG_FLOCK_PY={shlex.quote(tell + leg.LEG_FLOCK_PY)}\n"
+                  + 'exec 9>>"$1"\nleg_flock 4 "waiting for it" "$$"; echo "rc=$?"\nsleep 7\n')
+        shell = subprocess.Popen(["bash", "-c", script, "x", str(self.lock)], stdout=subprocess.PIPE,
+                                 stderr=write_end, pass_fds=(told_w,))
+        os.close(told_w)
+        told, _, _ = select.select([told_r], [], [], 30)
+        os.close(told_r)
+        if not told:
+            self.fail("the helper never came to write its waiting line")
         holder.kill()
         holder.wait()
         os.close(write_end)
@@ -1950,6 +1953,7 @@ class WorktreeWait(unittest.TestCase):
         self.assertEqual(shell.stderr.readline(), b"waiting for it\n")
         found = subprocess.run(["pgrep", "-P", str(shell.pid)], capture_output=True, text=True, check=True)
         helper = int(found.stdout.split()[0])
+        time.sleep(0.5)  # the waiting line comes just before the blocking flock: let the helper reach it
         # Stopped, then the holder gone before the bound: the kernel hands the waiter the lock while it
         # cannot run, and it runs again only past the bound, its tick pending.
         os.kill(helper, signal.SIGSTOP)
