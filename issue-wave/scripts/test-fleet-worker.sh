@@ -3332,6 +3332,15 @@ gemini_split lr-gemini-fence-info whole '"Progress.\n``` see `x`\nEXECUTION_RESU
 expect_exact "...as does one after a backtick info string holding a backtick (no fence)" 0 "$TMP/want-lr-gemini-fence-info" -- "$FW" log testbox lr-gemini-fence-info --last-result
 gemini_split lr-gemini-fence-indent whole '"Progress.\n    ```\nREVIEW_REQUEST 17 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n    ```\n"' "$handback"
 expect_exact "...and one under a four-space indent (indented code, not a fence)" 0 "$TMP/want-lr-gemini-fence-indent" -- "$FW" log testbox lr-gemini-fence-indent --last-result
+# #1735: a coordinator handoff (wavedrive.HANDOFF_TOKENS) is guarded like a marker, in either step
+# order beside a plan, while one only quoted in an earlier step leaves the plan alone.
+plan='"PLAN_READY\n## Approach\nA.\nEND_PLAN_READY\n"'
+gemini_split lr-gemini-escalate-first whole '"PLAN_ESCALATION A or B? I recommend A.\n"' "$plan"
+expect_exact "...and a PLAN_ESCALATION in an earlier step keeps the plan's response whole" 0 "$TMP/want-lr-gemini-escalate-first" -- "$FW" log testbox lr-gemini-escalate-first --last-result
+gemini_split lr-gemini-escalate-last whole "$plan" '"PLAN_ESCALATION A or B? I recommend A.\n"'
+expect_exact "...as does a plan in an earlier step before the escalation" 0 "$TMP/want-lr-gemini-escalate-last" -- "$FW" log testbox lr-gemini-escalate-last --last-result
+gemini_split lr-gemini-escalate-quoted final '"Waiting.\n> PLAN_ESCALATION was not needed.\n"' "$plan"
+expect_exact "...while a quoted one leaves the plan's step alone" 0 "$TMP/want-lr-gemini-escalate-quoted" -- "$FW" log testbox lr-gemini-escalate-quoted --last-result
 }
 
 section "halt" && {

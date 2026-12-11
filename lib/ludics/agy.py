@@ -48,7 +48,9 @@ a missing or malformed heading or above a final step of heading and verdict alon
 (#1381). That is an allowlist on the step's shape, not a reading of its prose: an unheaded review,
 or one whose final step is its heading and verdict alone, keeps any wait chatter above it, which
 ``checkpoint.headed`` then heads like the rest. The jq reader protects
-wave driver markers for CLI worker handoffs. Other event types, marker words and prose play no
+every handoff line of a CLI worker's turn (``wavedrive.HANDOFF_TOKENS``, #1735); no caller of
+this one (planner, critic, reviewer, judge, preflight) reads a turn that hands off to the driver
+or the coordinator, so its protected lines stay the envelopes above. Other event types, marker words and prose play no
 part in this selection.
 """
 
