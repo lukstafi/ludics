@@ -352,10 +352,10 @@ driver hands you as an attention line.
    prerequisite's hand-back — run plain `fleet-worker.sh wave heartbeat <wave.json>
    --sleep 600` (single ticks, without `--until-attention`) instead.
 
-7. **For a paired worker's plan,** start the peer planner with `peer-plan.sh start <plan dir>
+7. **For a paired worker's plan** (a queued CLI task's is `wave drive`'s:
+   [paired-planning.md](paired-planning.md#coordinator)), start the peer planner with `peer-plan.sh start <plan dir>
    --wave-file <wave.json> --task <task> --issue <owner/repo>#<n> --checkout <co> --base <sha>` (it
-   picks the wave's configured planner and critic models automatically when `wave.json` defines
-   `planning`). Save the worker's plan with `peer-plan.sh save-plan <plan dir> --from-transcript
+   picks `wave.json`'s `planning` models). Save the worker's plan with `peer-plan.sh save-plan <plan dir> --from-transcript
    <file>` (native Claude) or `--from-file <file>` (native Antigravity / CLI), and add
    `--reconciled` for a `paired+critique` worker's second `PLAN_READY`, the plan the critique reads
    ([paired-planning.md](paired-planning.md)).

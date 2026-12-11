@@ -41,6 +41,12 @@ use signed in (`claude`, `codex`, and/or `agy`). The plan directory is
 `$ISSUE_WAVE_STATE/plans/<wave>-<issue>[-<stage>]`. With `--wave-file` and `--task`, the planner
 and critic also read prep's task part (`peer-plan.sh`'s THE ASSIGNED SCOPE).
 
+**Under `wave drive`, a CLI worker's steps 1-4 and 6 are the driver's** (`wavedrive.py`'s PAIRED
+PLANNING). It hands you, the worker waiting: step 5, an unpairable `PLAN_READY`, a `save-plan` or
+`critique` refusal, and a failed planner or critic, or one expired at 30 minutes (its
+`*_UNAVAILABLE` message left in `msgs/`). For a `cli-gemini` worker the driver starts the
+planner at launch, and every later step is yours. Native planning is all yours.
+
 1. **At launch**: post any decision comments first, because the planner reads the issue only
    once, here. Both planners must read one tree, so resolve the base to one SHA after a fetch
    (`git -C <main checkout> rev-parse origin/<base>`), launch the worker from it (`--base <sha>
@@ -57,8 +63,7 @@ and critic also read prep's task part (`peer-plan.sh`'s THE ASSIGNED SCOPE).
    Passing `--wave-file <wave.json>` reads the wave name and, when `wave.json` defines a `planning`
    section (including cross-family `by_kind` entries), picks the configured planner and records the
    configured critic in `meta.json` automatically with no `--model` overrides (or omit `--wave-file`
-   and pass `--wave <wave>` to use the defaults, Fable + Astra). Invalid planner options and targets
-   return exit 2 before allocation. An unreadable board returns exit 1.
+   and pass `--wave <wave>` to use the defaults, Fable + Astra).
    Then it reads the issue with `gh` (the planner's sandbox has no network) and adds a detached
    worktree of the base under `<plan-dir>`. Then it starts the configured planner (Fable at high by
    default through `claude -p` with only read and search tools; `--model`/`--effort` or `wave.json`'s
@@ -71,8 +76,7 @@ and critic also read prep's task part (`peer-plan.sh`'s THE ASSIGNED SCOPE).
    directory, and the coordinator runs `bg-run.sh start <run> -- peer-plan.sh _run plan <plan-dir>`
    (`critique` for the critique) in a managed foreground session it keeps. The planning run uses the
    coordinator's board lease to write `planner` and `planner_effort` on the paired row before
-   dispatch. For agy the full model slug carries the effort. A board write failure ends the run
-   before dispatch and its log gives the diagnostic. Use the run verdict in step 2 to determine
+   dispatch. Use the run verdict in step 2 to determine
    whether a plan is available. The worker's brief carries the addition below.
 2. **On the first `PLAN_READY`** (the worker's handoff): save the block's plan to
    `<plan-dir>/claude-plan.md`. For a native Claude worker, give `save-plan` the task notification's
@@ -92,14 +96,14 @@ and critic also read prep's task part (`peer-plan.sh`'s THE ASSIGNED SCOPE).
 3. **Resume the worker with the second plan** (SendMessage for a native worker, `unstick <box>
    <name> --message <file>` for a CLI one): `PEER_PLAN`, followed by `<plan-dir>/peer-plan.md`
    verbatim. A native worker on the coordinator's own box gets the absolute path instead,
-   `PEER_PLAN <plan-dir>/peer-plan.md`, and reads it in full: the plans then stay out of the
-   coordinator's context, about 21 KB per D3 (wave-20261102). A run that ends other than `rc=0` is
+   `PEER_PLAN <plan-dir>/peer-plan.md`, and reads it in full, keeping the plans out of the
+   coordinator's context. A run that ends other than `rc=0` is
    not retried: resume with `PEER_PLAN_UNAVAILABLE <the verdict and the run's log tail>`. In
-   `paired` mode the worker then reconciles, posts the plan and implements; the planning is done.
-   In `paired+critique` the worker hands its plan back all the same (step 4), and the critique
+   `paired` mode the worker then reconciles, posts the plan and implements.
+   In `paired+critique` the worker hands its plan back (step 4), and the critique
    still runs on it.
-   A planner that is still running 30 minutes after `PLAN_READY` is stopped and counts as
-   unavailable. Stop a spawned run with `bg-run.sh stop <run>`. A `--managed` run shares the
+   A planner still running 30 minutes after `PLAN_READY` is stopped and unavailable. Stop a
+   spawned run with `bg-run.sh stop <run>`. A `--managed` run shares the
    managed session's process group, which `stop` refuses, so end that session through the runtime
    by the session ID it kept.
 4. **For `paired+critique`, on the second `PLAN_READY`** (the reconciled plan, which the worker
@@ -122,7 +126,7 @@ and critic also read prep's task part (`peer-plan.sh`'s THE ASSIGNED SCOPE).
    disposable clone at `<plan-dir>/critic-worktree` after a non-gemini planner, and `clean` removes
    both. The critique waits for the planning run to end, not for its plan: after
    `PEER_PLAN_UNAVAILABLE` it runs on the reconciled plan alone, and it refuses while the planning
-   run is still live. A gemini planner's clone is restored to the base before any critic reads it. Then resume the worker with `PEER_CRITIQUE`, followed
+   run is still live. Then resume the worker with `PEER_CRITIQUE`, followed
    by `<plan-dir>/critique.md` verbatim (or its absolute path, as in step 3). A critique run that
    ends other than `rc=0`, or one still running 30 minutes after the reconciled `PLAN_READY`, is
    not retried: resume with `PEER_CRITIQUE_UNAVAILABLE <...>`, and the worker posts the reconciled
