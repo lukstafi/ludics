@@ -252,10 +252,10 @@ round reads it: a run still running then is expired even if it would finish a mo
 A first plan already in the plan directory whose ``claude-plan.from`` does not name this turn's
 message (saved by hand, by an earlier driver, or a save cut before its record) is never
 overwritten: attention, the stage held.
-BOUNDARY: a Gemini CLI worker's planning is not the driver's: its PLAN_READY is attention, as it
-was before this section, whatever it holds. agy's step selection (farside.LOG_LAST_RESULT,
-ludics.agy) keeps no earlier step's coordinator handoff (``PLAN_ESCALATION`` among them), so a
-relay could answer a turn whose question was dropped before the driver read it.
+A Gemini CLI worker's plans are paired like any other's (#1754): agy's step selection
+(farside.LOG_LAST_RESULT) keeps the whole response when an earlier step holds a handoff line
+(wavedrive.HANDOFF_TOKENS, #1735), so a ``PLAN_ESCALATION`` beside the plan reaches THE MARKERS,
+which make the turn the coordinator's.
 
 THE WAKE (ludics#1475; assign.py's THE WAKE ROUTINE, which ``execution assign --wake`` runs too). A box
 assign found asleep is woken once a turn. Its target must be one word
@@ -1689,11 +1689,7 @@ class Driver:
         stage = "first" if "first" not in stages else "reconciled" if mode == "paired+critique" and "reconciled" not in stages else ""
         unpaired, held = "", ""  # held: the stage a PLAN_READY is read as again (THE STAGE, the header)
         origin = os.path.join(d, "claude-plan.from") if os.path.isabs(d) else ""
-        if worker.fields.get("kind") == "gemini":
-            # agy's step selection (farside.LOG_LAST_RESULT, agy.result) keeps no coordinator handoff of an
-            # earlier step, so a Gemini worker's plan could hide one: its planning stays the coordinator's.
-            unpaired = "a Gemini worker's plans are relayed by hand (agy's step selection can drop an earlier step's handoff)"
-        elif mode not in PAIRED or not os.path.isabs(d):
+        if mode not in PAIRED or not os.path.isabs(d):
             unpaired = f"the board pairs no planning for the task (planning={mode!r}, plan_dir={d!r})"
         elif not stage:
             unpaired = f"one more PLAN_READY than {mode} takes (an earlier turn's was read)"

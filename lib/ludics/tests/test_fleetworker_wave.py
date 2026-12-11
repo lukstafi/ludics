@@ -5474,6 +5474,21 @@ class Markers(unittest.TestCase):
         read = last_result_jq(agy_stream(earlier + final, steps=(agy_step(1, "DONE", earlier), agy_step(2, "DONE", final))))
         self.assertEqual((read, wavedrive.classify(read).kind), (final, "handback"))
 
+    @unittest.skipIf(shutil.which("bash") is None or shutil.which("jq") is None, "no bash or no jq")
+    def test_the_gemini_guard_skips_every_leading_space_classify_strips(self) -> None:
+        # #1754's local review: classify strips with str.strip, so a handoff indented by any character
+        # it removes (a no-break space, U+2028 ...) is classify's, and the guard must keep it too, or
+        # the driver would relay a plan beside a dropped escalation. Every such character but LF, the
+        # line break, is tried, drawn from str.isspace rather than from a list.
+        plan = "PLAN_READY\n## Approach\nA.\nEND_PLAN_READY\n"
+        spaces = [chr(c) for c in range(0x110000) if chr(c).isspace() and chr(c) != "\n"]
+        self.assertIn(" ", spaces)
+        for space in spaces:
+            with self.subTest(space=hex(ord(space))):
+                earlier = f"{space}PLAN_ESCALATION A or B?\n"
+                read = last_result_jq(agy_stream(earlier + plan, steps=(agy_step(1, "DONE", earlier), agy_step(2, "DONE", plan))))
+                self.assertEqual((read, wavedrive.classify(read).kind), (earlier + plan, "other"))
+
     def test_only_live_cli_rows_past_pending_are_served(self) -> None:
         doc = {"tasks": [row("t1"), row("t2", state="pending"), row("t3", state="merged #7 at abc"), row("t4", transport="subagent"),
                          row("t5", state="reviewing round 2"), row("t6", worker=""), row("t7", state="spawned"), "x", {"task": "t8"},
@@ -7700,8 +7715,7 @@ class DrivePaired(DriveCase):
             self.assertEqual(self.peer(), [])
         for fields, why in (({}, "the board pairs no planning for the task (planning='', plan_dir='')"),
                             ({"planning": "paired", "plan_dir": "rel/dir"}, "plan_dir='rel/dir'"),
-                            ({"planning": "paired", "plan_dir": os.path.join(self.dir, "elsewhere")}, "no peer planner run is recorded"),
-                            ({"planning": "paired", "plan_dir": self.plans, "kind": "gemini"}, "a Gemini worker's plans are relayed by hand")):
+                            ({"planning": "paired", "plan_dir": os.path.join(self.dir, "elsewhere")}, "no peer planner run is recorded")):
             with self.subTest(fields=fields):
                 self.rows = [row("t42", **fields)]
                 self.session = f"0199-{len(why)}"  # a new session: a first plan again
@@ -7710,6 +7724,29 @@ class DrivePaired(DriveCase):
                 self.assertIn("a PLAN_READY the driver cannot pair: ", self.attention()[-1])
                 self.assertIn(why, self.attention()[-1])
                 self.assertEqual(self.peer(), [], "nothing saved, nothing sent")
+
+    def test_a_gemini_workers_plans_are_paired_as_any_cli_workers(self) -> None:
+        # #1754: since #1735 agy's step selection keeps an earlier step's handoff, so a Gemini worker's
+        # PLAN_READY is the driver's: its first plan relayed, its reconciled plan critiqued.
+        self.rows = [row("t42", planning="paired+critique", plan_dir=self.plans, kind="gemini")]
+        self.finish(self.plan_run, "peer-plan.md", "Peer.\n")
+        with self.world():
+            self.once()
+            self.assertEqual([c[1] for c in self.peer()], ["save-plan", "far"])
+            self.assertEqual(self.sent(), ["PEER_PLAN\n\nPeer.\n"])
+            self.resumes, self.message = 1, self.RECONCILED
+            self.once()
+            self.assertEqual([c[1] for c in self.peer()], ["save-plan", "critique"])
+        self.assertEqual(self.attention(), [])
+
+    def test_a_gemini_plan_beside_an_escalation_is_the_coordinators(self) -> None:
+        # What log --last-result now keeps of a Gemini turn whose earlier step escalated (#1735).
+        self.rows = [row("t42", planning="paired", plan_dir=self.plans, kind="gemini")]
+        self.message = "PLAN_ESCALATION A or B? I recommend A.\n" + self.PLAN
+        with self.world():
+            self.once()
+        self.assertIn("a PLAN_READY plan beside another marker (PLAN_ESCALATION)", self.attention()[-1])
+        self.assertEqual(self.peer(), [], "nothing saved, nothing relayed")
 
     def test_a_stage_advances_only_on_a_plan_the_driver_saved(self) -> None:
         """A PLAN_READY with no planner run, or over a first plan saved from elsewhere, holds its stage."""
