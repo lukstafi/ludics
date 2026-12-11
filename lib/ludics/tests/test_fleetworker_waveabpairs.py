@@ -607,9 +607,12 @@ class TestFixtureWaveExport(BaseWaveAbPairs):
 
         self.assertEqual(rc, 0, stderr)
         self.assertIn("WAVE AB-PAIRS: exported 2 pair(s)", stdout)
-        # Stdout must not unblind (no seed, arm names, PR numbers, issue numbers, or task IDs).
+        # Stdout must not unblind (no seed, arm names, PR numbers, issue numbers, or task IDs). The
+        # summary line names --out and --key, both under the random mkdtemp root, so the root goes
+        # first: a root that happens to contain "204" must not supply a secret.
+        scrubbed = stdout.replace(self.root, "<ROOT>")
         for secret in ("987654", "seed:", "gpt-6.2-sol", "gemini-4-neon-high", "201", "202", "203", "204", "t101", "t102"):
-            self.assertNotIn(secret, stdout)
+            self.assertNotIn(secret, scrubbed)
 
         with open(os.path.join(out_dir, "manifest.json"), encoding="utf-8") as f:
             manifest = json.load(f)

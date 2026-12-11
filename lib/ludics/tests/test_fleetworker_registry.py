@@ -32,6 +32,8 @@ def request(identity: str, **extra: object) -> dict[str, object]:
     base.update(extra)
     if base.get("checkout") is None:
         base.pop("checkout", None)  # checkout=None: a payload naming none
+    if not base.get("standing", True):
+        base.pop("standing")  # standing=False: a non-standing request (the registry refuses a false one)
     return base
 
 
@@ -190,9 +192,11 @@ class Registry(RegistryCase):
 
     def test_a_full_boxs_refusal_names_its_slot_holders_and_counts_the_standing_records(self) -> None:
         # ludics#1706: a standing record holds no slot, so naming it among the holders misleads.
+        self.assertNotIn("standing", request("a", standing=False))  # a falsy standing is popped, as checkout=None is
         for identity in ("iter-1", "a", "iter-2", "b", "iter-3"):
-            extra = {"standing": True} if identity.startswith("iter") else {}
-            self.assertEqual(self.call("run", request(identity, **extra), slots="mac=2")[0], 0)
+            # standing=False runs a and b as non-standing requests: they take the two slots below.
+            self.assertEqual(self.call("run", request(identity, standing=identity.startswith("iter")),
+                                       slots="mac=2")[0], 0)
         rc, _, err = self.call("run", request("c"), slots="mac=2")
         self.assertEqual(rc, 1)
         self.assertEqual(err, "EXECUTION REFUSED: correctness slots 2/2 on mac taken; held by a request=a"
