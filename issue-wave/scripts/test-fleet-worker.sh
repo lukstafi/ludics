@@ -3341,6 +3341,8 @@ gemini_split lr-gemini-escalate-last whole "$plan" '"PLAN_ESCALATION A or B? I r
 expect_exact "...as does a plan in an earlier step before the escalation" 0 "$TMP/want-lr-gemini-escalate-last" -- "$FW" log testbox lr-gemini-escalate-last --last-result
 gemini_split lr-gemini-escalate-quoted final '"Waiting.\n> PLAN_ESCALATION was not needed.\n"' "$plan"
 expect_exact "...while a quoted one leaves the plan's step alone" 0 "$TMP/want-lr-gemini-escalate-quoted" -- "$FW" log testbox lr-gemini-escalate-quoted --last-result
+gemini_split lr-gemini-token-word final '"PENDING_TTL is unchanged.\n"' "$handback"
+expect_exact "...and a token is a whole word: an identifier starting with one leaves the hand-back's step alone" 0 "$TMP/want-lr-gemini-token-word" -- "$FW" log testbox lr-gemini-token-word --last-result
 }
 
 section "halt" && {

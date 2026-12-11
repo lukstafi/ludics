@@ -5446,7 +5446,7 @@ class Markers(unittest.TestCase):
 
     def test_farside_gemini_marker_guard_matches_wavedrive(self) -> None:
         from ludics.fleetworker import farside
-        match = re.search(r"def marker_line:\s*test\(\"[^\"]*\(\?:([^)]+)\)\"\)", farside.LOG_LAST_RESULT)
+        match = re.search(r"def marker_line:\s*test\(\"[^\"]*\(\?:([^)]+)\)\(\?!\[A-Za-z0-9_\]\)\"\)", farside.LOG_LAST_RESULT)
         self.assertIsNotNone(match, "farside.LOG_LAST_RESULT must define marker_line over HANDOFF_TOKENS")
         assert match is not None
         self.assertEqual(tuple(match.group(1).split("|")), wavedrive.HANDOFF_TOKENS)
@@ -5468,6 +5468,11 @@ class Markers(unittest.TestCase):
                 read = last_result_jq(stream)
                 self.assertEqual(read, final if kind == "plan" else earlier + final)
                 self.assertEqual(wavedrive.classify(read).kind, kind, read)
+        # A token is a whole word: an identifier that starts with one is progress text, and the
+        # hand-back's step is still read alone, its HANDBACK first.
+        earlier, final = "PENDING_TTL is unchanged.\n", "HANDBACK t89\nMerged /pull/17.\n"
+        read = last_result_jq(agy_stream(earlier + final, steps=(agy_step(1, "DONE", earlier), agy_step(2, "DONE", final))))
+        self.assertEqual((read, wavedrive.classify(read).kind), (final, "handback"))
 
     def test_only_live_cli_rows_past_pending_are_served(self) -> None:
         doc = {"tasks": [row("t1"), row("t2", state="pending"), row("t3", state="merged #7 at abc"), row("t4", transport="subagent"),
