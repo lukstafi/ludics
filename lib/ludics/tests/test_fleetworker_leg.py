@@ -1986,9 +1986,7 @@ class WorktreeWait(unittest.TestCase):
         shell.kill()
         shell.communicate(timeout=30)
         for _ in range(100):
-            try:
-                os.kill(pid, 0)
-            except ProcessLookupError:
+            if not running_pid(pid):  # a zombie a container's PID 1 never reaps is gone too
                 break
             time.sleep(0.1)
         else:
