@@ -8,9 +8,8 @@ Antigravity exposes `invoke_subagent`, `define_subagent`, `send_message`, `manag
 
 Native Gemini workers run as Antigravity subagents on the coordinator's box (`transport:
 "subagent"`, `kind: "gemini"`), using the shipped `issue-wave/templates/native-gemini/` parts beside
-`shared/`. On `mac-studio`, native Antigravity subagents also avoid the SSH-launched `agy`
-Keychain token-purge trap (`ludics#1358`) while keeping remote fleet boxes served by `agy` or
-`codex` CLI workers under `wave drive` ([cli-antigravity.md](cli-antigravity.md)).
+`shared/`. Remote fleet boxes stay served by `agy` or `codex` CLI workers under `wave drive`
+([cli-antigravity.md](cli-antigravity.md)).
 
 ## Spawning and workspace isolation
 
