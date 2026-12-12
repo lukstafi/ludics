@@ -109,7 +109,7 @@ class PeerPlanRuns(harness.PeerPlanCase):
         subprocess.run([BG_RUN, "start", run, "--", ENTRY, "_run", "critique", self.dir], check=True)
         self.assertEqual(self.wait(run), "rc=0")
         second = self.codex_calls()[1]
-        self.assertEqual(second.argv[:4], ["exec", "--json", "-m", "gpt-6.2-astra"])
+        self.assertEqual(second.argv[:4], ["exec", "--json", "-m", "gpt-6.3-astra"])
         # The plans are data to the critique, as the issue was to the plan.
         self.assert_critique_brief(second.stdin)
 

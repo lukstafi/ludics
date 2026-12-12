@@ -47,12 +47,12 @@ class PeerPlan(harness.PeerPlanCase):
         second = self.codex_calls()[1]
         argv = second.argv
         # THE CRITIC: Astra by default, in a fresh read-only session in the planner's worktree.
-        self.assertEqual(argv, ["exec", "--json", "-m", "gpt-6.2-astra", "-c", "model_reasoning_effort=high",
+        self.assertEqual(argv, ["exec", "--json", "-m", "gpt-6.3-astra", "-c", "model_reasoning_effort=high",
                                 "-s", "read-only", "-C", wt, "-o", os.path.join(self.dir, "critique.md"), "-"])
         self.assertEqual(os.path.realpath(second.cwd), os.path.realpath(wt))
         self.assert_critique_brief(second.stdin)
         with open(os.path.join(self.dir, "critic.json"), encoding="utf-8") as f:
-            self.assertEqual(json.load(f), {"model": "gpt-6.2-astra", "effort": "high"})
+            self.assertEqual(json.load(f), {"model": "gpt-6.3-astra", "effort": "high"})
 
         again = self.entry("critique", self.dir, "--plan", self.reconciled())
         self.assertEqual(again.returncode, 1)
@@ -86,7 +86,7 @@ class PeerPlan(harness.PeerPlanCase):
         self.critique_ok()
         self.assertEqual(len(self.codex_calls(self.claude)), 1, "the planner's session is not resumed")
         critic, = self.codex_calls()
-        self.assertEqual(critic.argv[:4], ["exec", "--json", "-m", "gpt-6.2-astra"])
+        self.assertEqual(critic.argv[:4], ["exec", "--json", "-m", "gpt-6.3-astra"])
         self.assertEqual(os.path.realpath(critic.cwd), os.path.realpath(wt))
         self.assert_critique_brief(critic.stdin)
         # The peer plan reaches the critic labelled as the second plan.
@@ -139,7 +139,7 @@ class PeerPlan(harness.PeerPlanCase):
                 "standing_purpose": "standing",
                 "planning": {
                     "by_kind": {
-                        "codex": {"planner": {"model": "gemini-4-neon-high"}, "critic": {"model": "gpt-6.2-astra", "effort": "high"}},
+                        "codex": {"planner": {"model": "gemini-4-neon-high"}, "critic": {"model": "gpt-6.3-astra", "effort": "high"}},
                         "gemini": {"planner": {"model": "gpt-6.2-sol", "effort": "high"}, "critic": {"model": "gemini-4-neon-high"}},
                     },
                 },
@@ -171,7 +171,7 @@ class PeerPlan(harness.PeerPlanCase):
                 "worker_prefix": "w7", "agent_host": "mac", "transport": "cli", "kind": "codex",
                 "standing_purpose": "standing",
                 "planning": {"planner": {"model": "gpt-6.2-sol", "effort": "high"},
-                             "critic": {"model": "gpt-6.2-astra", "effort": "high"}},
+                             "critic": {"model": "gpt-6.3-astra", "effort": "high"}},
             }, f)
         return os.path.join(wavedir, "prep", "t7.json"), wave_path
 
@@ -245,7 +245,7 @@ class PeerPlan(harness.PeerPlanCase):
                 "worker_prefix": "w7", "agent_host": "mac", "transport": "cli", "kind": "codex",
                 "standing_purpose": "standing",
                 "planning": {"planner": {"model": "gpt-6.2-sol", "effort": "high"},
-                             "critic": {"model": "gpt-6.2-astra", "effort": "low"}},
+                             "critic": {"model": "gpt-6.3-astra", "effort": "low"}},
             }, f)
         done = self.entry("start", self.dir, "--issue", "owner/repo#7", "--checkout", self.repo,
                           "--base", "main", "--wave-file", wave_path)
@@ -269,7 +269,7 @@ class PeerPlan(harness.PeerPlanCase):
                                  "critic": {"model": "opus", "effort": "medium"}},
                     "sol-astra": {"transport": "cli", "kind": "codex", "model": "gpt-6.2-sol", "effort": "high"},
                 },
-                "planning": {"by_kind": {"codex": {"critic": {"model": "gpt-6.2-astra", "effort": "high"}}}},
+                "planning": {"by_kind": {"codex": {"critic": {"model": "gpt-6.3-astra", "effort": "high"}}}},
             }, f)
         with open(os.path.join(wavedir, "prep", "t7.json"), "w", encoding="utf-8") as f:
             json.dump({"task": "t7", "wave": "w", "profile": "sol-opus", "launch": {"kind": "codex"}}, f)
@@ -302,7 +302,7 @@ class PeerPlan(harness.PeerPlanCase):
         self.assertEqual(self.wait(done3.stdout.strip()), "rc=0")
         self.critique_ok()
         with open(os.path.join(self.dir, "critic.json"), encoding="utf-8") as f:
-            self.assertEqual(json.load(f), {"model": "gpt-6.2-astra", "effort": "high"})
+            self.assertEqual(json.load(f), {"model": "gpt-6.3-astra", "effort": "high"})
 
     def test_a_bad_critic_model_or_effort_is_a_usage_error(self) -> None:
         self.assertEqual(self.wait(self.start()), "rc=0")

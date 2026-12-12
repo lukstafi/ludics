@@ -214,12 +214,12 @@ class CoordinatorPreflight(WaveDirCase):
                 (When(prefix=("-p", "--model", "fable"), has=("high", "json")), self.ok),
                 (When(prefix=("-p", "--model", "opus"), has=("json",)), self.ok),
             )
-            codex.route((When(has=("gpt-6.2-astra", "read-only", "--ephemeral", "model_reasoning_effort=high")),
+            codex.route((When(has=("gpt-6.3-astra", "read-only", "--ephemeral", "model_reasoning_effort=high")),
                          Answer(file_flag="-o", file_text="ok\n")))
             rc, out, err = self.probe("--mode", "paired+critique")
             self.assertEqual((rc, err), (0, ""))
             self.assertEqual(out.splitlines(), ["PREFLIGHT OK mac planner (claude fable)",
-                                                "PREFLIGHT OK mac critic (codex gpt-6.2-astra)",
+                                                "PREFLIGHT OK mac critic (codex gpt-6.3-astra)",
                                                 "PREFLIGHT OK mac reviewer (claude opus)"])
             calls = claude.calls()
             for call_argv in calls:
@@ -247,10 +247,10 @@ class CoordinatorPreflight(WaveDirCase):
             self.dir, transport="subagent", kind="gemini", vars={"MAIN": "main"},
             review={"by_kind": {
                 "codex": {"kind": "gemini", "model": "gemini-4-neon-high", "label": "Gemini 4 Neon"},
-                "gemini": {"kind": "codex", "model": "gpt-6.2-astra", "effort": "high", "label": "GPT-6.2 Astra"},
+                "gemini": {"kind": "codex", "model": "gpt-6.3-astra", "effort": "high", "label": "GPT-6.3 Astra"},
             }},
             planning={"by_kind": {
-                "codex": {"planner": {"model": "gemini-4-neon-high"}, "critic": {"model": "gpt-6.2-astra", "effort": "high"}},
+                "codex": {"planner": {"model": "gemini-4-neon-high"}, "critic": {"model": "gpt-6.3-astra", "effort": "high"}},
                 "gemini": {"planner": {"model": "gpt-6.2-sol", "effort": "high"}, "critic": {"model": "gemini-4-neon-high"}},
             }},
         )))
@@ -259,7 +259,7 @@ class CoordinatorPreflight(WaveDirCase):
             agy.route((When(has=("gemini-4-neon-high",)), agy_ok))
             codex.route(
                 (When(has=("gpt-6.2-sol", "read-only", "model_reasoning_effort=high")), Answer(file_flag="-o", file_text="ok\n")),
-                (When(has=("gpt-6.2-astra", "read-only", "model_reasoning_effort=high")), Answer(file_flag="-o", file_text="ok\n")),
+                (When(has=("gpt-6.3-astra", "read-only", "model_reasoning_effort=high")), Answer(file_flag="-o", file_text="ok\n")),
             )
             rc, out, err = self.probe("--mode", "paired+critique")
             self.assertEqual((rc, err), (0, ""))
@@ -267,10 +267,10 @@ class CoordinatorPreflight(WaveDirCase):
             self.assertEqual(out.splitlines(), [
                 "PREFLIGHT OK mac planner (codex) (agy gemini-4-neon-high)",
                 "PREFLIGHT OK mac planner (gemini) (codex gpt-6.2-sol)",
-                "PREFLIGHT OK mac critic (codex) (codex gpt-6.2-astra)",
+                "PREFLIGHT OK mac critic (codex) (codex gpt-6.3-astra)",
                 "PREFLIGHT OK mac critic (gemini) (agy gemini-4-neon-high)",
                 "PREFLIGHT OK mac reviewer (codex) (agy gemini-4-neon-high)",
-                "PREFLIGHT OK mac reviewer (gemini) (codex gpt-6.2-astra)",
+                "PREFLIGHT OK mac reviewer (gemini) (codex gpt-6.3-astra)",
             ])
 
     def test_partial_planning_by_kind_still_probes_fallback_for_uncovered_worker_kind(self) -> None:
@@ -397,12 +397,12 @@ class CoordinatorPreflight(WaveDirCase):
         with FakeTool("claude") as claude, FakeTool("codex") as codex:
             claude.route((When(prefix=("-p", "--model", "fable")), self.ok),
                          (When(prefix=("-p", "--model", "opus"), has=("high",)), self.ok))
-            codex.route((When(has=("gpt-6.2-astra", "read-only")), Answer(file_flag="-o", file_text="ok\n")))
+            codex.route((When(has=("gpt-6.3-astra", "read-only")), Answer(file_flag="-o", file_text="ok\n")))
             rc, out, err = self.probe("--mode", "paired+critique")
             self.assertEqual((rc, err), (0, ""))
             self.assertEqual(out.splitlines(), [
                 "PREFLIGHT OK mac planner (claude fable)",
-                "PREFLIGHT OK mac critic (codex gpt-6.2-astra)",
+                "PREFLIGHT OK mac critic (codex gpt-6.3-astra)",
                 "PREFLIGHT OK mac critic (profile sol) (claude opus)",
             ])
 
@@ -1331,9 +1331,9 @@ class MixedWave(WaveDirCase):
         good = wave_data("/tmp/x", transport="subagent", kind="gemini",
                          review={"project_part": ".github/review-checkpoint.md", "timeout": 900,
                                  "by_kind": {"codex": {"kind": "gemini", "model": "gemini-4-neon-high", "label": "Gemini 4 Neon"},
-                                             "gemini": {"kind": "codex", "model": "gpt-6.2-astra", "effort": "high", "label": "GPT-6.2 Astra"}}},
+                                             "gemini": {"kind": "codex", "model": "gpt-6.3-astra", "effort": "high", "label": "GPT-6.3 Astra"}}},
                          planning={"by_kind": {"codex": {"planner": {"model": "gemini-4-neon-high"},
-                                                         "critic": {"model": "gpt-6.2-astra", "effort": "high"}},
+                                                         "critic": {"model": "gpt-6.3-astra", "effort": "high"}},
                                                "gemini": {"planner": {"model": "gpt-6.2-sol", "effort": "high"},
                                                           "critic": {"model": "gemini-4-neon-high"}}}})
         parsed = wave.parse_wave("/tmp/x/wave.json", good)
@@ -1342,7 +1342,7 @@ class MixedWave(WaveDirCase):
         self.assertEqual(parsed.review_for("codex"),
                          wave.Review("gemini", "gemini-4-neon-high", "Gemini 4 Neon", ".github/review-checkpoint.md", 900, ""))
         self.assertEqual(parsed.review_for("gemini"),
-                         wave.Review("codex", "gpt-6.2-astra", "GPT-6.2 Astra", ".github/review-checkpoint.md", 900, "high"))
+                         wave.Review("codex", "gpt-6.3-astra", "GPT-6.3 Astra", ".github/review-checkpoint.md", 900, "high"))
         self.assertIsNone(parsed.review_for("claude"))
         assert parsed.planning is not None
         self.assertEqual(parsed.planning.planner_for("codex"), wave.PlanningModel("gemini-4-neon-high", ""))
@@ -1350,7 +1350,7 @@ class MixedWave(WaveDirCase):
         self.assertEqual(parsed.planning.critic_for("gemini"), wave.PlanningModel("gemini-4-neon-high", ""))
         bad_cases: tuple[tuple[dict[str, Any], str], ...] = (
             ({"review": {"kind": "gemini", "model": "gemini-4-neon-high", "effort": "high"}}, "not used with gemini"),
-            ({"review": {"by_kind": {"bogus": {"kind": "codex", "model": "gpt-6.2-astra"}}}}, "must be one of"),
+            ({"review": {"by_kind": {"bogus": {"kind": "codex", "model": "gpt-6.3-astra"}}}}, "must be one of"),
             ({"review": {"by_kind": {}}}, "non-empty object"),
             ({"planning": {}}, "must name planner, critic, and/or by_kind"),
             ({"planning": {"planner": {"model": "gemini-4-neon-high", "effort": "high"}}}, "not used with a gemini model"),
@@ -1369,14 +1369,14 @@ class MixedWave(WaveDirCase):
                              "critic": {"model": "opus", "effort": "high"}},
                 "sol-plain": {"transport": "cli", "kind": "codex", "model": "gpt-6.2-sol", "effort": "medium"},
             },
-            planning={"by_kind": {"codex": {"critic": {"model": "gpt-6.2-astra", "effort": "high"}}}},
+            planning={"by_kind": {"codex": {"critic": {"model": "gpt-6.3-astra", "effort": "high"}}}},
         )
         parsed = wave.parse_wave(os.path.join(self.dir, "wave.json"), data)
         self.assertEqual(parsed.profiles["sol-opus"].critic, wave.PlanningModel("opus", "high"))
         self.assertIsNone(parsed.profiles["sol-plain"].critic)
         self.assertEqual(parsed.critic_for("codex", "sol-opus"), wave.PlanningModel("opus", "high"))
-        self.assertEqual(parsed.critic_for("codex", "sol-plain"), wave.PlanningModel("gpt-6.2-astra", "high"))
-        self.assertEqual(parsed.critic_for("codex"), wave.PlanningModel("gpt-6.2-astra", "high"))
+        self.assertEqual(parsed.critic_for("codex", "sol-plain"), wave.PlanningModel("gpt-6.3-astra", "high"))
+        self.assertEqual(parsed.critic_for("codex"), wave.PlanningModel("gpt-6.3-astra", "high"))
         self.assertEqual(parsed.all_profile_critics(), [("sol-opus", wave.PlanningModel("opus", "high"))])
 
         with self.assertRaises(ValueError) as bad_gem:
@@ -3300,7 +3300,7 @@ class Review(WaveDirCase):
         shutil.rmtree(os.path.join(self.wavedir, "reviews"))
         with open(self.path, "w", encoding="utf-8") as f:
             json.dump(wave_data(self.dir, vars={"COORD": "session-1", "MAIN": "main"},
-                                review={"kind": "codex", "model": "gpt-6.2-astra", "effort": "high", "label": "GPT-6.2 Astra"}), f)
+                                review={"kind": "codex", "model": "gpt-6.3-astra", "effort": "high", "label": "GPT-6.3 Astra"}), f)
         clean_md = f"### Review checkpoint (confirm, measurement): head {hb}\n\nAll good.\n\nVERDICT: clean\n"
         blocking_md = f"### Review checkpoint (confirm, measurement): head {hb}\n\n1. Missing hardware.\n\nVERDICT: blocking (1 blocking, 0 suggestions)\n"
         blocking_jsonl = json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": blocking_md}}) + "\n"
@@ -3320,7 +3320,7 @@ class Review(WaveDirCase):
                      Answer(stdout=json.dumps({"number": 42, "title": "Issue 42", "body": "desc", "comments": []}))),
                     (When(prefix=("api", "--method", "GET")), Answer(stdout="[]\n")),
                 )
-                codex.route((When(has=("gpt-6.2-astra", "read-only")), codex_answer))
+                codex.route((When(has=("gpt-6.3-astra", "read-only")), codex_answer))
                 rc_r, out_r, err_r = self.review("--acceptance", "measurement", *extra, kind=kind, sha=head)
                 return rc_r, out_r, err_r, codex.calls()
 
@@ -3776,7 +3776,7 @@ class Review(WaveDirCase):
         maintainer's decision on the source issue, so it gets that issue's snapshot as well as the quoted decision."""
         with open(self.path) as f:
             data = json.load(f)
-        data["review"] = {"kind": "codex", "model": "gpt-6.2-astra", "label": "GPT-6.2 Astra"}
+        data["review"] = {"kind": "codex", "model": "gpt-6.3-astra", "label": "GPT-6.3 Astra"}
         with open(self.path, "w") as f:
             json.dump(data, f)
         os.makedirs(os.path.join(self.wavedir, "briefs"))
@@ -3794,7 +3794,7 @@ class Review(WaveDirCase):
                      (When(prefix=("pr", "view", "7")), Answer(stdout=json.dumps({"title": "t", "body": "b", "headRefOid": self.base,
                                                                                "baseRefOid": self.base, "comments": [], "reviews": []}))),
                      (When(prefix=("issue", "view", "1910")), Answer(stdout=json.dumps(issue))))
-            codex.route((When(has=("gpt-6.2-astra", "read-only")), Answer(file_flag="-o", file_text=said)))
+            codex.route((When(has=("gpt-6.3-astra", "read-only")), Answer(file_flag="-o", file_text=said)))
             rc, out, err = self.review("--source", "1910", "--dry-run", task="p8")
             asked = gh.calls()
         self.assertEqual(rc, 0, out + err)
@@ -4408,7 +4408,7 @@ class GeminiReview(WaveDirCase):
             self.dir, transport="subagent", kind="gemini", vars={"MAIN": "main"},
             review={"by_kind": {
                 "codex": {"kind": "gemini", "model": "gemini-4-neon-high", "label": "Gemini 4 Neon"},
-                "gemini": {"kind": "codex", "model": "gpt-6.2-astra", "effort": "high", "label": "GPT-6.2 Astra"},
+                "gemini": {"kind": "codex", "model": "gpt-6.3-astra", "effort": "high", "label": "GPT-6.3 Astra"},
             }},
         )))
         os.makedirs(os.path.join(self.wavedir, "prep"), exist_ok=True)
@@ -4439,7 +4439,7 @@ class GeminiReview(WaveDirCase):
                  Answer(stdout=json.dumps({"baseRefOid": self.base}))),
                 NO_SCOPE,
             )
-            codex.route((When(has=("gpt-6.2-astra", "read-only", "model_reasoning_effort=high")),
+            codex.route((When(has=("gpt-6.3-astra", "read-only", "model_reasoning_effort=high")),
                          Answer(file_flag="-o", file_text=self.said("VERDICT: clean"))))
             agy.route((When(has=("gemini-4-neon-high",)), agy_answer(self.said("VERDICT: clean"))))
             # Gemini worker t42 gets reviewed by Codex (Astra) without network in sandbox.
@@ -4577,7 +4577,7 @@ class ShippedTemplate(unittest.TestCase):
                 "worker_prefix": "wx", "agent_host": "mac-studio", "transport": "subagent", "kind": "gemini",
                 "standing_purpose": "standing iteration for @@T@@", "project_part": ".github/wave-brief.md",
                 "vars": {"COORDINATOR": "conv-123", "MAIN": "main"},
-                "review": {"by_kind": {"gemini": {"kind": "codex", "model": "gpt-6.2-astra", "effort": "high"}}},
+                "review": {"by_kind": {"gemini": {"kind": "codex", "model": "gpt-6.3-astra", "effort": "high"}}},
             })
             prep = waveprep.Prep(w, "t7", "7", "lukstafi/ludics#7", "", "a" * 40, "paired+critique", [], set(), "/state")
             brief = waveprep.brief_text(prep)

@@ -120,7 +120,7 @@ BG_RUN = ROOT / "issue-wave" / "scripts" / "bg-run.sh"
 FLEET_WORKER = BG_RUN.with_name("fleet-worker.sh")
 DEFAULT_MODEL = "fable"
 DEFAULT_EFFORT = "high"
-CRITIC_MODEL = "gpt-6.2-astra"
+CRITIC_MODEL = "gpt-6.3-astra"
 CLAUDE_MODELS = ("fable", "opus")
 CLAUDE_TOOLS = "Read,Grep,Glob"
 
