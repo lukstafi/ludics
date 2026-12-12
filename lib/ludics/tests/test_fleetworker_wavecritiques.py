@@ -242,7 +242,7 @@ def _make_ledger_entry(wave_name: str, task: str, model: str, value: int, noise:
         "planner_model": "fable",
         "planner_family": "claude",
         "planner_delivered": True,
-        "critic_model": "gpt-6.2-astra",
+        "critic_model": "gpt-6.3-astra",
         "critic_family": "codex",
         "judge_family": "gemini" if "sol" in model else "claude",
         "judge_model": "gemini-4-neon-high" if "sol" in model else "opus",
@@ -449,7 +449,7 @@ class EndToEndAuditCritiquesTests(unittest.TestCase):
         name: str,
         issue_num: int,
         *,
-        critic_model: str = "gpt-6.2-astra",
+        critic_model: str = "gpt-6.3-astra",
         planner_model: str = "fable",
         with_critique: bool = True,
         plan_run_rc: int | None = None,
@@ -672,7 +672,7 @@ class EndToEndAuditCritiquesTests(unittest.TestCase):
 
     def test_claude_and_codex_judge_wrappers_and_failed_plan_run_unavailable(self) -> None:
         # Neon worker + Astra critic -> neutral judge is claude; failed plan-run means peer plan unavailable.
-        p20 = self._make_plan_dir("w1-20", 20, critic_model="gpt-6.2-astra", plan_run_rc=1)
+        p20 = self._make_plan_dir("w1-20", 20, critic_model="gpt-6.3-astra", plan_run_rc=1)
         # Opus worker + Neon critic -> neutral judge is codex.
         p21 = self._make_plan_dir("w1-21", 21, critic_model="gemini-4-neon-high", planner_model="fable")
         board = {
@@ -724,7 +724,7 @@ class EndToEndAuditCritiquesTests(unittest.TestCase):
     def test_unreadable_judge_answer_is_recorded_not_judged_and_never_scored(self) -> None:
         # ludics#1456: a trailing-comma answer (repaired on the old Stage 2a) is a task error naming
         # its parse error; the ledger takes only the strictly readable task.
-        p20 = self._make_plan_dir("w1-20", 20, critic_model="gpt-6.2-astra")
+        p20 = self._make_plan_dir("w1-20", 20, critic_model="gpt-6.3-astra")
         p21 = self._make_plan_dir("w1-21", 21, critic_model="gemini-4-neon-high", planner_model="fable")
         board = {
             "wave": "w1",
@@ -778,7 +778,7 @@ class EndToEndAuditCritiquesTests(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(out_dir, "t20", "claude.json")))
 
     def test_non_neutral_forced_judge_is_refused_and_record_decision_persists(self) -> None:
-        p30 = self._make_plan_dir("w1-30", 30, critic_model="gpt-6.2-astra")
+        p30 = self._make_plan_dir("w1-30", 30, critic_model="gpt-6.3-astra")
         board = {
             "wave": "w1",
             "tasks": [{

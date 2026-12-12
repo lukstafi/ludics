@@ -27,7 +27,7 @@ SCRIPT = os.path.join(CHECKOUT, "issue-wave", "scripts", "fleet-worker.sh")
 
 SOL_ARM = ("cli", "codex", "gpt-6.2-sol/high")
 NEON_ARM = ("cli", "gemini", "gemini-4-neon-high")
-ASTRA_ARM = ("cli", "codex", "gpt-6.2-astra/high")
+ASTRA_ARM = ("cli", "codex", "gpt-6.3-astra/high")
 OPUS_ARM = ("subagent", "claude", "claude-opus-5-5")
 
 _GRAPHQL_GH = """\
@@ -324,7 +324,7 @@ class GroupingAndThresholds(BaseWaveAb):
         self.assertEqual(by_group["D2"]["below_ten"], {"cli/gemini gemini-4-neon-high": 9})
         self.assertFalse(by_group["D2/D3+D3"]["ready"])
         self.assertEqual(by_group["D2/D3+D3"]["below_ten"], {
-            "cli/codex gpt-6.2-astra/high": 1,
+            "cli/codex gpt-6.3-astra/high": 1,
             "cli/codex gpt-6.2-sol/high": 2,
             "cli/gemini gemini-4-neon-high": 1,
         })
@@ -382,9 +382,9 @@ class GroupingAndThresholds(BaseWaveAb):
         self.assertEqual((rc_j, rc_m), (0, 0))
         d2 = {r["group"]: r for r in json.loads(out_j)["readings"]}["D2"]
         self.assertTrue(d2["ready"])
-        self.assertEqual(d2["below_ten"], {"cli/codex gpt-6.2-astra/high": 1})
+        self.assertEqual(d2["below_ten"], {"cli/codex gpt-6.3-astra/high": 1})
         self.assertIn("READING D2: at ten (2 of 3 arms) —", out_m)
-        self.assertIn("below ten: cli/codex gpt-6.2-astra/high 1 of 10", out_m)
+        self.assertIn("below ten: cli/codex gpt-6.3-astra/high 1 of 10", out_m)
 
 
 class MissingPartialAndErrors(BaseWaveAb):
