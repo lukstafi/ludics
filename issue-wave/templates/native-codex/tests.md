@@ -28,6 +28,9 @@ whole output recorded outside the worktree:
 
 Use `--cpu` before `--` for a batch that holds no GPU; drop it for one that does. `--wait @@SLOT_WAIT@@`
 waits for a shared slot, and `--wait-window` waits out a coordinator's measurement window.
+A batch that finishes in minutes (a type check, one alias, a formatter) adds `--short` before
+the `--`: the box's short-batch lane, which no full-suite leg takes, may then take it, and the
+batch is ended at @@SHORT_BOUND@@ s.
 `--own-checkout` refuses the batch at once (`OWN MEASUREMENT`, exit 5) when that window is
 your own measurement: run it and send its `EXECUTION_RESULT` first.
 The command after `--` is exec'd, so a shell builtin goes as `sh -c '...'`.

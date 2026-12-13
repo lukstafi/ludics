@@ -22,7 +22,10 @@ from typing import Any, cast
 # at which that deadline ends it), and a sixth, ``own_checkout`` (ludics#1745: absent or null, or the
 # checkout the batch's ``--own-checkout`` named, resolved on the box when the slot was taken (its
 # realpath: the spelling a launch records as the worker's worktree, ``pwd -P``) -- a non-empty
-# string starting with ``/``; a record written before #1745 has none). Any other key is not read. A file that is
+# string starting with ``/``; a record written before #1745 has none), and THE SHORT LANE's two
+# (slot.py, ludics#1749): ``short`` (whether the batch declared ``--short``) and ``lane`` (whether the
+# slot it took is the box's short-batch lane), each absent or a JSON boolean; a record without them
+# (one written before #1749) is read as neither. Any other key is not read. A file that is
 # empty, longer, not that shape, or not readable is no record ("left no record"), never a partial one.
 
 HOLDER_READ = 65536
@@ -37,17 +40,20 @@ class Holder:
     deadline: int | None
     expires: float | None = None
     own_checkout: str | None = None  # --own-checkout's checkout (ludics#1745), None for none
+    short: bool = False  # THE SHORT LANE (ludics#1749): the batch declared --short
+    lane: bool = False  # ...and the slot it took is the box's short-batch lane
 
 
 def record_holder(descriptor: int, command: Sequence[str], deadline: int | None,
                   expires: float | None = None, started: float | None = None,
-                  own_checkout: str | None = None) -> float:
+                  own_checkout: str | None = None, short: bool = False, lane: bool = False) -> float:
     """Write this process's holder record into the slot file it has locked; the ``started`` it
-    wrote, which a rewrite at the command's start passes back (with the same ``own_checkout``).
+    wrote, which a rewrite at the command's start passes back (with the same ``own_checkout``,
+    ``short`` and ``lane``).
     Fail-open: a record that cannot be written leaves the drain saying the holder left none."""
     when = time.time() if started is None else started
     record = {"pid": os.getpid(), "command": list(command), "started": when, "deadline": deadline,
-              "expires": expires, "own_checkout": own_checkout or None}
+              "expires": expires, "own_checkout": own_checkout or None, "short": short, "lane": lane}
     data = (json.dumps(record) + "\n").encode("utf-8", "backslashreplace")
     try:
         os.ftruncate(descriptor, 0)
@@ -106,6 +112,8 @@ def read_holder(path: str) -> Holder | None:
     deadline: Any = record.get("deadline")
     expires: Any = record.get("expires")
     own: Any = record.get("own_checkout")
+    short: Any = record.get("short", False)
+    lane: Any = record.get("lane", False)
     if not _whole(pid, PID_MAX) or command is None:
         return None
     if not _finite(started) or (deadline is not None and not _whole(deadline)):
@@ -114,6 +122,8 @@ def read_holder(path: str) -> Holder | None:
         return None
     if own is not None and not (isinstance(own, str) and own.startswith("/")):
         return None
+    if not isinstance(short, bool) or not isinstance(lane, bool):
+        return None
     return Holder(int(pid), command, float(started),
                   None if deadline is None else int(deadline), None if expires is None else float(expires),
-                  own)
+                  own, short, lane)

@@ -156,7 +156,10 @@
 #                          # sha/verdict/id/time row each,
 #                          # --shas the SHAs alone for base --last-green --greens; exit 3 unread
 #   fleet-worker.sh execution slot [--wait <seconds>] [--wait-window[=<seconds>]] [--cpu|--gpu] [--deadline <seconds>]
-#                          -- <command...>
+#                          [--short] -- <command...>
+#                          # --short: a batch of minutes, which may take the box's short-batch
+#                          # lane (slot N-1 of N >= 3; slot 2 of 2 without a slot reservation), no
+#                          # other batch's, and is ended at 1800 s (ludics#1749, slot.py THE SHORT LANE)
 #                          # hold one of THIS box's run-time correctness slots around a suite or
 #                          # batch (no lease needed), plus a GPU token unless it declares --cpu;
 #                          # inside a slot already held (FLEET_SLOT_HELD) it runs under that one;

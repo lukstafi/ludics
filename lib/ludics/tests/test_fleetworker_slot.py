@@ -18,7 +18,7 @@ from typing import Any
 from unittest import mock
 
 from ludics import cli
-from ludics.fleetworker import holders, leg, slot
+from ludics.fleetworker import holders, leg, slot, slotrecord
 from ludics.fleetworker.config import load_config
 from ludics.fleetworker.slot import (
     Covered,
@@ -706,6 +706,16 @@ class Waiting(unittest.TestCase):
         self.assertTrue(stream.line_buffering)
 
 
+def plant_waiter(test: unittest.TestCase, directory: str, pid: int, order: list[Any], queued: float,
+                 polled: float | None = None, phase: str = "slot") -> None:
+    """Another batch's waiting record (THE QUEUE), flocked here as its own process would hold it."""
+    descriptor = os.open(os.path.join(directory, f"waiting.{pid}"), os.O_CREAT | os.O_RDWR, 0o644)
+    test.addCleanup(os.close, descriptor)
+    fcntl.flock(descriptor, fcntl.LOCK_EX)
+    os.write(descriptor, json.dumps({"pid": pid, "phase": phase, "argv": ["other"], "queued": queued,
+                                     "order": order, "polled": time.monotonic() if polled is None else polled}).encode())
+
+
 class Queue(unittest.TestCase):
     """THE QUEUE and THE REFUSAL'S HOLDERS (ludics#1620), on real flocks."""
 
@@ -714,13 +724,7 @@ class Queue(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.dir)
 
     def waiter(self, pid: int, order: list[Any], queued: float, polled: float | None = None, phase: str = "slot") -> None:
-        """Another batch's waiting record, flocked here as its own process would hold it."""
-        path = os.path.join(self.dir, f"waiting.{pid}")
-        descriptor = os.open(path, os.O_CREAT | os.O_RDWR, 0o644)
-        self.addCleanup(os.close, descriptor)
-        fcntl.flock(descriptor, fcntl.LOCK_EX)
-        os.write(descriptor, json.dumps({"pid": pid, "phase": phase, "argv": ["other"], "queued": queued,
-                                         "order": order, "polled": time.monotonic() if polled is None else polled}).encode())
+        plant_waiter(self, self.dir, pid, order, queued, polled, phase)
 
     def hold(self, index: int, command: list[str], deadline: int | None) -> None:
         descriptor = os.open(os.path.join(self.dir, f"slot.{index}"), os.O_CREAT | os.O_RDWR, 0o644)
@@ -1685,6 +1689,305 @@ class RegistryUnread(unittest.TestCase):
         assert isinstance(unread, Unread)
         self.assertEqual(unread.rc, 1)
         self.assertNotIn("woken", " ".join(unread.lines))
+
+
+CHECKOUT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+
+
+class ShortLane(unittest.TestCase):
+    """THE SHORT LANE (ludics#1749): one slot only a batch declaring --short takes, on real flocks."""
+
+    def setUp(self) -> None:
+        self.dir = os.path.realpath(tempfile.mkdtemp(prefix="ludics-lane."))
+        self.addCleanup(shutil.rmtree, self.dir)
+
+    def hold(self, *indices: int) -> None:
+        for index in indices:
+            descriptor = os.open(os.path.join(self.dir, f"slot.{index}"), os.O_CREAT | os.O_RDWR, 0o644)
+            self.addCleanup(os.close, descriptor)
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            record_holder(descriptor, ["leg", str(index)], 86400)
+
+    def waiter(self, pid: int, order: list[int], queued: float) -> None:
+        plant_waiter(self, self.dir, pid, order, queued)
+
+    def take(self, cap: int, short: bool, cpu: bool = True, tokens: int = 0,
+             reservation: slot.Reservation | None = None, keep: bool = False) -> tuple[int, str, str]:
+        """One take; the slot it took stays held only with ``keep`` (its descriptor, which the command
+        would have inherited, is otherwise closed)."""
+        out, err = io.StringIO(), io.StringIO()
+        lane = slot.lane_slot(cap, reservation)
+        taken: list[int] = []  # the descriptor a take leaves open for its command: the one made inheritable
+
+        def inheritable(descriptor: int, _: bool) -> None:
+            taken.append(descriptor)
+
+        with mock.patch.object(slot, "run_command", mock.Mock(side_effect=cli.Exit(0))), \
+                mock.patch.object(os, "set_inheritable", inheritable), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), self.assertRaises(cli.Exit) as caught:
+            slot.take_slot("testbox", self.dir, cap, tokens, cpu, 0, None, ["make"], 1800 if short else None,
+                           reservation=reservation, lane=lane, short=short)
+        for descriptor in taken:
+            if keep:
+                self.addCleanup(os.close, descriptor)
+            else:
+                with contextlib.suppress(OSError):
+                    os.close(descriptor)
+        return caught.exception.rc, out.getvalue(), err.getvalue()
+
+    def test_where_the_lane_is(self) -> None:
+        loop = slot.Reservation(4, "w-cc-slot-testbox-1", False)
+        self.assertEqual([slot.lane_slot(cap, None) for cap in (1, 2, 3, 4, 6)], [None, 2, 2, 3, 5])
+        self.assertEqual(slot.lane_slot(4, loop), 3, "the lane stays put beside the loop's slot")
+        self.assertIsNone(slot.lane_slot(2, slot.Reservation(2, "w-cc-slot-testbox-1", False)),
+                          "a box of two under a reservation keeps its one other slot for every batch")
+
+    def test_orders(self) -> None:
+        order = slot.slot_order
+        self.assertEqual(order(3, 0, True, None, 2, False), [1, 3])
+        self.assertEqual(order(3, 0, True, None, 2, True), [2, 1, 3])
+        # Tokens bind (2 of 4): the lane is slot 3, past them; no GPU batch reaches it.
+        self.assertEqual(order(4, 2, True, None, 3, False), [4, 2, 1])
+        self.assertEqual(order(4, 2, True, None, 3, True), [3, 4, 2, 1])
+        self.assertEqual(order(4, 2, False, None, 3, True), [1, 2])
+        # A lane that is a token (2 of 3) leaves token 1 to ordinary GPU batches.
+        self.assertEqual(order(3, 2, False, None, 2, False), [1])
+        self.assertEqual(order(3, 2, False, None, 2, True), [2, 1])
+        loop = slot.Reservation(4, "w-cc-slot-testbox-1", False)
+        self.assertEqual(order(4, 0, True, loop, 3, False), [1, 2])
+        self.assertEqual(order(4, 0, True, loop, 3, True), [3, 1, 2])
+        self.assertEqual(order(4, 0, True, slot.Reservation(4, "w-cc-slot-testbox-1", True), 3, False), [4])
+
+    def test_long_holders_keep_the_lane_for_a_short_batch_and_an_ordinary_one_is_refused_naming_it(self) -> None:
+        self.hold(1, 3)
+        for cpu in (True, False):
+            with self.subTest(cpu=cpu):
+                rc, out, _ = self.take(3, short=False, cpu=cpu)
+                self.assertEqual(rc, 1, "slot 2 is unheld, and no ordinary batch's")
+                self.assertIn("REFUSED testbox: all 2 run-time correctness slots an ordinary batch may take (1, 3 of 3)"
+                              " busy after 0s; slot 2 of 3 is the short-batch lane, which only a batch declaring --short"
+                              f" (bounded {slot.SHORT_BOUND}s) takes; holders: slot 1:", out)
+        rc, _, err = self.take(3, short=True)
+        self.assertEqual(rc, 0)
+        self.assertIn("EXECUTION SLOT testbox: slot 2 of 3, the short-batch lane, held for: make", err)
+
+    def test_a_short_batch_prefers_the_lane_and_takes_an_ordinary_slot_when_the_lane_is_busy(self) -> None:
+        rc, _, err = self.take(3, short=True, keep=True)
+        self.assertEqual(rc, 0)
+        self.assertIn("slot 2 of 3, the short-batch lane, held for", err)
+        rc, _, err = self.take(3, short=True)
+        self.assertEqual(rc, 0)
+        self.assertIn("slot 1 of 3 held for", err)
+
+    def test_a_short_batch_with_every_slot_busy_says_the_lane_was_busy_too(self) -> None:
+        self.hold(1, 2, 3)
+        rc, out, _ = self.take(3, short=True)
+        self.assertEqual(rc, 1)
+        self.assertIn("all 3 run-time correctness slots busy after 0s, the short-batch lane (slot 2) included; holders:", out)
+
+    def test_a_lane_allotted_to_a_short_waiter_ahead_is_not_promised_to_a_newcomer(self) -> None:
+        self.hold(1, 3)
+        self.waiter(999999, [2, 1, 3], time.monotonic() - 60)
+        rc, out, _ = self.take(3, short=True)
+        self.assertEqual(rc, 1, "the lane is the waiter's ahead")
+        self.assertIn("the short-batch lane (slot 2) included", out)
+        self.assertIn("1 waiting batch(es) ahead of this one in the slot queue", out)
+        self.assertNotIn("would have run", out)
+
+    def test_a_waiting_ordinary_batch_publishes_an_order_without_the_lane(self) -> None:
+        # A real wait's own record (WaitingRecord.queue), read while take_slot waits in a thread.
+        self.hold(1, 3)
+        published: list[Any] = []
+
+        def waiting() -> None:
+            with mock.patch.object(slot, "run_command", mock.Mock(side_effect=cli.Exit(0))), \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()), \
+                    contextlib.suppress(cli.Exit):
+                slot.take_slot("testbox", self.dir, 3, 0, True, 4, None, ["make"], None, lane=2, short=False)
+
+        thread = threading.Thread(target=waiting)
+        thread.start()
+        self.addCleanup(thread.join)
+        record = os.path.join(self.dir, f"waiting.{os.getpid()}")
+        for _ in range(60):
+            data = slotrecord.read_object(record) if os.path.exists(record) else None
+            if data is not None and "order" in data:
+                published.append(data["order"])
+                break
+            time.sleep(0.05)
+        thread.join()
+        self.assertEqual(published, [[1, 3]], "the lane is never in an ordinary waiter's order")
+
+    def test_an_ordinary_waiter_ahead_never_holds_back_the_lane(self) -> None:
+        # Its published order names no lane (as above), so THE QUEUE allots it slot 1, not slot 2.
+        self.hold(3)
+        self.waiter(999999, [1, 3], time.monotonic() - 60)
+        rc, _, err = self.take(3, short=True, keep=True)
+        self.assertEqual(rc, 0)
+        self.assertIn("slot 2 of 3, the short-batch lane, held for", err)
+        rc, _, _ = self.take(3, short=False)
+        self.assertEqual(rc, 1, "the freed ordinary slot 1 is the waiter's ahead")
+
+    def test_a_box_of_one_has_no_lane(self) -> None:
+        for short in (False, True):
+            with self.subTest(short=short):
+                rc, _, err = self.take(1, short=short)
+                self.assertEqual(rc, 0)
+                self.assertIn("slot 1 of 1 held for", err)
+                self.assertNotIn("lane", err)
+        self.hold(1)
+        rc, out, _ = self.take(1, short=True)
+        self.assertIn("all 1 run-time correctness slots busy after 0s; testbox has no short-batch lane (1 slot)", out)
+        rc, out, _ = self.take(1, short=False)
+        self.assertNotIn("lane", out)
+
+    def test_a_box_of_two_under_a_reservation_has_no_lane(self) -> None:
+        loop = slot.Reservation(2, "w-cc-slot-testbox-1", False)
+        rc, _, err = self.take(2, short=False, reservation=loop)
+        self.assertIn("slot 1 of 2 held for", err)
+        self.hold(1)
+        rc, out, _ = self.take(2, short=True, reservation=loop)
+        self.assertEqual(rc, 1)
+        self.assertIn("all 1 run-time correctness slots busy after 0s (slot 2 of 2 is reserved for the integration loop by"
+                      " w-cc-slot-testbox-1); testbox has no short-batch lane (2 slots, one reserved for the integration"
+                      " loop)", out)
+
+    def test_beside_the_loops_reservation_the_lane_is_the_slot_below_it(self) -> None:
+        loop = slot.Reservation(4, "w-cc-slot-testbox-1", False)
+        self.hold(1, 2)
+        rc, out, _ = self.take(4, short=False, reservation=loop)
+        self.assertEqual(rc, 1)
+        self.assertIn("all 2 run-time correctness slots an ordinary batch may take (1, 2 of 4) busy after 0s (slot 4 of 4"
+                      " is reserved for the integration loop by w-cc-slot-testbox-1); slot 3 of 4 is the short-batch lane",
+                      out)
+        rc, _, err = self.take(4, short=True, reservation=loop)
+        self.assertIn("slot 3 of 4, the short-batch lane, held for", err)
+
+    def test_tokens(self) -> None:
+        # rog-nv-linux's shape: 4 slots, 2 GPU tokens; the lane, slot 3, is no token.
+        self.hold(1, 2)
+        rc, out, _ = self.take(4, short=True, cpu=False, tokens=2)
+        self.assertEqual(rc, 1, "a GPU batch never takes the CPU lane")
+        self.assertIn("all 2 GPU tokens (slots 1-2 of 4) busy after 0s; a batch that holds no GPU declares --cpu;"
+                      " the short-batch lane, slot 3 of 4, is no GPU token: a short batch that holds no GPU declares"
+                      " --cpu", out)
+        rc, out, _ = self.take(4, short=False, cpu=False, tokens=2)
+        self.assertNotIn("lane", out, "the lane was never an ordinary GPU batch's slot")
+        rc, _, err = self.take(4, short=True, tokens=2)
+        self.assertIn("slot 3 of 4, the short-batch lane, held for", err)
+
+    def test_a_lane_that_is_a_token_leaves_token_one_to_ordinary_gpu_batches(self) -> None:
+        self.hold(1)
+        rc, out, _ = self.take(3, short=False, cpu=False, tokens=2)
+        self.assertEqual(rc, 1)
+        self.assertIn("all 1 GPU tokens an ordinary batch may take (slots 1 of 3) busy after 0s; a batch that holds no GPU"
+                      " declares --cpu; slot 2 of 3 is the short-batch lane", out)
+        rc, _, err = self.take(3, short=True, cpu=False, tokens=2)
+        self.assertIn("slot 2 of 3, GPU token 2 of 2, the short-batch lane, held for", err)
+
+    def test_the_holder_record_carries_the_class_at_the_take_and_at_its_command_start(self) -> None:
+        # Each acquisition in a directory of its own (a take's lock outlives the stub); the record read
+        # when run_command is called (the take's write) and after on_start (counting's rewrite).
+        for short, busy, index, want in ((True, (), 2, (True, True)), (True, (2,), 1, (True, False)),
+                                         (False, (), 1, (False, False))):
+            with self.subTest(short=short, busy=busy):
+                directory = tempfile.mkdtemp(dir=self.dir)
+                for held in busy:
+                    descriptor = os.open(os.path.join(directory, f"slot.{held}"), os.O_CREAT | os.O_RDWR, 0o644)
+                    self.addCleanup(os.close, descriptor)
+                    fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                path = os.path.join(directory, f"slot.{index}")
+                at_take: list[Holder | None] = []
+
+                def starting(*args: object, **kwargs: object) -> None:
+                    at_take.append(read_holder(path))
+                    started(*args, **kwargs)
+
+                with mock.patch.object(slot, "run_command", side_effect=starting), \
+                        contextlib.redirect_stderr(io.StringIO()), self.assertRaises(Started):
+                    slot.take_slot("testbox", directory, 3, 0, True, 0, None, ["suite"], 1200, lane=2, short=short)
+                first, rewritten = at_take[0], read_holder(path)
+                self.assertEqual((getattr(first, "short", "?"), getattr(first, "lane", "?")), want, "written at the take")
+                self.assertEqual((getattr(rewritten, "short", "?"), getattr(rewritten, "lane", "?")), want,
+                                 "kept by the command-start rewrite")
+                self.assertIsNotNone(getattr(rewritten, "expires", None), "the rewrite ran")
+
+    def test_the_waiting_record_carries_the_declaration(self) -> None:
+        waiting = slot.WaitingRecord(self.dir, ["make"], "window", "cpu", True)
+        self.addCleanup(waiting.done)
+        listed = [line for line in holders.waiters("testbox", self.dir) if line["pid"] == os.getpid()]
+        self.assertEqual([(line["short"], line["phase"]) for line in listed], [(True, "window")])
+        waiting.phase("slot")
+        listed = [line for line in holders.waiters("testbox", self.dir) if line["pid"] == os.getpid()]
+        self.assertEqual([(line["short"], line["phase"]) for line in listed], [(True, "slot")])
+
+    def test_arguments(self) -> None:
+        def refused(args: list[str]) -> str:
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(cli.Exit) as caught:
+                parse_slot(args)
+            self.assertEqual(caught.exception.rc, 2)
+            return caught.exception.message
+
+        self.assertEqual(parse_slot(["--short", "--", "true"]).deadline, slot.SHORT_BOUND)
+        self.assertFalse(parse_slot(["--", "true"]).short)
+        for args in (["--short", "--deadline", "60"], ["--deadline", "60", "--short"]):
+            parsed = parse_slot([*args, "--", "true"])
+            self.assertEqual((parsed.short, parsed.deadline), (True, 60), args)
+        self.assertIn(f"--short bounds a batch at {slot.SHORT_BOUND}s, and --deadline {slot.SHORT_BOUND + 1} exceeds it",
+                      refused(["--deadline", str(slot.SHORT_BOUND + 1), "--short", "--", "true"]))
+        self.assertIn("--probe takes no --short", refused(["--probe", "--short"]))
+        self.assertIn("--short and --reserved are exclusive", refused(["--short", "--reserved", "w-1", "--", "true"]))
+        self.assertIn("--holders takes no other word", refused(["--short", "--holders"]))
+
+    def test_bg_carries_the_declaration(self) -> None:
+        cfg = load_config("/x/issue-wave/scripts/fleet-worker.sh",
+                          {"FLEET_LOCAL_BOX": "testbox", "FLEET_BOXES": "testbox", "FLEET_BOX_CORRECTNESS_SLOTS": "testbox=3",
+                           "FLEET_SLOT_STATE": self.dir}, host="testbox")
+        with mock.patch.object(os, "execv", side_effect=OSError(2, "stop")) as execv, \
+                contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(slot.cmd_slot(cfg, ["--bg", "/p", "--short", "--cpu", "--", "make"]), 126)
+        argv = execv.call_args.args[1]
+        self.assertEqual(argv[argv.index("--deadline") + 1], str(slot.SHORT_BOUND))
+        self.assertIn("--short", argv[: argv.index("make")])
+
+    def test_cmd_slot_passes_the_lane_and_the_class(self) -> None:
+        cfg = load_config("/x/issue-wave/scripts/fleet-worker.sh",
+                          {"FLEET_LOCAL_BOX": "testbox", "FLEET_BOXES": "testbox", "FLEET_BOX_CORRECTNESS_SLOTS": "testbox=3",
+                           "FLEET_SLOT_STATE": self.dir}, host="testbox")
+        for records, lane in (([], 2), ([reservation_record()], 2)):
+            take = mock.Mock(side_effect=cli.Exit(0))
+            with mock.patch.object(slot, "read_registry", return_value=records), mock.patch.object(slot, "registry_source"), \
+                    mock.patch.object(slot, "take_slot", take), contextlib.redirect_stderr(io.StringIO()), \
+                    self.assertRaises(cli.Exit):
+                slot.cmd_slot(cfg, ["--short", "--cpu", "--", "make"])
+            self.assertEqual((take.call_args.kwargs["lane"], take.call_args.kwargs["short"]), (lane, True))
+            self.assertEqual(take.call_args.args[8], slot.SHORT_BOUND, "the deadline the declaration set")
+
+    def test_an_overrun_of_the_short_bound_is_ended_and_says_so(self) -> None:
+        # The bound patched to 1 s in a child, the command a 30 s sleep: THE GROUP ends it, exit 124.
+        code = (
+            "import sys\nfrom unittest import mock\nfrom ludics import cli\nfrom ludics.fleetworker import slot\n"
+            "from ludics.fleetworker.config import load_config\nslot.SHORT_BOUND = 1\n"
+            "cfg = load_config('/x/issue-wave/scripts/fleet-worker.sh', {'FLEET_LOCAL_BOX': 'testbox',"
+            " 'FLEET_BOXES': 'testbox', 'FLEET_BOX_CORRECTNESS_SLOTS': 'testbox=3', 'FLEET_SLOT_STATE': sys.argv[1]},"
+            " host='testbox')\n"
+            "with mock.patch.object(slot, 'read_registry', return_value=[]), mock.patch.object(slot, 'registry_source'),"
+            " mock.patch.object(slot, 'inhibitor_path', return_value=None):\n"
+            "    try:\n        rc = slot.cmd_slot(cfg, ['--short', '--', 'sleep', '30'])\n"
+            "    except cli.Exit as exc:\n        rc = exc.rc\nsys.exit(rc)\n")
+        started = time.monotonic()
+        env = {k: v for k, v in os.environ.items() if k not in ("FLEET_SLOT_HELD", "FLEET_MEASUREMENT_HELD")}
+        done = subprocess.run([os.path.join(CHECKOUT, "scripts", "py"), "-c", code, self.dir], capture_output=True,
+                              text=True, timeout=60, env=env)
+        self.assertEqual(done.returncode, 124, done.stderr)
+        self.assertLess(time.monotonic() - started, 25)
+        self.assertIn("slot 2 of 3, the short-batch lane, held for: sleep 30", done.stderr)
+        self.assertIn("--deadline 1s reached", done.stderr)
+        self.assertIn("the batch declared --short, which bounds a batch at 1s (its --deadline 1s); a batch that needs"
+                      " longer runs without --short", done.stderr)
+        descriptor = os.open(os.path.join(self.dir, "testbox", "slot.2"), os.O_RDWR)
+        self.addCleanup(os.close, descriptor)
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)  # the lane is free again
 
 
 if __name__ == "__main__":

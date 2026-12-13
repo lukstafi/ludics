@@ -16,6 +16,9 @@ fit?" judgment to make:
 
 `--cpu` goes before the `--` for a batch that holds no GPU; drop it for one that does.
 `--wait @@SLOT_WAIT@@`: several workers share the box's slots, so wait for one instead of failing.
+A batch that finishes in minutes (a type check, one alias, a formatter) adds `--short` before
+the `--`: the box's short-batch lane, which no full-suite leg takes, may then take it, and the
+batch is ended at @@SHORT_BOUND@@ s.
 A batch still queued has `waiting up to` and no `held for:` in its log. Then, from the worktree,
 `~/.claude/skills/issue-wave/scripts/fleet-worker.sh execution slot --idle-leg "@@SCR@@/runs"`
 names your standing leg on another box when no run of yours appears to hold it: advice, not a check
