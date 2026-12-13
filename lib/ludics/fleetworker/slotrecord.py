@@ -19,8 +19,11 @@ from typing import Any, cast
 # ``command`` (a non-empty list of strings), ``started`` (a finite number, the epoch second the
 # slot was taken), ``deadline`` (null, or the positive whole ``--deadline`` seconds) and
 # ``expires`` (absent or null until the command starts, then a finite ``time.monotonic()`` reading
-# at which that deadline ends it). Any other key is not read. A file that is empty, longer, not
-# that shape, or not readable is no record ("left no record"), never a partial one.
+# at which that deadline ends it), and a sixth, ``own_checkout`` (ludics#1745: absent or null, or the
+# checkout the batch's ``--own-checkout`` named, resolved on the box when the slot was taken (its
+# realpath: the spelling a launch records as the worker's worktree, ``pwd -P``) -- a non-empty
+# string starting with ``/``; a record written before #1745 has none). Any other key is not read. A file that is
+# empty, longer, not that shape, or not readable is no record ("left no record"), never a partial one.
 
 HOLDER_READ = 65536
 PID_MAX = 2**31 - 1  # the range of every pid_t this package runs on
@@ -33,16 +36,18 @@ class Holder:
     started: float
     deadline: int | None
     expires: float | None = None
+    own_checkout: str | None = None  # --own-checkout's checkout (ludics#1745), None for none
 
 
 def record_holder(descriptor: int, command: Sequence[str], deadline: int | None,
-                  expires: float | None = None, started: float | None = None) -> float:
+                  expires: float | None = None, started: float | None = None,
+                  own_checkout: str | None = None) -> float:
     """Write this process's holder record into the slot file it has locked; the ``started`` it
-    wrote, which a rewrite at the command's start passes back. Fail-open: a record that cannot be
-    written leaves the drain saying the holder left none."""
+    wrote, which a rewrite at the command's start passes back (with the same ``own_checkout``).
+    Fail-open: a record that cannot be written leaves the drain saying the holder left none."""
     when = time.time() if started is None else started
     record = {"pid": os.getpid(), "command": list(command), "started": when, "deadline": deadline,
-              "expires": expires}
+              "expires": expires, "own_checkout": own_checkout or None}
     data = (json.dumps(record) + "\n").encode("utf-8", "backslashreplace")
     try:
         os.ftruncate(descriptor, 0)
@@ -100,11 +105,15 @@ def read_holder(path: str) -> Holder | None:
     started: Any = record.get("started")
     deadline: Any = record.get("deadline")
     expires: Any = record.get("expires")
+    own: Any = record.get("own_checkout")
     if not _whole(pid, PID_MAX) or command is None:
         return None
     if not _finite(started) or (deadline is not None and not _whole(deadline)):
         return None
     if expires is not None and not _finite(expires):
         return None
+    if own is not None and not (isinstance(own, str) and own.startswith("/")):
+        return None
     return Holder(int(pid), command, float(started),
-                  None if deadline is None else int(deadline), None if expires is None else float(expires))
+                  None if deadline is None else int(deadline), None if expires is None else float(expires),
+                  own)

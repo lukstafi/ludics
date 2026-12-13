@@ -823,11 +823,24 @@ def cmd_attach(cfg: Config, args: list[str]) -> int:
         time.sleep(ATTACH_RETRY)
 
 
+# ludics#1745. Their far sides run in this order: the slots, then the tree, so a tree read with the
+# slots is the later reading (wave drive's deciding read judges a busy child in it).
+STATUS_FLAGS = {"--slots": farside.STATUS_SLOTS, "--tree": farside.STATUS_TREE}
+
+
 def cmd_status(cfg: Config, args: list[str]) -> int:
+    """``status <box> <name> [--tree] [--slots]``: the worker's one status line, last; ``--tree`` adds
+    its process tree's lines and ``--slots`` the box's slot holders' lines before it (farside.py's
+    STATUS_TREE and STATUS_SLOTS: wave drive's A STALL reads them)."""
     box, name = _box_and_name(args, "status")
     if not valid_name(name):
         die("status: name must be [A-Za-z0-9._-]+")
-    done = run_on(cfg, box, prelude(cfg, box) + farside.STATUS, [name])
+    flags = args[2:]
+    for flag in flags:
+        if flag not in STATUS_FLAGS or flags.count(flag) > 1:
+            die(f"status: takes --tree and --slots, each at most once, after <box> <name>; not {flag!r}")
+    extra = "".join(STATUS_FLAGS[flag] for flag in STATUS_FLAGS if flag in flags)
+    done = run_on(cfg, box, prelude(cfg, box) + extra + farside.STATUS, [name])
     if done.unreachable:
         return _unreachable(f"STATUS UNREACHABLE {box}/{name}")
     return done.rc

@@ -110,6 +110,8 @@ prreview/workflow_yaml.py  the narrow workflow-YAML readers and the glob transla
 ```
 fleetworker/slotrecord.py  THE HOLDER RECORD: Holder, record_holder, read_holder and its boundary
                            (slot.py's drain names a holder from it; holders.py's listing confirms it)
+fleetworker/stalltree.py   A STALL's tree and slot readings (`status --tree`, `--slots`; ludics#1745):
+                           the busy step, the own hold, the slot subtrees (wavedrive.py reads them)
 fleetworker/holdrecord.py  THE RUN RECORD: `execution hold --record <dir>`'s RunRecord, the files
                            `conclude --from-run` reads (execution.py's FROM_RUN), and its boundary
 ```
@@ -389,6 +391,10 @@ fleetworker/farside.py:STATUS
     issue-wave/scripts/test-fleet-worker.sh "launch /" "failure verdicts" unstick "codex workers" "gemini workers" usage
     lib/ludics/tests/test_bash_fragments.py
 
+fleetworker/farside.py:STATUS_TREE fleetworker/farside.py:STATUS_SLOTS
+    issue-wave/scripts/test-fleet-worker.sh "failure verdicts" "execution slot"
+    lib/ludics/tests/test_fleetworker_stalltree.py
+
 fleetworker/farside.py:LOG fleetworker/farside.py:LOG_LAST_RESULT
     issue-wave/scripts/test-fleet-worker.sh "launch /" "codex workers" "gemini workers" "log --last-result"
     lib/ludics/tests/test_bash_fragments.py
@@ -482,8 +488,9 @@ fleetworker/workers.py:cmd_attach
 fleetworker/workers.py:cmd_close
     issue-wave/scripts/test-fleet-worker.sh "base gate" "launch /" "failure verdicts" unstick "codex workers" halt "wave kit" usage
 
-fleetworker/workers.py:cmd_status
-    issue-wave/scripts/test-fleet-worker.sh "launch /" "failure verdicts" unstick "codex workers" usage "wave kit"
+fleetworker/workers.py:cmd_status fleetworker/workers.py:STATUS_FLAGS
+    issue-wave/scripts/test-fleet-worker.sh "launch /" "failure verdicts" unstick "codex workers" usage "wave kit" "execution slot"
+    lib/ludics/tests/test_fleetworker_stalltree.py
 
 fleetworker/workers.py:cmd_log
     issue-wave/scripts/test-fleet-worker.sh "launch /" "codex workers" "log --last-result" "wave kit"
@@ -526,6 +533,11 @@ fleetworker/status.py
 fleetworker/closeout.py
     issue-wave/scripts/test-fleet-worker.sh "execution conclude --standing-handback" board
     lib/ludics/tests/test_fleetworker_closeout.py
+
+fleetworker/stalltree.py
+    issue-wave/scripts/test-fleet-worker.sh "failure verdicts" "execution slot"
+    lib/ludics/tests/test_fleetworker_stalltree.py
+    lib/ludics/tests/test_fleetworker_wave.py
 
 fleetworker/slot.py fleetworker/holders.py fleetworker/group.py fleetworker/slotrecord.py
 fleetworker/graces.py fleetworker/leg.py fleetworker/idleleg.py

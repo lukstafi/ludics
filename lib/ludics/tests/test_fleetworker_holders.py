@@ -236,10 +236,11 @@ class Confirmation(SlotDir):
     """THE CONFIRMATION (ludics-lite#712): a held slot's record is confirmed, unconfirmed or unknown,
     from the lock table, /proc/<pid>/fd or lsof -- never from ps."""
 
-    def record(self, name: str, pid: int, deadline: int | None = 600, expires: float | None = None) -> None:
+    def record(self, name: str, pid: int, deadline: int | None = 600, expires: float | None = None,
+               own_checkout: str | None = None) -> None:
         with open(os.path.join(self.dir, name), "w") as stream:
             stream.write(json.dumps({"pid": pid, "command": ["make", "a b"], "started": 1_800_000_000,
-                                     "deadline": deadline, "expires": expires}))
+                                     "deadline": deadline, "expires": expires, "own_checkout": own_checkout}))
 
     def fake_proc(self, openers: dict[int, str]) -> str:
         """A /proc with ``self/fd`` (so the proc-fd reader is chosen), each pid's fd 3 linked to its path."""
@@ -268,6 +269,22 @@ class Confirmation(SlotDir):
         self.assertEqual((record["verdict"], record["by"], record["pid"], record["pids"]), ("confirmed", "proc-locks", 4242, [4242]))
         self.assertEqual((record["command"], record["deadline"], record["left"], record["taken"]),
                          ("make 'a b'", 600, 600, "2027-01-15T08:00:00+00:00"))
+
+    def test_own_checkout_is_shown_only_for_a_confirmed_record(self) -> None:
+        """ludics#1745: the stable ``own_checkout`` field A STALL and ludics#1756 read."""
+        self.hold("slot.1")
+        self.record("slot.1", 4242, None, own_checkout="/w/t42")
+        locks = self.write_table([self.table_line("slot.1", 4242)])
+        record = self.one(FakePs({4242: ("alice", "python3 fleet-worker")}), locks=locks)
+        self.assertEqual((record["verdict"], record["own_checkout"]), ("confirmed", "/w/t42"))
+        # The negative control: the same record under another pid's lock is not its holder's.
+        locks = self.write_table([self.table_line("slot.1", 4343)])
+        record = self.one(FakePs({4343: ("bob", "python3 fleet-worker")}), locks=locks)
+        self.assertEqual((record["verdict"], record["own_checkout"]), ("unconfirmed", None))
+        self.record("slot.1", 4242, None)  # a batch that named no checkout
+        locks = self.write_table([self.table_line("slot.1", 4242)])
+        record = self.one(FakePs({4242: ("alice", "python3 fleet-worker")}), locks=locks)
+        self.assertEqual((record["verdict"], record["own_checkout"]), ("confirmed", None))
 
     def test_a_record_of_another_pid_than_the_lock_table_s_is_unconfirmed_and_shows_nothing_of_itself(self) -> None:
         self.hold("slot.1")

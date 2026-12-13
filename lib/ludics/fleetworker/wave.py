@@ -126,6 +126,11 @@ missing, or a value of the wrong shape is a usage refusal (exit 2) before anythi
                     worktree must stand still before ``wave drive`` says it stalled
                     (wavedrive.py, A STALL), at least 900 (``CLI_STALL_MIN``: past the longest
                     foreground wait a worker blocks in); no per-task override, where a stall hides
+                    behind it
+  cli_cpu_stall_seconds  the shorter bound for a RUNNING CLI worker one of     default: 900
+                    whose children has been CPU-bound outside any slot all along
+                    (wavedrive.py, A STALL; ludics#1745), at least 900; one at or past
+                    ``cli_stall_seconds`` never comes first
 
 ``wave heartbeat`` is one tick, re-armed by the coordinator (issue-wave SKILL.md, the heartbeat):
 it sleeps, then prints, in order and nothing piped, ``prs <repository> --wave <wave>`` whole and
@@ -354,7 +359,7 @@ BUILTIN = frozenset({"WAVE", "T", "N", "ISSUE", "SOURCE", "REPO", "ISSUE_REPO", 
                      "SLOT_WAIT", "LEGLINES", "LEG", "LEG_ID", "LEG_WT", "LEG_CHECKOUT"})
 TOP_REQUIRED = ("wave", "repository", "checkout", "worker_prefix", "agent_host", "transport", "kind", "standing_purpose")
 TOP_OPTIONAL = ("issue_repository", "vars", "legs", "loops", "project_part", "review", "planning", "profiles", "hosts", "split",
-                "cli_stall_seconds", "places")
+                "cli_stall_seconds", "cli_cpu_stall_seconds", "places")
 # The default ``cli_stall_seconds``: wavedrive.py's A STALL bound, an hour (ludics#1668). It covers a
 # 30-minute slot queue (``execution slot --wait 1800``, execution.BATCH_SLOT_WAIT) plus an ordinary batch of about 20 minutes, so
 # such a batch draws no line. A window wait before the queue (``--wait-window``), or an approved
@@ -363,6 +368,10 @@ CLI_STALL = 3600
 # Its floor: past the longest foreground wait a worker's brief makes it block in (Claude's Bash cap,
 # 600 s; a ``bg-run.sh wait`` of up to 540 s), each ending in a stream event.
 CLI_STALL_MIN = 900
+# ``cli_cpu_stall_seconds``: A STALL's shorter bound for a worker one of whose children has been
+# CPU-bound outside any slot all along (ludics#1745), about the 15 minutes #1668 asked for; its floor
+# is the stall's own.
+CLI_CPU_STALL = 900
 ISSUE_NUMBER_SPLIT = "issue-number"
 SPLIT_REQUIRED = ("by", "odd", "even")
 PARITIES = ("odd", "even")
@@ -517,6 +526,7 @@ class Wave:
     split: str = ""  # "" or ISSUE_NUMBER_SPLIT
     split_arms: dict[str, str] = field(default_factory=lambda: {})  # parity -> profile name; {} for the text form
     cli_stall: int = CLI_STALL  # ``cli_stall_seconds`` (wavedrive.py, A STALL)
+    cli_cpu_stall: int = CLI_CPU_STALL  # ``cli_cpu_stall_seconds`` (wavedrive.py, A STALL)
     places: dict[str, Place] = field(default_factory=lambda: {})  # THE PLACEMENT's eligible boxes (placement.py)
 
     def has_review(self) -> bool:
@@ -902,15 +912,17 @@ def parse_wave(path: str, data: Any) -> Wave:
         split=split,
         split_arms=split_arms,
         cli_stall=stall_seconds(top),
+        cli_cpu_stall=stall_seconds(top, "cli_cpu_stall_seconds", CLI_CPU_STALL),
         places=places,
     )
 
 
-def stall_seconds(top: dict[str, Any]) -> int:
-    """``cli_stall_seconds``: whole seconds, at least ``CLI_STALL_MIN``, ``CLI_STALL`` when absent."""
-    value: Any = top.get("cli_stall_seconds", CLI_STALL)
+def stall_seconds(top: dict[str, Any], key: str = "cli_stall_seconds", default: int = CLI_STALL) -> int:
+    """``cli_stall_seconds`` (or ``cli_cpu_stall_seconds``): whole seconds, at least ``CLI_STALL_MIN``,
+    the default when absent."""
+    value: Any = top.get(key, default)
     if not (isinstance(value, int) and not isinstance(value, bool) and value >= CLI_STALL_MIN):
-        raise ValueError(f"the wave file.cli_stall_seconds must be a whole number of seconds, at least {CLI_STALL_MIN}"
+        raise ValueError(f"the wave file.{key} must be a whole number of seconds, at least {CLI_STALL_MIN}"
                          " (past the longest foreground wait a worker blocks in)")
     return value
 

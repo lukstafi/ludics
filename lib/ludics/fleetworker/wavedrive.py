@@ -350,15 +350,54 @@ after an explained wait, so a registry wait is read each poll while it lasts. A 
 reservation, which a worker holds its whole life, explains nothing. The first read after an
 explained wait that finds none starts the interval afresh, a driver restarted across the wait
 included. A registry that does not answer suppresses nothing: the line says the window and deadline
-exemptions went unchecked. Not read: the transcript, CPU use, the box's slots, a leg's far side,
-run directories. The dirty count counts paths, not bytes: a call rewriting one already-dirty file
-reads as still. THE BOUNDARY, failing toward the line: a worker quiet past the bound inside one
-long call -- a slot wait, a batch, a leg on another box with or without ``--deadline`` -- is told.
-That costs one attention line. The default (an hour: wave.py's ``CLI_STALL``) covers a 30-minute
-slot queue (``execution slot --wait 1800``) plus an ordinary batch of about 20 minutes; a window
-wait before the queue, or an approved longer run, can cross it and then draws that one line (the
-wave's recorded decision), where an exemption that outlived its bound, or credited the worker with
-another's slot, would hide the stall this exists for.
+exemptions went unchecked. A batch waiting for a slot explains nothing either. Not read: the
+transcript, a leg's far side, run directories. The dirty count counts paths, not bytes: a call
+rewriting one already-dirty file reads as still.
+
+THE OWN HOLD (ludics#1745). A worker due at the bound, with no registry wait, has its box's slots
+read (``status --slots``: ``execution slot --holders`` there, stalltree.py's THE SLOTS). A held slot
+whose record THE CONFIRMATION (holders.py) gives ``confirmed`` and whose ``own_checkout`` -- the
+``--own-checkout`` its taker wrote, resolved as a launch resolves the row's ``worktree`` -- is that
+``worktree`` (``same_checkout``) explains the quiet
+while its ``--deadline`` has time left, or, with none, while it has held the slot less than
+``cli_stall_seconds``. It is read again each poll while it explains, and it never restarts the
+interval or marks it told: once it lapses, the next poll tells. Attribution is that written record
+alone -- no open file, lock table or inode is matched against the worker (#1713's three rounds).
+Nothing else is a hold of the worker's: another checkout's, an unconfirmed or unknown record, a
+record with no ``own_checkout`` (a fleet-worker older than #1745, a batch with no flag), slots that
+did not read (said in the line).
+
+THE DECIDING READ: the slots are read as ``status --slots --tree``, which prints, after the
+listing, the worker's tree and status again, and that newer reading decides. A worker it shows
+returned or gone drops its clock; a MARK that moved since the poll's read starts the clock again
+from it (a scratch file made between the two reads, removed by the next poll, is two moves, never
+a told stall); a reading that does not show it running, or whose MARK does not read (``dirty=?``,
+``head=?``, ``results=?``, as the poll's own read is judged), tells nothing this poll; and its quiet, the
+smaller of the two (a stream write that left the event count as it was), must still reach the
+bound. A busy child is judged in that later tree: one that ended in between, with the slot that
+held it, is not credited outside any slot. A later tree that did not read falls back to the
+poll's, toward the line.
+
+THE CPU-BOUND CHILD (ludics#1745). Every read is ``status --tree``: the worker's tree, its CLI
+processes (``live_pat``) and their strict descendants, with each one's cumulative CPU time
+(stalltree.py's THE TREE), sampled into ``logs/drive.busy`` (THE BUSY STEP: a process busy at
+``BUSY_SHARE`` of a CPU over each interval between two of this driver's reads keeps a streak). A
+worker whose mark and far-side quiet have stood for ``cli_cpu_stall_seconds`` (the wave file; at
+least 900, default 900) with a child whose streak is that long is due then, not at the hour: the
+registry is read as above, then the slots, and a child with a confirmed holder's pid in its
+ancestor chain (any checkout) runs in a slot and is not counted. A child left is told in the same
+line, the same STALL ONCE identity, the clock marked told: the hour adds no second line. Unread
+slots rule no child out (said). A process that left the tree (setsid, nohup, a detached bg-run), one
+living within a poll, a busy child while the stream moves, and any other box are not read: a
+runaway there waits for the hour, or for no line. Telling is all it does; nothing is killed.
+
+THE BOUNDARY, failing toward the line: a worker quiet past the bound inside one long call -- a slot
+wait, a batch not its checkout's confirmed hold, a hold past its deadline or its bound, a leg on
+another box with or without ``--deadline`` -- is told. That costs one attention line. The default
+(an hour: wave.py's ``CLI_STALL``) covers a 30-minute slot queue (``execution slot --wait 1800``)
+plus an ordinary batch of about 20 minutes; a window wait before the queue is the registry's, and an
+approved longer run passes the hour inside its own hold. An exemption that outlived its bound, or
+credited the worker with another's slot, would hide the stall this exists for.
 
 THE QUEUE, ``<wave dir>/queue.json``, is the launches the coordinator decided and left to the driver:
 
@@ -564,6 +603,7 @@ from ludics.fleetworker.transport import Done, substitution
 from ludics.fleetworker.execution import field, listing, records_of
 # THE HANDOFF GRAMMAR, the one farside.LOG_LAST_RESULT's gemini prefix guard is generated from (#1760).
 from ludics.fleetworker.handoff import FENCE_TAIL, MARKER_FENCE, MARKER_QUOTE, MARKER_TOKENS, handoff_token
+from ludics.fleetworker.stalltree import Hold, Tree, busy_for, busy_step, in_slot, load_busy, own_hold, parse_slots, parse_tree, save_busy
 from ludics.fleetworker.wave import (USAGE, WORD, Wave, acquire_startup_lock, clock_step, load_quiet, load_wave, parse_wave, save_quiet,
                                      shim, utc_now)
 from ludics.fleetworker.wavebrief import write_atomically
@@ -974,6 +1014,31 @@ def workers_of(doc: dict[str, Any]) -> list[Worker]:
     return out
 
 
+def status_of(worker: Worker, out: str) -> tuple[str, str, int | None, re.Match[str] | None]:
+    """``status``'s output read: the state, the session, the turn (None: a status line whose counter
+    this driver cannot read) and the line's match. The status line is the output's last line
+    (``--tree`` and ``--slots`` print theirs before it)."""
+    line = substitution(out).splitlines()[-1] if out.strip() else ""
+    read = STATUS.match(line)
+    state = read.group(1) if read else (line.split() or [""])[0]
+    if read is None:
+        # A line STATUS does not read names no turn; only a gone worker's own line (UNKNOWN: never
+        # launched here) is read at turn 0, of no session, for either kind.
+        return state, "", 0 if worker.count == "resumes" or state in GONE else None, None
+    counter = read.group(4) if worker.count == "results" else (read.group(3) or "0")
+    return state, read.group(2), int(counter) if counter is not None and counter.isdigit() else None, read
+
+
+def stall_mark(session: str, turn: int, line: str) -> dict[str, Any] | None:
+    """A STALL's MARK (the header) of a status line, or None for a line whose stream or worktree does
+    not read."""
+    stream, tree = STREAM.search(line), WORKTREE.search(line)
+    if stream is None or tree is None:
+        return None
+    return {"session": session, "count": turn, "events": int(stream.group(1)),
+            "head": tree.group(1), "dirty": int(tree.group(2)), "branch": tree.group(3)}
+
+
 def stall_key(worker: Worker) -> str:
     """A STALL's clock key: the task and its worker (the session is in the mark)."""
     return f"{worker.task} {worker.name}"
@@ -1035,6 +1100,9 @@ class Driver:
         self.deliver_refusals: dict[str, tuple[int, int, str]] = {}  # corrupt deliveries/*.json told once per signature
         self.stall_path = self.path("logs", "drive.stall")
         self.stalls: dict[str, dict[str, Any]] = {}  # A STALL's clocks, loaded each round
+        self.busy_path = self.path("logs", "drive.busy")
+        self.busy: dict[str, dict[str, Any]] = {}  # A STALL's CPU samples (stalltree.py), loaded each round
+        self.tree: Tree | None = None  # the last ``status --tree`` reading's tree (None: unread)
         self.listed: tuple[list[dict[str, Any]] | None] | None = None  # A STALL's registry read, once a round
         self.relay_guard: list[str] = []  # the --expect-* guards of the worker reading this tick (PAIRED PLANNING)
 
@@ -1118,29 +1186,26 @@ class Driver:
 
     # --- one worker, one tick ---------------------------------------------------------------------
 
-    def reading(self, worker: Worker) -> tuple[str, str, int | None, re.Match[str] | None] | None:
+    def reading(self, worker: Worker, tree: bool = False) -> tuple[str, str, int | None, re.Match[str] | None] | None:
         """One ``status`` read: the state, the session, the turn (None: a status line whose counter this
-        driver cannot read) and the line's match; None when the box did not answer."""
-        done = self.call("status", worker.box, worker.name)
+        driver cannot read) and the line's match; None when the box did not answer. ``tree``: read with
+        ``--tree``, its tree kept in ``self.tree`` for A STALL."""
+        done = self.call("status", worker.box, worker.name, *(["--tree"] if tree else []))
+        self.tree = None
         if done.rc == 4:
             return None
-        line = substitution(done.out).splitlines()[-1] if done.out.strip() else ""
-        read = STATUS.match(line)
-        state = read.group(1) if read else (done.out.split() or [""])[0]
-        if read is None:
-            # A line STATUS does not read names no turn; only a gone worker's own line (UNKNOWN: never
-            # launched here) is read at turn 0, of no session, for either kind.
-            return state, "", 0 if worker.count == "resumes" or state in GONE else None, None
-        counter = read.group(4) if worker.count == "results" else (read.group(3) or "0")
-        return state, read.group(2), int(counter) if counter is not None and counter.isdigit() else None, read
+        if tree:
+            self.tree = parse_tree(done.out)
+        return status_of(worker, done.out)
 
     def tick(self, worker: Worker) -> None:
-        got = self.reading(worker)
+        got = self.reading(worker, tree=True)
         if got is None:
             return  # the box did not answer: next tick
         state, session, turn, read = got
         if RETURNED.fullmatch(state) or state in GONE:
             self.stalls.pop(stall_key(worker), None)  # A STALL: a turn that ended or is gone starts no stall
+            self.busy.pop(stall_key(worker), None)
         elif turn is not None and read is not None:
             self.stall(worker, session, turn, read.string.rstrip("\n"))
         if state == WORKING or turn is None:
@@ -1250,12 +1315,12 @@ class Driver:
     def stall(self, worker: Worker, session: str, turn: int, line: str) -> None:
         """A RUNNING worker's status line read for A STALL: its clock moved, and the coordinator told
         once when the stream and the worktree stood still past the bound with no wait explaining it."""
-        stream, tree = STREAM.search(line), WORKTREE.search(line)
-        if stream is None or tree is None:
-            return  # not judged: an unreadable quiet time or worktree, and the clock kept
         key, at, bound = stall_key(worker), now(), self.wave.cli_stall
-        mark: dict[str, Any] = {"session": session, "count": turn, "events": int(stream.group(1)),
-                                "head": tree.group(1), "dirty": int(tree.group(2)), "branch": tree.group(3)}
+        if (sample := busy_step(self.busy.get(key), self.tree, at)) is not None:
+            self.busy[key] = sample  # THE BUSY STEP, on every RUNNING read whatever its other fields
+        stream, tree, mark = STREAM.search(line), WORKTREE.search(line), stall_mark(session, turn, line)
+        if stream is None or tree is None or mark is None:
+            return  # not judged: an unreadable quiet time or worktree, and the clock kept
         prev = self.stalls.get(key)
 
         def step(flight: bool) -> dict[str, Any]:
@@ -1281,12 +1346,56 @@ class Driver:
             return
         entry = step(False)
         quiet, since = int(stream.group(2)), float(entry["since"])
-        if entry["woke"] or quiet < bound or at - since < bound:
+        if entry["woke"]:
+            return
+        # THE CPU-BOUND CHILD (the header): a child busy all along brings the bound in.
+        cpu = self.wave.cli_cpu_stall
+        busy = busy_for(self.busy.get(key), self.tree, cpu) if quiet >= cpu and at - since >= cpu else []
+        due = quiet >= bound and at - since >= bound
+        if not busy and not due:
             return
         owned = self.owned_records(worker)
         if waits(owned):
             step(True)
             return
+        holds, again, later = self.slots(worker)
+        if again is not None:
+            # THE DECIDING READ (the header): the status printed after the slots is the newer reading.
+            state2, session2, turn2, read2 = again
+            if RETURNED.fullmatch(state2) or state2 in GONE:
+                self.stalls.pop(key, None)  # it returned or went meanwhile: no stall, as tick drops it
+                self.busy.pop(key, None)
+                return
+            mark2 = stall_mark(session2, turn2, read2.string) if turn2 is not None and read2 is not None else None
+            if mark2 is not None and mark2 != mark:
+                self.stalls[key] = clock_step(entry, mark2, False, now())  # its movement starts the clock again
+                return
+            stream2 = STREAM.search(read2.string) if read2 is not None else None
+            if state2 != WORKING or mark2 is None or stream2 is None:
+                return  # a reading that does not show it running with a readable MARK: the next poll judges
+            quiet = min(quiet, int(stream2.group(2)))  # a stream write that left the count as it was
+        # A busy child is judged in the tree read AFTER the slots (``later``): one that ended, or whose
+        # slot was released with it, in between is not credited outside any slot.
+        judged = later if later is not None else self.tree
+        alive = {p.key: p for p in judged.procs} if judged is not None else {}
+        outside = [b for b in busy if quiet >= cpu and judged is not None and b.proc.key in alive
+                   and (holds is None or not in_slot(alive[b.proc.key], judged, holds))]
+        if due and quiet < bound and not outside:
+            return  # the newer reading's quiet is under the bound
+        if outside:
+            child = max(outside, key=lambda b: b.through - b.since)
+            said = (f"pid {child.proc.pid} ({shlex.quote(child.proc.args[:120])}) has used {child.share:.0%} of a CPU"
+                    f" for {int(child.through - child.since) // 60}m outside any slot ("
+                    + ("no confirmed slot holder is its ancestor" if holds is not None
+                       else "the box's slots did not read, so none was ruled out") + ")")
+        elif not due:
+            return  # every busy child runs in a slot: the hour is still the bound
+        else:
+            # THE OWN HOLD (the header): explained now, so read again next poll, the clock running on.
+            hold, said = (own_hold(holds, self.worker_checkout(worker), bound) if holds is not None
+                          else (None, "the box's slots did not read, so a slot batch of its checkout is unchecked"))
+            if hold is not None:
+                return
         identity = f"{key} since={since!r} {json.dumps(mark, sort_keys=True)}"  # this interval's, not the mark's alone
         if not self.told_stall(worker, identity):
             # STALL ONCE: the record carries the stall's identity, so a driver stopped between this
@@ -1296,12 +1405,30 @@ class Driver:
             self.tell(replace(worker, session=session), turn,
                       f"RUNNING and stalled on {worker.box}: stream quiet {quiet // 60}m (last={stream.group(3)}), head"
                       f" {tree.group(1)} with {tree.group(2)} dirty path(s) and its events unchanged across this driver's"
-                      f" reads for {int(at - since) // 60}m; {registry_said}: read `fleet-worker.sh status"
-                      f" {shlex.quote(worker.box)} {shlex.quote(worker.name)}` and its process tree; a long batch or"
-                      " slot wait in one call is told too (said once per stall)",
+                      f" reads for {int(at - since) // 60}m; {said}; {registry_said}: read `fleet-worker.sh status"
+                      f" {shlex.quote(worker.box)} {shlex.quote(worker.name)} --tree --slots`; a batch its checkout's"
+                      f" confirmed slot holds is held off to its --deadline, else for {bound // 60}m of its hold"
+                      " (said once per stall)",
                       stall=identity)
         entry["woke"] = True
         save_quiet(self.stall_path, self.stalls)
+
+    def slots(self, worker: Worker) -> tuple[list[Hold] | None, tuple[str, str, int | None, re.Match[str] | None] | None,
+                                              Tree | None]:
+        """A STALL's deciding read (``status --slots --tree``): the box's confirmed holds (None unread:
+        the box did not answer, or its listing did not run), then the status and the tree read AFTER
+        them (each None when it did not read), so a worker that moved, returned or lost its busy
+        child meanwhile is not told on the earlier read."""
+        done = self.call("status", worker.box, worker.name, "--slots", "--tree")
+        if done.rc == 4:
+            return None, None, None
+        return parse_slots(done.out), status_of(worker, done.out), parse_tree(done.out)
+
+    @staticmethod
+    def worker_checkout(worker: Worker) -> str:
+        """THE OWN HOLD's checkout: the board row's ``worktree``, which a launch records resolved, as
+        the slot resolves a batch's ``--own-checkout`` into its record."""
+        return worker.fields.get("worktree", "")
 
     def told_stall(self, worker: Worker, identity: str) -> bool:
         """Whether ``logs/attention.jsonl`` already holds this stall's line (STALL ONCE)."""
@@ -2372,6 +2499,8 @@ class Driver:
             return 1
         self.load()
         self.stalls, self.listed = load_quiet(self.stall_path), None
+        self.busy = load_busy(self.busy_path)
+        busy_before = dict(self.busy)
         workers = workers_of(doc)
         if only and not any(w.task == only for w in workers):
             from ludics.fleetworker import wavedeliver
@@ -2390,8 +2519,11 @@ class Driver:
         if not only:
             served = {stall_key(w) for w in workers}
             self.stalls = {key: entry for key, entry in self.stalls.items() if key in served}
+            self.busy = {key: sample for key, sample in self.busy.items() if key in served}
         if self.stalls != before:
             save_quiet(self.stall_path, self.stalls)
+        if self.busy != busy_before:
+            save_busy(self.busy_path, self.busy)
         self.deliveries(doc, only=only)
         if not only:
             self.launches(doc)

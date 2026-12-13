@@ -22,7 +22,7 @@ from typing import Any
 from unittest import mock
 
 from ludics import agy, cli, proc
-from ludics.fleetworker import assign, boardstore, execution, farside, farsideclose, gate, handoff, placement, preflight, registry, revision, takeover, tally, tiprun, wave, wavedecide, wavedefaults, wavedrive, wavelaunch, waveloop, waveprep, wavereview, waveunprep, workers
+from ludics.fleetworker import assign, boardstore, execution, farside, farsideclose, gate, handoff, placement, preflight, registry, revision, stalltree, takeover, tally, tiprun, wave, wavedecide, wavedefaults, wavedrive, wavelaunch, waveloop, waveprep, wavereview, waveunprep, workers
 from ludics.fleetworker.boardstore import NO_BOARD_EXIT
 from ludics.fleetworker.supervision import cap_line, confirms_line, converge_line, converge_note, listed_line
 from ludics.fleetworker.config import Config, load_config
@@ -7050,20 +7050,83 @@ class DriveStall(DriveCase):
             json.dump(wave_data(self.dir, cli_stall_seconds=2700), f)  # every case's bound: 45 min
         self.rows = [row("t42", kind="gemini")]
         self.state = wavedrive.WORKING
-        self.events, self.head, self.age, self.dirty = 40, "abc1234", "8 hours ago", 2
+        self.events, self.head, self.age = 40, "abc1234", "8 hours ago"
+        self.dirty: int | str = 2
         self.last_event = 0.0  # the far side's quiet is the fake clock since this
         self.claude = False
         self.listings = 0
         self.records()
+        # ludics#1745: the worker's tree (``status --tree``) and its box's slots (``status --slots``).
+        self.procs: list[dict[str, Any]] = []  # each {"pid", "ppid", "rate" (CPU/s), "start", "args"}
+        self.tree_read = True  # False: no TREE line (an unread tree)
+        self.ps = "linux"  # the ps time format: "linux" (procps) or "macos" (BSD)
+        self.holds: list[dict[str, Any]] = []  # confirmed holds: {"pid", "own", "taken", "deadline", "left", "verdict"}
+        self.slots_read = True  # False: `SLOT?` (the listing did not run)
+        self.slot_reads = 0
+        self.moved_on_slots = 0  # events the worker made between the poll's read and its slot read
+        self.between: Callable[[], None] | None = None  # anything else that happens between those reads
+        self.rows = [row("t42", kind="gemini", worktree="/w/t42")]
+        self.counter = "3"  # a Claude worker's results= word
+        self.with_tree = False  # whether the status call being answered asked for --tree
+
+    def execute(self, argv: list[str], timeout: float | None = None) -> tuple[int, str, str]:
+        args = list(argv[1:])
+        self.with_tree = args[:1] == ["status"] and "--tree" in args  # the fake prints the tree only when asked
+        if args[:1] == ["status"] and "--slots" in args:
+            self.slot_reads += 1
+            self.events += self.moved_on_slots
+            if self.between is not None:
+                self.between()
+            return self.rc.get("status --slots", 0), self.slots_text() + self.status_line(), ""
+        return super().execute(argv, timeout)
+
+    @staticmethod
+    def iso(at: float) -> str:
+        return time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(at))
+
+    def slots_text(self) -> str:
+        if not self.slots_read:
+            return "SLOT? exit=127 scripts/py: no Python >= 3.12 on far\n"
+        lines = ["SLOTS"]
+        for i, h in enumerate(self.holds, 1):
+            confirmed = h.get("verdict", "confirmed") == "confirmed"
+            record = {"verdict": h.get("verdict", "confirmed"), "by": "lsof", "pid": h["pid"], "pids": [h["pid"]], "why": "x",
+                      "command": "make" if confirmed else None, "taken": self.iso(h["taken"]) if confirmed else None,
+                      "deadline": h.get("deadline") if confirmed else None, "left": h.get("left") if confirmed else None,
+                      "own_checkout": h.get("own") if confirmed else None}
+            lines.append("SLOT " + json.dumps({"box": "far", "event": "held", "at": self.iso(self.clock), "slot": i, "slots": 4,
+                                               "kind": "cpu", "pid": h["pid"], "record": record}))
+        return "\n".join(lines) + "\n"
+
+    def cputime(self, seconds: float) -> str:
+        if self.ps == "macos":
+            return f"{int(seconds // 60)}:{int(seconds % 60):02d}.{int(seconds * 100) % 100:02d}"
+        whole = int(seconds)
+        days, rest = divmod(whole, 86400)
+        clock = f"{rest // 3600:02d}:{rest % 3600 // 60:02d}:{rest % 60:02d}"
+        return f"{days}-{clock}" if days else clock
+
+    def tree_text(self) -> str:
+        if not self.tree_read:
+            return "TREE? no CLI process of far/w1-42\n"
+        lines = ["TREE roots=900"]
+        for p in self.procs:
+            cpu = p["rate"] * min(self.clock, p.get("until", self.clock))  # "until": it idles from then on
+            lines.append(f"PROC {p['pid']} {p['ppid']} {self.cputime(cpu)} {p.get('start', 'Sun Dec  3 16:06:24 2026')}"
+                         f" {p.get('args', 'invargent -x')}")
+        return "\n".join(lines) + "\n"
 
     def status_line(self, state: str = "", results: int | str | None = None) -> str:
         if (state or self.state) != wavedrive.WORKING:
             return super().status_line(state, results)
+        return (self.tree_text() if self.with_tree else "") + self.running_line()
+
+    def running_line(self) -> str:
         quiet = int(self.clock - self.last_event)
         tree = f"head={self.head} {self.age} dirty={self.dirty} branch=gemini/w1-42"
         if self.claude:
             return (f"RUNNING far/w1-42 kind=claude session={self.session} stream: {self.events} events, {quiet}s quiet,"
-                    f" last=assistant:tool_use | turn=working background_tasks=0 unread=0 | {tree} | resumes=0 results=3"
+                    f" last=assistant:tool_use | turn=working background_tasks=0 unread=0 | {tree} | resumes=0 results={self.counter}"
                     f" stderr=0B\n")
         return (f"RUNNING far/w1-42 kind=gemini session={self.session} stream: {self.events} events, {quiet}s quiet,"
                 f" last=step_update:tool:ACTIVE | {tree} | resumes={self.resumes} stderr=0B\n")
@@ -7099,8 +7162,8 @@ class DriveStall(DriveCase):
         [said] = self.stalls()
         self.assertIn("DRIVE ATTENTION t42 turn 0 session=0199-a: RUNNING and stalled on far", out)
         self.assertIn("stream quiet 545m (last=step_update:tool:ACTIVE), head abc1234 with 2 dirty path(s)", said)
-        self.assertIn("for 45m; no open execution request", said)
-        self.assertIn("`fleet-worker.sh status far w1-42`", said)
+        self.assertIn("for 45m; no confirmed slot hold of its checkout; no open execution request", said)
+        self.assertIn("`fleet-worker.sh status far w1-42 --tree --slots`", said)
         self.assertEqual(self.registry_reads(), 1)
         self.assertEqual(self.status_reads, 3, "one status read a poll, and nothing more")
         for at in (30000.0 + 2730, 30000.0 + 9000, 30000.0 + 90000):
@@ -7173,7 +7236,7 @@ class DriveStall(DriveCase):
 
     def fresh(self) -> None:
         """A new world in this wave directory: no clock, no attention line, no scripted answer."""
-        for name in ("drive.stall", "attention.jsonl", "drive.jsonl"):
+        for name in ("drive.stall", "drive.busy", "attention.jsonl", "drive.jsonl"):
             with contextlib.suppress(FileNotFoundError):
                 os.remove(os.path.join(self.wavedir, "logs", name))
         self.out.clear()
@@ -7193,11 +7256,34 @@ class DriveStall(DriveCase):
                 self.poll(10000.0 + 9999)
                 self.assertEqual(len(self.stalls()), 0 if broken else 1)
 
+    def test_an_unreadable_deciding_mark_is_not_judged(self) -> None:
+        def unread_dirty() -> None:
+            self.dirty = "?"
+
+        def unread_counter() -> None:
+            self.counter = "?"
+
+        for what, between in (("dirty=?", unread_dirty), ("results=?", unread_counter)):
+            with self.subTest(what):
+                self.fresh()
+                self.dirty, self.counter, self.last_event, self.between, self.slot_reads = 2, "3", 0.0, None, 0
+                self.claude = what == "results=?"
+                self.rows = [row("t42", kind="claude" if self.claude else "gemini", worktree="/w/t42")]
+                self.poll(10000.0)
+                self.between = between
+                self.poll(12700.0)
+                self.assertEqual((self.stalls(), self.slot_reads > 0), ([], True), "the deciding read's MARK did not read")
+                self.between = None
+                self.dirty, self.counter = 2, "3"
+                self.poll(12730.0)
+                self.assertEqual(len(self.stalls()), 1, "the readable twin is told, its clock kept")
+        self.claude = False
+
     def test_a_long_slot_wait_or_batch_in_one_call_is_told(self) -> None:
-        # THE BOUNDARY: the box's slots are not read, nor a `slot=` word an earlier far side printed;
-        # a worker quiet past the bound in one call is told.
+        # THE BOUNDARY: a `slot=` word an earlier far side printed is not read, and with no confirmed
+        # hold of its checkout a worker quiet past the bound in one call is told.
         self.clock = 12700.0
-        self.out["status"] = self.status_line().replace(" stderr=0B", " stderr=0B slot=held")
+        self.out["status"] = self.running_line().replace(" stderr=0B", " stderr=0B slot=held")
         self.poll(10000.0)
         self.poll(12700.0)
         self.assertEqual(len(self.stalls()), 1)
@@ -7334,6 +7420,206 @@ class DriveStall(DriveCase):
         with open(os.path.join(self.wavedir, "logs", "drive.stall")) as f:
             self.assertEqual(json.load(f)["rows"], {}, "a turn that is not running drops its clock")
 
+    # --- THE OWN HOLD (ludics#1745) ---------------------------------------------------------------
+
+    def hold(self, **fields: Any) -> None:
+        self.holds = [{"pid": 4242, "own": "/w/t42", "taken": 10000.0 + 31 * 60, **fields}]
+
+    def test_a_confirmed_hold_of_its_checkout_holds_the_line_off_to_its_own_bound(self) -> None:
+        # The queue-to-run transition (#1713's fourth checkpoint): queued until minute 31, then held.
+        self.poll(10000.0)
+        self.poll(10000.0 + 29 * 60)
+        self.hold()
+        self.poll(10000.0 + 2700)  # due at 45m, 14m into its own batch
+        self.assertEqual(self.stalls(), [])
+        self.assertEqual(self.slot_reads, 1)
+        self.poll(10000.0 + 31 * 60 + 2699)
+        self.assertEqual(self.stalls(), [], "read again each poll while it explains")
+        self.poll(10000.0 + 31 * 60 + 2700)  # its hold reaches the bound: a runaway in its own slot
+        [said] = self.stalls()
+        self.assertIn("its checkout's batch in slot 1 is past 45m of its hold", said)
+
+    def test_any_other_hold_or_an_unread_listing_is_told_at_the_bound(self) -> None:
+        cases: dict[str, Callable[[], None]] = {
+            "another checkout's": lambda: self.hold(own="/w/t43"),
+            "an unconfirmed record": lambda: self.hold(verdict="unconfirmed"),
+            "a record with no own_checkout": lambda: self.hold(own=None),
+            "a trailing separator is the same checkout": lambda: self.hold(own="/w/t42/"),
+            "an unread listing": lambda: setattr(self, "slots_read", False),
+        }
+        for what, arrange in cases.items():
+            with self.subTest(what):
+                self.fresh()
+                self.holds, self.slots_read = [], True
+                arrange()
+                self.poll(10000.0)
+                self.poll(10000.0 + 2700)
+                told = self.stalls()
+                if what.startswith("a trailing"):
+                    self.assertEqual(told, [])
+                    continue
+                self.assertEqual(len(told), 1)
+                if what == "an unread listing":
+                    self.assertIn("the box's slots did not read, so a slot batch of its checkout is unchecked", told[0])
+                else:
+                    self.assertIn("no confirmed slot hold of its checkout", told[0])
+
+    def test_a_worker_that_moved_before_its_slot_read_is_not_told_on_the_earlier_read(self) -> None:
+        self.poll(10000.0)
+        self.moved_on_slots = 1  # its batch ended and the stream moved between the two reads
+        self.poll(10000.0 + 2700)
+        self.assertEqual((self.stalls(), self.slot_reads), ([], 1))
+        self.moved_on_slots = 0
+        self.poll(10000.0 + 2730)
+        self.assertEqual(self.stalls(), [], "the move starts a new interval")
+
+    def test_a_deadline_bearing_hold_explains_the_quiet_while_its_deadline_has_time_left(self) -> None:
+        self.hold(taken=10000.0, deadline=7200, left=600)
+        self.poll(10000.0)
+        self.poll(10000.0 + 5000)
+        self.assertEqual(self.stalls(), [], "past the bound, inside its approved --deadline")
+        self.hold(taken=10000.0, deadline=7200, left=0)
+        self.poll(10000.0 + 7230)
+        [said] = self.stalls()
+        self.assertIn("its checkout's batch in slot 1 is past its --deadline", said)
+
+    # --- THE CPU-BOUND CHILD (ludics#1745) ----------------------------------------------------------
+
+    def polls(self, start: float, end: float, step: float = 30.0) -> None:
+        at = start
+        while at <= end:
+            self.poll(at)
+            at += step
+
+    def test_a_cpu_bound_child_outside_any_slot_is_told_at_the_shorter_bound(self) -> None:
+        for ps in ("linux", "macos"):
+            with self.subTest(ps=ps):
+                self.fresh()
+                self.ps = ps
+                self.procs = [{"pid": 1001, "ppid": 900, "rate": 1.0}]
+                self.polls(30000.0, 30000.0 + 870)
+                self.poll(30000.0 + 899)  # a short final interval that shows the share extends the streak
+                self.assertEqual(self.stalls(), [])
+                self.poll(30000.0 + 900)
+                [said] = self.stalls()
+                self.assertIn("for 15m; pid 1001 ('invargent -x') has used 100% of a CPU for 15m outside any slot"
+                              " (no confirmed slot holder is its ancestor)", said)
+                self.polls(30000.0 + 930, 30000.0 + 2730, 300.0)
+                self.assertEqual(len(self.stalls()), 1, "the hour adds no second line")
+
+    def test_a_child_that_idled_after_its_last_judged_sample_is_not_carried_to_the_bound(self) -> None:
+        # --once reads at 0, 885 and 900: the 15 s interval is not judged, and credits nothing.
+        self.procs = [{"pid": 1001, "ppid": 900, "rate": 0.8, "until": 30885.0}]
+        for at in (30000.0, 30885.0, 30900.0, 30915.0):
+            self.poll(at)
+        self.assertEqual(self.stalls(), [])
+
+    def test_a_child_that_ended_with_its_slot_before_the_deciding_read_is_not_told(self) -> None:
+        self.procs = [{"pid": 4242, "ppid": 900, "rate": 0.0}, {"pid": 4243, "ppid": 4242, "rate": 1.0}]
+        self.hold(taken=30000.0)
+        self.polls(30000.0, 30000.0 + 870)
+
+        def batch_ends() -> None:  # the command and its wrapper end; the MARK does not move
+            self.procs, self.holds = [], []
+
+        self.between = batch_ends
+        self.poll(30000.0 + 900)
+        self.assertEqual((self.stalls(), self.slot_reads), ([], 1))
+
+    def test_the_deciding_read_s_movement_restarts_the_clock(self) -> None:
+        def dirty_for_a_moment() -> None:
+            self.dirty = 3
+
+        def stream_rewritten() -> None:  # a write that leaves the event count as it was
+            self.last_event = self.clock
+
+        for what, between, after in (("a scratch file made between the reads", dirty_for_a_moment, lambda: setattr(self, "dirty", 2)),
+                                     ("a stream write with no new event", stream_rewritten, lambda: None)):
+            with self.subTest(what):
+                self.fresh()
+                self.dirty, self.last_event, self.between = 2, 0.0, None
+                self.poll(10000.0)
+                self.between = between
+                self.poll(12700.0)
+                self.between = None
+                after()
+                self.poll(12730.0)
+                self.assertEqual(self.stalls(), [], "neither read is told on the earlier quiet")
+                self.poll(12730.0 + 2700)
+                self.assertEqual(len(self.stalls()), 1)
+
+    def test_an_idle_child_or_a_busy_one_in_a_slot_waits_for_the_hour(self) -> None:
+        cases: dict[str, list[dict[str, Any]]] = {
+            "an idle child": [{"pid": 1001, "ppid": 900, "rate": 0.01}],
+            "a child at half a CPU": [{"pid": 1001, "ppid": 900, "rate": 0.5}],
+            "a busy grandchild of a confirmed holder": [{"pid": 4242, "ppid": 900, "rate": 0.0},
+                                                        {"pid": 4243, "ppid": 4242, "rate": 1.0},
+                                                        {"pid": 4244, "ppid": 4243, "rate": 1.0}],
+        }
+        for what, procs in cases.items():
+            with self.subTest(what):
+                self.fresh()
+                self.procs, self.holds = procs, []
+                if what.startswith("a busy grandchild"):
+                    self.hold(own="/w/t43", taken=30000.0)  # any checkout's holder rules its subtree out
+                self.polls(30000.0, 30000.0 + 2670)
+                self.assertEqual(self.stalls(), [])
+                self.poll(30000.0 + 2700)
+                self.assertEqual(len(self.stalls()), 1)
+
+    def test_a_busy_sibling_outside_the_slot_is_told(self) -> None:
+        self.procs = [{"pid": 4242, "ppid": 900, "rate": 0.0}, {"pid": 4243, "ppid": 4242, "rate": 1.0},
+                      {"pid": 1003, "ppid": 900, "rate": 1.0, "args": "cargo build"}]
+        self.hold(taken=30000.0)
+        self.polls(30000.0, 30000.0 + 900)
+        [said] = self.stalls()
+        self.assertIn("pid 1003 ('cargo build') has used 100% of a CPU", said)
+
+    def test_unread_slots_rule_no_busy_child_out(self) -> None:
+        self.procs = [{"pid": 4242, "ppid": 900, "rate": 0.0}, {"pid": 4243, "ppid": 4242, "rate": 1.0}]
+        self.slots_read = False
+        self.polls(30000.0, 30000.0 + 900)
+        [said] = self.stalls()
+        self.assertIn("pid 4243", said)
+        self.assertIn("the box's slots did not read, so none was ruled out", said)
+
+    def test_a_reused_pid_or_a_time_that_went_down_starts_the_streak_afresh(self) -> None:
+        self.procs = [{"pid": 1001, "ppid": 900, "rate": 1.0}]
+        self.polls(30000.0, 30000.0 + 600)
+        self.procs = [{"pid": 1001, "ppid": 900, "rate": 1.0, "start": "Sun Dec 13 16:06:24 2026"}]  # another process
+        self.polls(30000.0 + 630, 30000.0 + 630 + 870)
+        self.assertEqual(self.stalls(), [])
+        self.polls(30000.0 + 630 + 900, 30000.0 + 630 + 900)
+        self.assertEqual(len(self.stalls()), 1)
+        sample = {"at": 10.0, "procs": {"1 x": {"cpu": 50.0, "at": 10.0, "since": 0.0, "from": 0.0}}}
+        tree = stalltree.Tree((stalltree.Proc(1, 900, 40.0, "x", "a"),))
+        stepped = stalltree.busy_step(sample, tree, 40.0)
+        assert stepped is not None
+        self.assertIsNone(stepped["procs"]["1 x"]["since"], "a CPU time that went down is a new streak")
+
+    def test_a_registry_wait_holds_the_shorter_bound_off_too(self) -> None:
+        self.procs = [{"pid": 1001, "ppid": 900, "rate": 1.0}]
+        self.suspended()
+        self.polls(30000.0, 30000.0 + 1200)
+        self.assertEqual(self.stalls(), [])
+        self.assertEqual(self.slot_reads, 0, "the registry explains it: no slot read")
+
+    def test_an_unread_tree_never_postpones_the_hour(self) -> None:
+        self.tree_read = False
+        self.procs = [{"pid": 1001, "ppid": 900, "rate": 1.0}]
+        self.polls(30000.0, 30000.0 + 2670, 300.0)
+        self.assertEqual(self.stalls(), [])
+        self.poll(30000.0 + 2700)
+        [said] = self.stalls()
+        self.assertIn("no confirmed slot hold of its checkout", said)
+
+    def test_a_busy_child_needs_the_stall_s_quiet(self) -> None:
+        self.procs = [{"pid": 1001, "ppid": 900, "rate": 1.0}]
+        for at in range(30000, 30000 + 1800, 30):
+            self.events += 1  # the stream moves every poll: no stall interval stands
+            self.poll(float(at))
+        self.assertEqual(self.stalls(), [])
+
     def test_cli_stall_seconds_sets_the_bound_and_is_validated(self) -> None:
         with open(self.path, "w") as f:
             json.dump(wave_data(self.dir, cli_stall_seconds=900), f)
@@ -7347,6 +7633,11 @@ class DriveStall(DriveCase):
         for bad in (0, -5, True, 899.5, "900", 600, 899):
             with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "cli_stall_seconds must be a whole number of seconds, at least 900"):
                 wave.parse_wave(self.path, wave_data(self.dir, cli_stall_seconds=bad))
+            with self.subTest(bad=bad, key="cli_cpu_stall_seconds"), self.assertRaisesRegex(
+                    ValueError, "cli_cpu_stall_seconds must be a whole number of seconds, at least 900"):
+                wave.parse_wave(self.path, wave_data(self.dir, cli_cpu_stall_seconds=bad))
+        self.assertEqual(wave.parse_wave(self.path, wave_data(self.dir)).cli_cpu_stall, 900, "the shorter default: 15 minutes")
+        self.assertEqual(wave.parse_wave(self.path, wave_data(self.dir, cli_cpu_stall_seconds=1800)).cli_cpu_stall, 1800)
 
 
 class Places(WaveDirCase):
