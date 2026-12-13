@@ -72,14 +72,15 @@ bounds how many may be outstanding on a box, never how many runs the box carries
   That fits almost no batch, so there is no "can it outlast the cap?" judgment to make:
 
   ```
-  fleet-worker.sh execution slot --bg <parent> --wait 1800 --wait-window [--cpu] -- <batch>  # prints <dir>
-  bg-run.sh wait <dir>                                                                       # re-issued until rc=
+  fleet-worker.sh execution slot --bg <parent> --wait <batch-wait> --wait-window [--cpu] -- <batch>  # prints <dir>
+  bg-run.sh wait <dir>                                                                               # re-issued until rc=
   ```
 
   `rc=<n>` is the batch's status and `<dir>/log` its output. The slot's own refusal arrives the
   same way, as an `EXECUTION SLOT REFUSED` line in the log with its 1 or 4 in `rc=`, and nothing
-  ran. A detached batch can afford a slot's long wait, hence `--wait 1800` where the default's
-  600 s would fail a batch behind busy siblings. A [leg](#a-leg-on-another-box) or an `execution
+  ran. A detached batch can afford a slot's long wait, hence `<batch-wait>`, THE BATCH WAIT
+  (`execution.py`'s `BATCH_SLOT_WAIT`, which the brief and `execution assign` render as a number),
+  where the default's 600 s would fail a batch behind busy siblings. A [leg](#a-leg-on-another-box) or an `execution
   hold` is the same pair with `bg-run.sh spawn <parent> -- <the command>`: a leg's slot is the
   far box's and a hold takes none, and either's own run can outlast the cap.
 - **A main session and a CLI or app Claude worker: the foreground `execution slot -- <batch>`.**
@@ -673,7 +674,7 @@ the run-time lock, in its transport's [form](#exclusivity-and-the-run-time-slots
 foreground one, which a native Claude worker takes with `--bg <parent>`:
 
 ```
-fleet-worker.sh execution slot --wait 1800 --wait-window -- tools/test-run.sh run <alias> -j 4
+fleet-worker.sh execution slot --wait <batch-wait> --wait-window -- tools/test-run.sh run <alias> -j 4
 ```
 
 The `-j 4` is mac-studio's width. On a native GPU box, omit it for a GPU batch: an explicit `-j`
