@@ -67,6 +67,7 @@ class GateConfig:
     threads_page_cap: int
     limits: RecognitionLimits
     never_started: int | None = 1200  # None: `off` (runners.py)
+    merge_slot_wait: int | None = None  # SHIP_PR_MERGE_SLOT_WAIT; None: unset (mergebuild.py's THE SLOT WAIT)
 
 
 def load_gate_config(env: Mapping[str, str]) -> GateConfig:
@@ -89,6 +90,7 @@ def load_gate_config(env: Mapping[str, str]) -> GateConfig:
             ignore_max_commits=knobs.private_int(env, knobs.ENV_IGNORE_MAX_COMMITS, knobs.IGNORE_MAX_COMMITS),
         ),
         never_started=knobs.never_started(env),
+        merge_slot_wait=knobs.merge_slot_wait(env),
     )
 
 

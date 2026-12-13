@@ -892,10 +892,10 @@ flight: a CI with `cancel-in-progress` cancels that run, and its verdict on the 
 
 **Where the repository asks, `merge` builds the merge commit first** (ludics-lite#611). A repository
 that names a build in `.github/ship-pr-merge-build` on its default branch gets the gated head built
-merged with the base's tip, locally (inside the box's run-time slot where it has slots), before
-the merge, and the
-merge refused when that build fails. The merge still waits only on the head's own verdict, so
-roll-forward stands, and a repository without the file merges as before. `prreview/mergebuild.py`'s
+merged with the base's tip, locally (in the box's run-time slot where it has slots, waiting for one
+what is left of `--wait`, at least 30 min, or `--slot-wait <seconds>` (`SHIP_PR_MERGE_SLOT_WAIT`)),
+before the merge, and the merge refused when that build fails. The merge still waits only on the head's
+own verdict, so roll-forward stands. `prreview/mergebuild.py`'s
 header states the rest: the file's grammar (THE CONFIG: `command`, `recheck`, `input`, `comments`,
 `timeout`, `trigger`, `plan`, `plan-timeout`, `lease fleet`, `requires-grammar`; any other line refuses with exit 2),
 when it builds
@@ -920,8 +920,8 @@ statuses, and where each attempt's logs are kept (`log_dir` in its receipt). Wha
 - **Your own measurement window** (exit 4, "conclude your EXECUTION_RESULT first"): the build
   would wait for a window only your result concludes. Report the result, then merge again.
 - **Running elsewhere:** `pr-review.sh merge -C <clone> owner/name#<n>` names the clone the build
-  uses, for a `merge` started outside it (a `bg-run.sh spawn`); the PR is still named by
-  `owner/name#<n>`, never by the clone. The default branch's copy of the config judges every PR, so
+  uses, for a `merge` started outside it (a `bg-run.sh spawn`); the PR stays
+  `owner/name#<n>`. The default branch's copy of the config judges every PR, so
   a PR that adds or changes the file is not judged by its own copy (`mergebuild.py`'s THE CONFIG
   NOTE says when `merge` prints a `NOTE` about it).
 - **Trying a config change:** `pr-review.sh merge-build --base <rev> --head <rev> --config <file>`

@@ -1,5 +1,5 @@
 """``pr-review.sh [--repo owner/name] merge-build [--plan-only] --base <rev> --head <rev> [--config <file>]
-[-C <dir>]``: the merge build alone, as a dry run (ludics-lite#751; mergebuild.py's THE DRY RUN).
+[-C <dir>] [--slot-wait <seconds>]``: the merge build alone, as a dry run (ludics-lite#751; mergebuild.py's THE DRY RUN).
 
 Why. A merge-build config is judged only by the default branch's copy (mergebuild.py's THE CONFIG
 NOTE), so a PR that adds or changes one cannot show it working through ``merge``; #738's worker
@@ -37,6 +37,9 @@ no-verdict list are mergebuild.py's THE PLAN. When a repo is named, logs use a s
 ``plan-only`` directory. Exit 0 for admitted, nothing owed or no applicable plan, 1 for unadmitted
 or a conflict, 2 for usage or prerequisites, and 3 when the read could not reach a verdict. An
 admitted plan leaves admission to the merge build.
+
+``--slot-wait <seconds>``, else ``SHIP_PR_MERGE_SLOT_WAIT``, sets the build's free-slot wait as on
+merge (mergebuild.py's THE SLOT WAIT); a dry run has no ``--wait``, so its default is ``SLOT_WAIT``.
 """
 
 import os
@@ -45,6 +48,7 @@ from ludics import cli
 from ludics.prreview.core import GhSession, die, fail
 from ludics.prreview.drift import Drift
 from ludics.prreview.gate import load_gate_config
+from ludics.prreview.knobs import SLOT_WAIT_MAX, merge_slot_wait, positive_seconds
 from ludics.prreview.mergebuild import (
     CONFIG_FILE,
     AboveGrammar,
@@ -58,9 +62,10 @@ from ludics.prreview.mergebuild import (
     parse_config,
     read_config,
     run_git,
+    slot_override,
 )
 
-USAGE = "usage: merge-build [--plan-only] --base <rev> --head <rev> [--config <file>] [-C <dir>]"
+USAGE = "usage: merge-build [--plan-only] --base <rev> --head <rev> [--config <file>] [-C <dir>] [--slot-wait <seconds>]"
 
 
 def local_sides(root: str, merge_base: str, side: str) -> tuple[list[str], dict[str, list[str]]] | None:
@@ -116,6 +121,7 @@ def _take(rest: list[str], flag: str) -> tuple[str, list[str]]:
 
 def run(session: GhSession, args: list[str]) -> int:
     base_arg = head_arg = config_file = checkout = None
+    slot_wait: int | None = None
     plan_only = False
     rest = list(args)
     while rest:
@@ -130,6 +136,12 @@ def run(session: GhSession, args: list[str]) -> int:
             checkout, rest = _take(rest, arg)
         elif arg == "--plan-only":
             plan_only = True
+            rest = rest[1:]
+        elif arg == "--slot-wait":
+            value, rest = _take(rest, arg)
+            slot_wait = positive_seconds(value, "merge-build: --slot-wait", SLOT_WAIT_MAX)
+        elif arg.startswith("--slot-wait="):
+            slot_wait = positive_seconds(arg[len("--slot-wait=") :], "merge-build: --slot-wait", SLOT_WAIT_MAX)
             rest = rest[1:]
         elif arg.startswith(("--base=", "--head=", "--config=")):
             flag, _, value = arg.partition("=")
@@ -146,6 +158,7 @@ def run(session: GhSession, args: list[str]) -> int:
             die(f"merge-build: unknown argument '{arg}'; {USAGE}")
     if base_arg is None or head_arg is None:
         die(f"merge-build: --base and --head are both required; {USAGE}")
+    override = slot_override(slot_wait, merge_slot_wait(os.environ))
     repo = session.config.repo
     if config_file is None and not repo:
         die(
@@ -221,6 +234,6 @@ def run(session: GhSession, args: list[str]) -> int:
         fail(2, f"merge-build: the merge {activity} runs on POSIX hosts only (the fleet's macOS and Linux boxes).")
     dry_build(
         repo, head, base_arg, base, config, f"{why} ({source})", root, comment_candidates(drift, config),
-        plan_only=plan_only,
+        plan_only=plan_only, slot_wait=override,
     )
     return 0

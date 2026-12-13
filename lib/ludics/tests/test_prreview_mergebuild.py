@@ -1379,6 +1379,82 @@ class WindowAndNote(unittest.TestCase):
             ceiling = m.ceiling()
             self.assertEqual(None if ceiling is None else ceiling.deadline, expected)
 
+    def test_the_slot_wait_follows_the_ceiling_unless_overridden(self) -> None:
+        """THE SLOT WAIT (#1724): the window wait's bound by default, the override outright."""
+        bound = mergebuild.slot_bound
+        self.assertEqual(bound(None, None), (mergebuild.SLOT_WAIT, "the default, with no --wait"))
+        clock = _Clock(1000)
+        ceiling = mergebuild.Ceiling(clock, 1000 + 7200)
+        self.assertEqual(bound(ceiling, None)[0], 7200, "what is left of --wait, not a fixed 1800")
+        self.assertIn("what is left of --wait", bound(ceiling, None)[1])
+        clock.sleep(2000)
+        self.assertEqual(bound(ceiling, None)[0], 5200)
+        self.assertEqual(bound(mergebuild.Ceiling(clock, clock.now() + 100), None)[0], mergebuild.SLOT_WAIT,
+                         "a short remainder (merge --wait=600, 500 s spent) takes the floor, never a 100 s wait")
+        clock.sleep(6000)
+        self.assertEqual(bound(ceiling, None)[0], mergebuild.SLOT_WAIT, "an exhausted ceiling: the floor, never 0")
+        flag = mergebuild.SlotOverride(600, "--slot-wait")
+        self.assertEqual(bound(ceiling, flag), (600, "--slot-wait"), "shorter than the floor too")
+        self.assertEqual(bound(None, mergebuild.SlotOverride(9000, "SHIP_PR_MERGE_SLOT_WAIT")),
+                         (9000, "SHIP_PR_MERGE_SLOT_WAIT"))
+        # A day at most, a huge --wait included: the slot's registry poll takes no longer timeout.
+        self.assertEqual(bound(mergebuild.Ceiling(clock, clock.now() + 10**9), None)[0], 86400)
+
+    def test_the_flag_wins_over_the_variable(self) -> None:
+        over = mergebuild.slot_override
+        self.assertIsNone(over(None, None))
+        self.assertEqual(over(None, 900), mergebuild.SlotOverride(900, "SHIP_PR_MERGE_SLOT_WAIT"))
+        self.assertEqual(over(300, 900), mergebuild.SlotOverride(300, "--slot-wait"))
+
+    def test_merge_and_its_environment_take_the_override(self) -> None:
+        from ludics.prreview import knobs, merge
+        from ludics.prreview.core import GhSession, load_config
+        from ludics.prreview.gate import load_gate_config
+
+        env = {k: v for k, v in os.environ.items() if not k.startswith("SHIP_PR_")}
+        config = load_gate_config(env)
+        self.assertIsNone(config.merge_slot_wait, "unset: the default")
+        self.assertIsNone(load_gate_config({**env, "SHIP_PR_MERGE_SLOT_WAIT": ""}).merge_slot_wait, "empty: the default")
+        self.assertEqual(merge.parse(["o/r#7", "--slot-wait", "600"], config).slot_wait, 600)
+        self.assertEqual(merge.parse(["--slot-wait=4000", "o/r#7"], config).slot_wait, 4000)
+        self.assertIsNone(merge.parse(["o/r#7", "--wait"], config).slot_wait)
+        self.assertEqual(merge.parse(["o/r#7", "--slot-wait", "86400"], config).slot_wait, 86400)
+        self.assertEqual(merge.parse(["o/r#7", "--slot-wait", "0600"], config).slot_wait, 600)
+        self.assertEqual(load_gate_config({**env, "SHIP_PR_MERGE_SLOT_WAIT": "0000000600"}).merge_slot_wait, 600,
+                         "padded: as the shell reads it")
+        for bad in ("0", "000", "", "10m", "-5", "86401", str(knobs.INTMAX + 1), "9" * 5000):
+            with self.assertRaises(cli.Exit) as caught:
+                merge.parse(["o/r#7", "--slot-wait", bad], config)
+            self.assertEqual(caught.exception.rc, 2, bad)
+            self.assertIn("--slot-wait", caught.exception.message)
+            with self.assertRaises(cli.Exit) as caught:
+                load_gate_config({**env, "SHIP_PR_MERGE_SLOT_WAIT": bad or "x"})
+            self.assertIn("SHIP_PR_MERGE_SLOT_WAIT must be whole seconds, at least 1 and at most 86400",
+                          caught.exception.message)
+            self.assertEqual(caught.exception.rc, 2, bad)
+        by_env = load_gate_config({**env, "SHIP_PR_MERGE_SLOT_WAIT": "5400"})
+        for args, expected in ((["o/r#7"], mergebuild.SlotOverride(5400, "SHIP_PR_MERGE_SLOT_WAIT")),
+                               (["o/r#7", "--slot-wait", "60"], mergebuild.SlotOverride(60, "--slot-wait"))):
+            m = merge.Merge(GhSession(load_config(env)), "o/r", "7", by_env, _Clock(0), merge.parse(args, by_env))
+            self.assertEqual(m.slot_wait(), expected)
+        m = merge.Merge(GhSession(load_config(env)), "o/r", "7", config, _Clock(0), merge.parse(["o/r#7"], config))
+        self.assertIsNone(m.slot_wait())
+
+    def test_the_shell_refuses_a_bad_variable_before_anything_runs(self) -> None:
+        script = Path(__file__).resolve().parents[3] / "ship-pr" / "scripts" / "pr-review.sh"
+        env = {k: v for k, v in os.environ.items() if not k.startswith("SHIP_PR_")}
+        for bad in ("0", "000", "10m", "86401", "000086401", "99999999999999999999"):
+            done = subprocess.run(["bash", str(script), "merge-build"], env={**env, "SHIP_PR_MERGE_SLOT_WAIT": bad},
+                                  capture_output=True, text=True, timeout=60)
+            self.assertNotEqual(done.returncode, 0, bad)
+            self.assertIn(f"SHIP_PR_MERGE_SLOT_WAIT must be whole seconds, at least 1 and at most 86400, got '{bad}'",
+                          done.stderr)
+        for good in ("600", "0000000600", "86400"):
+            done = subprocess.run(["bash", str(script), "merge-build"], env={**env, "SHIP_PR_MERGE_SLOT_WAIT": good},
+                                  capture_output=True, text=True, timeout=60)
+            self.assertNotIn("SHIP_PR_MERGE_SLOT_WAIT", done.stderr, f"{good}: a good value passes to the subcommand")
+            self.assertIn("--base and --head are both required", done.stderr)
+
     def test_the_note_reads_the_pr_side_by_either_name(self) -> None:
         touched = mergebuild.config_touched
         cfg = mergebuild.CONFIG_FILE
@@ -1437,6 +1513,7 @@ class OwnMeasurement(Repo):
             rc, out = self.build(head, "true")
         self.assertEqual(rc, 3, out)
         self.assertIn("could not run (the wrapper exited 1 before the command did", out)
+        self.assertIn("--slot-wait <seconds>", out, "a slot refusal names the override (#1724)")
         self.assertNotIn("is your own", out)
         self.assertNotIn("conclude your", out)
 
@@ -1444,7 +1521,9 @@ class OwnMeasurement(Repo):
 class Forwarded(Repo):
     """The slot's lines reach the caller while it waits, not after (#764)."""
 
-    def run_build(self, head: str, ceiling: str, refuse: bool = False) -> tuple[subprocess.Popen[bytes], str, str]:
+    def run_build(
+        self, head: str, ceiling: str, refuse: bool = False, slot_wait: str = "None",
+    ) -> tuple[subprocess.Popen[bytes], str, str]:
         fake = os.path.join(self.dir, "fake-slot.sh")
         with open(fake, "w", encoding="utf-8") as f:
             f.write(_FAKE_SLOT)
@@ -1460,7 +1539,7 @@ class Forwarded(Repo):
             "    def sleep(self, s): pass\n"
             f"ceiling = {ceiling}\n"
             "try:\n"
-            f"    mergebuild._build('owner/repo', '7', {head!r}, 'main', {self.tip!r}, mergebuild.BuildConfig('sh ./api.sh', ('*.sh',), 60), 'test', ceiling=ceiling)\n"
+            f"    mergebuild._build('owner/repo', '7', {head!r}, 'main', {self.tip!r}, mergebuild.BuildConfig('sh ./api.sh', ('*.sh',), 60), 'test', ceiling=ceiling, slot_wait={slot_wait})\n"
             "except cli.Exit as exc:\n"
             "    sys.stdout.write(exc.message + '\\n')\n"
             "    raise SystemExit(exc.rc)\n"
@@ -1504,7 +1583,8 @@ class Forwarded(Repo):
         argv = self.read(os.path.join(self.dir, "argv")).split("\n")
         self.assertIn("--wait-window=5000", argv, "the rest of the ceiling")
         self.assertIn("--wait", argv)
-        self.assertEqual(argv[argv.index("--wait") + 1], "1800", "the free-slot wait is unchanged")
+        self.assertEqual(argv[argv.index("--wait") + 1], "5000", "the free-slot wait is the rest of the ceiling too (#1724)")
+        self.assertIn("a free slot waited for up to 5000s, what is left of --wait", self.read(out))
 
     def test_command_start_is_said_after_slot_admission(self) -> None:
         head, _ = self.sides("keep", "seam() { :; }")
@@ -1526,6 +1606,25 @@ class Forwarded(Repo):
         self.assertNotIn("command started", self.read(err))
         self.assertEqual(both.count("still holds box after 9s"), 1, both)
         self.assertIn("could not run", self.read(out))
+        self.assertEqual(argv[argv.index("--wait") + 1], "1800", "no --wait: the default free-slot wait")
+        # THE SLOT WAIT (#1724): the refusal names the wait it had and the override.
+        self.assertIn("it waited 1800s (the default, with no --wait)", self.read(out))
+        self.assertIn("--slot-wait <seconds>", self.read(out))
+        self.assertIn("SHIP_PR_MERGE_SLOT_WAIT=<seconds>", self.read(out))
+
+    def test_the_override_sets_the_free_slot_wait_alone_and_the_refusal_names_it(self) -> None:
+        head, _ = self.sides("keep", "seam() { :; }")
+        child, out, err = self.run_build(
+            head, "mergebuild.Ceiling(C(), 1000 + 5000)", refuse=True,
+            slot_wait="mergebuild.SlotOverride(240, '--slot-wait')",
+        )
+        rc = child.wait(timeout=60)
+        self.assertEqual(rc, 3, self.read(out) + self.read(err))
+        argv = self.read(os.path.join(self.dir, "argv")).split("\n")
+        self.assertEqual(argv[argv.index("--wait") + 1], "240", "the override, under the floor and the ceiling")
+        self.assertIn("--wait-window=5000", argv, "the window wait keeps its own bound")
+        self.assertIn("a free slot waited for up to 240s, --slot-wait", self.read(out))
+        self.assertIn("it waited 240s (--slot-wait)", self.read(out))
 
 
 
@@ -1549,6 +1648,32 @@ class BaseAlone(Repo):
         self.assertIn("main alone FAILED the same way (exit 1, every line of the merge's output in its own)", out)
         self.assertIn("the failure is the base's, not the merge's", out)
         self.assertIn("--override", out)
+
+    def test_a_slot_refusing_the_base_alone_build_names_the_override(self) -> None:
+        """The merge's build is admitted and fails; the base-alone build's slot then refuses for want
+        of a free slot (another batch took the freed one): exit 1 as before, naming the override."""
+        head, _ = self.sides("keep", RED)
+        d = shlex.quote(self.dir)
+        fake = Path(self.dir) / "fake-busy.sh"
+        fake.write_text(
+            f'n=$(cat {d}/count 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > {d}/count\n'
+            'if [ "$n" -ge 2 ]; then\n'
+            '  echo "EXECUTION SLOT REFUSED box: all 5 run-time correctness slots busy after 1800s"\n'
+            "  exit 1\n"
+            "fi\n"
+            'while [ "$1" != -- ]; do shift; done\n'
+            "shift\n"
+            'exec "$@"\n'
+        )
+        with mock.patch.object(mergebuild, "_slot_runner", return_value=str(fake)):
+            rc, out = self.build(head, RED_CHECK)
+        self.assertEqual(rc, 1, out)
+        self.assertEqual(Path(self.dir, "count").read_text().strip(), "2", "the merge's build ran, the base's was refused")
+        self.assertIn("merge build owner/repo#7: FAILED (exit 1)", out)
+        self.assertIn("alone gave no verdict to compare", out)
+        self.assertIn("it waited 1800s (the default, with no --wait)", out)
+        self.assertIn("--slot-wait <seconds>", out)
+        self.assertIn("SHIP_PR_MERGE_SLOT_WAIT=<seconds>", out)
 
     def test_under_override_a_shared_failure_is_gone_over(self) -> None:
         head, tip = self.sides("keep", RED)
