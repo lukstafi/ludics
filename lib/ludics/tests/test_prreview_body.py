@@ -271,8 +271,12 @@ class Snapshot(unittest.TestCase):
             with self.subTest(where=where):
                 session = SimpleNamespace(config=SimpleNamespace(repo=""),
                                           retry=mock.Mock(side_effect=AssertionError("a PATCH was sent")))
+
+                def full(fd: int, mode: str, where: str = where) -> Full:
+                    return Full(fd, mode, where)
+
                 with mock.patch.object(tempfile, "tempdir", self.tmp), \
-                        mock.patch.object(body.os, "fdopen", lambda fd, mode: Full(fd, mode, where)):
+                        mock.patch.object(body.os, "fdopen", full):
                     with self.assertRaises(cli.Exit) as raised:
                         body.run(cast(Any, session), ["o/r#7", self.file])
                 self.assertEqual(raised.exception.rc, 2)
