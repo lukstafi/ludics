@@ -399,6 +399,7 @@ fleetworker/farside.py:HOLDERS_READ
     issue-wave/scripts/test-fleet-worker.sh "failure verdicts" "execution slot" unstick "gemini workers"
     lib/ludics/tests/test_fleetworker_stalltree.py
     lib/ludics/tests/test_bash_fragments.py
+    lib/ludics/tests/test_fleetworker_workers.py
 
 fleetworker/farside.py:LOG fleetworker/farside.py:LOG_LAST_RESULT
     issue-wave/scripts/test-fleet-worker.sh "launch /" "codex workers" "gemini workers" "log --last-result"
@@ -409,6 +410,7 @@ fleetworker/farside.py:UNSTICK fleetworker/farside.py:RECORD_TARGET fleetworker/
 fleetworker/farside.py:OWN_HOLDS
     issue-wave/scripts/test-fleet-worker.sh unstick "failure verdicts" "codex workers" "gemini workers" usage
     lib/ludics/tests/test_bash_fragments.py
+    lib/ludics/tests/test_fleetworker_workers.py
 
 fleetworker/farside.py:LS
     issue-wave/scripts/test-fleet-worker.sh "launch /" "failure verdicts"

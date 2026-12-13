@@ -1773,7 +1773,8 @@ status_slots
 # CONFIRMATION gives `confirmed` whose `own_checkout` is <checkout> (holders.py's header: the
 # realpath the batch's --own-checkout named; compared byte-equal once one trailing slash is dropped,
 # as execution.py's same_checkout), and nothing when there is none; it fails, printing why, when the
-# listing did not run. A fail-closed read of the listing, and A STALL's boundary (stalltree.py's THE
+# listing did not run or a line of it opening `{` is not one JSON object. A fail-closed read of the
+# listing, and A STALL's boundary (stalltree.py's THE
 # OWN HOLD): an unconfirmed or unknown record, a record with no `own_checkout` (a batch that named
 # no --own-checkout, a fleet-worker older than #1745), a batch still waiting for a slot, a run on
 # another box, and every process, are not read here.
@@ -1783,12 +1784,16 @@ OWN_HOLDS = HOLDERS_READ + r"""own_holds() {
   if [ "$rc" != 0 ]; then
     printf 'the listing exited %s: %s' "$rc" "$(printf '%s\n' "$out" | tail -n 1 | cut -c1-200)"; return 1
   fi
-  printf '%s\n' "$out" | jq -Rr --arg c "${1%/}" '
-    fromjson? | select(type == "object" and .event == "held" and (.record | type) == "object"
+  # A line that opens `{` is a listing line and must parse as one JSON object (a cut line refuses);
+  # any other line is the run's stderr, which `bounded` mixes in, and is not read.
+  out=$(printf '%s\n' "$out" | jq -Rr --arg c "${1%/}" '
+    select(startswith("{")) | (fromjson? // error("a cut line")) | if type == "object" then . else error("not an object") end
+    | select(.event == "held" and (.record | type) == "object"
       and .record.verdict == "confirmed" and (.record.own_checkout | type) == "string"
       and (.record.own_checkout | rtrimstr("/")) == $c)
-    | "slot \(.slot) (pid \(.record.pid), taken \(.record.taken // "at an unknown time"), \(.record.command // "no command recorded"))"' 2>/dev/null ||
-    { printf 'jq could not read the listing'; return 1; }
+    | "slot \(.slot) (pid \(.record.pid), taken \(.record.taken // "at an unknown time"), \(.record.command // "no command recorded"))"' 2>/dev/null) ||
+    { printf 'a listing line is not one JSON object'; return 1; }
+  [ -z "$out" ] || printf '%s\n' "$out"
 }
 """
 
@@ -2124,10 +2129,10 @@ fi
 # worker holds an open execution of its own -- a non-standing registry record whose request.worker
 # is this worker (a leg, a hold, a measurement: read on the anchor by the near side, handed in as
 # $held, and an unread registry refuses too), or a slot on this box held for its own worktree
-# (OWN_HOLDS, whose listing not running refuses too). The boundary: the guard is a read before the
-# stop, not a lock -- a batch the worker starts between the read and the stop (the launch lock's
-# wait, at most) is not seen. Any other interrupt has no other path: it never falls back to a kill
-# or a resume.
+# (OWN_HOLDS, read right before the stop, below; a listing that does not read refuses too). The
+# boundary: each guard is a read, not a lock -- a record assigned after the near side's read, or a
+# batch the worker takes between the slot read and the stop, is not seen. Any other interrupt has no
+# other path: it never falls back to a kill or a resume.
 if [ -n "$rid" ]; then
   if [ "$kind" != gemini ] || ! running "$name"; then
     echo "UNSTICK REFUSED $BOX/$name: --interrupt reaches only a live claude worker on the stream-json channel or a live gemini worker, and this is kind=$kind, $(state_of "$name")$([ "$kind" = gemini ] || is_stream "$name" || echo ', one process per turn') -- nothing was sent; \`unstick --message\` resumes an ended worker, \`--kill\` stops a live one"; exit 1
@@ -2138,12 +2143,6 @@ if [ -n "$rid" ]; then
     '?'*) echo "UNSTICK REFUSED $BOX/$name: its open executions were not read (${held#?}); nothing was stopped"; exit 1 ;;
     *) echo "UNSTICK REFUSED $BOX/$name: it holds an open execution of its own, $held -- an interrupt would stop that run mid-flight; nothing was stopped (interrupt it once the record is concluded)"; exit 1 ;;
   esac
-  canon_cwd=$(cd "$cwd" 2>/dev/null && pwd -P) && [ -n "$canon_cwd" ] ||
-    { echo "UNSTICK REFUSED $BOX/$name: cannot resolve its worktree $cwd; nothing was stopped"; exit 1; }
-  holds=$(own_holds "$canon_cwd") ||
-    { echo "UNSTICK REFUSED $BOX/$name: this box's slot holders were not read ($holds); nothing was stopped"; exit 1; }
-  [ -z "$holds" ] ||
-    { echo "UNSTICK REFUSED $BOX/$name: its worktree $canon_cwd holds $(printf '%s' "$holds" | tr '\n' ';' | sed 's/;/; /g') on $BOX -- an interrupt would stop that batch mid-flight; nothing was stopped (interrupt it once the batch ends)"; exit 1; }
   INTERRUPT_LINE="(fleet-worker: your previous turn was interrupted by the coordinator before it finished; re-read your worktree, branch and PR before acting on the message below.)"
   { printf '%s\n\n' "$INTERRUPT_LINE" && cat "$d/messages/$stamp.md"; } > "$d/messages/$stamp.md.new" 2>/dev/null &&
     mv -f "$d/messages/$stamp.md.new" "$d/messages/$stamp.md" 2>/dev/null ||
@@ -2179,6 +2178,18 @@ elif [ "$kind" = codex ]; then why="codex: one process per turn"
 elif [ "$kind" = gemini ]; then why="gemini: one process per turn"
 elif running "$name"; then why="kill-and-resume: --kill stopped the live CLI"
 else why="resume: the CLI had ended"; fi
+# THE GEMINI INTERRUPT's slot read and its liveness, at the stop itself: after the launch lock's
+# wait and the message's encoding, so a batch taken or a turn ended meanwhile is seen. A turn that
+# ended is not resumed as interrupted: nothing was stopped.
+if [ -n "$rid" ]; then
+  [ -n "$canon_cwd" ] || { echo "UNSTICK REFUSED $BOX/$name: cannot resolve its worktree $cwd; nothing was stopped"; exit 1; }
+  holds=$(own_holds "$canon_cwd") ||
+    { echo "UNSTICK REFUSED $BOX/$name: this box's slot holders were not read ($holds); nothing was stopped"; exit 1; }
+  [ -z "$holds" ] ||
+    { echo "UNSTICK REFUSED $BOX/$name: its worktree $canon_cwd holds $(printf '%s' "$holds" | tr '\n' ';' | sed 's/;$//; s/;/; /g') on $BOX -- an interrupt would stop that batch mid-flight; nothing was stopped (interrupt it once the batch ends)"; exit 1; }
+  running "$name" ||
+    { echo "UNSTICK REFUSED $BOX/$name: its turn ended while the interrupt was being checked ($(state_of "$name")); nothing was stopped -- \`unstick --message\` resumes it"; exit 1; }
+fi
 if alive "$name"; then
   if [ "$kill" != 1 ]; then
     echo "UNSTICK REFUSED $BOX/$name: still running -- a resume beside a live exec gives the branch two writers; pass --kill to stop it first"; exit 1

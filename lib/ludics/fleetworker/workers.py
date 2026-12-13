@@ -1013,13 +1013,14 @@ def cmd_unstick(cfg: Config, args: list[str]) -> int:
         if done.rc != 0:
             cli.say(f"UNSTICK REFUSED {label}: cannot stage the message under the worker state dir on {box} (unwritable, or a file in the way)")
             return 1
+    # An interrupt's open executions, read before the lease's last re-read (the listing can wait on
+    # the registry's lock), so an adoption during it still fences this intervention.
+    held = open_executions(cfg, name) if interrupt else ""
     # Re-read the lease after the upload, right before the worker is touched: an adoption that
     # completed meanwhile fences this intervention (residual window: one ssh round trip).
     rc = anchor_gate(cfg, "UNSTICK", label, True, lost_status(cfg.lease_loss_status), repo=target)
     if rc != 0:
         return rc
-    # An interrupt's open executions, read last before the far side so the read is as fresh as it can be.
-    held = open_executions(cfg, name) if interrupt else ""
     script = prelude(cfg, box) + farside.ghprobe(knob(cfg, "FLEET_GH_TIMEOUT", "30")) + farside.UNSTICK
     # given: the unstick named its CLI args (`--`, even with none after it), which replace the
     # recorded ones; without it a resume reuses the launch's (ludics#539).

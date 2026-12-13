@@ -793,10 +793,59 @@ class OpenExecutions(unittest.TestCase):
                          "leg (correctness, running, on rog); hold (measurement, reserved, on rog)")
         self.assertEqual(self.held(Done(0, "[]")), "")
 
+    def test_the_read_comes_before_the_leases_last_re_read(self) -> None:
+        # The listing can wait on the registry's lock: an adoption meanwhile must still fence the interrupt.
+        calls: list[str] = []
+
+        def gate(*_: object, **__: object) -> int:
+            calls.append("gate")
+            return 0
+
+        def read(*_: object) -> str:
+            calls.append("read")
+            return ""
+
+        def far(*call: object, **kwargs: object) -> Done:
+            calls.append("far")
+            return Done(0, "target_repo=o/r\n") if str(call[2]).endswith(farside.RECORD_TARGET) else Done(0, "")
+
+        with patch.object(workers, "anchor_gate", side_effect=gate), patch.object(workers, "open_executions", side_effect=read), \
+                patch.object(workers, "run_on", side_effect=far), patch.object(workers.tally, "after_unstick"):
+            self.assertEqual(workers.cmd_unstick(self.cfg, ["box", "w1-42", "--interrupt"]), 0)
+        self.assertEqual(calls, ["far", "gate", "read", "gate", "far"])
+
     def test_an_unread_registry_is_said(self) -> None:
         self.assertEqual(self.held(Done(UNREACHABLE, "")), f"?the registry on {self.cfg.anchor} did not answer")
         self.assertEqual(self.held(Done(1, "")), f"?the registry on {self.cfg.anchor} could not be listed (exit 1)")
         self.assertEqual(self.held(Done(0, "not json")), f"?the registry on {self.cfg.anchor} could not be listed (exit 0)")
+
+
+class OwnHolds(unittest.TestCase):
+    """ludics#1756: the gemini interrupt's slot read -- a confirmed hold of the worker's checkout,
+    read fail-closed off the box's holders listing."""
+
+    def own(self, listing: str, rc: int = 0, checkout: str = "/w/t") -> tuple[int, str]:
+        stub = f"holders_read() {{ printf '%s' {shlex.quote(listing)}; return {rc}; }}\n"
+        done = subprocess.run(["/bin/bash", "-s", "--", checkout], input=farside.OWN_HOLDS + stub + 'own_holds "$1"\n',
+                              text=True, capture_output=True, check=False)
+        return done.returncode, done.stdout
+
+    @staticmethod
+    def line(verdict: str = "confirmed", own: object = "/w/t", slot: int = 1) -> str:
+        return json.dumps({"event": "held", "slot": slot, "record": {"verdict": verdict, "own_checkout": own, "pid": 7,
+                                                                     "taken": "T", "command": "make test"}}) + "\n"
+
+    def test_only_a_confirmed_hold_of_the_checkout_is_read(self) -> None:
+        listing = (self.line() + self.line("unconfirmed", slot=2) + self.line(own=None, slot=3) + self.line(own="/w/other", slot=4)
+                   + json.dumps({"event": "waiting", "pid": 9}) + "\n" + "a warning on stderr\n" + self.line(own="/w/t/", slot=5))
+        self.assertEqual(self.own(listing), (0, "slot 1 (pid 7, taken T, make test)\nslot 5 (pid 7, taken T, make test)\n"))
+        self.assertEqual(self.own(""), (0, ""))
+        self.assertEqual(self.own(self.line(own="/w/other")), (0, ""))
+
+    def test_a_listing_that_does_not_read_fails(self) -> None:
+        self.assertEqual(self.own(self.line() + '{"event": "held", "slot"'), (1, "a listing line is not one JSON object"))
+        self.assertEqual(self.own("[1]\n{1}\n"), (1, "a listing line is not one JSON object"))
+        self.assertEqual(self.own("Traceback: boom\n", rc=2), (1, "the listing exited 2: Traceback: boom"))
 
 
 class WorkerRepoFence(unittest.TestCase):
