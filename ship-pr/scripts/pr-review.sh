@@ -612,6 +612,15 @@ case "$ROUND_GAP" in
   die "SHIP_PR_ROUND_GAP must be a nonnegative number of seconds, got '$ROUND_GAP'" ;; esac ;;
 *) die "SHIP_PR_ROUND_GAP must be a nonnegative number of seconds, got '$ROUND_GAP'" ;;
 esac
+# The retry policy's counts (prreview/core.py's load_config refuses the same): until these cases,
+# a bad value passed the source and failed only in the forwarded Python, so a sourcing suite never
+# saw it refused (lib/ludics/tests/test_prreview_parity.py).
+case "$API_ATTEMPTS" in
+'' | *[!0-9]*) die "SHIP_PR_API_ATTEMPTS must be a whole number of attempts, got '$API_ATTEMPTS'" ;;
+esac
+case "$API_BACKOFF" in
+'' | *[!0-9]*) die "SHIP_PR_API_BACKOFF must be a whole number of seconds, got '$API_BACKOFF'" ;;
+esac
 
 # The polling budget (ludics-lite#543, #551; prreview/budget.py): the caps the pause between
 # unchanged polls doubles up to, and the state directory the quota hold and the observer locks live
@@ -639,7 +648,25 @@ GRACE="${SHIP_PR_REVIEW_GRACE:-1200}"
 case "$GRACE" in
 '' | *[!0-9]*) die "SHIP_PR_REVIEW_GRACE must be a number of seconds, got '$GRACE'" ;;
 esac
-STALL="${SHIP_PR_REVIEW_STALL:-$((GRACE * 3 / 2))}"
+# The stall's default is half again the grace, read as the Python reads it (knobs.py's
+# review_clocks): in decimal (bash's `$((0600 * 3 / 2))` is octal, 576, and `09` an error), and at
+# most bash's largest integer, which a grace past two thirds of it would have wrapped past. So the
+# grace is compared as digits before any arithmetic touches it, and a product that would not fit
+# is that largest integer, as in the Python.
+if [ -z "${SHIP_PR_REVIEW_STALL:-}" ]; then
+  GRACE_DIGITS="${GRACE#"${GRACE%%[!0]*}"}"
+  GRACE_DIGITS="${GRACE_DIGITS:-0}"
+  if [ "${#GRACE_DIGITS}" -gt 19 ] || { [ "${#GRACE_DIGITS}" -eq 19 ] &&
+    { [ "${GRACE_DIGITS%?}" -gt 614891469123651720 ] ||
+      { [ "${GRACE_DIGITS%?}" -eq 614891469123651720 ] && [ "${GRACE_DIGITS#"${GRACE_DIGITS%?}"}" -gt 5 ]; }; }; }; then
+    STALL=9223372036854775807
+  else
+    STALL=$((GRACE_DIGITS / 2 * 3 + GRACE_DIGITS % 2))
+  fi
+  unset GRACE_DIGITS
+else
+  STALL="$SHIP_PR_REVIEW_STALL"
+fi
 case "$STALL" in
 '' | *[!0-9]*) die "SHIP_PR_REVIEW_STALL must be a number of seconds, got '$STALL'" ;;
 esac
@@ -666,7 +693,9 @@ esac
 case "$CHECKS_INTERVAL" in
 '' | *[!0-9]*) die "SHIP_PR_CHECKS_INTERVAL must be whole seconds, got '$CHECKS_INTERVAL'" ;;
 esac
-[ "$CHECKS_INTERVAL" -gt 0 ] || die "SHIP_PR_CHECKS_INTERVAL must be at least 1 second, got '$CHECKS_INTERVAL'"
+# A number past bash's integer fails the test as 0 does, and bash's own complaint is silenced so
+# the refusal reads as the Python's (knobs.py's checks_timing).
+[ "$CHECKS_INTERVAL" -gt 0 ] 2>/dev/null || die "SHIP_PR_CHECKS_INTERVAL must be at least 1 second, got '$CHECKS_INTERVAL'"
 case "$CHECKS_WAIT" in
 '' | *[!0-9]*) die "SHIP_PR_CHECKS_WAIT must be whole seconds, got '$CHECKS_WAIT'" ;;
 esac
@@ -726,6 +755,8 @@ esac
 # constant whose being SET is itself read (SHIP_PR_ADVISORY_CHECKS, ADVISORY_FROM_ENV) needs its own
 # name for the forward, or the Python would read every default as a caller's choice. So does one no
 # caller's environment sets at all (THREADS_PAGE_CAP): its LUDICS_ name is the forward's alone.
+# lib/ludics/tests/test_prreview_parity.py classifies every pair and feeds each knob the caller
+# sets the same values here and in the Python's validators: both must accept or refuse alike.
 PY_FORWARD_VARS=(REPO=REPO REPO_FLAG=LUDICS_PR_REPO_FLAG REVIEWER=REVIEWER ROUND_THRESHOLD=SHIP_PR_ROUND_THRESHOLD
   ROUND_GAP=SHIP_PR_ROUND_GAP API_ATTEMPTS=SHIP_PR_API_ATTEMPTS API_BACKOFF=SHIP_PR_API_BACKOFF
   GRACE=SHIP_PR_REVIEW_GRACE STALL=SHIP_PR_REVIEW_STALL STALE_BASE=SHIP_PR_STALE_BASE
@@ -904,7 +935,8 @@ py_forward() { # <exec|call> <subcommand> <args...>
 # -C <dir> before the subcommand, `git -C`'s position, is moved to just after it for the three
 # subcommands that take one (CHECKOUT_VERBS): `pr-review.sh -C <wt> merge <pr> --wait` printed the
 # usage and exited 2 for six workers of one wave (ludics#1759). prreview/__main__.py's dispatch
-# does the same for the module run directly.
+# does the same for the module run directly. This list, main's dispatch and the cmd_<name> stubs
+# are checked against __main__.py's by lib/ludics/tests/test_prreview_parity.py.
 CHECKOUT_VERBS="merge merge-build local-review"
 main() {
   local clone="" clone_set="" repo_set="" word

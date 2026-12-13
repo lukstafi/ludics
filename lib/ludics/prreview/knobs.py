@@ -132,7 +132,8 @@ def review_clocks(env: Mapping[str, str]) -> tuple[int, int]:
     sat 35 minutes to over an hour, and since ludics-lite#760 a stall is what ``watch`` nudges on,
     so it is read at half again the grace rather than at twice it (ludics-lite#769)."""
     grace = _whole(env, "SHIP_PR_REVIEW_GRACE", "1200", "a number of seconds")
-    stall = _whole(env, "SHIP_PR_REVIEW_STALL", str(grace * 3 // 2), "a number of seconds")
+    # At most bash's largest integer, as pr-review.sh computes the default it forwards.
+    stall = _whole(env, "SHIP_PR_REVIEW_STALL", str(min(grace * 3 // 2, INTMAX)), "a number of seconds")
     return grace, stall
 
 
