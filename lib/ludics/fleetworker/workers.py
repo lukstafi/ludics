@@ -906,6 +906,9 @@ def worker_repo(cfg: Config, verb: str, box: str, name: str, lost: int | None = 
     return 1, "", ""
 
 
+REGISTRY_WAIT = 60.0  # open_executions' registry read, in seconds (wavedrive.py's A STALL bounds its own alike)
+
+
 def open_executions(cfg: Config, name: str) -> str:
     """THE GEMINI INTERRUPT's registry read (farside.UNSTICK, ludics#1756), UNSTICK's ``held``: the
     anchor's outstanding (not concluded) records whose ``request.worker`` is ``name`` and that are
@@ -913,10 +916,12 @@ def open_executions(cfg: Config, name: str) -> str:
     holds nothing -- as one line, ``<id> (<kind>, <state>, on <host>)`` each, ``; ``-joined; empty
     for none; or ``?<why>`` when the registry was not read, which the far side refuses on as it does
     on a record. Read for every interrupt (the near side does not know the worker's kind); only a
-    gemini worker's far side reads the answer."""
+    gemini worker's far side reads the answer. One ``execution list --active --compact`` (the records
+    not concluded, without their history), bounded by ``REGISTRY_WAIT`` as wave drive's read is: an
+    anchor that answers ssh and then hangs is unread past it."""
     from ludics.fleetworker.execution import listing, records_of
 
-    done = listing(cfg)
+    done = listing(cfg, None, {"active": True, "compact": True}, timeout=REGISTRY_WAIT)
     if done.unreachable:
         return f"?the registry on {cfg.anchor} did not answer"
     records = records_of(done.out) if done.rc == 0 else None

@@ -779,8 +779,10 @@ class OpenExecutions(unittest.TestCase):
         self.cfg = load_config(SCRIPT, {}, host="h")
 
     def held(self, done: Done) -> str:
-        with patch("ludics.fleetworker.execution.listing", return_value=done):
-            return workers.open_executions(self.cfg, "w1-42")
+        with patch("ludics.fleetworker.execution.listing", return_value=done) as read:
+            got = workers.open_executions(self.cfg, "w1-42")
+        read.assert_called_once_with(self.cfg, None, {"active": True, "compact": True}, timeout=workers.REGISTRY_WAIT)
+        return got
 
     def test_only_the_workers_outstanding_non_standing_records_are_held(self) -> None:
         def rec(rid: str, state: str, worker: str = "w1-42", **request: object) -> dict[str, object]:
@@ -844,6 +846,10 @@ class OwnHolds(unittest.TestCase):
 
     def test_a_listing_that_does_not_read_fails(self) -> None:
         self.assertEqual(self.own(self.line() + '{"event": "held", "slot"'), (1, "a listing line is not one JSON object"))
+        # A bad line first, then lines that read: the later ones never mask it.
+        waiting = json.dumps({"event": "waiting", "pid": 9}) + "\n"
+        self.assertEqual(self.own('{"event":"held","slot"\n' + self.line(own="/w/other")), (1, "a listing line is not one JSON object"))
+        self.assertEqual(self.own('{"event":"held","slot"\n' + waiting), (1, "a listing line is not one JSON object"))
         self.assertEqual(self.own("[1]\n{1}\n"), (1, "a listing line is not one JSON object"))
         self.assertEqual(self.own("Traceback: boom\n", rc=2), (1, "the listing exited 2: Traceback: boom"))
 

@@ -1786,8 +1786,10 @@ OWN_HOLDS = HOLDERS_READ + r"""own_holds() {
   fi
   # A line that opens `{` is a listing line and must parse as one JSON object (a cut line refuses);
   # any other line is the run's stderr, which `bounded` mixes in, and is not read.
-  out=$(printf '%s\n' "$out" | jq -Rr --arg c "${1%/}" '
-    select(startswith("{")) | (fromjson? // error("a cut line")) | if type == "object" then . else error("not an object") end
+  # One evaluation over the whole listing (-n, inputs), so the first bad line ends it: per-line
+  # evaluation would let a later good line's status mask an earlier error.
+  out=$(printf '%s\n' "$out" | jq -Rrn --arg c "${1%/}" '
+    inputs | select(startswith("{")) | (fromjson? // error("a cut line")) | if type == "object" then . else error("not an object") end
     | select(.event == "held" and (.record | type) == "object"
       and .record.verdict == "confirmed" and (.record.own_checkout | type) == "string"
       and (.record.own_checkout | rtrimstr("/")) == $c)

@@ -3227,15 +3227,27 @@ kill -9 "$gh1" 2>/dev/null; wait "$gh1" 2>/dev/null
 grep -q '^resumes=0$' "$gi/meta" && "$FW" status testbox gi 2>&1 | grep -q 'RUNNING' &&
   ok "...every refusal left the turn running and resumed nothing" || ko "a refused interrupt touched the worker: $(cat "$gi/meta")"
 for _ in $(seq 50); do [ -z "$("${FWG[@]}" execution slot --holders 2>/dev/null)" ] && break; sleep 0.1; done
-expect "an interrupt stops a live gemini turn's process" 0 "^INTERRUPTED testbox/gi kind=gemini session=agy-shim-[^ ]* from=RUNNING: the turn's process was stopped$" -- \
+gcid=$(sed -n 's/^session=//p' "$gi/meta" | head -n 1)
+expect "an interrupt stops a live gemini turn's process" 0 "^INTERRUPTED testbox/gi kind=gemini session=$gcid from=RUNNING: the turn's process was stopped$" -- \
   "${FWG[@]}" unstick testbox gi --interrupt --message "$TMP/msg.md"
-grep -q "^RESUMED testbox/gi kind=gemini session=agy-shim-.* resume=1 .*(interrupt: the gemini turn's process was stopped)$" <<<"$out" &&
-  ok "...then resumes the same conversation with the message" || ko "no resume after the interrupt: $out"
+grep -q "^RESUMED testbox/gi kind=gemini session=$gcid resume=1 .*(interrupt: the gemini turn's process was stopped)$" <<<"$out" &&
+  ok "...then resumes, its RESUMED line naming the conversation" || ko "no resume after the interrupt: $out"
 grep -q '^BOARD TALLY gint: "t-gi" interventions=1$' <<<"$out" && ok "...counted as an intervention on the worker's row" || ko "the interrupt was not counted: $out"
-gmsg=$(ls "$gi/messages/"*.md 2>/dev/null | tail -n 1)
-[ "$(head -n 1 "$gmsg")" = "(fleet-worker: your previous turn was interrupted by the coordinator before it finished; re-read your worktree, branch and PR before acting on the message below.)" ] &&
-  [ "$(tail -n +3 "$gmsg")" = "$(cat "$TMP/msg.md")" ] && ok "...the message prefixed by one line saying the turn was interrupted" || ko "the resumed message: $(cat "$gmsg")"
+# What the resumed agy really read: THIS resume's message (named on its RESUMED line), as the input
+# line run.sh feeds it, whole -- the interrupt's line, a blank line, then the coordinator's file.
+gmsg=$(sed -n "s/^RESUMED testbox\/gi .* message=\(.*\.md\) (interrupt: .*$/\1/p" <<<"$out")
+gjsonl=${gmsg%.md}.jsonl
+gwant="(fleet-worker: your previous turn was interrupted by the coordinator before it finished; re-read your worktree, branch and PR before acting on the message below.)"$'\n\n'"$(cat "$TMP/msg.md")"
+ggot=$(jq -r '.message.content' "$gjsonl" 2>/dev/null)
+[ -n "$gmsg" ] && grep -qF -- "--conversation $gcid < $(printf '%q' "$gjsonl")" "$gi/run.sh" && [ "$ggot" = "$gwant" ] &&
+  ok "...resuming its own conversation on the whole message, prefixed by one line saying the turn was interrupted" ||
+  ko "the resumed input: run.sh $(cat "$gi/run.sh") -- message $(cat "$gjsonl" 2>/dev/null)"
+goff=$(sed -n 's/^turn_offset=//p' "$gi/meta" | head -n 1)
 expect "...and the resumed turn reads it" 0 "DONE testbox/gi exit=0 result status=SUCCESS .*gemini did: (fleet-worker: your previous turn" -- "$FW" attach testbox gi --interval 1
+[ "$(tail -n +"$((goff + 1))" "$gi/stream.jsonl" | jq -r 'select(.event == "init") | .conversation_id')" = "$gcid" ] &&
+  ok "...in the conversation the stopped turn had (the resumed agy's own init)" || ko "the resumed turn's init: $(tail -n +"$((goff + 1))" "$gi/stream.jsonl")"
+! jq -e 'select(.event == "result") | .result.response | startswith("gemini did: HOLD")' "$gi/stream.jsonl" >/dev/null 2>&1 &&
+  ok "...and the stopped turn never reached its own result" || ko "the held turn finished: $(grep 'HOLD' "$gi/stream.jsonl")"
 expect "an interrupt to an ended gemini worker is refused: there is no turn to stop" 1 \
   "UNSTICK REFUSED testbox/gi: --interrupt reaches only a live claude worker on the stream-json channel or a live gemini worker, and this is kind=gemini, EXITED(0) -- nothing was sent" -- \
   "${FWG[@]}" unstick testbox gi --interrupt --message "$TMP/msg.md"
