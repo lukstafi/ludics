@@ -135,7 +135,8 @@ WT, BR, BASE (the full SHA), BASE_ORIGIN (the verified origin at prep time, or t
 revision), SCR, SCR_PARENT (the host-local, wave-shared parent of SCR), WORKER, HOST (the agent
 host), MODE, ACCEPTANCE (``measurement`` when ``--acceptance measurement`` was passed, else
 ``standard``), SLOT_WAIT (a batch's slot ``--wait``, execution.BATCH_SLOT_WAIT: THE BATCH WAIT, which
-``execution assign`` names too), PROJECT (THE PROJECT PART, only where a part names it), and the wave file's ``vars``;
+``execution assign`` names too), SHORT_BOUND (``execution slot --short``'s bound, config.SHORT_BOUND:
+slot.py's THE SHORT LANE), PROJECT (THE PROJECT PART, only where a part names it), and the wave file's ``vars``;
 ``leg.md`` is given LEG (the box), LEG_ID (its reservation id), LEG_WT (the far-side worktree),
 LEG_CHECKOUT and the leg's ``vars`` besides. The reservations' purposes are rendered with the same
 NAMEs, PROJECT aside.
@@ -283,7 +284,7 @@ from typing import Any, cast
 from ludics import cli, proc
 from ludics.fleetworker.board import place_key, placements_field, row_placements
 from ludics.fleetworker.boardstore import NO_BOARD_EXIT, legacy_farside
-from ludics.fleetworker.config import Config, in_roster
+from ludics.fleetworker.config import SHORT_BOUND, Config, in_roster
 from ludics.fleetworker.execution import BATCH_SLOT_WAIT, gh_timeout, listing, records_of
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.lease import anchor_gate, mutation_failure_status, triage_gate
@@ -915,7 +916,8 @@ def values_of(prep: Prep) -> dict[str, str]:
                    # Pure rendering callers can supply a Prep without resolving repository refs.
                    "BASE_ORIGIN": prep.base_origin or f"explicit commit {prep.base}", "SCR": prep.scratch, "WORKER": prep.worker,
                    "SCR_PARENT": os.path.dirname(prep.scratch), "HOST": prep.host, "MODE": prep.mode,
-                   "ACCEPTANCE": prep.acceptance or "standard", "SLOT_WAIT": BATCH_SLOT_WAIT})
+                   "ACCEPTANCE": prep.acceptance or "standard", "SLOT_WAIT": BATCH_SLOT_WAIT,
+                   "SHORT_BOUND": str(SHORT_BOUND)})
     if prep.issue_ref:
         values["ISSUE"] = prep.issue_ref
     else:

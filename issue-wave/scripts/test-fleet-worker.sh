@@ -4550,12 +4550,14 @@ for _ in $(seq 40); do grep -q "held for" "$TMP/tip-holder.log" 2>/dev/null && b
 expect "a loop run never waits for a busy GPU token" 1 "^TIP-RUN NOT STARTED tip-c: the slot did not run the command (EXECUTION SLOT REFUSED testbox: all 1 GPU tokens" -- \
   "${FWT[@]}" execution tip-run "$(tipreq tip-c)" --checkout "$tco" -- echo never
 [ "$(state_of tip-c)" = "concluded not-launched" ] && ok "...and concludes what it reserved not-launched" || ko "tip-c: $(state_of tip-c)"
-expect "...while a CPU run (--cpu) takes the other slot beside it" 0 "^TIP-RUN STARTED tip-d testbox $tip /" -- \
-  "${FWT[@]}" execution tip-run "$(tipreq tip-d)" --checkout "$tco" --runs "$TMP/tip runs" --cpu -- sh -c 'exit 3'
+# Three slots here: a box of two keeps its slot 2 as the short-batch lane (#1749), no loop run's.
+FWT3=(env FLEET_BOXES="testbox other" FLEET_BOX_CORRECTNESS_SLOTS="testbox=3" FLEET_BOX_GPU_TOKENS="testbox=1" "$FW")
+expect "...while a CPU run (--cpu) takes another slot beside it" 0 "^TIP-RUN STARTED tip-d testbox $tip /" -- \
+  "${FWT3[@]}" execution tip-run "$(tipreq tip-d)" --checkout "$tco" --runs "$TMP/tip runs" --cpu -- sh -c 'exit 3'
 tdir=$(sed -n "s/^TIP-RUN STARTED tip-d testbox $tip //p" <<<"$out")
 kill -9 "$tholder" 2>/dev/null; wait "$tholder" 2>/dev/null
 bash "$BG" wait "$tdir" --within 30 >/dev/null
-expect "...and a red command concludes as fail" 0 '"verdict": "fail"' -- "${FWT[@]}" execution conclude --from-bg-run "$tdir" --request tip-d --sha "$tip"
+expect "...and a red command concludes as fail" 0 '"verdict": "fail"' -- "${FWT3[@]}" execution conclude --from-bg-run "$tdir" --request tip-d --sha "$tip"
 # A checkout with changes of its own is never touched or run over.
 echo stray > "$tco/stray"
 expect "a dirty checkout is refused before anything touches it" 1 "^TIP-RUN NOT STARTED tip-e: $tco on testbox has uncommitted changes (1 path(s))" -- \
@@ -7457,14 +7459,38 @@ wait "$waiting_sibling"; waiting_rc=$?
 expect "a killed batch frees its slot (the kernel holds the lock, not a file)" 0 "slot 1 of 1" -- "${FWS[@]}" execution slot --wait 5 -- echo after-kill
 "${FWS2[@]}" execution slot -- sleep 30 > "$TMP/slot-h1.log" 2>&1 &
 h1=$!
-"${FWS2[@]}" execution slot -- sleep 30 > "$TMP/slot-h2.log" 2>&1 &
+# The second declares --short: a box of two keeps its slot 2 as the short-batch lane (#1749).
+"${FWS2[@]}" execution slot --short -- sleep 30 > "$TMP/slot-h2.log" 2>&1 &
 h2=$!
 if held "$TMP/slot-h1.log" "held" && held "$TMP/slot-h2.log" "held"; then
-  grep -q "slot 2 of 2 held" "$TMP/slot-h1.log" "$TMP/slot-h2.log" && ok "two batches run side by side on a two-slot box" || ko "the second batch did not take the second slot"
-  expect "...and a third waits for the deadline, then is refused" 1 "all 2 run-time correctness slots busy after 1s" -- "${FWS2[@]}" execution slot --wait 1 -- echo third
+  grep -q "slot 2 of 2, the short-batch lane, held" "$TMP/slot-h2.log" && grep -q "slot 1 of 2 held" "$TMP/slot-h1.log" &&
+    ok "two batches run side by side on a two-slot box, the short one in its lane" || ko "the second batch did not take the second slot"
+  expect "...and a third waits for the deadline, then is refused" 1 "all 2 run-time correctness slots busy after 1s, the short-batch lane (slot 2) included" -- "${FWS2[@]}" execution slot --short --wait 1 -- echo third
+  expect "...as is an ordinary one, told the lane is a --short batch's" 1 "all 1 run-time correctness slots an ordinary batch may take (1 of 2) busy after 0s; slot 2 of 2 is the short-batch lane, which only a batch declaring --short (bounded 1800s) takes" -- "${FWS2[@]}" execution slot --wait 0 -- echo ordinary
 fi
 kill -9 "$h1" "$h2" 2>/dev/null; wait "$h1" 2>/dev/null; wait "$h2" 2>/dev/null
 expect "the widened cap is read from FLEET_BOX_CORRECTNESS_SLOTS, not baked in" 0 "slot 1 of 2" -- "${FWS2[@]}" execution slot --wait 5 -- echo widened
+# THE SHORT LANE (#1749): on a box of three, slot 2 is the lane. Legs holding slots 1 and 3 keep every
+# ordinary batch out, and a --short batch still runs, ended at its bound.
+FWS3=(env FLEET_BOXES="testbox other" FLEET_BOX_CORRECTNESS_SLOTS="testbox=3" FLEET_BOX_GPU_TOKENS="" "$FW")
+"${FWS3[@]}" execution slot --cpu -- sleep 30 > "$TMP/slot-l1.log" 2>&1 &
+l1=$!
+"${FWS3[@]}" execution slot --cpu -- sleep 30 > "$TMP/slot-l3.log" 2>&1 &
+l3=$!
+if held "$TMP/slot-l1.log" "held for: sleep 30" && held "$TMP/slot-l3.log" "held for: sleep 30"; then
+  expect "an ordinary batch is refused while only the short-batch lane is free, which the refusal names" 1 \
+    "all 2 run-time correctness slots an ordinary batch may take (1, 3 of 3) busy after 0s; slot 2 of 3 is the short-batch lane, which only a batch declaring --short (bounded 1800s) takes" -- \
+    "${FWS3[@]}" execution slot --wait 0 --cpu -- echo ordinary
+  expect "...while a --short batch takes the lane" 0 "slot 2 of 3, the short-batch lane, held for: echo short" -- \
+    "${FWS3[@]}" execution slot --wait 0 --cpu --short -- echo short
+  expect "...which ends one that overruns its bound, exit 124, naming the short class" 124 "the batch declared --short, which bounds a batch at 1800s (its --deadline 1s)" -- \
+    "${FWS3[@]}" execution slot --wait 0 --cpu --short --deadline 1 -- sleep 30
+  expect "...and the lane is free again after it" 0 "slot 2 of 3, the short-batch lane, held for: echo again" -- \
+    "${FWS3[@]}" execution slot --wait 5 --cpu --short -- echo again
+fi
+kill -9 "$l1" "$l3" 2>/dev/null; wait "$l1" 2>/dev/null; wait "$l3" 2>/dev/null
+expect "--short beside a longer --deadline is refused before anything runs" 2 "--short bounds a batch at 1800s, and --deadline 1801 exceeds it" -- \
+  "${FWS3[@]}" execution slot --short --deadline 1801 -- echo never
 # A measurement owns the box through the registry, and the run-time lock reads that before locking.
 "${FWS[@]}" execution run "$(slotreq slot-measure measurement)" >/dev/null || ko "could not reserve the measurement (setup)"
 expect "a batch is refused while a measurement is outstanding on the box" 1 "a measurement holds the box exclusively (slot-measure)" -- "${FWS[@]}" execution slot -- echo during-measurement
@@ -7586,7 +7612,7 @@ if held "$TMP/slot-g1.log" "slot 1 of 3, GPU token 1 of 1 held"; then
   "${FWT[@]}" execution slot --cpu -- sleep 30 > "$TMP/slot-c1.log" 2>&1 &
   c1=$!
   if held "$TMP/slot-c1.log" "slot 3 of 3 held"; then
-    expect "CPU batches run beside the token holder, and a queued GPU batch holds no slot" 0 "slot 2 of 3 held for: echo cpu-beside" -- "${FWT[@]}" execution slot --wait 0 --cpu -- echo cpu-beside
+    expect "CPU batches run beside the token holder, and a queued GPU batch holds no slot" 0 "slot 2 of 3, the short-batch lane, held for: echo cpu-beside" -- "${FWT[@]}" execution slot --wait 0 --cpu --short -- echo cpu-beside
   fi
   kill -9 "$g1" 2>/dev/null; wait "$g1" 2>/dev/null
   wait "$g2"; rc=$?

@@ -17,6 +17,9 @@ the incident history behind each default. What is ported here, and from where:
   REGISTRY_PIN / pin_refusal
                            the registry a coordinator's far side pinned (ludics-lite#632; new with
                            the port, no shell original)
+  SHORT_BOUND              the short class's bound (slot.py's THE SHORT LANE, ludics#1749), here so
+                           prreview's merge build and the brief's rendering share it with the slot
+                           without importing the slot's locking machinery
 
 The script's own path is the forwarder's first argument (``"$0"``): ``here`` is its directory as
 ``cd "$(dirname "$0")" && pwd`` gives it (logical), and ``checkout`` the skills checkout by its
@@ -44,6 +47,10 @@ DEFAULT_HOSTNAME_MAP = (
 DEFAULT_SLOTS = "mac-studio=6 rog-nv-linux=4 minix-amd-linux=4 tuf-amd-linux=3 macbook-pro=4"
 GPU_TOKENS_DEFAULT = "rog-nv-linux=2"
 DEFAULT_SKILLS_REPOSITORY = "lukstafi/ludics"  # FLEET_SKILLS_REPOSITORY: lease.py's THE ONE-MACHINE RULE
+# THE SHORT LANE (slot.py, ludics#1749): the seconds an `execution slot --short` command may run. It
+# admits a merge build at its configured timeout (the default 1200, OCANNL's 1800; their histories ran
+# to 813 s and 1376 s) and keeps a full-suite leg (30-110 min) out of the lane.
+SHORT_BOUND = 1800
 
 
 def _or_default(env: Mapping[str, str], name: str, default: str) -> str:

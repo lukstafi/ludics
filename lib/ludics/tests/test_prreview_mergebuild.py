@@ -11,6 +11,7 @@ regression would bend first.
 from collections import Counter
 import concurrent.futures
 import contextlib
+import fcntl
 import io
 import json
 import shlex
@@ -31,6 +32,7 @@ import ludics.tests  # pyright: ignore[reportUnusedImport]
 from ludics import cli, grammar, proc
 from ludics.prreview import buildhistory, drift, mergebuild
 from ludics.prreview.core import Json
+from ludics.fleetworker.config import SHORT_BOUND
 from ludics.prreview.mergebuild import AboveGrammar, BuildConfig, build_inputs, build_reason, parse_config
 
 
@@ -1516,6 +1518,73 @@ class OwnMeasurement(Repo):
         self.assertIn("--slot-wait <seconds>", out, "a slot refusal names the override (#1724)")
         self.assertNotIn("is your own", out)
         self.assertNotIn("conclude your", out)
+
+
+class ShortLane(Repo):
+    """THE SHORT LANE (#1749, fleetworker/slot.py's): a build whose ``timeout`` fits the short class
+    declares ``--short``, its deadline its own ``timeout``; a longer one runs as an ordinary batch."""
+
+    def run_build(self, head: str, timeout: int, runner: str, env: dict[str, str],
+                  slot_wait: str = "None") -> tuple[int, str]:
+        code = (
+            "import sys\n"
+            "from ludics.prreview import mergebuild\n"
+            "from ludics import cli\n"
+            f"mergebuild._slot_runner = lambda: {runner!r}\n"
+            "try:\n"
+            f"    mergebuild._build('owner/repo', '7', {head!r}, 'main', {self.tip!r},"
+            f" mergebuild.BuildConfig('sh ./api.sh', ('*.sh',), {timeout}), 'test', slot_wait={slot_wait})\n"
+            "except cli.Exit as exc:\n"
+            "    sys.stdout.write(exc.message + '\\n')\n"
+            "    raise SystemExit(exc.rc)\n"
+        )
+        lib = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+        base = {k: v for k, v in os.environ.items() if k not in ("FLEET_SLOT_HELD", "FLEET_MEASUREMENT_HELD")}
+        done = subprocess.run([sys.executable, "-B", "-c", code], cwd=self.clone, capture_output=True, text=True,
+                              env={**base, "PYTHONPATH": lib, **env}, timeout=120)
+        return done.returncode, done.stdout + done.stderr
+
+    def test_the_declaration_follows_the_timeout(self) -> None:
+        head, _ = self.sides("keep", "seam() { :; }")
+        fake = os.path.join(self.dir, "fake-slot.sh")
+        with open(fake, "w", encoding="utf-8") as f:
+            f.write(_FAKE_SLOT)
+        open(os.path.join(self.dir, "release"), "w").close()
+        for timeout, short in ((1200, True), (SHORT_BOUND, True), (SHORT_BOUND + 1, False)):
+            with self.subTest(timeout=timeout):
+                rc, out = self.run_build(head, timeout, fake, {"FAKE_DIR": self.dir})
+                self.assertEqual(rc, 0, out)
+                argv = Path(self.dir, "argv").read_text().split("\n")
+                head_words = argv[: argv.index("--")]
+                self.assertEqual("--short" in head_words, short, head_words)
+                self.assertEqual(head_words[head_words.index("--deadline") + 1], str(timeout), "its own bound, unchanged")
+                said = (f"the short class, so the box's short-batch lane may take it (timeout {timeout}s within"
+                        f" {SHORT_BOUND}s)" if short else
+                        f"an ordinary batch, not the short class (timeout {timeout}s exceeds its {SHORT_BOUND}s)")
+                self.assertIn(said, out)
+
+    def test_on_a_box_whose_ordinary_slots_long_legs_hold_the_build_takes_the_lane(self) -> None:
+        """The saturation control (#1724), through the real slot: slots 1 and 3 of 3 held by legs."""
+        head, _ = self.sides("keep", "seam() { :; }")
+        slots = os.path.join(self.dir, "slots")
+        os.makedirs(os.path.join(slots, "testbox"))
+        for index in (1, 3):
+            descriptor = os.open(os.path.join(slots, "testbox", f"slot.{index}"), os.O_CREAT | os.O_RDWR, 0o644)
+            self.addCleanup(os.close, descriptor)
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        env = {"FLEET_LOCAL_BOX": "testbox", "FLEET_ANCHOR": "testbox", "FLEET_BOXES": "testbox",
+               "FLEET_ANCHOR_STATE": os.path.join(self.dir, "anchor"), "FLEET_STATE": os.path.join(self.dir, "state"),
+               "FLEET_BOX_CORRECTNESS_SLOTS": "testbox=3", "FLEET_BOX_GPU_TOKENS": "", "FLEET_SLOT_STATE": slots,
+               "FLEET_SYSTEMD_INHIBIT": "fleet-test-no-systemd-inhibit", "FLEET_CAFFEINATE": "fleet-test-no-caffeinate"}
+        runner = str(mergebuild.fleet_worker_path())
+        rc, out = self.run_build(head, 1200, runner, env, "mergebuild.SlotOverride(2, '--slot-wait')")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("slot 2 of 3, the short-batch lane, held for:", out)
+        self.assertIn("PASSED", out)
+        # The negative control: the same build, ordinary (its timeout past the bound), is refused.
+        rc, out = self.run_build(head, SHORT_BOUND + 1, runner, env, "mergebuild.SlotOverride(2, '--slot-wait')")
+        self.assertEqual(rc, 3, out)
+        self.assertIn("all 2 run-time correctness slots an ordinary batch may take (1, 3 of 3) busy after 2s", out)
 
 
 class Forwarded(Repo):

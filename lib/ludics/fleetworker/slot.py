@@ -68,6 +68,31 @@ brief:
   included. The boundary: the reservation is read once, at the batch's start, as the measurement
   check is; a batch that already held the highest slot when the reservation was taken keeps it
   until it ends, and the loop's batch is refused meanwhile.
+- THE SHORT LANE (ludics#1749): full-suite legs of 30 to 110 minutes held every slot of a box for
+  hours, and a worker's minute-long batches (a type check, one alias, a formatter, a merge build)
+  were refused after their whole wait. So one slot of a box of N >= 3 slots, slot N-1, is a lane
+  that only a batch declaring ``--short`` takes (``lane_slot``); slot N stays THE RESERVED SLOT's. A
+  box of two has its slot 2 as the lane while no slot reservation is outstanding there, and no lane
+  while one is (its one other slot is the workers' pool); a box of one has none. The lane is a slot
+  index, not a count of long holders, so the slot's own flock is the whole admission (no box-wide
+  lock), THE QUEUE needs nothing new (an ordinary waiter's published ``order`` never names the lane,
+  so no ordinary waiter ahead is allotted it), and no holder record is read to decide it. An
+  ordinary batch's order drops the lane; a short batch's tries it first, then its usual order
+  (``slot_order``). The lane is a slot of the batch's legal order or not at all: on a box whose GPU
+  tokens bind, a lane past the tokens is no GPU batch's, and a lane that is a token leaves token 1
+  to the rest. ``--short`` is also a bound: it sets ``--deadline`` to ``SHORT_BOUND`` (config.py), or
+  keeps a smaller one, and refuses a larger one, so THE GROUP's kill ends a batch that overruns its
+  declaration wherever it runs, lane or not, nested or not; a kill line then names the bound. The
+  bound is the command's run: the slot is held a little longer, for the guard's start before it and
+  the group's TERM-to-KILL grace after. A refusal is worded from the batch's own order and class: an
+  ordinary batch's counts the slots it may take and says which is the lane and who takes it; a
+  short batch's says the lane was busy too, or why it had none. Neither promises that a lock seen
+  free would have admitted the batch: THE QUEUE may have allotted it to a waiter ahead. What the lane
+  reads, a fail-closed allowlist: the box's slot and token counts, and the slot reservation THE
+  RESERVED SLOT reads; nothing else. The boundary: a batch holding the lane's slot when it became
+  the lane (a slot-2 batch of a two-slot box whose reservation ended, a batch started by a
+  fleet-worker older than #1749) keeps it until it ends. ``--short`` bypasses no measurement, no
+  drain, no token and no reservation, and is refused beside ``--reserved``.
 - THE IDLE LEG (ludics#1544, ``idleleg.py``): ``execution slot --idle-leg <runs parent>``, a query
   that takes nothing, reads the registry and names each standing leg of the caller's worker on
   another box that no run of the worker's under that parent appears to hold: advice for a batch
@@ -322,6 +347,7 @@ from typing import Any, Literal, NamedTuple, NoReturn, assert_never, cast
 
 from ludics import cli
 from ludics.fleetworker.config import (
+    SHORT_BOUND,
     Config,
     SpecError,
     box_correctness_slots,
@@ -818,7 +844,7 @@ def start_guard(box: str, guard: Guard, why: str) -> None:
 def run_command(prefix: str, box: str, command: Sequence[str], inhibitor: Guard | None, why: str,
                 deadline: int | None, nested: bool = False,
                 recorder: "Recorder | None" = None, on_start: Callable[[], None] | None = None,
-                record: RunRecord | None = None) -> NoReturn:
+                record: RunRecord | None = None, expired: str = "") -> NoReturn:
     """Run the command: resolved before the guard (a command that cannot be found takes no
     inhibitor), the guard beside it when there is one, then the command as the leader of a process
     group of its own, which a deadline or a signal to this wrapper ends (THE GROUP, ``group.py``).
@@ -836,7 +862,8 @@ def run_command(prefix: str, box: str, command: Sequence[str], inhibitor: Guard 
     started records nothing, and the deadline counts from the command's start as before.
     ``on_start`` (THE HOLDER RECORD) is called first, once the command has started, the moment its
     deadline starts to count. ``record`` (THE RUN RECORD, ``holdrecord.py``: a hold's ``--record``)
-    takes the command's output and, once it has ended, its status."""
+    takes the command's output and, once it has ended, its status. ``expired`` (THE SHORT LANE) is
+    said once the deadline has ended the command, before the wrapper exits 124."""
     if shutil.which(command[0]) is None:
         refuse_unrunnable(prefix, box, command, "no such executable")
     if prefix == SLOT_PREFIX and unguarded_pipeline(command):
@@ -894,6 +921,8 @@ def run_command(prefix: str, box: str, command: Sequence[str], inhibitor: Guard 
         case group.Exited(code=code):
             raise cli.Exit(code)
         case group.Expired():
+            if expired:
+                errline(expired)
             raise cli.Exit(124)
         case group.Killed(signum=signum) | group.Interrupted(signum=signum):
             group.die_of(signum)
@@ -1050,11 +1079,62 @@ def finite(value: object) -> bool:
         return False
 
 
+def lane_slot(cap: int, reservation: "Reservation | None") -> int | None:
+    """THE SHORT LANE's slot on a box of ``cap`` slots, given the slot reservation outstanding there
+    (THE RESERVED SLOT, any batch's), or None for no lane."""
+    if cap >= 3:
+        return cap - 1
+    return 2 if cap == 2 and reservation is None else None
+
+
+def slot_order(cap: int, tokens: int, cpu: bool, reservation: "Reservation | None", lane: int | None,
+               short: bool) -> list[int]:
+    """The slots a batch tries, in the order it tries them: THE GPU TOKENS' order, THE RESERVED
+    SLOT's filter, then THE SHORT LANE's: an ordinary batch never the lane, a short one the lane first
+    when its legal order has it."""
+    order = list(range(1, cap + 1)) if not tokens else list(range(cap, 0, -1)) if cpu else list(range(1, tokens + 1))
+    if reservation is not None:
+        # THE RESERVED SLOT: the reservation's batch takes its slot alone, every other batch the rest.
+        if reservation.mine:
+            return [reservation.index]
+        order = [i for i in order if i != reservation.index]
+    if lane is None:
+        return order
+    rest = [i for i in order if i != lane]
+    return [lane, *rest] if short and lane in order else rest
+
+
+def lane_text(box: str, cap: int, lane: int | None, short: bool, order: Sequence[int],
+              reservation: "Reservation | None", kept_out: bool) -> str:
+    """THE SHORT LANE's clause in a refusal: the class that takes the lane, and whether this batch was it."""
+    if lane is None:
+        if not short:
+            return ""
+        why = f"{cap} slot{'s' if cap != 1 else ''}" + (", one reserved for the integration loop" if reservation else "")
+        return f"; {box} has no short-batch lane ({why})"
+    if short and lane in order:
+        return f", the short-batch lane (slot {lane}) included"
+    if short:
+        return (f"; the short-batch lane, slot {lane} of {cap}, is no GPU token: a short batch that holds no GPU"
+                " declares --cpu")
+    if kept_out:
+        return (f"; slot {lane} of {cap} is the short-batch lane, which only a batch declaring --short"
+                f" (bounded {SHORT_BOUND}s) takes")
+    return ""
+
+
+def short_expired(box: str, bound: int | None) -> str:
+    """THE SHORT LANE's line after a --short batch's deadline ended it."""
+    return (f"{SLOT_PREFIX} {box}: the batch declared --short, which bounds a batch at {SHORT_BOUND}s (its --deadline"
+            f" {bound}s); a batch that needs longer runs without --short")
+
+
 def take_slot(box: str, directory: str, cap: int, tokens: int, cpu: bool, wait: int, inhibitor: Guard | None,
               command: Sequence[str], bound: int | None, waiting: "WaitingRecord | None" = None,
               release: Callable[[], None] = lambda: None, reservation: "Reservation | None" = None,
               owed: Callable[[float], str | None] | None = None,
-              measuring: Callable[[], str] | None = None, own_checkout: str = "") -> NoReturn:
+              measuring: Callable[[], str] | None = None, own_checkout: str = "",
+              lane: int | None = None, short: bool = False) -> NoReturn:
     """Wait up to ``wait`` seconds for a slot (a GPU token unless ``cpu``), then run the command in it;
     from the first pass that finds none free, under a WaitingRecord (``waiting``, when the window
     wait already keeps one). ``owed`` (THE OWN MEASUREMENT) is asked every ``OWN_POLL`` seconds of
@@ -1068,18 +1148,11 @@ def take_slot(box: str, directory: str, cap: int, tokens: int, cpu: bool, wait: 
     taken past the wait's bound, but the read can delay the refusal by up to its own bound
     (``WINDOW_OPEN_CHECK``) when the anchor is slow. ``own_checkout`` (``--own-checkout``, resolved
     by the caller) goes into the holder record, so ``--holders`` can say whose checkout a confirmed
-    hold is (ludics#1745)."""
-    # The candidate slots, in the order this batch tries them (THE GPU TOKENS).
-    order: Sequence[int]
-    if not tokens:
-        order = range(1, cap + 1)
-    elif cpu:
-        order = range(cap, 0, -1)
-    else:
-        order = range(1, tokens + 1)
-    if reservation is not None:
-        # THE RESERVED SLOT: the reservation's batch takes its slot alone, every other batch the rest.
-        order = [reservation.index] if reservation.mine else [i for i in order if i != reservation.index]
+    hold is (ludics#1745). ``lane`` is THE SHORT LANE's slot (``lane_slot``, resolved by the caller;
+    None: no lane), ``short`` whether this batch declared ``--short``."""
+    order = slot_order(cap, tokens, cpu, reservation, lane, short)
+    # The lane as this batch's class sees it: an ordinary batch kept out of a slot of its legal order.
+    kept_out = lane is not None and not short and lane in slot_order(cap, tokens, cpu, reservation, None, False)
     deadline = time.monotonic() + wait
     announced = False
     mine: tuple[float, int] | None = None  # THE QUEUE: this batch's place, once it waits
@@ -1100,14 +1173,22 @@ def take_slot(box: str, directory: str, cap: int, tokens: int, cpu: bool, wait: 
         if reservation is not None and reservation.mine:
             cli.say(f"{SLOT_PREFIX} REFUSED {box}: slot {reservation.index} of {cap}, reserved by {reservation.holder},"
                     f" busy after {wait}s{tail}")
-        elif reservation is not None and not (tokens and not cpu):
-            cli.say(f"{SLOT_PREFIX} REFUSED {box}: all {cap - 1} run-time correctness slots busy after {wait}s"
-                    f" (slot {reservation.index} of {cap} is reserved for the integration loop by {reservation.holder}){tail}")
+            raise cli.Exit(1)
+        # THE SHORT LANE: the slots counted are this batch's own order; the clause says the class.
+        may = f" an ordinary batch may take ({', '.join(str(i) for i in sorted(order))} of {cap})" if kept_out else ""
+        lane_clause = lane_text(box, cap, lane, short, order, reservation, kept_out)
+        if reservation is not None and not (tokens and not cpu):
+            cli.say(f"{SLOT_PREFIX} REFUSED {box}: all {len(order)} run-time correctness slots{may} busy after {wait}s"
+                    f" (slot {reservation.index} of {cap} is reserved for the integration loop by {reservation.holder})"
+                    f"{lane_clause}{tail}")
         elif tokens and not cpu:
-            cli.say(f"{SLOT_PREFIX} REFUSED {box}: all {tokens} GPU tokens (slots 1-{tokens} of {cap}) busy"
-                    f" after {wait}s; a batch that holds no GPU declares --cpu{tail}")
+            spread = (f"an ordinary batch may take (slots {', '.join(str(i) for i in order)} of {cap})" if kept_out
+                      else f"(slots 1-{tokens} of {cap})")
+            cli.say(f"{SLOT_PREFIX} REFUSED {box}: all {len(order)} GPU tokens {spread} busy"
+                    f" after {wait}s; a batch that holds no GPU declares --cpu{lane_clause}{tail}")
         else:
-            cli.say(f"{SLOT_PREFIX} REFUSED {box}: all {cap} run-time correctness slots busy after {wait}s{tail}")
+            cli.say(f"{SLOT_PREFIX} REFUSED {box}: all {len(order)} run-time correctness slots{may} busy after {wait}s"
+                    f"{lane_clause}{tail}")
         raise cli.Exit(1)
 
     while True:
@@ -1133,21 +1214,25 @@ def take_slot(box: str, directory: str, cap: int, tokens: int, cpu: bool, wait: 
                 waiting.done()
             release()   # held: the anchor's heartbeat has done its work (THE WAITERS)
             # THE HOLDER RECORD, for a drain waiting on it; its deadline's end once that counts.
-            taken = record_holder(descriptor, command, bound, own_checkout=own_checkout or None)
+            in_lane = index == lane
+            taken = record_holder(descriptor, command, bound, own_checkout=own_checkout or None, short=short,
+                                  lane=in_lane)
 
             def counting() -> None:
                 if bound is not None:
                     record_holder(descriptor, command, bound, time.monotonic() + bound, taken,
-                                  own_checkout=own_checkout or None)
+                                  own_checkout=own_checkout or None, short=short, lane=in_lane)
 
             held = f"slot {index} of {cap}"
             if tokens and index <= tokens:
                 held += f", GPU token {index} of {tokens}"
-            errline(f"{SLOT_PREFIX} {box}: {held} held for: {' '.join(command)}")
+            if in_lane:
+                held += ", the short-batch lane"
+            errline(f"{SLOT_PREFIX} {box}: {held}{',' if in_lane else ''} held for: {' '.join(command)}")
             # The marker a nested `execution slot` (and a runner that takes its own slot) reads.
             os.environ["FLEET_SLOT_HELD"] = f"{box} {index} {cap} {'gpu' if not tokens or index <= tokens else 'cpu'}"
             run_command(SLOT_PREFIX, box, command, inhibitor, f"{box} {held}: {' '.join(command)}", bound,
-                        on_start=counting)
+                        on_start=counting, expired=short_expired(box, bound) if short else "")
         if owed is not None and time.monotonic() - asked >= OWN_POLL and (left := deadline - time.monotonic()) > 0:
             asked = time.monotonic()
             if (line := owed(left)) is not None:
@@ -1164,7 +1249,7 @@ def take_slot(box: str, directory: str, cap: int, tokens: int, cpu: bool, wait: 
             errline(f"{SLOT_PREFIX} {box}: {IDLE_LEG_POINTER}")
             announced = True
         if waiting is None:
-            waiting = WaitingRecord(directory, command, "slot", "cpu" if cpu else "gpu")
+            waiting = WaitingRecord(directory, command, "slot", "cpu" if cpu else "gpu", short)
         else:
             waiting.phase("slot")
         mine = waiting.queue(order)
@@ -1293,7 +1378,7 @@ def inhibitor_path(cfg: Config) -> Guard | None:
 
 SLOT_USAGE = (
     "execution slot [--bg <parent>] [--wait <seconds>] [--wait-window[=<seconds>]] [--cpu|--gpu] [--deadline <seconds>]"
-    " [--reserved <id>] [--own-checkout <dir>]"
+    " [--short] [--reserved <id>] [--own-checkout <dir>]"
     " -- <command> [args...]"
     " | execution slot --probe"
     " | execution slot --holders"
@@ -1329,6 +1414,7 @@ class SlotArgs:
     idle_leg: str = ""  # --idle-leg <runs parent> (THE IDLE LEG): name the worker's idle standing legs, take nothing
     reserved: str = ""  # --reserved <id> (THE RESERVED SLOT): the slot reservation this batch runs under
     own_checkout: str = ""  # --own-checkout <dir> (THE OWN MEASUREMENT): whose worker's measurement it never waits for
+    short: bool = False  # --short (THE SHORT LANE): may take the lane, and ``deadline`` is at most SHORT_BOUND
 
 
 def parse_deadline(verb: str, args: list[str], i: int) -> int:
@@ -1351,7 +1437,7 @@ def parse_slot(args: list[str]) -> SlotArgs:
             die("execution slot: --idle-leg takes one word, the absolute directory your bg-run.sh runs are under;"
                 " it runs nothing")
         return SlotArgs(600, "", False, "", [], idle_leg=args[1])
-    wait, kind, probe, bg, reserved, own_checkout = 600, "", False, "", "", ""
+    wait, kind, probe, bg, reserved, own_checkout, short = 600, "", False, "", "", "", False
     deadline: int | None = None
     window_wait: WindowBound | None = None
     wait_text = "600"
@@ -1392,6 +1478,8 @@ def parse_slot(args: list[str]) -> SlotArgs:
                 die("execution slot: --reserved takes the slot reservation's request id")
             reserved = args[i + 1]
             i += 1
+        elif arg == "--short":
+            short = True
         elif arg == "--wait-window":
             window_wait = BY_DEADLINE
         elif arg.startswith("--wait-window="):
@@ -1418,9 +1506,21 @@ def parse_slot(args: list[str]) -> SlotArgs:
         die("execution slot: --probe takes no --reserved; it runs nothing")
     if probe and own_checkout:
         die("execution slot: --probe takes no --own-checkout; it runs nothing")
+    if probe and short:
+        die("execution slot: --probe takes no --short; it runs nothing")
+    if short and reserved:
+        die("execution slot: --short and --reserved are exclusive: a reserved batch takes its reserved slot alone")
+    if short:
+        # THE SHORT LANE: the declaration is a bound, resolved once every option is read.
+        if deadline is None:
+            deadline = SHORT_BOUND
+        elif deadline > SHORT_BOUND:
+            die(f"execution slot: --short bounds a batch at {SHORT_BOUND}s, and --deadline {deadline} exceeds it:"
+                " drop --short for a longer batch, or give a --deadline within the bound")
     if not probe and not command:
         die("execution slot: a command to hold the slot around is required, after --")
-    return SlotArgs(wait, kind, probe, bg, command, window_wait, deadline, reserved=reserved, own_checkout=own_checkout)
+    return SlotArgs(wait, kind, probe, bg, command, window_wait, deadline, reserved=reserved, own_checkout=own_checkout,
+                    short=short)
 
 
 def measurement_records(records: list[dict[str, Any]], box: str) -> list[dict[str, Any]]:
@@ -1661,8 +1761,8 @@ def waiter_id(cfg: Config) -> str:
 class WaitingRecord:
     """THE WAITING RECORD (ludics-lite#719): ``<slot directory>/waiting.<pid>``, one JSON object
     (``pid``, ``command``, ``argv``, ``since``, ``phase`` -- ``window`` while it waits out a
-    measurement, ``slot`` while it waits for a free slot -- and ``kind``, the slot it asks for; in
-    phase ``slot``, THE QUEUE's ``queued``, ``order`` and ``polled`` too), flocked by this process for as long as it waits. ``command`` is text for a person, the words
+    measurement, ``slot`` while it waits for a free slot -- and ``kind``, the slot it asks for, and ``short``, whether it declared ``--short`` (THE SHORT
+    LANE); in phase ``slot``, THE QUEUE's ``queued``, ``order`` and ``polled`` too), flocked by this process for as long as it waits. ``command`` is text for a person, the words
     joined with no quoting and cut to 300 characters; ``argv`` is those words whole, for a reader
     that has to tell them apart (``holders.waiting_records``: a merge build's PR is its last word).
     ``slot --holders`` lists a record only while its flock is held,
@@ -1672,11 +1772,12 @@ class WaitingRecord:
     and releases it before the batch runs or is refused: the descriptor is not inherited, but this
     process outlives its command as its parent, and would otherwise hold it for the whole batch."""
 
-    def __init__(self, directory: str, command: Sequence[str], phase: str, kind: str) -> None:
+    def __init__(self, directory: str, command: Sequence[str], phase: str, kind: str, short: bool = False) -> None:
         self.path = os.path.join(directory, f"waiting.{os.getpid()}")
         self.fields: dict[str, Any] = {"pid": os.getpid(), "command": " ".join(command)[:300],
                                        "argv": list(command),
-                                       "since": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "kind": kind}
+                                       "since": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "kind": kind,
+                                       "short": short}
         self.descriptor: int | None = None
         self.written = 0  # bytes of the record's text in the file (``write``)
         try:
@@ -1920,12 +2021,17 @@ class Reservation:
     mine: bool
 
 
+def slot_reservations(records: list[dict[str, Any]], box: str) -> list[dict[str, Any]]:
+    """THE RESERVED SLOT's records: those outstanding on ``box`` that reserve a slot (suspended included)."""
+    return [r for r in records if r.get("state") != "concluded" and r.get("slot_reservation") is True
+            and field(r, "request", "execution_host") == box]
+
+
 def reserved_slot(box: str, cap: int, tokens: int, cpu: bool, records: list[dict[str, Any]],
                   named: str) -> Reservation | Refused | None:
     """THE RESERVED SLOT (see the header) off the registry read: the reservation, or None, or the refusal
     of a ``--reserved`` batch that is not the reservation's."""
-    held = [r for r in records if r.get("state") != "concluded" and r.get("slot_reservation") is True
-            and field(r, "request", "execution_host") == box]
+    held = slot_reservations(records, box)
     ids = ", ".join(str(r.get("request_id")) for r in held)
     if held and cap < 2:
         errline(f"{SLOT_PREFIX} NOTE {box}: {ids} reserves a slot, but {box} has one; nothing is reserved")
@@ -2048,6 +2154,8 @@ def cmd_slot(cfg: Config, args: list[str]) -> int:
             argv.append(parsed.kind)
         if parsed.deadline is not None:
             argv += ["--deadline", str(parsed.deadline)]
+        if parsed.short:
+            argv.append("--short")
         if parsed.reserved:
             argv += ["--reserved", parsed.reserved]
         if parsed.own_checkout:
@@ -2068,7 +2176,8 @@ def cmd_slot(cfg: Config, args: list[str]) -> int:
                 cli.say(line)
                 return 1
             case Inside():
-                run_command(SLOT_PREFIX, box, command, None, "", parsed.deadline, nested=True)
+                run_command(SLOT_PREFIX, box, command, None, "", parsed.deadline, nested=True,
+                            expired=short_expired(box, parsed.deadline) if parsed.short else "")
             case Take():
                 del os.environ["FLEET_SLOT_HELD"]
             case _:
@@ -2091,7 +2200,8 @@ def cmd_slot(cfg: Config, args: list[str]) -> int:
         verdict = measured_verdict(box, marker_measure, judge_measurement(box, directory, marker_measure, measuring), command)
         match verdict:
             case Inside():
-                run_command(SLOT_PREFIX, box, command, None, "", parsed.deadline, nested=True)
+                run_command(SLOT_PREFIX, box, command, None, "", parsed.deadline, nested=True,
+                            expired=short_expired(box, parsed.deadline) if parsed.short else "")
             case Take():
                 del os.environ["FLEET_MEASUREMENT_HELD"]
             case Refused(line=line):
@@ -2109,7 +2219,7 @@ def cmd_slot(cfg: Config, args: list[str]) -> int:
     # marker that the judgement above did not admit): there it would wait for its own measurement.
     waiting: WaitingRecord | None = None
     if measuring and window_wait is not None:
-        waiting = WaitingRecord(directory, command, "window", "cpu" if cpu else "gpu")
+        waiting = WaitingRecord(directory, command, "window", "cpu" if cpu else "gpu", parsed.short)
 
         def owed_or_holding(read: list[dict[str, Any]]) -> list[dict[str, Any]]:
             # THE OWN MEASUREMENT, on every read of the wait: a window of the worker's own that opens
@@ -2185,7 +2295,8 @@ def cmd_slot(cfg: Config, args: list[str]) -> int:
     inside = bool(os.environ.get("FLEET_MEASUREMENT_HELD"))
     take_slot(box, directory, cap, tokens, cpu, parsed.wait, inhibitor_path(cfg), command, parsed.deadline, waiting,
               lambda: release_waiter(cfg, waiter), reservation, owed=owed_now if own else None,
-              measuring=None if inside else measuring_now, own_checkout=os.path.realpath(own) if own else "")
+              measuring=None if inside else measuring_now, own_checkout=os.path.realpath(own) if own else "",
+              lane=lane_slot(cap, reservation), short=parsed.short)
 
 
 def outstanding_at_timeout(records: list[dict[str, Any]], box: str) -> str:

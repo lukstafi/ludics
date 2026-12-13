@@ -33,7 +33,7 @@ The slot count is a RUN-TIME count, and `execution slot` is the single run-time 
 correctness run on a box, assigned or standing, is wrapped on that box in
 
 ```
-fleet-worker.sh execution slot [--wait <seconds>] [--wait-window[=<seconds>]] [--cpu|--gpu] [--deadline <seconds>] -- <command>
+fleet-worker.sh execution slot [--wait <seconds>] [--wait-window[=<seconds>]] [--cpu|--gpu] [--deadline <seconds>] [--short] -- <command>
 ```
 
 It holds one of the box's slots for exactly as long as the command runs, and returns the
@@ -44,6 +44,9 @@ What the caller decides:
 
 - **`--cpu` or not.** Every batch is a GPU batch unless it declares `--cpu` (a CPU backend such as
   OCANNL's cc, or a repository with no GPU work). A batch that forgot it only waits longer.
+- **`--short` or not.** A batch of minutes (a type check, one alias, a formatter, a merge build)
+  declares `--short`: it may take the box's short-batch lane, which no full-suite leg takes, and
+  is ended at 1800 s (`slot.py`'s THE SHORT LANE).
 - **One command, never a pipe.** The command after `--` is exec'd, not interpreted, so a shell
   builtin or an `&&` chain goes as `sh -c '...'`. **Never pipe a suite**: a pipeline's status is
   its last stage's, so a failed suite piped through `tail` reads `rc=0`. Steps that belong together

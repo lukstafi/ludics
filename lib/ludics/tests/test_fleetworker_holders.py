@@ -11,7 +11,7 @@ import shutil
 import tempfile
 import time
 import unittest
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 from unittest import mock
 
@@ -237,10 +237,11 @@ class Confirmation(SlotDir):
     from the lock table, /proc/<pid>/fd or lsof -- never from ps."""
 
     def record(self, name: str, pid: int, deadline: int | None = 600, expires: float | None = None,
-               own_checkout: str | None = None) -> None:
+               own_checkout: str | None = None, extra: Mapping[str, object] | None = None) -> None:
         with open(os.path.join(self.dir, name), "w") as stream:
             stream.write(json.dumps({"pid": pid, "command": ["make", "a b"], "started": 1_800_000_000,
-                                     "deadline": deadline, "expires": expires, "own_checkout": own_checkout}))
+                                     "deadline": deadline, "expires": expires, "own_checkout": own_checkout,
+                                     **(extra or {})}))
 
     def fake_proc(self, openers: dict[int, str]) -> str:
         """A /proc with ``self/fd`` (so the proc-fd reader is chosen), each pid's fd 3 linked to its path."""
@@ -285,6 +286,26 @@ class Confirmation(SlotDir):
         locks = self.write_table([self.table_line("slot.1", 4242)])
         record = self.one(FakePs({4242: ("alice", "python3 fleet-worker")}), locks=locks)
         self.assertEqual((record["verdict"], record["own_checkout"]), ("confirmed", None))
+
+    def test_the_short_lane_fields_are_shown_only_for_a_confirmed_record(self) -> None:
+        """THE SHORT LANE (ludics#1749): the declared class and whether the slot is the lane."""
+        self.hold("slot.1")
+        locks = self.write_table([self.table_line("slot.1", 4242)])
+        ps = FakePs({4242: ("alice", "python3 fleet-worker")})
+        for extra, shown in (({"short": True, "lane": True}, (True, True)), ({"short": True, "lane": False}, (True, False)),
+                             ({}, (False, False))):
+            with self.subTest(extra=extra):
+                self.record("slot.1", 4242, 1800, extra=extra)
+                record = self.one(ps, locks=locks)
+                self.assertEqual((record["verdict"], record["short"], record["lane"]), ("confirmed", *shown))
+        self.record("slot.1", 4242, 1800, extra={"short": True, "lane": True})
+        record = self.one(FakePs({4343: ("bob", "python3 fleet-worker")}),
+                          locks=self.write_table([self.table_line("slot.1", 4343)]))
+        self.assertEqual((record["verdict"], record["short"], record["lane"]), ("unconfirmed", None, None))
+        for bad in ({"short": "yes"}, {"lane": 1}, {"short": None}):
+            with self.subTest(bad=bad):
+                self.record("slot.1", 4242, 1800, extra=bad)
+                self.assertIsNone(slotrecord.read_holder(os.path.join(self.dir, "slot.1")), "not a record's shape")
 
     def test_a_record_of_another_pid_than_the_lock_table_s_is_unconfirmed_and_shows_nothing_of_itself(self) -> None:
         self.hold("slot.1")
@@ -417,13 +438,13 @@ class Waiters(WaitingDir):
 
     def test_a_locked_record_is_listed_in_order_of_its_wait_and_an_unlocked_one_is_not(self) -> None:
         self.record(12, json.dumps({"pid": 12, "command": "make b", "since": "2026-10-20T10:00:05Z",
-                                    "phase": "slot", "kind": "cpu"}))
+                                    "phase": "slot", "kind": "cpu", "short": True}))
         self.record(11, json.dumps({"pid": 11, "command": "make a", "since": "2026-10-20T10:00:01Z",
-                                    "phase": "window", "kind": "gpu"}))
+                                    "phase": "window", "kind": "gpu", "short": False}))
         self.record(13, "{}", locked=False)
         lines = holders.waiters("testbox", self.dir)
-        self.assertEqual([(line["pid"], line["phase"], line["kind"], line["command"]) for line in lines],
-                         [(11, "window", "gpu", "make a"), (12, "slot", "cpu", "make b")])
+        self.assertEqual([(line["pid"], line["phase"], line["kind"], line["short"], line["command"]) for line in lines],
+                         [(11, "window", "gpu", False, "make a"), (12, "slot", "cpu", True, "make b")])
         self.assertEqual({(line["event"], line["source"], line["box"]) for line in lines},
                          {("waiting", "waiting-record", "testbox")})
         self.assertEqual([line["unknown"] for line in lines], [{}, {}])
@@ -432,9 +453,14 @@ class Waiters(WaitingDir):
         self.record(21, "{")
         self.record(22, json.dumps({"pid": 22, "since": "2026-10-20T10:00:00Z", "phase": "slot", "kind": "cpu"}))
         lines = {line["pid"]: line for line in holders.waiters("testbox", self.dir)}
-        self.assertEqual(set(lines[21]["unknown"]), {"phase", "kind", "command", "since"})
-        self.assertEqual(list(lines[22]["unknown"]), ["command"])
+        self.assertEqual(set(lines[21]["unknown"]), {"phase", "kind", "short", "command", "since"})
+        # A record older than THE SHORT LANE (ludics#1749) names no class: unknown, never read as either.
+        self.assertEqual(list(lines[22]["unknown"]), ["short", "command"])
         self.assertIsNone(lines[22]["command"])
+        self.assertIsNone(lines[22]["short"])
+        self.record(23, json.dumps({"pid": 23, "since": "s", "phase": "slot", "kind": "cpu", "command": "x", "short": "yes"}))
+        line = {line["pid"]: line for line in holders.waiters("testbox", self.dir)}[23]
+        self.assertEqual((line["short"], list(line["unknown"])), (None, ["short"]))
 
     def test_a_command_with_undecodable_bytes_is_shown_escaped(self) -> None:
         argument = b"caf\xe9".decode("utf-8", "surrogateescape")

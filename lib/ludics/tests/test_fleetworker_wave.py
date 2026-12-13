@@ -25,7 +25,7 @@ from ludics import agy, cli, proc
 from ludics.fleetworker import assign, boardstore, execution, farside, farsideclose, gate, handoff, placement, preflight, registry, revision, stalltree, takeover, tally, tiprun, wave, wavedecide, wavedefaults, wavedrive, wavelaunch, waveloop, waveprep, wavereview, waveunprep, workers
 from ludics.fleetworker.boardstore import NO_BOARD_EXIT
 from ludics.fleetworker.supervision import cap_line, confirms_line, converge_line, converge_note, listed_line
-from ludics.fleetworker.config import Config, load_config
+from ludics.fleetworker.config import SHORT_BOUND, Config, load_config
 from ludics.fleetworker.transport import UNREACHABLE, Done
 from ludics.fleetworker.wavebrief import Part, cmd_render, render
 from ludics.prreview.state import PR_FEED_FILTER
@@ -4558,6 +4558,9 @@ def assert_batch_wait(test: unittest.TestCase, brief: str) -> None:
     states both wait execution.BATCH_SLOT_WAIT, the wait ``execution assign`` renders (assign.BATCH_FORM)."""
     test.assertIn(f"--cpu --wait {execution.BATCH_SLOT_WAIT} --wait-window --own-checkout", brief)
     test.assertIn(f"`fleet-worker.sh {assign.BATCH_FORM} -- <command>`", brief)
+    # THE SHORT LANE (ludics#1749): the short form and its bound, config.SHORT_BOUND.
+    test.assertIn(f"adds `--short` before\nthe `--`: the box's short-batch lane, which no full-suite leg takes, may then"
+                  f" take it, and the\nbatch is ended at {SHORT_BOUND} s.", brief)
 
 
 class ShippedTemplate(unittest.TestCase):

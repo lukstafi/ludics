@@ -171,6 +171,11 @@ no deadline for the whole command. The slot names each measurement it waits for 
 coordinator, worker and issue) the moment it finds it: the wrapper's two streams are this
 process's stderr, not captured, so those lines reach the caller as said, not after the wait.
 The build's deadline and status file decide the verdict, as below.
+THE SHORT LANE (#1749; fleetworker/slot.py's): a build whose configured ``timeout`` is within
+``SHORT_BOUND`` (config.py, 1800 s: the default 1200 and OCANNL's 1800 both are) declares
+``--short``, so the box's short-batch lane, which full-suite legs never take, may take it; its
+deadline stays its ``timeout``, so the declaration never ends a build sooner than without it. A
+longer ``timeout`` runs as an ordinary batch, and the build's first line says which.
 The slot also takes ``--own-checkout <the clone>`` (#875; fleetworker/slot.py's THE OWN
 MEASUREMENT): a measurement on this box that the registry binds to the worker whose standing
 reservation is this clone concludes only once that worker reports its EXECUTION_RESULT, so the slot
@@ -479,6 +484,7 @@ from ludics.prreview import buildhistory, commentonly
 from ludics.prreview.branchtip import FULL_SHA
 from ludics.prreview.clock import Clock
 from ludics.prreview.core import GhFailed, GhOk, GhSession, GhUnanswered, fail, warn
+from ludics.fleetworker.config import SHORT_BOUND
 from ludics.prreview.knobs import SLOT_WAIT_MAX
 from ludics.prreview.drift import Drift
 from ludics.prreview.gate import github_file_absent
@@ -1956,8 +1962,14 @@ def _run(
             f" a measurement on this box waited for up to {window}s)"
         )
         own = ["--own-checkout", subject.clone] if subject.clone else []
+        # THE SHORT LANE: a build whose own bound fits the short class declares it, its deadline unchanged.
+        short = config.timeout <= SHORT_BOUND
+        where_run += (f"; the short class, so the box's short-batch lane may take it (timeout {config.timeout}s"
+                      f" within {SHORT_BOUND}s)" if short else
+                      f"; an ordinary batch, not the short class (timeout {config.timeout}s exceeds its {SHORT_BOUND}s)")
         wrapped = ["bash", runner, "execution", "slot", "--cpu", "--wait", str(slot_wait[0]),
-                   f"--wait-window={window}", *own, "--deadline", str(config.timeout), "--", *wrapped]
+                   f"--wait-window={window}", *own, *(["--short"] if short else []), "--deadline", str(config.timeout),
+                   "--", *wrapped]
         bound += slot_wait[0] + window + 120
     else:
         where_run = "bare (this box has no run-time slots)"

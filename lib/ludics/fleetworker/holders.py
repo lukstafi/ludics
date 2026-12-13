@@ -37,7 +37,9 @@ One line per held slot file, its fields:
   ``--deadline``), and ``own_checkout`` (ludics#1745: the checkout the batch's ``execution slot
   --own-checkout`` named, resolved to its realpath on this box when the slot was taken -- the
   spelling a launch records as a worker's worktree -- ``null`` for a batch that named none or a
-  record from before the field); each of those five is ``null`` otherwise. ``own_checkout`` is a STABLE
+  record from before the field), and THE SHORT LANE's ``short`` (the batch declared ``--short``) and
+  ``lane`` (the slot it took is the box's short-batch lane; slot.py, ludics#1749), each ``false`` for
+  a record from before them; each of those seven is ``null`` otherwise. ``own_checkout`` is a STABLE
   name, read by ``wave drive``'s A STALL (wavedrive.py: a confirmed hold of the worker's own checkout
   explains its quiet) and by the interrupt guard of ludics#1756: renaming it breaks both. It is the
   taker's declaration, which THE CONFIRMATION ties to the held slot; it does not verify the batch
@@ -46,7 +48,8 @@ One line per held slot file, its fields:
 Then one line per batch WAITING here (ludics-lite#719), from its ``waiting.<pid>`` record
 (slot.py's ``WaitingRecord``): ``box``, ``at``, ``event`` ``waiting``, ``phase`` (``window`` while
 it waits out a measurement, ``slot`` while it waits for a free slot), ``kind`` (the slot it asks
-for), ``pid``, ``command``, ``since`` (when it began to wait), ``source`` ``waiting-record``, and
+for), ``short`` (whether it declared ``--short``, THE SHORT LANE; ``null``, and named in
+``unknown``, for a record older than that), ``pid``, ``command``, ``since`` (when it began to wait), ``source`` ``waiting-record``, and
 ``unknown`` as above for a record whose text does not parse. Its order is the records' ``since``.
 ``waiting_records`` is the other reader of those records, for a command's words (``prs``, #982).
 
@@ -340,7 +343,7 @@ def record_field(holder: slotrecord.Holder, confirmation: Confirmation, clock: f
     field: dict[str, Any] = {"verdict": confirmation.verdict, "by": confirmation.by, "pid": holder.pid,
                              "pids": None if confirmation.pids is None else list(confirmation.pids),
                              "why": confirmation.why, "command": None, "taken": None, "deadline": None, "left": None,
-                             "own_checkout": None}
+                             "own_checkout": None, "short": None, "lane": None}
     if confirmation.verdict == "confirmed":
         left = None
         if holder.deadline is not None:
@@ -351,7 +354,7 @@ def record_field(holder: slotrecord.Holder, confirmation: Confirmation, clock: f
         except (OverflowError, ValueError, OSError):  # a finite epoch second past a datetime's range
             taken = None
         field |= {"command": shlex.join(holder.command), "deadline": holder.deadline, "left": left, "taken": taken,
-                  "own_checkout": holder.own_checkout}
+                  "own_checkout": holder.own_checkout, "short": holder.short, "lane": holder.lane}
     return field
 
 
@@ -516,17 +519,23 @@ def waiters(box: str, directory: str) -> list[dict[str, Any]]:
     lines: list[dict[str, Any]] = []
     for pid, path in waiting_files(directory):
         line: dict[str, Any] = {"box": box, "at": at, "event": "waiting", "phase": None, "kind": None,
-                                "pid": pid, "command": None, "since": None,
+                                "pid": pid, "command": None, "since": None, "short": None,
                                 "source": "waiting-record", "unknown": {}}
         try:
             with open(path, encoding="utf-8") as record:
                 data: Any = json.loads(record.read())
         except (OSError, ValueError) as exc:
             why = f"{path}: {getattr(exc, 'strerror', None) or exc}"
-            line["unknown"] = {key: why for key in ("phase", "kind", "command", "since")}
+            line["unknown"] = {key: why for key in ("phase", "kind", "short", "command", "since")}
             lines.append(line)
             continue
         fields = cast(dict[str, Any], data) if isinstance(data, dict) else {}
+        # THE SHORT LANE's declaration, a boolean (the string fields' loop below would drop it).
+        short: Any = fields.get("short")
+        if isinstance(short, bool):
+            line["short"] = short
+        else:
+            line["unknown"]["short"] = f"{path}: no short recorded (a waiter older than ludics#1749)"
         for key in ("phase", "kind", "command", "since"):
             value = fields.get(key)
             if isinstance(value, str):

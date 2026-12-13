@@ -10,7 +10,7 @@
 # line at its file's size today; write it to another file and move that over this one.
 974 after-merge/SKILL.md
 13385 issue-wave/SKILL.md
-14460 ship-pr/SKILL.md
+14469 ship-pr/SKILL.md
 730 wait-and-proceed/SKILL.md
 2751 routines/daily-issue-planning/SKILL.md
 2321 routines/ocannl-ci-red-triage/SKILL.md
@@ -22,7 +22,7 @@
 2840 issue-wave/references/cli-claude.md
 419 issue-wave/references/cli-codex.md
 5236 issue-wave/references/coordinator-kit.md
-10744 issue-wave/references/executions.md
+10784 issue-wave/references/executions.md
 3535 issue-wave/references/integration-loop.md
 466 issue-wave/references/linux-boxes.md
 753 issue-wave/references/native-antigravity.md
