@@ -7534,7 +7534,7 @@ class DriveStall(DriveCase):
         self.assertEqual(self.stalls(), [])
         self.polls(30000.0 + 630 + 900, 30000.0 + 630 + 900)
         self.assertEqual(len(self.stalls()), 1)
-        sample = {"at": 10.0, "procs": {"1 x": {"cpu": 50.0, "since": 0.0, "from": 0.0}}}
+        sample = {"at": 10.0, "procs": {"1 x": {"cpu": 50.0, "at": 10.0, "since": 0.0, "from": 0.0}}}
         tree = stalltree.Tree((stalltree.Proc(1, 900, 40.0, "x", "a"),))
         stepped = stalltree.busy_step(sample, tree, 40.0)
         assert stepped is not None
