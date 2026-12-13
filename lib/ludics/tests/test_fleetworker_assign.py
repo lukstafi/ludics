@@ -325,7 +325,7 @@ class Readers(unittest.TestCase):
 
 class Composition(unittest.TestCase):
     def test_assignment_names_the_form_per_kind_and_leaves_legs_wrapped_once(self) -> None:
-        for kind, form in (("correctness", "execution slot --wait-window --cpu -- <command> (use --gpu instead of --cpu"
+        for kind, form in (("correctness", "execution slot --cpu --wait 1800 --wait-window -- <command> (use --gpu instead of --cpu"
                                            " for a GPU batch), a plain harness or benchmark as <command> = fleet-worker.sh"
                                            " execution hold --record <a new run directory, EXECUTION_RESULT's run> -- <it>"),
                            ("measurement", "execution hold --request a --record <a new run directory, EXECUTION_RESULT's run> -- <command>")):
@@ -337,6 +337,24 @@ class Composition(unittest.TestCase):
                 text = assign.assignment_text(leg, leg_command("fw", leg, SHA), SHA)
                 self.assertIn("run it as: the command above already uses execution leg", text)
                 self.assertNotIn("-- <command>", text)
+
+    def test_an_assigned_correctness_command_waits_for_a_slot_as_the_briefs_batch_does(self) -> None:
+        """THE BATCH WAIT (ludics#1766): a bare batch's assigned wrapper carries the brief's ``--wait`` and
+        ``--wait-window`` (the 600 s slot default refused a full suite that ran at 1800); a leg carries
+        ``--wait-window`` and leaves its wait to the leg's own, longer, default (#1620)."""
+        self.assertEqual(execution.BATCH_SLOT_WAIT, "1800")
+        self.assertEqual(assign.BATCH_FORM, "execution slot --cpu --wait 1800 --wait-window")
+        text = assign.assignment_text(block("a"), "tools/test-run.sh run", SHA)
+        self.assertIn(f"for a bare batch on rog, {assign.BATCH_FORM} -- <command>", text)
+        leg = block("a", runner="tools/test-run.sh run", clone="/c", checkout="/w")
+        words = shlex.split(leg_command("fw", leg, SHA).split(" -- ")[0])
+        self.assertIn("--wait-window", words)
+        self.assertNotIn("--wait", words, "a leg's slot wait is leg.py's LEG_SLOT_WAIT, not a rendered one")
+        self.assertGreaterEqual(int(legverb.LEG_SLOT_WAIT), int(execution.BATCH_SLOT_WAIT))
+        own = block("a", runner="tools/test-run.sh run", clone="/c", checkout="/w", leg_options=["--wait", "900"])
+        words = shlex.split(leg_command("fw", own, SHA).split(" -- ")[0])
+        self.assertEqual(words[words.index("--wait") + 1], "900", "a worker's own leg --wait stands")
+        self.assertEqual(words.count("--wait"), 1)
 
     def test_manually_wrapped_legs_are_run_as_written_for_both_kinds(self) -> None:
         for kind in ("correctness", "measurement"):

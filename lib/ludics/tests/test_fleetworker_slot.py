@@ -399,7 +399,7 @@ class HoldRequestKind(unittest.TestCase):
             rc = slot.cmd_hold(cfg, ["--request", "cpu-test", "--", "true"])
         self.assertEqual(rc, 1)
         self.assertIn("cpu-test is a correctness request", out.getvalue())
-        self.assertIn("execution slot --wait-window --cpu -- <command>", out.getvalue())
+        self.assertIn("execution slot --cpu --wait 1800 --wait-window -- <command>", out.getvalue())
         mkdir.assert_not_called()
         hold.assert_not_called()
 

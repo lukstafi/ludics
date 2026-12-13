@@ -351,12 +351,12 @@ REPOSITORY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9._-]+")
 # may not shadow one.
 BUILTIN = frozenset({"WAVE", "T", "N", "ISSUE", "SOURCE", "REPO", "ISSUE_REPO", "CHECKOUT", "WAVE_DIR", "WT", "BR",
                      "BASE", "BASE_ORIGIN", "SCR", "SCR_PARENT", "WORKER", "HOST", "MODE", "ACCEPTANCE", "PROJECT",
-                     "LEGLINES", "LEG", "LEG_ID", "LEG_WT", "LEG_CHECKOUT"})
+                     "SLOT_WAIT", "LEGLINES", "LEG", "LEG_ID", "LEG_WT", "LEG_CHECKOUT"})
 TOP_REQUIRED = ("wave", "repository", "checkout", "worker_prefix", "agent_host", "transport", "kind", "standing_purpose")
 TOP_OPTIONAL = ("issue_repository", "vars", "legs", "loops", "project_part", "review", "planning", "profiles", "hosts", "split",
                 "cli_stall_seconds", "places")
 # The default ``cli_stall_seconds``: wavedrive.py's A STALL bound, an hour (ludics#1668). It covers a
-# 30-minute slot queue (``execution slot --wait 1800``) plus an ordinary batch of about 20 minutes, so
+# 30-minute slot queue (``execution slot --wait 1800``, execution.BATCH_SLOT_WAIT) plus an ordinary batch of about 20 minutes, so
 # such a batch draws no line. A window wait before the queue (``--wait-window``), or an approved
 # longer run, can cross it, and then draws one attention line (the wave's recorded decision).
 CLI_STALL = 3600

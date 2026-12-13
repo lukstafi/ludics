@@ -10,12 +10,12 @@ cap (180 s today), so a foreground `execution slot -- <batch>` holds nothing. Th
 fit?" judgment to make:
 
     # foreground; prints <dir> at once
-    cd "@@WT@@" && ~/.claude/skills/issue-wave/scripts/fleet-worker.sh execution slot --bg "@@SCR@@/runs" --cpu --wait 1800 --wait-window --own-checkout "@@WT@@" -- <batch>
+    cd "@@WT@@" && ~/.claude/skills/issue-wave/scripts/fleet-worker.sh execution slot --bg "@@SCR@@/runs" --cpu --wait @@SLOT_WAIT@@ --wait-window --own-checkout "@@WT@@" -- <batch>
     # foreground, Bash timeout 600000, re-issued until it prints rc= (spell the printed <dir> out)
     ~/.claude/skills/issue-wave/scripts/bg-run.sh wait <dir>
 
 `--cpu` goes before the `--` for a batch that holds no GPU; drop it for one that does.
-`--wait 1800`: several workers share the box's slots, so wait for one instead of failing.
+`--wait @@SLOT_WAIT@@`: several workers share the box's slots, so wait for one instead of failing.
 A batch still queued has `waiting up to` and no `held for:` in its log. Then, from the worktree,
 `~/.claude/skills/issue-wave/scripts/fleet-worker.sh execution slot --idle-leg "@@SCR@@/runs"`
 names your standing leg on another box when no run of yours appears to hold it: advice, not a check

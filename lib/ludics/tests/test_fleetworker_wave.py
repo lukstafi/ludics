@@ -4485,6 +4485,13 @@ class GeminiReview(WaveDirCase):
         self.assertIn("is missing or unreadable", out)
 
 
+def assert_batch_wait(test: unittest.TestCase, brief: str) -> None:
+    """THE BATCH WAIT (ludics#1766): a rendered brief's batch form and the assigned command's form it
+    states both wait execution.BATCH_SLOT_WAIT, the wait ``execution assign`` renders (assign.BATCH_FORM)."""
+    test.assertIn(f"--cpu --wait {execution.BATCH_SLOT_WAIT} --wait-window --own-checkout", brief)
+    test.assertIn(f"`fleet-worker.sh {assign.BATCH_FORM} -- <command>`", brief)
+
+
 class ShippedTemplate(unittest.TestCase):
     """The shipped template renders for a minimal ludics wave file with this checkout's project
     part, for an issue task in each planning mode and for a --source task: no placeholder left."""
@@ -4529,6 +4536,7 @@ class ShippedTemplate(unittest.TestCase):
                             self.assertIn("gh api --paginate 'repos/lukstafi/ludics/issues/<pr>/reactions'", brief)
                             self.assertIn("gh api --paginate 'repos/lukstafi/ludics/pulls/<pr>/comments'", brief)
                             self.assertEqual(brief.count("- Credentials:"), 1, "a rule both transports follow is stated once")
+                            assert_batch_wait(self, brief)
                             if profile == "native":
                                 self.assertIn("You are a native Codex worker", brief)
                                 self.assertIn("`send_message`", brief)
@@ -4587,6 +4595,7 @@ class ShippedTemplate(unittest.TestCase):
             self.assertIn("## The review checkpoint", brief)
             self.assertIn("## Paired planning (mode: paired+critique)", brief)
             self.assertIn("Antigravity's reactive wakeup", brief)
+            assert_batch_wait(self, brief)
 
     def test_a_minimal_ludics_wave_renders_every_shipped_part(self) -> None:
         root = os.path.dirname(os.path.dirname(waveprep.TEMPLATES))
@@ -4615,6 +4624,7 @@ class ShippedTemplate(unittest.TestCase):
                     brief = waveprep.brief_text(prep)
                     self.assertNotIn("@@", brief)
                     self.assertIn("## Project conventions (read before editing)", brief)
+                    assert_batch_wait(self, brief)
                     self.assertIn("`wave-x-ludics-" + task + "-" + (host or "mac-studio") + "-iterate`", brief)
                     self.assertEqual("## Paired planning" in brief, mode != "none")
                     self.assertEqual("PEER_CRITIQUE" in brief, mode == "paired+critique")

@@ -63,7 +63,7 @@ build, the fixtures and a dry run go first under your standing reservation. A me
 runs parent> -- <runner>` as a long run;
 on another box an `execution leg` whose only timing or slot option is `--deadline <s>`.
 An assigned correctness command on `@@HOST@@` runs as
-`fleet-worker.sh execution slot --wait-window --cpu -- <command>` (use `--gpu` for a GPU batch).
+`fleet-worker.sh execution slot --cpu --wait @@SLOT_WAIT@@ --wait-window -- <command>` (use `--gpu` for a GPU batch).
 A command already wrapped as `execution leg` runs as written: the leg selects slot or hold from
 its record's kind. Follow the assignment's form; `execution hold --request` refuses correctness.
 
