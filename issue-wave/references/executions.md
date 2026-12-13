@@ -24,9 +24,12 @@ and everything is refused while it is outstanding. Standing reservations are the
 
 A `correctness` reservation shares its host with other correctness reservations up to the box's
 slots, and where the bound is the GPU and not the box, some of those slots are GPU tokens.
-`fleet-worker.sh preflight` prints both for every roster box: `mac-studio=6 rog-nv-linux=4(gpu=2)
-minix-amd-linux=4 tuf-amd-linux=3 macbook-pro=4` with the default roster, and one slot for a box
-it does not name. On the native GPU boxes a batch passes no `-j`: OCANNL's `tools/test-run.sh`
+`fleet-worker.sh preflight` prints both for every roster box, with the slot its short-batch lane
+keeps for `--short` batches (`slot.py`'s `lane_slot`; a box runs one ordinary batch fewer than its
+count): `mac-studio=6(lane=5) rog-nv-linux=4(gpu=2,lane=3) minix-amd-linux=4(lane=3)
+tuf-amd-linux=3(lane=2) macbook-pro=4(lane=3)` with the default roster, and one slot for a box it
+does not name. A two-slot box's lane yields to an outstanding slot reservation, which the line
+does not read (`fleet-worker.sh status <box>` does). On the native GPU boxes a batch passes no `-j`: OCANNL's `tools/test-run.sh`
 injects the width each box's count was measured at into a batch that names none.
 
 The slot count is a RUN-TIME count, and `execution slot` is the single run-time mechanism: every

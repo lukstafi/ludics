@@ -1175,7 +1175,7 @@ def report(env: dict[str, str]) -> tuple[str, str]:
 class SlotsReport(unittest.TestCase):
     def test_the_site_default_is_printed_with_its_tokens_and_no_warning(self) -> None:
         out, err = report({"FLEET_BOXES": ROSTER})
-        self.assertEqual(out, "PREFLIGHT SLOTS mac-studio=6 rog-nv-linux=4(gpu=2) minix-amd-linux=4 tuf-amd-linux=3 macbook-pro=4 elite-nv-wsl=1 (site default)\n")
+        self.assertEqual(out, "PREFLIGHT SLOTS mac-studio=6(lane=5) rog-nv-linux=4(gpu=2,lane=3) minix-amd-linux=4(lane=3) tuf-amd-linux=3(lane=2) macbook-pro=4(lane=3) elite-nv-wsl=1 (site default)\n")
         self.assertEqual(err, "")
 
     def test_an_empty_spec_under_the_default_roster_warns_box_by_box(self) -> None:
@@ -1187,7 +1187,16 @@ class SlotsReport(unittest.TestCase):
 
     def test_the_spec_spelling_of_a_count_is_kept(self) -> None:
         out, _ = report({"FLEET_BOXES": "a b", "FLEET_BOX_CORRECTNESS_SLOTS": "a=007"})
-        self.assertEqual(out, "PREFLIGHT SLOTS a=007 b=1 (FLEET_BOX_CORRECTNESS_SLOTS)\n")
+        self.assertEqual(out, "PREFLIGHT SLOTS a=007(lane=6) b=1 (FLEET_BOX_CORRECTNESS_SLOTS)\n")
+
+    def test_each_box_names_its_short_lane_beside_its_gpu_tokens(self) -> None:
+        # slot.py's lane_slot with no reservation outstanding (#1780): N-1 from three slots, slot 2 of
+        # two, none of one; a box whose tokens bind names both.
+        out, err = report({"FLEET_BOXES": "three two one tok", "FLEET_BOX_CORRECTNESS_SLOTS": "three=3 two=2 one=1 tok=4",
+                           "FLEET_BOX_GPU_TOKENS": "tok=2"})
+        self.assertEqual(out, "PREFLIGHT SLOTS three=3(lane=2) two=2(lane=2) one=1 tok=4(gpu=2,lane=3)"
+                              " (FLEET_BOX_CORRECTNESS_SLOTS; FLEET_BOX_GPU_TOKENS)\n")
+        self.assertEqual(err, "")
 
     def test_a_malformed_spec_is_one_warning_and_no_slots_line(self) -> None:
         out, err = report({"FLEET_BOXES": "a b", "FLEET_BOX_GPU_TOKENS": "stale=1"})

@@ -11,7 +11,9 @@ is held exactly when it states the count. The three prompts PR #166 quoted it in
 to keep stating it, so the agreement cannot go vacuous.
 
 WHAT counts as a statement is two shapes: ``mac-studio=<n>`` (the whole token, so ``mac-studio=6oops``
-is refused rather than accepted on its prefix; closing punctuation is punctuation), and the run of
+is refused rather than accepted on its prefix; closing punctuation is punctuation, and so is an
+opening parenthesis, which starts the annotation preflight's SLOTS line puts after a count,
+``mac-studio=6(lane=5)``), and the run of
 numeral words standing before ``on mac-studio`` (``twenty-six``, ``twenty six``, ``one hundred and
 six`` are each the whole count they state; ``done on mac-studio`` states none). The ``<N>, not <m>``
 justification is deliberately not read (ludics-lite#202): nothing in that shape is about slots, and a
@@ -56,7 +58,7 @@ NUMERALS = frozenset(
     " sixty seventy eighty ninety hundred thousand million billion".split(" ")
 )
 
-RE_DIGIT = re.compile(r"[^a-z0-9_.\-]mac-studio=[^ \t\n\v\f\r`\"'),;]*")
+RE_DIGIT = re.compile(r"[^a-z0-9_.\-]mac-studio=[^ \t\n\v\f\r`\"'(),;]*")
 RE_WORD = re.compile(WS_CLASS + "on" + WS_CLASS + r"+mac-studio(?:[^a-z0-9_.\-]|\Z)")
 RE_ASSIGNMENT = re.compile(r"(?:^|[^a-z0-9_])[a-z0-9_]*slots=")
 LEAD_PUNCT = re.compile(r"^[^A-Za-z0-9]+")

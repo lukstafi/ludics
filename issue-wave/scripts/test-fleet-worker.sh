@@ -1820,23 +1820,23 @@ expect "mac-studio with the default roster notes a sleeping TUF and still passes
 # this file as a statement of the site default, and this is a count the fixture configured.
 PFROSTER="mac-studio rog-nv-linux minix-amd-linux tuf-amd-linux macbook-pro elite-nv-wsl"
 PFM=(env FLEET_LOCAL_BOX=mac-studio "$FW" preflight mac-studio --no-probe --no-cross)
-expect "preflight prints the site default's slot counts under an exported default roster" 0 "^PREFLIGHT SLOTS mac-studio=6 rog-nv-linux=4(gpu=2) minix-amd-linux=4 tuf-amd-linux=3 macbook-pro=4 elite-nv-wsl=1 (site default)$" -- \
+expect "preflight prints the site default's slot counts under an exported default roster" 0 "^PREFLIGHT SLOTS mac-studio=6(lane=5) rog-nv-linux=4(gpu=2,lane=3) minix-amd-linux=4(lane=3) tuf-amd-linux=3(lane=2) macbook-pro=4(lane=3) elite-nv-wsl=1 (site default)$" -- \
   env -u FLEET_BOX_CORRECTNESS_SLOTS FLEET_BOXES="$PFROSTER" "${PFM[@]}"
 grep -q "WARNING" <<<"$out" && ko "...and warns about a configuration that is the site default -- $out" || ok "...and warns about nothing"
 # The other direction of that pairing: the boxes the site default widens, read off its own line,
 # are exactly the boxes an empty spec warns about -- so a box added to the default and not to the
 # warning's list (or the reverse) fails here.
-pf_widened=$(sed -n 's/^PREFLIGHT SLOTS \(.*\) (site default)$/\1/p' <<<"$out" | tr ' ' '\n' | sed 's/(gpu=[0-9]*)$//' | awk -F= '$2 + 0 > 1 {print $1}' | sort | tr '\n' ' ')
+pf_widened=$(sed -n 's/^PREFLIGHT SLOTS \(.*\) (site default)$/\1/p' <<<"$out" | tr ' ' '\n' | sed 's/(.*)$//' | awk -F= '$2 + 0 > 1 {print $1}' | sort | tr '\n' ' ')
 expect "an empty spec under the default roster warns, box by box" 0 "does not name" -- \
   env FLEET_BOX_CORRECTNESS_SLOTS="" FLEET_BOXES="$PFROSTER" "${PFM[@]}"
 pf_warned=$(sed -n 's/^PREFLIGHT SLOTS WARNING: .* does not name \([^,]*\), which falls.*/\1/p' <<<"$out" | sort | tr '\n' ' ')
 [ -n "$pf_widened" ] && [ "$pf_widened" = "$pf_warned" ] && ok "...about exactly the boxes the site default widens: $pf_warned" \
   || ko "the collapse warning names '$pf_warned', the site default widens '$pf_widened'"
-expect "...the same under an unset roster" 0 "^PREFLIGHT SLOTS mac-studio=6 .*(site default)$" -- \
+expect "...the same under an unset roster" 0 "^PREFLIGHT SLOTS mac-studio=6(lane=5) .*(site default)$" -- \
   env -u FLEET_BOX_CORRECTNESS_SLOTS -u FLEET_BOXES "${PFM[@]}"
 expect "a spec that leaves mac-studio out under the default roster is a loud warning, not a refusal" 0 "PREFLIGHT SLOTS WARNING: the default roster, but FLEET_BOX_CORRECTNESS_SLOTS=\"rog-nv-linux=2\" does not name mac-studio, which falls to one slot" -- \
   env FLEET_BOX_CORRECTNESS_SLOTS="rog-nv-linux=2" FLEET_BOXES="$PFROSTER" "${PFM[@]}"
-grep -q "^PREFLIGHT OK mac-studio" <<<"$out" && grep -q "^PREFLIGHT SLOTS mac-studio[=]1 rog-nv-linux=2 minix-amd-linux=1 tuf-amd-linux=1 macbook-pro=1 elite-nv-wsl=1 (FLEET_BOX_CORRECTNESS_SLOTS)$" <<<"$out" \
+grep -q "^PREFLIGHT OK mac-studio" <<<"$out" && grep -q "^PREFLIGHT SLOTS mac-studio[=]1 rog-nv-linux=2(lane=2) minix-amd-linux=1 tuf-amd-linux=1 macbook-pro=1 elite-nv-wsl=1 (FLEET_BOX_CORRECTNESS_SLOTS)$" <<<"$out" \
   && ok "...beside the OK line and the counts it names" || ko "the collapse warning lost the OK line or the counts -- $out"
 expect "...as is an explicitly empty spec" 0 "PREFLIGHT SLOTS WARNING: .* does not name mac-studio" -- \
   env FLEET_BOX_CORRECTNESS_SLOTS="" FLEET_BOXES="$PFROSTER" "${PFM[@]}"
@@ -1850,7 +1850,7 @@ expect "a spec naming only mac-studio warns about each native GPU box it leaves 
 grep -q "does not name minix-amd-linux, which falls" <<<"$out" && grep -q "does not name tuf-amd-linux, which falls" <<<"$out" \
   && grep -q "does not name macbook-pro, which falls" <<<"$out" && ! grep -q "does not name mac-studio" <<<"$out" \
   && ok "...minix-amd-linux, tuf-amd-linux and macbook-pro too, and not the Mac it names" || ko "the per-box collapse warnings are wrong -- $out"
-expect "a roster over several lines prints every box" 0 "^PREFLIGHT SLOTS mac-studio=6 rog-nv-linux=4(gpu=2) minix-amd-linux=4 tuf-amd-linux=3 macbook-pro=4 elite-nv-wsl=1 (site default)$" -- \
+expect "a roster over several lines prints every box" 0 "^PREFLIGHT SLOTS mac-studio=6(lane=5) rog-nv-linux=4(gpu=2,lane=3) minix-amd-linux=4(lane=3) tuf-amd-linux=3(lane=2) macbook-pro=4(lane=3) elite-nv-wsl=1 (site default)$" -- \
   env -u FLEET_BOX_CORRECTNESS_SLOTS FLEET_BOXES="mac-studio rog-nv-linux
 minix-amd-linux tuf-amd-linux
 macbook-pro elite-nv-wsl" "${PFM[@]}"
@@ -1869,12 +1869,12 @@ expect "an empty GPU-token spec under the default roster warns about the box it 
 pf_twarned=$(sed -n 's/^PREFLIGHT SLOTS WARNING: .*FLEET_BOX_GPU_TOKENS=.* does not name \([^,]*\), so all.*/\1/p' <<<"$out" | sort | tr '\n' ' ')
 [ -n "$pf_tokened" ] && [ "$pf_tokened" = "$pf_twarned" ] && ok "...about exactly the boxes the site default narrows: $pf_twarned" \
   || ko "the token warning names '$pf_twarned', the site default narrows '$pf_tokened'"
-grep -q "^PREFLIGHT SLOTS mac-studio=6 rog-nv-linux=4 minix-amd-linux=4 tuf-amd-linux=3 macbook-pro=4 elite-nv-wsl=1 (site default; FLEET_BOX_GPU_TOKENS)$" <<<"$out" \
+grep -q "^PREFLIGHT SLOTS mac-studio=6(lane=5) rog-nv-linux=4(lane=3) minix-amd-linux=4(lane=3) tuf-amd-linux=3(lane=2) macbook-pro=4(lane=3) elite-nv-wsl=1 (site default; FLEET_BOX_GPU_TOKENS)$" <<<"$out" \
   && ok "...beside a slots line with no tokens and the override named" || ko "the un-narrowed slots line is wrong -- $out"
-expect "a token spec naming rog-nv-linux at every slot is a choice, printed without a warning" 0 "^PREFLIGHT SLOTS mac-studio=6 rog-nv-linux=4 minix" -- \
+expect "a token spec naming rog-nv-linux at every slot is a choice, printed without a warning" 0 "^PREFLIGHT SLOTS mac-studio=6(lane=5) rog-nv-linux=4(lane=3) minix" -- \
   env -u FLEET_BOX_CORRECTNESS_SLOTS FLEET_BOX_GPU_TOKENS="rog-nv-linux=4" FLEET_BOXES="$PFROSTER" "${PFM[@]}"
 grep -q "WARNING" <<<"$out" && ko "a token spec naming rog-nv-linux drew a warning -- $out" || ok "...and no warning"
-expect "...and so is a slot spec that leaves rog-nv-linux no more slots than the token default" 0 "rog-nv-linux=2 minix" -- \
+expect "...and so is a slot spec that leaves rog-nv-linux no more slots than the token default" 0 "rog-nv-linux=2(lane=2) minix" -- \
   env FLEET_BOX_CORRECTNESS_SLOTS="mac-studio=6 rog-nv-linux=2 minix-amd-linux=4 tuf-amd-linux=3 macbook-pro=4" FLEET_BOX_GPU_TOKENS="" FLEET_BOXES="$PFROSTER" "${PFM[@]}"
 grep -q "WARNING" <<<"$out" && ko "a two-slot rog-nv-linux drew a token warning -- $out" || ok "...with no warning"
 expect "a malformed token spec is a warning on the preflight, which still passes" 0 "PREFLIGHT SLOTS WARNING: FLEET_BOX_GPU_TOKENS names stale-box, which is not in FLEET_BOXES" -- \
