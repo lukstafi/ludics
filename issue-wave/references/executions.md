@@ -667,7 +667,7 @@ the run-time lock, in its transport's [form](#exclusivity-and-the-run-time-slots
 foreground one, which a native Claude worker takes with `--bg <parent>`:
 
 ```
-fleet-worker.sh execution slot --wait-window -- tools/test-run.sh run <alias> -j 4
+fleet-worker.sh execution slot --wait 1800 --wait-window -- tools/test-run.sh run <alias> -j 4
 ```
 
 The `-j 4` is mac-studio's width. On a native GPU box, omit it for a GPU batch: an explicit `-j`
