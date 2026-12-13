@@ -98,6 +98,18 @@ class Scan(unittest.TestCase):
                 self.assertEqual(done.returncode, 1, done.stderr)
                 self.assertIn("2 issues: #5 a/b#5", done.stdout)
 
+    def test_a_checkout_argument_is_refused(self) -> None:
+        # `-C <dir>` names merge's clone; scan reads the file it is given, never one under <dir>,
+        # so the git-style spelling is refused rather than read against the caller's cwd.
+        path = self.write("Closes #1\n")
+        for entry in self.entries():
+            for args in (("-C", self.dir, "scan", path), ("--repo", "o/r", "-C", self.dir, "scan", path)):
+                with self.subTest(entry=entry[0], args=args), FakeTool("gh") as gh:
+                    done = subprocess.run([*entry, *args], capture_output=True, text=True, cwd=self.dir, check=False)
+                    self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+                    self.assertIn("scan takes none", done.stderr)
+                    self.assertEqual((done.stdout, gh.calls()), ("", []))
+
     def test_usage_and_an_unreadable_file_exit_2(self) -> None:
         path = self.write("Closes #1\n")
         # An unreadable stdin is a usage error, never a finding's exit 1. In process: the

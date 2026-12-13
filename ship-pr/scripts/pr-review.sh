@@ -939,10 +939,9 @@ main() {
       set -- "$word" -C "$clone" "$@"
       ;;
     *)
-      case "${1:-}" in
-      poll | watch | status | rounds | checks | rerun | advisory-reds | lease-preflight | base | reply | resolve | comment | body | retry)
-        die "-C <dir> names the clone for merge, merge-build and local-review only; ${1} takes none (run it from that directory)" ;;
-      esac
+      # Every other word, not a hand-kept list of them: `scan` joined the verbs without joining
+      # such a list, and `-C <dir> scan <file>` read the caller's file instead (ludics#390).
+      die "-C <dir> names the clone for merge, merge-build and local-review only; ${1:-no subcommand} takes none (run it from that directory)"
       ;;
     esac
   fi
