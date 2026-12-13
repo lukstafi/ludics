@@ -148,14 +148,16 @@ there refuses, before anything is made. Recognised forms (closed), and nothing e
     an optional ``**``, and ``:``, case as written;
   - its BLOCK: that line and the lines after it up to (not including) the first blank line,
     heading (``#``), list item (``-``, ``*``, ``+`` or ``1.``/``1)`` and a space) or other label line;
-  - a PATH: the text of a single-backtick span in the block, ``[A-Za-z0-9_.-]`` segments joined by
+  - its SPANS, paired as CommonMark pairs them: a run of backticks closes at the next run of the
+    same length, and a run that never closes is text;
+  - a PATH: the text of a span opened by a single backtick, ``[A-Za-z0-9_.-]`` segments joined by
     ``/``, at least two of them, an optional trailing ``/`` (a directory), no ``.`` or ``..`` segment;
     checked with ``git cat-file --batch-check`` as ``<base>:<path>`` in the wave's checkout;
   - an EXEMPT path: one whose closing backtick is followed at once by `` (new)``, a file the task creates.
 NOT read: a span with no ``/`` (a bare name such as ``wavebrief.py``, whose directory the prose
 gives), a span holding a space, ``{``, ``*``, ``<``, ``~``, ``#``, ``@`` or any other character
 outside the segment set (a glob, a brace list, a placeholder, an absolute or home path, an
-``owner/name#N``), a double-backtick span, a path anywhere else in the task part or in any other part
+``owner/name#N``), a span opened by two or more backticks, a path anywhere else in the task part or in any other part
 (the common parts, the project part, the legs', planning and tail parts), and whether a path is the
 right file, only that it exists.
 
@@ -1053,8 +1055,22 @@ def brief_text(prep: Prep) -> str:
 # THE TASK PATHS (the header): the label line, what ends its block, a path span, a path.
 PATH_LABEL = re.compile(r"[ \t]*(?:[-*][ \t]+)?(?:\*\*)?(?:Main files|Files you own)(?:\*\*)?:")
 PATH_BLOCK_END = re.compile(r"[ \t]*(?:$|#|[-*+][ \t]|[0-9]+[.)][ \t])")
-PATH_SPAN = re.compile(r"`([^`]*)`( \(new\))?")
+BACKTICKS = re.compile(r"`+")
 REPO_PATH = re.compile(r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+/?")
+
+
+def code_spans(text: str) -> Generator[tuple[int, str, int]]:
+    """Each code span of ``text`` as CommonMark pairs them: a run of backticks closes at the next run
+    of the same length, and a run that never closes is text. (its run length, its text, its end)."""
+    pos = 0
+    while (opening := BACKTICKS.search(text, pos)) is not None:
+        pos = opening.end()
+        closing = BACKTICKS.search(text, pos)
+        while closing is not None and len(closing.group()) != len(opening.group()):
+            closing = BACKTICKS.search(text, closing.end())
+        if closing is not None:
+            yield len(opening.group()), text[opening.end():closing.start()], closing.end()
+            pos = closing.end()
 
 
 def task_paths(text: str) -> list[tuple[int, str]]:
@@ -1069,9 +1085,9 @@ def task_paths(text: str) -> list[tuple[int, str]]:
         end = i + 1
         while end < len(lines) and not PATH_BLOCK_END.match(lines[end]) and not PATH_LABEL.match(lines[end]):
             end += 1
-        for span in PATH_SPAN.finditer("\n".join(lines[i:end])):
-            path = span.group(1)
-            if span.group(2) or not REPO_PATH.fullmatch(path):
+        block = "\n".join(lines[i:end])
+        for ticks, path, after in code_spans(block):
+            if ticks != 1 or block.startswith(" (new)", after) or not REPO_PATH.fullmatch(path):
                 continue
             path = path.rstrip("/")
             if any(segment in (".", "..") for segment in path.split("/")):

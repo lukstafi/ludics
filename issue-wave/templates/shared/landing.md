@@ -112,7 +112,7 @@ to `@@MAIN@@`.
   classification, and a review-record paragraph in the body.
 - `merge`: exactly this line, as a long run:
 
-      ~/.claude/skills/ship-pr/scripts/pr-review.sh merge -C @@WT@@ @@REPO@@#<pr> --wait
+      ~/.claude/skills/ship-pr/scripts/pr-review.sh merge -C "@@WT@@" @@REPO@@#<pr> --wait
 
   Set no `SHIP_PR_ADVISORY_CHECKS`. If it cannot get a verdict because the CI
   queue is deep, raise `SHIP_PR_CHECKS_WAIT` and keep waiting inside the turn. Do not use

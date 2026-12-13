@@ -936,7 +936,7 @@ class Prep(WaveDirCase):
         self.assertIn(f"project part docs/brief.md at {base} (base)", out)
         self.assertIn(f"created from base `{base}` (explicit revision {base} at prep)", brief)
         self.assertIn("gh issue view <N> --repo o/up --json number,title,body,comments", brief)
-        self.assertIn(f"pr-review.sh merge -C {wt} o/staging#<pr> --wait", brief)
+        self.assertIn(f'pr-review.sh merge -C "{wt}" o/staging#<pr> --wait', brief)
         # Where a worker rewrites its PR body, the brief names the verb that works (ludics#1722).
         self.assertIn("`~/.claude/skills/ship-pr/scripts/pr-review.sh body o/staging#<pr> <file>`", brief)
         self.assertIn("Never `gh pr edit\n  --body-file`", brief)
@@ -1025,11 +1025,12 @@ class Prep(WaveDirCase):
             "- next item `item/path.md`",
             "Main files: `one/x`",  # 11
             "- item/after `stop/here.md`",
+            "Main files: ``a`b``, `after/double.md`, ``x/y``, `has space/x`, a lone ` tick",  # 13
         ])
         self.assertEqual(waveprep.task_paths(text), [
             (2, "a/b.py"), (2, "c/d.md"), (2, "f/g.py"), (2, "dir/sub"),
             (3, "w/x.ml"), (3, "w/last.ml"),
-            (7, "bold/after.md"), (11, "one/x"),
+            (7, "bold/after.md"), (11, "one/x"), (13, "after/double.md"),
         ])
 
     def test_a_task_part_path_absent_at_the_base_refuses_before_writes(self) -> None:
