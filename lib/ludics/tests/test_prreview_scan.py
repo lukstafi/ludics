@@ -4,12 +4,18 @@ fake gh on PATH must see no call. The reading itself is closekw's, pinned by the
 pin what ``scan`` adds: the file or stdin, ``--plain``, the exits and the report.
 """
 
+import errno
 import os
 import shutil
 import subprocess
 import tempfile
 import unittest
+from types import SimpleNamespace
+from typing import Any, cast
+from unittest import mock
 
+from ludics import cli
+from ludics.prreview import scan
 from ludics.tests.fake import FakeTool
 
 LIB = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
@@ -36,9 +42,10 @@ class Scan(unittest.TestCase):
         return path
 
     def run_cmd(self, entry: list[str], *args: str, stdin: str = "", repo: str = "") -> subprocess.CompletedProcess[str]:
-        env = dict(os.environ)
-        env.update({"REPO": repo, "SHIP_PR_STATE_DIR": os.path.join(self.dir, "state")})
         with FakeTool("gh") as gh:
+            # Inside the fake's context, whose PATH leads with it: a gh call would be logged.
+            env = dict(os.environ)
+            env.update({"REPO": repo, "SHIP_PR_STATE_DIR": os.path.join(self.dir, "state")})
             done = subprocess.run([*entry, "scan", *args], input=stdin, capture_output=True, text=True,
                                   env=env, cwd=self.dir, check=False)
             self.assertEqual(gh.calls(), [], "scan reads nothing from GitHub")
@@ -75,6 +82,8 @@ class Scan(unittest.TestCase):
                 self.assertIn("this commit message closes issues", done.stdout)
                 self.assertIn("a QUOTED, FENCED or INDENTED line, which closes all the same, 2 issue(s): #194 #205",
                               done.stdout)
+                self.assertIn("leave the closing line to the PR body", done.stdout)
+                self.assertNotIn("Keep one `Closes #N`", done.stdout, "no closing advice for a commit")
                 # The control: as a PR body the same line is an indented code block, unread.
                 done = self.run_cmd(entry, path)
                 self.assertEqual((done.returncode, done.stdout), (0, ""), done.stderr)
@@ -91,6 +100,12 @@ class Scan(unittest.TestCase):
 
     def test_usage_and_an_unreadable_file_exit_2(self) -> None:
         path = self.write("Closes #1\n")
+        # An unreadable stdin is a usage error, never a finding's exit 1. In process: the
+        # interpreter itself refuses a directory on stdin before any code runs.
+        failing = SimpleNamespace(buffer=SimpleNamespace(read=mock.Mock(side_effect=OSError(errno.EIO, "I/O error"))))
+        with mock.patch.object(scan.sys, "stdin", failing), self.assertRaises(cli.Exit) as end:
+            scan.run(cast(Any, SimpleNamespace(config=SimpleNamespace(repo=""))), ["-"])
+        self.assertEqual((end.exception.rc, end.exception.message), (2, "scan: '-' is not a readable file (I/O error)"))
         for entry in self.entries():
             for args, says in (((), "got no arguments"), ((path, path), "usage: scan"),
                                ((path, "--allow-close"), "usage: scan"),

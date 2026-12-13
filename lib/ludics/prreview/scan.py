@@ -53,12 +53,18 @@ ADVICE = (
     " statement does (ludics-lite#205 was closed a second time that way)."
     " Keep one `Closes #N` per line for each issue that closes, and say `Refs #N` for the rest."
 )
+# A commit message lands on the default branch whatever the PR says, so it closes nothing on purpose.
+PLAIN_ADVICE = (
+    "A commit message reaching the default branch applies every closing keyword in it, a quoted,"
+    " indented or negated one included. Write no closing keyword with an issue number in a commit"
+    " message: say `Refs #N`, and leave the closing line to the PR body."
+)
 
 
 def _read(path: str) -> str:
-    if path == "-":
-        return sys.stdin.buffer.read().decode("utf-8", errors="replace")
     try:
+        if path == "-":
+            return sys.stdin.buffer.read().decode("utf-8", errors="replace")
         with open(path, "rb") as handle:
             return handle.read().decode("utf-8", errors="replace")
     except OSError as error:
@@ -82,5 +88,5 @@ def run(session: GhSession, args: list[str]) -> int:
     cli.say(f"CLOSING-KEYWORD FINDING: this {what} closes issues it does not look like it closes:")
     for line in finding_lines(findings, plain):
         cli.say(line)
-    cli.say(f"  {ADVICE}")
+    cli.say(f"  {PLAIN_ADVICE if plain else ADVICE}")
     return 1
