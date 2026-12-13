@@ -281,8 +281,7 @@ reopened). A PR that only partially addresses a second issue references it in a 
 sentence with no keyword: "Addresses part 1 of #205". GitHub does not read negation either: "The
 PR does not close #1647" closed ahrefs/ocannl#1647 (ludics#815) — write "Refs #N" or "leaves #N
 open". `pr-review.sh merge` reads the body
-twice — once up front for lead time and once more immediately before the merge call, since a
-body stays editable through a `--wait` and editing it moves no head — and warns on both streams, naming the sentence and every issue, when one
+up front and again right before the merge call, and warns on both streams, naming the sentence and every issue, when one
 sentence carries a closing keyword and more than one `#N` or when a closing keyword sits in a
 quoted (`> …`) or fenced line, where an example closes exactly as a statement does (that is how
 #226's own body closed #205 a second time), or when a negation stands right before a keyword with
@@ -301,22 +300,15 @@ an issue closed through a full URL, a four-space-indented code block, a sentence
 line break with its references split over it, and a sentence split at an abbreviation period such
 as `e.g.` are all unread by design.
 
-Run that same reading on the body before GitHub sees it: write the body to a file, then
-`pr-review.sh scan <file>` before `gh pr create --body-file <file>`. It prints each finding with its
-sentence and exits 1 on one, 0 on none; reword until it passes. `body` (below) runs it on every
-later rewrite and refuses a finding with nothing sent, `--allow-close` passing a body whose every
-listed issue is meant to close. `merge`'s warning comes too late to act on when it runs in the
-background: lukstafi/invargent#439 closed on a negated mention while the warning sat in its log.
+Run that reading before GitHub sees the body: `pr-review.sh scan <file>` on the file you pass
+`gh pr create --body-file`; exit 1 names each finding. Reword until it passes.
 
 The same holds for COMMIT MESSAGES: this repository merges with `--merge`, so the series lands on
 the default branch, and a keyword in a message closes exactly as one in the body does — PR #274's
 first commit quoted the incident sentence above as an illustration and would have closed both
-issues again. Never quote a closing keyword with an issue number in a commit message, and read a message
-that names an issue with `pr-review.sh scan <file> --plain` before you push it. `merge` reads
-the series after the build gate and before every merge attempt, for the head the merge is bound
-to, since the series is relative to a base that can move without moving the head (the commits endpoint,
-whole or not at all: over its 250-commit cap, or with rows that disagree with the PR's stated count
-and head, it says the scan did NOT run), and applies the
+issues again. Never quote a closing keyword with an issue number in a commit message (`scan <file>
+--plain` reads one). `merge` reads the series after the build gate and before every merge attempt, for the head the merge is bound
+to, since the series is relative to a base that can move without moving the head, and applies the
 body's rule to each message, naming the commit and the line. A message is not Markdown but plain
 text GitHub reads whole, so a quoted, fenced or indented line is read there too and is reported as
 closing, not as an example; a lone `Closes #N` stays silent, since that is how a commit really
@@ -568,9 +560,8 @@ paragraph of a close-out, a closing sentence `merge` warned about — goes throu
 `gh pr edit --body-file` fails on `lukstafi/ocannl-staging` (GraphQL's classic Projects
 deprecation error). `body` replaces the description whole and reads the stored body back:
 exit 1 is a rejection or a stored body that is not the file's (line endings and trailing newlines
-aside), naming where, or a closing-keyword finding (`scan`'s, in *Open*), refused before anything
-is sent. Since the PATCH sets the body whole, `body` repeats an ambiguous failure
-itself (a 5xx, or gh's bare `unexpected end of JSON input`), and a lasting exit 3 is safe to
+aside), naming where, or a `scan` finding, refused unsent (`--allow-close` passes a meant one).
+Since the PATCH sets the body whole, `body` repeats an ambiguous failure itself (a 5xx, or gh's bare `unexpected end of JSON input`), and a lasting exit 3 is safe to
 re-run as is.
 
 If a finding changes what a measurement *means* (not just how it is run), redo the affected
