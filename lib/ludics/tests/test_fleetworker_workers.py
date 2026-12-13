@@ -779,7 +779,7 @@ class OpenExecutions(unittest.TestCase):
         self.cfg = load_config(SCRIPT, {}, host="h")
 
     def held(self, done: Done) -> str:
-        with patch.object(workers, "listing", return_value=done):
+        with patch("ludics.fleetworker.execution.listing", return_value=done):
             return workers.open_executions(self.cfg, "w1-42")
 
     def test_only_the_workers_outstanding_non_standing_records_are_held(self) -> None:

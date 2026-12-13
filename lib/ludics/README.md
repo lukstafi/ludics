@@ -395,12 +395,18 @@ fleetworker/farside.py:STATUS_TREE fleetworker/farside.py:STATUS_SLOTS
     issue-wave/scripts/test-fleet-worker.sh "failure verdicts" "execution slot"
     lib/ludics/tests/test_fleetworker_stalltree.py
 
+fleetworker/farside.py:HOLDERS_READ
+    issue-wave/scripts/test-fleet-worker.sh "failure verdicts" "execution slot" unstick "gemini workers"
+    lib/ludics/tests/test_fleetworker_stalltree.py
+    lib/ludics/tests/test_bash_fragments.py
+
 fleetworker/farside.py:LOG fleetworker/farside.py:LOG_LAST_RESULT
     issue-wave/scripts/test-fleet-worker.sh "launch /" "codex workers" "gemini workers" "log --last-result"
     lib/ludics/tests/test_bash_fragments.py
     lib/ludics/tests/test_fleetworker_wave.py
 
 fleetworker/farside.py:UNSTICK fleetworker/farside.py:RECORD_TARGET fleetworker/farside.py:TARGET_READER
+fleetworker/farside.py:OWN_HOLDS
     issue-wave/scripts/test-fleet-worker.sh unstick "failure verdicts" "codex workers" "gemini workers" usage
     lib/ludics/tests/test_bash_fragments.py
 
@@ -495,8 +501,9 @@ fleetworker/workers.py:cmd_status fleetworker/workers.py:STATUS_FLAGS
 fleetworker/workers.py:cmd_log
     issue-wave/scripts/test-fleet-worker.sh "launch /" "codex workers" "log --last-result" "wave kit"
 
-fleetworker/workers.py:cmd_unstick
-    issue-wave/scripts/test-fleet-worker.sh "failure verdicts" unstick "codex workers" usage "wave kit"
+fleetworker/workers.py:cmd_unstick fleetworker/workers.py:open_executions
+    issue-wave/scripts/test-fleet-worker.sh "failure verdicts" unstick "codex workers" "gemini workers" usage "wave kit"
+    lib/ludics/tests/test_fleetworker_workers.py
 
 fleetworker/workers.py:cmd_ls
     issue-wave/scripts/test-fleet-worker.sh "launch /" "failure verdicts"

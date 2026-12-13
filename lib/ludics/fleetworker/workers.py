@@ -83,7 +83,6 @@ from typing import Any, cast
 from ludics import cli
 from ludics.fleetworker import farside, tally, tiprun
 from ludics.fleetworker.config import Config, fetch_timeout_s, short_hostname
-from ludics.fleetworker.execution import listing, records_of
 from ludics.fleetworker.gate import Read, base_check, read_until, reread_pause, target_or_die
 from ludics.fleetworker.identity import die, gen_uuid
 from ludics.fleetworker.lease import LEASE_LOST_STATUS, anchor_gate, lost_status, pinned_red_reason
@@ -915,6 +914,8 @@ def open_executions(cfg: Config, name: str) -> str:
     for none; or ``?<why>`` when the registry was not read, which the far side refuses on as it does
     on a record. Read for every interrupt (the near side does not know the worker's kind); only a
     gemini worker's far side reads the answer."""
+    from ludics.fleetworker.execution import listing, records_of
+
     done = listing(cfg)
     if done.unreachable:
         return f"?the registry on {cfg.anchor} did not answer"
