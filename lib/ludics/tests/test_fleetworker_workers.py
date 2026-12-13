@@ -844,6 +844,17 @@ class OwnHolds(unittest.TestCase):
         self.assertEqual(self.own(""), (0, ""))
         self.assertEqual(self.own(self.line(own="/w/other")), (0, ""))
 
+    def test_the_short_lanes_fields_are_read_past(self) -> None:
+        # ludics#1749: a holder record carries `short` and `lane`, a waiter line `short`; neither moves the read.
+        lane = json.dumps({"event": "held", "slot": 4, "kind": "cpu", "record": {
+            "verdict": "confirmed", "own_checkout": "/w/t", "pid": 8, "taken": "T", "command": "make check",
+            "short": True, "lane": True}}) + "\n"
+        other = json.dumps({"event": "held", "slot": 2, "record": {
+            "verdict": "confirmed", "own_checkout": "/w/other", "pid": 9, "short": False, "lane": False}}) + "\n"
+        waiter = json.dumps({"event": "waiting", "pid": 10, "short": True, "unknown": {}}) + "\n"
+        self.assertEqual(self.own(other + lane + waiter), (0, "slot 4 (pid 8, taken T, make check)\n"))
+        self.assertEqual(self.own(other + waiter), (0, ""))
+
     def test_a_listing_that_does_not_read_fails(self) -> None:
         self.assertEqual(self.own(self.line() + '{"event": "held", "slot"'), (1, "a listing line is not one JSON object"))
         # A bad line first, then lines that read: the later ones never mask it.
