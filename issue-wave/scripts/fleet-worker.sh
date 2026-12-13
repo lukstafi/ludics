@@ -120,7 +120,8 @@
 #                          # one base-gate read, or all refused with one LAUNCH BATCH REFUSED line;
 #                          # each launch keeps its own fence, start and --status (#872, workers.py THE BATCH)
 #   fleet-worker.sh attach <box> <name> [--interval <sec>]
-#   fleet-worker.sh status <box> <name>
+#   fleet-worker.sh status <box> <name> [--tree] [--slots]   # --tree: the worker's process tree, --slots: the box's
+#                          # slot holders, each before the status line (wave drive's A STALL; #1745)
 #   fleet-worker.sh status <box>   # what keeps correctness work off the box: each measurement there and each
 #                          # pending window, with its wave, task and deadline (status.py, THE BOX'S WINDOW; #1698)
 #   fleet-worker.sh status --json [--since <hours>]   # observers' read, no lease: each lease's host, since,

@@ -2572,6 +2572,17 @@ expect "relaunching a vanished name refuses without --replace" 1 "left no exit r
 # An orphan: tmux gone, a process still carrying the worker's state dir. Supervision must see it.
 bash -c 'trap "kill \$! 2>/dev/null; exit 0" TERM; sleep 60 & wait' claude "$ISSUE_WAVE_STATE/workers/wv/" >/dev/null 2>&1 & orphan=$!; sleep 0.5
 expect "status reports an orphaned CLI as ORPHANED" 0 "ORPHANED testbox/wv" -- "$FW" status testbox wv
+# ludics#1745: `status --tree` lists the CLI's descendants for wave drive's A STALL, the status line
+# last; a process outside the CLI's tree is not listed, and plain `status` stays one line.
+sleep 59 & bystander=$!
+expect "status --tree lists the CLI's descendants with their CPU time and start" 0 \
+  "^PROC [0-9][0-9]* $orphan [0-9][0-9:.-]* [A-Z][a-z][a-z] [A-Z][a-z][a-z]  *[0-9][0-9]* [0-9:]* [0-9]* sleep 60$" -- "$FW" status testbox wv --tree
+grep -q "^TREE roots=$orphan\$" <<<"$out" && ! grep -q "^PROC $bystander " <<<"$out" && [ "$(tail -n 1 <<<"$out" | cut -c1-9)" = "ORPHANED " ] &&
+  ok "...under its TREE line, a bystander unlisted, the status line last" || ko "status --tree layout -- $out"
+out=$("$FW" status testbox wv 2>&1)
+[ "$(grep -c . <<<"$out")" = 1 ] && ok "...and plain status is still one line" || ko "plain status grew lines -- $out"
+kill "$bystander" 2>/dev/null; wait "$bystander" 2>/dev/null
+expect "status takes --tree and --slots only" 2 "takes --tree and --slots, each at most once" -- "$FW" status testbox wv --tree --tree
 expect "ls reports it as ORPHANED too" 0 "testbox/wv ORPHANED" -- "$FW" ls testbox
 # Release the orphan only once attach has observed it live and entered its interval sleep (ludics#1414).
 real_sleep=$(command -v sleep)
@@ -2595,6 +2606,7 @@ expect "attach waits for the orphan to exit and then reports VANISHED" 3 "VANISH
 [ -e "$TMP/orphan-attach-polled" ] && ! kill -0 "$orphan" 2>/dev/null && ok "attach held while the orphan lived" || ko "attach returned before the orphan exited"
 kill "$orphan" 2>/dev/null; wait "$orphan" 2>/dev/null
 rm -rf "$TMP/bin-orphan-attach" "$TMP/orphan-attach-polled"
+expect "status --tree says a worker with no CLI process" 0 "^TREE? no CLI process of testbox/wv" -- "$FW" status testbox wv --tree
 # ludics-lite#361: a DONE turn that ended announcing a pending wait is marked, not failed.
 printf 'The watch is ARMED; it will wake me\n' > "$TMP/strand.md"
 "$FW" launch testbox wst --target-repo example/project --kind claude --brief "$TMP/strand.md" --cwd "$proj" >/dev/null
@@ -7643,6 +7655,22 @@ if held "$TMP/slot-st.log" "slot 1 of 1 held"; then
     ko "--holders on a stale record said '$rec', want '$by $$ null true' -- $out"
 fi
 kill -9 "$st" 2>/dev/null; wait "$st" 2>/dev/null
+# ludics#1745: a batch's --own-checkout goes into its holder record, shown once confirmed, and
+# `status --slots` prints the box's listing for wave drive's A STALL, the status line last.
+"${FWS[@]}" execution slot --own-checkout "$TMP/own-wt" -- sleep 30 > "$TMP/slot-own.log" 2>&1 &
+ow=$!
+if held "$TMP/slot-own.log" "slot 1 of 1 held"; then
+  expect "--holders shows a confirmed hold's own checkout" 0 "\"verdict\":\"confirmed\".*\"own_checkout\":\"$TMP/own-wt\"" -- \
+    "${FWS[@]}" execution slot --holders
+  expect "status --slots prints the box's listing as SLOT lines" 3 "^SLOT {.*\"own_checkout\":\"$TMP/own-wt\"" -- \
+    env FLEET_SKILLS_REPO="$HERE/../.." "${FWS[@]}" status testbox nobody --slots
+  grep -qx SLOTS <<<"$out" && [ "$(tail -n 1 <<<"$out" | cut -c1-8)" = "UNKNOWN " ] &&
+    ok "...after its SLOTS line, the status line last" || ko "status --slots layout -- $out"
+fi
+kill -9 "$ow" 2>/dev/null; wait "$ow" 2>/dev/null
+expect "status --slots says a listing that did not run, never an empty one" 3 "^SLOT? exit=" -- \
+  env FLEET_SKILLS_REPO="$TMP/no-skills" "${FWS[@]}" status testbox nobody --slots
+grep -qx SLOTS <<<"$out" && ko "...yet printed SLOTS -- $out" || ok "...with no SLOTS line"
 for wi in $(seq 50); do out=$("${FWT[@]}" execution slot --holders 2>&1); [ -z "$out" ] && break; sleep 0.1; done
 [ -z "$out" ] && ok "--holders lists nothing once the batches are gone" || ko "--holders still lists holders after the kill -- $out"
 expect "--holders takes no other word" 2 "--holders takes no other word" -- "${FWT[@]}" execution slot --holders --cpu

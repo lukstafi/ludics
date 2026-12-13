@@ -5,7 +5,8 @@ a status means to the coordinator -- to Python. What runs ON a box stays the bas
 script is composed here, read by ``bash -s`` on the box (a local child for this box, ``ssh <box>
 bash -s`` for any other: ``transport.run_on``), its arguments as positional parameters. A box needs
 bash, tmux, jq, git and Perl for a CLI worker; no far side here needs Python (the
-preflight only ASKS whether the box has one, below).
+preflight only ASKS whether the box has one, below) but ``status --slots`` (STATUS_SLOTS), which
+starts the box's fleet-worker.sh as a leg's far side does, and says so when it cannot.
 
 Every text is the shell's heredoc byte for byte, so a box runs exactly what it ran before the port,
 and the comments inside them are the design notes they always were. One part is generated:
@@ -27,6 +28,7 @@ composition the near side does around it:
                LAUNCH_STANDING_WORKTREE + LAUNCH_STANDING_START (exit LAUNCH_NOT_STARTED)
   VERDICT      the verdict of a finished worker, for ATTACH and CLOSE
   ATTACH, STATUS, LOG, LOG_LAST_RESULT, UNSTICK (after ghprobe), CLOSE, LS
+  STATUS_TREE, STATUS_SLOTS  ``status --tree`` / ``--slots``'s lines, each before STATUS (ludics#1745)
   TARGET_READER the meta's `target_repo=` line, for RECORD_TARGET, UNSTICK and CLOSE
   RECORD_TARGET the worker's GitHub repository, read under its lock by unstick and close before their lease gate
 
@@ -1688,6 +1690,62 @@ if [ "$kind" = claude ]; then
   results=" results=$n"
 fi
 echo "$state $BOX/$name kind=$kind session=$(session_of "$d") stream: ${events} events, ${quiet}s quiet, last=${last:-none}$chan | $wt | resumes=$(meta_get "$d" resumes)$results stderr=$(wc -c < "$d/stderr.log" 2>/dev/null | tr -d ' ')B"
+"""
+
+
+# `status --tree` (ludics#1745), before STATUS's line. Arg: name. The worker's process tree for wave
+# drive's A STALL: the CLI processes live_pat finds (the identity `running`, `orphaned` and `unstick
+# --kill` read) and their strict descendants by ppid, at one `ps` read -- one `TREE roots=<pids>`
+# line, then one `PROC <pid> <ppid> <time> <lstart, five words> <args>` line per descendant (at most
+# 500, each cut to 400 characters, a `TREE? ...` line saying a cut), or one `TREE? <why>` line when no
+# CLI process or no process table reads. `time` is ps's cumulative CPU time as the box prints it
+# (procps `[DD-]HH:MM:SS`, BSD `M:SS.cc`); the near side parses it (stalltree.py). Not read: a
+# process that left the tree (setsid, nohup, a detached bg-run), open files, the environment.
+STATUS_TREE = r"""status_tree() {
+  local name="$1" roots table
+  [ -f "$WORKERS/$name/meta" ] || return 0
+  roots=$(pgrep -f -- "$(live_pat "$name")" 2>/dev/null | tr '\n' ' ')
+  if [ -z "${roots// /}" ]; then echo "TREE? no CLI process of $BOX/$name"; return 0; fi
+  if ! table=$(LC_ALL=C TZ=UTC ps -A -ww -o pid= -o ppid= -o time= -o lstart= -o args= 2>/dev/null) || [ -z "$table" ]; then
+    echo "TREE? no process table on $BOX"; return 0
+  fi
+  echo "TREE roots=${roots% }"
+  printf '%s\n' "$table" | awk -v roots="$roots" '
+    { sub(/^[ \t]+/, ""); if ($1 !~ /^[0-9]+$/ || $2 !~ /^[0-9]+$/) next; line[$1] = $0; kids[$2] = kids[$2] " " $1 }
+    END {
+      n = split(roots, q, " "); for (i = 1; i <= n; i++) seen[q[i]] = 1
+      t = n; shown = 0; cut = 0
+      for (h = 1; h <= t; h++) {
+        m = split(kids[q[h]], k, " ")
+        for (j = 1; j <= m; j++) if (!(k[j] in seen)) {
+          seen[k[j]] = 1; q[++t] = k[j]
+          if (shown < 500) { print "PROC " substr(line[k[j]], 1, 400); shown++ } else cut++
+        }
+      }
+      if (cut) print "TREE? " cut " more processes not listed"
+    }'
+}
+status_tree "$1"
+"""
+
+
+# `status --slots` (ludics#1745), before STATUS's line. Arg: name (unused: the slots are the box's).
+# The box's `execution slot --holders` listing, one `SLOTS` line and each JSON line as `SLOT <json>`
+# (an empty listing is the `SLOTS` line alone), read through the
+# prelude's `fleet_worker` (the coordinator's fleet knobs, as a leg's far side starts fleet-worker.sh),
+# bounded; anything else -- no Python, no fleet name here, a timeout -- is one `SLOT? exit=<n> <last
+# line>` line. The only far side here that needs Python, and only when asked.
+STATUS_SLOTS = r"""status_slots() {
+  local fw out rc l
+  fw="$(expand_tilde "$SKILLS_REPO")/issue-wave/scripts/fleet-worker.sh"
+  out=$(bounded 60 fleet_worker "$fw" execution slot --holders); rc=$?
+  if [ "$rc" != 0 ]; then
+    printf 'SLOT? exit=%s %s\n' "$rc" "$(printf '%s\n' "$out" | tail -n 1 | cut -c1-200)"; return 0
+  fi
+  echo SLOTS
+  while IFS= read -r l; do case "$l" in '{'*) printf 'SLOT %s\n' "$l" ;; esac; done <<< "$out"
+}
+status_slots
 """
 
 

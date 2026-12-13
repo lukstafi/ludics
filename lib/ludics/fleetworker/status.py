@@ -101,7 +101,7 @@ from ludics.fleetworker.identity import die
 from ludics.fleetworker.takeover import phase_of, row_state, state_word
 from ludics.fleetworker.transport import PAYLOAD_ON_FD, err, prelude, run_on
 
-USAGE = "status --json [--since <hours>] | status <box> <name>"
+USAGE = "status --json [--since <hours>] | status <box> <name> [--tree] [--slots]"
 VERSION = 2
 HOURS = re.compile(r"[0-9]+(\.[0-9]+)?")
 # The task keys printed as the row holds them (THE DOCUMENT), in their printed order around the

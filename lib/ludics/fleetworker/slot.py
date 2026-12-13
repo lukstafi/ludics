@@ -1054,7 +1054,7 @@ def take_slot(box: str, directory: str, cap: int, tokens: int, cpu: bool, wait: 
               command: Sequence[str], bound: int | None, waiting: "WaitingRecord | None" = None,
               release: Callable[[], None] = lambda: None, reservation: "Reservation | None" = None,
               owed: Callable[[float], str | None] | None = None,
-              measuring: Callable[[], str] | None = None) -> NoReturn:
+              measuring: Callable[[], str] | None = None, own_checkout: str = "") -> NoReturn:
     """Wait up to ``wait`` seconds for a slot (a GPU token unless ``cpu``), then run the command in it;
     from the first pass that finds none free, under a WaitingRecord (``waiting``, when the window
     wait already keeps one). ``owed`` (THE OWN MEASUREMENT) is asked every ``OWN_POLL`` seconds of
@@ -1066,7 +1066,8 @@ def take_slot(box: str, directory: str, cap: int, tokens: int, cpu: bool, wait: 
     wait (``outstanding_at_timeout``), and says so; it does not say which of them, if any, holds a
     slot this batch tried -- the holders clause before it names what holds the slots. No slot is
     taken past the wait's bound, but the read can delay the refusal by up to its own bound
-    (``WINDOW_OPEN_CHECK``) when the anchor is slow."""
+    (``WINDOW_OPEN_CHECK``) when the anchor is slow. ``own_checkout`` (``--own-checkout``) goes into
+    the holder record, so ``--holders`` can say whose checkout a confirmed hold is (ludics#1745)."""
     # The candidate slots, in the order this batch tries them (THE GPU TOKENS).
     order: Sequence[int]
     if not tokens:
@@ -1131,11 +1132,12 @@ def take_slot(box: str, directory: str, cap: int, tokens: int, cpu: bool, wait: 
                 waiting.done()
             release()   # held: the anchor's heartbeat has done its work (THE WAITERS)
             # THE HOLDER RECORD, for a drain waiting on it; its deadline's end once that counts.
-            taken = record_holder(descriptor, command, bound)
+            taken = record_holder(descriptor, command, bound, own_checkout=own_checkout or None)
 
             def counting() -> None:
                 if bound is not None:
-                    record_holder(descriptor, command, bound, time.monotonic() + bound, taken)
+                    record_holder(descriptor, command, bound, time.monotonic() + bound, taken,
+                                  own_checkout=own_checkout or None)
 
             held = f"slot {index} of {cap}"
             if tokens and index <= tokens:
@@ -2182,7 +2184,7 @@ def cmd_slot(cfg: Config, args: list[str]) -> int:
     inside = bool(os.environ.get("FLEET_MEASUREMENT_HELD"))
     take_slot(box, directory, cap, tokens, cpu, parsed.wait, inhibitor_path(cfg), command, parsed.deadline, waiting,
               lambda: release_waiter(cfg, waiter), reservation, owed=owed_now if own else None,
-              measuring=None if inside else measuring_now)
+              measuring=None if inside else measuring_now, own_checkout=own)
 
 
 def outstanding_at_timeout(records: list[dict[str, Any]], box: str) -> str:

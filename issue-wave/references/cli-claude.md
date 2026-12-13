@@ -155,8 +155,11 @@ with the wait to run in the foreground.
   on top.
 - **`wave drive` runs that test each poll** (wavedrive.py, *A STALL*): one `DRIVE ATTENTION` line
   per stall, past `cli_stall_seconds` (the wave file; default 60 min, at least 15), held off while
-  a window suspends its record or its request has time left; a long batch in one call is told too. The dirty count
-  counts paths, not bytes. With no driver, compare two `status` reads.
+  a window suspends its record, its request has time left, or a slot batch it took with
+  `--own-checkout` runs within its `--deadline` (else its first hour); any other long batch is
+  told. A child CPU-bound outside any slot is told at `cli_cpu_stall_seconds` (default 15 min).
+  `status --tree --slots` shows both reads. The dirty count counts paths, not bytes. With no
+  driver, compare two `status` reads.
 - **Nothing is stranded by a coordinator interruption; the wave just went unobserved.**
   Detached workers keep running on their boxes, so after any interruption the recovery is
   `fleet-worker.sh ls` across the fleet, then `attach` again per running worker and

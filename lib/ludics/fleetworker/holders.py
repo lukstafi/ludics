@@ -34,7 +34,13 @@ One line per held slot file, its fields:
   earlier taker's), ``command`` (the recorded command, shell-quoted), ``taken`` (UTC, ISO 8601,
   when the slot was taken), ``deadline`` (the recorded ``--deadline`` seconds, ``null`` for none)
   and ``left`` (whole seconds of that cap left, on the clock it is enforced on; ``null`` for no
-  ``--deadline``); each of those four is ``null`` otherwise.
+  ``--deadline``), and ``own_checkout`` (ludics#1745: the absolute checkout the batch's
+  ``execution slot --own-checkout`` named, as given, ``null`` for a batch that named none or a record
+  from before the field); each of those five is ``null`` otherwise. ``own_checkout`` is a STABLE
+  name, read by ``wave drive``'s A STALL (wavedrive.py: a confirmed hold of the worker's own checkout
+  explains its quiet) and by the interrupt guard of ludics#1756: renaming it breaks both. It is the
+  taker's declaration, which THE CONFIRMATION ties to the held slot; it does not verify the batch
+  really runs from that checkout.
 
 Then one line per batch WAITING here (ludics-lite#719), from its ``waiting.<pid>`` record
 (slot.py's ``WaitingRecord``): ``box``, ``at``, ``event`` ``waiting``, ``phase`` (``window`` while
@@ -332,7 +338,8 @@ def record_field(holder: slotrecord.Holder, confirmation: Confirmation, clock: f
     """The listing's ``record`` object: the verdict, and the record's own fields only when confirmed."""
     field: dict[str, Any] = {"verdict": confirmation.verdict, "by": confirmation.by, "pid": holder.pid,
                              "pids": None if confirmation.pids is None else list(confirmation.pids),
-                             "why": confirmation.why, "command": None, "taken": None, "deadline": None, "left": None}
+                             "why": confirmation.why, "command": None, "taken": None, "deadline": None, "left": None,
+                             "own_checkout": None}
     if confirmation.verdict == "confirmed":
         left = None
         if holder.deadline is not None:
@@ -342,7 +349,8 @@ def record_field(holder: slotrecord.Holder, confirmation: Confirmation, clock: f
             taken = datetime.fromtimestamp(holder.started, timezone.utc).isoformat(timespec="seconds")
         except (OverflowError, ValueError, OSError):  # a finite epoch second past a datetime's range
             taken = None
-        field |= {"command": shlex.join(holder.command), "deadline": holder.deadline, "left": left, "taken": taken}
+        field |= {"command": shlex.join(holder.command), "deadline": holder.deadline, "left": left, "taken": taken,
+                  "own_checkout": holder.own_checkout}
     return field
 
 

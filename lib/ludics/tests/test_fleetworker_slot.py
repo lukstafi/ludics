@@ -220,6 +220,43 @@ class HolderRecord(Locks):
             self.assertIsNone(read_holder(self.path()), text[:40])
         self.assertIsNone(read_holder(os.path.join(self.dir, "slot.9")))
 
+    def test_the_record_carries_an_own_checkout_or_none(self) -> None:
+        """ludics#1745: ``own_checkout`` is absent, null or an absolute path; anything else is no record."""
+        good: dict[str, object] = {"pid": 7, "command": ["x"], "started": 1.5, "deadline": None}
+        self.write(json.dumps(good))
+        self.assertEqual(read_holder(self.path()), Holder(7, ("x",), 1.5, None))
+        for value in (None, "/w/t42"):
+            self.write(json.dumps(good | {"own_checkout": value}))
+            self.assertEqual(read_holder(self.path()), Holder(7, ("x",), 1.5, None, None, value))
+        for bad in ("", "w/t42", 7, ["/w"], True):
+            self.write(json.dumps(good | {"own_checkout": bad}))
+            self.assertIsNone(read_holder(self.path()), bad)
+        descriptor = os.open(self.path(), os.O_RDWR)
+        self.held.append(descriptor)
+        record_holder(descriptor, ["make"], None, own_checkout="/w/t42")
+        self.assertEqual(getattr(read_holder(self.path()), "own_checkout", "?"), "/w/t42")
+        record_holder(descriptor, ["make"], None)
+        self.assertEqual(getattr(read_holder(self.path()), "own_checkout", "?"), None)
+
+    def test_a_batch_records_its_own_checkout_at_the_take_and_at_its_command_start(self) -> None:
+        for bound in (1200, None):
+            for own in ("/w/t42", ""):
+                with self.subTest(bound=bound, own=own):
+                    directory = tempfile.mkdtemp(dir=self.dir)  # its own slot: a take's lock outlives the stub
+                    path = os.path.join(directory, "slot.1")
+                    at_take: list[Holder | None] = []
+
+                    def starting(*args: object, **kwargs: object) -> None:
+                        at_take.append(read_holder(path))
+                        started(*args, **kwargs)
+
+                    with mock.patch.object(slot, "run_command", side_effect=starting), \
+                            contextlib.redirect_stderr(io.StringIO()), self.assertRaises(Started):
+                        slot.take_slot("testbox", directory, 1, 0, True, 0, None, ["suite"], bound, own_checkout=own)
+                    want = own or None
+                    self.assertEqual(getattr(at_take[0], "own_checkout", "?"), want, "written at the take")
+                    self.assertEqual(getattr(read_holder(path), "own_checkout", "?"), want, "kept by the command-start rewrite")
+
     def line(self, holder: Holder | None, now: float = 10_000.0, clock: float = 0.0,
              waited: float | None = None) -> str:
         return holder_line("testbox", "m1", 2, holder, now, clock, waited)
