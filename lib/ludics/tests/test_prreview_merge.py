@@ -889,6 +889,53 @@ class Production(unittest.TestCase):
                 self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
                 self.assertIn("usage: merge <pr>", done.stdout + done.stderr)
 
+    def test_a_checkout_is_taken_in_every_position_on_the_line(self) -> None:
+        """ludics#1759: six workers of one wave spelled the merge line four ways, and
+        ``-C <dir> merge <pr> --wait`` (git's position, before the subcommand) printed the usage and
+        exited 2. Every spelling reads the same clone: the stranger refused before anything is read,
+        the clone merged. A second -C, and -C before a subcommand that takes none, refuse (2)."""
+        remote = os.path.join(self.dir, "remotes", "o", "r.git")
+        other = os.path.join(self.dir, "remotes", "o", "other.git")
+        for bare in (remote, other):
+            subprocess.run(["git", "init", "-q", "-b", "main", "--bare", bare], check=True)
+        clone = os.path.join(self.dir, "clone")
+        stranger = os.path.join(self.dir, "stranger")
+        subprocess.run(["git", "clone", "-q", remote, clone], check=True, capture_output=True)
+        subprocess.run(["git", "clone", "-q", other, stranger], check=True, capture_output=True)
+        spellings = (
+            lambda c: ["-C", c, "merge", "o/r#7", "--wait=60"],  # before the subcommand
+            lambda c: ["--repo", "o/r", "-C", c, "merge", "o/r#7", "--wait=60"],  # after --repo
+            lambda c: ["-C", c, "--repo=o/r", "merge", "o/r#7", "--wait=60"],  # before --repo
+            lambda c: ["merge", "-C", c, "o/r#7", "--wait=60"],  # before the PR
+            lambda c: ["merge", "o/r#7", "-C", c, "--wait=60"],  # after the PR
+            lambda c: ["merge", "o/r#7", "--wait=60", "-C", c],  # last
+        )
+        for entry in self.entries():
+            for spell in spellings:
+                with self.subTest(entry=entry[0], line=" ".join(spell("<dir>"))):
+                    self.route(GREEN)
+                    done = self.run_cmd(entry, *spell(stranger))
+                    self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+                    self.assertIn("has no remote naming o/r", done.stderr)
+                    self.assertEqual(self.calls(), [], "nothing was read")
+                    self.route(GREEN)
+                    done = self.run_cmd(entry, *spell(os.path.join(clone, ".")))
+                    self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                    self.assertTrue(done.stdout.endswith("o/r#7 merged=true state=closed\n"), done.stdout)
+            for line, says in (
+                (["-C", clone, "merge", "o/r#7", "-C", clone], "-C is given both before and after merge"),
+                (["-C", clone, "-C", clone, "merge", "o/r#7"], "-C is given twice before the subcommand"),
+                (["--repo", "o/r", "--repo", "o/r", "merge", "o/r#7"], "--repo is given twice before the subcommand"),
+                (["-C", clone, "status", "o/r#7"], "status takes none"),
+                (["-C"], "-C needs a directory"),
+            ):
+                with self.subTest(entry=entry[0], line=" ".join(line)):
+                    self.route(GREEN)
+                    done = self.run_cmd(entry, *line)
+                    self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+                    self.assertIn(says, done.stderr)
+                    self.assertEqual(self.calls(), [], "nothing was read")
+
     def test_an_empty_wait_is_no_wait(self) -> None:
         # The shell's `--wait=` set wait_for to '' and its arithmetic read that as 0.
         self.route(GREEN)

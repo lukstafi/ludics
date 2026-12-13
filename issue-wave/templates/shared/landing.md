@@ -16,6 +16,10 @@ to `@@MAIN@@`.
   in flight.
 - Before opening, run `gh pr list --repo @@REPO@@ --state open` and search for your issue numbers or
   topic. On a hit, adopt that PR instead of opening a competitor, and say so in your report.
+- **Landing an already reviewed PR** (a parked PR your task names, or one you adopt): its review
+  read an older `@@MAIN@@`. Before merging, re-verify every mechanism claim in its body and comments
+  (what the code does, what causes a failure, what a change fixes) against current
+  `origin/@@MAIN@@`, and correct each one that no longer holds in the PR body.
 - Rebase onto `origin/@@MAIN@@` before opening (siblings are landing all day). After opening,
   rebase only for a conflict, when `watch` or `merge` reports `CONFLICTS`, before that round's
   fixes (ship-pr's *Monitor*); never just before a confirm: `merge` builds the merge commit itself
@@ -106,8 +110,11 @@ to `@@MAIN@@`.
   the reviewer approves only by finding nothing, and the last rounds are confined to machinery the
   review introduced, merge on substance: CI green on the final head, every thread answered with its
   classification, and a review-record paragraph in the body.
-- `merge`: the plain `~/.claude/skills/ship-pr/scripts/pr-review.sh merge @@REPO@@#<pr> --wait`,
-  as a long run. Set no `SHIP_PR_ADVISORY_CHECKS`. If it cannot get a verdict because the CI
+- `merge`: exactly this line, as a long run:
+
+      ~/.claude/skills/ship-pr/scripts/pr-review.sh merge -C @@WT@@ @@REPO@@#<pr> --wait
+
+  Set no `SHIP_PR_ADVISORY_CHECKS`. If it cannot get a verdict because the CI
   queue is deep, raise `SHIP_PR_CHECKS_WAIT` and keep waiting inside the turn. Do not use
   `--allow-no-verdict`, even on a user's grant relayed to you: in a no-verdict window the
   coordinator performs that merge. When it asks, stop your merge wait and end your turn with a

@@ -667,6 +667,10 @@ What no template can know is the coordinator's, written in the task's part (`tas
   a warning). Where the requirement needs structure (a nested key hierarchy, a block grammar), say
   so and do not substitute a scan; a reduction of the requirement is a decision-gate item, never
   the brief's alone.
+- **Main files**: a `Main files:` (or `Files you own:`) line naming, in backticks, the repository
+  paths the task edits. `wave prep` refuses one absent at the task's base (waveprep.py's *THE TASK
+  PATHS*), so a file the task creates is written `` `<path>` (new) `` (ludics#1759: four workers
+  were sent to files that did not exist).
 - **Siblings and news**: the files sibling tasks edit, what earlier merges landed (*Gate later
   waves*), and for a task that adds a scan, the sibling-scan check before its merge.
 - **The variant, where there is one**: an experiment-only item (*Supervise*); in a sprint, the
