@@ -842,9 +842,8 @@ class Production(unittest.TestCase):
                     self.assertIn(says, done.stderr)
                     self.assertEqual(self.calls(), [], "and nothing is read")
 
-    def test_a_checkout_is_checked_before_anything_is_read(self) -> None:
-        """``merge -C <dir>`` (ludics-lite#730): the merge build's clone, read first -- a directory
-        inside a git checkout with a remote naming the PR's repository, or exit 2 with nothing read."""
+    def clones(self) -> tuple[str, str]:
+        """A clone of o/r, and a stranger: a clone whose only remote names another repository."""
         remote = os.path.join(self.dir, "remotes", "o", "r.git")
         other = os.path.join(self.dir, "remotes", "o", "other.git")
         for bare in (remote, other):
@@ -853,6 +852,12 @@ class Production(unittest.TestCase):
         stranger = os.path.join(self.dir, "stranger")
         subprocess.run(["git", "clone", "-q", remote, clone], check=True, capture_output=True)
         subprocess.run(["git", "clone", "-q", other, stranger], check=True, capture_output=True)
+        return clone, stranger
+
+    def test_a_checkout_is_checked_before_anything_is_read(self) -> None:
+        """``merge -C <dir>`` (ludics-lite#730): the merge build's clone, read first -- a directory
+        inside a git checkout with a remote naming the PR's repository, or exit 2 with nothing read."""
+        clone, stranger = self.clones()
         plain = os.path.join(self.dir, "plain")
         os.mkdir(plain)
         for entry in self.entries():
@@ -888,6 +893,49 @@ class Production(unittest.TestCase):
                 done = self.run_cmd(entry, "merge", "-C", clone)
                 self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
                 self.assertIn("usage: merge <pr>", done.stdout + done.stderr)
+
+    def test_a_checkout_is_taken_in_every_position_on_the_line(self) -> None:
+        """ludics#1759: six workers of one wave spelled the merge line four ways, and
+        ``-C <dir> merge <pr> --wait`` (git's position, before the subcommand) printed the usage and
+        exited 2. Every spelling reads the same clone: the stranger refused before anything is read,
+        the clone merged. A second -C anywhere (merge's parser, which knows its option values), and
+        -C before a subcommand that takes none, refuse (2)."""
+        clone, stranger = self.clones()
+        spellings = (
+            ("-C", "{dir}", "merge", "o/r#7", "--wait=60"),  # before the subcommand
+            ("--repo", "o/r", "-C", "{dir}", "merge", "o/r#7", "--wait=60"),  # after --repo
+            ("-C", "{dir}", "--repo=o/r", "merge", "o/r#7", "--wait=60"),  # before --repo
+            ("merge", "-C", "{dir}", "o/r#7", "--wait=60"),  # before the PR
+            ("merge", "o/r#7", "-C", "{dir}", "--wait=60"),  # after the PR
+            ("merge", "o/r#7", "--wait=60", "-C", "{dir}"),  # last
+        )
+        for entry in self.entries():
+            for spelling in spellings:
+                with self.subTest(entry=entry[0], line=" ".join(spelling)):
+                    self.route(GREEN)
+                    done = self.run_cmd(entry, *(stranger if w == "{dir}" else w for w in spelling))
+                    self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+                    self.assertIn("has no remote naming o/r", done.stderr)
+                    self.assertEqual(self.calls(), [], "nothing was read")
+                    self.route(GREEN)
+                    done = self.run_cmd(entry, *(os.path.join(clone, ".") if w == "{dir}" else w for w in spelling))
+                    self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                    self.assertTrue(done.stdout.endswith("o/r#7 merged=true state=closed\n"), done.stdout)
+            for line, says in (
+                (["-C", stranger, "merge", "o/r#7", "-C", clone], "merge: -C is given twice"),
+                (["merge", "-C", stranger, "o/r#7", "--wait=60", "-C", clone], "merge: -C is given twice"),
+                (["merge", "o/r#7", "-C", clone, "-C", clone], "merge: -C is given twice"),
+                (["-C", clone, "-C", clone, "merge", "o/r#7"], "-C is given twice before the subcommand"),
+                (["--repo", "o/r", "--repo", "o/r", "merge", "o/r#7"], "--repo is given twice before the subcommand"),
+                (["-C", clone, "status", "o/r#7"], "status takes none"),
+                (["-C"], "-C needs a directory"),
+            ):
+                with self.subTest(entry=entry[0], line=" ".join(line)):
+                    self.route(GREEN)
+                    done = self.run_cmd(entry, *line)
+                    self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+                    self.assertIn(says, done.stderr)
+                    self.assertEqual(self.calls(), [], "nothing was read")
 
     def test_an_empty_wait_is_no_wait(self) -> None:
         # The shell's `--wait=` set wait_for to '' and its arithmetic read that as 0.

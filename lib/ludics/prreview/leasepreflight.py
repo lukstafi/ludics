@@ -17,9 +17,11 @@ argumentless, or malformed listings), skips zombie/dead states (``Z*``, ``X*``),
 ``args`` column on ASCII whitespace. After optionally peeling one leading ``env`` wrapper
 (``-i``, ``-0``, ``-S``, ``-``, ``-u``, ``-C``, ``--``, and ``NAME=VALUE`` assignments), an argv
 is recognized as an in-flight ship-pr merge iff it matches one of three forms:
-  1. ``[shell [non--c/-s flags]] <.../pr-review.sh> [--repo <v>|--repo=<v>] merge ...``
-  2. ``[shell [non--c/-s flags]] <.../scripts/py> [python flags] -m ludics.prreview [--repo <v>|--repo=<v>] merge ...``
-  3. ``<.../python[3[.N]]|.../Python[3[.N]]> [python flags] -m ludics.prreview [--repo <v>|--repo=<v>] merge ...``
+  1. ``[shell [non--c/-s flags]] <.../pr-review.sh> <leading> merge ...``
+  2. ``[shell [non--c/-s flags]] <.../scripts/py> [python flags] -m ludics.prreview <leading> merge ...``
+  3. ``<.../python[3[.N]]|.../Python[3[.N]]> [python flags] -m ludics.prreview <leading> merge ...``
+where ``<leading>`` is at most one of ``--repo <v>``/``--repo=<v>`` and at most one ``-C <dir>``, in
+either order (ludics#1759), as the entry points take them before the subcommand.
 Reported commands omit any peeled leading ``env`` wrapper so inline environment assignments are
 never copied into preflight output. All matching ship-pr merge processes on every checked box are
 reported and refuse readiness regardless of ``<owner/repo>``, because ``pr-review.sh --repo <repo> merge <n>``
@@ -61,6 +63,7 @@ _PYTHON_VALUE_FLAGS = frozenset({"-X", "-W", "--check-hash-based-pycs"})
 _PYTHON_VALUE_PREFIXES = ("-X", "-W", "--check-hash-based-pycs=")
 _REPO_FLAG = "--repo"
 _REPO_PREFIX = "--repo="
+_CLONE_FLAG = "-C"
 _MODULE_FLAG = "-m"
 _PRREVIEW_MODULE = "ludics.prreview"
 _PS_LINE = re.compile(r"^\s*([0-9]+)\s+(\S+)(?:\s+(.*))?$")
@@ -224,14 +227,22 @@ def _peel_shell(tokens: Sequence[str], i: int) -> int | None:
 
 
 def _match_merge_subcommand(tokens: Sequence[str], i: int) -> bool:
-    if i >= len(tokens):
-        return False
-    if tokens[i] == _REPO_FLAG:
-        if i + 1 >= len(tokens) or not tokens[i + 1]:
-            return False
-        i += 2
-    elif tokens[i].startswith(_REPO_PREFIX):
-        i += 1
+    """``<leading> merge``: the leading options are ``--repo <v>``/``--repo=<v>`` and ``-C <dir>``
+    (ludics#1759), in either order and each at most once, as pr-review.sh's ``main`` takes them."""
+    repo = clone = False
+    while i < len(tokens):
+        if not repo and tokens[i] == _REPO_FLAG:
+            if i + 1 >= len(tokens) or not tokens[i + 1]:
+                return False
+            repo, i = True, i + 2
+        elif not repo and tokens[i].startswith(_REPO_PREFIX):
+            repo, i = True, i + 1
+        elif not clone and tokens[i] == _CLONE_FLAG:
+            if i + 1 >= len(tokens) or not tokens[i + 1]:
+                return False
+            clone, i = True, i + 2
+        else:
+            break
     return i < len(tokens) and tokens[i] == "merge"
 
 

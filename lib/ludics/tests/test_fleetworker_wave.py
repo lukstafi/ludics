@@ -936,7 +936,7 @@ class Prep(WaveDirCase):
         self.assertIn(f"project part docs/brief.md at {base} (base)", out)
         self.assertIn(f"created from base `{base}` (explicit revision {base} at prep)", brief)
         self.assertIn("gh issue view <N> --repo o/up --json number,title,body,comments", brief)
-        self.assertIn("pr-review.sh merge o/staging#<pr> --wait", brief)
+        self.assertIn(f'pr-review.sh merge -C "{wt}" o/staging#<pr> --wait', brief)
         # Where a worker rewrites its PR body, the brief names the verb that works (ludics#1722).
         self.assertIn("`~/.claude/skills/ship-pr/scripts/pr-review.sh body o/staging#<pr> <file>`", brief)
         self.assertIn("Never `gh pr edit\n  --body-file`", brief)
@@ -1008,6 +1008,60 @@ class Prep(WaveDirCase):
         self.assertEqual(rc, 0, out + err)
         with open(os.path.join(self.wavedir, "briefs", "brief-p8.md")) as f:
             self.assertTrue(f.read().startswith(f"{stacked} (explicit revision sibling at prep)\n"))
+
+    def test_the_task_paths_grammar_reads_only_its_recognised_forms(self) -> None:
+        """waveprep.py's THE TASK PATHS (ludics#1759), the closed grammar: label lines and their
+        blocks, single-backtick spans of two or more segments, `(new)` exempt."""
+        text = "\n".join([
+            "# Task t1: Main files: `not/a-label-line.md`",  # 1: a heading, no label line
+            "Main files: `a/b.py` (parsing), `c/d.md` (and `e.md`), `f/g.py` / `h.py`, `dir/sub/`.",  # 2
+            "- **Files you own:** `w/x.ml`, `w/new.ml` (new), `w/{y,z}.ml`, `w/*.ml`, `@@WT@@/q`,",  # 3
+            "  `/abs/path`, `~/home/p`, `o/r#7`, `w/../up`, `./w/x`, `two words/x`, ``dbl/tick``,",
+            "  and `wrapped/",
+            "  span`, then `w/last.ml`",
+            "**Main files**: `bold/after.md`",  # 7: another label line ends the block above
+            "",
+            "Prose naming `prose/path.md` is no file line, Files you own: `mid/line.md` neither.",
+            "- next item `item/path.md`",
+            "Main files: `one/x`",  # 11
+            "- item/after `stop/here.md`",
+            "Main files: ``a`b``, `after/double.md`, ``x/y``, `has space/x`, a lone ` tick",  # 13
+            "Main files: `src/parser.py` (handles \\`), `src/missing.py`, `in/span\\`, `after/esc.md`",  # 14
+        ])
+        self.assertEqual(waveprep.task_paths(text), [
+            (2, "a/b.py"), (2, "c/d.md"), (2, "f/g.py"), (2, "dir/sub/"),
+            (3, "w/x.ml"), (3, "w/last.ml"),
+            (7, "bold/after.md"), (11, "one/x"), (13, "after/double.md"),
+            (14, "src/parser.py"), (14, "src/missing.py"), (14, "after/esc.md"),
+        ])
+
+    def test_a_task_part_path_absent_at_the_base_refuses_before_writes(self) -> None:
+        """THE TASK PATHS: a path that exists at the base passes, a missing one refuses (nothing made),
+        a path added only after the base refuses at that base, and `(new)` passes."""
+        self.commit("src/lib/present.ml", "x\n")
+        base = git("-C", os.path.join(self.dir, "repo"), "rev-parse", "HEAD")
+        later = self.commit("src/lib/later.ml", "x\n")
+        self.write("tasks/t42.md", "# Task @@T@@: @@ISSUE@@\n\n- Files you own: `src/lib/present.ml`,\n"
+                                   "  `tensor/assignments.ml`, `src/lib/later.ml`, `src/lib/present.ml/`\n")
+        with self.world():
+            rc, out, _ = self.prep("t42", "--base", base)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("the task part " + shlex.quote(os.path.join(self.wavedir, "tasks", "t42.md"))
+                      + " names tensor/assignments.ml (line 3), src/lib/later.ml (line 3), src/lib/present.ml/ (line 3)"
+                      " on a Main files:/Files"
+                      f" you own: line, absent at base {base}", out)
+        self.assert_made_nothing(out)
+        with self.world():
+            rc, out, _ = self.prep("t42", "--base", later)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("names tensor/assignments.ml (line 3), src/lib/present.ml/ (line 3) on a", out)
+        self.assertNotIn("later.ml", out, "present at the later base")
+        self.assert_made_nothing(out)
+        self.write("tasks/t42.md", "# Task @@T@@: @@ISSUE@@\n\nMain files: `src/lib/present.ml`, `src/lib/`,"
+                                   " `src/lib/made.ml` (new), `present.ml`.\n")
+        with self.world():
+            rc, out, err = self.prep("t42", "--base", base)
+        self.assertEqual(rc, 0, out + err)
 
     def test_the_wave_directorys_project_part_wins_and_a_missing_one_refuses(self) -> None:
         os.unlink(os.path.join(self.wavedir, "common.md"))

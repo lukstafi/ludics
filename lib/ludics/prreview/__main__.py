@@ -2,7 +2,8 @@
 
 What pr-review.sh's forward runs for every subcommand, with the same arguments and the shell's
 resolved constants in the environment (``PY_FORWARD_VARS``). The shell has already taken its own
-``--repo`` off; it is accepted here too so the module can be run directly.
+``--repo`` off and moved a ``-C <dir>`` given before the subcommand to just after it; both are
+accepted here too (``leading_options``) so the module can be run directly.
 
 Adding a subcommand: a module ``ludics/prreview/<name>.py`` with ``run(session, args) -> int``,
 a ``case "<name>":`` below and its name in ``PORTED``, and in pr-review.sh its name in ``main``'s
@@ -33,19 +34,54 @@ def _merge_tool(name: str, args: Sequence[str]) -> proc.Completed:
     return proc.run_tool(name, args)
 
 
+# The subcommands that take ``-C <dir>``, the clone they read; pr-review.sh's CHECKOUT_VERBS.
+CHECKOUT_VERBS = ("merge", "merge-build", "local-review")
+
+
+def leading_options(argv: Sequence[str]) -> tuple[str | None, list[str]]:
+    """The ``--repo`` and ``-C <dir>`` before the subcommand, in either order and once each: the
+    repo given (None when none), and the words with a ``-C`` moved to just after the subcommand,
+    where its parser reads it (ludics#1759: ``pr-review.sh -C <wt> merge <pr> --wait`` exited 2 for
+    six workers of one wave). pr-review.sh's ``main`` does the same, with the same refusals."""
+    args = list(argv)
+    repo: str | None = None
+    clone: str | None = None
+    while args:
+        if args[0] == "--repo" or args[0].startswith("--repo="):
+            if repo is not None:
+                die("--repo is given twice before the subcommand; give it once")
+            if args[0] == "--repo":
+                if len(args) < 2 or not args[1]:
+                    die("--repo owner/name")
+                repo, args = args[1], args[2:]
+            else:
+                repo, args = args[0][len("--repo=") :], args[1:]
+        elif args[0] == "-C":
+            if clone is not None:
+                die("-C is given twice before the subcommand; give it once")
+            if len(args) < 2 or not args[1]:
+                die("-C needs a directory, the clone of the PR's repository:"
+                    " pr-review.sh merge -C <worktree> <owner/name#N> --wait")
+            clone, args = args[1], args[2:]
+        else:
+            break
+    if clone is None:
+        return repo, args
+    sub = args[0] if args else ""
+    if sub in CHECKOUT_VERBS:
+        # A second -C after the subcommand is its parser's to refuse: only it knows which words
+        # are option values (``local-review --out -C`` names a directory called -C).
+        return repo, [sub, "-C", clone, *args[1:]]
+    die(f"-C <dir> names the clone for merge, merge-build and local-review only; {sub or 'no subcommand'}"
+        " takes none (run it from that directory)")
+
+
 def dispatch(argv: list[str]) -> int:
     env = dict(os.environ)
-    args = list(argv)
-    if args and args[0] == "--repo":
-        if len(args) < 2 or not args[1]:
-            die("--repo owner/name")
-        env["REPO"] = args[1]
+    repo, args = leading_options(argv)
+    if repo is not None:
+        env["REPO"] = repo
         env["LUDICS_PR_REPO_FLAG"] = "1"
-        args = args[2:]
-    elif args and args[0].startswith("--repo="):
-        env["REPO"] = args[0][len("--repo=") :]
-        env["LUDICS_PR_REPO_FLAG"] = "1"
-        args = args[1:]
     config = load_config(env)
     # The polling budget every subcommand's own calls share (its knobs validated here, for every
     # subcommand, as the shell validated them when it was sourced). The observer lock a command

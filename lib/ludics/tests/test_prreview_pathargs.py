@@ -42,6 +42,9 @@ PATHS: dict[tuple[str, str], tuple[str, ...]] = {
     ("mergedry.py", "-C"): ("merge-build",),
     ("localreview.py", "--out"): ("local-review",),
     ("localreview.py", "-C"): ("local-review",),
+    # -C before the subcommand (ludics#1759): pr-review.sh's main moves it after the subcommand
+    # before py_native_args reads the words, so it is converted under that subcommand's row.
+    ("__main__.py", "-C"): ("merge", "merge-build", "local-review"),
 }
 
 NOT_PATHS: frozenset[tuple[str, str]] = frozenset({

@@ -199,6 +199,12 @@ class LeasePreflight(unittest.TestCase):
             "/usr/bin/python3.12 -B -X utf8 -P -m ludics.prreview --repo=owner/name merge 7",
             "python3 -BPmludics.prreview merge 7",
             "env -i PATH=/usr/bin python3 -Xutf8 -Wignore -m ludics.prreview merge 7",
+            # -C before the subcommand (ludics#1759), alone and on either side of --repo.
+            "/Users/u/ludics/ship-pr/scripts/pr-review.sh -C /wt merge owner/name#7 --wait",
+            "/Users/u/ludics/ship-pr/scripts/pr-review.sh --repo owner/name -C /wt merge 7",
+            "/Users/u/ludics/ship-pr/scripts/pr-review.sh -C /wt --repo=owner/name merge 7",
+            "/Users/u/ludics/scripts/py -m ludics.prreview -C /wt merge owner/name#7 --wait",
+            "python3 -m ludics.prreview -C /wt --repo owner/name merge 7",
         )
         for cmd in recognized:
             with self.subTest(recognized=cmd):
@@ -209,6 +215,10 @@ class LeasePreflight(unittest.TestCase):
             "pr-review.sh lease-preflight owner/name",
             "pr-review.sh comment owner/name#1 pr-review.sh merge",
             "pr-review.sh --repo merge",
+            "pr-review.sh -C merge",
+            "pr-review.sh -C /a -C /b merge 7",
+            "pr-review.sh --repo o/r --repo=o/r merge 7",
+            "pr-review.sh -C /wt merge-build --base a --head b",
             "python3 -m ludics.prreview status owner/name#7",
             "python3 -m ludics.prreview merge-build --base a --head b",
             "python3 -c ludics.prreview merge",

@@ -129,6 +129,9 @@ class Refusals(Checkout):
                 with self.subTest(args=args):
                     done = invoke(lambda: localreview.run([*args, "-C", self.work]))
                     self.assert_refused(done, codex, "local-review")
+            # A second -C (ludics#1759): refused here, where --out's value is told apart from it.
+            done = invoke(lambda: localreview.run(["main", "-C", self.work, "-C", self.work]))
+            self.assert_refused(done, codex, "-C is given twice")
 
     def test_not_a_checkout(self) -> None:
         with FakeTool("codex") as codex:

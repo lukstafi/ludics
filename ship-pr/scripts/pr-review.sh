@@ -223,7 +223,8 @@
 #                           [--over-checkpoint "<why>"] [--over-measurement "<why>"] [-C <clone>]
 #                           [--slot-wait <seconds>]
 #                                          # (the options may also stand before <pr>, as in
-#                                          # `merge -C <clone> <pr>`)
+#                                          # `merge -C <clone> <pr>`, and -C before merge
+#                                          # itself, `-C <clone> merge <pr>`: ludics#1759)
 #                                          # checks, then merge; refuses on an open review thread
 #                                          # (no flag bypasses that), on red without --override,
 #                                          # on NO verdict without --allow-no-verdict, and — with
@@ -890,17 +891,59 @@ py_forward() { # <exec|call> <subcommand> <args...>
 }
 
 # --repo mirrors gh's own flag, so reaching for it out of gh habit works instead of hitting usage.
+# -C <dir> before the subcommand, `git -C`'s position, is moved to just after it for the three
+# subcommands that take one (CHECKOUT_VERBS): `pr-review.sh -C <wt> merge <pr> --wait` printed the
+# usage and exited 2 for six workers of one wave (ludics#1759). prreview/__main__.py's dispatch
+# does the same for the module run directly.
+CHECKOUT_VERBS="merge merge-build local-review"
 main() {
-  case "${1:-}" in
-  --repo) REPO="${2:?--repo owner/name}" && REPO_FLAG=1 && shift 2 ;;
-  --repo=*) REPO="${1#--repo=}" && REPO_FLAG=1 && shift ;;
-  esac
+  local clone="" clone_set="" repo_set="" word
+  while :; do
+    case "${1:-}" in
+    --repo | --repo=*)
+      [ -z "$repo_set" ] || die "--repo is given twice before the subcommand; give it once"
+      repo_set=1
+      if [ "$1" = --repo ]; then
+        REPO="${2:?--repo owner/name}" && REPO_FLAG=1 && shift 2
+      else
+        REPO="${1#--repo=}" && REPO_FLAG=1 && shift
+      fi
+      ;;
+    -C)
+      [ -z "$clone_set" ] || die "-C is given twice before the subcommand; give it once"
+      [ $# -ge 2 ] && [ -n "$2" ] ||
+        die "-C needs a directory, the clone of the PR's repository: pr-review.sh merge -C <worktree> <owner/name#N> --wait"
+      clone="$2" clone_set=1
+      shift 2
+      ;;
+    *) break ;;
+    esac
+  done
+  if [ -n "$clone_set" ]; then
+    case " $CHECKOUT_VERBS " in
+    *" ${1:-} "*)
+      # A second -C after the subcommand is its parser's to refuse: only it knows which words are
+      # option values (`local-review --out -C` names a directory called -C).
+      word="$1"
+      shift
+      set -- "$word" -C "$clone" "$@"
+      ;;
+    *)
+      case "${1:-}" in
+      poll | watch | status | rounds | checks | rerun | advisory-reds | lease-preflight | base | reply | resolve | comment | body | retry)
+        die "-C <dir> names the clone for merge, merge-build and local-review only; ${1} takes none (run it from that directory)" ;;
+      esac
+      ;;
+    esac
+  fi
   case "${1:-}" in
   poll | watch | status | rounds | checks | rerun | advisory-reds | merge | merge-build | lease-preflight | base | reply | resolve | comment | body | retry | local-review)
     py_usage "$@"
     py_forward exec "$@"
     ;;
   *) die "usage: pr-review.sh [--repo owner/name] {poll|watch|status|rounds|checks|merge|reply|resolve} <pr> ...
+  pr-review.sh merge -C <worktree> <owner/name#N> --wait  # -C may stand anywhere on the line,
+                                             # before merge too (merge, merge-build, local-review)
   pr-review.sh [--repo owner/name] merge-build [--plan-only] --base <rev> --head <rev> [--config <file>] [-C <dir>]
                                              # [--slot-wait <seconds>]
                                              # merge's build of the would-be merge commit alone,

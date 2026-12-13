@@ -223,6 +223,8 @@ def parse(args: list[str], config: GateConfig) -> Options:
         if arg == "-C":
             if len(rest) < 2 or not rest[1]:
                 die("merge: -C needs a directory, a clone of the PR's repository for the merge build")
+            if opts.checkout is not None:
+                die("merge: -C is given twice; give the clone once (ludics#1759)")
             opts.checkout = rest[1]
             rest = rest[2:]
             continue

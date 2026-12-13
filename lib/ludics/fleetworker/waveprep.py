@@ -140,6 +140,29 @@ host), MODE, ACCEPTANCE (``measurement`` when ``--acceptance measurement`` was p
 LEG_CHECKOUT and the leg's ``vars`` besides. The reservations' purposes are rendered with the same
 NAMEs, PROJECT aside.
 
+THE TASK PATHS (ludics#1759: four workers of one wave were sent to files that did not exist). The
+rendered task part's file lines are checked against the tree at the task's base, and a path absent
+there refuses, before anything is made. Recognised forms (closed), and nothing else is read:
+  - a LABEL LINE: a line of the task part that starts, after optional indentation, an optional
+    ``- `` or ``* `` list marker and an optional ``**``, with ``Main files`` or ``Files you own``,
+    an optional ``**``, and ``:``, case as written;
+  - its BLOCK: that line and the lines after it up to (not including) the first blank line,
+    heading (``#``), list item (``-``, ``*``, ``+`` or ``1.``/``1)`` and a space) or other label line;
+  - its SPANS, paired as CommonMark pairs them: outside a span a backslash escapes the ASCII
+    punctuation after it (an escaped backtick opens nothing), a run of backticks closes at the next
+    run of the same length, and a run that never closes is text;
+  - a PATH: the text of a span opened by a single backtick, ``[A-Za-z0-9_.-]`` segments joined by
+    ``/``, at least two of them, an optional trailing ``/`` (a directory), no ``.`` or ``..`` segment;
+    checked with ``git cat-file --batch-check`` as ``<base>:<path>`` in the wave's checkout, a
+    trailing ``/`` kept, so it names a directory only;
+  - an EXEMPT path: one whose closing backtick is followed at once by `` (new)``, a file the task creates.
+NOT read: a span with no ``/`` (a bare name such as ``wavebrief.py``, whose directory the prose
+gives), a span holding a space, ``{``, ``*``, ``<``, ``~``, ``#``, ``@`` or any other character
+outside the segment set (a glob, a brace list, a placeholder, an absolute or home path, an
+``owner/name#N``), a span opened by two or more backticks, a path anywhere else in the task part or in any other part
+(the common parts, the project part, the legs', planning and tail parts), and whether a path is the
+right file, only that it exists.
+
 THE HOST PATH BOUNDARY. For a worker outside the wave's agent host, prep refuses the exact
 ``@@WAVE_DIR@@`` placeholder in every part it renders (including the selected project part,
 leg parts and reservation purposes). WAVE_DIR is the coordinator's path; SCR_PARENT is shared
@@ -251,6 +274,7 @@ import json
 import os
 import re
 import shlex
+import string
 import unicodedata
 from collections.abc import Generator
 from dataclasses import dataclass, field
@@ -1027,7 +1051,83 @@ def brief_text(prep: Prep) -> str:
         values["PROJECT"] = project_value(prep)
     brief = rendered(prep, parts, values)
     prep.task_section = rendered(prep, [task_part], values)
+    check_task_paths(prep, task_part.name, prep.task_section)
     return brief
+
+
+# THE TASK PATHS (the header): the label line, what ends its block, a path span, a path.
+PATH_LABEL = re.compile(r"[ \t]*(?:[-*][ \t]+)?(?:\*\*)?(?:Main files|Files you own)(?:\*\*)?:")
+PATH_BLOCK_END = re.compile(r"[ \t]*(?:$|#|[-*+][ \t]|[0-9]+[.)][ \t])")
+BACKTICKS = re.compile(r"`+")
+REPO_PATH = re.compile(r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+/?")
+
+
+def code_spans(text: str) -> Generator[tuple[int, str, int]]:
+    """Each code span of ``text`` as CommonMark pairs them, walked left to right: outside a span a
+    backslash before ASCII punctuation escapes it (an escaped backtick is text, never an opener); a run of backticks closes at the next run of the same length, inside which a backslash
+    is literal; and a run that never closes is text. (its run length, its text, its end). The same
+    walk as checkprompts/links.py's ``render_spans``."""
+    pos = 0
+    while pos < len(text):
+        if text[pos] == "\\" and pos + 1 < len(text) and text[pos + 1] in string.punctuation:
+            pos += 2
+            continue
+        opening = BACKTICKS.match(text, pos)
+        if opening is None:
+            pos += 1
+            continue
+        pos = opening.end()
+        closing = BACKTICKS.search(text, pos)
+        while closing is not None and len(closing.group()) != len(opening.group()):
+            closing = BACKTICKS.search(text, closing.end())
+        if closing is not None:
+            yield len(opening.group()), text[opening.end():closing.start()], closing.end()
+            pos = closing.end()
+
+
+def task_paths(text: str) -> list[tuple[int, str]]:
+    """Each PATH of THE TASK PATHS in ``text``, with the line number of its label line, in order."""
+    lines = text.split("\n")
+    found: list[tuple[int, str]] = []
+    i = 0
+    while i < len(lines):
+        if not PATH_LABEL.match(lines[i]):
+            i += 1
+            continue
+        end = i + 1
+        while end < len(lines) and not PATH_BLOCK_END.match(lines[end]) and not PATH_LABEL.match(lines[end]):
+            end += 1
+        block = "\n".join(lines[i:end])
+        for ticks, path, after in code_spans(block):
+            if ticks != 1 or block.startswith(" (new)", after) or not REPO_PATH.fullmatch(path):
+                continue
+            # The trailing slash stays in the query: git answers ``<base>:<dir>/`` only for a tree,
+            # so a regular file spelled as a directory is absent.
+            if any(segment in (".", "..") for segment in path.rstrip("/").split("/")):
+                continue
+            found.append((i + 1, path))
+        i = end
+    return found
+
+
+def check_task_paths(prep: Prep, name: str, text: str) -> None:
+    """THE TASK PATHS: refuse (Stop 1, nothing made) when a path is absent at the base."""
+    paths = task_paths(text)
+    if not paths:
+        return
+    asked = "".join(f"{prep.base}:{path}\n" for _, path in paths).encode()
+    done = proc.run_tool("git", ["-C", prep.wave.checkout, "cat-file", "--batch-check"], stdin=asked)
+    answers = done.stdout.splitlines()
+    if done.rc != 0 or len(answers) != len(paths):
+        raise Stop(1, f"WAVE PREP REFUSED {prep.task}: cannot check the task part's paths at base {prep.base} in"
+                      f" {shlex.quote(prep.wave.checkout)} (git cat-file --batch-check: {done.stderr.strip()[-200:]});"
+                      " nothing made")
+    missing = [f"{shlex.quote(path)} (line {line})" for (line, path), answer in zip(paths, answers)
+               if answer.endswith(" missing") or answer.endswith(" ambiguous")]
+    if missing:
+        raise Stop(1, f"WAVE PREP REFUSED {prep.task}: the task part {shlex.quote(name)} names "
+                      + ", ".join(missing) + f" on a Main files:/Files you own: line, absent at base {prep.base};"
+                      " correct the path, or write a file the task creates as `<path>` (new); nothing made")
 
 
 def reservation(prep: Prep, box: str, checkout: str, purpose: str) -> dict[str, Any]:

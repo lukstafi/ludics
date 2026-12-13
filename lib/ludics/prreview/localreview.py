@@ -110,6 +110,8 @@ def run(args: list[str]) -> int:
         if arg == "--out":
             out, rest = _take(rest, arg)
         elif arg == "-C":
+            if checkout is not None:
+                _refuse("-C is given twice; give the checkout once (ludics#1759).")
             checkout, rest = _take(rest, arg)
         elif arg.startswith("--out="):
             out = arg[len("--out=") :]
