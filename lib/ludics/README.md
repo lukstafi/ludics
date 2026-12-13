@@ -503,7 +503,7 @@ fleetworker/workers.py:cmd_status fleetworker/workers.py:STATUS_FLAGS
 fleetworker/workers.py:cmd_log
     issue-wave/scripts/test-fleet-worker.sh "launch /" "codex workers" "log --last-result" "wave kit"
 
-fleetworker/workers.py:cmd_unstick fleetworker/workers.py:open_executions
+fleetworker/workers.py:cmd_unstick fleetworker/workers.py:open_executions fleetworker/workers.py:REGISTRY_WAIT
     issue-wave/scripts/test-fleet-worker.sh "failure verdicts" unstick "codex workers" "gemini workers" usage "wave kit"
     lib/ludics/tests/test_fleetworker_workers.py
 
