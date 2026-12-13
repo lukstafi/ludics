@@ -2575,8 +2575,11 @@ expect "status reports an orphaned CLI as ORPHANED" 0 "ORPHANED testbox/wv" -- "
 # ludics#1745: `status --tree` lists the CLI's descendants for wave drive's A STALL, the status line
 # last; a process outside the CLI's tree is not listed, and plain `status` stays one line.
 sleep 59 & bystander=$!
+# Its start is the kernel's start tick on Linux (T<tick>), ps's lstart elsewhere.
+start_re='[A-Z][a-z][a-z] [A-Z][a-z][a-z] [0-9][0-9]* [0-9:]* [0-9]*'
+[ "$(uname -s)" = Linux ] && start_re='T[0-9][0-9]*'
 expect "status --tree lists the CLI's descendants with their CPU time and start" 0 \
-  "^PROC [0-9][0-9]* $orphan [0-9][0-9:.-]* [A-Z][a-z][a-z] [A-Z][a-z][a-z]  *[0-9][0-9]* [0-9:]* [0-9]* sleep 60$" -- "$FW" status testbox wv --tree
+  "^PROC [0-9][0-9]* $orphan [0-9][0-9:.-]* $start_re sleep 60$" -- "$FW" status testbox wv --tree
 grep -q "^TREE roots=$orphan\$" <<<"$out" && ! grep -q "^PROC $bystander " <<<"$out" && [ "$(tail -n 1 <<<"$out" | cut -c1-9)" = "ORPHANED " ] &&
   ok "...under its TREE line, a bystander unlisted, the status line last" || ko "status --tree layout -- $out"
 out=$("$FW" status testbox wv 2>&1)
