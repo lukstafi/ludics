@@ -53,9 +53,8 @@ a CLI worker) has no such cap, only the tool's 600 s maximum. So, in a native wo
   a slot-held batch is `fleet-worker.sh execution slot --bg <parent>`, which does the same around
   the slot (inside an enclosing slot too), the one form
   ([executions.md](executions.md#exclusivity-and-the-run-time-slots), which also says what a CLI
-  or Codex worker does instead), whose `<batch-wait>` is the brief's batch wait (`execution.py`'s
-  `BATCH_SLOT_WAIT`, which the brief renders as a number). Spell the printed `<dir>` out in the
-  wait, since a Bash call's variables do not reach the next one:
+  or Codex worker does instead); `<batch-wait>` is the brief's (`execution.py`'s `BATCH_SLOT_WAIT`).
+  Spell the printed `<dir>` out in the wait, since a Bash call's variables do not reach the next one:
 
   ```bash
   # foreground; each prints <dir> at once
@@ -172,9 +171,8 @@ and a release through five PRs on 2026-09-15 with no stranded worker.
    sibling's brief-reading to start. The brief tells the worker to wrap each batch in the
    run-time lock instead - `fleet-worker.sh execution slot --bg <parent> --wait <batch-wait>
    --wait-window -- <batch>`, [the one form](#blocking-on-a-run), which takes one of the
-   box's slots for exactly as long as the batch runs (six on mac-studio, four on rog-nv-linux
-   with two GPU tokens that a batch declared `--cpu` does not take, four on minix-amd-linux,
-   three on tuf-amd-linux, one on a box the spec does not name) and
+   box's slots for exactly as long as the batch runs (six on mac-studio, one of them its short
+   lane; every box's count and lane as `fleet-worker.sh preflight` prints them) and
    refuses while a measurement is outstanding there; a measurement still needs the box to itself through the registry.
    Its `--wait-window` waits out a coordinator's *measurement
    window* on the box instead of refusing (the shipped `templates/native-claude/tests.md`).
