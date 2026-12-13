@@ -1539,7 +1539,9 @@ class ShortLane(Repo):
             "    raise SystemExit(exc.rc)\n"
         )
         lib = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
-        base = {k: v for k, v in os.environ.items() if k not in ("FLEET_SLOT_HELD", "FLEET_MEASUREMENT_HELD")}
+        # A slot or hold this test runs under, and the registry a far side pinned, are not the fixture's.
+        base = {k: v for k, v in os.environ.items()
+                if k not in ("FLEET_SLOT_HELD", "FLEET_MEASUREMENT_HELD", "FLEET_REGISTRY_PIN")}
         done = subprocess.run([sys.executable, "-B", "-c", code], cwd=self.clone, capture_output=True, text=True,
                               env={**base, "PYTHONPATH": lib, **env}, timeout=120)
         return done.returncode, done.stdout + done.stderr

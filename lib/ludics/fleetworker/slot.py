@@ -91,7 +91,9 @@ brief:
   reads, a fail-closed allowlist: the box's slot and token counts, and the slot reservation THE
   RESERVED SLOT reads; nothing else. The boundary: a batch holding the lane's slot when it became
   the lane (a slot-2 batch of a two-slot box whose reservation ended, a batch started by a
-  fleet-worker older than #1749) keeps it until it ends. ``--short`` bypasses no measurement, no
+  fleet-worker older than #1749) keeps it until it ends; and the bound ends the command's process
+  group, as every ``--deadline`` does, so a batch it detaches (``bg-run.sh spawn``, a nested
+  ``execution slot --bg``) leaves that group with the inherited lock. ``--short`` bypasses no measurement, no
   drain, no token and no reservation, and is refused beside ``--reserved``.
 - THE IDLE LEG (ludics#1544, ``idleleg.py``): ``execution slot --idle-leg <runs parent>``, a query
   that takes nothing, reads the registry and names each standing leg of the caller's worker on

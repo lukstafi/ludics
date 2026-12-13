@@ -6894,10 +6894,12 @@ setup_step "could not take the standing reservation leg-y2 (setup)" "${FWL[@]}" 
 rm -f "$TMP"/leg-full-*
 fill=()
 for i in 1 2 3 4; do
-  "${FWL[@]}" execution slot --cpu --wait 60 -- sh -c 'touch "$1"; while [ ! -e "$2" ]; do sleep 0.2; done' x "$TMP/leg-full-$i" "$TMP/leg-full-go" >/dev/null 2>&1 &
+  lane=; [ "$i" = 4 ] && lane=--short  # the fourth fills the short-batch lane, slot 3 of 4 (#1749)
+  "${FWL[@]}" execution slot --cpu $lane --wait 60 -- sh -c 'touch "$1"; while [ ! -e "$2" ]; do sleep 0.2; done' x "$TMP/leg-full-$i" "$TMP/leg-full-go" >/dev/null 2>&1 &
   fill+=($!)
 done
 for _ in $(seq 100); do [ "$(ls "$TMP"/leg-full-[1-4] 2>/dev/null | grep -c '')" = 4 ] && break; sleep 0.2; done
+[ "$(ls "$TMP"/leg-full-[1-4] 2>/dev/null | grep -c '')" = 4 ] || ko "the four fillers did not all start (setup)"
 n=$(marks)
 "${FWL[@]}" execution leg --request leg-y2 --rev "$lb" --checkout "$lco" --worktree "$ywt" -- tools/check.sh > "$TMP/leg-ww.out" 2>&1 &
 lww=$!
@@ -6915,10 +6917,12 @@ lreq leg-rb testbox correctness "$la"
 rm -f "$TMP"/leg-full-*
 fill=()
 for i in 1 2 3 4; do
-  "${FWL[@]}" execution slot --cpu --wait 60 -- sh -c 'touch "$1"; while [ ! -e "$2" ]; do sleep 0.2; done' x "$TMP/leg-full-$i" "$TMP/leg-full-go" >/dev/null 2>&1 &
+  lane=; [ "$i" = 4 ] && lane=--short  # the fourth fills the short-batch lane, slot 3 of 4 (#1749)
+  "${FWL[@]}" execution slot --cpu $lane --wait 60 -- sh -c 'touch "$1"; while [ ! -e "$2" ]; do sleep 0.2; done' x "$TMP/leg-full-$i" "$TMP/leg-full-go" >/dev/null 2>&1 &
   fill+=($!)
 done
 for _ in $(seq 100); do [ "$(ls "$TMP"/leg-full-[1-4] 2>/dev/null | grep -c '')" = 4 ] && break; sleep 0.2; done
+[ "$(ls "$TMP"/leg-full-[1-4] 2>/dev/null | grep -c '')" = 4 ] || ko "the four fillers did not all start (setup)"
 n=$(marks)
 leg --request leg-rb --rev "$la" --checkout "$lco" --worktree "$lwt" -- tools/check.sh > "$TMP/leg-rb.out" 2>&1 &
 lrb=$!
