@@ -827,6 +827,11 @@ msg=$(jq -r '.message.content // empty' 2>/dev/null)
 if [ "$model" = gemini-unservable ]; then jq -cn --arg c "$cid" '{event:"result",result:{conversation_id:$c,status:"ERROR",response:"",error:"unknown model gemini-unservable"}}'; exit 1; fi
 if [ -n "${SHIM_AGY_SILENT_RESUME:-}" ] && [ -n "$resumed" ]; then exit 0; fi
 jq -cn --arg c "$cid" '{event:"init",conversation_id:$c,init:{model:"shim"}}'
+# A message holding the word HOLD keeps its turn open for 60 s, a live turn for unstick --interrupt
+# to stop (ludics#1756); a signal ends the turn and its sleep together. Its pid goes to hold.pid beside
+# the --log-file (the worker's record), for the suite to see the stopped process gone.
+case "$msg" in *HOLD*) [ -z "$log" ] || echo "$$" > "${log%/*}/hold.pid"
+  sleep 60 & hold=$!; trap 'kill "$hold" 2>/dev/null; exit 143' TERM HUP INT; wait "$hold" ;; esac
 sleep 1
 text="gemini did: $(LC_ALL=C; printf '%s' "${msg:0:40}" | tr '\n' ' ')"
 # SHIM_AGY_SAY names a file whose content is this turn's final message, whole (a marker a driver reads).
@@ -3192,6 +3197,65 @@ expect "a resume message past the bound is refused before anything is stopped" 1
 [ "$(sed -n 's/^resumes=//p' "$ISSUE_WAVE_STATE/workers/g5/meta")" = "$n5" ] && ok "...and the record is as it was" || ko "g5 meta after a refused resume: $(cat "$ISSUE_WAVE_STATE/workers/g5/meta")"
 expect "a launch naming its own conversation is refused before the probe speaks into it" 2 "launch: a gemini worker's conversation is its own" -- \
   "$FW" launch testbox g6 --target-repo example/project --kind gemini --brief "$brief" --cwd "$proj" --no-cross -- --conversation c-someone
+# ludics#1756: --interrupt reaches a live gemini worker -- it stops the turn's process and resumes the
+# conversation with the message, its first line saying the turn was interrupted -- refused, naming
+# the record, while the worker holds an open execution of its own: an outstanding non-standing
+# registry record of its, or a slot held for its worktree. The interrupt counts as an intervention.
+printf 'HOLD this turn open until stopped\n' > "$TMP/hold-brief.md"
+"$FW" board set --create --new-row gint t-gi worker=gi agent_host=testbox state=launched >/dev/null
+setup_step "could not launch gi (setup)" "$FW" launch testbox gi --target-repo example/project --kind gemini --brief "$TMP/hold-brief.md" --cwd "$proj" --no-cross
+gi=$ISSUE_WAVE_STATE/workers/gi
+FWG=(env FLEET_BOXES="testbox other" FLEET_SKILLS_REPO="$HERE/../.." "$FW")
+expect "a bare --interrupt to a gemini worker is refused: it resumes with a message" 1 \
+  "UNSTICK REFUSED testbox/gi: a gemini interrupt stops the turn's process and resumes the conversation with a message -- pass --message <file>; nothing was stopped" -- \
+  "${FWG[@]}" unstick testbox gi --interrupt
+jq -n '{request_id:"gi-leg", wave:"w", worker:"gi", transport:"cli", issue:"o/r#1756", purpose:"a leg of the worker",
+  agent_host:"testbox", execution_host:"other", repository:"o/r", requested_revision:"origin/master", kind:"correctness"}' > "$TMP/gi-leg.json"
+setup_step "could not reserve gi-leg (setup)" "${FWG[@]}" execution reserve "$TMP/gi-leg.json"
+expect "an interrupt is refused while the worker's own registry record is open, naming it" 1 \
+  "UNSTICK REFUSED testbox/gi: it holds an open execution of its own, gi-leg (correctness, reserved, on other) -- an interrupt would stop that run mid-flight; nothing was stopped" -- \
+  "${FWG[@]}" unstick testbox gi --interrupt --message "$TMP/msg.md"
+fixture_done gi-leg
+expect "an interrupt is refused when the box's slot holders do not read" 1 "UNSTICK REFUSED testbox/gi: this box's slot holders were not read (the listing exited .*); nothing was stopped" -- \
+  env FLEET_BOXES="testbox other" FLEET_SKILLS_REPO="$TMP/no-skills" "$FW" unstick testbox gi --interrupt --message "$TMP/msg.md"
+gi_wt=$(CDPATH= cd "$proj" && pwd -P)
+"${FWG[@]}" execution slot --own-checkout "$proj" -- sleep 30 > "$TMP/slot-gi.log" 2>&1 &
+gh1=$!
+for _ in $(seq 40); do grep -q "slot 1 of 1 held" "$TMP/slot-gi.log" 2>/dev/null && break; sleep 0.5; done
+expect "an interrupt is refused while a slot is held for the worker's worktree, naming the slot" 1 \
+  "UNSTICK REFUSED testbox/gi: its worktree $gi_wt holds slot 1 (pid $gh1, taken .*sleep 30) on testbox -- an interrupt would stop that batch mid-flight; nothing was stopped" -- \
+  "${FWG[@]}" unstick testbox gi --interrupt --message "$TMP/msg.md"
+kill -9 "$gh1" 2>/dev/null; wait "$gh1" 2>/dev/null
+grep -q '^resumes=0$' "$gi/meta" && "$FW" status testbox gi 2>&1 | grep -q 'RUNNING' &&
+  ok "...every refusal left the turn running and resumed nothing" || ko "a refused interrupt touched the worker: $(cat "$gi/meta")"
+for _ in $(seq 50); do [ -z "$("${FWG[@]}" execution slot --holders 2>/dev/null)" ] && break; sleep 0.1; done
+gcid=$(sed -n 's/^session=//p' "$gi/meta" | head -n 1)
+ghold=$(cat "$gi/hold.pid" 2>/dev/null)
+[ -n "$ghold" ] && proc_alive "$ghold" && ok "the held gemini turn's process is live before the interrupt" || ko "no live held turn (hold.pid: ${ghold:-none})"
+expect "an interrupt stops a live gemini turn's process" 0 "^INTERRUPTED testbox/gi kind=gemini session=$gcid from=RUNNING: the turn's process was stopped$" -- \
+  "${FWG[@]}" unstick testbox gi --interrupt --message "$TMP/msg.md"
+grep -q "^RESUMED testbox/gi kind=gemini session=$gcid resume=1 .*(interrupt: the gemini turn's process was stopped)$" <<<"$out" &&
+  ok "...then resumes, its RESUMED line naming the conversation" || ko "no resume after the interrupt: $out"
+grep -q '^BOARD TALLY gint: "t-gi" interventions=1$' <<<"$out" && ok "...counted as an intervention on the worker's row" || ko "the interrupt was not counted: $out"
+# What the resumed agy really read: THIS resume's message (named on its RESUMED line), as the input
+# line run.sh feeds it, whole -- the interrupt's line, a blank line, then the coordinator's file.
+gmsg=$(sed -n "s/^RESUMED testbox\/gi .* message=\(.*\.md\) (interrupt: .*$/\1/p" <<<"$out")
+gjsonl=${gmsg%.md}.jsonl
+gwant="(fleet-worker: your previous turn was interrupted by the coordinator before it finished; re-read your worktree, branch and PR before acting on the message below.)"$'\n\n'"$(cat "$TMP/msg.md")"
+ggot=$(jq -r '.message.content' "$gjsonl" 2>/dev/null)
+[ -n "$gmsg" ] && grep -qF -- "--conversation $gcid < $(printf '%q' "$gjsonl")" "$gi/run.sh" && [ "$ggot" = "$gwant" ] &&
+  ok "...resuming its own conversation on the whole message, prefixed by one line saying the turn was interrupted" ||
+  ko "the resumed input: run.sh $(cat "$gi/run.sh") -- message $(cat "$gjsonl" 2>/dev/null)"
+goff=$(sed -n 's/^turn_offset=//p' "$gi/meta" | head -n 1)
+expect "...and the resumed turn reads it" 0 "DONE testbox/gi exit=0 result status=SUCCESS .*gemini did: (fleet-worker: your previous turn" -- "$FW" attach testbox gi --interval 1
+[ "$(tail -n +"$((goff + 1))" "$gi/stream.jsonl" | jq -r 'select(.event == "init") | .conversation_id')" = "$gcid" ] &&
+  ok "...in the conversation the stopped turn had (the resumed agy's own init)" || ko "the resumed turn's init: $(tail -n +"$((goff + 1))" "$gi/stream.jsonl")"
+[ -n "$ghold" ] && ! proc_alive "$ghold" &&
+  jq -se 'all(.[] | select(.event == "result"); .result.response | startswith("gemini did: HOLD") | not)' "$gi/stream.jsonl" >/dev/null 2>&1 &&
+  ok "...and the stopped turn's process is gone, never having reached its own result" || ko "the held turn survived or finished: pid ${ghold:-none}; $(grep 'HOLD' "$gi/stream.jsonl")"
+expect "an interrupt to an ended gemini worker is refused: there is no turn to stop" 1 \
+  "UNSTICK REFUSED testbox/gi: --interrupt reaches only a live claude worker on the stream-json channel or a live gemini worker, and this is kind=gemini, EXITED(0) -- nothing was sent" -- \
+  "${FWG[@]}" unstick testbox gi --interrupt --message "$TMP/msg.md"
 }
 
 section "log --last-result (fixture streams)" && {

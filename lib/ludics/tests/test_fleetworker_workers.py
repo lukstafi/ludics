@@ -44,7 +44,7 @@ from ludics.fleetworker.supervision import (
     wave_workers,
 )
 from ludics.fleetworker.workers import feeder_wait_ok, preflight_note, valid_name
-from ludics.fleetworker.transport import Done
+from ludics.fleetworker.transport import UNREACHABLE, Done
 from ludics.prreview.core import Json, JsonStreamError, json_docs, json_stream
 from ludics.prreview.jqsem import JqError, jstr, tojson
 
@@ -755,7 +755,7 @@ class UnstickTally(unittest.TestCase):
             return Done(0, "target_repo=o/r\n") if str(call[2]).endswith(farside.RECORD_TARGET) else Done(rc, "")
 
         with patch.object(workers, "anchor_gate", return_value=0), patch.object(workers, "put_file", return_value=Done(0, "")), \
-                patch.object(workers, "run_on", side_effect=far), \
+                patch.object(workers, "run_on", side_effect=far), patch.object(workers, "open_executions", return_value=""), \
                 patch.object(workers.tally, "after_unstick") as counted:
             return workers.cmd_unstick(self.cfg, ["box", "w1-42", *args]), counted
 
@@ -769,6 +769,100 @@ class UnstickTally(unittest.TestCase):
             rc, counted = self.unstick(failed, "--message", self.msg)
             self.assertEqual(rc, failed)
             counted.assert_not_called()
+
+
+class OpenExecutions(unittest.TestCase):
+    """ludics#1756: an interrupt's registry read -- the worker's outstanding non-standing records,
+    each named; an unread registry is said, never read as none."""
+
+    def setUp(self) -> None:
+        self.cfg = load_config(SCRIPT, {}, host="h")
+
+    def held(self, done: Done) -> str:
+        with patch("ludics.fleetworker.execution.listing", return_value=done) as read:
+            got = workers.open_executions(self.cfg, "w1-42")
+        read.assert_called_once_with(self.cfg, None, {"active": True, "compact": True}, timeout=workers.REGISTRY_WAIT)
+        return got
+
+    def test_only_the_workers_outstanding_non_standing_records_are_held(self) -> None:
+        def rec(rid: str, state: str, worker: str = "w1-42", **request: object) -> dict[str, object]:
+            return {"request_id": rid, "state": state,
+                    "request": {"worker": worker, "kind": "correctness", "execution_host": "rog", **request}}
+        records = [rec("leg", "running"), rec("hold", "reserved", kind="measurement"),
+                   rec("done", "concluded"), rec("life", "running", standing=True),
+                   rec("other", "running", worker="w1-43"), {"request_id": "odd", "state": "running", "request": "x"}]
+        self.assertEqual(self.held(Done(0, json.dumps(records))),
+                         "leg (correctness, running, on rog); hold (measurement, reserved, on rog)")
+        self.assertEqual(self.held(Done(0, "[]")), "")
+
+    def test_the_read_comes_before_the_leases_last_re_read(self) -> None:
+        # The listing can wait on the registry's lock: an adoption meanwhile must still fence the interrupt.
+        calls: list[str] = []
+
+        def gate(*_: object, **__: object) -> int:
+            calls.append("gate")
+            return 0
+
+        def read(*_: object) -> str:
+            calls.append("read")
+            return ""
+
+        def far(*call: object, **kwargs: object) -> Done:
+            calls.append("far")
+            return Done(0, "target_repo=o/r\n") if str(call[2]).endswith(farside.RECORD_TARGET) else Done(0, "")
+
+        with patch.object(workers, "anchor_gate", side_effect=gate), patch.object(workers, "open_executions", side_effect=read), \
+                patch.object(workers, "run_on", side_effect=far), patch.object(workers.tally, "after_unstick"):
+            self.assertEqual(workers.cmd_unstick(self.cfg, ["box", "w1-42", "--interrupt"]), 0)
+        self.assertEqual(calls, ["far", "gate", "read", "gate", "far"])
+
+    def test_an_unread_registry_is_said(self) -> None:
+        self.assertEqual(self.held(Done(UNREACHABLE, "")), f"?the registry on {self.cfg.anchor} did not answer")
+        self.assertEqual(self.held(Done(1, "")), f"?the registry on {self.cfg.anchor} could not be listed (exit 1)")
+        self.assertEqual(self.held(Done(0, "not json")), f"?the registry on {self.cfg.anchor} could not be listed (exit 0)")
+
+
+class OwnHolds(unittest.TestCase):
+    """ludics#1756: the gemini interrupt's slot read -- a confirmed hold of the worker's checkout,
+    read fail-closed off the box's holders listing."""
+
+    def own(self, listing: str, rc: int = 0, checkout: str = "/w/t") -> tuple[int, str]:
+        stub = f"holders_read() {{ printf '%s' {shlex.quote(listing)}; return {rc}; }}\n"
+        done = subprocess.run(["/bin/bash", "-s", "--", checkout], input=farside.OWN_HOLDS + stub + 'own_holds "$1"\n',
+                              text=True, capture_output=True, check=False)
+        return done.returncode, done.stdout
+
+    @staticmethod
+    def line(verdict: str = "confirmed", own: object = "/w/t", slot: int = 1) -> str:
+        return json.dumps({"event": "held", "slot": slot, "record": {"verdict": verdict, "own_checkout": own, "pid": 7,
+                                                                     "taken": "T", "command": "make test"}}) + "\n"
+
+    def test_only_a_confirmed_hold_of_the_checkout_is_read(self) -> None:
+        listing = (self.line() + self.line("unconfirmed", slot=2) + self.line(own=None, slot=3) + self.line(own="/w/other", slot=4)
+                   + json.dumps({"event": "waiting", "pid": 9}) + "\n" + "a warning on stderr\n" + self.line(own="/w/t/", slot=5))
+        self.assertEqual(self.own(listing), (0, "slot 1 (pid 7, taken T, make test)\nslot 5 (pid 7, taken T, make test)\n"))
+        self.assertEqual(self.own(""), (0, ""))
+        self.assertEqual(self.own(self.line(own="/w/other")), (0, ""))
+
+    def test_the_short_lanes_fields_are_read_past(self) -> None:
+        # ludics#1749: a holder record carries `short` and `lane`, a waiter line `short`; neither moves the read.
+        lane = json.dumps({"event": "held", "slot": 4, "kind": "cpu", "record": {
+            "verdict": "confirmed", "own_checkout": "/w/t", "pid": 8, "taken": "T", "command": "make check",
+            "short": True, "lane": True}}) + "\n"
+        other = json.dumps({"event": "held", "slot": 2, "record": {
+            "verdict": "confirmed", "own_checkout": "/w/other", "pid": 9, "short": False, "lane": False}}) + "\n"
+        waiter = json.dumps({"event": "waiting", "pid": 10, "short": True, "unknown": {}}) + "\n"
+        self.assertEqual(self.own(other + lane + waiter), (0, "slot 4 (pid 8, taken T, make check)\n"))
+        self.assertEqual(self.own(other + waiter), (0, ""))
+
+    def test_a_listing_that_does_not_read_fails(self) -> None:
+        self.assertEqual(self.own(self.line() + '{"event": "held", "slot"'), (1, "a listing line is not one JSON object"))
+        # A bad line first, then lines that read: the later ones never mask it.
+        waiting = json.dumps({"event": "waiting", "pid": 9}) + "\n"
+        self.assertEqual(self.own('{"event":"held","slot"\n' + self.line(own="/w/other")), (1, "a listing line is not one JSON object"))
+        self.assertEqual(self.own('{"event":"held","slot"\n' + waiting), (1, "a listing line is not one JSON object"))
+        self.assertEqual(self.own("[1]\n{1}\n"), (1, "a listing line is not one JSON object"))
+        self.assertEqual(self.own("Traceback: boom\n", rc=2), (1, "the listing exited 2: Traceback: boom"))
 
 
 class WorkerRepoFence(unittest.TestCase):
@@ -890,7 +984,7 @@ class WorkerRepoFence(unittest.TestCase):
         done = self.far_side(farside.CLOSE, "kind=claude\n", ["w", "1", ""], failing)
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
         self.assertIn("CLOSE REFUSED far/w: its record's repository could not be read or changed", done.stdout)
-        done = self.far_side(farside.UNSTICK, "kind=claude\n", ["w", "0", "1234", "mid", "5", "", "0", "", "", "", ""], failing)
+        done = self.far_side(farside.UNSTICK, "kind=claude\n", ["w", "0", "1234", "mid", "5", "", "0", "", "", "", "", ""], failing)
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
         self.assertIn("UNSTICK REFUSED far/w: its record's repository could not be read or changed", done.stdout)
 
@@ -930,7 +1024,7 @@ class WorkerRepoFence(unittest.TestCase):
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
         self.assertIn("CLOSE REFUSED far/w: its record's repository could not be read or changed after the lease was checked", done.stdout)
         done = self.far_side(farside.UNSTICK, "kind=claude\ntarget_repo=o/other\n",
-                             ["w", "0", "1234", "mid", "5", "", "0", "", "", "", "target_repo=o/r"])
+                             ["w", "0", "1234", "mid", "5", "", "0", "", "", "", "target_repo=o/r", ""])
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
         self.assertIn("UNSTICK REFUSED far/w: its record's repository could not be read or changed after the lease was checked", done.stdout)
         for script in (farside.RECORD_TARGET, farside.UNSTICK, farside.CLOSE):

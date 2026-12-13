@@ -906,6 +906,40 @@ def worker_repo(cfg: Config, verb: str, box: str, name: str, lost: int | None = 
     return 1, "", ""
 
 
+REGISTRY_WAIT = 60.0  # open_executions' registry read, in seconds (wavedrive.py's A STALL bounds its own alike)
+
+
+def open_executions(cfg: Config, name: str) -> str:
+    """THE GEMINI INTERRUPT's registry read (farside.UNSTICK, ludics#1756), UNSTICK's ``held``: the
+    anchor's outstanding (not concluded) records whose ``request.worker`` is ``name`` and that are
+    not standing -- a leg, a hold, a measurement; a standing record is the worker's whole life and
+    holds nothing -- as one line, ``<id> (<kind>, <state>, on <host>)`` each, ``; ``-joined; empty
+    for none; or ``?<why>`` when the registry was not read, which the far side refuses on as it does
+    on a record. Read for every interrupt (the near side does not know the worker's kind); only a
+    gemini worker's far side reads the answer. One ``execution list --active --compact`` (the records
+    not concluded, without their history), bounded by ``REGISTRY_WAIT`` as wave drive's read is: an
+    anchor that answers ssh and then hangs is unread past it."""
+    from ludics.fleetworker.execution import listing, records_of
+
+    done = listing(cfg, None, {"active": True, "compact": True}, timeout=REGISTRY_WAIT)
+    if done.unreachable:
+        return f"?the registry on {cfg.anchor} did not answer"
+    records = records_of(done.out) if done.rc == 0 else None
+    if records is None:
+        return f"?the registry on {cfg.anchor} could not be listed (exit {done.rc})"
+    held: list[str] = []
+    for record in records:
+        request: Any = record.get("request")
+        if record.get("state") == "concluded" or not isinstance(request, dict):
+            continue
+        request = cast(dict[str, Any], request)
+        if request.get("worker") != name or request.get("standing") is True:
+            continue
+        held.append(f"{record.get('request_id')} ({request.get('kind')}, {record.get('state')},"
+                    f" on {request.get('execution_host')})")
+    return "; ".join(held)
+
+
 def cmd_unstick(cfg: Config, args: list[str]) -> int:
     box, name = _box_and_name(args, "unstick")
     if not valid_name(name):
@@ -984,6 +1018,9 @@ def cmd_unstick(cfg: Config, args: list[str]) -> int:
         if done.rc != 0:
             cli.say(f"UNSTICK REFUSED {label}: cannot stage the message under the worker state dir on {box} (unwritable, or a file in the way)")
             return 1
+    # An interrupt's open executions, read before the lease's last re-read (the listing can wait on
+    # the registry's lock), so an adoption during it still fences this intervention.
+    held = open_executions(cfg, name) if interrupt else ""
     # Re-read the lease after the upload, right before the worker is touched: an adoption that
     # completed meanwhile fences this intervention (residual window: one ssh round trip).
     rc = anchor_gate(cfg, "UNSTICK", label, True, lost_status(cfg.lease_loss_status), repo=target)
@@ -993,7 +1030,7 @@ def cmd_unstick(cfg: Config, args: list[str]) -> int:
     # given: the unstick named its CLI args (`--`, even with none after it), which replace the
     # recorded ones; without it a resume reuses the launch's (ludics#539).
     done = run_on(cfg, box, script, [name, "1" if kill else "0", when, mid, dwait, rid, "1" if given else "0",
-                                     exp_session, exp_resumes, exp_results, line, *extra])
+                                     exp_session, exp_resumes, exp_results, line, held, *extra])
     if done.unreachable:
         return _unreachable(f"UNSTICK UNREACHABLE {box}/{name}")
     if done.rc == 0:
