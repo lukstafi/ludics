@@ -328,6 +328,7 @@ from ludics import cli, proc
 from ludics.fleetworker import execution, leg, placement
 from ludics.fleetworker.board import record_placement
 from ludics.fleetworker.config import Config, in_roster
+from ludics.fleetworker.handoff import REQUEST_CLOSE as CLOSE, REQUEST_OPEN as OPEN  # THE HANDOFF GRAMMAR's request block
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.lease import LEASE_LOST_STATUS, anchor_gate
 from ludics.fleetworker.registry import ASSIGN_ACTION_REQUIRED, ASSIGN_CAPACITY, check_one_entry_per_box, inputs_problem, ref_name_ok
@@ -345,7 +346,6 @@ BASE_OWNER = ("branch",)  # THE MEASUREMENT'S OWNER (the header): beside a measu
 BASE_FIELDS = frozenset((*BASE_REQUIRED, "issue", "purpose", *BASE_TRIAGE, *BASE_OWNER))
 BLOCK_REQUIRED = ("request_id", "execution_host", "kind", "requested_revision", "purpose")
 BLOCK_FIELDS = frozenset((*BLOCK_REQUIRED, "checkout", "command", "runner", "clone", "leg_options", "log", "inputs", "needs"))
-OPEN, CLOSE = "EXECUTION_REQUEST", "END_EXECUTION_REQUEST"
 OBJECT_ID = re.compile(r"[0-9a-f]{40}")
 HEAD_OF = "head-of:"
 
