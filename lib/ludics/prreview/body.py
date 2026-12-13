@@ -153,13 +153,26 @@ def _stored(answer: str) -> tuple[str, str] | None:
     return url, body
 
 
+def _remove(snapshot: str) -> None:
+    try:
+        os.unlink(snapshot)
+    except OSError:
+        pass
+
+
 def _snapshot(data: bytes) -> str:
-    """A private copy of the checked bytes, for gh to read on every attempt (see the header)."""
+    """A private copy of the checked bytes, for gh to read on every attempt (see the header). A
+    write that fails once the file exists (a full disk, on the write or the flush at close)
+    removes it before refusing: the copy never outlives the command, whichever way it ends."""
     try:
         fd, snapshot = tempfile.mkstemp(prefix="pr-review-body.", suffix=".md")
+    except OSError as error:
+        die(f"body: no snapshot of the file could be made ({error.strerror}); nothing was sent")
+    try:
         with os.fdopen(fd, "wb") as handle:
             handle.write(data)
     except OSError as error:
+        _remove(snapshot)
         die(f"body: no snapshot of the file could be written ({error.strerror}); nothing was sent")
     return snapshot
 
@@ -194,10 +207,7 @@ def run(session: GhSession, args: list[str]) -> int:
     try:
         return _patch(session, target.repo, target.num, path, snapshot, sent)
     finally:
-        try:
-            os.unlink(snapshot)
-        except OSError:
-            pass
+        _remove(snapshot)
 
 
 def _patch(session: GhSession, repo: str, num: str, path: str, snapshot: str, sent: str) -> int:

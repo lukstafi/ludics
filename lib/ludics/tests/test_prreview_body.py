@@ -6,12 +6,19 @@ the sourced function and the shell bridge; these pin the production path, where 
 exists and gh is whatever is on PATH.
 """
 
+import errno
 import json
 import os
 import shutil
 import subprocess
 import tempfile
 import unittest
+from types import SimpleNamespace
+from typing import Any, cast
+from unittest import mock
+
+from ludics import cli
+from ludics.prreview import body
 
 from ludics.tests.fake import Answer, FakeTool
 
@@ -221,6 +228,58 @@ class Body(unittest.TestCase):
                     self.assertIn("not with the stored body", done.stderr)
                     self.assertIn("repeating the same command is safe", done.stderr)
                     self.assertEqual(done.stdout, "")
+
+
+
+class Snapshot(unittest.TestCase):
+    """The snapshot gh reads (see body.py's header), in process: a write that fails once the file
+    exists -- a full disk, on the write or on the flush at close -- leaves no copy behind and sends
+    nothing."""
+
+    def setUp(self) -> None:
+        self.dir = os.path.realpath(tempfile.mkdtemp(prefix="ludics-body-snapshot."))
+        self.tmp = os.path.join(self.dir, "tmp")
+        os.mkdir(self.tmp)
+        self.file = os.path.join(self.dir, "body.md")
+        with open(self.file, "w", encoding="utf-8") as f:
+            f.write(TEXT)
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def test_a_failed_write_removes_the_snapshot_and_sends_nothing(self) -> None:
+        real_fdopen = os.fdopen
+
+        class Full:
+            def __init__(self, fd: int, mode: str, where: str) -> None:
+                self.handle, self.where = real_fdopen(fd, mode), where
+
+            def __enter__(self) -> "Full":
+                return self
+
+            def write(self, data: bytes) -> int:
+                if self.where == "write":
+                    raise OSError(errno.ENOSPC, "No space left on device")
+                return self.handle.write(data)
+
+            def __exit__(self, *exc: object) -> None:
+                self.handle.close()
+                if self.where == "close" and exc[0] is None:
+                    raise OSError(errno.ENOSPC, "No space left on device")
+
+        for where in ("write", "close"):
+            with self.subTest(where=where):
+                session = SimpleNamespace(config=SimpleNamespace(repo=""),
+                                          retry=mock.Mock(side_effect=AssertionError("a PATCH was sent")))
+                with mock.patch.object(tempfile, "tempdir", self.tmp), \
+                        mock.patch.object(body.os, "fdopen", lambda fd, mode: Full(fd, mode, where)):
+                    with self.assertRaises(cli.Exit) as raised:
+                        body.run(cast(Any, session), ["o/r#7", self.file])
+                self.assertEqual(raised.exception.rc, 2)
+                self.assertIn("No space left on device", raised.exception.message)
+                self.assertIn("nothing was sent", raised.exception.message)
+                self.assertEqual(os.listdir(self.tmp), [], "the snapshot outlived the refusal")
+                session.retry.assert_not_called()
 
 
 if __name__ == "__main__":
