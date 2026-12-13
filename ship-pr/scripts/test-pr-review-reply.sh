@@ -1064,6 +1064,42 @@ test_body_invocation_errors_send_nothing() {
   assert_eq "$(cat "$BODIES/pr-body")" "The body." "and the body lands"
 }
 
+# ludics#390: `body` reads the file with merge's closing-keyword reading before its PATCH, and a
+# finding refuses, exit 1, nothing sent: a negated mention written through `body` closed
+# lukstafi/invargent#439 while merge's warning sat in a backgrounded log. --allow-close sends a
+# meant one. `scan` is the same reading over a file, for the first body and a commit message.
+test_body_refuses_a_closing_keyword_finding() {
+  reset_fixture
+  body_file $'Part of #439.\n\nSo this PR does not close #439.\n'
+  run_cmd cmd_body "$BODY_FILE"
+  assert_eq "$RC" 1 "a negated mention refuses ($ERR)"
+  assert_contains "$ERR" "a NEGATED mention" "naming the finding"
+  assert_contains "$ERR" "--allow-close" "and the flag for a meant close"
+  assert_eq "$(cat "$REQUEST_LOG")" "" "and sends no request"
+  reset_fixture
+  run_cmd cmd_body "$BODY_FILE" --allow-close
+  assert_eq "$RC" 0 "--allow-close sends it as it is ($ERR)"
+  assert_eq "$(cat "$BODIES/pr-body")" "$(cat "$BODY_FILE")" "the file's content, exactly"
+}
+
+test_scan_reads_a_body_or_a_commit_message() {
+  local rc
+  reset_fixture
+  body_file $'Explain the rule\n\n    Resolves #194 and #205.\n'
+  set +e
+  (cmd_scan "$BODY_FILE") >"$TEST_ROOT/out" 2>"$TEST_ROOT/err"
+  rc=$?
+  set -e
+  assert_eq "$rc" 0 "as a body, the indented line is a code block, unread ($(cat "$TEST_ROOT/err"))"
+  set +e
+  (cmd_scan "$BODY_FILE" --plain) >"$TEST_ROOT/out" 2>"$TEST_ROOT/err"
+  rc=$?
+  set -e
+  assert_eq "$rc" 1 "as a commit message (--plain), it closes ($(cat "$TEST_ROOT/err"))"
+  assert_contains "$(cat "$TEST_ROOT/out")" "2 issue(s): #194 #205" "and is named on stdout"
+  assert_eq "$(cat "$REQUEST_LOG")" "" "reading nothing from GitHub"
+}
+
 # --- `comment`: a plain PR comment, over REST -----------------------------------------------------
 
 # A review's summary body has no thread to answer in, so its answer is a PR comment — posted to the
@@ -1731,6 +1767,8 @@ tests=(
   test_body_reads_the_stored_body_back
   test_body_retries_send_the_checked_text
   test_body_invocation_errors_send_nothing
+  test_body_refuses_a_closing_keyword_finding
+  test_scan_reads_a_body_or_a_commit_message
   test_comment_posts_to_the_issues_endpoint
   test_comment_retries_a_gateway_refusal
   test_comment_exits_stay_apart

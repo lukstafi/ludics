@@ -1,4 +1,4 @@
-"""``pr-review.sh body <pr> <file>``: replace the PR's description with the file's content, over REST.
+"""``pr-review.sh body <pr> <file> [--allow-close]``: replace the PR's description with the file's content, over REST.
 
 Ported from the shell's ``cmd_body`` (ludics-lite#403's first forwarded subcommand).
 
@@ -38,9 +38,20 @@ is a private snapshot of the bytes read and checked then, removed when the comma
 its ``@file`` afresh on each attempt, and a caller rewriting its scratch file during a backoff
 (truncating it first) would otherwise have the retry send other text, or none.
 
+The closing-keyword gate (ludics#390): before anything is sent, the file is read with
+``closekw.scan``, the reading ``merge`` warns with (``scan.py``'s header states its boundary), and
+any finding -- a keyword binding two references in one sentence, a negated mention, a keyword with
+a reference in a quoted or fenced line -- refuses with exit 1, naming each, with nothing written.
+``merge``'s warning comes too late to act on: a negated mention written through ``body`` closed
+lukstafi/invargent#439 while the warning sat in a backgrounded merge log. It refuses whatever the
+PR's base: a stacked PR is retargeted to the default branch when the one below it merges, and its
+body binds then. ``--allow-close`` sends the file as it is, for a body whose every listed issue is
+meant to close; a lone ``Closes #N`` is no finding and needs no flag.
+
 Stdout: the PR's URL, and nothing else, printed only once the stored body is the file's. Exit: 0
 done; 1 the API rejected it (a 4xx), or GitHub stored a body that is not the file's (the message
-names the first line and column that differ); 2 usage; 3 not done (a gateway or quota refusal on
+names the first line and column that differ), or the closing-keyword gate refused the file
+(nothing was sent); 2 usage; 3 not done (a gateway or quota refusal on
 every attempt) or ambiguous (an attempt failed in a way that does not say whether it landed, and
 none confirmed it; or the PATCH answered without a stored body to compare).
 """
@@ -52,6 +63,7 @@ import tempfile
 from typing import assert_never, cast
 
 from ludics import cli
+from ludics.prreview import closekw, scan
 from ludics.prreview.core import (
     GhFailed,
     GhOk,
@@ -177,10 +189,27 @@ def _snapshot(data: bytes) -> str:
     return snapshot
 
 
+def _refuse_closing_keywords(repo: str, num: str, path: str, sent: str) -> None:
+    """The closing-keyword gate (see the header): exit 1 on any finding, before anything is sent."""
+    findings = closekw.scan(sent, repo, plain=False)
+    if not findings:
+        return
+    fail(
+        1,
+        f"body of PR {repo}#{num} was NOT sent: {shlex.quote(path)} closes issues it does not look like it",
+        "closes (the closing-keyword reading `merge` warns with, here a refusal):\n"
+        + "\n".join(scan.finding_lines(findings, plain=False))
+        + f"\n  {scan.ADVICE} Reword the file and run `body` again, or add --allow-close when every issue"
+        " listed is meant to close when the PR merges.",
+    )
+
+
 def run(session: GhSession, args: list[str]) -> int:
+    allow_close = "--allow-close" in args
+    args = [arg for arg in args if arg != "--allow-close"]
     if len(args) != 2:
         die(
-            f"usage: body <pr> <file> — got {len(args)} argument(s). The new body is read from",
+            f"usage: body <pr> <file> [--allow-close] — got {len(args)} argument(s). The new body is read from",
             "the file, whole; write it there first.",
         )
     pr, path = args
@@ -203,6 +232,8 @@ def run(session: GhSession, args: list[str]) -> int:
     except UnicodeDecodeError:
         die(f"body: '{path}' is not UTF-8 text, which gh would send altered; nothing was sent")
     target = pr_arg(pr, session.config.repo, session)
+    if not allow_close:
+        _refuse_closing_keywords(target.repo, target.num, path, sent)
     snapshot = _snapshot(data)
     try:
         return _patch(session, target.repo, target.num, path, snapshot, sent)

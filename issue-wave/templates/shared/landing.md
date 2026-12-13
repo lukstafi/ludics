@@ -49,13 +49,17 @@ to `@@MAIN@@`.
   leg's box), the decisions you made, and a `Closes @@ISSUE_REPO@@#<N>` line for each issue this PR
   fully resolves, ON ITS OWN LINE, never inside a sentence (GitHub binds a closing keyword to every
   issue reference in its sentence). Never write a closing keyword with an issue number in a commit
-  message. Reference an issue you do not close with no keyword.
+  message. Reference an issue you do not close with no keyword. Write the body to a scratch file and
+  run `~/.claude/skills/ship-pr/scripts/pr-review.sh scan <file>` before `gh pr create
+  --body-file <file>` (`scan <file> --plain` reads a commit message): exit 1 names each sentence
+  that closes an issue it does not look like it closes, a negated "does not close #N" included.
 - Rewriting the PR body after opening (new evidence, the review-record paragraph, a closing line
   `merge` warned about): write the whole body to a scratch file, then run
   `~/.claude/skills/ship-pr/scripts/pr-review.sh body @@REPO@@#<pr> <file>`. It PATCHes over REST
   and reads the stored body back, exiting nonzero when it is not the file's. Never `gh pr edit
   --body-file`: it fails on some repositories (Projects-classic GraphQL error), leaving the body
-  unchanged.
+  unchanged. `body` refuses, with nothing sent, a file `scan` finds a closing keyword in: reword
+  it, or add `--allow-close` only when every issue it lists is meant to close.
 - CI wait: to wait for a PR's CI, use `pr-review.sh checks @@REPO@@#<pr> --wait` as a long run:
   it settles on the required checks and leaves the advisory jobs out. Never use `gh run watch`,
   which waits for the whole workflow, advisory jobs included; use `--check '<ERE>'` only to wait on

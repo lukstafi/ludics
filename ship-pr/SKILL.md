@@ -301,10 +301,18 @@ an issue closed through a full URL, a four-space-indented code block, a sentence
 line break with its references split over it, and a sentence split at an abbreviation period such
 as `e.g.` are all unread by design.
 
+Run that same reading on the body before GitHub sees it: write the body to a file, then
+`pr-review.sh scan <file>` before `gh pr create --body-file <file>`. It prints each finding with its
+sentence and exits 1 on one, 0 on none; reword until it passes. `body` (below) runs it on every
+later rewrite and refuses a finding with nothing sent, `--allow-close` passing a body whose every
+listed issue is meant to close. `merge`'s warning comes too late to act on when it runs in the
+background: lukstafi/invargent#439 closed on a negated mention while the warning sat in its log.
+
 The same holds for COMMIT MESSAGES: this repository merges with `--merge`, so the series lands on
 the default branch, and a keyword in a message closes exactly as one in the body does — PR #274's
 first commit quoted the incident sentence above as an illustration and would have closed both
-issues again. Never quote a closing keyword with an issue number in a commit message. `merge` reads
+issues again. Never quote a closing keyword with an issue number in a commit message, and read a message
+that names an issue with `pr-review.sh scan <file> --plain` before you push it. `merge` reads
 the series after the build gate and before every merge attempt, for the head the merge is bound
 to, since the series is relative to a base that can move without moving the head (the commits endpoint,
 whole or not at all: over its 250-commit cap, or with rows that disagree with the PR's stated count
@@ -554,13 +562,14 @@ you really mean.
 paragraph of a close-out, a closing sentence `merge` warned about — goes through REST from a file:
 
 ```bash
-~/.claude/skills/ship-pr/scripts/pr-review.sh body <owner>/<repo>#<pr> <file>
+~/.claude/skills/ship-pr/scripts/pr-review.sh body <owner>/<repo>#<pr> <file>   # [--allow-close]
 ```
 
 `gh pr edit --body-file` fails on `lukstafi/ocannl-staging` (GraphQL's classic Projects
 deprecation error). `body` replaces the description whole and reads the stored body back:
 exit 1 is a rejection or a stored body that is not the file's (line endings and trailing newlines
-aside), naming where. Since the PATCH sets the body whole, `body` repeats an ambiguous failure
+aside), naming where, or a closing-keyword finding (`scan`'s, in *Open*), refused before anything
+is sent. Since the PATCH sets the body whole, `body` repeats an ambiguous failure
 itself (a 5xx, or gh's bare `unexpected end of JSON input`), and a lasting exit 3 is safe to
 re-run as is.
 

@@ -376,7 +376,8 @@
 #                                          # "(Posted by the wave coordinator, <model>)" in place of
 #                                          # the marker; a body with a footer line of its own is
 #                                          # refused (#1069, see prreview/comment.py)
-#   pr-review.sh body <pr> <file>          # replace the PR's description with the file's content,
+#   pr-review.sh body <pr> <file> [--allow-close]
+#                                          # replace the PR's description with the file's content,
 #                                          # over REST: `gh pr edit --body-file` rides GraphQL and
 #                                          # fails on a repo whose PRs trip the classic-Projects
 #                                          # deprecation (see prreview/body.py). Prints the PR's URL
@@ -384,7 +385,15 @@
 #                                          # (CRLF and trailing newlines aside); exit 1 naming the
 #                                          # difference when it does not. Retried like a read,
 #                                          # ambiguous failures included: the PATCH sets the body
-#                                          # whole, so a repeat is harmless
+#                                          # whole, so a repeat is harmless. Before anything is
+#                                          # sent, the file gets `scan`'s reading, and a finding
+#                                          # refuses with exit 1, nothing written, unless
+#                                          # --allow-close (every listed issue meant to close)
+#   pr-review.sh scan <file>|- [--plain]   # the closing-keyword reading `merge` warns with, over a
+#                                          # text before it is posted: a first body for `gh pr
+#                                          # create --body-file`, or (--plain) a commit message.
+#                                          # Prints each finding; exit 0 none, 1 a finding, 2
+#                                          # usage. Reads nothing from GitHub (see prreview/scan.py)
 #   pr-review.sh retry [--read] <gh args...>
 #                                          # any other gh call (pr merge, api) with the same retry
 #                                          # policy, instead of a hand-rolled loop. gh refusing
@@ -754,6 +763,7 @@ cmd_reply() { py_forward call reply "$@"; }
 cmd_resolve() { py_forward call resolve "$@"; }
 cmd_comment() { py_forward call comment "$@"; }
 cmd_body() { py_forward call body "$@"; }
+cmd_scan() { py_forward call scan "$@"; }
 cmd_retry() { py_forward call retry "$@"; }
 cmd_local_review() { py_forward call local-review "$@"; }
 # In a subshell, unlike the other stubs: `watch` RETURNS its status (1 is a quiet window, not a
@@ -802,15 +812,14 @@ py_native_path() {
 }
 
 # <subcommand> <args...>: PY_ARGS, the same words with the ones the Python takes as paths in
-# native form -- `body`'s file (but `-`) and the path options below -- which MSYS would have
-# rewritten had py_forward not turned its rewriting off. lib/ludics/tests/test_prreview_pathargs.py
+# native form -- `body`'s file and `scan`'s (but `-`, and counting no flag), and the path options
+# below -- which MSYS would have rewritten had py_forward not turned its rewriting off. lib/ludics/tests/test_prreview_pathargs.py
 # checks this table against the options the Python parsers take (ludics#756).
 py_native_args() {
-  local sub="$1" a n=0 next=""
+  local sub="$1" a pos=0 next=""
   PY_ARGS=("$1")
   shift
   for a in "$@"; do
-    n=$((n + 1))
     if [ -n "$next" ]; then
       next=""
       a=$(py_native_path "$a")
@@ -825,8 +834,9 @@ py_native_args() {
       local-review:--out=*) a="--out=$(py_native_path "${a#--out=}")" ;;
       merge-build:--config=*) a="--config=$(py_native_path "${a#--config=}")" ;;
       reply:--body-file=* | comment:--body-file=*) a="--body-file=$(py_native_path "${a#--body-file=}")" ;;
-      body:-) ;;
-      body:*) [ "$n" -ne 2 ] || a=$(py_native_path "$a") ;;
+      body:- | body:--allow-close | scan:- | scan:--plain) ;;
+      body:*) pos=$((pos + 1)) && { [ "$pos" -ne 2 ] || a=$(py_native_path "$a"); } ;;
+      scan:*) a=$(py_native_path "$a") ;;
       esac
     fi
     PY_ARGS+=("$a")
@@ -937,7 +947,7 @@ main() {
     esac
   fi
   case "${1:-}" in
-  poll | watch | status | rounds | checks | rerun | advisory-reds | merge | merge-build | lease-preflight | base | reply | resolve | comment | body | retry | local-review)
+  poll | watch | status | rounds | checks | rerun | advisory-reds | merge | merge-build | lease-preflight | base | reply | resolve | comment | body | scan | retry | local-review)
     py_usage "$@"
     py_forward exec "$@"
     ;;
@@ -959,7 +969,10 @@ main() {
   pr-review.sh rerun tip <owner/name> <branch> [<run-id>...]  # the same for a branch tip's runs
   pr-review.sh comment <pr> <body>           # a plain PR comment (a summary round, a review nudge)
   pr-review.sh reply|comment ... --body-file <path>  # the body from a file, instead of an argument
-  pr-review.sh body <pr> <file>              # replace the PR's description from a file, over REST
+  pr-review.sh body <pr> <file> [--allow-close]  # replace the PR's description from a file, over
+                                             # REST; a closing-keyword finding refuses it
+  pr-review.sh scan <file>|- [--plain]       # closing-keyword findings in a body (or, --plain, a
+                                             # commit message) before it is posted; exit 1 on one
   pr-review.sh base [owner/name] [branch] [--wait]  # is the base branch's CI green? (start of
                                              # work; --wait = post-merge integration read;
                                              # --integration-records <file>: fleet-worker gate's;

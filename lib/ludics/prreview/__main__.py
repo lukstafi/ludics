@@ -21,7 +21,7 @@ from ludics.prreview.core import PROG, GhSession, die, load_config
 
 PORTED = (
     "body", "reply", "resolve", "comment", "retry", "poll", "status", "rounds", "checks", "merge",
-    "base", "watch", "merge-build", "lease-preflight", "local-review", "rerun", "advisory-reds",
+    "base", "watch", "merge-build", "lease-preflight", "local-review", "rerun", "advisory-reds", "scan",
 )
 # Entry points for the suites, which pr-review.sh's command line does not route to (see status.py).
 INTERNAL = ("status-state", "status-line")
@@ -105,6 +105,10 @@ def _run(session: GhSession, args: list[str], env: dict[str, str]) -> int:
             from ludics.prreview import body
 
             return body.run(session, rest)
+        case "scan":
+            from ludics.prreview import scan
+
+            return scan.run(session, rest)
         case "reply":
             from ludics.prreview import reply
 

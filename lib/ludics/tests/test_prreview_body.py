@@ -229,6 +229,52 @@ class Body(unittest.TestCase):
                     self.assertIn("repeating the same command is safe", done.stderr)
                     self.assertEqual(done.stdout, "")
 
+    def test_a_closing_keyword_finding_refuses_and_sends_nothing(self) -> None:
+        # ludics#390: lukstafi/invargent#439 was closed by a negated mention written through
+        # `body`, while merge's warning sat in a backgrounded log. The reading is merge's
+        # (closekw.scan); here a finding refuses, exit 1, before any request.
+        cases = (
+            ("Part of #439.\n\nSo this PR does not close #439.\n", "a NEGATED mention", "#439"),
+            ("Then close ahrefs/ocannl#2091 and ahrefs/ocannl#1948.\n", "ONE sentence, 2 issues",
+             "ahrefs/ocannl#2091 ahrefs/ocannl#1948"),
+            ("The rule:\n\n> Fixes #205\n", "a QUOTED or FENCED line", "#205"),
+        )
+        for entry in self.entries():
+            for text, says, refs in cases:
+                with self.subTest(entry=entry[0], text=text), FakeTool("gh") as gh:
+                    with open(self.file, "w", encoding="utf-8") as f:
+                        f.write(text)
+                    done = self.run_cmd(entry, "o/r#7", self.file)
+                    self.assertEqual(done.returncode, 1, done.stderr)
+                    self.assertIn("was NOT sent", done.stderr)
+                    self.assertIn(says, done.stderr)
+                    self.assertIn(refs, done.stderr)
+                    self.assertIn("--allow-close", done.stderr)
+                    self.assertEqual(done.stdout, "")
+                    self.assertEqual(gh.calls(), [], "a refused body sends nothing")
+
+    def test_allow_close_sends_a_meant_close_and_a_lone_close_needs_no_flag(self) -> None:
+        meant = "Fixes #1 and #2, both by the same rename.\n"
+        for entry in self.entries():
+            # The flag in either place, since a caller adds it last or first.
+            for args in (("o/r#7", self.file, "--allow-close"), ("--allow-close", "o/r#7", self.file)):
+                with self.subTest(entry=entry[0], args=args), FakeTool("gh") as gh:
+                    with open(self.file, "w", encoding="utf-8") as f:
+                        f.write(meant)
+                    gh.script(stored(meant))
+                    done = self.run_cmd(entry, *args)
+                    self.assertEqual((done.returncode, done.stderr), (0, ""))
+                    self.assertEqual(len(gh.calls()), 1)
+                    self.assertTrue(gh.calls()[0][5].startswith("body=@"), "the flag is not sent to gh")
+            # The control: a lone `Closes #N` is how a PR closes its own issue, and passes as is.
+            with self.subTest(entry=entry[0], lone=True), FakeTool("gh") as gh:
+                clean = TEXT + "\nCloses #390\n"
+                with open(self.file, "w", encoding="utf-8") as f:
+                    f.write(clean)
+                gh.script(stored(clean))
+                done = self.run_cmd(entry, "o/r#7", self.file)
+                self.assertEqual((done.returncode, done.stderr), (0, ""))
+                self.assertEqual(len(gh.calls()), 1)
 
 
 class Snapshot(unittest.TestCase):
