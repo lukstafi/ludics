@@ -87,6 +87,21 @@ def checks_timing(env: Mapping[str, str]) -> Timing:
     return Timing(interval, wait, heartbeat)
 
 
+def positive_seconds(text: str, name: str) -> int:
+    """Whole seconds, at least 1 and no more than bash's integer: a wait bound, where 0 would
+    refuse at once and a fraction does not degrade gracefully. ``name`` is the flag or variable."""
+    if not is_digits(text) or not 0 < int(text) <= INTMAX:
+        die(f"{name} must be whole seconds, at least 1, got '{text}'")
+    return int(text)
+
+
+def merge_slot_wait(env: Mapping[str, str]) -> int | None:
+    """MERGE_SLOT_WAIT (SHIP_PR_MERGE_SLOT_WAIT, unset): the merge build's free-slot wait when the
+    caller sets one (mergebuild.py's THE SLOT WAIT); None when unset or empty, its default."""
+    text = env.get("SHIP_PR_MERGE_SLOT_WAIT", "")
+    return None if text == "" else positive_seconds(text, "SHIP_PR_MERGE_SLOT_WAIT")
+
+
 # How long a head must have been up, with nothing started on it, before its round is judged: the
 # evidence a commit's date cannot give that the push is not simply too new for the reviewer's own
 # automatic review. That 👀 lands seconds after a push (on ludics-lite#583, 18s to the connector's

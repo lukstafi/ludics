@@ -111,6 +111,7 @@ from ludics import cli
 from ludics.prreview.checkpoint import hold_of, read_posts
 from ludics.prreview.branchtip import FULL_SHA, Clear, Gone, Lags, Tip, Unread, classify_tip, read_tip, warning
 from ludics.prreview.checks import parse_wait
+from ludics.prreview.knobs import positive_seconds
 from ludics.prreview.closekw import MultiClose, SeriesClose
 from ludics.prreview.core import (
     GhArgsRefused,
@@ -131,7 +132,8 @@ from ludics.prreview.drift import Drift, read_base_drift
 from ludics.prreview.clock import Clock, clock_from_env
 from ludics.prreview.gate import Gate, GateConfig, RunKey, load_gate_config
 from ludics.prreview.mergebuild import (
-    BuildVerdict, Ceiling, clone_of, clone_preflight, merge_build, refresh_build, retained_build_logs,
+    BuildVerdict, Ceiling, SlotOverride, clone_of, clone_preflight, merge_build, refresh_build, retained_build_logs,
+    slot_override,
 )
 from ludics.prreview.mergelease import MergeLease
 from ludics.prreview import measurement
@@ -159,7 +161,7 @@ from ludics.prreview.threads import merge_threads_gate
 USAGE = (
     "usage: merge <pr> [-C <clone>] [--override <reason>] [--wait[=seconds]] [--rerun-failed-once]"
     " [--allow-no-verdict] [--require-green] [--over-checkpoint <reason>] [--over-measurement <reason>]"
-    " [-- <gh pr merge args...>]"
+    " [--slot-wait <seconds>] [-- <gh pr merge args...>]"
 )
 
 _SPACE = " \t\n\r\f\v"
@@ -187,6 +189,9 @@ class Options:
     # ``-C <dir>``: the clone the merge build uses (mergebuild.py, ludics-lite#730); None is the
     # working directory. It never names the repository, which comes from the PR argument (#92).
     checkout: str | None = None
+    # ``--slot-wait <seconds>`` (#1724): the merge build's free-slot wait, over its default and
+    # SHIP_PR_MERGE_SLOT_WAIT (mergebuild.py's THE SLOT WAIT); None: not given.
+    slot_wait: int | None = None
 
 
 def parse(args: list[str], config: GateConfig) -> Options:
@@ -221,7 +226,15 @@ def parse(args: list[str], config: GateConfig) -> Options:
             opts.checkout = rest[1]
             rest = rest[2:]
             continue
-        if arg.startswith("--override="):
+        if arg == "--slot-wait":
+            if len(rest) < 2:
+                die("merge: --slot-wait needs whole seconds, how long the merge build waits for a free slot")
+            opts.slot_wait = positive_seconds(rest[1], "merge: --slot-wait")
+            rest = rest[2:]
+            continue
+        if arg.startswith("--slot-wait="):
+            opts.slot_wait = positive_seconds(arg[len("--slot-wait=") :], "merge: --slot-wait")
+        elif arg.startswith("--override="):
             opts.override = arg[len("--override=") :]
         elif arg.startswith("--over-checkpoint="):
             opts.over_checkpoint = arg[len("--over-checkpoint=") :]
@@ -1505,7 +1518,7 @@ class Merge:
                     warn(f"{repo}#{pr}'s base moved since its merge build ({build.base_sha} -> {tip}); rebuilding")
                     build = refresh_build(
                         repo, pr, build, tip, checkout=opts.checkout, ceiling=ceiling, prior_override_base=override_base,
-                        require_disjoint=refreshes > 0,
+                        require_disjoint=refreshes > 0, slot_wait=self.slot_wait(),
                     )
                     refreshes += 1
                     continue
@@ -1720,6 +1733,10 @@ class Merge:
                 "-C names a clone of the PR's repository for the merge build. Nothing was read.",
             )
 
+    def slot_wait(self) -> SlotOverride | None:
+        """THE SLOT WAIT's override (mergebuild.py): --slot-wait, else SHIP_PR_MERGE_SLOT_WAIT."""
+        return slot_override(self.opts.slot_wait, self.config.merge_slot_wait)
+
     def ceiling(self) -> Ceiling | None:
         """The wait's deadline as the gate left it (a recovery's extension included), for the merge
         build's window wait (mergebuild.py's THE WINDOW WAIT); None without --wait."""
@@ -1753,7 +1770,7 @@ class Merge:
         # BASE ALONE, #860), announced with the gate's override, just before the call.
         build = merge_build(
             self.session, self.repo, self.num, judged_head, drift, self.config.limits.contents_dir_cap,
-            checkout=self.opts.checkout, ceiling=ceiling, override=self.opts.override,
+            checkout=self.opts.checkout, ceiling=ceiling, override=self.opts.override, slot_wait=self.slot_wait(),
         )
         try:
             if build is not None and build.config.fleet_lease:

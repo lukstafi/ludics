@@ -142,20 +142,30 @@ the build's, and nothing is registered in the clone. There the merge commit is m
 merge-tree --write-tree``, ``commit-tree``; a textual conflict is exit 1) and checked out in full,
 and the command runs at its root, its output to a log beside it, inside this box's run-time slot
 when it has slots (``fleet-worker.sh execution slot --probe`` answers the PROBE line; ``--cpu``,
-waiting up to 30 min for a slot and, for a measurement, THE WINDOW WAIT below, under ``--deadline``
-= the timeout) and bare otherwise, bounded either way. The scratch tree is removed whatever the
+waiting for a free slot as THE SLOT WAIT below says and, for a measurement, THE WINDOW WAIT below,
+under ``--deadline`` = the timeout) and bare otherwise, bounded either way. The scratch tree is removed whatever the
 outcome, and one a SIGKILLed merge leaves is in pr-review's swept temporary family
 (``pr-review-build.<pid>.*``). What the clone keeps is the fetched objects, which nothing names, as
 after any fetch. So the revision a build tested outlives it only in the output (#1024): before the
 command runs, one line names the merge commit and its two parents, the base's tip first and the
 gated head second, each in full 40 hex, beside the abbreviated build-start line.
 
+THE SLOT WAIT (#1724). The slot's ``--wait``, how long the build waits for a free slot, is
+``SLOT_WAIT`` (30 min) without ``--wait``, and under ``--wait`` what is left of its ceiling when the
+build starts, never less than ``SLOT_WAIT`` -- the same bound as THE WINDOW WAIT's, so a merge build
+(minutes) on a saturated box waits within the budget the merge was given instead of refusing at 30
+minutes for a re-arm. ``merge --slot-wait <seconds>`` (and ``merge-build``'s), else
+``SHIP_PR_MERGE_SLOT_WAIT``, sets it outright, shorter or longer: whole seconds, at least 1. It sets
+the free-slot wait only; the window wait keeps its own bound. A slot that refuses (exit 1, its
+``EXECUTION SLOT REFUSED`` line forwarded above) leaves the build unstarted: exit 3, and the refusal
+names the wait it had, what set it, and the override.
+
 THE WINDOW WAIT (ludics-lite#764). A measurement holding the box (a window) is waited for by the
 slot (``--wait-window=<n>``, fleetworker/slot.py), never by this module, for ``n`` =
 ``SLOT_WAIT`` (30 min) without ``--wait``, and under ``--wait`` what is left of its ceiling when the
 build starts -- the gate's own deadline, a recovery's extension included -- but never less than
 ``SLOT_WAIT``, so a merge whose CI wait used its ceiling up waits as long as before. The ceiling
-bounds that wait only: the free-slot wait (30 min) and the build's timeout stay their own, so it is
+bounds that wait only: the free-slot wait (THE SLOT WAIT) and the build's timeout stay their own, so it is
 no deadline for the whole command. The slot names each measurement it waits for (its request id,
 coordinator, worker and issue) the moment it finds it: the wrapper's two streams are this
 process's stderr, not captured, so those lines reach the caller as said, not after the wait.
@@ -476,7 +486,9 @@ CONFIG_FILE = f".github/{CONFIG_LEAF}"
 DEFAULT_TIMEOUT = 1200
 PLAN_TIMEOUT = 300  # THE PLAN's default bound
 MAX_TIMEOUT = 86400  # a day: a larger `timeout` is a config error, refused before anything is built
-SLOT_WAIT = 1800  # seconds a slot is waited for, and the least a measurement holding the box is (WINDOW WAIT)
+SLOT_WAIT = 1800  # the least a free slot (THE SLOT WAIT) and a measurement holding the box (WINDOW WAIT) are waited for
+SLOT_WAIT_FLAG = "--slot-wait"  # THE SLOT WAIT's override, merge's and merge-build's
+SLOT_WAIT_VAR = "SHIP_PR_MERGE_SLOT_WAIT"  # and its variable, which the flag wins over
 FETCH_TIMEOUT = 600
 GIT_TIMEOUT = 300
 PROBE_TIMEOUT = 60
@@ -1172,6 +1184,34 @@ def window_bound(ceiling: Ceiling | None) -> int:
     return max(SLOT_WAIT, ceiling.deadline - ceiling.clock.now())
 
 
+@dataclass(frozen=True)
+class SlotOverride:
+    """THE SLOT WAIT's override: ``seconds``, set by ``source`` (``SLOT_WAIT_FLAG`` or ``SLOT_WAIT_VAR``)."""
+
+    seconds: int
+    source: str
+
+
+def slot_override(flag: int | None, variable: int | None) -> SlotOverride | None:
+    """THE SLOT WAIT's override from ``--slot-wait`` (``flag``), else from ``SHIP_PR_MERGE_SLOT_WAIT``
+    (``variable``, as knobs.py read it); None when neither is set."""
+    if flag is not None:
+        return SlotOverride(flag, SLOT_WAIT_FLAG)
+    if variable is not None:
+        return SlotOverride(variable, SLOT_WAIT_VAR)
+    return None
+
+
+def slot_bound(ceiling: Ceiling | None, override: SlotOverride | None) -> tuple[int, str]:
+    """THE SLOT WAIT's bound and what set it: the override when there is one, else what is left of
+    the ceiling, never less than ``SLOT_WAIT`` (``window_bound``'s reading)."""
+    if override is not None:
+        return override.seconds, override.source
+    if ceiling is None:
+        return SLOT_WAIT, "the default, with no --wait"
+    return window_bound(ceiling), f"what is left of --wait, at least {SLOT_WAIT}s"
+
+
 def config_touched(drift: Drift) -> bool:
     """THE CONFIG NOTE's reading: the drift read's PR side holds ``CONFIG_FILE`` by either name of
     a rename. An UNKNOWN side is False: the note is never guessed."""
@@ -1210,11 +1250,12 @@ def retained_build_logs(paths: tuple[str, ...]) -> str:
 def merge_build(
     session: GhSession, repo: str, pr: str, gated: str, drift: Drift, cap: int, *,
     checkout: str | None = None, ceiling: Ceiling | None = None, override: str = "",
+    slot_wait: SlotOverride | None = None,
 ) -> BuildVerdict | None:
     """Build the would-be merge commit when the config and the drift read ask for it (the module
     docstring); return to merge, or end the command with its refusal. ``checkout`` is ``merge
-    -C``'s clone (None: the working directory); ``override`` is ``--override``'s reason. A skipped
-    build returns None."""
+    -C``'s clone (None: the working directory); ``override`` is ``--override``'s reason;
+    ``slot_wait`` THE SLOT WAIT's override. A skipped build returns None."""
     touched = config_touched(drift)
 
     def note(state: str) -> None:
@@ -1256,13 +1297,14 @@ def merge_build(
         )
     return _build(
         repo, pr, gated, drift.base_ref, drift.base_sha, config, why, checkout=checkout, ceiling=ceiling, override=override,
-        candidates=comment_candidates(drift, config),
+        candidates=comment_candidates(drift, config), slot_wait=slot_wait,
     )
 
 
 def refresh_build(
     repo: str, pr: str, verdict: BuildVerdict, base_sha: str, *,
     checkout: str | None, ceiling: Ceiling | None, prior_override_base: str | None, require_disjoint: bool = False,
+    slot_wait: SlotOverride | None = None,
 ) -> BuildVerdict:
     """Rebuild an admitted candidate on the newly observed base (BASE FRESHNESS)."""
     refreshed = _build(
@@ -1273,6 +1315,7 @@ def refresh_build(
         previous_logs=verdict.log_paths,
         refresh=True,
         prior_shared_failure=verdict.shared_failure is not None,
+        slot_wait=slot_wait,
     )
     # A refresh cannot take either of _build's no-verdict paths: comments-only skip or plan-only.
     assert refreshed is not None
@@ -1323,6 +1366,7 @@ class _Subject:
     prior_override_base: str | None = None
     disjoint_from: str | None = None
     clone: str = ""  # the clone the build borrows from, once found (THE WINDOW WAIT's --own-checkout)
+    slot_wait: SlotOverride | None = None  # THE SLOT WAIT's override
 
 
 def _build(
@@ -1333,6 +1377,7 @@ def _build(
     previous_logs: tuple[str, ...] = (),
     refresh: bool = False,
     prior_shared_failure: bool = False,
+    slot_wait: SlotOverride | None = None,
 ) -> BuildVerdict | None:
     """The build under the INTERRUPTS boundary (module docstring). ``dry``: THE DRY RUN's, in the
     clone ``checkout`` names as it is, with nothing fetched. Returns None when COMMENTS ONLY
@@ -1341,11 +1386,14 @@ def _build(
     if dry:
         what = f"{gated[:8]} into {base_ref}"
         stop = "plan not read" if plan_only else "NOT built"
-        subject = _Subject(f"{what} (dry run)", f"merge-build {what}: {stop}", f"merge-build {what}: merge would REFUSE it", "", repo)
+        subject = _Subject(
+            f"{what} (dry run)", f"merge-build {what}: {stop}", f"merge-build {what}: merge would REFUSE it", "", repo,
+            slot_wait=slot_wait,
+        )
     else:
         subject = _Subject(
             f"{repo}#{pr}", f"NOT merging {repo}#{pr}", f"REFUSING to merge {repo}#{pr}", pr, repo,
-            prior_override_base, disjoint_from,
+            prior_override_base, disjoint_from, slot_wait=slot_wait,
         )
     with _INTERRUPTS.installed():
         return _build_in_scratch(
@@ -1709,7 +1757,8 @@ class _Ran:
     a wrapper refusal or deadline), ``done`` the wrapper's own result,
     ``took`` the seconds the command ran (with no sign of its start, the whole wait for the
     wrapper), ``log_dir`` the durable copy's directory when kept, and ``started`` whether it did start;
-    ``earlier`` the build history as this run found it."""
+    ``earlier`` the build history as this run found it; ``slot_wait`` THE SLOT WAIT's bound and what
+    set it, when the run went through a slot (None: bare)."""
 
     status: str
     done: proc.Completed
@@ -1718,6 +1767,7 @@ class _Ran:
     log_dir: str | None
     started: bool = True
     earlier: tuple[buildhistory.Row, ...] = ()
+    slot_wait: tuple[int, str] | None = None
 
 
 _STAGING_AGE = 7 * 86400
@@ -1892,14 +1942,20 @@ def _run(
     if subject.pr:
         wrapped.append(f"{subject.repo}#{subject.pr}")
     bound = float(config.timeout)
+    slot_wait: tuple[int, str] | None = None
     if runner:
-        # THE WINDOW WAIT: its bound read now, after the setup, from what is left of the ceiling.
+        # THE SLOT WAIT and THE WINDOW WAIT: their bounds read now, after the setup, from what is
+        # left of the ceiling. The one slot call: a flag the slot takes goes here.
+        slot_wait = slot_bound(ceiling, subject.slot_wait)
         window = window_bound(ceiling)
-        where_run = f"in a run-time slot (a measurement on this box waited for up to {window}s)"
+        where_run = (
+            f"in a run-time slot (a free slot waited for up to {slot_wait[0]}s, {slot_wait[1]};"
+            f" a measurement on this box waited for up to {window}s)"
+        )
         own = ["--own-checkout", subject.clone] if subject.clone else []
-        wrapped = ["bash", runner, "execution", "slot", "--cpu", "--wait", str(SLOT_WAIT),
+        wrapped = ["bash", runner, "execution", "slot", "--cpu", "--wait", str(slot_wait[0]),
                    f"--wait-window={window}", *own, "--deadline", str(config.timeout), "--", *wrapped]
-        bound += SLOT_WAIT + window + 120
+        bound += slot_wait[0] + window + 120
     else:
         where_run = "bare (this box has no run-time slots)"
     cli.say(f"merge build {subject.label}: {what} {where_run}, bound {config.timeout}s: {config.command}")
@@ -1947,7 +2003,7 @@ def _run(
         buildhistory.record(subject.repo, config.command, outcome, took if ran_for is None else ran_for,
                             config.timeout, log_dir=log_dir)
     return _Ran("" if timed_out else rc_text, done, took if ran_for is None else ran_for,
-                log, log_dir, ran_for is not None, tuple(earlier))
+                log, log_dir, ran_for is not None, tuple(earlier), slot_wait)
 
 
 def _plan(subject: _Subject, config: BuildConfig, quiet: list[str], tree: str, scratch: str, merge_sha: str, tip: str,
@@ -2128,10 +2184,20 @@ def _no_verdict(label: str, stop: str, config: BuildConfig, ran: _Ran, what: str
             f"{config.timeout}s ({CONFIG_FILE}'s timeout); no verdict.",
             *buildhistory.overrun_advice(list(ran.earlier), config.timeout, CONFIG_FILE),
         )
+    slot: tuple[str, ...] = ()
+    if not ran.started and ran.slot_wait is not None:
+        # THE SLOT WAIT: a slot refusal for want of a free slot is this wrapper failure, so name the
+        # wait it had and the override that sets a longer one.
+        slot = (
+            "Where the slot refused for want of a free slot (its EXECUTION SLOT REFUSED line), it",
+            f"waited {ran.slot_wait[0]}s ({ran.slot_wait[1]}): {SLOT_WAIT_FLAG} <seconds> (merge's and",
+            f"merge-build's) or {SLOT_WAIT_VAR}=<seconds> sets that wait for the re-run.",
+        )
     fail(
         3,
         f"{stop}: {what} could not run (the wrapper exited",
         f"{done.rc} before the command did; what it said is above, on stderr). Retry.",
+        *slot,
     )
 
 
@@ -2493,14 +2559,14 @@ def _fetch_gated(subject: _Subject, root: str, remote: str, quiet: list[str], ga
 
 def dry_build(
     repo: str, head: str, base_ref: str, base: str, config: BuildConfig, why: str, checkout: str,
-    candidates: Candidates | None = None, *, plan_only: bool = False,
+    candidates: Candidates | None = None, *, plan_only: bool = False, slot_wait: SlotOverride | None = None,
 ) -> None:
     """THE DRY RUN's build (mergedry.py): ``head`` merged into ``base`` in ``checkout`` as it is,
     ``candidates`` read again as merge's are (COMMENTS ONLY). The plan-only read ends before the
-    slot probe."""
+    slot probe. ``slot_wait``: THE SLOT WAIT's override."""
     _build(
         repo, "", head, base_ref, base, config, why, checkout=checkout, dry=True, candidates=candidates,
-        plan_only=plan_only,
+        plan_only=plan_only, slot_wait=slot_wait,
     )
 
 

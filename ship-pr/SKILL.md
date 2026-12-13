@@ -919,6 +919,10 @@ statuses, and where each attempt's logs are kept (`log_dir` in its receipt). Wha
   `timeout` on the default branch instead of re-running (`prreview/buildhistory.py`).
 - **Your own measurement window** (exit 4, "conclude your EXECUTION_RESULT first"): the build
   would wait for a window only your result concludes. Report the result, then merge again.
+- **A slot refusal** (exit 3, the slot's `EXECUTION SLOT REFUSED` line): the build waits for a
+  free slot for what is left of `merge --wait`'s budget, at least 30 min (#1724).
+  `--slot-wait <seconds>` on `merge` or `merge-build` (else `SHIP_PR_MERGE_SLOT_WAIT`) sets that
+  wait; re-run with it rather than re-arming at the same bound.
 - **Running elsewhere:** `pr-review.sh merge -C <clone> owner/name#<n>` names the clone the build
   uses, for a `merge` started outside it (a `bg-run.sh spawn`); the PR is still named by
   `owner/name#<n>`, never by the clone. The default branch's copy of the config judges every PR, so

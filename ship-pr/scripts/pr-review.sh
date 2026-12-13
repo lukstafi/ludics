@@ -221,6 +221,7 @@
 #   pr-review.sh merge <pr> [--override "<why this red is unrelated>"] [--wait]
 #                           [--rerun-failed-once] [--allow-no-verdict] [--require-green]
 #                           [--over-checkpoint "<why>"] [--over-measurement "<why>"] [-C <clone>]
+#                           [--slot-wait <seconds>]
 #                                          # (the options may also stand before <pr>, as in
 #                                          # `merge -C <clone> <pr>`)
 #                                          # checks, then merge; refuses on an open review thread
@@ -262,7 +263,11 @@
 #                                          # Under --wait it waits behind a measurement on the
 #                                          # box for what is left of its ceiling (at least
 #                                          # 30 min), the slot naming the hold at once
-#                                          # (ludics-lite#764). A PR that changes that config
+#                                          # (ludics-lite#764), and for a free slot as long
+#                                          # (#1724; 30 min without --wait). --slot-wait
+#                                          # <seconds>, else SHIP_PR_MERGE_SLOT_WAIT, sets
+#                                          # the free-slot wait; a slot refusal (3) names
+#                                          # it. A PR that changes that config
 #                                          # gets a NOTE: the default branch's copy judged it.
 #                                          # A build job that never got a runner (NO RUNNER,
 #                                          # NEVER STARTED, which `checks` names too) gets ONE
@@ -292,6 +297,7 @@
 #                                          # merged PR) is exit 1, "MERGED at an UNJUDGED
 #                                          # head" (ludics#823; see prreview/merge.py)
 #   pr-review.sh merge-build [--plan-only] --base <rev> --head <rev> [--config <file>] [-C <dir>]
+#                            [--slot-wait <seconds>]
 #                                          # the merge build alone, a DRY RUN in a local checkout
 #                                          # (no PR read, no fetch, no merge): a config's
 #                                          # negative control, the PR's own copy included
@@ -483,6 +489,9 @@
 #      workflow has started a job on the same runner labels, before `checks` and `merge` read it as
 #      NEVER STARTED, and only while no other job of its run is running (#1534; 1200; `off` reads
 #      none),
+#      SHIP_PR_MERGE_SLOT_WAIT=seconds the merge build waits for a free slot, when set (at least
+#      1; unset: what is left of `merge --wait`, at least 1800, else 1800; `--slot-wait` wins;
+#      prreview/mergebuild.py's THE SLOT WAIT, #1724),
 #      SHIP_PR_STALE_BASE=commits behind the base at which `merge` warns loudly (20; `off`
 #      silences the commit-count warning). A nonempty file overlap still warns at any count; no
 #      base-drift warning blocks the merge. SHIP_PR_ROUND_THRESHOLD=review rounds with findings
@@ -679,6 +688,15 @@ case "$NEVER_STARTED" in
 off) ;;
 '' | *[!0-9]*) die "SHIP_PR_NEVER_STARTED must be whole seconds or 'off', got '$NEVER_STARTED'" ;;
 esac
+# The merge build's free-slot wait when the caller sets one (prreview/mergebuild.py's THE SLOT
+# WAIT); empty: its default, what is left of `merge --wait`.
+MERGE_SLOT_WAIT="${SHIP_PR_MERGE_SLOT_WAIT:-}"
+case "$MERGE_SLOT_WAIT" in
+'') ;;
+*[!0-9]*) die "SHIP_PR_MERGE_SLOT_WAIT must be whole seconds, at least 1, got '$MERGE_SLOT_WAIT'" ;;
+*) [ "$MERGE_SLOT_WAIT" -gt 0 ] 2>/dev/null ||
+  die "SHIP_PR_MERGE_SLOT_WAIT must be whole seconds, at least 1, got '$MERGE_SLOT_WAIT'" ;;
+esac
 
 # --- the forward (ludics-lite#403) ----------------------------------------------------------------
 # Every subcommand is served by lib/ludics/prreview/<name>.py, run through scripts/py (which picks a
@@ -698,7 +716,7 @@ PY_FORWARD_VARS=(REPO=REPO REPO_FLAG=LUDICS_PR_REPO_FLAG REVIEWER=REVIEWER ROUND
   GRACE=SHIP_PR_REVIEW_GRACE STALL=SHIP_PR_REVIEW_STALL STALE_BASE=SHIP_PR_STALE_BASE
   CHECKS_INTERVAL=SHIP_PR_CHECKS_INTERVAL CHECKS_WAIT=SHIP_PR_CHECKS_WAIT
   CHECKS_HEARTBEAT=SHIP_PR_CHECKS_HEARTBEAT ABSENT_GRACE=SHIP_PR_BASE_ABSENT_GRACE
-  NEVER_STARTED=SHIP_PR_NEVER_STARTED
+  NEVER_STARTED=SHIP_PR_NEVER_STARTED MERGE_SLOT_WAIT=SHIP_PR_MERGE_SLOT_WAIT
   BUILD_ADVISORY=LUDICS_BUILD_ADVISORY ADVISORY_FROM_ENV=LUDICS_PR_ADVISORY_FROM_ENV
   ADVISORY_SETTLE=LUDICS_PR_ADVISORY_SETTLE CONTENTS_DIR_CAP=LUDICS_PR_CONTENTS_DIR_CAP
   IGNORE_MAX_COMMITS=LUDICS_PR_IGNORE_MAX_COMMITS THREADS_PAGE_CAP=LUDICS_THREADS_PAGE_CAP
@@ -879,6 +897,7 @@ main() {
     ;;
   *) die "usage: pr-review.sh [--repo owner/name] {poll|watch|status|rounds|checks|merge|reply|resolve} <pr> ...
   pr-review.sh [--repo owner/name] merge-build [--plan-only] --base <rev> --head <rev> [--config <file>] [-C <dir>]
+                                             # [--slot-wait <seconds>]
                                              # merge's build of the would-be merge commit alone,
                                              # a dry run: no PR read, no fetch, no merge
                                              # --plan-only reports the plan before the build slot
