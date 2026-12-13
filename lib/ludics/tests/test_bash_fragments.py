@@ -45,7 +45,9 @@ EXTRA_MODULES = ("ludics.prreview.mergebuild", "ludics.prreview.mergelease")
 # Run as `sh -c`, so held to sh's grammar (dash on Ubuntu), not bash's.
 SH = frozenset({"ludics.prreview.mergebuild._WRAPPER", "ludics.prreview.mergebuild._PLAN_WRAPPER"})
 # Constants with a `$` that are not shell: GraphQL queries the supervision read sends.
-NOT_SHELL = frozenset({"ludics.fleetworker.supervision.XREF_QUERY", "ludics.fleetworker.supervision.CLOSING_QUERY"})
+NOT_SHELL = frozenset({"ludics.fleetworker.supervision.XREF_QUERY", "ludics.fleetworker.supervision.CLOSING_QUERY",
+                       # jq string literals that farside.LOG_LAST_RESULT splices into its gemini program (#1760)
+                       "ludics.fleetworker.handoff.JQ_FENCE", "ludics.fleetworker.handoff.JQ_FENCE_TAIL"})
 BASHES = tuple(dict.fromkeys(s for s in ("bash", "/bin/bash") if shutil.which(s) or os.path.exists(s)))
 HEREDOC = re.compile(r"<<-?[ \t]*(['\"])([A-Za-z_][A-Za-z0-9_]*)\1[^\n]*\n(.*?)\n[ \t]*\2[ \t]*$", re.M | re.S)
 
