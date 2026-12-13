@@ -6993,7 +6993,8 @@ class DriveStall(DriveCase):
             json.dump(wave_data(self.dir, cli_stall_seconds=2700), f)  # every case's bound: 45 min
         self.rows = [row("t42", kind="gemini")]
         self.state = wavedrive.WORKING
-        self.events, self.head, self.age, self.dirty = 40, "abc1234", "8 hours ago", 2
+        self.events, self.head, self.age = 40, "abc1234", "8 hours ago"
+        self.dirty: int | str = 2
         self.last_event = 0.0  # the far side's quiet is the fake clock since this
         self.claude = False
         self.listings = 0
@@ -7008,9 +7009,12 @@ class DriveStall(DriveCase):
         self.moved_on_slots = 0  # events the worker made between the poll's read and its slot read
         self.between: Callable[[], None] | None = None  # anything else that happens between those reads
         self.rows = [row("t42", kind="gemini", worktree="/w/t42")]
+        self.counter = "3"  # a Claude worker's results= word
+        self.with_tree = False  # whether the status call being answered asked for --tree
 
     def execute(self, argv: list[str], timeout: float | None = None) -> tuple[int, str, str]:
         args = list(argv[1:])
+        self.with_tree = args[:1] == ["status"] and "--tree" in args  # the fake prints the tree only when asked
         if args[:1] == ["status"] and "--slots" in args:
             self.slot_reads += 1
             self.events += self.moved_on_slots
@@ -7058,14 +7062,14 @@ class DriveStall(DriveCase):
     def status_line(self, state: str = "", results: int | str | None = None) -> str:
         if (state or self.state) != wavedrive.WORKING:
             return super().status_line(state, results)
-        return self.tree_text() + self.running_line()
+        return (self.tree_text() if self.with_tree else "") + self.running_line()
 
     def running_line(self) -> str:
         quiet = int(self.clock - self.last_event)
         tree = f"head={self.head} {self.age} dirty={self.dirty} branch=gemini/w1-42"
         if self.claude:
             return (f"RUNNING far/w1-42 kind=claude session={self.session} stream: {self.events} events, {quiet}s quiet,"
-                    f" last=assistant:tool_use | turn=working background_tasks=0 unread=0 | {tree} | resumes=0 results=3"
+                    f" last=assistant:tool_use | turn=working background_tasks=0 unread=0 | {tree} | resumes=0 results={self.counter}"
                     f" stderr=0B\n")
         return (f"RUNNING far/w1-42 kind=gemini session={self.session} stream: {self.events} events, {quiet}s quiet,"
                 f" last=step_update:tool:ACTIVE | {tree} | resumes={self.resumes} stderr=0B\n")
@@ -7194,6 +7198,29 @@ class DriveStall(DriveCase):
                 self.poll(10000.0)
                 self.poll(10000.0 + 9999)
                 self.assertEqual(len(self.stalls()), 0 if broken else 1)
+
+    def test_an_unreadable_deciding_mark_is_not_judged(self) -> None:
+        def unread_dirty() -> None:
+            self.dirty = "?"
+
+        def unread_counter() -> None:
+            self.counter = "?"
+
+        for what, between in (("dirty=?", unread_dirty), ("results=?", unread_counter)):
+            with self.subTest(what):
+                self.fresh()
+                self.dirty, self.counter, self.last_event, self.between, self.slot_reads = 2, "3", 0.0, None, 0
+                self.claude = what == "results=?"
+                self.rows = [row("t42", kind="claude" if self.claude else "gemini", worktree="/w/t42")]
+                self.poll(10000.0)
+                self.between = between
+                self.poll(12700.0)
+                self.assertEqual((self.stalls(), self.slot_reads > 0), ([], True), "the deciding read's MARK did not read")
+                self.between = None
+                self.dirty, self.counter = 2, "3"
+                self.poll(12730.0)
+                self.assertEqual(len(self.stalls()), 1, "the readable twin is told, its clock kept")
+        self.claude = False
 
     def test_a_long_slot_wait_or_batch_in_one_call_is_told(self) -> None:
         # THE BOUNDARY: a `slot=` word an earlier far side printed is not read, and with no confirmed
@@ -7414,6 +7441,7 @@ class DriveStall(DriveCase):
                 self.ps = ps
                 self.procs = [{"pid": 1001, "ppid": 900, "rate": 1.0}]
                 self.polls(30000.0, 30000.0 + 870)
+                self.poll(30000.0 + 899)  # a short final interval that shows the share extends the streak
                 self.assertEqual(self.stalls(), [])
                 self.poll(30000.0 + 900)
                 [said] = self.stalls()

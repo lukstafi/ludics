@@ -371,7 +371,8 @@ THE DECIDING READ: the slots are read as ``status --slots --tree``, which prints
 listing, the worker's tree and status again, and that newer reading decides. A worker it shows
 returned or gone drops its clock; a MARK that moved since the poll's read starts the clock again
 from it (a scratch file made between the two reads, removed by the next poll, is two moves, never
-a told stall); a reading that does not show it running tells nothing this poll; and its quiet, the
+a told stall); a reading that does not show it running, or whose MARK does not read (``dirty=?``,
+``head=?``, ``results=?``, as the poll's own read is judged), tells nothing this poll; and its quiet, the
 smaller of the two (a stream write that left the event count as it was), must still reach the
 bound. A busy child is judged in that later tree: one that ended in between, with the slot that
 held it, is not credited outside any slot. A later tree that did not read falls back to the
@@ -1370,8 +1371,8 @@ class Driver:
                 self.stalls[key] = clock_step(entry, mark2, False, now())  # its movement starts the clock again
                 return
             stream2 = STREAM.search(read2.string) if read2 is not None else None
-            if state2 != WORKING or stream2 is None:
-                return  # a reading that does not show it still running: the next poll judges
+            if state2 != WORKING or mark2 is None or stream2 is None:
+                return  # a reading that does not show it running with a readable MARK: the next poll judges
             quiet = min(quiet, int(stream2.group(2)))  # a stream write that left the count as it was
         # A busy child is judged in the tree read AFTER the slots (``later``): one that ended, or whose
         # slot was released with it, in between is not credited outside any slot.

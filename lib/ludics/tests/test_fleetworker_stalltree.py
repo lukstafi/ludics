@@ -67,7 +67,7 @@ class BusyStep(unittest.TestCase):
         for at in (30.0, 60.0, 90.0):
             sample = stalltree.busy_step(sample, stalltree.Tree((proc(1, 100.0 + at),)), at)
         assert sample is not None
-        self.assertEqual(sample["procs"]["1 s"], {"cpu": 190.0, "since": 0.0, "from": 100.0})
+        self.assertEqual(sample["procs"]["1 s"], {"cpu": 190.0, "at": 90.0, "since": 0.0, "from": 100.0})
         tree = stalltree.Tree((proc(1, 190.0),))
         [busy] = stalltree.busy_for(sample, tree, 90)
         self.assertEqual((busy.proc.pid, busy.since, busy.share), (1, 0.0, 1.0))
@@ -84,6 +84,19 @@ class BusyStep(unittest.TestCase):
             sample = stalltree.busy_step(sample, stalltree.Tree((proc(1, float(at - (at // 2) % 2)),)), float(at))
         assert sample is not None
         self.assertEqual(sample["procs"]["1 s"]["since"], 0.0, "judged over BUSY_SPAN, it stays busy")
+
+    def test_a_short_interval_that_shows_the_share_extends_a_streak_and_one_that_does_not_keeps_it(self) -> None:
+        sample = None
+        for at, cpu in ((0.0, 0.0), (870.0, 870.0), (899.0, 899.0), (900.0, 900.0)):  # procps: 00:14:59, 00:15:00
+            sample = stalltree.busy_step(sample, stalltree.Tree((proc(1, cpu),)), at)
+        [busy] = stalltree.busy_for(sample, stalltree.Tree((proc(1, 900.0),)), 900)
+        self.assertEqual((busy.since, busy.through), (0.0, 900.0))
+        idle = None
+        for at, cpu in ((0.0, 0.0), (885.0, 708.0), (900.0, 708.0)):  # 80% to 885 s, idle after
+            idle = stalltree.busy_step(idle, stalltree.Tree((proc(1, cpu),)), at)
+        assert idle is not None
+        self.assertEqual((idle["procs"]["1 s"]["at"], idle["procs"]["1 s"]["since"]), (885.0, 0.0), "inconclusive: kept")
+        self.assertEqual(stalltree.busy_for(idle, stalltree.Tree((proc(1, 708.0),)), 900), [])
 
     def test_what_has_no_streak(self) -> None:
         base = stalltree.busy_step(None, stalltree.Tree((proc(1, 100.0), proc(2, 5.0))), 100.0)
@@ -106,12 +119,13 @@ class BusyStep(unittest.TestCase):
     def test_the_samples_file_reads_its_own_version_and_shape_alone(self) -> None:
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "logs", "drive.busy")
-            rows: dict[str, dict[str, Any]] = {"t42 w1-42": {"at": 1.0, "procs": {"1 s": {"cpu": 2.0, "since": None, "from": None}}}}
+            rows: dict[str, dict[str, Any]] = {"t42 w1-42": {"at": 1.0, "procs": {"1 s": {"cpu": 2.0, "at": 1.0, "since": None, "from": None}}}}
             stalltree.save_busy(path, rows)
             self.assertEqual(stalltree.load_busy(path), rows)
-            for text in ("", "{", json.dumps({"v": 99, "rows": rows}),
-                         json.dumps({"v": 1, "rows": {"k": {"at": "1", "procs": {}}}}),
-                         json.dumps({"v": 1, "rows": {"k": {"at": 1, "procs": {"1 s": {"cpu": 2, "since": 1, "from": None}}}}})):
+            for text in ("", "{", json.dumps({"v": 99, "rows": rows}), json.dumps({"v": 1, "rows": rows}),
+                         json.dumps({"v": 2, "rows": {"k": {"at": 1, "procs": {"1 s": {"cpu": 2, "since": None, "from": None}}}}}),
+                         json.dumps({"v": 2, "rows": {"k": {"at": "1", "procs": {}}}}),
+                         json.dumps({"v": 2, "rows": {"k": {"at": 1, "procs": {"1 s": {"cpu": 2, "at": 1, "since": 1, "from": None}}}}})):
                 with open(path, "w") as f:
                     f.write(text)
                 self.assertEqual(stalltree.load_busy(path), {}, text)

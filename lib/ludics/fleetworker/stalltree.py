@@ -15,11 +15,15 @@ lifetime average on Linux.
 THE BUSY STEP (``busy_step``): two samples a poll apart. A process present in both, with a CPU time
 that did not go down over a positive interval of this driver's clock, is busy over that interval when
 it gained at least ``BUSY_SHARE`` CPU-seconds per wall second; its streak starts at the earlier
-sample and lasts while every interval after it is busy. An interval shorter than ``BUSY_SPAN`` is not
-judged: the earlier sample stands until one that long has passed, so procps's whole CPU-seconds
-cannot read a CPU-bound process as idle on a short poll -- and a streak is credited only through its
-last JUDGED sample (``busy_for``), so the unjudged time since earns it nothing. Anything else -- a new process, an interval
-not busy, a CPU time that went down, a clock that ran back -- has no streak. An unread tree keeps the
+sample and lasts while every interval after it is busy. Each process keeps its own last JUDGED read:
+an interval shorter than ``BUSY_SPAN`` that shows the share is judged busy and extends the streak (a
+continuously busy child polled at 870, 899 and 900 s is told at 900), while one that does not is
+inconclusive and leaves the judged read standing, so procps's whole CPU-seconds cannot read a
+CPU-bound process as idle on a short poll. A streak is credited only through its last judged read
+(``busy_for``): the inconclusive time since earns it nothing. Its boundary: a short interval's whole
+CPU-seconds can overstate a gain by under a second, so a process that went idle within a short
+interval can be credited at most that interval (under ``BUSY_SPAN``). Anything else -- a new
+process, an interval not busy, a CPU time that went down, a clock that ran back -- has no streak. An unread tree keeps the
 previous sample, so the next delta is an average across the gap. A process that lives within one
 poll is never measured: a run of short children earns no streak, which is this read's boundary.
 The samples live in ``logs/drive.busy`` (``load_busy``/``save_busy``), their own versioned file: a
@@ -55,8 +59,8 @@ from ludics.fleetworker.execution import same_checkout
 from ludics.fleetworker.wavebrief import write_atomically
 
 BUSY_SHARE = 0.8  # CPU-seconds per wall second: a process this busy over an interval is CPU-bound
-BUSY_STATE = 1  # logs/drive.busy's version
-BUSY_SPAN = 20.0  # seconds: the shortest interval judged; a shorter one keeps the earlier sample
+BUSY_STATE = 2  # logs/drive.busy's version (2: each process's own judged read, ludics#1745's confirm)
+BUSY_SPAN = 20.0  # seconds: the shortest interval judged NOT busy; a shorter one without the share keeps the judged read
 PROC_LINE = re.compile(r"PROC +([0-9]+) +([0-9]+) +(\S+) +(T[0-9]+|\S+ +\S+ +\S+ +\S+ +\S+)(?: +(.*))?")
 PROCPS_TIME = re.compile(r"(?:([0-9]+)-)?([0-9]{2,}):([0-9]{2}):([0-9]{2})")
 BSD_TIME = re.compile(r"([0-9]+):([0-9]{2})\.([0-9]{2})")
@@ -127,39 +131,46 @@ def parse_tree(out: str) -> Tree | None:
 
 
 def busy_step(prev: dict[str, Any] | None, tree: Tree | None, at: float) -> dict[str, Any] | None:
-    """THE BUSY STEP: the worker's next sample (``{"at", "procs": {key: {"cpu", "since", "from"}}}``,
-    ``since`` the streak's start and ``from`` the CPU time then, both None with no streak)."""
-    if tree is None or (prev is not None and 0 <= at - float(prev["at"]) < BUSY_SPAN):
+    """THE BUSY STEP: the worker's next sample (``{"at", "procs": {key: {"cpu", "at", "since",
+    "from"}}}``: each process's CPU time at its last JUDGED read and that read's time, ``since`` its
+    streak's start and ``from`` the CPU time then, both None with no streak)."""
+    if tree is None:
         return prev
     before: dict[str, Any] = prev["procs"] if prev is not None else {}
-    then = float(prev["at"]) if prev is not None else at
     procs: dict[str, dict[str, Any]] = {}
     for p in tree.procs:
         if p.cpu is None:
             continue
-        since: float | None = None
-        start_cpu: float | None = None
         old = before.get(p.key)
-        if old is not None and at > then and p.cpu >= old["cpu"] and (p.cpu - old["cpu"]) / (at - then) >= BUSY_SHARE:
-            if old["since"] is not None:
-                since, start_cpu = old["since"], old["from"]
-            else:
-                since, start_cpu = then, old["cpu"]
-        procs[p.key] = {"cpu": p.cpu, "since": since, "from": start_cpu}
+        if old is None:
+            procs[p.key] = {"cpu": p.cpu, "at": at, "since": None, "from": None}
+            continue
+        span = at - float(old["at"])
+        busy = span > 0 and p.cpu >= old["cpu"] and (p.cpu - old["cpu"]) / span >= BUSY_SHARE
+        if 0 <= span < BUSY_SPAN and not busy:
+            procs[p.key] = old  # too short to say it was not busy: the judged read stands
+            continue
+        if busy:
+            since, start_cpu = (old["since"], old["from"]) if old["since"] is not None else (old["at"], old["cpu"])
+        else:
+            since = start_cpu = None
+        procs[p.key] = {"cpu": p.cpu, "at": at, "since": since, "from": start_cpu}
     return {"at": at, "procs": procs}
 
 
 def busy_for(sample: dict[str, Any] | None, tree: Tree | None, bound: float) -> list[Busy]:
     """The tree's processes whose streak in ``sample`` has lasted ``bound`` seconds through its last
-    JUDGED sample (``sample["at"]``): an interval kept unjudged (under ``BUSY_SPAN``) credits nothing,
-    so a process that went idle after the last judged sample is not carried to the bound by it."""
+    JUDGED read (its own ``at``): time a short interval left unjudged credits nothing, so a process
+    that went idle after its last judged read is not carried to the bound by it."""
     if sample is None or tree is None:
         return []
-    through = float(sample["at"])
     out: list[Busy] = []
     for p in tree.procs:
         entry = sample["procs"].get(p.key)
-        if entry is None or entry["since"] is None or through - entry["since"] < bound:
+        if entry is None or entry["since"] is None:
+            continue
+        through = float(entry["at"])
+        if through - entry["since"] < bound:
             continue
         out.append(Busy(p, entry["since"], through, (entry["cpu"] - entry["from"]) / (through - entry["since"])))
     return out
@@ -194,7 +205,8 @@ def _sample(raw: Any) -> bool:
     if not isinstance(procs, dict):
         return False
     for entry in cast(dict[Any, Any], procs).values():
-        if not isinstance(entry, dict) or not _number(cast(dict[str, Any], entry).get("cpu")):
+        if not isinstance(entry, dict) or not _number(cast(dict[str, Any], entry).get("cpu")) \
+                or not _number(cast(dict[str, Any], entry).get("at")):
             return False
         since, start = cast(dict[str, Any], entry).get("since"), cast(dict[str, Any], entry).get("from")
         if not ((since is None and start is None) or (_number(since) and _number(start))):
