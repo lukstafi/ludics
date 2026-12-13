@@ -1717,11 +1717,9 @@ STATUS_TREE = r"""status_tree() {
   local linux=0; [ "$(uname -s 2>/dev/null)" = Linux ] && linux=1
   printf '%s\n' "$table" | awk -v roots="$roots" -v linux="$linux" '
     { $1 = $1; if ($1 !~ /^[0-9]+$/ || $2 !~ /^[0-9]+$/ || NF < 8) next
-      start = $4 " " $5 " " $6 " " $7 " " $8; rest = ""; for (i = 9; i <= NF; i++) rest = rest " " $i
-      if (linux) { f = "/proc/" $1 "/stat"; st = ""
-        if ((getline st < f) > 0) { sub(/.*\) /, "", st); if (split(st, a, " ") >= 20 && a[20] ~ /^[0-9]+$/) start = "T" a[20] }
-        close(f) }
-      line[$1] = $1 " " $2 " " $3 " " start rest; kids[$2] = kids[$2] " " $1 }
+      head[$1] = $1 " " $2 " " $3; start[$1] = $4 " " $5 " " $6 " " $7 " " $8
+      rest = ""; for (i = 9; i <= NF; i++) rest = rest " " $i
+      tail[$1] = rest; kids[$2] = kids[$2] " " $1 }
     END {
       n = split(roots, q, " "); for (i = 1; i <= n; i++) seen[q[i]] = 1
       t = n; shown = 0; cut = 0
@@ -1729,7 +1727,12 @@ STATUS_TREE = r"""status_tree() {
         m = split(kids[q[h]], k, " ")
         for (j = 1; j <= m; j++) if (!(k[j] in seen)) {
           seen[k[j]] = 1; q[++t] = k[j]
-          if (shown < 500) { print "PROC " substr(line[k[j]], 1, 400); shown++ } else cut++
+          if (shown >= 500) { cut++; continue }
+          p = k[j]; tok = start[p]
+          if (linux) { f = "/proc/" p "/stat"; st = ""
+            if ((getline st < f) > 0) { sub(/.*\) /, "", st); if (split(st, a, " ") >= 20 && a[20] ~ /^[0-9]+$/) tok = "T" a[20] }
+            close(f) }
+          print "PROC " substr(head[p] " " tok tail[p], 1, 400); shown++
         }
       }
       if (cut) print "TREE? " cut " more processes not listed"
