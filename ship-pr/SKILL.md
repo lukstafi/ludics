@@ -559,7 +559,8 @@ paragraph of a close-out, a closing sentence `merge` warned about — goes throu
 
 `gh pr edit --body-file` rides GraphQL and fails on `lukstafi/ocannl-staging` with the classic
 Projects deprecation error whatever is edited. `body` replaces the description whole, with the
-same exits as `comment`. Because the PATCH sets the body rather than adding to anything, `body`
+same exits as `comment`, and reads the stored body back: one that is not the file's (line endings
+and trailing newlines aside) is exit 1, naming where it differs. Because the PATCH sets the body rather than adding to anything, `body`
 repeats an ambiguous failure itself on the backoff (a 5xx, or gh's bare `unexpected end of JSON
 input` when GitHub's answer has no readable body), and an exit 3 that outlives the attempts is
 safe to re-run as is.

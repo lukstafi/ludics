@@ -6,6 +6,7 @@ the sourced function and the shell bridge; these pin the production path, where 
 exists and gh is whatever is on PATH.
 """
 
+import json
 import os
 import shutil
 import subprocess
@@ -20,12 +21,21 @@ PY = os.path.join(ROOT, "scripts", "py")
 PR_REVIEW = os.path.join(ROOT, "ship-pr", "scripts", "pr-review.sh")
 
 
+TEXT = "## Summary\n\n`ticks`, $dollars — and UTF-8.\n"
+
+
+def stored(body: str | None, url: str = "https://github.com/o/r/pull/7", head: str = "") -> Answer:
+    """The PATCH's answer as gh prints it under ``--jq '{html_url, body}'``: one compact JSON
+    object, the body GitHub STORED in it (ludics#1722), after ``head`` (``--include``'s block)."""
+    return Answer(0, head + json.dumps({"body": body, "html_url": url}, ensure_ascii=False) + "\n")
+
+
 class Body(unittest.TestCase):
     def setUp(self) -> None:
         self.dir = os.path.realpath(tempfile.mkdtemp(prefix="ludics-body-test."))
         self.file = os.path.join(self.dir, "body.md")
         with open(self.file, "w", encoding="utf-8") as f:
-            f.write("## Summary\n\n`ticks`, $dollars — and UTF-8.\n")
+            f.write(TEXT)
 
     def tearDown(self) -> None:
         shutil.rmtree(self.dir, ignore_errors=True)
@@ -46,15 +56,14 @@ class Body(unittest.TestCase):
         for entry in self.entries():
             with self.subTest(entry=entry[0]), FakeTool("gh") as gh:
                 # gh's --include prints the status line and the headers first (ludics-lite#612).
-                gh.script(Answer(0, "HTTP/2.0 200 OK\r\nContent-Type: application/json\r\n\r\n"
-                                    "https://github.com/o/r/pull/7\n"))
+                gh.script(stored(TEXT, head="HTTP/2.0 200 OK\r\nContent-Type: application/json\r\n\r\n"))
                 done = self.run_cmd(entry, "o/r#7", self.file)
                 self.assertEqual((done.returncode, done.stdout, done.stderr),
                                  (0, "https://github.com/o/r/pull/7\n", ""))
                 self.assertEqual(
                     gh.calls(),
                     [["api", "-X", "PATCH", "repos/o/r/pulls/7", "-F", f"body=@{self.file}",
-                      "--jq", ".html_url", "--include"]],
+                      "--jq", "{html_url, body}", "--include"]],
                 )
 
     def test_the_exits_stay_apart(self) -> None:
@@ -90,8 +99,7 @@ class Body(unittest.TestCase):
         # its decoder's complaint, and the edit had not landed. The repeat is what lands it.
         for entry in self.entries():
             with self.subTest(entry=entry[0]), FakeTool("gh") as gh:
-                gh.script(Answer(1, "", "unexpected end of JSON input\n"),
-                          Answer(0, "https://github.com/o/r/pull/7\n"))
+                gh.script(Answer(1, "", "unexpected end of JSON input\n"), stored(TEXT))
                 done = self.run_cmd(entry, "o/r#7", self.file)
                 self.assertEqual((done.returncode, done.stdout), (0, "https://github.com/o/r/pull/7\n"))
                 self.assertIn("retrying", done.stderr)
@@ -137,20 +145,68 @@ class Body(unittest.TestCase):
         os.symlink(os.path.join(ROOT, "ship-pr"), os.path.join(skills, "ship-pr"))
         linked = os.path.join(skills, "ship-pr", "scripts", "pr-review.sh")
         with FakeTool("gh") as gh:
-            gh.script(Answer(0, "https://github.com/o/r/pull/7\n"))
+            gh.script(stored(TEXT))
             done = self.run_cmd([linked], "o/r#7", self.file)
             self.assertEqual((done.returncode, done.stderr), (0, ""))
             self.assertEqual(len(gh.calls()), 1)
 
     def test_the_repo_comes_from_the_argument_before_the_environment(self) -> None:
         with FakeTool("gh") as gh:
-            gh.script(Answer(0, "u\n"))
+            gh.script(stored(TEXT, url="u"))
             done = self.run_cmd([PR_REVIEW], "a/b#8", self.file, repo="o/r")
             self.assertEqual(done.returncode, 0, done.stderr)
             self.assertEqual(gh.calls()[0][3], "repos/a/b/pulls/8")
             done = self.run_cmd([PR_REVIEW, "--repo", "c/d"], "9", self.file)
             self.assertEqual(done.returncode, 0, done.stderr)
             self.assertEqual(gh.calls()[1][3], "repos/c/d/pulls/9")
+
+
+    def test_the_stored_body_is_read_back_and_a_difference_is_named(self) -> None:
+        # ludics#1722: a PATCH that succeeded is not taken on trust. What GitHub says it stored is
+        # compared with the file, and a difference is exit 1 -- the fact "the body is the file's"
+        # does not hold -- naming where, with nothing on stdout and no second PATCH.
+        cases = (
+            ("## Summary\n\n`ticks`, $dollars - and UTF-8.\n", "at line 3, column 19",
+             "the file has '`ticks`, $dollars — and UTF-8.', GitHub stored '`ticks`, $dollars - and UTF-8.'"),
+            ("## Summary\n", "GitHub stored 1 line(s) of the file's 3, without", "'\\n`ticks`, $dollars — and UTF-8.'"),
+            (TEXT + "\nCloses #9\n", "GitHub stored 5 line(s), the file has 3: the stored body runs on", "'\\nCloses #9'"),
+            (None, "GitHub stored an EMPTY body", "in having none"),
+            ("## Summary\r\n\r\n`ticks`,\t$dollars — and UTF-8.", "at line 3, column 9", "'`ticks`,\\t$dollars"),
+        )
+        for entry in self.entries():
+            for kept, where, shows in cases:
+                with self.subTest(entry=entry[0], kept=kept), FakeTool("gh") as gh:
+                    gh.script(stored(kept))
+                    done = self.run_cmd(entry, "o/r#7", self.file)
+                    self.assertEqual(done.returncode, 1, done.stderr)
+                    self.assertIn("is NOT the file's", done.stderr)
+                    self.assertIn(where, done.stderr)
+                    self.assertIn(shows, done.stderr)
+                    self.assertEqual(done.stdout, "")
+                    self.assertEqual(len(gh.calls()), 1)
+
+    def test_line_endings_and_trailing_newlines_are_not_differences(self) -> None:
+        for entry in self.entries():
+            for kept in (TEXT.rstrip("\n"), TEXT.replace("\n", "\r\n"), TEXT + "\n\n", TEXT.replace("\n", "\r\n") + "\r\n"):
+                with self.subTest(entry=entry[0], kept=kept), FakeTool("gh") as gh:
+                    gh.script(stored(kept))
+                    done = self.run_cmd(entry, "o/r#7", self.file)
+                    self.assertEqual((done.returncode, done.stdout, done.stderr),
+                                     (0, "https://github.com/o/r/pull/7\n", ""))
+
+    def test_an_answer_without_the_stored_body_confirms_nothing(self) -> None:
+        # The PATCH's old shape (the bare url), an object without a url, and no JSON at all: the
+        # edit may well have landed, but nothing says what was stored, so it is not done.
+        for entry in self.entries():
+            for answer in ("https://github.com/o/r/pull/7\n", json.dumps({"body": TEXT}) + "\n",
+                           json.dumps({"html_url": "u", "body": 42}) + "\n", "[]\n"):
+                with self.subTest(entry=entry[0], answer=answer), FakeTool("gh") as gh:
+                    gh.script(Answer(0, answer))
+                    done = self.run_cmd(entry, "o/r#7", self.file)
+                    self.assertEqual(done.returncode, 3, done.stderr)
+                    self.assertIn("not with the stored body", done.stderr)
+                    self.assertIn("repeating the same command is safe", done.stderr)
+                    self.assertEqual(done.stdout, "")
 
 
 if __name__ == "__main__":

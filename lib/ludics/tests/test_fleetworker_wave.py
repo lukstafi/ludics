@@ -937,6 +937,9 @@ class Prep(WaveDirCase):
         self.assertIn(f"created from base `{base}` (explicit revision {base} at prep)", brief)
         self.assertIn("gh issue view <N> --repo o/up --json number,title,body,comments", brief)
         self.assertIn("pr-review.sh merge o/staging#<pr> --wait", brief)
+        # Where a worker rewrites its PR body, the brief names the verb that works (ludics#1722).
+        self.assertIn("`~/.claude/skills/ship-pr/scripts/pr-review.sh body o/staging#<pr> <file>`", brief)
+        self.assertIn("Never `gh pr edit\n  --body-file`", brief)
         self.assertNotIn("@@", brief)
 
     def test_project_part_falls_back_to_default_tip_on_a_stacked_base(self) -> None:
