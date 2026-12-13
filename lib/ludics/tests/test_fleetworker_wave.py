@@ -4133,24 +4133,13 @@ class AgyResult(unittest.TestCase):
 def last_result_jq(stream: str) -> str:
     """farside.LOG_LAST_RESULT's gemini reader over one worker record holding <stream>: the text it
     prints, less the newline `jq -r` ends it with, or the NO RESULT line."""
-    with tempfile.TemporaryDirectory() as state:
-        record = os.path.join(state, "workers", "w")
-        os.makedirs(record)
-        with open(os.path.join(record, "meta"), "w") as f:
-            f.write("kind=gemini\n")
-        with open(os.path.join(record, "stream.jsonl"), "w") as f:
-            f.write(stream)
-        script = f"STATE={shlex.quote(state)}\nBOX=box\nTMUX_SOCKET=\n" + farside.HELPERS + farside.LOG_LAST_RESULT
-        done = subprocess.run(["bash", "-c", script, "last-result", "w"], capture_output=True, check=False)
-    out = done.stdout.decode("utf-8", "surrogateescape")
-    if done.returncode != 0 or not out.endswith("\n"):
-        return f"rc={done.returncode} {out}{done.stderr.decode('utf-8', 'replace')}"
-    return out[:-1]
+    return last_results_jq([stream])[0]
 
 
 def last_results_jq(streams: Sequence[str]) -> list[str]:
     """last_result_jq over each of <streams>, one record each, read by ONE bash (a corpus of hundreds):
-    each read in its own subshell, its output and status NUL-delimited."""
+    each read in its own subshell, its output and status NUL-delimited. A read that fails, or prints
+    no final newline, is ``rc=<its status> <its output><the bash's stderr>``."""
     with tempfile.TemporaryDirectory() as state:
         names = [f"w{i}" for i in range(len(streams))]
         for name, stream in zip(names, streams, strict=True):
@@ -4164,9 +4153,10 @@ def last_results_jq(streams: Sequence[str]) -> list[str]:
                   + 'for w in "$@"; do (set -- "$w"\n' + farside.LOG_LAST_RESULT + "\n); printf '\\0%s\\0' \"$?\"; done\n")
         done = subprocess.run(["bash", "-c", script, "last-result", *names], capture_output=True, check=False)
     parts = done.stdout.decode("utf-8", "surrogateescape").split("\0")
+    err = done.stderr.decode("utf-8", "replace")
     if done.returncode != 0 or len(parts) != 2 * len(streams) + 1:
-        raise AssertionError(f"rc={done.returncode} {len(parts)} parts: {done.stderr.decode('utf-8', 'replace')}")
-    return [out[:-1] if rc == "0" and out.endswith("\n") else f"rc={rc} {out}" for out, rc in zip(parts[0::2], parts[1::2])]
+        raise AssertionError(f"rc={done.returncode} {len(parts)} parts: {err}")
+    return [out[:-1] if rc == "0" and out.endswith("\n") else f"rc={rc} {out}{err}" for out, rc in zip(parts[0::2], parts[1::2])]
 
 
 def _turn_reset_streams() -> tuple[tuple[str, str, str], ...]:

@@ -32,6 +32,7 @@ never matches JQ_HANDOFF_LINE), and the request block that ``marker_lines`` read
 needs none: its opening line is a handoff line, which keeps the whole response).
 """
 
+import json
 import re
 
 REQUEST_OPEN, REQUEST_CLOSE = "EXECUTION_REQUEST", "END_EXECUTION_REQUEST"
@@ -62,33 +63,22 @@ MARKER_QUOTE = re.compile(r" {0,3}>")
 FENCE_TAIL = " \t\r"
 
 
-def _ranges(chars: str) -> str:
-    """A regex bracket class body for <chars>, consecutive code points as ranges. None of them may be
-    a class metacharacter."""
+def _class(chars: str) -> str:
+    """A regex bracket class of <chars>, each one literal: none may be a class metacharacter."""
     if not chars or set(chars) & set("\\]^-["):
-        raise ValueError(f"no bracket class body: {chars!r}")
-    points = sorted(set(map(ord, chars)))
-    out: list[str] = []
-    start = prev = points[0]
-    for point in [*points[1:], -1]:
-        if point == prev + 1:
-            prev = point
-            continue
-        out.append(chr(start) if start == prev else chr(start) + (chr(prev) if prev == start + 1 else "-" + chr(prev)))
-        start = prev = point
-    return "".join(out)
+        raise ValueError(f"no bracket class of {chars!r}")
+    return "[" + chars + "]"
 
 
 def jq_string(text: str) -> str:
-    """<text> as a jq string literal: a backslash and a double quote escaped, every character outside
-    printable ASCII as ``\\uXXXX`` (BMP only). It goes inside a single-quoted shell word, so it holds
-    no ``'``."""
-    if "'" in text or any(ord(c) >= 0x10000 for c in text):
+    """<text> as a jq string literal (JSON's, ASCII only). It goes inside a single-quoted shell word,
+    so it holds no ``'``."""
+    literal = json.dumps(text, ensure_ascii=True)
+    if "'" in literal:
         raise ValueError(f"no jq string literal for a single-quoted shell word: {text!r}")
-    body = "".join("\\" + c if c in '\\"' else c if " " <= c <= "~" else f"\\u{ord(c):04x}" for c in text)
-    return '"' + body + '"'
+    return literal
 
 
-JQ_HANDOFF_LINE = jq_string("^[" + _ranges(LEADING_SPACE) + "]*" + _WORD)
+JQ_HANDOFF_LINE = jq_string("^" + _class(LEADING_SPACE) + "*" + _WORD)
 JQ_FENCE = jq_string("^" + MARKER_FENCE.pattern + "$")
-JQ_FENCE_TAIL = jq_string("^[" + _ranges(FENCE_TAIL) + "]*$")
+JQ_FENCE_TAIL = jq_string("^" + _class(FENCE_TAIL) + "*$")
