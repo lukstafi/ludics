@@ -903,23 +903,23 @@ class Production(unittest.TestCase):
         subprocess.run(["git", "clone", "-q", remote, clone], check=True, capture_output=True)
         subprocess.run(["git", "clone", "-q", other, stranger], check=True, capture_output=True)
         spellings = (
-            lambda c: ["-C", c, "merge", "o/r#7", "--wait=60"],  # before the subcommand
-            lambda c: ["--repo", "o/r", "-C", c, "merge", "o/r#7", "--wait=60"],  # after --repo
-            lambda c: ["-C", c, "--repo=o/r", "merge", "o/r#7", "--wait=60"],  # before --repo
-            lambda c: ["merge", "-C", c, "o/r#7", "--wait=60"],  # before the PR
-            lambda c: ["merge", "o/r#7", "-C", c, "--wait=60"],  # after the PR
-            lambda c: ["merge", "o/r#7", "--wait=60", "-C", c],  # last
+            ("-C", "{dir}", "merge", "o/r#7", "--wait=60"),  # before the subcommand
+            ("--repo", "o/r", "-C", "{dir}", "merge", "o/r#7", "--wait=60"),  # after --repo
+            ("-C", "{dir}", "--repo=o/r", "merge", "o/r#7", "--wait=60"),  # before --repo
+            ("merge", "-C", "{dir}", "o/r#7", "--wait=60"),  # before the PR
+            ("merge", "o/r#7", "-C", "{dir}", "--wait=60"),  # after the PR
+            ("merge", "o/r#7", "--wait=60", "-C", "{dir}"),  # last
         )
         for entry in self.entries():
-            for spell in spellings:
-                with self.subTest(entry=entry[0], line=" ".join(spell("<dir>"))):
+            for spelling in spellings:
+                with self.subTest(entry=entry[0], line=" ".join(spelling)):
                     self.route(GREEN)
-                    done = self.run_cmd(entry, *spell(stranger))
+                    done = self.run_cmd(entry, *(stranger if w == "{dir}" else w for w in spelling))
                     self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
                     self.assertIn("has no remote naming o/r", done.stderr)
                     self.assertEqual(self.calls(), [], "nothing was read")
                     self.route(GREEN)
-                    done = self.run_cmd(entry, *spell(os.path.join(clone, ".")))
+                    done = self.run_cmd(entry, *(os.path.join(clone, ".") if w == "{dir}" else w for w in spelling))
                     self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
                     self.assertTrue(done.stdout.endswith("o/r#7 merged=true state=closed\n"), done.stdout)
             for line, says in (
