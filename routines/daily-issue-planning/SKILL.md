@@ -92,8 +92,8 @@ Arrange the material without unhelpful redundancy, the following are needs, not 
   - A group whose repository holds the wave machinery (ludics) leads its wavefront with a short list,
     never its whole close-out: only issues a worker or coordinator of another group's next wave would meet
     (a refusal, a wrong verdict or a lost round a wave has already seen), each naming its sighting, and
-    about ten at most. Everything else joins the group's backlog item. That plan says its wave starts only
-    while no other coordinator lease is live, since a script edit must not land under a wave running it.
+    about ten at most. Everything else joins the group's backlog item. That plan says its wave never runs beside
+    another group's coordinator on the same machine; across machines it may (ludics#1562).
     Each group's plan is its own: no other group's plan names that list or waits on it.
 - The Macs are one group in the Machine-placement section: `mac-studio` and `macbook-pro` (M4 Pro) both run Metal and platform-neutral work, so give them one paragraph, and split the Mac-homed wavefront items between them so both get work — the home-box field still names one of the two. Every Mac measurement the plan cites or asks for names the Mac it ran on, since a number from one does not stand in for the other. `macbook-pro` wakes over Wi-Fi, so its placements carry no "manual wake" note.
 - CPU ISA: `rog-nv-linux` is Arrow Lake, AVX2 only; `minix-amd-linux` (Zen 5) is the only AVX-512 box, so AVX-512 witnesses and timings go on minix.
