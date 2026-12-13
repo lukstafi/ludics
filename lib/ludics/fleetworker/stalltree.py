@@ -51,7 +51,7 @@ from ludics.fleetworker.wavebrief import write_atomically
 
 BUSY_SHARE = 0.8  # CPU-seconds per wall second: a process this busy over an interval is CPU-bound
 BUSY_STATE = 1  # logs/drive.busy's version
-PROC_LINE = re.compile(r"PROC ([0-9]+) ([0-9]+) (\S+) (\S+ \S+ +\S+ \S+ \S+)(?: (.*))?")
+PROC_LINE = re.compile(r"PROC +([0-9]+) +([0-9]+) +(\S+) +(\S+ +\S+ +\S+ +\S+ +\S+)(?: +(.*))?")
 PROCPS_TIME = re.compile(r"(?:([0-9]+)-)?([0-9]{2,}):([0-9]{2}):([0-9]{2})")
 BSD_TIME = re.compile(r"([0-9]+):([0-9]{2})\.([0-9]{2})")
 

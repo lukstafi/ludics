@@ -1697,7 +1697,8 @@ echo "$state $BOX/$name kind=$kind session=$(session_of "$d") stream: ${events} 
 # drive's A STALL: the CLI processes live_pat finds (the identity `running`, `orphaned` and `unstick
 # --kill` read) and their strict descendants by ppid, at one `ps` read -- one `TREE roots=<pids>`
 # line, then one `PROC <pid> <ppid> <time> <lstart, five words> <args>` line per descendant (at most
-# 500, each cut to 400 characters, a `TREE? ...` line saying a cut), or one `TREE? <why>` line when no
+# 500, each cut to 400 characters, its fields single-spaced -- ps pads its columns -- and a `TREE?
+# ...` line saying a cut), or one `TREE? <why>` line when no
 # CLI process or no process table reads. `time` is ps's cumulative CPU time as the box prints it
 # (procps `[DD-]HH:MM:SS`, BSD `M:SS.cc`); the near side parses it (stalltree.py). Not read: a
 # process that left the tree (setsid, nohup, a detached bg-run), open files, the environment.
@@ -1711,7 +1712,7 @@ STATUS_TREE = r"""status_tree() {
   fi
   echo "TREE roots=${roots% }"
   printf '%s\n' "$table" | awk -v roots="$roots" '
-    { sub(/^[ \t]+/, ""); if ($1 !~ /^[0-9]+$/ || $2 !~ /^[0-9]+$/) next; line[$1] = $0; kids[$2] = kids[$2] " " $1 }
+    { $1 = $1; if ($1 !~ /^[0-9]+$/ || $2 !~ /^[0-9]+$/) next; line[$1] = $0; kids[$2] = kids[$2] " " $1 }
     END {
       n = split(roots, q, " "); for (i = 1; i <= n; i++) seen[q[i]] = 1
       t = n; shown = 0; cut = 0

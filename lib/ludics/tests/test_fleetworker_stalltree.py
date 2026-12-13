@@ -38,13 +38,15 @@ class Tree(unittest.TestCase):
                "PROC 1002 1001 1:00.50 Mon Dec 14 01:00:00 2026 sh\n"
                "PROC 1003 1001 bogus Mon Dec 14 01:00:00 2026 sh\n"
                "PROC x 1 00:00:01 Mon Dec 14 01:00:00 2026 sh\n"
+               "PROC 1004  900   0:01.00 Sun Dec  3 16:06:24 2026     sleep 5\n"
                "RUNNING far/w1-42 kind=codex ...\n")
         tree = stalltree.parse_tree(out)
         assert tree is not None
         self.assertEqual([(p.pid, p.ppid, p.cpu, p.start, p.args) for p in tree.procs],
                          [(1001, 900, 60, "Sun Dec 3 16:06:24 2026", "invargent -x 'a b'"),
                           (1002, 1001, 60.5, "Mon Dec 14 01:00:00 2026", "sh"),
-                          (1003, 1001, None, "Mon Dec 14 01:00:00 2026", "sh")])
+                          (1003, 1001, None, "Mon Dec 14 01:00:00 2026", "sh"),
+                          (1004, 900, 1.0, "Sun Dec 3 16:06:24 2026", "sleep 5")])  # ps's padded columns
         self.assertEqual(tree.procs[0].key, "1001 Sun Dec 3 16:06:24 2026")
         for unread in ("TREE? no CLI process of far/w1-42\nRUNNING ...\n", "RUNNING ...\n",
                        "PROC 1001 900 00:01:00 Sun Dec  3 16:06:24 2026 x\n"):
