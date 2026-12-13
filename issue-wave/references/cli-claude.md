@@ -150,15 +150,13 @@ with the wait to run in the foreground.
   yet (`unread`), and `results=`, the turns its stream has ended since the launch (the handoff
   driver's name for each turn of the one process). A `RUNNING` worker is silent between
   events and has no yield signal, so the test is **stream quiet AND worktree unmoved over a
-  wall-clock window** (a long test run is quiet on both; a review round is not), read the same way
-  on every box. The machine-level checks of SKILL.md's *Verify externally* apply
-  on top.
+  wall-clock window** (a long test run is quiet on both; a review round is not). The
+  machine-level checks of SKILL.md's *Verify externally* apply on top.
 - **`wave drive` runs that test each poll** (wavedrive.py, *A STALL*): one `DRIVE ATTENTION` line
   per stall, past `cli_stall_seconds` (the wave file; default 60 min, at least 15), held off while
-  a window suspends its record, its request has time left, or a slot batch it took with
-  `--own-checkout` runs within its `--deadline` (else its first hour); any other long batch is
-  told. A child CPU-bound outside any slot is told at `cli_cpu_stall_seconds` (default 15 min).
-  `status --tree --slots` shows both reads. The dirty count counts paths, not bytes. With no
+  a window suspends its record, its request has time left, or its `--own-checkout` slot batch is
+  within its `--deadline` (else its first hour); a CPU-bound child outside any slot is told at
+  `cli_cpu_stall_seconds` (default 15 min). The dirty count counts paths, not bytes. With no
   driver, compare two `status` reads.
 - **Nothing is stranded by a coordinator interruption; the wave just went unobserved.**
   Detached workers keep running on their boxes, so after any interruption the recovery is
