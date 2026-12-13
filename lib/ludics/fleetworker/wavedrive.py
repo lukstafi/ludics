@@ -75,21 +75,24 @@ forms holds, or the turn goes to the re-prompt or attention path:
   windows   a line that is exactly ``WINDOWS_WITNESS_REQUEST`` (coordinator attention,
             never assigned; its payload is kept verbatim, not parsed or executed)
   request   a line that is exactly ``EXECUTION_REQUEST``
-  result    one or more lines ``EXECUTION_RESULT {json}``, and no line that starts with
+  result    one or more lines ``EXECUTION_RESULT {json}``, and no line that starts with the word
             ``EXECUTION_RESULT`` and is not that, whole (a wrapped, space-separated or cut result is
             never dropped beside a good one: the turn is attention, naming the expected JSON form)
   review    the last line is ``REVIEW_REQUEST <pr> <40-hex sha>``
   confirm   the last line is ``CONFIRM_REQUEST <pr> <40-hex sha>``
-  handback  the first line starts with ``HANDBACK``
+  handback  the first line starts with the word ``HANDBACK``
 Two of them in one message (including a later ``HANDBACK`` line beside another marker or an earlier
 ``REVIEW_REQUEST``/``CONFIRM_REQUEST``) is attention. Unrecognised messages are named by the last
 line's first word. A paired worker's PLAN ENVELOPE is read first: a
 message with a line that is exactly ``PLAN_READY`` and a later one exactly ``END_PLAN_READY`` is a
 ``plan`` turn (PAIRED PLANNING, below), whatever lines it holds, since a plan's Verification
 section may quote a marker (an ``EXECUTION_REQUEST`` example) that is no request. A handoff line
-outside the envelope (``handoff.HANDOFF_LINE``: a stripped line starting with a ``HANDOFF_TOKENS``
-token as a whole word, so ``PENDING_TTL`` is none) makes it the coordinator's turn instead. THE
-HANDOFF GRAMMAR (handoff.py, #1760) is the one farside.LOG_LAST_RESULT's Gemini step selection reads.
+outside the envelope makes it the coordinator's turn instead. A token is read from a line as a
+whole word, here and in every form above (``handoff.handoff_token``: a stripped line starting with
+a ``HANDOFF_TOKENS`` token, no letter, digit or underscore after it, so ``PENDING_TTL`` and
+``EXECUTION_RESULT_TTL`` are none). THE HANDOFF GRAMMAR (handoff.py, #1760) is the one
+farside.LOG_LAST_RESULT's Gemini step selection reads, so a line it trims away is one classify
+reads no marker from.
 
   re-prompt a Gemini final with no recognised or misplaced marker gets one automatic request
             to resend, per worker session. Explicit coordinator handoffs (``NEEDS_DESIGN``,
@@ -560,7 +563,7 @@ from ludics.fleetworker.tally import said, suffix
 from ludics.fleetworker.transport import Done, substitution
 from ludics.fleetworker.execution import field, listing, records_of
 # THE HANDOFF GRAMMAR, the one farside.LOG_LAST_RESULT's gemini prefix guard is generated from (#1760).
-from ludics.fleetworker.handoff import FENCE_TAIL, HANDOFF_LINE, MARKER_FENCE, MARKER_QUOTE, MARKER_TOKENS
+from ludics.fleetworker.handoff import FENCE_TAIL, MARKER_FENCE, MARKER_QUOTE, MARKER_TOKENS, handoff_token
 from ludics.fleetworker.wave import (USAGE, WORD, Wave, acquire_startup_lock, clock_step, load_quiet, load_wave, parse_wave, save_quiet,
                                      shim, utc_now)
 from ludics.fleetworker.wavebrief import write_atomically
@@ -900,8 +903,7 @@ def classify(message: str) -> Turn:
     if "PLAN_READY" in lines and "END_PLAN_READY" in lines[lines.index("PLAN_READY"):]:
         opened = lines.index("PLAN_READY")
         closed = opened + lines[opened:].index("END_PLAN_READY")
-        handoff = [line.split()[0] for line in lines[:opened] + lines[closed + 1:]
-                   if HANDOFF_LINE.match(line)]
+        handoff = [token for line in lines[:opened] + lines[closed + 1:] if (token := handoff_token(line))]
         if handoff:
             # A marker beside a plan (PLAN_ESCALATION: the user's question; a request, a review) is one
             # the relay would drop: the turn is the coordinator's, whatever plan it carries.
@@ -913,7 +915,7 @@ def classify(message: str) -> Turn:
     if REQUEST_OPEN in lines:
         request_text = "\n".join(line or "" for line in marked) if None in marked else ""
         found.append(Turn("request", request_text=request_text))
-    claimed = [line for line in lines if line.startswith("EXECUTION_RESULT")]
+    claimed = [line for line in lines if handoff_token(line) == "EXECUTION_RESULT"]
     results = tuple(m.group(1) for m in (RESULT.fullmatch(line) for line in claimed) if m)
     if len(results) != len(claimed):
         # One result read and another dropped would conclude part of a turn and resume the worker.
@@ -926,10 +928,10 @@ def classify(message: str) -> Turn:
     ask = ASK.fullmatch(positioned[-1] or "")
     if ask:
         found.append(Turn("review" if ask.group(1) == "REVIEW" else "confirm", pr=ask.group(2), sha=ask.group(3)))
-    if (positioned[0] or "").startswith("HANDBACK"):
+    if handoff_token(positioned[0] or "") == "HANDBACK":
         pull = PULL.search("\n".join(lines))
         found.append(Turn("handback", pr=pull.group(1) if pull else ""))
-    elif any(line.startswith("HANDBACK") for line in lines):
+    elif any(handoff_token(line) == "HANDBACK" for line in lines):
         # A later HANDBACK beside another marker (including an earlier REVIEW/CONFIRM_REQUEST)
         # must never let the other marker execute alone (#1308).
         earlier = list(dict.fromkeys([
@@ -944,7 +946,7 @@ def classify(message: str) -> Turn:
     if found:
         return Turn("other", "a final message with more than one marker: " + ", ".join(t.kind for t in found))
     return Turn("other", f"no marker this driver answers; the last line starts {original[-1].split()[0][:40]!r}",
-                markerless=not any(HANDOFF_LINE.match(line) for line in lines))
+                markerless=not any(handoff_token(line) for line in lines))
 
 
 def rows_of(doc: dict[str, Any]) -> list[tuple[str, dict[str, str]]]:

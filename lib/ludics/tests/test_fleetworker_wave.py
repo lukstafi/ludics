@@ -5467,11 +5467,12 @@ class Markers(unittest.TestCase):
 
     @unittest.skipIf(shutil.which("bash") is None or shutil.which("jq") is None, "no bash or no jq: the jq reader is not run")
     def test_the_gemini_guard_and_classify_read_one_handoff_grammar(self) -> None:
-        # #1760: farside.LOG_LAST_RESULT's gemini guard keeps a turn's whole response exactly when
-        # classify's reading of the earlier steps finds a live handoff line there, or leaves a fence
-        # open that would swallow the final step. One corpus of earlier steps goes to both readers:
-        # each token bare, as a word and as an identifier's head; every character str.isspace accepts
-        # (but LF) and a few that it does not, before a token; the fence and `>` forms (#1381).
+        # #1760: farside.LOG_LAST_RESULT's gemini guard and classify read one handoff grammar. One
+        # corpus of earlier steps goes to both: each token bare, as a word and as an identifier's
+        # head; every character str.isspace accepts (but LF) and a few that it does not, before a
+        # token; the fence and `>` forms (#1381). classify's own decisions are the oracle: the guard
+        # keeps the whole response exactly when classify would not relay the plan after those steps,
+        # and steps it trims change no other marker classify reads.
         tokens = handoff.HANDOFF_TOKENS
         spaces = [chr(c) for c in range(0x110000) if chr(c).isspace() and chr(c) != "\n"]
         earlier = [
@@ -5492,28 +5493,34 @@ class Markers(unittest.TestCase):
             earlier += [f"{opening}\n{fenced}\n{closing}\n", f"Progress.\n{opening}\n{fenced}\n",
                         f"{opening}\nx\n{closing}\n", f"{opening}\nx\n{closing}\n{fenced}\n"]
 
-        def classify_reads_a_handoff(prefix: str) -> bool:
-            # classify's own reader on the earlier steps: a probe line after them reads None exactly
-            # when a fence is still open there.
-            marked = list(wavedrive.marker_lines(prefix + "probe"))
-            return marked[-1] is None or any(line is not None and handoff.HANDOFF_LINE.match(line.strip()) for line in marked[:-1])
-
-        plan, back = "PLAN_READY\n## Approach\nA.\nEND_PLAN_READY\n", "HANDBACK t89\nMerged /pull/17.\n"
-        cases = [(prefix, plan if i % 2 else back) for i, prefix in enumerate(earlier)]
-        reads = last_results_jq([agy_stream(prefix + final, steps=(agy_step(1, "DONE", prefix), agy_step(2, "DONE", final)))
-                                 for prefix, final in cases])
+        # The guard's choice reads the earlier steps alone, so one read per prefix serves every final.
+        plan = "PLAN_READY\n## Approach\nA.\nEND_PLAN_READY\n"
+        others = (f'EXECUTION_RESULT {{"request_id":"r","run":"/r","exit":0,"observed_sha":"{A}"}}\n', f"Done.\nREVIEW_REQUEST 7 {A}\n")
+        reads = last_results_jq([agy_stream(prefix + plan, steps=(agy_step(1, "DONE", prefix), agy_step(2, "DONE", plan)))
+                                 for prefix in earlier])
         kept = {True: 0, False: 0}
-        for (prefix, final), read in zip(cases, reads, strict=True):
+        for prefix, read in zip(earlier, reads, strict=True):
             with self.subTest(prefix=prefix):
-                self.assertIn(read, (prefix + final, final))
-                self.assertEqual(read == prefix + final, classify_reads_a_handoff(prefix))
-                kept[read == prefix + final] += 1
+                self.assertIn(read, (prefix + plan, plan))
+                whole = read == prefix + plan
+                kept[whole] += 1
+                relayed = wavedrive.classify(prefix + plan).kind == "plan"
+                if "PLAN_READY" in [line.strip() for line in wavedrive.marker_lines(prefix) if line is not None]:
+                    # The one exception, harmless: an earlier line that is exactly PLAN_READY opens
+                    # the envelope there, so classify reads one plan around both steps, and the guard,
+                    # which reads that line as a handoff, keeps the whole response classify read.
+                    self.assertEqual((whole, relayed), (True, True))
+                else:
+                    self.assertEqual(whole, not relayed)
+                if not whole:
+                    for final in others:
+                        self.assertEqual(wavedrive.classify(prefix + final), wavedrive.classify(final), final)
         # The corpus tries both outcomes, often: an oracle that one side satisfies by accident is no oracle.
         self.assertGreater(min(kept.values()), 100, kept)
 
-    def test_a_handoff_token_is_a_whole_word_beside_a_plan_too(self) -> None:
+    def test_a_token_is_a_whole_word_in_every_classify_read(self) -> None:
         # #1760: classify reads the handoff grammar the gemini guard reads, so an identifier that
-        # starts with a token is progress text beside a plan, as it is to the guard (#1735), while a
+        # starts with a token is progress text, beside a plan as it is to the guard (#1735), while a
         # token as a word is the coordinator's.
         plan = "PLAN_READY\n## Approach\nA.\nEND_PLAN_READY\n"
         self.assertEqual(wavedrive.classify("PENDING_TTL is unchanged.\n" + plan).kind, "plan")
@@ -5522,6 +5529,13 @@ class Markers(unittest.TestCase):
             with self.subTest(word=word):
                 self.assertEqual(wavedrive.classify(word + "\n" + plan).kind, "other")
         self.assertTrue(wavedrive.classify("PENDING_TTL is unchanged.").markerless)
+        # Every marker classify reads from a line is read the same way (the local review's P2).
+        result = f'EXECUTION_RESULT {{"request_id":"r","run":"/r","exit":0,"observed_sha":"{A}"}}'
+        self.assertEqual(wavedrive.classify(f"EXECUTION_RESULT_TTL is 5.\n{result}").kind, "result")
+        self.assertEqual(wavedrive.classify(f"HANDBACKS come later.\nREVIEW_REQUEST 7 {A}").kind, "review")
+        self.assertEqual(wavedrive.classify("HANDBACKS come later.\nMerged.").kind, "other")
+        self.assertEqual(wavedrive.classify("HANDBACK: t1\nMerged /pull/17.").kind, "handback")
+        self.assertEqual(wavedrive.classify(f"EXECUTION_RESULT{{}}\n{result}").kind, "other", "a cut result is still never dropped")
 
     @unittest.skipIf(shutil.which("bash") is None or shutil.which("jq") is None, "no bash or no jq")
     def test_gemini_step_selection_keeps_a_coordinator_handoff_beside_a_plan(self) -> None:

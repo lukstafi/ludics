@@ -10,7 +10,8 @@ so by every verb) imports it.
                   the request block's closing line
   HANDOFF_LINE    a handoff line, matched at the start of a line ``str.strip`` has stripped: a
                   token as a whole word, no ASCII letter, digit or underscore after it, so
-                  ``PENDING_TTL`` in progress text is no handoff (#1735)
+                  ``PENDING_TTL`` in progress text is no handoff (#1735); ``handoff_token`` names
+                  the token, and classify reads every marker it takes from a line through it
   LEADING_SPACE   what ``str.strip`` removes before a token, LF excepted (the line break): every
                   character ``str.isspace`` accepts in the Basic Multilingual Plane, where every
                   one of them lies today; ``test_fleetworker_wave.py``'s differential corpus tries
@@ -47,6 +48,15 @@ if not all(re.fullmatch(r"[A-Z][A-Z_]*", token) for token in HANDOFF_TOKENS):
 _WORD = "(?:" + "|".join(HANDOFF_TOKENS) + ")(?![A-Za-z0-9_])"
 HANDOFF_LINE = re.compile(_WORD)
 LEADING_SPACE = "".join(c for c in map(chr, range(0x10000)) if c.isspace() and c != "\n")
+
+
+def handoff_token(line: str) -> str | None:
+    """The token a stripped line hands off with (HANDOFF_LINE), or None: every token classify reads
+    from a line, its markers included, is read through this, so none is a mere identifier's head."""
+    match = HANDOFF_LINE.match(line)
+    return match[0] if match else None
+
+
 MARKER_FENCE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)")
 MARKER_QUOTE = re.compile(r" {0,3}>")
 FENCE_TAIL = " \t\r"
