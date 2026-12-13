@@ -25,9 +25,9 @@ TEXT = "## Summary\n\n`ticks`, $dollars — and UTF-8.\n"
 
 
 def stored(body: str | None, url: str = "https://github.com/o/r/pull/7", head: str = "") -> Answer:
-    """The PATCH's answer as gh prints it under ``--jq '{html_url, body}'``: one compact JSON
-    object, the body GitHub STORED in it (ludics#1722), after ``head`` (``--include``'s block)."""
-    return Answer(0, head + json.dumps({"body": body, "html_url": url}, ensure_ascii=False) + "\n")
+    """The PATCH's answer as gh prints it: the pull request as stored, its body the one GitHub
+    STORED (ludics#1722), after ``head`` (``--include``'s block)."""
+    return Answer(0, head + json.dumps({"number": 7, "body": body, "html_url": url}, ensure_ascii=False) + "\n")
 
 
 class Body(unittest.TestCase):
@@ -63,7 +63,7 @@ class Body(unittest.TestCase):
                 self.assertEqual(
                     gh.calls(),
                     [["api", "-X", "PATCH", "repos/o/r/pulls/7", "-F", f"body=@{self.file}",
-                      "--jq", "{html_url, body}", "--include"]],
+                      "--include"]],
                 )
 
     def test_the_exits_stay_apart(self) -> None:
@@ -121,11 +121,16 @@ class Body(unittest.TestCase):
         blank = os.path.join(self.dir, "blank.md")
         with open(blank, "w", encoding="utf-8") as f:
             f.write(" \n\t\n")
+        # Bytes gh would send as U+FFFD: the stored body could never be confirmed as the file's.
+        latin1 = os.path.join(self.dir, "latin1.md")
+        with open(latin1, "wb") as f:
+            f.write("na\u00efve\n".encode("latin-1"))
         cases = (
             ((), "", "got 0 argument(s)"),
             (("o/r#7", "-"), "", "stdin"),
             (("o/r#7", os.path.join(self.dir, "missing")), "", "is not a readable file"),
             (("o/r#7", blank), "", "is empty"),
+            (("o/r#7", latin1), "", "is not UTF-8 text"),
             (("o/r#7", self.file, "extra"), "", "got 3 argument(s)"),
             (("7", self.file), "", "Pass it as owner/name#7"),
             (("o/r#x", self.file), "o/r", "PR must be a number or owner/name#number"),
@@ -195,10 +200,12 @@ class Body(unittest.TestCase):
                                      (0, "https://github.com/o/r/pull/7\n", ""))
 
     def test_an_answer_without_the_stored_body_confirms_nothing(self) -> None:
-        # The PATCH's old shape (the bare url), an object without a url, and no JSON at all: the
-        # edit may well have landed, but nothing says what was stored, so it is not done.
+        # The PATCH's old shape (the bare url), an object without a url or without a body field
+        # (which is not an empty body), and no JSON at all: the edit may well have landed, but
+        # nothing says what was stored, so it is not done.
         for entry in self.entries():
             for answer in ("https://github.com/o/r/pull/7\n", json.dumps({"body": TEXT}) + "\n",
+                           json.dumps({"html_url": "u"}) + "\n",
                            json.dumps({"html_url": "u", "body": 42}) + "\n", "[]\n"):
                 with self.subTest(entry=entry[0], answer=answer), FakeTool("gh") as gh:
                     gh.script(Answer(0, answer))

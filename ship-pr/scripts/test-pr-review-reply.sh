@@ -201,7 +201,7 @@ gh() {
       return 1
     fi
     # GitHub answers with the pull request as stored, the body that was sent unless STORED_BODY
-    # says otherwise; `body` asks for both fields (`--jq '{html_url, body}'`) and reads that back.
+    # says otherwise, and `body` reads that back (ludics#1722).
     case "$STORED_BODY" in
     "") gh_fixture_answer "$(jq -cn --rawfile b "$BODIES/pr-body" '{html_url:"https://github.com/example/repo/pull/7", body:$b}')" ;;
     -) gh_fixture_answer '{"html_url":"https://github.com/example/repo/pull/7","body":null}' ;;

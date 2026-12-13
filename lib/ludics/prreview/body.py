@@ -23,13 +23,15 @@ gh still prints (``core.gh_unreadable_answer``): a gateway's 502/503 changed not
 
 The read-back (ludics#1722): a PATCH that "succeeded" is not taken on trust. Twenty-odd wave
 workers lost a body edit to ``gh pr edit`` without noticing, and the checkpoint then asked for a
-change they believed made. So the PATCH asks for the stored body with the URL
-(``--jq '{html_url, body}'``), and ``body`` compares it with the file before it says done. The
-PATCH's own answer is the read: it is the pull request as GitHub stored it after the edit, in the
+change they believed made. So ``body`` reads the PATCH's answer whole (no ``--jq``: a
+projection would turn an answer without a ``body`` field into a null, an empty description) and
+compares its ``body`` with the file before it says done. The PATCH's own answer is the read: it is the pull request as GitHub stored it after the edit, in the
 same round trip, where a separate GET could be served by a replica that has not seen the write yet
 and report a difference that is not there. The comparison forgives exactly two things, which a
 store may change without changing the text: CRLF against LF line endings, and trailing newlines.
-Anything else -- a byte dropped, a line cut, a different body altogether -- is a mismatch.
+Anything else -- a byte dropped, a line cut, a different body altogether -- is a mismatch. The
+file is read once, before the PATCH, and must be UTF-8: gh would send other bytes as U+FFFD, and a
+body GitHub stores altered is no body this command can confirm.
 
 Stdout: the PR's URL, and nothing else, printed only once the stored body is the file's. Exit: 0
 done; 1 the API rejected it (a 4xx), or GitHub stored a body that is not the file's (the message
@@ -76,14 +78,8 @@ def _why(session: GhSession) -> str:
     return err_line
 
 
-def _has_content(path: str) -> bool:
-    """``grep -q '[^[:space:]]' <file>``: a byte that is not whitespace. Unreadable reads as
-    empty, as grep's failure did."""
-    try:
-        with open(path, "rb") as handle:
-            data = handle.read()
-    except OSError:
-        return False
+def _has_content(data: bytes) -> bool:
+    """``grep -q '[^[:space:]]' <file>``: a byte that is not whitespace."""
     return any(byte not in _SPACE_BYTES for byte in data)
 
 
@@ -130,16 +126,10 @@ def _difference(sent: str, stored: str) -> str | None:
     )
 
 
-def _read_file(path: str) -> str:
-    """The file as gh sends it: its bytes as a JSON string, which spells bytes that are not UTF-8
-    as U+FFFD (Go's json.Marshal does)."""
-    with open(path, "rb") as handle:
-        return handle.read().decode("utf-8", errors="replace")
-
-
 def _stored(answer: str) -> tuple[str, str] | None:
-    """The PATCH's answer, ``{html_url, body}``, as (url, body); None when it is not that. A
-    null body is an empty one, as GitHub serves a PR with no description."""
+    """The PATCH's answer, the pull request as stored, as (url, body); None when it is not an
+    object with a url and a ``body`` field. A null body is an empty one, as GitHub serves a PR with
+    no description; an absent one says nothing, and is None."""
     try:
         doc: object = json.loads(answer)
     except ValueError:
@@ -147,7 +137,9 @@ def _stored(answer: str) -> tuple[str, str] | None:
     if not isinstance(doc, dict):
         return None
     fields = cast(dict[str, object], doc)
-    url, body = fields.get("html_url"), fields.get("body")
+    if "body" not in fields:
+        return None
+    url, body = fields.get("html_url"), fields["body"]
     if body is None:
         body = ""
     if not (isinstance(url, str) and url and isinstance(body, str)):
@@ -169,13 +161,22 @@ def run(session: GhSession, args: list[str]) -> int:
         )
     if not (os.path.isfile(path) and os.access(path, os.R_OK)):
         die(f"body: '{path}' is not a readable file")
-    if not _has_content(path):
+    try:
+        with open(path, "rb") as handle:
+            data = handle.read()
+    except OSError:
+        die(f"body: '{path}' is not a readable file")
+    if not _has_content(data):
         die(f"body: '{path}' is empty; a PR body is not cleared through this command")
+    try:
+        sent = data.decode("utf-8")
+    except UnicodeDecodeError:
+        die(f"body: '{path}' is not UTF-8 text, which gh would send altered; nothing was sent")
     target = pr_arg(pr, session.config.repo, session)
     repo, num = target.repo, target.num
     result = session.retry(
         "read",
-        ["api", "-X", "PATCH", f"repos/{repo}/pulls/{num}", "-F", f"body=@{path}", "--jq", "{html_url, body}"],
+        ["api", "-X", "PATCH", f"repos/{repo}/pulls/{num}", "-F", f"body=@{path}"],
         include=True,
     )
     match result:
@@ -189,11 +190,6 @@ def run(session: GhSession, args: list[str]) -> int:
                     "the same command is safe.",
                 )
             url, kept = stored
-            try:
-                sent = _read_file(path)
-            except OSError as e:
-                fail(3, f"body of PR {repo}#{num} was set, but {shlex.quote(path)} could not be read again to"
-                        f" compare: {e}. Read the stored body with `gh api repos/{repo}/pulls/{num} --jq .body`.")
             difference = _difference(sent, kept)
             if difference is not None:
                 fail(
