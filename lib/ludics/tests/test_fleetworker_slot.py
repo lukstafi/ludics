@@ -18,7 +18,7 @@ from typing import Any
 from unittest import mock
 
 from ludics import cli
-from ludics.fleetworker import holders, leg, slot
+from ludics.fleetworker import holders, leg, slot, slotrecord
 from ludics.fleetworker.config import load_config
 from ludics.fleetworker.slot import (
     Covered,
@@ -706,6 +706,16 @@ class Waiting(unittest.TestCase):
         self.assertTrue(stream.line_buffering)
 
 
+def plant_waiter(test: unittest.TestCase, directory: str, pid: int, order: list[Any], queued: float,
+                 polled: float | None = None, phase: str = "slot") -> None:
+    """Another batch's waiting record (THE QUEUE), flocked here as its own process would hold it."""
+    descriptor = os.open(os.path.join(directory, f"waiting.{pid}"), os.O_CREAT | os.O_RDWR, 0o644)
+    test.addCleanup(os.close, descriptor)
+    fcntl.flock(descriptor, fcntl.LOCK_EX)
+    os.write(descriptor, json.dumps({"pid": pid, "phase": phase, "argv": ["other"], "queued": queued,
+                                     "order": order, "polled": time.monotonic() if polled is None else polled}).encode())
+
+
 class Queue(unittest.TestCase):
     """THE QUEUE and THE REFUSAL'S HOLDERS (ludics#1620), on real flocks."""
 
@@ -714,13 +724,7 @@ class Queue(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.dir)
 
     def waiter(self, pid: int, order: list[Any], queued: float, polled: float | None = None, phase: str = "slot") -> None:
-        """Another batch's waiting record, flocked here as its own process would hold it."""
-        path = os.path.join(self.dir, f"waiting.{pid}")
-        descriptor = os.open(path, os.O_CREAT | os.O_RDWR, 0o644)
-        self.addCleanup(os.close, descriptor)
-        fcntl.flock(descriptor, fcntl.LOCK_EX)
-        os.write(descriptor, json.dumps({"pid": pid, "phase": phase, "argv": ["other"], "queued": queued,
-                                         "order": order, "polled": time.monotonic() if polled is None else polled}).encode())
+        plant_waiter(self, self.dir, pid, order, queued, polled, phase)
 
     def hold(self, index: int, command: list[str], deadline: int | None) -> None:
         descriptor = os.open(os.path.join(self.dir, f"slot.{index}"), os.O_CREAT | os.O_RDWR, 0o644)
@@ -1705,12 +1709,7 @@ class ShortLane(unittest.TestCase):
             record_holder(descriptor, ["leg", str(index)], 86400)
 
     def waiter(self, pid: int, order: list[int], queued: float) -> None:
-        """Another batch's live waiting record (THE QUEUE), flocked as its own process holds it."""
-        descriptor = os.open(os.path.join(self.dir, f"waiting.{pid}"), os.O_CREAT | os.O_RDWR, 0o644)
-        self.addCleanup(os.close, descriptor)
-        fcntl.flock(descriptor, fcntl.LOCK_EX)
-        os.write(descriptor, json.dumps({"pid": pid, "phase": "slot", "argv": ["other"], "queued": queued,
-                                         "order": order, "polled": time.monotonic()}).encode())
+        plant_waiter(self, self.dir, pid, order, queued)
 
     def take(self, cap: int, short: bool, cpu: bool = True, tokens: int = 0,
              reservation: slot.Reservation | None = None, keep: bool = False) -> tuple[int, str, str]:
@@ -1795,10 +1794,34 @@ class ShortLane(unittest.TestCase):
         self.assertIn("1 waiting batch(es) ahead of this one in the slot queue", out)
         self.assertNotIn("would have run", out)
 
+    def test_a_waiting_ordinary_batch_publishes_an_order_without_the_lane(self) -> None:
+        # A real wait's own record (WaitingRecord.queue), read while take_slot waits in a thread.
+        self.hold(1, 3)
+        published: list[Any] = []
+
+        def waiting() -> None:
+            with mock.patch.object(slot, "run_command", mock.Mock(side_effect=cli.Exit(0))), \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()), \
+                    contextlib.suppress(cli.Exit):
+                slot.take_slot("testbox", self.dir, 3, 0, True, 4, None, ["make"], None, lane=2, short=False)
+
+        thread = threading.Thread(target=waiting)
+        thread.start()
+        self.addCleanup(thread.join)
+        record = os.path.join(self.dir, f"waiting.{os.getpid()}")
+        for _ in range(60):
+            data = slotrecord.read_object(record) if os.path.exists(record) else None
+            if data is not None and "order" in data:
+                published.append(data["order"])
+                break
+            time.sleep(0.05)
+        thread.join()
+        self.assertEqual(published, [[1, 3]], "the lane is never in an ordinary waiter's order")
+
     def test_an_ordinary_waiter_ahead_never_holds_back_the_lane(self) -> None:
-        # Its published order names no lane (slot_order), so THE QUEUE allots it slot 1, not slot 2.
+        # Its published order names no lane (as above), so THE QUEUE allots it slot 1, not slot 2.
         self.hold(3)
-        self.waiter(999999, slot.slot_order(3, 0, True, None, 2, False), time.monotonic() - 60)
+        self.waiter(999999, [1, 3], time.monotonic() - 60)
         rc, _, err = self.take(3, short=True, keep=True)
         self.assertEqual(rc, 0)
         self.assertIn("slot 2 of 3, the short-batch lane, held for", err)
@@ -1862,17 +1885,34 @@ class ShortLane(unittest.TestCase):
         rc, _, err = self.take(3, short=True, cpu=False, tokens=2)
         self.assertIn("slot 2 of 3, GPU token 2 of 2, the short-batch lane, held for", err)
 
-    def test_the_holder_and_waiting_records_carry_the_class(self) -> None:
-        recorded: list[dict[str, Any]] = []
+    def test_the_holder_record_carries_the_class_at_the_take_and_at_its_command_start(self) -> None:
+        # Each acquisition in a directory of its own (a take's lock outlives the stub); the record read
+        # when run_command is called (the take's write) and after on_start (counting's rewrite).
+        for short, busy, index, want in ((True, (), 2, (True, True)), (True, (2,), 1, (True, False)),
+                                         (False, (), 1, (False, False))):
+            with self.subTest(short=short, busy=busy):
+                directory = tempfile.mkdtemp(dir=self.dir)
+                for held in busy:
+                    descriptor = os.open(os.path.join(directory, f"slot.{held}"), os.O_CREAT | os.O_RDWR, 0o644)
+                    self.addCleanup(os.close, descriptor)
+                    fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                path = os.path.join(directory, f"slot.{index}")
+                at_take: list[Holder | None] = []
 
-        def record(descriptor: int, *args: Any, **kwargs: Any) -> float:
-            recorded.append(kwargs)
-            return 0.0
+                def starting(*args: object, **kwargs: object) -> None:
+                    at_take.append(read_holder(path))
+                    started(*args, **kwargs)
 
-        with mock.patch.object(slot, "record_holder", record):
-            self.take(3, short=True, keep=True)
-            self.take(3, short=True)
-        self.assertEqual([(r["short"], r["lane"]) for r in recorded], [(True, True), (True, False)])
+                with mock.patch.object(slot, "run_command", side_effect=starting), \
+                        contextlib.redirect_stderr(io.StringIO()), self.assertRaises(Started):
+                    slot.take_slot("testbox", directory, 3, 0, True, 0, None, ["suite"], 1200, lane=2, short=short)
+                first, rewritten = at_take[0], read_holder(path)
+                self.assertEqual((getattr(first, "short", "?"), getattr(first, "lane", "?")), want, "written at the take")
+                self.assertEqual((getattr(rewritten, "short", "?"), getattr(rewritten, "lane", "?")), want,
+                                 "kept by the command-start rewrite")
+                self.assertIsNotNone(getattr(rewritten, "expires", None), "the rewrite ran")
+
+    def test_the_waiting_record_carries_the_declaration(self) -> None:
         waiting = slot.WaitingRecord(self.dir, ["make"], "window", "cpu", True)
         self.addCleanup(waiting.done)
         listed = [line for line in holders.waiters("testbox", self.dir) if line["pid"] == os.getpid()]
