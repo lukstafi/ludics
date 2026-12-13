@@ -977,7 +977,7 @@ test_body_reads_the_stored_body_back() {
   run_cmd cmd_body "$BODY_FILE"
   assert_eq "$RC" 1 "a stored body short of the file's is the fact not holding ($ERR)"
   assert_contains "$ERR" "is NOT the file's" "and is said so"
-  assert_contains "$ERR" "GitHub stored 3 line(s) of the file's 5, without '\\n\\nCloses #7'" \
+  assert_contains "$ERR" "differs from $BODY_FILE in length: GitHub stored 3 line(s) of the file's 5, without '\\nCloses #7'" \
     "naming what is missing"
   assert_eq "$OUT" "" "with no url on stdout"
   assert_eq "$(wc -l <"$BODIES/pr-methods" | tr -d ' ')" 1 "and no second PATCH"

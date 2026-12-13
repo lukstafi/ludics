@@ -121,11 +121,11 @@ def _difference(sent: str, stored: str) -> str | None:
             )
     if len(ours) > len(theirs):
         return (
-            f"GitHub stored {len(theirs)} line(s) of the file's {len(ours)}, without"
+            f"in length: GitHub stored {len(theirs)} line(s) of the file's {len(ours)}, without"
             f" {_clip(chr(10).join(ours[len(theirs):]), 0)}"
         )
     return (
-        f"GitHub stored {len(theirs)} line(s), the file has {len(ours)}: the stored body runs on"
+        f"in length: GitHub stored {len(theirs)} line(s), the file has {len(ours)}: the stored body runs on"
         f" with {_clip(chr(10).join(theirs[len(ours):]), 0)}"
     )
 
