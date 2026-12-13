@@ -365,9 +365,17 @@ interval or marks it told: once it lapses, the next poll tells. Attribution is t
 alone -- no open file, lock table or inode is matched against the worker (#1713's three rounds).
 Nothing else is a hold of the worker's: another checkout's, an unconfirmed or unknown record, a
 record with no ``own_checkout`` (a fleet-worker older than #1745, a batch with no flag), slots that
-did not read (said in the line). The slots' read prints the worker's status again: a worker
-whose state or MARK moved since the poll's own read (its batch ended, say) is not told on the
-earlier read; the next poll judges it.
+did not read (said in the line).
+
+THE DECIDING READ: the slots are read as ``status --slots --tree``, which prints, after the
+listing, the worker's tree and status again, and that newer reading decides. A worker it shows
+returned or gone drops its clock; a MARK that moved since the poll's read starts the clock again
+from it (a scratch file made between the two reads, removed by the next poll, is two moves, never
+a told stall); a reading that does not show it running tells nothing this poll; and its quiet, the
+smaller of the two (a stream write that left the event count as it was), must still reach the
+bound. A busy child is judged in that later tree: one that ended in between, with the slot that
+held it, is not credited outside any slot. A later tree that did not read falls back to the
+poll's, toward the line.
 
 THE CPU-BOUND CHILD (ludics#1745). Every read is ``status --tree``: the worker's tree, its CLI
 processes (``live_pat``) and their strict descendants, with each one's cumulative CPU time
@@ -1341,7 +1349,7 @@ class Driver:
             return
         # THE CPU-BOUND CHILD (the header): a child busy all along brings the bound in.
         cpu = self.wave.cli_cpu_stall
-        busy = busy_for(self.busy.get(key), self.tree, cpu, at) if quiet >= cpu and at - since >= cpu else []
+        busy = busy_for(self.busy.get(key), self.tree, cpu) if quiet >= cpu and at - since >= cpu else []
         due = quiet >= bound and at - since >= bound
         if not busy and not due:
             return
@@ -1349,15 +1357,34 @@ class Driver:
         if waits(owned):
             step(True)
             return
-        holds, again = self.slots(worker)
-        if again is not None and (again[0] != WORKING or again[2] is None or again[3] is None
-                                  or stall_mark(again[1], again[2], again[3].string) != mark):
-            return  # it moved or returned since this poll's read (the slots' own status line): the next poll judges
-        outside = [b for b in busy if self.tree is not None and (holds is None or not in_slot(b.proc, self.tree, holds))]
+        holds, again, later = self.slots(worker)
+        if again is not None:
+            # THE DECIDING READ (the header): the status printed after the slots is the newer reading.
+            state2, session2, turn2, read2 = again
+            if RETURNED.fullmatch(state2) or state2 in GONE:
+                self.stalls.pop(key, None)  # it returned or went meanwhile: no stall, as tick drops it
+                self.busy.pop(key, None)
+                return
+            mark2 = stall_mark(session2, turn2, read2.string) if turn2 is not None and read2 is not None else None
+            if mark2 is not None and mark2 != mark:
+                self.stalls[key] = clock_step(entry, mark2, False, now())  # its movement starts the clock again
+                return
+            stream2 = STREAM.search(read2.string) if read2 is not None else None
+            if state2 != WORKING or stream2 is None:
+                return  # a reading that does not show it still running: the next poll judges
+            quiet = min(quiet, int(stream2.group(2)))  # a stream write that left the count as it was
+        # A busy child is judged in the tree read AFTER the slots (``later``): one that ended, or whose
+        # slot was released with it, in between is not credited outside any slot.
+        judged = later if later is not None else self.tree
+        alive = {p.key: p for p in judged.procs} if judged is not None else {}
+        outside = [b for b in busy if quiet >= cpu and judged is not None and b.proc.key in alive
+                   and (holds is None or not in_slot(alive[b.proc.key], judged, holds))]
+        if due and quiet < bound and not outside:
+            return  # the newer reading's quiet is under the bound
         if outside:
-            child = max(outside, key=lambda b: at - b.since)
+            child = max(outside, key=lambda b: b.through - b.since)
             said = (f"pid {child.proc.pid} ({shlex.quote(child.proc.args[:120])}) has used {child.share:.0%} of a CPU"
-                    f" for {int(at - child.since) // 60}m outside any slot ("
+                    f" for {int(child.through - child.since) // 60}m outside any slot ("
                     + ("no confirmed slot holder is its ancestor" if holds is not None
                        else "the box's slots did not read, so none was ruled out") + ")")
         elif not due:
@@ -1385,15 +1412,16 @@ class Driver:
         entry["woke"] = True
         save_quiet(self.stall_path, self.stalls)
 
-    def slots(self, worker: Worker) -> tuple[list[Hold] | None, tuple[str, str, int | None, re.Match[str] | None] | None]:
-        """A STALL's read of the worker's box's slots (``status --slots``): the confirmed holds, or None
-        unread (the box did not answer, or its listing did not run), and the status that read printed
-        after them (None when the box did not answer), so a worker that moved or returned meanwhile
-        is not told on the earlier read."""
-        done = self.call("status", worker.box, worker.name, "--slots")
+    def slots(self, worker: Worker) -> tuple[list[Hold] | None, tuple[str, str, int | None, re.Match[str] | None] | None,
+                                              Tree | None]:
+        """A STALL's deciding read (``status --slots --tree``): the box's confirmed holds (None unread:
+        the box did not answer, or its listing did not run), then the status and the tree read AFTER
+        them (each None when it did not read), so a worker that moved, returned or lost its busy
+        child meanwhile is not told on the earlier read."""
+        done = self.call("status", worker.box, worker.name, "--slots", "--tree")
         if done.rc == 4:
-            return None, None
-        return parse_slots(done.out), status_of(worker, done.out)
+            return None, None, None
+        return parse_slots(done.out), status_of(worker, done.out), parse_tree(done.out)
 
     @staticmethod
     def worker_checkout(worker: Worker) -> str:

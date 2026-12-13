@@ -155,7 +155,7 @@ with the wait to run in the foreground.
 - **`wave drive` runs that test each poll** (wavedrive.py, *A STALL*): one `DRIVE ATTENTION` line
   per stall, past `cli_stall_seconds` (the wave file; default 60 min, at least 15), held off while
   a window suspends its record, its request has time left, or its `--own-checkout` slot batch is
-  within its `--deadline` (else its first hour); a CPU-bound child outside any slot is told at
+  within its `--deadline` (else `cli_stall_seconds` from its take); a CPU-bound child outside any slot is told at
   `cli_cpu_stall_seconds` (default 15 min). The dirty count counts paths, not bytes. With no
   driver, compare two `status` reads.
 - **Nothing is stranded by a coordinator interruption; the wave just went unobserved.**

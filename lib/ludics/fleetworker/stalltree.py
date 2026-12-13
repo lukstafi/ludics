@@ -17,7 +17,8 @@ that did not go down over a positive interval of this driver's clock, is busy ov
 it gained at least ``BUSY_SHARE`` CPU-seconds per wall second; its streak starts at the earlier
 sample and lasts while every interval after it is busy. An interval shorter than ``BUSY_SPAN`` is not
 judged: the earlier sample stands until one that long has passed, so procps's whole CPU-seconds
-cannot read a CPU-bound process as idle on a short poll. Anything else -- a new process, an interval
+cannot read a CPU-bound process as idle on a short poll -- and a streak is credited only through its
+last JUDGED sample (``busy_for``), so the unjudged time since earns it nothing. Anything else -- a new process, an interval
 not busy, a CPU time that went down, a clock that ran back -- has no streak. An unread tree keeps the
 previous sample, so the next delta is an average across the gap. A process that lives within one
 poll is never measured: a run of short children earns no streak, which is this read's boundary.
@@ -84,9 +85,11 @@ class Tree:
 
 @dataclass(frozen=True)
 class Busy:
-    """A process busy through a streak: since when, and its CPU share over it."""
+    """A process busy through a streak: since when, through which judged sample, and its CPU share
+    over that span."""
     proc: Proc
     since: float
+    through: float
     share: float
 
 
@@ -146,16 +149,19 @@ def busy_step(prev: dict[str, Any] | None, tree: Tree | None, at: float) -> dict
     return {"at": at, "procs": procs}
 
 
-def busy_for(sample: dict[str, Any] | None, tree: Tree | None, bound: float, at: float) -> list[Busy]:
-    """The tree's processes whose streak in ``sample`` has lasted ``bound`` seconds by ``at``."""
+def busy_for(sample: dict[str, Any] | None, tree: Tree | None, bound: float) -> list[Busy]:
+    """The tree's processes whose streak in ``sample`` has lasted ``bound`` seconds through its last
+    JUDGED sample (``sample["at"]``): an interval kept unjudged (under ``BUSY_SPAN``) credits nothing,
+    so a process that went idle after the last judged sample is not carried to the bound by it."""
     if sample is None or tree is None:
         return []
+    through = float(sample["at"])
     out: list[Busy] = []
     for p in tree.procs:
         entry = sample["procs"].get(p.key)
-        if entry is None or entry["since"] is None or p.cpu is None or at - entry["since"] < bound:
+        if entry is None or entry["since"] is None or through - entry["since"] < bound:
             continue
-        out.append(Busy(p, entry["since"], (p.cpu - entry["from"]) / (at - entry["since"])))
+        out.append(Busy(p, entry["since"], through, (entry["cpu"] - entry["from"]) / (through - entry["since"])))
     return out
 
 

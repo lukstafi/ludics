@@ -69,9 +69,9 @@ class BusyStep(unittest.TestCase):
         assert sample is not None
         self.assertEqual(sample["procs"]["1 s"], {"cpu": 190.0, "since": 0.0, "from": 100.0})
         tree = stalltree.Tree((proc(1, 190.0),))
-        [busy] = stalltree.busy_for(sample, tree, 90, 90.0)
+        [busy] = stalltree.busy_for(sample, tree, 90)
         self.assertEqual((busy.proc.pid, busy.since, busy.share), (1, 0.0, 1.0))
-        self.assertEqual(stalltree.busy_for(sample, tree, 91, 90.0), [])
+        self.assertEqual(stalltree.busy_for(sample, tree, 91), [])
         # An interval under BUSY_SHARE ends it; the next busy one starts another.
         sample = stalltree.busy_step(sample, stalltree.Tree((proc(1, 200.0),)), 120.0)
         assert sample is not None
@@ -166,7 +166,7 @@ class StatusFlags(unittest.TestCase):
     def test_tree_and_slots_add_their_far_sides_before_the_status_line(self) -> None:
         cfg = load_config("/x/fleet-worker.sh", {"FLEET_LOCAL_BOX": "mac", "HOME": "/home/u"})
         cases = {(): "", ("--tree",): farside.STATUS_TREE, ("--slots",): farside.STATUS_SLOTS,
-                 ("--slots", "--tree"): farside.STATUS_TREE + farside.STATUS_SLOTS}
+                 ("--tree", "--slots"): farside.STATUS_SLOTS + farside.STATUS_TREE}
         for flags, extra in cases.items():
             with self.subTest(flags=flags), mock.patch.object(workers, "run_on", return_value=Done(0, "")) as run:
                 self.assertEqual(workers.cmd_status(cfg, ["far", "w1-42", *flags]), 0)

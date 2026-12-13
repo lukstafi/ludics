@@ -823,7 +823,9 @@ def cmd_attach(cfg: Config, args: list[str]) -> int:
         time.sleep(ATTACH_RETRY)
 
 
-STATUS_FLAGS = {"--tree": farside.STATUS_TREE, "--slots": farside.STATUS_SLOTS}  # ludics#1745
+# ludics#1745. Their far sides run in this order: the slots, then the tree, so a tree read with the
+# slots is the later reading (wave drive's deciding read judges a busy child in it).
+STATUS_FLAGS = {"--slots": farside.STATUS_SLOTS, "--tree": farside.STATUS_TREE}
 
 
 def cmd_status(cfg: Config, args: list[str]) -> int:

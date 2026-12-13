@@ -7006,6 +7006,7 @@ class DriveStall(DriveCase):
         self.slots_read = True  # False: `SLOT?` (the listing did not run)
         self.slot_reads = 0
         self.moved_on_slots = 0  # events the worker made between the poll's read and its slot read
+        self.between: Callable[[], None] | None = None  # anything else that happens between those reads
         self.rows = [row("t42", kind="gemini", worktree="/w/t42")]
 
     def execute(self, argv: list[str], timeout: float | None = None) -> tuple[int, str, str]:
@@ -7013,6 +7014,8 @@ class DriveStall(DriveCase):
         if args[:1] == ["status"] and "--slots" in args:
             self.slot_reads += 1
             self.events += self.moved_on_slots
+            if self.between is not None:
+                self.between()
             return self.rc.get("status --slots", 0), self.slots_text() + self.status_line(), ""
         return super().execute(argv, timeout)
 
@@ -7047,7 +7050,8 @@ class DriveStall(DriveCase):
             return "TREE? no CLI process of far/w1-42\n"
         lines = ["TREE roots=900"]
         for p in self.procs:
-            lines.append(f"PROC {p['pid']} {p['ppid']} {self.cputime(p['rate'] * self.clock)} {p.get('start', 'Sun Dec  3 16:06:24 2026')}"
+            cpu = p["rate"] * min(self.clock, p.get("until", self.clock))  # "until": it idles from then on
+            lines.append(f"PROC {p['pid']} {p['ppid']} {self.cputime(cpu)} {p.get('start', 'Sun Dec  3 16:06:24 2026')}"
                          f" {p.get('args', 'invargent -x')}")
         return "\n".join(lines) + "\n"
 
@@ -7410,7 +7414,6 @@ class DriveStall(DriveCase):
                 self.ps = ps
                 self.procs = [{"pid": 1001, "ppid": 900, "rate": 1.0}]
                 self.polls(30000.0, 30000.0 + 870)
-                self.poll(30000.0 + 899)
                 self.assertEqual(self.stalls(), [])
                 self.poll(30000.0 + 900)
                 [said] = self.stalls()
@@ -7418,6 +7421,47 @@ class DriveStall(DriveCase):
                               " (no confirmed slot holder is its ancestor)", said)
                 self.polls(30000.0 + 930, 30000.0 + 2730, 300.0)
                 self.assertEqual(len(self.stalls()), 1, "the hour adds no second line")
+
+    def test_a_child_that_idled_after_its_last_judged_sample_is_not_carried_to_the_bound(self) -> None:
+        # --once reads at 0, 885 and 900: the 15 s interval is not judged, and credits nothing.
+        self.procs = [{"pid": 1001, "ppid": 900, "rate": 0.8, "until": 30885.0}]
+        for at in (30000.0, 30885.0, 30900.0, 30915.0):
+            self.poll(at)
+        self.assertEqual(self.stalls(), [])
+
+    def test_a_child_that_ended_with_its_slot_before_the_deciding_read_is_not_told(self) -> None:
+        self.procs = [{"pid": 4242, "ppid": 900, "rate": 0.0}, {"pid": 4243, "ppid": 4242, "rate": 1.0}]
+        self.hold(taken=30000.0)
+        self.polls(30000.0, 30000.0 + 870)
+
+        def batch_ends() -> None:  # the command and its wrapper end; the MARK does not move
+            self.procs, self.holds = [], []
+
+        self.between = batch_ends
+        self.poll(30000.0 + 900)
+        self.assertEqual((self.stalls(), self.slot_reads), ([], 1))
+
+    def test_the_deciding_read_s_movement_restarts_the_clock(self) -> None:
+        def dirty_for_a_moment() -> None:
+            self.dirty = 3
+
+        def stream_rewritten() -> None:  # a write that leaves the event count as it was
+            self.last_event = self.clock
+
+        for what, between, after in (("a scratch file made between the reads", dirty_for_a_moment, lambda: setattr(self, "dirty", 2)),
+                                     ("a stream write with no new event", stream_rewritten, lambda: None)):
+            with self.subTest(what):
+                self.fresh()
+                self.dirty, self.last_event, self.between = 2, 0.0, None
+                self.poll(10000.0)
+                self.between = between
+                self.poll(12700.0)
+                self.between = None
+                after()
+                self.poll(12730.0)
+                self.assertEqual(self.stalls(), [], "neither read is told on the earlier quiet")
+                self.poll(12730.0 + 2700)
+                self.assertEqual(len(self.stalls()), 1)
 
     def test_an_idle_child_or_a_busy_one_in_a_slot_waits_for_the_hour(self) -> None:
         cases: dict[str, list[dict[str, Any]]] = {
