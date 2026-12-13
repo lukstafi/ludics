@@ -34,9 +34,10 @@ One line per held slot file, its fields:
   earlier taker's), ``command`` (the recorded command, shell-quoted), ``taken`` (UTC, ISO 8601,
   when the slot was taken), ``deadline`` (the recorded ``--deadline`` seconds, ``null`` for none)
   and ``left`` (whole seconds of that cap left, on the clock it is enforced on; ``null`` for no
-  ``--deadline``), and ``own_checkout`` (ludics#1745: the absolute checkout the batch's
-  ``execution slot --own-checkout`` named, as given, ``null`` for a batch that named none or a record
-  from before the field); each of those five is ``null`` otherwise. ``own_checkout`` is a STABLE
+  ``--deadline``), and ``own_checkout`` (ludics#1745: the checkout the batch's ``execution slot
+  --own-checkout`` named, resolved to its realpath on this box when the slot was taken -- the
+  spelling a launch records as a worker's worktree -- ``null`` for a batch that named none or a
+  record from before the field); each of those five is ``null`` otherwise. ``own_checkout`` is a STABLE
   name, read by ``wave drive``'s A STALL (wavedrive.py: a confirmed hold of the worker's own checkout
   explains its quiet) and by the interrupt guard of ludics#1756: renaming it breaks both. It is the
   taker's declaration, which THE CONFIRMATION ties to the held slot; it does not verify the batch

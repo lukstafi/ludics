@@ -357,14 +357,17 @@ rewriting one already-dirty file reads as still.
 THE OWN HOLD (ludics#1745). A worker due at the bound, with no registry wait, has its box's slots
 read (``status --slots``: ``execution slot --holders`` there, stalltree.py's THE SLOTS). A held slot
 whose record THE CONFIRMATION (holders.py) gives ``confirmed`` and whose ``own_checkout`` -- the
-``--own-checkout`` its taker wrote -- is the row's ``worktree`` (``same_checkout``) explains the quiet
+``--own-checkout`` its taker wrote, resolved as a launch resolves the row's ``worktree`` -- is that
+``worktree`` (``same_checkout``) explains the quiet
 while its ``--deadline`` has time left, or, with none, while it has held the slot less than
 ``cli_stall_seconds``. It is read again each poll while it explains, and it never restarts the
 interval or marks it told: once it lapses, the next poll tells. Attribution is that written record
 alone -- no open file, lock table or inode is matched against the worker (#1713's three rounds).
 Nothing else is a hold of the worker's: another checkout's, an unconfirmed or unknown record, a
 record with no ``own_checkout`` (a fleet-worker older than #1745, a batch with no flag), slots that
-did not read (said in the line).
+did not read (said in the line). The slots' read prints the worker's status again: a worker
+whose state or MARK moved since the poll's own read (its batch ended, say) is not told on the
+earlier read; the next poll judges it.
 
 THE CPU-BOUND CHILD (ludics#1745). Every read is ``status --tree``: the worker's tree, its CLI
 processes (``live_pat``) and their strict descendants, with each one's cumulative CPU time
@@ -1002,6 +1005,31 @@ def workers_of(doc: dict[str, Any]) -> list[Worker]:
     return out
 
 
+def status_of(worker: Worker, out: str) -> tuple[str, str, int | None, re.Match[str] | None]:
+    """``status``'s output read: the state, the session, the turn (None: a status line whose counter
+    this driver cannot read) and the line's match. The status line is the output's last line
+    (``--tree`` and ``--slots`` print theirs before it)."""
+    line = substitution(out).splitlines()[-1] if out.strip() else ""
+    read = STATUS.match(line)
+    state = read.group(1) if read else (line.split() or [""])[0]
+    if read is None:
+        # A line STATUS does not read names no turn; only a gone worker's own line (UNKNOWN: never
+        # launched here) is read at turn 0, of no session, for either kind.
+        return state, "", 0 if worker.count == "resumes" or state in GONE else None, None
+    counter = read.group(4) if worker.count == "results" else (read.group(3) or "0")
+    return state, read.group(2), int(counter) if counter is not None and counter.isdigit() else None, read
+
+
+def stall_mark(session: str, turn: int, line: str) -> dict[str, Any] | None:
+    """A STALL's MARK (the header) of a status line, or None for a line whose stream or worktree does
+    not read."""
+    stream, tree = STREAM.search(line), WORKTREE.search(line)
+    if stream is None or tree is None:
+        return None
+    return {"session": session, "count": turn, "events": int(stream.group(1)),
+            "head": tree.group(1), "dirty": int(tree.group(2)), "branch": tree.group(3)}
+
+
 def stall_key(worker: Worker) -> str:
     """A STALL's clock key: the task and its worker (the session is in the mark)."""
     return f"{worker.task} {worker.name}"
@@ -1159,15 +1187,7 @@ class Driver:
             return None
         if tree:
             self.tree = parse_tree(done.out)
-        line = substitution(done.out).splitlines()[-1] if done.out.strip() else ""
-        read = STATUS.match(line)
-        state = read.group(1) if read else (done.out.split() or [""])[0]
-        if read is None:
-            # A line STATUS does not read names no turn; only a gone worker's own line (UNKNOWN: never
-            # launched here) is read at turn 0, of no session, for either kind.
-            return state, "", 0 if worker.count == "resumes" or state in GONE else None, None
-        counter = read.group(4) if worker.count == "results" else (read.group(3) or "0")
-        return state, read.group(2), int(counter) if counter is not None and counter.isdigit() else None, read
+        return status_of(worker, done.out)
 
     def tick(self, worker: Worker) -> None:
         got = self.reading(worker, tree=True)
@@ -1289,11 +1309,9 @@ class Driver:
         key, at, bound = stall_key(worker), now(), self.wave.cli_stall
         if (sample := busy_step(self.busy.get(key), self.tree, at)) is not None:
             self.busy[key] = sample  # THE BUSY STEP, on every RUNNING read whatever its other fields
-        stream, tree = STREAM.search(line), WORKTREE.search(line)
-        if stream is None or tree is None:
+        stream, tree, mark = STREAM.search(line), WORKTREE.search(line), stall_mark(session, turn, line)
+        if stream is None or tree is None or mark is None:
             return  # not judged: an unreadable quiet time or worktree, and the clock kept
-        mark: dict[str, Any] = {"session": session, "count": turn, "events": int(stream.group(1)),
-                                "head": tree.group(1), "dirty": int(tree.group(2)), "branch": tree.group(3)}
         prev = self.stalls.get(key)
 
         def step(flight: bool) -> dict[str, Any]:
@@ -1331,7 +1349,10 @@ class Driver:
         if waits(owned):
             step(True)
             return
-        holds = self.slots(worker)
+        holds, again = self.slots(worker)
+        if again is not None and (again[0] != WORKING or again[2] is None or again[3] is None
+                                  or stall_mark(again[1], again[2], again[3].string) != mark):
+            return  # it moved or returned since this poll's read (the slots' own status line): the next poll judges
         outside = [b for b in busy if self.tree is not None and (holds is None or not in_slot(b.proc, self.tree, holds))]
         if outside:
             child = max(outside, key=lambda b: at - b.since)
@@ -1364,16 +1385,20 @@ class Driver:
         entry["woke"] = True
         save_quiet(self.stall_path, self.stalls)
 
-    def slots(self, worker: Worker) -> list[Hold] | None:
+    def slots(self, worker: Worker) -> tuple[list[Hold] | None, tuple[str, str, int | None, re.Match[str] | None] | None]:
         """A STALL's read of the worker's box's slots (``status --slots``): the confirmed holds, or None
-        unread (the box did not answer, or its listing did not run)."""
+        unread (the box did not answer, or its listing did not run), and the status that read printed
+        after them (None when the box did not answer), so a worker that moved or returned meanwhile
+        is not told on the earlier read."""
         done = self.call("status", worker.box, worker.name, "--slots")
-        return None if done.rc == 4 else parse_slots(done.out)
+        if done.rc == 4:
+            return None, None
+        return parse_slots(done.out), status_of(worker, done.out)
 
     @staticmethod
     def worker_checkout(worker: Worker) -> str:
-        """THE OWN HOLD's checkout: the board row's ``worktree``, the spelling the brief's
-        ``--own-checkout`` writes."""
+        """THE OWN HOLD's checkout: the board row's ``worktree``, which a launch records resolved, as
+        the slot resolves a batch's ``--own-checkout`` into its record."""
         return worker.fields.get("worktree", "")
 
     def told_stall(self, worker: Worker, identity: str) -> bool:

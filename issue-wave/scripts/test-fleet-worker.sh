@@ -7655,14 +7655,17 @@ if held "$TMP/slot-st.log" "slot 1 of 1 held"; then
     ko "--holders on a stale record said '$rec', want '$by $$ null true' -- $out"
 fi
 kill -9 "$st" 2>/dev/null; wait "$st" 2>/dev/null
-# ludics#1745: a batch's --own-checkout goes into its holder record, shown once confirmed, and
-# `status --slots` prints the box's listing for wave drive's A STALL, the status line last.
-"${FWS[@]}" execution slot --own-checkout "$TMP/own-wt" -- sleep 30 > "$TMP/slot-own.log" 2>&1 &
+# ludics#1745: a batch's --own-checkout goes into its holder record resolved (the spelling a launch
+# records as the worker's worktree, pwd -P; here through a symlinked parent), shown once confirmed,
+# and `status --slots` prints the box's listing for wave drive's A STALL, the status line last.
+mkdir -p "$TMP/own-real/wt" && ln -sfn "$TMP/own-real" "$TMP/own-link"
+own_wt="$(CDPATH= cd "$TMP/own-real/wt" && pwd -P)"
+"${FWS[@]}" execution slot --own-checkout "$TMP/own-link/wt" -- sleep 30 > "$TMP/slot-own.log" 2>&1 &
 ow=$!
 if held "$TMP/slot-own.log" "slot 1 of 1 held"; then
-  expect "--holders shows a confirmed hold's own checkout" 0 "\"verdict\":\"confirmed\".*\"own_checkout\":\"$TMP/own-wt\"" -- \
+  expect "--holders shows a confirmed hold's own checkout, resolved" 0 "\"verdict\":\"confirmed\".*\"own_checkout\":\"$own_wt\"" -- \
     "${FWS[@]}" execution slot --holders
-  expect "status --slots prints the box's listing as SLOT lines" 3 "^SLOT {.*\"own_checkout\":\"$TMP/own-wt\"" -- \
+  expect "status --slots prints the box's listing as SLOT lines" 3 "^SLOT {.*\"own_checkout\":\"$own_wt\"" -- \
     env FLEET_SKILLS_REPO="$HERE/../.." "${FWS[@]}" status testbox nobody --slots
   grep -qx SLOTS <<<"$out" && [ "$(tail -n 1 <<<"$out" | cut -c1-8)" = "UNKNOWN " ] &&
     ok "...after its SLOTS line, the status line last" || ko "status --slots layout -- $out"

@@ -7005,12 +7005,14 @@ class DriveStall(DriveCase):
         self.holds: list[dict[str, Any]] = []  # confirmed holds: {"pid", "own", "taken", "deadline", "left", "verdict"}
         self.slots_read = True  # False: `SLOT?` (the listing did not run)
         self.slot_reads = 0
+        self.moved_on_slots = 0  # events the worker made between the poll's read and its slot read
         self.rows = [row("t42", kind="gemini", worktree="/w/t42")]
 
     def execute(self, argv: list[str], timeout: float | None = None) -> tuple[int, str, str]:
         args = list(argv[1:])
         if args[:1] == ["status"] and "--slots" in args:
             self.slot_reads += 1
+            self.events += self.moved_on_slots
             return self.rc.get("status --slots", 0), self.slots_text() + self.status_line(), ""
         return super().execute(argv, timeout)
 
@@ -7373,6 +7375,15 @@ class DriveStall(DriveCase):
                     self.assertIn("the box's slots did not read, so a slot batch of its checkout is unchecked", told[0])
                 else:
                     self.assertIn("no confirmed slot hold of its checkout", told[0])
+
+    def test_a_worker_that_moved_before_its_slot_read_is_not_told_on_the_earlier_read(self) -> None:
+        self.poll(10000.0)
+        self.moved_on_slots = 1  # its batch ended and the stream moved between the two reads
+        self.poll(10000.0 + 2700)
+        self.assertEqual((self.stalls(), self.slot_reads), ([], 1))
+        self.moved_on_slots = 0
+        self.poll(10000.0 + 2730)
+        self.assertEqual(self.stalls(), [], "the move starts a new interval")
 
     def test_a_deadline_bearing_hold_explains_the_quiet_while_its_deadline_has_time_left(self) -> None:
         self.hold(taken=10000.0, deadline=7200, left=600)

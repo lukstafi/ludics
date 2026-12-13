@@ -1699,7 +1699,10 @@ echo "$state $BOX/$name kind=$kind session=$(session_of "$d") stream: ${events} 
 # line, then one `PROC <pid> <ppid> <time> <lstart, five words> <args>` line per descendant (at most
 # 500, each cut to 400 characters, its fields single-spaced -- ps pads its columns -- and a `TREE?
 # ...` line saying a cut), or one `TREE? <why>` line when no
-# CLI process or no process table reads. `time` is ps's cumulative CPU time as the box prints it
+# CLI process or no process table reads. On Linux the start is `T<tick>` instead, the kernel's start
+# tick from /proc/<pid>/stat (proc_tick's token, ludics#953: procps's lstart moves with a clock
+# step, so a live process would read as a new one), lstart where that does not read. `time` is ps's
+# cumulative CPU time as the box prints it
 # (procps `[DD-]HH:MM:SS`, BSD `M:SS.cc`); the near side parses it (stalltree.py). Not read: a
 # process that left the tree (setsid, nohup, a detached bg-run), open files, the environment.
 STATUS_TREE = r"""status_tree() {
@@ -1711,8 +1714,14 @@ STATUS_TREE = r"""status_tree() {
     echo "TREE? no process table on $BOX"; return 0
   fi
   echo "TREE roots=${roots% }"
-  printf '%s\n' "$table" | awk -v roots="$roots" '
-    { $1 = $1; if ($1 !~ /^[0-9]+$/ || $2 !~ /^[0-9]+$/) next; line[$1] = $0; kids[$2] = kids[$2] " " $1 }
+  local linux=0; [ "$(uname -s 2>/dev/null)" = Linux ] && linux=1
+  printf '%s\n' "$table" | awk -v roots="$roots" -v linux="$linux" '
+    { $1 = $1; if ($1 !~ /^[0-9]+$/ || $2 !~ /^[0-9]+$/ || NF < 8) next
+      start = $4 " " $5 " " $6 " " $7 " " $8; rest = ""; for (i = 9; i <= NF; i++) rest = rest " " $i
+      if (linux) { f = "/proc/" $1 "/stat"; st = ""
+        if ((getline st < f) > 0) { sub(/.*\) /, "", st); if (split(st, a, " ") >= 20 && a[20] ~ /^[0-9]+$/) start = "T" a[20] }
+        close(f) }
+      line[$1] = $1 " " $2 " " $3 " " start rest; kids[$2] = kids[$2] " " $1 }
     END {
       n = split(roots, q, " "); for (i = 1; i <= n; i++) seen[q[i]] = 1
       t = n; shown = 0; cut = 0

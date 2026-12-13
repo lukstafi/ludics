@@ -1066,8 +1066,9 @@ def take_slot(box: str, directory: str, cap: int, tokens: int, cpu: bool, wait: 
     wait (``outstanding_at_timeout``), and says so; it does not say which of them, if any, holds a
     slot this batch tried -- the holders clause before it names what holds the slots. No slot is
     taken past the wait's bound, but the read can delay the refusal by up to its own bound
-    (``WINDOW_OPEN_CHECK``) when the anchor is slow. ``own_checkout`` (``--own-checkout``) goes into
-    the holder record, so ``--holders`` can say whose checkout a confirmed hold is (ludics#1745)."""
+    (``WINDOW_OPEN_CHECK``) when the anchor is slow. ``own_checkout`` (``--own-checkout``, resolved
+    by the caller) goes into the holder record, so ``--holders`` can say whose checkout a confirmed
+    hold is (ludics#1745)."""
     # The candidate slots, in the order this batch tries them (THE GPU TOKENS).
     order: Sequence[int]
     if not tokens:
@@ -2184,7 +2185,7 @@ def cmd_slot(cfg: Config, args: list[str]) -> int:
     inside = bool(os.environ.get("FLEET_MEASUREMENT_HELD"))
     take_slot(box, directory, cap, tokens, cpu, parsed.wait, inhibitor_path(cfg), command, parsed.deadline, waiting,
               lambda: release_waiter(cfg, waiter), reservation, owed=owed_now if own else None,
-              measuring=None if inside else measuring_now, own_checkout=own)
+              measuring=None if inside else measuring_now, own_checkout=os.path.realpath(own) if own else "")
 
 
 def outstanding_at_timeout(records: list[dict[str, Any]], box: str) -> str:

@@ -39,6 +39,7 @@ class Tree(unittest.TestCase):
                "PROC 1003 1001 bogus Mon Dec 14 01:00:00 2026 sh\n"
                "PROC x 1 00:00:01 Mon Dec 14 01:00:00 2026 sh\n"
                "PROC 1004  900   0:01.00 Sun Dec  3 16:06:24 2026     sleep 5\n"
+               "PROC 1005 900 00:00:02 T123456 make -j\n"
                "RUNNING far/w1-42 kind=codex ...\n")
         tree = stalltree.parse_tree(out)
         assert tree is not None
@@ -46,7 +47,8 @@ class Tree(unittest.TestCase):
                          [(1001, 900, 60, "Sun Dec 3 16:06:24 2026", "invargent -x 'a b'"),
                           (1002, 1001, 60.5, "Mon Dec 14 01:00:00 2026", "sh"),
                           (1003, 1001, None, "Mon Dec 14 01:00:00 2026", "sh"),
-                          (1004, 900, 1.0, "Sun Dec 3 16:06:24 2026", "sleep 5")])  # ps's padded columns
+                          (1004, 900, 1.0, "Sun Dec 3 16:06:24 2026", "sleep 5"),  # ps's padded columns
+                          (1005, 900, 2, "T123456", "make -j")])  # Linux: the kernel's start tick
         self.assertEqual(tree.procs[0].key, "1001 Sun Dec 3 16:06:24 2026")
         for unread in ("TREE? no CLI process of far/w1-42\nRUNNING ...\n", "RUNNING ...\n",
                        "PROC 1001 900 00:01:00 Sun Dec  3 16:06:24 2026 x\n"):
@@ -74,6 +76,14 @@ class BusyStep(unittest.TestCase):
         sample = stalltree.busy_step(sample, stalltree.Tree((proc(1, 200.0),)), 120.0)
         assert sample is not None
         self.assertIsNone(sample["procs"]["1 s"]["since"])
+
+    def test_whole_cpu_seconds_on_a_short_poll_do_not_end_a_streak(self) -> None:
+        # procps prints whole CPU-seconds: a CPU-bound process polled every 2 s gains 1 or 2 by turns.
+        sample: dict[str, Any] | None = None
+        for at in range(0, 62, 2):
+            sample = stalltree.busy_step(sample, stalltree.Tree((proc(1, float(at - (at // 2) % 2)),)), float(at))
+        assert sample is not None
+        self.assertEqual(sample["procs"]["1 s"]["since"], 0.0, "judged over BUSY_SPAN, it stays busy")
 
     def test_what_has_no_streak(self) -> None:
         base = stalltree.busy_step(None, stalltree.Tree((proc(1, 100.0), proc(2, 5.0))), 100.0)

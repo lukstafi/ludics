@@ -20,8 +20,9 @@ from typing import Any, cast
 # slot was taken), ``deadline`` (null, or the positive whole ``--deadline`` seconds) and
 # ``expires`` (absent or null until the command starts, then a finite ``time.monotonic()`` reading
 # at which that deadline ends it), and a sixth, ``own_checkout`` (ludics#1745: absent or null, or the
-# absolute checkout the batch's ``--own-checkout`` named, as given -- a non-empty string starting
-# with ``/``; a record written before #1745 has none). Any other key is not read. A file that is
+# checkout the batch's ``--own-checkout`` named, resolved on the box when the slot was taken (its
+# realpath: the spelling a launch records as the worker's worktree, ``pwd -P``) -- a non-empty
+# string starting with ``/``; a record written before #1745 has none). Any other key is not read. A file that is
 # empty, longer, not that shape, or not readable is no record ("left no record"), never a partial one.
 
 HOLDER_READ = 65536

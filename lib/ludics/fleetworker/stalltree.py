@@ -2,10 +2,11 @@
 a RUNNING worker beyond its status line, and the judgements it makes of them.
 
 THE TREE, ``status <box> <name> --tree`` (farside.py's STATUS_TREE): one ``TREE roots=<pids>`` line,
-then one ``PROC <pid> <ppid> <time> <lstart> <args>`` line per strict descendant of the worker's CLI
+then one ``PROC <pid> <ppid> <time> <start> <args>`` line per strict descendant of the worker's CLI
 processes. A fail-closed allowlist: a reading with no ``TREE roots=`` line is unread (``parse_tree``
-None), and a PROC line that does not read is no process. A process is its pid AND its ``lstart`` (the
-five words of ps's start time, whitespace collapsed), so a reused pid is a new process. Its CPU time
+None), and a PROC line that does not read is no process. A process is its pid AND its start (on
+Linux ``T<tick>``, the kernel's start tick, which a clock step does not move; elsewhere the five
+words of ps's ``lstart``, whitespace collapsed), so a reused pid is a new process. Its CPU time
 is ps's cumulative ``time`` in one of two shapes and no other: procps ``[DD-]HH:MM:SS`` (Linux) and
 BSD ``M:SS.cc``, minutes uncapped (macOS); any other leaves that process's CPU unread (it still
 counts as an ancestor). ``%cpu`` is never read: it is a decaying recent average on macOS and a
@@ -14,7 +15,9 @@ lifetime average on Linux.
 THE BUSY STEP (``busy_step``): two samples a poll apart. A process present in both, with a CPU time
 that did not go down over a positive interval of this driver's clock, is busy over that interval when
 it gained at least ``BUSY_SHARE`` CPU-seconds per wall second; its streak starts at the earlier
-sample and lasts while every interval after it is busy. Anything else -- a new process, an interval
+sample and lasts while every interval after it is busy. An interval shorter than ``BUSY_SPAN`` is not
+judged: the earlier sample stands until one that long has passed, so procps's whole CPU-seconds
+cannot read a CPU-bound process as idle on a short poll. Anything else -- a new process, an interval
 not busy, a CPU time that went down, a clock that ran back -- has no streak. An unread tree keeps the
 previous sample, so the next delta is an average across the gap. A process that lives within one
 poll is never measured: a run of short children earns no streak, which is this read's boundary.
@@ -28,7 +31,8 @@ whose ``record`` THE CONFIRMATION gives ``confirmed`` is read; its ``pid``, ``ow
 ``deadline``, ``left`` and ``taken``, and the line's ``at``.
 
 THE OWN HOLD (``own_hold``): a confirmed hold whose ``own_checkout`` is the worker's checkout (the
-board row's ``worktree``, compared as execution.py's ``same_checkout``) explains the worker's quiet
+board row's ``worktree``, which a launch records resolved, ``pwd -P``, as the slot resolves the
+record's; compared as execution.py's ``same_checkout``) explains the worker's quiet
 while its ``--deadline`` has time left (``left`` above 0), or, with no deadline, while it has held the
 slot less than the stall bound (``at`` minus ``taken``, both the box's clock). Nothing else does: a
 hold of another checkout, an unconfirmed or unknown record, a record with no ``own_checkout``, a
@@ -51,7 +55,8 @@ from ludics.fleetworker.wavebrief import write_atomically
 
 BUSY_SHARE = 0.8  # CPU-seconds per wall second: a process this busy over an interval is CPU-bound
 BUSY_STATE = 1  # logs/drive.busy's version
-PROC_LINE = re.compile(r"PROC +([0-9]+) +([0-9]+) +(\S+) +(\S+ +\S+ +\S+ +\S+ +\S+)(?: +(.*))?")
+BUSY_SPAN = 20.0  # seconds: the shortest interval judged; a shorter one keeps the earlier sample
+PROC_LINE = re.compile(r"PROC +([0-9]+) +([0-9]+) +(\S+) +(T[0-9]+|\S+ +\S+ +\S+ +\S+ +\S+)(?: +(.*))?")
 PROCPS_TIME = re.compile(r"(?:([0-9]+)-)?([0-9]{2,}):([0-9]{2}):([0-9]{2})")
 BSD_TIME = re.compile(r"([0-9]+):([0-9]{2})\.([0-9]{2})")
 
@@ -121,7 +126,7 @@ def parse_tree(out: str) -> Tree | None:
 def busy_step(prev: dict[str, Any] | None, tree: Tree | None, at: float) -> dict[str, Any] | None:
     """THE BUSY STEP: the worker's next sample (``{"at", "procs": {key: {"cpu", "since", "from"}}}``,
     ``since`` the streak's start and ``from`` the CPU time then, both None with no streak)."""
-    if tree is None:
+    if tree is None or (prev is not None and 0 <= at - float(prev["at"]) < BUSY_SPAN):
         return prev
     before: dict[str, Any] = prev["procs"] if prev is not None else {}
     then = float(prev["at"]) if prev is not None else at
