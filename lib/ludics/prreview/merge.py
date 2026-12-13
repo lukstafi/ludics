@@ -111,7 +111,7 @@ from ludics import cli
 from ludics.prreview.checkpoint import hold_of, read_posts
 from ludics.prreview.branchtip import FULL_SHA, Clear, Gone, Lags, Tip, Unread, classify_tip, read_tip, warning
 from ludics.prreview.checks import parse_wait
-from ludics.prreview.knobs import positive_seconds
+from ludics.prreview.knobs import SLOT_WAIT_MAX, positive_seconds
 from ludics.prreview.closekw import MultiClose, SeriesClose
 from ludics.prreview.core import (
     GhArgsRefused,
@@ -229,11 +229,11 @@ def parse(args: list[str], config: GateConfig) -> Options:
         if arg == "--slot-wait":
             if len(rest) < 2:
                 die("merge: --slot-wait needs whole seconds, how long the merge build waits for a free slot")
-            opts.slot_wait = positive_seconds(rest[1], "merge: --slot-wait")
+            opts.slot_wait = positive_seconds(rest[1], "merge: --slot-wait", SLOT_WAIT_MAX)
             rest = rest[2:]
             continue
         if arg.startswith("--slot-wait="):
-            opts.slot_wait = positive_seconds(arg[len("--slot-wait=") :], "merge: --slot-wait")
+            opts.slot_wait = positive_seconds(arg[len("--slot-wait=") :], "merge: --slot-wait", SLOT_WAIT_MAX)
         elif arg.startswith("--override="):
             opts.override = arg[len("--override=") :]
         elif arg.startswith("--over-checkpoint="):

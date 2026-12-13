@@ -489,8 +489,8 @@
 #      workflow has started a job on the same runner labels, before `checks` and `merge` read it as
 #      NEVER STARTED, and only while no other job of its run is running (#1534; 1200; `off` reads
 #      none),
-#      SHIP_PR_MERGE_SLOT_WAIT=seconds the merge build waits for a free slot, when set (at least
-#      1; unset: what is left of `merge --wait`, at least 1800, else 1800; `--slot-wait` wins;
+#      SHIP_PR_MERGE_SLOT_WAIT=seconds the merge build waits for a free slot, when set (1 to
+#      86400; unset: what is left of `merge --wait`, 1800 to 86400, else 1800; `--slot-wait` wins;
 #      prreview/mergebuild.py's THE SLOT WAIT, #1724),
 #      SHIP_PR_STALE_BASE=commits behind the base at which `merge` warns loudly (20; `off`
 #      silences the commit-count warning). A nonempty file overlap still warns at any count; no
@@ -689,13 +689,13 @@ off) ;;
 '' | *[!0-9]*) die "SHIP_PR_NEVER_STARTED must be whole seconds or 'off', got '$NEVER_STARTED'" ;;
 esac
 # The merge build's free-slot wait when the caller sets one (prreview/mergebuild.py's THE SLOT
-# WAIT); empty: its default, what is left of `merge --wait`.
+# WAIT, at most a day: knobs.py's SLOT_WAIT_MAX); empty: its default, what is left of `merge --wait`.
 MERGE_SLOT_WAIT="${SHIP_PR_MERGE_SLOT_WAIT:-}"
 case "$MERGE_SLOT_WAIT" in
 '') ;;
-*[!0-9]*) die "SHIP_PR_MERGE_SLOT_WAIT must be whole seconds, at least 1, got '$MERGE_SLOT_WAIT'" ;;
-*) [ "$MERGE_SLOT_WAIT" -gt 0 ] 2>/dev/null ||
-  die "SHIP_PR_MERGE_SLOT_WAIT must be whole seconds, at least 1, got '$MERGE_SLOT_WAIT'" ;;
+*[!0-9]*) die "SHIP_PR_MERGE_SLOT_WAIT must be whole seconds, at least 1 and at most 86400, got '$MERGE_SLOT_WAIT'" ;;
+*) { [ "${#MERGE_SLOT_WAIT}" -le 9 ] && [ "$MERGE_SLOT_WAIT" -gt 0 ] && [ "$MERGE_SLOT_WAIT" -le 86400 ]; } ||
+  die "SHIP_PR_MERGE_SLOT_WAIT must be whole seconds, at least 1 and at most 86400, got '$MERGE_SLOT_WAIT'" ;;
 esac
 
 # --- the forward (ludics-lite#403) ----------------------------------------------------------------

@@ -48,7 +48,7 @@ from ludics import cli
 from ludics.prreview.core import GhSession, die, fail
 from ludics.prreview.drift import Drift
 from ludics.prreview.gate import load_gate_config
-from ludics.prreview.knobs import merge_slot_wait, positive_seconds
+from ludics.prreview.knobs import SLOT_WAIT_MAX, merge_slot_wait, positive_seconds
 from ludics.prreview.mergebuild import (
     CONFIG_FILE,
     AboveGrammar,
@@ -139,9 +139,9 @@ def run(session: GhSession, args: list[str]) -> int:
             rest = rest[1:]
         elif arg == "--slot-wait":
             value, rest = _take(rest, arg)
-            slot_wait = positive_seconds(value, "merge-build: --slot-wait")
+            slot_wait = positive_seconds(value, "merge-build: --slot-wait", SLOT_WAIT_MAX)
         elif arg.startswith("--slot-wait="):
-            slot_wait = positive_seconds(arg[len("--slot-wait=") :], "merge-build: --slot-wait")
+            slot_wait = positive_seconds(arg[len("--slot-wait=") :], "merge-build: --slot-wait", SLOT_WAIT_MAX)
             rest = rest[1:]
         elif arg.startswith(("--base=", "--head=", "--config=")):
             flag, _, value = arg.partition("=")

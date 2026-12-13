@@ -1395,6 +1395,8 @@ class WindowAndNote(unittest.TestCase):
         self.assertEqual(bound(ceiling, flag), (600, "--slot-wait"), "shorter than the floor too")
         self.assertEqual(bound(None, mergebuild.SlotOverride(9000, "SHIP_PR_MERGE_SLOT_WAIT")),
                          (9000, "SHIP_PR_MERGE_SLOT_WAIT"))
+        # A day at most, a huge --wait included: the slot's registry poll takes no longer timeout.
+        self.assertEqual(bound(mergebuild.Ceiling(clock, clock.now() + 10**9), None)[0], 86400)
 
     def test_the_flag_wins_over_the_variable(self) -> None:
         over = mergebuild.slot_override
@@ -1414,14 +1416,18 @@ class WindowAndNote(unittest.TestCase):
         self.assertEqual(merge.parse(["o/r#7", "--slot-wait", "600"], config).slot_wait, 600)
         self.assertEqual(merge.parse(["--slot-wait=4000", "o/r#7"], config).slot_wait, 4000)
         self.assertIsNone(merge.parse(["o/r#7", "--wait"], config).slot_wait)
-        for bad in ("0", "", "10m", "-5", str(knobs.INTMAX + 1)):
+        self.assertEqual(merge.parse(["o/r#7", "--slot-wait", "86400"], config).slot_wait, 86400)
+        self.assertEqual(merge.parse(["o/r#7", "--slot-wait", "0600"], config).slot_wait, 600)
+        for bad in ("0", "000", "", "10m", "-5", "86401", str(knobs.INTMAX + 1), "9" * 5000):
             with self.assertRaises(cli.Exit) as caught:
                 merge.parse(["o/r#7", "--slot-wait", bad], config)
             self.assertEqual(caught.exception.rc, 2, bad)
             self.assertIn("--slot-wait", caught.exception.message)
             with self.assertRaises(cli.Exit) as caught:
                 load_gate_config({**env, "SHIP_PR_MERGE_SLOT_WAIT": bad or "x"})
-            self.assertIn("SHIP_PR_MERGE_SLOT_WAIT must be whole seconds, at least 1", caught.exception.message)
+            self.assertIn("SHIP_PR_MERGE_SLOT_WAIT must be whole seconds, at least 1 and at most 86400",
+                          caught.exception.message)
+            self.assertEqual(caught.exception.rc, 2, bad)
         by_env = load_gate_config({**env, "SHIP_PR_MERGE_SLOT_WAIT": "5400"})
         for args, expected in ((["o/r#7"], mergebuild.SlotOverride(5400, "SHIP_PR_MERGE_SLOT_WAIT")),
                                (["o/r#7", "--slot-wait", "60"], mergebuild.SlotOverride(60, "--slot-wait"))):
@@ -1433,11 +1439,12 @@ class WindowAndNote(unittest.TestCase):
     def test_the_shell_refuses_a_bad_variable_before_anything_runs(self) -> None:
         script = Path(__file__).resolve().parents[3] / "ship-pr" / "scripts" / "pr-review.sh"
         env = {k: v for k, v in os.environ.items() if not k.startswith("SHIP_PR_")}
-        for bad in ("0", "10m", "99999999999999999999"):
+        for bad in ("0", "10m", "86401", "99999999999999999999"):
             done = subprocess.run(["bash", str(script), "merge-build"], env={**env, "SHIP_PR_MERGE_SLOT_WAIT": bad},
                                   capture_output=True, text=True, timeout=60)
             self.assertNotEqual(done.returncode, 0, bad)
-            self.assertIn(f"SHIP_PR_MERGE_SLOT_WAIT must be whole seconds, at least 1, got '{bad}'", done.stderr)
+            self.assertIn(f"SHIP_PR_MERGE_SLOT_WAIT must be whole seconds, at least 1 and at most 86400, got '{bad}'",
+                          done.stderr)
         done = subprocess.run(["bash", str(script), "merge-build"], env={**env, "SHIP_PR_MERGE_SLOT_WAIT": "600"},
                               capture_output=True, text=True, timeout=60)
         self.assertNotIn("SHIP_PR_MERGE_SLOT_WAIT", done.stderr, "a good value passes to the subcommand")

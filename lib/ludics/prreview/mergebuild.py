@@ -155,7 +155,8 @@ THE SLOT WAIT (#1724). The slot's ``--wait``, how long the build waits for a fre
 build starts, never less than ``SLOT_WAIT`` -- the same bound as THE WINDOW WAIT's, so a merge build
 (minutes) on a saturated box waits within the budget the merge was given instead of refusing at 30
 minutes for a re-arm. ``merge --slot-wait <seconds>`` (and ``merge-build``'s), else
-``SHIP_PR_MERGE_SLOT_WAIT``, sets it outright, shorter or longer: whole seconds, at least 1. It sets
+``SHIP_PR_MERGE_SLOT_WAIT``, sets it outright, shorter or longer: whole seconds, at least 1 and at
+most ``SLOT_WAIT_MAX`` (a day, which also caps the default; knobs.py). It sets
 the free-slot wait only; the window wait keeps its own bound. A slot that refuses (exit 1, its
 ``EXECUTION SLOT REFUSED`` line forwarded above) leaves the build unstarted: exit 3, and the refusal
 names the wait it had, what set it, and the override.
@@ -478,6 +479,7 @@ from ludics.prreview import buildhistory, commentonly
 from ludics.prreview.branchtip import FULL_SHA
 from ludics.prreview.clock import Clock
 from ludics.prreview.core import GhFailed, GhOk, GhSession, GhUnanswered, fail, warn
+from ludics.prreview.knobs import SLOT_WAIT_MAX
 from ludics.prreview.drift import Drift
 from ludics.prreview.gate import github_file_absent
 
@@ -1204,12 +1206,13 @@ def slot_override(flag: int | None, variable: int | None) -> SlotOverride | None
 
 def slot_bound(ceiling: Ceiling | None, override: SlotOverride | None) -> tuple[int, str]:
     """THE SLOT WAIT's bound and what set it: the override when there is one, else what is left of
-    the ceiling, never less than ``SLOT_WAIT`` (``window_bound``'s reading)."""
+    the ceiling, never less than ``SLOT_WAIT`` (``window_bound``'s reading) nor more than
+    ``SLOT_WAIT_MAX``."""
     if override is not None:
         return override.seconds, override.source
     if ceiling is None:
         return SLOT_WAIT, "the default, with no --wait"
-    return window_bound(ceiling), f"what is left of --wait, at least {SLOT_WAIT}s"
+    return min(window_bound(ceiling), SLOT_WAIT_MAX), f"what is left of --wait, at least {SLOT_WAIT}s"
 
 
 def config_touched(drift: Drift) -> bool:
