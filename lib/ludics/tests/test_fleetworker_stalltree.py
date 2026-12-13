@@ -8,6 +8,7 @@ import unittest
 from typing import Any
 from unittest import mock
 
+import ludics.tests  # pyright: ignore[reportUnusedImport]
 from ludics import cli
 from ludics.fleetworker import farside, stalltree, workers
 from ludics.fleetworker.config import load_config
