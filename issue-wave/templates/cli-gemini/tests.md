@@ -24,11 +24,11 @@ Run every batch through the box's run-time slot lock, one batch per run, from th
 spelling the project section gives, in the foreground of your turn, with its whole output going to
 a log you read afterwards:
 
-    cd "@@WT@@" && ~/.claude/skills/issue-wave/scripts/fleet-worker.sh execution slot --cpu --wait 1800 --wait-window --own-checkout "@@WT@@" -- <batch> > "@@SCR@@/runs/<label>.log" 2>&1; echo "exit=$?"
+    cd "@@WT@@" && ~/.claude/skills/issue-wave/scripts/fleet-worker.sh execution slot --cpu --wait @@SLOT_WAIT@@ --wait-window --own-checkout "@@WT@@" -- <batch> > "@@SCR@@/runs/<label>.log" 2>&1; echo "exit=$?"
     tail -n 30 "@@SCR@@/runs/<label>.log"
 
 `--cpu` goes before the `--` for a batch that holds no GPU; drop it for one that does.
-`--wait 1800`: several workers share the box's slots, so wait for one instead of failing.
+`--wait @@SLOT_WAIT@@`: several workers share the box's slots, so wait for one instead of failing.
 `--wait-window` waits out a coordinator's measurement window on the box inside the batch.
 `--own-checkout` refuses the batch at once (`OWN MEASUREMENT`, exit 5) when that window is
 your own measurement: run it and send its `EXECUTION_RESULT` first. The

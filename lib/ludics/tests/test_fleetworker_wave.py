@@ -4529,6 +4529,9 @@ class ShippedTemplate(unittest.TestCase):
                             self.assertIn("gh api --paginate 'repos/lukstafi/ludics/issues/<pr>/reactions'", brief)
                             self.assertIn("gh api --paginate 'repos/lukstafi/ludics/pulls/<pr>/comments'", brief)
                             self.assertEqual(brief.count("- Credentials:"), 1, "a rule both transports follow is stated once")
+                            # THE BATCH WAIT (ludics#1766): the brief's batch form and an assigned command's form wait alike.
+                            self.assertIn(f"--cpu --wait {execution.BATCH_SLOT_WAIT} --wait-window --own-checkout", brief)
+                            self.assertIn(f"`fleet-worker.sh {assign.BATCH_FORM} -- <command>`", brief)
                             if profile == "native":
                                 self.assertIn("You are a native Codex worker", brief)
                                 self.assertIn("`send_message`", brief)
@@ -4587,6 +4590,8 @@ class ShippedTemplate(unittest.TestCase):
             self.assertIn("## The review checkpoint", brief)
             self.assertIn("## Paired planning (mode: paired+critique)", brief)
             self.assertIn("Antigravity's reactive wakeup", brief)
+            self.assertIn(f"--cpu --wait {execution.BATCH_SLOT_WAIT} --wait-window --own-checkout", brief)
+            self.assertIn(f"`fleet-worker.sh {assign.BATCH_FORM} -- <command>`", brief)
 
     def test_a_minimal_ludics_wave_renders_every_shipped_part(self) -> None:
         root = os.path.dirname(os.path.dirname(waveprep.TEMPLATES))

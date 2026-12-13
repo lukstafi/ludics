@@ -333,7 +333,7 @@ from ludics.fleetworker import cotenants, graces, group, holders, idleleg, slotr
 # HOLDER_READ is re-exported for the tests; ``read_holder`` is called by its name here, so a test
 # patching ``slot.read_holder`` reaches the drain.
 from ludics.fleetworker.slotrecord import HOLDER_READ as HOLDER_READ, Holder, read_holder, record_holder
-from ludics.fleetworker.execution import field, jq_text, listing, open_hold, records_of, registry_source, same_checkout
+from ludics.fleetworker.execution import BATCH_SLOT_WAIT, field, jq_text, listing, open_hold, records_of, registry_source, same_checkout
 from ludics.fleetworker.holdrecord import RunRecord
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.registry import holder_facts, one_line
@@ -2270,7 +2270,7 @@ def cmd_hold(cfg: Config, args: list[str]) -> int:
                 " proceeding with hold")
         elif any(r.get("request_id") == request and field(r, "request", "kind") == "correctness" for r in records):
             cli.say(f"{HOLD_PREFIX} REFUSED {box}: {shlex.quote(request)} is a correctness request;"
-                    " run it as: execution slot --wait-window --cpu -- <command>; no hold taken")
+                    f" run it as: execution slot --cpu --wait {BATCH_SLOT_WAIT} --wait-window -- <command>; no hold taken")
             return 1
         if not isinstance(records, Unread) and any(
                 r.get("request_id") == request and r.get("window") is True and "deadline" in r for r in records):

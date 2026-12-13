@@ -186,6 +186,12 @@ from ludics.fleetworker.transport import (
 )
 
 REGISTRY = os.path.join(os.path.dirname(os.path.abspath(__file__)), "registry.py")
+# THE BATCH WAIT (ludics#1766): a worker's correctness batch's slot ``--wait``, in seconds. The brief's
+# batch form renders it (``@@SLOT_WAIT@@`` in issue-wave/templates, waveprep's values) and so does the
+# form ``execution assign`` hands an assigned command (assign.py's assignment_text, slot.py's hold
+# refusal), from this one value: #1620 raised the leg's wait and missed the assignment's, whose 600 s
+# default refused a full suite that ran in its turn at 1800. A leg waits longer (leg.py's LEG_SLOT_WAIT).
+BATCH_SLOT_WAIT = "1800"
 
 def registry_source() -> str:
     """The registry's source, or a usage refusal when the checkout has none."""

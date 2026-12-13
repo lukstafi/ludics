@@ -57,7 +57,8 @@ the registry is asked, so a malformed request reserves nothing, and neither do i
   execution leg --request <id> --rev <revision> --checkout <clone> --worktree <checkout> [leg options]
   -- <runner>`` -- its ``clone`` and ``checkout`` required (absolute), its ``requested_revision`` a full
   40-hex SHA or ``head-of:<branch>`` (free text names no commit a leg can move to), ``--wait-window``
-  defaulted for correctness. ``leg.CLI_OPTIONS`` is the one table both ``leg.py`` and this module
+  defaulted for correctness, the slot ``--wait`` left to the leg (leg.py's LEG_SLOT_WAIT, longer than
+  THE BATCH WAIT; a ``--wait`` in ``leg_options`` is the worker's own). ``leg.CLI_OPTIONS`` is the one table both ``leg.py`` and this module
   read, and is the closed boundary (ludics#1292): every direct ``execution leg`` option has one
   ``AssignPolicy`` there (``AllowInLegOptions``, ``SetByAssign``, ``RefuseInRequest`` or
   ``RunnerOnly``), from which ``LEG_OPTIONS``, ``CORRECTNESS_LEG_OPTIONS``, ``LEG_SLOT_FLAGS`` and
@@ -79,6 +80,9 @@ the registry is asked, so a malformed request reserves nothing, and neither do i
   reserved words. A string runner follows ``--`` as written; an array is shell-joined.
   This fleet-worker.sh is named by its absolute path, ``$HOME`` written ``~``, so the
   worker's own box reads the same layout. A block with ``command`` is assigned that text unchanged.
+- THE BATCH WAIT (ludics#1766): the assignment's run-it-as line names a bare correctness batch's
+  wrapper as ``BATCH_FORM``, the brief's batch form: ``execution slot --cpu --wait <seconds>
+  --wait-window``, the seconds ``execution.BATCH_SLOT_WAIT``, the value the brief renders too.
 
 THE ASSIGNMENT. ``--request <id>`` (repeatable) selects blocks; none selects every block. The
 registry is read once first (an unreachable or unreadable one: exit 4, nothing asked). Each selected
@@ -681,6 +685,10 @@ def block_problem(block: Any) -> str | None:
             or runner_problem(argv, fields["kind"], revision))
 
 
+# THE BATCH WAIT (see the header): the slot wrapper a bare correctness batch is assigned with.
+BATCH_FORM = f"execution slot --cpu --wait {execution.BATCH_SLOT_WAIT} --wait-window"
+
+
 def fleet_worker_word(cfg: Config) -> str:
     """This fleet-worker.sh, absolute, ``$HOME`` written ``~`` and the rest shell-quoted."""
     path = os.path.abspath(cfg.script)
@@ -746,7 +754,7 @@ def assignment_text(block: dict[str, Any], command: str, revision: str, placed: 
         form = "run it as: the command above already uses execution leg, which chooses slot or hold from the record's kind"
     else:
         record = "--record <a new run directory, EXECUTION_RESULT's run>"
-        wrapper = ("execution slot --wait-window --cpu -- <command> (use --gpu instead of --cpu for a GPU batch), a plain"
+        wrapper = (f"{BATCH_FORM} -- <command> (use --gpu instead of --cpu for a GPU batch), a plain"
                    f" harness or benchmark as <command> = fleet-worker.sh execution hold {record} -- <it>"
                    if block["kind"] == "correctness"
                    else f"execution hold --request {shlex.quote(block['request_id'])} {record} -- <command>")

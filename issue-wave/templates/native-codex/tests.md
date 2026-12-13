@@ -24,9 +24,9 @@ Run each batch from your worktree through its execution host's run-time slot, in
 the project section gives. Keep the command in a local managed `exec_command` session, with its
 whole output recorded outside the worktree:
 
-    cd "@@WT@@" && ~/.claude/skills/issue-wave/scripts/fleet-worker.sh execution slot --cpu --wait 1800 --wait-window --own-checkout "@@WT@@" -- <batch> > "@@SCR@@/runs/<label>.log" 2>&1
+    cd "@@WT@@" && ~/.claude/skills/issue-wave/scripts/fleet-worker.sh execution slot --cpu --wait @@SLOT_WAIT@@ --wait-window --own-checkout "@@WT@@" -- <batch> > "@@SCR@@/runs/<label>.log" 2>&1
 
-Use `--cpu` before `--` for a batch that holds no GPU; drop it for one that does. `--wait 1800`
+Use `--cpu` before `--` for a batch that holds no GPU; drop it for one that does. `--wait @@SLOT_WAIT@@`
 waits for a shared slot, and `--wait-window` waits out a coordinator's measurement window.
 `--own-checkout` refuses the batch at once (`OWN MEASUREMENT`, exit 5) when that window is
 your own measurement: run it and send its `EXECUTION_RESULT` first.

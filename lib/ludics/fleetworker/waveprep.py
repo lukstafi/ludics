@@ -134,7 +134,8 @@ issue_repository, every task), CHECKOUT (the repository's clone on the worker's 
 WT, BR, BASE (the full SHA), BASE_ORIGIN (the verified origin at prep time, or the explicit base
 revision), SCR, SCR_PARENT (the host-local, wave-shared parent of SCR), WORKER, HOST (the agent
 host), MODE, ACCEPTANCE (``measurement`` when ``--acceptance measurement`` was passed, else
-``standard``), PROJECT (THE PROJECT PART, only where a part names it), and the wave file's ``vars``;
+``standard``), SLOT_WAIT (a batch's slot ``--wait``, execution.BATCH_SLOT_WAIT: THE BATCH WAIT, which
+``execution assign`` names too), PROJECT (THE PROJECT PART, only where a part names it), and the wave file's ``vars``;
 ``leg.md`` is given LEG (the box), LEG_ID (its reservation id), LEG_WT (the far-side worktree),
 LEG_CHECKOUT and the leg's ``vars`` besides. The reservations' purposes are rendered with the same
 NAMEs, PROJECT aside.
@@ -259,7 +260,7 @@ from ludics import cli, proc
 from ludics.fleetworker.board import place_key, placements_field, row_placements
 from ludics.fleetworker.boardstore import NO_BOARD_EXIT, legacy_farside
 from ludics.fleetworker.config import Config, in_roster
-from ludics.fleetworker.execution import gh_timeout, listing, records_of
+from ludics.fleetworker.execution import BATCH_SLOT_WAIT, gh_timeout, listing, records_of
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.lease import anchor_gate, mutation_failure_status, triage_gate
 from ludics.fleetworker.takeover import board_status, row_of
@@ -890,7 +891,7 @@ def values_of(prep: Prep) -> dict[str, str]:
                    # Pure rendering callers can supply a Prep without resolving repository refs.
                    "BASE_ORIGIN": prep.base_origin or f"explicit commit {prep.base}", "SCR": prep.scratch, "WORKER": prep.worker,
                    "SCR_PARENT": os.path.dirname(prep.scratch), "HOST": prep.host, "MODE": prep.mode,
-                   "ACCEPTANCE": prep.acceptance or "standard"})
+                   "ACCEPTANCE": prep.acceptance or "standard", "SLOT_WAIT": BATCH_SLOT_WAIT})
     if prep.issue_ref:
         values["ISSUE"] = prep.issue_ref
     else:
