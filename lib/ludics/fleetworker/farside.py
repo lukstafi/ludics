@@ -8,7 +8,9 @@ bash, tmux, jq, git and Perl for a CLI worker; no far side here needs Python (th
 preflight only ASKS whether the box has one, below).
 
 Every text is the shell's heredoc byte for byte, so a box runs exactly what it ran before the port,
-and the comments inside them are the design notes they always were. What each one is, and the
+and the comments inside them are the design notes they always were. One part is generated:
+LOG_LAST_RESULT's gemini handoff guard spells its regexes from THE HANDOFF GRAMMAR (handoff.py, a
+leaf module, ludics#1760), the grammar wavedrive.classify reads. What each one is, and the
 composition the near side does around it:
 
   HELPERS      the prelude every far side starts with (``transport.prelude`` prefixes the paths,
@@ -38,6 +40,8 @@ unlinks only the entries it inspected, followed by a non-recursive rmdir.
 
 import re
 import shlex
+
+from ludics.fleetworker.handoff import JQ_FENCE, JQ_FENCE_TAIL, JQ_HANDOFF_LINE
 
 
 # Every far-side script starts with this, after the paths and BOX (``transport.prelude``): the same
@@ -1737,31 +1741,32 @@ case "$kind" in
   # agy concatenates every agent_response step of a turn (each reactive-wakeup wait message plus
   # the final reply) into .result.response (#1308). Match codex last-message semantics by taking
   # the last non-empty DONE agent_response step of the last completed turn, verified fail-closed
-  # as a line-boundary suffix of .result.response AND with no LIVE handoff line in the stripped
-  # prefix: a line starting, after any leading whitespace Python's str.strip removes (what
-  # wavedrive.classify strips: U+0085, U+00A0, U+2000-U+200A ... besides spaces, tabs and CRs;
-  # LF is the line break), with a wavedrive.HANDOFF_TOKENS token, the
-  # driver's markers and the coordinator's handoffs (PLAN_ESCALATION, NEEDS_DESIGN ...) alike,
-  # as a whole word: no letter, digit or underscore after it, so `PENDING_TTL` in progress text
-  # is no handoff (#1735; pinned in test_fleetworker_wave.py); fall back to .result.response whole
-  # otherwise so wavedrive.classify sees every handoff, a plan's neighbours included. The
-  # prefix's LF lines are read with the fence half of wavedrive.marker_lines' closed list, and
-  # nothing else (#1381): a fence opens on a line of up to three spaces, three or more backticks
-  # or tildes and an info string (no backtick in a backtick fence's), and closes on a line of up to three spaces, a run of the same character at
-  # least as long, and only spaces, tabs or CRs after it. A marker line inside a fence that closes
+  # as a line-boundary suffix of .result.response AND with no LIVE handoff line in the
+  # prefix, read by THE HANDOFF GRAMMAR (handoff.py, #1760), the one wavedrive.classify reads:
+  # marker_line is handoff.HANDOFF_LINE after handoff.LEADING_SPACE (what str.strip removes; LF is
+  # the line break), the driver's markers and the coordinator's handoffs (PLAN_ESCALATION,
+  # NEEDS_DESIGN ...) alike, each a whole word, so `PENDING_TTL` in progress text is no handoff
+  # (#1735). Its regexes are generated from those constants when this script is assembled, and a
+  # differential corpus in test_fleetworker_wave.py pins the rest against classify. Fall back to
+  # .result.response whole otherwise so wavedrive.classify sees every handoff, a plan's
+  # neighbours included. The prefix's LF lines are read with the fence half of
+  # wavedrive.marker_lines' closed list, and nothing else (#1381): a fence opens on a
+  # handoff.MARKER_FENCE line (up to three spaces, three or more backticks or tildes and an info
+  # string, no backtick in a backtick fence's), and closes on one with a run of the same character
+  # at least as long and only handoff.FENCE_TAIL after it. A marker line inside a fence that closes
   # within the prefix is an example, not live. A fence still open where the prefix ends keeps the
   # response whole, marker or not: the final step's lines are inside it as wavedrive reads the
   # whole, and alone they would read as live. `>` lines never match a marker line. Indented code,
   # list-relative fences, inline spans and HTML get no handling.
   gemini) prog='def marker_line:
-      test("^[ \\t\u000b\u000c\r\u001c-\u001f\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]*(?:PLAN_READY|END_PLAN_READY|WINDOWS_WITNESS_REQUEST|EXECUTION_REQUEST|EXECUTION_RESULT|REVIEW_REQUEST|CONFIRM_REQUEST|HANDBACK|NEEDS_DESIGN|PLAN_ESCALATION|PENDING|EXECUTION_REBIND|END_EXECUTION_REQUEST)(?![A-Za-z0-9_])");
+      test(""" + JQ_HANDOFF_LINE + r""");
     def prefix_has_marker:
       reduce split("\n")[] as $l ({fence: "", live: false};
         .fence as $f
-        | [$l | match("^ {0,3}(`{3,}|~{3,})(.*)$") | .captures[] | (.string // "")] as $b
+        | [$l | match(""" + JQ_FENCE + r""") | .captures[] | (.string // "")] as $b
         | if .live then .
           elif $f != "" then
-            (if ($b | length) == 2 and ($b[0] | startswith($f)) and ($b[1] | test("^[ \\t\\r]*$")) then .fence = "" else . end)
+            (if ($b | length) == 2 and ($b[0] | startswith($f)) and ($b[1] | test(""" + JQ_FENCE_TAIL + r""")) then .fence = "" else . end)
           elif ($b | length) == 2 and (($b[0] | startswith("~")) or (($b[1] | contains("`")) | not)) then .fence = $b[0]
           elif ($l | marker_line) then .live = true
           else . end)

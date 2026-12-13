@@ -22,7 +22,7 @@ from typing import Any
 from unittest import mock
 
 from ludics import agy, cli, proc
-from ludics.fleetworker import assign, boardstore, execution, farside, farsideclose, gate, placement, preflight, registry, revision, takeover, tally, tiprun, wave, wavedecide, wavedefaults, wavedrive, wavelaunch, waveloop, waveprep, wavereview, waveunprep, workers
+from ludics.fleetworker import assign, boardstore, execution, farside, farsideclose, gate, handoff, placement, preflight, registry, revision, takeover, tally, tiprun, wave, wavedecide, wavedefaults, wavedrive, wavelaunch, waveloop, waveprep, wavereview, waveunprep, workers
 from ludics.fleetworker.boardstore import NO_BOARD_EXIT
 from ludics.fleetworker.supervision import cap_line, confirms_line, converge_line, converge_note, listed_line
 from ludics.fleetworker.config import Config, load_config
@@ -4148,6 +4148,27 @@ def last_result_jq(stream: str) -> str:
     return out[:-1]
 
 
+def last_results_jq(streams: Sequence[str]) -> list[str]:
+    """last_result_jq over each of <streams>, one record each, read by ONE bash (a corpus of hundreds):
+    each read in its own subshell, its output and status NUL-delimited."""
+    with tempfile.TemporaryDirectory() as state:
+        names = [f"w{i}" for i in range(len(streams))]
+        for name, stream in zip(names, streams, strict=True):
+            record = os.path.join(state, "workers", name)
+            os.makedirs(record)
+            with open(os.path.join(record, "meta"), "w") as f:
+                f.write("kind=gemini\n")
+            with open(os.path.join(record, "stream.jsonl"), "w") as f:
+                f.write(stream)
+        script = (f"STATE={shlex.quote(state)}\nBOX=box\nTMUX_SOCKET=\n" + farside.HELPERS
+                  + 'for w in "$@"; do (set -- "$w"\n' + farside.LOG_LAST_RESULT + "\n); printf '\\0%s\\0' \"$?\"; done\n")
+        done = subprocess.run(["bash", "-c", script, "last-result", *names], capture_output=True, check=False)
+    parts = done.stdout.decode("utf-8", "surrogateescape").split("\0")
+    if done.returncode != 0 or len(parts) != 2 * len(streams) + 1:
+        raise AssertionError(f"rc={done.returncode} {len(parts)} parts: {done.stderr.decode('utf-8', 'replace')}")
+    return [out[:-1] if rc == "0" and out.endswith("\n") else f"rc={rc} {out}" for out, rc in zip(parts[0::2], parts[1::2])]
+
+
 def _turn_reset_streams() -> tuple[tuple[str, str, str], ...]:
     steps = (agy_step(1, "DONE", "Done."),)
     response = "Different turn.\nDone."
@@ -5444,12 +5465,63 @@ class Markers(unittest.TestCase):
             got = wavedrive.classify(f"PLAN_READY\n> REVIEW_REQUEST 8 {A}\nEND_PLAN_READY\n{outside}")
             self.assertEqual((got.kind, got.why.startswith("a PLAN_READY plan beside another marker")), ("other", True), outside)
 
-    def test_farside_gemini_marker_guard_matches_wavedrive(self) -> None:
-        from ludics.fleetworker import farside
-        match = re.search(r"def marker_line:\s*test\(\"[^\"]*\(\?:([^)]+)\)\(\?!\[A-Za-z0-9_\]\)\"\)", farside.LOG_LAST_RESULT)
-        self.assertIsNotNone(match, "farside.LOG_LAST_RESULT must define marker_line over HANDOFF_TOKENS")
-        assert match is not None
-        self.assertEqual(tuple(match.group(1).split("|")), wavedrive.HANDOFF_TOKENS)
+    @unittest.skipIf(shutil.which("bash") is None or shutil.which("jq") is None, "no bash or no jq: the jq reader is not run")
+    def test_the_gemini_guard_and_classify_read_one_handoff_grammar(self) -> None:
+        # #1760: farside.LOG_LAST_RESULT's gemini guard keeps a turn's whole response exactly when
+        # classify's reading of the earlier steps finds a live handoff line there, or leaves a fence
+        # open that would swallow the final step. One corpus of earlier steps goes to both readers:
+        # each token bare, as a word and as an identifier's head; every character str.isspace accepts
+        # (but LF) and a few that it does not, before a token; the fence and `>` forms (#1381).
+        tokens = handoff.HANDOFF_TOKENS
+        spaces = [chr(c) for c in range(0x110000) if chr(c).isspace() and chr(c) != "\n"]
+        earlier = [
+            *(f"{token}{tail}\n" for token in tokens for tail in ("", " x", ":x", "\t", "{}", "\u00e9", "_TTL x", "S", "0", "a")),
+            *(f"{lead}{token} x\n" for token in tokens for lead in ("x", "-", "*", "`", "> ", "   >", "    >")),
+            "pending x\n", "Waiting.\n", "Waiting.\n\n", "\r\n", "PENDING_TTL is unchanged.\nPENDING\n",
+            *(f"{space}PLAN_ESCALATION A or B?\n" for space in spaces),
+            *(f"Waiting.\n{space}{space}NEEDS_DESIGN which lease?\n" for space in spaces),
+            *(f"{lead}HANDBACK t1\n" for lead in ("\u200b", "\ufeff", "\u180e", "\u2060", "\x00", "\x1b", "\u00ad")),
+            "EXECUTION_REQUEST\n{}\nEND_EXECUTION_REQUEST\n", "  END_EXECUTION_REQUEST\n",
+        ]
+        fenced = "PLAN_ESCALATION A or B?"
+        for opening, closing in (
+                ("```", "```"), ("~~~", "~~~"), ("````", "```"), ("```", "````"), ("   ```", "   ```"), ("    ```", "```"),
+                ("```", "    ```"), ("```", "```x"), ("```", "``` \t\r"), ("```", "```\u00a0"), ("```", "~~~"), ("~~~", "```"),
+                ("``` py", "```"), ("``` a`b", "```"), ("~~~ a`b", "~~~"), ("```\r", "```"), ("``` \u2028", "```"),
+                ("~~", "~~"), ("> ```", "> ```"), ("\u00a0```", "```")):
+            earlier += [f"{opening}\n{fenced}\n{closing}\n", f"Progress.\n{opening}\n{fenced}\n",
+                        f"{opening}\nx\n{closing}\n", f"{opening}\nx\n{closing}\n{fenced}\n"]
+
+        def classify_reads_a_handoff(prefix: str) -> bool:
+            # classify's own reader on the earlier steps: a probe line after them reads None exactly
+            # when a fence is still open there.
+            marked = list(wavedrive.marker_lines(prefix + "probe"))
+            return marked[-1] is None or any(line is not None and handoff.HANDOFF_LINE.match(line.strip()) for line in marked[:-1])
+
+        plan, back = "PLAN_READY\n## Approach\nA.\nEND_PLAN_READY\n", "HANDBACK t89\nMerged /pull/17.\n"
+        cases = [(prefix, plan if i % 2 else back) for i, prefix in enumerate(earlier)]
+        reads = last_results_jq([agy_stream(prefix + final, steps=(agy_step(1, "DONE", prefix), agy_step(2, "DONE", final)))
+                                 for prefix, final in cases])
+        kept = {True: 0, False: 0}
+        for (prefix, final), read in zip(cases, reads, strict=True):
+            with self.subTest(prefix=prefix):
+                self.assertIn(read, (prefix + final, final))
+                self.assertEqual(read == prefix + final, classify_reads_a_handoff(prefix))
+                kept[read == prefix + final] += 1
+        # The corpus tries both outcomes, often: an oracle that one side satisfies by accident is no oracle.
+        self.assertGreater(min(kept.values()), 100, kept)
+
+    def test_a_handoff_token_is_a_whole_word_beside_a_plan_too(self) -> None:
+        # #1760: classify reads the handoff grammar the gemini guard reads, so an identifier that
+        # starts with a token is progress text beside a plan, as it is to the guard (#1735), while a
+        # token as a word is the coordinator's.
+        plan = "PLAN_READY\n## Approach\nA.\nEND_PLAN_READY\n"
+        self.assertEqual(wavedrive.classify("PENDING_TTL is unchanged.\n" + plan).kind, "plan")
+        self.assertEqual(wavedrive.classify(plan + "HANDBACKS are next.\n").kind, "plan")
+        for word in ("PENDING TTL", "PENDING:", "\u00a0PLAN_ESCALATION A or B?"):
+            with self.subTest(word=word):
+                self.assertEqual(wavedrive.classify(word + "\n" + plan).kind, "other")
+        self.assertTrue(wavedrive.classify("PENDING_TTL is unchanged.").markerless)
 
     @unittest.skipIf(shutil.which("bash") is None or shutil.which("jq") is None, "no bash or no jq")
     def test_gemini_step_selection_keeps_a_coordinator_handoff_beside_a_plan(self) -> None:

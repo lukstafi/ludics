@@ -402,6 +402,13 @@ fleetworker/farside.py:LS
     issue-wave/scripts/test-fleet-worker.sh "launch /" "failure verdicts"
     lib/ludics/tests/test_bash_fragments.py
 
+fleetworker/handoff.py
+    issue-wave/scripts/test-fleet-worker.sh "gemini workers" "log --last-result" "wave kit" "execution assign"
+    issue-wave/scripts/test-fleet-execution.py
+    lib/ludics/tests/test_bash_fragments.py
+    lib/ludics/tests/test_fleetworker_wave.py
+    lib/ludics/tests/test_fleetworker_assign.py
+
 fleetworker/execution.py fleetworker/registry.py
     issue-wave/scripts/test-fleet-worker.sh execution "prs (" refresh "base gate" "launch /" "wave kit" board
     issue-wave/scripts/test-fleet-execution.py

@@ -3332,7 +3332,7 @@ gemini_split lr-gemini-fence-info whole '"Progress.\n``` see `x`\nEXECUTION_RESU
 expect_exact "...as does one after a backtick info string holding a backtick (no fence)" 0 "$TMP/want-lr-gemini-fence-info" -- "$FW" log testbox lr-gemini-fence-info --last-result
 gemini_split lr-gemini-fence-indent whole '"Progress.\n    ```\nREVIEW_REQUEST 17 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n    ```\n"' "$handback"
 expect_exact "...and one under a four-space indent (indented code, not a fence)" 0 "$TMP/want-lr-gemini-fence-indent" -- "$FW" log testbox lr-gemini-fence-indent --last-result
-# #1735: a coordinator handoff (wavedrive.HANDOFF_TOKENS) is guarded like a marker, in either step
+# #1735: a coordinator handoff (handoff.HANDOFF_TOKENS) is guarded like a marker, in either step
 # order beside a plan, while one only quoted in an earlier step leaves the plan alone.
 plan='"PLAN_READY\n## Approach\nA.\nEND_PLAN_READY\n"'
 gemini_split lr-gemini-escalate-first whole '"PLAN_ESCALATION A or B? I recommend A.\n"' "$plan"

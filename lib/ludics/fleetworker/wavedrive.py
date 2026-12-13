@@ -86,7 +86,10 @@ Two of them in one message (including a later ``HANDBACK`` line beside another m
 line's first word. A paired worker's PLAN ENVELOPE is read first: a
 message with a line that is exactly ``PLAN_READY`` and a later one exactly ``END_PLAN_READY`` is a
 ``plan`` turn (PAIRED PLANNING, below), whatever lines it holds, since a plan's Verification
-section may quote a marker (an ``EXECUTION_REQUEST`` example) that is no request.
+section may quote a marker (an ``EXECUTION_REQUEST`` example) that is no request. A handoff line
+outside the envelope (``handoff.HANDOFF_LINE``: a stripped line starting with a ``HANDOFF_TOKENS``
+token as a whole word, so ``PENDING_TTL`` is none) makes it the coordinator's turn instead. THE
+HANDOFF GRAMMAR (handoff.py, #1760) is the one farside.LOG_LAST_RESULT's Gemini step selection reads.
 
   re-prompt a Gemini final with no recognised or misplaced marker gets one automatic request
             to resend, per worker session. Explicit coordinator handoffs (``NEEDS_DESIGN``,
@@ -254,7 +257,7 @@ message (saved by hand, by an earlier driver, or a save cut before its record) i
 overwritten: attention, the stage held.
 A Gemini CLI worker's plans are paired like any other's (#1754): agy's step selection
 (farside.LOG_LAST_RESULT) keeps the whole response when an earlier step holds a handoff line
-(wavedrive.HANDOFF_TOKENS, #1735), so a ``PLAN_ESCALATION`` beside the plan reaches THE MARKERS,
+(handoff.HANDOFF_LINE, #1735, #1760), so a ``PLAN_ESCALATION`` beside the plan reaches THE MARKERS,
 which make the turn the coordinator's.
 
 THE WAKE (ludics#1475; assign.py's THE WAKE ROUTINE, which ``execution assign --wake`` runs too). A box
@@ -556,6 +559,8 @@ from ludics.fleetworker.takeover import DONE_STATES, board_document, state_word
 from ludics.fleetworker.tally import said, suffix
 from ludics.fleetworker.transport import Done, substitution
 from ludics.fleetworker.execution import field, listing, records_of
+# THE HANDOFF GRAMMAR, the one farside.LOG_LAST_RESULT's gemini prefix guard is generated from (#1760).
+from ludics.fleetworker.handoff import FENCE_TAIL, HANDOFF_LINE, MARKER_FENCE, MARKER_QUOTE, MARKER_TOKENS
 from ludics.fleetworker.wave import (USAGE, WORD, Wave, acquire_startup_lock, clock_step, load_quiet, load_wave, parse_wave, save_quiet,
                                      shim, utc_now)
 from ludics.fleetworker.wavebrief import write_atomically
@@ -617,17 +622,6 @@ WORKTREE = re.compile(r" \| head=([0-9a-f]{4,}) [^|]*?\bdirty=([0-9]+) branch=(\
 REGISTRY_WAIT = 60.0  # A STALL's registry read: an anchor that answers ssh and hangs is unread past this
 ASK = re.compile(r"(REVIEW|CONFIRM)_REQUEST #?([1-9][0-9]*) ([0-9a-f]{40})")
 RESULT = re.compile(r"EXECUTION_RESULT (\{.*\})")
-# Canonical line-leading marker tokens of THE MARKERS.
-MARKER_TOKENS = (
-    "PLAN_READY", "END_PLAN_READY", "WINDOWS_WITNESS_REQUEST",
-    REQUEST_OPEN, "EXECUTION_RESULT", "REVIEW_REQUEST", "CONFIRM_REQUEST", "HANDBACK",
-)
-COORDINATOR_TOKENS = ("NEEDS_DESIGN", "PLAN_ESCALATION", "PENDING", "EXECUTION_REBIND")
-# Every line-leading token a turn hands off with, the driver's or the coordinator's: what classify
-# reads beside a plan and what farside.LOG_LAST_RESULT's gemini prefix guard keeps (pinned, #1735).
-HANDOFF_TOKENS = (*MARKER_TOKENS, *COORDINATOR_TOKENS, REQUEST_CLOSE)
-MARKER_FENCE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)")
-MARKER_QUOTE = re.compile(r" {0,3}>")
 PULL = re.compile(r"/pull/([1-9][0-9]*)")
 SHA40 = re.compile(r"[0-9a-f]{40}")
 REF = re.compile(r"[^#\s]+#([1-9][0-9]*)")
@@ -881,7 +875,7 @@ def marker_lines(message: str) -> Iterator[str | None]:
             continue
         boundary = MARKER_FENCE.fullmatch(line)
         if fence:
-            if boundary and boundary[1].startswith(fence) and not boundary[2].strip(" \t\r"):
+            if boundary and boundary[1].startswith(fence) and not boundary[2].strip(FENCE_TAIL):
                 fence = ""
             yield None
         elif boundary and (boundary[1][0] == "~" or "`" not in boundary[2]):
@@ -907,7 +901,7 @@ def classify(message: str) -> Turn:
         opened = lines.index("PLAN_READY")
         closed = opened + lines[opened:].index("END_PLAN_READY")
         handoff = [line.split()[0] for line in lines[:opened] + lines[closed + 1:]
-                   if line.startswith(HANDOFF_TOKENS)]
+                   if HANDOFF_LINE.match(line)]
         if handoff:
             # A marker beside a plan (PLAN_ESCALATION: the user's question; a request, a review) is one
             # the relay would drop: the turn is the coordinator's, whatever plan it carries.
@@ -950,7 +944,7 @@ def classify(message: str) -> Turn:
     if found:
         return Turn("other", "a final message with more than one marker: " + ", ".join(t.kind for t in found))
     return Turn("other", f"no marker this driver answers; the last line starts {original[-1].split()[0][:40]!r}",
-                markerless=not any(line.startswith(HANDOFF_TOKENS) for line in lines))
+                markerless=not any(HANDOFF_LINE.match(line) for line in lines))
 
 
 def rows_of(doc: dict[str, Any]) -> list[tuple[str, dict[str, str]]]:
