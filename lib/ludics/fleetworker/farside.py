@@ -5,8 +5,9 @@ a status means to the coordinator -- to Python. What runs ON a box stays the bas
 script is composed here, read by ``bash -s`` on the box (a local child for this box, ``ssh <box>
 bash -s`` for any other: ``transport.run_on``), its arguments as positional parameters. A box needs
 bash, tmux, jq, git and Perl for a CLI worker; no far side here needs Python (the
-preflight only ASKS whether the box has one, below) but ``status --slots`` (STATUS_SLOTS), which
-starts the box's fleet-worker.sh as a leg's far side does, and says so when it cannot.
+preflight only ASKS whether the box has one, below) but ``status --slots`` (STATUS_SLOTS) and a
+gemini ``unstick --interrupt`` (UNSTICK's OWN_HOLDS), which start the box's fleet-worker.sh as a
+leg's far side does, and say so when they cannot.
 
 Every text is the shell's heredoc byte for byte, so a box runs exactly what it ran before the port,
 and the comments inside them are the design notes they always were. One part is generated:
@@ -29,6 +30,8 @@ composition the near side does around it:
   VERDICT      the verdict of a finished worker, for ATTACH and CLOSE
   ATTACH, STATUS, LOG, LOG_LAST_RESULT, UNSTICK (after ghprobe), CLOSE, LS
   STATUS_TREE, STATUS_SLOTS  ``status --tree`` / ``--slots``'s lines, each before STATUS (ludics#1745)
+  HOLDERS_READ the box's ``execution slot --holders`` listing, for STATUS_SLOTS and OWN_HOLDS
+  OWN_HOLDS    the slots held for a worker's own checkout, for UNSTICK's gemini interrupt (ludics#1756)
   TARGET_READER the meta's `target_repo=` line, for RECORD_TARGET, UNSTICK and CLOSE
   RECORD_TARGET the worker's GitHub repository, read under its lock by unstick and close before their lease gate
 
@@ -1748,10 +1751,13 @@ status_tree "$1"
 # prelude's `fleet_worker` (the coordinator's fleet knobs, as a leg's far side starts fleet-worker.sh),
 # bounded; anything else -- no Python, no fleet name here, a timeout -- is one `SLOT? exit=<n> <last
 # line>` line. The only far side here that needs Python, and only when asked.
-STATUS_SLOTS = r"""status_slots() {
-  local fw out rc l
-  fw="$(expand_tilde "$SKILLS_REPO")/issue-wave/scripts/fleet-worker.sh"
-  out=$(bounded 60 fleet_worker "$fw" execution slot --holders); rc=$?
+HOLDERS_READ = r"""holders_read() {
+  bounded 60 fleet_worker "$(expand_tilde "$SKILLS_REPO")/issue-wave/scripts/fleet-worker.sh" execution slot --holders
+}
+"""
+STATUS_SLOTS = HOLDERS_READ + r"""status_slots() {
+  local out rc l
+  out=$(holders_read); rc=$?
   if [ "$rc" != 0 ]; then
     printf 'SLOT? exit=%s %s\n' "$rc" "$(printf '%s\n' "$out" | tail -n 1 | cut -c1-200)"; return 0
   fi
@@ -1759,6 +1765,31 @@ STATUS_SLOTS = r"""status_slots() {
   while IFS= read -r l; do case "$l" in '{'*) printf 'SLOT %s\n' "$l" ;; esac; done <<< "$out"
 }
 status_slots
+"""
+
+
+# THE OWN HOLDS (ludics#1756), for UNSTICK's gemini interrupt: `own_holds <checkout>` prints one
+# line per slot this box's `execution slot --holders` lists as `held` under a holder record THE
+# CONFIRMATION gives `confirmed` whose `own_checkout` is <checkout> (holders.py's header: the
+# realpath the batch's --own-checkout named; compared byte-equal once one trailing slash is dropped,
+# as execution.py's same_checkout), and nothing when there is none; it fails, printing why, when the
+# listing did not run. A fail-closed read of the listing, and A STALL's boundary (stalltree.py's THE
+# OWN HOLD): an unconfirmed or unknown record, a record with no `own_checkout` (a batch that named
+# no --own-checkout, a fleet-worker older than #1745), a batch still waiting for a slot, a run on
+# another box, and every process, are not read here.
+OWN_HOLDS = HOLDERS_READ + r"""own_holds() {
+  local out rc
+  out=$(holders_read); rc=$?
+  if [ "$rc" != 0 ]; then
+    printf 'the listing exited %s: %s' "$rc" "$(printf '%s\n' "$out" | tail -n 1 | cut -c1-200)"; return 1
+  fi
+  printf '%s\n' "$out" | jq -Rr --arg c "${1%/}" '
+    fromjson? | select(type == "object" and .event == "held" and (.record | type) == "object"
+      and .record.verdict == "confirmed" and (.record.own_checkout | type) == "string"
+      and (.record.own_checkout | rtrimstr("/")) == $c)
+    | "slot \(.slot) (pid \(.record.pid), taken \(.record.taken // "at an unknown time"), \(.record.command // "no command recorded"))"' 2>/dev/null ||
+    { printf 'jq could not read the listing'; return 1; }
+}
 """
 
 
@@ -1899,11 +1930,13 @@ TARGET_READER = r"""target_line() {
 
 
 # `unstick`'s far side, after ghprobe. Args: name kill stamp mid dwait rid given exp_sid exp_res
-# exp_cnt exp_target (RECORD_TARGET's line), then the extra CLI args. An empty stamp is a bare --interrupt, with no message staged.
+# exp_cnt exp_target (RECORD_TARGET's line) held, then the extra CLI args. An empty stamp is a bare --interrupt, with no message staged.
+# held (an interrupt's only; ``workers.open_executions``): the worker's open non-standing registry
+# records as one line, empty for none, or `?<why>` when the registry was not read.
 # When any of exp_sid/exp_res/exp_cnt is non-empty, verify inside the per-worker lock before
 # placing the message into $d/messages AND again at the append/resume boundary that the worker is
 # still parked at that exact basis.
-UNSTICK = _CLAUDE_STREAM_READERS + TARGET_READER + r"""name="$1" kill="$2" stamp="$3" mid="$4" dwait="$5" rid="$6" given="$7" exp_sid="$8" exp_res="${9}" exp_cnt="${10}" exp_target="${11}"; shift 11
+UNSTICK = _CLAUDE_STREAM_READERS + TARGET_READER + OWN_HOLDS + r"""name="$1" kill="$2" stamp="$3" mid="$4" dwait="$5" rid="$6" given="$7" exp_sid="$8" exp_res="${9}" exp_cnt="${10}" exp_target="${11}" held="${12}"; shift 12
 # "$@": the CLI args the unstick named; given=1 when it named any (`--`, even with none after it).
 # An empty stamp: a bare --interrupt, with no message staged or to place.
 d="$WORKERS/$name"; staged=""; [ -z "$stamp" ] || staged="$STATE/incoming/$name-$stamp.md"
@@ -2085,8 +2118,38 @@ fi
 # Recheck the guarded basis before entering the resume path (in case a live Claude worker changed state
 # and exited between the opening check and the live-append check above).
 [ -z "$exp_sid$exp_res$exp_cnt" ] || check_basis "$(state_of "$name")" 1
-# An interrupt has no other path: it never falls back to a kill or a resume.
-[ -z "$rid" ] || { echo "UNSTICK REFUSED $BOX/$name: --interrupt reaches only a live claude worker on the stream-json channel, and this is kind=$kind, $(state_of "$name")$(is_stream "$name" || echo ', one process per turn') -- nothing was sent; \`unstick --message\` resumes an ended worker, \`--kill\` stops a live one"; exit 1; }
+# THE GEMINI INTERRUPT (ludics#1756). An agy turn is one process, so --interrupt on a live gemini
+# worker stops that process and resumes the same conversation with the message, its first line
+# INTERRUPT_LINE: the kill-and-resume below, read first and refused, naming the record, while the
+# worker holds an open execution of its own -- a non-standing registry record whose request.worker
+# is this worker (a leg, a hold, a measurement: read on the anchor by the near side, handed in as
+# $held, and an unread registry refuses too), or a slot on this box held for its own worktree
+# (OWN_HOLDS, whose listing not running refuses too). The boundary: the guard is a read before the
+# stop, not a lock -- a batch the worker starts between the read and the stop (the launch lock's
+# wait, at most) is not seen. Any other interrupt has no other path: it never falls back to a kill
+# or a resume.
+if [ -n "$rid" ]; then
+  if [ "$kind" != gemini ] || ! running "$name"; then
+    echo "UNSTICK REFUSED $BOX/$name: --interrupt reaches only a live claude worker on the stream-json channel or a live gemini worker, and this is kind=$kind, $(state_of "$name")$([ "$kind" = gemini ] || is_stream "$name" || echo ', one process per turn') -- nothing was sent; \`unstick --message\` resumes an ended worker, \`--kill\` stops a live one"; exit 1
+  fi
+  [ -n "$stamp" ] || { echo "UNSTICK REFUSED $BOX/$name: a gemini interrupt stops the turn's process and resumes the conversation with a message -- pass --message <file>; nothing was stopped"; exit 1; }
+  case "$held" in
+    '') ;;
+    '?'*) echo "UNSTICK REFUSED $BOX/$name: its open executions were not read (${held#?}); nothing was stopped"; exit 1 ;;
+    *) echo "UNSTICK REFUSED $BOX/$name: it holds an open execution of its own, $held -- an interrupt would stop that run mid-flight; nothing was stopped (interrupt it once the record is concluded)"; exit 1 ;;
+  esac
+  canon_cwd=$(cd "$cwd" 2>/dev/null && pwd -P) && [ -n "$canon_cwd" ] ||
+    { echo "UNSTICK REFUSED $BOX/$name: cannot resolve its worktree $cwd; nothing was stopped"; exit 1; }
+  holds=$(own_holds "$canon_cwd") ||
+    { echo "UNSTICK REFUSED $BOX/$name: this box's slot holders were not read ($holds); nothing was stopped"; exit 1; }
+  [ -z "$holds" ] ||
+    { echo "UNSTICK REFUSED $BOX/$name: its worktree $canon_cwd holds $(printf '%s' "$holds" | tr '\n' ';' | sed 's/;/; /g') on $BOX -- an interrupt would stop that batch mid-flight; nothing was stopped (interrupt it once the batch ends)"; exit 1; }
+  INTERRUPT_LINE="(fleet-worker: your previous turn was interrupted by the coordinator before it finished; re-read your worktree, branch and PR before acting on the message below.)"
+  { printf '%s\n\n' "$INTERRUPT_LINE" && cat "$d/messages/$stamp.md"; } > "$d/messages/$stamp.md.new" 2>/dev/null &&
+    mv -f "$d/messages/$stamp.md.new" "$d/messages/$stamp.md" 2>/dev/null ||
+    { rm -f "$d/messages/$stamp.md.new"; echo "UNSTICK REFUSED $BOX/$name: cannot put the interrupt's line before the message at $d/messages/$stamp.md; nothing was stopped"; exit 1; }
+  was=$(state_of "$name"); kill=1
+fi
 # The args this resume runs with (ludics#539): the unstick's own, which replace the record's once
 # it has started, else the launch's, recorded in cli-args -- a resume without them fell back to
 # the config default model.
@@ -2111,7 +2174,8 @@ if [ "$kind" = gemini ]; then
     { echo "UNSTICK REFUSED $BOX/$name: ${why2:-cannot write the message as the agy input line}; nothing was changed"; exit 1; }
 fi
 # Why this unstick resumes rather than appends, for the RESUMED line.
-if [ "$kind" = codex ]; then why="codex: one process per turn"
+if [ -n "$rid" ]; then why="interrupt: the gemini turn's process was stopped"
+elif [ "$kind" = codex ]; then why="codex: one process per turn"
 elif [ "$kind" = gemini ]; then why="gemini: one process per turn"
 elif running "$name"; then why="kill-and-resume: --kill stopped the live CLI"
 else why="resume: the CLI had ended"; fi
@@ -2141,6 +2205,7 @@ done
 if pgrep -f -- "$pat" >/dev/null 2>&1; then
   echo "UNSTICK REFUSED $BOX/$name: a process still carries session $sid after TERM: $(pgrep -fl -- "$pat" | head -n 3 | tr '\n' ';')"; exit 1
 fi
+[ -z "$rid" ] || echo "INTERRUPTED $BOX/$name kind=gemini session=$sid from=$was: the turn's process was stopped"
 # A resume creates a session too, with no preflight in front of it.
 msg=$(tmux_env_check) || { echo "UNSTICK REFUSED $BOX/$name: $msg"; exit 1; }
 tmux_gh_check || { echo "UNSTICK REFUSED $BOX/$name: $tmux_gh_msg"; exit 1; }

@@ -44,7 +44,7 @@ from ludics.fleetworker.supervision import (
     wave_workers,
 )
 from ludics.fleetworker.workers import feeder_wait_ok, preflight_note, valid_name
-from ludics.fleetworker.transport import Done
+from ludics.fleetworker.transport import UNREACHABLE, Done
 from ludics.prreview.core import Json, JsonStreamError, json_docs, json_stream
 from ludics.prreview.jqsem import JqError, jstr, tojson
 
@@ -755,7 +755,7 @@ class UnstickTally(unittest.TestCase):
             return Done(0, "target_repo=o/r\n") if str(call[2]).endswith(farside.RECORD_TARGET) else Done(rc, "")
 
         with patch.object(workers, "anchor_gate", return_value=0), patch.object(workers, "put_file", return_value=Done(0, "")), \
-                patch.object(workers, "run_on", side_effect=far), \
+                patch.object(workers, "run_on", side_effect=far), patch.object(workers, "open_executions", return_value=""), \
                 patch.object(workers.tally, "after_unstick") as counted:
             return workers.cmd_unstick(self.cfg, ["box", "w1-42", *args]), counted
 
@@ -769,6 +769,34 @@ class UnstickTally(unittest.TestCase):
             rc, counted = self.unstick(failed, "--message", self.msg)
             self.assertEqual(rc, failed)
             counted.assert_not_called()
+
+
+class OpenExecutions(unittest.TestCase):
+    """ludics#1756: an interrupt's registry read -- the worker's outstanding non-standing records,
+    each named; an unread registry is said, never read as none."""
+
+    def setUp(self) -> None:
+        self.cfg = load_config(SCRIPT, {}, host="h")
+
+    def held(self, done: Done) -> str:
+        with patch.object(workers, "listing", return_value=done):
+            return workers.open_executions(self.cfg, "w1-42")
+
+    def test_only_the_workers_outstanding_non_standing_records_are_held(self) -> None:
+        def rec(rid: str, state: str, worker: str = "w1-42", **request: object) -> dict[str, object]:
+            return {"request_id": rid, "state": state,
+                    "request": {"worker": worker, "kind": "correctness", "execution_host": "rog", **request}}
+        records = [rec("leg", "running"), rec("hold", "reserved", kind="measurement"),
+                   rec("done", "concluded"), rec("life", "running", standing=True),
+                   rec("other", "running", worker="w1-43"), {"request_id": "odd", "state": "running", "request": "x"}]
+        self.assertEqual(self.held(Done(0, json.dumps(records))),
+                         "leg (correctness, running, on rog); hold (measurement, reserved, on rog)")
+        self.assertEqual(self.held(Done(0, "[]")), "")
+
+    def test_an_unread_registry_is_said(self) -> None:
+        self.assertEqual(self.held(Done(UNREACHABLE, "")), f"?the registry on {self.cfg.anchor} did not answer")
+        self.assertEqual(self.held(Done(1, "")), f"?the registry on {self.cfg.anchor} could not be listed (exit 1)")
+        self.assertEqual(self.held(Done(0, "not json")), f"?the registry on {self.cfg.anchor} could not be listed (exit 0)")
 
 
 class WorkerRepoFence(unittest.TestCase):
@@ -890,7 +918,7 @@ class WorkerRepoFence(unittest.TestCase):
         done = self.far_side(farside.CLOSE, "kind=claude\n", ["w", "1", ""], failing)
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
         self.assertIn("CLOSE REFUSED far/w: its record's repository could not be read or changed", done.stdout)
-        done = self.far_side(farside.UNSTICK, "kind=claude\n", ["w", "0", "1234", "mid", "5", "", "0", "", "", "", ""], failing)
+        done = self.far_side(farside.UNSTICK, "kind=claude\n", ["w", "0", "1234", "mid", "5", "", "0", "", "", "", "", ""], failing)
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
         self.assertIn("UNSTICK REFUSED far/w: its record's repository could not be read or changed", done.stdout)
 
@@ -930,7 +958,7 @@ class WorkerRepoFence(unittest.TestCase):
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
         self.assertIn("CLOSE REFUSED far/w: its record's repository could not be read or changed after the lease was checked", done.stdout)
         done = self.far_side(farside.UNSTICK, "kind=claude\ntarget_repo=o/other\n",
-                             ["w", "0", "1234", "mid", "5", "", "0", "", "", "", "target_repo=o/r"])
+                             ["w", "0", "1234", "mid", "5", "", "0", "", "", "", "target_repo=o/r", ""])
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
         self.assertIn("UNSTICK REFUSED far/w: its record's repository could not be read or changed after the lease was checked", done.stdout)
         for script in (farside.RECORD_TARGET, farside.UNSTICK, farside.CLOSE):

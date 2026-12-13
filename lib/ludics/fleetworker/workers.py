@@ -83,6 +83,7 @@ from typing import Any, cast
 from ludics import cli
 from ludics.fleetworker import farside, tally, tiprun
 from ludics.fleetworker.config import Config, fetch_timeout_s, short_hostname
+from ludics.fleetworker.execution import listing, records_of
 from ludics.fleetworker.gate import Read, base_check, read_until, reread_pause, target_or_die
 from ludics.fleetworker.identity import die, gen_uuid
 from ludics.fleetworker.lease import LEASE_LOST_STATUS, anchor_gate, lost_status, pinned_red_reason
@@ -906,6 +907,33 @@ def worker_repo(cfg: Config, verb: str, box: str, name: str, lost: int | None = 
     return 1, "", ""
 
 
+def open_executions(cfg: Config, name: str) -> str:
+    """THE GEMINI INTERRUPT's registry read (farside.UNSTICK, ludics#1756), UNSTICK's ``held``: the
+    anchor's outstanding (not concluded) records whose ``request.worker`` is ``name`` and that are
+    not standing -- a leg, a hold, a measurement; a standing record is the worker's whole life and
+    holds nothing -- as one line, ``<id> (<kind>, <state>, on <host>)`` each, ``; ``-joined; empty
+    for none; or ``?<why>`` when the registry was not read, which the far side refuses on as it does
+    on a record. Read for every interrupt (the near side does not know the worker's kind); only a
+    gemini worker's far side reads the answer."""
+    done = listing(cfg)
+    if done.unreachable:
+        return f"?the registry on {cfg.anchor} did not answer"
+    records = records_of(done.out) if done.rc == 0 else None
+    if records is None:
+        return f"?the registry on {cfg.anchor} could not be listed (exit {done.rc})"
+    held: list[str] = []
+    for record in records:
+        request: Any = record.get("request")
+        if record.get("state") == "concluded" or not isinstance(request, dict):
+            continue
+        request = cast(dict[str, Any], request)
+        if request.get("worker") != name or request.get("standing") is True:
+            continue
+        held.append(f"{record.get('request_id')} ({request.get('kind')}, {record.get('state')},"
+                    f" on {request.get('execution_host')})")
+    return "; ".join(held)
+
+
 def cmd_unstick(cfg: Config, args: list[str]) -> int:
     box, name = _box_and_name(args, "unstick")
     if not valid_name(name):
@@ -989,11 +1017,13 @@ def cmd_unstick(cfg: Config, args: list[str]) -> int:
     rc = anchor_gate(cfg, "UNSTICK", label, True, lost_status(cfg.lease_loss_status), repo=target)
     if rc != 0:
         return rc
+    # An interrupt's open executions, read last before the far side so the read is as fresh as it can be.
+    held = open_executions(cfg, name) if interrupt else ""
     script = prelude(cfg, box) + farside.ghprobe(knob(cfg, "FLEET_GH_TIMEOUT", "30")) + farside.UNSTICK
     # given: the unstick named its CLI args (`--`, even with none after it), which replace the
     # recorded ones; without it a resume reuses the launch's (ludics#539).
     done = run_on(cfg, box, script, [name, "1" if kill else "0", when, mid, dwait, rid, "1" if given else "0",
-                                     exp_session, exp_resumes, exp_results, line, *extra])
+                                     exp_session, exp_resumes, exp_results, line, held, *extra])
     if done.unreachable:
         return _unreachable(f"UNSTICK UNREACHABLE {box}/{name}")
     if done.rc == 0:
