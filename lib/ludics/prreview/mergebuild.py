@@ -2187,20 +2187,24 @@ def _no_verdict(label: str, stop: str, config: BuildConfig, ran: _Ran, what: str
             f"{config.timeout}s ({CONFIG_FILE}'s timeout); no verdict.",
             *buildhistory.overrun_advice(list(ran.earlier), config.timeout, CONFIG_FILE),
         )
-    slot: tuple[str, ...] = ()
-    if not ran.started and ran.slot_wait is not None:
-        # THE SLOT WAIT: a slot refusal for want of a free slot is this wrapper failure, so name the
-        # wait it had and the override that sets a longer one.
-        slot = (
-            "Where the slot refused for want of a free slot (its EXECUTION SLOT REFUSED line), it",
-            f"waited {ran.slot_wait[0]}s ({ran.slot_wait[1]}): {SLOT_WAIT_FLAG} <seconds> (merge's and",
-            f"merge-build's) or {SLOT_WAIT_VAR}=<seconds> sets that wait for the re-run.",
-        )
     fail(
         3,
         f"{stop}: {what} could not run (the wrapper exited",
         f"{done.rc} before the command did; what it said is above, on stderr). Retry.",
-        *slot,
+        *_slot_advice(ran),
+    )
+
+
+def _slot_advice(ran: _Ran) -> tuple[str, ...]:
+    """THE SLOT WAIT: a run the slot's wrapper ended before its command started (not a deadline)
+    may be a refusal for want of a free slot, so its refusal names the wait it had and the
+    override; nothing for a bare run, a started one or a deadline."""
+    if ran.started or ran.slot_wait is None or ran.done.rc == 124:
+        return ()
+    return (
+        "Where the slot refused for want of a free slot (its EXECUTION SLOT REFUSED line), it",
+        f"waited {ran.slot_wait[0]}s ({ran.slot_wait[1]}): {SLOT_WAIT_FLAG} <seconds> (merge's and",
+        f"merge-build's) or {SLOT_WAIT_VAR}=<seconds> sets that wait for the re-run.",
     )
 
 
@@ -2426,7 +2430,7 @@ def _against_base(
         for line in (base.done.stdout + base.done.stderr).splitlines():
             cli.say(f"  | {line}")
         fail(1, *plain, f"and the build of {base_ref} alone gave no verdict to compare. Merge {base_ref} in, fix the",
-             "clash, push, and merge again.")
+             "clash, push, and merge again.", *_slot_advice(base))
     if base.status == "0":
         cli.say(f"merge build {label}: {base_ref} alone PASSED in {base.took}s: the failure is the merge's own")
         fail(1, *plain, f"though each side is green on its own. Merge {base_ref} in, fix the clash, push, and merge again.")

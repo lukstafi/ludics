@@ -892,9 +892,9 @@ flight: a CI with `cancel-in-progress` cancels that run, and its verdict on the 
 
 **Where the repository asks, `merge` builds the merge commit first** (ludics-lite#611). A repository
 that names a build in `.github/ship-pr-merge-build` on its default branch gets the gated head built
-merged with the base's tip, locally (inside the box's run-time slot where it has slots, waiting for
-one up to what is left of `--wait`, or `--slot-wait <seconds>` (`SHIP_PR_MERGE_SLOT_WAIT`)), before
-the merge, and the merge refused when that build fails. The merge still waits only on the head's
+merged with the base's tip, locally (in the box's run-time slot where it has slots, waiting for one
+what is left of `--wait`, at least 30 min, or `--slot-wait <seconds>` (`SHIP_PR_MERGE_SLOT_WAIT`)),
+before the merge, and the merge refused when that build fails. The merge still waits only on the head's
 own verdict, so roll-forward stands. `prreview/mergebuild.py`'s
 header states the rest: the file's grammar (THE CONFIG: `command`, `recheck`, `input`, `comments`,
 `timeout`, `trigger`, `plan`, `plan-timeout`, `lease fleet`, `requires-grammar`; any other line refuses with exit 2),

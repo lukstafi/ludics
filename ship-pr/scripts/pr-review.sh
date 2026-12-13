@@ -694,7 +694,9 @@ MERGE_SLOT_WAIT="${SHIP_PR_MERGE_SLOT_WAIT:-}"
 case "$MERGE_SLOT_WAIT" in
 '') ;;
 *[!0-9]*) die "SHIP_PR_MERGE_SLOT_WAIT must be whole seconds, at least 1 and at most 86400, got '$MERGE_SLOT_WAIT'" ;;
-*) { [ "${#MERGE_SLOT_WAIT}" -le 9 ] && [ "$MERGE_SLOT_WAIT" -gt 0 ] && [ "$MERGE_SLOT_WAIT" -le 86400 ]; } ||
+*) # Leading zeros dropped first, as the Python reads the number (knobs.py's positive_seconds).
+  MERGE_SLOT_DIGITS="${MERGE_SLOT_WAIT#"${MERGE_SLOT_WAIT%%[!0]*}"}"
+  { [ -n "$MERGE_SLOT_DIGITS" ] && [ "${#MERGE_SLOT_DIGITS}" -le 5 ] && [ "$MERGE_SLOT_DIGITS" -le 86400 ]; } ||
   die "SHIP_PR_MERGE_SLOT_WAIT must be whole seconds, at least 1 and at most 86400, got '$MERGE_SLOT_WAIT'" ;;
 esac
 
