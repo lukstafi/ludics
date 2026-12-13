@@ -76,6 +76,12 @@ THREADS_FIXTURE_TOTAL=""
 # through as is (its JSON decoder's, when GitHub's answer has no readable body).
 BODY_FAILS=0
 BODY_FAIL_PREFIX="gh: "
+# Set, the body GitHub answers the PATCH with as STORED instead of the file's content, which is what
+# `body` reads back (ludics#1722); `-` answers a null body.
+STORED_BODY=""
+# Set, each failing PATCH attempt then overwrites BODY_FILE with this text, as a caller rewriting
+# its scratch file during the backoff would: the next attempt must still send what was checked.
+BODY_REWRITE=""
 # How many POSTs of a plain PR comment fail (with FAIL_MSG) before one succeeds.
 COMMENT_FAILS=0
 # The review-threads read: THREADS_FAIL_MSG fails every page with it (gh's stderr, behind `gh: `),
@@ -103,6 +109,8 @@ reset_fixture() {
   THREADS_FIXTURE_TOTAL=""
   BODY_FAILS=0
   BODY_FAIL_PREFIX="gh: "
+  STORED_BODY=""
+  BODY_REWRITE=""
   COMMENT_FAILS=0
   THREADS_FAIL_MSG=""
   THREADS_ANSWER=""
@@ -192,11 +200,18 @@ gh() {
     # Counted off the log, not by decrementing BODY_FAILS: each attempt runs the fixture in a fresh
     # bash (the forward's bridge), whose assignments never reach the next attempt.
     if [ "$(wc -l <"$BODIES/pr-methods")" -le "$BODY_FAILS" ]; then
+      [ -z "$BODY_REWRITE" ] || printf '%s' "$BODY_REWRITE" >"$BODY_FILE"
       if [ -n "$FAIL_STATUS" ]; then gh_fixture_unreadable "$FAIL_STATUS"; return 1; fi
       echo "$BODY_FAIL_PREFIX$FAIL_MSG" >&2
       return 1
     fi
-    gh_fixture_answer '{"html_url":"https://github.com/example/repo/pull/7","body":"ignored"}'
+    # GitHub answers with the pull request as stored, the body that was sent unless STORED_BODY
+    # says otherwise, and `body` reads that back (ludics#1722).
+    case "$STORED_BODY" in
+    "") gh_fixture_answer "$(jq -cn --rawfile b "$BODIES/pr-body" '{html_url:"https://github.com/example/repo/pull/7", body:$b}')" ;;
+    -) gh_fixture_answer '{"html_url":"https://github.com/example/repo/pull/7","body":null}' ;;
+    *) gh_fixture_answer "$(jq -cn --arg b "$STORED_BODY" '{html_url:"https://github.com/example/repo/pull/7", body:$b}')" ;;
+    esac
     ;;
   # `comment`: a plain PR comment, which on GitHub is an ISSUE comment. The pulls/7/comments
   # endpoint (inline review comments) is deliberately absent, so a call there lands in UNEXPECTED.
@@ -955,6 +970,63 @@ test_body_exits_stay_apart() {
 # Every shape that is not `body <pr> <file>` is an invocation error, before any request: a missing
 # file, stdin (gh reads `@-` once, so a retry would send its empty remainder as the body), an empty
 # file (which would clear the description), a body passed inline, and a PR with no repo named.
+# A PATCH that succeeded is not taken on trust (ludics#1722): wave workers lost body edits without
+# noticing, and the review checkpoint then asked for changes they believed made. `body` compares
+# the body GitHub answers the PATCH with -- the pull request as stored -- with the file, forgiving
+# CRLF line endings and trailing newlines only, and a difference is exit 1 naming where, with
+# nothing on stdout and no second PATCH.
+test_body_reads_the_stored_body_back() {
+  reset_fixture
+  body_file $'## Summary\n\nThe `body` verb.\n\nCloses #7\n'
+  STORED_BODY=$'## Summary\n\nThe `body` verb.\n'
+  run_cmd cmd_body "$BODY_FILE"
+  assert_eq "$RC" 1 "a stored body short of the file's is the fact not holding ($ERR)"
+  assert_contains "$ERR" "is NOT the file's" "and is said so"
+  # The path is left out: it is shell-quoted, and a runner's TMPDIR (spaces, a native drive path)
+  # changes its spelling.
+  assert_contains "$ERR" "in length: GitHub stored 3 line(s) of the file's 5, without '\\nCloses #7'" \
+    "naming what is missing"
+  assert_eq "$OUT" "" "with no url on stdout"
+  assert_eq "$(wc -l <"$BODIES/pr-methods" | tr -d ' ')" 1 "and no second PATCH"
+  reset_fixture
+  body_file $'## Summary\n\nThe `body` verb.\n'
+  STORED_BODY=$'## Summary\n\nThe `body` VERB.'
+  run_cmd cmd_body "$BODY_FILE"
+  assert_eq "$RC" 1 "a changed line is a difference ($ERR)"
+  assert_contains "$ERR" "at line 3, column 12: the file has 'The \`body\` verb.', GitHub stored 'The \`body\` VERB.'" \
+    "named by line and column"
+  reset_fixture
+  body_file $'## Summary\n\nThe `body` verb.\n'
+  STORED_BODY=-
+  run_cmd cmd_body "$BODY_FILE"
+  assert_eq "$RC" 1 "a null body is a difference ($ERR)"
+  assert_contains "$ERR" "GitHub stored an EMPTY body" "named as empty"
+  reset_fixture
+  body_file $'## Summary\n\nThe `body` verb.\n\n'
+  STORED_BODY=$'## Summary\r\n\r\nThe `body` verb.'
+  run_cmd cmd_body "$BODY_FILE"
+  assert_eq "$RC" 0 "CRLF line endings and trailing newlines are no difference ($ERR)"
+  assert_eq "$OUT" "https://github.com/example/repo/pull/7" "and the url is printed"
+}
+
+# gh opens its `@file` afresh on each attempt, so `body` hands it a private snapshot of the bytes it
+# read and checked: a caller rewriting (or truncating) its scratch file during a backoff changes
+# nothing that a retry sends.
+test_body_retries_send_the_checked_text() {
+  reset_fixture
+  retune API_ATTEMPTS=3
+  body_file $'## Summary\n\nThe checked text.\n'
+  BODY_FAILS=1
+  FAIL_MSG="HTTP 502: Bad Gateway"
+  BODY_REWRITE=" "
+  run_cmd cmd_body "$BODY_FILE"
+  assert_eq "$RC" 0 "the retry lands ($ERR)"
+  assert_eq "$(wc -l <"$BODIES/pr-methods" | tr -d ' ')" 2 "on the second attempt"
+  assert_eq "$(cat "$BODIES/pr-body")" $'## Summary\n\nThe checked text.' "with the text read before the first"
+  assert_eq "$(cat "$BODY_FILE")" " " "though the file was rewritten in between"
+  assert_eq "$OUT" "https://github.com/example/repo/pull/7" "and the read-back compares that text"
+}
+
 test_body_invocation_errors_send_nothing() {
   reset_fixture
   run_cmd cmd_body "$TEST_ROOT/no-such-file"
@@ -1656,6 +1728,8 @@ tests=(
   test_body_repeats_an_answer_gh_could_not_read
   test_body_retries_a_gateway_refusal
   test_body_exits_stay_apart
+  test_body_reads_the_stored_body_back
+  test_body_retries_send_the_checked_text
   test_body_invocation_errors_send_nothing
   test_comment_posts_to_the_issues_endpoint
   test_comment_retries_a_gateway_refusal

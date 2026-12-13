@@ -3,7 +3,7 @@
 Load and follow the ship-pr skill, reading its SKILL.md in stages as its preamble's **What to read
 when** paragraph says, never the whole file. Its script is
 `~/.claude/skills/ship-pr/scripts/pr-review.sh` (`poll`, `watch`, `status`, `checks`, `merge`,
-`reply`, `resolve`, `comment`, `rounds`, `base`). This is PR work to `@@REPO@@`, never a direct push
+`reply`, `resolve`, `comment`, `body`, `rounds`, `base`). This is PR work to `@@REPO@@`, never a direct push
 to `@@MAIN@@`.
 
 - Commit early and often; commits survive every failure mode. Commit messages end with the
@@ -46,6 +46,12 @@ to `@@MAIN@@`.
   fully resolves, ON ITS OWN LINE, never inside a sentence (GitHub binds a closing keyword to every
   issue reference in its sentence). Never write a closing keyword with an issue number in a commit
   message. Reference an issue you do not close with no keyword.
+- Rewriting the PR body after opening (new evidence, the review-record paragraph, a closing line
+  `merge` warned about): write the whole body to a scratch file, then run
+  `~/.claude/skills/ship-pr/scripts/pr-review.sh body @@REPO@@#<pr> <file>`. It PATCHes over REST
+  and reads the stored body back, exiting nonzero when it is not the file's. Never `gh pr edit
+  --body-file`: it fails on some repositories (Projects-classic GraphQL error), leaving the body
+  unchanged.
 - CI wait: to wait for a PR's CI, use `pr-review.sh checks @@REPO@@#<pr> --wait` as a long run:
   it settles on the required checks and leaves the advisory jobs out. Never use `gh run watch`,
   which waits for the whole workflow, advisory jobs included; use `--check '<ERE>'` only to wait on

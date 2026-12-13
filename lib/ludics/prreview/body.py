@@ -21,13 +21,35 @@ ludics-lite#612 the PATCH carries ``--include``, so such an answer is classified
 gh still prints (``core.gh_unreadable_answer``): a gateway's 502/503 changed nothing, another
 4xx is the API's rejection, a 403 or 429 the quota's, and a 2xx, a 500 or a 504 stays ambiguous.
 
-Stdout: the PR's URL, and nothing else. Exit: 0 done; 1 the API rejected it (a 4xx); 2 usage;
-3 not done (a gateway or quota refusal on every attempt) or ambiguous (an attempt failed in a way
-that does not say whether it landed, and none confirmed it).
+The read-back (ludics#1722): a PATCH that "succeeded" is not taken on trust. Twenty-odd wave
+workers lost a body edit to ``gh pr edit`` without noticing, and the checkpoint then asked for a
+change they believed made. So ``body`` reads the PATCH's answer whole -- through ``--jq .``,
+the identity: gh still decodes the answer, so an empty or cut-off 200 stays its decoder's failure
+and is repeated as above, while a field the answer lacks stays absent (a projection such as
+``{html_url, body}`` would turn a missing ``body`` into a null, an empty description) -- and
+compares its ``body`` with the file before it says done. The PATCH's own answer is the read: it is the pull request as GitHub stored it after the edit, in the
+same round trip, where a separate GET could be served by a replica that has not seen the write yet
+and report a difference that is not there. The comparison forgives exactly two things, which a
+store may change without changing the text: CRLF against LF line endings, and trailing newlines.
+Anything else -- a byte dropped, a line cut, a different body altogether -- is a mismatch. The
+file is read once, before the PATCH, and must be UTF-8: gh would send other bytes as U+FFFD, and a
+body GitHub stores altered is no body this command can confirm. What gh sends, on every attempt,
+is a private snapshot of the bytes read and checked then, removed when the command ends: gh opens
+its ``@file`` afresh on each attempt, and a caller rewriting its scratch file during a backoff
+(truncating it first) would otherwise have the retry send other text, or none.
+
+Stdout: the PR's URL, and nothing else, printed only once the stored body is the file's. Exit: 0
+done; 1 the API rejected it (a 4xx), or GitHub stored a body that is not the file's (the message
+names the first line and column that differ); 2 usage; 3 not done (a gateway or quota refusal on
+every attempt) or ambiguous (an attempt failed in a way that does not say whether it landed, and
+none confirmed it; or the PATCH answered without a stored body to compare).
 """
 
+import json
 import os
-from typing import assert_never
+import shlex
+import tempfile
+from typing import assert_never, cast
 
 from ludics import cli
 from ludics.prreview.core import (
@@ -62,15 +84,97 @@ def _why(session: GhSession) -> str:
     return err_line
 
 
-def _has_content(path: str) -> bool:
-    """``grep -q '[^[:space:]]' <file>``: a byte that is not whitespace. Unreadable reads as
-    empty, as grep's failure did."""
-    try:
-        with open(path, "rb") as handle:
-            data = handle.read()
-    except OSError:
-        return False
+def _has_content(data: bytes) -> bool:
+    """``grep -q '[^[:space:]]' <file>``: a byte that is not whitespace."""
     return any(byte not in _SPACE_BYTES for byte in data)
+
+
+def _normalised(text: str) -> str:
+    """What the read-back compares: CRLF line endings as LF, and no trailing newline."""
+    return text.replace("\r\n", "\n").rstrip("\n")
+
+
+_CLIP = 60
+
+
+def _clip(line: str, col: int) -> str:
+    """The part of ``line`` around column ``col`` (0-based), as Python spells a string, so a tab,
+    a lone CR or a stray control byte shows as what it is."""
+    start = max(0, col - _CLIP // 3)
+    part = line[start:start + _CLIP]
+    return ("..." if start else "") + repr(part) + ("..." if start + _CLIP < len(line) else "")
+
+
+def _difference(sent: str, stored: str) -> str | None:
+    """Where the stored body first differs from the file's text, both normalised; None when they
+    are the same."""
+    sent, stored = _normalised(sent), _normalised(stored)
+    if sent == stored:
+        return None
+    if not stored:
+        return "in having none: GitHub stored an EMPTY body"
+    ours, theirs = sent.split("\n"), stored.split("\n")
+    for number, (mine, kept) in enumerate(zip(ours, theirs), 1):
+        if mine != kept:
+            col = next((i for i, (a, b) in enumerate(zip(mine, kept)) if a != b), min(len(mine), len(kept)))
+            return (
+                f"at line {number}, column {col + 1}: the file has {_clip(mine, col)},"
+                f" GitHub stored {_clip(kept, col)}"
+            )
+    if len(ours) > len(theirs):
+        return (
+            f"in length: GitHub stored {len(theirs)} line(s) of the file's {len(ours)}, without"
+            f" {_clip(chr(10).join(ours[len(theirs):]), 0)}"
+        )
+    return (
+        f"in length: GitHub stored {len(theirs)} line(s), the file has {len(ours)}: the stored body runs on"
+        f" with {_clip(chr(10).join(theirs[len(ours):]), 0)}"
+    )
+
+
+def _stored(answer: str) -> tuple[str, str] | None:
+    """The PATCH's answer, the pull request as stored, as (url, body); None when it is not an
+    object with a url and a ``body`` field. A null body is an empty one, as GitHub serves a PR with
+    no description; an absent one says nothing, and is None."""
+    try:
+        doc: object = json.loads(answer)
+    except ValueError:
+        return None
+    if not isinstance(doc, dict):
+        return None
+    fields = cast(dict[str, object], doc)
+    if "body" not in fields:
+        return None
+    url, body = fields.get("html_url"), fields["body"]
+    if body is None:
+        body = ""
+    if not (isinstance(url, str) and url and isinstance(body, str)):
+        return None
+    return url, body
+
+
+def _remove(snapshot: str) -> None:
+    try:
+        os.unlink(snapshot)
+    except OSError:
+        pass
+
+
+def _snapshot(data: bytes) -> str:
+    """A private copy of the checked bytes, for gh to read on every attempt (see the header). A
+    write that fails once the file exists (a full disk, on the write or the flush at close)
+    removes it before refusing: the copy never outlives the command, whichever way it ends."""
+    try:
+        fd, snapshot = tempfile.mkstemp(prefix="pr-review-body.", suffix=".md")
+    except OSError as error:
+        die(f"body: no snapshot of the file could be made ({error.strerror}); nothing was sent")
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+    except OSError as error:
+        _remove(snapshot)
+        die(f"body: no snapshot of the file could be written ({error.strerror}); nothing was sent")
+    return snapshot
 
 
 def run(session: GhSession, args: list[str]) -> int:
@@ -87,17 +191,50 @@ def run(session: GhSession, args: list[str]) -> int:
         )
     if not (os.path.isfile(path) and os.access(path, os.R_OK)):
         die(f"body: '{path}' is not a readable file")
-    if not _has_content(path):
+    try:
+        with open(path, "rb") as handle:
+            data = handle.read()
+    except OSError:
+        die(f"body: '{path}' is not a readable file")
+    if not _has_content(data):
         die(f"body: '{path}' is empty; a PR body is not cleared through this command")
+    try:
+        sent = data.decode("utf-8")
+    except UnicodeDecodeError:
+        die(f"body: '{path}' is not UTF-8 text, which gh would send altered; nothing was sent")
     target = pr_arg(pr, session.config.repo, session)
-    repo, num = target.repo, target.num
+    snapshot = _snapshot(data)
+    try:
+        return _patch(session, target.repo, target.num, path, snapshot, sent)
+    finally:
+        _remove(snapshot)
+
+
+def _patch(session: GhSession, repo: str, num: str, path: str, snapshot: str, sent: str) -> int:
     result = session.retry(
         "read",
-        ["api", "-X", "PATCH", f"repos/{repo}/pulls/{num}", "-F", f"body=@{path}", "--jq", ".html_url"],
+        ["api", "-X", "PATCH", f"repos/{repo}/pulls/{num}", "-F", f"body=@{snapshot}", "--jq", "."],
         include=True,
     )
     match result:
-        case GhOk(stdout=url):
+        case GhOk(stdout=answer):
+            stored = _stored(answer)
+            if stored is None:
+                fail(
+                    3,
+                    f"body of PR {repo}#{num}: the PATCH was answered, but not with the stored body, so",
+                    "whether GitHub kept the file's text is unknown. It sets the body whole, so repeating",
+                    "the same command is safe.",
+                )
+            url, kept = stored
+            difference = _difference(sent, kept)
+            if difference is not None:
+                fail(
+                    1,
+                    f"body of PR {repo}#{num} is NOT the file's: the PATCH was accepted, and the body GitHub",
+                    f"stored differs from {shlex.quote(path)} {difference}. (CRLF line endings and trailing",
+                    f"newlines are not differences.) Read it with `gh api repos/{repo}/pulls/{num} --jq .body`.",
+                )
             cli.emit(url)
             return 0
         case GhUnanswered():

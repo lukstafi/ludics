@@ -557,12 +557,12 @@ paragraph of a close-out, a closing sentence `merge` warned about — goes throu
 ~/.claude/skills/ship-pr/scripts/pr-review.sh body <owner>/<repo>#<pr> <file>
 ```
 
-`gh pr edit --body-file` rides GraphQL and fails on `lukstafi/ocannl-staging` with the classic
-Projects deprecation error whatever is edited. `body` replaces the description whole, with the
-same exits as `comment`. Because the PATCH sets the body rather than adding to anything, `body`
-repeats an ambiguous failure itself on the backoff (a 5xx, or gh's bare `unexpected end of JSON
-input` when GitHub's answer has no readable body), and an exit 3 that outlives the attempts is
-safe to re-run as is.
+`gh pr edit --body-file` fails on `lukstafi/ocannl-staging` (GraphQL's classic Projects
+deprecation error). `body` replaces the description whole and reads the stored body back:
+exit 1 is a rejection or a stored body that is not the file's (line endings and trailing newlines
+aside), naming where. Since the PATCH sets the body whole, `body` repeats an ambiguous failure
+itself (a 5xx, or gh's bare `unexpected end of JSON input`), and a lasting exit 3 is safe to
+re-run as is.
 
 If a finding changes what a measurement *means* (not just how it is run), redo the affected
 measurement rather than editing the prose around it; and if a result rests on a premise the

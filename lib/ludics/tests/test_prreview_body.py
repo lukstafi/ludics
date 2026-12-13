@@ -6,11 +6,19 @@ the sourced function and the shell bridge; these pin the production path, where 
 exists and gh is whatever is on PATH.
 """
 
+import errno
+import json
 import os
 import shutil
 import subprocess
 import tempfile
 import unittest
+from types import SimpleNamespace
+from typing import Any, cast
+from unittest import mock
+
+from ludics import cli
+from ludics.prreview import body
 
 from ludics.tests.fake import Answer, FakeTool
 
@@ -20,12 +28,21 @@ PY = os.path.join(ROOT, "scripts", "py")
 PR_REVIEW = os.path.join(ROOT, "ship-pr", "scripts", "pr-review.sh")
 
 
+TEXT = "## Summary\n\n`ticks`, $dollars — and UTF-8.\n"
+
+
+def stored(body: str | None, url: str = "https://github.com/o/r/pull/7", head: str = "") -> Answer:
+    """The PATCH's answer as gh prints it: the pull request as stored, its body the one GitHub
+    STORED (ludics#1722), after ``head`` (``--include``'s block)."""
+    return Answer(0, head + json.dumps({"number": 7, "body": body, "html_url": url}, ensure_ascii=False) + "\n")
+
+
 class Body(unittest.TestCase):
     def setUp(self) -> None:
         self.dir = os.path.realpath(tempfile.mkdtemp(prefix="ludics-body-test."))
         self.file = os.path.join(self.dir, "body.md")
         with open(self.file, "w", encoding="utf-8") as f:
-            f.write("## Summary\n\n`ticks`, $dollars — and UTF-8.\n")
+            f.write(TEXT)
 
     def tearDown(self) -> None:
         shutil.rmtree(self.dir, ignore_errors=True)
@@ -46,16 +63,22 @@ class Body(unittest.TestCase):
         for entry in self.entries():
             with self.subTest(entry=entry[0]), FakeTool("gh") as gh:
                 # gh's --include prints the status line and the headers first (ludics-lite#612).
-                gh.script(Answer(0, "HTTP/2.0 200 OK\r\nContent-Type: application/json\r\n\r\n"
-                                    "https://github.com/o/r/pull/7\n"))
+                gh.script(stored(TEXT, head="HTTP/2.0 200 OK\r\nContent-Type: application/json\r\n\r\n"))
                 done = self.run_cmd(entry, "o/r#7", self.file)
                 self.assertEqual((done.returncode, done.stdout, done.stderr),
                                  (0, "https://github.com/o/r/pull/7\n", ""))
-                self.assertEqual(
-                    gh.calls(),
-                    [["api", "-X", "PATCH", "repos/o/r/pulls/7", "-F", f"body=@{self.file}",
-                      "--jq", ".html_url", "--include"]],
-                )
+                calls = gh.calls()
+                self.assertEqual(len(calls), 1)
+                # gh reads a private snapshot of the checked bytes, never the caller's file, which
+                # it would reopen on every attempt; the snapshot is gone when the command ends.
+                # `--jq .` keeps gh decoding the answer: an empty 200 stays a decoder failure.
+                self.assertEqual(calls[0][:5] + calls[0][6:],
+                                 ["api", "-X", "PATCH", "repos/o/r/pulls/7", "-F", "--jq", ".", "--include"])
+                self.assertTrue(calls[0][5].startswith("body=@"), calls[0])
+                snapshot = calls[0][5].removeprefix("body=@")
+                self.assertNotEqual(snapshot, self.file)
+                self.assertTrue(os.path.basename(snapshot).startswith("pr-review-body."), snapshot)
+                self.assertFalse(os.path.exists(snapshot), "the snapshot outlived the command")
 
     def test_the_exits_stay_apart(self) -> None:
         cases = (
@@ -90,8 +113,7 @@ class Body(unittest.TestCase):
         # its decoder's complaint, and the edit had not landed. The repeat is what lands it.
         for entry in self.entries():
             with self.subTest(entry=entry[0]), FakeTool("gh") as gh:
-                gh.script(Answer(1, "", "unexpected end of JSON input\n"),
-                          Answer(0, "https://github.com/o/r/pull/7\n"))
+                gh.script(Answer(1, "", "unexpected end of JSON input\n"), stored(TEXT))
                 done = self.run_cmd(entry, "o/r#7", self.file)
                 self.assertEqual((done.returncode, done.stdout), (0, "https://github.com/o/r/pull/7\n"))
                 self.assertIn("retrying", done.stderr)
@@ -113,11 +135,16 @@ class Body(unittest.TestCase):
         blank = os.path.join(self.dir, "blank.md")
         with open(blank, "w", encoding="utf-8") as f:
             f.write(" \n\t\n")
+        # Bytes gh would send as U+FFFD: the stored body could never be confirmed as the file's.
+        latin1 = os.path.join(self.dir, "latin1.md")
+        with open(latin1, "wb") as f:
+            f.write("na\u00efve\n".encode("latin-1"))
         cases = (
             ((), "", "got 0 argument(s)"),
             (("o/r#7", "-"), "", "stdin"),
             (("o/r#7", os.path.join(self.dir, "missing")), "", "is not a readable file"),
             (("o/r#7", blank), "", "is empty"),
+            (("o/r#7", latin1), "", "is not UTF-8 text"),
             (("o/r#7", self.file, "extra"), "", "got 3 argument(s)"),
             (("7", self.file), "", "Pass it as owner/name#7"),
             (("o/r#x", self.file), "o/r", "PR must be a number or owner/name#number"),
@@ -137,20 +164,126 @@ class Body(unittest.TestCase):
         os.symlink(os.path.join(ROOT, "ship-pr"), os.path.join(skills, "ship-pr"))
         linked = os.path.join(skills, "ship-pr", "scripts", "pr-review.sh")
         with FakeTool("gh") as gh:
-            gh.script(Answer(0, "https://github.com/o/r/pull/7\n"))
+            gh.script(stored(TEXT))
             done = self.run_cmd([linked], "o/r#7", self.file)
             self.assertEqual((done.returncode, done.stderr), (0, ""))
             self.assertEqual(len(gh.calls()), 1)
 
     def test_the_repo_comes_from_the_argument_before_the_environment(self) -> None:
         with FakeTool("gh") as gh:
-            gh.script(Answer(0, "u\n"))
+            gh.script(stored(TEXT, url="u"))
             done = self.run_cmd([PR_REVIEW], "a/b#8", self.file, repo="o/r")
             self.assertEqual(done.returncode, 0, done.stderr)
             self.assertEqual(gh.calls()[0][3], "repos/a/b/pulls/8")
             done = self.run_cmd([PR_REVIEW, "--repo", "c/d"], "9", self.file)
             self.assertEqual(done.returncode, 0, done.stderr)
             self.assertEqual(gh.calls()[1][3], "repos/c/d/pulls/9")
+
+
+    def test_the_stored_body_is_read_back_and_a_difference_is_named(self) -> None:
+        # ludics#1722: a PATCH that succeeded is not taken on trust. What GitHub says it stored is
+        # compared with the file, and a difference is exit 1 -- the fact "the body is the file's"
+        # does not hold -- naming where, with nothing on stdout and no second PATCH.
+        cases = (
+            ("## Summary\n\n`ticks`, $dollars - and UTF-8.\n", "at line 3, column 19",
+             "the file has '`ticks`, $dollars — and UTF-8.', GitHub stored '`ticks`, $dollars - and UTF-8.'"),
+            ("## Summary\n", "GitHub stored 1 line(s) of the file's 3, without", "'\\n`ticks`, $dollars — and UTF-8.'"),
+            (TEXT + "\nCloses #9\n", "GitHub stored 5 line(s), the file has 3: the stored body runs on", "'\\nCloses #9'"),
+            (None, "GitHub stored an EMPTY body", "in having none"),
+            ("## Summary\r\n\r\n`ticks`,\t$dollars — and UTF-8.", "at line 3, column 9", "'`ticks`,\\t$dollars"),
+        )
+        for entry in self.entries():
+            for kept, where, shows in cases:
+                with self.subTest(entry=entry[0], kept=kept), FakeTool("gh") as gh:
+                    gh.script(stored(kept))
+                    done = self.run_cmd(entry, "o/r#7", self.file)
+                    self.assertEqual(done.returncode, 1, done.stderr)
+                    self.assertIn("is NOT the file's", done.stderr)
+                    self.assertIn(where, done.stderr)
+                    self.assertIn(shows, done.stderr)
+                    self.assertEqual(done.stdout, "")
+                    self.assertEqual(len(gh.calls()), 1)
+
+    def test_line_endings_and_trailing_newlines_are_not_differences(self) -> None:
+        for entry in self.entries():
+            for kept in (TEXT.rstrip("\n"), TEXT.replace("\n", "\r\n"), TEXT + "\n\n", TEXT.replace("\n", "\r\n") + "\r\n"):
+                with self.subTest(entry=entry[0], kept=kept), FakeTool("gh") as gh:
+                    gh.script(stored(kept))
+                    done = self.run_cmd(entry, "o/r#7", self.file)
+                    self.assertEqual((done.returncode, done.stdout, done.stderr),
+                                     (0, "https://github.com/o/r/pull/7\n", ""))
+
+    def test_an_answer_without_the_stored_body_confirms_nothing(self) -> None:
+        # The PATCH's old shape (the bare url), an object without a url or without a body field
+        # (which is not an empty body), and no JSON at all: the edit may well have landed, but
+        # nothing says what was stored, so it is not done.
+        for entry in self.entries():
+            for answer in ("https://github.com/o/r/pull/7\n", json.dumps({"body": TEXT}) + "\n",
+                           json.dumps({"html_url": "u"}) + "\n",
+                           json.dumps({"html_url": "u", "body": 42}) + "\n", "[]\n"):
+                with self.subTest(entry=entry[0], answer=answer), FakeTool("gh") as gh:
+                    gh.script(Answer(0, answer))
+                    done = self.run_cmd(entry, "o/r#7", self.file)
+                    self.assertEqual(done.returncode, 3, done.stderr)
+                    self.assertIn("not with the stored body", done.stderr)
+                    self.assertIn("repeating the same command is safe", done.stderr)
+                    self.assertEqual(done.stdout, "")
+
+
+
+class Snapshot(unittest.TestCase):
+    """The snapshot gh reads (see body.py's header), in process: a write that fails once the file
+    exists -- a full disk, on the write or on the flush at close -- leaves no copy behind and sends
+    nothing."""
+
+    def setUp(self) -> None:
+        self.dir = os.path.realpath(tempfile.mkdtemp(prefix="ludics-body-snapshot."))
+        self.tmp = os.path.join(self.dir, "tmp")
+        os.mkdir(self.tmp)
+        self.file = os.path.join(self.dir, "body.md")
+        with open(self.file, "w", encoding="utf-8") as f:
+            f.write(TEXT)
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def test_a_failed_write_removes_the_snapshot_and_sends_nothing(self) -> None:
+        real_fdopen = os.fdopen
+
+        class Full:
+            def __init__(self, fd: int, mode: str, where: str) -> None:
+                self.handle, self.where = real_fdopen(fd, mode), where
+
+            def __enter__(self) -> "Full":
+                return self
+
+            def write(self, data: bytes) -> int:
+                if self.where == "write":
+                    raise OSError(errno.ENOSPC, "No space left on device")
+                return self.handle.write(data)
+
+            def __exit__(self, *exc: object) -> None:
+                self.handle.close()
+                if self.where == "close" and exc[0] is None:
+                    raise OSError(errno.ENOSPC, "No space left on device")
+
+        for where in ("write", "close"):
+            with self.subTest(where=where):
+                session = SimpleNamespace(config=SimpleNamespace(repo=""),
+                                          retry=mock.Mock(side_effect=AssertionError("a PATCH was sent")))
+
+                def full(fd: int, mode: str, where: str = where) -> Full:
+                    return Full(fd, mode, where)
+
+                with mock.patch.object(tempfile, "tempdir", self.tmp), \
+                        mock.patch.object(body.os, "fdopen", full):
+                    with self.assertRaises(cli.Exit) as raised:
+                        body.run(cast(Any, session), ["o/r#7", self.file])
+                self.assertEqual(raised.exception.rc, 2)
+                self.assertIn("No space left on device", raised.exception.message)
+                self.assertIn("nothing was sent", raised.exception.message)
+                self.assertEqual(os.listdir(self.tmp), [], "the snapshot outlived the refusal")
+                session.retry.assert_not_called()
 
 
 if __name__ == "__main__":
