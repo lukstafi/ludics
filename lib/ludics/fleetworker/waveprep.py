@@ -148,11 +148,13 @@ there refuses, before anything is made. Recognised forms (closed), and nothing e
     an optional ``**``, and ``:``, case as written;
   - its BLOCK: that line and the lines after it up to (not including) the first blank line,
     heading (``#``), list item (``-``, ``*``, ``+`` or ``1.``/``1)`` and a space) or other label line;
-  - its SPANS, paired as CommonMark pairs them: a run of backticks closes at the next run of the
-    same length, and a run that never closes is text;
+  - its SPANS, paired as CommonMark pairs them: outside a span a backslash escapes the ASCII
+    punctuation after it (an escaped backtick opens nothing), a run of backticks closes at the next
+    run of the same length, and a run that never closes is text;
   - a PATH: the text of a span opened by a single backtick, ``[A-Za-z0-9_.-]`` segments joined by
     ``/``, at least two of them, an optional trailing ``/`` (a directory), no ``.`` or ``..`` segment;
-    checked with ``git cat-file --batch-check`` as ``<base>:<path>`` in the wave's checkout;
+    checked with ``git cat-file --batch-check`` as ``<base>:<path>`` in the wave's checkout, a
+    trailing ``/`` kept, so it names a directory only;
   - an EXEMPT path: one whose closing backtick is followed at once by `` (new)``, a file the task creates.
 NOT read: a span with no ``/`` (a bare name such as ``wavebrief.py``, whose directory the prose
 gives), a span holding a space, ``{``, ``*``, ``<``, ``~``, ``#``, ``@`` or any other character
@@ -272,6 +274,7 @@ import json
 import os
 import re
 import shlex
+import string
 import unicodedata
 from collections.abc import Generator
 from dataclasses import dataclass, field
@@ -1060,10 +1063,19 @@ REPO_PATH = re.compile(r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+/?")
 
 
 def code_spans(text: str) -> Generator[tuple[int, str, int]]:
-    """Each code span of ``text`` as CommonMark pairs them: a run of backticks closes at the next run
-    of the same length, and a run that never closes is text. (its run length, its text, its end)."""
+    """Each code span of ``text`` as CommonMark pairs them, walked left to right: outside a span a
+    backslash before ASCII punctuation escapes it (an escaped backtick is text, never an opener); a run of backticks closes at the next run of the same length, inside which a backslash
+    is literal; and a run that never closes is text. (its run length, its text, its end). The same
+    walk as checkprompts/links.py's ``render_spans``."""
     pos = 0
-    while (opening := BACKTICKS.search(text, pos)) is not None:
+    while pos < len(text):
+        if text[pos] == "\\" and pos + 1 < len(text) and text[pos + 1] in string.punctuation:
+            pos += 2
+            continue
+        opening = BACKTICKS.match(text, pos)
+        if opening is None:
+            pos += 1
+            continue
         pos = opening.end()
         closing = BACKTICKS.search(text, pos)
         while closing is not None and len(closing.group()) != len(opening.group()):
@@ -1089,8 +1101,9 @@ def task_paths(text: str) -> list[tuple[int, str]]:
         for ticks, path, after in code_spans(block):
             if ticks != 1 or block.startswith(" (new)", after) or not REPO_PATH.fullmatch(path):
                 continue
-            path = path.rstrip("/")
-            if any(segment in (".", "..") for segment in path.split("/")):
+            # The trailing slash stays in the query: git answers ``<base>:<dir>/`` only for a tree,
+            # so a regular file spelled as a directory is absent.
+            if any(segment in (".", "..") for segment in path.rstrip("/").split("/")):
                 continue
             found.append((i + 1, path))
         i = end

@@ -922,10 +922,8 @@ main() {
   if [ -n "$clone_set" ]; then
     case " $CHECKOUT_VERBS " in
     *" ${1:-} "*)
-      for word in "${@:2}"; do
-        [ "$word" != -- ] || break
-        [ "$word" != -C ] || die "-C is given both before and after ${1}; give it once"
-      done
+      # A second -C after the subcommand is its parser's to refuse: only it knows which words are
+      # option values (`local-review --out -C` names a directory called -C).
       word="$1"
       shift
       set -- "$word" -C "$clone" "$@"

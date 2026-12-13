@@ -1026,11 +1026,13 @@ class Prep(WaveDirCase):
             "Main files: `one/x`",  # 11
             "- item/after `stop/here.md`",
             "Main files: ``a`b``, `after/double.md`, ``x/y``, `has space/x`, a lone ` tick",  # 13
+            "Main files: `src/parser.py` (handles \\`), `src/missing.py`, `in/span\\`, `after/esc.md`",  # 14
         ])
         self.assertEqual(waveprep.task_paths(text), [
-            (2, "a/b.py"), (2, "c/d.md"), (2, "f/g.py"), (2, "dir/sub"),
+            (2, "a/b.py"), (2, "c/d.md"), (2, "f/g.py"), (2, "dir/sub/"),
             (3, "w/x.ml"), (3, "w/last.ml"),
             (7, "bold/after.md"), (11, "one/x"), (13, "after/double.md"),
+            (14, "src/parser.py"), (14, "src/missing.py"), (14, "after/esc.md"),
         ])
 
     def test_a_task_part_path_absent_at_the_base_refuses_before_writes(self) -> None:
@@ -1040,18 +1042,19 @@ class Prep(WaveDirCase):
         base = git("-C", os.path.join(self.dir, "repo"), "rev-parse", "HEAD")
         later = self.commit("src/lib/later.ml", "x\n")
         self.write("tasks/t42.md", "# Task @@T@@: @@ISSUE@@\n\n- Files you own: `src/lib/present.ml`,\n"
-                                   "  `tensor/assignments.ml`, `src/lib/later.ml`\n")
+                                   "  `tensor/assignments.ml`, `src/lib/later.ml`, `src/lib/present.ml/`\n")
         with self.world():
             rc, out, _ = self.prep("t42", "--base", base)
         self.assertEqual(rc, 1, out)
         self.assertIn("the task part " + shlex.quote(os.path.join(self.wavedir, "tasks", "t42.md"))
-                      + " names tensor/assignments.ml (line 3), src/lib/later.ml (line 3) on a Main files:/Files"
+                      + " names tensor/assignments.ml (line 3), src/lib/later.ml (line 3), src/lib/present.ml/ (line 3)"
+                      " on a Main files:/Files"
                       f" you own: line, absent at base {base}", out)
         self.assert_made_nothing(out)
         with self.world():
             rc, out, _ = self.prep("t42", "--base", later)
         self.assertEqual(rc, 1, out)
-        self.assertIn("names tensor/assignments.ml (line 3) on a", out)
+        self.assertIn("names tensor/assignments.ml (line 3), src/lib/present.ml/ (line 3) on a", out)
         self.assertNotIn("later.ml", out, "present at the later base")
         self.assert_made_nothing(out)
         self.write("tasks/t42.md", "# Task @@T@@: @@ISSUE@@\n\nMain files: `src/lib/present.ml`, `src/lib/`,"

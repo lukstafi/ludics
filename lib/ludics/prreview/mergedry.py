@@ -133,6 +133,8 @@ def run(session: GhSession, args: list[str]) -> int:
         elif arg == "--config":
             config_file, rest = _take(rest, arg)
         elif arg == "-C":
+            if checkout is not None:
+                die("merge-build: -C is given twice; give the clone once (ludics#1759)")
             checkout, rest = _take(rest, arg)
         elif arg == "--plan-only":
             plan_only = True

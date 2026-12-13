@@ -2626,6 +2626,13 @@ class DryRun(Repo):
     def fetched(self) -> None:
         git(self.clone, "fetch", "-q", "origin", "refs/pull/7/head:refs/remotes/origin/pr7", "main:refs/remotes/origin/main")
 
+    def test_a_second_checkout_is_refused_before_anything_is_read(self) -> None:
+        # ludics#1759: the last -C no longer silently wins.
+        done = self.dry("--base", "origin/main", "--head", "origin/main", "-C", self.clone, "-C", self.dir)
+        self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+        self.assertIn("merge-build: -C is given twice", done.stderr)
+        self.assertEqual(self.gh_calls(), "")
+
     def test_a_config_above_this_grammar_is_refused_on_its_floor(self) -> None:
         head, _ = self.sides("hook", "seam() { :; }")
         self.fetched()

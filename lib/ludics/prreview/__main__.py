@@ -69,10 +69,9 @@ def leading_options(argv: Sequence[str]) -> tuple[str | None, list[str]]:
         return repo, args
     sub = args[0] if args else ""
     if sub in CHECKOUT_VERBS:
-        rest = args[1:]
-        if "-C" in (rest[: rest.index("--")] if "--" in rest else rest):
-            die(f"-C is given both before and after {sub}; give it once")
-        return repo, [sub, "-C", clone, *rest]
+        # A second -C after the subcommand is its parser's to refuse: only it knows which words
+        # are option values (``local-review --out -C`` names a directory called -C).
+        return repo, [sub, "-C", clone, *args[1:]]
     die(f"-C <dir> names the clone for merge, merge-build and local-review only; {sub or 'no subcommand'}"
         " takes none (run it from that directory)")
 
