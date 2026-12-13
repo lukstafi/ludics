@@ -763,7 +763,7 @@ test_the_scripts_own_refused_call_is_exit_2() {
   rc=$?
   set -e
   assert_eq "$rc" 2 "a refused body edit is exit 2 ($out)"
-  assert_contains "$out" "repos/example/repo/pulls/7 -F body=... --include" \
+  assert_contains "$out" "repos/example/repo/pulls/7 -F body=... --jq . --include" \
     "the call keeps its endpoint and field name"
   assert_not_contains "$out" "secret-draft" "and loses the file the value was read from"
   assert_not_contains "$out" "private draft" "and its content"

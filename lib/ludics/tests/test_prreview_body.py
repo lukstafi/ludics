@@ -60,11 +60,18 @@ class Body(unittest.TestCase):
                 done = self.run_cmd(entry, "o/r#7", self.file)
                 self.assertEqual((done.returncode, done.stdout, done.stderr),
                                  (0, "https://github.com/o/r/pull/7\n", ""))
-                self.assertEqual(
-                    gh.calls(),
-                    [["api", "-X", "PATCH", "repos/o/r/pulls/7", "-F", f"body=@{self.file}",
-                      "--include"]],
-                )
+                calls = gh.calls()
+                self.assertEqual(len(calls), 1)
+                # gh reads a private snapshot of the checked bytes, never the caller's file, which
+                # it would reopen on every attempt; the snapshot is gone when the command ends.
+                # `--jq .` keeps gh decoding the answer: an empty 200 stays a decoder failure.
+                self.assertEqual(calls[0][:5] + calls[0][6:],
+                                 ["api", "-X", "PATCH", "repos/o/r/pulls/7", "-F", "--jq", ".", "--include"])
+                self.assertTrue(calls[0][5].startswith("body=@"), calls[0])
+                snapshot = calls[0][5].removeprefix("body=@")
+                self.assertNotEqual(snapshot, self.file)
+                self.assertTrue(os.path.basename(snapshot).startswith("pr-review-body."), snapshot)
+                self.assertFalse(os.path.exists(snapshot), "the snapshot outlived the command")
 
     def test_the_exits_stay_apart(self) -> None:
         cases = (

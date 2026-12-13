@@ -79,6 +79,9 @@ BODY_FAIL_PREFIX="gh: "
 # Set, the body GitHub answers the PATCH with as STORED instead of the file's content, which is what
 # `body` reads back (ludics#1722); `-` answers a null body.
 STORED_BODY=""
+# Set, each failing PATCH attempt then overwrites BODY_FILE with this text, as a caller rewriting
+# its scratch file during the backoff would: the next attempt must still send what was checked.
+BODY_REWRITE=""
 # How many POSTs of a plain PR comment fail (with FAIL_MSG) before one succeeds.
 COMMENT_FAILS=0
 # The review-threads read: THREADS_FAIL_MSG fails every page with it (gh's stderr, behind `gh: `),
@@ -107,6 +110,7 @@ reset_fixture() {
   BODY_FAILS=0
   BODY_FAIL_PREFIX="gh: "
   STORED_BODY=""
+  BODY_REWRITE=""
   COMMENT_FAILS=0
   THREADS_FAIL_MSG=""
   THREADS_ANSWER=""
@@ -196,6 +200,7 @@ gh() {
     # Counted off the log, not by decrementing BODY_FAILS: each attempt runs the fixture in a fresh
     # bash (the forward's bridge), whose assignments never reach the next attempt.
     if [ "$(wc -l <"$BODIES/pr-methods")" -le "$BODY_FAILS" ]; then
+      [ -z "$BODY_REWRITE" ] || printf '%s' "$BODY_REWRITE" >"$BODY_FILE"
       if [ -n "$FAIL_STATUS" ]; then gh_fixture_unreadable "$FAIL_STATUS"; return 1; fi
       echo "$BODY_FAIL_PREFIX$FAIL_MSG" >&2
       return 1
@@ -977,7 +982,9 @@ test_body_reads_the_stored_body_back() {
   run_cmd cmd_body "$BODY_FILE"
   assert_eq "$RC" 1 "a stored body short of the file's is the fact not holding ($ERR)"
   assert_contains "$ERR" "is NOT the file's" "and is said so"
-  assert_contains "$ERR" "differs from $BODY_FILE in length: GitHub stored 3 line(s) of the file's 5, without '\\nCloses #7'" \
+  # The path is left out: it is shell-quoted, and a runner's TMPDIR (spaces, a native drive path)
+  # changes its spelling.
+  assert_contains "$ERR" "in length: GitHub stored 3 line(s) of the file's 5, without '\\nCloses #7'" \
     "naming what is missing"
   assert_eq "$OUT" "" "with no url on stdout"
   assert_eq "$(wc -l <"$BODIES/pr-methods" | tr -d ' ')" 1 "and no second PATCH"
@@ -1000,6 +1007,24 @@ test_body_reads_the_stored_body_back() {
   run_cmd cmd_body "$BODY_FILE"
   assert_eq "$RC" 0 "CRLF line endings and trailing newlines are no difference ($ERR)"
   assert_eq "$OUT" "https://github.com/example/repo/pull/7" "and the url is printed"
+}
+
+# gh opens its `@file` afresh on each attempt, so `body` hands it a private snapshot of the bytes it
+# read and checked: a caller rewriting (or truncating) its scratch file during a backoff changes
+# nothing that a retry sends.
+test_body_retries_send_the_checked_text() {
+  reset_fixture
+  retune API_ATTEMPTS=3
+  body_file $'## Summary\n\nThe checked text.\n'
+  BODY_FAILS=1
+  FAIL_MSG="HTTP 502: Bad Gateway"
+  BODY_REWRITE=" "
+  run_cmd cmd_body "$BODY_FILE"
+  assert_eq "$RC" 0 "the retry lands ($ERR)"
+  assert_eq "$(wc -l <"$BODIES/pr-methods" | tr -d ' ')" 2 "on the second attempt"
+  assert_eq "$(cat "$BODIES/pr-body")" $'## Summary\n\nThe checked text.' "with the text read before the first"
+  assert_eq "$(cat "$BODY_FILE")" " " "though the file was rewritten in between"
+  assert_eq "$OUT" "https://github.com/example/repo/pull/7" "and the read-back compares that text"
 }
 
 test_body_invocation_errors_send_nothing() {
@@ -1704,6 +1729,7 @@ tests=(
   test_body_retries_a_gateway_refusal
   test_body_exits_stay_apart
   test_body_reads_the_stored_body_back
+  test_body_retries_send_the_checked_text
   test_body_invocation_errors_send_nothing
   test_comment_posts_to_the_issues_endpoint
   test_comment_retries_a_gateway_refusal

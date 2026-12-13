@@ -23,15 +23,20 @@ gh still prints (``core.gh_unreadable_answer``): a gateway's 502/503 changed not
 
 The read-back (ludics#1722): a PATCH that "succeeded" is not taken on trust. Twenty-odd wave
 workers lost a body edit to ``gh pr edit`` without noticing, and the checkpoint then asked for a
-change they believed made. So ``body`` reads the PATCH's answer whole (no ``--jq``: a
-projection would turn an answer without a ``body`` field into a null, an empty description) and
+change they believed made. So ``body`` reads the PATCH's answer whole -- through ``--jq .``,
+the identity: gh still decodes the answer, so an empty or cut-off 200 stays its decoder's failure
+and is repeated as above, while a field the answer lacks stays absent (a projection such as
+``{html_url, body}`` would turn a missing ``body`` into a null, an empty description) -- and
 compares its ``body`` with the file before it says done. The PATCH's own answer is the read: it is the pull request as GitHub stored it after the edit, in the
 same round trip, where a separate GET could be served by a replica that has not seen the write yet
 and report a difference that is not there. The comparison forgives exactly two things, which a
 store may change without changing the text: CRLF against LF line endings, and trailing newlines.
 Anything else -- a byte dropped, a line cut, a different body altogether -- is a mismatch. The
 file is read once, before the PATCH, and must be UTF-8: gh would send other bytes as U+FFFD, and a
-body GitHub stores altered is no body this command can confirm.
+body GitHub stores altered is no body this command can confirm. What gh sends, on every attempt,
+is a private snapshot of the bytes read and checked then, removed when the command ends: gh opens
+its ``@file`` afresh on each attempt, and a caller rewriting its scratch file during a backoff
+(truncating it first) would otherwise have the retry send other text, or none.
 
 Stdout: the PR's URL, and nothing else, printed only once the stored body is the file's. Exit: 0
 done; 1 the API rejected it (a 4xx), or GitHub stored a body that is not the file's (the message
@@ -43,6 +48,7 @@ none confirmed it; or the PATCH answered without a stored body to compare).
 import json
 import os
 import shlex
+import tempfile
 from typing import assert_never, cast
 
 from ludics import cli
@@ -147,6 +153,17 @@ def _stored(answer: str) -> tuple[str, str] | None:
     return url, body
 
 
+def _snapshot(data: bytes) -> str:
+    """A private copy of the checked bytes, for gh to read on every attempt (see the header)."""
+    try:
+        fd, snapshot = tempfile.mkstemp(prefix="pr-review-body.", suffix=".md")
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+    except OSError as error:
+        die(f"body: no snapshot of the file could be written ({error.strerror}); nothing was sent")
+    return snapshot
+
+
 def run(session: GhSession, args: list[str]) -> int:
     if len(args) != 2:
         die(
@@ -173,10 +190,20 @@ def run(session: GhSession, args: list[str]) -> int:
     except UnicodeDecodeError:
         die(f"body: '{path}' is not UTF-8 text, which gh would send altered; nothing was sent")
     target = pr_arg(pr, session.config.repo, session)
-    repo, num = target.repo, target.num
+    snapshot = _snapshot(data)
+    try:
+        return _patch(session, target.repo, target.num, path, snapshot, sent)
+    finally:
+        try:
+            os.unlink(snapshot)
+        except OSError:
+            pass
+
+
+def _patch(session: GhSession, repo: str, num: str, path: str, snapshot: str, sent: str) -> int:
     result = session.retry(
         "read",
-        ["api", "-X", "PATCH", f"repos/{repo}/pulls/{num}", "-F", f"body=@{path}"],
+        ["api", "-X", "PATCH", f"repos/{repo}/pulls/{num}", "-F", f"body=@{snapshot}", "--jq", "."],
         include=True,
     )
     match result:
