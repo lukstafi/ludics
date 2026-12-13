@@ -637,6 +637,12 @@ prreview/body.py prreview/space.py
     ship-pr/scripts/test-pr-review-reply.sh
     ship-pr/scripts/test-pr-review-retry.sh
 
+prreview/scan.py
+    ship-pr/scripts/test-pr-review-reply.sh
+    ship-pr/scripts/test-pr-review-retry.sh
+    lib/ludics/tests/test_prreview_scan.py
+    lib/ludics/tests/test_prreview_body.py
+
 prreview/comment.py
     ship-pr/scripts/test-pr-review-reply.sh
     ship-pr/scripts/test-pr-review-retry.sh
@@ -719,6 +725,10 @@ prreview/merge.py
 
 prreview/closekw.py
     ship-pr/scripts/test-pr-review-merge.sh
+    ship-pr/scripts/test-pr-review-reply.sh
+    ship-pr/scripts/test-pr-review-retry.sh
+    lib/ludics/tests/test_prreview_scan.py
+    lib/ludics/tests/test_prreview_body.py
     lib/ludics/tests/test_prreview_merge.py
     ship-pr/scripts/test-pr-review-base-drift.sh
     ship-pr/scripts/test-pr-review-checks-absent.sh

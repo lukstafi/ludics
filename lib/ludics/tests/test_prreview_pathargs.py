@@ -9,14 +9,14 @@ trailing ``=``) from exactly two places: an operand of a comparison (``arg == "-
 a tuple of them too). Every literal it finds must be classified below, as a path option (``PATHS``,
 with the pr-review.sh subcommands that reach it) or not (``NOT_PATHS``), and nothing classified may
 be missing from the scan: a new option fails this suite until a reader says which it is. Not read:
-an option spelled any other way (a table, a regex, argparse); a positional path (``body``'s file,
-the table's ``body:`` rows); and where an option's value flows -- whether the Python opens it is the
+an option spelled any other way (a table, a regex, argparse); a positional path (``body``'s and
+``scan``'s file, the table's ``body:`` and ``scan:`` rows); and where an option's value flows -- whether the Python opens it is the
 classification's, made by whoever adds the option.
 
 THE TABLE is read from ``py_native_args``'s body in pr-review.sh: each ``case`` pattern
 ``<sub>:<option>`` or ``<sub>:<option>=*``, ``|``-joined. A path option must be there for each of its
 subcommands, and its ``=*`` form exactly when the Python accepts ``<option>=``; nothing else but the
-``body:`` rows may be.
+``body:`` and ``scan:`` rows may be.
 """
 
 import ast
@@ -47,9 +47,13 @@ PATHS: dict[tuple[str, str], tuple[str, ...]] = {
     ("__main__.py", "-C"): ("merge", "merge-build", "local-review"),
 }
 
+# The subcommands whose path is a positional word, converted by its own rows (the header).
+POSITIONAL = ("body", "scan")
+
 NOT_PATHS: frozenset[tuple[str, str]] = frozenset({
     ("__main__.py", "--repo"), ("__main__.py", "--repo="),
     ("advisoryreds.py", "--post"),
+    ("body.py", "--allow-close"),
     ("base.py", "--snapshot"), ("base.py", "--greens"), ("base.py", "--greens="), ("base.py", "--interim"),
     ("base.py", "--last-green"), ("base.py", "--last-green="), ("base.py", "--wait"), ("base.py", "--wait="),
     ("budget.py", "--job"), ("budget.py", "--job="), ("budget.py", "--repo"), ("budget.py", "--repo="),
@@ -72,6 +76,7 @@ NOT_PATHS: frozenset[tuple[str, str]] = frozenset({
     ("mergedry.py", "--plan-only"), ("mergedry.py", "--slot-wait"), ("mergedry.py", "--slot-wait="),
     ("reply.py", "--allow-mention"), ("reply.py", "--anchor"), ("reply.py", "--anchor="),
     ("rerun.py", "--all"),
+    ("scan.py", "--plain"),
     ("retry.py", "--read"), ("retry.py", "--write"),
     ("runwatch.py", "--compact"), ("runwatch.py", "--exit-status"), ("runwatch.py", "--interval"),
     ("runwatch.py", "--interval="), ("runwatch.py", "--repo"), ("runwatch.py", "--repo="),
@@ -129,7 +134,7 @@ class PathOptions(unittest.TestCase):
         want = {(sub, option) for (_, option), subs in PATHS.items() for sub in subs}
         want |= {(sub, option + "=*") for (module, option), subs in PATHS.items() for sub in subs
                  if (module, option + "=") in found}
-        have = {(sub, option) for sub, option in table() if sub != "body"}
+        have = {(sub, option) for sub, option in table() if sub not in POSITIONAL}
         self.assertEqual(sorted(want - have), [], "a path option py_native_args leaves unconverted")
         self.assertEqual(sorted(have - want), [], "a py_native_args row for no path option")
 
@@ -140,6 +145,7 @@ class PathOptions(unittest.TestCase):
         self.assertIn(("runwatch.py", "-R"), scanned())  # inside an `in` tuple
         self.assertIn(("comment", "--body-file=*"), table())  # the second of a |-joined pair
         self.assertIn(("body", "-"), table())
+        self.assertIn(("scan", "--plain"), table())  # the last of a |-joined row
 
 
 if __name__ == "__main__":
