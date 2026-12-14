@@ -24,7 +24,8 @@ THE KNOB MATRIX. Every environment name the caller may set that pr-review.sh res
 (each ``PY_FORWARD_VARS`` pair, by the caller's name: ``KNOBS`` classifies every one, and a pair
 it does not name fails the suite) is set, alone, to each of ``VALUES`` and given to (a) bash
 sourcing pr-review.sh and (b) the Python validators a forwarded run reaches (``load_config``,
-``knobs.poll_caps``, ``load_gate_config``, ``knobs.review_clocks``). Both must accept or both refuse,
+``knobs.poll_caps``, ``load_gate_config``, ``knobs.review_clocks``, and ``budget.budget_dir`` for the
+one caller's knob none of those reads). Both must accept or both refuse,
 a refusal being exit 2 with the same ``pr-review.sh: <message>`` on both sides. On an accepted value,
 the Python reading of what the shell FORWARDS must equal its reading of the caller's environment:
 the shell derives a value of its own (``STALL`` from ``GRACE``), and a derivation that reads the
@@ -43,7 +44,7 @@ from pathlib import Path
 import ludics.tests  # pyright: ignore[reportUnusedImport]
 from ludics import cli
 from ludics.prreview import __main__ as prmain
-from ludics.prreview import knobs
+from ludics.prreview import budget, knobs
 from ludics.prreview.core import load_config
 from ludics.prreview.gate import load_gate_config
 
@@ -243,8 +244,16 @@ def shell_source(env: Mapping[str, str]) -> tuple[int, str, dict[str, str]]:
 
 
 def python_read(env: Mapping[str, str]) -> tuple[object, ...]:
-    """What the validators a forwarded run reaches make of ``env``; raises cli.Exit on a refusal."""
-    return (load_config(env), knobs.poll_caps(env), load_gate_config(env), knobs.review_clocks(env))
+    """What the validators a forwarded run reaches make of ``env``, and the budget's directory;
+    raises cli.Exit on a refusal."""
+    return (load_config(env), knobs.poll_caps(env), load_gate_config(env), knobs.review_clocks(env),
+            budget.budget_dir(env))
+
+
+def source_only(env: Mapping[str, str]) -> dict[str, str]:
+    """``env`` as the sourced shell reads it: source-only mode names no budget directory unless
+    SHIP_PR_STATE_DIR does (pr-review.sh), so no fixture suite reads this host's real hold."""
+    return {**env} if env.get("SHIP_PR_STATE_DIR", "") else {**env, budget.ENV_BUDGET_DIR: ""}
 
 
 class KnobParityTest(unittest.TestCase):
@@ -261,7 +270,7 @@ class KnobParityTest(unittest.TestCase):
                     env = {**base, caller: value}
                     rc, stderr, forwarded = shell_source(env)
                     try:
-                        direct = python_read(env)
+                        direct = python_read(source_only(env))
                     except cli.Exit as refused:
                         self.assertEqual(refused.rc, 2)
                         self.assertEqual((rc, stderr.strip()), (2, f"pr-review.sh: {refused.message}"),
