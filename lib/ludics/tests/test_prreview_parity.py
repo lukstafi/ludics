@@ -11,10 +11,13 @@ pattern that must match (a shape it cannot find fails the suite rather than pass
   - ``CHECKOUT_VERBS="..."``, its one top-level assignment;
   - the ``cmd_<name>() { py_forward call <verb> "$@"; }`` stubs, one per line, the call either
     bare or in a subshell, ``(py_forward call <verb> "$@");``;
-  - the ``<sub>:`` prefixes of ``py_native_args``'s case patterns and the arms of ``py_usage``;
+  - ``py_native_args``'s case patterns, through test_prreview_pathargs.py's ``table()`` (its rows'
+    verbs and its ``<verb>:*`` positional rows), and ``py_usage``'s ``<verb>) : "${1:?<text>}" ;;``
+    arms;
   - ``PY_FORWARD_VARS=( ... )``, its ``<shell variable>=<environment name>`` pairs.
 From ``prreview/__main__.py`` it reads ``PORTED``, ``INTERNAL`` and ``CHECKOUT_VERBS`` as imported,
-and the string patterns of ``_run``'s ``match`` by AST. Not read: the usage text (a partial list on
+and the string patterns of ``_run``'s ``match`` by AST; from every ``prreview`` module, by AST, the
+calls ``cli.exit_with(1, "1: usage: ...")`` with both arguments literal (the readers' usage refusal). Not read: the usage text (a partial list on
 purpose), what each subcommand does with its arguments (py_native_args's options are
 test_prreview_pathargs.py's), and the shell's knob ``case`` statements as text: the knobs are
 compared by behaviour, the sourced shell against the Python validators, so how either side spells
@@ -47,10 +50,12 @@ from ludics.prreview import __main__ as prmain
 from ludics.prreview import budget, knobs
 from ludics.prreview.core import load_config
 from ludics.prreview.gate import load_gate_config
+from ludics.tests import test_prreview_pathargs as pathargs
 
 ROOT = Path(__file__).resolve().parents[3]
 PR_REVIEW_SH = ROOT / "ship-pr" / "scripts" / "pr-review.sh"
-MAIN_PY = ROOT / "lib" / "ludics" / "prreview" / "__main__.py"
+PRREVIEW = ROOT / "lib" / "ludics" / "prreview"
+MAIN_PY = PRREVIEW / "__main__.py"
 SHELL = PR_REVIEW_SH.read_text(encoding="utf-8")
 
 
@@ -92,19 +97,28 @@ def stubs() -> list[tuple[str, str]]:
     return found
 
 
-def native_args_subs() -> set[str]:
-    patterns = re.findall(r"^\s*([a-z][^)\n]*)\)", _function_body("py_native_args"), re.M)
-    subs = {word.split(":", 1)[0].strip() for p in patterns for word in p.split("|") if ":" in word}
-    if not subs:
-        raise AssertionError("pr-review.sh py_native_args: no <sub>:<word> patterns found")
-    return subs
-
-
-def usage_subs() -> set[str]:
-    subs = set(re.findall(r"^\s*([a-z][a-z-]*)\) :", _function_body("py_usage"), re.M))
-    if not subs:
+def usage_texts() -> dict[str, str]:
+    """py_usage's arms, ``<verb>) : "${1:?<text>}" ;;``: each verb's refusal text."""
+    arms = re.findall(r'^\s*([a-z][a-z-]*)\) : "\$\{1:\?(usage: [^}]*)\}" ;;$', _function_body("py_usage"), re.M)
+    if not arms:
         raise AssertionError("pr-review.sh py_usage: no arms found")
-    return subs
+    return dict(arms)
+
+
+def python_usage_texts() -> dict[str, str]:
+    """The Python readers' own spelling of the same refusal: ``cli.exit_with(1, "1: usage: <verb> ...")``
+    in any module of prreview, the ``1: `` bash's ``${1:?}`` prints before the text."""
+    texts: dict[str, str] = {}
+    for module in sorted(PRREVIEW.glob("*.py")):
+        for node in ast.walk(ast.parse(module.read_text(encoding="utf-8"))):
+            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "exit_with" and len(node.args) == 2
+                    and isinstance(node.args[0], ast.Constant) and node.args[0].value == 1
+                    and isinstance(node.args[1], ast.Constant) and isinstance(node.args[1].value, str)
+                    and node.args[1].value.startswith("1: usage: ")):
+                text = node.args[1].value[len("1: "):]
+                texts[text.split()[1]] = text
+    return texts
 
 
 def forward_pairs() -> list[tuple[str, str]]:
@@ -154,10 +168,20 @@ class VerbListTest(unittest.TestCase):
         self.assertEqual(shell_checkout_verbs(), list(prmain.CHECKOUT_VERBS))
         self.assertLessEqual(set(prmain.CHECKOUT_VERBS), set(dispatch_words()))
 
-    def test_the_other_shell_verb_lists_name_dispatched_verbs(self) -> None:
-        verbs = set(dispatch_words())
-        self.assertLessEqual(native_args_subs(), verbs, "py_native_args names a verb main does not dispatch")
-        self.assertLessEqual(usage_subs(), verbs, "py_usage names a verb main does not dispatch")
+    def test_py_native_args_names_dispatched_verbs_and_converts_each_positional_path(self) -> None:
+        rows = pathargs.table()
+        self.assertLessEqual({sub for sub, _ in rows}, set(dispatch_words()),
+                             "py_native_args names a verb main does not dispatch")
+        # The options are test_prreview_pathargs.py's; the positional paths it leaves out are here:
+        # each POSITIONAL verb's catch-all row, and no other verb's.
+        self.assertEqual(sorted(sub for sub, word in rows if word == "*"), sorted(pathargs.POSITIONAL),
+                         "py_native_args's <verb>:* rows against the verbs whose path is a positional word")
+
+    def test_py_usage_refuses_as_the_python_readers_do(self) -> None:
+        shell = usage_texts()
+        self.assertLessEqual(set(shell), set(dispatch_words()), "py_usage names a verb main does not dispatch")
+        self.assertEqual(shell, python_usage_texts(),
+                         "py_usage's arms against the readers' cli.exit_with(1, \"1: usage: ...\")")
 
     def test_a_leading_C_is_refused_alike_for_every_other_verb(self) -> None:
         """The #390 drift, by behaviour: every dispatched verb outside CHECKOUT_VERBS refuses a
@@ -206,12 +230,14 @@ KNOBS: Mapping[str, tuple[str, str]] = {
 }
 
 _INTMAX = str(knobs.INTMAX)
+_GRACE_MAX = (2 * knobs.INTMAX + 1) // 3  # the largest g with g * 3 // 2 <= INTMAX
 VALUES = (
     "", "0", "00", "1", "600", "0600", "0000000600", "09", "86400", "86401", "off", "OFF",
     "600s", "10m", "1.5", "-1", "+5", " 600", "600 ", "600\n", "x",
     _INTMAX, str(knobs.INTMAX + 1), "0" + _INTMAX, "9" * 30,
-    # Where half again the number passes bash's integer: the largest that fits, and one past it.
-    str(knobs.INTMAX * 2 // 3), str(knobs.INTMAX * 2 // 3 + 1),
+    # Where half again the grace passes bash's integer: the largest grace whose stall fits, its
+    # neighbour below, and the first whose stall does not.
+    str(_GRACE_MAX - 1), str(_GRACE_MAX), str(_GRACE_MAX + 1),
 )
 
 

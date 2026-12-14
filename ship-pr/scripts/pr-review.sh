@@ -651,17 +651,16 @@ esac
 # The stall's default is half again the grace, read as the Python reads it (knobs.py's
 # review_clocks): in decimal (bash's `$((0600 * 3 / 2))` is octal, 576, and `09` an error), and at
 # most bash's largest integer, which a grace past two thirds of it would have wrapped past. So the
-# grace is compared as digits before any arithmetic touches it, and a product that would not fit
-# is that largest integer, as in the Python.
+# grace, its leading zeros dropped, is compared before any arithmetic touches it (6148914691236517205
+# is the largest whose half again fits; a number past bash's integer fails the test as a larger one
+# does), and a product that would not fit is that largest integer, as in the Python.
 if [ -z "${SHIP_PR_REVIEW_STALL:-}" ]; then
   GRACE_DIGITS="${GRACE#"${GRACE%%[!0]*}"}"
   GRACE_DIGITS="${GRACE_DIGITS:-0}"
-  if [ "${#GRACE_DIGITS}" -gt 19 ] || { [ "${#GRACE_DIGITS}" -eq 19 ] &&
-    { [ "${GRACE_DIGITS%?}" -gt 614891469123651720 ] ||
-      { [ "${GRACE_DIGITS%?}" -eq 614891469123651720 ] && [ "${GRACE_DIGITS#"${GRACE_DIGITS%?}"}" -gt 5 ]; }; }; }; then
-    STALL=9223372036854775807
-  else
+  if [ "$GRACE_DIGITS" -le 6148914691236517205 ] 2>/dev/null; then
     STALL=$((GRACE_DIGITS / 2 * 3 + GRACE_DIGITS % 2))
+  else
+    STALL=9223372036854775807
   fi
   unset GRACE_DIGITS
 else
