@@ -13,12 +13,15 @@ pattern that must match (a shape it cannot find fails the suite rather than pass
     bare or in a subshell, ``(py_forward call <verb> "$@");``;
   - ``py_native_args``'s case patterns, through test_prreview_pathargs.py's ``table()`` (its rows'
     verbs and its ``<verb>:*`` positional rows), and ``py_usage``'s ``<verb>) : "${1:?<text>}" ;;``
-    arms;
+    arms, in order (a verb with two arms fails: bash takes the first);
   - ``PY_FORWARD_VARS=( ... )``, its ``<shell variable>=<environment name>`` pairs.
 From ``prreview/__main__.py`` it reads ``PORTED``, ``INTERNAL`` and ``CHECKOUT_VERBS`` as imported,
-and the string patterns of ``_run``'s ``match`` by AST; from every ``prreview`` module, by AST, the
-calls ``cli.exit_with(1, "1: usage: ...")`` with both arguments literal (the readers' usage refusal). Not read: the usage text (a partial list on
-purpose), what each subcommand does with its arguments (py_native_args's options are
+and the string patterns of ``_run``'s ``match`` by AST, with the one ``from ludics.prreview import
+<reader>`` each case makes; from every ``prreview`` module, by AST, the calls ``cli.exit_with(1,
+"1: usage: ...")`` with both arguments literal, keyed by the module that makes them. The usage
+comparison is per reader: each py_usage verb's reader must make exactly that one refusal, and no
+other module any. A usage refusal spelled any other way (a computed text, a helper) is not read.
+Not read: main's own usage message (a partial list on purpose), what each subcommand does with its arguments (py_native_args's options are
 test_prreview_pathargs.py's), and the shell's knob ``case`` statements as text: the knobs are
 compared by behaviour, the sourced shell against the Python validators, so how either side spells
 its check is free.
@@ -97,18 +100,41 @@ def stubs() -> list[tuple[str, str]]:
     return found
 
 
-def usage_texts() -> dict[str, str]:
-    """py_usage's arms, ``<verb>) : "${1:?<text>}" ;;``: each verb's refusal text."""
-    arms = re.findall(r'^\s*([a-z][a-z-]*)\) : "\$\{1:\?(usage: [^}]*)\}" ;;$', _function_body("py_usage"), re.M)
+def usage_arms() -> list[tuple[str, str]]:
+    """py_usage's arms, ``<verb>) : "${1:?<text>}" ;;``, in order: (verb, refusal text). A list, not
+    a dict: bash takes a verb's FIRST arm, so a duplicate is the test's to refuse, not to fold."""
+    arms: list[tuple[str, str]] = re.findall(r'^\s*([a-z][a-z-]*)\) : "\$\{1:\?(usage: [^}]*)\}" ;;$',
+                                             _function_body("py_usage"), re.M)
     if not arms:
         raise AssertionError("pr-review.sh py_usage: no arms found")
-    return dict(arms)
+    return arms
 
 
-def python_usage_texts() -> dict[str, str]:
-    """The Python readers' own spelling of the same refusal: ``cli.exit_with(1, "1: usage: <verb> ...")``
-    in any module of prreview, the ``1: `` bash's ``${1:?}`` prints before the text."""
-    texts: dict[str, str] = {}
+def reader_modules() -> dict[str, str]:
+    """Each verb of ``_run``'s ``match`` -> the module its case imports (``from ludics.prreview import
+    <module>``): the reader that serves it, known without reading any message."""
+    tree = ast.parse(MAIN_PY.read_text(encoding="utf-8"))
+    run = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_run")
+    match = next(n for n in ast.walk(run) if isinstance(n, ast.Match))
+    readers: dict[str, str] = {}
+    for case in match.cases:
+        pattern = case.pattern
+        if not (isinstance(pattern, ast.MatchValue) and isinstance(pattern.value, ast.Constant)
+                and isinstance(pattern.value.value, str)):
+            continue
+        imports = [alias.name for stmt in case.body if isinstance(stmt, ast.ImportFrom)
+                   and stmt.module == "ludics.prreview" for alias in stmt.names]
+        if len(imports) != 1:
+            raise AssertionError(f"__main__.py _run: case {pattern.value.value!r} imports {imports}, not one reader")
+        readers[pattern.value.value] = imports[0]
+    return readers
+
+
+def python_usage_texts() -> dict[str, list[str]]:
+    """Each prreview module -> the usage refusals it makes, ``cli.exit_with(1, "1: usage: ...")`` with
+    both arguments literal, without the ``1: `` bash's ``${1:?}`` prints before the text. Keyed by
+    the module that makes them, never by the text's own words."""
+    texts: dict[str, list[str]] = {}
     for module in sorted(PRREVIEW.glob("*.py")):
         for node in ast.walk(ast.parse(module.read_text(encoding="utf-8"))):
             if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
@@ -116,8 +142,7 @@ def python_usage_texts() -> dict[str, str]:
                     and isinstance(node.args[0], ast.Constant) and node.args[0].value == 1
                     and isinstance(node.args[1], ast.Constant) and isinstance(node.args[1].value, str)
                     and node.args[1].value.startswith("1: usage: ")):
-                text = node.args[1].value[len("1: "):]
-                texts[text.split()[1]] = text
+                texts.setdefault(module.stem, []).append(node.args[1].value[len("1: "):])
     return texts
 
 
@@ -178,10 +203,15 @@ class VerbListTest(unittest.TestCase):
                          "py_native_args's <verb>:* rows against the verbs whose path is a positional word")
 
     def test_py_usage_refuses_as_the_python_readers_do(self) -> None:
-        shell = usage_texts()
-        self.assertLessEqual(set(shell), set(dispatch_words()), "py_usage names a verb main does not dispatch")
+        arms = usage_arms()
+        verbs = [verb for verb, _ in arms]
+        self.assertEqual(len(verbs), len(set(verbs)), f"a verb with two py_usage arms (bash takes the first): {verbs}")
+        self.assertLessEqual(set(verbs), set(dispatch_words()), "py_usage names a verb main does not dispatch")
+        readers = reader_modules()
+        shell = {readers[verb]: [text] for verb, text in arms}
         self.assertEqual(shell, python_usage_texts(),
-                         "py_usage's arms against the readers' cli.exit_with(1, \"1: usage: ...\")")
+                         "py_usage's arms, by the reader each verb dispatches to, against that reader's"
+                         " cli.exit_with(1, \"1: usage: ...\")")
 
     def test_a_leading_C_is_refused_alike_for_every_other_verb(self) -> None:
         """The #390 drift, by behaviour: every dispatched verb outside CHECKOUT_VERBS refuses a
