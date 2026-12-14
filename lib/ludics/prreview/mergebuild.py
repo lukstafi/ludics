@@ -494,7 +494,12 @@ CONFIG_FILE = f".github/{CONFIG_LEAF}"
 DEFAULT_TIMEOUT = 1200
 PLAN_TIMEOUT = 300  # THE PLAN's default bound
 MAX_TIMEOUT = 86400  # a day: a larger `timeout` is a config error, refused before anything is built
-SLOT_WAIT = 1800  # the least a free slot (THE SLOT WAIT) and a measurement holding the box (WINDOW WAIT) are waited for
+# The least a free slot (THE SLOT WAIT) and a measurement holding the box (WINDOW WAIT) are waited for. Equal to,
+# but not defined from, fleetworker/execution.py's BATCH_SLOT_WAIT: that is a worker batch's whole slot wait,
+# rendered into briefs and assignments, while this is the default floor of both of the merge build's waits under
+# `merge --wait`'s ceiling; its override (--slot-wait, SHIP_PR_MERGE_SLOT_WAIT) changes the free-slot wait only.
+# So either may move alone (#1766).
+SLOT_WAIT = 1800
 SLOT_WAIT_FLAG = "--slot-wait"  # THE SLOT WAIT's override, merge's and merge-build's
 SLOT_WAIT_VAR = "SHIP_PR_MERGE_SLOT_WAIT"  # and its variable, which the flag wins over
 FETCH_TIMEOUT = 600

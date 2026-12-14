@@ -24,10 +24,10 @@ and everything is refused while it is outstanding. Standing reservations are the
 
 A `correctness` reservation shares its host with other correctness reservations up to the box's
 slots, and where the bound is the GPU and not the box, some of those slots are GPU tokens.
-`fleet-worker.sh preflight` prints both for every roster box: `mac-studio=6 rog-nv-linux=4(gpu=2)
-minix-amd-linux=4 tuf-amd-linux=3 macbook-pro=4` with the default roster, and one slot for a box
-it does not name. On the native GPU boxes a batch passes no `-j`: OCANNL's `tools/test-run.sh`
-injects the width each box's count was measured at into a batch that names none.
+`fleet-worker.sh preflight` prints both for every roster box, and the slot kept for `--short`
+batches: `mac-studio=6(lane=5) rog-nv-linux=4(gpu=2,lane=3) minix-amd-linux=4(lane=3)
+tuf-amd-linux=3(lane=2) macbook-pro=4(lane=3)` with the default roster, and one slot for a box it
+does not name.
 
 The slot count is a RUN-TIME count, and `execution slot` is the single run-time mechanism: every
 correctness run on a box, assigned or standing, is wrapped on that box in
@@ -69,14 +69,15 @@ bounds how many may be outstanding on a box, never how many runs the box carries
   That fits almost no batch, so there is no "can it outlast the cap?" judgment to make:
 
   ```
-  fleet-worker.sh execution slot --bg <parent> --wait 1800 --wait-window [--cpu] -- <batch>  # prints <dir>
-  bg-run.sh wait <dir>                                                                       # re-issued until rc=
+  fleet-worker.sh execution slot --bg <parent> --wait <batch-wait> --wait-window [--cpu] -- <batch>  # prints <dir>
+  bg-run.sh wait <dir>                                                                               # re-issued until rc=
   ```
 
   `rc=<n>` is the batch's status and `<dir>/log` its output. The slot's own refusal arrives the
   same way, as an `EXECUTION SLOT REFUSED` line in the log with its 1 or 4 in `rc=`, and nothing
-  ran. A detached batch can afford a slot's long wait, hence `--wait 1800` where the default's
-  600 s would fail a batch behind busy siblings. A [leg](#a-leg-on-another-box) or an `execution
+  ran. A detached batch can afford a slot's long wait, hence `<batch-wait>`, the brief's
+  (`execution.py`'s `BATCH_SLOT_WAIT`), where the default's 600 s would fail a batch behind busy
+  siblings. A [leg](#a-leg-on-another-box) or an `execution
   hold` is the same pair with `bg-run.sh spawn <parent> -- <the command>`: a leg's slot is the
   far box's and a hold takes none, and either's own run can outlast the cap.
 - **A main session and a CLI or app Claude worker: the foreground `execution slot -- <batch>`.**
@@ -670,7 +671,7 @@ the run-time lock, in its transport's [form](#exclusivity-and-the-run-time-slots
 foreground one, which a native Claude worker takes with `--bg <parent>`:
 
 ```
-fleet-worker.sh execution slot --wait 1800 --wait-window -- tools/test-run.sh run <alias> -j 4
+fleet-worker.sh execution slot --wait <batch-wait> --wait-window -- tools/test-run.sh run <alias> -j 4
 ```
 
 The `-j 4` is mac-studio's width. On a native GPU box, omit it for a GPU batch: an explicit `-j`

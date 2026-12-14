@@ -204,6 +204,8 @@ class SlotsTest(unittest.TestCase):
         )
         # A comment shaped like an assignment is prose, and held.
         self.assertEqual(slot_mentions("# was: SLOTS=mac-studio=3\n"), [DigitMention("3", "mac-studio=3")])
+        # preflight's SLOTS line annotates a count in parentheses: the count is what precedes them.
+        self.assertEqual(slot_mentions("SLOTS mac-studio=6(lane=5) x\n"), [DigitMention("6", "mac-studio=6")])
 
 
     def test_as_number_is_bash_arithmetic(self) -> None:

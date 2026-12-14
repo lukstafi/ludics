@@ -53,13 +53,13 @@ a CLI worker) has no such cap, only the tool's 600 s maximum. So, in a native wo
   a slot-held batch is `fleet-worker.sh execution slot --bg <parent>`, which does the same around
   the slot (inside an enclosing slot too), the one form
   ([executions.md](executions.md#exclusivity-and-the-run-time-slots), which also says what a CLI
-  or Codex worker does instead). Spell the printed `<dir>` out in the wait, since a Bash
-  call's variables do not reach the next one:
+  or Codex worker does instead); `<batch-wait>` is the brief's (`execution.py`'s `BATCH_SLOT_WAIT`).
+  Spell the printed `<dir>` out in the wait, since a Bash call's variables do not reach the next one:
 
   ```bash
   # foreground; each prints <dir> at once
   ~/.claude/skills/issue-wave/scripts/bg-run.sh spawn <parent> -- <cmd> [arg...]
-  ~/.claude/skills/issue-wave/scripts/fleet-worker.sh execution slot --bg <parent> --wait 1800 --wait-window -- <batch>
+  ~/.claude/skills/issue-wave/scripts/fleet-worker.sh execution slot --bg <parent> --wait <batch-wait> --wait-window -- <batch>
   # foreground, with Bash timeout: 600000, re-issued until it prints rc=
   ~/.claude/skills/issue-wave/scripts/bg-run.sh wait <dir>
   # foreground; ends the run's whole tree - only for a pause the coordinator asked for
@@ -169,11 +169,10 @@ and a release through five PRs on 2026-09-15 with no stranded worker.
    form](executions.md#standing-iteration-reservation). Being standing, it consumes no
    correctness slot, so a box holds as many as it has workers and a worker never waits on a
    sibling's brief-reading to start. The brief tells the worker to wrap each batch in the
-   run-time lock instead - `fleet-worker.sh execution slot --bg <parent> --wait 1800
+   run-time lock instead - `fleet-worker.sh execution slot --bg <parent> --wait <batch-wait>
    --wait-window -- <batch>`, [the one form](#blocking-on-a-run), which takes one of the
-   box's slots for exactly as long as the batch runs (six on mac-studio, four on rog-nv-linux
-   with two GPU tokens that a batch declared `--cpu` does not take, four on minix-amd-linux,
-   three on tuf-amd-linux, one on a box the spec does not name) and
+   box's slots for exactly as long as the batch runs (six on mac-studio, one of them its short
+   lane; every box's count and lane as `fleet-worker.sh preflight` prints them) and
    refuses while a measurement is outstanding there; a measurement still needs the box to itself through the registry.
    Its `--wait-window` waits out a coordinator's *measurement
    window* on the box instead of refusing (the shipped `templates/native-claude/tests.md`).
@@ -230,7 +229,7 @@ and a release through five PRs on 2026-09-15 with no stranded worker.
    so the worker keeps implementing. An `UNKNOWN` is reconciled, never retried blind.
 4. **Result.** The resumed worker runs only the assigned command, in the form of [Blocking on a
    run](#blocking-on-a-run). Correctness uses
-   `fleet-worker.sh execution slot --bg <parent> --wait 1800 --wait-window -- <command>` (a plain harness or benchmark as
+   `fleet-worker.sh execution slot --bg <parent> --wait <batch-wait> --wait-window -- <command>` (a plain harness or benchmark as
    `<command>` = `fleet-worker.sh execution hold --record <new dir> -- <it>`), which bounds the box's
    load, and an assigned leg goes under `bg-run.sh spawn <parent> --`. An exclusively reserved measurement runs without `execution slot`
    ([executions.md](executions.md#reserve-launch-observe-conclude)): under `bg-run.sh spawn <parent> -- fleet-worker.sh execution hold --request <request_id> --record <new dir> -- <command>`, the
