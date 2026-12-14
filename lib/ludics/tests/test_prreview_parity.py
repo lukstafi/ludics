@@ -102,8 +102,10 @@ def stubs() -> list[tuple[str, str]]:
 
 def usage_arms() -> list[tuple[str, str]]:
     """py_usage's arms, ``<verb>) : "${1:?<text>}" ;;``, in order: (verb, refusal text). A list, not
-    a dict: bash takes a verb's FIRST arm, so a duplicate is the test's to refuse, not to fold."""
-    arms: list[tuple[str, str]] = re.findall(r'^\s*([a-z][a-z-]*)\) : "\$\{1:\?(usage: [^}]*)\}" ;;$',
+    a dict: bash takes a verb's FIRST arm, so a duplicate is the test's to refuse, not to fold. The
+    text is the whole of ``<text>``, whatever it starts with, so an arm that does not say ``usage:``
+    is still an arm, compared with its reader's refusal like any other."""
+    arms: list[tuple[str, str]] = re.findall(r'^\s*([a-z][a-z-]*)\) : "\$\{1:\?([^}]*)\}" ;;$',
                                              _function_body("py_usage"), re.M)
     if not arms:
         raise AssertionError("pr-review.sh py_usage: no arms found")
