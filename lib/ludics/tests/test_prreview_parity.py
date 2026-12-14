@@ -12,8 +12,12 @@ pattern that must match (a shape it cannot find fails the suite rather than pass
   - the ``cmd_<name>() { py_forward call <verb> "$@"; }`` stubs, one per line, the call either
     bare or in a subshell, ``(py_forward call <verb> "$@");``;
   - ``py_native_args``'s case patterns, through test_prreview_pathargs.py's ``table()`` (its rows'
-    verbs and its ``<verb>:*`` positional rows), and ``py_usage``'s ``<verb>) : "${1:?<text>}" ;;``
-    arms, in order (a verb with two arms fails: bash takes the first);
+    verbs and its ``<verb>:*`` positional rows);
+  - ``py_usage``, as a CLOSED grammar (``_USAGE_HEAD``/``_USAGE_ARM``/``_USAGE_TAIL``): its literal
+    ``local sub="${1:-}"``, ``shift`` and ``case "$sub" in`` lines, then only arm lines of exactly
+    ``  <verb>) : "${1:?<text>}" ;;`` with ``<text>`` holding no ``}`` and no backslash, then
+    ``esac``. Any other nonblank line fails the suite, named; the arms are kept in order, and a verb
+    with two arms fails (bash takes the first);
   - ``PY_FORWARD_VARS=( ... )``, its ``<shell variable>=<environment name>`` pairs.
 From ``prreview/__main__.py`` it reads ``PORTED``, ``INTERNAL`` and ``CHECKOUT_VERBS`` as imported,
 and the string patterns of ``_run``'s ``match`` by AST, with the one ``from ludics.prreview import
@@ -100,13 +104,29 @@ def stubs() -> list[tuple[str, str]]:
     return found
 
 
+# py_usage's body, a closed grammar: these literal lines, then ``case "$sub" in``, then only arm
+# lines of exactly ``_USAGE_ARM``'s form, then ``esac``. Any other nonblank line fails, named.
+_USAGE_HEAD = ('  local sub="${1:-}"', "  shift", '  case "$sub" in')
+_USAGE_TAIL = "  esac"
+_USAGE_ARM = re.compile(r'  ([a-z][a-z-]*)\) : "\$\{1:\?([^}\\]*)\}" ;;')
+
+
 def usage_arms() -> list[tuple[str, str]]:
-    """py_usage's arms, ``<verb>) : "${1:?<text>}" ;;``, in order: (verb, refusal text). A list, not
-    a dict: bash takes a verb's FIRST arm, so a duplicate is the test's to refuse, not to fold. The
-    text is the whole of ``<text>``, whatever it starts with, so an arm that does not say ``usage:``
-    is still an arm, compared with its reader's refusal like any other."""
-    arms: list[tuple[str, str]] = re.findall(r'^\s*([a-z][a-z-]*)\) : "\$\{1:\?([^}]*)\}" ;;$',
-                                             _function_body("py_usage"), re.M)
+    """py_usage's arms, in order: (verb, refusal text). Every nonblank line of the function must be
+    one of ``_USAGE_HEAD``, an arm matching ``_USAGE_ARM`` in full (its text holding no ``}`` and no
+    backslash), or the closing ``_USAGE_TAIL``, in that order; anything else fails, naming the line,
+    so no arm is ever skipped. A list, not a dict: bash takes a verb's FIRST arm, so a duplicate is
+    the test's to refuse, not to fold."""
+    lines = [line for line in _function_body("py_usage").splitlines() if line.strip()]
+    head, rest = tuple(lines[: len(_USAGE_HEAD)]), lines[len(_USAGE_HEAD):]
+    if head != _USAGE_HEAD or not rest or rest[-1] != _USAGE_TAIL:
+        raise AssertionError(f"pr-review.sh py_usage: not {_USAGE_HEAD} ... {_USAGE_TAIL!r}: {lines}")
+    arms: list[tuple[str, str]] = []
+    for line in rest[:-1]:
+        arm = _USAGE_ARM.fullmatch(line)
+        if arm is None:
+            raise AssertionError(f"pr-review.sh py_usage: a line outside the closed grammar: {line!r}")
+        arms.append((arm.group(1), arm.group(2)))
     if not arms:
         raise AssertionError("pr-review.sh py_usage: no arms found")
     return arms
