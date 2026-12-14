@@ -621,13 +621,16 @@ postmergecleanup/shellquote.py postmergecleanup/system.py postmergecleanup/trans
 prreview/__main__.py
     ship-pr/scripts/test-pr-review-*.sh
     scripts/test-py.sh
+    lib/ludics/tests/test_prreview_parity.py
 
 prreview/core.py prreview/jqsem.py
     ship-pr/scripts/test-pr-review-*.sh
     issue-wave/scripts/test-fleet-worker.sh load "prs (" sibling-scan
+    lib/ludics/tests/test_prreview_parity.py
 
 prreview/knobs.py prreview/shtext.py prreview/clock.py
     ship-pr/scripts/test-pr-review-*.sh
+    lib/ludics/tests/test_prreview_parity.py
 
 prreview/base.py
     ship-pr/scripts/test-pr-review-base-*.sh

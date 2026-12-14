@@ -7,7 +7,8 @@ accepted here too (``leading_options``) so the module can be run directly.
 
 Adding a subcommand: a module ``ludics/prreview/<name>.py`` with ``run(session, args) -> int``,
 a ``case "<name>":`` below and its name in ``PORTED``, and in pr-review.sh its name in ``main``'s
-case with a ``cmd_<name>`` stub (lib/ludics/README.md).
+case with a ``cmd_<name>`` stub (lib/ludics/README.md); tests/test_prreview_parity.py fails until the
+lists agree.
 """
 
 import os
