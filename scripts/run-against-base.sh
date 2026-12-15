@@ -26,7 +26,8 @@
 # /tmp is a tmpfs with a per-user quota that every other process of the user then fails on. The
 # suite's own TMPDIR is left as it is. That directory of its own is all a run ever removes. A KILLed
 # run cannot remove its own, and nothing sweeps a home volume, so each later run names, on stderr,
-# every one there whose run is gone; removing it is the reader's.
+# every one there whose helper is gone; a suite the KILL orphaned may still run in it, so checking
+# that, and removing it, is the reader's.
 #
 # Usage: run-against-base.sh [options] <suite-path> [options] [suite args...]
 #        run-against-base.sh [options] --command [options] -- <program> [args...]
@@ -1011,7 +1012,7 @@ for left in "$TMP_ROOT"/run-against-base.*; do
   left_pid=${left_pid%%.*}
   case "$left_pid" in '' | *[!0-9]*) continue ;; esac
   [ -d "$left" ] && [ -O "$left" ] && ! kill -0 "$left_pid" 2>/dev/null || continue
-  say "note: $(printf '%q' "$left") is left from a run that is gone (pid $left_pid); it may hold a whole build: remove it by hand" >&2
+  say "note: $(printf '%q' "$left") is left from a run that is gone (pid $left_pid); it may hold a whole build. Its suite may have outlived it: check that nothing runs there, then remove it by hand" >&2
 done
 SCRATCH=$(mktemp -d "$TMP_ROOT/run-against-base.$$.XXXXXX") \
   || die "cannot make a directory under $(printf '%q' "$TMP_ROOT") for the base tree; name another in RUN_AGAINST_BASE_DIR"

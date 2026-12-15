@@ -44,6 +44,32 @@ class ScratchSpace(unittest.TestCase):
                 self.assertEqual(exc.errno, number)
         self.assertEqual(os.listdir(self.dir), [])
 
+    def test_an_error_that_only_the_flush_to_disk_shows_is_found(self) -> None:
+        with mock.patch.object(os, "fsync", side_effect=OSError(errno.EDQUOT, "Disk quota exceeded")):
+            exc = scratchspace.probe(self.dir)
+        assert exc is not None
+        self.assertEqual(exc.errno, errno.EDQUOT)
+        self.assertEqual(os.listdir(self.dir), [])
+
+    def test_another_volume_mounted_there_is_not_listed(self) -> None:
+        self.put("mounted/a", 64)
+        real = os.stat(self.dir)
+        other = os.stat_result((*real[:2], real.st_dev + 1, *real[3:]))
+        with mock.patch.object(os, "stat", return_value=other):
+            self.assertEqual(scratchspace.largest(self.dir), ([], True))
+
+    def test_the_deadline_holds_inside_one_directory(self) -> None:
+        for name in ("a", "b", "c", "d"):
+            self.put(f"large/{name}", 64)
+        # One reading starts the clock, one lists `large`, two its first files; the next is past it.
+        clock = iter([0.0, 1.0, 2.0, 3.0, 99.0])
+        with mock.patch.object(scratchspace.time, "monotonic", lambda: next(clock)):
+            found, whole = scratchspace.largest(self.dir, seconds=10)
+        self.assertFalse(whole)
+        self.assertEqual([path for path, _ in found], [os.path.join(self.dir, "large")])
+        self.assertGreaterEqual(found[0][1], 128 * 1024)
+        self.assertLess(found[0][1], 192 * 1024)
+
     def test_the_largest_come_first_by_everything_below_them(self) -> None:
         self.put("small/a", 64)
         self.put("large/deep/er/a", 256)
