@@ -1612,8 +1612,8 @@ class Placement(AssignHarness):
 
 
 class SharedClone(AssignHarness):
-    """THE SHARED CLONE (ludics#1752): a checkout naming the box's clone is refused before anything is asked
-    or woken, and the line names the worker's worktree."""
+    """THE SHARED CLONE (ludics#1752): a checkout naming the box's clone is refused before any reservation
+    or wake, and the line names the worker's worktree."""
 
     def setUp(self) -> None:
         super().setUp()
@@ -1650,6 +1650,10 @@ class SharedClone(AssignHarness):
         home = self.record("mac", "/srv/mac/r-worktrees/w-1694-2")
         use = "this worker's worktree there, by the convention /srv/tuf/r-worktrees/{} (none is recorded for it on that box)"
         self.refused(self.ask(block("a", host="tuf", checkout="/srv/tuf/r"), records=[home]), use.format("w-1694-2"))
+        # A leg's worktree carries its own suffix: listed first or alone, it names no other box's.
+        leg = self.record("rog", "/srv/rog/r-worktrees/w-1694-gpu", request_id="r")
+        self.refused(self.ask(block("a", host="tuf", checkout="/srv/tuf/r"), records=[leg, home]), use.format("w-1694-2"))
+        self.refused(self.ask(block("a", host="tuf", checkout="/srv/tuf/r"), records=[leg]), use.format(WORKER))
         for spelled in ("/srv/tuf/r", "/srv/tuf/r/.", "//srv/tuf/x/../r/"):
             with self.subTest(spelled):
                 self.refused(self.ask(block("a", host="tuf", checkout=spelled)), use.format(WORKER))

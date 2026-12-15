@@ -246,8 +246,8 @@ answers this one.
 
 THE SHARED CLONE (ludics#1752). A ``checkout`` naming the box's shared clone, not the worker's worktree
 there, used to be reserved and refused only at the leg's start (leg.py's THE RECORD'S CHECKOUT), its
-request stranded. Now it is action required (exit 5) before anything is asked or woken, the whole call
-held as for a request that cannot be placed, and the line names the worktree to use. Its boundary, a
+request stranded. Now it is action required (exit 5) before any reservation or wake (THE PROBE, which
+reserves nothing, has run), the whole call held as for a request that cannot be placed, and the line names the worktree to use. Its boundary, a
 closed list of what says a path is the clone on the block's ``execution_host``: the block's own
 ``clone``; with ``--wave``, the checkout the wave file gives that box (``checkout`` for its agent host,
 ``hosts``, ``legs``, ``places``); and the registry's records on that box, whoever's, one of which is at
@@ -255,7 +255,7 @@ closed list of what says a path is the clone on the block's ``execution_host``: 
 ``checkout_key``; no symlink is resolved and nothing is read on the box. The worktree named is the one
 a standing record of this wave and worker holds there (a standing record, since an earlier request's
 may repeat the mistake), else ``<clone>-worktrees/<name>``, said to be the convention's, ``<name>`` that of
-the worker's worktree on another box or else the worker's. Admitted: a checkout that is itself this
+the worker's worktree on its agent host or else the worker's. Admitted: a checkout that is itself this
 worker's standing one (but a ``clone`` equal to it is refused, as the leg refuses it); a path nothing above calls a clone, a wrong one included (the leg refuses it); a
 block the registry already holds past ``reserved`` (ALREADY). The command's text is not read for paths.
 
@@ -1123,7 +1123,9 @@ def shared_clone(block: dict[str, Any], base: dict[str, Any], records: list[dict
     if here:
         use = f"the worktree recorded for this worker there, {execution.shown(here[0])}"
     else:
-        name = next((os.path.basename(path.rstrip("/")) for _, path in standing if worktree_clone(path)),
+        # The agent host's worktree carries the plain name; a leg's on another box has that leg's suffix.
+        name = next((os.path.basename(path.rstrip("/")) for record, path in standing if worktree_clone(path)
+                     and execution.field(record, "request", "execution_host") == base["agent_host"]),
                     placement.worker_word(base["worker"]))
         clone = os.path.normpath("/" + block["checkout"].lstrip("/")) if block["checkout"].startswith("/") else block["checkout"].rstrip("/")
         use = (f"this worker's worktree there, by the convention {execution.shown(clone + '-worktrees/' + name)}"
