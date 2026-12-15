@@ -9082,7 +9082,6 @@ class Queue(DriveCase):
             out = tick()
             self.assertNotIn("DRIVE QUEUE REFUSED", out, "0 is a capacity")
             self.assertEqual((out.count(f"DRIVE ATTENTION t50 {drained}"), out.count("DRIVE ATTENTION")), (1, 1), out)
-            self.assertIn("or on another host if its entry names one", out)
             self.assertEqual([c[3] for c in self.launched()], ["t52", "t52"], "the drained box takes no launch, and holds up no other box's")
             self.calls.clear()
             self.rows = [row("t42", state="merged #7"), row("t52", agent_host="mac")]
@@ -9099,12 +9098,22 @@ class Queue(DriveCase):
             self.assertEqual(tick().count(f"DRIVE ATTENTION t51 {drained}"), 1, "a box drained again is told again")
             self.assertEqual(self.launched(), [])
 
+    def test_a_drained_box_is_told_behind_a_closed_gate_and_under_a_halt(self) -> None:
+        """The launch scan ends at the first task the gate turns away; the drained box's line does not wait for it."""
+        self.queue({"task": "t50", "profile": "sol", "host": "mac"}, {"task": "t51", "profile": "sol", "host": "far"}, capacity={"far": 0, "mac": 1})
+        with self.world():
+            for rc in ({"gate": 4}, {"gate": 1}, {"halted": 1}, {"halted": 4}):
+                with self.subTest(rc=rc):
+                    self.rc = rc
+                    self.assertEqual(self.once()[1].count("DRIVE ATTENTION t51 launch: the queued task is due, and its host far is drained"), 1)
+                    self.assertEqual(self.launched(), [])
+
     def test_a_prepared_task_is_not_launched_on_a_drained_box(self) -> None:
         self.queue({"task": "t50", "profile": "sol", "host": "far"}, capacity={"far": 0})
         self.manifest("t50", "far", B)
         with self.world():
             self.rows = [row("t50", state="pending")]
-            self.assertIn("(it is prepared there: unprep it before naming another host)", self.once()[1])
+            self.assertIn("its host far is drained", self.once()[1])
             self.assertEqual(self.launched(), [])
 
     def test_only_a_task_not_yet_launched_needs_its_hosts_capacity(self) -> None:
@@ -9113,7 +9122,9 @@ class Queue(DriveCase):
         ledger = os.path.join(self.wavedir, "logs", "drive.jsonl")
         os.makedirs(os.path.dirname(ledger), exist_ok=True)
         self.state = "RUNNING"
-        line = lambda status: {"task": "t50", "worker": "", "session": "", "turn": wavedrive.LAUNCH, "kind": "launch", "status": status}  # noqa: E731
+
+        def line(status: str) -> dict[str, Any]:
+            return {"task": "t50", "worker": "", "session": "", "turn": wavedrive.LAUNCH, "kind": "launch", "status": status}
         cases: list[tuple[str, list[dict[str, Any]], dict[str, Any] | None, bool]] = [
             ("merged", [row("t50", state="merged #7", agent_host="rog")], None, True),
             ("live", [row("t50", agent_host="rog")], None, True),

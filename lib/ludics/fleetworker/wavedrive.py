@@ -438,9 +438,9 @@ So does a wave file with no ``vars.MAIN``, the branch a queued task is prepared 
 task that is not queued needs no row yet: it may be a native task the coordinator has still to
 launch. With no file the driver launches nothing.
 A DRAINED BOX (ludics#1753) is one whose ``capacity`` is 0: no queued task is prepared or launched on
-it, and the workers it already has run on. An entry naming it whose ``after`` tasks have all landed is
-refused with one non-final attention line, whatever the halt and THE GATE say, and skipped, the scan
-going on past it; it launches once the capacity is raised. The line is said once per entry and box
+it, and the workers it already has run on. An entry naming it (no triage entry) whose ``after`` tasks
+have all landed is refused with one non-final attention line, whatever the halt and THE GATE say, and
+the scan goes on past it; it launches once the capacity is raised. The line is said once per entry and box
 while the box stays drained (in memory: a restarted driver says it again). An entry already launched
 (a row past ``pending``, or a last launch line that is final, ``cued`` or ``launching``) needs no
 capacity for its host, so a finished task pins no key. BOUNDARY: only the ``host`` of a CLI entry is
@@ -739,6 +739,7 @@ NATIVE_KEYS = ("profile", "after", "tier", "acceptance", "stage", "triage", "tri
 # ``<stamp> id=<generation> <reason>``, read as the anchor's own sed reads it; any other line names no generation.
 HALT_LINE = re.compile(r"HALTED(?: fleet-wide)? \S+ id=([^ \n]+) ")
 CUED = "cued"  # a native entry's ledger status once its cue was told: never told again, and no launch decision
+BEGUN = (*FINAL, CUED, "launching")  # a launch line of a task that is past "not yet launched" (A DRAINED BOX, the header)
 
 
 @dataclass(frozen=True)
@@ -2145,9 +2146,23 @@ class Driver:
         """Why the queue is refused for a CLI task not yet launched whose host has no capacity, or ""."""
         for queued in tasks:
             # A launch begun and not ended is told by ``launches``, whatever its host.
-            if not (queued.native or queued.host in capacity or self.past_launch(queued.task, rows, (*FINAL, CUED, "launching"))):
+            if not (queued.native or queued.host in capacity or self.past_launch(queued.task, rows, BEGUN)):
                 return f"{self.path('queue.json')}: task {json.dumps(queued.task)}: host {queued.host!r} has no capacity"
         return ""
+
+    def tell_drained(self, capacity: dict[str, int], tasks: list[Queued], rows: dict[str, dict[str, str]]) -> None:
+        """A DRAINED BOX (the header): each due entry it refuses, told once. A pass of its own, since the
+        launch scan ends at the first task the halt or THE GATE turns away."""
+        held = [q for q in tasks if not (q.native or q.triage) and capacity.get(q.host) == 0]
+        self.drain_told = {q.task: q.host for q in held if self.drain_told.get(q.task) == q.host}
+        for queued in held:
+            if (queued.task in self.drain_told or self.past_launch(queued.task, rows, BEGUN)
+                    or any(state_word(rows.get(dep, {}).get("state", "")) not in LANDED for dep in queued.after)):
+                continue
+            self.tell(Worker(queued.task, "", queued.host, {}), LAUNCH,
+                      f"the queued task is due, and its host {queued.host} is drained (capacity 0 in queue.json), so it is not launched"
+                      " there; it launches once the capacity is raised, or on another host its entry names (a prepared task is unprepped first)")
+            self.drain_told[queued.task] = queued.host
 
     def launches(self, doc: dict[str, Any]) -> None:
         """THE QUEUE (the header): the first due task started, at most one a tick."""
@@ -2168,7 +2183,7 @@ class Driver:
         self.queue_refusal = ""
         capacity, tasks = queue
         queued_tasks = {task.task for task in tasks}
-        self.drain_told = {q.task: q.host for q in tasks if self.drain_told.get(q.task) == q.host and capacity.get(q.host) == 0}
+        self.tell_drained(capacity, tasks, rows)
         live = slots_held(doc)
         # A SLOT HELD (the header): a launch that may have started a worker whose row does not say so yet.
         launch_ends: dict[str, dict[str, Any]] = {str(e.get("task")): e for e in self.ledger if e.get("turn") == LAUNCH}
@@ -2283,17 +2298,8 @@ class Driver:
                         self.stage_told[queued.task] = why
                     continue
                 self.stage_told.pop(queued.task, None)
-            if capacity[queued.host] == 0:
-                # A DRAINED BOX (the header): refused, told once, and the next task may start.
-                if not missing and queued.task not in self.drain_told:
-                    self.tell(slot, LAUNCH, f"the queued task is due, and its host {queued.host} is drained (capacity 0 in queue.json), so it"
-                                           " is not launched there; it launches once the capacity is raised"
-                                           + (" (it is prepared there: unprep it before naming another host)" if row is not None
-                                              else ", or on another host if its entry names one"))
-                    self.drain_told[queued.task] = queued.host
-                continue
             if live.get(queued.host, 0) >= capacity[queued.host]:
-                continue
+                continue  # A DRAINED BOX's 0 included: ``tell_drained`` told it
             if last is not None and last.get("status") == "retry" and now() < float(last.get("next", 0)):
                 continue
             if missing and self.queue_missing.get(queued.task) == missing:
