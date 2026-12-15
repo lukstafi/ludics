@@ -694,7 +694,9 @@ failure, and refuses a tracked `test-*.sh` it cannot classify.
 The Python shard runner (`scripts/run-python-tests.py`) reads its cuts from
 `scripts/python-test-cuts.txt` by default (overridable via `PYTHON_TEST_CUTS`; `--all` runs
 every shard sequentially in its own child process so each gets a fresh `LUDICS_TEST_WATCHDOG`,
-#1401). It prints `--- <seconds>s: <module>` after each loaded module suite,
+#1401). `--modules` takes `ludics.tests.test_x` or the bare `test_x`, optionally with
+`.Class.test_method`, and exits 2 before loading anything on a module it does not find (#1733).
+It prints `--- <seconds>s: <module>` after each loaded module suite,
 using a monotonic clock. A module's final class/module teardown is counted in the next module's
 line, and the last module's in none. Imports and `load_tests` are excluded. All modules still
 load before any tests run, with one shared result and the same failure exit. The fake-clock

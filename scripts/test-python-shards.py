@@ -437,6 +437,7 @@ class Shards(unittest.TestCase):
                 shards.main(argv)
             self.assertEqual(exited.exception.code, 2)
         with mock.patch.object(shards.unittest, "TestLoader", Loader), \
+                mock.patch.object(shards, "modules", return_value=["passing"]), \
                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as given:
             self.assertEqual(shards.main(["--token", "0123456789abcdef", "--modules", "passing"]), 0)
         self.assertIn("run-python-tests.py: unittest run 0123456789abcdef ends: 0 failing", given.getvalue())
@@ -495,24 +496,70 @@ class Shards(unittest.TestCase):
         the last module's timing line: it is flushed before the summary, on a line of its own
         even when it ends with no newline."""
         with tempfile.TemporaryDirectory(prefix="python-shards-flush-") as temporary:
-            Path(temporary, "flushfx.py").write_text(
+            root = Path(temporary)
+            (root / "scripts").mkdir()
+            shutil.copy(ROOT / "scripts/run-python-tests.py", root / "scripts")
+            (root / "lib").mkdir()
+            (root / "lib" / "test_flushfx.py").write_text(
                 "import sys, unittest\n"
                 "def tearDownModule():\n    sys.stdout.write('teardown words')\n"
                 "class T(unittest.TestCase):\n    def test_a(self):\n        self.fail('x')\n",
                 encoding="utf-8",
             )
-            log = Path(temporary, "log")
+            log = root / "log"
             with log.open("wb") as handle:
                 rc = subprocess.run(
-                    [sys.executable, "-B", str(ROOT / "scripts/run-python-tests.py"), "--modules", "flushfx"],
+                    [sys.executable, "-B", str(root / "scripts/run-python-tests.py"), "--modules", "test_flushfx"],
                     stdout=handle, stderr=subprocess.STDOUT, check=False,
-                    env={**os.environ, "PYTHONPATH": temporary},
                 ).returncode
             lines = log.read_text(encoding="utf-8").splitlines()
         self.assertEqual(rc, 1, lines)
         self.assertEqual(lines[-3][:len("teardown words")], "teardown words", lines)
-        self.assertRegex(lines[-2], r"^run-python-tests\.py: unittest run [0-9a-f]{16} failing test: FAIL AssertionError flushfx\.T\.test_a$")
+        self.assertRegex(lines[-2], r"^run-python-tests\.py: unittest run [0-9a-f]{16} failing test: FAIL AssertionError test_flushfx\.T\.test_a$")
         self.assertRegex(lines[-1], r"^run-python-tests\.py: unittest run [0-9a-f]{16} ends: 1 failing$")
+
+    def test_modules_names_resolve_or_refuse_before_loading(self):
+        """#1733: a bare name runs as its one module; an unknown one exits 2 with nothing loaded,
+        where each was unittest's _FailedTest ImportError, exit 1."""
+        known = ["ludics.other.test_twice", "ludics.tests.test_a", "ludics.tests.test_twice"]
+
+        def run(*names: str) -> tuple[int, str, mock.Mock]:
+            stderr = io.StringIO()
+            passed = mock.Mock(wasSuccessful=lambda: True)
+            with mock.patch.object(shards, "modules", return_value=known), \
+                    mock.patch.object(shards, "run_modules", return_value=passed) as ran, \
+                    mock.patch.object(sys, "path", list(sys.path)), contextlib.redirect_stderr(stderr):
+                try:
+                    rc = shards.main(["--modules", *names])
+                except SystemExit as exited:
+                    assert isinstance(exited.code, int)
+                    rc = exited.code
+            return rc, stderr.getvalue(), ran
+
+        for name, full in (
+            ("ludics.tests.test_a", "ludics.tests.test_a"),
+            ("test_a", "ludics.tests.test_a"),
+            ("test_a.Case.test_one", "ludics.tests.test_a.Case.test_one"),
+            ("ludics.tests.test_twice.Case", "ludics.tests.test_twice.Case"),
+        ):
+            with self.subTest(name=name):
+                rc, stderr, ran = run("ludics.other.test_twice", name)
+                self.assertEqual(rc, 0, stderr)
+                ran.assert_called_once_with(["ludics.other.test_twice", full], None)
+        for name, words in (
+            ("test_absent", "no such test module beneath lib/: test_absent "),
+            ("ludics.tests.test_absent", "no such test module beneath lib/: ludics.tests.test_absent "),
+            ("ludics.tests", "no such test module beneath lib/: ludics.tests "),
+            ("tests.test_a", "no such test module beneath lib/: tests.test_a "),
+            ("test_twice", "ambiguous module name: test_twice (one of ludics.other.test_twice, ludics.tests.test_twice)"),
+            ("lib/ludics/tests/test_a.py", "invalid module name: lib/ludics/tests/test_a.py"),
+            ("", "invalid module name: ''"),
+        ):
+            with self.subTest(name=name):
+                rc, stderr, ran = run("ludics.tests.test_a", name)
+                self.assertEqual(rc, 2, stderr)
+                self.assertIn(words, stderr)
+                ran.assert_not_called()
 
     def test_single_shard(self):
         self.assertEqual(shards.select(["a", "b"], [], "0/1"), ["a", "b"])
