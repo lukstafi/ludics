@@ -37,9 +37,9 @@ checkpoint, and a second when the first is blocking — or, when task acceptance
    merging. A measurement at an earlier commit, as when the PR commits its results or was rebased,
    counts for a head when no input its request declared differs between the two (`git diff
    --name-only --no-renames <measured sha> <head sha>`), and the PR and the results it commits name
-   the measured SHA. The reviewer is given that comparison. With a changed input, or none declared,
-   re-run the measurement on the head. Escalate to the coordinator
-   only for direction changes, reverts, or an intentional `--over-checkpoint` override.
+   the measured SHA. The reviewer is given that comparison. With a changed input, none declared, or
+   a pattern that names no file there, re-run the measurement on the head. Escalate to the
+   coordinator only for direction changes, reverts, or an intentional `--over-checkpoint` override.
 
 On a standard task, after a verdict that is not blocking you merge when the ship-pr loop ends,
 without asking. On a measurement-accepted task, you merge without asking only if the PR head still

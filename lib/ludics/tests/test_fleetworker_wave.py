@@ -3404,6 +3404,16 @@ class Review(WaveDirCase):
                 self.assertIn(said, prompt)
                 self.assertIn("a measurement as *Measurement acceptance* above says", prompt)
 
+    def test_a_list_of_changed_paths_cut_short_names_the_file_that_holds_it_whole(self) -> None:
+        measured = self.measured()
+        paths = [f"doc/{n:02}.md" for n in range(5)]
+        head = self.commit({path: "x\n" for path in paths})
+        with mock.patch.object(wavereview, "SHOWN_PATHS", 3):
+            prompt = self.prompt_at(head, self.execution_record(measured, inputs=["src/"]))
+        whole = self.path_of(f"reviews/7-at-open-{head[:12]}.changed-{measured[:12]}.txt")
+        self.assertIn(f"doc/00.md, doc/01.md, doc/02.md and 2 more (all 5, one JSON string a line: `{whole}`).", prompt)
+        self.assertEqual([json.loads(line) for line in self.read(whole).splitlines()], paths)
+
     def test_a_measured_commit_that_cannot_be_fetched_is_never_unchanged(self) -> None:
         gone = "f" * 40
         prompt = self.prompt_at(self.base, self.execution_record(gone, inputs=["src/"]))

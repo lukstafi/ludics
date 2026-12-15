@@ -20,8 +20,7 @@ carry enough receipt and result detail to judge directly, including in a read-on
   - `UNCHANGED`: evidence for `@@SHA@@`, when its receipts and the results the PR commits name the
     commit in that line. The other paths it lists are for you to check the declaration: one the
     measurement evidently reads (the measured program, its harness or data) that the inputs left
-    out is **blocking**. Where the list is cut short, read the rest with `git -C @@CHECKOUT@@ diff
-    --name-only --no-renames <measured commit> @@SHA@@`.
+    out is **blocking**. A list cut short names the file that holds all of it: read that.
   - `CHANGED`: relying on it is **blocking**, also where you find that the benchmark never reaches
     the changed code. Name in the finding the changed inputs and the two ways on: measure again at
     the head, or ask the coordinator for an intentional `--over-checkpoint`, which a parity run at

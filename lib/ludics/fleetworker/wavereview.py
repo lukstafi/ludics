@@ -975,9 +975,15 @@ def unmatched_patterns(call: Call, measured: str, inputs: list[str]) -> list[str
     return [pattern for pattern in inputs if not any(matches(name, pattern) for name in names)]
 
 
-def capped(shown: list[str]) -> str:
-    more = len(shown) - SHOWN_PATHS
-    return ", ".join(shown[:SHOWN_PATHS]) + (f" and {more} more" if more > 0 else "")
+def other_paths(call: Call, measured: str, changed: list[str]) -> str:
+    """The changed paths, none of them an input, for the reviewer to judge the declaration by: a list
+    cut short names the file that holds it whole (no reviewer's clone need hold the measured commit)."""
+    shown = ", ".join(shell_quote(path) for path in changed[:SHOWN_PATHS]) or "none"
+    if len(changed) <= SHOWN_PATHS:
+        return shown
+    whole = f"{call.stem}.changed-{measured[:12]}.txt"
+    write_atomically(whole, "".join(json.dumps(path) + "\n" for path in changed))
+    return f"{shown} and {len(changed) - SHOWN_PATHS} more (all {len(changed)}, one JSON string a line: `{whole}`)"
 
 
 def measured_lines(cfg: Config, call: Call) -> str:
@@ -1004,14 +1010,15 @@ def measured_lines(cfg: Config, call: Call) -> str:
         declared = f"declared inputs {', '.join(shlex.quote(p) for p in inputs)}"
         touched = hits([(path,) for path in changed], inputs)
         if touched:
-            return (f"CHANGED: {len(touched)} path(s) among its {declared} changed since:"
-                    f" {capped([f'{shell_quote(path)} ({shlex.quote(pattern)})' for path, pattern, _ in touched])}")
+            named = ", ".join(f"{shell_quote(path)} ({shlex.quote(pattern)})" for path, pattern, _ in touched[:SHOWN_PATHS])
+            more = f" and {len(touched) - SHOWN_PATHS} more" if len(touched) > SHOWN_PATHS else ""
+            return f"CHANGED: {len(touched)} path(s) among its {declared} changed since: {named}{more}"
         unmatched = unmatched_patterns(call, measured, inputs)
         if unmatched:
             return (f"EXACT HEAD ONLY: {', '.join(shlex.quote(p) for p in unmatched)} among its {declared} names no file at the"
                     " measured commit, so it bounds nothing (a directory is written with a trailing `/`)")
-        others = capped([shell_quote(path) for path in changed]) or "none"
-        return f"UNCHANGED: no declared input changed; {declared}. Other paths changed since: {others}"
+        return (f"UNCHANGED: no declared input changed; {declared}. Other paths changed since:"
+                f" {other_paths(call, measured, changed)}")
 
     lines: list[str] = []
     for record in records:
