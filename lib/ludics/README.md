@@ -423,6 +423,7 @@ fleetworker/handoff.py
     lib/ludics/tests/test_bash_fragments.py
     lib/ludics/tests/test_fleetworker_wave.py
     lib/ludics/tests/test_fleetworker_assign.py
+    lib/ludics/tests/test_peerplan.py
 
 fleetworker/execution.py fleetworker/registry.py
     issue-wave/scripts/test-fleet-worker.sh execution "prs (" refresh "base gate" "launch /" "wave kit" board
@@ -1192,8 +1193,9 @@ Agent notes (wave-20261127-ludics, t1381): the two Gemini step readers share one
 `test_fleetworker_wave.py`'s `STEP_FIXTURES` (turn resets, delta assembly, completion order, LF
 boundaries), run through `agy.result` and `farside.LOG_LAST_RESULT` alike; a change to either
 reader's shared rules lands in both and in that table. Each reader's protected lines stay in its
-own suite. The review caller (`agy.result(..., review=True)`) trims only to a step holding a whole
-checkpoint heading line; the jq guard skips markers inside fences that close in the earlier
+own suite, but for the handoff lines, which both read by `fleetworker/handoff.py`'s grammar and
+`Markers`' differential corpus compares (#1760, #1782). The review caller
+(`agy.result(..., review=True)`) trims only to a step holding a whole checkpoint heading line; the jq guard skips markers inside fences that close in the earlier
 steps, and keeps the whole response when a fence is open at the split. The new cases fail on base
 `0a9025ac`.
 

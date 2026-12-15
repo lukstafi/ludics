@@ -4134,7 +4134,8 @@ def agy_answer(response: str, **more: Any) -> Answer:
 
 class AgyResult(unittest.TestCase):
     """agy.result's own cases: its protected prefix lines and the review caller's heading rule
-    (the cases both readers share are STEP_FIXTURES)."""
+    (the cases both readers share are STEP_FIXTURES, and the plan lines' grammar is also in
+    Markers' differential corpus)."""
 
     def test_last_done_step_preserves_plan_markers_in_the_prefix(self) -> None:
         for prefix, step in (("Waiting.\nPLAN_READY", "\nPlan text.\nEND_PLAN_READY"),
@@ -4143,6 +4144,16 @@ class AgyResult(unittest.TestCase):
                 response = prefix + step
                 self.assertEqual(agy.result(agy_stream(response, steps=(agy_step(2, "DONE", step),))),
                                  (response, "c1", ""))
+
+    def test_a_plan_line_in_the_prefix_is_read_by_the_handoff_grammar(self) -> None:
+        # #1782: after any whitespace str.strip removes, as a whole word; a fence does not hide one.
+        step = "Finished.\n"
+        for prefix, kept in (("\u00a0PLAN_READY\nPlan text.\n", True), ("\u2028PLAN_READY\nPlan text.\n", True),
+                             ("Plan text.\n\u00a0\u2028END_PLAN_READY\n", True), ("```\nPLAN_READY\n```\n", True),
+                             ("PLAN_READY_X is unchanged.\n", False), ("END_PLAN_READYS\n", False)):
+            with self.subTest(prefix=prefix):
+                stream = agy_stream(prefix + step, steps=(agy_step(1, "DONE", prefix), agy_step(2, "DONE", step)))
+                self.assertEqual(agy.result(stream), (prefix + step if kept else step, "c1", ""))
 
     def test_last_done_step_preserves_a_checkpoint_heading_in_the_prefix(self) -> None:
         verdict = "VERDICT: blocking (1 blocking, 0 suggestions)"
@@ -4236,7 +4247,8 @@ def _turn_reset_streams() -> tuple[tuple[str, str, str], ...]:
 # turn resets, delta assembly by index, completion order and the LF-boundary suffix check. Each
 # reader's protected lines (agy's plan and checkpoint lines, jq's wave driver markers and fences)
 # stay in their own suites: AgyResult and GeminiReview here, test-fleet-worker.sh's
-# "log --last-result (fixture streams)" for the jq reader. Number forms the two decoders read
+# "log --last-result (fixture streams)" for the jq reader; the handoff lines both read are in
+# Markers' differential corpus. Number forms the two decoders read
 # differently (2 vs 2.0 keys, NaN) and non-ASCII whitespace are left out.
 STEP_FIXTURES: tuple[tuple[str, str, str], ...] = (
     ("interleaved deltas assemble by index; a blank DONE step does not count",
@@ -5534,7 +5546,9 @@ class Markers(unittest.TestCase):
         # head; every character str.isspace accepts (but LF) and a few that it does not, before a
         # token; the fence and `>` forms (#1381). classify's own decisions are the oracle: the guard
         # keeps the whole response exactly when classify would not relay the plan after those steps,
-        # and steps it trims change no other marker classify reads.
+        # and steps it trims change no other marker classify reads. agy.result reads the corpus too
+        # (#1782): it protects the plan's tokens alone, so it agrees with the guard on an earlier
+        # step that spells one (none here is fenced) and trims every other.
         tokens = handoff.HANDOFF_TOKENS
         spaces = [chr(c) for c in range(0x110000) if chr(c).isspace() and chr(c) != "\n"]
         earlier = [
@@ -5543,7 +5557,8 @@ class Markers(unittest.TestCase):
             "pending x\n", "Waiting.\n", "Waiting.\n\n", "\r\n", "PENDING_TTL is unchanged.\nPENDING\n",
             *(f"{space}PLAN_ESCALATION A or B?\n" for space in spaces),
             *(f"Waiting.\n{space}{space}NEEDS_DESIGN which lease?\n" for space in spaces),
-            *(f"{lead}HANDBACK t1\n" for lead in ("\u200b", "\ufeff", "\u180e", "\u2060", "\x00", "\x1b", "\u00ad")),
+            *(f"{space}{token}\n" for space in spaces for token in ("PLAN_READY", "END_PLAN_READY x")),
+            *(f"{lead}{token}\n" for token in ("HANDBACK t1", "PLAN_READY") for lead in ("\u200b", "\ufeff", "\u180e", "\u2060", "\x00", "\x1b", "\u00ad")),
             "EXECUTION_REQUEST\n{}\nEND_EXECUTION_REQUEST\n", "  END_EXECUTION_REQUEST\n",
         ]
         fenced = "PLAN_ESCALATION A or B?"
@@ -5558,12 +5573,13 @@ class Markers(unittest.TestCase):
         # The guard's choice reads the earlier steps alone, so one read per prefix serves every final.
         plan = "PLAN_READY\n## Approach\nA.\nEND_PLAN_READY\n"
         others = (f'EXECUTION_RESULT {{"request_id":"r","run":"/r","exit":0,"observed_sha":"{A}"}}\n', f"Done.\nREVIEW_REQUEST 7 {A}\n")
-        reads = last_results_jq([agy_stream(prefix + plan, steps=(agy_step(1, "DONE", prefix), agy_step(2, "DONE", plan)))
-                                 for prefix in earlier])
+        streams = [agy_stream(prefix + plan, steps=(agy_step(1, "DONE", prefix), agy_step(2, "DONE", plan))) for prefix in earlier]
+        reads = last_results_jq(streams)
         kept = {True: 0, False: 0}
-        for prefix, read in zip(earlier, reads, strict=True):
+        for prefix, stream, read in zip(earlier, streams, reads, strict=True):
             with self.subTest(prefix=prefix):
                 self.assertIn(read, (prefix + plan, plan))
+                self.assertEqual(agy.result(stream), (read if "PLAN_READY" in prefix else plan, "c1", ""))
                 whole = read == prefix + plan
                 kept[whole] += 1
                 relayed = wavedrive.classify(prefix + plan).kind == "plan"
