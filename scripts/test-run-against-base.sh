@@ -51,7 +51,8 @@
 #     scripts/py that cannot run; a base without one falls back to python3 and says so; a lib/ path CI's discovery never runs (no
 #     module name, not test_*.py, outside a package) is refused; unittest's exit 5 (NO TESTS RAN,
 #     e.g. a pytest-style `-k "a or b"` or unmatched `-k`) exits 125 with the corrected command,
-#     never a suite exit (#1338); a *.py outside lib/ runs under python3; any suite (shell or *.py)
+#     never a suite exit (#1338), and so does a test name unittest cannot load, unless the module
+#     is there and its own import fails (#1622); a *.py outside lib/ runs under python3; any suite (shell or *.py)
 #     whose first suite argument is a bare `--` exits 125 with the corrected command without `--`
 #     and the `--command` verbatim form (#1296, #1338);
 #   - the options may come before the suite path or --command as well as after (#1449): leading
@@ -81,7 +82,10 @@
 #     0; a --mutate, --base, --timeout or --tally beside it reaches every run; a bad line (no
 #     expression, a file --mutate refuses, an expression sed refuses, a carriage return), an empty
 #     list and a missing one exit 125 before any run; TERM or INT mid-batch stops the run in
-#     flight, its suite and its worktree, and starts no further mutant (#779).
+#     flight, its suite and its worktree, and starts no further mutant (#779);
+#   - the report ends in the PR-body table; a *.toml spec runs the tree with no mutant first, and
+#     a mutant whose run fails without naming its test is MISSED, exit 1; a stale anchor, a bad
+#     spec and a tree that fails unmutated exit 125 before any mutant (#1622).
 #
 # Usage: test-run-against-base.sh   (exit 0 all pass, 1 otherwise)
 
@@ -1467,6 +1471,24 @@ if [ "$rc" -eq 5 ] && grep -qF 'run-against-base: exit 5 on old:' <<<"$out" \
 else
   ko "lib/ plain python3 exit 5: rc=$rc -- $out"
 fi
+# A test name unittest cannot load is its failed test, never the base's failure (#1622).
+for name in TestAdd.test_add_zero toy.tests.test_calc.Add toy.tests.test_calc.TestAdd.test_no_such toy.tests.test_calk; do
+  run_py lib/toy/tests/test_calc.py "$name"
+  if [ "$rc" -eq 125 ] && grep -qF "unittest could not load $name in origin/main" <<<"$out"; then
+    ok "a suite-form test name unittest cannot load is refused: $name"
+  else
+    ko "unloadable name $name: rc=$rc -- $out"
+  fi
+done
+# ...while a named module that is there and fails to import what the base lacks is the base failing.
+printf '%s\n' 'import unittest' 'import toy.fresh' 'class T(unittest.TestCase):' '    def test_x(self): pass' >"$P/lib/toy/tests/test_fresh.py"
+run_py lib/toy/tests/test_fresh.py toy.tests.test_fresh.T.test_x
+rm -f "$P/lib/toy/tests/test_fresh.py"
+if [ "$rc" -eq 1 ] && grep -qF '_FailedTest.test_fresh)' <<<"$out" && grep -qF "No module named 'toy.fresh'" <<<"$out"; then
+  ok "...and a named module whose own import fails on the base is the base's failure, exit 1"
+else
+  ko "a module that fails to import on the base: rc=$rc -- $out"
+fi
 # Inside --mutants, the child's exit-5 refusal names the caller's helper path, not $SCRATCH/helper.
 printf '%s\n' 'lib/toy/calc.py s/+/-/' >"$TMP/py.mutants"
 q_rab=$(printf '%q' "$RAB")
@@ -2042,17 +2064,20 @@ else
 fi
 # The runs are the helper as the batch started: a first run that edits the driving helper's file
 # (a copy here) reaches no later run.
-cp -p "$RAB" "$TMP/rab-driver.sh"
+mkdir -p "$TMP/driver/scripts" "$TMP/driver/lib"
+cp -p "$RAB" "$TMP/driver/scripts/rab-driver.sh"
+cp -p "$HERE/py" "$TMP/driver/scripts/py"
+ln -s "$HERE/../lib/ludics" "$TMP/driver/lib/ludics"
 printf '%s\n' 'lib.sh s/$/ # first/' 'lib.sh s/$/ # second/' >"$BM"
 # shellcheck disable=SC2016 # expanded by the inner sh
-out=$(cd "$R/scripts" && RUN_AGAINST_BASE_DIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 "$TMP/rab-driver.sh" --command --mutants "$BM" -- \
-  sh -c 'grep -q first scripts/lib.sh && perl -0pi -e "s/\n/\nexit 99\n/" "$1"; exit 0' sh "$TMP/rab-driver.sh" 2>&1)
+out=$(cd "$R/scripts" && RUN_AGAINST_BASE_DIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 "$TMP/driver/scripts/rab-driver.sh" --command --mutants "$BM" -- \
+  sh -c 'grep -q first scripts/lib.sh && perl -0pi -e "s/\n/\nexit 99\n/" "$1"; exit 0' sh "$TMP/driver/scripts/rab-driver.sh" 2>&1)
 rc=$?
 if [ "$rc" -eq 1 ] && grep -qxF 'run-against-base: batch: [2] scripts/lib.sh: s/$/ # second/: SURVIVED, exit 0' <<<"$out" \
-  && [ "$(sed -n 2p "$TMP/rab-driver.sh")" = 'exit 99' ]; then
+  && [ "$(sed -n 2p "$TMP/driver/scripts/rab-driver.sh")" = 'exit 99' ]; then
   ok "an edit to the helper's file during a batch reaches none of its later runs"
 else
-  ko "batch helper edit: rc=$rc line2=[$(sed -n 2p "$TMP/rab-driver.sh")] -- $out"
+  ko "batch helper edit: rc=$rc line2=[$(sed -n 2p "$TMP/driver/scripts/rab-driver.sh")] -- $out"
 fi
 printf '%s\n' 'lib.sh s/$/ # mutated/' >"$BM"
 # The command form: the cap on listed red lines, --tally carried into each run, and this helper's
@@ -2142,6 +2167,111 @@ for bsig in TERM INT; do
   fi
   worktrees_clean "after $bsig mid-batch"
 done
+# The report ends in a table for the PR body, whose heading names the tree and the run directory.
+printf '%s\n' 'lib.sh s/+/-/' >"$BM"
+head_sha=$(git -C "$R" rev-parse HEAD)
+# In the default directory, as callers run it.
+out=$(cd "$R/scripts" && env -u RUN_AGAINST_BASE_DIR BG_RUN_DIR=/runs/run-7 XDG_STATE_HOME="$TMP/bm-state" RUN_AGAINST_BASE_GRACE=1 "$RAB" test-toy.sh --mutants "$BM" 2>&1)
+rc=$?
+# shellcheck disable=SC2016 # literal backticks
+if [ "$rc" -eq 0 ] \
+  && grep -qxF 'Mutants of `scripts/test-toy.sh` at HEAD '"$head_sha"' with uncommitted changes as the batch started, run `/runs/run-7`: 1 killed, 0 survived, 0 refused, of 1.' <<<"$out" \
+  && grep -qxF '| 1 | `scripts/lib.sh: s/+/-/` |  |  | killed, exit 1, 1 red | `FAIL: add 2 3` |' <<<"$out"; then
+  ok "a batch prints its PR-body table, with the commit, the dirty state and the run directory"
+else
+  ko "batch table: rc=$rc -- $out"
+fi
+# "clean" is asked of git with the options spelled out, and is never said of a status it cannot read.
+T="$TMP/table"
+g clone -q "$TMP/origin.git" "$T"
+g -C "$T" config status.showUntrackedFiles no
+printf '%s\n' 'scripts/lib.sh s/-/+/' >"$BM"
+table_says() { # WANT ARGS...: the heading's state, for a batch in that checkout
+  local want=$1
+  shift
+  out=$(cd "$T" && BG_RUN_DIR='' RUN_AGAINST_BASE_DIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 "$RAB" --command --mutants "$BM" "$@" -- true 2>&1)
+  if grep -qF "HEAD $(git -C "$T" rev-parse HEAD)$want as the batch started" <<<"$out"; then
+    ok "the table's heading says:$want"
+  else
+    ko "the table's heading, want$want: $out"
+  fi
+}
+table_says ', clean'
+: >"$T/untracked"
+table_says ' with uncommitted changes'
+printf 'x' >"$T/.git/index"
+table_says ', its status unreadable' --base origin/main
+
+# ---- --mutants <spec>.toml: exact text, and the test each mutant must turn red (#1622) ---------
+# The spec's own rules are lib/ludics/tests/test_mutants.py's; here, what the helper does with it.
+cat >"$TMP/m.toml" <<'EOF'
+[[mutant]]
+name = "a minus for the plus"
+red = "add 2 3"
+file = "scripts/lib.sh"
+old = "$1 + $2"
+new = "$1 - $2"
+
+[[mutant]]
+name = "a no-op"
+red = "add 2 3"
+file = "scripts/lib.sh"
+old = "add()"
+new = "add() "
+
+[[mutant]]
+name = "a library that does not parse"
+red = "add 2 4"
+file = "scripts/lib.sh"
+old = "}"
+new = ""
+
+[[mutant]]
+name = "the base's library"
+red = "add 2 3"
+from = "main"
+paths = ["scripts/lib.sh"]
+EOF
+run_rab test-toy.sh --mutants "$TMP/m.toml" one
+if [ "$rc" -eq 1 ] \
+  && grep -qxF 'run-against-base: batch: [1] a minus for the plus: killed, exit 1, 1 red' <<<"$out" \
+  && grep -qxF 'run-against-base: batch: [1]   FAIL: add 2 3' <<<"$out" \
+  && grep -qxF 'run-against-base: batch: [2] a no-op: SURVIVED, exit 0' <<<"$out" \
+  && grep -qE '^run-against-base: batch: \[3\] a library that does not parse: MISSED, exit 1, [0-9]+ red, no red line names add 2 4$' <<<"$out" \
+  && grep -qxF "run-against-base: batch: [4] the base's library: killed, exit 1, 1 red" <<<"$out" \
+  && grep -qxF 'run-against-base: batch: 2 killed, 1 survived, 1 missed, 0 refused, of 4; survived: [2]; missed: [3]' <<<"$out" \
+  && [ "$(grep -c '^ARGS=\[one\]$' <<<"$out")" -eq 5 ]; then
+  ok "a spec's mutants run after one run with none, and a failure that does not name its test is MISSED"
+else
+  ko "spec batch: rc=$rc -- $out"
+fi
+if [ "$(cksum <"$R/scripts/lib.sh")" = "$lib_before" ] && [ "$(git -C "$R" status --porcelain)" = "$status_before" ]; then
+  ok "...and the live tree, with its uncommitted fix, is untouched"
+else
+  ko "the spec batch reached the live tree: $(git -C "$R" status --porcelain)"
+fi
+# spec_refusal LABEL WANT_TEXT: the last run was refused, and no mutant ran.
+spec_refusal() {
+  if [ "$rc" -eq 125 ] && grep -qF -- "$2" <<<"$out" && ! grep -qF 'batch: [1/' <<<"$out"; then
+    ok "$1 is refused before any mutant runs"
+  else
+    ko "$1: rc=$rc -- $out"
+  fi
+}
+printf '%s\n' '[[mutant]]' 'name = "stale"' 'red = "x"' 'file = "scripts/lib.sh"' 'old = "gone"' 'new = ""' >>"$TMP/m.toml"
+run_rab test-toy.sh --mutants "$TMP/m.toml" one
+spec_refusal "a spec with one stale anchor" '[5] stale: old text found 0 times in scripts/lib.sh, not once'
+if ! grep -q '^ARGS=' <<<"$out"; then
+  ok "...and the suite did not run even with no mutant"
+else
+  ko "the suite ran before the stale anchor was refused: $out"
+fi
+printf '%s\n' '[[mutant]]' 'name = "bare"' >"$TMP/m.toml"
+run_rab test-toy.sh --mutants "$TMP/m.toml"
+spec_refusal "a spec whose mutant names no test" "[1] 'bare': red must be a non-blank string"
+printf '%s\n' '[[mutant]]' 'name = "plus"' 'red = "add 2 3"' 'file = "scripts/lib.sh"' 'old = "-"' 'new = "+"' >"$TMP/m.toml"
+run_rab test-toy.sh --mutants "$TMP/m.toml" --base origin/main
+spec_refusal "a batch whose tree fails with no mutant" 'the run with no mutant fails, exit 1'
 worktrees_clean "after --mutants cases"
 
 # ---- --revert: the head with one committed change undone (ludics-lite#765) ---------------------

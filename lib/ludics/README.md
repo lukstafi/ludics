@@ -49,6 +49,8 @@ lib/ludics/grammar.py            THE GRAMMAR FLOOR (#936): the config grammar ve
                                  each later directive was added
 lib/ludics/cachemisses.py        cache-misses.py's two readers (Claude subagent transcripts, --agy
                                  streams), the script itself a forward through scripts/py (#1550)
+lib/ludics/mutants.py            run-against-base.sh --mutants: the spec, a mutant in the run's tree,
+                                 the report and its PR-body table (run as a script, from a copy)
 lib/ludics/agy.py                one headless agy (Gemini) turn in a disposable clone: argv, message,
                                  result, clone (the gemini reviewer's and planner's)
 lib/ludics/claude.py             shared read-only ``claude -p`` argv builder (--strict-mcp-config,
@@ -306,6 +308,10 @@ fs.py
     lib/ludics/tests/test_prreview_mergebuild.py
     lib/ludics/tests/test_peerplan.py
     lib/ludics/tests/test_peerplan_runs.py
+
+mutants.py
+    lib/ludics/tests/test_mutants.py
+    scripts/test-run-against-base.sh
 
 agy.py
     lib/ludics/tests/test_fleetworker_wave.py

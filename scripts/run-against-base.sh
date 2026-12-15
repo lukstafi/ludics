@@ -130,9 +130,13 @@
 #                    refuses, is refused (125).
 # MUTANT BATCH (#779): `--mutants <file>` runs one mutant run per line of <file> (read whole, and
 # every line checked, before any run), each exactly the run `--mutate <file> <sed-expr>` would make
-# with the other options given, and then reports which output lines each one turned red. A line is
-# `<file> <sed-expr>`: the file is the first word (a path with no blank in it; name one that has
-# one with --mutate), the expression is the rest of the line after the blanks that follow it,
+# with the other options given, and then reports which output lines each one turned red. A
+# `*.toml` file is a SPEC instead (#1622): exact `old` and `new` text in place of sed, in one file or
+# several, or paths as an earlier commit had them, each mutant with the test it must turn red. Its
+# closed list of forms and its boundary are the head of lib/ludics/mutants.py. A spec's batch first
+# runs the tree with no mutant, where each mutant is checked to apply and the command must pass. In
+# the other form a line is `<file> <sed-expr>`: the file is the first word (a path with no blank in
+# it; name one that has one with --mutate), the expression is the rest of the line after the blanks that follow it,
 # verbatim. A blank line, or one whose first non-blank is `#`, is skipped; a line with a carriage
 # return, with no expression, naming a file --mutate would refuse, or with an expression sed
 # refuses (checked against empty input), is refused before any run, naming its line number. Every
@@ -153,13 +157,17 @@
 #   run-against-base: batch: [<k>] <file>: <sed-expr>: <verdict>
 #   run-against-base: batch: [<k>]   <red line>          (at most 10, then `... <n> more red lines`)
 #   run-against-base: batch: <a> killed, <b> survived, <c> refused, of <n>[; survived: [k]...][; refused: [k]...]
+#   a Markdown table of the same verdicts for a PR body, between blank lines, under a line naming
+#   the tree as the batch started (HEAD's full commit, and whether anything was uncommitted) and,
+#   under bg-run.sh, the run directory
 # where <verdict> is `killed, exit <rc>, <r> red` (`exit 124 (timed out)` for a hang), `killed,
 # exit <rc>, nothing red` (the run failed but no line matched --red: a crash or a build failure,
 # not a case, may have caught it -- read its run), `SURVIVED, exit 0` (no case saw the mutation:
 # that is the finding), or `refused, exit 125: <the run's refusal>` (it never ran as a mutant: a
-# mutation that changed nothing, say). The batch exits 125 when any mutant was refused, else 1
-# when any survived, else 0 -- the reverse sense of a single run, where the base failing is the
-# expected result. The batch's own refusals are 125 before any run, like a single run's.
+# mutation that changed nothing, say). A spec's mutant goes by its name, and is `MISSED, exit <rc>,
+# <r> red...` when its run failed without the red line it must turn, or timed out. The batch exits
+# 125 when any mutant was refused, else 1 when any survived or missed, else 0 -- the reverse sense
+# of a single run, where the base failing is the expected result. The batch's own refusals are 125 before any run, like a single run's.
 # A suite that is not a `*.py` file runs as itself (it must be executable). A `*.py` suite is run
 # the way CI runs it, so the base run is the one CI would make:
 #   - a file under lib/ (a `lib/ludics/tests/test_*.py` unit file) runs through the BASE's
@@ -183,7 +191,7 @@
 #     the suite starts.
 # Exit: the suite's (or command's) own exit status; 124 when the timeout expired; 125 when the helper could not
 # run it at all, could not start it (exec failed: it never ran), a `lib/` unittest suite ran 0
-# tests (exit 5), or cleanup failed (the `git bisect run` convention for "cannot test"), so a refusal is never read as the suite's
+# tests (exit 5), unittest could not load a test the command names (#1622), or cleanup failed (the `git bisect run` convention for "cannot test"), so a refusal is never read as the suite's
 # failure -- and a suite's own 125 is reported as 1, as is its own 124 when a timeout is armed.
 # Whatever the suite left running is stopped with it: its process group gets TERM, then KILL
 # after RUN_AGAINST_BASE_GRACE whole seconds (default 5). A capture of its output that never ends
@@ -213,7 +221,17 @@ shell_join() {
 # Display name of this helper for corrected-command hints: a --mutants batch executes a scratch
 # copy of $0, passing the original path here so printed retries remain reusable after cleanup.
 SELF=${RUN_AGAINST_BASE_SELF:-$0}
-unset RUN_AGAINST_BASE_SELF
+# A --mutants spec's run: which mutant of the batch's plan this one is (0: none, the unmutated run),
+# and the interpreter; the plan and mutants.py are beside the batch's copy of this helper, $0.
+MUTANT_K=${RUN_AGAINST_BASE_MUTANT:-}
+MUTANTS_PY=${RUN_AGAINST_BASE_PYTHON:-}
+unset RUN_AGAINST_BASE_SELF RUN_AGAINST_BASE_MUTANT RUN_AGAINST_BASE_PYTHON
+# mutants <dir> <verb> [args...]: the batch's mutants.py on the plan in <dir> (its `main`).
+mutants() {
+  local dir=$1 verb=$2
+  shift 2
+  "$MUTANTS_PY" -I -B -X utf8 "$dir/mutants.py" "$verb" "$dir" "$@"
+}
 
 [ $# -ge 1 ] || die "usage: run-against-base.sh [options] <suite-path> [--base <ref>] [--also <path>]... [--mutate <file> <sed-expr>]... [--revert <commit> <path>]... [--timeout <s>] [--tally <ERE>] [--mutants <file> [--red <ERE>]] [suite args...]
        run-against-base.sh [options] --command [the same options] -- <program> [args...]"
@@ -328,7 +346,7 @@ while [ $# -gt 0 ]; do
     shift 2
     ;;
   --mutants)
-    [ $# -ge 2 ] || die "--mutants needs a file of mutants, one <file> <sed-expr> per line"
+    [ $# -ge 2 ] || die "--mutants needs a file of mutants: <file> <sed-expr> lines, or a *.toml spec"
     MUTANTS_FILE=$2
     OPTS+=(--mutants "$2")
     shift 2
@@ -702,6 +720,21 @@ else
     esac
   fi
 fi
+# A batch's heading names the checkout's commit in full, and whether everything in it was committed as
+# the batch started: untracked files count, whatever status.showUntrackedFiles says, and a status git
+# cannot read is never called clean. BOUNDARY: an edit made while the batch runs is the caller's own
+# affair, and an ignored file carried with --also is not in git's listing.
+if [ -n "$MUTANTS_FILE" ]; then
+  tree="HEAD $(git -C "$TOP" rev-parse HEAD)"
+  if ! dirt=$(git -C "$TOP" status --porcelain --untracked-files=all --ignore-submodules=none); then
+    tree="$tree, its status unreadable"
+  elif [ -n "$dirt" ]; then
+    tree="$tree with uncommitted changes"
+  else
+    tree="$tree, clean"
+  fi
+  tree="$tree as the batch started"
+fi
 SNAPSHOT=
 SNAP_NOTE=
 if [ -z "$base" ] && { [ $((${#MUT_REL[@]} + ${#REV_ARGS[@]})) -gt 0 ] || [ -n "$MUTANTS_FILE" ]; }; then
@@ -784,13 +817,15 @@ done
 # themselves is what only the run's tree can tell: a mutation that changes nothing there, or a
 # file the tree does not hold.
 BM_ARG=()
-BM_REL=()
 BM_EXPR=()
+BM_NAME=()
+BM_SPEC=
 if [ -n "$MUTANTS_FILE" ]; then
   { [ -f "$MUTANTS_FILE" ] && [ -r "$MUTANTS_FILE" ]; } \
     || die "--mutants: $(printf '%q' "$MUTANTS_FILE") is not a readable file"
+  case "$MUTANTS_FILE" in *.toml) BM_SPEC=1 ;; esac
   n=0
-  while IFS= read -r line || [ -n "$line" ]; do
+  while [ -z "$BM_SPEC" ] && { IFS= read -r line || [ -n "$line" ]; }; do
     n=$((n + 1))
     DIE_CTX="--mutants line $n: "
     case "$line" in *$'\r'*) die "it holds a carriage return (a CRLF file?), which sed would read as part of the expression" ;; esac
@@ -803,11 +838,11 @@ if [ -n "$MUTANTS_FILE" ]; then
     resolve "$f"
     sed -e "$e" </dev/null >/dev/null 2>&1 || die "sed refuses the expression $(printf '%q' "$e")"
     BM_ARG+=("$f")
-    BM_REL+=("$R_REL")
     BM_EXPR+=("$e")
+    BM_NAME+=("$R_REL: $e")
   done <"$MUTANTS_FILE"
   DIE_CTX=
-  [ "${#BM_ARG[@]}" -gt 0 ] || die "--mutants: $(printf '%q' "$MUTANTS_FILE") lists no mutant"
+  [ -n "$BM_SPEC" ] || [ "${#BM_ARG[@]}" -gt 0 ] || die "--mutants: $(printf '%q' "$MUTANTS_FILE") lists no mutant"
 fi
 
 # The warning (ludics-lite#501): a plain base run whose carried files are every file the branch
@@ -815,7 +850,7 @@ fi
 # working tree against the merge base, and untracked files that are not ignored. The first change
 # not carried ends the check; no merge base, or no change at all, warns of nothing.
 CARRIED_WARN=
-if [ -z "$SNAPSHOT" ] && [ -z "$MUTANTS_FILE" ] && [ $((${#MUT_REL[@]} + ${#REV_ARGS[@]})) -eq 0 ] \
+if [ -z "$SNAPSHOT" ] && [ -z "$MUTANTS_FILE$MUTANT_K" ] && [ $((${#MUT_REL[@]} + ${#REV_ARGS[@]})) -eq 0 ] \
   && mb=$(git -C "$TOP" merge-base "$sha" HEAD 2>/dev/null); then
   carried() { # <path>: is it the suite or an --also file?
     local j=0
@@ -1048,7 +1083,6 @@ if [ -n "$MUTANTS_FILE" ]; then
     common+=(--mutate "${MUT_ARGS[$i]}" "${MUT_EXPRS[$i]}")
     i=$((i + 1))
   done
-  nm=${#BM_ARG[@]}
   short=$(git -C "$TOP" rev-parse --short "$sha")
   if [ -n "$CMD_MODE" ]; then
     what="the command $(printf '%q ' "$cmd_word" "$@")"
@@ -1058,18 +1092,35 @@ if [ -n "$MUTANTS_FILE" ]; then
   fi
   # The runs are this helper's copy as the batch started, not the file at $0: the brace group keeps
   # an edit landing mid-batch out of this shell, and the copy keeps it out of the later runs.
-  cp -p "$0" "$SCRATCH/helper" || die "cannot copy $0 for the batch's runs"
+  # mutants.py, which reads a spec, applies it in each run and writes the report, is copied too.
+  here=$(CDPATH= cd -P -- "$(dirname -- "$0")" && pwd -P) || die "cannot find the directory of $0"
+  { cp -p "$0" "$SCRATCH/helper" && cp "$here/../lib/ludics/mutants.py" "$SCRATCH/mutants.py"; } \
+    || die "cannot copy $0 and its lib/ludics/mutants.py for the batch's runs"
+  MUTANTS_PY=$("$here/py" -c 'import sys; print(sys.executable)') \
+    || die "a batch needs the Python that $here/py looks for (see above)"
+  first=1
+  if [ -n "$BM_SPEC" ]; then
+    first=0
+    names=$(mutants "$SCRATCH" spec "$MUTANTS_FILE" "$TOP") \
+      || die "--mutants: $(printf '%q' "$MUTANTS_FILE") is refused, and nothing ran:"$'\n'"$names"
+    while IFS= read -r line; do BM_NAME+=("$line"); done <<<"$names"
+  else
+    mutants "$SCRATCH" lines "${BM_NAME[@]}" || die "cannot write the batch's plan"
+  fi
+  nm=${#BM_NAME[@]}
   say "batch: $nm mutant(s) of $what against $base ($short), one run each; the report follows the last"
   [ -z "$SNAP_NOTE" ] || say "batch: $SNAP_NOTE"
   BM_RC=()
-  k=0
-  while [ "$k" -lt "$nm" ]; do
-    if [ -n "$CMD_MODE" ]; then
-      run=(--command "${common[@]}" --mutate "${BM_ARG[$k]}" "${BM_EXPR[$k]}" -- "$cmd_word" "$@")
+  k=$first
+  while [ "$k" -le "$nm" ]; do
+    run=("${common[@]}")
+    [ -n "$BM_SPEC" ] || run+=(--mutate "${BM_ARG[$((k - 1))]}" "${BM_EXPR[$((k - 1))]}")
+    if [ -n "$CMD_MODE" ]; then run=(--command "${run[@]}" -- "$cmd_word" "$@"); else run=("$suite_abs" "${run[@]}" "$@"); fi
+    if [ "$k" -eq 0 ]; then
+      say "batch: [0/$nm] no mutant: every mutant is checked against this tree, and it must pass"
     else
-      run=("$suite_abs" "${common[@]}" --mutate "${BM_ARG[$k]}" "${BM_EXPR[$k]}" "$@")
+      say "batch: [$k/$nm] ${BM_NAME[$((k - 1))]}"
     fi
-    say "batch: [$((k + 1))/$nm] ${BM_REL[$k]}: ${BM_EXPR[$k]}"
     rm -f "$SCRATCH/fifo"
     mkfifo "$SCRATCH/fifo" || die "mkfifo failed"
     pending=
@@ -1082,14 +1133,14 @@ if [ -n "$MUTANTS_FILE" ]; then
     # would run its suite with INT ignored -- and a case that signals a child of its own would go
     # red on every mutant alike, hiding the survivors (it did, in this helper's own batch).
     set -m
-    RUN_AGAINST_BASE_SELF="$SELF" "$BASH" "$SCRATCH/helper" "${run[@]}" >"$SCRATCH/fifo" 2>&1 </dev/null &
+    RUN_AGAINST_BASE_SELF="$SELF" RUN_AGAINST_BASE_MUTANT=${BM_SPEC:+$k} RUN_AGAINST_BASE_PYTHON="$MUTANTS_PY" "$BASH" "$SCRATCH/helper" "${run[@]}" >"$SCRATCH/fifo" 2>&1 </dev/null &
     inner_pid=$!
     set +m
     trap 'exit 130' INT
     trap 'exit 143' TERM HUP
     [ -z "$pending" ] || exit "$pending"
     wait "$inner_pid"
-    BM_RC+=("$?")
+    inner_rc=$?
     inner_pid=
     if drain_tee "$TEE_DRAIN"; then
       wait "$teepid"
@@ -1100,55 +1151,19 @@ if [ -n "$MUTANTS_FILE" ]; then
       wait "$teepid" 2>/dev/null
     fi
     teepid=
-    [ "$tee_rc" = 0 ] || die "capturing mutant [$((k + 1))]'s output failed (tee: $tee_rc); the batch has no report"
-    k=$((k + 1))
-  done
-  killed=0
-  nsurv=0
-  nref=0
-  survived=
-  refused=
-  k=0
-  while [ "$k" -lt "$nm" ]; do
-    tag="batch: [$((k + 1))]"
-    log="$SCRATCH/mutant.$k"
-    r=${BM_RC[$k]}
-    # NULs dropped first: a command substitution cannot hold one.
-    red=$(tr -d '\000' <"$log" | grep -a -v -e '^run-against-base: ' | grep -a -E -e "$RED")
-    nred=0
-    [ -z "$red" ] || nred=$(printf '%s\n' "$red" | wc -l | tr -d ' ')
-    case "$r" in
-    125)
-      why=$(grep -a -e '^run-against-base: ' "$log" | tail -n 1)
-      verdict="refused, exit 125: ${why#run-against-base: }"
-      refused="$refused [$((k + 1))]"
-      nref=$((nref + 1))
-      red=
-      ;;
-    0)
-      verdict="SURVIVED, exit 0"
-      survived="$survived [$((k + 1))]"
-      nsurv=$((nsurv + 1))
-      ;;
-    *)
-      killed=$((killed + 1))
-      verdict="killed, exit $r"
-      # 124 is the timeout's only while one is armed: without one it is the suite's own status.
-      [ "$r" -ne 124 ] || [ "$TIMEOUT" -eq 0 ] || verdict="$verdict (timed out)"
-      if [ "$nred" -gt 0 ]; then verdict="$verdict, $nred red"; else verdict="$verdict, nothing red"; fi
-      ;;
-    esac
-    say "$tag ${BM_REL[$k]}: ${BM_EXPR[$k]}: $verdict"
-    if [ -n "$red" ]; then
-      printf '%s\n' "$red" | head -n 10 | while IFS= read -r l; do say "$tag   $l"; done
-      [ "$nred" -le 10 ] || say "$tag   ... $((nred - 10)) more red lines"
+    [ "$tee_rc" = 0 ] || die "capturing mutant [$k]'s output failed (tee: $tee_rc); the batch has no report"
+    if [ "$k" -gt 0 ]; then
+      BM_RC+=("$inner_rc")
+    elif [ "$inner_rc" -ne 0 ]; then
+      die "batch: the run with no mutant $([ "$inner_rc" -eq 125 ] && printf 'was refused' || printf '%s' "fails, exit $inner_rc") (see above): no mutant was run, since none would be its own failure's cause"
     fi
     k=$((k + 1))
   done
-  say "batch: $killed killed, $nsurv survived, $nref refused, of $nm${survived:+; survived:$survived}${refused:+; refused:$refused}"
-  [ "$nref" -eq 0 ] || exit 125
-  [ "$nsurv" -eq 0 ] || exit 1
-  exit 0
+  # The report's heading says what the table is evidence for: the tree, and the run that shows it.
+  [ -n "$SNAPSHOT" ] || tree="$base ($sha), with the files carried in from $tree"
+  mutants "$SCRATCH" report "$RED" "$TIMEOUT" \
+    "Mutants of \`$what\` at $tree${BG_RUN_DIR:+, run \`$BG_RUN_DIR\`}" "${BM_RC[@]}"
+  exit "$?"
 fi
 
 wt_err=$(git -C "$TOP" worktree add --quiet --detach "$WT" "$sha" 2>&1 >/dev/null) \
@@ -1238,6 +1253,15 @@ while [ "$i" -lt "${#MUT_REL[@]}" ]; do
   cat "$SCRATCH/mutant" >"$target" || die "cannot write the mutant of ${MUT_REL[$i]}"
   i=$((i + 1))
 done
+# A spec's mutant goes last; its unmutated run checks them all against this same tree instead.
+if [ -n "$MUTANT_K" ]; then
+  dir=${0%/*}
+  if [ "$MUTANT_K" -eq 0 ]; then
+    why=$(mutants "$dir" check "$WT") || die "not every mutant applies to this tree:"$'\n'"$why"
+  else
+    why=$(mutants "$dir" apply "$MUTANT_K" "$WT") || die "$why"
+  fi
+fi
 # A command-mode program with a `/` runs as the run tree's copy, which is checked here, after the
 # copies, reverts and mutations that made it: present, and its interpreter found (an exec failure
 # is still caught at the exec).
@@ -1517,6 +1541,36 @@ refuse_unittest_no_tests() {
 # falling back to plain `python3 ./<file>` keeps its own exit 5.
 if [ -n "$started" ] && [ -z "$timed_out" ] && [ "$rc" -eq 5 ]; then
   refuse_unittest_no_tests "$@"
+fi
+
+# A test the caller names that unittest cannot load is a failed test to it (`_FailedTest`), so a
+# misspelled name, or a module the run's tree does not hold, would read as the base failing (#1622).
+# BOUNDARY, of either form: refused when a `_FailedTest` block says that the very thing a word of
+# the command names is missing -- `has no attribute '<a dotted part of the word>'`, or `No module
+# named '<the word, or a dotted head of it>'`. A named module that is there and fails to import
+# says another reason, and that is the base's own failure.
+unloaded() { # <word>...: the first word named by such a block
+  local kind name word
+  while IFS=' ' read -r kind name; do
+    for word in "$@"; do
+      case "$kind:.$word." in
+      part:*".$name."*) ;;
+      head:".$name."*) ;;
+      *) continue ;;
+      esac
+      printf '%s' "$word"
+      return 0
+    done
+  done < <(tr -d '\000' <"$LOG" | awk -F "'" '
+    /^=====/ || /^Ran [0-9]/ { part = "" }
+    /^ERROR: [^ ]+ \(unittest\.loader\._FailedTest/ { split($0, w, " "); part = w[2] }
+    part == "" { next }
+    index($0, "has no attribute \047" part "\047") { print "part " part }
+    /^ModuleNotFoundError: No module named / { print "head " $2 }')
+  return 1
+}
+if [ -z "$timed_out" ] && [ "$rc" -ne 0 ] && word=$(unloaded ${@+"$@"}); then
+  die "unittest could not load $(printf '%q' "$word") in $base (_FailedTest, see above): that test never ran, so this is not a negative control -- name a test in full (<package>.<module>.<Class>.<test>) or pick it with -k, and carry a test file the run's tree lacks with --also"
 fi
 
 # -a: a NUL byte in the output would otherwise make grep call the log binary and print no line.

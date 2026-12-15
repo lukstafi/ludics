@@ -14,8 +14,12 @@ colleague: push back on this brief, on the issue or on the coordinator's framing
 says otherwise, with the evidence.
 
 - Where you add a checker, a refusal or a claim, show it FAILS on the base or with your fix undone
-  (a negative control: `~/ludics/scripts/run-against-base.sh`, slot-wrapped, or a revert commit),
-  and report it.
+  (a negative control), and report it. Write no mutation script, and never restore a file with
+  `git checkout`. Slot-wrapped, `~/ludics/scripts/run-against-base.sh <suite-path>` runs your suite
+  on the base, and `~/ludics/scripts/run-against-base.sh <suite-path> --mutants <spec>.toml` runs it
+  once per mutant in a throwaway tree and prints the PR body's table. The spec has one `[[mutant]]`
+  per control: `name`, `red` (the test that must fail), `file`, `old`, `new`; the head of
+  `~/ludics/lib/ludics/mutants.py` has the other forms.
 - A task that reads free text (a scanner, a lint, a rule over a PR body or Markdown) states its
   boundary in its header on the FIRST push: what it reads and what it deliberately does not,
   preferably as a fail-closed allowlist. A task that writes, renames or replaces files states there

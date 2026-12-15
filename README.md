@@ -464,8 +464,17 @@ plus the `--command` form to pass a literal `--` or a helper option name verbati
   suite and `--also` files are copied as each run starts, so leave them alone meanwhile). It
   then reports, per mutant, `killed` with the lines it turned red (`--red <ERE>`, default
   `^(FAIL|ERROR)[: ]`, at most 10 listed), `SURVIVED` (the finding: no case saw it), or `refused`,
-  and a closing count; it exits 125 on any refusal, else 1 on any survivor, else 0. The header's
-  BOUNDARY states the report's lines.
+  a closing count, and the same as a Markdown table for the PR body, headed by the commit, whether
+  everything was committed as the batch started, and the run directory; it exits 125 on any
+  refusal, else 1 on any survivor, else 0. The header's BOUNDARY states the report's lines.
+- `--mutants <spec>.toml` (#1622) is the same batch from a spec, so no task writes a mutation script
+  of its own: exact `old` and `new` text, which must stand once in the file, instead of sed; one
+  such edit in each of several files; or plain paths as an earlier commit had them (old code, this
+  head's tests). Each mutant names the test it must turn `red`. The tree with no mutant runs first,
+  must pass, and is where every mutant is checked to apply, before any of them runs. A run that
+  fails without the named red line (a build error, a filter matching no test), or that timed out, is
+  `MISSED`, and exits 1 as a survivor does. The closed list of forms, with an example of each kind,
+  is the head of `lib/ludics/mutants.py`.
 
 In the run's tree the copies come first, then the reverts, then the mutations, whatever the
 flags' order. A plain base run warns when every file the branch changes is carried into it (#501):
@@ -510,7 +519,8 @@ to pick cases (repeat `-k` for OR, not pytest's `"a or b"`) — for example,
 (or in command mode by fully-qualified test name:
 `scripts/run-against-base.sh --command --also lib/ludics/tests/test_bgrun.py -- scripts/py -m unittest ludics.tests.test_bgrun.Parse.test_every_form`).
 When unittest exits 5 (`NO TESTS RAN`, e.g. a `-k` filter matched nothing), that is refused with
-125 and the corrected command rather than reported as a base failure (#1338). A `lib/`
+125 and the corrected command rather than reported as a base failure (#1338). So is a run, in either
+form, naming a test that unittest cannot load, a misspelled one say (#1622). A `lib/`
 file that discovery never runs (not `test_*.py`, or below a directory with no `__init__.py`) is
 refused, and so is a run whose `scripts/py` never started an interpreter (125, not a base failure). A base older
 than `scripts/py` falls back to plain `python3 <file>` and says so. A `*.py` file outside `lib/`
