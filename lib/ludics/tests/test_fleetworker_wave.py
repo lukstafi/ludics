@@ -9116,6 +9116,43 @@ class Queue(DriveCase):
             self.assertIn("its host far is drained", self.once()[1])
             self.assertEqual(self.launched(), [])
 
+    def test_a_drained_entry_that_disagrees_with_its_prep_is_told_the_drain_alone(self) -> None:
+        """The drain is judged before the prepared record, so no mismatch is made final, or told, while the box is drained."""
+        entry = {"task": "t50", "profile": "sol", "host": "far"}
+        logs = os.path.join(self.wavedir, "logs")
+        os.makedirs(logs, exist_ok=True)
+        cases: list[tuple[str, str, dict[str, str], str]] = [
+            ("host", "mac", {}, "the task is prepared on mac, and the queue names far for it"),
+            ("acceptance", "far", {"acceptance": "measurement"}, "prepared with acceptance='measurement', and the queue names acceptance='standard'"),
+            ("stage", "far", {"stage": "s1"}, "prepared with stage 's1', and the queue names no stage"),
+        ]
+        with self.world():
+            for why, host, recorded, mismatch in cases:
+                for agrees in (False, True):
+                    with self.subTest(why=why, agrees=agrees):
+                        for name in os.listdir(logs):
+                            os.remove(os.path.join(logs, name))
+                        self.manifest("t50", host, B)
+                        path = os.path.join(self.wavedir, "prep", "t50.json")
+                        with open(path) as f:
+                            prepared = {**json.load(f), **recorded}
+                        with open(path, "w") as f:
+                            json.dump(prepared, f)
+                        self.rows = [row("t50", state="pending", agent_host=host)]
+                        driver = wavedrive.Driver(self.cfg, wave.load_wave(self.path, "drive"))
+                        self.queue(entry, capacity={"far": 0, "mac": 1})
+                        self.calls.clear()
+                        captured(lambda d=driver: d.round() + d.round())
+                        self.assertEqual(len(self.attention()), 1, self.attention())
+                        self.assertIn("its host far is drained", self.attention()[0])
+                        self.assertEqual((driver.ledger, self.launched()), ([], []), "nothing is final")
+                        if agrees:  # raised, with the entry put right: the task launches
+                            self.manifest("t50", "far", B)
+                        self.queue(entry, capacity={"far": 1, "mac": 1})
+                        captured(lambda d=driver: d.round())
+                        self.assertEqual([c[1] for c in self.launched()], ["launch"] if agrees else [])
+                        self.assertEqual([mismatch in a for a in self.attention()[1:]], [] if agrees else [True])
+
     def test_only_a_task_not_yet_launched_needs_its_hosts_capacity(self) -> None:
         """A finished, launched or handed-over task names a box the queue no longer lists; a pending one refuses the file."""
         tasks = [{"task": "t50", "profile": "sol", "host": "rog"}, {"task": "t51", "profile": "sol", "host": "far"}]
