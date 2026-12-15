@@ -96,11 +96,11 @@ SECTIONS=(
   "refresh (execution-only boxes)"
   "execution slot pipeline warning"
   "execution slot"
+  "fixture copy"
   "wave kit"
   "usage"
   "section call listing"
   "shard selection"
-  "fixture copy"
   "section leftover check"
   "section watchdog"
 )
@@ -8723,6 +8723,19 @@ expect "...in the slot too" 2 "--deadline takes a positive whole number of secon
 expect "--probe takes no --deadline" 2 "--probe takes no --deadline" -- "${FWS[@]}" execution slot --probe --deadline 5
 }
 
+section "fixture copy" && {
+# ludics#1731: a section's inputs are the files its run reads, so what the setup copies decides
+# which edits void every section's green. Before "wave kit", which installs template parts and
+# removes them. Boundary: the dispatcher copy's package (hidden files and bytecode aside) and its
+# templates; the single scripts beside them are named one by one in the setup.
+package_files() { (cd "$1" && find . -type f ! -path '*/.*' ! -path '*/__pycache__/*' ! -path "$2" ! -path "$3" | LC_ALL=C sort); }
+drift=$(diff <(package_files "$HERE/../../lib/ludics" './tests/*' ./README.md) <(package_files "$TMP/dispatcher/lib/ludics" "" ""))
+[ -z "$drift" ] && [ -f "$TMP/dispatcher/lib/ludics/fleetworker/__main__.py" ] &&
+  ok "the fixture's package is the checkout's, less its unit tests and README" || ko "the fixture's package differs: $drift"
+[ ! -e "$TMP/dispatcher/issue-wave/templates" ] && ok "...and the setup copies no shipped template part" ||
+  ko "the setup copied template parts: $(find "$TMP/dispatcher/issue-wave/templates" -type f)"
+}
+
 section "wave kit" && {
 need_lease
 FWK=(env FLEET_BOXES="testbox other" "$FW")
@@ -9532,19 +9545,6 @@ expect "--shard with section arguments is refused" 1 "takes no section arguments
   env -u TEST_FLEET_WORKER_WATCH FLEET_WORKER_TEST_CUTS="${SECTIONS[7]}" "$BASH" "$HERE/test-fleet-worker.sh" --list --shard 0/2 usage
 expect "--shard with nothing after it is refused" 1 "want I/N after it" -- \
   env -u TEST_FLEET_WORKER_WATCH "$BASH" "$HERE/test-fleet-worker.sh" --shard
-}
-
-section "fixture copy" && {
-# ludics#1731: a section's inputs are the files its run reads, so what the setup copies decides
-# which edits void every section's green. Boundary: the dispatcher copy's package and templates; the
-# single scripts beside them are named one by one in the setup.
-drift=$(diff \
-  <(cd "$HERE/../../lib" && find . -type f ! -path '*/__pycache__/*' ! -path './ludics/tests/*' ! -path ./ludics/README.md | LC_ALL=C sort) \
-  <(cd "$TMP/dispatcher/lib" && find . -type f ! -path '*/__pycache__/*' | LC_ALL=C sort))
-[ -z "$drift" ] && [ -f "$TMP/dispatcher/lib/ludics/fleetworker/__main__.py" ] &&
-  ok "the fixture's package is the checkout's, less its unit tests and README" || ko "the fixture's package differs: $drift"
-[ ! -e "$TMP/dispatcher/issue-wave/templates" ] && ok "...and no shipped template part is there outside the section that reads them" ||
-  ko "the fixture carries template parts: $(find "$TMP/dispatcher/issue-wave/templates" -type f)"
 }
 
 section "section leftover check" && {
