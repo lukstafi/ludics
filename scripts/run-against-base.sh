@@ -1050,7 +1050,7 @@ WT="$SCRATCH/base"
 # tree_state: the checkout's commit in full, and whether anything in it is uncommitted.
 tree_state() {
   printf '%s' "HEAD $(git -C "$TOP" rev-parse HEAD)"
-  [ -z "$(git -C "$TOP" status --porcelain 2>&1)" ] || printf ' with uncommitted changes'
+  if [ -z "$(git -C "$TOP" status --porcelain 2>&1)" ]; then printf ', clean'; else printf ' with uncommitted changes'; fi
 }
 
 # The mutant batch: one run of this helper per mutant, each with its own worktree and cleanup,
