@@ -56,7 +56,7 @@
 
 2071 issue-wave/references/paired-planning.md
 
-1491 issue-wave/references/post-wave.md
+1488 issue-wave/references/post-wave.md
 
 2217 issue-wave/references/separate-codex.md
 

@@ -627,9 +627,10 @@ The worker's rules live in the template, `issue-wave/templates/`, and are not re
   legs. This repository's is `.github/wave-brief.md`; OCANNL's is its own `.github/wave-brief.md`
   with its AGENTS.md and agent notes.
 
-A PR that changes a worker's rule changes the template in the same diff, and a PR that retires one
-adds its string to check-prompts' retired list (`lib/ludics/checkprompts/brieftemplate.py`), which
-also holds every part to the placeholders prep gives and the paths and headings it names.
+A PR that changes a worker's rule changes the template in the same diff, and the message `wave
+review` writes (`wavereview.message_of`) where that states the rule. A PR that retires one adds its
+string to check-prompts' retired list (`lib/ludics/checkprompts/brieftemplate.py`), which also
+holds every part to the placeholders prep gives and the paths and headings it names.
 
 What no template can know is the coordinator's, written in the task's part (`tasks/<task>.md`):
 
@@ -1047,17 +1048,16 @@ strongest priority signal a wave produces - revise drafts against the tracker's 
 the filing and evidence comments yourself, each comment through the footer helper (*Decision gate*). An issue or evidence comment drafted from a worker's
 proposal quotes that proposal verbatim under its Evidence, next to your summary and attributed to
 the worker's task and PR (a combined issue quotes each): a paraphrase can change the claim, and
-the next worker reads the issue, not the hand-back (#729's item said `merge` reads a stale
-review-record round count where the proposal said it warns on one, and #729's worker found the
-original only in another wave's scratchpad before deferring the item). A time the filing names
+the next worker reads the issue, not the hand-back (#729's item misstated its proposal, and the
+original was only in another wave's scratchpad). A time the filing names
 comes from the record that holds it (the heartbeat's own timestamp line, a registry or board
 timestamp, a run's log), never from when a tool result came back: an approval-gated or
 backgrounded command's result can land long after it ran (#1050). Before filing a residual a worker drew from a
 measurement, check the wave's merges that landed after the measured SHA: a sibling's may
-already address it (ahrefs/ocannl#1659 was filed from an A/A measured before #1635's beam
-finals merged, and establishing that cost a worker and a measurement window). Every issue the wave files carries the
-`wave-followup` label, so a later triage pass can prune that backlog without re-reading each
-issue (wave 2026-10-14 filed about 47): the first time a tracker needs it, run `gh label create
+already address it (ahrefs/ocannl#1659, filed from an A/A measured before #1635's beam
+finals merged, cost a worker and a measurement window). Every issue the wave files carries the
+`wave-followup` label, so a later triage pass can prune them without re-reading each: the
+first time a tracker needs it, run `gh label create
 wave-followup -R <tracker> --color C5DEF5 --description 'Filed by an issue-wave close-out'`,
 where an "already exists" refusal is success; file with `gh issue create -R <tracker> --label
 wave-followup ...`; and add it to the follow-up issues workers filed during the wave (the ones
@@ -1072,8 +1072,10 @@ not tell whether it is fixed, no release claim rests on it, and more of its kind
 filed. Otherwise it takes the lowest open versioned milestone whose scope fits. This is the one
 statement of the rule; daily planning applies it too.
 **File judiciously.** There is no cap on what a worker may propose, and an item that could change
-a result is always an issue. A proposal that is polish goes to the checklist or into a batched
-post-wave task, since every issue filed is one the maintainer reads and the next wave schedules.
+a result is always an issue. So is a checklist box that adds a command-line option or changes
+an error path or a diagnostic (lukstafi/invargent#459). A proposal that is polish goes to the
+checklist or into a batched post-wave task, since every issue filed is one the maintainer reads
+and the next wave schedules.
 **Add the wave's decisions to the project's ledger**: `fleet-worker.sh wave decisions <wave.json>`
 prints the rows, and they go into the file the project's agent notes name, in one commit.
 Route the remaining chips through the selected mode:
