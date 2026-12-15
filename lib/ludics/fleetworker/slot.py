@@ -93,7 +93,8 @@ brief:
   reads, a fail-closed allowlist: the box's slot and token counts, and the slot reservation THE
   RESERVED SLOT reads; nothing else. The boundary: a batch holding the lane's slot when it became
   the lane (a slot-2 batch of a two-slot box whose reservation ended, a batch started by a
-  fleet-worker older than #1749) keeps it until it ends; and the bound ends the command's process
+  fleet-worker older than #1749) keeps it until it ends, and a waiting batch keeps the order it worked
+  out at its start, as THE RESERVED SLOT's reading is once; and the bound ends the command's process
   group, as every ``--deadline`` does, so a batch it detaches (``bg-run.sh spawn``, a nested
   ``execution slot --bg``) leaves that group with the inherited lock. ``--short`` bypasses no measurement, no
   drain, no token and no reservation, and is refused beside ``--reserved``.

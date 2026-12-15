@@ -287,8 +287,9 @@ THE SLOT PLAN (ludics#864). A correctness leg that declares neither ``--cpu`` no
 that may hold the GPU, though its runs may not: a CPU batch holding a GPU token. A project whose
 ``.github/fleet-leg`` names ``slot-plan <path>`` (relative, in the worktree; no ``..``) states how to
 tell: once the worktree is clean at the commit, the leg runs ``<path> <runner argv...>`` there, under an
-``execution slot --cpu`` of its own with the leg's slot flags and each run's bound, its stdout shown on
-stderr, and only an exit 0 whose last nonblank stdout line is ``cpu`` makes both runs ``--cpu``
+``execution slot --cpu --short`` of its own with the leg's slot flags, bounded by the smaller of each
+run's bound and the short class's (a query, in the short-batch lane, so a long CPU batch never keeps a GPU
+leg from a free token: ludics#1750), its stdout shown on stderr, and only an exit 0 whose last nonblank stdout line is ``cpu`` makes both runs ``--cpu``
 (``slot plan <path> ...: cpu``). ``gpu``, another line, a nonzero exit or a path that is no
 executable file leave the slot as given, the fail-closed default, said (a WARNING for anything but
 ``gpu``). A plan that moved HEAD or left the worktree not clean refuses the leg, since the runs would
@@ -519,7 +520,7 @@ from typing import IO, Any, Literal, assert_never, cast
 
 from ludics import cli, grammar
 from ludics.fleetworker import execution, graces, revision, slot
-from ludics.fleetworker.config import Config, fetch_timeout_s
+from ludics.fleetworker.config import SHORT_BOUND, Config, fetch_timeout_s
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.preflight import knob
 from ludics.fleetworker.registry import bound_commit, holder_facts, ref_name_ok
@@ -1379,8 +1380,8 @@ observed="EXECUTION LEG $BOX: $made $wt at $sha ($rev, $how) for request $reques
 [ -z "$lfile" ] || say "--file shipped as $lfile, the runner's {file}"
 # THE SLOT PLAN (see the header): a correctness leg that names neither --cpu nor --gpu, in a project
 # whose .github/fleet-leg names a slot-plan, asks it whether the runs hold the GPU. The plan runs
-# here, in the worktree at the commit, under a slot of its own taken --cpu with the leg's slot flags
-# and each run's bound; only its exit 0 with `cpu` as its last stdout line makes the runs --cpu.
+# here, in the worktree at the commit, under a slot of its own taken --cpu --short with the leg's slot
+# flags and each run's bound, or the short class's where that is smaller; only its exit 0 with `cpu` as its last stdout line makes the runs --cpu.
 # Anything else leaves the leg's slot as given (it may hold the GPU: the fail-closed default), said.
 # THE GATE (see the header): each wrapper below runs GATE_SH before its command, so the registry is
 # read after the wrapper's own wait; a wrapper that never started it is judged once more here.
@@ -1412,8 +1413,9 @@ if [ -n "$pin_plan" ] && [ "${wrap[2]}" = slot ] && case " ${nest[*]} " in *" --
   if [ -f "$wt/$pin_plan" ] && [ -x "$wt/$pin_plan" ]; then
     # In this shell, not a subshell: the wrapper must be its child, which THE STOP ends.
     here=$PWD
+    plan_bound=${nest[1]}; [ "$plan_bound" -le "$SHORT_BOUND" ] || plan_bound=$SHORT_BOUND
     cd "$wt" || refuse "cannot enter $wt for the slot plan"
-    fleet_worker "${wrap[@]}" --cpu "${nest[0]}" "${nest[1]}" -- "${gate[@]}" "" -- "./$pin_plan" "$@" </dev/null >"$planned"; plrc=$?
+    fleet_worker "${wrap[@]}" --cpu --short --deadline "$plan_bound" -- "${gate[@]}" "" -- "./$pin_plan" "$@" </dev/null >"$planned"; plrc=$?
     cd "$here" || cd / || refuse "cannot leave $wt after the slot plan"
     # Only the plan's gate's go lets the leg go on: a plan's slot that refused before its gate (a
     # window at its admission, say) or a gate that left no verdict refuses the leg, whatever the
@@ -2197,7 +2199,7 @@ def run_leg(cfg: Config, request: str, record: dict[str, Any], slot_flags: list[
                 return 4
             return refused(f"the --file could not be copied to {box} (exit {sent.rc}); nothing ran")
 
-    script = prelude(cfg, box) + LEG
+    script = prelude(cfg, box) + f"SHORT_BOUND={SHORT_BOUND}\n" + LEG
     argv = far_argv(
         cfg, box,
         [checkout, worktree, remote, rev, want, pname, request, fetch_timeout, token, fname, "1" if no_config else "0",

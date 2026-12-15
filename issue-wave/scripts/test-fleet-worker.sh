@@ -6154,9 +6154,9 @@ PLAN
   git -C "$lsrc" push -q "$lremote" planned && git -C "$lsrc" checkout -q main || ko "could not build the slot-plan fixture (setup)"
 expect "a slot plan that says cpu makes the runs --cpu" 0 "^runner slot: testbox [2-4] 4 cpu$" -- \
   leg --request leg-a --rev planned --checkout "$lco" --worktree "$lwt" -- env LEG_BACKEND=cc tools/check.sh cpu
-grep -q "^plan argv: \[env\] \[LEG_BACKEND=cc\] \[tools/check.sh\] \[cpu\]$" <<<"$out" && grep -q "^plan slot: testbox [2-4] 4 cpu$" <<<"$out" &&
+grep -q "^plan argv: \[env\] \[LEG_BACKEND=cc\] \[tools/check.sh\] \[cpu\]$" <<<"$out" && grep -q "^plan slot: testbox 3 4 cpu$" <<<"$out" &&
   grep -q "^EXECUTION LEG testbox: slot plan tools/plan.sh (.github/fleet-leg at $lplan): cpu, so the runs take their slot --cpu$" <<<"$out" &&
-  ok "...asked in the worktree with the runner's argv, under a --cpu slot of its own, and said" || ko "the plan was not asked as stated: $out"
+  ok "...asked in the worktree with the runner's argv, under a --cpu slot of its own in the short-batch lane (#1750), and said" || ko "the plan was not asked as stated: $out"
 expect "...one that says gpu leaves a slot that may hold the GPU" 0 "^runner slot: testbox [1-4] 4 gpu$" -- \
   leg --request leg-a --rev planned --checkout "$lco" --worktree "$lwt" -- env LEG_BACKEND=cc tools/check.sh gpu
 grep -q "slot plan tools/plan.sh (.github/fleet-leg at $lplan): gpu, so the runs take a slot that may hold the GPU$" <<<"$out" && ok "...said" ||
