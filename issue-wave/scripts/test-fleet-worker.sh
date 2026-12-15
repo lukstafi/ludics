@@ -6187,7 +6187,13 @@ printf 'report argv:'; printf ' [%s]' "$@"; printf '\n'
 printf 'report slot: %s\n' "${FLEET_SLOT_HELD:-none}"
 printf 'report stderr: (not part of the golden) %s\n' "$([ -e broken ] && echo patched || echo clean)" >&2
 for a in "$@"; do last=$a; done
-case $last in long) i=0; while [ "$i" -lt 250 ]; do i=$((i + 1)); printf 'report line %s\n' "$i"; done ;; fail) exit 3 ;; esac
+case $last in
+  bound)
+    printf 'report run file: [%s]\n' "${FLEET_LEG_RUN_RECORD-unset}"
+    if cmp -s "$LEG_REPORT_RECEIPT" <(printf '%s\n' "${FLEET_LEG_RUN_RECORD-unset}"); then echo "report: this leg's record"
+    else echo "report: not this leg's record"; fi
+    [ ! -f "${FLEET_LEG_RUN_RECORD:-}" ] || sed 's/^/report run file line: /' "$FLEET_LEG_RUN_RECORD" ;;
+  long) i=0; while [ "$i" -lt 250 ]; do i=$((i + 1)); printf 'report line %s\n' "$i"; done ;; fail) exit 3 ;; esac
 exit 0
 REPORT
   chmod +x "$lsrc/tools/report.sh" && git -C "$lsrc" add -A && git -C "$lsrc" commit -q -m reported && lrep=$(git -C "$lsrc" rev-parse HEAD) &&
@@ -6214,6 +6220,31 @@ expect "...and a report that fails changes no verdict" 0 "after the main run (ex
 expect "a runner that never started gets no report" 1 "EXECUTION LEG REFUSED testbox: the runner is not an executable command" -- \
   leg --request leg-a --rev reported --checkout "$lco" --worktree "$lwt" --cpu -- tools/no-such-runner.sh
 grep -q "run report" <<<"$out" && ko "a report ran for a runner that never started: $out" || ok "...none asked"
+# Which leg a report is about (#1768): the main run's report gets the run file path its runner got,
+# with no owed-record configured, so a record another leg left at this commit is told from this one's.
+export LEG_REPORT_RECEIPT="$TMP/report receipt"
+mkdir -p "$TMP/report tmp"
+FLEET_LEG_RUN_RECORD=/stale FLEET_LEG_RECEIPT_LINK=/stale FLEET_LEG_RECEIPT_DIR=/stale TMPDIR="$TMP/report tmp" \
+  expect "the main run's report gets the run file path its runner got" 0 "^report: this leg's record$" -- \
+  leg --request leg-a --rev reported --checkout "$lco" --worktree "$lwt" --cpu --control "$TMP/break.patch" -- bash -c '
+    if [ -e broken ]; then [ -z "${FLEET_LEG_RUN_RECORD+x}${FLEET_LEG_RECEIPT_LINK+x}${FLEET_LEG_RECEIPT_DIR+x}" ] || exit 0
+    else
+      [ -z "${FLEET_LEG_RECEIPT_LINK+x}${FLEET_LEG_RECEIPT_DIR+x}" ] || exit 1
+      printf "%s\n" "${FLEET_LEG_RUN_RECORD:?}" > "$LEG_REPORT_RECEIPT" || exit 1
+    fi
+    exec tools/check.sh' report-runner bound
+rep=$(sed -n '/run report tools\/report.sh after the main run/,/end of the run report (main run)$/p' <<<"$out")
+crep=$(sed -n '/run report tools\/report.sh after the control run/,/end of the run report (control run)$/p' <<<"$out")
+lfile=$(cat "$LEG_REPORT_RECEIPT")
+case $lfile in */"report tmp"/fleet-leg-run.*/record) ok "...an absolute path in the leg's own directory" ;; *) ko "an unexpected run file path: $lfile" ;; esac
+grep -qxF "report run file: [$lfile]" <<<"$rep" && grep -qx "report run file line: request=leg-a" <<<"$rep" &&
+  grep -qx "report run file line: observed_sha=$lrep" <<<"$rep" && ok "...whose file is there, naming the request and the commit" || ko "the report's run file is not as stated: $out"
+grep -qxF "report run file: [unset]" <<<"$crep" && grep -qx "report: not this leg's record" <<<"$crep" &&
+  grep -q 'control failed as required (exit 4), patch reverted' <<<"$out" && ok "...the control's runner and report have it unset" || ko "the control got a run file: $out"
+[ -z "$(ls -A "$TMP/report tmp")" ] && ok "...and the leg removes it" || ko "the leg left its run file: $(ls -A "$TMP/report tmp")"
+expect "a record an earlier leg left at the same commit is told from this leg's, after a failed run too" 4 "^report: not this leg's record$" -- \
+  leg --request leg-a --rev reported --checkout "$lco" --worktree "$lwt" --cpu -- bash -c 'exit 4' report-runner bound
+grep -q '^report run file: \[/.*/record\]$' <<<"$out" && ok "...by its own run file path" || ko "the report got no run file: $out"
 # THE OWED RECORD (#1219): use an on-box receipt to verify that the runner and hook see the same
 # invocation. The hook announces every invocation, even when its own checks fail.
 export LEG_OWED_RECEIPT="$TMP/owed receipt"
@@ -6251,7 +6282,7 @@ no_owed_hook() {
   else ok "...the owed-record hook was skipped"; fi
 }
 no_owed_state() {
-  local states=("$TMP/owed tmp"/fleet-leg-owed.*)
+  local states=("$TMP/owed tmp"/fleet-leg-run.*)
   [ "${#states[@]}" -eq 1 ] && [ ! -e "${states[0]}" ] && [ ! -L "${states[0]}" ] &&
     ok "...the leg removed its owed-record temporary state" || ko "owed-record temporary state was not cleaned: $out"
 }
@@ -6378,8 +6409,8 @@ expect "a missing owed-record executable warns and keeps the main verdict" 0 'WA
   leg --request leg-a --rev owed-missing --checkout "$lco" --worktree "$lwt" --cpu -- tools/check.sh
 [ "$(last_line)" = "execution-leg: exit: 0" ] && ok "...with the main verdict's sentinel" || ko "unexpected status: $out"
 FLEET_LEG_RUN_RECORD=/stale FLEET_LEG_RECEIPT_LINK=/stale FLEET_LEG_RECEIPT_DIR=/stale \
-  expect "a leg without an owed-record hook clears a parent's record and receipt paths" 0 '^execution-leg: exit: 0$' -- \
-  leg --request leg-a --rev reported --checkout "$lco" --worktree "$lwt" --cpu -- bash -c '
+  expect "a leg with neither a run report nor an owed-record hook clears a parent's record and receipt paths" 0 '^execution-leg: exit: 0$' -- \
+  leg --request leg-a --rev main --checkout "$lco" --worktree "$lwt" --cpu -- bash -c '
     [ -z "${FLEET_LEG_RUN_RECORD+x}${FLEET_LEG_RECEIPT_LINK+x}${FLEET_LEG_RECEIPT_DIR+x}" ]'
 expect "a failed main run keeps its verdict with an owed-record hook configured" 7 '^execution-leg: exit: 7$' -- \
   owed_leg -- bash -c 'exit 7'
