@@ -590,8 +590,17 @@ class Release(RegistryCase):
     and an unreached-leg conclusion is refused, under the same lock, for a record that was released
     or carries run evidence -- a plain not-launched is not."""
 
-    UNREACHED = {"verdict": "not-launched", "log": "mac-studio:/runs/7/log", "evidence": "an unreached leg: x",
-                 "unreached_leg": True}
+    MARK = "unreached_leg"
+    AN = "an"
+    STATES = "launching"
+
+    @staticmethod
+    def marked(mark: str) -> dict[str, Any]:
+        return {"verdict": "not-launched", "log": "mac-studio:/runs/7/log", "evidence": "nothing ran: x", mark: True}
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.UNREACHED = self.marked(self.MARK)
 
     def release(self, identity: str = "e", host: str = "mac") -> tuple[int, Any, str]:
         return self.call("release", {"request_id": identity, "execution_host": host, "evidence": "acknowledged"})
@@ -630,7 +639,7 @@ class Release(RegistryCase):
         self.call("run", request("e"))
         rc, rec, err = self.call("conclude", {"request_id": "e", **self.UNREACHED})
         self.assertEqual((rc, rec["verdict"]), (0, "not-launched"), err)
-        self.assertNotIn("unreached_leg", rec)
+        self.assertNotIn(self.MARK, rec)
         self.assertEqual(self.call("conclude", {"request_id": "e", **self.UNREACHED})[0], 0, "the identical retry")
         rc, _, err = self.call("conclude", {"request_id": "e", **self.UNREACHED, "log": "rog:/runs/8/log"})
         self.assertEqual(rc, 1)
@@ -644,7 +653,7 @@ class Release(RegistryCase):
             ("handle", [("dispatch", {"evidence": "go", "handle": "h"})], "records handle h: evidence of a run"),
             ("sha", [("dispatch", {"evidence": "go", "observed_sha": "a" * 40})], "records observed_sha"),
             ("running", [("dispatch", {"evidence": "go"}), ("record", {"state": "running", "evidence": "seen"})],
-             "is running, not launching"),
+             f"is running, not {self.STATES}"),
         ]
         for identity, steps, why in cases:
             with self.subTest(identity):
@@ -657,7 +666,7 @@ class Release(RegistryCase):
                 self.assertIn(why, err)
                 self.assertEqual(self.stored(identity), before, "the intervening evidence stays, and no conclusion is written")
                 # Control: the plain not-launched, the coordinator's own word, is not checked.
-                plain = {k: v for k, v in self.UNREACHED.items() if k != "unreached_leg"}
+                plain = {k: v for k, v in self.UNREACHED.items() if k != self.MARK}
                 self.assertEqual(self.call("conclude", {"request_id": identity, **plain})[0], 0)
 
     def test_a_standing_record_and_a_misplaced_mark_are_refused(self) -> None:
@@ -666,14 +675,14 @@ class Release(RegistryCase):
         self.assertEqual(rc, 1)
         self.assertIn("is a standing reservation", err)
         self.call("run", request("e"))
-        for data in ({**self.UNREACHED, "unreached_leg": "yes"},
+        for data in ({**self.UNREACHED, self.MARK: "yes"},
                      {**self.UNREACHED, "verdict": "fail", "observed_sha": "a" * 40, "handle": "h", "remote_checkout": "/w"}):
             rc, _, err = self.call("conclude", {"request_id": "e", **data})
             self.assertEqual(rc, 1)
-            self.assertIn("unreached_leg is true, and only beside a not-launched conclusion", err)
-        rc, _, err = self.call("record", {"request_id": "e", "state": "running", "evidence": "x", "unreached_leg": True})
+            self.assertIn(f"{self.MARK} is true, and only beside a not-launched conclusion", err)
+        rc, _, err = self.call("record", {"request_id": "e", "state": "running", "evidence": "x", self.MARK: True})
         self.assertEqual(rc, 1)
-        self.assertIn("unreached_leg is true, and only beside", err)
+        self.assertIn(f"{self.MARK} is true, and only beside", err)
 
     def test_a_marked_conclusion_carries_no_run_evidence_of_its_own(self) -> None:
         # `conclude <json> --observed-from` adds observed_sha and remote_checkout; a payload may name a
@@ -683,7 +692,7 @@ class Release(RegistryCase):
             with self.subTest(extra=extra):
                 rc, _, err = self.call("conclude", {"request_id": "e", **self.UNREACHED, **extra})
                 self.assertEqual(rc, 1)
-                self.assertIn("an unreached_leg conclusion carries request_id, verdict, log and evidence only", err)
+                self.assertIn(f"{self.AN} {self.MARK} conclusion carries request_id, verdict, log and evidence only", err)
                 self.assertEqual(self.stored()["state"], "launching")
 
     def test_a_coordinators_launcher_request_is_never_an_unreached_legs(self) -> None:
@@ -696,12 +705,32 @@ class Release(RegistryCase):
                 rc, _, err = self.call("conclude", {"request_id": identity, **self.UNREACHED})
                 self.assertEqual(rc, 1)
                 self.assertIn(f"{identity} is a coordinator request, whose launcher runs it with no leg to release", err)
-                plain = {k: v for k, v in self.UNREACHED.items() if k != "unreached_leg"}
+                plain = {k: v for k, v in self.UNREACHED.items() if k != self.MARK}
                 self.assertEqual(self.call("conclude", {"request_id": identity, **plain})[0], 0)  # frees the box's slot
         rc, _, err = self.call("run", request("e"))
         self.assertEqual(rc, 0, err)
         rc, _, err = self.call("conclude", {"request_id": "e", **self.UNREACHED})
         self.assertEqual(rc, 0, err)
+
+
+class NeverStarted(Release):
+    """``never_started`` (ludics#1752): THE RELEASE's clauses under the same lock, inherited whole (every
+    case of ``Release`` runs under this mark), but a record never dispatched is concluded too."""
+
+    MARK = "never_started"
+    AN = "a"
+    STATES = "reserved or launching"
+
+    def test_a_reserved_record_is_concluded_under_this_mark_alone(self) -> None:
+        self.call("reserve", request("e"))
+        rc, _, err = self.call("conclude", {"request_id": "e", **Release.marked("unreached_leg")})
+        self.assertEqual(rc, 1)
+        self.assertIn("e is reserved, not launching", err)
+        rc, _, err = self.call("conclude", {"request_id": "e", **self.marked(self.MARK), "unreached_leg": True})
+        self.assertEqual(rc, 1, "two marks are no conclusion's")
+        rc, rec, err = self.call("conclude", {"request_id": "e", **self.marked(self.MARK)})
+        self.assertEqual((rc, rec["verdict"]), (0, "not-launched"), err)
+        self.assertNotIn(self.MARK, rec)
 
 
 class Rebind(RegistryCase):

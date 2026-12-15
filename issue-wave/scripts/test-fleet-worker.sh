@@ -5111,6 +5111,29 @@ expect "a block naming a field outside the allowlist refuses the call, nothing a
 [ -z "$(state_as as-7)" ] && ok "...not even its well-formed sibling" || ko "as-7 was reserved: $(state_as as-7)"
 expect "a runner without its clone is refused" 2 "a runner needs clone" -- \
   "${FWA[@]}" execution assign "$(as_base subagent)" "$(as_msg noclone "$(as_block as-9 testbox correctness "$asha" '{"runner":"true","checkout":"/w"}')")"
+expect "a clone beside a command is refused, saying what to write instead" 2 'gives clone beside command, .*: drop "clone" .* or give "runner"' -- \
+  "${FWA[@]}" execution assign "$(as_base subagent)" "$(as_msg cmdclone "$(as_block as-10 testbox correctness "$asha" '{"command":"true","clone":"/srv/proj","checkout":"/w"}')")"
+# ludics#1752: a checkout naming the shared clone is refused before its reservation, the worktree named
+# off the registry's records alone (no --wave): the worker's standing one there.
+jq -n --arg rev "$asha" '{request_id:"as-standing", wave:"w", worker:"/root/w869", transport:"subagent", agent_host:"testbox",
+  execution_host:"other", kind:"correctness", repository:"o/r", issue:"o/r#869", purpose:"standing", requested_revision:$rev,
+  standing:true, evidence:"fixture", checkout:"/srv/cl-worktrees/w869-gpu"}' > "$TMP/as-standing.json"
+"${FWA[@]}" execution run "$TMP/as-standing.json" >/dev/null 2>&1 || ko "could not reserve the standing record (setup)"
+in_clone=$(as_msg inclone "$(as_block as-11 other correctness "$asha" '{"command":"true","checkout":"/srv/cl/"}')")
+as_run "$(as_base subagent)" "$in_clone"
+[ "$rc" -eq 5 ] && [ -z "$msg" ] && [ -z "$(state_as as-11)" ] &&
+  grep -Fq 'ASSIGN REFUSED as-11: its checkout /srv/cl/ is the shared clone on other' <<<"$said" &&
+  grep -Fq 'the worktree recorded for this worker there, /srv/cl-worktrees/w869-gpu; nothing asked' <<<"$said" &&
+  ok "a checkout naming the shared clone reserves nothing and names the recorded worktree" || ko "shared clone (rc=$rc): $msg -- $said"
+expect "a dispatched request no leg was released for concludes by its id alone" 0 '"verdict": "not-launched"' -- \
+  "${FWA[@]}" execution conclude as-fill --never-started
+expect "...its retry gets the landed payload" 0 '"verdict": "not-launched"' -- "${FWA[@]}" execution conclude as-fill --never-started
+expect "...a standing reservation is refused" 1 "^NEVER-STARTED REFUSED: as-standing is a standing reservation" -- \
+  "${FWA[@]}" execution conclude as-standing --never-started
+jq -n '{request_id:"as-2", state:"running", evidence:"seen"}' > "$TMP/as-running.json"
+"${FWA[@]}" execution record "$TMP/as-running.json" >/dev/null 2>&1
+expect "...and so is one whose record shows a run" 1 "^NEVER-STARTED REFUSED: as-2 is [a-z]*, not reserved or launching" -- \
+  "${FWA[@]}" execution conclude as-2 --never-started
 expect "an all-whitespace request id is refused before dispatch" 2 "must give request_id, a nonempty string" -- \
   "${FWA[@]}" execution assign "$(as_base subagent)" "$(as_msg blank-id "$(as_block ' ' testbox correctness "$asha" '{"command":"true"}')")"
 expect "an all-whitespace measurement host is refused before dispatch" 2 "must give execution_host, a nonempty string" -- \

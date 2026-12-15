@@ -87,6 +87,9 @@ class Readers(unittest.TestCase):
         self.assertIn("exactly one of command", block_problem({k: v for k, v in block("a").items() if k != "command"}) or "")
         self.assertIn("kind must be", block_problem(block("a", kind="bench")) or "")
         self.assertIn("checkout must be an absolute", block_problem(block("a", command="x", checkout="wt")) or "")
+        beside = block_problem(block("a", command="x", clone="/c", checkout="/wt")) or ""
+        self.assertIn('drop "clone"', beside)
+        self.assertIn('give as "checkout" your worktree on the execution host, never the clone; or give "runner"', beside)
         self.assertIn("a runner needs clone", block_problem(block("a", runner="x", checkout="/wt")) or "")
         self.assertIn("a runner needs checkout", block_problem(block("a", runner="x", clone="/c")) or "")
         self.assertIn("full 40-hex SHA or head-of", block_problem(block("a", runner="x", clone="/c", checkout="/wt",
@@ -1606,6 +1609,85 @@ class Placement(AssignHarness):
         with self.assertRaises(cli.Exit) as caught:
             self.place(owed("a"), answers={})
         self.assertEqual(caught.exception.rc, 2)
+
+
+class SharedClone(AssignHarness):
+    """THE SHARED CLONE (ludics#1752): a checkout naming the box's clone is refused before anything is asked
+    or woken, and the line names the worker's worktree."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.cfg = load_config(SCRIPT, {"HOME": "/nowhere", "FLEET_BOXES": ROSTER})
+        self.base = self.write("base.json", json.dumps({**BASE, "worker": WORKER}))
+        self.wave = self.write("wave.json", json.dumps(wave_file(
+            PLACES, legs={"tuf": {"checkout": "/srv/tuf/r", "suffix": "gpu", "purpose": "leg"}})))
+
+    @staticmethod
+    def record(host: str, checkout: str, worker: str = WORKER, request_id: str = "s", **top: Any) -> dict[str, Any]:
+        return {"request_id": request_id, "state": "launching", "checkout": checkout,
+                "request": {**BASE, "worker": worker, "execution_host": host, "standing": True}, **top}
+
+    def ask(self, *blocks: dict[str, Any], records: Sequence[dict[str, Any]] = (), wave: bool = True,
+            extra: Sequence[str] = ()) -> tuple[int, str, str]:
+        requests = self.write("r.txt", message(*blocks))
+        return self.assign([self.base, requests, *(["--wave", self.wave] if wave else []), *extra],
+                           {b["request_id"]: StepResult(0, "{}") for b in blocks}, records)
+
+    def refused(self, said: tuple[int, str, str], use: str) -> None:
+        rc, out, err = said
+        self.assertEqual((rc, out, self.calls, self.placements), (5, "", [], []), err)
+        self.assertIn("is the shared clone on tuf, not a worktree: give as checkout, and as the leg's --worktree, " + use, err)
+        self.assertTrue(err.rstrip("\n").rpartition("\n")[2].startswith(assign.ACTION_REQUIRED_LINE + "a: its checkout"), err)
+
+    def test_the_wave_files_clone_is_refused_naming_the_recorded_worktree(self) -> None:
+        mine = self.record("tuf", f"/srv/tuf/r-worktrees/{WORKER}-gpu")
+        for spelled in ("/srv/tuf/r", "/srv/tuf/r/", "//srv/tuf/./r"):
+            with self.subTest(spelled):
+                self.refused(self.ask(block("a", host="tuf", checkout=spelled), block("b"), records=[mine]),
+                             f"the worktree recorded for this worker there, /srv/tuf/r-worktrees/{WORKER}-gpu; nothing asked")
+
+    def test_with_no_record_there_the_convention_is_named_as_one(self) -> None:
+        home = self.record("mac", "/srv/mac/r-worktrees/w-1694-2")
+        use = "this worker's worktree there, by the convention /srv/tuf/r-worktrees/{} (none is recorded for it on that box)"
+        self.refused(self.ask(block("a", host="tuf", checkout="/srv/tuf/r"), records=[home]), use.format("w-1694-2"))
+        self.refused(self.ask(block("a", host="tuf", checkout="/srv/tuf/r")), use.format(WORKER))
+
+    def test_without_a_wave_file_the_blocks_clone_and_the_registrys_worktrees_say_it(self) -> None:
+        own = block("a", host="tuf", runner="check", clone="/srv/tuf/r", checkout="/srv/tuf/r")
+        self.refused(self.ask(own, wave=False), "this worker's worktree there")
+        for path in ("/srv/tuf/r-worktrees/other-1", "/srv/tuf/r-placed/other-1"):
+            with self.subTest(path):
+                others = self.record("tuf", path, worker="other", state="concluded")
+                self.refused(self.ask(block("a", host="tuf", checkout="/srv/tuf/r"), records=[others], wave=False),
+                             "this worker's worktree there")
+        # The boundary: nothing calls it a clone (the record's worktree is on another box), so it is asked.
+        elsewhere = self.record("rog", "/srv/tuf/r-worktrees/other-1", worker="other")
+        rc, _, _ = self.ask(block("a", host="tuf", checkout="/srv/tuf/r"), records=[elsewhere], wave=False)
+        self.assertEqual((rc, self.calls), (0, [["execution", "run", "a"]]))
+
+    def test_an_earlier_mistaken_request_is_not_the_recorded_worktree(self) -> None:
+        slip = self.record("tuf", "/srv/tuf/r", request_id="r1")
+        del slip["request"]["standing"]
+        self.refused(self.ask(block("a", host="tuf", checkout="/srv/tuf/r"), records=[slip]), "this worker's worktree there")
+
+    def test_a_worktree_a_standing_checkout_and_a_dispatched_request_are_admitted(self) -> None:
+        for asked, records in ((f"/srv/tuf/r-worktrees/{WORKER}", []), ("/srv/tuf/r", [self.record("tuf", "/srv/tuf/r")])):
+            with self.subTest(asked):
+                self.calls.clear()
+                rc, _, err = self.ask(block("a", host="tuf", checkout=asked), records=records)
+                self.assertEqual((rc, self.calls), (0, [["execution", "run", "a"]]), err)
+        self.calls.clear()
+        held = self.record("tuf", "/srv/tuf/r", request_id="a")
+        del held["request"]["standing"]
+        rc, _, err = self.ask(block("a", host="tuf", checkout="/srv/tuf/r"), records=[held])
+        self.assertEqual((rc, self.calls), (0, []), err)
+        self.assertIn("ASSIGN ALREADY a", err)
+
+    def test_it_comes_before_any_wake(self) -> None:
+        reach, rouse = self.sleepers({"tuf": ["asleep"]}, {})
+        with mock.patch.object(assign, "probe", side_effect=reach), mock.patch.object(assign, "wake", side_effect=rouse):
+            self.refused(self.ask(block("a", host="tuf", checkout="/srv/tuf/r"), extra=["--wake"]), "this worker's worktree there")
+        self.assertNotIn("wake tuf", self.events)
 
 
 class Wiring(unittest.TestCase):

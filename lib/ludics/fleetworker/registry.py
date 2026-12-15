@@ -219,7 +219,10 @@ predates this sends its body unreleased and marks nothing; the receipt that conc
 (execution.py's THE UNREACHED LEG) keeps such a leg's own report out, and a box still serving that
 code is refreshed at close-out. A run started on the execution host itself, with no leg (an
 `execution slot`, or an `execution hold` that opens no window), marks nothing either. A plain
-`not-launched` is not checked.
+`not-launched` is not checked. A second mark, `never_started: true` (`execution conclude <id>
+--never-started`, ludics#1752), is held to the same clauses under the same lock, but for one: the record
+may also be `reserved`, never dispatched. It rests on no leg's receipt, so it is the coordinator's word
+that nothing ran, refused wherever the record shows otherwise.
 
 THE SNAPSHOT (ludics-lite#711). A window's opening publishes the measurement and then suspends the
 box's standing records, and its conclusion restores them and then concludes it: several files, one
@@ -1301,15 +1304,19 @@ def check_lane_lock(host: str, map_spec: str, anchor: str, lab: str) -> None:
     LANE_LOCKS.append(descriptor)
 
 
-def unreached_refusal(record: Record) -> str:
+CONCLUSION_MARKS = ("unreached_leg", "never_started")  # THE RELEASE's, each beside `not-launched` alone
+
+
+def unreached_refusal(record: Record, mark: str = "unreached_leg") -> str:
     """THE RELEASE's conclusion clauses (see the header): why ``record`` cannot be concluded
-    ``not-launched`` as an unreached leg's, or '' when it can. Read by ``execution conclude
-    --unreached-leg`` on the listing, and again here under the lock when that conclusion commits."""
+    ``not-launched`` under ``mark``, or '' when it can. Read by ``execution conclude --unreached-leg``
+    and ``--never-started`` on the listing, and again here under the lock when that conclusion commits."""
     identity = record.get("request_id")
     state = record.get("state")
     request = record.get("request")
-    if state != "launching":
-        return f"{identity} is {state}, not launching (dispatched, with nothing recorded since)"
+    if state != "launching" and not (mark == "never_started" and state == "reserved"):
+        return (f"{identity} is {state}, not {'reserved or ' if mark == 'never_started' else ''}launching"
+                " (dispatched, with nothing recorded since)")
     fields: dict[str, Any] = cast(dict[str, Any], request) if isinstance(request, dict) else {}
     if fields.get("standing") is True:
         return f"{identity} is a standing reservation, which its worker's hand-back concludes"
@@ -2184,14 +2191,16 @@ def main(argv: list[str]) -> None:
             refuse("unknown request_id")
         if set(data) - {"request_id", "state", "evidence", "observed_sha", "remote_checkout", "handle", "log", "verdict",
                         "execution_host", "resolved_revision", "pinned_backend", "full_loop", "rebound_revision",
-                        "unreached_leg"}:
+                        *CONCLUSION_MARKS}:
             refuse("unknown evidence fields")
-        if "unreached_leg" in data and (action != "conclude" or data["unreached_leg"] is not True
-                                        or data.get("verdict") != "not-launched"):
-            refuse("unreached_leg is true, and only beside a not-launched conclusion (THE RELEASE)")
-        if "unreached_leg" in data and set(data) - {"request_id", "verdict", "log", "evidence", "unreached_leg"}:
-            # What `conclude --unreached-leg` composes, and nothing a run would carry.
-            refuse("an unreached_leg conclusion carries request_id, verdict, log and evidence only (THE RELEASE)")
+        marks = [mark for mark in CONCLUSION_MARKS if mark in data]
+        for mark in marks:
+            if action != "conclude" or data[mark] is not True or data.get("verdict") != "not-launched":
+                refuse(f"{mark} is true, and only beside a not-launched conclusion (THE RELEASE)")
+            if set(data) - {"request_id", "verdict", "log", "evidence", mark}:
+                # What `conclude --unreached-leg` or `--never-started` composes, and nothing a run would carry.
+                refuse(f"{'an' if mark == 'unreached_leg' else 'a'} {mark} conclusion carries request_id, verdict, log"
+                       " and evidence only (THE RELEASE)")
         if "resolved_revision" in data and action != "dispatch":
             refuse("resolved_revision is only valid for dispatch")
         if ("rebound_revision" in data) != (action == "rebind"):
@@ -2318,9 +2327,9 @@ def main(argv: list[str]) -> None:
                 record["rebound_revision"] = new
             state = record["state"]
         elif action == "conclude":
-            if "unreached_leg" in data:
+            for mark in marks:
                 # THE RELEASE's other half, under the same lock: nothing may have been released.
-                why = unreached_refusal(record)
+                why = unreached_refusal(record, mark)
                 if why:
                     refuse(why)
             # Only these three fields may be inherited from a prior dispatch. The current
