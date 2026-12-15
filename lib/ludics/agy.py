@@ -37,21 +37,24 @@ suffix check of farside.LOG_LAST_RESULT (#1308). An ``init`` or ``result`` clear
 Only string ``text_delta`` fields on ``agent_response`` updates with finite numeric indices contribute
 to the last nonblank step seen reaching ``DONE``. In Python the finite check excludes non-JSON
 numbers accepted by the decoder. Preserve the whole response if the removed prefix starts a
-plan or a checkpoint review on any LF-delimited line. After optional spaces or tabs, the only
-protected lines are those starting with ``PLAN_READY`` or ``END_PLAN_READY``, and whole checkpoint
-headings as defined by ``prreview.checkpoint.HEADING``, with trailing whitespace allowed.
-This protects the envelopes these callers save. A REVIEW (``result(stdout, review=True)``, the
-checkpoint's reader) trims only to a step that itself holds such a whole heading line AND a
-nonblank line that is neither a whole heading nor a whole checkpoint VERDICT line (stripped): any
+plan or a checkpoint review on any LF-delimited line. The only protected lines are the handoff
+lines whose token is ``PLAN_READY`` or ``END_PLAN_READY``, read by the shared grammar
+(``handoff.handoff_token`` over the line ``str.strip`` strips: a whole word, after any leading
+whitespace, #1782), and, after optional spaces or tabs, whole checkpoint headings as defined by
+``prreview.checkpoint.HEADING``, with trailing whitespace allowed. Fences are not read: a plan line
+inside one is protected too. This protects the envelopes these callers save. A REVIEW
+(``result(stdout, review=True)``, the checkpoint's reader) trims only to a step that itself holds
+such a whole heading line AND a nonblank line that is neither a whole heading nor a whole
+checkpoint VERDICT line (stripped): any
 other step keeps the whole response, so a split review whose findings sit in earlier steps, under
 a missing or malformed heading or above a final step of heading and verdict alone, keeps them
 (#1381). That is an allowlist on the step's shape, not a reading of its prose: an unheaded review,
 or one whose final step is its heading and verdict alone, keeps any wait chatter above it, which
-``checkpoint.headed`` then heads like the rest. The jq reader protects
-every handoff line of a CLI worker's turn (``handoff.HANDOFF_LINE``, #1735, #1760); no caller of
-this one (planner, critic, reviewer, judge, preflight) reads a turn that hands off to the driver
-or the coordinator, so its protected lines stay the envelopes above. Other event types, marker words and prose play no
-part in this selection.
+``checkpoint.headed`` then heads like the rest. The jq reader protects every handoff line of a
+CLI worker's turn (``handoff.HANDOFF_LINE``, #1735, #1760) outside a fence; no caller of this one
+(planner, critic, reviewer, judge, preflight) reads a turn that hands off to the driver or the
+coordinator, so the grammar's other tokens are not protected here. Other event types, marker words
+and prose play no part in this selection.
 """
 
 import json
@@ -62,6 +65,7 @@ import subprocess
 from typing import Any, cast
 
 from ludics import proc
+from ludics.fleetworker.handoff import handoff_token
 from ludics.peerplan.transcript import CLOSE as PLAN_CLOSE, OPEN as PLAN_OPEN
 from ludics.prreview.checkpoint import HEADING as CHECKPOINT_HEADING, VERDICT as CHECKPOINT_VERDICT
 
@@ -99,7 +103,7 @@ def _response_text(response: str, step: str, review: bool) -> str:
     if prefix and not (prefix.endswith("\n") or step.startswith("\n")):
         return response
     for line in prefix.split("\n"):
-        if line.lstrip(" \t").startswith((PLAN_OPEN, PLAN_CLOSE)) or _heading(line):
+        if handoff_token(line.strip()) in (PLAN_OPEN, PLAN_CLOSE) or _heading(line):
             return response
     if review and not _whole_review(step):
         return response
