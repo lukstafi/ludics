@@ -160,6 +160,15 @@ written, a checkout), git's message hides the errno, so the same write is tried 
 fails too, that step's message gains the same text. The boundary: space that runs out while the
 configured command runs is in the command's own output, and is not read here.
 
+THE PASSED CANDIDATE (#1723). A merge re-armed after its build passed (its ``gh pr merge`` call failed
+ambiguously and left the PR open, say) does not build the identical merge again: after the plan and
+before the slot probe, a pass this box recorded for the same candidate and command stands for the
+build, in one ``NOT rebuilt`` line naming it and its log, and the merge proceeds on the tip as read now.
+buildhistory.py's header states the candidate's key (the head, the base's TREE, their merge bases, the
+merged tree) and what makes a pass stand. Only a merge's first build takes one: a refresh (BASE
+FRESHNESS) always builds, and a dry run neither takes nor leaves one. A configured plan that gave NO
+VERDICT leaves admission to the command (THE PLAN), so the build runs.
+
 THE SLOT WAIT (#1724). The slot's ``--wait``, how long the build waits for a free slot, is
 ``SLOT_WAIT`` (30 min) without ``--wait``, and under ``--wait`` what is left of its ceiling when the
 build starts, never less than ``SLOT_WAIT`` -- the same bound as THE WINDOW WAIT's, so a merge build
@@ -304,7 +313,8 @@ serialize. The attempt directory is printed and recorded as ``log_dir`` in the J
 receipt, including for failures and slot refusals, before the old attempt path is removed
 by rename and its files deleted. A copy error refuses with exit 3 and leaves the previous
 pair in place. To enforce the retention bound, a retirement error refuses with exit 3 even when
-the build passed. The new receipt still names the published pair. A missing attempt path means
+the build passed, and that pass never stands for a later merge (THE PASSED CANDIDATE). The new
+receipt still names the published pair. A missing attempt path means
 its evidence was replaced or removed. Legacy receipts point at the candidate directory and
 cannot identify a particular attempt. A stale-build
 or refresh refusal reports the attempt paths of the build logs already retained by the gate.
@@ -1547,10 +1557,22 @@ def _build_in_scratch(
                 )
             else:
                 run_config = replace(config, command=config.recheck)
+        candidate = _candidate(quiet, tree, tip, gated, written) if pr else None
+        # A plan with no verdict left admission to the command, which then has to run.
+        unplanned = config.plan is not None and plan_result is None
+        if candidate is not None and not refresh and not unplanned:
+            earlier = buildhistory.passed(repo, run_config.command, candidate)
+            if earlier is not None:
+                log = os.path.join(earlier.log_dir, "build.log")
+                cli.say(
+                    f"merge build {subject.label}: NOT rebuilt — this head merged with this base tree already PASSED on this"
+                    f" box at {earlier.at}, in {earlier.seconds}s ({run_config.command}); its log: {shlex.quote(log)}"
+                )
+                return BuildVerdict(gated, base_ref, tip, config, log_paths=(log,))
         runner = _slot_runner()
         ran = _run(
             subject, run_config, runner, ceiling, tree, scratch, "build", tip, gated,
-            f"{why}; building {gated[:8]} merged with {base_ref} at {tip[:8]} ({merge_sha[:8]})",
+            f"{why}; building {gated[:8]} merged with {base_ref} at {tip[:8]} ({merge_sha[:8]})", candidate,
         )
         if ran.log_dir is not None:
             log_paths = tuple(dict.fromkeys((*log_paths, os.path.join(ran.log_dir, "build.log"))))
@@ -1581,6 +1603,17 @@ def _build_in_scratch(
         finally:
             _INTERRUPTS.holding = was
         _INTERRUPTS.check()
+
+
+def _candidate(quiet: list[str], tree: str, tip: str, gated: str, written: str) -> buildhistory.Candidate | None:
+    """THE PASSED CANDIDATE's key for ``gated`` merged with ``tip`` as the tree ``written``; None
+    when git does not answer, so the build runs and leaves no pass."""
+    base = _git([*quiet, "rev-parse", "--verify", f"{tip}^{{tree}}"], tree)
+    bases = _git([*quiet, "merge-base", "--all", tip, gated], tree)
+    base_tree, found = base.stdout.strip(), sorted(bases.stdout.split())
+    if base.rc != 0 or not _SHA.fullmatch(base_tree) or bases.rc != 0 or not found:
+        return None
+    return buildhistory.Candidate(gated, base_tree, " ".join(found), written)
 
 
 def _remove_held(path: str) -> None:
@@ -1983,10 +2016,11 @@ def _retain(
 
 def _run(
     subject: _Subject, config: BuildConfig, runner: str | None, ceiling: Ceiling | None, tree: str,
-    scratch: str, name: str, tip: str, gated: str, what: str,
+    scratch: str, name: str, tip: str, gated: str, what: str, candidate: buildhistory.Candidate | None = None,
 ) -> _Ran:
     """The command at the root of ``tree``, its output to ``<scratch>/<name>.log``, inside the
-    box's slot when it has slots, bounded either way (HOW IT BUILDS)."""
+    box's slot when it has slots, bounded either way (HOW IT BUILDS). ``candidate`` goes into its
+    receipt (THE PASSED CANDIDATE)."""
     log = os.path.join(scratch, f"{name}.log")
     status = os.path.join(scratch, f"{name}.status")
     wrapped = ["sh", "-c", _WRAPPER, _WRAPPER_NAME, config.command, log, status]
@@ -2058,7 +2092,9 @@ def _run(
         if log_dir:
             cli.say(f"merge build {subject.label}: retained log/status in {shlex.quote(log_dir)}")
         buildhistory.record(subject.repo, config.command, outcome, took if ran_for is None else ran_for,
-                            config.timeout, log_dir=log_dir)
+                            config.timeout, log_dir=log_dir, candidate=candidate)
+    if candidate is not None and outcome == "passed" and log_dir is not None and ran_for is not None:
+        buildhistory.settle(subject.repo, config.command, ran_for, log_dir, candidate)  # the retention completed
     return _Ran("" if timed_out else rc_text, done, took if ran_for is None else ran_for,
                 log, log_dir, ran_for is not None, tuple(earlier), slot_wait)
 

@@ -86,7 +86,8 @@ prreview/commentonly.py    whether a change is to comments only (the merge build
 prreview/mergebuild.py     merge's build of the would-be merge commit (.github/ship-pr-merge-build, #611) and its plan (#1218)
 prreview/scratchspace.py   whether the merge build's scratch can be written, and what fills its volume or quota (#1751)
 prreview/mergedry.py       merge-build, that build alone as a dry run for two revisions (#751)
-prreview/buildhistory.py   what a repository's merge build has taken on this box, for an overrun's advice (#982)
+prreview/buildhistory.py   what a repository's merge build has taken on this box, for an overrun's advice (#982), and
+                           the candidate a re-armed merge need not build again (#1723)
 prreview/localreview.py    local-review, the local Codex review before a PR opens (#750)
 prreview/rerun.py          rerun, the head's (with tip, a branch tip's, #1489) workflow runs, their
                            jobs/log tails (escapes stripped, the log saved as read, #1386), a run's completion
@@ -924,6 +925,11 @@ timeout, missing/multiple/malformed verdict line, or unstarted/wrapper failure) 
 `--override` over a shared merge-build failure, the refresh falls back to the full `command`.
 On launch base `27d1d7e4`, all three new fallback fixtures in `test-pr-review-merge.sh` and the
 `Refresh` unit cases in `test_prreview_mergebuild.py` fail.
+
+Agent notes (wave-20261215-ludics, t1723; refs #1723). A merge's own build names its candidate in
+the JSONL receipt (head, base tree, merge bases, merged tree), and a merge re-armed on the same
+candidate takes that pass instead of a slot. `buildhistory.py`'s header states the key. On launch
+base `90c84256`, the re-armed fixture runs the command twice, and a 504 on a PR that merged exits 3.
 
 Agent notes (wave-20261125-ludics, t1359; refs #1359). The merge-build comparison keeps exit
 statuses and unfamiliar lines literal. A harness FAIL contributes its invocation and check

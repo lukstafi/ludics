@@ -152,6 +152,40 @@ class RetryGates(unittest.TestCase):
                 else:
                     self.assertIn("Read the PR's state before re-running merge.", caught.exception.message)
 
+    def test_a_landing_that_finishes_after_the_ambiguous_answer_is_found(self) -> None:
+        """#1723: a backend the gateway gave up on can finish a few seconds later."""
+        unmerged = "merged=false state=open\thead-sha\t-\t"
+        slept: list[float] = []
+        self.merge.clock = FuncClock(lambda: 0.0, slept.append)
+        with (
+            mock.patch.object(self.merge, "pre_merge_reads", return_value=(True, None)),
+            mock.patch.object(self.session, "retry", side_effect=[
+                GhFailed(), GhOk(unmerged + "false"), GhOk("merged=true state=closed\thead-sha\tmc\tfalse")]),
+            contextlib.redirect_stderr(io.StringIO()),
+            self.assertRaises(merge_mod._AlreadyMerged),  # pyright: ignore[reportPrivateUsage]
+        ):
+            self.merge.merge_call(None, None)
+        self.assertEqual(slept, [Merge.LANDING_PAUSE])
+        with (
+            mock.patch.object(self.merge, "pre_merge_reads", return_value=(True, None)),
+            mock.patch.object(self.session, "retry", side_effect=[GhFailed(), *[GhOk(unmerged + "true")] * Merge.LANDING_READS]),
+            self.assertRaises(cli.Exit) as caught,
+        ):
+            self.merge.merge_call(None, None)
+        self.assertEqual(caught.exception.rc, 3)
+        self.assertIn("auto-merge ARMED", caught.exception.message)
+        # A close-out merge is never deferred: the first read that finds auto-merge armed takes it back.
+        self.merge.opts.require_green = True
+        with (
+            mock.patch.object(self.merge, "pre_merge_reads", return_value=(True, None)),
+            mock.patch.object(self.session, "retry", side_effect=[GhFailed(), GhOk(unmerged + "true"), GhOk("")]) as retry,
+            self.assertRaises(cli.Exit) as caught,
+        ):
+            self.merge.merge_call(None, None)
+        self.assertEqual(caught.exception.rc, 1)
+        self.assertIn("auto-merge DISABLED again", caught.exception.message)
+        retry.assert_called_with("write", ["pr", "merge", "7", "--repo", "o/r", "--disable-auto"])
+
     def test_measurement_inputs_are_read_afresh_before_every_attempt_and_resend(self) -> None:
         """#1695: an unread registry merges (said once per reason); a record readable by the resend
         refuses it; --over-measurement posts once per set of holds."""
@@ -357,6 +391,9 @@ class RetryGates(unittest.TestCase):
                         return proc.Completed(1, "", gateway_503)
                     return proc.Completed(0, "true\n" if mode in ("judged", "unjudged") else "false\n", "")
                 if argv[-2] == "--jq" and "merged=" in argv[-1]:
+                    if not any(call[-2:] == ["--jq", ".merged"] for call in gh_calls):
+                        # A forwarded call's read-back before its resend (#1723): the landing comes after it.
+                        return proc.Completed(0, "merged=false state=open\thead-sha\t-\tfalse\n", "")
                     head = "head-sha" if mode == "judged" else "landed-sha"
                     return proc.Completed(0, f"merged=true state=MERGED\t{head}\n", "")
                 raise AssertionError(f"unexpected gh call: {argv}")
@@ -536,13 +573,18 @@ class Production(unittest.TestCase):
                 self.assertEqual(merges, [["pr", "merge", "7", "--repo", "o/r", "--match-head-commit", "headsha", "--merge"]])
 
     def test_a_forwarded_gateway_resend_rechecks_before_sending_the_same_arguments(self) -> None:
-        self.route([(MERGE, 1, "", "gh: HTTP 503: Service Unavailable\n"), *GREEN])
-        done = self.run_cmd(self.entries()[0], "merge", "o/r#7", "--", "--merge", SHIP_PR_API_ATTEMPTS="2")
+        self.route([self.state("merged=false state=open\theadsha\t-\tfalse"),
+                    (MERGE, 1, "", "gh: HTTP 503: Service Unavailable\n"), *GREEN])
+        clock = Path(self.dir, "clock")
+        clock.write_text("1780000000\n")
+        done = self.run_cmd(self.entries()[0], "merge", "o/r#7", "--", "--merge", SHIP_PR_API_ATTEMPTS="2",
+                            SHIP_PR_TEST_CLOCK=str(clock))
         self.assertEqual(done.returncode, 3, done.stdout + done.stderr)
         calls = self.calls()
         first, second = [i for i, args in enumerate(calls) if args[:2] == ["pr", "merge"]]
         self.assertEqual(calls[first], calls[second])
-        rereads = calls[first + 1 : second]
+        read_back, *rereads = calls[first + 1 : second]
+        self.assertIn("merged=\\(.merged)", " ".join(read_back), "a forwarded call's gateway text may be a cleanup's")
         self.assertTrue(any("reviewThreads" in arg for args in rereads for arg in args), rereads)
         self.assertEqual(rereads[-1][1], "repos/o/r/git/ref/heads/topic")
         self.assertEqual(rereads, calls[first - len(rereads) : first])
@@ -737,13 +779,67 @@ class Production(unittest.TestCase):
     def test_a_timed_out_merge_call_is_ambiguous_and_never_re_sent(self) -> None:
         """#708: a 504 is the gateway giving up on a backend that may have merged the PR."""
         timed_out = [(MERGE, 1, "", "HTTP 504 (https://api.github.com/graphql)\n"), *GREEN]
+        clock = Path(self.dir, "clock")
         for entry in self.entries():
             with self.subTest(entry=entry[0]):
-                self.route(timed_out)
-                done = self.run_cmd(entry, "merge", "o/r#7", SHIP_PR_API_ATTEMPTS="3")
+                self.route([self.state("merged=false state=open\theadsha\t-\tfalse"), *timed_out])
+                clock.write_text("1780000000\n")
+                done = self.run_cmd(entry, "merge", "o/r#7", SHIP_PR_API_ATTEMPTS="3", SHIP_PR_TEST_CLOCK=str(clock))
                 self.assertEqual(done.returncode, 3, done.stdout + done.stderr)
                 self.assertIn("gh pr merge failed AMBIGUOUSLY: HTTP 504", done.stderr)
-                self.assertIn("It may have LANDED", done.stderr)
+                self.assertIn("o/r#7 is NOT merged after 8 reads with 5s pauses (merged=false state=open, head headsha)", done.stderr)
+                self.assertEqual(len([c for c in self.calls() if c[:2] == ["pr", "merge"]]), 1)
+
+    def test_a_forwarded_cleanups_gateway_failure_after_the_landing_sends_one_merge(self) -> None:
+        """``--delete-branch`` runs after the merge, so its 503 is no proof that nothing landed."""
+        landed = self.state(f"merged=true state=closed\theadsha\t{'c' * 40}\tfalse")
+        self.route([landed, (MERGE, 1, "", "gh: HTTP 503: Service Unavailable\n"), *GREEN])
+        done = self.run_cmd(self.entries()[0], "merge", "o/r#7", "--", "--merge", "--delete-branch", SHIP_PR_API_ATTEMPTS="3")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("The PR reads back MERGED", done.stderr)
+        self.assertEqual(len([c for c in self.calls() if c[:2] == ["pr", "merge"]]), 1)
+
+    def test_a_forwarded_close_out_found_armed_before_a_resend_is_disarmed(self) -> None:
+        armed = self.state("merged=false state=open\theadsha\t-\ttrue")
+        self.route([armed, (When(prefix=("pr", "merge"), text=("--disable-auto",)), 0, "", ""),
+                    (MERGE, 1, "", "gh: HTTP 503: Service Unavailable\n"), (["--jq .base.ref"], 0, "main\n", ""),
+                    (["mergeQueue"], 0, "\n", ""), *GREEN])
+        done = self.run_cmd(self.entries()[0], "merge", "o/r#7", "--require-green", "--", "--merge", SHIP_PR_API_ATTEMPTS="3")
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn("auto-merge DISABLED again", done.stderr)
+        writes = [c for c in self.calls() if c[:2] == ["pr", "merge"]]
+        self.assertEqual([("--disable-auto" in c) for c in writes], [False, True], writes)
+
+    def state(self, answer: str, rc: int = 0, err: str = "") -> Route:
+        """The PR's state as ``_STATE_JQ`` projects it."""
+        return ["merged=\\(.merged)"], rc, answer + "\n" if answer else "", err
+
+    def test_an_ambiguous_failure_reports_the_state_the_pr_reads_back_as(self) -> None:
+        """#1723: lukstafi/ocannl-staging#2641's 504 had merged the PR, and merge exited 3."""
+        landed = "c" * 40
+        failures = ("HTTP 504 (https://api.github.com/graphql)\n",
+                    "GraphQL: Something went wrong while executing your query. (mergePullRequest)\n")
+        at_the_head = self.state(f"merged=true state=closed\theadsha\t{landed}\tfalse")
+        for failure in failures:
+            with self.subTest(failure=failure):
+                self.route([at_the_head, (MERGE, 1, "", failure), *GREEN])
+                done = self.run_cmd(self.entries()[0], "merge", "o/r#7")
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                self.assertTrue(done.stdout.endswith(f"o/r#7 merge commit {landed}\no/r#7 merged=true state=closed\n"), done.stdout)
+                self.assertIn(f"failed AMBIGUOUSLY: {failure.strip()}. The PR reads back MERGED", done.stderr)
+                self.assertEqual(sum("merged=\\(.merged)" in " ".join(c) for c in self.calls()), 1, "one read settles it")
+                self.assertEqual(len([c for c in self.calls() if c[:2] == ["pr", "merge"]]), 1)
+        for answer, rc, said in (
+            (self.state(f"merged=true state=closed\tothersha\t{landed}\tfalse"), 1, "MERGED at an UNJUDGED head othersha"),
+            (self.state("merged=false state=closed\theadsha\t-\tfalse"), 1, "o/r#7 is CLOSED without merging"),
+            (self.state("", 1, "HTTP 503\n"), 3, "It may have LANDED, and the PR could not be read back (HTTP 503)"),
+            (self.state("null"), 3, "It may have LANDED: REST answered 'null'"),
+        ):
+            with self.subTest(said=said):
+                self.route([answer, (MERGE, 1, "", failures[0]), *GREEN])
+                done = self.run_cmd(self.entries()[0], "merge", "o/r#7")
+                self.assertEqual(done.returncode, rc, done.stdout + done.stderr)
+                self.assertIn(said, done.stderr)
                 self.assertEqual(len([c for c in self.calls() if c[:2] == ["pr", "merge"]]), 1)
 
     def test_graphqls_merge_conflicts_answer_is_a_conflict(self) -> None:
@@ -768,11 +864,11 @@ class Production(unittest.TestCase):
         unknown = "GraphQL: Could not read the head commit. (mergePullRequest)\n"
         for out, err in ((conflict, unknown), ("", unknown + conflict)):
             with self.subTest(out=out, err=err):
-                self.route([(MERGE, 1, out, err), *GREEN])
+                self.route([self.state("", 1, "HTTP 503\n"), (MERGE, 1, out, err), *GREEN])
                 done = self.run_cmd(self.entries()[0], "merge", "o/r#7")
                 self.assertEqual(done.returncode, 3, done.stdout + done.stderr)
                 self.assertIn(f"gh pr merge failed AMBIGUOUSLY: {unknown.strip()}", done.stderr)
-                self.assertEqual(self.calls()[-1][:2], ["pr", "merge"])
+                self.assertNotIn("mergeable | tostring", str(self.calls()), "never read as a conflict")
                 self.assertEqual(len([c for c in self.calls() if c[:2] == ["pr", "merge"]]), 1)
 
     def test_merge_requests_plain_gh_output_even_when_color_is_forced(self) -> None:

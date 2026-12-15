@@ -1052,14 +1052,14 @@ A merge failing with "Pull request is not mergeable: the merge commit cannot be 
 ambiguous, and the two readings demand opposite moves. GitHub recomputes a PR's mergeability
 asynchronously after every push; until that finishes the API serves the cached verdict, so for some
 seconds after a push — including the very push that just resolved a real conflict — the merge fails
-with a message byte-identical to a genuine conflict. Seen back to back on ocannl-staging#373
-(2026-08-18): first real base drift, then the stale cache over the freshly pushed
-conflict-resolution merge. `merge` re-reads `.mergeable` over REST until it is non-null and retries
-on `true`, so a nonzero exit from it already means the recompute settled: `mergeable=false` is base
+with a message byte-identical to a genuine conflict. `merge` re-reads `.mergeable` over REST until it
+is non-null and retries on `true`, so a nonzero exit from it already means the recompute settled: `mergeable=false` is base
 drift needing a merge or rebase of the base branch, and only a repeated failure after that is a
 conflict you must resolve. GitHub's `Pull Request has merge conflicts (mergePullRequest)` takes the
 same re-read: no merge happened, so it is never an ambiguous write.
-The merge-call allowlist reads the whole first stderr line. For an unrecognised answer, exit 3 asks you to confirm over REST before retrying.
+The merge-call allowlist reads the whole first stderr line. After any other failure (a 504)
+`merge` reads the PR back, never re-sending: 0 merged at the gated head; 1 merged at another, closed, or a
+close-out's auto-merge disabled; 3 open or unread (re-read first).
 
 The build gate's own nonzero exits are the table under the gate above. Two of them come after
 `merge --wait` has already made its one recovery on a head run: 6 (a job that never got a runner)

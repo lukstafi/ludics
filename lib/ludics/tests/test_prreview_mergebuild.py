@@ -9,6 +9,7 @@ regression would bend first.
 """
 
 from collections import Counter
+from collections.abc import Generator
 import concurrent.futures
 import contextlib
 import errno
@@ -756,6 +757,12 @@ class Build(Repo):
         self.assertIn("PASSED", out)
         self.assertIn("bare (this box has no run-time slots)", out)
 
+    def attempts(self) -> list[dict[str, Any]]:
+        """The receipts of the commands run, without the rows that settle a passed candidate (#1723)."""
+        rows = [json.loads(line) for line in
+                (Path(self.dir) / "state/merge-builds/owner--repo.jsonl").read_text().splitlines()]
+        return [row for row in rows if "outcome" in row]
+
     def test_log_and_status_survive_cleanup_on_pass_and_refusal(self) -> None:
         head, _ = self.sides("keep", "seam() { :; }")
         kept_head = Path(self.dir) / "state/merge-builds/logs/owner--repo/7" / head
@@ -766,8 +773,7 @@ class Build(Repo):
                 command = f"pwd -P > {shlex.quote(str(seen))}; printf 'evidence {status}\\n'; exit {status}"
                 rc, out = self.build(head, command)
                 self.assertEqual(rc, status, out)
-                receipts = [json.loads(line) for line in
-                            (Path(self.dir) / "state/merge-builds/owner--repo.jsonl").read_text().splitlines()]
+                receipts = self.attempts()
                 receipt = receipts[-2] if status else receipts[-1]
                 directory = Path(receipt["log_dir"])
                 self.assertEqual(directory.parent, candidate / "build")
@@ -797,7 +803,7 @@ class Build(Repo):
         self.assertEqual(rc, 0, out)
         receipt = Path(self.dir) / "state/merge-builds/owner--repo.jsonl"
         first = receipt.read_text()
-        directory = Path(json.loads(first)["log_dir"])
+        directory = Path(self.attempts()[0]["log_dir"])
         copyfile = shutil.copyfile
         copied: list[str] = []
 
@@ -890,12 +896,9 @@ class Build(Repo):
         self.assertEqual((second / "build.status").read_text(), "1\n")
         self.assertFalse(first.exists(), "the retry retired only the previous attempt")
 
-    def test_published_pair_has_a_receipt_when_retirement_fails(self) -> None:
-        head, _ = self.sides("keep", "seam() { :; }")
-        rc, out = self.build(head, "printf 'first attempt\\n'")
-        self.assertEqual(rc, 0, out)
-        receipt = Path(self.dir) / "state/merge-builds/owner--repo.jsonl"
-        first = Path(json.loads(receipt.read_text())["log_dir"])
+    @contextlib.contextmanager
+    def retirement_failing(self) -> Generator[None]:
+        """LOG RETENTION's removal of the earlier attempt fails."""
         rmtree = shutil.rmtree
 
         def fail_retirement(path: str | os.PathLike[str], ignore_errors: bool = False) -> None:
@@ -904,10 +907,24 @@ class Build(Repo):
             rmtree(path, ignore_errors=ignore_errors)
 
         with mock.patch.object(mergebuild.shutil, "rmtree", side_effect=fail_retirement):
+            yield
+
+    @contextlib.contextmanager
+    def legacy_removal_failing(self) -> Generator[None]:
+        """Its removal of the pair an older writer left in the candidate's directory fails."""
+        with mock.patch.object(mergebuild.Path, "unlink", side_effect=PermissionError("legacy evidence is read-only")):
+            yield
+
+    def test_published_pair_has_a_receipt_when_retirement_fails(self) -> None:
+        head, _ = self.sides("keep", "seam() { :; }")
+        rc, out = self.build(head, "printf 'first attempt\\n'")
+        self.assertEqual(rc, 0, out)
+        first = Path(self.attempts()[0]["log_dir"])
+        with self.retirement_failing():
             rc, out = self.build(head, "printf 'second attempt\\n'")
         self.assertEqual(rc, 3, out)
         self.assertIn("retired evidence is read-only", out)
-        rows = [json.loads(line) for line in receipt.read_text().splitlines()]
+        rows = self.attempts()
         self.assertEqual(len(rows), 2, "the receipt was written before retirement")
         second = Path(rows[-1]["log_dir"])
         self.assertFalse(first.exists(), "the older attempt was renamed before its deletion failed")
@@ -1186,6 +1203,78 @@ class Build(Repo):
         rc, out = self.build(head, "sh -c 'exit 3'")
         self.assertEqual(rc, 1, out)
         self.assertEqual(buildhistory.read("owner/repo", "sh -c 'exit 3'"), [])
+
+    def ran(self, seen: str) -> int:
+        return len(Path(seen).read_text().splitlines()) if os.path.exists(seen) else 0
+
+    def test_a_re_armed_merge_takes_the_same_candidates_pass(self) -> None:
+        """#1723 (lukstafi/ludics#1718's run-20 and run-21): the two merge commits differ in their
+        timestamp alone, and the second merge built the same candidate again."""
+        head, tip = self.sides("keep", "seam() { :; }")
+        seen = os.path.join(self.dir, "seen")
+        command = f"echo ran >> {shlex.quote(seen)} && sh ./api.sh"
+        rc, out = self.build(head, command)
+        self.assertEqual((rc, self.ran(seen)), (0, 1), out)
+        receipts = Path(self.dir) / "state/merge-builds/owner--repo.jsonl"
+        row = self.attempts()[-1]
+        with mock.patch.object(mergebuild, "_slot_runner", side_effect=AssertionError("a slot was probed")):
+            rc, out = self.build(head, command)
+        self.assertEqual((rc, self.ran(seen)), (0, 1), out)
+        self.assertIn(f"NOT rebuilt — this head merged with this base tree already PASSED on this box at {row['at']}", out)
+        self.assertIn(os.path.join(row["log_dir"], "build.log"), out)
+        self.assertEqual(len(receipts.read_text().splitlines()), 2, "no attempt, so no new receipt")
+        # The base's tree is the key, not its commit: an empty commit on the base is the same candidate.
+        git(self.work, "checkout", "-q", "--detach", tip)
+        git(self.work, "commit", "-q", "--allow-empty", "-m", "nothing")
+        git(self.work, "push", "-q", self.remote, "HEAD:refs/heads/main")
+        self.tip = git(self.work, "rev-parse", "HEAD")
+        rc, out = self.build(head, command)
+        self.assertEqual((rc, self.ran(seen)), (0, 1), out)
+        # Another command, or a base that changed a file, is another candidate.
+        rc, out = self.build(head, command + " && true")
+        self.assertEqual((rc, self.ran(seen)), (0, 2), out)
+        Path(self.work, "other.md").write_text("other\n")
+        git(self.work, "add", "other.md")
+        git(self.work, "commit", "-q", "-m", "other")
+        git(self.work, "push", "-q", self.remote, "HEAD:refs/heads/main")
+        self.tip = git(self.work, "rev-parse", "HEAD")
+        rc, out = self.build(head, command)
+        self.assertEqual((rc, self.ran(seen)), (0, 3), out)
+
+    def test_a_candidate_that_failed_is_built_again(self) -> None:
+        head, _ = self.sides("keep", "seam() { :; }")
+        seen, red = os.path.join(self.dir, "seen"), os.path.join(self.dir, "red")
+        command = f"echo ran >> {shlex.quote(seen)}; test ! -e {shlex.quote(red)}"
+        Path(red).touch()
+        rc, out = self.build(head, command)
+        self.assertEqual((rc, self.ran(seen)), (1, 2), out)  # the merge's build, then the base alone
+        os.unlink(red)
+        rc, out = self.build(head, command)
+        self.assertEqual((rc, self.ran(seen)), (0, 3), out)
+
+    def test_a_pass_whose_retention_failed_is_built_again(self) -> None:
+        head, _ = self.sides("keep", "seam() { :; }")
+        rc, out = self.build(head, "true")
+        self.assertEqual(rc, 0, out)
+        for name, failing in (("retired", self.retirement_failing), ("legacy", self.legacy_removal_failing)):
+            with self.subTest(name):
+                seen = os.path.join(self.dir, name)
+                command = f"echo ran >> {shlex.quote(seen)}"
+                with failing():
+                    rc, out = self.build(head, command)
+                self.assertEqual((rc, self.ran(seen)), (3, 1), out)
+                rc, out = self.build(head, command)
+                self.assertEqual((rc, self.ran(seen)), (0, 2), out)
+                rc, out = self.build(head, command)
+                self.assertEqual((rc, self.ran(seen)), (0, 2), out)
+
+    def test_the_base_alones_pass_is_not_the_merges(self) -> None:
+        head, _ = self.sides("hook", "seam() { :; }")
+        for _ in range(2):
+            rc, out = self.build(head)
+            self.assertEqual(rc, 1, out)
+            self.assertIn("main alone PASSED", out)
+            self.assertNotIn("NOT rebuilt", out)
 
     def test_the_slot_record_names_the_pr_a_dry_run_none(self) -> None:
         """What `prs` reads (supervision.merge_builds): only `_run`'s own shape names a PR."""
@@ -1636,7 +1725,8 @@ class ShortLane(Repo):
             f"mergebuild._slot_runner = lambda: {runner!r}\n"
             "try:\n"
             f"    mergebuild._build('owner/repo', '7', {head!r}, 'main', {self.tip!r},"
-            f" mergebuild.BuildConfig('sh ./api.sh', ('*.sh',), {timeout}), 'test', slot_wait={slot_wait})\n"
+            # The timeout in the command: a second build of one candidate would take the first's pass (#1723).
+            f" mergebuild.BuildConfig('sh ./api.sh # {timeout}', ('*.sh',), {timeout}), 'test', slot_wait={slot_wait})\n"
             "except cli.Exit as exc:\n"
             "    sys.stdout.write(exc.message + '\\n')\n"
             "    raise SystemExit(exc.rc)\n"
@@ -2452,6 +2542,20 @@ class Plan(Repo):
         self.assertIn("it exited 124", out)
         self.assertNotIn("the plan-timeout", out)
         self.assertIn("PASSED", out)
+
+    def test_a_passed_candidate_stands_only_behind_a_plan_verdict(self) -> None:
+        """#1723: a plan with no verdict leaves admission to the build, which has to run."""
+        head, _ = self.sides("keep", "seam() { :; }")
+        seen, owed = os.path.join(self.dir, "seen"), os.path.join(self.dir, "owed")
+        command = f"echo ran >> {shlex.quote(seen)}"
+        plan = f"cat {shlex.quote(owed)}"
+        for verdict, rc_wanted, runs in (("nothing-owed", 0, 1), ("nothing-owed", 0, 1), ("unreadable", 0, 2),
+                                         ("unadmitted train", 1, 2)):
+            with self.subTest(verdict=verdict, runs=runs):
+                Path(owed).write_text(f"ship-pr-merge-plan: {verdict}\n")
+                rc, out = self.planned(head, plan, command)
+                self.assertEqual(rc, rc_wanted, out)
+                self.assertEqual(Path(seen).read_text().count("ran"), runs, out)
 
     def test_a_verdict_line_past_the_read_bound_is_never_read_whole(self) -> None:
         log = os.path.join(self.dir, "plan.log")

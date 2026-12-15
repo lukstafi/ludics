@@ -421,8 +421,10 @@
 #             answered); 1 the fact does not hold (the window stayed quiet, no such thread, the API
 #             rejected the request, a build check or a checkless workflow run is RED, the merge was
 #             refused); 2
-#             usage/configuration error; 3 TRANSPORT failure — retry unread reads. If a merge write
-#             failed ambiguously, confirm over REST (`gh api repos/<owner>/<repo>/pulls/<n>
+#             usage/configuration error; 3 TRANSPORT failure — retry unread reads. After a merge
+#             write that failed ambiguously, `merge` has read the PR back: 0 merged at the gated
+#             head; 1 merged at another, closed unmerged, or a close-out's auto-merge taken back; 3
+#             still open, or unread. On a 3, confirm over REST (`gh api repos/<owner>/<repo>/pulls/<n>
 #             --jq .merged`) before retrying the write.
 #             For `watch`, 3 includes a verdict WITHHELD because the
 #             final poll or the state re-read behind it did not answer. Under `checks`/`merge`

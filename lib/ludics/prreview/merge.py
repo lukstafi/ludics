@@ -49,10 +49,24 @@ Exits outside this boundary NEVER probe REST ``.merged``:
   - any refusal before the first merge write is dispatched (initial gate, initial build, lease
     acquisition, first-attempt pre-merge reads, initial refreshes, and first-attempt dispatch);
   - usage/configuration errors (exit 2) and signal terminations (128+n);
-  - direct answers of ``gh pr merge`` itself (recognized ``_MERGE_REFUSALS`` such as base/head moves
-    and ``recheck-mergeable`` exits, or ambiguous/quota failures which already exit 3 asking the
-    caller to confirm over REST);
+  - recognized answers of ``gh pr merge`` itself (``_MERGE_REFUSALS``: base/head moves and
+    ``recheck-mergeable`` exits);
   - ``confirm`` itself and post-call lease release.
+
+AMBIGUOUS FAILURE (#1723). Any other failure of the ``gh pr merge`` call (a 500, a 504, a transport
+error, GraphQL's "Something went wrong", the gateway refusing every attempt, a quota refusal) does
+not say whether the PR merged, so the PR is read back over REST (``settle_ambiguous``) and what it
+says is the answer. The write is never sent again after one (#708). ``merged=true`` goes to
+``confirm``: the merge commit named, exit 0 at the gated head and 1 at another. ``merged=false`` on
+an open PR is read up to ``LANDING_READS`` times with a ``LANDING_PAUSE`` s pause between (each read's
+own retries are on top), since a backend the gateway gave up on may still be finishing; then exit 3 with the state, the head and whether auto-merge is armed (under
+``--require-green`` the first read that finds it armed disables it, as ``confirm`` does). A PR closed
+without merging is exit 1. A read that does not answer leaves the landing unknown: exit 3, asking for
+that read. A gateway refusal (502, 503) is resent by the retry policy as before, except that with
+flags forwarded after ``--`` the text may be a later step's (``--delete-branch``'s, after the merge
+landed), so there the PR is read back before each resend, and only one that reads open is sent
+again. The boundary: a request that lands after the last read is the caller's re-read to find,
+and what a forwarded flag does after the merge (``--delete-branch``) is not verified.
 
 MERGE LEASE (#1269). ``lease fleet`` with ``trigger always`` in the default-branch merge-build
 config makes upgraded callers sharing the same fleet anchor and state directory serialize per
@@ -808,7 +822,12 @@ class Recovery:
 
 
 class _AlreadyMerged(Exception):
-    """A pre-write check saw a landing. Confirm it without another merge write."""
+    """A read saw a landing. Confirm it without another merge write, from ``state`` when that read
+    was ``_STATE_JQ``'s own."""
+
+    def __init__(self, state: GhOk | None = None) -> None:
+        super().__init__()
+        self.state = state
 
 
 class Merge:
@@ -1266,7 +1285,7 @@ class Merge:
     # include the mutation path (core.py's grammar). The CLI preflight rows fill only the target
     # repository and PR number.
     # Stdout, later lines, fragments, extra text, and other answers are outside this table:
-    # the write may have landed, so report ambiguity and ask for REST confirmation.
+    # the write may have landed, so the PR is read back (the module's AMBIGUOUS FAILURE).
     _MERGE_REFUSALS: dict[str, Literal["base-moved", "head-moved", "recheck-mergeable"]] = {
         "GraphQL: Base branch was modified. Review and try the merge again. (mergePullRequest)": "base-moved",
         "GraphQL: Head branch was modified. Review and try the merge again. (mergePullRequest)": "head-moved",
@@ -1537,6 +1556,9 @@ class Merge:
             def before_retry(active_build: BuildVerdict | None = build) -> None:
                 nonlocal resending
                 resending = True
+                if opts.forwarded:
+                    # Its gateway text can be a cleanup's, after the merge (AMBIGUOUS FAILURE).
+                    self.read_back(f"gh pr merge failed before a resend: {self.session.err_line()}.")
                 self.before_resend(active_build, lease)
 
             def before_dispatch(active_lease: MergeLease) -> None:
@@ -1627,19 +1649,76 @@ class Merge:
                     f"{repo}#{pr} failed to merge as 'not mergeable' and its mergeable field is",
                     f"{mergeable} — GitHub is still computing, or did not answer. Re-read before concluding.",
                 )
+            self.settle_ambiguous(err)
+
+    # AMBIGUOUS FAILURE's reads while the PR is open and unmerged: await_mergeable's bound.
+    LANDING_READS = 8
+    LANDING_PAUSE = 5
+
+    def read_back(self, said: str) -> tuple[str, str, bool]:
+        """One read of the PR after a failed merge call (the module's AMBIGUOUS FAILURE), ``said``
+        leading every refusal: raise ``_AlreadyMerged`` for a landing, refuse an unread answer and a
+        closed PR, disarm a close-out's auto-merge, else its state line, head and whether it is armed."""
+        repo, pr = self.repo, self.num
+        confirm = f"(api repos/{repo}/pulls/{pr} --jq .merged)"
+        answer = self.session.retry("read", ["api", f"repos/{repo}/pulls/{pr}", "--jq", self._STATE_JQ])
+        if not isinstance(answer, GhOk):
             fail(
                 3,
-                f"gh pr merge failed AMBIGUOUSLY: {err}. It may have LANDED — confirm over",
-                f"REST (api repos/{repo}/pulls/{pr} --jq .merged) before retrying.",
+                f"{said} It may have LANDED, and the PR could not be read back",
+                f"({self.session.err_line()}) — confirm over REST {confirm} before retrying.",
             )
+        line, head, _, armed = self._state_fields(answer.stdout)
+        if line.startswith("merged=true "):
+            warn(
+                f"{said} The PR reads back MERGED, so no further call was sent; anything it was to do",
+                "after the merge (a forwarded --delete-branch) may be undone.",
+            )
+            raise _AlreadyMerged(answer)
+        if not line.startswith("merged=false "):
+            fail(3, f"{said} It may have LANDED: REST answered {answer.stdout!r} — confirm {confirm} before retrying.")
+        if line == "merged=false state=closed":
+            fail(1, f"{said} {repo}#{pr} is CLOSED without merging ({line}); no further call was sent.")
+        if armed == "true" and self.opts.require_green:
+            self.disarm(line)
+        return line, head, armed == "true"
+
+    def settle_ambiguous(self, err: str) -> NoReturn:
+        """The module's AMBIGUOUS FAILURE: raise ``_AlreadyMerged`` for a landing, else refuse with
+        the state REST gives."""
+        repo, pr, gated = self.repo, self.num, self.gate.check_sha
+        said = f"gh pr merge failed AMBIGUOUSLY: {err}."
+        line, head, armed = "", "", False
+        for read in range(self.LANDING_READS):
+            if read:
+                self.clock.sleep(self.LANDING_PAUSE)
+            line, head, armed = self.read_back(said)
+        fail(
+            3,
+            f"{said} {repo}#{pr} is NOT merged after {self.LANDING_READS} reads with {self.LANDING_PAUSE}s pauses ({line},",
+            f"head {head[:8]}{'' if head == gated else f', no longer the gated {gated[:8]}'}"
+            f"{', auto-merge ARMED: gh pr merge --disable-auto takes it back' if armed else ''}),",
+            f"and no further call was sent. Read it once more over REST (api repos/{repo}/pulls/{pr} --jq .merged)",
+            "before retrying: the request may still land.",
+        )
 
     # The state line, then a tab and the head (ludics#823). A merged PR's REST ``.head.sha`` is the
     # head it was merged at, frozen by the merge (lukstafi/ludics#822 after its merge: head.sha
     # 3ee60da3 = the second parent of its merge commit 8119d447; the api contract pins it on its
-    # merged anchor, whose head.sha must be its merge commit's second parent).
-    _STATE_JQ = '"merged=\\(.merged) state=\\(.state)\\t\\(.head.sha // "-")"'
+    # merged anchor, whose head.sha must be its merge commit's second parent). Then, each after a
+    # tab, the merge commit and whether auto-merge is armed (#1723).
+    _STATE_JQ = (
+        '"merged=\\(.merged) state=\\(.state)\\t\\(.head.sha // "-")\\t\\(.merge_commit_sha // "-")'
+        '\\t\\(.auto_merge != null)"'
+    )
 
-    def confirm(self, judged_head: str, *, already_merged: bool = False) -> int:
+    @staticmethod
+    def _state_fields(answer: str) -> tuple[str, str, str, str]:
+        """``_STATE_JQ``'s state line, head, merge commit and armed flag; "" for each one missing."""
+        line, head, landed, armed, *_ = [*answer.split("\t"), "", "", ""]
+        return line, head, landed, armed
+
+    def confirm(self, judged_head: str, *, already_merged: bool = False, seen: GhOk | None = None) -> int:
         """The merged state over REST: ``gh pr merge`` returns 0 having only ENABLED auto-merge when
         the base defers merges, so its status is not the answer.
 
@@ -1652,16 +1731,19 @@ class Merge:
         exit 0, whoever merged it -- a race at the judged head is normal in a wave. Another head is
         exit 1, the fact (this gate's head landed) does not hold: it HAS landed, so the message
         says not to re-merge. A merged state whose head did not read (no tab, empty, ``-``) is
-        exit 3, never ``merged``."""
+        exit 3, never ``merged``. ``seen``: the read that already found the landing, judged as it
+        stands, since another could fail."""
         repo, pr = self.repo, self.num
-        state = self.session.retry("read", ["api", f"repos/{repo}/pulls/{pr}", "--jq", self._STATE_JQ])
+        state = seen or self.session.retry("read", ["api", f"repos/{repo}/pulls/{pr}", "--jq", self._STATE_JQ])
         if not isinstance(state, GhOk):
             fail(
                 3,
                 "merge command returned but the state could not be confirmed",
                 f"({self.session.err_line()}) — do NOT re-merge; re-read repos/{repo}/pulls/{pr} first.",
             )
-        line, _, head = state.stdout.partition("\t")
+        line, head, landed, _ = self._state_fields(state.stdout)
+        if "merged=true" in line and landed not in ("", "-"):
+            cli.say(f"{repo}#{pr} merge commit {landed}")
         cli.say(f"{repo}#{pr} {line}")
         if self.gate.unread:
             warn(self.gate.unread_note())
@@ -1694,26 +1776,31 @@ class Merge:
                 f"({line}). Re-read the PR before attempting another merge.",
             )
         if self.opts.require_green:
-            disable = self.session.retry("write", ["pr", "merge", pr, "--repo", repo, "--disable-auto"])
-            if isinstance(disable, GhOk):
-                fail(
-                    1,
-                    f"NOT merged, and auto-merge DISABLED again: {repo}#{pr} ({line}) — the base defers",
-                    "merges to its required checks or a merge queue, and a close-out merge is never",
-                    "deferred. Merge it when the base allows a direct merge, or hand it to the maintainer",
-                    "with the record on the PR.",
-                )
-            fail(
-                3,
-                f"NOT merged, and auto-merge could NOT be disabled ({self.session.err_line()}): {repo}#{pr}",
-                f"({line}) is armed to land a LATER head ungated. Disable it by hand (gh pr merge",
-                "--disable-auto) before anything else.",
-            )
+            self.disarm(line)
         fail(
             1,
             f"{repo}#{pr} is not merged ({line}) — `gh pr merge` returned having only enabled",
             "auto-merge. It will land when the base's required checks pass; do not treat it as landed.",
             f"{self.multi.deferred_note()} {self.series.deferred_note()}",
+        )
+
+    def disarm(self, line: str) -> NoReturn:
+        """A close-out merge the base deferred (the state ``line``): take its auto-merge back, and refuse."""
+        repo, pr = self.repo, self.num
+        disable = self.session.retry("write", ["pr", "merge", pr, "--repo", repo, "--disable-auto"])
+        if isinstance(disable, GhOk):
+            fail(
+                1,
+                f"NOT merged, and auto-merge DISABLED again: {repo}#{pr} ({line}) — the base defers",
+                "merges to its required checks or a merge queue, and a close-out merge is never",
+                "deferred. Merge it when the base allows a direct merge, or hand it to the maintainer",
+                "with the record on the PR.",
+            )
+        fail(
+            3,
+            f"NOT merged, and auto-merge could NOT be disabled ({self.session.err_line()}): {repo}#{pr}",
+            f"({line}) is armed to land a LATER head ungated. Disable it by hand (gh pr merge",
+            "--disable-auto) before anything else.",
         )
 
     def check_checkout(self) -> None:
@@ -1781,8 +1868,8 @@ class Merge:
                     self.merge_call(build, ceiling, lease)
             else:
                 self.merge_call(build, ceiling)
-        except _AlreadyMerged:
-            return self.confirm(judged_head, already_merged=True)
+        except _AlreadyMerged as landed:
+            return self.confirm(judged_head, already_merged=True, seen=landed.state)
         return self.confirm(judged_head)
 
 
