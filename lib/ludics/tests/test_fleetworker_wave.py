@@ -9067,6 +9067,122 @@ class Queue(DriveCase):
             self.once()
             self.assertEqual([c[1] for c in self.launched()], ["prep", "launch"])
 
+    def test_a_due_task_is_refused_on_a_drained_box_with_one_line_and_launches_when_it_is_raised(self) -> None:
+        """A DRAINED BOX (wavedrive.py): capacity 0 reads, holds its box's launches alone, and is no final refusal."""
+        tasks = [{"task": "t50", "profile": "sol", "host": "far"}, {"task": "t51", "profile": "sol", "host": "far", "after": ["t42"]},
+                 {"task": "t52", "profile": "sol", "host": "mac"}]
+        self.queue(*tasks, capacity={"far": 0, "mac": 1})
+        os.makedirs(os.path.join(self.wavedir, "logs"), exist_ok=True)
+        driver = wavedrive.Driver(self.cfg, wave.load_wave(self.path, "drive"))
+        tick = lambda: captured(lambda: driver.round())[1]  # noqa: E731
+        drained = "launch: the queued task is due, and its host far is drained (capacity 0 in queue.json), so it is not launched there"
+        self.state = "RUNNING"
+        with self.world():
+            self.rows = [row("t42", state="reviewing")]  # a worker the drained box already has
+            out = tick()
+            self.assertNotIn("DRIVE QUEUE REFUSED", out, "0 is a capacity")
+            self.assertEqual((out.count(f"DRIVE ATTENTION t50 {drained}"), out.count("DRIVE ATTENTION")), (1, 1), out)
+            self.assertEqual([c[3] for c in self.launched()], ["t52", "t52"], "the drained box takes no launch, and holds up no other box's")
+            self.calls.clear()
+            self.rows = [row("t42", state="merged #7"), row("t52", agent_host="mac")]
+            out = tick()
+            self.assertEqual((out.count(f"DRIVE ATTENTION t51 {drained}"), out.count("DRIVE ATTENTION")), (1, 1),
+                             "a dependent is told when it comes due, and t50 not again")
+            self.assertEqual((tick(), self.launched()), ("", []))
+            self.queue(*tasks, capacity={"far": 1, "mac": 1})
+            tick()
+            self.assertEqual([c[3] for c in self.launched()], ["t50", "t50"], "the refusal was not final: a raised capacity launches it")
+            self.calls.clear()
+            self.rows.append(row("t50"))
+            self.queue(*tasks, capacity={"far": 0, "mac": 1})
+            self.assertEqual(tick().count(f"DRIVE ATTENTION t51 {drained}"), 1, "a box drained again is told again")
+            self.assertEqual(self.launched(), [])
+
+    def test_a_drained_box_is_told_behind_a_closed_gate_and_under_a_halt(self) -> None:
+        """The launch scan ends at the first task the gate turns away; the drained box's line does not wait for it."""
+        self.queue({"task": "t50", "profile": "sol", "host": "mac"}, {"task": "t51", "profile": "sol", "host": "far"}, capacity={"far": 0, "mac": 1})
+        with self.world():
+            for rc in ({"gate": 4}, {"gate": 1}, {"halted": 1}, {"halted": 4}):
+                with self.subTest(rc=rc):
+                    self.rc = rc
+                    self.assertEqual(self.once()[1].count("DRIVE ATTENTION t51 launch: the queued task is due, and its host far is drained"), 1)
+                    self.assertEqual(self.launched(), [])
+
+    def test_a_prepared_task_is_not_launched_on_a_drained_box(self) -> None:
+        self.queue({"task": "t50", "profile": "sol", "host": "far"}, capacity={"far": 0})
+        self.manifest("t50", "far", B)
+        with self.world():
+            self.rows = [row("t50", state="pending")]
+            self.assertIn("its host far is drained", self.once()[1])
+            self.assertEqual(self.launched(), [])
+
+    def test_a_drained_entry_that_disagrees_with_its_prep_is_told_the_drain_alone(self) -> None:
+        """The drain is judged before the prepared record, so no mismatch is made final, or told, while the box is drained."""
+        entry = {"task": "t50", "profile": "sol", "host": "far"}
+        logs = os.path.join(self.wavedir, "logs")
+        os.makedirs(logs, exist_ok=True)
+        cases: list[tuple[str, str, dict[str, str], str]] = [
+            ("host", "mac", {}, "the task is prepared on mac, and the queue names far for it"),
+            ("acceptance", "far", {"acceptance": "measurement"}, "prepared with acceptance='measurement', and the queue names acceptance='standard'"),
+            ("stage", "far", {"stage": "s1"}, "prepared with stage 's1', and the queue names no stage"),
+        ]
+        with self.world():
+            for why, host, recorded, mismatch in cases:
+                for agrees in (False, True):
+                    with self.subTest(why=why, agrees=agrees):
+                        for name in os.listdir(logs):
+                            os.remove(os.path.join(logs, name))
+                        self.manifest("t50", host, B)
+                        path = os.path.join(self.wavedir, "prep", "t50.json")
+                        with open(path) as f:
+                            prepared = {**json.load(f), **recorded}
+                        with open(path, "w") as f:
+                            json.dump(prepared, f)
+                        self.rows = [row("t50", state="pending", agent_host=host)]
+                        driver = wavedrive.Driver(self.cfg, wave.load_wave(self.path, "drive"))
+                        self.queue(entry, capacity={"far": 0, "mac": 1})
+                        self.calls.clear()
+                        captured(lambda d=driver: d.round() + d.round())
+                        self.assertEqual(len(self.attention()), 1, self.attention())
+                        self.assertIn("its host far is drained", self.attention()[0])
+                        self.assertEqual((driver.ledger, self.launched()), ([], []), "nothing is final")
+                        if agrees:  # raised, with the entry put right: the task launches
+                            self.manifest("t50", "far", B)
+                        self.queue(entry, capacity={"far": 1, "mac": 1})
+                        captured(lambda d=driver: d.round())
+                        self.assertEqual([c[1] for c in self.launched()], ["launch"] if agrees else [])
+                        self.assertEqual([mismatch in a for a in self.attention()[1:]], [] if agrees else [True])
+
+    def test_only_a_task_not_yet_launched_needs_its_hosts_capacity(self) -> None:
+        """A finished, launched or handed-over task names a box the queue no longer lists; a pending one refuses the file."""
+        tasks = [{"task": "t50", "profile": "sol", "host": "rog"}, {"task": "t51", "profile": "sol", "host": "far"}]
+        ledger = os.path.join(self.wavedir, "logs", "drive.jsonl")
+        os.makedirs(os.path.dirname(ledger), exist_ok=True)
+        self.state = "RUNNING"
+
+        def line(status: str) -> dict[str, Any]:
+            return {"task": "t50", "worker": "", "session": "", "turn": wavedrive.LAUNCH, "kind": "launch", "status": status}
+        cases: list[tuple[str, list[dict[str, Any]], dict[str, Any] | None, bool]] = [
+            ("merged", [row("t50", state="merged #7", agent_host="rog")], None, True),
+            ("live", [row("t50", agent_host="rog")], None, True),
+            ("launched, no row yet", [], line("answered"), True),
+            ("handed to the coordinator", [row("t50", state="pending", agent_host="rog")], line("attention"), True),
+            ("a launch begun", [row("t50", state="pending", agent_host="rog")], {**line("launching"), "holds": "rog"}, True),
+            ("never launched", [], None, False),
+            ("prepared", [row("t50", state="pending", agent_host="rog")], None, False),
+            ("refused before it started", [row("t50", state="pending", agent_host="rog")], {**line("retry"), "next": 0}, False),
+        ]
+        with self.world():
+            for why, rows, entry, served in cases:
+                with self.subTest(why=why):
+                    self.rows = rows
+                    with open(ledger, "w") as f:
+                        f.write(json.dumps(entry) + "\n" if entry else "")
+                    self.queue(*tasks, capacity={"far": 1})
+                    out = self.once()[1]
+                    self.assertEqual("task \"t50\": host 'rog' has no capacity; nothing is launched" in out, not served, out)
+                    self.assertEqual([c[3] for c in self.launched()], ["t51", "t51"] if served else [])
+
     def test_missing_after_is_told_once_per_list_and_is_not_final(self) -> None:
         self.queue({"task": "t50", "profile": "sol", "host": "far", "after": ["t43", "t42"]})
         os.makedirs(os.path.join(self.wavedir, "logs"), exist_ok=True)
@@ -9956,7 +10072,8 @@ class Queue(DriveCase):
                                          ([{**good, "after": ["42"]}], None, "after takes task ids"),
                                          ([{**good, "after": ["t50"]}], None, "comes after itself"),
                                          ([{**good, "task": "t49", "after": ["t50"]}, good], None, "is queued after a task that waits on it"),
-                                         ([good], {"far": 0}, "capacity.far must be a whole number of workers, at least 1")):
+                                         ([good], {"far": -1}, "capacity.far must be a whole number of workers, at least 0 (0 drains the box)"),
+                                         ([good], dict[str, int](far=False), "capacity.far must be a whole number of workers")):
                 self.queue(*tasks, capacity=capacity)
                 driver = wavedrive.Driver(self.cfg, wave.load_wave(self.path, "drive"))
                 os.makedirs(os.path.join(self.wavedir, "logs"), exist_ok=True)

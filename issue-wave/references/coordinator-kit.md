@@ -477,17 +477,15 @@ driver hands you as an attention line.
 
    Each tick it starts the first task that is due: its `after` tasks merged, its host under its
    capacity, launches not halted, and the launch gate open. It reads the gate before it prepares
-   anything, using `gate --no-wait`: no polling pause or base observer held, and no verdict
-   leaves the task for a later tick while returned turns are still answered. Your waiting native
-   gate or integration-loop `base --wait` can keep the branch's one base observer: CLI launch
-   also takes a fresh snapshot and refuses pending or unknown without claiming that observer.
-   Launch confirms the fetched SHA again; no saved verdict admits it. Under a red base the queued tasks wait unprepared (you are told once) and none is
-   left with a stale base. It then prepares the task at the main branch's tip as fetched then, so
+   anything, using `gate --no-wait`, which holds no base observer; no verdict leaves the task for a
+   later tick. Your waiting native gate or integration-loop `base --wait` can keep the branch's one
+   observer: CLI launch also takes a fresh snapshot and refuses pending or unknown without claiming it.
+   Launch confirms the fetched SHA again; no saved verdict admits it. Under a red base the queued
+   tasks wait unprepared (you are told once). It then prepares the task at the main branch's tip as fetched then, so
    a dependent starts from the base its prerequisite merged into, and launches it. A prep that
    refuses (a rival PR, say) is an attention line and that task is yours; a launch its own gates
    refuse (a preflight) is told once and tried again every five minutes. A task you prepared
-   yourself is launched where and at what its prep recorded: on another host than its queue
-   entry's, or with the main branch moved since, it is an attention line and yours. A launch
+   yourself on another host than its queue entry's is an attention line and yours. A launch
    that ended in doubt (a NOTE, an unknown outcome, a driver stopped inside it) is an attention
    line too, and keeps its host's slot until you set its row `launched` or close it. An entry's
    `tier` is passed to prep as `--tier` (a native entry's cue names it for your own prep); give
@@ -496,7 +494,9 @@ driver hands you as an attention line.
    configured reviewer for the worker kind; any disagreement between `queue.json` and a pending
    prep manifest raises attention before launch or re-prep, and hand-back flags any merge lacking
    head-bound measurement clearance). Under a halt the others wait, and an entry carrying `"triage": "<reason>"`
-   is cued once as its triage owner, for you to prepare and launch (wavedrive.py's A TRIAGE ENTRY). You may add tasks to the file while the driver runs. The driver keeps the
+   is cued once as its triage owner, for you to prepare and launch (wavedrive.py's A TRIAGE ENTRY). You may add tasks to the file while the driver runs.
+   A `capacity` of 0 drains a box: its workers run on, and a queued task due there is refused with
+   one attention line and waits until you raise it. A launched task's host needs no `capacity`. The driver keeps the
    `wave.json` it started with. When the file's `wave`, `repository`, `issue_repository`, `checkout`,
    `agent_host` or `vars.MAIN`, or the profile a queued task names, no longer matches that copy, it prepares nothing
    for the task and writes one attention line naming each key with both values (one per edit, not one a task). Revert the edit, or
