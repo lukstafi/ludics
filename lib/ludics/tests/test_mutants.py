@@ -7,8 +7,10 @@ import os
 import subprocess
 import tempfile
 import unittest
+from contextlib import AbstractContextManager
 from pathlib import Path
 
+import ludics.tests  # pyright: ignore[reportUnusedImport]
 from ludics import mutants
 from ludics.mutants import Edit, Mutant, Refused
 
@@ -25,7 +27,7 @@ class Case(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.dir = Path(os.path.realpath(temp.name))
 
-    def refused(self, what: str) -> "unittest.case._AssertRaisesContext[Refused]":  # pyright: ignore[reportPrivateUsage]
+    def refused(self, what: str) -> AbstractContextManager[object]:
         return self.assertRaisesRegex(Refused, what)
 
 
