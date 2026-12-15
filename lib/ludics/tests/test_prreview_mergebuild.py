@@ -1187,6 +1187,62 @@ class Build(Repo):
         self.assertEqual(rc, 1, out)
         self.assertEqual(buildhistory.read("owner/repo", "sh -c 'exit 3'"), [])
 
+    def ran(self, seen: str) -> int:
+        return len(Path(seen).read_text().splitlines()) if os.path.exists(seen) else 0
+
+    def test_a_re_armed_merge_takes_the_same_candidates_pass(self) -> None:
+        """#1723 (lukstafi/ludics#1718's run-20 and run-21): the two merge commits differ in their
+        timestamp alone, and the second merge built the same candidate again."""
+        head, tip = self.sides("keep", "seam() { :; }")
+        seen = os.path.join(self.dir, "seen")
+        command = f"echo ran >> {shlex.quote(seen)} && sh ./api.sh"
+        rc, out = self.build(head, command)
+        self.assertEqual((rc, self.ran(seen)), (0, 1), out)
+        receipts = Path(self.dir) / "state/merge-builds/owner--repo.jsonl"
+        row = json.loads(receipts.read_text())
+        with mock.patch.object(mergebuild, "_slot_runner", side_effect=AssertionError("a slot was probed")):
+            rc, out = self.build(head, command)
+        self.assertEqual((rc, self.ran(seen)), (0, 1), out)
+        self.assertIn(f"NOT rebuilt — this head merged with this base tree already PASSED on this box at {row['at']}", out)
+        self.assertIn(os.path.join(row["log_dir"], "build.log"), out)
+        self.assertEqual(len(receipts.read_text().splitlines()), 1, "no attempt, so no receipt")
+        # The base's tree is the key, not its commit: an empty commit on the base is the same candidate.
+        git(self.work, "checkout", "-q", "--detach", tip)
+        git(self.work, "commit", "-q", "--allow-empty", "-m", "nothing")
+        git(self.work, "push", "-q", self.remote, "HEAD:refs/heads/main")
+        self.tip = git(self.work, "rev-parse", "HEAD")
+        rc, out = self.build(head, command)
+        self.assertEqual((rc, self.ran(seen)), (0, 1), out)
+        # Another command, or a base that changed a file, is another candidate.
+        rc, out = self.build(head, command + " && true")
+        self.assertEqual((rc, self.ran(seen)), (0, 2), out)
+        Path(self.work, "other.md").write_text("other\n")
+        git(self.work, "add", "other.md")
+        git(self.work, "commit", "-q", "-m", "other")
+        git(self.work, "push", "-q", self.remote, "HEAD:refs/heads/main")
+        self.tip = git(self.work, "rev-parse", "HEAD")
+        rc, out = self.build(head, command)
+        self.assertEqual((rc, self.ran(seen)), (0, 3), out)
+
+    def test_a_candidate_that_failed_is_built_again(self) -> None:
+        head, _ = self.sides("keep", "seam() { :; }")
+        seen, red = os.path.join(self.dir, "seen"), os.path.join(self.dir, "red")
+        command = f"echo ran >> {shlex.quote(seen)}; test ! -e {shlex.quote(red)}"
+        Path(red).touch()
+        rc, out = self.build(head, command)
+        self.assertEqual((rc, self.ran(seen)), (1, 2), out)  # the merge's build, then the base alone
+        os.unlink(red)
+        rc, out = self.build(head, command)
+        self.assertEqual((rc, self.ran(seen)), (0, 3), out)
+
+    def test_the_base_alones_pass_is_not_the_merges(self) -> None:
+        head, _ = self.sides("hook", "seam() { :; }")
+        for _ in range(2):
+            rc, out = self.build(head)
+            self.assertEqual(rc, 1, out)
+            self.assertIn("main alone PASSED", out)
+            self.assertNotIn("NOT rebuilt", out)
+
     def test_the_slot_record_names_the_pr_a_dry_run_none(self) -> None:
         """What `prs` reads (supervision.merge_builds): only `_run`'s own shape names a PR."""
         wrapper = ["sh", "-c", "x", "merge-build", "cmd", "log", "status"]

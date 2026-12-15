@@ -6,11 +6,13 @@ import os
 import shutil
 import tempfile
 import unittest
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 
 # Run by path, the module still clears the caller's GIT_* through the package first (#1437, #1538).
 import ludics.tests  # pyright: ignore[reportUnusedImport]
 from ludics.prreview import budget, buildhistory
-from ludics.prreview.buildhistory import Row, overrun_advice, read, record
+from ludics.prreview.buildhistory import Candidate, Row, overrun_advice, passed, read, record
 
 FILE = ".github/ship-pr-merge-build"
 
@@ -83,6 +85,49 @@ class TheRecord(unittest.TestCase):
         finally:
             os.environ.pop(budget.ENV_BUDGET_DIR, None)
             os.chdir(cwd)
+
+    def test_the_last_fresh_row_of_a_candidate_decides_whether_it_passed(self) -> None:
+        key = Candidate("h", "b", "m", "t")
+        log_dir = os.path.join(self.dir, "attempt")
+        os.mkdir(log_dir)
+        status = os.path.join(log_dir, "build.status")
+
+        def kept(text: str) -> None:
+            with open(status, "w", encoding="utf-8") as handle:
+                handle.write(text)
+
+        kept("0\n")
+        record("o/r", "make", "passed", 7, 100, log_dir=log_dir)
+        self.assertIsNone(passed("o/r", "make", key), "a row with no candidate is no candidate's")
+        record("o/r", "make", "passed", 7, 100, log_dir=log_dir, candidate=key)
+        found = passed("o/r", "make", key)
+        assert found is not None
+        self.assertEqual((found.seconds, found.log_dir), (7, log_dir))
+        self.assertIsNone(passed("o/r", "make all", key))
+        self.assertIsNone(passed("o/other", "make", key))
+        for field in ("head", "base_tree", "merge_bases", "tree"):
+            self.assertIsNone(passed("o/r", "make", replace(key, **{field: "x"})), field)
+        kept("1\n")
+        self.assertIsNone(passed("o/r", "make", key), "its retained status does not say so")
+        os.unlink(status)
+        self.assertIsNone(passed("o/r", "make", key), "its evidence is gone")
+        kept("0\n")
+        with open(self.path, encoding="utf-8") as handle:
+            good = json.loads(handle.read().splitlines()[-1])
+        now = datetime.now(timezone.utc)
+        for at, stands in (
+            (now - timedelta(seconds=buildhistory.REUSE_SECONDS - 60), True),
+            (now - timedelta(seconds=buildhistory.REUSE_SECONDS + 60), False), (now + timedelta(hours=1), False),
+            (now.replace(tzinfo=None), False),
+        ):
+            with open(self.path, "a", encoding="utf-8") as handle:
+                handle.write(json.dumps({**good, "at": at.isoformat()}) + "\n")
+            self.assertEqual(passed("o/r", "make", key) is not None, stands, at)
+        record("o/r", "make", "passed", 7, 100, log_dir=log_dir, candidate=key)
+        self.assertIsNotNone(passed("o/r", "make", key))
+        for outcome in ("failed", "overran"):
+            record("o/r", "make", outcome, 7, 100, log_dir=log_dir, candidate=key)
+            self.assertIsNone(passed("o/r", "make", key), "a later failure outranks the pass")
 
     def test_no_file_is_no_history(self) -> None:
         self.assertEqual(read("o/r", "make"), [])
