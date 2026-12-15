@@ -341,6 +341,12 @@ busy_case "a claude under the app's detached server in a closing session" \
 scope 4 104 999
 busy_case "a claude that took an ended process's place under the detached server" "1 other user session(s): 4 (" \
   "FAKE_SESSIONS=$APP 4:user:closing" FAKE_ENDS=999 FAKE_STARTS=105
+for pids in '104 111' '111 104'; do
+  # shellcheck disable=SC2086 # two pids
+  scope 4 $pids
+  busy_case "a command and the app's detached server ($pids) seen together, the server gone by the next read" \
+    "1 other user session(s): 4 (" "FAKE_SESSIONS=$APP 4:user:closing" FAKE_ENDS=104
+done
 for pid in 105 114 115; do
   scope 4 111 "$pid"
   busy_case "a claude (pid $pid) that outlived the app's server, behind another leftover, in a closing session" \

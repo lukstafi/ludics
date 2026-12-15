@@ -66,7 +66,10 @@
 # The quiet period is counted from the first quiet run, and a busy run clears it. A box not up on
 # the OS its kind is read on (asleep, off, a Linux box booted into Windows, a macOS box) is left
 # alone and its clock cleared, so the next wake starts a full period. Runs are samples: work that
-# starts and ends between two of them, leaving the load under the bound, is not seen. Two runs
+# starts and ends between two of them, leaving the load under the bound, is not seen. A box is parked
+# only after consecutive quiet runs over its whole period, and one busy run clears the clock, so a
+# misreading confined to one run (a session whose processes change between two reads of it) is
+# outside what the probe promises: that a session live across runs is counted on a run. Two runs
 # further apart than WAKE_LAB_IDLE_MAX_GAP seconds (default 1500, for runs every 600) restart the
 # clock, so a stretch nobody looked at -- the driving machine asleep or off -- never counts as
 # quiet.
@@ -187,12 +190,14 @@ plumbing() {
   case "$exe" in claude|*/claude|*/.claude/remote/ccd-cli/*) claude=1 ;; esac
   return 1
 }
-# scan <scope directory>: sets app, serve, claude, unread (1: something in the scope did not read)
-# and other, a process that is not plumbing. A read that fails, by its exit status, leaves unread at
-# 1, and an unread scope is never skipped. A look counts when the process list is the same after it
-# as before, so one that ended or took another's place meanwhile is looked for again. One
-# process that is not plumbing settles a live session, and a claude a closing one.
+# scan <scope directory>: sets app (the app's server is there), unread (1: something in the scope did
+# not read, by the read's exit status), other (a process that is not plumbing, or - for none) and
+# blocked: 1 once a look has seen what counts, which is any process that is not plumbing in a live
+# session, and a claude, or one beside the app's --serve, in a closing one. That ends the scan, and
+# nothing later clears it. Any other look is conclusive only when the process list is the same after
+# it as before; otherwise the scope is looked at again.
 scan() {
+  blocked=0
   for look in 1 2 3; do
     app=0; serve=0; claude=0; unread=1; other='?'
     pids=$(cat "$1/cgroup.procs" 2>/dev/null) || return
@@ -201,20 +206,16 @@ scan() {
     for p in $pids; do
       plumbing "$p"
       case $? in
-        1)
-          [ "$other" != - ] || other=$(name "$p")
-          [ "$claude" = 0 ] || { other=claude; return; }
-          [ "$state" = closing ] || return ;;
+        1) [ "$other" != - ] || other=$(name "$p") ;;
         2) unread=1 ;;
       esac
+      [ "$claude" = 0 ] || other=claude
+      [ "$other" = - ] || [ "$state$claude$serve" = closing00 ] || { blocked=1; return; }
     done
     again=$(cat "$1/cgroup.procs" 2>/dev/null) || break
-    if [ "$again" = "$pids" ]; then
-      [ "$unread" = 0 ] || [ "$other" != - ] || other='?'
-      return
-    fi
+    [ "$again" != "$pids" ] || { [ "$unread" = 0 ] || other='?'; return; }
   done
-  unread=1; [ "$other" != - ] || other='?'
+  unread=1; other='?'
 }
 ids=$(loginctl list-sessions --no-legend 2>/dev/null) || exit 1
 for id in $(printf '%s\n' "$ids" | awk '{print $1}'); do
@@ -226,9 +227,9 @@ for id in $(printf '%s\n' "$ids" | awk '{print $1}'); do
   uid=$(printf '%s\n' "$about" | sed -n 's/^User=//p')
   scope=/sys/fs/cgroup/user.slice/user-$uid.slice/session-$id.scope
   scan "$scope"
-  # What counts in a closing session counts at once. Without it the session is skipped on a positive
-  # reading alone: the scope was read in full, or a search that succeeded finds no such scope.
-  if [ "$state" = closing ] && [ "$claude" = 0 ] && { [ "$serve" = 0 ] || [ "$other" = - ]; }; then
+  # A closing session holding nothing that counts is skipped on a positive reading alone: the scope
+  # was read in full, or a search that succeeded finds no such scope.
+  if [ "$state" = closing ] && [ "$blocked" = 0 ]; then
     [ "$unread" = 1 ] || continue
     found=$(find "${scope%/*}" -mindepth 1 -maxdepth 1 -name "${scope##*/}" 2>/dev/null) && [ -z "$found" ] && continue
   fi
