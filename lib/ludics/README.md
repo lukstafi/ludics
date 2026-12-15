@@ -84,6 +84,7 @@ prreview/measurement.py    merge's MEASUREMENT INPUTS: an unconcluded measuremen
 prreview/drift.py          warn_base_drift (merge, watch), and read_base_drift's Drift for the merge build
 prreview/commentonly.py    whether a change is to comments only (the merge build's comments lines, #861)
 prreview/mergebuild.py     merge's build of the would-be merge commit (.github/ship-pr-merge-build, #611) and its plan (#1218)
+prreview/scratchspace.py   whether the merge build's scratch can be written, and what fills its volume or quota (#1751)
 prreview/mergedry.py       merge-build, that build alone as a dry run for two revisions (#751)
 prreview/buildhistory.py   what a repository's merge build has taken on this box, for an overrun's advice (#982)
 prreview/localreview.py    local-review, the local Codex review before a PR opens (#750)
@@ -776,6 +777,10 @@ prreview/mergebuild.py prreview/commentonly.py prreview/mergedry.py prreview/bui
     lib/ludics/tests/test_prreview_buildhistory.py
     lib/ludics/tests/test_prreview_commentonly.py
     lib/ludics/tests/test_prreview_watch.py
+
+prreview/scratchspace.py
+    lib/ludics/tests/test_prreview_mergebuild.py
+    lib/ludics/tests/test_prreview_scratchspace.py
 
 prreview/mergelease.py fleetworker/mergelease.py
     ship-pr/scripts/test-pr-review-merge.sh

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs the working tree's version of ONE suite against the base code: the negative control every
 # issue-wave brief asks for ("show the new fixtures FAIL on the base"). A detached worktree of
-# origin/main (or --base <ref>) is made under $TMPDIR, the current working tree's copy of
+# origin/main (or --base <ref>) is made (WHERE, below), the current working tree's copy of
 # <suite-path> -- that file, and only the files named with --also -- is copied over the base's,
 # and the suite runs from the base worktree, so everything else it reaches through its own
 # directory is the base's. The
@@ -19,6 +19,17 @@
 # `--bg` form, issue-wave/references/executions.md, *Which form a caller uses*).
 #
 # The base ref is used as it stands locally: fetch first if origin/main may be stale.
+#
+# WHERE (ludics#1751): the worktree and the run's other scratch go in a fresh directory under
+# RUN_AGAINST_BASE_DIR (made when absent), else ${XDG_STATE_HOME:-$HOME/.local/state}/run-against-base:
+# the home volume, never $TMPDIR, since a base tree with its build can be 25 GB and a fleet box's
+# /tmp is a tmpfs with a per-user quota that every other process of the user then fails on. The
+# suite's own TMPDIR is left as it is. That directory of its own is all a run ever removes. A KILLed
+# run cannot remove its own, and nothing sweeps a home volume, so each later run names, on stderr,
+# every one there whose helper is gone; a suite the KILL orphaned may still run in it, so checking
+# that, and removing it, is the reader's. A directory whose name, or physical path, contains a
+# newline is refused (125). BOUNDARY: the directory is the caller's own, and is resolved once as the
+# run starts; renaming, replacing or re-linking it while a run is going is not provided for.
 #
 # Usage: run-against-base.sh [options] <suite-path> [options] [suite args...]
 #        run-against-base.sh [options] --command [options] -- <program> [args...]
@@ -986,11 +997,32 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM HUP
 
-# The root is resolved first and the scratch directory made under it, so SCRATCH is physical
-# from its first assignment (a child of a physical path is physical) and no later line can
+# WHERE (header). The root is resolved first and the scratch directory made under it, so SCRATCH is
+# physical from its first assignment (a child of a physical path is physical) and no later line can
 # overwrite it with an empty value the cleanup would then not know to remove.
-TMP_ROOT=$(CDPATH= cd "${TMPDIR:-/tmp}" && pwd -P) || die "cannot resolve ${TMPDIR:-/tmp}"
-SCRATCH=$(mktemp -d "$TMP_ROOT/run-against-base.$$.XXXXXX") || die "mktemp failed"
+where=${RUN_AGAINST_BASE_DIR:-}
+if [ -z "$where" ]; then
+  state=${XDG_STATE_HOME:-${HOME:+$HOME/.local/state}}
+  [ -n "$state" ] || die "HOME and XDG_STATE_HOME are both unset: name a directory for the base tree in RUN_AGAINST_BASE_DIR"
+  where=$state/run-against-base
+fi
+case "$where" in *$'\n'*) die "$(printf '%q' "$where") contains a newline; name another directory in RUN_AGAINST_BASE_DIR" ;; esac
+mkdir -p -- "$where" || die "cannot make $(printf '%q' "$where") for the base tree; name another directory in RUN_AGAINST_BASE_DIR"
+# $PWD is read inside the substitution, which would strip a newline the path ends in.
+TMP_ROOT=$(CDPATH= cd -P -- "$where/" && [[ $PWD != *$'\n'* ]] && pwd -P) \
+  || die "cannot use $(printf '%q' "$where") for the base tree: it cannot be entered, or its physical path contains a newline; name another directory in RUN_AGAINST_BASE_DIR"
+# A live run's pid answers kill -0, so only a gone run's directory is named (a reused pid hides one).
+for left in "$TMP_ROOT"/run-against-base.*; do
+  left_pid=${left#"$TMP_ROOT"/run-against-base.}
+  left_pid=${left_pid%%.*}
+  case "$left_pid" in '' | *[!0-9]*) continue ;; esac
+  [ -d "$left" ] && [ -O "$left" ] && ! kill -0 "$left_pid" 2>/dev/null || continue
+  say "note: $(printf '%q' "$left") is left from a run that is gone (pid $left_pid); it may hold a whole build. Its suite may have outlived it: check that nothing runs there, then remove it by hand" >&2
+done
+SCRATCH=$(mktemp -d "$TMP_ROOT/run-against-base.$$.XXXXXX") \
+  || die "cannot make a directory under $(printf '%q' "$TMP_ROOT") for the base tree; name another in RUN_AGAINST_BASE_DIR"
+# Before git is run: under a umask of 0100 it would leave an unusable .git/worktrees in the checkout.
+[ -x "$SCRATCH" ] || die "cannot enter the directory just made under $(printf '%q' "$TMP_ROOT") (umask $(umask))"
 WT="$SCRATCH/base"
 
 # The mutant batch: one run of this helper per mutant, each with its own worktree and cleanup,
@@ -1119,8 +1151,8 @@ if [ -n "$MUTANTS_FILE" ]; then
   exit 0
 fi
 
-git -C "$TOP" worktree add --quiet --detach "$WT" "$sha" >/dev/null 2>&1 \
-  || die "git worktree add failed for $base ($sha)"
+wt_err=$(git -C "$TOP" worktree add --quiet --detach "$WT" "$sha" 2>&1 >/dev/null) \
+  || die "git worktree add failed for $base ($sha) in $(printf '%q' "$TMP_ROOT"): $wt_err"
 ADMIN=$(git -C "$WT" rev-parse --absolute-git-dir 2>/dev/null) || ADMIN=
 case "$ADMIN" in "$(git -C "$TOP" rev-parse --path-format=absolute --git-common-dir)"/worktrees/?*) ;; *) ADMIN= ;; esac
 # A sparse checkout is copied into the new worktree, and files outside its patterns would be

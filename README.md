@@ -419,9 +419,10 @@ shows only a case's first failing refusal; put one refusal per case (#1267).
 
 To show that new fixtures FAIL on the base code — the negative control every issue-wave brief
 asks for — run `scripts/run-against-base.sh <suite-path> [options] [suite args...]`. It makes a
-detached worktree of `origin/main` (or `--base <ref>`) under `$TMPDIR`, copies the working tree's
-version of that suite (and of any file named with `--also`) over the base's, runs it from the base
-worktree, and reports its exit status and
+detached worktree of `origin/main` (or `--base <ref>`) under `RUN_AGAINST_BASE_DIR` (default
+`~/.local/state/run-against-base`: a base tree with its build can fill a quota'd `/tmp`, #1751),
+copies the working tree's version of that suite (and of any file named with `--also`) over the
+base's, runs it from the base worktree, and reports its exit status and
 pass/fail line (its own refusals exit 125, never the suite's status); the worktree is removed and
 pruned on every exit path, INT and TERM included, and whatever the suite left running is stopped
 with it (its process group: TERM, then KILL after a grace). It is a suite run, so wrap it in

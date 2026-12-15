@@ -150,6 +150,16 @@ after any fetch. So the revision a build tested outlives it only in the output (
 command runs, one line names the merge commit and its two parents, the base's tip first and the
 gated head second, each in full 40 hex, beside the abbreviated build-start line.
 
+THE SCRATCH (#1751; prreview/scratchspace.py). It is made where Python's tempfile puts it: the
+first of $TMPDIR, /tmp and /var/tmp that takes a few bytes. Before anything is fetched, a few MiB
+are written there and removed, and a scratch that cannot be made or written refuses the merge, exit
+3. On a full quota or volume (EDQUOT, ENOSPC) the refusal names it and the largest directories and
+files this user has there, and so does one of this module's own later writes there that fails so: the
+first write reserves nothing. When a git step in the scratch fails (a repository made, the merge
+written, a checkout), git's message hides the errno, so the same write is tried again, and when it
+fails too, that step's message gains the same text. The boundary: space that runs out while the
+configured command runs is in the command's own output, and is not read here.
+
 THE SLOT WAIT (#1724). The slot's ``--wait``, how long the build waits for a free slot, is
 ``SLOT_WAIT`` (30 min) without ``--wait``, and under ``--wait`` what is left of its ceiling when the
 build starts, never less than ``SLOT_WAIT`` -- the same bound as THE WINDOW WAIT's, so a merge build
@@ -480,7 +490,7 @@ from typing import Literal, NoReturn, assert_never
 from uuid import uuid4
 
 from ludics import cli, fs, grammar, proc
-from ludics.prreview import buildhistory, commentonly
+from ludics.prreview import buildhistory, commentonly, scratchspace
 from ludics.prreview.branchtip import FULL_SHA
 from ludics.prreview.clock import Clock
 from ludics.prreview.core import GhFailed, GhOk, GhSession, GhUnanswered, fail, warn
@@ -1429,11 +1439,18 @@ def _build_in_scratch(
     scratch: str | None = None
     log_paths = previous_logs
     try:
-        with _INTERRUPTS.held():
-            scratch = os.path.realpath(tempfile.mkdtemp(prefix=f"pr-review-build.{proc.own_pid()}."))
-        _INTERRUPTS.check()
-        hooks = os.path.join(scratch, "no-hooks")
-        os.mkdir(hooks)
+        try:
+            with _INTERRUPTS.held():
+                scratch = os.path.realpath(tempfile.mkdtemp(prefix=f"pr-review-build.{proc.own_pid()}."))
+            _INTERRUPTS.check()
+            unwritable = scratchspace.probe(scratch)
+            if unwritable is not None:
+                raise unwritable
+            hooks = os.path.join(scratch, "no-hooks")
+            os.mkdir(hooks)
+        except OSError as exc:
+            _INTERRUPTS.check()
+            fail(3, f"{stop}: the merge build's scratch cannot be used: {_wrong(exc, scratch)}.")
         tree = os.path.join(scratch, "tree")
         quiet = ["-c", f"core.hooksPath={hooks}"]
         if pr:
@@ -1490,7 +1507,7 @@ def _build_in_scratch(
             fail(
                 3,
                 f"{stop}: {why}, and git could not compute the merge of {gated[:8]} into",
-                f"{base_ref} at {tip[:8]} ({_first_line(merged)}; `git merge-tree --write-tree` needs git >= 2.38).",
+                f"{base_ref} at {tip[:8]} ({_first_line(merged)}; `git merge-tree --write-tree` needs git >= 2.38).{_if_full(scratch)}",
             )
         if candidates is not None:
             # COMMENTS ONLY: read again before the checkout and the slot.
@@ -1587,6 +1604,22 @@ def _status_text(status: str) -> str:
         return ""
 
 
+def _wrong(exc: OSError, scratch: str | None) -> str:
+    """THE SCRATCH: this module's own write in it failed with ``exc`` (None: it was never made)."""
+    if scratch is not None:
+        return scratchspace.refusal(exc, os.path.dirname(scratch), scratch)
+    # No tempdir: tempfile found no directory it could write, and its error names those it tried.
+    at = tempfile.tempdir
+    return scratchspace.refusal(exc, os.path.realpath(at)) if at else exc.strerror or str(exc)
+
+
+def _if_full(scratch: str) -> str:
+    """THE SCRATCH, after a git step in it failed, which hides the errno: " " and what fills its
+    volume, or ""."""
+    exc = scratchspace.probe(scratch)
+    return " " + _wrong(exc, scratch) if exc is not None and scratchspace.is_full(exc) else ""
+
+
 def _new_repo(scratch: str, tree: str, objects: str) -> str:
     """The build's own repository at ``tree``: it borrows the clone's objects (alternates, read
     only) and has its own config, refs and index, so the clone's sparse-checkout, hooks and refs
@@ -1594,11 +1627,14 @@ def _new_repo(scratch: str, tree: str, objects: str) -> str:
     Returns what went wrong, or ""."""
     made = _git(["init", "--quiet", "--template=", tree], scratch)
     if made.rc != 0:
-        return _first_line(made)
+        return _first_line(made) + _if_full(scratch)
     info = os.path.join(tree, ".git", "objects", "info")
-    os.makedirs(info, exist_ok=True)
-    with open(os.path.join(info, "alternates"), "w", encoding="utf-8") as handle:
-        handle.write(objects + "\n")
+    try:
+        os.makedirs(info, exist_ok=True)
+        with open(os.path.join(info, "alternates"), "w", encoding="utf-8") as handle:
+            handle.write(objects + "\n")
+    except OSError as exc:
+        return _wrong(exc, scratch)
     return ""
 
 
@@ -1748,7 +1784,8 @@ def _commit_out(
     checkout: bool = True,
 ) -> tuple[str, str]:
     """A commit of the tree ``written`` with the merge's two parents (THE COMMAND'S CONTRACT),
-    checked out in full at ``tree`` for a build: ``(its sha, "")`` or ``("", what went wrong)``."""
+    checked out in full at ``tree``, a directory of the scratch, for a build: ``(its sha, "")`` or
+    ``("", what went wrong)``."""
     ident = dict(os.environ)
     for role in ("AUTHOR", "COMMITTER"):
         ident[f"GIT_{role}_NAME"] = "ship-pr merge build"
@@ -1756,12 +1793,12 @@ def _commit_out(
     commit = _git([*quiet, "commit-tree", written, "-p", tip, "-p", gated, "-m", message], tree, env=ident)
     sha = commit.stdout.strip()
     if commit.rc != 0 or not _SHA.fullmatch(sha):
-        return "", f"{what} could not be written ({_first_line(commit)})"
+        return "", f"{what} could not be written ({_first_line(commit)})" + _if_full(os.path.dirname(tree))
     if not checkout:
         return sha, ""
     out = _git([*quiet, "-c", "core.sparseCheckout=false", "checkout", "--quiet", "--detach", sha], tree)
     if out.rc != 0:
-        return "", f"{what} could not be checked out ({_first_line(out)})"
+        return "", f"{what} could not be checked out ({_first_line(out)})" + _if_full(os.path.dirname(tree))
     return sha, ""
 
 
@@ -2115,10 +2152,10 @@ def _plan_checkout(quiet: list[str], checkout: str, scratch: str, tree: str, obj
         with open(os.path.join(checkout, ".git", "objects", "info", "alternates"), "a", encoding="utf-8") as handle:
             handle.write(os.path.join(tree, ".git", "objects") + "\n")
     except OSError as exc:
-        return f"its checkout could not be made: {exc.strerror}"
+        return f"its checkout could not be made: {_wrong(exc, scratch)}"
     out = _git([*quiet, "-c", "core.sparseCheckout=false", "checkout", "--quiet", "--detach", merge_sha], checkout)
     if out.rc != 0:
-        return f"its checkout could not be made: {_first_line(out)}"
+        return f"its checkout could not be made: {_first_line(out)}" + _if_full(scratch)
     return ""
 
 
@@ -2423,7 +2460,7 @@ def _against_base(
         os.rename(tree, os.path.join(scratch, "merged"))
         err = _new_repo(scratch, tree, objects)
     except OSError as exc:
-        err = f"the merge's tree could not be moved aside ({exc.strerror})"
+        err = f"the merge's tree could not be moved aside ({_wrong(exc, scratch)})"
     sha = ""
     if not err:
         sha, err = _commit_out(
