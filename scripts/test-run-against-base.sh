@@ -11,7 +11,12 @@
 #   - --base <ref> picks another base, and a fixed one passes;
 #   - a refusal (unknown ref, a suite outside the checkout) exits 125, never the suite's status;
 #   - every exit path, TERM and INT during the run included, leaves no worktree registered, no
-#     scratch directory under $TMPDIR, the suite process gone, and the checkout's status as it was;
+#     scratch directory under RUN_AGAINST_BASE_DIR, the suite process gone, and the checkout's
+#     status as it was;
+#   - without RUN_AGAINST_BASE_DIR the tree is under the home volume's state directory
+#     (XDG_STATE_HOME, else HOME), never under $TMPDIR, and goes on exit and on TERM alike; a
+#     killed run's directory there is named and never removed, a live run's is not named; no
+#     directory to be had is 125 (#1751);
 #   - nothing the suite does holds the helper: a suite that ignores TERM is killed after the grace,
 #     an orphan that inherited its output is stopped with it, and a worktree it locked still goes;
 #     a left-behind child with a TERM cleanup of its own gets the whole grace to finish it;
@@ -294,7 +299,7 @@ worktrees_clean() {
 
 # run_rab ARGS...: the helper from inside the scratch checkout; sets $out and $rc.
 run_rab() {
-  out=$(cd "$R/scripts" && TMPDIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 "$RAB" "$@" 2>&1)
+  out=$(cd "$R/scripts" && RUN_AGAINST_BASE_DIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 "$RAB" "$@" 2>&1)
   rc=$?
 }
 
@@ -328,7 +333,7 @@ fi
 here=$(sed -n 's/^TOPLEVEL=\([^ ]*\) HERE=\(.*\)$/\2/p' <<<"$out")
 top=$(sed -n 's/^TOPLEVEL=\([^ ]*\) HERE=.*$/\1/p' <<<"$out")
 if [ -n "$here" ] && [ "$top/scripts" = "$here" ] && case "$here" in "$HTMP"/*) true ;; *) false ;; esac; then
-  ok "the base copy is a git checkout under \$TMPDIR, and the suite ran from it"
+  ok "the base copy is a git checkout under RUN_AGAINST_BASE_DIR, and the suite ran from it"
 else
   ko "want a git toplevel under $HTMP holding the suite; got TOPLEVEL=$top HERE=$here"
 fi
@@ -420,7 +425,7 @@ if [ "$rc" -eq 1 ] && grep -qF 'FAIL: add 2 3' <<<"$out" && grep -qF 'ARGS=[-- o
 else
   ko "shell suite verbatim --command: rc=$rc -- $out"
 fi
-out=$(cd "$R" && TMPDIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 "$RAB" scripts/test-toy.sh -- one 2>&1)
+out=$(cd "$R" && RUN_AGAINST_BASE_DIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 "$RAB" scripts/test-toy.sh -- one 2>&1)
 rc=$?
 if [ "$rc" -eq 125 ] \
   && grep -qF -- 'scripts/test-toy.sh one' <<<"$out" \
@@ -485,7 +490,7 @@ signal_case() {
   local sig=$1 want=$2 mode=${3:---slow} pidf="$TMP/suite.pid.$1${3-}${4-}" hpid spid i rc_s
   rm -f "$pidf"
   set -m
-  (cd "$R/scripts" && TMPDIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 exec "$RAB" test-toy.sh "$mode" "$pidf") >"$TMP/sig.$sig.out" 2>&1 &
+  (cd "$R/scripts" && RUN_AGAINST_BASE_DIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 exec "$RAB" test-toy.sh "$mode" "$pidf") >"$TMP/sig.$sig.out" 2>&1 &
   hpid=$!
   set +m
   for i in $(seq 1 300); do
@@ -535,6 +540,111 @@ signal_case INT 130
 signal_case TERM 143 --stubborn
 signal_case TERM 143 --stubborn twice
 
+# ---- where the tree goes without RUN_AGAINST_BASE_DIR (ludics#1751) ----------------------------
+# No case of this section sets it, and an empty one is an unset one. TMPDIR is a directory of the
+# section's own, so a tree made there is seen, and the suite's own TMPDIR is still it.
+WTMP="$TMP/where-tmp"
+WHOME="$TMP/where-home"
+mkdir -p "$WTMP" "$WHOME"
+cat >"$R/scripts/test-where.sh" <<'EOF'
+#!/usr/bin/env bash
+echo "AT=[$(cd "$(dirname "$0")" && pwd -P)] SUITE_TMPDIR=[$TMPDIR]"
+[ -z "${1:-}" ] || { echo $$ >"$1"; sleep 60; }
+echo "1 passed, 0 failed"
+EOF
+chmod +x "$R/scripts/test-where.sh"
+# where_run [VAR=VALUE]... -- ARGS...: the helper with that environment; sets $out, $rc and $at.
+where_run() {
+  local envs=()
+  while [ "$1" != -- ]; do envs+=("$1"); shift; done
+  shift
+  out=$(cd "$R/scripts" && env -u RUN_AGAINST_BASE_DIR -u XDG_STATE_HOME TMPDIR="$WTMP" HOME="$WHOME" \
+    GIT_CONFIG_GLOBAL=/dev/null ${envs[@]+"${envs[@]}"} "$RAB" "$@" 2>&1)
+  rc=$?
+  at=$(sed -n 's/^AT=\[\([^]]*\)\].*/\1/p' <<<"$out")
+}
+# where_gone LABEL ROOT: nothing of the run is left under ROOT or TMPDIR, or registered.
+where_gone() {
+  local left
+  left=$(ls -A "$2" "$WTMP" 2>&1 | grep run-against-base\\.)
+  if [ -d "$2" ] && [ -z "$left" ] && [ "$(git -C "$R" worktree list --porcelain | grep -c '^worktree ')" -eq 1 ]; then
+    ok "$1: the tree is gone from there, its registration too"
+  else
+    ko "$1: left [$left] -- $(git -C "$R" worktree list)"
+  fi
+}
+HROOT="$WHOME/.local/state/run-against-base"
+where_run RUN_AGAINST_BASE_DIR= -- test-where.sh
+if [ "$rc" -eq 0 ] && case "$at" in "$HROOT"/run-against-base.*/base/scripts) true ;; *) false ;; esac \
+  && grep -qF "SUITE_TMPDIR=[$WTMP]" <<<"$out"; then
+  ok "the default: the tree is under HOME's state directory, and the suite keeps its TMPDIR"
+else
+  ko "default root: rc=$rc at [$at], want it under $HROOT -- $out"
+fi
+where_gone "the default" "$HROOT"
+where_run XDG_STATE_HOME="$TMP/where-xdg" -- test-where.sh
+if [ "$rc" -eq 0 ] && case "$at" in "$TMP/where-xdg"/run-against-base/run-against-base.*) true ;; *) false ;; esac; then
+  ok "XDG_STATE_HOME is the state directory when it is set"
+else
+  ko "XDG_STATE_HOME: rc=$rc at [$at] -- $out"
+fi
+where_run RUN_AGAINST_BASE_DIR="$TMP/where dir/new" -- test-where.sh
+if [ "$rc" -eq 0 ] && case "$at" in "$TMP/where dir/new"/run-against-base.*) true ;; *) false ;; esac; then
+  ok "RUN_AGAINST_BASE_DIR wins, and is made when absent"
+else
+  ko "RUN_AGAINST_BASE_DIR: rc=$rc at [$at] -- $out"
+fi
+# TERM mid-run, in the default place.
+rm -f "$TMP/where.pid"
+set -m
+(cd "$R/scripts" && exec env -u RUN_AGAINST_BASE_DIR -u XDG_STATE_HOME TMPDIR="$WTMP" HOME="$WHOME" \
+  RUN_AGAINST_BASE_GRACE=1 "$RAB" test-where.sh "$TMP/where.pid") >"$TMP/where.out" 2>&1 &
+wpid=$!
+set +m
+for i in $(seq 1 300); do [ -s "$TMP/where.pid" ] && break; sleep 0.1; done
+during=$(ls -A "$HROOT" 2>&1)
+kill -TERM "$wpid" 2>/dev/null
+for i in $(seq 1 450); do
+  case $(ps -o stat= -p "$wpid" 2>/dev/null) in '' | Z*) break ;; esac
+  sleep 0.1
+done
+kill -KILL "$wpid" 2>/dev/null
+wait "$wpid"
+wrc=$?
+if [ "$wrc" -eq 143 ] && case "$during" in run-against-base.*) true ;; *) false ;; esac; then
+  ok "the default, TERM mid-run: the tree was there, and the helper exits 143"
+else
+  ko "default, TERM: rc=$wrc, during the run [$during] -- $(cat "$TMP/where.out")"
+fi
+where_gone "the default, TERM mid-run" "$HROOT"
+# A gone run's directory is named and kept; this live shell's is not named.
+sh -c 'exit 0' &
+gone_pid=$!
+wait "$gone_pid"
+mkdir "$HROOT/run-against-base.$gone_pid.AAAAAA" "$HROOT/run-against-base.$$.BBBBBB" "$HROOT/run-against-base.notes"
+where_run -- test-where.sh
+if [ "$rc" -eq 0 ] && [ "$(grep -c 'is left from a run that is gone' <<<"$out")" -eq 1 ] \
+  && grep -qF "run-against-base.$gone_pid.AAAAAA is left from a run that is gone (pid $gone_pid)" <<<"$out" \
+  && [ -d "$HROOT/run-against-base.$gone_pid.AAAAAA" ] && [ -d "$HROOT/run-against-base.$$.BBBBBB" ]; then
+  ok "a killed run's directory is named and kept; a live run's, and a name with no pid, are not named"
+else
+  ko "leftovers: rc=$rc, there now [$(ls -A "$HROOT")] -- $out"
+fi
+where_run HOME= -- test-where.sh
+if [ "$rc" -eq 125 ] && grep -qF 'RUN_AGAINST_BASE_DIR' <<<"$out"; then
+  ok "no HOME and no XDG_STATE_HOME is refused, naming the variable"
+else
+  ko "no home: rc=$rc -- $out"
+fi
+: >"$TMP/where-file"
+where_run RUN_AGAINST_BASE_DIR="$TMP/where-file/x" -- test-where.sh
+if [ "$rc" -eq 125 ] && grep -qF "cannot make $TMP/where-file/x" <<<"$out"; then
+  ok "a directory that cannot be made is refused, not replaced by another"
+else
+  ko "unmakeable root: rc=$rc -- $out"
+fi
+rm -f "$R/scripts/test-where.sh"
+
 # ---- what the suite leaves behind is not the helper's to wait on ------------------------------
 # An orphan that inherited the suite's stdout holds the output pipe open after the suite exits;
 # the helper must still report and clean up promptly, and the orphan must not outlive it.
@@ -559,7 +669,7 @@ worktrees_clean "after an orphaned child"
 # A background child with a TERM cleanup of its own gets the grace, not a fixed moment: the group
 # is what is waited for, not the leader that has already exited.
 rm -f "$TMP/graceful.done" "$TMP/graceful.done.ready"
-out=$(cd "$R/scripts" && TMPDIR="$HTMP" RUN_AGAINST_BASE_GRACE=4 "$RAB" test-toy.sh --graceful "$TMP/graceful.done" 2>&1)
+out=$(cd "$R/scripts" && RUN_AGAINST_BASE_DIR="$HTMP" RUN_AGAINST_BASE_GRACE=4 "$RAB" test-toy.sh --graceful "$TMP/graceful.done" 2>&1)
 rc=$?
 if [ "$rc" -eq 1 ] && [ -s "$TMP/graceful.done" ]; then
   ok "a left-behind child's TERM cleanup completes within the grace"
@@ -611,7 +721,7 @@ else
 fi
 # A caller exporting git's repository-local variables (as a git hook does): the suite's git must
 # still see the base worktree, not the caller's checkout.
-out=$(cd "$R/scripts" && GIT_DIR="$R/.git" GIT_WORK_TREE="$R" TMPDIR="$HTMP" "$RAB" test-toy.sh 2>&1)
+out=$(cd "$R/scripts" && GIT_DIR="$R/.git" GIT_WORK_TREE="$R" RUN_AGAINST_BASE_DIR="$HTMP" "$RAB" test-toy.sh 2>&1)
 rc=$?
 top=$(sed -n 's/^TOPLEVEL=\([^ ]*\) HERE=.*$/\1/p' <<<"$out")
 if [ "$rc" -eq 1 ] && case "$top" in "$HTMP"/*) true ;; *) false ;; esac; then
@@ -625,7 +735,7 @@ g -C "$R" add scripts/test-new.sh
 cp "$R/.git/index" "$TMP/alt-index"
 before=$(cksum <"$TMP/alt-index")
 g -C "$R" reset -q scripts/test-new.sh
-out=$(cd "$R/scripts" && GIT_INDEX_FILE="$TMP/alt-index" TMPDIR="$HTMP" "$RAB" test-toy.sh 2>&1)
+out=$(cd "$R/scripts" && GIT_INDEX_FILE="$TMP/alt-index" RUN_AGAINST_BASE_DIR="$HTMP" "$RAB" test-toy.sh 2>&1)
 rc=$?
 if [ "$rc" -eq 1 ] && [ "$(cksum <"$TMP/alt-index")" = "$before" ]; then
   ok "an exported GIT_INDEX_FILE is left as it was"
@@ -764,7 +874,7 @@ worktrees_clean "after path-shape cases"
 # A capture that never ends is the helper's 125, and the refusal names what holds it (#479): here
 # a process the suite moved to a session of its own, which the group stop cannot reach.
 rm -f "$TMP/escape.pid"
-out=$(cd "$R/scripts" && TMPDIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 RUN_AGAINST_BASE_TEE_DRAIN=2 "$RAB" test-escape.sh "$TMP/escape.pid" 2>&1)
+out=$(cd "$R/scripts" && RUN_AGAINST_BASE_DIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 RUN_AGAINST_BASE_TEE_DRAIN=2 "$RAB" test-escape.sh "$TMP/escape.pid" 2>&1)
 rc=$?
 epid=$(cat "$TMP/escape.pid" 2>/dev/null)
 if command -v lsof >/dev/null 2>&1 || command -v fuser >/dev/null 2>&1; then
@@ -797,7 +907,7 @@ mkdir -p "$TMP/lost-eof-bin"
 chmod +x "$TMP/lost-eof-bin/tee"
 rm -f "$TMP/lost-eof.log"
 SECONDS=0
-out=$(cd "$R/scripts" && PATH="$TMP/lost-eof-bin:$PATH" TMPDIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 RUN_AGAINST_BASE_TEE_DRAIN=10 "$RAB" test-link.sh 2>&1)
+out=$(cd "$R/scripts" && PATH="$TMP/lost-eof-bin:$PATH" RUN_AGAINST_BASE_DIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 RUN_AGAINST_BASE_TEE_DRAIN=10 "$RAB" test-link.sh 2>&1)
 rc=$?
 took=$SECONDS
 if [ "$rc" -eq 0 ] && [ "$(cat "$TMP/lost-eof.log" 2>/dev/null)" = waiting ] && [ "$took" -lt 10 ] \
@@ -810,7 +920,7 @@ worktrees_clean "after a lost EOF"
 # ...and a batch's: its own capture and its mutant run's, one wait each.
 printf '%s\n' 'lib.sh s/$/ # mutated/' >"$TMP/lost-eof.mutants"
 rm -f "$TMP/lost-eof.log"
-out=$(cd "$R/scripts" && PATH="$TMP/lost-eof-bin:$PATH" TMPDIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 RUN_AGAINST_BASE_TEE_DRAIN=10 "$RAB" test-toy.sh --mutants "$TMP/lost-eof.mutants" 2>&1)
+out=$(cd "$R/scripts" && PATH="$TMP/lost-eof-bin:$PATH" RUN_AGAINST_BASE_DIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 RUN_AGAINST_BASE_TEE_DRAIN=10 "$RAB" test-toy.sh --mutants "$TMP/lost-eof.mutants" 2>&1)
 rc=$?
 if [ "$rc" -eq 1 ] && [ "$(grep -c '^waiting$' "$TMP/lost-eof.log" 2>/dev/null)" -eq 2 ] \
   && grep -qxF 'run-against-base: batch: 0 killed, 1 survived, 0 refused, of 1; survived: [1]' <<<"$out" \
@@ -820,7 +930,7 @@ else
   ko "lost EOF in a batch: rc=$rc, waits [$(cat "$TMP/lost-eof.log" 2>/dev/null)] -- $out"
 fi
 worktrees_clean "after a lost EOF in a batch"
-out=$(cd "$R/scripts" && TMPDIR="$HTMP" RUN_AGAINST_BASE_TEE_DRAIN=x "$RAB" test-toy.sh 2>&1)
+out=$(cd "$R/scripts" && RUN_AGAINST_BASE_DIR="$HTMP" RUN_AGAINST_BASE_TEE_DRAIN=x "$RAB" test-toy.sh 2>&1)
 rc=$?
 if [ "$rc" -eq 125 ] && grep -qF 'RUN_AGAINST_BASE_TEE_DRAIN must be whole seconds' <<<"$out"; then
   ok "a malformed drain is refused up front"
@@ -829,19 +939,19 @@ else
 fi
 
 # The grace is validated before anything is allocated; a suite's own 125 is not the helper's.
-out=$(cd "$R/scripts" && TMPDIR="$HTMP" RUN_AGAINST_BASE_GRACE=0.5 "$RAB" test-toy.sh 2>&1)
+out=$(cd "$R/scripts" && RUN_AGAINST_BASE_DIR="$HTMP" RUN_AGAINST_BASE_GRACE=0.5 "$RAB" test-toy.sh 2>&1)
 rc=$?
 if [ "$rc" -eq 125 ] && grep -qF 'must be whole seconds' <<<"$out"; then
   ok "a fractional grace is refused up front"
 else
   ko "grace 0.5: rc=$rc -- $out"
 fi
-out=$(cd "$R/scripts" && TMPDIR="$HTMP" RUN_AGAINST_BASE_GRACE=09 "$RAB" test-toy.sh 2>&1)
+out=$(cd "$R/scripts" && RUN_AGAINST_BASE_DIR="$HTMP" RUN_AGAINST_BASE_GRACE=09 "$RAB" test-toy.sh 2>&1)
 rc=$?
 if [ "$rc" -eq 1 ]; then ok "a zero-padded grace (09) is read as decimal"; else ko "grace 09: rc=$rc -- $out"; fi
 # The suite's grace is not tee's: with it at 0, a tee that has not yet seen EOF the instant the
 # suite exits is still draining, not a failed capture (a macOS CI runner once took over a second).
-out=$(cd "$R/scripts" && TMPDIR="$HTMP" RUN_AGAINST_BASE_GRACE=0 "$RAB" test-toy.sh 2>&1)
+out=$(cd "$R/scripts" && RUN_AGAINST_BASE_DIR="$HTMP" RUN_AGAINST_BASE_GRACE=0 "$RAB" test-toy.sh 2>&1)
 rc=$?
 if [ "$rc" -eq 1 ] && grep -qF 'exit 1 on origin/main: 1 passed, 1 failed' <<<"$out"; then
   ok "a zero grace still reads the suite's output and status"
@@ -875,7 +985,7 @@ g -C "$SP" add -A
 g -C "$SP" commit -qm base
 g -C "$SP" sparse-checkout set a >/dev/null 2>&1
 printf '# edited\n' >>"$SP/a/test-sp.sh"
-out=$(cd "$SP/a" && TMPDIR="$HTMP" "$RAB" test-sp.sh --base HEAD 2>&1)
+out=$(cd "$SP/a" && RUN_AGAINST_BASE_DIR="$HTMP" "$RAB" test-sp.sh --base HEAD 2>&1)
 rc=$?
 if [ "$rc" -eq 0 ] && [ ! -e "$SP/b/data" ]; then
   ok "a sparse source: the base worktree is complete, the source stays sparse"
@@ -1034,7 +1144,7 @@ fi
 # throwaway worktree, which goes with the run.
 rm -f "$TMP/mut.pid"
 set -m
-(cd "$R/scripts" && TMPDIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 exec "$RAB" test-toy.sh --mutate lib.sh 's/+/-/' --slow "$TMP/mut.pid") >"$TMP/mut.out" 2>&1 &
+(cd "$R/scripts" && RUN_AGAINST_BASE_DIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 exec "$RAB" test-toy.sh --mutate lib.sh 's/+/-/' --slow "$TMP/mut.pid") >"$TMP/mut.out" 2>&1 &
 mpid=$!
 set +m
 for i in $(seq 1 300); do [ -s "$TMP/mut.pid" ] && break; sleep 0.1; done
@@ -1056,7 +1166,7 @@ timeout_case() {
   shift 2
   rm -f "$pidf"
   SECONDS=0
-  out=$(cd "$R/scripts" && env TMPDIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 "$@" "$RAB" test-toy.sh $TIMEOUT_ARGS "$mode" "$pidf" 2>&1)
+  out=$(cd "$R/scripts" && env RUN_AGAINST_BASE_DIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 "$@" "$RAB" test-toy.sh $TIMEOUT_ARGS "$mode" "$pidf" 2>&1)
   rc=$?
   took=$SECONDS
   spid=$(cat "$pidf" 2>/dev/null)
@@ -1194,7 +1304,7 @@ chmod +x "$TMP/interp-bin/rab-hanging-python"
 PY_EXTRA=
 # run_py ARGS...: the helper from the root of the Python scratch checkout, PYTHONPATH unset.
 run_py() {
-  out=$(cd "$P" && env -u PYTHONPATH ${PY_EXTRA:+"$PY_EXTRA"} TMPDIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 "$RAB" "$@" 2>&1)
+  out=$(cd "$P" && env -u PYTHONPATH ${PY_EXTRA:+"$PY_EXTRA"} RUN_AGAINST_BASE_DIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 "$RAB" "$@" 2>&1)
   rc=$?
 }
 py_clean() {
@@ -1447,7 +1557,7 @@ else
   ko "outside lib/ *.py -- --base: rc=$rc -- $out"
 fi
 q_py=$(printf '%q' "$P/scripts/py")
-out=$(cd "$P/lib" && env -u PYTHONPATH TMPDIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 "$RAB" toy/tests/test_calc.py -- --base fixed 2>&1)
+out=$(cd "$P/lib" && env -u PYTHONPATH RUN_AGAINST_BASE_DIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 "$RAB" toy/tests/test_calc.py -- --base fixed 2>&1)
 rc=$?
 if [ "$rc" -eq 125 ] \
   && grep -qF -- "--command --also toy/tests/test_calc.py -- $q_py -m unittest toy.tests.test_calc --base fixed" <<<"$out"; then
@@ -1554,7 +1664,7 @@ if [ "$rc" -eq 1 ] && grep -qF 'FAIL: add 2 3' <<<"$out" && grep -qF 'ARGS=[one]
 else
   ko "--command env /bin/bash control: rc=$rc -- $out"
 fi
-out=$(cd "$R/scripts" && env PATH="/bin:$PATH" TMPDIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 "$RAB" --command --also test-toy.sh -- bash scripts/test-toy.sh one 2>&1)
+out=$(cd "$R/scripts" && env PATH="/bin:$PATH" RUN_AGAINST_BASE_DIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 "$RAB" --command --also test-toy.sh -- bash scripts/test-toy.sh one 2>&1)
 rc=$?
 if [ "$rc" -eq 1 ] && grep -qF 'FAIL: add 2 3' <<<"$out" && grep -qF 'ARGS=[one]' <<<"$out"; then
   ok "...and \`env PATH=/bin:\"\$PATH\" ... -- bash ...\` selects /bin/bash under the PATH rule"
@@ -1686,7 +1796,7 @@ rm -rf "${TMP:?}/outdir/deep"
 # A script found on PATH whose env interpreter is missing never runs: 125, not env's 127.
 printf '#!/usr/bin/env run-against-base-no-such-interpreter\nexit 0\n' >"$TMP/interp-bin/rab-envmiss-cmd"
 chmod +x "$TMP/interp-bin/rab-envmiss-cmd"
-out=$(cd "$R/scripts" && PATH="$TMP/interp-bin:$PATH" TMPDIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 "$RAB" --command -- rab-envmiss-cmd 2>&1)
+out=$(cd "$R/scripts" && PATH="$TMP/interp-bin:$PATH" RUN_AGAINST_BASE_DIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 "$RAB" --command -- rab-envmiss-cmd 2>&1)
 rc=$?
 if [ "$rc" -eq 125 ] && grep -qF 'rab-envmiss-cmd needs run-against-base-no-such-interpreter' <<<"$out"; then
   ok "--command refuses a PATH script whose env interpreter is missing with 125"
@@ -1697,14 +1807,14 @@ fi
 # caller's directory and not from the run tree's root: 125, suite or command alike.
 printf '#!/usr/bin/env rab-private-interp\necho "1 passed, 0 failed"\n' >"$R/scripts/test-envPATHrel.sh"
 chmod +x "$R/scripts/test-envPATHrel.sh"
-out=$(cd "$R/scripts" && PATH="../../interp-bin:$PATH" TMPDIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 "$RAB" test-envPATHrel.sh 2>&1)
+out=$(cd "$R/scripts" && PATH="../../interp-bin:$PATH" RUN_AGAINST_BASE_DIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 "$RAB" test-envPATHrel.sh 2>&1)
 rc=$?
 if [ "$rc" -eq 125 ] && grep -qF 'found only as the relative ../../interp-bin/rab-private-interp' <<<"$out"; then
   ok "a suite whose env interpreter is found only through a relative PATH entry is refused with 125"
 else
   ko "relative PATH entry, suite: rc=$rc -- $out"
 fi
-out=$(cd "$R/scripts" && PATH="../../interp-bin:$PATH" TMPDIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 "$RAB" --command --also test-envPATHrel.sh -- ./test-envPATHrel.sh 2>&1)
+out=$(cd "$R/scripts" && PATH="../../interp-bin:$PATH" RUN_AGAINST_BASE_DIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 "$RAB" --command --also test-envPATHrel.sh -- ./test-envPATHrel.sh 2>&1)
 rc=$?
 if [ "$rc" -eq 125 ] && grep -qF 'found only as the relative' <<<"$out"; then
   ok "--command refuses a program whose env interpreter is found only through a relative PATH entry with 125"
@@ -1713,7 +1823,7 @@ else
 fi
 rm -f "$R/scripts/test-envPATHrel.sh"
 # ...and one found through a relative PATH entry, which names something else from the run tree.
-out=$(cd "$R/scripts" && PATH="../../interp-bin:$PATH" TMPDIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 "$RAB" --command -- rab-envmiss-cmd 2>&1)
+out=$(cd "$R/scripts" && PATH="../../interp-bin:$PATH" RUN_AGAINST_BASE_DIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 "$RAB" --command -- rab-envmiss-cmd 2>&1)
 rc=$?
 if [ "$rc" -eq 125 ] && grep -qF 'is found through a relative PATH entry' <<<"$out"; then
   ok "--command refuses a program found through a relative PATH entry with 125"
@@ -1724,9 +1834,9 @@ fi
 # through a symlink on PATH that leads there.
 mkdir -p "$TMP/link-bin"
 ln -sf "$R/scripts/test-toy.sh" "$TMP/link-bin/rab-linked-toy"
-out=$(cd "$R/scripts" && PATH="$R/scripts:$PATH" TMPDIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 "$RAB" --command -- test-toy.sh 2>&1)
+out=$(cd "$R/scripts" && PATH="$R/scripts:$PATH" RUN_AGAINST_BASE_DIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 "$RAB" --command -- test-toy.sh 2>&1)
 rc=$?
-out2=$(cd "$R/scripts" && PATH="$TMP/link-bin:$PATH" TMPDIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 "$RAB" --command -- rab-linked-toy 2>&1)
+out2=$(cd "$R/scripts" && PATH="$TMP/link-bin:$PATH" RUN_AGAINST_BASE_DIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 "$RAB" --command -- rab-linked-toy 2>&1)
 rc2=$?
 if [ "$rc" -eq 125 ] && grep -qF 'is found on PATH inside this checkout' <<<"$out" \
   && [ "$rc2" -eq 125 ] && grep -qF 'is found on PATH inside this checkout' <<<"$out2" \
@@ -1740,7 +1850,7 @@ fi
 mkdir -p "$TMP/builtin-bin"
 printf '#!/usr/bin/env run-against-base-no-such-interpreter\nexit 0\n' >"$TMP/builtin-bin/test"
 chmod +x "$TMP/builtin-bin/test"
-out=$(cd "$R/scripts" && PATH="$TMP/builtin-bin:$PATH" TMPDIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 "$RAB" --command -- test 2>&1)
+out=$(cd "$R/scripts" && PATH="$TMP/builtin-bin:$PATH" RUN_AGAINST_BASE_DIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 "$RAB" --command -- test 2>&1)
 rc=$?
 if [ "$rc" -eq 125 ] && grep -qF 'test needs run-against-base-no-such-interpreter' <<<"$out"; then
   ok "--command checks the PATH file a builtin-named program runs as, and refuses its missing interpreter with 125"
@@ -1750,7 +1860,7 @@ fi
 # ...and an env interpreter that names only a builtin is no program to env: 125, not env's 127.
 printf '#!/usr/bin/env source\nexit 0\n' >"$TMP/builtin-bin/rab-source-cmd"
 chmod +x "$TMP/builtin-bin/rab-source-cmd"
-out=$(cd "$R/scripts" && PATH="$TMP/builtin-bin:$PATH" TMPDIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 "$RAB" --command -- rab-source-cmd 2>&1)
+out=$(cd "$R/scripts" && PATH="$TMP/builtin-bin:$PATH" RUN_AGAINST_BASE_DIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 "$RAB" --command -- rab-source-cmd 2>&1)
 rc=$?
 if [ "$rc" -eq 125 ] && grep -qF 'rab-source-cmd needs source, which is not on PATH here' <<<"$out"; then
   ok "--command refuses a script whose env interpreter is only a builtin's name with 125"
@@ -1760,7 +1870,7 @@ fi
 # A program whose name starts with a dash is the program, never an option of the exec.
 printf '#!/bin/sh\necho "DASH RAN $*"\n' >"$TMP/interp-bin/-rab-dash"
 chmod +x "$TMP/interp-bin/-rab-dash"
-out=$(cd "$R/scripts" && PATH="$TMP/interp-bin:$PATH" TMPDIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 "$RAB" --command -- -rab-dash one 2>&1)
+out=$(cd "$R/scripts" && PATH="$TMP/interp-bin:$PATH" RUN_AGAINST_BASE_DIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 "$RAB" --command -- -rab-dash one 2>&1)
 rc=$?
 if [ "$rc" -eq 0 ] && grep -qxF 'DASH RAN one' <<<"$out"; then
   ok "--command runs a program named with a leading dash as the program"
@@ -1797,7 +1907,7 @@ if [ "$rc" -eq 1 ] && grep -qxF 'run-against-base: exit 1 on origin/main: verdic
 else
   ko "--tally: rc=$rc -- $out"
 fi
-out=$(cd "$R/scripts" && TMPDIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 RUN_AGAINST_BASE_TALLY='^ARGS=' "$RAB" test-toy.sh x 2>&1)
+out=$(cd "$R/scripts" && RUN_AGAINST_BASE_DIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 RUN_AGAINST_BASE_TALLY='^ARGS=' "$RAB" test-toy.sh x 2>&1)
 rc=$?
 if [ "$rc" -eq 1 ] && grep -qxF 'run-against-base: exit 1 on origin/main: ARGS=[x]' <<<"$out"; then
   ok "...RUN_AGAINST_BASE_TALLY does the same, in the suite form too"
@@ -1897,7 +2007,7 @@ fi
 cp -p "$RAB" "$TMP/rab-driver.sh"
 printf '%s\n' 'lib.sh s/$/ # first/' 'lib.sh s/$/ # second/' >"$BM"
 # shellcheck disable=SC2016 # expanded by the inner sh
-out=$(cd "$R/scripts" && TMPDIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 "$TMP/rab-driver.sh" --command --mutants "$BM" -- \
+out=$(cd "$R/scripts" && RUN_AGAINST_BASE_DIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 "$TMP/rab-driver.sh" --command --mutants "$BM" -- \
   sh -c 'grep -q first scripts/lib.sh && perl -0pi -e "s/\n/\nexit 99\n/" "$1"; exit 0' sh "$TMP/rab-driver.sh" 2>&1)
 rc=$?
 if [ "$rc" -eq 1 ] && grep -qxF 'run-against-base: batch: [2] scripts/lib.sh: s/$/ # second/: SURVIVED, exit 0' <<<"$out" \
@@ -1967,7 +2077,7 @@ printf '%s\n' 'lib.sh s/$/ # mutated/' 'lib.sh s/+/-/' >"$BM"
 for bsig in TERM INT; do
   rm -f "$TMP/bm.pid"
   set -m
-  (cd "$R/scripts" && TMPDIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 exec "$RAB" test-toy.sh --mutants "$BM" --slow "$TMP/bm.pid") >"$TMP/bm.out" 2>&1 &
+  (cd "$R/scripts" && RUN_AGAINST_BASE_DIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 exec "$RAB" test-toy.sh --mutants "$BM" --slow "$TMP/bm.pid") >"$TMP/bm.out" 2>&1 &
   bpid=$!
   set +m
   for i in $(seq 1 300); do [ -s "$TMP/bm.pid" ] && break; sleep 0.1; done
@@ -2107,7 +2217,7 @@ v_before=$(v_state)
 run_v() { # DIR ARGS...: the helper from DIR under the revert checkout
   local d=$1
   shift
-  out=$(cd "$V/$d" && TMPDIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 "$RAB" "$@" 2>&1)
+  out=$(cd "$V/$d" && RUN_AGAINST_BASE_DIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 "$RAB" "$@" 2>&1)
   rc=$?
 }
 v_clean() {
@@ -2224,7 +2334,7 @@ g -C "$Wr" add -A
 g -C "$Wr" commit -qm base
 g -C "$Wr" branch base
 run_w() {
-  out=$(cd "$Wr" && TMPDIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 "$RAB" "$@" 2>&1)
+  out=$(cd "$Wr" && RUN_AGAINST_BASE_DIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 "$RAB" "$@" 2>&1)
   rc=$?
 }
 printf '%s\n' '# a new case' >>"$Wr/scripts/test-w.sh"

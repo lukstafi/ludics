@@ -11,6 +11,7 @@ regression would bend first.
 from collections import Counter
 import concurrent.futures
 import contextlib
+import errno
 import fcntl
 import io
 import json
@@ -30,7 +31,7 @@ from unittest import mock
 # Run by path, the module still clears the caller's GIT_* through the package first (#1437).
 import ludics.tests  # pyright: ignore[reportUnusedImport]
 from ludics import cli, grammar, proc
-from ludics.prreview import buildhistory, drift, mergebuild
+from ludics.prreview import buildhistory, drift, mergebuild, scratchspace
 from ludics.prreview.core import Json
 from ludics.fleetworker.config import SHORT_BOUND
 from ludics.prreview.mergebuild import AboveGrammar, BuildConfig, build_inputs, build_reason, parse_config
@@ -1314,6 +1315,73 @@ class Build(Repo):
                     time.sleep(0.05)
                 self.assertTrue(gone, "the setup's git call was stopped with the merge")
                 self.assertEqual(os.listdir(tmp), [], "the scratch was removed")
+
+
+class Scratch(Repo):
+    """THE SCRATCH (#1751): a scratch on a full quota or volume refuses the merge, naming it and what
+    fills it. The full volume is stood in for by the error its write raises."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.temp = os.path.join(self.dir, "temp")
+        os.makedirs(os.path.join(self.temp, "run-against-base.1.X"))
+        with open(os.path.join(self.temp, "run-against-base.1.X", "big"), "wb") as f:
+            f.write(os.urandom(256 * 1024))
+            f.flush()
+            os.fsync(f.fileno())
+        patcher = mock.patch.object(tempfile, "tempdir", self.temp)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def assert_names_it(self, rc: int, out: str, code: str) -> None:
+        self.assertEqual(rc, 3, out)
+        self.assertIn("NOT merging owner/repo#7", out)
+        self.assertIn(f"{self.temp} is full ({code}: ", out)
+        self.assertRegex(out, r"largest directories and files there: \d+ KiB \S*/temp/run-against-base\.1\.X\.")
+        self.assertNotIn("command started", out)
+        self.assertEqual(os.listdir(self.temp), ["run-against-base.1.X"], "only the build's own scratch is removed")
+
+    def test_a_scratch_that_cannot_be_written_is_refused_before_the_fetch(self) -> None:
+        head, _ = self.sides("keep", "seam() { :; }")
+        for number, code in ((errno.EDQUOT, "EDQUOT"), (errno.ENOSPC, "ENOSPC")):
+            with self.subTest(code=code), \
+                    mock.patch.object(scratchspace, "probe", return_value=OSError(number, os.strerror(number))), \
+                    mock.patch.object(mergebuild, "_fetch_gated", side_effect=AssertionError("fetched")):
+                rc, out = self.build(head)
+                self.assert_names_it(rc, out, code)
+
+    def test_a_scratch_that_cannot_be_made_is_refused(self) -> None:
+        head, _ = self.sides("keep", "seam() { :; }")
+        with mock.patch.object(tempfile, "mkdtemp", side_effect=OSError(errno.EDQUOT, os.strerror(errno.EDQUOT))):
+            rc, out = self.build(head)
+        self.assert_names_it(rc, out, "EDQUOT")
+
+    def test_a_checkout_that_fails_on_a_full_quota_names_it(self) -> None:
+        # The first write fits and the checkout's do not, the 2026-12-10 shape: git says only
+        # "unable to write file". Both errors are stood in for here.
+        head, _ = self.sides("keep", "seam() { :; }")
+        real = mergebuild._git  # pyright: ignore[reportPrivateUsage]
+
+        def failing(args: list[str], cwd: str, **kwargs: object) -> proc.Completed:
+            if "checkout" in args:
+                return proc.Completed(128, "", "error: unable to write file CHANGES.md\n")
+            return real(args, cwd, **kwargs)  # pyright: ignore[reportArgumentType]
+
+        probes = iter([None, OSError(errno.EDQUOT, os.strerror(errno.EDQUOT))])
+
+        def second(_scratch: str) -> OSError | None:
+            return next(probes)
+
+        with mock.patch.object(mergebuild, "_git", failing):
+            with self.subTest(second="full"), mock.patch.object(scratchspace, "probe", second):
+                rc, out = self.build(head)
+                self.assertIn("could not be checked out (error: unable to write file CHANGES.md) ", out)
+                self.assert_names_it(rc, out, "EDQUOT")
+            with self.subTest(second="writable"):
+                rc, out = self.build(head)
+                self.assertEqual(rc, 3, out)
+                self.assertIn("could not be checked out (error: unable to write file CHANGES.md).", out)
+                self.assertNotIn("is full", out)
 
 
 class Interrupts(unittest.TestCase):
