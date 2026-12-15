@@ -32,7 +32,10 @@ a log you read afterwards:
 A batch that finishes in minutes (a type check, one alias, a formatter) adds `--short` before
 the `--`: the box's short-batch lane, which no full-suite leg takes, may then take it, and the
 batch is ended at @@SHORT_BOUND@@ s.
-`--wait-window` waits out a coordinator's measurement window on the box inside the batch.
+`--wait-window` waits out a coordinator's measurement window on the box inside the batch, but one
+that needs longer than `--wait` refuses the batch at once (`LONG WINDOW`): run it on another box (your
+standing leg, or an `EXECUTION_REQUEST`), and only where none can run it, wait with the
+`--wait-window=<seconds>` the line names.
 `--own-checkout` refuses the batch at once (`OWN MEASUREMENT`, exit 5) when that window is
 your own measurement: run it and send its `EXECUTION_RESULT` first. The
 command after `--` is exec'd, so a shell builtin goes as `sh -c '...'`. The `exit=` line is the
@@ -44,8 +47,8 @@ test failure.
 
 Keep every command in the foreground until it exits. If your shell tool hands you back a running
 session instead of an exit status, keep polling that session until it reports the exit. A
-measurement window on your box is not a reason to end your turn: `--wait-window` waits inside the
-batch until the window closes, then runs it, so keep polling and do not cancel it.
+measurement window a batch is waiting out is not a reason to end your turn: keep polling and do not
+cancel it.
 
 A commit gated on a batch (the project section names any such gate) is made only after that
 batch's own `exit=0`, with no edit in between, and never chained after the batch with `;`.

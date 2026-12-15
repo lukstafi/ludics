@@ -8581,11 +8581,17 @@ bgkill "$bgd"
 # THE WINDOW'S DEADLINE (ludics-lite#737): a bare --wait-window gave up after a fixed 3600 s, and a
 # CUDA leg was refused an hour into a longer window. Now a window may record when it will have been
 # concluded (`execution window --deadline <seconds>`), and a bare --wait-window waits to that, past
-# the hour or short of it; 3600 s is only the bound behind a measurement that records none.
+# the hour or short of it; 3600 s is only the bound behind a measurement that records none. One that
+# needs longer than the batch's --wait is not waited for at all (THE LONG WAIT, ludics#1715).
 setup_step "could not open the window (setup)" "${FWS[@]}" execution window --no-gap --deadline 7200 testbox "$(slotreq dl-long measurement)"
 setup_step "could not publish the drained hold opening (setup)" "${FWS[@]}" execution hold --request dl-long -- true
-expect "a bare --wait-window batch returns its run directory at once behind a window due in two hours" 0 "^$TMP/slot-dl/run-1$" -- \
-  env FLEET_SLOT_WINDOW_POLL=1 "${FWS[@]}" execution slot --bg "$TMP/slot-dl" --wait-window --wait 0 -- echo after-the-long-window
+expect "a bare --wait-window batch is refused at once behind a window that needs longer than its --wait (#1715)" 1 \
+  "^EXECUTION SLOT REFUSED testbox: LONG WINDOW: measurement dl-long needs longer than this batch's --wait 1800, so it is not waited for; no slot taken: .* --wait-window=7[12][0-9][0-9]; measurement window dl-long of wave w, task dl-long, due by [^ ]* (in 1[12][0-9] min)$" -- \
+  "${FWS[@]}" execution slot --cpu --short --wait 1800 --wait-window -- echo past-the-long-window
+grep -q "^past-the-long-window$\|waiting up to" <<<"$out" && ko "the refused batch ran, or said it waits: $out" || ok "...running nothing, with no wait announced"
+[ -z "$(find "$HOME/.local/state/fleet-execution-slots/testbox" -name 'waiting.*' 2>/dev/null)" ] && ok "...and leaving no waiting record" || ko "a waiting record stayed"
+expect "a bare --wait-window batch whose --wait covers it returns its run directory at once behind a window due in two hours" 0 "^$TMP/slot-dl/run-1$" -- \
+  env FLEET_SLOT_WINDOW_POLL=1 "${FWS[@]}" execution slot --bg "$TMP/slot-dl" --wait-window --wait 7200 -- echo after-the-long-window
 dbd="$TMP/slot-dl/run-1"
 if held "$dbd/log" "waiting up to 7[12][0-9][0-9]s (--wait-window, to measurement dl-long's deadline [^ ]*) for it to conclude, then for a slot, for: echo after-the-long-window$"; then
   ok "...which waits to the window's own deadline, past the hour (#737)"

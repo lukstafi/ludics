@@ -27,7 +27,11 @@ whole output recorded outside the worktree:
     cd "@@WT@@" && ~/.claude/skills/issue-wave/scripts/fleet-worker.sh execution slot --cpu --wait @@SLOT_WAIT@@ --wait-window --own-checkout "@@WT@@" -- <batch> > "@@SCR@@/runs/<label>.log" 2>&1
 
 Use `--cpu` before `--` for a batch that holds no GPU; drop it for one that does. `--wait @@SLOT_WAIT@@`
-waits for a shared slot, and `--wait-window` waits out a coordinator's measurement window.
+waits for a shared slot.
+`--wait-window` waits out a coordinator's measurement window on the box inside the batch, but one
+that needs longer than `--wait` refuses the batch at once (`LONG WINDOW`): run it on another box (your
+standing leg, or an `EXECUTION_REQUEST`), and only where none can run it, wait with the
+`--wait-window=<seconds>` the line names.
 A batch that finishes in minutes (a type check, one alias, a formatter) adds `--short` before
 the `--`: the box's short-batch lane, which no full-suite leg takes, may then take it, and the
 batch is ended at @@SHORT_BOUND@@ s.

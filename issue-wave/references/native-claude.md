@@ -174,7 +174,7 @@ and a release through five PRs on 2026-09-15 with no stranded worker.
    box's slots for exactly as long as the batch runs (six on mac-studio, one of them its short
    lane; every box's count and lane as `fleet-worker.sh preflight` prints them) and
    refuses while a measurement is outstanding there; a measurement still needs the box to itself through the registry.
-   Its `--wait-window` waits out a coordinator's *measurement
+   Its `--wait-window` waits out a short *measurement
    window* on the box instead of refusing (the shipped `templates/native-claude/tests.md`).
 2. **Request, for everything else.** A measurement, a one-off cross-box leg, a full suite (unless the
    project part covers it): the worker ends its turn with its final message carrying the block,

@@ -128,7 +128,8 @@ While the window is opening or open:
 - **A batch on the box** is refused with `EXECUTION SLOT REFUSED <box>: measurement window <id>
   is open on <box> ...`: retry after it closes. `execution slot --wait-window[=<seconds>]` waits
   for the measurement instead, a window or not, and then for a slot as `--wait` says. Bare, it
-  waits to the window's deadline, or an hour where the record holds none.
+  waits to the window's deadline, or an hour where the record holds none, and is refused at once
+  (`LONG WINDOW`) when the window needs longer than `--wait`: use another box.
 - **A standing reservation taken on the box** is queued into the window and restored with the
   others, so a worker's launch never waits for a window. Its
   [refresh](#reserve-launch-observe-conclude) of the box is deferred: `REFRESH DEFERRED <box>`
@@ -162,10 +163,11 @@ header.
 hold standing reservations, gather every pending measurement request for that box first (the
 requests already queued, and any a worker has said is about to follow) and run them back to back
 in arrival order: open a window with the first, and when its result line comes in, conclude it and
-open the next one's window in the same turn. The workers get no message: their batches and legs
-under `--wait-window` wait through both. A request arriving while a window is open joins the queue. In a regular wave a requester whose window will not open within the hour is
-offered another box that runs the same backend, which only the worker can accept with a request
-rebuilt for that box, or keeps its place in the queue (SKILL.md, *Wave mode*).
+open the next one's window in the same turn. The workers get no message: what waits under
+`--wait-window` goes on waiting. A request arriving while a window is open joins the queue. In a
+regular wave a requester whose window will not open within the hour is offered another box that
+runs the same backend, which only the worker can accept with a request rebuilt for that box, or
+keeps its place in the queue (SKILL.md, *Wave mode*).
 
 **The gap between windows, and a window's bound.** Windows with no moment between them starve the
 box's correctness work, merge builds included.
@@ -179,9 +181,8 @@ box's correctness work, merge builds included.
 - A window's bound is 30 minutes from open to conclusion: 1800 s is the shortest wait a batch
   gives a window (a merge build's), and a waiter's bound runs on across back-to-back windows, so
   the gap is where it gets out. Plan each window's measurement to fit, its runner under
-  `--deadline`, and give a longer one a window of its own, opened with `--deadline`, which a
-  brief's bare `--wait-window` waits to. A measurement sequence that cannot fit belongs in an
-  off-hours window, not split across daytime ones.
+  `--deadline`, and give a longer one a window of its own, opened with `--deadline`. A sequence
+  that cannot fit belongs in an off-hours window, not split across daytime ones.
 - When a window passes the bound with no result line, look at its run. A live one runs on:
   concluding its window frees nothing while its hold holds the slots. A hung one is stopped and
   concluded `timeout`, and its request queues again behind a gap.
@@ -685,8 +686,8 @@ wins over the per-slot width `tools/test-run.sh` injects there. A batch that hol
 `--cpu` before the `--`, so it does not wait for a GPU token. The bare suites of a repository
 whose runner is a plain script go through the slot the same way, one batch per call.
 A [measurement window](#exclusivity-and-the-run-time-slots) on the box suspends the reservation
-until its measurement concludes, and `--wait-window` is what carries a batch on the box, or a
-[leg](#a-leg-on-another-box), through it: without the flag either is refused, naming the window.
+until its measurement concludes, and `--wait-window` carries a
+[leg](#a-leg-on-another-box) through it, and a batch on the box through a short one.
 
 The reservation is concluded once, at hand-back: for a task whose PR merged, by `fleet-worker.sh board
 close` ([native-workers.md](native-workers.md#close-out-and-bounded-smoke)), and otherwise in the
