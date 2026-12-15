@@ -264,11 +264,12 @@ calls, including the suite's worker setup helpers. The closed lexical boundary i
 Python call-path coverage. Execution parts also include indirect callers (`assign` uses
 `window`, for example). Unnamed execution helpers and its dispatch table keep the module line.
 
-The map selects the runs a change needs. It never decides whether an earlier green still counts:
-that is by whole file, over a rebase or added commits alike, as the wave brief's *Which green
-counts* states (`issue-wave/templates/shared/landing.md`; the review checkpoint applies the same
-rule). So an edit confined to one part, or to one section of a suite's file, selects that part's
-line, and any other run the PR owes that reads the edited file runs again too.
+Selecting runs and keeping their greens are separate questions. The map selects: an edit to a
+module's named part selects that part's line. An edit to one section of a suite's file has no line
+here; it selects that section, by its name. Whether an earlier green still counts is by whole file,
+over a rebase or added commits alike, as the wave brief's *Which green counts* states
+(`issue-wave/templates/shared/landing.md`; the review checkpoint applies the same rule). So either
+edit also voids the green of every other run the PR owes that reads the edited file.
 
 `issue-wave/templates/` is no module, so the map's grammar has no line for it. A change there runs
 `issue-wave/scripts/test-fleet-worker.sh "wave kit"` and, under `lib/ludics/tests/`,
