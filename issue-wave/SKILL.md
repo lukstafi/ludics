@@ -349,15 +349,14 @@ possible here) (#1767).
 the issue, and a question the maintainer already decided there is no question: the decision is
 binding, the gate posts no tier-2 comment and asks no tier-3 question for it, and the brief names
 that comment, by URL, as binding (ludics#1046). The coordinator posts from the maintainer's
-account, so the author does not tell them apart; the comment's own text does. A maintainer decision is a comment that records a call
-the maintainer made: their own, stating it (`## Decision: <the call>`, or plain prose settling the
+account, so the author does not tell them apart; the comment's own text does. A maintainer
+decision is a comment that records a call the maintainer made: their own, stating it (`## Decision: <the call>`, or plain prose settling the
 question), or one posted on their behalf that says so (`## Decision update (maintainer, via the
 wave coordinator)`, as a tier-3 answer is posted); a later one supersedes an earlier one on the
 same question. Not one: anything a wave posted on its own judgment - a tier-2 recommendation, an
 earlier wave's included, a retraction, a reconciled plan, a landing note, an evidence comment -
 which ends `(Posted by the wave coordinator ...)` or carries a wave or task in its heading. A
-comment you cannot place on either side moves the question to tier 3. So the footer is the
-script's, not your typing: post every issue comment of the wave's own (a tier-2 recommendation, an
+comment you cannot place on either side moves the question to tier 3. So post every issue comment of the wave's own (a tier-2 recommendation, an
 evidence or close-out comment) with `~/.claude/skills/ship-pr/scripts/pr-review.sh comment
 <owner/name#N> --body-file <path> --coordinator '<your model>'`, which appends `(Posted by the wave
 coordinator, <your model>)` and refuses a body that already carries a footer line (#1069).
