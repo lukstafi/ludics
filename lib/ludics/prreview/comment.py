@@ -17,7 +17,9 @@ is the quota's, and a 2xx or a 500 stays ambiguous.
 A body mentioning '@codex' is refused before any request unless ``--allow-mention``; the bare nudge
 is the one body that passes without it (``reply.mention_refusal``). ``--body-file <path>`` is the
 body read from a file instead of the positional one -- exactly one of the two -- held to what
-``reply.read_body_file`` says, the mention guard reading its text as it reads an argument.
+``reply.read_body_file`` says, the mention guard reading its text as it reads an argument. A
+positional body that is one option-shaped word (``--help``) is refused with the usage
+(``reply.option_refusal``, #1739).
 
 ``--coordinator <model>`` (#1069) is a wave coordinator's post on an issue or a PR: the body ends
 with the footer ``(Posted by the wave coordinator, <model>)`` on a line of its own, after one blank
@@ -45,8 +47,16 @@ from ludics.prreview.core import (
     fail,
     pr_arg,
 )
-from ludics.prreview.reply import MARKER, blank, body_file_arg, mention_refusal, read_body_file
+from ludics.prreview.reply import (
+    MARKER,
+    blank,
+    body_file_arg,
+    mention_refusal,
+    option_refusal,
+    read_body_file,
+)
 
+USAGE = "comment <pr> <body>|--body-file <path> [--allow-mention] [--coordinator <model>]"
 FOOTER_OPENING = "(Posted by the wave coordinator"
 # The model a footer names, as a fail-closed allowlist: ASCII letters, digits, and the space and
 # . _ + / - a model name is spelled with ("Claude Opus 5.5", "gpt-5.5-codex"), starting with a letter
@@ -125,14 +135,14 @@ def run(session: GhSession, args: list[str]) -> int:
     else:
         if len(rest) != 2:
             die(
-                f"usage: comment <pr> <body>|--body-file <path> [--allow-mention] [--coordinator <model>]"
-                f" — got {len(rest)} argument(s).",
+                f"usage: {USAGE} — got {len(rest)} argument(s).",
                 "The body is ONE argument: quote it, including a multi-line one, or write it to a",
                 "file and pass --body-file <path>.",
             )
         pr_ref, body = rest
         if blank(body):
             die("comment: the body is empty; there is nothing to post")
+        option_refusal(USAGE, body)
     if not allow_mention:
         mention_refusal("comment", body)
     if model is None:

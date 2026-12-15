@@ -17,6 +17,7 @@
 #     cannot be repeated safely, so the refusal names what landed and what to retry with. That is
 #     the case with a negative control on either side — the first id failing DOES say nothing was
 #     posted — because a progress note that is always the same says nothing at all;
+#   - a body argument that is one option-shaped word (`--help`) gets the usage, and no write (#1739);
 #   - a body mentioning '@codex' refuses before any write, `comment`'s bare nudge aside, since any
 #     mention is an instruction to the connector (ludics-lite#472).
 #
@@ -1319,6 +1320,50 @@ test_comment_invocation_errors_send_nothing() {
   assert_eq "$(cat "$REQUEST_LOG")" "repos/$TARGET_REPO/issues/7/comments" "on the PR it names"
 }
 
+# `comment <pr> --help`, typed to read the usage, published "--help" on PR #1709 (#1739). A body
+# argument that is one option-shaped word gets the usage from either writer, and posts nothing.
+test_an_option_shaped_body_is_the_usage() {
+  local body
+  for body in --help -h --body-fil --dry-run=1 -- -; do
+    reset_fixture
+    run_cmd cmd_comment "$body"
+    assert_eq "$RC" 2 "a comment that is one option-shaped word is refused: $body ($ERR)"
+    assert_contains "$ERR" "usage: comment <pr> <body>|--body-file <path>" "with the usage: $body"
+    assert_eq "$(cat "$REQUEST_LOG")" "" "and posts nothing: $body"
+    reset_fixture
+    run_cmd cmd_reply 900+901 "$body"
+    assert_eq "$RC" 2 "a reply that is one is refused too: $body ($ERR)"
+    assert_contains "$ERR" "usage: reply <pr> <comment-id>[+<comment-id>...] <body>|--body-file <path>" \
+      "with the usage: $body"
+    assert_eq "$(cat "$REQUEST_LOG")" "" "and posts nothing, to no thread: $body"
+  done
+  reset_fixture
+  run_cmd cmd_comment --body-file
+  assert_eq "$RC" 2 "--body-file with no path is a usage error, never a body ($ERR)"
+  assert_contains "$ERR" "--body-file takes the path" "and says what it takes"
+  assert_eq "$(cat "$REQUEST_LOG")" "" "with nothing posted"
+  # The controls: a real body that merely begins with a dash posts as written, and so does the one
+  # word when it comes from a file.
+  for body in '- `guard` now fires.' $'--help\nprints the usage now.' '--help prints the usage now.' \
+    '-1' '---'; do
+    reset_fixture
+    run_cmd cmd_comment "$body"
+    assert_eq "$RC" 0 "a comment that begins with a dash posts: $body ($ERR)"
+    assert_eq "$(cat "$BODIES/comment")" "$body"$'\n\n_🤖 Addressed by an automated coding agent_' \
+      "as written: $body"
+    reset_fixture
+    run_cmd cmd_reply 900 "$body"
+    assert_eq "$RC" 0 "and so does a reply: $body ($ERR)"
+    assert_eq "$(posted_to 900)" "$body"$'\n\n_🤖 Addressed by an automated coding agent_' \
+      "as written: $body"
+  done
+  reset_fixture
+  body_file --help
+  run_cmd cmd_comment --body-file "$BODY_FILE"
+  assert_eq "$RC" 0 "the one word from a file posts ($ERR)"
+  assert_eq "$(cat "$BODIES/comment")" $'--help\n\n_🤖 Addressed by an automated coding agent_' "as written"
+}
+
 # --- an '@codex' mention in a body (ludics-lite#472) ---------------------------------------------
 
 # The body #465 posted, in small: a rebuttal QUOTING the nudge to explain the re-request rule. The
@@ -1773,6 +1818,7 @@ tests=(
   test_comment_retries_a_gateway_refusal
   test_comment_exits_stay_apart
   test_comment_invocation_errors_send_nothing
+  test_an_option_shaped_body_is_the_usage
   test_an_unreadable_comment_is_told_apart_by_its_status
   test_an_unreadable_reply_is_told_apart_by_its_status
   test_an_unreadable_body_edit_is_told_apart_by_its_status
