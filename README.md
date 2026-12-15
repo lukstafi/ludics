@@ -837,8 +837,9 @@ every placeholder is a NAME prep gives that part; every `~/.claude/skills/`, `~/
 tree-rooted path in a backticked span exists, as does the heading a `.md` path followed by
 `, *Heading*` names; and no line holds a step a PR retired from SKILL.md's *The brief* (the list
 and the boundary are in its `brieftemplate` module's header). It holds every `SKILL.md` and
-`references/*.md` to a word ceiling, one line a file in `scripts/prompt-word-ceilings.txt`, counted
-as `LC_ALL=C wc -w` counts (#1479): a file over its line, or with none, is refused, so a PR that
+`references/*.md` to a word ceiling, one line a file in `scripts/prompt-word-ceilings.txt`, a
+blank line between entries so that sibling branches' edits merge (#1732), counted as
+`LC_ALL=C wc -w` counts (#1479): a file over its line, or with none, is refused, so a PR that
 adds words cuts or moves others, or raises its line where the diff shows it. Its CLI suite — split across
 `lib/ludics/tests/test_checkprompts_cli.py` and `lib/ludics/tests/test_checkprompts_cli_checks.py`
 (where the link, verdict, suite-map, brief-template, word-ceiling and live-checkout probes live) — runs it

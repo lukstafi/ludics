@@ -22,14 +22,20 @@ The boundary is a fail-closed allowlist. What this reads, and nothing else:
   blank in it is written as it is. Any other line is refused by its number. So is a second line
   for one path, and a line whose path is not a prompt file the first item reads (a file that
   moved, a ``wc`` total, a ``./`` spelling, a trailing blank, a file outside the patterns).
+  An entry on the line right after another entry is refused too (#1732): git merges two changes
+  only with an unchanged line between them, so the line between entries (a blank one, as
+  ``--ceilings`` prints it) is what lets two branches change neighbouring ceilings and rebase onto
+  each other cleanly. Two branches that change one entry still conflict, and so may a branch that
+  adds or drops an entry with one that changes its neighbour.
   A prompt file whose path opens with a blank or holds a line break has no line that could spell
   it, so it is refused by name, to be renamed.
 
 THE REGISTER AT SIZE (``check-prompts.sh --ceilings [root]``, #1553): ``register_at_size`` prints
 the register the first item's files need at their sizes today, so lowering lines after a trim is
 one command and its globs are this check's. It prints the register's opening lines up to its first
-entry (its comment and blank lines) verbatim, then one ``<words> <path>`` line per prompt file in
-``PATTERNS`` order, each pattern's matches byte-sorted: the order this register was made in. A
+entry (its comment and blank lines) verbatim, then one ``<words> <path>`` line per prompt file, a
+blank line between two, in ``PATTERNS`` order, each pattern's matches byte-sorted: the order this
+register was made in. A
 line over its file's ceiling today prints the file's size, a raise for the diff to show (and the
 review checkpoint to quote, ``ceiling_raises`` below). A path no register line could spell, or a
 file that cannot be read, is refused by name (as ``printf %q`` writes it) with exit 1, and so is a register that exists and is
@@ -114,6 +120,7 @@ def register_at_size(tree: Tree) -> tuple[list[str], list[str]]:
             break
         lines.append(line)
     refused: list[str] = []
+    entries: list[str] = []
     for rel in prompt_files(tree):
         body = tree.read(rel)
         if rel[:1] in WS or "\n" in rel:
@@ -122,8 +129,10 @@ def register_at_size(tree: Tree) -> tuple[list[str], list[str]]:
         elif body is None:
             refused.append(f"{shell_quote(u(rel))}: cannot be read to count its words")
         else:
-            lines.append(f"{words(body)} {rel}")
-    return lines, refused
+            if entries:
+                entries.append("")
+            entries.append(f"{words(body)} {rel}")
+    return lines + entries, refused
 
 
 def check_ceilings(report: Report, tree: Tree) -> None:
@@ -137,6 +146,7 @@ def check_ceilings(report: Report, tree: Tree) -> None:
     known = set(files)
     ceiling: dict[str, int] = {}
     bad = False
+    entry_at = 0  # the last entry's line number
     for n, line in enumerate(records(text), 1):
         if SKIPPED.fullmatch(line):
             continue
@@ -145,6 +155,11 @@ def check_ceilings(report: Report, tree: Tree) -> None:
             report.ko(CEILINGS, f"line {n}: not '<ceiling> <path>' (a decimal word count, blanks, the path)")
             bad = True
             continue
+        if entry_at and entry_at == n - 1:
+            report.ko(CEILINGS, f"line {n}: no blank line between this entry and the one above, so two branches"
+                                " that change them would conflict: add one")
+            bad = True
+        entry_at = n
         rel = m.group(2)
         if rel in ceiling:
             report.ko(CEILINGS, f"line {n}: a second ceiling for {rel}")
@@ -167,7 +182,7 @@ def check_ceilings(report: Report, tree: Tree) -> None:
             continue
         have = words(body)
         if rel not in ceiling:
-            report.ko(rel, f"has no word ceiling in {CEILINGS}: add the line '{have} {rel}'")
+            report.ko(rel, f"has no word ceiling in {CEILINGS}: add the line '{have} {rel}', between blank lines")
             bad = True
         elif have > ceiling[rel]:
             report.ko(
