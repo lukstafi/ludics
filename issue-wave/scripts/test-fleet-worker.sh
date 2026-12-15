@@ -7725,6 +7725,27 @@ if held "$TMP/slot-g1.log" "slot 1 of 3, GPU token 1 of 1 held"; then
   kill -9 "$c1" 2>/dev/null; wait "$c1" 2>/dev/null
 fi
 kill -9 "$g1" 2>/dev/null; wait "$g1" 2>/dev/null
+# A --cpu batch never takes a token, however it is launched (ludics#1750): in rog-nv-linux's shape,
+# with the one ordinary slot past the tokens held and both tokens free, it waits, and is refused.
+FWR=(env FLEET_BOXES="testbox other" FLEET_BOX_CORRECTNESS_SLOTS="testbox=4" FLEET_BOX_GPU_TOKENS="testbox=2" "$FW")
+"${FWR[@]}" execution slot --cpu -- sleep 60 > "$TMP/slot-r1.log" 2>&1 &
+r1=$!
+if held "$TMP/slot-r1.log" "slot 4 of 4 held"; then
+  cpu_refusal="EXECUTION SLOT REFUSED testbox: all 1 run-time correctness slots an ordinary --cpu batch may take (4 of 4) busy after 0s; slot 3 of 4 is the short-batch lane, which only a batch declaring --short (bounded 1800s) takes; slots 1-2 are GPU tokens, which no --cpu batch takes"
+  expect "a --cpu batch is refused beside two free tokens, not given one" 1 "$cpu_refusal" -- \
+    "${FWR[@]}" execution slot --wait 0 --cpu -- echo token-taken
+  expect "...and so is one with --own-checkout" 1 "$cpu_refusal" -- \
+    "${FWR[@]}" execution slot --wait 0 --cpu --own-checkout "$TMP" -- echo token-taken
+  rdir=$("${FWR[@]}" execution slot --bg "$TMP/slot-r-runs" --wait 0 --cpu -- echo token-taken)
+  expect "...and one detached under --bg, in its log" 1 "^rc=1" -- bash "$HERE/bg-run.sh" wait "$rdir" --within 30
+  grep -Fq "$cpu_refusal" "$rdir/log" && ! grep -q "^token-taken$" "$rdir/log" && ok "...with the same refusal, the command never run" \
+    || ko "the --bg --cpu batch: $(cat "$rdir/log")"
+  expect "...while a short --cpu batch takes the lane, no token" 0 "slot 3 of 4, the short-batch lane, held for: echo cpu-short" -- \
+    "${FWR[@]}" execution slot --wait 0 --cpu --short -- echo cpu-short
+  expect "...and a GPU batch takes a token" 0 "slot 1 of 4, GPU token 1 of 2 held for: echo gpu-beside" -- \
+    "${FWR[@]}" execution slot --wait 0 -- echo gpu-beside
+fi
+kill -9 "$r1" 2>/dev/null; wait "$r1" 2>/dev/null
 # Safe across the switch: a batch started by the version before the tokens took the first free of
 # the box's slots, which is a token slot now, so it is counted without knowing it. Here the old
 # script's shape is a one-slot spec on the same directory.
