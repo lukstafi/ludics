@@ -12,6 +12,7 @@ import os
 import pathlib
 import re
 import shutil
+import subprocess
 import unittest
 import unittest.mock
 from collections.abc import Callable
@@ -1885,7 +1886,7 @@ def ceilings_tree(root: str, notes: str | bytes = "One two, three.\n", ceiling: 
     fresh(root)
     write(os.path.join(root, NOTES_REF), notes)
     write(os.path.join(root, DOTTED_REF), "Dotted, read.\n")
-    lines = "".join(f"{(ceiling or {}).get(rel, n):7d} {rel}\n" for rel, n in CEILING_COUNTS)
+    lines = "\n".join(f"{(ceiling or {}).get(rel, n):7d} {rel}\n" for rel, n in CEILING_COUNTS)
     write(os.path.join(root, CEILINGS), f"# ceilings\n\n   # indented comment\n{lines}")
 
 
@@ -1937,7 +1938,7 @@ class CeilingsTest(Case):
         self.expect(
             "a skill file the register does not name is refused",
             1,
-            f"FAIL: alpha/SKILL.md: has no word ceiling in {CEILINGS}: add the line '10 alpha/SKILL.md'",
+            f"FAIL: alpha/SKILL.md: has no word ceiling in {CEILINGS}: add the line '10 alpha/SKILL.md', between blank lines",
         )
         ceilings_tree(self.root)
         for rel in ("beta/references/new.md", "routines/nightly/references/new.md", "gamma/SKILL.md"):
@@ -1951,11 +1952,11 @@ class CeilingsTest(Case):
         rel = "alpha/references/field notes.md"
         write(os.path.join(self.root, rel), "one two three\n")
         result = run(CP, self.root)
-        m = re.search(r"has no word ceiling in [^:]*: add the line '([^\n]*)'$", result.out, re.M)
+        m = re.search(r"has no word ceiling in [^:]*: add the line '([^\n]*)', between blank lines$", result.out, re.M)
         if m is None:
             self.fail(f"no suggested line for {rel!r} -- {result.out}")
         self.assertEqual(m.group(1), f"3 {rel}")
-        append(os.path.join(self.root, CEILINGS), f"{m.group(1)}\n")
+        append(os.path.join(self.root, CEILINGS), f"\n{m.group(1)}\n")
         self.expect("the suggested line, added, passes", 0, "ok: every one of the 7 prompt files")
         append(os.path.join(self.root, rel), "four\n")
         self.expect("...and one word over it is refused", 1, f"FAIL: {rel}: 4 words, over its ceiling of 3")
@@ -1993,10 +1994,66 @@ class CeilingsTest(Case):
         ):
             with self.subTest(line=line):
                 ceilings_tree(self.root)
-                n = register_lines(self.root) + 1
-                append(os.path.join(self.root, CEILINGS), f"{line}\n")
+                n = register_lines(self.root) + 2
+                append(os.path.join(self.root, CEILINGS), f"\n{line}\n")
                 result = self.expect("a defective register line is refused", 1, f"FAIL: {CEILINGS}: line {n}: {want}")
                 self.lacks("...and no pass is claimed", CEILINGS_OK, result)
+
+    # The line between entries is what keeps sibling branches' edits apart (#1732), so it is held.
+    def test_entries_on_adjacent_lines_are_refused(self) -> None:
+        register = os.path.join(self.root, CEILINGS)
+        apart = read(register)
+        n = apart.split("\n").index("     12 beta/SKILL.md")  # the line number once the blank above it goes
+        write(register, apart.replace("\n\n     12 beta/", "\n     12 beta/"))
+        result = self.expect("an entry right under another is refused", 1,
+                             f"FAIL: {CEILINGS}: line {n}: no blank line between this entry and the one above")
+        self.lacks("...and no pass is claimed", CEILINGS_OK, result)
+        self.assertEqual(result.out.count("no blank line between"), 1, result.out)
+        write(register, apart.replace("\n\n     12 beta/", "\n# a comment\n     12 beta/"))
+        self.expect("a comment line between them keeps them apart too", 0, CEILINGS_OK)
+
+    # #1732's claim, on this checkout's own register: a branch that raises every other entry and one
+    # that lowers the rest, so every neighbouring pair is changed from both sides, rebase onto each
+    # other, and every change stands. The control is the same register with its blank lines out.
+    def test_branches_changing_neighbouring_entries_rebase(self) -> None:
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+
+        def moved(text: str, *by: int) -> str:
+            """``text`` with ``by[0]`` added to its even-numbered entries' ceilings and ``by[1]`` to the odd ones'."""
+            lines = text.split("\n")
+            entries = [i for i, line in enumerate(lines) if ceilings.ENTRY.fullmatch(line)]
+            self.assertGreater(len(entries), 1)
+            for nth, i in enumerate(entries):
+                lines[i] = re.sub("[0-9]+", lambda m: str(int(m.group()) + by[nth % 2]), lines[i], count=1)
+            return "\n".join(lines)
+
+        def rebased(name: str, register: str) -> tuple[int, str]:
+            repo = os.path.join(self.root, name)
+            path = os.path.join(repo, "register.txt")
+
+            def git(*args: str) -> int:
+                return subprocess.run(["git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                                       *args], env=env, capture_output=True, check=False).returncode
+
+            def commit(text: str) -> None:
+                write(path, text)
+                self.assertEqual((git("add", "register.txt"), git("commit", "-q", "-m", "register")), (0, 0))
+
+            os.makedirs(repo)
+            self.assertEqual(git("init", "-q", "-b", "fork"), 0)
+            commit(register)
+            self.assertEqual(git("checkout", "-q", "-b", "raises"), 0)
+            commit(moved(register, 7, 0))
+            self.assertEqual(git("checkout", "-q", "-b", "lowers", "fork"), 0)
+            commit(moved(register, 0, -7))
+            return git("rebase", "-q", "raises"), read(path)
+
+        register = read(os.path.join(SRC, CEILINGS))
+        self.assertEqual(rebased("apart", register), (0, moved(register, 7, -7)))
+        rc, text = rebased("adjacent", re.sub(r"\n\n+", "\n", register))
+        self.assertEqual(rc, 1)
+        self.assertIn("<<<<<<<", text)
 
     def test_no_register_no_obligation(self) -> None:
         os.remove(os.path.join(self.root, CEILINGS))
@@ -2025,7 +2082,7 @@ class CeilingsTest(Case):
         write(os.path.join(R, "beta/references/new.md"), "one two\n")
         result = run(CP, "--ceilings", R)
         at_size = (*CEILING_COUNTS[:4], (NOTES_REF, 3), ("beta/references/new.md", 2), (DOTTED_REF, 2))
-        want = "# ceilings\n\n   # indented comment\n" + "".join(f"{n} {rel}\n" for rel, n in at_size)
+        want = "# ceilings\n\n   # indented comment\n" + "\n".join(f"{n} {rel}\n" for rel, n in at_size)
         self.assertEqual((result.rc, result.out), (0, want))
         write(os.path.join(R, CEILINGS), result.out)
         self.expect("the printed register is one the check passes", 0, "ok: every one of the 7 prompt files")
@@ -2038,7 +2095,7 @@ class CeilingsTest(Case):
     def test_the_register_at_size_without_a_register(self) -> None:
         os.remove(os.path.join(self.root, CEILINGS))
         result = run(CP, "--ceilings", self.root)
-        self.assertEqual((result.rc, result.out), (0, "".join(f"{n} {rel}\n" for rel, n in CEILING_COUNTS)))
+        self.assertEqual((result.rc, result.out), (0, "\n".join(f"{n} {rel}\n" for rel, n in CEILING_COUNTS)))
 
     # The refusal names the path as bash's printf %q writes it, so a line break in it stays on the
     # refusal's one line (checkpoint review of #1605).
