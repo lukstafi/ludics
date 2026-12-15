@@ -948,14 +948,14 @@ merge call already under way when its wait was stopped can still land.
 
 ### Merge gates under a saturated runner queue
 
-A 20-PR day queues macOS runs for hours, and `merge --wait` refuses without a verdict. A merge the
-user grants past a gate, with `--allow-no-verdict` (a CI outage's window), `--override` or
-`--over-checkpoint`, is yours alone, as workers refuse relayed consent (ludics#559). For each PR it
-covers that only that gate holds, have its worker stop its merge wait and hand back, run `merge`
-with that flag (in a window, under `timeout` set to its remainder; none left: skip it), read the
-PR's state, resume the worker with it, and re-check each merge's master run. Read the worker's
-`watch` and `merge --wait` reports, plus one plain `checks` at most, and never arm an observer:
-one per PR keeps inside the API quota (ship-pr's *polling budget*).
+`merge --wait` refuses without a verdict. A merge the user grants past a gate, with
+`--allow-no-verdict` (a CI outage's window), `--override` or `--over-checkpoint`, is yours alone, as
+workers refuse relayed consent (ludics#559). For each PR it covers that only that gate holds, have
+its worker stop its merge wait and hand back, run `merge` with that flag (`--override`: once plain
+`checks` shows no red or cancel beyond the grant; in a window: under `timeout` for its remainder,
+none left: skip it), read the PR's state, resume the worker with it, and re-check each merge's
+master run. Read the worker's `watch` and `merge --wait` reports, plus one plain `checks` at most,
+and arm no observer: one per PR respects the API quota (ship-pr's *polling budget*).
 
 ### Re-check for a rival PR before each queued launch
 
