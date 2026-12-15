@@ -88,8 +88,8 @@ class TheRecord(unittest.TestCase):
 
     def test_the_last_fresh_row_of_a_candidate_decides_whether_it_passed(self) -> None:
         key = Candidate("h", "b", "m", "t")
-        log_dir = os.path.join(self.dir, "attempt")
-        os.mkdir(log_dir)
+        log_dir = os.path.join(self.dir, "build", "attempt")
+        os.makedirs(log_dir)
         status = os.path.join(log_dir, "build.status")
 
         def kept(text: str) -> None:
@@ -112,6 +112,10 @@ class TheRecord(unittest.TestCase):
         os.unlink(status)
         self.assertIsNone(passed("o/r", "make", key), "its evidence is gone")
         kept("0\n")
+        retired = os.path.join(self.dir, "build", ".retired")
+        os.mkdir(retired)
+        self.assertIsNone(passed("o/r", "make", key), "its retention did not complete")
+        os.rmdir(retired)
         with open(self.path, encoding="utf-8") as handle:
             good = json.loads(handle.read().splitlines()[-1])
         now = datetime.now(timezone.utc)

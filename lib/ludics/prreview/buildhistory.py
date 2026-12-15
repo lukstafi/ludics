@@ -53,8 +53,10 @@ a merge commit that differs only by its timestamp. So the row of a merge's own b
 
 and the next merge takes the pass instead of building when the LAST row naming that candidate and
 this command's digest in the tail READ_BYTES reads is a ``passed`` one, no more than ``REUSE_SECONDS``
-old and not from the future, and its ``log_dir`` still holds a ``build.status`` of ``0``. Anything else
-(a later failure, a legacy row, an unread file or stamp) is no pass: it builds. Removing the
+old and not from the future, its ``log_dir`` still holds a ``build.status`` of ``0``, and that directory is
+alone beside the ``.lock`` (an earlier attempt or staging still there is a retention that did not
+complete, which the merge refused: LOG RETENTION). Anything else (a later failure, a legacy row, an
+unread file or stamp) is no pass: it builds. Removing the
 ``log_dir`` forces a rebuild. The boundary: the key names neither commit ids of the base nor what the
 command reads outside the tree (its environment, the box's toolchain, a service), which the age bounds;
 and a pass is this box's and this command's, so a ``recheck`` pass never stands for ``command``. Dry runs
@@ -187,10 +189,11 @@ def passed(repo: str, command: str, candidate: Candidate) -> Pass | None:
         age = (datetime.now(timezone.utc) - datetime.fromisoformat(at)).total_seconds()
         with open(os.path.join(log_dir, "build.status"), encoding="utf-8") as handle:
             status = handle.read().strip()
+        beside = set(os.listdir(os.path.dirname(log_dir))) - {os.path.basename(log_dir), ".lock"}
     except (OSError, ValueError, TypeError):  # TypeError: a stamp with no zone
         return None
     # `at` is cut to the second, so a row of this very second never reads as the future's.
-    return Pass(at, seconds, log_dir) if 0 <= age <= REUSE_SECONDS and status == "0" else None
+    return Pass(at, seconds, log_dir) if 0 <= age <= REUSE_SECONDS and status == "0" and not beside else None
 
 
 def record(repo: str, command: str, outcome: Recorded, seconds: int,

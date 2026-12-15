@@ -1766,10 +1766,18 @@ test_a_head_moved_during_the_call_is_refused() {
   assert_eq "$(merge_calls)" 1 "without retrying the stale head"
 }
 
+# An ambiguous answer on a PR that stays open is read back over 35 s (#1723): on the test clock, which
+# those pauses advance.
+unmerged_on_a_test_clock() {
+  export SHIP_PR_TEST_CLOCK="$TEST_ROOT/clock"
+  date +%s >"$SHIP_PR_TEST_CLOCK"
+  MERGE_STATE="merged=false state=open"
+}
+
 assert_ambiguous_merge_answer() {
   reset
   MERGE_REFUSAL=$1
-  MERGE_STATE="merged=false state=open"
+  unmerged_on_a_test_clock
   run_merge
   assert_eq "$MERGE_RC" 3 "the answer is ambiguous ($MERGE_REFUSAL: $MERGE_OUTPUT)"
   assert_contains "$MERGE_STDERR" "gh pr merge failed AMBIGUOUSLY: $MERGE_REFUSAL" "quoting the answer"
@@ -1869,7 +1877,7 @@ test_a_refused_merge_call_is_the_scripts_only_without_forwarded_flags() {
   assert_eq "$(grep -c 'pr merge' <<<"$MERGE_CALLS")" 1 "on its first attempt"
   reset
   MERGE_REFUSAL='unknown flag: --nosuchflag'
-  MERGE_STATE="merged=false state=open"
+  unmerged_on_a_test_clock
   run_merge -- --squash --nosuchflag
   assert_eq "$MERGE_RC" 3 "with forwarded flags it stays ambiguous ($MERGE_OUTPUT)"
   assert_contains "$MERGE_OUTPUT" "AMBIGUOUSLY" "as a write that may have landed"
@@ -3654,7 +3662,7 @@ test_graphqls_merge_conflicts_answer_is_a_conflict() {
     'GraphQL: Pull Request has merge conflicts (mergePullRequest), and more'; do
     reset
     MERGE_REFUSAL=$other
-    MERGE_STATE="merged=false state=open"
+    unmerged_on_a_test_clock
     MERGEABLE=false
     run_merge
     assert_eq "$MERGE_RC" 3 "an answer outside the closed form stays ambiguous ($other: $MERGE_OUTPUT)"

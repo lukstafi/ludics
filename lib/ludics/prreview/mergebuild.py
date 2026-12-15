@@ -166,7 +166,8 @@ before the slot probe, a pass this box recorded for the same candidate and comma
 build, in one ``NOT rebuilt`` line naming it and its log, and the merge proceeds on the tip as read now.
 buildhistory.py's header states the candidate's key (the head, the base's TREE, their merge bases, the
 merged tree) and what makes a pass stand. Only a merge's first build takes one: a refresh (BASE
-FRESHNESS) always builds, and a dry run neither takes nor leaves one.
+FRESHNESS) always builds, and a dry run neither takes nor leaves one. A configured plan that gave NO
+VERDICT leaves admission to the command (THE PLAN), so the build runs.
 
 THE SLOT WAIT (#1724). The slot's ``--wait``, how long the build waits for a free slot, is
 ``SLOT_WAIT`` (30 min) without ``--wait``, and under ``--wait`` what is left of its ceiling when the
@@ -1556,7 +1557,9 @@ def _build_in_scratch(
             else:
                 run_config = replace(config, command=config.recheck)
         candidate = _candidate(quiet, tree, tip, gated, written) if pr else None
-        if candidate is not None and not refresh:
+        # A plan with no verdict left admission to the command, which then has to run.
+        unplanned = config.plan is not None and plan_result is None
+        if candidate is not None and not refresh and not unplanned:
             earlier = buildhistory.passed(repo, run_config.command, candidate)
             if earlier is not None:
                 log = os.path.join(earlier.log_dir, "build.log")

@@ -1235,6 +1235,27 @@ class Build(Repo):
         rc, out = self.build(head, command)
         self.assertEqual((rc, self.ran(seen)), (0, 3), out)
 
+    def test_a_pass_whose_retention_failed_is_built_again(self) -> None:
+        head, _ = self.sides("keep", "seam() { :; }")
+        seen = os.path.join(self.dir, "seen")
+        command = f"echo ran >> {shlex.quote(seen)}"
+        rc, out = self.build(head, "true")
+        self.assertEqual(rc, 0, out)
+        rmtree = shutil.rmtree
+
+        def fail_retirement(path: str | os.PathLike[str], ignore_errors: bool = False) -> None:
+            if Path(path).name == ".retired":
+                raise PermissionError("retired evidence is read-only")
+            rmtree(path, ignore_errors=ignore_errors)
+
+        with mock.patch.object(mergebuild.shutil, "rmtree", side_effect=fail_retirement):
+            rc, out = self.build(head, command)
+        self.assertEqual((rc, self.ran(seen)), (3, 1), out)
+        rc, out = self.build(head, command)
+        self.assertEqual((rc, self.ran(seen)), (0, 2), out)
+        rc, out = self.build(head, command)
+        self.assertEqual((rc, self.ran(seen)), (0, 2), out)
+
     def test_the_base_alones_pass_is_not_the_merges(self) -> None:
         head, _ = self.sides("hook", "seam() { :; }")
         for _ in range(2):
@@ -2509,6 +2530,20 @@ class Plan(Repo):
         self.assertIn("it exited 124", out)
         self.assertNotIn("the plan-timeout", out)
         self.assertIn("PASSED", out)
+
+    def test_a_passed_candidate_stands_only_behind_a_plan_verdict(self) -> None:
+        """#1723: a plan with no verdict leaves admission to the build, which has to run."""
+        head, _ = self.sides("keep", "seam() { :; }")
+        seen, owed = os.path.join(self.dir, "seen"), os.path.join(self.dir, "owed")
+        command = f"echo ran >> {shlex.quote(seen)}"
+        plan = f"cat {shlex.quote(owed)}"
+        for verdict, rc_wanted, runs in (("nothing-owed", 0, 1), ("nothing-owed", 0, 1), ("unreadable", 0, 2),
+                                         ("unadmitted train", 1, 2)):
+            with self.subTest(verdict=verdict, runs=runs):
+                Path(owed).write_text(f"ship-pr-merge-plan: {verdict}\n")
+                rc, out = self.planned(head, plan, command)
+                self.assertEqual(rc, rc_wanted, out)
+                self.assertEqual(Path(seen).read_text().count("ran"), runs, out)
 
     def test_a_verdict_line_past_the_read_bound_is_never_read_whole(self) -> None:
         log = os.path.join(self.dir, "plan.log")

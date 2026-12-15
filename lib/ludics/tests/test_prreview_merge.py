@@ -174,6 +174,17 @@ class RetryGates(unittest.TestCase):
             self.merge.merge_call(None, None)
         self.assertEqual(caught.exception.rc, 3)
         self.assertIn("auto-merge ARMED", caught.exception.message)
+        # A close-out merge is never deferred: the first read that finds auto-merge armed takes it back.
+        self.merge.opts.require_green = True
+        with (
+            mock.patch.object(self.merge, "pre_merge_reads", return_value=(True, None)),
+            mock.patch.object(self.session, "retry", side_effect=[GhFailed(), GhOk(unmerged + "true"), GhOk("")]) as retry,
+            self.assertRaises(cli.Exit) as caught,
+        ):
+            self.merge.merge_call(None, None)
+        self.assertEqual(caught.exception.rc, 1)
+        self.assertIn("auto-merge DISABLED again", caught.exception.message)
+        retry.assert_called_with("write", ["pr", "merge", "7", "--repo", "o/r", "--disable-auto"])
 
     def test_measurement_inputs_are_read_afresh_before_every_attempt_and_resend(self) -> None:
         """#1695: an unread registry merges (said once per reason); a record readable by the resend
@@ -792,6 +803,7 @@ class Production(unittest.TestCase):
                 self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
                 self.assertTrue(done.stdout.endswith(f"o/r#7 merge commit {landed}\no/r#7 merged=true state=closed\n"), done.stdout)
                 self.assertIn(f"failed AMBIGUOUSLY: {failure.strip()}. The PR reads back MERGED", done.stderr)
+                self.assertEqual(sum("merged=\\(.merged)" in " ".join(c) for c in self.calls()), 1, "one read settles it")
                 self.assertEqual(len([c for c in self.calls() if c[:2] == ["pr", "merge"]]), 1)
         for answer, rc, said in (
             (self.state(f"merged=true state=closed\tothersha\t{landed}\tfalse"), 1, "MERGED at an UNJUDGED head othersha"),
