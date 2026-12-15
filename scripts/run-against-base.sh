@@ -135,9 +135,8 @@
 # several, or paths as an earlier commit had them, each mutant with the test it must turn red. Its
 # closed list of forms and its boundary are the head of lib/ludics/mutants.py. A spec's batch first
 # runs the tree with no mutant, where each mutant is checked to apply and the command must pass. In
-# the other form a line is
-# `<file> <sed-expr>`: the file is the first word (a path with no blank in it; name one that has
-# one with --mutate), the expression is the rest of the line after the blanks that follow it,
+# the other form a line is `<file> <sed-expr>`: the file is the first word (a path with no blank in
+# it; name one that has one with --mutate), the expression is the rest of the line after the blanks that follow it,
 # verbatim. A blank line, or one whose first non-blank is `#`, is skipped; a line with a carriage
 # return, with no expression, naming a file --mutate would refuse, or with an expression sed
 # refuses (checked against empty input), is refused before any run, naming its line number. Every
@@ -166,9 +165,9 @@
 # not a case, may have caught it -- read its run), `SURVIVED, exit 0` (no case saw the mutation:
 # that is the finding), or `refused, exit 125: <the run's refusal>` (it never ran as a mutant: a
 # mutation that changed nothing, say). A spec's mutant goes by its name, and is `MISSED, exit <rc>,
-# <r> red...` when its run failed without the red line it must turn, or timed out. The batch exits 125 when any mutant was refused, else 1 when any survived or missed, else 0 -- the
-# reverse sense of a single run, where the base failing is the
-# expected result. The batch's own refusals are 125 before any run, like a single run's.
+# <r> red...` when its run failed without the red line it must turn, or timed out. The batch exits
+# 125 when any mutant was refused, else 1 when any survived or missed, else 0 -- the reverse sense
+# of a single run, where the base failing is the expected result. The batch's own refusals are 125 before any run, like a single run's.
 # A suite that is not a `*.py` file runs as itself (it must be executable). A `*.py` suite is run
 # the way CI runs it, so the base run is the one CI would make:
 #   - a file under lib/ (a `lib/ludics/tests/test_*.py` unit file) runs through the BASE's
@@ -723,7 +722,8 @@ else
 fi
 # A batch's heading names the checkout's commit in full, and whether everything in it was committed as
 # the batch started: untracked files count, whatever status.showUntrackedFiles says, and a status git
-# cannot read is never called clean. An edit made while the batch runs is the caller's own affair.
+# cannot read is never called clean. BOUNDARY: an edit made while the batch runs is the caller's own
+# affair, and an ignored file carried with --also is not in git's listing.
 if [ -n "$MUTANTS_FILE" ]; then
   tree="HEAD $(git -C "$TOP" rev-parse HEAD)"
   if ! dirt=$(git -C "$TOP" status --porcelain --untracked-files=all --ignore-submodules=none); then

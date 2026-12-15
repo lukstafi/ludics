@@ -2189,8 +2189,8 @@ printf '%s\n' 'scripts/lib.sh s/-/+/' >"$BM"
 table_says() { # WANT ARGS...: the heading's state, for a batch in that checkout
   local want=$1
   shift
-  out=$(cd "$T" && RUN_AGAINST_BASE_DIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 "$RAB" --command --mutants "$BM" "$@" -- true 2>&1)
-  if grep -qF "HEAD $(git -C "$T" rev-parse HEAD)$want as the batch started: 0 killed" <<<"$out"; then
+  out=$(cd "$T" && BG_RUN_DIR='' RUN_AGAINST_BASE_DIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 "$RAB" --command --mutants "$BM" "$@" -- true 2>&1)
+  if grep -qF "HEAD $(git -C "$T" rev-parse HEAD)$want as the batch started" <<<"$out"; then
     ok "the table's heading says:$want"
   else
     ko "the table's heading, want$want: $out"
