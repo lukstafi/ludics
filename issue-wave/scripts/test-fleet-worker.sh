@@ -306,9 +306,12 @@ stop_group() {
   return 0
 }
 # run_cleanup <pid> <scratch>: a run's tmux servers, named after its shell's pid, and its scratch
-# tree. The servers go first: they hold sockets and cwds inside the tree.
+# tree. The servers go first: they hold sockets and cwds inside the tree. A process a section has
+# stopped (SIGSTOP), named in <scratch>/stopped.pid while it is, goes too: it is in a session of its
+# own, and nothing it waits for would ever end it.
 run_cleanup() {
   local s
+  [ ! -s "$2/stopped.pid" ] || kill -KILL "$(cat "$2/stopped.pid")" 2>/dev/null
   for s in "fwtest-$1" "fwtest-env-$1" "fwtest-none-$1"; do
     tmux -L "$s" kill-server 2>/dev/null
     rm -f "${TMUX_TMPDIR:-/tmp}/tmux-$(id -u)/$s"
@@ -8487,18 +8490,21 @@ if held "$gbd/log" "waiting up to 60s (--wait-window) for it to conclude, then f
   # running, it could read the box free, take its slot and release its heartbeat before gap-b's
   # read, which then finds nobody waiting and opens at once. Its last heartbeat stays fresh for 30 s
   # and the gap is 20 s, so a slow runner neither outruns them nor keeps the batch out of the gap.
+  echo "$wpid" > "$TMP/stopped.pid"
   kill -STOP "$wpid"
   fixture_done gap-a
   env FLEET_WINDOW_GAP=20 "${FWS[@]}" execution window testbox "$(slotreq gap-b measurement)" > "$TMP/gap-b.log" 2>&1 &
   gbp=$!
   held "$TMP/gap-b.log" "^EXECUTION WINDOW testbox: "
   kill -CONT "$wpid"
+  rm -f "$TMP/stopped.pid"
   wait "$gbp"; gbrc=$?
   # shellcheck disable=SC2016 # the inner sh expands these
   expect "the next window on a box a batch waits for waits out the gap after the last measurement there" 0 \
     "EXECUTION WINDOW testbox: gap-b open; suspended ww-iterate" -- sh -c 'cat "$1"; exit "$2"' _ "$TMP/gap-b.log" "$gbrc"
-  grep -q "^EXECUTION WINDOW testbox: measurement gap-a concluded on testbox [0-9]*s ago, and batches are waiting for testbox (testbox-$wpid): they get 20s to take its slots before the next window (ludics-lite#667, #719); [0-9]*s to go$" <<<"$out" &&
-    grep -q "^EXECUTION WINDOW testbox: waiting [0-9]*s, then opening the window (FLEET_WINDOW_GAP=20; --no-gap opens it at once)$" <<<"$out" &&
+  gbw=$(sed -n 's/^EXECUTION WINDOW testbox: waiting \([0-9][0-9]*\)s, then opening the window (FLEET_WINDOW_GAP=20; --no-gap opens it at once)$/\1/p' <<<"$out")
+  grep -q "^EXECUTION WINDOW testbox: measurement gap-a concluded on testbox [0-9]*s ago, and batches are waiting for testbox (testbox-$wpid): they get 20s to take its slots before the next window (ludics-lite#667, #719); ${gbw}s to go$" <<<"$out" &&
+    [ "$gbw" -ge 1 ] && [ "$gbw" -le 20 ] &&
     ok "...saying what it waits for, and for how long" || ko "the gap's lines: $out"
   expect "...in which the batch that waited out the first window ran (rc=0), the second still open" 0 "rc=0" -- "$BGR" wait "$gbd" --within 30
   grep -q "^ran-in-the-gap$" "$gbd/log" && ok "...its output in the run's log" || ko "the batch in the gap: $(cat "$gbd/log")"
