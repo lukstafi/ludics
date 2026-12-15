@@ -412,7 +412,8 @@ THE QUEUE, ``<wave dir>/queue.json``, is the launches the coordinator decided an
                 [, "triage"[, "triage_boxes": [<box>, ...]]]}, ...]}
 
 A fail-closed allowlist, read each tick (the coordinator may add tasks while the driver runs): any
-other key, a task named twice, a profile that is no profile of the wave file, a CLI entry's host with
+other key, a task named twice, a profile that is no profile of the wave file, a ``capacity`` that is no
+whole number of at least 0 (A DRAINED BOX, below), the host of a CLI entry not yet launched with
 no ``capacity``, a ``tier`` that is no tier of ``wave prep --tier`` (waveprep.py's THE TIER),
 an ``acceptance`` that is no value of ``wave prep --acceptance`` (or ``measurement`` when the wave
 file names no reviewer for the task's worker kind),
@@ -436,6 +437,15 @@ launches on the next tick; changing the stage itself takes ``wave unprep`` first
 So does a wave file with no ``vars.MAIN``, the branch a queued task is prepared at. An ``after``
 task that is not queued needs no row yet: it may be a native task the coordinator has still to
 launch. With no file the driver launches nothing.
+A DRAINED BOX (ludics#1753) is one whose ``capacity`` is 0: no queued task is prepared or launched on
+it, and the workers it already has run on. An entry naming it whose ``after`` tasks have all landed is
+refused with one non-final attention line, whatever the halt and THE GATE say, and skipped, the scan
+going on past it; it launches once the capacity is raised. The line is said once per entry and box
+while the box stays drained (in memory: a restarted driver says it again). An entry already launched
+(a row past ``pending``, or a last launch line that is final, ``cued`` or ``launching``) needs no
+capacity for its host, so a finished task pins no key. BOUNDARY: only the ``host`` of a CLI entry is
+read against the capacities, not its ``legs`` or ``triage_boxes``, and only this driver's launches are
+held: a launch by hand, a resume or a leg on the box is not.
 A NATIVE ENTRY is one whose worker is not a CLI worker: it names a profile whose ``transport`` is not
 ``cli``, or it names no profile and the wave file's own ``transport`` is not ``cli`` (a wave whose
 native workers are its default worker has no native profile to name). It takes ``task`` and
@@ -767,7 +777,8 @@ def label(turn: int) -> str:
 
 
 def read_queue(wave: Wave) -> tuple[dict[str, int], list[Queued]] | str | None:
-    """THE QUEUE (the header): the capacities and the tasks, None with no file, or why it is refused."""
+    """THE QUEUE (the header): the capacities and the tasks, None with no file, or why it is refused.
+    A host with no capacity is the driver's to refuse (``Driver.unplaced``): it takes the board's rows."""
     path = os.path.join(wave.directory, "queue.json")
     try:
         with open(path, encoding="utf-8") as f:
@@ -785,8 +796,8 @@ def read_queue(wave: Wave) -> tuple[dict[str, int], list[Queued]] | str | None:
         return f"{path}: capacity is an object of <box>: <n>, and tasks a list"
     capacity: dict[str, int] = {}
     for box, n in cast(dict[str, Any], raw_capacity).items():
-        if not WORD.fullmatch(box) or not isinstance(n, int) or isinstance(n, bool) or n < 1:
-            return f"{path}: capacity.{box} must be a whole number of workers, at least 1"
+        if not WORD.fullmatch(box) or not isinstance(n, int) or isinstance(n, bool) or n < 0:
+            return f"{path}: capacity.{box} must be a whole number of workers, at least 0 (0 drains the box)"
         capacity[box] = n
     tasks: list[Queued] = []
     later: set[str] = set()  # the tasks an entry so far comes after: none of them may be queued from here on, or be the entry
@@ -820,8 +831,6 @@ def read_queue(wave: Wave) -> tuple[dict[str, int], list[Queued]] | str | None:
         elif chosen is None:
             return (f"{what}: profile {texts['profile']!r} is no profile of the wave file (a cli profile's task is launched,"
                     " a native one's cued)")
-        elif texts["host"] not in capacity:
-            return f"{what}: host {texts['host']!r} has no capacity"
         if texts["issue"] and texts["source"]:
             return f"{what} names both an issue and a source"
         if "tier" in item and texts["tier"] not in TIERS:
@@ -1100,6 +1109,7 @@ class Driver:
         self.queue_missing: dict[str, tuple[str, ...]] = {}  # each task's missing prerequisites last told
         self.stage_told: dict[str, str] = {}  # each prepared task's stage difference last told (THE QUEUE, the header)
         self.triage_told: dict[str, str] = {}  # each triage entry's wait last told (A TRIAGE ENTRY, the header)
+        self.drain_told: dict[str, str] = {}  # each refused task's drained box last told (A DRAINED BOX, the header)
         self.drifts: dict[str, str] = {}  # THE DRIVER'S CONFIG: each drifted task's difference
         self.drift_told: set[str] = set()  # ...and the differences told, each once whatever the tasks it holds
         self.gate_refusal, self.gate_next = "", 0.0  # THE GATE's refusal last told, and when it is read again
@@ -2124,11 +2134,29 @@ class Driver:
 
     # --- the queue ----------------------------------------------------------------------------------
 
+    def past_launch(self, task: str, rows: dict[str, dict[str, str]], ends: tuple[str, ...] = (*FINAL, CUED)) -> bool:
+        """The queued task is launched, cued, or the coordinator's: its row is past ``pending``, or its last
+        ``launch`` line's status is one of ``ends``."""
+        last = self.last(Worker(task, "", "", {}), LAUNCH)
+        return (last is not None and last.get("status") in ends) or (
+            task in rows and state_word(rows[task].get("state", "")) != "pending")
+
+    def unplaced(self, capacity: dict[str, int], tasks: list[Queued], rows: dict[str, dict[str, str]]) -> str:
+        """Why the queue is refused for a CLI task not yet launched whose host has no capacity, or ""."""
+        for queued in tasks:
+            # A launch begun and not ended is told by ``launches``, whatever its host.
+            if not (queued.native or queued.host in capacity or self.past_launch(queued.task, rows, (*FINAL, CUED, "launching"))):
+                return f"{self.path('queue.json')}: task {json.dumps(queued.task)}: host {queued.host!r} has no capacity"
+        return ""
+
     def launches(self, doc: dict[str, Any]) -> None:
         """THE QUEUE (the header): the first due task started, at most one a tick."""
+        rows = dict(rows_of(doc))
         queue = read_queue(self.wave)
         if queue is None:
             return
+        if isinstance(queue, tuple):
+            queue = self.unplaced(*queue, rows) or queue
         if not self.wave.vars.get("MAIN"):
             queue = f"{self.wave.path} names no vars.MAIN, the branch a queued task is prepared at"
         if isinstance(queue, str):
@@ -2140,7 +2168,7 @@ class Driver:
         self.queue_refusal = ""
         capacity, tasks = queue
         queued_tasks = {task.task for task in tasks}
-        rows = dict(rows_of(doc))
+        self.drain_told = {q.task: q.host for q in tasks if self.drain_told.get(q.task) == q.host and capacity.get(q.host) == 0}
         live = slots_held(doc)
         # A SLOT HELD (the header): a launch that may have started a worker whose row does not say so yet.
         launch_ends: dict[str, dict[str, Any]] = {str(e.get("task")): e for e in self.ledger if e.get("turn") == LAUNCH}
@@ -2168,8 +2196,7 @@ class Driver:
             slot = Worker(queued.task, "", queued.host, {})
             last = self.last(slot, LAUNCH)
             row = rows.get(queued.task)
-            if (last is not None and last.get("status") in (*FINAL, CUED)) or (
-                    row is not None and state_word(row.get("state", "")) != "pending"):
+            if self.past_launch(queued.task, rows):
                 continue
             if last is not None and last.get("status") == "launching":
                 self.attention(slot, LAUNCH, "launch", "a launch of the task was begun and its end was not recorded (the driver stopped"
@@ -2256,6 +2283,15 @@ class Driver:
                         self.stage_told[queued.task] = why
                     continue
                 self.stage_told.pop(queued.task, None)
+            if capacity[queued.host] == 0:
+                # A DRAINED BOX (the header): refused, told once, and the next task may start.
+                if not missing and queued.task not in self.drain_told:
+                    self.tell(slot, LAUNCH, f"the queued task is due, and its host {queued.host} is drained (capacity 0 in queue.json), so it"
+                                           " is not launched there; it launches once the capacity is raised"
+                                           + (" (it is prepared there: unprep it before naming another host)" if row is not None
+                                              else ", or on another host if its entry names one"))
+                    self.drain_told[queued.task] = queued.host
+                continue
             if live.get(queued.host, 0) >= capacity[queued.host]:
                 continue
             if last is not None and last.get("status") == "retry" and now() < float(last.get("next", 0)):
