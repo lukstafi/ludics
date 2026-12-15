@@ -183,7 +183,9 @@ reason said in one line:
 
 * a merge's first build, never a refresh or a dry run, after a plan (when configured) that gave a
   verdict: ``unadmitted`` has refused by then, and NO VERDICT leaves admission to ``command``;
-* no pass of this box stands already (THE PASSED CANDIDATE), which is read first;
+* no pass of this box stands already (THE PASSED CANDIDATE), which is read first, and this box's
+  latest started attempt of ``command`` on this candidate, if any, neither failed nor overran: a CI green
+  never goes over a red the merge already refused on (another box's record is not read);
 * the base tip and the merged tree hold the same ``.github`` directory, so the PR does not change the
   workflows or actions that vouch for it;
 * mergeref.py's BOUNDARY, which names the commit each job tested;
@@ -1705,7 +1707,10 @@ def _merge_ref(
     written: str, candidate: buildhistory.Candidate,
 ) -> str | None:
     """THE MERGE REF: None, having said which runs tested ``candidate`` and what is left to run, or
-    why they do not stand in. The local comparison goes first, before any read of GitHub."""
+    why they do not stand in. What this box knows goes first, before any read of GitHub."""
+    unresolved = buildhistory.unresolved(subject.repo, config.command, candidate)
+    if unresolved is not None:
+        return f"this box's latest build of this very merge is recorded as {unresolved}"
     sides = [_git([*quiet, "ls-tree", "-d", rev, ".github"], tree) for rev in (tip, written)]
     if any(side.rc != 0 or not side.stdout for side in sides) or sides[0].stdout != sides[1].stdout:
         return "the merge changes .github, whose workflows would vouch for it (or it could not be compared)"

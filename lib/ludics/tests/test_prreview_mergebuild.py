@@ -2960,6 +2960,9 @@ class MergeRef(Repo):
             ("two readings", [green, [*green[:6], "in_progress", "-"]], "listed twice, differently"),
             ("no attempt", [[*green[:2], "0", *green[3:]]], "a row of another shape"),
             ("a short row", [green[:5]], "a row of another shape"),
+            # Unordered, a newer red with no time would sort behind the green.
+            ("no time", [green, ["-", "52", *green[2:7], "failure"]], "a row of another shape"),
+            ("another reading's path", [green, [*green[:3], "-", *green[4:]]], "listed twice, differently"),
         ):
             with self.subTest(name):
                 actions = self.actions(name)
@@ -3094,6 +3097,37 @@ class MergeRef(Repo):
         rc, out, _ = self.merge(self.actions("red rest", rest='test "$(git show -s --format=%s)" = main'))
         self.assertEqual((rc, self.ran()), (1, []), out)
         self.assertIn("FAILED (exit 1)", out)
+
+    def test_a_failure_on_this_box_is_not_gone_over(self) -> None:
+        """A read that failed once let the command run and fail; the next merge must not take the
+        older CI green over that red (local review of #1726)."""
+        red = os.path.join(self.dir, "red")
+        Path(red).touch()
+        actions = self.actions("red here")
+        actions.config = actions.config.replace(" # red here", f"; test ! -e {shlex.quote(red)}")
+        actions.refuse = {"/logs": "gh: Bad Gateway (HTTP 502)"}
+        rc, out, _ = self.merge(actions)
+        self.assertEqual((rc, self.ran()), (1, ["full", "full"]), out)  # the merge's, then the base alone
+        actions.refuse = {}
+        rc, out, _ = self.merge(actions)
+        self.assertEqual((rc, self.ran()), (1, ["full", "full"]), out)
+        self.assertIn(f"{self.NOT_IN}this box's latest build of this very merge is recorded as failed", out)
+        os.unlink(red)
+        rc, out, _ = self.merge(actions)
+        self.assertEqual((rc, self.ran()), (0, ["full"]), out)
+
+    def test_an_attempt_that_never_started_is_no_failure(self) -> None:
+        actions = self.actions("unstarted")
+        actions.refuse = {"/logs": "gh: Bad Gateway (HTTP 502)"}
+        refusing = Path(self.dir, "refusing.sh")
+        refusing.write_text("exit 1\n")
+        with mock.patch.object(mergebuild, "_slot_runner", return_value=str(refusing)):
+            rc, out, _ = self.merge(actions)
+        self.assertEqual((rc, self.ran()), (3, []), out)
+        actions.refuse = {}
+        with self.no_slot():
+            rc, out, _ = self.merge(actions)
+        self.assertEqual((rc, self.ran()), (0, []), out)
 
     def test_a_refresh_takes_no_merge_ref_and_an_overridden_rest_failure_runs_the_command(self) -> None:
         actions = self.actions("shared", rest="echo bad format; exit 1", more="recheck echo recheck; exit 9\n")

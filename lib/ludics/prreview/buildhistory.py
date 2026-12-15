@@ -171,10 +171,12 @@ def _tail(repo: str) -> list[str]:
     return lines[1:] if size > READ_BYTES else lines
 
 
-def passed(repo: str, command: str, candidate: Candidate) -> Pass | None:
-    """The pass that stands for building ``candidate`` again (THE PASSED CANDIDATE), or None."""
+def _latest(repo: str, command: str, candidate: Candidate, *, started: bool = False) -> tuple[dict[str, Any], bool]:
+    """The latest attempt recorded for ``candidate``, and whether a ``retained`` row settled it; empty
+    when there is none, an ``unreadable`` outcome after a line that does not decode (it could be a
+    later attempt's). ``started``: attempts whose command never began are passed over."""
     digest, key = _digest(command), asdict(candidate)
-    latest: dict[str, Any] = {}  # the latest attempt; empty when none is known
+    latest: dict[str, Any] = {}
     settled = False
     for line in _tail(repo):
         if not line:
@@ -184,15 +186,29 @@ def passed(repo: str, command: str, candidate: Candidate) -> Pass | None:
         except (ValueError, RecursionError):
             decoded = None
         if not isinstance(decoded, dict):
-            latest, settled = {}, False
+            latest, settled = {"outcome": "unreadable"}, False
             continue
         fields = cast(dict[str, Any], decoded)
         if fields.get("command") != digest or fields.get("candidate") != key:
             continue
         if fields.get("retained") is True:
             settled = settled or (bool(latest) and fields.get("log_dir") == latest.get("log_dir"))
-        else:
+        elif not started or fields.get("outcome") != "unstarted":
             latest, settled = fields, False
+    return latest, settled
+
+
+def unresolved(repo: str, command: str, candidate: Candidate) -> str | None:
+    """How this box's latest started attempt of ``candidate`` ended, when that is an answer no other
+    evidence goes over (mergebuild.py, THE MERGE REF): ``failed``, ``overran``, or not known. None:
+    no such attempt on record, or a pass."""
+    outcome = _latest(repo, command, candidate, started=True)[0].get("outcome", "passed")
+    return None if outcome == "passed" else str(outcome)
+
+
+def passed(repo: str, command: str, candidate: Candidate) -> Pass | None:
+    """The pass that stands for building ``candidate`` again (THE PASSED CANDIDATE), or None."""
+    latest, settled = _latest(repo, command, candidate)
     if not settled or latest.get("outcome") != "passed":
         return None
     at, seconds, log_dir = latest.get("at"), latest.get("seconds"), latest.get("log_dir")

@@ -1282,7 +1282,7 @@ slot, and one that failed, or whose base changed a file, builds again (#1723). `
 REF (#1726) from GitHub's answers down: named jobs that passed on this candidate leave the rest command
 or nothing to run, and the full command runs on every near miss (another merge or base tree, a run or
 job that is not green, recent and alone of its name, a log that does not name one checked-out commit, an
-unanswered read, a changed `.github`, a plan with no verdict). `lib/ludics/tests/test_prreview_watch.py` kills a merge-build retention
+unanswered read, a changed `.github`, a failure this box recorded, a plan with no verdict). `lib/ludics/tests/test_prreview_watch.py` kills a merge-build retention
 writer and checks that `watch` sweeps old staging, preserving fresh staging, locked staging, and
 published evidence.
 `lib/ludics/tests/test_prreview_commentonly.py` pins the comment reader's

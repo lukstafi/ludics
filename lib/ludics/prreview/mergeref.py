@@ -12,7 +12,8 @@ job, all of this holds; anything else is a reason, in words, and the merge build
 
   the run    the newest (``created_at``, then id) ``pull_request`` run of the job's workflow file at
              the gated head, ``completed`` with conclusion ``success``. An older green run never
-             stands in for a newer one. Listed rows of that run that disagree are no answer.
+             stands in for a newer one. Listed rows of that run that disagree, and a row of any run
+             without a readable time or id, are no answer.
   the job    in the attempt that row names, exactly one job of exactly that name, ``completed`` with
              conclusion ``success``: ``skipped`` and ``neutral`` ran nothing. A re-run's attempt
              also lists the jobs it carried over. It finished at most ``buildhistory.REUSE_SECONDS``
@@ -57,6 +58,7 @@ JOBS_JQ = ".jobs[] | {id, name, status, conclusion, completed_at} | @json"
 COMMIT_JQ = '[.sha, .tree.sha, (.parents | map(.sha) | join(" "))] | @tsv'
 
 _ID = re.compile(r"[1-9][0-9]*")
+_STAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")  # sorts as text
 _HEAD_COMMAND = re.compile(r"\[command\].*\bgit(?:\.exe)?\W* log -1\b.*")  # any spelling of it
 _HEAD_READ = re.compile(r"\[command\]/(?:\S*/)?git log -1 --format=%H")  # the one that is read
 
@@ -133,7 +135,8 @@ def _runs(session: GhSession, repo: str, gated: str) -> list[_Run]:
     runs: list[_Run] = []
     for line in records(_read(session, session.retry("read", ["api", "--paginate", path, "--jq", RUNS_JQ]), what)):
         fields = line.split("\t")
-        if len(fields) != 8 or not _ID.fullmatch(fields[1]) or not _ID.fullmatch(fields[2]):
+        shapes = zip((_STAMP, _ID, _ID), fields, strict=False)
+        if len(fields) != 8 or not all(shape.fullmatch(field) for shape, field in shapes):
             raise _NoAnswer(f"{what} could not be read (a row of another shape)")
         runs.append(_Run(*fields))
     return runs
@@ -145,7 +148,7 @@ def _newest(runs: list[_Run], workflow: str, gated: str) -> _Run:
     if not mine:
         raise _NoAnswer(f"{workflow} has no pull_request run at {gated[:8]}")
     run = newest_first(mine, lambda r: r.created, lambda r: r.rid, repr)[0]
-    if any(r != run for r in mine if r.rid == run.rid):
+    if any(r != run for r in runs if r.rid == run.rid):
         raise _NoAnswer(f"{workflow}'s run {run.rid} is listed twice, differently")
     if (run.status, run.conclusion) != ("completed", "success"):
         raise _NoAnswer(f"{workflow}'s newest run {run.rid} is {run.status}/{run.conclusion}, not completed/success")
