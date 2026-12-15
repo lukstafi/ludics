@@ -21,8 +21,9 @@
 #     with a `claude` or any other process beside it, a near miss of each recognised form, no app
 #     server, a child cgroup, a process or scope that does not read, or a process list that does
 #     not settle; a closing session is counted for a claude, for any process under the app's
-#     detached server, or when its scope or a process in it does not read, and not when its scope
-#     is gone; the busy line names each counted session;
+#     detached server, or when any read of its scope fails (a confirming one included, and a scope
+#     its directory lists that does not read), and not when that directory lists no such scope; the
+#     busy line names each counted session;
 #   - <box>.json: parseable, its fields for a quiet, busy, not-up, parked and refused run, and its
 #     sessions, null when the probe was not read;
 #   - a box not up on native Linux is left alone and its clock cleared;
@@ -105,12 +106,13 @@ cmd=${cmd//\/sys\/fs\/cgroup/$FAKE_ROOT/cgroup}
 XDG_SESSION_ID=${FAKE_OWN_SESSION:-7} bash -c "${cmd//\/proc\//$FAKE_ROOT/proc/}"
 SSH
 # The fake loginctl: FAKE_SESSIONS holds "id:class:state" words; FAKE_LOGINCTL_FAIL=list fails the
-# listing, =class every Class query. The other properties are one fixed login (its time given in
+# listing, =class every Class query, =blank answers one with nothing and exit 0. The other properties are one fixed login (its time given in
 # local time unless TZ asks for UTC), led by the pid in $FAKE_ROOT/leader-<id>.
 cat >"$tmp/bin/loginctl" <<'LOGINCTL'
 #!/usr/bin/env bash
 [ "${FAKE_LOGINCTL_FAIL:-}" = list ] && [ "$1" = list-sessions ] && exit 1
 [ "${FAKE_LOGINCTL_FAIL:-}" = class ] && [ "${4:-}" = Class ] && exit 1
+[ "${FAKE_LOGINCTL_FAIL:-}" = blank ] && [ "${4:-}" = Class ] && exit 0
 case "$1" in
   list-sessions) for s in $FAKE_SESSIONS; do printf '%5s 1000 lukstafi - 1 user - no -\n' "${s%%:*}"; done ;;
   show-session)
@@ -137,8 +139,12 @@ printf '%s\r\n' 'some banner a profile printed' "${FAKE_WIN_PROBE-IDLE_PROBE loa
 POWERSHELL
 # The fake cat: the real one, after which the process list just read has changed: FAKE_STARTS (or
 # nothing) has taken the place of the pid in FAKE_ENDS, and FAKE_CHURN=1 adds a line every time.
+# FAKE_REREAD_FAILS=1 reads each process list once and fails every later read.
 cat >"$tmp/bin/cat" <<'CAT'
 #!/usr/bin/env bash
+case "${FAKE_REREAD_FAILS:-}:${1:-}" in
+  1:*/cgroup.procs) [ ! -e "$1.read" ] || exit 1; : >"$1.read" ;;
+esac
 /bin/cat "$@" || exit
 case "${FAKE_ENDS:-}${FAKE_CHURN:-}:${1:-}" in
   :*) ;;
@@ -227,6 +233,7 @@ busy_case "no linux alias on the endpoint row" "no linux alias on its endpoint-m
 busy_case "a probe past its deadline" "probe over rog-nv-linux unanswered or unreadable" FAKE_SSH_HANG=1
 busy_case "a failed session listing" "probe over rog-nv-linux unanswered or unreadable" FAKE_LOGINCTL_FAIL=list
 busy_case "sessions whose class does not read" "4 other user session(s)" FAKE_LOGINCTL_FAIL=class
+busy_case "sessions whose class reads empty" "4 other user session(s)" FAKE_LOGINCTL_FAIL=blank
 # Controls: the probe's own session, a closing one, manager and greeter classes are not counted
 # (BASE_SESSIONS holds all four, and every quiet case above ran with it), and a load at the bound
 # is quiet.
@@ -339,6 +346,14 @@ scope 4 113 111
 busy_case "a closing session with a process that does not read" "1 other user session(s): 4 (" "FAKE_SESSIONS=$APP 4:user:closing"
 scope 4 111
 app_quiet "control: a closing session with a leftover process and no app server" "$BASE_SESSIONS 4:user:closing"
+scope 4 ''
+app_quiet "control: a closing session with no process left in its scope" "$BASE_SESSIONS 4:user:closing"
+busy_case "the same scope when the read that confirms it fails" "1 other user session(s): 4 (" \
+  "FAKE_SESSIONS=$BASE_SESSIONS 4:user:closing" FAKE_REREAD_FAILS=1
+# A name its directory lists and that leads nowhere: no read or lookup of it succeeds, root's included.
+ln -s nowhere "$FAKE_ROOT/cgroup/user.slice/user-1000.slice/session-5.scope"
+busy_case "a closing session whose scope is listed and cannot be looked up" "1 other user session(s): 5 (" \
+  "FAKE_SESSIONS=$BASE_SESSIONS 5:user:closing"
 # Out of reach: with the directory above it missing too, the scope's absence says nothing. (A mode
 # that denies the lookup would not deny it to root.)
 mv "$FAKE_ROOT/cgroup/user.slice/user-1000.slice" "$tmp/slice"

@@ -36,14 +36,16 @@
 #                          --bridge or --serve (later arguments are not read)
 #         Any other process keeps the session counted, a `claude` under the server included, and so
 #         does one that does not read, and a scope that cannot be read, has a child cgroup, or whose
-#         process list changed during each of three looks. An ssh tunnel or an sftp transfer with no app server is counted;
-#         a file the app itself is copying is not seen;
-#       - a closing one, unless its scope or a process in it cannot be read, or the scope holds a
-#         `claude` (its comm or its program's file name, or a program under .claude/remote/ccd-cli/),
-#         or the app's `server --serve` and any process outside the list. The app's first connection
-#         leaves that server behind in its own, now closing, scope, and later connections reach it
-#         through a --bridge, so that is where a Code session's `claude` runs. Anything else a
-#         closed login left running is not counted, a command a dead `claude` started included.
+#         process list changed during each of three looks. An ssh tunnel or an sftp transfer with
+#         no app server is counted; a file the app itself is copying is not seen;
+#       - a closing one, on one of two positive readings. Its scope is gone: the directory that
+#         would hold it was listed, and the listing does not name it. Or its scope was read in full
+#         and holds neither a `claude` (its comm or its program's file name, or a program under
+#         .claude/remote/ccd-cli/) nor the app's `server --serve` with any process outside the
+#         list. Every other outcome of any read counts it. The app's first connection leaves that
+#         server behind in its own, now closing, scope, and later connections reach it through a
+#         --bridge, so that is where a Code session's `claude` runs. Anything else a closed login
+#         left running is not counted, a command a dead `claude` started included.
 # A WSL box:
 #   - its status line carries exactly os=windows, lan=UP or win=UP, lane-lock=free,
 #     hold-lock=free and reservations=0. os=wsl is busy: a guest answered;
@@ -168,8 +170,8 @@ name() { c=$(cat "/proc/$1/comm" 2>/dev/null | tr -cd 'A-Za-z0-9._:@()-'); case 
 # plumbing <pid>: 0 for one of the recognised forms, setting app for the app's server and serve for
 # --serve; 1 for another process, setting claude for a claude; 2 for one that does not read.
 plumbing() {
-  args=$(cat "/proc/$1/cmdline" 2>/dev/null | tr '\0' '\n'); comm=$(cat "/proc/$1/comm" 2>/dev/null)
-  [ -n "$args" ] && [ -n "$comm" ] || return 2
+  args=$({ tr '\0' '\n' <"/proc/$1/cmdline"; } 2>/dev/null) && comm=$(cat "/proc/$1/comm" 2>/dev/null) &&
+    [ -n "$args" ] && [ -n "$comm" ] || return 2
   exe=${args%%"$nl"*}; rest=${args#*"$nl"}
   case "$comm" in
     sshd-session) case "$args" in "sshd-session: "*" [priv]"|"sshd-session: "*"@notty") return 0 ;; esac ;;
@@ -183,8 +185,9 @@ plumbing() {
   return 1
 }
 # scan <scope directory>: sets app, serve, claude, unread (1: something in the scope did not read)
-# and other, a process that is not plumbing. A look counts when the process list is the same after
-# it as before, so one that ended or took another's place meanwhile is looked for again. One
+# and other, a process that is not plumbing. A read that fails, by its exit status, leaves unread at
+# 1, and an unread scope is never skipped. A look counts when the process list is the same after it
+# as before, so one that ended or took another's place meanwhile is looked for again. One
 # process that is not plumbing settles a live session, and a claude a closing one.
 scan() {
   for look in 1 2 3; do
@@ -202,7 +205,8 @@ scan() {
         2) unread=1 ;;
       esac
     done
-    if [ "$(cat "$1/cgroup.procs" 2>/dev/null)" = "$pids" ]; then
+    again=$(cat "$1/cgroup.procs" 2>/dev/null) || break
+    if [ "$again" = "$pids" ]; then
       [ "$unread" = 0 ] || [ "$other" != - ] || other='?'
       return
     fi
@@ -212,16 +216,19 @@ scan() {
 ids=$(loginctl list-sessions --no-legend 2>/dev/null) || exit 1
 for id in $(printf '%s\n' "$ids" | awk '{print $1}'); do
   [ "$id" = "$own" ] && continue
-  class=$(loginctl show-session "$id" -p Class --value 2>/dev/null) || { n=$((n + 1)); words="$words $id,?,?,?,?,counted"; continue; }
+  class=$(loginctl show-session "$id" -p Class --value 2>/dev/null) && [ -n "$class" ] || { n=$((n + 1)); words="$words $id,?,?,?,?,counted"; continue; }
   [ "$class" = user ] || continue
-  state=$(loginctl show-session "$id" -p State --value 2>/dev/null) || { n=$((n + 1)); words="$words $id,?,?,?,?,counted"; continue; }
+  state=$(loginctl show-session "$id" -p State --value 2>/dev/null) && [ -n "$state" ] || { n=$((n + 1)); words="$words $id,?,?,?,?,counted"; continue; }
   about=$(TZ=UTC loginctl show-session "$id" -p User -p Remote -p Timestamp -p Leader 2>/dev/null)
   uid=$(printf '%s\n' "$about" | sed -n 's/^User=//p')
   scope=/sys/fs/cgroup/user.slice/user-$uid.slice/session-$id.scope
   scan "$scope"
   if [ "$state" = closing ]; then
-    # A scope that is gone, not merely out of reach, has no process left either.
-    [ -n "$uid" ] && [ -x "${scope%/*}" ] && [ ! -e "$scope" ] && continue
+    # Skipped on a positive reading alone: the scope's directory was listed without it, or the scope
+    # was read in full and holds nothing that counts. Every other outcome of any read counts.
+    if beside=$(ls "${scope%/*}" 2>/dev/null); then
+      case "$nl$beside$nl" in *"$nl${scope##*/}$nl"*) ;; *) continue ;; esac
+    fi
     [ "$unread" = 1 ] || [ "$claude" = 1 ] || { [ "$serve" = 1 ] && [ "$other" != - ]; } || continue
   fi
   where=$(printf '%s\n' "$about" | sed -n 's/^Remote=yes$/remote/p; s/^Remote=no$/local/p')
