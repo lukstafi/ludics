@@ -464,8 +464,16 @@ plus the `--command` form to pass a literal `--` or a helper option name verbati
   suite and `--also` files are copied as each run starts, so leave them alone meanwhile). It
   then reports, per mutant, `killed` with the lines it turned red (`--red <ERE>`, default
   `^(FAIL|ERROR)[: ]`, at most 10 listed), `SURVIVED` (the finding: no case saw it), or `refused`,
-  and a closing count; it exits 125 on any refusal, else 1 on any survivor, else 0. The header's
-  BOUNDARY states the report's lines.
+  a closing count, and the same as a Markdown table for the PR body, headed by the commit, whether
+  the tree was clean, and the run directory; it exits 125 on any refusal, else 1 on any survivor,
+  else 0. The header's BOUNDARY states the report's lines.
+- `--mutants <spec>.toml` (#1622) is the same batch from a spec, so no task writes a mutation script
+  of its own: exact `old` and `new` text, which must stand once in the file, instead of sed; a
+  mutant of several edits; or paths as an earlier commit had them (old code, this head's tests).
+  Each mutant names the test it must turn `red`. The tree with no mutant runs first, must pass, and
+  is where every mutant is checked to apply, before any of them runs. A run that fails without the
+  named red line (a build error, a filter matching no test) is `MISSED`, and exits 1 as a survivor
+  does. The form, with an example of each kind, is the head of `lib/ludics/mutants.py`.
 
 In the run's tree the copies come first, then the reverts, then the mutations, whatever the
 flags' order. A plain base run warns when every file the branch changes is carried into it (#501):

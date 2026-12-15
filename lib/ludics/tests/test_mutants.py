@@ -1,0 +1,232 @@
+"""ludics.mutants: the TOML spec, a mutant in a run's tree, and the batch's report (ludics#1622).
+
+The helper around it, and the form of one sed expression a line, are scripts/test-run-against-base.sh's.
+"""
+
+import os
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+from ludics import mutants
+from ludics.mutants import Edit, Mutant, Refused
+
+RED = "^(FAIL|ERROR)[: ]"
+
+
+def spec(source: str, top: str = "/") -> list[Mutant]:
+    return mutants.read_spec(source.encode(), top)
+
+
+class Case(unittest.TestCase):
+    def setUp(self) -> None:
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.dir = Path(os.path.realpath(temp.name))
+
+    def refused(self, what: str) -> "unittest.case._AssertRaisesContext[Refused]":  # pyright: ignore[reportPrivateUsage]
+        return self.assertRaisesRegex(Refused, what)
+
+
+class Spec(Case):
+    def test_the_docstring_s_example_is_read_as_it_says(self) -> None:
+        doc = mutants.__doc__ or ""
+        example = doc.split("escaped::\n", 1)[1].split("\nFiles and paths are", 1)[0]
+        example = "\n".join(line[4:] for line in example.split("\n")).replace("f7f9440c", "HEAD")
+        repo = Tree.make(self.dir / "repo")
+        one, two, old = spec(example, str(repo))
+        self.assertEqual(one.red, ["test_a_hold_holds_the_line_off"])
+        self.assertEqual(one.edits[0].old, "            if hold is not None:\n                return")
+        self.assertEqual(one.edits[0].new, "            pass")
+        self.assertEqual([edit.file for edit in two.edits], ["a.py", "b.py"])
+        self.assertEqual(two.red, ["test_one", "test_two"])
+        self.assertEqual(old.paths, ["lib/ludics", ":(exclude)lib/ludics/tests"])
+        self.assertRegex(old.rev, "^[0-9a-f]{40}$")
+        mutants.write_plan([one, two, old], self.dir)
+        self.assertEqual(mutants.read_plan(self.dir), [one, two, old])
+
+    def test_every_bad_mutant_is_named_at_once(self) -> None:
+        good = 'name = "a"\nred = "t"\nfile = "f"\nold = "x"\nnew = "y"\n'
+        for bad, what in {
+            good.replace('red = "t"\n', ""): "red must be a non-blank string",
+            good.replace('"t"', "[]"): "red is an empty list",
+            good.replace('"t"', '["t", " "]'): "red must be a non-blank string",
+            good.replace('"t"', '"""t\nu"""'): "red must be one line",
+            good.replace('"a"', '"a\\n"'): "name must be one line",
+            good.replace('"x"', '""'): "old must be a non-blank string",
+            good.replace('"x"', '"y"'): "old and new are the same",
+            good + 'test = "t"\n': "unknown or misplaced key test",
+            good + 'from = "HEAD"\n': "misplaced key file, new, old",
+            good + "edits = []\n": "misplaced key file, new, old",
+            'name = "a"\nred = "t"\nedits = []\n': "edits must be a list",
+            'name = "a"\nred = "t"\nedits = ["x"]\n': "edits must be a list",
+            'name = "a"\nred = "t"\nfrom = "no-such"\npaths = ["f"]\n': "no such commit: no-such",
+        }.items():
+            with self.subTest(what), self.assertRaises(Refused) as caught:
+                spec(f"[[mutant]]\n{bad}[[mutant]]\n{good.replace('"a"', '"b"')}[[mutant]]\nname = 3\n")
+            first, *rest = str(caught.exception).split("\n")
+            self.assertRegex(first, r"^\[1\] .*" + what)
+            self.assertEqual(rest, ["[3]: name must be a non-blank string"])
+        with self.refused(r"^\[2\] 'a': its name is an earlier mutant's$"):
+            spec(f"[[mutant]]\n{good}[[mutant]]\n{good}")
+
+    def test_a_file_that_is_no_spec(self) -> None:
+        for source, what in (("a file s/x/y/", "not TOML"), ("", r"no \[\[mutant\]\]"), ("x = 1", "key x")):
+            with self.subTest(source), self.refused(what):
+                spec(source)
+
+
+class Tree(Case):
+    """A mutant in a run's tree: here a repository whose second commit changed two files."""
+
+    @staticmethod
+    def git(repo: Path, *args: str) -> str:
+        name = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+        ran = subprocess.run(["git", "-C", str(repo), *name, *args], capture_output=True, text=True, check=True)
+        return ran.stdout.strip()
+
+    @staticmethod
+    def make(repo: Path) -> Path:
+        (repo / "lib/tests").mkdir(parents=True)
+        Tree.git(repo, "init", "-q")
+        for text in ("old", "new"):
+            (repo / "lib/code").write_text(f"{text} code\nkept\n")
+            (repo / "lib/tests/case").write_text(f"{text} case\n")
+            if text == "new":
+                (repo / "lib/added").write_text("added\n")
+            Tree.git(repo, "add", "-A")
+            Tree.git(repo, "commit", "-qm", text)
+        return repo
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.repo = Tree.make(self.dir / "repo")
+        self.code = self.repo / "lib/code"
+
+    def test_edits_apply_in_order_and_keep_the_mode(self) -> None:
+        self.code.chmod(0o755)
+        edits = [Edit("lib/code", "new code\nk", "k"), Edit("lib/code", "kept", "gone")]
+        edits.append(Edit("lib/added", "added\n", ""))
+        mutants.apply(Mutant("m", ["t"], edits), str(self.repo))
+        self.assertEqual(self.code.read_text(), "gone\n")
+        self.assertEqual((self.repo / "lib/added").read_text(), "")
+        self.assertEqual(self.code.stat().st_mode & 0o777, 0o755)
+
+    def test_an_edit_that_empties_its_file_is_what_the_next_one_reads(self) -> None:
+        edits = [Edit("lib/added", "added\n", ""), Edit("lib/added", "added", "back")]
+        with self.refused("found 0 times in lib/added"):
+            mutants.apply(Mutant("m", ["t"], edits), str(self.repo))
+        self.assertEqual((self.repo / "lib/added").read_text(), "added\n")
+
+    def test_an_anchor_stands_exactly_once_and_every_stale_one_is_named(self) -> None:
+        self.code.write_text("new code\nnew code\n")
+        bad = [Mutant("twice", ["t"], [Edit("lib/code", "new", "x")])]
+        bad.append(Mutant("good", ["t"], [Edit("lib/added", "added", "x")]))
+        bad.append(Mutant("gone", ["t"], [Edit("lib/code", "\n  old\nx", "x")]))
+        with self.assertRaises(Refused) as caught:
+            mutants.check_all(bad, str(self.repo))
+        self.assertEqual(
+            str(caught.exception),
+            "[1] twice: old text found 2 times in lib/code, not once: 'new'\n"
+            "[3] gone: old text found 0 times in lib/code, not once: 'old'",
+        )
+
+    def test_only_a_regular_file_of_the_tree_is_edited(self) -> None:
+        (self.dir / "outside").write_text("new")
+        os.symlink(self.code, self.repo / "link")
+        os.symlink(self.repo / "lib", self.repo / "libs")
+        os.mkfifo(self.repo / "fifo")
+        for name in ("link", "libs/code", "lib", "fifo", "../outside", str(self.dir / "outside"), ".git"):
+            with self.subTest(name), self.refused("is not the path, from the checkout's root, of a regular file"):
+                mutants.check(Mutant("m", ["t"], [Edit(name, "new", "x")]), str(self.repo))
+        with self.refused("nope is not in the run's tree .*--also"):
+            mutants.check(Mutant("m", ["t"], [Edit("nope", "new", "x")]), str(self.repo))
+
+    def test_old_code_under_this_head_s_tests(self) -> None:
+        rev = self.git(self.repo, "rev-parse", "HEAD^")
+        mutants.apply(Mutant("m", ["t"], rev=rev, paths=["lib", ":(exclude)lib/tests"]), str(self.repo))
+        self.assertEqual(self.code.read_text(), "old code\nkept\n")
+        self.assertFalse((self.repo / "lib/added").exists())
+        self.assertEqual((self.repo / "lib/tests/case").read_text(), "new case\n")
+
+    def test_old_code_that_is_no_other_code(self) -> None:
+        head = self.git(self.repo, "rev-parse", "HEAD")
+        with self.refused(f"lib is as it was at {head[:12]}: that is not a mutant"):
+            mutants.check(Mutant("m", ["t"], rev=head, paths=["lib"]), str(self.repo))
+
+
+class Report(Case):
+    def report(self, plan: list[Mutant], *runs: tuple[int, str], unmutated: str = "ok\n") -> tuple[list[str], int]:
+        mutants.write_plan(plan, self.dir)
+        for k, log in enumerate([unmutated, *(log for _, log in runs)]):
+            (self.dir / f"mutant.{k}").write_text(log)
+        return mutants.report(self.dir, RED, True, "At X", [status for status, _ in runs])
+
+    def test_a_kill_names_its_test(self) -> None:
+        plan = [Mutant(name, ["test_a"], [Edit("f", "x", "y")]) for name in "abcdefg"]
+        lines, status = self.report(
+            plan,
+            (1, "FAIL: test_a (m.C.test_a)\nFAIL: test_z\n"),
+            (1, "test_a ... ok\nFAIL: test_a_b (m.C.test_a_b)\n"),
+            (5, "test_a: NO TESTS RAN\n"),
+            (0, "test_a ... ok\n"),
+            (124, "test_a ... \n"),
+            (125, "run-against-base: note: n\nrun-against-base: cannot\n"),
+            (1, "FAIL: test_a printed\n"),
+            unmutated="FAIL: test_a printed\nok\n",
+        )
+        self.assertEqual(status, 125)
+        prefix = "run-against-base: batch: "
+        self.assertEqual(
+            [line.removeprefix(prefix) for line in lines if line.startswith(prefix)],
+            [
+                "[1] a: killed, exit 1, 2 red",
+                "[1]   FAIL: test_a (m.C.test_a)",
+                "[1]   FAIL: test_z",
+                "[2] b: MISSED, exit 1, 1 red, no red line names test_a",
+                "[2]   FAIL: test_a_b (m.C.test_a_b)",
+                "[3] c: MISSED, exit 5, nothing red, no red line names test_a",
+                "[4] d: SURVIVED, exit 0",
+                "[5] e: MISSED, exit 124 (timed out), nothing red, no red line names test_a",
+                "[6] f: refused, exit 125: cannot",
+                "[7] g: MISSED, exit 1, nothing red, no red line names test_a",
+                "1 killed, 1 survived, 4 missed, 1 refused, of 7; survived: [4]; missed: [2] [3] [5] [7]; refused: [6]",
+            ],
+        )
+
+    def test_the_exit_status(self) -> None:
+        one = [Mutant("a", ["t"], [Edit("f", "x", "y")])]
+        self.assertEqual(self.report(one, (1, "FAIL: t\n"))[1], 0)
+        self.assertEqual(self.report(one, (1, "boom\n"))[1], 1)
+        self.assertEqual(self.report(one, (0, ""))[1], 1)
+        self.assertEqual(self.report([Mutant("f: s/x/y/")], (1, "boom\n"))[1], 0)
+
+    def test_every_named_test_must_go_red(self) -> None:
+        plan = [Mutant("a", ["t1", "t2"], [Edit("f", "x", "y")])]
+        self.assertEqual(self.report(plan, (1, "FAIL: t1\nERROR: t2\n"))[1], 0)
+        lines, status = self.report(plan, (1, "FAIL: t1\n"))
+        self.assertEqual((status, lines[0]), (1, "run-against-base: batch: [1] a: MISSED, exit 1, 1 red, no red line names t2"))
+
+    def test_the_table(self) -> None:
+        plan = [Mutant("a|b *c*", ["t|1"], [Edit("f", "x", "y"), Edit("f", "z", "y"), Edit("g", "x", "y")])]
+        plan.append(Mutant("old", ["t"], rev="0123456789abcdef", paths=["lib"]))
+        lines, _ = self.report(plan, (1, "FAIL: t|1 `q`\n"), (0, ""))
+        start = lines.index("At X: 1 killed, 1 survived, 0 missed, 0 refused, of 2; survived: [2].")
+        self.assertEqual(
+            lines[start - 1 :],
+            [
+                "",
+                lines[start],
+                "",
+                "| # | mutant | in | verdict | red line |",
+                "|---|---|---|---|---|",
+                r"| 1 | a\|b \*c\* | `f`, `g` | killed, exit 1, 1 red | `` FAIL: t\|1 `q` `` |",
+                "| 2 | old | `lib` at `0123456789ab` | SURVIVED, exit 0 |  |",
+                "",
+            ],
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()
