@@ -1640,6 +1640,16 @@ test_a_selection_waits_on_an_advisory_check_it_names() {
   assert_not_contains "$(cat "$REQUEST_LOG")" "ship-pr-advisory-checks" "the advisory file is not read"
 }
 
+# The selection reaches grep as typed, a doubled backslash included: Git Bash's grep reads its own
+# command line and took `\\` for one, so this alternation read as a literal `|` there (ludics#1661).
+test_a_selection_with_a_doubled_backslash_reaches_grep_whole() {
+  reset_fixture
+  CHECK_RUNS_SEQ=("$(check_runs_json '[{"name":"cix","conclusion":"success","html_url":"c"}]')")
+  RUNS_SEQ=("$(runs_json '[{"name":"ci","status":"completed","conclusion":"success"}]')")
+  run_checks --check '^ci(\\|x)$'
+  assert_eq "$GATE_RC" 0 "the alternation selects cix ($GATE_OUTPUT)"
+}
+
 # Round 1 of the review of ludics-lite#38, P1: a run cancelled while still QUEUED reports
 # `completed` with no check runs behind it. Stopped is not judged anywhere else in this file, and
 # it is not absence here.
@@ -2649,6 +2659,7 @@ tests=(
   test_settle_without_a_wait_is_a_usage_error
   test_a_selection_matching_nothing_is_refused
   test_a_selection_waits_on_an_advisory_check_it_names
+  test_a_selection_with_a_doubled_backslash_reaches_grep_whole
   test_merge_regates_an_absent_verdict_when_the_base_moved
   test_merge_lands_an_absent_verdict_the_moved_base_still_settles
 )

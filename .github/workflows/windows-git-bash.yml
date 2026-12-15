@@ -51,7 +51,9 @@ jobs:
     # rows 0 and 10. In that PR's dispatch 47693329029 cleanup's parts took 7.1 and 6.5 and the
     # lib suite 7.4, and the rows' jobs 6.8-16.7 minutes, the 16.7 the watch suite's row (its 13.1
     # above); 25 stays. Since ludics#1550 row 10 also runs test-cache-misses.py, 0.2 minutes in
-    # dispatch 47705224765. A new suite joins the row it fits in, or a new row: add its index to the matrix,
+    # dispatch 47705224765. Since ludics#1661 the api-contract suite, grown from 16 cases to 52 at
+    # about 20 s each, runs in three SHIP_PR_TEST_SHARD parts, the first alone in row 9 and the
+    # others beside cleanup's halves in rows 0 and 10. A new suite joins the row it fits in, or a new row: add its index to the matrix,
     # whose size the proof step checks against the rows the conditions name.
     timeout-minutes: 25
     strategy:
@@ -233,16 +235,31 @@ jobs:
         continue-on-error: true
         if: ${{ !cancelled() && steps.platform.outcome == 'success' && strategy.job-index == 8 && (!inputs.suite || inputs.suite == 'test_checkprompts_cli_checks.py') }}
         run: scripts/py -m unittest ludics.tests.test_checkprompts_cli_checks || { echo '::error title=Git Bash suite failed::test_checkprompts_cli_checks.py'; exit 1; }
-      - name: pr-review fixtures, the live-API contract's own logic
+      - name: pr-review fixtures, the live-API contract's own logic, part 1 of 3
+        # A third of its cases each (SHIP_PR_TEST_SHARD): whole, the suite ran past the job's cap
+        # every night once it had 52 cases (ludics#1661). Parts 2 and 3 are in rows 0 and 10.
+        env:
+          SHIP_PR_TEST_SHARD: 0/3
         if: ${{ !cancelled() && steps.platform.outcome == 'success' && strategy.job-index == 9 && (!inputs.suite || inputs.suite == 'test-pr-review-api-contract.sh') }}
-        run: ship-pr/scripts/test-pr-review-api-contract.sh || { echo '::error title=Git Bash suite failed::test-pr-review-api-contract.sh'; exit 1; }
+        run: ship-pr/scripts/test-pr-review-api-contract.sh || { echo '::error title=Git Bash suite failed::test-pr-review-api-contract.sh, part 1 of 3'; exit 1; }
       - name: Keep the cleanup suite's per-case logs
+        # Before the steps that share the rows, so a cleanup part stopped at its cap leaves its logs.
         if: (strategy.job-index == 0 || strategy.job-index == 10) && (failure() || cancelled() || steps.cleanup_part_1.outcome == 'failure' || steps.cleanup_part_2.outcome == 'failure')
         uses: actions/upload-artifact@v4
         with:
           name: cleanup-logs-git-bash-row-${{ strategy.job-index }}
           path: ${{ runner.temp }}/cleanup-logs
           if-no-files-found: ignore
+      - name: pr-review fixtures, the live-API contract's own logic, part 2 of 3
+        env:
+          SHIP_PR_TEST_SHARD: 1/3
+        if: ${{ !cancelled() && steps.platform.outcome == 'success' && strategy.job-index == 0 && (!inputs.suite || inputs.suite == 'test-pr-review-api-contract.sh') }}
+        run: ship-pr/scripts/test-pr-review-api-contract.sh || { echo '::error title=Git Bash suite failed::test-pr-review-api-contract.sh, part 2 of 3'; exit 1; }
+      - name: pr-review fixtures, the live-API contract's own logic, part 3 of 3
+        env:
+          SHIP_PR_TEST_SHARD: 2/3
+        if: ${{ !cancelled() && steps.platform.outcome == 'success' && strategy.job-index == 10 && (!inputs.suite || inputs.suite == 'test-pr-review-api-contract.sh') }}
+        run: ship-pr/scripts/test-pr-review-api-contract.sh || { echo '::error title=Git Bash suite failed::test-pr-review-api-contract.sh, part 3 of 3'; exit 1; }
 
   report:
     name: report a red nightly run

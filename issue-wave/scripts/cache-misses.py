@@ -10,10 +10,10 @@ It runs under any python3 (written for 3.9, the oldest a Mac's /usr/bin/python3 
 scripts/py picks the interpreter (>= 3.12) and sets the package path. Elsewhere scripts/py
 replaces this process. Under native Windows Python (Git Bash) scripts/py, a bash script, goes
 through the bash on PATH, as ludics.proc.command_argv hands it a `#!` script. Each word is
-double-quoted by the C runtime's rules, since bash is an MSYS program, which expands an unquoted
-word of its command line as a glob, braces included; the quoting is lib/ludics/winargs.py's (and
-so ludics.proc's), the one module of the package this file loads, written to load under any
-python3. And MSYS2_ARG_CONV_EXCL=* keeps that bash from rewriting a Unix-shaped argument into a
+double-quoted, since bash is an MSYS program, which expands an unquoted word of its command
+line as a glob, braces included, and reads a doubled backslash as one; the quoting is
+lib/ludics/winargs.py's (and so ludics.proc's), the one module of the package this file loads,
+written to load under any python3. And MSYS2_ARG_CONV_EXCL=* keeps that bash from rewriting a Unix-shaped argument into a
 Windows path as it starts the native interpreter, the caller's own value noted in
 LUDICS_CALLER_ARG_CONV_EXCL, which the entry point puts back before it runs anything
 (pr-review.sh's forward does the same). The import writes no bytecode: the checkout is a served
