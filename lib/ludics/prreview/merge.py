@@ -1675,8 +1675,9 @@ class Merge:
             3,
             f"{said} {repo}#{pr} is NOT merged as of {self.LANDING_READS} reads {self.LANDING_PAUSE}s apart ({line},",
             f"head {head[:8]}{'' if head == gated else f', no longer the gated {gated[:8]}'}"
-            f"{', auto-merge ARMED: gh pr merge --disable-auto takes it back' if armed == 'true' else ''}), and the call was not sent again. Read it once more over",
-            f"REST {confirm} before retrying: the request may still land.",
+            f"{', auto-merge ARMED: gh pr merge --disable-auto takes it back' if armed == 'true' else ''}),",
+            f"and the call was not sent again. Read it once more over REST {confirm} before retrying:",
+            "the request may still land.",
         )
 
     # The state line, then a tab and the head (ludics#823). A merged PR's REST ``.head.sha`` is the

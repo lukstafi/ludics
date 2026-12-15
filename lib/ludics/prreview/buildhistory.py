@@ -30,9 +30,9 @@ an outcome of ``passed`` or ``overran``, nonnegative integer seconds and a posit
 The timing reader ignores ``log_dir`` and other fields. Any other line is skipped. A file that
 cannot be read is no history.
 These reads, and every write, inform a message, so they are fail-open: a write that fails is dropped,
-and neither changes a merge's verdict. THE PASSED CANDIDATE is the one reader that does. Artifact copying and its failure
-policy belong to mergebuild.py (LOG RETENTION). Nothing trims the file, and only its tail is ever
-read.
+and neither changes a merge's verdict. THE PASSED CANDIDATE is the one reader that does. Artifact
+copying and its failure policy belong to mergebuild.py (LOG RETENTION). Nothing trims the file, and
+only its tail is ever read.
 
 THE ADVICE (``overrun_advice``). A re-run LIKELY REPEATS the overrun when an earlier run overran a
 bound at least this high, or when the slowest pass took ``TIGHT`` or more of the bound: the bound is
