@@ -648,6 +648,11 @@ placed() { printf 'placements=%s' "$(jq -cn --args '[$ARGS.positional as $a | ra
 section_left() {
   local active left nl=$'\n'
   [ -n "$CURRENT_SECTION" ] || return 0
+  # A worker that gave no reply within the suite's bound (`within`), whoever waited on it.
+  if [ -s "$TMP/overdue" ]; then
+    ko "section \"$CURRENT_SECTION\": no reply within ${REPLY_WAIT}s from $(sort -u "$TMP/overdue" | tr '\n' ' ')"
+    rm -f "$TMP/overdue"
+  fi
   if active=$(env FLEET_BOXES="testbox other" "$FW" execution list --active 2>/dev/null) &&
       [ -n "$active" ] &&
       left=$(jq -r --arg seen "$SECTION_LEAKED" '
@@ -1353,23 +1358,31 @@ B=(env ISSUE_WAVE_STATE="$TMP/state-b" FLEET_ANCHOR_STATE="$ISSUE_WAVE_STATE" "$
 lease_dir() { dirname "$(grep -lx "repo=$1" "$ISSUE_WAVE_STATE"/leases/*/lease)"; }
 need_lease() { "$FW" claim --repos example/project >/dev/null || ko "could not claim the coordinator lease (setup, not the launcher)"; }
 # within <worker> <attach command...>: an attach with a bound. attach waits for as long as its worker
-# runs, so a message the CLI lost held a section to its watchdog (ludics#1788); past REPLY_WAIT the
-# worker's session is ended, which ends the attach too, with a VANISHED verdict.
+# runs, so a message the CLI lost held a section to its watchdog (ludics#1788). Past REPLY_WAIT the
+# worker is ended -- its session, then any CLI that outlived it, by session id or record path --
+# which is what ends the attach, VANISHED. The worker is also named in $TMP/overdue, which fails the
+# section whether or not the caller read the verdict (section_left; a `settle` reads none).
 REPLY_WAIT=90   # seconds: for a reply here, and for an echo where a case pins `delivered`
+# shellcheck disable=SC2016 # expanded by the bash it is handed to: <worker> <its record> <tmux command...>
+END_OVERDUE='w=$1 d=$2; shift 2; printf "%s\n" "$w" >> "$TMP/overdue"
+  sid=$(sed -n "s/^session=//p" "$d/meta"); "$@"; sleep 1; exec pkill -KILL -f -- "${sid:+$sid|}$d/"'
 within() {
   local w="$1" bound wrc; shift
-  perl -e 'sleep shift; exec @ARGV' "$REPLY_WAIT" "$REAL_TMUX" -L "$FLEET_TMUX_SOCKET" kill-session -t "=iw-${w//./_}" >/dev/null 2>&1 &
+  # One process until the bound, so the kill below leaves no sleep behind.
+  TMP="$TMP" perl -e 'sleep shift; exec @ARGV' "$REPLY_WAIT" "$BASH" -c "$END_OVERDUE" overdue "$w" "$ISSUE_WAVE_STATE/workers/$w" \
+    "$REAL_TMUX" -L "$FLEET_TMUX_SOCKET" kill-session -t "=iw-${w//./+}" >/dev/null 2>&1 &
   bound=$!
   "$@"; wrc=$?
-  kill "$bound" 2>/dev/null || echo "(no reply within ${REPLY_WAIT}s: the test ended $w's session)"
-  wait "$bound" 2>/dev/null
+  kill "$bound" 2>/dev/null; wait "$bound" 2>/dev/null
+  ! grep -qxF -- "$w" "$TMP/overdue" 2>/dev/null || echo "($w gave no reply within ${REPLY_WAIT}s: the test ended it)"
   return "$wrc"
 }
-# echoed <worker> <uuid>: wait until the CLI has echoed the input line of that uuid, REPLY_WAIT at most.
+# echoed <worker> <uuid>: wait until the CLI has echoed the input line of that uuid, REPLY_WAIT at
+# most. Nonzero, with its FAIL printed, when it did not: the cases after it need that turn.
 echoed() {
   local t0=$SECONDS
   until grep -q "\"uuid\":\"$2\".*\"isReplay\":true" "$ISSUE_WAVE_STATE/workers/$1/stream.jsonl" 2>/dev/null; do
-    [ $((SECONDS - t0)) -lt "$REPLY_WAIT" ] || { ko "$1 did not echo $2 within ${REPLY_WAIT}s"; return; }
+    [ $((SECONDS - t0)) -lt "$REPLY_WAIT" ] || { ko "$1 did not echo $2 within ${REPLY_WAIT}s"; return 1; }
     sleep 0.25
   done
 }
@@ -2686,7 +2699,7 @@ expect "a message echoed but never answered before the CLI exited is FAILED, not
 # section at its first failed one, since the groups after it read the worker it left (ludics#1788).
 section "unstick" && {
 fail0=$fail
-section_clean() { [ "$fail" -eq "$fail0" ]; }
+section_clean() { [ "$fail" -eq "$fail0" ] && [ ! -s "$TMP/overdue" ]; }
 for once in 1; do
 need_lease
 # ludics-lite#259: a live claude worker takes the message by append -- mid-turn it reaches the
@@ -2734,7 +2747,7 @@ section_clean || break
 cp "$wsd/feeder.pid" "$TMP/feeder.saved"; echo $$ > "$wsd/feeder.pid"
 expect "a live session whose input feeder is gone refuses the append and names --kill" 1 "UNSTICK REFUSED testbox/ws: the CLI's session is up but its input channel is not" -- "$FW" unstick testbox ws --message "$TMP/msg.md"
 cp "$TMP/feeder.saved" "$wsd/feeder.pid"
-jq -cn '{type: "user", uuid: "x-1", message: {role: "user", content: "SLEEP 600 or until a message"}}' >> "$wsd/input.jsonl"; echoed ws x-1
+jq -cn '{type: "user", uuid: "x-1", message: {role: "user", content: "SLEEP 600 or until a message"}}' >> "$wsd/input.jsonl"; echoed ws x-1 || break
 expect "close refuses a worker whose turn is in progress" 1 "CLOSE REFUSED testbox/ws: not idle (turn=working" -- "$FW" close testbox ws
 # A record from before the channel, still running its one-shot turn: no input to append to.
 sed -i.bak '/^channel=/d' "$wsd/meta" && rm -f "$wsd/meta.bak"
@@ -2860,12 +2873,12 @@ section_clean || break
 expect "status counts no unread message: a control line is not a message" 0 "turn=ended background_tasks=0 unread=0" -- "$FW" status testbox wi
 expect "a bare --interrupt to an IDLE worker: a receipt, nothing to stop" 0 "^INTERRUPTED testbox/wi .* from=IDLE .* still_queued=0$" -- env FLEET_DELIVERY_WAIT="$REPLY_WAIT" "$FW" unstick testbox wi --interrupt
 expect "...which leaves its last reply standing" 0 "IDLE testbox/wi success .*did: Stop and answer now" -- within wi "$FW" attach testbox wi --interval 1
-jq -cn '{type: "user", uuid: "x-2", message: {role: "user", content: "SLEEP 60"}}' >> "$wid/input.jsonl"; echoed wi x-2
+jq -cn '{type: "user", uuid: "x-2", message: {role: "user", content: "SLEEP 60"}}' >> "$wid/input.jsonl"; echoed wi x-2 || break
 expect "a bare --interrupt mid-turn stops it" 0 "^INTERRUPTED testbox/wi .* from=RUNNING " -- env FLEET_DELIVERY_WAIT="$REPLY_WAIT" "$FW" unstick testbox wi --interrupt
 expect "...and attach names the aborted turn's terminal_reason, which a crash does not" 1 "FAILED testbox/wi idle error_during_execution is_error=true turns=[0-9]* terminal_reason=aborted_tools " -- within wi "$FW" attach testbox wi --interval 1
 expect "...and attach reads the aborted turn as FAILED idle, awaiting input" 1 "FAILED testbox/wi idle error_during_execution is_error=true .*awaiting input" -- within wi "$FW" attach testbox wi --interval 1
 section_clean || break
-jq -cn '{type: "user", uuid: "x-3", message: {role: "user", content: "SLEEP 60 NOINT"}}' >> "$wid/input.jsonl"; echoed wi x-3
+jq -cn '{type: "user", uuid: "x-3", message: {role: "user", content: "SLEEP 60 NOINT"}}' >> "$wid/input.jsonl"; echoed wi x-3 || break
 n_in=$(grep -c '' "$wid/input.jsonl")
 expect "a CLI that answers the interrupt with an error: FAILED, and the message is not sent" 1 \
   "^INTERRUPT FAILED testbox/wi request=[0-9a-f-]\{36\}: the CLI answered it with an error: shim: not now; the message was NOT sent (it stays at .*/messages/" -- env FLEET_DELIVERY_WAIT="$REPLY_WAIT" "$FW" unstick testbox wi --interrupt --message "$TMP/msg2.md"
