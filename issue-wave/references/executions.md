@@ -43,16 +43,16 @@ cannot be read. A busy one names each recorded holder, its liveness, age and `--
 What the caller decides:
 
 - **`--cpu` or not.** Every batch is a GPU batch unless it declares `--cpu` (a CPU backend such as
-  OCANNL's cc, or a repository without GPU work), which takes no GPU token: rog-nv-linux runs one
-  ordinary `--cpu` batch and one `--short` one at a time. A batch that forgot it only waits longer.
+  OCANNL's cc, or no GPU work), which takes no GPU token: rog-nv-linux runs one ordinary `--cpu`
+  batch and one `--short` one at a time. Forgetting it only waits longer.
 - **`--short` or not.** A batch of minutes (a type check, one alias, a formatter, a merge build)
   declares `--short`: it may take the box's short-batch lane, which no full-suite leg takes, and
   is ended at 1800 s (`slot.py`'s THE SHORT LANE).
 - **One command, never a pipe.** The command after `--` is exec'd, not interpreted, so a shell
   builtin or an `&&` chain goes as `sh -c '...'`. **Never pipe a suite**: a pipeline's status is
-  its last stage's, so a failed suite piped through `tail` reads `rc=0`. Steps that belong together
-  go joined with `&&`, as a script under `set -eo pipefail` that pipes nothing, or as one batch
-  each, and the log is read with `tail` or `grep` in a later call.
+  its last stage's, so a failed suite piped through `tail` reads `rc=0`. Join steps that belong
+  together with `&&`, put them in a script under `set -eo pipefail` that pipes nothing, or run one
+  batch each; read the log with `tail` or `grep` in a later call.
 - **Foreground or `--bg <parent>`.** `--bg` is the same slot-held batch, detached under `bg-run.sh
   spawn`: its one foreground call prints the run directory at once, `bg-run.sh wait` blocks on it
   and `execution conclude --from-bg-run` reads it.
@@ -389,15 +389,15 @@ field at once:
 
 - The verdict is `pass`, `fail`, `timeout` or `cancelled`. A timeout or cancellation needs runner
   evidence that its processes stopped. A run with no runner record (a foreground ssh that left
-  only a log) still names a handle for what ran it, such as `ssh:<box>:<log>`.
-- A request that never started takes no payload: `execution conclude <id> --never-started`, refused
+  only a log) still names a handle, such as `ssh:<box>:<log>`.
+- Conclude a request that never started with `execution conclude <id> --never-started`, refused
   when its record shows a run.
-- A run that died before it fetched any source is concluded `not-launched`, without `observed_sha`,
+- Conclude a run that died before fetching source `not-launched`, without `observed_sha`,
   `remote_checkout` or `handle`, its evidence naming the failure and log. To retry the same
   request, `reconcile` it to `reserved` (evidence that nothing ran or runs) and dispatch again.
 - An `observed_sha` must be a commit GitHub has in the request's `repository`. Rather than copy
   one by hand, `execution conclude <payload.json> --observed-from <checkout>` reads the HEAD of
-  that absolute checkout on the execution host. Use it only while the checkout's HEAD is still
+  that absolute checkout on the execution host. Use it only while that HEAD is still
   the revision that ran.
 - A non-standing request whose `requested_revision` is exactly one commit, or a `head-of:` one
   once resolved, is concluded only at that commit; a standing record is concluded at its worker's
@@ -411,8 +411,8 @@ field at once:
 it runs there, the coordinator confirms the new head and rebinds the record: `fleet-worker.sh
 execution rebind <payload.json>`, payload `{"request_id": "<id>", "evidence": "<why: the worker's
 rebase onto main>", "rebound_revision": "<full pushed SHA>"}`. The record keeps its state and
-dispatch, the leg then runs `--rev <it>` and the conclusion names it. Nothing checks that the new
-commit is the old one rebased: the coordinator's confirmation is the check, so read the worker's
+dispatch, the leg then runs `--rev <it>` and the conclusion names it. Only that confirmation
+checks that the new commit is the old one rebased, so read the worker's
 branch head on GitHub (`gh api repos/<repo>/commits/<branch> --jq .sha`), not a SHA copied from
 prose. A record that already holds an `observed_sha` at another commit is refused: conclude it,
 and reserve the new head under a new id.
@@ -783,8 +783,8 @@ and messages instead ([native-codex.md](native-codex.md#worker-channel)).
 
 ## CLI reservation handoff
 
-A detached CLI worker has no message channel to the coordinator, so its handoff is turn-shaped
-like a Claude native worker's, in the same lines: before fleet tests or experiments it ends its
+A detached CLI worker has no message channel to the coordinator, so its handoff is a Claude
+native worker's: before fleet tests or experiments it ends its
 turn with the `EXECUTION_REQUEST` ... `END_EXECUTION_REQUEST` block of the [Claude worker
 channel](native-claude.md#worker-channel), without starting that execution, and it ends the
 result turn with one `EXECUTION_RESULT {json}` line. There are no request or result files.
@@ -799,11 +799,11 @@ a file and run `fleet-worker.sh execution assign <base.json> <message file> --wa
 and dispatches each block, and only when some step exited 0 does it write the continuation, the
 channel's `EXECUTION_ASSIGNED <request_id>` for each assigned block, to the `--message` file and
 send it to the worker with `unstick`.
-On `ASSIGN ASLEEP` (exit 1, nothing reserved), follow the box's diagnostic and run the same call
-again. A `checkout` naming the shared clone is refused (exit 5, nothing reserved), naming the worktree.
+On `ASSIGN ASLEEP` (exit 1, nothing reserved), follow the box's diagnostic and repeat the call.
+A `checkout` naming the shared clone is refused (exit 5), naming the worktree to use.
 Start a new tracked `attach` waiter and record the unstick/runner evidence on the board.
 
-Dispatch preceding the unstick is a point-in-time gate just as it precedes an ssh runner call.
+Dispatch before the unstick is a point-in-time gate, as before an ssh runner call.
 If the unstick fails or its outcome is unclear (`ASSIGN UNSTICK FAILED`, exit 4), retain ownership
 and reconcile whether anything started; never blindly dispatch or unstick twice. Exit 6
 (`ASSIGN LEASE LOST`) means this coordinator holds no lease (another adopted it): stop; its holder reconciles. The kept
@@ -825,8 +825,7 @@ Recording and concluding existing executions remain available during a halt for 
 An open [measurement window](#exclusivity-and-the-run-time-slots) and its suspended reservations
 survive adoption as they stand: the adopter reconciles the window's measurement like any other
 record, and its conclusion restores the suspended reservations, during a halt too. A suspended
-reservation itself is not reconciled - the window owns its state until then - though it may be
-concluded.
+reservation is not reconciled (the window owns its state until then), though it may be concluded.
 
 A halt refuses ordinary reservations and dispatch, and new work only: records dispatched before
 it keep their slot batches and legs. A wave's own halt (`halt`) refuses that wave's; the
