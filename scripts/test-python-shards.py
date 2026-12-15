@@ -521,16 +521,20 @@ class Shards(unittest.TestCase):
     def test_modules_names_resolve_or_refuse_before_loading(self):
         """#1733: a bare name runs as its one module; an unknown one exits 2 with nothing loaded,
         where each was unittest's _FailedTest ImportError, exit 1."""
-        known = ["ludics.other.test_twice", "ludics.tests.test_a", "ludics.tests.test_twice"]
+        known = ["ludics.other.test_twice", "ludics.tests.test_a", "ludics.tests.test_top", "ludics.tests.test_twice",
+                 "test_only", "test_top"]
 
         def run(*names: str) -> tuple[int, str, mock.Mock]:
+            return run_argv("--modules", *names)
+
+        def run_argv(*argv: str) -> tuple[int, str, mock.Mock]:
             stderr = io.StringIO()
             passed = mock.Mock(wasSuccessful=lambda: True)
             with mock.patch.object(shards, "modules", return_value=known), \
                     mock.patch.object(shards, "run_modules", return_value=passed) as ran, \
                     mock.patch.object(sys, "path", list(sys.path)), contextlib.redirect_stderr(stderr):
                 try:
-                    rc = shards.main(["--modules", *names])
+                    rc = shards.main(list(argv))
                 except SystemExit as exited:
                     assert isinstance(exited.code, int)
                     rc = exited.code
@@ -541,6 +545,8 @@ class Shards(unittest.TestCase):
             ("test_a", "ludics.tests.test_a"),
             ("test_a.Case.test_one", "ludics.tests.test_a.Case.test_one"),
             ("ludics.tests.test_twice.Case", "ludics.tests.test_twice.Case"),
+            ("ludics.tests.test_top", "ludics.tests.test_top"),
+            ("test_only.Case", "test_only.Case"),
         ):
             with self.subTest(name=name):
                 rc, stderr, ran = run("ludics.other.test_twice", name)
@@ -554,6 +560,8 @@ class Shards(unittest.TestCase):
             ("test_a.Case.test_one.extra", "more than .Class.test_method after the module: test_a.Case.test_one.extra"),
             ("ludics.tests.test_a.Case.test_one.extra", "more than .Class.test_method after the module: ludics.tests.test_a."),
             ("test_twice", "ambiguous module name: test_twice (one of ludics.other.test_twice, ludics.tests.test_twice)"),
+            ("test_top", "ambiguous module name: test_top (one of ludics.tests.test_top, test_top)"),
+            ("test_top.Case", "ambiguous module name: test_top.Case (one of ludics.tests.test_top, test_top)"),
             ("lib/ludics/tests/test_a.py", "invalid module name: lib/ludics/tests/test_a.py"),
             ("", "invalid module name: ''"),
         ):
@@ -562,6 +570,14 @@ class Shards(unittest.TestCase):
                 self.assertEqual(rc, 2, stderr)
                 self.assertIn(words, stderr)
                 ran.assert_not_called()
+        # A repeated --modules adds to the earlier names: none is dropped unchecked or unrun.
+        rc, stderr, ran = run_argv("--modules", "test_a", "--modules", "test_only", "ludics.tests.test_top")
+        self.assertEqual(rc, 0, stderr)
+        ran.assert_called_once_with(["ludics.tests.test_a", "test_only", "ludics.tests.test_top"], None)
+        rc, stderr, ran = run_argv("--modules", "test_absent", "--modules", "test_a")
+        self.assertEqual(rc, 2, stderr)
+        self.assertIn("no such test module beneath lib/: test_absent ", stderr)
+        ran.assert_not_called()
 
     def test_single_shard(self):
         self.assertEqual(shards.select(["a", "b"], [], "0/1"), ["a", "b"])

@@ -19,13 +19,15 @@ module list, so each shard receives a fresh LUDICS_TEST_WATCHDOG timer and a
 mid-run edit to cuts or lib/ cannot drop a module. All shards run to completion
 even when an early shard fails, returning nonzero if any shard failed.
 
---modules names are resolved by resolve_modules before anything is loaded (#1733): a name is a
-module under lib/ as --shard --list prints it (ludics.tests.test_x), or the bare last component
-of exactly one of them (test_x, which runs as that module), either one optionally followed by a
-.Class or .Class.test_method. Any other name, and a bare one two modules share, exits 2 with no
-unittest run. Whether the class or method exists is not checked: that takes the import, so a wrong
-one is an error inside the run. With --token (--all's children) the names are the list --all
-validated and froze, and are run as given, without reading lib/ again.
+--modules names are resolved by resolve_modules before anything is loaded (#1733): a name is the
+dotted path of a module under lib/ as --shard --list prints it (ludics.tests.test_x), or the bare
+last component of exactly one module (test_x, which runs as that module), either one optionally
+followed by a .Class or .Class.test_method. Any other name, and a bare one two modules share (one
+of them may be lib/test_x.py itself, which then only --shard and --all run), exits 2 with no
+unittest run. A repeated --modules adds its names to the earlier ones. Whether the class or
+method exists is not checked: that takes the import, so a wrong one is an error inside the run.
+With --token (--all's children) the names are the list --all validated and froze, and are run as
+given, without reading lib/ again.
 
 Headroom check (check_headroom / --check-headroom): sums each shard's recorded
 Ubuntu baseline seconds, scales by SLOW_RUNNER_SCALE (1.4, from the slow Ubuntu
@@ -418,7 +420,8 @@ def resolve_modules(names: list[str], all_modules: list[str]) -> list[str]:
         parts = name.split(".")
         if not all(part.isidentifier() for part in parts):
             raise ValueError(f"invalid module name: {shlex.quote(name)}")
-        matches = [module for module in all_modules if f"{name}.".startswith(f"{module}.")]
+        # A module directly beneath lib/ has no dotted path: its name is a bare one like any other.
+        matches = [module for module in all_modules if "." in module and f"{name}.".startswith(f"{module}.")]
         if matches:
             selector = parts[len(matches[0].split(".")):]
         else:
@@ -485,6 +488,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     mode.add_argument(
         "--modules",
+        action="extend",
         nargs="+",
         metavar="MODULE",
         help="run these test modules in this process: ludics.tests.test_x or test_x, optionally with .Class.test_method",
