@@ -1278,14 +1278,19 @@ its other name), a log of any size (read bounded), and COMMENTS ONLY's reading (
 changed a shared input in comments alone builds nothing, while code on both sides, a path no
 `comments` glob matches, a language it does not read and a rename each still build, and `any-input`
 needs code on each side. A merge re-armed on a candidate whose build passed takes that pass with no
-slot, and one that failed, or whose base changed a file, builds again (#1723). `lib/ludics/tests/test_prreview_watch.py` kills a merge-build retention
+slot, and one that failed, or whose base changed a file, builds again (#1723). `MergeRef` pins THE MERGE
+REF (#1726) from GitHub's answers down: named jobs that passed on this candidate leave the rest command
+or nothing to run, and the full command runs on every near miss (another merge or base tree, a run or
+job that is not green, recent and alone of its name, a log that does not name one checked-out commit, an
+unanswered read, a changed `.github`, a plan with no verdict). `lib/ludics/tests/test_prreview_watch.py` kills a merge-build retention
 writer and checks that `watch` sweeps old staging, preserving fresh staging, locked staging, and
 published evidence.
 `lib/ludics/tests/test_prreview_commentonly.py` pins the comment reader's
 allowlist: OCaml's nested and doc comments, strings, quoted strings and character literals inside and
 outside comments, dune's `;` comments and strings, and each form it gives up on (read as code).
-`test-pr-review-merge.sh` also exercises `merge-build --plan-only` with an owed run before and
-after a record admits it, a config with no plan line, and a malformed verdict. The plan-only
+`test-pr-review-merge.sh` takes a green merge ref (#1726) through `merge` and the real `--jq` filters: to
+the merge call, to a checkpoint's hold, and to a base that moves after it. It also exercises
+`merge-build --plan-only` with an owed run before and after a record admits it, a config with no plan line, and a malformed verdict. The plan-only
 unit case refuses any slot probe.
 The lease takeover case checks that `merge` logs acquisition and acknowledged release around
 the refreshed build. `lib/ludics/tests/test_prreview_mergelease.py` also covers the read-only
