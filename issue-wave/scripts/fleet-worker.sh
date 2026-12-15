@@ -502,7 +502,8 @@
 #     slots, so the pool binds nowhere else. "rog-nv-linux=2" whenever the roster is the default
 #     one; set, even to empty, it overrides that. Fail-closed: every batch takes a token except
 #     one that declares `execution slot --cpu`, so a GPU batch whose caller forgot to say so is
-#     still counted; a `--cpu` batch takes only the box's other slots, never a token (ludics#1750). `preflight` prints the tokens beside the slots wherever they are fewer.
+#     still counted; a `--cpu` batch takes only the box's other slots, never a token (ludics#1750).
+#     `preflight` prints the tokens beside the slots wherever they are fewer.
 #   FLEET_SKILLS_REPO: skills checkout on each box; ~/ludics.
 #   FLEET_SKILLS_REPOSITORY: the skills checkout's GitHub owner/repo, which `gate` and `launch` keep to
 #     one coordinator per machine (THE ONE-MACHINE RULE in lib/ludics/fleetworker/lease.py); lukstafi/ludics.

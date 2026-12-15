@@ -6994,8 +6994,10 @@ setup_step "could not take the standing reservation leg-y2 (setup)" "${FWL[@]}" 
 rm -f "$TMP"/leg-full-*
 fill=()
 for i in 1 2 3 4; do
-  lane=; [ "$i" = 4 ] && lane=--short  # the fourth fills the short-batch lane, slot 3 of 4 (#1749)
-  "${FWL[@]}" execution slot --cpu $lane --wait 60 -- sh -c 'touch "$1"; while [ ! -e "$2" ]; do sleep 0.2; done' x "$TMP/leg-full-$i" "$TMP/leg-full-go" >/dev/null 2>&1 &
+  # The first fills the GPU token, which no --cpu batch takes (#1750), the fourth the short-batch
+  # lane, slot 3 of 4 (#1749).
+  kind=--cpu; [ "$i" = 1 ] && kind=--gpu; [ "$i" = 4 ] && kind="--cpu --short"
+  "${FWL[@]}" execution slot $kind --wait 60 -- sh -c 'touch "$1"; while [ ! -e "$2" ]; do sleep 0.2; done' x "$TMP/leg-full-$i" "$TMP/leg-full-go" >/dev/null 2>&1 &
   fill+=($!)
 done
 for _ in $(seq 100); do [ "$(ls "$TMP"/leg-full-[1-4] 2>/dev/null | grep -c '')" = 4 ] && break; sleep 0.2; done
@@ -7017,8 +7019,10 @@ lreq leg-rb testbox correctness "$la"
 rm -f "$TMP"/leg-full-*
 fill=()
 for i in 1 2 3 4; do
-  lane=; [ "$i" = 4 ] && lane=--short  # the fourth fills the short-batch lane, slot 3 of 4 (#1749)
-  "${FWL[@]}" execution slot --cpu $lane --wait 60 -- sh -c 'touch "$1"; while [ ! -e "$2" ]; do sleep 0.2; done' x "$TMP/leg-full-$i" "$TMP/leg-full-go" >/dev/null 2>&1 &
+  # The first fills the GPU token, which no --cpu batch takes (#1750), the fourth the short-batch
+  # lane, slot 3 of 4 (#1749).
+  kind=--cpu; [ "$i" = 1 ] && kind=--gpu; [ "$i" = 4 ] && kind="--cpu --short"
+  "${FWL[@]}" execution slot $kind --wait 60 -- sh -c 'touch "$1"; while [ ! -e "$2" ]; do sleep 0.2; done' x "$TMP/leg-full-$i" "$TMP/leg-full-go" >/dev/null 2>&1 &
   fill+=($!)
 done
 for _ in $(seq 100); do [ "$(ls "$TMP"/leg-full-[1-4] 2>/dev/null | grep -c '')" = 4 ] && break; sleep 0.2; done
@@ -7737,7 +7741,7 @@ if held "$TMP/slot-r1.log" "slot 4 of 4 held"; then
   expect "...and so is one with --own-checkout" 1 "$cpu_refusal" -- \
     "${FWR[@]}" execution slot --wait 0 --cpu --own-checkout "$TMP" -- echo token-taken
   rdir=$("${FWR[@]}" execution slot --bg "$TMP/slot-r-runs" --wait 0 --cpu -- echo token-taken)
-  expect "...and one detached under --bg, in its log" 1 "^rc=1" -- bash "$HERE/bg-run.sh" wait "$rdir" --within 30
+  expect "...and one detached under --bg, in its log" 0 "^rc=1" -- bash "$HERE/bg-run.sh" wait "$rdir" --within 30
   grep -Fq "$cpu_refusal" "$rdir/log" && ! grep -q "^token-taken$" "$rdir/log" && ok "...with the same refusal, the command never run" \
     || ko "the --bg --cpu batch: $(cat "$rdir/log")"
   expect "...while a short --cpu batch takes the lane, no token" 0 "slot 3 of 4, the short-batch lane, held for: echo cpu-short" -- \

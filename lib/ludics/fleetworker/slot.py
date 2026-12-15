@@ -75,8 +75,8 @@ brief:
   box of two has its slot 2 as the lane while no slot reservation is outstanding there, and no lane
   while one is (its one other slot is the workers' pool); a box of one has none. Where tokens bind,
   a lane past them yields the same way when it would leave an ordinary ``--cpu`` batch no slot: on a
-  box of four with two tokens, while a slot reservation is outstanding (ludics#1750). The lane is a slot
-  index, not a count of long holders, so the slot's own flock is the whole admission (no box-wide
+  box of four with two tokens, while a slot reservation is outstanding (ludics#1750). The lane is a
+  slot index, not a count of long holders, so the slot's own flock is the whole admission (no box-wide
   lock), THE QUEUE needs nothing new (an ordinary waiter's published ``order`` never names the lane,
   so no ordinary waiter ahead is allotted it), and no holder record is read to decide it. An
   ordinary batch's order drops the lane; a short batch's tries it first, then its usual order
