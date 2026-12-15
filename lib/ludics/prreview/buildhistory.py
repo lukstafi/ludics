@@ -52,15 +52,18 @@ a merge commit that differs only by its timestamp. So the row of a merge's own b
                  command can diff each side by (mergebuild.py, THE COMMAND'S CONTRACT)
     tree         the merged tree, the one the command ran in
 
-and the next merge takes the pass instead of building when the LAST row naming that candidate and
-this command's digest in the tail READ_BYTES reads is such a ``retained`` one, no more than
-``REUSE_SECONDS`` old and not from the future, and its ``log_dir`` still holds a ``build.status`` of
-``0``. Anything else (a later attempt, a pass whose retention the merge refused, a legacy row, an
-unread file or stamp) is no pass: it builds. Removing the
-``log_dir`` forces a rebuild. The boundary: the key names neither commit ids of the base nor what the
-command reads outside the tree (its environment, the box's toolchain, a service), which the age bounds;
-and a pass is this box's and this command's, so a ``recheck`` pass never stands for ``command``. Dry runs
-(``merge-build``) and THE BASE ALONE name no candidate.
+Reuse is an allowlist of one case. Of the rows in the tail READ_BYTES reads that name that candidate
+and this command's digest, the LATEST attempt is a ``passed`` one, no more than ``REUSE_SECONDS`` old
+and not from the future; a ``retained`` row after it names that same attempt, by its ``log_dir``; and
+that directory still holds a ``build.status`` of ``0``. Two merges can interleave their rows, so a
+``retained`` row confirms its own attempt only, never outranking a later one. Anything else builds: a
+later failure, a pass whose retention the merge refused, a legacy row, a line after the attempt that
+does not decode (it could be a later attempt's), an unread file or stamp. The boundary: an unnecessary
+rebuild is always acceptable, a wrong reuse never is. Removing the ``log_dir`` forces a rebuild. Not
+known here: an attempt whose own receipt could not be written. The key names neither commit ids of
+the base nor what the command reads outside the tree (its environment, the box's toolchain, a
+service), which the age bounds; and a pass is this box's and this command's, so a ``recheck`` pass
+never stands for ``command``. Dry runs (``merge-build``) and THE BASE ALONE name no candidate.
 """
 
 import hashlib
@@ -170,19 +173,28 @@ def _tail(repo: str) -> list[str]:
 def passed(repo: str, command: str, candidate: Candidate) -> Pass | None:
     """The pass that stands for building ``candidate`` again (THE PASSED CANDIDATE), or None."""
     digest, key = _digest(command), asdict(candidate)
-    last: dict[str, Any] | None = None
+    latest: dict[str, Any] = {}  # the latest attempt; empty when none is known
+    settled = False
     for line in _tail(repo):
+        if not line:
+            continue
         try:
             decoded: Any = json.loads(line)
         except (ValueError, RecursionError):
+            decoded = None
+        if not isinstance(decoded, dict):
+            latest, settled = {}, False
             continue
-        if isinstance(decoded, dict):
-            fields = cast(dict[str, Any], decoded)
-            if fields.get("command") == digest and fields.get("candidate") == key:
-                last = fields
-    if last is None or last.get("retained") is not True:
+        fields = cast(dict[str, Any], decoded)
+        if fields.get("command") != digest or fields.get("candidate") != key:
+            continue
+        if fields.get("retained") is True:
+            settled = settled or (bool(latest) and fields.get("log_dir") == latest.get("log_dir"))
+        else:
+            latest, settled = fields, False
+    if not settled or latest.get("outcome") != "passed":
         return None
-    at, seconds, log_dir = last.get("at"), last.get("seconds"), last.get("log_dir")
+    at, seconds, log_dir = latest.get("at"), latest.get("seconds"), latest.get("log_dir")
     if not isinstance(at, str) or type(seconds) is not int or not isinstance(log_dir, str):
         return None
     try:
@@ -204,8 +216,8 @@ def record(repo: str, command: str, outcome: Recorded, seconds: int,
 
 
 def settle(repo: str, command: str, seconds: int, log_dir: str, candidate: Candidate) -> None:
-    """The row that lets ``candidate``'s pass stand, written once its retention completed (THE
-    PASSED CANDIDATE)."""
+    """The row that lets the pass of ``candidate`` at ``log_dir`` stand, written once its retention
+    completed (THE PASSED CANDIDATE)."""
     _append(repo, command, {"retained": True, "seconds": seconds, "log_dir": log_dir, "candidate": asdict(candidate)})
 
 

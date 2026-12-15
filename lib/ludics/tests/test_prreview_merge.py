@@ -799,6 +799,17 @@ class Production(unittest.TestCase):
         self.assertIn("The PR reads back MERGED", done.stderr)
         self.assertEqual(len([c for c in self.calls() if c[:2] == ["pr", "merge"]]), 1)
 
+    def test_a_forwarded_close_out_found_armed_before_a_resend_is_disarmed(self) -> None:
+        armed = self.state("merged=false state=open\theadsha\t-\ttrue")
+        self.route([armed, (When(prefix=("pr", "merge"), text=("--disable-auto",)), 0, "", ""),
+                    (MERGE, 1, "", "gh: HTTP 503: Service Unavailable\n"), (["--jq .base.ref"], 0, "main\n", ""),
+                    (["mergeQueue"], 0, "\n", ""), *GREEN])
+        done = self.run_cmd(self.entries()[0], "merge", "o/r#7", "--require-green", "--", "--merge", SHIP_PR_API_ATTEMPTS="3")
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn("auto-merge DISABLED again", done.stderr)
+        writes = [c for c in self.calls() if c[:2] == ["pr", "merge"]]
+        self.assertEqual([("--disable-auto" in c) for c in writes], [False, True], writes)
+
     def state(self, answer: str, rc: int = 0, err: str = "") -> Route:
         """The PR's state as ``_STATE_JQ`` projects it."""
         return ["merged=\\(.merged)"], rc, answer + "\n" if answer else "", err

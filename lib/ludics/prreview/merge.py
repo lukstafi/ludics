@@ -1658,7 +1658,7 @@ class Merge:
     def read_back(self, said: str) -> tuple[str, str, bool]:
         """One read of the PR after a failed merge call (the module's AMBIGUOUS FAILURE), ``said``
         leading every refusal: raise ``_AlreadyMerged`` for a landing, refuse an unread answer and a
-        closed PR, else its state line, head and whether auto-merge is armed."""
+        closed PR, disarm a close-out's auto-merge, else its state line, head and whether it is armed."""
         repo, pr = self.repo, self.num
         confirm = f"(api repos/{repo}/pulls/{pr} --jq .merged)"
         answer = self.session.retry("read", ["api", f"repos/{repo}/pulls/{pr}", "--jq", self._STATE_JQ])
@@ -1679,6 +1679,8 @@ class Merge:
             fail(3, f"{said} It may have LANDED: REST answered {answer.stdout!r} — confirm {confirm} before retrying.")
         if line == "merged=false state=closed":
             fail(1, f"{said} {repo}#{pr} is CLOSED without merging ({line}); no further call was sent.")
+        if armed == "true" and self.opts.require_green:
+            self.disarm(line)
         return line, head, armed == "true"
 
     def settle_ambiguous(self, err: str) -> NoReturn:
@@ -1691,8 +1693,6 @@ class Merge:
             if read:
                 self.clock.sleep(self.LANDING_PAUSE)
             line, head, armed = self.read_back(said)
-            if armed and self.opts.require_green:
-                self.disarm(line)
         fail(
             3,
             f"{said} {repo}#{pr} is NOT merged after {self.LANDING_READS} reads with {self.LANDING_PAUSE}s pauses ({line},",

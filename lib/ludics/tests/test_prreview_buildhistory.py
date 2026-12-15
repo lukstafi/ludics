@@ -117,6 +117,8 @@ class TheRecord(unittest.TestCase):
         kept("0\n")
         with open(self.path, encoding="utf-8") as handle:
             good = json.loads(handle.read().splitlines()[-1])
+        with open(self.path, encoding="utf-8") as handle:
+            attempt = next(row for row in map(json.loads, handle) if "candidate" in row)
         now = datetime.now(timezone.utc)
         for at, stands in (
             (now - timedelta(seconds=buildhistory.REUSE_SECONDS - 60), True),
@@ -124,13 +126,42 @@ class TheRecord(unittest.TestCase):
             (now.replace(tzinfo=None), False),
         ):
             with open(self.path, "a", encoding="utf-8") as handle:
-                handle.write(json.dumps({**good, "at": at.isoformat()}) + "\n")
+                handle.writelines(json.dumps({**row, "at": at.isoformat()}) + "\n" for row in (attempt, good))
             self.assertEqual(passed("o/r", "make", key) is not None, stands, at)
         for outcome in ("failed", "overran"):
+            record("o/r", "make", "passed", 7, 100, log_dir=log_dir, candidate=key)
             settle("o/r", "make", 7, log_dir, key)
             self.assertIsNotNone(passed("o/r", "make", key))
             record("o/r", "make", outcome, 7, 100, log_dir=log_dir, candidate=key)
             self.assertIsNone(passed("o/r", "make", key), "a later failure outranks the pass")
+
+    def test_a_settlement_confirms_its_own_attempt_only(self) -> None:
+        """Two merges of one candidate interleave: each ``settle`` comes after its retention lock."""
+        key = Candidate("h", "b", "m", "t")
+        first, second = (os.path.join(self.dir, name) for name in ("first", "second"))
+        for log_dir in (first, second):
+            os.mkdir(log_dir)
+            with open(os.path.join(log_dir, "build.status"), "w", encoding="utf-8") as handle:
+                handle.write("0\n")
+        with self.subTest("the first passes, the second fails, the first settles last"):
+            record("o/r", "make", "passed", 7, 100, log_dir=first, candidate=key)
+            record("o/r", "make", "failed", 7, 100, log_dir=second, candidate=key)
+            settle("o/r", "make", 7, first, key)
+            self.assertIsNone(passed("o/r", "make", key), "the later failure wins")
+        with self.subTest("both pass, the second retires the first, the first settles last"):
+            record("o/r", "make", "passed", 7, 100, log_dir=first, candidate=key)
+            record("o/r", "make", "passed", 8, 100, log_dir=second, candidate=key)
+            shutil.rmtree(first)
+            settle("o/r", "make", 8, second, key)
+            settle("o/r", "make", 7, first, key)
+            found = passed("o/r", "make", key)
+            self.assertIsNotNone(found)
+            assert found is not None
+            self.assertEqual((found.seconds, found.log_dir), (8, second))
+        with self.subTest("a line that does not decode could be a later attempt's"):
+            with open(self.path, "a", encoding="utf-8") as handle:
+                handle.write('{"at": "2026-12-\n')
+            self.assertIsNone(passed("o/r", "make", key))
 
     def test_no_file_is_no_history(self) -> None:
         self.assertEqual(read("o/r", "make"), [])
