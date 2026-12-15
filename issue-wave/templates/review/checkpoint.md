@@ -38,16 +38,22 @@ Look especially for:
   even if the PR says "Part of";
 - a duplicated helper where an existing one fits.
 
-A green that ran before a rebase counts for the head when the PR body records its carry as the
-brief's *Which green counts* asks (its run directory or log, a clean tree at the SHA it ran at,
-both bases, and why no diff lists its inputs) and neither `git diff --name-only --no-renames <that
-SHA> @@SHA@@` nor the same diff between the two bases lists one of the run's inputs. Run both
-diffs; when the checkout lacks the run's SHA, the first diff's path list the record gives stands
-in for it (never the PR's commit list, which a rebase rewrites). Block a carried green only when a diff lists one of its inputs (a path the run may read
-counts), the record lacks one of its parts, or the brief says that run never carries (a
-repository-wide guard). Predating the rebase alone is no finding.
-A negative control counts by the same rule, read at the pre-rebase head whose test it ran: the code
-it undoes is an input, and undoing it (a base tree, a revert, a mutation) leaves the tree clean.
+A green that ran at an earlier head counts for this one, over a rebase or over commits added
+without one, when the PR body (in a confirm, a PR comment too) records its carry as the brief's
+*Which green counts* asks (its run directory or log, a clean tree at the SHA it ran at, the head it
+counts for, both bases where the base moved, and why no diff lists its inputs) and neither `git
+diff --name-only --no-renames <that SHA> @@SHA@@` nor, where the base moved, the same diff between
+the two bases lists one of the run's inputs. Run the diffs; a record naming an older head than this
+one serves when you can. When the checkout lacks the run's SHA, only the first diff's path list in a
+record for this very head stands in for it (never the PR's commit list, which a rebase rewrites).
+Inputs are whole files: an edit to any part of one ends the carry, also where the project's suite
+map sends that part to other suites. A repository-wide guard never carries over a rebase; over
+commits added without one, its recorded older green stands unless the project asks for the guard on
+a push of those commits. Block a carried green only when a diff lists one of its inputs (a path the
+run may read counts), the record lacks one of its parts, or this paragraph or the brief says that
+run does not carry. Predating the head alone is no finding.
+A negative control counts by the same rule, read at the head whose test it ran: the code it undoes
+is an input, and undoing it (a base tree, a revert, a mutation) leaves the tree clean.
 A measurement never carries on such a record: only *Measurement acceptance* below, when this prompt
 has it, accepts one at an earlier commit.
 

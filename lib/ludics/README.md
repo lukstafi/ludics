@@ -265,6 +265,18 @@ calls, including the suite's worker setup helpers. The closed lexical boundary i
 Python call-path coverage. Execution parts also include indirect callers (`assign` uses
 `window`, for example). Unnamed execution helpers and its dispatch table keep the module line.
 
+Selecting runs and keeping their greens are separate questions. The map selects: an edit to a
+module's named part selects that part's line. An edit to one section of a suite's file has no line
+here; it selects that section, by its name. Whether an earlier green still counts is by whole file,
+over a rebase or added commits alike, as the wave brief's *Which green counts* states
+(`issue-wave/templates/shared/landing.md`; the review checkpoint applies the same rule). So either
+edit also voids the green of every other run the PR owes that reads the edited file.
+
+`issue-wave/templates/` is no module, so the map's grammar has no line for it. A change there runs
+`issue-wave/scripts/test-fleet-worker.sh "wave kit"` and, under `lib/ludics/tests/`,
+`test_fleetworker_wave.py`, `test_fleetworker_wavecritiques.py`, `test_fleetworker_waveabjudge.py`,
+`test_fleetworker_board.py` and `test_checkprompts_cli_checks.py`.
+
 A usage case matches the verb and its positional tail, not the option list between them (the rule
 `test-fleet-worker.sh`'s usage cases follow), so a PR that adds an option does not edit the cases
 of every suite that drives the verb.
