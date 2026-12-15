@@ -89,6 +89,9 @@ SECTIONS=(
   "execution windows-witness"
   "execution conclude --standing-handback"
   "execution leg"
+  "execution leg (pins, files, slot plan)"
+  "execution leg (reports, owed record, failing lines)"
+  "execution leg (under bg-run, over ssh, stops, holds)"
   "execution leg (windows, floor, close-out)"
   "execution leg (gate)"
   "prs (the supervision read)"
@@ -96,8 +99,10 @@ SECTIONS=(
   "refresh (execution-only boxes)"
   "execution slot pipeline warning"
   "execution slot"
+  "execution slot (sleep guard, holds, windows, groups)"
   "fixture copy"
   "wave kit"
+  "wave kit (queue waits, lease loss, deliveries)"
   "usage"
   "section call listing"
   "shard selection"
@@ -5858,6 +5863,24 @@ leg_said() { # <pattern>: wait up to 40 s for the waiting leg's output to show i
   local i; for i in $(seq 200); do grep -q "$1" "$TMP/leg-ww.out" 2>/dev/null && return 0; sleep 0.2; done; return 1
 }
 }
+# The branches that commit a .github/fleet-leg, for the two sections that run them (made once, like
+# leg_fixtures).
+leg_pins() {
+[ -z "${lpin:-}" ] || return 0
+git -C "$lsrc" checkout -q -b pinned claude/topic && mkdir -p "$lsrc/.github" &&
+  printf '# the backend pins\n\npin-flag --expect-backend\npin-env LEG_BACKEND\n' > "$lsrc/.github/fleet-leg" &&
+  git -C "$lsrc" add .github && git -C "$lsrc" commit -q -m pins && lpin=$(git -C "$lsrc" rev-parse HEAD) &&
+  git -C "$lsrc" checkout -q -b badpin claude/topic && mkdir -p "$lsrc/.github" && printf 'pin-flagg --expect-backend\n' > "$lsrc/.github/fleet-leg" &&
+  git -C "$lsrc" add .github && git -C "$lsrc" commit -q -m badpin &&
+  git -C "$lsrc" checkout -q -b nulpin claude/topic && mkdir -p "$lsrc/.github" && printf '\000\n' > "$lsrc/.github/fleet-leg" &&
+  git -C "$lsrc" add .github && git -C "$lsrc" commit -q -m nulpin &&
+  git -C "$lsrc" checkout -q -b floorpin claude/topic && mkdir -p "$lsrc/.github" && printf '# a later grammar\nrequires-grammar 99\nstop-grace 30\n' > "$lsrc/.github/fleet-leg" &&
+  git -C "$lsrc" add .github && git -C "$lsrc" commit -q -m floorpin &&
+  git -C "$lsrc" checkout -q -b floorok claude/topic && mkdir -p "$lsrc/.github" && printf 'requires-grammar 1\npin-flag --expect-backend\n' > "$lsrc/.github/fleet-leg" &&
+  git -C "$lsrc" add .github && git -C "$lsrc" commit -q -m floorok &&
+  git -C "$lsrc" push -q "$lremote" pinned badpin nulpin floorpin floorok &&
+  git -C "$lsrc" checkout -q main || ko "could not build the pin fixture (setup)"
+}
 
 section "execution leg" && {
 need_lease
@@ -5880,8 +5903,8 @@ jq -n '{request_id:"leg-r", wave:"w", worker:"leg-r", transport:"subagent", issu
 "${FWL[@]}" execution reserve "$TMP/leg-r.json" >/dev/null || ko "could not reserve leg-r (setup)"
 expect "...and only a dispatched one" 1 "leg-r is reserved, not dispatched" -- leg --request leg-r --rev main --checkout "$lco" --worktree "$lwt" -- tools/check.sh
 fixture_done leg-r
-lreq leg-o other
-expect "...on the box it reserved" 1 "leg-o is reserved on other, not testbox" -- leg --request leg-o --box testbox --rev main --checkout "$lco" --worktree "$lwt" -- tools/check.sh
+lreq leg-ot other
+expect "...on the box it reserved" 1 "leg-ot is reserved on other, not testbox" -- leg --request leg-ot --box testbox --rev main --checkout "$lco" --worktree "$lwt" -- tools/check.sh
 [ "$(marks)" = 0 ] && ok "...each refusal before the runner ran" || ko "a refused leg ran its runner"
 # The leg proper: a branch, fetched from the remote into a private ref, a worktree made at it.
 expect "a leg at a branch makes the worktree there and runs the runner in it under a slot" 0 "runner argv: \\[two words\\] \\[\$(x)\\] \\[\\]" -- \
@@ -6144,55 +6167,53 @@ expect "a leg under a record's checkout refuses another worktree, naming the rec
 expect "...and runs in its own, a trailing / dropped" 0 "execution-leg: exit: 0" -- \
   leg --request leg-c --rev claude/topic --checkout "$lco" --worktree "$lwt/" -- tools/check.sh
 fixture_done leg-c
+fixture_done leg-a; fixture_done leg-ot
+unset LEG_MARK
+}
+
+section "execution leg (pins, files, slot plan)" && {
+# `execution leg` in four parts, each with a reservation of its own, to keep each far under the
+# section watchdog on a slow runner (#1649).
+need_lease
+leg_fixtures; leg_pins
+lreq leg-p
+setup_step "could not make the worktree (setup)" leg --request leg-p --rev claude/topic --checkout "$lco" --worktree "$lwt" --cpu -- true
 # ludics-lite#766: a repository that commits .github/fleet-leg names how a runner pins its backend;
 # a leg that may hold the GPU (no --cpu) and pins none is refused before the worktree moves.
-git -C "$lsrc" checkout -q -b pinned claude/topic && mkdir -p "$lsrc/.github" &&
-  printf '# the backend pins\n\npin-flag --expect-backend\npin-env LEG_BACKEND\n' > "$lsrc/.github/fleet-leg" &&
-  git -C "$lsrc" add .github && git -C "$lsrc" commit -q -m pins && lpin=$(git -C "$lsrc" rev-parse HEAD) &&
-  git -C "$lsrc" checkout -q -b badpin claude/topic && mkdir -p "$lsrc/.github" && printf 'pin-flagg --expect-backend\n' > "$lsrc/.github/fleet-leg" &&
-  git -C "$lsrc" add .github && git -C "$lsrc" commit -q -m badpin &&
-  git -C "$lsrc" checkout -q -b nulpin claude/topic && mkdir -p "$lsrc/.github" && printf '\000\n' > "$lsrc/.github/fleet-leg" &&
-  git -C "$lsrc" add .github && git -C "$lsrc" commit -q -m nulpin &&
-  git -C "$lsrc" checkout -q -b floorpin claude/topic && mkdir -p "$lsrc/.github" && printf '# a later grammar\nrequires-grammar 99\nstop-grace 30\n' > "$lsrc/.github/fleet-leg" &&
-  git -C "$lsrc" add .github && git -C "$lsrc" commit -q -m floorpin &&
-  git -C "$lsrc" checkout -q -b floorok claude/topic && mkdir -p "$lsrc/.github" && printf 'requires-grammar 1\npin-flag --expect-backend\n' > "$lsrc/.github/fleet-leg" &&
-  git -C "$lsrc" add .github && git -C "$lsrc" commit -q -m floorok &&
-  git -C "$lsrc" push -q "$lremote" pinned badpin nulpin floorpin floorok &&
-  git -C "$lsrc" checkout -q main || ko "could not build the pin fixture (setup)"
 n=$(marks); was=$(git -C "$lwt" rev-parse HEAD)
 expect "a GPU leg whose runner pins no backend is refused, naming the pins the repository asks for" 1 \
   "EXECUTION LEG REFUSED testbox: this leg may hold the GPU (no --cpu), but its runner pins no backend, and .github/fleet-leg asks for one of: --expect-backend <backend>, env LEG_BACKEND=<backend>;" -- \
-  leg --request leg-a --rev pinned --checkout "$lco" --worktree "$lwt" -- tools/check.sh
+  leg --request leg-p --rev pinned --checkout "$lco" --worktree "$lwt" -- tools/check.sh
 [ "$(marks)" = "$n" ] && [ "$(git -C "$lwt" rev-parse HEAD)" = "$was" ] && ok "...the worktree not moved, the runner not run" || ko "the unpinned leg moved the worktree or ran"
 expect "...as is one whose pin follows the runner's --" 1 "its runner pins no backend" -- \
-  leg --request leg-a --rev pinned --checkout "$lco" --worktree "$lwt" -- tools/check.sh -- --expect-backend cc
-expect "a --cpu leg needs no pin" 0 "execution-leg: exit: 0" -- leg --request leg-a --rev pinned --checkout "$lco" --worktree "$lwt" --cpu -- tools/check.sh
+  leg --request leg-p --rev pinned --checkout "$lco" --worktree "$lwt" -- tools/check.sh -- --expect-backend cc
+expect "a --cpu leg needs no pin" 0 "execution-leg: exit: 0" -- leg --request leg-p --rev pinned --checkout "$lco" --worktree "$lwt" --cpu -- tools/check.sh
 expect "a leg pinned by the runner's flag runs" 0 "runner argv: \\[--expect-backend\\] \\[cc\\]" -- \
-  leg --request leg-a --rev pinned --checkout "$lco" --worktree "$lwt" -- tools/check.sh --expect-backend cc
-expect "...or by its env assignment" 0 "execution-leg: exit: 0" -- leg --request leg-a --rev "$lpin" --checkout "$lco" --worktree "$lwt" -- env LEG_BACKEND=cc tools/check.sh
+  leg --request leg-p --rev pinned --checkout "$lco" --worktree "$lwt" -- tools/check.sh --expect-backend cc
+expect "...or by its env assignment" 0 "execution-leg: exit: 0" -- leg --request leg-p --rev "$lpin" --checkout "$lco" --worktree "$lwt" -- env LEG_BACKEND=cc tools/check.sh
 expect "a .github/fleet-leg line the leg cannot read refuses even a --cpu leg" 1 "EXECUTION LEG REFUSED testbox: .github/fleet-leg line 1 is not one the fleet reads (pin-flagg --expect-backend)" -- \
-  leg --request leg-a --rev badpin --checkout "$lco" --worktree "$lwt" --cpu -- tools/check.sh
+  leg --request leg-p --rev badpin --checkout "$lco" --worktree "$lwt" --cpu -- tools/check.sh
 expect "...and so does one holding a NUL byte, which a shell variable would drop" 1 "EXECUTION LEG REFUSED testbox: .github/fleet-leg at [0-9a-f]* holds NUL bytes, which the fleet does not read; nothing ran$" -- \
-  leg --request leg-a --rev nulpin --checkout "$lco" --worktree "$lwt" -- tools/check.sh
+  leg --request leg-p --rev nulpin --checkout "$lco" --worktree "$lwt" -- tools/check.sh
 # ludics#936, THE GRAMMAR FLOOR: a file requiring a later grammar is refused on that floor, naming
 # both versions and the refresh, never on the directive this caller cannot read; a met floor runs.
 n=$(marks); was=$(git -C "$lwt" rev-parse HEAD)
 expect "a .github/fleet-leg requiring a later grammar is refused on its floor, even a --cpu leg" 1 \
   "EXECUTION LEG REFUSED testbox: .github/fleet-leg requires grammar 99 (line 2), and the skills checkout that sent this leg or run reads fleet-leg grammar [1-9][0-9]*: refresh it (fleet-worker.sh refresh <its box>; .* (.github/fleet-leg at [0-9a-f]*); nothing ran$" -- \
-  leg --request leg-a --rev floorpin --checkout "$lco" --worktree "$lwt" --cpu -- tools/check.sh
+  leg --request leg-p --rev floorpin --checkout "$lco" --worktree "$lwt" --cpu -- tools/check.sh
 [ "$(marks)" = "$n" ] && [ "$(git -C "$lwt" rev-parse HEAD)" = "$was" ] && ok "...the worktree not moved, the runner not run" || ko "the floored leg moved the worktree or ran"
 expect "...and a floor this caller meets reads the file as before" 0 "runner argv: \\[--expect-backend\\] \\[cc\\]" -- \
-  leg --request leg-a --rev floorok --checkout "$lco" --worktree "$lwt" -- tools/check.sh --expect-backend cc
+  leg --request leg-p --rev floorok --checkout "$lco" --worktree "$lwt" -- tools/check.sh --expect-backend cc
 # ludics#864: the forms the pin gate refused in wave-20261102, each now passing or refused naming
 # the form that passes. A shell composite carries its pin as a leading env pin, never inside -c.
 expect "a GPU leg whose runner is a bash -c composite is refused, naming the leading env pin and --file" 1 \
   "a pin inside a bash -c string is no word of the argv: lead with it, env LEG_BACKEND=<backend> bash -c '...', or keep that leading env pin and give the runner a list or script as a file, --file <local file> and the runner word {file}" -- \
-  leg --request leg-a --rev pinned --checkout "$lco" --worktree "$lwt" -- bash -c 'tools/check.sh --expect-backend cc'
+  leg --request leg-p --rev pinned --checkout "$lco" --worktree "$lwt" -- bash -c 'tools/check.sh --expect-backend cc'
 expect "...and the composite behind a leading env pin runs" 0 "runner argv: \\[--expect-backend\\] \\[cc\\]" -- \
-  leg --request leg-a --rev pinned --checkout "$lco" --worktree "$lwt" -- env LEG_BACKEND=cc bash -c 'tools/check.sh --expect-backend cc'
+  leg --request leg-p --rev pinned --checkout "$lco" --worktree "$lwt" -- env LEG_BACKEND=cc bash -c 'tools/check.sh --expect-backend cc'
 # --reads-no-config: a runner declared to read none of the project's configuration is asked no pin, said.
 expect "a --reads-no-config leg is asked no pin, and says so" 0 "^EXECUTION LEG testbox: --reads-no-config: the runner is declared to read none of the project's configuration, so no backend pin was asked of it (.github/fleet-leg at $lpin); its result is no backend's evidence$" -- \
-  leg --request leg-a --rev pinned --checkout "$lco" --worktree "$lwt" --reads-no-config -- tools/check.sh
+  leg --request leg-p --rev pinned --checkout "$lco" --worktree "$lwt" --reads-no-config -- tools/check.sh
 [ "$(last_line)" = "execution-leg: exit: 0" ] && ok "...and runs the runner to its sentinel" || ko "the --reads-no-config leg did not run: $out"
 # ludics#1262: stay on the request path, from worker JSON through dispatch to the assigned command.
 jq -n '{wave:"w", worker:"leg-assign", transport:"subagent", agent_host:"testbox", repository:"o/r",
@@ -6246,28 +6267,28 @@ else
 fi
 lfinish_assigned leg-advice
 expect "...but a .github/fleet-leg line it cannot read still refuses it" 1 "EXECUTION LEG REFUSED testbox: .github/fleet-leg line 1 is not one the fleet reads" -- \
-  leg --request leg-a --rev badpin --checkout "$lco" --worktree "$lwt" --reads-no-config -- tools/check.sh
+  leg --request leg-p --rev badpin --checkout "$lco" --worktree "$lwt" --reads-no-config -- tools/check.sh
 expect "execution hold takes --reads-no-config only with --worktree" 2 "execution hold: --reads-no-config goes with --worktree" -- \
-  "${FWL[@]}" execution hold --request leg-a --reads-no-config -- true
+  "${FWL[@]}" execution hold --request leg-p --reads-no-config -- true
 # THE FILE: a local list shipped to the box, the runner's {file} word its copy's path there.
 printf '@a/runtest-x\n@b/runtest-y\n' > "$TMP/leg targets.txt"
 expect "a --file is shipped to the box and named by the runner's {file} word" 0 "^@b/runtest-y$" -- \
-  leg --request leg-a --rev claude/topic --checkout "$lco" --worktree "$lwt" --cpu --file "$TMP/leg targets.txt" -- cat '{file}'
+  leg --request leg-p --rev claude/topic --checkout "$lco" --worktree "$lwt" --cpu --file "$TMP/leg targets.txt" -- cat '{file}'
 shipped=$(sed -n 's/^EXECUTION LEG testbox: --file shipped as \(.*\), the runner.s {file}$/\1/p' <<<"$out")
 case "$shipped" in
-  "$ISSUE_WAVE_STATE/leg-files/leg-a."*".leg_targets.txt")
+  "$ISSUE_WAVE_STATE/leg-files/leg-p."*".leg_targets.txt")
     [ ! -e "$shipped" ] && ok "...in the box's state directory, removed once the leg ended" || ko "the shipped file was left: $shipped" ;;
   *) ko "the shipped copy is not under the state directory: ${shipped:-no line} -- $out" ;;
 esac
 expect "...a word only containing {file} is passed as given" 0 "runner argv: \\[--targets-file\\] \\[/.*/leg-files/[^]]*\\] \\[x{file}\\]" -- \
-  leg --request leg-a --rev claude/topic --checkout "$lco" --worktree "$lwt" --cpu --file "$TMP/leg targets.txt" -- tools/check.sh --targets-file '{file}' 'x{file}'
+  leg --request leg-p --rev claude/topic --checkout "$lco" --worktree "$lwt" --cpu --file "$TMP/leg targets.txt" -- tools/check.sh --targets-file '{file}' 'x{file}'
 n=$(marks)
 expect "a --file with no {file} word in the runner is a usage error" 2 "execution leg: --file .* is shipped to the box for the runner word {file}, which the runner does not have" -- \
-  leg --request leg-a --rev claude/topic --checkout "$lco" --worktree "$lwt" --cpu --file "$TMP/leg targets.txt" -- tools/check.sh
+  leg --request leg-p --rev claude/topic --checkout "$lco" --worktree "$lwt" --cpu --file "$TMP/leg targets.txt" -- tools/check.sh
 expect "...as is a {file} word with no --file" 2 "execution leg: the runner word {file} names the leg's --file <local file>, which was not given" -- \
-  leg --request leg-a --rev claude/topic --checkout "$lco" --worktree "$lwt" --cpu -- tools/check.sh --targets-file '{file}'
+  leg --request leg-p --rev claude/topic --checkout "$lco" --worktree "$lwt" --cpu -- tools/check.sh --targets-file '{file}'
 expect "...and a --file that is not a readable file" 2 "execution leg: --file $TMP/no such list is not a readable file" -- \
-  leg --request leg-a --rev claude/topic --checkout "$lco" --worktree "$lwt" --cpu --file "$TMP/no such list" -- cat '{file}'
+  leg --request leg-p --rev claude/topic --checkout "$lco" --worktree "$lwt" --cpu --file "$TMP/no such list" -- cat '{file}'
 [ "$(marks)" = "$n" ] && [ -z "$(find "$ISSUE_WAVE_STATE/leg-files" -type f 2>/dev/null)" ] && ok "...each before anything was shipped or run" ||
   ko "a refused --file leg shipped or ran"
 # THE SLOT PLAN: the project's slot-plan, asked by a leg that declares neither --cpu nor --gpu, makes
@@ -6284,31 +6305,39 @@ PLAN
   chmod +x "$lsrc/tools/plan.sh" && git -C "$lsrc" add -A && git -C "$lsrc" commit -q -m planned && lplan=$(git -C "$lsrc" rev-parse HEAD) &&
   git -C "$lsrc" push -q "$lremote" planned && git -C "$lsrc" checkout -q main || ko "could not build the slot-plan fixture (setup)"
 expect "a slot plan that says cpu makes the runs --cpu" 0 "^runner slot: testbox [2-4] 4 cpu$" -- \
-  leg --request leg-a --rev planned --checkout "$lco" --worktree "$lwt" -- env LEG_BACKEND=cc tools/check.sh cpu
+  leg --request leg-p --rev planned --checkout "$lco" --worktree "$lwt" -- env LEG_BACKEND=cc tools/check.sh cpu
 grep -q "^plan argv: \[env\] \[LEG_BACKEND=cc\] \[tools/check.sh\] \[cpu\]$" <<<"$out" && grep -q "^plan slot: testbox [2-4] 4 cpu$" <<<"$out" &&
   grep -q "^EXECUTION LEG testbox: slot plan tools/plan.sh (.github/fleet-leg at $lplan): cpu, so the runs take their slot --cpu$" <<<"$out" &&
   ok "...asked in the worktree with the runner's argv, under a --cpu slot of its own, and said" || ko "the plan was not asked as stated: $out"
 expect "...one that says gpu leaves a slot that may hold the GPU" 0 "^runner slot: testbox [1-4] 4 gpu$" -- \
-  leg --request leg-a --rev planned --checkout "$lco" --worktree "$lwt" -- env LEG_BACKEND=cc tools/check.sh gpu
+  leg --request leg-p --rev planned --checkout "$lco" --worktree "$lwt" -- env LEG_BACKEND=cc tools/check.sh gpu
 grep -q "slot plan tools/plan.sh (.github/fleet-leg at $lplan): gpu, so the runs take a slot that may hold the GPU$" <<<"$out" && ok "...said" ||
   ko "the gpu plan was not said: $out"
 expect "...as does one that exits nonzero, even after printing cpu, with a WARNING" 0 "^runner slot: testbox [1-4] 4 gpu$" -- \
-  leg --request leg-a --rev planned --checkout "$lco" --worktree "$lwt" -- env LEG_BACKEND=cc tools/check.sh fail
+  leg --request leg-p --rev planned --checkout "$lco" --worktree "$lwt" -- env LEG_BACKEND=cc tools/check.sh fail
 grep -q "WARNING: slot plan tools/plan.sh (.github/fleet-leg at $lplan) named no kind (exit 3, last line: cpu; it prints cpu or gpu last)" <<<"$out" &&
   ok "...naming its exit" || ko "no warning for the failed plan: $out"
 expect "...and one that names another word" 0 "named no kind (exit 0, last line: maybe;" -- \
-  leg --request leg-a --rev planned --checkout "$lco" --worktree "$lwt" -- env LEG_BACKEND=cc tools/check.sh maybe
+  leg --request leg-p --rev planned --checkout "$lco" --worktree "$lwt" -- env LEG_BACKEND=cc tools/check.sh maybe
 n=$(marks)
 expect "a slot plan that leaves the worktree not clean refuses the leg" 1 "EXECUTION LEG REFUSED testbox: the slot plan tools/plan.sh left $lwt not clean at $lplan (?? plan-left;); nothing ran" -- \
-  leg --request leg-a --rev planned --checkout "$lco" --worktree "$lwt" -- env LEG_BACKEND=cc tools/check.sh dirty
+  leg --request leg-p --rev planned --checkout "$lco" --worktree "$lwt" -- env LEG_BACKEND=cc tools/check.sh dirty
 [ "$(marks)" = "$n" ] && ok "...the runner not run" || ko "the leg ran after a plan that dirtied the worktree"
 rm -f "$lwt/plan-left"
 expect "a leg that declares --gpu asks no slot plan" 0 "^runner slot: testbox [1-4] 4 gpu$" -- \
-  leg --request leg-a --rev planned --checkout "$lco" --worktree "$lwt" --gpu -- env LEG_BACKEND=cc tools/check.sh cpu
+  leg --request leg-p --rev planned --checkout "$lco" --worktree "$lwt" --gpu -- env LEG_BACKEND=cc tools/check.sh cpu
 grep -q "^plan argv" <<<"$out" && ko "the --gpu leg asked the plan: $out" || ok "...its plan unasked"
 expect "...nor does a --cpu one" 0 "^runner slot: testbox [2-4] 4 cpu$" -- \
-  leg --request leg-a --rev planned --checkout "$lco" --worktree "$lwt" --cpu -- tools/check.sh gpu
+  leg --request leg-p --rev planned --checkout "$lco" --worktree "$lwt" --cpu -- tools/check.sh gpu
 grep -q "^plan argv" <<<"$out" && ko "the --cpu leg asked the plan: $out" || ok "...its plan unasked"
+fixture_done leg-p
+unset LEG_MARK
+}
+
+section "execution leg (reports, owed record, failing lines)" && {
+need_lease
+leg_fixtures; leg_pins
+lreq leg-e
 # THE RUN REPORT (ludics#829): the project's run-report, after each run that started, comes back
 # on the leg's stderr between its two lines, before the status line; its own status is only said.
 git -C "$lsrc" checkout -q -b reported pinned && printf 'run-report tools/report.sh\n' >> "$lsrc/.github/fleet-leg" &&
@@ -6331,25 +6360,25 @@ REPORT
   git -C "$lsrc" push -q "$lremote" reported && git -C "$lsrc" checkout -q main || ko "could not build the run-report fixture (setup)"
 expect "a project's run report comes back after the main run, before the status line" 0 \
   "^EXECUTION LEG testbox: run report tools/report.sh after the main run (exit 0), report exit 0, 3 line(s):$" -- \
-  leg --request leg-a --rev reported --checkout "$lco" --worktree "$lwt" --cpu -- tools/check.sh quick
+  leg --request leg-e --rev reported --checkout "$lco" --worktree "$lwt" --cpu -- tools/check.sh quick
 rep=$(sed -n '/run report tools\/report.sh after the main run/,/end of the run report (main run)$/p' <<<"$out")
 grep -q "^report argv: \[tools/check.sh\] \[quick\]$" <<<"$rep" && grep -q "^report slot: testbox [2-4] 4 cpu$" <<<"$rep" &&
   grep -q "^report stderr: (not part of the golden) clean$" <<<"$rep" && [ "$(last_line)" = "execution-leg: exit: 0" ] &&
   ok "...its stdout and stderr, asked with the runner's argv in a --cpu nested slot" || ko "the report did not come back as stated: $out"
 expect "...after the control run too, before its revert, the control's status unchanged" 0 \
   "^EXECUTION LEG testbox: run report tools/report.sh after the control run (exit 4), report exit 0, 3 line(s):$" -- \
-  leg --request leg-a --rev reported --checkout "$lco" --worktree "$lwt" --cpu --control "$TMP/break.patch" -- tools/check.sh
+  leg --request leg-e --rev reported --checkout "$lco" --worktree "$lwt" --cpu --control "$TMP/break.patch" -- tools/check.sh
 grep -q "^report stderr: (not part of the golden) patched$" <<<"$out" && grep -q "control failed as required (exit 4), patch reverted" <<<"$out" &&
   ok "...the patched worktree's" || ko "the control's report was not the patched run's: $out"
 expect "...only its last 200 lines, saying how many it had" 0 "report exit 0, the last 200 of its 253 lines:$" -- \
-  leg --request leg-a --rev reported --checkout "$lco" --worktree "$lwt" --cpu -- tools/check.sh long
+  leg --request leg-e --rev reported --checkout "$lco" --worktree "$lwt" --cpu -- tools/check.sh long
 grep -q "^report line 250$" <<<"$out" && grep -q "^report line 51$" <<<"$out" && ! grep -q "^report line 50$" <<<"$out" &&
   ok "...its tail" || ko "the long report was not cut to its tail: $out"
 expect "...and a report that fails changes no verdict" 0 "after the main run (exit 0), report exit 3, 3 line(s):$" -- \
-  leg --request leg-a --rev reported --checkout "$lco" --worktree "$lwt" --cpu -- tools/check.sh fail
+  leg --request leg-e --rev reported --checkout "$lco" --worktree "$lwt" --cpu -- tools/check.sh fail
 [ "$(last_line)" = "execution-leg: exit: 0" ] && ok "...the runner's status stands" || ko "a failed report changed the status: $out"
 expect "a runner that never started gets no report" 1 "EXECUTION LEG REFUSED testbox: the runner is not an executable command" -- \
-  leg --request leg-a --rev reported --checkout "$lco" --worktree "$lwt" --cpu -- tools/no-such-runner.sh
+  leg --request leg-e --rev reported --checkout "$lco" --worktree "$lwt" --cpu -- tools/no-such-runner.sh
 grep -q "run report" <<<"$out" && ko "a report ran for a runner that never started: $out" || ok "...none asked"
 # Which leg a report is about (#1768): the main run's report gets the run file path its runner got,
 # with no owed-record configured, so a record another leg left at this commit is told from this one's.
@@ -6357,7 +6386,7 @@ export LEG_REPORT_RECEIPT="$TMP/report receipt"
 mkdir -p "$TMP/report tmp"
 FLEET_LEG_RUN_RECORD=/stale FLEET_LEG_RECEIPT_LINK=/stale FLEET_LEG_RECEIPT_DIR=/stale TMPDIR="$TMP/report tmp" \
   expect "the main run's report gets the run file path its runner got" 0 "^report: this leg's record$" -- \
-  leg --request leg-a --rev reported --checkout "$lco" --worktree "$lwt" --cpu --control "$TMP/break.patch" -- bash -c '
+  leg --request leg-e --rev reported --checkout "$lco" --worktree "$lwt" --cpu --control "$TMP/break.patch" -- bash -c '
     if [ -e broken ]; then [ -z "${FLEET_LEG_RUN_RECORD+x}${FLEET_LEG_RECEIPT_LINK+x}${FLEET_LEG_RECEIPT_DIR+x}" ] || exit 0
     else
       [ -z "${FLEET_LEG_RECEIPT_LINK+x}${FLEET_LEG_RECEIPT_DIR+x}" ] || exit 1
@@ -6368,7 +6397,7 @@ rep=$(sed -n '/run report tools\/report.sh after the main run/,/end of the run r
 crep=$(sed -n '/run report tools\/report.sh after the control run/,/end of the run report (control run)$/p' <<<"$out")
 lfile=$(cat "$LEG_REPORT_RECEIPT")
 case $lfile in */"report tmp"/fleet-leg-run.*/record) ok "...an absolute path in the leg's own directory" ;; *) ko "an unexpected run file path: $lfile" ;; esac
-grep -qxF "report run file: [$lfile]" <<<"$rep" && grep -qx "report run file line: request=leg-a" <<<"$rep" &&
+grep -qxF "report run file: [$lfile]" <<<"$rep" && grep -qx "report run file line: request=leg-e" <<<"$rep" &&
   grep -qx "report run file line: observed_sha=$lrep" <<<"$rep" && ok "...whose file is there, naming the request and the commit" || ko "the report's run file is not as stated: $out"
 grep -qxF "report run file: [unset]" <<<"$crep" && grep -qx "report: not this leg's record" <<<"$crep" &&
   grep -q 'control failed as required (exit 4), patch reverted' <<<"$out" && ok "...the control's runner and report have it unset" || ko "the control got a run file: $out"
@@ -6376,7 +6405,7 @@ grep -qxF "report run file: [unset]" <<<"$crep" && grep -qx "report: not this le
 # The same TMPDIR, so only the invocation differs; this runner keeps its path apart from the record.
 LEG_RUNNER_PATH="$TMP/report runner path" TMPDIR="$TMP/report tmp" \
   expect "a record an earlier leg left at the same commit is told from this leg's, after a failed run too" 4 "^report: not this leg's record$" -- \
-  leg --request leg-a --rev reported --checkout "$lco" --worktree "$lwt" --cpu -- bash -c '
+  leg --request leg-e --rev reported --checkout "$lco" --worktree "$lwt" --cpu -- bash -c '
     printf "%s\n" "${FLEET_LEG_RUN_RECORD:?}" > "$LEG_RUNNER_PATH"; exit 4' report-runner bound
 lfile2=$(cat "$TMP/report runner path")
 [ -n "$lfile2" ] && [ "$lfile2" != "$lfile" ] && grep -qxF "report run file: [$lfile2]" <<<"$out" &&
@@ -6411,7 +6440,7 @@ OWED
   git -C "$lsrc" commit -q -am owed-missing && git -C "$lsrc" push -q "$lremote" owed owed-bad owed-missing &&
   git -C "$lsrc" checkout -q main || ko "could not build the owed-record fixture (setup)"
 owed_leg() {
-  leg --request leg-a --rev owed --checkout "$lco" --worktree "$lwt" --cpu "$@"
+  leg --request leg-e --rev owed --checkout "$lco" --worktree "$lwt" --cpu "$@"
 }
 no_owed_hook() {
   if grep -q '^owed fixture invoked$' <<<"$out"; then ko "the owed-record hook was called: $out"
@@ -6424,7 +6453,7 @@ no_owed_state() {
 }
 TMPDIR="$TMP/owed tmp" LEG_OWED_REMOVE=1 FLEET_LEG_RUN_RECORD=/stale FLEET_LEG_RECEIPT_LINK=/stale FLEET_LEG_RECEIPT_DIR=/stale \
   expect "a clean main pass gives the owed-record hook the on-box record, request and observed SHA" 0 \
-  "^owed fixture published leg-a $lowed$" -- owed_leg --control "$TMP/break.patch" -- bash -c '
+  "^owed fixture published leg-e $lowed$" -- owed_leg --control "$TMP/break.patch" -- bash -c '
     if [ -e broken ]; then
       [ -z "${FLEET_LEG_RUN_RECORD+x}${FLEET_LEG_RECEIPT_LINK+x}${FLEET_LEG_RECEIPT_DIR+x}" ] || exit 0
     else
@@ -6458,7 +6487,7 @@ private_owed_leg() {
     fi
   ' receipt-wrapper "$TMP/private receipt state" "$mode"
 }
-expect "the owed-record hook sees a receipt in the wrapper's private state" 0 "^owed fixture published leg-a $lowed$" -- \
+expect "the owed-record hook sees a receipt in the wrapper's private state" 0 "^owed fixture published leg-e $lowed$" -- \
   private_owed_leg fresh
 expect "a pointed-to receipt of a previous leg with the same request and SHA is rejected" 0 'WARNING: owed-record tools/owed\.sh failed (exit 91)$' -- \
   private_owed_leg stale
@@ -6542,11 +6571,11 @@ no_owed_hook
 no_owed_state
 mv "$TMP/dispatcher/scripts/py.real" "$TMP/dispatcher/scripts/py"
 expect "a missing owed-record executable warns and keeps the main verdict" 0 'WARNING: owed-record tools/absent\.sh failed (exit 127)$' -- \
-  leg --request leg-a --rev owed-missing --checkout "$lco" --worktree "$lwt" --cpu -- tools/check.sh
+  leg --request leg-e --rev owed-missing --checkout "$lco" --worktree "$lwt" --cpu -- tools/check.sh
 [ "$(last_line)" = "execution-leg: exit: 0" ] && ok "...with the main verdict's sentinel" || ko "unexpected status: $out"
 FLEET_LEG_RUN_RECORD=/stale FLEET_LEG_RECEIPT_LINK=/stale FLEET_LEG_RECEIPT_DIR=/stale \
   expect "a leg with neither a run report nor an owed-record hook clears a parent's record and receipt paths" 0 '^execution-leg: exit: 0$' -- \
-  leg --request leg-a --rev main --checkout "$lco" --worktree "$lwt" --cpu -- bash -c '
+  leg --request leg-e --rev main --checkout "$lco" --worktree "$lwt" --cpu -- bash -c '
     [ -z "${FLEET_LEG_RUN_RECORD+x}${FLEET_LEG_RECEIPT_LINK+x}${FLEET_LEG_RECEIPT_DIR+x}" ]'
 expect "a failed main run keeps its verdict with an owed-record hook configured" 7 '^execution-leg: exit: 7$' -- \
   owed_leg -- bash -c 'exit 7'
@@ -6563,7 +6592,7 @@ expect "a main run that moves HEAD still warns" 0 'WARNING: HEAD .* (the runner 
 no_owed_hook
 n=$(marks)
 expect "a malformed owed-record line refuses the leg before the runner starts" 1 'line 1 is not one the fleet reads (owed-record \.\./outside)' -- \
-  leg --request leg-a --rev owed-bad --checkout "$lco" --worktree "$lwt" --cpu -- tools/check.sh
+  leg --request leg-e --rev owed-bad --checkout "$lco" --worktree "$lwt" --cpu -- tools/check.sh
 [ "$(marks)" = "$n" ] && ok "...the runner was skipped" || ko "the refused leg ran its runner: $out"
 no_owed_hook
 # THE FAILING LINES (ludics#1040): a failed run's fail-lines output comes back, bounded, after the
@@ -6576,7 +6605,7 @@ git -C "$lsrc" checkout -q -b failing reported &&
   git -C "$lsrc" push -q "$lremote" failing failing-red && git -C "$lsrc" checkout -q main || ko "could not build the fail-lines fixture (setup)"
 expect "a failed run's declared failing lines come back after its run report, before the status line" 1 \
   "^EXECUTION LEG testbox: failing lines (fail-lines in .github/fleet-leg) after the main run (exit 1), their command exit 0, 2 line(s):$" -- \
-  leg --request leg-a --rev failing-red --checkout "$lco" --worktree "$lwt" --cpu -- tools/check.sh quick
+  leg --request leg-e --rev failing-red --checkout "$lco" --worktree "$lwt" --cpu -- tools/check.sh quick
 fl=$(sed -n '/failing lines (fail-lines in .github\/fleet-leg) after the main run/,/end of the failing lines (main run)$/p' <<<"$out")
 [ "$(sed -n '2,$p' <<<"$fl")" = "$(printf '%s\n' 'FAIL: claim one' 'sum: false' 'EXECUTION LEG testbox: end of the failing lines (main run)')" ] &&
   [ "$(grep -n 'end of the run report (main run)$' <<<"$out" | cut -d: -f1)" -lt "$(grep -n 'failing lines (fail-lines' <<<"$out" | cut -d: -f1)" ] &&
@@ -6584,39 +6613,47 @@ fl=$(sed -n '/failing lines (fail-lines in .github\/fleet-leg) after the main ru
   ok "...the matching lines only, the run's status unchanged" || ko "the failing lines did not come back as stated: $out"
 expect "...bounded to 100 lines, saying it cut them" 1 \
   "their command exit 0, TRUNCATED to the first 100 of its 152 line(s), [0-9]* of its [0-9]* bytes:$" -- \
-  leg --request leg-a --rev failing-red --checkout "$lco" --worktree "$lwt" --cpu -- tools/check.sh long
+  leg --request leg-e --rev failing-red --checkout "$lco" --worktree "$lwt" --cpu -- tools/check.sh long
 grep -q "^FAIL: extra 98$" <<<"$out" && ! grep -q "^FAIL: extra 99$" <<<"$out" &&
   grep -q "^EXECUTION LEG testbox: end of the failing lines (main run; TRUNCATED: [0-9]* byte(s) not copied)$" <<<"$out" &&
   ok "...its head" || ko "the long copy was not cut to its first 100 lines: $out"
 expect "a passing run copies no failing lines" 0 "^EXECUTION LEG testbox: runner exit 0 at " -- \
-  leg --request leg-a --rev failing --checkout "$lco" --worktree "$lwt" --cpu -- tools/check.sh quick
+  leg --request leg-e --rev failing --checkout "$lco" --worktree "$lwt" --cpu -- tools/check.sh quick
 grep -q "failing lines" <<<"$out" && ko "a passing run copied failing lines: $out" || ok "...none copied"
 expect "a control that fails as required copies its failing lines, before its revert" 0 \
   "after the control run (exit 4), their command exit 0, 2 line(s):$" -- \
-  leg --request leg-a --rev failing --checkout "$lco" --worktree "$lwt" --cpu --control "$TMP/break.patch" -- tools/check.sh
+  leg --request leg-e --rev failing --checkout "$lco" --worktree "$lwt" --cpu --control "$TMP/break.patch" -- tools/check.sh
 ! grep -q "failing lines (fail-lines in .github/fleet-leg) after the main run" <<<"$out" &&
   grep -q "control failed as required (exit 4), patch reverted" <<<"$out" &&
   ok "...the passing main run's none, the control's verdict unchanged" || ko "the control's failing lines were not as stated: $out"
 expect "a project that declares no fail-lines copies nothing from a failed run" 1 "^EXECUTION LEG testbox: runner exit 1 at " -- \
-  leg --request leg-a --rev red --checkout "$lco" --worktree "$lwt" --cpu -- tools/check.sh
+  leg --request leg-e --rev red --checkout "$lco" --worktree "$lwt" --cpu -- tools/check.sh
 grep -q "failing lines" <<<"$out" && ko "an undeclared project copied failing lines: $out" || ok "...as before"
+fixture_done leg-e
+unset LEG_MARK
+}
+
+section "execution leg (under bg-run, over ssh, stops, holds)" && {
+need_lease
+leg_fixtures
+lreq leg-d; lreq leg-o other
 # A leg blocked under bg-run concludes from its directory: the leg's sentinel wins over the
 # control run's, which a runner prints last otherwise.
 lbg=$(bash "$TMP/dispatcher/issue-wave/scripts/bg-run.sh" new "$TMP/leg runs") || ko "could not allocate a bg-run directory (setup)"
-bash "$TMP/dispatcher/issue-wave/scripts/bg-run.sh" start "$lbg" -- "${FWL[@]}" execution leg --request leg-a --rev claude/topic \
+bash "$TMP/dispatcher/issue-wave/scripts/bg-run.sh" start "$lbg" -- "${FWL[@]}" execution leg --request leg-d --rev claude/topic \
   --checkout "$lco" --worktree "$lwt" --control "$TMP/break.patch" -- tools/check.sh >/dev/null 2>&1
 expect "a controlled leg under bg-run concludes pass from its directory" 0 '"verdict": "pass"' -- \
-  "${FWL[@]}" execution conclude --from-bg-run "$lbg" --request leg-a --sha "$(sed -n 's/.*; observed_sha=//p' "$lbg/log")"
+  "${FWL[@]}" execution conclude --from-bg-run "$lbg" --request leg-d --sha "$(sed -n 's/.*; observed_sha=//p' "$lbg/log")"
 grep -Fq "runner sentinel 'execution-leg: exit: 0'" <<<"$out" && grep -Fq "\"observed_sha\": \"$lb\"" <<<"$out" &&
   ok "...reading the leg's sentinel, at the observed_sha it printed" || ko "the conclusion read another sentinel or SHA: $out"
 # ludics#1063, THE RUN'S REQUEST: the leg, the directory's own command, wrote its request there, and
 # the conclusion is bound by it; read for another request (on the one box, --box) it is refused.
-[ "$(cat "$lbg/request" 2>/dev/null)" = leg-a ] && [ -z "$(find "$lbg" -name '.request.*')" ] &&
+[ "$(cat "$lbg/request" 2>/dev/null)" = leg-d ] && [ -z "$(find "$lbg" -name '.request.*')" ] &&
   ok "...the leg having written its request into the directory" || ko "the leg's directory names no request: $(ls -A "$lbg")"
-grep -Fq "its request file binds $lbg on testbox to leg-a" <<<"$out" && ok "...which binds the conclusion" || ko "the conclusion is not bound: $out"
+grep -Fq "its request file binds $lbg on testbox to leg-d" <<<"$out" && ok "...which binds the conclusion" || ko "the conclusion is not bound: $out"
 lreq leg-1063
 expect "the directory read for another request is refused, naming both" 1 \
-  "^FROM-BG-RUN REFUSED: '$lbg' on testbox is request leg-a's run (its request file names it), not leg-1063's; nothing concluded$" -- \
+  "^FROM-BG-RUN REFUSED: '$lbg' on testbox is request leg-d's run (its request file names it), not leg-1063's; nothing concluded$" -- \
   "${FWL[@]}" execution conclude --from-bg-run "$lbg" --request leg-1063 --sha "$lb" --box testbox
 fixture_done leg-1063
 # A leg that is not the directory's own command (its BG_RUN_DIR inherited, its pid not the cpid) writes nothing.
@@ -6789,6 +6826,7 @@ grep -q "^EXECUTION LEG testbox: created $hwt at $lb " <<<"$out" && grep -q "^ex
 expect "...and moves an existing one to another commit, the --checkout named" 0 "^EXECUTION LEG testbox: refreshed $hwt at $la " -- \
   "${FWL[@]}" execution hold --request leg-m --worktree "$hwt" --rev "$la" --checkout "$lco" -- git rev-parse HEAD
 grep -qx "$la" <<<"$out" && ok "...where the command runs (git rev-parse HEAD reads $la)" || ko "the moved hold's command: $out"
+mkdir -p "$TMP/leg plain"
 expect "...and a plain directory as its --checkout is refused as the leg refuses it, the same far-side text" 1 \
   "EXECUTION LEG REFUSED testbox: --checkout $TMP/leg plain is not a git checkout on testbox$" -- \
   "${FWL[@]}" execution hold --request leg-m --worktree "$hwt" --rev "$la" --checkout "$TMP/leg plain" -- true
@@ -7627,11 +7665,7 @@ expect "a quoted pipe is ordinary batch output" 0 "literal|pipe" -- "${FWS[@]}" 
 if grep -q '^EXECUTION SLOT WARNING ' <<<"$out"; then ko "warned on a quoted pipe: $out"; else ok "...quoted pipes do not warn"; fi
 }
 
-section "execution slot" && {
-need_slot_fixture
-# The run-time half of the correctness cap (ludics-lite#160): the registry record is ownership,
-# the flock here is what actually bounds concurrent load on the box. testbox has one slot unless
-# the spec says otherwise, and every holder below is killed before the section ends.
+# The two `execution slot` sections' helpers, and a Python >= 3.12 that is not there (no-python).
 FWS2=(env FLEET_BOXES="testbox other" FLEET_BOX_CORRECTNESS_SLOTS="testbox=2" "$FW")
 # held <log> <pattern>: wait until a background holder has announced the slot it took. The line
 # is written after the flock succeeded, so seeing it proves the lock is held, not merely asked for.
@@ -7654,6 +7688,22 @@ swept() {
   for i in $(seq 50); do pgrep -f "$(gmre "$1")" >/dev/null 2>&1 || return 0; sleep 0.1; done
   return 1
 }
+slotreq() { # <id> <kind> [standing] [host] -> a reservation payload file on host (agent and execution), default testbox
+  jq -n --arg id "$1" --arg kind "$2" --argjson standing "${3:-false}" --arg host "${4:-testbox}" \
+    '{request_id:$id, wave:"w", worker:$id, transport:"subagent", issue:"o/r#1", purpose:"slot fixture",
+      agent_host:$host, execution_host:$host, repository:"o/r", requested_revision:"origin/master",
+      kind:$kind} + (if $standing then {standing:true, checkout:"/wt/fixture"} else {} end)' > "$TMP/slot-$1.json"
+  printf '%s' "$TMP/slot-$1.json"
+}
+BGR="$HERE/bg-run.sh"
+bgkill() { local f; for f in pid cpid; do [ -s "$1/$f" ] && kill -9 "$(head -n 1 "$1/$f")" 2>/dev/null; done; }
+printf '#!/bin/sh\nexit 1\n' > "$TMP/no-python"; chmod +x "$TMP/no-python"
+
+section "execution slot" && {
+need_slot_fixture
+# The run-time half of the correctness cap (ludics-lite#160): the registry record is ownership,
+# the flock here is what actually bounds concurrent load on the box. testbox has one slot unless
+# the spec says otherwise, and every holder below is killed before the section ends.
 # The anchor's own case: a live marker 11 is not marker 1's, which the unanchored `sleep $GM1`
 # reported (a prefix match), so the next marker added could pass or fail a case for the wrong reason.
 sleep "${GM}11" &
@@ -7664,13 +7714,6 @@ elif swept 1; then ok "swept 1 does not report a live marker 11"
 else ko "swept 1 reported marker 11 as marker 1's: $(pgrep -fl "sleep ${GM}1")"
 fi
 kill "$gm11" 2>/dev/null; wait "$gm11" 2>/dev/null
-slotreq() { # <id> <kind> [standing] [host] -> a reservation payload file on host (agent and execution), default testbox
-  jq -n --arg id "$1" --arg kind "$2" --argjson standing "${3:-false}" --arg host "${4:-testbox}" \
-    '{request_id:$id, wave:"w", worker:$id, transport:"subagent", issue:"o/r#1", purpose:"slot fixture",
-      agent_host:$host, execution_host:$host, repository:"o/r", requested_revision:"origin/master",
-      kind:$kind} + (if $standing then {standing:true, checkout:"/wt/fixture"} else {} end)' > "$TMP/slot-$1.json"
-  printf '%s' "$TMP/slot-$1.json"
-}
 expect "a batch runs under one of the box's run-time slots" 0 "EXECUTION SLOT testbox: slot 1 of 1 held for: echo batch-ran" -- "${FWS[@]}" execution slot -- echo batch-ran
 grep -q batch-ran <<<"$out" && ok "...and the command's own output came through" || ko "the wrapped command's output was lost: $out"
 expect "...and the wrapped command's own status is what the slot call returns" 3 "slot 1 of 1" -- "${FWS[@]}" execution slot -- sh -c 'exit 3'
@@ -7968,7 +8011,6 @@ expect "a host with no fleet name has no probe answer" 2 "this host has no fleet
   env FLEET_LOCAL_BOX= FLEET_BOXES="testbox other" "$FW" execution slot --probe
 # THE PROBE WITHOUT PYTHON: any answer but the PROBE line sends a project runner on without a
 # slot, so the probe needs no Python >= 3.12 (scripts/py's probe finds none here).
-printf '#!/bin/sh\nexit 1\n' > "$TMP/no-python"; chmod +x "$TMP/no-python"
 expect "the probe answers on a box with no Python >= 3.12" 0 "^EXECUTION SLOT PROBE testbox 3 1$" -- \
   env LUDICS_PY_CANDIDATES="$TMP/no-python" "${FWT[@]}" execution slot --probe
 expect "...and says the spec's own counts" 0 "^EXECUTION SLOT PROBE testbox 007 007$" -- \
@@ -8076,10 +8118,8 @@ kill -9 "$n1" 2>/dev/null; wait "$n1" 2>/dev/null
 # bg-run.sh's `spawn`, returning the run directory at once; bg-run.sh's `wait` is its one wait. The
 # commands wait on a gate file, so each is seen holding its slot after the call that started it
 # returned.
-BGR="$HERE/bg-run.sh"
 # shellcheck disable=SC2016 # the batch's own sh expands these
 GATED='while [ ! -e "$0" ]; do sleep 0.1; done; echo gated-done; exit "$1"'
-bgkill() { local f; for f in pid cpid; do [ -s "$1/$f" ] && kill -9 "$(head -n 1 "$1/$f")" 2>/dev/null; done; }
 bgcmd=(sh -c "$GATED" "$TMP/slot-bg-gate1" 3)
 expect "execution slot --bg returns at once with a bg-run.sh run directory" 0 "^$TMP/slot-bg/run-1$" -- \
   "${FWS[@]}" execution slot --bg "$TMP/slot-bg" -- "${bgcmd[@]}"
@@ -8206,6 +8246,11 @@ expect "a token count below one is refused, as a slot count is" 1 "FLEET_BOX_GPU
   env FLEET_BOXES="testbox other" FLEET_BOX_GPU_TOKENS="testbox=0" "$FW" execution slot -- true
 expect "...and one naming a box outside the roster" 1 "FLEET_BOX_GPU_TOKENS names stale-box, which is not in FLEET_BOXES" -- \
   env FLEET_BOXES="testbox other" FLEET_BOX_GPU_TOKENS="stale-box=1" "$FW" execution slot -- true
+}
+
+section "execution slot (sleep guard, holds, windows, groups)" && {
+# Split from `execution slot` to keep each under the section watchdog (#1649).
+need_slot_fixture
 # The OS-level sleep guard (ludics-lite#317). The stub logs its arguments and its pid and, like
 # the real systemd-inhibit, runs the command after its options -- the helper that holds the
 # inhibitor for as long as the batch's lifetime pipe is open; INHIBIT_DENY is polkit refusing
@@ -8775,22 +8820,49 @@ if same_package "$fc/one" "$fc/two" >/dev/null 2>&1; then ko "two packages whose
 else ok "...nor are names that differ only around a newline"; fi
 }
 
-section "wave kit" && {
+# The two `wave kit` sections' fixtures (any section runs on its own, so each calls this; the second
+# call in one run finds them made).
+kit_fixtures() {
 need_lease
+[ ! -d "$TMP/wave kit" ] || return 0
 FWK=(env FLEET_BOXES="testbox other" "$FW")
-# The shipped parts these cases look up, and no other: each verb refuses a part that is missing, by
+K="$TMP/wave kit"; mkdir -p "$K/tasks"
+printf 'Worker @@WORKER@@: @@WT@@ on @@BR@@ at @@BASE@@ (`$(touch "$TMP/pwned")` | & \\1)\n' > "$K/common.md"
+jq -n --arg co "$proj" '{wave:"wkv", repository:"example/project", checkout:$co, worker_prefix:"wk", agent_host:"testbox",
+  transport:"subagent", kind:"claude", standing_purpose:"standing iteration for @@T@@",
+  loops:{cc:{box:"testbox", purpose:"cc integration loop", checkout:"/nowhere", tip:"master", command:["true"], cpu:true, poll:1}}}' > "$K/wave.json"
+pbase=$(git -C "$proj" rev-parse HEAD)
+# The shared project path contains a space; the case uses a clone alias without one, so the launched
+# worktree's path is the alias's (a placement keeps any path whole: ludics#1558, its unit cases).
+cli_proj="$TMP/cli-project"; ln -s "$proj" "$cli_proj"
+FWD=(env PATH="$K/bin:$PATH" REVIEW_STDIN="$K/review-stdin" SHIM_GH_PR_VIEW="$K/pr-view.json" FLEET_BOXES="testbox other"
+     REVIEW_SAYS=$'### Review checkpoint (at-open): head x\n\nLooks right.\n\nVERDICT: clean' "$FW")
+}
+# kit_templates <part>...: install the shipped parts a section's cases look up, and no other: each verb refuses a part that is missing, by
 # its path, so a case that comes to read another one fails until the part is named here. An edit to
-# a part not named leaves this section's green standing. Removed again at the section's end.
-for part in cli-codex/{who,tests,blocking,context}.md shared/{where,startup,task,requests,landing,after-merge}.md \
-  review/{checkpoint,issue,scope,confirm,measurement,verdict}.md critique-audit/{prompt,scope,direction}.md ab/judge.md; do
-  setup_step "could not install the shipped part $part (setup)" mkdir -p "$TMP/dispatcher/issue-wave/templates/${part%/*}"
-  setup_step "could not install the shipped part $part (setup)" cp "$HERE/../templates/$part" "$TMP/dispatcher/issue-wave/templates/$part"
-done
+# a part not named leaves the section's green standing. Removed again at the section's end.
+kit_templates() {
+  local part
+  for part; do
+    setup_step "could not install the shipped part $part (setup)" mkdir -p "$TMP/dispatcher/issue-wave/templates/${part%/*}"
+    setup_step "could not install the shipped part $part (setup)" cp "$HERE/../templates/$part" "$TMP/dispatcher/issue-wave/templates/$part"
+  done
+}
+# The two steps wave.json takes after kit_fixtures: the reviewer, then the mixed wave's codex profile
+# on the clone alias.
+kit_wave() { jq "$@" "$K/wave.json" > "$K/wave-next.json" && mv "$K/wave-next.json" "$K/wave.json"; }
+kit_review_wave() { kit_wave '. + {vars:{MAIN:"master"}, review:{kind:"claude", model:"opus"}}'; }
+kit_mixed_wave() {
+  kit_wave --arg co "$cli_proj" '. + {checkout:$co, split:"issue-number", profiles:{sol:{transport:"cli", kind:"codex"}}}'
+}
+
+section "wave kit" && {
+kit_fixtures
+kit_templates cli-codex/{who,tests,blocking,context}.md shared/{where,startup,task,requests,landing,after-merge}.md \
+  review/{checkpoint,issue,scope,confirm,measurement,verdict}.md
 # ludics#1047: the coordinator kit, end to end through the shim. Each wave rebuilt it by hand: a
 # sed render whose leftover check ran after the worktree existed, a launch prep that printed rival
 # PRs and refused none, a loop that orphaned its run on a restart.
-K="$TMP/wave kit"; mkdir -p "$K/tasks"
-printf 'Worker @@WORKER@@: @@WT@@ on @@BR@@ at @@BASE@@ (`$(touch "$TMP/pwned")` | & \\1)\n' > "$K/common.md"
 printf '# Task @@T@@: @@ISSUE@@ @@NOPE@@\n' > "$K/tasks/t77.md"
 expect "render refuses an unrendered placeholder, naming its part and line" 1 \
   "WAVE RENDER REFUSED: $K/tasks/t77.md:1: @@NOPE@@ is not rendered" -- \
@@ -8801,13 +8873,9 @@ expect "render substitutes literally" 0 "^WAVE RENDER $K/out.md: 1 part(s), 5 va
 [ "$(cat "$K/out.md")" = 'Worker w: /a|b on b at x (`$(touch "$TMP/pwned")` | & \1)' ] && [ ! -e "$TMP/pwned" ] &&
   ok "...every byte of the prose and the values as given" || ko "rendered: $(cat "$K/out.md")"
 printf '# Task @@T@@: @@ISSUE@@\n\nVerification is cc only. Live GPU evidence is out of scope.\n' > "$K/tasks/t77.md"
-jq -n --arg co "$proj" '{wave:"wkv", repository:"example/project", checkout:$co, worker_prefix:"wk", agent_host:"testbox",
-  transport:"subagent", kind:"claude", standing_purpose:"standing iteration for @@T@@",
-  loops:{cc:{box:"testbox", purpose:"cc integration loop", checkout:"/nowhere", tip:"master", command:["true"], cpu:true, poll:1}}}' > "$K/wave.json"
 expect "coordinator preflight runs the paired planner through the JSON CLI" 0 "^PREFLIGHT OK testbox planner (claude fable)$" -- \
   "${FWK[@]}" preflight testbox --planner "$K/wave.json" --mode paired
 export SHIM_GH_PR_LIST="$K/prs.json"; echo '[]' > "$SHIM_GH_PR_LIST"
-pbase=$(git -C "$proj" rev-parse HEAD)
 expect "prep makes the worktree, the standing reservation, the brief and the row" 0 "^WAVE PREP t77: ready: brief $K/briefs/brief-t77.md worktree $proj-worktrees/wk-77 branch claude/wk-77 base $pbase standing wkv-t77-testbox-iterate$" -- \
   "${FWK[@]}" wave prep "$K/wave.json" t77 --base master
 [ "$(git -C "$proj-worktrees/wk-77" rev-parse HEAD)" = "$pbase" ] && ok "...the worktree at the base" || ko "worktree: $(git -C "$proj-worktrees/wk-77" rev-parse HEAD 2>&1)"
@@ -8890,7 +8958,7 @@ grep -q "^HEARTBEAT prs exit=" <<<"$out" && grep -q "^HEARTBEAT halted exit=" <<
   [[ "$(tail -n 1 <<<"$out")" == "HEARTBEAT wkv "* ]] && ok "...after each read's exit and the loop's line" || ko "heartbeat: $out"
 # wave review (ludics#1108), a dry run end to end: the shipped parts render, the reviewer (a fake
 # `claude` here, first on PATH) gets the prompt on its stdin, and its last line is parsed whole.
-jq '. + {vars:{MAIN:"master"}, review:{kind:"claude", model:"opus"}}' "$K/wave.json" > "$K/wave-review.json" && mv "$K/wave-review.json" "$K/wave.json"
+kit_review_wave
 mkdir -p "$K/bin"
 cat > "$K/bin/claude" <<'REVIEWER'
 #!/usr/bin/env bash
@@ -8972,10 +9040,7 @@ expect "measurement confirm on moved head after clean at-open invokes the review
 fixture_done wkv-t77m-testbox-iterate
 # A mixed wave: a CLI task takes a profile, is prepared with nothing made, and wave launch starts it
 # through launch --standing, which makes the worktree and takes the reservation.
-# The shared project path contains a space; the case uses a clone alias without one, so the launched
-# worktree's path is the alias's (a placement keeps any path whole: ludics#1558, its unit cases).
-cli_proj="$TMP/cli-project"; ln -s "$proj" "$cli_proj"
-jq --arg co "$cli_proj" '. + {checkout:$co, split:"issue-number", profiles:{sol:{transport:"cli", kind:"codex"}}}' "$K/wave.json" > "$K/wave-mixed.json" && mv "$K/wave-mixed.json" "$K/wave.json"
+kit_mixed_wave
 printf '# Task @@T@@\n' > "$K/tasks/t80.md"
 export SHIM_GH_PR_LIST="$K/prs.json"; echo '[]' > "$SHIM_GH_PR_LIST"
 expect "prep of a CLI task says wave launch starts it" 0 "standing wkv-t80-testbox-iterate (a CLI worker on testbox, nothing made or reserved yet: wave launch starts it)$" -- \
@@ -9062,8 +9127,6 @@ export SHIM_CODEX_SAY="$K/say"
 printf 'The PR is open.\n\nREVIEW_REQUEST 14 %s\n' "$pbase" > "$K/say"
 jq -n '{capacity:{testbox:1}, tasks:[{task:"t81", profile:"sol", host:"testbox"}]}' > "$K/queue.json"
 jq -n --arg h "$pbase" '{state:"OPEN", headRefOid:$h}' > "$K/pr-view.json"
-FWD=(env PATH="$K/bin:$PATH" REVIEW_STDIN="$K/review-stdin" SHIM_GH_PR_VIEW="$K/pr-view.json" FLEET_BOXES="testbox other"
-     REVIEW_SAYS=$'### Review checkpoint (at-open): head x\n\nLooks right.\n\nVERDICT: clean' "$FW")
 expect "the driver starts a queued task: the gate read, the task prepared at the fetched tip and launched" 0 \
   "^DRIVE t81 launch: launch answered: WAVE LAUNCH t81: launched testbox/wk-81 worktree $cli_proj-worktrees/wk-81 standing wkv-t81-testbox-iterate$" -- \
   "${FWD[@]}" wave drive "$K/wave.json" --once
@@ -9173,6 +9236,17 @@ expect "a hand-back with RUN /abs/path and trailing spaces closes against its re
 [ "$("${FWK[@]}" execution list | jq -r '.[] | select(.request_id == "wkv-t1354-testbox-iterate") | "\(.state) \(.verdict)"')" = "concluded pass" ] &&
   ok "...and concludes its standing record as pass" || ko "t1354 standing record not concluded pass"
 "$FW" close testbox wk-1354 >/dev/null 2>&1
+rm -f "$K/queue.json"
+rm -rf "$TMP/dispatcher/issue-wave/templates"
+unset SHIM_CODEX_SAY SHIM_GH_PR_LIST
+}
+
+section "wave kit (queue waits, lease loss, deliveries)" && {
+# Split from `wave kit` to keep each under the section watchdog (#1649).
+kit_fixtures
+kit_review_wave; kit_mixed_wave
+kit_templates critique-audit/{prompt,scope,direction}.md ab/judge.md
+export SHIM_GH_PR_LIST="$K/prs.json" SHIM_CODEX_SAY="$K/say"; echo '[]' > "$SHIM_GH_PR_LIST"
 # The queue's waits, end to end (#1130): a prepared task whose base the branch moved past is taken
 # back with wave unprep and prepared again under its own id; a task waiting on its host's one slot
 # starts when the task holding it merges; a task after a native task with no row is told once, and
