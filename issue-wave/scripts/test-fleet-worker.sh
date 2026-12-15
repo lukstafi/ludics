@@ -8384,10 +8384,10 @@ fixture_done win-iterate
 # THE HOLD'S DEADLINE (#1755): a hold on a box that is not the anchor moves its window's record past
 # `launching` there, and raises its deadline.
 setup_step "could not open the window (setup)" "${FWS[@]}" execution window --no-gap --deadline 60 other "$(slotreq xb-measure measurement false other)"
-expect "a hold on another box publishes its opening and its --deadline to the anchor" 0 "running 900 opened" -- \
-  env FLEET_LOCAL_BOX=other "${FWS[@]}" execution hold --request xb-measure --deadline 900 -- bash -c \
-  '"$@" | jq -r ".[] | select(.request_id == \"xb-measure\") | \"\(.state) \(.deadline) \(if .hold_opened_at then \"opened\" else \"pending\" end)\""' \
-  _ "$FW" execution list
+expect "a hold on another box reaches the anchor over ssh and runs" 0 "^xb-ran$" -- \
+  env SHIM_SSH_LOCAL=testbox FLEET_LOCAL_BOX=other "${FWS[@]}" execution hold --request xb-measure --deadline 900 -- echo xb-ran
+got=$("${FWS[@]}" execution list 2>/dev/null | jq -r '.[] | select(.request_id == "xb-measure") | "\(.state) \(.deadline) \(.hold_opened_at != null)"')
+[ "$got" = "running 900 true" ] && ok "...having published its opening and its --deadline there" || ko "xb-measure's record: $got"
 fixture_done xb-measure
 # THE OWN MEASUREMENT (#875): a window owed by the worker whose standing reservation is the batch's
 # --own-checkout refuses it at once (exit 5), never waited for; one from another checkout waits as before.
