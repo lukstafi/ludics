@@ -1017,8 +1017,7 @@ SHA and the owner, so every merge in the red span names the red it rode over:
 
 At the loop's close-out exit (*When the loop ends*) it keeps `--require-green`, which takes a red
 the override waived as read and keeps its other refusals. Under auto permission mode it still
-needs the user's go-ahead (*PR or direct commit?*): the standing merge rule there does not cover
-`--override`.
+needs the user's go-ahead (*PR or direct commit?*), and in a wave the coordinator then performs it.
 
 It is not legitimate for "the error looks unrelated", for a red you have not opened, or for a flake
 you are assuming rather than confirming — re-run the job instead. A re-run costs minutes; an
