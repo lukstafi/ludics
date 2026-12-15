@@ -496,6 +496,9 @@ class AssignHarness(unittest.TestCase):
             rc = cmd_assign(self.cfg, args, call=call, resend=resend)
         return rc, out.getvalue(), err.getvalue()
 
+    def status(self, path: str) -> dict[str, Any]:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
 
     def sleepers(self, asleep: dict[str, list[str]], wakes: dict[str, tuple[int | None, str]]) -> tuple[Any, Any]:
         """A probe that answers each box's listed words in turn (then "up") and a wake that answers each
@@ -882,10 +885,6 @@ sys.exit(rc)
         self.assertEqual(rc, 4)
         self.assertIn(f"resend with: fleet-worker.sh unstick box w --message {msg} -- never assign again", err)
 
-    def status(self, path: str) -> dict[str, Any]:
-        with open(path, encoding="utf-8") as f:
-            return json.load(f)
-
     def test_the_status_carries_the_unsticks_outcome_and_its_own_tally_lines_alone(self) -> None:
         """ludics#1234: a step's echoed BOARD TALLY line is relayed and never the status's; the unstick's are."""
         requests = self.write("r.txt", message(block("a")))
@@ -1118,10 +1117,8 @@ sys.exit(rc)
                       " rog: ", err)
         # One entry per box: the same rule passes, and an unreadable map refuses.
         one = load_config(SCRIPT, {"HOME": "/nowhere", "FLEET_BOXES": "mac rog-nv-linux tuf"})
-        with mock.patch.object(execution, "endpoint_map", return_value="rog rog-nv-linux rog-nv-wsl\n"):
-            self.assertEqual(real_roster_split(one), "")
-        with mock.patch.object(execution, "endpoint_map", return_value=None):
-            self.assertIn("cannot be read", real_roster_split(one))
+        self.assertEqual(real_roster_split(one, "rog rog-nv-linux rog-nv-wsl\n"), "")
+        self.assertIn("cannot be read", real_roster_split(one, None))
 
     def test_wake_reads_the_lease_first_as_the_driver_does(self) -> None:
         """ludics#1664: the anchor gate's distinct lost-lease status (every lease read, none this session's)
@@ -1202,7 +1199,7 @@ sys.exit(rc)
             (_, box, script, args), kwargs = ran.call_args
             self.assertEqual((box, args, kwargs), ("mac-studio", ["tuf-amd-linux", "mac-studio"], {"stdout_to_stderr": True}))
             self.assertTrue(script.endswith(assign.WAKE_FAR))
-            self.assertEqual(assign.wake_plan(cfg, "tuf-amd-linux"), ("", "mac-studio", script), "the driver's plan")
+            self.assertEqual(assign.wake_plan(cfg, "tuf-amd-linux", rows), ("", "mac-studio", script), "the driver's plan")
             ran.reset_mock()
             refused, why = assign.wake(cfg, "all")
             self.assertEqual((refused, ran.call_count), (None, 0))
@@ -1444,6 +1441,51 @@ class Placement(AssignHarness):
         self.assertEqual(rc, 0, err)
         self.assertEqual(self.calls, [["execution", "run", "a"], ["execution", "run", "a.on-minix"], ["execution", "run", "b"]])
         self.assertIn("ASSIGN NOTE a: rog is skipped", err)
+        self.assertIn("placed: minix (request a; full: tuf; skipped: rog)", out)
+
+    def test_sleeping_alternates_are_reported_only_for_a_block_no_box_took(self) -> None:
+        """Done when (ludics#1743): every awake candidate full and an eligible box asleep, the status names it."""
+        full = StepResult(ASSIGN_CAPACITY, "")
+
+        def reach(_cfg: Config, box: str) -> tuple[str, str]:
+            return {"rog": ("asleep", "no answer"), "minix": ("unprobed", "no key")}.get(box, ("up", ""))
+
+        status = os.path.join(self.dir, "status.json")
+        with mock.patch.object(assign, "probe", side_effect=reach):
+            # Named or box-less, each block no box took reports rog, once; the unprobed minix is not known to sleep.
+            rc, out, err = self.place(owed("a"), owed("b", host=None), answers={"a": full, "b.on-tuf": full},
+                                      extra=["--status", status])
+            self.assertEqual((rc, out), (1, ""), err)
+            self.assertEqual(self.calls, [["execution", "run", "a"], ["execution", "run", "b.on-tuf"]])
+            self.assertEqual(self.status(status), {"exit": 1, "unstick": "not-asked", "tally": [], "lease_lost": "",
+                                                   "asleep": ["rog"], "alternates": True})
+            self.assertIn("ASSIGN REFUSED a: no box took it (full: tuf; skipped: rog minix)", err)
+            self.assertIn("asleep and eligible: rog (", err)
+            # A block a box took, or one refused for another cause, reports none: waking rog would not help it.
+            for answer, expected in ((StepResult(0, "{}"), 0), (StepResult(1, ""), 1)):
+                with self.subTest(rc=expected):
+                    rc, _, _ = self.place(owed("c", host=None), answers={"c.on-tuf": answer}, extra=["--status", status])
+                    self.assertEqual((rc, self.status(status)["asleep"]), (expected, []))
+                    self.assertNotIn("alternates", self.status(status))
+            # A host that holds the call is no alternate: nothing is placed, and only it is named.
+            with mock.patch.object(assign, "probe", return_value=("asleep", "no answer")):
+                rc, _, _ = self.place(owed("d"), owed("e", host=None), answers={}, extra=["--status", status])
+            self.assertEqual((rc, self.status(status)["asleep"]), (1, ["tuf"]))
+            self.assertNotIn("alternates", self.status(status))
+
+    def test_a_skipped_alternate_is_neither_probed_nor_asked(self) -> None:
+        """``--skip`` (ludics#1743): an alternate whose wake failed is not placed on though it answers; a block's own box is asked."""
+        full, probes = StepResult(ASSIGN_CAPACITY, ""), list[str]()
+
+        def reach(_cfg: Config, box: str) -> tuple[str, str]:
+            probes.append(box)
+            return "up", ""
+
+        with mock.patch.object(assign, "probe", side_effect=reach):
+            rc, out, err = self.place(owed("a"), answers={"a": full, "a.on-minix": StepResult(0, "{}")},
+                                      extra=["--skip", "rog", "--skip", "tuf"])
+        self.assertEqual((rc, probes), (0, ["tuf", "minix"]), err)
+        self.assertIn("ASSIGN NOTE a: rog is skipped: --skip names it", err)
         self.assertIn("placed: minix (request a; full: tuf; skipped: rog)", out)
 
     def test_two_placed_blocks_on_one_box_take_two_worktrees(self) -> None:
