@@ -10036,7 +10036,7 @@ class Queue(DriveCase):
                                          ([{**good, "after": ["t50"]}], None, "comes after itself"),
                                          ([{**good, "task": "t49", "after": ["t50"]}, good], None, "is queued after a task that waits on it"),
                                          ([good], {"far": -1}, "capacity.far must be a whole number of workers, at least 0 (0 drains the box)"),
-                                         ([good], {"far": False}, "capacity.far must be a whole number of workers")):
+                                         ([good], dict[str, int](far=False), "capacity.far must be a whole number of workers")):
                 self.queue(*tasks, capacity=capacity)
                 driver = wavedrive.Driver(self.cfg, wave.load_wave(self.path, "drive"))
                 os.makedirs(os.path.join(self.wavedir, "logs"), exist_ok=True)
